@@ -13,7 +13,10 @@
 //   - open owner questions (queueLogic.questionOverview, the ones not resolved),
 //   - number of unpushed commits: `git rev-list --count <remote>/<baseBranch>..<baseBranch>` in mainTree,
 //   - how many compactions the session has behind it, and the mode (limits.autocompact, `queue.mjs compact auto|manual`),
-//   - the "Now" part of the handover note (at most 40 lines, lib/queueHandover.js), never the whole note,
+//   - the handover block (HANDOVER-PRUNE-1, lib/queueHandover.js handoverBlock, at most 1,500 characters, right after
+//     the resume instruction): handover.json's rules and notes with its age (a warning when it is older than the newest
+//     merge or owner-log row) and the last round built from queue.json; unbound main sessions get the rules and notes,
+//   - the "Now" part of the old handover note (at most 40 lines) only while no handover.json exists,
 //   - the "## Orchestrator rules" block of CLAUDE.queue.md, read at run time (one source; the skills are summarized away).
 // The text is built and trimmed (about 3k tokens) in lib/contextGuard.js (afterCompactText), with tests. TOKEN-17: the
 // stop or drain state, the active tasks, the next decision and the owner's last messages are a core with room reserved
@@ -141,6 +144,8 @@ function unpushed() {
  * thousands of lines, and the archive is read with grep when needed.
  */
 function handoverNow() {
+  // HANDOVER-PRUNE-1: once handover.json exists, the free-text note is no longer read.
+  if (fs.existsSync(path.join(QUEUE_FOLDER, require('./lib/queueHandover.js').HANDOVER_JSON))) return undefined;
   let text;
   try {
     text = fs.readFileSync(path.join(QUEUE_FOLDER, 'handover-ongoing.md'), 'utf8');
@@ -148,6 +153,31 @@ function handoverNow() {
     return undefined;
   }
   return require('./lib/queueHandover.js').nowPart(text, 40);
+}
+
+/**
+ * HANDOVER-PRUNE-1: the handover block (lib/queueHandover.js handoverBlock): handover.json's age, rules and notes, a
+ * warning when it is older than the newest merge or owner-log row, and (round) the last round from queue.json. Without
+ * a round (an unbound session) only when there are rules or notes. '' on any error (fails open).
+ */
+function handoverBlockFor({ queue, round, questions = [], unpushed: behind = null }) {
+  try {
+    const HO = require('./lib/queueHandover.js');
+    const now = Date.now();
+    const file = HO.readHandover(QUEUE_FOLDER, new Date(now));
+    if (!round && !(file && file.data.rules.length + file.data.notes.length)) return '';
+    const r = round ? HO.lastRound(queue) : null;
+    return HO.handoverBlock({
+      data: file?.data ?? null,
+      updatedMs: file?.updatedMs ?? null,
+      round: r ? { ...r, questions, unpushed: behind } : null,
+      ownerAt: HO.newestOwnerRow(readJson(path.join(QUEUE_FOLDER, 'owner-log.json'))),
+      now,
+      cli: require('./lib/projectRoot.js').cliCommand(),
+    });
+  } catch {
+    return '';
+  }
 }
 
 /**
@@ -218,6 +248,15 @@ async function main() {
     // U5: a queue track (a session in a worktree whose branch, or RAVENSEAT_TASK_ID, is a queue task) gets its own block.
     const track = trackRestore(input);
     if (track) process.stdout.write(JSON.stringify(HK.context('SessionStart', track)));
+    // HANDOVER-PRUNE-1: unbound means no queue state, but the owner's rules and notes still show (a main session only;
+    // a subagent shares the session id and never gets them).
+    else if (!input.agent?.id) {
+      const block = handoverBlockFor({ queue: null, round: false });
+      if (block)
+        process.stdout.write(
+          JSON.stringify(HK.context('SessionStart', `[hook-after-compact] Not the bound orchestrator, so no queue state here.\n${block}`)),
+        );
+    }
     return;
   }
 
@@ -249,10 +288,13 @@ async function main() {
       return null; // error-ignored: a reminder only, the hook fails open
     }
   })();
+  const behind = unpushed();
   const text = KV.afterCompactText({
     show: queueShow(),
     question,
-    unpushed: unpushed(),
+    unpushed: behind,
+    // HANDOVER-PRUNE-1: rules, notes and the last round from queue.json, at most 1,500 characters, reserved in the core.
+    handover: handoverBlockFor({ queue, round: true, questions: question.map((q) => String(q.sp)), unpushed: behind }),
     base: K.baseBranch,
     compactions: compactions(input.transcript),
     windDownRevoked: revoke.changed,

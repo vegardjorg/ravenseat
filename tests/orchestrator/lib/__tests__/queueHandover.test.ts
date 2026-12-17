@@ -149,11 +149,20 @@ describe('queueHandover: archive', () => {
     expect(r.keep).toContain('- without a date');
   });
 
-  it('warns when "Now" has over 40 lines or is missing', () => {
+  it('warns when "Now" has over 40 lines; a missing "Now" is no warning any more (HANDOVER-PRUNE-1)', () => {
     const long = ['## Now', ...Array.from({ length: HO.NOW_MAX_LINES + 1 }, (_, i) => `- line ${i}`)].join('\n');
     expect(HO.archive(long, NOW).warnings[0]).toMatch(/41 lines, the limit is 40/);
     expect(HO.archive(['## Now', ...Array.from({ length: 40 }, () => '- x')].join('\n'), NOW).warnings).toEqual([]);
-    expect(HO.archive('## Log\n- x\n', NOW).warnings[0]).toMatch(/no "## Now" section/);
+    expect(HO.archive('## Log\n- x\n', NOW).warnings).toEqual([]);
+  });
+
+  it('HANDOVER-PRUNE-1: a dated "## Now (...)" older than 24 h moves whole; a recent or undated one stays', () => {
+    const old = HO.archive('# Note\n\n## Now (25.10 evening)\n- active: A\n  detail\n\n## Misc\n- no date\n', NOW);
+    expect(old.moved).toBe(1);
+    expect(old.archive['2026-10']).toBe('## Now (25.10 evening)\n- active: A\n  detail\n');
+    expect(old.keep).toBe('# Note\n\n## Misc\n- no date\n');
+    expect(HO.archive(NOTE, NOW).keep).toContain('## Now (30.10 morning)');
+    expect(HO.archive('## Now\n- x\n', NOW).moved).toBe(0);
   });
 
   it('active trial: the end date today or later, or no date', () => {
@@ -167,6 +176,214 @@ describe('queueHandover: archive', () => {
     expect(HO.nowPart(NOTE)).toBe('## Now (30.10 morning)\nActive: A, B.\nPush: last abc.');
     expect(HO.nowPart(NOTE, 1)).toBe('## Now (30.10 morning)\nActive: A, B.\n(… 1 more lines in the note)');
     expect(HO.nowPart('## Log\n- x')).toBeNull();
+  });
+});
+
+// HANDOVER-PRUNE-1 (owner 17.12: "keep it lean", pruning in code): <dataFolder>/handover.json with rules and notes, the
+// soft caps, until-pruning, the atomic write, the one-time migration, and the last round built from queue.json.
+type Item = { date: string; text: string; until?: string };
+type HData = { version: number; rules: Item[]; notes: Item[] };
+const HJ = require('../../../../plugin/scripts/orchestrator/lib/queueHandover.js') as {
+  RULES_CAP: number;
+  NOTES_CAP: number;
+  ITEM_MAX: number;
+  normalizeHandover: (raw: unknown, now?: Date) => { data: HData; pruned: number };
+  addItem: (d: HData, kind: string, text: string, o?: Record<string, unknown>) => { data?: HData; error?: string };
+  dropItem: (d: HData, n: unknown) => { data?: HData; dropped?: Item; error?: string };
+  itemLines: (d: HData) => string[];
+  migrateNote: (t: string, now?: Date) => { rules: Item[]; notes: Item[]; rest: string };
+  lastRound: (q: unknown) => { active: { id: string; status: string; title: string }[]; merge: { id: string; at: number } | null };
+  newestOwnerRow: (log: unknown) => number | null;
+  readHandover: (folder: string, now?: Date) => { data: HData; updatedMs: number; pruned: number } | null;
+  writeHandover: (folder: string, d: HData) => void;
+  handoverJsonCommand: (args: string[], o: Record<string, unknown>) => boolean;
+};
+
+describe('queueHandover: handover.json (HANDOVER-PRUNE-1)', () => {
+  const empty = () => HJ.normalizeHandover(null, NOW).data;
+
+  it('rule and note add one line each with the date; drop takes the number show gives (rules first, then notes)', () => {
+    let d = HJ.addItem(empty(), 'rule', '  push only on\n«push» ', { now: NOW }).data as HData;
+    d = HJ.addItem(d, 'note', 'scratchpad C:/x', { now: NOW, until: '2026-11-02' }).data as HData;
+    d = HJ.addItem(d, 'rule', 'no em dashes', { now: NOW }).data as HData;
+    expect(d.rules).toEqual([{ date: '2026-10-30', text: 'push only on «push»' }, { date: '2026-10-30', text: 'no em dashes' }]);
+    expect(d.notes).toEqual([{ date: '2026-10-30', text: 'scratchpad C:/x', until: '2026-11-02' }]);
+    expect(HJ.itemLines(d)).toEqual([
+      '1. [rule 2026-10-30] push only on «push»',
+      '2. [rule 2026-10-30] no em dashes',
+      '3. [note 2026-10-30, until 2026-11-02] scratchpad C:/x',
+    ]);
+    const r = HJ.dropItem(d, '3');
+    expect(r.dropped?.text).toBe('scratchpad C:/x');
+    expect(HJ.dropItem(r.data as HData, '1').data?.rules.map((x) => x.text)).toEqual(['no em dashes']);
+    expect(HJ.dropItem(d, 9).error).toMatch(/No item 9: there are 3/);
+  });
+
+  it('the soft caps and the 200-character line: add says what to do, nothing else is refused', () => {
+    let d = empty();
+    for (let i = 0; i < HJ.RULES_CAP; i++) d = HJ.addItem(d, 'rule', `r${i}`, { now: NOW }).data as HData;
+    expect(HJ.addItem(d, 'rule', 'one more', { now: NOW }).error).toMatch(/12 rules already \(soft cap 12\): drop one first/);
+    expect(HJ.addItem(d, 'note', 'a note still fits', { now: NOW }).data?.notes).toHaveLength(1);
+    for (let i = 0; i < HJ.NOTES_CAP; i++) d = HJ.addItem(d, 'note', `n${i}`, { now: NOW }).data as HData;
+    expect(HJ.addItem(d, 'note', 'x', { now: NOW }).error).toMatch(/soft cap 8/);
+    expect(HJ.addItem(empty(), 'rule', 'x'.repeat(HJ.ITEM_MAX + 1), { now: NOW }).error).toMatch(/at most 200/);
+    expect(HJ.addItem(empty(), 'rule', '   ', { now: NOW }).error).toMatch(/Give the rule text/);
+    expect(HJ.addItem(empty(), 'note', 'x', { now: NOW, until: 'soon' }).error).toMatch(/--until needs a date/);
+  });
+
+  it('--until DD.MM without a year is the next occurrence, today or later (fix round 2, M2)', () => {
+    const dec = new Date(2026, 11, 20, 12, 0);
+    expect(HJ.addItem(empty(), 'note', 'x', { now: dec, until: '05.01' }).data?.notes[0].until).toBe('2027-01-05');
+    expect(HJ.addItem(empty(), 'note', 'x', { now: dec, until: '20.12' }).data?.notes[0].until).toBe('2026-12-20');
+    expect(HJ.addItem(empty(), 'note', 'x', { now: dec, until: '19.12' }).data?.notes[0].until).toBe('2027-12-19');
+    expect(HJ.addItem(empty(), 'note', 'x', { now: dec, until: '2027-01-05' }).data?.notes[0].until).toBe('2027-01-05');
+    // Kept after the next read in December, not dropped as past.
+    const d = HJ.addItem(empty(), 'note', 'x', { now: dec, until: '05.01' }).data as HData;
+    expect(HJ.normalizeHandover(d, dec).data.notes).toHaveLength(1);
+  });
+
+  it('notes past until drop out on read; rules never do; unknown fields and broken items are dropped', () => {
+    const raw = {
+      version: 1,
+      rules: [{ date: '2020-01-01', text: 'old rule stays', extra: 1 }, { text: '' }, null],
+      notes: [
+        { date: '2026-10-20', text: 'expired', until: '2026-10-29' },
+        { date: '2026-10-20', text: 'today still', until: '30.10' },
+        { date: '2026-10-20', text: 'no until' },
+      ],
+    };
+    const r = HJ.normalizeHandover(raw, NOW);
+    expect(r.pruned).toBe(1);
+    expect(r.data.rules).toEqual([{ date: '2020-01-01', text: 'old rule stays' }]);
+    expect(r.data.notes.map((n) => n.text)).toEqual(['today still', 'no until']);
+  });
+
+  it('migrateNote: "Owner instructions to remember" bullets become rules, "Important" ones notes, the rest goes to the archive', () => {
+    const note = [
+      '# Running note',
+      '',
+      '## Now (25.10)',
+      '- active: A',
+      '',
+      '## Owner instructions to remember',
+      '- push only on «push»',
+      '  continued line',
+      '- 2026-10-20: no em dashes',
+      '',
+      '## Important',
+      '- scratchpad C:/x',
+      '',
+      '## Log',
+      '- 2026-10-24: merged A',
+    ].join('\n');
+    const m = HJ.migrateNote(note, NOW);
+    expect(m.rules).toEqual([
+      { date: '2026-10-30', text: 'push only on «push» continued line' },
+      { date: '2026-10-20', text: '2026-10-20: no em dashes' },
+    ]);
+    expect(m.notes).toEqual([{ date: '2026-10-30', text: 'scratchpad C:/x' }]);
+    expect(m.rest).toContain('## Now (25.10)');
+    expect(m.rest).toContain('- 2026-10-24: merged A');
+    expect(m.rest).not.toContain('push only');
+    expect(HJ.migrateNote('## Owner instructions to remember\n- x\n', NOW).rest).toBe('');
+  });
+
+  it('lastRound is built from queue.json only: active tasks, and the newest merge by its done time', () => {
+    const q = {
+      tasks: [
+        { id: 'A', status: 'running', title: 'Alpha' },
+        { id: 'B', status: 'done', done: '2026-10-30T08:00:00.000Z' },
+        { id: 'C', status: 'done', done: '2026-10-30T09:00:00.000Z' },
+        { id: 'X', status: 'done', done: '2026-10-30T09:30:00.000Z', external: true },
+        { id: 'D', status: 'review' },
+        { id: 'E', status: 'waiting' },
+      ],
+      now: 'a hand-written Now is never read',
+    };
+    expect(HJ.lastRound(q)).toEqual({
+      active: [{ id: 'A', status: 'running', title: 'Alpha' }, { id: 'D', status: 'review', title: '' }],
+      merge: { id: 'C', at: Date.parse('2026-10-30T09:00:00.000Z') },
+    });
+    expect(HJ.lastRound(null)).toEqual({ active: [], merge: null });
+    expect(HJ.newestOwnerRow({ entries: [{ at: '2026-10-29T10:00:00Z' }, { at: '2026-10-30T07:00:00Z' }, { at: 'x' }] })).toBe(
+      Date.parse('2026-10-30T07:00:00Z'),
+    );
+    expect(HJ.newestOwnerRow(null)).toBeNull();
+  });
+
+  describe('the file (temp folder, no process)', () => {
+    let folder = '';
+    beforeEach(() => {
+      folder = mkdtempSync(join(tmpdir(), 'handover-json-'));
+    });
+    afterEach(() => rmSync(folder, { recursive: true, force: true }));
+    const run = (...args: string[]) => {
+      const out: string[] = [];
+      const errors: string[] = [];
+      const handled = HJ.handoverJsonCommand(args, {
+        folder,
+        cli: 'ravenseat',
+        now: NOW,
+        withLock: (fn: () => void) => fn(),
+        die: (m: string) => {
+          errors.push(m);
+          throw new Error(m);
+        },
+        log: (s: string) => out.push(s),
+        warn: (s: string) => errors.push(s),
+      });
+      return { handled, out: out.join('\n'), errors };
+    };
+
+    it('the atomic write leaves only handover.json (no tmp file); read gives the data and the mtime', () => {
+      expect(HJ.readHandover(folder, NOW)).toBeNull();
+      HJ.writeHandover(folder, { version: 1, rules: [{ date: '2026-10-30', text: 'r' }], notes: [] });
+      expect(readdirSync(folder)).toEqual(['handover.json']);
+      const r = HJ.readHandover(folder, NOW);
+      expect(r?.data.rules[0].text).toBe('r');
+      expect(typeof r?.updatedMs).toBe('number');
+      writeFileSync(join(folder, 'handover.json'), '{broken');
+      expect(HJ.readHandover(folder, NOW)?.data).toEqual({ version: 1, rules: [], notes: [] });
+    });
+
+    it('rule, note --until, show and drop through the command; an expired note is removed at the next write', () => {
+      expect(run('rule', 'push', 'only', 'on', '«push»').out).toMatch(/handover rule added \(1 rules, 0 notes\)/);
+      expect(run('note', 'old item', '--until', '2026-10-29').errors).toEqual([]);
+      // A note dated before NOW's day: written as given, then gone on the next read and write.
+      const file = JSON.parse(readFileSync(join(folder, 'handover.json'), 'utf8')) as HData;
+      expect(file.notes).toHaveLength(1);
+      run('note', 'fresh');
+      const after = JSON.parse(readFileSync(join(folder, 'handover.json'), 'utf8')) as HData;
+      expect(after.notes.map((n) => n.text)).toEqual(['fresh']);
+      expect(run('show').out).toMatch(/1 rules, 1 notes\n1\. \[rule 2026-10-30\] push only on «push»\n2\. \[note 2026-10-30\] fresh/);
+      expect(run('drop', '2').out).toMatch(/removed "fresh"/);
+      expect(() => run('drop', '7')).toThrow(/No item 7/);
+      expect(run('archive').handled).toBe(false);
+      const legacy = run('now');
+      expect(legacy.handled).toBe(false);
+      expect(legacy.errors[0]).toMatch(/retired next release/);
+    });
+
+    it('migrate: rules and notes into handover.json, the whole old note to the archive, the note retired; a second run adds nothing', () => {
+      // Fix round 2 (M4): a rule longer than 200 characters is cut in handover.json but kept whole in the archive.
+      const long = `keep this whole ${'L'.repeat(290)} END`;
+      writeFileSync(
+        join(folder, 'handover-ongoing.md'),
+        `# Note\n\n## Owner instructions to remember\n- push only on «push»\n- ${long}\n\n## Important\n- scratchpad C:/x\n\n## Log\n- 2020-01-05: old\n`,
+      );
+      expect(run('migrate').out).toMatch(/2 rules and 1 notes read; handover.json has 2 rules, 1 notes/);
+      const data = JSON.parse(readFileSync(join(folder, 'handover.json'), 'utf8')) as HData;
+      expect(data.rules[0].text).toBe('push only on «push»');
+      expect(data.rules[1].text).toHaveLength(HJ.ITEM_MAX);
+      expect(readFileSync(join(folder, 'handover-ongoing.md'), 'utf8')).toMatch(/^# Handover note \(retired 2026-10-30/);
+      const archived = readFileSync(join(folder, 'handover-archive', '2026-10.md'), 'utf8');
+      expect(archived).toContain('- 2020-01-05: old');
+      expect(archived).toContain(`- ${long}\n`);
+      expect(archived).toContain('- push only on «push»');
+      writeFileSync(join(folder, 'handover-ongoing.md'), '## Owner instructions to remember\n- push only on «push»\n');
+      run('migrate');
+      expect((JSON.parse(readFileSync(join(folder, 'handover.json'), 'utf8')) as HData).rules).toHaveLength(2);
+    });
   });
 });
 

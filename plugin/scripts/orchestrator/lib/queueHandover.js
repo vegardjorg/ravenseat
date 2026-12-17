@@ -204,6 +204,16 @@ function archive(text, now = new Date(), { maxNow = NOW_MAX_LINES, ageMs = AGE_M
   let movedLines = 0;
 
   for (const s of sections) {
+    // HANDOVER-PRUNE-1: a dated "## Now (...)" heading older than the limit moves whole (the last round now comes from
+    // queue.json); an undated "## Now" stays (never guessing).
+    const nowTime = isNow(s.heading) ? (parseDate(s.heading, now, { wholeText: true })?.time ?? null) : null;
+    if (nowTime && nowTime.getTime() < limit) {
+      const lines = tighten(s.entries.flatMap((o) => o.lines));
+      (archiveParts[month(nowTime)] ??= []).push({ heading: s.heading, lines });
+      moved++;
+      movedLines += lines.length;
+      continue;
+    }
     if (isNow(s.heading) || activeTrial(s.heading, now)) {
       out.push(s.heading, ...s.entries.flatMap((o) => o.lines));
       continue;
@@ -267,9 +277,8 @@ function archive(text, now = new Date(), { maxNow = NOW_MAX_LINES, ageMs = AGE_M
 
   const now_ = nowLines(keep);
   const warnings = [];
-  if (now_ === null)
-    warnings.push('the note has no "## Now" section (active tracks, open owner questions, push status, next step)');
-  else if (now_.length > maxNow)
+  // HANDOVER-PRUNE-1: "Now" is retired (the last round comes from queue.json), so a missing one is no warning.
+  if (now_ !== null && now_.length > maxNow)
     warnings.push(`"Now" has ${now_.length} lines, the limit is ${maxNow}: shorten it (details belong in the log)`);
 
   return { keep, archive: archived, moved, movedLines, nowLines: now_ ? now_.length : null, warnings };
@@ -326,7 +335,416 @@ function ruledOutFromFile(file, fsx = require('node:fs')) {
   }
 }
 
+// =============================================================
+// HANDOVER-PRUNE-1 (owner 17.12: "as much as possible of pruning and info in code ... keep it lean"): the handover is
+// <dataFolder>/handover.json, { version: 1, rules: [{ date, text }], notes: [{ date, text, until? }] }. Rules are owner
+// instructions to remember; notes are short-lived items the queue cannot show. Each text is one line of at most 200
+// characters; rules have a soft cap of 12 and notes of 8 (add then says to drop one: a size hint, not a guard). Notes
+// past `until` drop out on read and are removed at the next write. The last round (active tasks, open owner question
+// ids, unpushed count, newest merge) is never written by hand: handoverBlock builds it from queue.json each time.
+// `ravenseat handover rule|note|drop|show|migrate` (handoverJsonCommand) edits the file under the queue lock with an
+// atomic write (store/fileBackend.js writeText).
+// =============================================================
+const HANDOVER_JSON = 'handover.json';
+const HANDOVER_VERSION = 1;
+const RULES_CAP = 12;
+const NOTES_CAP = 8;
+const ITEM_MAX = 200;
+/** Hard limit of the handover block in the after-compact text (characters), reserved before every other block. */
+const BLOCK_MAX = 1_500;
+/** The last round's share of the block; the rules and notes get the rest. */
+const LAST_ROUND_MAX = 520;
+const JSON_SUBS = Object.freeze(['rule', 'note', 'drop', 'show', 'migrate']);
+
+const oneLine = (s) => String(s ?? '').replace(/\s+/g, ' ').trim();
+const p2 = (n) => String(n).padStart(2, '0');
+/** "2026-12-17" in local time. */
+const dayStamp = (d) => `${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())}`;
+
+/** "just now", "12 min", "3 h", "5 days" for an age in ms. */
+function ageWords(ms) {
+  if (!Number.isFinite(ms) || ms < 60_000) return 'just now';
+  const min = Math.floor(ms / 60_000);
+  if (min < 60) return `${min} min ago`;
+  const h = Math.floor(min / 60);
+  if (h < 48) return `${h} h ago`;
+  return `${Math.floor(h / 24)} days ago`;
+}
+
+/** The end of the `until` day, or null when it is not a date. */
+function untilTime(until, now) {
+  const s = String(until ?? '').trim();
+  // Fix round 2 (M2): an end date is in the future, so "DD.MM" without a year is its next occurrence (today or
+  // later), not parseDate's history guess (which can roll a January date back to the past year in December).
+  const dm = /^(\d{1,2})\.(\d{1,2})\.?$/.exec(s);
+  if (dm) {
+    const day = Number(dm[1]);
+    const mon = Number(dm[2]);
+    const year = now.getFullYear();
+    const t = makeTime(year, mon, day, null, null);
+    if (!t) return null;
+    return t.getTime() >= now.getTime() ? t : makeTime(year + 1, mon, day, null, null);
+  }
+  const t = parseDate(s, now, { wholeText: true });
+  return t?.time ?? null;
+}
+
+/**
+ * Pure: a handover.json value made safe (unknown fields dropped, texts one line and at most ITEM_MAX characters), with
+ * the notes past `until` dropped. Answer { data, pruned } (pruned = notes dropped by date).
+ */
+function normalizeHandover(raw, now = new Date()) {
+  const items = (list) =>
+    (Array.isArray(list) ? list : [])
+      .filter((x) => x && typeof x === 'object' && oneLine(x.text))
+      .map((x) => ({
+        date: typeof x.date === 'string' ? x.date : '',
+        text: oneLine(x.text).slice(0, ITEM_MAX),
+        ...(typeof x.until === 'string' && x.until.trim() ? { until: x.until.trim() } : {}),
+      }));
+  const rules = items(raw?.rules).map(({ date, text }) => ({ date, text }));
+  const all = items(raw?.notes);
+  const notes = all.filter((n) => {
+    const t = n.until ? untilTime(n.until, now) : null;
+    return !t || t.getTime() >= now.getTime();
+  });
+  return { data: { version: HANDOVER_VERSION, rules, notes }, pruned: all.length - notes.length };
+}
+
+/**
+ * Pure: adds a rule (kind 'rule') or a note (kind 'note', optional `until`). Answer { data } or { error } (an empty
+ * text, a text over ITEM_MAX characters, an `until` that is not a date, or the soft cap reached: drop one first).
+ */
+function addItem(data, kind, text, { until = null, now = new Date(), cli = 'ravenseat' } = {}) {
+  const t = oneLine(text);
+  if (!t) return { error: `Give the ${kind} text: ${cli} handover ${kind} "<text>"` };
+  if (t.length > ITEM_MAX) return { error: `The ${kind} has ${t.length} characters; at most ${ITEM_MAX} (one short line). Shorten it.` };
+  const list = kind === 'rule' ? data.rules : data.notes;
+  const cap = kind === 'rule' ? RULES_CAP : NOTES_CAP;
+  if (list.length >= cap)
+    return { error: `${list.length} ${kind}s already (soft cap ${cap}): drop one first (${cli} handover show, then ${cli} handover drop <n>).` };
+  const item = { date: dayStamp(now), text: t };
+  if (kind === 'note' && until != null) {
+    const u = untilTime(until, now);
+    if (!u) return { error: `--until needs a date (YYYY-MM-DD or DD.MM), not "${until}".` };
+    item.until = dayStamp(u);
+  }
+  const next = { ...data, rules: [...data.rules], notes: [...data.notes] };
+  (kind === 'rule' ? next.rules : next.notes).push(item);
+  return { data: next };
+}
+
+/** Pure: drops item n (1-based over the rules, then the notes, as `show` numbers them). Answer { data, dropped } or { error }. */
+function dropItem(data, n) {
+  const i = Number(n);
+  const total = data.rules.length + data.notes.length;
+  if (!Number.isInteger(i) || i < 1 || i > total) return { error: `No item ${n}: there are ${total} (handover show numbers them).` };
+  const next = { ...data, rules: [...data.rules], notes: [...data.notes] };
+  const dropped = i <= next.rules.length ? next.rules.splice(i - 1, 1)[0] : next.notes.splice(i - 1 - next.rules.length, 1)[0];
+  return { data: next, dropped };
+}
+
+/** Pure: the numbered lines of the rules and notes (the numbers `drop` takes). */
+function itemLines(data) {
+  const lines = [];
+  let n = 0;
+  for (const r of data.rules) lines.push(`${++n}. [rule${r.date ? ` ${r.date}` : ''}] ${r.text}`);
+  for (const x of data.notes) lines.push(`${++n}. [note${x.date ? ` ${x.date}` : ''}${x.until ? `, until ${x.until}` : ''}] ${x.text}`);
+  return lines;
+}
+
+const RE_RULES_HEADING = /^##\s+owner instructions to remember\b/i;
+const RE_IMPORTANT_HEADING = /^##\s+important\b/i;
+
+/**
+ * Pure (one-time migration): the bullets under "## Owner instructions to remember" become rules and those under
+ * "## Important" notes (one line each, cut to ITEM_MAX with "…"); `rest` is everything else (the migrate command
+ * archives the whole old note word for word, so a cut bullet is never lost). Answer
+ * { rules, notes, rest } (rest = the remaining note text for the archive, '' when nothing is left).
+ */
+function migrateNote(text, now = new Date()) {
+  const { header, sections } = split(text);
+  const rules = [];
+  const notes = [];
+  const rest = [...header];
+  for (const s of sections) {
+    const target = RE_RULES_HEADING.test(s.heading) ? rules : RE_IMPORTANT_HEADING.test(s.heading) ? notes : null;
+    if (!target) {
+      rest.push(s.heading, ...s.entries.flatMap((o) => o.lines));
+      continue;
+    }
+    for (const o of s.entries) {
+      if (o.blank || !/^\s*[-*]\s+/.test(o.lines[0])) {
+        rest.push(...o.lines);
+        continue;
+      }
+      const body = oneLine(o.lines.join(' ').replace(/^\s*[-*]\s+/, ''));
+      if (!body) continue;
+      const when = parseDate(body, now)?.time ?? now;
+      target.push({ date: dayStamp(when), text: body.length > ITEM_MAX ? `${body.slice(0, ITEM_MAX - 1)}…` : body });
+    }
+  }
+  const left = tighten(rest);
+  return { rules, notes, rest: left.some((l) => l.trim()) ? `${left.join('\n')}\n` : '' };
+}
+
+/** Pure: `add` merged into `data`, skipping texts already there (so a second migrate adds nothing). */
+function mergeItems(data, add) {
+  const has = new Set([...data.rules, ...data.notes].map((x) => x.text));
+  const fresh = (list) => list.filter((x) => !has.has(x.text) && has.add(x.text));
+  return { ...data, rules: [...data.rules, ...fresh(add.rules ?? [])], notes: [...data.notes, ...fresh(add.notes ?? [])] };
+}
+
+/**
+ * Pure: the last round from queue.json (never hand-written): active tasks (running, picked, review: id, status, a short
+ * title), open owner question ids, and the newest merge (a done task with the latest `done` time).
+ */
+function lastRound(queue) {
+  const tasks = Array.isArray(queue?.tasks) ? queue.tasks.filter((t) => t && typeof t === 'object') : [];
+  const active = tasks
+    .filter((t) => ['running', 'picked', 'review'].includes(t.status))
+    .map((t) => ({ id: String(t.id), status: t.status, title: typeof t.title === 'string' ? t.title : '' }));
+  let merge = null;
+  for (const t of tasks) {
+    if (t.status !== 'done' || t.external === true) continue;
+    const at = Date.parse(t.done ?? '');
+    if (Number.isFinite(at) && (!merge || at > merge.at)) merge = { id: String(t.id), at };
+  }
+  return { active, merge };
+}
+
+/** The newest `at` in an owner-log.json value (lib/ownerLog.js), or null. */
+function newestOwnerRow(log) {
+  let best = null;
+  for (const e of Array.isArray(log?.entries) ? log.entries : []) {
+    const at = Date.parse(e?.at ?? '');
+    if (Number.isFinite(at) && (best == null || at > best)) best = at;
+  }
+  return best;
+}
+
+/** Whole items joined by `sep` within `room` characters; the ones that do not fit named as "+N more (<hint>)". */
+function joinWithin(items, room, sep, hint) {
+  const shown = [];
+  for (let i = 0; i < items.length; i++) {
+    const rest = items.length - i - 1;
+    const tail = rest > 0 ? `${sep}+${rest} more (${hint})` : '';
+    if ([...shown, items[i]].join(sep).length + tail.length > room) break;
+    shown.push(items[i]);
+  }
+  const more = items.length - shown.length;
+  return [...shown, ...(more ? [`+${more} more (${hint})`] : [])].join(sep);
+}
+
+/** Whole lines from `lines` within `room` characters (with line breaks); the rest named as "+k more (<hint>)". */
+function fitLines(lines, room, hint) {
+  const shown = [];
+  let used = 0;
+  for (let i = 0; i < lines.length; i++) {
+    const rest = lines.length - i - 1;
+    const tail = rest > 0 ? `\n  +${rest} more (${hint})`.length : 0;
+    if (used + 1 + lines[i].length + tail > room) {
+      const more = `  +${lines.length - i} more (${hint})`;
+      if (used + 1 + more.length <= room) shown.push(more);
+      return shown;
+    }
+    shown.push(lines[i]);
+    used += 1 + lines[i].length;
+  }
+  return shown;
+}
+
+/**
+ * Pure: the handover block for the after-compact text, at most `max` characters (BLOCK_MAX). It says the age of
+ * handover.json, warns in one line when the file is older than the newest merge or the newest owner-log row, then the
+ * last round (when `round` is given: { active, merge, questions: [ids], unpushed }), the rules and the notes (whole
+ * lines; the rest by count). `data` null = no handover.json yet.
+ */
+function handoverBlock({ data, updatedMs = null, round = null, ownerAt = null, now = Date.now(), max = BLOCK_MAX, cli = 'ravenseat' }) {
+  const out = [];
+  if (data) {
+    out.push(`Handover (handover.json, updated ${ageWords(now - (updatedMs ?? now))}; \`${cli} handover rule|note|drop|show\` edits it):`);
+    const merge = round?.merge && updatedMs != null && round.merge.at > updatedMs ? round.merge : null;
+    const owner = ownerAt != null && updatedMs != null && ownerAt > updatedMs ? ownerAt : null;
+    if (merge || owner) {
+      const why = [merge && `the last merge (${shortId(merge.id)}, ${ageWords(now - merge.at)})`, owner && `the last owner decision (${ageWords(now - owner)})`]
+        .filter(Boolean)
+        .join(' and ');
+      out.push(`WARNING: handover.json is older than ${why}: check its rules and notes still hold before acting on them.`);
+    }
+  } else out.push(`Handover: no handover.json yet (\`${cli} handover migrate\` moves the old note's owner rules into it).`);
+  const head = out.join('\n');
+  let left = max - head.length;
+  const parts = [head];
+  if (round) {
+    // Fix round 2 (M1): the questions and unpushed lines are always kept (each short and bounded); the active list
+    // takes the room left, whole entries only, the rest as "+N more".
+    const room = Math.min(LAST_ROUND_MAX, left - 1);
+    const title = 'Last round (from queue.json):';
+    const qs = (round.questions ?? []).map(String);
+    const qLine = `  Open owner questions (${qs.length})${qs.length ? `: ${joinWithin(qs.map(shortId), 160, ', ', `${cli} decide`)}` : ''}`;
+    const uLine = `  Unpushed: ${round.unpushed == null ? 'unknown' : round.unpushed}; last merge: ${round.merge ? `${shortId(round.merge.id)}, ${ageWords(now - round.merge.at)}` : 'none'}`;
+    // The same form as the after-compact active line (contextGuard activeLine): "id (status) title".
+    const act = (round.active ?? []).map((t) => `${shortId(t.id)} (${t.status})${t.title ? ` ${shortTitle(t.title)}` : ''}`);
+    const aHead = `  Active tasks (${act.length}): `;
+    const aRoom = room - title.length - qLine.length - uLine.length - 3 - aHead.length;
+    const aLine = act.length ? aHead + joinWithin(act, aRoom, '; ', `${cli} show`) : '  Active tasks: none.';
+    const text = [title, aLine, qLine, uLine].join('\n');
+    const fitted = text.length <= room ? text : `${text.slice(0, Math.max(0, room - 1))}…`;
+    parts.push(fitted);
+    left -= fitted.length + 1;
+  }
+  if (data) {
+    const lines = [];
+    if (data.rules.length) lines.push('Owner rules (remember):', ...itemLines({ rules: data.rules, notes: [] }).map((l) => `  ${l}`));
+    if (data.notes.length)
+      lines.push('Notes:', ...itemLines(data).slice(data.rules.length).map((l) => `  ${l}`));
+    if (!lines.length) lines.push('No owner rules or notes.');
+    const fitted = fitLines(lines, left, `${cli} handover show`);
+    if (fitted.length) parts.push(fitted.join('\n'));
+  }
+  const block = parts.join('\n');
+  return block.length > max ? `${block.slice(0, max - 1)}…` : block;
+}
+
+const shortId = (id) => (String(id).length > 40 ? `${String(id).slice(0, 39)}…` : String(id));
+const shortTitle = (t) => {
+  const s = oneLine(t);
+  return s.length > 32 ? `${s.slice(0, 31)}…` : s;
+};
+
+/** The handover.json path in a data folder. */
+const handoverFile = (folder) => require('node:path').join(folder, HANDOVER_JSON);
+
+/**
+ * Reads handover.json: { data, updatedMs, pruned } or null when there is none. A file that does not parse reads as
+ * empty (data with no items) so the after-compact text still says its age; never throws.
+ */
+function readHandover(folder, now = new Date(), fsx = require('node:fs')) {
+  const file = handoverFile(folder);
+  let stat;
+  try {
+    stat = fsx.statSync(file);
+  } catch {
+    return null;
+  }
+  let raw = null;
+  try {
+    raw = JSON.parse(fsx.readFileSync(file, 'utf8'));
+  } catch {
+    raw = null; // a broken file reads as empty; the next write replaces it
+  }
+  const { data, pruned } = normalizeHandover(raw, now);
+  return { data, updatedMs: stat.mtimeMs, pruned };
+}
+
+/** Writes handover.json atomically (a unique tmp file and a rename: store/fileBackend.js writeText). */
+function writeHandover(folder, data) {
+  require('./store/fileBackend.js').writeText(handoverFile(folder), `${JSON.stringify(data, null, 2)}\n`);
+}
+
+const DEPRECATED_HINT =
+  'Note: `handover now|write` (the free-text note) is retired next release. The last round now comes from queue.json; ' +
+  'keep owner instructions with `handover rule "<text>"` and short-lived items with `handover note "<text>" --until <date>`.';
+
+/**
+ * `ravenseat handover rule|note|drop|show|migrate` (args = the words after `handover`). Writes go under `withLock` (the
+ * queue lock) with an atomic write. Answer: true when it handled the sub-command, false otherwise (then the caller goes
+ * on with archive|now|write; for now|write it prints the retirement hint to stderr first). Errors go through `die`.
+ * o: { folder, cli, withLock, die, config, now, log }
+ */
+function handoverJsonCommand(args, o) {
+  const sub = args[0];
+  const log = o.log ?? ((s) => console.log(s));
+  const now = o.now ?? new Date();
+  const cli = o.cli ?? 'ravenseat';
+  if (sub === 'now' || sub === 'write') {
+    (o.warn ?? ((s) => console.error(s)))(DEPRECATED_HINT);
+    return false;
+  }
+  if (!JSON_SUBS.includes(sub)) return false;
+  const current = () => readHandover(o.folder, now)?.data ?? normalizeHandover(null, now).data;
+  if (sub === 'show') {
+    const r = readHandover(o.folder, now);
+    if (!r) log(`No handover.json yet (${cli} handover rule "<text>" makes it; ${cli} handover migrate moves the old note).`);
+    else {
+      log(`handover.json (updated ${ageWords(now.getTime() - r.updatedMs)}): ${r.data.rules.length} rules, ${r.data.notes.length} notes`);
+      for (const l of itemLines(r.data)) log(l);
+    }
+    return true;
+  }
+  if (sub === 'rule' || sub === 'note') {
+    const words = [];
+    let until = null;
+    for (let i = 1; i < args.length; i++) {
+      if (args[i] === '--until') until = args[++i] ?? '';
+      else words.push(args[i]);
+    }
+    o.withLock(() => {
+      const r = addItem(current(), sub, words.join(' '), { until, now, cli });
+      if (r.error) o.die(r.error);
+      writeHandover(o.folder, r.data);
+      log(`handover ${sub} added (${r.data.rules.length} rules, ${r.data.notes.length} notes).`);
+    });
+    return true;
+  }
+  if (sub === 'drop') {
+    o.withLock(() => {
+      const r = dropItem(current(), args[1]);
+      if (r.error) o.die(r.error);
+      writeHandover(o.folder, r.data);
+      log(`handover drop: removed "${r.dropped.text}".`);
+    });
+    return true;
+  }
+  // migrate: the old note's rule and important bullets into handover.json, the rest to the archive, the note retired.
+  o.withLock(() => {
+    const path = require('node:path');
+    let text = '';
+    try {
+      text = require('node:fs').readFileSync(path.join(o.folder, 'handover-ongoing.md'), 'utf8');
+    } catch {
+      o.die('No handover-ongoing.md to migrate.');
+    }
+    const m = migrateNote(text, now);
+    const data = mergeItems(current(), m);
+    writeHandover(o.folder, data);
+    const ST = require('./store/index.js');
+    ST.openStore({ folder: o.folder, journalRecover: o.config?.store?.journalRecover }).transaction(['handover', 'handover-archive'], (tx) => {
+      // Fix round 2 (M4): the whole old note goes to the archive word for word (the rule and Important bullets too),
+      // so nothing past the 200-character cut is lost before the stub replaces the note.
+      const cur = tx.text('handover') ?? text;
+      if (cur.trim()) tx.append('handover-archive', `${month(now)}.md`, archiveAddition(cur.endsWith('\n') ? cur : `${cur}\n`, now));
+      tx.put('handover', `# Handover note (retired ${dayStamp(now)}: see handover.json and handover-archive/${month(now)}.md)\n`);
+    });
+    const over = [data.rules.length > RULES_CAP && `${data.rules.length} rules (soft cap ${RULES_CAP})`, data.notes.length > NOTES_CAP && `${data.notes.length} notes (soft cap ${NOTES_CAP})`].filter(Boolean);
+    log(`handover migrate: ${m.rules.length} rules and ${m.notes.length} notes read; handover.json has ${data.rules.length} rules, ${data.notes.length} notes; the whole old note went to handover-archive/${month(now)}.md.`);
+    if (over.length) log(`Over the soft cap: ${over.join(', ')}. Drop the old ones (${cli} handover show, then drop <n>).`);
+  });
+  return true;
+}
+
 module.exports = {
+  HANDOVER_JSON,
+  RULES_CAP,
+  NOTES_CAP,
+  ITEM_MAX,
+  BLOCK_MAX,
+  JSON_SUBS,
+  DEPRECATED_HINT,
+  ageWords,
+  normalizeHandover,
+  addItem,
+  dropItem,
+  itemLines,
+  migrateNote,
+  mergeItems,
+  lastRound,
+  newestOwnerRow,
+  handoverBlock,
+  readHandover,
+  writeHandover,
+  handoverJsonCommand,
   NOW_MAX_LINES,
   AGE_MS,
   RULED_OUT_MAX,
