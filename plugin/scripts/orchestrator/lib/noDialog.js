@@ -1,0 +1,84 @@
+// =============================================================
+// noDialog.js: NO-DIALOG-1 (owner 17.12: a permission dialog on the owner's phone stops the whole session until it is
+// clicked; "if a problem is legitimate, send a message and wait for the answer"). The hooks pass every permission
+// decision through held() right before they write it: with approvals.dialog off (the default) an "ask" becomes a deny
+// with one plain line that names what was held and the owner question the orchestrator puts in the chat. approvals.dialog
+// on gives the ask back unchanged (Claude Code's dialog, as before). A deny or an allow is never changed, so nothing that
+// was a deny becomes an allow, and the hard floor (force push, branch delete, mirror, secrets) stays a deny.
+// Pure: no file, no process. Tests: tests/orchestrator/lib/__tests__/noDialog.test.ts.
+// =============================================================
+'use strict';
+
+/** The longest piece of the old reason the one line keeps (the held step and its detail). */
+const HELD_MAX = 900;
+
+/**
+ * The dialog's own tail (lib/approvalAsk.js TAIL, lib/pushBatch.js ownerQuestion): "Say yes only if ... (setting)." It
+ * speaks to the person who clicks, so the chat line leaves it out.
+ */
+const DIALOG_TAIL = /\s*Say yes only if [^(]*\([\w.]+\)\.?/g;
+
+/**
+ * True when approvals.dialog is on ('on' or true). `cfg` is the config or a reader of it; a missing key, any other value,
+ * or a reader that throws reads as off (the default): an unreadable setting never brings a dialog back.
+ */
+function dialogOn(cfg) {
+  try {
+    const k = typeof cfg === 'function' ? cfg() : cfg;
+    const v = k?.approvals?.dialog;
+    return v === 'on' || v === true;
+  } catch {
+    return false; // error-ignored: the default (off)
+  }
+}
+
+/**
+ * The old reason on one line (every line break and run of spaces one space), without the dialog's tail, cut to HELD_MAX
+ * characters. It keeps the detail the orchestrator needs to ask well (what is missing, the commit count, the way out).
+ */
+function heldStep(reason) {
+  const flat = String(reason ?? '').replace(DIALOG_TAIL, '').replace(/\s+/g, ' ').trim();
+  if (!flat) return 'a step that needs the owner.';
+  const cut = flat.length > HELD_MAX ? `${flat.slice(0, HELD_MAX - 3).trimEnd()}...` : flat;
+  return /[.?!]$/.test(cut) ? cut : `${cut}.`;
+}
+
+const OWNER_SAID = 'record the answer with --owner-said "<their line>" on the same call';
+
+/** The owner question for the chat and how its answer is recorded, by the guard's rule. */
+function questionFor(rule) {
+  const r = String(rule ?? '');
+  if (r === 'time-budget')
+    return 'the guard could not finish checking this line in time, run it again?; record the answer with the same line run again after their yes';
+  if (/unread/.test(r))
+    return 'may I run this line the guard cannot read, or rewrite it?; record the answer with the line rewritten in a plain form (one command per call), or the owner runs it in their own terminal';
+  if (r === 'deploy') return 'deploy this now?; record the answer with the same deploy run again after their yes, or the owner runs it in their own terminal';
+  if (/^gh-|github/.test(r))
+    return 'may I post this to GitHub?; record the answer with the owner running the command in their own terminal (a GitHub write never runs on a chat line)';
+  if (/push|tag|branch/.test(r))
+    return 'push this now?; record the answer with their "push" chat line, then the same push run again (push.chatWord)';
+  if (/record-write|control-file/.test(r)) return `may I write this file?; ${OWNER_SAID}, or the owner makes the write`;
+  return `may I run this held step?; ${OWNER_SAID}, or the owner runs it in their own terminal`;
+}
+
+/**
+ * The decision a hook writes, and its reason: { decision, reason }. An "ask" with approvals.dialog off becomes a deny
+ * with one line: what was held, the owner question for the chat, and how the answer is recorded. Everything else, and
+ * an ask with approvals.dialog on, is returned unchanged.
+ * @param {string|undefined} decision 'allow' | 'deny' | 'ask' | ...
+ * @param {string|undefined} reason
+ * @param {{ cfg?: object|(() => object), rule?: string }} [o]
+ */
+function held(decision, reason, { cfg, rule } = {}) {
+  if (decision !== 'ask' || dialogOn(cfg)) return { decision, reason };
+  const label = rule ? `Held (${rule})` : 'Held';
+  // refusal: no-dialog (approvals.dialog off)
+  return {
+    decision: 'deny',
+    reason:
+      `${label}: ${heldStep(reason)} Ask the owner in chat: ${questionFor(rule)}. Wait for the answer and never retry it ` +
+      'in a way that raises a dialog (approvals.dialog off).',
+  };
+}
+
+module.exports = { dialogOn, held, heldStep, questionFor, HELD_MAX };
