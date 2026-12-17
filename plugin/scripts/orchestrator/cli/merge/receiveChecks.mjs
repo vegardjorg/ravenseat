@@ -1550,17 +1550,20 @@ export function outsideCliLines(where) {
     const config = require('./lib/alwaysOn.js').inForce(CONFIG);
     const view = SV.settingsView({ config, queue, migrations: !!CONFIG.migrations?.folder });
     const weakened = view.categories.flatMap((c) => c.rows).filter((r) => r.weakened).map((r) => ({ key: r.key, value: r.value }));
-    if (!weakened.length) return [];
-    const keys = GL.outsideCli(weakened, readTimeLog());
-    if (!keys.length) return [];
+    // B7-SETTINGS-PRUNE-PERMS (audit 2.4): the command keys (tracks.launch, merge.hooks.*) too, as doctor checks them, and
+    // protectedPaths as the file writes it, so a new default path in a plugin update is no change outside the CLI.
+    let own;
+    try {
+      const KK = require('./lib/queueConfig.js');
+      own = KK.readConfigFile(KK.configFile()).own;
+    } catch {
+      own = undefined; // error-ignored: without the file's own text the resolved values are compared, as before
+    }
+    const found = GL.outsideCliFindings({ weakened, cfg: CONFIG, own, rows: readTimeLog() });
+    if (!found.length) return [];
     const TA = require('./lib/timeLogArchive.js');
-    for (const key of keys)
-      TA.appendText(TIME_LOG, `${JSON.stringify(GL.outsideCliRow(key, weakened.find((w) => w.key === key).value, { where }))}\n`);
-    return [
-      `CONFIG CHANGED OUTSIDE THE CLI: ${keys.join(', ')} ${keys.length === 1 ? 'is' : 'are'} weakened with no setting-weakened row ` +
-        `(queue.config.json was edited by hand or by an agent). Logged as config-changed-outside-cli. If you did not do it, ` +
-        `look at queue.config.json; ${CLI} settings set <key> <value> --i-understand --by owner is the way that logs it.`,
-    ];
+    for (const f of found) TA.appendText(TIME_LOG, `${JSON.stringify(GL.outsideCliRow(f.key, f.value, { where }))}\n`);
+    return [GL.outsideCliText(found.map((f) => f.key), CLI)];
   } catch {
     return []; // error-ignored: a check, never a stop
   }

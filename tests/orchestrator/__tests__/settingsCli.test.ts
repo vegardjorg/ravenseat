@@ -145,17 +145,18 @@ describe('ravenseat settings (read)', () => {
 // SETTINGS-HIDE-1: `settings prune` shows the diff first and writes only with --yes, keeping the rest of the file.
 describe('ravenseat settings prune', () => {
   it('lists the internal keys with their defaults, changes nothing without --yes, and removes them with it', async () => {
-    const text = '{\n  "mode": "full",\n  "gates": {\n    "quarantine": "report",\n    "timeoutSec": 600\n  },\n  "push": { "mode": "owner" }\n}\n';
+    // B7-SETTINGS-PRUNE-PERMS: only a key equal to its default goes; baseGate.timeoutSec 3600 and privatePaths stay.
+    const text = '{\n  "mode": "full",\n  "gates": {\n    "quarantine": "off",\n    "timeoutSec": 600\n  },\n  "largeFileMb": 5,\n  "baseGate": { "timeoutSec": 3600 },\n  "privatePaths": ["notes/"],\n  "push": { "mode": "owner" }\n}\n';
     fs.writeFileSync(configFile(), text);
     const dry = await ravenseat(['settings', 'prune']);
     expect(dry.code, dry.err).toBe(0);
     expect(dry.out).toContain('Would remove 1 internal setting(s) from queue.config.json');
-    expect(dry.out).toContain('  - gates.quarantine: report -> default off');
+    expect(dry.out).toContain('  - largeFileMb: 5 -> default 5');
     expect(fs.readFileSync(configFile(), 'utf8')).toBe(text);
     const yes = await ravenseat(['settings', 'prune', '--yes']);
     expect(yes.code, yes.err).toBe(0);
     expect(yes.out).toContain('Removed 1 internal setting(s)');
-    expect(fs.readFileSync(configFile(), 'utf8')).toBe(text.replace('    "quarantine": "report",\n', ''));
+    expect(fs.readFileSync(configFile(), 'utf8')).toBe(text.replace('  "largeFileMb": 5,\n', ''));
     expect((await ravenseat(['settings', 'prune'])).out).toContain('Nothing to do.');
   });
 });
@@ -179,6 +180,24 @@ describe('ravenseat settings set: the weakening pattern', () => {
     }
     expect(fs.readFileSync(configFile(), 'utf8')).toBe(before);
     expect(logRows().filter((x) => x.event === 'setting-weakened')).toEqual([]);
+  });
+
+  // B7-SETTINGS-PRUNE-PERMS (audit 2.7): only a queue/ branch was refused; a linked worktree on a detached HEAD got through.
+  it('(a) is refused from a linked worktree on a detached HEAD too', async () => {
+    const tree = path.join(root, 'main-tree');
+    fs.mkdirSync(tree);
+    const g = (...args: string[]) =>
+      execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], { cwd: tree, stdio: 'pipe' });
+    g('init', '-q', '-b', 'main');
+    g('commit', '-q', '--allow-empty', '-m', 'start');
+    const linked = path.join(root, 'linked');
+    g('worktree', 'add', '-q', '--detach', linked);
+    fs.writeFileSync(configFile(), '{\n  "mode": "full",\n  "gates": { "quarantine": "off" }\n}\n');
+    const before = fs.readFileSync(configFile(), 'utf8');
+    const r = await ravenseat(['settings', 'prune', '--yes'], linked);
+    expect(r.code).toBe(1);
+    expect(r.err).toMatch(/track worktree \(branch detached HEAD in a linked worktree\)/);
+    expect(fs.readFileSync(configFile(), 'utf8')).toBe(before);
   });
 
   it('(a) the push guard denies settings set to queue agents, whatever the flags', () => {

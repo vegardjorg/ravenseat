@@ -220,7 +220,10 @@ const STANDARD = Object.freeze({
   // chatWord (PUSH-CHAT-1, owner 16.12, a hidden row): the owner's own "push" in the chat is the ownerAsk approval
   // (lib/pushBatch.js chatWordCheck); after its first push it covers re-pushes until CI is green on a tip it pushed
   // (24 h at most); false = every push asks again.
-  push: { mode: 'owner', minTasks: 10, ciWatch: 'off', ciWatchIntervalSec: 60, ciWatchTimeoutMin: 90, ciRedBlocksMerge: false, controlsWarning: true, ownerAsk: true, chatWord: true, allowBranches: [], pr: 'off', irreversible: 'deny', unreadAsk: 'ask', fullGateAsk: true, verdictAsk: true, tagAsk: true, otherBranches: 'ask', ciProof: false, ciProofWorkflows: [], prepushRequired: true },
+  // prepush and prepushTimeoutSec (lib/prepushEvidence.js, `ravenseat prepush`): the short local command CI proof does not
+  // replace (null = not set up) and its time limit. Set in the file only (lib/settingsRegistry.js INTERNAL); listed here so
+  // doctor knows them (B7-SETTINGS-PRUNE-PERMS, audit 2.7: they were named as unknown keys).
+  push: { mode: 'owner', minTasks: 10, ciWatch: 'off', ciWatchIntervalSec: 60, ciWatchTimeoutMin: 90, ciRedBlocksMerge: false, controlsWarning: true, ownerAsk: true, chatWord: true, allowBranches: [], pr: 'off', irreversible: 'deny', unreadAsk: 'ask', fullGateAsk: true, verdictAsk: true, tagAsk: true, otherBranches: 'ask', ciProof: false, ciProofWorkflows: [], prepushRequired: true, prepush: null, prepushTimeoutSec: 600 },
   // The branch that goes live (production). null = unknown. `ravenseat doctor` warns when it is the same as baseBranch: every
   // batch push would then go straight to production. Nothing else reads it yet.
   productionBranch: null,
@@ -1435,6 +1438,9 @@ const RETIRED_SETTINGS = Object.freeze({
   'triage.agentAdded': 'on',
   'triage.maxPerFill': '3',
   'triage.askAgainMin': '60',
+  // B7-SETTINGS-PRUNE-PERMS (audit 2.7): the cost guard was retired (GUARD-RETIRE-B5b); a file that still sets it was
+  // named as an unknown key by doctor.
+  'costGuard.mode': 'off (the cost guard is retired; limits.dailyBudget still applies)',
 });
 
 /**

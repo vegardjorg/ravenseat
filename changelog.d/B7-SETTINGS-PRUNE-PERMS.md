@@ -1,0 +1,1 @@
+Fixed: settings prune removes only settings that repeat their default (an active time limit, the data folder and private paths stay), and permission switches saved for you in queue.json now show and count as weakened guards.

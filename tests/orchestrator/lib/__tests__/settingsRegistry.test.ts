@@ -841,7 +841,8 @@ describe('public settings: the CORE list and the ratchet (SETTINGS-HIDE-1)', () 
   it(`the ratchet: at most ${ROWS_MAX} rows in all, and no retired setting is a row or a default`, () => {
     expect(R.SETTINGS.length).toBeLessThanOrEqual(ROWS_MAX);
     const retired = Object.keys(QC.RETIRED_SETTINGS);
-    expect(retired.length).toBe(94);
+    // 95: costGuard.mode joined (B7-SETTINGS-PRUNE-PERMS, the cost guard retired in GUARD-RETIRE-B5b).
+    expect(retired.length).toBe(95);
     expect(retired.filter((k) => R.rowFor(k))).toEqual([]);
     // Not a default: walked through STANDARD and FEATURES ("features.plans.inbox" is the key "plans.inbox").
     const isDefault = (k: string) =>
@@ -944,8 +945,10 @@ describe('tunable settings: the TUNABLE list and its ratchet (SETTINGS-TUNE-1)',
     }
   });
 
-  it('ADVISED_SETTINGS (what settings advise may propose) is the public and the tunable rows, in registry order', () => {
-    const want = ROWS.filter((r) => R.CORE.includes(r.key) || R.TUNABLE.includes(r.key)).map((r) => r.key);
+  it('ADVISED_SETTINGS (what settings advise may propose) is the public, the tunable and the advised rows, in registry order', () => {
+    const want = ROWS.filter(
+      (r) => R.CORE.includes(r.key) || R.TUNABLE.includes(r.key) || typeof (r as Row & { advise?: unknown }).advise === 'function',
+    ).map((r) => r.key);
     expect(R.ADVISED_SETTINGS.map((r: Row) => r.key)).toEqual(want);
     // The tunable rows with advice are open to advise again.
     for (const k of ['loadGuard.minFreeMemoryPct', 'gateQueue.enabled'])

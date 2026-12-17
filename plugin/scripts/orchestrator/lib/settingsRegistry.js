@@ -131,7 +131,10 @@ const CATEGORIES = Object.freeze([
 // setting of its own, so the board and `ravenseat settings` show one switch.
 // modules and projectModuleSuggestion: the old names of areas and projectAreaSuggestion (IN-8). Still read when the new
 // key is not set (lib/queueConfig.js resolveOwn), and doctor names the new key in an INFO row; one row each, the new name.
-const INTERNAL = Object.freeze(['board.updateCheck', 'modules', 'projectModuleSuggestion']);
+// push.prepush and push.prepushTimeoutSec (B7-SETTINGS-PRUNE-PERMS, audit 2.7): the pre-push command and its time limit
+// (lib/prepushEvidence.js). In STANDARD so doctor does not call them unknown; a command is edited in the file only, so
+// no row: `settings set` and the board never write a command line.
+const INTERNAL = Object.freeze(['board.updateCheck', 'modules', 'projectModuleSuggestion', 'push.prepush', 'push.prepushTimeoutSec']);
 
 /** queue.json keys with no counterpart in STANDARD (the limits are checked against LIMIT_NAME and LIMIT_EXTRA instead). */
 const QUEUE_ONLY = Object.freeze(['guidance', 'checksPanel.mode', 'checksPanel.marker']);
@@ -287,8 +290,12 @@ function isTunable(key) {
   return TUNABLE_SET.has(key);
 }
 
-/** The rows `settings advise` may propose: the public rows and the tunable ones, in registry order. */
-const ADVISED_SETTINGS = Object.freeze(SETTINGS.filter((r) => isPublic(r.key) || isTunable(r.key)));
+/**
+ * The rows `settings advise` (and doctor's advice row) may propose: the public rows, the tunable ones, and every row
+ * with advise() (lib/settingsAdvise.js ADVISED_KEYS), in registry order. B7-SETTINGS-PRUNE-PERMS (audit 2.7): an
+ * internal row with advice (limits.maxDb, review.packs, push.controlsWarning) was left out, so its advice never showed.
+ */
+const ADVISED_SETTINGS = Object.freeze(SETTINGS.filter((r) => isPublic(r.key) || isTunable(r.key) || typeof r.advise === 'function'));
 
 module.exports = {
   LABELS,

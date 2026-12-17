@@ -640,23 +640,59 @@ describe('public only (SETTINGS-HIDE-1)', () => {
 });
 
 describe('internal keys in the file: doctor INFO line and prune (SETTINGS-HIDE-1)', () => {
-  const own = { gates: { quarantine: 'report', timeoutSec: 600 }, baseGate: { timeoutSec: 3600 }, push: { mode: 'owner' } };
+  const own = { gates: { quarantine: 'report', timeoutSec: 600 }, baseGate: { timeoutSec: 900 }, largeFileMb: 5, push: { mode: 'owner' } };
   const config = () => KK.resolveOwn(configFor(own), own);
 
   it('internalSet names each internal key the file sets, with its value and default; public keys are left out', () => {
     const set = SV.internalSet({ config: config(), own });
-    expect(set.map((s: any) => s.key)).toEqual(['gates.quarantine', 'baseGate.timeoutSec']);
-    expect(set[0]).toMatchObject({ segs: ['gates', 'quarantine'], valueText: 'report', standardText: 'off', keep: false });
-    expect(set[1]).toMatchObject({ valueText: '3600', standardText: '900', keep: false });
+    expect(set.map((s: any) => s.key)).toEqual(['largeFileMb', 'gates.quarantine', 'baseGate.timeoutSec']);
+    // An active value (report, not the default off) is kept; keys at their default go.
+    expect(set[1]).toMatchObject({ segs: ['gates', 'quarantine'], valueText: 'report', standardText: 'off', keep: true, why: 'active' });
+    expect(set[2]).toMatchObject({ valueText: '900', standardText: '900', keep: false });
+    expect(set[0]).toMatchObject({ valueText: '5', standardText: '5', keep: false });
     expect(SV.internalSet({ config: configFor({}), own: {} })).toEqual([]);
   });
 
-  it('doctor: one INFO line with the old value next to the default, and the prune command as the fix', () => {
+  // B7-SETTINGS-PRUNE-PERMS (audit 1.5): prune removed every internal key, also active ones (baseGate.timeoutSec 3600
+  // fell back to 900; dataFolder and privatePaths went). Now only a key equal to its default goes.
+  it('prune --yes keeps baseGate.timeoutSec 3600, dataFolder and privatePaths, and drops a key equal to its standard', () => {
+    const mine = {
+      baseGate: { timeoutSec: 3600 },
+      dataFolder: '.my-queue',
+      privatePaths: ['notes/'],
+      largeFileMb: 5,
+    };
+    const c = KK.resolveOwn(configFor(mine), mine);
+    const set = SV.internalSet({ config: c, own: mine });
+    const byKey = Object.fromEntries(set.map((s: any) => [s.key, s]));
+    expect(byKey['baseGate.timeoutSec']).toMatchObject({ keep: true, why: 'active' });
+    expect(byKey['largeFileMb']).toMatchObject({ keep: false });
+    let text = `${JSON.stringify(mine, null, 2)}\n`;
+    for (const s of set.filter((x: any) => !x.keep)) text = SV.removeJsonText(text, s.segs);
+    const after = JSON.parse(text);
+    expect(after.baseGate).toEqual({ timeoutSec: 3600 });
+    expect(after.dataFolder).toBe('.my-queue');
+    expect(after.privatePaths).toEqual(['notes/']);
+    expect(after.largeFileMb).toBeUndefined();
+    const lines = SV.pruneLines(set);
+    expect(lines[0]).toMatch(/^Would remove 1 internal setting/);
+    expect(lines.join('\n')).toMatch(/Kept \d+ internal setting\(s\) that still apply/);
+    expect(lines.join('\n')).toContain('baseGate.timeoutSec 3600');
+  });
+
+  it('never prunes an identity, file-only or guard row even at its default', () => {
+    const atDefault = { dataFolder: KK.STANDARD.dataFolder, privatePaths: KK.STANDARD.privatePaths ?? [] };
+    const c = KK.resolveOwn(configFor(atDefault), atDefault);
+    const set = SV.internalSet({ config: c, own: atDefault });
+    for (const s of set) expect(s, s.key).toMatchObject({ keep: true });
+  });
+
+  it('doctor: one INFO line naming the keys that repeat their default, and the prune command as the fix', () => {
     const rows = SV.doctorRows({ config: config(), queue: { tasks: [] }, own, cli: 'ravenseat' });
     const info = rows.filter((r: any) => r.status === 'INFO' && /internal setting/.test(r.message));
     expect(info).toHaveLength(1);
     expect(info[0].message).toBe(
-      '2 internal setting(s) in queue.config.json still apply but are no longer listed: gates.quarantine report (default off), baseGate.timeoutSec 3600 (default 900)',
+      '2 internal setting(s) in queue.config.json only repeat their default: largeFileMb 5, baseGate.timeoutSec 900',
     );
     expect(info[0].fix).toContain('ravenseat settings prune --yes');
     expect(info[0].name).toBe('settings');
@@ -675,9 +711,10 @@ describe('internal keys in the file: doctor INFO line and prune (SETTINGS-HIDE-1
   it('pruneLines: the diff first, then the next step; after --yes the done line', () => {
     const set = SV.internalSet({ config: config(), own });
     expect(SV.pruneLines(set, { cli: 'ravenseat' })).toEqual([
-      'Would remove 2 internal setting(s) from queue.config.json (the default then applies):',
-      '  - gates.quarantine: report -> default off',
-      '  - baseGate.timeoutSec: 3600 -> default 900',
+      'Would remove 2 internal setting(s) from queue.config.json (set to the default or no longer a setting, so nothing changes):',
+      '  - largeFileMb: 5 -> default 5',
+      '  - baseGate.timeoutSec: 900 -> default 900',
+      'Kept 1 internal setting(s) that still apply (removing would change what the queue does): gates.quarantine report.',
       'Nothing was changed. Remove them with: ravenseat settings prune --yes',
     ]);
     expect(SV.pruneLines(set, { applied: true })[0]).toMatch(/^Removed 2 /);
@@ -689,15 +726,15 @@ describe('internal keys in the file: doctor INFO line and prune (SETTINGS-HIDE-1
 // prune and doctor keep it, `settings --changed` lists it when it differs from its default, and plain `settings` and the
 // board still list only CORE.
 describe('tunable keys: kept by prune and doctor, listed by --changed (SETTINGS-TUNE-1)', () => {
-  const own = { scopeNotes: { ignoreNames: ['generated'] }, gates: { quarantine: 'report' }, testChanged: { workers: 3 } };
+  const own = { scopeNotes: { ignoreNames: ['generated'] }, largeFileMb: 5, testChanged: { workers: 3 } };
   const config = () => KK.resolveOwn(configFor(own), own);
 
   it('prune on a config that sets scopeNotes.ignoreNames keeps it; the plain internal key is still pruned', () => {
     const set = SV.internalSet({ config: config(), own });
-    expect(set.map((s: any) => s.key)).toEqual(['gates.quarantine']);
+    expect(set.map((s: any) => s.key)).toEqual(['largeFileMb']);
     expect(SV.pruneLines(set).join('\n')).not.toContain('scopeNotes.ignoreNames');
     const line = SV.internalLine({ config: config(), own });
-    expect(line.message).toContain('gates.quarantine');
+    expect(line.message).toContain('largeFileMb');
     expect(line.message).not.toMatch(/scopeNotes|testChanged/);
   });
 
@@ -770,7 +807,7 @@ describe('retired settings in the file: doctor INFO line and prune (SETTINGS-CUT
   it('prune removes them like internal keys', () => {
     const set = SV.internalSet({ config: config(), own });
     expect(set.filter((s: any) => s.retired).map((s: any) => s.key)).toEqual(['board.mascot', 'board.blockedColumn', 'board.panelMode']);
-    expect(SV.pruneLines(set)[0]).toBe('Would remove 3 internal setting(s) from queue.config.json (the default then applies):');
+    expect(SV.pruneLines(set)[0]).toBe('Would remove 3 internal setting(s) from queue.config.json (set to the default or no longer a setting, so nothing changes):');
   });
 });
 
@@ -810,6 +847,37 @@ describe('retired settings of bundle A2 in the file (SETTINGS-CUT-A2)', () => {
     expect(rows.filter((r: any) => r.status !== 'INFO' && /startView|continueWhenEmpty|addWarn|largeBatchWarn|zones\.detect|compact\.focus/.test(r.message))).toEqual([]);
     const set = SV.internalSet({ config: config(), own });
     expect(set.filter((s: any) => s.retired).map((s: any) => s.key)).toContain('features.plans.inbox');
+  });
+});
+
+// B7-SETTINGS-PRUNE-PERMS (audit 1.6): the permission switches live in queue.json (per person), but valueOf read only
+// queue.config.json, so a checkpoints switch turned off there was never a weakened guard.
+describe('permissions.* read from queue.json', () => {
+  const row = (k: string) => R.rowFor(k);
+
+  it('permissions.checkpoints off in queue.json reads as off in valueOf and counts as a weakened guard', () => {
+    const queue = { tasks: [], permissions: { checkpoints: false } };
+    expect(SV.valueOf(row('permissions.checkpoints'), { config: configFor({}), queue })).toBe(false);
+    const v = view({ queue });
+    expect(v.weakened.map((w: any) => w.key)).toContain('permissions.checkpoints');
+    const all = v.categories.flatMap((c: any) => c.rows);
+    expect(all.find((r: any) => r.key === 'permissions.checkpoints')).toMatchObject({ value: false, weakened: true });
+    // Without the queue.json switch, the project's default applies and nothing is weakened.
+    expect(view({ queue: { tasks: [] } }).weakened.map((w: any) => w.key)).not.toContain('permissions.checkpoints');
+  });
+
+  it('queue.json wins over queue.config.json field by field; the master off turns every sub-row off', () => {
+    const cfg = configFor({ permissions: { tests: true } });
+    expect(SV.valueOf(row('permissions.tests'), { config: cfg, queue: {} })).toBe(true);
+    expect(SV.valueOf(row('permissions.tests'), { config: cfg, queue: { permissions: { tests: false } } })).toBe(false);
+    const off = { permissions: { enabled: false } };
+    expect(SV.valueOf(row('permissions.enabled'), { config: cfg, queue: off })).toBe(false);
+    expect(SV.valueOf(row('permissions.queueRead'), { config: cfg, queue: off })).toBe(false);
+    expect(SV.valueOf(row('permissions.checkpoints'), { config: cfg, queue: off })).toBe(false);
+  });
+
+  it('limits.reviewTakesSlot has a default (on), so Reset on the board has a value', () => {
+    expect(SV.standardOf(row('limits.reviewTakesSlot'), { config: configFor({}) })).toBe(true);
   });
 });
 

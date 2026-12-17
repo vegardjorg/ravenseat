@@ -119,6 +119,8 @@ function limitStandard(name, config, queue) {
   if (name === 'silentMin') return L.SILENT_DEFAULT_MIN;
   if (name === 'noAgentMin') return L.NO_AGENT_GRACE_MIN;
   if (name === 'spinMin') return require('./trackSpin.js').SPIN_DEFAULT_MIN;
+  // SLOT-FREE-1: not set means on (lib/logic/guards.js reads `!== false`); without it the board's Reset had no default.
+  if (name === 'reviewTakesSlot') return true;
   return undefined;
 }
 
@@ -148,6 +150,15 @@ function valueOf(row, { config, queue }) {
   if (row.key.startsWith('proposals.autoAccept.'))
     return PR.rulesFor(config?.proposals?.autoAccept, q)[row.key.slice('proposals.autoAccept.'.length)];
   if (row.key === 'helpers') return isObject(q.helpers) ? q.helpers : {};
+  // B7-SETTINGS-PRUNE-PERMS (audit 1.6): the permission switches are stored per person in queue.json, over the project's
+  // file field by field (the same merge as lib/permissionSync.js switchesFor). With the master off no rule is written,
+  // so every sub-row is off too.
+  if (row.key.startsWith('permissions.')) {
+    const field = row.key.slice('permissions.'.length);
+    const sw = { ...(isObject(config?.permissions) ? config.permissions : {}), ...(isObject(q.permissions) ? q.permissions : {}) };
+    if (field !== 'enabled' && sw.enabled === false) return false;
+    return Object.hasOwn(sw, field) ? sw[field] : getPath(config, pathOf(row.key));
+  }
   return getPath(config, pathOf(row.key));
 }
 
@@ -762,7 +773,8 @@ function gateEvidenceLines(config, cli) {
     out.push({
       status: 'WARN',
       message: 'gateEvidence.external is empty, so no external check counts and the full gate runs here',
-      fix: `name the checks with ${cli} settings set gateEvidence.external <name>, or set gateEvidence.mode own`,
+      // B7-SETTINGS-PRUNE-PERMS (audit 2.7): gateEvidence.external is a list edited in the file; settings set refuses it.
+      fix: `name the checks in gateEvidence.external in queue.config.json, or ${cli} settings set gateEvidence.mode own`,
     });
   return out;
 }
@@ -837,11 +849,25 @@ const readFromConfig = (row) =>
   row.store === 'config' || row.key.startsWith('board.') || row.key.startsWith('proposals.autoAccept.');
 
 /**
+ * B7-SETTINGS-PRUNE-PERMS (audit bolk 7, 1.5): keys `settings prune` never removes, whatever the value: the project's
+ * identity and where its data lives. A row edited only in the file (edit: 'file') or with a guard (weakens, protects)
+ * is never removed either (neverPrune).
+ */
+const PRUNE_NEVER = Object.freeze(['projectName', 'dataFolder', 'timeLog', 'privatePaths']);
+
+/** True for a row prune must leave whatever its value: identity, a file-only row, or a guard. */
+const neverPrune = (r) => PRUNE_NEVER.includes(r.key) || r.edit === 'file' || !!r.weakens || !!r.protects;
+
+/** True when the value in the file is the default (a JSON compare, so a list or an object compares by content). */
+const sameAsStandard = (value, standard) => JSON.stringify(value) === JSON.stringify(standard ?? null);
+
+/**
  * The internal rows (not in lib/settingsRegistry.js CORE or TUNABLE) that queue.config.json as written (`own`) sets, in registry order:
  * the key, its segments, the value in the file and the default that applies once the key is removed. `keep` is true
- * for a guard the file sets stronger than its default (the lite line asks for exactly that): removing it would weaken
- * the guard, so doctor does not name it and `settings prune` leaves it.
- * @returns {{ key: string, segs: string[], valueText: string, standardText: string, keep: boolean }[]}
+ * for every key whose removal would change what applies (B7-SETTINGS-PRUNE-PERMS): a value that differs from the default
+ * (`why: 'active'`), a guard the file sets stronger than its default (`why: 'stronger'`), and identity, file-only and guard
+ * rows (`why: 'never'`). So doctor names and `settings prune` removes only a key that repeats its default.
+ * @returns {{ key: string, segs: string[], valueText: string, standardText: string, keep: boolean, why?: string }[]}
  */
 function internalSet({ config, own = {} } = {}) {
   const mode = config?.mode === 'lite' ? 'lite' : 'full';
@@ -853,8 +879,14 @@ function internalSet({ config, own = {} } = {}) {
     const value = getPath(own ?? {}, segs);
     if (value === undefined) continue;
     const standard = standardOf(r, { config, mode });
-    const keep = !!r.weakens && r.weakens(standard, value) === true;
-    out.push({ key: r.key, segs, valueText: valueText(r, value), standardText: valueText(r, standard), keep });
+    const stronger = !!r.weakens && r.weakens(standard, value) === true;
+    let why = null;
+    if (stronger) why = 'stronger';
+    else if (!sameAsStandard(value, standard)) why = 'active';
+    else if (neverPrune(r)) why = 'never';
+    const item = { key: r.key, segs, valueText: valueText(r, value), standardText: valueText(r, standard), keep: why !== null };
+    if (why) item.why = why;
+    out.push(item);
   }
   // SETTINGS-CUT-A: a retired key the file still sets is pruned the same way; `retired` keeps it out of internalLine.
   for (const s of KK.retiredSettings(own ?? {}))
@@ -881,19 +913,20 @@ function retiredLine({ own = {}, cli = 'ravenseat' } = {}) {
 const SHOWN_INTERNAL = 8;
 
 /**
- * Doctor's one INFO line for the internal keys queue.config.json still sets (null when it sets none): each with its
- * value next to the default, so a prune that changes behaviour is seen first. They keep working until removed.
+ * Doctor's one INFO line for the internal keys queue.config.json sets to their default (null when it sets none): the
+ * keys `settings prune` removes without changing behaviour (B7-SETTINGS-PRUNE-PERMS). A key that differs from its
+ * default still applies and is kept, so it is not named here.
  */
 function internalLine({ config, own = {}, cli = 'ravenseat' } = {}) {
   const set = internalSet({ config, own }).filter((s) => !s.keep && !s.retired);
   if (!set.length) return null;
-  const parts = set.slice(0, SHOWN_INTERNAL).map((s) => `${s.key} ${s.valueText} (default ${s.standardText})`);
+  const parts = set.slice(0, SHOWN_INTERNAL).map((s) => `${s.key} ${s.valueText}`);
   const more = set.length > SHOWN_INTERNAL ? ` and ${set.length - SHOWN_INTERNAL} more` : '';
   return {
     status: 'INFO',
     message:
-      `${set.length} internal setting(s) in queue.config.json still apply but are no longer listed: ${parts.join(', ')}${more}`,
-    fix: `${cli} settings prune shows what it would remove; ${cli} settings prune --yes removes them (the defaults then apply)`,
+      `${set.length} internal setting(s) in queue.config.json only repeat their default: ${parts.join(', ')}${more}`,
+    fix: `${cli} settings prune shows what it would remove; ${cli} settings prune --yes removes them (nothing changes)`,
   };
 }
 
@@ -1134,13 +1167,17 @@ function removeJsonText(text, segs) {
  */
 function pruneLines(set, { cli = 'ravenseat', applied = false } = {}) {
   const gone = set.filter((s) => !s.keep);
-  const kept = set.filter((s) => s.keep);
-  const keptLines = kept.length
-    ? [`Kept ${kept.length} internal guard(s) set stronger than the default (removing would weaken them): ${kept.map((s) => `${s.key} ${s.valueText}`).join(', ')}.`]
-    : [];
+  // An entry without `why` (an older caller) counts as a guard set stronger, as before.
+  const kept = set.filter((s) => s.keep && (s.why ?? 'stronger') === 'stronger');
+  const inUse = set.filter((s) => s.keep && s.why && s.why !== 'stronger');
+  const keptLines = [];
+  if (kept.length)
+    keptLines.push(`Kept ${kept.length} internal guard(s) set stronger than the default (removing would weaken them): ${kept.map((s) => `${s.key} ${s.valueText}`).join(', ')}.`);
+  if (inUse.length)
+    keptLines.push(`Kept ${inUse.length} internal setting(s) that still apply (removing would change what the queue does): ${inUse.map((s) => `${s.key} ${s.valueText}`).join(', ')}.`);
   if (!gone.length) return ['queue.config.json sets no internal setting to prune. Nothing to do.', ...keptLines];
   return [
-    `${applied ? 'Removed' : 'Would remove'} ${gone.length} internal setting(s) from queue.config.json (the default then applies):`,
+    `${applied ? 'Removed' : 'Would remove'} ${gone.length} internal setting(s) from queue.config.json (set to the default or no longer a setting, so nothing changes):`,
     ...gone.map((s) => `  - ${s.key}: ${s.valueText} -> default ${s.standardText}`),
     ...keptLines,
     applied ? 'Done. Commit queue.config.json with your other changes.' : `Nothing was changed. Remove them with: ${cli} settings prune --yes`,

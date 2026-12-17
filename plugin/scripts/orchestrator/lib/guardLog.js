@@ -332,11 +332,78 @@ function doctorText(c, days) {
  * The weakened settings no setting-weakened row explains, and none already reported (config-changed-outside-cli with
  * the same value). `weakened` = [{ key, value }] (lib/settingsView.js settingsView().weakened).
  */
-function outsideCli(weakened, rows) {
+function outsideCli(weakened, rows, { own } = {}) {
   const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
   const seen = (key, value) =>
     (rows ?? []).some((r) => (r?.event === 'setting-weakened' || r?.event === 'config-changed-outside-cli') && r.key === key && same(r.to, value));
-  return (weakened ?? []).filter((w) => !seen(w.key, w.value)).map((w) => w.key);
+  // B7-SETTINGS-PRUNE-PERMS (audit 2.4): a key whose value is resolved against the plugin's defaults (protectedPaths) is
+  // compared as the file writes it too, so a new default path in a plugin update is no change outside the CLI.
+  return (weakened ?? [])
+    .filter((w) => {
+      if (seen(w.key, w.value)) return false;
+      const raw = rawValueOf(w.key, own);
+      return raw === undefined || !seen(w.key, raw);
+    })
+    .map((w) => w.key);
+}
+
+/** Keys the resolved config fills from the plugin's defaults; outsideCli also compares them as written in the file. */
+const RAW_COMPARE_KEYS = Object.freeze(['protectedPaths']);
+
+/** The value the file itself writes for a RAW_COMPARE_KEYS key (undefined for any other key, or when unset). */
+function rawValueOf(key, own) {
+  if (!RAW_COMPARE_KEYS.includes(key) || !own || typeof own !== 'object') return undefined;
+  return own[key];
+}
+
+/**
+ * Everything changed outside `ravenseat settings` that no row explains yet, for receive and doctor (audit 2.4): the
+ * weakened settings and the command-bearing keys, each once. `value` is what to log as `to`: the file's own value for a
+ * RAW_COMPARE_KEYS key, so the next plugin default does not report it again.
+ * @param {{ weakened?: {key: string, value: unknown}[], cfg?: object, own?: object, rows?: object[] }} o
+ * @returns {{ key: string, value: unknown }[]}
+ */
+function outsideCliFindings({ weakened = [], cfg = {}, own, rows = [] } = {}) {
+  const out = [];
+  const add = (list, keys) => {
+    for (const key of keys) {
+      if (out.some((x) => x.key === key)) continue;
+      const w = list.find((x) => x.key === key);
+      const raw = rawValueOf(key, own);
+      out.push({ key, value: raw === undefined ? w.value : raw });
+    }
+  };
+  add(weakened, outsideCli(weakened, rows, { own }));
+  const commands = commandConfigEntries(cfg);
+  add(commands, outsideCli(commands, rows));
+  return out;
+}
+
+/**
+ * The receive line for findings of outsideCliFindings (none = null). A command key (COMMAND_CONFIG_KEYS) is edited in
+ * queue.config.json only, so it gets no `settings set` hint (audit 2.4: that command always refuses it).
+ */
+function outsideCliText(keys, cli = 'ravenseat') {
+  if (!keys?.length) return null;
+  return (
+    `CONFIG CHANGED OUTSIDE THE CLI: ${keys.join(', ')} ${keys.length === 1 ? 'was' : 'were'} changed with no setting-weakened row ` +
+    `(queue.config.json was edited by hand or by an agent). Logged as config-changed-outside-cli. If you did not do it, ` +
+    `look at queue.config.json; ${outsideCliFix(keys, cli)}.`
+  );
+}
+
+/**
+ * The fix for keys changed outside the CLI (doctor's config-cli row and receive): `settings set` logs a weakening, but
+ * a command key and protectedPaths are edited in queue.config.json by hand; the next receive logs that change once.
+ */
+function outsideCliFix(keys, cli = 'ravenseat') {
+  const fileOnly = (keys ?? []).filter((k) => COMMAND_CONFIG_KEYS.includes(k) || RAW_COMPARE_KEYS.includes(k));
+  const settable = (keys ?? []).filter((k) => !fileOnly.includes(k));
+  const parts = [];
+  if (settable.length) parts.push(`${cli} settings set <key> <value> --i-understand --by owner is the way that logs it`);
+  if (fileOnly.length)
+    parts.push(`${fileOnly.join(', ')} ${fileOnly.length === 1 ? 'is' : 'are'} edited in queue.config.json by hand (settings set refuses ${fileOnly.length === 1 ? 'it' : 'them'}); once the value is checked, the next ${cli} receive logs it and the warning stops`);
+  return parts.join('; ');
 }
 
 /** Command-bearing config keys audited like weakened settings when changed outside ravenseat settings (rule 4). */
@@ -484,6 +551,9 @@ module.exports = {
   outsideCli,
   outsideCliCommands,
   outsideCliRow,
+  outsideCliFindings,
+  outsideCliText,
+  outsideCliFix,
   STANDARD_ASK_REPEAT,
   askRepeatEvery,
   askShape,
