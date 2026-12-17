@@ -516,6 +516,22 @@ describe('PHONE-PATH-1 (3): grants and decide --apply pass on a chat line that n
     }
   });
 
+  it('PREPUSH-CLEAN-1 (2): a bound decide --apply passes with no --reading when the line names every id, also from a /c/ path', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'phone-path-named-'));
+    try {
+      const file = join(dir, 'answers.json').replace(/\\/g, '/');
+      writeFileSync(file, JSON.stringify([{ id: 'Q-1', answer: 'recommended' }, { id: 'Q-2', answer: '1' }]));
+      const digest = OB.boundEntries(readFileSync(file), undefined).digest;
+      const line = 'yes Q-1 and Q-2';
+      expect(AA.overrideFinding(`${R} decide --apply "${file}" --digest ${digest} --by owner --owner-said "${line}"`, opts(line))).toBeNull();
+      // Git Bash writes C:/x as /c/x: the same file.
+      const posix = /^[A-Za-z]:\//.test(file) ? `/${file[0].toLowerCase()}${file.slice(2)}` : file;
+      expect(AA.applyFileIds({ name: 'decide', args: ['--apply', posix, '--digest', digest] })).toEqual(['q-1', 'q-2']);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('r4 (security M1): a line "yes Q-1" and a bound file answering Q-1..Q-6 keeps the one dialog', () => {
     const dir = mkdtempSync(join(tmpdir(), 'phone-path-bulk-'));
     try {
@@ -656,5 +672,20 @@ describe('PHONE-PATH-1 (5): a leading "!" owner message is the owner\'s own comm
     AA.takeOwnerLineNotes();
     expect(AA.overrideFinding(`${R} park Q-1 --by owner --owner-said "${line}"`, opts(line))?.decision ?? 'none').not.toMatch(/deny|ask/);
     expect(AA.takeOwnerLineNotes().join(' ')).toMatch(/OWNER LINE \(note\)/);
+  });
+});
+
+describe('PREPUSH-CLEAN-1 (3): small dialog leaks', () => {
+  it('hasChatPath: decide --apply-recommended without --by owner keeps the chat path in dontAsk mode', () => {
+    const f = { decision: 'ask', approval: true, rule: 'override-owner-command', reason: `x. ${AA.CHAT_PATH_MARK ?? 'Chat path:'} the owner's next chat line ...` };
+    expect(AA.forMode(f, 'dontAsk')?.reason).toContain('Ask the owner in chat');
+  });
+
+  it("singleQuotedLiteral: a '$5' line repeated inside the single-quoted --reading stays literal", () => {
+    const line = `${R} approve T-1 --by owner --owner-said '$5' --reading 'T-1: approve because $5'`;
+    expect(AA.singleQuotedLiteral('$5', line)).toBe(true);
+    // The same text unquoted or in double quotes elsewhere keeps it built.
+    expect(AA.singleQuotedLiteral('$5', `${line} "$5"`)).toBe(false);
+    expect(AA.singleQuotedLiteral('$5', `${line} $5`)).toBe(false);
   });
 });

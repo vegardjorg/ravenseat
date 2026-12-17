@@ -107,7 +107,9 @@ const CHAT_PATH_NOTE =
  * PHONE-PATH-1: true when a finding is an owner call's ask whose reason names the chat path (CHAT_PATH_NOTE). A finding
  * of another rule (a push the same line holds, for one) never counts, whatever its reason quotes.
  */
-const hasChatPath = (finding) => finding?.rule === 'override-by-owner' && String(finding?.reason ?? '').includes(CHAT_PATH_MARK);
+// PREPUSH-CLEAN-1 (3): decide --apply-recommended without --by owner is override-owner-command and has the path too.
+const CHAT_PATH_RULES = new Set(['override-by-owner', 'override-owner-command']);
+const hasChatPath = (finding) => CHAT_PATH_RULES.has(finding?.rule) && String(finding?.reason ?? '').includes(CHAT_PATH_MARK);
 
 /** An approval ask for this permission mode: "deny" with the way out in DENY_MODES; away mode denies every ask. */
 function forMode(finding, mode, { away = null } = {}) {
@@ -497,7 +499,9 @@ function applyFileIds(call, { read = null } = {}) {
     const OB = require('./opsBatch.js');
     const digest = OB.digestArg(args);
     if (digest === undefined || SC.isBuiltWord(digest) || !/^[0-9a-f]{12,64}$/i.test(String(digest).trim())) return null;
-    const bytes = typeof read === 'function' ? read(files[0]) : require('node:fs').readFileSync(require('node:path').resolve(files[0]));
+    // PREPUSH-CLEAN-1 (2): Git Bash hands `/c/x` to the CLI as `C:/x` (MSYS path conversion), so the guard reads it so too.
+    const file = process.platform === 'win32' ? files[0].replace(/^\/([A-Za-z])(?=\/)/, '$1:') : files[0];
+    const bytes = typeof read === 'function' ? read(file) : require('node:fs').readFileSync(require('node:path').resolve(file));
     const r = OB.boundEntries(bytes, String(digest).trim().toLowerCase());
     if (r.error || !Array.isArray(r.entries) || !r.entries.length) return null;
     const ids = [];
@@ -537,8 +541,31 @@ function singleQuotedLiteral(word, line) {
     const form = new RegExp(`(?:^|\\s${prefix ? '' : '|='})${escapeRe(prefix)}'${escapeRe(core)}'(?=$|[\\s;&|)])`, 'g');
     const quoted = (text.match(form) ?? []).length;
     if (quoted > 0 && quoted === text.split(core).length - 1) return true;
+    // PREPUSH-CLEAN-1 (3): the same text again inside another single-quoted word (a --reading that repeats '$5') is
+    // literal too. Only on a line with no backslash (read alike by bash and PowerShell); else the strict count above.
+    if (quoted > 0 && !text.includes('\\') && insideSingleQuotes(text, core)) return true;
   }
   return false;
+}
+
+/** PREPUSH-CLEAN-1 (3): true when every place `core` stands in `text` lies inside a single-quoted span (not in "..."). */
+function insideSingleQuotes(text, core) {
+  const inside = [];
+  let state = null;
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i];
+    if (state === "'") {
+      if (ch === "'") state = null;
+      else inside[i] = true;
+    } else if (state === '"') {
+      if (ch === '"') state = null;
+    } else if (ch === "'" || ch === '"') state = ch;
+  }
+  if (state) return false;
+  for (let at = text.indexOf(core); at >= 0; at = text.indexOf(core, at + 1)) {
+    for (let k = at; k < at + core.length; k += 1) if (!inside[k]) return false;
+  }
+  return true;
 }
 
 /** PUSH-FRICTION-1 (P1-5): SC.isBuiltWord, except a word that is a single-quoted literal on the call's own line. */
@@ -1278,6 +1305,9 @@ function lineNamesCall(text, call, { question = false } = {}) {
   const answers = c.name === 'resolve' && c.ids.length > 0;
   const verbs = answers ? commandWordsBeforeIds(text) : [...tokens].filter((t) => LINE_VERBS.has(t));
   if (verbs.length && !verbs.includes(c.name)) return false;
+  // PREPUSH-CLEAN-1 (2): a digest-bound decide --apply file is named when the line names every id the file answers.
+  const fileIds = c.name === 'decide' ? applyFileIds(call) : null;
+  if (fileIds) return fileIds.every((id) => namesId(tokens, id));
   if (c.ids.length) {
     if (!c.ids.every((id) => namesId(tokens, id))) return false;
     // cicd-RV48 fix round 2 (owner design 17.12): one command word per line. A line with two or more distinct command
