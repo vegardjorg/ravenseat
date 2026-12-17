@@ -56,6 +56,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - A change to a custom helper's agent file the task does not own stops the merge again, in the solo merge and the batch alike.
 - A merge override on the owner's chat line now needs a reading that names the task and quotes the owner's own words; a reading on an unrelated line is refused.
 - With gitSurface "warn", a git hook or git config written during a gate or track run now stops push-check, receive and merge until you remove or accept it, and a hand-set command in queue.config.json is logged as a hash, never its text. The read guard now stops a read when it fails, even with guards.onHookFailure "allow"; the push and write guards still follow the setting.
+- When another program holds the queue file open on Windows, the error and doctor now name that program, a stopped write waits longer before giving up, and agents are steered from raw reads of the data folder to ravenseat info.
 
 ## 0.32.0 (2026-12-17)
 
