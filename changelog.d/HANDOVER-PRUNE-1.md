@@ -1,0 +1,1 @@
+Changed: the handover after a compaction is a short block (at most 1,500 characters) with the owner's rules and notes from handover.json, its age, a warning when it is older than the last merge or owner decision, and the last round read from the queue; `ravenseat handover rule|note|drop|show|migrate` edit it.

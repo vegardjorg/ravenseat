@@ -190,6 +190,85 @@ describe('afterCompactText: the core is reserved first (TOKEN-17)', () => {
   });
 });
 
+// HANDOVER-PRUNE-1: the handover block (lib/queueHandover.js handoverBlock) is at most 1,500 characters, reserved in the
+// core right after the resume instruction, says the age of handover.json and warns when a merge or an owner decision is
+// newer; the last round is built from queue.json; an unbound session still gets the rules and notes.
+/* eslint-disable @typescript-eslint/no-require-imports */
+const HO = require('../../../../plugin/scripts/orchestrator/lib/queueHandover.js') as {
+  BLOCK_MAX: number;
+  handoverBlock: (o: Record<string, unknown>) => string;
+  lastRound: (q: unknown) => { active: Active[]; merge: { id: string; at: number } | null };
+};
+/* eslint-enable @typescript-eslint/no-require-imports */
+describe('the handover block (HANDOVER-PRUNE-1)', () => {
+  const T = Date.parse('2026-12-17T12:00:00.000Z');
+  const H = 60 * 60 * 1000;
+  const item = (i: number, kind: string) => ({ date: '2026-12-10', text: `${kind} ${i} ${'w'.repeat(180)}` });
+  const bigData = { version: 1, rules: Array.from({ length: 12 }, (_, i) => item(i, 'rule')), notes: Array.from({ length: 8 }, (_, i) => item(i, 'note')) };
+  const queue = {
+    tasks: [
+      ...ACTIVE.map((a) => ({ ...a })),
+      { id: 'MERGED-1', status: 'done', done: new Date(T - 2 * H).toISOString() },
+    ],
+  };
+  const block = (o: Record<string, unknown> = {}) =>
+    HO.handoverBlock({
+      data: { version: 1, rules: [{ date: '2026-12-17', text: 'push only on «push»' }], notes: [{ date: '2026-12-17', text: 'scratchpad C:/s', until: '2026-12-20' }] },
+      updatedMs: T - 3 * H,
+      round: { ...HO.lastRound(queue), questions: ['Q-1', 'Q-2'], unpushed: 4 },
+      now: T,
+      ...o,
+    });
+
+  it('shows the age and the last round from queue.json; warns once when the newest merge is newer than the file', () => {
+    const b = block();
+    expect(b).toMatch(/^Handover \(handover\.json, updated 3 h ago;/);
+    expect(b).toContain('WARNING: handover.json is older than the last merge (MERGED-1, 2 h ago)');
+    expect(b.match(/WARNING/g)).toHaveLength(1);
+    expect(b).toContain('Active tasks (3): TOKEN-17 (running) After-compact budget; TOKEN-9 (review) Test command; HOTFIX-142 (picked) Mission files');
+    expect(b).toContain('Open owner questions (2): Q-1, Q-2');
+    expect(b).toContain('Unpushed: 4; last merge: MERGED-1, 2 h ago');
+    expect(b).toContain('1. [rule 2026-12-17] push only on «push»');
+    expect(b).toContain('2. [note 2026-12-17, until 2026-12-20] scratchpad C:/s');
+  });
+
+  it('warns for a newer owner decision too; no warning when the file is newer than both', () => {
+    expect(block({ ownerAt: T - H })).toContain('and the last owner decision (1 h ago)');
+    const fresh = block({ updatedMs: T - H / 2 });
+    expect(fresh).toMatch(/updated 30 min ago/);
+    expect(fresh).not.toContain('WARNING');
+  });
+
+  it('at most 1,500 characters with 12 long rules and 8 long notes; the rest named by count', () => {
+    const b = block({ data: bigData });
+    expect(b.length).toBeLessThanOrEqual(HO.BLOCK_MAX);
+    expect(b).toContain('Last round (from queue.json):');
+    expect(b).toMatch(/\+\d+ more \(ravenseat handover show\)/);
+  });
+
+  it('survives a full budget: right after the resume instruction, whole, and the text stays under the cap', () => {
+    const b = block({ data: bigData });
+    const t = full({ handover: b, now: undefined });
+    expect(t.length).toBeLessThanOrEqual(MAX);
+    expect(t).toContain(b);
+    expect(t.indexOf(b)).toBeGreaterThan(t.indexOf('RESUME NOW'));
+    expect(t.indexOf(b)).toBeLessThan(t.indexOf('Full state:'));
+    // The block carries the active tasks and the unpushed count, so their own lines are not repeated.
+    expect(t.split('Active tasks (3): ')).toHaveLength(2);
+    expect(t).not.toContain('Unpushed commits on main');
+    // Handover mode: no free-text note to read or keep updated.
+    expect(t).not.toContain('Keep the note updated');
+    expect(t).toContain('handover rule "<text>"');
+  });
+
+  it('unbound (no round): the rules and notes still show, no queue state; no handover.json says so', () => {
+    const b = block({ round: null });
+    expect(b).toContain('push only on «push»');
+    expect(b).not.toContain('Last round');
+    expect(HO.handoverBlock({ data: null, round: null, now: T })).toMatch(/no handover\.json yet .*handover migrate/);
+  });
+});
+
 describe('the quiet reminder is forgotten per session after a compaction (TOKEN-17)', () => {
   const dirs: string[] = [];
   afterEach(() => {

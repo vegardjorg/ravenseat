@@ -127,9 +127,12 @@ function isOverridden(prompt) {
   return /^\s*continue:/i.test(String(prompt ?? ''));
 }
 
-/** Commands only the orchestrator runs (they pulse the cursor). `queue.mjs cloud start` and `set` do not count. */
+/**
+ * Commands only the orchestrator runs (they pulse the cursor). `queue.mjs cloud start` and `set` do not count.
+ * HANDOVER-PRUNE-1 (verify-A item 1): pulse-check, receive, resume and triage pulse the cursor too, so they bind.
+ */
 const ORCHESTRATOR_CALLS = new RegExp(
-  `(?:queue\\.mjs["']?|(?:${CLI_PATTERN})\\.mjs["']?|(?:^|[\\s;&|(])(?:${CLI_PATTERN})(?:\\.cmd)?)\\s+(?:queue\\s+)?(?:orchestrator\\s+pulse|start|fill)\\b`,
+  `(?:queue\\.mjs["']?|(?:${CLI_PATTERN})\\.mjs["']?|(?:^|[\\s;&|(])(?:${CLI_PATTERN})(?:\\.cmd)?)\\s+(?:queue\\s+)?(?:orchestrator\\s+pulse|pulse-check|start|fill|receive|resume|triage)\\b`,
 );
 const MENTIONS_CLI = new RegExp(`\\b(?:${CLI_PATTERN})\\b`);
 
@@ -172,7 +175,9 @@ function orchestratorBinding({ cursor, sessionId, lastCall, now = Date.now() }) 
       return { orchestrator: true, cursor: { ...cursor, session_id_time: lastCall }, changed: true };
     return { orchestrator: true, cursor, changed: false };
   }
-  if (!freshCall || lastCall < time) return no;
+  // HANDOVER-PRUNE-1 (verify-A 1b): a cursor with no bound session (after a reset: expiry or a new --session name) binds
+  // on any fresh call, also one made just before the reset wrote session_id_time; a newer caller still takes it over.
+  if (!freshCall || (cursor.session_id && lastCall < time)) return no;
   // This session has made a newer orchestrator call than the bound one: it has taken over.
   const fresh = { ...cursor, session_id: sessionId, session_id_time: lastCall };
   if (fresh.windDown && fresh.windDown.session_id !== sessionId) delete fresh.windDown;
@@ -458,6 +463,8 @@ function withoutWindDown(cursor, sessionId) {
 const AFTER_COMPACT_MAX_DRAW = 9_500;
 /** Cap for the handover note's "Now" part inside that text (the queue view is cut first). */
 const AFTER_COMPACT_NOW_MAX = 4_000;
+/** HANDOVER-PRUNE-1: hard limit of the handover block (lib/queueHandover.js BLOCK_MAX), reserved in the core. */
+const AFTER_COMPACT_HANDOVER_MAX = 1_500;
 /**
  * TOKEN-17: each part of the after-compact text has its own cap (characters). The core (stop or drain state, active
  * tasks, the next decision, the owner's last messages, the away rule, the resume instruction and the pointer to the full
@@ -585,23 +592,30 @@ function questionsBlock(question, room) {
  * the owner. With automatic compaction Claude Code continues the turn by itself; after a manual /compact no turn starts
  * by itself (the SessionStart hook cannot start one), so the instruction then applies to the first message afterwards.
  */
-function resumeText(mode) {
+function resumeText(mode, { handover = false } = {}) {
   const ravenseat = require('./projectRoot.js').cliCommand();
+  // HANDOVER-PRUNE-1: with handover.json the owner's rules and notes and the last round (from queue.json) are in the
+  // Handover block right below; no free-text note to read or keep updated.
+  const step1 = handover
+    ? '  1. Read the Handover block below: the owner\'s rules and notes (handover.json) and the last round from ' +
+      `queue.json. Save a new owner instruction to remember with \`${ravenseat} handover rule "<text>"\`, a short-lived ` +
+      `item with \`${ravenseat} handover note "<text>" --until <date>\`.`
+    : `  1. Read the "Now" part of the handover note ${HANDOVER_NOTE} (below, or \`${ravenseat} handover now\`; the ` +
+      `scratchpad path and open matters are there). Run \`${ravenseat} handover archive\` first; grep the rest of the ` +
+      `note and handover-archive/ only when you need an old detail. \`${ravenseat} handover migrate\` moves it to handover.json.`;
   return [
     'RESUME NOW (first answer any owner message from before the compaction that has no answer yet; a queue the owner stopped stays stopped):',
-    `  1. Read the "Now" part of the handover note ${HANDOVER_NOTE} (below, or \`${ravenseat} handover now\`; the ` +
-      `scratchpad path and open matters are there). Run \`${ravenseat} handover archive\` first; grep the rest of the ` +
-      'note and handover-archive/ only when you need an old detail.',
+    step1,
     `  2. ${ravenseat} orchestrator pulse`,
     `  3. Receive tracks that have delivered (track-result.md exists): ${ravenseat} receive <id>. Tracks under STARTED WITHOUT ` +
       `AGENT have no agent: ${ravenseat} set <id> waiting, then they come back in step 4.`,
-    `  4. ${ravenseat} fill --scratchpad <scratchpad from the note>, and start ALL the agents it ` +
+    `  4. ${ravenseat} fill --scratchpad <scratchpad from the ${handover ? 'session' : 'note'}>, and start ALL the agents it ` +
       'lists in the same turn.',
     mode === 'auto'
       ? '  Automatic compaction: the turn continues by itself, so do this now.'
       : '  Manual /compact: no turn starts by itself, so do this in the answer to the first message afterwards, even ' +
         'if it is just "continue".',
-    '  Keep the note updated after each merge and each decision from the owner.',
+    ...(handover ? [] : ['  Keep the note updated after each merge and each decision from the owner.']),
   ].join('\n');
 }
 
@@ -684,6 +698,9 @@ function ownerQuestionsModeLine(ownerQuestions) {
  *   ownerWait.decideLine), `owner` (the owner's last messages, compactRestore.ownerBlock), `away` (the away rule) and
  *   `rescue`, then the resume instruction and a pointer to the full state. The rules, `restore`, the questions (whole
  *   entries; the rest by count and id), the "Now" part and the queue view each get their own cap after it, in that order.
+ *   `handover` (HANDOVER-PRUNE-1) = queueHandover.handoverBlock: in the core right after the resume instruction, at most
+ *   AFTER_COMPACT_HANDOVER_MAX; it replaces the active and unpushed lines. With it and no `now`, the resume step 1 points
+ *   to it instead of the free-text note.
  */
 function afterCompactText({
   show,
@@ -704,9 +721,14 @@ function afterCompactText({
   decide = null,
   owner = null,
   away = null,
+  handover = null,
 }) {
   const C = AFTER_COMPACT_CAPS;
   const str = (x) => (typeof x === 'string' ? x.trim() : '');
+  // HANDOVER-PRUNE-1: the handover block (queueHandover.handoverBlock: rules, notes and the last round from queue.json)
+  // comes right after the resume instruction inside the core, cut hard at AFTER_COMPACT_HANDOVER_MAX, so no later part
+  // can take its room. It carries the active tasks and the unpushed count, so their own lines are left out then.
+  const block = str(handover) ? clip(str(handover), AFTER_COMPACT_HANDOVER_MAX, '…') : '';
   // ---- The core (TOKEN-17): built first; every part has its own cap, so nothing after it can cut it. ----
   const core = [
     `[hook-after-compact] The session has been compacted (compaction no. ${compactions} in the session; mode: ` +
@@ -721,21 +743,23 @@ function afterCompactText({
   // IN-18: the owner's drain (queueLogic.drainLine): the stop state comes first, so no later part can lose it.
   // cicd-RV15: a long drain reason is cut in the middle, so the closing "`ravenseat resume` to start new tracks" stays.
   if (str(drain)) core.push(clipKeepTail(str(drain), C.drain));
-  if (Array.isArray(active)) core.push(activeLine(active, C.active));
+  if (Array.isArray(active) && !block) core.push(activeLine(active, C.active));
   // The next decision (ownerWait.decideLine). Whole or not at all: the hook acknowledges it only when it is in the text.
   if (str(decide) && str(decide).length <= C.decide) core.push(`Next decision: ${str(decide)}`);
   if (str(owner)) core.push(clip(str(owner), C.owner, '\n… (truncated)'));
   if (str(away)) core.push(clip(str(away), C.away, '…'));
-  core.push(resumeText(mode));
+  const handoverMode = Boolean(block) && now === undefined;
+  core.push(resumeText(mode, { handover: handoverMode }));
+  if (block) core.push(block);
   const cli = require('./projectRoot.js').cliCommand();
   core.push(
     `Full state: \`${cli} show\` (the queue), \`${cli} decide\` (every open decision with its choices), ` +
-      `\`${cli} handover now\` (the note).`,
+      (handoverMode ? `\`${cli} handover show\` (the rules and notes).` : `\`${cli} handover now\` (the note).`),
   );
   const head = core.join('\n');
   // ---- The rest, in priority order, each with its own cap inside what the core left. ----
   const modeLine = ownerQuestionsModeLine(ownerQuestions);
-  const unpushedLine = `Unpushed commits on ${base}: ${unpushed == null ? 'unknown' : unpushed}`;
+  const unpushedLine = block ? '' : `Unpushed commits on ${base}: ${unpushed == null ? 'unknown' : unpushed}`;
   const showHead = 'The queue (ravenseat show):';
   // Line breaks between the parts (at most 9) and the small fixed lines are paid before anything is shared out.
   let left = maxDraw - head.length - modeLine.length - unpushedLine.length - showHead.length - 12;
@@ -1135,6 +1159,7 @@ module.exports = {
   withoutWindDown,
   AFTER_COMPACT_MAX_DRAW,
   AFTER_COMPACT_CAPS,
+  AFTER_COMPACT_HANDOVER_MAX,
   activeTasks,
   afterCompactText,
   orchestratorRules,

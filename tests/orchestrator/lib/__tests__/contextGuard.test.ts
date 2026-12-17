@@ -687,6 +687,39 @@ describe('orchestratorBinding: who is the orchestrator', () => {
     for (const cmd of ['ravenseat show', 'ravenseat cloud start B', 'echo acq fill'])
       expect(KV.lastOrchestratorCall(line(at, cmd)), cmd).toBeNull();
   });
+
+  // HANDOVER-PRUNE-1 (verify-A item 1): these four pulse the cursor, so they bind the session too.
+  it('pulse-check, receive, resume and triage count as orchestrator calls and bind the session', () => {
+    const at = '2026-10-07T10:05:00Z';
+    const line = (cmd: string) =>
+      JSON.stringify({
+        type: 'assistant',
+        timestamp: at,
+        message: { content: [{ type: 'tool_use', name: 'Bash', input: { command: cmd } }] },
+      });
+    for (const cmd of [
+      'ravenseat pulse-check',
+      'ravenseat receive T-1',
+      'node scripts/orchestrator/queue.mjs resume T-2',
+      'ravenseat triage',
+    ]) {
+      const call = KV.lastOrchestratorCall(line(cmd));
+      expect(call, cmd).toBe(Date.parse(at));
+      const r = KV.orchestratorBinding({ cursor: cursor({ updated: at }), sessionId: 's9', lastCall: call, now: Date.parse(at) + MIN });
+      expect(r, cmd).toMatchObject({ orchestrator: true, changed: true });
+      expect(r.cursor?.session_id, cmd).toBe('s9');
+    }
+    for (const cmd of ['ravenseat receives', 'ravenseat show triage']) expect(KV.lastOrchestratorCall(line(cmd)), cmd).toBeNull();
+  });
+
+  it('a cursor with no bound session binds on any fresh call, even one older than session_id_time', () => {
+    const reset = cursor({ session_id_time: NOW });
+    const r = KV.orchestratorBinding({ cursor: reset, sessionId: 's3', lastCall: NOW - 2 * MIN, now: NOW });
+    expect(r).toMatchObject({ orchestrator: true, changed: true });
+    expect(r.cursor).toMatchObject({ session_id: 's3', session_id_time: NOW - 2 * MIN });
+    // A stale call (over the expiry) still does not bind.
+    expect(KV.orchestratorBinding({ cursor: reset, sessionId: 's3', lastCall: NOW - 3 * 60 * MIN, now: NOW }).orchestrator).toBe(false);
+  });
 });
 
 describe('queueLogic: wind-down guard and cursor', () => {
@@ -718,15 +751,13 @@ describe('queueLogic: wind-down guard and cursor', () => {
     expect(fresh.windDown).toBeUndefined();
     expect(fresh.session_id).toBeUndefined();
     expect(fresh.session_id_time).toBe(NOW + MIN);
-    // After the takeover the old session cannot bind itself with an older call.
+    // HANDOVER-PRUNE-1 (verify-A 1b): the reset cursor has no session, so a fresh call binds it even when it is older
+    // than the reset; a session with a newer call then takes it over.
+    const bound = KV.orchestratorBinding({ cursor: fresh, sessionId: 's1', lastCall: NOW - MIN, now: NOW + 2 * MIN });
+    expect(bound).toMatchObject({ orchestrator: true, changed: true });
     expect(
-      KV.orchestratorBinding({
-        cursor: fresh,
-        sessionId: 's1',
-        lastCall: NOW - MIN,
-        now: NOW + 2 * MIN,
-      }).orchestrator,
-    ).toBe(false);
+      KV.orchestratorBinding({ cursor: bound.cursor, sessionId: 's2', lastCall: NOW + MIN, now: NOW + 2 * MIN }).cursor?.session_id,
+    ).toBe('s2');
   });
 
   it('newCursor: the first fill of a loop is recorded and kept; a new session starts without it (finding #34)', () => {
@@ -976,7 +1007,8 @@ describe('hook-context.mjs and queue.mjs: the wind-down step end to end', () => 
     const ctx = out.hookSpecificOutput.additionalContext as string;
     expect(ctx).toMatch(/^\[hook-after-compact\]/);
     expect(ctx).toContain('ACTIVE');
-    expect(ctx).toMatch(/Unpushed commits on \S+: unknown/);
+    // HANDOVER-PRUNE-1: the unpushed count is in the handover block's last round now.
+    expect(ctx).toMatch(/Last round \(from queue\.json\):[\s\S]*Unpushed: unknown/);
     expect(ctx).toMatch(/RESUME/);
     expect(ctx.length).toBeLessThanOrEqual(12_000);
     expect(readCursor().windDown).toBeUndefined();
