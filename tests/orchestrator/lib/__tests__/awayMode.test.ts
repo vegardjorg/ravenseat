@@ -847,3 +847,108 @@ describe('red first AUTO-2b: no secret value in the away deny text; a broken que
     expect(fs.readFileSync(file, 'utf8')).toBe('{"ask-1": {"status": "queued"');
   });
 });
+
+// AUD-B3-4: the outside audit's away-night rows (bolk 3, B5 B6 B7 B10). Pure calls of the hook functions and the
+// library, imported in this process; no hook process is started here.
+describe('AUD-B3-4: away nights give no dialog, a busy switch file is not "at home", answered asks are not reused', () => {
+  const AW = require('../../../../plugin/scripts/orchestrator/lib/awayMode.js');
+  const tmp = (prefix: string) => {
+    const f = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+    temporary.push(f);
+    return f;
+  };
+  const hooks = async () => {
+    (globalThis as Record<string, unknown>).RAVENSEAT_HOOK_LIBRARY = true;
+    const push = await import('../../../../plugin/scripts/orchestrator/hook-push-guard.mjs');
+    const first = await import('../../../../plugin/scripts/orchestrator/hook-owner-first.mjs');
+    return { push, first };
+  };
+
+  it('B5: a critical-shaped line cut off by the time budget is queued and denied while away; at home it still asks', async () => {
+    const { push } = await hooks();
+    const seen: Array<Record<string, unknown>> = [];
+    const home = push.timeBudgetDecision('git push origin main', { text: 'T', queueAway: () => null });
+    expect(home.decision).toBe('ask');
+    const away = push.timeBudgetDecision('git push origin main', { text: 'T', queueAway: (f: Record<string, unknown>) => (seen.push(f), { id: 'ask-4' }) });
+    expect(away.decision).toBe('deny');
+    expect(away.reason).toContain('Queued for the owner as ask-4');
+    expect(seen[0]).toMatchObject({ decision: 'ask', rule: 'time-budget' });
+    // any other line is denied as before, with no queued ask; a guarded agent too
+    const other = push.timeBudgetDecision('ls -la', { text: 'T', queueAway: () => ({ id: 'ask-9' }) });
+    expect(other.decision).toBe('deny');
+    expect(other.reason).not.toContain('ask-9');
+    expect(push.timeBudgetDecision('git push origin main', { guarded: true, text: 'T', queueAway: () => ({ id: 'ask-9' }) }).decision).toBe('deny');
+    // with the real queue: away on, one queued ask holding the exact line
+    const folder = tmp('queue-away-b5-');
+    AW.writeState(folder, { on: true, by: 'owner' });
+    const line = 'git push origin main';
+    const real = push.timeBudgetDecision(line, {
+      text: 'T',
+      queueAway: (finding: object) => AW.hookAway({ cfg: {}, folder, finding, command: line, tool: 'Bash', cwd: folder, register: () => true }),
+    });
+    expect(real.decision).toBe('deny');
+    expect(real.reason).toContain('Queued for the owner as ask-1');
+    expect(AW.readAsks(folder)['ask-1']).toMatchObject({ command: line, rule: 'time-budget', status: 'queued' });
+  });
+
+  it('B6: AskUserQuestion is denied while away, also with the popup on; at home the popup setting decides', async () => {
+    const { first } = await hooks();
+    const folder = tmp('queue-away-b6-');
+    fs.writeFileSync(path.join(folder, 'queue.config.json'), JSON.stringify({ baseBranch: 'main', dataFolder: '.', ownerQuestions: { popup: true } }));
+    seedQueue(folder);
+    const before = process.env.QUEUE_FOLDER;
+    process.env.QUEUE_FOLDER = folder;
+    try {
+      const ask = () => first.ownerFirstDeny({ tool: { name: 'AskUserQuestion', input: {} }, agent: {}, cwd: folder });
+      expect(ask()).toBeNull();
+      fs.writeFileSync(path.join(folder, 'away.json'), JSON.stringify({ on: true }));
+      const d = ask();
+      expect(d).toMatchObject({ rule: 'owner-popup', reason: first.AWAY_POPUP_REASON });
+      expect(d.reason).toContain('ravenseat question');
+    } finally {
+      if (before === undefined) delete process.env.QUEUE_FOLDER;
+      else process.env.QUEUE_FOLDER = before;
+    }
+  });
+
+  it('B7: a busy away.json gets one short retry, then the last known value; never away by default', () => {
+    const folder = tmp('queue-away-b7-');
+    const busy = () => Object.assign(new Error('EBUSY: resource busy'), { code: 'EBUSY' });
+    const waits: number[] = [];
+    const wait = (ms: number) => waits.push(ms);
+    // busy once, then read: the value, after one short wait
+    let n = 0;
+    const once = () => {
+      if (n++ === 0) throw busy();
+      return { on: true };
+    };
+    expect(AW.readState(folder, { read: once, wait })).toEqual({ on: true });
+    expect(waits).toHaveLength(1);
+    // busy every time: the last value this process read (away), not "at home"
+    const always = () => {
+      throw busy();
+    };
+    expect(AW.readState(folder, { read: always, wait }).on).toBe(true);
+    // a folder never read: at home, as before (owner 17.12: no away by default)
+    expect(AW.readState(tmp('queue-away-b7n-'), { read: always, wait }).on).toBe(false);
+    // missing file: at home at once, no retry
+    waits.length = 0;
+    expect(AW.readState(tmp('queue-away-b7m-'), { wait }).on).toBe(false);
+    expect(waits).toHaveLength(0);
+  });
+
+  it('B10: an answered or clashing ask is not reused; the same line gets a new id', () => {
+    const folder = tmp('queue-away-b10-');
+    const register = () => true;
+    const line = 'ravenseat merge X --allow-guard';
+    expect(AW.queueAsk({ folder, command: line, rule: 'override-flag', cwd: folder, register })).toMatchObject({ id: 'ask-1', reused: false });
+    expect(AW.queueAsk({ folder, command: line, rule: 'override-flag', cwd: folder, register })).toMatchObject({ id: 'ask-1', reused: true });
+    // the owner answered ask-1, apply has not run yet: a new ask, not the answered one
+    seedQueue(folder, { extra: { resolved: ['ask-1'], resolutions: { 'ask-1': { answer: 'Leave it', by: 'owner' } } } });
+    expect(AW.queueAsk({ folder, command: line, rule: 'override-flag', cwd: folder, register })).toMatchObject({ id: 'ask-2', reused: false });
+    // a record whose id clashed (question 'conflict') is not reused either
+    const asks = AW.readAsks(folder);
+    AW.writeAsks(folder, { ...asks, 'ask-2': { ...asks['ask-2'], question: 'conflict' } });
+    expect(AW.queueAsk({ folder, command: line, rule: 'override-flag', cwd: folder, register }).id).toBe('ask-3');
+  });
+});

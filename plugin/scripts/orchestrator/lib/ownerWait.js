@@ -486,13 +486,22 @@ function awayLoopTick(state, { until, maxTicks = null, now = Date.now() }) {
   // UNTIL-1: pulse-check parses --until on every tick, and parseUntil rolls an HH:MM that has passed to tomorrow. A
   // recorded loop with the same clock time whose end has passed, and the given end its next day, is the same loop:
   // its recorded (first-tick) end counts, so the loop ends by time instead of starting over every tick.
-  if (state && typeof state === 'object' && (state.max_ticks ?? null) === maxTicks && rolledEnd(Date.parse(state.until), until, now))
+  // AUD-B3-4 (B8): an ENDED loop whose last sign of life is hours back is last night's; the same --until HH:MM tonight
+  // is a new loop (rolled to its next occurrence), not that loop's end, which used to stop night 2 on its first tick.
+  if (
+    state &&
+    typeof state === 'object' &&
+    (state.max_ticks ?? null) === maxTicks &&
+    rolledEnd(Date.parse(state.until), until, now) &&
+    !newNight(state, now)
+  )
     until = Date.parse(state.until);
   const untilIso = new Date(until).toISOString();
   const nowIso = new Date(now).toISOString();
   const same = state && typeof state === 'object' && state.until === untilIso && (state.max_ticks ?? null) === maxTicks;
   const base = same ? state : { started: nowIso, until: untilIso, max_ticks: maxTicks, ticks: 0 };
-  if (base.ended) return { state: base, end: String(base.ended.why ?? 'the loop has ended') };
+  // A tick of an ended loop (its cron not stopped yet) is recorded as seen, so it stays ended (newNight).
+  if (base.ended) return { state: same ? { ...base, last_tick: nowIso } : base, end: String(base.ended.why ?? 'the loop has ended') };
   const next = { ...base, ticks: (Number(base.ticks) || 0) + 1, last_tick: nowIso };
   let why = null;
   if (now >= until) why = `the time ${clockText(until)} has passed`;
@@ -509,6 +518,20 @@ function rolledEnd(prev, next, now) {
   if (!Number.isFinite(prev) || !Number.isFinite(next) || prev > now || next <= now) return false;
   const gap = next - prev;
   return gap >= 23 * 3600_000 && gap <= 25 * 3600_000 && clockText(prev) === clockText(next);
+}
+
+/** AUD-B3-4 (B8): how long an ended loop can be silent before a tick with its rolled end is a new night's loop. */
+const NEW_NIGHT_GAP_MS = 6 * 3600_000;
+
+/**
+ * Is this tick a new loop rather than a late tick of the recorded one? Only for an ended loop: its last tick (or its
+ * end) is more than NEW_NIGHT_GAP_MS back. A cron that keeps ticking after LOOP END updates last_tick, so it stays
+ * ended; night 2 starts hours after night 1 ended. A state with no readable time is never a new night (as before).
+ */
+function newNight(state, now) {
+  if (!state?.ended) return false;
+  const seen = [Date.parse(state.last_tick), Date.parse(state.ended?.at)].filter(Number.isFinite);
+  return seen.length > 0 && now - Math.max(...seen) > NEW_NIGHT_GAP_MS;
 }
 
 /** The one line pulse-check prints when the loop has ended. */

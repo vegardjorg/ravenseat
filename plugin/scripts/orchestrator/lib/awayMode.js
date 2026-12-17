@@ -96,14 +96,47 @@ function modeOf(cfg) {
 /** Is this --by the owner's (owner or theBoard, any case)? */
 const isOwnerBy = (by) => OWNER_BY.has(String(by ?? '').trim().toLowerCase());
 
-/** The switch file ({ on: false } when it is missing or unreadable). */
-function readState(folder) {
+/** AUD-B3-4 (B7): how long readState waits before its one retry of a busy or half-written switch file. */
+const STATE_RETRY_MS = 40;
+/** AUD-B3-4 (B7): the last switch value this process read, per data folder (what a read that keeps failing returns). */
+const lastStates = new Map();
+
+/** Blocks this thread for ms (a hook is synchronous); never throws. */
+function pause(ms) {
   try {
-    const j = JSON.parse(fs.readFileSync(path.join(folder, STATE_FILE), 'utf8'));
-    return j && typeof j === 'object' && !Array.isArray(j) ? { ...j, on: j.on === true } : { on: false };
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
   } catch {
-    return { on: false };
+    // error-ignored: no pause, the retry comes at once
   }
+}
+
+/** One read of the switch file: the state, or throws (ENOENT included). */
+function readStateOnce(folder) {
+  const j = JSON.parse(fs.readFileSync(path.join(folder, STATE_FILE), 'utf8'));
+  return j && typeof j === 'object' && !Array.isArray(j) ? { ...j, on: j.on === true } : { on: false };
+}
+
+/**
+ * The switch file ({ on: false } when it is missing). AUD-B3-4 (B7, owner 17.12): a busy (EBUSY, EPERM on Windows
+ * while the file is renamed into place) or half-written file gets one short retry, then the last value this process
+ * read; with none, { on: false } as before. Never "away" by default: that would hold questions in the daytime.
+ */
+function readState(folder, { read = readStateOnce, wait = pause } = {}) {
+  const key = String(folder ?? '');
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const s = read(folder);
+      lastStates.set(key, s);
+      return s;
+    } catch (e) {
+      if (e && e.code === 'ENOENT') {
+        lastStates.set(key, { on: false });
+        return { on: false };
+      }
+      if (attempt === 0) wait(STATE_RETRY_MS);
+    }
+  }
+  return lastStates.has(key) ? { ...lastStates.get(key) } : { on: false };
 }
 
 /** Runs fn under the store lock (lib/store/index.js), waiting at most waitMs. Throws when the lock is held longer. */
@@ -515,10 +548,18 @@ function writeSpent(folder, key, { floor, ids }) {
 /** Is this id spent (in ids, or at most floor)? Pure. */
 const isSpent = (spent, id) => spent.ids.includes(id) || idNumber(id) <= spent.floor;
 
-/** The open entry for this exact line (same command, tool and folder, record still bound with this key), or null. */
-function openFor(asks, command, tool = 'Bash', cwd = '', key = null) {
+/**
+ * The open entry for this exact line (same command, tool and folder, record still bound with this key), or null.
+ * AUD-B3-4 (B10): a record the owner has already answered (its id in the queue's resolved or resolutions, apply not yet
+ * run) or whose id clashed with another question (question 'conflict') is not open: the line gets a new id, so the ask
+ * is neither invisible nor re-registered into the same clash on every retry.
+ * @param {object|null} [queue] queue.json (resolved, resolutions); null skips that check
+ */
+function openFor(asks, command, tool = 'Bash', cwd = '', key = null, queue = null) {
   const same = (r) => r.command === command && String(r.tool ?? '') === String(tool ?? 'Bash') && String(r.cwd ?? '') === String(cwd ?? '');
-  for (const [id, r] of Object.entries(asks ?? {})) if (r?.status === 'queued' && same(r) && bindHolds(r, key)) return id;
+  const answered = new Set([...Object.keys(queue?.resolutions ?? {}), ...(Array.isArray(queue?.resolved) ? queue.resolved : [])]);
+  for (const [id, r] of Object.entries(asks ?? {}))
+    if (r?.status === 'queued' && r.question !== 'conflict' && !answered.has(id) && same(r) && bindHolds(r, key)) return id;
   return null;
 }
 
@@ -674,14 +715,14 @@ function queueAsk({ folder, command, tool, rule, tasks = [], cwd, why, descripti
       // Made here, under the asks lock, the first time (bindKey); no key means nothing is queued (the hook still denies).
       const key = bindKey(folder);
       if (!key) throw new Error(`away mode: ${KEY_FILE} is not a key`);
-      const open = openFor(asks, command, tool ?? 'Bash', cwd ?? '', key);
+      const queue = readQueue(folder);
+      const open = openFor(asks, command, tool ?? 'Bash', cwd ?? '', key, queue);
       if (open) {
         out = { id: open, reused: true, registered: asks[open].question === true };
         return asks;
       }
       // A spent id is never handed out again (AUTO-2d), even when the asks file and its question are gone; a missing
       // record is written now, so its floor is set before a new id exists.
-      const queue = readQueue(folder);
       const spent = readSpent(folder, key, { asks, queue });
       if (spent.rebuilt) writeSpent(folder, key, spent);
       const id = nextId(asks, [...queueIds(queue), ...spent.ids, `ask-${spent.floor}`]);

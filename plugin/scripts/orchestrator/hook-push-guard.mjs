@@ -1012,6 +1012,29 @@ export function decideShell(p, ctx = {}) {
   return out(final.decision, `push-guard: ${final.reason}`, final.rule ?? 'other', 'push', final.package ?? null);
 }
 
+/**
+ * The answer when the time budget ran out with no finding (PERM-12D): a guarded agent is denied; the main session is
+ * asked only for a critical-shaped line (lib/approvalAsk.js timeBudgetAnswer), any other line is denied. AUD-B3-4 (B5):
+ * that ask goes through away mode like every other main-session ask: queueAway (lib/awayMode.js hookAway, null at
+ * home) queues the line, and the answer is the away deny naming ask-<n> instead of a dialog no one sees.
+ * @param {string} command
+ * @param {{ guarded?: boolean, text: string, permissionMode?: string, queueAway?: (finding: object) => object|null }} o
+ * @returns {{ decision: string, reason: string }}
+ */
+export function timeBudgetDecision(command, { guarded = false, text, permissionMode, queueAway } = {}) {
+  const AA = require('./lib/approvalAsk.js');
+  const t = guarded ? { decision: 'deny', reason: text } : AA.timeBudgetAnswer(command, text);
+  if (t.decision !== 'ask' || typeof queueAway !== 'function') return t;
+  const finding = { decision: 'ask', rule: 'time-budget', reason: t.reason };
+  let away = null;
+  try {
+    away = queueAway(finding);
+  } catch {
+    away = null; // error-ignored: hookAway never throws; at home the ask stays
+  }
+  return away ? AA.forMode(finding, permissionMode, { away }) : t;
+}
+
 let input = '';
 if (!AS_LIBRARY) {
   process.stdin.setEncoding('utf8');
@@ -1095,7 +1118,18 @@ if (!AS_LIBRARY) {
       // asked only for a line that looks like a push, a deploy, a gh call or an override; any other line is denied with
       // one line to run it again (lib/approvalAsk.js timeBudgetAnswer), so a slow checkout gives no dialog.
       if (budgetOut) {
-        const t = r.guarded ? { decision: 'deny', reason: budgetText() } : require('./lib/approvalAsk.js').timeBudgetAnswer(command, budgetText());
+        // AUD-B3-4 (B5): while the owner is away the critical-shaped ask is queued and denied, as every other ask.
+        const queueAway = (finding) =>
+          require('./lib/awayMode.js').hookAway({
+            cfg: k,
+            folder: dataFolder(),
+            finding,
+            command,
+            tool: typeof p.tool?.name === 'string' ? p.tool.name : 'Bash',
+            cwd: typeof p.cwd === 'string' && p.cwd ? p.cwd : process.cwd(),
+            description: typeof p.tool.input?.description === 'string' ? p.tool.input.description : undefined,
+          });
+        const t = timeBudgetDecision(command, { guarded: r.guarded, text: budgetText(), permissionMode: p.permissionMode, queueAway });
         return void answerWith(t.decision, `push-guard: ${t.reason}`, 'time-budget');
       }
       if (heavyNote) return void writeThenExit(JSON.stringify(HK.context('PreToolUse', heavyNote)));

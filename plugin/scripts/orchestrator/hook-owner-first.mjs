@@ -102,6 +102,32 @@ function popupAllowed(cfg) {
   return onOff(cfg?.ownerQuestions?.popup, false) || !onOff(cfg?.ownerFirst?.enabled, true);
 }
 
+/**
+ * AUD-B3-4 (B6): while the owner is away (lib/awayMode.js: ravenseat away on, approvals.mode queue, or the night window)
+ * an AskUserQuestion is denied whatever ownerQuestions.popup and ownerFirst.enabled say: no one sees the popup, and a
+ * question in chat would hold the queue all night. The question goes to the owner's decide list instead.
+ */
+export const AWAY_POPUP_REASON =
+  'OWNER AWAY: no popup and no wait in chat. Register the question for the owner with ravenseat question <id> ' +
+  '(--text, --context, --recommendation, --choice ...), then go on with other work; the owner answers it in ' +
+  '/ravenseat:decide or on the board.';
+
+/** The queue's data folder for a project folder: QUEUE_FOLDER, else the config's dataFolder (default scripts/.queue). */
+function dataFolderOf(project, cfg) {
+  if (process.env.QUEUE_FOLDER) return path.resolve(process.env.QUEUE_FOLDER);
+  const own = typeof cfg?.dataFolder === 'string' && cfg.dataFolder ? cfg.dataFolder : 'scripts/.queue';
+  return path.resolve(project, own);
+}
+
+/** True when away mode is on for this project. Never throws: an error is at home (lib/awayMode.js awayFor). */
+export function ownerAway(project, cfg) {
+  try {
+    return require('./lib/awayMode.js').awayFor(cfg, dataFolderOf(project, cfg)).on === true;
+  } catch {
+    return false; // error-ignored: at home, the popup rules below decide
+  }
+}
+
 function readTail(file) {
   const fd = fs.openSync(file, 'r');
   try {
@@ -148,6 +174,7 @@ function ownerFirstDecision(p) {
   const project = p.transcript || popup ? projectWithQueue(p.cwd) : null;
   if (!project) return null;
   const cfg = readConfig(project);
+  if (popup && ownerAway(project, cfg)) return { reason: AWAY_POPUP_REASON, rule: 'owner-popup' };
   if (popup && !popupAllowed(cfg)) return { reason: POPUP_REASON, rule: 'owner-popup' };
   if (!p.transcript || process.env.RAVENSEAT_OWNER_FIRST === 'off') return null;
   const { ownerPending, isQueueStep, isQueueAgent, ackReason, ackMode } = require('./lib/clients/claude/ownerPending.js');
