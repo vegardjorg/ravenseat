@@ -51,7 +51,8 @@
   /** The priorities in display order (like queuePlan.PRIORITIES). The symbol always sits together with the text. */
   const PRIORITY = {
     now: { text: 'Now', symbol: '●' },
-    owner: { text: 'Owner', symbol: '◆' },
+    // UXD-6: plain words; the register value stays 'owner'
+    owner: { text: 'Needs decision', symbol: '◆' },
     later: { text: 'Later', symbol: '○' },
     drop: { text: 'Drop', symbol: '✕' },
   };
@@ -1510,11 +1511,13 @@
       symbol: '●',
     },
     { id: 'now-important', priority: 'now', category: 'important', text: 'Now: important', symbol: '●' },
-    { id: 'owner', priority: 'owner', category: null, text: 'Owner', symbol: '◆' },
+    { id: 'owner', priority: 'owner', category: null, text: 'Needs decision', symbol: '◆' },
     { id: 'later', priority: 'later', category: null, text: 'Later', symbol: '○' },
     { id: 'drop', priority: 'drop', category: null, text: 'Drop', symbol: '✕', folded: true },
   ];
   const MAP_COLUMN_IDS = MAP_COLUMNS.map((k) => k.id);
+  /** UXD-6: the columns hidden while the launch module (plans.launch) is off, and the column their entries show in. */
+  const HIDDEN_WITHOUT_LAUNCH = { 'now-for-prod': 'now-important' };
   /** The Now categories in the order an entry with several categories is placed (the first one it has). */
   const NOW_ORDER = ['security', 'for-prod', 'important'];
   /** The deadline band shows the next 90 days. */
@@ -1523,9 +1526,13 @@
   const DRAFT_MAX = 300;
   const REASON_MAX = 500;
 
-  /** The column from the id (null when it is unknown). */
-  function mapColumn(id) {
-    return MAP_COLUMNS.find((k) => k.id === id) ?? null;
+  /**
+   * The column from the id (null when it is unknown). With `launch: false` a hidden column gives the column its
+   * entries show in (UXD-6), so a screen reader names the column that is on screen.
+   */
+  function mapColumn(id, { launch = true } = {}) {
+    const shown = launch === false ? (HIDDEN_WITHOUT_LAUNCH[id] ?? id) : id;
+    return MAP_COLUMNS.find((k) => k.id === shown) ?? null;
   }
 
   /**
@@ -1577,7 +1584,10 @@
    * chip has the entry, whether it is moved in the draft, and the column it came from. The order in the cells is the list's.
    * @returns {{ columns: object[], rows: { oid, title, count, cells: Record<string, object[]> }[], withoutPriority: object[] }}
    */
-  function mapGrid(entries, modules = [], draft = {}) {
+  function mapGrid(entries, modules = [], draft = {}, { launch = true } = {}) {
+    // UXD-6: with the launch module off (plans.launch) there is no "Now: before prod" column; its entries show in
+    // "Now: important" (the register is not changed).
+    const shown = (id) => (launch === false ? (HIDDEN_WITHOUT_LAUNCH[id] ?? id) : id);
     const rowSequence = [...(modules ?? []).map((m) => m.oid), WITHOUT_MODULE];
     const titles = new Map((modules ?? []).map((m) => [m.oid, m.title]));
     titles.set(WITHOUT_MODULE, 'Without area');
@@ -1596,11 +1606,11 @@
         if (!rowSequence.includes(oid)) rowSequence.splice(rowSequence.length - 1, 0, oid);
         rows.set(oid, Object.fromEntries(MAP_COLUMN_IDS.map((k) => [k, []])));
       }
-      rows.get(oid)[to].push({ entry: p, moved: to !== from, from });
-      count[to] += 1;
+      rows.get(oid)[shown(to)].push({ entry: p, moved: to !== from, from });
+      count[shown(to)] += 1;
     }
     return {
-      columns: MAP_COLUMNS.map((k) => ({ ...k, count: count[k.id] })),
+      columns: MAP_COLUMNS.filter((k) => shown(k.id) === k.id).map((k) => ({ ...k, count: count[k.id] })),
       rows: rowSequence
         .filter((oid) => rows.has(oid))
         .map((oid) => {
@@ -1652,11 +1662,16 @@
     return out;
   }
 
-  /** The neighbor column to the left (-1) or right (+1), or null at the edge (the keyboard). */
-  function columnNeighbor(id, direction) {
-    const i = MAP_COLUMN_IDS.indexOf(id);
+  /**
+   * The neighbor column to the left (-1) or right (+1), or null at the edge (the keyboard). With `launch: false` the
+   * hidden "Now: before prod" column is skipped (UXD-6).
+   */
+  function columnNeighbor(id, direction, { launch = true } = {}) {
+    const ids = launch === false ? MAP_COLUMN_IDS.filter((k) => !HIDDEN_WITHOUT_LAUNCH[k]) : MAP_COLUMN_IDS;
+    const here = launch === false ? (HIDDEN_WITHOUT_LAUNCH[id] ?? id) : id;
+    const i = ids.indexOf(here);
     if (i < 0) return null;
-    return MAP_COLUMN_IDS[i + (direction < 0 ? -1 : 1)] ?? null;
+    return ids[i + (direction < 0 ? -1 : 1)] ?? null;
   }
 
   /**

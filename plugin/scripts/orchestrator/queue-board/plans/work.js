@@ -908,7 +908,8 @@
     } else if (t.type === 'priority') {
       // UXD-6: 1 to 4 do nothing on Plan entries. They answer an Inbox proposal on the Roadmap, where the proposal
       // block (and its Undo) is drawn; Plan entries draws no such block, so they never accept or change a priority
-      // here. The priority is set in the row menu.
+      // here. The priority is set in the row menu; a short hint says so.
+      if (rowId) h.message('1 to 4 answer Inbox proposals on the Roadmap. Set the priority in the row menu.');
       return;
     } else if (t.type === 'copy') {
       e.preventDefault();

@@ -214,10 +214,14 @@
   const REMOVED_SURFACES = new Set(['decision']);
   const surfaceOn = (id) => !REMOVED_SURFACES.has(id) && (!SURFACE_FEATURE[id] || featureOn(SURFACE_FEATURE[id]));
   const legalOn = () => featureOn('plans.legal');
-  /** Opens the app's Decisions room (the tab board/decide.js draws). */
-  function openDecisions() {
+  /**
+   * Opens the app's Decisions room (board/decide.js), on the question `id` when given: decide.js takes the card key
+   * `decide:<id>` (as graph.js does). Without decide.js's openDecisions the tab is clicked.
+   */
+  function openDecisions(id) {
     if (isPlans()) useState({ ...s.state, room: 'queue' });
-    $('show-decisions')?.click();
+    if (typeof window.openDecisions === 'function') window.openDecisions(id ? `decide:${id}` : undefined);
+    else $('show-decisions')?.click();
   }
   function decisionsLink() {
     if (!$('show-decisions')) return null;
@@ -241,7 +245,8 @@
     }));
   }
   /** The word for a priority: "Owner" reads "Needs decision" (UXD-6, plain words); the rest as V.PRIORITY. */
-  const priText = (val) => (val === 'owner' ? 'Needs decision' : (V.PRIORITY[val]?.text ?? val ?? 'unknown'));
+  // The owner priority reads "Needs decision" in V.PRIORITY itself (UXD-6), so every place says the same.
+  const priText = (val) => V.PRIORITY[val]?.text ?? val ?? 'unknown';
   /** The Now categories of a plan in words; "before prod" only with plans.launch on (UXD-6). '' when none. */
   const catText = (p) =>
     (p.now_category ?? [])
@@ -818,7 +823,7 @@
     featureOn: (name) => featureOn(name),
     legalOn,
     // UXD-6: owner questions are answered in the app's Decisions room (overview.js, legal.js through the helpers below)
-    openDecisions: () => openDecisions(),
+    openDecisions: (id) => openDecisions(id),
     copy,
     copyButton,
     cliChip,
@@ -1565,7 +1570,7 @@
       'span',
       { class: `plans-pri pri-${p.priority}` },
       el('span', { class: 'plans-pri-symbol', 'aria-hidden': 'true', text: v.symbol }),
-      el('span', { text: `${V.PRIORITY[p.priority] ? priText(p.priority) : v.text}${cat}` }),
+      el('span', { text: `${v.text}${cat}` }),
     );
   }
 

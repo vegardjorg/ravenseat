@@ -178,6 +178,20 @@ describe('1. plans.legal and plans.launch off: no legal or launch surface, filte
     expect(on.querySelector('.plans-middle .plans-entry[data-entry="PL-NOW"] .plans-pri > span:last-child')?.textContent).toBe('Now · before prod');
   });
 
+  it('the Priority map has no "Now: before prod" column with plans.launch off; its plan sits under Now: important', async () => {
+    const r = await room('?room=plans&surface=entries&show=map', OFF);
+    const table = r.querySelector('table.map') as HTMLTableElement;
+    expect(table).not.toBeNull();
+    const heads = [...table.querySelectorAll('thead th')].map((x) => (x.textContent ?? '').replace(/\d+$/, ''));
+    expect(heads.some((x) => /before prod/i.test(x))).toBe(false);
+    expect(heads.some((x) => /Needs decision/.test(x))).toBe(true);
+    expect(table.querySelector('[data-column="now-for-prod"]')).toBeNull();
+    expect(table.querySelector('[data-column="now-important"]')?.textContent).toContain('PL-NOW');
+    expect(table.textContent).not.toMatch(/before prod/i);
+    const on = await room('?room=plans&surface=entries&show=map', { 'plans.legal': true, 'plans.launch': true });
+    expect(on.querySelector('table.map thead')?.textContent).toMatch(/Now: before prod/);
+  });
+
   it('with plans.legal on the Legal tab and the row mark are back', async () => {
     const r = await room('?room=plans&surface=entries&entry=PL-HEALTH&tab=legal', { 'plans.legal': true, 'plans.launch': true });
     const detailTabs = [...r.querySelectorAll('.plans-tabs [role="tab"]')].map((b) => (b.textContent ?? '').replace(/\d+$/, ''));
@@ -239,8 +253,16 @@ describe('2. no Decisions tab of its own; 1 to 4 do the same kind of thing every
     document.getElementById('show-decisions')!.addEventListener('click', () => (opened += 1));
     const answer = r.querySelector('[data-focus="answer:owner:SP-1"]') as HTMLButtonElement;
     expect(answer).not.toBeNull();
+    // without board/decide.js the Decisions tab is clicked
     answer.click();
     expect(opened).toBe(1);
+    // with it, the room opens on the question's card (decide.js card key decide:<id>)
+    const again = await room('?room=plans&surface=overview', OFF, { ...PAYLOAD, decisions });
+    const keys: unknown[] = [];
+    (window as Any).openDecisions = (key: unknown) => keys.push(key);
+    (again.querySelector('[data-focus="answer:owner:SP-1"]') as HTMLButtonElement).click();
+    delete (window as Any).openDecisions;
+    expect(keys).toEqual(['decide:SP-1']);
     expect(new URLSearchParams(location.search).get('surface')).not.toBe('decision');
     expect(fs.readFileSync(path.join(CLIENT, 'plans', 'overview.js'), 'utf8')).not.toMatch(/surface: 'decision'/);
   });

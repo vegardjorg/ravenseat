@@ -500,7 +500,7 @@
           : null,
         h.el('span', { class: 'jb-entry', text: x.entry }),
       ),
-      h.copyButton(V.legalLine(x, d), `Copy the start line for ${x.id}`),
+      // UXD-6: no Copy per row; the detail panel copies the start line.
     );
   }
 
@@ -553,7 +553,6 @@
           ? h.el('span', { class: 'jb-age', text: window.QueueDecisions?.daysOpenText(x.days_open) ?? '' })
           : null,
       ),
-      h.copyButton(V.ownerLine(x, d), `Copy the start line for ${x.id}`),
     );
   }
 
@@ -1245,7 +1244,7 @@
             text: `${x.id} ${x.text ?? ''}`,
             'data-focus': `launch-sp:${x.id}`,
             // UXD-6: Plans has no Decisions tab; owner questions open in the app's Decisions room
-            onclick: () => (h.openDecisions ? h.openDecisions() : go({ surface: 'decision', sp: x.id })),
+            onclick: () => (h.openDecisions ? h.openDecisions(x.id) : go({ surface: 'decision', sp: x.id })),
           }),
           h.el(
             'span',

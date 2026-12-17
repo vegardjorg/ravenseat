@@ -258,7 +258,7 @@
           x.deadline ? `deadline ${x.deadline}${x.urgent ? ' (urgent)' : ''}` : null,
         ],
         // UXD-6: Plans has no Decisions tab of its own; the owner question opens in the app's Decisions room.
-        onOpen: () => h.openDecisions?.(),
+        onOpen: () => h.openDecisions?.(x.id),
       }),
     );
   }
@@ -313,7 +313,7 @@
                   'data-focus': `answer:${x.type}:${x.id}`,
                   onclick: () =>
                     x.type === 'owner'
-                      ? h.openDecisions?.()
+                      ? h.openDecisions?.(x.id)
                       : h.use({ surface: 'jur', jur: x.id }, { scroll: true }),
                 }),
               ),

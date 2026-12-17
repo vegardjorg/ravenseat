@@ -31,6 +31,8 @@
   // localStorage: the deadline band is open. UXD-6: closed by default (a pill with the count), so it is a new key; the
   // old key stored "closed" and is no longer read.
   const BAND_STORAGE = 'queue-board-plans-deadline-band-open';
+  // UXD-6: with plans.launch off the map has no "Now: before prod" column (V.mapGrid, V.columnNeighbor).
+  const cols = () => ({ launch: window.QueueFeatures?.on?.('plans.launch') !== false });
 
   const k = {
     draft: readDraft(),
@@ -174,11 +176,11 @@
       e.preventDefault();
       if (k.boosted?.id === id) {
         k.boosted = null;
-        si(`${id} released in ${V.mapColumn(now)?.text ?? now}.`);
+        si(`${id} released in ${V.mapColumn(now, cols())?.text ?? now}.`);
       } else {
         k.boosted = { id, oid, from: now };
         si(
-          `${id} is lifted from ${V.mapColumn(now)?.text ?? now}. Move with left and right arrow, release with space, cancel with Esc.`,
+          `${id} is lifted from ${V.mapColumn(now, cols())?.text ?? now}. Move with left and right arrow, release with space, cancel with Esc.`,
         );
       }
       h.draw({ focus: `chip:${id}` });
@@ -189,7 +191,7 @@
       const from = k.boosted.from;
       k.boosted = null;
       move(h, p, from, { draw: false });
-      si(`Cancelled. ${id} is in ${V.mapColumn(from)?.text ?? from}.`);
+      si(`Cancelled. ${id} is in ${V.mapColumn(from, cols())?.text ?? from}.`);
       h.draw({ focus: `chip:${id}` });
       return;
     }
@@ -197,15 +199,15 @@
       e.preventDefault();
       const direction = e.key === 'ArrowLeft' ? -1 : 1;
       if (k.boosted?.id === id) {
-        const to = V.columnNeighbor(now, direction);
+        const to = V.columnNeighbor(now, direction, cols());
         if (!to) return;
         move(h, p, to, { draw: false });
-        si(`${id} in ${V.mapColumn(to).text}.`);
+        si(`${id} in ${V.mapColumn(to, cols()).text}.`);
         h.draw({ focus: `chip:${id}` });
         return;
       }
       // Not lifted: focus to the first chip in the neighbor cell in the same row (skips empty cells).
-      let col = V.columnNeighbor(now, direction);
+      let col = V.columnNeighbor(now, direction, cols());
       while (col) {
         const template = document.querySelector(
           `.map-cell[data-row="${CSS.escape(oid)}"][data-column="${col}"] .map-chip`,
@@ -214,7 +216,7 @@
           template.focus();
           return;
         }
-        col = V.columnNeighbor(col, direction);
+        col = V.columnNeighbor(col, direction, cols());
       }
       return;
     }
@@ -250,7 +252,7 @@
       k.draft = clean;
       saveDraft();
     }
-    const web = V.mapGrid(match, d.modules, k.draft);
+    const web = V.mapGrid(match, d.modules, k.draft, cols());
     const columns = web.columns.filter((x) => !x.folded || k.dropOpen);
     const drop = web.columns.find((x) => x.id === 'drop');
     siEl = el('p', { class: 'hidden-for-eye', 'aria-live': 'assertive' });
@@ -443,7 +445,7 @@
     const p = b.entry;
     const isSelected = selected?.id === p.id;
     const boosted = k.boosted?.id === p.id;
-    const from = b.moved ? V.mapColumn(b.from) : null;
+    const from = b.moved ? V.mapColumn(b.from, cols()) : null;
     // UXD-6: with plans.launch off the "before prod" category is not named
     const also =
       p.priority === 'now' && (p.now_category ?? []).length > 1 && !b.moved

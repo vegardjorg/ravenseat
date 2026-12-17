@@ -448,12 +448,8 @@
           h.el(
             'tr',
             {},
+            // UXD-6: no Copy column; the start line is copied from the detail panel.
             ...col.map((k) => h.el('th', { scope: 'col', text: k })),
-            h.el(
-              'th',
-              { scope: 'col' },
-              h.el('span', { class: 'hidden-for-eye', text: 'Copy' }),
-            ),
           ),
         ),
         h.el('tbody', {}, ...g.documents.map((x) => rowEl(h, x, selected))),
@@ -526,7 +522,6 @@
           : '–',
       ),
       h.el('td', {}, x.priority ? h.priEl(x) : '–'),
-      h.el('td', {}, h.copyButton(V.docLine(x), `Copy the start line for ${x.id}`)),
     );
   }
 
