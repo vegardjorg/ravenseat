@@ -6,6 +6,8 @@ import { describe, expect, it } from 'vitest';
 /* eslint-disable @typescript-eslint/no-require-imports, @typescript-eslint/no-explicit-any */
 const RAR = require('../../../../plugin/scripts/orchestrator/lib/reentryAutoResume.js') as any;
 const RI = require('../../../../plugin/scripts/orchestrator/lib/reviewIdle.js') as any;
+const ER = require('../../../../plugin/scripts/orchestrator/lib/errorRoute.js') as any;
+const DC = require('../../../../plugin/scripts/orchestrator/lib/doneCheck.js') as any;
 
 const NOW = Date.parse('2026-12-17T12:00:00.000Z');
 const iso = (ms: number) => new Date(ms).toISOString();
@@ -158,6 +160,10 @@ describe('REENTRY-AUTO-RESUME-1: the pulse refuses and keeps the REENTRY CONFLIC
     const h = harness(atCap);
     RAR.runStep(atCap, h.d);
     expect(h.calls.map((c) => c[0])).toEqual(['resume']);
+    // ERR-ROUTE-MC-1: resume (cli/run.mjs) computes its causes with ER.resumeCauses; for the same task they give the
+    // same route the pulse used, so the prepared round is not refused with exit 8.
+    const o0 = task('A', { resumed: [1, 2, 3].map((round) => ({ round, reason: 'fix' })) });
+    expect(DC.fixCap(o0, { tasks: [o0] }, {}, { causes: ER.resumeCauses(o0) })).toMatchObject({ allowed: true, route: 'fix-round' });
     const hard = { tasks: [task('A', { resumed: Array.from({ length: 8 }, (_, i) => ({ round: i + 1, reason: 'fix' })) })] };
     const h2 = harness(hard);
     const r = RAR.runStep(hard, h2.d);

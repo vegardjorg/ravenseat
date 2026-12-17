@@ -24,6 +24,9 @@ const ER = require('../../../../plugin/scripts/orchestrator/lib/errorRoute.js') 
   plateauRoute: (causes: unknown[], x: { used: number; cfg?: object }) => Decision;
   deliveryRoute: (o: object, x?: object) => { route: string; classes: string[]; action: string | null } | null;
 };
+const DC = require('../../../../plugin/scripts/orchestrator/lib/doneCheck.js') as {
+  fixCap: (o: object, queue: object, cfg?: object, x?: { causes?: unknown[] }) => Record<string, unknown>;
+};
 /* eslint-enable @typescript-eslint/no-require-imports */
 
 describe('classify and route: each class both ways', () => {
@@ -142,6 +145,24 @@ describe('the causes on a task and the delivery route', () => {
     expect(ER.resumeCauses({ id: 'A' }, { cause: 'gate-red' }).map((x) => ER.classify(x))).toEqual(['code']);
     expect(ER.resumeCauses({ id: 'A', done_check: { ok: false } }, { from: ['done_when'] })).toHaveLength(1);
     expect(ER.classify({ source: 'merge-conflict' })).toBe('code');
+  });
+
+  it('ERR-ROUTE-MC-1: an open merge conflict on the task is a code cause of the resume, once; fixCap at the cap allows the round', () => {
+    const mc = { source: 'reentry', tip_sha: 'abc', files: [{ file: 'src/a.js' }] };
+    const resumed = [1, 2, 3].map((round) => ({ round, reason: 'fix' }));
+    const o = { id: 'A', merge_conflict: mc, resumed };
+    const causes = ER.resumeCauses(o);
+    expect(causes).toEqual([{ source: 'merge-conflict' }]);
+    expect(causes.map((x) => ER.classify(x))).toEqual(['code']);
+    // With other causes it is added once, after them; no conflict record (deleted once resolved), no cause.
+    expect(ER.resumeCauses(o, { cause: 'gate-red' })).toEqual([{ source: 'gate' }, { source: 'merge-conflict' }]);
+    expect(ER.resumeCauses({ id: 'A' })).toEqual([]);
+    expect(ER.resumeCauses({ id: 'A', merge_conflict: null })).toEqual([]);
+    // At the cap (3 of 3) the merge conflict is code, so the round goes on; without it there is no cause and resume asks.
+    const cap = DC.fixCap(o, { tasks: [o] }, {}, { causes });
+    expect(cap).toMatchObject({ reached: true, allowed: true, route: 'fix-round', classes: ['code'] });
+    const bare = { id: 'A', resumed };
+    expect(DC.fixCap(bare, { tasks: [bare] }, {}, { causes: ER.resumeCauses(bare) })).toMatchObject({ allowed: false, route: 'owner' });
   });
 
   it('the plateau goes on for code and ci below the hard ceiling, asks otherwise', () => {
