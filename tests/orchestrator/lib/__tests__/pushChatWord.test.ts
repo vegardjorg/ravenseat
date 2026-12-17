@@ -155,6 +155,12 @@ describe('chatWordCi (is CI green on a tip the word pushed)', () => {
     expect(CW.chatWordCi({ ...base, ciState: { current: { sha: TIP2, status: 'red' }, history: [{ sha: TIP2, status: 'green' }] } })).toBe('open');
     expect(CW.chatWordCi({ ...base, ciRows: [{ event: 'gate', sha: TIP1, verdict: 'green' }] })).toBe('open');
   });
+  it('KS-S31 tests L1: a red row followed by a green one on a pushed tip is green, in either order', () => {
+    const red = { event: 'ciWatch', sha: TIP1, verdict: 'red' };
+    const green = { event: 'ciWatch', sha: TIP1, verdict: 'green' };
+    expect(CW.chatWordCi({ ...base, ciRows: [red, green] })).toBe('green');
+    expect(CW.chatWordCi({ ...base, ciRows: [green, red] })).toBe('green');
+  });
   it('fix round 3: push.ciWatchTimeoutMin is clamped to 6 h', () => {
     expect(CW.ciWatchSetup({ push: { ciWatch: 'github', ciWatchTimeoutMin: 99_999 } }).timeoutMin).toBe(360);
     expect(CW.ciWatchSetup({ push: { ciWatch: 'github', ciWatchTimeoutMin: 45 } }).timeoutMin).toBe(45);
