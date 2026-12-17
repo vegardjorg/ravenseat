@@ -31,15 +31,17 @@ then start.
 
 ## 2. One difference at a time
 
-For each difference, in order, ask with **AskUserQuestion** (one question per call, never a batch):
+For each difference, in order, ask ONE numbered question in chat (plain text, never a batch), then end the turn and
+wait for the owner's answer. (A popup with AskUserQuestion works only with `ownerQuestions.popup` on; off, the
+default, the hook denies it.) The question:
 - **question:** `<title> (<key>): now <nowText>`, then on new lines `Recommendation: <suggestText>` and
   `Why: <because>`, then `Command: <command>`.
-- **options**, in this order:
+- **numbered options**, in this order:
   1. `Set it to <suggestText> (Recommended)`;
   2. `Keep <nowText>` (nothing is written);
   3. `Stop` (end the walk now).
 
-The owner can type another value in the free-text field; then show the command with that value
+The owner can answer with another value instead; then show the command with that value
 (`ravenseat settings set <key> <value> --via advise`) and ask once to confirm before running it.
 
 Then act on the answer:
