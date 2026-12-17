@@ -176,6 +176,7 @@ function closePanel(o) {
   t.taskForm = null;
   panelMoreFor = null;
   qaCommentFor = null;
+  qaDraft = '';
   panel.hidden = true;
   background.hidden = true;
   panelChanges++;
@@ -380,6 +381,8 @@ const PANEL_MISSION_STORAGE = 'queue-board-panel-mission';
 let panelMissionOpen = store.getItem(PANEL_MISSION_STORAGE) === 'open';
 let panelMoreFor = null;
 let qaCommentFor = null;
+// The QA deviation text being written, kept across redraws (polling) for the card in qaCommentFor.
+let qaDraft = '';
 
 /** The short status word for the header pill (the long one is its tooltip). */
 function statusWord(k, col) {
@@ -947,13 +950,8 @@ function actionsFor(k, col) {
       autocomplete: 'off',
       placeholder: k.branch,
     });
+    // Main: Completed in cloud. Behind More: another branch name, Cancel cloud and the package.
     main.push(
-      el(
-        'div',
-        { class: 'field' },
-        el('label', { for: 'cloud-branch', text: 'Branch the cloud pushed (empty = ' + k.branch + ')' }),
-        branch,
-      ),
       el('button', {
         type: 'button',
         class: 'button button-filled',
@@ -964,6 +962,14 @@ function actionsFor(k, col) {
             `${k.id} is completed in the cloud and waiting for merge`,
           ),
       }),
+    );
+    box.append(
+      el(
+        'div',
+        { class: 'field' },
+        el('label', { for: 'cloud-branch', text: 'Branch the cloud pushed (empty = ' + k.branch + ')' }),
+        branch,
+      ),
       el('button', {
         type: 'button',
         class: 'button button-outline',
@@ -1118,6 +1124,7 @@ function qaButtons(k) {
       'aria-expanded': String(open),
       title: 'Write what is wrong, and where; a fix task is added to the queue',
       onclick: () => {
+        if (!open) qaDraft = ''; // a fresh box for a newly opened card
         qaCommentFor = open ? null : k.id;
         drawPanel(true);
         if (!open) panel.querySelector('#qa-text')?.focus();
@@ -1126,6 +1133,10 @@ function qaButtons(k) {
   );
   if (!open) return out;
   const text = el('textarea', { id: 'qa-text', rows: 3 });
+  text.value = qaDraft;
+  text.addEventListener('input', () => {
+    qaDraft = text.value;
+  });
   out.push(
     el('div', { class: 'field' }, el('label', { for: 'qa-text', text: 'What is wrong, and where?' }), text),
     el('button', {
@@ -1136,6 +1147,7 @@ function qaButtons(k) {
         const s = text.value.trim();
         if (!s) return message('Write what is wrong, and where.', true);
         qaCommentFor = null;
+        qaDraft = '';
         action({ type: 'qa-deviation', id: k.id, text: s }, `${k.id}: QA deviation, fix task added to the queue`);
       },
     }),

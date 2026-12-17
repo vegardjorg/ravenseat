@@ -52,6 +52,8 @@ const queue = {
     task('EX-5', { batched: true }),
     task('EX-6', { batched: true }),
     task('EX-7', { status: 'review', delivered: iso, started: iso }),
+    task('EX-8', { status: 'picked', picked_by: 'cloud', started: iso }),
+    task('EX-9', { status: 'done', delivered: iso, started: iso, done: iso, qa_status: 'waiting', labels: ['visual'] }),
   ],
   projects: { ex: { title: 'Example', prefixes: ['EX-'] } },
   areas: {},
@@ -72,6 +74,8 @@ Object.assign(row('EX-3'), {
   merge_conflict: { files: ['src/a.ts', 'src/b.ts'] },
 });
 Object.assign(row('EX-7'), { reviews: { done: 1, total: 2, missing: ['security'], high: [{ type: 'security', H: 1 }] } });
+Object.assign(row('EX-8'), { in_cloud: true, branch: 'queue/EX-8' });
+Object.assign(row('EX-9'), { qa_status: 'waiting' });
 const state = { version: 'v1', data };
 
 const calls: { path: string; body: any }[] = [];
@@ -227,6 +231,37 @@ describe('UXD-2 the side panel', () => {
     expect(blockers.textContent).toContain('the input is not checked');
     expect(at(panel, '.panel-blockers')).toBeLessThan(at(panel, '.panel-actions'));
     expect(texts(panel, '.panel-actions > .mark-actions button')).toContain('Put on hold (review)');
+  });
+
+  it('a cloud session task keeps one main button; the branch field and Cancel cloud are behind More', async () => {
+    (document.querySelector('.summary[data-id="EX-8"] .summary-button') as HTMLElement).click();
+    await flush();
+    const panel = document.getElementById('panel') as HTMLElement;
+    const row = panel.querySelector('.panel-actions') as HTMLElement;
+    expect(texts(row, ':scope > button')).toContain('Completed in cloud');
+    expect(texts(row, ':scope > button')).not.toContain('Cancel cloud');
+    expect(row.querySelector(':scope > .field')).toBeNull();
+    const more = row.querySelector('details.panel-more') as HTMLElement;
+    expect(texts(more, 'button')).toContain('Cancel cloud');
+    expect(more.querySelector('#cloud-branch')).not.toBeNull();
+  });
+
+  it('a QA deviation draft survives a redraw', async () => {
+    (document.querySelector('.summary[data-id="EX-9"] .summary-button') as HTMLElement).click();
+    await flush();
+    const panel = document.getElementById('panel') as HTMLElement;
+    expect(panel.querySelector('#qa-text')).toBeNull();
+    const toggle = [...panel.querySelectorAll('button')].find((b) => b.textContent === 'QA deviation') as HTMLElement;
+    toggle.click();
+    await flush();
+    const box = panel.querySelector('#qa-text') as HTMLTextAreaElement;
+    box.value = 'The badge overlaps the title';
+    box.dispatchEvent(new Event('input'));
+    // A redraw of the same card (as a poll does): the panel is built again from scratch.
+    (document.querySelector('.summary[data-id="EX-9"] .summary-button') as HTMLElement).click();
+    await flush();
+    expect(panel.querySelector('#qa-text')).not.toBe(box);
+    expect((panel.querySelector('#qa-text') as HTMLTextAreaElement).value).toBe('The badge overlaps the title');
   });
 
   it('the reviews signal reads "1/2 reviews · 1 critical" when merge stops on it', () => {

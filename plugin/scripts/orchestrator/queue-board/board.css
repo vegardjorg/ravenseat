@@ -1756,6 +1756,94 @@ a.issue-link:hover {
   overflow-wrap: anywhere;
 }
 
+/* UXD-2: the side panel reads top down. The header's meta line (status pill, project, size, plan and issue), then
+   the blockers with their own actions (hold, block, QA), then the main row: 2-3 buttons and "More" for the rest. */
+.panel-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--distance-xs) var(--distance-sm);
+  margin: var(--distance-xs) 0 0;
+  font-size: var(--text-sm);
+  color: var(--color-on-surface-variant);
+}
+
+.panel-meta .panel-status {
+  font-weight: 600;
+}
+
+.panel-blockers {
+  margin: var(--distance-md) 0 0;
+}
+
+.panel-blockers .facts {
+  margin: 0 0 var(--distance-sm);
+}
+
+/* The blockers' action row sits right above the main row: one line between them, not two. */
+.panel-blockers .actions {
+  border-bottom: 0;
+}
+
+.panel-actions {
+  margin-top: var(--distance-md);
+}
+
+.panel-blockers + .panel-actions {
+  margin-top: 0;
+}
+
+/* "More": a closed fold whose summary looks like a secondary button (no disclosure marker, the label centered) at the
+   end of the row; open, it takes the whole width with its group under the button. */
+.panel-more {
+  flex: 0 0 auto;
+}
+
+.panel-more[open] {
+  flex: 1 1 100%;
+}
+
+.panel-more > summary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  list-style: none;
+}
+
+.panel-more > summary::-webkit-details-marker {
+  display: none;
+}
+
+.panel-more > summary::marker {
+  content: '';
+}
+
+.panel-more-items {
+  display: flex;
+  flex: 1 1 100%;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: var(--distance-sm);
+  padding: var(--distance-sm) 0 0;
+}
+
+.panel-more-group {
+  display: flex;
+  flex: 1 1 100%;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: var(--distance-sm);
+  margin: 0;
+  padding: var(--distance-sm) var(--distance-md) var(--distance-md);
+  border: 1px solid var(--color-outline-variant);
+  border-radius: var(--radius-lg);
+}
+
+.panel-more-group legend {
+  padding: 0 var(--distance-xs);
+  font-weight: 600;
+}
+
 /* The button levels (one look per job, so the main action stands out and the rest stays calm):
    - primary .button-filled: filled primary, at most one per view or dialog;
    - secondary .button-outline and .button-muted: the card surface, a 1 px outline, the plain text color;
@@ -4169,7 +4257,7 @@ body.room-plans .status-line {
 
 /* ---- Multi-select, the selection menu, the bulk action dialog and "Undo" ---- */
 
-/* The checkbox on the card: always visible on a card that can be selected, so selecting is not hidden behind a hover.
+/* The checkbox on the card: on every card that can be selected (on a mouse it fades in on hover or focus, UXD-2 below).
    It is absolutely positioned in the card's left padding with room to the card edge (the box is centered in its target),
    and the header of a markable card makes room for it, so it never touches the id. On a mouse the target is 24 x 36 px
    (WCAG 2.2 target size); on touch it is 44 px with wider room (see @media (hover: none) below). */
@@ -4198,6 +4286,14 @@ body.room-plans .status-line {
 /* The card padding is 12 px, so the header keeps the id 32 px from the card edge, clear of the 4 + 24 px checkbox. */
 .summary[data-markable] .summary-header {
   padding-left: calc(var(--distance-md) + var(--distance-xs));
+}
+
+/* UXD-2: a calm card on a mouse. The checkbox shows on hover, on keyboard focus inside the card, on a marked card and
+   while the selection line is open; it keeps its place (opacity only), so nothing moves. Touch keeps it visible. */
+@media (hover: hover) {
+  body:not(.with-option-line) .summary[data-markable]:not(:hover):not(:focus-within):not(.marked) .mark-box {
+    opacity: 0;
+  }
 }
 
 @media (hover: none) {
