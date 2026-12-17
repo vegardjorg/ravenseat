@@ -143,6 +143,9 @@ function action(ctx, b, c) {
     }
     return run(['cloud', 'set', key, value], `cloud set ${key} ${value}`);
   }
+  // UXD-1: the Review header's Lift merge hold and the drain badge's Resume queue.
+  if (type === 'merges-lift') return run(['pause', '--merges', '--off'], 'pause --merges --off');
+  if (type === 'queue-resume') return run(['resume'], 'resume (drain lifted)');
   const id = idOrNull(b.id);
   if (!id) return no('invalid id');
   if (type === 'decide-seen') return run(['decide', '--seen', id, '--by', 'owner'], 'decide --seen ' + id);
@@ -214,6 +217,11 @@ function action(ctx, b, c) {
   if (type === 'release') return run(['release', id], `release ${id}`);
   if (type === 'qa-ok') return run(['qa', 'ok', id, '--by', 'owner'], `qa ok ${id}`);
   if (type === 'approve') return run(['approve', id, '--by', 'owner'], `approve ${id}`);
+  // UXD-1: the panel's review hold, Unhold and Clear block. A secret-found block is closed only in the terminal.
+  if (type === 'review-hold') return run(['park', id, '--by', 'theBoard'], 'park ' + id + ' (review hold)');
+  if (type === 'review-continue') return run(['continue', id, '--by', 'theBoard'], 'continue ' + id + ' (review hold)');
+  if (type === 'unhold') return run(['edit', id, '--unhold', '--by', 'theBoard'], 'edit ' + id + ' --unhold');
+  if (type === 'unblock') return L.openBlockOf(o)?.code === 'secret-found' ? no('a secret-found block is closed in the terminal (ravenseat unblock), never from the board') : run(['unblock', id], 'unblock ' + id);
   if (type === 'track-answer') {
     const text = cleanText(b.text, 2000);
     if (!text) return no('write your answer');
