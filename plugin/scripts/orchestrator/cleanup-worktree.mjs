@@ -58,8 +58,21 @@ const links = () => trackLinks(config().sharedLinks);
 
 const WIN = process.platform === 'win32';
 
+const T = require('./lib/tidy.js');
+
+/** The longest one git call may take (B7-TIDY-SWEEP-SAFE: a hanging git no longer holds the pulse's sweep). */
+const GIT_TIMEOUT_MS = 120_000;
+
 function git(args, cwd) {
-  const r = spawnSync('git', args, { cwd, encoding: 'utf8', maxBuffer: 256 << 20 });
+  // windowsHide: no console window per call; GIT_OPTIONAL_LOCKS=0: git status does not rewrite the index.
+  const r = spawnSync('git', args, {
+    cwd,
+    encoding: 'utf8',
+    maxBuffer: 256 << 20,
+    windowsHide: true,
+    timeout: GIT_TIMEOUT_MS,
+    env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' },
+  });
   return { ok: r.status === 0, out: (r.stdout || '').trim(), error: (r.stderr || '').trim() };
 }
 
@@ -253,8 +266,12 @@ export function removeFolderTree(p) {
   fs.rmSync(p, { recursive: true, force: true, maxRetries: 3, retryDelay: 200 });
 }
 
-/** Folder links inside `root` that point OUT of root. Never follows links. Unreadable folders are reported (unknown = unsafe). */
-export function findOutLinks(root) {
+/**
+ * Folder links inside `root` that point OUT of root. Never follows links. Unreadable folders are reported (unknown = unsafe).
+ * `allow`: absolute paths of links that are not reported (the shared links, which removeTrackLinks unlinks as links).
+ */
+export function findOutLinks(root, { allow = [] } = {}) {
+  const allowed = new Set(allow.map((p) => path.resolve(p).toLowerCase()));
   const out = [];
   const unreadable = [];
   const stack = [root];
@@ -276,6 +293,7 @@ export function findOutLinks(root) {
         continue;
       }
       if (st.isSymbolicLink()) {
+        if (allowed.has(path.resolve(p).toLowerCase())) continue;
         let measure = null;
         let isFolder = false;
         try {
@@ -302,63 +320,21 @@ function gitdirFor(wt) {
   }
 }
 /**
- * Last activity: the worktree root (changed when prepare-track creates the links) and HEAD/logs/HEAD (changed on checkout and
- * commit). NOT the index or the git folder itself: a plain `git status` (also our own dry run and queue-takeover.mjs) rewrites them,
- * and then all worktrees would look new for three hours after every dry run. Ongoing, uncommitted work is stopped
- * anyway by the check for dirty worktrees.
+ * Changed within the minimum age? B7-TIDY-SWEEP-SAFE: the one rule of lib/tidy.js lastChangedMs (TIDY-STALE-1):
+ * HEAD/logs/HEAD and the newest FILE outside .git and the shared links, never a folder's own mtime. The old rule here
+ * read the worktree root's mtime, which moves when a sweep removes the node_modules junction and then keeps the folder,
+ * so such a worktree read as new for another 3 hours after each sweep. Not the index either (a plain git status
+ * rewrites it). Ongoing, uncommitted work is stopped anyway by the check for dirty worktrees.
  */
-function lastChangedMs(wt) {
-  const gd = gitdirFor(wt);
-  const candidates = [wt, ...(gd ? [path.join(gd, 'HEAD'), path.join(gd, 'logs', 'HEAD')] : [])];
-  let max = 0;
-  for (const k of candidates) {
-    try {
-      max = Math.max(max, fs.statSync(k).mtimeMs);
-    } catch {
-      // does not exist
-    }
-  }
-  return max;
+function forNewTime(wt, minAgeHours) {
+  if (!(minAgeHours > 0)) return false;
+  const since = Date.now() - minAgeHours * 3600e3;
+  return T.lastChangedMs(wt, { since, skip: links() }) >= since;
 }
-const forNewTime = (wt, minAgeHours) =>
-  minAgeHours > 0 && Date.now() - lastChangedMs(wt) < minAgeHours * 3600e3;
 
-/** Tool caches a test or build run writes into node_modules when the link is missing (vitest/vite, babel and friends). */
-const CACHE_ONLY = new Set(['.vite', '.vite-temp', '.vitest', '.cache']);
-
-/**
- * CLEANUP-1: a real folder where a shared link belongs that holds nothing but tool caches (CACHE_ONLY) and no link at
- * any depth (never followed). On 13.12, 14 of 30 worktrees were kept for ever as "node_modules is not a link" because a
- * vitest run had made node_modules/.vite after the link was gone. Such a folder is no installed package tree: it is
- * deleted with the worktree. Anything else in it (a package, a link, an unreadable folder) keeps the old refusal.
- */
+/** CLEANUP-1: a real folder with only tool caches where a link belongs (the one rule: lib/tidy.js cacheOnlyFolder). */
 export function cacheOnlyFolder(p) {
-  let names;
-  try {
-    if (linkType(p) !== 'folder') return false;
-    names = fs.readdirSync(p);
-  } catch {
-    return false;
-  }
-  if (!names.every((n) => CACHE_ONLY.has(n))) return false;
-  const stack = names.map((n) => path.join(p, n));
-  while (stack.length) {
-    const q = stack.pop();
-    let st;
-    try {
-      st = fs.lstatSync(q);
-    } catch {
-      return false;
-    }
-    if (st.isSymbolicLink()) return false;
-    if (!st.isDirectory()) continue;
-    try {
-      for (const n of fs.readdirSync(q)) stack.push(path.join(q, n));
-    } catch {
-      return false;
-    }
-  }
-  return true;
+  return T.cacheOnlyFolder(p);
 }
 
 function realLinkFolderIn(wt) {
@@ -489,6 +465,11 @@ export function cleanupRegistered(w, { against, minAgeHours, main, abandon = fal
 /** cleanupRegistered's removal once assess said yes (and any agent lock is lifted). */
 function removeUnlocked(w, { main, name, reason }) {
   const before = fingerprint(main);
+  // B7-TIDY-SWEEP-SAFE (audit bolk 7, 2.5): any folder link out of the worktree besides the shared links (a monorepo
+  // package junction) stops it BEFORE git worktree remove is asked, so git never walks a link; nothing is touched yet.
+  const pre = findOutLinks(w.path, { allow: links().map((rel) => path.join(w.path, ...rel.split('/'))) });
+  if (pre.out.length) return { status: 'skipped', message: `${name}: folder link points out of the worktree, leaving it: ${pre.out.slice(0, 3).join('; ')}`, unlinked: [] };
+  if (pre.unreadable.length) return { status: 'skipped', message: `${name}: could not read ${pre.unreadable.slice(0, 3).join('; ')}, leaving it`, unlinked: [] };
   const unlinked = [];
   const stop = removeTrackLinks(w.path, main, before, name, unlinked);
   if (stop) return { ...stop, unlinked };

@@ -1,0 +1,1 @@
+Fixed: the cleanup sweep keeps temp files an open store journal needs, tidy no longer half-deletes a worktree when Windows holds a file, worktrees with only a node_modules/.vite cache and Claude Code agent-locked worktrees are cleared, and old clean-gate copies are swept.
