@@ -2206,6 +2206,39 @@ describe('GITFLOW-2: squash merges and conventional subjects (temp repos)', { co
     expect(fs.existsSync(path.join(p.repo, '.git', 'SQUASH_MSG'))).toBe(false);
   });
 
+  it('M1: a squash with a changelog fragment folds it into CHANGELOG.md inside the one-parent commit and removes the fragment', async () => {
+    const p = project({ merge: { strategy: 'squash' } });
+    const tip = p.track('EX6', { 'a.txt': 'A\n', 'changelog.d/EX6.md': 'Added: Squashed fragments fold.\n' });
+    const r = await mergeTrack(p, 'EX6');
+    expect(r.code, r.out).toBe(0);
+    expect(r.out).toContain('CHANGELOG FOLDED');
+    expect(p.g(['rev-list', '--count', `${p.start}..develop`])).toBe('1');
+    expect(parentsOf(p, 'develop')).toEqual([p.start]);
+    expect(p.g(['log', '-1', '--format=%B', 'develop'])).toBe(`Task EX6 (EX6)\n\nQueue-Task: EX6\nQueue-Tip: ${tip}`);
+    expect(p.g(['show', 'develop:CHANGELOG.md'])).toContain('Squashed fragments fold.');
+    expect(p.g(['ls-tree', '--name-only', 'develop', '--', 'changelog.d/EX6.md'])).toBe('');
+    expect(p.g(['show', 'develop:a.txt'])).toBe('A');
+    expect(p.g(['status', '--porcelain', '--untracked-files=all'])).toBe('');
+    expect(fs.existsSync(path.join(p.repo, '.git', 'SQUASH_MSG'))).toBe(false);
+  });
+
+  it('L1: squashing a task that is already squashed into the base adds no change: the base stays and the squash is undone', async () => {
+    const p = project({ merge: { strategy: 'squash' } });
+    p.track('EX7', { 'a.txt': 'A\n' });
+    const first = await mergeTrack(p, 'EX7');
+    expect(first.code, first.out).toBe(0);
+    const after = p.g(['rev-parse', 'develop']);
+    const again = await mergeTrack(p, 'EX7');
+    expect(again.code, again.out).toBe(1);
+    expect(again.out).toContain('NOT MERGED (squash): queue/EX7');
+    expect(again.out).toContain('adds no change to develop (it is already in it)');
+    expect(again.out).toContain(`develop is unchanged at ${after.slice(0, 12)}`);
+    expect(again.out).toContain('What to do: nothing to merge');
+    expect(p.g(['rev-parse', 'develop'])).toBe(after);
+    expect(p.g(['status', '--porcelain', '--untracked-files=all'])).toBe('');
+    expect(fs.existsSync(path.join(p.repo, '.git', 'SQUASH_MSG'))).toBe(false);
+  });
+
   it('A3: a squash that conflicts leaves the base unchanged and names the fix round', async () => {
     const p = project({ merge: { strategy: 'squash' } });
     p.track('EX5', { 'shared.txt': 'from EX5\n' });

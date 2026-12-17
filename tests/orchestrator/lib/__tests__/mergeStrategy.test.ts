@@ -113,6 +113,34 @@ describe('GITFLOW-2: the conventional subject', () => {
   });
 });
 
+describe('GITFLOW-2: squashSubject and conventionalArea limits', () => {
+  it('squashSubject cuts the title so the subject is at most 72 characters and keeps the id', () => {
+    const long = `Add ${'word '.repeat(30)}end`;
+    const s = BM.squashSubject({ id: 'EX-1', title: long, branch: 'queue/EX-1' });
+    expect(s.length).toBeLessThanOrEqual(BM.SUBJECT_MAX);
+    expect(s.endsWith(' (EX-1)')).toBe(true);
+    expect(s.startsWith('Add word word')).toBe(true);
+    expect(s).not.toMatch(/\s \(EX-1\)$/);
+    expect(BM.squashSubject({ id: 'EX-1', title: 'Short title', branch: 'queue/EX-1' })).toBe('Short title (EX-1)');
+  });
+
+  it('squashSubject without an id: the title alone, cut at 72; without a title: the branch subject', () => {
+    const s = BM.squashSubject({ title: 'x'.repeat(100), branch: 'queue/Y' });
+    expect(s).toBe('x'.repeat(BM.SUBJECT_MAX));
+    expect(BM.squashSubject({ title: '  Two   spaces  ' })).toBe('Two spaces');
+    expect(BM.squashSubject({ branch: 'queue/Y' })).toBe("Squash branch 'queue/Y'");
+  });
+
+  it('conventionalArea is at most 24 characters, never ends in "-", and falls back to domain, then project', () => {
+    expect(BM.conventionalArea({ feature: 'A very long feature name for the area' })).toBe('a-very-long-feature-name');
+    expect(BM.conventionalArea({ feature: 'abcdefghijklmnopqrstuvw x' })).toBe('abcdefghijklmnopqrstuvw');
+    expect(BM.conventionalArea({ feature: 'abcdefghijklmnopqrstuvw x' }).length).toBeLessThanOrEqual(24);
+    expect(BM.conventionalArea({ feature: '---', domain: 'Queue Board' })).toBe('queue-board');
+    expect(BM.conventionalArea({ project: 'Ravenseat' })).toBe('ravenseat');
+    expect(BM.conventionalArea({})).toBe('');
+  });
+});
+
 describe('GITFLOW-2: the squash message and the Queue-Tip trailer', () => {
   it('a squash message: the task subject, Queue-Task and Queue-Tip in one trailer block', () => {
     const msg = BM.messageFor({ branch: 'queue/EX-1', id: 'EX-1', title: 'Add a thing', squash: true, tip: TIP }, { into: 'develop', config: SQUASH });
