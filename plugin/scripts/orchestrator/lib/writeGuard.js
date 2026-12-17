@@ -78,6 +78,8 @@ const PROTECTED = Object.freeze([
     re: /^claim-cache\.json(?:\..*\.tmp)?$/i, anywhere: false, what: 'the claim cache', how: 'only the queue\'s claim readers write it (lib/logic/conflicts.js)',
     next: 'nothing to write: the queue reads the claims itself; put a wrong claim in track-result.md',
   },
+  // PUSH-CHAT-1: the read hint of the owner's chat push word (lib/pushBatch.js CHAT_WORD_FILE).
+  { re: /^push-chat-word\.json(?:\..*\.tmp)?$/i, anywhere: false, what: "the owner's chat push word hint", how: 'only the push guard writes it (lib/pushBatch.js chatWordCheck)', next: 'nothing to write: the push guard reads the chat itself; put a push question in track-result.md' },
   // The record of the permission rules Ravenseat wrote (lib/permissionSync.js RECORD_NAME, PERM-5; PLF-28): setup --settings
   // removes only recorded rules, so an edited record would make it remove the owner's own allow rules.
   {
