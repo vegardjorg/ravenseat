@@ -414,8 +414,12 @@ function batchQuestion(cwd, k) {
  * The owner-mode question for a plain push of baseBranch (lib/pushBatch.js ownerQuestion, push.ownerAsk), or null.
  * One git call for the batch and one for the tip. An error in the counting still asks, with what is known: in owner
  * mode the question is the rule.
+ * PUSH-CHAT-1 (push.chatWord, on by default): the question is skipped when the owner's own "push" in the chat
+ * (`chat.transcript`) still counts (lib/pushBatch.js chatWordCheck: the owner's newest line holds "push", under 24 h, not
+ * spent by a green CI; intent is the model's call); `chat.said` then gets the one line to show and the `commit` that records the use, which the caller runs only
+ * when the push goes on (no other question or deny). Anything it cannot read asks as before, with the reason appended.
  */
-function ownerPushQuestion(cwd, k) {
+function ownerPushQuestion(cwd, k, chat = {}) {
   const PB = require('./lib/pushBatch.js');
   if (!PB.ownerAskOn(k)) return null;
   let batch = null;
@@ -430,7 +434,23 @@ function ownerPushQuestion(cwd, k) {
     batch = null; // asked without the count
   }
   const tip = git(cwd, ['rev-parse', '-q', '--verify', `refs/heads/${k.baseBranch}`]);
-  return PB.ownerQuestion({ cfg: k, batch, base: k.baseBranch, tip });
+  const question = PB.ownerQuestion({ cfg: k, batch, base: k.baseBranch, tip });
+  if (!question || !PB.chatWordOn(k)) return question;
+  let folder = null;
+  let timeLog = null;
+  try {
+    folder = typeof chat.folderOf === 'function' ? chat.folderOf() : null;
+    timeLog = process.env.QUEUE_TIME_LOG ?? (k.root && k.timeLog ? path.resolve(k.root, k.timeLog) : null);
+  } catch {
+    folder = folder ?? null; // error-ignored: no folder, so chatWordCheck asks
+  }
+  const cli = require('./lib/projectRoot.js').cliCommand();
+  const word = PB.chatWordCheck({ cfg: k, transcript: chat.transcript ?? null, folder, tip, timeLog, cli });
+  if (!word.skip) return `${question} (Your chat "push" did not count: ${word.why}.)`;
+  // Fix round 3: with no way to record the use, the question stays (fail closed).
+  if (typeof chat.said !== 'function') return question;
+  chat.said(word.line, word.commit, `${question} (Your chat "push" did not count: its use could not be recorded.)`);
+  return null;
 }
 
 /**
@@ -883,7 +903,10 @@ export function decideShell(p, ctx = {}) {
   const top = gitContext ? c.git(cwd, ['rev-parse', '--show-toplevel']) : null;
   const environment = gitContext ? c.readEnvironment([top, top && mainTree(top), k.root], k.migrations?.environmentFile) : null;
   const Q = c.questions;
-  const answer = assess(command, {
+  let chatLine = null;
+  let chatCommit = null;
+  let chatQuestion = null;
+  let answer = assess(command, {
     branch: branch === 'HEAD' ? null : branch,
     environment,
     baseBranch: k.baseBranch,
@@ -947,7 +970,10 @@ export function decideShell(p, ctx = {}) {
             },
           }
         : null,
-    ownerPushQuestion: mainSession ? () => Q.ownerPushQuestion(cwd, k) : undefined,
+    // PUSH-CHAT-1: the owner's chat word may stand in for the owner-mode question; its line goes out with the answer.
+    ownerPushQuestion: mainSession
+      ? () => Q.ownerPushQuestion(cwd, k, { transcript: p.transcript, folderOf: () => c.dataFolder(), said: (line, commit, question) => ((chatLine = line), (chatCommit = commit), (chatQuestion = question)) })
+      : undefined,
     // Off switches (owner request 02.12): lib/pushGuard.js reads each value and falls back to the default when malformed.
     irreversible: k.push?.irreversible,
     unreadPush: k.push?.unreadAsk,
@@ -957,6 +983,13 @@ export function decideShell(p, ctx = {}) {
       note = note ? `${note} ${text}` : text;
     },
   });
+  // PUSH-CHAT-1: the chat word line, and its use recorded, only when the push goes on without a dialog (no other
+  // question, no deny): an asked or refused push leaves the word as it was (fix round 1 M2). A use that cannot be
+  // recorded asks the owner question after all (fix round 2 L1, fail closed).
+  if (chatLine && (!answer || answer.decision === 'allow')) {
+    if (typeof chatCommit === 'function' && chatCommit() === true) note = note ? `${note} ${chatLine}` : chatLine;
+    else answer = { decision: 'ask', rule: 'push-questions', reason: chatQuestion ?? 'push.mode is owner: push?', approval: true };
+  }
   if (!answer) return quiet();
   // An approval ask (lib/approvalAsk.js) is a deny in dontAsk and bypassPermissions, where no one sees the dialog.
   // Away mode (AUTO-2, lib/awayMode.js): while the owner is away a main-session ask of any kind is a deny, and the

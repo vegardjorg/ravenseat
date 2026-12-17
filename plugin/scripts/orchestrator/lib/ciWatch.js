@@ -82,6 +82,25 @@ function ciWatchSetup(cfg = {}) {
   };
 }
 
+/**
+ * PUSH-CHAT-1 (owner 16.12: the chat word "should be valid until ci green"): is CI green on one of the tips one owner
+ * push word pushed (lib/pushBatch.js chatWordCheck)? From what the CI watch already records; no gh call, no wait.
+ *   green  a green entry in the CI file (lib/baseHealth.js CI_FILE, `ciState`) or a green ciWatch row in the time log
+ *          (`ciRows`) names one of the tips: the word is spent.
+ *   open   anything else (red, pending, infra or nothing recorded): the word keeps covering re-pushes, up to its
+ *          24 h net. Green only ends it, so a forged green can only make the guard stricter.
+ * Pure.
+ * @param {{ tips: string[], ciState?: object|null, ciRows?: object[] }} x
+ * @returns {'green'|'open'}
+ */
+function chatWordCi({ tips, ciState = null, ciRows = [] }) {
+  const set = new Set((Array.isArray(tips) ? tips : []).filter((t) => typeof t === 'string' && t));
+  if (!set.size) return 'open';
+  const entries = [ciState?.current, ...(Array.isArray(ciState?.history) ? ciState.history : [])].filter(isObject);
+  const rows = (Array.isArray(ciRows) ? ciRows : []).filter((r) => isObject(r) && r.event === 'ciWatch' && set.has(r.sha));
+  return entries.some((e) => e.status === 'green' && set.has(e.sha)) || rows.some((r) => r.verdict === 'green') ? 'green' : 'open';
+}
+
 /** The problems in the ciWatch keys of config().push, for `ravenseat doctor` (texts, empty when valid). */
 function setupProblems(push) {
   if (!isObject(push)) return [];
@@ -380,6 +399,7 @@ module.exports = {
   WATCH_FIELDS,
   preferBatchGreen,
   ciWatchSetup,
+  chatWordCi,
   setupProblems,
   ciProofSetup,
   runListArgs,

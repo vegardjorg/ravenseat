@@ -526,6 +526,87 @@ describe('the push guard hook', { concurrent: true, timeout: 240_000 }, () => {
     p.g(['reset', '-q', '--hard', 'HEAD~1']);
     expect((await p.hook('git push origin main', { agent_type: 'track' }))?.permissionDecision).toBe('deny');
   }, 240_000);
+  // PUSH-CHAT-1: the owner's own "push" in the chat stands in for the owner-mode question, and only for it.
+  it('push.chatWord: the owner\'s chat "push" skips the owner question with one line; a forced push, another branch, a newer owner line or off still ask or deny', async () => {
+    const p = project({ minTasks: 0, ownerAsk: true });
+    p.queueMerge('A-1');
+    const transcript = path.join(p.root, 'session.jsonl');
+    const ownerRow = (text: string) =>
+      JSON.stringify({ type: 'user', origin: { kind: 'human' }, uuid: `u-${text}`, timestamp: new Date(Date.now() - 5 * 60_000).toISOString(), message: { role: 'user', content: text } });
+    fs.writeFileSync(transcript, `${ownerRow('push')}\n`);
+    const withWord = { transcript_path: transcript };
+    // A forced push and another branch keep their own deny or ask, with the word in the chat.
+    expect((await p.hook('git push --force origin main', withWord))?.permissionDecision).toBe('deny');
+    expect(['ask', 'deny']).toContain((await p.hook('git push origin feat/x', withWord))?.permissionDecision);
+    // Fix round 3 tests L4: a track with the owner's word in the transcript is still denied, and nothing is recorded.
+    const track = await p.hook('git push origin main', { ...withWord, agent_type: 'track' });
+    expect(track?.permissionDecision).toBe('deny');
+    expect(track?.additionalContext ?? '').not.toMatch(/chat word/);
+    expect(fs.existsSync(path.join(p.data, 'owner-said-spent'))).toBe(false);
+    // The plain push of the base: no question, the line as context.
+    const h = await p.hook('git push origin main', withWord);
+    expect(h?.permissionDecision).toBeUndefined();
+    expect(h?.additionalContext).toMatch(/^I pushed on your chat word "push" \(.+ UTC\) by default \(push\.chatWord on\)\. To change it: .*settings set push\.chatWord off \(every push asks again\)\.$/);
+    expect(JSON.parse(fs.readFileSync(path.join(p.data, 'push-chat-word.json'), 'utf8')).active).toMatchObject({ key: 'uuid:u-push', wordOffset: 0 });
+    // No transcript: the owner question as before.
+    expect((await p.hook('git push origin main'))?.permissionDecisionReason).toMatch(/push\.mode is owner: .*Your chat "push" did not count: no chat transcript/);
+    // Fix round 7: a newer owner line without push after it: asked.
+    const q = project({ minTasks: 0, ownerAsk: true });
+    q.queueMerge('A-1');
+    fs.writeFileSync(transcript, `${ownerRow('push')}\n${ownerRow('wait')}\n`);
+    expect((await q.hook('git push origin main', withWord))?.permissionDecisionReason).toMatch(/did not count: a newer message of yours came after it/);
+    // push.chatWord off: every push asks again.
+    const off = project({ minTasks: 0, ownerAsk: true, chatWord: false });
+    off.queueMerge('A-1');
+    fs.writeFileSync(transcript, `${ownerRow('push')}\n`);
+    expect((await off.hook('git push origin main', withWord))?.permissionDecisionReason).toMatch(/^push-guard: push\.mode is owner: .*\(push\.ownerAsk\)\.$/);
+  }, 240_000);
+  it('push.chatWord fix round 1 M2: with another push question still asking, the word is not marked used', async () => {
+    const p = project({ minTasks: 0, ownerAsk: true }, { red: true });
+    p.queueMerge('A-1');
+    p.markHealth();
+    const transcript = path.join(p.root, 'session.jsonl');
+    const row = { type: 'user', origin: { kind: 'human' }, uuid: 'u-push', timestamp: new Date(Date.now() - 5 * 60_000).toISOString(), message: { role: 'user', content: 'push' } };
+    fs.writeFileSync(transcript, `${JSON.stringify(row)}\n`);
+    const h = await p.hook('git push origin main', { transcript_path: transcript });
+    expect(h?.permissionDecision).toBe('ask');
+    expect(h?.permissionDecisionReason).toMatch(/BLOCKED/);
+    // Fix round 2 tests M1: the chat word did skip the owner question (it is not in the list, not even as "did not
+    // count"); BLOCKED is the only question left, and still nothing is recorded.
+    expect(h?.permissionDecisionReason).not.toMatch(/did not count/);
+    expect(h?.permissionDecisionReason).not.toMatch(/push\.mode is owner/);
+    expect(h?.permissionDecisionReason).not.toMatch(/ Also: /);
+    expect(h?.additionalContext ?? '').not.toMatch(/chat word/);
+    expect(fs.existsSync(path.join(p.data, 'push-chat-word.json'))).toBe(false);
+    expect(fs.existsSync(path.join(p.data, 'owner-said-spent'))).toBe(false);
+  }, 240_000);
+  it('push.chatWord fix round 2 L1: a use that cannot be recorded asks the owner question after all', async () => {
+    const p = project({ minTasks: 0, ownerAsk: true });
+    p.queueMerge('A-1');
+    const transcript = path.join(p.root, 'session.jsonl');
+    const row = { type: 'user', origin: { kind: 'human' }, uuid: 'u-push', timestamp: new Date(Date.now() - 5 * 60_000).toISOString(), message: { role: 'user', content: 'push' } };
+    fs.writeFileSync(transcript, `${JSON.stringify(row)}\n`);
+    // The read hint's place is a folder, so the write of the use fails.
+    fs.mkdirSync(path.join(p.data, 'push-chat-word.json'), { recursive: true });
+    const h = await p.hook('git push origin main', { transcript_path: transcript });
+    expect(h?.permissionDecision).toBe('ask');
+    expect(h?.permissionDecisionReason).toMatch(/push\.mode is owner: .*Your chat "push" did not count: its use could not be recorded/);
+    expect(h?.additionalContext ?? '').not.toMatch(/I pushed on your chat word/);
+    // Fix round 4: no marker either, so the asked push did not use the word.
+    expect(fs.existsSync(path.join(p.data, 'owner-said-spent'))).toBe(false);
+  }, 240_000);
+  it('push.chatWord fix round 6 (tests M1): a green ciWatch row in the time log on the pushed tip spends the word; the next push asks', async () => {
+    const p = project({ minTasks: 0, ownerAsk: true });
+    p.queueMerge('A-1');
+    const transcript = path.join(p.root, 'session.jsonl');
+    const row = { type: 'user', origin: { kind: 'human' }, uuid: 'u-push', timestamp: new Date(Date.now() - 5 * 60_000).toISOString(), message: { role: 'user', content: 'push' } };
+    fs.writeFileSync(transcript, `${JSON.stringify(row)}\n`);
+    expect((await p.hook('git push origin main', { transcript_path: transcript }))?.permissionDecision).toBeUndefined();
+    fs.writeFileSync(p.env.QUEUE_TIME_LOG, `${JSON.stringify({ event: 'ciWatch', sha: p.g(['rev-parse', 'main']), verdict: 'green' })}\n`);
+    const h = await p.hook('git push origin main', { transcript_path: transcript });
+    expect(h?.permissionDecision).toBe('ask');
+    expect(h?.permissionDecisionReason).toMatch(/Your chat "push" did not count: your "push" is spent: CI is green/);
+  }, 240_000);
   it('asks on a red base at the tip even above the threshold and with minTasks 0', async () => {
     const p = project({ minTasks: 0 }, { red: true });
     p.queueMerge('A-1');

@@ -541,6 +541,356 @@ function heldLine({ commits, base, cfg = {} }) {
   return `${commits} ${commits === 1 ? 'commit' : 'commits'} held on ${base}, not pushed (say "push" when ready)`;
 }
 
+// ---- PUSH-CHAT-1: the owner's "push" in chat is the push approval (push.chatWord) ------------------------------------
+//
+// Why (owner 16.12, "Push in chat, yes"): 21 of 55 dialogs from 10.12 to 16.12 were the owner-mode push question
+// (ownerQuestion) asked right after the owner had written "push" in the chat. With push.chatWord on (the default, a
+// hidden row) ownerQuestion is skipped, and only it, when ALL of these hold; anything else asks as before (fail closed):
+//   - the code checks facts only (fix round 7, owner 17.12: "move intent to the LLM"): the owner's NEWEST line in the
+//     main session's transcript holds the word "push" (any case, word boundary). Whether the owner meant a push now
+//     ("push on green", "ingen push", "push in 2 days") is the orchestrator model's call before it runs the push;
+//   - for a word not used yet: no newer owner line came after it (a newer one, a row the reader cannot tell from a
+//     hand-back (BLIND), or one still waiting in the input queue asks); loop prompts and messages Claude Code queues
+//     itself are no owner lines;
+//   - it is under 24 hours old (the outer limit: owner 16.12, it stays valid across long test runs);
+//   - it is not spent: from its first push it also covers the re-pushes (the CI fixes) while CI on a tip it pushed is
+//     red or pending, and it is spent once CI is green there (lib/ciWatch.js chatWordCi; acceptance 2 as written,
+//     fix round 6). With the CI watch off nothing is green: the 24 h limit ends it.
+// The owner rows are read as lib/approvalAsk.js ownerAnswerOf reads them (origin human, no sidechain, no compaction
+// summary, no meta, task notification or scheduled turn; whole system reminder and system blocks are Claude Code's).
+// The word itself is always read from the transcript, never taken from a file. Whether a word was used (its pushed
+// tips) or spent is one marker file per word in the data folder's owner-said-spent/ (fix round 2: the folder the
+// owner-record write guard already keeps the session from writing, lib/approvalAsk.js ownerRecordPlaces). CHAT_WORD_FILE
+// only points at the active word's row for a re-push read; losing or editing it never makes a used word fresh again.
+// Every other push check (other branches, a forced push, minTasks, BLOCKED, the secret scan, the CI proof, deploys) is
+// untouched.
+
+/** The data folder file that points at the active chat word's row (a read hint only, never trusted). */
+const CHAT_WORD_FILE = 'push-chat-word.json';
+/** The guarded folder in the data folder for the per-word markers (lib/approvalAsk.js SPENT_DIR). */
+const CHAT_WORD_MARK_DIR = 'owner-said-spent';
+/** A word's marker file name in CHAT_WORD_MARK_DIR. */
+const chatWordMarkName = (key) => `push-chat-${require('node:crypto').createHash('sha256').update(String(key)).digest('hex').slice(0, 40)}.json`;
+/** The safety net: a word older than this asks. */
+const CHAT_WORD_MAX_MS = 24 * 3_600_000;
+/**
+ * The transcript tail read for a word. Fix round 3 (gap L2): 4 MB, so a long run between the word and its first push
+ * does not lose it; cheap, as chatWordScan parses only rows that can be the owner's.
+ */
+const CHAT_WORD_TAIL = 4 * 1024 * 1024;
+/** The most read from the word's row on (a re-push); more falls back to the tail, where the word is likely gone (asks). */
+const CHAT_WORD_REGION_MAX = 16 * 1024 * 1024;
+/** Spent keys kept. */
+const CHAT_WORD_SPENT_MAX = 50;
+
+/** push.chatWord: on unless false, 0, "off", "false" or "no". */
+function chatWordOn(cfg = {}) {
+  const v = isObject(cfg?.push) ? cfg.push.chatWord : undefined;
+  if (v === undefined || v === null) return true;
+  return !(v === false || v === 0 || /^(?:off|false|no|0)$/i.test(String(v)));
+}
+
+// Fix round 7 (owner 17.12, "move intent to the LLM"): a fact, no word lists. The owner line holds the word "push".
+const PUSH_RE = /\bpush\b/i;
+const linesOf = (text) => String(text ?? '').split(/\r?\n/).map((l) => l.trim());
+
+/** Does this owner message hold the word "push" (any case, word boundary)? Intent is the model's call. Pure. */
+function isPushWord(text) {
+  return PUSH_RE.test(String(text ?? ''));
+}
+
+const BLIND = Symbol('blind');
+const WHOLE_REMINDER = /^\s*<system-reminder>[\s\S]*<\/system-reminder>\s*$/;
+const WHOLE_SYSTEM = /^\s*<(task-notification|agent-message|teammate-message)\b[^>]*>[\s\S]*<\/\1\s*>\s*$/i;
+const SYSTEM_TAG = /<\/?(?:task-notification|agent-message|teammate-message|system-reminder)\b/i;
+const HANDBACK_TEXT = /^\s*(?:\[Subagent hand-back\]|Another Claude session sent a message)/i;
+
+/**
+ * The owner's words of a row's content (the rule of lib/approvalAsk.js rowWords): null when the row is Claude Code's
+ * own (only whole reminder or system blocks), BLIND when a system tag sits anywhere else or it opens like a hand-back.
+ */
+function chatRowWords(content) {
+  const blocks =
+    typeof content === 'string'
+      ? [content]
+      : Array.isArray(content)
+        ? content.filter((c) => c && c.type === 'text' && typeof c.text === 'string').map((c) => c.text)
+        : [];
+  const kept = blocks.filter((b) => !WHOLE_REMINDER.test(b) && !WHOLE_SYSTEM.test(b));
+  if (!kept.length) return null;
+  // Fix round 6: a Ravenseat loop prompt (pulse-check --until) is no owner line, so it is never newer than the word
+  // (lib/clients/claude/entries.js isLoopPrompt). Fix round 7: a pure system row is dropped above (WHOLE_SYSTEM); a
+  // system tag plus owner text is an owner line (BLIND below: newer than the word, never a word itself).
+  const E = require('./clients/claude/entries.js');
+  if (kept.some((b) => E.isLoopPrompt(b))) return null;
+  if (kept.some((b) => SYSTEM_TAG.test(b))) return BLIND;
+  const text = kept.join(' ');
+  return HANDBACK_TEXT.test(text) ? BLIND : text;
+}
+
+/**
+ * The owner's latest line with "push" in a transcript's JSONL text, and whether a newer owner line came after it (with
+ * no word: whether there is any owner line). Rows in file order. A queued (enqueue) row is only a newer line, never a
+ * word: the session has not read it yet. A BLIND row is a newer line too. `pos` is the word row's UTF-8 byte offset in
+ * the text (exact when the text starts at a row). Pure.
+ * @returns {{ word: { key: string, at: string, line: string, pos: number }|null, newer: boolean }}
+ */
+function chatWordScan(jsonlText) {
+  let word = null;
+  let newer = false;
+  let pos = 0;
+  const hash = (line) => require('node:crypto').createHash('sha256').update(line).digest('hex').slice(0, 32);
+  const take = (e, line, words, at, start) => {
+    if (words === null) return;
+    if (words !== BLIND && isPushWord(words)) {
+      const pushLine = linesOf(words).find((l) => PUSH_RE.test(l)) ?? 'push';
+      word = { key: typeof e.uuid === 'string' && e.uuid ? `uuid:${e.uuid}` : `row:${hash(line)}`, at: String(at ?? ''), line: pushLine.slice(0, 60), pos: start };
+      newer = false;
+    } else newer = true;
+  };
+  for (const line of String(jsonlText ?? '').split('\n')) {
+    const start = pos;
+    pos += Buffer.byteLength(line, 'utf8') + 1;
+    if (!line || line[0] !== '{') continue;
+    // Only rows that can be the owner's are parsed (a long tool output is skipped unread): an owner row names "human",
+    // a queued message is a queue-operation or a queued_command.
+    if (!line.includes('human') && !line.includes('queue-operation') && !line.includes('queued_command')) continue;
+    let e;
+    try {
+      e = JSON.parse(line);
+    } catch {
+      continue; // the first line of a tail read is usually cut
+    }
+    if (!isObject(e) || e.isSidechain === true) continue;
+    if (e.type === 'queue-operation') {
+      if (e.operation !== 'enqueue') continue;
+      const words = typeof e.content === 'string' ? chatRowWords(e.content) : BLIND;
+      if (words !== null) newer = true;
+      continue;
+    }
+    const meta = (x) => x.isMeta === true || x.turnOrigin === 'task_notification' || x.turnOrigin === 'scheduled';
+    if (e.type === 'user' && e.origin?.kind === 'human' && e.isCompactSummary !== true) {
+      if (!meta(e)) take(e, line, chatRowWords(e.message?.content), e.timestamp, start);
+    } else if (
+      e.type === 'attachment' &&
+      e.attachment?.type === 'queued_command' &&
+      (e.attachment.origin?.kind === 'human' || e.attachment.humanTurn === true)
+    ) {
+      if (!meta(e.attachment)) take(e, line, chatRowWords(e.attachment.prompt), e.attachment.timestamp || e.timestamp, start);
+    }
+  }
+  return { word, newer };
+}
+
+/**
+ * The decision on one plain push of the base. `scan` is chatWordScan over the transcript (the tail, or from the active
+ * word's own row on). The word always comes from the transcript, never from a file (fix round 1 H1: a forged file must
+ * not stand in for the owner's row). `mark` is the word's marker in the guarded owner-said-spent/ folder (fix round 2
+ * M1): null when the word was never used, CHAT_WORD_BAD_MARK when it cannot be read (asks), else { tips, firstPushAt,
+ * spent }. `state` (CHAT_WORD_FILE) can only add spent keys, never take one away. Fix round 6 (acceptance 2 as
+ * written): a used word re-pushes while `ci` (chatWordCi for the marker's tips) is not green, within the 24 h limit, and
+ * is spent once it is green. Fix round 7: a word not used yet counts only while it is the owner's newest line. Pure.
+ * @returns {{ skip: true, word: object, repush: boolean } | { skip: false, why: string, spend?: string }}
+ */
+function chatWordDecision({ scan, state = null, mark = null, now = Date.now(), ci = () => 'open' }) {
+  const spent = new Set(Array.isArray(state?.spent) ? state.spent : []);
+  const word = scan?.word ?? null;
+  if (!word || typeof word.key !== 'string') return { skip: false, why: 'no line of yours with "push" found in the chat' };
+  const at = Date.parse(word.at ?? '');
+  if (!Number.isFinite(at) || now - at > CHAT_WORD_MAX_MS) return { skip: false, why: 'your "push" is over 24 h old or has no readable time' };
+  if (mark === CHAT_WORD_BAD_MARK || (mark !== null && !isObject(mark))) return { skip: false, why: 'the record of your "push" cannot be read' };
+  if (spent.has(word.key) || mark?.spent === true) return { skip: false, why: 'your "push" is spent (CI went green on a tip it pushed)' };
+  if (mark) {
+    if (ci(mark) === 'green') return { skip: false, spend: word.key, why: 'your "push" is spent: CI is green on a tip it pushed' };
+    return { skip: true, word, repush: true };
+  }
+  if (scan.newer) return { skip: false, why: 'a newer message of yours came after it (only your newest line counts)' };
+  return { skip: true, word, repush: false };
+}
+
+/** The marker that cannot be read: chatWordDecision asks. */
+const CHAT_WORD_BAD_MARK = Symbol('bad-mark');
+
+/** A word's marker after a decision: spent (spend), a re-push tip added, or the first use. Null: nothing to write. Pure. */
+function chatWordMark({ mark = null, decision, tip, now = Date.now() }) {
+  const old = isObject(mark) ? mark : null;
+  const iso = new Date(now).toISOString();
+  if (decision?.spend) return { ...(old ?? {}), key: decision.spend, spent: true, spentAt: iso };
+  if (!decision?.skip) return null;
+  const sha = typeof tip === 'string' && tip ? [tip] : [];
+  if (decision.repush && old) return { ...old, tips: [...new Set([...(Array.isArray(old.tips) ? old.tips : []), ...sha])].slice(-20), lastPushAt: iso };
+  return { key: decision.word.key, at: decision.word.at, tips: sha, firstPushAt: iso, lastPushAt: iso, spent: false };
+}
+
+/** The line printed when the question is skipped. */
+function chatWordLine(word, cli = 'ravenseat') {
+  const t = Date.parse(word?.at ?? '');
+  const when = Number.isFinite(t) ? `${new Date(t).toISOString().slice(0, 16).replace('T', ' ')} UTC` : 'time unknown';
+  return `I pushed on your chat word "${word?.line ?? 'push'}" (${when}) by default (push.chatWord on). To change it: ${cli} settings set push.chatWord off (every push asks again).`;
+}
+
+/**
+ * The state after a decision: the word recorded with the tip (skip), or spent (spend). `wordOffset` is the byte offset
+ * of the word's own row in `transcript`, where a re-push reads from (the row is read back, never trusted). Pure.
+ */
+function chatWordNext({ state, decision, tip, now = Date.now(), transcript = null, wordOffset = null }) {
+  const old = isObject(state) ? state : {};
+  const spent = (Array.isArray(old.spent) ? old.spent : []).filter((k) => typeof k === 'string');
+  let active = isObject(old.active) ? old.active : null;
+  const iso = new Date(now).toISOString();
+  if (decision?.spend) return { active: active?.key === decision.spend ? null : active, spent: [...spent, decision.spend].slice(-CHAT_WORD_SPENT_MAX) };
+  if (!decision?.skip) return { active, spent };
+  const sha = typeof tip === 'string' && tip ? [tip] : [];
+  if (decision.repush && active) return { active: { ...active, tips: [...new Set([...(active.tips ?? []), ...sha])].slice(-20), lastPushAt: iso }, spent };
+  // A new word: the one it replaces is spent with it.
+  if (active?.key && active.key !== decision.word.key) spent.push(active.key);
+  active = { key: decision.word.key, at: decision.word.at, line: decision.word.line, tips: sha, firstPushAt: iso, lastPushAt: iso, transcript, wordOffset };
+  return { active, spent: spent.slice(-CHAT_WORD_SPENT_MAX) };
+}
+
+/** Bytes [from, to) of a file. */
+function readBytes(fs, file, from, to) {
+  const fd = fs.openSync(file, 'r');
+  try {
+    const buf = Buffer.alloc(Math.max(0, to - from));
+    fs.readSync(fd, buf, 0, buf.length, from);
+    return buf;
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+/** Bytes [from, to) of a file as text. */
+function readRange(fs, file, from, to) {
+  return readBytes(fs, file, from, to).toString('utf8');
+}
+
+/**
+ * The whole rows of a file from byte `from` to `to` as text, and the byte offset the text starts at: a read that starts
+ * inside a row drops that row's rest, so chatWordScan's `pos` plus `start` is the exact byte offset of a row.
+ */
+function rowsFrom(fs, file, from, to) {
+  let buf = readBytes(fs, file, Math.max(0, from - 1), to);
+  let start = Math.max(0, from - 1);
+  if (from > 0) {
+    const nl = buf.indexOf(0x0a);
+    if (nl < 0) return { text: '', start: to };
+    buf = buf.subarray(nl + 1);
+    start += nl + 1;
+  }
+  return { text: buf.toString('utf8'), start };
+}
+
+/** The longest owner row read back to check a recorded word (a long pasted message still fits). */
+const CHAT_WORD_ROW_MAX = 512 * 1024;
+
+/**
+ * Fix round 1 H1: is the row at `offset` in `file` the owner's own push word `active` names (the same key, so the same
+ * uuid or row text, and the same push line)? Read from the transcript, so a forged state file only says where to look.
+ */
+function wordRowAt(fs, file, offset, size, active) {
+  if (!Number.isInteger(offset) || offset < 0 || offset >= size) return null;
+  if (offset > 0 && readBytes(fs, file, offset - 1, offset)[0] !== 0x0a) return null; // not the start of a row
+  const buf = readBytes(fs, file, offset, Math.min(size, offset + CHAT_WORD_ROW_MAX));
+  const nl = buf.indexOf(0x0a);
+  if (nl < 0) return null;
+  const word = chatWordScan(buf.subarray(0, nl).toString('utf8')).word;
+  return word && word.key === active.key && word.line === active.line ? word : null;
+}
+
+/**
+ * PUSH-CHAT-1: may the owner-mode question for this push be skipped on the owner's chat word? Reads the transcript, the
+ * word's marker in `folder`/owner-said-spent/, the read hint file in `folder`, and (for a re-push only) the CI file and
+ * the time log's tail. Never throws: any error, a missing transcript or folder asks (fail closed).
+ * @param {{ cfg: object, transcript?: string|null, folder?: string|null, tip?: string|null, timeLog?: string|null,
+ *   now?: number, cli?: string, fsImpl?: object }} x
+ * @returns {{ skip: true, line: string, commit: () => boolean } | { skip: false, why: string }} `commit` records the
+ *   use (call it only when the push goes on) and says whether that worked; when not, the question must be asked.
+ */
+function chatWordCheck({ cfg, transcript = null, folder = null, tip = null, timeLog = null, now = Date.now(), cli = 'ravenseat', fsImpl = null }) {
+  if (!chatWordOn(cfg)) return { skip: false, why: 'push.chatWord is off' };
+  if (typeof transcript !== 'string' || !transcript || typeof folder !== 'string' || !folder) return { skip: false, why: 'no chat transcript to read' };
+  try {
+    const fs = fsImpl ?? require('node:fs'); // fsImpl: a test's failing writes
+    const path = require('node:path');
+    const file = path.join(folder, CHAT_WORD_FILE);
+    // The read hint only (fix round 2): a missing or broken one means the tail is read, and the marker still decides.
+    let state = null;
+    try {
+      state = JSON.parse(fs.readFileSync(file, 'utf8'));
+    } catch {
+      state = null; // error-ignored: no hint; the marker in owner-said-spent/ decides used or spent
+    }
+    const own = path.resolve(transcript);
+    const size = fs.statSync(own).size;
+    const active = isObject(state?.active) ? state.active : null;
+    // The tail, or (a re-push of a word now out of the tail) from the word's own row on, once that row is read back from
+    // the transcript and found to be the owner's word the file names. The word itself is always the scan's.
+    let from = Math.max(0, size - CHAT_WORD_TAIL);
+    const at = active?.wordOffset;
+    if (active && active.transcript === own && Number.isInteger(at) && at < from && size - at <= CHAT_WORD_REGION_MAX && wordRowAt(fs, own, at, size, active)) from = at;
+    const rows = rowsFrom(fs, own, from, size);
+    const scan = chatWordScan(rows.text);
+    // Fix round 2 M1: whether the word was used or spent is its marker in the guarded owner-said-spent/ folder.
+    const markDir = path.join(folder, CHAT_WORD_MARK_DIR);
+    const markFile = scan.word ? path.join(markDir, chatWordMarkName(scan.word.key)) : null;
+    let mark = null;
+    if (markFile) {
+      try {
+        const m = JSON.parse(fs.readFileSync(markFile, 'utf8'));
+        mark = isObject(m) && m.key === scan.word.key ? m : CHAT_WORD_BAD_MARK;
+      } catch (e) {
+        mark = e?.code === 'ENOENT' ? null : CHAT_WORD_BAD_MARK;
+      }
+    }
+    const ci = (a) => {
+      const ciState = require('./baseHealth.js').readCiState(folder);
+      let rows = [];
+      try {
+        const logSize = timeLog ? fs.statSync(timeLog).size : 0;
+        rows = readRange(fs, timeLog, Math.max(0, logSize - 512 * 1024), logSize)
+          .split('\n')
+          .filter((l) => l.includes('"ciWatch"'))
+          .map((l) => {
+            try {
+              return JSON.parse(l);
+            } catch {
+              return null; // a cut first line
+            }
+          });
+      } catch {
+        rows = []; // no time log: the CI file alone
+      }
+      return require('./ciWatch.js').chatWordCi({ tips: a.tips, ciState, ciRows: rows });
+    };
+    const decision = chatWordDecision({ scan, state, mark, now, ci });
+    // The read hint first, then the marker (what the decision trusts): fix round 4, a use whose hint write fails leaves
+    // no marker behind, so the push that is then asked does not count as the word's first push.
+    const write = () => {
+      const next = chatWordNext({ state, decision, tip, now, transcript: own, wordOffset: rows.start + (decision.word?.pos ?? 0) });
+      fs.writeFileSync(file, `${JSON.stringify(next, null, 2)}\n`);
+      fs.mkdirSync(markDir, { recursive: true });
+      fs.writeFileSync(markFile, `${JSON.stringify(chatWordMark({ mark, decision, tip, now }), null, 2)}\n`);
+    };
+    // A spend only makes the guard stricter: written at once. A use is written by `commit` (fix round 1 M2), which the
+    // hook calls only when the push goes on with no other question or deny, so an asked or refused push uses nothing.
+    if (decision.spend) write();
+    if (!decision.skip) return { skip: false, why: decision.why };
+    // Fix round 2 L1: true only when the use is recorded; the hook asks the owner question when it is not.
+    const commit = () => {
+      try {
+        write();
+        return true;
+      } catch {
+        return false; // error-ignored: reported to the caller, which then asks
+      }
+    };
+    return { skip: true, line: chatWordLine(decision.word, cli), commit };
+  } catch (e) {
+    return { skip: false, why: `the chat word could not be checked (${e?.code ?? 'error'})` };
+  }
+}
+
 module.exports = {
   heldLine,
   DEFAULTS,
@@ -574,4 +924,16 @@ module.exports = {
   boardBatch,
   triggerBlock,
   workflowCost,
+  CHAT_WORD_FILE,
+  CHAT_WORD_MARK_DIR,
+  CHAT_WORD_BAD_MARK,
+  chatWordMarkName,
+  chatWordMark,
+  chatWordOn,
+  isPushWord,
+  chatWordScan,
+  chatWordDecision,
+  chatWordNext,
+  chatWordLine,
+  chatWordCheck,
 };
