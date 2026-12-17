@@ -692,11 +692,7 @@ export function claimFile(file, body, { alive, onClaimed = () => {}, onLive = ()
         old = false; // error-ignored: gone or unreadable stat; the next try decides
       }
       if (old) {
-        try {
-          if (read(file) === raw) fs.rmSync(file, { force: true });
-        } catch {
-          // error-ignored: gone already; the next exclusive write decides
-        }
+        takeOverIfSame(file, raw, read);
         continue;
       }
       if (i < tries - 1) wait(25 * (i + 1));
@@ -705,13 +701,50 @@ export function claimFile(file, body, { alive, onClaimed = () => {}, onLive = ()
     // onLive true: the holder is gone now (its stale run was stopped), so its claim is taken over below.
     if (held.pid !== process.pid && alive(held) && !onLive(held)) continue;
     // A dead holder: take the claim over, but only while the file is still the one read (another taker may have won).
-    try {
-      if (read(file) === raw) fs.rmSync(file, { force: true });
-    } catch {
-      // error-ignored: gone already; the next exclusive write decides
-    }
+    takeOverIfSame(file, raw, read);
   }
   return 'unclaimed';
+}
+
+/**
+ * Removes the claim `file` only when it is still the claim `raw` that was read (autonomi-RV8, review security L1). A
+ * read-then-delete let a second taker delete the fresh claim the first one wrote between that read and the delete, so
+ * two receives ran. Here the file is first renamed aside (atomic: only one taker gets it), and the moved file is
+ * compared: the one that was read is deleted; another (a fresh claim written in between) is put back with an exclusive
+ * write, so it never overwrites a claim made meanwhile. Never throws: the next exclusive write decides.
+ */
+function takeOverIfSame(file, raw, read) {
+  const aside = `${file}.take-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+  try {
+    require('./lib/stateFile.js').renameWithRetry(file, aside);
+  } catch {
+    return; // error-ignored: gone already (another taker moved it) or held; the next exclusive write decides
+  }
+  let got = null;
+  try {
+    got = read(aside);
+  } catch {
+    got = null; // error-ignored: unreadable now; treated as not the one read, so it is put back
+  }
+  if (got !== raw) {
+    try {
+      fs.linkSync(aside, file); // no-clobber: fails with EEXIST when a new claim was made meanwhile
+    } catch (e) {
+      // error-ignored: EEXIST, a new claim was made meanwhile and it stands; else (no hard links) an exclusive write
+      if (e?.code !== 'EEXIST' && got !== null) {
+        try {
+          fs.writeFileSync(file, got, { flag: 'wx' });
+        } catch {
+          // error-ignored: a new claim was made meanwhile; it stands
+        }
+      }
+    }
+  }
+  try {
+    fs.rmSync(aside, { force: true });
+  } catch {
+    // error-ignored: a leftover aside file is not a claim and stops nothing
+  }
 }
 
 /** RCV-DEDUP-1: a live receive of the same id holds the claim, so this one stops with the line that names it. */
