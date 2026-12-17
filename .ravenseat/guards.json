@@ -1382,6 +1382,26 @@
         "caughtSince": null,
         "lastRed": null
       }
+    },
+    {
+      "id": "G-40",
+      "title": "git probe cwd in tests",
+      "explain": "A test that reads the exit status of spawnSync('git', ...) must give git its test repo (cwd or -C), or git runs in the real repo, exits 128 and the check passes whatever.",
+      "kind": "gate",
+      "against": {
+        "signature": null,
+        "lesson": "a git probe spawned without the test repo's cwd runs in the real repo, exits 128 and passes whatever"
+      },
+      "command": "node --test tests/guards/gitProbeCwd.test.mjs",
+      "task": "GATE-26",
+      "built": "2026-12-17",
+      "status": "active",
+      "measures": {
+        "runs": null,
+        "redRuns": null,
+        "caughtSince": null,
+        "lastRed": null
+      }
     }
   ]
 }

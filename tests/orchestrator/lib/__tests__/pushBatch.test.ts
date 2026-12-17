@@ -546,7 +546,9 @@ describe('the push guard hook', { concurrent: true, timeout: 240_000 }, () => {
     // The plain push of the base: no question, the line as context.
     const h = await p.hook('git push origin main', withWord);
     expect(h?.permissionDecision).toBeUndefined();
-    expect(h?.additionalContext).toMatch(/^I pushed on your chat word "push" \(.+ UTC\) by default \(push\.chatWord on\)\. To change it: .*settings set push\.chatWord off \(every push asks again\)\.$/);
+    expect(h?.additionalContext).toMatch(/^I pushed on your chat word "push" \(.+ UTC\) by default \(push\.chatWord on\)\. .* To change it: .*settings set push\.chatWord off \(every push asks again\)\.$/);
+    // PUSH-CHAT-2 (review M2): the line tells the model that the owner's intent is its call.
+    expect(h?.additionalContext).toContain('The code only checks that your newest owner line holds the word push; the model judges what you meant');
     expect(JSON.parse(fs.readFileSync(path.join(p.data, 'push-chat-word.json'), 'utf8')).active).toMatchObject({ key: 'uuid:u-push', wordOffset: 0 });
     // No transcript: the owner question as before.
     expect((await p.hook('git push origin main'))?.permissionDecisionReason).toMatch(/push\.mode is owner: .*Your chat "push" did not count: no chat transcript/);
@@ -580,7 +582,7 @@ describe('the push guard hook', { concurrent: true, timeout: 240_000 }, () => {
     expect(fs.existsSync(path.join(p.data, 'push-chat-word.json'))).toBe(false);
     expect(fs.existsSync(path.join(p.data, 'owner-said-spent'))).toBe(false);
   }, 240_000);
-  it('push.chatWord fix round 2 L1: a use that cannot be recorded asks the owner question after all', async () => {
+  it('push.chatWord fix round 2 L1 (HOOK-CHATWORD-1): a use that cannot be recorded goes on with one printed line', async () => {
     const p = project({ minTasks: 0, ownerAsk: true });
     p.queueMerge('A-1');
     const transcript = path.join(p.root, 'session.jsonl');
@@ -589,10 +591,14 @@ describe('the push guard hook', { concurrent: true, timeout: 240_000 }, () => {
     // The read hint's place is a folder, so the write of the use fails.
     fs.mkdirSync(path.join(p.data, 'push-chat-word.json'), { recursive: true });
     const h = await p.hook('git push origin main', { transcript_path: transcript });
-    expect(h?.permissionDecision).toBe('ask');
-    expect(h?.permissionDecisionReason).toMatch(/push\.mode is owner: .*Your chat "push" did not count: its use could not be recorded/);
-    expect(h?.additionalContext ?? '').not.toMatch(/I pushed on your chat word/);
-    // Fix round 4: no marker either, so the asked push did not use the word.
+    // KS-S37 / HOOK-CHATWORD-1: the write is tried twice, then the push goes on (no dialog) and the one
+    // CHAT_WORD_UNRECORDED line is printed after the chat word line.
+    expect(h?.permissionDecision).toBeUndefined();
+    expect(h?.permissionDecisionReason ?? '').not.toMatch(/push\.mode is owner/);
+    expect(h?.additionalContext).toMatch(/^I pushed on your chat word "push"/);
+    expect(h?.additionalContext).toContain(PB.CHAT_WORD_UNRECORDED);
+    expect((h?.additionalContext ?? '').split(PB.CHAT_WORD_UNRECORDED)).toHaveLength(2);
+    // Fix round 4: no marker either, so a later re-push after a newer owner line asks.
     expect(fs.existsSync(path.join(p.data, 'owner-said-spent'))).toBe(false);
   }, 240_000);
   it('push.chatWord fix round 6 (tests M1): a green ciWatch row in the time log on the pushed tip spends the word; the next push asks', async () => {

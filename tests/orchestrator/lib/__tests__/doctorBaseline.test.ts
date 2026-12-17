@@ -580,6 +580,30 @@ describe('ravenseat doctor: approved commands and the project gitignore', () => 
     expect(g[0].fix).toMatch(/git rm --cached/);
   }, 60_000);
 
+  // B7-DOCTOR-PERF-WIN: without git, check-ignore failed and every required line was reported "not ignored".
+  it('gitignore in a folder without git: no row at all, also with the check on', () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'queue-baseline-nogit-'));
+    temporary.push(root);
+    const data = path.join(root, 'data');
+    fs.mkdirSync(data);
+    seedQueue(data, { projects: {} });
+    const configFile = path.join(data, 'queue.config.json');
+    fs.writeFileSync(configFile, JSON.stringify({ loadGuard: { minFreeMemoryPct: null }, ...ON }));
+    const env = {
+      ...process.env,
+      QUEUE_ROOT: root,
+      QUEUE_FOLDER: data,
+      QUEUE_CONFIG: configFile,
+      QUEUE_GIT: root,
+      QUEUE_HOOKS: path.join(PLUGIN, 'hooks', 'hooks.json'),
+      QUEUE_TIME_LOG: path.join(data, 'times.jsonl'),
+      QUEUE_DOCTOR_CHECKS: 'gitignore',
+      GIT_CEILING_DIRECTORIES: path.dirname(root), // never find a repo above the temp folder
+    };
+    const r = spawnSync(process.execPath, [QUEUE, 'doctor', '--json'], { encoding: 'utf8', env, cwd: root });
+    expect((JSON.parse(r.stdout).checks as Check[]).filter((c) => c.name === 'gitignore')).toEqual([]);
+  }, 60_000);
+
   it('off by default: no line without a gap (only --all shows one INFO line each, naming the setting); an important gap is said, never what', () => {
     bare.reset({ loose: { '.gitignore': SETUP_IGNORES, '.claude/settings.json': allow(['Bash(npm test)']) } });
     let p: { run: ReturnType<typeof project>['run']; text: () => string; env: NodeJS.ProcessEnv } = {

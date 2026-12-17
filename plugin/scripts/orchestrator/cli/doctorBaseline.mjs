@@ -84,6 +84,20 @@ function gitList(args) {
   }
 }
 
+let trackedCache = null;
+/** How long one ls-files answer is reused: one doctor run, never a stale list in a long-lived process. */
+const TRACKED_TTL_MS = 10_000;
+/**
+ * Every tracked file of the main tree (`git ls-files -z`), read once per doctor run and shared by checkSecrets,
+ * lockfileFacts and the off lines' quiet reads (DOCTOR-PERF: it was read twice, and large repos pay for each).
+ * null when git cannot list them (no git, no repo).
+ */
+function trackedFiles() {
+  const now = Date.now();
+  if (!trackedCache || now - trackedCache.at > TRACKED_TTL_MS) trackedCache = { at: now, files: gitList(['ls-files', '-z']) };
+  return trackedCache.files;
+}
+
 /** .env files that hold names only and belong in git. */
 const ENV_ALLOWED = /^\.env\.(example|sample|template|dist|defaults)$/i;
 
@@ -126,7 +140,7 @@ const list = (files) => `${files.slice(0, 5).join(', ')}${files.length > 5 ? ` a
 
 /** Secrets: tracked secret files (FAIL), and untracked ones that are not ignored (WARN). */
 export function checkSecrets() {
-  const tracked = gitList(['ls-files', '-z']);
+  const tracked = trackedFiles();
   if (tracked == null) return [];
   const out = [];
   const hits = tracked.map((f) => ({ f, k: secretKind(f, head) })).filter((x) => x.k);
@@ -198,14 +212,29 @@ function ignoredIn(tree, inTree) {
  * is tracked (the key is in the repo and its history), WARN when it is not (clear text on disk, and when it is not even
  * ignored, one `git add .` away). The lines name `<file>: permissions.allow[3]` and the rule id, never the rule's text.
  */
-export function allowlistFacts() {
+export function allowlistFacts({ mainOnly = false } = {}) {
   const AS = require('./lib/allowlistSecrets.js');
-  const hits = AS.scanTrees(MAIN_TREE);
+  return splitHits(AS.scanTrees(MAIN_TREE, mainOnly ? MAIN_ONLY_IO : {}), { mainOnly });
+}
+
+/**
+ * The scan io for the quiet reads while a check is off (DOCTOR-PERF): the main tree only, no `git worktree list` and no
+ * look in .claude/worktrees/. The off line's important gap is a key in a TRACKED file, and the main tree's tracked
+ * settings are the ones every clone gets.
+ */
+const MAIN_ONLY_IO = Object.freeze({ worktrees: () => [], readdir: () => [] });
+
+/**
+ * Hits split into tracked (FAIL) and local (WARN, `loose` when not even ignored). mainOnly (the quiet off reads): only
+ * whether it is tracked, from the one cached ls-files list (no git process per hit); `loose` is not asked there.
+ */
+function splitHits(hits, { mainOnly = false } = {}) {
+  const listed = mainOnly ? new Set(trackedFiles() ?? []) : null;
   const tracked = [];
   const local = [];
   for (const h of hits) {
-    if (trackedIn(h.tree, h.inTree)) tracked.push(h);
-    else local.push({ ...h, loose: !ignoredIn(h.tree, h.inTree) });
+    if (listed ? listed.has(h.inTree) : trackedIn(h.tree, h.inTree)) tracked.push(h);
+    else local.push(listed ? { ...h, loose: false } : { ...h, loose: !ignoredIn(h.tree, h.inTree) });
   }
   return { hits, tracked, local };
 }
@@ -214,16 +243,9 @@ export function allowlistFacts() {
  * Keys in .mcp.json (lib/mcpSecrets.js), main tree and the agents' worktrees, split as allowlistFacts: tracked (FAIL)
  * and local (WARN, `loose` when not even ignored).
  */
-export function mcpFacts() {
+export function mcpFacts({ mainOnly = false } = {}) {
   const MS = require('./lib/mcpSecrets.js');
-  const hits = MS.scanMcpTrees(MAIN_TREE);
-  const tracked = [];
-  const local = [];
-  for (const h of hits) {
-    if (trackedIn(h.tree, h.inTree)) tracked.push(h);
-    else local.push({ ...h, loose: !ignoredIn(h.tree, h.inTree) });
-  }
-  return { hits, tracked, local };
+  return splitHits(MS.scanMcpTrees(MAIN_TREE, mainOnly ? MAIN_ONLY_IO : {}), { mainOnly });
 }
 
 /**
@@ -247,11 +269,12 @@ const TRANSCRIPT_NOTE =
 
 export function checkAllowlistSecrets() {
   const AS = require('./lib/allowlistSecrets.js');
-  // Off by default (secretScan.allowlist). Off, it still reads quietly, so the INFO line can say an important gap
-  // (a key in a TRACKED file) is there, never which.
-  const { hits, tracked, local } = allowlistFacts();
+  // Off by default (secretScan.allowlist). Off, it still reads quietly (main tree only, no worktree scan: DOCTOR-PERF),
+  // so the INFO line can say an important gap (a key in a TRACKED file) is there, never which.
   // The setting covers .mcp.json too (checkMcpSecrets): while off, this one INFO line speaks for both.
-  if (CONFIG.secretScan?.allowlist !== true) return offRow('secretScan.allowlist', tracked.length > 0 || mcpTrackedQuietly());
+  if (CONFIG.secretScan?.allowlist !== true)
+    return offRow('secretScan.allowlist', allowlistFacts({ mainOnly: true }).tracked.length > 0 || mcpTrackedQuietly());
+  const { hits, tracked, local } = allowlistFacts();
   if (!hits.length) return [ok('allowlist', 'no secret in the commands Claude Code has approved (permissions in .claude/settings*.json)')];
   const out = [];
   if (tracked.length)
@@ -280,7 +303,7 @@ export function checkAllowlistSecrets() {
 /** A key in a tracked .mcp.json, read quietly for the off line; an error counts as none. */
 function mcpTrackedQuietly() {
   try {
-    return mcpFacts().tracked.length > 0;
+    return mcpFacts({ mainOnly: true }).tracked.length > 0;
   } catch {
     return false;
   }
@@ -393,6 +416,9 @@ function ignoredProbes(probes, { global }) {
  * .git/info/exclude still counts as the project's here: it is local too, but rare, and git has no switch for it.
  */
 export function gitignoreFacts() {
+  // No git (no repo, or git missing): nothing to ignore for, and check-ignore would fail and call every line "not
+  // ignored". noGit: checkGitignore says nothing, and the Checks tab sees no important gap.
+  if (trackedFiles() == null) return { tracked: [], roots: [], machineOnly: [], none: [], count: 0, important: false, noGit: true };
   const lines = requiredIgnores(CONFIG);
   // Already tracked: the data folder, a time log of its own, and the personal settings (not the worktrees or .env,
   // which checkWorktrees and checkSecrets name).
@@ -416,7 +442,8 @@ export function gitignoreFacts() {
 }
 
 export function checkGitignore() {
-  const { tracked, roots, machineOnly, none, count, important } = gitignoreFacts();
+  const { tracked, roots, machineOnly, none, count, important, noGit } = gitignoreFacts();
+  if (noGit) return []; // no git here: no gitignore to check (the base and identity rows name a missing repo)
   // Off by default (gitignoreCheck.enabled): one INFO line that may say an important gap is there.
   if (CONFIG.gitignoreCheck?.enabled !== true) return offRow('gitignoreCheck.enabled', important);
   const out = [];
@@ -627,7 +654,7 @@ export function checkCi() {
  * null when git cannot list the files.
  */
 export function lockfileFacts() {
-  const tracked = gitList(['ls-files', '-z']);
+  const tracked = trackedFiles();
   if (tracked == null) return null;
   const LF = require('./lib/lockfiles.js');
   const set = new Set(tracked);

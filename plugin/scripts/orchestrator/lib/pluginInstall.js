@@ -49,10 +49,19 @@ function setupOf(_config) {
   return { on: true }; // SETTINGS-CUT-B: doctor.installCheck retired, always on
 }
 
-/** A path made comparable: resolved, without a trailing separator, lower case on Windows. */
+/**
+ * A path made comparable: resolved, the real path when it exists (B7-UPGRADE-HOOKS, audit 1.2: Windows 8.3 short names
+ * and junctions named one folder two ways), without a trailing separator, lower case on Windows.
+ */
 function norm(p) {
   if (!p || typeof p !== 'string') return null;
-  const r = path.resolve(p).replace(/[\\/]+$/, '');
+  let full = path.resolve(p);
+  try {
+    full = fs.realpathSync.native(full);
+  } catch {
+    // error-ignored: a path that does not exist (yet) is compared as written
+  }
+  const r = full.replace(/[\\/]+$/, '');
   return process.platform === 'win32' ? r.toLowerCase() : r;
 }
 
@@ -165,7 +174,8 @@ function readFacts({ env = process.env, projectDir, codeRoot } = {}) {
     if (!appliesHere(i)) i.mark = 'other project';
     else if (enabled[i.key] !== true) i.mark = 'turned off here';
     else {
-      const better = installs.find((o) => o !== i && o.key === i.key && appliesHere(o) && SCOPES.indexOf(o.scope) < SCOPES.indexOf(i.scope));
+      // Only known scopes rank (B7-UPGRADE-HOOKS): an unknown one (managed) has index -1, which counted as the most specific.
+      const better = installs.find((o) => o !== i && o.key === i.key && appliesHere(o) && SCOPES.includes(o.scope) && SCOPES.includes(i.scope) && SCOPES.indexOf(o.scope) < SCOPES.indexOf(i.scope));
       i.mark = better ? 'turned off here' : 'active here';
       if (better) i.shadowedBy = better.scope;
     }
@@ -184,7 +194,11 @@ function readFacts({ env = process.env, projectDir, codeRoot } = {}) {
 
   // The copy that runs: CLAUDE_PLUGIN_ROOT, or the folder this code runs from.
   const root = env.CLAUDE_PLUGIN_ROOT || codeRoot || null;
-  let match = root ? installs.find((i) => i.installPath && norm(i.installPath) === norm(root)) : null;
+  // B7-UPGRADE-HOOKS (audit 1.2): user, project and local installs of one version share one cache folder, so the first
+  // entry with this path was often the user install or another project's. Of those, the one active here wins, then
+  // one that is not another project's, then the first.
+  const samePath = root ? installs.filter((i) => i.installPath && norm(i.installPath) === norm(root)) : [];
+  let match = samePath.find((i) => i.mark === 'active here') ?? samePath.find((i) => i.mark !== 'other project') ?? samePath[0] ?? null;
   // A copy in the plugin cache without an entry still names its marketplace: <dir>/plugins/cache/<marketplace>/<name>/<version>.
   const cache = path.join(dir, 'plugins', 'cache');
   let marketplace = match?.marketplace ?? null;
@@ -241,6 +255,12 @@ function readFacts({ env = process.env, projectDir, codeRoot } = {}) {
   const pinDirs = [root ? path.dirname(root) : null, offered?.directory ?? null].filter(Boolean);
   const pinDir = pinDirs.find((d) => !!projectDir && within(d, projectDir) && fs.existsSync(path.join(d, 'pin-local.json')));
   running.pinLocal = pinDir ? path.relative(projectDir, pinDir).split(path.sep).join('/') : null;
+  // The pinned copy's own marketplace (pin-local.json names it; else the one it runs through): Claude Code's cached
+  // copy of it is updated with `claude plugin update ravenseat@<it> --scope local` after a refresh.
+  if (pinDir) {
+    const named = readJson(path.join(pinDir, 'pin-local.json')).value?.marketplace;
+    running.pinMarketplace = typeof named === 'string' && named ? named : marketplace && marketplace !== MARKETPLACE ? marketplace : null;
+  }
   // The plugin folder in the user's ravenseat marketplace clone: the newer copy a pinned one is refreshed from.
   const global = kr.value?.[MARKETPLACE];
   // SZ-5: only a folder that exists; a URL-added marketplace has none, and updateHow then names the placeholder.
@@ -342,7 +362,7 @@ function updateCommand(f) {
   // scope (without --scope, Claude Code's update guesses the scope); a user install keeps the plain command.
   const how = updateHow(f);
   if (how?.kind === 'pin-local')
-    return `claude plugin marketplace update ${MARKETPLACE} (or git pull in your Ravenseat clone), then ${how.refresh}, then /reload-plugins ` +
+    return `claude plugin marketplace update ${MARKETPLACE} (or git pull in your Ravenseat clone), then ${how.refresh}, then ${how.update}, then /reload-plugins ` +
       `(this folder runs the pinned copy in ${r.pinLocal}; claude plugin update ${PLUGIN}@${MARKETPLACE} updates the global install instead)`;
   if (how?.kind === 'scope') return `claude plugin update ${how.key} --scope ${how.scope}, then /reload-plugins`;
   if (r?.marketplace && r.marketplace !== MARKETPLACE) {
@@ -368,7 +388,8 @@ function pinnedUpdate(f) {
 /**
  * Where the plugin was read from, for the board's update steps (lib/queueUpdate.js steps), or null for a user install
  * and anything unknown (the steps keep today's text):
- *   { kind: 'pin-local', refresh }   a copy `ravenseat pin-local` made; refresh is the command run from the newer copy
+ *   { kind: 'pin-local', refresh, update }   a copy `ravenseat pin-local` made; refresh is the command run from the
+ *                                    newer copy, update the `claude plugin update ... --scope local` that follows it
  *   { kind: 'scope', key, scope }    a project or local install of the ravenseat marketplace
  * Friction: none, text only. No setting: it follows the install, as the doctor rows do.
  */
@@ -379,7 +400,13 @@ function updateHow(f) {
     const script = f.globalPlugin
       ? path.join(f.globalPlugin, 'scripts', 'orchestrator', 'ravenseat.mjs')
       : '<your Ravenseat clone>/plugin/scripts/orchestrator/ravenseat.mjs';
-    return { kind: 'pin-local', refresh: `node "${script}" pin-local --refresh${r.pinLocal === '.ravenseat' ? '' : ` --dir ${r.pinLocal}`}` };
+    // B7-UPGRADE-HOOKS (audit 1.3): the refresh changes the folder, not Claude Code's cached copy of it, so the local
+    // install is updated before /reload-plugins.
+    return {
+      kind: 'pin-local',
+      refresh: `node "${script}" pin-local --refresh${r.pinLocal === '.ravenseat' ? '' : ` --dir ${r.pinLocal}`}`,
+      update: `claude plugin update ${PLUGIN}@${r.pinMarketplace ?? '<pinned marketplace>'} --scope local`,
+    };
   }
   // Only the ravenseat marketplace: a copy pinned under another name keeps updateCommand's own text (its folder first).
   if ((r.scope === 'project' || r.scope === 'local') && r.marketplace === MARKETPLACE) return { kind: 'scope', key: r.key, scope: r.scope };

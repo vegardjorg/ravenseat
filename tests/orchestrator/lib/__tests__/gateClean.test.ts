@@ -245,6 +245,14 @@ describe('sweep', () => {
     expect(GC.isAlive(process.pid, new Date(Date.now() - process.uptime() * 1000).toISOString())).toBe(true);
   });
 
+  it('B7-TIDY-SWEEP-SAFE: isAlive is the pid identity rule (holderAlive) with or without a start; a start before the boot is a reused pid', () => {
+    expect(GC.isAlive(process.pid)).toBe(true);
+    expect(GC.isAlive(process.pid, null)).toBe(true);
+    expect(GC.isAlive(-1, null)).toBe(false);
+    const beforeBoot = new Date(Date.now() - (os.uptime() + 3600) * 1000).toISOString();
+    expect(GC.isAlive(process.pid, beforeBoot)).toBe(false);
+  });
+
   it('a stale copy that cannot be removed is listed as kept, for the doctor', () => {
     const base = tmp();
     const c = fakeCopy(base, { pid: 111, extraLink: true });

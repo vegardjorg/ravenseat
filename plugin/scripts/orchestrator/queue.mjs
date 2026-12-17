@@ -35,7 +35,7 @@ import { a, command, CONFIG, CLI, die, HERE, KK, require } from './cli/context.m
 const MODULE_COMMANDS = { cloud: 'cloud', 'cloud-package': 'cloud', 'cloud-bundles': 'cloud', follow: 'follow' };
 // `cloud setup` and `cloud on` are how a project that has it off finds out what it needs and turns it on.
 // Work that is still out there can be brought home with it off too (cloud.mjs says so at cloud off and in the pulse).
-const CLOUD_WHILE_OFF = command === 'cloud' && ['setup', 'settings', 'set', 'on', 'off', 'check', 'collect', 'done', 'cancel'].includes(process.argv[3]);
+const CLOUD_WHILE_OFF = command === 'cloud' && ['setup', 'settings', 'set', 'on', 'off', 'check', 'collect', 'done', 'cancel'].includes(a[1]);
 if (MODULE_COMMANDS[command] && !CLOUD_WHILE_OFF && !KK.featureOn(MODULE_COMMANDS[command], CONFIG)) {
   console.log(KK.featureOffText(MODULE_COMMANDS[command]));
   process.exit(0);
@@ -241,7 +241,7 @@ if (command === 'init') {
   (await import('./cli/rescuePulse.mjs')).cmdRescue();
 } else if (command === 'autonomy') {
   (await import('./cli/autonomy.mjs')).cmdAutonomy();
-} else if (command === 'idle-ok') {
+} else if (command === 'sweep') { (await import('./cli/sweep.mjs')).cmdSweep(); } else if (command === 'idle-ok') {
   (await import('./cli/idleOk.mjs')).cmdIdleOk();
 } else if (command === 'pulse-check' && a.includes('--stale')) {
   // STALL-1: the stall watch (read-only stale check, the scheduled stale tick, the printed schedule lines).

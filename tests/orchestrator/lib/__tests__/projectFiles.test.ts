@@ -136,6 +136,15 @@ describe('staleStatusLines', () => {
     put(project, '.claude/settings.json', JSON.stringify({ statusLine: { command: 'my-own.sh' } }));
     expect(PF.staleStatusLines(plugin, project)).toEqual([]);
   });
+  // B7-UPGRADE-HOOKS (audit 2.3): a clone named ravenseat/ runs .../ravenseat/plugin/..., which read as version "plugin".
+  it('only a version folder counts: a clone named ravenseat is not a stale version', () => {
+    const { plugin, project } = pair();
+    const clone = JSON.stringify({ statusLine: { command: 'node "C:\\src\\ravenseat\\plugin\\scripts\\orchestrator\\statusline.mjs"' } });
+    put(project, '.claude/settings.local.json', clone);
+    expect(PF.staleStatusLines(plugin, project)).toEqual([]);
+    put(project, '.claude/settings.local.json', line('0.9.0-beta.1'));
+    expect(PF.staleStatusLines(plugin, project)).toEqual([{ file: '.claude/settings.local.json', version: '0.9.0-beta.1' }]);
+  });
 });
 
 describe('through the commands', () => {

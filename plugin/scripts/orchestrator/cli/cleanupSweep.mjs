@@ -12,15 +12,19 @@
 //   runs            <dataFolder>/runs/<command>-<id>.* (report count; lib/waitMode.js sweep removes them, called here)
 //   run-keys        <dataFolder>/runs/key-<key>.run pointers (nothing removed them before CLEANUP-1)
 //   gate-logs       <dataFolder>/gate-logs/<run>-<n>.log (DEVTEST-LOG-1's keep rule: the last 20 runs, none over 7 days)
-//   tmp             *.tmp files of interrupted atomic writes in <dataFolder> and its direct subfolders
-//   processes       <dataFolder>/processes rows (report: lib/processGuard.js, run by every pulse-check)
+//   tmp             *.tmp files of interrupted atomic writes in <dataFolder> and its direct subfolders; never the
+//                   .journal folder or a file an open store journal names (B7-TIDY-SWEEP-SAFE: its recovery needs it)
+//   clean-gate      <dataFolder>/clean-gate copies and prove-*.patch files of runs that are gone, older than 1 h
+//   processes      <dataFolder>/processes rows (report: lib/processGuard.js, run by every pulse-check)
 //   review-folders  rev-<id> review packages of ended tasks in the session scratchpad (report: outside the project)
 //   scratch         <scratchpad>/<id> track folders and prompt-<id>.md of ended tasks (report: outside the project)
 //
 // THE WORKTREE RULE is cleanup-worktree.mjs's (assess, cleanupRegistered, cleanupUnregistered): removed only when merged
 // into the base branch (or its task is done or cancelled: --abandon, the branch keeps the commits), clean, unlocked,
 // not the current directory, at least minAgeHours (3) old, and never while its task is active (running, review,
-// picked, external), by branch name or a detached HEAD at the task branch's tip. The shared links (node_modules) are
+// picked, external), by branch name or a detached HEAD at the task branch's tip. Claude Code's own agent lock no longer
+// keeps one (lib/tidy.js canUnlockAgentLock: never an active task's agent, never a transcript changed within 3 h; a
+// manual lock always stays): it is lifted right before the removal and put back if that fails. The shared links (node_modules) are
 // unlinked BEFORE `git worktree remove` (never --force), and the main tree's fingerprint must stay the same. No worktree
 // is touched when the queue cannot be read or lives outside the repo (QUEUE_FOLDER elsewhere): its tasks say nothing then.
 //
@@ -69,6 +73,13 @@ const KEY_NAME = /^key-(.+)\.run$/;
 const RUN_KEYS_PER_SWEEP = 100;
 /** The most worktrees one sweep removes (a git worktree remove takes seconds on Windows; the pulse waits for it). */
 const WORKTREES_PER_SWEEP = 5;
+/** The longest one git call of the sweep may take (the pulse waits for it). */
+const GIT_TIMEOUT_MS = 60_000;
+/** The store's transaction journal folder (lib/store/families.js 'journal'): its files are never this sweep's. */
+const JOURNAL_DIR = '.journal';
+/** Clean-gate copies and prove patches (lib/gateClean.js, lib/guardProve.js) go once their run is gone this long. */
+const CLEAN_GATE_KEEP_MS = 60 * 60 * 1000;
+const PROVE_PATCH = /^prove-(\d+)-(\d+)\.patch$/;
 
 function emptyResult() {
   return { found: 0, remove: [], removed: [], kept: {}, error: null, note: null, stranded: [] };
@@ -125,7 +136,14 @@ export function taskByBranch(ctx) {
 }
 
 function gitOut(args, cwd) {
-  const r = require('node:child_process').spawnSync('git', args, { cwd, encoding: 'utf8', maxBuffer: 64 << 20 });
+  const r = require('node:child_process').spawnSync('git', args, {
+    cwd,
+    encoding: 'utf8',
+    maxBuffer: 64 << 20,
+    windowsHide: true,
+    timeout: GIT_TIMEOUT_MS,
+    env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' },
+  });
   return r.status === 0 ? String(r.stdout ?? '').trim() : null;
 }
 
@@ -159,6 +177,26 @@ function worktreeRule(ctx, { execute, force = false }) {
     if (tip) activeTips.set(tip, o);
   }
   const minAgeHours = ctx.minAgeHours ?? 3;
+  // B7-TIDY-SWEEP-SAFE (audit bolk 7, 2.5): Claude Code locks every subagent worktree and never unlocks it, so without
+  // this the sweep kept each agent-* worktree for good. The checks are the ones afterMerge.mjs and tidy --auto-sweep use
+  // (lib/tidy.js canUnlockAgentLock): only Claude Code's own agent lock, never an active task's agent or worktree, never
+  // a transcript changed within 3 h; a manual lock always stays. The transcripts are read once per sweep.
+  let times = null;
+  const unlockOf = (w) => {
+    if (!w.locked) return null;
+    if (!times) {
+      let dir = ctx.transcriptsDir;
+      if (dir === undefined) {
+        try {
+          dir = require('../lib/clients/claude/transcript.js').transcriptsDir(ctx.main);
+        } catch {
+          dir = null; // error-ignored: no transcripts folder known, so the other rules decide
+        }
+      }
+      times = require('../lib/tidy.js').agentTranscriptTimes(dir);
+    }
+    return CW.agentUnlockFor(w, { main: ctx.main, tasks: ctx.tasks, times, now: ctx.now ?? Date.now() });
+  };
   for (const w of wts) {
     if (!CW.isUnder(w.path, root)) continue; // the main tree and anything outside .claude/worktrees/ is never touched
     out.found += 1;
@@ -167,7 +205,7 @@ function worktreeRule(ctx, { execute, force = false }) {
       keep(out, `its task is active (${task.status})`);
       continue;
     }
-    const opts = { against: ctx.base, minAgeHours, main: ctx.main, abandon: !!task && ENDED.has(task.status) };
+    const opts = { against: ctx.base, minAgeHours, main: ctx.main, abandon: !!task && ENDED.has(task.status), unlockAgentLocked: true, unlock: unlockOf(w) };
     if (execute && !force && out.removed.length >= WORKTREES_PER_SWEEP) {
       keep(out, `left for the next sweep (at most ${WORKTREES_PER_SWEEP} a sweep)`);
       continue;
@@ -332,13 +370,39 @@ function gateLogRule(ctx, { execute, now }) {
   return out;
 }
 
+/**
+ * B7-TIDY-SWEEP-SAFE (audit bolk 7, 1.4): every path an open store journal (<dataFolder>/.journal/<txid>.json) names in
+ * targets[].tmp or targets[].trash, lower case and resolved. Those files are a commit's staged content, waiting for its
+ * recovery (lib/store/index.js transaction and scan); deleting one loses that recovery for queue.json for good. A journal
+ * that cannot be read makes `unreadable` true: then no .tmp is removed at all (it could name any of them).
+ */
+export function journalPaths(folder) {
+  const paths = new Set();
+  let unreadable = false;
+  const dir = path.join(folder, JOURNAL_DIR);
+  for (const n of list(dir)) {
+    if (!n.endsWith('.json')) continue;
+    try {
+      const j = JSON.parse(String(fs.readFileSync(path.join(dir, n), 'utf8')).replace(/^\uFEFF/, ''));
+      for (const t of Array.isArray(j?.targets) ? j.targets : [])
+        for (const p of [t?.tmp, t?.trash]) if (typeof p === 'string' && p) paths.add(lower(path.isAbsolute(p) ? p : path.join(folder, p)));
+    } catch {
+      unreadable = true;
+    }
+  }
+  return { paths, unreadable };
+}
+
 function tmpRule(ctx, { execute, now }) {
   const out = emptyResult();
   const dirs = [ctx.folder];
   for (const n of list(ctx.folder)) {
+    // The journal folder is the store's own (its files, failed/ and the removed copies): never swept here.
+    if (n === JOURNAL_DIR) continue;
     const st = lstat(path.join(ctx.folder, n));
     if (st?.isDirectory() && !st.isSymbolicLink()) dirs.push(path.join(ctx.folder, n));
   }
+  const journal = journalPaths(ctx.folder);
   for (const dir of dirs)
     for (const n of list(dir)) {
       if (!n.endsWith('.tmp')) continue;
@@ -346,6 +410,14 @@ function tmpRule(ctx, { execute, now }) {
       const st = lstat(file);
       if (!st?.isFile()) continue;
       out.found += 1;
+      if (journal.paths.has(lower(file))) {
+        keep(out, 'an open store journal names it (its recovery needs it)');
+        continue;
+      }
+      if (journal.unreadable) {
+        keep(out, 'a store journal cannot be read (it may name this file)');
+        continue;
+      }
       if (now - st.mtimeMs < TMP_KEEP_MS) {
         keep(out, 'younger than 1 h (a write may still be going)');
         continue;
@@ -357,6 +429,74 @@ function tmpRule(ctx, { execute, now }) {
         out.removed.push({ path: file, reason });
       }
     }
+  return out;
+}
+
+/**
+ * B7-TIDY-SWEEP-SAFE (audit bolk 7, section 3): <dataFolder>/clean-gate/. A copy (lib/gateClean.js name <pid>-<sha8>-<rand>
+ * and its <name>.json meta) goes when its run is gone (pid identity: lib/gateClean.js isAlive, holderAlive with the
+ * copy's start) and it is older than 1 h, removed by lib/gateClean.js removeCopy (links first, never through a link).
+ * A prove-<pid>-<ms>.patch (lib/guardProve.js applyBreak, left when the run died) goes by the same rule. Nothing else
+ * in the folder is touched.
+ */
+function cleanGateRule(ctx, { execute, now }) {
+  const out = emptyResult();
+  const GC = require('../lib/gateClean.js');
+  const base = path.join(ctx.folder, GC.FOLDER);
+  const names = list(base);
+  const copies = new Set();
+  for (const n of names) {
+    const name = n.replace(/\.json$/, '');
+    if (GC.parseName(name)) copies.add(name);
+  }
+  const ageOf = (...files) => {
+    let m = 0;
+    for (const f of files) m = Math.max(m, lstat(f)?.mtimeMs ?? 0);
+    return now - m;
+  };
+  for (const name of copies) {
+    out.found += 1;
+    const { pid } = GC.parseName(name);
+    const started = GC.readMeta(base, name)?.start ?? lstat(path.join(base, name))?.birthtimeMs ?? null;
+    if (GC.isAlive(pid, started || null)) {
+      keep(out, 'its gate run is still running');
+      continue;
+    }
+    if (ageOf(path.join(base, name), GC.metaFile(base, name)) < CLEAN_GATE_KEEP_MS) {
+      keep(out, 'younger than 1 h');
+      continue;
+    }
+    const reason = 'a clean-gate copy of a run that is gone, older than 1 h';
+    if (!execute) {
+      out.remove.push({ path: path.join(base, name), reason });
+      continue;
+    }
+    const r = GC.removeCopy({ base, name, gitCwd: ctx.queueInMain === false ? null : ctx.main });
+    if (r.removed) out.removed.push({ path: path.join(base, name), reason });
+    else keep(out, r.reason ?? 'left in place');
+  }
+  for (const n of names) {
+    const m = PROVE_PATCH.exec(n);
+    if (!m) continue;
+    const file = path.join(base, n);
+    const st = lstat(file);
+    if (!st?.isFile()) continue;
+    out.found += 1;
+    if (GC.isAlive(Number(m[1]), Number(m[2]))) {
+      keep(out, 'its prove run is still running');
+      continue;
+    }
+    if (now - st.mtimeMs < CLEAN_GATE_KEEP_MS) {
+      keep(out, 'younger than 1 h');
+      continue;
+    }
+    const reason = 'a prove patch of a run that is gone, older than 1 h';
+    if (!execute) out.remove.push({ path: file, reason });
+    else {
+      fs.rmSync(file, { force: true });
+      out.removed.push({ path: file, reason });
+    }
+  }
   return out;
 }
 
@@ -452,11 +592,20 @@ export const RULES = Object.freeze([
   {
     kind: 'tmp',
     where: '<dataFolder>/*.tmp and <dataFolder>/<folder>/*.tmp',
-    keep: 'files younger than 1 h',
+    keep: 'files younger than 1 h; every file an open store journal (.journal/) names, and all of them while a journal cannot be read; the .journal folder itself',
     safety: 'only plain files ending in .tmp, never through a link',
     owner: 'this sweep',
     action: 'remove',
     run: tmpRule,
+  },
+  {
+    kind: 'clean-gate',
+    where: '<dataFolder>/clean-gate/<pid>-<sha8>-<rand> (and its .json) and clean-gate/prove-<pid>-<ms>.patch',
+    keep: 'a copy or patch whose run still runs (pid and start time), and anything younger than 1 h',
+    safety: 'lib/gateClean.js removeCopy: our own names only, links removed as links first, never through a link',
+    owner: 'this sweep (lib/gateClean.js sweep also runs at each clean gate run and in doctor)',
+    action: 'remove',
+    run: cleanGateRule,
   },
   {
     kind: 'processes',

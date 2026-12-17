@@ -279,6 +279,15 @@ function gitSpawnOptions(cwd = process.cwd(), timeoutMs = 60_000) {
 }
 
 /**
+ * cicd-RV62 (review tests#3 L1): the default git of raises: `spawn` (child_process.spawnSync; a test passes a fake) with
+ * gitSpawnOptions, so the time limit is pinned where it is used.
+ */
+function defaultGit(cwd = process.cwd(), timeoutMs = 60_000, spawn = null) {
+  const run = typeof spawn === 'function' ? spawn : require('child_process').spawnSync;
+  return (...args) => run('git', args, gitSpawnOptions(cwd, timeoutMs));
+}
+
+/**
  * The merge step (merge-track.mjs, before the merge; WIRE): reads each changed *.baseline.json at the fork point and at
  * the tip with git, and stops with exit 4 when one raises a count, unless --allow-guard (then one logged line).
  * Fails closed (fix round 1): a diff git cannot give (an error or the time limit), a merge base it cannot find, or a
@@ -342,10 +351,7 @@ function checkBaselinesAtMerge({
  * @returns {{ path: string, raises: string[] }[]}
  */
 function raises({ tip, cwd = process.cwd(), base = 'HEAD', timeoutMs = 60_000, git = null }) {
-  if (typeof git !== 'function') {
-    const { spawnSync } = require('child_process');
-    git = (...args) => spawnSync('git', args, gitSpawnOptions(cwd, timeoutMs));
-  }
+  if (typeof git !== 'function') git = defaultGit(cwd, timeoutMs);
   const failed = (r) => !r || r.error || r.status !== 0;
   const why = (r) => (r?.error ? r.error.message : `exit ${r?.status ?? '?'}`);
   const stops = [];
@@ -399,6 +405,7 @@ module.exports = {
   raisedBaselines,
   raisedBaselinesText,
   gitSpawnOptions,
+  defaultGit,
   raises,
   checkBaselinesAtMerge,
 };

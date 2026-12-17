@@ -119,8 +119,8 @@ function printPicture(p, { demo, sizes = true }) {
   const c = p.cleanCopies;
   console.log(
     c.count
-      ? `Clean-gate copies: ${c.count} in ${c.folder} (${st(c.bytes)}). Clean gates (GOS-1) are not built yet, so tidy leaves them alone.`
-      : 'Clean-gate copies: none (clean gates, GOS-1, are not built yet).',
+      ? `Clean-gate copies: ${c.count} in ${c.folder} (${st(c.bytes)}). Tidy leaves them alone: the clean gate's own sweep and the cleanup sweep remove a copy once its run is gone.`
+      : 'Clean-gate copies: none.',
   );
 }
 

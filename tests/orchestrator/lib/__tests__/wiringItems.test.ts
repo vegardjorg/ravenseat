@@ -105,6 +105,21 @@ describe('done, closing and the setting', () => {
     expect(W.closeItem(o, 'W9', { reason: 'x', now: NOW }).error).toMatch(/no wiring item W9/);
     expect(W.openItems(o)).toEqual([]);
   });
+  // FIXUSER-3 (FR-92): a target git does not track (a dashboard, a generated file) has no commit; --done "<what>" closes it.
+  it('closeItem with done: closed as done outside git with the note; an empty note is refused; lines and commands show it', () => {
+    const o = task();
+    expect(W.closeCommands('T', o.wiring[0], 'rs')).toContain('rs wiring T W1 --done "<what>"');
+    expect(W.closeCommands('T', o.wiring[1], 'rs')).toContain('rs wiring T W2 --done "<what>"');
+    expect(W.closeItem(o, 'W1', { done: '   ', now: NOW }).error).toMatch(/--done needs/);
+    const r = W.closeItem(o, 'W1', { done: 'set in the hosting dashboard', now: NOW, by: 'me' });
+    expect(r.item).toMatchObject({ status: 'done', ref: W.OUTSIDE_GIT, note: 'set in the hosting dashboard', closed: NOW, by: 'me' });
+    expect(r.item).not.toHaveProperty('commit');
+    expect(W.itemLines(o)[0]).toContain('(done outside git: set in the hosting dashboard, ' + NOW + ')');
+    expect(W.closeItem(o, 'W1', { done: 'again', now: NOW }).error).toMatch(/already done/);
+    // An item without a valid file can be closed this way too (what was done instead).
+    expect(W.closeItem(o, 'W2', { done: 'made by hand in the wiki', now: NOW }).item).toMatchObject({ status: 'done' });
+    expect(W.openItems(o)).toEqual([]);
+  });
   it('the stop is on unless wiring.stop is false or the queue is in lite mode; off gives a line that names the items', () => {
     expect(W.stopOn({})).toBe(true);
     expect(W.stopOn({ mode: 'full' })).toBe(true);

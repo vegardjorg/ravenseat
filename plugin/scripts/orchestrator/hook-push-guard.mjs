@@ -1023,10 +1023,14 @@ export function decideShell(p, ctx = {}) {
   });
   // PUSH-CHAT-1: the chat word line, and its use recorded, only when the push goes on without a dialog (no other
   // question, no deny): an asked or refused push leaves the word as it was (fix round 1 M2). A use that cannot be
-  // recorded asks the owner question after all (fix round 2 L1, fail closed).
+  // recorded after its retry (lib/pushBatch.js CHAT_WORD_UNRECORDED) still goes on and prints that line too
+  // (HOOK-CHATWORD-1); any other answer asks the owner question after all (fix round 2 L1, fail closed).
   if (chatLine && (!answer || answer.decision === 'allow')) {
-    if (typeof chatCommit === 'function' && chatCommit() === true) note = note ? `${note} ${chatLine}` : chatLine;
-    else answer = { decision: 'ask', rule: 'push-questions', reason: chatQuestion ?? 'push.mode is owner: push?', approval: true };
+    const used = typeof chatCommit === 'function' ? chatCommit() : undefined;
+    if (used === true || used === require('./lib/pushBatch.js').CHAT_WORD_UNRECORDED) {
+      const line = used === true ? chatLine : `${chatLine} ${used}`;
+      note = note ? `${note} ${line}` : line;
+    } else answer = { decision: 'ask', rule: 'push-questions', reason: chatQuestion ?? 'push.mode is owner: push?', approval: true };
   }
   if (!answer) return quiet();
   // An approval ask (lib/approvalAsk.js) is a deny in dontAsk and bypassPermissions, where no one sees the dialog.
@@ -1108,7 +1112,7 @@ if (!AS_LIBRARY) {
       // The decision (GT-M1: decideShell above, the same function the tests call); the answer and its row below.
       const r = withFolded(decideShell(p, { k }), denies);
       // The heavy-run line of context (lib/heavyCommand.js), sent with whatever is answered.
-      const heavyNote = r.note ?? null;
+      const heavyNote = [r.note, fold?.ownerFirstNote?.(p)].filter(Boolean).join('\n') || null;
       // HOLE-1: what the answer says when the time budget ran out (budgetOut): the checks after that step were cut off,
       // so "nothing found" is not known.
       const budgetText = () =>

@@ -15,7 +15,7 @@ const require = createRequire(import.meta.url);
 (globalThis as Record<string, unknown>).RAVENSEAT_HOOK_LIBRARY = true;
 const { foldedDenies, withFolded } = await import('../../../../plugin/scripts/orchestrator/hook-push-guard.mjs');
 const { promptShapeDeny } = await import('../../../../plugin/scripts/orchestrator/hook-prompt-shape.mjs');
-const { ownerFirstDeny } = await import('../../../../plugin/scripts/orchestrator/hook-owner-first.mjs');
+const { ownerFirstDeny, ownerFirstNote } = await import('../../../../plugin/scripts/orchestrator/hook-owner-first.mjs');
 const { shapeOf } = require('../../../../plugin/scripts/orchestrator/lib/promptShape.js');
 const { ruleWord } = require('../../../../plugin/scripts/orchestrator/lib/guardLog.js');
 const OP = require('../../../../plugin/scripts/orchestrator/lib/clients/claude/ownerPending.js');
@@ -99,15 +99,22 @@ describe('HOOK-MERGE-1: OWNER-FIRST / OWNER-ACK inside the push guard', () => {
     return { dir, tr };
   };
 
-  it('a queue step waits for the answer with the old message; a subagent and a plain line pass', () => {
+  it('an owner-affecting queue step waits for the answer with the old message; a subagent and a plain line pass', () => {
     const { dir, tr } = project({}, 'Hvorfor?', '2026-12-14T10:01:00Z');
-    const command = 'ravenseat fill --scratchpad s';
+    // OWNER-FIRST-SOFT-1: fill is routine now (runs with a note); approve still waits.
+    const command = 'ravenseat approve A-1';
     const p = HK.read({ cwd: dir, transcript_path: tr, tool_name: 'Bash', tool_input: { command } });
     const base = OP.denyReason(OP.ownerPending(fs.readFileSync(tr, 'utf8')), OP.isQueueStep(command));
     // OWNERFIRST-NAME-1: the waiting message's line goes before the default line, which stays last.
     const cut = base.length - OP.OWNER_FIRST_LINE.length;
     const want = `${base.slice(0, cut)}Waiting owner message (2026-12-14T10:01:00Z): "Hvorfor?"; answer it in text first, then rerun. ${OP.OWNER_FIRST_LINE}`;
-    expect(foldedDenies(p, shapeOpts)).toEqual([{ decision: 'deny', reason: want, rule: 'fill', guard: 'owner-first' }]);
+    expect(foldedDenies(p, shapeOpts)).toEqual([{ decision: 'deny', reason: want, rule: 'approve', guard: 'owner-first' }]);
+    const fill = HK.read({ cwd: dir, transcript_path: tr, tool_name: 'Bash', tool_input: { command: 'ravenseat fill --scratchpad s' } });
+    expect(foldedDenies(fill, shapeOpts)).toEqual([]);
+    // OWNER-FIRST-SOFT-1 (review H1): the fold path leaves the note for this payload, read by the helper the push
+    // guard's WIRE line calls (fold.ownerFirstNote, the same module instance the push guard imported).
+    expect(ownerFirstNote(fill)).toMatch(/^OWNER FIRST \(note\): the owner wrote at 2026-12-14T10:01:00Z and has no answer yet \("Hvorfor\?"\)\. fill runs/);
+    expect(ownerFirstNote(p)).toBeNull();
     expect(ownerFirstDeny(p)?.reason).toBe(want);
     expect(foldedDenies(HK.read({ cwd: dir, transcript_path: tr, agent_id: 'a1', agent_type: 'ravenseat:track', tool_name: 'Bash', tool_input: { command } }), shapeOpts)).toEqual([]);
     expect(foldedDenies(HK.read({ cwd: dir, transcript_path: tr, tool_name: 'Bash', tool_input: { command: 'git status' } }), shapeOpts)).toEqual([]);

@@ -7,7 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 const require = createRequire(import.meta.url);
-const { ownerFirstDeny } = await import('../../../../plugin/scripts/orchestrator/hook-owner-first.mjs');
+const { ownerFirstDeny, ownerFirstNote, stepOf, stopWordIn, softNote } = await import('../../../../plugin/scripts/orchestrator/hook-owner-first.mjs');
 const OP = require('../../../../plugin/scripts/orchestrator/lib/clients/claude/ownerPending.js');
 const HK = require('../../../../plugin/scripts/orchestrator/lib/clients/claude/hookInput.js');
 
@@ -83,13 +83,13 @@ describe('ownerQuestions.popup (default off): AskUserQuestion in the main sessio
 });
 
 describe('ownerFirst.enabled (default on): the queue-step hold', () => {
-  const fill = { command: 'ravenseat fill --scratchpad s' };
+  const hard = { command: 'ravenseat approve A-1' };
 
   it('on: a queue step is denied with the one next step and the default line last', () => {
     const { dir, tr } = project({});
-    const d = ownerFirstDeny(HK.read({ cwd: dir, transcript_path: tr, tool_name: 'Bash', tool_input: fill }));
-    expect(d?.rule).toBe('fill');
-    const base = OP.denyReason(OP.ownerPending(fs.readFileSync(tr as string, 'utf8')), OP.isQueueStep(fill.command));
+    const d = ownerFirstDeny(HK.read({ cwd: dir, transcript_path: tr, tool_name: 'Bash', tool_input: hard }));
+    expect(d?.rule).toBe('approve');
+    const base = OP.denyReason(OP.ownerPending(fs.readFileSync(tr as string, 'utf8')), OP.isQueueStep(hard.command));
     expect(d?.reason).toBe(`${base.slice(0, -FIRST_LINE.length)}Waiting owner message (2026-12-16T10:01:00Z): "Hvorfor?"; answer it in text first, then rerun. ${FIRST_LINE}`);
     expect(d?.reason).toMatch(/^OWNER FIRST/);
     expect(d?.reason).toMatch(/The one next step: write the answer to the owner in plain text, then run the step once\./);
@@ -103,8 +103,8 @@ describe('ownerFirst.enabled (default on): the queue-step hold', () => {
     const secret = 'fake-' + 'a1'.repeat(15);
     const long = `Stopp køen nå, api_key=${secret} og svar meg først om batchen ` + 'x'.repeat(120);
     fs.writeFileSync(tr, [said('2026-12-17T01:20:00Z', 'ok'), owner('2026-12-17T01:21:00Z', long)].join('\n') + '\n');
-    const d = ownerFirstDeny(HK.read({ cwd: dir, transcript_path: tr, tool_name: 'Bash', tool_input: fill }));
-    expect(d?.rule).toBe('fill');
+    const d = ownerFirstDeny(HK.read({ cwd: dir, transcript_path: tr, tool_name: 'Bash', tool_input: hard }));
+    expect(d?.rule).toBe('approve');
     expect(d?.reason).toMatch(/Waiting owner message \(2026-12-17T01:21:00Z\): "Stopp køen nå, api_key=\[REDACTED:[a-z-]+\]/);
     expect(d?.reason).toMatch(/\.\.\."; answer it in text first, then rerun\. /);
     expect(d?.reason).not.toContain(secret);
@@ -115,10 +115,10 @@ describe('ownerFirst.enabled (default on): the queue-step hold', () => {
 
   it('off in the file, or RAVENSEAT_OWNER_FIRST=off: the step runs', () => {
     const off = project({ ownerFirst: { enabled: false } });
-    expect(ownerFirstDeny(HK.read({ cwd: off.dir, transcript_path: off.tr, tool_name: 'Bash', tool_input: fill }))).toBeNull();
+    expect(ownerFirstDeny(HK.read({ cwd: off.dir, transcript_path: off.tr, tool_name: 'Bash', tool_input: hard }))).toBeNull();
     const env = project({});
     process.env.RAVENSEAT_OWNER_FIRST = 'off';
-    expect(ownerFirstDeny(HK.read({ cwd: env.dir, transcript_path: env.tr, tool_name: 'Bash', tool_input: fill }))).toBeNull();
+    expect(ownerFirstDeny(HK.read({ cwd: env.dir, transcript_path: env.tr, tool_name: 'Bash', tool_input: hard }))).toBeNull();
   });
 
   // OWNER-YES-1 item 3 (FR-99, FR-116): an answer the session wrote earlier in the same turn, after the owner message,
@@ -132,13 +132,13 @@ describe('ownerFirst.enabled (default on): the queue-step hold', () => {
       J({ type: 'attachment', timestamp: at, attachment: { type: 'queued_command', humanTurn: true, origin: { kind: 'human' }, prompt: [{ type: 'text', text }], timestamp: at } });
     const enq = (at: string, text: string) => J({ type: 'queue-operation', operation: 'enqueue', timestamp: at, content: text });
     const rm = (at: string, text: string) => J({ type: 'queue-operation', operation: 'remove', timestamp: at, content: text });
-    const step = () => ownerFirstDeny(HK.read({ cwd: dir, transcript_path: tr, tool_name: 'Bash', tool_input: fill }));
+    const step = () => ownerFirstDeny(HK.read({ cwd: dir, transcript_path: tr, tool_name: 'Bash', tool_input: hard }));
     const YES = 'As recommend on 2 questions';
     // The 17.12 shape: the owner's line comes in mid-turn (enqueue, remove, queued_command attachment).
     const base = [said('2026-12-17T01:25:35Z', 'Approve A-1 and B-1?'), enq('2026-12-17T01:25:46Z', YES), tool('2026-12-17T01:25:53Z'), rm('2026-12-17T01:25:54Z', YES), queued('2026-12-17T01:25:46Z', YES)];
     fs.writeFileSync(tr, base.join('\n') + '\n');
     const held = step();
-    expect(held?.rule).toBe('fill');
+    expect(held?.rule).toBe('approve');
     expect(held?.reason).toContain(OP.SAME_MESSAGE_LINE);
     expect(held?.reason.endsWith(FIRST_LINE)).toBe(true);
     // The answer, written in an earlier message of the same turn (now in the transcript): the step runs.
@@ -147,16 +147,153 @@ describe('ownerFirst.enabled (default on): the queue-step hold', () => {
     // A tool call with no text after the owner message keeps the hold.
     const noText = J({ type: 'assistant', timestamp: '2026-12-17T01:25:56Z', message: { role: 'assistant', content: [{ type: 'tool_use', id: 't', name: 'Bash', input: {} }] } });
     fs.writeFileSync(tr, [...base, noText, tool('2026-12-17T01:25:57Z')].join('\n') + '\n');
-    expect(step()?.rule).toBe('fill');
+    expect(step()?.rule).toBe('approve');
     // A queued message still waiting keeps its own reason (end the turn), without the same-message line.
     expect(OP.denyReason({ pending: true, waiting: true, at: 'x', text: 'y' }, 'fill')).not.toContain(OP.SAME_MESSAGE_LINE);
   });
 
-  it('a track start is held the same way, and passes with the row off', () => {
+  it('a track start runs with a note, is held by a stop word, and passes without a note with the row off', () => {
     const on = project({});
     const agent = { subagent_type: 'ravenseat:track', prompt: 'x' };
-    expect(ownerFirstDeny(HK.read({ cwd: on.dir, transcript_path: on.tr, tool_name: 'Agent', tool_input: agent }))?.reason.endsWith(FIRST_LINE)).toBe(true);
+    const p = HK.read({ cwd: on.dir, transcript_path: on.tr, tool_name: 'Agent', tool_input: agent });
+    expect(ownerFirstDeny(p)).toBeNull();
+    expect(ownerFirstNote(p)).toMatch(/^OWNER FIRST \(note\)/);
+    const stop = projectSaying({}, 'Vent litt med det');
+    expect(ownerFirstDeny(HK.read({ cwd: stop.dir, transcript_path: stop.tr, tool_name: 'Agent', tool_input: agent }))?.reason.endsWith(FIRST_LINE)).toBe(true);
     const off = project({ ownerFirst: { enabled: 'off' } });
-    expect(ownerFirstDeny(HK.read({ cwd: off.dir, transcript_path: off.tr, tool_name: 'Agent', tool_input: agent }))).toBeNull();
+    const q = HK.read({ cwd: off.dir, transcript_path: off.tr, tool_name: 'Agent', tool_input: agent });
+    expect(ownerFirstDeny(q)).toBeNull();
+    expect(ownerFirstNote(q)).toBeNull();
+  });
+});
+
+/** A project whose transcript ends with this owner message, unanswered. */
+function projectSaying(config: object, text: string) {
+  const made = project(config, { transcript: false });
+  const tr = path.join(made.dir, 'said.jsonl');
+  fs.writeFileSync(tr, [said('2026-12-17T10:00:00Z', 'ok'), owner('2026-12-17T10:01:00Z', text)].join('\n') + '\n');
+  return { dir: made.dir, tr };
+}
+
+// OWNER-FIRST-SOFT-1 (owner 17.12, design B): only what the owner's message can change waits for the answer.
+describe('OWNER-FIRST-SOFT-1: routine steps run with a note, owner-affecting steps and stop words hold', () => {
+  const bash = (pr: { dir: string; tr: string }, command: string) => HK.read({ cwd: pr.dir, transcript_path: pr.tr, tool_name: 'Bash', tool_input: { command } });
+  const ROUTINE = [
+    'ravenseat receive A-1 --scratchpad s',
+    'ravenseat merge A-1',
+    'ravenseat merge --resume',
+    'ravenseat fill --scratchpad s',
+    'ravenseat pulse-check --agent',
+    'ravenseat wiring A-1',
+    'ravenseat review-item A-1',
+  ];
+
+  it.each(ROUTINE)('acceptance 1, 2, 5: %j runs while the owner waits, with the note to answer first', (command) => {
+    const pr = projectSaying({}, 'Hvorfor kjører bare én oppgave?');
+    const p = bash(pr, command);
+    expect(ownerFirstDeny(p)).toBeNull();
+    const note = ownerFirstNote(p);
+    expect(note).toMatch(/^OWNER FIRST \(note\): the owner wrote at 2026-12-17T10:01:00Z/);
+    expect(note).toContain('answer the owner first in this message');
+    expect(note).toContain('Hvorfor kjører bare én oppgave?');
+  });
+
+  it('acceptance 2, 5: starting a track, a reviewer or triage runs with the note; another agent gets none', () => {
+    const pr = projectSaying({}, 'Hva skjer nå?');
+    for (const subagent_type of ['ravenseat:track', 'ravenseat:reviewer-gap', 'triage']) {
+      const p = HK.read({ cwd: pr.dir, transcript_path: pr.tr, tool_name: 'Agent', tool_input: { subagent_type } });
+      expect(ownerFirstDeny(p), subagent_type).toBeNull();
+      expect(ownerFirstNote(p), subagent_type).toContain(`Starting ${subagent_type} runs`);
+    }
+    const other = HK.read({ cwd: pr.dir, transcript_path: pr.tr, tool_name: 'Agent', tool_input: { subagent_type: 'Explore' } });
+    expect(ownerFirstDeny(other)).toBeNull();
+    expect(ownerFirstNote(other)).toBeNull();
+  });
+
+  it.each([
+    ['ravenseat resolve Q-1 --by owner', 'resolve'],
+    ['ravenseat approve A-1', 'approve'],
+    ['ravenseat decide Q-1 yes', 'decide'],
+    ['ravenseat add --file f.json', 'add'],
+    ['ravenseat cancel A-1', 'cancel'],
+    ['ravenseat park A-1', 'park'],
+    ['ravenseat set A-1 prio 1', 'set'],
+    ['ravenseat settings set ownerFirst.enabled off', 'settings-set'],
+    ['ravenseat settings unset ownerFirst.enabled', 'settings-unset'],
+    ['ravenseat settings reset', 'settings-reset'],
+    ['git push origin main', 'push'],
+  ])('acceptance 4: %j waits for the answer', (command, rule) => {
+    const pr = projectSaying({}, 'Hvorfor?');
+    const d = ownerFirstDeny(bash(pr, command));
+    expect(d?.rule).toBe(rule);
+    expect(d?.reason).toMatch(/^OWNER FIRST: the owner wrote at/);
+    expect(d?.reason.endsWith(FIRST_LINE)).toBe(true);
+  });
+
+  it.each(['Stopp køen', 'stop', 'hold', 'wait a moment', 'Vent', 'pause the queue', 'hold igjen merge', 'ikke start flere', "don't start X", 'Køen er stoppet'])(
+    'acceptance 3: the owner message %j holds every step, routine ones too',
+    (text) => {
+      const pr = projectSaying({}, text);
+      for (const command of [...ROUTINE, 'ravenseat approve A-1']) {
+        const d = ownerFirstDeny(bash(pr, command));
+        expect(d?.reason, command).toMatch(/^OWNER FIRST \(stop word "[^"]+"\)/);
+      }
+      expect(ownerFirstDeny(HK.read({ cwd: pr.dir, transcript_path: pr.tr, tool_name: 'Agent', tool_input: { subagent_type: 'ravenseat:track' } }))?.rule).toBe('agent-track');
+    },
+  );
+
+  it('stop words are whole words; reads stay free; an answered message gives no note', () => {
+    for (const t of ['threshold', 'venter du?', 'avoid waiting', 'holdning']) expect(stopWordIn(t), t).toBeNull();
+    expect(stopWordIn('OK, men VENT med merge')).toBe('vent');
+    const pr = projectSaying({}, 'Stopp');
+    expect(ownerFirstDeny(bash(pr, 'ravenseat show A-1'))).toBeNull();
+    expect(ownerFirstDeny(bash(pr, 'git status'))).toBeNull();
+    fs.appendFileSync(pr.tr, said('2026-12-17T10:02:00Z', 'Stopped.') + '\n');
+    const p = bash(pr, 'ravenseat fill');
+    expect(ownerFirstDeny(p)).toBeNull();
+    expect(ownerFirstNote(p)).toBeNull();
+  });
+
+  it('review M1: with ownerQuestions.ack strict a routine step gets the receipt deny once, then runs with the note', () => {
+    const pr = projectSaying({ ownerQuestions: { ack: 'strict' } }, `Kvittering ${Date.now()}`);
+    const first = ownerFirstDeny(bash(pr, 'ravenseat fill'));
+    expect(first?.rule).toBe('owner-ack');
+    const again = bash(pr, 'ravenseat fill');
+    expect(ownerFirstDeny(again)).toBeNull();
+    expect(ownerFirstNote(again)).toMatch(/^OWNER FIRST \(note\)/);
+  });
+
+  it('review M2: a message still queued holds every step with a stop word, and lets a routine step run with the note without one', () => {
+    const ago = (min: number) => new Date(Date.now() - min * 60_000).toISOString();
+    const queuedProject = (text: string) => {
+      const made = project({}, { transcript: false });
+      const tr = path.join(made.dir, 'queued.jsonl');
+      fs.writeFileSync(tr, [said(ago(3), 'ok'), J({ type: 'queue-operation', operation: 'enqueue', timestamp: ago(1), content: text })].join('\n') + '\n');
+      return { dir: made.dir, tr };
+    };
+    const calm = queuedProject('Hvordan går det?');
+    const p = bash(calm, 'ravenseat fill');
+    expect(ownerFirstDeny(p)).toBeNull();
+    expect(ownerFirstNote(p)).toMatch(/^OWNER FIRST \(note\): a queued owner message waits to be read \("Hvordan går det\?"\)/);
+    expect(ownerFirstDeny(bash(calm, 'ravenseat approve A-1'))?.rule).toBe('approve');
+    const stop = queuedProject('Vent, ikke merge');
+    for (const command of [...ROUTINE, 'ravenseat approve A-1']) expect(ownerFirstDeny(bash(stop, command))?.reason, command).toMatch(/^OWNER FIRST \(stop word "vent"\)/);
+  });
+
+  it('stepOf: hard, routine and no step', () => {
+    expect(stepOf('ravenseat approve A', OP.isQueueStep)).toEqual({ name: 'approve', hard: true });
+    expect(stepOf('node scripts/orchestrator/ravenseat.mjs resolve Q', OP.isQueueStep)).toEqual({ name: 'resolve', hard: true });
+    expect(stepOf('ravenseat merge --resume', OP.isQueueStep)).toEqual({ name: 'merge', hard: false });
+    expect(stepOf('ravenseat pulse-check --agent', OP.isQueueStep)).toEqual({ name: 'pulse-check', hard: false });
+    expect(stepOf('ravenseat settings show', OP.isQueueStep)).toBeNull();
+    expect(stepOf('ravenseat edit A --add-files x', OP.isQueueStep)).toBeNull();
+    expect(stepOf('git status', OP.isQueueStep)).toBeNull();
+  });
+
+  it('softNote redacts secrets and says when the message is still queued', () => {
+    const secret = 'fake-' + 'b2'.repeat(15);
+    const n = softNote({ pending: true, waiting: true, at: 'x', text: `api_key=${secret}` }, 'fill');
+    expect(n).not.toContain(secret);
+    expect(n).toContain('a queued owner message waits to be read');
   });
 });

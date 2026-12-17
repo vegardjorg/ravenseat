@@ -1047,6 +1047,8 @@ function looseAssentNamesCall(line, call) {
 const HOLD_BEFORE = new Set([
   'no', 'not', 'nei', 'ikke', 'wait', 'vent', 'venter', 'hold', 'decline', 'avslå', 'except', 'unntatt', 'skip', 'without',
   'uten', 'stop', 'stopp', 'never', 'aldri', 'don', 'dont', 'cancel', 'avbryt', 'later', 'senere',
+  // cicd-RV61 (security#3 L1): refusal verbs outside LINE_VERBS ("approve T-1, reject T-2") hold their id back too.
+  'reject', 'refuse', 'deny', 'avvis', 'nekt',
 ]);
 /** OWNER-YES-1: words that hold an id back right after it ("X-1 can wait"). */
 const HOLD_AFTER = new Set(['wait', 'vent', 'venter', 'later', 'senere', 'not', 'ikke']);
@@ -1796,10 +1798,13 @@ function findingOf(
       }
       // OWNER-LINE-3 r1 (S-M1): the line must also name every id the call acts on. OWNER-YES-1 (loose): and must not
       // hold one of them back ("yes but wait with X-1").
-      const byLine = matches && lineNamesCall(line.text, call) && !(loose && lineHoldsBack(line.text, call));
+      // cicd-RV61 (security#3 L1): in rigid mode too, except for resolve (it records the owner's answer, which may be a
+      // no): "approve T-1, not T-2" or "approve T-1, reject T-2" never passes approve T-2.
+      const holds = matches && (loose || callIds(call).name !== 'resolve') && lineHoldsBack(line.text, call);
+      const byLine = matches && lineNamesCall(line.text, call) && !holds;
       // HF-FLOW-C: a bare assent names the ids of the question it answers (assentNamesCall). It passes ONE call: its
       // spend key is the owner message alone, so a second call on the same "yes" is spent.
-      const byAssent = matches && !byLine && !(loose && lineHoldsBack(line.text, call)) && assentNamesCall(line, call);
+      const byAssent = matches && !byLine && !holds && assentNamesCall(line, call);
       // OWNER-YES-1 (loose): a short assent covers every id the question part named, one call per command and id set.
       const byLoose = loose && matches && !byLine && !byAssent && looseAssentNamesCall(line, call);
       const named = byLine || byAssent || byLoose;

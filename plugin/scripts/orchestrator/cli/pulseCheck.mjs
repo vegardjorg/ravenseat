@@ -159,6 +159,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import { pulseSweep } from './cleanupSweep.mjs';
+import { sweepPulseLines } from './sweep.mjs';
 import { cloudPulseItems } from './cloudParts.mjs';
 import { logEvent, logQueueSession } from './events.mjs';
 import { conflictPulseItems } from './conflicts.mjs';
@@ -2335,6 +2336,7 @@ export function cmdPulseCheck() {
   lines.push(...autonomyLogLines({ session: args.session ?? process.env.QUEUE_SESSION ?? readCursor()?.session ?? null }));
   // CLEANUP-1: the one cleanup sweep (cli/cleanupSweep.mjs), at most every 15 min; a line only when it removed something.
   lines.push(...pulseSweep({ main: MAIN_TREE }));
+  lines.push(...withoutHeld(sweepPulseLines(live, { slotsFree: startState.slotsFree, starting: starts.length }), heldIds).items);
   if (items.length || args.includeOwner) lines.push(...autoDefer.quiet, ...autoFix.quiet, ...hold.quiet, ...auto.quiet);
   if (items.length || args.includeOwner) {
     const gq = gateQueueLine();

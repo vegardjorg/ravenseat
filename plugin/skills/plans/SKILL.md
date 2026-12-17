@@ -76,12 +76,13 @@ Stop after the report, unless the argument already had an instruction: then carr
 - **The entry:** `ravenseat plan edit <id> --field name=value …` or `--set '{"field":…}'`; new entry with
   `plan new --file <json>`; priority with `plan prioritize <id…> <now|owner|later|drop> --reason "…"`; merge with
   `plan combine <to> <from…>`. Use `--dry` first for bulk changes. The owner's own choices are saved with
-  `--set-by owner`.
+  `--set-by owner --owner-said "<the owner's newest chat line, word for word>"`; the hook takes that line once per
+  call, so put several of the owner's changes in one call where the command takes several ids.
 - **Priority limits:** an agent never changes a priority the owner has set (`priority_set_by: owner`), except that a
   new security finding may raise it to Now. Drop needs one sentence of reason.
 - **Owner questions:** `ravenseat question <id> --text "…" --type <question|condition|lawyer|owner-task> --category product --context "<what it is about and why now>" --if-yes "<what follows from the recommendation>" --if-no "<what follows otherwise>" --recommendation "…"`,
   linked in `ownerQuestions` (the card fields are required for type question; the category is a key in
-  `ask-catalog/categories.json`). The owner's answer: `ravenseat resolve <id> --answer "…"`.
+  `ask-catalog/categories.json`). The owner's answer: `ravenseat resolve <id> --answer "…" --by owner --owner-said "<their line>"`.
 - **Verification:** `ravenseat plan verify <id> --findings "short finding" [--commit <sha>]` after checking against the
   code. It resets the stale warning.
 
@@ -103,7 +104,7 @@ confirms each one on the board (Accept, Edit, Decline or Merge). You never apply
    plan ids it looks like) and `outline` (a short suggested outline, shown folded, up to 6000 characters). Give only
    what you would change. The owner's own text is kept: Accept stores it in `original_text` when the summary changes.
 4. Tell the owner how many proposals wait: "Accept them on the board (key 1), or Edit, Decline, Merge."
-5. `plan accept`, `plan decline` and `plan merge` (all with `--set-by owner`) are the owner's: run them only when the
+5. `plan accept`, `plan decline` and `plan merge` (all with `--set-by owner --owner-said "<their line>"`) are the owner's: run them only when the
    owner says so in this session, for that item. `plans.inboxAutoApply` (off by default) lets `plan propose` apply a
    proposal for a captured plan that stays at `later` with no merge; never turn it on yourself.
 

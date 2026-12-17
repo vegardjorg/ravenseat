@@ -1,7 +1,7 @@
 # The rescue pulse checklist
 
 A short checklist the orchestrator session goes through every few minutes while the queue is stalled. It does not
-repeat what the tools already do: each item says what `ravenseat pulse-check` (the read-only ACTION lines) and the stuck
+repeat what the tools already do: each item says what `ravenseat pulse-check --agent` (the read-only ACTION lines) and the stuck
 sweep (inside `pulse-check`: it fixes the safe cases once by itself, `FIXED` and `STUCK` lines) already cover, and what is
 left for the orchestrator to check itself.
 
@@ -12,7 +12,7 @@ left for the orchestrator to check itself.
   `stuck.receiveAfterMin`, a gate slot holder alive with no progress. When they keep coming, the orchestrator may ask
   the owner ONE question with a recommendation to turn the pulse on, and turns it on only on a yes.
 - `ravenseat rescue on [--every 5m] [--hours <n>]` prints a `/loop` line and a CronCreate prompt (for a session
-  without `/loop`). Their prompt points here and runs `ravenseat pulse-check --include-owner --until <end>`, so the
+  without `/loop`). Their prompt points here and runs `ravenseat pulse-check --agent --include-owner --until <end>` (`--agent`: an ACTION line exits 0, not 13), so the
   loop ends itself at the end time (`LOOP END`). The schedule is Claude Code's own; Ravenseat has no timer.
 - `ravenseat rescue off` says how to stop it (CronDelete, or end the `/loop`) and makes the next tick print `LOOP END`.
   `ravenseat rescue status` says whether it runs. Unlike the away loop, the owner writing does not end it.

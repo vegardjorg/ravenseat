@@ -66,8 +66,9 @@ Plain text, at most about 20 lines, for a non-technical reader:
 - **Gate proposals:** one line each: the failure class and the check.
 - **Decisions:** one line each.
 
-Then ask ONE question with choices (the `AskUserQuestion` tool when you have it, otherwise numbered):
-**"Add the findings?"** with `Add all (recommended)` / `Only HIGH` / `Let me pick`. With "Let me pick", list the
+Then ask ONE numbered question in chat (plain text with "Recommend: X, because Y"; a popup with AskUserQuestion
+works only with `ownerQuestions.popup` on) and end the turn: **"Add the findings?"** with `Add all (recommended)` /
+`Only HIGH` / `Let me pick`. With "Let me pick", list the
 findings numbered and take the owner's numbers. A "no" ends the review here: record it (step 6) with no task ids.
 
 ## 5. Add what the owner chose

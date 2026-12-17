@@ -29,7 +29,8 @@
 //             folder cannot be read. Tested in lib/__tests__/doctorMainModules.test.ts.
 //   commit-signing  INFO with commit.gpgsign / gpg.format and what happens to ravenseat's commits in a hidden shell, and
 //             the commits.trailers count; WARN for ssh signing without a key or a bad trailer line (lib/commitSign.js).
-// Git runs read-only (rev-parse, diff --name-only, merge-base --is-ancestor). Nothing is written.
+// Git runs read-only (rev-parse, diff --name-only, for-each-ref, cat-file --batch-check, rev-list), batched: in-base
+// starts at most three git processes whatever the number of done tasks (DOCTOR-PERF). Nothing is written.
 //
 // Kept apart from cli/doctor.mjs so other doctor changes merge cleanly. Used by: cli/doctor.mjs (REPO_CHECKS).
 // Tested in: lib/__tests__/doctorRepo.test.ts.
@@ -45,17 +46,25 @@ const ok = (name, message) => ({ status: 'OK', name, message, fix: null });
 const warn = (name, message, fix) => ({ status: 'WARN', name, message, fix });
 const info = (name, message, fix) => ({ status: 'INFO', name, message, fix });
 
-/** git in the main checkout: { code, out } (code null when git could not start). Read-only commands only. */
-function gitRun(args) {
+/**
+ * git in the main checkout: { code, out } (code null when git could not start). Read-only commands only. `input` goes
+ * to stdin (the batched --stdin forms, so a long list never meets the Windows command line limit).
+ */
+function gitRun(args, { input } = {}) {
   const r = spawnSync('git', args, {
     cwd: GIT_ROOT,
     encoding: 'utf8',
-    stdio: ['ignore', 'pipe', 'ignore'],
+    input,
+    stdio: [input == null ? 'ignore' : 'pipe', 'pipe', 'ignore'],
     windowsHide: true,
     timeout: 30_000,
+    maxBuffer: 256 * 1024 * 1024,
   });
   return { code: r.status, out: String(r.stdout ?? '').trim() };
 }
+
+/** JSON text without a leading byte order mark (lib/stateFile.js parseJson); throws on broken JSON. */
+const parseJson = (text) => require('./lib/stateFile.js').parseJson(text);
 
 const short = (sha) => String(sha).slice(0, 9);
 const quote = (p) => `"${p}"`;
@@ -126,7 +135,7 @@ export function checkDisableAllHooks() {
   for (const f of files) {
     let s;
     try {
-      s = JSON.parse(fs.readFileSync(f, 'utf8'));
+      s = parseJson(fs.readFileSync(f, 'utf8'));
     } catch {
       continue; // missing or unparsable: nothing to say here
     }
@@ -153,7 +162,7 @@ export function checkPermissionHooks({ root = MAIN_TREE, files = settingsFileEnt
     const scope = typeof entry === 'string' ? SETTINGS_SCOPES[i] : entry.scope;
     const file = `${scope ?? 'other'} settings ${f}`;
     try {
-      return { file, settings: JSON.parse(fs.readFileSync(f, 'utf8')) };
+      return { file, settings: parseJson(fs.readFileSync(f, 'utf8')) };
     } catch {
       return { file, settings: null }; // missing or unparsable: nothing to say here
     }
@@ -197,7 +206,7 @@ function readJsonFile(file) {
     return e?.code === 'ENOENT' ? { missing: true } : { error: e?.code ?? e?.message ?? 'error' };
   }
   try {
-    return { value: JSON.parse(text) };
+    return { value: parseJson(text) };
   } catch (e) {
     return { error: `does not parse (${e.message})` };
   }
@@ -295,42 +304,76 @@ export function checkPermissionRules({ root = GIT_ROOT, folder = FOLDER, cfg = C
   return rows;
 }
 
-/** The commit to check for a done task: the stored merge commit when it resolves, else the branch when it exists. */
-function workRef(o) {
-  for (const sha of [o?.merge_commit, o?.merge_sha]) {
-    if (typeof sha !== 'string' || !/^[0-9a-f]{7,64}$/i.test(sha)) continue;
-    if (gitRun(['rev-parse', '-q', '--verify', `${sha}^{commit}`]).code === 0) return { ref: sha, label: short(sha) };
+const SHA = /^[0-9a-f]{7,64}$/i;
+
+/**
+ * The commit to check for each done task, in three git processes at most, whatever the number of tasks (the doctor
+ * used to run two or three per task: 200 to 300 git.exe starts on Windows, 6 to 18 s):
+ *   1. for-each-ref refs/heads/      every branch tip (the base among them; no base: null, nothing checked)
+ *   2. cat-file --batch-check        the stored merge commits that still resolve to a commit (only when one is stored)
+ * The stored merge commit wins when it resolves, else the branch when it exists (as before), else null.
+ * @returns {{ baseSha: string, refs: Array<{ sha: string, label: string }|null> }|null}
+ */
+function workRefs(done, base, run) {
+  const heads = run(['for-each-ref', '--format=%(objectname) %(refname)', 'refs/heads/']);
+  if (heads.code !== 0) return null;
+  const tips = new Map();
+  for (const line of heads.out.split(/\r?\n/)) {
+    const m = /^([0-9a-f]+) refs\/heads\/(.+)$/i.exec(line.trim());
+    if (m) tips.set(m[2], m[1]);
   }
-  const branch = typeof o?.branch === 'string' && o.branch ? o.branch : branchFor(o?.id);
-  if (gitRun(['rev-parse', '-q', '--verify', `refs/heads/${branch}`]).code === 0) return { ref: `refs/heads/${branch}`, label: branch };
-  return null;
+  const baseSha = tips.get(base);
+  if (!baseSha) return null;
+  const stored = [...new Set(done.flatMap((o) => [o?.merge_commit, o?.merge_sha]).filter((s) => typeof s === 'string' && SHA.test(s)))];
+  const commits = new Map();
+  if (stored.length) {
+    const r = run(['cat-file', '--batch-check=%(objectname) %(objecttype)'], { input: `${stored.map((s) => `${s}^{commit}`).join('\n')}\n` });
+    // One output line per input line, in order: "<full sha> commit", or "<input> missing" / "ambiguous".
+    const lines = r.code === 0 ? r.out.split(/\r?\n/) : [];
+    stored.forEach((s, i) => {
+      const m = /^([0-9a-f]{40,64}) commit$/i.exec(String(lines[i] ?? '').trim());
+      if (m) commits.set(s, m[1]);
+    });
+  }
+  const refs = done.map((o) => {
+    for (const sha of [o?.merge_commit, o?.merge_sha]) if (commits.has(sha)) return { sha: commits.get(sha), label: short(sha) };
+    const branch = typeof o?.branch === 'string' && o.branch ? o.branch : branchFor(o?.id);
+    return tips.has(branch) ? { sha: tips.get(branch), label: branch } : null;
+  });
+  return { baseSha, refs };
 }
 
-/** in-base: done tasks whose merge or branch is not contained in the base branch. */
-export function checkDoneInBase() {
+/**
+ * in-base: done tasks whose merge or branch is not contained in the base branch. Three git processes at most (workRefs
+ * and one `rev-list --stdin <commits> ^<base>`: a commit the base contains is never in its output). `file`, `base` and
+ * `git` are the queue file, base branch and runner (tests count the runner's calls).
+ */
+export function checkDoneInBase({ file = FILE, base = BASE, git = gitRun } = {}) {
   let q;
   try {
-    q = JSON.parse(fs.readFileSync(FILE, 'utf8'));
+    q = parseJson(fs.readFileSync(file, 'utf8'));
   } catch {
     return []; // the queue check reports a missing or broken queue.json
   }
   const done = (Array.isArray(q?.tasks) ? q.tasks : []).filter((o) => o?.status === 'done' && o.id);
   if (!done.length) return [];
-  if (gitRun(['rev-parse', '-q', '--verify', `refs/heads/${BASE}`]).code !== 0) return [];
+  const w = workRefs(done, base, git);
+  if (!w) return [];
+  const shas = [...new Set(w.refs.filter(Boolean).map((r) => r.sha))];
+  let outside = null; // the commits not in base; null: git could not say
+  if (shas.length) {
+    const r = git(['rev-list', '--stdin'], { input: `${shas.join('\n')}\n^${w.baseSha}\n` });
+    if (r.code === 0) outside = new Set(r.out.split(/\r?\n/).map((s) => s.trim().toLowerCase()).filter(Boolean));
+  }
   const missing = [];
   let unknown = 0;
   let checked = 0;
-  for (const o of done) {
-    const w = workRef(o);
-    if (!w) {
-      unknown++;
-      continue;
-    }
-    const r = gitRun(['merge-base', '--is-ancestor', w.ref, `refs/heads/${BASE}`]);
-    if (r.code === 0) checked++;
-    else if (r.code === 1) missing.push(`${o.id} (${w.label})`);
-    else unknown++;
-  }
+  done.forEach((o, i) => {
+    const ref = w.refs[i];
+    if (!ref || !outside) unknown++;
+    else if (outside.has(ref.sha.toLowerCase())) missing.push(`${o.id} (${ref.label})`);
+    else checked++;
+  });
   const notChecked = unknown ? `; ${unknown} not checked (no branch or stored merge commit left)` : '';
   if (!missing.length) return [ok('in-base', `${checked} done task(s) contained in ${BASE}${notChecked}`)];
   const shown = missing.slice(0, 5).join(', ');
@@ -341,6 +384,36 @@ export function checkDoneInBase() {
       `if ${BASE} was reset, merge the branch or the stored merge_commit again (git merge --no-ff <ref>); a squash merge also shows here and is fine`,
     ),
   ];
+}
+
+/**
+ * The detached worktrees under `root` (the agents' .claude/worktrees) for the doctor's branches row (cli/doctor.mjs
+ * checkBranches), in a handful of git processes instead of a merge-base per worktree and per branch pair:
+ *   1. worktree list --porcelain        once (the row reuses `worktrees` for the checked-out branches too)
+ *   2. rev-list <heads> --not <base>    once: a detached head the base contains is not in its output
+ *   3. for-each-ref --contains <head>   once per detached head the base does NOT contain (few)
+ * `git` is the doctor's runner (args -> stdout or null). Returns { worktrees, detached, merged, abandoned }: merged =
+ * detached worktrees that hold nothing the base lacks; abandoned = the `left` branches (finished or cancelled tasks)
+ * that contain the head of a detached worktree the base lacks. Read only.
+ */
+export function detachedWorktreeState({ git, base, left = [], root }) {
+  const worktrees = require('./lib/queueGit.js').readWorktrees(git);
+  const under = path.resolve(root).toLowerCase();
+  const detached = worktrees.filter((w) => w.detached && w.head && path.resolve(w.path).toLowerCase().startsWith(under));
+  if (!detached.length) return { worktrees, detached, merged: [], abandoned: [] };
+  const heads = [...new Set(detached.map((w) => w.head))];
+  const out = git(['rev-list', ...heads, '--not', base, '--']);
+  // git could not say: nothing counts as merged (as a failed merge-base did before).
+  const outside = out == null ? new Set(heads) : new Set(out.split(/\r?\n/).map((s) => s.trim()).filter(Boolean));
+  const merged = detached.filter((w) => !outside.has(w.head));
+  const holders = new Set();
+  if (left.length)
+    for (const h of heads.filter((x) => outside.has(x))) {
+      const refs = git(['for-each-ref', '--contains', h, '--format=%(refname:short)', 'refs/heads/']);
+      for (const b of String(refs ?? '').split(/\r?\n/)) if (b.trim()) holders.add(b.trim());
+    }
+  const abandoned = left.filter((b) => holders.has(b));
+  return { worktrees, detached, merged, abandoned };
 }
 
 /**
@@ -361,13 +434,27 @@ export function checkAwayMode({ cfg = CONFIG, folder = FOLDER } = {}) {
  * removal on Windows went through a node_modules junction and emptied the main tree's folder; tidy --worktree and
  * WT-FREE-B made that rarer, but nothing told the user afterwards, and every gate then fails in a confusing way.
  * Only when package.json lists dependencies. WARN when node_modules is missing or empty, or has no .bin and none of the
- * listed packages; fix: npm ci (npm install without a lockfile). Fails open: a folder that cannot be read is INFO, and a
+ * listed packages; fix: the lock file's own install command (installCommand: pnpm, yarn, bun, npm ci, or npm install
+ * without a lockfile). Fails open: a folder that cannot be read is INFO, and a
  * missing or unreadable package.json gives no row. Read only.
  */
+/**
+ * The install command the lock file in `root` asks for: pnpm-lock.yaml -> pnpm install, yarn.lock -> yarn install,
+ * bun.lock(b) -> bun install, package-lock.json or npm-shrinkwrap.json -> npm ci, none -> npm install. pnpm and yarn
+ * first: a repo that switched keeps an old package-lock.json at times, and its own manager's lock is the newer word.
+ */
+export function installCommand(root, exists = (f) => fs.existsSync(path.join(root, f))) {
+  if (exists('pnpm-lock.yaml')) return 'pnpm install';
+  if (exists('yarn.lock')) return 'yarn install';
+  if (exists('bun.lockb') || exists('bun.lock')) return 'bun install';
+  if (exists('package-lock.json') || exists('npm-shrinkwrap.json')) return 'npm ci';
+  return 'npm install';
+}
+
 export function checkMainNodeModules({ root = MAIN_TREE } = {}) {
   let pkg;
   try {
-    pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
+    pkg = parseJson(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
   } catch {
     return []; // no package.json (or a broken one): not a node project, or another check's business
   }
@@ -380,8 +467,7 @@ export function checkMainNodeModules({ root = MAIN_TREE } = {}) {
   ];
   if (!names.length) return [];
   const folder = path.join(root, 'node_modules');
-  const lock = ['package-lock.json', 'npm-shrinkwrap.json'].some((f) => fs.existsSync(path.join(root, f)));
-  const fix = `in the main checkout: cd ${quote(root)} && ${lock ? 'npm ci' : 'npm install'} (a worktree removal through a node_modules link can empty it, FR-51)`;
+  const fix = `in the main checkout: cd ${quote(root)} && ${installCommand(root)} (a worktree removal through a node_modules link can empty it, FR-51)`;
   let entries;
   try {
     entries = fs.readdirSync(folder);

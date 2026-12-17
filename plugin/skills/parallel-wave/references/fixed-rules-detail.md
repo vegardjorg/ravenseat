@@ -39,11 +39,13 @@ session, or when a guard denies a line in away mode.
 - **Worktree cleanup:** a merged worktree goes with `ravenseat tidy --worktree <path>` (read only) then `--execute`,
   never by hand (`rmdir`, `git worktree remove --force`): a failed link removal let a hand remove follow the
   node_modules junction into the main tree once.
-- **Owner questions:** each gets context, pros and cons, and a clear recommendation. `orchestrator pulse` and
-  `receive` end with the line `N waiting on you: <ids>` while questions are open: repeat it as the reminder.
-- **Reminder ladder:** every round end, also after a background notification: `N waiting on you: <ids>` (the
-  hook-context line, read from the queue; one list only, `ravenseat decide`, never a hand-made owner list in the
-  handover note).
+- **Owner questions:** each gets context, pros and cons, and a clear recommendation, asked in chat as plain text
+  (AskUserQuestion is denied by the owner-first hook unless `ownerQuestions.popup` is on, and always while the owner is
+  away). A chat answer is recorded with the owner's newest line word for word in `--owner-said`; the hook takes that
+  line once per call, so several answers go in one `decide` call.
+- **Reminder:** `orchestrator pulse` and `receive` print `N waiting on you: <ids>` when the set of open questions
+  changed (`ownerQuestions.reminder`): repeat that line at the end of the round, and leave it out when they print none.
+  One list only, `ravenseat decide`, never a hand-made owner list in the handover note.
 - **Away mode (`approvals.mode` queue or night, or `ravenseat away on`):** no guard asks. A guard deny that says
   `Queued for the owner as ask-<n>` is final for that line: work on with everything else, name the ask-<n> in the
   round's summary, and never retry the denied line another way (another flag, a script, a heredoc, a split line). For
