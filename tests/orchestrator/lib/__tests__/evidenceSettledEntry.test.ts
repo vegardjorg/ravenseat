@@ -12,7 +12,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import * as GE from '../../../plugin/scripts/orchestrator/lib/gateEvidence';
+import * as GE from '../../../../plugin/scripts/orchestrator/lib/gateEvidence';
 
 const dirs: string[] = [];
 const tempDir = () => {
@@ -31,7 +31,7 @@ const saved = process.env.QUEUE_FOLDER;
 beforeAll(async () => {
   // context.mjs (imported by evidence.mjs) reads the queue folder at import: a temporary one, never the real queue.
   process.env.QUEUE_FOLDER = tempDir();
-  const E = await import('../../../plugin/scripts/orchestrator/cli/merge/evidence.mjs');
+  const E = await import('../../../../plugin/scripts/orchestrator/cli/merge/evidence.mjs');
   settledEntry = E.settledEntry as Settle;
   TRIES = E.EVIDENCE_REREAD_TRIES as number;
   if (saved === undefined) delete process.env.QUEUE_FOLDER;

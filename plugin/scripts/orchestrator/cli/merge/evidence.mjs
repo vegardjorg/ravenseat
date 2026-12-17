@@ -10,7 +10,8 @@
 //   cli/machine.mjs (the caps of Bounded children).
 // Tested in: __tests__/queueGateEvidence.test.ts, __tests__/gateEvidenceFlow.test.ts, __tests__/queueDoneCheck.test.ts,
 //   __tests__/queueGateBroken.test.ts, __tests__/trackFlakyGate.test.ts, __tests__/zeroTestsGate.test.ts,
-//   __tests__/gitSurfaceBaseline.test.ts, __tests__/gateCoverageTamper.test.ts, __tests__/redteam/lh7-bounded-children.test.ts.
+//   __tests__/gitSurfaceBaseline.test.ts, __tests__/gateCoverageTamper.test.ts, __tests__/redteam/lh7-bounded-children.test.ts,
+//   lib/__tests__/evidenceSettledEntry.test.ts (settledEntry).
 // =============================================================
 
 import fs from 'node:fs';
