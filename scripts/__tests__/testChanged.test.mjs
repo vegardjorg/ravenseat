@@ -19,6 +19,8 @@ import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
 import { describe, expect, it } from 'vitest';
 import {
+  codeOnly,
+  listsRepoFolders,
   blobSha,
   CONSISTENCY_TESTS,
   commandMap,
@@ -1429,5 +1431,96 @@ describe('the scan cache (TC-CACHE-1)', () => {
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+// PICK-TRIM-1: the costly false links the logged picks (PICK-PRICE-1) showed, each cut with a control that a real link
+// still picks. An added file in lib/ is a change every folder reader of the orchestrator folder can see.
+describe('PICK-TRIM-1: the costly false links are cut, the real ones stay', () => {
+  const added = [{ path: `${O}/lib/added.js`, status: 'A' }];
+  const pickAdded = (extra) => names(pick(added, repo({ [`${O}/lib/added.js`]: '', ...extra }), { maxShare: 1 }));
+  const HERE = 'const HERE = __dirname;\n';
+  const repoList = "expect(fs.readdirSync(path.join(__dirname, '..'))).toContain('lib');\n";
+
+  it('codeOnly blanks string and template text, keeps ${...} code and the length', () => {
+    const src = "const a = 'readdirSync(x)'; const b = `${fs.readdirSync(d)} and readdirSync(y)`;";
+    const out = codeOnly(src);
+    expect(out).toHaveLength(src.length);
+    expect(out).not.toMatch(/readdirSync\(x\)|readdirSync\(y\)/);
+    expect(out).toContain('${fs.readdirSync(d)}');
+  });
+
+  it('code a test writes into a string (a child script, node -e) is not its own listing; a listing in its code is', () => {
+    const child =
+      HERE +
+      "const ESM = \"const require = createRequire(import.meta.url); const GE = require(lib);\";\n" +
+      "const CHECK = 'node -e \"const fs=require(\\'fs\\'),d=\\'data/w\\';console.log(fs.readdirSync(d))\"';\n" +
+      'const dir = fs.mkdtempSync(path.join(os.tmpdir(), "t"));\nconst file = GE.storeFile(dir);\n' +
+      'expect(fs.readdirSync(GE.runDir(file))).toEqual([]);\n';
+    expect(listsRepoFolders(child)).toBe(false);
+    expect(listsRepoFolders(child + repoList)).toBe(true);
+    const got = pickAdded({ [`${O}/__tests__/childScript.test.ts`]: child, [`${O}/__tests__/realList.test.ts`]: child + repoList });
+    expect(got).not.toContain('childScript.test.ts');
+    expect(got).toContain('realList.test.ts');
+  });
+
+  it('the parts of a fixture destructured from a call are temp; a call handed __dirname is not', () => {
+    const fixture = HERE + "const { p, scratch } = setup(false);\nconst pkg = path.join(scratch, 'rev-A');\nexpect(fs.readdirSync(pkg)).toEqual([]);\n";
+    const located = HERE + 'const { root } = locate(__dirname);\nexpect(fs.readdirSync(root)).toEqual([]);\n';
+    expect(testListings(fixture)).toMatchObject({ repo: [], unknown: [], temp: 1 });
+    expect(listsRepoFolders(located)).toBe(true);
+    const got = pickAdded({ [`${O}/__tests__/fixtureParts.test.ts`]: fixture, [`${O}/__tests__/locatedParts.test.ts`]: located });
+    expect(got).not.toContain('fixtureParts.test.ts');
+    expect(got).toContain('locatedParts.test.ts');
+  });
+
+  it("a helper's parameter has the kind its callers hand it: a temp folder cuts the link, the repo keeps it", () => {
+    const remover =
+      HERE +
+      'function removeNoFollow(p) {\n  for (const name of fs.readdirSync(p)) removeNoFollow(path.join(p, name));\n}\n' +
+      "export function sweep({ root = os.tmpdir() } = {}) {\n  const full = path.join(root, 'x');\n  removeNoFollow(full);\n}\n";
+    const walker = HERE + "function walk(dir) { return fs.readdirSync(dir); }\nexport const all = () => walk(path.join(__dirname, '..', '..'));\n";
+    expect(testListings(remover)).toMatchObject({ repo: [], unknown: [] });
+    expect(testListings(walker).repo).toEqual(['dir']);
+    // exported, so other files may hand it any folder: cannot tell
+    expect(testListings('export function walk(d) { return fs.readdirSync(d); }\nwalk(os.tmpdir());').unknown).toEqual(['d']);
+    // a ROOT from the environment or the repo is the repo, not a fixture field
+    expect(testListings("const ROOT = process.env.X ? path.resolve(process.env.X) : REPO;\nfs.readdirSync(path.join(ROOT, 'lib'));").repo).toHaveLength(1);
+    const got = pickAdded({
+      [`${O}/__tests__/helpers/remover.ts`]: remover,
+      [`${O}/__tests__/helpers/walker.ts`]: walker,
+      [`${O}/__tests__/usesRemover.test.ts`]: "import { sweep } from './helpers/remover';\n",
+      [`${O}/__tests__/usesWalker.test.ts`]: "import { all } from './helpers/walker';\n",
+    });
+    expect(got).not.toContain('usesRemover.test.ts');
+    expect(got).toContain('usesWalker.test.ts');
+  });
+
+  it('a change to the pick rules no longer reaches what loads only the code scanner; a scanner change reaches both', () => {
+    const files = repo({
+      'vitest.config.mjs': "export default defineConfig({ test: {\n  include: ['plugin/**/__tests__/**/*.test.{ts,mjs}', 'scripts/__tests__/**/*.test.mjs'],\n} });",
+      'scripts/codeScanner.mjs': 'export function scanCode(text) { return text; }',
+      'scripts/test-changed.mjs': "import { scanCode } from './codeScanner.mjs';\nexport function selectTests() { return scanCode(''); }",
+      'scripts/__tests__/testChanged.test.mjs': "import { selectTests } from '../test-changed.mjs';",
+      [`${O}/prepare-track.mjs`]:
+        "const here = path.dirname(fileURLToPath(import.meta.url));\nspawnSync('git', ['status']);\nconst file = path.resolve(here, '..', '..', '..', 'scripts', 'codeScanner.mjs');",
+      [`${O}/__tests__/prepareTrack.test.ts`]: "run(path.join(DIR, 'prepare-track.mjs'), ['T']);",
+    });
+    const rules = names(pick(['scripts/test-changed.mjs'], files, { maxShare: 1 }));
+    expect(rules).toContain('testChanged.test.mjs');
+    expect(rules).not.toContain('prepareTrack.test.ts');
+    const scanner = names(pick(['scripts/codeScanner.mjs'], files, { maxShare: 1 }));
+    expect(scanner).toEqual(expect.arrayContaining(['testChanged.test.mjs', 'prepareTrack.test.ts']));
+  });
+
+  it('the scanner keeps its exports on test-changed.mjs, and the context pack loads it from its own file', async () => {
+    const SC = await import('../codeScanner.mjs');
+    expect(scanCode).toBe(SC.scanCode);
+    expect(lex).toBe(SC.lex);
+    const prep = fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'plugin', 'scripts', 'orchestrator', 'prepare-track.mjs'), 'utf8');
+    expect(prep).toMatch(/'scripts', 'codeScanner\.mjs'/);
+    expect(prep).not.toMatch(/'test-changed\.mjs'/);
+    const head = fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'codeScanner.mjs'), 'utf8');
+    expect(head).toMatch(/scripts\/codeScanner\.mjs: the code scanner of the Ravenseat test pick/);
   });
 });
