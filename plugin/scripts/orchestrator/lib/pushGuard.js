@@ -1044,6 +1044,93 @@ function trackAddFilesReason(call, where = {}) {
   );
 }
 
+// ---- FR-86: an orchestrator script under another name or place ----
+// The queue-command rule finds the orchestrator's scripts by NAME (lib/shellCommands.js queueCall), so a track ran a
+// renamed copy of make-mission and got past it. For a queue agent's script run the name finds nothing for, the guard
+// reads the script: a .mjs file in an orchestrator folder (this plugin's or a worktree's), a header that names an
+// orchestrator script (`// =====` then `// make-mission.mjs: …`, the form every script has) or an import of a module
+// next to the scripts (missionText.js and the like; lib/ modules are not counted, tests and probes import those).
+
+/** The orchestrator's script folder (the folder above lib/). */
+const ORCH_DIR = path.resolve(__dirname, '..');
+const SCRIPT_HEADER = /^\/\/ =+\r?\n\/\/ ([A-Za-z0-9_-]+)\.mjs:/m;
+const ORCH_IMPORT = /(?:\bfrom\s*|\brequire\s*\(\s*|\bimport\s*\(\s*)(['"`])[^'"`]*?scripts[\\/]+orchestrator[\\/]+([A-Za-z0-9_-]+)\.[cm]?js\1/;
+/** How much of a script is read for the marker (headers and imports are at the top). */
+const SCRIPT_READ_BYTES = 64 * 1024;
+
+/** The script file a command runs: node/bun/deno's script word (not `node --check`), or the command word itself. */
+function scriptFileOf(t, i0) {
+  const w = SC.commandWord(t[i0]);
+  if (['node', 'bun', 'deno'].includes(w)) {
+    let j = i0 + 1;
+    while (j < t.length && (String(t[j]).startsWith('-') || t[j] === 'run')) j++;
+    if (w === 'node' && t.slice(i0 + 1, j).some((x) => x === '--check' || x === '-c')) return null;
+    return t[j] ?? null;
+  }
+  return /\.(?:mjs|cjs|js)$/i.test(String(t[i0] ?? '')) ? t[i0] : null;
+}
+
+/** A Git Bash drive path (`/c/x`) as Windows reads it. */
+const drivePath = (p) => {
+  const m = process.platform === 'win32' ? /^\/([A-Za-z])(\/.*)?$/.exec(p) : null;
+  return m ? `${m[1]}:${m[2] ?? '/'}` : p;
+};
+
+/**
+ * Is the script this command runs an orchestrator script under another name or place? Returns null, or
+ * { file, script (the orchestrator script's name, or null when only the place or an import says so), why }.
+ * A file that cannot be read (missing, built at run time) is no hit: the other rules read such a line.
+ * @param {string[]} t @param {number} i0 @param {string} cwd
+ */
+function internalScriptCopy(t, i0, cwd) {
+  const word = scriptFileOf(t, i0);
+  const file = word === null ? null : String(word).replace(/^(['"])(.*)\1$/, '$2');
+  if (!file || /[$`*?{}]/.test(file)) return null;
+  let abs;
+  try {
+    abs = fs.realpathSync.native(path.resolve(cwd || process.cwd(), drivePath(file)));
+  } catch {
+    return null;
+  }
+  const dir = path.dirname(abs).replace(/\\/g, '/');
+  const home = ORCH_DIR.replace(/\\/g, '/');
+  // The hooks (hook-*.mjs) are not queue scripts, as in lib/shellCommands.js orchestratorScripts.
+  if (/\.mjs$/i.test(abs) && !/^hook-/i.test(path.basename(abs)) && (dir.toLowerCase() === home.toLowerCase() || /(^|\/)scripts\/orchestrator$/i.test(dir)))
+    return { file, script: null, why: 'a script in an orchestrator folder' };
+  let text = '';
+  try {
+    const fd = fs.openSync(abs, 'r');
+    try {
+      const buf = Buffer.alloc(SCRIPT_READ_BYTES);
+      text = buf.toString('utf8', 0, fs.readSync(fd, buf, 0, SCRIPT_READ_BYTES, 0));
+    } finally {
+      fs.closeSync(fd);
+    }
+  } catch {
+    return null;
+  }
+  const h = SCRIPT_HEADER.exec(text);
+  if (h && SC.orchestratorScripts().has(h[1].toLowerCase())) return { file, script: h[1].toLowerCase(), why: `its header names ${h[1]}.mjs` };
+  const imp = ORCH_IMPORT.exec(text);
+  if (imp) return { file, script: null, why: `it imports the orchestrator's ${imp[2]}` };
+  return null;
+}
+
+/** The deny reason for an orchestrator script copy, with the way out: the real command, or the orchestrator runs it. */
+function scriptCopyReason(copy) {
+  const name = copy.script;
+  const allowed = name !== null && Object.hasOwn(AGENT_QUEUE_COMMANDS, name) && AGENT_QUEUE_COMMANDS[name] !== false;
+  const what = name ? `the orchestrator's ${name}.mjs` : 'an orchestrator script';
+  return withNext(
+    `\`${copy.file}\` is ${what} under another name or place (${copy.why}). The guard reads the script, not only its ` +
+      `name: a copy is refused like the original.` +
+      (allowed ? '' : ` ${name ? `${name}.mjs` : 'It'} is the orchestrator's: the orchestrator runs it.`),
+    allowed
+      ? `\`${NAMES.CLI_NAME} ${name} …\` on its own line (the real script).`
+      : 'put what you need from it in track-result.md, or ask with ravenseat question; the orchestrator runs it.',
+  );
+}
+
 /** The queue commands that write queue.config.json: denied to an agent even with agentGuard.queueRules off. */
 const CONFIG_WRITERS = Object.freeze(['settings', 'share', 'private', 'checks', 'cloud', 'kickstart', 'doctor']);
 
@@ -1524,6 +1611,8 @@ const OVERRIDE_SHAPED = /--allow-|--force|--i-understand|--key-file|--post\b|--(
  *                                  node_modules write stays denied),
  *   unreadPush?: 'ask'|'off'        push.unreadAsk: a push the guard cannot read asks the main session (default) or
  *                                  passes (off); a queue agent is denied either way,
+ *   cwd?: string                   the folder a relative script path is read from (FR-86 internalScriptCopy); default
+ *                                  process.cwd(), the hook's folder,
  *   irreversible?: 'deny'|'ask'|'off'  push.irreversible: the main session's forced push, --all/--mirror, --tags and
  *                                  base delete (default deny; a subagent is always denied),
  * }
@@ -1822,6 +1911,9 @@ function assess(command, context = {}) {
       const reason = call ? agentQueueReason(call, { branch: context.branch, branchPrefix: context.branchPrefix, trackTaskIds: context.trackTaskIds, moved, relaxed: !agentRules }) : null;
       if (['cd', 'pushd', 'popd', 'chdir', 'set-location', 'push-location', 'pop-location', 'sl'].includes(String(SC.commandWord(t[i0])).toLowerCase())) moved = true;
       if (reason) findings.push({ decision: 'deny', rule: 'queue-command', reason });
+      // FR-86: a script the name check did not find, read by its place and content.
+      const copy = !call && agentRules ? internalScriptCopy(t, i0, context.cwd) : null;
+      if (copy) findings.push({ decision: 'deny', rule: 'internal-script-copy', reason: scriptCopyReason(copy) });
       const migration = agentRules ? migrationMatch(t, migrations) : null;
       if (migration)
         findings.push({
@@ -2180,6 +2272,7 @@ module.exports = {
   pushVerdictReason,
   AGENT_PUSH_REASON,
   AGENT_QUEUE_COMMANDS,
+  internalScriptCopy,
   taskIdsOnBranch,
   readEnvironment,
   isCommand,

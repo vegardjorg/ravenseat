@@ -427,6 +427,79 @@ describe('the loosening signal (IN-19)', () => {
   });
 });
 
+// FR-123: a change that adds an allow or auto-grant rule (a grant decision, a hook's allow, a settings allow entry) got
+// only the gap and tests reviewers. The allow-rule signal lifts reviewer-security for it.
+describe('the allow-rule signal (FR-123)', () => {
+  function diffRows(file: string, rows: string[]) {
+    const oldN = rows.filter((r) => r[0] !== '+').length;
+    const newN = rows.filter((r) => r[0] !== '-').length;
+    return [`diff --git a/${file} b/${file}`, `--- a/${file}`, `+++ b/${file}`, `@@ -1,${oldN} +1,${newN} @@`, ...rows, ''].join('\n');
+  }
+  const allow = (file: string, rows: string[], config: object = {}) =>
+    RS.signalHits({ config, changedPaths: [file], diff: diffRows(file, rows) }).find((h: { name: string }) => h.name === 'allow-rule');
+
+  it('a new grant decision in a grant file fires, with file:line', () => {
+    const h = allow('plugin/scripts/orchestrator/lib/grantDecision.js', [
+      '   if (baseline) {',
+      "+    if (guard) return { decision: GRANT, reason: 'a baseline', rule: 'baseline-guard' };",
+      "     return { decision: ASK, reason: 'a baseline', rule: 'baseline' };",
+      '   }',
+    ]);
+    expect(h?.reviewer).toBe('reviewer-security');
+    expect(h.reason).toMatch(/^signal allow-rule: plugin\/scripts\/orchestrator\/lib\/grantDecision\.js:2 new allow or grant rule/);
+  });
+
+  it.each([
+    ['lib/approvalAsk.js', "+  return { permissionDecision: 'allow' };"],
+    ['lib/writeGuard.js', '+  if (isScratch(p)) return { decision: "approve" };'],
+    ['hooks/permission-hook.mjs', '+  out.hookSpecificOutput = { permissionDecision: "allow" };'],
+    ['lib/policy.js', "+  const verdict = 'allow';"],
+    ['lib/autoGrant.js', '+  autoGrant: true,'],
+  ])('%s: an added allow fires', (file, row) => {
+    expect(allow(file, [row])).toBeTruthy();
+  });
+
+  it('an added allow entry in a settings file fires, a deny entry does not', () => {
+    const file = '.claude/settings.json';
+    expect(allow(file, ['   "permissions": {', '     "allow": [', '       "Bash(npm test)",', '+      "Bash(git push:*)",', '     ]'])?.reason).toMatch(/\.claude\/settings\.json:4 new allow entry/);
+    expect(allow(file, ['+    "allow": ["Bash(rm:*)"],'])).toBeTruthy();
+    expect(allow(file, ['     "deny": [', '+      "Bash(rm:*)",', '     ]'])).toBeUndefined();
+    expect(allow('queue.config.json', ['   "guards": {', '     "agentPackages": [', '+      "left-pad"', '     ]'])).toBeTruthy();
+  });
+
+  it('fails closed: an added settings entry whose list is not in the hunk fires', () => {
+    expect(allow('.claude/settings.local.json', ['       "Bash(ls)",', '+      "Bash(curl:*)",'])).toBeTruthy();
+  });
+
+  it('a deny, an ask, a removed allow, a comment, a test or a file outside guard code does not fire', () => {
+    expect(allow('lib/grantDecision.js', ["+  return { decision: ASK, reason: 'x', rule: 'y' };"])).toBeUndefined();
+    expect(allow('lib/grantDecision.js', ["+  return { decision: REFUSE, reason: 'x', rule: 'y' };"])).toBeUndefined();
+    expect(allow('lib/grantDecision.js', ["-  return { decision: GRANT, reason: 'x', rule: 'y' };"])).toBeUndefined();
+    expect(allow('lib/grantDecision.js', ['+  // decision: GRANT when the owner named it'])).toBeUndefined();
+    expect(allow('lib/__tests__/grantDecision.test.js', ["+  expect(d).toEqual({ decision: 'grant' });"])).toBeUndefined();
+    expect(allow('src/game/rules.js', ["+  return { decision: 'allow' };"])).toBeUndefined();
+    expect(allow('docs/grant.md', ["+ decision: 'grant'"])).toBeUndefined();
+  });
+
+  it('review.signals["allow-rule"]: switched off, more paths and more words', () => {
+    const rows = ["+  return { decision: 'allow' };"];
+    expect(allow('lib/grantDecision.js', rows, { review: { signals: { 'allow-rule': { enabled: false } } } })).toBeUndefined();
+    expect(allow('src/rules/a.js', rows, { review: { signals: { 'allow-rule': { paths: ['src/rules/**'] } } } })).toBeTruthy();
+    expect(allow('lib/guard.js', ['+  letThrough(user);'])).toBeUndefined();
+    expect(allow('lib/guard.js', ['+  letThrough(user);'], { review: { signals: { 'allow-rule': { words: ['\\bletThrough\\('] } } } })).toBeTruthy();
+  });
+
+  it('a class K task that adds a grant rule gets reviewer-security, and switching it off weakens', () => {
+    const file = 'plugin/scripts/orchestrator/lib/grantDecision.js';
+    const r = HELP.reviewersForTask({ id: 'A', class: 'K' }, { config: {}, changedPaths: [file], diff: diffRows(file, ["+  if (x) return { decision: GRANT, reason: 'r', rule: 'n' };"]) });
+    const sec = r.find((x: { type: string }) => x.type === 'reviewer-security');
+    expect(sec?.signal).toBe(true);
+    expect(sec.reasons.join(' ')).toMatch(/signal allow-rule: /);
+    expect(RS.BUILTIN_NAMES).toContain('allow-rule');
+    expect(RS.weakens({ 'allow-rule': { enabled: false } })).toBe(true);
+  });
+});
+
 describe('the setting', () => {
   it('review.signals is a registered setting, and switching a built-in off weakens it', () => {
     const row = REG.rowFor('review.signals');
