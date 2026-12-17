@@ -104,7 +104,81 @@ describe('safetyRows: every guard setting of the registry (acceptance 1)', () =>
   });
 });
 
+// ---- The page drawn with plain objects (no DOM): the board helpers it uses are handed in as parameters ----
+type Node = { tag: string; attr: Record<string, any>; children: any[]; text: () => string };
+function node(tag: string, attr: Record<string, any> | null, ...children: any[]): Node {
+  const kids = children.flat(Infinity).filter((c) => c != null && c !== false);
+  const n: Node = {
+    tag,
+    attr: attr ?? {},
+    children: kids,
+    text: () => [n.attr.text ?? '', ...kids.map((c) => (typeof c === 'string' ? c : c.text()))].join(''),
+  };
+  return n;
+}
+const walk = (list: any[]): Node[] => list.flatMap((c) => (typeof c === 'string' ? [] : [c, ...walk(c.children)]));
+
+/** safety.js evaluated with fake helpers: the page's entry points, the panel it draws into and the api calls. */
+function page(answer: unknown) {
+  const calls: { path: string; body: unknown }[] = [];
+  const panel = {
+    hidden: true,
+    scrollTop: 0,
+    shown: [] as any[],
+    replaceChildren(...c: any[]) {
+      this.shown = c;
+    },
+    querySelector(sel: string) {
+      return sel === '[data-safety]' && walk(this.shown).some((n) => 'data-safety' in n.attr) ? {} : null;
+    },
+  };
+  const t = { selected: 'X-1', setting: {}, help: false };
+  const api = async (path: string, body?: unknown) => {
+    calls.push({ path, body });
+    if (answer instanceof Error) throw answer;
+    return answer;
+  };
+  const src = readFileSync(join(BOARD, 'safety.js'), 'utf8');
+  const make = new Function('el', 'icon', 'api', 'panel', 't', 'showPanel', 'closePanel', `${src}\nreturn { safetyLink, openSafety };`);
+  const entry = make(node, () => node('span', null), api, panel, t, () => (panel.hidden = false), () => (panel.hidden = true));
+  return { ...entry, calls, panel, t };
+}
+
 describe('the page changes nothing by itself (acceptance 2)', () => {
+  it('opens from the Settings link, makes one GET and draws every guard row read only', async () => {
+    const p = page(answerFor());
+    const link = p.safetyLink();
+    const a = walk([link]).find((n) => n.tag === 'a')!;
+    let prevented = false;
+    await a.attr.onclick({ preventDefault: () => (prevented = true) });
+    await new Promise((r) => setTimeout(r, 0));
+    expect(prevented).toBe(true);
+    expect(p.calls).toEqual([{ path: '/api/settings', body: undefined }]);
+    expect(p.panel.hidden).toBe(false);
+    expect(p.t.selected).toBeNull();
+    expect(p.t.setting).toBeNull();
+    const nodes = walk(p.panel.shown);
+    expect(nodes.find((n) => n.tag === 'h2')?.text()).toBe('Safety options');
+    expect(nodes.filter((n) => /\bsafety-row\b/.test(n.attr.class ?? '')).length).toBe(guardRows().length);
+    // Read only: no field or switch, and the only button closes the page.
+    expect(nodes.filter((n) => ['input', 'select', 'textarea'].includes(n.tag) || n.attr.role === 'switch')).toEqual([]);
+    expect(nodes.filter((n) => n.tag === 'button').map((b) => b.attr['aria-label'])).toEqual(['Close']);
+    const git = nodes.find((n) => n.attr['data-key'] === 'gitSurface')!.text();
+    expect(git).toMatch(/Guards against: /);
+    expect(git).toMatch(/Now: .+\. Default: .+\./);
+    expect(git).toMatch(/ravenseat settings set gitSurface /);
+  });
+
+  it('shows the error state when the fetch fails, and the empty state with no guard rows; one GET each', async () => {
+    const bad = page(new Error('offline'));
+    await bad.openSafety();
+    expect(walk(bad.panel.shown).map((n) => n.text()).join(' ')).toMatch(/Could not read the guard settings: offline/);
+    expect(bad.calls).toEqual([{ path: '/api/settings', body: undefined }]);
+    const empty = page({ registry: { categories: [], internal: [] } });
+    await empty.openSafety();
+    expect(walk(empty.panel.shown).map((n) => n.text()).join(' ')).toMatch(/No guard settings were found/);
+  });
+
   it('safety.js holds no write call (no POST body to api, no fetch of its own)', () => {
     const src = readFileSync(join(BOARD, 'safety.js'), 'utf8');
     expect(src).not.toMatch(/api\([^)]*,/);
