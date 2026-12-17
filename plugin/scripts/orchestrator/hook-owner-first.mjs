@@ -213,11 +213,13 @@ const EXCERPT_CHARS = 80;
 
 /**
  * Secret-looking values in transcript text replaced with [REDACTED:<rule>] (lib/askBundle.js redact, the rule set the
- * owner-question bundle uses). A redaction that throws gives a placeholder, never the raw text.
+ * owner-question bundle uses). A redaction that throws gives a placeholder, never the raw text. `redact`: a test's
+ * failing redactor. (lib/compactRestore.js has a private twin with another placeholder; neither is exported, and the
+ * placeholders say different things in different places, so they stay apart.)
  */
-function redacted(text) {
+export function redacted(text, redact = (t) => require('./lib/askBundle.js').redact(t).text) {
   try {
-    return require('./lib/askBundle.js').redact(String(text ?? '')).text;
+    return redact(String(text ?? ''));
   } catch {
     return '[message not shown]'; // error-ignored: no raw text when the redaction fails
   }
@@ -226,11 +228,14 @@ function redacted(text) {
 /**
  * OWNERFIRST-NAME-1 (17.12 01:21: 4 refusals in 10 s that did not say which message waited): the OWNER-FIRST refusal
  * with the owner's text redacted, plus one line naming the waiting message (its time and first 80 characters) and the
- * hint to answer it before the rerun. The line goes before the default line, which stays last.
+ * hint to answer it before the rerun. The line goes before the default line, which stays last. `deps`: a test's
+ * denyReason, last line or redactor (cicd-RV55); the hook passes none.
  */
-function stepReason(state, step) {
-  const { denyReason, OWNER_FIRST_LINE } = require('./lib/clients/claude/ownerPending.js');
-  const text = redacted(state.text);
+export function stepReason(state, step, deps = {}) {
+  const OP = require('./lib/clients/claude/ownerPending.js');
+  const denyReason = deps.denyReason ?? OP.denyReason;
+  const OWNER_FIRST_LINE = deps.ownerFirstLine ?? OP.OWNER_FIRST_LINE;
+  const text = deps.redact ? redacted(state.text, deps.redact) : redacted(state.text);
   const base = denyReason({ ...state, text }, step);
   const flat = text.replace(/\s+/g, ' ').trim();
   const excerpt = flat.length > EXCERPT_CHARS ? `${flat.slice(0, EXCERPT_CHARS)}...` : flat;

@@ -749,8 +749,8 @@ async function runBatchGated({ candidates, setup, mainHead, folder, message, gat
   const gate = (sha) => {
     gateNo++;
     BM.refreshAutoLock(FOLDER, { name: BM.BATCH_RUN_LOCK }); // a long culprit search stays under the stale time per step
-    const logFile = path.join(folder, `merge-batch-gates-${gateNo}.log`);
-    const outFile = path.join(folder, `merge-batch-gates-${gateNo}.stdout.log`);
+    // GATE-LOGS-TIDY-1: under gate-logs/ (lib/batchMerge.js batchGateLogs), loose ones from before moved there.
+    const { logFile, outFile } = BM.batchGateLogs(folder, gateNo);
     for (const f of [logFile, outFile]) fs.rmSync(f, { force: true });
     // BATCH-QUICK-1: gateSet.args (--full, or --quick [--class X]) on the tip and in every culprit search step alike.
     // P1-2 (review 13.12): the culprit search's run on the base head itself gets no --track-base/--track-tip. Its diff

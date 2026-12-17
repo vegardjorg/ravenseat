@@ -109,7 +109,7 @@ describe('writeGuard (pure)', () => {
   // now ends with one line that names the next step, so the agent's next call is the right one.
   it('every state-file reason ends with one line: the exact next step', () => {
     const P = (WG as unknown as { PROTECTED: { re: RegExp }[] }).PROTECTED;
-    const names = ['gate-evidence.json', 'queue.json', 'base-health.json', 'ci-health.json', 'git-surface.json', 'owner-log.json', 'catalog-accepted.json', 'catalog-index.json', 'claim-cache.json', 'permissions-managed.json', 'permissions-deny-managed.json', 'prepush-evidence.json', 'owner-mark.key', 'gate-budget-runs.jsonl', 'quarantine.json', 'secret-scan-ignore.json'];
+    const names = ['gate-evidence.json', 'queue.json', 'base-health.json', 'ci-health.json', 'git-surface.json', 'owner-log.json', 'catalog-accepted.json', 'catalog-index.json', 'claim-cache.json', 'permissions-managed.json', 'permissions-deny-managed.json', 'prepush-evidence.json', 'owner-mark.key', 'gate-budget-runs.jsonl', 'quarantine.json', 'secret-scan-ignore.json', 'push-chat-word.json', 'outbound-preview.json'];
     expect(names.length).toBe(P.length);
     for (const name of names) {
       const reason = WG.assessWrite({ agentType: 'track', filePath: path.join(FOLDER, name), folder: FOLDER, guardedTypes: types })?.reason ?? '';
@@ -118,6 +118,15 @@ describe('writeGuard (pure)', () => {
       expect(lines[1], name).toMatch(/^Next: \S/);
       expect(lines[1], name).toMatch(/ravenseat |track-result\.md/);
     }
+  });
+
+  // cicd-RV55 (PUSH-CHAT-1 review tests#5 L2): the chat push word hint and its temp file, directly.
+  it('a track may not write push-chat-word.json or its temp file in the data folder; the main session may; elsewhere is free', () => {
+    for (const n of ['push-chat-word.json', 'push-chat-word.json.123.tmp']) {
+      expect(WG.assessWrite({ agentType: 'track', filePath: path.join(FOLDER, n), folder: FOLDER, guardedTypes: types }), n).not.toBeNull();
+      expect(WG.assessWrite({ agentType: null, filePath: path.join(FOLDER, n), folder: FOLDER, guardedTypes: types }), n).toBeNull();
+    }
+    expect(WG.assessWrite({ agentType: 'track', filePath: path.join(FOLDER, '..', 'src', 'push-chat-word.json'), folder: FOLDER, guardedTypes: types })).toBeNull();
   });
 });
 
@@ -156,6 +165,27 @@ describe('push guard shell writes to the permission record (PLF-28)', () => {
       expect(GE.tamperReason(c), c).toMatch(/permissions-deny-managed\.json/);
     }
     expect(GE.tamperReason(`cat ${rec}`)).toBeNull();
+  });
+
+  // KS-S33 r1 (cicd-RV55 review M1): the track-denied files added to STATE_NAME are refused to a shell write too, and the
+  // reason names the whole file; a read and a look-alike name pass.
+  it('refuses a shell write to the newer track-denied files, names the file, lets a read and a look-alike through', () => {
+    const GE = require('../../../../plugin/scripts/orchestrator/lib/gateEvidence.js') as { tamperReason: (c: string) => string | null };
+    const files = [
+      ['.queue/owner-mark.key', /owner-mark\.key/],
+      ['.queue/gate-budget-runs.jsonl', /gate-budget-runs\.jsonl/],
+      ['.queue/quarantine.json', /quarantine\.json/],
+      ['.queue/secret-scan-ignore.json', /secret-scan-ignore\.json/],
+      ['.queue/push-chat-word.json', /push-chat-word\.json/],
+      ['.queue/outbound-preview.json', /outbound-preview\.json/],
+    ] as const;
+    for (const [rec, name] of files) {
+      for (const c of [`echo x > ${rec}`, `echo x >> ${rec}`, `cp /tmp/forged ${rec}`]) {
+        expect(GE.tamperReason(c), c).toMatch(name);
+      }
+      expect(GE.tamperReason(`cat ${rec}`), `cat ${rec}`).toBeNull();
+    }
+    expect(GE.tamperReason('echo x > my-quarantine.json.bak')).toBeNull();
   });
 });
 

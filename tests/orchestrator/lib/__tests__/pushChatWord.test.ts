@@ -51,9 +51,6 @@ describe('the push word (isPushWord)', () => {
   it.each(['pushed it', 'pushes', 'pushe', 'pusher', 'thanks', '', 'show me the board'])('"%s" does not', (t) => {
     expect(PB.isPushWord(t)).toBe(false);
   });
-  it('the word-list helpers are gone', () => {
-    for (const name of ['PUSH_FORMS', 'isPushLine', 'revokesPush']) expect((PB as unknown as Record<string, unknown>)[name], name).toBeUndefined();
-  });
 });
 
 describe('chatWordScan (the transcript)', () => {
@@ -278,6 +275,33 @@ describe('chatWordCheck (the transcript and state files)', () => {
     const real = setup([owner('push', NOW - 5 * MIN, { uuid: 'w-real' }), toolOutput(BIG)]);
     real.forge({ key: 'uuid:w-real', wordOffset: 0 });
     expect(real.check(TIP2, NOW + MIN)).toMatchObject({ skip: true });
+  });
+
+  // cicd-RV56 (reviewer-tests#2:L1): the limits of the read-back. Each falls back to the tail, where the word is gone: asks.
+  it('a recorded word row longer than CHAT_WORD_ROW_MAX (512 KB) is not read back: asks', () => {
+    const long = setup([owner(`push\n${'y'.repeat(600 * 1024)}`, NOW - 5 * MIN, { uuid: 'w-long' }), toolOutput(BIG)]);
+    long.forge({ key: 'uuid:w-long', wordOffset: 0 });
+    expect(long.check(TIP2, NOW + MIN).skip).toBe(false);
+    // The same row under the limit is read back (the control).
+    const short = setup([owner(`push\n${'y'.repeat(400 * 1024)}`, NOW - 5 * MIN, { uuid: 'w-short' }), toolOutput(BIG)]);
+    short.forge({ key: 'uuid:w-short', wordOffset: 0 });
+    expect(short.check(TIP2, NOW + MIN).skip).toBe(true);
+  });
+
+  it('a recorded word row with no newline after it (the last row, still being written) is not read back: asks', () => {
+    const t = setup([]);
+    // Only a row longer than the tail can be out of it as the last row: neither the tail nor the read-back sees it whole.
+    fs.writeFileSync(t.transcript, owner(`push\n${'y'.repeat(BIG)}`, NOW - 5 * MIN, { uuid: 'w-cut' }));
+    t.forge({ key: 'uuid:w-cut', wordOffset: 0 });
+    expect(t.check(TIP2, NOW + MIN).skip).toBe(false);
+  });
+
+  it('a recorded word more than CHAT_WORD_REGION_MAX (16 MB) before the end is not read from: asks', () => {
+    const t = setup([owner('push', NOW - 5 * MIN, { uuid: 'w-far' })]);
+    // 17 MB of bytes after the row (no newline in them, so the tail holds no row at all).
+    fs.truncateSync(t.transcript, 17 * 1024 * 1024);
+    t.forge({ key: 'uuid:w-far', wordOffset: 0 });
+    expect(t.check(TIP2, NOW + MIN).skip).toBe(false);
   });
 
   it('the recorded word offset is the byte offset of its row, also after multi-byte text', () => {

@@ -415,6 +415,22 @@ describe('every data folder file the queue writes carries a trust mark (DATA-GUA
     }
   });
 
+  // cicd-RV55 (DATA-GUARD-1 review gap L1, tests L3): the shell side (lib/gateEvidence.js tamperReason) too, so a shell
+  // write is no way around the file tools' deny. Reading a name stays allowed.
+  it('a track-denied file of the data folder is refused for a shell write too, and reading it is not refused', () => {
+    const GE = require('../../../../plugin/scripts/orchestrator/lib/gateEvidence.js');
+    const files = register.filter((f) => f.root === 'data' && f.trust === 'track-denied').flatMap((f) => listed(f).files);
+    expect(files.length).toBeGreaterThan(10);
+    for (const n of files) {
+      expect(GE.tamperReason(`echo {} > .queue/${n}`), `echo > ${n}`).toBeTruthy();
+      expect(GE.tamperReason(`rm .queue/${n}`), `rm ${n}`).toBeTruthy();
+    }
+    for (const n of ['owner-mark.key', 'gate-budget-runs.jsonl', 'quarantine.json', 'secret-scan-ignore.json', 'push-chat-word.json']) {
+      expect(GE.tamperReason(`echo x >> .queue/${n}`), n).toContain(n);
+      expect(GE.tamperReason(`cat .queue/${n}`), `cat ${n}`).toBeNull();
+    }
+  });
+
   it('every owner-record family is never shared and is closed by its owner module, checked by a real guard call', () => {
     const owners = register.filter((f) => f.root === 'data' && f.trust === 'owner-record');
     expect(owners.length).toBeGreaterThan(4);

@@ -333,3 +333,35 @@ describe('AUD-B5-3: the context hook reads queue.json once per run', () => {
     expect(out).toMatch(/1 waiting on you: Q-1/);
   });
 });
+
+// cicd-RV55 (KS-S32 review tests L1): the waiting-message line's branches (hook-owner-first.mjs stepReason, redacted).
+describe('OWNERFIRST-NAME-1: the waiting-message line', () => {
+  const LAST = 'LAST LINE.';
+  const deny = (s: { text: string }) => `Held: ${s.text}. ${LAST}`;
+
+  it('a redaction that throws shows a placeholder, never the raw text', async () => {
+    const { redacted, stepReason } = await import('../../../../plugin/scripts/orchestrator/hook-owner-first.mjs');
+    const boom = () => {
+      throw new Error('no redactor');
+    };
+    expect(redacted('my token fake-abc', boom)).toBe('[message not shown]');
+    const r = stepReason({ text: 'my token fake-abc', at: '2026-12-17T01:00:00Z' }, 'fill', { redact: boom, denyReason: deny, ownerFirstLine: LAST });
+    expect(r).not.toContain('fake-abc');
+    expect(r).toContain('"[message not shown]"');
+  });
+
+  it('no time says "time unknown"; a short message has no "..."; a long one is cut at 80 with "..."', async () => {
+    const { stepReason } = await import('../../../../plugin/scripts/orchestrator/hook-owner-first.mjs');
+    const same = (t: string) => t;
+    const short = stepReason({ text: 'Why?' }, 'fill', { redact: same, denyReason: deny, ownerFirstLine: LAST });
+    expect(short).toBe(`Held: Why?. Waiting owner message (time unknown): "Why?"; answer it in text first, then rerun. ${LAST}`);
+    const long = stepReason({ text: 'x'.repeat(100), at: '2026-12-17T01:00:00Z' }, 'fill', { redact: same, denyReason: deny, ownerFirstLine: LAST });
+    expect(long).toContain(`"${'x'.repeat(80)}..."`);
+  });
+
+  it('a reason that does not end with the default line gets the waiting line at its end', async () => {
+    const { stepReason } = await import('../../../../plugin/scripts/orchestrator/hook-owner-first.mjs');
+    const r = stepReason({ text: 'Why?', at: 'T' }, 'fill', { redact: (t: string) => t, denyReason: () => 'Held.', ownerFirstLine: LAST });
+    expect(r).toBe('Held. Waiting owner message (T): "Why?"; answer it in text first, then rerun.');
+  });
+});

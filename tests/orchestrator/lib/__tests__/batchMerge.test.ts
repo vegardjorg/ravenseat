@@ -158,6 +158,8 @@ function project(extra: Record<string, unknown> = {}) {
       // result ({ "batch-gate": { code, out } }) or the out of a red gate ({ redOut }).
       "    const li = (args ?? []).indexOf('--log');",
       `    if (li >= 0 && fs.existsSync(args[li + 1])) fs.appendFileSync(${JSON.stringify(steps)}, 'stale-log\\n');`,
+      // GATE-LOGS-TIDY-1 (KS-S33 r1): the --log path each gate run gets, one per line, so a test sees where the log goes.
+      `    if (li >= 0) fs.appendFileSync(${JSON.stringify(path.join(folder, 'gate-log-paths.txt'))}, args[li + 1] + '\\n');`,
       `    const forcedFile = ${JSON.stringify(path.join(folder, 'gate-result.json'))};`,
       "    const forced = fs.existsSync(forcedFile) ? JSON.parse(fs.readFileSync(forcedFile, 'utf8')) : {};",
       // EX-S10 (BM-2 L3): { moveBase: true } puts a commit on develop while the batch gate runs (the base moves mid-batch).
@@ -1064,6 +1066,47 @@ describe('RV-BM2: merge --batch gives honest verdicts (temp repos)', { concurren
     const r = await p.run('merge', '--batch', '--without-fill');
     expect(r.out).toContain('BATCH DONE: 3 task(s)');
     expect(p.ranSteps()).not.toContain('stale-log');
+    // GATE-LOGS-TIDY-1: the loose log from before went into gate-logs/, where the batch's own log is written.
+    expect(fs.existsSync(path.join(p.folder, 'merge-batch-gates-1.log'))).toBe(false);
+    // KS-S33 r1 (review L2): the real batch hands its gate the log path under gate-logs/, never a loose one.
+    const logs = fs.readFileSync(path.join(p.folder, 'gate-log-paths.txt'), 'utf8').split('\n').filter(Boolean);
+    expect(logs[0]).toBe(path.join(p.folder, 'gate-logs', 'merge-batch-gates-1.log'));
+    for (const l of logs) expect(path.dirname(l)).toBe(path.join(p.folder, 'gate-logs'));
+  });
+});
+
+describe('GATE-LOGS-TIDY-1: batch gate logs go under gate-logs/', () => {
+  const dirs: string[] = [];
+  afterAll(() => {
+    for (const d of dirs) fs.rmSync(d, { recursive: true, force: true });
+  });
+  const folderOf = () => {
+    const d = fs.mkdtempSync(path.join(os.tmpdir(), 'batch-logs-'));
+    dirs.push(d);
+    return d;
+  };
+
+  it('a batch-merge log path is under gate-logs/ (the folder is made), never loose in the data folder', () => {
+    const folder = folderOf();
+    const { logFile, outFile } = BM.batchGateLogs(folder, 2);
+    expect(logFile).toBe(path.join(folder, 'gate-logs', 'merge-batch-gates-2.log'));
+    expect(outFile).toBe(path.join(folder, 'gate-logs', 'merge-batch-gates-2.stdout.log'));
+    expect(fs.statSync(path.join(folder, BM.GATE_LOG_DIR)).isDirectory()).toBe(true);
+  });
+
+  it('loose logs from before move into gate-logs/; a loose one older than the same name there is removed; others stay', () => {
+    const folder = folderOf();
+    for (const n of ['merge-batch-gates-1.log', 'merge-batch-gates-1.stdout.log', 'merge-batch-gates-2.log', 'queue.json', 'merge-batch-gates-x.log'])
+      fs.writeFileSync(path.join(folder, n), `loose ${n}`);
+    fs.mkdirSync(path.join(folder, 'gate-logs'));
+    fs.writeFileSync(path.join(folder, 'gate-logs', 'merge-batch-gates-2.log'), 'newer');
+    expect(BM.tidyLooseBatchLogs(folder).sort()).toEqual(['merge-batch-gates-1.log', 'merge-batch-gates-1.stdout.log', 'merge-batch-gates-2.log']);
+    expect(fs.readdirSync(folder).sort()).toEqual(['gate-logs', 'merge-batch-gates-x.log', 'queue.json']);
+    expect(fs.readFileSync(path.join(folder, 'gate-logs', 'merge-batch-gates-1.log'), 'utf8')).toBe('loose merge-batch-gates-1.log');
+    expect(fs.readFileSync(path.join(folder, 'gate-logs', 'merge-batch-gates-2.log'), 'utf8')).toBe('newer');
+    // Nothing loose and no data folder: nothing to do, never a throw.
+    expect(BM.tidyLooseBatchLogs(folder)).toEqual([]);
+    expect(BM.tidyLooseBatchLogs(path.join(folder, 'missing'))).toEqual([]);
   });
 });
 
