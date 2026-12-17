@@ -8,7 +8,7 @@
 // =============================================================
 import { describe, it, expect } from 'vitest';
 import path, { join } from 'node:path';
-import { mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -2442,6 +2442,28 @@ describe('OWNER-YES-1: approvals.assent loose and rigid', () => {
     });
   });
 
+  it('review M1: a hold word holds only its own clause or id list, never an id behind a comma or another id', () => {
+    const verdict = (said: string, ids: string, assent: string = 'loose') => {
+      let out = '';
+      withDir((dir) => {
+        transcript(dir, [assistant('Approve T-1 and T-2?', 'm-1', 3), owner(said, 'u-1', 2)]);
+        out = AA.overrideFinding(approve(ids, said), wired(dir, assent))?.decision ?? 'pass';
+      });
+      return out;
+    };
+    // These pass T-1 today (rigid, the line names T-1) and still pass in loose.
+    for (const said of ['approve T-1, not T-2', 'approve T-1 now, wait on T-2', 'approve T-1 but not T-2']) {
+      expect(verdict(said, 'T-1', 'rigid'), `${said} rigid`).toBe('pass');
+      expect(verdict(said, 'T-1'), said).toBe('pass');
+      expect(verdict(said, 'T-2'), `${said} T-2`).toBe('deny');
+    }
+    // The hold still covers its id, and a whole id list after it.
+    expect(verdict('yes but wait with T-1', 'T-1')).toBe('deny');
+    expect(verdict('wait with T-1, T-2 and T-3', 'T-2')).toBe('deny');
+    expect(verdict('T-1 can wait, approve T-2', 'T-1')).toBe('deny');
+    expect(verdict('T-1 can wait, approve T-2', 'T-2')).toBe('pass');
+  });
+
   it('the short forms pass: yes to both, yes all, ok to both, as recommended, som anbefalt på begge', () => {
     const forms = ['yes to both', 'Yes, all.', 'ok to both', 'as recommended', 'Som anbefalt på begge'];
     forms.forEach((said, n) =>
@@ -2490,9 +2512,15 @@ describe('OWNER-YES-1: approvals.assent loose and rigid', () => {
       expect(AA.overrideFinding(`${R} decide --apply-recommended --ids all --by owner --owner-said "yes to both"`, wired(dir))?.decision).toBe('ask');
       expect(AA.overrideFinding(`${R} decide --apply-recommended --ids Q-1,Q-2 --by owner --owner-said "yes to both"`, wired(dir))?.decision).toBe('deny');
       transcript(dir, [assistant('Push main with T-1 and T-2?', 'm-3', 3), owner('yes to both', 'u-3', 2)]);
-      // A push is no owner-answer command: the push guard decides it, and the loose reading changes nothing here.
-      for (const line of [`${R} push T-1 T-2 --by owner --owner-said "yes to both"`, 'git push origin main'])
-        expect(AA.overrideFinding(line, wired(dir)), line).toEqual(AA.overrideFinding(line, wired(dir, 'rigid')));
+      // A push is no owner-answer command: the owner line never passes it here (no finding, the push guard decides it,
+      // or a deny), loose reads it as rigid does, and the yes is not spent on it.
+      for (const line of [`${R} push T-1 T-2 --by owner --owner-said "yes to both"`, 'git push origin main']) {
+        const got = AA.overrideFinding(line, wired(dir));
+        expect(got === null || got.decision === 'deny', line).toBe(true);
+        expect(got, line).toEqual(AA.overrideFinding(line, wired(dir, 'rigid')));
+      }
+      const spent = join(dir, 'data', 'owner-said-spent');
+      expect(existsSync(spent) ? readdirSync(spent) : []).toEqual([]);
     });
   });
 

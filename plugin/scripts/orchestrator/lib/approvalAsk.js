@@ -984,17 +984,50 @@ const HOLD_BEFORE = new Set([
 /** OWNER-YES-1: words that hold an id back right after it ("X-1 can wait"). */
 const HOLD_AFTER = new Set(['wait', 'vent', 'venter', 'later', 'senere', 'not', 'ikke']);
 
+/** OWNER-YES-1: words that join ids into one list ("X-1, Y-1 and Z-1"): a hold word before the list holds them all. */
+const ID_JOIN = new Set([',', 'and', 'og', 'or', 'eller']);
+const HOLD_STOP = /^[.;:!?()\n,]$/;
+
+/** OWNER-YES-1: the line as words and stop marks (, . ; : ! ? ( ) newline), each word with its id form or null. */
+function holdTokens(text, callIdSet) {
+  const out = [];
+  for (const m of String(text ?? '').matchAll(/[\p{L}\p{N}_-]+|[.;:!?()\n,]/gu)) {
+    const raw = m[0].replace(/^-+|-+$/g, '');
+    if (!raw) continue;
+    const low = raw.toLowerCase();
+    const id = /^[A-Z][A-Z0-9_]*(?:-[A-Z0-9_]+)+$/.test(raw) || callIdSet.has(low) ? low : null;
+    out.push({ w: low, id, stop: HOLD_STOP.test(raw) });
+  }
+  return out;
+}
+
 /**
- * OWNER-YES-1 (loose): true when the owner line holds one of the call's ids back: a hold word in the three words before
- * it or the two after it. "yes but wait with X-1" passes no call on X-1. Fail closed: a near "not" holds the id too.
+ * OWNER-YES-1 (loose, review M1): true when the owner line holds one of the call's ids back. The window is the clause
+ * around the id or its id list ("X-1, Y-1 and Z-1"): up to three words before it and two after it, cut at a stop mark
+ * and at another id. "yes but wait with X-1" holds X-1; "approve T-1, not T-2" and "approve T-1 now, wait on T-2" pass
+ * T-1 as they do today. A hold word after an id that leads into another id ("T-1 not T-2") belongs to that other id.
  */
 function lineHoldsBack(text, call) {
-  const words = wordsOf(text);
   const ids = new Set(callIds(call).ids);
-  for (let i = 0; i < words.length; i += 1) {
-    if (!ids.has(words[i])) continue;
-    if (words.slice(Math.max(0, i - 3), i).some((w) => HOLD_BEFORE.has(w))) return true;
-    if (words.slice(i + 1, i + 3).some((w) => HOLD_AFTER.has(w))) return true;
+  const t = holdTokens(text, ids);
+  for (let i = 0; i < t.length; i += 1) {
+    if (!t[i].id) continue;
+    // The id list this id stands in: ids joined only by a comma, and, og, or, eller.
+    let first = i;
+    for (let k = i - 1; k >= 0 && (ID_JOIN.has(t[k].w) || t[k].id); k -= 1) if (t[k].id) first = k;
+    let last = i;
+    for (let k = i + 1; k < t.length && (ID_JOIN.has(t[k].w) || t[k].id); k += 1) if (t[k].id) last = k;
+    if (!ids.has(t[i].id)) continue;
+    const before = [];
+    for (let k = first - 1; k >= 0 && before.length < 3 && !t[k].stop && !t[k].id; k -= 1) before.push(t[k].w);
+    if (before.some((w) => HOLD_BEFORE.has(w))) return true;
+    const after = [];
+    let leadsOn = false;
+    for (let k = last + 1; k < t.length && k <= last + 3 && !t[k].stop; k += 1) {
+      if (t[k].id) { leadsOn = true; break; }
+      after.push(t[k].w);
+    }
+    if (!leadsOn && after.slice(0, 2).some((w) => HOLD_AFTER.has(w))) return true;
   }
   return false;
 }
