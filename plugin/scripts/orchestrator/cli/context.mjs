@@ -116,7 +116,8 @@ export const FOLLOW_REPORTS = path.join(FOLDER, 'follow');
 export const TIME_LOG = KK.timeLog();
 // The repo the queue branches are counted in (pick, release, show). QUEUE_GIT overrides (smoke test against a temporary repo).
 export const GIT_ROOT = process.env.QUEUE_GIT ?? MAIN_TREE;
-const OWNER_SAID = require('./lib/approvalAsk.js').ownerSaidSplit(process.argv.slice(2));
+const AA_READ = require('./lib/approvalAsk.js');
+const OWNER_SAID = AA_READ.ownerSaidSplit(process.argv.slice(2));
 if (OWNER_SAID.said) process.env.RAVENSEAT_OWNER_SAID = OWNER_SAID.said;
 export const a = OWNER_SAID.args;
 export const command = a[0];
@@ -124,15 +125,9 @@ export const val = (name) => {
   const i = a.indexOf(name);
   return i >= 0 ? a[i + 1] : undefined;
 };
-// All the values after a flag, up to the next flag (`--prefix A- B-`); the flag can also be repeated.
-export const values = (name) => {
-  const out = [];
-  a.forEach((x, i) => {
-    if (x !== name) return;
-    for (let j = i + 1; j < a.length && !a[j].startsWith('--'); j++) out.push(a[j]);
-  });
-  return out;
-};
+// All the values after a flag, up to the next flag (`--prefix A- B-`); the flag can also be repeated. The reader is
+// shared with the guard (lib/approvalAsk.js cliValues, AUD-B3-2), so it checks every file the command adds.
+export const values = (name) => AA_READ.cliValues(a, name);
 // The positional arguments after the command, without flags and flag values (the flags with a value are listed in `withValue`).
 export const positional = (from, withValue = []) =>
   a.slice(from).filter((x, i, arr) => !x.startsWith('--') && !withValue.includes(arr[i - 1]));

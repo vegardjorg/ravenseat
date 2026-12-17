@@ -188,6 +188,20 @@ function valuesOf(args, name) {
   return out;
 }
 
+/**
+ * AUD-B3-2 (A4): the CLI's own multi-value reader (cli/context.mjs values uses it), so the guard checks every file the
+ * command adds: every word after each exact `name` up to the next `--` flag.
+ */
+function cliValues(args, name) {
+  const list = Array.isArray(args) ? args : [];
+  const out = [];
+  list.forEach((x, i) => {
+    if (x !== name) return;
+    for (let j = i + 1; j < list.length && !String(list[j]).startsWith('--'); j++) out.push(list[j]);
+  });
+  return out;
+}
+
 /** The --by and --set-by values of a call, trimmed and in lower case (valuesOf). */
 const byValues = (args) => ['--by', '--set-by'].flatMap((f) => valuesOf(args, f)).map((v) => v.trim().toLowerCase());
 
@@ -228,6 +242,11 @@ function overrideOf(call) {
   const name = String(call.name ?? '');
   const grant = grantOf(name, args);
   if (grant) return grant;
+  const sub = args.find((x) => !x.startsWith('-'));
+  // AUD-B3-2 (A2b): a GitHub write asks whatever approvals.ask says, so it is read before --by owner / --i-understand,
+  // which ask only with ask on (`pr --post --by owner` passed with ask off).
+  const kind = outboundKind(name, sub, args);
+  if (kind) return { rule: 'outbound-github', flags: ['--post'], kind };
   if (MERGE.has(name)) {
     const flags = [...new Set(args.filter((x) => /^--(allow-|force)/.test(x)).map(flagName))];
     if (flags.length) return { rule: 'override-flag', flags };
@@ -237,13 +256,10 @@ function overrideOf(call) {
     const v = valuesOf(args, f).find((x) => OWNER_WORDS.has(x.trim().toLowerCase()));
     if (v != null) return { rule: 'override-by-owner', flags: [`${f} ${v.trim()}`] };
   }
-  const sub = args.find((x) => !x.startsWith('-'));
   if (Object.hasOwn(OWNER_ONLY, name) && OWNER_ONLY[name].includes(sub)) return { rule: 'override-owner-command', flags: [] };
   if (name === 'decide' && args.some((x) => flagName(x) === '--apply-recommended'))
     return { rule: 'override-owner-command', flags: ['--apply-recommended'] };
   if (BOARD.has(name) && args.some((x) => flagName(x) === '--key-file')) return { rule: 'override-board-key', flags: ['--key-file'] };
-  const kind = outboundKind(name, sub, args);
-  if (kind) return { rule: 'outbound-github', flags: ['--post'], kind };
   return null;
 }
 
@@ -386,8 +402,9 @@ function editGrantsProtected(args, extra = [], shapeOnly = false) {
     const OFA = require('./ownedFilesAdd.js');
     const list = [...MG.resolveProtectedPaths(undefined).list, ...(Array.isArray(extra) ? extra : [])];
     const files = [];
+    // AUD-B3-2 (A4): every word the CLI reads (cli/context.mjs values: up to the next flag), and the `=` form too.
     for (const f of EDIT_FILE_FLAGS)
-      for (const v of valuesOf(args, f)) {
+      for (const v of new Set([...valuesOf(args, f), ...cliValues(args, f).map(String)])) {
         if (SC.isBuiltWord(v)) return true;
         files.push(...v.split(','), ...OFA.splitFiles(v));
       }
@@ -2546,6 +2563,7 @@ module.exports = {
   OWNER_SAID_MAX,
   ownerSaidText,
   ownerSaidSplit,
+  cliValues,
   ownerSaidEntry,
   ownerLineOf,
   ownerLineOfTranscript,
