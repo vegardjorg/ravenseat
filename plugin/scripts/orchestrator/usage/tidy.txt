@@ -9,4 +9,6 @@ node scripts/orchestrator/queue.mjs tidy [--execute [--yes]] [--demo] [--json] [
                                                                --demo --execute removes the demo folders.
                                                                --unlock-agent-locked: Claude Code's own agent lock
                                                                no longer keeps a merged, clean worktree (a manual lock
-                                                               does). lib/tidy.js)
+                                                               does). --scratch [--apply]: scratch of tasks finished
+                                                               over 7 days ago; --idle-agents [--apply]: clean agent
+                                                               worktrees idle 48 h. lib/tidy.js)
