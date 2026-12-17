@@ -27,6 +27,7 @@ const CAT = require('../../../../plugin/scripts/orchestrator/lib/catalog.js') as
 const RPR = require('../../../../plugin/scripts/orchestrator/lib/recipePrecision.js') as any;
 const INSP = require('../../../../plugin/scripts/orchestrator/lib/inspection.js') as any;
 const KBG = require('../../../../plugin/scripts/orchestrator/lib/knownBugGate.js') as any;
+const KS = require('../../../../plugin/scripts/orchestrator/lib/kickstart.js') as any;
 /* eslint-enable @typescript-eslint/no-require-imports, @typescript-eslint/no-explicit-any */
 const ORCH = path.resolve(__dirname, '..', '..', '..', '..', 'plugin', 'scripts', 'orchestrator');
 
@@ -210,6 +211,23 @@ describe('ARCHIVE-GATE-1: finished gate tasks leave queue.json, and the gate rea
     const d = KBG.decide({ title: 'Missing timeout', tasks: QA.withArchive(q, folder).tasks, mode: 'propose' });
     expect(d.action).toBe('declined');
     expect(d.task.id).toBe('GATE-3');
+  });
+
+  it('an archived done gate task still counts in summary.done (kickstart and checks show "Gates from known bugs")', () => {
+    const q = queueOf([task('GATE-4', { title: 'Lost write', labels: ['gate'], done: ago(3) })]);
+    QA.archiveDone(q, { folder, days: 1, now: NOW });
+    expect(KBG.summary(q.tasks, 'propose').done).toBe(0); // queue.json alone forgets
+    expect(KBG.summary(QA.withArchive(q, folder).tasks, 'propose')).toEqual({ mode: 'propose', proposed: 0, open: 0, done: 1 });
+  });
+
+  it('a cancelled kickstart task in the archive keeps its step declined (lib/kickstart.js steps over withArchive)', () => {
+    const facts = { git: true, remote: 'github', stacks: ['Node'], checks: [], hasGates: true, ciHosts: [], secretsOk: true };
+    const ci = (tasks: any[]) => KS.steps({ facts, tasks }).find((s: any) => s.key === 'ci').state;
+    const q = queueOf([task('KS-CI', { labels: ['kickstart'], status: 'cancelled', done: ago(3) })]);
+    QA.archiveDone(q, { folder, days: 1, now: NOW });
+    expect(ids(q)).toEqual([]);
+    expect(ci(q.tasks)).toBe('next'); // queue.json alone would ask again
+    expect(ci(QA.withArchive(q, folder).tasks)).toBe('declined');
   });
 });
 
