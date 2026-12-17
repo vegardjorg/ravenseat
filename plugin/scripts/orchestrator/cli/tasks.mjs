@@ -214,7 +214,8 @@ export const STDIN_MAX_BYTES = 20 * 1024;
  * @returns {{ text: string, firstLine: string, error?: undefined } | { error: string }}
  */
 export function stdinText(raw, max = STDIN_MAX_BYTES) {
-  const s = String(raw ?? '').replace(/^﻿/, '');
+  const s0 = String(raw ?? '');
+  const s = s0.charCodeAt(0) === 0xfeff ? s0.slice(1) : s0; // a BOM from PowerShell's pipe is not part of the text
   if (Buffer.byteLength(s, 'utf8') > max) return { error: `stdin is over ${Math.round(max / 1024)} kB; put the mission in a file (--mission <path>)` };
   const text = s.replace(/(\r?\n)+$/, '');
   if (!text.trim()) return { error: 'stdin is empty (--mission - reads the mission from stdin)' };
