@@ -71,7 +71,7 @@ function mergeGateKnown(o, tip) {
     );
     return { stop: null, run: true };
   }
-  if (known.ok !== true) return { stop: 'same-tip', run: false };
+  if (known.ok !== true) return mergeDeferred(o, tip)?.supersedes === known.id ? { stop: null, run: true } : { stop: 'same-tip', run: false };
   const covered = GE.coverageLine(known);
   console.log(`Gates green at ${String(tip).slice(0, 12)} (${known.kind}, ravenseat's own run at ${known.time}${covered ? `, ${covered}` : ''}); not run again.`);
   return { stop: null, run: false };

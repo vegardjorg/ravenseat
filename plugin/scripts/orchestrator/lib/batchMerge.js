@@ -182,7 +182,7 @@ function receiveWaived(o, tip, entries, { commands = [], setupHash = null } = {}
   const GE = require('./gateEvidence.js');
   const known = GE.latest(entries ?? [], { sha: tip, kinds: ['quick', 'full'], commands, setupHash, legacy: false });
   if (known?.ok === true) return null;
-  if (known && !require('./baseHealth.js').timeoutOnly({ entry: known }).only) return null;
+  if (known && !require('./baseHealth.js').timeoutOnly({ entry: known }).only && standingDeferral(o, tip, entries, { commands, setupHash })?.supersedes !== known.id) return null;
   if (standingDeferral(o, tip, entries, { commands, setupHash })) return 'deferred';
   if (known) return 'timeout';
   return standingWaitGaveUp(o, tip, entries, { commands, setupHash }) ? 'timeout' : null;
