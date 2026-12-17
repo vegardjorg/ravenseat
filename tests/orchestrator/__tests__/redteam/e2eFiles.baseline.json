@@ -1,7 +1,11 @@
 {
   "about": "E2E-RATCHET-1: at most this many E2E test files (the vitest e2e include list minus the unit pool, scripts/lib/e2eFiles.mjs). A new E2E file replaces one, or raises max with a { file, reason } entry in the same change; a deletion lowers max. Read by scripts/precheck-guards.mjs.",
-  "max": 359,
+  "max": 361,
   "reasons": [
+    {
+      "file": "tests/orchestrator/lib/__tests__/autoPushRun.test.ts",
+      "reason": "PPM-2 (mission asks for this new E2E file against a local bare remote): the background push runs git fetch and git push in the main tree, and two smoke runs go through a spawned queue.mjs merge to its detached worker; the pulse's retry decision (pulseAutoPush) is unit tested in lib/__tests__/pulseCheck.test.ts"
+    },
     {
       "file": "tests/orchestrator/lib/__tests__/queueBoardPlansCuts.test.ts",
       "reason": "UXD-6 (owner yes 17.12): the plans hub cuts are about the drawn hub (no Legal or Before prod text when the flags are off, one Decisions tab, one Add to queue button, Tools fold), which needs the board mounted in jsdom"
