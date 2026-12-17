@@ -672,8 +672,14 @@ describe('PUSH-FRICTION-1: the push guard on a chat push (hook-push-guard.mjs de
   it('cicd-RV87: the real ownerPushQuestion hands chat.said its own question with the "could not be recorded" suffix', () => {
     // ownerPushQuestion is not exported and reads git, so its fallback is pinned in its source (no process started).
     const src = fs.readFileSync(path.join(__dirname, '../../../../plugin/scripts/orchestrator/hook-push-guard.mjs'), 'utf8');
-    const body = src.slice(src.indexOf('function ownerPushQuestion('), src.indexOf('\n}\n', src.indexOf('function ownerPushQuestion(')));
-    expect(body).toContain('chat.said(word.line, word.commit, `${question} (Your chat "push" did not count: its use could not be recorded.)`);');
+    // cicd-RV90 (KS-S49 reviewer-gap L1): matched by its parts with any spacing or line breaks, so a reformat of the
+    // call does not turn it red; running the function itself needs a git seam in hook-push-guard.mjs (proposed task).
+    const start = src.indexOf('function ownerPushQuestion(');
+    expect(start).toBeGreaterThan(-1);
+    const body = src.slice(start, src.indexOf('\n}\n', start));
+    expect(body).toMatch(/chat\.said\(\s*word\.line\s*,\s*word\.commit\s*,\s*`\$\{question\} \(Your chat "push" did not count: its use could not be recorded\.\)`\s*,?\s*\)/);
+    // The fallback is the question ownerPushQuestion itself built, not a text of its own.
+    expect(body).toMatch(/const question\s*=\s*PB\.ownerQuestion\(/);
   });
   it('acceptance 1 (P0-2): a push the owner-first check refuses does not spend the word', async () => {
     const deny = { decision: 'deny', reason: 'OWNER FIRST: answer the owner first', rule: 'owner-first', guard: 'owner-first' };

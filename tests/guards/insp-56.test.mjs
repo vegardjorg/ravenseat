@@ -10,7 +10,9 @@
 // Run: node --test tests/guards/insp-56.test.mjs
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
@@ -51,4 +53,30 @@ test('green: the three names as they were fixed pass, each with a trust mark', (
     assert.ok(FAM.TRUST.includes((FAM.classify(name, false) ?? {}).trust), `${name}: no trust mark`);
   }
   assert.equal(FAM.classify('push-chat-word.json', false).trust, 'track-denied');
+});
+
+// cicd-RV90 (KS-S49 reviewer-gap L2): the one-name check above is a reproduction, not the gate. The two tests below tie
+// it to the real check: every name the register lists passes it (not only the three fixed ones), and the real check
+// (storeRegister.test.ts, which also scans the code for names the register does not know) is still in the
+// register tests `npm run test:guards` runs, and still calls trustProblems on that scan. A new unregistered data file
+// is found there; a gate taken out of test:guards turns this file red.
+test('every name the register lists for a data folder family passes the one-name check', () => {
+  const names = [];
+  for (const f of FAM.all()) {
+    if (f.root !== 'data') continue;
+    if (f.file) names.push(f.file);
+    for (const m of f.match ?? []) if (typeof m === 'string') names.push(m);
+  }
+  assert.ok(names.length > 20, `the register lists too few names (${names.length}): the check would pass on nothing`);
+  for (const name of FIXED) assert.ok(names.includes(name), `${name} is no longer listed in the register`);
+  for (const name of names) assert.deepEqual(problemsOf(name), [], name);
+});
+
+test('the real check is wired: storeRegister.test.ts runs in npm run test:guards and checks the code scan', async () => {
+  const { GUARD_REGISTER_TESTS } = await import('../../scripts/test-phases.mjs');
+  const real = 'tests/orchestrator/lib/__tests__/storeRegister.test.ts';
+  assert.ok(GUARD_REGISTER_TESTS.includes(real), `${real} is not in GUARD_REGISTER_TESTS (npm run test:guards)`);
+  const src = fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', real), 'utf8');
+  assert.match(src, /trustProblems\(\s*register,\s*guards,\s*seen,\s*FAM\.classify\s*\)/, 'storeRegister.test.ts no longer runs trustProblems on the code scan');
+  assert.match(src, /\bseen\b[^}]*\}\s*=\s*seenInCode\(\)/, 'storeRegister.test.ts no longer scans the code (seenInCode)');
 });
