@@ -15,7 +15,9 @@
 //   splitProtocol(text, k, flags)  the same filter as { prefix, rest }: the paragraphs that are byte-identical for
 //                                every track of class k first (prompt cache), the per-track ones after (TOKEN-15B)
 //   readFirstSizes(block, linesOf)  the read-first list in tiers: must read, relevant range, other reference
-//   missionFlags({ task, body, cls })  those flags: fix round, gate task, QA evidence, security (unknown task = all on)
+//   missionFlags({ task, body, cls })  those flags: fix round, gate task, QA evidence, security (unknown task = all on;
+//                                security also for an owned raise-path file, guardFileHit, PROC-GUARD-1)
+//   mustNeverWarning(task, cfg)  add's warning for a guard task without a "must never" criterion (warn only)
 //   classFromBlock(body)        the class in a track block ("class D+" in the ## TRACK line, or a CLASS: line)
 //   sectionPointers(text, read)   appends "(line A–B)" after "file.md § N" and "file.md#heading"
 //   readFirstPaths(text, exists)  the existing repo paths a mission names, for the block at its top (readFirstBlock)
@@ -229,12 +231,30 @@ function testLevelOf(header) {
 }
 
 /**
+ * PROC-GUARD-1 (process review 17.12, proposal 1): the first owned file of the task on a raise path, or null. The raise
+ * list is the one the gate class reads (lib/gateClass.js gatesForTask): gates.raisePaths when a list, else
+ * protectedPaths (undefined: the defaults), plus the floor. 6 of 6 multi-round guard tasks were class K while they
+ * owned such files, so their missions had no threat model. Pure apart from loading the path rules.
+ * @param {{ owned_files?: string[] }|null} task
+ * @param {{ gates?: object|null, protectedPaths?: string[] }} [cfg]
+ */
+function guardFileHit(task, { gates = null, protectedPaths } = {}) {
+  const owned = Array.isArray(task?.owned_files) ? task.owned_files.filter((f) => typeof f === 'string' && f.trim()) : [];
+  if (!owned.length) return null;
+  const raise = Array.isArray(gates?.raisePaths) ? gates.raisePaths : protectedPaths;
+  return require('./lib/gateClass.js').protectedHit(owned, raise)?.path ?? null;
+}
+
+/**
  * The flags for one mission from its task and track block. Pure. With no task the metadata is unknown, so gate,
  * evidence and security stay on (the whole text); fix follows the block alone (resume.js writes the heading).
  * `testLevel` 'lint' adds `tests: false` (the gate and targeted-test sections drop, the lint rules come in).
- * @param {{ task?: object|null, body?: string, cls?: string|null, evidenceLabels?: string[], testLevel?: string }} o
+ * PROC-GUARD-1: security is also on when an owned file is on a raise path (guardFileHit with `gates` and
+ * `protectedPaths` from the config).
+ * @param {{ task?: object|null, body?: string, cls?: string|null, evidenceLabels?: string[], testLevel?: string,
+ *   gates?: object|null, protectedPaths?: string[] }} o
  */
-function missionFlags({ task = null, body = '', cls = null, evidenceLabels = ['visual'], testLevel = 'default' } = {}) {
+function missionFlags({ task = null, body = '', cls = null, evidenceLabels = ['visual'], testLevel = 'default', gates = null, protectedPaths } = {}) {
   const fix = FIX_ROUND_HEADING.test(String(body ?? ''));
   const level = testLevel === 'lint' ? { tests: false } : {};
   if (!task || typeof task !== 'object') return { ...DEFAULT_FLAGS, fix, ...level };
@@ -244,9 +264,42 @@ function missionFlags({ task = null, body = '', cls = null, evidenceLabels = ['v
     fix,
     gate: labels.includes('gate') || /^\s*Gate:/i.test(String(task.title ?? '')),
     evidence: wanted.some((l) => labels.includes(l)),
-    security: cls === 'D+' || !CLASSES.includes(cls) || labels.includes('security'),
+    security: cls === 'D+' || !CLASSES.includes(cls) || labels.includes('security') || guardFileHit(task, { gates, protectedPaths }) !== null,
     ...level,
   };
+}
+
+// PROC-GUARD-1 (proposal 2): a criterion that says what must never happen. A guard task's criteria used to name the
+// feature but never the safety property, so reviewers found the bypasses one per round.
+const MUST_NEVER = /\bnever\b|\bmust\s+not\b|\bmustn't\b|\bfails?\s+closed\b|\bfail-closed\b/i;
+// The lock, claim and park modules (by file name): their failure is a stuck or doubled queue, not a wrong text.
+const LOCK_MODULE = /(?:^|\/)[^/]*(?:lock|claim|park)[^/]*\.(?:[cm]?js|ts)$/i;
+
+/**
+ * The warning `add` prints for a guard task without a "must never" criterion, or null. A guard task: class D+, the
+ * label security, an owned file on a raise path (guardFileHit), or an owned lock, claim or park module. Such a task
+ * needs an acceptance criterion with never, must not or fails closed, or a non-empty `invariant` field. A warning only:
+ * add never refuses on it. Pure apart from loading the path rules.
+ * @param {{ id?: string, class?: string, labels?: string[], owned_files?: string[], acceptance?: string[], invariant?: unknown }|null} task
+ * @param {{ gates?: object|null, protectedPaths?: string[] }} [cfg]
+ * @returns {string|null}
+ */
+function mustNeverWarning(task, cfg = {}) {
+  if (!task || typeof task !== 'object') return null;
+  const labels = Array.isArray(task.labels) ? task.labels : [];
+  const owned = Array.isArray(task.owned_files) ? task.owned_files.filter((f) => typeof f === 'string') : [];
+  const lock = owned.find((f) => LOCK_MODULE.test(f.replace(/\\/g, '/')));
+  const guard = guardFileHit(task, cfg);
+  const why = task.class === 'D+' ? 'class D+' : labels.includes('security') ? 'label security' : guard ? `owns ${guard}` : lock ? `owns ${lock}` : null;
+  if (!why) return null;
+  const invariant = typeof task.invariant === 'string' ? task.invariant.trim() : Array.isArray(task.invariant) ? task.invariant.join(' ').trim() : '';
+  if (invariant) return null;
+  const accept = Array.isArray(task.acceptance) ? task.acceptance.filter((c) => typeof c === 'string') : [];
+  if (accept.some((c) => MUST_NEVER.test(c))) return null;
+  return (
+    `WARNING: ${task.id ?? '?'}: a guard task (${why}) has no acceptance criterion that says what must never happen. ` +
+    'Add one with never, must not or fails closed (for example "a command it cannot read fails closed"), or an "invariant" field. Added anyway.'
+  );
 }
 
 /** The flags as one short text for make-mission's line ("fix round; no gate, evidence"). */
@@ -1037,6 +1090,8 @@ module.exports = {
   testLevelOf,
   lintLevelBlock,
   missionFlags,
+  guardFileHit,
+  mustNeverWarning,
   flagText,
   classFromBlock,
   sectionArea,

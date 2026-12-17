@@ -23,6 +23,10 @@ same folder: `00-package.md` (result line, changed objects, diff stats), `diff.p
   secrets and tokens, personal data in logs, errors and audit trails, retention and deletion, and that every
   rule is enforced server-side (UI filtering is never the only guard), with tests that prove it where it is
   enforced.
+- **Bypass class:** for each bypass you find, name its class (what kind of input gets past, not the one spelling) and
+  probe the sibling shapes in the same pass: env prefix, path-qualified word, redirect, glob, folder, normalisation
+  (case, slashes, encoding), nested tags, and word lists in other languages. Propose closing the class (an allow list,
+  or fail closed on what it cannot read), never a fix for the one spelling; list the siblings you probed.
 - Never change files.
 - **Shell shapes:** Bash only to read (`git diff`, `git show`, `git log`, `grep`); inspect with Read and Grep. Never
   `$(...)`, backticks, heredocs or a script string: the hook denies them and the turn is lost.

@@ -46,7 +46,11 @@ import {
   parseNameStatus,
   pathValue,
   provenBase,
+  raiseListOf,
+  raiseRedteam,
   readConfig,
+  REDTEAM_PICK_MAX,
+  unitOnlyPick,
   readSlow,
   runWords,
   scanCode,
@@ -1567,5 +1571,61 @@ describe('PICK-TRIM-1: the costly false links are cut, the real ones stay', () =
     expect(prep).not.toMatch(/'test-changed\.mjs'/);
     const head = fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'codeScanner.mjs'), 'utf8');
     expect(head).toMatch(/scripts\/codeScanner\.mjs: the code scanner of the Ravenseat test pick/);
+  });
+});
+
+describe('PROC-GUARD-1: a raise-path change also picks the red-team files that import it, and the consistency tests', () => {
+  const RT = 'tests/orchestrator/__tests__/redteam';
+  const UP = '../../../../plugin/scripts/orchestrator';
+  const GUARD = `${O}/lib/approvalAsk.js`;
+  const RAISE = [`${O}/lib/approvalAsk.js`, `${O}/hook-*.mjs`];
+  const CONS = { [`${O}/__tests__/readme.test.ts`]: 'the readme check' };
+  const files = () =>
+    repo({
+      [GUARD]: "'use strict';\nconst U = require('./util.js');",
+      [`${RT}/project.ts`]: 'export const project = () => {};',
+      [`${RT}/a-heavy.test.ts`]: `import { project } from './project';\nconst A = require('${UP}/lib/approvalAsk.js');`,
+      [`${RT}/b-light.test.ts`]: `const A = require('${UP}/lib/approvalAsk.js');`,
+      [`${RT}/c-light.test.ts`]: `const A = require('${UP}/lib/approvalAsk.js');`,
+      [`${RT}/d-util.test.ts`]: `const U = require('${UP}/lib/util.js');`,
+      [`${RT}/e-light.test.ts`]: `const A = require('${UP}/lib/approvalAsk.js');`,
+      [`${RT}/f-none.test.ts`]: `const O = require('${UP}/lib/other.js');`,
+    });
+  const changed = (...p) => p.map((x) => ({ path: x, status: 'M' }));
+
+  it('a guard change picks the importing red-team files (guard importers first, light first, at most 3) and the consistency tests', () => {
+    const r = unitOnlyPick({ changed: changed(GUARD, `${O}/lib/util.js`), files: files(), list: CONS, raise: RAISE });
+    expect(REDTEAM_PICK_MAX).toBe(3);
+    const red = r.tests.filter((t) => t.startsWith(RT));
+    expect(red).toEqual([`${RT}/b-light.test.ts`, `${RT}/c-light.test.ts`, `${RT}/e-light.test.ts`]);
+    expect(r.redteamCut).toEqual([`${RT}/a-heavy.test.ts`, `${RT}/d-util.test.ts`]);
+    expect(r.why.get(`${RT}/b-light.test.ts`)).toBe(`red-team (raise path): imports ${GUARD}`);
+    expect(r.tests).toContain(`${O}/__tests__/readme.test.ts`);
+    expect(r.reason).toContain(`3 red-team (raise path ${GUARD})`);
+  });
+
+  it('a change off the raise list, or with the raise list off (null, the default), adds no red-team file', () => {
+    const off = unitOnlyPick({ changed: changed(`${O}/lib/util.js`), files: files(), list: CONS, raise: RAISE });
+    expect(off.tests.filter((t) => t.startsWith(RT))).toEqual([]);
+    expect(off.redteamCut).toBeUndefined();
+    const none = unitOnlyPick({ changed: changed(GUARD), files: files(), list: CONS });
+    expect(none.tests.filter((t) => t.startsWith(RT))).toEqual([]);
+    expect(none.reason).not.toContain('red-team');
+  });
+
+  it('a red-team file the change touched is the track own test, not one of the 3; a deleted guard file hits nothing', () => {
+    const r = raiseRedteam({ changed: changed(GUARD, `${RT}/b-light.test.ts`), files: files(), raise: RAISE, isHeavy: (f) => f.includes('heavy') });
+    // b-light changed itself: the 3 are the other guard importers (the heavy one last in the order, still within the cap)
+    expect(r.tests).toEqual([`${RT}/a-heavy.test.ts`, `${RT}/c-light.test.ts`, `${RT}/e-light.test.ts`]);
+    expect(r.cut).toEqual([]);
+    expect(raiseRedteam({ changed: [{ path: GUARD, status: 'D' }], files: files(), raise: RAISE }).hits).toEqual([]);
+  });
+
+  it('the raise list is gates.raisePaths when a list, else protectedPaths, else the defaults (undefined)', () => {
+    expect(raiseListOf({ gates: { raisePaths: ['a/'] }, protectedPaths: ['b/'] })).toEqual(['a/']);
+    expect(raiseListOf({ gates: { raisePaths: null }, protectedPaths: ['b/'] })).toEqual(['b/']);
+    expect(raiseListOf(null)).toBeUndefined();
+    // the defaults cover the orchestrator folder, so a guard change hits with no config at all
+    expect(raiseRedteam({ changed: changed(GUARD), files: files(), raise: undefined }).hits).toEqual([GUARD]);
   });
 });

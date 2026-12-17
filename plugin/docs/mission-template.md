@@ -217,13 +217,14 @@ names the file, so the owner can add it to the task.
 5. Can a rate limit or global limit be used to lock everyone out (DoS)?
 6. Are rows locked in the same order in every function that touches them?
 7. Are internal helper functions closed to public callers?
-8. Diff touches guard, permission, hook or approval files: run the `reviewer-security` checklist (its Check line
-   and web checkpoints) on your own diff, fix what it finds, and list what you checked.
 <!-- /class -->
 <!-- when: security -->
 
-**Threat model (D+ and security):** before the first edit, three lines atop `track-result.md` (or the track block's
-own): `Attacker:`, `Must stop:`, `Documented limits:`; build to them.
+**Threat model (D+ and security):** before the first edit, three lines atop `track-result.md`: `Attacker:`,
+`Must stop:`, `Documented limits:`; build to them. A parser or guard fails closed on what it cannot read and parses
+with the consumer's own function.
+8. Self-check: run the `reviewer-security` checklist on your diff, probe each bypass's siblings, fix, list
+   what you checked.
 <!-- /when -->
 <!-- class: K D D+ -->
 
