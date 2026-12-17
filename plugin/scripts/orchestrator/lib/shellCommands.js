@@ -47,15 +47,17 @@ const MAX_DEPTH = 4;
  * A backslash before a space or tab outside quotes keeps the word together and leaves the space
  * (`C:/Program\ Files/GitHub\ CLI/gh.exe` is one word, so commandWord finds gh); inside quotes it stays as written.
  * OWNER-LINE-LLM-1: with escapes (the POSIX reading) a double-quoted string takes backslash escapes as bash does
- * (`"say \"yes\""` is one word, say "yes"): `\"`, `\\`, `\$` and `` \` `` lose the backslash, any other stays.
+ * (`"say \"yes\""` is one word, say "yes"): `\"`, `\\`, `\$` and `` \` `` lose the backslash, any other stays; outside
+ * quotes a backslash escapes any character.
  */
 function tokens(chunk, escapes = false) {
   if (!escapes)
     return (String(chunk || '').match(/(?:"[^"]*"|'[^']*'|\\[ \t]|\S)+/g) || []).map((t) =>
       t.replace(/"([^"]*)"|'([^']*)'|\\([ \t])/g, (_, a, b, c) => a ?? b ?? c),
     );
-  return (String(chunk || '').match(/(?:"(?:[^"\\]|\\[\s\S])*"|'[^']*'|\\[ \t]|\S)+/g) || []).map((t) =>
-    t.replace(/"((?:[^"\\]|\\[\s\S])*)"|'([^']*)'|\\([ \t])/g, (_, a, b, c) =>
+  // r3 (P0-4): outside quotes a backslash escapes any next character, as bash reads it (`'it'\''s'` is it's).
+  return (String(chunk || '').match(/(?:"(?:[^"\\]|\\[\s\S])*"|'[^']*'|\\[\s\S]|\S)+/g) || []).map((t) =>
+    t.replace(/"((?:[^"\\]|\\[\s\S])*)"|'([^']*)'|\\([\s\S])/g, (_, a, b, c) =>
       a != null ? a.replace(/\\(["\\$`])/g, '$1') : b ?? c,
     ),
   );

@@ -54,6 +54,8 @@ describe('quotes and backslashes inside a word', () => {
     const names = (line: string) => SC.commandList(line).commands.map((c: { t: string[]; i0: number }) => c.t[c.i0]);
     expect(names(`echo "\\"" ; ${R} decide Q-1 --by owner`)).toContain(R);
     expect(names('echo "a\\" ; git push')).toContain('git');
+    // An escaped backslash closes the quote: `echo "a\\" ; git push` is two commands in bash.
+    expect(names('echo "a\\\\" ; git push')).toContain('git');
     expect(main('echo "a\\" ; git push --force origin main')?.decision).toBe('deny');
     // Inside a substitution too.
     expect(names(`x=$(echo "\\"" ; ${R} decide Q-1 --by owner)`)).toContain(R);

@@ -563,7 +563,7 @@ function lineNamesGrant(text, call, protectedPaths = []) {
     if (!files || !files.length) return false;
     const ids = lineTokens(text);
     const words = lineFileWords(text);
-    return c.ids.every((id) => ids.has(id)) && files.every((f) => words.has(f));
+    return c.ids.every((id) => namesId(ids, id)) && files.every((f) => words.has(f));
   } catch {
     return false; // error-ignored: the grant keeps its dialog
   }
@@ -632,6 +632,12 @@ function callKey(call) {
     }
   }
   return `${String(call.name ?? '').toLowerCase()}\u0000${[...new Set(pieces)].sort().join('\u0000')}`;
+}
+
+/** OWNER-LINE-LLM-1 r3 (P0-4): one call's identity across shell readings: its command and its ids (none: never a copy). */
+function variantKey(call) {
+  const c = callIds(call);
+  return c.ids.length ? `${c.name}\u0000${[...c.ids].sort().join(',')}` : null;
 }
 
 /**
@@ -710,11 +716,11 @@ function sameOwnerLine(said, line) {
 }
 
 /**
- * OWNER-LINE-LLM-1 (M1, FR-132): true when the call's --reading names every task id a protected grant acts on (at least
- * one) and the grant's files can be read exactly (grantUnreadable false). The reading is then the owner's mark for the
- * grant: no exact path quoting. Never throws.
+ * OWNER-LINE-LLM-1 (M1, FR-132): true when the call's --reading names every task id a grant acts on (at least one) and
+ * the grant's files can be read exactly (grantUnreadable false). r3: such a grant is a line owner call: it passes when
+ * the reading names the protected files too (readingNamesGrant), else it is denied with that fix. Never throws.
  */
-function readingNamesGrant(call, protectedPaths = []) {
+function readingNamesGrantIds(call, protectedPaths = []) {
   try {
     const reading = readingOf(call);
     if (reading == null) return false;
@@ -725,10 +731,42 @@ function readingNamesGrant(call, protectedPaths = []) {
     const c = callIds(call);
     if (c.unreadable || !c.ids.length) return false;
     const words = lineTokens(reading);
-    return c.ids.every((id) => words.has(id));
+    return c.ids.every((id) => namesId(words, id));
   } catch {
     return false; // error-ignored: the grant keeps its dialog
   }
+}
+
+/**
+ * OWNER-LINE-LLM-1 r3 (M1, owner 17.12: "Should my reading name each protected file, with your line staying a plain
+ * yes? Ok"): true when the reading names the task ids (readingNamesGrantIds) and every protected file the grant gives,
+ * by its path or its file name (case and slashes folded). Files that are not protected need not be named. Never throws.
+ */
+function readingNamesGrant(call, protectedPaths = []) {
+  try {
+    if (!readingNamesGrantIds(call, protectedPaths)) return false;
+    const name = String(call?.name ?? '');
+    const args = splitSaid((call?.args ?? []).map(String)).args.map(String);
+    const files = grantFiles(name, args);
+    if (!files) return false;
+    const fold = (p) => String(p).trim().replace(/\\/g, '/').replace(/^\.\//, '').toLowerCase();
+    const words = new Set([...lineFileWords(fold(readingOf(call)))].map(fold));
+    return files.every((f) => {
+      if (!editGrantsProtected(['--add-files', f], protectedPaths)) return true;
+      const n = fold(f);
+      return words.has(n) || words.has(n.split('/').pop());
+    });
+  } catch {
+    return false; // error-ignored: the grant keeps its dialog
+  }
+}
+
+/** OWNER-LINE-LLM-1 r3 (M1): true when the call grants a protected file (readable files). */
+function protectedGrant(call, protectedPaths = []) {
+  const name = String(call?.name ?? '');
+  if (name !== 'edit' && name !== 'add') return false;
+  const args = splitSaid((call?.args ?? []).map(String)).args.map(String);
+  return !grantUnreadable(name, args, protectedPaths) && grantsProtected(name, args, protectedPaths);
 }
 
 /**
@@ -827,6 +865,7 @@ function callIds(call, { decideWords = false } = {}) {
     const args = splitSaid((call.args ?? []).map(String)).args.map(String);
     const ids = new Set();
     const words = [];
+    const idsWords = []; // OWNER-LINE-LLM-1 r3: decide's own --ids words ("all", "1-5"), for readingCovers
     let unreadable = false;
     let sawPositional = false;
     for (let i = 0; i < args.length; i += 1) {
@@ -868,13 +907,34 @@ function callIds(call, { decideWords = false } = {}) {
         // reads as one: a digit in it, or no lower case letter (T-1, cicd-RV49, TOKEN-POLL-HINT).
         if (LABEL_FLAGS.has(flag) && ID_TOKEN.test(p) && !/\d/.test(p) && /[a-z]/.test(p)) continue;
         if (ID_TOKEN.test(p)) ids.add(p.toLowerCase());
-        else if (flag === '--ids' && !(decideWords && name === 'decide')) unreadable = true;
-        else if (!flag) words.push(p.toLowerCase());
+        else if (flag === '--ids') {
+          idsWords.push(p.toLowerCase());
+          if (!(decideWords && name === 'decide')) unreadable = true;
+        } else if (!flag) words.push(p.toLowerCase());
       }
     }
-    return { name: name.toLowerCase(), ids: [...ids], words, unreadable };
+    return { name: name.toLowerCase(), ids: [...ids], words, idsWords, unreadable };
   } catch {
-    return { name: '', ids: [], words: [], unreadable: true }; // error-ignored: fail closed, the call keeps its dialog
+    return { name: '', ids: [], words: [], idsWords: [], unreadable: true }; // error-ignored: fail closed, the call keeps its dialog
+  }
+}
+
+/**
+ * OWNER-LINE-LLM-1 r3 (review L): a decide whose --ids are decide's own words ("all", "1-5,7") passes on a reading only
+ * when the reading names those words or at least one id (lenient: the orchestrator states how it read them). Any other
+ * call: a non-empty reading is enough. Never throws.
+ */
+function readingCovers(call) {
+  try {
+    const reading = readingOf(call);
+    if (reading == null) return false;
+    const c = callIds(call, { decideWords: true });
+    if (c.name !== 'decide' || !c.idsWords.length) return true;
+    const text = reading.toLowerCase();
+    const tokens = lineTokens(text);
+    return c.idsWords.every((w) => text.includes(w)) || [...tokens].some((t) => ID_TOKEN.test(t));
+  } catch {
+    return false; // error-ignored: no pass; the deny names --reading
   }
 }
 
@@ -886,6 +946,17 @@ function lineTokens(text) {
       .split(/[^a-z0-9_.-]+/)
       .flatMap(idWords),
   );
+}
+
+/**
+ * OWNER-LINE-LLM-1 r3 (owner 17.12): true when the line's words (lineTokens) name the id. A dotted question id
+ * (OWNER-LINE-LLM-1.plateau2) is named by the whole id, or by its base id (the part before the first dot), so
+ * "X.plateau2 yes", "X plateau2 yes" and "X yes" all name it.
+ */
+function namesId(tokens, id) {
+  if (tokens.has(id)) return true;
+  const dot = id.indexOf('.');
+  return dot > 0 && tokens.has(id.slice(0, dot));
 }
 
 /** r2 (S2-L1): the command words an owner line can name: the owner-answer commands and a few more the queue knows. */
@@ -921,7 +992,7 @@ function lineNamesCall(text, call, { question = false } = {}) {
   const verbs = answers ? commandWordsBeforeIds(text) : [...tokens].filter((t) => LINE_VERBS.has(t));
   if (verbs.length && !verbs.includes(c.name)) return false;
   if (c.ids.length) {
-    if (!c.ids.every((id) => tokens.has(id))) return false;
+    if (!c.ids.every((id) => namesId(tokens, id))) return false;
     // cicd-RV48 fix round 2 (owner design 17.12): one command word per line. A line with two or more distinct command
     // words passes no call on ids ("approve T-1, park T-2" passes neither); with one, every id on the line takes it.
     // A line that asks a question orders nothing on its ids ("approve T-1. What about T-2?" passes neither); resolve
@@ -1141,6 +1212,10 @@ const STALE_WHY = {
   none: 'no newest owner chat line could be read (a newer owner message may still wait in the input queue)',
   stale: "its --owner-said is not the owner's newest chat line",
   unnamed: "the owner's newest chat line does not name what this call acts on, and the call has no --reading",
+  readingshort: "the call's --reading does not say how it reads decide's --ids words (name them, or the ids they stand for)",
+  grantfile:
+    'the call grants a protected file: the owner\'s line may stay a plain yes, but --reading must name the task id and ' +
+    'each protected file it grants (its path or file name)',
   spent:
     'the owner line was already used for this same call (a call on another id passes on the same line, with ' +
     '--reading when the line does not name it; if this one never ran, ask the owner in chat for a new chat line: a new ' +
@@ -1782,6 +1857,7 @@ function findingOf(
   let passed = 0;
   let lineOnlyPassed = false;
   const stale = [];
+  const passedCalls = [];
   for (const c of read.commands) {
     const call = callAt(c.t, c.i0);
     const o = call ? overrideOf(call) : null;
@@ -1809,8 +1885,9 @@ function findingOf(
       const byLine = matches && lineNamesCall(line.text, call);
       // OWNER-LINE-LLM-1 (owner 17.12): a plain-language line ("yes to both", "1-3", "as recommended") passes with the
       // orchestrator's stated reading of it (--reading, logged with the line). Freshness and one use stay below.
-      // M2: only on the newest line; an older line (loose mode) keeps only the id match and the assent forms.
-      const byReading = matches && line === newest && !byLine && readingOf(call) != null;
+      // r3 (P0-6): on the newest line, or an older one inside the loose window above (no newer message decides), as a
+      // direct answer gets. A decide on its own --ids words needs a reading that names them (readingCovers).
+      const byReading = matches && !byLine && readingCovers(call);
       // HF-FLOW-C: a bare assent names the ids of the question it answers (assentNamesCall). It passes ONE call: its
       // spend key is the owner message alone, so a second call on the same "yes" is spent.
       const byAssent = matches && !byLine && !byReading && assentNamesCall(line, call);
@@ -1821,18 +1898,45 @@ function findingOf(
         const c = callIds(call);
         return `${line.key}\u0000assent\u0000${c.name}\u0000${[...c.ids].sort().join(',')}`;
       };
-      const key = !line ? null : byAssent ? `${line.key}\u0000assent` : byLoose ? looseKey() : `${line.key}\u0000${callKey(call)}`;
+      // r3 (M1): a protected grant spends the line once per task (line + task ids), whatever files it names.
+      const grantKey = () => `${line.key}\u0000grant\u0000${[...callIds(call).ids].sort().join(',')}`;
+      const key = !line
+        ? null
+        : byAssent
+          ? `${line.key}\u0000assent`
+          : byLoose
+            ? looseKey()
+            : protectedGrant(call, protectedPaths)
+              ? grantKey()
+              : `${line.key}\u0000${callKey(call)}`;
       if (named && !used.has(key) && spendOnce(ownerSpend, key, spent)) {
         used.add(key);
         passed += 1;
+        passedCalls.push({ key: variantKey(call), t: JSON.stringify(c.t) });
         if (!covering) lineOnlyPassed = true;
         continue;
       }
       // OWNER-LINE-3: a line owner call whose line is missing, stale or spent is denied with the fix (strict, the
       // default); approvals.ownerLine ask keeps the dialog below. Every other call (a protected-file grant, a bulk
-      // decide, an ask-<n>) never gets here as a line owner call and keeps its dialog.
-      if (mayPass && modeOf(ownerLineMode) === 'strict' && lineOwnerCall(call, o, protectedPaths, grantDialog && !readingNamesGrant(call, protectedPaths))) {
-        stale.push({ call, why: !line ? 'none' : !matches ? 'stale' : !named ? 'unnamed' : 'spent' });
+      // decide, an ask-<n>) never gets here as a line owner call and keeps its dialog. r3 (M1): a protected grant whose
+      // --reading names its task ids is a line owner call: it is denied with the fix when the reading misses a file.
+      const readingGrant = grantDialog && readingNamesGrantIds(call, protectedPaths);
+      if (mayPass && modeOf(ownerLineMode) === 'strict' && lineOwnerCall(call, o, protectedPaths, grantDialog && !readingGrant)) {
+        const raw = splitSaid((call.args ?? []).map(String)).raw;
+        const fresh = Boolean(line) && raw != null && sameOwnerLine(raw, line.text);
+        const needFiles = readingGrant && protectedGrant(call, protectedPaths) && !readingNamesGrant(call, protectedPaths);
+        const why = !line
+          ? 'none'
+          : needFiles && fresh && !matches
+            ? 'grantfile'
+            : !matches
+              ? 'stale'
+              : !named
+                ? readingOf(call) != null
+                  ? 'readingshort'
+                  : 'unnamed'
+                : 'spent';
+        stale.push({ call, why, t: JSON.stringify(c.t) });
         continue;
       }
       if (!covering) continue;
@@ -1864,7 +1968,13 @@ function findingOf(
     : [];
   const unread = [...read.unsure, ...read.commands.map((c) => c.opaque).filter(Boolean), ...evals, ...builtArgs];
   if (cleanOnly && (unread.length || (OVERRIDE_TOKEN.test(text) && !SC.fullyRead(text, read)))) return UNREAD;
-  if (stale.length) return staleLineDeny(stale);
+  // r3 (P0-4): a line that reads differently in two shells (`\"`, `'\''`, curly quotes) gives the same owner call once
+  // per reading, each with its own --owner-said words (a quote may even split them into more words). When one reading's
+  // call passed, the other readings' copies of that call (the same command on the same ids, other words) are no second
+  // call: they never run on their own. A real repeat (the same words twice) stays spent.
+  const variants = read.readings?.length > 1;
+  const kept = variants ? stale.filter((s) => !passedCalls.some((p) => p.key != null && p.key === variantKey(s.call) && p.t !== s.t)) : stale;
+  if (kept.length) return staleLineDeny(kept);
   const always = !outboundOnly || /--post\b/i.test(text) || GRANT_TOKEN.test(text);
   // With a group in force, an unread line asks on any QUEUE_WORK_TOKEN without the queueWorkCovers check the read form
   // makes (PERM-12 review L3): the command the token belongs to is the part the guard could not read, so whether an
@@ -2304,11 +2414,43 @@ function spendOwnerLine(folder, key) {
     const fs = require('node:fs');
     const dir = require('node:path').join(folder, SPENT_DIR);
     fs.mkdirSync(dir, { recursive: true });
-    fs.closeSync(fs.openSync(require('node:path').join(dir, hashOf(key).slice(0, 40)), 'wx'));
+    const file = require('node:path').join(dir, hashOf(key).slice(0, 40));
+    fs.closeSync(fs.openSync(file, 'wx'));
+    SPENT_NOW.push(file);
     return true;
   } catch {
     return false; // error-ignored: spent already (EEXIST) or not writable; no pass, the question stays
   }
+}
+
+/** OWNER-LINE-LLM-1 r3 (P0-5, ported from AUD-B3-5 B9): the spent records this process wrote (one hook process per tool call). */
+const SPENT_NOW = [];
+
+/**
+ * OWNER-LINE-LLM-1 r3 (P0-5, AUD-B3-5 B9): the tool call was refused after its owner line was spent (a folded deny, a
+ * later push guard deny, the time budget): removes the spent records this process wrote, so the retry passes on the
+ * same line. Only records this process made; a refused call never ran. Returns how many were removed. Never throws.
+ */
+function refundOwnerSpends() {
+  let n = 0;
+  for (const file of SPENT_NOW.splice(0)) {
+    try {
+      require('node:fs').unlinkSync(file);
+      n += 1;
+    } catch {
+      // error-ignored: the record stays; the retry asks for a new owner line, as before
+    }
+  }
+  return n;
+}
+
+/**
+ * OWNER-LINE-LLM-1 r3 (P0-5, AUD-B3-5 B9): the push guard's answer step: a deny gives back the owner line spends this
+ * process made; an ask or allow keeps them (a record list emptied either way is not needed: one process per call).
+ * Returns how many were given back. Never throws. Wired in hook-push-guard.mjs (track-result WIRE line).
+ */
+function settleOwnerSpends(decision) {
+  return decision === 'deny' ? refundOwnerSpends() : 0;
 }
 
 /** FIXUSER-1: true when owner message `key` has no spent record yet in the data folder (a check only, nothing written). */
@@ -2961,6 +3103,8 @@ module.exports = {
   askedIds,
   callIds,
   sameOwnerLine,
+  readingNamesGrant,
+  settleOwnerSpends,
   looseAssentOf,
   questionPart,
   ASSENT_KEEP_MS,
