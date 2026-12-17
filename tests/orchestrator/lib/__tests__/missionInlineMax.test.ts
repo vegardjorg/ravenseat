@@ -344,3 +344,27 @@ describe('the agent reads a moved mission exactly as an inline one', () => {
     expect(JSON.parse(r.stdout)).toEqual({ text, path: 'mission/R1.md' });
   }, 60_000);
 });
+
+// cicd-RV62 (review of FRICTION-SMALL-1, tests#1 L1): the --answer-json answers of add and edit carry the
+// `parkedDependency` key (cli/tasks.mjs, cli/taskEdit.mjs) when a new depends_on names a parked task, and leave it out
+// otherwise. The warning text itself is unit-tested in parkDeps.test.ts; here only the key in the CLI answer.
+describe('the parkedDependency key in the add and edit --answer-json answers', () => {
+  it('add and edit name a new dependency on a parked task; without one the key is absent', () => {
+    const p = project();
+    const parked = { by: 'owner', at: new Date().toISOString(), reason: 'scope freeze' };
+    fs.writeFileSync(
+      path.join(p.folder, 'queue.json'),
+      JSON.stringify({ created: '2026-11-01T00:00:00.000Z', limits: {}, resolved: [], tasks: [{ ...p.task('PARK-1', 'Parked.'), status: 'waiting', parked }] }),
+    );
+    const lastJson = (out: string) => JSON.parse(out.trim().split('\n').filter((l) => l.startsWith('{')).pop() ?? 'null');
+    const dep = p.run('add', '--json', JSON.stringify({ ...p.task('NEW-1', 'Short.'), depends_on: ['PARK-1'] }), '--answer-json');
+    expect(dep.code, dep.err).toBe(0);
+    expect(lastJson(dep.out).parkedDependency).toEqual([expect.stringContaining('PARK-1')]);
+    const free = p.run('add', '--json', JSON.stringify(p.task('NEW-2', 'Short.')), '--answer-json');
+    expect(free.code, free.err).toBe(0);
+    expect(lastJson(free.out)).not.toHaveProperty('parkedDependency');
+    const edit = p.run('edit', 'NEW-2', '--json', JSON.stringify({ depends_on: ['PARK-1'] }), '--answer-json');
+    expect(edit.code, edit.err).toBe(0);
+    expect(lastJson(edit.out).parkedDependency).toEqual([expect.stringContaining('PARK-1')]);
+  }, 60_000);
+});
