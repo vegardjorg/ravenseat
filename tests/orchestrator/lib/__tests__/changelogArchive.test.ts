@@ -54,6 +54,13 @@ describe('compactChange', () => {
     expect(CA.compactChange({ id: 'T', field: 'f', before: ['x', 'y'], after: [] })).toEqual({ id: 'T', field: 'f', added: [], removed: ['x', 'y'] });
   });
 
+  it('keeps an order-only change whole: the same items in a new order (focus.order) have no delta (AUD-B4-2)', () => {
+    const order = { id: 'focus', field: 'order', before: ['A', 'B', 'C'], after: ['C', 'A', 'B'] };
+    expect(CA.compactChange(order)).toEqual(order);
+    // Unchanged arrays still compact to an empty delta.
+    expect(CA.compactChange({ id: 'T', field: 'f', before: [1], after: [1] })).toEqual({ id: 'T', field: 'f', added: [], removed: [] });
+  });
+
   it('leaves every change that is not array to array as it is', () => {
     const text = { id: 'T', field: 'status', before: 'queued', after: 'done' };
     const fromNull = { id: 'T', field: 'review_items', before: null, after: [{ id: 'R1' }] };

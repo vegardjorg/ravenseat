@@ -169,6 +169,9 @@ beforeAll(async () => {
     task('P-2', 'proposed', { added_by: 'X-9' }),
     task('R-1', 'running', { branch: 'queue/R-1', started: '2026-10-31T08:00:00.000Z' }),
     task('V-1', 'review', { branch: 'queue/V-1', started: '2026-10-31T08:00:00.000Z' }),
+    // A waiting host with one part folded into it (lib/logic/foldParts.js).
+    task('FH-1', 'waiting'),
+    task('FP-1', 'cancelled', { folded_into: 'FH-1', fold: { part: 'FH-1.2', from_status: 'waiting' } } as unknown as Partial<Task>),
   ] });
 }, 30_000);
 afterAll(() => {
@@ -189,6 +192,13 @@ describe('queue.mjs cancel and edit --answer-json', () => {
     expect(u.status, u.stdout + u.stderr).toBe(0);
     expect(find('W-3').status).toBe('waiting');
     expect(find('W-3').remarks ?? null).toBeNull();
+  }, 30_000);
+
+  it('cancel of a host unfolds its folded parts back to waiting, as set cancelled does (AUD-B4-2)', async () => {
+    const r = await ravenseat('cancel', 'FH-1', '--json');
+    expect(r.status, r.stderr).toBe(0);
+    expect(find('FH-1').status).toBe('cancelled');
+    expect(find('FP-1').status).toBe('waiting');
   }, 30_000);
 
   it('cancel refuses a running task and leaves it as it is', async () => {

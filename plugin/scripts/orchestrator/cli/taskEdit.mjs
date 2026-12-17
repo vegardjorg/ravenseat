@@ -282,7 +282,8 @@ export function cmdCancel() {
   editLogged('cancel', (queue) => {
     const o = queue.tasks.find((x) => x.id === id);
     if (o?.status === 'proposed') proposal = { id: o.id, added_at: o.added_at ?? null };
-    const r = TE.cancelTask(o, { remark, now: new Date().toISOString() });
+    const now = new Date().toISOString();
+    const r = TE.cancelTask(o, { remark, now });
     if (r.error) {
       if (!json) die(`Not cancelled: ${o ? r.error : `unknown task ${id}`}`);
       console.log(JSON.stringify({ ok: false, error: [o ? r.error : `unknown task ${id}`] }));
@@ -290,6 +291,8 @@ export function cmdCancel() {
       process.exit(1);
     }
     title = o.title ?? id;
+    // As set does: the parts folded into a cancelled host unfold back (lib/logic/foldParts.js hostClosed).
+    require('./lib/logic/foldParts.js').hostClosed(queue, o, { now });
     autoCleanFocus(queue, `cancel ${id}`);
   });
   const declined = /^\s*declined\b/i.test(String(remark ?? ''));

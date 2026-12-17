@@ -254,6 +254,17 @@ describe('the catch-up: a rotation missed on the first write of a month is not l
     expect(TA.rotateIfDue(log, { now: DEC_1 + 3000, mode: 'monthly' }).rotated).toBe(false);
   });
 
+  it('a changelog archive (rows dated by "at") whose first row is from an earlier month moves too (AUD-B4-2)', () => {
+    const at = (time: string, i: number) => `${JSON.stringify({ nr: i, at: time, action: 'edit', pad: 'x'.repeat(200) })}\n`;
+    let text = '';
+    for (let i = 0; i < 400; i++) text += at(new Date(Date.parse('2026-12-31T20:00:00.000Z') + i * 60_000).toISOString(), i);
+    fs.writeFileSync(log, text);
+    const JAN_1 = Date.parse('2027-01-01T10:00:00.000Z');
+    fs.utimesSync(log, new Date(JAN_1), new Date(JAN_1));
+    expect(fs.statSync(log).size).toBeGreaterThanOrEqual(TA.CATCH_UP_BYTES);
+    expect(TA.rotateIfDue(log, { now: JAN_1 + 1000, mode: 'monthly' }).rotated).toBe(true);
+  });
+
   it('a small new file that starts with a late row from last month (a backfilled push) does not move at once', () => {
     fs.writeFileSync(log, row('2026-11-25T14:48:07.000Z') + row('2026-12-02T08:00:00.000Z'));
     fs.utimesSync(log, new Date(DEC_1 + 36e5), new Date(DEC_1 + 36e5));
