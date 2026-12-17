@@ -50,6 +50,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 ### Hardened
 - The state-file guard skips a search only when every flag is a known read-only one, and a commit message with an apostrophe or a Windows path passes again
 - A change to a custom helper's agent file the task does not own stops the merge again, in the solo merge and the batch alike.
+- A merge override on the owner's chat line now needs a reading that names the task and quotes the owner's own words; a reading on an unrelated line is refused.
 
 ## 0.32.0 (2026-12-17)
 
