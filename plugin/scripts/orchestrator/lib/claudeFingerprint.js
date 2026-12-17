@@ -30,6 +30,12 @@ const ENTRIES = [
   'skills/',
   'hooks/',
 ];
+/**
+ * Top-level subfolders left out of a listed folder, because the Claude app writes them itself (FR-128: the app syncs
+ * its own skills into skills/synced/<uuid>/ with .staging and .last files, and receive warned on every sync). Only the
+ * folder by that exact name right under the listed one; every other skill (skills/<name>/) stays in.
+ */
+const SKIP = { 'skills/': new Set(['synced']) };
 /** A folder with more files than this gets the marker "too-many" instead of a hash (a hook folder is small). */
 const MAX_FILES = 2000;
 /** The fingerprint's version: 2 hashes JSON without timestamp keys and adds `fields` (IN-12 #9). */
@@ -86,8 +92,11 @@ function fieldHashes(name, buf) {
   return out;
 }
 
-/** The files under a folder, as sorted relative paths with "/" (symlinks are not followed). */
-function filesUnder(root) {
+/**
+ * The files under a folder, as sorted relative paths with "/" (symlinks are not followed). `skip` = names of
+ * top-level subfolders to leave out (SKIP).
+ */
+function filesUnder(root, skip = new Set()) {
   const out = [];
   const walk = (rel) => {
     let items;
@@ -99,7 +108,10 @@ function filesUnder(root) {
     for (const it of items) {
       if (out.length > MAX_FILES) return;
       const r = rel ? `${rel}/${it.name}` : it.name;
-      if (it.isDirectory()) walk(r);
+      if (it.isDirectory()) {
+        if (!rel && skip.has(it.name)) continue;
+        walk(r);
+      }
       else if (it.isFile()) out.push(r);
     }
   };
@@ -116,7 +128,7 @@ function entryHash(dir, name) {
   } catch {
     return null;
   }
-  const files = filesUnder(full);
+  const files = filesUnder(full, SKIP[name]);
   if (files.length > MAX_FILES) return 'too-many';
   const h = crypto.createHash('sha256');
   for (const f of files) {

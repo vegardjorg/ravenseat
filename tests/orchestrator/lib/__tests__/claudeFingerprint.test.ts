@@ -67,6 +67,35 @@ describe('the fingerprint', () => {
     expect(FP.compare(before, FP.fingerprint({ dir: d }))).toEqual([{ name: 'agents/', change: 'changed' }]);
   });
 
+  // FR-128: the Claude app syncs its own skills into skills/synced/<uuid>/ (with .staging and .last files).
+  it('a change only under the app-managed skills/synced/ is no change', () => {
+    const d = claudeDir();
+    fs.mkdirSync(path.join(d, 'skills', 'mine'), { recursive: true });
+    fs.writeFileSync(path.join(d, 'skills', 'mine', 'SKILL.md'), 'mine');
+    const before = FP.fingerprint({ dir: d });
+    const synced = path.join(d, 'skills', 'synced', 'a1b2c3', 'widget-builder');
+    fs.mkdirSync(synced, { recursive: true });
+    fs.writeFileSync(path.join(synced, 'SKILL.md'), 'app skill');
+    fs.writeFileSync(path.join(d, 'skills', 'synced', 'a1b2c3', '.staging'), 'x');
+    fs.writeFileSync(path.join(d, 'skills', 'synced', '.last'), 'y');
+    expect(FP.compare(before, FP.fingerprint({ dir: d }))).toEqual([]);
+  });
+
+  it('a change under any other skills/<name>/ still changes skills/', () => {
+    const d = claudeDir();
+    fs.mkdirSync(path.join(d, 'skills', 'synced', 'u'), { recursive: true });
+    fs.writeFileSync(path.join(d, 'skills', 'synced', 'u', 'SKILL.md'), 'app');
+    const before = FP.fingerprint({ dir: d });
+    // A user skill folder that only contains "synced" deeper down is still the user's.
+    fs.mkdirSync(path.join(d, 'skills', 'other', 'synced'), { recursive: true });
+    fs.writeFileSync(path.join(d, 'skills', 'other', 'synced', 'SKILL.md'), 'user');
+    expect(FP.compare(before, FP.fingerprint({ dir: d }))).toEqual([{ name: 'skills/', change: 'changed' }]);
+    // A file named synced at the top of skills/ is not the app's folder either.
+    const mid = FP.fingerprint({ dir: d });
+    fs.writeFileSync(path.join(d, 'skills', 'synced.md'), 'user');
+    expect(FP.compare(mid, FP.fingerprint({ dir: d }))).toEqual([{ name: 'skills/', change: 'changed' }]);
+  });
+
   it('a fingerprint from another folder, or none, compares to nothing', () => {
     const a = FP.fingerprint({ dir: claudeDir() });
     const b = FP.fingerprint({ dir: claudeDir() });
