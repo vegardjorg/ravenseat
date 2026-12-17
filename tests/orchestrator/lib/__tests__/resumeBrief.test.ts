@@ -25,6 +25,12 @@ describe('fixWorkLines with a conflict (FIXBRIEF-FINDINGS-1)', () => {
     expect(text.indexOf('CONFLICTED')).toBeLessThan(text.indexOf(FIX));
   });
 
+  it('CI-d9312cb: a findings file that is only the red check output (findingsFromMachine) is no review findings', () => {
+    const text = R.fixWorkLines({ o, reviewFiles: [], findingsFile: '/s/findings-A-r1.md', findingsFromMachine: true, base: 'main', branch: 'queue/A' } as never).join('\n');
+    expect(text).toContain(NONE);
+    expect(text).not.toContain(FIX);
+  });
+
   it('no findings file and no reviewer files: the conflict is the work, as before', () => {
     const text = R.fixWorkLines({ o, reviewFiles: [], base: 'main', branch: 'queue/A' }).join('\n');
     expect(text).toContain('CONFLICTED');
