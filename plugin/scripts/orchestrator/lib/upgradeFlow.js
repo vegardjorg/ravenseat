@@ -35,6 +35,8 @@
 // named script from the install active for this project, falling back to the copy that wrote it. The argument keeps
 // the text scripts/orchestrator/statusline.mjs in the command, so every check that knows the queue's status line by that
 // text (setup isOurStatusLine, lib/eventRows.js statusLineCheck) still does, and an old versioned path is still ours.
+// The file runs as code in the owner's session, so it is a track-denied data folder family (statusline-run in
+// lib/store/families.js, denied in lib/writeGuard.js PROTECTED and lib/gateEvidence.js STATE_NAME): only setup writes it.
 //
 // Friction: none; it replaces steps the owner ran by hand and refuses only in a stale session, with the restart named.
 // No setting: a setup flag, like --update and --record.
