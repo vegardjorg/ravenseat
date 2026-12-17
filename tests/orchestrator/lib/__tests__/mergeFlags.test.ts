@@ -1,6 +1,6 @@
 // =============================================================
 // mergeFlags.test.ts: the flags `ravenseat merge` knows and the --dry text (cli/merge/mergeFlags.mjs, MERGE-DRY-1).
-// Pure: no process, no git. The CLI smoke test is tests/orchestrator/__tests__/mergeDryFlow.test.ts.
+// Pure: no process, no git. The CLI smoke test is in lib/__tests__/mergeWaitingOn.test.ts (merge --dry).
 // =============================================================
 import { describe, expect, it } from 'vitest';
 
