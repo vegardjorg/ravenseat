@@ -1,7 +1,11 @@
 {
   "about": "E2E-RATCHET-1: at most this many E2E test files (the vitest e2e include list minus the unit pool, scripts/lib/e2eFiles.mjs). A new E2E file replaces one, or raises max with a { file, reason } entry in the same change; a deletion lowers max. Read by scripts/precheck-guards.mjs.",
-  "max": 373,
+  "max": 374,
   "reasons": [
+    {
+      "file": "tests/orchestrator/__tests__/diffCli.test.ts",
+      "reason": "DX-1 (mission asks for this new E2E file): ravenseat diff runs git against a temporary repo with a branch and a merged task, and lite add --mission - needs a spawned queue.mjs with stdin; status --bar is unit tested in lib/__tests__/statusBar.test.ts"
+    },
     {
       "file": "tests/orchestrator/__tests__/flakyRecheck-e2e.test.ts",
       "reason": "FLAKY-RECHECK-TEST-1 (mission asks for a new E2E file, AUD-B2-1 review M1): flakyRecheck runs only in a spawned queue.mjs merge whose real gates.mjs step goes red on a temporary repo, in a gate queue slot; recheckBase itself is unit tested"
