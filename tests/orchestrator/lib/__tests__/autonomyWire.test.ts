@@ -289,6 +289,29 @@ describe('autoWireStep (the done step of merge)', () => {
     expect(WI.openItems(queue.tasks[0]).map((x: { id: string }) => x.id)).toEqual(['W1', 'W2']);
   });
 
+  it('AUD-B6-6: with one tracked and one untracked target, only the tracked item is applied; the other stays open', () => {
+    const MENU = 'src/menu.js';
+    const report = `${REPORT.split('\n')[0]}\nWIRE ${MENU} | after \`const menu = [\`: \`  'reports',\``;
+    for (const lsFails of [false, true]) {
+      const { ctx, s, queue } = stepFixture(true);
+      queue.tasks[0] = task(report);
+      ctx.report = () => report;
+      const dir = ctx.copy().at();
+      fs.writeFileSync(path.join(dir, MENU), "const menu = [\n  'home',\n];\n");
+      if (lsFails) {
+        // A git ls-files that fails counts as untracked too.
+        const git = ctx.git;
+        ctx.git = (args: string[], o: { cwd: string }) => (args[0] === 'ls-files' && args.at(-1) === MENU ? { code: 128, out: '', err: 'fatal' } : git(args, o));
+      } else s.untracked.add(MENU);
+      const r = WA.autoWireStep(ctx);
+      expect(r).toMatchObject({ kind: 'applied', applied: ['W1'], closed: ['W1'] });
+      expect(s.ff).toEqual([WIRED]);
+      expect(s.calls.some((c) => c.startsWith('copy: commit') && c.endsWith(`-- ${SAFE}`))).toBe(true);
+      expect(fs.readFileSync(path.join(dir, MENU), 'utf8')).not.toContain("'reports'");
+      expect(WI.openItems(queue.tasks[0]).map((x: { id: string }) => x.id)).toEqual(['W2']);
+    }
+  });
+
   it('AUD-B6-6: items that all carry full need no report text; one without full still does', () => {
     const { ctx } = stepFixture(true);
     let asked = 0;

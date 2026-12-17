@@ -276,6 +276,8 @@ describe('the state file and its lock', () => {
   it('AUD-B6-6: the lock is not stale while a 120 s pulse child may still run', () => {
     expect(AU.CHILD_MAX_MS).toBeGreaterThanOrEqual(120_000);
     expect(AU.LOCK_STALE_MS).toBeGreaterThan(AU.CHILD_MAX_MS);
+    // cli/autonomy.mjs reads this export for its status line (one value, no second copy at 60 s).
+    expect(AU.LOCK_STALE_MS).toBe(180_000);
     const d = temp();
     const now = Date.now();
     expect(AU.takeLock(d, { now })).toBe(true);
