@@ -361,6 +361,9 @@ describe('GRANT-DIALOG-OPT-1: approvals.protectedGrantDialog', () => {
     `${R} edit Q-1 --add-files plugin/hooks/hooks.json --by owner ${SAID}`,
     `${R} edit Q-1 --files src/a.ts,queue.config.json --by owner ${SAID}`,
     `${R} edit Q-1 --json '{"owned_files":[".claude/settings.json"]}' --by owner ${SAID}`,
+    // Fix round 1 (reviewer-tests M1): add --json grants too.
+    `${R} add --json '{"id":"Q-1","title":"x","owned_files":["queue.config.json"]}' --by owner ${SAID}`,
+    `${R} add --json '{"tasks":[{"id":"Q-1","title":"x","shared_patch":["plugin/hooks/hooks.json"]}]}' --by owner ${SAID}`,
   ];
 
   it.each(GRANTS)('off: a protected-file grant with the matching --owner-said passes without a dialog: %s', (command) => {
@@ -372,7 +375,16 @@ describe('GRANT-DIALOG-OPT-1: approvals.protectedGrantDialog', () => {
   it.each(GRANTS)('on, missing or unknown: the grant asks as today: %s', (command) => {
     for (const o of [BASE, { ...BASE, protectedGrantDialog: 'on' }, { ...BASE, protectedGrantDialog: 'maybe' }, { ...BASE, protectedGrantDialog: () => { throw new Error('x'); } }])
       expect(AA.overrideFinding(command, o)?.decision).toBe('ask');
+    expect(AA.overrideFinding(command, BASE)?.reason).toContain(AA.GRANT_DIALOG_NOTE);
   });
+
+  it.each([`${R} add --json '[1]' --by owner ${SAID}`, `${R} add --json '{"tasks":[1]}' --by owner ${SAID}`])(
+    'off: an add --json task that is no object is unread and asks (on reads it as no grant, as before): %s',
+    (command) => {
+      expect(AA.overrideFinding(command, OFF)?.decision).toBe('ask');
+      expect(AA.overrideFinding(command, OFF)?.reason).not.toContain('protectedGrantDialog');
+    },
+  );
 
   it('off: a stale line on a protected grant is denied with the fix (strict), never passed', () => {
     const f = AA.overrideFinding(GRANTS[0], { ...OFF, ownerLine: () => 'nei' });
@@ -389,8 +401,24 @@ describe('GRANT-DIALOG-OPT-1: approvals.protectedGrantDialog', () => {
     `${R} edit Q-1 --json 'not json' --by owner ${SAID}`,
     `${R} merge Q-1 --allow-guard ${SAID}`,
     `${R} merge Q-1 --by owner ${SAID}`,
+    // Fix round 1 (security M1, L1; tests M2): add --file reads its task file at run time; a folder, a glob, a
+    // non-canonical or outside path, a non-list owned_files, a non-string entry and a task that is no object stay unread.
+    `${R} add --file tasks.json --by owner ${SAID}`,
+    `${R} add --file=plugin/x.json --by owner ${SAID}`,
+    `${R} edit Q-1 --add-files plugin/ --by owner ${SAID}`,
+    `${R} edit Q-1 --add-files plugin --by owner ${SAID}`,
+    `${R} edit Q-1 --add-files "plugin/scripts/**" --by owner ${SAID}`,
+    `${R} edit Q-1 --add-files CLAUDE.md. --by owner ${SAID}`,
+    `${R} edit Q-1 --add-files ./src/a.js --by owner ${SAID}`,
+    `${R} edit Q-1 --add-files ../outside.txt --by owner ${SAID}`,
+    `${R} edit Q-1 --json '{"owned_files":"plugin/hooks/hooks.json"}' --by owner ${SAID}`,
+    `${R} edit Q-1 --json '{"owned_files":[1]}' --by owner ${SAID}`,
   ])('off: these still ask: %s', (command) => {
     expect(AA.overrideFinding(command, OFF)?.decision).toBe('ask');
+    // They ask in every state, and the dialog does not offer the setting (turning it off would not help).
+    const on = AA.overrideFinding(command, BASE);
+    expect(on?.decision).toBe('ask');
+    expect(on?.reason).not.toContain('protectedGrantDialog');
   });
 
   it('the dialog of a protected grant names the setting and how to turn it off, in one line', () => {

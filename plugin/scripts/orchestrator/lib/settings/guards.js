@@ -303,8 +303,9 @@ const ROWS = Object.freeze([
   row('approvals.protectedGrantDialog', 'push', 'choice', 'Dialog on protected-file grants',
     'on (default): a --by owner grant of a protected file (edit --add-files, --files or --json, add --file) asks in ' +
     'Claude Code\'s dialog even when --owner-said quotes your latest chat line, and the dialog names this setting. off: ' +
-    'such a grant passes on your chat line like any other owner call. A bulk decide, an ask-<n> line, a line known only ' +
-    'at run time and the critical steps (push, deploy, migration) still ask.', {
+    'such a grant passes on your chat line like any other owner call. add --file (its task file is read at run time), ' +
+    'a folder, a glob, a path that is not plain, a file list known only at run time, a bulk decide, an ask-<n> line ' +
+    'and the critical steps (push, deploy, migration) still ask.', {
       level: 'advanced',
       choices: ['on', 'off'],
       choiceLabels: { on: 'Ask in a dialog', off: 'Pass on your chat line' },

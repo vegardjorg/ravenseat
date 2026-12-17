@@ -380,7 +380,7 @@ const EDIT_FILE_FLAGS = ['--add-files', '--files'];
 const EDIT_FILE_FIELDS = ['owned_files', 'shared_patch', 'hotspot_patch'];
 
 /** PERM-12D: true when an edit call grants a protected file or names files the guard cannot read (fails closed). */
-function editGrantsProtected(args, extra = []) {
+function editGrantsProtected(args, extra = [], shapeOnly = false) {
   try {
     const MG = require('./mergeGuard.js');
     const OFA = require('./ownedFilesAdd.js');
@@ -415,7 +415,9 @@ function editGrantsProtected(args, extra = []) {
       if (n.includes(':') || /[. ](\/|$)/.test(n)) return true;
       if (folderHoldsProtected(n, [...MG.CORE_PROTECTED, ...list])) return true;
       if (/[*?[\]{}]/.test(n)) return true;
-      return /(^|\/)\.\.(\/|$)/.test(n) || /^([a-z]:)?\//i.test(n) || MG.isProtected(n, list) || OFA.isProtected(n, list);
+      if (/(^|\/)\.\.(\/|$)/.test(n) || /^([a-z]:)?\//i.test(n)) return true;
+      // GRANT-DIALOG-OPT-1: shapeOnly keeps every fail-closed check above and skips only the protected-list match.
+      return !shapeOnly && (MG.isProtected(n, list) || OFA.isProtected(n, list));
     });
   } catch {
     return true; // error-ignored: unknown files, so the grant keeps its dialog
@@ -423,11 +425,11 @@ function editGrantsProtected(args, extra = []) {
 }
 
 /** OWNER-SAID-ALL-1: true when an edit or add call may grant a protected file (add --file always). Fails closed. */
-function grantsProtected(name, args, extra = []) {
-  if (name === 'edit') return editGrantsProtected(args, extra);
+function grantsProtected(name, args, extra = [], shapeOnly = false) {
+  if (name === 'edit') return editGrantsProtected(args, extra, shapeOnly);
   if (name !== 'add') return false;
   try {
-    if (args.some((x) => flagName(x) === '--file')) return true;
+    if (args.some((x) => flagName(x) === '--file')) return true; // the task file is read at run time (tasks.mjs)
     const rest = [];
     for (let i = 0; i < args.length; i += 1) {
       const x = String(args[i]);
@@ -437,14 +439,17 @@ function grantsProtected(name, args, extra = []) {
       }
       if (!x.startsWith('--json=')) rest.push(x);
     }
-    if (editGrantsProtected(rest, extra)) return true;
+    if (editGrantsProtected(rest, extra, shapeOnly)) return true;
     for (const v of valuesOf(args, '--json')) {
       if (SC.isBuiltWord(v)) return true;
       const j = JSON.parse(v);
       const tasks = Array.isArray(j) ? j : j && typeof j === 'object' && Array.isArray(j.tasks) ? [j, ...j.tasks] : [j];
       for (const t of tasks) {
-        if (t == null || typeof t !== 'object') continue;
-        if (editGrantsProtected(['--json', JSON.stringify(t)], extra)) return true;
+        if (t == null || typeof t !== 'object') {
+          if (shapeOnly) return true; // GRANT-DIALOG-OPT-1: a task that is no object is unread, so it keeps its dialog
+          continue;
+        }
+        if (editGrantsProtected(['--json', JSON.stringify(t)], extra, shapeOnly)) return true;
       }
     }
     return false;
@@ -473,23 +478,13 @@ const GRANT_DIALOG_NOTE =
   `${NAMES.CLI_NAME} settings set approvals.protectedGrantDialog off.`;
 
 /**
- * GRANT-DIALOG-OPT-1: true when a grant's file list is known only at run time or does not parse (a built word in a file
- * flag or --json, or a --json that is no JSON). Such a grant keeps its dialog even with approvals.protectedGrantDialog
- * off: the owner line cannot be checked against files nobody can read. Fails closed.
+ * GRANT-DIALOG-OPT-1: true when a grant's files cannot be read exactly: every fail-closed case of grantsProtected
+ * (a run-time word, a --json that does not parse or has a non-list or non-string entry, a task that is no object,
+ * add --file whose task file is read at run time, a folder, a glob, a non-canonical or outside path), only not the
+ * match against the protected list. Such a grant keeps its dialog even with approvals.protectedGrantDialog off.
  */
-function grantUnreadable(name, args) {
-  if (name !== 'edit' && name !== 'add') return false;
-  try {
-    for (const f of [...EDIT_FILE_FLAGS, '--file'])
-      for (const v of valuesOf(args, f)) if (SC.isBuiltWord(v)) return true;
-    for (const v of valuesOf(args, '--json')) {
-      if (SC.isBuiltWord(v)) return true;
-      JSON.parse(v);
-    }
-    return false;
-  } catch {
-    return true; // error-ignored: an unread grant keeps its dialog
-  }
+function grantUnreadable(name, args, extra = []) {
+  return grantsProtected(name, args, extra, true);
 }
 
 /**
@@ -620,7 +615,7 @@ function lineOwnerCall(call, o, protectedPaths = [], grantDialog = true) {
   const args = (call.args ?? []).map(String);
   if (name === 'decide' && bulkDecideBlocked(args)) return false;
   const plainArgs = splitSaid(args).args.map(String);
-  if (grantDialog ? grantsProtected(name, plainArgs, protectedPaths) : grantUnreadable(name, plainArgs)) return false;
+  if (grantDialog ? grantsProtected(name, plainArgs, protectedPaths) : grantUnreadable(name, plainArgs, protectedPaths)) return false;
   const by = byValues(args);
   const byOwner = o.rule === 'override-by-owner' && by.includes('owner') && by.every((v) => v === 'owner');
   if (!byOwner) return false;
