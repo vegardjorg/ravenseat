@@ -101,10 +101,10 @@ const ROWS = Object.freeze([
   // 10.12-16.12 were the push.ownerAsk question right after the owner wrote "push". A hidden row, on by default by the
   // owner's word; off is today's stricter behaviour (every push asks), so on is the owner's default, not a weakening.
   row('push.chatWord', 'push', 'onoff', 'Your "push" in the chat is the push approval',
-    'On: with push.ownerAsk, a push of the base goes without the question when your latest "push" in the chat is not ' +
-    'taken back by a later message (no, not yet, stop, wait, cancel, later), is under 24 h old and not spent; it also ' +
-    'covers the CI fix re-pushes while CI on a tip it pushed is red or pending, and is spent once CI is green there. ' +
-    'Off: every push asks again.'),
+    'On: with push.ownerAsk, a push of the base goes without the question when your newest chat line holds the word ' +
+    '"push", is under 24 h old and not spent; it also covers the CI fix re-pushes while CI on a tip it pushed is red or ' +
+    'pending, and is spent once CI is green there. Whether the line means push now (a condition, a "no", a delay) is ' +
+    "the orchestrator model's call before it pushes, not the guard's. Off: every push asks again."),
   // Friction: a deny (default) stops the main session's forced push, --all/--mirror, --tags and a delete of the base
   // until the owner does it from their own terminal. Default deny: each one rewrites or removes what others pull, and
   // cannot be undone. ask makes it one question, off judges it as a plain push (lib/pushGuard.js). Subagents stay denied.

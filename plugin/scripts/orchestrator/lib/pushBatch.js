@@ -546,13 +546,12 @@ function heldLine({ commits, base, cfg = {} }) {
 // Why (owner 16.12, "Push in chat, yes"): 21 of 55 dialogs from 10.12 to 16.12 were the owner-mode push question
 // (ownerQuestion) asked right after the owner had written "push" in the chat. With push.chatWord on (the default, a
 // hidden row) ownerQuestion is skipped, and only it, when ALL of these hold; anything else asks as before (fail closed):
-//   - the owner's latest push word in the main session's transcript is a command (fix round 5, owner design 17.12): a
-//     short line that STARTS with a form of PUSH_FORMS ("push", "push nå takk", "ja, push"), at most 4 words, in a
-//     message with no "?" and no stop word or delay anywhere, and no condition on the push line ("push?", "can't push",
-//     "push om litt", "push if green", "git push origin main", "the push failed" all ask);
-//   - no LATER owner message revokes it: one that is no push word itself and holds a stop word or delay ("not yet",
-//     "stans", "dropp det"), a row the reader cannot tell from a hand-back (BLIND), or one still waiting in the input
-//     queue with any of those; "how is CI?" keeps it, and so do loop prompts and messages Claude Code queues itself;
+//   - the code checks facts only (fix round 7, owner 17.12: "move intent to the LLM"): the owner's NEWEST line in the
+//     main session's transcript holds the word "push" (any case, word boundary). Whether the owner meant a push now
+//     ("push on green", "ingen push", "push in 2 days") is the orchestrator model's call before it runs the push;
+//   - for a word not used yet: no newer owner line came after it (a newer one, a row the reader cannot tell from a
+//     hand-back (BLIND), or one still waiting in the input queue asks); loop prompts and messages Claude Code queues
+//     itself are no owner lines;
 //   - it is under 24 hours old (the outer limit: owner 16.12, it stays valid across long test runs);
 //   - it is not spent: from its first push it also covers the re-pushes (the CI fixes) while CI on a tip it pushed is
 //     red or pending, and it is spent once CI is green there (lib/ciWatch.js chatWordCi; acceptance 2 as written,
@@ -591,61 +590,13 @@ function chatWordOn(cfg = {}) {
   return !(v === false || v === 0 || /^(?:off|false|no|0)$/i.test(String(v)));
 }
 
-// Fix round 5 (owner design 17.12): the approval is a short line that starts with one of these forms (after trim and
-// lowercase; "ok", "ja" and "yes" are the only lead words), nothing else. Fail closed: anything else asks.
-const PUSH_FORMS = Object.freeze(['push', 'pushe', 'push it', 'push now', 'ok push', 'ja push', 'yes push']);
-const PUSH_MAX_WORDS = 4;
-// Fix round 6 (owner 17.12: guard only the irreversible, no new refusals): STOP_WORDS and STOP_PHRASE are real stop or
-// wait words only. One in a later owner message takes the word back; one anywhere in the push message makes it no
-// word. General words ("if", "in 3 files", "first") no longer take a word back.
-const STOP_WORDS = new Set([
-  'stop', 'stopp', 'stans', 'wait', 'vent', 'avvent', 'hold', "don't", 'dont', 'not', 'no', 'nei', 'ikke', 'drop', 'dropp',
-  'cancel', 'avbryt', 'abort', 'glem', 'later', 'senere',
-]);
-// A delay: "om litt", "in 10 min", "om 5 min", "in a minute", "om en stund" (a number needs a time unit after it).
-const STOP_PHRASE = /\bom\s+litt\b|\b(?:in|om)\s+(?:\d+\s*|(?:a|an|en|et)\s+)(?:m|min|mins|minutes?|minutt(?:er)?|h|hours?|timer?|time|s|sec|secs|seconds?|sek(?:under)?|bit|while|moment|stund)\b/i;
-// A condition or a delay on the push line itself: the line is no plain yes ("push on green", "push if green", "push om
-// grønt", "push tomorrow"); the push asks. Only on the push line, so it never takes a word back.
-const CONDITION_WORDS = new Set([
-  'on', 'om', 'if', 'hvis', 'dersom', 'når', 'when', 'after', 'etter', 'before', 'før', 'unless', 'until', 'inntil', 'once',
-  'first', 'først', 'soon', 'snart', 'tonight', 'kveld', 'tomorrow', 'morgen', 'etterpå',
-]);
+// Fix round 7 (owner 17.12, "move intent to the LLM"): a fact, no word lists. The owner line holds the word "push".
+const PUSH_RE = /\bpush\b/i;
 const linesOf = (text) => String(text ?? '').split(/\r?\n/).map((l) => l.trim());
-// The words of a line: letters and digits, joined by ' . _ - inside a word, so "push-check", "push.ciProof" and "don't"
-// stay one word each and "push." or "push!" is "push". Emoji and other signs are no words.
-const wordsOf = (line) => (String(line ?? '').toLowerCase().replace(/[’`´]/g, "'").match(/[\p{L}\p{N}]+(?:['._-][\p{L}\p{N}]+)*/gu) ?? []);
-const hasRevoke = (text) => wordsOf(text).some((w) => STOP_WORDS.has(w)) || STOP_PHRASE.test(String(text ?? ''));
 
-/**
- * Is this one line a push command: it starts with a form of PUSH_FORMS, has at most PUSH_MAX_WORDS words, no "?", no
- * stop word or delay and no condition word ("push", "ja, push takk", "push now 👍"; never "git push", "can't push",
- * "push?", "push if green"). Pure.
- */
-function isPushLine(line) {
-  const l = String(line ?? '').trim();
-  if (!l || l.includes('?') || hasRevoke(l)) return false;
-  const words = wordsOf(l);
-  if (!words.length || words.length > PUSH_MAX_WORDS || words.some((w) => CONDITION_WORDS.has(w))) return false;
-  const head = words.join(' ');
-  return PUSH_FORMS.some((f) => head === f || head.startsWith(`${f} `));
-}
-
-/**
- * Is this owner message a push command? One of its lines is a push line, and the message holds no "?" and no stop
- * word or delay anywhere ("push\nno", "push\nvent litt" ask; "Approve X if green.\npush" is a word). Pure.
- */
+/** Does this owner message hold the word "push" (any case, word boundary)? Intent is the model's call. Pure. */
 function isPushWord(text) {
-  const t = String(text ?? '');
-  return !t.includes('?') && !hasRevoke(t) && linesOf(t).some((l) => isPushLine(l));
-}
-
-/**
- * Does a later owner message take a push word back? Yes when it is no push word itself and holds a stop word or delay
- * ("not yet", "stans", "dropp det", "push later"). Other messages keep it ("how is CI?", "push?", "the bug is in 3
- * files", "looks good if CI passes"). Pure.
- */
-function revokesPush(text) {
-  return !isPushWord(text) && hasRevoke(text);
+  return PUSH_RE.test(String(text ?? ''));
 }
 
 const BLIND = Symbol('blind');
@@ -667,34 +618,35 @@ function chatRowWords(content) {
         : [];
   const kept = blocks.filter((b) => !WHOLE_REMINDER.test(b) && !WHOLE_SYSTEM.test(b));
   if (!kept.length) return null;
-  // Fix round 6: a message Claude Code queues itself or a Ravenseat loop prompt (pulse-check --until) is no owner word
-  // and takes none back (lib/clients/claude/ownerPending.js, the same rule).
+  // Fix round 6: a Ravenseat loop prompt (pulse-check --until) is no owner line, so it is never newer than the word
+  // (lib/clients/claude/entries.js isLoopPrompt). Fix round 7: a pure system row is dropped above (WHOLE_SYSTEM); a
+  // system tag plus owner text is an owner line (BLIND below: newer than the word, never a word itself).
   const E = require('./clients/claude/entries.js');
-  if (kept.some((b) => E.isSystemMessage(b) || E.isLoopPrompt(b))) return null;
+  if (kept.some((b) => E.isLoopPrompt(b))) return null;
   if (kept.some((b) => SYSTEM_TAG.test(b))) return BLIND;
   const text = kept.join(' ');
   return HANDBACK_TEXT.test(text) ? BLIND : text;
 }
 
 /**
- * The owner's latest push word in a transcript's JSONL text, and whether a later owner message revokes it (with no
- * word: whether any message in the text revokes one). Rows in file order. A queued (enqueue) row only revokes, never
- * gives a word: the session has not read it yet. `pos` is the word row's UTF-8 byte offset in the text (exact when
- * the text starts at a row). Pure.
- * @returns {{ word: { key: string, at: string, line: string, pos: number }|null, revoked: boolean }}
+ * The owner's latest line with "push" in a transcript's JSONL text, and whether a newer owner line came after it (with
+ * no word: whether there is any owner line). Rows in file order. A queued (enqueue) row is only a newer line, never a
+ * word: the session has not read it yet. A BLIND row is a newer line too. `pos` is the word row's UTF-8 byte offset in
+ * the text (exact when the text starts at a row). Pure.
+ * @returns {{ word: { key: string, at: string, line: string, pos: number }|null, newer: boolean }}
  */
 function chatWordScan(jsonlText) {
   let word = null;
-  let revoked = false;
+  let newer = false;
   let pos = 0;
   const hash = (line) => require('node:crypto').createHash('sha256').update(line).digest('hex').slice(0, 32);
   const take = (e, line, words, at, start) => {
     if (words === null) return;
     if (words !== BLIND && isPushWord(words)) {
-      const pushLine = linesOf(words).find((l) => isPushLine(l)) ?? 'push';
+      const pushLine = linesOf(words).find((l) => PUSH_RE.test(l)) ?? 'push';
       word = { key: typeof e.uuid === 'string' && e.uuid ? `uuid:${e.uuid}` : `row:${hash(line)}`, at: String(at ?? ''), line: pushLine.slice(0, 60), pos: start };
-      revoked = false;
-    } else if (words === BLIND || revokesPush(words)) revoked = true;
+      newer = false;
+    } else newer = true;
   };
   for (const line of String(jsonlText ?? '').split('\n')) {
     const start = pos;
@@ -713,7 +665,7 @@ function chatWordScan(jsonlText) {
     if (e.type === 'queue-operation') {
       if (e.operation !== 'enqueue') continue;
       const words = typeof e.content === 'string' ? chatRowWords(e.content) : BLIND;
-      if (words === BLIND || (words !== null && revokesPush(words))) revoked = true;
+      if (words !== null) newer = true;
       continue;
     }
     const meta = (x) => x.isMeta === true || x.turnOrigin === 'task_notification' || x.turnOrigin === 'scheduled';
@@ -727,7 +679,7 @@ function chatWordScan(jsonlText) {
       if (!meta(e.attachment)) take(e, line, chatRowWords(e.attachment.prompt), e.attachment.timestamp || e.timestamp, start);
     }
   }
-  return { word, revoked };
+  return { word, newer };
 }
 
 /**
@@ -737,14 +689,13 @@ function chatWordScan(jsonlText) {
  * M1): null when the word was never used, CHAT_WORD_BAD_MARK when it cannot be read (asks), else { tips, firstPushAt,
  * spent }. `state` (CHAT_WORD_FILE) can only add spent keys, never take one away. Fix round 6 (acceptance 2 as
  * written): a used word re-pushes while `ci` (chatWordCi for the marker's tips) is not green, within the 24 h limit, and
- * is spent once it is green. Pure.
+ * is spent once it is green. Fix round 7: a word not used yet counts only while it is the owner's newest line. Pure.
  * @returns {{ skip: true, word: object, repush: boolean } | { skip: false, why: string, spend?: string }}
  */
 function chatWordDecision({ scan, state = null, mark = null, now = Date.now(), ci = () => 'open' }) {
   const spent = new Set(Array.isArray(state?.spent) ? state.spent : []);
-  if (scan?.revoked) return { skip: false, why: 'a later message of yours takes it back (a no, stop, wait, cancel or later word)' };
   const word = scan?.word ?? null;
-  if (!word || typeof word.key !== 'string') return { skip: false, why: 'no "push" from you found in the chat' };
+  if (!word || typeof word.key !== 'string') return { skip: false, why: 'no line of yours with "push" found in the chat' };
   const at = Date.parse(word.at ?? '');
   if (!Number.isFinite(at) || now - at > CHAT_WORD_MAX_MS) return { skip: false, why: 'your "push" is over 24 h old or has no readable time' };
   if (mark === CHAT_WORD_BAD_MARK || (mark !== null && !isObject(mark))) return { skip: false, why: 'the record of your "push" cannot be read' };
@@ -753,6 +704,7 @@ function chatWordDecision({ scan, state = null, mark = null, now = Date.now(), c
     if (ci(mark) === 'green') return { skip: false, spend: word.key, why: 'your "push" is spent: CI is green on a tip it pushed' };
     return { skip: true, word, repush: true };
   }
+  if (scan.newer) return { skip: false, why: 'a newer message of yours came after it (only your newest line counts)' };
   return { skip: true, word, repush: false };
 }
 
@@ -978,10 +930,7 @@ module.exports = {
   chatWordMarkName,
   chatWordMark,
   chatWordOn,
-  PUSH_FORMS,
-  isPushLine,
   isPushWord,
-  revokesPush,
   chatWordScan,
   chatWordDecision,
   chatWordNext,

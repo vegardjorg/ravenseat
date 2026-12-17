@@ -1,1 +1,1 @@
-Changed: In push mode owner, your own "push" in the chat now counts as the push approval, so the push no longer asks again; it also covers the CI fix re-pushes until CI is green, and a later "stop", "wait" or "not yet" takes it back (`push.chatWord`, on by default).
+Changed: In push mode owner, your newest chat line with "push" now counts as the push approval, so the push no longer asks again; it also covers the CI fix re-pushes until CI is green, and the model, not a word list, judges whether you meant push now (`push.chatWord`, on by default).

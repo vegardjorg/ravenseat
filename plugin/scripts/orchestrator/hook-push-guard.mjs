@@ -415,8 +415,8 @@ function batchQuestion(cwd, k) {
  * One git call for the batch and one for the tip. An error in the counting still asks, with what is known: in owner
  * mode the question is the rule.
  * PUSH-CHAT-1 (push.chatWord, on by default): the question is skipped when the owner's own "push" in the chat
- * (`chat.transcript`) still counts (lib/pushBatch.js chatWordCheck: not taken back, under 24 h, not spent by a green
- * CI); `chat.said` then gets the one line to show and the `commit` that records the use, which the caller runs only
+ * (`chat.transcript`) still counts (lib/pushBatch.js chatWordCheck: the owner's newest line holds "push", under 24 h, not
+ * spent by a green CI; intent is the model's call); `chat.said` then gets the one line to show and the `commit` that records the use, which the caller runs only
  * when the push goes on (no other question or deny). Anything it cannot read asks as before, with the reason appended.
  */
 function ownerPushQuestion(cwd, k, chat = {}) {

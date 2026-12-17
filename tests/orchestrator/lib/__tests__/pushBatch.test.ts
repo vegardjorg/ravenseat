@@ -527,7 +527,7 @@ describe('the push guard hook', { concurrent: true, timeout: 240_000 }, () => {
     expect((await p.hook('git push origin main', { agent_type: 'track' }))?.permissionDecision).toBe('deny');
   }, 240_000);
   // PUSH-CHAT-1: the owner's own "push" in the chat stands in for the owner-mode question, and only for it.
-  it('push.chatWord: the owner\'s chat "push" skips the owner question with one line; a forced push, another branch, "push?" or off still ask or deny', async () => {
+  it('push.chatWord: the owner\'s chat "push" skips the owner question with one line; a forced push, another branch, a newer owner line or off still ask or deny', async () => {
     const p = project({ minTasks: 0, ownerAsk: true });
     p.queueMerge('A-1');
     const transcript = path.join(p.root, 'session.jsonl');
@@ -550,11 +550,11 @@ describe('the push guard hook', { concurrent: true, timeout: 240_000 }, () => {
     expect(JSON.parse(fs.readFileSync(path.join(p.data, 'push-chat-word.json'), 'utf8')).active).toMatchObject({ key: 'uuid:u-push', wordOffset: 0 });
     // No transcript: the owner question as before.
     expect((await p.hook('git push origin main'))?.permissionDecisionReason).toMatch(/push\.mode is owner: .*Your chat "push" did not count: no chat transcript/);
-    // A question in the chat: asked.
+    // Fix round 7: a newer owner line without push after it: asked.
     const q = project({ minTasks: 0, ownerAsk: true });
     q.queueMerge('A-1');
-    fs.writeFileSync(transcript, `${ownerRow('push?')}\n`);
-    expect((await q.hook('git push origin main', withWord))?.permissionDecision).toBe('ask');
+    fs.writeFileSync(transcript, `${ownerRow('push')}\n${ownerRow('wait')}\n`);
+    expect((await q.hook('git push origin main', withWord))?.permissionDecisionReason).toMatch(/did not count: a newer message of yours came after it/);
     // push.chatWord off: every push asks again.
     const off = project({ minTasks: 0, ownerAsk: true, chatWord: false });
     off.queueMerge('A-1');
