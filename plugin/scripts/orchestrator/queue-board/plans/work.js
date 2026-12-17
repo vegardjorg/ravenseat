@@ -2,8 +2,8 @@
 // work.js: efficient work in the Plans room (see docs/board.md).
 // Vanilla JS, no build step, no CDN. All text is set with textContent (via h.el), never innerHTML.
 //
-//   - Keyboard in the list: j and k move, Enter opens the panel, / jumps to the search, 1 to 4 set the priority (Now,
-//     Later, Owner, Drop; Now asks for a category and Drop for a reason in the row menu), c copies the start line (for
+//   - Keyboard in the list: j and k move, Enter opens the panel, / jumps to the search, 1 to 4 answer an Inbox
+//     proposal as on the Roadmap (UXD-6; they never change a priority at once), c copies the start line (for
 //     all chosen when something is selected), x marks the row for multi select, Esc clears the selection, f opens
 //     the Filter menu (also on the Roadmap; P4, plans/filter.js).
 //   - Ctrl+K (Cmd+K): the command line. Jumps to a module, project or entry (the matches show the breadcrumb, recently
@@ -642,7 +642,9 @@
       list,
       h.el('p', {
         class: 'plans-palette-help',
-        text: 'Arrow up and down select, Enter goes, Esc closes.',
+        text:
+          'Arrow up and down select, Enter goes, Esc closes. In the room: j and k move, / searches, f filters, n is a new plan, ' +
+          'and 1 to 4 answer an Inbox proposal (Accept, Edit, Decline, Merge) on the Roadmap and in Plan entries alike.',
       }),
       status,
     );
@@ -772,7 +774,8 @@
         h.message('Select an entry first (Prepare for queue applies to one entry).', true);
         return;
       }
-      const r = V.prepare(p, d);
+      // UXD-6: no legal warning with plans.legal off
+      const r = V.prepare(window.QueueFeatures?.on?.('plans.legal') === false ? { ...p, legal: null } : p, d);
       h.copy(r.line);
       if (r.warnings.length) h.message(`${r.line}\nMark: ${r.warnings.join(' ')}`, true);
     } else if (k.id === 'overview') h.use({ surface: 'overview' });
@@ -817,6 +820,15 @@
     const button = cards[ids.indexOf(next)]?.querySelector('.roadmap-card-link');
     button?.focus();
     button?.scrollIntoView?.({ block: 'nearest' });
+  }
+
+  /**
+   * 1 to 4 on a plan row (UXD-6): the Inbox proposal's Accept, Edit, Decline and Merge (plans/triage.js through
+   * h.triageKey), the same as on the Roadmap; true when the key did something. Other rows: nothing.
+   */
+  function numberKey(h, id, key) {
+    if (!id || !h.triageKey) return false;
+    return h.triageKey(id, key) === true;
   }
 
   function keyPress(h, e) {
@@ -900,19 +912,9 @@
       f?.focus();
       f?.select?.();
     } else if (t.type === 'priority') {
-      const p = rowId ? h.entryFor(rowId) : null;
-      if (!p) return;
-      e.preventDefault();
-      const r = V.priorityFromKey(p, t.val);
-      if (r.unchanged)
-        h.message(`${p.id} already has the priority ${V.PRIORITY[t.val]?.text ?? t.val}.`);
-      else if (r.menu === 'now') {
-        if (rowId !== tl.entry) h.selectEntry(rowId);
-        openMenu(h, p.id);
-      } else if (r.menu === 'drop') {
-        if (rowId !== tl.entry) h.selectEntry(rowId);
-        openMenu(h, p.id, 'drop');
-      } else saveDirect(h, { action: 'priority', ...r.group });
+      // UXD-6: 1 to 4 mean the same as on the Roadmap (Accept, Edit, Decline, Merge on an Inbox row) and nothing
+      // elsewhere; they never change a priority at once. The priority is set in the row menu.
+      if (numberKey(h, rowId, e.key)) e.preventDefault();
     } else if (t.type === 'copy') {
       e.preventDefault();
       if (a.marked.size) copySelected(h);
@@ -986,5 +988,8 @@
       }),
     rowMenuEl: (h, p) => rowMenuEl(h, p),
     optionLine,
+    // for the tests (UXD-6): what a number key does on a plan row
+    numberKey,
+    keyPress,
   };
 })();

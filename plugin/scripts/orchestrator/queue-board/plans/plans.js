@@ -209,7 +209,39 @@
   // state). The surfaces that belong to one; a surface that is off is not shown and its url falls back to the overview.
   const featureOn = (name) => window.QueueFeatures?.on(name) ?? true;
   const SURFACE_FEATURE = { jur: 'plans.legal', launch: 'plans.launch', doc: 'plans.documents' };
-  const surfaceOn = (id) => !SURFACE_FEATURE[id] || featureOn(SURFACE_FEATURE[id]);
+  // UXD-6: the app has one Decisions room (board/decide.js), so Plans has no Decisions surface of its own; an old link
+  // with surface=decision falls back like a surface that is off.
+  const REMOVED_SURFACES = new Set(['decision']);
+  const surfaceOn = (id) => !REMOVED_SURFACES.has(id) && (!SURFACE_FEATURE[id] || featureOn(SURFACE_FEATURE[id]));
+  const legalOn = () => featureOn('plans.legal');
+  /** Opens the app's Decisions room (the tab board/decide.js draws). */
+  function openDecisions() {
+    if (isPlans()) useState({ ...s.state, room: 'queue' });
+    $('show-decisions')?.click();
+  }
+  function decisionsLink() {
+    if (!$('show-decisions')) return null;
+    return el('button', {
+      type: 'button',
+      class: 'link-button plans-decisions-link',
+      text: 'Answer in Decisions',
+      title: 'Owner questions are answered in the Decisions room',
+      onclick: () => openDecisions(),
+    });
+  }
+  /**
+   * The detail panel's tabs (UXD-6): no Decisions tab (the owner questions are answered in the Decisions room), Legal
+   * only with plans.legal on, and the sources are "Spec / Docs".
+   */
+  const TAB_TEXT = { doc: 'Spec / Docs' };
+  function detailTabs() {
+    return V.TABS.filter((f) => f.id !== 'decisions' && (f.id !== 'legal' || legalOn())).map((f) => ({
+      ...f,
+      text: TAB_TEXT[f.id] ?? f.text,
+    }));
+  }
+  /** The word for a priority: "Owner" reads "Needs decision" (UXD-6, plain words); the rest as V.PRIORITY. */
+  const priText = (val) => (val === 'owner' ? 'Needs decision' : (V.PRIORITY[val]?.text ?? val ?? 'unknown'));
 
   /**
    * New state: the url is updated (push = a new step in the history; otherwise the step is replaced, e.g. while you
@@ -630,8 +662,9 @@
           ? !!window.QueuePlanMap
           : !!window.QueuePlanStructure,
     );
-    if (!views.length) return null;
-    // P9: " views" is a span that a phone hides ("More", "More: Priority map"), so the tab row keeps one line.
+    // UXD-6: the secondary tools sit in the same menu (Tools): Clean up plans and Unregistered docs, next to the maps.
+    const tools = toolActions();
+    if (!views.length && !tools.length) return null;
     const currentText = current ? `: ${views.find((v) => v.id === current)?.text ?? ''}` : '';
     // The open state survives a redraw from a live update (s.moreViews), and closes when a view is chosen.
     return el(
@@ -645,14 +678,29 @@
       },
       el(
         'summary',
-        { 'data-focus': 'more-views', 'aria-label': `More views${currentText}` },
-        'More',
-        el('span', { class: 'plans-more-views-word', text: ' views' }),
+        { 'data-focus': 'more-views', 'aria-label': `Tools${currentText}` },
+        'Tools',
         currentText,
       ),
       el(
         'ul',
         { class: 'plans-more-views-list' },
+        tools.map((x) =>
+          el(
+            'li',
+            null,
+            el('button', {
+              type: 'button',
+              class: 'link-button',
+              text: x.text,
+              'data-focus': `tool:${x.id}`,
+              onclick: () => {
+                s.moreViews = false;
+                x.go();
+              },
+            }),
+          ),
+        ),
         views.map((v) =>
           el(
             'li',
@@ -674,6 +722,38 @@
         ),
       ),
     );
+  }
+
+  /**
+   * The tool actions in the Tools menu (UXD-6). Both work on the Plan entries list, so they go there first: Clean up
+   * plans opens its verdict panel (plans/cleanup.js), Unregistered docs shows the Unregistered box (plans/read.js).
+   */
+  function toolActions() {
+    const toList = () => {
+      if (s.state.surface !== 'entries' || V.moreViewNow(s.state))
+        useState({ ...s.state, surface: 'entries', show: 'list', entry: null });
+    };
+    const out = [];
+    if (window.QueuePlanCleanup?.toggle && featureOn('plans'))
+      out.push({
+        id: 'cleanup',
+        text: 'Clean up plans',
+        go: () => {
+          toList();
+          if (!s.cleanup.open) window.QueuePlanCleanup.toggle(cleanupHelp);
+        },
+      });
+    if (window.QueuePlanRead?.openUnregistered)
+      out.push({
+        id: 'unregistered',
+        text: 'Unregistered docs',
+        go: () => {
+          window.QueuePlanRead.openUnregistered();
+          toList();
+          draw({ focus: 'unregistered-toggle' });
+        },
+      });
+    return out;
   }
 
   /** The helpers map.js gets (same building blocks as the list, so there is one design language). */
@@ -728,6 +808,9 @@
   /** The helpers documents.js gets (same building blocks as the plan entries, so there is one design language). */
   const docHelp = {
     el,
+    // UXD-6: the module switches (plans.legal, plans.launch), so legal and launch text stays out when they are off.
+    featureOn: (name) => featureOn(name),
+    legalOn,
     copy,
     copyButton,
     cliChip,
@@ -878,7 +961,19 @@
     captureForm: () => window.QueuePlanCapture?.form(captureHelp) ?? null,
     // P7: Claude's proposal on an Inbox row (plans/triage.js); null outside the Inbox or with features.plans off.
     triageBlock: (p) => window.QueuePlanTriage?.block(triageHelp, p) ?? null,
+    // UXD-6: the plan page's one primary "Add to queue" (the dialog in plans/read.js), the legal switch and the link to
+    // the Decisions room.
+    addTaskButton: (p) => addTaskButton(p),
+    legalOn,
+    decisionsLink: () => decisionsLink(),
   };
+
+  /** The primary "Add to queue" button for an entry (read.js's dialog), or null when read.js is not loaded. */
+  function addTaskButton(p) {
+    return window.QueuePlanToTask?.addButton
+      ? window.QueuePlanToTask.addButton(readHelp, p, { primary: true, d: s.data })
+      : null;
+  }
 
   /**
    * The helpers plans/capture.js gets. The form's state lives in `s.capture`, so a live redraw keeps what is typed;
@@ -1105,6 +1200,8 @@
   /** The helpers plans/filter.js gets. Every change redraws the room with the focus on the control it belongs to. */
   const filterHelp = {
     el,
+    // UXD-6: Legal resolution and Before prod only with plans.legal and plans.launch on.
+    featureOn: (name) => featureOn(name),
     state: () => s.state,
     data: () => s.data,
     width: () => window.innerWidth,
@@ -1213,8 +1310,9 @@
       window.QueuePlanFilter ? window.QueuePlanFilter.controls(filterHelp, d, { sort }) : null,
       // P6: "+ New plan" (plans/capture.js) is in this toolbar too, so `n` works on Plan entries as well.
       window.QueuePlanCapture?.button(captureHelp) ?? null,
-      // PC-2: "Clean up plans" (plans/cleanup.js) opens the verdict panel under the toolbar.
-      window.QueuePlanCleanup?.button(cleanupHelp) ?? null,
+      // PC-2: "Clean up plans" (plans/cleanup.js) is under Tools since UXD-6; while its panel is open the toolbar keeps
+      // its button, so it can be closed where it is.
+      s.cleanup.open ? (window.QueuePlanCleanup?.button(cleanupHelp) ?? null) : null,
       el('p', {
         class: 'plans-match',
         role: 'status',
@@ -1359,7 +1457,8 @@
     );
   }
 
-  function groupRow(levelClass, key, open, title, count, f, copyText, fullTitle) {
+  // UXD-6: no Copy button per group row (the breadcrumb's "Copy start line" menu has the area and project lines).
+  function groupRow(levelClass, key, open, title, count, f, fullTitle) {
     const id = `plans-g-${key.replace(/[^a-z0-9-]/gi, '_')}`;
     return el(
       'div',
@@ -1384,7 +1483,6 @@
         }),
       ),
       progressEl(f, title),
-      copyText ? copyButton(copyText, `Copy the start line for ${title}`) : null,
     );
   }
 
@@ -1392,11 +1490,10 @@
     const key = `m:${m.oid}`;
     const open = isOpen(key, actively, selected, (p) => (p.module ?? V.WITHOUT_MODULE) === m.oid);
     const id = `plans-g-${key.replace(/[^a-z0-9-]/gi, '_')}`;
-    const modCopy = m.oid === V.WITHOUT_MODULE ? null : V.copyLine('module', m.oid, [m.title]);
     return el(
       'li',
       { class: 'plans-module' },
-      groupRow('plans-row-module', key, open, m.title, m.count, m.progress, modCopy),
+      groupRow('plans-row-module', key, open, m.title, m.count, m.progress),
       open
         ? el(
             'ul',
@@ -1416,8 +1513,6 @@
       (p) => (p.module ?? V.WITHOUT_MODULE) === m.oid && (p.project ?? V.WITHOUT_PROJECT) === pr.pid,
     );
     const id = `plans-g-${key.replace(/[^a-z0-9-]/gi, '_')}`;
-    const modCopy =
-      pr.pid === V.WITHOUT_PROJECT ? null : V.copyLine('project', pr.pid, [m.title, pr.title]);
     return el(
       'li',
       { class: 'plans-project' },
@@ -1428,7 +1523,6 @@
         pr.title,
         pr.entries.length,
         pr.progress,
-        modCopy,
         pr.fullTitle,
       ),
       open
@@ -1442,7 +1536,7 @@
     const out = [];
     const openSp = (p.ownerQuestions ?? []).filter((x) => !x.resolved).length;
     if (openSp) out.push({ k: 'owner', draw: '?', text: `${openSp} open owner questions` });
-    if (p.legal_open) out.push({ k: 'jur', draw: '§', text: `${p.legal_open} open legal points` });
+    if (p.legal_open && legalOn()) out.push({ k: 'jur', draw: '§', text: `${p.legal_open} open legal points` });
     if (p.stale) out.push({ k: 'stale', draw: '⟳', text: 'The verification is stale' });
     if (p.deadline) {
       const band = V.deadlineBand(p.deadline);
@@ -1466,7 +1560,7 @@
       'span',
       { class: `plans-pri pri-${p.priority}` },
       el('span', { class: 'plans-pri-symbol', 'aria-hidden': 'true', text: v.symbol }),
-      el('span', { text: `${v.text}${cat}` }),
+      el('span', { text: `${V.PRIORITY[p.priority] ? priText(p.priority) : v.text}${cat}` }),
     );
   }
 
@@ -1532,7 +1626,7 @@
       // "changed by session" as text (not only color), and the row menu for priority and maturity.
       A ? A.changedBadge(p) : null,
       A ? A.rowMenuEl(workHelp, p, d) : null,
-      copyButton(V.entryLine(p, d), `Copy the start line for ${p.id}`),
+      // UXD-6: no Copy button per row; the start line is under More in the detail panel (and `c` copies it).
       hit,
     );
   }
@@ -1551,16 +1645,17 @@
         }),
       );
     const t = s.state;
-    const k = V.prepare(p, d);
+    // UXD-6: with plans.legal off the check before adding has no legal warning
+    const k = V.prepare(legalOn() ? p : { ...p, legal: null }, d);
+    const tabs = detailTabs();
     const tabIdx = Math.max(
       0,
-      V.TABS.findIndex((f) => f.id === t.tab),
+      tabs.findIndex((f) => f.id === t.tab),
     );
     const counters = {
       doc: p.sources.length,
       queue: p.queue.length,
       legal: p.legal_open,
-      decisions: p.ownerQuestions.filter((x) => !x.resolved).length,
       history: p.history.length,
     };
     const tabList = el(
@@ -1581,7 +1676,7 @@
           buttons[j].focus();
         },
       },
-      ...V.TABS.map((f, i) =>
+      ...tabs.map((f, i) =>
         el(
           'button',
           {
@@ -1633,22 +1728,9 @@
         el(
           'div',
           { class: 'plans-actions' },
-          el('button', {
-            type: 'button',
-            class: 'button button-filled',
-            text: 'Copy start line',
-            title: V.entryLine(p, d),
-            'data-focus': 'copy-start',
-            onclick: () => copy(V.entryLine(p, d)),
-          }),
-          el('button', {
-            type: 'button',
-            class: 'button button-outline',
-            text: 'Prepare for queue',
-            title: k.line,
-            'data-focus': 'prepare',
-            onclick: () => copy(k.line),
-          }),
+          // UXD-6: the one primary action is "Add to queue" (the dialog in plans/read.js); the Claude Code lines are
+          // copies under More, never the main action.
+          addTaskButton(p),
           // the reading view of the same plan (the Roadmap's plan page).
           window.QueuePlanRoadmap
             ? el('button', {
@@ -1659,12 +1741,33 @@
                 onclick: () => useState({ ...s.state, surface: 'roadmap', entry: p.id }, { focus: 'page-title' }),
               })
             : null,
+          el(
+            'details',
+            { class: 'plans-page-more plans-actions-more' },
+            el('summary', { text: 'More' }),
+            el('button', {
+              type: 'button',
+              class: 'link-button',
+              text: 'Copy Claude prompt',
+              title: V.entryLine(p, d),
+              'data-focus': 'copy-start',
+              onclick: () => copy(V.entryLine(p, d)),
+            }),
+            el('button', {
+              type: 'button',
+              class: 'link-button',
+              text: 'Copy the line that lets Claude split it into tasks',
+              title: k.line,
+              'data-focus': 'prepare',
+              onclick: () => copy(k.line),
+            }),
+          ),
         ),
         k.warnings.length
           ? el(
               'div',
               { class: 'plans-control' },
-              el('p', { class: 'plans-control-title', text: 'Check before packing' }),
+              el('p', { class: 'plans-control-title', text: 'Check before adding to the queue' }),
               el('ul', {}, ...k.warnings.map((a) => el('li', { text: a }))),
             )
           : null,
@@ -1676,9 +1779,9 @@
           id: 'plans-tab-content',
           class: 'plans-tab-content',
           role: 'tabpanel',
-          'aria-labelledby': `plans-tab-${V.TABS[tabIdx].id}`,
+          'aria-labelledby': `plans-tab-${tabs[tabIdx].id}`,
         },
-        tabContent(V.TABS[tabIdx].id, p, d),
+        tabContent(tabs[tabIdx].id, p, d),
       ),
     );
   }
@@ -1724,13 +1827,20 @@
           { class: 'plans-field' },
           field(
             'Priority in the plan register',
-            `${v ? `${v.symbol} ${v.text}` : p.priority}${
+            `${v ? `${v.symbol} ${priText(p.priority)}` : p.priority}${
               p.now_category.length
                 ? ` (${p.now_category.map((x) => V.CATEGORY[x] ?? x).join(', ')})`
                 : ''
             }, set by ${p.priority_set_by === 'owner' ? 'the owner' : 'agent'}`,
           ),
           field('Reason', p.priority_reason),
+          // UXD-6: the owner questions are answered in the Decisions room (Plans has no Decisions tab of its own).
+          field(
+            'Owner questions',
+            p.ownerQuestions.some((x) => !x.resolved)
+              ? [`${p.ownerQuestions.filter((x) => !x.resolved).length} open `, decisionsLink()]
+              : null,
+          ),
           field(
             'Maturity',
             `${maturityText(p)}${
@@ -1814,14 +1924,13 @@
         ),
       );
     if (tab === 'queue') {
-      const v = V.PRIORITY[p.priority];
       return el(
         'div',
         {},
         el('p', {
           class: 'plans-help',
           text:
-            `Priority in the plan register: ${v?.text ?? p.priority}. The focus step is the queue's own order and is set ` +
+            `Priority in the plan register: ${priText(p.priority)}. The focus step is the queue's own order and is set ` +
             'per task. Click a task to see its card in Queue.',
         }),
         list(
@@ -1842,7 +1951,7 @@
               }),
             ),
           ),
-          'No queue tasks yet. "Prepare for queue" copies the line for /add-to-queue.',
+          'No queue tasks yet. "Add to queue" adds one as a proposal you approve.',
         ),
       );
     }
@@ -1914,7 +2023,6 @@
               'p',
               { class: 'plans-point-meta' },
               el('span', { class: 'badge', text: x.resolved ? 'Answered' : 'Open' }),
-              copyButton(V.copyLine('owner', x.id, over), `Copy the start line for ${x.id}`),
             ),
             x.answer ? el('p', { class: 'plans-help', text: `Answer: ${x.answer}` }) : null,
           ),
@@ -1927,7 +2035,7 @@
         el(
           'li',
           { class: 'plans-history' },
-          el('span', { class: 'badge', text: `nr. ${h.nr}` }),
+          el('span', { class: 'badge', text: `Change ${h.nr}` }),
           ` ${date(h.at)} · ${h.action ?? ''} · ${h.by ?? ''} · `,
           el('span', { text: h.field.includes('*') ? 'whole entry' : h.field.join(', ') }),
         ),

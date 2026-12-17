@@ -94,10 +94,12 @@
   let searchTime = null;
   const SHORTCUTS = [
     { name: 'Has problems', search: '?dvars=problem-high,problem,miss,overdue' },
-    { name: 'To lawyer', search: '?dst=to-lawyer' },
+    { name: 'To lawyer', search: '?dst=to-lawyer', feature: 'plans.legal' },
     { name: 'Missing', search: '?dst=missing' },
-    { name: 'Before prod', search: '?dpri=now' },
+    { name: 'Before prod', search: '?dpri=now', feature: 'plans.launch' },
   ];
+  // UXD-6: a shortcut that belongs to a module that is off (plans.legal, plans.launch) does not show.
+  const shortcuts = (h) => SHORTCUTS.filter((v) => !v.feature || h.featureOn?.(v.feature) !== false);
 
   function filtersEl(h, all, match) {
     const t = h.state();
@@ -136,7 +138,7 @@
         h.el(
           'ul',
           { class: 'plans-view-list' },
-          ...SHORTCUTS.map((v) => {
+          ...shortcuts(h).map((v) => {
             const f = V.readUrl(v.search).dfilter;
             return h.el(
               'li',
@@ -680,8 +682,9 @@
         ),
       ),
       section('Revisions', revisionsEl(h, x)),
+      // depends_on_docs are the documents this one depends on (used_by is the other direction).
       section(
-        'Depended on by',
+        'Depends on',
         h.list(
           x.depends_on_docs.map((a) =>
             h.el(
@@ -726,7 +729,7 @@
           'No linked plan entries.',
         ),
       ),
-      x.legal_points.length
+      x.legal_points.length && h.legalOn?.() !== false
         ? section(
             'Legal points',
             h.list(
@@ -756,7 +759,7 @@
         h.list(
           x.history.map((e) =>
             h.el('li', {
-              text: `nr. ${e.nr} ${h.date(e.at)} ${e.by ?? ''}: ${e.action ?? ''} (${e.field.join(', ')})`,
+              text: `Change ${e.nr}, ${h.date(e.at)} ${e.by ?? ''}: ${e.action ?? ''} (${e.field.join(', ')})`,
             }),
           ),
           'No changes in the log.',

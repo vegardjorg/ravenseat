@@ -28,7 +28,9 @@
   const KEY = 'queue-board-key'; // same as board.js (sessionStorage)
   const DRAFT_STORAGE = 'queue-board-plans-map-draft'; // sessionStorage: the draft survives a reload
   const DROP_STORAGE = 'queue-board-plans-map-drop'; // localStorage: the Drop column is open
-  const BAND_STORAGE = 'queue-board-plans-deadline-band'; // localStorage: the deadline band is closed
+  // localStorage: the deadline band is open. UXD-6: closed by default (a pill with the count), so it is a new key; the
+  // old key stored "closed" and is no longer read.
+  const BAND_STORAGE = 'queue-board-plans-deadline-band-open';
 
   const k = {
     draft: readDraft(),
@@ -40,7 +42,7 @@
     // The chip being dragged with the mouse: { id, oid }.
     drag: null,
     dropOpen: readFlag(DROP_STORAGE),
-    bandClosed: readFlag(BAND_STORAGE),
+    bandClosed: !readFlag(BAND_STORAGE),
     waitingDrawing: false,
   };
 
@@ -697,7 +699,7 @@
         open: !k.bandClosed,
         ontoggle: (e) => {
           k.bandClosed = !e.currentTarget.open;
-          setFlag(BAND_STORAGE, k.bandClosed);
+          setFlag(BAND_STORAGE, !k.bandClosed);
         },
       },
       el(

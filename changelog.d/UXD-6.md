@@ -1,0 +1,1 @@
+Changed: Plans is calmer: no legal or Before prod parts while those modules are off, owner questions link to Decisions, one Add to queue button per plan, the extra tools sit under Tools, and 1 to 4 no longer change a priority by surprise.

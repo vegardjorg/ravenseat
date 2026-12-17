@@ -180,7 +180,7 @@
           'span',
           { class: 'overview-warnings' },
           notice('?', k.ownerQuestions, 'owner question', 'owner questions', 'v-owner'),
-          notice('§', k.legal, 'legal point', 'legal points', 'v-legal'),
+          h.legalOn?.() === false ? null : notice('§', k.legal, 'legal point', 'legal points', 'v-legal'),
           notice('⟳', k.stale, 'stale', 'stale', 'v-stale'),
           k.active
             ? h.el(
@@ -263,7 +263,8 @@
   }
 
   function waitingEl(h, d) {
-    const v = V.waitingOnYou(d);
+    // UXD-6: with plans.legal off the legal points are left out (no "§ Legal" rows).
+    const v = V.waitingOnYou(h.legalOn?.() === false ? { ...d, jur_points: [] } : d);
     return h.el(
       'section',
       { class: 'overview-box', 'aria-label': 'Waiting on you' },
@@ -361,7 +362,7 @@
     return h.el(
       'section',
       { class: 'overview-box', 'aria-label': 'Recent' },
-      h.el('h2', { class: 'overview-title', text: 'Recent changed' }),
+      h.el('h2', { class: 'overview-title', text: 'Recently changed' }),
       n.changed.length
         ? h.el(
             'ul',
@@ -370,7 +371,7 @@
               h.el(
                 'li',
                 { class: `overview-row${x.undone ? ' undone' : ''}` },
-                h.el('span', { class: 'badge', text: `nr. ${x.nr}` }),
+                h.el('span', { class: 'badge', text: `Change ${x.nr}` }),
                 h.el('span', {
                   class: 'overview-time',
                   text: `${h.date(x.at)} · ${x.action ?? ''} · ${x.by ?? ''}${x.undone ? ' · undone' : ''}`,
