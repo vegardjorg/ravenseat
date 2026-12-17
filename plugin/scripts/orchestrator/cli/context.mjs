@@ -216,7 +216,7 @@ export function startCheckLines(o, { skip = [] } = {}) {
   }
   return SC.warningLines(
     { ...o, mission: m.text ?? '' },
-    { config: CONFIG, exists, ignored, skip: [...skip, ...own], ravenseat: CLI, lite: LM.isLite(CONFIG), tasks: (() => { try { return read().tasks ?? []; } catch { return []; } })() },
+    { config: CONFIG, exists, ignored, skip: [...skip, ...own], ravenseat: CLI, lite: LM.isLite(CONFIG) },
   );
 }
 /** The `mission` field for a new mission file: relative to the main tree (<dataFolder>/mission/<id>.md), otherwise absolute. */

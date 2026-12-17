@@ -78,7 +78,9 @@ export function roundHintLines({ queue, printed = null, now = Date.now() }) {
       done.push('maxConcurrent');
     }
     const from = now - LH().DEFAULTS.windowMin * 60_000;
-    const rows = TK.readRows(require('./lib/timeLogArchive.js').readText(TIME_LOG, { from }));
+    // AUD-B1-4: the hint counts only rows inside the window (lib/limitHint.js lastInWindow), so no margin: the current
+    // file is read from its end back to the window's start, not whole (about 90 ms per fill on a 7 MB log).
+    const rows = TK.readRows(require('./lib/timeLogArchive.js').readText(TIME_LOG, { from, margin: 0 }));
     const queueOwn = L.allSlotsFreeMemoryFor(queue) !== undefined;
     const hint = LH().overTimeHint(rows, { now, printed: done, queueOwn });
     if (hint) out.push(...hint.lines);

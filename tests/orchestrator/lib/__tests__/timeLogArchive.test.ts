@@ -160,6 +160,60 @@ describe('readText', () => {
   });
 });
 
+describe('a window on the current file (AUD-B1-4)', () => {
+  const HOUR = 3_600_000;
+  const T0 = Date.parse('2026-12-01T00:00:00.000Z');
+  /** n rows, one per hour from T0, each padded so the file spans many read stretches. */
+  const hourly = (n: number) =>
+    jsonl(Array.from({ length: n }, (_, i) => ({ time: new Date(T0 + i * HOUR).toISOString(), n: i, pad: 'x'.repeat(200) })));
+
+  it('readText with `from` reads the current file only back to the window (minus the margin), not whole', () => {
+    fs.writeFileSync(log, hourly(5000)); // about 1.2 MB, more than four 256 KB stretches
+    const from = T0 + 4990 * HOUR;
+    const all = TK.readRows(TA.readText(log)).length;
+    const windowed = TK.readRows(TA.readText(log, { from, margin: 0 })).map((r: any) => r.n);
+    expect(all).toBe(5000);
+    // Every row inside the window, and only the last stretch or so before it (not the 5000 rows a whole read gives).
+    expect(windowed.slice(-10)).toEqual([4990, 4991, 4992, 4993, 4994, 4995, 4996, 4997, 4998, 4999]);
+    expect(windowed.length).toBeLessThan(2500);
+    // With the default margin (7 days = 168 rows here) the rows of the margin are still read.
+    const margin = TK.readRows(TA.readText(log, { from })).map((r: any) => r.n);
+    expect(margin).toEqual(expect.arrayContaining(Array.from({ length: 178 }, (_, i) => 4822 + i)));
+  });
+
+  it('tailText keeps whole lines (multi-byte text across stretch edges) and drops only the old stretches', () => {
+    const cut = Date.parse('2026-12-05T00:00:00.000Z');
+    const rows = [
+      { time: '2026-12-01T00:00:00.000Z', n: 0 },
+      { time: '2026-12-01T01:00:00.000Z', n: 1 },
+      { time: '2026-12-10T00:00:00.000Z', n: 2, note: 'æøå' },
+      { time: '2026-12-10T01:00:00.000Z', n: 3, note: 'ÆØÅ' },
+    ];
+    fs.writeFileSync(log, jsonl(rows));
+    const text = TA.tailText(log, cut, 16); // 16-byte stretches: every row spans several
+    expect(TK.readRows(text).map((r: any) => r.n)).toEqual([2, 3]);
+    expect(text).toContain('æøå');
+    expect(TK.readRows(TA.tailText(log, Date.parse('2026-11-01T00:00:00.000Z'), 16)).map((r: any) => r.n)).toEqual([0, 1, 2, 3]);
+    // Rows without a time never end the read.
+    fs.writeFileSync(log, '{"n":1}\n{"n":2}\n');
+    expect(TK.readRows(TA.tailText(log, cut, 4)).map((r: any) => r.n)).toEqual([1, 2]);
+    expect(() => TA.tailText(path.join(dir, 'missing.jsonl'), cut)).toThrow(/ENOENT/);
+  });
+
+  it('a backfilled row with an old time written late does not end the read early', () => {
+    const old = hourly(3000); // 1 December 2026 to early April 2027, all before the window below
+    const late = jsonl([
+      { time: '2027-06-01T00:00:00.000Z', n: 'new-1' },
+      { time: '2026-11-01T00:00:00.000Z', n: 'backfill' }, // an old time, written after a new row
+      { time: '2027-06-01T01:00:00.000Z', n: 'new-2' },
+    ]);
+    fs.writeFileSync(log, old + late);
+    const got = TK.readRows(TA.readText(log, { from: Date.parse('2027-05-31T00:00:00.000Z'), margin: 0 })).map((r: any) => r.n);
+    expect(got.slice(-3)).toEqual(['new-1', 'backfill', 'new-2']);
+    expect(got.length).toBeLessThan(3000);
+  });
+});
+
 describe('many writers at the month boundary', () => {
   it('eight processes appending at once after the month changed: one rotation, no row lost or doubled', async () => {
     const old = Array.from({ length: 50 }, (_, i) => ({ time: '2026-10-31T20:00:00.000Z', id: `old-${i}` }));

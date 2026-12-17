@@ -23,7 +23,7 @@ import {
   WIDTH, writeExternalWarning,
 } from './context.mjs';
 import {
-  attemptRows, dailyUsageFor, findGone, findTranscript, findWithoutAgent, loadSlotsLine, logStart, makeTrackBlocks, markStarted, measureLoad, readTimeLog,
+  attemptRows, claudeFpNow, dailyUsageFor, findGone, findTranscript, findWithoutAgent, loadSlotsLine, logStart, makeTrackBlocks, markStarted, measureLoad, readTimeLog,
   missionMark, reserveAttempt, runningAttempt, scratchpadFor, scratchpadHint, syncAttempts, takenForMigr, trackReport, trackRoots,
 } from './tracks.mjs';
 import { askedLine, recordCodeVerdicts, triageReason, triageState, writeTriageSteps } from './triage.mjs';
@@ -310,13 +310,17 @@ export function cmdStart() {
   APB.ensure(GIT_ROOT, CONFIG);
   // The usage is read before the lock (the log is large enough that this should not happen with the queue file locked). The same applies to
   // git status (uncommitted files in the main tree).
-  const usage = dailyUsageFor(read());
+  // AUD-B1-4: one read for everything before the lock (only logs and the usage read it; nothing here writes the queue).
+  const pre = read();
+  const usage = dailyUsageFor(pre);
   const uncommitted = uncommittedForStart();
   const load = a.includes('--force') ? null : measureLoad();
   // One load row per start (cli/events.mjs), before the guards can stop it, so a stop (exit 7) is recorded too.
-  logLoad({ command: 'start', queue: read(), load });
-  logQueueSession({ kind: 'active', command: 'start', queue: read() }); // AW-5: opens a queue session once
-  const attemptLog = attemptRows(read().tasks.filter((x) => x.id === id));
+  logLoad({ command: 'start', queue: pre, load });
+  logQueueSession({ kind: 'active', command: 'start', queue: pre }); // AW-5: opens a queue session once
+  const attemptLog = attemptRows(pre.tasks.filter((x) => x.id === id));
+  // AUD-B1-4: the owner's Claude setup is hashed before the lock, not while every other command waits for it.
+  const claudeFp = claudeFpNow();
   const r = edit((queue) => {
     const o = queue.tasks.find((x) => x.id === id);
     if (!o) die(`Unknown task ${id}`);
@@ -391,6 +395,7 @@ export function cmdStart() {
       head,
       scratchpad: scratchpadFor(),
       rows: attemptLog,
+      claudeFp,
     });
   });
   logStart(r);
@@ -517,28 +522,38 @@ export async function cmdFill() {
   const identity = GI.readIdentity(GIT_ROOT);
   if (identity.refused)
     console.log(`WARNING: ravenseat merge will refuse this git identity (${identity.ident || 'none'}): a test or missing address would end up in every merge commit. Fix it now: ${GI.IDENTITY_FIX}`);
-  const usage = dailyUsageFor(read());
+  // AUD-B1-4: one read for everything before the lock up to the cloud send (only logs, the usage and guards read it).
+  let pre = read();
+  const usage = dailyUsageFor(pre);
   const uncommitted = uncommittedForStart();
   // Measured before the lock; --over-load (the owner's word) overrides the load guard.
   const load = a.includes('--over-load') ? null : measureLoad();
   // One load row per fill (before the load guard can stop it with exit 7), and the pushes made since the last fill
   // (the reflog of the remote tracking ref). Both fail open (cli/events.mjs).
-  logLoad({ command: 'fill', queue: read(), load });
-  logQueueSession({ kind: 'active', command: 'fill', queue: read() }); // AW-5: opens a queue session once
+  logLoad({ command: 'fill', queue: pre, load });
+  logQueueSession({ kind: 'active', command: 'fill', queue: pre }); // AW-5: opens a queue session once
   detectPushes();
   // GitHub #8: opt-in automatic cloud routine dispatch (cloud.send: "auto") before local slot selection.
   // Skipped on --ids, --local-only, or when any non-load start guard (drain, night, budget, wind-down, usageLimit) stops fill.
   let autoCloud = { sent: [], fallback: [], unclear: [], lines: [], skippedReason: null };
   if (!ids.length && !a.includes('--local-only') && CONFIG.cloud?.send === 'auto') {
-    const q0 = read();
-    const nonLoadGuard = L.startGuard(q0, usage, { cursor: readCursor(), load: null });
+    const nonLoadGuard = L.startGuard(pre, usage, { cursor: readCursor(), load: null });
     if (!nonLoadGuard) {
-      const triage0 = triageState(q0, { uncommitted });
+      const triage0 = triageState(pre, { uncommitted });
       autoCloud = await tryAutoCloudSend({ uncommitted, skip: triage0.skip, localOnly: false, cap: max });
       for (const l of autoCloud.lines) console.log(l);
+      pre = read(); // the cloud send writes the queue
     }
   }
-  const attemptLog = attemptRows(read().tasks.filter((x) => x.status === 'waiting' || x.status === 'running'));
+  const attemptLog = attemptRows(pre.tasks.filter((x) => x.status === 'waiting' || x.status === 'running'));
+  // AUD-B1-4: the owner's Claude setup is hashed before the lock (about 140 ms), once for every start of this fill, and
+  // only when the selection on this read would start something (markStarted makes it itself when this guess missed).
+  let claudeFp;
+  try {
+    if (ids.length || L.selectNext(pre, Date.now(), { uncommitted, load }).length) claudeFp = claudeFpNow();
+  } catch {
+    claudeFp = undefined; // error-ignored: markStarted makes it under the lock, as before
+  }
   let quotaMessage = null;
   let loadMessage = null;
   // The intake triage (lib/queueTriage.js): the tasks that need a verdict are skipped (others take the slots), and the
@@ -685,32 +700,37 @@ export async function cmdFill() {
         });
     for (const x of go) {
       if (x.new) for (const l of require('./lib/logic/foldWire.js').foldAtFill(queue, x.o.id, CONFIG, { exclude: go.map((y) => y.o.id), scoreOf: (t) => L.score(t, queue.tasks, Date.now(), queue.projects ?? {}) }).lines) console.log(l);
-      if (x.new) markStarted(queue, x.o, { head, scratchpad: scratch, rows: attemptLog });
+      if (x.new) markStarted(queue, x.o, { head, scratchpad: scratch, rows: attemptLog, claudeFp });
       // Already running (new prompt files, for example after make-mission failed): a live reservation is kept.
       else reserveAttempt(x.o, { head, scratch, rows: attemptLog });
     }
     return go.map((x) => ({ id: x.o.id, new: x.new }));
   });
+  // AUD-B1-4: one read after the lock for the lines below; read again only after a step that writes the queue (reentry).
+  let after = read();
   // A check at every fill: loose waits (the owner does not see them, or an answer blocks anyway).
   const resolveWarning = () => {
-    for (const l of L.resolveWaitsLines(L.resolveWaits(read()), { max: 10 })) console.log(l);
+    for (const l of L.resolveWaitsLines(L.resolveWaits(after), { max: 10 })) console.log(l);
   };
   if (quotaMessage) console.log(quotaMessage);
   if (loadMessage) console.log(loadMessage);
-  for (const l of roundHintLines({ queue: read(), printed: loadMessage })) console.log(l); // LG-1: ceilings and how to change them, once per round
-  { const su = L.spaceUse(read()); if (su.reviewLine) console.log(su.reviewLine); for (const l of su.setAsideLines ?? []) console.log(l); } // SLOT-FREE-1
+  for (const l of roundHintLines({ queue: after, printed: loadMessage })) console.log(l); // LG-1: ceilings and how to change them, once per round
+  { const su = L.spaceUse(after); if (su.reviewLine) console.log(su.reviewLine); for (const l of su.setAsideLines ?? []) console.log(l); } // SLOT-FREE-1
   if (reclaimed.length) console.log(`CLAIMED AGAIN (continue asked, files free now; off hold): ${reclaimed.join(', ')}`); // PARK-RELEASE-1
   // PARK-REENTRY-1: each reclaimed task's branch is brought up to date (clean) or gets its conflict recorded, now; so is
   // every other task a park left marked (a pulse's auto-continue only marks: it runs under the queue lock).
-  const marked = read().tasks.filter((x) => x.reentry && !reclaimed.includes(x.id)).map((x) => x.id);
-  if (reclaimed.length || marked.length) reenterTasks([...reclaimed, ...marked]);
-  for (const l of L.releasedLines(read().tasks, { cli: CLI })) console.log(l); // PARK-RELEASE-1
+  const marked = after.tasks.filter((x) => x.reentry && !reclaimed.includes(x.id)).map((x) => x.id);
+  if (reclaimed.length || marked.length) {
+    reenterTasks([...reclaimed, ...marked]);
+    after = read();
+  }
+  for (const l of L.releasedLines(after.tasks, { cli: CLI })) console.log(l); // PARK-RELEASE-1
   focusCleanOut();
   // The triage prompt files and lines (cli/triage.mjs); the agents join the same-turn block below.
-  const triageOut = writeTriageSteps(read(), triageSteps, { scratch, head });
+  const triageOut = writeTriageSteps(after, triageSteps, { scratch, head });
   const waitLine = askedLine(triageWaiting);
   // CX-0a: the tasks for another client that fill left out, each with the command that runs it by hand.
-  const clientLines = ids.length ? [] : clientWaitLines(read(), uncommitted);
+  const clientLines = ids.length ? [] : clientWaitLines(after, uncommitted);
   if (!selected.length) {
     // A fill that only sent to the cloud still prints the triage lines and the same-turn block below: the triage
     // steps were stamped under the lock, so dropping their agent lines would leave those tasks asked but never triaged.
@@ -718,12 +738,12 @@ export async function cmdFill() {
       console.log(`No local tasks started (sent ${autoCloud.sent.length} task(s) to the cloud: ${autoCloud.sent.map((x) => x.id).join(', ')}).`);
       pulseCursor(`fill cloud ${autoCloud.sent.map((x) => x.id).join(' ')}`);
     } else console.log('Nothing can start now (see show and state).');
-    const inBatch = read().tasks.filter((o) => o.status === 'waiting' && L.isBatched(o)).map((o) => o.id);
+    const inBatch = after.tasks.filter((o) => o.status === 'waiting' && L.isBatched(o)).map((o) => o.id);
     if (inBatch.length)
       console.log(`In the batch queue, not started alone: ${inBatch.join(', ')}. ravenseat batch packs them; ravenseat edit <id> --json '{"batched":false}' lets one start by itself.`);
     // SLOT-FREE-1 (fix round 3): only what takes a slot now (spaceUse slotHolderIds): set-aside, held and, with
     // reviewTakesSlot off, all review tasks are left out.
-    const rq = read();
+    const rq = after;
     const holderIds = new Set(L.spaceUse(rq).slotHolderIds ?? []);
     const holding = rq.tasks.filter((o) => holderIds.has(o.id));
     if (loadMessage && holding.length)
@@ -731,7 +751,7 @@ export async function cmdFill() {
         `The slots are held by: ${holding.map((o) => `${o.id} (${o.status})`).join(', ')}. A task in review holds its slot ` +
           'only while it is received, reviewed, merged or in a fix round; one that waits is set aside (SET ASIDE lines).',
       );
-    for (const l of L.heldBackLines(L.uncommittedSkipped(read(), uncommitted))) console.log(l);
+    for (const l of L.heldBackLines(L.uncommittedSkipped(after, uncommitted))) console.log(l);
     for (const l of triageOut.lines) console.log(l);
     if (waitLine) console.log(waitLine);
     for (const l of clientLines) console.log(l);
@@ -744,7 +764,7 @@ export async function cmdFill() {
     for (const l of CL.sameTurnLines([], triageOut.agents)) console.log(l);
     process.exit(0);
   }
-  const queue = read();
+  const queue = after;
   for (const v of selected.filter((x) => x.new)) logStart(queue.tasks.find((x) => x.id === v.id));
   for (const v of selected) for (const l of overlapLines(queue.tasks.find((x) => x.id === v.id), queue.tasks)) console.log(l);
   pulseCursor(`fill ${selected.map((v) => v.id).join(' ')}`);

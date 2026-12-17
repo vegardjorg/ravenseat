@@ -705,7 +705,7 @@ export function reserveAttempt(o, { round = 0, head = null, scratch = null, rows
   return r.attempt;
 }
 /** The fields `start` and `fill` set (under the lock): status, branch, if any, migration block, and the attempt. */
-export function markStarted(queue, o, { agent = null, head = null, scratchpad = null, rows = [] } = {}) {
+export function markStarted(queue, o, { agent = null, head = null, scratchpad = null, rows = [], claudeFp } = {}) {
   // First: a running attempt stops the start before anything on the task changes.
   reserveAttempt(o, { head, scratch: scratchpad, rows });
   // Past blocks that are already taken (a file, a task that is not finished, an active prompt file).
@@ -720,15 +720,27 @@ export function markStarted(queue, o, { agent = null, head = null, scratchpad = 
   if (head) o.head_start = head;
   if (scratchpad) o.scratchpad = scratchpad;
   // The owner's own Claude setup before the track runs (lib/claudeFingerprint.js); receive compares. Only hashes.
+  // AUD-B1-4: start and fill make it before the queue lock (`claudeFp`, about 140 ms of hashing); made here only when
+  // the caller did not.
   if (CONFIG?.claudeFingerprint !== false) {
-    try {
-      o.claude_fp = require('./lib/claudeFingerprint.js').fingerprint();
-    } catch {
-      delete o.claude_fp;
-    }
+    const fp = claudeFp === undefined ? claudeFpNow() : claudeFp;
+    if (fp) o.claude_fp = fp;
+    else delete o.claude_fp;
   }
   recordControlFp(o);
   return o;
+}
+/**
+ * The owner's Claude setup fingerprint (lib/claudeFingerprint.js) for markStarted, or null when it is switched off
+ * (claudeFingerprint: false) or cannot be made. Never throws. Called before the queue lock (AUD-B1-4).
+ */
+export function claudeFpNow() {
+  if (CONFIG?.claudeFingerprint === false) return null;
+  try {
+    return require('./lib/claudeFingerprint.js').fingerprint();
+  } catch {
+    return null;
+  }
 }
 /**
  * The main tree's control files before the track runs (lib/controlFiles.js) on the task as `control_fp`; receive
