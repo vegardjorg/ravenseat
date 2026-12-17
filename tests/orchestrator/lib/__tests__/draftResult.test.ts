@@ -265,6 +265,20 @@ describe('parseJudgement and buildReport', () => {
     expect(r.warnings.length).toBeGreaterThanOrEqual(6);
   });
 
+  it('FR-93: an owner-question entry that says "no question" (0, none, "-", "- 0", empty) is no id, no count, no warning', () => {
+    for (const none of [0, '0', ['0'], ['- 0'], ['none'], ['None.'], ['-'], [''], ['n/a'], [], null]) {
+      const r = DR.buildReport(facts, { ...judgement, ownerQuestions: none } as never);
+      expect(parse(r.text).ownerQuestions).toBe(0);
+      expect(r.text).toContain('## Owner questions\n\nnone\n');
+      expect(r.warnings).toEqual([]);
+    }
+    // One parse for the count and the section: a real id next to a "0" counts once, a repeated id once.
+    const r = DR.buildReport(facts, { ...judgement, ownerQuestions: ['0', 'Q-7', 'Q-7', 'none'] });
+    expect(parse(r.text).ownerQuestions).toBe(1);
+    expect(r.text).toContain('## Owner questions\n\n- Q-7\n');
+    expect(DR.ownerQuestionIds(['Q-1', 'Q 2; rm', '- 0'])).toEqual({ ids: ['Q-1'], rejected: ['Q 2; rm'] });
+  });
+
   it('parseJudgement: bad JSON and a non-object stop; an unknown key only warns', () => {
     expect(DR.parseJudgement('{nope').errors[0]).toMatch(/not JSON/);
     expect(DR.parseJudgement('[1]').errors[0]).toMatch(/one JSON object/);

@@ -318,6 +318,28 @@ function list(v) {
   return arr.filter((x) => x != null && String(x).trim() !== '').slice(0, LIST_MAX).map((x) => String(x));
 }
 
+/** FR-93: an owner-question entry that says "no question": 0, none, n/a, no, "-" or empty (a list marker before it too). */
+const NO_QUESTION = /^[-*\s]*(0|none|n\/a|no|-)?\.?\s*$/i;
+
+/**
+ * FIXUSER-2 (FR-93): the owner question ids in the judgement's ownerQuestions, one parse for the RESULT count and the
+ * section, so the two always agree. An entry that says "no question" (NO_QUESTION; also the number 0 or a list "- 0") is
+ * no id and no warning: `"ownerQuestions": 0` once became ownerQuestions=1 and receive stopped with "1 missing".
+ * @returns {{ ids: string[], rejected: string[] }}  rejected = entries that are not an id (the caller warns)
+ */
+function ownerQuestionIds(v) {
+  const ids = [];
+  const rejected = [];
+  for (const q of list(v)) {
+    const s = q.trim();
+    if (NO_QUESTION.test(s)) continue;
+    if (/^[A-Za-z0-9][\w.-]{0,79}$/.test(s)) {
+      if (!ids.includes(s)) ids.push(s);
+    } else rejected.push(q);
+  }
+  return { ids, rejected };
+}
+
 /** One claim line (WIRE, GATE, EVIDENCE): the line as given if it has that form, else null. */
 const CLAIM_FORMS = {
   WIRE: /^WIRE\s+\S+\s*\|\s*\S.*$/,
@@ -394,11 +416,8 @@ function buildReport(d, judgement) {
   }
   if (gates === TODO) warnings.push(`no ${gate.kind ?? 'precheck'} run on the tip with a clean tree: gates=TODO (run it, then build the report again)`);
 
-  const questions = [];
-  for (const q of list(j.ownerQuestions)) {
-    if (/^[A-Za-z0-9][\w.-]{0,79}$/.test(q.trim())) questions.push(q.trim());
-    else warnings.push(`owner question id "${q.slice(0, 40)}" left out: an id is letters, digits, ".", "_" or "-"`);
-  }
+  const { ids: questions, rejected } = ownerQuestionIds(j.ownerQuestions);
+  for (const q of rejected) warnings.push(`owner question id "${q.slice(0, 40)}" left out: an id is letters, digits, ".", "_" or "-"`);
   // probe and edge keep their own characters (`red→green(12/12)`); only a space or `=` could break the fixed line.
   const opt = (v, dflt) => (v == null || String(v).trim() === '' ? dflt : String(v).trim().slice(0, 80).replace(/[\s=`*]/g, '_'));
   const result =
@@ -488,4 +507,4 @@ function buildReport(d, judgement) {
   return { text: out.join('\n').replace(/\n+$/, ''), status, warnings, result };
 }
 
-module.exports = { TODO, JUDGED_MARK, JUDGEMENT_EXAMPLE, ADVICE, CLAIM_HINT, resolveTaskId, gateRuns, gateFor, neededKind, gatesValue, testCounts, migrRange, buildDraft, parseJudgement, buildReport };
+module.exports = { TODO, JUDGED_MARK, JUDGEMENT_EXAMPLE, ADVICE, CLAIM_HINT, resolveTaskId, gateRuns, gateFor, neededKind, gatesValue, testCounts, migrRange, buildDraft, parseJudgement, buildReport, ownerQuestionIds };
