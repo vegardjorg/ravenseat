@@ -1298,6 +1298,13 @@ export function cmdResume() {
   if (early) die(early);
   const parkedNo = parkRefusal(o);
   if (parkedNo) die(parkedNo);
+  // FR-63: an answer whose question grants files the task does not own yet: the grant comes first, or the round comes
+  // back PARTIAL. Before anything is written; the refusal names the grant line per question.
+  if (answer) {
+    const QACT = require('./lib/questionActions.js');
+    const grantNo = QACT.answerRefusal(id, QACT.ungrantedFiles(queue, id), { cli: CLI });
+    if (grantNo) die(grantNo);
+  }
   for (const l of require('./lib/logic/conflicts.js').autoParkSoftLines(o, queue.tasks, { what: 'resumes' })) console.log(l);
   // The reviewers' findings become items on the task now, before the fix round (lib/reviewItems.js): what the
   // orchestrator leaves out of the findings file is then still on the task, and done waits for it. Never a stop.
