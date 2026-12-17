@@ -111,9 +111,11 @@ describe('outside vitest, QUEUE_FOLDER is a real owner override (review M1)', ()
 });
 
 // TELEM-LEAK-1 WIRE (lib/queueConfig.js timeLog): the time log follows QUEUE_FOLDER like the rest of the data folder, and
-// timeLog takes the env (default process.env). Runs once the lines are in; until then these cases are skipped (an
-// unwired timeLog ignores the env it gets, so the rows would go to the real log), and the cases above stand alone.
-const wired = QC.timeLog({ QUEUE_FOLDER: temp }) === path.join(temp, 'times.jsonl');
+// timeLog takes the env (default process.env) and the config (default config(); statusline.mjs and hook-push-guard.mjs
+// pass their own). Runs once the lines are in; until then these cases are skipped (an unwired timeLog ignores what it
+// gets, so the rows would go to the real log), and the cases above stand alone.
+const wired = QC.timeLog({ QUEUE_FOLDER: temp }) === path.join(temp, 'times.jsonl')
+  && QC.timeLog({}, { root: temp, timeLog: 'own.jsonl' }) === path.resolve(temp, 'own.jsonl');
 
 describe.runIf(wired)('outside vitest, a run that names only a data folder (the 17.12 hook bench)', () => {
   it('the time log resolves into that folder; QUEUE_TIME_LOG still wins; no QUEUE_* keeps the project log', () => {
@@ -121,6 +123,18 @@ describe.runIf(wired)('outside vitest, a run that names only a data folder (the 
     expect(QC.timeLog({ QUEUE_FOLDER: folder })).toBe(path.join(folder, 'times.jsonl'));
     expect(QC.timeLog({ QUEUE_FOLDER: folder, QUEUE_TIME_LOG: path.join(temp, 't.jsonl') })).toBe(path.join(temp, 't.jsonl'));
     expect(QC.timeLog({})).toBe(path.join(QC.config().root, QC.config().timeLog));
+  });
+
+  it('a caller with its own config (statusline, push guard) gets the same rule: QUEUE_TIME_LOG > QUEUE_FOLDER > its root', () => {
+    const k = { root: path.join(temp, 'main'), timeLog: 'scripts/.queue/times.jsonl' };
+    const folder = path.join(temp, 'bench-queue');
+    expect(QC.timeLog({}, k)).toBe(path.resolve(k.root, k.timeLog));
+    expect(QC.timeLog({ QUEUE_FOLDER: folder }, k)).toBe(path.join(folder, 'times.jsonl'));
+    expect(QC.timeLog({ QUEUE_FOLDER: folder, QUEUE_TIME_LOG: path.join(temp, 't.jsonl') }, k)).toBe(path.join(temp, 't.jsonl'));
+    // A config with no root or no timeLog (a test's stand-in) has no log: null, as the push guard's own rule gave.
+    expect(QC.timeLog({}, {})).toBe(null);
+    // An empty QUEUE_FOLDER counts as set, the same way dataFolder() reads it (??), so both name the same folder.
+    expect(QC.timeLog({ QUEUE_FOLDER: '' }, k)).toBe(path.join('', 'times.jsonl'));
   });
 
   it('a guard row from such a run lands in <QUEUE_FOLDER>/times.jsonl, not under the repo', () => {
