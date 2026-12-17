@@ -30,7 +30,8 @@
 //           free add with no reason: the test that matches an owned source file by name (followOnSource: the repo
 //           layout tests/<dir>/__tests__/<name>.test.ts for plugin/scripts/<dir>/<name>.js, or a test next to the
 //           source or in its __tests__/ folder) and the task's own changelog fragment changelog.d/<id>.md. Never a
-//           protected path, a hard-list file, a red team test or a *.baseline.json. Another task's fragment is asked
+//           protected path, a hard-list file, a red team test, a *.baseline.json or a guard test (tests/guards/ or
+//           a guard-named test such as a hook-*.mjs script's). Another task's fragment is asked
 //           (rule other-changelog), and a protected *.baseline.json is asked, never granted as plausible (rule baseline).
 // Callers: lib/autoAgreed.js grantReason (the autoGrant of addFilesPlan, missingProtected and receiveLines, used by
 // `edit --add-files` and receive, which passes the diff), lib/startChecks.js filesNeedingOwner and cli/tasks.mjs
@@ -84,6 +85,8 @@ const OWN_CHANGELOG = 'own-changelog';
 const FOLLOW_ON_REASON = /^(follow-on-test|own-changelog):/;
 /** A test file name: <stem>.test.<ext> or <stem>.spec.<ext>. */
 const TEST_NAME = /^(.+)\.(test|spec)\.[cm]?[jt]sx?$/i;
+/** The repo's guard tests (fix round 1, M1): never a follow-on grant. */
+const GUARD_TESTS = /(^|\/)tests\/guards\//i;
 /** A source file extension a follow-on test may match. */
 const SOURCE_EXT = /\.[cm]?[jt]sx?$/i;
 /** The project catalog: the design choices a track works under. */
@@ -422,8 +425,8 @@ function followOnSource(task, s) {
 
 /**
  * GRANT-FOLLOW-1: why a non-protected path is a safe follow-on of the task, or null: the test of an owned source file
- * (followOnSource) or the task's own changelog fragment. Never a protected path, a red team test or a *.baseline.json
- * (the hard list is decided before this is asked).
+ * (followOnSource) or the task's own changelog fragment. Never a protected path, a red team test, a *.baseline.json
+ * or a guard test (tests/guards/, a GUARD_NAME test name; the hard list is decided before this is asked).
  */
 function followOnReason(task, s, protectedPaths) {
   if (OFA.isProtected(s, protectedPaths) || RED_TEAM.test(s) || BASELINE.test(s)) return null;
@@ -432,6 +435,9 @@ function followOnReason(task, s, protectedPaths) {
     const own = String(task?.id ?? '').toLowerCase();
     return own && s.toLowerCase() === `changelog.d/${own}.md` ? `${OWN_CHANGELOG}: the task's own changelog fragment` : null;
   }
+  // Fix round 1 (M1): a guard test is guard work: tests/guards/, and a guard-named test (GUARD_NAME: a hook-*.mjs
+  // script's test included) keep their earlier decision, never the follow-on label.
+  if (GUARD_TESTS.test(s) || GUARD_NAME.test(s.split('/').pop())) return null;
   const src = followOnSource(task, s);
   return src ? `${FOLLOW_ON_TEST}: the test of the owned file ${src}` : null;
 }

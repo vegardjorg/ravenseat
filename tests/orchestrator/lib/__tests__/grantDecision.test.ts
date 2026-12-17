@@ -211,17 +211,28 @@ describe('call site: receive (receiveLines)', () => {
 });
 
 describe('GRANT-FOLLOW-1: the matching test of an owned source file and the own changelog fragment', () => {
-  // GRANT-DIALOG-OPT-1 owned lib/settingsRegistry.js and added its test: a plain files-added row, no reason, before.
+  // A task that owns lib/inspectionRows.js and adds its test: a plain files-added row, no reason, before.
   const F = (extra: Task = {}) =>
-    T({ id: 'GD-OPT-1', mission: 'Add a row.', owned_files: ['plugin/scripts/orchestrator/lib/settingsRegistry.js', 'plugin/scripts/orchestrator/cli/doctor.mjs', 'plugin/scripts/orchestrator/hook-write-guard.mjs', 'src/app/util.ts'], ...extra });
+    T({
+      id: 'GD-OPT-1',
+      mission: 'Add a row.',
+      owned_files: [
+        'plugin/scripts/orchestrator/lib/inspectionRows.js',
+        'plugin/scripts/orchestrator/cli/doctor.mjs',
+        'plugin/scripts/orchestrator/hook-write-guard.mjs',
+        'plugin/scripts/orchestrator/lib/settingsRegistry.js',
+        'tests/guards/rowCount.mjs',
+        'src/app/util.ts',
+      ],
+      ...extra,
+    });
   const ctx = { protectedPaths: STANDARD };
   const plan = (task: Task, files: string[], config: object = {}, more: Record<string, unknown> = {}) =>
     OFA.addFilesPlan(task, files, { protectedPaths: STANDARD, autoGrant: AA.grantFor(task, { config, protectedPaths: STANDARD }), ...more });
 
   it.each([
-    ['lib: the repo layout', 'tests/orchestrator/lib/__tests__/settingsRegistry.test.ts', 'plugin/scripts/orchestrator/lib/settingsRegistry.js'],
+    ['lib: the repo layout', 'tests/orchestrator/lib/__tests__/inspectionRows.test.ts', 'plugin/scripts/orchestrator/lib/inspectionRows.js'],
     ['cli: the same pattern', 'tests/orchestrator/cli/__tests__/doctor.test.ts', 'plugin/scripts/orchestrator/cli/doctor.mjs'],
-    ['a hook script: the same pattern', 'tests/orchestrator/__tests__/hook-write-guard.test.ts', 'plugin/scripts/orchestrator/hook-write-guard.mjs'],
     ['next to the source, in its __tests__/', 'src/app/__tests__/util.test.ts', 'src/app/util.ts'],
     ['next to the source', 'src/app/util.spec.ts', 'src/app/util.ts'],
   ])('a matching test is granted as follow-on-test (%s)', (_label, p, src) => {
@@ -232,15 +243,28 @@ describe('GRANT-FOLLOW-1: the matching test of an owned source file and the own 
   });
 
   it.each([
-    ['another stem', 'tests/orchestrator/lib/__tests__/settingsRows.test.ts'],
-    ['an e2e middle part', 'tests/orchestrator/lib/__tests__/settingsRegistry.e2e.test.ts'],
-    ['another folder', 'tests/other/lib/__tests__/settingsRegistry.test.ts'],
-    ['not a test name', 'tests/orchestrator/lib/__tests__/settingsRegistry.ts'],
-    ['a red team test with the same stem', 'tests/orchestrator/lib/__tests__/redteam/settingsRegistry.test.ts'],
+    ['another stem', 'tests/orchestrator/lib/__tests__/inspectionCells.test.ts'],
+    ['an e2e middle part', 'tests/orchestrator/lib/__tests__/inspectionRows.e2e.test.ts'],
+    ['another folder', 'tests/other/lib/__tests__/inspectionRows.test.ts'],
+    ['not a test name', 'tests/orchestrator/lib/__tests__/inspectionRows.ts'],
+    ['a red team test with the same stem', 'tests/orchestrator/lib/__tests__/redteam/inspectionRows.test.ts'],
   ])('a test that does not match is no follow-on grant (%s)', (_label, p) => {
     const d = GD.grantDecision(F(), p, ctx);
     expect(d.rule).not.toBe('follow-on');
     expect(AA.grantReason(F(), p, { config: {}, protectedPaths: STANDARD })).toBeNull();
+  });
+
+  it.each([
+    ['a hook script\'s test (fix round 1, M1)', 'tests/orchestrator/__tests__/hook-write-guard.test.ts'],
+    ['a guard-named test (GUARD_NAME)', 'tests/orchestrator/lib/__tests__/settingsRegistry.test.ts'],
+    ['a test under tests/guards/', 'tests/guards/rowCount.test.mjs'],
+  ])('a guard test matching an owned file is no follow-on grant and keeps its earlier decision (%s)', (_label, p) => {
+    expect(GD.followOnReason(F(), p, STANDARD)).toBeNull();
+    const d = GD.grantDecision(F(), p, ctx);
+    expect(d).toMatchObject({ decision: 'grant', rule: 'free' });
+    expect(GD.isAutoGrant(d)).toBe(false);
+    expect(AA.grantReason(F(), p, { config: {}, protectedPaths: STANDARD })).toBeNull();
+    expect(plan(F(), [p]).granted).toEqual([]);
   });
 
   it('the own changelog fragment is granted as own-changelog; another task\'s is asked, never granted', () => {
@@ -253,36 +277,36 @@ describe('GRANT-FOLLOW-1: the matching test of an owned source file and the own 
 
   it('a protected path is never a follow-on grant: the hard list, a protected test folder and a *.baseline.json', () => {
     // A bare protected name on the hard list: asked.
-    const hard = GD.grantDecision(F(), 'tests/orchestrator/lib/__tests__/settingsRegistry.test.ts', { protectedPaths: [...STANDARD, 'settingsRegistry.test.ts'] });
+    const hard = GD.grantDecision(F(), 'tests/orchestrator/lib/__tests__/inspectionRows.test.ts', { protectedPaths: [...STANDARD, 'inspectionRows.test.ts'] });
     expect(hard).toMatchObject({ decision: 'ask', rule: 'hard' });
     // A protected red team folder: asked.
-    const rt = GD.grantDecision(F(), 'tests/redteam/settingsRegistry.test.ts', { protectedPaths: [...STANDARD, 'tests/'] });
+    const rt = GD.grantDecision(F(), 'tests/redteam/inspectionRows.test.ts', { protectedPaths: [...STANDARD, 'tests/'] });
     expect(rt).toMatchObject({ decision: 'ask', rule: 'hard' });
     // A protected tests/ folder: the follow-on rule leaves it to the rules before (never rule follow-on).
-    const prot = GD.grantDecision(F(), 'tests/orchestrator/lib/__tests__/settingsRegistry.test.ts', { protectedPaths: [...STANDARD, 'tests/'] });
+    const prot = GD.grantDecision(F(), 'tests/orchestrator/lib/__tests__/inspectionRows.test.ts', { protectedPaths: [...STANDARD, 'tests/'] });
     expect(prot.rule).not.toBe('follow-on');
-    expect(GD.followOnReason(F(), 'tests/orchestrator/lib/__tests__/settingsRegistry.test.ts', [...STANDARD, 'tests/'])).toBeNull();
+    expect(GD.followOnReason(F(), 'tests/orchestrator/lib/__tests__/inspectionRows.test.ts', [...STANDARD, 'tests/'])).toBeNull();
     // A ratchet baseline: no follow-on, and a protected one is asked, never granted as a test-folder file.
-    expect(GD.followOnReason(F(), 'tests/guards/settingsRegistry.baseline.json', STANDARD)).toBeNull();
-    expect(GD.grantDecision(F(), 'tests/guards/settingsRegistry.baseline.json', ctx).rule).toBe('free');
-    expect(AA.grantReason(F(), 'tests/guards/settingsRegistry.baseline.json', { config: {}, protectedPaths: STANDARD })).toBeNull();
+    expect(GD.followOnReason(F(), 'tests/guards/inspectionRows.baseline.json', STANDARD)).toBeNull();
+    expect(GD.grantDecision(F(), 'tests/guards/inspectionRows.baseline.json', ctx).rule).toBe('free');
+    expect(AA.grantReason(F(), 'tests/guards/inspectionRows.baseline.json', { config: {}, protectedPaths: STANDARD })).toBeNull();
     const base = GD.grantDecision(F(), 'plugin/scripts/orchestrator/__tests__/rawQueueSeed.baseline.json', ctx);
     expect(base).toMatchObject({ decision: 'ask', rule: 'baseline' });
     expect(AA.grantReason(F(), 'plugin/scripts/orchestrator/__tests__/rawQueueSeed.baseline.json', { config: {}, protectedPaths: STANDARD })).toBeNull();
   });
 
   it('merge.autoAgreed off or a proposal: no follow-on grant, the free add as before', () => {
-    const p = 'tests/orchestrator/lib/__tests__/settingsRegistry.test.ts';
+    const p = 'tests/orchestrator/lib/__tests__/inspectionRows.test.ts';
     expect(GD.grantDecision(F(), p, { ...ctx, config: { merge: { autoAgreed: false } } }).rule).toBe('free');
     expect(GD.grantDecision(F({ status: 'proposed' }), p, ctx).rule).toBe('free');
   });
 
   it('edit --add-files: the matching test and the own fragment are added as granted (logged files-auto-granted), another fragment is the owner\'s', () => {
-    const files = ['tests/orchestrator/lib/__tests__/settingsRegistry.test.ts', 'changelog.d/GD-OPT-1.md', 'src/other.js', 'changelog.d/OTHER-2.md'];
+    const files = ['tests/orchestrator/lib/__tests__/inspectionRows.test.ts', 'changelog.d/GD-OPT-1.md', 'src/other.js', 'changelog.d/OTHER-2.md'];
     const r = plan(F(), files);
     expect(r.add).toEqual(files.slice(0, 3));
     expect(r.granted).toEqual([
-      { path: 'tests/orchestrator/lib/__tests__/settingsRegistry.test.ts', reason: 'follow-on-test: the test of the owned file plugin/scripts/orchestrator/lib/settingsRegistry.js' },
+      { path: 'tests/orchestrator/lib/__tests__/inspectionRows.test.ts', reason: 'follow-on-test: the test of the owned file plugin/scripts/orchestrator/lib/inspectionRows.js' },
       { path: 'changelog.d/GD-OPT-1.md', reason: "own-changelog: the task's own changelog fragment" },
     ]);
     expect(r.refused).toEqual([expect.objectContaining({ path: 'changelog.d/OTHER-2.md', owner: true })]);
@@ -294,7 +318,7 @@ describe('GRANT-FOLLOW-1: the matching test of an owned source file and the own 
   });
 
   it('a matching test another active task owns is still refused', () => {
-    const p = 'tests/orchestrator/lib/__tests__/settingsRegistry.test.ts';
+    const p = 'tests/orchestrator/lib/__tests__/inspectionRows.test.ts';
     const r = plan(F(), [p], {}, { tasks: [{ id: 'B-1', status: 'running', owned_files: [p] }] });
     expect(r.add).toEqual([]);
     expect(r.refused[0].reason).toMatch(/active task B-1/);
