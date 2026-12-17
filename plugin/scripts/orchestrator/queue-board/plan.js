@@ -34,8 +34,8 @@
       key: 'later',
       name: 'Not in focus',
       help:
-        'Everything outside the steps. With "rest waits" nothing starts from here until the focus changes; with ' +
-        '"fill free slots" only when the focus has nothing ready.',
+        'Everything outside the steps. When Other tasks "waits fully", nothing starts from here until the focus ' +
+        'changes; when it "fills free slots", only when the focus has nothing ready.',
     },
     {
       key: 'waiting',
@@ -1905,36 +1905,45 @@
         { class: 'plan-area-list' },
         d.plan.projects
           .filter((pr) => pr.movable)
-          .map((pr) =>
-            el(
+          .map((pr) => {
+            // UXD-4 r1: a choice alone saves nothing (arrow keys on a closed select fire change per press); the Move
+            // button saves it, checked by the dry run first, with no confirm dialog per move.
+            const current = areas.some((o) => o.oid === pr.area) ? pr.area : '';
+            const move = el('button', {
+              type: 'button',
+              class: 'button button-muted button-small',
+              text: 'Move',
+              title: 'Moves the project to the chosen area. Saved at once; choose again to move it back.',
+              disabled: true,
+              onclick: () => areaAction({ action: 'move', pid: pr.pid, oid: select.value || null }, { direct: true }),
+            });
+            const select = el(
+              'select',
+              {
+                'aria-label': `Area for ${pr.pid}`,
+                title: 'The area to move the project to. Press Move to save.',
+                onchange: () => {
+                  move.disabled = select.value === current;
+                },
+              },
+              el('option', { value: '', text: 'No area', selected: current === '' }),
+              areas.map((o) =>
+                el('option', {
+                  value: o.oid,
+                  text: o.title ?? o.oid,
+                  selected: o.oid === pr.area,
+                }),
+              ),
+            );
+            return el(
               'li',
               { class: 'plan-area-row' },
               el('span', { class: 'plan-name', text: pr.title ?? pr.pid }),
               el('code', { text: pr.pid }),
-              el(
-                'select',
-                {
-                  'aria-label': `Area for ${pr.pid}`,
-                  // UXD-4: a choice here saves at once (still checked by the dry run first), no confirm per choice.
-                  title: 'Move the project to another area. Saved at once; choose again to move it back.',
-                  onchange: (e) =>
-                    areaAction({ action: 'move', pid: pr.pid, oid: e.target.value || null }, { direct: true }),
-                },
-                el('option', {
-                  value: '',
-                  text: 'No area',
-                  selected: !areas.some((o) => o.oid === pr.area),
-                }),
-                areas.map((o) =>
-                  el('option', {
-                    value: o.oid,
-                    text: o.title ?? o.oid,
-                    selected: o.oid === pr.area,
-                  }),
-                ),
-              ),
-            ),
-          ),
+              select,
+              move,
+            );
+          }),
       ),
       buttons([['Close', closeDialog, 'button-outline']]),
     ];

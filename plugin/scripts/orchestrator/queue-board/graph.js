@@ -78,8 +78,11 @@
       dead ? plural(dead, 'task that waits on work that never runs', 'tasks that wait on work that never runs') : null,
     ].filter(Boolean);
     const more = list.length > 1 ? ` (and ${list.length - 1} more)` : '';
+    // The count already names the kind, so the first finding drops its own "dependency cycle: " lead-in (UXD-4 r1).
+    const first = String(list[0].text ?? '').replace(/^dependency cycle:\s*/i, '');
+    const detail = first ? `${first.charAt(0).toUpperCase()}${first.slice(1)}${more}.` : '';
     return {
-      text: `Queue locked: ${parts.join(' and ')}. ${list[0].text}${more}.`,
+      text: `Queue locked: ${parts.join(' and ')}.${detail ? ` ${detail}` : ''}`,
       title: list.map((f) => `${f.text}${f.fix ? `\nFix: ${f.fix}` : ''}`).join('\n\n'),
     };
   }

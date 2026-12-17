@@ -450,6 +450,7 @@ describe('UXD-4: Focus and Dependencies without clutter', () => {
     expect(text).toContain('Other tasks');
     for (const gone of ['Drag dependencies along', 'projectBonus', 'Monte Carlo', 'the rest waits']) expect(text).not.toContain(gone);
     expect(main.innerHTML).not.toContain('projectBonus');
+    expect(main.innerHTML).not.toContain('rest waits');
     // The forecast method is a tooltip now.
     expect((main.querySelector('.plan-forecast-text') as HTMLElement).title).toContain('1000');
     click(clear);
@@ -457,13 +458,21 @@ describe('UXD-4: Focus and Dependencies without clutter', () => {
     expect(main.querySelector('.plan-clear-focus')).toBeNull();
   });
 
-  it('Focus: a choice in the area menu saves at once after the dry run, with no confirm dialog', async () => {
+  it('Focus: a keyboard change in the area menu alone saves nothing; Move saves after the dry run, with no confirm dialog', async () => {
     const api = vi.fn(async (_url: string, body: any) => (body.dry ? { can: true, changed: 'v7', lines: ['p1 to a1'] } : { message: 'Moved' }));
     const ctx = mountFocus(api);
     w.QueuePlan.openAreas(ctx);
     const select = document.querySelector('select[aria-label="Area for p1"]') as HTMLSelectElement;
+    const move = select.nextElementSibling as HTMLButtonElement;
+    expect(move.textContent).toBe('Move');
+    expect(move.disabled).toBe(true);
+    // Arrow keys on a closed select fire change per press: nothing is saved.
     select.value = 'a1';
     select.dispatchEvent(new Event('change'));
+    await settle();
+    expect(api).not.toHaveBeenCalled();
+    expect(move.disabled).toBe(false);
+    click(move);
     await settle();
     expect(api).toHaveBeenCalledTimes(2);
     expect(api.mock.calls[0][1]).toMatchObject({ action: 'move', pid: 'p1', oid: 'a1', dry: true });

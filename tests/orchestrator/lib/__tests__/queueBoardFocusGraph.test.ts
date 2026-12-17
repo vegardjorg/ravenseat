@@ -70,10 +70,11 @@ describe('UXD-4 (G-10): the graph warning stripe follows the queue sweep', () =>
 
   it('a stripe for a dependency cycle and for a deadlock, with every finding and its fix in the tooltip', () => {
     const cycle = sweepStripe(found(cycleQueue));
-    expect(cycle.text).toMatch(/^Queue locked: 1 dependency cycle\. dependency cycle: X -> Y/);
+    expect(cycle.text).toMatch(/^Queue locked: 1 dependency cycle\. X -> Y wait on each other/);
+    expect(cycle.text.match(/dependency cycle/gi)).toHaveLength(1);
     expect(cycle.title).toContain('Fix: ravenseat edit X');
     const dead = sweepStripe(found(deadQueue));
-    expect(dead.text).toContain('1 task that waits on work that never runs');
+    expect(dead.text).toContain('1 task that waits on work that never runs. X depends on Y');
     const both = sweepStripe([...found(cycleQueue), ...found(deadQueue)]);
     expect(both.text).toContain('1 dependency cycle and 1 task that waits on work that never runs');
     expect(both.text).toContain('(and 1 more)');
