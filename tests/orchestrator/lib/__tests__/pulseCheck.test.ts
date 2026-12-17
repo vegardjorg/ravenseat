@@ -292,10 +292,30 @@ describe('PPM-2: the pulse retries a failed background push once its backoff is 
     expect(r).toEqual({ retry: false, line: 'Push: paused: remote is ahead, pull and push by hand' });
   });
 
-  it('a block (secret, red base, hold) is a line and no retry; a running push or a held lock is quiet', () => {
+  it('a block (secret, red base, hold) is a line and no retry; a running push (lock held) is quiet', () => {
     expect(pulseAutoPush({ mode, state: { status: 'blocked', reason: 'secret-found' }, now })).toEqual({ retry: false, line: 'Push: blocked: secret found' });
-    expect(pulseAutoPush({ mode, state: { status: 'pushing' }, now })).toEqual({ retry: false, line: null });
+    expect(pulseAutoPush({ mode, state: { status: 'pushing' }, lockBusy: true, now })).toEqual({ retry: false, line: null });
     expect(pulseAutoPush({ mode, state: { status: 'failed', attempts: 1, at: ago(APL.BACKOFF_MS * 2) }, lockBusy: true, now })).toEqual({ retry: false, line: null });
+  });
+
+  it('PPM-2 r1 M2: a pushing state with the push lock free is a dead worker: retried, with a line', () => {
+    const r = pulseAutoPush({ mode, state: { status: 'pushing', sha: 'a1' }, lockBusy: false, now });
+    expect(r.retry).toBe(true);
+    expect(r.line).toMatch(/stopped mid-round/);
+  });
+
+  it('PPM-2 r1 L1: a lifted merge-hold, base-red or push-check wait is retried; a secret or a remote ahead never is', () => {
+    for (const reason of ['merge-hold', 'base-red', 'push-check-blocked']) {
+      expect(pulseAutoPush({ mode, state: { status: 'blocked', reason }, lifted: true, now }).retry).toBe(true);
+      expect(pulseAutoPush({ mode, state: { status: 'blocked', reason }, lifted: false, now }).retry).toBe(false);
+    }
+    for (const reason of ['secret-found', 'remote-ahead', 'unsafe-push'])
+      expect(pulseAutoPush({ mode, state: { status: 'blocked', reason }, lifted: true, now }).retry).toBe(false);
+  });
+
+  it('PPM-2 r1 M1: a wait on push-check\'s verdict prints "push per merge waits: <why>"', () => {
+    const state = { status: 'blocked', reason: 'push-check-blocked', error: 'push per merge waits: CI is red at abc1234' };
+    expect(pulseAutoPush({ mode, state, now })).toEqual({ retry: false, line: 'Push: push per merge waits: CI is red at abc1234' });
   });
 
   it('an ok push prints nothing; a pending tip newer than the pushed one is taken along', () => {

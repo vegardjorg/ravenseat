@@ -17,7 +17,7 @@ import path from 'node:path';
 import { GATE, ORCH, project, registerTempCleanup, temporary } from '../../__tests__/helpers/gateEvidenceFlowProject';
 import { cleanEnv, runNode } from '../../__tests__/helpers/runNode';
 import { seedQueue } from '../../__tests__/helpers/seedQueue';
-import { pulseAutoPush, readStatus, runAutoPush, triggerAutoPush } from '../../../../plugin/scripts/orchestrator/cli/autoPush.mjs';
+import { localStops, pulseAutoPush, readStatus, runAutoPush, statusLineOf, triggerAutoPush, WAITS } from '../../../../plugin/scripts/orchestrator/cli/autoPush.mjs';
 
 /* eslint-disable @typescript-eslint/no-require-imports, @typescript-eslint/no-explicit-any */
 const QL = require('../../../../plugin/scripts/orchestrator/lib/queueLock.js') as any;
@@ -144,6 +144,50 @@ describe('PPM-2: the background push worker (runAutoPush)', () => {
     const r = runAutoPush({ root: p.repo, folder: p.folder, cfg: p.cfg, scan: clean, ciWatch: () => false });
     expect(r.last).toMatchObject({ status: 'blocked', reason: 'merge-hold' });
     expect(p.remoteHead()).toBe(before);
+  }, 60_000);
+
+  it('PPM-2 r1 M1: an open CI red (JAM-2) sends nothing: a push-check wait, and the block lifts once the red is gone', () => {
+    const p = setup();
+    const before = p.remoteHead();
+    const tip = p.commit();
+    const ciFile = path.join(p.folder, 'ci-health.json');
+    fs.writeFileSync(ciFile, JSON.stringify({ current: { sha: tip, status: 'red', fix_task: 'CI-abc1234', at: new Date().toISOString() }, history: [] }));
+    const scan = vi.fn(clean);
+    const r = runAutoPush({ root: p.repo, folder: p.folder, cfg: p.cfg, scan, ciWatch: () => false });
+    expect(r.last).toMatchObject({ status: 'blocked', reason: WAITS });
+    expect(r.last.error).toMatch(/^push per merge waits: .*CI is red/);
+    expect(statusLineOf(readStatus(p.folder))).toMatch(/^Push: push per merge waits: /);
+    expect(scan).not.toHaveBeenCalled();
+    expect(p.remoteHead()).toBe(before);
+    expect(localStops({ cfg: p.cfg, folder: p.folder, head: tip, root: p.repo }).stop).toMatchObject({ reason: WAITS });
+    fs.rmSync(ciFile);
+    expect(localStops({ cfg: p.cfg, folder: p.folder, head: tip, root: p.repo }).stop).toBeNull();
+  }, 60_000);
+
+  it('PPM-2 r1 M1: a red pre-push run (push.ciProof with push.prepush) sends nothing, as push-check refuses it', () => {
+    const p = setup({ mode: 'per-merge', ciProof: true, prepush: 'npm run lint', fullGateAsk: false });
+    const before = p.remoteHead();
+    const tip = p.commit();
+    fs.writeFileSync(path.join(p.folder, 'prepush-evidence.json'), JSON.stringify({ v: 1, sha: tip, ok: false, exit: 1, command: 'npm run lint', startedAt: new Date().toISOString(), sec: 3 }));
+    const r = runAutoPush({ root: p.repo, folder: p.folder, cfg: p.cfg, scan: clean, ciWatch: () => false });
+    expect(r.last).toMatchObject({ status: 'blocked', reason: WAITS });
+    expect(r.last.error).toMatch(/pre-push/);
+    expect(p.remoteHead()).toBe(before);
+  }, 60_000);
+
+  it('PPM-2 r1 M2: a scan that throws is a failed push with its reason, never a pushing state left behind', () => {
+    const p = setup();
+    const before = p.remoteHead();
+    p.commit();
+    const scan = () => {
+      throw new Error('scanner crashed');
+    };
+    const r = runAutoPush({ root: p.repo, folder: p.folder, cfg: p.cfg, scan, ciWatch: () => false });
+    expect(r.last).toMatchObject({ status: 'failed', reason: 'scan', attempts: 1 });
+    expect(readStatus(p.folder)).toMatchObject({ status: 'failed', reason: 'scan' });
+    expect(readStatus(p.folder)?.error).toMatch(/scanner crashed/);
+    expect(p.remoteHead()).toBe(before);
+    expect(QL.holderToken(QL.readState(path.join(p.folder, '.pushLock')))).toBeNull();
   }, 60_000);
 
   it('a remote that is ahead fails only the push: blocked remote-ahead, the paused line, no throw', () => {

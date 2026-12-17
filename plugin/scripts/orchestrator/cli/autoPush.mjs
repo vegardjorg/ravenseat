@@ -9,11 +9,13 @@
 //   triggerAutoPush  after a merge: nothing in modes owner and threshold; the push lock busy leaves the tip pending in
 //                    push-async.json for the running push; else one detached, hidden worker. Never throws.
 //   runAutoPush      the worker: take .pushLock, read the real inputs (fetch, behind/ahead, secret scan of
-//                    <remote>/<base>..<base>, base health, merge holds), run exactly `git push <remote> <base>` (60 s cap),
+//                    <remote>/<base>..<base>, base health, merge holds, and push-check's own verdict through
+//                    localStops: JAM-2 CI red, the full gate, the pre-push run), run exactly `git push <remote> <base>` (60 s cap),
 //                    write push-async.json, one more round while the base moved (at most MAX_ROUNDS), release the lock,
 //                    and with push.ciWatch github start the existing CI watch.
-//   pulseAutoPush    the pulse's decision (pure): retry a failed push once its backoff is due, take a pending tip along,
-//                    and the one line it prints (only on a failure or a pause).
+//   pulseAutoPush    the pulse's decision (pure): retry a failed push once its backoff is due, a 'pushing' left by a
+//                    dead worker (lock free) and a block whose cause is gone, take a pending tip along, and the one line
+//                    it prints (only on a failure, a block or a pause).
 //
 // Security (reviewer-security): the worker pushes only baseBranch, by lib/autoPush.js pushArgs, read back by the push
 // guard's own parser (verifyPushArgs: never --force, --tags, --all or a delete); it runs only in the main tree, never in
@@ -157,13 +159,43 @@ export function triggerAutoPush({ cfg, folder, root, spawnImpl = spawn, env = pr
   }
 }
 
-/** The facts shouldAutoPush reads, from git, the data folder and the scan. */
-function readInputs({ root, folder, cfg, base, remote, head, scan }) {
+/** The state reason of a per-merge push that waits on push-check's own verdict (CI red, the full gate, the pre-push run). */
+export const WAITS = 'push-check-blocked';
+/** Block reasons the pulse retries once their cause is gone (a secret, a remote ahead or an unsafe push need a hand). */
+const LIFTABLE = new Set(['merge-hold', 'base-red', WAITS]);
+
+/** A git reader for lib/gateEvidence.js pushProof: stdout, or null on a failure. */
+const gitReader = (root) => (args) => {
+  const r = gitIn(root, args);
+  return r.ok ? r.out : null;
+};
+
+/**
+ * push-check's own blockers beyond the batch texts, in one place so push-check and the per-merge push cannot drift:
+ * JAM-2's open CI red (lib/baseHealth.js ciPushBlockIn) and the pre-push run (lib/prepushEvidence.js check, on the same
+ * push proof). Reads files only. Used by push-check.mjs and localStops.
+ * @returns {{ ciBlock: object|null, prepush: { blocked: boolean, text: string|null }, texts: string[] }}
+ */
+export function pushCheckBlocks({ cfg, folder, sha, proof = null }) {
+  const ciBlock = require('../lib/baseHealth.js').ciPushBlockIn(folder);
+  const prepush = require('../lib/prepushEvidence.js').check({ cfg, folder, sha, proof });
+  return { ciBlock, prepush, texts: [...(ciBlock ? [ciBlock.text] : []), ...(prepush.blocked ? [prepush.text] : [])] };
+}
+
+/**
+ * The stops that need no network, first no wins: a merge hold, a red base (lib/autoPush.js shouldAutoPush), then
+ * push-check's own verdict (lib/pushBatch.js batchVerdict on the full gate proof and pushCheckBlocks, as push-check
+ * prints it): BLOCKED there is a wait with reason WAITS and the text "push per merge waits: <why>". The worker reads it
+ * before the fetch, the pulse to see whether a block is lifted. An unreadable queue fails closed (merge-hold).
+ * @returns {{ pre: object, stop: { push: false, reason: string, text: string }|null }}
+ */
+export function localStops({ cfg, folder, head, root }) {
   const fs = require('node:fs');
+  const PB = require('../lib/pushBatch.js');
   let mergeHold = true; // an unreadable queue fails closed
   try {
     const q = JSON.parse(fs.readFileSync(path.join(folder, 'queue.json'), 'utf8'));
-    const holds = require('../lib/pushBatch.js').openMergeHolds(q);
+    const holds = PB.openMergeHolds(q);
     const paused = require('../lib/queueLogic.js').mergeHoldOf?.(q);
     mergeHold = paused ? [...holds, 'merge_hold'] : holds;
   } catch {
@@ -175,7 +207,35 @@ function readInputs({ root, folder, cfg, base, remote, head, scan }) {
   const baseHealth = health?.current?.status === 'red' ? 'red' : BH.verdict(health, head);
   const pre = { mode: AP.MODE, mergeHold, baseHealth };
   const early = AP.shouldAutoPush({ ...pre, secretHits: 0, behind: 0, ahead: 1 });
-  if (!early.push) return { ...pre, early };
+  if (!early.push) return { pre, stop: early };
+  // No gh here: the background push never asks GitHub (a CI proof counts once push-check has read it).
+  const proof = require('../lib/gateEvidence.js').pushProof({ folder, sha: head, cfg, git: gitReader(root) });
+  const blocks = pushCheckBlocks({ cfg, folder, sha: head, proof });
+  const v = PB.batchVerdict({
+    batch: { taskCount: 1, firstParent: 1, tip: head },
+    setup: PB.pushSetup(cfg),
+    health: baseHealth,
+    fullGate: proof?.verdict ?? 'missing',
+    blocked: blocks.texts,
+    deltaBase: proof?.deltaBase ?? null,
+    failing: proof?.failing ?? null,
+    ciProof: PB.ciProofOn(cfg),
+  });
+  if (v.verdict === 'BLOCKED') return { pre, stop: { push: false, reason: WAITS, text: `push per merge waits: ${v.reason}` } };
+  return { pre, stop: null };
+}
+
+/** The one status line: lib/autoPush.js statusLine, and a WAITS block with its own reason (push-check and the pulse). */
+export function statusLineOf(state) {
+  if (state && typeof state === 'object' && state.status === 'blocked' && state.reason === WAITS)
+    return `Push: ${typeof state.error === 'string' && state.error ? state.error : 'push per merge waits: see push-check'}`;
+  return AP.statusLine(state);
+}
+
+/** The facts shouldAutoPush reads, from git, the data folder and the scan. */
+function readInputs({ root, folder, cfg, base, remote, head, scan }) {
+  const { pre, stop } = localStops({ cfg, folder, head, root });
+  if (stop) return { ...pre, early: stop };
   const fetch = gitIn(root, ['fetch', '--quiet', '--no-tags', remote, base], PUSH_TIMEOUT_MS);
   if (!fetch.ok) return { ...pre, fetchError: cleanError(fetch.timedOut ? `git fetch took over ${PUSH_TIMEOUT_MS / 1000} s` : fetch.err) };
   const tracking = `refs/remotes/${remote}/${base}`;
@@ -185,7 +245,13 @@ function readInputs({ root, folder, cfg, base, remote, head, scan }) {
   const ahead = remoteSha ? countOf(root, `${tracking}..${head}`) : null;
   let secretHits = 0;
   if (cfg.secretScan?.enabled !== false && remoteSha) {
-    const r = scan({ cwd: root, remote, branch: base, source: head, setup: cfg.secretScan });
+    let r;
+    try {
+      r = scan({ cwd: root, remote, branch: base, source: head, setup: cfg.secretScan });
+    } catch (e) {
+      // A scan that throws is a failed push with its reason (retried by the pulse), never a 'pushing' left behind.
+      return { ...pre, scanError: cleanError(`the secret scan failed: ${String(e?.message ?? e)}`) };
+    }
     secretHits = r?.incomplete ? null : (r?.hits ?? null);
   }
   return { ...pre, behind, ahead, secretHits, remoteSha };
@@ -209,8 +275,8 @@ function pushRound({ root, folder, cfg, base, remote, scan, now }) {
   writeStatus(folder, { status: 'pushing', sha: head, at });
   const x = readInputs({ root, folder, cfg, base, remote, head, scan });
   const remoteSha = () => shaOf(root, `refs/remotes/${remote}/${base}`);
-  if (x.fetchError) {
-    const s = { status: 'failed', sha: head, at, reason: 'fetch', error: x.fetchError, attempts: (prev.attempts ?? 0) + 1, remote_sha: remoteSha() };
+  if (x.fetchError || x.scanError) {
+    const s = { status: 'failed', sha: head, at, reason: x.fetchError ? 'fetch' : 'scan', error: x.fetchError ?? x.scanError, attempts: (prev.attempts ?? 0) + 1, remote_sha: remoteSha() };
     writeStatus(folder, s);
     return s;
   }
@@ -274,7 +340,14 @@ export function runAutoPush({ root, folder, cfg, scan = defaultScan, now = Date.
     }
     try {
       for (;;) {
-        last = pushRound({ root, folder, cfg, base, remote, scan, now });
+        try {
+          last = pushRound({ root, folder, cfg, base, remote, scan, now });
+        } catch (e) {
+          // Never a 'pushing' left behind: an unexpected error is a failed round the pulse retries after its backoff.
+          const prev = readStatus(folder) ?? {};
+          last = { status: 'failed', sha: prev.sha ?? null, at: new Date(now()).toISOString(), reason: 'error', error: cleanError(String(e?.message ?? e)), attempts: (prev.attempts ?? 0) + 1 };
+          writeStatus(folder, last);
+        }
         rounds += 1;
         if (last.status !== 'ok') break;
         const plan = AP.coalescePlan({ pendingTip: shaOf(root, `refs/heads/${base}`), pushedSha: last.sha, rounds });
@@ -310,13 +383,17 @@ function startCiWatch({ cfg, root, sha }) {
 
 /**
  * The pulse's part (pure): retry a failed push once lib/autoPush.js backoffDue says so, take a pending tip along when no
- * push runs, and the one line to print, only on a failure or a pause (an ok or a running push prints nothing).
- * @param {{ mode: string, state: object|null, lockBusy?: boolean, now?: number }} x
+ * push runs, retry a 'pushing' state with the push lock free (a worker that died mid-round: the worker holds the lock
+ * whenever it writes 'pushing') and a block whose cause is gone (`lifted`, the pulse's localStops read; only merge-hold,
+ * base-red and WAITS), and the one line to print, only on a failure, a block or a pause (an ok or a running push prints
+ * nothing).
+ * @param {{ mode: string, state: object|null, lockBusy?: boolean, lifted?: boolean, now?: number }} x
  * @returns {{ retry: boolean, line: string|null }}
  */
-export function pulseAutoPush({ mode, state, lockBusy: busy = false, now = Date.now() }) {
+export function pulseAutoPush({ mode, state, lockBusy: busy = false, lifted = false, now = Date.now() }) {
   if (mode !== AP.MODE || !state || typeof state !== 'object') return { retry: false, line: null };
-  if (busy || state.status === 'pushing') return { retry: false, line: null };
+  if (busy) return { retry: false, line: null };
+  if (state.status === 'pushing') return { retry: true, line: 'Push: the last background push stopped mid-round (no push lock held), retrying now.' };
   const pending = typeof state.pending_tip === 'string' && state.pending_tip !== state.sha;
   if (state.status === 'failed') {
     const b = AP.backoffDue({ attempts: state.attempts ?? 0, lastAt: state.at, now });
@@ -324,14 +401,28 @@ export function pulseAutoPush({ mode, state, lockBusy: busy = false, now = Date.
     if (b.due) return { retry: true, line: `Push: failed (failure ${state.attempts ?? 1} of ${AP.MAX_FAILURES}), retrying now.` };
     return { retry: false, line: `${AP.statusLine(state)} in ${Math.ceil(b.waitMs / 60_000)} min.` };
   }
-  if (state.status === 'blocked') return { retry: false, line: AP.statusLine(state) };
+  if (state.status === 'blocked') {
+    if (lifted === true && LIFTABLE.has(state.reason)) return { retry: true, line: `Push: the block (${state.reason}) is lifted, retrying now.` };
+    return { retry: false, line: statusLineOf(state) };
+  }
   return { retry: state.status === 'ok' && pending, line: null };
+}
+
+/** Is the cause of a liftable block gone? The same localStops the worker reads; false on any doubt. */
+function blockLifted({ cfg, folder, root, state }) {
+  if (state?.status !== 'blocked' || !LIFTABLE.has(state.reason)) return false;
+  const head = shaOf(root, `refs/heads/${cfg.baseBranch}`);
+  if (!head) return false;
+  return localStops({ cfg, folder, head, root }).stop === null;
 }
 
 /** The pulse's call: read the state, decide, start the worker on a retry. Returns the line or null. Never throws. */
 export function pulseRetry({ cfg, folder, root }) {
   try {
-    const d = pulseAutoPush({ mode: modeOf(cfg), state: readStatus(folder), lockBusy: lockBusy(folder) });
+    const state = readStatus(folder);
+    const mode = modeOf(cfg);
+    const lifted = mode === AP.MODE && blockLifted({ cfg, folder, root, state });
+    const d = pulseAutoPush({ mode, state, lockBusy: lockBusy(folder), lifted });
     if (d.retry) triggerAutoPush({ cfg, folder, root });
     return d.line;
   } catch {

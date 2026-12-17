@@ -108,7 +108,6 @@ if (BH.ciRedOpenIn(dataFolder())) {
     // error-ignored: the CI red stays as recorded, and the verdict below says so
   }
 }
-const ciBlock = BH.ciPushBlockIn(dataFolder());
 
 const sha = (ref) =>
   String(git(['rev-parse', '-q', '--verify', `${ref}^{commit}`]) ?? '').trim() || null;
@@ -187,16 +186,20 @@ try {
 }
 // CIPROOF-PREPUSH-1: the same PROOF the push guard passes, so a green full or CI proof covers the pre-push run and a
 // missing one is the only next step (never two proofs of one tip).
-const PREPUSH = require('./lib/prepushEvidence.js').check({ cfg: K, folder: dataFolder(), sha: toSha, proof: PROOF });
-// PPM-2: the background push of push mode per-merge (push-async.json, lib/autoPush.js statusLine): one line, display
-// only; the board's Push: line reads this verdict.
-const AUTO_PUSH_STATE = (await import('./cli/autoPush.mjs')).readStatus(dataFolder());
-const AUTO_PUSH_LINE = require('./lib/autoPush.js').statusLine(AUTO_PUSH_STATE);
+// PPM-2 r1: JAM-2's CI red and the pre-push run come from cli/autoPush.mjs pushCheckBlocks, the list the per-merge
+// background push also reads (localStops), so the two can never drift.
+const AUTO_PUSH = await import('./cli/autoPush.mjs');
+const STOPS = AUTO_PUSH.pushCheckBlocks({ cfg: K, folder: dataFolder(), sha: toSha, proof: PROOF });
+const ciBlock = STOPS.ciBlock;
+const PREPUSH = STOPS.prepush;
+// PPM-2: the background push of push mode per-merge (push-async.json, statusLineOf: a wait on this verdict says
+// "push per merge waits: <why>"): one line, display only; the board's Push: line reads this verdict.
+const AUTO_PUSH_STATE = AUTO_PUSH.readStatus(dataFolder());
+const AUTO_PUSH_LINE = AUTO_PUSH.statusLineOf(AUTO_PUSH_STATE);
 const blocked = [
   ...PB.blockedTexts({ external: plan.externalOnes.length, behind: back, from: FROM, to: TO, mode: SETUP.mode, mergeHolds }),
   // JAM-2: a red CI stops the push (not the merges) until its fix task is merged or a newer run is green.
-  ...(ciBlock ? [ciBlock.text] : []),
-  ...(PREPUSH.blocked ? [PREPUSH.text] : []),
+  ...STOPS.texts,
 ];
 // dp1 r1 #9: when only the delta run is missing, BLOCKED names `gates --delta` (PROOF.deltaBase).
 // rf1: a red full run's failing test files go into the hint, with the narrow next step.
