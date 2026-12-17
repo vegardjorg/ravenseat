@@ -126,7 +126,9 @@ function spendOwnerLine(folder, key) {
     SPENT_NOW.push(file);
     return true;
   } catch {
-    return false; // error-ignored: spent already (EEXIST) or not writable; no pass, the question stays
+    // error-ignored: spent already (EEXIST, also the loser of two parallel calls) or not writable; no pass.
+    // OWNER-SPENT-DENY-1: a call that would keep a dialog gets the batched decide deny (ownerCall.js ownerLineSpentDeny).
+    return false;
   }
 }
 

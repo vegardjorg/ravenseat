@@ -530,7 +530,8 @@ describe('OWNER-GRANT-LINE-1: an owner line that names the task and every file i
 
   it('a stale line or a spent line still asks; a missing --owner-said runs on the newest line (LOCK-GUARD-1)', () => {
     expect(AA.overrideFinding(edit(FILE), on('nei'))?.decision).toBe('ask');
-    expect(AA.overrideFinding(edit(FILE), on(LINE, () => false))?.decision).toBe('ask');
+    // OWNER-SPENT-DENY-1: a spent line is a deny that names one batched decide, never a dialog, never a pass.
+    expect(AA.overrideFinding(edit(FILE), on(LINE, () => false))?.decision).toBe('deny');
     expect(AA.overrideFinding(`${R} edit PUSH-CHAT-1 --add-files ${FILE} --by owner`, on(LINE))).toBeNull();
   });
 
@@ -2763,8 +2764,8 @@ describe('OWNER-LINE-LLM-1: plain-language owner lines pass with the orchestrato
       expect(grant('T-1', 'plugin/hooks/hooks.json', "T-1: yes because 'ja'")?.decision).toBe('ask');
       // Naming the file (path or file name, any case) passes; a second grant for T-1 on the same line is spent.
       expect(grant('T-1', 'plugin/hooks/hooks.json', "T-1: yes, grant plugin/hooks/hooks.json because 'ja'")).toBeNull();
-      // LOCK-GUARD-1: a spent line on a protected grant keeps the one dialog (no deny, no silent pass).
-      expect(grant('T-1', 'CLAUDE.md', "T-1: yes, grant claude.md because 'ja'")?.decision).toBe('ask');
+      // OWNER-SPENT-DENY-1: a spent line on a protected grant is a deny naming one batched decide (no dialog, no pass).
+      expect(grant('T-1', 'CLAUDE.md', "T-1: yes, grant claude.md because 'ja'")?.decision).toBe('deny');
       // Another task on the same line is its own grant; only the protected file needs naming.
       expect(grant('T-3', 'CLAUDE.md,src/a.js', "T-3: yes, grant CLAUDE.md because 'ja'")).toBeNull();
       // A reading about another task, a reading naming one of two task ids, or a glob: the dialog stays.

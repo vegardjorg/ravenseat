@@ -281,7 +281,40 @@ function chatCall(call, o, protectedPaths = []) {
   }
 }
 
+/** OWNER-SPENT-DENY-1: the longest owner line the batched decide in the deny quotes. */
+const SPENT_LINE_MAX = 200;
+
+/**
+ * OWNER-SPENT-DENY-1 (FR-90, owner 17.12 NO-DIALOG-1): the deny for owner calls whose owner line already gave its one
+ * pass (a spent record, or the EEXIST loser of a parallel call) and that would otherwise keep a dialog. It keeps a
+ * dialog away from the owner; the call does not run. The reason names ONE batched decide for every answer of the line,
+ * or a new owner line. calls: the denied calls; line: the owner line ({ text }). Never throws.
+ */
+function ownerLineSpentDeny(calls, line) {
+  let ids = [];
+  try {
+    for (const call of calls ?? []) {
+      const c = callIds(call);
+      if (!c.unreadable) ids.push(...c.ids.map((id) => String(id).toUpperCase()));
+    }
+  } catch {
+    ids = []; // error-ignored: the reason keeps the placeholder
+  }
+  ids = [...new Set(ids)];
+  const said = ownerLineKey(String(line?.text ?? '').replace(/["`$\\]/g, ' ')).slice(0, SPENT_LINE_MAX) || '<the owner line>';
+  const idList = ids.length ? ids.join(',') : '<nr list or ids>';
+  return {
+    decision: 'deny', // refusal: owner-line-one-pass
+    rule: 'owner-line-one-pass',
+    reason:
+      `OWNER LINE: this owner line already gave its one pass to an earlier owner call, so the call did not run and no dialog was raised. ` +
+      `Put every answer for this owner line in ONE call: \`${NAMES.CLI_NAME} decide --apply-recommended --ids "${idList}" --by owner --owner-said "${said}"\` ` +
+      '(every id the line answers in the list), or wait for a new owner line. Never run the calls one per id on the same line.',
+  };
+}
+
 module.exports = {
+  ownerLineSpentDeny,
   bareOwnerLine,
   callKey,
   variantKey,

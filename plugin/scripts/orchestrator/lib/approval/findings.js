@@ -14,7 +14,7 @@ const { CHAT_PATH_NOTE } = require('./awayBridge.js');
 const { callIds, readingCovers, lineNamesCall, assentNamesCall } = require('./ownerLine.js');
 const { assentMode, ASSENT_KEEP_MS, looseAssentNamesCall, lineMode } = require('./assent.js');
 const { grantText, GRANT_TOKEN, ALWAYS_RULES, QUEUE_WORK_TOKEN, queueWorkNote, coveringGroup, answerGroup, keptRule, trustCall, unsafeNeighbour, bulkDecideBlocked, recommendedOwnerCall, grantDialogOn, GRANT_DIALOG_NOTE } = require('./grants.js');
-const { bareOwnerLine, callKey, variantKey, ownerLineFrom, spendOnce, recordedOwnerAnswer, addOnly, protectedGrant, questionGrantFiles, questionGrantMarked, lineOwnerCall, chatCall } = require('./ownerCall.js');
+const { bareOwnerLine, callKey, variantKey, ownerLineFrom, spendOnce, recordedOwnerAnswer, addOnly, protectedGrant, questionGrantFiles, questionGrantMarked, lineOwnerCall, chatCall, ownerLineSpentDeny } = require('./ownerCall.js');
 const { ownerLineNote, callShown } = require('./lineNotes.js');
 const { autoSaidRecord, unverifiedSaidRecord, chatApplied } = require('./spend.js');
 
@@ -601,7 +601,9 @@ function findingOf(
   cleanOnly = false,
 ) {
   const oldCalls = [];
-  const read = SC.commandList(String(command ?? ''));
+  const spentCalls = []; // OWNER-SPENT-DENY-1
+  let spentLine = null;
+  const read =SC.commandList(String(command ?? ''));
   const grantDialog = grantDialogOn(protectedGrantDialog);
   const loose = assentMode(ownerAssent) === 'loose';
   let grantNote = false;
@@ -747,6 +749,14 @@ function findingOf(
         pass(null);
         continue;
       }
+      // OWNER-SPENT-DENY-1 (FR-90, owner 17.12 NO-DIALOG-1): the line named the call but already gave its one pass (a
+      // spent record, or the EEXIST loser of a parallel call), and the call would keep a dialog: a deny that names one
+      // batched decide instead. It never passes. approvals.ownerLine ask keeps the dialog the owner chose.
+      if (named && line && !used.has(key) && spent.get(key) === false && modeOf(ownerLineMode) !== 'ask') {
+        spentCalls.push(call);
+        spentLine = spentLine ?? line;
+        continue;
+      }
       // OWNER-LINE-3: a line owner call that the line cannot pass (strict, the default); approvals.ownerLine ask keeps
       // the dialog below. LOCK-GUARD-1 (owner and orchestrator 17.12: an owner-line deny aimed at the main session is a
       // lock; only the irreversible may refuse): a stale, spent or unnamed call runs with a note that names it; no line at
@@ -789,6 +799,7 @@ function findingOf(
     texts.push(o.rule === 'outbound-github' ? outboundText(call, o, outboundPreview) : callText(call, o, tip, answersOf, opsOf));
   }
   if (oldCalls.length) return ownerLineOldDeny(oldCalls, now);
+  if (spentCalls.length) return ownerLineSpentDeny(spentCalls, spentLine);
   if (!outboundOnly && boardApi(command, boardPort)) {
     rule = rule ?? 'override-board-api';
     chatAll = false;

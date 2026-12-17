@@ -99,6 +99,13 @@ const REFUSALS = Object.freeze([
     irreversible: false,
   },
   {
+    key: 'owner-line-one-pass',
+    file: 'plugin/scripts/orchestrator/lib/approval/ownerCall.js',
+    why: 'an owner call whose owner line already gave its one pass and would keep a dialog: the reason names one batched decide --apply-recommended for every answer of the line, or a new owner line',
+    aim: 'dialog',
+    irreversible: false,
+  },
+  {
     key: 'time-budget',
     file: 'plugin/scripts/orchestrator/lib/approval/findings.js',
     why: 'the push guard ran out of time on a line that is not critical-shaped: nothing ran, the reason says to run it again',
