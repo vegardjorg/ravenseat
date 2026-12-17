@@ -398,4 +398,26 @@ describe('checkBaselinesAtMerge (the merge step, with a fake git)', () => {
     }
     expect(exits).toEqual([4, 4, 4, 4, 4]);
   });
+
+  it('AUD-B6-3: raises() is the non-exiting core: a raised baseline is reported, an unchanged or lowered one is not, nothing printed', () => {
+    const q = quiet();
+    let raised;
+    let same;
+    let lowered;
+    let failed;
+    try {
+      raised = RM.raises({ tip: 'tip', base: 'refs/heads/main', git: fakeGit(text({ ...BASE, 'a/queueDecide.test.ts': 8 })) });
+      same = RM.raises({ tip: 'tip', git: fakeGit(text(BASE)) });
+      lowered = RM.raises({ tip: 'tip', git: fakeGit(text({ ...BASE, 'a/queueDecide.test.ts': 3 })) });
+      failed = RM.raises({ tip: 'tip', git: () => ({ status: 128, stdout: '' }) });
+    } finally {
+      q.restore();
+    }
+    expect(raised).toEqual([{ path: BL, raises: [expect.stringMatching(/queueDecide/)] }]);
+    expect(same).toEqual([]);
+    expect(lowered).toEqual([]);
+    // Fails closed as the merge step does: a diff git cannot give is a stop with the reason.
+    expect(failed[0].raises[0]).toMatch(/git diff HEAD\.\.\.tip failed/);
+    expect(q.lines).toEqual([]);
+  });
 });

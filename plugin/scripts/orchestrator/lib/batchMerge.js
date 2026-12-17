@@ -1442,6 +1442,20 @@ function autoInline(env) {
 const pidAlive = (pid) => require('./pidIdentity.js').pidAlive(pid);
 
 /**
+ * AUD-B6-3 (audit bolk 6, 2.6): whether the run a lock names is still that run: lib/pidIdentity.js holderAlive with
+ * the lock's `started` (its take time; an older lock without it: `at`, which only moves forward on a refresh by the
+ * holder itself). A live pid that started after it (a reused pid, read where that is cheap) or a holder from before the
+ * last boot is dead, so the lock is taken over without waiting AUTO_STALE_MS. No lock (a temp file's pid): the pid only.
+ * `identity`: holderAlive's injected options (tests).
+ */
+function lockAlive(pid, lock = null, identity = {}) {
+  return require('./pidIdentity.js').holderAlive({ pid, started: lock?.started ?? lock?.at ?? null }, identity);
+}
+
+/** The alive(pid, lock) a lock reader uses: the caller's own (tests), else lockAlive with `identity`. */
+const aliveOf = (alive, identity) => (typeof alive === 'function' ? alive : (pid, lock) => lockAlive(pid, lock, identity ?? {}));
+
+/**
  * The lock file: the auto batch's (AUTO_LOCK) by default; `name` BATCH_RUN_LOCK is the one-batch-at-a-time lock of
  * `merge --batch` itself (cicd-RV9), with the same create, stale and release rules.
  */
@@ -1458,18 +1472,19 @@ function lockHolder(text, mtime, { now, alive }) {
   if (!lock || typeof lock !== 'object') return now - mtime < AUTO_FRESH_MS ? { pid: null, at: null, key: null } : null;
   const at = Date.parse(lock.at ?? '');
   if (!Number.isFinite(at) || now - at > AUTO_STALE_MS) return null;
-  return alive(lock.pid) ? { pid: lock.pid, at: lock.at, key: lock.key ?? null } : null;
+  return alive(lock.pid, lock) ? { pid: lock.pid, at: lock.at, key: lock.key ?? null } : null;
 }
 
 /**
  * The lock of a run that holds it, or null: no file, a dead pid, or older than AUTO_STALE_MS. A file that cannot be read
- * yet counts as held while it is under AUTO_FRESH_MS old (a run that has just created it).
+ * yet counts as held while it is under AUTO_FRESH_MS old (a run that has just created it). AUD-B6-3: alive is
+ * lockAlive (pid and start time) unless the caller gives `alive(pid, lock)`.
  * @returns {{ pid: number|null, at: string|null, key?: string|null }|null}
  */
-function readAutoLock(folder, { now = Date.now(), alive = pidAlive, name = AUTO_LOCK } = {}) {
+function readAutoLock(folder, { now = Date.now(), alive = null, identity = null, name = AUTO_LOCK } = {}) {
   const file = autoLockFile(folder, name);
   try {
-    return lockHolder(fs.readFileSync(file, 'utf8'), fs.statSync(file).mtimeMs, { now, alive });
+    return lockHolder(fs.readFileSync(file, 'utf8'), fs.statSync(file).mtimeMs, { now, alive: aliveOf(alive, { now, ...identity }) });
   } catch {
     return null; // no lock
   }
@@ -1575,9 +1590,12 @@ function sweepTemps(folder, names, { alive = pidAlive } = {}) {
  * (refreshAutoLock), so a takeover race costs at most the step under way. Temp files a killed run left are swept first.
  * @returns {{ ok: true }|{ ok: false, held: object|null, error?: string }}
  */
-function takeAutoLock(folder, { pid = process.pid, now = Date.now(), key = null, alive = pidAlive, name = AUTO_LOCK } = {}) {
+function takeAutoLock(folder, { pid = process.pid, now = Date.now(), key = null, alive: given = null, identity = null, name = AUTO_LOCK } = {}) {
   const file = autoLockFile(folder, name);
-  const body = JSON.stringify({ pid, at: new Date(now).toISOString(), key });
+  const alive = aliveOf(given, { now, ...identity });
+  // AUD-B6-3: `started` stays as taken (refreshAutoLock moves only `at`), the start time lockAlive checks a pid against.
+  const stamp = new Date(now).toISOString();
+  const body = JSON.stringify({ pid, at: stamp, started: stamp, key });
   sweepTemps(folder, [name, AUTO_MEMORY], { alive });
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
@@ -1619,6 +1637,45 @@ function refreshAutoLock(folder, { pid = process.pid, now = Date.now(), name = A
   } catch {
     return false; // error-ignored: no lock of ours to refresh
   }
+}
+
+/**
+ * AUD-B6-3 (audit bolk 6, 2.6): releases this pid's lock when the process exits (process.exit, a die, the end of the
+ * event loop), not only in a `finally` a process.exit skips, so the next run never waits on a lock nobody holds.
+ * releaseAutoLock removes only this pid's lock and never throws. Returns the off switch (removes the listener).
+ * `proc` (tests): an emitter with on/off, default process.
+ */
+function releaseOnExit(folder, { pid = process.pid, name = AUTO_LOCK, proc = process } = {}) {
+  const release = () => releaseAutoLock(folder, { pid, name });
+  proc.on('exit', release);
+  return () => proc.off('exit', release);
+}
+
+/**
+ * AUD-B6-3 (audit bolk 6, 2.2): the merge guard stop of a task whose tip raises a ratchet baseline (lib/ratchetMerge.js
+ * raises), or null. The task merges solo, where the solo merge's own check asks as today: no new refusal. Pure.
+ * @param {{ path: string }[]} raised
+ */
+function baselineStop(raised) {
+  if (!Array.isArray(raised) || !raised.length) return null;
+  return `it raises a ratchet baseline (${raised.slice(0, 3).map((r) => r.path).join(', ')}${raised.length > 3 ? ', ...' : ''}), the owner's call`;
+}
+
+/**
+ * AUD-B6-3 (audit bolk 6, 2.8): lands a green batch tip on the base. With the base checked out, through the shared
+ * fast-forward (cli/merge/mergeChecks.mjs fastForward: a time limit, and a retry on a lock or a busy index); else an
+ * update-ref from the base the batch was packed on (never over a moved base). { ok, why } (why: git's first line).
+ * @param {{ onBase: boolean, tip: string, baseRef: string, baseBefore: string }} x
+ * @param {{ fastForward: (sha: string) => { ok: boolean, why: string|null },
+ *   updateRef: (ref: string, sha: string, old: string) => { code: number, out?: string, err?: string } }} io
+ */
+function landBatchTip({ onBase, tip, baseRef, baseBefore }, { fastForward, updateRef }) {
+  if (onBase) {
+    const ff = fastForward(tip);
+    return { ok: ff?.ok === true, why: ff?.ok === true ? null : String(ff?.why ?? 'the fast-forward failed') };
+  }
+  const r = updateRef(baseRef, tip, baseBefore);
+  return { ok: r?.code === 0, why: r?.code === 0 ? null : String(r?.err || r?.out || 'update-ref failed').trim().split('\n')[0] };
 }
 
 /** The memory of the last start ({ key, at, ids }), or null. */
@@ -1880,6 +1937,11 @@ module.exports = {
   takeAutoLock,
   releaseAutoLock,
   refreshAutoLock,
+  // AUD-B6-3: the lock holder's identity, the release on exit, the baseline stop and the landing of the tip
+  lockAlive,
+  releaseOnExit,
+  baselineStop,
+  landBatchTip,
   readAutoMemory,
   writeAutoMemory,
   parsePlan,
