@@ -255,6 +255,52 @@ describe('queue.mjs cancel and edit --answer-json', () => {
     expect(find('E-1').approved).toBeUndefined();
   }, 60_000);
 
+  // AUD-B4-3: from a track worktree, --json cannot set the owner stamp, the fix-round record, the review items, the
+  // wiring, the blockers or the park state (a track could clear its own guards); the main session keeps every field.
+  it('edit --json from a track worktree refuses added_by and review_items; the main session sets them', async () => {
+    const q = readQueue();
+    q.tasks.push(task('TD-1', 'waiting', { review_items: [{ id: 'r1' }] } as unknown as Partial<Task>));
+    fs.writeFileSync(queueFile(), JSON.stringify(q, null, 2));
+    const wt = path.join(root, 'track-td');
+    fs.mkdirSync(wt);
+    const git = (...g: string[]) =>
+      new Promise<number | null>((done) => spawn('git', ['-c', 'user.name=t', '-c', 'user.email=t@t.invalid', ...g], { cwd: wt }).on('close', done));
+    expect(await git('init', '-q', '-b', 'queue/TD-1')).toBe(0);
+    expect(await git('commit', '-q', '--allow-empty', '-m', 'x')).toBe(0);
+    const inTrack = (json: string) =>
+      new Promise<{ status: number | null; out: string }>((done) => {
+        const p = spawn(process.execPath, [path.resolve(__dirname, '..', '..', '..', '..', 'plugin', 'scripts', 'orchestrator', 'queue.mjs'), 'edit', 'TD-1', '--json', json, '--by', 'TD-1'], { cwd: wt, env });
+        let out = '';
+        p.stdout.setEncoding('utf8').on('data', (d: string) => (out += d));
+        p.stderr.setEncoding('utf8').on('data', (d: string) => (out += d));
+        p.on('close', (status) => done({ status, out }));
+      });
+    const r = await inTrack('{"review_items":[],"added_by":"owner"}');
+    expect(r.status, r.out).toBe(1);
+    expect(r.out).toMatch(/track worktree .*cannot set added_by, review_items/);
+    expect(find('TD-1').review_items).toEqual([{ id: 'r1' }]);
+    expect(find('TD-1').added_by).toBeUndefined();
+    // A field a track may still set goes through from the worktree.
+    expect((await inTrack('{"value":3}')).status).toBe(0);
+    expect(find('TD-1').value).toBe(3);
+    // The main session keeps every field.
+    const m = await ravenseat('edit', 'TD-1', '--json', '{"review_items":[],"resumed":1}', '--by', 'orchestrator');
+    expect(m.status, m.stderr).toBe(0);
+    expect(find('TD-1').review_items).toEqual([]);
+    expect(find('TD-1').resumed).toBe(1);
+  }, 60_000);
+
+  // AUD-B4-3: --json is a set of fields; null, an array, a string or a number is refused for every caller.
+  it('edit --json that is not a plain object is refused and changes nothing', async () => {
+    const before = JSON.stringify(find('E-2'));
+    for (const bad of ['null', '[1,2]', '"x"', '5']) {
+      const r = await ravenseat('edit', 'E-2', '--json', bad, '--by', 'orchestrator');
+      expect(r.status, `${bad}: ${r.stdout}${r.stderr}`).toBe(1);
+      expect(r.stdout + r.stderr).toMatch(/--json must be an object/);
+    }
+    expect(JSON.stringify(find('E-2'))).toBe(before);
+  }, 60_000);
+
   // Owner 22.11 (rest1 question 2): edit-many run by the owner stamps edited_at like one owner edit; an agent's run, a
   // task the file leaves as it was and a run from a track worktree do not.
   it('edit-many by the owner stamps edited_at on the tasks it changed; another --by, a no-op and a track branch do not', async () => {
