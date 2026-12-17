@@ -463,6 +463,7 @@ const BLOCK_CODES = [
   { code: 'no-agent', text: 'marked running without an agent' },
   { code: 'silent', text: 'the agent went silent' },
   { code: 'secret-found', text: 'receive found a possible secret in the track\'s commits' },
+  { code: 'user-hook', text: 'your own before.merge hook stopped the merge (hooks in queue.config.json)' },
   { code: 'other', text: 'something else (say what in the note)' },
 ];
 const BLOCK_NOTE_MAX = 200;

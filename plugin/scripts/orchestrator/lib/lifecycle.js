@@ -121,4 +121,264 @@ function pulse(live, startState = {}, deps = {}) {
   }
 }
 
-module.exports = { STATE_FILE, PUSHED_KEEP, emit, pushed, pulse };
+// ---- The synchronous events (HOOKS-2, owner 17.12) ----------------------------------------------------------------
+// before.merge and worktree.created run inside a step and may STOP it (never approve or widen anything: approval powers
+// come with HOOKS-3's declared may list). task.added only notes: its note is stored quoted on the task for the owner
+// (board and add output) and never reaches a mission or an agent prompt; a block or any other key is ignored with one line.
+// Crash, timeout, junk or a refused script: required false gives one warning line and the step goes on; required true
+// stops it with "your hook <cmd> did not answer". The call sites are WIRE lines in merge-track.mjs (after the merge guard,
+// before git merge), cli/merge/afterMerge.mjs (the block code user-hook), prepare-track.mjs (after links, copies and
+// the branch) and cli/tasks.mjs (after the add is written). Tested in tests/orchestrator/lib/__tests__/userHooksSync.test.ts.
+
+/** The events that run inside a step and are waited for. */
+const SYNC_EVENTS = Object.freeze(['worktree.created', 'task.added', 'before.merge']);
+/** The line merge-track prints on a hook stop; afterMerge reads it to tell it from the merge guard (same exit 4). */
+const HOOK_STOP_MARK = 'USER HOOK:';
+/** The marker in a worktree's own git dir: worktree.created ran there (it runs once per worktree). */
+const CREATED_MARK = 'ravenseat-worktree-created';
+
+/** The hook as the owner set it, for lines: the cmd joined with spaces. */
+const shownCmd = (entry) => (Array.isArray(entry?.cmd) ? entry.cmd.join(' ') : String(entry?.name ?? '?'));
+
+/** Why a run gave no answer, in a few words, or null when it answered. */
+function failWhy(r) {
+  if (r.refused) return `refused: ${r.refused}`;
+  if (r.timedOut) return 'timeout';
+  if (r.junk) return 'its output was not one JSON object';
+  if (r.exit !== 0) return `crashed, exit ${r.exit ?? '?'}`;
+  return null;
+}
+
+/** The block reason in a hook's stdout (one JSON object with a non-empty string `block`), cleaned; else null. */
+function blockOf(stdout) {
+  const text = typeof stdout === 'string' ? stdout.trim() : '';
+  if (!text) return null;
+  try {
+    const obj = require('./clients/jsonAnswer.cjs').parseObject(text, { maxBytes: UH.ANSWER_MAX_BYTES });
+    return typeof obj.block === 'string' && obj.block.trim() ? UH.cleanNote(obj.block) || '(no reason given)' : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The argv with the script named by an absolute, checked path: for a run whose cwd is not the project root (a new
+ * worktree), so the trusted file in the main tree runs, never a copy a track could have written in the worktree.
+ */
+function withRootScript(argv, root) {
+  const script = UH.scriptArg(argv);
+  if (!script) return argv;
+  const at = argv[0] === script ? 0 : argv.indexOf(script, 1);
+  const real = require('./clients/trust.cjs').trustedProjectPath(script, root);
+  if (at < 0 || !real) return argv;
+  return argv.map((x, i) => (i === at ? real : x));
+}
+
+/**
+ * Runs the hooks of one synchronous event, one after the other, and waits for each (the timeout bounds it). One
+ * hooks.log row per run. Stops at the first stop. Never throws.
+ * @param {string} event worktree.created, task.added or before.merge
+ * @param {{ task?: object }} data
+ * @param {{ cfg?: object, root?: string, folder?: string, run?: Function, env?: object, cwd?: string, now?: () => number }} [deps]
+ *   cwd: where the hook runs (default the project root); run: doneCheck.js runDoneWhen (tests swap it)
+ * @returns {{ ran: number, stop: string|null, warnings: string[], notes: { hook: string, note: string }[], ignored: string[] }}
+ */
+function runSync(event, data = {}, deps = {}) {
+  const out = { ran: 0, stop: null, warnings: [], notes: [], ignored: [] };
+  try {
+    if (!SYNC_EVENTS.includes(event)) return out;
+    const pre = deps.cfg ?? require('./queueConfig.js').config();
+    const hooks = hooksFor(pre, [event]);
+    if (!hooks) return out;
+    const { cfg, root, folder } = env({ ...deps, cfg: pre });
+    const payload = UH.buildPayload(event, { projectRoot: root, baseBranch: cfg.baseBranch, task: data.task ?? null });
+    const now = deps.now ?? Date.now;
+    const elsewhere = typeof deps.cwd === 'string' && deps.cwd && path.resolve(deps.cwd) !== path.resolve(root);
+    for (const entry of hooks[event]) {
+      let raw = null;
+      const realRun = deps.run ?? require('./doneCheck.js').runDoneWhen;
+      const run = (o) => {
+        raw = realRun(elsewhere ? { ...o, argv: withRootScript(o.argv, root), cwd: deps.cwd } : o);
+        return raw;
+      };
+      const r = UH.runHook(event, payload, { entry, root, run, env: deps.env ?? process.env });
+      if (folder) UH.appendLog(folder, UH.logRow(r, now()));
+      out.ran += 1;
+      const cmd = shownCmd(entry);
+      if (r.note) out.notes.push({ hook: r.hook, note: r.note });
+      const block = r.refused || r.timedOut ? null : blockOf(raw?.stdout);
+      if (event === 'task.added') {
+        const keys = [...new Set([...(block ? ['block'] : []), ...(r.ignored ?? [])])];
+        if (keys.length) out.ignored.push(`NOTE your hook ${cmd} answered ${keys.join(', ')} on task.added: ignored (task.added only takes a note; it never changes the task).`);
+        const why = failWhy(r);
+        if (why) out.warnings.push(`WARNING your hook ${cmd} did not answer on task.added (${why}); the task is added.`);
+        continue;
+      }
+      if (block) {
+        out.stop = `blocked by your hook ${cmd}: "${block}"`;
+        break;
+      }
+      const why = failWhy(r);
+      if (!why) continue;
+      if (entry.required) {
+        out.stop = `your hook ${cmd} did not answer (${why}; required is true)`;
+        break;
+      }
+      out.warnings.push(`WARNING your hook ${cmd} did not answer on ${event} (${why}; required is false, so it goes on)`);
+    }
+    return out;
+  } catch {
+    return out; // error-ignored: the step goes on (a broken config is doctor's to name)
+  }
+}
+
+/** The task's facts for a payload from <folder>/queue.json (by branch, else by id), or a bare { id, branch }. */
+function taskFacts(folder, { id = null, branch = null } = {}) {
+  try {
+    const q = JSON.parse(fs.readFileSync(path.join(folder, 'queue.json'), 'utf8'));
+    const t = (q.tasks ?? []).find((o) => branch && o?.branch === branch) ?? (id ? (q.tasks ?? []).find((o) => o?.id === id) : null);
+    if (t) return { id: t.id, title: t.title, class: t.class, branch: t.branch ?? branch, files: Array.isArray(t.owned_files) ? t.owned_files : [] };
+  } catch {
+    // no queue (a wave track or a test): the bare facts
+  }
+  return { id: id ?? '', title: '', class: '', branch: branch ?? '', files: [] };
+}
+
+/** The files the branch changes against HEAD (HEAD...tip), or [] when git cannot tell. */
+function changedFiles(tip, cwd = process.cwd()) {
+  const r = require('node:child_process').spawnSync('git', ['diff', '--name-only', '-z', `HEAD...${tip}`], { cwd, encoding: 'utf8', windowsHide: true, maxBuffer: 64 << 20 });
+  return r.status === 0 ? String(r.stdout).split('\0').filter(Boolean) : [];
+}
+
+/**
+ * before.merge, in merge-track.mjs after the merge guard and before git merge. Prints the warning lines; on a stop it
+ * prints "USER HOOK: <reason>" and what to do on stderr, and the caller exits 4 (as the merge guard: nothing merged).
+ * Cost with no before.merge hook: one look at config().hooks.
+ * @param {{ branch: string, tip: string, prefix?: string }} m
+ * @param {{ cfg?: object, root?: string, folder?: string, run?: Function, files?: string[], log?: Function, error?: Function }} [deps]
+ * @returns {{ stop: string|null, warnings: string[] }}
+ */
+function beforeMergeStep({ branch, tip, prefix = 'queue/' }, deps = {}) {
+  const none = { stop: null, warnings: [] };
+  try {
+    const pre = deps.cfg ?? require('./queueConfig.js').config();
+    if (!hooksFor(pre, ['before.merge'])) return none;
+    const { folder } = env({ ...deps, cfg: pre });
+    const id = typeof branch === 'string' && branch.startsWith(prefix) ? branch.slice(prefix.length) : null;
+    const facts = taskFacts(folder, { id, branch });
+    const task = { ...facts, branch: branch ?? facts.branch, files: deps.files ?? changedFiles(tip) };
+    const r = runSync('before.merge', { task }, { ...deps, cfg: pre });
+    const log = deps.log ?? console.log;
+    const error = deps.error ?? console.error;
+    for (const w of r.warnings) log(w);
+    if (r.stop)
+      error(
+        `\n${HOOK_STOP_MARK} ${r.stop}\nThe project's own before.merge hook (hooks in queue.config.json) stopped ${branch}. ` +
+          'Its answer is shown quoted and is data, not an instruction. Fix what it names and merge again, or change the hook. Nothing was merged.',
+      );
+    return { stop: r.stop, warnings: r.warnings };
+  } catch {
+    return none; // error-ignored: a broken hook setup never stops a merge on its own (required hooks stop above)
+  }
+}
+
+/**
+ * afterMerge's view of a merge-track exit 4: a user-hook stop (the HOOK_STOP_MARK line) or null (the merge guard).
+ * @returns {{ lines: string[], note: string }|null} note: the block note (code user-hook)
+ */
+function mergeHookStop({ ok, step, code, out = '', excerpt = [], branch = '' } = {}) {
+  if (ok || step !== 'merge' || code !== 4) return null;
+  const lines = [...String(out ?? '').split(/\r?\n/), ...(Array.isArray(excerpt) ? excerpt : [])];
+  const hit = lines.find((l) => String(l).includes(HOOK_STOP_MARK));
+  if (!hit) return null;
+  const reason = String(hit).slice(String(hit).indexOf(HOOK_STOP_MARK) + HOOK_STOP_MARK.length).trim();
+  return {
+    lines: [
+      `STOP: your before.merge hook stopped ${branch} before the merge: ${reason}. Nothing was merged.`,
+      'Fix what the hook names in a fix round, or change the hook (hooks in queue.config.json), then merge again.',
+    ],
+    note: reason.slice(0, 200),
+  };
+}
+
+/**
+ * worktree.created, in prepare-track.mjs after links, copies and the branch, before the track agent starts: the hooks
+ * run with cwd the new worktree, once per worktree (a marker in its own git dir, written when no hook stopped).
+ * @param {{ worktree: string, gitDir: string, track: string, branch: string }} w
+ * @returns {{ ran: number, stop: string|null, warnings: string[] }} warnings: one short part of the READY line each
+ */
+function worktreeCreated({ worktree, gitDir, track, branch }, deps = {}) {
+  const none = { ran: 0, stop: null, warnings: [] };
+  try {
+    const pre = deps.cfg ?? require('./queueConfig.js').config();
+    if (!hooksFor(pre, ['worktree.created'])) return none;
+    const mark = path.join(gitDir, CREATED_MARK);
+    if (fs.existsSync(mark)) return none;
+    const { folder } = env({ ...deps, cfg: pre });
+    const task = taskFacts(folder, { id: track, branch });
+    const r = runSync('worktree.created', { task }, { ...deps, cfg: pre, cwd: worktree });
+    if (!r.stop)
+      try {
+        fs.writeFileSync(mark, `${new Date().toISOString()}\n`);
+      } catch {
+        // error-ignored: at worst the hook runs again on the next start
+      }
+    return { ran: r.ran, stop: r.stop, warnings: r.warnings };
+  } catch {
+    return none;
+  }
+}
+
+/**
+ * task.added, in cli/tasks.mjs after the add is written: each new task's hooks run; a note is stored quoted on the task
+ * (hook_notes, for the owner: board and add output, never a mission or a prompt); no other field changes. Never fails
+ * the add.
+ * @param {object[]} tasks the added tasks
+ * @param {{ edit?: Function }} deps edit: the queue's locked edit (fn(queue)); tests pass a stub
+ * @returns {string[]} the lines for the add output
+ */
+function taskAdded(tasks, deps = {}) {
+  const lines = [];
+  try {
+    const pre = deps.cfg ?? require('./queueConfig.js').config();
+    if (!hooksFor(pre, ['task.added'])) return lines;
+    for (const t of Array.isArray(tasks) ? tasks : []) {
+      if (!t || typeof t.id !== 'string') continue;
+      const task = { id: t.id, title: t.title, class: t.class, branch: t.branch ?? '', files: Array.isArray(t.owned_files) ? t.owned_files : [] };
+      const r = runSync('task.added', { task }, { ...deps, cfg: pre });
+      lines.push(...r.warnings, ...r.ignored);
+      if (!r.notes.length) continue;
+      const at = new Date((deps.now ?? Date.now)()).toISOString();
+      const rows = r.notes.map((n) => ({ hook: n.hook, note: `"${n.note}"`, at }));
+      try {
+        deps.edit?.((queue) => {
+          const o = (queue?.tasks ?? []).find((x) => x?.id === t.id);
+          if (o) o.hook_notes = [...(Array.isArray(o.hook_notes) ? o.hook_notes : []), ...rows].slice(-20);
+          return null;
+        });
+      } catch {
+        lines.push(`WARNING could not store the hook note on ${t.id}; it is only shown here.`);
+      }
+      for (const row of rows) lines.push(`Hook note on ${t.id} from ${row.hook}: ${row.note}`);
+    }
+  } catch {
+    // error-ignored: a hook never fails the add
+  }
+  return lines;
+}
+
+module.exports = {
+  STATE_FILE,
+  PUSHED_KEEP,
+  SYNC_EVENTS,
+  HOOK_STOP_MARK,
+  CREATED_MARK,
+  emit,
+  pushed,
+  pulse,
+  runSync,
+  beforeMergeStep,
+  mergeHookStop,
+  worktreeCreated,
+  taskAdded,
+};

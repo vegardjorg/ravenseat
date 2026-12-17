@@ -58,6 +58,7 @@ describe('blocker reasons (pure)', () => {
       'no-agent',
       'silent',
       'secret-found',
+      'user-hook',
       'other',
     ]);
   });
