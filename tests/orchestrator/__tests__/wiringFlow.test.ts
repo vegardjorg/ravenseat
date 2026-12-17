@@ -275,6 +275,20 @@ describe('the wiring spec stops done until each item is closed', () => {
     expect(p.run(['settings', 'wiring.stop']).all).toContain('Now: off (set in queue.config.json). Weaker than the default.');
   });
 
+  it('the default (wiring.stop "warn"): merge with an open WIRE item ends done, prints the warning, and the item stays open', () => {
+    const p = project();
+    p.report(SPEC);
+    expect(p.run(['receive', 'A']).code).toBe(0);
+    expect(p.find().wiring).toHaveLength(2);
+    const m = p.run(['merge', 'A', '--without-fill']);
+    expect(m.all).not.toContain('NOT DONE');
+    expect(m.code, m.all).toBe(0);
+    expect(m.out).toContain('WIRING STOP OFF (a warning; wiring.stop "stop" in queue.config.json makes done wait)');
+    expect(m.out).toContain('W1 src/routes.ts');
+    expect(p.find().status).toBe('done');
+    expect(p.find().wiring?.map((x) => x.status)).toEqual(['open', 'open']);
+  });
+
   it('the default (wiring.stop "warn"): set done passes with a WARNING line, and the item stays open and listed', () => {
     const item: Item = { id: 'W1', file: 'src/routes.ts', text: 'add the A route', status: 'open' };
     const p = project({}, { status: 'review', delivered: '2026-01-01T01:00:00.000Z', wiring: [item] });

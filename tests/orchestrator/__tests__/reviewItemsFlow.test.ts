@@ -282,6 +282,17 @@ describe('the merge gate and the review items', () => {
     expect((q.find().review_items ?? []).filter((x) => x.status === 'open')).toHaveLength(3);
   });
 
+  it('the defaults: an open HIGH in the newest review still stops the merge, and the base does not move', () => {
+    const p = reviewed({}, 'FINDINGS H=1 M=0 L=0\nFINDING H1 H fix-round access-control @ lib/A.ts:1 | no check');
+    const tip = p.g(['rev-parse', 'develop']);
+    const m = p.run(['merge', 'A', '--without-fill']);
+    expect(m.code).not.toBe(0);
+    expect(m.all).toMatch(/HIGH finding\(s\) in the newest review: reviewer H=1/);
+    expect(m.all).not.toMatch(/WARNING review/);
+    expect(p.g(['rev-parse', 'develop'])).toBe(tip);
+    expect(p.find().status).toBe('review');
+  });
+
   it('stops without the chosen review and on H>0, then records items, refuses done, closes each, and done passes', () => {
     const p = project(OLD_STOPS);
     p.report(`${RES}\n\n# Report A\n`);
