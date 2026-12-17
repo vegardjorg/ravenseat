@@ -247,6 +247,117 @@ describe('the atomic steps, without processes', () => {
     expect(fs.existsSync(lock)).toBe(false);
     expect(fs.readdirSync(path.dirname(lock))).toEqual([]);
   });
+  // Audit bolk 4: one EBUSY on the token read made release answer false and keep its own lock; deletes gave up after
+  // 5 tries 25 ms apart. Both now retry as renameWithRetry does (8 tries, about 3.2 s). The sleep is counted, not slept.
+  const busyFs = (hooks: Record<string, unknown>) => new Proxy(fs, { get: (t, k) => (k in hooks ? hooks[k as string] : Reflect.get(t, k)) });
+  const busy = () => Object.assign(new Error('EBUSY: resource busy or locked'), { code: 'EBUSY' });
+  it('release survives a token read that Windows holds for a moment', () => {
+    const lock = folder();
+    const got = QL.acquire(lock);
+    let fails = 1;
+    const readFileSync = (p: string, ...rest: unknown[]) => {
+      if (fails > 0 && String(p).includes('.lockState')) {
+        fails--;
+        throw busy();
+      }
+      return (fs.readFileSync as (...a: unknown[]) => unknown)(p, ...rest);
+    };
+    let slept = 0;
+    const L = QL.lockOn({ fs: busyFs({ readFileSync }), sleep: (ms: number) => void (slept += ms) });
+    expect(L.release(lock, got.me)).toBe(true);
+    expect(fails).toBe(0);
+    expect(slept).toBeGreaterThanOrEqual(25);
+    expect(fs.existsSync(lock)).toBe(false);
+  });
+  it('a token read that stays busy gives up after 8 tries (25..1600 ms apart): release answers false', () => {
+    const lock = folder();
+    const got = QL.acquire(lock);
+    let reads = 0;
+    const readFileSync = (p: string, ...rest: unknown[]) => {
+      if (String(p).includes('.lockState')) {
+        reads++;
+        throw busy();
+      }
+      return (fs.readFileSync as (...a: unknown[]) => unknown)(p, ...rest);
+    };
+    const waits: number[] = [];
+    const L = QL.lockOn({ fs: busyFs({ readFileSync }), sleep: (ms: number) => void waits.push(ms) });
+    expect(L.release(lock, got.me)).toBe(false);
+    expect(reads).toBe(8);
+    expect(waits).toEqual([25, 50, 100, 200, 400, 800, 1600]);
+    expect(QL.release(lock, got.me)).toBe(true);
+  });
+  it('a token read that fails for another reason (ENOENT, EISDIR) answers at once, with no wait', () => {
+    for (const code of ['ENOENT', 'EISDIR']) {
+      const lock = folder();
+      const got = QL.acquire(lock);
+      let reads = 0;
+      const readFileSync = (p: string, ...rest: unknown[]) => {
+        if (String(p).includes('.lockState')) {
+          reads++;
+          throw Object.assign(new Error(code), { code });
+        }
+        return (fs.readFileSync as (...a: unknown[]) => unknown)(p, ...rest);
+      };
+      const waits: number[] = [];
+      const L = QL.lockOn({ fs: busyFs({ readFileSync }), sleep: (ms: number) => void waits.push(ms) });
+      expect(L.release(lock, got.me)).toBe(false);
+      expect(reads).toBe(1);
+      expect(waits).toEqual([]);
+      expect(QL.release(lock, got.me)).toBe(true);
+    }
+  });
+  it('acquire retries a peer token read that is busy once, and with waitMs 0 never sleeps on a read that stays busy', () => {
+    const lock = folder();
+    fs.mkdirSync(lock);
+    const peer = QL.newOwner({ pid: process.pid }); // a live holder: acquire must see it and wait, not judge it unreadable
+    putToken(lock, peer); // defined below in this describe; set by the time the test runs
+    let fails = 1;
+    const readFileSync = (p: string, ...rest: unknown[]) => {
+      if (fails > 0 && String(p).endsWith('owner-1.json')) {
+        fails--;
+        throw busy();
+      }
+      return (fs.readFileSync as (...a: unknown[]) => unknown)(p, ...rest);
+    };
+    let t = Date.now();
+    const waits: number[] = [];
+    const sleep = (ms: number) => {
+      waits.push(ms);
+      t += ms;
+    };
+    const L = QL.lockOn({ fs: busyFs({ readFileSync }), sleep, now: () => t });
+    const once = L.acquire(lock, { waitMs: 150 });
+    expect(once.ok).toBe(false);
+    expect(fails).toBe(0);
+    expect(waits[0]).toBe(25); // the read retry, then the poll waits
+    expect(once.verdict.action).toBe('wait');
+    expect(once.state.tokens[0].owner.nonce).toBe(peer.nonce);
+    // A read that stays busy, with no time to wait: one round, no sleep at all.
+    fails = Infinity;
+    waits.length = 0;
+    const none = L.acquire(lock, { waitMs: 0 });
+    expect(none.ok).toBe(false);
+    expect(waits).toEqual([]);
+    expect(QL.isHeld(lock, peer)).toBe(true);
+  });
+  it('release keeps trying a refused delete for about 3 s, as long as a rename', () => {
+    const lock = folder();
+    const got = QL.acquire(lock);
+    let fails = 6; // one more than the old 5 tries
+    const rmSync = (p: string, o?: object) => {
+      if (fails > 0 && String(p).endsWith('owner-1.json')) {
+        fails--;
+        throw busy();
+      }
+      return fs.rmSync(p, o as fs.RmOptions);
+    };
+    const waits: number[] = [];
+    const L = QL.lockOn({ fs: busyFs({ rmSync }), sleep: (ms: number) => void waits.push(ms) });
+    expect(L.release(lock, got.me)).toBe(true);
+    expect(waits.slice(0, 6)).toEqual([25, 50, 100, 200, 400, 800]);
+    expect(fs.existsSync(lock)).toBe(false);
+  });
   const putToken = (lock: string, owner: { generation: number }) =>
     fs.writeFileSync(path.join(lock, QL.tokenName(owner.generation)), JSON.stringify(owner));
   it('two waiters that judge the same stale generation: the second finds the name taken and removes nothing', () => {
