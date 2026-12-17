@@ -271,6 +271,19 @@ describe('fileOutcome', () => {
     expect(TF.fileFlakyLine('lib/a.test.ts', { at, partial: true, changed: diff })).toContain('the run stays red for the other files');
     expect(TF.fileFlakyLine('lib/a.test.ts', { at })).not.toContain('changed by this track');
   });
+  // FIXUSER-5 (FR-112, FR-55): two runs of one commit red on different files, each passing alone, is load, not code.
+  it('loadRedVerdict: other files on the same commit are load; a file red twice stays a code red', () => {
+    const load = TF.loadRedVerdict({ before: { sha: SHA, files: ['lib/a.test.ts'] }, now: { sha: SHA, files: ['lib\\b.test.ts'] } });
+    expect(load).toMatchObject({ load: true, files: ['lib/a.test.ts', 'lib/b.test.ts'] });
+    expect(load.reason).toContain('failed on different test files');
+    const code = TF.loadRedVerdict({ before: { sha: SHA, files: ['lib/a.test.ts'] }, now: { sha: SHA, files: ['lib/a.test.ts', 'lib/c.test.ts'] } });
+    expect(code).toMatchObject({ load: false });
+    expect(code.reason).toContain('lib/a.test.ts failed in both runs of the same commit: a code red');
+    expect(TF.loadRedVerdict({ before: { sha: SHA, files: ['a'] }, now: { sha: OTHER, files: ['b'] } }).load).toBe(false);
+    expect(TF.loadRedVerdict({ before: { sha: SHA, files: null }, now: { sha: SHA, files: ['b'] } }).load).toBe(false);
+    expect(TF.loadRedVerdict({}).load).toBe(false);
+    expect(TF.loadLine('A', load, SHA)).toMatch(/^LOAD: A's quick gate is red from load, not code: .*No fix round is written/);
+  });
   it('filesText names every file up to ten, then the count of the rest', () => {
     expect(TF.filesText(['a', 'b'])).toBe('a, b');
     const many = Array.from({ length: 13 }, (_, i) => `f${i}`);

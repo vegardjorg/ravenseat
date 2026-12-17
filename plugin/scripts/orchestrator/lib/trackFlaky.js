@@ -378,6 +378,38 @@ function fileFlakyLine(file, { at = '', partial = false, changed = null } = {}) 
   );
 }
 
+// FIXUSER-5 (FR-112, FR-55): load is not code. Under load (parallel tracks, a merge's full run) a test file can fail in
+// one run and another file in the next run of the SAME commit, each passing alone. A fix round on that costs a session for
+// nothing, and the plateau then reads the unmoved tip as "stuck". So two red runs of one commit whose failing test files
+// are both known and share no file are load (gate-infra): the caller reruns the failing files once (fileOutcome) and,
+// when they pass, defers the verdict to the batch gate instead of a fix round. A file red in both runs (an assertion that
+// fails twice) stays a code red. Unknown files on either side (an output that did not account for every failure) or two
+// commits: no verdict, the red stands as before.
+
+/**
+ * Two red runs: load or code? `before` and `now` are { sha, files } (files: lib/deltaClass.js failingTestFiles of each
+ * run's output, null when not known). Pure.
+ * @returns {{ load: boolean, files: string[], reason: string }}
+ */
+function loadRedVerdict({ before, now } = {}) {
+  const a = commandList(before?.files).map(normPath);
+  const b = commandList(now?.files).map(normPath);
+  const files = [...new Set([...a, ...b])];
+  if (!before?.sha || !now?.sha || before.sha !== now.sha) return { load: false, files, reason: 'the two red runs are not on the same commit' };
+  if (!a.length || !b.length) return { load: false, files, reason: 'the failing test files of one run are not known' };
+  const both = a.filter((f) => b.includes(f));
+  if (both.length) return { load: false, files, reason: `${filesText(both)} failed in both runs of the same commit: a code red` };
+  return { load: true, files, reason: `two runs of ${short(now.sha)} failed on different test files (${filesText(a)}; then ${filesText(b)})` };
+}
+
+/** The LOAD line receive prints when the rerun of the failing files passed (loadRedVerdict, fileOutcome). */
+function loadLine(id, verdict, sha) {
+  return (
+    `LOAD: ${id}'s quick gate is red from load, not code: ${verdict.reason}, and a rerun of only those files on ${short(sha)} ` +
+    'passed. No fix round is written and no plateau counts it; the batch gate decides.'
+  );
+}
+
 /** "a, b, c (+N more)": every file up to `max`, then the count of the rest (FR-23: never only the first). */
 function filesText(files, max = 10) {
   const list = commandList(files);
@@ -401,4 +433,6 @@ module.exports = {
   filesText,
   changedByTrack,
   fileFlakyLine,
+  loadRedVerdict,
+  loadLine,
 };
