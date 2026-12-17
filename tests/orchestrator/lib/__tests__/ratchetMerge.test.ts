@@ -118,6 +118,44 @@ describe('ratchetRaises and raisedBaselines (the counts a branch raises)', () =>
     expect(RM.ratchetRaises(text(BASE), '{ "files": ')[0]).toMatch(/does not parse/);
   });
 
+  // Fix round 1 (security M1, the class): pass only what is provably lower or equal; everything else fails closed.
+  it('EXPLOIT: a count replaced by text ("n/a") stops, as do null, an object and a list in its place', () => {
+    const hermetic = (v: unknown) => JSON.stringify({ about: 'x', files: { '__tests__/x.test.ts': v } });
+    expect(RM.ratchetRaises(hermetic(2), hermetic('n/a'))).toEqual(['files.__tests__/x.test.ts: was the count 2, is now text']);
+    expect(RM.ratchetRaises(hermetic(2), hermetic(null))[0]).toMatch(/was the count 2, is now null/);
+    expect(RM.ratchetRaises(hermetic(2), hermetic({ count: 1 }))[0]).toMatch(/was the count 2, is now an object/);
+    expect(RM.ratchetRaises(hermetic(2), hermetic([1]))[0]).toMatch(/was the count 2, is now a list/);
+    // An entry with counts that became text, and the whole counted map replaced.
+    expect(RM.ratchetRaises(text({ f: { count: 1, why: 'x' } }), text({ f: 'none' }))[0]).toMatch(/files\.f: was an entry with counts, is now text/);
+    expect(RM.ratchetRaises(text(BASE), JSON.stringify({ about, files: 'all' }))[0]).toMatch(/^files: was an entry with counts, is now text/);
+  });
+
+  it('a new entry without a count in a counted map stops; a new reason in a text list passes', () => {
+    expect(RM.ratchetRaises(text(BASE), text({ ...BASE, 'a/new.test.ts': 'n/a' }))).toEqual([
+      'files.a/new.test.ts: a new entry without a count (text) in a counted map',
+    ]);
+    expect(RM.ratchetRaises(text({ f: { count: 1 } }), text({ f: { count: 1 }, g: { why: 'x' } }))[0]).toMatch(/files\.g: a new entry without a count \(an object\)/);
+  });
+
+  it('a rename (the same count under a new key) stops', () => {
+    expect(RM.ratchetRaises(text({ 'a/old.test.ts': 2 }), text({ 'a/new.test.ts': 2 }))).toEqual(['files.a/new.test.ts: added (2)']);
+  });
+
+  it('a list of { file, n } items is matched by key, so a moved item is no escape; unmatched items stop', () => {
+    const items = (l: unknown[]) => JSON.stringify({ items: l });
+    const b = items([{ file: 'a', n: 1 }, { file: 'b', n: 5 }]);
+    // Reordered and lowered: passes (matched by file, not by index).
+    expect(RM.ratchetRaises(b, items([{ file: 'b', n: 4 }, { file: 'a', n: 1 }]))).toEqual([]);
+    // Reordered so that index 0 holds a lower number but a's count went up: caught by key.
+    expect(RM.ratchetRaises(b, items([{ file: 'b', n: 1 }, { file: 'a', n: 2 }]))).toEqual(['items[file=a].n: 1 -> 2']);
+    // Items without a unique key cannot be matched: fail closed.
+    expect(RM.ratchetRaises(items([{ n: 1 }, { n: 5 }]), items([{ n: 5 }, { n: 1 }]))[0]).toMatch(/cannot be matched/);
+    expect(RM.ratchetRaises(b, items([{ file: 'a', n: 1 }, { file: 'a', n: 0 }]))[0]).toMatch(/cannot be matched/);
+    // A plain number list is compared by position: a reorder that raises a position stops.
+    expect(RM.ratchetRaises(items([3, 1]), items([1, 3]))).toEqual(['items[1]: 1 -> 3']);
+    expect(RM.ratchetRaises(items([3, 1]), items([2, 1]))).toEqual([]);
+  });
+
   it('raisedBaselines keeps only ratchet baselines that raise', () => {
     const entries = [
       { path: 'x/a.baseline.json', base: text(BASE), tip: text({ ...BASE, 'a/runOnce.test.ts': 0 }) },
@@ -130,11 +168,14 @@ describe('ratchetRaises and raisedBaselines (the counts a branch raises)', () =>
 
 describe('checkBaselinesAtMerge (the merge step, with a fake git)', () => {
   const BL = 'tests/guards/x.baseline.json';
-  /** A fake git: the diff names, the merge base and two versions of the baseline. */
-  const fakeGit = (tipText: string) => (...args: string[]) => {
-    if (args[0] === 'diff') return { status: 0, stdout: `${BL}\0src/a.js\0` };
+  /** A fake git: the diff (name-status), the merge base and two versions of the baseline; `tipText` null = unreadable. */
+  const fakeGit = (tipText: string | null, status = 'M') => (...args: string[]) => {
+    if (args[0] === 'diff') return { status: 0, stdout: `${status}\0${BL}\0M\0src/a.js\0` };
     if (args[0] === 'merge-base') return { status: 0, stdout: 'fork\n' };
-    if (args[0] === 'show') return args[1] === `fork:${BL}` ? { status: 0, stdout: text(BASE) } : { status: 0, stdout: tipText };
+    if (args[0] === 'show') {
+      if (args[1] === `fork:${BL}`) return { status: 0, stdout: text(BASE) };
+      return tipText == null ? { status: 128, stdout: '' } : { status: 0, stdout: tipText };
+    }
     return { status: 1, stdout: '' };
   };
   const quiet = () => {
@@ -175,14 +216,51 @@ describe('checkBaselinesAtMerge (the merge step, with a fake git)', () => {
     expect(q.lines[0]).toMatch(/files\.a\/queueDecide\.test\.ts: 7 -> 8/);
     expect(q.lines[0]).toMatch(/--allow-guard/);
     expect(q.lines[1]).toMatch(/OVERRIDDEN \(--allow-guard\)/);
-    expect(rows).toEqual([expect.objectContaining({ event: 'guard-overridden', branch: 'queue/X', baselines: [BL] })]);
+    expect(rows).toEqual([
+      expect.objectContaining({ event: 'guard-overridden', branch: 'queue/X', track: 'X', wave: 'queue', baselines: [BL] }),
+    ]);
   });
 
-  it('a branch without a baseline change, or a diff git cannot give, is left alone', () => {
+  it('a failed override log write prints its error', () => {
+    const q = quiet();
+    try {
+      RM.checkBaselinesAtMerge({
+        branch: 'queue/X',
+        tip: 'tip',
+        git: fakeGit(text({ ...BASE, 'a/queueDecide.test.ts': 8 })),
+        allowGuard: true,
+        log: () => {
+          throw new Error('disk full');
+        },
+      });
+    } finally {
+      q.restore();
+    }
+    expect(q.lines.some((l) => /could not log guard-overridden: disk full/.test(l))).toBe(true);
+  });
+
+  it('a branch without a baseline change, a new and a deleted baseline pass', () => {
     const exits: number[] = [];
-    const none = () => ({ status: 0, stdout: 'src/a.js\0' });
+    const none = () => ({ status: 0, stdout: 'M\0src/a.js\0' });
     expect(RM.checkBaselinesAtMerge({ branch: 'b', tip: 't', git: none, exit: (c: number) => exits.push(c) })).toEqual([]);
-    expect(RM.checkBaselinesAtMerge({ branch: 'b', tip: 't', git: () => ({ status: 128, stdout: '' }), exit: (c: number) => exits.push(c) })).toEqual([]);
+    expect(RM.checkBaselinesAtMerge({ branch: 'b', tip: 't', git: fakeGit(null, 'D'), exit: (c: number) => exits.push(c) })).toEqual([]);
     expect(exits).toEqual([]);
+  });
+
+  it('fails closed: a diff git cannot give (error or time limit), a missing merge base, an unreadable tip, a tip that does not parse', () => {
+    const exits: number[] = [];
+    const q = quiet();
+    const run = (git: (...a: string[]) => object) => RM.checkBaselinesAtMerge({ branch: 'b', tip: 't', git, exit: (c: number) => exits.push(c) });
+    try {
+      expect(run(() => ({ status: 128, stdout: '' }))[0].raises[0]).toMatch(/git diff HEAD\.\.\.t failed \(exit 128\)/);
+      expect(run(() => ({ status: null, stdout: '', error: new Error('spawnSync git ETIMEDOUT') }))[0].raises[0]).toMatch(/ETIMEDOUT/);
+      const noFork = (...a: string[]) => (a[0] === 'merge-base' ? { status: 1, stdout: '' } : fakeGit(text(BASE))(...a));
+      expect(run(noFork)[0].raises[0]).toMatch(/git merge-base HEAD t failed/);
+      expect(run(fakeGit(null))[0]).toEqual({ path: BL, raises: [expect.stringMatching(/git show t:tests\/guards\/x\.baseline\.json failed.*cannot prove/)] });
+      expect(run(fakeGit('{ "files": '))[0].raises[0]).toMatch(/does not parse/);
+    } finally {
+      q.restore();
+    }
+    expect(exits).toEqual([4, 4, 4, 4, 4]);
   });
 });
