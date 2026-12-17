@@ -497,6 +497,11 @@ describe('the push guard hook', { concurrent: true, timeout: 240_000 }, () => {
     // A forced push and another branch keep their own deny or ask, with the word in the chat.
     expect((await p.hook('git push --force origin main', withWord))?.permissionDecision).toBe('deny');
     expect(['ask', 'deny']).toContain((await p.hook('git push origin feat/x', withWord))?.permissionDecision);
+    // Fix round 3 tests L4: a track with the owner's word in the transcript is still denied, and nothing is recorded.
+    const track = await p.hook('git push origin main', { ...withWord, agent_type: 'track' });
+    expect(track?.permissionDecision).toBe('deny');
+    expect(track?.additionalContext ?? '').not.toMatch(/chat word/);
+    expect(fs.existsSync(path.join(p.data, 'owner-said-spent'))).toBe(false);
     // The plain push of the base: no question, the line as context.
     const h = await p.hook('git push origin main', withWord);
     expect(h?.permissionDecision).toBeUndefined();
@@ -546,6 +551,8 @@ describe('the push guard hook', { concurrent: true, timeout: 240_000 }, () => {
     expect(h?.permissionDecision).toBe('ask');
     expect(h?.permissionDecisionReason).toMatch(/push\.mode is owner: .*Your chat "push" did not count: its use could not be recorded/);
     expect(h?.additionalContext ?? '').not.toMatch(/I pushed on your chat word/);
+    // Fix round 4: no marker either, so the asked push did not use the word.
+    expect(fs.existsSync(path.join(p.data, 'owner-said-spent'))).toBe(false);
   }, 240_000);
   it('asks on a red base at the tip even above the threshold and with minTasks 0', async () => {
     const p = project({ minTasks: 0 }, { red: true });

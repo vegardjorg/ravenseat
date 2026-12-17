@@ -564,6 +564,8 @@ const NO_WORDS = new Set([
 const LATER_WORDS = new Set([
   'later', 'senere', 'seinere', 'if', 'when', 'after', 'before', 'first', 'unless', 'until', 'hvis', 'når', 'etter', 'før',
   'først', 'unntatt', 'inntil', 'soon', 'snart', 'etterpå', 'tonight', 'kveld', 'tomorrow', 'morgen',
+  // Fix round 4: "push once the gate is done" is a condition, "maybe push" a doubt; both ask (fail closed).
+  'once', 'maybe', 'perhaps', 'kanskje',
 ]);
 const PUSH_WORDS = new Set(['push', 'pushe', 'pushes']);
 const linesOf = (text) => String(text ?? '').split(/\r?\n/).map((l) => l.trim());
@@ -870,12 +872,13 @@ function chatWordCheck({ cfg, transcript = null, folder = null, tip = null, time
       return require('./ciWatch.js').chatWordCi({ tips: a.tips, ciState, ciRows: rows });
     };
     const decision = chatWordDecision({ scan, state, mark, now, ci, windowMin: chatWordWindowMin(cfg) });
-    // The marker first (what the decision trusts), then the read hint.
+    // The read hint first, then the marker (what the decision trusts): fix round 4, a use whose hint write fails leaves
+    // no marker behind, so the push that is then asked does not count as the word's first push.
     const write = () => {
-      fs.mkdirSync(markDir, { recursive: true });
-      fs.writeFileSync(markFile, `${JSON.stringify(chatWordMark({ mark, decision, tip, now }), null, 2)}\n`);
       const next = chatWordNext({ state, decision, tip, now, transcript: own, wordOffset: rows.start + (decision.word?.pos ?? 0) });
       fs.writeFileSync(file, `${JSON.stringify(next, null, 2)}\n`);
+      fs.mkdirSync(markDir, { recursive: true });
+      fs.writeFileSync(markFile, `${JSON.stringify(chatWordMark({ mark, decision, tip, now }), null, 2)}\n`);
     };
     // A spend only makes the guard stricter: written at once. A use is written by `commit` (fix round 1 M2), which the
     // hook calls only when the push goes on with no other question or deny, so an asked or refused push uses nothing.
