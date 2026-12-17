@@ -1362,6 +1362,26 @@
         "caughtSince": null,
         "lastRed": null
       }
+    },
+    {
+      "id": "G-39",
+      "title": "Irregular whitespace in source",
+      "explain": "ESLint no-irregular-whitespace in npm run lint stops a no-break space in code at the precheck and the quick gate.",
+      "kind": "gate",
+      "against": {
+        "signature": "91c65fe62cd0",
+        "lesson": "eslint: <n>:<line> error Irregular whitespace not allowed no-irregular-whitespace"
+      },
+      "command": "npm run lint",
+      "task": "INSP-51",
+      "built": "2026-12-17",
+      "status": "active",
+      "measures": {
+        "runs": null,
+        "redRuns": null,
+        "caughtSince": null,
+        "lastRed": null
+      }
     }
   ]
 }
