@@ -1481,6 +1481,7 @@ export async function cmdDoctor() {
     const n = (s) => checks.filter((c) => c.status === s).length;
     console.log(`\n${n('OK')} OK, ${n('WARN')} WARN, ${n('INFO')} INFO, ${n('FAIL')} FAIL${failed ? ' (exit 1)' : ''}. ${fixed && !CONFIG.configError ? `Changed: ${fixed}.` : fixed ? `${fixed}.` : 'Nothing was changed.'}`);
     if (hidden) console.log(`${hidden} advice line(s) not shown: guidance is quiet (${CLI} doctor --all shows them).`);
+    for (const l of require('./lib/doctorSummary.js').summaryLines(checks, { cli: CLI })) console.log(l);
   }
   if (failed) process.exit(1);
 }

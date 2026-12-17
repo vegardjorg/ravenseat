@@ -1048,7 +1048,7 @@ export function removeRetiredHooks(hooks, hookKey, retired = RETIRED_HOOKS) {
 const isOurStatusLine = (s) => String(s?.command ?? '').replace(/\\/g, '/').includes('scripts/orchestrator/statusline.mjs');
 
 /** The status line command of the running plugin: its absolute path (a plugin cannot set the status line itself). */
-const pluginStatusCommand = () => `node "${path.join(PLUGIN_ROOT, 'scripts', 'orchestrator', 'statusline.mjs').split(path.sep).join('/')}"`;
+const pluginStatusCommand = (target, dry = false) => require('./lib/upgradeFlow.js').stableStatusCommand({ dataDir: path.dirname(setupRecordFile(target)), projectDir: target, pluginRoot: PLUGIN_ROOT, dry });
 
 /** The matcher of a hook group as compared: none, '' and '*' all mean every tool or source. */
 const matcherKey = (m) => (m == null || m === '' || m === '*' ? '*' : String(m));
@@ -1106,7 +1106,7 @@ export function mergeSettings(target, o = {}) {
     } else if ((shared !== undefined && !isOurs(shared)) || (own !== undefined && !isOurs(own))) {
       changes.push('statusLine: kept your own (the queue status line is scripts/orchestrator/statusline.mjs)');
     } else {
-      const command = pluginStatusCommand();
+      const command = pluginStatusCommand(target, o.dry);
       // In local mode the shared file is left as it is; the local status line wins over it.
       if (own?.command !== command || (!inLocal && shared !== undefined)) {
         wanted.push(`statusLine=${command} (in .claude/settings.local.json)`);
@@ -1307,7 +1307,7 @@ export function removeLocalHookDuplicates(target, { dry = false, home = os.homed
 export function refreshStatusLine(target, { dry = false } = {}) {
   if (!runsFromPlugin()) return [];
   const notes = [];
-  const command = pluginStatusCommand();
+  const command = pluginStatusCommand(target, dry);
   // Only what the board's banner calls stale (staleStatusLines: a plugin-cache path with another version folder); a
   // clone or a pinned copy (.../ravenseat/plugin/scripts/...) is the owner's choice and stays.
   const stale = new Set(require('./lib/projectFiles.js').staleStatusLines(PLUGIN_ROOT, target).map((s) => s.file));
@@ -1349,10 +1349,10 @@ if (isMain) {
   const args = process.argv.slice(2);
   const flags = new Set(args.filter((a) => a.startsWith('--')));
   const i = args.indexOf('--target');
-  const known = ['--dry', '--overwrite', '--update', '--claude-md', '--settings', '--adopt-permissions', '--ci', '--target', '--data-folder', '--root', '--record'];
+  const known = ['--dry', '--overwrite', '--update', '--claude-md', '--settings', '--adopt-permissions', '--ci', '--target', '--data-folder', '--root', '--record', '--upgrade'];
   const unknown = [...flags].filter((f) => !known.includes(f));
   if (unknown.length) {
-    console.error(`setup: unknown option ${unknown.join(' ')}. Use: ravenseat setup [--dry] [--update | --overwrite] [--claude-md [local]] [--settings [local] [--adopt-permissions]] [--ci] [--data-folder <dir>] [--root .ravenseat] [--target <dir>], or ravenseat setup --record`);
+    console.error(`setup: unknown option ${unknown.join(' ')}. Use: ravenseat setup [--dry] [--update | --overwrite] [--claude-md [local]] [--settings [local] [--adopt-permissions]] [--ci] [--data-folder <dir>] [--root .ravenseat] [--target <dir>], or ravenseat setup --record, or ravenseat setup --upgrade [--dry] [--target <dir>]`);
     process.exit(2);
   }
   // --adopt-permissions (PERM-5, owner answer Q3): takes the old `Bash(ravenseat <sub>:*)` hand rules under the
@@ -1361,6 +1361,7 @@ if (isMain) {
     console.error('setup: --adopt-permissions goes with --settings (it changes the permission rules setup --settings writes): ravenseat setup --settings --adopt-permissions');
     process.exit(2);
   }
+  if (flags.has('--upgrade')) process.exit(require('./lib/upgradeFlow.js').cli({ args, pluginRoot: PLUGIN_ROOT, steps: { setupProject, mergeSettings, removeLocalHookDuplicates, syncPermissions, settingsChoice, recordSetupVersion, setupRecordFile, copyPairs } }));
   // --record (IN-13 #1): only the setup record (<dataFolder>/setup.json, recordSetupVersion), the unedited copies and a
   // stale queue status line (refreshStatusLine, B7-UPGRADE-HOOKS), nothing else. The last step
   // of /ravenseat:setup and the board's "Record setup" button run it, so a setup done in the chat counts and the

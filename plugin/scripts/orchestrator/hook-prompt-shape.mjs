@@ -80,7 +80,7 @@ function shapeOnInConfig() {
  * Exported for the tests; `qc` (tests) the queueConfig module to use.
  */
 export function approvalSetup(qc = null) {
-  const AA = require('./lib/approvalAsk.js');
+  const AA = require('./lib/approval/setup.js');
   const QC = qc ?? require('./lib/queueConfig.js');
   const k = QC.config();
   let queue = null;

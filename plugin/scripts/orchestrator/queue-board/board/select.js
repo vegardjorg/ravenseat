@@ -235,14 +235,16 @@ const AUTO_PREVIEW = new Set([
 
 const countText = (n) => `${n} ${n === 1 ? 'task' : 'tasks'}`;
 
-// ---- The selection menu ----
-// One rendering function with two layouts. On a wide screen with a mouse (the board runs mostly on a PC) it is a short
-// vertical menu, like a Windows context menu, that opens next to the checkbox checked last and follows the next one.
-// On a narrow screen or touch it is the bar at the bottom (the right pattern there). Same actions, same conditions.
+// ---- The selection bar ----
+// One rendering function with two layouts. UX-1 (owner 17.12): every screen size uses the bar at the bottom, the
+// layout phones had: on a desktop the floating 12-item menu next to the checkbox covered the cards around it. The menu
+// layout is kept in the code (optionAsBar is the one switch) but is no longer chosen. Same actions, same conditions.
 
-/** The media query for the bar layout: narrow screens (below 600 px) and touch without hover. */
+/** The media query the bar layout used before UX-1 (narrow screens and touch); kept for reference. */
 const OPTION_BAR_MEDIA = '(max-width: 599px), (hover: none)';
-const optionAsBar = () => !!window.matchMedia?.(OPTION_BAR_MEDIA).matches;
+/** UX-1: the bar at the bottom on every screen size. */
+const OPTION_ALWAYS_BAR = true;
+const optionAsBar = () => OPTION_ALWAYS_BAR || !!window.matchMedia?.(OPTION_BAR_MEDIA).matches;
 // Distance from the box to the menu, and the smallest distance from the menu to the viewport edge (px).
 const MENU_GAP = 4;
 const MENU_EDGE = 8;
@@ -303,12 +305,12 @@ function focusOptionAnchor(box = optionAnchorBox()) {
   target?.focus({ preventScroll: true });
 }
 
-/** Opens the menu (also after Esc closed it) and puts focus on its first row. Shift+F10 on a card. */
+/** Opens the menu (also after Esc closed it) and puts focus on its first row; in the bar, its first button. Shift+F10. */
 function openOptionMenu() {
   if (!t.marked.size) return;
   t.optionClosed = false;
   drawOptionLine();
-  optionRows()[0]?.focus();
+  (optionRows()[0] ?? $('optionLine').querySelector('button'))?.focus();
 }
 
 /** Esc in the menu: it closes, the selection stays, and focus goes back to the checkbox. */
@@ -384,7 +386,8 @@ function drawOptionLine() {
           'Pack into track',
           BULK_INFO['batch-pack'].explanation,
           () => openBulk('batch-pack'),
-          'button-muted',
+          // UX-1: the warning style, because packing cannot be undone.
+          'button-fare',
         )
       : null,
     button('label', 'Label', BULK_INFO.label.explanation, () => openBulk('label')),
@@ -491,10 +494,10 @@ $('optionLine').addEventListener('keydown', (e) => {
   rows[j].focus();
 });
 
-// Shift+F10 (the Windows key for a context menu) on a card or its checkbox opens the selection menu and moves focus
-// into it, also after Esc has closed it.
+// Shift+F10 (the Windows key for a context menu) on a card or its checkbox moves focus into the selection bar (the
+// menu before UX-1), also after Esc has closed a menu.
 main.addEventListener('keydown', (e) => {
-  if (e.key !== 'F10' || !e.shiftKey || !t.marked.size || boosted || optionAsBar()) return;
+  if (e.key !== 'F10' || !e.shiftKey || !t.marked.size || boosted) return;
   if (!e.target.closest?.('.summary')) return;
   e.preventDefault();
   openOptionMenu();

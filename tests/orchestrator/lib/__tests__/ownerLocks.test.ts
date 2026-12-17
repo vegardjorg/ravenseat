@@ -196,7 +196,8 @@ describe('acceptance 1: an owner message never holds a non-push step to the next
 
 const OB = require('../../../../plugin/scripts/orchestrator/lib/opsBatch.js');
 const AW = require('../../../../plugin/scripts/orchestrator/lib/awayMode.js');
-const SOURCE = join(__dirname, '../../../../plugin/scripts/orchestrator/lib/approvalAsk.js');
+// SPLIT-APPROVAL-1: approvalAsk.js only re-exports; the guard's code (and its rules) lives in lib/approval/*.js.
+const SOURCE_DIR = join(__dirname, '../../../../plugin/scripts/orchestrator/lib/approval');
 
 /** The default setup (approvals.ask off, both Permission prompts groups on) with the owner's newest chat line. */
 const opts = (line: string | null, extra: Record<string, unknown> = {}) => ({
@@ -279,7 +280,8 @@ const KEPT: Record<string, string> = {
   'owner-record-write': 'a write of the owner record (CRITICAL owner-record)',
 };
 function guardRules(): string[] {
-  const text = readFileSync(SOURCE, 'utf8');
+  const files = fs.readdirSync(SOURCE_DIR).filter((f) => f.endsWith('.js'));
+  const text = files.map((f) => readFileSync(join(SOURCE_DIR, f), 'utf8')).join('\n');
   const out = new Set<string>();
   for (const m of text.matchAll(/\brule(?::\s*|\s*=\s*(?:rule\s*\?\?\s*)?)'([a-z][a-z-]*)'/g)) out.add(m[1]);
   return [...out].sort();

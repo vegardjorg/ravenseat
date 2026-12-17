@@ -11,6 +11,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - Merge now stops only for the safety floor (.claude/, CLAUDE.md, git hooks,.github/workflows/,.npmrc and other agents' instruction files) and warns for other protected paths; protected paths no longer block parallel starts or raise a task to the D+ gate, a missing review report or open medium and low review items warn instead of stopping, and done no longer waits for wiring items (each old stop has a setting to bring it back).
 - Calmer defaults: the fix-round plateau question is off (the fix-round cap stays), a git hooks or config difference warns instead of stopping receive, merge and push-check (gitSurface warn), and a guard hook that itself fails lets the call through in a vendored install (guards.onHookFailure allow; forced pushes, branch deletes and --mirror stay denied)
 - Queue merge commits carry a `Queue-Task: <id>` trailer, and push counting, undo, bisect and conflict context also find a task from it (a squash merge with one parent included).
+- The board shows fewer rows above the columns: focus and Next up share one status line (a small Set focus pill when no focus is set), the duplicate next-step row is gone, the view tabs hide on Decisions and Checks, one Clear all empties search, filters and toggles, a Search / Go to (Ctrl+K) button opens the command palette, and selected cards use the bottom bar on every screen with the preview starting by itself.
 
 ### Fixed
 - The guards no longer refuse harmless commands that only mention a guarded name: a grep pattern, a commit message or a test name filter, an escaped `\$(`, a redirect into the scratchpad, `rm "$TMP/x"`, `tar -tzf` and `sc query`; a real write to the guarded file is still refused.
@@ -20,6 +21,10 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 ### Added
 - A read-only Safety options page on the board lists every guard setting, also the hidden ones, with what it guards, its value now, its default and the command that changes it; Settings links to it.
 - `ravenseat setup --upgrade` brings settings, permissions and project copies up to date in one idempotent run and stops in a session still on the old version; the status line no longer names a plugin version, `ravenseat update` prints the two exact steps, and the setup skill asks one question.
+- Push.mode per-merge (opt-in, "Automatically after each merge"): the rules for pushing the base after each merge, with the weaken warning in Settings and an extra line when the base branch is the production branch.
+
+### Hardened
+- The state-file guard skips a search only when every flag is a known read-only one, and a commit message with an apostrophe or a Windows path passes again
 
 ## 0.32.0 (2026-12-17)
 

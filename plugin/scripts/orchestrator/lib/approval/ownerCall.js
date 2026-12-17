@@ -1,0 +1,299 @@
+// =============================================================
+// approval/ownerCall.js: the owner's chat line as the answer for one call: the call key, one pass per line and
+// call, the recorded answer, the line owner call and the chat path call (chatCall). Pure.
+// Split out of lib/approvalAsk.js (SPLIT-APPROVAL-1), which re-exports the public names; no behaviour change.
+// =============================================================
+'use strict';
+
+const NAMES = require('../productNames.js');
+const SC = require('../shellCommands.js');
+const { flagName, byValues, OWNER_ANSWER_COMMANDS, builtIn } = require('./calls.js');
+const { hashOf, OWNER_SAID_FLAG, ownerLineKey, splitSaid, readingOf } = require('./ownerSaid.js');
+const { applyFileIds, applyFileNamed, callIds, lineTokens, namesId } = require('./ownerLine.js');
+const { ASK_ID, bulkDecideBlocked, recommendedOwnerCall, editGrantsProtected, grantsProtected, grantUnreadable, grantFiles, lineFileWords, lineNamesGrant, lineNamesGrantTask, readingNamesGrantIds } = require('./grants.js');
+
+/**
+ * True only when every segment is the bare CLI word with plain argv (no env prefix, path, redirection, substitution,
+ * escape, pipe or `&`): the owner line's explicit allow skips Claude Code's prompt for the whole line.
+ */
+function bareOwnerLine(text, count) {
+  const segs = SC.segments(String(text ?? ''), true);
+  if (!segs.length || segs.length !== count) return false;
+  for (const s of segs) {
+    if (s.afterPipe || s.afterAmp || s.openParen) return false;
+    const t = s.text;
+    if (!NAMES.isCliName(t.split(/\s/)[0])) return false;
+    let quote = null;
+    for (const c of t) {
+      if (quote === "'") {
+        if (c === "'") quote = null;
+      } else if (quote === '"') {
+        if (c === '"') quote = null;
+        else if (c === '$' || c === '`' || c === '\\') return false;
+      } else if (c === "'" || c === '"') quote = c;
+      else if ('<>$`\\|&*?[]{}~'.includes(c)) return false;
+    }
+    if (quote) return false;
+  }
+  // Separators: only `;`, `&&`, `||` and newlines.
+  const bare = String(text).replace(/'[^']*'|"[^"$`\\]*"/g, '');
+  return !/[(){}`]|(^|[^&])&(?!&)|(^|[^|])\|(?!\|)/.test(bare);
+}
+
+/**
+ * PERM-12D: one owner call's spend key: the command and its words without --owner-said, split on `=` and commas,
+ * trimmed, lower-cased, deduped and sorted (folding only ever merges calls: fail closed).
+ * Known limit (KS-S23, review security#3 L2): an extra no-op word makes a new key, so "the same call twice asks" can be
+ * dodged with a dummy flag. Accepted: the commands an owner line passes are idempotent (approve, continue ...), and a
+ * critical item never passes, whatever its key.
+ */
+function callKey(call) {
+  const { args } = splitSaid((call.args ?? []).map(String));
+  const pieces = [];
+  for (const raw of args.map(String)) {
+    const eq = raw.startsWith('-') ? raw.indexOf('=') : -1;
+    const parts = eq > 0 ? [raw.slice(0, eq), ...raw.slice(eq + 1).split(',')] : raw.startsWith('-') ? [raw] : raw.split(',');
+    for (const p of parts) {
+      const v = p.trim().toLowerCase();
+      if (v) pieces.push(v);
+    }
+  }
+  return `${String(call.name ?? '').toLowerCase()}\u0000${[...new Set(pieces)].sort().join('\u0000')}`;
+}
+
+/** OWNER-LINE-LLM-1 r3 (P0-4): one call's identity across shell readings: its command and its ids (none: never a copy). */
+function variantKey(call) {
+  const c = callIds(call);
+  return c.ids.length ? `${c.name}\u0000${[...c.ids].sort().join(',')}` : null;
+}
+
+/**
+ * The owner's latest chat message (a string, `{ text, key }` or a function, called once through memo) as
+ * `{ text, key }`, or null; key is the transcript uuid, else a hash of the text.
+ */
+function ownerLineFrom(ownerLine, memo) {
+  if (memo.done) return memo.value;
+  memo.done = true;
+  try {
+    const v = typeof ownerLine === 'function' ? ownerLine() : ownerLine;
+    const text = typeof v === 'string' ? v : v && typeof v === 'object' && typeof v.text === 'string' ? v.text : null;
+    if (text == null || !ownerLineKey(text)) memo.value = null;
+    else {
+      const key = v && typeof v === 'object' && typeof v.key === 'string' && v.key ? v.key : `text:${hashOf(ownerLineKey(text))}`;
+      // HF-FLOW-C: the assistant's last text before the line (ownerAnswerOf), kept only as a string.
+      const asked = v && typeof v === 'object' && typeof v.asked === 'string' && v.asked ? v.asked : null;
+      memo.value = asked ? { text, key, asked } : { text, key };
+      // LOCK-GUARD-1: the line's time (ms), when the reader knows it (ownerAnswerOf); no time = age unknown.
+      if (v && typeof v === 'object' && Number.isFinite(v.at)) memo.value.at = v.at;
+      // OWNER-YES-1: the loose reading (ownerAnswerOf): the question the owner could have read, and the older lines.
+      const loose = v && typeof v === 'object' && v.loose && typeof v.loose === 'object' ? v.loose : null;
+      if (loose) {
+        memo.value.loose = {
+          asked: typeof loose.asked === 'string' && loose.asked ? loose.asked : null,
+          earlier: Array.isArray(loose.earlier) ? loose.earlier.filter((e) => e && typeof e.text === 'string' && typeof e.key === 'string' && e.key) : [],
+        };
+      }
+    }
+  } catch {
+    memo.value = null; // error-ignored: no owner message known; the question stays
+  }
+  return memo.value;
+}
+
+/** Spends the owner message key through ownerSpend, once per key per overrideFinding call; true only on a first spend. */
+function spendOnce(ownerSpend, key, spent) {
+  if (spent.has(key)) return spent.get(key);
+  let ok = false;
+  try {
+    ok = typeof ownerSpend === 'function' && ownerSpend(key) === true;
+  } catch {
+    ok = false; // error-ignored: not spent, so no pass; the question stays
+  }
+  spent.set(key, ok);
+  return ok;
+}
+
+/**
+ * PERM-12B: true when this override-by-owner call (every --by exactly owner) carries a readable --owner-said equal to
+ * the owner's latest chat message (ownerLineKey), names no ask-<n>, is no bulk decide and grants no protected file.
+ */
+function recordedOwnerAnswer(call, o, ownerSaid, protectedPaths = [], grantDialog = true) {
+  if (typeof ownerSaid !== 'string' || !ownerLineKey(ownerSaid)) return false;
+  // OWNER-GRANT-LINE-1: a line naming the task id and every granted file is the owner's mark for a protected grant.
+  // OWNER-LINE-LLM-1 (FR-132): or the orchestrator's --reading that names the task id (the files need no quoting).
+  // PHONE-PATH-1: or the owner's line names the task id (or a granted file) and the --reading names the task id.
+  const marked =
+    grantDialog &&
+    (lineNamesGrant(ownerSaid, call, protectedPaths) || readingNamesGrant(call, protectedPaths) || lineNamesGrantTask(ownerSaid, call, protectedPaths));
+  if (!lineOwnerCall(call, o, protectedPaths, grantDialog && !marked)) return false;
+  // PHONE-PATH-1: a decide --apply file passes only when the line or the reading names every id the file answers.
+  if (String(call.name ?? '') === 'decide' && bulkDecideBlocked((call.args ?? []).map(String)) && !applyFileNamed(call, ownerSaid)) return false;
+  const { raw } = splitSaid((call.args ?? []).map(String));
+  return raw != null && sameOwnerLine(raw, ownerSaid);
+}
+
+/**
+ * OWNER-LINE-LLM-1 (M5): a line folded for the comparison only: ownerLineKey without quote characters (straight and
+ * curly, single and double, and the backtick), whitespace folded again. A line that holds a double quote can then be
+ * quoted in the shell without it. The stored line (ownerSaidText) keeps its quotes.
+ */
+const QUOTE_CHARS = /["'`‘-‟«»]/g;
+const quoteFolded = (value) => ownerLineKey(String(value ?? '').replace(QUOTE_CHARS, ' '));
+
+/** OWNER-LINE-LLM-1 (M5): true when the --owner-said value is the owner's line (quote characters folded on both sides). */
+function sameOwnerLine(said, line) {
+  const a = quoteFolded(said);
+  return a !== '' && a === quoteFolded(line);
+}
+
+/**
+ * OWNER-LINE-LLM-1 r3 (M1, owner 17.12: "Should my reading name each protected file, with your line staying a plain
+ * yes? Ok"): true when the reading names the task ids (readingNamesGrantIds) and every protected file the grant gives,
+ * by its path or its file name (case and slashes folded). Files that are not protected need not be named. Never throws.
+ */
+function readingNamesGrant(call, protectedPaths = []) {
+  try {
+    if (!readingNamesGrantIds(call, protectedPaths)) return false;
+    const name = String(call?.name ?? '');
+    const args = splitSaid((call?.args ?? []).map(String)).args.map(String);
+    const files = grantFiles(name, args);
+    if (!files) return false;
+    const fold = (p) => String(p).trim().replace(/\\/g, '/').replace(/^\.\//, '').toLowerCase();
+    const words = new Set([...lineFileWords(fold(readingOf(call)))].map(fold));
+    return files.every((f) => {
+      if (!editGrantsProtected(['--add-files', f], protectedPaths)) return true;
+      const n = fold(f);
+      return words.has(n) || words.has(n.split('/').pop());
+    });
+  } catch {
+    return false; // error-ignored: the grant keeps its dialog
+  }
+}
+
+/**
+ * SEC-EASE-1 (FR-101): true when the call is an `add --by owner` that grants no protected file and whose files the guard
+ * can read (add --file, a run-time word, a --json that does not parse keep their dialog). Never throws.
+ */
+function addOnly(call, o, protectedPaths = []) {
+  if (String(call?.name ?? '') !== 'add' || o?.rule !== 'override-by-owner') return false;
+  const args = splitSaid((call?.args ?? []).map(String)).args.map(String);
+  if (args.some((x) => ASK_ID.test(x))) return false;
+  return !grantUnreadable('add', args, protectedPaths) && !grantsProtected('add', args, protectedPaths);
+}
+
+/** OWNER-LINE-LLM-1 r3 (M1): true when the call grants a protected file (readable files). */
+function protectedGrant(call, protectedPaths = []) {
+  const name = String(call?.name ?? '');
+  if (name !== 'edit' && name !== 'add') return false;
+  const args = splitSaid((call?.args ?? []).map(String)).args.map(String);
+  return !grantUnreadable(name, args, protectedPaths) && grantsProtected(name, args, protectedPaths);
+}
+
+/**
+ * LOCK-GUARD-1 r4 (security M2): the protected files a `resolve <id> --choice` grants as the owner through its question's
+ * action (a FILE GRANT question, lib/questionActions.js; cli/owner.mjs applyChoiceAction), or [] when none. Every
+ * option's action counts (the CLI reads the pick; fail closed). questionOf(id): the question record from the queue, or
+ * null (ownerAnswerOptions reads queue.json). Never throws.
+ */
+function questionGrantFiles(call, protectedPaths = [], questionOf = null) {
+  try {
+    if (String(call?.name ?? '') !== 'resolve' || typeof questionOf !== 'function') return [];
+    const args = splitSaid((call?.args ?? []).map(String)).args.map(String);
+    if (!args.some((x) => flagName(x) === '--choice')) return [];
+    const files = [];
+    for (const id of callIds(call).ids) {
+      const q = questionOf(id);
+      const acts = q && typeof q === 'object' && q.actions && typeof q.actions === 'object' ? Object.values(q.actions) : [];
+      for (const act of acts)
+        for (const f of Array.isArray(act?.addFiles) ? act.addFiles : [])
+          if (editGrantsProtected(['--add-files', String(f)], protectedPaths)) files.push(String(f));
+    }
+    return [...new Set(files)];
+  } catch {
+    return []; // error-ignored: no question read; cli/owner.mjs applies no action it cannot read either
+  }
+}
+
+/**
+ * LOCK-GUARD-1 r4 (security M2): the same mark as a protected edit --add-files grant: the owner's line (or the reading)
+ * names the question id and every protected file the action grants (by path or file name). Never throws.
+ */
+function questionGrantMarked(call, files, lineText) {
+  try {
+    const reading = readingOf(call) ?? '';
+    const c = callIds(call);
+    const ids = new Set([...lineTokens(lineText), ...lineTokens(reading)]);
+    if (c.unreadable || !c.ids.length || !c.ids.every((id) => namesId(ids, id))) return false;
+    const fold = (p) => String(p).trim().replace(/\\/g, '/').replace(/^\.\//, '').toLowerCase();
+    const words = new Set([...lineFileWords(fold(`${lineText ?? ''} ${reading}`))].map(fold));
+    return files.every((f) => words.has(fold(f)) || words.has(fold(f).split('/').pop()));
+  } catch {
+    return false; // error-ignored: the grant keeps its dialog
+  }
+}
+
+/**
+ * OWNER-LINE-3: true when this call is an owner call the line can pass: every condition of recordedOwnerAnswer except
+ * the line itself (an owner-answer command, every --by exactly owner, no ask-<n>, no bulk decide, no protected-file
+ * grant, and a readable --owner-said value that is no run-time word). Only such a call gets the stale-line deny; any
+ * other keeps its dialog. grantDialog false (GRANT-DIALOG-OPT-1, approvals.protectedGrantDialog off): a protected-file
+ * grant counts too, unless its files are known only at run time (grantUnreadable).
+ */
+function lineOwnerCall(call, o, protectedPaths = [], grantDialog = true) {
+  const name = String(call.name ?? '');
+  if (!OWNER_ANSWER_COMMANDS.has(name)) return false;
+  const args = (call.args ?? []).map(String);
+  // PHONE-PATH-1: a decide --apply file bound by --digest (applyFileIds) is a line owner call; any other bulk decide is not.
+  if (name === 'decide' && bulkDecideBlocked(args) && !applyFileIds(call)) return false;
+  const plainArgs = splitSaid(args).args.map(String);
+  if (grantDialog ? grantsProtected(name, plainArgs, protectedPaths) : grantUnreadable(name, plainArgs, protectedPaths)) return false;
+  // PUSH-FRICTION-1 (P1-2): decide --apply-recommended --ids <list> with no --by counts as --by owner.
+  const recommended = recommendedOwnerCall(call, o);
+  const by = recommended ? ['owner'] : byValues(args);
+  const byOwner = (o.rule === 'override-by-owner' || recommended) && by.includes('owner') && by.every((v) => v === 'owner');
+  if (!byOwner) return false;
+  if (args.some((x) => ASK_ID.test(x))) return false;
+  for (let i = 0; i < args.length; i += 1) {
+    const x = args[i];
+    const v = x === OWNER_SAID_FLAG ? args[i + 1] : x.startsWith(`${OWNER_SAID_FLAG}=`) ? x.slice(OWNER_SAID_FLAG.length + 1) : null;
+    if (v != null && builtIn(call, v)) return false;
+  }
+  // OWNER-LINE-LLM-1: a --reading known only at run time keeps the dialog too.
+  const { reading } = splitSaid(args);
+  if (reading != null && builtIn(call, reading)) return false;
+  // ids the guard cannot read keep the dialog. OWNER-LINE-LLM-1 (H1, FR-136): decide's --ids words that are no ids
+  // ("1-5,7", "all", "all except 2": decide's own pickIds reads them) make the call a line owner call: with --reading
+  // it passes, without it the deny names --reading (lineNamesCall keeps the strict reading, so no command word passes it).
+  if (callIds(call, { decideWords: true }).unreadable) return false;
+  return splitSaid(args).raw != null;
+}
+
+/**
+ * PHONE-PATH-1: true when this owner call has a chat path: with a readable --owner-said it would be a line owner call
+ * (lineOwnerCall, a readable protected grant included), so the owner's next chat line can pass it. Never throws.
+ */
+function chatCall(call, o, protectedPaths = []) {
+  try {
+    const args = splitSaid((call?.args ?? []).map(String)).args.map(String);
+    return lineOwnerCall({ ...call, args: [...args, OWNER_SAID_FLAG, 'chat'] }, o, protectedPaths, false);
+  } catch {
+    return false; // error-ignored: no chat path named; the reason keeps its other ways out
+  }
+}
+
+module.exports = {
+  bareOwnerLine,
+  callKey,
+  variantKey,
+  ownerLineFrom,
+  spendOnce,
+  recordedOwnerAnswer,
+  sameOwnerLine,
+  readingNamesGrant,
+  addOnly,
+  protectedGrant,
+  questionGrantFiles,
+  questionGrantMarked,
+  lineOwnerCall,
+  chatCall,
+};

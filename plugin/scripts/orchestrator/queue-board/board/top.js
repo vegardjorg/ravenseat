@@ -478,9 +478,14 @@ function setView(v) {
     tab.tabIndex = x === stop ? 0 : -1;
   }
   tabIntoView($(`show-${stop}`));
-  // The view tabs stay in place on Decisions and Checks (hiding them would move the top), but muted: none is chosen
-  // there, so none has the tint (CHK-UI, board.css .toggles.is-muted).
-  $('tabs').classList.toggle('is-muted', v === 'decisions' || v === 'checks');
+  // UX-1: row 2 (the view tabs, the search and the grouping) is hidden on Decisions and Checks, as on Plans: it was a
+  // greyed but clickable row there. The top keeps its two fixed rows (board.css .top), so nothing below moves.
+  const room = v === 'decisions' || v === 'checks';
+  $('tabs').classList.toggle('is-muted', room);
+  const row2 = $('tabs').closest('.top-row2');
+  if (row2) row2.hidden = room;
+  // The status line (focus and Next up) follows the view at once, not only on the next draw (board/views.js).
+  if (typeof drawStatusLine === 'function') drawStatusLine();
   if (v === 'statistics') {
     closeFilter(false);
     getStatistics();

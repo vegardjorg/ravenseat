@@ -85,7 +85,7 @@ function project() {
   return { root, data, cache, run, runAsync, writeCache, readCache, configFile };
 }
 
-const LINE = `ravenseat ${NEWER} is out (you have ${INSTALLED}): claude plugin update ravenseat@ravenseat, then ravenseat setup --settings`;
+const LINE = `ravenseat ${NEWER} is out (you have ${INSTALLED}): claude plugin update ravenseat@ravenseat, then ravenseat setup --upgrade`;
 
 describe('ravenseat show', () => {
   it('prints the line from a fresh cache once a day, without starting a refresh', () => {
@@ -204,7 +204,7 @@ describe('ravenseat show', () => {
       JSON.stringify({ version: 2, plugins: { 'ravenseat@ravenseat': [{ scope: 'project', version: INSTALLED, installPath, projectPath: p.root }] } }),
     );
     const out = p.run(['show'], { RAVENSEAT_CLAUDE_DIR: claude, CLAUDE_PLUGIN_ROOT: installPath }).out;
-    expect(out).toContain(`ravenseat ${NEWER} is out (you have ${INSTALLED}): claude plugin update ravenseat@ravenseat --scope project, then /reload-plugins, then ravenseat setup --settings`);
+    expect(out).toContain(`ravenseat ${NEWER} is out (you have ${INSTALLED}): claude plugin update ravenseat@ravenseat --scope project, then /reload-plugins, then ravenseat setup --upgrade`);
   });
 
   // Lite mode (lib/settingsRegistry.js: modes both, no defaultByMode): the check is on in lite as in full. A new user is
