@@ -12,8 +12,11 @@
 //     folder (the run files and their sealed list, EVIDENCE-LOCK-1), ANYWHERE: no track needs such a file.
 //   - prepush-evidence.json and its temporary files, ANYWHERE (PREPUSH-1: only `ravenseat prepush` writes the record).
 //   - queue.json, base-health.json, ci-health.json, git-surface.json, owner-log.json, catalog-accepted.json,
-//     catalog-index.json, claim-cache.json, permissions-managed.json and permissions-deny-managed.json in the data folder
-//     only (a project may have its own queue.json elsewhere).
+//     catalog-index.json, claim-cache.json, permissions-managed.json, permissions-deny-managed.json, owner-mark.key,
+//     gate-budget-runs.jsonl, quarantine.json and secret-scan-ignore.json in the data folder only (a project may have its
+//     own queue.json elsewhere); catalog-accepted.json also its .prev copy.
+//   - The register (lib/store/families.js) marks each of them `trust: 'track-denied'`; storeRegister.test.ts fails when a
+//     track-denied file is missing here (DATA-GUARD-1), so a new trusted state file cannot ship unguarded.
 // Guarded agents: every subagent (owner decision B3, lib/agentGuard.js): track and track-d and the given types
 // (trackGuard.queueAgentTypes(): the reviewers and helpers) always, any other agent type unless agentGuard.except names it
 // or agentGuard.enabled is false. The orchestrator (no agent_type) is never stopped.
@@ -62,7 +65,7 @@ const PROTECTED = Object.freeze([
     next: 'ask the owner with ravenseat question (every card field), or put it in track-result.md',
   },
   {
-    re: /^catalog-accepted\.json(?:\..*\.tmp)?$/i, anywhere: false, what: "the owner's record of the accepted design choices", how: 'only the owner accepts one (ravenseat catalog accept <id> --by owner)',
+    re: /^catalog-accepted\.json(?:\.prev|\..*\.tmp)?$/i, anywhere: false, what: "the owner's record of the accepted design choices", how: 'only the owner accepts one (ravenseat catalog accept <id> --by owner)',
     next: 'propose the choice in track-result.md, or ask with ravenseat question',
   },
   // The code index cache (lib/catalogIndex.js): a forged entry would put rows in other missions and review packages.
@@ -86,6 +89,28 @@ const PROTECTED = Object.freeze([
   {
     re: /^permissions-deny-managed\.json(?:\..*\.tmp)?$/i, anywhere: false, what: 'the record of the deny rules Ravenseat wrote', how: 'only ravenseat setup --settings writes it',
     next: 'put the deny rule you need in track-result.md; the owner runs ravenseat setup --settings',
+  },
+  // DATA-GUARD-1: the register (lib/store/families.js) marks these track-denied, and storeRegister.test.ts fails on a
+  // track-denied file this list does not deny. The key of the owner mark (lib/ownerMark.js): a written key would make the
+  // next missions' marks ones the writer knows.
+  {
+    re: /^owner-mark\.key(?:\..*\.tmp)?$/i, anywhere: false, what: 'the key of the owner mark', how: 'the queue makes it once (lib/ownerMark.js)',
+    next: 'nothing to write: put what you need from the owner in track-result.md, or ask with ravenseat question',
+  },
+  // The gate budget history (lib/gateBudget.js BUDGET_LOG): forged rows would raise a gate's time budget.
+  {
+    re: /^gate-budget-runs\.jsonl(?:\..*\.tmp)?$/i, anywhere: false, what: 'the gate budget history', how: 'only gates.mjs writes it (ravenseat gates)',
+    next: 'ravenseat gates --precheck (it records its own rows); put a slow gate in track-result.md',
+  },
+  // The test quarantine list (lib/quarantine.js): an entry changes what a gate proves, so only the owner adds one.
+  {
+    re: /^quarantine\.json(?:\..*\.tmp)?$/i, anywhere: false, what: "the owner's test quarantine list", how: 'only the owner adds an entry',
+    next: 'put the flaky test in track-result.md; the owner decides on a quarantine',
+  },
+  // The owner's ignores for the secret scan (lib/repoSecretScan.js): an entry hides a finding from the scan.
+  {
+    re: /^secret-scan-ignore\.json(?:\..*\.tmp)?$/i, anywhere: false, what: "the owner's ignores for the secret scan", how: 'only the owner adds an ignore',
+    next: 'put the secret scan finding in track-result.md; the owner decides on an ignore',
   },
 ]);
 

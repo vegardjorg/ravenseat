@@ -6,7 +6,8 @@
 // agent guard leaves out (agentGuard, owner decision B3) and other files are let through; (3) the hook end to end denies a track's Write on the store and says nothing
 // for the orchestrator; (4) outside a queue project (no queue.config.json, no QUEUE_* variable) the hook is inert;
 // (5) PLF-28: the permission record (permissions-managed.json) in the data folder is denied to the file tools, and once
-// the push guard is wired (lib/gateEvidence.js STATE_NAME) to a shell write too.
+// the push guard is wired (lib/gateEvidence.js STATE_NAME) to a shell write too; (6) DATA-GUARD-1: the files the store
+// register marks track-denied are denied (storeRegister.test.ts checks the register against PROTECTED).
 // =============================================================
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -80,11 +81,35 @@ describe('writeGuard (pure)', () => {
     expect(WG.assessWrite({ agentType: 'track', filePath: at('my-permissions-managed.json'), folder: FOLDER, guardedTypes: types })).toBeNull();
   });
 
+  // DATA-GUARD-1: the files the register (lib/store/families.js) marks track-denied that no guard rule of this list named
+  // before: the owner mark key, the gate budget history, the test quarantine list, the secret scan ignores, and the .prev
+  // copy of the accepted design choices.
+  it('denies a queue agent the newly track-denied state files in the data folder, never elsewhere or to the orchestrator', () => {
+    const at = (f: string) => path.join(FOLDER, f);
+    const cases: [string, RegExp][] = [
+      ['owner-mark.key', /key of the owner mark/],
+      ['gate-budget-runs.jsonl', /gate budget history/],
+      ['quarantine.json', /test quarantine list/],
+      ['secret-scan-ignore.json', /ignores for the secret scan/],
+      ['catalog-accepted.json.prev', /accepted design choices/],
+    ];
+    for (const [name, what] of cases) {
+      for (const agentType of ['track', 'ravenseat:track', 'track-d', 'ravenseat:reviewer']) {
+        expect(WG.assessWrite({ agentType, filePath: at(name), folder: FOLDER, guardedTypes: types })?.reason, `${agentType} ${name}`).toMatch(what);
+        expect(WG.assessWrite({ agentType, filePath: at(`${name}.9.ab12cd.tmp`), folder: FOLDER, guardedTypes: types }), `${name} tmp`).not.toBeNull();
+      }
+      expect(WG.assessWrite({ agentType: 'track', filePath: at(name.toUpperCase()), folder: FOLDER, guardedTypes: types, platform: 'win32' } as never), `${name} upper`).not.toBeNull();
+      expect(WG.assessWrite({ agentType: null, filePath: at(name), folder: FOLDER, guardedTypes: types }), `${name} orchestrator`).toBeNull();
+      expect(WG.assessWrite({ agentType: 'track', filePath: path.join(os.tmpdir(), 'app', name), folder: FOLDER, guardedTypes: types }), `${name} elsewhere`).toBeNull();
+      expect(WG.assessWrite({ agentType: 'track', filePath: at(`my-${name}`), folder: FOLDER, guardedTypes: types }), `my-${name}`).toBeNull();
+    }
+  });
+
   // GUARD-MSG-1: a state-file deny cost the agent a turn of guessing (47 such denials in agents, 02.12-11.12). Every reason
   // now ends with one line that names the next step, so the agent's next call is the right one.
   it('every state-file reason ends with one line: the exact next step', () => {
     const P = (WG as unknown as { PROTECTED: { re: RegExp }[] }).PROTECTED;
-    const names = ['gate-evidence.json', 'queue.json', 'base-health.json', 'ci-health.json', 'git-surface.json', 'owner-log.json', 'catalog-accepted.json', 'catalog-index.json', 'claim-cache.json', 'permissions-managed.json', 'permissions-deny-managed.json', 'prepush-evidence.json'];
+    const names = ['gate-evidence.json', 'queue.json', 'base-health.json', 'ci-health.json', 'git-surface.json', 'owner-log.json', 'catalog-accepted.json', 'catalog-index.json', 'claim-cache.json', 'permissions-managed.json', 'permissions-deny-managed.json', 'prepush-evidence.json', 'owner-mark.key', 'gate-budget-runs.jsonl', 'quarantine.json', 'secret-scan-ignore.json'];
     expect(names.length).toBe(P.length);
     for (const name of names) {
       const reason = WG.assessWrite({ agentType: 'track', filePath: path.join(FOLDER, name), folder: FOLDER, guardedTypes: types })?.reason ?? '';
