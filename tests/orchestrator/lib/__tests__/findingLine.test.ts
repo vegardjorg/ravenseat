@@ -60,6 +60,15 @@ describe('parseFindingLines: a valid line', () => {
     // Bold prose and the counts line stay no line.
     expect(F.parseFindingLines('**FINDINGS H=0 M=1 L=0**\n1. Finding: a thing\n> the FINDING below').lines).toBe(0);
   });
+  // B8-1 r2 (L2): the forms that are NOT stripped, pinned as they parse today.
+  it('unstripped forms: backticks outside bold, a colon after the bold word, an unclosed bold', () => {
+    const outside = F.parseFindingLines('`**FINDING M1 M mechanical - @ src/a.js:3 | x**`');
+    expect(outside.lines).toBe(0);
+    const colon = F.parseFindingLines('**FINDING:** M1 M mechanical - @ src/a.js:3 | x');
+    expect(colon.lines).toBe(0);
+    const open = F.parseFindingLines('**FINDING M1 M mechanical - @ src/a.js:3 | x');
+    expect(open.lines).toBe(0);
+  });
   it('line ends: CR LF and the Unicode line separator split lines like LF', () => {
     const a = 'FINDING L1 L defer - @ src/a.js:3 | first';
     const b = 'FINDING L2 L defer - @ src/b.js:4 | second';
@@ -191,12 +200,24 @@ describe('findingsOf: the counts line and the fallback', () => {
   it('zero counts and no lines: nothing', () => {
     expect(F.findingsOf('FINDINGS H=0 M=0 L=0', { counts: { H: 0, M: 0, L: 0 } }).items).toEqual([]);
   });
-  it('counts that differ from cleanly parsed lines: the lines count, a count notice and no note', () => {
-    const r = F.findingsOf('FINDING L1 L defer - @ - | a', { counts: { H: 0, M: 1, L: 0 } });
+  it('counts that differ from cleanly parsed lines only in L: the lines count, a count notice and no note', () => {
+    const r = F.findingsOf('FINDING L1 L defer - @ - | a', { counts: { H: 0, M: 0, L: 3 } });
     expect(r.counts).toEqual({ H: 0, M: 0, L: 1 });
     expect(r.note).toBeNull();
     expect(r.countNote).toMatch(/differ/);
     expect(r.deferrable).toEqual(['L1']);
+  });
+  it('B8-1 r2: counts that claim more H or M than the clean lines show keep the note (a dropped line)', () => {
+    for (const counts of [{ H: 0, M: 1, L: 0 }, { H: 1, M: 0, L: 1 }, { H: 1, M: 1, L: 0 }]) {
+      const r = F.findingsOf('FINDING L1 L defer - @ - | a', { counts });
+      expect(r.counts).toEqual({ H: 0, M: 0, L: 1 });
+      expect(r.note).toMatch(/differ/);
+      expect(r.countNote).toBeNull();
+    }
+    // Lines that show more H or M than the counts claim: a notice only.
+    const more = F.findingsOf('FINDING M1 M mechanical - @ - | a', { counts: { H: 0, M: 0, L: 0 } });
+    expect(more.note).toBeNull();
+    expect(more.countNote).toMatch(/differ/);
   });
   it('B8-1: H=0 M=0 L=0 over two parsed L defer lines is a count notice, never a note', () => {
     const r = F.findingsOf('FINDINGS H=0 M=0 L=0\nFINDING L1 L defer - @ - | a\nFINDING L2 L defer - @ - | b', { counts: { H: 0, M: 0, L: 0 } });

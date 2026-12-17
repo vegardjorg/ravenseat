@@ -284,8 +284,8 @@ function countsOfLine(rest) {
  * With counts over 0 and no FINDING lines, one summary item, so the counts never pass alone.
  * @param {string} text the report
  * @param {{ counts?: { H: number, M: number, L: number } | null, classes?: object[] }} [o] counts: from the FINDINGS line
- * note: a doubt that stops auto-defer (counts that differ while a line did not parse); countNote: the same text when
- * every line parsed, a notice only.
+ * note: a doubt that stops auto-defer (counts that differ while a line did not parse, or counts that claim more H or M
+ * than the lines show); countNote: the same text for any other difference when every line parsed, a notice only.
  * @returns {{ items: object[], lines: number, counts: object, deferrable: string[], note: string|null, countNote: string|null }}
  */
 function findingsOf(text, { counts = null, classes } = {}) {
@@ -303,15 +303,18 @@ function findingsOf(text, { counts = null, classes } = {}) {
     ? `the FINDINGS counts (${countText(counts)}) differ from the FINDING lines (${countText(parsed.counts)}); the lines count`
     : null;
   // B8-1: when every FINDING line parsed, the lines already say it all, so counts that differ are only a notice
-  // (countNote, shown, never a stop). With a line that did not parse they stay the note that stops auto-defer.
+  // (countNote, shown, never a stop). With a line that did not parse they stay the note that stops auto-defer, and so
+  // do counts that claim more H or M than the lines show: a dropped H or M line must never pass as a notice.
   const clean = !parsed.items.some((x) => x.invalid);
+  const dropped = Boolean(counts) && (counts.H > parsed.counts.H || counts.M > parsed.counts.M);
+  const stop = !clean || dropped;
   return {
     items: parsed.items,
     lines: parsed.lines,
     counts: parsed.counts,
     deferrable: deferrableOf(parsed.items),
-    note: clean ? null : differText,
-    countNote: clean ? differText : null,
+    note: stop ? differText : null,
+    countNote: stop ? null : differText,
   };
 }
 
