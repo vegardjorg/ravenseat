@@ -526,7 +526,11 @@ function checksMoreMenu(s) {
     'details',
     { class: 'checks-more-menu' },
     el('summary', { class: 'link-button', text: '⋯', 'aria-label': `More actions: ${s.title}`, 'data-focus': `checks:more:${s.key}` }),
-    el('button', {
+    // One box for the items, laid over the row (board.css .checks-more-items), so an open menu does not grow the row.
+    el(
+      'div',
+      { class: 'checks-more-items' },
+      el('button', {
       type: 'button',
       class: 'link-button',
       text: 'Set aside',
@@ -543,6 +547,7 @@ function checksMoreMenu(s) {
           onclick: () => checksWrite({ action: 'dismiss', key: s.key, keep: true }, 'Set aside, kept as a proposed "not building" entry'),
         })
       : null,
+    ),
   );
   // Open again after a redraw while focus is inside it (a write redraws the view).
   if (t.checks.open.has(`more:${s.key}`)) menu.open = true;
@@ -1273,7 +1278,8 @@ function checksRestoreFocus(view, sub) {
  * UXD-5: the one line under the heading that says what the view is: the project's own checks (bring your own: its
  * stack, its tools), read from its files and not run by Ravenseat, and suggestions that become tasks made for its stack.
  */
-const CHECKS_INTRO = "Overview of your project's own checks. Suggestions become tasks made for your stack.";
+const CHECKS_INTRO =
+  "Overview of your project's own checks. Suggestions become tasks made for your stack. Read from your files, nothing was run: this shows what is set up, not that it works.";
 
 /** The header: the title, the room's "?", "Rescan config", the stamp "Read N min ago" and the line that says what this is. */
 function checksHeader(r) {

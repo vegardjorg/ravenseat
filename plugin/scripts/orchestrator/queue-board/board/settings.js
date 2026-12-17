@@ -170,9 +170,21 @@ function mascotRow() {
   const m = window.QueueMascotView;
   if (!m) return el('div', { hidden: true });
   const locked = m.locked() || m.isHidden();
+  // Why the speech choice is locked, visible beside it and tied to it (aria-describedby), as the old mascot section did.
+  const why = m.locked()
+    ? 'Turned off for this board (board.mascot in queue.config.json or --mascot off).'
+    : m.isHidden()
+      ? 'The picture is hidden in this browser; show it again to choose how often the mascot talks.'
+      : null;
   const speech = el(
     'select',
-    { id: 'mascot-speech', disabled: locked, 'aria-label': 'How often the mascot talks', onchange: (e) => m.setMode(e.target.value) },
+    {
+      id: 'mascot-speech',
+      disabled: locked,
+      'aria-label': 'How often the mascot talks',
+      'aria-describedby': why ? 'mascot-speech-why' : null,
+      onchange: (e) => m.setMode(e.target.value),
+    },
     m.MODE_OPTIONS.map(({ val, text }) => el('option', { value: val, text, selected: val === m.mode() })),
   );
   return el(
@@ -180,6 +192,7 @@ function mascotRow() {
     { id: 'setting-mascot', class: 'setting', 'aria-labelledby': 'setting-mascot-title' },
     el('h3', { id: 'setting-mascot-title', class: 'setting-title', text: 'Logo and mascot' }),
     el('div', { class: 'setting-control' }, figureSwitch(), speech),
+    why ? el('p', { id: 'mascot-speech-why', class: 'setting-meta', text: why }) : null,
     hideMascotField(m),
   );
 }

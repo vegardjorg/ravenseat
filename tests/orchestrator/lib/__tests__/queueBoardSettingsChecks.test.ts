@@ -164,6 +164,32 @@ describe('UXD-5 Settings: four balanced tabs and one Diagnostics & config file f
     expect(m).toMatch(/el\('div', \{ class: 'setting-control' \}, figureSwitch\(\), speech\)/);
     expect(m).not.toMatch(/type: 'radio'/);
   });
+
+  it('a locked speech choice says why, beside it and tied to it', () => {
+    const mascot = (locked: boolean, hidden = false) => ({
+      locked: () => locked,
+      isHidden: () => hidden,
+      mode: () => 'some',
+      setMode: () => {},
+      MODE_OPTIONS: [{ val: 'some', text: 'Sometimes' }],
+    });
+    const run = (m: unknown) =>
+      load(SETTINGS, ['mascotRow'], {
+        el,
+        window: { QueueMascotView: m },
+        figureSwitch: () => el('div', {}),
+        hideMascotField: () => null,
+      }).mascotRow();
+    const off = run(mascot(true));
+    const select = nodes(off).find((n) => n.tag === 'select');
+    const note = nodes(off).find((n) => n.props.id === 'mascot-speech-why');
+    expect(select?.props.disabled).toBe(true);
+    expect(select?.props['aria-describedby']).toBe('mascot-speech-why');
+    expect(note?.props.text).toMatch(/board\.mascot in queue\.config\.json or --mascot off/);
+    const on = run(mascot(false));
+    expect(nodes(on).find((n) => n.tag === 'select')?.props['aria-describedby']).toBeNull();
+    expect(nodes(on).some((n) => n.props.id === 'mascot-speech-why')).toBe(false);
+  });
 });
 
 describe('UXD-5 Checks: one line on the model, one tab row with dots, five badge words (acceptance 2)', () => {
@@ -175,7 +201,9 @@ describe('UXD-5 Checks: one line on the model, one tab row with dots, five badge
       getChecks: () => {},
       checksAge: () => '2 min ago',
     });
-    expect(CHECKS_INTRO).toBe("Overview of your project's own checks. Suggestions become tasks made for your stack.");
+    expect(CHECKS_INTRO).toBe(
+      "Overview of your project's own checks. Suggestions become tasks made for your stack. Read from your files, nothing was run: this shows what is set up, not that it works.",
+    );
     const head = checksHeader({ scannedAt: '2026-12-17T10:00:00Z' });
     const words = texts(head);
     expect(words[0]).toBe('Checks');
