@@ -761,7 +761,8 @@ describe('WIRE-BATCH-1: merge --batch applies exact-text wiring (temp repos)', {
   });
 
   it('a free-text item keeps its task solo with the reason; a guards add item is never applied by the batch', async () => {
-    const p = project();
+    // ERR-ROUTE-MC-1: open wiring keeps a task solo only when done would wait (wiring.stop on); the standard is "warn".
+    const p = project({ wiring: { stop: true } });
     p.track('A', { 'a.txt': 'A\n' });
     p.track('B', { 'b.txt': 'B\n' });
     p.track('X', { 'x.txt': 'X\n' });
