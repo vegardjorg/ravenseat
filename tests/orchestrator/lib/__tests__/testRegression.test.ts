@@ -242,6 +242,36 @@ describe('check with a fake copy, git and runner', () => {
     expect(fs.readFileSync(outside, 'utf8')).toBe('keep\n');
   });
 
+  // example-RV34 L3: the file symlink above needs developer mode or admin on Windows, so it skips there. A directory
+  // junction needs neither (and is a plain directory symlink on POSIX), and lstat calls it a link too, so the isLink
+  // guard is verified on every machine: the base text is never written through it.
+  it('a test file that is a junction (a link any user can make) is not run, and the folder it points to is left alone', () => {
+    const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'rs-rg-'));
+    dirs.push(folder);
+    fs.mkdirSync(path.join(folder, 'tests'));
+    const outside = path.join(folder, 'outside');
+    fs.mkdirSync(outside);
+    fs.symlinkSync(outside, path.join(folder, 'tests', 'link.test.ts'), 'junction');
+    const ran: string[] = [];
+    const r = TR.check({
+      root: '/repo',
+      base: '/copies',
+      mergeBase: 'mb1',
+      tip: 'tip1',
+      files: ['tests/link.test.ts'],
+      command: 'npx vitest run {files}',
+      copies: fakeCopies(folder, []),
+      git: () => ({ status: 0, stdout: 'overwritten\n' }),
+      run: (command: string) => {
+        ran.push(command);
+        return { status: 0, output: 'ok' };
+      },
+    });
+    expect(ran).toEqual([]);
+    expect(r.files[0]).toMatchObject({ result: 'not-run', reason: 'the file is a symlink in the delivered code' });
+    expect(fs.readdirSync(outside)).toEqual([]);
+  });
+
   // The fixture repo: a track changes sum() to add one more and the test's expected value from 2 to 3 to match
   // (behaviour changed), tidies another test (a comment only), and edits a third test whose helper it deleted (the old
   // file cannot load). The copy holds the tip's files; the runner loads a test file in this process (vm, no child
