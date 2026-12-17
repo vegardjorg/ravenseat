@@ -415,6 +415,12 @@ function loadRedVerdict({ before, now } = {}) {
 /** A command section of a gates.mjs --log file: `===== <command> (exit N, S s) =====` or `(rerun, exit N, ...)`. */
 const LOG_SECTION = /^===== (.+?) \((rerun, )?exit (\S+?)(?:,[^)]*)?\) =====$/;
 const ANY_SECTION = /^===== .* =====$/;
+/**
+ * GATE-LOWS-S24-1: the lines gates.mjs itself appends after its rerun loop (the command rerun's or the file rerun's
+ * `Not flaky: ...`, or `AFTER THE FILE RERUN: ...` before the commands a fail-fast run skipped). A green rerun section
+ * of a red run is always followed by one of them before any other section.
+ */
+const RERUN_TRAILER = /^(Not flaky: .*The run stays red\.|AFTER THE FILE RERUN: )/;
 
 /**
  * FIXUSER-5 fix round 3: the failing test files of a red gates.mjs run, read from its --log file, or null when not known.
@@ -432,11 +438,26 @@ function logFailingFiles(log, { commands = null } = {}) {
   // header for a command the run does not have makes the answer unknown (null), so the red stands.
   const known = commandList(commands);
   const reruns = new Set();
+  // GATE-LOWS-S24-1: a `(rerun, exit 0)` header is trusted only when gates.mjs's own trailer (RERUN_TRAILER) follows it
+  // before any other kind of section, and no rerun header comes after that trailer (gates.mjs ends its rerun loop with
+  // it). A forged green rerun header in a test's output (followed by that test output, the next command's section or
+  // nothing) makes the answer unknown, so it can never hide a red command's files.
+  let greenPending = false;
+  let trailerSeen = false;
   let cur = null;
   for (const raw of lines) {
     const line = raw.replace(/\u001b\[[0-9;]*m/g, '');
     const m = LOG_SECTION.exec(line);
+    if (m && m[2] && trailerSeen) return null;
+    if ((m && !m[2]) || (!m && ANY_SECTION.test(line))) {
+      if (greenPending) return null;
+    }
+    if (!m && RERUN_TRAILER.test(line)) {
+      greenPending = false;
+      trailerSeen = true;
+    }
     if (m) {
+      if (m[2] && m[3] === '0') greenPending = true;
       cur = { exit: m[3], body: [] };
       // A rerun's header is the command plus its files (fileRerunCommand): it stands in for that command's section.
       const key = m[2] ? [...last.keys()].reverse().find((k) => m[1].startsWith(`${k} `)) ?? null : m[1];
@@ -453,6 +474,7 @@ function logFailingFiles(log, { commands = null } = {}) {
     }
     if (cur) cur.body.push(raw);
   }
+  if (greenPending) return null;
   const files = [];
   let red = 0;
   for (const s of last.values()) {

@@ -1650,10 +1650,60 @@ function runFiles(root, { project, track, sha, scope = '' }) {
  * FIXUSER-4 review (L3): opens a worker output file for writing (truncated, mode 600) without following a planted
  * link: O_NOFOLLOW where the platform has it (POSIX, where the temp root is shared), so a symlink there makes the open
  * fail instead of writing through it. Throws on an error (the caller then runs in its own process, fail open).
+ * GATE-LOWS-S24-1: O_NOFOLLOW only checks the last path part, so on POSIX the runs folder and the gate queue folder
+ * above it (ravenseat-gate-queue-<user>) must first pass runDirSafe: a real folder (no link) owned by this user; one
+ * group or others can write to is set to mode 700 first. The opened file must be this user's too (a file another user
+ * planted while the folder was open is refused). `io` (fs, uid) is for tests.
  */
-function openRunOutput(file) {
-  const C = fs.constants;
-  return fs.openSync(file, C.O_WRONLY | C.O_CREAT | C.O_TRUNC | (C.O_NOFOLLOW ?? 0), 0o600);
+function openRunOutput(file, io = {}) {
+  const fsx = io.fs ?? fs;
+  const uid = 'uid' in io ? io.uid : typeof process.getuid === 'function' ? process.getuid() : null;
+  const C = fsx.constants ?? fs.constants;
+  const dir = path.dirname(file);
+  for (const d of [dir, path.dirname(dir)]) {
+    const why = runDirSafe(d, { fs: fsx, uid });
+    if (why) throw new Error(`refusing to write a gate run output under ${d}: ${why}`);
+  }
+  const fd = fsx.openSync(file, C.O_WRONLY | C.O_CREAT | C.O_TRUNC | (C.O_NOFOLLOW ?? 0), 0o600);
+  if (uid == null) return fd;
+  let owner = null;
+  try {
+    owner = fsx.fstatSync(fd).uid;
+  } catch {
+    owner = null; // error-ignored: an owner not known is refused below
+  }
+  if (owner === uid) return fd;
+  try {
+    fsx.closeSync(fd);
+  } catch {
+    // error-ignored: the refusal below is the answer
+  }
+  throw new Error(`refusing to write a gate run output to ${file}: it is owned by user ${owner}, not by this user (${uid})`);
+}
+
+/**
+ * Makes `dir` safe for a run's output files, or says why it is not ('' when safe; GATE-LOWS-S24-1). Only where the
+ * platform has user ids (POSIX, a shared temp root): not a link, a folder, owned by `uid`; a folder group or others can
+ * write to (a umask of 002 or 000) is set to mode 700, and one that cannot be set is refused. Windows: '' always.
+ */
+function runDirSafe(dir, { fs: fsx = fs, uid = typeof process.getuid === 'function' ? process.getuid() : null } = {}) {
+  if (uid == null) return '';
+  let st;
+  try {
+    st = fsx.lstatSync(dir);
+  } catch (e) {
+    return `it cannot be read (${e.code ?? e.message})`;
+  }
+  if (st.isSymbolicLink()) return 'it is a link';
+  if (!st.isDirectory()) return 'it is not a folder';
+  if (st.uid !== uid) return `it is owned by user ${st.uid}, not by this user (${uid})`;
+  if (!(st.mode & 0o022)) return '';
+  try {
+    fsx.chmodSync(dir, 0o700);
+    return '';
+  } catch (e) {
+    return `group or other users can write to it (mode ${(st.mode & 0o777).toString(8)}) and it could not be set to 700 (${e.code ?? e.message})`;
+  }
 }
 
 /** The run mark, or null when it is missing or cannot be read. Never throws. */
@@ -1753,6 +1803,7 @@ module.exports = {
   SUPERSEDED_EXT,
   supersedeTrackWaiters,
   openRunOutput,
+  runDirSafe,
   supersededBy,
   supersededLine,
   WORKER_ENV,
