@@ -595,6 +595,18 @@ describe('the push guard hook', { concurrent: true, timeout: 240_000 }, () => {
     // Fix round 4: no marker either, so the asked push did not use the word.
     expect(fs.existsSync(path.join(p.data, 'owner-said-spent'))).toBe(false);
   }, 240_000);
+  it('push.chatWord fix round 6 (tests M1): a green ciWatch row in the time log on the pushed tip spends the word; the next push asks', async () => {
+    const p = project({ minTasks: 0, ownerAsk: true });
+    p.queueMerge('A-1');
+    const transcript = path.join(p.root, 'session.jsonl');
+    const row = { type: 'user', origin: { kind: 'human' }, uuid: 'u-push', timestamp: new Date(Date.now() - 5 * 60_000).toISOString(), message: { role: 'user', content: 'push' } };
+    fs.writeFileSync(transcript, `${JSON.stringify(row)}\n`);
+    expect((await p.hook('git push origin main', { transcript_path: transcript }))?.permissionDecision).toBeUndefined();
+    fs.writeFileSync(p.env.QUEUE_TIME_LOG, `${JSON.stringify({ event: 'ciWatch', sha: p.g(['rev-parse', 'main']), verdict: 'green' })}\n`);
+    const h = await p.hook('git push origin main', { transcript_path: transcript });
+    expect(h?.permissionDecision).toBe('ask');
+    expect(h?.permissionDecisionReason).toMatch(/Your chat "push" did not count: your "push" is spent: CI is green/);
+  }, 240_000);
   it('asks on a red base at the tip even above the threshold and with minTasks 0', async () => {
     const p = project({ minTasks: 0 }, { red: true });
     p.queueMerge('A-1');

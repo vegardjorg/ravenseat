@@ -16,6 +16,8 @@ const R = require('../../../../plugin/scripts/orchestrator/lib/settingsRegistry.
 const QC = require('../../../../plugin/scripts/orchestrator/lib/queueConfig.js');
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const AA = require('../../../../plugin/scripts/orchestrator/lib/approvalAsk.js');
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const WG = require('../../../../plugin/scripts/orchestrator/lib/writeGuard.js');
 
 const MIN = 60_000;
 const HOUR = 60 * MIN;
@@ -44,7 +46,9 @@ describe('the push word (isPushLine, isPushWord, revokesPush)', () => {
     for (const f of PB.PUSH_FORMS) expect(PB.isPushWord(f), f).toBe(true);
   });
   it.each(['push', 'Push', 'push.', 'push!', 'pushe', 'push it', 'push now', 'ok push', 'ja push', 'yes push', 'yes, push', 'ja, push takk', 'push nå', 'push nå takk', 'pushe nå',
-    'push now, thanks', 'ok push it now', 'push 👍', 'push develop', 'push origin main', 'ok\npush', 'Svar på Q-1: ja.\npush'])(
+    'push now, thanks', 'ok push it now', 'push 👍', 'push develop', 'push origin main', 'ok\npush', 'Svar på Q-1: ja.\npush',
+    // Fix round 6: a condition on another line is no stop word; only the push line must be plain.
+    'Approve X if the gate is green.\npush'])(
     '"%s" is a push word',
     (t) => {
       expect(PB.isPushWord(t)).toBe(true);
@@ -63,9 +67,11 @@ describe('the push word (isPushLine, isPushWord, revokesPush)', () => {
     'push, but wait for CI', 'push\nstop', 'push\nno', 'push\nvent litt', 'push-check', 'push.ciProof: true', 'pushed it',
     // Fix round 5: push as a noun, in pasted git output or a report, or not at the start of the line.
     'git push origin main', 'the push failed', 'did the push work', 'ok push it now please', 'go ahead and push', 'approve and push', 'bare push', 'pushes',
-    'push\nand then what?', 'Approve X if the gate is green.\npush',
+    'push\nand then what?',
     // Delay forms.
     'push om litt', 'push in 10 min', 'push in 10min', 'push om 5 min', 'push in a minute', 'push om en stund',
+    // Fix round 6 (security M1): a condition on the push line is no plain yes.
+    'push on green', 'push om grønt', 'push if green', 'push dersom grønt',
     // Fix round 1 M1: a condition or a delay is no approval to push now.
     'push when CI is green', 'push after I review', 'push after CI', 'push later', 'push once the gate is done', 'push if it is green', 'push first thing tomorrow',
     'push i morgen', 'push når CI er grønn', 'push etter review', 'push hvis testene går', 'push hvis grønn', 'push senere', 'push før lunsj',
@@ -75,12 +81,14 @@ describe('the push word (isPushLine, isPushWord, revokesPush)', () => {
       expect(PB.isPushWord(t)).toBe(false);
     },
   );
-  it.each(['no push', 'stop', 'Wait', 'vent litt', 'ikke push', 'stopp', 'push later', 'push når CI er grønn', 'push soon', 'push etterpå',
-    'nei, ikke ennå', 'not yet', 'cancel the push', 'avbryt', 'never mind', 'glem det', 'hold on', "can't push yet", 'ingen push', 'om litt', 'in 10 min'])('"%s" takes a word back', (t) => {
+  // Fix round 6: only real stop or wait words take a word back.
+  it.each(['no push', 'stop', 'Wait', 'vent litt', 'ikke push', 'stopp', 'stans', 'dropp det', 'avvent', 'push later', 'push senere', "don’t push", "don't push",
+    'nei, ikke ennå', 'not yet', 'cancel the push', 'avbryt', 'glem det', 'hold on', 'om litt', 'in 10 min'])('"%s" takes a word back', (t) => {
     expect(PB.revokesPush(t)).toBe(true);
   });
-  // Fix round 3 (finding 2): a later message without a list word keeps the word, a bare question too.
-  it.each(['how is it going', 'thanks', 'show me the board', 'første oppgave ser bra ut', 'how is CI?', 'push?', 'push'])('"%s" does not take it back', (t) => {
+  // A later message without a stop word keeps the word, a bare question and a condition or a number too.
+  it.each(['how is it going', 'thanks', 'show me the board', 'første oppgave ser bra ut', 'how is CI?', 'push?', 'push', 'the bug is in 3 files',
+    'looks good if CI passes', 'first the review', 'push when CI is green', 'skip the lint warning'])('"%s" does not take it back', (t) => {
     expect(PB.revokesPush(t)).toBe(false);
   });
 });
@@ -92,7 +100,7 @@ describe('chatWordScan (the transcript)', () => {
     expect(s.word).toMatchObject({ at: iso(NOW - 5 * MIN), line: 'push' });
     expect(s.word?.key).toMatch(/^uuid:u-/);
   });
-  it.each(['no push', 'stop', 'wait', 'vent', 'ikke push', 'stopp', 'not yet', 'nei, ikke ennå', 'avbryt', 'glem det', 'never mind', 'cancel the push'])('a later "%s" takes it back', (later) => {
+  it.each(['no push', 'stop', 'wait', 'vent', 'ikke push', 'stopp', 'not yet', 'nei, ikke ennå', 'avbryt', 'glem det', 'stans', 'dropp det', 'cancel the push'])('a later "%s" takes it back', (later) => {
     expect(PB.chatWordScan(jsonl(owner('push', NOW - 5 * MIN), owner(later, NOW - MIN))).revoked).toBe(true);
   });
   it.each(['how is CI?', 'push?', 'thanks'])('a later "%s" keeps it', (later) => {
@@ -134,6 +142,14 @@ describe('chatWordScan (the transcript)', () => {
     const wait = JSON.stringify({ type: 'attachment', uuid: 'q2', timestamp: iso(NOW - MIN), attachment: { type: 'queued_command', prompt: 'wait', origin: { kind: 'human' } } });
     expect(PB.chatWordScan(jsonl(owner('push', NOW - 5 * MIN), wait))).toMatchObject({ revoked: true });
   });
+  it('fix round 6 (core M1): a loop prompt or a message Claude Code queues itself after the word neither revokes nor gives one', () => {
+    const loop = 'Run ravenseat pulse-check --until 2026-12-17T14:00Z, then stop and wait';
+    expect(PB.chatWordScan(jsonl(owner('push', NOW - 5 * MIN), owner(loop, NOW - MIN)))).toMatchObject({ revoked: false, word: { line: 'push' } });
+    const queued = (content: string) => JSON.stringify({ type: 'queue-operation', operation: 'enqueue', timestamp: iso(NOW - MIN), content });
+    expect(PB.chatWordScan(jsonl(owner('push', NOW - 5 * MIN), queued(loop))).revoked).toBe(false);
+    expect(PB.chatWordScan(jsonl(owner('push', NOW - 5 * MIN), owner('<task-notification>stop</task-notification> trailing')))).toMatchObject({ revoked: false });
+    expect(PB.chatWordScan(jsonl(owner('push pulse-check --until x'))).word).toBeNull();
+  });
   it('a broken or cut line is skipped', () => {
     expect(PB.chatWordScan(`{"type":"us\n${owner('push')}\nnot json\n`).word?.line).toBe('push');
   });
@@ -161,10 +177,6 @@ describe('chatWordCi (is CI green on a tip the word pushed)', () => {
     expect(CW.chatWordCi({ ...base, ciRows: [red, green] })).toBe('green');
     expect(CW.chatWordCi({ ...base, ciRows: [green, red] })).toBe('green');
   });
-  it('fix round 3: push.ciWatchTimeoutMin is clamped to 6 h', () => {
-    expect(CW.ciWatchSetup({ push: { ciWatch: 'github', ciWatchTimeoutMin: 99_999 } }).timeoutMin).toBe(360);
-    expect(CW.ciWatchSetup({ push: { ciWatch: 'github', ciWatchTimeoutMin: 45 } }).timeoutMin).toBe(45);
-  });
 });
 
 describe('chatWordDecision', () => {
@@ -179,41 +191,31 @@ describe('chatWordDecision', () => {
     expect(PB.chatWordDecision({ scan: { word: { ...word, at: iso(NOW - 25 * HOUR) }, revoked: false }, now: NOW })).toMatchObject({ skip: false, why: expect.stringMatching(/24 h/) });
     expect(PB.chatWordDecision({ scan, state: { spent: ['uuid:w1'] }, now: NOW })).toMatchObject({ skip: false, why: expect.stringMatching(/spent/) });
   });
-  it('fix round 3: a used word (its marker) re-pushes inside the window from its first push, is spent on green or after it', () => {
+  it('fix round 6 (acceptance 2 as written): a used word re-pushes while CI is not green, up to 24 h; green spends it', () => {
     const mark = { key: 'uuid:w1', tips: [TIP1], firstPushAt: iso(NOW - 10 * MIN), lastPushAt: iso(NOW - 10 * MIN), spent: false };
     expect(PB.chatWordDecision({ scan, mark, now: NOW })).toEqual({ skip: true, word, repush: true });
     expect(PB.chatWordDecision({ scan, mark, now: NOW, ci: () => 'green' })).toMatchObject({ skip: false, spend: 'uuid:w1', why: expect.stringMatching(/CI is green/) });
-    // The window counts from the first push, not the last; the default is 90 min.
-    expect(PB.chatWordDecision({ scan, mark, now: NOW + 80 * MIN }).skip).toBe(true);
-    expect(PB.chatWordDecision({ scan, mark, now: NOW + 81 * MIN })).toMatchObject({ skip: false, spend: 'uuid:w1', why: expect.stringMatching(/window \(90 min/) });
-    expect(PB.chatWordDecision({ scan, mark, now: NOW + 81 * MIN, windowMin: 180 }).skip).toBe(true);
-    expect(PB.chatWordDecision({ scan, mark, now: NOW, windowMin: 5 }).skip).toBe(false);
-    // A first push in the future (a clock jump or a forged time) is no window.
-    expect(PB.chatWordDecision({ scan, mark: { ...mark, firstPushAt: iso(NOW + MIN) }, now: NOW }).skip).toBe(false);
+    // No window: red or pending 2 h (and 23 h) after the word still covers; the 24 h net is the outer limit.
+    expect(PB.chatWordDecision({ scan, mark, now: NOW + 2 * HOUR }).skip).toBe(true);
+    expect(PB.chatWordDecision({ scan, mark, now: NOW + 23 * HOUR }).skip).toBe(true);
+    expect(PB.chatWordDecision({ scan, mark, now: NOW + 24 * HOUR })).toMatchObject({ skip: false, why: expect.stringMatching(/24 h/) });
   });
   it('fix round 3 tests L2: a word with no readable time asks', () => {
     expect(PB.chatWordDecision({ scan: { word: { ...word, at: '' }, revoked: false }, now: NOW })).toMatchObject({ skip: false, why: expect.stringMatching(/no readable time/) });
-  });
-  it('chatWordWindowMin: 90 by default, clamped to 10..180', () => {
-    expect(PB.chatWordWindowMin({})).toBe(90);
-    expect(PB.chatWordWindowMin({ push: { chatWordWindowMin: 'x' } })).toBe(90);
-    expect(PB.chatWordWindowMin({ push: { chatWordWindowMin: 5 } })).toBe(10);
-    expect(PB.chatWordWindowMin({ push: { chatWordWindowMin: 999 } })).toBe(180);
-    expect(PB.chatWordWindowMin({ push: { chatWordWindowMin: 45 } })).toBe(45);
   });
   it('fix round 2 M1: a spent or unreadable marker asks; the hint file can add a spent key, never remove one', () => {
     expect(PB.chatWordDecision({ scan, mark: { key: 'uuid:w1', spent: true }, now: NOW, ci: () => 'red' })).toMatchObject({ skip: false, why: expect.stringMatching(/spent/) });
     expect(PB.chatWordDecision({ scan, mark: PB.CHAT_WORD_BAD_MARK, now: NOW })).toMatchObject({ skip: false, why: expect.stringMatching(/cannot be read/) });
     expect(PB.chatWordDecision({ scan, mark: { key: 'uuid:w1', spent: true }, state: { active: null, spent: [] }, now: NOW }).skip).toBe(false);
-    // A used marker with no hint and no readable first push is still a used word: no fresh skip.
-    expect(PB.chatWordDecision({ scan, mark: { key: 'uuid:w1', tips: [TIP1] }, state: null, now: NOW }).skip).toBe(false);
+    // A used marker with no hint is still a used word: a re-push, never a fresh first use.
+    expect(PB.chatWordDecision({ scan, mark: { key: 'uuid:w1', tips: [TIP1] }, state: null, now: NOW })).toMatchObject({ skip: true, repush: true });
   });
   it('chatWordMark: first use, re-push tip, spend', () => {
     const first = PB.chatWordMark({ mark: null, decision: { skip: true, word, repush: false }, tip: TIP1, now: NOW });
     expect(first).toMatchObject({ key: 'uuid:w1', tips: [TIP1], firstPushAt: iso(NOW), spent: false });
     const again = PB.chatWordMark({ mark: first, decision: { skip: true, word, repush: true }, tip: TIP2, now: NOW + 30 * MIN });
     expect(again.tips).toEqual([TIP1, TIP2]);
-    // A re-push never moves the first push, so the window cannot be stretched by pushing again.
+    // A re-push never moves the first push.
     expect(again).toMatchObject({ firstPushAt: iso(NOW), lastPushAt: iso(NOW + 30 * MIN) });
     expect(PB.chatWordMark({ mark: again, decision: { skip: false, spend: 'uuid:w1', why: 'x' }, now: NOW })).toMatchObject({ key: 'uuid:w1', spent: true, tips: [TIP1, TIP2] });
     expect(PB.chatWordMark({ mark: again, decision: { skip: false, why: 'x' } })).toBeNull();
@@ -323,7 +325,7 @@ describe('chatWordCheck (the transcript and state files)', () => {
     expect(JSON.parse(text.subarray(at, text.indexOf(0x0a, at)).toString('utf8')).uuid).toBe('w-real');
   });
 
-  it('acceptance 2: re-pushes while CI on its tip is red or pending (inside the window), spent once CI is green there', () => {
+  it('acceptance 2: re-pushes while CI on its tip is red or pending, spent once CI is green there', () => {
     const t = setup([owner('push', NOW - 5 * MIN)]);
     expect(t.check(TIP1).skip).toBe(true);
     // Pending: a CI fix re-push goes without the question, also with the word out of the tail by now.
@@ -343,26 +345,22 @@ describe('chatWordCheck (the transcript and state files)', () => {
     expect(t.check(TIP2, NOW + 5 * HOUR + MIN).skip).toBe(true);
   });
 
-  it('fix round 3 M2: a red CI record does not extend the word past its window (90 min from the first push)', () => {
+  it('fix round 6: red on the pushed tip 2 h after the first push still covers the re-push; green then spends it', () => {
     const t = setup([owner('push', NOW - 5 * MIN)]);
     expect(t.check(TIP1).skip).toBe(true);
-    // A forged (or real) red on the pushed tip, after the window: spent, the push asks.
     fs.writeFileSync(path.join(t.folder, 'ci-health.json'), JSON.stringify({ current: { sha: TIP1, status: 'red', at: iso(NOW) }, history: [] }));
-    expect(t.check(TIP2, NOW + 91 * MIN)).toMatchObject({ skip: false, why: expect.stringMatching(/re-push window \(90 min/) });
+    expect(t.check(TIP2, NOW + 2 * HOUR).skip).toBe(true);
+    fs.writeFileSync(path.join(t.folder, 'times.jsonl'), `${JSON.stringify({ event: 'ciWatch', sha: TIP2, verdict: 'green' })}\n`);
+    expect(t.check(TIP2, NOW + 3 * HOUR)).toMatchObject({ skip: false, why: expect.stringMatching(/spent: CI is green/) });
     expect(JSON.parse(fs.readFileSync(t.markOf(t.state().spent[0]), 'utf8'))).toMatchObject({ spent: true });
-    expect(t.check(TIP2, NOW + 92 * MIN).skip).toBe(false);
-    // push.chatWordWindowMin widens it (clamped to 180).
-    const wide = setup([owner('push', NOW - 5 * MIN)], { push: { chatWordWindowMin: 999 } });
-    expect(wide.check(TIP1).skip).toBe(true);
-    expect(wide.check(TIP2, NOW + 179 * MIN).skip).toBe(true);
-    expect(wide.check(TIP2, NOW + 181 * MIN).skip).toBe(false);
   });
 
-  it('fix round 3: with the CI watch off a re-push inside the window goes on; outside it asks', () => {
-    const t = setup([owner('push')], {});
+  it('fix round 6: with the CI watch off (no ciWatch row) a re-push goes on until the 24 h limit, then asks', () => {
+    const t = setup([owner('push', NOW - 5 * MIN)], {});
     expect(t.check(TIP1).skip).toBe(true);
-    expect(t.check(TIP2, NOW + 30 * MIN)).toMatchObject({ skip: true });
-    expect(t.check(TIP2, NOW + 2 * HOUR)).toMatchObject({ skip: false, why: expect.stringMatching(/window/) });
+    expect(t.check(TIP2, NOW + 2 * HOUR)).toMatchObject({ skip: true });
+    expect(t.check(TIP2, NOW + 23 * HOUR)).toMatchObject({ skip: true });
+    expect(t.check(TIP2, NOW + 24 * HOUR)).toMatchObject({ skip: false, why: expect.stringMatching(/24 h/) });
   });
 
   it('fix round 3 tests L1: the base branch name on the push line is filler ("push develop" with baseBranch develop)', () => {
@@ -416,14 +414,7 @@ describe('chatWordCheck (the transcript and state files)', () => {
   });
 
   it('fix round 2 M1: an emptied hint file after a use keeps the word used, not fresh', () => {
-    // After the window a used word is spent and asks; a fresh one would have skipped.
-    const t = setup([owner('push', NOW - 5 * MIN, { uuid: 'w-real' })], {});
-    expect(t.check(TIP1).skip).toBe(true);
-    fs.writeFileSync(t.stateFile, JSON.stringify({ active: null, spent: [] }));
-    expect(t.check(TIP2, NOW + 2 * HOUR)).toMatchObject({ skip: false, why: expect.stringMatching(/spent/) });
-    fs.rmSync(t.stateFile);
-    expect(t.check(TIP2, NOW + 2 * HOUR)).toMatchObject({ skip: false, why: expect.stringMatching(/spent/) });
-    // Inside the window: a re-push on the marker's tips, which grow.
+    // A re-push on the marker's tips, which grow (the marker, not the hint, says the word was used).
     const w = setup([owner('push', NOW - 5 * MIN, { uuid: 'w-real' })]);
     expect(w.check(TIP1).skip).toBe(true);
     fs.rmSync(w.stateFile);
@@ -474,8 +465,9 @@ describe('chatWordCheck (the transcript and state files)', () => {
     const r = PB.chatWordCheck({ cfg: {}, transcript: t.transcript, folder: t.folder, tip: TIP1, now: NOW, fsImpl });
     expect(r.skip && r.commit()).toBe(false);
     expect(fs.existsSync(t.markOf('uuid:w-real'))).toBe(false);
-    // The word is still unused: after the window it would still count as fresh, not spent.
-    expect(t.check(TIP1, NOW + 2 * HOUR, false)).toMatchObject({ skip: true });
+    // The word is still unused: the next push is still its first (no re-push).
+    expect(t.check(TIP1, NOW + 2 * HOUR)).toMatchObject({ skip: true });
+    expect(JSON.parse(fs.readFileSync(t.markOf('uuid:w-real'), 'utf8')).firstPushAt).toBe(iso(NOW + 2 * HOUR));
   });
 });
 
@@ -487,10 +479,16 @@ describe('the hidden row push.chatWord', () => {
     expect(R.isPublic('push.chatWord')).toBe(false);
     expect(R.CORE.includes('push.chatWord')).toBe(false);
   });
-  it('push.chatWordWindowMin is an internal integer row, default 90', () => {
-    expect(R.SETTINGS.find((x: { key: string }) => x.key === 'push.chatWordWindowMin')).toMatchObject({ category: 'push', type: 'integer' });
-    expect(QC.STANDARD.push.chatWordWindowMin).toBe(90);
-    expect(R.isPublic('push.chatWordWindowMin')).toBe(false);
+  it('fix round 6 (tests L2): a track may not Write push-chat-word.json or its temp file', () => {
+    const folder = path.resolve('/tmp/push-chat-word-guard/.queue');
+    for (const name of ['push-chat-word.json', 'push-chat-word.json.1234.tmp']) {
+      expect(WG.assessWrite({ agentType: 'track', filePath: path.join(folder, name), folder })?.reason).toMatch(/chat push word/);
+    }
+    expect(WG.assessWrite({ agentType: 'track', filePath: path.join(folder, 'push-chat-word.jsonx'), folder })).toBeNull();
+  });
+  it('fix round 6: push.chatWordWindowMin is gone (no row, no default)', () => {
+    expect(R.SETTINGS.find((x: { key: string }) => x.key === 'push.chatWordWindowMin')).toBeUndefined();
+    expect(QC.STANDARD.push.chatWordWindowMin).toBeUndefined();
   });
   it('chatWordOn reads false, 0 and "off" as off, anything else as on', () => {
     expect(PB.chatWordOn({})).toBe(true);

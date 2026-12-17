@@ -822,8 +822,7 @@ const PUBLIC_MAX = 46; // +1 owner 15.12: push.prepushRequired, the on/off switc
 // SETTINGS-CUT-B2-REST (bundle B2, the rest): 4 scopeNotes, 8 catalog, notBuilding.match, mission.toolCatalog and the
 // four triage rule keys: 404 -> 386.
 // PUSH-CHAT-1 (owner 16.12, "Push in chat, yes"; mission mark om-24ce1462777d): +1 for the internal row push.chatWord.
-// PUSH-CHAT-1 fix round 3 (same mark): +1 for the internal row push.chatWordWindowMin (the re-push window).
-const ROWS_MAX = 390; // +1 owner 15.12: push.prepushRequired; +1 owner 16.12: locks (LOCK-SOFT-2); +1 owner 16.12: guards.promptShape (DIALOG-SHAPE-2); +1 owner 16.12: approvals.ownerLine (OWNER-LINE-3); +1 owner 16.12: approvals.protectedGrantDialog (GRANT-DIALOG-OPT-1)
+const ROWS_MAX = 389; // +1 owner 15.12: push.prepushRequired; +1 owner 16.12: locks (LOCK-SOFT-2); +1 owner 16.12: guards.promptShape (DIALOG-SHAPE-2); +1 owner 16.12: approvals.ownerLine (OWNER-LINE-3); +1 owner 16.12: approvals.protectedGrantDialog (GRANT-DIALOG-OPT-1)
 
 describe('public settings: the CORE list and the ratchet (SETTINGS-HIDE-1)', () => {
   it(`the ratchet: at most ${PUBLIC_MAX} public settings`, () => {

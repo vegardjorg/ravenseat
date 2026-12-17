@@ -548,16 +548,15 @@ function heldLine({ commits, base, cfg = {} }) {
 // hidden row) ownerQuestion is skipped, and only it, when ALL of these hold; anything else asks as before (fail closed):
 //   - the owner's latest push word in the main session's transcript is a command (fix round 5, owner design 17.12): a
 //     short line that STARTS with a form of PUSH_FORMS ("push", "push nå takk", "ja, push"), at most 4 words, in a
-//     message with no "?" and no revoke word or delay phrase anywhere ("push?", "can't push", "push om litt", "git push
-//     origin main", "the push failed" all ask);
-//   - no LATER owner message revokes it: one that is no push word itself and holds a revoke word or delay phrase
-//     ("not yet", "avbryt", "glem det"), a row the reader cannot tell from a hand-back (BLIND), or one still waiting in
-//     the input queue with any of those; "how is CI?" keeps it;
-//   - it is under 24 hours old (a safety net only: owner 16.12, no short window, it stays valid across long test runs);
-//   - it is not spent: from its first push it also covers the re-pushes (the CI fixes) for push.chatWordWindowMin
-//     (default 90 min) from that first push, by the time in the guard's own marker, and it is spent at the end of that
-//     window or once CI is green on a tip it pushed (lib/ciWatch.js chatWordCi), whichever comes first. A red CI record
-//     extends nothing: the session can write those files.
+//     message with no "?" and no stop word or delay anywhere, and no condition on the push line ("push?", "can't push",
+//     "push om litt", "push if green", "git push origin main", "the push failed" all ask);
+//   - no LATER owner message revokes it: one that is no push word itself and holds a stop word or delay ("not yet",
+//     "stans", "dropp det"), a row the reader cannot tell from a hand-back (BLIND), or one still waiting in the input
+//     queue with any of those; "how is CI?" keeps it, and so do loop prompts and messages Claude Code queues itself;
+//   - it is under 24 hours old (the outer limit: owner 16.12, it stays valid across long test runs);
+//   - it is not spent: from its first push it also covers the re-pushes (the CI fixes) while CI on a tip it pushed is
+//     red or pending, and it is spent once CI is green there (lib/ciWatch.js chatWordCi; acceptance 2 as written,
+//     fix round 6). With the CI watch off nothing is green: the 24 h limit ends it.
 // The owner rows are read as lib/approvalAsk.js ownerAnswerOf reads them (origin human, no sidechain, no compaction
 // summary, no meta, task notification or scheduled turn; whole system reminder and system blocks are Claude Code's).
 // The word itself is always read from the transcript, never taken from a file. Whether a word was used (its pushed
@@ -596,42 +595,44 @@ function chatWordOn(cfg = {}) {
 // lowercase; "ok", "ja" and "yes" are the only lead words), nothing else. Fail closed: anything else asks.
 const PUSH_FORMS = Object.freeze(['push', 'pushe', 'push it', 'push now', 'ok push', 'ja push', 'yes push']);
 const PUSH_MAX_WORDS = 4;
-// The revoke list (revoke wide), English and Norwegian, whole words, any case. NO_WORDS: a negation, cancel or wait.
-// LATER_WORDS: a condition or a delay. LATER_PHRASE: a delay of two words ("om litt", "in 10 min", "in a minute").
-const NO_WORDS = new Set([
-  'no', 'not', "don't", 'dont', 'never', 'nope', 'nei', 'ikke', 'ikkje', 'aldri', 'wait', 'vent', 'hold', 'stop', 'stopp',
-  'pause', 'cancel', 'avbryt', 'abort', 'skip', 'drop', 'glem', 'yet', 'ennå', 'enda',
-  "can't", 'cant', 'cannot', "won't", 'wont', 'ingen',
+// Fix round 6 (owner 17.12: guard only the irreversible, no new refusals): STOP_WORDS and STOP_PHRASE are real stop or
+// wait words only. One in a later owner message takes the word back; one anywhere in the push message makes it no
+// word. General words ("if", "in 3 files", "first") no longer take a word back.
+const STOP_WORDS = new Set([
+  'stop', 'stopp', 'stans', 'wait', 'vent', 'avvent', 'hold', "don't", 'dont', 'not', 'no', 'nei', 'ikke', 'drop', 'dropp',
+  'cancel', 'avbryt', 'abort', 'glem', 'later', 'senere',
 ]);
-const LATER_WORDS = new Set([
-  'later', 'senere', 'seinere', 'if', 'when', 'after', 'before', 'first', 'unless', 'until', 'hvis', 'når', 'etter', 'før',
-  'først', 'unntatt', 'inntil', 'soon', 'snart', 'etterpå', 'tonight', 'kveld', 'tomorrow', 'morgen',
-  // Fix round 4: "push once the gate is done" is a condition, "maybe push" a doubt; both ask (fail closed).
-  'once', 'maybe', 'perhaps', 'kanskje',
+// A delay: "om litt", "in 10 min", "om 5 min", "in a minute", "om en stund" (a number needs a time unit after it).
+const STOP_PHRASE = /\bom\s+litt\b|\b(?:in|om)\s+(?:\d+\s*|(?:a|an|en|et)\s+)(?:m|min|mins|minutes?|minutt(?:er)?|h|hours?|timer?|time|s|sec|secs|seconds?|sek(?:under)?|bit|while|moment|stund)\b/i;
+// A condition or a delay on the push line itself: the line is no plain yes ("push on green", "push if green", "push om
+// grønt", "push tomorrow"); the push asks. Only on the push line, so it never takes a word back.
+const CONDITION_WORDS = new Set([
+  'on', 'om', 'if', 'hvis', 'dersom', 'når', 'when', 'after', 'etter', 'before', 'før', 'unless', 'until', 'inntil', 'once',
+  'first', 'først', 'soon', 'snart', 'tonight', 'kveld', 'tomorrow', 'morgen', 'etterpå',
 ]);
-const LATER_PHRASE = /\b(?:in|om)\s+(?:\d|litt\b|(?:(?:a|an|en|et)\s+)?(?:bit|while|minute|moment|second|sec|hour|stund|time|minutt)\b)/i;
 const linesOf = (text) => String(text ?? '').split(/\r?\n/).map((l) => l.trim());
 // The words of a line: letters and digits, joined by ' . _ - inside a word, so "push-check", "push.ciProof" and "don't"
 // stay one word each and "push." or "push!" is "push". Emoji and other signs are no words.
 const wordsOf = (line) => (String(line ?? '').toLowerCase().replace(/[’`´]/g, "'").match(/[\p{L}\p{N}]+(?:['._-][\p{L}\p{N}]+)*/gu) ?? []);
-const hasRevoke = (text) => wordsOf(text).some((w) => NO_WORDS.has(w) || LATER_WORDS.has(w)) || LATER_PHRASE.test(String(text ?? ''));
+const hasRevoke = (text) => wordsOf(text).some((w) => STOP_WORDS.has(w)) || STOP_PHRASE.test(String(text ?? ''));
 
 /**
- * Is this one line a push command: it starts with a form of PUSH_FORMS, has at most PUSH_MAX_WORDS words, no "?" and no
- * revoke word or delay phrase ("push", "ja, push takk", "push now 👍"; never "git push", "can't push", "push?"). Pure.
+ * Is this one line a push command: it starts with a form of PUSH_FORMS, has at most PUSH_MAX_WORDS words, no "?", no
+ * stop word or delay and no condition word ("push", "ja, push takk", "push now 👍"; never "git push", "can't push",
+ * "push?", "push if green"). Pure.
  */
 function isPushLine(line) {
   const l = String(line ?? '').trim();
   if (!l || l.includes('?') || hasRevoke(l)) return false;
   const words = wordsOf(l);
-  if (!words.length || words.length > PUSH_MAX_WORDS) return false;
+  if (!words.length || words.length > PUSH_MAX_WORDS || words.some((w) => CONDITION_WORDS.has(w))) return false;
   const head = words.join(' ');
   return PUSH_FORMS.some((f) => head === f || head.startsWith(`${f} `));
 }
 
 /**
- * Is this owner message a push command? One of its lines is a push line, and the message holds no "?" and no revoke
- * word or delay phrase anywhere ("push\nno", "Approve X if green.\npush" ask). Pure.
+ * Is this owner message a push command? One of its lines is a push line, and the message holds no "?" and no stop
+ * word or delay anywhere ("push\nno", "push\nvent litt" ask; "Approve X if green.\npush" is a word). Pure.
  */
 function isPushWord(text) {
   const t = String(text ?? '');
@@ -639,8 +640,9 @@ function isPushWord(text) {
 }
 
 /**
- * Does a later owner message take a push word back? Yes when it is no push word itself and holds a revoke word or delay
- * phrase ("not yet", "avbryt", "glem det", "push later"). Other messages keep it ("how is CI?", "push?"). Pure.
+ * Does a later owner message take a push word back? Yes when it is no push word itself and holds a stop word or delay
+ * ("not yet", "stans", "dropp det", "push later"). Other messages keep it ("how is CI?", "push?", "the bug is in 3
+ * files", "looks good if CI passes"). Pure.
  */
 function revokesPush(text) {
   return !isPushWord(text) && hasRevoke(text);
@@ -665,6 +667,10 @@ function chatRowWords(content) {
         : [];
   const kept = blocks.filter((b) => !WHOLE_REMINDER.test(b) && !WHOLE_SYSTEM.test(b));
   if (!kept.length) return null;
+  // Fix round 6: a message Claude Code queues itself or a Ravenseat loop prompt (pulse-check --until) is no owner word
+  // and takes none back (lib/clients/claude/ownerPending.js, the same rule).
+  const E = require('./clients/claude/entries.js');
+  if (kept.some((b) => E.isSystemMessage(b) || E.isLoopPrompt(b))) return null;
   if (kept.some((b) => SYSTEM_TAG.test(b))) return BLIND;
   const text = kept.join(' ');
   return HANDBACK_TEXT.test(text) ? BLIND : text;
@@ -729,35 +735,25 @@ function chatWordScan(jsonlText) {
  * word's own row on). The word always comes from the transcript, never from a file (fix round 1 H1: a forged file must
  * not stand in for the owner's row). `mark` is the word's marker in the guarded owner-said-spent/ folder (fix round 2
  * M1): null when the word was never used, CHAT_WORD_BAD_MARK when it cannot be read (asks), else { tips, firstPushAt,
- * spent }. `state` (CHAT_WORD_FILE) can only add spent keys, never take one away. Fix round 3: a used word re-pushes
- * for `windowMin` (push.chatWordWindowMin) from its first push, the time in the marker the guard itself wrote, or until
- * `ci` (chatWordCi for the marker's tips) says green, whichever comes first. A red CI record extends nothing. Pure.
+ * spent }. `state` (CHAT_WORD_FILE) can only add spent keys, never take one away. Fix round 6 (acceptance 2 as
+ * written): a used word re-pushes while `ci` (chatWordCi for the marker's tips) is not green, within the 24 h limit, and
+ * is spent once it is green. Pure.
  * @returns {{ skip: true, word: object, repush: boolean } | { skip: false, why: string, spend?: string }}
  */
-function chatWordDecision({ scan, state = null, mark = null, now = Date.now(), ci = () => 'open', windowMin = CHAT_WORD_WINDOW.standard }) {
+function chatWordDecision({ scan, state = null, mark = null, now = Date.now(), ci = () => 'open' }) {
   const spent = new Set(Array.isArray(state?.spent) ? state.spent : []);
-  if (scan?.revoked) return { skip: false, why: 'a later message of yours takes it back (a no, stop, wait, cancel, condition or delay word)' };
+  if (scan?.revoked) return { skip: false, why: 'a later message of yours takes it back (a no, stop, wait, cancel or later word)' };
   const word = scan?.word ?? null;
   if (!word || typeof word.key !== 'string') return { skip: false, why: 'no "push" from you found in the chat' };
   const at = Date.parse(word.at ?? '');
   if (!Number.isFinite(at) || now - at > CHAT_WORD_MAX_MS) return { skip: false, why: 'your "push" is over 24 h old or has no readable time' };
   if (mark === CHAT_WORD_BAD_MARK || (mark !== null && !isObject(mark))) return { skip: false, why: 'the record of your "push" cannot be read' };
-  if (spent.has(word.key) || mark?.spent === true) return { skip: false, why: 'your "push" is spent (CI went green, or its re-push window ended)' };
+  if (spent.has(word.key) || mark?.spent === true) return { skip: false, why: 'your "push" is spent (CI went green on a tip it pushed)' };
   if (mark) {
     if (ci(mark) === 'green') return { skip: false, spend: word.key, why: 'your "push" is spent: CI is green on a tip it pushed' };
-    const since = now - Date.parse(mark.firstPushAt ?? '');
-    if (Number.isFinite(since) && since >= 0 && since <= windowMin * 60_000) return { skip: true, word, repush: true };
-    return { skip: false, spend: word.key, why: `your "push" is spent: its re-push window (${windowMin} min from its first push) ended` };
+    return { skip: true, word, repush: true };
   }
   return { skip: true, word, repush: false };
-}
-
-/** push.chatWordWindowMin: the re-push window of a used word, in minutes (hidden; default 90, clamped to 10..180). */
-const CHAT_WORD_WINDOW = { standard: 90, min: 10, max: 180 };
-function chatWordWindowMin(cfg = {}) {
-  const v = isObject(cfg?.push) ? cfg.push.chatWordWindowMin : undefined;
-  if (typeof v !== 'number' || !Number.isFinite(v)) return CHAT_WORD_WINDOW.standard;
-  return Math.min(CHAT_WORD_WINDOW.max, Math.max(CHAT_WORD_WINDOW.min, Math.round(v)));
 }
 
 /** The marker that cannot be read: chatWordDecision asks. */
@@ -915,7 +911,7 @@ function chatWordCheck({ cfg, transcript = null, folder = null, tip = null, time
       }
       return require('./ciWatch.js').chatWordCi({ tips: a.tips, ciState, ciRows: rows });
     };
-    const decision = chatWordDecision({ scan, state, mark, now, ci, windowMin: chatWordWindowMin(cfg) });
+    const decision = chatWordDecision({ scan, state, mark, now, ci });
     // The read hint first, then the marker (what the decision trusts): fix round 4, a use whose hint write fails leaves
     // no marker behind, so the push that is then asked does not count as the word's first push.
     const write = () => {
@@ -981,8 +977,6 @@ module.exports = {
   CHAT_WORD_BAD_MARK,
   chatWordMarkName,
   chatWordMark,
-  CHAT_WORD_WINDOW,
-  chatWordWindowMin,
   chatWordOn,
   PUSH_FORMS,
   isPushLine,
