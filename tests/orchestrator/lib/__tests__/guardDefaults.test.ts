@@ -4,7 +4,7 @@
 // Why: lite is a first try, where a stop on a changed hook or a new library teaches nothing. The floor under the merge guard
 // and the identity guard's empty case must hold whatever the settings say. Config runs against temporary folders.
 // =============================================================
-import { describe, it, expect, afterAll } from 'vitest';
+import { describe, it, expect, afterAll, afterEach, vi } from 'vitest';
 import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -14,6 +14,8 @@ import path from 'node:path';
 const QC = require('../../../../plugin/scripts/orchestrator/lib/queueConfig.js') as any;
 const G = require('../../../../plugin/scripts/orchestrator/lib/mergeGuard.js') as any;
 const GI = require('../../../../plugin/scripts/orchestrator/lib/gitIdentity.js') as any;
+const GB = require('../../../../plugin/scripts/orchestrator/lib/gitSurfaceBaseline.js') as any;
+const GX = require('../../../../plugin/scripts/orchestrator/lib/gitExecSurface.js') as any;
 
 const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'guard-defaults-'));
 afterAll(() => fs.rmSync(folder, { recursive: true, force: true }));
@@ -40,6 +42,47 @@ describe('the defaults that follow the mode', () => {
       dependencyFiles: 'stop',
     });
     expect(configOf({ mode: 'full', gitSurface: 'warn' }).gitSurface).toBe('warn');
+  });
+});
+
+// SEC-EASE-3 acceptance 2 (owner 17.12): push-check with a global core.editor set warns and goes on. The git reads of
+// lib/gitSurfaceBaseline.js are spies here (this file is E2E already); the pure default checks are in secEaseDefaults.test.ts.
+describe('acceptance 2 (SEC-EASE-3): push-check with a global core.editor set warns and goes on', () => {
+  afterEach(() => vi.restoreAllMocks());
+  /** A data folder with an accepted baseline of `before`, and a repo folder with an empty hooks folder. */
+  const accepted = (config: Record<string, string[]>) => {
+    const data = path.join(folder, `surface${n++}`);
+    const repo = path.join(folder, `repo${n++}`);
+    const hooksDir = path.join(repo, '.git', 'hooks');
+    fs.mkdirSync(hooksDir, { recursive: true });
+    const before = { hooksDir, hooks: {}, config };
+    fs.mkdirSync(data);
+    fs.writeFileSync(path.join(data, 'git-surface.json'), JSON.stringify({ v: 1, ...GB.toBaseline(before), accepted_at: '2026-12-01T00:00:00.000Z', by: 'first use' }));
+    return { data, repo, before };
+  };
+
+  it('a core.editor that is not in the accepted baseline: one WARNING line, and the check push-check stops on gives null', () => {
+    const { data, repo, before } = accepted({ 'user.name': ['someone'] });
+    vi.spyOn(QC, 'config').mockReturnValue(configOf({}));
+    vi.spyOn(GX, 'gitOut').mockReturnValue('');
+    vi.spyOn(GX, 'readSurface').mockReturnValue({ ...before, config: { ...before.config, 'core.editor': ['code --wait'] } });
+    const err = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    // push-check.mjs: `const surfaceDrift = GB.stopDetail(...)`; null means it goes on to the push checks.
+    expect(GB.mode()).toBe('warn');
+    expect(GB.stopDetail(data, repo, { ravenseat: 'ravenseat' })).toBeNull();
+    const lines = err.mock.calls.map((c) => String(c[0]));
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toMatch(/^WARNING \(gitSurface is warn, nothing stopped\): git hooks or config differ from the accepted baseline/);
+    expect(lines[0]).toContain('core.editor');
+  });
+
+  it('the same difference with gitSurface stop still stops (the setting decides, not the change)', () => {
+    const { data, repo, before } = accepted({});
+    vi.spyOn(QC, 'config').mockReturnValue(configOf({ gitSurface: 'stop' }));
+    vi.spyOn(GX, 'gitOut').mockReturnValue('');
+    vi.spyOn(GX, 'readSurface').mockReturnValue({ ...before, config: { 'core.editor': ['code --wait'] } });
+    expect(GB.stopDetail(data, repo, { ravenseat: 'ravenseat' })?.reason).toContain('core.editor');
   });
 });
 

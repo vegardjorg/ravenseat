@@ -7,10 +7,9 @@
 // Why: every recorded plateau was false (FR-110, FR-137); a normal global core.editor stopped push-check (FR-13); a
 // guard timeout blocked harmless calls although lib/pushGuardFallback.js already covers the irreversible pushes.
 // Each case reads the defaults as a project with an empty queue.config.json gets them (QC.config on a temporary root).
-// No process is started; the git reads of lib/gitSurfaceBaseline.js are replaced with spies.
+// Pure: no process is started and nothing is mocked.
 // =============================================================
-/* e2e-ok: vi.spyOn replaces the config and the git reads behind push-check's gitSurface check, so no git process runs */
-import { describe, it, expect, afterAll, afterEach, vi } from 'vitest';
+import { describe, it, expect, afterAll } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -21,12 +20,9 @@ const HF = require('../../../../plugin/scripts/orchestrator/lib/hookFailure.js')
 const FB = require('../../../../plugin/scripts/orchestrator/lib/pushGuardFallback.js') as any;
 const FP = require('../../../../plugin/scripts/orchestrator/lib/fixPlateau.js') as any;
 const DC = require('../../../../plugin/scripts/orchestrator/lib/doneCheck.js') as any;
-const GB = require('../../../../plugin/scripts/orchestrator/lib/gitSurfaceBaseline.js') as any;
-const GX = require('../../../../plugin/scripts/orchestrator/lib/gitExecSurface.js') as any;
 
 const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'sec-ease-defaults-'));
 afterAll(() => fs.rmSync(folder, { recursive: true, force: true }));
-afterEach(() => vi.restoreAllMocks());
 let n = 0;
 /** The config a project with this queue.config.json gets (full mode unless it says lite), past the process's buffer. */
 const configOf = (own: unknown = {}) => {
@@ -73,44 +69,8 @@ describe('acceptance 2: push-check with a global core.editor set warns and goes 
     expect(configOf({ mode: 'lite' }).gitSurface).toBe('warn');
     expect(configOf({ gitSurface: 'stop' }).gitSurface).toBe('stop');
   });
-
-  it('a core.editor that is not in the accepted baseline: one WARNING line, and the check push-check stops on gives null', () => {
-    const data = path.join(folder, `surface${n++}`);
-    const repo = path.join(folder, `repo${n++}`);
-    const hooksDir = path.join(repo, '.git', 'hooks');
-    fs.mkdirSync(hooksDir, { recursive: true });
-    const before = { hooksDir, hooks: {}, config: { 'user.name': ['someone'] } };
-    fs.mkdirSync(data);
-    fs.writeFileSync(path.join(data, 'git-surface.json'), JSON.stringify({ v: 1, ...GB.toBaseline(before), accepted_at: '2026-12-01T00:00:00.000Z', by: 'first use' }));
-    const cfg = configOf();
-    vi.spyOn(QC, 'config').mockReturnValue(cfg);
-    vi.spyOn(GX, 'gitOut').mockReturnValue('');
-    vi.spyOn(GX, 'readSurface').mockReturnValue({ ...before, config: { ...before.config, 'core.editor': ['code --wait'] } });
-    const err = vi.spyOn(console, 'error').mockImplementation(() => {});
-
-    // push-check.mjs: `const surfaceDrift = GB.stopDetail(...)`; null means it goes on to the push checks.
-    expect(GB.mode()).toBe('warn');
-    expect(GB.stopDetail(data, repo, { ravenseat: 'ravenseat' })).toBeNull();
-    const lines = err.mock.calls.map((c) => String(c[0]));
-    expect(lines).toHaveLength(1);
-    expect(lines[0]).toMatch(/^WARNING \(gitSurface is warn, nothing stopped\): git hooks or config differ from the accepted baseline/);
-    expect(lines[0]).toContain('core.editor');
-  });
-
-  it('the same difference with gitSurface stop still stops (the setting decides, not the change)', () => {
-    const data = path.join(folder, `surface${n++}`);
-    const repo = path.join(folder, `repo${n++}`);
-    const hooksDir = path.join(repo, '.git', 'hooks');
-    fs.mkdirSync(hooksDir, { recursive: true });
-    const before = { hooksDir, hooks: {}, config: {} };
-    fs.mkdirSync(data);
-    fs.writeFileSync(path.join(data, 'git-surface.json'), JSON.stringify({ v: 1, ...GB.toBaseline(before), accepted_at: '2026-12-01T00:00:00.000Z', by: 'first use' }));
-    vi.spyOn(QC, 'config').mockReturnValue(configOf({ gitSurface: 'stop' }));
-    vi.spyOn(GX, 'gitOut').mockReturnValue('');
-    vi.spyOn(GX, 'readSurface').mockReturnValue({ ...before, config: { 'core.editor': ['code --wait'] } });
-    const detail = GB.stopDetail(data, repo, { ravenseat: 'ravenseat' });
-    expect(detail?.reason).toContain('core.editor');
-  });
+  // The push-check path itself (a core.editor outside the baseline gives one WARNING line and no stop) needs spies on
+  // the git reads, so it is in guardDefaults.test.ts, an E2E file already.
 });
 
 describe('acceptance 3: a track on the plateau pattern gets another fix round until the round cap', () => {
