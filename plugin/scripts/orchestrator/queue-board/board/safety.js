@@ -15,7 +15,7 @@
 //
 // One of the board's classic scripts in queue-board/board/ (see docs/board.md): they share the page's global scope and
 // load in order. Code that runs while this script loads defines names only; el, icon, api, panel, t, showPanel,
-// closePanel and backToSettings are used when the page opens. The pure part (safetyRows, safetyCommand) is also
+// closePanel and openSettings are used when the page opens. The pure part (safetyRows, safetyCommand) is also
 // exported for Node, so tests/orchestrator/lib/__tests__/boardSafety.test.ts checks it against the real registry.
 // =============================================================
 'use strict';
@@ -167,10 +167,22 @@ function safetyRowView(r) {
   );
 }
 
+/**
+ * "Back to Settings": opens Settings with focus on the Safety link that opened this page (as backToSettings in menus.js
+ * does for the help's own button). The link is drawn while Settings load too, and again once they are drawn.
+ */
+async function safetyBack() {
+  safetyState = null;
+  const loading = openSettings();
+  document.getElementById('settings-open-safety')?.focus();
+  await loading;
+  if (t.setting && !panel.contains(document.activeElement)) document.getElementById('settings-open-safety')?.focus();
+}
+
 function drawSafety() {
   const d = safetyState;
-  const back = typeof backToSettings === 'function'
-    ? el('button', { type: 'button', class: 'button button-outline help-back', onclick: backToSettings }, icon('back'), 'Back to Settings')
+  const back = typeof openSettings === 'function'
+    ? el('button', { type: 'button', class: 'button button-outline help-back', onclick: safetyBack }, icon('back'), 'Back to Settings')
     : null;
   const header = el(
     'div',
@@ -186,7 +198,7 @@ function drawSafety() {
       'copy a command to change a guard; one that weakens it asks you to confirm.',
   });
   let body;
-  if (!d || d.loading) body = el('p', { class: 'empty', text: 'Fetching the guard settings …' });
+  if (!d || d.loading) body = el('p', { class: 'empty', role: 'status', text: 'Fetching the guard settings …' });
   else {
     const v = safetyRows(d);
     if (v.error) body = el('p', { class: 'empty', role: 'alert', text: `Could not read the guard settings: ${v.error}` });

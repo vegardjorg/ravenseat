@@ -4,8 +4,8 @@
 // Locks: (1) the page lists every guard setting of the registry (a row with `protects` or `weakens`, the public and
 // the hidden ones) with its name, what it guards, the value now and the default, built from the same /api/settings
 // answer Settings reads, and the category titles stay equal to the registry's; (2) Settings has one link to the page
-// and the page holds no write call; the empty and error states. Unit level: no DOM, server or process. The page drawn
-// in jsdom (one GET, no field or switch) is boardSafetyPage.e2e.test.ts.
+// and the page holds no write call; the empty and error states. Unit level: no DOM, server or process. The page is
+// drawn with plain objects: safety.js gets the board helpers it uses (el, api, panel ...) as parameters.
 // =============================================================
 import { describe, expect, it } from 'vitest';
 import { createRequire } from 'node:module';
@@ -119,7 +119,7 @@ function node(tag: string, attr: Record<string, any> | null, ...children: any[])
 const walk = (list: any[]): Node[] => list.flatMap((c) => (typeof c === 'string' ? [] : [c, ...walk(c.children)]));
 
 /** safety.js evaluated with fake helpers: the page's entry points, the panel it draws into and the api calls. */
-function page(answer: unknown) {
+function page(answer: unknown, withSettings = false) {
   const calls: { path: string; body: unknown }[] = [];
   const panel = {
     hidden: true,
@@ -128,6 +128,7 @@ function page(answer: unknown) {
     replaceChildren(...c: any[]) {
       this.shown = c;
     },
+    contains: () => false,
     querySelector(sel: string) {
       return sel === '[data-safety]' && walk(this.shown).some((n) => 'data-safety' in n.attr) ? {} : null;
     },
@@ -139,9 +140,14 @@ function page(answer: unknown) {
     return answer;
   };
   const src = readFileSync(join(BOARD, 'safety.js'), 'utf8');
-  const make = new Function('el', 'icon', 'api', 'panel', 't', 'showPanel', 'closePanel', `${src}\nreturn { safetyLink, openSafety };`);
-  const entry = make(node, () => node('span', null), api, panel, t, () => (panel.hidden = false), () => (panel.hidden = true));
-  return { ...entry, calls, panel, t };
+  const focused: string[] = [];
+  const settingsOpened: number[] = [];
+  const doc = { getElementById: (id: string) => ({ focus: () => focused.push(id) }), activeElement: null };
+  const openSettings = withSettings ? async () => settingsOpened.push(1) : undefined;
+  const names = ['el', 'icon', 'api', 'panel', 't', 'showPanel', 'closePanel', 'document', 'openSettings'];
+  const make = new Function(...names, `${src}\nreturn { safetyLink, openSafety };`);
+  const entry = make(node, () => node('span', null), api, panel, t, () => (panel.hidden = false), () => (panel.hidden = true), doc, openSettings);
+  return { ...entry, calls, panel, t, focused, settingsOpened };
 }
 
 describe('the page changes nothing by itself (acceptance 2)', () => {
@@ -177,6 +183,19 @@ describe('the page changes nothing by itself (acceptance 2)', () => {
     const empty = page({ registry: { categories: [], internal: [] } });
     await empty.openSafety();
     expect(walk(empty.panel.shown).map((n) => n.text()).join(' ')).toMatch(/No guard settings were found/);
+  });
+
+  it('marks the loading text as a status, and "Back to Settings" focuses the Safety link that opened the page', async () => {
+    const p = page(answerFor(), true);
+    const opening = p.openSafety();
+    const loading = walk(p.panel.shown).find((n) => /Fetching the guard settings/.test(n.attr.text ?? ''));
+    expect(loading?.attr.role).toBe('status');
+    await opening;
+    const back = walk(p.panel.shown).find((n) => n.tag === 'button' && /Back to Settings/.test(n.text()))!;
+    p.t.setting = {};
+    await back.attr.onclick();
+    expect(p.settingsOpened).toEqual([1]);
+    expect(p.focused).toEqual(['settings-open-safety', 'settings-open-safety']);
   });
 
   it('safety.js holds no write call (no POST body to api, no fetch of its own)', () => {
