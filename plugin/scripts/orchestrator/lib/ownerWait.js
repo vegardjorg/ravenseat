@@ -479,7 +479,8 @@ function decideBuild(queue, now) {
   } catch {
     // the focus evaluation failed: the queue as it is (as decide does)
   }
-  const inbox = require('./queueBoard.js').board(shown, { now }).inbox;
+  // HOOK-PERF-INBOX-1: only the inbox, not every card of the board (equal to board(shown, { now }).inbox).
+  const inbox = require('./queueBoard.js').inboxOnly(shown, { now });
   const items = require('./queueDecisions.js').decisions(inbox);
   const ids = items.map((x) => x.id);
   const first = items[0];

@@ -843,6 +843,46 @@ describe('decideLine and inTrackSession: the decide-list reminder both hooks sha
     });
   });
 
+  // HOOK-PERF-INBOX-1: on a cache miss decideBuild builds only the inbox (queueBoard.inboxOnly), not every card. It must
+  // equal the board's inbox for the same queue, or the hook's line would drift from `ravenseat decide`.
+  it('inboxOnly equals board().inbox on a mixed queue, and the line is the one the board gives', () => {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const B = require('../../../../plugin/scripts/orchestrator/lib/queueBoard.js') as {
+      board: (q: Queue, o?: { now?: number }) => { inbox: unknown };
+      inboxOnly: (q: Queue, o?: { now?: number }) => unknown;
+    };
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const DEC = require('../../../../plugin/scripts/orchestrator/lib/queueDecisions.js') as {
+      decisions: (inbox: unknown) => { id: string }[];
+    };
+    const old = new Date(NOW - 5 * 24 * 3600_000).toISOString();
+    const q: Queue = {
+      ...withQuestions(3),
+      projects: { tasks: { title: 'Tasks', prefixes: ['T'] } },
+      tasks: [
+        ...withQuestions(3).tasks,
+        task('P1', { status: 'proposed', value: 3, added_by: 'T1' }),
+        task('P2', { status: 'proposed', value: 8, depends_on: [], added_by: 'owner' }),
+        task('P3', { status: 'proposed', batched: true, value: 4 }),
+        task('W1', { depends_on: ['P2'] }),
+        task('R1', { status: 'running', started: old, picked_by: 'agent' }),
+        task('K1', { status: 'picked', picked_at: old }),
+        task('V1', { status: 'review', started: old, delivered: old, blocks: [{ code: 'gate-red', from: old, note: 'red' }] }),
+        task('V2', { status: 'review', merge_waiting_on: ['Q-9'], delivered: old }),
+        task('D1', { status: 'done', qa_status: 'waiting', done: old }),
+        task('X1', { status: 'cancelled' }),
+      ],
+      question: { ...withQuestions(3).question, 'Q-9': { text: 'Merge it?', recommendation: 'Yes', added_at: old } },
+    };
+    const full = B.board(q, { now: NOW }).inbox;
+    expect(B.inboxOnly(q, { now: NOW })).toEqual(full);
+    expect(DEC.decisions(B.inboxOnly(q, { now: NOW })).map((x) => x.id)).toEqual(DEC.decisions(full).map((x) => x.id));
+    expect(DEC.decisions(full).length).toBeGreaterThan(4);
+    expect(W.decideLine(q, { now: NOW })).toMatch(/^\d+ waiting on you: /);
+    // An empty queue: the same empty inbox.
+    expect(B.inboxOnly({ tasks: [] }, { now: NOW })).toEqual(B.board({ tasks: [] }, { now: NOW }).inbox);
+  });
+
   it('inTrackSession: a subagent or a linked git worktree is a track; the main tree and a plain folder are not', () => {
     expect(W.inTrackSession({ agent: { id: 'a1' } })).toBe(true);
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ravenseat-intrack-'));
