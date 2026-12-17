@@ -43,6 +43,7 @@ session, or when a guard denies a line in away mode.
   (AskUserQuestion is denied by the owner-first hook unless `ownerQuestions.popup` is on, and always while the owner is
   away). A chat answer is recorded with the owner's newest line word for word in `--owner-said`; the hook takes that
   line once per call, so several answers go in one `decide` call.
+  When the line names no ids ("as recommended", "1-5,7", "all except 2", "yes"), the call also carries `--reading "<what you read it as, per id>"`, logged with the line.
 - **Reminder:** `orchestrator pulse` and `receive` print `N waiting on you: <ids>` when the set of open questions
   changed (`ownerQuestions.reminder`): repeat that line at the end of the round, and leave it out when they print none.
   One list only, `ravenseat decide`, never a hand-made owner list in the handover note.

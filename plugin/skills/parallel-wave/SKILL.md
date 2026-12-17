@@ -41,6 +41,7 @@ When `ravenseat mode` says lite, follow `references/lite-mode.md` instead of the
   Name each in one chat line (id, question, recommendation); when the owner answers freely in the chat, record it
   with `ravenseat resolve <id> --answer "…" --by owner --owner-said "<the owner's newest line, word for word>"` (or
   `--choice <n>`); the hook takes that line once per call, so batch answers in one `decide` call.
+  Add `--reading "<per id, e.g. Q-1: choice 1, Q-2: no>"` when the line names no ids ("as recommended", "1-5,7", "all except 2", "yes").
   The dialog (`/ravenseat:decide`) only when the owner asks for it, or when nothing can run without the answer.
   Each gets context, pros and cons, and a recommendation.
 - **Reminder:** end a round with `N waiting on you: <ids>` only when pulse or receive prints it (the set changed;

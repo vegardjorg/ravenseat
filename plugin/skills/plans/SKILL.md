@@ -78,6 +78,7 @@ Stop after the report, unless the argument already had an instruction: then carr
   `plan combine <to> <from…>`. Use `--dry` first for bulk changes. The owner's own choices are saved with
   `--set-by owner --owner-said "<the owner's newest chat line, word for word>"`; the hook takes that line once per
   call, so put several of the owner's changes in one call where the command takes several ids.
+  On every owner call, add `--reading "<what you read it as, per id: e.g. Q-1: choice 1, Q-2: no>"` when the line names no ids ("as recommended", "1-5,7", "all except 2", "yes").
 - **Priority limits:** an agent never changes a priority the owner has set (`priority_set_by: owner`), except that a
   new security finding may raise it to Now. Drop needs one sentence of reason.
 - **Owner questions:** `ravenseat question <id> --text "…" --type <question|condition|lawyer|owner-task> --category product --context "<what it is about and why now>" --if-yes "<what follows from the recommendation>" --if-no "<what follows otherwise>" --recommendation "…"`,
