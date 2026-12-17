@@ -901,3 +901,174 @@ describe('ravenseat tidy: stale state files and the age of a worktree (TIDY-STAL
     expect(T.scan(p.opts({ minAgeHours: 3, sizes: false })).worktrees.find((x: { path: string }) => x.path === wt2).removable).toBe(true);
   });
 });
+
+// TIDY-SCRATCH-1 (17.12 disk report): old scratch entries of finished tasks, and idle agent worktrees after 48 h.
+describe('ravenseat tidy --scratch: recorded scratch entries of tasks finished over 7 days ago (TIDY-SCRATCH-1)', () => {
+  const DAY = 24 * 3600e3;
+
+  /** A scratchpad root with entries of several tasks, a second root, and a shared folder a link points to. */
+  const plantScratch = () => {
+    const top = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'ravenseat-tidy-scratch-')));
+    temporary.push(top);
+    const root = path.join(top, 'scratchpad');
+    const other = path.join(top, 'other-root');
+    const shared = path.join(top, 'shared');
+    for (const d of [root, other, shared]) fs.mkdirSync(d);
+    fs.writeFileSync(path.join(shared, 'sentinel.txt'), 'keep me\n');
+    const dir = (at: string, name: string) => {
+      fs.mkdirSync(path.join(at, name));
+      fs.writeFileSync(path.join(at, name, 'notes.md'), `${name}\n`);
+    };
+    const file = (at: string, name: string) => fs.writeFileSync(path.join(at, name), `${name}\n`);
+    for (const n of ['OLD-1', 'OLD-1-r2', 'rev-OLD-1', 'CAN-1', 'NEW-1', 'RUN-1', 'UNREC-1', 'STRAY-1', 'OLD-1-r9']) dir(root, n);
+    for (const n of ['prompt-OLD-1.md', 'prompt-OLD-1-r2.md', 'fix-OLD-1-r1.md', 'merge-OLD-1.log', 'OLD-1-notes.md', 'prompt-RUN-1.md']) file(root, n);
+    dir(other, 'OLD-1');
+    // A link named like a task entry is never a scratch entry, and its target is never touched.
+    link(path.join(root, 'OLD-1-r1'), shared);
+    const now = Date.now();
+    const iso = (ms: number) => new Date(ms).toISOString();
+    const tasks = [
+      { id: 'OLD-1', status: 'done', done: iso(now - 8 * DAY), scratchpad: root },
+      { id: 'CAN-1', status: 'cancelled', scratchpad: root },
+      { id: 'NEW-1', status: 'done', done: iso(now - 3 * DAY), scratchpad: root },
+      { id: 'RUN-1', status: 'running', scratchpad: root },
+      { id: 'UNREC-1', status: 'done', done: iso(now - 30 * DAY) },
+      // A longer id owns the name it matches best: OLD-1-r9 is this open task's folder, not a round of OLD-1.
+      { id: 'OLD-1-r9', status: 'waiting', scratchpad: root },
+    ];
+    const terminalSince = { 'CAN-1': iso(now - 10 * DAY), 'NEW-1': iso(now - 3 * DAY) };
+    return { top, root, other, shared, tasks, terminalSince, now };
+  };
+
+  const removable = ['OLD-1', 'OLD-1-r2', 'rev-OLD-1', 'prompt-OLD-1.md', 'prompt-OLD-1-r2.md', 'fix-OLD-1-r1.md', 'CAN-1'];
+  const kept = ['NEW-1', 'RUN-1', 'prompt-RUN-1.md', 'UNREC-1', 'STRAY-1', 'OLD-1-r9', 'merge-OLD-1.log', 'OLD-1-notes.md', 'OLD-1-r1'];
+
+  it('lists only the recorded entries of tasks done or cancelled over 7 days ago, with sizes, and changes nothing', () => {
+    const s = plantScratch();
+    const found = T.scratchCandidates({ tasks: s.tasks, terminalSince: s.terminalSince, now: s.now });
+    expect(found.map((x: { name: string }) => x.name).sort()).toEqual([...removable].sort());
+    for (const x of found) expect(path.dirname(x.path)).toBe(s.root);
+    expect(found.find((x: { name: string }) => x.name === 'OLD-1')).toMatchObject({ task: 'OLD-1', status: 'done', kind: 'folder' });
+    expect(found.find((x: { name: string }) => x.name === 'OLD-1').bytes).toBeGreaterThan(0);
+    // Dry: every entry is still there.
+    for (const n of [...removable, ...kept]) expect(fs.existsSync(path.join(s.root, n)), n).toBe(true);
+    // A task with any open record keeps its entries, and a finished task with no known time keeps them too.
+    const reopened = [...s.tasks, { id: 'OLD-1', status: 'review', scratchpad: s.root }];
+    expect(T.scratchCandidates({ tasks: reopened, terminalSince: s.terminalSince, now: s.now }).some((x: { task: string }) => x.task === 'OLD-1')).toBe(false);
+    expect(T.scratchCandidates({ tasks: [{ id: 'CAN-1', status: 'cancelled', scratchpad: s.root }], now: s.now })).toEqual([]);
+  });
+
+  it('removes them; a done task under 7 days, an active task, an unrecorded folder, another root and a link stay', () => {
+    const s = plantScratch();
+    const r = T.removeScratch(T.scratchCandidates({ tasks: s.tasks, terminalSince: s.terminalSince, now: s.now }));
+    expect(r.removed.map((x: { name: string }) => x.name).sort()).toEqual([...removable].sort());
+    expect(r.skipped).toEqual([]);
+    for (const n of removable) expect(fs.existsSync(path.join(s.root, n)), n).toBe(false);
+    for (const n of kept) expect(fs.existsSync(path.join(s.root, n)), n).toBe(true);
+    expect(fs.existsSync(path.join(s.other, 'OLD-1'))).toBe(true);
+    expect(fs.existsSync(path.join(s.shared, 'sentinel.txt'))).toBe(true);
+    expect(fs.existsSync(s.root)).toBe(true);
+  });
+
+  it('a folder that got a link inside since the scan is skipped, named, and its target survives', () => {
+    const s = plantScratch();
+    const found = T.scratchCandidates({ tasks: s.tasks, terminalSince: s.terminalSince, now: s.now });
+    link(path.join(s.root, 'OLD-1', 'nm'), s.shared);
+    const r = T.removeScratch(found);
+    expect(r.skipped.map((x: { name: string }) => x.name)).toEqual(['OLD-1']);
+    expect(r.skipped[0].reason).toMatch(/another link inside: nm/);
+    expect(fs.existsSync(path.join(s.shared, 'sentinel.txt'))).toBe(true);
+  });
+
+  it('through the command: dry by default, --apply removes', () => {
+    const p = project();
+    const s = plantScratch();
+    seedQueue(p.data, {
+      projects: {},
+      extra: { terminal_since: s.terminalSince },
+      after: (q: Record<string, any>) => {
+        q.tasks.push(...s.tasks);
+      },
+    });
+    const dry = p.cli('--scratch');
+    expect(dry.code, dry.out).toBe(0);
+    expect(dry.out).toMatch(/done or cancelled more than 7 days ago: 7 /);
+    expect(dry.out).toMatch(/Nothing was changed/);
+    for (const n of removable) expect(fs.existsSync(path.join(s.root, n)), n).toBe(true);
+    const run = p.cli('--scratch', '--apply');
+    expect(run.code, run.out).toBe(0);
+    expect(run.out).toMatch(/Removed: 7/);
+    for (const n of removable) expect(fs.existsSync(path.join(s.root, n)), n).toBe(false);
+    for (const n of kept) expect(fs.existsSync(path.join(s.root, n)), n).toBe(true);
+  });
+});
+
+describe('ravenseat tidy --idle-agents: clean agent worktrees idle for 48 h (TIDY-SCRATCH-1)', () => {
+  const HOUR = 3600e3;
+
+  /** An agent worktree under <repo>/.claude/worktrees/agent-<id> on worktree-agent-<id>, with a node_modules link. */
+  const agentTree = (p: ReturnType<typeof project>, id: string) => {
+    const wt = path.join(p.root, '.claude', 'worktrees', `agent-${id}`);
+    fs.mkdirSync(path.dirname(wt), { recursive: true });
+    p.g('worktree', 'add', '-q', wt, '-b', `worktree-agent-${id}`, 'main');
+    link(path.join(wt, 'node_modules'), p.shared);
+    return wt;
+  };
+
+  it('keeps one with a commit, a dirty file, a live agent or under 48 h; removes a clean idle one through the link-safe path', () => {
+    const p = project();
+    const old = new Date(Date.now() - 49 * HOUR);
+    const idle = agentTree(p, 'a1a1');
+    const committed = agentTree(p, 'b2b2');
+    fs.writeFileSync(path.join(committed, 'work.txt'), 'x\n');
+    execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', 'add', 'work.txt'], { cwd: committed, stdio: 'pipe' });
+    execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '-q', '-m', 'work'], { cwd: committed, stdio: 'pipe' });
+    const dirty = agentTree(p, 'c3c3');
+    fs.writeFileSync(path.join(dirty, 'wip.txt'), 'x\n');
+    const live = agentTree(p, 'd4d4');
+    const young = agentTree(p, 'e5e5');
+    const linked = agentTree(p, 'f6f6');
+    // Ignored by git (so the worktree is clean), but a link tidy never follows.
+    fs.mkdirSync(path.join(p.root, '.git', 'info'), { recursive: true });
+    fs.appendFileSync(path.join(p.root, '.git', 'info', 'exclude'), '\nextra\n');
+    link(path.join(linked, 'extra'), p.shared);
+    for (const wt of [idle, committed, dirty, live, linked]) ageTree(wt, old);
+    ageTree(young, new Date(Date.now() - 24 * HOUR));
+    // A queue worktree outside .claude/worktrees/ is never this rule's.
+    const outside = p.worktree('queue-OUT-1');
+    ageTree(outside, old);
+    const tasks = [{ id: 'L-1', status: 'done', attempts: [{ id: 'a1', state: 'running', session_id: 'd4d4' }] }];
+    const opts = p.opts({ tasks, transcriptsDir: null });
+
+    const list = T.idleAgentWorktrees(opts);
+    const by = (wt: string) => list.find((w: { path: string }) => w.path === wt);
+    expect(list.map((w: { path: string }) => w.path)).not.toContain(outside);
+    expect(by(idle)).toMatchObject({ removable: true, reason: null, agentId: 'a1a1' });
+    expect(by(committed).reason).toBe('has commits beyond the base');
+    expect(by(dirty).reason).toMatch(/uncommitted changes/);
+    expect(by(live).reason).toMatch(/live agent: an attempt of L-1 has not ended/);
+    expect(by(young).reason).toBe('changed within 48 h');
+    expect(by(linked).removable).toBe(true);
+    // Read only: nothing is gone yet.
+    for (const wt of [idle, linked]) expect(fs.existsSync(wt), wt).toBe(true);
+
+    const r = T.removeIdleAgentWorktrees(opts);
+    expect(r.stopped).toBeNull();
+    expect(r.removed).toEqual([
+      { kind: 'agent worktree', name: idle },
+      { kind: 'branch', name: 'worktree-agent-a1a1' },
+    ]);
+    expect(fs.existsSync(idle)).toBe(false);
+    // removeWorktreeFolder: node_modules went as a link (its target survives); another link inside keeps the folder.
+    expect(fs.existsSync(path.join(p.shared, 'sentinel.txt'))).toBe(true);
+    expect(r.skipped.find((x: { name: string }) => x.name.startsWith(linked)).reason).toMatch(/another link inside: extra/);
+    for (const wt of [committed, dirty, live, young, linked, outside]) expect(fs.existsSync(wt), wt).toBe(true);
+    expect(p.branches()).not.toContain('worktree-agent-a1a1');
+    // The attempt has ended: the agent is no longer live, and the worktree goes.
+    const ended = [{ id: 'L-1', status: 'done', attempts: [{ id: 'a1', state: 'ended', session_id: 'd4d4' }] }];
+    expect(T.idleAgentWorktrees(p.opts({ tasks: ended, transcriptsDir: null })).find((w: { path: string }) => w.path === live).removable).toBe(true);
+    // An active task that points at it keeps it.
+    const active = [{ id: 'A-1', status: 'running', worktree: live }];
+    expect(T.idleAgentWorktrees(p.opts({ tasks: active, transcriptsDir: null })).find((w: { path: string }) => w.path === live).reason).toMatch(/active task A-1/);
+  });
+});

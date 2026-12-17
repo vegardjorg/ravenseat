@@ -1,0 +1,1 @@
+Added: `ravenseat tidy --scratch` lists the scratch folders of tasks done or cancelled over 7 days ago with sizes and removes them with `--apply`; `ravenseat tidy --idle-agents` does the same for clean agent worktrees idle for 48 h.

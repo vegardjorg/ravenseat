@@ -19,7 +19,12 @@
 //   --unlock-agent-locked              TIDY-LOCK-1: Claude Code's own agent lock ("claude agent agent-<id>") no longer keeps
 //                                      a merged, clean worktree; it is unlocked, removed, and locked again if removal fails
 //                                      (never for an active task's agent or a transcript changed within 3 h)
-//   ravenseat tidy --auto-sweep        the detached sweep a merge starts at most every 6 h (<dataFolder>/tidy-auto.json)
+//   ravenseat tidy --scratch [--apply] TIDY-SCRATCH-1: the recorded scratch entries of tasks done or cancelled over
+//                                      7 days ago, with sizes; removed only with --apply
+//   ravenseat tidy --idle-agents [--apply]
+//                                      TIDY-SCRATCH-1: clean agent worktrees under .claude/worktrees/ idle for 48 h;
+//                                      removed only with --apply
+//   ravenseat tidy --auto-sweep      the detached sweep a merge starts at most every 6 h (<dataFolder>/tidy-auto.json)
 //
 // Never touches the main checkout or the worktree it runs in, never `git worktree remove`, never `git branch -D`.
 // The push guard denies the command to queue agents (it is not in lib/pushGuard.js AGENT_QUEUE_COMMANDS): deleting is
@@ -155,7 +160,63 @@ function tidyOne(target, execute, unlockAgentLocked = false) {
   process.exit(1);
 }
 
+/** queue.terminal_since (when each finished task was first seen finished); a missing or broken file means none. */
+function terminalSince() {
+  try {
+    const t = JSON.parse(fs.readFileSync(FILE, 'utf8')).terminal_since;
+    return t && typeof t === 'object' ? t : {};
+  } catch {
+    return {};
+  }
+}
+
+/**
+ * TIDY-SCRATCH-1: --scratch [--apply]. Read only by default: the recorded scratch entries of tasks done or cancelled
+ * more than 7 days ago, with sizes (lib/tidy.js scratchCandidates). --apply removes them, no question: the list is
+ * rule-bound and the flag is the choice.
+ */
+function tidyScratch(apply) {
+  const found = T.scratchCandidates({ tasks: stateTasks(), terminalSince: terminalSince() });
+  const total = found.reduce((n, x) => n + x.bytes, 0);
+  console.log(`Scratch entries of tasks done or cancelled more than ${T.SCRATCH_MIN_AGE_DAYS} days ago: ${found.length} (${T.sizeText(total, found.some((x) => x.capped))})`);
+  for (const x of found) console.log(`  ${x.path} (${x.kind}, ${T.sizeText(x.bytes, x.capped)}; task ${x.task} ${x.status} ${x.finishedAt.slice(0, 10)})`);
+  if (!apply) {
+    if (found.length) console.log(`\nNothing was changed. To remove them: ${CLI} tidy --scratch --apply`);
+    return;
+  }
+  const r = T.removeScratch(found);
+  console.log(`\nRemoved: ${r.removed.length}`);
+  console.log(`Kept: ${r.skipped.length}`);
+  for (const x of r.skipped) console.log(`  ${x.path}: ${x.reason}`);
+}
+
+/**
+ * TIDY-SCRATCH-1: --idle-agents [--apply]. Read only by default: the agent worktrees under .claude/worktrees/ with no
+ * commit beyond the base, no change, no live agent, no active task and nothing changed in 48 h (lib/tidy.js
+ * idleAgentWorktrees). --apply removes them through the tidy remove path (links as links first).
+ */
+function tidyIdleAgents(apply) {
+  const opts = tidyOptions({ stateTasks: stateTasks() });
+  const list = T.idleAgentWorktrees(opts);
+  const can = list.filter((w) => w.removable);
+  console.log(`Agent worktrees under .claude/worktrees/: ${list.length}; idle for ${T.AGENT_IDLE_HOURS} h and can go: ${can.length}`);
+  for (const w of list) console.log(`  ${w.removable ? 'can go' : 'stays '}  ${w.path}${w.removable ? '' : `; stays because: ${w.reason}`}`);
+  if (!apply) {
+    if (can.length) console.log(`\nNothing was changed. To remove them: ${CLI} tidy --idle-agents --apply`);
+    return;
+  }
+  const r = T.removeIdleAgentWorktrees(opts);
+  console.log(`\nRemoved: ${r.removed.length}`);
+  for (const x of r.removed) console.log(`  ${x.kind}: ${x.name}`);
+  if (r.stopped) {
+    console.log(`\nSTOPPED: ${r.stopped}. Check the shared folders (${(CONFIG.sharedLinks ?? ['node_modules']).join(', ')}) in the main checkout.`);
+    process.exit(1);
+  }
+}
+
 export async function cmdTidy() {
+  if (a.includes('--scratch')) return tidyScratch(a.includes('--apply'));
+  if (a.includes('--idle-agents')) return tidyIdleAgents(a.includes('--apply'));
   // TIDY-LOCK-1: the detached child a merge starts (lib/tidy.js startAutoSweep); its marker was written by the parent.
   if (a.includes('--auto-sweep')) {
     for (const line of T.runAutoSweep(tidyOptions({ unlockAgentLocked: true, stateTasks: stateTasks() }))) console.log(line);
