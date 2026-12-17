@@ -1,6 +1,7 @@
 ---
 name: tune
 description: Walk the owner through the settings that do not fit this machine and project (ravenseat settings advise), one at a time, recommendation first; apply each yes with ravenseat settings set --via advise. Read only until the owner answers. Use on "/tune", "/ravenseat:tune", "tune my settings", "do my settings fit this machine", "check my settings", or a wish for the settings fit check after setup.
+disable-model-invocation: true
 ---
 
 # /ravenseat:tune: the settings fit check, one difference at a time
