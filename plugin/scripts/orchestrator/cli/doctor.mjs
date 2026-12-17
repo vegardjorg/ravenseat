@@ -207,7 +207,7 @@ function checkNode() {
   else out.push(ok('node', `Node ${own}`));
   let hookNode = null;
   try {
-    hookNode = execFileSync('node', ['--version'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 10_000 }).trim();
+    hookNode = execFileSync('node', ['--version'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 10_000, windowsHide: true }).trim();
   } catch {
     /* not found on PATH */
   }
@@ -230,9 +230,10 @@ function hookScripts(settings) {
     for (const e of Array.isArray(entries) ? entries : [])
       for (const h of Array.isArray(e?.hooks) ? e.hooks : []) {
         const parts = [String(h?.command ?? ''), ...(Array.isArray(h?.args) ? h.args.map(String) : [])].join(' ');
-        // The .mjs path, with or without quotes; the queue's scripts all live in scripts/orchestrator/.
-        for (const m of parts.matchAll(/"([^"]+\.mjs)"|'([^']+\.mjs)'|(\S+\.mjs)/g)) {
-          const script = m[1] ?? m[2] ?? m[3];
+        // The .mjs path, with or without quotes; the queue's scripts all live in scripts/orchestrator/. An unquoted
+        // Windows path may hold a space (C:\Users\First Last\...): from the drive letter to the first .mjs is one path.
+        for (const m of parts.matchAll(/"([^"]+\.mjs)"|'([^']+\.mjs)'|((?<!\S)[A-Za-z]:[\\/][^"'\r\n]*?\.mjs)|(\S+\.mjs)/g)) {
+          const script = m[1] ?? m[2] ?? m[3] ?? m[4];
           if (/scripts[\\/]orchestrator[\\/]/.test(script)) out.push({ event, script });
         }
       }
@@ -260,7 +261,7 @@ function checkHooks() {
   const reinstall = src.mode === 'plugin' ? 'reinstall or update the plugin' : `run ${CLI} setup again (vendored: node scripts/install.mjs)`;
   let settings;
   try {
-    settings = JSON.parse(fs.readFileSync(file, 'utf8'));
+    settings = SF.parseJson(fs.readFileSync(file, 'utf8'));
   } catch (e) {
     if (e?.code === 'ENOENT') return [fail('hooks', `no hooks file for ${where}: ${file}`, reinstall)];
     return [fail('hooks', `${file} does not parse: ${e.message}`, 'fix the JSON (a trailing comma is the usual cause)')];
@@ -466,7 +467,7 @@ function checkIssues() {
 /** One JSON state file: OK, missing (null), or the parse error. */
 function readJson(file) {
   try {
-    return { value: JSON.parse(fs.readFileSync(file, 'utf8')) };
+    return { value: SF.parseJson(fs.readFileSync(file, 'utf8')) };
   } catch (e) {
     return e?.code === 'ENOENT' ? null : { error: e.message };
   }
@@ -682,7 +683,7 @@ function checkSessionRows() {
       continue;
     }
     try {
-      settings.push({ file: f.file, statusLine: JSON.parse(text)?.statusLine });
+      settings.push({ file: f.file, statusLine: SF.parseJson(text)?.statusLine });
     } catch {
       // error-ignored: an unreadable settings file is the settings check's finding, not this one; left out
     }
@@ -1078,7 +1079,7 @@ function checkGuardDecisions() {
     const SV = require('./lib/settingsView.js');
     let queue = { tasks: [] };
     try {
-      queue = JSON.parse(fs.readFileSync(FILE, 'utf8'));
+      queue = SF.parseJson(fs.readFileSync(FILE, 'utf8'));
     } catch {
       queue = { tasks: [] };
     }
@@ -1259,7 +1260,7 @@ function checkSettings() {
   try {
     const text = fs.readFileSync(FILE, 'utf8');
     queueBytes = Buffer.byteLength(text);
-    queue = JSON.parse(text);
+    queue = SF.parseJson(text);
   } catch {
     /* no queue yet: only the file's settings count */
   }
@@ -1368,12 +1369,12 @@ async function doctorGhRows() {
     const GS = require('./lib/ghStatus.js');
     let issueLinks = 0;
     try {
-      issueLinks += (JSON.parse(fs.readFileSync(FILE, 'utf8')).tasks ?? []).filter((o) => o?.issue).length;
+      issueLinks += (SF.parseJson(fs.readFileSync(FILE, 'utf8')).tasks ?? []).filter((o) => o?.issue).length;
     } catch {
       // error-ignored: no queue yet
     }
     try {
-      issueLinks += (JSON.parse(fs.readFileSync(path.join(FOLDER, 'plans.json'), 'utf8')).entries ?? []).filter((p) => p?.issue).length;
+      issueLinks += (SF.parseJson(fs.readFileSync(path.join(FOLDER, 'plans.json'), 'utf8')).entries ?? []).filter((p) => p?.issue).length;
     } catch {
       // error-ignored: no plan register yet
     }
@@ -1398,14 +1399,20 @@ async function doctorGhRows() {
  */
 export async function cmdDoctor() {
   let fixed = null;
+  let journalFixed = [];
   if (a.includes('--fix')) {
-    const { gitignoreNote, writeGitignore } = await import('../setup.mjs');
-    fixed = gitignoreNote(writeGitignore(CONFIG.root, CONFIG));
+    // A config that does not parse leaves CONFIG on the defaults: writeGitignore would then write the standard lines and
+    // drop what the real config asks for (share.queueData's exceptions, private paths). So .gitignore waits for the fix.
+    if (CONFIG.configError) fixed = '.gitignore left as it is: queue.config.json does not parse (its config row names the error); fix it, then run doctor --fix again';
+    else {
+      const { gitignoreNote, writeGitignore } = await import('../setup.mjs');
+      fixed = gitignoreNote(writeGitignore(CONFIG.root, CONFIG));
+    }
     if (!a.includes('--json')) console.log(`doctor --fix: ${fixed}\n`);
     // The other repair: a store commit that stopped part way is finished (or put back) where it can be; one that cannot
-    // stays, with its doctor row.
-    const journal = storeJournalFix();
-    if (journal.length && !a.includes('--json')) console.log(`doctor --fix: ${journal.join('; ')}\n`);
+    // stays, with its doctor row. --json runs it too, and says what it did in `journal`.
+    journalFixed = storeJournalFix();
+    if (journalFixed.length && !a.includes('--json')) console.log(`doctor --fix: ${journalFixed.join('; ')}\n`);
   }
   const allChecks = [
     ['node', checkNode], ['hooks', checkHooks], ['config', checkConfig], ['issues', checkIssues], ['queue', checkState],
@@ -1467,12 +1474,12 @@ export async function cmdDoctor() {
     all: a.includes('--all'),
   });
   const failed = checks.some((c) => c.status === 'FAIL');
-  if (a.includes('--json')) console.log(JSON.stringify({ ok: !failed, checks, advice_hidden: hidden, ...(fixed ? { fixed } : {}) }, null, 2));
+  if (a.includes('--json')) console.log(JSON.stringify({ ok: !failed, checks, advice_hidden: hidden, ...(fixed ? { fixed } : {}), ...(journalFixed.length ? { journal: journalFixed } : {}) }, null, 2));
   else {
     // A fix line only under its own row, never under an OK row (lib/guidance.js doctorLines, finding #29).
     for (const l of require('./lib/guidance.js').doctorLines(checks)) console.log(l);
     const n = (s) => checks.filter((c) => c.status === s).length;
-    console.log(`\n${n('OK')} OK, ${n('WARN')} WARN, ${n('INFO')} INFO, ${n('FAIL')} FAIL${failed ? ' (exit 1)' : ''}. ${fixed ? `Changed: ${fixed}.` : 'Nothing was changed.'}`);
+    console.log(`\n${n('OK')} OK, ${n('WARN')} WARN, ${n('INFO')} INFO, ${n('FAIL')} FAIL${failed ? ' (exit 1)' : ''}. ${fixed && !CONFIG.configError ? `Changed: ${fixed}.` : fixed ? `${fixed}.` : 'Nothing was changed.'}`);
     if (hidden) console.log(`${hidden} advice line(s) not shown: guidance is quiet (${CLI} doctor --all shows them).`);
   }
   if (failed) process.exit(1);

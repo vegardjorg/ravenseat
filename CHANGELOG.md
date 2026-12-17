@@ -65,6 +65,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - The cleanup sweep keeps temp files an open store journal needs, tidy no longer half-deletes a worktree when Windows holds a file, worktrees with only a node_modules/.vite cache and Claude Code agent-locked worktrees are cleared, and old clean-gate copies are swept.
 - Settings prune removes only settings that repeat their default (an active time limit, the data folder and private paths stay), and permission switches saved for you in queue.json now show and count as weakened guards.
 - Reviewer FINDING lines in bold, numbered or quoted form are now read, the reviewer prompt shows a filled example and the count rule, and FINDINGS counts that differ from cleanly parsed lines are a notice instead of stopping auto-defer.
+- `ravenseat mode`, `kickstart gates --apply`, doctor and the permission sync read config, settings and queue files saved with a byte order mark (Notepad, PowerShell); `kickstart gates --apply` keeps the file's line endings and writes atomically, and `doctor --fix` leaves `.gitignore` alone while queue.config.json does not parse.
 
 ### Hardened
 - Add and edit refuse a dependency on a parked task (or a chain to one) unless --reason says why, the fill diagnosis names such waits as blockers, and park lists the tasks that now wait on it.

@@ -143,6 +143,9 @@ export const cut = (s, n) => {
 // A path question (rev-parse --git-dir, --git-path MERGE_HEAD, ...) is asked once per process (lib/gitFacts.js), and a
 // layout command (worktree, checkout, switch, a config write) run through here forgets those answers.
 const GF = lazy(() => require('./lib/gitFacts.js'));
+/** The cap of one git() call, and of the small probes below (check-ignore, rev-parse). */
+const GIT_TIMEOUT_MS = 600_000;
+const PROBE_TIMEOUT_MS = 30_000;
 export function git(args) {
   return GF.run(GIT_ROOT, args, (list) => {
     try {
@@ -152,6 +155,10 @@ export function git(args) {
         stdio: ['ignore', 'pipe', 'ignore'],
         // The large buffer lib/queueGit.js uses: the 1 MB default turned a long log into null (ARK-1 T2).
         maxBuffer: 256 * 1024 * 1024,
+        // B7-BOM-SETUP-SAFETY: no console window per call on Windows, and a hung git (a credential prompt, a lock) ends.
+        // Wide, since a worktree add on a large repo runs through here too.
+        windowsHide: true,
+        timeout: GIT_TIMEOUT_MS,
       }).trim();
     } catch {
       return null;
@@ -197,7 +204,7 @@ export function readMission(o) {
 export function pathProbes() {
   const roots = [...new Set([ROOT, MAIN_TREE, GIT_ROOT])];
   const exists = (p) => roots.some((r) => fs.existsSync(path.resolve(r, p)));
-  const ignored = (p) => roots.some((r) => { try { execFileSync('git', ['check-ignore', '-q', '--', p], { cwd: r, stdio: 'ignore' }); return true; } catch { return false; } });
+  const ignored = (p) => roots.some((r) => { try { execFileSync('git', ['check-ignore', '-q', '--', p], { cwd: r, stdio: 'ignore', windowsHide: true, timeout: PROBE_TIMEOUT_MS }); return true; } catch { return false; } });
   return { exists, ignored };
 }
 
@@ -360,7 +367,7 @@ export const die = (message, code = 1) => {
 export function queueBranchId() {
   if (ROOT === MAIN_TREE) return null;
   try {
-    const branch = execFileSync('git', ['rev-parse', '--abbrev-ref', 'HEAD'], { cwd: ROOT, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+    const branch = execFileSync('git', ['rev-parse', '--abbrev-ref', 'HEAD'], { cwd: ROOT, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true, timeout: PROBE_TIMEOUT_MS }).trim();
     return branch.startsWith(PREFIX) && branch !== PREFIX ? branch.slice(PREFIX.length) : null;
   } catch {
     return null;
@@ -453,7 +460,7 @@ export function read() {
   const before = FB.statOf(FILE);
   const text = fs.readFileSync(FILE, 'utf8');
   try {
-    const queue = JSON.parse(text);
+    const queue = SF.parseJson(text); // a leading BOM (a hand-saved queue.json) is no parse error
     // These bytes parse: the next write's queue.json.prev copy needs no parse of its own (lib/store/fileBackend.js),
     // as long as the file is still the one read here (same mtime and size before and after the read).
     FB.markGoodIf(FILE, before);
@@ -655,7 +662,7 @@ function ownerKeysOnDisk(queue) {
       const now = FB.statOf(FILE);
       if (now && now.mtimeMs === kept.stat.mtimeMs && now.size === kept.stat.size) return new Set(kept.keys);
     }
-    return fs.existsSync(FILE) ? OL.keySet(JSON.parse(fs.readFileSync(FILE, 'utf8'))) : new Set();
+    return fs.existsSync(FILE) ? OL.keySet(SF.parseJson(fs.readFileSync(FILE, 'utf8'))) : new Set();
   } catch {
     return null; // error-ignored: nothing recorded, so a new row asks for an accept at receive and merge
   }

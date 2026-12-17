@@ -24,6 +24,9 @@
 
 const fs = require('node:fs');
 
+const SF = require('./stateFile.js'); // parseJson: no parse error on a leading BOM
+const FB = require('./store/fileBackend.js'); // writeText: the atomic write
+
 /** The known modes. "full" is the default for every config without a `mode` key, so existing installs keep it. */
 const MODES = ['full', 'lite'];
 
@@ -155,7 +158,15 @@ const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v)
  */
 function setModeText(text, value) {
   if (!MODES.includes(value)) throw new Error(`mode must be ${MODES.join(' or ')}`);
-  const src = text == null || !String(text).trim() ? '{}' : String(text);
+  // A leading BOM (Notepad, PowerShell's Out-File) is kept as it was but never parsed: JSON.parse fails on it.
+  const raw = text == null ? '' : String(text);
+  const bom = raw.charCodeAt(0) === 0xfeff ? raw.slice(0, 1) : '';
+  const body = raw.slice(bom.length);
+  return `${bom}${modeTextOf(body.trim() ? body : '{}', value)}`;
+}
+
+/** setModeText on text without a BOM ('{}' for an empty file). */
+function modeTextOf(src, value) {
   const obj = JSON.parse(src);
   if (!isObject(obj)) throw new Error('queue.config.json must be a JSON object');
   if (obj.mode === value) return src;
@@ -197,7 +208,7 @@ function setModeText(text, value) {
 /** The `mode` key as written in the file (null when the file or the key is missing, or the file cannot be read). */
 function readOwnMode(file) {
   try {
-    const o = JSON.parse(fs.readFileSync(file, 'utf8'));
+    const o = SF.parseJson(fs.readFileSync(file, 'utf8'));
     return isObject(o) && typeof o.mode === 'string' ? o.mode : null;
   } catch {
     return null;
@@ -218,7 +229,8 @@ function writeMode(file, value) {
   const before = text == null ? null : readOwnMode(file);
   const next = setModeText(text, value);
   const changed = next !== text;
-  if (changed) fs.writeFileSync(file, text == null ? `${JSON.stringify({ mode: value }, null, 2)}\n` : next);
+  // Atomic (a unique tmp file, then a rename): a crash mid-write never leaves half a config.
+  if (changed) FB.writeText(file, text == null ? `${JSON.stringify({ mode: value }, null, 2)}\n` : next, { mkdir: false });
   return { before, after: value, changed };
 }
 
