@@ -102,7 +102,7 @@ function forMode(finding, mode, { away = null } = {}) {
   const wayOut = finding.rule === 'permission-grant' ? 'run it in your own terminal or on the board.' : 'run the command yourself in your own terminal.';
   return {
     ...finding,
-    decision: 'deny',
+    decision: 'deny', // refusal: permission-mode
     reason:
       `${finding.reason} This session runs in permission mode ${mode}, where no one sees the question, so it is ` +
       `denied instead. If you want it, ${wayOut}`,
@@ -125,6 +125,7 @@ function awayDeny(finding, away) {
   const next = unread
     ? ' Go on with other work. If you still need it, rewrite it readable (Write/Edit for notes, one command per call); never retry this line another way.'
     : ' Go on with other work; never retry this line another way.';
+  // refusal: away-queued
   return { ...finding, decision: 'deny', away: away.id ?? null, reason: `${awayReason(finding)} ${queued}${next}` };
 }
 
@@ -353,14 +354,16 @@ function answerGroup(name, groups) {
 const keptRule = (o, call) => QUEUE_WORK_RULES.has(o.rule) || (o.rule === 'override-owner-command' && call.name === 'decide');
 
 /**
- * PERM-12B/12D, OWNER-SAID-ALL-1: the commands whose --by owner call may pass on the owner's chat line. Left out on
- * purpose: merge, receive, edit-many (--file), question (--action grants), ask, and commands no allow rule covers.
+ * PERM-12B/12D, OWNER-SAID-ALL-1: the commands whose --by owner call may pass on the owner's chat line. LOCK-GUARD-1
+ * (owner 17.12, item 4): merge, receive, edit-many (--file), question (--action grants) and ask too, so their --by owner
+ * passes on the owner line instead of a dialog (all git-revertible). Commands no allow rule covers are still left out.
  */
-const OWNER_ANSWER_COMMANDS = new Set([
+const LINE_COMMANDS = [
   'resolve', 'decide', 'plan', 'catalog', 'approve', 'continue', 'edit', 'limit',
   'focus', 'park', 'pause', 'resume', 'rank', 'set', 'start', 'block', 'unblock', 'triage', 'qa', 'review-item', 'wiring',
   'relay', 'add',
-]);
+];
+const OWNER_ANSWER_COMMANDS = new Set([...LINE_COMMANDS, 'merge', 'receive', 'edit-many', 'question', 'ask']);
 
 /** PERM-12D: owner-answer commands no allow rule covers; their pass is an explicit allow for a line of nothing else. */
 const LINE_ONLY = new Set(['limit']);
@@ -960,7 +963,8 @@ function namesId(tokens, id) {
 }
 
 /** r2 (S2-L1): the command words an owner line can name: the owner-answer commands and a few more the queue knows. */
-const LINE_VERBS = new Set([...OWNER_ANSWER_COMMANDS, 'cancel', 'merge', 'receive', 'drop', 'unpark', 'hold', 'release']);
+// LOCK-GUARD-1: built from LINE_COMMANDS, so the item 4 commands (question, ask, edit-many) do not change how a line reads.
+const LINE_VERBS = new Set([...LINE_COMMANDS, 'cancel', 'merge', 'receive', 'drop', 'unpark', 'hold', 'release']);
 
 /** HF2-OWNER (B3b): the LINE_VERBS words of an owner line that stand right before an id word ("park T-1"), lower case. */
 function commandWordsBeforeIds(text) {
@@ -1201,100 +1205,6 @@ function modeOf(value) {
     return lineMode(typeof value === 'function' ? value() : value);
   } catch {
     return 'strict'; // error-ignored: the safe default stands
-  }
-}
-
-/**
- * OWNER-LINE-3: why a line owner call did not pass: 'none' (no newest owner line readable), 'stale' (not the newest
- * line), 'unnamed' (the newest line does not name the call's ids) or 'spent'.
- */
-const STALE_WHY = {
-  none: 'no newest owner chat line could be read (a newer owner message may still wait in the input queue)',
-  stale: "its --owner-said is not the owner's newest chat line",
-  unnamed: "the owner's newest chat line does not name what this call acts on, and the call has no --reading",
-  readingshort: "the call's --reading does not say how it reads decide's --ids words (name them, or the ids they stand for)",
-  grantfile:
-    'the call grants a protected file: the owner\'s line may stay a plain yes, but --reading must name the task id and ' +
-    'each protected file it grants (its path or file name)',
-  spent:
-    'the owner line was already used for this same call (a call on another id passes on the same line, with ' +
-    '--reading when the line does not name it; if this one never ran, ask the owner in chat for a new chat line: a new ' +
-    'owner message gives one new pass)',
-};
-
-/**
- * OWNER-LINE-3: the deny for owner calls whose line is missing, stale, unnamed or spent (strict). r1 (S-M1): it never
- * tells the agent to copy the owner's words; it says the call needs the owner's own line naming its ids, asked in chat.
- */
-function staleLineDeny(found) {
-  const calls = found.map(({ call, why }) => {
-    const ids = callIds(call).ids.map((id) => id.toUpperCase());
-    const shown = [NAMES.CLI_NAME, call.name, ...ids.slice(0, 3)].join(' ');
-    return `\`${shown}\`: ${STALE_WHY[why]}`;
-  });
-  const named = [...new Set(found.flatMap(({ call }) => callIds(call).ids.map((id) => id.toUpperCase())))];
-  const what = named.length ? `names ${named.slice(0, 6).join(', ')}` : 'names this step';
-  // OWNER-LINE-LLM-1: a fresh newest line in plain words ("yes to both", "1-3", "as recommended") passes with the
-  // orchestrator's reading of it; only the unnamed case can be fixed that way.
-  const reading = found.every(({ why }) => why === 'unnamed')
-    ? ` When the owner's newest line answers this call in plain words, add ${READING_FLAG} "<ID>: <choice> because '<the owner's words>'" ` +
-      '(how you read it; a list number or "as recommended" maps to the open questions in order) to the same call.'
-    : '';
-  return {
-    decision: 'deny',
-    rule: 'owner-line-stale',
-    reason:
-      `OWNER LINE GUARD: ${[...new Set(calls)].join('; ')}. It would ask the owner in a dialog, which stops the work until they answer. ` +
-      `This call needs the owner's own chat line that ${what}, or your stated reading of it.${reading} ` +
-      'Ask the owner in chat and leave the step until they answer when the line does not answer it; ' +
-      'never reuse an older owner line.',
-  };
-}
-
-/**
- * PERM-12C: the fix line for an owner call that would reach the dialog only because it lacks a readable --owner-said
- * (the conditions of recordedOwnerAnswer short of the line itself), or null. Pure; never throws.
- */
-function ownerSaidMissing(command, { ask, queueWork, platform = process.platform } = {}) {
-  try {
-    if (ask !== false) return null;
-    const groups = groupsOf(queueWork);
-    if (!groups) return null;
-    const text = dataWordsLine(command, platform) ?? String(command ?? '');
-    const read = SC.commandList(text);
-    if (read.unsure.length || read.commands.some((c) => c.opaque)) return null;
-    for (const c of read.commands) {
-      const call = callAt(c.t, c.i0);
-      const o = call ? overrideOf(call) : null;
-      if (!o || !OWNER_ANSWER_COMMANDS.has(String(call.name ?? ''))) continue;
-      const args = (call.args ?? []).map(String);
-      // decide --apply-recommended --ids <list> with no --by: the fix line names both flags.
-      const recommended =
-        call.name === 'decide' && o.rule !== 'override-by-owner' && args.includes('--apply-recommended') && !bulkDecideBlocked(args) && byValues(args).length === 0;
-      if (o.rule !== 'override-by-owner' && !recommended) continue;
-      const group = answerGroup(call.name, groups);
-      if (!group) continue;
-      if (call.name === 'decide' && bulkDecideBlocked(args)) continue;
-      if (grantsProtected(String(call.name ?? ''), splitSaid(args).args.map(String))) continue;
-      const by = recommended ? ['owner'] : byValues(args);
-      if (!by.includes('owner') || !by.every((v) => v === 'owner')) continue;
-      if (args.some((x) => ASK_ID.test(x))) continue;
-      const built = args.some((x, i) => (x === OWNER_SAID_FLAG ? SC.isBuiltWord(args[i + 1] ?? '') : x.startsWith(`${OWNER_SAID_FLAG}=`) && SC.isBuiltWord(x.slice(OWNER_SAID_FLAG.length + 1))));
-      if (splitSaid(args).raw != null && !built) continue;
-      const flag = recommended ? 'no --by' : valueOf(args, '--set-by') != null ? '--set-by owner' : '--by owner';
-      const add = recommended ? '--by owner --owner-said' : '--owner-said';
-      const shown = [NAMES.CLI_NAME, call.name, ...idsOf(args.filter((_, i) => !String(args[i - 1] ?? '').startsWith('-')))].join(' ');
-      return (
-        `OWNER-SAID GUARD: \`${shown}\` with ${flag} and no readable --owner-said would ask the owner in a dialog ` +
-        `(approvals.ask off, permissions.${group} on), which stops the work until they answer. ` +
-        `Instead: add ${add} "<the owner's latest chat message, word for word>" to the same call (plus ` +
-        `${READING_FLAG} "<ID>: <choice> because '<the owner's words>'" when the line does not name the id), or leave the step ` +
-        'for the owner when they have not said it in the chat.'
-      );
-    }
-    return null;
-  } catch {
-    return null; // error-ignored: no fix line; the push guard's own question stays
   }
 }
 
@@ -1724,8 +1634,10 @@ function dataWordsLine(command, platform = process.platform) {
  * o: ask, queueWork (queueWorkOn), boardPort, tipOf(id), platform, ownerLine (the owner's latest chat message, or a
  * reader), ownerSpend(key) (true only on first use). Without ownerLine and ownerSpend no owner call passes.
  * ownerLineMode (OWNER-LINE-3, the hidden row approvals.ownerLine, a value or a reader): 'strict' (missing = the
- * default) denies a line owner call whose line is missing, stale or spent with { decision: 'deny', rule:
- * 'owner-line-stale' }; 'ask' keeps the dialog. protectedGrantDialog (GRANT-DIALOG-OPT-1, the advanced row
+ * default) denies a line owner call whose line does not name it and has no (or a short) --reading with { decision:
+ * 'deny', rule: 'owner-line-stale' }; LOCK-GUARD-1: a stale or spent line passes with a note (takeOwnerLineNotes) and
+ * no line keeps the dialog; 'ask' keeps the dialog. ownerRecord(entry): the record of a line taken for a call with no
+ * --owner-said. protectedGrantDialog (GRANT-DIALOG-OPT-1, the advanced row
  * approvals.protectedGrantDialog, a value or a reader): 'off' lets a protected-file grant pass on the owner line;
  * 'on' (missing = the default) keeps its dialog, whose reason then names the setting (GRANT_DIALOG_NOTE).
  * ownerAssent (OWNER-YES-1, the hidden row approvals.assent, a value or a reader): 'loose' widens the owner line (a short
@@ -1775,7 +1687,7 @@ function keepsDecisionAfterBudget(decision, budgetOut) {
 function timeBudgetAnswer(command, budgetText) {
   const t = String(command ?? '');
   if (CRITICAL_SHAPED.some((f) => f(t))) return { decision: 'ask', reason: budgetText };
-  return { decision: 'deny', reason: `Guard timed out, run the same command again. ${budgetText}` };
+  return { decision: 'deny', reason: `Guard timed out, run the same command again. ${budgetText}` }; // refusal: time-budget
 }
 
 /** PLF-29: the ways a line can define a name that runs other words later (matched anywhere; a false match only asks). */
@@ -1820,6 +1732,69 @@ function aliasWrapsQueue(command) {
   return !onlyLiteralQueueCalls(text);
 }
 
+// ---- LOCK-GUARD-1 (owner 17.12): owner line notes instead of refusals ------------------------------------------------
+
+/** The owner line notes of this process (one hook process per tool call): the push guard sends them as context. */
+const OWNER_LINE_NOTES = [];
+
+/** Adds one owner line note (deduped). */
+function ownerLineNote(text) {
+  if (text && !OWNER_LINE_NOTES.includes(text)) OWNER_LINE_NOTES.push(text);
+}
+
+/** The owner line notes so far, emptied (hook-owner-first.mjs ownerFirstNote reads them after the decision). */
+function takeOwnerLineNotes() {
+  return OWNER_LINE_NOTES.splice(0);
+}
+
+/** A call as shown in a note: the CLI word, the command and its first ids. */
+function callShown(call) {
+  const ids = callIds(call).ids.map((id) => id.toUpperCase());
+  return `\`${[NAMES.CLI_NAME, call.name, ...ids.slice(0, 3)].join(' ')}\``;
+}
+
+/** The first 80 characters of an owner line, whitespace folded, secret-looking values redacted. */
+function lineExcerpt(text) {
+  let flat = ownerLineKey(text);
+  try {
+    flat = require('./askBundle.js').redact(flat).text;
+  } catch {
+    flat = '[line not shown]'; // error-ignored: no raw text when the redaction fails
+  }
+  return flat.length > 80 ? `${flat.slice(0, 80)}...` : flat;
+}
+
+/**
+ * LOCK-GUARD-1 (item 3): an owner call that passed with the owner's line taken by the guard (no --owner-said): a note
+ * that names the line, and the record (ownerRecord, the push guard's data folder log). Never throws.
+ */
+function autoSaidRecord(ownerRecord, call, line) {
+  const excerpt = lineExcerpt(line.text);
+  ownerLineNote(`OWNER LINE (note): ${callShown(call)} had no --owner-said; it runs on the owner's line "${excerpt}", recorded with the call.`);
+  try {
+    if (typeof ownerRecord === 'function')
+      ownerRecord({ at: new Date().toISOString(), command: String(call.name ?? ''), ids: callIds(call).ids, key: line.key, said: ownerSaidText(line.text) });
+  } catch {
+    // error-ignored: the note stands without its record
+  }
+}
+
+/** The file in the data folder that keeps the owner lines the guard took for calls with no --owner-said. */
+const AUTO_SAID_FILE = 'owner-said-auto.jsonl';
+
+/** Appends one auto-said record to the data folder's log. Never throws; false when it could not be written. */
+function appendAutoSaid(folder, entry) {
+  if (typeof folder !== 'string' || !folder) return false;
+  try {
+    const fs = require('node:fs');
+    fs.mkdirSync(folder, { recursive: true });
+    fs.appendFileSync(require('node:path').join(folder, AUTO_SAID_FILE), `${JSON.stringify(entry)}\n`);
+    return true;
+  } catch {
+    return false; // error-ignored: the call still ran on the owner's line; only the record is missing
+  }
+}
+
 /** findingOf's answer for a rewritten line that still has something unread: judge the line as written instead. */
 const UNREAD = Symbol('unread');
 
@@ -1841,6 +1816,7 @@ function findingOf(
     protectedPaths = [],
     protectedGrantDialog = 'on',
     ownerAssent = undefined,
+    ownerRecord = null,
   } = {},
   cleanOnly = false,
 ) {
@@ -1856,7 +1832,6 @@ function findingOf(
   const used = new Set();
   let passed = 0;
   let lineOnlyPassed = false;
-  const stale = [];
   const passedCalls = [];
   for (const c of read.commands) {
     const call = callAt(c.t, c.i0);
@@ -1866,28 +1841,51 @@ function findingOf(
       const covering = keptRule(o, call) ? coveringGroup(call.name, groups) : null;
       const group = covering ?? (o.rule === 'override-by-owner' ? answerGroup(call.name, groups) : null);
       if (!group) continue;
-      const mayPass = OWNER_ANSWER_COMMANDS.has(String(call.name ?? '')) && (call.args ?? []).some((x) => String(x).startsWith(OWNER_SAID_FLAG));
+      // LOCK-GUARD-1 (owner 17.12, item 3): an owner call with no --owner-said is read as if it quoted the owner's newest
+      // chat line (autoSaid); the hook takes the line itself and records it with the call (recordAutoSaid, a note).
+      const ownerCall = OWNER_ANSWER_COMMANDS.has(String(call.name ?? ''));
+      const hasSaid = (call.args ?? []).some((x) => String(x).startsWith(OWNER_SAID_FLAG));
+      const autoSaid = ownerCall && !hasSaid && o.rule === 'override-by-owner';
+      const mayPass = ownerCall && (hasSaid || autoSaid);
       const newest = mayPass ? ownerLineFrom(ownerLine, memo) : null;
-      let line = newest;
-      let matches = Boolean(line) && recordedOwnerAnswer(call, o, line.text, protectedPaths, grantDialog);
-      // OWNER-YES-1 (loose): an older owner line, at most 30 min old, stays usable for this call when no newer owner
-      // message names its ids or holds a decision word (newerDecides). The spent rules below hold for it as for the newest.
-      if (!matches && loose && newest?.loose?.earlier?.length) {
-        const older = newest.loose.earlier.find(
-          (e) => Array.isArray(e.later) && recordedOwnerAnswer(call, o, e.text, protectedPaths, grantDialog) && !newerDecides(e.later, call),
-        );
-        if (older) {
-          line = { text: older.text, key: older.key, ...(older.asked ? { asked: older.asked } : {}), loose: { asked: older.looseAsked ?? null } };
-          matches = true;
+      const said = (text) => (autoSaid ? { ...call, args: [...(call.args ?? []), OWNER_SAID_FLAG, text] } : call);
+      const asLine = (e) => ({ text: e.text, key: e.key, ...(e.asked ? { asked: e.asked } : {}), loose: { asked: e.looseAsked ?? null } });
+      let line = null;
+      let cur = call;
+      let matches = false;
+      let byLine = false;
+      let byReading = false;
+      // A quote of a real owner line (any of the window) that does not name the call: the --reading fix, not a stale note.
+      let quotedReal = false;
+      // LOCK-GUARD-1 (item 2): a line that names the call, or the call's --reading, passes on ANY owner line of the last
+      // 30 minutes (the newest, then the older ones ownerAnswerOf keeps), in either assent mode: a later "ok" or a
+      // follow-up question does not make it stale. The model states its reading; the owner's words are logged with it.
+      for (const cand of newest ? [newest, ...(newest.loose?.earlier ?? []).map(asLine)] : []) {
+        const c2 = said(cand.text);
+        if (!recordedOwnerAnswer(c2, o, cand.text, protectedPaths, grantDialog)) continue;
+        quotedReal = true;
+        const named = lineNamesCall(cand.text, c2);
+        if (!named && !readingCovers(c2)) continue;
+        [line, cur, matches, byLine, byReading] = [cand === newest ? newest : cand, c2, true, named, !named];
+        break;
+      }
+      if (!matches && newest) {
+        line = newest;
+        cur = said(newest.text);
+        matches = recordedOwnerAnswer(cur, o, line.text, protectedPaths, grantDialog);
+        // OWNER-YES-1 (loose): an older owner line, at most 30 min old, stays usable for a bare assent when no newer
+        // owner message names its ids or holds a decision word (newerDecides). The spent rules below hold for it too.
+        if (!matches && loose && newest.loose?.earlier?.length) {
+          const older = newest.loose.earlier.find(
+            (e) => Array.isArray(e.later) && recordedOwnerAnswer(said(e.text), o, e.text, protectedPaths, grantDialog) && !newerDecides(e.later, call),
+          );
+          if (older) {
+            line = asLine(older);
+            cur = said(older.text);
+            matches = true;
+          }
         }
       }
-      // OWNER-LINE-3 r1 (S-M1): the fast path: the line names every id the call acts on.
-      const byLine = matches && lineNamesCall(line.text, call);
-      // OWNER-LINE-LLM-1 (owner 17.12): a plain-language line ("yes to both", "1-3", "as recommended") passes with the
-      // orchestrator's stated reading of it (--reading, logged with the line). Freshness and one use stay below.
-      // r3 (P0-6): on the newest line, or an older one inside the loose window above (no newer message decides), as a
-      // direct answer gets. A decide on its own --ids words needs a reading that names them (readingCovers).
-      const byReading = matches && !byLine && readingCovers(call);
       // HF-FLOW-C: a bare assent names the ids of the question it answers (assentNamesCall). It passes ONE call: its
       // spend key is the owner message alone, so a second call on the same "yes" is spent.
       const byAssent = matches && !byLine && !byReading && assentNamesCall(line, call);
@@ -1909,35 +1907,39 @@ function findingOf(
             : protectedGrant(call, protectedPaths)
               ? grantKey()
               : `${line.key}\u0000${callKey(call)}`;
-      if (named && !used.has(key) && spendOnce(ownerSpend, key, spent)) {
-        used.add(key);
+      const pass = (note) => {
         passed += 1;
         passedCalls.push({ key: variantKey(call), t: JSON.stringify(c.t) });
         if (!covering) lineOnlyPassed = true;
+        if (autoSaid && line) autoSaidRecord(ownerRecord, call, line);
+        if (note) ownerLineNote(note);
+      };
+      if (named && !used.has(key) && spendOnce(ownerSpend, key, spent)) {
+        used.add(key);
+        pass(null);
         continue;
       }
-      // OWNER-LINE-3: a line owner call whose line is missing, stale or spent is denied with the fix (strict, the
-      // default); approvals.ownerLine ask keeps the dialog below. Every other call (a protected-file grant, a bulk
-      // decide, an ask-<n>) never gets here as a line owner call and keeps its dialog. r3 (M1): a protected grant whose
-      // --reading names its task ids is a line owner call: it is denied with the fix when the reading misses a file.
-      const readingGrant = grantDialog && readingNamesGrantIds(call, protectedPaths);
-      if (mayPass && modeOf(ownerLineMode) === 'strict' && lineOwnerCall(call, o, protectedPaths, grantDialog && !readingGrant)) {
-        const raw = splitSaid((call.args ?? []).map(String)).raw;
-        const fresh = Boolean(line) && raw != null && sameOwnerLine(raw, line.text);
-        const needFiles = readingGrant && protectedGrant(call, protectedPaths) && !readingNamesGrant(call, protectedPaths);
-        const why = !line
-          ? 'none'
-          : needFiles && fresh && !matches
-            ? 'grantfile'
-            : !matches
-              ? 'stale'
-              : !named
-                ? readingOf(call) != null
-                  ? 'readingshort'
-                  : 'unnamed'
-                : 'spent';
-        stale.push({ call, why, t: JSON.stringify(c.t) });
+      // LOCK-GUARD-1 (item 2): a spent line is a note, never a deny: the same call on the same owner line runs again
+      // (a repeat of an idempotent queue call; git push keeps its own one use in lib/pushGuard.js).
+      if (named && line && !protectedGrant(call, protectedPaths)) {
+        pass(`OWNER LINE (note): ${callShown(call)} runs again on an owner line it already used ("${lineExcerpt(line.text)}"); check that the owner wants it twice.`);
         continue;
+      }
+      // OWNER-LINE-3: a line owner call that the line cannot pass (strict, the default); approvals.ownerLine ask keeps
+      // the dialog below. LOCK-GUARD-1 (owner and orchestrator 17.12: an owner-line deny aimed at the main session is a
+      // lock; only the irreversible may refuse): a stale, spent or unnamed call runs with a note that names it; no line at
+      // all and every protected-file grant keep the one dialog. Every other call (a bulk decide, an ask-<n>) never gets
+      // here and keeps its dialog.
+      if (mayPass && modeOf(ownerLineMode) === 'strict' && line && !protectedGrant(call, protectedPaths) && lineOwnerCall(cur, o, protectedPaths, grantDialog)) {
+        const why = !matches && !quotedReal ? 'stale' : !named ? (readingOf(call) != null ? 'readingshort' : 'unnamed') : 'spent';
+        {
+          pass(
+            why === 'stale' || why === 'spent'
+              ? `OWNER LINE (note): the --owner-said of ${callShown(call)} is not one of the owner's chat lines of the last 30 minutes; it ran on your word: tell the owner what ran.`
+              : `OWNER LINE (note): ${callShown(call)} ran, but no owner line of the last 30 minutes names what it acts on${why === 'readingshort' ? ' and its --reading does not say how it reads them' : ''}; next time add --reading "<ID>: <choice> because '<the owner's words>'", and tell the owner what ran.`,
+          );
+          continue;
+        }
       }
       if (!covering) continue;
       // GRANT-DIALOG-OPT-1: asking only because the call grants a protected file: one line names the setting.
@@ -1968,13 +1970,6 @@ function findingOf(
     : [];
   const unread = [...read.unsure, ...read.commands.map((c) => c.opaque).filter(Boolean), ...evals, ...builtArgs];
   if (cleanOnly && (unread.length || (OVERRIDE_TOKEN.test(text) && !SC.fullyRead(text, read)))) return UNREAD;
-  // r3 (P0-4): a line that reads differently in two shells (`\"`, `'\''`, curly quotes) gives the same owner call once
-  // per reading, each with its own --owner-said words (a quote may even split them into more words). When one reading's
-  // call passed, the other readings' copies of that call (the same command on the same ids, other words) are no second
-  // call: they never run on their own. A real repeat (the same words twice) stays spent.
-  const variants = read.readings?.length > 1;
-  const kept = variants ? stale.filter((s) => !passedCalls.some((p) => p.key != null && p.key === variantKey(s.call) && p.t !== s.t)) : stale;
-  if (kept.length) return staleLineDeny(kept);
   const always = !outboundOnly || /--post\b/i.test(text) || GRANT_TOKEN.test(text);
   // With a group in force, an unread line asks on any QUEUE_WORK_TOKEN without the queueWorkCovers check the read form
   // makes (PERM-12 review L3): the command the token belongs to is the part the guard could not read, so whether an
@@ -2497,6 +2492,18 @@ function ownerAnswerOptions(transcript, folderOf) {
       // FIXUSER-1: a refused call is judged as if it ran, but writes no record (the refusal stands in the hook).
       if (HELD_SPENDS.has(transcript)) return ownerLineUnspent(folder, key);
       return spendOwnerLine(folder, key);
+    },
+    // LOCK-GUARD-1 (item 3): the owner line the guard took for a call with no --owner-said, kept in the data folder.
+    // A call another check refused never ran, so it writes no record.
+    ownerRecord: (entry) => {
+      if (HELD_SPENDS.has(transcript)) return false;
+      let folder = null;
+      try {
+        folder = typeof folderOf === 'function' ? folderOf() : null;
+      } catch {
+        folder = null; // error-ignored: no record; the note still names the line
+      }
+      return appendAutoSaid(folder, entry);
     },
   };
 }
@@ -3126,7 +3133,9 @@ module.exports = {
   taskIdsOf,
   overrideOf,
   overrideFinding,
-  ownerSaidMissing,
+  takeOwnerLineNotes,
+  AUTO_SAID_FILE,
+  OWNER_ANSWER_COMMANDS,
   lineNamesGrant,
   boardApi,
   controlWriteFinding,
