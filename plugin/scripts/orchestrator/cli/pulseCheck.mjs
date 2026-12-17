@@ -37,6 +37,10 @@
 //                  fix. Said once per state (lib/pulseSaid.js). While merges are held (MERGE-HOLD-1) an IDLE or JAMMED
 //                  line whose next step is a merge is a display line; `HELD <id> blocks <n> ...` (display, once per
 //                  state) names a held task that blocks waiting work.
+//   START REENTRY FIX <id>  REENTRY-AUTO-RESUME-1 (lib/reentryAutoResume.js): under autonomy.transitions safe or full,
+//                  a REENTRY CONFLICT with fix-round budget left, a free slot and no hard conflict gets its resume --reason
+//                  fix from the pulse (once per conflict) and this item; a round no agent took within
+//                  attempts.reservationTtlMin is closed (abandoned) and the task waits with its REENTRY CONFLICT line again.
 //   RUN <id>       a wait-mode run (lib/waitMode.js) that finished while nobody waited for it; said on one tick only
 //                  (FR-57: <dataFolder>/pulse-check-said.json remembers it), so old runs do not fill every ACTION list
 //   STALL <n> min  STALL-WAKE-1 (lib/stallFingerprint.js): the queue's fingerprint has not changed for stall.minutes
@@ -1763,6 +1767,73 @@ function autoHoldStep(queue, { heldIds = new Set(), scratch = '<scratchpad>', ro
   }
 }
 
+// ---- Auto re-entry fix round (REENTRY-AUTO-RESUME-1; lib/reentryAutoResume.js) -----------------------------------
+
+/**
+ * The executor of lib/reentryAutoResume.js runStep: with autonomy.transitions safe or full, a REENTRY CONFLICT task with
+ * fix-round budget left, a free slot and a conflict that is not hard gets `resume <id> --reason fix` (a START REENTRY
+ * FIX item: start its agent), once per conflict; a round prepared here that no agent took within
+ * attempts.reservationTtlMin gets `attempt close <id> --outcome abandoned` (back to waiting). Off, from a track worktree,
+ * the lock held or a state file that does not parse: nothing, and the REENTRY CONFLICT line stays. `deps` overrides
+ * the real ones for a test double. Returns { items, lines, changed }. Never throws.
+ */
+function autoReentryStep(queue, { heldIds = new Set(), scratch = '<scratchpad>', now = Date.now(), deps = null } = {}) {
+  const none = { items: [], lines: [], changed: false };
+  const mode = AU.modeOf(CONFIG);
+  if (mode === 'off') return none;
+  const RAR = require('./lib/reentryAutoResume.js');
+  const hasConflict = (queue.tasks ?? []).some((o) => o.merge_conflict?.source === 'reentry');
+  if (!hasConflict) {
+    // A prepared round of ours may still wait for its agent: only then is the state read.
+    const st = AU.readState(FOLDER);
+    if (!(st ?? []).some((e) => e?.kind === RAR.KIND && e.status === 'done' && e.attempt)) return none;
+  }
+  if (fromTrackWorktree()) return none;
+  const entry = path.join(HERE, 'ravenseat.mjs');
+  const d = {
+    busy: busyIds,
+    slots: slotsNow,
+    noAgent: () => findWithoutAgent(queue),
+    attemptOf: (id) => AT.current(read().tasks.find((o) => o.id === id)),
+    run: (args) => {
+      const r = spawnSync(process.execPath, [entry, ...args], { cwd: MAIN_TREE, encoding: 'utf8', env: autoEnv(), timeout: AUTO_RESUME_MS, maxBuffer: 16 * 1024 * 1024, windowsHide: true });
+      return { code: r.status ?? 1, out: `${r.stdout ?? ''}${r.stderr ?? ''}${r.error ? `\n(${r.error.message})` : ''}`.trimEnd() };
+    },
+    ...(deps ?? {}),
+  };
+  try {
+    if (!AU.takeLock(FOLDER, { now })) return none;
+    try {
+      const memory = AU.readState(FOLDER);
+      if (memory == null) return none; // a state file that does not parse: nothing automatic (fail closed)
+      const res = RAR.runStep(queue, {
+        mode,
+        memory,
+        write: (s) => AU.writeState(FOLDER, s),
+        run: d.run,
+        attemptOf: d.attemptOf,
+        noAgent: d.noAgent,
+        ttlMin: AT.reservationTtlMin(CONFIG),
+        slotsFree: hasConflict ? d.slots(queue) : 0,
+        busy: d.busy(),
+        heldIds,
+        cfg: CONFIG,
+        now,
+        cli: CLI,
+        scratchArgs: scratch === '<scratchpad>' ? [] : ['--scratchpad', scratch],
+      });
+      for (const x of res.decisions) note('reentry', x);
+      if (res.changed)
+        logEvent([{ schema_v: 1, time: new Date(now).toISOString(), event: 'auto-transition', action: 'done', kind: RAR.KIND, tasks: res.decisions.filter((x) => x.outcome).map((x) => x.task) }]);
+      return { items: res.items, lines: res.lines, changed: res.changed };
+    } finally {
+      AU.releaseLock(FOLDER);
+    }
+  } catch (e) {
+    return { ...none, lines: [`(auto re-entry: ${String(e?.message ?? e).split('\n')[0]}; nothing was prepared)`] };
+  }
+}
+
 // ---- The time log, parsed once per pulse (PULSE-PARSE; plans/token-and-load-review-2026-12-10.md section 6.1) ----
 // findSilent, findSpinning and findGone (through attemptRows) each read and parsed the time log on every pulse (2.1 MB,
 // about 1,100 rows a day), and attemptRows' label lookup read whole transcripts. pulseLog reads the log once, lazily,
@@ -2137,7 +2208,11 @@ export function cmdPulseCheck() {
   const hold = queueAfterDefer
     ? autoHoldStep(afterUnblock, { heldIds, scratch, rows: log.rows })
     : { items: [], lines: ['(auto hold: queue.json could not be read again after the auto defer; nothing is resumed this pulse)'], quiet: [], changed: false };
-  const live = hold.changed ? read() : afterUnblock;
+  const afterHold = hold.changed ? read() : afterUnblock;
+  // REENTRY-AUTO-RESUME-1: a REENTRY CONFLICT's fix round prepared (one START REENTRY FIX item), or a round of it no
+  // agent took given back after its TTL; START, JAMMED and the REENTRY CONFLICT lines read the queue after it.
+  const reentryAuto = queueAfterDefer ? autoReentryStep(afterHold, { heldIds, scratch }) : { items: [], lines: [], changed: false };
+  const live = reentryAuto.changed ? read() : afterHold;
   const startState = {};
   const starts = startItems(live, scratch, startState);
   const jammed = jammedFor(live, startState, { heldIds, found });
@@ -2167,6 +2242,7 @@ export function cmdPulseCheck() {
   const rawItems = [
     ...head,
     ...hold.items,
+    ...reentryAuto.items,
     ...idleItems,
     ...reentry,
     ...jammed.items.filter((l) => {
@@ -2215,7 +2291,7 @@ export function cmdPulseCheck() {
   // FR-58: first the tracks waiting in the gate queue, whose WAITING line replaced their GONE or SILENT line.
   lines.push(...inflight.receiving.map((x) => x.line), ...recvEnd.lines, ...autoRecv.lines, ...autoDefer.lines, ...waiting.lines, ...sweep.lines.filter((l) => !said.hidden.has(l)), ...auto.lines);
   // AUTO-UNBLOCK-1: what the queue parked or continued by itself on this tick (display, never the exit code).
-  lines.push(...hold.lines, ...unblock.lines);
+  lines.push(...hold.lines, ...unblock.lines, ...reentryAuto.lines);
   // HF2-GATE: the state of a cut-off or running batch run (lib/tidy.js batchStateLine; display, never the exit code).
   try {
     const tasksWithArchive = [...(live?.tasks ?? []), ...Object.entries(live?.archived ?? {}).map(([k, v]) => ({ id: k, status: typeof v === 'string' ? v : v?.status }))];
