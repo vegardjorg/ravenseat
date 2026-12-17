@@ -1,3 +1,4 @@
+/* e2e-ok: runs queue.mjs add, edit and park in a temporary folder (the CLI call sites of PARK-DEP-CHECK-1) */
 // =============================================================
 // parkDeps.e2e.test.ts: PARK-DEP-CHECK-1 through the CLI (queue.mjs against a seeded queue in a temporary folder).
 //
