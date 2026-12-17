@@ -659,7 +659,8 @@ function quotaLine(queue) {
   try {
     const CH = require('./lib/queueCapacity.js');
     const M = require('./lib/queueMascot.js');
-    const events = TK.usageEvents(readTimeLog({ from: Date.now() - 8 * 86_400_000 }));
+    // LOG-USAGE-IDX-1: the usage sidecar (times.jsonl.usage.idx) reads only the bytes appended since the last call.
+    const events = require('./lib/store/logBackend.js').usageEventsOf(TIME_LOG);
     const calibrated = queue.capacity?.usd_per_100 != null || !!queue.capacity?.calibrations?.length;
     const q = M.quotaFromForecast(CH.forecast({ queue, events, observed: CH.readObserved(FOLDER) }), { calibrated });
     const text = M.quotaText({ pct: q.quotaPct, label: q.quotaLabel, fiveHour: q.fiveHourPct });
