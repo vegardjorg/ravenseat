@@ -1342,6 +1342,26 @@
         "caughtSince": null,
         "lastRed": null
       }
+    },
+    {
+      "id": "G-38",
+      "title": "Common track text budget",
+      "explain": "A track that adds to the common track text checks ownInstructionBudget first and trims in the same commit; the existing test is the gate.",
+      "kind": "review",
+      "against": {
+        "signature": "81cfc2270db3",
+        "lesson": "npm run test:guards: × Ravenseat's own instructions stay within a budget > the common track text (in every track's prompt) is under <n>,<n> chars <dur>"
+      },
+      "command": null,
+      "task": "INSP-52",
+      "built": "2026-12-17",
+      "status": "active",
+      "measures": {
+        "runs": null,
+        "redRuns": null,
+        "caughtSince": null,
+        "lastRed": null
+      }
     }
   ]
 }
