@@ -86,6 +86,17 @@ describe('kickstart reads Makefile, justfile and Taskfile targets (acceptance 2)
     expect(K.detectChecks(fsOf({ 'Cargo.toml': '', target: '' })).sharedLinks).toEqual([expect.objectContaining({ path: 'target' })]);
     expect(K.detectChecks(fsOf({ 'Cargo.toml': '' })).sharedLinks).toBeUndefined();
   });
+
+  it('shows the sharedLinks proposal as a step the owner reads, never a task or the next step (gap M1)', () => {
+    const facts = { git: true, hasGates: true, checks: [], ciHosts: ['github'], secretsOk: true, ...K.detectChecks(fsOf({ 'pyproject.toml': '', '.venv': '' })) };
+    const list = K.steps({ facts });
+    const links = list.find((s: { key: string }) => s.key === 'links');
+    expect(links).toMatchObject({ state: 'later' });
+    expect(links.title).toContain('".venv"');
+    expect(links.task).toBeUndefined();
+    expect(K.nextStep(list)).toBeNull();
+    expect(K.steps({ facts: { ...facts, sharedLinks: undefined } }).some((s: { key: string }) => s.key === 'links')).toBe(false);
+  });
 });
 
 describe('heavy --now accepts targeted runs beyond vitest (acceptance 3)', () => {
@@ -111,10 +122,15 @@ describe('heavy --now accepts targeted runs beyond vitest (acceptance 3)', () =>
     expect(t(['go', 'test', '-exec', 'x', './pkg/a'])).toBe(false);
   });
 
-  it('cargo test with -p <crate> or a test name', () => {
+  it('cargo test with -p <crate> or --test <name>, a name filter only beside one of them', () => {
     expect(t(['cargo', 'test', '-p', 'core'])).toBe(true);
     expect(t(['cargo', 'test', '--package=core', 'parses_header', '--', '--nocapture'])).toBe(true);
-    expect(t(['cargo', 'test', 'parses_header'])).toBe(true);
+    expect(t(['cargo', 'test', '--test', 'integration', '--release'])).toBe(true);
+    // fix 1 (sec M2): a bare name filter substring-matches every crate
+    expect(t(['cargo', 'test', 'parses_header'])).toBe(false);
+    expect(t(['cargo', 'test', 'e'])).toBe(false);
+    expect(t(['cargo', 'test', '-p', 'core', 'a', 'b'])).toBe(false);
+    expect(t(['cargo', 'test', '-p', 'core', '--', '--test-threads', '2'])).toBe(false);
     expect(t('cargo test')).toBe(false);
     expect(t(['cargo', 'test', '--workspace', '-p', 'core'])).toBe(false);
     expect(t(['cargo', 'test', '-p', 'core', '--', '--ignored'])).toBe(false);
@@ -134,6 +150,37 @@ describe('heavy --now accepts targeted runs beyond vitest (acceptance 3)', () =>
     expect(t(['dotnet', 'test', 'All.sln'])).toBe(false);
     expect(t(['dotnet', 'test', '--filter', 'Name=B'])).toBe(false);
     expect(t(['dotnet', 'test', 'A.Tests.csproj', '--filter', '$(calc)'])).toBe(false);
+  });
+
+  it('a flag off the runner allow list makes no targeted run (fix 1, sec M1)', () => {
+    expect(t(['npx', 'jest', '--testPathPattern=.', 'src/a.test.ts'])).toBe(false);
+    expect(t(['npx', 'jest', '--testPathPattern', '.', 'src/a.test.ts'])).toBe(false);
+    expect(t(['npx', 'jest', '--findRelatedTests', 'src/a.test.ts'])).toBe(false);
+    expect(t(['go', 'test', '--exec=./x', './pkg/a'])).toBe(false);
+    expect(t(['go', 'test', '-exec', './x', './pkg/a'])).toBe(false);
+    expect(t(['go', 'test', '--toolexec=./x', './pkg/a'])).toBe(false);
+    expect(t(['cargo', 'test', '-p', 'core', '--config=build.rustc-wrapper=./x'])).toBe(false);
+    expect(t(['cargo', 'test', '-p', 'core', '--workspace'])).toBe(false);
+    expect(t(['pytest', '-o', 'addopts=tests', 'tests/test_a.py'])).toBe(false);
+    expect(t(['pytest', '-p', 'evil', 'tests/test_a.py'])).toBe(false);
+    expect(t(['npx', 'vitest', 'run', '--changed', 'a.test.ts'])).toBe(false);
+    expect(t(['dotnet', 'test', 'A.Tests.csproj', '--unknown'])).toBe(false);
+  });
+
+  it('ordinary flags stay accepted', () => {
+    expect(t(['npx', 'jest', '--runInBand', '--ci', 'src/a.test.ts'])).toBe(true);
+    expect(t(['pytest', '-q', '-x', '-rA', 'tests/test_a.py'])).toBe(true);
+    expect(t(['go', 'test', '-v', '--run=TestA', './pkg/a'])).toBe(true);
+    expect(t(['cargo', 'test', '--test', 'api', '--no-fail-fast'])).toBe(true);
+    expect(t(['dotnet', 'test', 'A.Tests.csproj', '--no-build', '--filter=Name=B'])).toBe(true);
+    expect(t(['npx', 'vitest', 'run', 'a.test.ts', '--reporter=dot', '--bail=1', '--silent'])).toBe(true);
+  });
+
+  it('go ... only as a trailing /... below the repo root (fix 1, sec L1)', () => {
+    expect(t(['go', 'test', './a...'])).toBe(false);
+    expect(t(['go', 'test', './a.../b'])).toBe(false);
+    expect(t(['go', 'test', './...'])).toBe(false);
+    expect(t(['go', 'test', './pkg/a/...'])).toBe(true);
   });
 
   it('a chained, piped or too-long run is still refused, whatever the runner', () => {

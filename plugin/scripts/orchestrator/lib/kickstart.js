@@ -628,7 +628,7 @@ function taskState(id, tasks, open) {
 
 /**
  * The steps in order. `facts` is what the caller read: { git, remote: 'github'|'other'|null, stacks, checks, hasGates,
- * ciHosts, secretsOk }. Each step: { key, state, title, why, how, task? (the key for `ravenseat kickstart add`), taskId? }.
+ * ciHosts, secretsOk, sharedLinks? }. Each step: { key, state, title, why, how, task? (the key for `ravenseat kickstart add`), taskId? }.
  */
 function steps({ facts, tasks = [] }) {
   const list = [];
@@ -698,6 +698,18 @@ function steps({ facts, tasks = [] }) {
         ? 'CI runs your checks on a clean machine. Your git host is not GitHub, so ravenseat has no task for it: run your gates in that host\'s CI.'
         : 'CI runs your checks on a clean machine, but it needs a host such as GitHub. Your code is only on this computer, so there is nothing to do now.',
       how: '',
+    });
+  }
+  // ECO-2: the sharedLinks proposal (.venv, Rust's target) as a plain step the owner reads; never a task and never
+  // written. 'later' so it never stands in front of a real next step or keeps "Nothing waits on you here" away.
+  if (facts.sharedLinks?.length) {
+    const paths = facts.sharedLinks.map((l) => l.path);
+    list.push({
+      key: 'links',
+      state: 'later',
+      title: `Proposal: add ${paths.map((p) => `"${p}"`).join(' and ')} to sharedLinks in queue.config.json (optional, nothing is written)`,
+      why: `Each worktree then links ${facts.sharedLinks.map((l) => `${l.path} (${l.why})`).join(' and ')} from the main tree.`,
+      how: 'Add them beside "node_modules" in sharedLinks in queue.config.json if you want them.',
     });
   }
   return list;

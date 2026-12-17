@@ -1317,26 +1317,48 @@ const TEST_FILE = /(^|[\\/])[^\\/.][^\\/]*\.(test|spec)\.[cm]?[jt]sx?$/i;
 const LAUNCHER = /^(npx|pnpm|yarn|bunx|npm|exec|node|--)$/i;
 /** A shell word that chains or redirects another command: never fast. */
 const CHAIN = /[;&|<>`$()]/;
-/** vitest flags whose next word is their value (a name filter, a folder, a reporter), not a test file. */
-const VALUE_FLAG = /^(?:-t|--testNamePattern|--root|-r|--dir|--reporter|--config|-c|--project|--pool|--environment|--outputFile)$/;
+
+/**
+ * ECO-2 fix 1 (sec M1): a runner's allow list of flags, name -> 'value' (its value is the next word, or after `=`) or
+ * 'bool' (may carry `=value`). A flag not on the list makes no targeted run: an unknown flag can widen the run
+ * (jest --testPathPattern=., go --exec, cargo --config), so it waits in the machine queue as any other heavy line.
+ */
+const flagTable = (value, bool) =>
+  new Map([
+    ...value.split(/\s+/).filter(Boolean).map((f) => [f, 'value']),
+    ...bool.split(/\s+/).filter(Boolean).map((f) => [f, 'bool']),
+  ]);
+
+/** A flag word as a runner reads it: its name (before `=`; go's --x is -x), its kind from the allow list (or null), and whether its value is inline. */
+function flagKind(runner, word) {
+  const eq = word.indexOf('=');
+  let name = eq > 0 ? word.slice(0, eq) : word;
+  if (runner.singleDash) name = name.replace(/^--(?=\w)/, '-');
+  const kind = runner.flags.get(name) ?? (runner.short?.test(word) ? 'bool' : null);
+  return { name, kind, inline: eq > 0 };
+}
 
 /** The word after which a runner's subcommand follows (`go test`, `cargo test`, `dotnet test`). */
 const subcommandAt = (re, sub) => (list) => {
   const at = list.findIndex((w, k) => re.test(w) && list[k + 1] === sub);
   return at < 0 ? null : { at, start: at + 2 };
 };
-/** A go package that is one folder (./pkg/x, ./pkg/x/...), never the whole module (./..., ..., all, std). */
+/**
+ * A go package that is one folder below the repo root (./pkg/x), or with a trailing /... its subpackages (./pkg/x/...),
+ * never the whole module (./..., ..., all, std) and never ... inside a segment (./a..., a pattern go widens). Fix 1 (sec L1).
+ */
 const GO_PACKAGE = (w) => {
   const base = w.replace(/\/\.\.\.$/, '');
-  return /^\.\/[\w@-][\w.@/-]*$/.test(base) && !/(^|\/)\.\.?(\/|$)/.test(base.slice(2));
+  return /^\.\/[\w@-][\w.@/-]*$/.test(base) && !base.includes('...') && !/(^|\/)\.\.?(\/|$)/.test(base.slice(2));
 };
+/** cargo test's harness flags after `--` that only change output or threads (never --ignored or a filter). */
+const CARGO_HARNESS = /^(?:--nocapture|--show-output|--exact|--quiet|-q|--test-threads=\d+|--color=\w+|--format=\w+)$/;
 
 /**
  * ECO-2: the targeted form of each test runner heavy --now and the fast lane accept. Per runner: where it stands in the
- * words (`at`, `start` = the first word of its own arguments), the words allowed before it (launcher), the flags that
- * take a value (valueFlag), the flags that make it no targeted run (refuse: a watch or whole-workspace mode), the flags
- * whose value is a target (targetFlag, checked with targetValue) and the rule for a positional target. Each target counts
- * toward the same max-files limit.
+ * words (`at`, `start` = the first word of its own arguments), the words allowed before it (launcher), its allow list of
+ * flags (flags, flagTable; any other flag makes no targeted run), the flags whose value is a target (targetFlag, checked
+ * with targetValue) and the rule for a positional target. Each target counts toward the same max-files limit.
  */
 const RUNNERS = Object.freeze([
   {
@@ -1346,8 +1368,11 @@ const RUNNERS = Object.freeze([
       return at < 0 || list[at + 1] !== 'run' ? null : { at, start: at + 2 };
     },
     launcher: LAUNCHER,
-    valueFlag: VALUE_FLAG,
-    refuse: /^--watch\b|^-w$/,
+    // a vitest file filter intersects with these; watch, --changed and --related are not on the list
+    flags: flagTable(
+      '-t --testNamePattern --root -r --dir --reporter --config -c --project --pool --environment --outputFile --retry --testTimeout --hookTimeout --maxWorkers --minWorkers --maxConcurrency --shard --mode',
+      '--run --bail --silent --passWithNoTests --coverage --no-coverage --coverage.enabled --allowOnly --color --no-color --hideSkippedTests --logHeapUsage --fileParallelism --no-file-parallelism --isolate --no-isolate --globals --clearScreen --no-clearScreen --update -u --printConsoleTrace --disableConsoleIntercept --expandSnapshotDiff --sequence.shuffle',
+    ),
     target: (w) => TEST_FILE.test(w),
   },
   {
@@ -1357,8 +1382,11 @@ const RUNNERS = Object.freeze([
       return at < 0 ? null : { at, start: at + 1 };
     },
     launcher: LAUNCHER,
-    valueFlag: /^(?:-t|--testNamePattern|-c|--config|--rootDir|--selectProjects|--reporters|--outputFile|--testTimeout|-w|--maxWorkers|--shard)$/,
-    refuse: /^--watch(?:All)?\b|^--all$/,
+    // never --testPathPattern, --testRegex, --findRelatedTests, --all, --watch*, --onlyChanged or --changedSince
+    flags: flagTable(
+      '-t --testNamePattern -c --config --rootDir --selectProjects --reporters --outputFile --testTimeout -w --maxWorkers --shard',
+      '-i --runInBand --ci --silent --verbose -b --bail --no-cache --passWithNoTests --detectOpenHandles --forceExit --colors --noStackTrace -e --expand --logHeapUsage --useStderr --errorOnDeprecated -u --updateSnapshot',
+    ),
     target: (w) => TEST_FILE.test(w),
   },
   {
@@ -1369,8 +1397,13 @@ const RUNNERS = Object.freeze([
     },
     // python -m pytest, py -m pytest, uv run pytest, poetry run pytest, pipenv run pytest
     launcher: /^(?:python[\d.]*(?:\.exe)?|py|-m|uv|poetry|pipenv|run|--)$/i,
-    valueFlag: /^(?:-k|-m|-p|-c|-o|-n|-W|--rootdir|--confcutdir|--basetemp|--junitxml|--maxfail|--tb|--durations|--deselect|--ignore|--log-level)$/,
-    refuse: /^(?:-f|--looponfail)$/,
+    // never -p (a plugin), -c or -o (a config or addopts that adds paths), -f / --looponfail
+    flags: flagTable(
+      '-k -m -n -W -r --rootdir --confcutdir --basetemp --junitxml --maxfail --tb --durations --deselect --ignore --log-level --capture --timeout',
+      '-q -qq --quiet -v -vv -vvv --verbose -x --exitfirst -s -l --showlocals --lf --last-failed --ff --failed-first --no-header --disable-warnings --strict-markers',
+    ),
+    // a short flag with its value attached: -rA, -n4, -k name has its own word
+    short: /^-(?:r[a-zA-Z]+|n\d+)$/,
     // a test file (test_x.py, x_test.py) with an optional ::node id, never a folder
     target: (w) => /^(?:[^\\/:]+[\\/])*(?:test_[^\\/:]*|[^\\/:]+_test)\.py(?:::[\w.\-[\],]+)*$/i.test(w),
   },
@@ -1378,28 +1411,39 @@ const RUNNERS = Object.freeze([
     name: 'go test',
     find: subcommandAt(/(^|[\\/])go(\.exe)?$/i, 'test'),
     launcher: /^--$/,
-    valueFlag: /^-(?:run|skip|bench|benchtime|count|timeout|tags|p|parallel|cpu|coverprofile|coverpkg|covermode|o|shuffle)$/,
-    refuse: /^-(?:exec|toolexec)(?:=|$)/,
+    // go reads -x and --x alike; never -exec, -toolexec, -o, -c, -a or -args
+    singleDash: true,
+    flags: flagTable(
+      '-run -skip -bench -benchtime -count -timeout -tags -p -parallel -cpu -coverprofile -coverpkg -covermode -shuffle',
+      '-v -short -race -cover -failfast -json -benchmem',
+    ),
     target: GO_PACKAGE,
   },
   {
     name: 'cargo test',
     find: subcommandAt(/(^|[\\/])cargo(\.exe)?$/i, 'test'),
     launcher: /^--$/,
-    valueFlag: /^(?:-F|--features|--target|-j|--jobs|--manifest-path|--profile|--target-dir|--bin|--example|--bench|--color|--message-format)$/,
-    refuse: /^(?:--workspace|--all|--exclude)(?:=|$)/,
+    // never --workspace, --all, --exclude, --config or -Z
+    flags: flagTable(
+      '-F --features --target -j --jobs --manifest-path --profile --target-dir --bin --example --color --message-format',
+      '--lib --bins --tests --release -r --no-fail-fast -q --quiet -v --verbose --all-features --no-default-features --locked --offline --frozen',
+    ),
     targetFlag: /^(?:-p|--package|--test)$/,
     targetValue: (v) => /^[\w.-]+(?:@[\w.+-]+)?$/.test(v),
-    // one test name filter; after `--` only the test harness's own flags
+    // Fix 1 (sec M2): a test name filter substring-matches every crate, so it is no target of its own: at most one, and
+    // only beside -p <crate> or --test <name>. After `--` only CARGO_HARNESS flags.
     target: (w) => /^[\w:.-]+$/.test(w),
-    harnessAfterDash: true,
+    filterOnly: true,
+    harness: CARGO_HARNESS,
   },
   {
     name: 'dotnet test',
     find: subcommandAt(/(^|[\\/])dotnet(\.exe)?$/i, 'test'),
     launcher: /^--$/,
-    valueFlag: /^(?:--filter|-c|--configuration|-f|--framework|-l|--logger|-r|--runtime|--results-directory|-s|--settings|-v|--verbosity|-a|--arch|--os|--blame-hang-timeout)$/,
-    refuse: /^--watch\b/,
+    flags: flagTable(
+      '--filter -c --configuration -f --framework -l --logger -r --runtime --results-directory -s --settings -v --verbosity -a --arch --os --blame-hang-timeout',
+      '--no-build --no-restore --nologo --blame',
+    ),
     // one test project; a solution or a folder can be the whole suite
     target: (w) => /^(?:[^\\/]+[\\/])*[^\\/]+\.(?:cs|fs|vb)proj$/i.test(w),
   },
@@ -1428,32 +1472,39 @@ function isTargetedRun(words, maxFiles) {
   // test file. As its own argv word heavy quotes it (cli/heavy.mjs shellWord), so | ; & < > ( ) in it are text. Fix
   // round 2 (sec M2): a quote, backslash, $, backtick or % anywhere in the word as given (before the quote strip above)
   // can end or expand that quoting in cmd.exe, so such a value makes no targeted run.
-  const isValue = (k) => argv && k > start && runner.valueFlag.test(list[k - 1]);
+  const takesNext = (w) => {
+    if (!w?.startsWith('-')) return false;
+    const f = flagKind(runner, w);
+    return f.kind === 'value' && !f.inline;
+  };
+  const isValue = (k) => argv && k > start && takesNext(list[k - 1]);
   if (list.some((w, k) => (isValue(k) ? /[`$"'\\%]/.test(String(words[k])) : CHAIN.test(w)))) return false;
   if (!list.slice(0, at).every((w) => runner.launcher.test(w))) return false;
   let targets = 0;
+  let filters = 0;
   for (let k = start; k < list.length; k++) {
     const w = list[k];
-    if (runner.harnessAfterDash && w === '--') {
-      if (!list.slice(k + 1).every((x) => x.startsWith('-') && !/^--(?:ignored|include-ignored)$/.test(x))) return false;
+    if (runner.harness && w === '--') {
+      if (!list.slice(k + 1).every((x) => runner.harness.test(x))) return false;
       break;
     }
-    if (w.startsWith('-')) {
-      if (runner.refuse.test(w)) return false;
-      const eq = w.indexOf('=');
-      const flag = eq > 0 ? w.slice(0, eq) : w;
-      if (runner.targetFlag?.test(flag)) {
-        const value = eq > 0 ? w.slice(eq + 1) : list[++k];
+    if (w.startsWith('-') && w.length > 1) {
+      const f = flagKind(runner, w);
+      if (runner.targetFlag?.test(f.name)) {
+        const value = f.inline ? w.slice(w.indexOf('=') + 1) : list[++k];
         if (value == null || !runner.targetValue(value)) return false;
         targets++;
         continue;
       }
-      if (runner.valueFlag.test(w)) k++;
+      if (!f.kind) return false; // not on the runner's allow list (sec M1)
+      if (f.kind === 'value' && !f.inline && ++k >= list.length) return false;
       continue;
     }
     if (!runner.target(w)) return false;
-    targets++;
+    if (runner.filterOnly) filters++;
+    else targets++;
   }
+  if (filters > 1) return false;
   return targets >= 1 && targets <= maxFiles;
 }
 
