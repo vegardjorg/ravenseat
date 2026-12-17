@@ -162,6 +162,40 @@ describe('claimFile: the receive claim (AUD-B6-5)', () => {
     }
   });
 
+  it('an unreadable claim older than UNREADABLE_STALE_MS (a receive killed before its write) is taken over', async () => {
+    const RC2 = await load();
+    for (const junk of ['', '{"pid":', '{"id":"A"}']) {
+      const file = claimPath();
+      fs.writeFileSync(file, junk);
+      const out = RC2.claimFile(file, mine, { alive: () => false, age: () => RC2.UNREADABLE_STALE_MS + 1, wait: () => {} });
+      expect(out, junk).toBe('claimed');
+      expect(fs.readFileSync(file, 'utf8'), junk).toBe(mine);
+    }
+    // Exactly at the limit it is still young: retried, never deleted.
+    const young = claimPath();
+    fs.writeFileSync(young, '');
+    expect(RC2.claimFile(young, mine, { alive: () => false, age: () => RC2.UNREADABLE_STALE_MS, wait: () => {} })).toBe('unclaimed');
+    expect(fs.readFileSync(young, 'utf8')).toBe('');
+    // Written by its receive between the read and the removal: kept (only the claim that was read is removed).
+    const late = claimPath();
+    fs.writeFileSync(late, '');
+    const held = JSON.stringify({ pid: 999999, id: 'A', started: 'then' });
+    let n = 0;
+    const out = RC2.claimFile(late, mine, {
+      alive: () => true,
+      onLive: () => false,
+      age: () => RC2.UNREADABLE_STALE_MS + 1,
+      read: (f: string) => {
+        const t = fs.readFileSync(f, 'utf8');
+        if (n++ === 0) fs.writeFileSync(f, held);
+        return t;
+      },
+      wait: () => {},
+    });
+    expect(out).toBe('unclaimed');
+    expect(fs.readFileSync(late, 'utf8')).toBe(held);
+  });
+
   it('a claim that becomes readable on a retry is judged then: its live holder refuses, a dead one is taken over', async () => {
     const RC2 = await load();
     const held = JSON.stringify({ pid: 999999, id: 'A', started: 'then', at: 'then' });
