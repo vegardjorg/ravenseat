@@ -509,7 +509,8 @@ const pauseSync = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),
  * entry") can miss an entry that is there. A miss is read again under that lock (`withLock`, GE.withStoreLock), where
  * no write is half done, up to `tries` times with a short backoff, so a green run is never discarded only because its
  * read or write met another receive's. Still null after that: no evidence, as before (the safe direction).
- * `withLock(fn)` returns { ran, value }; `pause(ms)` waits. Synchronous, as receive is.
+ * `withLock(fn)` returns { ran, value }; `pause(ms)` waits. Synchronous, as receive is. The write side (a recording
+ * run whose wait for the lock ran out waits again) is lib/gateEvidence.js recordRun `writeTries`.
  */
 export function settledEntry(find, { withLock, tries = EVIDENCE_REREAD_TRIES, backoffMs = 250, pause = pauseSync }) {
   const first = find();
