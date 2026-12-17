@@ -597,6 +597,21 @@ describe('--batch with an archived rest task (REVIEWITEM-ARCHIVE-1)', () => {
     expect(p.find('A-RV2')).toMatchObject({ labels: ['review-rest'] });
     expect(p.find().review_items?.find((x) => x.key === 'reviewer#1:L1')?.disposition).toEqual({ kind: 'batch', ref: 'A-RV2' });
   });
+
+  // DEFER-PATH-RESOLVE-1 (FR-135): a finding that names a bare file (routes.ts) made add refuse the whole rest task.
+  it('a finding with a bare file name lands in the new rest task with its full repo path', () => {
+    const p = reviewed();
+    expect(p.run(['review-item', 'A']).code).toBe(0);
+    const file = path.join(p.folder, 'queue.json');
+    const q = JSON.parse(fs.readFileSync(file, 'utf8'));
+    const item = q.tasks.find((t: { id: string }) => t.id === 'A').review_items.find((x: { key: string }) => x.key === 'reviewer#1:L1');
+    item.file = 'routes.ts';
+    fs.writeFileSync(file, JSON.stringify(q));
+    const r = p.run(['review-item', 'A', 'reviewer#1:L1', '--batch']);
+    expect(r.code, r.all).toBe(0);
+    expect(r.all).toContain('routes.ts is src/routes.ts');
+    expect(p.find('A-RV1').owned_files).toEqual(['src/routes.ts']);
+  });
 });
 
 describe('the open-item list: one row per item, the close syntax once, --map at two or more (TOKEN-13)', () => {

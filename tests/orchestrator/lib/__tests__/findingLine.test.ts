@@ -37,6 +37,55 @@ describe('parseFindingLines: a valid line', () => {
       ['M1', 'y'],
     ]);
   });
+  // B8-1: bold, numbered and quoted lines were 0 lines, so the counts alone stopped auto-defer.
+  it.each([
+    ['**FINDING M1 M mechanical - @ src/a.js:3 | bold line**', 'M1'],
+    ['**FINDING** M1 M mechanical - @ src/a.js:3 | bold word', 'M1'],
+    ['1. FINDING L1 L defer - @ src/a.js:3 | numbered', 'L1'],
+    ['2) FINDING L1 L defer - @ src/a.js:3 | numbered', 'L1'],
+    ['> FINDING H1 H fix-round - @ src/a.js:3 | quoted', 'H1'],
+    ['> 1. **`FINDING H1 H fix-round - @ src/a.js:3 | all of it`**', 'H1'],
+    ['+ FINDING L1 L defer - @ src/a.js:3 | plus list mark', 'L1'],
+  ])('markdown around the line: %s', (line, code) => {
+    const r = F.parseFindingLines(line);
+    expect(r.items).toHaveLength(1);
+    expect(r.items[0]).toMatchObject({ code, file: 'src/a.js', line: 3 });
+    expect(r.items[0].invalid).toBeUndefined();
+    expect(r.items[0].text).not.toContain('*');
+  });
+  it('markdown around a line with a bad body: still one item that fails with its reason', () => {
+    expect(one('**FINDING M1 M mechanical - src/a.js:1 | no at**').invalid).toMatch(/@/);
+    expect(one('1. FINDING H1 H defer - @ a.js:1 | wrong mark').invalid).toMatch(/mark/);
+    expect(one('> FINDING M1 | too short').invalid).toMatch(/fields/);
+    // Bold prose and the counts line stay no line.
+    expect(F.parseFindingLines('**FINDINGS H=0 M=1 L=0**\n1. Finding: a thing\n> the FINDING below').lines).toBe(0);
+  });
+  // B8-1 r2 (L2): the forms that are NOT stripped, pinned as they parse today.
+  it('unstripped forms: backticks outside bold, a colon after the bold word, an unclosed bold', () => {
+    const outside = F.parseFindingLines('`**FINDING M1 M mechanical - @ src/a.js:3 | x**`');
+    expect(outside.lines).toBe(0);
+    const colon = F.parseFindingLines('**FINDING:** M1 M mechanical - @ src/a.js:3 | x');
+    expect(colon.lines).toBe(0);
+    const open = F.parseFindingLines('**FINDING M1 M mechanical - @ src/a.js:3 | x');
+    expect(open.lines).toBe(0);
+  });
+  it('line ends: CR LF and the Unicode line separator split lines like LF', () => {
+    const a = 'FINDING L1 L defer - @ src/a.js:3 | first';
+    const b = 'FINDING L2 L defer - @ src/b.js:4 | second';
+    for (const sep of ['\r\n', String.fromCharCode(0x2028)]) {
+      const r = F.parseFindingLines(`${a}${sep}${b}`);
+      expect(r.items.map((x: { code: string; text: string }) => [x.code, x.text])).toEqual([
+        ['L1', 'first'],
+        ['L2', 'second'],
+      ]);
+    }
+  });
+  it('the filled example in the contract parses as a valid item', () => {
+    const ex = F.contractLines().find((l: string) => l.startsWith('Example: '));
+    const x = one(ex.slice('Example: '.length));
+    expect(x).toMatchObject({ code: 'M1', severity: 'M', mark: 'fix-round', class: 'contract-drift', file: 'src/a.js', line: 12 });
+    expect(x.invalid).toBeUndefined();
+  });
   it('prose "finding", a heading, FINDINGS and "FINDING none" are no line', () => {
     const r = F.parseFindingLines(['finding M1 M mechanical - @ - | x', 'Finding: a thing', 'FINDINGS H=0 M=1 L=0', 'FINDING none', 'The FINDING below'].join('\n'));
     expect(r.items).toEqual([]);
@@ -93,6 +142,23 @@ describe('parseFindingLines: a malformed line is still an item, without a file, 
     expect(one('FINDING M1 H fix-round - @ - | y').invalid).toMatch(/code/);
     expect(one('FINDING L1 F fix-round - @ - | y').invalid).toMatch(/mark/);
   });
+  it('FINDINGS-PARSE-1: a mark word in the severity column takes the severity from the code and the mark from the column', () => {
+    const l1 = one('FINDING L1 defer config-env @ plugin/x.js:414 | text');
+    expect(l1).toMatchObject({ code: 'L1', severity: 'L', mark: 'defer', file: 'plugin/x.js', line: 414, text: 'text' });
+    expect(l1.invalid).toBeUndefined();
+    const l2 = one('FINDING L2 before-merge concurrency-order @ a.js:22 | t');
+    expect(l2).toMatchObject({ code: 'L2', severity: 'L', mark: 'before-merge', file: 'a.js', line: 22 });
+    expect(l2.invalid).toBeUndefined();
+    // A mark word of another severity is still the mark (never dropped as a wrong severity), so the mark rule names it.
+    const wrongMark = one('FINDING L3 mechanical - @ - | y');
+    expect(wrongMark.severity).toBe('L');
+    expect(wrongMark.invalid).toMatch(/mark "mechanical" is not allowed on L/);
+    // No severity anywhere (neither a column nor a code letter): still the not-parsed X row.
+    const none = one('FINDING X1 defer other @ a.js:1 | t');
+    expect(none.code).toMatch(/^X\d+$/);
+    expect(none.severity).toBeNull();
+    expect(none.invalid).toMatch(/severity/);
+  });
   it('a code used twice in one report: the second is malformed', () => {
     const r = F.parseFindingLines('FINDING L1 L defer - @ - | a\nFINDING L1 L defer - @ - | b');
     expect(r.items[0].code).toBe('L1');
@@ -134,11 +200,47 @@ describe('findingsOf: the counts line and the fallback', () => {
   it('zero counts and no lines: nothing', () => {
     expect(F.findingsOf('FINDINGS H=0 M=0 L=0', { counts: { H: 0, M: 0, L: 0 } }).items).toEqual([]);
   });
-  it('counts that differ from the lines: the lines count and it is noted', () => {
-    const r = F.findingsOf('FINDING L1 L defer - @ - | a', { counts: { H: 0, M: 1, L: 0 } });
+  it('counts that differ from cleanly parsed lines only in L: the lines count, a count notice and no note', () => {
+    const r = F.findingsOf('FINDING L1 L defer - @ - | a', { counts: { H: 0, M: 0, L: 3 } });
     expect(r.counts).toEqual({ H: 0, M: 0, L: 1 });
-    expect(r.note).toMatch(/differ/);
+    expect(r.note).toBeNull();
+    expect(r.countNote).toMatch(/differ/);
     expect(r.deferrable).toEqual(['L1']);
+  });
+  it('B8-1 r2: counts that claim more H or M than the clean lines show keep the note (a dropped line)', () => {
+    for (const counts of [{ H: 0, M: 1, L: 0 }, { H: 1, M: 0, L: 1 }, { H: 1, M: 1, L: 0 }]) {
+      const r = F.findingsOf('FINDING L1 L defer - @ - | a', { counts });
+      expect(r.counts).toEqual({ H: 0, M: 0, L: 1 });
+      expect(r.note).toMatch(/differ/);
+      expect(r.countNote).toBeNull();
+    }
+    // Lines that show more H or M than the counts claim: a notice only.
+    const more = F.findingsOf('FINDING M1 M mechanical - @ - | a', { counts: { H: 0, M: 0, L: 0 } });
+    expect(more.note).toBeNull();
+    expect(more.countNote).toMatch(/differ/);
+  });
+  it('B8-1: H=0 M=0 L=0 over two parsed L defer lines is a count notice, never a note', () => {
+    const r = F.findingsOf('FINDINGS H=0 M=0 L=0\nFINDING L1 L defer - @ - | a\nFINDING L2 L defer - @ - | b', { counts: { H: 0, M: 0, L: 0 } });
+    expect(r.note).toBeNull();
+    expect(r.countNote).toMatch(/H=0 M=0 L=0.*H=0 M=0 L=2/);
+    expect(r.deferrable).toEqual(['L1', 'L2']);
+  });
+  it('counts that differ while a line does not parse: still the note that stops auto-defer', () => {
+    const r = F.findingsOf('FINDING L1 L defer - @ - | a\nFINDING L2 L defer', { counts: { H: 0, M: 0, L: 0 } });
+    expect(r.note).toMatch(/differ/);
+    expect(r.countNote).toBeNull();
+  });
+  it('counts that differ with lines over the cap: the summary item is not parsed, so the note stays', () => {
+    const text = Array.from({ length: 21 }, (_, i) => `FINDING L${i + 1} L defer - @ - | n${i}`).join('\n');
+    const r = F.findingsOf(text, { counts: { H: 0, M: 0, L: 0 } });
+    expect(r.items.at(-1).invalid).toBe('over the cap');
+    expect(r.note).toMatch(/differ/);
+    expect(r.countNote).toBeNull();
+  });
+  it('counts that match: neither note', () => {
+    const r = F.findingsOf('FINDING L1 L defer - @ - | a', { counts: { H: 0, M: 0, L: 1 } });
+    expect(r.note).toBeNull();
+    expect(r.countNote).toBeNull();
   });
 });
 

@@ -30,6 +30,7 @@ import { doneCommandRed, GE_MODE, receiveGates, runDoneCommand, stopOnDrift, sto
 import { catalogRulesFor, secretWhere, waitGaveUp } from './receiveChecks.mjs';
 import { containsCommit, gitPathOf, mergeCommitFor, ML, takeMergeLock } from './lock.mjs';
 import { tidyAfterMerge } from './afterMerge.mjs';
+import { dryPlanLines, unknownFlagLine, unknownFlags } from './mergeFlags.mjs';
 
 const GB = require('./lib/gitSurfaceBaseline.js');
 // The time-out rule (JAM-1): a run stopped only by its time budget is unverified, never a red stop (lib/baseHealth.js).
@@ -360,14 +361,117 @@ export function gatesNotCompletedAfterMerge({ r, gatesLog, mergeCommit, settleBa
 }
 
 /**
+ * MERGE-DRY-1: the lines of `merge <id> --dry`. Reads git, the queue and the gate evidence only: no merge lock, no
+ * merge, no block, no owner stop, no gate or done command run, no worktree removal, no status change. The stops it names
+ * are the ones mergeChecks would hit first (not every override is weighed); the text is mergeFlags.mjs dryPlanLines.
+ */
+async function dryRun(o) {
+  const id = o.id;
+  const short = (s) => String(s ?? '-').slice(0, 12);
+  const branch = o.branch ?? branchFor(id);
+  const gi = branchInfo(branch);
+  const tip = gi.exists ? git(['rev-parse', '-q', '--verify', `refs/heads/${branch}`]) : null;
+  const resume = a.includes('--resume');
+  const force = a.includes('--force');
+  const stops = [];
+  const held = RH.mergeRefusal(o, { cli: CLI });
+  if (held) stops.push(held);
+  if (!resume && o.status !== 'review' && !(force && ['running', 'picked'].includes(o.status)))
+    stops.push(`${id} has status ${o.status}; merge applies to review (after receive and an approved review).`);
+  if (!resume) {
+    const receiveFirst = require('./lib/logic/pick.js').receiveFirstStop(o, { cli: CLI });
+    if (receiveFirst) stops.push(receiveFirst);
+  }
+  const waits = require('./lib/logic/conflicts.js').mergeWaitingOn(o, read().resolved);
+  if (waits.length) stops.push(`${id} waits on owner question(s) ${waits.join(', ')}.`);
+  if (gi.exists && gi.commits === 0 && !resume) stops.push(`${branch} has no commits ahead of ${BASE} (already merged?).`);
+  if ((o.secret_found || L.openBlockOf(o)?.code === 'secret-found') && !a.includes('--allow-secret'))
+    stops.push('receive found possible secret(s) in its commits.');
+  if (!scratchpadFor(o.scratchpad ?? null) && !a.includes('--without-fill'))
+    stops.push('merge needs --scratchpad <folder> (or QUEUE_SCRATCHPAD) for fill, or --without-fill.');
+  // Ownership drift and the merge guard, as merge-track.mjs assesses them (lib/mergeGuard.js assessGuard).
+  let drift = [];
+  let violations = [];
+  if (tip) {
+    const G = require('./lib/mergeGuard.js');
+    const diff = gitLarge(['diff', '--name-status', '-z', '-M', `refs/heads/${BASE}...${tip}`]);
+    if (diff != null) {
+      const guard = G.assessGuard({
+        changes: G.readDiff(diff),
+        ownedFiles: o.owned_files ?? [],
+        sharedPatch: o.shared_patch ?? [],
+        migrBlock: o.migr_block ?? null,
+        migrations: CONFIG.migrations,
+        protectedPaths: G.withPaths(Array.isArray(CONFIG.protectedPaths) ? CONFIG.protectedPaths : undefined),
+        allowGuard: a.includes('--allow-guard'),
+        dependencyFiles: CONFIG.dependencyFiles,
+        mode: 'stop',
+        ...(Array.isArray(CONFIG.mergeGuard?.warnOnly) ? { warnOnly: CONFIG.mergeGuard.warnOnly } : {}),
+      });
+      drift = guard.drift;
+      violations = guard.stop ? guard.violations : [];
+    }
+  }
+  // The quick gates: reused from ravenseat's own evidence on the tip, deferred at receive, red (a stop), or run now.
+  let gate = null;
+  if (tip && !resume) {
+    const GE = require('./lib/gateEvidence.js');
+    const commands = trackGates(o, { tip }).commands;
+    if (GE_MODE === 'off') gate = "gateEvidence.mode off: the record in queue.json decides (only a recorded red stops)";
+    else if (!commands.length) gate = 'no quick gates set up: nothing runs';
+    else {
+      const k = GE.latest(GE.readStore(GE.storeFile(FOLDER)).entries, {
+        sha: tip, kinds: ['quick', 'full'], commands, setupHash: GE.setupHash(CONFIG.gates), legacy: false,
+      });
+      const timeOnly = !!k && k.ok !== true && BH.timeoutOnly({ entry: k }).only;
+      const def = !k || timeOnly || k.ok !== true ? mergeDeferred(o, tip) : null;
+      if (k?.ok === true) gate = `green at ${short(tip)} (${k.kind}, ravenseat's own run at ${k.time}): reused, not run again`;
+      else if (def && (!k || timeOnly || def.supersedes === k.id)) gate = `deferred at receive (${def.reason}): not run; the merge goes on UNVERIFIED`;
+      else if (k && !timeOnly && !a.includes('--force-red-gate')) {
+        gate = `red at ${short(tip)} (${k.kind}, ${k.time}): a stop, a fix round`;
+        stops.push(`the quick gates were red at ${short(tip)}.`);
+      } else
+        gate = (await stagedGateOn(o, { tip, branch }))
+          ? `no green evidence for ${short(tip)}: the quick gates would run once, on the merged tree in a staging copy, before ${BASE} moves`
+          : `no green evidence for ${short(tip)}: the quick gates would run on the track tip before the merge`;
+    }
+  }
+  let done = null;
+  if (tip && !resume && typeof o.done_when === 'string' && o.done_when.trim()) {
+    const command = o.done_when.trim();
+    let green = false;
+    if (GE_MODE === 'off') green = !!(o.done_check?.ok && o.done_check.tip === tip && o.done_check.command === command);
+    else {
+      const GE = require('./lib/gateEvidence.js');
+      green = GE.latestDone(GE.readStore(GE.storeFile(FOLDER)).entries, { sha: tip, command, task: id })?.ok === true;
+    }
+    done = green ? `green at ${short(tip)}: not run again` : `\`${command}\` would run before the merge`;
+  }
+  const reviewItems = RI.stopOn(CONFIG) ? RI.openItems(o).map((x) => RI.itemLine(x)) : [];
+  let baseVerdict = null;
+  if (BASE_SETUP.enabled) {
+    const baseTip = git(['rev-parse', '-q', '--verify', `refs/heads/${BASE}`]);
+    if (baseTip) baseVerdict = BH.verdict(BH.readState(HEALTH_FILE), baseTip);
+  }
+  return dryPlanLines({
+    id, status: o.status, branch, exists: gi.exists, ahead: gi.commits, tip, base: BASE, stops, drift, violations, gate, done,
+    reviewItems, baseVerdict, partial: !!o.delivered_partial, migr: o.migr_block != null && o.migr_block !== '',
+    withoutFill: a.includes('--without-fill'), cli: CLI,
+  });
+}
+
+/**
  * The checks before the merge of `ravenseat merge` (the usage is at the top of queue.mjs). null when there is nothing to
  * do (a resume of a task that is done); a stop dies. Otherwise what the steps read.
  */
 export async function mergeChecks() {
-  const id = positional(1, ['--scratchpad', '--done-cwd'])[0];
+  // MERGE-DRY-1: an unknown flag (a typo, or --dry before it existed) stops here, before anything reads or moves.
+  const unknown = unknownFlags(a.slice(1));
+  if (unknown.length) die(unknownFlagLine(unknown, { cli: CLI }));
+  const id = positional(1, ['--scratchpad', '--done-cwd', '--by', '--session'])[0];
   if (!id)
     die(
-      'merge <id> [--resume] [--without-migr-push] [--without-fill] [--scratchpad <folder>] [--force] [--allow-guard] [--allow-partial] [--allow-focus] [--allow-catalog] [--allow-secret] [--allow-unreviewed] [--allow-no-test] [--force-red-base] [--force-red-gate]',
+      'merge <id> [--dry] [--resume] [--without-migr-push] [--without-fill] [--scratchpad <folder>] [--force] [--allow-guard] [--allow-partial] [--allow-focus] [--allow-catalog] [--allow-secret] [--allow-unreviewed] [--allow-no-test] [--force-red-base] [--force-red-gate]',
     );
   const resume = a.includes('--resume');
   // The merge guard's override (see lib/mergeGuard.js): passed on to merge-track.mjs, which logs it.
@@ -375,6 +479,11 @@ export async function mergeChecks() {
   // One read: each parse of queue.json costs about 50 ms.
   const known = read().tasks.find((x) => x.id === id);
   if (!known) die(`Unknown task ${id}`);
+  // MERGE-DRY-1: --dry reads and prints the plan; no lock, no merge, no worktree removal, no done (null: nothing to do).
+  if (a.includes('--dry')) {
+    for (const l of await dryRun(known)) console.log(l);
+    return null;
+  }
   const reviewHeld = resume ? null : RH.mergeRefusal(known, { cli: CLI });
   if (reviewHeld) die(reviewHeld);
   for (const l of require('./lib/logic/conflicts.js').autoParkSoftLines(known, read().tasks, { what: 'merges' })) console.log(l);
@@ -479,6 +588,14 @@ export async function mergeChecks() {
   // merge commit (no second gate run), or says why not.
   let resumedGate = null;
   if (resume && !tipInBase) {
+    // FIXUSER-6 review (security#1 L1): this resume moves the base, so the stops that can have changed since the staged
+    // merge passed them (the same tip; the receive, partial, secret and focus stops ran before its gates) apply again:
+    // a merge hold or park, and an open owner question the merge waits on.
+    const held = RH.mergeRefusal(o, { cli: CLI });
+    if (held) die(held);
+    const waits = require('./lib/logic/conflicts.js').mergeWaitingOn(o, read().resolved);
+    if (waits.length)
+      die(`STOP: ${id} waits on owner question(s) ${waits.join(', ')} before its merge lands. Resolve first, then ${CLI} merge ${id} --resume. Nothing was done.`);
     const ff = retryStagedFastForward({ id, tip: trackTip, branch });
     if (!ff.landed)
       die(

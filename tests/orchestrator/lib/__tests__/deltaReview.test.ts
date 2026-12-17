@@ -289,7 +289,8 @@ describe('TOKEN-19: the delta after a gate-red round, no findings, and the packa
 
   it('AUD-B6-1: a key is named only as a whole key: gap#5:H10 or xgap#5:H1 does not name gap#5:H1', () => {
     const items = [{ key: 'gap#5:H1', severity: 'H', mark: 'fix-round', file: 'a.js', line: 1, text: 't', status: 'open' }];
-    for (const content of ['- gap#5:H10 other', '- xgap#5:H1 other'])
+    // A hyphen before the key is part of a longer reviewer name (reviewer-tests#1:M1 never names tests#1:M1).
+    for (const content of ['- gap#5:H10 other', '- xgap#5:H1 other', '- reviewer-gap#5:H1 other'])
       expect(DR.previousFindingsText({ recorded: true, readable: true, items, content }).append).toContain('gap#5:H1');
     for (const content of ['- gap#5:H1: fixed', '(GAP#5:H1)', 'gap#5:H1'])
       expect(DR.previousFindingsText({ recorded: true, readable: true, items, content })).toEqual({ state: 'copied', text: null });

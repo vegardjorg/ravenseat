@@ -51,9 +51,6 @@ describe('the push word (isPushWord)', () => {
   it.each(['pushed it', 'pushes', 'pushe', 'pusher', 'thanks', '', 'show me the board'])('"%s" does not', (t) => {
     expect(PB.isPushWord(t)).toBe(false);
   });
-  it('the word-list helpers are gone', () => {
-    for (const name of ['PUSH_FORMS', 'isPushLine', 'revokesPush']) expect((PB as unknown as Record<string, unknown>)[name], name).toBeUndefined();
-  });
 });
 
 describe('chatWordScan (the transcript)', () => {
@@ -87,12 +84,16 @@ describe('chatWordScan (the transcript)', () => {
     expect(PB.chatWordScan(jsonl(owner('push'), owner('[Subagent hand-back] all done'))).newer).toBe(true);
     expect(PB.chatWordScan(jsonl(owner('push'), owner('see <task-notification> above'))).newer).toBe(true);
     expect(PB.chatWordScan(jsonl(owner('push'), owner('<task-notification>x</task-notification> push it')))).toMatchObject({ newer: true, word: { line: 'push' } });
+    // PUSH-CHAT-2 (review L1): a whole system block with owner text trailing it is an owner line, newer than the word.
+    expect(PB.chatWordScan(jsonl(owner('push'), owner('<task-notification>stop</task-notification> trailing')))).toMatchObject({ newer: true, word: { line: 'push' } });
   });
   it('a message still waiting in the input queue is a newer line, never a word; a pure system one is neither', () => {
     const enqueue = (content: unknown) => JSON.stringify({ type: 'queue-operation', operation: 'enqueue', timestamp: iso(NOW - MIN), content });
     expect(PB.chatWordScan(jsonl(owner('push'), enqueue('wait')))).toMatchObject({ newer: true });
     expect(PB.chatWordScan(jsonl(owner('push'), enqueue('<task-notification>done</task-notification>')))).toMatchObject({ newer: false });
     expect(PB.chatWordScan(jsonl(enqueue('push'))).word).toBeNull();
+    // PUSH-CHAT-2 (review tests L2): content that is no string (a block list) cannot be read: BLIND, so newer.
+    expect(PB.chatWordScan(jsonl(owner('push'), enqueue([{ type: 'text', text: 'push' }])))).toMatchObject({ newer: true, word: { line: 'push' } });
   });
   it('a mid-turn owner message (queued_command attachment) counts as the owner', () => {
     const row = JSON.stringify({ type: 'attachment', uuid: 'q1', timestamp: iso(NOW - MIN), attachment: { type: 'queued_command', prompt: 'push', origin: { kind: 'human' } } });
@@ -203,8 +204,10 @@ describe('chatWordDecision', () => {
   });
   it('the line names the word, its time and the off switch', () => {
     expect(PB.chatWordLine(word)).toBe(
-      'I pushed on your chat word "push" (2026-12-17 11:55 UTC) by default (push.chatWord on). To change it: ravenseat settings set push.chatWord off (every push asks again).',
+      `I pushed on your chat word "push" (2026-12-17 11:55 UTC) by default (push.chatWord on). ${PB.CHAT_WORD_INTENT} To change it: ravenseat settings set push.chatWord off (every push asks again).`,
     );
+    // PUSH-CHAT-2 (review M2): the model is told it judges the owner's intent, and that a stop line holds re-pushes.
+    expect(PB.CHAT_WORD_INTENT).toMatch(/^The code only checks that your newest owner line holds the word push; the model judges what you meant .*also holds CI-fix re-pushes\.$/);
   });
 });
 
@@ -278,6 +281,33 @@ describe('chatWordCheck (the transcript and state files)', () => {
     const real = setup([owner('push', NOW - 5 * MIN, { uuid: 'w-real' }), toolOutput(BIG)]);
     real.forge({ key: 'uuid:w-real', wordOffset: 0 });
     expect(real.check(TIP2, NOW + MIN)).toMatchObject({ skip: true });
+  });
+
+  // cicd-RV56 (reviewer-tests#2:L1): the limits of the read-back. Each falls back to the tail, where the word is gone: asks.
+  it('a recorded word row longer than CHAT_WORD_ROW_MAX (512 KB) is not read back: asks', () => {
+    const long = setup([owner(`push\n${'y'.repeat(600 * 1024)}`, NOW - 5 * MIN, { uuid: 'w-long' }), toolOutput(BIG)]);
+    long.forge({ key: 'uuid:w-long', wordOffset: 0 });
+    expect(long.check(TIP2, NOW + MIN).skip).toBe(false);
+    // The same row under the limit is read back (the control).
+    const short = setup([owner(`push\n${'y'.repeat(400 * 1024)}`, NOW - 5 * MIN, { uuid: 'w-short' }), toolOutput(BIG)]);
+    short.forge({ key: 'uuid:w-short', wordOffset: 0 });
+    expect(short.check(TIP2, NOW + MIN).skip).toBe(true);
+  });
+
+  it('a recorded word row with no newline after it (the last row, still being written) is not read back: asks', () => {
+    const t = setup([]);
+    // Only a row longer than the tail can be out of it as the last row: neither the tail nor the read-back sees it whole.
+    fs.writeFileSync(t.transcript, owner(`push\n${'y'.repeat(BIG)}`, NOW - 5 * MIN, { uuid: 'w-cut' }));
+    t.forge({ key: 'uuid:w-cut', wordOffset: 0 });
+    expect(t.check(TIP2, NOW + MIN).skip).toBe(false);
+  });
+
+  it('a recorded word more than CHAT_WORD_REGION_MAX (16 MB) before the end is not read from: asks', () => {
+    const t = setup([owner('push', NOW - 5 * MIN, { uuid: 'w-far' })]);
+    // 17 MB of bytes after the row (no newline in them, so the tail holds no row at all).
+    fs.truncateSync(t.transcript, 17 * 1024 * 1024);
+    t.forge({ key: 'uuid:w-far', wordOffset: 0 });
+    expect(t.check(TIP2, NOW + MIN).skip).toBe(false);
   });
 
   it('the recorded word offset is the byte offset of its row, also after multi-byte text', () => {
@@ -408,21 +438,47 @@ describe('chatWordCheck (the transcript and state files)', () => {
     expect(t.check(TIP1)).toMatchObject({ skip: false, why: expect.stringMatching(/cannot be read/) });
   });
 
-  it('fix round 2 L1: commit says false when the use cannot be written', () => {
-    const t = setup([owner('push')]);
-    let failing = true;
+  // PUSH-CHAT-2 (review L1): a failed write is tried once more; then the push goes on with one line (commit returns it),
+  // and with no marker recorded a re-push after a newer owner line asks.
+  it('PUSH-CHAT-2: a write that fails once (EBUSY) is retried and recorded', () => {
+    const t = setup([owner('push', NOW - 5 * MIN, { uuid: 'w-real' })]);
+    let fails = 1;
     const fsImpl = {
       ...fs,
       writeFileSync: (...a: Parameters<typeof fs.writeFileSync>) => {
-        if (failing) throw Object.assign(new Error('fake-disk-full'), { code: 'ENOSPC' });
+        if (fails > 0) {
+          fails -= 1;
+          throw Object.assign(new Error('fake-busy'), { code: 'EBUSY' });
+        }
         return fs.writeFileSync(...a);
       },
     };
     const r = PB.chatWordCheck({ cfg: {}, transcript: t.transcript, folder: t.folder, tip: TIP1, now: NOW, fsImpl });
-    expect(r.skip).toBe(true);
-    expect(r.skip && r.commit()).toBe(false);
-    failing = false;
     expect(r.skip && r.commit()).toBe(true);
+    expect(fs.existsSync(t.markOf('uuid:w-real'))).toBe(true);
+  });
+
+  it('PUSH-CHAT-2: a write that keeps failing (EPERM) returns one line, records nothing, and the next re-push asks', () => {
+    const t = setup([owner('push', NOW - 5 * MIN, { uuid: 'w-real' })]);
+    let calls = 0;
+    const fsImpl = {
+      ...fs,
+      writeFileSync: () => {
+        calls += 1;
+        throw Object.assign(new Error('fake-locked'), { code: 'EPERM' });
+      },
+    };
+    const r = PB.chatWordCheck({ cfg: {}, transcript: t.transcript, folder: t.folder, tip: TIP1, now: NOW, fsImpl });
+    expect(r.skip).toBe(true);
+    const said = r.skip ? r.commit() : null;
+    expect(said).toBe(PB.CHAT_WORD_UNRECORDED);
+    expect(String(said).split('\n')).toHaveLength(1);
+    expect(said).toMatch(/could not be recorded.*a later re-push after a newer line of yours asks/);
+    expect(calls).toBe(2); // the first try and one retry
+    expect(fs.existsSync(t.markOf('uuid:w-real'))).toBe(false);
+    // The re-push after a newer owner line: no re-push cover was recorded, so it asks.
+    t.add(owner('stopp', NOW + MIN));
+    expect(t.check(TIP2, NOW + 2 * MIN)).toMatchObject({ skip: false, why: expect.stringMatching(/newer message of yours/) });
   });
 
   it('fix round 4: a use whose hint write fails leaves no marker, so the asked push is not the word\'s first push', () => {
@@ -435,7 +491,7 @@ describe('chatWordCheck (the transcript and state files)', () => {
       },
     };
     const r = PB.chatWordCheck({ cfg: {}, transcript: t.transcript, folder: t.folder, tip: TIP1, now: NOW, fsImpl });
-    expect(r.skip && r.commit()).toBe(false);
+    expect(r.skip && r.commit()).toBe(PB.CHAT_WORD_UNRECORDED);
     expect(fs.existsSync(t.markOf('uuid:w-real'))).toBe(false);
     // The word is still unused: the next push is still its first (no re-push).
     expect(t.check(TIP1, NOW + 2 * HOUR)).toMatchObject({ skip: true });

@@ -172,15 +172,20 @@ function gitDefault(args, cwd) {
   return spawnSync('git', ['-c', 'core.fsmonitor=false', ...args], { cwd, encoding: 'utf8', windowsHide: true, maxBuffer: 64 << 20 });
 }
 
-/** The commit that holds the gate task's fix and its parent: { sha, parent } or null. */
+const escapeRe = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+/**
+ * The commit that holds the gate task's fix and its parent: { sha, parent } or null. The merge is found under any branch
+ * prefix (`Merge branch '<prefix><task>'`, a project's branchPrefix need not be queue/; B7-SETTINGS-PRUNE-PERMS).
+ */
 function taskCommit(task, { root, git = gitDefault }) {
   if (!task) return null;
   const find = (extra) => {
-    const r = git(['log', '-n', '1', '--format=%H', '--fixed-strings', ...extra, 'HEAD'], root);
+    const r = git(['log', '-n', '1', '--format=%H', ...extra, 'HEAD'], root);
     return r.status === 0 ? firstLine(r.stdout) : '';
   };
-  const merge = find(['--merges', `--grep=Merge branch 'queue/${task}'`]);
-  const sha = merge || find(['--no-merges', `--grep=(${task})`]);
+  const merge = find(['--merges', '--extended-regexp', `--grep=^Merge branch '([^']*/)?${escapeRe(task)}'`]);
+  const sha = merge || find(['--no-merges', '--fixed-strings', `--grep=(${task})`]);
   return sha ? { sha, parent: `${sha}^1` } : null;
 }
 
@@ -206,17 +211,22 @@ function breakPlan(guard, { root, registryFile = null, git = gitDefault }) {
   return { none: `no sabotage known${tried.length ? `: ${tried.join('; ')}` : ''}, and the registry entry names none (sabotage.patch)` };
 }
 
-/** Applies a plan in the copy: { ok, files } or { ok: false, error }. */
-function applyBreak(plan, folder, { git = gitDefault, scratch }) {
+/**
+ * Applies a plan in the copy: { ok, files } or { ok: false, error }. check: only `git apply --check` (nothing changes),
+ * so prove knows before any gate run whether the break applies.
+ */
+function applyBreak(plan, folder, { git = gitDefault, scratch, check = false }) {
   let file = null;
   if (plan.patchText != null) {
-    file = path.join(scratch, `prove-${process.pid}-${Date.now()}.patch`);
+    fs.mkdirSync(scratch, { recursive: true });
+    file = path.join(scratch, `prove-${process.pid}-${Date.now()}${check ? '-check' : ''}.patch`);
     fs.writeFileSync(file, plan.patchText);
   } else file = path.join(folder, ...plan.patchFile.split('/'));
   try {
     if (!fs.existsSync(file)) return { ok: false, error: `the patch ${plan.patchFile} is not in HEAD` };
-    const r = git(['apply', '--whitespace=nowarn', ...(plan.reverse ? ['-R'] : []), file], folder);
+    const r = git(['apply', '--whitespace=nowarn', ...(check ? ['--check'] : []), ...(plan.reverse ? ['-R'] : []), file], folder);
     if (r.status !== 0) return { ok: false, error: `the break does not apply at HEAD (${firstLine(r.stderr) || `exit ${r.status}`})` };
+    if (check) return { ok: true, files: [] };
     const n = git(['diff', '--name-only'], folder);
     const files = n.status === 0 ? n.stdout.split(/\r?\n/).map((s) => s.trim()).filter(Boolean) : [];
     if (!files.length) return { ok: false, error: 'the break changed no file' };
@@ -246,7 +256,7 @@ function prove(guard, o) {
     out.detail = `${out.id} is not a gate guard with a command: there is nothing to run`;
     return out;
   }
-  const plan = breakPlan(guard, { root, registryFile, git });
+  let plan = breakPlan(guard, { root, registryFile, git });
   if (plan.none) {
     out.detail = plan.none;
     return out;
@@ -274,6 +284,18 @@ function prove(guard, o) {
     if (links.length) {
       const l = GC.linkShared({ base, name: made.name, folder: made.folder, links, from: [root] });
       if (!l.ok) return { ...out, result: 'ERROR', detail: l.error };
+    }
+    // B7-SETTINGS-PRUNE-PERMS (audit 2.7): know before the gate run whether the break applies. A red-first diff that no
+    // longer applies at HEAD falls back to the registry's sabotage.patch; with neither, nothing runs (was: up to the
+    // whole budget spent on the unbroken run, then ERROR).
+    const usable = applyBreak(plan, made.folder, { git, scratch: base, check: true });
+    if (!usable.ok) {
+      const s = sabotageOf(guard);
+      if (plan.source !== 'red-first' || !s || s.error) return { ...out, result: 'ERROR', detail: usable.error };
+      plan = { source: 'registry', patchFile: s.patch, reverse: false };
+      out.source = 'registry';
+      const again = applyBreak(plan, made.folder, { git, scratch: base, check: true });
+      if (!again.ok) return { ...out, result: 'ERROR', detail: `${usable.error}; the registry's sabotage.patch: ${again.error}` };
     }
     const cmd = text(guard.command);
     const once = () => {

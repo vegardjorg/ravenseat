@@ -824,7 +824,7 @@ const PUBLIC_MAX = 46; // +1 owner 15.12: push.prepushRequired, the on/off switc
 // PUSH-CHAT-1 (owner 16.12, "Push in chat, yes"; mission mark om-24ce1462777d): +1 for the internal row push.chatWord.
 // OWNER-YES-1 (owner 17.12, "Make a hidden setting ... Default loose"; mission mark om-dcee76a67f4e): +1 for the
 // internal row approvals.assent (added by its wiring at merge).
-const ROWS_MAX = 390; // +1 owner 15.12: push.prepushRequired; +1 owner 16.12: locks (LOCK-SOFT-2); +1 owner 16.12: guards.promptShape (DIALOG-SHAPE-2); +1 owner 16.12: approvals.ownerLine (OWNER-LINE-3); +1 owner 16.12: approvals.protectedGrantDialog (GRANT-DIALOG-OPT-1)
+const ROWS_MAX = 390; // +1 owner 15.12: push.prepushRequired; +1 owner 16.12: locks (LOCK-SOFT-2); +1 owner 16.12: guards.promptShape (DIALOG-SHAPE-2); +1 owner 16.12: approvals.ownerLine (OWNER-LINE-3); +1 owner 16.12: approvals.protectedGrantDialog (GRANT-DIALOG-OPT-1); +1 owner 16.12: push.chatWord (PUSH-CHAT-1); +1 owner 17.12: approvals.assent (OWNER-YES-1)
 
 describe('public settings: the CORE list and the ratchet (SETTINGS-HIDE-1)', () => {
   it(`the ratchet: at most ${PUBLIC_MAX} public settings`, () => {
@@ -841,7 +841,8 @@ describe('public settings: the CORE list and the ratchet (SETTINGS-HIDE-1)', () 
   it(`the ratchet: at most ${ROWS_MAX} rows in all, and no retired setting is a row or a default`, () => {
     expect(R.SETTINGS.length).toBeLessThanOrEqual(ROWS_MAX);
     const retired = Object.keys(QC.RETIRED_SETTINGS);
-    expect(retired.length).toBe(94);
+    // 95: costGuard.mode joined (B7-SETTINGS-PRUNE-PERMS, the cost guard retired in GUARD-RETIRE-B5b).
+    expect(retired.length).toBe(95);
     expect(retired.filter((k) => R.rowFor(k))).toEqual([]);
     // Not a default: walked through STANDARD and FEATURES ("features.plans.inbox" is the key "plans.inbox").
     const isDefault = (k: string) =>
@@ -944,8 +945,10 @@ describe('tunable settings: the TUNABLE list and its ratchet (SETTINGS-TUNE-1)',
     }
   });
 
-  it('ADVISED_SETTINGS (what settings advise may propose) is the public and the tunable rows, in registry order', () => {
-    const want = ROWS.filter((r) => R.CORE.includes(r.key) || R.TUNABLE.includes(r.key)).map((r) => r.key);
+  it('ADVISED_SETTINGS (what settings advise may propose) is the public, the tunable and the advised rows, in registry order', () => {
+    const want = ROWS.filter(
+      (r) => R.CORE.includes(r.key) || R.TUNABLE.includes(r.key) || typeof (r as Row & { advise?: unknown }).advise === 'function',
+    ).map((r) => r.key);
     expect(R.ADVISED_SETTINGS.map((r: Row) => r.key)).toEqual(want);
     // The tunable rows with advice are open to advise again.
     for (const k of ['loadGuard.minFreeMemoryPct', 'gateQueue.enabled'])

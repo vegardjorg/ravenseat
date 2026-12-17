@@ -52,6 +52,26 @@ describe('the ten rows with advise()', () => {
     for (const key of A.ADVISED_KEYS) expect(typeof R.rowFor(key)?.advise, key).toBe('function');
   });
 
+  // B7-SETTINGS-PRUNE-PERMS (audit 2.7): advise and doctor read ADVISED_SETTINGS, which lost 3 of the 10 rows.
+  it('settings advise lists every ADVISED_SETTINGS row: each row with advise() is in it', () => {
+    const advised = R.ADVISED_SETTINGS.map((r: { key: string }) => r.key);
+    for (const key of A.ADVISED_KEYS) expect(advised, key).toContain(key);
+    // limits.maxDb is an internal row: its advice now reaches `settings advise`.
+    const diffs = A.differences({
+      facts: base({ migrationsDir: 'supabase/migrations' }),
+      config: config(),
+      queue: { limits: { maxDb: 6 } },
+      rows: R.ADVISED_SETTINGS,
+    });
+    expect(diffs.map((d: { key: string }) => d.key)).toContain('limits.maxDb');
+  });
+
+  it('push.prepush and push.prepushTimeoutSec are known keys (no unknown key in doctor), costGuard a retired one', () => {
+    expect(Object.hasOwn(KK.STANDARD.push, 'prepush')).toBe(true);
+    expect(KK.STANDARD.push.prepushTimeoutSec).toBe(600);
+    expect(Object.keys(KK.RETIRED_SETTINGS)).toContain('costGuard.mode');
+  });
+
   it('advise() stays out of the row as data (the registry snapshot and the JSON view are unchanged)', () => {
     const row = R.rowFor('limits.maxConcurrent');
     expect(Object.keys(row)).not.toContain('advise');

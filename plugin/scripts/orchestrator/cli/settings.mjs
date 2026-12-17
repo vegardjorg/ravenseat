@@ -69,7 +69,11 @@ const PR = () => require('./lib/queueProposals.js');
 const USAGE = `${CLI} settings [<category>|<key>|<key prefix>] [--advanced] [--all] [--changed] [--json] | ${CLI} settings advise [--json] | ${CLI} settings prune [--yes] | ${CLI} settings set <key> <value> [--i-understand --by owner] [--via advise]`;
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 
-/** The track branch the cwd is on, or null (the same question cli/surface.mjs and cli/unlock.mjs ask; also cli/checks.mjs turn-on). */
+/**
+ * The track branch the cwd is on, or null (the same question cli/surface.mjs and cli/unlock.mjs ask; also cli/checks.mjs
+ * turn-on). B7-SETTINGS-PRUNE-PERMS (audit 2.7): a linked worktree counts too, whatever its branch (a detached HEAD, an
+ * agent's worktree-agent-* branch), named as "<branch> in a linked worktree" (lib/projectRoot.js gitTree).
+ */
 export function trackBranchHere() {
   try {
     const branch = execFileSync('git', ['-C', process.cwd(), 'rev-parse', '--abbrev-ref', 'HEAD'], {
@@ -77,10 +81,19 @@ export function trackBranchHere() {
       stdio: ['ignore', 'pipe', 'ignore'],
       windowsHide: true,
     }).trim();
-    return branch.startsWith(PREFIX) && branch.length > PREFIX.length ? branch : null;
+    if (branch.startsWith(PREFIX) && branch.length > PREFIX.length) return branch;
+    const PRT = require('./lib/projectRoot.js');
+    const here = PRT.gitTree(process.cwd());
+    if (here && !PRT.samePath(here.top, here.main)) return `${branch === 'HEAD' ? 'detached HEAD' : branch} in a linked worktree`;
+    return null;
   } catch {
     return null; // Not a git tree: not a track worktree either.
   }
+}
+
+/** Writes queue.config.json through a tmp file and a rename (lib/store/fileBackend.js writeText): never half a file. */
+function writeConfigAtomic(file, text) {
+  require('./lib/store/fileBackend.js').writeText(file, text, { mkdir: false });
 }
 
 /** The queue for reading; a queue that does not exist yet reads as empty (the settings still show). */
@@ -338,7 +351,8 @@ function setSetting() {
     next = SV().setJsonText(text, SV().pathOf(key), p.value);
     // learning.idleGuardDays is the one row for the idle guard line (0x L2). The old switch learning.idleGuardInfo false
     // still turns the line off, so a number above 0 turns that switch on with it; otherwise the number would do nothing.
-    if (key === 'learning.idleGuardDays' && p.value > 0 && JSON.parse(next).learning?.idleGuardInfo === false)
+    // A BOM in the file (Notepad, PowerShell) is kept by setJsonText; the parse skips it (audit 2.1).
+    if (key === 'learning.idleGuardDays' && p.value > 0 && JSON.parse(String(next).replace(new RegExp('^\\uFEFF'), '')).learning?.idleGuardInfo === false)
       next = SV().setJsonText(next, ['learning', 'idleGuardInfo'], true);
   } catch (e) {
     die(`settings set: ${file} is not a JSON object (${e.message}). Nothing was changed.`);
@@ -351,7 +365,7 @@ function setSetting() {
   }
   if (weak) logWeakened(row, now, p.value, by);
   try {
-    fs.writeFileSync(file, next);
+    writeConfigAtomic(file, next);
   } catch (e) {
     die(`settings set: could not write ${file} (${e.message}).`);
   }
@@ -413,7 +427,7 @@ function pruneSettings() {
     die(`settings prune: ${file} is not a JSON object (${e.message}). Nothing was changed.`);
   }
   try {
-    fs.writeFileSync(file, next);
+    writeConfigAtomic(file, next);
   } catch (e) {
     die(`settings prune: could not write ${file} (${e.message}). Nothing was changed.`);
   }

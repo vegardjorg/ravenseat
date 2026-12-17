@@ -245,6 +245,14 @@ describe('sweep', () => {
     expect(GC.isAlive(process.pid, new Date(Date.now() - process.uptime() * 1000).toISOString())).toBe(true);
   });
 
+  it('B7-TIDY-SWEEP-SAFE: isAlive is the pid identity rule (holderAlive) with or without a start; a start before the boot is a reused pid', () => {
+    expect(GC.isAlive(process.pid)).toBe(true);
+    expect(GC.isAlive(process.pid, null)).toBe(true);
+    expect(GC.isAlive(-1, null)).toBe(false);
+    const beforeBoot = new Date(Date.now() - (os.uptime() + 3600) * 1000).toISOString();
+    expect(GC.isAlive(process.pid, beforeBoot)).toBe(false);
+  });
+
   it('a stale copy that cannot be removed is listed as kept, for the doctor', () => {
     const base = tmp();
     const c = fakeCopy(base, { pid: 111, extraLink: true });
@@ -261,5 +269,51 @@ describe('sweep', () => {
 
   it('nothing there is a quiet OK', () => {
     expect(GC.doctorLine({ removed: 0, kept: [] }, { cli: 'ravenseat' }).status).toBe('OK');
+  });
+});
+
+// GATE-LOGS-TIDY-1 (owner 17.12): a copy goes once its run has ended; only the newest red one stays, until the next run.
+describe('the copy after its run (afterRun, runSweepHours)', () => {
+  /** One run as gates.mjs does it: the start sweep, the copy, the commands' exit code, then keep or remove. */
+  const runOnce = (base: string, pid: number, exitCode: number, s = GC.setup({})) => {
+    GC.sweep({ base, gitCwd: null, alive: (p: number) => p === pid, afterHours: GC.runSweepHours(s) });
+    const c = fakeCopy(base, { pid });
+    if (GC.afterRun({ exitCode }) === 'remove') expect(GC.removeCopy({ base, name: c.name, gitCwd: null }).removed).toBe(true);
+    return c;
+  };
+  const folders = (base: string) => fs.readdirSync(base).filter((n) => !n.endsWith('.json'));
+
+  it('the copy is gone after a green run', () => {
+    const base = tmp();
+    const c = runOnce(base, 111, 0);
+    expect(fs.existsSync(c.folder)).toBe(false);
+    expect(folders(base)).toEqual([]);
+    expect(fs.readFileSync(path.join(c.target, 'keep.txt'), 'utf8')).toBe('must survive');
+  });
+
+  it('the newest copy stays after a red run, and the next run removes it (green or red), so only the newest red one is kept', () => {
+    const base = tmp();
+    const first = runOnce(base, 111, 1);
+    expect(folders(base)).toEqual([first.name]);
+    const second = runOnce(base, 222, 1);
+    expect(fs.existsSync(first.folder)).toBe(false);
+    expect(fs.existsSync(GC.metaFile(base, first.name))).toBe(false);
+    expect(folders(base)).toEqual([second.name]);
+    runOnce(base, 333, 0);
+    expect(folders(base)).toEqual([]);
+    expect(fs.readFileSync(path.join(first.target, 'keep.txt'), 'utf8')).toBe('must survive');
+  });
+
+  it('a living run\'s copy is never swept at a run\'s start; keepOnRed keeps red copies until sweepAfterHours', () => {
+    const base = tmp();
+    const living = fakeCopy(base, { pid: 444 });
+    GC.sweep({ base, gitCwd: null, alive: (p: number) => p === 444, afterHours: GC.runSweepHours(GC.setup({})) });
+    expect(fs.existsSync(living.folder)).toBe(true);
+    expect(GC.runSweepHours(GC.setup({}))).toBe(0);
+    expect(GC.runSweepHours(GC.setup({ gates: { clean: { keepOnRed: true, sweepAfterHours: 3 } } }))).toBe(3);
+    const keep = GC.setup({ gates: { clean: { keepOnRed: true } } });
+    const red = runOnce(base, 555, 1, keep);
+    runOnce(base, 666, 1, keep);
+    expect(fs.existsSync(red.folder)).toBe(true);
   });
 });

@@ -11,7 +11,8 @@ the foreground: that would block this chat until the command times out.
 The board's key gives every owner action, so it is kept from you: the board opens the user's browser itself with the
 key, and prints the link without it. Never look for the key, never pass `--key-file`, and never call the board's API.
 
-1. Check that the project has the queue: `queue.config.json` in the project root. If not, offer `/ravenseat:setup` and stop.
+1. Check that the project has the queue: `queue.config.json` in the project root, or `.ravenseat/queue.config.json`
+   (a setup with `--root .ravenseat`). If neither, offer `/ravenseat:setup` and stop.
 2. Start it with the Bash tool **in the background** (`run_in_background: true`):
 
    ```
@@ -26,8 +27,9 @@ key, and prints the link without it. Never look for the key, never pass `--key-f
    - `ravenseat board open` opens the running board again (a closed tab, or another browser window), and `--task <id>` opens it on that card; the board runs
      while this Claude Code session runs; ask again, or run `/ravenseat:board`, to restart it;
    - to run it from their own terminal instead (it then keeps running after Claude Code closes), from the project
-     folder: `node "<plugin root>/scripts/orchestrator/ravenseat.mjs" board`. Find `<plugin root>` with
-     `dirname "$(dirname "$(command -v ravenseat)")"` in the Bash tool and give them the full command, not the placeholder.
+     folder: `node "<plugin root>/scripts/orchestrator/ravenseat.mjs" board`. Find `<plugin root>` in two
+     plain steps: run `command -v ravenseat` in the Bash tool, then drop the last two parts of the path it prints
+     (`<plugin root>/bin/ravenseat`). Give them the full command with that path pasted in, not the placeholder.
 
 If the port is taken, a board may already run there: offer `ravenseat board open` first, then another port with
 `--port`. Do not stop a process you did not start.

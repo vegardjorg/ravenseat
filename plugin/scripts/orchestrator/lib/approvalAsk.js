@@ -491,7 +491,8 @@ function grantDialogOn(value) {
 
 /** GRANT-DIALOG-OPT-1: the line the dialog adds when it asks only because the call grants a protected file. */
 const GRANT_DIALOG_NOTE =
-  'A protected file is granted here, so your chat yes is checked once more in this dialog. To skip this check: ' +
+  'A protected file is granted here, so your chat yes is checked once more in this dialog. A chat line that names the ' +
+  'task id and every granted file, quoted in --owner-said, skips it. To skip this check always: ' +
   `${NAMES.CLI_NAME} settings set approvals.protectedGrantDialog off.`;
 
 /**
@@ -502,6 +503,70 @@ const GRANT_DIALOG_NOTE =
  */
 function grantUnreadable(name, args, extra = []) {
   return grantsProtected(name, args, extra, true);
+}
+
+/**
+ * OWNER-GRANT-LINE-1: the files an edit or add call grants (--add-files, --files, the --json file fields; add --json
+ * tasks too), each as written, or null when they cannot be read. Never throws.
+ */
+function grantFiles(name, args) {
+  try {
+    const files = [];
+    const fromFlags = (list) => {
+      for (const f of EDIT_FILE_FLAGS)
+        for (const v of new Set([...valuesOf(list, f), ...cliValues(list, f).map(String)])) files.push(...v.split(','));
+    };
+    const fromTask = (j) => {
+      for (const field of EDIT_FILE_FIELDS) if (Array.isArray(j?.[field])) files.push(...j[field].map(String));
+    };
+    if (name === 'edit') {
+      fromFlags(args);
+      for (const v of valuesOf(args, '--json')) fromTask(JSON.parse(v));
+    } else if (name === 'add') {
+      fromFlags(args.filter((x, i) => x !== '--json' && args[i - 1] !== '--json' && !String(x).startsWith('--json=')));
+      for (const v of valuesOf(args, '--json')) {
+        const j = JSON.parse(v);
+        const tasks = Array.isArray(j) ? j : j && typeof j === 'object' ? [j, ...(Array.isArray(j.tasks) ? j.tasks : [])] : [];
+        for (const t of tasks) fromTask(t);
+      }
+    } else return null;
+    return [...new Set(files.map((p) => p.trim()).filter(Boolean))];
+  } catch {
+    return null; // error-ignored: unread files, so the grant keeps its dialog
+  }
+}
+
+/** OWNER-GRANT-LINE-1: the path-like words of an owner line (split on space, comma, quotes, brackets; end punctuation dropped). */
+function lineFileWords(text) {
+  return new Set(
+    String(text ?? '')
+      .split(/[\s,;"'`()[\]{}<>]+/)
+      .map((w) => w.replace(/[.:!?]+$/, ''))
+      .filter(Boolean),
+  );
+}
+
+/**
+ * OWNER-GRANT-LINE-1 (owner 17.12): true when the owner line names every task id the grant call acts on (at least one)
+ * and every file it grants, each as a whole word written exactly as in the call. Such a line is the owner's mark for a
+ * protected-file grant, so it passes without the dialog. A grant whose files are unreadable (a glob, a folder, a run-time
+ * word, add --file) never counts. Never throws.
+ */
+function lineNamesGrant(text, call, protectedPaths = []) {
+  try {
+    const name = String(call?.name ?? '');
+    const args = splitSaid((call?.args ?? []).map(String)).args.map(String);
+    if (grantUnreadable(name, args, protectedPaths)) return false;
+    const c = callIds(call);
+    if (c.unreadable || !c.ids.length) return false;
+    const files = grantFiles(name, args);
+    if (!files || !files.length) return false;
+    const ids = lineTokens(text);
+    const words = lineFileWords(text);
+    return c.ids.every((id) => namesId(ids, id)) && files.every((f) => words.has(f));
+  } catch {
+    return false; // error-ignored: the grant keeps its dialog
+  }
 }
 
 /**
@@ -569,6 +634,12 @@ function callKey(call) {
   return `${String(call.name ?? '').toLowerCase()}\u0000${[...new Set(pieces)].sort().join('\u0000')}`;
 }
 
+/** OWNER-LINE-LLM-1 r3 (P0-4): one call's identity across shell readings: its command and its ids (none: never a copy). */
+function variantKey(call) {
+  const c = callIds(call);
+  return c.ids.length ? `${c.name}\u0000${[...c.ids].sort().join(',')}` : null;
+}
+
 /**
  * The owner's latest chat message (a string, `{ text, key }` or a function, called once through memo) as
  * `{ text, key }`, or null; key is the transcript uuid, else a hash of the text.
@@ -622,9 +693,80 @@ function spendOnce(ownerSpend, key, spent) {
  */
 function recordedOwnerAnswer(call, o, ownerSaid, protectedPaths = [], grantDialog = true) {
   if (typeof ownerSaid !== 'string' || !ownerLineKey(ownerSaid)) return false;
-  if (!lineOwnerCall(call, o, protectedPaths, grantDialog)) return false;
+  // OWNER-GRANT-LINE-1: a line naming the task id and every granted file is the owner's mark for a protected grant.
+  // OWNER-LINE-LLM-1 (FR-132): or the orchestrator's --reading that names the task id (the files need no quoting).
+  const marked = grantDialog && (lineNamesGrant(ownerSaid, call, protectedPaths) || readingNamesGrant(call, protectedPaths));
+  if (!lineOwnerCall(call, o, protectedPaths, grantDialog && !marked)) return false;
   const { raw } = splitSaid((call.args ?? []).map(String));
-  return raw != null && ownerLineKey(raw) === ownerLineKey(ownerSaid);
+  return raw != null && sameOwnerLine(raw, ownerSaid);
+}
+
+/**
+ * OWNER-LINE-LLM-1 (M5): a line folded for the comparison only: ownerLineKey without quote characters (straight and
+ * curly, single and double, and the backtick), whitespace folded again. A line that holds a double quote can then be
+ * quoted in the shell without it. The stored line (ownerSaidText) keeps its quotes.
+ */
+const QUOTE_CHARS = /["'`‘-‟«»]/g;
+const quoteFolded = (value) => ownerLineKey(String(value ?? '').replace(QUOTE_CHARS, ' '));
+
+/** OWNER-LINE-LLM-1 (M5): true when the --owner-said value is the owner's line (quote characters folded on both sides). */
+function sameOwnerLine(said, line) {
+  const a = quoteFolded(said);
+  return a !== '' && a === quoteFolded(line);
+}
+
+/**
+ * OWNER-LINE-LLM-1 (M1, FR-132): true when the call's --reading names every task id a grant acts on (at least one) and
+ * the grant's files can be read exactly (grantUnreadable false). r3: such a grant is a line owner call: it passes when
+ * the reading names the protected files too (readingNamesGrant), else it is denied with that fix. Never throws.
+ */
+function readingNamesGrantIds(call, protectedPaths = []) {
+  try {
+    const reading = readingOf(call);
+    if (reading == null) return false;
+    const name = String(call?.name ?? '');
+    const args = splitSaid((call?.args ?? []).map(String)).args.map(String);
+    if (name !== 'edit' && name !== 'add') return false;
+    if (grantUnreadable(name, args, protectedPaths)) return false;
+    const c = callIds(call);
+    if (c.unreadable || !c.ids.length) return false;
+    const words = lineTokens(reading);
+    return c.ids.every((id) => namesId(words, id));
+  } catch {
+    return false; // error-ignored: the grant keeps its dialog
+  }
+}
+
+/**
+ * OWNER-LINE-LLM-1 r3 (M1, owner 17.12: "Should my reading name each protected file, with your line staying a plain
+ * yes? Ok"): true when the reading names the task ids (readingNamesGrantIds) and every protected file the grant gives,
+ * by its path or its file name (case and slashes folded). Files that are not protected need not be named. Never throws.
+ */
+function readingNamesGrant(call, protectedPaths = []) {
+  try {
+    if (!readingNamesGrantIds(call, protectedPaths)) return false;
+    const name = String(call?.name ?? '');
+    const args = splitSaid((call?.args ?? []).map(String)).args.map(String);
+    const files = grantFiles(name, args);
+    if (!files) return false;
+    const fold = (p) => String(p).trim().replace(/\\/g, '/').replace(/^\.\//, '').toLowerCase();
+    const words = new Set([...lineFileWords(fold(readingOf(call)))].map(fold));
+    return files.every((f) => {
+      if (!editGrantsProtected(['--add-files', f], protectedPaths)) return true;
+      const n = fold(f);
+      return words.has(n) || words.has(n.split('/').pop());
+    });
+  } catch {
+    return false; // error-ignored: the grant keeps its dialog
+  }
+}
+
+/** OWNER-LINE-LLM-1 r3 (M1): true when the call grants a protected file (readable files). */
+function protectedGrant(call, protectedPaths = []) {
+  const name = String(call?.name ?? '');
+  if (name !== 'edit' && name !== 'add') return false;
+  const args = splitSaid((call?.args ?? []).map(String)).args.map(String);
+  return !grantUnreadable(name, args, protectedPaths) && grantsProtected(name, args, protectedPaths);
 }
 
 /**
@@ -650,31 +792,38 @@ function lineOwnerCall(call, o, protectedPaths = [], grantDialog = true) {
     const v = x === OWNER_SAID_FLAG ? args[i + 1] : x.startsWith(`${OWNER_SAID_FLAG}=`) ? x.slice(OWNER_SAID_FLAG.length + 1) : null;
     if (v != null && SC.isBuiltWord(v)) return false;
   }
-  if (callIds(call).unreadable) return false; // ids the guard cannot read: the call keeps its dialog
+  // OWNER-LINE-LLM-1: a --reading known only at run time keeps the dialog too.
+  const { reading } = splitSaid(args);
+  if (reading != null && SC.isBuiltWord(reading)) return false;
+  // ids the guard cannot read keep the dialog. OWNER-LINE-LLM-1 (H1, FR-136): decide's --ids words that are no ids
+  // ("1-5,7", "all", "all except 2": decide's own pickIds reads them) make the call a line owner call: with --reading
+  // it passes, without it the deny names --reading (lineNamesCall keeps the strict reading, so no command word passes it).
+  if (callIds(call, { decideWords: true }).unreadable) return false;
   return splitSaid(args).raw != null;
 }
 
 /**
  * OWNER-LINE-3 r1 (S-M1): an id word (T-1, KS-S5-REST-1, TOKEN-POLL-HINT): a letter first, at least one hyphen.
- * AUD-B3-5 (FR-131): a dotted suffix belongs to the id (PUSH-CHAT-1.fixcap3, X-1.plateau1): one whole id, never X-1.
+ * OWNER-LINE-LLM-1 (FR-131): a dotted round suffix with a digit in it (AUD-B3-5.fixcap3, CTX-MAP-LANG-1.plateau1) is
+ * part of the id; a file name (my-file.ts) is not.
  */
-const ID_TOKEN = /^[A-Za-z][A-Za-z0-9_]*(?:-[A-Za-z0-9_]+)+(?:\.[A-Za-z0-9_]+)*$/;
-/** Flags whose value is free text, never an id the call acts on. AUD-B3-5 (B15b): --remark, --status, --mode too. */
-const FREE_TEXT_FLAGS = new Set([
-  '--reason', '--answer', '--note', '--text', '--title', '--detail', '--context', '--message', '--choice',
-  '--recommendation', '--if-yes', '--if-no', '--mission', '--remark', '--status', '--mode',
-]);
+const ID_TOKEN = /^[A-Za-z][A-Za-z0-9_]*(?:-[A-Za-z0-9_]+)+(?:\.[A-Za-z0-9_]*\d[A-Za-z0-9_]*)*$/;
 
-/**
- * AUD-B3-5 (FR-131): the words of a text as written, split on everything but letters, digits, `_`, `-` and `.`, each
- * without leading or trailing `-` and `.` (a sentence's end "T-1." is T-1; PUSH-CHAT-1.fixcap3 stays one word).
- */
-function textWords(text) {
-  return String(text ?? '')
-    .split(/[^A-Za-z0-9_.-]+/)
-    .map((t) => t.replace(/^[-.]+|[-.]+$/g, ''))
+/** OWNER-LINE-LLM-1 (FR-131): one word cut from a line: a dotted id stays whole, any other dot splits it; edges trimmed. */
+function idWords(word) {
+  const w = String(word).replace(/^[.-]+|[.-]+$/g, '');
+  if (!w) return [];
+  if (!w.includes('.') || ID_TOKEN.test(w)) return [w];
+  return w
+    .split('.')
+    .map((x) => x.replace(/^-+|-+$/g, ''))
     .filter(Boolean);
 }
+/** Flags whose value is free text, never an id the call acts on. */
+const FREE_TEXT_FLAGS = new Set([
+  '--reason', '--answer', '--note', '--text', '--title', '--detail', '--context', '--message', '--choice',
+  '--recommendation', '--if-yes', '--if-no', '--mission', '--remark', '--status', '--mode', // AUD-B3-5 (B15b)
+]);
 
 /**
  * HF2-OWNER (B3b): flags whose value is a label (an area, a class, a project, a lens), never a task the call acts on.
@@ -710,12 +859,13 @@ function jsonIds(value) {
  * every --ids piece, the ids of add --json), its other positional words, and unreadable: true when an id is known only
  * at run time, an --ids piece is no id word (a range, `all`) or a --json value does not parse. Never throws.
  */
-function callIds(call) {
+function callIds(call, { decideWords = false } = {}) {
   try {
     const name = String(call.name ?? '');
     const args = splitSaid((call.args ?? []).map(String)).args.map(String);
     const ids = new Set();
     const words = [];
+    const idsWords = []; // OWNER-LINE-LLM-1 r3: decide's own --ids words ("all", "1-5"), for readingCovers
     let unreadable = false;
     let sawPositional = false;
     for (let i = 0; i < args.length; i += 1) {
@@ -751,24 +901,62 @@ function callIds(call) {
         else for (const id of found) ids.add(id.toLowerCase());
         continue;
       }
-      for (const p of val.split(',').map((s) => s.trim()).filter(Boolean)) {
+      // OWNER-LINE-LLM-1 (H1): --ids takes space-separated ids too ("Q-1 Q-2"), as decide does.
+      for (const p of val.split(flag === '--ids' ? /[\s,]+/ : ',').map((s) => s.trim()).filter(Boolean)) {
         // HF2-OWNER (B3b): in a label flag (--area front-end, --class ci-watch) a hyphenated word is an id only when it
         // reads as one: a digit in it, or no lower case letter (T-1, cicd-RV49, TOKEN-POLL-HINT).
         if (LABEL_FLAGS.has(flag) && ID_TOKEN.test(p) && !/\d/.test(p) && /[a-z]/.test(p)) continue;
         if (ID_TOKEN.test(p)) ids.add(p.toLowerCase());
-        else if (flag === '--ids') unreadable = true;
-        else if (!flag) words.push(p.toLowerCase());
+        else if (flag === '--ids') {
+          idsWords.push(p.toLowerCase());
+          if (!(decideWords && name === 'decide')) unreadable = true;
+        } else if (!flag) words.push(p.toLowerCase());
       }
     }
-    return { name: name.toLowerCase(), ids: [...ids], words, unreadable };
+    return { name: name.toLowerCase(), ids: [...ids], words, idsWords, unreadable };
   } catch {
-    return { name: '', ids: [], words: [], unreadable: true }; // error-ignored: fail closed, the call keeps its dialog
+    return { name: '', ids: [], words: [], idsWords: [], unreadable: true }; // error-ignored: fail closed, the call keeps its dialog
+  }
+}
+
+/**
+ * OWNER-LINE-LLM-1 r3 (review L): a decide whose --ids are decide's own words ("all", "1-5,7") passes on a reading only
+ * when the reading names those words or at least one id (lenient: the orchestrator states how it read them). Any other
+ * call: a non-empty reading is enough. Never throws.
+ */
+function readingCovers(call) {
+  try {
+    const reading = readingOf(call);
+    if (reading == null) return false;
+    const c = callIds(call, { decideWords: true });
+    if (c.name !== 'decide' || !c.idsWords.length) return true;
+    const text = reading.toLowerCase();
+    const tokens = lineTokens(text);
+    return c.idsWords.every((w) => text.includes(w)) || [...tokens].some((t) => ID_TOKEN.test(t));
+  } catch {
+    return false; // error-ignored: no pass; the deny names --reading
   }
 }
 
 /** The whole words of an owner line, lower case (ids keep their hyphens). */
 function lineTokens(text) {
-  return new Set(textWords(text).map((t) => t.toLowerCase()));
+  return new Set(
+    String(text ?? '')
+      .toLowerCase()
+      .split(/[^a-z0-9_.-]+/)
+      .flatMap(idWords),
+  );
+}
+
+/**
+ * OWNER-LINE-LLM-1 r3 (owner 17.12): true when the line's words (lineTokens) name the id. A dotted question id
+ * (OWNER-LINE-LLM-1.plateau2) is named by the whole id, or by its base id (the part before the first dot), so
+ * "X.plateau2 yes", "X plateau2 yes" and "X yes" all name it.
+ */
+function namesId(tokens, id) {
+  if (tokens.has(id)) return true;
+  const dot = id.indexOf('.');
+  return dot > 0 && tokens.has(id.slice(0, dot));
 }
 
 /** r2 (S2-L1): the command words an owner line can name: the owner-answer commands and a few more the queue knows. */
@@ -776,7 +964,9 @@ const LINE_VERBS = new Set([...OWNER_ANSWER_COMMANDS, 'cancel', 'merge', 'receiv
 
 /** HF2-OWNER (B3b): the LINE_VERBS words of an owner line that stand right before an id word ("park T-1"), lower case. */
 function commandWordsBeforeIds(text) {
-  const words = textWords(text);
+  const words = String(text ?? '')
+    .split(/[^A-Za-z0-9_.-]+/)
+    .flatMap(idWords);
   const out = [];
   for (let i = 0; i + 1 < words.length; i++) {
     const w = words[i].toLowerCase();
@@ -802,7 +992,7 @@ function lineNamesCall(text, call, { question = false } = {}) {
   const verbs = answers ? commandWordsBeforeIds(text) : [...tokens].filter((t) => LINE_VERBS.has(t));
   if (verbs.length && !verbs.includes(c.name)) return false;
   if (c.ids.length) {
-    if (!c.ids.every((id) => tokens.has(id))) return false;
+    if (!c.ids.every((id) => namesId(tokens, id))) return false;
     // cicd-RV48 fix round 2 (owner design 17.12): one command word per line. A line with two or more distinct command
     // words passes no call on ids ("approve T-1, park T-2" passes neither); with one, every id on the line takes it.
     // A line that asks a question orders nothing on its ids ("approve T-1. What about T-2?" passes neither); resolve
@@ -829,17 +1019,11 @@ function isBareAssent(text) {
   return BARE_ASSENTS.has(t);
 }
 
-/**
- * HF-FLOW-C: the id words a text names as written (upper case: T-12, KS-S5-REST-1), lower-cased. Prose ("follow-up") is
- * no id. AUD-B3-5 (B15): an id word equal to one of `known` (the call's real ids, lower case) counts in any case
- * (cicd-RV60, push-chat-1.fixcap3); a dotted suffix stays part of the id (FR-131).
- */
-function askedIds(text, known = []) {
-  const real = new Set(known.map((id) => String(id).toLowerCase()));
+/** HF-FLOW-C: the id words a text names as written (upper case: T-12, KS-S5-REST-1), lower-cased. Prose ("follow-up") is no id. */
+function askedIds(text) {
   const out = new Set();
-  for (const w of textWords(text)) {
-    const low = w.toLowerCase();
-    if (/^[A-Z][A-Z0-9_]*(?:-[A-Z0-9_]+)+(?:\.[A-Za-z0-9_]+)*$/.test(w) || (real.has(low) && ID_TOKEN.test(w))) out.add(low);
+  for (const w of String(text ?? '').split(/[^A-Za-z0-9_.-]+/).flatMap(idWords)) {
+    if (/^[A-Z][A-Z0-9_]*(?:-[A-Z0-9_]+)+(?:\.[A-Za-z0-9_]*\d[A-Za-z0-9_]*)*$/.test(w)) out.add(w.toLowerCase());
   }
   return out;
 }
@@ -870,118 +1054,9 @@ function assentNamesCall(line, call) {
   if (!asked.includes('?')) return false;
   const c = callIds(call);
   if (c.unreadable || !c.ids.length) return false;
-  const named = askedIds(asked, c.ids);
+  const named = askedIds(asked);
   if (named.size !== c.ids.length || !c.ids.every((id) => named.has(id))) return false;
   return lineNamesCall(asked, call, { question: true });
-}
-
-/** AUD-B3-5 (FR-121/127/129): an owner line that takes the recommendation ("as recommend", "som anbefalt"). */
-const RECOMMEND_LINE = /\b(?:as\s+recommend(?:ed)?|as\s+you\s+recommend(?:ed)?|som\s+anbefalt)\b/i;
-/** AUD-B3-5: the words of such a line that pick nothing (the phrase itself, assents, small words). */
-const RECOMMEND_FILLER = new Set([
-  'as', 'you', 'recommend', 'recommended', 'recommendation', 'som', 'anbefalt', 'yes', 'ok', 'okay', 'please', 'go',
-  'ahead', 'do', 'it', 'the', 'and', 'with', 'for', 'that', 'this', 'one', 'ja', 'takk', 'kjør', 'det', 'og', 'med',
-]);
-
-/**
- * AUD-B3-5 (FR-121/127/129, owner 17.12): an owner line that answers "as recommended" and names its item by its words
- * ("Push chat window, as recommend"), right after the assistant's last text (line.asked) listed that item's id with a
- * recommendation. True only when: the line holds the phrase, no question mark and no id of its own; the call acts on
- * exactly one readable id; the assistant text (its own words, not quoted material) says "recommend" and names that id;
- * and of the ids it names exactly one matches the line: every other word of the line (3+ letters) is in that id or on
- * the assistant's lines that name it (a line of only the phrase matches every id, so the text must name just one).
- * A command word in the line must be the call's. Anything else is false (fail closed).
- */
-function recommendNamesCall(line, call) {
-  if (!line || typeof line.asked !== 'string' || typeof line.text !== 'string') return false;
-  const said = ownerLineKey(line.text);
-  if (!RECOMMEND_LINE.test(said) || said.includes('?')) return false;
-  const c = callIds(call);
-  if (c.unreadable || c.ids.length !== 1) return false;
-  const own = textWords(said).filter((w) => ID_TOKEN.test(w));
-  if (own.length) return false; // the line names ids itself: lineNamesCall decides
-  const tokens = [...lineTokens(said)];
-  const verbs = tokens.filter((t) => LINE_VERBS.has(t));
-  if (verbs.length && !verbs.every((v) => v === c.name)) return false;
-  // An id in inline code (`T-1`) is how a list names it, so it counts here; fenced blocks, block quotes and
-  // double-quoted spans are still shown material (ownWords).
-  const plain = String(line.asked)
-    .replace(/```[\s\S]*?(?:```|$)/g, ' ')
-    .replace(/~~~[\s\S]*?(?:~~~|$)/g, ' ')
-    .replace(/`([^`\n]*)`/g, '$1');
-  const asked = ownWords(plain);
-  if (!/recommend|anbefal/i.test(asked)) return false;
-  const named = [...askedIds(asked, c.ids)];
-  if (!named.includes(c.ids[0])) return false;
-  const words = tokens.filter((t) => t.length >= 3 && !RECOMMEND_FILLER.has(t) && !LINE_VERBS.has(t));
-  const rows = asked.split(/\r?\n/);
-  const matching = named.filter((id) => {
-    const near = new Set(id.split(/[-.]/));
-    for (const row of rows) if (lineTokens(row).has(id)) for (const t of lineTokens(row)) near.add(t);
-    return words.every((w) => near.has(w));
-  });
-  if (matching.length !== 1 || matching[0] !== c.ids[0]) return false;
-  // Review M1: the call must be what was recommended for that id, not just any command on it.
-  // Round 2: read from the rows with their quotes (a quoted choice is the recommendation), block quotes still dropped.
-  const rec = recommendedFor(plain.replace(/^[ \t]*>.*$/gm, ' ').split(/\r?\n/), c.ids[0]);
-  return rec != null && callFollows(call, c, rec);
-}
-
-/** AUD-B3-5 review r2: a negation before "recommend" on its row ("I do not recommend approve"): that row binds nothing. */
-const RECOMMEND_NEGATION = /\b(?:not|don'?t|doesn'?t|never|ikke|aldri)\b/i;
-/** AUD-B3-5 review r2: the label and what follows it ("Recommend: yes", "I recommend park", "Anbefaling: ja"). */
-const RECOMMEND_LABEL = /(?<![A-Za-z0-9])(?:recommend(?:ed|ation|s)?|anbefal(?:t|er|ing)?)(?![A-Za-z0-9])[ \t]*:?[ \t]*/gi;
-
-/** AUD-B3-5 design A (r3): a double-quoted span blanked to spaces of the same length (the row keeps its indexes). */
-const blankQuoted = (row) => row.replace(/"[^"\n]*"|“[^”\n]*”/g, (m) => ' '.repeat(m.length));
-
-/**
- * AUD-B3-5 review M1 (r1-r3, design A): what the assistant recommended for an id: { words, whole }. On its own rows that
- * name the id, the label ("Recommend:" / "I recommend" / "Anbefaling:") counts only in the assistant's own words, never
- * inside a double-quoted span. Markdown bold/italic around and after the label is skipped ("**Recommend:** park"). The
- * pick is one quoted choice (`Recommend: "Vendor B"`, whole = "vendor b") or the first word after the label (whole =
- * null; the because-part and any later word never count). A row with a negation before the label binds nothing, and two
- * different recommendations for the id bind nothing. null: no binding (the call then falls back to the normal path).
- */
-function recommendedFor(rows, id) {
-  const found = new Map();
-  for (const row of rows) {
-    if (!lineTokens(row).has(id)) continue;
-    const own = blankQuoted(row);
-    for (const m of own.matchAll(RECOMMEND_LABEL)) {
-      // The clause before the label ("X-1 is not ready. Recommend: park" still binds park).
-      if (RECOMMEND_NEGATION.test(own.slice(0, m.index).split(/[.;!?]/).pop())) return null;
-      // trimEnd: the label's trailing blanks may run into a blanked quote, which is the pick itself.
-      const rest = row.slice(m.index + m[0].trimEnd().length).replace(/^[*_ \t]*:?[*_ \t]*/, '');
-      const quoted = /^["“]([^"”\n]+)["”]/.exec(rest);
-      // r4: an unquoted pick is the first word only ("Recommend: yes, no risk" binds yes, never no).
-      const raw = quoted ? quoted[1] : (/^[^\s,.;:!?()*]+/.exec(rest)?.[0] ?? '');
-      const words = textWords(raw.replace(/[*_]+/g, ' ')).map((w) => w.toLowerCase()).filter((w) => w !== id);
-      if (!words.length) continue;
-      const whole = quoted ? words.join(' ') : null;
-      found.set(`${whole == null ? 'w' : 'q'}:${words.join(' ')}`, { words: new Set(words), whole });
-    }
-  }
-  return found.size === 1 ? [...found.values()][0] : null;
-}
-
-/**
- * AUD-B3-5 review M1 (design A): true when the call does what the recommendation says. resolve: a quoted pick needs
- * the whole --answer (or --choice) to equal it (case-insensitive, trimmed), never a subset of its words; an unquoted
- * pick needs every answer word in it ("yes" for "Recommend: yes"; "no" never). decide: only --apply-recommended (it
- * records the recommendation itself). Any other command: its command word is the quoted pick or stands in the pick.
- */
-function callFollows(call, c, rec) {
-  const args = splitSaid((call.args ?? []).map(String)).args.map(String);
-  if (c.name === 'resolve') {
-    const given = valueOf(args, '--answer') ?? valueOf(args, '--choice');
-    if (given == null || SC.isBuiltWord(given)) return false;
-    const said = textWords(given).map((w) => w.toLowerCase());
-    if (rec.whole != null) return said.join(' ') === rec.whole;
-    return said.length > 0 && said.every((w) => rec.words.has(w));
-  }
-  if (c.name === 'decide') return args.includes('--apply-recommended');
-  return rec.whole != null ? rec.whole === c.name : rec.words.has(c.name);
 }
 
 // ---- OWNER-YES-1 (owner 17.12): the hidden row approvals.assent, loose (the setting's default) or rigid ----------------
@@ -1007,9 +1082,8 @@ const ASSENT_KEEP_MS = 30 * 60 * 1000;
 const wordsOf = (text) =>
   String(text ?? '')
     .toLowerCase()
-    .split(/[^\p{L}\p{N}_-]+/u)
-    .map((t) => t.replace(/^-+|-+$/g, ''))
-    .filter(Boolean);
+    .split(/[^\p{L}\p{N}_.-]+/u)
+    .flatMap(idWords);
 
 /** OWNER-YES-1: the assent heads (word sequences, longest first) a loose assent line starts with. */
 const ASSENT_HEADS = [
@@ -1088,68 +1162,16 @@ function looseAssentNamesCall(line, call) {
   const c = callIds(call);
   if (c.unreadable || !c.ids.length) return false;
   if (said.verb && said.verb !== c.name) return false;
-  const named = askedIds(part, c.ids);
+  const named = askedIds(part);
   if (!named.size || (said.count != null && said.count !== named.size)) return false;
   if (!c.ids.every((id) => named.has(id))) return false;
   if (!lineTokens(part).has(c.name)) return false;
   return lineNamesCall(part, call, { question: true });
 }
 
-/** OWNER-YES-1: words that hold an id back when they stand right before it ("wait with X-1", "not X-1", "no to X-1"). */
-const HOLD_BEFORE = new Set([
-  'no', 'not', 'nei', 'ikke', 'wait', 'vent', 'venter', 'hold', 'decline', 'avslå', 'except', 'unntatt', 'skip', 'without',
-  'uten', 'stop', 'stopp', 'never', 'aldri', 'don', 'dont', 'cancel', 'avbryt', 'later', 'senere',
-]);
-/** OWNER-YES-1: words that hold an id back right after it ("X-1 can wait"). */
-const HOLD_AFTER = new Set(['wait', 'vent', 'venter', 'later', 'senere', 'not', 'ikke']);
-
-/** OWNER-YES-1: words that join ids into one list ("X-1, Y-1 and Z-1"): a hold word before the list holds them all. */
-const ID_JOIN = new Set([',', 'and', 'og', 'or', 'eller']);
-const HOLD_STOP = /^[.;:!?()\n,]$/;
-
-/** OWNER-YES-1: the line as words and stop marks (, . ; : ! ? ( ) newline), each word with its id form or null. */
-function holdTokens(text, callIdSet) {
-  const out = [];
-  for (const m of String(text ?? '').matchAll(/[\p{L}\p{N}_-]+|[.;:!?()\n,]/gu)) {
-    const raw = m[0].replace(/^-+|-+$/g, '');
-    if (!raw) continue;
-    const low = raw.toLowerCase();
-    const id = /^[A-Z][A-Z0-9_]*(?:-[A-Z0-9_]+)+$/.test(raw) || callIdSet.has(low) ? low : null;
-    out.push({ w: low, id, stop: HOLD_STOP.test(raw) });
-  }
-  return out;
-}
-
-/**
- * OWNER-YES-1 (loose, review M1): true when the owner line holds one of the call's ids back. The window is the clause
- * around the id or its id list ("X-1, Y-1 and Z-1"): up to three words before it and two after it, cut at a stop mark
- * and at another id. "yes but wait with X-1" holds X-1; "approve T-1, not T-2" and "approve T-1 now, wait on T-2" pass
- * T-1 as they do today. A hold word after an id that leads into another id ("T-1 not T-2") belongs to that other id.
- */
-function lineHoldsBack(text, call) {
-  const ids = new Set(callIds(call).ids);
-  const t = holdTokens(text, ids);
-  for (let i = 0; i < t.length; i += 1) {
-    if (!t[i].id) continue;
-    // The id list this id stands in: ids joined only by a comma, and, og, or, eller.
-    let first = i;
-    for (let k = i - 1; k >= 0 && (ID_JOIN.has(t[k].w) || t[k].id); k -= 1) if (t[k].id) first = k;
-    let last = i;
-    for (let k = i + 1; k < t.length && (ID_JOIN.has(t[k].w) || t[k].id); k += 1) if (t[k].id) last = k;
-    if (!ids.has(t[i].id)) continue;
-    const before = [];
-    for (let k = first - 1; k >= 0 && before.length < 3 && !t[k].stop && !t[k].id; k -= 1) before.push(t[k].w);
-    if (before.some((w) => HOLD_BEFORE.has(w))) return true;
-    const after = [];
-    let leadsOn = false;
-    for (let k = last + 1; k < t.length && k <= last + 3 && !t[k].stop; k += 1) {
-      if (t[k].id) { leadsOn = true; break; }
-      after.push(t[k].w);
-    }
-    if (!leadsOn && after.slice(0, 2).some((w) => HOLD_AFTER.has(w))) return true;
-  }
-  return false;
-}
+// OWNER-LINE-LLM-1 (owner 17.12): the hold-back reading (lineHoldsBack: "wait with X-1", "not T-2") is gone. Meaning is
+// the orchestrator's call, stated in --reading and kept in the change log next to the line; the code keeps only the
+// sure checks (the newest line, one use per call) and the id match as a fast path.
 
 /** OWNER-YES-1: the decision words that make a newer owner message an answer of its own ("no", "wait", "decline"). */
 const NEWER_DECIDES = new Set([
@@ -1189,10 +1211,15 @@ function modeOf(value) {
 const STALE_WHY = {
   none: 'no newest owner chat line could be read (a newer owner message may still wait in the input queue)',
   stale: "its --owner-said is not the owner's newest chat line",
-  unnamed: "the owner's newest chat line does not name what this call acts on",
+  unnamed: "the owner's newest chat line does not name what this call acts on, and the call has no --reading",
+  readingshort: "the call's --reading does not say how it reads decide's --ids words (name them, or the ids they stand for)",
+  grantfile:
+    'the call grants a protected file: the owner\'s line may stay a plain yes, but --reading must name the task id and ' +
+    'each protected file it grants (its path or file name)',
   spent:
-    'the owner line was already used for this same call (if it never ran, ask the owner in chat for a new chat line ' +
-    'naming it: a new owner message gives one new pass)',
+    'the owner line was already used for this same call (a call on another id passes on the same line, with ' +
+    '--reading when the line does not name it; if this one never ran, ask the owner in chat for a new chat line: a new ' +
+    'owner message gives one new pass)',
 };
 
 /**
@@ -1207,13 +1234,20 @@ function staleLineDeny(found) {
   });
   const named = [...new Set(found.flatMap(({ call }) => callIds(call).ids.map((id) => id.toUpperCase())))];
   const what = named.length ? `names ${named.slice(0, 6).join(', ')}` : 'names this step';
+  // OWNER-LINE-LLM-1: a fresh newest line in plain words ("yes to both", "1-3", "as recommended") passes with the
+  // orchestrator's reading of it; only the unnamed case can be fixed that way.
+  const reading = found.every(({ why }) => why === 'unnamed')
+    ? ` When the owner's newest line answers this call in plain words, add ${READING_FLAG} "<ID>: <choice> because '<the owner's words>'" ` +
+      '(how you read it; a list number or "as recommended" maps to the open questions in order) to the same call.'
+    : '';
   return {
     decision: 'deny',
     rule: 'owner-line-stale',
     reason:
       `OWNER LINE GUARD: ${[...new Set(calls)].join('; ')}. It would ask the owner in a dialog, which stops the work until they answer. ` +
-      `This call needs the owner's own chat line that ${what}. Ask the owner in chat and leave the step until they answer; ` +
-      'never reuse an older owner line or one about other ids.',
+      `This call needs the owner's own chat line that ${what}, or your stated reading of it.${reading} ` +
+      'Ask the owner in chat and leave the step until they answer when the line does not answer it; ' +
+      'never reuse an older owner line.',
   };
 }
 
@@ -1253,7 +1287,8 @@ function ownerSaidMissing(command, { ask, queueWork, platform = process.platform
       return (
         `OWNER-SAID GUARD: \`${shown}\` with ${flag} and no readable --owner-said would ask the owner in a dialog ` +
         `(approvals.ask off, permissions.${group} on), which stops the work until they answer. ` +
-        `Instead: add ${add} "<the owner's latest chat message, word for word>" to the same call, or leave the step ` +
+        `Instead: add ${add} "<the owner's latest chat message, word for word>" to the same call (plus ` +
+        `${READING_FLAG} "<ID>: <choice> because '<the owner's words>'" when the line does not name the id), or leave the step ` +
         'for the owner when they have not said it in the chat.'
       );
     }
@@ -1694,8 +1729,7 @@ function dataWordsLine(command, platform = process.platform) {
  * approvals.protectedGrantDialog, a value or a reader): 'off' lets a protected-file grant pass on the owner line;
  * 'on' (missing = the default) keeps its dialog, whose reason then names the setting (GRANT_DIALOG_NOTE).
  * ownerAssent (OWNER-YES-1, the hidden row approvals.assent, a value or a reader): 'loose' widens the owner line (a short
- * assent covers the ids its question part named, an older line stays usable 30 min, a line holding an id back passes
- * no call on it); anything else, a missing option too, is 'rigid' (HF-FLOW-C as before). The push guard passes 'loose'
+ * assent covers the ids its question part named, an older line stays usable 30 min); anything else, a missing option too, is 'rigid' (HF-FLOW-C as before). The push guard passes 'loose'
  * for a missing key, the setting's default.
  */
 function overrideFinding(command, o = {}) {
@@ -1823,6 +1857,7 @@ function findingOf(
   let passed = 0;
   let lineOnlyPassed = false;
   const stale = [];
+  const passedCalls = [];
   for (const c of read.commands) {
     const call = callAt(c.t, c.i0);
     const o = call ? overrideOf(call) : null;
@@ -1846,41 +1881,62 @@ function findingOf(
           matches = true;
         }
       }
-      // OWNER-LINE-3 r1 (S-M1): the line must also name every id the call acts on. OWNER-YES-1 (loose): and must not
-      // hold one of them back ("yes but wait with X-1").
-      const byLine = matches && lineNamesCall(line.text, call) && !(loose && lineHoldsBack(line.text, call));
+      // OWNER-LINE-3 r1 (S-M1): the fast path: the line names every id the call acts on.
+      const byLine = matches && lineNamesCall(line.text, call);
+      // OWNER-LINE-LLM-1 (owner 17.12): a plain-language line ("yes to both", "1-3", "as recommended") passes with the
+      // orchestrator's stated reading of it (--reading, logged with the line). Freshness and one use stay below.
+      // r3 (P0-6): on the newest line, or an older one inside the loose window above (no newer message decides), as a
+      // direct answer gets. A decide on its own --ids words needs a reading that names them (readingCovers).
+      const byReading = matches && !byLine && readingCovers(call);
       // HF-FLOW-C: a bare assent names the ids of the question it answers (assentNamesCall). It passes ONE call: its
       // spend key is the owner message alone, so a second call on the same "yes" is spent.
-      const byAssent = matches && !byLine && !(loose && lineHoldsBack(line.text, call)) && assentNamesCall(line, call);
+      const byAssent = matches && !byLine && !byReading && assentNamesCall(line, call);
       // OWNER-YES-1 (loose): a short assent covers every id the question part named, one call per command and id set.
-      const byLoose = loose && matches && !byLine && !byAssent && looseAssentNamesCall(line, call);
-      // AUD-B3-5 (FR-121/127/129): "<item words>, as recommend" names the one recommended id it matches; one call per line.
-      const byRecommend = matches && !byLine && !byAssent && !byLoose && recommendNamesCall(line, call);
-      const named = byLine || byAssent || byLoose || byRecommend;
+      const byLoose = loose && matches && !byLine && !byReading && !byAssent && looseAssentNamesCall(line, call);
+      const named = byLine || byReading || byAssent || byLoose;
       const looseKey = () => {
         const c = callIds(call);
         return `${line.key}\u0000assent\u0000${c.name}\u0000${[...c.ids].sort().join(',')}`;
       };
+      // r3 (M1): a protected grant spends the line once per task (line + task ids), whatever files it names.
+      const grantKey = () => `${line.key}\u0000grant\u0000${[...callIds(call).ids].sort().join(',')}`;
       const key = !line
         ? null
         : byAssent
           ? `${line.key}\u0000assent`
           : byLoose
             ? looseKey()
-            : byRecommend
-              ? `${line.key}\u0000recommend`
+            : protectedGrant(call, protectedPaths)
+              ? grantKey()
               : `${line.key}\u0000${callKey(call)}`;
       if (named && !used.has(key) && spendOnce(ownerSpend, key, spent)) {
         used.add(key);
         passed += 1;
+        passedCalls.push({ key: variantKey(call), t: JSON.stringify(c.t) });
         if (!covering) lineOnlyPassed = true;
         continue;
       }
       // OWNER-LINE-3: a line owner call whose line is missing, stale or spent is denied with the fix (strict, the
       // default); approvals.ownerLine ask keeps the dialog below. Every other call (a protected-file grant, a bulk
-      // decide, an ask-<n>) never gets here as a line owner call and keeps its dialog.
-      if (mayPass && modeOf(ownerLineMode) === 'strict' && lineOwnerCall(call, o, protectedPaths, grantDialog)) {
-        stale.push({ call, why: !line ? 'none' : !matches ? 'stale' : !named ? 'unnamed' : 'spent' });
+      // decide, an ask-<n>) never gets here as a line owner call and keeps its dialog. r3 (M1): a protected grant whose
+      // --reading names its task ids is a line owner call: it is denied with the fix when the reading misses a file.
+      const readingGrant = grantDialog && readingNamesGrantIds(call, protectedPaths);
+      if (mayPass && modeOf(ownerLineMode) === 'strict' && lineOwnerCall(call, o, protectedPaths, grantDialog && !readingGrant)) {
+        const raw = splitSaid((call.args ?? []).map(String)).raw;
+        const fresh = Boolean(line) && raw != null && sameOwnerLine(raw, line.text);
+        const needFiles = readingGrant && protectedGrant(call, protectedPaths) && !readingNamesGrant(call, protectedPaths);
+        const why = !line
+          ? 'none'
+          : needFiles && fresh && !matches
+            ? 'grantfile'
+            : !matches
+              ? 'stale'
+              : !named
+                ? readingOf(call) != null
+                  ? 'readingshort'
+                  : 'unnamed'
+                : 'spent';
+        stale.push({ call, why, t: JSON.stringify(c.t) });
         continue;
       }
       if (!covering) continue;
@@ -1912,7 +1968,13 @@ function findingOf(
     : [];
   const unread = [...read.unsure, ...read.commands.map((c) => c.opaque).filter(Boolean), ...evals, ...builtArgs];
   if (cleanOnly && (unread.length || (OVERRIDE_TOKEN.test(text) && !SC.fullyRead(text, read)))) return UNREAD;
-  if (stale.length) return staleLineDeny(stale);
+  // r3 (P0-4): a line that reads differently in two shells (`\"`, `'\''`, curly quotes) gives the same owner call once
+  // per reading, each with its own --owner-said words (a quote may even split them into more words). When one reading's
+  // call passed, the other readings' copies of that call (the same command on the same ids, other words) are no second
+  // call: they never run on their own. A real repeat (the same words twice) stays spent.
+  const variants = read.readings?.length > 1;
+  const kept = variants ? stale.filter((s) => !passedCalls.some((p) => p.key != null && p.key === variantKey(s.call) && p.t !== s.t)) : stale;
+  if (kept.length) return staleLineDeny(kept);
   const always = !outboundOnly || /--post\b/i.test(text) || GRANT_TOKEN.test(text);
   // With a group in force, an unread line asks on any QUEUE_WORK_TOKEN without the queueWorkCovers check the read form
   // makes (PERM-12 review L3): the command the token belongs to is the part the guard could not read, so whether an
@@ -2014,36 +2076,63 @@ function ownerSaidText(value) {
   return t.length > OWNER_SAID_MAX ? `${t.slice(0, OWNER_SAID_MAX - 1)}…` : t;
 }
 
-/** The arguments without `--owner-said`, and the last non-empty line given (raw), or null; a valueless flag is dropped. */
+/**
+ * OWNER-LINE-LLM-1: the orchestrator's reading of a plain-language owner line ("Q-1: yes because 'go ahead'"). It rides
+ * with --owner-said, never reaches the command, and goes into the change log next to the line (ownerSaidSplit).
+ */
+const READING_FLAG = '--reading';
+const READING_MAX = 200;
+
+/**
+ * The arguments without `--owner-said` and `--reading`, the last non-empty line given (raw) and the last non-empty
+ * reading, or null for each; a valueless flag is dropped.
+ */
 function splitSaid(argv) {
   const args = [];
   let raw = null;
+  let reading = null;
   const list = Array.isArray(argv) ? argv : [];
-  const take = (v) => {
-    if (ownerLineKey(v)) raw = String(v);
-  };
   for (let i = 0; i < list.length; i += 1) {
     const x = String(list[i]);
-    if (x.startsWith(`${OWNER_SAID_FLAG}=`)) {
-      take(x.slice(OWNER_SAID_FLAG.length + 1));
-      continue;
-    }
-    if (x !== OWNER_SAID_FLAG) {
+    const flag = [OWNER_SAID_FLAG, READING_FLAG].find((f) => x === f || x.startsWith(`${f}=`));
+    if (!flag) {
       args.push(list[i]);
       continue;
     }
-    const next = list[i + 1];
-    if (next == null || String(next).startsWith('--')) continue;
-    take(next);
-    i += 1;
+    let v = null;
+    if (x !== flag) v = x.slice(flag.length + 1);
+    else {
+      const next = list[i + 1];
+      if (next == null || String(next).startsWith('--')) continue;
+      v = next;
+      i += 1;
+    }
+    if (!ownerLineKey(v)) continue;
+    if (flag === OWNER_SAID_FLAG) raw = String(v);
+    else reading = String(v);
   }
-  return { args, raw };
+  return { args, raw, reading };
 }
 
-/** Takes `--owner-said` out of argv: { args, said } (the last one, stored form). */
+/** OWNER-LINE-LLM-1: the call's readable --reading (raw), or null (none, empty, or known only at run time). */
+function readingOf(call) {
+  const { reading } = splitSaid((call.args ?? []).map(String));
+  return reading != null && !SC.isBuiltWord(reading) ? reading : null;
+}
+
+/**
+ * Takes `--owner-said` and `--reading` out of argv: { args, said } (the last line, stored form). OWNER-LINE-LLM-1: with
+ * a reading, said is `<line> [read as: <reading>]` within OWNER_SAID_MAX, so the change log keeps how the line was read.
+ */
 function ownerSaidSplit(argv) {
-  const { args, raw } = splitSaid(argv);
-  return { args, said: raw == null ? null : ownerSaidText(raw) };
+  const { args, raw, reading } = splitSaid(argv);
+  if (raw == null) return { args, said: null };
+  if (reading == null) return { args, said: ownerSaidText(raw) };
+  const r = ownerLineKey(reading);
+  const part = ` [read as: ${r.length > READING_MAX ? `${r.slice(0, READING_MAX - 1)}…` : r}]`;
+  const line = ownerLineKey(raw);
+  const room = OWNER_SAID_MAX - part.length;
+  return { args, said: `${line.length > room ? `${line.slice(0, room - 1)}…` : line}${part}` };
 }
 
 // ---- PERM-12B r1: the owner's latest chat message, from the session transcript --------------------------------------
@@ -2075,8 +2164,6 @@ const BLIND = Symbol('blind');
 const WHOLE_REMINDER = /^\s*<system-reminder>[\s\S]*<\/system-reminder>\s*$/;
 /** r3 (H1): a row that is one system block from its first tag to its last (lib/clients/claude/entries.js, the tags). */
 const WHOLE_SYSTEM = /^\s*<(task-notification|agent-message|teammate-message)\b[^>]*>[\s\S]*<\/\1\s*>\s*$/i;
-/** r2: any system tag, open or close. */
-const SYSTEM_TAG = /<\/?(?:task-notification|agent-message|teammate-message|system-reminder)\b/i;
 
 const escapeRe = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 /**
@@ -2113,6 +2200,26 @@ function loopPromptForms() {
 /** r3 (M1): a loop prompt is a whole row in a known loop form that runs pulse-check --until; anything else is no loop prompt. */
 const isLoopRow = (text) => /--until\b/.test(text) && loopPromptForms().test(text);
 
+/** OWNER-LINE-LLM-1: every system tag of a block, open or close, with its name (lower case) and whether it closes. */
+const SYSTEM_TAG_ALL = /<(\/?)(task-notification|agent-message|teammate-message|system-reminder)\b[^>]*>/gi;
+
+/**
+ * OWNER-LINE-LLM-1 (owner line in the same message as an agent report): a text block's owner words, outside the system
+ * frames: the text before its first system tag and after its last one. Only Claude Code writes those two ends (the
+ * frame opens before any report body and closes after it, the trust WHOLE_SYSTEM already places in a row's last tag),
+ * so a report body that forges tags can only ever stand between them, and the text between is never read. BLIND (fail
+ * closed) when the first tag closes, the last tag opens, or nothing outside the frames is left.
+ */
+function outsideFrames(block) {
+  const tags = [...String(block).matchAll(SYSTEM_TAG_ALL)];
+  if (!tags.length) return block;
+  const first = tags[0];
+  const last = tags[tags.length - 1];
+  if (first[1] === '/' || last[1] !== '/') return BLIND;
+  const words = [block.slice(0, first.index), block.slice(last.index + last[0].length)].map((s) => s.trim()).filter(Boolean);
+  return words.length ? words.join(' ') : BLIND;
+}
+
 /** The text blocks of a message's content (a string is one block); images and tool results add nothing. */
 function blockList(content) {
   if (typeof content === 'string') return [content];
@@ -2122,9 +2229,10 @@ function blockList(content) {
 
 /**
  * r3: the owner's words of a row's content: null when the row is Claude Code's own (only reminder blocks, one system
- * block as a whole, or a loop prompt as a whole); BLIND when it holds a system tag anywhere else (H1: text between or
- * around system blocks is never salvaged as owner words, a hand-back body can forge close tags) or opens like a plain
- * hand-back; else the row's text without its whole reminder blocks.
+ * block as a whole, or a loop prompt as a whole); BLIND when a block's system tags leave no owner words outside the
+ * frames (H1: text between system tags is never salvaged, a hand-back body can forge close tags; OWNER-LINE-LLM-1:
+ * outsideFrames keeps the text before the first and after the last tag) or the text opens like a plain hand-back; else
+ * the row's owner words without its whole reminder and system blocks.
  */
 function rowWords(content) {
   const blocks = blockList(content);
@@ -2132,8 +2240,9 @@ function rowWords(content) {
   // owner's, or BLIND when it also holds a system tag. The greedy whole match never spans two blocks.
   const kept = blocks.filter((b) => !WHOLE_REMINDER.test(b) && !WHOLE_SYSTEM.test(b));
   if (blocks.length && !kept.length) return null; // only system reminders and system blocks
-  if (kept.some((b) => SYSTEM_TAG.test(b))) return BLIND;
-  const text = kept.join(' ');
+  const own = kept.map(outsideFrames);
+  if (own.some((b) => b === BLIND)) return BLIND;
+  const text = own.join(' ');
   if (isLoopRow(text)) return null;
   if (HANDBACK_TEXT.test(text)) return BLIND;
   return text;
@@ -2314,14 +2423,13 @@ function spendOwnerLine(folder, key) {
   }
 }
 
-/** AUD-B3-5 (B9): the spent records this process wrote (one hook process per tool call), for refundOwnerSpends. */
+/** OWNER-LINE-LLM-1 r3 (P0-5, ported from AUD-B3-5 B9): the spent records this process wrote (one hook process per tool call). */
 const SPENT_NOW = [];
 
 /**
- * AUD-B3-5 (B9): the tool call was refused after its owner line was spent (a folded deny, a later push guard deny, the
- * time budget running out): removes the spent records this process wrote, so the retry passes on the same line. Only
- * records this process made; a refused call never ran, so this only gives back a pass that was never used. Returns how
- * many were removed. Never throws.
+ * OWNER-LINE-LLM-1 r3 (P0-5, AUD-B3-5 B9): the tool call was refused after its owner line was spent (a folded deny, a
+ * later push guard deny, the time budget): removes the spent records this process wrote, so the retry passes on the
+ * same line. Only records this process made; a refused call never ran. Returns how many were removed. Never throws.
  */
 function refundOwnerSpends() {
   let n = 0;
@@ -2336,15 +2444,13 @@ function refundOwnerSpends() {
   return n;
 }
 
-/** AUD-B3-5 (B9): true when the hook's final answer refuses the call (its owner line spend is given back). */
-const refusesCall = (decision) => decision === 'deny';
-
 /**
- * AUD-B3-5 (B9, review M2): the push guard's answer step (hook-push-guard.mjs answerWith): a deny gives back the owner
- * line spends this process made; an ask or allow keeps them. Returns how many were given back. Never throws.
+ * OWNER-LINE-LLM-1 r3 (P0-5, AUD-B3-5 B9): the push guard's answer step: a deny gives back the owner line spends this
+ * process made; an ask or allow keeps them (a record list emptied either way is not needed: one process per call).
+ * Returns how many were given back. Never throws. Wired in hook-push-guard.mjs (track-result WIRE line).
  */
 function settleOwnerSpends(decision) {
-  return refusesCall(decision) ? refundOwnerSpends() : 0;
+  return decision === 'deny' ? refundOwnerSpends() : 0;
 }
 
 /** FIXUSER-1: true when owner message `key` has no spent record yet in the data folder (a check only, nothing written). */
@@ -2993,6 +3099,12 @@ module.exports = {
   ownerAnswerOf,
   ownerAnswerOfTranscript,
   assentMode,
+  lineNamesCall,
+  askedIds,
+  callIds,
+  sameOwnerLine,
+  readingNamesGrant,
+  settleOwnerSpends,
   looseAssentOf,
   questionPart,
   ASSENT_KEEP_MS,
@@ -3001,9 +3113,6 @@ module.exports = {
   ownerAnswerOptions,
   holdOwnerSpend,
   releaseOwnerSpend,
-  refundOwnerSpends,
-  refusesCall,
-  settleOwnerSpends,
   ownerRecordWriteFinding,
   ownerRecordShellFinding,
   ASK_MODES,
@@ -3018,6 +3127,7 @@ module.exports = {
   overrideOf,
   overrideFinding,
   ownerSaidMissing,
+  lineNamesGrant,
   boardApi,
   controlWriteFinding,
   broadMatcher,

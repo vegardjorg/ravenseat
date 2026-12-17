@@ -33,14 +33,16 @@ tree's `<dataFolder>/queue.json`: touch it only through `ravenseat`.
 4. **The mission:** `ravenseat trackFile <id> --out <dir>/queue-track.md`, `ravenseat make-queue-common --out
    <dir>/queue-common.md` and `ravenseat make-mission --common <dir>/queue-common.md --track
    <dir>/queue-track.md --head <HEAD>`. `prompt-<id>.md` is binding.
-5. **The work:** shared protocol (ownership, tests red first), gates by class (`ravenseat gates
-   --quick` for K and U, `--full` for D and D+), review by class (K/U none; D one reviewer; D+ two). Commit only on
-   `queue/<id>` with `git commit -- <files>`.
-6. **Finish.** `ravenseat orchestrator` says whether an orchestrator is active.
-   - **Orchestrator active:** `ravenseat deliver <id>` (`picked` → `review`). The orchestrator reviews and merges.
-   - **No orchestrator:** do the orchestrator's steps for this one task: from the main tree on the base branch,
-     `ravenseat merge-track queue/<id> --wave-base $(git merge-base <base> queue/<id>)`, the optional
-     migration push, `ravenseat gates --quick`, and `ravenseat set <id> done --remark "picked by <who>"`.
+5. **The work:** shared protocol (ownership, tests red first). Gates as in the mission: `ravenseat gates --precheck`
+   and the targeted tests in the worktree, never `--quick` or `--full` there (receive runs the quick gate on the
+   delivered tip; the full gate runs at merge and before a push). Commit only on `queue/<id>` with
+   `git commit -- <files>`.
+6. **Finish.** `ravenseat deliver <id>` (`picked` → `review`). `ravenseat orchestrator` says whether an orchestrator
+   is active.
+   - **Orchestrator active:** it receives, reviews and merges.
+   - **No orchestrator:** do its steps for this one task from the main tree on the base branch:
+     `ravenseat receive <id>` (start the reviewers it prints: K/U none, D one, D+ two), then `ravenseat merge <id>` in
+     the foreground. Never a hand `merge-track` or `git merge`, and never `set <id> done` by hand.
 7. **Never `git push`** unless the owner says "push"; then `ravenseat push-check` first (push mode `threshold` is for the
    orchestrator's batches, not for a picked task).
 
@@ -50,5 +52,5 @@ released automatically; after 72 h without commits it shows as "stale".
 ## Visual tasks (label `visual`)
 
 End with a short list for the owner of what to look at: screen and how to get there, what changed, what to check
-(light and dark mode, phone and desktop). `set <id> done` gives `qa_status: waiting`; only the owner runs
+(light and dark mode, phone and desktop). A merged visual task gets `qa_status: waiting`; only the owner runs
 `qa ok <id>` / `qa deviation <id> "<text>"`.

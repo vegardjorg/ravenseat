@@ -219,7 +219,61 @@ function filesQuestionCommand(id, files, { cli = 'ravenseat' } = {}) {
   );
 }
 
+/** The choice a stored answer picked: resolve writes the choice's text, or "<choice> (note: ...)". null for free text. */
+function answeredChoice(answer, choices) {
+  const s = typeof answer === 'string' ? answer.trim() : '';
+  if (!s) return null;
+  return (Array.isArray(choices) ? choices : []).find((c) => s === c || s.startsWith(`${c} (note:`)) ?? null;
+}
+
+/**
+ * FR-63: the file grants for task `id` that are not in its owned_files yet, one per registered question whose options
+ * add files to it. Answered with a granting choice: the files of that choice the task does not own (the answer was
+ * stored but its action did not run, e.g. a resolve without --by owner). Not answered yet: the files any of its
+ * granting options would add. A "no" (a choice without an action for the task) or files already owned: nothing. Pure.
+ * @param {{ tasks?: object[], question?: object, resolutions?: object }} queue
+ * @param {string} id the task
+ * @returns {{ question: string, answered: boolean, choice: string|null, option: number, files: string[] }[]}
+ */
+function ungrantedFiles(queue, id) {
+  const o = (queue?.tasks ?? []).find((x) => x?.id === id);
+  const owned = new Set(Array.isArray(o?.owned_files) ? o.owned_files : []);
+  const out = [];
+  for (const [qid, q] of Object.entries(isObject(queue?.question) ? queue.question : {})) {
+    const choices = Array.isArray(q?.choices) ? q.choices : [];
+    const mine = choices.filter((c) => actionFor(q, c)?.task === id);
+    if (!mine.length) continue;
+    const answer = isObject(queue?.resolutions?.[qid]) ? queue.resolutions[qid].answer : null;
+    const answered = answer != null;
+    const choice = answered ? answeredChoice(answer, choices) : null;
+    if (answered && !mine.includes(choice)) continue;
+    const want = answered ? actionFor(q, choice).addFiles : mine.flatMap((c) => actionFor(q, c).addFiles);
+    const files = [...new Set(want)].filter((f) => !owned.has(f));
+    // option: the 1-based number of the (first) granting choice, for the resolve line.
+    if (files.length) out.push({ question: qid, answered, choice, option: choices.indexOf(choice ?? mine[0]) + 1, files });
+  }
+  return out;
+}
+
+/**
+ * FR-63: the refusal resume --answer prints when ungrantedFiles is not empty (a round started before the files are owned
+ * comes back PARTIAL): per question the grant line that puts the files in owned_files. null when nothing is pending.
+ */
+function answerRefusal(id, pending, { cli = 'ravenseat' } = {}) {
+  if (!Array.isArray(pending) || !pending.length) return null;
+  const lines = pending.map((p) => {
+    if (p.answered) return `  ${p.question} (answered "${p.choice}"): ${cli} edit ${id} --add-files ${p.files.join(',')} --by owner`;
+    return `  ${p.question} (not answered yet; it adds ${p.files.join(', ')}): ${cli} resolve ${p.question} --choice ${p.option} --by owner (that option adds the files)`;
+  });
+  return [
+    `${id}: resume --answer refused: a file grant for ${id} is not in its owned_files yet, and a round started now comes back PARTIAL. Grant first, then resume again:`,
+    ...lines,
+  ].join('\n');
+}
+
 module.exports = {
+  ungrantedFiles,
+  answerRefusal,
   filesQuestionCommand,
   ACTION_MAX_FILES,
   parseActionArg,

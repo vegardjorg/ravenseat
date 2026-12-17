@@ -332,6 +332,9 @@ describe('checkBaselinesAtMerge (the merge step, with a fake git)', () => {
     ['a plain add (status A)', 'A', /added: a ratchet baseline is not added, deleted, renamed or copied/],
     ['a plain delete (status D)', 'D', /deleted: /],
     ['a type change (status T)', 'T', /type changed: /],
+    // cicd-RV62 (review tests#3 L2): a status letter the step does not know stops too, named by its letter.
+    ['an unmerged entry (status U)', 'U', /changed with git status U: /],
+    ['an unknown status (X)', 'X', /changed with git status X: /],
   ])('%s stops with exit 4 even with content that would pass', (_label, status, reason) => {
     const exits: number[] = [];
     const q = quiet();
@@ -380,6 +383,31 @@ describe('checkBaselinesAtMerge (the merge step, with a fake git)', () => {
   it('the git calls have a time limit by default (60 s), so a hung git stops the merge', () => {
     expect(RM.gitSpawnOptions('/repo')).toMatchObject({ cwd: '/repo', timeout: 60_000, encoding: 'utf8' });
     expect(RM.gitSpawnOptions('/repo', 5).timeout).toBe(5);
+  });
+
+  it('cicd-RV62: the default git spawns git with those options (the time limit is where the call is made)', () => {
+    const calls: unknown[][] = [];
+    const spawn = (...a: unknown[]) => {
+      calls.push(a);
+      return { status: 0, stdout: '' };
+    };
+    RM.defaultGit('/repo', 7, spawn)('diff', '--name-status');
+    expect(calls).toEqual([['git', ['diff', '--name-status'], RM.gitSpawnOptions('/repo', 7)]]);
+    RM.defaultGit('/repo', undefined, spawn)('show', 'x');
+    expect((calls[1][2] as { timeout: number }).timeout).toBe(60_000);
+  });
+
+  it('cicd-RV62: a tip that is not in canonical form stops the merge step (exit 4) with the canonical-form reason', () => {
+    const exits: number[] = [];
+    const q = quiet();
+    let r: { path: string; raises: string[] }[] = [];
+    try {
+      r = RM.checkBaselinesAtMerge({ branch: 'b', tip: 't', git: fakeGit(text({ ...BASE, 'a/runOnce.test.ts': 0 }).replace(/\n/g, '\r\n')), exit: (c: number) => exits.push(c) });
+    } finally {
+      q.restore();
+    }
+    expect(exits).toEqual([4]);
+    expect(r).toEqual([{ path: BL, raises: ['baseline not in canonical form (CRLF line ends)'] }]);
   });
 
   it('fails closed: a diff git cannot give (error or time limit), a missing merge base, an unreadable tip, a tip that does not parse', () => {

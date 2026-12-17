@@ -82,7 +82,14 @@ const LOCK_FILE = 'auto-transitions.lock';
 /** How many entries the state file keeps (the newest). */
 const KEEP = 50;
 /** A lock older than this is left by a pulse that died: taken over. */
-const LOCK_STALE_MS = 60_000;
+/**
+ * AUD-B6-6: the longest child a pulse runs while it holds the lock (cli/pulseCheck.mjs AUTO_DEFER_MS and
+ * AUTO_RESUME_MS, 2 minutes each). The lock turns stale only past that plus a margin, so a live holder whose child
+ * still runs is never taken over (a takeover then would lose the holder's state write).
+ */
+const CHILD_MAX_MS = 2 * 60 * 1000;
+const LOCK_MARGIN_MS = 60_000;
+const LOCK_STALE_MS = CHILD_MAX_MS + LOCK_MARGIN_MS;
 const GATES_OK = new Set(['TARGETED', 'OK']);
 const SHORT_SHA = /^[0-9a-f]{7,64}$/;
 const FULL_SHA = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
@@ -344,6 +351,8 @@ function wireDoubt(item, protectedPaths) {
   const MG = require('./mergeGuard.js');
   if (MG.isProtected(item.file, Array.isArray(protectedPaths) ? protectedPaths : undefined))
     return `${item.file} is a protected path: the orchestrator applies it by hand`;
+  // AUD-B6-6: a guard change (.ravenseat/guards.json) waits for the owner's yes, never an automatic apply.
+  if (require('./wiringApply.js').isGuardChange(item)) return 'a guard change: it waits for the owner\'s yes';
   return null;
 }
 
@@ -570,9 +579,11 @@ function withEntry(entries, entry) {
  * runs, so a crash, a second wake-up or a later pulse never makes a second attempt on the key (decide* see the key and
  * answer NOOP, also for a failed one). `start()` returns the fields that finish the entry ({ status: 'done' }, a run
  * id, ...); a throw is recorded as status 'failed' with its first line. The state is written again after.
+ * AUD-B6-6: `reread` (optional) reads the state again for that second write, so an entry another step wrote while
+ * `start()` ran is kept; when it answers null (the file does not parse) or is not given, the in-memory state is used.
  * @returns {{ entries: object[], entry: object, ok: boolean, error: string|null }}
  */
-function attemptOnce(entries, entry, start, write) {
+function attemptOnce(entries, entry, start, write, reread = null) {
   let state = withEntry(entries, entry);
   write(state);
   let patch;
@@ -584,7 +595,8 @@ function attemptOnce(entries, entry, start, write) {
     patch = { status: 'failed', error };
   }
   const done = { ...entry, ...patch };
-  state = withEntry(state, done);
+  const fresh = typeof reread === 'function' ? reread() : null;
+  state = withEntry(Array.isArray(fresh) ? fresh : state, done);
   write(state);
   return { entries: state, entry: done, ok: error == null && done.status !== 'failed', error: error ?? (done.status === 'failed' ? (done.error ?? null) : null) };
 }
@@ -974,6 +986,8 @@ module.exports = {
   SCHEMA,
   STATE_FILE,
   KEEP,
+  CHILD_MAX_MS,
+  LOCK_STALE_MS,
   modeOf,
   keyOf,
   receivingIds,

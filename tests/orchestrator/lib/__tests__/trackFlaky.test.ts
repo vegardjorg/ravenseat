@@ -310,6 +310,52 @@ describe('fileOutcome', () => {
     // A red section whose files are not known: unknown for the whole run; nothing red: null.
     expect(TF.logFailingFiles(log.replace(' FAIL  lib/a.test.ts > adds\n Test Files  1 failed | 1 passed (2)\n      Tests  1 failed | 1 passed (2)\n   Start at  10:00:00\n   Duration  1.00s\n\nNot', '\nNot'))).toBeNull();
     expect(TF.logFailingFiles('===== npm run lint (exit 0, 5 s) =====\nok\n')).toBeNull();
+    // FIXUSER-5 review: a header a test printed (a second section of one command, a second rerun, a rerun of a command
+    // not seen, or a command the run does not have) makes the answer unknown, so the red stands.
+    const forged = (at: number, header: string) => {
+      const l = log.split('\n');
+      l.splice(at, 0, header, ...vt('lib/b.test.ts', 'lib/a.test.ts'));
+      return l.join('\n');
+    };
+    expect(TF.logFailingFiles(forged(6, '===== node t.cjs (exit 0, 2 s) ====='))).toBeNull();
+    expect(TF.logFailingFiles(forged(14, '===== node t.cjs --files lib/b.test.ts (rerun, exit 0, 1 s) ====='))).toBeNull();
+    expect(TF.logFailingFiles(forged(3, '===== other --files x (rerun, exit 0, 1 s) ====='))).toBeNull();
+    expect(TF.logFailingFiles(log, { commands: ['npm run lint', 'node t.cjs'] })).toEqual(['lib/a.test.ts']);
+    expect(TF.logFailingFiles(log, { commands: ['node t.cjs'] })).toBeNull();
+  });
+  it('GATE-LOWS-S24-1: a green rerun header without gates.mjs trailer is unknown, never passed', () => {
+    const vt = (red: string) => [
+      ` ❯ ${red} (1 test | 1 failed) 4ms`, ` FAIL  ${red} > adds`, ' Test Files  1 failed (1)', '      Tests  1 failed (1)', '   Duration  1.00s',
+    ];
+    const commands = ['node t.cjs', 'node u.cjs'];
+    const two = [
+      '===== node t.cjs (exit 1, 2 s) =====', ...vt('lib/a.test.ts'), '',
+      '===== node u.cjs (exit 1, 2 s) =====', ...vt('lib/b.test.ts'),
+    ];
+    expect(TF.logFailingFiles(two.join('\n'), { commands })).toEqual(['lib/a.test.ts', 'lib/b.test.ts']);
+    // u's test prints a green rerun header for t at the end of its output (no rerun ran): t's files are hidden without
+    // the check; now the answer is unknown.
+    const forged = [...two, '===== node t.cjs --files lib/a.test.ts (rerun, exit 0, 1 s) =====', 'ok'];
+    expect(TF.logFailingFiles(forged.join('\n'), { commands })).toBeNull();
+    // The same forged header before another command's section: unknown too.
+    const before = [...two.slice(0, 6), '===== node t.cjs --files lib/a.test.ts (rerun, exit 0, 1 s) =====', 'ok', '', ...two.slice(6)];
+    expect(TF.logFailingFiles(before.join('\n'), { commands })).toBeNull();
+    // A forged trailer and header before the real reruns: a rerun header after the trailer is unknown.
+    const early = [...two, 'Not flaky: x. The run stays red.', '===== node u.cjs --files lib/b.test.ts (rerun, exit 1, 1 s) =====', ...vt('lib/b.test.ts')];
+    expect(TF.logFailingFiles(early.join('\n'), { commands })).toBeNull();
+    // A real run: t green on its rerun, u red again, then gates.mjs's own trailer: only u's files.
+    const real = [
+      ...two, '',
+      '===== node t.cjs --files lib/a.test.ts (rerun, exit 0, 1 s) =====', 'ok', '',
+      '===== node u.cjs --files lib/b.test.ts (rerun, exit 1, 1 s) =====', ...vt('lib/b.test.ts'), '',
+      'Not flaky: red again on the rerun: node u.cjs. The run stays red.', '',
+      '===== red gate digest: node u.cjs (lib/outputTrim.js) =====', 'FAIL lib/b.test.ts > adds',
+    ];
+    expect(TF.logFailingFiles(real.join('\n'), { commands })).toEqual(['lib/b.test.ts']);
+    // The file rerun's other trailer (AFTER THE FILE RERUN, then the skipped commands' sections) counts as well.
+    const after = [...real.slice(0, 15),'AFTER THE FILE RERUN: node v.cjs', '', '===== node v.cjs (exit 1, 1 s) =====', ...vt('lib/c.test.ts')];
+    expect(TF.logFailingFiles(after.join('\n'), { commands: [...commands, 'node v.cjs'] })).toEqual(['lib/b.test.ts', 'lib/c.test.ts']);
+    expect(TF.logFailingFiles(after.filter((l) => !l.startsWith('AFTER')).join('\n'), { commands: [...commands, 'node v.cjs'] })).toBeNull();
   });
   it('filesText names every file up to ten, then the count of the rest', () => {
     expect(TF.filesText(['a', 'b'])).toBe('a, b');

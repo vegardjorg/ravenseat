@@ -1230,7 +1230,7 @@ function claimConflictParts(o, tasks) {
  * two resumes cannot both pass. The text says which of the two releases it was.
  * @returns {string|null}
  */
-function resumeClaimRefusal(o, tasks, now = Date.now()) {
+function resumeClaimRefusal(o, tasks, now = Date.now(), { force = false } = {}) {
   if (!o) return null;
   const partial = idlePartial(o, now);
   // AUTO-UNBLOCK-1 fix round 1: a parked task (by the owner or auto-unblock) released its files too, and a resume
@@ -1244,7 +1244,11 @@ function resumeClaimRefusal(o, tasks, now = Date.now()) {
   // AUTO-PARK-2 item 3: a park the queue made needs no hand step back. Under locks.mode soft the resume goes ahead when
   // another task holds one of its files (autoParkSoftLines names each, the merge order decides); hard keeps the refusal.
   // PARK-UNBLOCK-3 item 5: only a soft overlap is passed; a hard conflict (claimConflictParts) still refuses.
-  const k = isAutoPark(o) && locksMode() === 'soft' ? claimConflictParts(o, tasks ?? []).hard : claimConflict(o, tasks ?? []);
+  // FORCE-READS-1: --force (the owner's word) passes a read overlap (forcedReadLines names it); a write clash still refuses.
+  const k =
+    force || (isAutoPark(o) && locksMode() === 'soft')
+      ? claimConflictParts(o, tasks ?? []).hard
+      : claimConflict(o, tasks ?? []);
   if (!k) return null;
   const why = partial
     ? 'was an idle partial merge'
@@ -1254,6 +1258,42 @@ function resumeClaimRefusal(o, tasks, now = Date.now()) {
         ? 'was marked gone (its agent stopped, so it held only its branch diff)'
         : 'held only its branch diff (shrunk: in review with no agent)';
   return `${o.id}: cannot resume: ${k.text} (it took the file while ${o.id} ${why}); resume ${o.id} once ${k.with} is done.`;
+}
+
+// ---- A forced start or resume passes read overlaps (FORCE-READS-1, owner 17.12) -----------------------------------
+// `start --force` and `resume --force` were refused only because another task read a file this one changes (or the
+// other way round). A read overlap never changes the other task's files, and the merge guard catches real drift, so with
+// --force it becomes one printed line per overlap. An owned-file clash, a shared patch, owner_db or a hotspot_patch still
+// stops the forced start exactly as before.
+
+/**
+ * The start blockers (as `blockers`), but with `force` the read-overlap conflicts are left out. Every other blocker
+ * (status, dependencies, questions, a block, a write clash) stays, so `start` keeps refusing on them.
+ * @param {{ force?: boolean }} [opts]
+ * @returns {string[]}
+ */
+function forcedBlockers(o, tasks, resolved = [], { force = false } = {}) {
+  const parts = blockerParts(o, tasks, resolved);
+  if (!force) return parts.map((h) => h.text);
+  return parts.filter((h) => !(h.type === 'conflict' && h.conflict?.type === 'reads')).map((h) => h.text);
+}
+
+/**
+ * The lines a forced start or resume prints for the read overlaps it went past: one per active task that holds its
+ * claim (as claimConflict) and whose first conflict with `o` is a read overlap. [] without `force`, and in reads.mode
+ * warn (conflictPart has no reads type then; the READS WARNING lines name them). Display only.
+ * @param {{ force?: boolean, now?: number }} [opts]
+ * @returns {string[]}
+ */
+function forcedReadLines(o, tasks, { force = false, now = Date.now() } = {}) {
+  if (!force || !o) return [];
+  const out = [];
+  for (const a of (tasks ?? []).filter((x) => x !== o && x.id !== o.id && ACTIVE.has(x.status) && !releasedNow(x, now))) {
+    const k = conflictPart(o, a);
+    if (k?.type === 'reads')
+      out.push(`READ OVERLAP ${o.id}: ${k.text}; --force went past it (a read overlap never changes ${k.with}'s files; the merge guard catches drift).`);
+  }
+  return out;
 }
 
 /**
@@ -1442,6 +1482,8 @@ module.exports = {
   isHardConflict,
   holdsReviewItem,
   resumeClaimRefusal,
+  forcedBlockers,
+  forcedReadLines,
   claimOf,
   claimShrunk,
   effectiveClaims,

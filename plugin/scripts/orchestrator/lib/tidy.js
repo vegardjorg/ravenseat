@@ -23,8 +23,9 @@
 //     task, deleted with `git branch -d`. Never the base branch, the production branch or excludeBranches.
 //   * Demo folders (names ending in -demo or -shots next to the worktrees' parent folders) are not worktrees: a list
 //     of their own, removed only with --demo --execute, by the same link rules.
-//   * Stale clean-gate copies (GOS-1, <dataFolder>/clean-gate): GOS-1 is not built yet, so this only counts what is
-//     there and never deletes it (cleanCopies). The removal belongs to GOS-1's own sweep (pid and age rules).
+//   * Clean-gate copies (GOS-1, <dataFolder>/clean-gate): tidy only counts what is there and never deletes it
+//     (cleanCopies). The removal belongs to lib/gateClean.js sweep (pid and age rules), run by every clean gate run, by
+//     doctor and by the cleanup sweep's clean-gate rule (cli/cleanupSweep.mjs).
 //   * TIDY-STALE-1: merge-state-<id>.json of a done or cancelled task and empty lock folders in the data folder
 //     (staleStateFiles), removed by execute() and the sweep. The age rule reads the newest file, not a folder's mtime
 //     (lastChangedMs).
@@ -56,6 +57,8 @@ const DEMO_NAME = /-(demo|shots)$/i;
 const SIZE_CAP = 400_000;
 /** TIDY-FAST-1: untracked files at a worktree's root that never keep a merged worktree (scan's ignoreUntracked). */
 const IGNORE_UNTRACKED = Object.freeze(['track-result.md']);
+/** The longest one git call of tidy may take (a status of a large worktree on Windows takes seconds, never minutes). */
+const GIT_TIMEOUT_MS = 120_000;
 
 /** git, read only (GIT_OPTIONAL_LOCKS=0: git status does not rewrite the index). */
 function gitIn(cwd) {
@@ -65,6 +68,8 @@ function gitIn(cwd) {
       encoding: 'utf8',
       maxBuffer: 256 << 20,
       windowsHide: true,
+      // B7-TIDY-SWEEP-SAFE: a git that hangs (a credential prompt, a held index lock) no longer holds tidy or the sweep.
+      timeout: GIT_TIMEOUT_MS,
       env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' },
     });
     // `worktree prune` (after a folder was removed): the path answers kept for this process go (lib/gitFacts.js).
@@ -153,6 +158,45 @@ function linksInside(root, skip = []) {
     }
   }
   return { links, unreadable };
+}
+
+/** Tool caches a test or build run writes into node_modules when the link is missing (vitest/vite, babel and friends). */
+const CACHE_ONLY = new Set(['.vite', '.vite-temp', '.vitest', '.cache']);
+
+/**
+ * CLEANUP-1: a real folder where a shared link belongs that holds nothing but tool caches (CACHE_ONLY) and no link at
+ * any depth (never followed). On 13.12, 14 of 30 worktrees were kept for ever as "node_modules is not a link" because a
+ * vitest run had made node_modules/.vite after the link was gone. Such a folder is no installed package tree: it is
+ * deleted with the worktree. Anything else in it (a package, a link, an unreadable folder) keeps the old refusal.
+ * B7-TIDY-SWEEP-SAFE: the one rule for tidy (removeFolderSafely) and the sweep (cleanup-worktree.mjs re-exports it).
+ */
+function cacheOnlyFolder(p) {
+  let names;
+  try {
+    if (linkType(p) !== 'folder') return false;
+    names = fs.readdirSync(p);
+  } catch {
+    return false;
+  }
+  if (!names.every((n) => CACHE_ONLY.has(n))) return false;
+  const stack = names.map((n) => path.join(p, n));
+  while (stack.length) {
+    const q = stack.pop();
+    let st;
+    try {
+      st = fs.lstatSync(q);
+    } catch {
+      return false;
+    }
+    if (st.isSymbolicLink()) return false;
+    if (!st.isDirectory()) continue;
+    try {
+      for (const n of fs.readdirSync(q)) stack.push(path.join(q, n));
+    } catch {
+      return false;
+    }
+  }
+  return true;
 }
 
 /** The size of a folder in bytes, never following links. `capped` when the walk stopped at SIZE_CAP entries. */
@@ -607,13 +651,13 @@ function removeStaleStateFiles(found) {
 }
 
 /**
- * The hook for GOS-1 (gates.runner clean, plans/gos1-clean-gate-analyse-2026-11-20.md 6.4): its copies will live in
- * <dataFolder>/clean-gate/. GOS-1 is not built, so this only counts what is there (built: false) and tidy never
- * deletes it: whether a copy is stale needs GOS-1's pid and age rules, which its own sweep will own.
+ * The clean-gate copies (GOS-1, gates.runner clean): <dataFolder>/clean-gate/. This only counts what is there and tidy
+ * never deletes it: whether a copy is stale needs its pid and age rules, which lib/gateClean.js sweep owns (run by each
+ * clean gate run, by doctor and by the cleanup sweep's clean-gate rule).
  */
 function cleanCopiesIn(dataFolder, { sizes = true } = {}) {
   const folder = dataFolder ? path.join(dataFolder, 'clean-gate') : null;
-  const out = { built: false, folder, count: 0, bytes: 0 };
+  const out = { folder, count: 0, bytes: 0 };
   if (!folder || linkType(folder) !== 'folder') return out;
   try {
     const names = fs.readdirSync(folder);
@@ -769,12 +813,32 @@ function removeWorktreeFolder(w, o) {
     const u = git(['worktree', 'unlock', w.path]);
     if (!u.ok) return { status: 'kept', reason: `git worktree unlock failed: ${String(u.error).split('\n')[0]}` };
   }
-  const r = removeFolderSafely(w.path, o.sharedLinks);
-  if (unlock && r.status !== 'removed' && fs.existsSync(w.path)) git(['worktree', 'lock', '--reason', w.agentLock, w.path]);
+  const r = removeFolderSafely(w.path, o.sharedLinks, { rename: o.renameImpl, remove: o.removeImpl });
+  // Locked again only when the folder is still there whole (removeFolderSafely moves it aside before it deletes a file,
+  // so a folder at w.path after a refusal is the untouched worktree, never a half-deleted one).
+  if (unlock && r.status !== 'removed' && fs.existsSync(w.path) && fs.existsSync(path.join(w.path, '.git')))
+    git(['worktree', 'lock', '--reason', w.agentLock, w.path]);
   return r;
 }
 
-function removeFolderSafely(folder, sharedLinks) {
+/** B7-TIDY-SWEEP-SAFE: the sibling a folder is moved to before it is deleted (same parent, so a rename, never a copy). */
+function asideName(folder) {
+  return path.join(path.dirname(folder), `.${path.basename(folder)}.tidy-${process.pid}-${Date.now().toString(36)}`);
+}
+
+/**
+ * Removes one folder by the link rules: the shared links as links, then any other link inside stops it (named), then
+ * the folder. Returns { status: 'removed' | 'skipped' | 'error', reason, leftover? }.
+ * B7-TIDY-SWEEP-SAFE (audit bolk 7, 2.5): the folder is first RENAMED to a sibling (asideName). On Windows a file held
+ * open (EBUSY, EPERM) makes that rename fail before one file is gone, so the worktree stays whole where it was; a
+ * recursive delete in place instead removed .git and the tracked files, then stopped, and left a half folder that read as
+ * "uncommitted changes" for ever. Every later refusal moves the folder back. A delete that stops part way leaves only
+ * the sibling (named in `leftover`); the worktree's own path is gone, so git worktree prune clears its record.
+ * io (tests): { rename = fs.renameSync, remove = fs.rmSync }.
+ */
+function removeFolderSafely(folder, sharedLinks, io = {}) {
+  const rename = io.rename ?? fs.renameSync;
+  const remove = io.remove ?? fs.rmSync;
   const rels = sharedLinksOf(sharedLinks);
   // Looked at before anything is touched as well, so a folder that will be skipped is left exactly as it was.
   const first = linksInside(folder, rels);
@@ -783,31 +847,48 @@ function removeFolderSafely(folder, sharedLinks) {
   for (const rel of rels) {
     const p = path.join(folder, ...rel.split('/'));
     const t = linkType(p);
-    if (t === 'folder' || t === 'file') return { status: 'skipped', reason: `${rel} is a real folder, not a link` };
+    // A real node_modules with only tool caches (CLEANUP-1) goes with the folder; anything else stays.
+    if (t === 'file' || (t === 'folder' && !cacheOnlyFolder(p))) return { status: 'skipped', reason: `${rel} is a real folder, not a link` };
   }
-  const before = targetCounts(folder, rels);
+  const aside = asideName(folder);
+  try {
+    rename(folder, aside);
+  } catch (e) {
+    return { status: 'skipped', reason: `the folder is in use (${e?.code ?? e?.message ?? e}: a program holds a file in it); nothing was deleted` };
+  }
+  /** Puts the folder back after a refusal; when that fails too, the reason says where it is. */
+  const back = (r) => {
+    try {
+      rename(aside, folder);
+      return r;
+    } catch (e) {
+      return { ...r, reason: `${r.reason}; it could not be moved back (${e?.code ?? e?.message ?? e}) and is at ${aside}`, leftover: aside };
+    }
+  };
+  const before = targetCounts(aside, rels);
   for (const rel of rels) {
-    const p = path.join(folder, ...rel.split('/'));
+    const p = path.join(aside, ...rel.split('/'));
     if (linkType(p) !== 'link') continue;
     try {
       removeLinkOnly(p);
     } catch (e) {
-      return { status: 'skipped', reason: `could not remove the link ${rel}: ${e.message}` };
+      return back({ status: 'skipped', reason: `could not remove the link ${rel}: ${e.message}` });
     }
   }
-  if (countsChanged(before)) return { status: 'error', reason: 'a link target changed while its link was removed; stopped' };
+  if (countsChanged(before)) return back({ status: 'error', reason: 'a link target changed while its link was removed; stopped' });
   // The check after the links are gone (the owner's order): any link left means the folder stays.
-  const after = linksInside(folder, []);
-  if (after.links.length) return { status: 'skipped', reason: `has another link inside: ${after.links.slice(0, 3).join(', ')}` };
-  if (after.unreadable.length) return { status: 'skipped', reason: `could not read ${after.unreadable.slice(0, 3).join(', ')}` };
+  const after = linksInside(aside, []);
+  if (after.links.length) return back({ status: 'skipped', reason: `has another link inside: ${after.links.slice(0, 3).join(', ')}` });
+  if (after.unreadable.length) return back({ status: 'skipped', reason: `could not read ${after.unreadable.slice(0, 3).join(', ')}` });
   try {
     // No link is left inside, so nothing here can be followed. No shell.
-    fs.rmSync(folder, { recursive: true, force: true, maxRetries: 3, retryDelay: 200 });
+    remove(aside, { recursive: true, force: true, maxRetries: 3, retryDelay: 200 });
   } catch {
     // checked below
   }
   if (countsChanged(before)) return { status: 'error', reason: 'a link target changed during the delete; stopped' };
-  if (fs.existsSync(folder)) return { status: 'skipped', reason: 'the folder is left (a file held open by a program?)' };
+  if (fs.existsSync(aside))
+    return { status: 'removed', reason: `removed; a part is left in ${aside} (a file held open by a program?)`, leftover: aside };
   return { status: 'removed', reason: 'removed' };
 }
 
@@ -1323,6 +1404,7 @@ module.exports = {
   batchStateLine,
   parseWorktrees,
   linksInside,
+  cacheOnlyFolder,
   folderSize,
   sizeText,
   sharedLinksOf,

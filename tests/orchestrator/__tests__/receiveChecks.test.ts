@@ -13,6 +13,7 @@
 import { afterAll, afterEach, describe, expect, it } from 'vitest';
 import { copyRepo } from './fixtures/gitTemplate';
 import { cleanEnv, runNode } from './helpers/runNode';
+import { OK_GATE, project as surfaceProject, registerTempCleanup } from './helpers/gitSurfaceProject';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -122,6 +123,23 @@ function project(taskExtra: Record<string, unknown> = {}, configExtra: Record<st
   };
   return { folder, repo, worktree, scratch, g, run, find, report, worktrees, detachAndRemove, env };
 }
+
+registerTempCleanup();
+
+// B7-SETTINGS-PRUNE-PERMS (audit 2.4): receive's outsideCliLines (cli/merge/receiveChecks.mjs) checked only weakened
+// rows, so a tracks.launch command written into queue.config.json by hand went unseen. One receive in a temp project.
+describe('receive: a command key changed outside the CLI', () => {
+  it('names tracks.launch in a CONFIG CHANGED line and logs one config-changed-outside-cli row', () => {
+    const p = surfaceProject({ gates: { quick: [OK_GATE] }, tracks: { launch: ['node', 'launch.mjs'] } });
+    const r = p.run(['receive', 'A']);
+    const lines = r.all.split(/\r?\n/);
+    expect(lines.some((l) => /^CONFIG CHANGED OUTSIDE THE CLI: .*tracks\.launch/.test(l)), r.all).toBe(true);
+    const rows = fs.readFileSync(p.env.QUEUE_TIME_LOG as string, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
+    const logged = rows.filter((x) => x.event === 'config-changed-outside-cli' && x.key === 'tracks.launch');
+    expect(logged).toHaveLength(1);
+    expect(logged[0].to).toEqual(['node', 'launch.mjs']);
+  }, 60_000);
+});
 
 describe('receive: a delivered branch held by no worktree (FR-29)', () => {
   it('adds a worktree for the branch, runs prepare-track there, and receives without hand steps', () => {

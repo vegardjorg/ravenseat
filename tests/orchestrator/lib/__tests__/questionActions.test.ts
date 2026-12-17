@@ -26,7 +26,48 @@ const QA = require('../../../../plugin/scripts/orchestrator/lib/questionActions.
     add: string[];
     refused: { path: string; reason: string }[];
   };
+  ungrantedFiles: (queue: unknown, id: string) => { question: string; answered: boolean; choice: string | null; option: number; files: string[] }[];
+  answerRefusal: (id: string, pending: unknown[], o?: { cli?: string }) => string | null;
 };
+
+// FR-63: resume --answer refuses while a question that grants files to the task has not put them in owned_files.
+describe('ungrantedFiles and answerRefusal (FR-63)', () => {
+  const question = {
+    'Q-OF1-FILES': {
+      text: 'Add them?',
+      choices: ['Add both files', 'Keep as is'],
+      actions: { 'Add both files': { task: 'OF-1', addFiles: ['src/b.js', 'src/d.js'] } },
+    },
+    'Q-OTHER': { text: 'Other?', choices: ['Yes'], actions: { Yes: { task: 'OF-2', addFiles: ['src/z.js'] } } },
+  };
+  const queueWith = (owned: string[], answer: string | null) => ({
+    tasks: [{ id: 'OF-1', status: 'review', owned_files: owned }],
+    question,
+    resolutions: answer == null ? {} : { 'Q-OF1-FILES': { answer } },
+  });
+
+  it('a yes whose files are not owned yet is pending, with only the missing files', () => {
+    const p = QA.ungrantedFiles(queueWith(['src/a.js', 'src/b.js'], 'Add both files (note: ok)'), 'OF-1');
+    expect(p).toEqual([{ question: 'Q-OF1-FILES', answered: true, choice: 'Add both files', option: 1, files: ['src/d.js'] }]);
+    const line = QA.answerRefusal('OF-1', p, { cli: 'rs' }) ?? '';
+    expect(line).toMatch(/OF-1: resume --answer refused/);
+    expect(line).toContain('rs edit OF-1 --add-files src/d.js --by owner');
+  });
+
+  it('an open file question is pending, and the way out is resolve with the granting choice', () => {
+    const p = QA.ungrantedFiles(queueWith(['src/a.js'], null), 'OF-1');
+    expect(p).toEqual([{ question: 'Q-OF1-FILES', answered: false, choice: null, option: 1, files: ['src/b.js', 'src/d.js'] }]);
+    expect(QA.answerRefusal('OF-1', p, { cli: 'rs' })).toContain('rs resolve Q-OF1-FILES --choice 1 --by owner');
+  });
+
+  it('nothing pending: files already owned, a no, another task, or no question', () => {
+    expect(QA.ungrantedFiles(queueWith(['src/b.js', 'src/d.js'], 'Add both files'), 'OF-1')).toEqual([]);
+    expect(QA.ungrantedFiles(queueWith([], 'Keep as is'), 'OF-1')).toEqual([]);
+    expect(QA.ungrantedFiles(queueWith([], 'Add both files'), 'OF-3')).toEqual([]);
+    expect(QA.ungrantedFiles({ tasks: [] }, 'OF-1')).toEqual([]);
+    expect(QA.answerRefusal('OF-1', [])).toBeNull();
+  });
+});
 
 type Task = { id: string; status: string; owned_files?: string[]; remarks?: string[]; class?: string; title?: string };
 type Queue = {

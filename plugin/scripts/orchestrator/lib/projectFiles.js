@@ -311,7 +311,9 @@ function staleStatusLines(pluginRoot, target) {
       continue;
     }
     const m = command.replace(/\\/g, '/').match(new RegExp(`/(?:${PLUGIN_NAMES.join('|')})/([^/]+)/scripts/orchestrator/statusline\\.mjs`));
-    if (m && m[1] !== version) out.push({ file, version: m[1] });
+    // Only a version folder counts (B7-UPGRADE-HOOKS, audit 2.3): a clone named ravenseat/ runs
+    // .../ravenseat/plugin/scripts/orchestrator/statusline.mjs, which read as version "plugin" and warned forever.
+    if (m && m[1] !== version && require('./queueUpdate.js').parse(m[1])) out.push({ file, version: m[1] });
   }
   return out;
 }

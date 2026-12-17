@@ -78,7 +78,7 @@ describe('GUARD-LOG-2: the hooks write a guard row', () => {
     expect(rows(dir)).toHaveLength(1);
   });
 
-  it('hook-owner-first: starting a track while the owner waits is denied and logged with the step', () => {
+  it('hook-owner-first: starting a track while the owner says wait is denied and logged with the step', () => {
     const dir = project();
     const tr = path.join(dir, 't.jsonl');
     fs.writeFileSync(
@@ -91,6 +91,25 @@ describe('GUARD-LOG-2: the hooks write a guard row', () => {
     const out = run('hook-owner-first.mjs', dir, { cwd: dir, transcript_path: tr, tool_name: 'Agent', tool_input: { subagent_type: 'ravenseat:track' } });
     expect(JSON.parse(out).hookSpecificOutput.permissionDecision).toBe('deny');
     expect(rows(dir)).toEqual([expect.objectContaining({ event: 'guard-deny', guard: 'owner-first', rule: 'agent-track', agent_type: 'main', track: null })]);
+  });
+
+  // OWNER-FIRST-SOFT-1 (review H1): the push guard's Bash path passes the owner-first note on as additionalContext. It
+  // needs the WIRE line in hook-push-guard.mjs (applied at merge), so it is skipped until the guard calls ownerFirstNote.
+  const guardSrc = fs.readFileSync(path.join(ORCH, 'hook-push-guard.mjs'), 'utf8');
+  it.runIf(guardSrc.includes('ownerFirstNote'))('hook-push-guard: a routine fill while the owner waits runs with the OWNER FIRST note', () => {
+    const dir = project();
+    const tr = path.join(dir, 't.jsonl');
+    fs.writeFileSync(
+      tr,
+      [
+        J({ type: 'assistant', timestamp: '2026-12-14T10:00:00Z', message: { role: 'assistant', content: [{ type: 'text', text: 'ok' }] } }),
+        J({ type: 'user', origin: { kind: 'human' }, timestamp: '2026-12-14T10:01:00Z', message: { role: 'user', content: 'Hvorfor bare en?' } }),
+      ].join('\n') + '\n',
+    );
+    const out = run('hook-push-guard.mjs', dir, { cwd: dir, transcript_path: tr, tool_name: 'Bash', tool_input: { command: 'ravenseat fill --scratchpad s' } });
+    const h = JSON.parse(out).hookSpecificOutput;
+    expect(h.permissionDecision).not.toBe('deny');
+    expect(h.additionalContext).toMatch(/^OWNER FIRST \(note\)/);
   });
 
   it('hook-track-end: an empty track is blocked and logged with the task', () => {

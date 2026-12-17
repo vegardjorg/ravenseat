@@ -726,8 +726,27 @@ function chatWordMark({ mark = null, decision, tip, now = Date.now() }) {
 function chatWordLine(word, cli = 'ravenseat') {
   const t = Date.parse(word?.at ?? '');
   const when = Number.isFinite(t) ? `${new Date(t).toISOString().slice(0, 16).replace('T', ' ')} UTC` : 'time unknown';
-  return `I pushed on your chat word "${word?.line ?? 'push'}" (${when}) by default (push.chatWord on). To change it: ${cli} settings set push.chatWord off (every push asks again).`;
+  return (
+    `I pushed on your chat word "${word?.line ?? 'push'}" (${when}) by default (push.chatWord on). ${CHAT_WORD_INTENT} ` +
+    `To change it: ${cli} settings set push.chatWord off (every push asks again).`
+  );
 }
+
+/**
+ * PUSH-CHAT-2 (review M2): the sentence the model reads with the chat-word line. The code checks a fact only; the
+ * owner's intent is the model's call (owner 17.12), so the model is told that, and that the re-push cover outlasts
+ * newer lines.
+ */
+const CHAT_WORD_INTENT =
+  'The code only checks that your newest owner line holds the word push; the model judges what you meant (a condition, ' +
+  '"ingen push", "push on green", "wait") before it pushes, and a stop line from you after a push also holds CI-fix re-pushes.';
+
+/**
+ * PUSH-CHAT-2 (review L1): the line when the use of the word could not be recorded (after one retry). This push goes on
+ * (the owner's word is still the newest line), but the re-push cover is not recorded, so a later re-push after a newer
+ * line of the owner's asks.
+ */
+const CHAT_WORD_UNRECORDED = 'The use of your chat "push" could not be recorded, so the CI-fix re-push cover is off: a later re-push after a newer line of yours asks.';
 
 /**
  * The state after a decision: the word recorded with the tip (skip), or spent (spend). `wordOffset` is the byte offset
@@ -804,8 +823,9 @@ function wordRowAt(fs, file, offset, size, active) {
  * the time log's tail. Never throws: any error, a missing transcript or folder asks (fail closed).
  * @param {{ cfg: object, transcript?: string|null, folder?: string|null, tip?: string|null, timeLog?: string|null,
  *   now?: number, cli?: string, fsImpl?: object }} x
- * @returns {{ skip: true, line: string, commit: () => boolean } | { skip: false, why: string }} `commit` records the
- *   use (call it only when the push goes on) and says whether that worked; when not, the question must be asked.
+ * @returns {{ skip: true, line: string, commit: () => true|string } | { skip: false, why: string }} `commit` records the
+ *   use (call it only when the push goes on): true when recorded; after a failed write and one retry, the line to print
+ *   (the push goes on, the re-push cover is not recorded). Anything else: ask.
  */
 function chatWordCheck({ cfg, transcript = null, folder = null, tip = null, timeLog = null, now = Date.now(), cli = 'ravenseat', fsImpl = null }) {
   if (!chatWordOn(cfg)) return { skip: false, why: 'push.chatWord is off' };
@@ -876,14 +896,20 @@ function chatWordCheck({ cfg, transcript = null, folder = null, tip = null, time
     // hook calls only when the push goes on with no other question or deny, so an asked or refused push uses nothing.
     if (decision.spend) write();
     if (!decision.skip) return { skip: false, why: decision.why };
-    // Fix round 2 L1: true only when the use is recorded; the hook asks the owner question when it is not.
+    // PUSH-CHAT-2 (review L1): true when the use is recorded. A failed write (EBUSY or EPERM on Windows) is tried once
+    // more; when it fails again the push still goes on (the word is the owner's newest line), and commit returns the one
+    // line to print (CHAT_WORD_UNRECORDED): with no marker, a later re-push after a newer owner line asks. The hook treats
+    // any answer but true and a string as a failure and asks (fail closed).
     const commit = () => {
-      try {
-        write();
-        return true;
-      } catch {
-        return false; // error-ignored: reported to the caller, which then asks
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        try {
+          write();
+          return true;
+        } catch {
+          // error-ignored: tried once more, then reported to the caller as the unrecorded line
+        }
       }
+      return CHAT_WORD_UNRECORDED;
     };
     return { skip: true, line: chatWordLine(decision.word, cli), commit };
   } catch (e) {
@@ -936,4 +962,6 @@ module.exports = {
   chatWordNext,
   chatWordLine,
   chatWordCheck,
+  CHAT_WORD_INTENT,
+  CHAT_WORD_UNRECORDED,
 };

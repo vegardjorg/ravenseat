@@ -12,7 +12,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { basename, dirname, join } from 'path';
 // @ts-expect-error: plain ESM script without types
-import { denyRecordFile, fillConfigFromProject, gitPrechecks, gitWouldCommit, mergeSettings, PLUGIN_ROOT, PLUGIN_SOURCE_NOTE, refreshCopies, removeRetiredHooks, RETIRED_HOOKS, settingsChoice, setupProject, setupRecordFile } from '../../../plugin/scripts/orchestrator/setup.mjs';
+import { denyRecordFile, fillConfigFromProject, gitPrechecks, gitWouldCommit, mergeSettings, PLUGIN_ROOT, PLUGIN_SOURCE_NOTE, refreshCopies, refreshStatusLine, removeLocalHookDuplicates, removeRetiredHooks, RETIRED_HOOKS, settingsChoice, setupProject, setupRecordFile } from '../../../plugin/scripts/orchestrator/setup.mjs';
 import { cleanEnv } from './helpers/runNode';
 import * as PB from '../../../plugin/scripts/orchestrator/lib/pushBatch';
 
@@ -301,6 +301,142 @@ describe('setup.mjs mergeSettings', () => {
     expect(read().statusLine).toEqual({ type: 'command', command: 'my-line.sh' });
     expect(existsSync(localFile())).toBe(false);
   });
+
+  // B7-UPGRADE-HOOKS (audit 2.2): the shipped hooks with one older detail, so that detail is the only change.
+  const shippedHooks = (): Settings['hooks'] => JSON.parse(readFileSync(join(PLUGIN_ROOT, 'settings.queue.json'), 'utf8')).hooks;
+  const groupOf = (s: Settings, script: string) => s.hooks.PreToolUse.find((g) => g.hooks.some((h) => line(h).includes(script)));
+
+  it('a guard timeout raise alone is written to .claude/settings.json (not only printed)', () => {
+    mkdirSync(join(target, '.claude'));
+    const hooks = shippedHooks();
+    const push = groupOf({ hooks }, 'hook-push-guard.mjs')?.hooks[0] as Hook;
+    push.timeout = 10;
+    writeFileSync(settingsFile(), JSON.stringify({ hooks }));
+    const notes = mergeSettings(target, { hooks: true }).join('\n');
+    expect(notes).toContain('guard timeout 10 s to 30 s: hook-push-guard.mjs');
+    expect(groupOf(read(), 'hook-push-guard.mjs')?.hooks[0].timeout).toBe(30);
+  });
+
+  it('a widened shipped matcher reaches a queue hook group of an older install; a group with your own hooks keeps its matcher', () => {
+    mkdirSync(join(target, '.claude'));
+    const hooks = shippedHooks();
+    const shipped = { push: groupOf({ hooks }, 'hook-push-guard.mjs')?.matcher, write: groupOf({ hooks }, 'hook-write-guard.mjs')?.matcher };
+    (groupOf({ hooks }, 'hook-push-guard.mjs') as { matcher?: string }).matcher = 'Bash';
+    const write = groupOf({ hooks }, 'hook-write-guard.mjs') as { matcher?: string; hooks: Hook[] };
+    write.matcher = 'Write|Edit';
+    const own = { type: 'command', command: 'node tools/my-hook.mjs' };
+    write.hooks.push(own);
+    writeFileSync(settingsFile(), JSON.stringify({ hooks }));
+    const notes = mergeSettings(target, { hooks: true }).join('\n');
+    expect(notes).toContain(`hook PreToolUse matcher Bash to ${shipped.push}: hook-push-guard.mjs`);
+    expect(notes).toContain('hook PreToolUse matcher kept (Write|Edit; the group also holds hooks of your own');
+    expect(groupOf(read(), 'hook-push-guard.mjs')?.matcher).toBe(shipped.push);
+    expect(groupOf(read(), 'hook-write-guard.mjs')?.matcher).toBe('Write|Edit');
+    expect(shipped.write).not.toBe('Write|Edit');
+    // A second run changes nothing.
+    const before = readFileSync(settingsFile(), 'utf8');
+    expect(mergeSettings(target, { hooks: true }).join('\n')).not.toContain('to Bash');
+    expect(readFileSync(settingsFile(), 'utf8')).toBe(before);
+  });
+
+  // B7-UPGRADE-HOOKS (audit 2.3): a Windows path in the status line is still ours, so it is refreshed, not "kept".
+  it('statusLine: a backslash path to an old plugin is refreshed, not kept as your own', () => {
+    mkdirSync(join(target, '.claude'));
+    writeFileSync(localFile(), JSON.stringify({ statusLine: { type: 'command', command: 'node "C:\\old\\ravenseat\\1.0.0\\scripts\\orchestrator\\statusline.mjs"' } }));
+    const notes = mergeSettings(target, { keys: true }).join('\n');
+    expect(notes).not.toContain('kept your own');
+    expect(readLocal().statusLine.command).toBe(pluginCommand);
+  });
+
+  it('refreshStatusLine (setup --record): a stale queue status line gets this plugin`s command; your own and a current one stay', () => {
+    mkdirSync(join(target, '.claude'));
+    expect(refreshStatusLine(target)).toEqual([]);
+    writeFileSync(localFile(), JSON.stringify({ permissions: { allow: ['Bash(ls)'] }, statusLine: { type: 'command', command: 'node "/old/ravenseat/1.0.0/scripts/orchestrator/statusline.mjs"', padding: 1 } }));
+    expect(refreshStatusLine(target, { dry: true }).join('\n')).toContain('would be refreshed');
+    expect(readLocal().statusLine.command).toContain('/old/');
+    expect(refreshStatusLine(target).join('\n')).toContain('statusLine refreshed');
+    expect(readLocal()).toEqual({ permissions: { allow: ['Bash(ls)'] }, statusLine: { type: 'command', command: pluginCommand, padding: 1 } });
+    expect(refreshStatusLine(target)).toEqual([]);
+    writeFileSync(localFile(), JSON.stringify({ statusLine: { type: 'command', command: 'my-line.sh' } }));
+    expect(refreshStatusLine(target)).toEqual([]);
+    writeFileSync(settingsFile(), JSON.stringify({ statusLine: { type: 'command', command: 'node "/old/ravenseat/1.0.0/scripts/orchestrator/statusline.mjs"' } }));
+    expect(refreshStatusLine(target).join('\n')).toContain('run ravenseat setup --settings');
+    expect(read().statusLine.command).toContain('/old/');
+  });
+
+  // Review M3: refreshStatusLine follows staleStatusLines (the banner's test), so a clone or a pinned copy stays.
+  it('refreshStatusLine leaves a clone or pinned-copy status line alone (not stale for the banner)', () => {
+    mkdirSync(join(target, '.claude'));
+    for (const command of ['node "/home/u/src/ravenseat/plugin/scripts/orchestrator/statusline.mjs"', 'node "C:\\pins\\ravenseat\\plugin\\scripts\\orchestrator\\statusline.mjs"', 'node "/somewhere/scripts/orchestrator/statusline.mjs"']) {
+      writeFileSync(localFile(), JSON.stringify({ statusLine: { type: 'command', command } }));
+      expect(refreshStatusLine(target)).toEqual([]);
+      expect(readLocal().statusLine.command).toBe(command);
+    }
+  });
+});
+
+// B7-UPGRADE-HOOKS (audit 1.1): a project moved from the vendored install to the plugin kept its queue hooks in
+// .claude/settings*.json, so every hook ran twice. setup --settings in a plugin install takes them out.
+describe('setup.mjs --settings removes local queue hooks the plugin already runs', () => {
+  let target: string;
+  let home: string;
+  const before = process.env.QUEUE_FOLDER;
+  beforeEach(() => {
+    target = mkdtempSync(join(tmpdir(), 'queue-setup-dup-'));
+    home = mkdtempSync(join(tmpdir(), 'queue-setup-home-'));
+    delete process.env.QUEUE_FOLDER;
+  });
+  afterEach(() => {
+    rmSync(target, { recursive: true, force: true });
+    rmSync(home, { recursive: true, force: true });
+    if (before === undefined) delete process.env.QUEUE_FOLDER;
+    else process.env.QUEUE_FOLDER = before;
+  });
+  const q = (script: string) => ({ type: 'command', command: 'node', args: [`\${CLAUDE_PROJECT_DIR}/scripts/orchestrator/${script}`] });
+
+  it('takes them out of both project files, keeps the project`s own hooks, and only names the user file', () => {
+    const own = { type: 'command', command: 'node "$CLAUDE_PROJECT_DIR/scripts/friction-open.mjs" --hook' };
+    mkdirSync(join(target, '.claude'));
+    const shared = join(target, '.claude', 'settings.json');
+    const local = join(target, '.claude', 'settings.local.json');
+    const user = join(home, '.claude', 'settings.json');
+    writeFileSync(shared, JSON.stringify({ hooks: { PreToolUse: [{ matcher: 'Bash|PowerShell|Monitor', hooks: [q('hook-push-guard.mjs')] }], PostToolUse: [{ matcher: 'Bash', hooks: [own] }] } }));
+    writeFileSync(local, JSON.stringify({ hooks: { SubagentStop: [{ matcher: '*', hooks: [q('hook-time.mjs'), q('hook-track-end.mjs')] }] } }));
+    mkdirSync(dirname(user));
+    const userText = JSON.stringify({ hooks: { SessionEnd: [{ hooks: [q('hook-session-end.mjs')] }] } });
+    writeFileSync(user, userText);
+
+    const dry = removeLocalHookDuplicates(target, { dry: true, home, env: {} }).join('\n');
+    expect(dry).toContain('.claude/settings.json: would remove local queue hook(s) the plugin already runs: PreToolUse hook-push-guard.mjs');
+    expect(readFileSync(shared, 'utf8')).toContain('hook-push-guard.mjs');
+
+    const log = setupProject({ target, settings: true, home, env: {} });
+    const notes = log.notes.join('\n');
+    expect(notes).toContain('.claude/settings.json: removed local queue hook(s) the plugin already runs: PreToolUse hook-push-guard.mjs');
+    expect(notes).toContain('.claude/settings.local.json: removed local queue hook(s) the plugin already runs: SubagentStop hook-time.mjs, SubagentStop hook-track-end.mjs');
+    expect(notes).toContain('~/.claude/settings.json runs queue hook(s) the plugin already runs (SessionEnd hook-session-end.mjs)');
+    const after = JSON.parse(readFileSync(shared, 'utf8'));
+    expect(after.hooks).toEqual({ PostToolUse: [{ matcher: 'Bash', hooks: [own] }] });
+    expect(JSON.parse(readFileSync(local, 'utf8')).hooks).toBeUndefined();
+    // The user's own file is never changed.
+    expect(readFileSync(user, 'utf8')).toBe(userText);
+    // A second run finds nothing in the project files.
+    expect(removeLocalHookDuplicates(target, { home, env: {} }).join('\n')).not.toContain('removed');
+  });
+
+  // Review M1: a vendored-copy setup (setupProject with settings and hooks) writes the queue hooks itself, so the
+  // project's own scripts/orchestrator/hook-*.mjs entries stay (the `settings && !o.hooks` guard).
+  it('a vendored-copy setup (settings and hooks) keeps the project`s hook-*.mjs entries', () => {
+    mkdirSync(join(target, '.claude'));
+    const shared = join(target, '.claude', 'settings.json');
+    const local = join(target, '.claude', 'settings.local.json');
+    writeFileSync(shared, JSON.stringify({ hooks: { PreToolUse: [{ matcher: 'Bash|PowerShell|Monitor', hooks: [q('hook-push-guard.mjs')] }] } }));
+    writeFileSync(local, JSON.stringify({ hooks: { SubagentStop: [{ matcher: '*', hooks: [q('hook-time.mjs')] }] } }));
+    const notes = setupProject({ target, settings: true, hooks: true, home, env: {} }).notes.join('\n');
+    expect(notes).not.toContain('local queue hook(s) the plugin already runs');
+    expect(readFileSync(shared, 'utf8')).toContain('scripts/orchestrator/hook-push-guard.mjs');
+    expect(readFileSync(local, 'utf8')).toContain('scripts/orchestrator/hook-time.mjs');
+  });
 });
 
 describe('setup.mjs records the plugin version it set up (for the setup notice on the board)', () => {
@@ -326,7 +462,7 @@ describe('setup.mjs records the plugin version it set up (for the setup notice o
 
   // IN-13 #1: a setup done in the chat (/ravenseat:setup) records itself with `ravenseat setup --record`, which writes
   // setup.json and nothing else: no settings file, no config, no .gitignore, no copies.
-  it('--record writes only setup.json with the running version and touches no settings file', () => {
+  it('--record writes only setup.json with the running version and touches no settings file without a stale status line', () => {
     mkdirSync(join(target, '.claude'));
     const settings = join(target, '.claude', 'settings.json');
     writeFileSync(settings, '{ "own": 1 }\n');
@@ -341,6 +477,21 @@ describe('setup.mjs records the plugin version it set up (for the setup notice o
     expect(readFileSync(settings, 'utf8')).toBe('{ "own": 1 }\n');
     expect(existsSync(join(target, '.claude', 'settings.local.json'))).toBe(false);
     for (const f of ['queue.config.json', '.gitignore', 'CLAUDE.queue.md', 'docs']) expect(existsSync(join(target, f))).toBe(false);
+  });
+
+  // Review M2: --record calls refreshStatusLine; --record --dry only says what it would do.
+  it('--record rewrites a stale queue status line in settings.local.json; --record --dry leaves it', () => {
+    mkdirSync(join(target, '.claude'));
+    const local = join(target, '.claude', 'settings.local.json');
+    const old = 'node "/old/ravenseat/1.0.0/scripts/orchestrator/statusline.mjs"';
+    writeFileSync(local, JSON.stringify({ statusLine: { type: 'command', command: old } }));
+    const setupScript = join(PLUGIN_ROOT, 'scripts', 'orchestrator', 'setup.mjs');
+    const dry = execFileSync(process.execPath, [setupScript, '--record', '--dry', '--target', target], { encoding: 'utf8', env: cleanEnv() });
+    expect(dry).toContain('statusLine would be refreshed');
+    expect(JSON.parse(readFileSync(local, 'utf8')).statusLine.command).toBe(old);
+    const out = execFileSync(process.execPath, [setupScript, '--record', '--target', target], { encoding: 'utf8', env: cleanEnv() });
+    expect(out).toContain('statusLine refreshed');
+    expect(JSON.parse(readFileSync(local, 'utf8')).statusLine.command).toBe(`node "${join(PLUGIN_ROOT, 'scripts', 'orchestrator', 'statusline.mjs').split('\\').join('/')}"`);
   });
 
   it('--record with another write flag is refused (it records, nothing else)', () => {
@@ -503,6 +654,7 @@ describe('setup.mjs --ci: the GitHub Actions template (opt-in, never over an exi
     expect(log.notes.join(' | ')).toMatch(/\.github\/workflows\/ravenseat-gates\.yml: written \(runs gates\.quick on push to develop/);
     expect(text).toMatch(/branches: \[develop\]/);
     expect(text).not.toContain('__BASE_BRANCH__');
+    expect(text).not.toContain('__CONFIG_FILE__');
     expect(text).toMatch(/jq -r '\(\.gates\.quick \/\/ \[\]\)\[\]' queue\.config\.json/);
     // Every action is pinned to a full commit SHA, with the version as a comment.
     expect(text).toMatch(/# - uses: actions\/setup-node@[0-9a-f]{40} # v4/);
@@ -969,6 +1121,21 @@ describe('setup.mjs --root .ravenseat (the one-folder layout)', () => {
 
   it('refuses another folder name', () => {
     expect(() => setupProject({ target, root: 'elsewhere' })).toThrow(/--root .*\.ravenseat/);
+  });
+
+  it('B8-4: --ci writes a workflow that reads .ravenseat/queue.config.json, the file setup wrote', () => {
+    const config = process.env.QUEUE_CONFIG;
+    delete process.env.QUEUE_CONFIG;
+    try {
+      setupProject({ target, root: '.ravenseat', ci: true });
+      const text = readFileSync(join(target, '.github', 'workflows', 'ravenseat-gates.yml'), 'utf8');
+      expect(existsSync(folder('queue.config.json'))).toBe(true);
+      expect(text).toMatch(/jq -r '\(\.gates\.quick \/\/ \[\]\)\[\]' \.ravenseat\/queue\.config\.json /);
+      expect(text).not.toContain('__CONFIG_FILE__');
+      expect(text).not.toMatch(/\]' queue\.config\.json/);
+    } finally {
+      if (config !== undefined) process.env.QUEUE_CONFIG = config;
+    }
   });
 });
 

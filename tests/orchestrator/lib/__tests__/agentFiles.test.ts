@@ -78,6 +78,19 @@ describe('the agent files', () => {
     expect(s).toMatch(/never start other agents/i);
   });
 
+  // B8-1: the documented FINDINGS line in the parallel-wave reference has no deferrable= either.
+  it('review-and-fix-rounds.md documents the FINDINGS line without deferrable=', () => {
+    const ref = path.resolve(DIR, '..', 'skills', 'parallel-wave', 'references', 'review-and-fix-rounds.md');
+    expect(fs.readFileSync(ref, 'utf8')).not.toContain('deferrable=');
+  });
+
+  // B8-1: in reviewer-area "class" is only the failure class; the one-off/repeatable/architecture split is the kind.
+  it('reviewer-area names the one-off/repeatable/architecture split the finding kinds', () => {
+    const s = read('reviewer-area.md');
+    expect(s).toContain('## The finding kinds');
+    expect(s).not.toContain('## The classes');
+  });
+
   // REVIEW-TEXT-1: a suspicion with no ground is dropped only when disproved, never lowered one level; missing evidence
   // keeps the Unverified line and the severity. reviewer-light keeps its own pre-existing rule.
   it.each(reviewers)('%s keeps no "lower it one level" rule for an unfounded finding', (f) => {

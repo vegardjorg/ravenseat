@@ -168,6 +168,7 @@ function parseFindings(text, { reviewer = null, classes } = {}) {
     ...f.counts,
     deferrable: f.deferrable,
     ...(f.note ? { note: f.note } : {}),
+    ...(f.countNote ? { countNote: f.countNote } : {}),
     ...(reviewer ? { reviewer } : {}),
   };
 }
@@ -186,7 +187,7 @@ function reportFindings(text, { reviewer = null, round = null, classes } = {}) {
   // An old report keeps its own deferrable= list; a new one derives it from the marks.
   const deferrable = f.lines ? f.deferrable : (head?.deferrable ?? []);
   // line: the reviewer's own counts line (null when it wrote only FINDING lines); lines: how many FINDING lines.
-  return { reviewer, round, line: head?.line ?? null, lines: f.lines, counts: f.counts, items: f.items, deferrable, note: f.note };
+  return { reviewer, round, line: head?.line ?? null, lines: f.lines, counts: f.counts, items: f.items, deferrable, note: f.note, countNote: f.countNote ?? null };
 }
 
 /**

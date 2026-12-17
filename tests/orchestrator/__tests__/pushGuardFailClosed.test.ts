@@ -40,12 +40,12 @@ function brokenHook(broken: string | null, files: Record<string, string> = {}) {
   const configFile = path.join(project, 'queue.config.json');
   fs.writeFileSync(configFile, JSON.stringify({ baseBranch: 'main' }));
   const env = { ...process.env, QUEUE_FOLDER: data, QUEUE_CONFIG: configFile, QUEUE_ROOT: project, QUEUE_GIT: project };
-  return (command: string) => {
+  return (command: string, extra: Record<string, unknown> = {}) => {
     const r = spawnSync(process.execPath, [path.join(scripts, 'hook-push-guard.mjs')], {
       cwd: project,
       env,
       encoding: 'utf8',
-      input: JSON.stringify({ tool_input: { command }, cwd: project }),
+      input: JSON.stringify({ tool_input: { command }, cwd: project, ...extra }),
     });
     return { code: r.status, out: r.stdout ? JSON.parse(r.stdout).hookSpecificOutput : null, error: r.stderr };
   };
@@ -70,6 +70,13 @@ describe.each([
 
   it('denies a branch delete', () => {
     expect(hook('git push origin --delete feature').out?.permissionDecision).toBe('deny');
+  });
+
+  // PUSHGUARD-LAZY-1: lib/pushGuard.js now loads on first use, inside decideShell; a disguised forced push still stops.
+  it('denies a disguised forced push (git -c, an env prefix, after a read)', () => {
+    expect(hook('git -c x=y push --force origin main').out?.permissionDecision).toBe('deny');
+    expect(hook('FOO=1 git push -f origin main').out?.permissionDecision).toBe('deny');
+    expect(hook('git status && git push origin +main').out?.permissionDecision).toBe('deny');
   });
 
   it('lets an ordinary command through (fails open)', () => {
@@ -109,5 +116,42 @@ describe.each([
   it('lets an ordinary command and a plain push through (fails open)', () => {
     expect(hook('git status').out).toBeNull();
     expect(hook('git push origin main').out).toBeNull();
+  });
+});
+
+// PUSHGUARD-LAZY-1: the modules the decision loads on first use (lib/awayMode.js and lib/approvalAsk.js, read for every
+// shell line). A load error there is the same internal error as one at the top: the forced push and the disguised
+// forced push are denied, with the reason, and nothing is let through silently in their place.
+describe.each([['awayMode.js'], ['approvalAsk.js']])('push guard when the lazily loaded lib/%s does not load', (file) => {
+  const hook = brokenHook(null, { [file]: NO_LOAD });
+
+  it('denies a forced push and a disguised one, with the reason', () => {
+    for (const line of ['git push --force origin main', 'git -c x=y push --force origin main', 'FOO=1 git push origin --delete feature']) {
+      const r = hook(line);
+      expect(r.code).toBe(0);
+      expect(r.out?.permissionDecision).toBe('deny');
+      expect(r.out?.permissionDecisionReason).toMatch(/internal error \(broken on load\)/);
+    }
+  });
+
+  it('lets an ordinary command through (fails open, as for any internal error)', () => {
+    expect(hook('git status').out).toBeNull();
+  });
+});
+
+// KS-S38 (cicd-RV64, review L1/L2): lib/pushGuard.js is the module PUSHGUARD-LAZY-1 made lazy, and a queue agent is the
+// payload the push rules are strictest for. With it broken, a track agent's forced push, disguised forced push and
+// branch delete are still denied with the internal error reason.
+describe('push guard when the lazily loaded lib/pushGuard.js does not load, for a track agent', () => {
+  const hook = brokenHook(NO_LOAD);
+  const TRACK = { agent_type: 'ravenseat:track', agent_id: 'a-track', tool_name: 'Bash' };
+
+  it('denies a forced push, a disguised one and a branch delete, with the reason', () => {
+    for (const line of ['git push --force origin main', 'git -c x=y push --force origin main', 'FOO=1 git push origin --delete feature']) {
+      const r = hook(line, TRACK);
+      expect(r.code).toBe(0);
+      expect(r.out?.permissionDecision).toBe('deny');
+      expect(r.out?.permissionDecisionReason).toMatch(/internal error \(broken on load\)/);
+    }
   });
 });

@@ -30,7 +30,9 @@
 //   - gates.clean.include: ignored files copied in from the worktree (an .env.test). Never an absolute path, .., .git,
 //     a key file or an env file other than .env.test, .env.testing or .env.ci: the gate's environment is scrubbed of
 //     secrets (lib/gateEnv.js), and a file must not carry them back in.
-//   - removed when the run ends (process exit, also after a red run unless gates.clean.keepOnRed): each recorded link is
+//   - removed when the run ends (process exit) after a green run. GATE-LOGS-TIDY-1 (owner 17.12): a red run's copy is
+//     kept so it can be read, and the next clean run's sweep removes it (runSweepHours 0), so only the newest red copy
+//     stays; with gates.clean.keepOnRed red copies stay until gates.clean.sweepAfterHours. Removal: each recorded link is
 //     removed as a link (unlink, rmdir without recursion), checked gone, then a folder link that points OUT of the copy
 //     stops everything (removing through it could delete what it points at), then `git worktree remove` without --force,
 //     else fs.rmSync (which never follows links) and, with the folder gone, `git worktree remove --force` on that one
@@ -65,6 +67,8 @@ const NAME = /^(\d+)-([0-9a-f]{8})-([0-9a-z]{6})$/;
 const SETUP_RED = 'CLEAN COPY SETUP RED:';
 /** The one hint for a worktree run that could see ignored files or a shared folder from another lockfile. */
 const HINT = 'Hint: `gates.runner clean` would run the full gate on the exact commit (about 2 s more here).';
+/** B7-TIDY-SWEEP-SAFE: the longest a git or tar step of a copy may take (a copy of a large repo, never a hang for good). */
+const COPY_TIMEOUT_MS = 10 * 60 * 1000;
 /** Above this many stale copies after a sweep the doctor says so (a count, never a stop). */
 const CAP = 5;
 const WIN = process.platform === 'win32';
@@ -228,7 +232,7 @@ function readMeta(base, name) {
 /** git with nothing that starts a program: hooks in an empty folder, fsmonitor off. { status, stdout, stderr, error }. */
 function runGitDefault(args, { cwd, noHooks } = {}) {
   const pre = noHooks ? ['-c', `core.hooksPath=${noHooks}`, '-c', 'core.fsmonitor=false'] : ['-c', 'core.fsmonitor=false'];
-  return spawnSync('git', [...pre, ...args], { cwd, encoding: 'utf8', windowsHide: true, maxBuffer: 64 << 20 });
+  return spawnSync('git', [...pre, ...args], { cwd, encoding: 'utf8', windowsHide: true, maxBuffer: 64 << 20, timeout: COPY_TIMEOUT_MS });
 }
 
 const firstLine = (s) => String(s ?? '').trim().split(/\r?\n/)[0]?.slice(0, 200) ?? '';
@@ -277,7 +281,7 @@ function make({ base, cwd, sha, copy = 'worktree', pid = process.pid, runGit = r
   if (a.error) return { ok: false, error: missing(a, 'git') ?? `git archive failed (${a.error.message})`, folder, name };
   if (a.status !== 0) return { ok: false, error: `git archive failed (${firstLine(a.stderr) || `exit ${a.status}`})`, folder, name };
   // The tar file by a relative name, read with the copy as the working folder: GNU tar reads "C:\..." as host:path.
-  const x = spawnSync('tar', ['-xf', tar], { cwd: folder, encoding: 'utf8', windowsHide: true });
+  const x = spawnSync('tar', ['-xf', tar], { cwd: folder, encoding: 'utf8', windowsHide: true, timeout: COPY_TIMEOUT_MS });
   try {
     fs.unlinkSync(path.join(folder, tar));
   } catch {
@@ -509,11 +513,11 @@ function removeCopy({ base, name, gitCwd, runGit = runGitDefault }) {
 /**
  * Is `pid` running? A process we may not signal is running too (lib/pidIdentity.js). AUD-B2-2 (8d): with the copy's
  * start, the pid identity rule (holderAlive: started before the last boot, or the live pid is newer, means reused), so
- * a reused pid no longer keeps a dead run's copy on disk until that pid ends.
+ * a reused pid no longer keeps a dead run's copy on disk until that pid ends. B7-TIDY-SWEEP-SAFE: always holderAlive,
+ * never a bare pidAlive (with no start, holderAlive is the pid test alone: the same answer, one rule).
  */
 function isAlive(pid, started = null) {
-  const PI = require('./pidIdentity.js');
-  return started != null ? PI.holderAlive({ pid, started }) : PI.pidAlive(pid);
+  return require('./pidIdentity.js').holderAlive({ pid, started });
 }
 
 /** When a copy was made: its meta's start, else the folder's birth time (else its mtime), or null. */
@@ -558,7 +562,8 @@ function sweep({ base, gitCwd, alive = isAlive, now = Date.now(), afterHours = 1
         // not there
       }
     }
-    if (now - mtime < afterHours * 3_600_000) continue;
+    // afterHours 0 (runSweepHours): no age test at all, as a file time can be a fraction of a ms past `now`.
+    if (afterHours > 0 && now - mtime < afterHours * 3_600_000) continue;
     const r = removeCopy({ base, name, gitCwd, runGit });
     if (r.removed) removed++;
     else kept.push({ name, reason: r.reason ?? 'left in place' });
@@ -575,6 +580,28 @@ function sweep({ base, gitCwd, alive = isAlive, now = Date.now(), afterHours = 1
       }
   }
   return { removed, kept };
+}
+
+/**
+ * GATE-LOGS-TIDY-1 (owner 17.12): what becomes of a run's copy when its commands are done. 'remove' after a green run;
+ * 'keep' after a red one, so its files can be read (gates.mjs prints where), until the next clean run sweeps it
+ * (runSweepHours). Pure.
+ * @param {{ exitCode: number }} o the gate run's exit code
+ * @returns {'remove'|'keep'}
+ */
+function afterRun({ exitCode }) {
+  return exitCode === 0 ? 'remove' : 'keep';
+}
+
+/**
+ * GATE-LOGS-TIDY-1: the age in hours the sweep at the START of a clean run uses. 0: every copy of a run that has ended
+ * goes (a living run's copy never does), so at most the newest red copy is on disk. With gates.clean.keepOnRed: the
+ * configured gates.clean.sweepAfterHours, the old rule, so red copies stay that long. The doctor's sweep always uses
+ * sweepAfterHours. Pure.
+ * @param {{ keepOnRed?: boolean, sweepAfterHours?: number }} s setup(config)
+ */
+function runSweepHours(s) {
+  return s?.keepOnRed === true ? s.sweepAfterHours : 0;
 }
 
 // ---- lines -------------------------------------------------------------------------------------------------------------
@@ -629,6 +656,8 @@ module.exports = {
   removeLinkOnly,
   removeCopy,
   sweep,
+  afterRun,
+  runSweepHours,
   isAlive,
   hint,
   doctorLine,

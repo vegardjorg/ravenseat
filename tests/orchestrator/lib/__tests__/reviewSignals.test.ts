@@ -160,6 +160,16 @@ describe('the auth signal', () => {
     }
   });
 
+  // autonomi-RV5 (review security#2 L1 on AUD-B1-5): the other common session module names get the auth signal too.
+  it('session token, guard, service, provider, context and refresh modules are auth paths', () => {
+    for (const p of ['src/sessionToken.ts', 'src/sessionGuard.ts', 'src/sessionService.ts', 'src/sessionProvider.tsx', 'src/SessionContext.tsx', 'src/sessionRefresh.ts', 'lib/session_token.py']) {
+      expect(names(RS.signalHits({ config: {}, changedPaths: [p], diff: diffAdding(p, ['export const a = 1;']) })), p).toContain('auth');
+    }
+    for (const p of ['src/sessionTimer.ts', 'src/sessionCount.ts']) {
+      expect(RS.signalHits({ config: {}, changedPaths: [p], diff: diffAdding(p, ['export const a = 1;']) }), p).toEqual([]);
+    }
+  });
+
   it('a path hit in a test or docs path does not count', () => {
     expect(RS.signalHits({ config: {}, changedPaths: ['src/__tests__/session.test.ts', 'docs/auth/setup.md'], diff: '' })).toEqual([]);
   });

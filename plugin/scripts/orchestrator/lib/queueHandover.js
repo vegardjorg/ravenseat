@@ -355,6 +355,8 @@ const BLOCK_MAX = 1_500;
 /** The last round's share of the block; the rules and notes get the rest. */
 const LAST_ROUND_MAX = 520;
 const JSON_SUBS = Object.freeze(['rule', 'note', 'drop', 'show', 'migrate']);
+/** The one-line stub `migrate` leaves in place of the old note (and nothing else after it). */
+const RE_RETIRED_STUB = /^# Handover note \(retired [^\n]*\)\s*$/;
 
 const oneLine = (s) => String(s ?? '').replace(/\s+/g, ' ').trim();
 const p2 = (n) => String(n).padStart(2, '0');
@@ -389,6 +391,15 @@ function untilTime(until, now) {
   return t?.time ?? null;
 }
 
+/** The start of a note's "YYYY-MM-DD" day when it is a real day not after `now`; else `now`. */
+function noteDay(date, now) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(date ?? ''));
+  if (!m) return now;
+  const d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+  if (d.getDate() !== Number(m[3]) || d.getTime() > now.getTime()) return now;
+  return d;
+}
+
 /**
  * Pure: a handover.json value made safe (unknown fields dropped, texts one line and at most ITEM_MAX characters), with
  * the notes past `until` dropped. Answer { data, pruned } (pruned = notes dropped by date).
@@ -405,7 +416,9 @@ function normalizeHandover(raw, now = new Date()) {
   const rules = items(raw?.rules).map(({ date, text }) => ({ date, text }));
   const all = items(raw?.notes);
   const notes = all.filter((n) => {
-    const t = n.until ? untilTime(n.until, now) : null;
+    // A hand-edited "DD.MM" until is the next occurrence from the day the note was written, not from today: from today
+    // a past "20.12" read on 21.12 rolled to next year and never expired (HANDOVER-PRUNE-1 review, tests#3 L1).
+    const t = n.until ? untilTime(n.until, noteDay(n.date, now)) : null;
     return !t || t.getTime() >= now.getTime();
   });
   return { data: { version: HANDOVER_VERSION, rules, notes }, pruned: all.length - notes.length };
@@ -705,6 +718,11 @@ function handoverJsonCommand(args, o) {
       text = require('node:fs').readFileSync(path.join(o.folder, 'handover-ongoing.md'), 'utf8');
     } catch {
       o.die('No handover-ongoing.md to migrate.');
+    }
+    // A second run on the retired stub: nothing to move, and the stub line must not go to the archive again.
+    if (RE_RETIRED_STUB.test(text)) {
+      log(`handover migrate: the note is already retired (handover.json is the handover now; ${cli} handover show).`);
+      return;
     }
     const m = migrateNote(text, now);
     const data = mergeItems(current(), m);

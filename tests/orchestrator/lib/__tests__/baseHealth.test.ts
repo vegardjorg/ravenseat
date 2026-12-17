@@ -250,6 +250,13 @@ describe('AUD-B2-1: {base} in the base gate commands and the recheck base', () =
     const r2 = runBaseGateFilled({ commands: ['npm test', 'echo {base}'], cwd: os.tmpdir(), guard: k.guard }, null);
     expect(k.seen).toEqual(['npm test']);
     expect(r2).toMatchObject({ ok: false, failed: 'npm test' });
+    // general-RV2 (review AUD-B2-1 tests#1 L1): a green command before the bad `{base}` runs first, then the result is red
+    // on the `{base}` command (not the empty-run path).
+    const seen: string[] = [];
+    const r3 = runBaseGateFilled({ commands: ['node -e "0"', 'echo {base}'], cwd: os.tmpdir(), guard: (c: string) => (seen.push(c), null) }, null);
+    expect(seen).toEqual(['node -e "0"']);
+    expect(r3).toMatchObject({ ok: false, failed: 'echo {base}', exit: 1 });
+    expect(r3.tail.join('\n')).toMatch(/outside a flag value/);
   });
 
   it('the flaky recheck base is the check plan base; none or a failing plan gives null', async () => {

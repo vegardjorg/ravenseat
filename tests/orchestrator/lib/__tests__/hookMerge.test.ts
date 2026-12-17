@@ -15,7 +15,7 @@ const require = createRequire(import.meta.url);
 (globalThis as Record<string, unknown>).RAVENSEAT_HOOK_LIBRARY = true;
 const { foldedDenies, withFolded } = await import('../../../../plugin/scripts/orchestrator/hook-push-guard.mjs');
 const { promptShapeDeny } = await import('../../../../plugin/scripts/orchestrator/hook-prompt-shape.mjs');
-const { ownerFirstDeny } = await import('../../../../plugin/scripts/orchestrator/hook-owner-first.mjs');
+const { ownerFirstDeny, ownerFirstNote } = await import('../../../../plugin/scripts/orchestrator/hook-owner-first.mjs');
 const { shapeOf } = require('../../../../plugin/scripts/orchestrator/lib/promptShape.js');
 const { ruleWord } = require('../../../../plugin/scripts/orchestrator/lib/guardLog.js');
 const OP = require('../../../../plugin/scripts/orchestrator/lib/clients/claude/ownerPending.js');
@@ -99,15 +99,22 @@ describe('HOOK-MERGE-1: OWNER-FIRST / OWNER-ACK inside the push guard', () => {
     return { dir, tr };
   };
 
-  it('a queue step waits for the answer with the old message; a subagent and a plain line pass', () => {
+  it('an owner-affecting queue step waits for the answer with the old message; a subagent and a plain line pass', () => {
     const { dir, tr } = project({}, 'Hvorfor?', '2026-12-14T10:01:00Z');
-    const command = 'ravenseat fill --scratchpad s';
+    // OWNER-FIRST-SOFT-1: fill is routine now (runs with a note); approve still waits.
+    const command = 'ravenseat approve A-1';
     const p = HK.read({ cwd: dir, transcript_path: tr, tool_name: 'Bash', tool_input: { command } });
     const base = OP.denyReason(OP.ownerPending(fs.readFileSync(tr, 'utf8')), OP.isQueueStep(command));
     // OWNERFIRST-NAME-1: the waiting message's line goes before the default line, which stays last.
     const cut = base.length - OP.OWNER_FIRST_LINE.length;
     const want = `${base.slice(0, cut)}Waiting owner message (2026-12-14T10:01:00Z): "Hvorfor?"; answer it in text first, then rerun. ${OP.OWNER_FIRST_LINE}`;
-    expect(foldedDenies(p, shapeOpts)).toEqual([{ decision: 'deny', reason: want, rule: 'fill', guard: 'owner-first' }]);
+    expect(foldedDenies(p, shapeOpts)).toEqual([{ decision: 'deny', reason: want, rule: 'approve', guard: 'owner-first' }]);
+    const fill = HK.read({ cwd: dir, transcript_path: tr, tool_name: 'Bash', tool_input: { command: 'ravenseat fill --scratchpad s' } });
+    expect(foldedDenies(fill, shapeOpts)).toEqual([]);
+    // OWNER-FIRST-SOFT-1 (review H1): the fold path leaves the note for this payload, read by the helper the push
+    // guard's WIRE line calls (fold.ownerFirstNote, the same module instance the push guard imported).
+    expect(ownerFirstNote(fill)).toMatch(/^OWNER FIRST \(note\): the owner wrote at 2026-12-14T10:01:00Z and has no answer yet \("Hvorfor\?"\)\. fill runs/);
+    expect(ownerFirstNote(p)).toBeNull();
     expect(ownerFirstDeny(p)?.reason).toBe(want);
     expect(foldedDenies(HK.read({ cwd: dir, transcript_path: tr, agent_id: 'a1', agent_type: 'ravenseat:track', tool_name: 'Bash', tool_input: { command } }), shapeOpts)).toEqual([]);
     expect(foldedDenies(HK.read({ cwd: dir, transcript_path: tr, tool_name: 'Bash', tool_input: { command: 'git status' } }), shapeOpts)).toEqual([]);
@@ -331,5 +338,37 @@ describe('AUD-B5-3: the context hook reads queue.json once per run', () => {
     expect(out).toMatch(/WIND_DOWN|compact/i);
     // and the reminder path (it needs the queue) ran in the same run.
     expect(out).toMatch(/1 waiting on you: Q-1/);
+  });
+});
+
+// cicd-RV55 (KS-S32 review tests L1): the waiting-message line's branches (hook-owner-first.mjs stepReason, redacted).
+describe('OWNERFIRST-NAME-1: the waiting-message line', () => {
+  const LAST = 'LAST LINE.';
+  const deny = (s: { text: string }) => `Held: ${s.text}. ${LAST}`;
+
+  it('a redaction that throws shows a placeholder, never the raw text', async () => {
+    const { redacted, stepReason } = await import('../../../../plugin/scripts/orchestrator/hook-owner-first.mjs');
+    const boom = () => {
+      throw new Error('no redactor');
+    };
+    expect(redacted('my token fake-abc', boom)).toBe('[message not shown]');
+    const r = stepReason({ text: 'my token fake-abc', at: '2026-12-17T01:00:00Z' }, 'fill', { redact: boom, denyReason: deny, ownerFirstLine: LAST });
+    expect(r).not.toContain('fake-abc');
+    expect(r).toContain('"[message not shown]"');
+  });
+
+  it('no time says "time unknown"; a short message has no "..."; a long one is cut at 80 with "..."', async () => {
+    const { stepReason } = await import('../../../../plugin/scripts/orchestrator/hook-owner-first.mjs');
+    const same = (t: string) => t;
+    const short = stepReason({ text: 'Why?' }, 'fill', { redact: same, denyReason: deny, ownerFirstLine: LAST });
+    expect(short).toBe(`Held: Why?. Waiting owner message (time unknown): "Why?"; answer it in text first, then rerun. ${LAST}`);
+    const long = stepReason({ text: 'x'.repeat(100), at: '2026-12-17T01:00:00Z' }, 'fill', { redact: same, denyReason: deny, ownerFirstLine: LAST });
+    expect(long).toContain(`"${'x'.repeat(80)}..."`);
+  });
+
+  it('a reason that does not end with the default line gets the waiting line at its end', async () => {
+    const { stepReason } = await import('../../../../plugin/scripts/orchestrator/hook-owner-first.mjs');
+    const r = stepReason({ text: 'Why?', at: 'T' }, 'fill', { redact: (t: string) => t, denyReason: () => 'Held.', ownerFirstLine: LAST });
+    expect(r).toBe('Held. Waiting owner message (T): "Why?"; answer it in text first, then rerun.');
   });
 });

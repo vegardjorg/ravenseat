@@ -119,6 +119,54 @@ describe('a weakened config with no setting-weakened row', () => {
   });
 });
 
+// B7-SETTINGS-PRUNE-PERMS (audit 2.4): receive checked only weakened rows (a hand-set tracks.launch went unseen), and
+// protectedPaths was compared resolved, so a new default path in a plugin update read as a change outside the CLI.
+describe('outsideCliFindings: what receive and doctor report as changed outside the CLI', () => {
+  it('receive reports a tracks.launch change made outside the CLI, logged as the value in the file', () => {
+    const cfg = { tracks: { launch: ['node', 'launch.mjs'] } };
+    const found = GL.outsideCliFindings({ weakened: [], cfg, own: cfg, rows: [] });
+    expect(found).toEqual([{ key: 'tracks.launch', value: ['node', 'launch.mjs'] }]);
+    const text = GL.outsideCliText(found.map((f: { key: string }) => f.key), 'ravenseat');
+    expect(text).toMatch(/^CONFIG CHANGED OUTSIDE THE CLI: tracks\.launch was changed/);
+    expect(text).toContain('edited in queue.config.json by hand');
+    expect(text).not.toContain('settings set <key>');
+    // Once logged, the same value is not reported again.
+    const row = GL.outsideCliRow('tracks.launch', found[0].value, { now: new Date('2026-12-17T00:00:00Z') });
+    expect(GL.outsideCliFindings({ weakened: [], cfg, own: cfg, rows: [row] })).toEqual([]);
+  });
+
+  it('a hand edit of push.prepush (the shell command prepush runs) is reported like tracks.launch', () => {
+    const cfg = { push: { prepush: 'npm test', prepushTimeoutSec: 600 } };
+    const found = GL.outsideCliFindings({ weakened: [], cfg, own: cfg, rows: [] });
+    expect(found).toEqual([{ key: 'push.prepush', value: 'npm test' }]);
+    expect(GL.outsideCliText(['push.prepush'], 'ravenseat')).toContain('push.prepush is edited in queue.config.json by hand');
+    expect(GL.outsideCliFindings({ weakened: [], cfg: { push: { prepush: null } }, own: {}, rows: [] })).toEqual([]);
+  });
+
+  it('a new standard protected path gives no config-changed-outside-cli', () => {
+    const own = { protectedPaths: ['hooks/', 'queue.config.json'] };
+    // Logged once as the file writes it; the plugin then adds a default path, so the resolved list changes.
+    const rows = [GL.outsideCliRow('protectedPaths', own.protectedPaths)];
+    const resolvedAfterUpdate = [...own.protectedPaths, 'new-default/'];
+    const weakened = [{ key: 'protectedPaths', value: resolvedAfterUpdate }];
+    expect(GL.outsideCliFindings({ weakened, cfg: {}, own, rows })).toEqual([]);
+    // A real edit of the file is still reported, with the file's value as `to`.
+    const edited = { protectedPaths: ['hooks/'] };
+    expect(GL.outsideCliFindings({ weakened, cfg: {}, own: edited, rows })).toEqual([{ key: 'protectedPaths', value: ['hooks/'] }]);
+    // A row logged before (the resolved list) still covers it.
+    expect(GL.outsideCli(weakened, [GL.outsideCliRow('protectedPaths', resolvedAfterUpdate)], { own: edited })).toEqual([]);
+  });
+
+  it('the fix names settings set only for keys it can write', () => {
+    expect(GL.outsideCliFix(['secretScan.enabled'], 'ravenseat')).toBe(
+      'ravenseat settings set <key> <value> --i-understand --by owner is the way that logs it',
+    );
+    const both = GL.outsideCliFix(['secretScan.enabled', 'merge.hooks.preGate'], 'ravenseat');
+    expect(both).toContain('settings set <key>');
+    expect(both).toContain('merge.hooks.preGate is edited in queue.config.json by hand');
+  });
+});
+
 describe('every merge override is counted', () => {
   it('unreviewed, no-test and catalog overrides count next to the others (0l bolk 4)', () => {
     const rows = ['unreviewed-overridden', 'no-test-overridden', 'catalog-overridden'].map((event) => ({

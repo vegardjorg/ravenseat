@@ -20,7 +20,8 @@
 // fromText(text, { fromStart, maxRows })  the rows of a tail: the half line at the cut (when not fromStart) and any line
 //                  that is not JSON (one being written) are skipped; the last maxRows rows are kept
 // readFile(file, { bytes, maxRows })  the summary of a file's tail (transcripts.readTail), or null when it cannot be read
-// shapeOf(value)   keys and value types only; a string that is a short lowercase code is kept as 'string:<code>'
+// shapeOf(value)   keys and value types only; a string that is a short lowercase code is kept as 'string:<code>'; a key
+//                  that is a plain identifier (camelCase too, at most 40 characters) is kept, any other key is '<key>'
 // compareVersions(a, b)  numeric compare of dotted versions (-1, 0, 1)
 //
 // What gives no noise on purpose: QUIET_TYPES, the row types the adapter reads as 'unknown' because the queue has no
@@ -110,6 +111,12 @@ function costFreeOnly(s) {
 /** A short code: lowercase letters, digits, underscore and hyphen, at most 40 characters. Anything else is content. */
 const CODE = /^[a-z][a-z0-9_-]{0,39}$/;
 const codeOr = (x, other = '<other>') => (typeof x === 'string' && CODE.test(x) ? x : other);
+/**
+ * An object key kept as it is in a shape: a plain identifier (camelCase included: retryInMs, isSidechain), at most 40
+ * characters. B8-4: with CODE alone every camelCase key became `<key>`, so keys overwrote each other and the delete
+ * list in summarize never matched. Values keep the CODE rule.
+ */
+const KEY = /^[A-Za-z][A-Za-z0-9_-]{0,39}$/;
 
 /** How many rows a tail keeps, and how many bytes it reads (a long tool result can be a few hundred kB). */
 const TAIL_ROWS = 400;
@@ -135,7 +142,7 @@ function shapeOf(v, depth = 0) {
   if (typeof v === 'object') {
     if (depth > SHAPE_DEPTH) return 'object';
     const out = {};
-    for (const k of Object.keys(v).sort()) out[codeOr(k, '<key>')] = shapeOf(v[k], depth + 1);
+    for (const k of Object.keys(v).sort()) out[KEY.test(k) ? k : '<key>'] = shapeOf(v[k], depth + 1);
     return out;
   }
   if (typeof v === 'string') return CODE.test(v) ? `string:${v}` : 'string';

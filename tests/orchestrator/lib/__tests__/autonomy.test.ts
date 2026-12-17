@@ -163,6 +163,14 @@ describe('decideDefer: transition #3, the deferrable LOWs into the batch task', 
     expect(AU.decideDefer({ tasks: [rtask({ review_items: registered })] }, dfacts())[0].kind).toBe('defer');
   });
 
+  // B8-1: H=0 M=0 L=0 over two parsed defer lines stopped auto-defer, although the lines already win.
+  it('counts that differ from cleanly parsed lines do not stop the defer', () => {
+    const text = `FINDINGS H=0 M=0 L=0\n${TWO_L.split('\n').slice(1).join('\n')}`;
+    expect(AU.decideDefer({ tasks: [rtask()] }, dfacts({ reviews: [review({ reports: [rep(text)] })] }))).toEqual([
+      { kind: 'defer', taskId: 'T-1', headSha: TIP, key: `defer:T-1:${TIP}`, keys: ['reviewer#1:L1', 'reviewer#1:L2'] },
+    ]);
+  });
+
   it('off gives no action at all', () => {
     expect(AU.decideDefer({ tasks: [rtask()] }, dfacts({ mode: 'off' }))).toEqual([]);
     expect(AU.decideDefer({ tasks: [rtask()] }, { reviews: [review()] })).toEqual([]);
@@ -178,7 +186,11 @@ describe('decideDefer: transition #3, the deferrable LOWs into the batch task', 
     ['a before-merge LOW', {}, { reports: [rep(`FINDINGS H=0 M=0 L=3\n${TWO_L.split('\n').slice(1).join('\n')}\n${BM}`)] }, /not marked defer.*before-merge/],
     ['a summary item without FINDING lines', {}, { reports: [rep('FINDINGS H=0 M=0 L=2')] }, /not parsed/],
     ['a FINDING line that does not parse', {}, { reports: [rep('FINDINGS H=0 M=0 L=1\nFINDING L1 L defer')] }, /not parse/],
-    ['counts that differ from the lines', {}, { reports: [rep(`FINDINGS H=0 M=0 L=5\n${TWO_L.split('\n').slice(1).join('\n')}`)] }, /does not parse cleanly/],
+    ['counts that differ while a line does not parse', {}, { reports: [rep(`FINDINGS H=0 M=0 L=5\n${TWO_L.split('\n').slice(1).join('\n')}\nFINDING L3 L defer`)] }, /does not parse cleanly/],
+    // B8-1 r2: counts that claim more M than the clean lines show (a dropped M line) keep the stop.
+    ['counts that claim an M the lines do not show', {}, { reports: [rep(`FINDINGS H=0 M=1 L=2\n${TWO_L.split('\n').slice(1).join('\n')}`)] }, /does not parse cleanly.*M=1/],
+    ['counts that claim an H the lines do not show', {}, { reports: [rep(`FINDINGS H=1 M=0 L=2\n${TWO_L.split('\n').slice(1).join('\n')}`)] }, /does not parse cleanly.*H=1/],
+    ['counts that differ with lines over the cap', {},{ reports: [rep(`FINDINGS H=0 M=0 L=0\n${Array.from({ length: 21 }, (_, i) => `FINDING L${i + 1} L defer - @ - | n${i}`).join('\n')}`)] }, /does not parse cleanly/],
     ['a reviewer not answered', { review_reviewers: ['reviewer', 'reviewer-security'] }, {}, /from reviewer-security/],
     ['reviewer-light not answered', { review_reviewers: ['reviewer', 'reviewer-light'] }, {}, /from reviewer-light/],
     ['a report before the receive', {}, { reports: [rep(TWO_L, { time: '2026-12-15T09:00:00.000Z' })] }, /no FINDINGS report/],
@@ -267,9 +279,23 @@ describe('the state file and its lock', () => {
     const now = Date.now();
     expect(AU.takeLock(d, { now })).toBe(true);
     expect(AU.takeLock(d, { now })).toBe(false);
-    expect(AU.takeLock(d, { now: now + 120_000 })).toBe(true);
+    expect(AU.takeLock(d, { now: now + AU.LOCK_STALE_MS + 1_000 })).toBe(true);
     AU.releaseLock(d);
     expect(AU.takeLock(d, { now })).toBe(true);
+    AU.releaseLock(d);
+  });
+
+  it('AUD-B6-6: the lock is not stale while a 120 s pulse child may still run', () => {
+    expect(AU.CHILD_MAX_MS).toBeGreaterThanOrEqual(120_000);
+    expect(AU.LOCK_STALE_MS).toBeGreaterThan(AU.CHILD_MAX_MS);
+    // cli/autonomy.mjs reads this export for its status line (one value, no second copy at 60 s).
+    expect(AU.LOCK_STALE_MS).toBe(180_000);
+    const d = temp();
+    const now = Date.now();
+    expect(AU.takeLock(d, { now })).toBe(true);
+    // A holder whose child runs its full 120 s (and a little more) still holds the lock.
+    expect(AU.takeLock(d, { now: now + 120_000 + 5_000 })).toBe(false);
+    expect(AU.takeLock(d, { now: now + AU.LOCK_STALE_MS + 1_000 })).toBe(true);
     AU.releaseLock(d);
   });
 
@@ -286,7 +312,7 @@ describe('the state file and its lock', () => {
     AU.releaseLock(d);
     expect(fs.existsSync(file)).toBe(true);
     // A stale takeover leaves no side file behind, and its own release removes the lock.
-    expect(AU.takeLock(d, { now: now + 120_000 })).toBe(true);
+    expect(AU.takeLock(d, { now: now + AU.LOCK_STALE_MS + 1_000 })).toBe(true);
     expect(fs.readdirSync(d)).toEqual(['auto-transitions.lock']);
     AU.releaseLock(d);
     expect(fs.readdirSync(d)).toEqual([]);
@@ -331,6 +357,22 @@ describe('attemptOnce: the key is in the state before the start, once', () => {
     let started = false;
     expect(() => AU.attemptOnce([], AU.entryFor(act, { now: 1 }), () => { started = true; return {}; }, () => { throw new Error('disk'); })).toThrow('disk');
     expect(started).toBe(false);
+  });
+
+  it('AUD-B6-6: with reread, an entry another step wrote during start() is kept in the second write', () => {
+    let disk: object[] = [];
+    const other = { idempotency_key: 'defer:T-2:x', status: 'started' };
+    const r = AU.attemptOnce([], AU.entryFor(act, { now: 1 }), () => {
+      disk = [...disk, other];
+      return { run: 'r-1' };
+    }, (s: object[]) => {
+      disk = s;
+    }, () => disk);
+    expect(disk).toEqual(r.entries);
+    expect(disk).toEqual([other, expect.objectContaining({ idempotency_key: act.key, run: 'r-1' })]);
+    // Without reread the in-memory state wins (the old order), and a reread that does not parse falls back to it.
+    const plain = AU.attemptOnce([], AU.entryFor(act, { now: 1 }), () => ({}), () => {}, () => null);
+    expect(plain.entries).toHaveLength(1);
   });
 });
 

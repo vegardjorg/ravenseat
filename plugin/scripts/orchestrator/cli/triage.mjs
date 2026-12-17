@@ -56,23 +56,11 @@ function missionMtimeMs(o) {
   }
 }
 
-/** An owned path as a git pathspec: a glob gets the :(glob) magic, a plain file or folder stays as it is. */
-const pathspec = (p) => (/[*?[]/.test(p) ? `:(glob)${p}` : p);
-
 /**
- * TRIAGE-SKIP-1: the git side of lib/queueTriage.js codeVerdict. headAt: the base branch's head at a time (first
- * parent, so a merge counts when it landed). commitsSince: the commits on the base branch after `sha` that touch the
- * paths (0 or more), or null when git cannot say (an unknown sha). Both read only.
+ * TRIAGE-SKIP-1: the git side of lib/queueTriage.js codeVerdict (lib/queueTriage.js codeGitFor, tested there on a temp
+ * repo), bound to the project's git and base branch.
  */
-export const codeGit = Object.freeze({
-  headAt: (iso) => git(['rev-list', '-1', '--first-parent', `--before=${iso}`, BASE]) || null,
-  commitsSince: (sha, paths) => {
-    if (!/^[0-9a-f]{4,64}$/i.test(String(sha))) return null;
-    const out = git(['rev-list', '--count', `${sha}..${BASE}`, '--', ...paths.map(pathspec)]);
-    const n = out == null ? NaN : Number(out);
-    return Number.isInteger(n) && n >= 0 ? n : null;
-  },
-});
+export const codeGit = T.codeGitFor(git, BASE);
 
 /** The code check for one task (codeVerdict with the git side bound), or null when the triage is off. */
 function codeCheckFor(queue, setup, now) {

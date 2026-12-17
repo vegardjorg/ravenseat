@@ -358,14 +358,127 @@ describe('ravenseat tidy: listing, demo folders and the doctor text', () => {
     expect(fs.existsSync(demo)).toBe(false);
   });
 
-  it('GOS-1 is not built: clean-gate copies are only counted, never deleted', () => {
+  it('clean-gate copies are only counted by tidy, never deleted (lib/gateClean.js sweep owns them)', () => {
     const p = project();
     const copies = path.join(p.data, 'clean-gate', '123-abc');
     fs.mkdirSync(copies, { recursive: true });
     const picture = T.scan(p.opts());
-    expect(picture.cleanCopies).toMatchObject({ built: false, count: 1 });
+    expect(picture.cleanCopies).toMatchObject({ count: 1 });
+    expect(picture.cleanCopies.built).toBeUndefined();
     T.execute(p.opts());
     expect(fs.existsSync(copies)).toBe(true);
+  });
+
+  it('B7-TIDY-SWEEP-SAFE: a worktree whose node_modules holds only node_modules/.vite is removed', () => {
+    const p = project();
+    const wt = p.worktree('vite-only', { withLink: false });
+    fs.mkdirSync(path.join(wt, 'node_modules', '.vite', 'vitest'), { recursive: true });
+    fs.writeFileSync(path.join(wt, 'node_modules', '.vite', 'vitest', 'results.json'), '{}');
+    const keeps = p.worktree('real-nm', { withLink: false });
+    fs.mkdirSync(path.join(keeps, 'node_modules', 'left-pad'), { recursive: true });
+    const r = T.execute(p.opts());
+    expect(fs.existsSync(wt)).toBe(false);
+    expect(r.removed.map((x: { name: string }) => x.name.toLowerCase())).toContain(wt.toLowerCase());
+    expect(fs.existsSync(path.join(keeps, 'node_modules', 'left-pad'))).toBe(true);
+    expect(r.skipped.map((x: { reason: string }) => x.reason).join(' | ')).toMatch(/node_modules is a real folder, not a link/);
+    expect(fs.existsSync(path.join(p.shared, 'sentinel.txt'))).toBe(true);
+  });
+
+  it('B7-TIDY-SWEEP-SAFE: EBUSY on the move aside deletes nothing; the folder, its .git and its link stay, the agent lock is put back on the whole folder', () => {
+    const p = project();
+    const wt = p.worktree('busy-1');
+    p.g('worktree', 'lock', '--reason', 'claude agent agent-abc123 (pid 1)', wt);
+    const w = T.scan(p.opts({ unlockAgentLocked: true, agentMinAgeHours: 0, transcriptsDir: null })).worktrees.find(
+      (x: { path: string }) => x.path.toLowerCase() === wt.toLowerCase(),
+    );
+    expect(w.removable).toBe(true);
+    const busy = () => {
+      throw Object.assign(new Error('EBUSY: resource busy or locked'), { code: 'EBUSY' });
+    };
+    let removeCalled = false;
+    const r = T.removeWorktreeFolder(w, p.opts({ unlockAgentLocked: true, renameImpl: busy, removeImpl: () => (removeCalled = true) }));
+    expect(r.status).toBe('skipped');
+    expect(r.reason).toMatch(/in use \(EBUSY/);
+    expect(removeCalled).toBe(false);
+    // Whole: the .git file, the tracked file and the node_modules link are all where they were.
+    expect(fs.readFileSync(path.join(wt, '.git'), 'utf8')).toMatch(/^gitdir:/);
+    expect(fs.readFileSync(path.join(wt, 'busy-1.txt'), 'utf8')).toBe('busy-1\n');
+    expect(fs.lstatSync(path.join(wt, 'node_modules')).isSymbolicLink()).toBe(true);
+    expect(p.g('-C', wt, 'status', '--porcelain').trim()).toBe('');
+    // The agent lock is back, on the untouched folder.
+    expect(p.g('worktree', 'list', '--porcelain')).toMatch(/locked claude agent agent-abc123/);
+  });
+
+  it('B7-TIDY-SWEEP-SAFE: a delete that stops part way leaves only the moved-aside sibling and never locks the worktree again', () => {
+    const p = project();
+    const wt = p.worktree('half-1');
+    p.g('worktree', 'lock', '--reason', 'claude agent agent-def456 (pid 1)', wt);
+    const w = T.scan(p.opts({ unlockAgentLocked: true, agentMinAgeHours: 0, transcriptsDir: null })).worktrees.find(
+      (x: { path: string }) => x.path.toLowerCase() === wt.toLowerCase(),
+    );
+    // A delete that removes .git and then stops on a held file (what rmSync did on Windows in place).
+    const halfDelete = (dir: string) => {
+      fs.rmSync(path.join(dir, '.git'), { force: true });
+      throw Object.assign(new Error('EBUSY: resource busy or locked'), { code: 'EBUSY' });
+    };
+    const r = T.removeWorktreeFolder(w, p.opts({ unlockAgentLocked: true, removeImpl: halfDelete }));
+    expect(r.status).toBe('removed');
+    expect(r.leftover).toBeTruthy();
+    expect(fs.existsSync(wt)).toBe(false);
+    expect(fs.existsSync(path.join(r.leftover, 'half-1.txt'))).toBe(true);
+    // No lock on anything: the record is prunable and git worktree prune clears it.
+    expect(p.g('worktree', 'list', '--porcelain')).not.toMatch(/locked claude agent agent-def456/);
+    p.g('worktree', 'prune');
+    expect(p.g('worktree', 'list', '--porcelain').toLowerCase()).not.toContain(wt.toLowerCase().replace(/\\/g, '/'));
+    fs.rmSync(r.leftover, { recursive: true, force: true });
+  });
+
+  it('B7-TIDY-SWEEP-SAFE: a refusal after the move aside moves the folder back; when that move fails too, the reason names the leftover', () => {
+    const p = project();
+    // The move aside works, and a link appears inside while it is aside (the check after the links are gone refuses).
+    const plantingRename = (failBack: boolean) => {
+      let calls = 0;
+      return (from: string, to: string) => {
+        calls += 1;
+        if (calls === 1) {
+          fs.renameSync(from, to);
+          link(path.join(to, 'pkg'), p.shared);
+          return;
+        }
+        if (failBack) throw Object.assign(new Error('EBUSY: resource busy or locked'), { code: 'EBUSY' });
+        fs.renameSync(from, to);
+      };
+    };
+    const find = (wt: string) => T.scan(p.opts()).worktrees.find((x: { path: string }) => x.path.toLowerCase() === wt.toLowerCase());
+    const wt = p.worktree('back-1');
+    const r = T.removeWorktreeFolder(find(wt), p.opts({ renameImpl: plantingRename(false) }));
+    expect(r.status).toBe('skipped');
+    expect(r.reason).toMatch(/has another link inside: pkg/);
+    expect(r.leftover).toBeUndefined();
+    expect(fs.readFileSync(path.join(wt, 'back-1.txt'), 'utf8')).toBe('back-1\n');
+    expect(fs.readFileSync(path.join(wt, '.git'), 'utf8')).toMatch(/^gitdir:/);
+    const wt2 = p.worktree('back-2');
+    const r2 = T.removeWorktreeFolder(find(wt2), p.opts({ renameImpl: plantingRename(true) }));
+    expect(r2.status).toBe('skipped');
+    expect(r2.reason).toMatch(/could not be moved back \(EBUSY\) and is at /);
+    expect(fs.existsSync(path.join(r2.leftover, 'back-2.txt'))).toBe(true);
+    expect(fs.existsSync(wt2)).toBe(false);
+    expect(fs.readFileSync(path.join(p.shared, 'sentinel.txt'), 'utf8')).toBe('keep me\n');
+  });
+
+  it('B7-TIDY-SWEEP-SAFE: execute prunes the record and deletes the merged branch when a delete leaves a part behind', () => {
+    const p = project();
+    const wt = p.worktree('queue-LEFT-1');
+    const halfDelete = (dir: string) => {
+      fs.rmSync(path.join(dir, '.git'), { force: true });
+      throw Object.assign(new Error('EBUSY: resource busy or locked'), { code: 'EBUSY' });
+    };
+    const r = T.execute(p.opts({ removeImpl: halfDelete }));
+    expect(r.removed).toEqual(expect.arrayContaining([{ kind: 'worktree', name: expect.stringMatching(/LEFT-1$/i) }, { kind: 'branch', name: 'queue-LEFT-1' }]));
+    expect(fs.existsSync(wt)).toBe(false);
+    expect(p.g('worktree', 'list', '--porcelain').toLowerCase()).not.toContain('left-1');
+    expect(p.branches()).not.toContain('queue-LEFT-1');
+    expect(fs.readFileSync(path.join(p.shared, 'sentinel.txt'), 'utf8')).toBe('keep me\n');
   });
 
   it('the doctor text is null with nothing to remove, and names the command otherwise', () => {

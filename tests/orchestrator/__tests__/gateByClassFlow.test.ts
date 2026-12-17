@@ -48,4 +48,29 @@ describe('gates.byClass at receive and merge', () => {
     expect(r.out).toContain('class K raised to D+ by protected path CLAUDE.md');
     expect(r.out).not.toContain('k-list');
   });
+
+  // FINDINGS-PARSE-1 r1 (review M1): trackGates passes the project's migrations.folder to gatesForTask, so a file under
+  // that folder raises a K track to D+ at receive; the same file without the setting is not a migration.
+  const sqlTrack = (extra: Record<string, unknown>) => {
+    const p = project({ gates: { quick: [QUICK], byClass }, ...extra });
+    fs.mkdirSync(path.join(p.worktree, 'sql', 'up'), { recursive: true });
+    fs.writeFileSync(path.join(p.worktree, 'sql', 'up', '1_a.sql'), 'select 1;\n');
+    p.g(['add', '--', 'sql/up/1_a.sql'], p.worktree);
+    p.g(['commit', '-q', '-m', 'sql: one step'], p.worktree);
+    p.report('A', `${RES}\n`);
+    return p.run('receive', 'A');
+  };
+
+  it('a file under the project-defined migrations.folder raises a K track to the D+ list', () => {
+    const r = sqlTrack({ migrations: { folder: 'sql/up' } });
+    expect(r.out, r.error).toContain(D_PLUS);
+    expect(r.out).toContain('migration file sql/up/1_a.sql');
+    expect(r.out).not.toContain('k-list');
+  });
+
+  it('the same file without migrations.folder stays on the K list', () => {
+    const r = sqlTrack({});
+    expect(r.out, r.error).toContain(K_LIST);
+    expect(r.out).not.toContain('dplus-list');
+  });
 });

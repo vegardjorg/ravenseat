@@ -521,6 +521,12 @@ describe('readDelta: the change from git, never from a report', () => {
     expect(Array.isArray(ours) && ours.some((re: RegExp) => re.test('tests/orchestrator/lib/__tests__/gateClass.test.ts'))).toBe(true);
     expect(ours[DC.PARTIAL]).toBe(true);
     expect(DC.testConfig(`${projects}\n coverage: { include: ['src/**'] }`).include).toBe(DC.UNREADABLE);
+    // FINDINGS-PARSE-1: an include under any other block (optimizeDeps, deps.optimizer, browser) is no test list: closed.
+    for (const extra of ["optimizeDeps: { include: ['src/**'] }", "deps: { optimizer: { web: { include: ['x'] } } }", "browser: { include: ['src/**'] }"]) {
+      const two = `export default defineConfig({ ${extra}, test: { include: ['tests/**/*.test.ts'] } });`;
+      expect(DC.testConfig(two).include, extra).toBe(DC.UNREADABLE);
+    }
+    expect(DC.testConfig("export default defineConfig({ test: { projects: [{ test: { include: ['a/*.test.ts'] } }, { test: { include: ['b/*.test.ts'] } }] } });").include).toHaveLength(2);
     // No config at the tip: the name rule alone, as before.
     expect(DC.readDelta({ git: gitFor(['src/a.test.ts'], null), base: A, tip: B }).kind).toBe('delta');
     expect(DC.globRe('a/**/*.test.{ts,mjs}').test('a/b/c/d.test.mjs')).toBe(true);

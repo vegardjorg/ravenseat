@@ -773,12 +773,28 @@ function awaitChecks(file, pending, { ackWaitMs = ACK_WAIT_MS, pollMs = 100 } = 
   }
 }
 
+/**
+ * Writes an empty file in the acks folder, making the folder first. general-RV2 (review AUD-B2-3 security#1 L1): another
+ * process's closeWindow may rmdir the empty folder between the mkdir and the write; that ENOENT makes the folder again
+ * and writes once more, so the ack or beat is not lost for a round. Throws any other error. `f`: the file system (tests).
+ */
+function writeInAcks(file, target, f = fs) {
+  for (let i = 0; ; i++) {
+    f.mkdirSync(path.join(runDir(file), ACKS_NAME), { recursive: true });
+    try {
+      f.writeFileSync(target, '');
+      return;
+    } catch (e) {
+      if (e?.code !== 'ENOENT' || i >= 2) throw e;
+    }
+  }
+}
+
 /** Writes this window's ack for each name (the writers waiting in awaitChecks go on). Any error: they stop at the time limit. */
 function ackNames(file, windowId, names) {
   try {
     if (!names.length) return;
-    fs.mkdirSync(path.join(runDir(file), ACKS_NAME), { recursive: true });
-    for (const n of names) fs.writeFileSync(ackFile(file, n, windowId), '');
+    for (const n of names) writeInAcks(file, ackFile(file, n, windowId));
   } catch {
     // error-ignored: the writer waits until ACK_WAIT_MS and the window checks again when it records
   }
@@ -951,8 +967,7 @@ function runWatch(d) {
     last = t;
     if (beatAt) Atomics.store(beatAt, 0, BigInt(t));
     try {
-      fs.mkdirSync(path.join(runDir(win.file), ACKS_NAME), { recursive: true });
-      fs.writeFileSync(beatFile(win.file, win.id), '');
+      writeInAcks(win.file, beatFile(win.file, win.id));
     } catch {
       // error-ignored: a writer stops waiting for this window once its beat is stale
     }
@@ -1986,8 +2001,14 @@ function shellForms(command) {
   return [t.replace(/\\/g, ''), t.replace(/\\/g, '/')];
 }
 
-/** The queue's state files a shell write is checked for (lib/writeGuard.js covers the file tools). */
-const STATE_NAME = '(queue|base-health|ci-health|queue\\.config|permissions-managed|permissions-deny-managed)\\.json';
+/**
+ * The queue's state files a shell write is checked for (lib/writeGuard.js covers the file tools). cicd-RV55 (DATA-GUARD-1
+ * review): also the track-denied files PROTECTED added since (the owner mark key, the gate budget history, the test
+ * quarantine, the secret scan ignore list, the chat push word hint, the GitHub post preview), so a shell write is no way around the file tools'
+ * deny; reading them stays fine. The whole name is the capture.
+ */
+const STATE_NAME =
+  '((?:queue|base-health|ci-health|queue\\.config|permissions-managed|permissions-deny-managed|quarantine|secret-scan-ignore|push-chat-word|outbound-preview)\\.json|owner-mark\\.key|gate-budget-runs\\.jsonl)';
 /** The name as a word of its own (after a space, a path separator, = : ( , or the start), not my-queue.json. */
 const STATE_WORD = new RegExp(`(?:^|[\\s/=:(,;|&<>])${STATE_NAME}`);
 /**
@@ -2014,9 +2035,9 @@ const WRITES = new RegExp(
 function stateWrite(forms) {
   for (const f of forms) {
     const r = STATE_REDIRECT.exec(f);
-    if (r) return `${r[1]}.json`;
+    if (r) return r[1];
     const w = STATE_WORD.exec(f);
-    if (w && WRITES.test(f)) return `${w[1]}.json`;
+    if (w && WRITES.test(f)) return w[1];
   }
   return null;
 }
@@ -2168,4 +2189,5 @@ module.exports = {
   ciProof,
   ciCheck,
   tamperReason,
+  writeInAcks,
 };

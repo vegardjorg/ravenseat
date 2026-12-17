@@ -198,13 +198,17 @@ async function serve(policyModule) {
 async function main() {
   process.exitCode = 2;
   setTimeout(() => process.exit(process.exitCode ?? 2), HARD_EXIT_MS).unref();
-  const file = process.argv.length === 4 && process.argv[2] === '--policy' ? trustedPolicyPath(process.argv[3]) : null;
+  // B8-4: the flag check is on its own line, so the line that names the computed path has no literal (the test picker's
+  // seam check, scripts/codeScanner.mjs REPO_BOUND, would read a quote there as a repo path).
+  const hasPolicy = process.argv.length === 4 && process.argv[2] === '--policy';
+  const file = hasPolicy ? trustedPolicyPath(process.argv[3]) : null;
   if (!file) {
     process.stderr.write('Usage: node bridge.cjs --policy <absolute trusted policy host (policy*.js or .cjs) in the orchestrator folder>\n');
     return exitWith(2);
   }
   let policyModule;
   try {
+    // test-pick: computed load of the trusted policy module (path from argv, checked by trustedPolicyPath)
     policyModule = require(file);
   } catch {
     process.stderr.write('Ravenseat Antigravity bridge could not load its trusted policy module.\n');

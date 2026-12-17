@@ -40,6 +40,15 @@ const FILES_ADDED_PREFIX = 'files added during the track:';
 const CODE_FOLDERS = Object.freeze(['plugin/scripts/orchestrator/']);
 /** Inside CODE_FOLDERS: a file that is itself a guard, a hook or a permission or settings writer stays the owner's. */
 const GUARD_NAME = /(guard|hook|permission|settings|secret|sandbox)/i;
+/**
+ * ADDFILES-SECRET-NARROW-1 (owner 17.12: no new refusals beyond the irreversible): the files a track never adds to its
+ * own task, by name: .env and .env.* (not .env.example), .envrc, *.pem, *.key, *.p12, *.pfx, *.jks, *.keystore, ssh keys
+ * (id_rsa*, id_dsa*, id_ecdsa*, id_ed25519*), the package-manager and tool credentials files (.npmrc, .netrc, .pypirc,
+ * .yarnrc, .yarnrc.yml, .pnpmfile.cjs), secrets.json and credentials.json. Source and test files about secrets
+ * (secret.test.ts, credentials.ts) pass.
+ */
+const TRACK_SECRET_FILE =
+  /(^|\/)(\.env(\.(?!example$)[^/]+)?|\.envrc|[^/]+\.(pem|key|p12|pfx|jks|keystore)|id_(rsa|dsa|ecdsa|ed25519)[^/]*|\.npmrc|\.netrc|\.pypirc|\.yarnrc(\.yml)?|\.pnpmfile\.cjs|secrets\.json|credentials\.json)$/i;
 /** A folder of hooks or agent setup anywhere in the path stays the owner's. */
 const GUARD_FOLDER = /(^|\/)(hooks|agents|\.claude|\.claude-plugin|\.github|\.husky|\.githooks)\//i;
 
@@ -225,10 +234,11 @@ function addFilesPlan(task, files, { tasks = [], protectedPaths = [], isHotspot 
       out.refused.push({ path: p, reason: d.reason, owner: false });
       continue;
     }
-    // AUD-B3-2 (A11): a track never adds an env, key or credentials file (grantDecision.js SECRET_FILE, via hardCode),
-    // protected or not; the owner's own add is not stopped (owner 17.12: no owner step, no dialog). Only a protected one
-    // keeps the ready owner command it had before (owner: true).
-    if (!owner && require('./grantDecision.js').hardCode(p, protectedPaths)?.code === 'secret') {
+    // AUD-B3-2 (A11): a track never adds an env, key or credentials file, protected or not; the owner's own add is not
+    // stopped (owner 17.12: no owner step, no dialog). Only a protected one keeps the ready owner command it had before
+    // (owner: true). ADDFILES-SECRET-NARROW-1: the real secret files only (TRACK_SECRET_FILE), not grantDecision's wider
+    // name rule, which also matched source and test files such as secret.test.ts or credentials.ts.
+    if (!owner && TRACK_SECRET_FILE.test(p)) {
       const reason = 'a secrets, env or key file: a track never owns one';
       out.refused.push({ path: p, reason, owner: mustConfirm(p, protectedPaths, { existsAtBase }) });
       continue;

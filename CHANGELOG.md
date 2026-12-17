@@ -17,12 +17,16 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - The handover after a compaction is a short block (at most 1,500 characters) with the owner's rules and notes from handover.json, its age, a warning when it is older than the last merge or owner decision, and the last round read from the queue; `ravenseat handover rule|note|drop|show|migrate` edit it.
 - The owner's prompt hook skips the decide-list build while the queue is unchanged and reads queue.json once, so each owner message starts faster.
 - A short owner yes ("yes", "as recommended", "yes to both", "as recommended on 2 questions") now approves the ids the orchestrator's last question named and stays usable for 30 minutes; protected-file grants, bulk decides and pushes still ask (`approvals.assent`, loose by default; rigid restores the old reading).
+- The push guard answers a plain git status, diff or log about twice as fast; it asks git for the branch only when a rule needs it, with the same decision for every command.
+- Start --force and resume --force now go past a read overlap (another task changes a file this one only reads, or the other way round) and print one line naming it; an owned-file clash still stops them.
+- A waiting owner message no longer stops routine queue steps (receive, merge, fill, pulse-check, track starts); they run with a note to answer first, while approve, resolve, add, cancel, settings and push still wait, and a stop or wait word holds everything.
 
 ### Added
 - The advanced setting `approvals.protectedGrantDialog` (on by default) lets a protected-file grant pass on your quoted chat yes when off, and the dialog it keeps when on now names that setting.
 - Under autonomy safe or full, the pulse merges one clean ready-to-merge task by itself (green proof on its tip, no open review or wiring item, no merge hold) instead of waking you to type the merge; `ravenseat autonomy` counts these merges.
 - Under autonomy safe or full, the pulse prepares the fix round of a task back from a park with a conflict (budget left, a free slot, no hard conflict) and wakes the session once with a START REENTRY FIX line; a prepared round no agent takes goes back to waiting after its reservation time.
 - `ravenseat tidy --scratch` lists the scratch folders of tasks done or cancelled over 7 days ago with sizes and removes them with `--apply`; `ravenseat tidy --idle-agents` does the same for clean agent worktrees idle for 48 h.
+- `ravenseat sweep` lists dependency locks and stuck slots (dead or circular dependencies, read-only holds, running tasks with no agent, unreceived deliveries, one question holding many tasks), each with its fix; the pulse runs it now and then.
 
 ### Fixed
 - `resolve --by owner --owner-said "..."` keeps the owner's line on the answer, and an unquoted word that is no question id is refused with the flag it belonged to.
@@ -50,6 +54,17 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - Merge --resume now lands a tested merge commit that carries the folded changelog and says why when the checkout is on another branch; pre-gate hooks get the real commit range.
 - Receive now opens the owner question of a track that ended with no commits even after the pulse listed its report, always uses an explicit --result, never deletes a receive claim it cannot read yet, and keeps the last review package when it stops with "Nothing changed".
 - A task whose agent died no longer keeps a slot after `set waiting|done|cancelled`, fix tasks respect the free-disk floor, `fill --ids A,A` starts A once, and `resume --new-agent` after an unreachable continue no longer asks a false plateau question.
+- The pulse no longer reports a failed silent resume as fixed, catches a first start whose branch was never made, treats a track holding the evidence lock as waiting for the gate, and never prints GONE and FIXED for one task.
+- An owner grant of a protected file no longer asks a second time in a dialog when the owner's chat line, quoted in --owner-said, names the task id and every granted file.
+- `ravenseat merge` now stops on a flag it does not know instead of merging anyway, and `merge <id> --dry` prints what the merge would do without merging.
+- `wiring <task> <item> --done "<what>"` closes a wiring item made outside git (an untracked file, a dashboard); `inspection snooze` keeps the owner's file grant to the proposal and gives it to the next one; `resume --answer` refuses while a file grant for the task is not in its owned files yet, and names the grant command.
+- The queue rules and skills now only show steps the hooks accept: owner questions in chat, owner calls with `--owner-said`, no `$(...)` commands, `pulse-check --agent`, and `tidy --worktree` for cleanup.
+- A chat "push" whose use cannot be recorded now goes on with one printed line instead of opening a push dialog.
+- After a move from the vendored install to the plugin, `setup --settings` removes the old local hook entries so each hook runs once; update guidance names the scope active here and adds `claude plugin update... --scope local` after `pin-local --refresh`; a vendored upgrade now writes raised guard timeouts and widened matchers; `setup --record` refreshes a stale status line.
+- `ravenseat doctor` checks done tasks in at most three git processes instead of two or three per task, names pnpm, yarn or bun in the node_modules fix, says nothing about.gitignore where there is no git, and reads settings files saved with a byte order mark; the guard for an unreadable config also catches `git -C "<path with spaces>" push`.
+- The cleanup sweep keeps temp files an open store journal needs, tidy no longer half-deletes a worktree when Windows holds a file, worktrees with only a node_modules/.vite cache and Claude Code agent-locked worktrees are cleared, and old clean-gate copies are swept.
+- Settings prune removes only settings that repeat their default (an active time limit, the data folder and private paths stay), and permission switches saved for you in queue.json now show and count as weakened guards.
+- Reviewer FINDING lines in bold, numbered or quoted form are now read, the reviewer prompt shows a filled example and the count rule, and FINDINGS counts that differ from cleanly parsed lines are a notice instead of stopping auto-defer.
 
 ### Hardened
 - Add and edit refuse a dependency on a parked task (or a chain to one) unless --reason says why, the fill diagnosis names such waits as blockers, and park lists the tasks that now wait on it.
@@ -61,6 +76,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - `edit --json` from a track worktree can no longer set the owner stamp, fix-round record, review items, wiring, blockers or park state, and a `--json` value that is not an object is refused with a clear line.
 - The push guard now reads a git, deploy or migration command written with capital letters (GIT, Vercel, Supabase) as the same command, and a main session started with --agent gets the usual base push questions.
 - Merge --batch sends a task that raises a ratchet baseline to a solo merge, takes over a batch lock held by a reused pid, releases its run lock on exit, and retries a fast-forward blocked by a busy index.
+- `merge` reads its flags once, so a flag hidden as another flag's value no longer gets past the merge hold, and `merge --batch --dry` is refused instead of merging; `review-item --batch` and `--defer-all-L` now expand a bare file name in a finding to its full repo path, or leave it out of the task's files, so one loose path no longer blocks the other findings.
 
 ## 0.31.0 (2026-12-16)
 

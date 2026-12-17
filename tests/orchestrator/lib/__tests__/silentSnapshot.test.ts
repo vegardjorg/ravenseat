@@ -227,6 +227,26 @@ describe('writing: cap, one file per silence, retention, gitignored folder', () 
     expect(left).toEqual([path.basename(p2), path.basename(p3)].sort());
   });
 
+  it('AUD-B5-1: two newly silent tracks in one findSilent call list the processes once (cli/tracks.mjs snapshotSilent)', async () => {
+    const { snapshotSilent } = await import('../../../../plugin/scripts/orchestrator/cli/tracks.mjs');
+    const dataFolder = tmp('snap-once-');
+    let reads = 0;
+    const listProcesses = () => {
+      reads++;
+      return { list: [{ pid: 10, ppid: 1, name: 'node', cmd: 'node run.mjs queue/A' }], note: null };
+    };
+    const hit = (id: string) => ({ id, branch: `queue/${id}`, last_activity: '2026-11-20T02:00:00.000Z', silent_ms: 3_600_000 });
+    const detailsFor = () => ({ dataFolder, worktree: null, transcript: null, agent: null, config: {}, now: base.now });
+    const silent = [hit('A'), hit('B')];
+    snapshotSilent(silent, { capture: S.capture, listProcesses, detailsFor });
+    expect(reads).toBe(1);
+    expect(silent.every((x: { snapshot?: string }) => x.snapshot && fs.existsSync(x.snapshot))).toBe(true);
+    // The same silences again: the files exist, so the process list is not read at all.
+    reads = 0;
+    snapshotSilent([hit('A'), hit('B')], { capture: S.capture, listProcesses, detailsFor });
+    expect(reads).toBe(0);
+  });
+
   it('settings: on by default, keep and maxKB with sane fallbacks', () => {
     expect(S.settingsFrom({})).toEqual({ enabled: true, keep: 20, maxKB: 64 });
     expect(S.settingsFrom({ silentSnapshot: { enabled: false } }).enabled).toBe(false);

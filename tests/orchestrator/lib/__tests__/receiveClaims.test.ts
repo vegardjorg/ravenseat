@@ -162,6 +162,196 @@ describe('claimFile: the receive claim (AUD-B6-5)', () => {
     }
   });
 
+  it('an unreadable claim older than UNREADABLE_STALE_MS (a receive killed before its write) is taken over', async () => {
+    const RC2 = await load();
+    for (const junk of ['', '{"pid":', '{"id":"A"}']) {
+      const file = claimPath();
+      fs.writeFileSync(file, junk);
+      const out = RC2.claimFile(file, mine, { alive: () => false, age: () => RC2.UNREADABLE_STALE_MS + 1, wait: () => {} });
+      expect(out, junk).toBe('claimed');
+      expect(fs.readFileSync(file, 'utf8'), junk).toBe(mine);
+    }
+    // Exactly at the limit it is still young: retried, never deleted.
+    const young = claimPath();
+    fs.writeFileSync(young, '');
+    expect(RC2.claimFile(young, mine, { alive: () => false, age: () => RC2.UNREADABLE_STALE_MS, wait: () => {} })).toBe('unclaimed');
+    expect(fs.readFileSync(young, 'utf8')).toBe('');
+    // Written by its receive between the read and the removal: kept (only the claim that was read is removed).
+    const late = claimPath();
+    fs.writeFileSync(late, '');
+    const held = JSON.stringify({ pid: 999999, id: 'A', started: 'then' });
+    let n = 0;
+    const out = RC2.claimFile(late, mine, {
+      alive: () => true,
+      onLive: () => false,
+      age: () => RC2.UNREADABLE_STALE_MS + 1,
+      read: (f: string) => {
+        const t = fs.readFileSync(f, 'utf8');
+        if (n++ === 0) fs.writeFileSync(f, held);
+        return t;
+      },
+      wait: () => {},
+    });
+    expect(out).toBe('unclaimed');
+    expect(fs.readFileSync(late, 'utf8')).toBe(held);
+    // autonomi-RV9: the takeover never moves the claim, and leaves no takeover lock behind.
+    expect(fs.readdirSync(path.dirname(late))).toEqual([path.basename(late)]);
+  });
+
+  it('two takers of one stale claim: the takeover lock lets one in, the claim is never hidden (autonomi-RV8/RV9)', async () => {
+    const RC2 = await load();
+    const file = claimPath();
+    fs.writeFileSync(file, '');
+    let n = 0;
+    let second: string | null = null;
+    let seenDuring: string[] = [];
+    let claimDuring: string | null = null;
+    // While our takeover holds the lock and reads the claim again, a second taker tries to take the same stale claim: it
+    // gets no lock, so it deletes nothing, and the claim stays in place (never moved aside, so never lost).
+    const out = RC2.claimFile(file, mine, {
+      alive: () => false,
+      age: () => RC2.UNREADABLE_STALE_MS + 1,
+      read: (f: string) => {
+        const t = fs.readFileSync(f, 'utf8');
+        if (n++ === 1) {
+          seenDuring = fs.readdirSync(path.dirname(file)).sort();
+          second = RC2.claimFile(file, JSON.stringify({ pid: 999998, id: 'A' }), {
+            alive: () => false,
+            age: () => RC2.UNREADABLE_STALE_MS + 1,
+            lockAge: () => 0,
+            tries: 1,
+            wait: () => {},
+          });
+          claimDuring = fs.readFileSync(file, 'utf8');
+        }
+        return t;
+      },
+      wait: () => {},
+    });
+    expect(second).toBe('unclaimed');
+    expect(claimDuring).toBe('');
+    expect(seenDuring).toEqual([path.basename(file), `${path.basename(file)}.takeover`].sort());
+    expect(out).toBe('claimed');
+    expect(fs.readFileSync(file, 'utf8')).toBe(mine);
+    expect(fs.readdirSync(path.dirname(file))).toEqual([path.basename(file)]);
+  });
+
+  it('a takeover lock left by a killed taker is removed once it is old, never while it is young (autonomi-RV9)', async () => {
+    const RC2 = await load();
+    const dead = JSON.stringify({ pid: 999999, id: 'A' });
+    // Young lock: another taker may be inside it, so the dead claim stays and the receive goes on unclaimed.
+    const young = claimPath();
+    fs.writeFileSync(young, dead);
+    fs.writeFileSync(`${young}.takeover`, '{}');
+    const waits: number[] = [];
+    const outYoung = RC2.claimFile(young, mine, {
+      alive: () => false,
+      lockAge: () => RC2.TAKEOVER_LOCK_STALE_MS,
+      wait: (ms: number) => waits.push(ms),
+    });
+    expect(outYoung).toBe('unclaimed');
+    expect(fs.readFileSync(young, 'utf8')).toBe(dead);
+    expect(fs.existsSync(`${young}.takeover`)).toBe(true);
+    expect(waits).toHaveLength(RC2.CLAIM_TRIES - 1);
+    // Old lock: removed, and the dead claim is taken over on a later try.
+    const old = claimPath();
+    fs.writeFileSync(old, dead);
+    fs.writeFileSync(`${old}.takeover`, '{}');
+    const outOld = RC2.claimFile(old, mine, { alive: () => false, lockAge: () => RC2.TAKEOVER_LOCK_STALE_MS + 1, wait: () => {} });
+    expect(outOld).toBe('claimed');
+    expect(fs.readFileSync(old, 'utf8')).toBe(mine);
+    expect(fs.readdirSync(path.dirname(old))).toEqual([path.basename(old)]);
+  });
+
+  it('a claim that changed since it was read is never deleted under the takeover lock (autonomi-RV9)', async () => {
+    const RC2 = await load();
+    const file = claimPath();
+    const stale = JSON.stringify({ pid: 999999, id: 'A' });
+    const fresh = JSON.stringify({ pid: 999998, id: 'A', at: 'fresh' });
+    fs.writeFileSync(file, stale);
+    let n = 0;
+    const out = RC2.claimFile(file, mine, {
+      alive: (h: { pid: number }) => h.pid === 999998,
+      onLive: () => false,
+      // The first read sees the dead holder's claim; a fresh receive replaces it before the locked re-read.
+      read: (f: string) => {
+        const t = fs.readFileSync(f, 'utf8');
+        if (n++ === 0) fs.writeFileSync(f, fresh);
+        return t;
+      },
+      wait: () => {},
+    });
+    expect(out).toBe('unclaimed');
+    expect(fs.readFileSync(file, 'utf8')).toBe(fresh);
+    expect(fs.readdirSync(path.dirname(file))).toEqual([path.basename(file)]);
+  });
+
+  it('a lock that cannot be written or whose age cannot be read deletes nothing and never throws (autonomi-RV9)', async () => {
+    const RC2 = await load();
+    const dead = JSON.stringify({ pid: 999999, id: 'A' });
+    for (const code of ['EACCES', 'ENOENT']) {
+      const file = claimPath();
+      fs.writeFileSync(file, dead);
+      const out = RC2.claimFile(file, mine, {
+        alive: () => false,
+        lockWrite: () => {
+          throw Object.assign(new Error(code), { code });
+        },
+        wait: () => {},
+      });
+      expect(out, code).toBe('unclaimed');
+      expect(fs.readFileSync(file, 'utf8'), code).toBe(dead);
+    }
+    // The lock vanished between the failed write and its stat: the age read throws.
+    const file = claimPath();
+    fs.writeFileSync(file, dead);
+    fs.writeFileSync(`${file}.takeover`, '{}');
+    const out = RC2.claimFile(file, mine, {
+      alive: () => false,
+      lockAge: () => {
+        throw Object.assign(new Error('gone'), { code: 'ENOENT' });
+      },
+      wait: () => {},
+    });
+    expect(out).toBe('unclaimed');
+    expect(fs.readFileSync(file, 'utf8')).toBe(dead);
+  });
+
+  it('a claim that cannot be read at all and is old is removed under the lock and taken over (autonomi-RV6/RV9)', async () => {
+    const RC2 = await load();
+    const file = claimPath();
+    fs.writeFileSync(file, 'locked');
+    let blocked = true;
+    const out = RC2.claimFile(file, mine, {
+      alive: () => false,
+      age: () => RC2.UNREADABLE_STALE_MS + 1,
+      read: (f: string) => {
+        if (blocked) throw Object.assign(new Error('busy'), { code: 'EBUSY' });
+        return fs.readFileSync(f, 'utf8');
+      },
+      onClaimed: () => {
+        blocked = false;
+      },
+      wait: () => {},
+    });
+    expect(out).toBe('claimed');
+    expect(fs.readFileSync(file, 'utf8')).toBe(mine);
+    expect(fs.readdirSync(path.dirname(file))).toEqual([path.basename(file)]);
+    // Young: kept.
+    const young = claimPath();
+    fs.writeFileSync(young, 'locked');
+    const outYoung = RC2.claimFile(young, mine, {
+      alive: () => false,
+      age: () => RC2.UNREADABLE_STALE_MS,
+      read: () => {
+        throw Object.assign(new Error('busy'), { code: 'EBUSY' });
+      },
+      wait: () => {},
+    });
+    expect(outYoung).toBe('unclaimed');
+    expect(fs.readFileSync(young, 'utf8')).toBe('locked');
+  });
+
   it('a claim that becomes readable on a retry is judged then: its live holder refuses, a dead one is taken over', async () => {
     const RC2 = await load();
     const held = JSON.stringify({ pid: 999999, id: 'A', started: 'then', at: 'then' });

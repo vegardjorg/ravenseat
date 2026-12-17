@@ -1,1 +1,1 @@
-Fixed: Owner answers pass more often: a refused call no longer uses up the owner's line, dotted and mixed-case ids match, "<item>, as recommended" answers a listed recommendation, a file grant that granted nothing keeps the task parked, and a decide note no longer replaces the recommended answer.
+Fixed: Owner answers pass more often: free-text flag values (--remark, --status, --mode) never need naming in the owner's line, a file grant that granted nothing keeps the task parked, a decide note no longer replaces the recommended answer, and operational answers are logged.

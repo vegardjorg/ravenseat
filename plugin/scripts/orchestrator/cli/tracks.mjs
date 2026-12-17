@@ -539,30 +539,47 @@ export function findSilent(queue, { rows = null } = {}) {
     // silence, written by the first command that sees it; the SILENT line names it. It never stops the command.
     const SNAP = require('./lib/silentSnapshot.js');
     if (SNAP.settingsFrom(CONFIG).enabled)
-      for (const x of silent) {
-        const o = candidates.find((c) => c.id === x.id);
-        const ids = [...(agents.get(x.id)?.agents ?? [])];
-        const newest = ids
-          .map((id) => ({ id, p: findTranscript(id) }))
-          .filter((t) => t.p)
-          .map((t) => ({ ...t, ms: fs.statSync(t.p).mtimeMs }))
-          .sort((p, q) => q.ms - p.ms)[0];
-        const file = SNAP.capture({
-          dataFolder: FOLDER,
-          hit: x,
-          worktree: worktrees.find((w) => w.branch === o?.branch)?.path ?? null,
-          transcript: newest?.p ?? null,
-          agent: newest?.id ?? null,
-          config: CONFIG,
-          now,
-        });
-        if (file) x.snapshot = file;
-      }
+      snapshotSilent(silent, {
+        capture: SNAP.capture,
+        listProcesses: SNAP.listProcesses,
+        detailsFor(x) {
+          const o = candidates.find((c) => c.id === x.id);
+          const ids = [...(agents.get(x.id)?.agents ?? [])];
+          const newest = ids
+            .map((id) => ({ id, p: findTranscript(id) }))
+            .filter((t) => t.p)
+            .map((t) => ({ ...t, ms: fs.statSync(t.p).mtimeMs }))
+            .sort((p, q) => q.ms - p.ms)[0];
+          return {
+            dataFolder: FOLDER,
+            worktree: worktrees.find((w) => w.branch === o?.branch)?.path ?? null,
+            transcript: newest?.p ?? null,
+            agent: newest?.id ?? null,
+            config: CONFIG,
+            now,
+          };
+        },
+      });
     return silent;
   } catch (e) {
     console.error(`(The silence check failed: ${e?.message ?? e})`);
     return [];
   }
+}
+/**
+ * AUD-B5-1: the evidence snapshots of the silent tracks of ONE findSilent call (lib/silentSnapshot.js capture). The
+ * machine's process list is read at most once for all of them (each read is a PowerShell call with an 8 s timeout on
+ * Windows), and only when a snapshot is new. `detailsFor(x)` gives capture's other fields for one track. Sets
+ * x.snapshot to the file. An error in one track never stops the others (capture never throws).
+ */
+export function snapshotSilent(silent, { capture, listProcesses, detailsFor }) {
+  let procs = null;
+  const processes = () => (procs ??= listProcesses());
+  for (const x of silent ?? []) {
+    const file = capture({ ...detailsFor(x), hit: x, processes });
+    if (file) x.snapshot = file;
+  }
+  return silent;
 }
 /**
  * SPINNING tracks (lib/trackSpin.js): running with an agent worktree, busy, but no real work for limits.spinMin minutes

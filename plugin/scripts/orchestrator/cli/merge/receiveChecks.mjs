@@ -646,18 +646,23 @@ export function claimReceive(id) {
 
 /** The number of times claimFile tries to take a claim before the receive goes on unclaimed. */
 export const CLAIM_TRIES = 3;
+/** An unreadable claim older than this (ms) was left by a receive that died before it wrote it: it is taken over. */
+export const UNREADABLE_STALE_MS = 30_000;
 
 /**
  * The claim loop of claimReceive (AUD-B6-5, verify-B 3.4), with its effects passed in so it is tested without a
  * process. Up to CLAIM_TRIES times: create `file` exclusively with `body` (claimed: onClaimed, 'claimed'); else read the
  * claim there. A live holder of another pid: onLive(held), which refuses the receive (die), or returns true once it
  * stopped a stale run and the holder is gone (its claim is then taken over as a dead one's). A dead holder: the claim is removed, only while the file is still the one read (another
- * taker may have won), and taken on the next try. An unreadable claim (empty, half written, not JSON, no pid) is never
- * removed: a receive that has just created its claim may not have written it yet, so deleting it let two receives run.
- * It is read again after a short wait (`wait(ms)`). After the last try the receive goes on unclaimed, as before.
+ * taker may have won), and taken on the next try. An unreadable claim (empty, half written, not JSON, no pid) younger
+ * than UNREADABLE_STALE_MS is never removed: a receive that has just created its claim may not have written it yet, so
+ * deleting it let two receives run. It is read again after a short wait (`wait(ms)`). An older one (`age(file)` in ms)
+ * was left by a receive killed before its write: it is removed and taken over like a dead holder's. After the last try
+ * the receive goes on unclaimed, as before.
  * @returns {'claimed'|'unclaimed'}
  */
-export function claimFile(file, body, { alive, onClaimed = () => {}, onLive = () => false, read = (f) => fs.readFileSync(f, 'utf8'), wait = sleepSync, tries = CLAIM_TRIES } = {}) {
+export function claimFile(file, body, { alive, onClaimed = () => {}, onLive = () => false, read = (f) => fs.readFileSync(f, 'utf8'), wait = sleepSync, tries = CLAIM_TRIES, age = (f) => Date.now() - fs.statSync(f).mtimeMs, lockAge = (f) => Date.now() - fs.statSync(f).mtimeMs, lockWrite = (f, text) => fs.writeFileSync(f, text, { flag: 'wx' }) } = {}) {
+  const takeover = { age, lockAge, lockWrite };
   for (let i = 0; i < tries; i++) {
     try {
       fs.writeFileSync(file, body, { flag: 'wx' });
@@ -677,20 +682,83 @@ export function claimFile(file, body, { alive, onClaimed = () => {}, onLive = ()
       held = null;
     }
     if (!held || typeof held !== 'object' || !Number.isInteger(held.pid)) {
-      // Unreadable: retried, never deleted.
+      // Unreadable and older than UNREADABLE_STALE_MS (autonomi-RV6, review security L2): a receive killed between the
+      // exclusive open and the write left it, and nothing else removes it, so it would turn the one-receive rule off for
+      // this id for good. A live receive writes its claim in the same call that creates it, so it is never this old. It
+      // is removed only while it is still the one read, and taken on the next try. A younger one: retried, never deleted.
+      let old = false;
+      try {
+        old = age(file) > UNREADABLE_STALE_MS;
+      } catch {
+        old = false; // error-ignored: gone or unreadable stat; the next try decides
+      }
+      if (old) {
+        if (takeOverIfSame(file, raw, read, takeover) === 'busy' && i < tries - 1) wait(25 * (i + 1));
+        continue;
+      }
       if (i < tries - 1) wait(25 * (i + 1));
       continue;
     }
     // onLive true: the holder is gone now (its stale run was stopped), so its claim is taken over below.
     if (held.pid !== process.pid && alive(held) && !onLive(held)) continue;
     // A dead holder: take the claim over, but only while the file is still the one read (another taker may have won).
-    try {
-      if (read(file) === raw) fs.rmSync(file, { force: true });
-    } catch {
-      // error-ignored: gone already; the next exclusive write decides
-    }
+    if (takeOverIfSame(file, raw, read, takeover) === 'busy' && i < tries - 1) wait(25 * (i + 1));
   }
   return 'unclaimed';
+}
+
+/** A takeover lock (`<claim>.takeover`) older than this (ms) was left by a taker killed inside it: it is removed. */
+export const TAKEOVER_LOCK_STALE_MS = 30_000;
+
+/**
+ * Removes the claim `file` only when it is still the claim `raw` that was read (autonomi-RV8 and RV9, review security
+ * L1/L2). A read-then-delete let a second taker delete the fresh claim the first one wrote between that read and the
+ * delete, so two receives ran; moving the claim aside to compare it hid a live claim for a moment, and a lost put-back
+ * then let two receives run as well. Here every taker first takes the takeover lock `<file>.takeover` (an exclusive
+ * write, so one taker at a time), then reads the claim again and deletes it only when it is still the one read. The
+ * claim itself is never moved, so a live claim is never hidden and never needs putting back. Only a taker deletes a
+ * claim of another pid, and a new claim is only written with an exclusive write while no claim exists, so the claim
+ * cannot change between that read and the delete. A lock older than TAKEOVER_LOCK_STALE_MS (a taker killed inside it)
+ * is removed, and the next try takes it. A claim that could not be read at all (`raw` null, autonomi-RV6) and still
+ * cannot be read under the lock is removed when `age(file)` is still over UNREADABLE_STALE_MS, so it never turns the
+ * one-receive rule off for good.
+ * @returns {'done'|'busy'} busy: another taker holds the lock, so the caller waits before its next try. Never throws.
+ */
+function takeOverIfSame(file, raw, read, { age, lockAge, lockWrite }) {
+  const lock = `${file}.takeover`;
+  try {
+    lockWrite(lock, JSON.stringify({ pid: process.pid, at: new Date().toISOString() }));
+  } catch (e) {
+    if (e?.code !== 'EEXIST') return 'done'; // error-ignored: no lock can be written, so nothing is deleted; the next try decides
+    try {
+      if (lockAge(lock) > TAKEOVER_LOCK_STALE_MS) fs.rmSync(lock, { force: true });
+    } catch {
+      // error-ignored: the lock is gone already or its age cannot be read; the next try decides
+    }
+    return 'busy';
+  }
+  try {
+    let now = null;
+    let unreadable = false;
+    try {
+      now = read(file);
+    } catch (e) {
+      now = null; // error-ignored: gone (ENOENT, nothing to remove) or unreadable now (judged below)
+      unreadable = e?.code !== 'ENOENT';
+    }
+    if (now !== null && now === raw) fs.rmSync(file, { force: true });
+    // autonomi-RV6 kept: unreadable when read and still unreadable and old under the lock: a dead creator's leftover.
+    else if (raw === null && unreadable && age(file) > UNREADABLE_STALE_MS) fs.rmSync(file, { force: true });
+  } catch {
+    // error-ignored: the claim could not be removed; the next exclusive write decides
+  } finally {
+    try {
+      fs.rmSync(lock, { force: true });
+    } catch {
+      // error-ignored: a leftover lock is removed once it is older than TAKEOVER_LOCK_STALE_MS
+    }
+  }
+  return 'done';
 }
 
 /** RCV-DEDUP-1: a live receive of the same id holds the claim, so this one stops with the line that names it. */
@@ -744,6 +812,7 @@ function staleClaimStopped(id, held, tip, alive) {
   const run = liveReceiveRun(id, { match: gatesHeldTip });
   if (!run) return false;
   const r = W.stopRun({ folder: W.runsFolder(FOLDER), id: run.id, reason: `superseded: tip is now ${tip.slice(0, 12)}` });
+  if (r.survived) console.log(W.survivedLine(r, run.id));
   if (!r.stopped && r.already !== 'stopped') return false;
   if (r.stopped) console.log(W.staleLine({ id: run.id, old: String(held.tip).slice(0, 12), now: tip.slice(0, 12) }));
   const until = Date.now() + STALE_HOLDER_GONE_MS;
@@ -896,7 +965,8 @@ function priorRedFiles(o, { branch, scratch, tip }) {
   const known = GE.latest(GE.readStore(GE.storeFile(FOLDER)).entries, { sha: tip, kinds: ['quick'], commands, ...trust });
   if (!known || known.ok !== false || known.tampered || known.timed_out) return null;
   const text = redRunLog(o, known, scratch ?? FOLDER);
-  return text == null ? null : require('./lib/trackFlaky.js').logFailingFiles(text);
+  // GATE-LOWS-S24-1: the run's gate commands, so a forged header for a command the run does not have reads as unknown.
+  return text == null ? null : require('./lib/trackFlaky.js').logFailingFiles(text, { commands });
 }
 
 /** receiveGatesInLane, with the load check on a red run (see the block above). */
@@ -910,7 +980,8 @@ function receiveGatesLoadAware(o, { branch, scratch, pin = null, tip }) {
 /** The deferral of a load red (the files passed on their rerun), or null: the red stands. */
 function loadRed(o, check, before, { branch, tip }) {
   const TF = require('./lib/trackFlaky.js');
-  const now = TF.logFailingFiles(String(check.log ?? ''));
+  const commands = quickCommands(o, branch, tip);
+  const now = TF.logFailingFiles(String(check.log ?? ''), { commands });
   // L1: the red entry this run wrote; the deferral names it, and only a deferral that names it stands over it.
   const redId = check.record?.evidence_id ?? null;
   if (!redId) return null;
@@ -934,7 +1005,6 @@ function loadRed(o, check, before, { branch, tip }) {
   } catch {
     scripts = null; // error-ignored: no package scripts, so only a plain vitest command qualifies
   }
-  const commands = quickCommands(o, branch, tip);
   const fileCfg = TF.fileSetup(CONFIG);
   const command = commands.find((c) => TF.fileRerunCommand(c, v.files, scripts, readFile));
   if (!fileCfg.enabled || !command || v.files.length > fileCfg.maxFiles) {
@@ -1480,18 +1550,22 @@ export function outsideCliLines(where) {
     const config = require('./lib/alwaysOn.js').inForce(CONFIG);
     const view = SV.settingsView({ config, queue, migrations: !!CONFIG.migrations?.folder });
     const weakened = view.categories.flatMap((c) => c.rows).filter((r) => r.weakened).map((r) => ({ key: r.key, value: r.value }));
-    if (!weakened.length) return [];
-    const keys = GL.outsideCli(weakened, readTimeLog());
-    if (!keys.length) return [];
+    // B7-SETTINGS-PRUNE-PERMS (audit 2.4): the command keys (tracks.launch, merge.hooks.*) too, as doctor checks them, and
+    // protectedPaths as the file writes it, so a new default path in a plugin update is no change outside the CLI.
+    let own;
+    try {
+      const KK = require('./lib/queueConfig.js');
+      own = KK.readConfigFile(KK.configFile()).own;
+    } catch {
+      own = undefined; // error-ignored: without the file's own text the resolved values are compared, as before
+    }
+    const found = GL.outsideCliFindings({ weakened, cfg: CONFIG, own, rows: readTimeLog() });
+    if (!found.length) return [];
     const TA = require('./lib/timeLogArchive.js');
-    for (const key of keys)
-      TA.appendText(TIME_LOG, `${JSON.stringify(GL.outsideCliRow(key, weakened.find((w) => w.key === key).value, { where }))}\n`);
-    return [
-      `CONFIG CHANGED OUTSIDE THE CLI: ${keys.join(', ')} ${keys.length === 1 ? 'is' : 'are'} weakened with no setting-weakened row ` +
-        `(queue.config.json was edited by hand or by an agent). Logged as config-changed-outside-cli. If you did not do it, ` +
-        `look at queue.config.json; ${CLI} settings set <key> <value> --i-understand --by owner is the way that logs it.`,
-    ];
-  } catch {
-    return []; // error-ignored: a check, never a stop
+    for (const f of found) TA.appendText(TIME_LOG, `${JSON.stringify(GL.outsideCliRow(f.key, f.value, { where }))}\n`);
+    return [GL.outsideCliText(found.map((f) => f.key), CLI)];
+  } catch (e) {
+    // A check, never a stop; but a failed check is named, not silent (B7-SETTINGS-PRUNE-PERMS review M1).
+    return [`Note: the check for config changed outside the CLI did not run (${e?.message ?? e}).`];
   }
 }

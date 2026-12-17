@@ -100,7 +100,7 @@ import { a, branchFor, CONFIG, CLI, FILE, FOLDER, FOLLOW_FILE, git, GIT_ROOT, HE
 import { storeDoctorRows, storeJournalFix, storeJournalRows } from './store.mjs';
 import { cloudSetupFacts } from './cloudParts.mjs';
 import { BASELINE_CHECKS } from './doctorBaseline.mjs';
-import { REPO_CHECKS } from './doctorRepo.mjs';
+import { detachedWorktreeState, REPO_CHECKS } from './doctorRepo.mjs';
 import { fixtureDoctorLine, idleGuardLines } from './inspection.mjs';
 import { checkTree } from './catalog.mjs';
 import { doctorNotBuilding } from './notBuilding.mjs';
@@ -278,6 +278,7 @@ function checkHooks() {
       ),
     );
   if (!out.length) out.push(ok('hooks', `${SETUP.QUEUE_HOOKS.length} queue hooks listed in ${file}, all scripts exist`));
+  if (src.mode === 'plugin') { const dup = SETUP.duplicateHooksWarning(MAIN_TREE, os.homedir(), CLI); if (dup) out.push(warn('hooks', dup.message, dup.fix)); }
   // C2 (lib/hookFailure.js): the push and write guard's onFailure against guards.onHookFailure; no row when they match.
   const HF = require('./lib/hookFailure.js');
   const fl = HF.doctorLine({ hooks: settings.hooks, setting: HF.settingOf(CONFIG), mode: src.mode === 'plugin' ? 'plugin' : 'vendored' });
@@ -707,11 +708,11 @@ function checkBranches() {
   const QG = require('./lib/queueGit.js');
   const agents = QG.mergedAgentBranches(git, CONFIG.baseBranch);
   // A worktree detached by an agent when it delivered has no branch name, so nothing above sees it.
-  const within = (x, y) => git(['merge-base', '--is-ancestor', x, y]) != null;
-  const root = path.resolve(GIT_ROOT, '.claude', 'worktrees').toLowerCase();
-  const detached = QG.readWorktrees(git).filter((w) => w.detached && w.head && path.resolve(w.path).toLowerCase().startsWith(root));
-  const merged = detached.filter((w) => within(w.head, CONFIG.baseBranch));
-  const abandoned = left.filter((b) => detached.some((w) => !within(w.head, CONFIG.baseBranch) && within(w.head, b)));
+  const DW = detachedWorktreeState({ git, base: CONFIG.baseBranch, left, root: path.resolve(GIT_ROOT, '.claude', 'worktrees') });
+  const { merged, abandoned } = DW;
+  // One worktree list, one rev-list and one for-each-ref per unmerged detached head (cli/doctorRepo.mjs detachedWorktreeState),
+  // instead of a merge-base per worktree and per branch pair (B7-DOCTOR-PERF-WIN).
+  // A detached head the base lacks is abandoned work of every finished or cancelled branch that contains it.
   const detachedLines = [
     ...(merged.length
       ? [warn('branches', `${merged.length} detached worktree(s) hold nothing the base lacks: ${merged.map((w) => path.basename(w.path)).join(' ')}`,
@@ -726,7 +727,7 @@ function checkBranches() {
   ];
   if (!left.length && !agents.length && !detachedLines.length) return [ok('branches', 'no branches of finished tasks left')];
   // git refuses to delete a branch a worktree has checked out, so those need the worktree cleaned up first.
-  const checkedOut = new Set((gitWorktrees() ?? []).map((w) => w.branch).filter(Boolean));
+  const checkedOut = new Set(DW.worktrees.map((w) => w.branch).filter(Boolean));
   const held = left.filter((b) => checkedOut.has(b));
   const free = left.filter((b) => !checkedOut.has(b));
   const line = (what, list) => {
@@ -1085,13 +1086,13 @@ function checkGuardDecisions() {
     const view = SV.settingsView({ config: require('./lib/alwaysOn.js').inForce(CONFIG), queue, migrations: !!CONFIG.migrations?.folder });
     const weakened = view.categories.flatMap((x) => x.rows).filter((r) => r.weakened).map((r) => ({ key: r.key, value: r.value }));
     const all = TC.readRows(require('./lib/timeLogArchive.js').readText(KK.timeLog()));
-    const keys = [...new Set([...GL.outsideCli(weakened, all), ...GL.outsideCliCommands(CONFIG, all)])];
+    const keys = GL.outsideCliFindings({ weakened, cfg: CONFIG, own: (() => { try { return KK.readConfigFile(KK.configFile(MAIN_TREE)).own; } catch { return {}; } })(), rows: all }).map((f) => f.key);
     if (keys.length)
       out.push(
         warn(
           'config-cli',
           `${keys.join(', ')} ${keys.length === 1 ? 'is' : 'are'} weakened with no setting-weakened row: queue.config.json was edited outside the CLI (receive logs it as config-changed-outside-cli)`,
-          `look at queue.config.json; ${CLI} settings set <key> <value> --i-understand --by owner is the way that logs it`,
+          `look at queue.config.json; ${GL.outsideCliFix(keys, CLI)}`,
         ),
       );
   } catch {
@@ -1284,7 +1285,7 @@ function checkSettings() {
     }
     const facts = SA.readFacts({ root: MAIN_TREE, config: CONFIG, timeLogText: tl });
     // SETTINGS-HIDE-1: advice only for the public rows, as `settings advise` gives it.
-    const rows = require('./lib/settingsRegistry.js').PUBLIC_SETTINGS;
+    const rows = require('./lib/settingsRegistry.js').ADVISED_SETTINGS;
     advised = SA.doctorRow(SA.differences({ facts, config: CONFIG, queue, cli: CLI, rows }), { cli: CLI });
   } catch {
     advised = null; // error-ignored: the advice row is display only and never stops doctor

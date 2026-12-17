@@ -322,7 +322,7 @@ export function cmdStart() {
   const r = edit((queue) => {
     const o = queue.tasks.find((x) => x.id === id);
     if (!o) die(`Unknown task ${id}`);
-    const h = L.blockers(o, queue.tasks, queue.resolved);
+    const h = require('./lib/logic/conflicts.js').forcedBlockers(o, queue.tasks, queue.resolved, { force: a.includes('--force') });
     if (h.length) die(`${id} cannot be started: ${h.join(' · ')}`);
     // CX-0a: a task for another client is never started as an agent here, not even with --force.
     refuseOtherClient(o);
@@ -396,6 +396,7 @@ export function cmdStart() {
     });
   });
   logStart(r);
+  for (const l of require('./lib/logic/conflicts.js').forcedReadLines(r, read().tasks, { force: a.includes('--force') })) console.log(l);
   console.log(
     `Started ${id}: branch ${r.branch}${r.migr_block ? `, migration block ${r.migr_block}` : ''}, estimate ${SC.estimateText(r, L.estimate(r))}.`,
   );
@@ -1143,7 +1144,7 @@ function causeLine(cause, why, reason) {
 
 /** CLAIM-SSOT-1: the resume claim check (lib/logic/conflicts.js resumeClaimRefusal); run under the queue lock too. */
 function claimRefusal(o, tasks) {
-  return require('./lib/logic/conflicts.js').resumeClaimRefusal(o, tasks);
+  return require('./lib/logic/conflicts.js').resumeClaimRefusal(o, tasks, Date.now(), { force: a.includes('--force') });
 }
 
 /**
@@ -1311,8 +1312,16 @@ export function cmdResume() {
   // so two resumes at the same time cannot both claim the same file.
   const early = claimRefusal(o, queue.tasks);
   if (early) die(early);
+  for (const l of require('./lib/logic/conflicts.js').forcedReadLines(o, queue.tasks, { force: a.includes('--force') })) console.log(l);
   const parkedNo = parkRefusal(o);
   if (parkedNo) die(parkedNo);
+  // FR-63: an answer whose question grants files the task does not own yet: the grant comes first, or the round comes
+  // back PARTIAL. Before anything is written; the refusal names the grant line per question.
+  if (answer) {
+    const QACT = require('./lib/questionActions.js');
+    const grantNo = QACT.answerRefusal(id, QACT.ungrantedFiles(queue, id), { cli: CLI });
+    if (grantNo) die(grantNo);
+  }
   for (const l of require('./lib/logic/conflicts.js').autoParkSoftLines(o, queue.tasks, { what: 'resumes' })) console.log(l);
   // The reviewers' findings become items on the task now, before the fix round (lib/reviewItems.js): what the
   // orchestrator leaves out of the findings file is then still on the task, and done waits for it. Never a stop.
@@ -1598,7 +1607,7 @@ export function cmdResume() {
     now: Date.now(),
   });
   if (mode.mode === 'continue') {
-    const work = L.fixWorkLines({ o, reviewFiles, doneCheck, gateCheck, base: BASE, branch });
+    const work = L.fixWorkLines({ o, reviewFiles, findingsFile: roundFindings, doneCheck, gateCheck, base: BASE, branch });
     if (reentry?.state === 'synced') work.unshift(`${reentry.lines[0]} Your worktree moved with it; build on it.`, '');
     if (reason === 'fix') work.push('', ...require('./lib/logic/foldWire.js').fixRideLines(read().tasks.find((y) => y.id === id) ?? o, CONFIG));
     if (briefAnswer) work.unshift(`**The owner answers the track's question:** ${briefAnswer}`, '');

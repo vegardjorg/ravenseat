@@ -230,6 +230,22 @@ describe('AUD-B6-2: a continue round is open, not idle', () => {
     expect(shown).toEqual([]);
   });
 
+  it('an explicit mode "new" round is never OPEN (only a continue round is)', () => {
+    const display: string[] = [];
+    const fresh = warm(10, { resumed: [{ round: 3, reason: 'fix', mode: 'new', time: at(NOW - 10 * MIN) }] });
+    expect(reviewIdleItems({ tasks: [fresh] }, { now: NOW, display })).toEqual([]);
+    expect(display).toEqual([]);
+  });
+
+  it('a resume after an answered owner block closed is a step: no RESUME line for it (stepSince reads resumed)', () => {
+    const block = { code: 'owner-question', from: OLD, to: '2026-12-11T11:00:00Z', registered: ['W.fixcap1'] };
+    const base = { review_at: OLD, report_received: OLD, blocks: [block] };
+    const before = reviewIdleItems({ resolved: ['W.fixcap1'], tasks: [task('W', base)] }, { now: NOW });
+    expect(before).toEqual([expect.stringMatching(/^RESUME W/)]);
+    const resumed = task('W', { ...base, resumed: [{ round: 2, reason: 'fix', mode: 'new', time: '2026-12-11T11:30:00Z' }] });
+    expect(reviewIdleItems({ resolved: ['W.fixcap1'], tasks: [resumed] }, { now: NOW }).join('\n')).not.toMatch(/^RESUME/m);
+  });
+
   it('a delivery after the continue round closes it: back to the IDLE line', () => {
     const out = reviewIdleItems({ tasks: [warm(90, { report_received: at(NOW - 80 * MIN) })] }, { now: NOW });
     expect(out).toHaveLength(1);
