@@ -1,0 +1,1 @@
+Changed: a depends_on on a parked task now adds the task with one warning line naming `ravenseat continue`, and a ratchet baseline is granted to the task that owns its guard, with the merge stopping a raised count for the owner.

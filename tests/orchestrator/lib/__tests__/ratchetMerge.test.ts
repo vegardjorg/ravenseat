@@ -94,3 +94,95 @@ describe('what stays a conflict by hand', () => {
     expect(bad.reason).toMatch(/does not parse/);
   });
 });
+
+// ---- FRICTION-SMALL-1: the merge checks a granted baseline; a lowered count passes, a raised one stops for the owner ----
+describe('ratchetRaises and raisedBaselines (the counts a branch raises)', () => {
+  it('a lowered count, a removed entry and a changed reason text raise nothing', () => {
+    const lower = { ...BASE, 'a/queueDecide.test.ts': 5 };
+    delete (lower as Record<string, number>)['a/runOnce.test.ts'];
+    expect(RM.ratchetRaises(text(BASE), text(lower))).toEqual([]);
+    expect(RM.ratchetRaises(text({ f: { count: 2, why: 'x' } }), text({ f: { count: 1, why: 'y, reworded' } }))).toEqual([]);
+    expect(RM.ratchetRaises(JSON.stringify({ max: 10, reasons: [] }), JSON.stringify({ max: 9, reasons: [{ file: 'a', reason: 'b' }] }))).toEqual([]);
+  });
+
+  it('a raised count, a new counted entry and a raised max are each named', () => {
+    const r = RM.ratchetRaises(text(BASE), text({ ...BASE, 'a/queueClient.test.ts': 2, 'a/new.test.ts': 1 }));
+    expect(r).toEqual(['files.a/queueClient.test.ts: 1 -> 2', 'files.a/new.test.ts: added (1)']);
+    expect(RM.ratchetRaises(JSON.stringify({ max: 10 }), JSON.stringify({ max: 11 }))).toEqual(['max: 10 -> 11']);
+    expect(RM.ratchetRaises(text({ f: { count: 1 } }), text({ f: { count: 3 } }))).toEqual(['files.f.count: 1 -> 3']);
+  });
+
+  it('a new or deleted baseline raises nothing; a tip that does not parse is a stop (fail closed)', () => {
+    expect(RM.ratchetRaises(null, text(BASE))).toEqual([]);
+    expect(RM.ratchetRaises(text(BASE), null)).toEqual([]);
+    expect(RM.ratchetRaises(text(BASE), '{ "files": ')[0]).toMatch(/does not parse/);
+  });
+
+  it('raisedBaselines keeps only ratchet baselines that raise', () => {
+    const entries = [
+      { path: 'x/a.baseline.json', base: text(BASE), tip: text({ ...BASE, 'a/runOnce.test.ts': 0 }) },
+      { path: 'x/b.baseline.json', base: text(BASE), tip: text({ ...BASE, 'a/runOnce.test.ts': 4 }) },
+      { path: 'x/c.json', base: text(BASE), tip: text({ ...BASE, 'a/runOnce.test.ts': 4 }) },
+    ];
+    expect(RM.raisedBaselines(entries)).toEqual([{ path: 'x/b.baseline.json', raises: ['files.a/runOnce.test.ts: 1 -> 4'] }]);
+  });
+});
+
+describe('checkBaselinesAtMerge (the merge step, with a fake git)', () => {
+  const BL = 'tests/guards/x.baseline.json';
+  /** A fake git: the diff names, the merge base and two versions of the baseline. */
+  const fakeGit = (tipText: string) => (...args: string[]) => {
+    if (args[0] === 'diff') return { status: 0, stdout: `${BL}\0src/a.js\0` };
+    if (args[0] === 'merge-base') return { status: 0, stdout: 'fork\n' };
+    if (args[0] === 'show') return args[1] === `fork:${BL}` ? { status: 0, stdout: text(BASE) } : { status: 0, stdout: tipText };
+    return { status: 1, stdout: '' };
+  };
+  const quiet = () => {
+    const err = console.error;
+    const log = console.log;
+    const lines: string[] = [];
+    console.error = (s: string) => lines.push(s);
+    console.log = (s: string) => lines.push(s);
+    return { lines, restore: () => ((console.error = err), (console.log = log)) };
+  };
+
+  it('a lowered baseline passes: no stop, nothing printed', () => {
+    const exits: number[] = [];
+    const q = quiet();
+    try {
+      const r = RM.checkBaselinesAtMerge({ branch: 'queue/X', tip: 'tip', git: fakeGit(text({ ...BASE, 'a/queueDecide.test.ts': 3 })), exit: (c: number) => exits.push(c) });
+      expect(r).toEqual([]);
+    } finally {
+      q.restore();
+    }
+    expect(exits).toEqual([]);
+    expect(q.lines).toEqual([]);
+  });
+
+  it('a raised count stops for the owner (exit 4) and names the count; --allow-guard prints it and logs the override', () => {
+    const exits: number[] = [];
+    const rows: object[] = [];
+    const raised = text({ ...BASE, 'a/queueDecide.test.ts': 8 });
+    const q = quiet();
+    try {
+      RM.checkBaselinesAtMerge({ branch: 'queue/X', tip: 'tip', git: fakeGit(raised), exit: (c: number) => exits.push(c) });
+      RM.checkBaselinesAtMerge({ branch: 'queue/X', tip: 'tip', git: fakeGit(raised), allowGuard: true, log: (row: object) => rows.push(row), exit: (c: number) => exits.push(c) });
+    } finally {
+      q.restore();
+    }
+    expect(exits).toEqual([4]);
+    expect(q.lines[0]).toMatch(/RATCHET BASELINE: queue\/X raises counts/);
+    expect(q.lines[0]).toMatch(/files\.a\/queueDecide\.test\.ts: 7 -> 8/);
+    expect(q.lines[0]).toMatch(/--allow-guard/);
+    expect(q.lines[1]).toMatch(/OVERRIDDEN \(--allow-guard\)/);
+    expect(rows).toEqual([expect.objectContaining({ event: 'guard-overridden', branch: 'queue/X', baselines: [BL] })]);
+  });
+
+  it('a branch without a baseline change, or a diff git cannot give, is left alone', () => {
+    const exits: number[] = [];
+    const none = () => ({ status: 0, stdout: 'src/a.js\0' });
+    expect(RM.checkBaselinesAtMerge({ branch: 'b', tip: 't', git: none, exit: (c: number) => exits.push(c) })).toEqual([]);
+    expect(RM.checkBaselinesAtMerge({ branch: 'b', tip: 't', git: () => ({ status: 128, stdout: '' }), exit: (c: number) => exits.push(c) })).toEqual([]);
+    expect(exits).toEqual([]);
+  });
+});

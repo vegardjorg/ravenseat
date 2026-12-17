@@ -1,7 +1,8 @@
 // =============================================================
 // lib/ratchetMerge.js: RATCHET-MERGE-1. A conflict in a ratchet baseline file (`*.baseline.json`: allowed counts per
 // file, or a total `max`, that may only shrink) is resolved by a three-way merge of the values, never by hand.
-// Pure logic, no git and no files.
+// Pure logic, no git and no files, except checkBaselinesAtMerge at the end (FRICTION-SMALL-1: the merge's check that a
+// branch's baseline only lowers counts; it reads both versions with git).
 //
 // Why: on the night of 14.12 three tracks each lowered entries in the same baseline (rawQueueSeed.baseline.json); git
 // saw edits on neighbouring lines as a conflict, so each merge stopped (6 conflicts, 2 guard overrides). The values
@@ -16,7 +17,7 @@
 //     resolved by hand ({ ok: false, reason }).
 // The merged count is checked as before: the guard test that reads the baseline runs on the merged tree in the merge's
 // test run, so a value that is too low there is red, never loosened here.
-// Used by: merge-track.mjs resolveOne (WIRE). Tested in tests/orchestrator/lib/__tests__/ratchetMerge.test.ts.
+// Used by: merge-track.mjs resolveOne and the guard step before the merge (WIRE). Tested in tests/orchestrator/lib/__tests__/ratchetMerge.test.ts.
 // =============================================================
 
 /** A ratchet baseline file: `<name>.baseline.json` anywhere in the tree. */
@@ -95,4 +96,112 @@ function mergeRatchet(base, ours, theirs) {
   }
 }
 
-module.exports = { isRatchetBaseline, mergeRatchet };
+// ---- FRICTION-SMALL-1: the merge checks that a branch's baseline only tightens -----------------------------------------
+// Why: `edit --add-files` of a *.baseline.json was always asked (grantDecision.js rule baseline), so a track that lowered
+// a count waited on the owner. The grant is now given to the task that owns the baseline's guard, and the merge is the
+// check: a branch whose baseline only lowers counts (or removes entries) passes; one that raises any count stops for the
+// owner (exit 4, --allow-guard overrides and is logged), whoever owns the file.
+
+/** The numbers in a JSON value, each with its dotted path (a list item as `[i]`). */
+function numbersIn(v, at, out = []) {
+  if (typeof v === 'number') out.push({ at, n: v });
+  else if (Array.isArray(v)) v.forEach((x, i) => numbersIn(x, `${at}[${i}]`, out));
+  else if (isObject(v)) for (const k of Object.keys(v)) numbersIn(v[k], at ? `${at}.${k}` : k, out);
+  return out;
+}
+
+/**
+ * The counts a baseline's new version raises over its base version, as text lines ("files.a.js: 2 -> 3", "max: added
+ * (4)"). A number at the same path that is lower or equal passes, a removed entry passes, a text change passes (a reason
+ * is no count). A number where the base had none (a new entry, a new list item with a count) is a raise. No base (a new
+ * baseline file): nothing to raise from, []. A version that does not parse: one line saying so (fail closed).
+ * @param {string|null} base the file at the fork point (null when the branch adds it)
+ * @param {string|null} tip the file on the branch (null when the branch deletes it: nothing raised)
+ * @returns {string[]}
+ */
+function ratchetRaises(base, tip) {
+  if (base == null || tip == null) return [];
+  let B, T;
+  try {
+    [B, T] = [base, tip].map((s) => JSON.parse(String(s)));
+  } catch (e) {
+    return [`does not parse: ${e.message}`];
+  }
+  const before = new Map(numbersIn(B, '').map((x) => [x.at, x.n]));
+  const out = [];
+  for (const { at, n } of numbersIn(T, '')) {
+    const key = at || '(value)';
+    if (!before.has(at)) out.push(`${key}: added (${n})`);
+    else if (n > before.get(at)) out.push(`${key}: ${before.get(at)} -> ${n}`);
+  }
+  return out;
+}
+
+/**
+ * The baselines a branch raises: `entries` = [{ path, base, tip }] (texts, null when absent). Only ratchet baselines
+ * count. Pure. @returns {{ path: string, raises: string[] }[]}
+ */
+function raisedBaselines(entries = []) {
+  const out = [];
+  for (const e of entries ?? []) {
+    if (!e || !isRatchetBaseline(e.path)) continue;
+    const raises = ratchetRaises(e.base, e.tip);
+    if (raises.length) out.push({ path: e.path, raises });
+  }
+  return out;
+}
+
+/** The text of the stop (or the override line) for raised baselines. */
+function raisedBaselinesText(branch, raised, { allowGuard = false } = {}) {
+  const list = raised.map((r) => `  ${r.path}: ${r.raises.slice(0, 10).join('; ')}${r.raises.length > 10 ? `; … ${r.raises.length - 10} more` : ''}`).join('\n');
+  if (allowGuard) return `RATCHET BASELINE RAISED, OVERRIDDEN (--allow-guard) for ${branch}:\n${list}`;
+  return (
+    `\nRATCHET BASELINE: ${branch} raises counts in a ratchet baseline (*.baseline.json, counts that may only shrink):\n${list}\n\n` +
+    'A lowered count merges by itself; a raised one is the owner\'s call. Read the diff (git diff HEAD...' +
+    `${branch} -- <path>). Not intended: a fix round that lowers or keeps the count. Intended: merge with --allow-guard ` +
+    '(logged as "guard-overridden"). Nothing was merged.'
+  );
+}
+
+/**
+ * The merge step (merge-track.mjs, before the merge; WIRE): reads each changed *.baseline.json at the fork point and at
+ * the tip with git, and stops with exit 4 when one raises a count, unless --allow-guard (then one logged line).
+ * Git trouble reading a version: treated as absent at that side (a raise is still found when the tip reads).
+ * `git` (tests): (...args) => { status, stdout }, default a git child process in `cwd`; `exit` (tests): default process.exit.
+ * @param {{ branch: string, tip: string, allowGuard?: boolean, cwd?: string, base?: string, log?: (row: object) => void,
+ *   git?: (...args: string[]) => { status: number|null, stdout: string }, exit?: (code: number) => void }} o
+ * @returns {{ path: string, raises: string[] }[]} the raised baselines (only returned with allowGuard, or by a test exit)
+ */
+function checkBaselinesAtMerge({ branch, tip, allowGuard = false, cwd = process.cwd(), base = 'HEAD', log = null, git = null, exit = (c) => process.exit(c) }) {
+  if (typeof git !== 'function') {
+    const { spawnSync } = require('child_process');
+    git = (...args) => spawnSync('git', args, { cwd, encoding: 'utf8', windowsHide: true, maxBuffer: 64 * 1024 * 1024 });
+  }
+  const names = git('diff', '--name-only', '-z', '--no-renames', `${base}...${tip}`);
+  if (names.status !== 0) return [];
+  const changed = String(names.stdout).split('\0').filter((p) => p && isRatchetBaseline(p));
+  if (!changed.length) return [];
+  const fork = git('merge-base', base, tip);
+  const forkSha = fork.status === 0 ? String(fork.stdout).trim() : base;
+  const show = (rev, p) => {
+    const r = git('show', `${rev}:${p}`);
+    return r.status === 0 ? String(r.stdout) : null;
+  };
+  const raised = raisedBaselines(changed.map((p) => ({ path: p, base: show(forkSha, p), tip: show(tip, p) })));
+  if (!raised.length) return [];
+  if (!allowGuard) {
+    console.error(raisedBaselinesText(branch, raised));
+    exit(4);
+    return raised;
+  }
+  console.log(raisedBaselinesText(branch, raised, { allowGuard: true }));
+  if (typeof log === 'function')
+    try {
+      log({ time: new Date().toISOString(), event: 'guard-overridden', branch, baselines: raised.map((r) => r.path) });
+    } catch {
+      /* error-ignored: the override line above is printed; a missing log row loses only the record */
+    }
+  return raised;
+}
+
+module.exports = { isRatchetBaseline, mergeRatchet, ratchetRaises, raisedBaselines, raisedBaselinesText, checkBaselinesAtMerge };
