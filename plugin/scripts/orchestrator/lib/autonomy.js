@@ -629,6 +629,32 @@ function freshQueue(changed, current, read) {
   }
 }
 
+/**
+ * The queues the automatic steps after the auto defer read in one pulse (cli/pulseCheck.mjs; cicd-RV53, pinned by a
+ * test): `queueAfterDefer` (freshQueue: the pulse's `queue` when the defer changed nothing, null when the read again
+ * failed); `fresh` the same without held tasks (`seen` when nothing changed) for the fix and batch steps, null: none of
+ * them runs; `found` its deliveries (`found` again when nothing changed); `unblock` the queue the unblock step reads (the
+ * pulse's queue when the read failed); `hold` false when the hold and reentry steps must not run. Pure apart from
+ * calling `read` and `deliveries`.
+ */
+function afterDefer({ changed, queue, seen, found = [], heldIds = new Set(), read, deliveries }) {
+  const queueAfterDefer = freshQueue(changed, queue, read);
+  const fresh = !queueAfterDefer
+    ? null
+    : queueAfterDefer === queue
+      ? seen
+      : heldIds.size
+        ? { ...queueAfterDefer, tasks: (queueAfterDefer.tasks ?? []).filter((o) => !heldIds.has(o.id)) }
+        : queueAfterDefer;
+  return {
+    queueAfterDefer,
+    fresh,
+    found: fresh === seen ? found : fresh ? deliveries(fresh) : [],
+    unblock: queueAfterDefer ?? queue,
+    hold: queueAfterDefer != null,
+  };
+}
+
 /** The final states of an automatic receive entry; 'started' is the only state that is not final. */
 const RECEIVE_FINAL = Object.freeze(['completed', 'failed', 'lost']);
 
@@ -670,7 +696,21 @@ function liftReceiveLines(text, taskId = null) {
   const claude = agents.filter((l) => l.startsWith('  subagent_type='));
   if (claude.length && claude.length !== agents.length) return none; // a mix: not receive's own shape
   if (claude.length) return i >= 0 && SAME_TURN_LINE.test(lines[i]) ? { reviewers: [lines[i], ...agents], merge, ready: false } : none;
-  return { reviewers: agents, merge, ready: false };
+  // Antigravity (cicd-RV53): its block has no header line, so each intent must be the client's own form, the rest of
+  // the line one JSON object that names a subagent_type (lib/clients/antigravity sameTurnBlock); else nothing is lifted.
+  return agents.every(antigravityIntent) ? { reviewers: agents, merge, ready: false } : none;
+}
+
+/** One `Antigravity dispatch intent {...}` line whose rest is a JSON object with a string subagent_type. Pure. */
+function antigravityIntent(line) {
+  const prefix = 'Antigravity dispatch intent ';
+  if (!String(line).startsWith(prefix)) return false;
+  try {
+    const x = JSON.parse(String(line).slice(prefix.length));
+    return Boolean(x) && typeof x === 'object' && !Array.isArray(x) && typeof x.subagent_type === 'string' && x.subagent_type.length > 0;
+  } catch {
+    return false; // error-ignored: not the client's own form, nothing is lifted
+  }
 }
 
 /**
@@ -710,7 +750,14 @@ function receiveFinish(entry, run, { text = null, read = false, task = null, cli
   if (task?.status !== 'review') return doubt(`but the task is ${task?.status ?? 'not in the queue'}, not in review`);
   if (task.delivered_partial || String(task.result?.status ?? '').toUpperCase() !== 'DONE')
     return doubt(`but the recorded delivery is ${task.delivered_partial ? 'PARTIAL' : (task.result?.status ?? 'not read')}, not DONE`);
+  // cicd-RV53: the delivery and review the queue holds now must be of the head this receive ran on; a branch that moved
+  // or was received again since would get instructions for another commit.
+  const full = String(entry.head_sha ?? '').toLowerCase();
+  const said = String(task.result?.head ?? '').toLowerCase();
+  if (!said || !full || !full.startsWith(said)) return doubt(`but the recorded delivery is of head ${said.slice(0, 12) || '(none)'}, not ${short} (received again, or the branch moved)`);
   const { reviewers, merge, ready } = liftReceiveLines(text, id);
+  if (reviewers.length && String(task.review_sha ?? '').toLowerCase() !== full)
+    return doubt(`but the recorded review is of ${String(task.review_sha ?? '').slice(0, 12) || 'no commit'}, not head ${short}`);
   if (reviewers.length)
     return end('completed', `AUTO RECEIVE ${id}: received at head ${short} (run ${runId}); start the reviewers:`, { lift: reviewers, show: true });
   if (merge && ready) return end('completed', `READY TO MERGE ${id}: received at head ${short} (run ${runId}), no reviewer to start. ${merge}`, { show: true });
@@ -958,6 +1005,7 @@ module.exports = {
   RECEIVE_CLAIMED,
   ONE_PER_PULSE,
   freshQueue,
+  afterDefer,
   RECEIVE_FINAL,
   liftReceiveLines,
   receiveFinish,

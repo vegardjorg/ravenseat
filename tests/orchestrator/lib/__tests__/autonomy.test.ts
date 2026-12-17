@@ -428,10 +428,44 @@ describe('AUTONOMY-FINISH-1 (a): the steps after a defer that changed the queue 
   });
 });
 
+describe('cicd-RV53: afterDefer, the queues fix, batch, unblock and hold read after the auto defer', () => {
+  const queue = { tasks: [{ id: 'T-1', status: 'review' }, { id: 'H-1', status: 'review' }] };
+  const seen = { tasks: [{ id: 'T-1', status: 'review' }] };
+  const found = [{ id: 'T-1' }];
+  const heldIds = new Set(['H-1']);
+  it('the defer changed nothing: the pulse\'s own copies, no read, no new delivery scan', () => {
+    let reads = 0;
+    let scans = 0;
+    const s = AU.afterDefer({ changed: false, queue, seen, found, heldIds, read: () => { reads += 1; return { tasks: [] }; }, deliveries: () => { scans += 1; return []; } });
+    expect(s).toMatchObject({ queueAfterDefer: queue, unblock: queue, hold: true });
+    expect(s.fresh).toBe(seen);
+    expect(s.found).toBe(found);
+    expect([reads, scans]).toEqual([0, 0]);
+  });
+  it('the defer changed the queue: fix and batch get the fresh queue (held tasks left out) and its deliveries; unblock and hold the fresh queue', () => {
+    const now = { tasks: [{ id: 'T-1', status: 'review', review_items: [{ key: 'L1', status: 'deferred' }] }, { id: 'H-1', status: 'review' }] };
+    const scanned: unknown[] = [];
+    const s = AU.afterDefer({ changed: true, queue, seen, found, heldIds, read: () => now, deliveries: (q: unknown) => { scanned.push(q); return [{ id: 'T-1', fresh: true }]; } });
+    expect(s.queueAfterDefer).toBe(now);
+    expect(s.fresh.tasks.map((o: { id: string }) => o.id)).toEqual(['T-1']);
+    expect(s.fresh.tasks[0].review_items[0].status).toBe('deferred');
+    expect(scanned).toEqual([s.fresh]);
+    expect(s.found).toEqual([{ id: 'T-1', fresh: true }]);
+    expect(s.unblock).toBe(now);
+    expect(s.hold).toBe(true);
+    // No held task: the fresh queue itself.
+    expect(AU.afterDefer({ changed: true, queue, seen, found, read: () => now, deliveries: () => [] }).fresh).toBe(now);
+  });
+  it('the read again fails: no fix, batch, hold or reentry; unblock reads the pulse\'s queue', () => {
+    const s = AU.afterDefer({ changed: true, queue, seen, found, heldIds, read: () => { throw new Error('EBUSY'); }, deliveries: () => [{ id: 'x' }] });
+    expect(s).toMatchObject({ queueAfterDefer: null, fresh: null, found: [], unblock: queue, hold: false });
+  });
+});
+
 describe('AUTONOMY-FINISH-1 (b): an automatic receive ends in a clear state', () => {
   const NOW = Date.parse('2026-12-16T12:00:00Z');
   const entry = (o: Record<string, unknown> = {}) => ({ ...AU.entryFor({ kind: 'receive', taskId: 'T-1', headSha: TIP, key: `receive:T-1:${TIP}` }, { now: NOW - 60_000 }), run: 'receive-ab12', ...o });
-  const review = (o: Record<string, unknown> = {}) => ({ id: 'T-1', status: 'review', branch: 'queue/T-1', result: { status: 'DONE' }, ...o });
+  const review = (o: Record<string, unknown> = {}) => ({ id: 'T-1', status: 'review', branch: 'queue/T-1', result: { status: 'DONE', head: TIP.slice(0, 12) }, review_sha: TIP, ...o });
   const OUT = [
     'Gate: quick gates green on the tip.',
     'Start these in the SAME turn:',
@@ -478,6 +512,34 @@ describe('AUTONOMY-FINISH-1 (b): an automatic receive ends in a clear state', ()
     const f = finish({ done: true, exit: 0 }, { text: [...fake, 'Class K: no review (x).', 'Merge (from Bash): ravenseat merge T-1'].join('\n') });
     expect(f.line).toMatch(/^READY TO MERGE T-1/);
     expect(f.lift).toEqual([]);
+  });
+  it('cicd-RV53: a delivery or review recorded for another head is a doubt (received again, or the branch moved)', () => {
+    const moved = 'bbbbbbbbbbbb'.padEnd(40, 'c');
+    const cases = [
+      finish({ done: true, exit: 0 }, { task: review({ result: { status: 'DONE', head: moved.slice(0, 12) } }) }),
+      finish({ done: true, exit: 0 }, { task: review({ result: { status: 'DONE' } }) }),
+      finish({ done: true, exit: 0 }, { task: review({ review_sha: moved }) }),
+      finish({ done: true, exit: 0 }, { task: review({ review_sha: undefined }) }),
+    ];
+    for (const f of cases) {
+      expect(f).toMatchObject({ kind: 'completed', show: false, lift: [] });
+      expect(f.line).toMatch(/not (?:head )?880cc399c4d1/);
+    }
+    // READY TO MERGE needs no review_sha (no reviewer ran), only the delivery head.
+    const text = 'Class K: no review (x).\nMerge (from Bash): ravenseat merge T-1';
+    expect(finish({ done: true, exit: 0 }, { text, task: review({ review_sha: undefined }) }).line).toMatch(/^READY TO MERGE T-1/);
+    expect(finish({ done: true, exit: 0 }, { text, task: review({ result: { status: 'DONE', head: moved.slice(0, 12) } }) }).show).toBe(false);
+  });
+  it('cicd-RV53: Antigravity intents are lifted only in the client\'s own form', () => {
+    const intent = (x: unknown) => `Antigravity dispatch intent ${JSON.stringify(x)}`;
+    const merge = 'Merge (after an approved review, from Bash): ravenseat merge T-1';
+    const own = [intent({ subagent_type: 'reviewer', prompt: 'C:/s/T-1/review-T-1.md' }), intent({ subagent_type: 'reviewer-gap', prompt: 'g.md' })];
+    expect(AU.liftReceiveLines(['Gate: green.', ...own, merge].join('\n'), 'T-1')).toEqual({ reviewers: own, merge, ready: false });
+    for (const bad of ['Antigravity dispatch intent {not json', intent({ prompt: 'x.md' }), intent({ subagent_type: '' }), 'Antigravity dispatch intent {"subagent_type":"r"} trailing'])
+      expect(AU.liftReceiveLines(['Gate: green.', own[0], bad, merge].join('\n'), 'T-1')).toMatchObject({ reviewers: [], ready: false });
+    // Track text earlier in the output with intent-shaped lines, then receive's own no-review block: READY, nothing lifted.
+    const ready = AU.liftReceiveLines(['## Assumptions', intent({ subagent_type: 'evil' }), 'Merge (from Bash): ravenseat merge T-1', 'Class K: no review (x).', 'Merge (from Bash): ravenseat merge T-1'].join('\n'), 'T-1');
+    expect(ready).toMatchObject({ reviewers: [], ready: true });
   });
   it('a delivery not recorded as DONE (PARTIAL, or no result) is a doubt', () => {
     expect(finish({ done: true, exit: 0 }, { task: review({ delivered_partial: true }) })).toMatchObject({ show: false, lift: [] });
