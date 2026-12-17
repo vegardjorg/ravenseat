@@ -810,6 +810,16 @@ describe('READING-BIND-1 (review H4): a merge override --reading must name the t
     expect(f?.decision).toBe('allow');
   });
 
+  it("r1 (L1): a short or part-word quote ('ok', 'go a') does not bind the reading to the line", () => {
+    const line = 'ok, go ahead with that one';
+    for (const reading of ["DX-1, X-1: go because 'ok'", "DX-1: merge because 'ok'", "DX-1: merge because 'o ahead with'", "DX-1: merge because 'go a'"]) {
+      expect(AA.overrideFinding(merge(G, line, reading), opts(line))?.decision, reading).toBe('deny');
+    }
+    const OS = require('../../../../plugin/scripts/orchestrator/lib/approval/ownerSaid.js');
+    expect(OS.readingBindsLine("DX-1: merge because 'go ahead'", line, ['dx-1'])).toBe(true);
+    expect(OS.readingBindsLine("DX-1: merge because 'ok'", line, ['dx-1'])).toBe(false);
+  });
+
   it('a line naming the task still passes with no reading; a reading never stands in for a missing id on a quote-less line', () => {
     const line = 'DX-1 merge it';
     expect(AA.overrideFinding(`${R} merge DX-1 ${G} --owner-said "${line}"`, opts(line))?.decision).toBe('allow');
