@@ -141,7 +141,8 @@ function briefHead(x) {
 }
 
 /** One item of the list in full: its head, the card fields, each option with its command (also `explain <n>`, IN-20). */
-function itemLines(x, { width = WIDTH } = {}) {
+// AUD-B3-7 (C6): `questionOf` gives a question's record; decisionLines passes one that reads the queue once per list.
+function itemLines(x, { width = WIDTH, questionOf = (id) => read().question?.[id] } = {}) {
   const out = [...briefHead(x).map((l) => cut(l, width))];
   // The card fields (section 6.1 of plans/autonomi-nivaa-utredning.md), in the board's order: the category, the
   // recommendation, what each answer leads to, then why it is asked. An old post has none of the new lines.
@@ -155,7 +156,7 @@ function itemLines(x, { width = WIDTH } = {}) {
   if (x.ifYes) out.push(cut(`   ${DEC.IF_YES_LABEL}: ${x.ifYes}`, width));
   if (x.ifNo) out.push(cut(`   ${DEC.IF_NO_LABEL}: ${x.ifNo}`, width));
   if (x.verb === 'decide') {
-    const g = require('./lib/questionActions.js').grantInfoLine(read().question?.[x.id]);
+    const g = require('./lib/questionActions.js').grantInfoLine(questionOf(x.id));
     if (g) out.push(cut(' ' + g, width));
   }
   if (x.background) out.push(cut(`   Why: ${x.background}`, width));
@@ -202,7 +203,11 @@ export function decisionLines(j, { width = WIDTH, max = Infinity, ravenseat = CL
     if (grouped && shown.length > DL.GROUP_AT) {
       out.push(...DL.groupedLines(shown, { width }));
       out.push('', `Options and commands per item: ${ravenseat} decide --full, or ${ravenseat} decide --apply-recommended --ids "explain <nr>".`);
-    } else for (const x of shown) out.push('', ...itemLines(x, { width }));
+    } else {
+      let queue = null;
+      const questionOf = (id) => (queue ??= read()).question?.[id];
+      for (const x of shown) out.push('', ...itemLines(x, { width, questionOf }));
+    }
     if (j.items.length > max) out.push('', `... and ${j.items.length - max} more (${ravenseat} decide --json for all).`);
     out.push('', BULK_ANSWER_LINE);
   }

@@ -64,6 +64,8 @@ const PLUGIN_AGENT_TYPES = Object.freeze([
   'track-d',
   'triage',
 ]);
+/** The types queueAgentTypes always holds, config or not (AUD-B3-7: its fast path for these). */
+const BUILT_IN_TYPES = new Set([...READ_TYPES, ...PLUGIN_AGENT_TYPES]);
 /** Files Claude Code loads automatically (or that belong to memory), and that must not be read whole again. */
 const AUTO_LOADED = Object.freeze(['CLAUDE.md', 'CLAUDE.local.md', 'MEMORY.md']);
 
@@ -329,9 +331,14 @@ function globToRegex(glob) {
  * `ravenseat helpers add`, lib/queueHelpers.js allReviewerTypes). Bare names, without a plugin prefix.
  * The read guard (readRules) and the network guard (pushGuard.js) use this same list. The main session (the
  * orchestrator) is never in it: its hook payload has no agent_type.
+ * AUD-B3-7 (C2): with `agentType` given and its bare name one of the built-in types (READ_TYPES, PLUGIN_AGENT_TYPES), the
+ * built-in set alone, without the config and queue.json read: every caller only asks whether that same type is in the
+ * set (or guards a built-in type before it looks), and the full set holds it too, so the answer is the same.
+ * @param {string|null} [agentType]  the hook payload's agent_type (a plugin prefix is taken off)
  * @returns {Set<string>}
  */
-function queueAgentTypes() {
+function queueAgentTypes(agentType = null) {
+  if (typeof agentType === 'string' && BUILT_IN_TYPES.has(agentType.replace(/^.*:/, ''))) return new Set(BUILT_IN_TYPES);
   let reviewerTypes = [];
   try {
     const KK = require('./queueConfig.js');
@@ -353,8 +360,10 @@ function queueAgentTypes() {
  * @param {{ agentTypes?: string[], autoLoaded?: string[], largeFiles?: string[], maxLines?: number,
  *   blockLines?: number } | null} [readGuard]
  * @param {{ folder?: string|null } | null} [migrations]
+ * @param {{ agentType?: string|null }} [o]  AUD-B3-7: the type the rules are read for; a built-in one skips the queue
+ *   read (queueAgentTypes), and `types` then answers has() the same for it
  */
-function readRules(readGuard, migrations) {
+function readRules(readGuard, migrations, { agentType = null } = {}) {
   if (readGuard === undefined || migrations === undefined) {
     const k = require('./queueConfig.js').config();
     if (readGuard === undefined) readGuard = k.readGuard ?? {};
@@ -368,7 +377,7 @@ function readRules(readGuard, migrations) {
     // readGuard.enabled (default true). Friction: the denials cost an agent a Grep round and an excerpt read; false lets
     // every read through (no auto-loaded floor, no line limits). privatePaths read:false is separate and stays on.
     enabled: lv.enabled !== false,
-    types: new Set([...queueAgentTypes(), ...list(lv.agentTypes)]),
+    types: new Set([...queueAgentTypes(agentType), ...list(lv.agentTypes)]),
     autoLoaded: [...AUTO_LOADED, ...list(lv.autoLoaded)],
     largeFiles: largeOnes.map(globToRegex),
     maxLines: Number(lv.maxLines) > 0 ? Number(lv.maxLines) : MAX_LINES,

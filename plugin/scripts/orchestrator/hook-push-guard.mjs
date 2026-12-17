@@ -603,6 +603,14 @@ function git(cwd, args) {
     spent(`git ${args[0]}`);
     return null;
   }
+  // AUD-B3-7 (C1): the branch from the HEAD file, without a git spawn; any case it is not sure of asks git as before.
+  if (args.length === 3 && args[0] === 'rev-parse' && args[1] === '--abbrev-ref' && args[2] === 'HEAD') {
+    const fast = require('./lib/gitHead.js').headBranch(cwd);
+    if (fast !== undefined) {
+      gitMemo.set(key, fast);
+      return fast;
+    }
+  }
   let out = null;
   try {
     out = execFileSync('git', ['-C', cwd, '-c', 'core.quotepath=off', ...args], {
@@ -722,7 +730,8 @@ function knownPackage(command, cwd) {
 function shellContext() {
   return {
     k: null, // config() when not given
-    guardedTypes: () => require('./lib/trackGuard.js').queueAgentTypes(),
+    // AUD-B3-7 (C2): a built-in type (reviewer, ask, triage ...) gets the built-in set without the queue.json read.
+    guardedTypes: (agentType) => require('./lib/trackGuard.js').queueAgentTypes(agentType),
     git,
     // PUSHGUARD-LAZY-1: marks a step as cut off when the run's budget is already spent (spent above), as git does.
     budgetDue: (step) => {
@@ -762,7 +771,7 @@ export function decideShell(p, ctx = {}) {
   // The guarded types are read once (config + queue.json), and only in a subagent that is not a track: a track type is
   // guarded before the set is looked at (lib/pushGuard.js isGuardedAgent), and assess reads the set only through
   // isGuardedAgent, so a track's every call skips the queue.json read (PUSHGUARD-LAZY-1) with the same answer.
-  const guardedTypes = agentType && !isTrackAgent(agentType) ? c.guardedTypes() : new Set();
+  const guardedTypes = agentType && !isTrackAgent(agentType) ? c.guardedTypes(agentType) : new Set();
   // Every subagent is guarded unless agentGuard excepts its type (owner decision B3, lib/agentGuard.js). agent_id is
   // only sent inside a subagent: a main session started with --agent has an agent_type and no agent_id.
   // queueRules: agentGuard.queueRules (lib/agentGuard.js queueRulesOn), read by lib/pushGuard.js assess.
@@ -930,7 +939,8 @@ export function decideShell(p, ctx = {}) {
   };
   const branchOf = once(() => (gitContext || (guarded && /\badd\b/.test(command)) ? c.git(cwd, ['rev-parse', '--abbrev-ref', 'HEAD']) : null));
   const environmentOf = once(() => {
-    if (!gitContext) return null;
+    // AUD-B3-7 (C1): no environment file, no toplevel spawn (readEnvironment answers null for it anyway).
+    if (!gitContext || !k.migrations?.environmentFile) return null;
     const top = c.git(cwd, ['rev-parse', '--show-toplevel']);
     return c.readEnvironment([top, top && mainTree(top), k.root], k.migrations?.environmentFile);
   });
