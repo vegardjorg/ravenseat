@@ -188,7 +188,8 @@ const verdict = PB.batchVerdict({ batch, setup: SETUP, health, fullGate, blocked
 // PUSH-PROOF-CMD-1: when the next step is the CI proof push, the next free batch/<day>-<n> on the remote (one read-only
 // `git ls-remote --heads`, only then); an unreadable remote gives the placeholder, never a guessed name.
 const NOW = Date.now();
-const PROOF_DUE = verdict.verdict === 'BLOCKED' && CI_PROOF && !(fullGate === 'missing' && PROOF.deltaBase) && (fullGate === 'missing' || fullGate === 'red');
+// cicd-RV47: the same rule as proofStep's (lib/pushBatch.js ciProofDue), so the remote is read exactly when the step needs it.
+const PROOF_DUE = verdict.verdict === 'BLOCKED' && PB.ciProofDue({ fullGate, deltaBase: PROOF.deltaBase ?? null, ciProof: CI_PROOF });
 const BATCH_NAME = PROOF_DUE ? PB.nextBatchName({ heads: PB.parseRemoteHeads(remoteHeads()), day: new Date(NOW).toISOString().slice(0, 10) }) : null;
 const NEXT = PB.nextStep({ verdict, batch, setup: SETUP, health, fullGate, blocked, deltaBase: PROOF.deltaBase ?? null, ciProof: CI_PROOF, remote: K.remote || 'origin', base: K.baseBranch || 'main', now: NOW, tip: toSha, batchName: BATCH_NAME });
 const PROOF_PUSH = PROOF_DUE ? PB.proofPush({ now: NOW, remote: K.remote || 'origin', base: K.baseBranch || 'main', tip: toSha, batchName: BATCH_NAME }) : null;
@@ -206,21 +207,9 @@ function remoteHeads() {
       return null; // error-ignored: no stand-in output is an unreadable remote (the placeholder name)
     }
   }
-  // A remote name git could read as an option (`--upload-pack=x`) is never passed: the placeholder instead.
-  const args = PB.lsRemoteArgs(K.remote || 'origin');
-  if (!args) return null;
-  try {
-    return execFileSync('git', args, {
-      cwd: process.env.QUEUE_GIT ?? K.root,
-      encoding: 'utf8',
-      stdio: ['ignore', 'pipe', 'ignore'],
-      timeout: 15_000,
-      windowsHide: true,
-      env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never' },
-    });
-  } catch {
-    return null; // error-ignored: an unreadable remote gives the placeholder name, never a guess
-  }
+  // A remote name git could read as an option (`--upload-pack=x`) is never passed, and a failed call is null: the
+  // placeholder instead (lib/pushBatch.js readRemoteHeads, unit tested with a failing exec).
+  return PB.readRemoteHeads(K.remote || 'origin', { exec: execFileSync, cwd: process.env.QUEUE_GIT ?? K.root });
 }
 // No CI config or no gates (lib/controls.js): said here too, since the orchestrator reads this before a push.
 const missingControls = require('./lib/controls.js').missing(K, K.root);

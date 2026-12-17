@@ -751,7 +751,7 @@ function commandWordsBeforeIds(text) {
  * (case-insensitive); a call with no ids needs its command word or one of its positional words (4+ characters, not a
  * number). False when the ids cannot be read. A quoted line about T-1 never passes a call on Q-9.
  */
-function lineNamesCall(text, call) {
+function lineNamesCall(text, call, { question = false } = {}) {
   const c = callIds(call);
   if (c.unreadable) return false;
   const tokens = lineTokens(text);
@@ -762,7 +762,15 @@ function lineNamesCall(text, call) {
   const answers = c.name === 'resolve' && c.ids.length > 0;
   const verbs = answers ? commandWordsBeforeIds(text) : [...tokens].filter((t) => LINE_VERBS.has(t));
   if (verbs.length && !verbs.includes(c.name)) return false;
-  if (c.ids.length) return c.ids.every((id) => tokens.has(id));
+  if (c.ids.length) {
+    if (!c.ids.every((id) => tokens.has(id))) return false;
+    // cicd-RV48 fix round 2 (owner design 17.12): one command word per line. A line with two or more distinct command
+    // words passes no call on ids ("approve T-1, park T-2" passes neither); with one, every id on the line takes it.
+    // A line that asks a question orders nothing on its ids ("approve T-1. What about T-2?" passes neither); resolve
+    // keeps its answers ("Q-1: yes, why not?" answers Q-1), and `question` (HF-FLOW-C: the text is the question a bare
+    // owner yes answers, "Approve T-12?") is one by its nature.
+    return new Set(verbs).size <= 1 && (answers || question || !String(text ?? '').includes('?'));
+  }
   if (c.name && tokens.has(c.name)) return true;
   return c.words.some((w) => w.length >= 4 && !/^\d+$/.test(w) && tokens.has(w));
 }
@@ -820,7 +828,7 @@ function assentNamesCall(line, call) {
   if (c.unreadable || !c.ids.length) return false;
   const named = askedIds(asked);
   if (named.size !== c.ids.length || !c.ids.every((id) => named.has(id))) return false;
-  return lineNamesCall(asked, call);
+  return lineNamesCall(asked, call, { question: true });
 }
 
 /** OWNER-LINE-3: the hidden row approvals.ownerLine: 'ask' (the dialog, as before) or 'strict' (the default, any other value). */
@@ -1715,7 +1723,9 @@ function loopPromptForms() {
     const { prompt } = require('./rescuePulse.js').loopLines({ now: 0, hours: 1, cli: NAMES.CLI_NAME, checklist: MARK('C'), scratch: MARK('S') });
     rescue = escapeRe(prompt)
       .replace(escapeRe(` --scratchpad ${MARK('S')}`), '(?: --scratchpad [^`\\n]+)?')
-      .replace(escapeRe(MARK('C')), '[^\\n]+?')
+      // cicd-RV48 (S4-L1): the checklist slot is the checklist path only (it always ends docs/pulse-checklist.md, no
+      // comma, semicolon, ! or ?, no dot before a space), so owner words such as "x. nei, park T-1." never fit in it.
+      .replace(escapeRe(MARK('C')), '(?:[^\\n,;!?.]|\\.(?!\\s))*?docs/pulse-checklist\\.md')
       .replace(escapeRe('1970-01-01T01:00Z'), '\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}Z');
   } catch {
     rescue = null; // error-ignored: the rescue prompt is then not known as a loop prompt (fail closed)
