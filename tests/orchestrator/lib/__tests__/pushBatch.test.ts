@@ -191,7 +191,11 @@ describe('nextStep (#68)', { concurrent: true, timeout: 240_000 }, () => {
     expect(ci({ fullGate: 'missing', deltaBase: 'd'.repeat(40) })).toContain('Next: ravenseat gates --delta in the main checkout');
     const push = ci({ fullGate: 'missing' });
     expect(push).toBe(
-      "Next: push the tip to a new batch/2026-12-16-<n> branch for the CI proof (git push up trunk:refs/heads/batch/2026-12-16-<n>; trunk itself is not pushed; it needs the owner's push word), wait for CI there, then ravenseat push-check again.",
+      "Next: push the tip to a new batch/2026-12-16-<n> branch for the CI proof (git push up trunk:refs/heads/batch/2026-12-16-<n>; trunk itself is not pushed; it needs the owner's push word; the remote could not be read, so pick a free <n> first), wait for CI there, then ravenseat push-check again.",
+    );
+    // PUSH-PROOF-CMD-1: with the tip and the free name push-check read, one ready command and the CI watch on that tip.
+    expect(ci({ fullGate: 'missing', tip, batchName: 'batch/2026-12-16-4' })).toBe(
+      `Next: push the tip to a new batch/2026-12-16-4 branch for the CI proof (git push up ${tip}:refs/heads/batch/2026-12-16-4; trunk itself is not pushed; it needs the owner's push word), then watch CI there: ravenseat push-check --watch-ci ${tip} (run_in_background), then ravenseat push-check again.`,
     );
     // A red local full with the CI proof on: a green CI run on exactly the tip is the proof, so the same one step.
     expect(ci({ fullGate: 'red' })).toContain('Next: push the tip to a new batch/2026-12-16-<n> branch');
@@ -218,6 +222,57 @@ describe('nextStep (#68)', { concurrent: true, timeout: 240_000 }, () => {
     expect(PB.nextStep({ verdict: PB.batchVerdict({ batch, setup: th }), batch, setup: th })).toBe(
       'Next: the orchestrator does not push by itself below minTasks (1 of 10). When the owner has said "push", their word overrides it: push now (the push guard asks once); the full gate proof above still applies.',
     );
+  });
+});
+
+// PUSH-PROOF-CMD-1: the CI proof push as one ready command, the next free batch/ name, and the push guard's view of it.
+describe('the CI proof push command (PUSH-PROOF-CMD-1)', { concurrent: true, timeout: 240_000 }, () => {
+  const tip = 'c'.repeat(40);
+  const now = Date.parse('2026-12-17T09:00:00Z');
+  const ls = (names: string[]) => names.map((n) => `${'a'.repeat(40)}\trefs/heads/${n}`).join('\n');
+  it('the next free name is one above the highest <n> of that day; other days, other branches and odd names do not count', () => {
+    expect(PB.parseRemoteHeads(`${ls(['batch/2026-12-17-1', 'main'])}\r\n\ngarbage line\n`)).toEqual(['batch/2026-12-17-1', 'main']);
+    const next = (names: string[]) => PB.nextBatchName({ heads: PB.parseRemoteHeads(ls(names)), day: '2026-12-17' });
+    expect(next([])).toBe('batch/2026-12-17-1');
+    expect(next(['main', 'batch/2026-12-16-9'])).toBe('batch/2026-12-17-1');
+    // A gap is never filled: the name after the highest, so a deleted branch's name is not reused.
+    expect(next(['batch/2026-12-17-1', 'batch/2026-12-17-3', 'batch/2026-12-17-x', 'batch/2026-12-17-2-old'])).toBe('batch/2026-12-17-4');
+    expect(next(['batch/2026-12-17-10', 'batch/2026-12-17-9'])).toBe('batch/2026-12-17-11');
+  });
+  it('acceptance 4: an unreadable remote gives the placeholder name, not a guess', () => {
+    expect(PB.parseRemoteHeads(null)).toBeNull();
+    expect(PB.nextBatchName({ heads: null, day: '2026-12-17' })).toBeNull();
+    expect(PB.nextBatchName({ heads: [], day: 'not a day' })).toBeNull();
+    const p = PB.proofPush({ now, tip, batchName: null });
+    expect(p).toEqual({ branch: 'batch/2026-12-17-<n>', free: false, command: `git push origin ${tip}:refs/heads/batch/2026-12-17-<n>`, watch: `ravenseat push-check --watch-ci ${tip}` });
+    const step = PB.proofStep({ fullGate: 'missing', ciProof: true, now, tip, batchName: null }) ?? '';
+    expect(step).toContain('batch/2026-12-17-<n>');
+    expect(step).toContain('the remote could not be read, so pick a free <n> first');
+    expect(step).not.toMatch(/batch\/2026-12-17-\d/);
+    // A name that is not a batch/ branch name is never printed as free.
+    expect(PB.proofPush({ now, tip, batchName: 'main; rm -rf x' }).free).toBe(false);
+  });
+  it('acceptance 1 and 2: one ready command to the free name, and it passes the push guard\'s assess with the CI proof on', () => {
+    const batchName = PB.nextBatchName({ heads: PB.parseRemoteHeads(ls(['batch/2026-12-17-1', 'batch/2026-12-17-2'])), day: '2026-12-17' });
+    const step = PB.proofStep({ fullGate: 'missing', ciProof: true, now, tip, batchName }) ?? '';
+    const commands = step.match(/git push [^;]+/g) ?? [];
+    expect(commands).toEqual([`git push origin ${tip}:refs/heads/batch/2026-12-17-3`]);
+    expect(step).toContain(`then watch CI there: ravenseat push-check --watch-ci ${tip} (run_in_background)`);
+    expect(step).not.toContain('<n>');
+    // The guard as the hook calls it for the main session with push.ciProof on (proofBranches batch/*): no question.
+    const seen: string[] = [];
+    const ctx = { baseBranch: 'main', migrations: {}, branch: 'main', proofBranches: ['batch/*'], otherBranches: 'ask', trackingDeny: (n: string, s: string) => (seen.push(`${n} ${s}`), null) };
+    expect(assess(commands[0], ctx)).toBeNull();
+    // It sends the tip push-check judged to the batch/ branch, never the base itself.
+    expect(seen).toEqual([`batch/2026-12-17-3 ${tip}`]);
+    // A red local full with the CI proof on gets the same one command.
+    expect(PB.proofStep({ fullGate: 'red', ciProof: true, now, tip, batchName })).toBe(step);
+  });
+  it('acceptance 3: the printed command is text only; an agent that runs it is denied by the guard', () => {
+    const command = PB.proofPush({ now, tip, batchName: 'batch/2026-12-17-1' }).command;
+    const ctx = { baseBranch: 'main', migrations: {}, branch: 'main', proofBranches: ['batch/*'] };
+    expect(assess(command, { ...ctx, agentType: 'track' })?.decision).toBe('deny');
+    expect(assess(command, ctx)).toBeNull();
   });
 });
 
@@ -618,6 +673,35 @@ describe('push-check batch status', { concurrent: true, timeout: 240_000 }, () =
     expect(c.out).toContain('Verdict: READY (1 of 1 merged tasks).');
     expect(JSON.parse((await p.pushCheck('--json')).out).batch.full_gate).toBe('green');
   }, 240_000);
+  it('PUSH-PROOF-CMD-1: with the CI proof on and no proof, one ready push command to the next free batch/ name on the remote; push-check never pushes, and --push is refused', async () => {
+    const p = project({ minTasks: 1, ciProof: true, ciProofWorkflows: ['CI'] }, { extra: { gates: { full: ['node -e "process.exit(0)"'] } } });
+    p.queueMerge('A-1');
+    const tip = p.g(['rev-parse', 'main']);
+    // gh stand-in: no CI runs at all, so the tip has no proof (never the real gh).
+    const gh = path.join(p.root, 'gh-none.mjs');
+    fs.writeFileSync(gh, "export default () => ({ code: 0, out: '[]' });\n");
+    p.env.QUEUE_CI_GH = gh;
+    // Batch branches already on the (local, bare) remote today: 1 and 3, so the next free one is 4.
+    const day = new Date().toISOString().slice(0, 10);
+    const bare = path.join(p.root, 'remote.git');
+    for (const n of [1, 3]) p.g(['branch', `batch/${day}-${n}`, 'main'], {}, bare);
+    const heads = () => p.g(['for-each-ref', '--format=%(refname)', 'refs/heads/'], {}, bare);
+    const before = heads();
+    const c = await p.pushCheck();
+    expect(c.out).toContain('Verdict: BLOCKED (no green full gate recorded on');
+    const pushes = c.out.match(/git push \S+ \S+:refs\/heads\/[^\s;]+/g) ?? [];
+    expect(pushes).toEqual([`git push origin ${tip}:refs/heads/batch/${day}-4`]);
+    expect(c.out).toContain(`ravenseat push-check --watch-ci ${tip} (run_in_background)`);
+    const j = JSON.parse((await p.pushCheck('--json')).out);
+    expect(j.batch.proof_push).toEqual({ branch: `batch/${day}-4`, free: true, command: pushes[0], watch: `ravenseat push-check --watch-ci ${tip}` });
+    // Read only: the remote has the same branches after both runs, the new name included nowhere.
+    expect(heads()).toBe(before);
+    // Asked to push, push-check refuses and still pushes nothing.
+    const asked = await p.pushCheck('--push');
+    expect(asked.code).toBe(1);
+    expect(asked.out).toContain('push-check: refused: push-check never pushes');
+    expect(heads()).toBe(before);
+  }, 240_000);
   it('DP-5: a green CI run on exactly the tip is the full proof for push-check and the push guard; pending, another sha or off is not', async () => {
     const { p, tip, runs, calls, callList, agent } = ciProject();
 
@@ -625,6 +709,9 @@ describe('push-check batch status', { concurrent: true, timeout: 240_000 }, () =
     runs({ status: 'in_progress', conclusion: '' });
     let c = (await p.pushCheck());
     expect(c.out).toContain('Verdict: BLOCKED (no green full gate recorded on');
+    // PUSH-PROOF-CMD-1 acceptance 4: the remote's heads could not be read (QUEUE_REMOTE_HEADS absent): the placeholder.
+    expect(c.out).toContain(`git push origin ${tip}:refs/heads/batch/${new Date().toISOString().slice(0, 10)}-<n>;`);
+    expect(c.out).toContain('the remote could not be read, so pick a free <n> first');
     expect(c.out).toContain(`CI proof: not counted (CI on ${tip.slice(0, 12)} is not done (in_progress)). It only counts runs that already finished on exactly ${tip.slice(0, 8)}`);
     expect((await p.hook('git push origin main'))?.permissionDecisionReason).toContain('push-check says BLOCKED for main at');
     expect((await p.hook('git push origin main', agent))?.permissionDecision).toBe('deny');
@@ -1000,6 +1087,8 @@ function ciProject() {
     ].join('\n'),
   );
   p.env.QUEUE_CI_GH = path.join(fake, 'gh.mjs');
+  // PUSH-PROOF-CMD-1: the remote is a GitHub URL now, so push-check's ls-remote stands in with a file (absent: unread).
+  p.env.QUEUE_REMOTE_HEADS = path.join(fake, 'heads.txt');
   const runs = (x: Record<string, unknown> = {}) =>
     fs.writeFileSync(
       runsFile,

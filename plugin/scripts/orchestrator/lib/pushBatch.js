@@ -173,6 +173,52 @@ function fullGateText(fullGate, tip, deltaBase = null, failing = null, ciProof =
 }
 
 /**
+ * PUSH-PROOF-CMD-1: the branch names in `git ls-remote --heads` output (`<sha>\trefs/heads/<name>` per line), or null
+ * when there is no output to read (the remote could not be read). Pure.
+ */
+function parseRemoteHeads(text) {
+  if (typeof text !== 'string') return null;
+  return text
+    .split(/\r?\n/)
+    .map((l) => /^[0-9a-f]{40,64}\trefs\/heads\/(\S+)$/i.exec(l.trim())?.[1])
+    .filter(Boolean);
+}
+
+/**
+ * PUSH-PROOF-CMD-1: the next free batch/<day>-<n> on the remote: one above the highest <n> for that day (1 when there is
+ * none), so it never reuses a name. null when the heads are unknown (null): the caller prints a placeholder, never a
+ * guess. Pure.
+ */
+function nextBatchName({ heads, day }) {
+  if (!Array.isArray(heads) || !/^\d{4}-\d{2}-\d{2}$/.test(String(day))) return null;
+  const prefix = `batch/${day}-`;
+  const taken = heads
+    .filter((h) => typeof h === 'string' && h.startsWith(prefix))
+    .map((h) => h.slice(prefix.length))
+    .filter((n) => /^\d+$/.test(n))
+    .map(Number);
+  return `${prefix}${taken.length ? Math.max(...taken) + 1 : 1}`;
+}
+
+/**
+ * PUSH-PROOF-CMD-1: the CI proof push as one command: `git push <remote> <src>:refs/heads/<branch>` (the HF2-PUSH src:dst
+ * shape the push guard checks on <src>; the source is the tip push-check judged, else the base by name), and the CI
+ * watch on that tip. `batchName` null gives the placeholder batch/<day>-<n> (free: false). Text only, never run. Pure.
+ */
+function proofPush({ now = Date.now(), remote = 'origin', base = 'main', tip = null, batchName = null, cli = 'ravenseat' } = {}) {
+  const day = new Date(Number.isFinite(now) ? now : Date.now()).toISOString().slice(0, 10);
+  const free = typeof batchName === 'string' && /^batch\/[\w.-]+$/.test(batchName);
+  const branch = free ? batchName : `batch/${day}-<n>`;
+  const src = typeof tip === 'string' && /^[0-9a-f]{40,64}$/i.test(tip) ? tip : base;
+  return {
+    branch,
+    free,
+    command: `git push ${remote} ${src}:refs/heads/${branch}`,
+    watch: src === tip ? `${cli} push-check --watch-ci ${tip}` : null,
+  };
+}
+
+/**
  * CIPROOF-PREPUSH-1: the one proof step a tip still needs, cheapest first, or null when it has its proof (green full,
  * delta or CI: fullGate 'green') or needs none ('off'): only tests and docs since a full run (`deltaBase`) is the delta
  * run; the CI proof on (push.ciProof with push.ciProofWorkflows, `ciProof`) is a push of the tip to a batch/ branch,
@@ -180,11 +226,17 @@ function fullGateText(fullGate, tip, deltaBase = null, failing = null, ciProof =
  * run with the CI proof on gets the batch push too: a green CI run on exactly the tip is the proof (lib/gateEvidence.js
  * pushProof). A red one without it has no proof step: fix it first (fullGateText says how). Pure.
  */
-function proofStep({ fullGate = 'off', deltaBase = null, ciProof = false, cli = 'ravenseat', now = Date.now(), remote = 'origin', base = 'main' }) {
+function proofStep({ fullGate = 'off', deltaBase = null, ciProof = false, cli = 'ravenseat', now = Date.now(), remote = 'origin', base = 'main', tip = null, batchName = null }) {
   if (fullGate === 'missing' && deltaBase) return `${cli} gates --delta in the main checkout (runs the delta gate on the tip, pushes nothing)`;
   if ((fullGate === 'missing' || fullGate === 'red') && ciProof) {
-    const day = new Date(Number.isFinite(now) ? now : Date.now()).toISOString().slice(0, 10);
-    return `push the tip to a new batch/${day}-<n> branch for the CI proof (git push ${remote} ${base}:refs/heads/batch/${day}-<n>; ${base} itself is not pushed; it needs the owner's push word), wait for CI there`;
+    const p = proofPush({ now, remote, base, tip, batchName, cli });
+    // PUSH-PROOF-CMD-1: one ready command (the next free name and the exact tip when push-check read them), then the CI
+    // watch on that tip. Printed only: push-check never runs it; the push stays the owner's word.
+    const unread = p.free ? '' : '; the remote could not be read, so pick a free <n> first';
+    return (
+      `push the tip to a new ${p.branch} branch for the CI proof (${p.command}; ${base} itself is not pushed; it needs the owner's push word${unread}), ` +
+      (p.watch ? `then watch CI there: ${p.watch} (run_in_background)` : 'wait for CI there')
+    );
   }
   if (fullGate === 'missing') return `${cli} gates --full in the main checkout (runs the full gate on the tip, pushes nothing)`;
   return null;
@@ -244,13 +296,14 @@ function batchVerdict({ batch, setup, health = 'unknown', fullGate = 'off', bloc
  * (lib/prepushEvidence.js verdict 'after-proof').
  * @param {{ verdict: { verdict: string }, batch: object|null, setup: object, health?: string, fullGate?: string,
  *   blocked?: string[], deltaBase?: string|null, cli?: string, ciProof?: boolean, now?: number, remote?: string,
- *   base?: string }} x
+ *   base?: string, tip?: string|null, batchName?: string|null }} x  tip and batchName (PUSH-PROOF-CMD-1): the tip push-check
+ *   judged and the next free batch/ name it read from the remote (null: the placeholder; proofPush)
  * @returns {string|null}
  */
-function nextStep({ verdict, batch, setup, health = 'unknown', fullGate = 'off', blocked = [], deltaBase = null, cli = 'ravenseat', ciProof = false, now = Date.now(), remote = 'origin', base = 'main' }) {
+function nextStep({ verdict, batch, setup, health = 'unknown', fullGate = 'off', blocked = [], deltaBase = null, cli = 'ravenseat', ciProof = false, now = Date.now(), remote = 'origin', base = 'main', tip = null, batchName = null }) {
   const v = verdict?.verdict;
   if (v === 'BLOCKED') {
-    const step = proofStep({ fullGate, deltaBase, ciProof, cli, now, remote, base });
+    const step = proofStep({ fullGate, deltaBase, ciProof, cli, now, remote, base, tip, batchName });
     const others = (health === 'red' ? 1 : 0) + (Array.isArray(blocked) ? blocked.length : 0) + (fullGate === 'red' && !step ? 1 : 0);
     if (step && !others) return `Next: ${step}, then ${cli} push-check again.`;
     if (step) return `Next: ${step}; also clear the ${others} other block(s) the verdict names, then ${cli} push-check again.`;
@@ -445,6 +498,9 @@ module.exports = {
   batchVerdict,
   nextStep,
   proofStep,
+  proofPush,
+  parseRemoteHeads,
+  nextBatchName,
   ciProofOn,
   blockedTexts,
   openMergeHolds,
