@@ -199,6 +199,30 @@ describe('values, defaults and weakened guards', () => {
     expect(SV.parseValue(R.rowFor('push.mode'), 'threshold')).toEqual({ value: 'threshold' });
   });
 
+  // SEC-EASE-2B fix round 1: wiring.stop is a three-value choice (on, warn, off); its edit path end to end in the view.
+  it('wiring.stop: set on|warn|off gives true, "warn", false; labels follow choiceLabels; the mode default is unchanged', () => {
+    const row = R.rowFor('wiring.stop');
+    expect(SV.parseValue(row, 'on')).toEqual({ value: true });
+    expect(SV.parseValue(row, 'warn')).toEqual({ value: 'warn' });
+    expect(SV.parseValue(row, 'off')).toEqual({ value: false });
+    expect(SV.parseValue(row, 'maybe')).toEqual({ error: 'wiring.stop takes on, warn or off.' });
+    const all = (v: any) => v.categories.flatMap((c: any) => c.rows);
+    const at = (own: object) => {
+      const config = KK.resolveOwn(KK.merge(KK.STANDARD, own), own);
+      return all(SV.settingsView({ config, queue: { tasks: [] }, migrations: true })).find((x: any) => x.key === 'wiring.stop');
+    };
+    const full = at({});
+    expect(full).toMatchObject({ value: 'warn', standard: 'warn', changed: false, resetText: 'warn' });
+    expect(full.options).toEqual(['on', 'warn', 'off']);
+    expect(full.optionLabels).toEqual(['Done waits (stop)', 'Warn only', 'Off']);
+    expect(at({ mode: 'lite' })).toMatchObject({ value: false, standard: false, changed: false });
+    expect(at({ mode: 'lite', wiring: { stop: false } })).toMatchObject({ value: false, changed: false });
+    expect(at({ wiring: { stop: true } })).toMatchObject({ value: true, changed: true });
+    // off from the warn default weakens the guard and asks; on is stronger and does not.
+    expect(SV.needsConfirm(row, false, { now: 'warn', standard: 'warn' })).toBe(true);
+    expect(SV.needsConfirm(row, true, { now: 'warn', standard: 'warn' })).toBe(false);
+  });
+
   // SU-1 fix round 1: the danger dialog's from -> to in words, and an undo command that parses back to the value now.
   it('weakenTexts: from and to in the row words, and an undo command only when it sets the value back exactly', () => {
     expect(SV.weakenTexts(R.rowFor('push.mode'), 'threshold', 'owner')).toEqual({

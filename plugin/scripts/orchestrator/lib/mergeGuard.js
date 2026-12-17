@@ -106,6 +106,16 @@ const MERGE_STOP_EXTRA = Object.freeze([
   '.config/lefthook-local.*',
   '.simple-git-hooks.*',
   'simple-git-hooks.*',
+  // SEC-EASE-2B (delta review): the rest of the hook tools lib/gitSurfaceBaseline.js MANAGERS names, in each form:
+  // lefthook's script folders, husky v4 (its rc files and husky.config.js; .husky/ is in CORE_PROTECTED), overcommit
+  // and CaptainHook. A "husky" key in package.json stays with the dependency file rule.
+  '.lefthook/',
+  '.lefthook-local/',
+  '.huskyrc',
+  '.huskyrc.*',
+  'husky.config.*',
+  '.overcommit.yml',
+  'captainhook.json',
 ]);
 
 // The CLAUDE.md and .claude/ of other agent tools (TTM-3 defaults): instruction files and configs that steer an agent

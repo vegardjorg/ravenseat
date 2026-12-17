@@ -799,7 +799,17 @@ const mergeSubject = (() => {
     return mergeMessage(now);
   }
 })();
-const m = commitOk('the merge commit', 'merge', '--no-ff', '-m', mergeSubject, TIP);
+// GITFLOW-1: the trailer "Queue-Task: <id>" beside the other trailers, so the task is found from the commit even when
+// its subject changes or the merge is a squash (lib/pushBatch.js taskIdFromCommit). The subject stays as it is.
+const mergeMessageWithTask = (() => {
+  try {
+    const id = require('./lib/mergeGuard.js').taskIdFromBranch(branch, K.branchPrefix);
+    return require('./lib/pushBatch.js').withTaskTrailer(mergeSubject, id);
+  } catch {
+    return mergeSubject;
+  }
+})();
+const m = commitOk('the merge commit', 'merge', '--no-ff', '-m', mergeMessageWithTask, TIP);
 const conflicts = git('diff', '--name-only', '--diff-filter=U').split('\n').filter(Boolean);
 if (m.status !== 0 && !conflicts.length) {
   console.error(`git merge failed without conflicts:\n${m.stdout}${m.stderr}`);

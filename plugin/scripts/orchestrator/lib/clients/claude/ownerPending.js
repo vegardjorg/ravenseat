@@ -16,7 +16,7 @@
 // Pure: no file access; the hook passes the text.
 // =============================================================
 
-const { isSystemMessage, isLoopPrompt, scheduledPrompts } = require('./entries.js');
+const { SYNTHETIC_MODEL, isSystemMessage, isLoopPrompt, scheduledPrompts } = require('./entries.js');
 
 function textOf(content) {
   if (typeof content === 'string') return content;
@@ -98,7 +98,13 @@ function ownerPending(jsonlText, { now = Date.now() } = {}) {
       e.attachment.type === 'queued_command' &&
       ((e.attachment.origin && e.attachment.origin.kind === 'human') || e.attachment.humanTurn === true)
     ) {
-      lastOwner = { at: e.attachment.timestamp || at, text: textOf(e.attachment.prompt) };
+      const text = textOf(e.attachment.prompt);
+      // B8-2: a system or scheduled prompt that comes in as an attachment is never the owner's (user rows need origin
+      // kind human above); any queued entry of it is system and never holds.
+      if (isSystem(text)) continue;
+      // B8-2: dated by delivery (the row's own time), not by when it was typed: model text written before the model saw
+      // the message is no answer to it. The attachment time only when the row has none.
+      lastOwner = { at: at || e.attachment.timestamp || '', text };
       // A message that came in mid-turn was taken from the input queue: drop the oldest queued entry at or before it
       // (its dequeue may be lost; self-heal instead of holding steps until the cap). V1 (P1-2): only when no dequeue took
       // it already: a dequeued entry with the same text, else the oldest dequeued one, is this message's.
@@ -114,6 +120,8 @@ function ownerPending(jsonlText, { now = Date.now() } = {}) {
         else if (Number.isFinite(inAt) && Number.isFinite(firstAt) && firstAt <= inAt) queued.splice(oi, 1);
       }
     } else if (e.type === 'assistant' && e.message && Array.isArray(e.message.content)) {
+      // B8-2: an API error row (429/529, synthetic text) is no answer the owner reads; same test as entries.js.
+      if (e.isApiErrorMessage === true || e.message.model === SYNTHETIC_MODEL) continue;
       if (e.message.content.some((c) => c && c.type === 'text' && String(c.text || '').trim())) lastAnswerAt = at;
     }
   }
@@ -142,7 +150,8 @@ function ownerPending(jsonlText, { now = Date.now() } = {}) {
 // flags, cmd /c).
 const LAUNCHER = String.raw`(?:[A-Za-z_]\w*=\S*|env|command|time|nohup|exec|sudo|timeout\s+\S+|npx(?:\s+-y)?|pnpm\s+exec|node(?:\.exe)?(?:\s+-\S+)*|cmd(?:\.exe)?\s+\/c)\s+`;
 const STEP_HEAD = String.raw`(?:^|[;&|(\n]|\b(?:then|do)\s)\s*(?:${LAUNCHER})*`;
-const STEP_PROGRAM = /(?:["']?[^\s"';&|()]*[\\/])?(?:ravenseat(?:\.mjs|\.cmd)?|queue\.mjs)["']?\s+(fill|start|merge|receive|resume|approve|triage|batch\s+pack|wait)\b/;
+// B8-2: `ravenseat queue <step>` (ravenseat.mjs routes it to queue.mjs) is the same step.
+const STEP_PROGRAM = /(?:["']?[^\s"';&|()]*[\\/])?(?:ravenseat(?:\.mjs|\.cmd)?|queue\.mjs)["']?\s+(?:queue\s+)?(fill|start|merge|receive|resume|approve|triage|batch\s+pack|wait)\b/;
 const STEP = new RegExp(STEP_HEAD + STEP_PROGRAM.source);
 const PROGRAM_END = /(?:^|[\\/])(?:ravenseat(?:\.mjs|\.cmd)?|queue\.mjs)$/;
 function unquotedText(command) {

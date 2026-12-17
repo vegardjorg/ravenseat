@@ -10,9 +10,12 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - Owner answers and stop words are read in English only; a yes in another language goes through the orchestrator's stated reading, any newer owner message ends reuse of an older short yes, and the owner-first note asks the model to read a stop or wait in any language.
 - Merge now stops only for the safety floor (.claude/, CLAUDE.md, git hooks,.github/workflows/,.npmrc and other agents' instruction files) and warns for other protected paths; protected paths no longer block parallel starts or raise a task to the D+ gate, a missing review report or open medium and low review items warn instead of stopping, and done no longer waits for wiring items (each old stop has a setting to bring it back).
 - Calmer defaults: the fix-round plateau question is off (the fix-round cap stays), a git hooks or config difference warns instead of stopping receive, merge and push-check (gitSurface warn), and a guard hook that itself fails lets the call through in a vendored install (guards.onHookFailure allow; forced pushes, branch deletes and --mirror stay denied)
+- Queue merge commits carry a `Queue-Task: <id>` trailer, and push counting, undo, bisect and conflict context also find a task from it (a squash merge with one parent included).
 
 ### Fixed
 - The guards no longer refuse harmless commands that only mention a guarded name: a grep pattern, a commit message or a test name filter, an escaped `\$(`, a redirect into the scratchpad, `rm "$TMP/x"`, `tar -tzf` and `sc query`; a real write to the guarded file is still refused.
+- The owner-first hold no longer counts an API error as an answer or older model text as the reply to a message that arrived mid-turn, and it also holds `ravenseat queue <step>`.
+- `ravenseat cost` now reads a transcript over 300 MiB from the start of the time window instead of skipping it, so the orchestrator's long main session counts in Turns and tools, Waste and `--polls`, with one line naming each file read in part and the bytes read.
 
 ### Added
 - A read-only Safety options page on the board lists every guard setting, also the hidden ones, with what it guards, its value now, its default and the command that changes it; Settings links to it.

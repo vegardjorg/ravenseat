@@ -45,6 +45,9 @@ function workflowListChanges(v, ref) {
   return now.length > 0 && JSON.stringify(now) !== JSON.stringify(workflowSet(ref));
 }
 
+/** wiring.stop as one of its three row values: the words "stop" and "off" (lib/wiringItems.js reads both) are true and false. */
+const wiringStopValue = (v) => (v === 'stop' ? true : v === 'off' ? false : v);
+
 /** The rows of this area, in the order they are shown. */
 const ROWS = Object.freeze([
   // ---- 8. Merge and push ----
@@ -176,12 +179,17 @@ const ROWS = Object.freeze([
       choices: ['ask', 'deny'],
       choiceLabels: { ask: 'Ask first', deny: 'Deny unless allowed' },
     }),
-  row('wiring.stop', 'push', 'onoff', 'Done waits for the wiring spec',
-    'Each WIRE line in a track\'s report becomes an open item on the task, and done (set done, the done step of merge) ' +
-    'waits until each is closed with a commit or rejected with a reason. On in full mode. Off in lite, the same as ' +
-    'reviewItems.stop, since a first try should not meet a hard stop; done then still names the open items.', {
-      weakens: offWeakens,
-      defaultByMode: { lite: false, full: true },
+  // SEC-EASE-2 (owner 17.12): three values, as lib/wiringItems.js doneStopOn reads them: on (true, also written "stop"),
+  // warn (the full default) and off (false, also written "off"; the lite default). The words rank as their booleans.
+  row('wiring.stop', 'push', 'choice', 'Done waits for the wiring spec',
+    'Each WIRE line in a track\'s report becomes an open item on the task. warn (the full default): merge tracks the ' +
+    'items, and done passes with a WARNING line while they stay open and listed. on: done (set done, the done step of ' +
+    'merge) waits until each is closed with a commit or rejected with a reason. off: no tracking stop; the lite default, ' +
+    'the same as reviewItems.stop, since a first try should not meet a hard stop.', {
+      choices: [true, 'warn', false],
+      choiceLabels: { on: 'Done waits (stop)', warn: 'Warn only', off: 'Off' },
+      weakens: (v, std) => rankWeakens([true, 'warn', false])(wiringStopValue(v), wiringStopValue(std)),
+      defaultByMode: { lite: false, full: 'warn' },
       protects: 'A built component that stays unwired because the wiring spec in the report was never carried out.',
       whyNot: 'The spec is only text in a report then, and nothing reminds anyone of it after the merge.',
       changes: 'Done passes with open wiring items; it says so, and the items stay open on the task. Doctor will report it.',

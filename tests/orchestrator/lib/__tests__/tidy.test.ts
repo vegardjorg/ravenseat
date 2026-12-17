@@ -474,8 +474,22 @@ describe('ravenseat tidy: listing, demo folders and the doctor text', () => {
       throw Object.assign(new Error('EBUSY: resource busy or locked'), { code: 'EBUSY' });
     };
     const r = T.execute(p.opts({ removeImpl: halfDelete }));
-    expect(r.removed).toEqual(expect.arrayContaining([{ kind: 'worktree', name: expect.stringMatching(/LEFT-1$/i) }, { kind: 'branch', name: 'queue-LEFT-1' }]));
+    expect(r.removed).toEqual(
+      expect.arrayContaining([
+        { kind: 'worktree', name: expect.stringMatching(/LEFT-1$/i), leftover: expect.stringMatching(/\.queue-LEFT-1\.tidy-/i) },
+        { kind: 'branch', name: 'queue-LEFT-1' },
+      ]),
+    );
     expect(fs.existsSync(wt)).toBe(false);
+    // cicd-RV71: the moved-aside sibling is still on disk with the files the delete did not reach, and it is named among
+    // the kept with its reason, so the CLI's Kept list shows where it is.
+    const left = r.removed.find((x: { kind: string }) => x.kind === 'worktree').leftover;
+    expect(path.dirname(left).toLowerCase()).toBe(path.dirname(wt).toLowerCase());
+    expect(fs.readFileSync(path.join(left, 'queue-LEFT-1.txt'), 'utf8')).toBe('queue-LEFT-1\n');
+    expect(r.skipped).toEqual(
+      expect.arrayContaining([{ kind: 'leftover folder', name: left, reason: expect.stringMatching(/a part is left in .*delete it by hand/) }]),
+    );
+    fs.rmSync(left, { recursive: true, force: true });
     expect(p.g('worktree', 'list', '--porcelain').toLowerCase()).not.toContain('left-1');
     expect(p.branches()).not.toContain('queue-LEFT-1');
     expect(fs.readFileSync(path.join(p.shared, 'sentinel.txt'), 'utf8')).toBe('keep me\n');
@@ -996,6 +1010,22 @@ describe('ravenseat tidy: stale state files and the age of a worktree (TIDY-STAL
     const w = T.scan(p.opts({ minAgeHours: 3, sizes: false })).worktrees.find((x: { path: string }) => x.path === wt);
     expect(w.reason).toBeNull();
     expect(w.removable).toBe(true);
+  });
+
+  it('cicd-RV71: removing the node_modules junction does not make an old worktree young again', () => {
+    const p = project();
+    const wt = p.worktree('queue-OLD-2', { withLink: false });
+    link(path.join(wt, 'node_modules'), p.shared);
+    ageTree(wt, new Date(Date.now() - 48 * HOUR));
+    // The junction goes as a link (what tidy and prepare-track do); the folder's own time is now fresh.
+    T.removeLinkOnly(path.join(wt, 'node_modules'));
+    expect(fs.existsSync(path.join(wt, 'node_modules'))).toBe(false);
+    expect(Date.now() - fs.statSync(wt).mtimeMs).toBeLessThan(HOUR);
+    expect(Date.now() - T.lastChangedMs(wt, { skip: ['node_modules'] })).toBeGreaterThan(47 * HOUR);
+    const w = T.scan(p.opts({ minAgeHours: 3, sizes: false })).worktrees.find((x: { path: string }) => x.path === wt);
+    expect(w.reason).toBeNull();
+    expect(w.removable).toBe(true);
+    expect(fs.readFileSync(path.join(p.shared, 'sentinel.txt'), 'utf8')).toBe('keep me\n');
   });
 
   it('a file written in the worktree within tidy.minAgeHours still keeps it (ignored output counts as work too)', () => {

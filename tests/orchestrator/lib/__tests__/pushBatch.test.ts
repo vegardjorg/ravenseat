@@ -144,6 +144,34 @@ describe('the setup', { concurrent: true, timeout: 240_000 }, () => {
     for (const s of ["Merge branch 'queue/A-1' into main", "Merge branch 'hotfix/x' into main", 'feat: x', "Merge branch 'queue/B.2'"])
       expect(PB.queueIdFromMerge(s, 'queue/')).toBe(C.queueIdFromMerge(s, 'queue/'));
   });
+  it('reads the Queue-Task trailer like logic/commits.js (GITFLOW-1)', async () => {
+    const cases = [
+      { subject: "Merge branch 'queue/A-1' into main", parents: ['p', 'q'] },
+      { subject: "Merge branch 'queue/A-1' into main", parents: ['p'] },
+      { subject: 'feat: x', parents: ['p'], trailer: 'B-2' },
+      { subject: 'feat: x', parents: ['p'], trailer: 'B-2,C-3' },
+      { subject: 'feat: x', parents: ['p'], trailer: '' },
+      { subject: 'feat: x', parents: ['p'], trailer: "bad'id" },
+      { subject: "Merge branch 'queue/A-1'", parents: ['p', 'q'], trailer: 'D-4' },
+      { subject: 'feat: x', parents: ['p'], body: 'feat: x\n\nwhy\n\nSigned-off-by: a <a@b>\nQueue-Task: E-5' },
+      { subject: 'Queue-Task: F-6', parents: ['p'], body: 'Queue-Task: F-6' },
+      { subject: 'feat: x', parents: ['p'], body: 'feat: x\n\nQueue-Task: G-7\n\nmore text' },
+      { subject: 'feat: x', parents: ['p'], body: 'feat: x\r\n\r\nqueue-task:  H-8  ' },
+    ];
+    const want = ['A-1', null, 'B-2', 'B-2', null, null, 'D-4', 'E-5', null, null, 'H-8'];
+    cases.forEach((c, i) => {
+      expect(PB.taskIdFromCommit(c, 'queue/')).toBe(want[i]);
+      expect(C.taskIdFromCommit(c, 'queue/')).toBe(want[i]);
+    });
+  });
+  it('counts a one-parent commit with the trailer as a task, and the old subject rule still counts (GITFLOW-1)', async () => {
+    const rows = [
+      { sha: 's', parents: ['p'], subject: 'feat: squash', trailer: 'S-1', time: 1 },
+      { sha: 'h', parents: ['p'], subject: 'fix: by hand', trailer: '', time: 1 },
+      { sha: 'm', parents: ['p', 'q'], subject: "Merge branch 'queue/M-1' into main", time: 1 },
+    ];
+    expect(PB.summarize(rows, { prefix: 'queue/' }).tasks).toEqual(['M-1', 'S-1']);
+  });
 });
 
 /** A batch from n task merges (plus extra plain commits) without git. */
@@ -1400,5 +1428,96 @@ describe('a non-ASCII file name in a git path list (GATE-23)', { timeout: 60_000
     const quoted = git('-c', 'core.quotepath=on', 'diff', '--name-only', 'HEAD~1', 'HEAD').trim();
     expect(quoted).not.toBe(name);
     expect(quoted.startsWith('"')).toBe(true);
+  });
+});
+
+// ---- GITFLOW-1: the Queue-Task trailer against a temporary repo -----------------------------------------------------
+// (1) a queue merge made the way merge-track.mjs makes it carries the trailer and keeps its subject; (2) a one-parent
+// commit with the trailer (a squash merge) is counted by the push batch and push-check's classification, found by undo
+// (and reverted without -m 1) and named by bisect; (3) an old merge without the trailer is still found from its subject.
+// The pure rules are in queueTaskTrailer.test.ts, undoMerge.test.ts and bisect.test.ts.
+describe('the Queue-Task trailer in a temporary repo (GITFLOW-1)', { timeout: 240_000 }, () => {
+  const UM = require('../../../../plugin/scripts/orchestrator/lib/undoMerge.js');
+  const B = require('../../../../plugin/scripts/orchestrator/lib/bisect.js');
+  const BM = require('../../../../plugin/scripts/orchestrator/lib/batchMerge.js');
+  /** main pushed once, then: an old merge without the trailer (O-1), a merge-track merge (M-1), a squash commit (S-1). */
+  function trailerRepo() {
+    const r = makeRepo();
+    const g = (args: string[]) => r.g(args);
+    const write = (file: string) => {
+      fs.writeFileSync(path.join(r.dir, file), `${file}\n`);
+      g(['add', '--', file]);
+    };
+    const branchWork = (id: string) => {
+      g(['checkout', '-q', '-B', `queue/${id}`, 'main']);
+      write(`${id}.txt`);
+      g(['commit', '-q', '-m', `feat: ${id}`]);
+      g(['checkout', '-q', 'main']);
+    };
+    branchWork('O-1');
+    g(['merge', '-q', '--no-ff', '--no-edit', 'queue/O-1']);
+    branchWork('M-1');
+    const message = PB.withTaskTrailer(BM.messageFor({ branch: 'queue/M-1' }, { into: 'main', config: {} }), 'M-1');
+    g(['merge', '-q', '--no-ff', '-m', message, 'queue/M-1']);
+    const merge = g(['rev-parse', 'HEAD']);
+    write('S-1.txt');
+    g(['commit', '-q', '-m', 'feat(api): the squashed work\n\nQueue-Task: S-1']);
+    const squash = g(['rev-parse', 'HEAD']);
+    return { ...r, merge, squash };
+  }
+
+  it('a queue merge carries the trailer with its subject unchanged; a squash commit and an old merge are found everywhere', async () => {
+    const r = trailerRepo();
+
+    // (1) The merge commit: subject unchanged, the trailer read by git's own trailer parser, two parents.
+    expect(r.g(['log', '-1', '--format=%s', r.merge])).toBe("Merge branch 'queue/M-1'");
+    expect(r.g(['log', '-1', `--format=${PB.TASK_TRAILER_FORMAT}`, r.merge])).toBe('M-1');
+    expect(r.g(['rev-list', '--parents', '-n', '1', r.merge]).split(' ')).toHaveLength(3);
+
+    // (2)+(3) The push batch counts all three tasks (the push guard and push-check read the same summarize).
+    expect(r.read()?.tasks).toEqual(['O-1', 'M-1', 'S-1']);
+
+    // push-check's classification (queueGit reads %B): the squash commit is queue work, not external.
+    const git = G.makeGit(r.dir);
+    const line = G.classify(git, G.readFirstParents(git, { from: 'origin/main', to: 'main' }), { from: 'origin/main' });
+    const bySha = new Map(line.map((c: { sha: string }) => [c.sha, c]));
+    expect(bySha.get(r.squash)).toMatchObject({ source: 'queue', queue_id: 'S-1' });
+    expect(bySha.get(r.merge)).toMatchObject({ source: 'queue', queue_id: 'M-1' });
+    expect(C.pushPlan(line).externalOnes).toEqual([]);
+
+    // undo: the log in LOG_FORMAT finds all three; the squash commit is single and not refused.
+    const rows = UM.parseLog(r.g(['log', '--first-parent', `--format=${UM.LOG_FORMAT}`, 'refs/heads/main']));
+    const old = UM.findMerge({ id: 'O-1', rows, prefix: 'queue/' });
+    expect(old).toMatchObject({ source: 'merge log', single: false });
+    expect(rows[old.index].parents).toHaveLength(2);
+    expect(UM.findMerge({ id: 'M-1', rows, prefix: 'queue/' })).toMatchObject({ sha: r.merge, single: false });
+    const found = UM.findMerge({ id: 'S-1', rows, prefix: 'queue/' });
+    expect(found).toMatchObject({ sha: r.squash, index: 0, single: true });
+    const parents = rows[found.index].parents.length;
+    expect(parents).toBe(1);
+    const facts = {
+      id: 'S-1', base: 'main', root: r.dir, head: 'main', dirty: [], inProgress: [], cutOff: false,
+      status: 'done', found, inBase: true, parents, alreadyUndone: null,
+    };
+    expect(UM.refusal(facts)).toBeNull();
+    // Without the trailer a one-parent commit is still refused (a fast-forward), as before.
+    expect(UM.refusal({ ...facts, found: { ...found, single: false } })).toMatch(/not a merge commit/);
+
+    // bisect names the task of each commit from the log line runBisect reads.
+    const culprit = (sha: string) => {
+      const f = r.g(['log', '-1', `--format=%H%x1f%P%x1f%s%x1f${PB.TASK_TRAILER_FORMAT}`, sha]).split('\x1f');
+      return B.culpritOf({ sha, parents: f[1].trim().split(/\s+/).filter(Boolean), subject: f[2], trailer: f[3] ?? '' }, [], 'queue/')?.id ?? null;
+    };
+    expect(culprit(r.squash)).toBe('S-1');
+    expect(culprit(r.merge)).toBe('M-1');
+    expect(culprit(rows[old.index].sha)).toBe('O-1');
+
+    // The revert of the squash commit: no -m 1 (git refuses -m on a non-merge), the file is gone afterwards.
+    const args = UM.revertArgs(r.squash, parents);
+    expect(args).not.toContain('-m');
+    r.g(args);
+    r.g(['commit', '-q', '-m', UM.commitMessage({ id: 'S-1', sha: r.squash, subject: 'feat(api): the squashed work', parents })]);
+    expect(fs.existsSync(path.join(r.dir, 'S-1.txt'))).toBe(false);
+    expect(fs.existsSync(path.join(r.dir, 'M-1.txt'))).toBe(true);
   });
 });

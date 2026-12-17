@@ -10,7 +10,8 @@
 //   cli/machine.mjs (the caps of Bounded children).
 // Tested in: __tests__/queueGateEvidence.test.ts, __tests__/gateEvidenceFlow.test.ts, __tests__/queueDoneCheck.test.ts,
 //   __tests__/queueGateBroken.test.ts, __tests__/trackFlakyGate.test.ts, __tests__/zeroTestsGate.test.ts,
-//   __tests__/gitSurfaceBaseline.test.ts, __tests__/gateCoverageTamper.test.ts, __tests__/redteam/lh7-bounded-children.test.ts.
+//   __tests__/gitSurfaceBaseline.test.ts, __tests__/gateCoverageTamper.test.ts, __tests__/redteam/lh7-bounded-children.test.ts,
+//   lib/__tests__/evidenceSettledEntry.test.ts (settledEntry).
 // =============================================================
 
 import fs from 'node:fs';
@@ -496,6 +497,37 @@ export function planPhrase(plan) {
   return `plan ${plan.cls ?? '?'}: ${files}estimated ${e.seconds} s${plan.budgetSec ? ` of ${plan.budgetSec} s` : ''}`;
 }
 
+/** FR-111/FR-113: how often, and how long each time at most, a green run's missing entry is read again under the lock. */
+export const EVIDENCE_REREAD_TRIES = 4;
+const EVIDENCE_REREAD_WAIT_MS = 60_000;
+const pauseSync = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Math.max(1, ms));
+
+/**
+ * The entry a green gate run recorded, or null (FR-111/FR-113). The store is read without a lock first (`find`); every
+ * writer (gates.mjs recordRun, append, compaction) holds the evidence lock, so a reader that ran while another receive
+ * replaced the store file or its run files (on Windows a read during a rename fails, and that read counts as "no
+ * entry") can miss an entry that is there. A miss is read again under that lock (`withLock`, GE.withStoreLock), where
+ * no write is half done, up to `tries` times with a short backoff, so a green run is never discarded only because its
+ * read or write met another receive's. Still null after that: no evidence, as before (the safe direction).
+ * `withLock(fn)` returns { ran, value }; `pause(ms)` waits. Synchronous, as receive is. The write side (a recording
+ * run whose wait for the lock ran out waits again) is lib/gateEvidence.js recordRun `writeTries`.
+ */
+export function settledEntry(find, { withLock, tries = EVIDENCE_REREAD_TRIES, backoffMs = 250, pause = pauseSync }) {
+  const first = find();
+  if (first) return first;
+  for (let i = 1; i <= tries; i++) {
+    let r = null;
+    try {
+      r = withLock(find);
+    } catch {
+      r = null; // error-ignored: a lock or read error is one more miss; the next try or "no evidence" follows
+    }
+    if (r?.ran && r.value) return r.value;
+    if (i < tries) pause(backoffMs * i);
+  }
+  return null;
+}
+
 /**
  * The quick gates bound to the delivered tip. The track's RESULT line (`gates=OK`) and its own gate rows in the time
  * log are informational only: what counts is a green, clean run of every quick gate on exactly the branch tip, recorded
@@ -623,9 +655,14 @@ export function receiveGates(o, { branch, scratch, reuse = true, step = 'receive
   if (GB.mode() === 'warn') GB.stopDetail(FOLDER, GIT_ROOT, { ravenseat: CLI });
   // RECEIVE-SNAPSHOT-1: a commit during the run: the result is about a tip that is no longer the delivery.
   stopOnMovedPin(o.id, pin);
-  const found = GE.latest(GE.readStore(storeFile).entries, { sha: tip, kinds: ['quick'], commands, ...trust });
   // Written by THIS run (not before it started; a second of slack for the clock's resolution), or none.
-  const entry = found && Date.parse(found.time) >= t0 - 1000 ? found : null;
+  const ownEntry = () => {
+    const found = GE.latest(GE.readStore(storeFile).entries, { sha: tip, kinds: ['quick'], commands, ...trust });
+    return found && Date.parse(found.time) >= t0 - 1000 ? found : null;
+  };
+  // FR-111/FR-113: a green exit whose entry the plain read missed (another receive's write was renaming the store or
+  // its run files at that moment) is read again under the evidence lock before the run is discarded.
+  const entry = r.status === 0 ? settledEntry(ownEntry, { withLock: (fn) => GE.withStoreLock(storeFile, fn, { waitMs: EVIDENCE_REREAD_WAIT_MS }) }) : ownEntry();
   // What the run covered, in a short phrase (lib/gateEvidence.js coverageLine): a sha does not name everything it saw.
   const covered = GE.coverageLine(entry);
   // The run's own result and its recorded evidence must agree; a green exit without an entry (a commit during the run,
