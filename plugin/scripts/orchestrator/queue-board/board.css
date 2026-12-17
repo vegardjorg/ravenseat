@@ -8489,3 +8489,25 @@ html[data-motion='off'] :is(.board-tip, .toggletip) {
     border: 1px solid CanvasText;
   }
 }
+
+/* ---- ECO-6: a file path that opens in the editor (board/editorlink.js, board.editor) ---- */
+/* The primary colour (light and dark from the palette), underlined so it reads as a link, the board's focus ring. */
+.editor-link {
+  color: var(--color-primary);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  border-radius: var(--radius);
+}
+
+.editor-link code {
+  color: inherit;
+}
+
+.editor-link:hover {
+  text-decoration-thickness: 2px;
+}
+
+.editor-link:focus-visible {
+  outline: var(--focus);
+  outline-offset: 2px;
+}

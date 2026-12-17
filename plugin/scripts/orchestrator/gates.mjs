@@ -465,6 +465,8 @@ function logRun({ kind, ran, notRun = [], failed, durationSec, exit, timedOut = 
     // empty error excerpt still says where the output is. Only on a row that is not green.
     const logs = exit !== 0 ? (logFiles ?? gateLogsOf(row.failed ?? failed ?? [])) : [];
     if (logs.length) row.log_files = logs;
+    // ECO-4: the paths rows this --quick run skipped (no change under their paths), so the time log says which rows ran.
+    if (kind === 'quick' && PATH_PLAN.skipped.length) row.path_skipped = PATH_PLAN.skipped.map((s) => s.cmd);
     appendTimeRows(file, row);
     // The finding log (lib/findingSources.js): one row per red command, from the row just built (no extra run). A
     // failed write is one warning on stderr, so the gate's own output and exit code stay as they are. The precheck is
@@ -919,14 +921,64 @@ if (GATE_CLASS != null && (mode !== 'quick' || !require('./lib/gateClass.js').CL
   console.error(`gates: --class needs --quick and one of ${require('./lib/gateClass.js').CLASSES.join(', ')}.`);
   process.exit(2);
 }
-const gates = GATE_CLASS
-  ? require('./lib/gateClass.js').classList(K.gates, GATE_CLASS).commands
-  : (Array.isArray(K.gates?.[gateList]) ? K.gates[gateList] : []).filter((g) => typeof g === 'string' && g.trim());
+// ECO-4 (lib/gatePaths.js): a row may be { cmd, paths } beside the plain string. The list's rows are read here (with
+// --class from the list classList picks), so an object row is never dropped.
+const GATE_SOURCE = GATE_CLASS ? require('./lib/gateClass.js').classList(K.gates, GATE_CLASS).from : `gates.${gateList}`;
+const GATE_ROWS = require('./lib/gatePaths.js').rowsOf(
+  GATE_SOURCE === 'gates.quick' ? K.gates?.quick : GATE_CLASS ? K.gates?.byClass?.[GATE_CLASS] : K.gates?.[gateList],
+  GATE_SOURCE,
+);
+if (GATE_ROWS.errors.length) {
+  for (const e of GATE_ROWS.errors) console.error(`gates: config error in queue.config.json: ${e}.`);
+  process.exit(2);
+}
+/**
+ * ECO-4: the files the change touches, for the paths rows of a --quick run (deleted files count: removing a file under a
+ * path still runs its row). With --track-base (the merge step): the track's own diff trackBase...trackTip. Otherwise the
+ * fork point against the base branch to the working tree, plus untracked files. null with a reason when it cannot tell
+ * or HEAD has no change of its own (the base branch itself): then every row runs.
+ */
+function pathGateFiles() {
+  // The config's paths are relative to the project root (K.root). The list is read relative to the gate folder, so the
+  // gate folder must sit at the same place in its checkout as the root in the project's (both at the top in the usual
+  // case, a worktree included). In doubt (another place, or git cannot tell): no row is skipped.
+  const prefixAt = (dir) => {
+    const r = spawnSync('git', ['-C', dir, 'rev-parse', '--show-prefix'], { encoding: 'utf8', windowsHide: true });
+    return r.status === 0 ? String(r.stdout).trim() : null;
+  };
+  if (!require('./lib/gatePaths.js').sameRoot(K.root ? prefixAt(K.root) : null, prefixAt(cwd)))
+    return { files: null, reason: 'the gate folder is not at the project root in its checkout, so the paths cannot be compared' };
+  const trackBase = option('--track-base');
+  const base = require('./lib/trackDiff.js').gateBase({ git, trackBase, head: START.sha, baseBranch: K.baseBranch, remote: K.remote });
+  if (!base) return { files: null, reason: 'no change against the base branch to compare' };
+  const lines = (t) => String(t ?? '').split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+  // --no-renames: a moved file counts at its old place and its new one, so a move out of a path still runs its row.
+  if (trackBase) {
+    const own = git('diff', '--name-only', '--no-renames', '--relative', `${trackBase}...${option('--track-tip') || 'HEAD'}`);
+    return own == null ? { files: null, reason: 'git diff of the track failed' } : { files: lines(own) };
+  }
+  const tracked = git('diff', '--name-only', '--no-renames', '--relative', base);
+  const untracked = git('ls-files', '--others', '--exclude-standard');
+  if (tracked == null || untracked == null) return { files: null, reason: 'git diff failed in the gate folder' };
+  return { files: [...new Set([...lines(tracked), ...lines(untracked)])] };
+}
+const PATH_FILES = mode === 'quick' && require('./lib/gatePaths.js').hasPaths(GATE_ROWS.rows) ? pathGateFiles() : null;
+// The full gate and the delta push proof run every row (planRows skips only on 'quick').
+const PATH_PLAN = require('./lib/gatePaths.js').planRows(GATE_ROWS.rows, { mode, files: PATH_FILES?.files ?? null, unknownReason: PATH_FILES?.reason ?? null });
+for (const l of PATH_PLAN.lines) {
+  console.log(l);
+  if (logFile) fs.appendFileSync(logFile, `${l}\n`);
+}
+const gates = PATH_PLAN.run;
+// Every row skipped: the run goes on with no command, so it still records its evidence entry (ran none, path_skipped
+// once wired), and receive and merge read a green run on this tip, not a run that left nothing.
+if (gates.length === 0 && PATH_PLAN.skipped.length)
+  console.log(`GATES SKIPPED: all ${PATH_PLAN.skipped.length} gate row(s) --${mode} have paths, and the change touches none of them.`);
 if (gates.length === 0 && mode === 'delta') {
   console.log('DELTA: no quick gates are set up in queue.config.json, so a delta run has nothing to run; use --full.');
   process.exit(2);
 }
-if (gates.length === 0) {
+if (gates.length === 0 && !PATH_PLAN.skipped.length) {
   console.log('no gates set up in queue.config.json');
   process.exit(0);
 }
@@ -2143,6 +2195,8 @@ const deltaProblem =
 const recorded = recordEvidence({
   kind: mode,
   ran: gates,
+  // ECO-4: the paths rows a --quick run skipped (recorded once cli/gates/evidence.mjs passes it on, see the WIRE lines).
+  pathSkipped: PATH_PLAN.skipped.map((s) => s.cmd),
   // RV-GWD r2: a command not started after a stall stays in failed (see recordEvidence: timedOutGates, notStarted).
   failed: failedGates,
   exit: failedCount === 0 && !deltaProblem ? 0 : stallOnly() && !deltaProblem ? STALL_EXIT : 1,
@@ -2244,7 +2298,7 @@ else
         `reaches most of the suite, so the full run is left to ${require('./lib/projectRoot.js').cliCommand()} receive and ` +
         `the full suite before push. Not green and not red (${total} s)`
       : failedCount === 0
-      ? `ALL GREEN: ${gates.length} gate(s) --${mode} in ${total} s${flakyFiles.length ? ` (flaky: green on a rerun of only ${TF.filesText(flakyFiles)})` : flakyGates.length ? ` (flaky: green on a rerun of ${flakyGates.join(' ; ')})` : ''}${QUAR.green ? ` (quarantined: ${[...QUAR.files, ...QUAR.loadNotes.map((c) => `load note on ${c}`)].join(', ')})` : ''}`
+      ? `ALL GREEN: ${gates.length} gate(s) --${mode} in ${total} s${flakyFiles.length ? ` (flaky: green on a rerun of only ${TF.filesText(flakyFiles)})` : flakyGates.length ? ` (flaky: green on a rerun of ${flakyGates.join(' ; ')})` : ''}${QUAR.green ? ` (quarantined: ${[...QUAR.files, ...QUAR.loadNotes.map((c) => `load note on ${c}`)].join(', ')})` : ''}${PATH_PLAN.skipped.length ? ` (skipped, no change under their paths: ${PATH_PLAN.skipped.map((s) => s.cmd).join(' ; ')})` : ''}`
       : closingLine(),
   );
 // OUT-TRIM-2: a digest per command still red (redDigestLines), in the log only: its readers take the log's tail, and

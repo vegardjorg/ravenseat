@@ -46,12 +46,29 @@ config entry and keeps the file. Both are refused from a track worktree.
 | `diff-hygiene` | `before.merge` | names added `DO NOT MERGE`, `debugger`, focused tests (`.only(`) and `console.log` outside test files, as file:line |
 | `migration-safety` | `before.merge` | names added `DROP TABLE`, `DROP COLUMN`, `TRUNCATE` and `ALTER ... DROP` in `.sql` files and migration folders |
 | `bootstrap-codegen` | `worktree.created` | runs `prisma generate`, `drizzle-kit generate`, `graphql-codegen` or an `openapi` script, only when package.json or the lockfile shows that tool |
-| `ntfy-owner-needed` | `owner.needed` | a phone ping through ntfy (when shipped) |
-| `slack-queue-idle` | `queue.idle` | a Slack message (when shipped) |
+| `ntfy-owner-needed` | `owner.needed` | a phone ping through ntfy: how many questions wait on you |
+| `slack-queue-idle` | `queue.idle` | a Slack message: the queue has nothing active or startable |
 
 The two `before.merge` samples answer a note by default, so the merge goes on. `enable diff-hygiene --block` (or
 `migration-safety --block`) writes `--block` into the command, and the sample then answers a block that stops the merge.
 `bootstrap-codegen` runs tools through `npx --no` (no download); raise its `timeoutSec` if codegen takes longer than 30 s.
+
+### Phone ping while you are away
+
+Two samples tell you when the queue needs you or is done, so you can leave it running:
+
+- `ravenseat hooks enable ntfy-owner-needed`, then set `NTFY_TOPIC` in the environment the queue runs in: a topic name
+  (sent to `https://ntfy.sh/<topic>`) or the https URL of a topic on your own ntfy server. Subscribe to the same topic in
+  the ntfy phone app. The ping says only how many questions wait on you.
+- `ravenseat hooks enable slack-queue-idle`, then set `SLACK_WEBHOOK_URL` to a Slack incoming webhook URL (https only).
+  The message says the queue is idle, and how many questions wait, if any.
+
+The URL or topic is read only from the environment, never from the config or the script: anyone who has it can post to
+you or read your pings, so treat it as a secret. Without it a sample sends nothing and answers one note. Each sends one
+short request with counts only (no task ids, titles or file names), never follows a redirect, stops after 10 s and always
+exits 0, so a failed ping is one row in `hooks.log` and the queue goes on. `ravenseat hooks test owner.needed` (or
+`queue.idle`) sends a real ping with a sample payload. Ravenseat itself holds no webhook code: the samples are yours to
+change, for example for Discord or Teams.
 
 ## The events
 

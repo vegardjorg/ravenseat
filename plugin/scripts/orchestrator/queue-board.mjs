@@ -198,6 +198,9 @@ const DEMO_PATHS = DEMO.paths(REAL.FOLDER);
 let demoOn = false;
 // The archive of done tasks (lib/queueArchive.js, owner decision B5): the demo offer counts the real one.
 const QARCH = require('./lib/queueArchive.js');
+// ECO-6: the editor links' rules (the same file the browser gets as /board/editorlink.js) and the headless start check.
+const EDITOR_LINK = require('./queue-board/board/editorlink.js');
+const HEADLESS = require('./lib/headlessOpen.js');
 
 const QUEUE_MJS = path.join(HERE, 'queue.mjs');
 const CLIENT = path.join(HERE, 'queue-board');
@@ -562,6 +565,7 @@ const BOARD_SCRIPTS = [
   'question.js',
   'decide.js',
   'checks.js',
+  'editorlink.js',
   'panel.js',
   'edit.js',
   'select.js',
@@ -575,6 +579,7 @@ const BOARD_SCRIPTS = [
   'keys.js',
   'palette.js',
   'search.js',
+  'addtask.js',
   'demo.js',
   'start.js',
 ];
@@ -937,6 +942,10 @@ const server = http.createServer(async (req, res) => {
         return json(res, 200, { ok: true, message: 'Wrote the link to the key file again (--key-file); no browser opened.' });
       }
       if (process.env.VITEST) return json(res, 200, { ok: true, message: 'Under a test runner: no browser opened.' });
+      // ECO-6: WSL, a container, Codespaces or SSH: the plain link, no browser start.
+      const headless = HEADLESS.headlessReason();
+      if (headless)
+        return json(res, 200, { ok: true, message: HEADLESS.headlessLine(plainLink(route ? `/#${route}` : page), headless, require('./lib/projectRoot.js').cliCommand()) });
       const r = await openBrowser(`${keyLink(page)}${route ? `&${route}` : ''}`);
       // A failed open prints the card's link without the key, so the owner can still get there from the board's tab.
       const failed = () => `${openFailedLine(r.error)}${route ? ` The card: ${plainLink(`/#${route}`)}` : ''}`;
@@ -1019,6 +1028,13 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'GET' && filePath === '/api/archive') return await getArchive(req, res, url);
     if (req.method === 'GET' && filePath === '/api/cloudPackage') return await getCloudPackage(req, res, url);
     if (req.method === 'GET' && filePath === '/api/cloud-bundles') return await getCloudBundles(req, res, url);
+    // ECO-6: board.editor (off, vscode, cursor or zed) and the project root, for the file links (board/editorlink.js).
+    if (req.method === 'GET' && filePath === '/api/editor')
+      return json(res, 200, {
+        ok: true,
+        editor: EDITOR_LINK.editorName(KK.config({ fresh: true }).board?.editor),
+        root: GIT_ROOT,
+      });
 
     if (req.method !== 'POST') return json(res, 405, { ok: false, message: 'unknown method' });
     // A write call must come from the board itself: Origin and a JSON body. A browser always sends Origin on a POST, so
@@ -1114,11 +1130,13 @@ server.on('listening', () => {
     if (FEATURES.follow) console.log(`Follow up: ${keyLink('/follow')}`);
   } else {
     // The key is never printed: this output is what Claude reads when it starts the board.
+    // ECO-6: in WSL, a container, Codespaces or SSH no browser starts; the plain link is the line.
+    const headless = KEY_FILE ? null : HEADLESS.headlessReason();
     const how = KEY_FILE ? 'the link with the key is in the --key-file file' : `it opens in your browser; ${cli} board open${portArg} opens it again`;
-    console.log(`Open: ${plainLink()} (${how})`);
+    console.log(headless ? HEADLESS.headlessLine(plainLink(), headless, cli) : `Open: ${plainLink()} (${how})`);
     if (FEATURES.follow) console.log(`Follow up: ${plainLink('/follow')} (${cli} board open --follow${portArg})`);
     // --no-open, and never under a test runner (VITEST): a forgotten --key-file in a test must not pop browser tabs.
-    if (!KEY_FILE && !a.includes('--no-open') && !process.env.VITEST)
+    if (!KEY_FILE && !headless && !a.includes('--no-open') && !process.env.VITEST)
       openBrowser(keyLink())
         .then((r) => console.log(r.ok ? 'Opened the board in your browser.' : openFailedLine(r.error)))
         .catch(() => {});

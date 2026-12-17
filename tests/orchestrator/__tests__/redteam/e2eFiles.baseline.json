@@ -29,10 +29,6 @@
     {
       "file": "tests/orchestrator/__tests__/afterCompactSessions-e2e.test.ts",
       "reason": "TOKEN-17 (merged 14.12 alongside E2E-RATCHET-1): two real sessions and two compactions through the hook scripts; a unit test cannot cover the per-session quiet forget across processes"
-    },
-    {
-      "file": "tests/orchestrator/lib/__tests__/queueBoardCards.test.ts",
-      "reason": "UXD-2 (mission asks for this new test file): the acceptance criteria are about the drawn card and side panel (no buttons on a ready card, panel order, folds closed, Approve, one conflict pill), which need the whole board mounted in jsdom; no existing board E2E file covers the card or panel layout"
     }
   ]
 }

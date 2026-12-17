@@ -341,6 +341,7 @@ function entry(r) {
   // would let deltaPlan miss a failing file), so the red base is refused.
   const failingFiles = commandList(r.failingFiles);
   if (r.kind === 'full' && !e.ok && failingFiles.length && failingFiles.length <= 200) e.failing_files = failingFiles;
+  if (r.kind === 'quick' && commandList(r.pathSkipped).length) e.path_skipped = commandList(r.pathSkipped);
   if (r.kind === 'delta') {
     e.base = r.base;
     e.clean_after = r.cleanAfter === true;
