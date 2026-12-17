@@ -78,7 +78,14 @@ const KV = require('../../../../plugin/scripts/orchestrator/lib/contextGuard') a
     now?: string | null;
     rules?: string | null;
     ownerQuestions?: { mode?: string; format?: string };
+    restore?: string;
+    base?: string;
+    clear?: boolean;
   }) => string;
+  rebindAfterClear: (
+    cursor: Cursor | null,
+    input: { from?: string | null; to?: string | null; now?: number },
+  ) => { cursor: Cursor | null; changed: boolean };
   orchestratorRules: (text: string) => string | null;
   readOrchestratorRules: (files: string[]) => string | null;
   withWindDown: (m: Cursor, input: { sessionId: string; n: number; now?: number }) => Cursor;
@@ -425,6 +432,36 @@ describe('COMPACT: /compact with focus before wind-down', () => {
     expect(KV.withoutWindDown(cursor({ session_id: 's1' }), 's1').changed).toBe(false);
   });
 
+  // CLEAR-WINDOW-2 (H3): /clear of the bound orchestrator hands the cursor to the fresh session at once.
+  it('rebindAfterClear: the cursor that held the pushing session names the fresh one, without the old wind-down', () => {
+    const by = { from: iso(NOW), context: 360_000, session_id: 's-old' };
+    const m = cursor({ session_id: 's-old', session_id_time: NOW - MIN, windDown: by });
+    expect(KV.rebindAfterClear(m, { from: 's-old', to: 's-new', now: NOW })).toEqual({
+      cursor: cursor({ session_id: 's-new', session_id_time: NOW }),
+      changed: true,
+    });
+    // Another session holds the cursor, the same id, or a missing id or cursor: unchanged.
+    const other = cursor({ session_id: 'x' });
+    expect(KV.rebindAfterClear(other, { from: 's-old', to: 's-new', now: NOW })).toEqual({ cursor: other, changed: false });
+    expect(KV.rebindAfterClear(m, { from: 's-old', to: 's-old', now: NOW }).changed).toBe(false);
+    expect(KV.rebindAfterClear(m, { from: 's-old', to: null, now: NOW }).changed).toBe(false);
+    expect(KV.rebindAfterClear(null, { from: 's-old', to: 's-new', now: NOW })).toEqual({ cursor: null, changed: false });
+  });
+
+  // CLEAR-WINDOW-2 (M2): a clear is no compaction: its own text, no "compacted" and no "continues by itself".
+  it('afterCompactText with clear: clear-specific heading and resume line, the given current state, no compaction text', () => {
+    for (const mode of ['auto', 'manual'] as Mode[]) {
+      const t = KV.afterCompactText({ show: 'Q', question: [], unpushed: 0, compactions: 0, mode, g, clear: true, base: 'main', restore: 'State at the clear, branch main:' });
+      expect(t).toMatch(/^\[hook-after-compact\] The owner cleared the context with \/clear in the clear window after a push of main/);
+      expect(t).not.toMatch(/has been compacted|continues by itself|time for a new compaction|before the compaction/);
+      expect(t).toContain('After /clear no turn starts by itself');
+      expect(t).toContain('owner message from before the clear');
+      expect(t).toContain('State at the clear, branch main:');
+    }
+    // Without clear the compaction text is unchanged.
+    expect(KV.afterCompactText({ show: '', question: [], unpushed: 0, compactions: 1, mode: 'auto', g })).toMatch(/has been compacted/);
+  });
+
   it('afterCompactText: queue state, open questions and unpushed commits, within the cap', () => {
     const t = KV.afterCompactText({
       show: 'ACTIVE (1):\n  X  running  queue/X',
@@ -494,6 +531,12 @@ describe('COMPACT: /compact with focus before wind-down', () => {
       // FR-14: manual mode and other sessions show the owner nothing at the notice level either.
       expect((KV.hookOutput({ action: 'notice', setWindDown: false }, { n: 200_000, orchestrator: true, g, mode: 'manual' }) as any).systemMessage).toBeUndefined();
       expect((KV.hookOutput({ action: 'notice', setWindDown: false }, { n: 200_000, orchestrator: false, g, mode: 'auto' }) as any).systemMessage).toBeUndefined();
+    });
+
+    it('CLEAR-WINDOW-2: the silence exempts the owner-asked clear window offer, without owner talk', () => {
+      const auto = KV.afterCompactText({ show: '', question: [], unpushed: 0, compactions: 2, mode: 'auto', g });
+      expect(auto).toContain('The one exception is the "Clear window:" line after a push');
+      expect(auto).not.toMatch(OWNER_TALK);
     });
 
     it('the rule block carries the rule in one line', () => {

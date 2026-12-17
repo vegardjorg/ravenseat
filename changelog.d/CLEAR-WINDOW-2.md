@@ -1,0 +1,1 @@
+Fixed: the clear window after a push now also starts for `git -C <path> push`, the /clear offer is shown to you as a visible line, and the fresh session after /clear is the orchestrator at once with its own resume text.

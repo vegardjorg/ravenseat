@@ -7,8 +7,9 @@
 // tests/orchestrator/lib/__tests__/afterCompactBudget.test.ts.
 //
 // CLEAR-WINDOW-1 (second smoke, its own data folder): a push of the base branch by the bound orchestrator with a session
-// log over 150 MB and an empty queue ends with the line that offers /clear; the fresh session after /clear gets the same
-// resume text as a compaction of the pushing session; outside the window a clear gets nothing. The pure parts are unit
+// log over 150 MB and an empty queue ends with the line that offers /clear (CLEAR-WINDOW-2: a systemMessage the owner
+// sees; `git -C <path> push` records too); the fresh session after /clear gets the clear resume text and orchestrator.json
+// names it; outside the window a clear gets nothing. The pure parts are unit
 // tested in tests/orchestrator/lib/__tests__/clearWindow.test.ts.
 // =============================================================
 import { afterAll, describe, it, expect } from 'vitest';
@@ -144,9 +145,22 @@ describe('the clear window after a push (CLEAR-WINDOW-1)', () => {
     expect(shell('s1', big, 'git status', 'main -> main')).toBe('');
     expect(fs.readFileSync(STATE, 'utf8')).toBe(state);
 
-    expect(push('s1', big)).toBe(
-      'Clear window: the session log is 151 MB and the queue is empty; type /clear now if you want a fresh context. The queue resumes from handover.json.',
+    // CLEAR-WINDOW-2: `git -C <path> push` records the window too.
+    fs.rmSync(STATE, { force: true });
+    expect(shell('s1', transcript(true), `git -C "${dir}" push origin main`, 'To example:o/r.git\n   1a2b3c4..5d6e7f8  main -> main\n')).toBe('');
+    expect(JSON.parse(fs.readFileSync(STATE, 'utf8'))).toMatchObject({ session: 's1', offeredAt: null, usedAt: null });
+
+    const OFFER =
+      'Clear window: the session log is 151 MB and the queue is empty; type /clear now if you want a fresh context. The queue resumes from handover.json.';
+    // The offer reaches the owner as a visible line (systemMessage), and the model sees the same line.
+    const raw = run(
+      'hook-after-compact.mjs',
+      [],
+      JSON.stringify({ cwd: dir, hook_event_name: 'PostToolUse', session_id: 's1', transcript_path: big, tool_name: 'Bash', tool_input: { command: 'git push origin main' }, tool_response: { stdout: '', stderr: 'To example:o/r.git\n   1a2b3c4..5d6e7f8  main -> main\n' } }),
+      dir,
     );
+    expect(JSON.parse(raw).systemMessage).toBe(OFFER);
+    expect(ctx(raw)).toBe(OFFER);
     // A foreign session (another cwd) and a track session (RAVENSEAT_TASK_ID) that clear get nothing and leave the
     // window unused.
     const other = fs.mkdtempSync(path.join(os.tmpdir(), 'clear-window-other-'));
@@ -155,10 +169,13 @@ describe('the clear window after a push (CLEAR-WINDOW-1)', () => {
     expect(start('st', 'clear', transcript(false), {}, { RAVENSEAT_TASK_ID: 'T1' })).toBe('');
     expect(JSON.parse(fs.readFileSync(STATE, 'utf8')).usedAt).toBeNull();
 
-    // The fresh session after /clear (a new id, an empty log) gets the text a compaction of s1 gets.
+    // The fresh session after /clear (a new id, an empty log) gets the clear-specific resume text, and the cursor
+    // (orchestrator.json) names it at once (CLEAR-WINDOW-2).
     const cleared = start('s2', 'clear', transcript(false));
-    expect(cleared).toMatch(/^\[hook-after-compact\]/);
-    expect(cleared).toBe(start('s1', 'compact', big));
+    expect(cleared).toMatch(/^\[hook-after-compact\] The owner cleared the context with \/clear/);
+    expect(cleared).not.toMatch(/has been compacted|continues by itself/);
+    expect(cleared).toContain('RESUME NOW');
+    expect(JSON.parse(fs.readFileSync(path.join(dir, 'orchestrator.json'), 'utf8')).session_id).toBe('s2');
     // Used once: a second clear right after gets nothing.
     expect(start('s2b', 'clear', transcript(false))).toBe('');
 

@@ -340,7 +340,8 @@ const block = (reason) => client().hooks.block(reason);
  */
 const AUTO_SILENT =
   'Automatic compaction: say nothing to the owner about it, context size, the handover or a new session; ' +
-  'just go on with the work.';
+  'just go on with the work. The one exception is the "Clear window:" line after a push: the owner asked for that ' +
+  'offer (17.12), the hook shows it to them, and you may repeat it in one line.';
 
 function hookOutput(b, { n, orchestrator, g = limits(), compactions = 0, mode = 'manual' }) {
   if (b.action === 'none') return null;
@@ -447,6 +448,39 @@ function afterCompactBound({ cursor, sessionId, agentId = null }) {
 function withoutWindDown(cursor, sessionId) {
   if (!inWindDown(cursor, sessionId)) return { cursor, changed: false };
   const fresh = { ...cursor };
+  delete fresh.windDown;
+  return { cursor: fresh, changed: true };
+}
+
+/**
+ * CLEAR-WINDOW-2 (H1, H2): the PostToolUse run after a shell call. When the call pushed the base branch (clearWindow
+ * isBasePush: `git push`, `git -C <path> push`, `git -c k=v push` ...) from a main session, record the push in
+ * <folder>/clear-window.json and, when clearWindow.offerClear gives the offer line, return the hook answer: the line as
+ * a systemMessage (the owner sees it) and as additionalContext (the model knows it was shown). Null otherwise. A
+ * subagent (agentId) never records. Throws only on a write error (the hook fails open).
+ * @param {{ command: unknown, output: unknown, base: string, agentId?: string|null, session?: string|null,
+ *   transcript?: string|null, cwd?: string|null, bytes?: number|null, queue?: object|null, folder: string, now?: number }} input
+ */
+function afterPushClearWindow({ command, output, base, agentId = null, session = null, transcript = null, cwd = null, bytes = null, queue = null, folder, now = Date.now() }) {
+  if (agentId || typeof command !== 'string' || !folder) return null;
+  const CW = require('./clearWindow.js');
+  if (!CW.isBasePush({ command, output: CW.outputText(output), base })) return null;
+  const line = CW.offerClear({ transcriptBytes: bytes, ...CW.workCounts(queue) });
+  CW.recordPush(folder, { session, transcript, cwd, now, offered: Boolean(line) });
+  if (!line) return null;
+  return { ...ownerMessage(line), ...client().hooks.context('PostToolUse', line) };
+}
+
+/**
+ * CLEAR-WINDOW-2 (H3): after /clear in the clear window the fresh session (`to`) takes over the cursor the pushing
+ * session (`from`) held, so it is the orchestrator at once instead of after the next pulse. Only when the cursor holds
+ * `from`; the wind-down goes with the old session. Pure.
+ * @returns {{ cursor: object|null, changed: boolean }}
+ */
+function rebindAfterClear(cursor, { from, to, now = Date.now() } = {}) {
+  if (!cursor || typeof cursor !== 'object' || !from || !to || from === to || cursor.session_id !== from)
+    return { cursor, changed: false };
+  const fresh = { ...cursor, session_id: to, session_id_time: now };
   delete fresh.windDown;
   return { cursor: fresh, changed: true };
 }
@@ -591,7 +625,7 @@ function questionsBlock(question, room) {
  * the owner. With automatic compaction Claude Code continues the turn by itself; after a manual /compact no turn starts
  * by itself (the SessionStart hook cannot start one), so the instruction then applies to the first message afterwards.
  */
-function resumeText(mode, { handover = false } = {}) {
+function resumeText(mode, { handover = false, clear = false } = {}) {
   const ravenseat = require('./projectRoot.js').cliCommand();
   // HANDOVER-PRUNE-1 and HANDOVER-LOG-RETIRE-1: the owner's rules and notes (handover.json) and the last round (from
   // queue.json) are the whole handover; there is no free-text note to read or keep updated. Without a Handover block
@@ -603,14 +637,16 @@ function resumeText(mode, { handover = false } = {}) {
     `Save a new owner instruction to remember with \`${ravenseat} handover rule "<text>"\`, a short-lived ` +
     `item with \`${ravenseat} handover note "<text>" --until <date>\`.`;
   return [
-    'RESUME NOW (first answer any owner message from before the compaction that has no answer yet; a queue the owner stopped stays stopped):',
+    `RESUME NOW (first answer any owner message from before the ${clear ? 'clear' : 'compaction'} that has no answer yet; a queue the owner stopped stays stopped):`,
     step1,
     `  2. ${ravenseat} orchestrator pulse`,
     `  3. Receive tracks that have delivered (track-result.md exists): ${ravenseat} receive <id>. Tracks under STARTED WITHOUT ` +
       `AGENT have no agent: ${ravenseat} set <id> waiting, then they come back in step 4.`,
     `  4. ${ravenseat} fill --scratchpad <scratchpad from the session>, and start ALL the agents it ` +
       'lists in the same turn.',
-    mode === 'auto'
+    clear
+      ? '  After /clear no turn starts by itself: do this in the answer to the first message, even if it is just "continue".'
+      : mode === 'auto'
       ? '  Automatic compaction: the turn continues by itself, so do this now.'
       : '  Manual /compact: no turn starts by itself, so do this in the answer to the first message afterwards, even ' +
         'if it is just "continue".',
@@ -717,6 +753,7 @@ function afterCompactText({
   owner = null,
   away = null,
   handover = null,
+  clear = false,
 }) {
   const C = AFTER_COMPACT_CAPS;
   const str = (x) => (typeof x === 'string' ? x.trim() : '');
@@ -725,15 +762,22 @@ function afterCompactText({
   // can take its room. It carries the active tasks and the unpushed count, so their own lines are left out then.
   const block = str(handover) ? clip(str(handover), AFTER_COMPACT_HANDOVER_MAX, '…') : '';
   // ---- The core (TOKEN-17): built first; every part has its own cap, so nothing after it can cut it. ----
-  const core = [
-    `[hook-after-compact] The session has been compacted (compaction no. ${compactions} in the session; mode: ` +
-      `${modeText(mode)}). The queue state below was read from queue.json just now; trust it over the summary.`,
-    // IN-20 FL-7: automatic compaction is silent; only manual mode has a cycle the owner takes part in.
-    mode === 'auto'
-      ? AUTO_SILENT
-      : `Next time the context reaches about ${k(g.compact)}, it is time for a new compaction (the same cycle each time).`,
-  ];
-  if (windDownRevoked)
+  // CLEAR-WINDOW-2 (M2): after /clear in the clear window there is no summary and no compaction: clear-specific text.
+  const core = clear
+    ? [
+        `[hook-after-compact] The owner cleared the context with /clear in the clear window after a push of ${base}; ` +
+          'this is a fresh session with no summary. The queue state below was read from queue.json just now, and this ' +
+          'session is now the bound orchestrator.',
+      ]
+    : [
+        `[hook-after-compact] The session has been compacted (compaction no. ${compactions} in the session; mode: ` +
+          `${modeText(mode)}). The queue state below was read from queue.json just now; trust it over the summary.`,
+        // IN-20 FL-7: automatic compaction is silent; only manual mode has a cycle the owner takes part in.
+        mode === 'auto'
+          ? AUTO_SILENT
+          : `Next time the context reaches about ${k(g.compact)}, it is time for a new compaction (the same cycle each time).`,
+      ];
+  if (windDownRevoked && !clear)
     core.push('The wind-down for this session is revoked (the owner compacted), so ravenseat fill works again.');
   // IN-18: the owner's drain (queueLogic.drainLine): the stop state comes first, so no later part can lose it.
   // cicd-RV15: a long drain reason is cut in the middle, so the closing "`ravenseat resume` to start new tracks" stays.
@@ -743,7 +787,7 @@ function afterCompactText({
   if (str(decide) && str(decide).length <= C.decide) core.push(`Next decision: ${str(decide)}`);
   if (str(owner)) core.push(clip(str(owner), C.owner, '\n… (truncated)'));
   if (str(away)) core.push(clip(str(away), C.away, '…'));
-  core.push(resumeText(mode, { handover: Boolean(block) }));
+  core.push(resumeText(mode, { handover: Boolean(block), clear }));
   if (block) core.push(block);
   core.push(clip(CHAT_FORMAT_LINE, C.chat, '…'));
   const cli =require('./projectRoot.js').cliCommand();
@@ -1138,6 +1182,8 @@ module.exports = {
   countCompactions,
   afterCompactBound,
   withoutWindDown,
+  afterPushClearWindow,
+  rebindAfterClear,
   AFTER_COMPACT_MAX_DRAW,
   AFTER_COMPACT_CAPS,
   CHAT_FORMAT_LINE,

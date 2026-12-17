@@ -156,6 +156,45 @@ describe('the state file', () => {
   });
 });
 
+describe('afterPushClearWindow (CLEAR-WINDOW-2: every push form records, the offer reaches the owner)', () => {
+  const KV = require('../../../../plugin/scripts/orchestrator/lib/contextGuard.js');
+  const out = { stdout: '', stderr: 'To github.com:o/r.git\n   1a2b3c4..5d6e7f8  main -> main\n' };
+  const empty = { tasks: [{ status: 'done' }] };
+  const folder = () => {
+    const d = fs.mkdtempSync(path.join(os.tmpdir(), 'clear-window-push-'));
+    temp.push(d);
+    return d;
+  };
+
+  for (const command of ['git push', 'git push origin main', 'git -C /work/repo push origin main', 'git -C "C:/a b" push']) {
+    it(`${command}: writes the clear window record`, () => {
+      const dir = folder();
+      const answer = KV.afterPushClearWindow({ command, output: out, base: 'main', session: 's1', transcript: '/t/a.jsonl', cwd: '/w', bytes: 1, queue: empty, folder: dir, now: 5000 });
+      expect(answer).toBeNull();
+      expect(CW.readState(dir)).toEqual({ session: 's1', transcript: '/t/a.jsonl', cwd: '/w', pushAt: 5000, offeredAt: null, usedAt: null });
+    });
+  }
+
+  it('over 150 MB with an empty queue: the offer is a visible systemMessage line for the owner (and context for the model)', () => {
+    const dir = folder();
+    const answer = KV.afterPushClearWindow({ command: 'git -C /work/repo push', output: out, base: 'main', session: 's1', bytes: 151 * MB, queue: empty, folder: dir, now: 7000 });
+    const line = CW.offerClear({ transcriptBytes: 151 * MB, active: 0, review: 0 });
+    expect(answer.systemMessage).toBe(line);
+    expect(answer.systemMessage.split('\n')).toHaveLength(1);
+    expect(answer.hookSpecificOutput).toEqual({ hookEventName: 'PostToolUse', additionalContext: line });
+    expect(CW.readState(dir)).toMatchObject({ pushAt: 7000, offeredAt: 7000 });
+  });
+
+  it('no base push, a subagent or a missing folder: nothing written', () => {
+    const dir = folder();
+    expect(KV.afterPushClearWindow({ command: 'git status', output: out, base: 'main', folder: dir })).toBeNull();
+    expect(KV.afterPushClearWindow({ command: 'git push --dry-run', output: out, base: 'main', folder: dir })).toBeNull();
+    expect(KV.afterPushClearWindow({ command: 'git push', output: out, base: 'main', agentId: 'a1', folder: dir })).toBeNull();
+    expect(KV.afterPushClearWindow({ command: 'git push', output: out, base: 'main', folder: '' })).toBeNull();
+    expect(CW.readState(dir)).toBeNull();
+  });
+});
+
 describe('the hook registration (nothing runs /clear by itself)', () => {
   const hooks = JSON.parse(fs.readFileSync(path.join(PLUGIN, 'hooks', 'hooks.json'), 'utf8')).hooks;
   const script = (g: { hooks: { args?: string[] }[] }) => g.hooks.map((h) => path.basename(h.args?.[0] ?? ''));
@@ -168,13 +207,34 @@ describe('the hook registration (nothing runs /clear by itself)', () => {
     for (const s of ['startup', 'resume']) expect(re.test(s), s).toBe(false);
   });
 
-  it('PostToolUse runs hook-after-compact.mjs only on a shell git push (the if filter), as a 10 s notice hook', () => {
-    const groups = hooks.PostToolUse.filter((g: any) => script(g).includes('hook-after-compact.mjs'));
-    expect(groups).toHaveLength(1);
-    expect(groups[0].matcher).toBe('Bash|PowerShell');
-    expect(groups[0].hooks.map((h: any) => h.if)).toEqual(['Bash(git push*)', 'PowerShell(git push*)']);
-    for (const h of groups[0].hooks) expect(h.timeout).toBe(10);
-  });
+  // CLEAR-WINDOW-2 (H1): the `if` rule is a permission glob on the command. `git push*` missed `git -C <path> push`;
+  // the filter is `git *` now and the hook decides with clearWindow.isBasePush.
+  const ruleMatches = (rule: string, tool: string, command: string) => {
+    const m = /^(\w+)\((.*)\)$/.exec(rule);
+    if (!m || m[1] !== tool) return false;
+    const re = new RegExp(`^${m[2].split('*').map((s) => s.replace(/[.+?^${}()|[\]\\]/g, '\\$&')).join('.*')}$`);
+    return re.test(command);
+  };
+  const PUSHES = ['git push', 'git push origin main', 'git -C /work/repo push origin main', 'git -c core.x=y push', 'git --no-pager push'];
+
+  for (const [name, file] of [
+    ['hooks.json', path.join(PLUGIN, 'hooks', 'hooks.json')],
+    ['settings.queue.json', path.join(PLUGIN, 'settings.queue.json')],
+  ]) {
+    it(`${name}: PostToolUse runs hook-after-compact.mjs on every shell git push form (the if filter), as a 10 s notice hook`, () => {
+      const all = JSON.parse(fs.readFileSync(file, 'utf8')).hooks;
+      const groups = all.PostToolUse.filter((g: any) => script(g).includes('hook-after-compact.mjs'));
+      expect(groups).toHaveLength(1);
+      expect(groups[0].matcher).toBe('Bash|PowerShell');
+      const ifs: string[] = groups[0].hooks.map((h: any) => h.if);
+      expect(ifs).toEqual(['Bash(git *)', 'PowerShell(git *)']);
+      for (const tool of ['Bash', 'PowerShell'])
+        for (const c of PUSHES) expect(ifs.some((r) => ruleMatches(r, tool, c)), `${tool} ${c}`).toBe(true);
+      // Not a git call: the hook does not start.
+      expect(ifs.some((r) => ruleMatches(r, 'Bash', 'npm test'))).toBe(false);
+      for (const h of groups[0].hooks) expect(h.timeout).toBe(10);
+    });
+  }
 
   it('the hook returns before loading config or clients when a shell call has no push', () => {
     const src = fs.readFileSync(path.join(PLUGIN, 'scripts', 'orchestrator', 'hook-after-compact.mjs'), 'utf8');
