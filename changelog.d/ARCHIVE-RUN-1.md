@@ -1,0 +1,1 @@
+Changed: the archive pass also moves old resolved owner questions and their logged answers out of queue.json, so every command reads a smaller file; `resolutions`, `ask` and the board's task history still find them.
