@@ -292,3 +292,54 @@ describe('registry', () => {
     for (const id of uses) expect(T.HELP_TEXTS, id).toHaveProperty([id]);
   });
 });
+
+// UX-3: one "?" toggletip from tips.js in the header of every board page, each with a HELP_TEXTS key that has text.
+// Decisions draws its header in board/decide.js, owned by another task while this one ran: its line is a wiring line
+// (track-result.md WIRE), so only its key is checked here until that line is applied.
+describe('UX-3: a toggletip on every board page', () => {
+  const PAGES: [page: string, file: string | null, key: string][] = [
+    ['Board (flat and lanes)', 'board/draw.js', 'board.columns'],
+    ['card', 'board/draw.js', 'board.card'],
+    ['side panel', 'board/panel.js', 'panel.task'],
+    ['Decisions', null, 'decide.page'],
+    ['Plans', 'plans/plans.js', 'plans.page'],
+    ['Checks', 'board/checks.js', 'checks.page'],
+    ['Timeline', 'board/timeline.js', 'timeline.page'],
+    ['Graph', 'graph.js', 'graph.page'],
+    ['Statistics', 'board/statistics.js', 'stat.window'],
+  ];
+  const menus = readFileSync(join(CLIENT, 'board', 'menus.js'), 'utf8');
+  const helpSections = new Set([...menus.matchAll(/^ {4}id: '([a-z]+)',/gm)].map((m) => m[1]).concat('legend'));
+
+  it.each(PAGES)('%s has a toggletip with a key that has text', (_page, file, key) => {
+    const entry = T.HELP_TEXTS[key];
+    expect(entry, key).toBeTruthy();
+    expect(entry.tip.trim().length, key).toBeGreaterThan(20);
+    if (entry.help) expect(helpSections.has(entry.help), `${key} help ${entry.help}`).toBe(true);
+    if (file) {
+      const src = readFileSync(join(CLIENT, file), 'utf8');
+      expect(src, file).toMatch(new RegExp(String.raw`\btoggletip\(\s*'${key.replace(/\./g, '\\.')}'`));
+    }
+  });
+
+  it('the page help no longer uses the old "?" (roomHelp) where the toggletip took its place', () => {
+    for (const file of ['board/checks.js', 'board/timeline.js', 'board/statistics.js', 'board/draw.js', 'plans/plans.js']) {
+      const src = readFileSync(join(CLIENT, file), 'utf8').replace(/^\s*\/\/.*$/gm, '');
+      expect(src, file).not.toMatch(/\broomHelp\(/);
+    }
+  });
+
+  it('a page toggletip with a help section carries data-help, so focus finds it again after the help closes', () => {
+    const button = T.toggletip('timeline.page', { label: 'Timeline' });
+    expect(button.getAttribute('data-help')).toBe('timeline');
+    expect(button.classList.contains('room-help')).toBe(true);
+    expect(T.toggletip('graph.page', { label: 'Dependencies' }).hasAttribute('data-help')).toBe(false);
+  });
+
+  it('no help text describes a removed feature (the Blocked column, the Waiting on you button, a legend at the bottom)', () => {
+    for (const [key, entry] of Object.entries(T.HELP_TEXTS)) {
+      const text = `${entry.tip} ${entry.more?.text ?? ''}`;
+      expect(text, key).not.toMatch(/Blocked column|Waiting on you button|legend at the bottom|at the bottom of Statistics/i);
+    }
+  });
+});

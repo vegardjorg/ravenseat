@@ -373,7 +373,7 @@ function timelineLegend(withBand = false, withWhisker = true) {
     withWhisker ? item('tl-band', 'Likely range') : null,
     item('tl-wait', 'Waits on you'),
     item('tl-step-end', 'Step done, around'),
-    withBand ? item('tl-step-band', 'Step likely done in here (P50 to P85)') : null,
+    withBand ? item('tl-step-band', 'Step done in here: from typical finish to safe estimate (85 %)') : null,
     item('tl-now', 'Now'),
   );
 }
@@ -391,7 +391,7 @@ function timelineStepTable(rows) {
     el(
       'table',
       { class: 'tl-table tl-step-table' },
-      el('caption', { text: 'The focus steps: done around the middle of the band (P50), likely by its end (P85)' }),
+      el('caption', { text: 'The focus steps: done around the typical finish, likely by the safe estimate (85 %)' }),
       el('thead', {}, el('tr', {}, ...tb.columns.map((c) => el('th', { scope: 'col', text: c })))),
       el(
         'tbody',
@@ -504,7 +504,7 @@ function drawTimeline() {
     'div',
     { class: 'stat-head tl-head' },
     el('h2', { class: 'decide-heading', text: 'Timeline' }),
-    roomHelp('timeline', 'Timeline'),
+    toggletip('timeline.page', { label: 'Timeline' }),
     el('span', { class: 'top-fill' }),
     timelineSwitch('Rows', [['step', 'Focus steps'], ['project', 'Projects']], by, (v) => saveTimelinePrefs({ ...prefs, rows: v })),
     timelineSwitch('Show as', [['chart', 'Chart'], ['table', 'Table']], prefs.display, (v) => saveTimelinePrefs({ ...prefs, display: v })),

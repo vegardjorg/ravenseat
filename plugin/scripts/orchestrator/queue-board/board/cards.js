@@ -321,10 +321,10 @@ function zoneBadge(z) {
 
 /**
  * "Waiting on checkpoint" (PG-4, lib/checkpoint.js): a neutral badge, since nothing is wrong. The tooltip says whether
- * the question is open (answer it under Waiting on you) or opens when the named stage tasks are done.
+ * the question is open (answer it in Decisions) or opens when the named stage tasks are done.
  */
 function checkpointText(cp) {
-  if (cp.open) return `${cp.sp} is open: answer it under Waiting on you (Continue, Adjust or Stop).`;
+  if (cp.open) return `${cp.sp} is open: answer it in Decisions (Continue, Adjust or Stop).`;
   const n = cp.pending.length;
   return `${cp.sp} opens when ${cp.pending.join(', ')} ${n === 1 ? 'is' : 'are'} done (the first part).`;
 }

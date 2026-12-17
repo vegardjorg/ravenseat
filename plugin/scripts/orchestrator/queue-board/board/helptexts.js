@@ -39,14 +39,12 @@ const HELP_TEXTS = Object.freeze({
     tip: "Each class's measured cost split in build, review and fix rounds. A task gets its phase cost when ravenseat set marks it done.",
     more: {
       text: 'Over a quarter in fix rounds: the tasks are too large or the done command is unclear; split D tasks.',
-      settings: ['maxFixRounds'],
     },
   },
   'stat.chart.tokens': {
     tip: 'Cost per token kind per day. Cache read is cheap; cache write is context sent again after a pause or a new agent.',
     more: {
       text: 'Cache write over 30 % of the cost: the context is written again. Smaller tasks or fewer pauses help.',
-      settings: ['cost.contextThresholdK'],
     },
   },
   'stat.chart.cacheExpiry': {
@@ -55,13 +53,13 @@ const HELP_TEXTS = Object.freeze({
   },
   'stat.chart.context': {
     tip: "Each dot is one track's context at its end. The cap is autoCompactWindow (settings.json) or the 300k default; near is over 80 % of it.",
-    more: { text: 'More than 1 in 5 near the cap: make the tasks smaller.', settings: ['fixRound.continueMaxContextK'] },
+    more: { text: 'More than 1 in 5 near the cap: make the tasks smaller.' },
   },
   'stat.chart.dialogNights': {
     tip: 'Minutes a permission dialog waited inside the night window, per night, from the time log. An alert is a notification sent while it waited.',
     more: {
       text: 'Many minutes most nights: the night stops on a dialog; let more run without asking, or get alerted sooner.',
-      settings: ['notify.afterMin', 'limits.nightWindow'],
+      settings: ['limits.nightWindow'],
     },
   },
   'stat.chart.queue': {
@@ -78,8 +76,8 @@ const HELP_TEXTS = Object.freeze({
   'stat.chart.machine': {
     tip: 'Fills and starts the load guard delayed (limited) or stopped per day because free memory was low.',
     more: {
-      text: 'Often limited or stopped: fewer tracks at a time, or a lower free memory level for all slots.',
-      settings: ['limits.maxConcurrent', 'loadGuard.allSlotsFreeMemoryPct'],
+      text: 'Often limited or stopped: fewer tracks at a time, or close other programs to free memory.',
+      settings: ['limits.maxConcurrent'],
     },
   },
   'stat.chart.gateWait': {
@@ -89,5 +87,39 @@ const HELP_TEXTS = Object.freeze({
   'stat.chart.concurrency': {
     tip: 'The typical (p50) gate time by the number of tracks running when the gate started (from the queue: started to delivered).',
     more: { text: 'The gate time more than doubles from 2 to 4 tracks: lower the most at a time.', settings: ['limits.maxConcurrent'] },
+  },
+  // ---- UX-3: one "?" toggletip in the header of every board page (the TIP-1 rollout) ----
+  'board.columns': {
+    tip: 'Cards move left to right: In queue, In progress, Review and Built. Ready now can start at once; Next up is what the queue starts in the next free slot.',
+    help: 'work',
+  },
+  'board.card': {
+    tip: 'A card is one task. Its letter is the risk class: K Ordinary code, D Database change, D+ High-risk or security, U Research or plan.',
+    more: { text: 'The badges on a card say what it waits on or what is special about it; the legend in the help lists each one.' },
+    help: 'legend',
+  },
+  'panel.task': {
+    tip: 'The task panel: the actions first, then the mission the agent works from, and the technical facts under Details. Esc closes it.',
+    help: 'panel',
+  },
+  'decide.page': {
+    tip: 'What waits on you: owner questions, QA, proposals and stuck work, one card each. Number keys pick a choice, Enter takes the recommendation.',
+    help: 'waiting',
+  },
+  'plans.page': {
+    tip: 'The plan register: area, project and plan entry in the list, the details on the right. The copy buttons give the start line for /plans.',
+    help: 'plans',
+  },
+  'checks.page': {
+    tip: 'What your project has for checking its code (CI, gates, scripts, hooks), read from your files. Nothing here was run, so it shows what is set up.',
+    help: 'checks',
+  },
+  'timeline.page': {
+    tip: 'What ran, what runs now, and the queue played forward. Bars are rough; a step shows its typical finish and a safe estimate (85 %).',
+    help: 'timeline',
+  },
+  'graph.page': {
+    tip: 'Each circle is a task and each ? square an owner question. Arrows point from what must finish first to what waits. Select a task to light up its chain.',
+    more: { text: 'A B badge marks a task in the batch queue: it is packed into one track with others.' },
   },
 });

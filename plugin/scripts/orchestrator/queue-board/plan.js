@@ -51,7 +51,7 @@
   const DONE_TITLE = {
     done: 'Every task in this step is done. The queue takes the step out of the focus by itself.',
     'done-with-rests':
-      'Nothing here is left to start. Rests keep the step in the focus until they are settled: QA waiting on you, ' +
+      'Nothing here is left to start. Loose ends keep the step in the focus until they are settled: QA waiting on you, ' +
       'proposals, the batch queue or owner questions.',
   };
   // B19: the status word per task in an opened step (planBasis step_tasks `state`) and its badge tone. Tones keep one
@@ -657,7 +657,7 @@
       parts.push(
         el('span', {
           class: 'plan-dragged',
-          text: `↳ ${t.dragged} dragged along`,
+          text: `↳ ${t.dragged} pulled along`,
           title:
             'Tasks here that something in focus waits on. They get the focus task\'s step, even if they sit outside the steps.',
         }),
@@ -678,7 +678,7 @@
       stepNr
         ? el('span', {
             class: 'plan-step',
-            text: `T${stepNr}`,
+            text: `Step ${stepNr}`,
             title: `Step ${stepNr}: everything here starts before anything in step ${stepNr + 1}`,
           })
         : null,
@@ -770,7 +770,7 @@
         class: 'button-icon plan-step-menu-button',
         'aria-haspopup': 'menu',
         'aria-expanded': open ? 'true' : 'false',
-        'aria-label': `Move step T${stepNr}, ${i.title}`,
+        'aria-label': `Move step ${stepNr}, ${i.title}`,
         title: 'Move this step to the top or the bottom of the focus.',
         onclick: (e) => {
           e.stopPropagation();
@@ -815,7 +815,7 @@
           {
             class: 'plan-step-menu',
             role: 'menu',
-            'aria-label': `Move step T${stepNr}`,
+            'aria-label': `Move step ${stepNr}`,
             onkeydown: (e) => {
               const items = [...e.currentTarget.querySelectorAll('[role="menuitem"]:not([disabled])')];
               const at = items.indexOf(document.activeElement);
@@ -892,7 +892,7 @@
               class: `plan-tasks-list${capped ? ' is-capped' : ''}`,
               tabindex: capped ? '0' : null,
               'aria-label': capped
-                ? `Tasks in step T${stepNr}: ${tasks.length} tasks. The list scrolls.`
+                ? `Tasks in step ${stepNr}: ${tasks.length} tasks. The list scrolls.`
                 : null,
             },
             tasks.map((x) => {
@@ -1432,7 +1432,7 @@
       const x = info(key);
       const main = x.type === 'task' ? restFor(key) : x.title;
       const sub = x.type === 'task' ? x.title : x.type === 'feature' ? x.pid : x.type === 'project' ? restFor(key) : '';
-      return option(key, main, sub, `T${i + 1}`);
+      return option(key, main, sub, `Step ${i + 1}`);
     });
   }
 

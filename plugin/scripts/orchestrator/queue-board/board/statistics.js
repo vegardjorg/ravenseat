@@ -859,13 +859,35 @@ function transcriptMetricsSection(m, windowDays) {
 // buttons open the gear on the setting to change (openSettings, then focusSetting on the row); its advice shows inline
 // only when the chart's own threshold is crossed (chartCrossed). The tables keep their "Does this look bad?" line. ----
 
-/** A quiet button that opens Settings on one registry row (the gear's own deep link, board/settings.js). */
+/**
+ * UX-3: the settings Statistics links to, by the name Settings shows for them (the registry row's title, or the own
+ * section's heading for helpers). Only settings the gear really shows (lib/settingsRegistry.js CORE, or an own section
+ * in board/settings.js OWN_PARTS) belong here: a hidden one would open Settings on nothing. queueBoardStatsS1.test.ts
+ * checks both, and that every key the help texts and the advice lines name is here.
+ */
+const SETTING_NAMES = Object.freeze({
+  'limits.dailyBudget': 'Daily quota (USD)',
+  'limits.nightRun': 'Night run',
+  'limits.nightWindow': 'Night window (local time)',
+  'limits.maxConcurrent': 'Concurrent tracks',
+  'gateQueue.slots': 'Heavy gate slots',
+  'gates.quick': 'Quick gate',
+  'gates.full': 'Full gate',
+  helpers: 'Helper agents',
+});
+
+/**
+ * A quiet button that opens Settings on one registry row (the gear's own deep link, board/settings.js), named as
+ * Settings names it. A key Settings does not show gets no button (null), never a button that does nothing.
+ */
 function settingButton(key) {
+  const name = typeof key === 'string' && Object.prototype.hasOwnProperty.call(SETTING_NAMES, key) ? SETTING_NAMES[key] : null;
+  if (!name) return null;
   return el('button', {
     type: 'button',
     class: 'link-button graph-setting',
-    text: key,
-    'aria-label': `Open the setting ${key}`,
+    text: name,
+    'aria-label': `Open ${name} in Settings`,
     onclick: async () => {
       await openSettings();
       focusSetting(settingTarget(key));
@@ -1406,7 +1428,7 @@ function qualitySectionOf(d) {
         el('p', { class: 'graph-remark', text: `Deferred findings fixed: ${q.findings.deferredFixed} of ${q.findings.deferred}.` }),
         // GF-2: the top lines of the catch report (lib/findingStats.js); `ravenseat finding stats` prints all of it.
         ...(q.catches?.lines ?? []).map((t) => el('p', { class: 'graph-remark', text: t })),
-        adviceLine('A reviewer type without a fix in 20 runs can be turned off.', ['reviewers']),
+        adviceLine('An optional reviewer without a fix in 20 runs can be turned off.', ['helpers']),
       ),
     );
   if (q?.gates?.runs)
@@ -1429,7 +1451,7 @@ function qualitySectionOf(d) {
               ? `Never red in ${q.gates.minRuns} or more runs: ${q.gates.neverRed.join(', ')}.`
               : `No command has gone ${q.gates.minRuns} runs without a red one.`),
         }),
-        adviceLine('Flaky: rerun them once before red counts. Never red and slow: consider moving it to the full gate.', ['gates.flakyRerun']),
+        adviceLine('Flaky: rerun them once before red counts. Never red and slow: consider moving it from the quick gate to the full gate.', ['gates.quick', 'gates.full']),
       ),
     );
   if (!list.length) list.push(el('p', { class: 'empty', text: 'No flow figures, findings or gate runs yet.' }));
@@ -1622,7 +1644,7 @@ function drawStatistics() {
   GW = graphWidth();
   // B30: a one-line header with the "?", drawn while the figures load too.
   main.append(
-    el('div', { class: 'stat-head' }, el('h2', { class: 'decide-heading', text: 'Statistics' }), roomHelp('statistics', 'Statistics')),
+    el('div', { class: 'stat-head' }, el('h2', { class: 'decide-heading', text: 'Statistics' }), toggletip('stat.window', { label: 'Statistics' })),
   );
   if (!d) {
     main.append(

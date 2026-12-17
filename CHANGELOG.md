@@ -12,6 +12,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - Calmer defaults: the fix-round plateau question is off (the fix-round cap stays), a git hooks or config difference warns instead of stopping receive, merge and push-check (gitSurface warn), and a guard hook that itself fails lets the call through in a vendored install (guards.onHookFailure allow; forced pushes, branch deletes and --mirror stay denied)
 - Queue merge commits carry a `Queue-Task: <id>` trailer, and push counting, undo, bisect and conflict context also find a task from it (a squash merge with one parent included).
 - The board shows fewer rows above the columns: focus and Next up share one status line (a small Set focus pill when no focus is set), the duplicate next-step row is gone, the view tabs hide on Decisions and Checks, one Clear all empties search, filters and toggles, a Search / Go to (Ctrl+K) button opens the command palette, and selected cards use the bottom bar on every screen with the preview starting by itself.
+- Every board page has a "?" with a short plain-English explanation, Statistics links open only settings the gear shows (by their names), and shorthand like S, T1, P50/P85 and the bare class letters is written out.
 
 ### Fixed
 - The guards no longer refuse harmless commands that only mention a guarded name: a grep pattern, a commit message or a test name filter, an escaped `\$(`, a redirect into the scratchpad, `rm "$TMP/x"`, `tar -tzf` and `sc query`; a real write to the guarded file is still refused.

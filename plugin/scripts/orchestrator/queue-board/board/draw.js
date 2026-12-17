@@ -408,8 +408,10 @@ function columnHeader(col, summary) {
     { class: 'col-header' },
     el('h2', { text: shownColumns().find((k) => k.key === col).name }),
     counter,
-    // B30: the queue room has no header of its own, so its "?" sits in the In queue column header.
-    col === 'queue' ? roomHelp('work', 'the queue') : null,
+    // B30, UX-3: the queue room has no header of its own, so its "?" toggletips sit in the In queue column header (flat
+    // and Project lanes both draw it): the board, and how to read a card.
+    col === 'queue' ? toggletip('board.columns', { label: 'the board' }) : null,
+    col === 'queue' ? toggletip('board.card', { label: 'the cards' }) : null,
     col === 'queue' ? cloudBundleLine() : null,
   );
   if (col === 'inProgress') {

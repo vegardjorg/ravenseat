@@ -245,7 +245,7 @@ function placementFacts(k, idButton) {
     stage = pl.out
       ? `Outside focus: ${pl.reason ? boardReason(pl.reason) : 'waiting until focus is done'}`
       : 'Outside focus (fills available capacity after the focus steps)';
-  else stage = `T${pl.step + 1} ${f.stage?.[pl.step]?.title ?? ''}`.trim();
+  else stage = `Step ${pl.step + 1} ${f.stage?.[pl.step]?.title ?? ''}`.trim();
   if (pl.nr && pl.by)
     stage += ` · no. ${pl.nr} of ${pl.by} ready ${f?.active && pl.step != null ? 'in the step' : 'here'}`;
   const sd = k.score_parts;
@@ -269,7 +269,7 @@ function placementFacts(k, idButton) {
   // "[object HTMLElement]" in the panel.
   return [
     ...facts('Placement', stage),
-    ...facts('Dragged along by', pl.dragged_by ? idButton(pl.dragged_by) : null),
+    ...facts('Pulled along by', pl.dragged_by ? idButton(pl.dragged_by) : null),
     ...facts(
       'Score',
       el('span', { text: formula, title: 'Higher score is started first within the same step.' }),
@@ -714,6 +714,8 @@ function drawPanel(fresh) {
         el('span', { class: 'summary-id', text: k.id }),
         el('h2', { id: 'panel-title', text: k.title }),
       ),
+      // UX-3: the panel's "?" toggletip (what the panel holds), before Close.
+      toggletip('panel.task', { label: 'the task panel' }),
       el(
         'button',
         { type: 'button', class: 'button-icon', 'aria-label': 'Close', onclick: closePanel },

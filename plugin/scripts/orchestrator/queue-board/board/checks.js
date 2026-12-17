@@ -1240,7 +1240,7 @@ function checksHeader(r) {
     'div',
     { class: 'checks-head' },
     el('h2', { class: 'decide-heading', text: 'Checks' }),
-    roomHelp('checks', 'Checks'),
+    toggletip('checks.page', { label: 'Checks' }),
     el('button', {
       type: 'button',
       class: 'button button-outline',
