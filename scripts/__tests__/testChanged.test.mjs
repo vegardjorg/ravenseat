@@ -46,6 +46,8 @@ import {
   parseNameStatus,
   pathValue,
   provenBase,
+  pickEstimates,
+  raiseAddedLine,
   raiseListOf,
   raiseRedteam,
   readConfig,
@@ -1627,5 +1629,23 @@ describe('PROC-GUARD-1: a raise-path change also picks the red-team files that i
     expect(raiseListOf(null)).toBeUndefined();
     // the defaults cover the orchestrator folder, so a guard change hits with no config at all
     expect(raiseRedteam({ changed: changed(GUARD), files: files(), raise: undefined }).hits).toEqual([GUARD]);
+  });
+
+  it('reports the added time: the count, the measured estimate of the raised files, and the cut ones; nothing when none', () => {
+    const f = files();
+    const r = unitOnlyPick({ changed: changed(GUARD, `${O}/lib/util.js`), files: f, list: CONS, raise: RAISE });
+    const raised = r.tests.filter((t) => t.startsWith(RT));
+    const measured = new Map(raised.map((t) => [t, 7]));
+    const line = raiseAddedLine(r, f, measured);
+    expect(line).toBe(
+      `test:changed: a raise-path change adds 3 red-team test files (about ${pickEstimates(raised, f, measured).measured} s); 2 more import it (the full gate and CI run them)`,
+    );
+    // no measured sample: the old rule prices them, and the line still names a number of seconds
+    expect(raiseAddedLine(r, f)).toMatch(/^test:changed: a raise-path change adds 3 red-team test files \(about \d+(\.\d+)? s\); 2 more/);
+    // within the cap: no cut clause
+    const own = { tests: [`${RT}/b-light.test.ts`], why: new Map([[`${RT}/b-light.test.ts`, `red-team (raise path): imports ${GUARD}`]]) };
+    expect(raiseAddedLine(own, f)).toMatch(/adds 1 red-team test files \(about [\d.]+ s\)$/);
+    // a change off the raise list adds nothing: no line
+    expect(raiseAddedLine(unitOnlyPick({ changed: changed(`${O}/lib/util.js`), files: f, list: CONS, raise: RAISE }), f)).toBe(null);
   });
 });
