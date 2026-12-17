@@ -23,6 +23,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - A fix round the pulse prepares for a merge conflict past the fix-round cap now starts, instead of resume asking the owner and the pulse logging AUTO REENTRY failed.
 - Receive gates, auto-batch merges and the stuck sweep no longer open empty console windows on Windows.
 - Background runs on Windows no longer open console windows from their child processes: every detached start passes the hidden-window setting on, and the last unhidden calls hide their window.
+- An owner call that reuses an owner line already spent on a protected grant no longer opens a permission dialog; it is refused with the next step to take (one batched `decide --apply-recommended` for question answers, a new owner line for a file grant).
 
 ### Added
 - A read-only Safety options page on the board lists every guard setting, also the hidden ones, with what it guards, its value now, its default and the command that changes it; Settings links to it.
