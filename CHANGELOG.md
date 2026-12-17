@@ -11,6 +11,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - A track's matching test file and its own changelog fragment are granted by rule and logged with the reason (follow-on-test, own-changelog); another task's fragment and a protected ratchet baseline now go to the owner.
 - Intake triage gives a young task a ready verdict from code, with no triage agent, when none of its owned files changed on the base branch since it was added (`triage.skipMaxAgeHours`, default 48).
 - The owner-first refusal now names the owner message that waits (its time and first 80 characters, secrets redacted) and says to answer it in text before rerunning the step.
+- The archive pass also moves old resolved owner questions and their logged answers out of queue.json, so every command reads a smaller file; `resolutions`, `ask` and the board's task history still find them.
 
 ### Added
 - The advanced setting `approvals.protectedGrantDialog` (on by default) lets a protected-file grant pass on your quoted chat yes when off, and the dialog it keeps when on now names that setting.

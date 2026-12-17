@@ -171,6 +171,116 @@ describe('archiveDone', () => {
   });
 });
 
+describe('ARCHIVE-RUN-1: with archiveDoneAfterDays 1, old finished work leaves queue.json', () => {
+  it('a task done more than a day ago leaves; one an active task depends on, fixes or names as QA original stays', () => {
+    const q = queueOf([
+      task('OLD', { done: ago(3) }),
+      task('RECENT', { done: ago(0.5) }),
+      task('DEP', { done: ago(3) }),
+      task('FIXED', { status: 'cancelled', done: ago(3) }),
+      task('ACTIVE', { status: 'running', done: undefined, depends_on: ['DEP'], fixes: ['FIXED'] }),
+    ]);
+    const r = QA.archiveDone(q, { folder, days: 1, now: NOW });
+    expect(r.moved).toEqual(['OLD']);
+    expect(ids(q)).toEqual(['RECENT', 'DEP', 'FIXED', 'ACTIVE']);
+    expect(QA.lookup(folder, 'OLD').id).toBe('OLD');
+  });
+});
+
+describe('ARCHIVE-RUN-1: resolved questions and their resolutions move to the archive', () => {
+  const qn = (added: string) => ({ type: 'question', text: 'Ship it?', added_at: added });
+  const answered = (time: string, logged = true) => ({ time, answer: 'yes', by: 'owner', logged });
+  const qQueue = (tasks: any[], extra: Record<string, unknown> = {}) =>
+    queueOf(tasks, {
+      question: { OLDQ: qn(ago(10)), OPENQ: qn(ago(10)), WAITQ: qn(ago(10)), UNLOG: qn(ago(10)), NEWQ: qn(ago(0.5)) },
+      resolutions: { OLDQ: answered(ago(9)), WAITQ: answered(ago(9)), UNLOG: answered(ago(9), false), NEWQ: answered(ago(0.2)) },
+      resolved: ['OLDQ', 'WAITQ', 'UNLOG', 'NEWQ'],
+      ...extra,
+    });
+
+  it('an old resolved question no open task waits on moves; open, waited on and recent ones stay', () => {
+    const q: any = qQueue([task('W', { status: 'waiting', done: undefined, waiting_on: ['WAITQ'] })]);
+    const r = QA.archiveDone(q, { folder, days: 1, now: NOW });
+    expect(r.questions).toEqual(['OLDQ', 'UNLOG']);
+    expect(Object.keys(q.question).sort()).toEqual(['NEWQ', 'OPENQ', 'WAITQ']);
+    expect(q.resolved).toContain('OLDQ'); // the blockers still read it as resolved
+    expect(q.archived_questions).toEqual(['OLDQ', 'UNLOG']);
+    const file = JSON.parse(fs.readFileSync(QA.archiveFile(folder), 'utf8'));
+    expect(file.questions.OLDQ.question.text).toBe('Ship it?');
+    expect(file.questions.OLDQ.resolution.answer).toBe('yes');
+  });
+
+  it('an answer not yet in the decision log stays in the queue (only its text moves), and follows once logged', () => {
+    const q: any = qQueue([]);
+    QA.archiveDone(q, { folder, days: 1, now: NOW });
+    expect(Object.keys(q.resolutions).sort()).toEqual(['NEWQ', 'UNLOG']);
+    expect(QA.load(folder).questions.UNLOG.resolution).toBeUndefined();
+    expect(QA.withArchivedQuestions(q, folder).question.UNLOG.text).toBe('Ship it?'); // resolutions --unlogged shows it
+    q.resolutions.UNLOG = { ...q.resolutions.UNLOG, logged: true };
+    expect(QA.archiveDone(q, { folder, days: 1, now: NOW + 1000 }).questions).toEqual(['UNLOG']);
+    expect(q.resolutions.UNLOG).toBeUndefined();
+    const kept = QA.load(folder).questions.UNLOG;
+    expect(kept.question.text).toBe('Ship it?');
+    expect(kept.resolution.logged).toBe(true);
+  });
+
+  it('the readers still find it: withArchivedQuestions (ravenseat resolutions, board history) and withArchive', () => {
+    const q: any = qQueue([]);
+    QA.archiveDone(q, { folder, days: 1, now: NOW });
+    const view = QA.withArchivedQuestions(q, folder);
+    expect(view.resolutions.OLDQ.answer).toBe('yes');
+    expect(view.resolutions.OLDQ.archived).toBe(true);
+    expect(view.question.OLDQ.text).toBe('Ship it?');
+    const rows = Object.entries(view.resolutions).map(([sp]) => sp);
+    expect(rows).toContain('OLDQ');
+    expect(QA.withArchive(q, folder).resolutions.OLDQ.answer).toBe('yes');
+    expect(q.resolutions.OLDQ).toBeUndefined(); // the view is a new object
+  });
+
+  it('merge_waiting_on and a block\'s registered list hold a question too; a done task does not', () => {
+    const q: any = qQueue([
+      task('M', { status: 'review', done: undefined, merge_waiting_on: ['OLDQ'] }),
+      task('B', { status: 'running', done: undefined, blocks: [{ code: 'owner-question', registered: ['WAITQ'] }] }),
+    ]);
+    expect(QA.questionCandidates(q, { days: 1, now: NOW })).toEqual(['UNLOG']);
+    const done: any = qQueue([task('D', { waiting_on: ['OLDQ'] })]);
+    expect(QA.questionCandidates(done, { days: 1, now: NOW })).toEqual(['OLDQ', 'WAITQ', 'UNLOG']);
+  });
+
+  it('a later pass that moves only tasks keeps the archived questions; an open task naming one brings it back', () => {
+    const q: any = qQueue([task('OLD', { done: ago(3) })]);
+    QA.archiveDone(q, { folder, days: 1, now: NOW });
+    q.tasks.push(task('OLD2', { done: ago(3) }));
+    q.terminal_since.OLD2 = ago(3);
+    QA.archiveDone(q, { folder, days: 1, now: NOW + 1000 });
+    expect(QA.load(folder).questions.OLDQ.resolution.answer).toBe('yes');
+    q.tasks.push(task('NEWW', { status: 'waiting', done: undefined, waiting_on: ['OLDQ'] }));
+    const r = QA.archiveDone(q, { folder, days: 1, now: NOW + 2000 });
+    expect(r.restoredQuestions).toEqual(['OLDQ']);
+    expect(q.question.OLDQ.text).toBe('Ship it?');
+    expect(q.resolutions.OLDQ.answer).toBe('yes');
+    expect(q.archived_questions).toEqual(['WAITQ', 'UNLOG']); // no open task waits on these in this queue
+  });
+
+  it('a read-only view written back loses the archived copies again; nothing moves without days', () => {
+    const q: any = qQueue([]);
+    QA.archiveDone(q, { folder, days: 1, now: NOW });
+    const back: any = QA.withArchivedQuestions(q, folder);
+    QA.archiveDone(back, { folder, days: 1, now: NOW + 1000 });
+    expect(back.question.OLDQ).toBeUndefined();
+    expect(back.resolutions.OLDQ).toBeUndefined();
+    const off: any = qQueue([]);
+    expect(QA.archiveDone(off, { folder, days: null, now: NOW }).questions).toEqual([]);
+    expect(off.question.OLDQ).toBeDefined();
+  });
+
+  it('an archive written as a plain task list (older files) still reads, with no questions', () => {
+    fs.writeFileSync(QA.archiveFile(folder), QA.archiveText([task('X')]));
+    expect(QA.load(folder).questions).toEqual({});
+    expect(JSON.parse(QA.archiveText({ tasks: [], questions: {} }))).toEqual({ version: 1, tasks: [] });
+  });
+});
+
 describe('reading archived tasks', () => {
   it('lookup finds an archived task by id, read-only (a copy); withArchive marks them archived and adds them last', () => {
     const q = queueOf([task('OLD'), task('OPEN', { status: 'waiting', done: undefined })]);
