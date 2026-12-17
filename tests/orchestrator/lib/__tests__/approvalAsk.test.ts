@@ -1944,11 +1944,12 @@ describe('OWNER-LINE-3 (LOCK-GUARD-1): a stale or spent owner line gives a note,
         transcript(dir, [owner('ja 1-3 all', 'u-1')]);
         // OWNER-LINE-LLM-1 (H1): decide's own --ids words are no dialog: LOCK-GUARD-1, a note names --reading.
         noted(() => AA.overrideFinding(`${R} decide --apply-recommended --ids 1-3 --by owner --owner-said "ja 1-3 all"`, wired(dir)));
-        for (const command of [
-          `${R} add --json 'not json' --by owner --owner-said "ja 1-3 all"`,
-          `${R} add --json '{"id":"a b"}' --by owner --owner-said "ja 1-3 all"`,
-        ])
-          expect(AA.overrideFinding(command, wired(dir))?.decision, command).toBe('ask');
+        expect(AA.overrideFinding(`${R} add --json 'not json' --by owner --owner-said "ja 1-3 all"`, wired(dir))?.decision).toBe('ask');
+        // SEC-EASE-1 (FR-101): an add with readable files only writes a queue row, so an id the guard cannot read runs
+        // (the CLI checks the id itself); approvals.ownerLine ask keeps the dialog.
+        const add = `${R} add --json '{"id":"a b"}' --by owner --owner-said "ja 1-3 all"`;
+        expect(AA.overrideFinding(add, wired(dir))).toBeNull();
+        expect(AA.overrideFinding(add, wired(dir, { ownerLineMode: 'ask' }))?.decision).toBe('ask');
       });
     });
     it('add --json needs the new task ids in the line; an id-less call needs its command word', () => {

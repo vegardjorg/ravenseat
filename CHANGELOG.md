@@ -3,6 +3,11 @@
 All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queue before that). The version is in
 `plugin/.claude-plugin/plugin.json` and `package.json`.
 
+## Unreleased
+
+### Changed
+- Fewer stops on owner calls: add --by owner and decide --apply-recommended with a literal --ids list no longer ask, a protected-file grant on your chat line runs without a dialog (approvals.protectedGrantDialog off by default), an old owner line runs with a note (approvals.ownerLine log by default), settings set writes a weakened guard with one warning line, and resolve --choice 1 on a question with no choices records its recommendation.
+
 ## 0.32.0 (2026-12-17)
 
 ### Changed

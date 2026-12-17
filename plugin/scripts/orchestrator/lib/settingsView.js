@@ -663,6 +663,21 @@ function detailLines(key, { config, queue = {}, own = {}, cli = 'ravenseat' } = 
   return out;
 }
 
+/**
+ * SEC-EASE-1 (owner 17.12, "a hidden option the owner chooses should take one command"): does a weakening `settings set`
+ * still need --i-understand --by owner? Only with approvals.ask on (the owner chose to click every override); off (the
+ * default) the change is written with one warning line (weakenWarningLine). A track worktree is refused either way.
+ */
+function weakenNeedsFlag(config) {
+  return config?.approvals?.ask === true;
+}
+
+/** SEC-EASE-1: the one warning line a weakening change prints when it is written without --i-understand. */
+function weakenWarningLine(row, valueTextNew) {
+  const protects = String(row?.protects ?? '').replace(/\s+/g, ' ').trim();
+  return `WARNING: this weakens a guard (${row?.key} ${valueTextNew})${protects ? `; it protects against: ${protects}` : '.'}`;
+}
+
 /** The CLI's warning for a weakening change (exit 1, nothing written). */
 function warningLines(row, valueTextNew, { cli = 'ravenseat', raw = valueTextNew, confirmWith = null } = {}) {
   // confirmWith: the command that confirms it, without the flags (an older command such as `proposals auto on`).
@@ -1207,6 +1222,8 @@ module.exports = {
   matchLines,
   suggestKeys,
   warningLines,
+  weakenNeedsFlag,
+  weakenWarningLine,
   setJsonText,
   internalSet,
   internalLine,

@@ -13,8 +13,9 @@
 //   ravenseat settings set <key> <value> [--i-understand --by owner]
 //        Writes one row with edit "set" to the file its store names: queue.config.json (the project's; the file keeps its
 //        form, lib/settingsView.js setJsonText) or queue.json (one person's, under the queue lock). A value that weakens
-//        a guard (the row's `weakens`, and weaker than the value now) needs --i-understand --by owner: without them the
-//        warning texts are printed, nothing is written and the exit code is 1. With them the change is written and a
+//        a guard (the row's `weakens`, and weaker than the value now) is written with one WARNING line (SEC-EASE-1);
+//        only with approvals.ask on does it need --i-understand --by owner: without them the
+//        warning texts are printed, nothing is written and the exit code is 1. A written weakening adds a
 //        "setting-weakened" row goes to the time log (key, old and new value, who). A stronger value needs no flag.
 //        --via <word> (advise, from /ravenseat:tune) adds a "setting-changed" row with via to the time log when the
 //        value changed.
@@ -175,7 +176,7 @@ export function logWeakened(row, from, to, by) {
  * exits 1; a weakening from a track worktree exits 1 whatever the flags say. A key without a registry row, or without
  * `weakens`, never weakens. `confirmWith` is the command the warning tells the owner to run (without the flags).
  */
-export function guardWeakening(key, value, { now, queue = {}, raw = String(value), confirmWith = null } = {}) {
+export function guardWeakening(key, value, { now, queue = {}, raw = String(value), confirmWith = null, oneLine = false } = {}) {
   const by = a.includes('--by') ? String(a[a.indexOf('--by') + 1] ?? '').trim() : 'ravenseat';
   const row = R().rowFor(key);
   if (!row?.weakens) return { weak: false, by, row, now };
@@ -186,6 +187,11 @@ export function guardWeakening(key, value, { now, queue = {}, raw = String(value
   if (track)
     die(`this weakens a guard (${key}) and cannot be done from inside a track worktree (branch ${track}); ask the owner (ravenseat question). Nothing was changed.`);
   if (a.includes('--i-understand') && by === 'owner') return { weak: true, by, row, now: before };
+  // SEC-EASE-1 (owner 17.12): settings set (oneLine) writes a weakening with one warning line unless approvals.ask is on.
+  if (oneLine && !SV().weakenNeedsFlag(CONFIG)) {
+    console.log(SV().weakenWarningLine(row, SV().valueText(row, value)));
+    return { weak: true, by, row, now: before };
+  }
   die(SV().warningLines(row, SV().valueText(row, value), { cli: CLI, raw, confirmWith }).join('\n'));
   return { weak: false, by, row, now: before };
 }
@@ -322,7 +328,7 @@ function setSetting() {
       const p = SV().parseValue(row, raw, { limits: queue.limits });
       if ('error' in p) die(p.error);
       const now = SV().valueOf(row, { config: CONFIG, queue });
-      if (guardWeakening(row.key, p.value, { now, raw }).weak) logWeakened(row, now, p.value, by);
+      if (guardWeakening(row.key, p.value, { now, raw, oneLine: true }).weak) logWeakened(row, now, p.value, by);
       if (field) before = ownSwitch(queue, field);
       setQueueValue(queue, row, p.value);
       if (via && JSON.stringify(now) !== JSON.stringify(p.value)) logChanged(row, now, p.value, by, via);
@@ -338,7 +344,7 @@ function setSetting() {
   const p = SV().parseValue(row, raw);
   if ('error' in p) die(p.error);
   const now = SV().valueOf(row, { config: CONFIG, queue: {} });
-  const weak = guardWeakening(row.key, p.value, { now, raw }).weak;
+  const weak = guardWeakening(row.key, p.value, { now, raw, oneLine: true }).weak;
   const file = KK.configFile();
   let text = null;
   try {

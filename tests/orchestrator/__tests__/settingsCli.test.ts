@@ -6,7 +6,8 @@
 // shows the full-only ones with the reason, --json gives the grouped rows.
 // Writing, the weakening pattern (the plan's table, step 5):
 //   (a) refused from a track worktree, whatever the flags say; and the push guard denies it to queue agents
-//   (b) a weakening value without --i-understand --by owner prints the warning texts and exits 1; nothing is written
+//   (b) a weakening value is written with one WARNING line (SEC-EASE-1); with approvals.ask on, without
+//       --i-understand --by owner it prints the warning texts and exits 1; nothing is written
 //   (c) a stronger value (and a value that is no guard) needs no flag
 //   (d) a weakening that goes through writes a setting-weakened row in the time log
 //   (e) queue.config.json keeps its form: order, indentation, one-line lists and _comment keys
@@ -174,6 +175,8 @@ describe('ravenseat settings set: the weakening pattern', () => {
     for (const args of [
       ['settings', 'set', 'maxFixRounds', '4'],
       ['settings', 'set', 'gitSurface', 'off', '--i-understand', '--by', 'owner'],
+      // SEC-EASE-1 review M1: the one-line weakening (no flags, approvals.ask off) never lets a track weaken a guard.
+      ['settings', 'set', 'gitSurface', 'off'],
     ]) {
       const r = await ravenseat(args, tree);
       expect(r.code, args.join(' ')).toBe(1);
@@ -211,7 +214,22 @@ describe('ravenseat settings set: the weakening pattern', () => {
     }
   });
 
-  it('(b) a weakening value without --i-understand --by owner prints the warning and exits 1; nothing is written', async () => {
+  // SEC-EASE-1 (owner 17.12): with approvals.ask off (the default) a weakening is written with one WARNING line.
+  it('(b0) a weakening value with approvals.ask off needs no --i-understand: written, one warning line, logged', async () => {
+    const r = await ravenseat(['settings', 'set', 'gitSurface', 'warn']);
+    expect(r.code, r.err).toBe(0);
+    const warnings = (r.out + r.err).split('\n').filter((l) => l.startsWith('WARNING: this weakens a guard'));
+    expect(warnings).toEqual([expect.stringContaining('(gitSurface warn)')]);
+    expect(r.out + r.err).not.toContain('STOP:');
+    expect(JSON.parse(fs.readFileSync(configFile(), 'utf8')).gitSurface).toBe('warn');
+    expect(logRows().filter((x) => x.event === 'setting-weakened')).toEqual([
+      expect.objectContaining({ key: 'gitSurface', to: 'warn', store: 'config' }),
+    ]);
+  });
+
+  it('(b) with approvals.ask on, a weakening value without --i-understand --by owner prints the warning and exits 1; nothing is written', async () => {
+    const cfg = JSON.parse(fs.readFileSync(configFile(), 'utf8'));
+    fs.writeFileSync(configFile(), `${JSON.stringify({ ...cfg, approvals: { ask: true } }, null, 2)}\n`);
     const before = fs.readFileSync(configFile(), 'utf8');
     for (const extra of [[], ['--i-understand'], ['--by', 'owner'], ['--i-understand', '--by', 'agent']]) {
       const r = await ravenseat(['settings', 'set', 'gitSurface', 'warn', ...extra]);
@@ -292,11 +310,9 @@ describe('ravenseat settings set: the weakening pattern', () => {
     const l = await ravenseat(['settings', 'set', 'limits.maxConcurrent', '3']);
     expect(l.code, l.err).toBe(0);
     expect(queue().limits.maxConcurrent).toBe(3);
-    const refused = await ravenseat(['settings', 'set', 'proposals.autoAccept.enabled', 'on']);
-    expect(refused.code).toBe(1);
-    expect(refused.out + refused.err).toContain('Saved only for you (queue.json).');
-    expect(queue().proposals?.autoAccept?.enabled).not.toBe(true);
-    const ok = await ravenseat(['settings', 'set', 'proposals.autoAccept.enabled', 'on', '--i-understand', '--by', 'owner']);
+    // SEC-EASE-1: without the flags it is written with one warning line (approvals.ask off).
+    const ok = await ravenseat(['settings', 'set', 'proposals.autoAccept.enabled', 'on']);
+    expect(ok.out + ok.err).toContain('WARNING: this weakens a guard (proposals.autoAccept.enabled');
     expect(ok.code, ok.err).toBe(0);
     expect(queue().proposals.autoAccept.enabled).toBe(true);
     expect(logRows().filter((x) => x.event === 'setting-weakened').map((x) => [x.key, x.store])).toEqual([
@@ -419,12 +435,14 @@ describe('mode lite is a confirmed weakening (owner decision 2026-11-12)', () =>
     expect(weakened()).toHaveLength(1);
   });
 
+  // SEC-EASE-1: settings set asks for the flags only with approvals.ask on (off: one warning line, see (b0)).
   it('settings set mode lite follows the same rule, and an install without a mode key counts as full', async () => {
-    fs.writeFileSync(configFile(), '{}\n');
+    const askOn = '{ "approvals": { "ask": true } }\n';
+    fs.writeFileSync(configFile(), askOn);
     const r = await ravenseat(['settings', 'set', 'mode', 'lite']);
     expect(r.code).toBe(1);
     expect(r.out + r.err).toContain('STOP: this weakens a guard (mode lite).');
-    expect(fs.readFileSync(configFile(), 'utf8')).toBe('{}\n');
+    expect(fs.readFileSync(configFile(), 'utf8')).toBe(askOn);
     expect((await ravenseat(['mode', 'lite'])).code).toBe(1);
     expect(weakened()).toEqual([]);
   });
@@ -470,6 +488,9 @@ describe('cloud.collect auto is a confirmed weakening (owner decision 2026-11-12
   const collect = () => JSON.parse(fs.readFileSync(configFile(), 'utf8')).cloud?.collect;
 
   it('cloud set collect auto without the owner flags prints the warning and exits 1; nothing is written', async () => {
+    // SEC-EASE-1: settings set keeps the flags only with approvals.ask on; cloud set keeps them always.
+    const cfg = JSON.parse(fs.readFileSync(configFile(), 'utf8'));
+    fs.writeFileSync(configFile(), `${JSON.stringify({ ...cfg, approvals: { ask: true } }, null, 2)}\n`);
     const before = fs.readFileSync(configFile(), 'utf8');
     for (const args of [['cloud', 'set', 'collect', 'auto'], ['settings', 'set', 'cloud.collect', 'auto']]) {
       const r = await ravenseat(args);

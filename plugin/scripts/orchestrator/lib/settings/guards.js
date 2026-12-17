@@ -297,13 +297,13 @@ const ROWS = Object.freeze([
       changes: 'Back to the default: the main session passes overrides and writes the control files without a question. The queue\'s agents stay denied, and GitHub writes (gh, --post) and an owner-mode push still ask.',
     }),
   // GRANT-DIALOG-OPT-1 (owner 16.12, FR-94: a chat yes to a protected-file grant was asked again in a dialog). Friction:
-  // on (the default, today's behaviour) costs one dialog per protected-file grant; the dialog names this key. Off lets
+  // on (the default until SEC-EASE-1; off since owner 17.12) costs one dialog per protected-file grant; the dialog names this key. Off lets
   // such a grant pass on the owner's chat line like any other owner call, so it weakens a guard and asks to turn off.
   // Category push (as approvals.ownerLine), since the guards group is at its cap of 25 rows (settingsRegistry.test.ts).
   row('approvals.protectedGrantDialog', 'push', 'choice', 'Dialog on protected-file grants',
-    'on (default): a --by owner grant of a protected file (edit --add-files, --files or --json, add --file) asks in ' +
-    'Claude Code\'s dialog even when --owner-said quotes your latest chat line, and the dialog names this setting. off: ' +
-    'such a grant passes on your chat line like any other owner call. add --file (its task file is read at run time), ' +
+    'off (default, owner 17.12): a --by owner grant of a protected file (edit --add-files, --files or --json, add --file, ' +
+    'resolve of a file-grant question) passes on your chat line like any other owner call. on: such a grant asks in ' +
+    'Claude Code\'s dialog even when --owner-said quotes your latest chat line, and the dialog names this setting. add --file (its task file is read at run time), ' +
     'a folder, a glob, a path that is not plain, a file list known only at run time, a bulk decide, an ask-<n> line ' +
     'and the critical steps (push, deploy, migration) still ask.', {
       level: 'advanced',
@@ -314,7 +314,7 @@ const ROWS = Object.freeze([
       whyNot: 'A protected file runs code or gives instructions with your rights; the dialog is the last check that the yes was yours.',
       changes: 'A protected-file grant with --owner-said equal to your latest chat line runs without a dialog. Doctor will report it.',
     }),
-  row('approvals.ownerLine', 'push', 'choice', 'Owner calls with a stale owner line', 'strict (default): a --by owner call whose --owner-said is not your newest chat line, does not name the ids it acts on, or was already used for the same call, is refused with text instead of a permission dialog. ask: such a call opens Claude Code\'s dialog as before.', { choices: ['strict', 'ask'], protects: 'Unattended work standing still in a permission dialog because a call quoted an old or used owner line.' }),
+  row('approvals.ownerLine', 'push', 'choice', 'Owner calls with a stale owner line', 'log: a --by owner call whose --owner-said is not your newest chat line, does not name the ids it acts on, or quotes a line over 30 minutes old runs, and one note line records it. strict: the same, except that a line over 30 minutes old is refused with text. ask: such a call opens Claude Code\'s dialog as before.', { choices: ['log', 'strict', 'ask'], protects: 'Unattended work standing still in a permission dialog because a call quoted an old or used owner line.' }),
   row('approvals.assent', 'push', 'choice', 'Short owner yes', 'loose (default): a short yes (yes, as recommended, yes to both, as recommended on 2 questions) approves the ids named in the question part of the last message, for 30 minutes while newer messages do not name those ids or say no or wait. rigid: the yes covers a call only when the whole last message named exactly its ids.', { choices: ['loose', 'rigid'], protects: 'Owner calls on ids the owner did not just approve; protected grants, bulk decides and pushes still ask in both modes.' }),
   // Friction: none at home (ask, the default, is today's dialog). Away (queue, or night inside limits.nightWindow, or
   // `ravenseat away on`) no guard asks: the line is denied and queued as owner question ask-<n>, so the owner's own
