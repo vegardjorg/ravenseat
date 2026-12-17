@@ -224,6 +224,14 @@ describe('controlShellReason: a shell line that writes a control file', () => {
     const hook = fw(m('.ravenseat', 'hooks', 'after-merge.mjs'));
     expect(CF.controlShellReason(`echo x > ${hook}`, ctx)?.kind).toBe('.ravenseat/');
     expect(CF.controlShellReason(`cp evil.mjs ${hook}`, ctx)?.kind).toBe('.ravenseat/');
+    expect(CF.controlShellReason(`echo x > ${fw(m('.ravenseat', 'guards.json'))}`, ctx)?.kind).toBe('.ravenseat/');
+    // Relative paths: with the cwd at the main tree, and after a cd into .ravenseat/ named on the line.
+    const atMain = { ...where, cwd: MAIN };
+    expect(CF.controlShellReason('echo x > .ravenseat/hooks/after-merge.mjs', atMain)?.kind).toBe('.ravenseat/');
+    expect(CF.controlShellReason('cp evil.json .ravenseat/guards.json', atMain)?.kind).toBe('.ravenseat/');
+    expect(CF.controlShellReason(`cd ${fw(m('.ravenseat'))} && echo x > hooks/x.mjs`, ctx)?.kind).toBe('.ravenseat/');
+    // The docs folder of the folder layout stays free.
+    expect(CF.controlShellReason('echo x > .ravenseat/queue/notes.md', atMain)).toBeNull();
   });
 
   it('a relative write counts when the cwd is the main tree', () => {
