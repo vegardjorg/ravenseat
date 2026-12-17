@@ -30,6 +30,7 @@
 'use strict';
 
 const trust = require('../trust.cjs');
+const jsonAnswer = require('../jsonAnswer.cjs');
 
 /**
  * The trust rule's constants, from ../trust.cjs (CLIENT-TRUST-SHARE-1, one copy for both bridges): TRUSTED_ROOT is
@@ -64,34 +65,10 @@ function failClosed(output, error, event) {
 
 /**
  * The whole of a readable stream as text, or a rejection when it is larger than maxBytes or not ended in timeoutMs.
- * On either limit the stream is destroyed, so it holds nothing open.
+ * On either limit the stream is destroyed, so it holds nothing open. The one copy is ../jsonAnswer.cjs (HOOKS-1).
  */
 function readBounded(input, { maxBytes = MAX_BYTES, timeoutMs = STDIN_TIMEOUT_MS } = {}) {
-  return new Promise((resolve, reject) => {
-    const chunks = [];
-    let size = 0;
-    let settled = false;
-    let timer = null;
-    const finish = (err, value) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      if (err) {
-        input.destroy?.();
-        reject(err);
-      } else resolve(value);
-    };
-    timer = setTimeout(() => finish(new Error('Hook input timed out')), timeoutMs);
-    input.on('data', (chunk) => {
-      if (settled) return;
-      const bytes = Buffer.from(chunk);
-      size += bytes.length;
-      if (size > maxBytes) return finish(new Error('Hook input exceeds the size limit'));
-      chunks.push(bytes);
-    });
-    input.on('end', () => finish(null, Buffer.concat(chunks).toString('utf8')));
-    input.on('error', (e) => finish(e));
-  });
+  return jsonAnswer.readBounded(input, { maxBytes, timeoutMs });
 }
 
 /** The promise's value, or a rejection after ms (calling onTimeout first); the timer is cleared either way. */
@@ -140,7 +117,7 @@ async function run({ input, output, error, policyModule, limits = {} }) {
   try {
     const answer = await withTimeout(
       (async () => {
-        const raw = JSON.parse(await readBounded(input, { maxBytes, timeoutMs: stdinMs }));
+        const raw = jsonAnswer.parseObject(await readBounded(input, { maxBytes, timeoutMs: stdinMs }), { maxBytes });
         current.event = raw && typeof raw.hookEventName === 'string' ? raw.hookEventName : null;
         const hooks = require('./hooks.js');
         const runContext = await policyModule.resolveContext(raw);

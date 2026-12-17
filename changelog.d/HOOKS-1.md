@@ -1,0 +1,1 @@
+Added: user hooks: your own programs run after a merge, after a push, when the queue needs you and when it goes idle, with versioned JSON on stdin (`ravenseat hooks`, `ravenseat hooks test <event>`, a doctor row per hook).
