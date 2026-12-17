@@ -135,7 +135,7 @@ export function ownerFirstDeny(p) {
   const cfg = readConfig(project);
   if (popup && !popupAllowed(cfg)) return { reason: POPUP_REASON, rule: 'owner-popup' };
   if (!p.transcript || process.env.RAVENSEAT_OWNER_FIRST === 'off') return null;
-  const { ownerPending, isQueueStep, isQueueAgent, denyReason, ackReason, ackMode } = require('./lib/clients/claude/ownerPending.js');
+  const { ownerPending, isQueueStep, isQueueAgent, ackReason, ackMode } = require('./lib/clients/claude/ownerPending.js');
   const input = p.tool.input || {};
   let step = null;
   // ownerFirst.enabled off: no queue step is held (OWNER-ACK keeps its own setting).
@@ -149,7 +149,7 @@ export function ownerFirstDeny(p) {
   // A queue step waits for the answer (OWNER-FIRST). Any other tool call waits only for a receipt (OWNER-ACK), and only
   // for a message that has come in: one still waiting in the input queue arrives after this tool call.
   // GUARD-LOG-2: the rule is the step held back as a word ("fill", "batch-pack", "agent-track"), for the guard row.
-  if (step) return { reason: denyReason(state, step), rule: require('./lib/guardLog.js').ownerFirstRule(step) };
+  if (step) return { reason: stepReason(state, step), rule: require('./lib/guardLog.js').ownerFirstRule(step) };
   if (state.waiting) return null;
   // The receipt is written in the same assistant message as this tool call, and Claude Code flushes that text line to
   // the transcript only after PreToolUse (11.12: a 600 ms wait and a 2 s poll both still denied, FR-86). So the
@@ -164,6 +164,37 @@ export function ownerFirstDeny(p) {
     return null;
   }
   return { reason: ackReason(state, p.tool.name), rule: 'owner-ack' };
+}
+
+/** OWNERFIRST-NAME-1: how much of the waiting owner message the refusal quotes in its own line. */
+const EXCERPT_CHARS = 80;
+
+/**
+ * Secret-looking values in transcript text replaced with [REDACTED:<rule>] (lib/askBundle.js redact, the rule set the
+ * owner-question bundle uses). A redaction that throws gives a placeholder, never the raw text.
+ */
+function redacted(text) {
+  try {
+    return require('./lib/askBundle.js').redact(String(text ?? '')).text;
+  } catch {
+    return '[message not shown]'; // error-ignored: no raw text when the redaction fails
+  }
+}
+
+/**
+ * OWNERFIRST-NAME-1 (17.12 01:21: 4 refusals in 10 s that did not say which message waited): the OWNER-FIRST refusal
+ * with the owner's text redacted, plus one line naming the waiting message (its time and first 80 characters) and the
+ * hint to answer it before the rerun. The line goes before the default line, which stays last.
+ */
+function stepReason(state, step) {
+  const { denyReason, OWNER_FIRST_LINE } = require('./lib/clients/claude/ownerPending.js');
+  const text = redacted(state.text);
+  const base = denyReason({ ...state, text }, step);
+  const flat = text.replace(/\s+/g, ' ').trim();
+  const excerpt = flat.length > EXCERPT_CHARS ? `${flat.slice(0, EXCERPT_CHARS)}...` : flat;
+  const line = `Waiting owner message (${state.at || 'time unknown'}): "${excerpt}"; answer it in text first, then rerun.`;
+  if (OWNER_FIRST_LINE && base.endsWith(OWNER_FIRST_LINE)) return `${base.slice(0, -OWNER_FIRST_LINE.length)}${line} ${OWNER_FIRST_LINE}`;
+  return `${base} ${line}`;
 }
 
 function main(raw) {
