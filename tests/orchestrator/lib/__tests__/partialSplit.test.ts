@@ -160,3 +160,38 @@ describe('restMission and splitLine', () => {
     expect(PS.splitLine('A', 'A-REST', { done: false })).toMatch(/stays in review until its open items close/);
   });
 });
+
+// FIXUSER-6 (memory no-allow-partial-flag): --allow-partial is an override flag and asks the owner (lib/approvalAsk.js),
+// so the stop leads with the way that needs no dialog and names the flag last, as the owner's choice only.
+describe('partialStopText: the merge stop on a PARTIAL delivery', () => {
+  const AS = require('../../../../plugin/scripts/orchestrator/lib/awayStops.js');
+  const off = { merge: { autoAgreed: false } };
+
+  it('leads with the resume to DONE, then receive and merge; --allow-partial comes last, as the owner\'s word', () => {
+    const t = PS.partialStopText('A', { cli: 'rs', task: A({ status: 'review' }), config: off });
+    expect(t).toMatch(/^STOP: A is not merged\. Its last receive was a PARTIAL delivery/);
+    const next = t.indexOf('rs resume A --reason context');
+    const flag = t.indexOf('--allow-partial');
+    expect(next).toBeGreaterThan(0);
+    expect(flag).toBeGreaterThan(next);
+    expect(t).toContain('no owner dialog');
+    expect(t).toContain('to DONE');
+    expect(t).toContain('rs receive A and rs merge A');
+    expect(t).toMatch(/On the owner's word only \(an override flag: it asks the owner\): rs merge A --allow-partial/);
+    expect(t.trimEnd().endsWith('Nothing was done.')).toBe(true);
+  });
+
+  it('says why partial-auto does not take the finished part: merge.autoAgreed off, not agreed, or an open owner question', () => {
+    expect(PS.partialStopText('A', { cli: 'rs', task: A({ status: 'review' }), config: off })).toContain('merge.autoAgreed is off');
+    expect(PS.partialStopText('A', { cli: 'rs', task: A({ status: 'proposed' }), config: {} })).toContain('A is not agreed work (status proposed)');
+    const asks = A({ status: 'review', blocks: [{ code: 'track-question', note: 'which name?' }] });
+    const t = PS.partialStopText('A', { cli: 'rs', task: asks, config: {} });
+    expect(t).toContain('rs resume A --reason context --answer "<text>"');
+    expect(t).toContain('waits on the owner\'s answer');
+  });
+
+  it('the away item still reads it as the partial stop with its override (lib/awayStops.js parseStop)', () => {
+    const t = PS.partialStopText('A-1', { cli: 'ravenseat', task: A({ id: 'A-1', status: 'review' }), config: off });
+    expect(AS.parseStop({ text: t, exitCode: 1 })).toMatchObject({ task: 'A-1', kind: 'partial', override: 'ravenseat merge A-1 --allow-partial' });
+  });
+});

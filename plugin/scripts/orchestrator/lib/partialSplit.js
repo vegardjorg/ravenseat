@@ -16,6 +16,8 @@
 //   3. runs `set <id> done` the same way the done step does, so open review items and WIRE items still hold <id> (the
 //      done gate is not weakened); only the unfinished work moves.
 // Off: today's behaviour (the task stays in review with delivered_partial).
+// FIXUSER-6: partialStopText is the merge stop text when partial-auto does not cover a PARTIAL delivery (dialog-free
+// way first, --allow-partial last as the owner's choice).
 // Pure: no file or process access. Tested in tests/orchestrator/lib/__tests__/partialSplit.test.ts.
 // =============================================================
 'use strict';
@@ -204,7 +206,41 @@ function splitLine(id, rest, { done = true } = {}) {
     : `SPLIT ${id}: merged part stays in review until its open items close (set ${id} done refused); rest is ${rest} (waiting)`;
 }
 
+/**
+ * FIXUSER-6: why partial-auto (merge.autoAgreed) does not take the finished part of this PARTIAL delivery, as one
+ * sentence with a trailing space, or '' when it would (then merge never stops: lib/autoAgreed.js partialMode).
+ */
+function partialAutoMiss(id, { cli = 'ravenseat', task = null, config = null } = {}) {
+  if (!AA.on(config)) return 'partial-auto does not take the finished part: merge.autoAgreed is off. ';
+  if (!AA.agreed(task)) return `partial-auto does not take the finished part: ${id} is not agreed work (status ${task?.status ?? '?'}). `;
+  if (AA.waitsOnOwner(task))
+    return `partial-auto does not take the finished part while ${id} waits on the owner's answer; the answer goes with the resume above (or answer it, then ${cli} merge ${id} takes the finished part as partial-auto). `;
+  return '';
+}
+
+/**
+ * FIXUSER-6 (memory no-allow-partial-flag): the merge stop on a PARTIAL delivery that partial-auto does not cover. It
+ * leads with the way that needs no owner dialog (resume the track to DONE, then receive and merge), says why partial-auto
+ * did not apply, and names --allow-partial last: an override flag asks the owner (lib/approvalAsk.js), so it is the
+ * owner's choice only. lib/awayStops.js parseStop reads the flag after "owner's word only" (the away item).
+ * @param {string} id the task id
+ * @param {{ cli?: string, task?: object|null, config?: object|null }} o
+ */
+function partialStopText(id, { cli = 'ravenseat', task = null, config = null } = {}) {
+  const blocks = Array.isArray(task?.blocks) ? task.blocks : [];
+  const asks = blocks.some((b) => b && !b.to && b.code === 'track-question');
+  return (
+    `STOP: ${id} is not merged. Its last receive was a PARTIAL delivery: unfinished, and no gates ran on it. ` +
+    `Next, with no owner dialog: ${cli} resume ${id} --reason context${asks ? ' --answer "<text>"' : ''} so the track finishes ` +
+    `the rest to DONE, then ${cli} receive ${id} and ${cli} merge ${id}. ${partialAutoMiss(id, { cli, task, config })}` +
+    `On the owner's word only (an override flag: it asks the owner): ${cli} merge ${id} --allow-partial ` +
+    '(logged as "partial-overridden"). Nothing was done.'
+  );
+}
+
 module.exports = {
+  partialAutoMiss,
+  partialStopText,
   SPLIT_EVENT,
   ADDED_BY,
   CARRY,

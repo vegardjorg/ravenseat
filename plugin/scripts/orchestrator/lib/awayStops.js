@@ -48,8 +48,9 @@ const KINDS = Object.freeze({
   partial: {
     flag: '--allow-partial',
     title: 'the last delivery was PARTIAL',
-    recommend: 'Resume the track and receive again',
-    because: 'a partial delivery is unfinished and no gates ran on it',
+    // FIXUSER-6: the resume needs no owner dialog; --allow-partial is an override flag and asks the owner (approvalAsk).
+    recommend: 'Resume the track to DONE, then receive',
+    because: 'a partial delivery is unfinished and no gates ran on it; the resume needs no dialog, the override asks the owner',
   },
   secret: {
     flag: '--allow-secret',

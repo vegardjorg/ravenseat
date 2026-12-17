@@ -29,14 +29,12 @@ import {
 import { cleanupWorktree } from '../../cleanup-worktree.mjs';
 import { cappedLine, gateChildTimeoutMs, gatesTamperReason, pushTimeoutSec, spawnCapped, STEP_CAP_SEC, trackGates } from './evidence.mjs';
 import { containsCommit, interruptedBy, ML } from './lock.mjs';
-import { gatesNotCompletedAfterMerge, notCompletedWhy } from './mergeChecks.mjs';
+import { fastForward, gatesNotCompletedAfterMerge, notCompletedWhy } from './mergeChecks.mjs';
 
 const GB = require('./lib/gitSurfaceBaseline.js');
 const WI = require('./lib/wiringItems.js');
 const RI = require('./lib/reviewItems.js');
 const MH = require('./lib/mergeHooks.js');
-/** The time limit of the staged merge's fast-forward of the base in the main checkout (git and its post-merge hook). */
-const FF_TIMEOUT_MS = 120_000;
 
 /**
  * The staging copy of the repo (lib/gateClean.js, the gates.runner clean folder): one worktree with its dependencies
@@ -95,7 +93,7 @@ export function stagingCopy({ what = 'batch' } = {}) {
 /** The plan, the state and the steps of `ravenseat merge`, after mergeChecks (everything it found is passed in). */
 export async function mergeSteps({
   id, resume, allowGuard, lockCtl, o, branch, trackTip, state0, keepReview, restLine, withoutFill, scratch, resumeCommit,
-  beforeMerge, wasRed, unverified = null, staged = false, tipGreen = false, deferred = null,
+  beforeMerge, wasRed, unverified = null, staged = false, tipGreen = false, deferred = null, resumedGate = null,
 }) {
   // JAM-1: set by mergeChecks (the tip run) or by the staged merge's own run (MERGE-ONCE-1): merged unverified.
   let unverifiedNow = unverified;
@@ -403,7 +401,9 @@ export async function mergeSteps({
   // ---- MERGE-ONCE-1: the merge and its one quick gate run in a staging copy, the base moves only after green ----
   // What the staged merge's gate did: null (no staged merge), { kind: 'reused' } (merge-track's reuse line stands),
   // { kind: 'green', sha } or { kind: 'unverified', sha, budgetSec } (JAM-1). The gates step reads it.
-  let stagedGate = null;
+  // FIXUSER-6 (FR-115): a resume that landed the tested merge commit after a failed fast-forward (mergeChecks
+  // retryStagedFastForward) brings that green run, so the gates step does not run it again.
+  let stagedGate = resumedGate;
   /** One child of the staged merge (merge-track.mjs or gates.mjs) in the staging copy; injected in tests. */
   const runIn = (step, cmd, args, cwd, capMs) => {
     if (injected) {
@@ -530,14 +530,19 @@ export async function mergeSteps({
       };
     // MERGE-ONCE-1 r2 (L2): the fast-forward in the main checkout has a time limit, so a hung git (a hook, a lock) never
     // holds the merge lock without end. A stopped one is a failed fast-forward, and the line says where the base is now.
-    const ff = spawnSync('git', ['merge', '--ff-only', '-q', merged], { cwd: GIT_ROOT, encoding: 'utf8', windowsHide: true, timeout: FF_TIMEOUT_MS });
-    if (ff.status !== 0) {
-      const why = ff.error ? ff.error.message : String(ff.stderr || ff.stdout || '').trim().split('\n')[0];
+    // FIXUSER-6 (FR-115): a lock or busy index is tried again (fastForward); when it still fails after a green run, the
+    // run's evidence for this merge commit stays, and merge --resume lands it without a second gate run.
+    const ff = fastForward(merged);
+    if (!ff.ok) {
       const now2 = git(['rev-parse', '--verify', `refs/heads/${BASE}`]);
       const where = now2 === before ? untouched : `${BASE} is at ${short(now2)} now: check it before the next merge`;
+      const next =
+        now2 === before && gate.kind === 'green'
+          ? ` Next: settle what is in the way, then ${CLI} merge ${id} --resume retries the fast-forward to the tested merge commit (no new gate run).`
+          : ` Next: settle what is in the way, then ${CLI} merge ${id}.`;
       return {
         kind: 'fail',
-        r: { code: 1, out: `${out}\nNOT MERGED: the fast-forward of ${BASE} to ${short(merged)} failed: ${why}. ${where}.` },
+        r: { code: 1, out: `${out}\nNOT MERGED: the fast-forward of ${BASE} to ${short(merged)} failed: ${ff.why}. ${where}.${next}` },
       };
     }
     return { kind: 'landed', gate, merged, out };

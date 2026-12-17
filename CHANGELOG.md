@@ -32,6 +32,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - Pulse-check no longer says JAMMED for a task parked in review, a live fix round or reviewers still at work, and a FINDINGS line with `L3` counts three LOW findings.
 - `add` refuses a path marked "(new)" in backticks, as "(new file)" or in short form when the file already exists, naming the existing path, and a taken id now comes with the next free id of the same prefix.
 - A gate that fails on different test files in two runs of the same commit, each passing alone, now counts as load: no fix round and no stuck-track question; a deferred wide gate still runs the cheap register checks at receive.
+- A merge whose fast-forward fails after green gates is finished by `merge --resume` with no second gate run, and the PARTIAL merge stop leads with the resume that needs no owner dialog.
 
 ### Hardened
 - Add and edit refuse a dependency on a parked task (or a chain to one) unless --reason says why, the fill diagnosis names such waits as blockers, and park lists the tasks that now wait on it.
