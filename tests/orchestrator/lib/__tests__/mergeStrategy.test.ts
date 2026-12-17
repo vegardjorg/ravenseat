@@ -93,9 +93,23 @@ describe('GITFLOW-2: the conventional subject', () => {
     ['Fix the lock.', 'Locks'],
     ['Quick gate per risk class', ''],
     ['AddThing', 'X'],
+    ['A guard for locks', 'Locks'],
+    ['I think it works', ''],
+    ['I/O retries on the board', 'Board'],
+    ['CI watch after push', 'Push'],
+    ['A', ''],
   ])('passes commitlint\'s default header rules: %s', (title, feature) => {
     const s = BM.conventionalSubject({ id: 'EX-1', title, feature });
     expect(commitlintHeader(s), s).toEqual([]);
+  });
+
+  it('the case rule: a first word that is one capital letter or a capital then lower case is lower-cased; an acronym stays', () => {
+    expect(BM.conventionalSubject({ id: 'EX-1', title: 'A guard for locks' })).toBe('feat: a guard for locks (EX-1)');
+    expect(BM.conventionalSubject({ id: 'EX-1', title: 'Add a guard' })).toBe('feat: add a guard (EX-1)');
+    expect(BM.conventionalSubject({ id: 'EX-1', title: 'A' })).toBe('feat: a (EX-1)');
+    expect(BM.conventionalSubject({ id: 'EX-1', title: 'API keys' })).toBe('feat: API keys (EX-1)');
+    expect(BM.conventionalSubject({ id: 'EX-1', title: 'CI watch' })).toBe('feat: CI watch (EX-1)');
+    expect(BM.conventionalSubject({ id: 'EX-1', title: 'I/O retries' })).toBe('feat: I/O retries (EX-1)');
   });
 
   it('the rule set here refuses what the plain subjects are (so the check is not empty)', () => {

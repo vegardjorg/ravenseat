@@ -165,15 +165,19 @@ function conventionalArea(c) {
 }
 
 /**
- * The title as a commit subject: one line, no trailing full stop, a leading "Word" lower-cased (commitlint's default
- * subject-case refuses sentence case; "API" and "iOS" stay), cut so `head + title + tail` fits `max`. Pure.
+ * The title as a commit subject: one line, no trailing full stop, a leading "Word" lower-cased, cut so
+ * `head + title + tail` fits `max`. Pure. The case rule mirrors commitlint's sentence-case test (the first
+ * space-separated word, its first letter upper and the rest lower): a first word that is one capital letter ("A", "I"),
+ * a capital with no other capitals after it ("Add", "A,"), or a capital then lower case is lower-cased; an acronym
+ * with more capitals ("API", "CI", "I/O") stays, since commitlint does not read it as sentence case.
  */
 function subjectTitle(title, room) {
   let t = String(title ?? '')
     .replace(/\s+/g, ' ')
     .trim()
     .replace(/[.\s]+$/, '');
-  if (/^[A-Z][a-z]/.test(t)) t = t[0].toLowerCase() + t.slice(1);
+  const word = t.split(' ')[0];
+  if (/^[A-Z][a-z]/.test(t) || (/^[A-Z]/.test(word) && word.slice(1) === word.slice(1).toLowerCase())) t = t[0].toLowerCase() + t.slice(1);
   if (t.length > room) t = t.slice(0, Math.max(room, 1)).replace(/[\s,;:.-]+$/, '');
   return t || 'update';
 }

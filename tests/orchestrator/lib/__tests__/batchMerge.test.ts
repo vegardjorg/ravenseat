@@ -2239,6 +2239,31 @@ describe('GITFLOW-2: squash merges and conventional subjects (temp repos)', { co
     expect(fs.existsSync(path.join(p.repo, '.git', 'SQUASH_MSG'))).toBe(false);
   });
 
+  it('M2: a squash through a conflict merge-track resolves itself is one commit with one parent and the resolved content', async () => {
+    const p = project({ merge: { strategy: 'squash' } });
+    fs.writeFileSync(path.join(p.repo, 'notes.txt'), 'one\ntwo\nthree\n');
+    p.g(['add', '--', 'notes.txt']);
+    p.g(['commit', '-q', '-m', 'notes']);
+    const base = p.g(['rev-parse', 'develop']);
+    const tip = p.track('EX8', { 'notes.txt': 'one\ntwo\nthree\nfrom the track\n' });
+    fs.writeFileSync(path.join(p.repo, 'notes.txt'), 'one\ntwo\nthree\nfrom develop\n');
+    p.g(['commit', '-q', '-am', 'develop moves']);
+    const before = p.g(['rev-parse', 'develop']);
+    expect(before).not.toBe(base);
+    const r = await mergeTrack(p, 'EX8');
+    expect(r.code, r.out).toBe(0);
+    expect(r.out).toContain('Resolved automatically: notes.txt');
+    expect(r.out).toContain('Squashed and committed (merge.strategy squash)');
+    expect(parentsOf(p, 'develop')).toEqual([before]);
+    expect(p.g(['log', '-1', '--format=%B', 'develop'])).toBe(`Task EX8 (EX8)\n\nQueue-Task: EX8\nQueue-Tip: ${tip}`);
+    const notes = p.g(['show', 'develop:notes.txt']);
+    expect(notes).toContain('from the track');
+    expect(notes).toContain('from develop');
+    expect(notes).not.toMatch(/^(<{7}|={7}|>{7})/m);
+    expect(p.g(['status', '--porcelain', '--untracked-files=all'])).toBe('');
+    expect(fs.existsSync(path.join(p.repo, '.git', 'SQUASH_MSG'))).toBe(false);
+  });
+
   it('A3: a squash that conflicts leaves the base unchanged and names the fix round', async () => {
     const p = project({ merge: { strategy: 'squash' } });
     p.track('EX5', { 'shared.txt': 'from EX5\n' });
