@@ -93,18 +93,36 @@ function isBasePush({ command, output, base = 'main' } = {}) {
   return new RegExp(`->\\s+${escape(base)}(?=\\s|$)`, 'm').test(output);
 }
 
+/** Two paths the same after resolving (case-insensitive on Windows); false when either is missing. Pure. */
+function samePath(a, b) {
+  if (typeof a !== 'string' || typeof b !== 'string' || !a || !b) return false;
+  const n = (p) => {
+    const r = path.resolve(p).replace(/[\\/]+$/, '');
+    return process.platform === 'win32' ? r.toLowerCase() : r;
+  };
+  return n(a) === n(b);
+}
+
 /**
- * May a SessionStart(clear) resume: the last push under 1 h ago, or an offered window that is not used and not stale.
- * `bound` is true when the queue cursor still holds the session that pushed (the orchestrator), so the fresh session gets
- * the full resume text; else only what an unbound session gets. Null: outside the window. Pure.
+ * May a SessionStart(clear) resume: the last push under 1 h ago, or an offered window not stale, and the window not used
+ * yet (one clear per window). Only the session that cleared after the push may take it: the same project cwd as the
+ * push, and (a clear starts a new session id and a new transcript) the same session or a transcript in the same
+ * transcripts folder. `bound` is true when the queue cursor still holds the session that pushed (the orchestrator), so
+ * the fresh session gets the full resume text; else only what an unbound session gets. Null: no resume. Pure.
  */
-function clearResume({ record, cursor, now = Date.now() } = {}) {
+function clearResume({ record, cursor, now = Date.now(), cwd = null, session = null, transcript = null } = {}) {
   if (!record || typeof record !== 'object' || typeof record.session !== 'string' || !record.session) return null;
+  if (Number.isFinite(record.usedAt)) return null;
+  if (!samePath(record.cwd, cwd)) return null;
+  const sameSession = typeof session === 'string' && session === record.session;
+  const sameFolder =
+    typeof record.transcript === 'string' && typeof transcript === 'string' && samePath(path.dirname(record.transcript), path.dirname(transcript));
+  if (!sameSession && !sameFolder) return null;
   const age = (t) => (Number.isFinite(t) && t <= now ? now - t : null);
   const pushAge = age(record.pushAt);
   const offerAge = age(record.offeredAt);
   const recentPush = pushAge !== null && pushAge < RESUME_AFTER_PUSH_MS;
-  const openOffer = offerAge !== null && offerAge < OFFER_MAX_MS && !Number.isFinite(record.usedAt);
+  const openOffer = offerAge !== null && offerAge < OFFER_MAX_MS;
   if (!recentPush && !openOffer) return null;
   return {
     bound: Boolean(cursor && cursor.session_id === record.session),
@@ -128,10 +146,11 @@ function writeState(folder, record) {
 }
 
 /** Records a push of the base branch by `session` (and the offer when one was given). A new push opens a new window. */
-function recordPush(folder, { session, transcript, now = Date.now(), offered = false }) {
+function recordPush(folder, { session, transcript, cwd = null, now = Date.now(), offered = false }) {
   writeState(folder, {
     session: typeof session === 'string' ? session : null,
     transcript: typeof transcript === 'string' ? transcript : null,
+    cwd: typeof cwd === 'string' ? cwd : null,
     pushAt: now,
     offeredAt: offered ? now : null,
     usedAt: null,
@@ -154,6 +173,7 @@ module.exports = {
   outputText,
   isBasePush,
   clearResume,
+  samePath,
   readState,
   recordPush,
   markUsed,

@@ -78,6 +78,10 @@ import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 
 const require = createRequire(import.meta.url);
+// CLEAR-WINDOW-1: stdin first, so a shell call without "push" (PostToolUse runs after every Bash and PowerShell call
+// whose hook `if` filter lets it through) returns before any config or client module loads. Unreadable input: {}.
+const RAW = await readIn().catch(() => ({}));
+if (RAW?.hook_event_name === 'PostToolUse' && !/\bpush\b/.test(String(RAW?.tool_input?.command ?? ''))) process.exit(0);
 // Not a queue project (no queue.config.json): do nothing. A plugin's hooks run in every project the user opens.
 if (!require('./lib/projectRoot.js').queueActive()) process.exit(0);
 const { config, dataFolder, timeLog } = require('./lib/queueConfig.js');
@@ -201,7 +205,7 @@ function logSessionCost({ sessionId, orchestrator }) {
 async function main() {
   // The payload in the core's names (lib/clients/claude/hookInput.js, through the adapter).
   const HK = require('./lib/clients/index.js').clientFor().hooks;
-  const input = HK.read(await readIn());
+  const input = HK.read(RAW);
   const sessionId = input.session ?? null;
   // CLEAR-WINDOW-1: after a shell call, the clear window offer when it pushed the base branch. Nothing else runs here.
   if (input.event === 'PostToolUse') return afterPush(input, HK);
@@ -227,20 +231,30 @@ async function main() {
   // SessionStart field only, so the resume context comes from SessionStart(compact) alone: once per compaction.
   // CLEAR-WINDOW-1: source `clear` gets the same text, only inside the clear window (lib/clearWindow.js clearResume: the
   // last push under 1 h ago, or an offered window not used yet). The fresh session has a new id and an empty transcript,
-  // so the binding, the snapshot and the owner's last lines come from the session that pushed.
+  // so the binding, the snapshot and the owner's last lines come from the session that pushed. A track (a subagent,
+  // RAVENSEAT_TASK_ID, or a linked worktree) never takes the window, and only a clear from the pushing session's project
+  // cwd and transcripts folder does (clearResume); the window is used once.
   const clear = input.source === 'clear';
   if (!clear && input.source !== 'compact') return;
   const cursor = readJson(CURSOR);
   let resume = null;
   if (clear) {
-    if (input.agent?.id) return;
+    if (input.agent?.id || process.env.RAVENSEAT_TASK_ID) return;
+    if (require('./lib/ownerWait.js').inTrackSession(input)) return;
     const CW = require('./lib/clearWindow.js');
-    resume = CW.clearResume({ record: CW.readState(QUEUE_FOLDER), cursor, now: Date.now() });
+    resume = CW.clearResume({
+      record: CW.readState(QUEUE_FOLDER),
+      cursor,
+      now: Date.now(),
+      cwd: input.cwd ?? null,
+      session: sessionId,
+      transcript: input.transcript ?? null,
+    });
     if (!resume) return;
     try {
       CW.markUsed(QUEUE_FOLDER);
     } catch {
-      // error-ignored: the window then stays open until it goes stale
+      return; // error-ignored: a window that cannot be marked used is not used, so a second clear cannot take it again
     }
   }
   L = require('./lib/queueLogic.js');
@@ -367,7 +381,12 @@ function afterPush(input, HK) {
       bytes = null; // error-ignored: no size, no offer
     }
     const line = CW.offerClear({ transcriptBytes: bytes, ...CW.workCounts(readJson(QUEUE_FILE)) });
-    CW.recordPush(QUEUE_FOLDER, { session: input.session ?? null, transcript: input.transcript ?? null, offered: Boolean(line) });
+    CW.recordPush(QUEUE_FOLDER, {
+      session: input.session ?? null,
+      transcript: input.transcript ?? null,
+      cwd: input.cwd ?? null,
+      offered: Boolean(line),
+    });
     if (line) process.stdout.write(JSON.stringify(HK.context('PostToolUse', line)));
   } catch {
     // error-ignored: an offer only, the hook fails open

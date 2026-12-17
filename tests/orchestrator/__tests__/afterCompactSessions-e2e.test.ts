@@ -34,9 +34,9 @@ const env = (dir = folder) =>
     COST_GUARD_BY: '1',
   });
 
-function run(file: string, args: string[], input?: string, dir = folder): string {
+function run(file: string, args: string[], input?: string, dir = folder, extra: Record<string, string> = {}): string {
   return execFileSync(process.execPath, [path.join(ORCH, file), ...args], {
-    env: env(dir),
+    env: { ...env(dir), ...extra },
     encoding: 'utf8',
     input,
     stdio: [input == null ? 'ignore' : 'pipe', 'pipe', 'pipe'],
@@ -111,7 +111,8 @@ describe('the clear window after a push (CLEAR-WINDOW-1)', () => {
   afterAll(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
   const STATE = path.join(dir, 'clear-window.json');
   const ctx = (out: string): string => (out ? (JSON.parse(out).hookSpecificOutput?.additionalContext ?? '') : '');
-  const hook = (payload: object) => ctx(run('hook-after-compact.mjs', [], JSON.stringify({ cwd: dir, ...payload }), dir));
+  const hook = (payload: object, extra: Record<string, string> = {}) =>
+    ctx(run('hook-after-compact.mjs', [], JSON.stringify({ cwd: dir, ...payload }), dir, extra));
   const queue = (status: string) =>
     fs.writeFileSync(
       path.join(dir, 'queue.json'),
@@ -124,8 +125,8 @@ describe('the clear window after a push (CLEAR-WINDOW-1)', () => {
   const shell = (session: string, file: string, command: string, stderr: string) =>
     hook({ hook_event_name: 'PostToolUse', session_id: session, transcript_path: file, tool_name: 'Bash', tool_input: { command }, tool_response: { stdout: '', stderr } });
   const push = (session: string, file: string) => shell(session, file, 'git push origin main', 'To example:o/r.git\n   1a2b3c4..5d6e7f8  main -> main\n');
-  const start = (session: string, source: string, file: string) =>
-    hook({ hook_event_name: 'SessionStart', session_id: session, source, transcript_path: file });
+  const start = (session: string, source: string, file: string, over: object = {}, extra: Record<string, string> = {}) =>
+    hook({ hook_event_name: 'SessionStart', session_id: session, source, transcript_path: file, ...over }, extra);
 
   it('offers /clear over 150 MB with an empty queue, and the clear resumes like a compaction', () => {
     queue('done');
@@ -146,15 +147,25 @@ describe('the clear window after a push (CLEAR-WINDOW-1)', () => {
     expect(push('s1', big)).toBe(
       'Clear window: the session log is 151 MB and the queue is empty; type /clear now if you want a fresh context. The queue resumes from handover.json.',
     );
+    // A foreign session (another cwd) and a track session (RAVENSEAT_TASK_ID) that clear get nothing and leave the
+    // window unused.
+    const other = fs.mkdtempSync(path.join(os.tmpdir(), 'clear-window-other-'));
+    expect(start('sx', 'clear', transcript(false), { cwd: other })).toBe('');
+    fs.rmSync(other, { recursive: true, force: true });
+    expect(start('st', 'clear', transcript(false), {}, { RAVENSEAT_TASK_ID: 'T1' })).toBe('');
+    expect(JSON.parse(fs.readFileSync(STATE, 'utf8')).usedAt).toBeNull();
+
     // The fresh session after /clear (a new id, an empty log) gets the text a compaction of s1 gets.
     const cleared = start('s2', 'clear', transcript(false));
     expect(cleared).toMatch(/^\[hook-after-compact\]/);
     expect(cleared).toBe(start('s1', 'compact', big));
+    // Used once: a second clear right after gets nothing.
+    expect(start('s2b', 'clear', transcript(false))).toBe('');
 
-    // Outside the window (the push over 1 h ago, the offer used): a clear gets nothing; a startup never does.
+    // Outside the window (the push over 1 h ago, no offer): a clear gets nothing; a startup never does.
     const rec = JSON.parse(fs.readFileSync(STATE, 'utf8'));
     expect(rec.usedAt).toEqual(expect.any(Number));
-    fs.writeFileSync(STATE, JSON.stringify({ ...rec, pushAt: Date.now() - 2 * 3_600_000 }));
+    fs.writeFileSync(STATE, JSON.stringify({ ...rec, usedAt: null, offeredAt: null, pushAt: Date.now() - 2 * 3_600_000 }));
     expect(start('s3', 'clear', transcript(false))).toBe('');
     expect(start('s4', 'startup', transcript(false))).toBe('');
   }, 120_000);

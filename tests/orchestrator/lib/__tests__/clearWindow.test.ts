@@ -97,29 +97,47 @@ describe('outputText', () => {
 describe('clearResume', () => {
   const NOW = Date.parse('2026-12-17T12:00:00Z');
   const H = 3_600_000;
-  const rec = (over = {}) => ({ session: 's-old', transcript: '/t/old.jsonl', pushAt: NOW - 10 * 60_000, offeredAt: null, usedAt: null, ...over });
+  const CWD = path.resolve('/work/repo');
+  const OLD = path.resolve('/t/old.jsonl');
+  const rec = (over = {}) => ({ session: 's-old', transcript: OLD, cwd: CWD, pushAt: NOW - 10 * 60_000, offeredAt: null, usedAt: null, ...over });
   const cursor = { session_id: 's-old' };
+  // The fresh session after /clear: a new id, a new transcript in the same folder, the same cwd.
+  const fresh = { cwd: CWD, session: 's-new', transcript: path.resolve('/t/new.jsonl') };
+  const at = (record: object, over = {}) => CW.clearResume({ record, cursor, now: NOW, ...fresh, ...over });
 
   it('a push under 1 h ago: resume, bound when the cursor holds the pushing session', () => {
-    expect(CW.clearResume({ record: rec(), cursor, now: NOW })).toEqual({ bound: true, session: 's-old', transcript: '/t/old.jsonl' });
-    expect(CW.clearResume({ record: rec(), cursor: { session_id: 'other' }, now: NOW })).toEqual({ bound: false, session: 's-old', transcript: '/t/old.jsonl' });
+    expect(at(rec())).toEqual({ bound: true, session: 's-old', transcript: OLD });
+    expect(at(rec(), { cursor: { session_id: 'other' } })).toEqual({ bound: false, session: 's-old', transcript: OLD });
   });
 
   it('a push over 1 h ago without an offer: nothing', () => {
-    expect(CW.clearResume({ record: rec({ pushAt: NOW - H - 1 }), cursor, now: NOW })).toBeNull();
+    expect(at(rec({ pushAt: NOW - H - 1 }))).toBeNull();
   });
 
-  it('an offered window resumes after the hour too, once', () => {
-    const r = rec({ pushAt: NOW - 3 * H, offeredAt: NOW - 3 * H });
-    expect(CW.clearResume({ record: r, cursor, now: NOW })?.bound).toBe(true);
-    expect(CW.clearResume({ record: { ...r, usedAt: NOW - H }, cursor, now: NOW })).toBeNull();
-    expect(CW.clearResume({ record: rec({ pushAt: NOW - 30 * H, offeredAt: NOW - 30 * H }), cursor, now: NOW })).toBeNull();
+  it('an offered window resumes after the hour too; a stale offer does not', () => {
+    expect(at(rec({ pushAt: NOW - 3 * H, offeredAt: NOW - 3 * H }))?.bound).toBe(true);
+    expect(at(rec({ pushAt: NOW - 30 * H, offeredAt: NOW - 30 * H }))).toBeNull();
+  });
+
+  it('used once: a used window gives nothing, for the push window and the offer window', () => {
+    expect(at(rec({ usedAt: NOW - 60_000 }))).toBeNull();
+    expect(at(rec({ offeredAt: NOW - 60_000, usedAt: NOW - 30_000 }))).toBeNull();
+  });
+
+  it('a foreign session gets nothing: another cwd, another transcripts folder, or no cwd', () => {
+    expect(at(rec(), { cwd: path.resolve('/work/other') })).toBeNull();
+    expect(at(rec(), { transcript: path.resolve('/elsewhere/new.jsonl') })).toBeNull();
+    expect(at(rec(), { cwd: null })).toBeNull();
+    expect(at(rec({ cwd: null }))).toBeNull();
+    // The same session id is enough when the transcript is unknown.
+    expect(at(rec({ transcript: null }), { session: 's-old', transcript: null })?.bound).toBe(true);
+    expect(at(rec({ transcript: null }), { transcript: null })).toBeNull();
   });
 
   it('no record, a broken record or a push time in the future: nothing', () => {
-    expect(CW.clearResume({ record: null, cursor, now: NOW })).toBeNull();
-    expect(CW.clearResume({ record: { pushAt: NOW }, cursor, now: NOW })).toBeNull();
-    expect(CW.clearResume({ record: rec({ pushAt: NOW + H }), cursor, now: NOW })).toBeNull();
+    expect(at(null as unknown as object)).toBeNull();
+    expect(at({ pushAt: NOW })).toBeNull();
+    expect(at(rec({ pushAt: NOW + H }))).toBeNull();
   });
 });
 
@@ -128,8 +146,8 @@ describe('the state file', () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'clear-window-'));
     temp.push(dir);
     expect(CW.readState(dir)).toBeNull();
-    CW.recordPush(dir, { session: 's1', transcript: '/t/a.jsonl', now: 1000, offered: false });
-    expect(CW.readState(dir)).toEqual({ session: 's1', transcript: '/t/a.jsonl', pushAt: 1000, offeredAt: null, usedAt: null });
+    CW.recordPush(dir, { session: 's1', transcript: '/t/a.jsonl', cwd: '/w', now: 1000, offered: false });
+    expect(CW.readState(dir)).toEqual({ session: 's1', transcript: '/t/a.jsonl', cwd: '/w', pushAt: 1000, offeredAt: null, usedAt: null });
     CW.recordPush(dir, { session: 's1', transcript: '/t/a.jsonl', now: 2000, offered: true });
     expect(CW.readState(dir)).toMatchObject({ pushAt: 2000, offeredAt: 2000, usedAt: null });
     CW.markUsed(dir, 3000);
@@ -150,11 +168,20 @@ describe('the hook registration (nothing runs /clear by itself)', () => {
     for (const s of ['startup', 'resume']) expect(re.test(s), s).toBe(false);
   });
 
-  it('PostToolUse runs hook-after-compact.mjs on the shell tools only, as a 10 s notice hook', () => {
+  it('PostToolUse runs hook-after-compact.mjs only on a shell git push (the if filter), as a 10 s notice hook', () => {
     const groups = hooks.PostToolUse.filter((g: any) => script(g).includes('hook-after-compact.mjs'));
     expect(groups).toHaveLength(1);
     expect(groups[0].matcher).toBe('Bash|PowerShell');
-    expect(groups[0].hooks[0].timeout).toBe(10);
+    expect(groups[0].hooks.map((h: any) => h.if)).toEqual(['Bash(git push*)', 'PowerShell(git push*)']);
+    for (const h of groups[0].hooks) expect(h.timeout).toBe(10);
+  });
+
+  it('the hook returns before loading config or clients when a shell call has no push', () => {
+    const src = fs.readFileSync(path.join(PLUGIN, 'scripts', 'orchestrator', 'hook-after-compact.mjs'), 'utf8');
+    const early = src.indexOf("hook_event_name === 'PostToolUse'");
+    expect(early).toBeGreaterThan(0);
+    expect(early).toBeLessThan(src.indexOf("require('./lib/projectRoot.js')"));
+    expect(early).toBeLessThan(src.indexOf("require('./lib/queueConfig.js')"));
   });
 
   it('the plugin only offers: no hook or the module sends /clear', () => {
