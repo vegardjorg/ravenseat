@@ -953,7 +953,9 @@ function execute(o) {
       continue;
     }
     git(['worktree', 'prune']);
-    removed.push({ kind: 'worktree', name: w.path });
+    removed.push({ kind: 'worktree', name: w.path, ...(r.leftover ? { leftover: r.leftover } : {}) });
+    // cicd-RV71: a delete that stopped part way left the moved-aside sibling; it is named among the kept, never lost.
+    if (r.leftover) skipped.push({ kind: 'leftover folder', name: r.leftover, reason: `${r.reason}; delete it by hand once the program that holds the file is closed` });
     if (w.branch && !keep.has(w.branch)) {
       const d = git(['branch', '-d', w.branch]);
       if (d.ok) removed.push({ kind: 'branch', name: w.branch });
