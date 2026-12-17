@@ -189,9 +189,9 @@ try {
 // PPM-2 r1: JAM-2's CI red and the pre-push run come from cli/autoPush.mjs pushCheckBlocks, the list the per-merge
 // background push also reads (localStops), so the two can never drift.
 const AUTO_PUSH = await import('./cli/autoPush.mjs');
-const STOPS = AUTO_PUSH.pushCheckBlocks({ cfg: K, folder: dataFolder(), sha: toSha, proof: PROOF });
+const PREPUSH = require('./lib/prepushEvidence.js').check({ cfg: K, folder: dataFolder(), sha: toSha, proof: PROOF });
+const STOPS = AUTO_PUSH.pushCheckBlocks({ cfg: K, folder: dataFolder(), sha: toSha, proof: PROOF, prepush: PREPUSH });
 const ciBlock = STOPS.ciBlock;
-const PREPUSH = STOPS.prepush;
 // PPM-2: the background push of push mode per-merge (push-async.json, statusLineOf: a wait on this verdict says
 // "push per merge waits: <why>"): one line, display only; the board's Push: line reads this verdict.
 const AUTO_PUSH_STATE = AUTO_PUSH.readStatus(dataFolder());

@@ -176,9 +176,10 @@ const gitReader = (root) => (args) => {
  * push proof). Reads files only. Used by push-check.mjs and localStops.
  * @returns {{ ciBlock: object|null, prepush: { blocked: boolean, text: string|null }, texts: string[] }}
  */
-export function pushCheckBlocks({ cfg, folder, sha, proof = null }) {
+export function pushCheckBlocks({ cfg, folder, sha, proof = null, prepush: given = null }) {
   const ciBlock = require('../lib/baseHealth.js').ciPushBlockIn(folder);
-  const prepush = require('../lib/prepushEvidence.js').check({ cfg, folder, sha, proof });
+  // push-check hands in its own pre-push verdict (GATE-26 reads that call there); everyone else gets the same call here.
+  const prepush = given ?? require('../lib/prepushEvidence.js').check({ cfg, folder, sha, proof });
   return { ciBlock, prepush, texts: [...(ciBlock ? [ciBlock.text] : []), ...(prepush.blocked ? [prepush.text] : [])] };
 }
 
