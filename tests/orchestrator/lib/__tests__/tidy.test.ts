@@ -1021,8 +1021,8 @@ describe('ravenseat tidy --idle-agents: clean agent worktrees idle for 48 h (TID
     const idle = agentTree(p, 'a1a1');
     const committed = agentTree(p, 'b2b2');
     fs.writeFileSync(path.join(committed, 'work.txt'), 'x\n');
-    execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', 'add', 'work.txt'], { cwd: committed, stdio: 'pipe' });
-    execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '-q', '-m', 'work'], { cwd: committed, stdio: 'pipe' });
+    p.g('-C', committed, 'add', 'work.txt');
+    p.g('-C', committed, 'commit', '-q', '-m', 'work');
     const dirty = agentTree(p, 'c3c3');
     fs.writeFileSync(path.join(dirty, 'wip.txt'), 'x\n');
     const live = agentTree(p, 'd4d4');
