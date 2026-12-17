@@ -585,6 +585,14 @@ function ownerLineFrom(ownerLine, memo) {
       // HF-FLOW-C: the assistant's last text before the line (ownerAnswerOf), kept only as a string.
       const asked = v && typeof v === 'object' && typeof v.asked === 'string' && v.asked ? v.asked : null;
       memo.value = asked ? { text, key, asked } : { text, key };
+      // OWNER-YES-1: the loose reading (ownerAnswerOf): the question the owner could have read, and the older lines.
+      const loose = v && typeof v === 'object' && v.loose && typeof v.loose === 'object' ? v.loose : null;
+      if (loose) {
+        memo.value.loose = {
+          asked: typeof loose.asked === 'string' && loose.asked ? loose.asked : null,
+          earlier: Array.isArray(loose.earlier) ? loose.earlier.filter((e) => e && typeof e.text === 'string' && typeof e.key === 'string' && e.key) : [],
+        };
+      }
     }
   } catch {
     memo.value = null; // error-ignored: no owner message known; the question stays
@@ -855,6 +863,192 @@ function assentNamesCall(line, call) {
   const named = askedIds(asked);
   if (named.size !== c.ids.length || !c.ids.every((id) => named.has(id))) return false;
   return lineNamesCall(asked, call, { question: true });
+}
+
+// ---- OWNER-YES-1 (owner 17.12): the hidden row approvals.assent, loose (the setting's default) or rigid ----------------
+
+/**
+ * OWNER-YES-1: the assent mode of a value or a reader. 'loose' only for the exact word loose; anything else (a missing
+ * option, an unknown word, a reader that throws) is 'rigid', today's HF-FLOW-C (fail closed). The push guard passes
+ * approvals.assent with 'loose' for a missing key, so the setting's default is loose.
+ */
+function assentMode(value) {
+  try {
+    const v = typeof value === 'function' ? value() : value;
+    return String(v ?? '').trim().toLowerCase() === 'loose' ? 'loose' : 'rigid';
+  } catch {
+    return 'rigid'; // error-ignored: the narrow mode stands
+  }
+}
+
+/** OWNER-YES-1: how long an owner line stays usable for the ids it covered while newer owner messages come in. */
+const ASSENT_KEEP_MS = 30 * 60 * 1000;
+
+/** OWNER-YES-1: the words of a text, lower case, letters of any script (æøå) and ids kept whole. */
+const wordsOf = (text) =>
+  String(text ?? '')
+    .toLowerCase()
+    .split(/[^\p{L}\p{N}_-]+/u)
+    .map((t) => t.replace(/^-+|-+$/g, ''))
+    .filter(Boolean);
+
+/** OWNER-YES-1: the assent heads (word sequences, longest first) a loose assent line starts with. */
+const ASSENT_HEADS = [
+  ['as', 'recommended'], ['as', 'recommend'], ['som', 'anbefalt'], ['go', 'ahead'], ['do', 'it'], ['gjør', 'det'],
+  ['kjør', 'på'], ['yes'], ['yep'], ['yeah'], ['ok'], ['okay'], ['sure'], ['agreed'], ['ja'], ['jepp'], ['jo'], ['greit'],
+  ['enig'], ['kjør'], ['approve'], ['approved'], ['godkjenn'], ['godkjent'], ['go'],
+];
+/** OWNER-YES-1: an assent head that is a command word: the line then covers only that command. */
+const HEAD_VERBS = { approve: 'approve', approved: 'approve', godkjenn: 'approve', godkjent: 'approve' };
+/** OWNER-YES-1: filler after the head ("to both", "on all", "on 2 questions", "please"). */
+const ASSENT_FILLER = new Set([
+  'to', 'on', 'for', 'of', 'the', 'them', 'and', 'all', 'please', 'question', 'questions', 'point', 'points', 'item', 'items',
+  'til', 'på', 'de', 'dem', 'og', 'alle', 'takk', 'spørsmål', 'spørsmålene', 'punkt', 'punkter', 'punktene', 'både',
+]);
+/** OWNER-YES-1: count words ("both" is two); English "to" stays filler, so the Norwegian "to" (two) is not read. */
+const ASSENT_COUNTS = { both: 2, begge: 2, two: 2, three: 3, tre: 3, four: 4, fire: 4, five: 5, fem: 5 };
+
+/**
+ * OWNER-YES-1: a loose assent line: a known head plus only filler, head words and counts. Gives { count, verb } (count
+ * null when the line gives none, verb the head's command word or null), or null for any other content word (fail
+ * closed) or two different counts.
+ */
+function looseAssentOf(text) {
+  const words = wordsOf(ownerLineKey(text));
+  const head = ASSENT_HEADS.find((h) => h.every((w, i) => words[i] === w));
+  if (!head) return null;
+  let count = null;
+  let verb = HEAD_VERBS[head.join(' ')] ?? null;
+  for (const w of words.slice(head.length)) {
+    const n = /^\d{1,2}$/.test(w) ? Number(w) : ASSENT_COUNTS[w];
+    if (n != null) {
+      if (count != null && count !== n) return null;
+      count = n;
+    } else if (HEAD_VERBS[w]) {
+      if (verb && verb !== HEAD_VERBS[w]) return null;
+      verb = HEAD_VERBS[w];
+    } else if (!ASSENT_FILLER.has(w) && !ASSENT_HEADS.some((h) => h.length === 1 && h[0] === w)) return null;
+  }
+  return { count, verb };
+}
+
+/**
+ * OWNER-YES-1: the question part of an assistant text: the paragraph with the last "?" and the question paragraphs
+ * right before it, without quoted or echoed material (ownWords). Context paragraphs above are not asked about. '' when
+ * the text asks nothing.
+ */
+function questionPart(text) {
+  const paras = ownWords(text).split(/\n[ \t]*\n/);
+  let end = -1;
+  for (let i = paras.length - 1; i >= 0; i -= 1) {
+    if (paras[i].includes('?')) {
+      end = i;
+      break;
+    }
+  }
+  if (end < 0) return '';
+  let start = end;
+  while (start > 0 && paras[start - 1].includes('?')) start -= 1;
+  return paras.slice(start, end + 1).join('\n\n');
+}
+
+/**
+ * OWNER-YES-1: true when a loose assent (looseAssentOf) answers the question part of line.loose.asked (the main
+ * session's last text the owner could have read before the line) for this call: the call has readable ids, all of them
+ * among the ids the question part names; a count in the line equals the number of asked ids; the question part names
+ * the call's command word (a bare "ok" to "What about T-1?" passes no park T-1) and keeps lineNamesCall's verb rule;
+ * a head that is a command word ("approve both") covers only that command. Anything else is false (fail closed).
+ */
+function looseAssentNamesCall(line, call) {
+  const asked = line && line.loose && typeof line.loose.asked === 'string' ? line.loose.asked : null;
+  if (!asked) return false;
+  const said = looseAssentOf(line.text);
+  if (!said) return false;
+  const part = questionPart(asked);
+  if (!part) return false;
+  const c = callIds(call);
+  if (c.unreadable || !c.ids.length) return false;
+  if (said.verb && said.verb !== c.name) return false;
+  const named = askedIds(part);
+  if (!named.size || (said.count != null && said.count !== named.size)) return false;
+  if (!c.ids.every((id) => named.has(id))) return false;
+  if (!lineTokens(part).has(c.name)) return false;
+  return lineNamesCall(part, call, { question: true });
+}
+
+/** OWNER-YES-1: words that hold an id back when they stand right before it ("wait with X-1", "not X-1", "no to X-1"). */
+const HOLD_BEFORE = new Set([
+  'no', 'not', 'nei', 'ikke', 'wait', 'vent', 'venter', 'hold', 'decline', 'avslå', 'except', 'unntatt', 'skip', 'without',
+  'uten', 'stop', 'stopp', 'never', 'aldri', 'don', 'dont', 'cancel', 'avbryt', 'later', 'senere',
+]);
+/** OWNER-YES-1: words that hold an id back right after it ("X-1 can wait"). */
+const HOLD_AFTER = new Set(['wait', 'vent', 'venter', 'later', 'senere', 'not', 'ikke']);
+
+/** OWNER-YES-1: words that join ids into one list ("X-1, Y-1 and Z-1"): a hold word before the list holds them all. */
+const ID_JOIN = new Set([',', 'and', 'og', 'or', 'eller']);
+const HOLD_STOP = /^[.;:!?()\n,]$/;
+
+/** OWNER-YES-1: the line as words and stop marks (, . ; : ! ? ( ) newline), each word with its id form or null. */
+function holdTokens(text, callIdSet) {
+  const out = [];
+  for (const m of String(text ?? '').matchAll(/[\p{L}\p{N}_-]+|[.;:!?()\n,]/gu)) {
+    const raw = m[0].replace(/^-+|-+$/g, '');
+    if (!raw) continue;
+    const low = raw.toLowerCase();
+    const id = /^[A-Z][A-Z0-9_]*(?:-[A-Z0-9_]+)+$/.test(raw) || callIdSet.has(low) ? low : null;
+    out.push({ w: low, id, stop: HOLD_STOP.test(raw) });
+  }
+  return out;
+}
+
+/**
+ * OWNER-YES-1 (loose, review M1): true when the owner line holds one of the call's ids back. The window is the clause
+ * around the id or its id list ("X-1, Y-1 and Z-1"): up to three words before it and two after it, cut at a stop mark
+ * and at another id. "yes but wait with X-1" holds X-1; "approve T-1, not T-2" and "approve T-1 now, wait on T-2" pass
+ * T-1 as they do today. A hold word after an id that leads into another id ("T-1 not T-2") belongs to that other id.
+ */
+function lineHoldsBack(text, call) {
+  const ids = new Set(callIds(call).ids);
+  const t = holdTokens(text, ids);
+  for (let i = 0; i < t.length; i += 1) {
+    if (!t[i].id) continue;
+    // The id list this id stands in: ids joined only by a comma, and, og, or, eller.
+    let first = i;
+    for (let k = i - 1; k >= 0 && (ID_JOIN.has(t[k].w) || t[k].id); k -= 1) if (t[k].id) first = k;
+    let last = i;
+    for (let k = i + 1; k < t.length && (ID_JOIN.has(t[k].w) || t[k].id); k += 1) if (t[k].id) last = k;
+    if (!ids.has(t[i].id)) continue;
+    const before = [];
+    for (let k = first - 1; k >= 0 && before.length < 3 && !t[k].stop && !t[k].id; k -= 1) before.push(t[k].w);
+    if (before.some((w) => HOLD_BEFORE.has(w))) return true;
+    const after = [];
+    let leadsOn = false;
+    for (let k = last + 1; k < t.length && k <= last + 3 && !t[k].stop; k += 1) {
+      if (t[k].id) { leadsOn = true; break; }
+      after.push(t[k].w);
+    }
+    if (!leadsOn && after.slice(0, 2).some((w) => HOLD_AFTER.has(w))) return true;
+  }
+  return false;
+}
+
+/** OWNER-YES-1: the decision words that make a newer owner message an answer of its own ("no", "wait", "decline"). */
+const NEWER_DECIDES = new Set([
+  'no', 'not', 'nei', 'ikke', 'wait', 'vent', 'venter', 'hold', 'decline', 'avslå', 'stop', 'stopp', 'cancel', 'avbryt',
+  'never', 'aldri', 'don', 'dont', 'drop', 'park', 'reject', 'skip',
+]);
+
+/**
+ * OWNER-YES-1 (loose): true when a newer owner message may answer differently about the call: it names one of the call's
+ * ids, or it holds a decision word ("no", "wait", "decline") anywhere (fail closed: "no, wait" names no id but may mean
+ * it). A follow-up question with neither keeps the older line usable.
+ */
+function newerDecides(texts, call) {
+  const ids = callIds(call).ids;
+  return texts.some((t) => {
+    const words = wordsOf(t);
+    return words.some((w) => NEWER_DECIDES.has(w)) || ids.some((id) => words.includes(id));
+  });
 }
 
 /** OWNER-LINE-3: the hidden row approvals.ownerLine: 'ask' (the dialog, as before) or 'strict' (the default, any other value). */
@@ -1380,6 +1574,10 @@ function dataWordsLine(command, platform = process.platform) {
  * 'owner-line-stale' }; 'ask' keeps the dialog. protectedGrantDialog (GRANT-DIALOG-OPT-1, the advanced row
  * approvals.protectedGrantDialog, a value or a reader): 'off' lets a protected-file grant pass on the owner line;
  * 'on' (missing = the default) keeps its dialog, whose reason then names the setting (GRANT_DIALOG_NOTE).
+ * ownerAssent (OWNER-YES-1, the hidden row approvals.assent, a value or a reader): 'loose' widens the owner line (a short
+ * assent covers the ids its question part named, an older line stays usable 30 min, a line holding an id back passes
+ * no call on it); anything else, a missing option too, is 'rigid' (HF-FLOW-C as before). The push guard passes 'loose'
+ * for a missing key, the setting's default.
  */
 function overrideFinding(command, o = {}) {
   if (typeof o.ownerLine === 'function') {
@@ -1489,11 +1687,13 @@ function findingOf(
     spent = new Map(),
     protectedPaths = [],
     protectedGrantDialog = 'on',
+    ownerAssent = undefined,
   } = {},
   cleanOnly = false,
 ) {
   const read = SC.commandList(String(command ?? ''));
   const grantDialog = grantDialogOn(protectedGrantDialog);
+  const loose = assentMode(ownerAssent) === 'loose';
   let grantNote = false;
   const texts = [];
   let rule = null;
@@ -1513,15 +1713,34 @@ function findingOf(
       const group = covering ?? (o.rule === 'override-by-owner' ? answerGroup(call.name, groups) : null);
       if (!group) continue;
       const mayPass = OWNER_ANSWER_COMMANDS.has(String(call.name ?? '')) && (call.args ?? []).some((x) => String(x).startsWith(OWNER_SAID_FLAG));
-      const line = mayPass ? ownerLineFrom(ownerLine, memo) : null;
-      const matches = Boolean(line) && recordedOwnerAnswer(call, o, line.text, protectedPaths, grantDialog);
-      // OWNER-LINE-3 r1 (S-M1): the line must also name every id the call acts on.
-      const byLine = matches && lineNamesCall(line.text, call);
+      const newest = mayPass ? ownerLineFrom(ownerLine, memo) : null;
+      let line = newest;
+      let matches = Boolean(line) && recordedOwnerAnswer(call, o, line.text, protectedPaths, grantDialog);
+      // OWNER-YES-1 (loose): an older owner line, at most 30 min old, stays usable for this call when no newer owner
+      // message names its ids or holds a decision word (newerDecides). The spent rules below hold for it as for the newest.
+      if (!matches && loose && newest?.loose?.earlier?.length) {
+        const older = newest.loose.earlier.find(
+          (e) => Array.isArray(e.later) && recordedOwnerAnswer(call, o, e.text, protectedPaths, grantDialog) && !newerDecides(e.later, call),
+        );
+        if (older) {
+          line = { text: older.text, key: older.key, ...(older.asked ? { asked: older.asked } : {}), loose: { asked: older.looseAsked ?? null } };
+          matches = true;
+        }
+      }
+      // OWNER-LINE-3 r1 (S-M1): the line must also name every id the call acts on. OWNER-YES-1 (loose): and must not
+      // hold one of them back ("yes but wait with X-1").
+      const byLine = matches && lineNamesCall(line.text, call) && !(loose && lineHoldsBack(line.text, call));
       // HF-FLOW-C: a bare assent names the ids of the question it answers (assentNamesCall). It passes ONE call: its
       // spend key is the owner message alone, so a second call on the same "yes" is spent.
-      const byAssent = matches && !byLine && assentNamesCall(line, call);
-      const named = byLine || byAssent;
-      const key = !line ? null : byAssent ? `${line.key}\u0000assent` : `${line.key}\u0000${callKey(call)}`;
+      const byAssent = matches && !byLine && !(loose && lineHoldsBack(line.text, call)) && assentNamesCall(line, call);
+      // OWNER-YES-1 (loose): a short assent covers every id the question part named, one call per command and id set.
+      const byLoose = loose && matches && !byLine && !byAssent && looseAssentNamesCall(line, call);
+      const named = byLine || byAssent || byLoose;
+      const looseKey = () => {
+        const c = callIds(call);
+        return `${line.key}\u0000assent\u0000${c.name}\u0000${[...c.ids].sort().join(',')}`;
+      };
+      const key = !line ? null : byAssent ? `${line.key}\u0000assent` : byLoose ? looseKey() : `${line.key}\u0000${callKey(call)}`;
       if (named && !used.has(key) && spendOnce(ownerSpend, key, spent)) {
         used.add(key);
         passed += 1;
@@ -1818,6 +2037,24 @@ function ownerAnswerOf(jsonlText, { now = Date.now() } = {}) {
     saidId = null;
   };
   const keyOf = (e, line) => (typeof e.uuid === 'string' && e.uuid ? `uuid:${e.uuid}` : `row:${hashOf(line)}`);
+  // OWNER-YES-1 (loose): the main session's texts since the last owner line ({ id, at, text }, one per message), and the
+  // owner lines in order ({ text, key, asked, looseAsked, at }). Unlike `said`, a hand-back or notification row does not
+  // clear the texts: the question is still the session's own words. A line's looseAsked is the newest text written at or
+  // before the line's own time (a mid-turn message's enqueue time), so text the owner could not have read never counts.
+  // A BLIND row, a compaction and an API error clear them (fail closed).
+  const texts = [];
+  const lines = [];
+  const addLine = (words, k, rigidAsked, atText) => {
+    if (words === BLIND) {
+      [texts.length, lines.length] = [0, 0];
+      return;
+    }
+    const at = Date.parse(atText ?? '');
+    const seen = texts.filter((t) => !Number.isFinite(at) || !Number.isFinite(t.at) || t.at <= at);
+    lines.push({ text: words, key: k, asked: rigidAsked, looseAsked: seen.length ? seen[seen.length - 1].text : null, at });
+    texts.length = 0;
+    if (lines.length > 20) lines.shift();
+  };
   // HF2-OWNER (B3b): the owner entries still in the input queue, as their enqueue times (oldest first). One a lost
   // dequeue left behind stops counting after ownerPending's QUEUED_MAX_MS (a real one comes in at the next tool result
   // or turn end); a time that does not parse keeps counting (fail closed: no line).
@@ -1847,6 +2084,7 @@ function ownerAnswerOf(jsonlText, { now = Date.now() } = {}) {
       last = words;
       key = keyOf(e, line);
       asked = words === BLIND ? null : said;
+      addLine(words, key, asked, e.timestamp);
       clear();
       queued.length = 0;
     } else if (
@@ -1860,28 +2098,49 @@ function ownerAnswerOf(jsonlText, { now = Date.now() } = {}) {
       last = words;
       key = keyOf(e, line);
       asked = null;
+      addLine(words, key, null, e.attachment.timestamp ?? e.timestamp);
       queued.shift();
     } else if (e.type === 'assistant') {
       // HF-FLOW-C: the main session's own text; an API error or synthetic row is no question.
       const m = e.message;
       if (!m || typeof m !== 'object' || e.isApiErrorMessage === true || m.model === '<synthetic>') {
         clear();
+        texts.length = 0; // OWNER-YES-1: no question stands across an API error either
         continue;
       }
-      const texts = blockList(m.content).filter((t) => t.trim());
-      if (!texts.length) continue; // a tool call or thinking block of the same turn
+      const blocks = blockList(m.content).filter((t) => t.trim());
+      if (!blocks.length) continue; // a tool call or thinking block of the same turn
       const id = typeof m.id === 'string' && m.id ? m.id : null;
-      said = id && id === saidId && said != null ? `${said}\n${texts.join('\n')}` : texts.join('\n');
+      said = id && id === saidId && said != null ? `${said}\n${blocks.join('\n')}` : blocks.join('\n');
       saidId = id;
+      const prev = texts[texts.length - 1];
+      if (prev && id && prev.id === id) prev.text = `${prev.text}\n${blocks.join('\n')}`;
+      else texts.push({ id, at: Date.parse(e.timestamp ?? ''), text: blocks.join('\n') });
+      if (texts.length > 20) texts.shift();
     } else if (e.type === 'user') {
       if (!onlyToolResults(e.message?.content)) clear(); // HF-FLOW-C: any other user row (notification, compaction summary)
-    } else if (e.type === 'system' && e.subtype === 'compact_boundary') clear();
+      if (e.isCompactSummary === true) [texts.length, lines.length] = [0, 0]; // OWNER-YES-1: a compaction ends both
+    } else if (e.type === 'system' && e.subtype === 'compact_boundary') {
+      clear();
+      [texts.length, lines.length] = [0, 0];
+    }
   }
   // S-L1: a newest row that only looks like a hand-back (BLIND) is no line at all (fail closed).
   const maxMs = require('./clients/claude/ownerPending.js').QUEUED_MAX_MS;
   const waiting = queued.some((t) => !Number.isFinite(t) || !Number.isFinite(now) || now - t <= maxMs);
   if (waiting || last == null || last === BLIND) return null;
-  return asked ? { text: last, key, asked } : { text: last, key };
+  const out = asked ? { text: last, key, asked } : { text: last, key };
+  // OWNER-YES-1: the loose reading, only when it has something (approvals.assent loose uses it; rigid never reads it).
+  const newest = lines[lines.length - 1];
+  const earlier = [];
+  for (let i = lines.length - 2; i >= 0; i -= 1) {
+    const l = lines[i];
+    if (!Number.isFinite(l.at) || !Number.isFinite(now) || now - l.at > ASSENT_KEEP_MS || l.at > now) break;
+    earlier.push({ text: l.text, key: l.key, ...(l.asked ? { asked: l.asked } : {}), looseAsked: l.looseAsked, later: lines.slice(i + 1).map((x) => x.text) });
+  }
+  const looseAsked = newest && newest.key === key ? newest.looseAsked : null;
+  if (looseAsked || earlier.length) out.loose = { asked: looseAsked, earlier };
+  return out;
 }
 
 /** The owner's latest chat message from the end of the transcript file (transcript_path), or null. Never throws. */
@@ -2569,6 +2828,10 @@ module.exports = {
   ownerLineOfTranscript,
   ownerAnswerOf,
   ownerAnswerOfTranscript,
+  assentMode,
+  looseAssentOf,
+  questionPart,
+  ASSENT_KEEP_MS,
   SPENT_DIR,
   spendOwnerLine,
   ownerAnswerOptions,

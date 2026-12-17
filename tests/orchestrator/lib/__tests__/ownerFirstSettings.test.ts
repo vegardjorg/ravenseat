@@ -121,6 +121,37 @@ describe('ownerFirst.enabled (default on): the queue-step hold', () => {
     expect(ownerFirstDeny(HK.read({ cwd: env.dir, transcript_path: env.tr, tool_name: 'Bash', tool_input: fill }))).toBeNull();
   });
 
+  // OWNER-YES-1 item 3 (FR-99, FR-116): an answer the session wrote earlier in the same turn, after the owner message,
+  // lets the step run in that turn; with no text after the owner message it stays held, and the hold says that text in
+  // the same message as the call is not readable yet (FR-86), so the step is run again alone.
+  it('OWNER-YES-1: answer text earlier in the same turn lets the step run; no text keeps it held', () => {
+    const { dir } = project({}, { transcript: false });
+    const tr = path.join(dir, 'turn.jsonl');
+    const tool = (at: string) => J({ type: 'user', timestamp: at, message: { content: [{ type: 'tool_result', tool_use_id: 't', content: 'ok' }] } });
+    const queued = (at: string, text: string) =>
+      J({ type: 'attachment', timestamp: at, attachment: { type: 'queued_command', humanTurn: true, origin: { kind: 'human' }, prompt: [{ type: 'text', text }], timestamp: at } });
+    const enq = (at: string, text: string) => J({ type: 'queue-operation', operation: 'enqueue', timestamp: at, content: text });
+    const rm = (at: string, text: string) => J({ type: 'queue-operation', operation: 'remove', timestamp: at, content: text });
+    const step = () => ownerFirstDeny(HK.read({ cwd: dir, transcript_path: tr, tool_name: 'Bash', tool_input: fill }));
+    const YES = 'As recommend on 2 questions';
+    // The 17.12 shape: the owner's line comes in mid-turn (enqueue, remove, queued_command attachment).
+    const base = [said('2026-12-17T01:25:35Z', 'Approve A-1 and B-1?'), enq('2026-12-17T01:25:46Z', YES), tool('2026-12-17T01:25:53Z'), rm('2026-12-17T01:25:54Z', YES), queued('2026-12-17T01:25:46Z', YES)];
+    fs.writeFileSync(tr, base.join('\n') + '\n');
+    const held = step();
+    expect(held?.rule).toBe('fill');
+    expect(held?.reason).toContain(OP.SAME_MESSAGE_LINE);
+    expect(held?.reason.endsWith(FIRST_LINE)).toBe(true);
+    // The answer, written in an earlier message of the same turn (now in the transcript): the step runs.
+    fs.writeFileSync(tr, [...base, said('2026-12-17T01:25:56Z', 'Got it, approving both.'), tool('2026-12-17T01:25:57Z')].join('\n') + '\n');
+    expect(step()).toBeNull();
+    // A tool call with no text after the owner message keeps the hold.
+    const noText = J({ type: 'assistant', timestamp: '2026-12-17T01:25:56Z', message: { role: 'assistant', content: [{ type: 'tool_use', id: 't', name: 'Bash', input: {} }] } });
+    fs.writeFileSync(tr, [...base, noText, tool('2026-12-17T01:25:57Z')].join('\n') + '\n');
+    expect(step()?.rule).toBe('fill');
+    // A queued message still waiting keeps its own reason (end the turn), without the same-message line.
+    expect(OP.denyReason({ pending: true, waiting: true, at: 'x', text: 'y' }, 'fill')).not.toContain(OP.SAME_MESSAGE_LINE);
+  });
+
   it('a track start is held the same way, and passes with the row off', () => {
     const on = project({});
     const agent = { subagent_type: 'ravenseat:track', prompt: 'x' };
