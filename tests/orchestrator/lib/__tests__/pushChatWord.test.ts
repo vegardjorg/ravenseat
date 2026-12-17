@@ -38,25 +38,34 @@ const jsonl = (...rows: string[]) => `${rows.join('\n')}\n`;
 const BIG = 5 * 1024 * 1024;
 
 describe('the push word (isPushLine, isPushWord, revokesPush)', () => {
-  // Fix round 3 (owner 17.12: accept wide, revoke wide): any line with push/pushe/pushes as a word and no list word.
-  it.each(['push', 'Push', 'push.', 'push!', 'push it', 'push now, thanks', 'ok\npush', 'push nå', 'push now', 'yes push', 'ok push', 'yes, push', 'ja, push takk', 'push origin main', 'go push please',
-    'ja push', 'push nå takk', 'bare push', 'kjør push', 'pushe nå', 'push den', 'push to main', 'go ahead and push', 'fint, push', 'push pls', 'push 👍', 'tusen takk, push', 'push alt',
-    'approve and push', 'push da', 'push develop', 'push it to the other remote',
-    // A condition on another line of the same message is fine; only the push line itself counts (finding 1, scan 2).
-    'Approve X if the gate is green.\npush', 'push\nand then what?'])(
+  // Fix round 5 (owner design 17.12): a short line (at most 4 words) that starts with a form of PUSH_FORMS.
+  it('PUSH_FORMS is the small list of the brief, and every form passes alone', () => {
+    expect(PB.PUSH_FORMS).toEqual(['push', 'pushe', 'push it', 'push now', 'ok push', 'ja push', 'yes push']);
+    for (const f of PB.PUSH_FORMS) expect(PB.isPushWord(f), f).toBe(true);
+  });
+  it.each(['push', 'Push', 'push.', 'push!', 'pushe', 'push it', 'push now', 'ok push', 'ja push', 'yes push', 'yes, push', 'ja, push takk', 'push nå', 'push nå takk', 'pushe nå',
+    'push now, thanks', 'ok push it now', 'push 👍', 'push develop', 'push origin main', 'ok\npush', 'Svar på Q-1: ja.\npush'])(
     '"%s" is a push word',
     (t) => {
       expect(PB.isPushWord(t)).toBe(true);
     },
   );
-  it('isPushLine judges one line: a push token as a whole word, no list word, no "?" end', () => {
+  it('isPushLine judges one line: starts with a form, at most 4 words, no "?", no revoke word or delay phrase', () => {
     expect(PB.isPushLine('ja push')).toBe(true);
+    expect(PB.isPushLine('push it now please')).toBe(true);
+    expect(PB.isPushLine('ok push it now please')).toBe(false);
     expect(PB.isPushLine('push?')).toBe(false);
     expect(PB.isPushLine('push after CI')).toBe(false);
     expect(PB.isPushLine('pushed it')).toBe(false);
     expect(PB.isPushLine('')).toBe(false);
   });
-  it.each(['push?', 'no push', "don't push", 'dont push', 'ikke push', 'push, but wait for CI', 'push\nstop', 'push\nno', 'push\nvent litt', 'push-check', 'push.ciProof: true', 'pushed it',
+  it.each(['push?', 'no push', "don't push", 'dont push', 'ikke push', "can't push", 'cannot push', "won't push", 'ingen push', 'never push', 'aldri push',
+    'push, but wait for CI', 'push\nstop', 'push\nno', 'push\nvent litt', 'push-check', 'push.ciProof: true', 'pushed it',
+    // Fix round 5: push as a noun, in pasted git output or a report, or not at the start of the line.
+    'git push origin main', 'the push failed', 'did the push work', 'ok push it now please', 'go ahead and push', 'approve and push', 'bare push', 'pushes',
+    'push\nand then what?', 'Approve X if the gate is green.\npush',
+    // Delay forms.
+    'push om litt', 'push in 10 min', 'push in 10min', 'push om 5 min', 'push in a minute', 'push om en stund',
     // Fix round 1 M1: a condition or a delay is no approval to push now.
     'push when CI is green', 'push after I review', 'push after CI', 'push later', 'push once the gate is done', 'push if it is green', 'push first thing tomorrow',
     'push i morgen', 'push når CI er grønn', 'push etter review', 'push hvis testene går', 'push hvis grønn', 'push senere', 'push før lunsj',
@@ -67,7 +76,7 @@ describe('the push word (isPushLine, isPushWord, revokesPush)', () => {
     },
   );
   it.each(['no push', 'stop', 'Wait', 'vent litt', 'ikke push', 'stopp', 'push later', 'push når CI er grønn', 'push soon', 'push etterpå',
-    'nei, ikke ennå', 'not yet', 'cancel the push', 'avbryt', 'never mind', 'glem det', 'hold on'])('"%s" takes a word back', (t) => {
+    'nei, ikke ennå', 'not yet', 'cancel the push', 'avbryt', 'never mind', 'glem det', 'hold on', "can't push yet", 'ingen push', 'om litt', 'in 10 min'])('"%s" takes a word back', (t) => {
     expect(PB.revokesPush(t)).toBe(true);
   });
   // Fix round 3 (finding 2): a later message without a list word keeps the word, a bare question too.

@@ -204,6 +204,8 @@ const LIST = [
   },
   // ---- APPLY-UNDO-1 ---------------------------------------------------------------------------------------------------
   { name: 'changelog-groups', trust: 'public', dir: 'changelog-groups', kind: 'collection', writers: ['main'], onCorrupt: 'skip', share: 'never', owner: 'lib/changelogGroups.js', note: 'one file per ravenseat apply batch, <group>.jsonl: every changelog entry of the batch, so undo has the ones past the last 20 in queue.json; pruned when the group has left the changelog (lib/changelogGroups.js)' },
+  // ---- PUSH-CHAT-1 ----------------------------------------------------------------------------------------------------
+  { name: 'push-chat-word', trust: 'track-denied', file: 'push-chat-word.json', writers: ['hook'], onCorrupt: 'skip', share: 'never', owner: 'lib/pushBatch.js', note: "where the owner's active chat push word sits in the transcript, and the spent keys; a read hint, the word is always read back (lib/pushBatch.js CHAT_WORD_FILE)" },
 ];
 
 const FAMILIES = LIST.map((f) => Object.freeze({ ...BASE, ...f, writers: Object.freeze([...(f.writers ?? BASE.writers)]), match: Object.freeze([...(f.match ?? [])]) }));

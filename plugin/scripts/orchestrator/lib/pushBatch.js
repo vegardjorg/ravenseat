@@ -546,11 +546,11 @@ function heldLine({ commits, base, cfg = {} }) {
 // Why (owner 16.12, "Push in chat, yes"): 21 of 55 dialogs from 10.12 to 16.12 were the owner-mode push question
 // (ownerQuestion) asked right after the owner had written "push" in the chat. With push.chatWord on (the default, a
 // hidden row) ownerQuestion is skipped, and only it, when ALL of these hold; anything else asks as before (fail closed):
-//   - the owner's latest push word in the main session's transcript is a command (fix round 3, owner 17.12: accept
-//     wide, revoke wide): a line that holds push, pushe or pushes as a word, no word of NO_WORDS or LATER_WORDS and does
-//     not end in "?" ("push", "ja push", "go ahead and push", "push nå takk"; never "push?", "push-check", "no push",
-//     "push after CI", "push hvis grønn"), in a message whose other lines hold no NO_WORDS word ("push\nno" asks);
-//   - no LATER owner message revokes it: one that is no push word itself and holds any NO_WORDS or LATER_WORDS word
+//   - the owner's latest push word in the main session's transcript is a command (fix round 5, owner design 17.12): a
+//     short line that STARTS with a form of PUSH_FORMS ("push", "push nå takk", "ja, push"), at most 4 words, in a
+//     message with no "?" and no revoke word or delay phrase anywhere ("push?", "can't push", "push om litt", "git push
+//     origin main", "the push failed" all ask);
+//   - no LATER owner message revokes it: one that is no push word itself and holds a revoke word or delay phrase
 //     ("not yet", "avbryt", "glem det"), a row the reader cannot tell from a hand-back (BLIND), or one still waiting in
 //     the input queue with any of those; "how is CI?" keeps it;
 //   - it is under 24 hours old (a safety net only: owner 16.12, no short window, it stays valid across long test runs);
@@ -592,11 +592,16 @@ function chatWordOn(cfg = {}) {
   return !(v === false || v === 0 || /^(?:off|false|no|0)$/i.test(String(v)));
 }
 
-// Fix round 3 (owner 17.12: loose by default; "accept wide, revoke wide", one design for both sides). One word list,
-// English and Norwegian, whole words, any case. NO_WORDS: a negation, cancel or wait. LATER_WORDS: a condition or a delay.
+// Fix round 5 (owner design 17.12): the approval is a short line that starts with one of these forms (after trim and
+// lowercase; "ok", "ja" and "yes" are the only lead words), nothing else. Fail closed: anything else asks.
+const PUSH_FORMS = Object.freeze(['push', 'pushe', 'push it', 'push now', 'ok push', 'ja push', 'yes push']);
+const PUSH_MAX_WORDS = 4;
+// The revoke list (revoke wide), English and Norwegian, whole words, any case. NO_WORDS: a negation, cancel or wait.
+// LATER_WORDS: a condition or a delay. LATER_PHRASE: a delay of two words ("om litt", "in 10 min", "in a minute").
 const NO_WORDS = new Set([
   'no', 'not', "don't", 'dont', 'never', 'nope', 'nei', 'ikke', 'ikkje', 'aldri', 'wait', 'vent', 'hold', 'stop', 'stopp',
   'pause', 'cancel', 'avbryt', 'abort', 'skip', 'drop', 'glem', 'yet', 'ennå', 'enda',
+  "can't", 'cant', 'cannot', "won't", 'wont', 'ingen',
 ]);
 const LATER_WORDS = new Set([
   'later', 'senere', 'seinere', 'if', 'when', 'after', 'before', 'first', 'unless', 'until', 'hvis', 'når', 'etter', 'før',
@@ -604,39 +609,41 @@ const LATER_WORDS = new Set([
   // Fix round 4: "push once the gate is done" is a condition, "maybe push" a doubt; both ask (fail closed).
   'once', 'maybe', 'perhaps', 'kanskje',
 ]);
-const PUSH_WORDS = new Set(['push', 'pushe', 'pushes']);
+const LATER_PHRASE = /\b(?:in|om)\s+(?:\d|litt\b|(?:(?:a|an|en|et)\s+)?(?:bit|while|minute|moment|second|sec|hour|stund|time|minutt)\b)/i;
 const linesOf = (text) => String(text ?? '').split(/\r?\n/).map((l) => l.trim());
 // The words of a line: letters and digits, joined by ' . _ - inside a word, so "push-check", "push.ciProof" and "don't"
 // stay one word each and "push." or "push!" is "push". Emoji and other signs are no words.
 const wordsOf = (line) => (String(line ?? '').toLowerCase().replace(/[’`´]/g, "'").match(/[\p{L}\p{N}]+(?:['._-][\p{L}\p{N}]+)*/gu) ?? []);
-const hasWordOf = (text, ...sets) => wordsOf(text).some((w) => sets.some((s) => s.has(w)));
+const hasRevoke = (text) => wordsOf(text).some((w) => NO_WORDS.has(w) || LATER_WORDS.has(w)) || LATER_PHRASE.test(String(text ?? ''));
 
 /**
- * Is this one line a push command: it holds push, pushe or pushes as a word, no word of NO_WORDS or LATER_WORDS, and does
- * not end in "?". Filler, thanks, emoji and branch names are fine ("ja push", "push nå takk", "go ahead and push"). Pure.
+ * Is this one line a push command: it starts with a form of PUSH_FORMS, has at most PUSH_MAX_WORDS words, no "?" and no
+ * revoke word or delay phrase ("push", "ja, push takk", "push now 👍"; never "git push", "can't push", "push?"). Pure.
  */
 function isPushLine(line) {
   const l = String(line ?? '').trim();
-  if (!l || l.endsWith('?')) return false;
+  if (!l || l.includes('?') || hasRevoke(l)) return false;
   const words = wordsOf(l);
-  return words.some((w) => PUSH_WORDS.has(w)) && !words.some((w) => NO_WORDS.has(w) || LATER_WORDS.has(w));
+  if (!words.length || words.length > PUSH_MAX_WORDS) return false;
+  const head = words.join(' ');
+  return PUSH_FORMS.some((f) => head === f || head.startsWith(`${f} `));
 }
 
 /**
- * Is this owner message a push command? One of its lines is a push line and no other line holds a word of NO_WORDS
- * ("push\nno", "push\nvent litt" are no word). A condition on another line is fine ("Approve X if green.\npush"). Pure.
+ * Is this owner message a push command? One of its lines is a push line, and the message holds no "?" and no revoke
+ * word or delay phrase anywhere ("push\nno", "Approve X if green.\npush" ask). Pure.
  */
 function isPushWord(text) {
-  const lines = linesOf(text);
-  return lines.some((l) => isPushLine(l)) && !lines.some((l) => !isPushLine(l) && hasWordOf(l, NO_WORDS));
+  const t = String(text ?? '');
+  return !t.includes('?') && !hasRevoke(t) && linesOf(t).some((l) => isPushLine(l));
 }
 
 /**
- * Does a later owner message take a push word back? Yes when it is no push word itself and holds any word of NO_WORDS
- * or LATER_WORDS ("not yet", "avbryt", "glem det", "push later"). Other messages keep it ("how is CI?"). Pure.
+ * Does a later owner message take a push word back? Yes when it is no push word itself and holds a revoke word or delay
+ * phrase ("not yet", "avbryt", "glem det", "push later"). Other messages keep it ("how is CI?", "push?"). Pure.
  */
 function revokesPush(text) {
-  return !isPushWord(text) && hasWordOf(text, NO_WORDS, LATER_WORDS);
+  return !isPushWord(text) && hasRevoke(text);
 }
 
 const BLIND = Symbol('blind');
@@ -977,6 +984,7 @@ module.exports = {
   CHAT_WORD_WINDOW,
   chatWordWindowMin,
   chatWordOn,
+  PUSH_FORMS,
   isPushLine,
   isPushWord,
   revokesPush,
