@@ -452,3 +452,116 @@ describe('fix round 1: a hook vetted by beforeMergeApprove gets one refusal row,
     expect(refused()).toHaveLength(2);
   });
 });
+
+describe('HOOKS-5: a hook that crashes or blocks runs none of its powers', () => {
+  const crashed = (obj: object) => () => ({ ok: false, exit: 1, timedOut: false, durationSec: 0.1, tail: ['boom'], stdout: `${JSON.stringify(obj)}\n` });
+  const powered = (extra: object = {}) => cfgOf('before.merge', { may: ['approve', 'grant-files'], ...extra });
+
+  it.each([
+    ['blocks', answering({ approve: true, grant: ['src/b.js'], block: 'not yet' })],
+    ['crashes', crashed({ approve: true, grant: ['src/b.js'] })],
+  ])('beforeMergeApprove: a powered hook that %s approves and grants nothing; the queue is unchanged', (_what, run) => {
+    const { root, folder } = project();
+    const queue = heldQueue();
+    const before = JSON.stringify(queue);
+    const { calls, run: queueRun } = queueRunner(queue);
+    const task = queue.tasks[0];
+    const out = LC.beforeMergeApprove(task, { cfg: powered({ required: true }), root, folder, run, queueRun, read: () => queue, files: [], log: () => undefined, now: () => NOW });
+    expect(calls).toEqual([]);
+    expect(JSON.stringify(queue)).toBe(before);
+    expect(RH.mergeRefusal(out, { now: NOW })).toMatch(/A held task does not merge/);
+    expect(readLog(folder).filter((x: { result: string }) => x.result === 'power')).toHaveLength(0);
+  });
+
+  it('beforeMergeStep: a blocking hook stops and vets no power (no power row)', () => {
+    const { root, folder } = project();
+    const lines: string[] = [];
+    const r = LC.beforeMergeStep(
+      { branch: 'queue/A-1', tip: 'f00d' },
+      { cfg: cfgOf('before.merge'), root, folder, run: answering({ approve: true, block: 'no' }), files: [], log: (l: string) => lines.push(l), error: () => undefined, now: () => NOW + 3_600_000 },
+    );
+    expect(r.stop).toMatch(/blocked by your hook node \.ravenseat\/hooks\/x\.mjs: "no"/);
+    expect(readLog(folder).filter((x: { result: string }) => x.result.startsWith('power'))).toHaveLength(0);
+    expect(lines.filter((l) => l.startsWith('NOTE'))).toEqual([]);
+  });
+
+  it('worktree.created: a crashed hook with may grant-files (required false) grants nothing', () => {
+    const { root, folder } = project();
+    const { calls, run: queueRun } = queueRunner(heldQueue());
+    const r = LC.worktreeCreated(
+      { worktree: tempDir(), gitDir: tempDir(), track: 'A-1', branch: 'queue/A-1' },
+      { cfg: cfgOf('worktree.created', { may: ['grant-files'] }), root, folder, run: crashed({ grant: ['src/new.js'] }), queueRun },
+    );
+    expect(r.stop).toBeNull();
+    expect(calls).toEqual([]);
+  });
+
+  it('owner.needed (fireMain): a crashed hook with may answer resolves nothing', async () => {
+    const { root, folder } = project();
+    const queue = heldQueue();
+    const { calls, run: queueRun } = queueRunner(queue);
+    await UH.fireMain(jobFile(folder, root, 'owner.needed'), {
+      cfg: cfgOf('owner.needed', { may: ['answer'] }),
+      run: crashed({ answer: { id: 'Q-1', text: 'Vendor B' } }),
+      powers: { run: queueRun, queue, now: () => NOW },
+    });
+    expect(calls).toEqual([]);
+    expect(queue.resolved).toEqual([]);
+  });
+
+  it('runSync: runs holds only hooks that answered and did not block', () => {
+    const { root, folder } = project();
+    const cfg = { baseBranch: 'main', hooks: { 'before.merge': [{ cmd: CMD }, { cmd: ['node', '.ravenseat/hooks/x.mjs', 'b'] }] } };
+    const answers = [crashed({ approve: true }), answering({ approve: true })];
+    let i = 0;
+    const r = LC.runSync('before.merge', { task: { id: 'A-1' } }, { cfg, root, folder, run: () => answers[i++]() });
+    expect(r.ran).toBe(2);
+    expect(r.runs).toHaveLength(1);
+    expect(r.runs[0].entry.cmd).toEqual(['node', '.ravenseat/hooks/x.mjs', 'b']);
+  });
+});
+
+describe('HOOKS-5: merge --batch runs before.merge for each task (batchBeforeMerge)', () => {
+  const two = [
+    { id: 'A-1', branch: 'queue/A-1', tip: 'a1', files: ['src/a.js'] },
+    { id: 'B-1', branch: 'queue/B-1', tip: 'b1', files: ['src/b.js'] },
+  ];
+  const input = (o: { input?: string }) => JSON.parse(String(o.input ?? '{}'));
+
+  it('a required hook that fails stops its task: it leaves the batch with the hook\'s reason, the other stays', () => {
+    const { root, folder } = project();
+    const seen: string[] = [];
+    const run = (o: { input?: string }) => {
+      const id = input(o).task?.id;
+      seen.push(id);
+      return id === 'A-1'
+        ? { ok: false, exit: 2, timedOut: false, durationSec: 0.1, tail: ['red'], stdout: '' }
+        : { ok: true, exit: 0, timedOut: false, durationSec: 0.1, tail: [], stdout: '{}\n' };
+    };
+    const r = LC.batchBeforeMerge(two, { cfg: cfgOf('before.merge', { required: true }), root, folder, run, log: () => undefined });
+    expect(seen).toEqual(['A-1', 'B-1']);
+    expect(r.keep.map((c: { id: string }) => c.id)).toEqual(['B-1']);
+    expect(r.stopped).toHaveLength(1);
+    expect(r.stopped[0].id).toBe('A-1');
+    expect(r.stopped[0].reason).toMatch(/USER HOOK: your hook node \.ravenseat\/hooks\/x\.mjs did not answer \(crashed, exit 2; required is true\)/);
+  });
+
+  it('a block stops the task too; a failing hook with required false only warns and the task stays', () => {
+    const { root, folder } = project();
+    const blocked = LC.batchBeforeMerge(two, { cfg: cfgOf('before.merge'), root, folder, run: answering({ block: 'freeze' }), log: () => undefined });
+    expect(blocked.keep).toEqual([]);
+    expect(blocked.stopped.map((s: { id: string }) => s.id)).toEqual(['A-1', 'B-1']);
+    const warned: string[] = [];
+    const soft = LC.batchBeforeMerge(two, { cfg: cfgOf('before.merge'), root, folder, run: () => ({ ok: false, exit: 1, timedOut: false, durationSec: 0, tail: [], stdout: '' }), log: (l: string) => warned.push(l) });
+    expect(soft.keep).toEqual(two);
+    expect(soft.stopped).toEqual([]);
+    expect(warned.filter((l) => l.startsWith('WARNING'))).toHaveLength(2);
+  });
+
+  it('no before.merge hook: the batch is unchanged and no hook runs', () => {
+    let ran = 0;
+    const r = LC.batchBeforeMerge(two, { cfg: { baseBranch: 'main' }, run: () => (ran++, answering({})()) });
+    expect(r.keep).toBe(two);
+    expect(ran).toBe(0);
+  });
+});
