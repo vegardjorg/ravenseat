@@ -309,6 +309,55 @@ describe('queue.mjs: add/edit reject, state/show give notices, resolve writes th
     expect(q.resolutions?.['SETTINGS-CUT-B']?.answer).toBe('Keep it');
   });
 
+  // RESOLVE-SAID-1 (FR-83, FR-87): the owner line is a value, recorded on the resolution, never a second question id.
+  describe('resolve --owner-said (RESOLVE-SAID-1)', () => {
+    type Res = Record<string, { answer?: string; by?: string; owner_said?: string }>;
+    const seedTwo = () =>
+      seedQueue(folder, {
+        extra: {
+          question: {
+            'Q-SAID': { type: 'question', text: 'Grant the files?', choices: ['Yes', 'No'], added_at: T1 },
+            'Q-OTHER': { type: 'question', text: 'Another one?', choices: ['Yes', 'No'], added_at: T1 },
+          },
+        },
+      });
+
+    it('resolve <id> --choice 2 --by owner --owner-said "text" resolves exactly that id and records the owner line', () => {
+      seedTwo();
+      const r = run(['resolve', 'Q-SAID', '--choice', '2', '--by', 'owner', '--owner-said', 'text']);
+      expect(r.code, r.error).toBe(0);
+      expect(r.out).toMatch(/^Resolved: Q-SAID \(choice: No\)$/m);
+      const res = (readQueue() as Queue & { resolutions?: Res }).resolutions ?? {};
+      expect(Object.keys(res)).toEqual(['Q-SAID']);
+      expect(res['Q-SAID']).toMatchObject({ answer: 'No', by: 'owner', owner_said: 'text' });
+    });
+
+    it('an owner line that looks like a question id is still the line, never a second id', () => {
+      seedTwo();
+      const r = run(['resolve', 'Q-SAID', '--choice', '1', '--by', 'owner', '--owner-said', 'Q-OTHER']);
+      expect(r.code, r.error).toBe(0);
+      const res = (readQueue() as Queue & { resolutions?: Res }).resolutions ?? {};
+      expect(Object.keys(res)).toEqual(['Q-SAID']);
+      expect(res['Q-SAID']?.owner_said).toBe('Q-OTHER');
+    });
+
+    it('a stray unquoted word is refused with the flag it probably belonged to; nothing is resolved', () => {
+      seedTwo();
+      const r = run(['resolve', 'Q-SAID', '--choice', '1', '--by', 'owner', '--answer', 'keep', 'it, owner said so']);
+      expect(r.code).toBe(1);
+      expect(r.error).toMatch(/"it, owner said so" is not a question id/);
+      expect(r.error).toMatch(/--answer/);
+      expect((readQueue() as Queue & { resolutions?: Res }).resolutions ?? {}).toEqual({});
+    });
+
+    it('without --by owner no owner line is recorded', () => {
+      seedTwo();
+      const r = run(['resolve', 'Q-SAID', '--choice', '1', '--by', 'orchestrator', '--owner-said', 'text']);
+      expect(r.code, r.error).toBe(0);
+      expect((readQueue() as Queue & { resolutions?: Res }).resolutions?.['Q-SAID']?.owner_said).toBeUndefined();
+    });
+  });
+
   // TOKEN-14 (lib/showArgs.js; the rules in lib/__tests__/showArgs.test.ts): the CLI smoke for show's flag check and filter.
   it('show --full --grep x exits 2 with one line; show --filter TOKEN prints only the matching rows', () => {
     seedQueue(folder, { tasks: [up('TOKEN-14'), up('TOKEN-8'), up('OTHER-1')] });

@@ -14,6 +14,9 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - Under autonomy safe or full, the pulse merges one clean ready-to-merge task by itself (green proof on its tip, no open review or wiring item, no merge hold) instead of waking you to type the merge; `ravenseat autonomy` counts these merges.
 - Under autonomy safe or full, the pulse prepares the fix round of a task back from a park with a conflict (budget left, a free slot, no hard conflict) and wakes the session once with a START REENTRY FIX line; a prepared round no agent takes goes back to waiting after its reservation time.
 
+### Fixed
+- `resolve --by owner --owner-said "..."` keeps the owner's line on the answer, and an unquoted word that is no question id is refused with the flag it belonged to.
+
 ## 0.31.0 (2026-12-16)
 
 **Nothing that waits without an agent holds the queue any more: the pulse parks idle review tasks to free slots, takes back files whose holder is done, and a parked task comes back up to date with the base. One proof per push (a green CI run is enough), a merge-only hold while a push is tested, a plain "yes" answers the question before it, one park engine that checks who holds a file before a park ends, and fewer settings.**
