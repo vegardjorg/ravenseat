@@ -45,6 +45,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - Away nights no longer open a dialog for a timed-out push guard check or an AskUserQuestion, a busy away.json keeps its last value, and a nightly `--until 08:00` loop runs again on night 2.
 - The pulse names an open continue round instead of calling the task idle, an abandoned new round frees its review slot after the configured reservation time, a re-entry conflict clears once fixed after an auto park, and parks left on done or cancelled tasks no longer cost a queue copy every pulse.
 - The track end check now covers fix rounds, counts only an end line at a line start, and the track context guard skips API error rows and reads a short transcript tail first.
+- A review finding shared by two reviewers keeps the highest severity, and a green delta review closes it only when every reviewer that raised it agrees; the delta package now lists open findings instead of "no findings".
 
 ### Hardened
 - Add and edit refuse a dependency on a parked task (or a chain to one) unless --reason says why, the fill diagnosis names such waits as blockers, and park lists the tasks that now wait on it.
