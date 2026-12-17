@@ -546,7 +546,7 @@ export function autoUnblockStep(queue, { heldIds, gone = null, gateWaiting = [],
   }
 }
 
-function jammedFor(queue, state, { heldIds, found }) {
+function jammedFor(queue, state, { heldIds, found, reviewRows = null }) {
   try {
     const busy = busyIds();
     return require('./lib/pulseJammed.js').jammedItems(queue, {
@@ -554,7 +554,7 @@ function jammedFor(queue, state, { heldIds, found }) {
       startable: state.startable,
       heldIds,
       busy,
-      unreceived: new Set((found ?? []).map((d) => d.id)),
+      unreceived: new Set((found ?? []).map((d) => d.id)), reviewRows,
       cli: CLI,
       // HF-FLOW-A: a holder whose next step is a merge is a display line while merges are held (no wake for an exit 15).
       mergeHeld: !!L.mergeHoldOf(queue),
@@ -2220,7 +2220,7 @@ export function cmdPulseCheck() {
   const live = reentryAuto.changed ? read() : afterHold;
   const startState = {};
   const starts = startItems(live, scratch, startState);
-  const jammed = jammedFor(live, startState, { heldIds, found });
+  const jammed = jammedFor(live, startState, { heldIds, found, reviewRows: log.rows });
   // HF-FLOW-A: while merges are held an IDLE line (its next step a merge that exits 15) is a display line, no wake.
   const RI = require('./lib/reviewIdle.js');
   const idleShown = [];
