@@ -1341,12 +1341,10 @@ function lineNamesCall(text, call, { question = false } = {}) {
 
 /**
  * HF-FLOW-C: the short bare assents (the whole line, case-insensitive, end punctuation dropped). A fixed small list:
- * anything longer or with other words keeps lineNamesCall's rules.
+ * anything longer or with other words keeps lineNamesCall's rules. LANG-WORDS-1 (owner 17.12): English only; a yes in
+ * another language is no fast-path assent and takes the --reading path (the orchestrator states its reading).
  */
-const BARE_ASSENTS = new Set([
-  'yes', 'yes please', 'yep', 'yeah', 'ok', 'okay', 'sure', 'agreed', 'go ahead', 'do it', 'as recommended',
-  'ja', 'ja takk', 'jepp', 'jo', 'greit', 'enig', 'kjør', 'kjør på', 'gjør det', 'som anbefalt',
-]);
+const BARE_ASSENTS = new Set(['yes', 'yes please', 'yep', 'yeah', 'ok', 'okay', 'sure', 'agreed', 'go ahead', 'do it', 'as recommended']);
 
 /** HF-FLOW-C: true when the owner line is one bare assent and nothing else. */
 function isBareAssent(text) {
@@ -1378,7 +1376,7 @@ function ownWords(text) {
 }
 
 /**
- * HF-FLOW-C (owner 16.12): a bare assent ("yes", "ja", "som anbefalt") names the ids of the call only when the
+ * HF-FLOW-C (owner 16.12): a bare assent ("yes", "ok", "as recommended") names the ids of the call only when the
  * assistant's last text before that owner line (line.asked, read from the transcript by ownerAnswerOf, never from the
  * call) is a question ("?") that names exactly the call's ids: every id of the call, and no other id. The call needs at
  * least one readable id, and the verbs rule of lineNamesCall holds on that text. Anything else is false (fail closed).
@@ -1420,21 +1418,28 @@ const wordsOf = (text) =>
     .split(/[^\p{L}\p{N}_.-]+/u)
     .flatMap(idWords);
 
+// LANG-WORDS-1 (owner 17.12): the loose assent lists below are English only; other languages take the --reading path.
 /** OWNER-YES-1: the assent heads (word sequences, longest first) a loose assent line starts with. */
 const ASSENT_HEADS = [
-  ['as', 'recommended'], ['as', 'recommend'], ['som', 'anbefalt'], ['go', 'ahead'], ['do', 'it'], ['gjør', 'det'],
-  ['kjør', 'på'], ['yes'], ['yep'], ['yeah'], ['ok'], ['okay'], ['sure'], ['agreed'], ['ja'], ['jepp'], ['jo'], ['greit'],
-  ['enig'], ['kjør'], ['approve'], ['approved'], ['godkjenn'], ['godkjent'], ['go'],
+  ['as', 'recommended'], ['as', 'recommend'], ['go', 'ahead'], ['do', 'it'], ['yes'], ['yep'], ['yeah'], ['ok'], ['okay'],
+  ['sure'], ['agreed'], ['approve'], ['approved'], ['go'],
 ];
 /** OWNER-YES-1: an assent head that is a command word: the line then covers only that command. */
-const HEAD_VERBS = { approve: 'approve', approved: 'approve', godkjenn: 'approve', godkjent: 'approve' };
+const HEAD_VERBS = { approve: 'approve', approved: 'approve' };
 /** OWNER-YES-1: filler after the head ("to both", "on all", "on 2 questions", "please"). */
 const ASSENT_FILLER = new Set([
   'to', 'on', 'for', 'of', 'the', 'them', 'and', 'all', 'please', 'question', 'questions', 'point', 'points', 'item', 'items',
-  'til', 'på', 'de', 'dem', 'og', 'alle', 'takk', 'spørsmål', 'spørsmålene', 'punkt', 'punkter', 'punktene', 'både',
 ]);
-/** OWNER-YES-1: count words ("both" is two); English "to" stays filler, so the Norwegian "to" (two) is not read. */
-const ASSENT_COUNTS = { both: 2, begge: 2, two: 2, three: 3, tre: 3, four: 4, fire: 4, five: 5, fem: 5 };
+/** OWNER-YES-1: count words ("both" is two). */
+const ASSENT_COUNTS = { both: 2, two: 2, three: 3, four: 4, five: 5 };
+/** LANG-WORDS-1: the assent word lists, read-only copies for the tests. */
+const ASSENT_WORDS = Object.freeze({
+  bare: [...BARE_ASSENTS],
+  heads: ASSENT_HEADS.map((h) => [...h]),
+  headVerbs: { ...HEAD_VERBS },
+  filler: [...ASSENT_FILLER],
+  counts: { ...ASSENT_COUNTS },
+});
 
 /**
  * OWNER-YES-1: a loose assent line: a known head plus only filler, head words and counts. Gives { count, verb } (count
@@ -1508,24 +1513,9 @@ function looseAssentNamesCall(line, call) {
 // the orchestrator's call, stated in --reading and kept in the change log next to the line; the code keeps only the
 // sure checks (the newest line, one use per call) and the id match as a fast path.
 
-/** OWNER-YES-1: the decision words that make a newer owner message an answer of its own ("no", "wait", "decline"). */
-const NEWER_DECIDES = new Set([
-  'no', 'not', 'nei', 'ikke', 'wait', 'vent', 'venter', 'hold', 'decline', 'avslå', 'stop', 'stopp', 'cancel', 'avbryt',
-  'never', 'aldri', 'don', 'dont', 'drop', 'park', 'reject', 'skip',
-]);
-
-/**
- * OWNER-YES-1 (loose): true when a newer owner message may answer differently about the call: it names one of the call's
- * ids, or it holds a decision word ("no", "wait", "decline") anywhere (fail closed: "no, wait" names no id but may mean
- * it). A follow-up question with neither keeps the older line usable.
- */
-function newerDecides(texts, call) {
-  const ids = callIds(call).ids;
-  return texts.some((t) => {
-    const words = wordsOf(t);
-    return words.some((w) => NEWER_DECIDES.has(w)) || ids.some((id) => words.includes(id));
-  });
-}
+// LANG-WORDS-1 (owner 17.12): the decision word list (NEWER_DECIDES, newerDecides) is gone. Any newer owner chat message,
+// in any language, ends reuse of an older loose yes: the older line no longer passes a call on a bare assent. A line or
+// a --reading that names the call still passes on any owner line of the 30-minute window (LOCK-GUARD-1 item 2).
 
 /**
  * OWNER-LINE-3: the hidden row approvals.ownerLine: 'ask' (the dialog, as before) or 'strict' (any other value).
@@ -2354,18 +2344,7 @@ function findingOf(
         line = newest;
         cur = said(newest.text);
         matches = recordedOwnerAnswer(cur, o, line.text, protectedPaths, grantDialog);
-        // OWNER-YES-1 (loose): an older owner line, at most 30 min old, stays usable for a bare assent when no newer
-        // owner message names its ids or holds a decision word (newerDecides). The spent rules below hold for it too.
-        if (!matches && loose && newest.loose?.earlier?.length) {
-          const older = newest.loose.earlier.find(
-            (e) => Array.isArray(e.later) && recordedOwnerAnswer(said(e.text), o, e.text, protectedPaths, grantDialog) && !newerDecides(e.later, call),
-          );
-          if (older) {
-            line = asLine(older);
-            cur = said(older.text);
-            matches = true;
-          }
-        }
+        // LANG-WORDS-1: no older line for a bare assent: every older line has a newer owner message after it.
       }
       // HF-FLOW-C: a bare assent names the ids of the question it answers (assentNamesCall). It passes ONE call: its
       // spend key is the owner message alone, so a second call on the same "yes" is spent.
@@ -2877,7 +2856,7 @@ function ownerAnswerOf(jsonlText, { now = Date.now() } = {}) {
   for (let i = lines.length - 2; i >= 0; i -= 1) {
     const l = lines[i];
     if (!Number.isFinite(l.at) || !Number.isFinite(now) || now - l.at > ASSENT_KEEP_MS || l.at > now) break;
-    earlier.push({ text: l.text, key: l.key, ...(l.asked ? { asked: l.asked } : {}), looseAsked: l.looseAsked, later: lines.slice(i + 1).map((x) => x.text) });
+    earlier.push({ text: l.text, key: l.key, ...(l.asked ? { asked: l.asked } : {}), looseAsked: l.looseAsked });
   }
   const looseAsked = newest && newest.key === key ? newest.looseAsked : null;
   if (looseAsked || earlier.length) out.loose = { asked: looseAsked, earlier };
@@ -3754,6 +3733,7 @@ module.exports = {
   readingNamesGrant,
   settleOwnerSpends,
   looseAssentOf,
+  ASSENT_WORDS,
   questionPart,
   ASSENT_KEEP_MS,
   SPENT_DIR,

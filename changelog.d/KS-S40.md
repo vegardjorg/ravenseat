@@ -1,0 +1,1 @@
+Changed: owner answers and stop words are read in English only; a yes in another language goes through the orchestrator's stated reading, any newer owner message ends reuse of an older short yes, and the owner-first note asks the model to read a stop or wait in any language.

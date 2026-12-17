@@ -1,5 +1,5 @@
 // =============================================================
-// ownerAssent.test.ts: HF-FLOW-C (owner 16.12). A bare owner assent ("yes", "ja", "som anbefalt") passes one owner
+// ownerAssent.test.ts: HF-FLOW-C (owner 16.12). A bare owner assent ("yes", "ok", "as recommended") passes one owner
 // call when the main session's last text before it asked about exactly the call's ids. Hand-backs, notifications and
 // later text never count as the question. LOCK-GUARD-1 (owner 17.12): a line that answers nothing no longer denies the
 // call; it runs with an OWNER LINE note, and a fresh line has no one-use rule for a local reversible call.
@@ -61,12 +61,42 @@ describe('HF-FLOW-C: a bare assent answers the question right before it', () => 
     });
   });
 
-  it('the Norwegian and short forms pass, case and end punctuation aside', () => {
-    for (const [said, n] of [['Som anbefalt.', 1], ['ja', 2], ['OK!', 3], ['as recommended', 4], ['kjør på', 5]] as const)
+  it('the English short forms pass, case and end punctuation aside', () => {
+    for (const [said, n] of [['Yes.', 1], ['ok', 2], ['OK!', 3], ['as recommended', 4], ['go ahead', 5]] as const)
       withDir((dir) => {
-        transcript(dir, [assistant('Skal jeg godkjenne T-12?'), owner(said, `u-${n}`)]);
+        transcript(dir, [assistant('Approve T-12?'), owner(said, `u-${n}`)]);
         expect(AA.overrideFinding(approve('T-12', said), wired(dir)), said).toBeNull();
       });
+  });
+
+  it('LANG-WORDS-1: a yes in another language is no bare assent: it runs with the note that names --reading', () => {
+    for (const [said, n] of [['ja', 1], ['Som anbefalt.', 2], ['kjør på', 3], ['jepp', 4]] as const)
+      withDir((dir) => {
+        transcript(dir, [assistant('Approve T-12?'), owner(said, `u-${n}`)]);
+        AA.takeOwnerLineNotes();
+        expect(AA.overrideFinding(approve('T-12', said), wired(dir))?.decision ?? 'none', said).not.toMatch(/deny|ask/);
+        const note = AA.takeOwnerLineNotes().join('\n');
+        expect(note, said).toMatch(/OWNER LINE \(note\)/);
+        expect(note, said).toContain('--reading');
+      });
+  });
+
+  it('LANG-WORDS-1: the assent word lists hold English words only', () => {
+    const NORWEGIAN = ['ja', 'takk', 'jepp', 'jo', 'greit', 'enig', 'kjør', 'gjør', 'det', 'som', 'anbefalt', 'godkjenn', 'godkjent',
+      'til', 'på', 'de', 'dem', 'og', 'alle', 'spørsmål', 'punkt', 'begge', 'tre', 'fire', 'fem'];
+    const L = AA.ASSENT_WORDS;
+    const words = [
+      ...L.bare.flatMap((p: string) => p.split(' ')),
+      ...L.heads.flat(),
+      ...Object.keys(L.headVerbs),
+      ...L.filler,
+      ...Object.keys(L.counts),
+    ];
+    expect(words.length).toBeGreaterThan(20);
+    for (const w of words) {
+      expect(w, w).toMatch(/^[a-z]+$/);
+      expect(NORWEGIAN, w).not.toContain(w);
+    }
   });
 
   it('tool results between the question and the answer keep it; text blocks of one message are read together', () => {
@@ -77,12 +107,12 @@ describe('HF-FLOW-C: a bare assent answers the question right before it', () => 
         toolResult('ok'),
         assistant('T-12 is next.', 'm-2'),
         assistant('Approve T-12?', 'm-2'),
-        owner('ja', 'u-1'),
+        owner('yes', 'u-1'),
       ]);
-      expect(AA.ownerAnswerOf([assistant('T-12 is next.', 'm-2'), assistant('Approve T-12?', 'm-2'), owner('ja', 'u-1')].join('\n')).asked).toBe(
+      expect(AA.ownerAnswerOf([assistant('T-12 is next.', 'm-2'), assistant('Approve T-12?', 'm-2'), owner('yes', 'u-1')].join('\n')).asked).toBe(
         'T-12 is next.\nApprove T-12?',
       );
-      expect(AA.overrideFinding(approve('T-12', 'ja'), wired(dir))).toBeNull();
+      expect(AA.overrideFinding(approve('T-12', 'yes'), wired(dir))).toBeNull();
     });
   });
 
