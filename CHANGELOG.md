@@ -65,6 +65,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - `edit --json` from a track worktree can no longer set the owner stamp, fix-round record, review items, wiring, blockers or park state, and a `--json` value that is not an object is refused with a clear line.
 - The push guard now reads a git, deploy or migration command written with capital letters (GIT, Vercel, Supabase) as the same command, and a main session started with --agent gets the usual base push questions.
 - Merge --batch sends a task that raises a ratchet baseline to a solo merge, takes over a batch lock held by a reused pid, releases its run lock on exit, and retries a fast-forward blocked by a busy index.
+- `merge` reads its flags once, so a flag hidden as another flag's value no longer gets past the merge hold, and `merge --batch --dry` is refused instead of merging; `review-item --batch` and `--defer-all-L` now expand a bare file name in a finding to its full repo path, or leave it out of the task's files, so one loose path no longer blocks the other findings.
 
 ## 0.31.0 (2026-12-16)
 

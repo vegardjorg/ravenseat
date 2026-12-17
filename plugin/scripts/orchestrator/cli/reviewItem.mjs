@@ -59,6 +59,7 @@ import { taskAgents } from './tracks.mjs';
 import { trackBranchHere } from './taskEdit.mjs';
 
 const RI = require('./lib/reviewItems.js');
+const RP = require('./lib/reviewItemPaths.js');
 const QA = require('./lib/queueArchive.js');
 /** The cap of the queue.mjs add child (LH-T6). */
 const CHILD_TIMEOUT_MS = 120_000;
@@ -275,12 +276,14 @@ function toBatch(id, keys) {
     // picked again (nextBatchId wants every id in the queue and the archive).
     target = RI.nextBatchId(o0, [...q0.tasks.map((x) => x.id), ...QA.archivedIds(q0)]);
     // IN-10b #48: the new task owns the items' files, except one another active task owns (named, the owner decides).
-    const plan = own ? RI.ownedPlan({ id: target, status: 'waiting', owned_files: [] }, items0, q0.tasks, id) : null;
-    if (plan) warnings = RI.ownedLines(target, plan, CLI);
+    // DEFER-PATH-RESOLVE-1: a bare or short finding path gets its one repo path, or stays out of owned_files.
+    const paths = RP.resolveItems(items0, baseFiles());
+    const plan = own ? RI.ownedPlan({ id: target, status: 'waiting', owned_files: [] }, paths.owned, q0.tasks, id) : null;
+    if (plan) warnings = [...paths.notes, ...RI.ownedLines(target, plan, CLI)];
     const r = addTask(
       RI.batchTask({
         source: o0,
-        items: items0,
+        items: paths.text,
         id: target,
         lite: LM.isLite(CONFIG),
         ...(plan ? { owned: plan.add } : {}),
@@ -324,9 +327,23 @@ function toBatch(id, keys) {
  * returns the warning lines for the files left out (owned by another active task, or the task has started).
  */
 function ownItemFiles(t, items, tasks, source) {
-  const plan = RI.ownedPlan(t, items, tasks, source);
+  // DEFER-PATH-RESOLVE-1: the findings' files as repo paths first (lib/reviewItemPaths.js).
+  const paths = RP.resolveItems(items, baseFiles());
+  const plan = RI.ownedPlan(t, paths.owned, tasks, source);
   if (plan.add.length) t.owned_files = [...(Array.isArray(t.owned_files) ? t.owned_files : []), ...plan.add];
-  return RI.ownedLines(t.id, plan, CLI);
+  return [...paths.notes, ...RI.ownedLines(t.id, plan, CLI)];
+}
+
+let baseFilesMemo;
+/**
+ * DEFER-PATH-RESOLVE-1: the base branch's files (git ls-tree, once per process), or null when git cannot list them; then
+ * the findings' files go on as given (never a guess).
+ */
+function baseFiles() {
+  if (baseFilesMemo !== undefined) return baseFilesMemo;
+  const out = BASE ? git(['ls-tree', '-r', '--name-only', `refs/heads/${BASE}`]) : null;
+  baseFilesMemo = typeof out === 'string' && out ? out.split(/\r?\n/).filter(Boolean) : null;
+  return baseFilesMemo;
 }
 
 /** `ravenseat review-item <task>`: the items, open first, with the commands for the open ones. */

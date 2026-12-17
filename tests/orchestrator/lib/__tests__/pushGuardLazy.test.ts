@@ -32,28 +32,53 @@ type Who = 'track' | 'reviewer' | 'main';
 const who = (w: Who) => (w === 'main' ? {} : { agent_type: `ravenseat:${w}`, agent_id: `a-${w}` });
 
 /** decideShell for one line, with counting stand-ins for git, the agent types and the environment file. */
-function decide(command: string, w: Who, { tool = 'Bash', branch = 'queue/PG-LAZY' } = {}) {
-  const calls = { git: [] as string[][], types: 0, environment: 0, budget: [] as string[] };
+function decide(
+  command: string,
+  w: Who,
+  {
+    tool = 'Bash',
+    branch = 'queue/PG-LAZY',
+    migrations = undefined as Record<string, unknown> | undefined,
+    environment = null as string | null,
+    // KS-S38: a knownPackage stand-in that spends the run's budget (as its git spawns can): git answers null after it.
+    spendingPackage = false,
+  } = {},
+) {
+  const calls = { git: [] as string[][], types: 0, environment: 0, budget: [] as string[], packages: 0, late: [] as string[][] };
+  let spent = false;
   const p = HK.read({ ...who(w), tool_name: tool, tool_input: { command }, cwd: root });
   const r = decideShell(p, {
-    k: { baseBranch: 'main', branchPrefix: 'queue/', root, controlFiles: { guard: true }, guards: {} },
+    k: { baseBranch: 'main', branchPrefix: 'queue/', root, controlFiles: { guard: true }, guards: {}, ...(migrations ? { migrations } : {}) },
     guardedTypes: () => {
       calls.types++;
       return GUARDED_TYPES;
     },
     git: (_cwd: string, args: string[]) => {
       calls.git.push(args);
+      if (spent) {
+        calls.late.push(args);
+        return null;
+      }
       if (args.includes('--abbrev-ref')) return branch;
       if (args.includes('--show-toplevel')) return root;
       return null;
     },
+    ...(spendingPackage
+      ? {
+          knownPackage: () => {
+            calls.packages++;
+            spent = true;
+            return () => true;
+          },
+        }
+      : {}),
     budgetDue: (step: string) => calls.budget.push(step),
     dataFolder: () => root,
     configFile: () => configFile,
     env: { ...process.env, QUEUE_ROOT: root, QUEUE_CONFIG: configFile, QUEUE_FOLDER: root },
     readEnvironment: () => {
       calls.environment++;
-      return null;
+      return spent ? null : environment;
     },
     logSecretRead: () => undefined,
   });
@@ -121,5 +146,51 @@ describe('a rule that needs a git fact still gets it', () => {
   it('a reviewer agent reads the agent types once; a track agent never needs them', () => {
     expect(decide(`${GIT} status`, 'reviewer').calls.types).toBe(1);
     expect(decide(`${GIT} status`, 'track').calls.types).toBe(0);
+  });
+});
+
+// KS-S38 (cicd-RV64, review security L1): the lazy environment getter feeds the migration-push environment rule.
+describe('the environment file through decideShell (the migration push rule)', () => {
+  const MIGRATIONS = { pushCommand: 'supabase db push', environmentFile: 'supabase/.temp/project-ref', allowedEnvironment: ['dev-ref'] };
+  const line = 'supabase db push';
+  it('a migration push to an environment outside the allowed list is denied, read once', () => {
+    const r = decide(line, 'main', { migrations: MIGRATIONS, environment: 'prod-ref' });
+    expect(r.decision).toBe('deny');
+    expect(r.calls.environment).toBe(1);
+  });
+  it('the allowed environment is not denied by the rule', () => {
+    expect(decide(line, 'main', { migrations: MIGRATIONS, environment: 'dev-ref' }).decision).not.toBe('deny');
+  });
+  it('a line that is no migration push never reads the environment file', () => {
+    expect(decide(`${GIT} status`, 'main', { migrations: MIGRATIONS, environment: 'prod-ref' }).calls.environment).toBe(0);
+  });
+});
+
+// KS-S38 (cicd-RV64, review gap M2 and reviewer L1): the same decision as the eager reads before PUSHGUARD-LAZY-1. The
+// worry: the lazy getters run inside assess, maybe after a callback for an earlier part of the line spent the run's
+// budget (knownPackage's git spawns), so a read that used to succeed would be skipped. Each row: the decision with a
+// knownPackage that spends the budget equals the one without (a track's push is denied before any branch read; a track's
+// add reads the branch before the npx check; the migration rule's environment likewise).
+describe('differential: a budget spent inside assess changes no decision', () => {
+  const rows: [string, string, Who, Record<string, unknown>][] = [
+    ['a track add after an npx part, on its own branch', `npx vitest run x && ravenseat add --file t.json`, 'track', {}],
+    ['a track add after an npx part, off its branch', `npx vitest run x && ravenseat add --file t.json`, 'track', { branch: 'main' }],
+    ['a track push after an npx part', `npx vitest run x && ${GIT} ${PUSH} origin queue/PG-LAZY`, 'track', {}],
+  ];
+  it.each(rows)('%s', (_name, line, w, opts) => {
+    const plain = decide(line, w, opts);
+    const spending = decide(line, w, { ...opts, spendingPackage: true });
+    expect(spending.calls.packages).toBeGreaterThan(0);
+    expect(spending.decision).toBe(plain.decision);
+    // a branch read, when a rule makes one, comes before the budget is spent (the add rule reads it before the npx check)
+    expect(spending.calls.late.filter((a) => a.includes('--abbrev-ref'))).toEqual([]);
+  });
+  it('the migration push reads the environment before a spending callback', () => {
+    const MIGRATIONS = { pushCommand: 'supabase db push', environmentFile: 'f', allowedEnvironment: ['dev-ref'] };
+    const line = `npx vitest run x && supabase db push`;
+    const plain = decide(line, 'track', { migrations: MIGRATIONS, environment: 'prod-ref' });
+    const spending = decide(line, 'track', { migrations: MIGRATIONS, environment: 'prod-ref', spendingPackage: true });
+    expect(spending.decision).toBe(plain.decision);
+    expect(spending.calls.late.filter((a) => a.includes('--show-toplevel'))).toEqual([]);
   });
 });

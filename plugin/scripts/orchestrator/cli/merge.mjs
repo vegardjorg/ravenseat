@@ -52,6 +52,7 @@ import { afterMerge, tidyAfterMerge } from './merge/afterMerge.mjs';
 import { GE_MODE, stopOnDrift, trackGates } from './merge/evidence.mjs';
 import { containsCommit, gitPathOf, ML, takeMergeLock } from './merge/lock.mjs';
 import * as BLOCKS from './merge/blocks.mjs';
+import { parseMergeArgs, unknownFlagLine } from './merge/mergeFlags.mjs';
 
 const BM = require('./lib/batchMerge.js');
 const RH = require('./lib/logic/reviewHold.js');
@@ -74,17 +75,21 @@ export async function cmdMerge() {
   // in one call. The steps, the stop rules and the environment check are in queueLogic (mergePlan, executeMerge, environmentCheck); here is only
   // the I/O. With --resume: the steps after the merge that have not run yet (the merge state, lib/mergeLock.js). ----
   // --batch (BM-2): several review-ready tasks with one gate run (cmdMergeBatch below, the rules in lib/batchMerge.js).
-  if (a.includes('--auto-batch-run')) return (await import('./pulseCheck.mjs')).cmdAutoBatchRun(); // AUTO-BATCH: the pulse's own run, under queueWork merge
+  if (a[1] === '--auto-batch-run') return (await import('./pulseCheck.mjs')).cmdAutoBatchRun(); // AUTO-BATCH: the pulse's own run, under queueWork merge
+  // KS-S38 (cicd-RV65): one parse of the flags (merge/mergeFlags.mjs parseMergeArgs) decides the refusal, the hold and the
+  // route, so a flag hidden as a flag value (`--by --plan`) or one the mode does not read (`--batch --dry`) never runs.
+  const parsed = parseMergeArgs(a.slice(1));
+  if (parsed.bad.length) die(unknownFlagLine(parsed.bad, { cli: CLI, batch: parsed.batch }));
   // MERGE-HOLD-1: while a push is tested (pause --merges) no merge starts: one MERGE HOLD line and exit 15 (held, not a
-  // failure). A cut-off merge's --resume finishes what already started, and --plan only reads, so both pass.
-  if (!a.includes('--resume') && !a.includes('--plan')) {
+  // failure). A cut-off merge's --resume finishes what already started, and a batch --plan only reads, so both pass.
+  if (!parsed.holdExempt) {
     const held = L.mergeHoldGuard(read(), CLI);
     if (held) {
       console.log(held.message);
       process.exit(held.code);
     }
   }
-  if (a.includes('--batch')) return cmdMergeBatch();
+  if (parsed.batch) return cmdMergeBatch();
   const checked = await mergeChecks();
   if (!checked) return;
   const ran = await mergeSteps(checked);
