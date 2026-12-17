@@ -15,6 +15,7 @@ import path from 'node:path';
 import { createRequire } from 'node:module';
 import { cleanEnv, runNode } from '../../__tests__/helpers/runNode';
 import { seedQueue } from '../../__tests__/helpers/seedQueue';
+import { newPathsThatExist, nextFreeId, takenIdHints } from '../../../../plugin/scripts/orchestrator/cli/add.mjs';
 
 const require = createRequire(import.meta.url);
 const OFA = require('../../../../plugin/scripts/orchestrator/lib/ownedFilesAdd.js');
@@ -475,5 +476,52 @@ describe('queue.mjs (a temporary queue)', () => {
     expect(third.code).toBe(1);
     expect(third.out).toMatch(/only to its own task \(this worktree is queue\/batch-x\)/);
     expect(p.read().tasks.map((x) => x.owned_files)).toEqual([['src/x1.js'], ['src/x2.js'], []]);
+  });
+});
+
+// FIXUSER-7 (FR-71, FR-87): pure rules of cli/add.mjs, no process. FR-67 (a missing owned path that is not marked new)
+// is already a WARNING at add from lib/startChecks.js ownedPathLines (PLAN-1/OWN-1), so it is not repeated here.
+describe('add: a "(new)" path that exists, and the next free id (FIXUSER-7)', () => {
+  const tracked = ['plugin/scripts/orchestrator/lib/timeLogArchive.js', 'plugin/scripts/orchestrator/cli/add.mjs', 'tests/a/b.test.ts', 'README.md'];
+
+  it('refuses a "(new)" path in backticks or with "(new file)" that exists, naming it', () => {
+    const e1 = newPathsThatExist([{ id: 'T-1', mission: 'Write `plugin/scripts/orchestrator/cli/add.mjs` (new).' }], { tracked });
+    expect(e1).toHaveLength(1);
+    expect(e1[0]).toContain('plugin/scripts/orchestrator/cli/add.mjs');
+    const e2 = newPathsThatExist([{ id: 'T-2', mission: 'tests/a/b.test.ts (new file) holds the tests.' }], { tracked });
+    expect(e2).toHaveLength(1);
+  });
+
+  it('refuses a short "(new)" path whose full path exists, naming the existing path', () => {
+    const e = newPathsThatExist([{ id: 'TIMES-ROTATE-1', mission: 'Create lib/timeLogArchive.js (new) for the rotation.' }], { tracked });
+    expect(e).toHaveLength(1);
+    expect(e[0]).toContain('plugin/scripts/orchestrator/lib/timeLogArchive.js');
+    expect(e[0]).toContain('TIMES-ROTATE-1');
+  });
+
+  it('accepts a full "(new)" path that does not exist, even when another folder has the same name', () => {
+    expect(newPathsThatExist([{ id: 'T-3', mission: 'plugin/scripts/orchestrator/lib/newThing.js (new)' }], { tracked })).toEqual([]);
+    // Starts with a top-level folder of the repo: a full path, so a file of the same name elsewhere is no match.
+    expect(newPathsThatExist([{ id: 'T-4', mission: 'tests/lib/timeLogArchive.js (new)' }], { tracked })).toEqual([]);
+  });
+
+  it('names the next free id with the same prefix, counting queue, archived and same-add ids as taken', () => {
+    const taken = ['FIXUSER-1', 'FIXUSER-7', 'FIXUSER-3', 'OTHER-9'];
+    expect(nextFreeId('FIXUSER-7', taken)).toBe('FIXUSER-8');
+    expect(nextFreeId('FIXUSER-2', [...taken, 'FIXUSER-8'])).toBe('FIXUSER-9');
+    expect(nextFreeId('SETTINGS-CUT-B2', ['SETTINGS-CUT-B2'])).toBe('SETTINGS-CUT-B3');
+    expect(nextFreeId('SETTINGS-CUT-C', ['SETTINGS-CUT-C'])).toBe('SETTINGS-CUT-C-2');
+    expect(nextFreeId('X', ['X', 'X-2', 'x-3'])).toBe('X-4');
+  });
+
+  it('gives one hint line per taken id, archived ids included, and none for a free id', () => {
+    const queue = { tasks: [{ id: 'A-1' }, { id: 'A-2' }], archived: { 'A-3': '2026-12-01 done' } };
+    const lines = takenIdHints([{ id: 'A-1' }, { id: 'A-3' }, { id: 'B-1' }], queue);
+    expect(lines).toHaveLength(2);
+    // Two taken ids never get the same suggestion.
+    expect(lines[0]).toMatch(/A-1.*A-4/);
+    expect(lines[1]).toMatch(/A-3.*A-5/);
+    expect(takenIdHints([{ id: 'B-1' }], queue)).toEqual([]);
+    expect(takenIdHints([{}, null], queue)).toEqual([]);
   });
 });

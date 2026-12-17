@@ -30,6 +30,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - Receive no longer warns CLAUDE SETUP CHANGED when the Claude app syncs its own skills into ~/.claude/skills/synced/; your own skills are still watched.
 - An owner call held back by OWNER FIRST no longer uses up the owner's chat line, so the retry passes without a repeat ask; `plan prioritize-many --set-by owner` passes on the owner's line like the other plan calls.
 - Pulse-check no longer says JAMMED for a task parked in review, a live fix round or reviewers still at work, and a FINDINGS line with `L3` counts three LOW findings.
+- `add` refuses a path marked "(new)" in backticks, as "(new file)" or in short form when the file already exists, naming the existing path, and a taken id now comes with the next free id of the same prefix.
 
 ### Hardened
 - Add and edit refuse a dependency on a parked task (or a chain to one) unless --reason says why, the fill diagnosis names such waits as blockers, and park lists the tasks that now wait on it.
