@@ -14,6 +14,9 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { cleanGitEnv } from './fixtures/gitTemplate';
+import { cleanEnvNoGit } from './helpers/runNode';
+import { seedQueue } from './helpers/seedQueue';
 
 type Task = Record<string, unknown> & { id: string; status: string };
 
@@ -37,8 +40,9 @@ function setup(tasks: { id: string; status: string; file: string; edit: string }
   const scratch = path.join(folder, 'scratch');
   fs.mkdirSync(repo);
   fs.mkdirSync(scratch);
+  const gitEnv = cleanGitEnv();
   const g = (args: string[], cwd = repo) =>
-    execFileSync('git', ['-C', cwd, ...ID, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+    execFileSync('git', ['-C', cwd, ...ID, ...args], { encoding: 'utf8', env: gitEnv, stdio: ['ignore', 'pipe', 'pipe'] }).trim();
   g(['init', '-q', '-b', 'develop']);
   // The orchestrator's own git calls (the sync's commit-tree) carry no -c identity: the repo has one of its own.
   g(['config', 'user.name', 'queue-test']);
@@ -68,34 +72,36 @@ function setup(tasks: { id: string; status: string; file: string; edit: string }
       mission: `Mission ${t.id}.`,
       value: 5,
       content_min: 60,
-      migr_tens: 0,
-      depends_on: [],
-      waiting_on: [],
       owned_files: [t.file],
-      started,
-      branch: `queue/${t.id}`,
-      migr_block: null,
-      scratchpad: scratch,
-      // The marker a lifted park leaves (logic/focus.js markReentry).
-      reentry: { at: new Date(Date.now() - 60_000).toISOString(), by: 'continue' },
     });
   }
-  fs.writeFileSync(path.join(folder, 'queue.json'), JSON.stringify({ created: started, limits: {}, next_migr: 3600, resolved: [], tasks: rows }));
+  seedQueue(folder, {
+    tasks: rows,
+    // The run state no add writes: started on its branch, and the marker a lifted park leaves (logic/focus.js markReentry).
+    after: (queue) => {
+      for (const x of queue.tasks)
+        Object.assign(x, {
+          started,
+          branch: `queue/${x.id}`,
+          migr_block: null,
+          scratchpad: scratch,
+          reentry: { at: new Date(Date.now() - 60_000).toISOString(), by: 'continue' },
+        });
+    },
+  });
   const configFile = path.join(folder, 'queue.config.json');
   fs.writeFileSync(configFile, JSON.stringify({ baseBranch: 'develop', reviewers: { K: ['reviewer'] } }));
   fs.mkdirSync(path.join(folder, 'docs'));
   fs.copyFileSync(path.join(ROOT, 'docs', 'mission-template.md'), path.join(folder, 'docs', 'mission-template.md'));
-  const env = {
-    ...process.env,
+  // No QUEUE_*, RAVENSEAT_* or GIT_* from the machine (helpers/runNode.ts cleanEnvNoGit): only this temporary queue.
+  const env = cleanEnvNoGit({
     QUEUE_FOLDER: folder,
     QUEUE_CONFIG: configFile,
     QUEUE_ROOT: folder,
     QUEUE_GIT: repo,
     QUEUE_TIME_LOG: path.join(folder, 'times.jsonl'),
     QUEUE_TRANSCRIPTS: path.join(folder, 'transcripts'),
-  } as NodeJS.ProcessEnv;
-  delete env.QUEUE_SCRATCHPAD;
-  delete env.QUEUE_SESSION;
+  });
   const run = (...args: string[]) => {
     const r = spawnSync(process.execPath, [path.join(ROOT, 'scripts', 'orchestrator', 'queue.mjs'), ...args], { encoding: 'utf8', env });
     return { code: r.status, out: r.stdout, error: r.stderr };
