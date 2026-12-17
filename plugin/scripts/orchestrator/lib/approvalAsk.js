@@ -491,7 +491,8 @@ function grantDialogOn(value) {
 
 /** GRANT-DIALOG-OPT-1: the line the dialog adds when it asks only because the call grants a protected file. */
 const GRANT_DIALOG_NOTE =
-  'A protected file is granted here, so your chat yes is checked once more in this dialog. To skip this check: ' +
+  'A protected file is granted here, so your chat yes is checked once more in this dialog. A chat line that names the ' +
+  'task id and every granted file, quoted in --owner-said, skips it. To skip this check always: ' +
   `${NAMES.CLI_NAME} settings set approvals.protectedGrantDialog off.`;
 
 /**
@@ -502,6 +503,70 @@ const GRANT_DIALOG_NOTE =
  */
 function grantUnreadable(name, args, extra = []) {
   return grantsProtected(name, args, extra, true);
+}
+
+/**
+ * OWNER-GRANT-LINE-1: the files an edit or add call grants (--add-files, --files, the --json file fields; add --json
+ * tasks too), each as written, or null when they cannot be read. Never throws.
+ */
+function grantFiles(name, args) {
+  try {
+    const files = [];
+    const fromFlags = (list) => {
+      for (const f of EDIT_FILE_FLAGS)
+        for (const v of new Set([...valuesOf(list, f), ...cliValues(list, f).map(String)])) files.push(...v.split(','));
+    };
+    const fromTask = (j) => {
+      for (const field of EDIT_FILE_FIELDS) if (Array.isArray(j?.[field])) files.push(...j[field].map(String));
+    };
+    if (name === 'edit') {
+      fromFlags(args);
+      for (const v of valuesOf(args, '--json')) fromTask(JSON.parse(v));
+    } else if (name === 'add') {
+      fromFlags(args.filter((x, i) => x !== '--json' && args[i - 1] !== '--json' && !String(x).startsWith('--json=')));
+      for (const v of valuesOf(args, '--json')) {
+        const j = JSON.parse(v);
+        const tasks = Array.isArray(j) ? j : j && typeof j === 'object' ? [j, ...(Array.isArray(j.tasks) ? j.tasks : [])] : [];
+        for (const t of tasks) fromTask(t);
+      }
+    } else return null;
+    return [...new Set(files.map((p) => p.trim()).filter(Boolean))];
+  } catch {
+    return null; // error-ignored: unread files, so the grant keeps its dialog
+  }
+}
+
+/** OWNER-GRANT-LINE-1: the path-like words of an owner line (split on space, comma, quotes, brackets; end punctuation dropped). */
+function lineFileWords(text) {
+  return new Set(
+    String(text ?? '')
+      .split(/[\s,;"'`()[\]{}<>]+/)
+      .map((w) => w.replace(/[.:!?]+$/, ''))
+      .filter(Boolean),
+  );
+}
+
+/**
+ * OWNER-GRANT-LINE-1 (owner 17.12): true when the owner line names every task id the grant call acts on (at least one)
+ * and every file it grants, each as a whole word written exactly as in the call. Such a line is the owner's mark for a
+ * protected-file grant, so it passes without the dialog. A grant whose files are unreadable (a glob, a folder, a run-time
+ * word, add --file) never counts. Never throws.
+ */
+function lineNamesGrant(text, call, protectedPaths = []) {
+  try {
+    const name = String(call?.name ?? '');
+    const args = splitSaid((call?.args ?? []).map(String)).args.map(String);
+    if (grantUnreadable(name, args, protectedPaths)) return false;
+    const c = callIds(call);
+    if (c.unreadable || !c.ids.length) return false;
+    const files = grantFiles(name, args);
+    if (!files || !files.length) return false;
+    const ids = lineTokens(text);
+    const words = lineFileWords(text);
+    return c.ids.every((id) => ids.has(id)) && files.every((f) => words.has(f));
+  } catch {
+    return false; // error-ignored: the grant keeps its dialog
+  }
 }
 
 /**
@@ -622,7 +687,9 @@ function spendOnce(ownerSpend, key, spent) {
  */
 function recordedOwnerAnswer(call, o, ownerSaid, protectedPaths = [], grantDialog = true) {
   if (typeof ownerSaid !== 'string' || !ownerLineKey(ownerSaid)) return false;
-  if (!lineOwnerCall(call, o, protectedPaths, grantDialog)) return false;
+  // OWNER-GRANT-LINE-1: a line naming the task id and every granted file is the owner's mark for a protected grant.
+  const marked = grantDialog && lineNamesGrant(ownerSaid, call, protectedPaths);
+  if (!lineOwnerCall(call, o, protectedPaths, grantDialog && !marked)) return false;
   const { raw } = splitSaid((call.args ?? []).map(String));
   return raw != null && ownerLineKey(raw) === ownerLineKey(ownerSaid);
 }
@@ -2851,6 +2918,7 @@ module.exports = {
   overrideOf,
   overrideFinding,
   ownerSaidMissing,
+  lineNamesGrant,
   boardApi,
   controlWriteFinding,
   broadMatcher,
