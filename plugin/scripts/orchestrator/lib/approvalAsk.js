@@ -422,6 +422,21 @@ const OWNER_ANSWER_COMMANDS = new Set([...LINE_COMMANDS, 'merge', 'receive', 'ed
 const LINE_ONLY = new Set(['limit', 'cancel']);
 
 /**
+ * LOCK-GUARD-1 r5 (security M1, the same-line class): the queue calls known to write nothing. Any other queue call
+ * (question, add, edit, plan set, a `--file` input, an unknown subcommand) counts as writing: fail closed.
+ */
+const READ_ONLY_QUEUE = new Set(['', 'help', 'show', 'info', 'blockers', 'status', 'list']);
+const READ_ONLY_SUBS = { plan: ['show', 'get'], catalog: ['show', 'check', 'find'] };
+function readOnlyQueueCall(call) {
+  const name = String(call?.name ?? '');
+  const args = (call?.args ?? []).map(String);
+  if (args.some((x) => flagName(x) === '--file')) return false;
+  if (READ_ONLY_QUEUE.has(name)) return true;
+  const sub = args.find((x) => !x.startsWith('-'));
+  return Object.hasOwn(READ_ONLY_SUBS, name) && READ_ONLY_SUBS[name].includes(sub);
+}
+
+/**
  * PERM-12D: the names of the critical items an owner chat line never passes (they keep their dialog); exported for the
  * tests. A list of names only, read by no decision code (KS-S23): each item is held by its own check (the push guard,
  * bulkDecideBlocked, grantsProtected, CRITICAL_SHAPED ...), so adding a name here changes nothing by itself.
@@ -2169,6 +2184,17 @@ function findingOf(
   let lineOnlyPassed = false;
   let chatAll = true; // PHONE-PATH-1: every asking call has the chat path (chatCall)
   const passedCalls = [];
+  // r5 (security M1): does the line hold a queue-writing call beside this one? Judged within each shell reading that
+  // holds the call, so the same command read two ways (OWNER-LINE-LLM-1 r3 P0-4) is no neighbor of itself.
+  const readingLists = Array.isArray(read.readings) && read.readings.length ? read.readings : [read.commands];
+  const writerBeside = (entry) =>
+    (readingLists.some((r) => r.includes(entry)) ? readingLists.filter((r) => r.includes(entry)) : [read.commands]).some((r) =>
+      r.some((x) => {
+        if (x === entry) return false;
+        const q = callAt(x.t, x.i0);
+        return Boolean(q) && !readOnlyQueueCall(q);
+      }),
+    );
   for (const c of read.commands) {
     const call = callAt(c.t, c.i0);
     const o = call ? overrideOf(call) : null;
@@ -2191,7 +2217,11 @@ function findingOf(
       // grants protected files) never take the note branch below: they keep the one dialog.
       const isBulk = String(call.name ?? '') === 'decide' && bulkDecideBlocked((call.args ?? []).map(String));
       const qFiles = grantDialog ? questionGrantFiles(call, protectedPaths, questionOf) : [];
-      const isGrant = protectedGrant(call, protectedPaths) || qFiles.length > 0;
+      // r5 (security M1, one rule for the class): the guard reads queue.json once, before the line runs, so an owner
+      // answer call next to any other queue-writing call (question --action, add, edit, ...) is judged on state that
+      // call can change: it keeps the one dialog. Read-only neighbors (show, info, ...) change nothing.
+      const mixed = ownerCall && writerBeside(c);
+      const isGrant = protectedGrant(call, protectedPaths) || qFiles.length > 0 || mixed;
       // LOCK-GUARD-1 (owner 17.12 freshness rule): an owner call whose newest owner line is over 30 min old is denied
       // (an old "ok" never approves a later step). A protected-file grant keeps its dialog; a line with no time passes on.
       if (mayPass && newest && lineIsOld(newest, now) && !isGrant) {
@@ -2242,7 +2272,7 @@ function findingOf(
       const byLoose = loose && matches && !byLine && !byReading && !byAssent && looseAssentNamesCall(line, call);
       // r4 (security M2): a resolve that grants protected files passes only on a line (or reading) naming its id and files.
       const qBlocked = qFiles.length > 0 && !(line && questionGrantMarked(call, qFiles, line.text));
-      const named = !qBlocked && (byLine || byReading || byAssent || byLoose);
+      const named = !qBlocked && !mixed && (byLine || byReading || byAssent || byLoose);
       const looseKey = () => {
         const c = callIds(call);
         return `${line.key}\u0000assent\u0000${c.name}\u0000${[...c.ids].sort().join(',')}`;

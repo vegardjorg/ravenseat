@@ -372,9 +372,11 @@ describe('PERM-12B: a recorded owner answer passes; decide --apply without one a
     expect(AA.bareOwnerLine(`(${R} limit x 3)`, 1)).toBe(false);
   });
   it('the line passes only its own call: a second override in the same line still asks', () => {
+    // LOCK-GUARD-1 r5 (security M1): an owner call beside a queue-writing call keeps the dialog too, so both are named.
     const f = AA.overrideFinding(`${R} resolve Q-1 --answer yes --by owner ${SAID}; ${R} merge Q-1 --allow-guard`, WORK_SAID);
-    expect(f?.rule).toBe('override-flag');
-    expect(f?.reason).not.toContain('resolve');
+    expect(f?.decision).toBe('ask');
+    expect(f?.reason).toContain('merge');
+    expect(f?.reason).toContain('resolve');
   });
   it('with approvals.ask on the dialog stays: the line is a record, not the yes', () => {
     for (const command of [`${R} resolve Q-1 --answer yes --by owner ${SAID}`, `${R} decide --apply a.json --by owner ${SAID}`])
@@ -619,13 +621,11 @@ describe('PERM-12B r1: the owner line is checked word for word against the owner
     // LOCK-GUARD-1: an owner call with no --owner-said reads the newest line itself.
     expect(AA.overrideFinding(`${R} resolve Q-1 --answer yes --by owner`, opts(ownerLine))).toBeNull();
     expect(reads).toBe(1);
-    // PERM-12D: two distinct owner calls quoting the same message both pass; the same call twice also runs, silently
-    // (LOCK-GUARD-1, owner 17.12: a fresh line has no one-use rule). The message is read once per line.
-    expect(AA.overrideFinding(`${resolve(LINE)}; ${resolve(LINE).replace('Q-1', 'Q-2')}`, opts(ownerLine))).toBeNull();
+    // LOCK-GUARD-1 r5 (security M1): two owner calls on one line each have a queue-writing neighbor, so they keep the
+    // one dialog (one call per line passes). The message is still read once per line.
+    expect(AA.overrideFinding(`${resolve(LINE)}; ${resolve(LINE).replace('Q-1', 'Q-2')}`, opts(ownerLine))?.decision).toBe('ask');
     expect(reads).toBe(2);
-    AA.takeOwnerLineNotes();
-    expect(AA.overrideFinding(`${resolve(LINE)}; ${resolve(LINE)}`, opts(ownerLine))).toBeNull();
-    expect(AA.takeOwnerLineNotes()).toEqual([]);
+    expect(AA.overrideFinding(`${resolve(LINE)}; ${resolve(LINE)}`, opts(ownerLine))?.decision).toBe('ask');
     expect(reads).toBe(3);
   });
   it.each([
@@ -933,10 +933,12 @@ describe('PERM-12B r2: bulk decide asks, one pass per owner message, and the own
       const L = 'ja Q-1 Q-2 Q-3 T-1';
       writeFileSync(join(dir, 'session.jsonl'), `${owner(L, 'u-1')}\n`);
       const one = (id: string) => `${R} resolve ${id} --answer yes --by owner --owner-said "${L}"`;
-      expect(AA.overrideFinding(`${one('Q-1')}; ${one('Q-2')}`, wiredFor(dir))).toBeNull();
-      runsAgain(() => AA.overrideFinding(`${one('Q-3')}; ${one('Q-3')}`, wiredFor(dir)));
-      // Fix round 2 (A3): two different owner commands on one line both pass.
-      expect(AA.overrideFinding(`${R} approve T-1 --by owner --owner-said "${L}"; ${R} continue T-1 --by owner --owner-said "${L}"`, wiredFor(dir))).toBeNull();
+      // LOCK-GUARD-1 r5 (security M1): two owner calls on one line keep the one dialog; each on its own line passes.
+      expect(AA.overrideFinding(`${one('Q-1')}; ${one('Q-2')}`, wiredFor(dir))?.decision).toBe('ask');
+      expect(AA.overrideFinding(`${one('Q-3')}; ${one('Q-3')}`, wiredFor(dir))?.decision).toBe('ask');
+      expect(AA.overrideFinding(`${R} approve T-1 --by owner --owner-said "${L}"; ${R} continue T-1 --by owner --owner-said "${L}"`, wiredFor(dir))?.decision).toBe('ask');
+      expect(AA.overrideFinding(one('Q-1'), wiredFor(dir))).toBeNull();
+      expect(AA.overrideFinding(one('Q-2'), wiredFor(dir))).toBeNull();
     });
   });
 
@@ -2037,14 +2039,13 @@ describe('OWNER-LINE-3 (LOCK-GUARD-1): a stale or spent owner line gives a note,
     });
   });
 
-  it('two stale calls on one line both run, each named in a note (LOCK-GUARD-1)', () => {
+  it('two stale calls on one line keep the one dialog (LOCK-GUARD-1 r5: a queue-writing neighbor); one alone runs with a note', () => {
     withDir((dir) => {
       transcript(dir, [owner('ja', 'u-1'), owner('nei', 'u-2')]);
       AA.takeOwnerLineNotes();
-      expect(AA.overrideFinding(`${R} approve A-1 --by owner --owner-said "ja"; ${R} approve B-2 --by owner --owner-said "ja"`, wired(dir))).toBeNull();
-      const notes = AA.takeOwnerLineNotes().join('\n');
-      expect(notes).toContain(`\`${R} approve A-1\``);
-      expect(notes).toContain(`\`${R} approve B-2\``);
+      expect(AA.overrideFinding(`${R} approve A-1 --by owner --owner-said "ja"; ${R} approve B-2 --by owner --owner-said "ja"`, wired(dir))?.decision).toBe('ask');
+      expect(AA.overrideFinding(`${R} approve A-1 --by owner --owner-said "ja"`, wired(dir))).toBeNull();
+      expect(AA.takeOwnerLineNotes().join('\n')).toContain(`\`${R} approve A-1\``);
     });
   });
 
@@ -2841,11 +2842,11 @@ describe('OWNER-LINE-LLM-1: plain-language owner lines pass with the orchestrato
       transcript(dir, [owner('“go ahead” on T-1', 'u-1')]);
       expect(AA.overrideFinding(`${R} approve T-1 --by owner --owner-said "“go ahead” on T-1"`, wired(dir))).toBeNull();
     });
-    // The same words twice in one line are still two calls: the second is spent (LOCK-GUARD-1, owner 17.12: it runs).
+    // The same words twice in one line are still two calls, each with a queue-writing neighbor (LOCK-GUARD-1 r5): ask.
     withDir((dir) => {
       transcript(dir, [owner('approve T-1', 'u-1')]);
       const one = `${R} approve T-1 --by owner --owner-said "approve T-1"`;
-      runsAgain(() => AA.overrideFinding(`${one} ; ${one}`, wired(dir)));
+      expect(AA.overrideFinding(`${one} ; ${one}`, wired(dir))?.decision).toBe('ask');
     });
   });
 

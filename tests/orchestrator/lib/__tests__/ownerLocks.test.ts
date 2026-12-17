@@ -558,6 +558,26 @@ describe('LOCK-GUARD-1 r4: FILE GRANT resolve, unverified --owner-said, the reda
     expect(AA.overrideFinding(`${R} resolve Q-8 --choice 1 --by owner`, wiredAt([owner('ok', 'u-1')], queue).o)?.decision ?? 'none').not.toMatch(/deny|ask/);
   });
 
+  it('r5 (tests M1): the real questionOf reads queue.json in the data folder (any id case), and resolve on it keeps the dialog', () => {
+    const { o, data } = wiredAt([owner('ok', 'u-1')]);
+    // A plain write of the queue file the guard reads (no seed helper): one FILE GRANT question.
+    fs.writeFileSync(path.join(data, 'queue.json'), '{"question":{"Q-9":{"choices":["Add it","No"],"actions":{"Add it":{"task":"T-1","addFiles":["plugin/hooks/hooks.json"]}}}}}');
+    expect(AA.ownerAnswerOptions(path.join(data, 'none.jsonl'), () => data).questionOf('q-9')).toMatchObject({ actions: { 'Add it': { task: 'T-1' } } });
+    expect(AA.overrideFinding(`${R} resolve Q-9 --choice 1 --by owner`, o)?.decision).toBe('ask');
+  });
+
+  it('r5 (security M1): an owner answer call next to a queue-writing call on the same line keeps the one dialog', () => {
+    // The exploit: the question call adds the file grant the guard (which read queue.json before the line) never sees.
+    const exploit = `${R} question Q-9 --text "x" --action "1=T-1:plugin/hooks/hooks.json" && ${R} resolve Q-9 --choice 1 --by owner`;
+    expect(AA.overrideFinding(exploit, wiredAt([owner('ok', 'u-1')]).o)?.decision).toBe('ask');
+    // Any writing neighbor, even with a line that names the call.
+    expect(AA.overrideFinding(`${R} add "x" && ${R} resolve Q-1 --choice 1 --by owner`, wiredAt([owner('Q-1 yes', 'u-1')]).o)?.decision).toBe('ask');
+    // The same resolve alone, naming nothing protected: unchanged (no dialog).
+    expect(AA.overrideFinding(`${R} resolve Q-9 --choice 1 --by owner`, wiredAt([owner('ok', 'u-1')]).o)?.decision ?? 'none').not.toMatch(/deny|ask/);
+    // A read-only neighbor changes nothing: the line naming Q-1 passes.
+    expect(AA.overrideFinding(`${R} show && ${R} resolve Q-1 --choice 1 --by owner`, wiredAt([owner('Q-1 yes', 'u-1')]).o)?.decision ?? 'none').not.toMatch(/deny|ask/);
+  });
+
   it('security M3: an --owner-said that is none of the owner lines is recorded as unverified, and the change log entry says so', () => {
     const { o, data } = wiredAt([owner('something else', 'u-1')]);
     AA.takeOwnerLineNotes();
