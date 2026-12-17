@@ -542,6 +542,33 @@ describe('chatWordCheck (the transcript and state files)', () => {
     expect(PB.chatWordDecision({ scan: PB.chatWordScan(fs.readFileSync(t.transcript, 'utf8')), mark, now: NOW + HOUR, ci: () => 'green' })).toMatchObject({ skip: false, spend: 'uuid:w-real' });
   });
 
+  // cicd-RV87 (KS-S41 reviewer-tests L2): the CHAT_WORD_UNRECORDED promise through chatWordCheck itself, not only the
+  // direct chatWordDecision call: with no read hint, a re-push re-pushes while the word is in the tail, and asks once it
+  // has left it.
+  it('cicd-RV87: after a marker-only use, a re-push goes on while the word is in the tail and asks once it has left', () => {
+    const t = setup([owner('push', NOW - 5 * MIN, { uuid: 'w-real' })]);
+    const fsImpl = {
+      ...fs,
+      writeFileSync: (...a: Parameters<typeof fs.writeFileSync>) => {
+        if (String(a[0]).endsWith(PB.CHAT_WORD_FILE)) throw Object.assign(new Error('fake-disk-full'), { code: 'ENOSPC' });
+        return fs.writeFileSync(...a);
+      },
+    };
+    // The hint write keeps failing on every push here, so only the marker is ever written.
+    const check = (tip: string, now: number) => PB.chatWordCheck({ cfg: {}, transcript: t.transcript, folder: t.folder, tip, now, fsImpl });
+    const r = check(TIP1, NOW);
+    expect(r.skip && r.commit()).toBe(PB.CHAT_WORD_UNRECORDED);
+    // In the tail: a CI-fix re-push on the marker alone, and its tip is added.
+    const again = check(TIP2, NOW + 10 * MIN);
+    expect(again).toMatchObject({ skip: true });
+    expect(again.skip && again.commit()).toBe(PB.CHAT_WORD_UNRECORDED);
+    expect(JSON.parse(fs.readFileSync(t.markOf('uuid:w-real'), 'utf8')).tips).toEqual([TIP1, TIP2]);
+    expect(fs.existsSync(t.stateFile)).toBe(false);
+    // Out of the tail: no hint names the word's row, so the re-push asks, as the line says.
+    t.add(toolOutput(BIG), owner('fix it please', NOW + 15 * MIN));
+    expect(check(TIP2, NOW + 20 * MIN)).toMatchObject({ skip: false, why: expect.stringMatching(/no line of yours/) });
+  });
+
   it('fix round 4: a use whose hint and marker writes fail leaves no marker, so the asked push is not the word\'s first push', () => {
     const t = setup([owner('push', NOW - 5 * MIN, { uuid: 'w-real' })]);
     const fsImpl = {
@@ -570,6 +597,10 @@ describe('PUSH-FRICTION-1: the push guard on a chat push (hook-push-guard.mjs de
   afterAll(() => {
     for (const d of temporary) fs.rmSync(d, { recursive: true, force: true });
   });
+  // cicd-RV87 (KS-S41 reviewer-tests L1): the stub's own fallback question is a marker, so the ask test checks that
+  // decideShell asks with the question chat.said was handed, not a text the test double made up to look real. The real
+  // question and its suffix are ownerPushQuestion's (hook-push-guard.mjs), pinned in the test after the ask test.
+  const STUB_FALLBACK = 'stub-fallback-question: the stub handed this to chat.said';
   const run = async (o: { word: boolean; denies?: object[]; used?: unknown }) => {
     const { decideShell } = await import('../../../../plugin/scripts/orchestrator/hook-push-guard.mjs');
     // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -594,7 +625,7 @@ describe('PUSH-FRICTION-1: the push guard on a chat push (hook-push-guard.mjs de
         ownerPushQuestion: (_cwd: string, _k: object, chat: { said: (l: string, c: () => unknown, q: string) => void }) => {
           if (!o.word) return 'push.mode is owner: push?';
           const used = 'used' in o ? o.used : true;
-          chat.said('I pushed on your chat word "push".', () => (commits.push('used'), used), 'push.mode is owner: push? (its use could not be recorded)');
+          chat.said('I pushed on your chat word "push".', () => (commits.push('used'), used), STUB_FALLBACK);
           return null;
         },
         batchQuestion: (_cwd: string, _k: object, opts?: { chatWord?: boolean }) => {
@@ -635,8 +666,14 @@ describe('PUSH-FRICTION-1: the push guard on a chat push (hook-push-guard.mjs de
     const { r, commits } = await run({ word: true, used });
     expect(commits).toEqual(['used']);
     expect(r).toMatchObject({ decision: 'ask', rule: 'push-questions' });
-    expect(r.reason).toContain('its use could not be recorded');
+    expect(r.reason).toContain(STUB_FALLBACK);
     expect(String(r.note ?? '')).not.toContain('I pushed on your chat word');
+  });
+  it('cicd-RV87: the real ownerPushQuestion hands chat.said its own question with the "could not be recorded" suffix', () => {
+    // ownerPushQuestion is not exported and reads git, so its fallback is pinned in its source (no process started).
+    const src = fs.readFileSync(path.join(__dirname, '../../../../plugin/scripts/orchestrator/hook-push-guard.mjs'), 'utf8');
+    const body = src.slice(src.indexOf('function ownerPushQuestion('), src.indexOf('\n}\n', src.indexOf('function ownerPushQuestion(')));
+    expect(body).toContain('chat.said(word.line, word.commit, `${question} (Your chat "push" did not count: its use could not be recorded.)`);');
   });
   it('acceptance 1 (P0-2): a push the owner-first check refuses does not spend the word', async () => {
     const deny = { decision: 'deny', reason: 'OWNER FIRST: answer the owner first', rule: 'owner-first', guard: 'owner-first' };

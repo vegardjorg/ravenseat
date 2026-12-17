@@ -15,6 +15,7 @@ import assert from 'node:assert/strict';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ESLint } from 'eslint';
+import { UNIT_SIGNS } from '../../scripts/test-pools.mjs';
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const DIRS = ['tests/orchestrator/lib/__tests__'];
@@ -42,10 +43,17 @@ const REPRO = FIXED.replace("import { describe, expect, it } from 'vitest';", "i
   "    save('a.json', '{}', { ...fs, writeFileSync: (...a) => calls.push(a) });",
   "    vi.spyOn(fs, 'writeFileSync').mockImplementation((...a) => calls.push(a));\n    save('a.json', '{}');",
 );
-const SIGNS = ["vi.spyOn(fs, 'readFileSync');", "vi.mock('node:fs');", "vi.stubEnv('X', '1');", 'vi.useFakeTimers();'];
+// Each line, and the UNIT_SIGNS match the rule names in its message.
+const SIGNS = [
+  ["vi.spyOn(fs, 'readFileSync');", 'vi.spyOn'],
+  ["vi.mock('node:fs');", 'vi.mock'],
+  ["vi.stubEnv('X', '1');", 'vi.stubEnv'],
+  ['vi.useFakeTimers();', 'useFakeTimers'],
+];
+const withSign = (sign) => FIXED.replace("import { describe, expect, it } from 'vitest';", `import { describe, expect, it, vi } from 'vitest';\n${sign}`);
 
-async function errorsOf(text, dir, name) {
-  const [res] = await eslint.lintText(text, { filePath: path.join(REPO, dir, name) });
+async function errorsOf(text, dir, name, linter = eslint) {
+  const [res] = await linter.lintText(text, { filePath: path.join(REPO, dir, name) });
   return res.messages.filter((m) => m.ruleId === RULE && m.severity === 2);
 }
 
@@ -58,10 +66,29 @@ test('red: a vi.spyOn in a lib unit test is a lint error in the repo config', as
   }
 });
 
-test('red: the other spy and mock signs are lint errors too', async () => {
-  for (const sign of SIGNS) {
-    const text = FIXED.replace("import { describe, expect, it } from 'vitest';", `import { describe, expect, it, vi } from 'vitest';\n${sign}`);
-    assert.ok((await errorsOf(text, DIRS[0], 'insp53Repro.test.mjs')).length >= 1, `not red: ${sign}`);
+test('red: the other spy and mock signs are lint errors too, each named by the rule, and each moves the file in the pool split', async () => {
+  // cicd-RV87 (KS-S41 reviewer-tests L3): the rule id, the sign and the message per sign, and the pool split itself.
+  assert.equal(UNIT_SIGNS.test(FIXED), false, 'the fix must stay in the unit pool');
+  for (const [line, sign] of SIGNS) {
+    const text = withSign(line);
+    const errs = await errorsOf(text, DIRS[0], 'insp53Repro.test.mjs');
+    assert.equal(errs.length, 1, `${line}: expected one error, got ${JSON.stringify(errs)}`);
+    assert.equal(errs[0].ruleId, RULE);
+    assert.ok(errs[0].message.startsWith(`${sign} moves every test in this file to the E2E fork pool`), `${line}: ${errs[0].message}`);
+    assert.equal(UNIT_SIGNS.test(text), true, `${line}: the pool split (scripts/test-pools.mjs UNIT_SIGNS) does not move it`);
+  }
+});
+
+// cicd-RV87 (KS-S41 reviewer-gap L1): what the gate protects against is the rule dropped or lowered to warn. The repo
+// config must hold it at error for the lib tests, and the same lint with the rule at warn or off finds no error, so the
+// red tests above go red the day the config lowers it.
+test('red: the repo config holds the rule at error; at warn or off the reproduction gives no error', async () => {
+  const cfg = await eslint.calculateConfigForFile(path.join(REPO, DIRS[0], 'insp53Repro.test.mjs'));
+  const level = [].concat(cfg?.rules?.[RULE] ?? [0])[0];
+  assert.ok(level === 2 || level === 'error', `the rule is at ${JSON.stringify(level)} in eslint.config.js, not error`);
+  for (const lowered of ['warn', 'off']) {
+    const weak = new ESLint({ cwd: REPO, overrideConfig: [{ files: [`${DIRS[0]}/**`], rules: { [RULE]: lowered } }] });
+    assert.deepEqual(await errorsOf(REPRO, DIRS[0], 'insp53Repro.test.mjs', weak), [], `${lowered}: the lowered rule still gives an error`);
   }
 });
 
