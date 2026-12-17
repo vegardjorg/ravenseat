@@ -1,1 +1,0 @@
-Changed: the gate's test pick no longer runs the merge and receive tests for a change to its own rules, nor tests that only list temp folders (code inside strings, fixture parts, helper parameters handed a temp folder), which cuts the costliest wrong picks.

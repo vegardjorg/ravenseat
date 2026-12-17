@@ -1,1 +1,0 @@
-Hardened: an owner line that refuses a task ("approve T-1, reject T-2", "not T-2") never passes a call on the refused task, also with approvals.assent rigid; the chat push word line now tells the model that it judges what the owner meant.

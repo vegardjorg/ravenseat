@@ -1,1 +1,0 @@
-Fixed: a chat "push" no longer asks about the task count or gets spent by a refused push or an older CI green; `ravenseat push-check`, `cancel --by owner`, `decide --apply-recommended --ids`, project Makefiles and single-quoted `$` lines no longer open stray dialogs.

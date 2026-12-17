@@ -1,1 +1,0 @@
-Fixed: a review FINDING line with any mark word in the severity column keeps that mark and its severity from the code; a project's own migrations folder now raises a track's gates to D+; a test config with an include outside test or projects blocks needs a full proof.

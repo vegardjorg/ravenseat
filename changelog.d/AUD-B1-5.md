@@ -1,1 +1,0 @@
-Fixed: a tests-only change under a vitest projects config gets the delta proof instead of a full run, a track with a migration file gets the D+ gate, intake triage reads every path a proposal touches from its proposer's start, and a sessionTimer-style file no longer calls the security reviewer.

@@ -3,7 +3,7 @@
 All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queue before that). The version is in
 `plugin/.claude-plugin/plugin.json` and `package.json`.
 
-## Unreleased
+## 0.32.0 (2026-12-17)
 
 ### Changed
 - The queue changelog archive stores list changes as the added and removed items and splits into one file per month (changelog-archive-YYYY-MM.jsonl), so it grows far slower; no row is ever deleted.
@@ -22,7 +22,13 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - A waiting owner message no longer stops routine queue steps (receive, merge, fill, pulse-check, track starts); they run with a note to answer first, while approve, resolve, add, cancel, settings and push still wait, and a stop or wait word holds everything.
 - Every owner action now has a chat path: surface, owner-log, unlock and helpers accept pass on your chat line, away and dontAsk refusals name the chat path first, protected grants and a digest-bound decide --apply pass on a line that names the task, and a message starting with "!" is read as your own command line.
 - The orchestrator's wind-down (about 350k context) now gives a note on next, start and fill instead of stopping new starts with exit 6; only the hard context stop refuses.
-- Owner messages no longer hold queue steps: only a push waits, a stop word or an unmatched owner line gives a note, an owner call without --owner-said runs on the owner's newest line, and an owner line over 30 minutes old is refused
+- Owner messages no longer hold queue steps: only a push waits, a stop word or an unmatched owner line gives a note, an owner call without --owner-said runs on the owner's newest line, and an owner line over 30 minutes old is refused. An owner call that shares a line with another queue call keeps the dialog unless that call is on a short safe list (resolve, approve, decide, fill, next, show, pulse-check, info, receive, read-only lookups), and surface, owner-log, helpers and unlock --force pass only on an owner line that names them.
+- Only the newest red clean-gate copy stays on disk, until the next clean run removes it, and batch merge gate logs go under gate-logs/ (loose ones move there at the next batch merge).
+- Owner answers in plain words ("yes to both", "1-5,7", "as recommended", "ja, kjør") pass owner calls without copying ids: the orchestrator states its reading with --reading, which the change log keeps next to the owner's line; dotted ids such as AUD-B3-5.fixcap3 and an owner line sent together with an agent report are read too.
+- The queue pulse no longer copies the whole queue for its auto-unblock check when no task is in review or parked.
+- The gate's test pick no longer runs the merge and receive tests for a change to its own rules, nor tests that only list temp folders (code inside strings, fixture parts, helper parameters handed a temp folder), which cuts the costliest wrong picks.
+- In push mode owner, your newest chat line with "push" now counts as the push approval, so the push no longer asks again; it also covers the CI fix re-pushes until CI is green, and the model, not a word list, judges whether you meant push now (`push.chatWord`, on by default).
+- Push-check now prints the CI proof push as one ready command to the next free batch/<date>-<n> branch, with the CI watch to run after it; it still never pushes.
 
 ### Added
 - The advanced setting `approvals.protectedGrantDialog` (on by default) lets a protected-file grant pass on your quoted chat yes when off, and the dialog it keeps when on now names that setting.
@@ -71,6 +77,12 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - `ravenseat mode`, `kickstart gates --apply`, doctor and the permission sync read config, settings and queue files saved with a byte order mark (Notepad, PowerShell); `kickstart gates --apply` keeps the file's line endings and writes atomically, and `doctor --fix` leaves `.gitignore` alone while queue.config.json does not parse.
 - Owner answers pass more often: free-text flag values (--remark, --status, --mode) never need naming in the owner's line, a file grant that granted nothing keeps the task parked, a decide note no longer replaces the recommended answer, and operational answers are logged.
 - Statistics now count owner interventions and reopens from the archived changelog, show the orchestrator's own cost per day and the 5-hour quota window, and leave tasks from clients that report no usage out of the cost figures.
+- A tests-only change under a vitest projects config gets the delta proof instead of a full run, a track with a migration file gets the D+ gate, intake triage reads every path a proposal touches from its proposer's start, and a sessionTimer-style file no longer calls the security reviewer.
+- The base check fills `{base}` in gate commands (no false red), its flaky rerun keeps the targeted base, a pre-push run of another command no longer counts, a change to a one-letter root file makes the tree dirty, and the CI watch never takes an older green batch run over a newer failed one.
+- `setup --root .ravenseat --ci` writes a CI workflow that reads `.ravenseat/queue.config.json`; `ravenseat queue doctor` runs on a broken config, `ravenseat queue <cmd> --help` shows help, and the format canary keeps camelCase keys apart.
+- `ravenseat edit <id> --files a b c` (and `--add-files`) takes every path given with spaces, not only the first.
+- A review FINDING line with any mark word in the severity column keeps that mark and its severity from the code; a project's own migrations folder now raises a track's gates to D+; a test config with an include outside test or projects blocks needs a full proof.
+- A chat "push" no longer asks about the task count or gets spent by a refused push or an older CI green; `ravenseat push-check`, `cancel --by owner`, `decide --apply-recommended --ids`, project Makefiles and single-quoted `$` lines no longer open stray dialogs.
 
 ### Hardened
 - Add and edit refuse a dependency on a parked task (or a chain to one) unless --reason says why, the fill diagnosis names such waits as blockers, and park lists the tasks that now wait on it.
@@ -83,6 +95,9 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - The push guard now reads a git, deploy or migration command written with capital letters (GIT, Vercel, Supabase) as the same command, and a main session started with --agent gets the usual base push questions.
 - Merge --batch sends a task that raises a ratchet baseline to a solo merge, takes over a batch lock held by a reused pid, releases its run lock on exit, and retries a fast-forward blocked by a busy index.
 - `merge` reads its flags once, so a flag hidden as another flag's value no longer gets past the merge hold, and `merge --batch --dry` is refused instead of merging; `review-item --batch` and `--defer-all-L` now expand a bare file name in a finding to its full repo path, or leave it out of the task's files, so one loose path no longer blocks the other findings.
+- A receive that was killed before it wrote its claim no longer turns off the one-receive-at-a-time check for that task; the empty claim is taken over after 30 seconds.
+- The automatic merge of one task checks the autonomy setting and its merge guards again when the run starts, so a review item, wiring item or hold that came after the pulse keeps it from merging.
+- An owner chat line now covers each task only under the command word that names it ("approve T-1, park T-2" no longer passes park T-1), and an automatic receive lifts reviewer or merge lines only for the head it ran on.
 
 ## 0.31.0 (2026-12-16)
 

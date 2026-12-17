@@ -1,1 +1,0 @@
-Fixed: the base check fills `{base}` in gate commands (no false red), its flaky rerun keeps the targeted base, a pre-push run of another command no longer counts, a change to a one-letter root file makes the tree dirty, and the CI watch never takes an older green batch run over a newer failed one.
