@@ -64,7 +64,9 @@ async function limit(ctx, b, c) {
   const { no, queueNow, run } = c;
   const { guard, statistics } = ctx;
   const name = String(b.name ?? '');
-  if (!L.LIMIT_NAME.includes(name)) return no(`unknown setting ${name}`);
+  // AUD-B4-4: the extra limits (LIMIT_EXTRA, e.g. maxReview, reviewTakesSlot) are settable rows in the gear and the CLI
+  // accepts them; queueBoard.assess (parseLimit) knows them too.
+  if (!L.LIMIT_NAME.includes(name) && !L.LIMIT_EXTRA.includes(name)) return no(`unknown setting ${name}`);
   // The value goes unchanged to queue.mjs (as a positional argument, never through a shell), so queue.mjs's validation and
   // message apply. Here only what can never be a value is stopped.
   const val = String(b.val ?? '').trim();

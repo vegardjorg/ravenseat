@@ -2,7 +2,8 @@
 // queue-board/data/plans.mjs: the plan register as the Plans room reads it (server only, never served).
 //
 // plans() is the data of GET /api/plans (queuePlanView.plansData on plans.json and the queue with its archive, the lead
-// and decision section read from the plan documents), rebuilt when either file or the minute changes. waitOnPlans is the
+// and decision section read from the plan documents), rebuilt when either file, a live marker or the 10-minute clock step
+// changes (AUD-B4-4). waitOnPlans is the
 // live update (?wait=1, fs.watch on the data folder), and planSearch the full-text search of /api/plan-search.
 //
 // Moved out of queue-board.mjs unchanged (SPLIT-1b). plansData(ctx) builds the functions once; the caches live in its
@@ -32,8 +33,8 @@ const QARCH = require('../../lib/queueArchive.js');
 export function plansData(ctx) {
   const { FEATURES } = ctx;
 
-  // ---- The plan register: read only, rebuilt when plans.json or queue.json changes (or every minute,
-  // so "stale" and "Working now" expire on their own). Writing to the register never goes via the board in this track.
+  // ---- The plan register: read only, rebuilt when plans.json or queue.json changes, when a "Working now" marker
+  // expires, and every 10 minutes for what only the calendar moves (stale, deadlines). Writing to the register never goes via the board in this track.
   let planCache = null;
   // The lead of a plan without a summary, read from its plan document (P3 of plans/plans-tab-ux-review-2026-11-19.md;
   // queueBoard.planLeadReader: the /api/doc guard, cached per file by time and size). One reader for the process, so the
@@ -44,19 +45,58 @@ export function plansData(ctx) {
   // lead, passages cached per file by time and size). One searcher for the process, like the lead reader.
   let planSearch = T.planDocSearcher(ctx.SOURCE_ROOT, { fs, path });
   // PG-1/PG-3: the decision section's state for a large plan's detail panel (queueBoard.planDecisionReader: the same
-  // guard, cached per file by time and size). The zones are read again with each new plans() answer, so an accepted zone
-  // shows within a minute; the Plans room off reads nothing (the caller passes no reader).
+  // guard, cached per file by time and size). The zones are read again with each new plans() answer, and the catalog
+  // and its record are in the key, so an accepted zone shows on the next poll; the Plans room off reads nothing (the
+  // caller passes no reader). AUD-B4-4: one reader for the process (remade with the source root), so its per-file cache
+  // outlives a rebuild; the zones it asks go through `zonesNow`, set before each build.
+  let zonesNow = null;
+  const zonesProxy = Object.assign((...args) => (zonesNow && !zonesNow.empty ? zonesNow(...args) : []), {
+    get empty() {
+      return typeof zonesNow !== 'function' || zonesNow.empty === true;
+    },
+  });
+  const makeDecisionReader = () => T.planDecisionReader(ctx.SOURCE_ROOT, { fs, path }, { zonesFor: zonesProxy });
+  let planDecision = makeDecisionReader();
   const planDecisionFor = () => {
-    let zonesFor = null;
+    zonesNow = null;
     try {
       // The demo has no catalog: the real project's zones are never read for it.
-      if (!ctx.demoOn) zonesFor = require('../../lib/catalogZones.js').zonesOnDisk();
+      if (!ctx.demoOn) zonesNow = require('../../lib/catalogZones.js').zonesOnDisk();
     } catch {
       // error-ignored: a zone only raises attention; the size rule still applies
     }
-    const read = T.planDecisionReader(ctx.SOURCE_ROOT, { fs, path }, { zonesFor });
-    return (entry, tasks) => read(entry, tasks);
+    return planDecision;
   };
+  /**
+   * AUD-B4-4: the register parsed on its file time and size, so a poll can ask which "Working now" markers are live
+   * (they expire with the clock, never with a write) without a rebuild.
+   */
+  let parsedReg = { stamp: null, reg: null };
+  function regOn(stamp) {
+    if (parsedReg.stamp === stamp && parsedReg.reg) return parsedReg.reg;
+    const reg = fs.existsSync(ctx.PLAN_FILE) ? P.normalize(JSON.parse(fs.readFileSync(ctx.PLAN_FILE, 'utf8'))) : P.emptyRegister();
+    parsedReg = { stamp, reg };
+    return reg;
+  }
+  const stampOf = (f) => {
+    try {
+      const st = fs.statSync(f);
+      return `${st.mtimeMs}:${st.size}`;
+    } catch {
+      return '0';
+    }
+  };
+  /** The owner's catalog record (an accepted zone lands there): its time and size, or '-' when no zone is read. */
+  function zonesStamp() {
+    if (ctx.demoOn || !FEATURES.plans) return '-';
+    try {
+      return stampOf(path.join(ctx.FOLDER, require('../../lib/catalog.js').LEDGER_FILE));
+    } catch {
+      return '-';
+    }
+  }
+  /** AUD-B4-4: how often the register view is built again with nothing changed, for the parts only the clock moves. */
+  const CLOCK_STEP_MS = 600_000;
   function plans() {
     const mt = (f) => {
       try {
@@ -68,7 +108,19 @@ export function plansData(ctx) {
     // The Roadmap settings (plans.* in queue.config.json) are read fresh and are part of the key, so a change in the gear
     // reaches the open board on its next poll without a restart.
     const view = KK.plansView(KK.config({ fresh: true }));
-    const key = `${mt(ctx.PLAN_FILE)}|${mt(ctx.FILE)}|${ctx.archiveMtime()}|${Math.floor(Date.now() / 60_000)}|${JSON.stringify(view)}`;
+    // AUD-B4-4: no minute in the key (an idle board parsed the queue, the archive and the register every minute). The
+    // live markers stand in for "Working now", the record's stamp for an accepted zone, and a 10-minute step for what
+    // only the calendar moves (deadlines, stale, the capacity window).
+    const planStamp = stampOf(ctx.PLAN_FILE);
+    let working = '';
+    try {
+      working = Object.keys(P.activeEntries(regOn(planStamp))).sort().join(',');
+    } catch {
+      // error-ignored: an unreadable register is read and reported by the build below
+    }
+    // ctx.now: a test's clock; the server passes none.
+    const clockStep = Math.floor((ctx.now?.() ?? Date.now()) / CLOCK_STEP_MS);
+    const key = `${planStamp}|${mt(ctx.FILE)}|${ctx.archiveMtime()}|${working}|${zonesStamp()}|${clockStep}|${JSON.stringify(view)}`;
     if (planCache?.key === key) return planCache;
     const reg = fs.existsSync(ctx.PLAN_FILE)
       ? P.normalize(JSON.parse(fs.readFileSync(ctx.PLAN_FILE, 'utf8')))
@@ -173,10 +225,12 @@ export function plansData(ctx) {
     remakePlanReaders() {
       planLead = T.planLeadReader(ctx.SOURCE_ROOT, { fs, path });
       planSearch = T.planDocSearcher(ctx.SOURCE_ROOT, { fs, path });
+      planDecision = makeDecisionReader();
     },
     /** The cache back to its start value, and the live update off the old data folder. */
     resetPlans() {
       planCache = null;
+      parsedReg = { stamp: null, reg: null };
       // The live update watched the old data folder: close it (the next wait watches the new one) and answer the waiters.
       if (planGuard) {
         try {

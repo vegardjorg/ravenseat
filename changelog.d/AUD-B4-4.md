@@ -1,0 +1,1 @@
+Fixed: the board's settings can now change the extra limits (such as maxReview and reviewTakesSlot) instead of answering "unknown setting", and an idle board no longer rebuilds its view and plan register every minute.

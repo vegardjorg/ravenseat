@@ -122,45 +122,139 @@ export function statisticsData(ctx) {
     const key = TA.signature(ctx.TIME_LOG);
     if (key === 'missing') return { key: 'missing', rows: [], events: [], error: 'ENOENT' };
     if (logCache.key !== key) {
+      // AUD-B4-4: a log that only grew (same archives, a longer current file) is read from where the last read stopped,
+      // never the whole ~10 MB again for each new line.
+      const grown = tailRows(key);
+      if (grown) {
+        logCache = { ...joinRows(logCache, sortRows(grown.all)), key, tail: grown.tail };
+        return logCache;
+      }
       // Only the "done" rows are needed (usage and context); the gate rows (most of them) are dropped at once.
-      let text;
+      let read;
       try {
-        text = TA.readText(ctx.TIME_LOG);
+        read = readWhole();
       } catch (e) {
         return { key: 'missing', rows: [], events: [], error: e?.code ?? 'does not exist' };
       }
-      const all = TK.readRows(text);
-      const rows = all.filter((r) => r?.event === 'done');
-      // The flow rows apart (boardFlow), so the "done" rows stay exactly as before.
-      const events = all.filter((r) => ER.EVENTS.has(r?.event));
-      // AUTO-3b: the dialog waits (lib/dialogAlert.js endRow), for "How long do dialogs wait at night?".
-      const dialogs = all.filter((r) => r?.event === DN.EVENT);
-      // The guards' decisions and the overrides (lib/guardLog.js), for "Guard decisions last 7 days".
-      const guards = all.filter((r) => GL.OVERRIDES.includes(r?.event) || r?.event === GL.EVENTS.deny || r?.event === GL.EVENTS.ask);
-      // S3: the gate and flakyGate rows in a slim form (the numbers only, never an excerpt), for the Machine and Quality
-      // sections; the compaction rows only as time and scope.
-      const gates = [];
-      const compacts = [];
-      // "Since you left" (lib/awaySummary.js): a track's red gate runs as time, track, kind and the red command names only.
-      const redGates = [];
-      // The card's History (lib/taskHistory.js, J5): every track gate run, red and green, in the same slim form.
-      const trackGates = [];
-      // PERM-1B: the main session's permission prompts (hook-approval-wait.mjs) in a slim form (tool, first word, mode).
-      const prompts = [];
-      for (const r of all) {
-        if (r?.event === 'permission-prompt') prompts.push(slimPromptRow(r));
-        if (r?.event === 'gate' || r?.event === 'flakyGate') gates.push(SX.slimGateRow(r));
-        else if (r?.event === 'compact' && r.scope !== 'session') compacts.push({ time: r.time });
-        if (r?.event === 'gate' && r.track) {
-          const slim = { time: r.time, event: 'gate', track: r.track, kind: r.kind ?? null, ok: r.ok === false ? false : r.ok === true, failed: r.failed ?? [] };
-          trackGates.push(slim);
-          if (r.ok === false) redGates.push(slim);
-        }
-      }
-      logCache = { key, rows, events, guards, gates, compacts, redGates, trackGates, prompts, dialogs, error: null };
-      logCache.stuck = all.filter((r) => r?.event === 'stuck-fixed'); // JAM-9c: the stuck sweep's automatic fixes (lib/stuckSweep.js stuckRow)
+      logCache = { ...sortRows(TK.readRows(read.text)), key, error: null, tail: read.tail };
     }
     return logCache;
+  }
+
+  /** The archive part of a time log signature (everything after the current file's stamp). */
+  const archivePart = (key) => String(key).split('|').slice(1).join('|');
+  /** The byte length of `text` up to and with its last newline (what a later tail read starts after). */
+  const wholeLines = (text) => {
+    const end = text.lastIndexOf('\n');
+    return end < 0 ? 0 : Buffer.byteLength(text.slice(0, end + 1), 'utf8');
+  };
+
+  /**
+   * The whole log as TA.readText reads it (the archives oldest first, then the current file), and where a tail read
+   * would start in the current file. Throws as readText does when nothing can be read.
+   */
+  function readWhole() {
+    const before = archivePart(TA.signature(ctx.TIME_LOG));
+    const texts = [];
+    for (const a of TA.archives(ctx.TIME_LOG)) {
+      try {
+        texts.push(fs.readFileSync(a.file, 'utf8'));
+      } catch {
+        /* moved away while listing: its rows are elsewhere or gone (as in TA.readText) */
+      }
+    }
+    let current = null;
+    try {
+      current = fs.readFileSync(ctx.TIME_LOG, 'utf8');
+    } catch (e) {
+      if (!texts.length) throw e;
+    }
+    if (current != null) texts.push(current);
+    const text = texts.map((t) => (t && !t.endsWith('\n') ? `${t}\n` : t)).join('');
+    // A rotation while reading leaves no tail: the next change reads the whole log again.
+    const after = archivePart(TA.signature(ctx.TIME_LOG));
+    return { text, tail: current == null || before !== after ? null : { archives: after, offset: wholeLines(current) } };
+  }
+
+  /**
+   * The rows written to the current file since the last read, or null when a whole read is needed: no earlier read,
+   * the archives changed (a rotation), the file is shorter, or the byte before the stop is not a line end (rewritten).
+   */
+  function tailRows(key) {
+    const tail = logCache.tail;
+    if (!tail || logCache.error || archivePart(key) !== tail.archives) return null;
+    let fd = null;
+    try {
+      fd = fs.openSync(ctx.TIME_LOG, 'r');
+      const size = fs.fstatSync(fd).size;
+      if (size < tail.offset) return null;
+      const from = Math.max(0, tail.offset - 1);
+      const buf = Buffer.alloc(size - from);
+      let got = 0;
+      while (got < buf.length) {
+        const n = fs.readSync(fd, buf, got, buf.length - got, from + got);
+        if (n <= 0) break;
+        got += n;
+      }
+      if (tail.offset > 0 && buf[0] !== 0x0a) return null;
+      const added = buf.subarray(tail.offset - from, got);
+      const end = added.lastIndexOf(0x0a);
+      const text = end < 0 ? '' : added.subarray(0, end + 1).toString('utf8');
+      return { all: TK.readRows(text), tail: { archives: tail.archives, offset: tail.offset + (end < 0 ? 0 : end + 1) } };
+    } catch {
+      return null;
+    } finally {
+      if (fd != null) {
+        try {
+          fs.closeSync(fd);
+        } catch {
+          // error-ignored: a descriptor that will not close changes no row
+        }
+      }
+    }
+  }
+
+  /** The earlier read's sorted rows with the new ones after them (new arrays; the old cache is never changed). */
+  function joinRows(old, add) {
+    const out = {};
+    for (const k of ['rows', 'events', 'dialogs', 'guards', 'gates', 'compacts', 'redGates', 'trackGates', 'prompts', 'stuck'])
+      out[k] = add[k].length ? [...(old[k] ?? []), ...add[k]] : (old[k] ?? []);
+    out.error = null;
+    return out;
+  }
+
+  /** The parsed rows sorted into what the board reads (the same filters as before AUD-B4-4, now shared by both reads). */
+  function sortRows(all) {
+    const rows = all.filter((r) => r?.event === 'done');
+    // The flow rows apart (boardFlow), so the "done" rows stay exactly as before.
+    const events = all.filter((r) => ER.EVENTS.has(r?.event));
+    // AUTO-3b: the dialog waits (lib/dialogAlert.js endRow), for "How long do dialogs wait at night?".
+    const dialogs = all.filter((r) => r?.event === DN.EVENT);
+    // The guards' decisions and the overrides (lib/guardLog.js), for "Guard decisions last 7 days".
+    const guards = all.filter((r) => GL.OVERRIDES.includes(r?.event) || r?.event === GL.EVENTS.deny || r?.event === GL.EVENTS.ask);
+    // S3: the gate and flakyGate rows in a slim form (the numbers only, never an excerpt), for the Machine and Quality
+    // sections; the compaction rows only as time and scope.
+    const gates = [];
+    const compacts = [];
+    // "Since you left" (lib/awaySummary.js): a track's red gate runs as time, track, kind and the red command names only.
+    const redGates = [];
+    // The card's History (lib/taskHistory.js, J5): every track gate run, red and green, in the same slim form.
+    const trackGates = [];
+    // PERM-1B: the main session's permission prompts (hook-approval-wait.mjs) in a slim form (tool, first word, mode).
+    const prompts = [];
+    for (const r of all) {
+      if (r?.event === 'permission-prompt') prompts.push(slimPromptRow(r));
+      if (r?.event === 'gate' || r?.event === 'flakyGate') gates.push(SX.slimGateRow(r));
+      else if (r?.event === 'compact' && r.scope !== 'session') compacts.push({ time: r.time });
+      if (r?.event === 'gate' && r.track) {
+        const slim = { time: r.time, event: 'gate', track: r.track, kind: r.kind ?? null, ok: r.ok === false ? false : r.ok === true, failed: r.failed ?? [] };
+        trackGates.push(slim);
+        if (r.ok === false) redGates.push(slim);
+      }
+    }
+    // JAM-9c: stuck, the stuck sweep's automatic fixes (lib/stuckSweep.js stuckRow).
+    const stuck = all.filter((r) => r?.event === 'stuck-fixed');
+    return { rows, events, guards, gates, compacts, redGates, trackGates, prompts, dialogs, stuck };
   }
 
   /** The forecast for the board; an error never stops the state or the statistics (the box is then left out). */

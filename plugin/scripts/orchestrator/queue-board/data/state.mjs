@@ -323,6 +323,29 @@ export function stateData(ctx) {
     return queue;
   }
 
+  /**
+   * AUD-B4-4: the parts of the state that change with no write to queue.json (the clock, the worktrees, two small
+   * files), read on every poll from the queue parsed on its file time. Each is cached in tracks.mjs or reads one small
+   * file. An unreadable queue gives empty lists (the full build then reads it again and reports as before).
+   */
+  function liveNow(mtime) {
+    let queue;
+    try {
+      queue = queueOnMtime(mtime);
+    } catch {
+      return { silent: [], spinning: [], withoutAgent: [], approval: [], toolTrouble: [], night: false };
+    }
+    const silent = ctx.silentNow(queue);
+    return {
+      silent,
+      spinning: ctx.spinningNow(queue, silent),
+      withoutAgent: ctx.withoutAgentNow(queue),
+      approval: ctx.approvalNow(queue),
+      toolTrouble: ctx.toolTroubleNow(queue),
+      night: L.nightGuard(queue).stop === true,
+    };
+  }
+
   /** The Checks tab's switch. Unreadable queue: on, so the tab is not lost to a passing read error. */
   function checksPanelNow(mtime) {
     try {
@@ -391,8 +414,11 @@ export function stateData(ctx) {
   }
 
   // ---- The state (cheap: rebuilt only when queue.json, git status or the logo has changed) -----------------------------
-  // git status is read again every minute, so the state (age, night pause, "Next up") is recomputed at least that often.
+  // git status is read again every minute; the state is rebuilt when what it found changes (AUD-B4-4), when a live list
+  // or the night pause changes, and otherwise every CLOCK_STEP_MS for the parts that only follow the clock.
   let quick = null;
+  /** AUD-B4-4: how often the state is built again with nothing changed, for the clock-only parts (aging, deadlines). */
+  const CLOCK_STEP_MS = 600_000;
   function state() {
     const fresh = KK.config({ fresh: true }); // the gear changes it through the CLI, so the file is what counts
     const mtime = SF.mtimeOrZero(ctx.FILE);
@@ -436,6 +462,17 @@ export function stateData(ctx) {
     const doorOn = DOOR.on(fresh);
     // U4: the cards marked Seen (`ravenseat decide --seen`, lib/decideSeen.js) leave the inbox; the file's time is in the key.
     const seenStamp = ctx.demoOn ? 0 : DSEEN.seenStamp(ctx.FOLDER);
+    // AUD-B4-4: the key holds what git status found, never when it was read (tracks.mjs stamps a new time on every
+    // 60 s read even when nothing changed, so an idle board rebuilt everything each minute). The live lists the cards
+    // show (silent, spinning, no agent, permission waits, tool trouble; each cached or one small file) and the night
+    // pause are read on every poll from the queue parsed on its file time and are part of the key, so they still show
+    // within a minute. Everything else that follows the clock (aging marks, focus deadlines, the review progress)
+    // follows a 10-minute step.
+    const gitKey = JSON.stringify([g.uncommitted, g.pushedHead, g.sincePush, g.error]);
+    const live = liveNow(mtime);
+    const liveKey = JSON.stringify([live.silent, live.spinning, live.withoutAgent, live.approval, live.toolTrouble, live.night]);
+    // ctx.now: a test's clock; the server passes none.
+    const clockStep = Math.floor((ctx.now?.() ?? Date.now()) / CLOCK_STEP_MS);
     if (
       quick &&
       quick.seenStamp === seenStamp &&
@@ -447,7 +484,9 @@ export function stateData(ctx) {
       quick.mtime === mtime &&
       quick.updateKey === updateKey &&
       quick.baseKey === baseKey &&
-      quick.gitTime === g.time &&
+      quick.gitKey === gitKey &&
+      quick.liveKey === liveKey &&
+      quick.clockStep === clockStep &&
       quick.logo === logo &&
       quick.mascotFile === mascotFile &&
       quick.stat === stat
@@ -485,16 +524,16 @@ export function stateData(ctx) {
         // Aging work against p85 for the class, with the archive's done tasks (archiveDoneAfterDays; audit 11.12).
         ageLimits: S.ageBounds(require('../../lib/queueArchive.js').withArchive(queue, ctx.FOLDER)),
         // SILENT tracks (the badge on the card; cached 60 s).
-        silent: ctx.silentNow(queue),
+        silent: live.silent,
         // SPINNING tracks (a Decisions card after an hour; cached 60 s, as the silent ones).
-        spinning: ctx.spinningNow(queue, ctx.silentNow(queue)),
+        spinning: live.spinning,
         // "reviews k/n" on a card in Review: the merge gate's verdict (cached on the agents and the receive).
         reviews: ctx.reviewsNow(queue),
-        withoutAgent: ctx.withoutAgentNow(queue),
+        withoutAgent: live.withoutAgent,
         // Tracks that stand still on a permission prompt (not cached: one small file, and the card should go at once).
-        approval: ctx.approvalNow(queue),
+        approval: live.approval,
         // Tracks that auto mode refused, or that fail the same tool again and again (one small file, not cached either).
-        toolTrouble: ctx.toolTroubleNow(queue),
+        toolTrouble: live.toolTrouble,
         // OF-2: deliveries that change protected paths they do not own (a Decisions card with one Approve each).
         // GRANT-FILTER-2: a path the grant decision grants is not on it.
         missingFiles: reviewFilesNow.missing,
@@ -578,7 +617,9 @@ export function stateData(ctx) {
     quick = {
       seenStamp,
       mtime,
-      gitTime: g.time,
+      gitKey,
+      liveKey,
+      clockStep,
       logo,
       mascotFile,
       budget,
