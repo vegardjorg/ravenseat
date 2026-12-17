@@ -41,7 +41,11 @@
 // backfilled row may sit last with an older time, while no row can be later than the file's last write. The margin is there because the usage
 // rows are cumulative per agent (timeCost.usageEvents takes the growth since the agent's previous row): an agent's
 // earlier row in an older file must still be read. MARGIN_MS is 7 days; an agent running for longer than that across a
-// month boundary would be counted from its first row in the window (no agent runs that long). Without `from` everything
+// month boundary would be counted from its first row in the window (no agent runs that long). The same cut holds for the
+// current file (AUD-B1-4): it is read from its end in TAIL_CHUNK stretches, and the first stretch (going back) whose
+// timed rows are all older than the window's start minus the margin ends the read; it and everything before it are left
+// out. A whole stretch, not one row, because a backfilled row may sit late with an older time. `margin` (default
+// MARGIN_MS) is 0 for a reader that counts only rows inside the window (cli/events.mjs roundHintLines). Without `from` everything
 // is read. Without any file at all it throws the ENOENT of the current file, as fs.readFileSync did, so the callers'
 // "no time log yet" paths stay the same.
 //
@@ -63,6 +67,8 @@ const LOCK_WAIT_MS = 2_000;
 const CATCH_UP_BYTES = 64 * 1024;
 /** How much of the log's start is read for its first row's time. */
 const FIRST_ROW_BYTES = 4096;
+/** How much of the current file a windowed read takes at a time, from its end (see READING in the header). */
+const TAIL_CHUNK = 256 * 1024;
 
 /** 'YYYY-MM' (UTC) of a time in ms. */
 function monthOf(ms) {
@@ -228,14 +234,78 @@ function appendText(log, text, o = {}) {
   fs.appendFileSync(log, text);
 }
 
+/** The time (ms) of one row's text: its "time", else its "at"; NaN when it has neither. */
+function rowMs(line) {
+  const m = /"time"\s*:\s*"([^"]+)"/.exec(line) ?? /"at"\s*:\s*"([^"]+)"/.exec(line);
+  return m ? Date.parse(m[1]) : NaN;
+}
+
+/** Do the whole lines in `buf` have at least one row with a time, and every such time before cutoffMs? */
+function allOlder(buf, cutoffMs) {
+  let timed = false;
+  for (const line of buf.toString('utf8').split('\n')) {
+    const t = rowMs(line);
+    if (!Number.isFinite(t)) continue;
+    if (t >= cutoffMs) return false;
+    timed = true;
+  }
+  return timed;
+}
+
+/**
+ * The current file's text from the end back to the last TAIL_CHUNK stretch of whole lines whose rows are all older
+ * than cutoffMs (that stretch and everything before it are left out); the whole file when there is none. Whole lines
+ * only (split on the newline byte, so a multi-byte character is never cut). Throws as fs.readFileSync does (ENOENT).
+ */
+function tailText(log, cutoffMs, chunk = TAIL_CHUNK) {
+  const fd = fs.openSync(log, 'r');
+  try {
+    const kept = [];
+    let rest = Buffer.alloc(0);
+    let pos = fs.fstatSync(fd).size;
+    while (pos > 0) {
+      const start = Math.max(0, pos - chunk);
+      const buf = Buffer.alloc(pos - start);
+      let got = 0;
+      while (got < buf.length) {
+        const n = fs.readSync(fd, buf, got, buf.length - got, start + got);
+        if (n <= 0) break;
+        got += n;
+      }
+      // This stretch plus the start of the line it ends in (read in the step before), so its last line is whole.
+      const joined = Buffer.concat([buf.subarray(0, got), rest]);
+      pos = start;
+      if (start === 0) {
+        kept.unshift(joined);
+        break;
+      }
+      const nl = joined.indexOf(10);
+      if (nl < 0) {
+        rest = joined; // one line longer than the stretch: read on
+        continue;
+      }
+      const whole = joined.subarray(nl + 1);
+      rest = joined.subarray(0, nl + 1);
+      if (allOlder(whole, cutoffMs)) break;
+      kept.unshift(whole);
+    }
+    return Buffer.concat(kept).toString('utf8');
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
 /**
  * The log's text across its archives (see READING in the header).
  * @param {string} log
- * @param {{ from?: number|string|null }} [o] the window's start; null = everything
+ * @param {{ from?: number|string|null, margin?: number }} [o] the window's start (null = everything) and how far
+ *   before it rows are still read (default MARGIN_MS; 0 for a reader that counts only rows inside the window)
  */
-function readText(log, { from = null } = {}) {
+function readText(log, { from = null, margin = MARGIN_MS } = {}) {
   const fromMs = from == null ? null : typeof from === 'number' ? from : Date.parse(from);
-  const list = archives(log).filter((a) => fromMs == null || !Number.isFinite(fromMs) || a.endMs + MARGIN_MS >= fromMs);
+  const windowed = fromMs != null && Number.isFinite(fromMs);
+  const marginMs = Number.isFinite(margin) && margin >= 0 ? margin : MARGIN_MS;
+  const list = archives(log).filter((a) => !windowed || a.endMs + marginMs >= fromMs);
   const texts = [];
   for (const a of list) {
     try {
@@ -246,7 +316,7 @@ function readText(log, { from = null } = {}) {
   }
   let current = null;
   try {
-    current = fs.readFileSync(log, 'utf8');
+    current = windowed ? tailText(log, fromMs - marginMs) : fs.readFileSync(log, 'utf8');
   } catch (e) {
     if (!texts.length) throw e;
   }
@@ -321,6 +391,7 @@ module.exports = {
   rotateIfDue,
   appendText,
   readText,
+  tailText,
   activeFrom,
   signature,
   stats,
