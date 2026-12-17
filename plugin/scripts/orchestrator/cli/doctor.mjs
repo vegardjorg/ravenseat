@@ -278,6 +278,7 @@ function checkHooks() {
       ),
     );
   if (!out.length) out.push(ok('hooks', `${SETUP.QUEUE_HOOKS.length} queue hooks listed in ${file}, all scripts exist`));
+  if (src.mode === 'plugin') { const dup = SETUP.duplicateHooksWarning(MAIN_TREE, os.homedir(), CLI); if (dup) out.push(warn('hooks', dup.message, dup.fix)); }
   // C2 (lib/hookFailure.js): the push and write guard's onFailure against guards.onHookFailure; no row when they match.
   const HF = require('./lib/hookFailure.js');
   const fl = HF.doctorLine({ hooks: settings.hooks, setting: HF.settingOf(CONFIG), mode: src.mode === 'plugin' ? 'plugin' : 'vendored' });
