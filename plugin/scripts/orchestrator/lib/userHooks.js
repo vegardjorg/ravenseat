@@ -18,7 +18,9 @@
 // NOTE_MAX characters, and only ever SHOWN quoted (hooks.log, `ravenseat hooks test`). `block` belongs to the before.*
 // events (part 2) and is ignored here. Any other key is ignored with a mention in the one log row (owner 17.12: the
 // reader stays open for later words). Output is data: no code path here approves, grants, pushes, answers as the owner
-// or starts work, and a note never reaches an agent prompt or mission.
+// or starts work, and a note never reaches an agent prompt or mission. HOOKS-3: a hook entry's declared "may" list
+// (approve, grant-files, answer, push) lets lib/userHookPowers.js act on those answer keys, as hook:<name>, never as
+// the owner; parseAnswer still lists them as ignored keys (its view is the note only).
 // FAIL-OPEN: an async event (ASYNC_EVENTS) runs in a detached process (fireAndForget); a crash, a timeout, junk on
 // stdout or a refused script gives ONE row in <dataFolder>/hooks.log (the last LOG_KEEP rows kept) and nothing else:
 // the merge, the push or the pulse goes on.
@@ -164,7 +166,10 @@ function readHooks(cfg) {
         timeoutSec = Math.min(Math.ceil(e.timeoutSec), MAX_TIMEOUT_SEC);
       }
       if (e.required !== undefined && typeof e.required !== 'boolean') return errors.push(`${at}.required must be true or false`);
-      (hooks[event] ??= []).push({ cmd: [...e.cmd], timeoutSec, required: e.required === true, name: hookName(e.cmd) });
+      // HOOKS-3: the declared powers (lib/userHookPowers.js); an unknown word leaves the entry out, as any bad field.
+      const may = require('./userHookPowers.js').readMay(e.may, at);
+      if (may.error) return errors.push(may.error);
+      (hooks[event] ??= []).push({ cmd: [...e.cmd], timeoutSec, required: e.required === true, name: hookName(e.cmd), ...(may.may ? { may: may.may } : {}) });
       return undefined;
     });
   }
@@ -313,12 +318,25 @@ function appendLog(folder, row) {
  * @param {{ hooks: object, root: string, folder?: string|null, run?: Function, now?: () => number }} o hooks: readHooks().hooks
  * @returns {object[]} runHook's results
  */
-function runAll(event, payload, { hooks, root, folder = null, run = null, now = Date.now }) {
+function runAll(event, payload, { hooks, root, folder = null, run = null, now = Date.now, onRun = null }) {
   const out = [];
   for (const entry of hooks?.[event] ?? []) {
-    const r = runHook(event, payload, { entry, root, run });
+    // HOOKS-3: onRun(entry, result, stdout) gets the raw answer, for the declared powers (lib/userHookPowers.js).
+    let raw = null;
+    const realRun = run ?? require('./doneCheck.js').runDoneWhen;
+    const wrapped = (o) => {
+      raw = realRun(o);
+      return raw;
+    };
+    const r = runHook(event, payload, { entry, root, run: wrapped });
     if (folder) appendLog(folder, logRow(r, now()));
     out.push(r);
+    if (typeof onRun === 'function' && !r.refused && !r.timedOut)
+      try {
+        onRun(entry, r, typeof raw?.stdout === 'string' ? raw.stdout : '');
+      } catch {
+        // error-ignored: fail open
+      }
   }
   return out;
 }
@@ -357,7 +375,7 @@ function fireAndForget(event, payload, { hooks, folder, root, spawn = null, now 
  * The detached runner (`node userHooks.js fire <file>`): reads and removes the payload file, reads the hooks from the
  * config (cwd is the project root), and runs them with one log row each.
  */
-function fireMain(file) {
+async function fireMain(file, deps = {}) {
   let job = null;
   try {
     job = JSON.parse(fs.readFileSync(file, 'utf8'));
@@ -371,12 +389,33 @@ function fireMain(file) {
   }
   if (!job || !ASYNC_EVENTS.includes(job.event)) return;
   let hooks = {};
+  let cfg = null;
   try {
-    hooks = readHooks(require('./queueConfig.js').config()).hooks;
+    cfg = deps.cfg ?? require('./queueConfig.js').config();
+    hooks = readHooks(cfg).hooks;
   } catch {
     return;
   }
-  runAll(job.event, job.payload, { hooks, root: job.root, folder: job.folder });
+  // HOOKS-3: the answers of hooks with a power-shaped answer, vetted and applied after all ran (lib/userHookPowers.js).
+  const runs = [];
+  runAll(job.event, job.payload, {
+    hooks,
+    root: job.root,
+    folder: job.folder,
+    run: deps.run ?? null,
+    onRun: (entry, _r, stdout) => runs.push({ entry, stdout }),
+  });
+  if (!runs.length) return;
+  const UP = require('./userHookPowers.js');
+  if (!runs.some((x) => UP.asksAnything(UP.requestsOf(x.stdout)))) return;
+  // deps.powers (tests): applyAll's stubs and an in-memory queue instead of <folder>/queue.json.
+  let queue = null;
+  try {
+    queue = deps.powers?.queue ?? JSON.parse(fs.readFileSync(path.join(job.folder, 'queue.json'), 'utf8'));
+  } catch {
+    queue = null; // the answer power then names the missing question
+  }
+  await UP.applyAll(job.event, runs, { root: job.root, folder: job.folder, cfg, queue, ...deps.powers });
 }
 
 /**
@@ -447,10 +486,21 @@ function doctorRows(cfg, root, { env = process.env } = {}) {
           fix: `run ravenseat hooks test ${event} to see the error`,
         });
     }
+  // HOOKS-3: one row per hook with a may list, with its powers (lib/userHookPowers.js).
+  for (const h of require('./userHookPowers.js').withPowers(hooks))
+    rows.push({
+      status: 'OK',
+      name,
+      message: `${h.event}: ${h.name} may ${h.may.join(', ')} (recorded as hook:${h.name}, never as you)`,
+      fix: null,
+    });
   return rows;
 }
 
-if (require.main === module && process.argv[2] === 'fire' && process.argv[3]) fireMain(process.argv[3]);
+if (require.main === module && process.argv[2] === 'fire' && process.argv[3])
+  fireMain(process.argv[3]).catch(() => {
+    /* error-ignored: fail open */
+  });
 
 module.exports = {
   SCHEMA,

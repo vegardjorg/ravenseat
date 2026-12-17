@@ -1129,7 +1129,7 @@
     const auto = new Set((queue?.auto_accepted ?? []).map((x) => `${x?.id} ${x?.at}`));
     for (const [sp, r] of Object.entries(queue?.resolutions ?? {}))
       if (r && today(r.time))
-        out.push({ verb: 'decide', id: sp, what: r.answer == null ? 'resolved' : String(r.answer), at: r.time, by: r.by ?? null });
+        out.push({ verb: 'decide', id: sp, what: (r.answer == null ? 'resolved' : String(r.answer)) + (/^hook:/.test(String(r.by ?? '')) ? ' (answered by your hook ' + String(r.by).slice(5) + ')' : ''), at: r.time, by: r.by ?? null });
     for (const o of queue?.tasks ?? []) {
       if (today(o.approved) && !auto.has(`${o.id} ${o.approved}`))
         out.push({ verb: 'approve', id: o.id, what: 'approved', at: o.approved, by: o.approved_by ?? null });

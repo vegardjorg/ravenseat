@@ -350,7 +350,7 @@ describe('B7-TIDY-SWEEP-SAFE', () => {
 
 describe('the registry', () => {
   test('every kind the queue leaves behind has exactly one rule, with where, keep, safety and owner', () => {
-    const kinds = ['worktrees', 'branches', 'runs', 'run-keys', 'gate-logs', 'tmp', 'clean-gate', 'processes', 'review-folders', 'scratch'];
+    const kinds = ['worktrees', 'branches', 'runs', 'run-keys', 'gate-logs', 'run-leftovers', 'changelog-archive', 'tmp', 'clean-gate', 'processes', 'review-folders', 'scratch'];
     expect(RULES.map((r) => r.kind).sort()).toEqual([...kinds].sort());
     for (const r of RULES) {
       for (const field of ['where', 'keep', 'safety', 'owner']) expect(typeof r[field]).toBe('string');

@@ -120,7 +120,7 @@ export function cmdResolve() {
     for (const l of AU.continueLines(AU.continuePlan(queue, { now }), { cli: CLI })) console.log(l);
     // The answer (with a choice: the choice's text and the note) is written into the mission of every task that waits
     // on the question (idempotent).
-    const added = L.ownerAnswerBonus(queue, sp, s.answer, now);
+    const added = L.ownerAnswerBonus(queue, sp, s.answer, now, { by: val('--by') ?? null });
     // An answer to an intake triage question (lib/queueTriage.js): close, keep or rewrite, as the owner chose.
     const triage = s.answer == null ? [] : sp.map((q) => T.ownerChoice(queue, q, s.answer, { by: val('--by') ?? null, now })).filter(Boolean);
     // An answer to a checkpoint (lib/checkpoint.js): Continue lets the rest start, Adjust and Stop park it.
@@ -146,7 +146,7 @@ export function cmdResolve() {
   );
   if (added.length)
     console.log(
-      `The answer is added to the mission (OWNER_ANSWER bonus) for: ${[...new Set(added.map((x) => x.id))].join(', ')}. ` +
+      `The answer is added to the mission (${/^hook:/.test(String(val('--by') ?? '')) ? 'HOOK_ANSWER' : 'OWNER_ANSWER'} bonus) for: ${[...new Set(added.map((x) => x.id))].join(', ')}. ` +
         'If a track is already running: send it with SendMessage.',
     );
   for (const t of r.triage) {

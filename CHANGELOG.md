@@ -15,6 +15,9 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - Every board page has a "?" with a short plain-English explanation, Statistics links open only settings the gear shows (by their names), and shorthand like S, T1, P50/P85 and the bare class letters is written out.
 - Decisions shows every choice of a question as its own button with the question first; Since you left and Sort start folded, the catalog sits behind a link, Seen on a stuck card is kept after a reload, and away mode shows its approved lines with Apply approved.
 - The orchestrator chat reads well in a terminal, the desktop app and on a phone: no tables, quiet routine steps, numbered owner questions with a recommendation and a reply hint, and the answer itself counts as the receipt.
+- Focus starts with "How focus works" closed, each step has up, down and remove buttons, tasks in an open step open the side panel, and Dependencies folds its legend and options, adds zoom buttons, shows a question in place and warns once when the queue is locked by a dependency cycle.
+- /ravenseat:tune, /ravenseat:kickstart and /ravenseat:add-helper now run only when you type them, so they no longer add to every session's start context.
+- The cleanup sweep now trims old queue logs: finished leftovers in runs/ after 24 hours, changelog archive months after 90 days or past 20 MB (never the newest), and gate logs after 3 days instead of 7.
 
 ### Fixed
 - The guards no longer refuse harmless commands that only mention a guarded name: a grep pattern, a commit message or a test name filter, an escaped `\$(`, a redirect into the scratchpad, `rm "$TMP/x"`, `tar -tzf` and `sc query`; a real write to the guarded file is still refused.
@@ -35,6 +38,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - `ravenseat diff <id>` shows what a task changed (its branch, or its merge commit once merged), `status --bar` prints one short line for a shell or editor status bar, and lite `add --mission -` takes the mission from stdin.
 - Kickstart proposes gates from Makefile, justfile and Taskfile targets (test, check, lint), a pnpm-lock.yaml repo is run with pnpm, and `heavy --now` starts targeted pytest, go test, cargo test, jest and dotnet test runs at once.
 - User hooks for before.merge (may stop a merge, with a required flag), worktree.created (setup in a new track worktree) and task.added (a quoted note on the task, for you only).
+- User hooks can approve, grant free files, answer owner questions or ask for a push when their own "may" list says so; every such change is recorded as hook:<name>, never as you, and a push still passes the push guard.
 
 ### Hardened
 - The state-file guard skips a search only when every flag is a known read-only one, and a commit message with an apostrophe or a Windows path passes again

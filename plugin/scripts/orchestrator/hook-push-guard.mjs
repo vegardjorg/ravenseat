@@ -1056,8 +1056,9 @@ export function decideShell(p, ctx = {}) {
   });
   // PUSH-CHAT-1: the chat word line, and its use recorded, only when the push goes on without a dialog (no other
   // question, no deny): an asked or refused push leaves the word as it was (fix round 1 M2). A use that cannot be
-  // recorded after its retry (lib/pushBatch.js CHAT_WORD_UNRECORDED) still goes on and prints that line too
-  // (HOOK-CHATWORD-1); any other answer asks the owner question after all (fix round 2 L1, fail closed).
+  // recorded in full after its retry but whose marker was written (lib/pushBatch.js CHAT_WORD_UNRECORDED) still goes on
+  // and prints that line too (HOOK-CHATWORD-1); any other answer (false: no marker, so the word could never be spent)
+  // asks the owner question after all (fix round 2 L1, KS-S41, fail closed).
   // PUSH-FRICTION-1 (P0-2): a call a folded check refuses (owner-first, prompt shape; ctx.denies) never runs, so the
   // word is not used for it.
   const refused = Array.isArray(ctx.denies) && ctx.denies.length > 0;

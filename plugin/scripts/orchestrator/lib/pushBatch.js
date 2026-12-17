@@ -821,11 +821,12 @@ const CHAT_WORD_INTENT =
   '"ingen push", "push on green", "wait") before it pushes, and a stop line from you after a push also holds CI-fix re-pushes.';
 
 /**
- * PUSH-CHAT-2 (review L1): the line when the use of the word could not be recorded (after one retry). This push goes on
- * (the owner's word is still the newest line), but the re-push cover is not recorded, so a later re-push after a newer
- * line of the owner's asks.
+ * PUSH-CHAT-2 (review L1), KS-S41: the line when the full record of the use failed (after one retry) but its marker was
+ * written. This push goes on and the marker still spends the word on green; only the read hint is missing, so a re-push
+ * of a word that has left the transcript tail asks.
  */
-const CHAT_WORD_UNRECORDED = 'The use of your chat "push" could not be recorded, so the CI-fix re-push cover is off: a later re-push after a newer line of yours asks.';
+const CHAT_WORD_UNRECORDED =
+  'The read hint for your chat "push" could not be saved (its use is recorded), so a CI-fix re-push after the word has left the recent chat asks.';
 
 /**
  * The state after a decision: the word recorded with the tip (skip), or spent (spend). `wordOffset` is the byte offset
@@ -902,9 +903,9 @@ function wordRowAt(fs, file, offset, size, active) {
  * the time log's tail. Never throws: any error, a missing transcript or folder asks (fail closed).
  * @param {{ cfg: object, transcript?: string|null, folder?: string|null, tip?: string|null, timeLog?: string|null,
  *   now?: number, cli?: string, fsImpl?: object }} x
- * @returns {{ skip: true, line: string, commit: () => true|string } | { skip: false, why: string }} `commit` records the
+ * @returns {{ skip: true, line: string, commit: () => true|string|false } | { skip: false, why: string }} `commit` records the
  *   use (call it only when the push goes on): true when recorded; after a failed write and one retry, the line to print
- *   (the push goes on, the re-push cover is not recorded). Anything else: ask.
+ *   when the marker alone was written (the push goes on), or false when not even the marker was (ask).
  */
 function chatWordCheck({ cfg, transcript = null, folder = null, tip = null, timeLog = null, now = Date.now(), cli = 'ravenseat', fsImpl = null }) {
   if (!chatWordOn(cfg)) return { skip: false, why: 'push.chatWord is off' };
@@ -978,19 +979,26 @@ function chatWordCheck({ cfg, transcript = null, folder = null, tip = null, time
     if (decision.spend) write();
     if (!decision.skip) return { skip: false, why: decision.why };
     // PUSH-CHAT-2 (review L1): true when the use is recorded. A failed write (EBUSY or EPERM on Windows) is tried once
-    // more; when it fails again the push still goes on (the word is the owner's newest line), and commit returns the one
-    // line to print (CHAT_WORD_UNRECORDED): with no marker, a later re-push after a newer owner line asks. The hook treats
-    // any answer but true and a string as a failure and asks (fail closed).
+    // more. KS-S41 (HOOK-CHATWORD-1 review security L1): then the marker alone is written, since it is what spends the
+    // word once CI is green; with it the push goes on and commit returns the one line to print (CHAT_WORD_UNRECORDED: the
+    // read hint is missing, so a re-push of a word no longer in the chat tail asks). With no marker the word could never
+    // be spent and would cover every later push for 24 h, so commit returns false and the hook asks (fail closed).
     const commit = () => {
       for (let attempt = 0; attempt < 2; attempt += 1) {
         try {
           write();
           return true;
         } catch {
-          // error-ignored: tried once more, then reported to the caller as the unrecorded line
+          // error-ignored: tried once more, then the marker alone below
         }
       }
-      return CHAT_WORD_UNRECORDED;
+      try {
+        fs.mkdirSync(markDir, { recursive: true });
+        fs.writeFileSync(markFile, `${JSON.stringify(chatWordMark({ mark, decision, tip, now }), null, 2)}\n`);
+        return CHAT_WORD_UNRECORDED;
+      } catch {
+        return false; // error-ignored: no marker, so the hook asks the owner question (fail closed)
+      }
     };
     return { skip: true, line: chatWordLine(decision.word, cli), commit };
   } catch (e) {
@@ -1038,7 +1046,7 @@ function proofWordDenyText(why) {
  * closed: deny).
  * @param {{ cfg: object, transcript?: string|null, folder?: string|null, timeLog?: string|null, now?: number,
  *   cli?: string, fsImpl?: object }} x
- * @returns {{ deny: null, line?: string, commit?: () => true|string } | { deny: string }}
+ * @returns {{ deny: null, line?: string, commit?: () => true|string|false } | { deny: string }}
  */
 function proofWordCheck({ cfg = {}, transcript = null, folder = null, timeLog = null, now = Date.now(), cli = 'ravenseat', fsImpl = null } = {}) {
   if (!wordNeeded(cfg)) return { deny: null };

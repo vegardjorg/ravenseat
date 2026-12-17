@@ -20,17 +20,17 @@ afterEach(() => {
 });
 
 describe('gateLogKeep verdicts', () => {
-  it('keeps the newest keepRuns runs under 7 days; older files and older runs go, each with its reason', () => {
-    const files = [file(run(1), 1), file(run(2), 1), file(run(2), 2), file(run(3), 1), file(run(4), 1, 8 * DAY)];
+  it('keeps the newest keepRuns runs under 3 days; older files and older runs go, each with its reason', () => {
+    const files = [file(run(1), 1), file(run(2), 1), file(run(2), 2), file(run(3), 1), file(run(4), 1, 4 * DAY)];
     const v = GK.verdicts(files, { now: NOW, keepRuns: 2 });
     const kept = v.filter((x: { keep: boolean }) => x.keep).map((x: { file: { full: string } }) => x.file.full);
     expect(kept).toEqual([`/x/${run(2)}-1.log`, `/x/${run(2)}-2.log`, `/x/${run(3)}-1.log`]);
     expect(v.find((x: { file: { run: string } }) => x.file.run === run(1)).reason).toBe('not one of the last 2 runs');
-    expect(v.find((x: { file: { run: string } }) => x.file.run === run(4)).reason).toBe('older than 7 days');
+    expect(v.find((x: { file: { run: string } }) => x.file.run === run(4)).reason).toBe('older than 3 days');
   });
 
-  it('KEEP_DAYS is the 7-day edge: a file just under it stays, one just past it goes', () => {
-    expect(GK.KEEP_DAYS).toBe(7);
+  it('KEEP_DAYS is the 3-day edge: a file just under it stays, one just past it goes', () => {
+    expect(GK.KEEP_DAYS).toBe(3);
     const edge = GK.KEEP_DAYS * DAY;
     const v = GK.verdicts([file(run(1), 1, edge - 1), file(run(2), 1, edge + 1)], { now: NOW, keepRuns: 5 });
     expect(v.map((x: { keep: boolean }) => x.keep)).toEqual([true, false]);

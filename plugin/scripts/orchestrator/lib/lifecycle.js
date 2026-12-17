@@ -19,9 +19,26 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const UH = require('./userHooks.js');
+/** The declared hook powers (HOOKS-3), loaded on first use. */
+const UP = () => require('./userHookPowers.js');
 
 /** The state file, and how many pushed shas it remembers. */
 const STATE_FILE = 'hooks-state.json';
+/**
+ * HOOKS-3: beforeMergeApprove (merge, one process) notes in the state file when it vetted a task's powered hooks;
+ * beforeMergeStep (merge-track, another process) then logs no second refusal row for them within this window.
+ */
+const VETTED_MS = 30 * 60_000;
+const nowOf = (deps) => (typeof deps?.now === 'function' ? deps.now() : Number.isFinite(deps?.now) ? deps.now : Date.now());
+const vettedEarly = (state, id, now) => {
+  const at = Number(state?.vetted?.[id]);
+  return Number.isFinite(at) && now - at >= 0 && now - at < VETTED_MS;
+};
+function markVetted(folder, id, now) {
+  const state = readState(folder);
+  const kept = Object.fromEntries(Object.entries(state.vetted ?? {}).filter(([, at]) => now - Number(at) < VETTED_MS));
+  writeState(folder, { ...state, vetted: { ...kept, [id]: now } });
+}
 const PUSHED_KEEP = 20;
 
 /** The config, root and data folder: injected in tests, else lib/queueConfig.js. */
@@ -188,7 +205,9 @@ function withRootScript(argv, root) {
  * @returns {{ ran: number, stop: string|null, warnings: string[], notes: { hook: string, note: string }[], ignored: string[] }}
  */
 function runSync(event, data = {}, deps = {}) {
-  const out = { ran: 0, stop: null, warnings: [], notes: [], ignored: [] };
+  // HOOKS-3: `runs` holds each answered run's entry and raw stdout, for the declared powers (lib/userHookPowers.js);
+  // deps.only (entry => boolean) runs only some of the event's hooks (beforeMergeApprove).
+  const out = { ran: 0, stop: null, warnings: [], notes: [], ignored: [], runs: [] };
   try {
     if (!SYNC_EVENTS.includes(event)) return out;
     const pre = deps.cfg ?? require('./queueConfig.js').config();
@@ -199,6 +218,7 @@ function runSync(event, data = {}, deps = {}) {
     const now = deps.now ?? Date.now;
     const elsewhere = typeof deps.cwd === 'string' && deps.cwd && path.resolve(deps.cwd) !== path.resolve(root);
     for (const entry of hooks[event]) {
+      if (typeof deps.only === 'function' && !deps.only(entry)) continue;
       let raw = null;
       const realRun = deps.run ?? require('./doneCheck.js').runDoneWhen;
       const run = (o) => {
@@ -211,6 +231,7 @@ function runSync(event, data = {}, deps = {}) {
       const cmd = shownCmd(entry);
       if (r.note) out.notes.push({ hook: r.hook, note: r.note });
       const block = r.refused || r.timedOut ? null : blockOf(raw?.stdout);
+      if (!r.refused && !r.timedOut && typeof raw?.stdout === 'string') out.runs.push({ entry, stdout: raw.stdout });
       if (event === 'task.added') {
         const keys = [...new Set([...(block ? ['block'] : []), ...(r.ignored ?? [])])];
         if (keys.length) out.ignored.push(`NOTE your hook ${cmd} answered ${keys.join(', ')} on task.added: ignored (task.added only takes a note; it never changes the task).`);
@@ -275,6 +296,12 @@ function beforeMergeStep({ branch, tip, prefix = 'queue/' }, deps = {}) {
     const log = deps.log ?? console.log;
     const error = deps.error ?? console.error;
     for (const w of r.warnings) log(w);
+    // HOOKS-3: approve and grant acted in beforeMergeApprove (before the merge checks); here they are vetted only, so a
+    // hook without the may word gets its one log row. A hook beforeMergeApprove already vetted for this task in this process
+    // logged its refusal there, so it is not logged twice.
+    const early = id != null && vettedEarly(readState(folder), id, nowOf(deps));
+    const vetted = early ? (e) => UP().mayAny(e, ['approve', 'grant-files']) : null;
+    for (const l of UP().applySync('before.merge', r.runs, { root: deps.root, folder, applyKeys: [], vetted, now: deps.now }).lines) log(`NOTE ${l}`);
     if (r.stop)
       error(
         `\n${HOOK_STOP_MARK} ${r.stop}\nThe project's own before.merge hook (hooks in queue.config.json) stopped ${branch}. ` +
@@ -283,6 +310,45 @@ function beforeMergeStep({ branch, tip, prefix = 'queue/' }, deps = {}) {
     return { stop: r.stop, warnings: r.warnings };
   } catch {
     return none; // error-ignored: a broken hook setup never stops a merge on its own (required hooks stop above)
+  }
+}
+
+/**
+ * HOOKS-3: the before.merge hooks whose may list holds approve or grant-files, asked once more BEFORE the merge checks
+ * (the review hold, the merge holds and the merge guard's ownership read the task before merge-track runs the event),
+ * so their approve can pass a hold and their grant can count. Only those hooks run here; a block is left to the run in
+ * merge-track. Each change goes through the queue's own command with --by hook:<name> (lib/userHookPowers.js).
+ * Cost with no such hook: one look at config().hooks. Never throws.
+ * @param {object} task the task as read (queue.json)
+ * @param {{ read?: () => object, cfg?: object, root?: string, folder?: string, run?: Function, queueRun?: Function,
+ *   files?: string[], log?: Function, now?: () => number }} [deps] read: the queue read again after a change
+ * @returns {object} the task as it is now (read again when a hook changed something), else `task`
+ */
+function beforeMergeApprove(task, deps = {}) {
+  try {
+    if (!task || typeof task.id !== 'string') return task;
+    const pre = deps.cfg ?? require('./queueConfig.js').config();
+    const hooks = hooksFor(pre, ['before.merge']);
+    const powered = (e) => UP().mayAny(e, ['approve', 'grant-files']);
+    if (!hooks || !hooks['before.merge'].some(powered)) return task;
+    const { folder, root } = env({ ...deps, cfg: pre });
+    const facts = taskFacts(folder, { id: task.id, branch: task.branch ?? null });
+    const files = deps.files ?? (task.branch ? changedFiles(task.branch, deps.gitCwd ?? root) : facts.files);
+    const r = runSync('before.merge', { task: { ...facts, files } }, { ...deps, cfg: pre, only: powered });
+    let queue = null;
+    try {
+      queue = typeof deps.read === 'function' ? deps.read() : JSON.parse(fs.readFileSync(path.join(folder, 'queue.json'), 'utf8'));
+    } catch {
+      queue = null;
+    }
+    const p = UP().applySync('before.merge', r.runs, { root, folder, task, queue, run: deps.queueRun, applyKeys: ['approve', 'grant'], now: deps.now });
+    markVetted(folder, task.id, nowOf(deps));
+    const log = deps.log ?? console.log;
+    for (const l of p.lines) log(`HOOK: ${l}`);
+    if (!p.changed || typeof deps.read !== 'function') return task;
+    return deps.read().tasks?.find((o) => o?.id === task.id) ?? task;
+  } catch {
+    return task; // error-ignored: the merge checks then read the task as it was
   }
 }
 
@@ -320,9 +386,12 @@ function worktreeCreated({ worktree, gitDir, track, branch }, deps = {}) {
     if (!hooksFor(pre, ['worktree.created'])) return none;
     const mark = path.join(gitDir, CREATED_MARK);
     if (fs.existsSync(mark)) return none;
-    const { folder } = env({ ...deps, cfg: pre });
+    const { folder, root } = env({ ...deps, cfg: pre });
     const task = taskFacts(folder, { id: track, branch });
     const r = runSync('worktree.created', { task }, { ...deps, cfg: pre, cwd: worktree });
+    // HOOKS-3: a grant from a hook with "grant-files" in its may list, through `edit --add-files --by hook:<name>` run in
+    // the project root (so it is never read as the track's own add). Its lines join the READY line's warning parts.
+    if (!r.stop) r.warnings.push(...UP().applySync('worktree.created', r.runs, { root, folder, task, run: deps.queueRun, now: deps.now }).lines);
     if (!r.stop)
       try {
         fs.writeFileSync(mark, `${new Date().toISOString()}\n`);
@@ -415,6 +484,7 @@ module.exports = {
   pulse,
   runSync,
   beforeMergeStep,
+  beforeMergeApprove,
   mergeHookStop,
   worktreeCreated,
   worktreeStopToWaiting,
