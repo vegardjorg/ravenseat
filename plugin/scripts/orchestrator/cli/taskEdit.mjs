@@ -183,11 +183,11 @@ export function cmdSet() {
     orchestratorStep = !o.picked_by && !L.isExternalRow(o);
     // The wiring spec (lib/wiringItems.js): done waits until each item is closed by a commit or rejected with a reason.
     if (status === 'done' && o.status !== 'done') {
-      if (WI.stopOn(CONFIG)) {
+      if (WI.doneStopOn(CONFIG)) {
         const refusal = WI.refusalLines(o, { cli: CLI, base: CONFIG.baseBranch });
         if (refusal) die(refusal.join('\n'));
       } else wiringOff = WI.offLine(o, CLI);
-      if (RI.stopOn(CONFIG)) {
+      if (RI.stopOn(CONFIG) && !require('./lib/mergeGuard.js').reviewItemsSoft(o, CONFIG)) {
         const refusal = RI.refusalLines(o, { cli: CLI });
         if (refusal) die(refusal.join('\n'));
       } else reviewOff = RI.offLine(o, CLI);

@@ -406,6 +406,7 @@ async function dryRun(o) {
         allowGuard: a.includes('--allow-guard'),
         dependencyFiles: CONFIG.dependencyFiles,
         mode: 'stop',
+        stopAll: CONFIG.mergeGuard?.stopAll === true,
         ...(Array.isArray(CONFIG.mergeGuard?.warnOnly) ? { warnOnly: CONFIG.mergeGuard.warnOnly } : {}),
       });
       drift = guard.drift;
@@ -797,7 +798,7 @@ export async function mergeChecks() {
     if (RI.requireOn(CONFIG)) {
       // REVIEW-SHA-1: the review must cover this tip and round (RI.mergeGate, the same check batch merge makes).
       const gate = RI.mergeGate(o, { tip: trackTip, reports });
-      const lines = RI.gateLines(id, gate, { cli: CLI });
+      const softGate = require('./lib/mergeGuard.js').reviewGateSoft(gate, CONFIG); if (softGate) console.log(softGate); const lines = softGate ? null : RI.gateLines(id, gate, { cli: CLI });
       if (lines && !a.includes('--allow-unreviewed')) die(lines.join('\n'));
       if (lines) {
         const what = [
@@ -813,7 +814,7 @@ export async function mergeChecks() {
     // the merge. Friction: this is the stop done always had (reviewItems.stop, off in lite), moved earlier so the order
     // is fix or place, then merge; no new stop and no new setting. The list also goes into merge-<id>.log.
     if (RI.stopOn(CONFIG)) {
-      const lines = RI.refusalLines(read().tasks.find((x) => x.id === id) ?? o, { cli: CLI });
+      const cur = read().tasks.find((x) => x.id === id) ?? o; const softItems = require('./lib/mergeGuard.js').reviewItemsSoft(cur, CONFIG); if (softItems) console.log(softItems); const lines = softItems ? null : RI.refusalLines(cur, { cli: CLI });
       if (lines) {
         const text = [...lines.slice(0, -1), `Nothing was merged: close them first (a fix commit on ${branch} counts), then ${CLI} merge ${id} again. ${lines.at(-1).replace(/^Then run the step again\. /, '')}`].join('\n');
         try {

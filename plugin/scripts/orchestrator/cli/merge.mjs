@@ -342,6 +342,7 @@ function batchFacts(o, tasks, { register, shared = batchShared() }) {
     dependencyFiles: CONFIG.dependencyFiles,
     // Always stop (SAFETY-ALWAYS-ON-1, owner 14.12): mergeGuard.mode "warn" in the config is ignored (lib/alwaysOn.js).
     mode: 'stop',
+    stopAll: CONFIG.mergeGuard?.stopAll === true,
     ...(Array.isArray(CONFIG.mergeGuard?.warnOnly) ? { warnOnly: CONFIG.mergeGuard.warnOnly } : {}),
   });
   if (nameStatus.code !== 0) f.guardStop = 'its diff could not be read';
@@ -372,9 +373,9 @@ function batchFacts(o, tasks, { register, shared = batchShared() }) {
     // REVIEW-SHA-1: the review must cover this tip and round (RI.mergeGate, the same check solo merge makes).
     const gate = RI.mergeGate(o, { tip, reports });
     if (gate.stale) f.reviewStop = `review stale, receive again: commits after the review (${CLI} receive ${o.id}; a delta review covers only the new commits)`;
-    else if (RI.gateLines(o.id, gate, { cli: CLI })) f.reviewStop = 'the review gate is not met (a reviewer missing or a high finding)';
+    else if (RI.gateLines(o.id, gate, { cli: CLI }) && !MG.reviewGateSoft(gate, CONFIG)) f.reviewStop = 'the review gate is not met (a reviewer missing or a high finding)';
   }
-  if (!f.reviewStop && RI.stopOn(CONFIG) && RI.refusalLines(fresh, { cli: CLI })) f.reviewStop = 'open review items';
+  if (!f.reviewStop && RI.stopOn(CONFIG) && !MG.reviewItemsSoft(fresh, CONFIG) && RI.refusalLines(fresh, { cli: CLI })) f.reviewStop = 'open review items';
   const WI = require('./lib/wiringItems.js');
   if (WI.stopOn(CONFIG) && WI.refusalLines(fresh, { cli: CLI, base: BASE })) {
     f.wiringOpen = Math.max(1, (fresh.wiring ?? []).filter((x) => x?.status === 'open').length);
@@ -686,7 +687,7 @@ function batchUserWork(tips, label) {
  */
 function batchGateSet(candidates) {
   const GC = require('./lib/gateClass.js');
-  const raise = Array.isArray(CONFIG.gates?.raisePaths) ? CONFIG.gates.raisePaths : CONFIG.protectedPaths;
+  const raise = GC.raiseList(CONFIG.gates, CONFIG.protectedPaths).raise;
   const tasks = (candidates ?? []).map((c) => {
     const hit = Array.isArray(c.files) ? GC.protectedHit(c.files, raise) : null;
     const raised = !Array.isArray(c.files) ? 'its changed files are not known' : hit ? `${hit.path} (${hit.entry})` : null;

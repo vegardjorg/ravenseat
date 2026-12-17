@@ -545,6 +545,7 @@ describe('merge-track.mjs in a temporary repo', () => {
     }
   });
 
+  it('SEC-EASE-2: mergeGuard.stopAll true in the config reaches merge-track.mjs: a protected path outside the stop floor stops (exit 4)', () => { const { repo, g, data, run } = setup(); try { fs.writeFileSync(path.join(data, 'queue.json'), JSON.stringify({ tasks: [{ id: 'A', branch: 'queue/A', owned_files: ['.claude/'], shared_patch: [] }] })); fs.writeFileSync(path.join(repo, 'no-config.json'), JSON.stringify({ protectedPaths: ['a.txt'], mergeGuard: { stopAll: true } })); const head = g('rev-parse', 'HEAD'); const r = run(); expect(r.status, r.stdout + r.stderr).toBe(4); expect(g('rev-parse', 'HEAD')).toBe(head); } finally { fs.rmSync(repo, { recursive: true, force: true }); } });
   it('SEC-EASE-2: the floor stops under any mode; a protected path outside the stop floor merges with a WARNING line', () => {
     const { repo, g, data, run } = setup();
     try {

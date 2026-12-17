@@ -325,7 +325,7 @@ const STANDARD = Object.freeze({
   // on a hard path (a migration, a protected path, a hotspot, CLAUDE*.md, README.md or an entry of `hard`) still blocks.
   // "hard" = every file overlap blocks, as before. hard: null = the built-in list (DEFAULT_HARD_LOCKS in conflicts.js:
   // lockfiles and generated files); a list replaces it.
-  locks: { mode: 'soft', hard: null },
+  locks: { mode: 'soft', hard: null, protectedHard: false },
   // The fingerprint of the owner's own Claude setup (lib/claudeFingerprint.js): start records hashes of ~/.claude's
   // settings, agents, commands, skills, hooks and plugin manifests; receive warns (CLAUDE SETUP CHANGED) when one
   // changed while the track ran. Only hashes are stored. false = off.
@@ -411,7 +411,7 @@ const STANDARD = Object.freeze({
   // (the done gate as always) and adds <id>-REST waiting with the unfinished rest; false = the task stays in review.
   // merge.hooks (SEAM-4, lib/mergeHooks.js): optional argv-only commands at named merge steps (preGate, postGate,
   // postPush) with bounded timeoutSec (1..300, default 60). Exit 0 pass, 2 hold (opens owner question), other fail.
-  merge: { autoBatch: 0, maxTracks: 0, partialStop: true, autoAgreed: true, partialSplit: true, hooks: { preGate: null, postGate: null, postPush: null, timeoutSec: 60 } },
+  merge: { autoBatch: 0, maxTracks: 0, partialStop: false, autoAgreed: true, partialSplit: true, hooks: { preGate: null, postGate: null, postPush: null, timeoutSec: 60 } },
   // GATE-AUTO-RECV (lib/autonomy.js, PL-AUTONOMY-1 step 2): transitions "off" (default in the trial period) = pulse-check
   // only names the next command; "safe" | "full" = it receives a DONE delivery whose RESULT head= equals its branch tip
   // itself (once per task, head and kind; <dataFolder>/auto-transitions.json). Any other value reads as off. Not a guard.
@@ -431,7 +431,7 @@ const STANDARD = Object.freeze({
   // report on the task, and `set <id> done` and the done step of `merge` refuse while one is open (`ravenseat wiring
   // <task> <item> --commit <sha>` or `--reject "<reason>"` closes it). stop false = done passes with open items and says
   // so; turning it off is a weakened guard (doctor names it).
-  wiring: { stop: true },
+  wiring: { stop: 'warn' },
   // The reviewers' findings as items on the task (lib/reviewItems.js): merge and `resume --reason fix` record each
   // finding of a FINDINGS line as `<reviewer>#<round>:<code>`, and done (set done, the done step of merge) refuses while
   // one is open (`ravenseat review-item <task> <item> --commit|--done|--task|--batch|--reject`). stop false = done passes and

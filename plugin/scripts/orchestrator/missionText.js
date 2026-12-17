@@ -241,7 +241,7 @@ function testLevelOf(header) {
 function guardFileHit(task, { gates = null, protectedPaths } = {}) {
   const owned = Array.isArray(task?.owned_files) ? task.owned_files.filter((f) => typeof f === 'string' && f.trim()) : [];
   if (!owned.length) return null;
-  const raise = Array.isArray(gates?.raisePaths) ? gates.raisePaths : protectedPaths;
+  const raise = require('./lib/gateClass.js').raiseList(gates, protectedPaths).raise;
   return require('./lib/gateClass.js').protectedHit(owned, raise)?.path ?? null;
 }
 

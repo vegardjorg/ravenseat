@@ -935,12 +935,12 @@ export async function mergeSteps({
       // now. Read fresh: receive recorded them, and a `ravenseat wiring` call may have closed some since.
       const now = read().tasks.find((x) => x.id === id) ?? o;
       const refusals = [];
-      if (!WI.stopOn(CONFIG)) {
+      if (!WI.doneStopOn(CONFIG)) {
         const off = WI.offLine(now, CLI);
         if (off) console.log(off);
       } else refusals.push(...(WI.refusalLines(now, { cli: CLI, base: BASE }) ?? []));
       // The review items (lib/reviewItems.js): each finding is fixed, placed or rejected before done.
-      if (!RI.stopOn(CONFIG)) {
+      if (!RI.stopOn(CONFIG) || require('./lib/mergeGuard.js').reviewItemsSoft(now, CONFIG)) {
         const off = RI.offLine(now, CLI);
         if (off) console.log(off);
       } else refusals.push(...(RI.refusalLines(now, { cli: CLI }) ?? []));

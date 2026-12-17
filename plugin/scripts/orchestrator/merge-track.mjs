@@ -278,12 +278,13 @@ function writeWithNewAttempt(file, text) {
     // mergeGuard.mode is always on (SAFETY-ALWAYS-ON-1, lib/alwaysOn.js): "warn" in the config is ignored, the guard stops.
     // Only mergeGuard.warnOnly (a test folder) still turns a protected path into a warning.
     mode: 'stop',
+    stopAll: K.mergeGuard?.stopAll === true,
     ...(Array.isArray(K.mergeGuard?.warnOnly) ? { warnOnly: K.mergeGuard.warnOnly } : {}),
   });
   if (guard.guardWarned.length > 0) {
     console.log(
       `WARNING protected path (${taskName ?? branch}): ${guard.guardWarned.length} file(s) the task does not own, merged ` +
-        `because the path is a test folder (mergeGuard.warnOnly). Read the diff (git diff HEAD...${branch} -- <path>):`,
+        `because the path is a test folder (mergeGuard.warnOnly) or outside the merge stop floor (mergeGuard.stopAll true makes it a stop). Read the diff (git diff HEAD...${branch} -- <path>):`,
     );
     for (const b of guard.guardWarned.slice(0, 30)) console.log(`  ${b.path}  (${b.reason})`);
     if (guard.guardWarned.length > 30) console.log(`  … and ${guard.guardWarned.length - 30} more`);
