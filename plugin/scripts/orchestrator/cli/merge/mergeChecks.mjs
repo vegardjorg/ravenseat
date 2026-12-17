@@ -18,12 +18,13 @@
 //   __tests__/receiveGateDeferred.test.ts.
 // =============================================================
 
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 
 import { a, BASE, branchFor, branchInfo, CLI, CONFIG, die, edit, FOLDER, git, GIT_ROOT, L, positional, read, require } from '../context.mjs';
 import { gitLarge, logTime, scratchpadFor } from '../tracks.mjs';
-import { BASE_SETUP, fileAwayStop, guardBeforeMerge, HEALTH_FILE } from '../baseHealth.mjs';
+import { BASE_SETUP, fileAwayStop, gateRowsNow, guardBeforeMerge, HEALTH_FILE } from '../baseHealth.mjs';
 import { registerQuietly, registerReviewerDanger, registerReviewItems, reviewReports } from '../reviewItem.mjs';
 import { doneCommandRed, GE_MODE, receiveGates, runDoneCommand, stopOnDrift, stopOnOwnerRows, trackGates } from './evidence.mjs';
 import { catalogRulesFor, secretWhere, waitGaveUp } from './receiveChecks.mjs';
@@ -225,6 +226,56 @@ function mergeGateRun(o, { branch, scratch }) {
   return { stop: r.status === 'red' ? 'same-tip' : null };
 }
 
+/** The time limit of one fast-forward of the base in the main checkout (git and its post-merge hook). */
+export const FF_TIMEOUT_MS = 120_000;
+/** FR-115: a fast-forward that failed on a file lock or a busy index (Windows) is tried this many times in all. */
+const FF_TRIES = 3;
+const FF_TRANSIENT = /unable to write new index file|index\.lock|Permission denied|Device or resource busy|Resource temporarily unavailable/i;
+
+/**
+ * The fast-forward of the base in the main checkout to `sha`, with a time limit (MERGE-ONCE-1 r2 L2). FIXUSER-6 (FR-115,
+ * 17.12 "unable to write new index file"): a failure that names a lock or a busy index is tried again after a short
+ * wait, as fileBackend does on EPERM/EBUSY; anything else fails at once. { ok, why } (why: the first line git gave).
+ */
+export function fastForward(sha) {
+  let why = '';
+  for (let i = 1; i <= FF_TRIES; i++) {
+    const ff = spawnSync('git', ['merge', '--ff-only', '-q', sha], { cwd: GIT_ROOT, encoding: 'utf8', windowsHide: true, timeout: FF_TIMEOUT_MS });
+    if (ff.status === 0) return { ok: true, why: null };
+    why = ff.error ? ff.error.message : String(ff.stderr || ff.stdout || '').trim().split('\n')[0];
+    if (ff.error || i === FF_TRIES || !FF_TRANSIENT.test(String(ff.stderr ?? ''))) break;
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1000 * i);
+  }
+  return { ok: false, why };
+}
+
+/**
+ * FIXUSER-6 (FR-115): `merge <id> --resume` after a staged merge whose gates on the merged tree were green but whose
+ * fast-forward failed (the base did not move, the merge state was cleared). The tested merge commit is found in the
+ * trusted gate evidence (a green quick run for this track, never the time log), and it lands only when it is exactly
+ * the merge of the base as it is now and the tip: first parent the base, second parent the tip, and the tree git's own
+ * merge of the two gives (so a commit made by hand with other content never lands). Then the fast-forward runs again.
+ * @returns {{ landed: true, sha: string } | { landed: false, why: string|null }} why null: no such tested commit
+ */
+export function retryStagedFastForward({ id, tip }) {
+  const before = git(['rev-parse', '-q', '--verify', `refs/heads/${BASE}`]);
+  if (!before || !tip) return { landed: false, why: null };
+  const rows = gateRowsNow().filter((e) => e && e.track === id && e.kind === 'quick' && e.ok === true && /^[0-9a-f]{40}$/.test(String(e.sha ?? '')));
+  const short = (s) => String(s ?? '').slice(0, 12);
+  for (const e of rows.reverse()) {
+    if (git(['rev-parse', '-q', '--verify', `${e.sha}^1`]) !== before) continue;
+    if (git(['rev-parse', '-q', '--verify', `${e.sha}^2`]) !== tip) continue;
+    const want = (git(['merge-tree', '--write-tree', before, tip]) ?? '').split(/\r?\n/)[0];
+    const have = git(['rev-parse', '-q', '--verify', `${e.sha}^{tree}`]);
+    if (!want || want !== have)
+      return { landed: false, why: `the tested merge commit ${short(e.sha)} does not hold git's own merge of ${short(before)} and ${short(tip)}, so it is not landed` };
+    const ff = fastForward(e.sha);
+    if (!ff.ok) return { landed: false, why: `the fast-forward of ${BASE} to the tested merge commit ${short(e.sha)} failed again: ${ff.why}` };
+    return { landed: true, sha: e.sha };
+  }
+  return { landed: false, why: null };
+}
+
 /**
  * BASE-SLOT (FR-73 class, owner om-ab6494dc29cd): a run that ended NOT COMPLETED (exit 3: its wait for a gate queue
  * slot or the evidence lock ran out, or it lost its hold) with no failed test in its output proves nothing either way.
@@ -381,12 +432,25 @@ export async function mergeChecks() {
   const gi = branchInfo(branch);
   if (!gi.exists) die(`Branch ${branch} does not exist.`);
   const trackTip = branchTip;
-  const tipInBase = containsCommit(trackTip, `refs/heads/${BASE}`);
-  if (resume && !tipInBase)
-    die(
-      `${branch} at ${String(trackTip).slice(0, 12)} is not in ${BASE}, so there is nothing to resume: the merge itself ` +
-        `has not happened${gi.commits ? ` (${gi.commits} commit(s) ahead)` : ''}. Run ${CLI} merge ${id} (without --resume).`,
+  let tipInBase = containsCommit(trackTip, `refs/heads/${BASE}`);
+  // FIXUSER-6 (FR-115): the staged merge's gates were green but its fast-forward failed: the resume lands that tested
+  // merge commit (no second gate run), or says why not.
+  let resumedGate = null;
+  if (resume && !tipInBase) {
+    const ff = retryStagedFastForward({ id, tip: trackTip });
+    if (!ff.landed)
+      die(
+        `${branch} at ${String(trackTip).slice(0, 12)} is not in ${BASE}, so there is nothing to resume: the merge itself ` +
+          `has not happened${gi.commits ? ` (${gi.commits} commit(s) ahead)` : ''}${ff.why ? `; ${ff.why}` : ''}. Run ${CLI} merge ${id} (without --resume).`,
+      );
+    tipInBase = true;
+    resumedGate = { kind: 'green', sha: ff.sha };
+    logTime(id, 'merge-ff-retried', `tip ${String(trackTip).slice(0, 12)}, merged tree ${String(ff.sha).slice(0, 12)}`);
+    console.log(
+      `FAST-FORWARD RETRIED: ${BASE} fast-forwarded to ${String(ff.sha).slice(0, 12)}, the merge commit whose quick gates ` +
+        'were green in the staging copy; no new gate run. The remaining steps follow.',
     );
+  }
   if (!resume && gi.commits === 0) {
     // A partial merge that went through (no merge state left): the branch is in base, and the task waits for the rest.
     if (tipInBase && o.status === 'review' && keepReview && !state0)
@@ -680,6 +744,6 @@ export async function mergeChecks() {
   }
   return {
     id, resume, allowGuard, lockCtl, o, branch, trackTip, state0, keepReview, restLine, withoutFill, scratch, resumeCommit,
-    beforeMerge, wasRed, unverified, staged, tipGreen, deferred: resume ? null : deferred,
+    beforeMerge, wasRed, unverified, staged, tipGreen, deferred: resume ? null : deferred, resumedGate,
   };
 }

@@ -16,6 +16,8 @@
 //   3. runs `set <id> done` the same way the done step does, so open review items and WIRE items still hold <id> (the
 //      done gate is not weakened); only the unfinished work moves.
 // Off: today's behaviour (the task stays in review with delivered_partial).
+// FIXUSER-6: partialStopText is the merge stop text when partial-auto does not cover a PARTIAL delivery (dialog-free
+// way first, --allow-partial last as the owner's choice).
 // Pure: no file or process access. Tested in tests/orchestrator/lib/__tests__/partialSplit.test.ts.
 // =============================================================
 'use strict';

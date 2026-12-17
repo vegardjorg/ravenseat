@@ -5,7 +5,8 @@
 // and the base moves (a fast-forward to exactly that merge commit) only after green; the evidence is recorded for the
 // merge commit (A5), never for the tip; (A2) a red merged-tree run leaves the base where it was, opens a gate-red block
 // and starts no done; (A3) a clean merge with no relevant base change runs no gate (MERGE-REUSE-1 kept); (A4) a base
-// change that is only the package.json version does not widen the gate.
+// change that is only the package.json version does not widen the gate. FIXUSER-6 (FR-115): a fast-forward that fails
+// after a green run is landed by merge --resume with no second gate run, and only while the base has not moved.
 // Runs queue.mjs against a temporary queue (QUEUE_FOLDER) and git repo (QUEUE_GIT) with a staged merge runner
 // (QUEUE_MERGE_RUNNING exporting `staged = true`): merge-track.mjs and gates.mjs run for real, with a non-test git identity
 // in their environment (merge-track.mjs refuses a test identity). Never the main repo or the real queue.
@@ -23,7 +24,7 @@ registerTempCleanup();
  * and record nothing), capped (the gate step reaches its cap), tamper (a tampered entry for the track appears during a
  * red run), base-moves (a commit lands on the base during a green run), no-merge (the staging "merge" is a plain commit).
  */
-type Mode = 'real' | 'green-no-entry' | 'capped' | 'tamper' | 'base-moves' | 'no-merge' | 'interrupt';
+type Mode = 'real' | 'green-no-entry' | 'capped' | 'tamper' | 'base-moves' | 'no-merge' | 'interrupt' | 'ff-blocked';
 
 /** The staged runner: merge-track.mjs and gates.mjs run for real in the staging copy; every step is logged. */
 function stagedProject(config: Record<string, unknown> = { gates: { quick: [GATE] } }) {
@@ -62,6 +63,11 @@ function stagedProject(config: Record<string, unknown> = { gates: { quick: [GATE
       "    fs.writeFileSync(path.join(REPO, 'moved.txt'), 'moved\\n');",
       "    gitIn(REPO, ['add', '--', 'moved.txt']);",
       "    gitIn(REPO, ['commit', '-q', '-m', 'base: moved during the run']);",
+      '  }',
+      // FIXUSER-6 (FR-115): a file in the way appears in the main tree during a green run, so the fast-forward fails.
+      "  if (x.step === 'staged-gates' && mode === 'ff-blocked') {",
+      "    fs.mkdirSync(path.join(REPO, 'lib'), { recursive: true });",
+      "    fs.writeFileSync(path.join(REPO, 'lib', 'OK.ts'), 'in the way\\n');",
       '  }',
       "  return { code: r.status ?? 1, out: (r.stdout ?? '') + (r.stderr ?? '') };",
       '};',
@@ -362,6 +368,48 @@ describe('MERGE-ONCE-1 r2: every stop of the staged merge leaves the base where 
     expect(m.code).toBe(130);
     expect(p.head()).toBe(before);
     expect(p.g(['worktree', 'list', '--porcelain'])).not.toMatch(/clean-gate/);
+  }, 180_000);
+
+  // FIXUSER-6 (FR-115): the gates on the merged tree were green, but the fast-forward of the base failed (17.12 "unable
+  // to write new index file"). --resume refused ("not in develop") and the next plain merge ran the gate again.
+  it('a failed fast-forward after a green gate: --resume retries it to the tested merge commit, with no second gate run', () => {
+    const { p, before } = ready('ff-blocked');
+    const tip = p.tip();
+    const n0 = p.entries().length;
+    const m = p.run('merge', 'A', '--without-fill');
+    expect(m.code).not.toBe(0);
+    expect(m.out + m.error).toContain('the fast-forward of develop');
+    expect(m.out + m.error).toContain('merge A --resume');
+    expect(p.head()).toBe(before);
+    fs.rmSync(path.join(p.repo, 'lib', 'OK.ts'));
+    p.mode('real');
+    const r = p.run('merge', 'A', '--resume', '--without-fill');
+    expect(r.code, r.out + r.error).toBe(0);
+    expect(r.out).toContain('FAST-FORWARD RETRIED');
+    const after = p.head();
+    expect(p.g(['rev-parse', `${after}^1`])).toBe(before);
+    expect(p.g(['rev-parse', `${after}^2`])).toBe(tip);
+    // One gate run in all, on the merge commit that landed; the resume ran no gate.
+    expect(p.stepsRun()).toEqual(['staged-merge', 'staged-gates', 'done']);
+    const added = p.entries().slice(n0);
+    expect(added).toHaveLength(1);
+    expect(added[0]).toMatchObject({ sha: after, ok: true });
+  }, 180_000);
+
+  it('a failed fast-forward, then the base moves: --resume does not land the old merge commit and says to merge again', () => {
+    const { p, before } = ready('ff-blocked');
+    const tip = p.tip();
+    p.run('merge', 'A', '--without-fill');
+    fs.rmSync(path.join(p.repo, 'lib', 'OK.ts'));
+    p.baseCommit('later.txt', 'later\n');
+    const moved = p.head();
+    expect(moved).not.toBe(before);
+    const r = p.run('merge', 'A', '--resume', '--without-fill');
+    expect(r.code).not.toBe(0);
+    expect(r.error).toContain('is not in develop');
+    expect(r.error).toContain('merge A (without --resume)');
+    expect(p.head()).toBe(moved);
+    expect(() => p.g(['merge-base', '--is-ancestor', tip, 'develop'])).toThrow();
   }, 180_000);
 
   it('a staging merge without the track tip as its second parent never lands', () => {
