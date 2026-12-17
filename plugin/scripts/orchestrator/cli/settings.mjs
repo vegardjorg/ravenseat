@@ -352,7 +352,7 @@ function setSetting() {
     // learning.idleGuardDays is the one row for the idle guard line (0x L2). The old switch learning.idleGuardInfo false
     // still turns the line off, so a number above 0 turns that switch on with it; otherwise the number would do nothing.
     // A BOM in the file (Notepad, PowerShell) is kept by setJsonText; the parse skips it (audit 2.1).
-    if (key === 'learning.idleGuardDays' && p.value > 0 && JSON.parse(String(next).replace(/^﻿/, '')).learning?.idleGuardInfo === false)
+    if (key === 'learning.idleGuardDays' && p.value > 0 && JSON.parse(String(next).replace(new RegExp('^\\uFEFF'), '')).learning?.idleGuardInfo === false)
       next = SV().setJsonText(next, ['learning', 'idleGuardInfo'], true);
   } catch (e) {
     die(`settings set: ${file} is not a JSON object (${e.message}). Nothing was changed.`);
