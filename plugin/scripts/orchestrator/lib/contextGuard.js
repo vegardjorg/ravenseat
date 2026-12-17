@@ -486,6 +486,24 @@ function rebindAfterClear(cursor, { from, to, now = Date.now() } = {}) {
 }
 
 /**
+ * CLEAR-WINDOW-2 (H3), the hook step: when the clear is bound (the cursor holds the pushing session `from`), re-bind it
+ * to `to` and write it with `write(cursor)`. An unbound clear, nothing to change, or a write that throws keeps the old
+ * cursor and gives rebound false (the next pulse binds the fresh session). Never throws.
+ * @returns {{ cursor: object|null, rebound: boolean }}
+ */
+function applyClearRebind({ cursor, bound, from, to, now = Date.now(), write }) {
+  if (!bound || typeof write !== 'function') return { cursor, rebound: false };
+  const r = rebindAfterClear(cursor, { from, to, now });
+  if (!r.changed) return { cursor, rebound: false };
+  try {
+    write(r.cursor);
+  } catch {
+    return { cursor, rebound: false }; // error-ignored: queue.mjs orchestrator pulse --session binds the fresh session
+  }
+  return { cursor: r.cursor, rebound: true };
+}
+
+/**
  * Cap for additionalContext after compaction (about 2.4k tokens). Under Claude Code's 10,000 characters per
  * additionalContext string (lib/clients/claude/facts.js hook.output), which cuts the rest silently, so every block the
  * hook adds goes inside this text and the queue view is trimmed first (V3, P0-5).
@@ -1184,6 +1202,7 @@ module.exports = {
   withoutWindDown,
   afterPushClearWindow,
   rebindAfterClear,
+  applyClearRebind,
   AFTER_COMPACT_MAX_DRAW,
   AFTER_COMPACT_CAPS,
   CHAT_FORMAT_LINE,

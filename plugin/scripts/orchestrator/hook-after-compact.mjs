@@ -267,17 +267,14 @@ async function main() {
   // CLEAR-WINDOW-2 (H3): a clear of the bound orchestrator re-binds the cursor to the fresh session at once, so it is the
   // orchestrator now and not only after the next pulse. A failed write leaves the old binding (the next pulse takes over).
   let rebound = false;
-  if (clear && bound) {
-    const r = KV.rebindAfterClear(cursor, { from: resume.session, to: sessionId, now: Date.now() });
-    if (r.changed) {
-      try {
-        require('./lib/store/fileBackend.js').writeText(CURSOR, JSON.stringify(r.cursor, null, 2) + '\n', { mkdir: false });
-        cursor = r.cursor;
-        rebound = true;
-      } catch {
-        // error-ignored: queue.mjs orchestrator pulse --session binds the fresh session instead
-      }
-    }
+  if (clear) {
+    ({ cursor, rebound } = KV.applyClearRebind({
+      cursor,
+      bound,
+      from: resume.session,
+      to: sessionId,
+      write: (c) => require('./lib/store/fileBackend.js').writeText(CURSOR, JSON.stringify(c, null, 2) + '\n', { mkdir: false }),
+    }));
   }
   // The session the cursor holds: after a clear the fresh one once re-bound (else the one that pushed), else this one.
   const boundSession = clear && !rebound ? resume.session : sessionId;

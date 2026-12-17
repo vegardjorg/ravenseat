@@ -175,6 +175,9 @@ describe('the clear window after a push (CLEAR-WINDOW-1)', () => {
     expect(cleared).toMatch(/^\[hook-after-compact\] The owner cleared the context with \/clear/);
     expect(cleared).not.toMatch(/has been compacted|continues by itself/);
     expect(cleared).toContain('RESUME NOW');
+    // M2: the state taken at the clear (hook clearRestore), not the pushing session's PreCompact snapshot.
+    expect(cleared).toContain('State at the clear');
+    expect(cleared).not.toContain('Snapshot before the compaction');
     expect(JSON.parse(fs.readFileSync(path.join(dir, 'orchestrator.json'), 'utf8')).session_id).toBe('s2');
     // Used once: a second clear right after gets nothing.
     expect(start('s2b', 'clear', transcript(false))).toBe('');

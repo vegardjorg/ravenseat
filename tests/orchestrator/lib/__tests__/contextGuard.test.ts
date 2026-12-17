@@ -86,6 +86,14 @@ const KV = require('../../../../plugin/scripts/orchestrator/lib/contextGuard') a
     cursor: Cursor | null,
     input: { from?: string | null; to?: string | null; now?: number },
   ) => { cursor: Cursor | null; changed: boolean };
+  applyClearRebind: (input: {
+    cursor: Cursor | null;
+    bound: boolean;
+    from?: string | null;
+    to?: string | null;
+    now?: number;
+    write: (c: Cursor) => unknown;
+  }) => { cursor: Cursor | null; rebound: boolean };
   orchestratorRules: (text: string) => string | null;
   readOrchestratorRules: (files: string[]) => string | null;
   withWindDown: (m: Cursor, input: { sessionId: string; n: number; now?: number }) => Cursor;
@@ -446,6 +454,31 @@ describe('COMPACT: /compact with focus before wind-down', () => {
     expect(KV.rebindAfterClear(m, { from: 's-old', to: 's-old', now: NOW }).changed).toBe(false);
     expect(KV.rebindAfterClear(m, { from: 's-old', to: null, now: NOW }).changed).toBe(false);
     expect(KV.rebindAfterClear(null, { from: 's-old', to: 's-new', now: NOW })).toEqual({ cursor: null, changed: false });
+  });
+
+  // CLEAR-WINDOW-2 r1: the hook step around the rebind: the write, a write that fails, and an unbound clear.
+  it('applyClearRebind: writes the re-bound cursor; a failed write or an unbound clear keeps the old cursor', () => {
+    const m = cursor({ session_id: 's-old' });
+    const written: unknown[] = [];
+    const ok = KV.applyClearRebind({ cursor: m, bound: true, from: 's-old', to: 's-new', now: NOW, write: (c: unknown) => written.push(c) });
+    expect(ok).toEqual({ cursor: cursor({ session_id: 's-new', session_id_time: NOW }), rebound: true });
+    expect(written).toEqual([ok.cursor]);
+    // The write throws (an unwritable orchestrator.json): no throw, the old cursor stays and nothing counts as re-bound.
+    const failed = KV.applyClearRebind({
+      cursor: m,
+      bound: true,
+      from: 's-old',
+      to: 's-new',
+      now: NOW,
+      write: () => {
+        throw new Error('EPERM');
+      },
+    });
+    expect(failed).toEqual({ cursor: m, rebound: false });
+    // An unbound clear (the cursor held another session): no rebind, no write.
+    const calls: unknown[] = [];
+    expect(KV.applyClearRebind({ cursor: m, bound: false, from: 's-old', to: 's-new', now: NOW, write: (c: unknown) => calls.push(c) })).toEqual({ cursor: m, rebound: false });
+    expect(calls).toEqual([]);
   });
 
   // CLEAR-WINDOW-2 (M2): a clear is no compaction: its own text, no "compacted" and no "continues by itself".
