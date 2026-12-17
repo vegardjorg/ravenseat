@@ -14,6 +14,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 ### Fixed
 - The guards no longer refuse harmless commands that only mention a guarded name: a grep pattern, a commit message or a test name filter, an escaped `\$(`, a redirect into the scratchpad, `rm "$TMP/x"`, `tar -tzf` and `sc query`; a real write to the guarded file is still refused.
 - The owner-first hold no longer counts an API error as an answer or older model text as the reply to a message that arrived mid-turn, and it also holds `ravenseat queue <step>`.
+- `ravenseat cost` now reads a transcript over 300 MiB from the start of the time window instead of skipping it, so the orchestrator's long main session counts in Turns and tools, Waste and `--polls`, with one line naming each file read in part and the bytes read.
 
 ### Added
 - A read-only Safety options page on the board lists every guard setting, also the hidden ones, with what it guards, its value now, its default and the command that changes it; Settings links to it.
