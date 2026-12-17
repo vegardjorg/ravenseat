@@ -955,6 +955,7 @@ export function decideShell(p, ctx = {}) {
             queueWork: queueWorkAsk,
             ownerLineMode: k.approvals?.ownerLine,
             protectedGrantDialog: k.approvals?.protectedGrantDialog,
+            ownerAssent: k.approvals?.assent ?? 'loose',
             ...require('./lib/approvalAsk.js').ownerAnswerOptions(p.transcript, () => c.dataFolder()),
             // PERM-12D: an edit --by owner that grants one of the project's protected files keeps its dialog.
             protectedPaths: Array.isArray(k.protectedPaths) ? k.protectedPaths : [],
