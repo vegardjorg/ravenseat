@@ -19,6 +19,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - /ravenseat:tune, /ravenseat:kickstart and /ravenseat:add-helper now run only when you type them, so they no longer add to every session's start context.
 - The cleanup sweep now trims old queue logs: finished leftovers in runs/ after 24 hours, changelog archive months after 90 days or past 20 MB (never the newest), and gate logs after 3 days instead of 7.
 - The free-text handover note is retired; after compaction the handover comes from handover.json and queue.json only, and `handover now|write|archive` print one line that points to `handover rule|note|show`.
+- Plans is calmer: no legal or Before prod parts while those modules are off, owner questions link to Decisions, one Add to queue button per plan, the extra tools sit under Tools, and 1 to 4 no longer change a priority by surprise.
 
 ### Fixed
 - The guards no longer refuse harmless commands that only mention a guarded name: a grep pattern, a commit message or a test name filter, an escaped `\$(`, a redirect into the scratchpad, `rm "$TMP/x"`, `tar -tzf` and `sc query`; a real write to the guarded file is still refused.

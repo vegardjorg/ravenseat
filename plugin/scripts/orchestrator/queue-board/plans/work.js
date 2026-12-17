@@ -2,8 +2,8 @@
 // work.js: efficient work in the Plans room (see docs/board.md).
 // Vanilla JS, no build step, no CDN. All text is set with textContent (via h.el), never innerHTML.
 //
-//   - Keyboard in the list: j and k move, Enter opens the panel, / jumps to the search, 1 to 4 set the priority (Now,
-//     Later, Owner, Drop; Now asks for a category and Drop for a reason in the row menu), c copies the start line (for
+//   - Keyboard in the list: j and k move, Enter opens the panel, / jumps to the search, 1 to 4 do nothing here
+//     (UXD-6: they answer an Inbox proposal on the Roadmap and never change a priority at once), c copies the start line (for
 //     all chosen when something is selected), x marks the row for multi select, Esc clears the selection, f opens
 //     the Filter menu (also on the Roadmap; P4, plans/filter.js).
 //   - Ctrl+K (Cmd+K): the command line. Jumps to a module, project or entry (the matches show the breadcrumb, recently
@@ -20,6 +20,9 @@
 
 (function () {
   const V = window.QueuePlanView;
+  // UXD-6: the Now categories to offer; "before prod" only with plans.launch on.
+  const categories = () =>
+    Object.entries(V.CATEGORY).filter(([k]) => k !== 'for-prod' || window.QueueFeatures?.on?.('plans.launch') !== false);
   const KEY = 'queue-board-key'; // same as board.js (sessionStorage)
   const RECENT_STORAGE = 'queue-board-plans-recent';
   const CHANGED_MS = 12_000; // how long "changed by session" shows
@@ -323,7 +326,7 @@
               h,
               'Category',
               m.category,
-              Object.entries(V.CATEGORY),
+              categories(),
               (v) => (m.category = v),
               'option-cat',
             ),
@@ -564,7 +567,7 @@
       const cat = p.priority === 'now' ? (p.now_category ?? []) : [];
       content = [
         h.el('p', { class: 'plans-menu-title', text: 'Priority' }),
-        ...Object.entries(V.CATEGORY).map(([k, text]) =>
+        ...categories().map(([k, text]) =>
           point(`${V.PRIORITY.now.symbol} Now · ${text}`, cat.length === 1 && cat[0] === k, () =>
             selectPriority(h, p, 'now', k),
           ),
@@ -642,7 +645,9 @@
       list,
       h.el('p', {
         class: 'plans-palette-help',
-        text: 'Arrow up and down select, Enter goes, Esc closes.',
+        text:
+          'Arrow up and down select, Enter goes, Esc closes. In the room: j and k move, / searches, f filters, n is a new plan, ' +
+          'and 1 to 4 answer an Inbox proposal (Accept, Edit, Decline, Merge) on the Roadmap; in Plan entries they do nothing.',
       }),
       status,
     );
@@ -772,7 +777,8 @@
         h.message('Select an entry first (Prepare for queue applies to one entry).', true);
         return;
       }
-      const r = V.prepare(p, d);
+      // UXD-6: no legal warning with plans.legal off
+      const r = V.prepare(window.QueueFeatures?.on?.('plans.legal') === false ? { ...p, legal: null } : p, d);
       h.copy(r.line);
       if (r.warnings.length) h.message(`${r.line}\nMark: ${r.warnings.join(' ')}`, true);
     } else if (k.id === 'overview') h.use({ surface: 'overview' });
@@ -900,19 +906,11 @@
       f?.focus();
       f?.select?.();
     } else if (t.type === 'priority') {
-      const p = rowId ? h.entryFor(rowId) : null;
-      if (!p) return;
-      e.preventDefault();
-      const r = V.priorityFromKey(p, t.val);
-      if (r.unchanged)
-        h.message(`${p.id} already has the priority ${V.PRIORITY[t.val]?.text ?? t.val}.`);
-      else if (r.menu === 'now') {
-        if (rowId !== tl.entry) h.selectEntry(rowId);
-        openMenu(h, p.id);
-      } else if (r.menu === 'drop') {
-        if (rowId !== tl.entry) h.selectEntry(rowId);
-        openMenu(h, p.id, 'drop');
-      } else saveDirect(h, { action: 'priority', ...r.group });
+      // UXD-6: 1 to 4 do nothing on Plan entries. They answer an Inbox proposal on the Roadmap, where the proposal
+      // block (and its Undo) is drawn; Plan entries draws no such block, so they never accept or change a priority
+      // here. The priority is set in the row menu; a short hint says so.
+      if (rowId) h.message('1 to 4 answer Inbox proposals on the Roadmap. Set the priority in the row menu.');
+      return;
     } else if (t.type === 'copy') {
       e.preventDefault();
       if (a.marked.size) copySelected(h);

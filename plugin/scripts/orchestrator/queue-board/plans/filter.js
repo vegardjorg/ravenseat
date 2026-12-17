@@ -79,6 +79,19 @@
   }
 
   /** The Quick filters and Saved sections (the Tasks room's presetSections). */
+  /**
+   * UXD-6: the filter rows that belong to a module that is off do not show. "Legal resolution" (Waiting on) needs
+   * plans.legal; "Before prod" (the quick filter and the Now category) needs plans.launch. `on(name)` is the feature
+   * switch (window.QueueFeatures); without one, everything shows as before.
+   */
+  const OPTION_FEATURE = { 'waiting:lawyer': 'plans.legal', 'cat:for-prod': 'plans.launch' };
+  const QUICK_FEATURE = { 'for-prod': 'plans.launch' };
+  const optionShown = (facet, val, on) => {
+    const need = OPTION_FEATURE[`${facet}:${val}`];
+    return !need || !on || on(need) !== false;
+  };
+  const quickFilters = (on) => V.QUICK_FILTERS.filter((q) => !QUICK_FEATURE[q.id] || !on || on(QUICK_FEATURE[q.id]) !== false);
+
   function presets(h) {
     const t = h.state();
     const own = h.ownViews();
@@ -90,7 +103,7 @@
       h.el(
         'ul',
         { class: 'filter-list' },
-        V.QUICK_FILTERS.map((v) =>
+        quickFilters(h.featureOn).map((v) =>
           optionRow(h, {
             key: `pf-quick:${v.id}`,
             name: v.name,
@@ -177,7 +190,9 @@
   /** The facet sections with counts, then Reset (the Tasks room's filter sections). */
   function sections(h, d) {
     const t = h.state();
-    const facets = V.facetNumber(d.entries ?? [], t.filter, t.search, d).filter((f) => f.option.length);
+    const facets = V.facetNumber(d.entries ?? [], t.filter, t.search, d)
+      .map((f) => ({ ...f, option: f.option.filter((v) => optionShown(f.id, v.val, h.featureOn)) }))
+      .filter((f) => f.option.length);
     const parts = facets.map((f) =>
       h.el(
         'section',
@@ -419,5 +434,5 @@
     });
   }
 
-  window.QueuePlanFilter = { controls, install, TRAY_BELOW };
+  window.QueuePlanFilter = { controls, install, TRAY_BELOW, optionShown, quickFilters };
 })();
