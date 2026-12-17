@@ -1,0 +1,1 @@
+Changed: Every owner action now has a chat path: surface, owner-log, unlock and helpers accept pass on your chat line, away and dontAsk refusals name the chat path first, protected grants and a digest-bound decide --apply pass on a line that names the task, and a message starting with "!" is read as your own command line.

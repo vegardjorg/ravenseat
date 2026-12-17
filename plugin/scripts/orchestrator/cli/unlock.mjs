@@ -77,7 +77,9 @@ function holderLines(state) {
 export function cmdUnlock() {
   const force = a.includes('--force');
   if (force && !OWNER_BY.has(String(val('--by') ?? '').trim()))
-    die(`${CLI} unlock --force needs --by owner: releasing the lock is the owner's decision. Nothing was changed.`);
+    die(`${CLI} unlock --force needs --by owner: releasing the lock is the owner's decision. ` +
+        "From chat: --by owner with the owner's chat line in --owner-said passes it (no board or terminal step). Nothing was changed.",
+    );
   const track = force ? trackPlaceOf(process.cwd()) : null;
   if (track) die(`${CLI} unlock --force cannot be run from inside a track worktree (${track}); ask the owner (ravenseat question).`);
 

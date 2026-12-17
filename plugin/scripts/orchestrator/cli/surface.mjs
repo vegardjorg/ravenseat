@@ -17,6 +17,8 @@ import { a, CLI, die, FOLDER, GIT_ROOT, PREFIX, require, val } from './context.m
 
 const GB = require('./lib/gitSurfaceBaseline.js');
 const OWNER_BY = new Set(['owner', 'theBoard']);
+/** PHONE-PATH-1: the chat path, named before the board and the terminal. */
+const CHAT_PATH = 'From chat: --by owner with the owner\'s chat line in --owner-said passes it (no board or terminal step).';
 
 /** The track branch the cwd is on, or null (the same question cli/unlock.mjs asks). */
 function trackBranchHere() {
@@ -65,7 +67,7 @@ export function cmdSurface() {
   if (sub !== 'accept') die(`${CLI} surface [accept --by owner]`);
   const by = String(val('--by') ?? '').trim();
   if (!OWNER_BY.has(by))
-    die(`${CLI} surface accept needs --by owner: accepting what runs at the next git command is the owner's decision. Nothing was changed.`);
+    die(`${CLI} surface accept needs --by owner: accepting what runs at the next git command is the owner's decision. ${CHAT_PATH} Nothing was changed.`);
   const track = trackBranchHere();
   if (track) die(`${CLI} surface accept cannot be run from inside a track worktree (branch ${track}); ask the owner (ravenseat question).`);
   const before = GB.driftDetail(FOLDER, GIT_ROOT);
