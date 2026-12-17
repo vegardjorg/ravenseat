@@ -1,0 +1,1 @@
+Added: `ravenseat hooks enable <sample>` copies a readable sample hook (diff-hygiene, migration-safety, bootstrap-codegen) into .ravenseat/hooks/ and wires it in queue.config.json; `hooks disable` unwires it and keeps the file.
