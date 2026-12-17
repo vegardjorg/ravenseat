@@ -127,6 +127,19 @@ describe('delivered: at most one receive per sweep, never beside a live one (GL-
     expect(r.lines.filter((l: string) => /^STUCK delivered B: .*Left for the next sweep/.test(l))).toHaveLength(1);
   });
 
+  // FIXUSER-4 (FR-97): the delivered sweep started a receive beside a live merge run of the same task.
+  it('a task with a live merge run gets no receive; a merge run of another task changes nothing', () => {
+    const f = fakeDeps();
+    const runs = [
+      { id: 'merge-x', running: true, command: 'merge', track: 'A', args: ['A'] },
+      { id: 'merge-y', running: true, command: 'merge', track: null, args: ['t12', '--wait'] },
+    ];
+    const deliveries = [...three.slice(0, 2), { id: 't12', status: 'DONE', mtimeMs: NOW - 30 * MIN }];
+    const r = sweep({ deliveries, runs }, { deps: f.deps });
+    expect(f.calls).toEqual([['run', 'receive', 'B']]);
+    expect(r.lines.some((l: string) => /^STUCK delivered (A|t12):/.test(l))).toBe(false);
+  });
+
   // GL-2b: the cap counted from 0 and ignored the receives already running.
   it('a live receive of another task fills the cap: no second receive starts; once it ends, one does', () => {
     const f = fakeDeps();

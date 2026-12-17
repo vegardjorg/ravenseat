@@ -1,0 +1,1 @@
+Fixed: receive's gate run now keeps running when receive itself is stopped (a timeout or a closed session), a second receive on the same commit follows it instead of running the gates twice, a track's own queued gate run gives its place to the receive of that track, and the stuck sweep no longer starts a receive beside a live merge of the same task.
