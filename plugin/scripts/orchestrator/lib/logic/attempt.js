@@ -157,6 +157,9 @@ function rowsOfAttempt(x, rows, taskId) {
     if (!byAgent.has(r.agent_id)) byAgent.set(r.agent_id, []);
     byAgent.get(r.agent_id).push(r);
   }
+  // AUD-B1-3 (5): an agent joins only with a start row of its own in scope. A late done row of an older agent (a killed
+  // row stamped now by recordKilledAgents) would otherwise end a fresh reservation of the same round before it ran.
+  for (const [id, list] of byAgent) if (!list.some((r) => r.event === 'start')) byAgent.delete(id);
   return byAgent;
 }
 
@@ -224,6 +227,57 @@ function close(attempts, { outcome, now }) {
   if (!open) return { error: 'no open attempt to close' };
   const closed = ended(open, outcome, now);
   return { attempts: attempts.map((x) => (x === open ? closed : x)), closed };
+}
+
+/**
+ * AUD-B1-3 (1): `set <id> waiting|done|cancelled` ends the open attempt only when the queue can show its agent is gone
+ * (`gone`: a findGone entry, quiet and its session over), and only while that attempt is still the open one. A dead
+ * agent's attempt then no longer blocks every later fill; an attempt whose agent may be alive is never closed, so a
+ * second agent cannot start beside it. The same list when nothing is closed.
+ * @param {object[]|undefined} attempts
+ * @param {{ attempt?: string }|null} gone
+ * @param {{ now: string, outcome?: string }} o
+ */
+function closeGone(attempts, gone, { now, outcome = 'interrupted' }) {
+  const open = (attempts ?? []).find((x) => x.state !== 'ended');
+  if (!gone?.attempt || !open || open.id !== gone.attempt) return attempts;
+  return close(attempts, { outcome, now }).attempts ?? attempts;
+}
+
+/**
+ * AUD-B1-3 (2): is this fix round the new-agent fallback after a round that continued the old agent? The continue line
+ * says to use `--new-agent` when that agent cannot be reached, so the old round's unchanged tip is no proof the round
+ * ran: no "committed nothing" plateau for it.
+ * @param {object[]|undefined} resumed the task's `resumed` entries
+ * @param {boolean} newAgent `--new-agent` was given
+ */
+function newAgentAfterContinue(resumed, newAgent) {
+  return newAgent === true && (resumed ?? []).filter((r) => r?.reason === 'fix').at(-1)?.mode === 'continue';
+}
+
+/**
+ * AUD-B1-3 (7d): the `resumed` list after a continued round. A round receive made that no agent ran (`again`) is the
+ * same round: its entry takes `update` (mode, agent, answer) and no second entry is added, since the fix-round cap
+ * counts the entries. Never mutates.
+ */
+function continueRound(resumed, entry, { again = false, update = {} } = {}) {
+  const list = resumed ?? [];
+  if (!again || !list.length) return [...list, entry];
+  return [...list.slice(0, -1), { ...list[list.length - 1], ...update }];
+}
+
+/**
+ * AUD-B1-3 (6c): the worktrees in `git worktree list --porcelain` output that have `branch` checked out, with `main`
+ * for the main checkout (always the first block). The caller never detaches the main checkout.
+ * @returns {{ dir: string, main: boolean }[]}
+ */
+function branchHolders(list, branch) {
+  return String(list ?? '')
+    .split(/\r?\n\r?\n/)
+    .map((blk, i) => ({ blk, main: i === 0 }))
+    .filter(({ blk }) => blk.split(/\r?\n/).includes(`branch refs/heads/${branch}`))
+    .map(({ blk, main }) => ({ dir: (/^worktree (.+)$/m.exec(blk) ?? [])[1] ?? null, main }))
+    .filter((x) => x.dir);
 }
 
 /**
@@ -458,6 +512,10 @@ module.exports = {
   deriveRunning,
   relabelRows,
   close,
+  closeGone,
+  newAgentAfterContinue,
+  continueRound,
+  branchHolders,
   goneAgent,
   goneLine,
   goneWhy,

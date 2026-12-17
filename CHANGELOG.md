@@ -49,6 +49,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - A review finding shared by two reviewers keeps the highest severity, and a green delta review closes it only when every reviewer that raised it agrees; the delta package now lists open findings instead of "no findings".
 - Merge --resume now lands a tested merge commit that carries the folded changelog and says why when the checkout is on another branch; pre-gate hooks get the real commit range.
 - Receive now opens the owner question of a track that ended with no commits even after the pulse listed its report, always uses an explicit --result, never deletes a receive claim it cannot read yet, and keeps the last review package when it stops with "Nothing changed".
+- A task whose agent died no longer keeps a slot after `set waiting|done|cancelled`, fix tasks respect the free-disk floor, `fill --ids A,A` starts A once, and `resume --new-agent` after an unreachable continue no longer asks a false plateau question.
 
 ### Hardened
 - Add and edit refuse a dependency on a parked task (or a chain to one) unless --reason says why, the fill diagnosis names such waits as blockers, and park lists the tasks that now wait on it.
