@@ -52,6 +52,9 @@ const queue = {
     task('EX-5', { batched: true }),
     task('EX-6', { batched: true }),
     task('EX-7', { status: 'review', delivered: iso, started: iso }),
+    task('EX-10', { content_min: 119 }),
+    task('EX-11', { content_min: 120 }),
+    task('EX-12', { class: 'D+', content_min: 30 }),
     task('EX-8', { status: 'picked', picked_by: 'cloud', started: iso }),
     task('EX-9', { status: 'done', delivered: iso, started: iso, done: iso, qa_status: 'waiting', labels: ['visual'] }),
   ],
@@ -92,12 +95,15 @@ const texts = (root: Element, sel: string) => [...root.querySelectorAll(sel)].ma
 /** The index of the first element matching sel among the panel's direct parts (its children), or -1. */
 const at = (panel: HTMLElement, sel: string) => [...panel.children].findIndex((c) => c.matches(sel));
 
-beforeAll(async () => {
+/** Mounts the board on `st`, with stored filters when given, and goes to the queue on Flat. */
+async function mount(st: { version: string; data: any }, filter?: Record<string, string[]>) {
   resetBoardWindow();
   const w = window as any;
   mountBoard({
     scripts: ['a11y.js', '../lib/queueGraph.js', 'graph.js', 'plan.js', 'performance.js', '../lib/queueDecisions.js', 'board/'],
     before() {
+      if (filter) localStorage.setItem('queue-board-filter', JSON.stringify(filter));
+      const state = st;
       w.fetch = async (filePath: string, init?: { body?: string }) => {
         calls.push({ path: filePath, body: init?.body ? JSON.parse(init.body) : null });
         return {
@@ -121,7 +127,9 @@ beforeAll(async () => {
   await flush();
   (document.getElementById('show-flat') as HTMLElement).click();
   await flush();
-}, 60_000);
+}
+
+beforeAll(() => mount(state), 60_000);
 
 describe('UXD-2 the card', () => {
   it('a ready card in Ready now: title, id, project, no badge, no buttons, no size for a light task', () => {
@@ -146,6 +154,15 @@ describe('UXD-2 the card', () => {
     const c = card('EX-4', 'queue');
     expect(c.querySelector('.summary-class')?.textContent).toBe('D+');
     expect(c.querySelector('.summary-estimate')?.textContent).toMatch(/^\d+ min$/);
+  });
+
+  it('the size shows from 120 min (119 does not), and a short D+ shows its class but no minutes', () => {
+    expect(card('EX-10', 'queue').querySelector('.summary-estimate')).toBeNull();
+    expect(card('EX-11', 'queue').querySelector('.summary-estimate')?.textContent).toBe('120 min');
+    const dplus = card('EX-12', 'queue');
+    expect(dplus.querySelector('.summary-class')?.textContent).toBe('D+');
+    expect(dplus.querySelector('.summary-class')?.getAttribute('aria-label')).toBe('Risk class D+: heavy');
+    expect(dplus.querySelector('.summary-estimate')).toBeNull();
   });
 
   it('a review card: one conflict pill, nothing more in its footer', () => {
@@ -269,5 +286,27 @@ describe('UXD-2 the side panel', () => {
     const footer = card('EX-7', 'review').querySelector('.summary-footer') as HTMLElement;
     expect(footer.children.length).toBe(1);
     expect(footer.textContent).toBe('1/2 reviews · 1 critical');
+  });
+});
+
+describe('UXD-2 the "Suitable for cloud" filter', () => {
+  beforeAll(async () => {
+    const cloudData = JSON.parse(JSON.stringify(data));
+    cloudData.features = { ...cloudData.features, cloud: true };
+    for (const k of cloudData.columns.queue) if (k.id === 'EX-1' || k.id === 'EX-10') k.cloud = { suitable: true };
+    await mount({ version: 'c1', data: cloudData }, { show: ['cloud'] });
+  }, 60_000);
+
+  it('a suitable card has exactly one checkbox, the cloud one, after the id and project', () => {
+    const c = card('EX-1', 'queue');
+    expect(c).not.toBeNull();
+    const inputs = c.querySelectorAll('input');
+    expect(inputs.length).toBe(1);
+    expect(inputs[0].closest('.cloud-select')).not.toBeNull();
+    expect(c.querySelector('.mark-box')).toBeNull();
+    // The cloud box comes after the metadata in the header, so the id stays first on its line.
+    const header = c.querySelector('.summary-header') as HTMLElement;
+    expect(header.firstElementChild?.classList.contains('summary-meta')).toBe(true);
+    expect(header.lastElementChild?.classList.contains('cloud-select')).toBe(true);
   });
 });

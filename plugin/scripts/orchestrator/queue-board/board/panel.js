@@ -504,6 +504,9 @@ function blockersSection(k, col, spText, active) {
     // A review card's hold reason is beside Take off hold (review); the owner's hold beside Unhold.
     ...facts('On hold', k.parked && k.status !== 'review' ? waitText(k.parked) : null),
     ...reviewFacts(k),
+    // PG-5: the sensitive zones the task meets (one line per zone), up here so they are seen before an action, not only
+    // in the folded Technical details.
+    ...facts('Sensitive zone', k.zone ? list2(k.zone.fact.split('\n')) : null),
   ];
   if (!rows.length && !active.length) return null;
   return el(
@@ -787,8 +790,6 @@ function drawPanel(fresh) {
         : [],
       facts('Area', areaTitle(k.area)),
       facts('Unlocks', unlocksOf),
-      // PG-5: the sensitive zones the task meets, the same words as the card's badge tooltip (one line per zone).
-      facts('Sensitive zone', k.zone ? list2(k.zone.fact.split('\n')) : null),
       facts('Done command', k.done_when ? el('code', { text: k.done_when }) : null),
       // The pre-start plan review (advisory by default) and the riskiest assumption the track tests first.
       facts('Plan review', k.plan_review || null),

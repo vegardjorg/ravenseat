@@ -94,7 +94,7 @@ const HELP_TEXTS = Object.freeze({
     help: 'work',
   },
   'board.card': {
-    tip: 'A card is one task. Its letter is the risk class: K Ordinary code, D Database change, D+ High-risk or security, U Research or plan.',
+    tip: 'A card is one task. Its letter is the risk class: K Small, D Medium, D+ Heavy, U Investigation.',
     more: { text: 'The badges on a card say what it waits on or what is special about it; the legend in the help lists each one.' },
     help: 'legend',
   },

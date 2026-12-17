@@ -187,8 +187,8 @@ function holdLabel(k) {
   return el('span', { class: 'badge wait-badge', text: 'On hold', title });
 }
 
-/** HEAVY_MIN: from this many estimated minutes the card shows its size (UXD-2: size only when heavy). */
-const HEAVY_MIN = 120;
+/** LONG_MIN: from this many estimated minutes the card shows its size (UXD-2: size only when long). */
+const LONG_MIN = 120;
 
 /** G-10: a running gate as "quick gate · 1m 40s" (k.gate: { kind, state: running|queued, elapsedSec }), or null. */
 function gateActivityText(g) {
@@ -353,8 +353,9 @@ function summaryEl(k, col) {
   // UXD-2: one checkbox per card. With the "Suitable for cloud" filter on, a cloud-suitable card's box is the cloud box
   // (the bundle), not a second box beside the select box; selecting still works with x and Ctrl-click.
   const cloudBox = col === 'queue' && cloudFilterOn() && k.cloud?.suitable;
-  // UXD-2: size or risk only when heavy: the D+ badge (it counts against the D+ limit), the minutes from HEAVY_MIN.
-  const heavy = (k.estimate ?? 0) >= HEAVY_MIN;
+  // UXD-2: risk or size only when it matters: the D+ (Heavy) badge, which counts against the D+ limit, and the minutes
+  // of a long task (LONG_MIN or more). "Heavy" is the class name only; a long K task is not called heavy.
+  const long = (k.estimate ?? 0) >= LONG_MIN;
   // The button (the title) is described by the metadata and the footer. What is otherwise only in tooltips
   // (all the blockers, older than usual) is added as hidden text among the metadata.
   const metaId = `summary-meta-${col}-${k.id}`;
@@ -389,8 +390,9 @@ function summaryEl(k, col) {
     el(
       'div',
       { class: 'summary-header' },
-      // The checkbox sits outside the button and outside the metadata (it has its own label).
-      canBeMarked ? (cloudBox ? cloudSelect(k) : markBox(k)) : null,
+      // The checkbox sits outside the button and outside the metadata (it has its own label). The cloud box (with its
+      // "Cloud" text) comes after the metadata, as before UXD-2, so it never pushes the id to a second line.
+      canBeMarked && !cloudBox ? markBox(k) : null,
       el(
         'span',
         { class: 'summary-meta', id: metaId },
@@ -405,8 +407,8 @@ function summaryEl(k, col) {
               title: p?.title ?? k.project,
             }),
         // UXD-2: the plan entry, the GitHub issue, the visual check, "unlocks N", the zone, Audited and zero tests are in
-        // the side panel (its header and Details), not on the card. Size or risk only when heavy: D+ as a badge (it
-        // counts against the D+ limit), the minutes from HEAVY_MIN.
+        // the side panel (its header and Details), not on the card. Risk or size only when it matters: D+ as a badge (it
+        // counts against the D+ limit), the minutes from LONG_MIN.
         k.class === 'D+'
           ? el('span', {
               class: 'summary-class badge class-dplus',
@@ -415,11 +417,12 @@ function summaryEl(k, col) {
               'aria-label': window.QueueA11y.classLabel(k.class),
             })
           : null,
-        heavy
+        long
           ? el('span', { class: 'summary-estimate', text: `${k.estimate} min`, title: 'Estimated work minutes for an agent, not wall-clock time' })
           : null,
         hiddenText ? el('span', { class: 'hidden-for-eye', text: hiddenText }) : null,
       ),
+      cloudBox ? cloudSelect(k) : null,
     ),
     el(
       'p',
