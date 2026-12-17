@@ -423,9 +423,15 @@ const ANY_SECTION = /^===== .* =====$/;
  * rerun names the files still red); a red one gives its files by lib/deltaClass.js failingTestFiles on its output cut
  * after the summary's Duration line. A red command whose files are not known makes the whole answer null. Pure.
  */
-function logFailingFiles(log) {
+function logFailingFiles(log, { commands = null } = {}) {
   const lines = String(log ?? '').split(/\r?\n/);
   const last = new Map();
+  // FIXUSER-5 review (security#4 L1): the headers come from the same stream as the tests' own output, so a test can
+  // print a fake one. gates.mjs writes each command's section once and at most one rerun of it: a second header for
+  // the same command, a second rerun, a rerun of a command not seen, or (with `commands`, the run's gate commands) a
+  // header for a command the run does not have makes the answer unknown (null), so the red stands.
+  const known = commandList(commands);
+  const reruns = new Set();
   let cur = null;
   for (const raw of lines) {
     const line = raw.replace(/\u001b\[[0-9;]*m/g, '');
@@ -433,7 +439,11 @@ function logFailingFiles(log) {
     if (m) {
       cur = { exit: m[3], body: [] };
       // A rerun's header is the command plus its files (fileRerunCommand): it stands in for that command's section.
-      const key = m[2] ? [...last.keys()].reverse().find((k) => m[1].startsWith(`${k} `)) ?? m[1] : m[1];
+      const key = m[2] ? [...last.keys()].reverse().find((k) => m[1].startsWith(`${k} `)) ?? null : m[1];
+      if (key == null) return null;
+      if (m[2] ? reruns.has(key) : last.has(key)) return null;
+      if (!m[2] && known.length && !known.includes(key)) return null;
+      if (m[2]) reruns.add(key);
       last.set(key, cur);
       continue;
     }

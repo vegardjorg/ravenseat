@@ -285,7 +285,9 @@ async function runDetached(GQD) {
   const sha = detachSha();
   if (!sha) return;
   const track = option('--track');
-  const files = GQD.runFiles(GQD.defaultRoot(process.env), { project: K.root, track, sha });
+  // The run's scope is part of its key: a caller with another --cwd, --class or track range never follows this run.
+  const scope = [option('--cwd') ? path.resolve(option('--cwd')) : '', option('--class') ?? '', option('--track-base') ?? '', option('--track-tip') ?? ''];
+  const files = GQD.runFiles(GQD.defaultRoot(process.env), { project: K.root, track, sha, scope: scope.some(Boolean) ? scope.join('\u0000') : '' });
   GQD.pruneRuns(GQD.defaultRoot(process.env));
   let mark = GQD.liveRun(files.mark);
   if (mark) {
@@ -297,8 +299,8 @@ async function runDetached(GQD) {
     let child;
     try {
       fs.mkdirSync(path.dirname(files.mark), { recursive: true });
-      const out = fs.openSync(files.out, 'w');
-      const err = fs.openSync(files.err, 'w');
+      const out = GQD.openRunOutput(files.out);
+      const err = GQD.openRunOutput(files.err);
       try {
         child = spawn(process.execPath, [fileURLToPath(import.meta.url), ...args], {
           cwd: process.cwd(),
@@ -1711,6 +1713,8 @@ async function takeSlot() {
     deadline: end,
     who: {
       project: K.projectName ?? path.basename(K.root),
+      // Two clones with one name: the receive supersedes only its own clone's waiter (supersedeTrackWaiters).
+      root_key: require('node:crypto').createHash('sha256').update(path.resolve(K.root)).digest('hex').slice(0, 12),
       kind: mode,
       track: option('--track') ?? TL.trackFromBranch(branchNow, K.branchPrefix),
       ...GQ.beatFields(QUEUE_SETUP),

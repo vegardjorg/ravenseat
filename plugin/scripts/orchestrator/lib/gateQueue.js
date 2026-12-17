@@ -1234,7 +1234,8 @@ async function acquireWait({ root, slots, who = {}, order = null, onWait = () =>
   const own = order ? { ...who, class: order.cls, pid, arrived: new Date(t0).toISOString(), ...prio } : null;
   let file = own ? joinLine(root, own, { now: t0 }) : null;
   // FIXUSER-4 (FR-72): a receive run takes over the place of its task's own queued run (supersedeTrackWaiters).
-  if (file && order?.cls === 'receive' && who?.track) supersedeTrackWaiters(root, { project: who.project ?? null, track: who.track, by: pid }, { now: t0, alive });
+  if (file && order?.cls === 'receive' && who?.track)
+    supersedeTrackWaiters(root, { project: who.project ?? null, rootKey: who.root_key ?? null, track: who.track, by: pid }, { now: t0, alive });
   // This process holds no slot and has only its own ticket, so another entry with its pid is a leftover.
   const elseAlive = (p, h) => p !== pid && alive(p, h);
   // LH-15: a holder whose heartbeat looks stopped is taken over only when this waiter saw the same silent holder.json
@@ -1551,7 +1552,7 @@ const SUPERSEDED_EXT = '.superseded';
  * @param {{ project?: string|null, track: string, by: number }} who the receive run
  * @returns {object[]} the tickets marked
  */
-function supersedeTrackWaiters(root, { project = null, track, by }, { now = Date.now(), alive = pidAlive } = {}) {
+function supersedeTrackWaiters(root, { project = null, rootKey = null, track, by }, { now = Date.now(), alive = pidAlive } = {}) {
   if (!track) return [];
   const dir = path.join(root, WAITING_DIR);
   let names;
@@ -1571,6 +1572,9 @@ function supersedeTrackWaiters(root, { project = null, track, by }, { now = Date
     }
     if (!t || t.class !== 'track' || t.track !== track || t.pid === by) continue;
     if ((t.project ?? null) !== (project ?? null) || !alive(t.pid)) continue;
+    // FIXUSER-4 review (L4): two clones with the same name and task id are told apart by a hash of their root, when
+    // both sides carry one (an older ticket without it matches by name as before).
+    if (rootKey && t.root_key && t.root_key !== rootKey) continue;
     try {
       fs.writeFileSync(`${file}${SUPERSEDED_EXT}`, `${JSON.stringify({ by, track, at: new Date(now).toISOString() })}\n`);
       marked.push(t);
@@ -1632,11 +1636,24 @@ function detachWanted({ args = [], env = process.env, nested = false } = {}) {
  * `.out` and `.err` (the worker's output). The key is the task, the sha and a hash of the project root, so two projects
  * never share it. Pure.
  */
-function runFiles(root, { project, track, sha }) {
-  const h = require('node:crypto').createHash('sha256').update(String(project ?? '')).digest('hex').slice(0, 10);
+function runFiles(root, { project, track, sha, scope = '' }) {
+  // FIXUSER-4 review (L2): `scope` (the run's --cwd, --class, --track-base and --track-tip) is in the key too, so a
+  // caller with another scope never follows a run it did not ask for and takes its exit code. Empty: the old key.
+  const id = scope ? `${String(project ?? '')}\u0000${scope}` : String(project ?? '');
+  const h = require('node:crypto').createHash('sha256').update(id).digest('hex').slice(0, 10);
   const safe = String(track ?? 'track').replace(/[^A-Za-z0-9._-]/g, '_').slice(0, 60);
   const base = path.join(root, RUNS_DIR, `${safe}-${String(sha ?? 'nosha').slice(0, 12)}-${h}`);
   return { mark: `${base}.json`, out: `${base}.out`, err: `${base}.err` };
+}
+
+/**
+ * FIXUSER-4 review (L3): opens a worker output file for writing without following a planted link: the old file (or
+ * link) is removed first and the new one is created exclusively ('wx'), so a symlink in the temp root is never written
+ * through. Throws on an error (the caller then runs in its own process, fail open).
+ */
+function openRunOutput(file) {
+  fs.rmSync(file, { force: true });
+  return fs.openSync(file, 'wx', 0o600);
 }
 
 /** The run mark, or null when it is missing or cannot be read. Never throws. */
@@ -1735,6 +1752,7 @@ function pruneRuns(root, { now = Date.now(), maxAgeMs = 7 * 24 * 60 * 60 * 1000 
 module.exports = {
   SUPERSEDED_EXT,
   supersedeTrackWaiters,
+  openRunOutput,
   supersededBy,
   supersededLine,
   WORKER_ENV,

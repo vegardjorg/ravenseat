@@ -479,6 +479,14 @@ export async function mergeChecks() {
   // merge commit (no second gate run), or says why not.
   let resumedGate = null;
   if (resume && !tipInBase) {
+    // FIXUSER-6 review (security#1 L1): this resume moves the base, so the stops that can have changed since the staged
+    // merge passed them (the same tip; the receive, partial, secret and focus stops ran before its gates) apply again:
+    // a merge hold or park, and an open owner question the merge waits on.
+    const held = RH.mergeRefusal(o, { cli: CLI });
+    if (held) die(held);
+    const waits = require('./lib/logic/conflicts.js').mergeWaitingOn(o, read().resolved);
+    if (waits.length)
+      die(`STOP: ${id} waits on owner question(s) ${waits.join(', ')} before its merge lands. Resolve first, then ${CLI} merge ${id} --resume. Nothing was done.`);
     const ff = retryStagedFastForward({ id, tip: trackTip, branch });
     if (!ff.landed)
       die(
