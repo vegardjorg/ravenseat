@@ -11,6 +11,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 
 ### Added
 - The advanced setting `approvals.protectedGrantDialog` (on by default) lets a protected-file grant pass on your quoted chat yes when off, and the dialog it keeps when on now names that setting.
+- Under autonomy safe or full, the pulse merges one clean ready-to-merge task by itself (green proof on its tip, no open review or wiring item, no merge hold) instead of waking you to type the merge; `ravenseat autonomy` counts these merges.
 
 ## 0.31.0 (2026-12-16)
 
