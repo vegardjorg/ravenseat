@@ -1489,8 +1489,8 @@ function drawDecisions(fresh) {
     'header',
     { class: 'decide-head' },
     el('h2', { id: 'decide-title', class: 'decide-heading', text: 'Decisions' }),
-    // B30: the "?" opens the help at Waiting on you and Decisions.
-    roomHelp('waiting', 'Decisions'),
+    // UX-3: the page toggletip, as on the other pages; "More in the help" opens Waiting on you and Decisions.
+    toggletip('decide.page', { label: 'Decisions' }),
     items.length
       ? el(
           'p',

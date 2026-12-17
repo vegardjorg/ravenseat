@@ -117,6 +117,9 @@ function action(ctx, b, c) {
       `batch pack ${ids.join(' ')} → ${newId}`,
     );
   }
+  // UXD-3: Decide's away pill (Apply approved, Turn off) runs the same away commands as the CLI.
+  if (type === 'away-apply') return run(['away', 'apply', '--by', 'theBoard'], 'away apply --by theBoard');
+  if (type === 'away-off') return run(['away', 'off', '--by', 'theBoard'], 'away off');
   // The gear's Cloud section: the same commands Claude Code runs. cloud set checks the value.
   if (type === 'cloud-switch') {
     if (typeof b.on !== 'boolean') return no('invalid cloud switch');
@@ -142,6 +145,7 @@ function action(ctx, b, c) {
   }
   const id = idOrNull(b.id);
   if (!id) return no('invalid id');
+  if (type === 'decide-seen') return run(['decide', '--seen', id, '--by', 'owner'], 'decide --seen ' + id);
   // "Started in cloud", "Completed in cloud" and "Cancel cloud" go via queue.mjs cloud … (the suitability, the git check of
   // the branch and the limit on cloud sessions are there).
   if (type === 'cloud-start') {
