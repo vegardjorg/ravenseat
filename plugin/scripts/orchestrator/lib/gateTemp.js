@@ -40,9 +40,13 @@ const FULL_ENTRIES = 5000;
 /** What Ravenseat and its tests make in the temp folder. */
 const OWN = /^(ravenseat-|merge-track-|cloud-package-|queue-)/;
 
-/** Is `pid` running? A process we may not signal is running too (lib/pidIdentity.js, the one bare pid check). */
-function isAlive(pid) {
-  return require('./pidIdentity.js').pidAlive(pid);
+/**
+ * Is `pid` running? A process we may not signal is running too (lib/pidIdentity.js). AUD-B2-2 (8d): with the folder's
+ * birth time, the pid identity rule (holderAlive), so a reused pid no longer keeps a killed run's folder.
+ */
+function isAlive(pid, started = null) {
+  const PI = require('./pidIdentity.js');
+  return started != null ? PI.holderAlive({ pid, started }) : PI.pidAlive(pid);
 }
 
 /** `env` with the temp variables pointing at `dir`. Without `dir`, `env` itself. Pure. */
@@ -103,13 +107,17 @@ function sweep(base, { alive = isAlive, now = Date.now() } = {}) {
   let removed = 0;
   for (const name of names) {
     const match = OURS.exec(name);
-    if (!match || alive(Number(match[1]))) continue;
+    if (!match) continue;
     const dir = path.join(base, name);
+    let st;
     try {
-      if (now - fs.lstatSync(dir).mtimeMs < SWEEP_AFTER_MS) continue;
+      st = fs.lstatSync(dir);
     } catch {
       continue;
     }
+    // The folder is made by its run's own process, so its birth time (else its mtime) is a start the pid must match.
+    if (alive(Number(match[1]), st.birthtimeMs > 0 ? st.birthtimeMs : st.mtimeMs)) continue;
+    if (now - st.mtimeMs < SWEEP_AFTER_MS) continue;
     if (remove(dir).removed) removed++;
   }
   return removed;
@@ -177,4 +185,4 @@ function readNames(base = os.tmpdir()) {
   }
 }
 
-module.exports = { PREFIX, FULL_ENTRIES, withTemp, hasLink, remove, sweep, create, usage, doctorLine, readNames };
+module.exports = { PREFIX, FULL_ENTRIES, isAlive, withTemp, hasLink, remove, sweep, create, usage, doctorLine, readNames };

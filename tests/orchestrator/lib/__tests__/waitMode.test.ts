@@ -466,6 +466,76 @@ describe('RUN-STOP-1: stop a run by its id', () => {
     }
   });
 
+  it('AUD-B2-2 (8b): a runner that outlives the kill is reported, and no done file marks it stopped', () => {
+    try {
+      const folder = plant('receive-eeee');
+      const killed: number[] = [];
+      const r = W.stopRun({ folder, id: 'receive-eeee', reason: 'x', alive: () => true, kill: (pid: number) => killed.push(pid), goneMs: 0 });
+      expect(r).toMatchObject({ survived: true, pid: 424242 });
+      expect(r.stopped).toBeUndefined();
+      expect(killed).toEqual([424242]);
+      expect(fs.existsSync(path.join(folder, 'receive-eeee.done.json'))).toBe(false);
+    } finally {
+      cleanup();
+    }
+  });
+
+  it('AUD-B2-2 (3): a result written while the pid check ran is not read as lost', () => {
+    try {
+      const folder = plant('receive-ffff');
+      // The runner writes its done file and ends during alive(): the state is running (the next read has the result).
+      const alive = () => {
+        fs.writeFileSync(path.join(folder, 'receive-ffff.done.json'), JSON.stringify({ exit: 0 }));
+        return false;
+      };
+      const s = W.runState(folder, 'receive-ffff', { alive });
+      expect(s.lost).toBeUndefined();
+      expect(s.running).toBe(true);
+      expect(W.runState(folder, 'receive-ffff', { alive })).toMatchObject({ done: true, exit: 0 });
+    } finally {
+      cleanup();
+    }
+  });
+
+  it('AUD-B2-2 (9b): a waiter whose lock was taken over stops beating and says so; one failed read is no loss', () => {
+    let writes = 0;
+    const write = () => {
+      writes++;
+    };
+    expect(W.lockedBeat({ held: () => true, write })).toBe(true);
+    expect(writes).toBe(1);
+    // Taken over by a newer waiter: no write over its heartbeat, and the caller must stop.
+    expect(W.lockedBeat({ held: () => false, write })).toBe(false);
+    expect(writes).toBe(1);
+    // One read that fails (a throw or a miss) and then sees its own token: still held.
+    let n = 0;
+    expect(W.lockedBeat({ held: () => ++n > 1, write })).toBe(true);
+    expect(writes).toBe(2);
+    // A write that fails is not a loss.
+    expect(W.lockedBeat({ held: () => true, write: () => { throw new Error('disk'); } })).toBe(true);
+  });
+
+  it('AUD-B2-2 (11c): a stopped run with unread output wakes nobody; a finished one still does', () => {
+    const PR = require('../../../../plugin/scripts/orchestrator/lib/pulseRuns.js');
+    const data = fs.mkdtempSync(path.join(os.tmpdir(), 'ravenseat-run-stop-data-'));
+    made.push(data);
+    const folder = W.runsFolder(data);
+    fs.mkdirSync(folder, { recursive: true });
+    const put = (id: string, done: object) => {
+      fs.writeFileSync(path.join(folder, `${id}.json`), JSON.stringify({ id, command: 'receive', args: ['A'], what: 'ravenseat receive A', startedAt: new Date().toISOString(), hardSec: 3600 }));
+      fs.writeFileSync(path.join(folder, `${id}.out`), 'some output\n');
+      fs.writeFileSync(path.join(folder, `${id}.done.json`), JSON.stringify(done));
+    };
+    try {
+      put('receive-gggg', { exit: 'stopped', reason: 'superseded' });
+      put('receive-hhhh', { exit: 0 });
+      const { items } = PR.finishedRuns(data);
+      expect(items.map((x: { id: string }) => x.id)).toEqual(['receive-hhhh']);
+    } finally {
+      cleanup();
+    }
+  });
+
   it('acceptance 3 (unit): staleRuns names a live receive of the same task on another tip, never the same tip or a run without one', () => {
     try {
       const folder = plant('receive-dddd', { keyCwd: '/repo', tips: ['a'.repeat(40)] });

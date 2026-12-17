@@ -36,6 +36,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - The board's settings can now change the extra limits (such as maxReview and reviewTakesSlot) instead of answering "unknown setting", and an idle board no longer rebuilds its view and plan register every minute.
 - Cancelling a task that has folded parts now puts the parts back in the queue, as setting it cancelled does; order-only queue changes keep their detail in the changelog archive, and the changelog archive moves to its month file after a missed rotation.
 - A queue lock no longer stays behind when Windows holds its file for a moment at release, and state files saved with a byte order mark (Notepad, PowerShell) read everywhere.
+- A reused pid no longer holds a gate lane or keeps leftover gate folders, a busy holder file no longer ends a gate run, and a stopped run is no longer marked stopped while alive nor wakes the session; a waiter whose lock was taken over now ends instead of waking twice.
 
 ### Hardened
 - Add and edit refuse a dependency on a parked task (or a chain to one) unless --reason says why, the fill diagnosis names such waits as blockers, and park lists the tasks that now wait on it.
