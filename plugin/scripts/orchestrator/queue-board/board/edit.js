@@ -44,12 +44,13 @@ function taskEditActions(k) {
       class: 'button button-outline',
       text: 'Edit',
       'aria-expanded': String(f?.mode === 'edit'),
-      title: 'Change the value, the content minutes, the class and the description. "Undo" is ready afterwards.',
+      title: 'Change the value, the estimated size, the class and the description. "Undo" is ready afterwards.',
       onclick: () => open('edit'),
     }),
     el('button', {
       type: 'button',
-      class: 'button button-outline',
+      // UXD-2: Cancel task has the danger style, so it no longer looks like Edit (Decline is a plain answer to a proposal).
+      class: stop === 'decline' ? 'button button-outline' : 'button button-fare',
       text: stop === 'decline' ? 'Decline' : 'Cancel task',
       'aria-expanded': String(f?.mode === stop),
       title:
@@ -156,7 +157,7 @@ function editForm(k, f) {
       el(
         'div',
         { class: 'field' },
-        el('label', { for: 'edit-content', text: 'Content minutes' }),
+        el('label', { for: 'edit-content', text: 'Estimated size (min)' }),
         content,
       ),
       el('div', { class: 'field' }, el('label', { for: 'edit-class', text: 'Class' }), klass),

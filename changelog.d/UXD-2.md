@@ -1,0 +1,1 @@
+Changed: Board cards are calmer (one status signal, size only when heavy, no buttons on the card), and the task panel shows status, blockers and 2-3 main actions first, with More for the rest, Approve on proposals, and the mission and technical details folded.

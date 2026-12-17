@@ -317,10 +317,13 @@ function batchButtons(g, summary) {
 /** Blocked is open from the start up to this many cards (UX review K1); above it, it starts closed (400+ cards). */
 const FOLD_OPEN_LIMIT = 20;
 
-/** Whether a fold starts open when the viewer has made no choice: Blocked up to FOLD_OPEN_LIMIT cards, Proposed never, the batch queue always. */
+/**
+ * Whether a fold starts open when the viewer has made no choice: Blocked up to FOLD_OPEN_LIMIT cards, Proposed and the
+ * batch queue never (UXD-2: the batch queue is a dashboard of its own inside In queue; its heading keeps the count).
+ */
 function foldOpenByDefault(name, count) {
   if (name === 'blocked') return count <= FOLD_OPEN_LIMIT;
-  return name !== 'proposed';
+  return name !== 'proposed' && name !== 'batch';
 }
 
 /** Is the fold open: the viewer's own choice for the visit (t.folds), otherwise the default for this many cards. */
