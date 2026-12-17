@@ -1322,6 +1322,26 @@
         "caughtSince": null,
         "lastRed": null
       }
+    },
+    {
+      "id": "G-37",
+      "title": "Missing findings file is unavailable",
+      "explain": "A recorded previous findings file that is gone must make the delta review say unavailable and list the open review items, never no findings.",
+      "kind": "gate",
+      "against": {
+        "signature": null,
+        "lesson": "a recorded input file that is missing was reported as a clean empty result instead of unknown"
+      },
+      "command": "node --test tests/guards/gate-25.test.mjs",
+      "task": "GATE-25",
+      "built": "2026-12-17",
+      "status": "active",
+      "measures": {
+        "runs": null,
+        "redRuns": null,
+        "caughtSince": null,
+        "lastRed": null
+      }
     }
   ]
 }
