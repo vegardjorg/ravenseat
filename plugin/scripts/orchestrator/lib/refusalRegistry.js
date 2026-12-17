@@ -14,28 +14,32 @@
 // that is not listed here, an entry has no file or written why, or an owner-aimed entry is not irreversible.
 // =============================================================
 
-/** The sources scanned for deny sites (repo-relative). */
-const SOURCES = Object.freeze([
+/** The sources scanned for deny sites (repo-relative), besides the approval folder below. */
+const FIXED_SOURCES = Object.freeze([
   'plugin/scripts/orchestrator/hook-owner-first.mjs',
   'plugin/scripts/orchestrator/hook-prompt-shape.mjs',
   'plugin/scripts/orchestrator/lib/approvalAsk.js',
-  // SPLIT-APPROVAL-1: approvalAsk.js only re-exports; its code (and every deny site) lives in lib/approval/*.js.
-  'plugin/scripts/orchestrator/lib/approval/calls.js',
-  'plugin/scripts/orchestrator/lib/approval/ownerSaid.js',
-  'plugin/scripts/orchestrator/lib/approval/setup.js',
-  'plugin/scripts/orchestrator/lib/approval/awayBridge.js',
-  'plugin/scripts/orchestrator/lib/approval/ownerLine.js',
-  'plugin/scripts/orchestrator/lib/approval/assent.js',
-  'plugin/scripts/orchestrator/lib/approval/grants.js',
-  'plugin/scripts/orchestrator/lib/approval/ownerCall.js',
-  'plugin/scripts/orchestrator/lib/approval/transcript.js',
-  'plugin/scripts/orchestrator/lib/approval/lineNotes.js',
-  'plugin/scripts/orchestrator/lib/approval/spend.js',
-  'plugin/scripts/orchestrator/lib/approval/findings.js',
-  'plugin/scripts/orchestrator/lib/approval/controlWrites.js',
-  'plugin/scripts/orchestrator/lib/approval/shellWrites.js',
-  'plugin/scripts/orchestrator/lib/approval/bangLine.js',
 ]);
+/** SPLIT-APPROVAL-1: approvalAsk.js only re-exports; its code (and every deny site) lives in this folder, all scanned. */
+const APPROVAL_DIR = 'plugin/scripts/orchestrator/lib/approval';
+
+let sources = null;
+/**
+ * The sources: the fixed ones and every .js file in lib/approval/, read from the folder so a new module is scanned
+ * without a list to keep (read on first use only: the hook that loads this file never asks). Throws when the folder
+ * cannot be read: the scan fails rather than pass on fewer sources.
+ */
+function sourcesOf() {
+  if (!sources) {
+    const files = require('node:fs')
+      .readdirSync(require('node:path').join(__dirname, 'approval'))
+      .filter((f) => f.endsWith('.js'))
+      .sort()
+      .map((f) => `${APPROVAL_DIR}/${f}`);
+    sources = Object.freeze([...FIXED_SOURCES, ...files]);
+  }
+  return sources;
+}
 
 /**
  * The deny reasons. key: the marker word; file: where it is given; why: the reason it may refuse; aim: 'owner' for a
@@ -139,4 +143,12 @@ function mayDeny(entry) {
   return entry.irreversible === true || (typeof entry.ownerDecision === 'string' && OWNER_MARK.test(entry.ownerDecision));
 }
 
-module.exports = { SOURCES, REFUSALS, REMOVED, refusalOf, mayDeny };
+module.exports = {
+  get SOURCES() {
+    return sourcesOf();
+  },
+  REFUSALS,
+  REMOVED,
+  refusalOf,
+  mayDeny,
+};
