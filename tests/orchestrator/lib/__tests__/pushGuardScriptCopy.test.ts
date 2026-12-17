@@ -60,14 +60,38 @@ describe('FR-86 internal script copies', () => {
 
   it('leaves plain scripts, syntax checks, missing files and the main session alone', () => {
     const plain = put('scratch/plain.mjs', '// a plain script\nimport x from "./lib/y.js";\nconsole.log(x);\n');
-    const tests = put('scratch/t.mjs', "import { a } from '../../plugin/scripts/orchestrator/lib/pushGuard.js';\n");
+    const pkg = put('scratch/t.mjs', "import { a } from 'some-package/orchestrator';\n");
     const mm = copyOf('make-mission', 'scratch/mm2.mjs');
     expect(verdict(`node ${plain}`)).toBeNull();
-    expect(verdict(`node ${tests}`)).toBeNull();
+    expect(verdict(`node ${pkg}`)).toBeNull();
     expect(verdict(`node --check ${mm}`)).toBeNull();
     expect(verdict(`node ${tmp.replace(/\\/g, '/')}/nope.mjs`)).toBeNull();
     expect(verdict(`node ${mm}`, { baseBranch: 'main', cwd: tmp })).toBeNull();
     expect(verdict(`node ${mm}`, { ...track, agentGuard: { enabled: true, queueRules: false } })).toBeNull();
+    // Agents write and run their own scripts: a fresh script outside an orchestrator folder is never refused.
+    expect(verdict('cp a.mjs scratch/fresh.mjs && node scratch/fresh.mjs')).toBeNull();
+    const probe = put('scratch/probe.mjs', "import { a } from '../wt/plugin/scripts/orchestrator/lib/pushGuard.js';\n");
+    expect(verdict(`node ${probe}`)).toBeNull();
+  });
+
+  // Fix round 1 (narrowed by the owner: little friction).
+  it('M1: decides on the folder, so a copy into an orchestrator folder that does not exist yet is refused', () => {
+    fs.mkdirSync(path.join(tmp, 'wt/plugin/scripts/orchestrator'), { recursive: true });
+    const r = verdict('cp wt/plugin/scripts/orchestrator/make-mission.mjs wt/plugin/scripts/orchestrator/mm-new.mjs && node wt/plugin/scripts/orchestrator/mm-new.mjs --head x');
+    expect(r?.rule).toBe('internal-script-copy');
+  });
+
+  it('M1: skips option values when picking the script (and a preload is a script too)', () => {
+    copyOf('make-mission', 'scratch/pre.mjs');
+    put('scratch/ok2.mjs', 'console.log(1);\n');
+    expect(verdict('node --title x scratch/pre.mjs')?.rule).toBe('internal-script-copy');
+    expect(verdict('node -r scratch/pre.mjs scratch/ok2.mjs')?.rule).toBe('internal-script-copy');
+  });
+
+  it('M2: a relative import that resolves into an orchestrator folder', () => {
+    put('wt/plugin/scripts/orchestrator/make-mission.mjs', '// stand-in\n');
+    const w = put('wt/plugin/scripts/orchestrator/lib/w.mjs', "import '../make-mission.mjs';\n");
+    expect(verdict(`node ${w}`)?.rule).toBe('internal-script-copy');
   });
 
   it('internalScriptCopy names the script and why', () => {
