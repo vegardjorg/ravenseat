@@ -61,6 +61,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - The queue rules and skills now only show steps the hooks accept: owner questions in chat, owner calls with `--owner-said`, no `$(...)` commands, `pulse-check --agent`, and `tidy --worktree` for cleanup.
 - A chat "push" whose use cannot be recorded now goes on with one printed line instead of opening a push dialog.
 - After a move from the vendored install to the plugin, `setup --settings` removes the old local hook entries so each hook runs once; update guidance names the scope active here and adds `claude plugin update... --scope local` after `pin-local --refresh`; a vendored upgrade now writes raised guard timeouts and widened matchers; `setup --record` refreshes a stale status line.
+- `ravenseat doctor` checks done tasks in at most three git processes instead of two or three per task, names pnpm, yarn or bun in the node_modules fix, says nothing about.gitignore where there is no git, and reads settings files saved with a byte order mark; the guard for an unreadable config also catches `git -C "<path with spaces>" push`.
 
 ### Hardened
 - Add and edit refuse a dependency on a parked task (or a chain to one) unless --reason says why, the fill diagnosis names such waits as blockers, and park lists the tasks that now wait on it.

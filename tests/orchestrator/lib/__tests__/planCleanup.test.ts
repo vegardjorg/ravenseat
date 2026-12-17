@@ -184,6 +184,18 @@ describe('Ask an agent: the verdict read back (PC-4)', () => {
     expect(x.evidence).toContain('all 1 linked task(s) done');
   });
 
+  // B7-DOCTOR-PERF-WIN: the dates were cut to the day, so work finished later the same day kept the stale verdict.
+  it('same day: work finished after the verification makes it stale, work finished before keeps it; bare dates as before', () => {
+    const e = entry('PL-1', verified('NOT COVERED: nothing yet', '2026-12-05T09:00:00.000Z'));
+    const later = { ...task('A-1', 'PL-1', 'done'), done: '2026-12-05T10:00:00.000Z' };
+    const earlier = { ...task('A-1', 'PL-1', 'done'), done: '2026-12-05T08:00:00.000Z' };
+    expect(C.agentVerdict(e, [later])).toBeNull();
+    expect(C.agentVerdict(e, [earlier])?.word).toBe('NOT COVERED');
+    const bare = entry('PL-1', verified('NOT COVERED: nothing yet', '2026-12-05'));
+    expect(C.agentVerdict(bare, [later])?.word).toBe('NOT COVERED');
+    expect(C.agentVerdict(bare, [{ ...later, done: '2026-12-06T01:00:00.000Z' }])).toBeNull();
+  });
+
   it('an ASK- task shows as in queue while open and never counts as work', () => {
     expect(C.isAskTask({ id: 'ASK-1' })).toBe(true);
     expect(C.isAskTask({ id: 'TASK-1' })).toBe(false);

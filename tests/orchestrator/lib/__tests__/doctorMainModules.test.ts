@@ -82,6 +82,19 @@ describe('ravenseat doctor: the main checkout node_modules (FR-51)', () => {
     expect(r.fix).toMatch(/npm install/);
   }, 60_000);
 
+  // B7-DOCTOR-PERF-WIN: the fix named npm in a pnpm or yarn repo; it names the lock file's own manager now.
+  it('a repo with pnpm-lock.yaml gets pnpm install as the fix, one with yarn.lock yarn install', () => {
+    const p = project(DEPS, { lock: false });
+    fs.writeFileSync(path.join(p.root, 'pnpm-lock.yaml'), 'lockfileVersion: 9\n');
+    const [r] = p.rows();
+    expect(r.status).toBe('WARN');
+    expect(r.fix).toMatch(/pnpm install/);
+    expect(r.fix).not.toMatch(/(^|[^p])npm (ci|install)/);
+    fs.rmSync(path.join(p.root, 'pnpm-lock.yaml'));
+    fs.writeFileSync(path.join(p.root, 'yarn.lock'), '# yarn\n');
+    expect(p.rows()[0].fix).toMatch(/yarn install/);
+  }, 60_000);
+
   it('node_modules with .bin is OK', () => {
     const p = project(DEPS);
     fs.mkdirSync(path.join(p.root, 'node_modules', '.bin'), { recursive: true });

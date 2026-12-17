@@ -246,4 +246,64 @@ describe('ravenseat doctor: repo state', () => {
     expect(c.message).toMatch(/1 not checked/); // A-5: branch gone, nothing stored
     expect(c.fix).toMatch(/git merge --no-ff/);
   }, 60_000);
+
+  // DOCTOR-PERF (B7-DOCTOR-PERF-WIN): in-base ran 2 to 3 git processes per done task (200 to 300 git.exe on Windows,
+  // 6 to 18 s). Now at most 3 whatever the number of tasks; the runner is a counting wrapper around real git.
+  it('in-base with 50 done tasks starts at most 3 git processes and still finds the 2 that are not in base', () => {
+    const p = project([]);
+    const head = p.g('rev-parse', 'HEAD').trim();
+    // 48 branches at main's tip (merged), made in one git call.
+    const refs = Array.from({ length: 48 }, (_, i) => `create refs/heads/queue/T-${i + 1} ${head}\n`).join('');
+    execFileSync('git', ['update-ref', '--stdin'], { cwd: p.root, input: refs, stdio: ['pipe', 'pipe', 'pipe'] });
+    p.g('checkout', '-q', '-b', 'queue/T-49');
+    fs.writeFileSync(path.join(p.root, 't49.txt'), '49\n');
+    p.g('add', 't49.txt');
+    p.g('commit', '-q', '-m', 't49');
+    const lost = p.g('rev-parse', 'HEAD').trim();
+    p.g('checkout', '-q', 'main');
+    p.write(Array.from({ length: 50 }, (_, i) => ({ id: `T-${i + 1}`, status: 'done', ...(i === 49 ? { branch: 'gone/T-50', merge_commit: lost.slice(0, 12) } : {}) })));
+    const r = p.child(`const { spawnSync } = await import('node:child_process');
+      let n = 0;
+      const git = (args, o = {}) => {
+        n++;
+        const r = spawnSync('git', args, { encoding: 'utf8', input: o.input, stdio: [o.input == null ? 'ignore' : 'pipe', 'pipe', 'ignore'] });
+        return { code: r.status, out: String(r.stdout ?? '').trim() };
+      };
+      console.log(JSON.stringify({ n: (D.checkDoneInBase({ git }), n), rows: D.checkDoneInBase() }));`);
+    expect(r.n).toBeLessThanOrEqual(3);
+    const [c] = r.rows as Check[];
+    expect(c.status).toBe('WARN');
+    expect(c.message).toMatch(/^2 done task\(s\)/);
+    expect(c.message).toContain('T-49 (queue/T-49)');
+    expect(c.message).toContain(`T-50 (${lost.slice(0, 9)})`);
+    expect(c.message).not.toMatch(/not checked/);
+  }, 60_000);
+
+  it('detachedWorktreeState: one worktree list, one rev-list and one for-each-ref per unmerged head (stub runner)', () => {
+    const p = project([]);
+    const root = path.join(p.root, '.claude', 'worktrees');
+    const r = p.child(`const calls = [];
+      const root = ${JSON.stringify(root)};
+      const wt = (name, head) => 'worktree ' + root + '/' + name + '\\nHEAD ' + head + '\\ndetached\\n\\n';
+      const git = (args) => {
+        calls.push(args[0]);
+        if (args[0] === 'worktree') return 'worktree ' + root + '/../..\\nHEAD m\\nbranch refs/heads/main\\n\\n' + wt('a', 'h1') + wt('b', 'h2') + wt('c', 'h3') + 'worktree /elsewhere/d\\nHEAD h4\\ndetached\\n';
+        if (args[0] === 'rev-list') return 'h3\\nparent-of-h3';
+        if (args[0] === 'for-each-ref') return 'queue/X\\nother';
+        return null;
+      };
+      const s = D.detachedWorktreeState({ git, base: 'main', left: ['queue/X', 'queue/Y'], root });
+      console.log(JSON.stringify({ calls, merged: s.merged.map((w) => w.head), abandoned: s.abandoned, n: s.worktrees.length }));`);
+    expect(r.calls).toEqual(['worktree', 'rev-list', 'for-each-ref']);
+    expect(r.merged).toEqual(['h1', 'h2']);
+    expect(r.abandoned).toEqual(['queue/X']);
+    expect(r.n).toBe(5);
+  }, 60_000);
+
+  it('a settings file saved with a byte order mark is still read (hooks-off sees disableAllHooks)', () => {
+    const p = project([]);
+    fs.mkdirSync(path.join(p.root, '.claude'));
+    fs.writeFileSync(path.join(p.root, '.claude', 'settings.json'), `﻿${JSON.stringify({ disableAllHooks: true })}`);
+    expect(p.named('hooks-off')[0].status).toBe('WARN');
+  }, 60_000);
 });
