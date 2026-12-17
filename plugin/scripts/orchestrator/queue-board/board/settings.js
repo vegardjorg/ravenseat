@@ -819,6 +819,7 @@ function registryHead(d) {
     v.weakened.length ? weakenedBanner(v.weakened) : null,
     settingsSearchBox(d),
     changedToggle(v),
+    safetyLink(),
   );
 }
 
