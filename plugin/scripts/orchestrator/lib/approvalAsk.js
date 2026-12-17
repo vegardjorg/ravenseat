@@ -717,12 +717,30 @@ function lineOwnerCall(call, o, protectedPaths = [], grantDialog = true) {
     const v = x === OWNER_SAID_FLAG ? args[i + 1] : x.startsWith(`${OWNER_SAID_FLAG}=`) ? x.slice(OWNER_SAID_FLAG.length + 1) : null;
     if (v != null && SC.isBuiltWord(v)) return false;
   }
+  // OWNER-LINE-LLM-1: a --reading known only at run time keeps the dialog too.
+  const { reading } = splitSaid(args);
+  if (reading != null && SC.isBuiltWord(reading)) return false;
   if (callIds(call).unreadable) return false; // ids the guard cannot read: the call keeps its dialog
   return splitSaid(args).raw != null;
 }
 
-/** OWNER-LINE-3 r1 (S-M1): an id word (T-1, KS-S5-REST-1, TOKEN-POLL-HINT): a letter first, at least one hyphen. */
-const ID_TOKEN = /^[A-Za-z][A-Za-z0-9_]*(?:-[A-Za-z0-9_]+)+$/;
+/**
+ * OWNER-LINE-3 r1 (S-M1): an id word (T-1, KS-S5-REST-1, TOKEN-POLL-HINT): a letter first, at least one hyphen.
+ * OWNER-LINE-LLM-1 (FR-131): a dotted round suffix with a digit in it (AUD-B3-5.fixcap3, CTX-MAP-LANG-1.plateau1) is
+ * part of the id; a file name (my-file.ts) is not.
+ */
+const ID_TOKEN = /^[A-Za-z][A-Za-z0-9_]*(?:-[A-Za-z0-9_]+)+(?:\.[A-Za-z0-9_]*\d[A-Za-z0-9_]*)*$/;
+
+/** OWNER-LINE-LLM-1 (FR-131): one word cut from a line: a dotted id stays whole, any other dot splits it; edges trimmed. */
+function idWords(word) {
+  const w = String(word).replace(/^[.-]+|[.-]+$/g, '');
+  if (!w) return [];
+  if (!w.includes('.') || ID_TOKEN.test(w)) return [w];
+  return w
+    .split('.')
+    .map((x) => x.replace(/^-+|-+$/g, ''))
+    .filter(Boolean);
+}
 /** Flags whose value is free text, never an id the call acts on. */
 const FREE_TEXT_FLAGS = new Set([
   '--reason', '--answer', '--note', '--text', '--title', '--detail', '--context', '--message', '--choice',
@@ -824,9 +842,8 @@ function lineTokens(text) {
   return new Set(
     String(text ?? '')
       .toLowerCase()
-      .split(/[^a-z0-9_-]+/)
-      .map((t) => t.replace(/^-+|-+$/g, ''))
-      .filter(Boolean),
+      .split(/[^a-z0-9_.-]+/)
+      .flatMap(idWords),
   );
 }
 
@@ -836,9 +853,8 @@ const LINE_VERBS = new Set([...OWNER_ANSWER_COMMANDS, 'cancel', 'merge', 'receiv
 /** HF2-OWNER (B3b): the LINE_VERBS words of an owner line that stand right before an id word ("park T-1"), lower case. */
 function commandWordsBeforeIds(text) {
   const words = String(text ?? '')
-    .split(/[^A-Za-z0-9_-]+/)
-    .map((t) => t.replace(/^-+|-+$/g, ''))
-    .filter(Boolean);
+    .split(/[^A-Za-z0-9_.-]+/)
+    .flatMap(idWords);
   const out = [];
   for (let i = 0; i + 1 < words.length; i++) {
     const w = words[i].toLowerCase();
@@ -894,9 +910,8 @@ function isBareAssent(text) {
 /** HF-FLOW-C: the id words a text names as written (upper case: T-12, KS-S5-REST-1), lower-cased. Prose ("follow-up") is no id. */
 function askedIds(text) {
   const out = new Set();
-  for (const raw of String(text ?? '').split(/[^A-Za-z0-9_-]+/)) {
-    const w = raw.replace(/^-+|-+$/g, '');
-    if (/^[A-Z][A-Z0-9_]*(?:-[A-Z0-9_]+)+$/.test(w)) out.add(w.toLowerCase());
+  for (const w of String(text ?? '').split(/[^A-Za-z0-9_.-]+/).flatMap(idWords)) {
+    if (/^[A-Z][A-Z0-9_]*(?:-[A-Z0-9_]+)+(?:\.[A-Za-z0-9_]*\d[A-Za-z0-9_]*)*$/.test(w)) out.add(w.toLowerCase());
   }
   return out;
 }
@@ -955,9 +970,8 @@ const ASSENT_KEEP_MS = 30 * 60 * 1000;
 const wordsOf = (text) =>
   String(text ?? '')
     .toLowerCase()
-    .split(/[^\p{L}\p{N}_-]+/u)
-    .map((t) => t.replace(/^-+|-+$/g, ''))
-    .filter(Boolean);
+    .split(/[^\p{L}\p{N}_.-]+/u)
+    .flatMap(idWords);
 
 /** OWNER-YES-1: the assent heads (word sequences, longest first) a loose assent line starts with. */
 const ASSENT_HEADS = [
@@ -1043,63 +1057,9 @@ function looseAssentNamesCall(line, call) {
   return lineNamesCall(part, call, { question: true });
 }
 
-/** OWNER-YES-1: words that hold an id back when they stand right before it ("wait with X-1", "not X-1", "no to X-1"). */
-const HOLD_BEFORE = new Set([
-  'no', 'not', 'nei', 'ikke', 'wait', 'vent', 'venter', 'hold', 'decline', 'avslå', 'except', 'unntatt', 'skip', 'without',
-  'uten', 'stop', 'stopp', 'never', 'aldri', 'don', 'dont', 'cancel', 'avbryt', 'later', 'senere',
-  // cicd-RV61 (security#3 L1): refusal verbs outside LINE_VERBS ("approve T-1, reject T-2") hold their id back too.
-  'reject', 'refuse', 'deny', 'avvis', 'nekt',
-]);
-/** OWNER-YES-1: words that hold an id back right after it ("X-1 can wait"). */
-const HOLD_AFTER = new Set(['wait', 'vent', 'venter', 'later', 'senere', 'not', 'ikke']);
-
-/** OWNER-YES-1: words that join ids into one list ("X-1, Y-1 and Z-1"): a hold word before the list holds them all. */
-const ID_JOIN = new Set([',', 'and', 'og', 'or', 'eller']);
-const HOLD_STOP = /^[.;:!?()\n,]$/;
-
-/** OWNER-YES-1: the line as words and stop marks (, . ; : ! ? ( ) newline), each word with its id form or null. */
-function holdTokens(text, callIdSet) {
-  const out = [];
-  for (const m of String(text ?? '').matchAll(/[\p{L}\p{N}_-]+|[.;:!?()\n,]/gu)) {
-    const raw = m[0].replace(/^-+|-+$/g, '');
-    if (!raw) continue;
-    const low = raw.toLowerCase();
-    const id = /^[A-Z][A-Z0-9_]*(?:-[A-Z0-9_]+)+$/.test(raw) || callIdSet.has(low) ? low : null;
-    out.push({ w: low, id, stop: HOLD_STOP.test(raw) });
-  }
-  return out;
-}
-
-/**
- * OWNER-YES-1 (loose, review M1): true when the owner line holds one of the call's ids back. The window is the clause
- * around the id or its id list ("X-1, Y-1 and Z-1"): up to three words before it and two after it, cut at a stop mark
- * and at another id. "yes but wait with X-1" holds X-1; "approve T-1, not T-2" and "approve T-1 now, wait on T-2" pass
- * T-1 as they do today. A hold word after an id that leads into another id ("T-1 not T-2") belongs to that other id.
- */
-function lineHoldsBack(text, call) {
-  const ids = new Set(callIds(call).ids);
-  const t = holdTokens(text, ids);
-  for (let i = 0; i < t.length; i += 1) {
-    if (!t[i].id) continue;
-    // The id list this id stands in: ids joined only by a comma, and, og, or, eller.
-    let first = i;
-    for (let k = i - 1; k >= 0 && (ID_JOIN.has(t[k].w) || t[k].id); k -= 1) if (t[k].id) first = k;
-    let last = i;
-    for (let k = i + 1; k < t.length && (ID_JOIN.has(t[k].w) || t[k].id); k += 1) if (t[k].id) last = k;
-    if (!ids.has(t[i].id)) continue;
-    const before = [];
-    for (let k = first - 1; k >= 0 && before.length < 3 && !t[k].stop && !t[k].id; k -= 1) before.push(t[k].w);
-    if (before.some((w) => HOLD_BEFORE.has(w))) return true;
-    const after = [];
-    let leadsOn = false;
-    for (let k = last + 1; k < t.length && k <= last + 3 && !t[k].stop; k += 1) {
-      if (t[k].id) { leadsOn = true; break; }
-      after.push(t[k].w);
-    }
-    if (!leadsOn && after.slice(0, 2).some((w) => HOLD_AFTER.has(w))) return true;
-  }
-  return false;
-}
+// OWNER-LINE-LLM-1 (owner 17.12): the hold-back reading (lineHoldsBack: "wait with X-1", "not T-2") is gone. Meaning is
+// the orchestrator's call, stated in --reading and kept in the change log next to the line; the code keeps only the
+// sure checks (the newest line, one use per call) and the id match as a fast path.
 
 /** OWNER-YES-1: the decision words that make a newer owner message an answer of its own ("no", "wait", "decline"). */
 const NEWER_DECIDES = new Set([
@@ -1139,7 +1099,7 @@ function modeOf(value) {
 const STALE_WHY = {
   none: 'no newest owner chat line could be read (a newer owner message may still wait in the input queue)',
   stale: "its --owner-said is not the owner's newest chat line",
-  unnamed: "the owner's newest chat line does not name what this call acts on",
+  unnamed: "the owner's newest chat line does not name what this call acts on, and the call has no --reading",
   spent:
     'the owner line was already used for this same call (if it never ran, ask the owner in chat for a new chat line ' +
     'naming it: a new owner message gives one new pass)',
@@ -1157,13 +1117,20 @@ function staleLineDeny(found) {
   });
   const named = [...new Set(found.flatMap(({ call }) => callIds(call).ids.map((id) => id.toUpperCase())))];
   const what = named.length ? `names ${named.slice(0, 6).join(', ')}` : 'names this step';
+  // OWNER-LINE-LLM-1: a fresh newest line in plain words ("yes to both", "1-3", "as recommended") passes with the
+  // orchestrator's reading of it; only the unnamed case can be fixed that way.
+  const reading = found.every(({ why }) => why === 'unnamed')
+    ? ` When the owner's newest line answers this call in plain words, add ${READING_FLAG} "<ID>: <choice> because '<the owner's words>'" ` +
+      '(how you read it; a list number or "as recommended" maps to the open questions in order) to the same call.'
+    : '';
   return {
     decision: 'deny',
     rule: 'owner-line-stale',
     reason:
       `OWNER LINE GUARD: ${[...new Set(calls)].join('; ')}. It would ask the owner in a dialog, which stops the work until they answer. ` +
-      `This call needs the owner's own chat line that ${what}. Ask the owner in chat and leave the step until they answer; ` +
-      'never reuse an older owner line or one about other ids.',
+      `This call needs the owner's own chat line that ${what}, or your stated reading of it.${reading} ` +
+      'Ask the owner in chat and leave the step until they answer when the line does not answer it; ' +
+      'never reuse an older owner line.',
   };
 }
 
@@ -1203,7 +1170,8 @@ function ownerSaidMissing(command, { ask, queueWork, platform = process.platform
       return (
         `OWNER-SAID GUARD: \`${shown}\` with ${flag} and no readable --owner-said would ask the owner in a dialog ` +
         `(approvals.ask off, permissions.${group} on), which stops the work until they answer. ` +
-        `Instead: add ${add} "<the owner's latest chat message, word for word>" to the same call, or leave the step ` +
+        `Instead: add ${add} "<the owner's latest chat message, word for word>" to the same call (plus ` +
+        `${READING_FLAG} "<ID>: <choice> because '<the owner's words>'" when the line does not name the id), or leave the step ` +
         'for the owner when they have not said it in the chat.'
       );
     }
@@ -1644,8 +1612,7 @@ function dataWordsLine(command, platform = process.platform) {
  * approvals.protectedGrantDialog, a value or a reader): 'off' lets a protected-file grant pass on the owner line;
  * 'on' (missing = the default) keeps its dialog, whose reason then names the setting (GRANT_DIALOG_NOTE).
  * ownerAssent (OWNER-YES-1, the hidden row approvals.assent, a value or a reader): 'loose' widens the owner line (a short
- * assent covers the ids its question part named, an older line stays usable 30 min, a line holding an id back passes
- * no call on it); anything else, a missing option too, is 'rigid' (HF-FLOW-C as before). The push guard passes 'loose'
+ * assent covers the ids its question part named, an older line stays usable 30 min); anything else, a missing option too, is 'rigid' (HF-FLOW-C as before). The push guard passes 'loose'
  * for a missing key, the setting's default.
  */
 function overrideFinding(command, o = {}) {
@@ -1796,18 +1763,17 @@ function findingOf(
           matches = true;
         }
       }
-      // OWNER-LINE-3 r1 (S-M1): the line must also name every id the call acts on. OWNER-YES-1 (loose): and must not
-      // hold one of them back ("yes but wait with X-1").
-      // cicd-RV61 (security#3 L1): in rigid mode too, except for resolve (it records the owner's answer, which may be a
-      // no): "approve T-1, not T-2" or "approve T-1, reject T-2" never passes approve T-2.
-      const holds = matches && (loose || callIds(call).name !== 'resolve') && lineHoldsBack(line.text, call);
-      const byLine = matches && lineNamesCall(line.text, call) && !holds;
+      // OWNER-LINE-3 r1 (S-M1): the fast path: the line names every id the call acts on.
+      const byLine = matches && lineNamesCall(line.text, call);
+      // OWNER-LINE-LLM-1 (owner 17.12): a plain-language line ("yes to both", "1-3", "as recommended") passes with the
+      // orchestrator's stated reading of it (--reading, logged with the line). Freshness and one use stay below.
+      const byReading = matches && !byLine && readingOf(call) != null;
       // HF-FLOW-C: a bare assent names the ids of the question it answers (assentNamesCall). It passes ONE call: its
       // spend key is the owner message alone, so a second call on the same "yes" is spent.
-      const byAssent = matches && !byLine && !holds && assentNamesCall(line, call);
+      const byAssent = matches && !byLine && !byReading && assentNamesCall(line, call);
       // OWNER-YES-1 (loose): a short assent covers every id the question part named, one call per command and id set.
-      const byLoose = loose && matches && !byLine && !byAssent && looseAssentNamesCall(line, call);
-      const named = byLine || byAssent || byLoose;
+      const byLoose = loose && matches && !byLine && !byReading && !byAssent && looseAssentNamesCall(line, call);
+      const named = byLine || byReading || byAssent || byLoose;
       const looseKey = () => {
         const c = callIds(call);
         return `${line.key}\u0000assent\u0000${c.name}\u0000${[...c.ids].sort().join(',')}`;
@@ -1957,36 +1923,63 @@ function ownerSaidText(value) {
   return t.length > OWNER_SAID_MAX ? `${t.slice(0, OWNER_SAID_MAX - 1)}…` : t;
 }
 
-/** The arguments without `--owner-said`, and the last non-empty line given (raw), or null; a valueless flag is dropped. */
+/**
+ * OWNER-LINE-LLM-1: the orchestrator's reading of a plain-language owner line ("Q-1: yes because 'go ahead'"). It rides
+ * with --owner-said, never reaches the command, and goes into the change log next to the line (ownerSaidSplit).
+ */
+const READING_FLAG = '--reading';
+const READING_MAX = 200;
+
+/**
+ * The arguments without `--owner-said` and `--reading`, the last non-empty line given (raw) and the last non-empty
+ * reading, or null for each; a valueless flag is dropped.
+ */
 function splitSaid(argv) {
   const args = [];
   let raw = null;
+  let reading = null;
   const list = Array.isArray(argv) ? argv : [];
-  const take = (v) => {
-    if (ownerLineKey(v)) raw = String(v);
-  };
   for (let i = 0; i < list.length; i += 1) {
     const x = String(list[i]);
-    if (x.startsWith(`${OWNER_SAID_FLAG}=`)) {
-      take(x.slice(OWNER_SAID_FLAG.length + 1));
-      continue;
-    }
-    if (x !== OWNER_SAID_FLAG) {
+    const flag = [OWNER_SAID_FLAG, READING_FLAG].find((f) => x === f || x.startsWith(`${f}=`));
+    if (!flag) {
       args.push(list[i]);
       continue;
     }
-    const next = list[i + 1];
-    if (next == null || String(next).startsWith('--')) continue;
-    take(next);
-    i += 1;
+    let v = null;
+    if (x !== flag) v = x.slice(flag.length + 1);
+    else {
+      const next = list[i + 1];
+      if (next == null || String(next).startsWith('--')) continue;
+      v = next;
+      i += 1;
+    }
+    if (!ownerLineKey(v)) continue;
+    if (flag === OWNER_SAID_FLAG) raw = String(v);
+    else reading = String(v);
   }
-  return { args, raw };
+  return { args, raw, reading };
 }
 
-/** Takes `--owner-said` out of argv: { args, said } (the last one, stored form). */
+/** OWNER-LINE-LLM-1: the call's readable --reading (raw), or null (none, empty, or known only at run time). */
+function readingOf(call) {
+  const { reading } = splitSaid((call.args ?? []).map(String));
+  return reading != null && !SC.isBuiltWord(reading) ? reading : null;
+}
+
+/**
+ * Takes `--owner-said` and `--reading` out of argv: { args, said } (the last line, stored form). OWNER-LINE-LLM-1: with
+ * a reading, said is `<line> [read as: <reading>]` within OWNER_SAID_MAX, so the change log keeps how the line was read.
+ */
 function ownerSaidSplit(argv) {
-  const { args, raw } = splitSaid(argv);
-  return { args, said: raw == null ? null : ownerSaidText(raw) };
+  const { args, raw, reading } = splitSaid(argv);
+  if (raw == null) return { args, said: null };
+  if (reading == null) return { args, said: ownerSaidText(raw) };
+  const r = ownerLineKey(reading);
+  const part = ` [read as: ${r.length > READING_MAX ? `${r.slice(0, READING_MAX - 1)}…` : r}]`;
+  const line = ownerLineKey(raw);
+  const room = OWNER_SAID_MAX - part.length;
+  return { args, said: `${line.length > room ? `${line.slice(0, room - 1)}…` : line}${part}` };
 }
 
 // ---- PERM-12B r1: the owner's latest chat message, from the session transcript --------------------------------------
@@ -2018,8 +2011,6 @@ const BLIND = Symbol('blind');
 const WHOLE_REMINDER = /^\s*<system-reminder>[\s\S]*<\/system-reminder>\s*$/;
 /** r3 (H1): a row that is one system block from its first tag to its last (lib/clients/claude/entries.js, the tags). */
 const WHOLE_SYSTEM = /^\s*<(task-notification|agent-message|teammate-message)\b[^>]*>[\s\S]*<\/\1\s*>\s*$/i;
-/** r2: any system tag, open or close. */
-const SYSTEM_TAG = /<\/?(?:task-notification|agent-message|teammate-message|system-reminder)\b/i;
 
 const escapeRe = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 /**
@@ -2056,6 +2047,26 @@ function loopPromptForms() {
 /** r3 (M1): a loop prompt is a whole row in a known loop form that runs pulse-check --until; anything else is no loop prompt. */
 const isLoopRow = (text) => /--until\b/.test(text) && loopPromptForms().test(text);
 
+/** OWNER-LINE-LLM-1: every system tag of a block, open or close, with its name (lower case) and whether it closes. */
+const SYSTEM_TAG_ALL = /<(\/?)(task-notification|agent-message|teammate-message|system-reminder)\b[^>]*>/gi;
+
+/**
+ * OWNER-LINE-LLM-1 (owner line in the same message as an agent report): a text block's owner words, outside the system
+ * frames: the text before its first system tag and after its last one. Only Claude Code writes those two ends (the
+ * frame opens before any report body and closes after it, the trust WHOLE_SYSTEM already places in a row's last tag),
+ * so a report body that forges tags can only ever stand between them, and the text between is never read. BLIND (fail
+ * closed) when the first tag closes, the last tag opens, or nothing outside the frames is left.
+ */
+function outsideFrames(block) {
+  const tags = [...String(block).matchAll(SYSTEM_TAG_ALL)];
+  if (!tags.length) return block;
+  const first = tags[0];
+  const last = tags[tags.length - 1];
+  if (first[1] === '/' || last[1] !== '/') return BLIND;
+  const words = [block.slice(0, first.index), block.slice(last.index + last[0].length)].map((s) => s.trim()).filter(Boolean);
+  return words.length ? words.join(' ') : BLIND;
+}
+
 /** The text blocks of a message's content (a string is one block); images and tool results add nothing. */
 function blockList(content) {
   if (typeof content === 'string') return [content];
@@ -2065,9 +2076,10 @@ function blockList(content) {
 
 /**
  * r3: the owner's words of a row's content: null when the row is Claude Code's own (only reminder blocks, one system
- * block as a whole, or a loop prompt as a whole); BLIND when it holds a system tag anywhere else (H1: text between or
- * around system blocks is never salvaged as owner words, a hand-back body can forge close tags) or opens like a plain
- * hand-back; else the row's text without its whole reminder blocks.
+ * block as a whole, or a loop prompt as a whole); BLIND when a block's system tags leave no owner words outside the
+ * frames (H1: text between system tags is never salvaged, a hand-back body can forge close tags; OWNER-LINE-LLM-1:
+ * outsideFrames keeps the text before the first and after the last tag) or the text opens like a plain hand-back; else
+ * the row's owner words without its whole reminder and system blocks.
  */
 function rowWords(content) {
   const blocks = blockList(content);
@@ -2075,8 +2087,9 @@ function rowWords(content) {
   // owner's, or BLIND when it also holds a system tag. The greedy whole match never spans two blocks.
   const kept = blocks.filter((b) => !WHOLE_REMINDER.test(b) && !WHOLE_SYSTEM.test(b));
   if (blocks.length && !kept.length) return null; // only system reminders and system blocks
-  if (kept.some((b) => SYSTEM_TAG.test(b))) return BLIND;
-  const text = kept.join(' ');
+  const own = kept.map(outsideFrames);
+  if (own.some((b) => b === BLIND)) return BLIND;
+  const text = own.join(' ');
   if (isLoopRow(text)) return null;
   if (HANDBACK_TEXT.test(text)) return BLIND;
   return text;

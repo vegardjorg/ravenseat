@@ -38,6 +38,17 @@ describe('quotes and backslashes inside a word', () => {
   it('a lone quote does not swallow the line', () => {
     expect(SC.tokens("echo it's fine")).toEqual(['echo', "it's", 'fine']);
   });
+  it('OWNER-LINE-LLM-1: the POSIX reading takes backslash escapes inside double quotes; the plain reading keeps them', () => {
+    const line = 'x --owner-said "\\"triage-INSP-52 1, KS-S31.fixcap3 1" --by owner';
+    expect(SC.tokens(line, true)).toEqual(['x', '--owner-said', '"triage-INSP-52 1, KS-S31.fixcap3 1', '--by', 'owner']);
+    expect(SC.tokens('echo "a \\\\ b \\$c \\`d\\` \\n"', true)).toEqual(['echo', 'a \\ b $c `d` \\n']);
+    // Without escapes (PowerShell, cmd) nothing changes: a Windows path ending in a backslash still closes its quote.
+    expect(SC.tokens('dir "C:\\Program Files\\" x')).toEqual(['dir', 'C:\\Program Files\\', 'x']);
+    expect(SC.tokens(line)[2]).toBe('\\triage-INSP-52');
+    // commandList's POSIX reading gives the whole line as one word.
+    const read = SC.commandList(`ravenseat resolve KS-S37 ${line.slice(2)}`);
+    expect(read.commands.some((c: { t: string[] }) => c.t.includes('"triage-INSP-52 1, KS-S31.fixcap3 1'))).toBe(true);
+  });
 });
 
 describe('a brace list', () => {

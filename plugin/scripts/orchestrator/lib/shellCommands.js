@@ -46,10 +46,18 @@ const MAX_DEPTH = 4;
  * Simple tokens: whitespace split, and quotes removed wherever they stand in a word, as the shell does (`g"i"t` is git).
  * A backslash before a space or tab outside quotes keeps the word together and leaves the space
  * (`C:/Program\ Files/GitHub\ CLI/gh.exe` is one word, so commandWord finds gh); inside quotes it stays as written.
+ * OWNER-LINE-LLM-1: with escapes (the POSIX reading) a double-quoted string takes backslash escapes as bash does
+ * (`"say \"yes\""` is one word, say "yes"): `\"`, `\\`, `\$` and `` \` `` lose the backslash, any other stays.
  */
-function tokens(chunk) {
-  return (String(chunk || '').match(/(?:"[^"]*"|'[^']*'|\\[ \t]|\S)+/g) || []).map((t) =>
-    t.replace(/"([^"]*)"|'([^']*)'|\\([ \t])/g, (_, a, b, c) => a ?? b ?? c),
+function tokens(chunk, escapes = false) {
+  if (!escapes)
+    return (String(chunk || '').match(/(?:"[^"]*"|'[^']*'|\\[ \t]|\S)+/g) || []).map((t) =>
+      t.replace(/"([^"]*)"|'([^']*)'|\\([ \t])/g, (_, a, b, c) => a ?? b ?? c),
+    );
+  return (String(chunk || '').match(/(?:"(?:[^"\\]|\\[\s\S])*"|'[^']*'|\\[ \t]|\S)+/g) || []).map((t) =>
+    t.replace(/"((?:[^"\\]|\\[\s\S])*)"|'([^']*)'|\\([ \t])/g, (_, a, b, c) =>
+      a != null ? a.replace(/\\(["\\$`])/g, '$1') : b ?? c,
+    ),
   );
 }
 
@@ -1226,7 +1234,7 @@ function readCommands(command, depth, escapes, ps = false, rc = {}) {
   const lifted = liftSubstitutions(withoutWrittenHeredocs(command), escapes);
   for (const inner of lifted.inners) if (inner.trim()) nested(inner, true);
   for (const seg of segments(lifted.text, escapes)) {
-    const t = stripRedirects(tokens(seg.text));
+    const t = stripRedirects(tokens(seg.text, escapes));
     // Before the command word is found: a segment that is only an assignment (`export GIT_EDITOR=…`) has none.
     const env = execEnvAssignment(t);
     if (env) out.unsure.push(env);
