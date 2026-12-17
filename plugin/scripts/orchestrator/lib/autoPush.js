@@ -66,7 +66,7 @@ const holdOn = (v) => (Array.isArray(v) ? v.length > 0 : v === true);
 /**
  * May the background push run now? The checks in a fixed order, the first no wins. Unknown values fail closed: a scan
  * that did not run or a behind count that could not be read is a no with its own reason. productionIsBase never stops
- * the push (the owner confirmed it in Settings); it is passed back so the caller can say so.
+ * the push (choosing per-merge in Settings shows the production warning); it is passed back so the caller can say so.
  * @param {{ mode?: string, mergeHold?: boolean|string[], baseHealth?: string, secretHits?: number|unknown[]|null,
  *   behind?: number|null, ahead?: number|null, productionIsBase?: boolean }} x
  * @returns {{ push: boolean, reason: string, text: string, production?: boolean }}

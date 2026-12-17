@@ -158,6 +158,9 @@ describe('Settings: push.mode per-merge', () => {
     expect(SV.needsConfirm(row, 'per-merge', { now: 'threshold', standard: 'owner' })).toBe(true);
     expect(SV.needsConfirm(row, 'threshold', { now: 'owner', standard: 'owner' })).toBe(true);
     expect(SV.needsConfirm(row, 'owner', { now: 'per-merge', standard: 'owner' })).toBe(false);
+    // Back from per-merge to a stricter mode never asks.
+    expect(SV.needsConfirm(row, 'threshold', { now: 'per-merge', standard: 'owner' })).toBe(false);
+    expect(SV.needsConfirm(row, 'owner', { now: 'threshold', standard: 'owner' })).toBe(false);
     expect(row.protects && row.whyNot && row.changes).toBeTruthy();
   });
   it('the warning has the production line only when the production branch is the base branch', () => {

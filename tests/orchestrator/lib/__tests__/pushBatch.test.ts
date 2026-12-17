@@ -423,6 +423,10 @@ describe('the verdict', { concurrent: true, timeout: 240_000 }, () => {
     expect(local.localGate).toBe(true);
     expect(PB.batchVerdict({ batch: fake(1), setup: local, fullGate: 'missing', now }).verdict).toBe('BLOCKED');
     expect(PB.pushSetup({ push: { mode: 'per-merge', prepush: 'npm run prepush', prepushRequired: false } }).localGate).toBe(false);
+    // push.prepush must name a command: blank, not a text, or missing is no local gate, also with prepushRequired true.
+    for (const prepush of ['   ', '', 42, ['npm t'], null, undefined])
+      expect(PB.pushSetup({ push: { mode: 'per-merge', prepush, prepushRequired: true } }).localGate, String(prepush)).toBe(false);
+    expect(PB.pushSetup({ push: { mode: 'per-merge', prepushRequired: true } }).localGate).toBe(false);
     // An external commit still stops it, as in threshold mode (the background push never takes one along unasked).
     expect(PB.blockedTexts({ external: 1, mode: 'per-merge' })).toHaveLength(1);
   });
