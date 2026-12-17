@@ -185,8 +185,8 @@ describe('values, defaults and weakened guards', () => {
   it('optionLabels give words for a choice, in the order of options; the values stay as they are', () => {
     const all = view().categories.flatMap((c: any) => c.rows);
     const r = (k: string) => all.find((x: any) => x.key === k);
-    expect(r('push.mode').options).toEqual(['owner', 'threshold']);
-    expect(r('push.mode').optionLabels).toEqual(['Only when I say push', 'Automatically when a batch is ready']);
+    expect(r('push.mode').options).toEqual(['owner', 'threshold', 'per-merge']);
+    expect(r('push.mode').optionLabels).toEqual(['Only when I say push', 'Automatically when a batch is ready', 'Automatically after each merge']);
     expect(r('limits.nightRun').options).toEqual(['on', 'off']);
     expect(r('limits.nightRun').optionLabels).toEqual(['On: new tasks also start at night', 'Off: pause new tasks in the night window']);
     // Every label row names each of its choices, and a row without labels has none.

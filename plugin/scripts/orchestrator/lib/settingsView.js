@@ -403,7 +403,7 @@ function settingsView({ config, queue = {}, migrations = true, rows = R.SETTINGS
       tunable: R.isTunable(r.key),
       protects: r.protects,
       whyNot: r.whyNot,
-      changes: r.changes,
+      changes: require('./settings/push.js').changesFor(r, config),
       // What the row needs to have any effect, and whether it has none now (M3): requires, inactive, inactiveBecause,
       // inactiveNow, inactiveWhy. Shown on the board and in the CLI, never hidden.
       ...requiresOf(r, { config, queue }),
