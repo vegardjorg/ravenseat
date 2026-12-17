@@ -196,6 +196,7 @@ function resolveConst(text: string, file: string, alias: string | undefined, nam
 const ELSEWHERE: Record<string, string | [string, string[]]> = {
   'package.json': 'project file', 'package-lock.json': 'project file', 'npm-shrinkwrap.json': 'project file', 'tsconfig.json': 'project file',
   'biome.json': 'project file (checks scan)', 'dprint.json': 'project file (checks scan)', 'knip.json': 'project file (checks scan)', 'renovate.json': 'project file (checks scan)',
+  'captainhook.json': ['a project hook-tool file the merge stops on (lib/mergeGuard.js MERGE_STOP_EXTRA)', ['lib/mergeGuard.js']],
   'composer.json': 'project file (lockfiles)', 'lerna.json': 'project file (workspaces)', 'nx.json': 'project file (workspaces)', 'project.json': 'project file (workspaces)', 'turbo.json': 'project file (workspaces)',
   'queue.config.json': 'the project config in the tree', 'failure-classes.json': 'docs/queue in the tree', 'failure-rules.json': 'docs/queue in the tree',
   'plugin.json': 'the plugin', 'marketplace.json': 'the plugin', 'hooks.json': 'the plugin', 'packs.json': ['the plugin (review-packs)', ['lib/reviewPacks.js']], 'pebble.json': ['the plugin (demo-data)', ['lib/demoMode.js']],

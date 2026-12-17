@@ -415,12 +415,13 @@ describe('the merge commit of a linked task', () => {
     // stderr, so the reason was lost.
     expect(r.status, `${r.stdout}\n${r.stderr}`).toBe(0);
     expect(message).toMatch(/^Merge branch 'queue\/A'/);
-    expect(message).toMatch(/\n\nRefs: #12$/);
+    // GITFLOW-1: the Queue-Task trailer follows in the same trailer block.
+    expect(message).toMatch(/\n\nRefs: #12\nQueue-Task: A$/);
     expect(message).not.toMatch(/Closes|Fixes/i);
   });
 
   it('names the repo for an issue elsewhere, leaves it out with no link, and ignores the retired issues.refsTrailer', () => {
-    expect(mergeRepo({}, { repo: 'other/lib', number: 7 }).message).toMatch(/Refs: other\/lib#7$/);
+    expect(mergeRepo({}, { repo: 'other/lib', number: 7 }).message).toMatch(/Refs: other\/lib#7\nQueue-Task: A$/);
     expect(mergeRepo({ issues: { refsTrailer: false } }, { repo: 'acme/tool', number: 12 }).message).toMatch(/Refs:/);
     expect(mergeRepo({}, null).message).not.toMatch(/Refs:/);
   });
