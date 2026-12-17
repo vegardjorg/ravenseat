@@ -2797,24 +2797,30 @@ describe('OWNER-LINE-LLM-1: plain-language owner lines pass with the orchestrato
     const card = 'OWNER-LINE-LLM-1.plateau2';
     const call = (said: string, reading = '') =>
       `${R} resolve ${card} --choice 1 --by owner --owner-said "${said}"${reading ? ` --reading "${reading}"` : ''}`;
+    // r4 (tests H1): a real match passes with no OWNER LINE note (not the note fallback).
+    const silent = (f: () => unknown, label = '') => {
+      AA.takeOwnerLineNotes();
+      expect(f(), label).toBeNull();
+      expect(AA.takeOwnerLineNotes(), label).toEqual([]);
+    };
     // (a) a bare yes to the one question the orchestrator asked: with the reading, and as an assent without it.
     withDir((dir) => {
       transcript(dir, [assistant(`Plateau card ${card}: run one more round?`), owner('Yes', 'u-1')]);
-      expect(AA.overrideFinding(call('Yes', `${card}: choice 1 because 'Yes'`), wired(dir))).toBeNull();
+      silent(() => AA.overrideFinding(call('Yes', `${card}: choice 1 because 'Yes'`), wired(dir)));
     });
     withDir((dir) => {
       transcript(dir, [assistant(`Plateau card ${card}: run one more round?`), owner('Yes', 'u-1')]);
-      expect(AA.overrideFinding(call('Yes'), wired(dir))).toBeNull();
+      silent(() => AA.overrideFinding(call('Yes'), wired(dir)));
     });
     // (b) the dotted id, the space form and the base id alone name it; (c) a leading quote mark is ignored.
     for (const said of [`${card} yes`, 'OWNER-LINE-LLM-1 plateau2 yes', 'OWNER-LINE-LLM-1 yes'])
       withDir((dir) => {
         transcript(dir, [owner(said, 'u-1')]);
-        expect(AA.overrideFinding(call(said), wired(dir)), said).toBeNull();
+        silent(() => AA.overrideFinding(call(said), wired(dir)), said);
       });
     withDir((dir) => {
       transcript(dir, [owner(`"${card} yes`, 'u-1')]);
-      expect(AA.overrideFinding(call(`${card} yes`), wired(dir))).toBeNull();
+      silent(() => AA.overrideFinding(call(`${card} yes`), wired(dir)));
     });
     // A line on another base id names no plateau card of this one.
     withDir((dir) => {

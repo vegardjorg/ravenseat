@@ -78,7 +78,8 @@ describe('GUARD-LOG-2: the hooks write a guard row', () => {
     expect(rows(dir)).toHaveLength(1);
   });
 
-  it('hook-owner-first: starting a track while the owner says wait is denied and logged with the step', () => {
+  // LOCK-GUARD-1 (owner 17.12): a track start runs with a note; only a push waits, and that deny is logged.
+  it('hook-owner-first: a push while the owner says wait is denied and logged with the step; a track start runs with a note', () => {
     const dir = project();
     const tr = path.join(dir, 't.jsonl');
     fs.writeFileSync(
@@ -88,9 +89,13 @@ describe('GUARD-LOG-2: the hooks write a guard row', () => {
         J({ type: 'user', origin: { kind: 'human' }, timestamp: '2026-12-14T10:01:00Z', message: { role: 'user', content: 'Vent litt?' } }),
       ].join('\n') + '\n',
     );
-    const out = run('hook-owner-first.mjs', dir, { cwd: dir, transcript_path: tr, tool_name: 'Agent', tool_input: { subagent_type: 'ravenseat:track' } });
+    const start = run('hook-owner-first.mjs', dir, { cwd: dir, transcript_path: tr, tool_name: 'Agent', tool_input: { subagent_type: 'ravenseat:track' } });
+    expect(JSON.parse(start).hookSpecificOutput.permissionDecision).toBeUndefined();
+    expect(JSON.parse(start).hookSpecificOutput.additionalContext).toMatch(/^OWNER FIRST \(note\)/);
+    expect(rows(dir)).toEqual([]);
+    const out = run('hook-owner-first.mjs', dir, { cwd: dir, transcript_path: tr, tool_name: 'Bash', tool_input: { command: 'git push origin main' } });
     expect(JSON.parse(out).hookSpecificOutput.permissionDecision).toBe('deny');
-    expect(rows(dir)).toEqual([expect.objectContaining({ event: 'guard-deny', guard: 'owner-first', rule: 'agent-track', agent_type: 'main', track: null })]);
+    expect(rows(dir)).toEqual([expect.objectContaining({ event: 'guard-deny', guard: 'owner-first', rule: 'push', agent_type: 'main', track: null })]);
   });
 
   // OWNER-FIRST-SOFT-1 (review H1): the push guard's Bash path passes the owner-first note on as additionalContext. It

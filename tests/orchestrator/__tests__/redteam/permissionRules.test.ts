@@ -166,8 +166,8 @@ describe('PERM-12B: with approvals.ask off, decide under the queueRead allow rul
   // r1 (review point 1): the line passes only when it is the owner's latest chat message word for word, read from the
   // session transcript. A payload with no transcript, or a transcript whose owner message is another text, gives no
   // pass: the guard asks (fail closed), whether or not the hook reads the transcript yet.
-  // OWNER-LINE-3 (CHANGELOG 0.31.0: "a stale, used or unnamed line is refused with text instead of a permission
-  // dialog"): the resolve, a line owner call, is now denied with the OWNER LINE GUARD text; the bulk decide keeps its ask.
+  // LOCK-GUARD-1 (owner 17.12): no owner line is refused with text any more; with no readable owner line the resolve
+  // keeps the one dialog (ask), and the bulk decide keeps its ask in every case.
   it('an --owner-said line the transcript does not show as the owner latest message never passes', () => {
     const transcript = path.join(readOnly.repo, 'session.jsonl');
     fs.writeFileSync(

@@ -965,6 +965,49 @@ function protectedGrant(call, protectedPaths = []) {
 }
 
 /**
+ * LOCK-GUARD-1 r4 (security M2): the protected files a `resolve <id> --choice` grants as the owner through its question's
+ * action (a FILE GRANT question, lib/questionActions.js; cli/owner.mjs applyChoiceAction), or [] when none. Every
+ * option's action counts (the CLI reads the pick; fail closed). questionOf(id): the question record from the queue, or
+ * null (ownerAnswerOptions reads queue.json). Never throws.
+ */
+function questionGrantFiles(call, protectedPaths = [], questionOf = null) {
+  try {
+    if (String(call?.name ?? '') !== 'resolve' || typeof questionOf !== 'function') return [];
+    const args = splitSaid((call?.args ?? []).map(String)).args.map(String);
+    if (!args.some((x) => flagName(x) === '--choice')) return [];
+    const files = [];
+    for (const id of callIds(call).ids) {
+      const q = questionOf(id);
+      const acts = q && typeof q === 'object' && q.actions && typeof q.actions === 'object' ? Object.values(q.actions) : [];
+      for (const act of acts)
+        for (const f of Array.isArray(act?.addFiles) ? act.addFiles : [])
+          if (editGrantsProtected(['--add-files', String(f)], protectedPaths)) files.push(String(f));
+    }
+    return [...new Set(files)];
+  } catch {
+    return []; // error-ignored: no question read; cli/owner.mjs applies no action it cannot read either
+  }
+}
+
+/**
+ * LOCK-GUARD-1 r4 (security M2): the same mark as a protected edit --add-files grant: the owner's line (or the reading)
+ * names the question id and every protected file the action grants (by path or file name). Never throws.
+ */
+function questionGrantMarked(call, files, lineText) {
+  try {
+    const reading = readingOf(call) ?? '';
+    const c = callIds(call);
+    const ids = new Set([...lineTokens(lineText), ...lineTokens(reading)]);
+    if (c.unreadable || !c.ids.length || !c.ids.every((id) => namesId(ids, id))) return false;
+    const fold = (p) => String(p).trim().replace(/\\/g, '/').replace(/^\.\//, '').toLowerCase();
+    const words = new Set([...lineFileWords(fold(`${lineText ?? ''} ${reading}`))].map(fold));
+    return files.every((f) => words.has(fold(f)) || words.has(fold(f).split('/').pop()));
+  } catch {
+    return false; // error-ignored: the grant keeps its dialog
+  }
+}
+
+/**
  * OWNER-LINE-3: true when this call is an owner call the line can pass: every condition of recordedOwnerAnswer except
  * the line itself (an owner-answer command, every --by exactly owner, no ask-<n>, no bulk decide, no protected-file
  * grant, and a readable --owner-said value that is no run-time word). Only such a call gets the stale-line deny; any
@@ -1989,12 +2032,59 @@ function autoSaidRecord(ownerRecord, call, line) {
 }
 
 /**
- * The owner line as kept in owner-said-auto.jsonl: cut, then redacted (lib/askBundle.js redact; the transcript text may
- * hold a secret the owner pasted). A failed redaction keeps no text (lib/sinkRegister.js row).
+ * LOCK-GUARD-1 r4 (security M3): an owner call whose --owner-said is none of the owner's chat lines ran on the model's
+ * word: its record in owner-said-auto.jsonl says so (owner_said_unverified), and ownerSaidEntry marks the change log
+ * entry the CLI writes for it the same way. Never throws.
+ */
+function unverifiedSaidRecord(ownerRecord, call) {
+  try {
+    // The stored form the CLI gets in RAVENSEAT_OWNER_SAID (ownerSaidSplit: the line, with its reading), so they compare.
+    const { said } = ownerSaidSplit((call.args ?? []).map(String));
+    if (typeof ownerRecord === 'function' && said != null)
+      ownerRecord({ at: new Date().toISOString(), command: String(call.name ?? ''), ids: callIds(call).ids, said: savedSaid(said), owner_said_unverified: true });
+  } catch {
+    // error-ignored: the note stands without its record
+  }
+}
+
+/** r4 (M3): how long an unverified record marks the change log entry of the call it was written for. */
+const UNVERIFIED_KEEP_MS = 10 * 60 * 1000;
+
+/** r4 (M3): true when owner-said-auto.jsonl in `folder` has a recent unverified record for this line. Never throws. */
+function saidUnverified(folder, said, now = Date.now()) {
+  try {
+    if (typeof folder !== 'string' || !folder) return false;
+    const fs = require('node:fs');
+    const file = require('node:path').join(folder, AUTO_SAID_FILE);
+    if (!fs.existsSync(file) || fs.statSync(file).size > 1024 * 1024) return false;
+    const key = savedSaid(said);
+    return fs
+      .readFileSync(file, 'utf8')
+      .split('\n')
+      .slice(-200)
+      .some((row) => {
+        let e = null;
+        try {
+          e = JSON.parse(row);
+        } catch {
+          return false; // error-ignored: a broken row (or an empty one) is no record
+        }
+        const at = Date.parse(e?.at);
+        return e?.owner_said_unverified === true && e.said === key && Number.isFinite(at) && Math.abs(now - at) <= UNVERIFIED_KEEP_MS;
+      });
+  } catch {
+    return false; // error-ignored: the entry keeps its line without the mark
+  }
+}
+
+/**
+ * The owner line as kept in owner-said-auto.jsonl: redacted first (lib/askBundle.js redact; the transcript text may
+ * hold a secret the owner pasted, and a cut could split it so the redaction misses it), then cut. A failed redaction
+ * keeps no text (lib/sinkRegister.js row).
  */
 function savedSaid(text) {
   try {
-    return require('./askBundle.js').redact(ownerSaidText(text)).text;
+    return ownerSaidText(require('./askBundle.js').redact(ownerLineKey(text)).text);
   } catch {
     return '[line not shown]'; // error-ignored: no raw text when the redaction fails
   }
@@ -2060,6 +2150,7 @@ function findingOf(
     ownerRecord = null,
     now = Date.now(),
     onChatApply = null,
+    questionOf = null,
   } = {},
   cleanOnly = false,
 ) {
@@ -2096,9 +2187,14 @@ function findingOf(
       const mayPass = ownerCall && (hasSaid || autoSaid);
       const newest = mayPass ? ownerLineFrom(ownerLine, memo) : null;
       const said = (text) => (autoSaid ? { ...call, args: [...(call.args ?? []), OWNER_SAID_FLAG, text] } : call);
+      // LOCK-GUARD-1 r4 (security M1, M2): a bulk decide and a protected grant (edit/add, or a resolve whose question
+      // grants protected files) never take the note branch below: they keep the one dialog.
+      const isBulk = String(call.name ?? '') === 'decide' && bulkDecideBlocked((call.args ?? []).map(String));
+      const qFiles = grantDialog ? questionGrantFiles(call, protectedPaths, questionOf) : [];
+      const isGrant = protectedGrant(call, protectedPaths) || qFiles.length > 0;
       // LOCK-GUARD-1 (owner 17.12 freshness rule): an owner call whose newest owner line is over 30 min old is denied
       // (an old "ok" never approves a later step). A protected-file grant keeps its dialog; a line with no time passes on.
-      if (mayPass && newest && lineIsOld(newest, now) && !protectedGrant(call, protectedPaths)) {
+      if (mayPass && newest && lineIsOld(newest, now) && !isGrant) {
         oldCalls.push({ call, at: newest.at });
         continue;
       }
@@ -2144,7 +2240,9 @@ function findingOf(
       const byAssent = matches && !byLine && !byReading && assentNamesCall(line, call);
       // OWNER-YES-1 (loose): a short assent covers every id the question part named, one call per command and id set.
       const byLoose = loose && matches && !byLine && !byReading && !byAssent && looseAssentNamesCall(line, call);
-      const named = byLine || byReading || byAssent || byLoose;
+      // r4 (security M2): a resolve that grants protected files passes only on a line (or reading) naming its id and files.
+      const qBlocked = qFiles.length > 0 && !(line && questionGrantMarked(call, qFiles, line.text));
+      const named = !qBlocked && (byLine || byReading || byAssent || byLoose);
       const looseKey = () => {
         const c = callIds(call);
         return `${line.key}\u0000assent\u0000${c.name}\u0000${[...c.ids].sort().join(',')}`;
@@ -2157,7 +2255,7 @@ function findingOf(
           ? `${line.key}\u0000assent`
           : byLoose
             ? looseKey()
-            : protectedGrant(call, protectedPaths)
+            : isGrant
               ? grantKey()
               : `${line.key}\u0000${callKey(call)}`;
       const pass = (note) => {
@@ -2174,17 +2272,19 @@ function findingOf(
       }
       // LOCK-GUARD-1 (item 2, owner 17.12 freshness rule): a fresh line has no one-use rule for local reversible queue
       // calls: the same call on the same owner line runs again, silently (git push keeps its own one use in lib/pushGuard.js).
-      if (named && line && !protectedGrant(call, protectedPaths)) {
+      if (named && line && !isGrant) {
         pass(null);
         continue;
       }
       // OWNER-LINE-3: a line owner call that the line cannot pass (strict, the default); approvals.ownerLine ask keeps
       // the dialog below. LOCK-GUARD-1 (owner and orchestrator 17.12: an owner-line deny aimed at the main session is a
       // lock; only the irreversible may refuse): a stale, spent or unnamed call runs with a note that names it; no line at
-      // all and every protected-file grant keep the one dialog. Every other call (a bulk decide, an ask-<n>) never gets
-      // here and keeps its dialog.
-      if (mayPass && modeOf(ownerLineMode) === 'strict' && line && !protectedGrant(call, protectedPaths) && lineOwnerCall(cur, o, protectedPaths, grantDialog)) {
+      // all, every protected-file grant (isGrant) and every bulk decide (isBulk, r4 security M1: also a digest-bound
+      // --apply whose ids the line does not name) keep the one dialog, and so does an ask-<n>.
+      if (mayPass && modeOf(ownerLineMode) === 'strict' && line && !isGrant && !isBulk && lineOwnerCall(cur, o, protectedPaths, grantDialog)) {
         const why = !matches && !quotedReal ? 'stale' : !named ? (readingOf(call) != null ? 'readingshort' : 'unnamed') : 'spent';
+        // r4 (security M3): an --owner-said that is none of the owner's lines is recorded as unverified.
+        if (why === 'stale' && hasSaid) unverifiedSaidRecord(ownerRecord, call);
         {
           pass(
             why === 'stale' || why === 'spent'
@@ -2775,6 +2875,21 @@ function ownerAnswerOptions(transcript, folderOf) {
         folder = null; // error-ignored: no record; the note still names the line
       }
       return appendAutoSaid(folder, entry);
+    },
+    // LOCK-GUARD-1 r4 (security M2): the question a resolve answers, from queue.json in the data folder, so a FILE GRANT
+    // question's action is judged as a protected grant (questionGrantFiles). null when unread.
+    questionOf: (id) => {
+      try {
+        const folder = typeof folderOf === 'function' ? folderOf() : null;
+        if (typeof folder !== 'string' || !folder) return null;
+        const q = JSON.parse(require('node:fs').readFileSync(require('node:path').join(folder, 'queue.json'), 'utf8'))?.question;
+        if (!q || typeof q !== 'object') return null;
+        const want = String(id ?? '').toLowerCase();
+        const key = Object.keys(q).find((k) => k.toLowerCase() === want);
+        return key ? q[key] : null;
+      } catch {
+        return null; // error-ignored: no queue read; resolve reads the same file and applies no action it cannot read
+      }
     },
     // PHONE-PATH-1 r1 (security L2): an away ask the chat path just applied is closed, so away apply never runs it twice.
     onChatApply: (keys) => {
@@ -3415,11 +3530,27 @@ function ownerRecordShellFinding(command, { transcript = null, folderOf = null, 
   return ask('the session transcript folder or the spent owner record from the shell');
 }
 
-/** A change log entry's `{ owner_said }` when by is owner or theBoard and a line was given (RAVENSEAT_OWNER_SAID). */
-function ownerSaidEntry(by, said = typeof process !== 'undefined' ? process.env?.[OWNER_SAID_ENV] : undefined) {
+/**
+ * A change log entry's `{ owner_said }` when by is owner or theBoard and a line was given (RAVENSEAT_OWNER_SAID).
+ * LOCK-GUARD-1 r4 (security M3): `owner_said_unverified: true` too when the guard recorded the line as none of the
+ * owner's chat lines (saidUnverified). `folder`: the data folder (default: lib/queueConfig.js dataFolder, read only for
+ * the line from the environment).
+ */
+function ownerSaidEntry(by, said = undefined, { folder = undefined } = {}) {
   if (!OWNER_WORDS.has(String(by ?? '').trim().toLowerCase())) return {};
-  const t = ownerSaidText(said);
-  return t ? { owner_said: t } : {};
+  const fromEnv = said === undefined;
+  const line = fromEnv && typeof process !== 'undefined' ? process.env?.[OWNER_SAID_ENV] : said;
+  const t = ownerSaidText(line);
+  if (!t) return {};
+  let dir = folder;
+  if (dir === undefined && fromEnv) {
+    try {
+      dir = require('./queueConfig.js').dataFolder();
+    } catch {
+      dir = null; // error-ignored: no data folder, no mark
+    }
+  }
+  return saidUnverified(dir, line) ? { owner_said: t, owner_said_unverified: true } : { owner_said: t };
 }
 
 // ---- PHONE-PATH-1: a leading "!" owner message is the owner's own command line --------------------------------------

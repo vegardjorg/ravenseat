@@ -89,7 +89,10 @@ export function registryProblems(sources, refusals = RR.REFUSALS, removed = RR.R
 
 const realSources = () => RR.SOURCES.map((file) => ({ file, text: fs.readFileSync(path.join(ROOT, file), 'utf8') }));
 
-test('every deny site in the owner-message guards is in the registry, with a reason, and none is a lock', () => {
+// Scope (r4): the owner-message guards in RR.SOURCES only. The push guard's own denies (lib/pushGuard.js,
+// hook-push-guard.mjs) and the write guard (hook-write-guard.mjs) guard commands and files, not owner messages, and are
+// not scanned here.
+test('every deny site in the owner-message guards (RR.SOURCES, not the push or write guard) is in the registry, with a reason, and none is a lock', () => {
   const problems = registryProblems(realSources());
   assert.deepEqual(problems, [], `\n${problems.join('\n')}`);
 });
@@ -134,15 +137,18 @@ test('red on an unknown key, a removed lock, an owner lock, a missing why and an
   assert.match(registryProblems([], [ENTRY], []).join('\n'), /"fake-ok" is used by no deny site/);
   assert.deepEqual(registryProblems(site('fake-ok'), [ENTRY], []), []);
   assert.deepEqual(registryProblems(site('fake-ok'), [{ ...lock, irreversible: true }], []), []);
-  // An owner-approved exception (ownerDecision) may deny; an empty one is still a lock.
-  assert.deepEqual(registryProblems(site('fake-ok'), [{ ...lock, ownerDecision: 'owner 17.12 planted rule' }], []), []);
+  // An owner-approved exception (ownerDecision with an owner mark) may deny; an empty one, or text with no mark, is
+  // still a lock (r4: free text alone is no approval).
+  assert.deepEqual(registryProblems(site('fake-ok'), [{ ...lock, ownerDecision: 'owner 17.12 planted rule [om-0123456789ab]' }], []), []);
   assert.match(registryProblems(site('fake-ok'), [{ ...lock, ownerDecision: ' ' }], []).join('\n'), /not irreversible: a lock/);
+  assert.match(registryProblems(site('fake-ok'), [{ ...lock, ownerDecision: 'owner 17.12 planted rule' }], []).join('\n'), /not irreversible: a lock/);
 });
 
 test('the owner-line freshness deny is the one owner-approved, reversible exception', () => {
   const owned = RR.REFUSALS.filter((r) => r.aim === 'owner' && !r.irreversible);
   assert.deepEqual(owned.map((r) => r.key), ['owner-line-old']);
   assert.match(owned[0].ownerDecision, /17\.12/);
+  assert.match(owned[0].ownerDecision, /\bom-[0-9a-f]{8,}\b/);
 });
 
 test('a marker up to two lines above counts; a guard log row and a sent-on deny are no new site', () => {

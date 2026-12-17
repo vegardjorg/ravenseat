@@ -41,7 +41,7 @@ const REFUSALS = Object.freeze([
     why: "a --by owner call whose newest owner chat line is over 30 minutes old: an old line never approves a later step; the reason says to ask the owner in chat",
     aim: 'owner',
     irreversible: false,
-    ownerDecision: 'owner 17.12 freshness rule ("LOCK-GUARD-1, as recommend"): a line over 30 minutes old is a real deny',
+    ownerDecision: 'owner 17.12 freshness rule ("LOCK-GUARD-1, as recommend"): a line over 30 minutes old is a real deny [om-d3985193d0a2]',
   },
   {
     key: 'owner-popup',
@@ -103,6 +103,9 @@ const REMOVED = Object.freeze([
   'owner-ack-strict',
 ]);
 
+/** An owner mark (`om-<hex>`): the owner's word as a mission carries it (LOCK-GUARD-1 r4). */
+const OWNER_MARK = /\bom-[0-9a-f]{8,}\b/;
+
 /** The registry entry for a key, or null. */
 function refusalOf(key) {
   return REFUSALS.find((r) => r.key === key) ?? null;
@@ -110,13 +113,14 @@ function refusalOf(key) {
 
 /**
  * True when an entry may be a deny: a dialog-avoiding deny, an owner-aimed one that guards the irreversible, or an
- * owner-aimed one the owner approved in writing (ownerDecision: when and what, e.g. the 17.12 freshness rule).
+ * owner-aimed one the owner approved in writing (ownerDecision: when and what, e.g. the 17.12 freshness rule, with the
+ * owner mark of the mission that carried the answer, `om-<hex>`: free text alone is no approval, LOCK-GUARD-1 r4).
  */
 function mayDeny(entry) {
   if (!entry || typeof entry.file !== 'string' || !entry.file || typeof entry.why !== 'string' || !entry.why.trim()) return false;
   if (entry.aim === 'dialog') return true;
   if (entry.aim !== 'owner') return false;
-  return entry.irreversible === true || (typeof entry.ownerDecision === 'string' && entry.ownerDecision.trim().length > 0);
+  return entry.irreversible === true || (typeof entry.ownerDecision === 'string' && OWNER_MARK.test(entry.ownerDecision));
 }
 
 module.exports = { SOURCES, REFUSALS, REMOVED, refusalOf, mayDeny };
