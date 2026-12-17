@@ -1,0 +1,1 @@
+Fixed: an owner call held back by OWNER FIRST no longer uses up the owner's chat line, so the retry passes without a repeat ask; `plan prioritize-many --set-by owner` passes on the owner's line like the other plan calls.
