@@ -2089,3 +2089,156 @@ describe('AUD-B6-3: the baseline check, the lock identity, the release on exit a
     expect(finish).not.toMatch(/'--ff-only'/);
   });
 });
+
+// GITFLOW-2: merge.strategy squash and git.commitStyle conventional, in temporary repos. merge-track.mjs is run the way
+// `ravenseat merge` runs it (a child in the repo); a commit-msg hook holds commitlint's config-conventional header rules
+// (commitlint itself is not installed here; the rules are written out, as in mergeStrategy.test.ts). The pure rules are
+// in mergeStrategy.test.ts.
+describe('GITFLOW-2: squash merges and conventional subjects (temp repos)', { concurrent: true, timeout: 240_000 }, () => {
+  const MERGE_TRACK = path.resolve(__dirname, '..', '..', '..', '..', 'plugin', 'scripts', 'orchestrator', 'merge-track.mjs');
+  type P = ReturnType<typeof project>;
+  const mergeTrack = async (p: P, id: string) => {
+    // The repo's own setting, so merge-track.mjs's git calls write the same line endings these checks read.
+    p.g(['config', 'core.autocrlf', 'false']);
+    const r = await spawnAsync(process.execPath, [MERGE_TRACK, `queue/${id}`, '--keep-worktree'], { env: p.env, cwd: p.repo, timeout: 120_000 });
+    return { code: r.status, out: `${r.stdout ?? ''}${r.stderr ?? ''}` };
+  };
+  /** A commit-msg hook with commitlint's default header rules; each header it accepts is appended to accepted.txt. */
+  const commitlintHook = (p: P) => {
+    const marker = path.join(p.folder, 'accepted.txt');
+    const check = path.join(p.folder, 'commitlint-check.cjs');
+    fs.writeFileSync(
+      check,
+      [
+        "const fs = require('node:fs');",
+        "const header = fs.readFileSync(process.argv[2], 'utf8').split(/\\r?\\n/)[0];",
+        "const m = /^(\\w+)(?:\\(([^()]+)\\))?!?: (.+)$/.exec(header);",
+        'const bad = [];',
+        "if (!m) bad.push('header-format');",
+        'else {',
+        '  const [, type, scope, subject] = m;',
+        "  if (!['build','chore','ci','docs','feat','fix','perf','refactor','revert','style','test'].includes(type)) bad.push('type-enum');",
+        "  if (scope && scope !== scope.toLowerCase()) bad.push('scope-case');",
+        "  if (subject.endsWith('.')) bad.push('subject-full-stop');",
+        "  const word = subject.split(' ')[0];",
+        "  if (subject === word.charAt(0).toUpperCase() + word.slice(1).toLowerCase() + subject.slice(word.length)) bad.push('subject-case');",
+        "  if (subject === subject.toUpperCase()) bad.push('subject-case');",
+        '}',
+        "if (header.length > 100) bad.push('header-max-length');",
+        "if (bad.length) { console.error('commitlint: ' + bad.join(', ') + ' in \"' + header + '\"'); process.exit(1); }",
+        `fs.appendFileSync(${JSON.stringify(marker)}, header + '\\n');`,
+        '',
+      ].join('\n'),
+    );
+    const hook = path.join(p.repo, '.git', 'hooks', 'commit-msg');
+    fs.mkdirSync(path.dirname(hook), { recursive: true });
+    const fwd = (s: string) => s.replace(/\\/g, '/');
+    fs.writeFileSync(hook, `#!/bin/sh\nexec "${fwd(process.execPath)}" "${fwd(check)}" "$1"\n`);
+    fs.chmodSync(hook, 0o755);
+    return () => (fs.existsSync(marker) ? fs.readFileSync(marker, 'utf8').split('\n').filter(Boolean) : []);
+  };
+  const parentsOf = (p: P, ref: string) => p.g(['rev-list', '--parents', '-n', '1', ref]).split(/\s+/).slice(1);
+  const read = (p: P) => (args: string[]) => {
+    try {
+      return p.g(args);
+    } catch {
+      return null;
+    }
+  };
+
+  it('A1: the default strategy is the merge commit as before (two parents, the merge subject, no Queue-Tip)', async () => {
+    const p = project();
+    const tip = p.track('EX1', { 'a.txt': 'A\n' });
+    const r = await mergeTrack(p, 'EX1');
+    expect(r.code, r.out).toBe(0);
+    expect(parentsOf(p, 'develop')).toEqual([p.start, tip]);
+    expect(p.g(['log', '-1', '--format=%B', 'develop'])).toBe("Merge branch 'queue/EX1' into develop\n\nQueue-Task: EX1");
+  });
+
+  it('A1 and A2: squash plus conventional is one commit with one parent, a commitlint-clean subject, Queue-Task and Queue-Tip', async () => {
+    const p = project({ merge: { strategy: 'squash' }, git: { commitStyle: 'conventional' } });
+    const tip = p.track('EX2', { 'a.txt': 'A\n', 'b.txt': 'B\n' });
+    const accepted = commitlintHook(p);
+    const r = await mergeTrack(p, 'EX2');
+    expect(r.code, r.out).toBe(0);
+    expect(r.out).toContain('Squashed and committed (merge.strategy squash)');
+    expect(p.g(['rev-list', '--count', `${p.start}..develop`])).toBe('1');
+    expect(parentsOf(p, 'develop')).toEqual([p.start]);
+    expect(p.g(['log', '-1', '--format=%B', 'develop'])).toBe(`feat(dom): task EX2 (EX2)\n\nQueue-Task: EX2\nQueue-Tip: ${tip}`);
+    expect(accepted()).toEqual(['feat(dom): task EX2 (EX2)']);
+    // The tree is the tip's (the branch held the base), so the base health tree check holds.
+    expect(p.g(['rev-parse', 'develop^{tree}'])).toBe(p.g(['rev-parse', `${tip}^{tree}`]));
+    expect(p.g(['status', '--porcelain'])).toBe('');
+    // Ancestry from the trailer (git merge-base --is-ancestor says no for a squash), only under squash.
+    expect(BM.squashedInto(read(p), tip, 'refs/heads/develop', { merge: { strategy: 'squash' } })).toBe(true);
+    expect(BM.squashedInto(read(p), tip, 'refs/heads/develop', {})).toBe(false);
+    expect(BM.squashCommitTip(read(p), 'develop')).toBe(tip);
+    expect(PB.taskIdFromCommit({ subject: 'x', body: p.g(['log', '-1', '--format=%B', 'develop']), parents: parentsOf(p, 'develop') })).toBe('EX2');
+  });
+
+  it('A2: conventional with the merge strategy: a fix subject from the Fixed fragment, the hook accepts the merge commit', async () => {
+    const p = project({ git: { commitStyle: 'conventional' } });
+    const tip = p.track('EX3', { 'a.txt': 'A\n', 'changelog.d/EX3.md': 'Fixed: The lock holds.\n' });
+    const accepted = commitlintHook(p);
+    const r = await mergeTrack(p, 'EX3');
+    expect(r.code, r.out).toBe(0);
+    expect(parentsOf(p, 'develop')).toEqual([p.start, tip]);
+    expect(p.g(['log', '-1', '--format=%s', 'develop'])).toBe('fix(dom): task EX3 (EX3)');
+    // The merge commit, then the changelog fold's amend: the hook accepted both.
+    expect(accepted().length).toBeGreaterThanOrEqual(1);
+    expect(new Set(accepted())).toEqual(new Set(['fix(dom): task EX3 (EX3)']));
+  });
+
+  it('A3: a commit-msg hook that refuses the squash subject leaves the base unchanged and says what to do', async () => {
+    const p = project({ merge: { strategy: 'squash' } });
+    p.track('EX4', { 'a.txt': 'A\n', 'changelog.d/EX4.md': 'Added: A thing.\n' });
+    const accepted = commitlintHook(p);
+    const r = await mergeTrack(p, 'EX4');
+    expect(r.code, r.out).toBe(1);
+    expect(r.out).toContain('NOT MERGED (squash): git commit refused the squash commit');
+    expect(r.out).toContain('commitlint: header-format in "Task EX4 (EX4)"');
+    expect(r.out).toContain('git.commitStyle "conventional"');
+    expect(r.out).toContain(`develop is unchanged at ${p.start.slice(0, 12)}`);
+    expect(accepted()).toEqual([]);
+    expect(p.g(['rev-parse', 'develop'])).toBe(p.start);
+    expect(p.g(['status', '--porcelain', '--untracked-files=all'])).toBe('');
+    expect(p.g(['show', 'HEAD:CHANGELOG.md'])).toBe(fs.readFileSync(path.join(p.repo, 'CHANGELOG.md'), 'utf8').trim());
+    expect(fs.existsSync(path.join(p.repo, '.git', 'SQUASH_MSG'))).toBe(false);
+  });
+
+  it('A3: a squash that conflicts leaves the base unchanged and names the fix round', async () => {
+    const p = project({ merge: { strategy: 'squash' } });
+    p.track('EX5', { 'shared.txt': 'from EX5\n' });
+    fs.writeFileSync(path.join(p.repo, 'shared.txt'), 'from develop\n');
+    p.g(['commit', '-q', '-am', 'develop moves']);
+    const before = p.g(['rev-parse', 'develop']);
+    const r = await mergeTrack(p, 'EX5');
+    expect(r.code, r.out).toBe(1);
+    expect(r.out).toContain('MUST BE RESOLVED BY HAND');
+    expect(r.out).toMatch(/resume <id> --reason fix/);
+    expect(p.g(['rev-parse', 'develop'])).toBe(before);
+    expect(p.g(['status', '--porcelain', '--untracked-files=all'])).toBe('');
+  });
+
+  it('batch: pack with strategy squash writes one-parent commits on the chain, each with its Queue-Tip', () => {
+    const p = project();
+    const tipA = p.track('A', { 'a.txt': 'A\n' });
+    const tipB = p.track('B', { 'b.txt': 'B\n' });
+    const git = (args: string[], o: { input?: string; env?: Record<string, string> } = {}) => {
+      const r = spawnSync('git', ['-C', p.repo, ...ID, ...args], { encoding: 'utf8', input: o.input, env: { ...cleanEnv({}), ...(o.env ?? {}) } });
+      return { code: r.status ?? 1, out: r.stdout ?? '', err: r.stderr ?? '' };
+    };
+    const candidates = [{ id: 'A', branch: 'queue/A', tip: tipA }, { id: 'B', branch: 'queue/B', tip: tipB }];
+    const packed = BM.pack({ git, base: p.start, into: 'develop', candidates, strategy: 'squash' });
+    expect(packed.chain.map((c: { id: string }) => c.id)).toEqual(['A', 'B']);
+    const [a, b] = packed.chain as { commit: string }[];
+    expect(parentsOf(p, a.commit)).toEqual([p.start]);
+    expect(parentsOf(p, b.commit)).toEqual([a.commit]);
+    expect(p.g(['log', '-1', '--format=%B', b.commit])).toBe(`Squash branch 'queue/B'\n\nQueue-Task: B\nQueue-Tip: ${tipB}`);
+    expect(BM.squashCommitTip(read(p), a.commit)).toBe(tipA);
+    // The default packing is unchanged: two parents and the merge subject.
+    const merged = BM.pack({ git, base: p.start, into: 'develop', candidates });
+    expect(parentsOf(p, merged.chain[0].commit)).toEqual([p.start, tipA]);
+    expect(p.g(['log', '-1', '--format=%B', merged.chain[0].commit])).toBe("Merge branch 'queue/A' into develop");
+  });
+});
