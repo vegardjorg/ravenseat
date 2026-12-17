@@ -983,7 +983,7 @@ describe('hook-context.mjs and queue.mjs: the wind-down step end to end', () => 
   });
 
   it('hook-after-compact: queue state only for the bound session, lifts the wind-down', () => {
-    const after = (sessionId: string, source = 'compact', compactions = 1) => {
+    const after = (sessionId: string, source = 'compact', compactions = 1, extra: Record<string, unknown> = {}) => {
       const r = run(
         'hook-after-compact.mjs',
         [],
@@ -991,6 +991,7 @@ describe('hook-context.mjs and queue.mjs: the wind-down step end to end', () => 
           session_id: sessionId,
           source,
           transcript_path: transcript(120_000, true, compactions),
+          ...extra,
         }),
       );
       expect(r.code).toBe(0);
@@ -1013,6 +1014,25 @@ describe('hook-context.mjs and queue.mjs: the wind-down step end to end', () => 
     expect(ctx.length).toBeLessThanOrEqual(12_000);
     expect(readCursor().windDown).toBeUndefined();
     expect(run('queue.mjs', ['next']).code).toBe(0);
+
+    // HANDOVER-PRUNE-1: with handover.json the block shows for the bound session and the old note's "Now" is not read;
+    // an unbound main session gets the rules and notes; a subagent (agent_id) gets nothing.
+    writeFileSync(join(folder, 'handover-ongoing.md'), '# Note\n\n## Now\n- OLD-NOW-TEXT\n');
+    writeFileSync(
+      join(folder, 'handover.json'),
+      JSON.stringify({ version: 1, rules: [{ date: '2026-12-17', text: 'push only on «push»' }], notes: [{ date: '2026-12-17', text: 'scratchpad C:/s' }] }),
+    );
+    const bound = after('s1').hookSpecificOutput.additionalContext as string;
+    expect(bound).toMatch(/Handover \(handover\.json, updated /);
+    expect(bound).toContain('1. [rule 2026-12-17] push only on «push»');
+    expect(bound).toContain('Last round (from queue.json):');
+    expect(bound).not.toContain('OLD-NOW-TEXT');
+    const unbound = after('s2').hookSpecificOutput.additionalContext as string;
+    expect(unbound).toMatch(/^\[hook-after-compact\] Not the bound orchestrator/);
+    expect(unbound).toContain('push only on «push»');
+    expect(unbound).toContain('scratchpad C:/s');
+    expect(unbound).not.toContain('Last round');
+    expect(after('s2', 'compact', 1, { agent_id: 'agent-1', agent_type: 'general-purpose' })).toBeNull();
   });
 
   it('hook-after-compact as PreCompact: the focus for every session, nothing after a typed focus, retired switch ignored', () => {

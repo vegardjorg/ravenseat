@@ -231,6 +231,17 @@ describe('queueHandover: handover.json (HANDOVER-PRUNE-1)', () => {
     expect(HJ.addItem(empty(), 'note', 'x', { now: NOW, until: 'soon' }).error).toMatch(/--until needs a date/);
   });
 
+  it('--until DD.MM without a year is the next occurrence, today or later (fix round 2, M2)', () => {
+    const dec = new Date(2026, 11, 20, 12, 0);
+    expect(HJ.addItem(empty(), 'note', 'x', { now: dec, until: '05.01' }).data?.notes[0].until).toBe('2027-01-05');
+    expect(HJ.addItem(empty(), 'note', 'x', { now: dec, until: '20.12' }).data?.notes[0].until).toBe('2026-12-20');
+    expect(HJ.addItem(empty(), 'note', 'x', { now: dec, until: '19.12' }).data?.notes[0].until).toBe('2027-12-19');
+    expect(HJ.addItem(empty(), 'note', 'x', { now: dec, until: '2027-01-05' }).data?.notes[0].until).toBe('2027-01-05');
+    // Kept after the next read in December, not dropped as past.
+    const d = HJ.addItem(empty(), 'note', 'x', { now: dec, until: '05.01' }).data as HData;
+    expect(HJ.normalizeHandover(d, dec).data.notes).toHaveLength(1);
+  });
+
   it('notes past until drop out on read; rules never do; unknown fields and broken items are dropped', () => {
     const raw = {
       version: 1,
@@ -353,21 +364,25 @@ describe('queueHandover: handover.json (HANDOVER-PRUNE-1)', () => {
       expect(legacy.errors[0]).toMatch(/retired next release/);
     });
 
-    it('migrate: rules and notes into handover.json, the rest to the archive, the note retired; a second run adds nothing', () => {
+    it('migrate: rules and notes into handover.json, the whole old note to the archive, the note retired; a second run adds nothing', () => {
+      // Fix round 2 (M4): a rule longer than 200 characters is cut in handover.json but kept whole in the archive.
+      const long = `keep this whole ${'L'.repeat(290)} END`;
       writeFileSync(
         join(folder, 'handover-ongoing.md'),
-        '# Note\n\n## Owner instructions to remember\n- push only on «push»\n\n## Important\n- scratchpad C:/x\n\n## Log\n- 2020-01-05: old\n',
+        `# Note\n\n## Owner instructions to remember\n- push only on «push»\n- ${long}\n\n## Important\n- scratchpad C:/x\n\n## Log\n- 2020-01-05: old\n`,
       );
-      expect(run('migrate').out).toMatch(/1 rules and 1 notes read; handover.json has 1 rules, 1 notes/);
+      expect(run('migrate').out).toMatch(/2 rules and 1 notes read; handover.json has 2 rules, 1 notes/);
       const data = JSON.parse(readFileSync(join(folder, 'handover.json'), 'utf8')) as HData;
-      expect(data.rules.map((r) => r.text)).toEqual(['push only on «push»']);
+      expect(data.rules[0].text).toBe('push only on «push»');
+      expect(data.rules[1].text).toHaveLength(HJ.ITEM_MAX);
       expect(readFileSync(join(folder, 'handover-ongoing.md'), 'utf8')).toMatch(/^# Handover note \(retired 2026-10-30/);
       const archived = readFileSync(join(folder, 'handover-archive', '2026-10.md'), 'utf8');
       expect(archived).toContain('- 2020-01-05: old');
-      expect(archived).not.toContain('push only');
+      expect(archived).toContain(`- ${long}\n`);
+      expect(archived).toContain('- push only on «push»');
       writeFileSync(join(folder, 'handover-ongoing.md'), '## Owner instructions to remember\n- push only on «push»\n');
       run('migrate');
-      expect((JSON.parse(readFileSync(join(folder, 'handover.json'), 'utf8')) as HData).rules).toHaveLength(1);
+      expect((JSON.parse(readFileSync(join(folder, 'handover.json'), 'utf8')) as HData).rules).toHaveLength(2);
     });
   });
 });

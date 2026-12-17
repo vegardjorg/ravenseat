@@ -373,7 +373,19 @@ function ageWords(ms) {
 
 /** The end of the `until` day, or null when it is not a date. */
 function untilTime(until, now) {
-  const t = parseDate(String(until ?? ''), now, { wholeText: true });
+  const s = String(until ?? '').trim();
+  // Fix round 2 (M2): an end date is in the future, so "DD.MM" without a year is its next occurrence (today or
+  // later), not parseDate's history guess (which can roll a January date back to the past year in December).
+  const dm = /^(\d{1,2})\.(\d{1,2})\.?$/.exec(s);
+  if (dm) {
+    const day = Number(dm[1]);
+    const mon = Number(dm[2]);
+    const year = now.getFullYear();
+    const t = makeTime(year, mon, day, null, null);
+    if (!t) return null;
+    return t.getTime() >= now.getTime() ? t : makeTime(year + 1, mon, day, null, null);
+  }
+  const t = parseDate(s, now, { wholeText: true });
   return t?.time ?? null;
 }
 
@@ -446,7 +458,8 @@ const RE_IMPORTANT_HEADING = /^##\s+important\b/i;
 
 /**
  * Pure (one-time migration): the bullets under "## Owner instructions to remember" become rules and those under
- * "## Important" notes (one line each, cut to ITEM_MAX with "…"); everything else goes to the archive. Answer
+ * "## Important" notes (one line each, cut to ITEM_MAX with "…"); `rest` is everything else (the migrate command
+ * archives the whole old note word for word, so a cut bullet is never lost). Answer
  * { rules, notes, rest } (rest = the remaining note text for the archive, '' when nothing is left).
  */
 function migrateNote(text, now = new Date()) {
@@ -510,6 +523,19 @@ function newestOwnerRow(log) {
   return best;
 }
 
+/** Whole items joined by `sep` within `room` characters; the ones that do not fit named as "+N more (<hint>)". */
+function joinWithin(items, room, sep, hint) {
+  const shown = [];
+  for (let i = 0; i < items.length; i++) {
+    const rest = items.length - i - 1;
+    const tail = rest > 0 ? `${sep}+${rest} more (${hint})` : '';
+    if ([...shown, items[i]].join(sep).length + tail.length > room) break;
+    shown.push(items[i]);
+  }
+  const more = items.length - shown.length;
+  return [...shown, ...(more ? [`+${more} more (${hint})`] : [])].join(sep);
+}
+
 /** Whole lines from `lines` within `room` characters (with line breaks); the rest named as "+k more (<hint>)". */
 function fitLines(lines, room, hint) {
   const shown = [];
@@ -551,15 +577,19 @@ function handoverBlock({ data, updatedMs = null, round = null, ownerAt = null, n
   let left = max - head.length;
   const parts = [head];
   if (round) {
-    const rl = ['Last round (from queue.json):'];
+    // Fix round 2 (M1): the questions and unpushed lines are always kept (each short and bounded); the active list
+    // takes the room left, whole entries only, the rest as "+N more".
+    const room = Math.min(LAST_ROUND_MAX, left - 1);
+    const title = 'Last round (from queue.json):';
+    const qs = (round.questions ?? []).map(String);
+    const qLine = `  Open owner questions (${qs.length})${qs.length ? `: ${joinWithin(qs.map(shortId), 160, ', ', `${cli} decide`)}` : ''}`;
+    const uLine = `  Unpushed: ${round.unpushed == null ? 'unknown' : round.unpushed}; last merge: ${round.merge ? `${shortId(round.merge.id)}, ${ageWords(now - round.merge.at)}` : 'none'}`;
     // The same form as the after-compact active line (contextGuard activeLine): "id (status) title".
     const act = (round.active ?? []).map((t) => `${shortId(t.id)} (${t.status})${t.title ? ` ${shortTitle(t.title)}` : ''}`);
-    rl.push(act.length ? `  Active tasks (${act.length}): ${act.join('; ')}` : '  Active tasks: none.');
-    const qs = round.questions ?? [];
-    rl.push(`  Open owner questions (${qs.length})${qs.length ? `: ${qs.join(', ')}` : ''}`);
-    rl.push(`  Unpushed: ${round.unpushed == null ? 'unknown' : round.unpushed}; last merge: ${round.merge ? `${shortId(round.merge.id)}, ${ageWords(now - round.merge.at)}` : 'none'}`);
-    const room = Math.min(LAST_ROUND_MAX, left - 1);
-    const text = rl.map((l) => (l.length > room ? `${l.slice(0, Math.max(0, room - 25))}… (${cli} show)` : l)).join('\n');
+    const aHead = `  Active tasks (${act.length}): `;
+    const aRoom = room - title.length - qLine.length - uLine.length - 3 - aHead.length;
+    const aLine = act.length ? aHead + joinWithin(act, aRoom, '; ', `${cli} show`) : '  Active tasks: none.';
+    const text = [title, aLine, qLine, uLine].join('\n');
     const fitted = text.length <= room ? text : `${text.slice(0, Math.max(0, room - 1))}…`;
     parts.push(fitted);
     left -= fitted.length + 1;
@@ -681,13 +711,14 @@ function handoverJsonCommand(args, o) {
     writeHandover(o.folder, data);
     const ST = require('./store/index.js');
     ST.openStore({ folder: o.folder, journalRecover: o.config?.store?.journalRecover }).transaction(['handover', 'handover-archive'], (tx) => {
+      // Fix round 2 (M4): the whole old note goes to the archive word for word (the rule and Important bullets too),
+      // so nothing past the 200-character cut is lost before the stub replaces the note.
       const cur = tx.text('handover') ?? text;
-      const rest = migrateNote(cur, now).rest;
-      if (rest) tx.append('handover-archive', `${month(now)}.md`, archiveAddition(rest, now));
+      if (cur.trim()) tx.append('handover-archive', `${month(now)}.md`, archiveAddition(cur.endsWith('\n') ? cur : `${cur}\n`, now));
       tx.put('handover', `# Handover note (retired ${dayStamp(now)}: see handover.json and handover-archive/${month(now)}.md)\n`);
     });
     const over = [data.rules.length > RULES_CAP && `${data.rules.length} rules (soft cap ${RULES_CAP})`, data.notes.length > NOTES_CAP && `${data.notes.length} notes (soft cap ${NOTES_CAP})`].filter(Boolean);
-    log(`handover migrate: ${m.rules.length} rules and ${m.notes.length} notes read; handover.json has ${data.rules.length} rules, ${data.notes.length} notes; the rest went to handover-archive/${month(now)}.md.`);
+    log(`handover migrate: ${m.rules.length} rules and ${m.notes.length} notes read; handover.json has ${data.rules.length} rules, ${data.notes.length} notes; the whole old note went to handover-archive/${month(now)}.md.`);
     if (over.length) log(`Over the soft cap: ${over.join(', ')}. Drop the old ones (${cli} handover show, then drop <n>).`);
   });
   return true;

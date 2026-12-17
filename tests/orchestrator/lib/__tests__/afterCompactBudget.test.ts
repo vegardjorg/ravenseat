@@ -261,6 +261,18 @@ describe('the handover block (HANDOVER-PRUNE-1)', () => {
     expect(t).toContain('handover rule "<text>"');
   });
 
+  it('many long active tasks never push out the questions and unpushed lines (fix round 2, M1)', () => {
+    const active = Array.from({ length: 10 }, (_, i) => ({ id: `LONG-TASK-${i}`, status: 'running', title: `a long title ${'t'.repeat(60)}` }));
+    const qs = ['Q-1', 'Q-2', 'Q-3', 'Q-4', 'Q-5', 'Q-6'];
+    const b = block({ round: { active, merge: null, questions: qs, unpushed: 7 } });
+    expect(b.length).toBeLessThanOrEqual(HO.BLOCK_MAX);
+    expect(b).toContain('Open owner questions (6): Q-1, Q-2, Q-3, Q-4, Q-5, Q-6');
+    expect(b).toContain('Unpushed: 7; last merge: none');
+    const line = b.split('\n').find((l) => l.startsWith('  Active tasks (10): ')) ?? '';
+    expect(line).toMatch(/; \+\d+ more \(ravenseat show\)$/);
+    expect(line).toContain('LONG-TASK-0 (running)');
+  });
+
   it('unbound (no round): the rules and notes still show, no queue state; no handover.json says so', () => {
     const b = block({ round: null });
     expect(b).toContain('push only on «push»');
