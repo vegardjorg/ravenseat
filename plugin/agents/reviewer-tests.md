@@ -35,7 +35,8 @@ Your prompt points to `rev-<ID>/reviewer-reviewer-tests.md` and the review packa
 2. **Discriminating power.** For the central behavior: which test fails if you break it (invert a condition, drop
    a branch, return early)? A test that asserts on a test double instead of the place the rule is enforced, a test
    without a real assertion, or a snapshot that accepts anything proves nothing. Is there a test that fails without
-   the change (for a bug fix: the reproduction)?
+   the change (for a bug fix: the reproduction)? A red-first claim in the track's report counts only when it quotes
+   the failing assertion or error line from that run; a red claim without that line is not shown.
 3. **Edge cases that matter.** Only those a real caller can hit (name the caller): boundary values (0, 1, max, empty
    list, empty string), malformed or missing input from outside, null and type coercion, error paths and partial
    failure (is an error swallowed?), state and order (the second call, concurrent writes, a stale cache), time and
