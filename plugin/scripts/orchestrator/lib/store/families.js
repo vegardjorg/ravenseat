@@ -201,6 +201,8 @@ const LIST = [
       // DATA-GUARD-1: written in the data folder before the register knew them (the quoted-name scan found them).
       'auto-batch.json', 'cleanup-sweep.json', 'decide-last-list.json', 'decide-seen.json', 'machine-measured.json', 'pulse-check-shown.json',
       'session-usage.json', 'stall-fingerprint.json', 'stall-watch.json', 'stuck-sweep.json', 'tidy-auto.json', 'tidy-sweep.json',
+      // QUEUE-SWEEP-1: the last pulse run of the queue sweep (cli/sweep.mjs STAMP_FILE).
+      'queue-sweep.json',
     ],
     note: 'one small JSON each: cursors, caches and per-feature state',
   },
