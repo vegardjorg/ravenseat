@@ -28,6 +28,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 ### Hardened
 - Add and edit refuse a dependency on a parked task (or a chain to one) unless --reason says why, the fill diagnosis names such waits as blockers, and park lists the tasks that now wait on it.
 - Tasks that own guard files get the threat model and security self-check in their mission, add warns when such a task has no "must never" criterion, and their targeted pick includes the red-team tests that import the changed guard.
+- Queue agents can no longer write the owner mark key, the test quarantine list, the secret scan ignores or the gate budget history with the file tools, and every state file in the data folder now states who may write it.
 
 ## 0.31.0 (2026-12-16)
 
