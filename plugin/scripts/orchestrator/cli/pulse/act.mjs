@@ -1,10 +1,10 @@
 // =============================================================
 // cli/pulse/act.mjs: what the pulse changes (SPLIT-PULSE-1): the hold and the away loop, the auto-unblock park, the
 // drain mark, the said runs and the process sweep, the stuck sweep and its piggyback, the auto batch and its run, the
-// end of an automatic receive, the autonomy log, the HUNG blocks and the stall counter. Each reads what it needs from
-// cli/pulse/collect.mjs and builds its words with cli/pulse/format.mjs.
-// The five autonomy executors autoReceiveStep, autoDeferStep, autoFixStep, autoHoldStep and autoReentryStep stay in
-// cli/pulseCheck.mjs for now: tests/guards/pulseTrackWorktreeGuard.test.mjs reads their source there.
+// end of an automatic receive, the autonomy log, the HUNG blocks, the stall counter and (SPLIT-PULSE-2) the five
+// autonomy executors autoReceiveStep, autoDeferStep, autoFixStep, autoHoldStep and autoReentryStep. Each reads what it
+// needs from cli/pulse/collect.mjs and builds its words with cli/pulse/format.mjs. tests/guards/
+// pulseTrackWorktreeGuard.test.mjs reads the executors' source here (each asks fromTrackWorktree() before its lock and spawn).
 //
 // Why a module: cli/pulseCheck.mjs mixed reading state, changing it (autonomy) and printing; its parts live in
 // cli/pulse/*.mjs (collect: read only, act: every write, format: text), as cli/merge/ and cli/gates/ did. Moved as it
@@ -17,16 +17,20 @@ import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 
-import { a, branchFor, CLI, CONFIG, edit, FOLDER, gitRead, HERE, L, MAIN_TREE, read, require } from '../context.mjs';
+import { a, BASE, branchFor, CLI, CONFIG, edit, FOLDER, gitRead, HERE, L, MAIN_TREE, PREFIX, read, require } from '../context.mjs';
 import { logEvent } from '../events.mjs';
 import { readStallState, writeStallState } from '../idleOk.mjs';
 import { evidenceReader } from '../merge.mjs';
 import { autoThreshold, batchDecision } from '../merge/batchSlotLine.mjs';
-import { findDeliveries, findWithoutAgent, logTime } from '../tracks.mjs';
-import { autoReady, autoReadyFacts, baseHead, busyIds, fromTrackWorktree, gateSnapshot, mergeLockWait, mergingIds, runFacts, runTips, scratchText, stuckFacts, unmergedFiles } from './collect.mjs';
+import { findDeliveries, findWithoutAgent, logTime, taskAgents } from '../tracks.mjs';
+import {
+  autoReady, autoReadyFacts, baseFact, baseHead, busyIds, fromTrackWorktree, gateSnapshot, mergeLockWait, mergingIds, redOutput, runFacts, runTips, scratchText,
+  slotsNow, stuckFacts, unmergedFiles,
+} from './collect.mjs';
 import { EXIT_USAGE, sweepDrop } from './format.mjs';
 
 const SW = require('./lib/stuckSweep.js');
+const AT = require('./lib/logic/attempt.js');
 const PR = require('./lib/pulseRuns.js');
 const OW = require('./lib/ownerWait.js');
 const BM = require('./lib/batchMerge.js');
@@ -559,7 +563,7 @@ const AL = require('./lib/autonomyLog.js');
 
 /**
  * AUTONOMY-LOG-1 (lib/autonomyLog.js): every decision of this pulse's automatic steps (act, noop and skip alike), noted
- * by the executors (here and in cli/pulseCheck.mjs) and written once at the end by autonomyLogLines (a decline already in the log is not written
+ * by the executors (all in this file) and written once at the end by autonomyLogLines (a decline already in the log is not written
  * again). Noting never throws and never changes what a step does.
  */
 export const DECISIONS = [];
@@ -716,5 +720,425 @@ export function stallItems(live, seen, { startState, found, keep, goneList, wait
     return line ? [line] : [];
   } catch {
     return []; // error-ignored: no stall reading this pulse; the next pulse tries again
+  }
+}
+
+// ---- Auto-receive (GATE-AUTO-RECV, PL-AUTONOMY-1 step 2; lib/autonomy.js) --------------------------------------
+
+/**
+ * The executor of lib/autonomy.js decide for transition #1: with autonomy.transitions safe or full, a DONE delivery
+ * whose RESULT head= is its branch tip is received by the pulse itself, as a wait-mode run of the same `receive` the
+ * RECEIVE line names (sweepDeps startRun: the orchestrator's own `receive <id>` attaches to it). The key is written to
+ * <dataFolder>/auto-transitions.json before the start, so a key gets one attempt; a failed start keeps its RECEIVE line.
+ * Returns { lines, hide }: `hide` is the ids whose RECEIVE item a started or still running auto receive replaces. With
+ * the switch off it reads and writes nothing. Never throws.
+ */
+export function autoReceiveStep(queue, { found = [], scratch = '<scratchpad>', now = Date.now(), deps = null } = {}) {
+  const none = { lines: [], hide: new Set() };
+  const mode = AU.modeOf(CONFIG);
+  if (mode === 'off' || !found.length) return none;
+  if (fromTrackWorktree()) return { ...none, lines: ['(auto receive: pulse-check runs in a track worktree; the RECEIVE lines stay)'] };
+  try {
+    if (!AU.takeLock(FOLDER, { now })) return { ...none, lines: ['(auto receive: another pulse holds auto-transitions.lock; the RECEIVE lines stay)'] };
+    try {
+      const memory = AU.readState(FOLDER);
+      if (memory == null) return { ...none, lines: [`(auto receive: ${AU.STATE_FILE} in ${FOLDER} does not parse, so nothing is received by itself; the RECEIVE lines stay)`] };
+      const deliveries = found.map((d) => {
+        const t = (queue.tasks ?? []).find((o) => o.id === d.id);
+        const branch = t?.branch ?? `${PREFIX}${d.id}`;
+        const tip = String(gitRead(['rev-parse', '-q', '--verify', `refs/heads/${branch}`]) ?? '').trim() || null;
+        return { ...d, branch, tip };
+      });
+      const receiving = AU.receivingIds(PR.runFacts(FOLDER, now), SW.receiveClaimIds(FOLDER));
+      const actions = AU.decide(queue, { mode, deliveries, memory, receiving });
+      const lines = [];
+      const hide = new Set();
+      let entries = memory;
+      const withScratch = scratch === '<scratchpad>' ? [] : ['--scratchpad', scratch];
+      const tipOf = (id) => deliveries.find((x) => x.id === id)?.tip ?? null;
+      for (const act of actions) {
+        const short = String(act.headSha ?? '').slice(0, 12);
+        if (act.kind === 'skip' || act.kind === 'noop')
+          note('receive', { task: act.taskId, head: act.headSha ?? tipOf(act.taskId), kind: act.kind, reason: act.reason ?? `already handled (${act.entry?.status ?? 'started'})` });
+        if (act.kind === 'noop') {
+          // The second wake-up for one delivery: one short line. While its receive runs the RECEIVE item is left out; a
+          // receive that ended without receiving keeps it (the orchestrator's turn, as before).
+          if (act.live) hide.add(act.taskId);
+          lines.push(`NOOP AUTO RECEIVE ${act.taskId}: already handled at head ${short} (${act.entry?.status ?? 'started'}${act.entry?.run ? `, run ${act.entry.run}` : ''}${act.live ? ', still running' : ''}).`);
+          continue;
+        }
+        if (act.kind !== 'receive') continue; // skip: never automatic, the RECEIVE line stays as today
+        // The key goes to the state before the start (AU.attemptOnce): one attempt, a failed start is not tried again.
+        let run = null;
+        const res = AU.attemptOnce(
+          entries,
+          AU.entryFor(act, { now, base: baseHead() }),
+          () => {
+            run = (deps ?? sweepDeps()).startRun('receive', [act.taskId, ...withScratch]);
+            return { run: run?.id ?? null };
+          },
+          (s) => AU.writeState(FOLDER, s),
+        );
+        entries = res.entries;
+        note('receive', { task: act.taskId, head: act.headSha, kind: 'receive', run: run?.id ?? null, outcome: res.ok ? 'started' : `failed: ${res.error}` });
+        if (res.ok) {
+          hide.add(act.taskId);
+          lines.push(`AUTO RECEIVE ${act.taskId}: receive started at head ${short} (run ${run?.id ?? '?'}, autonomy.transitions ${mode}); its RUN line brings the result.`);
+          logEvent([{ schema_v: 1, time: new Date(now).toISOString(), event: 'auto-transition', action: 'started', kind: 'auto-receive', task: act.taskId, head: act.headSha, run: run?.id ?? null }]);
+        } else {
+          lines.push(`AUTO RECEIVE ${act.taskId}: the receive could not be started (${res.error}); not tried again on this head, its RECEIVE line stays.`);
+        }
+      }
+      return { lines, hide };
+    } finally {
+      AU.releaseLock(FOLDER);
+    }
+  } catch (e) {
+    return { ...none, lines: [`(auto receive: ${String(e?.message ?? e).split('\n')[0]}; the RECEIVE lines stay)`] };
+  }
+}
+
+// ---- Auto-defer (GATE-AUTO-DEFER, PL-AUTONOMY-1 step 3; lib/autonomy.js decideDefer) ---------------------------
+
+/** How long the one `review-item <id> --defer-all-L` call may take (it edits the queue under its lock, no gate). */
+const AUTO_DEFER_MS = 2 * 60 * 1000;
+
+/**
+ * The executor of lib/autonomy.js decideDefer: with autonomy.transitions safe or full, a review task whose open review
+ * items (after the registration review-item makes) are only deferrable LOWs, with every chosen reviewer answered for the
+ * reviewed commit and a DONE delivery, gets the same `ravenseat review-item <id> --defer-all-L` the orchestrator ran by
+ * hand (the command keeps every check of its own: restAllowed, the changed-line skip, the batch task). The key
+ * (defer:<id>:<tip>) is written to auto-transitions.json before the call, so a key gets one attempt. A second pulse on
+ * the same tip is a NOOP (a `quiet` line, shown with items or --include-owner). With the switch off it reads and writes
+ * nothing. `deps` ({ tip(o), reports(o), run(args) }) is for a test double. Returns { lines, quiet, acted, changed }
+ * (changed: a review-item call ran, so queue.json may have changed). Never throws.
+ */
+export function autoDeferStep(queue, { now = Date.now(), deps = null } = {}) {
+  const none = { lines: [], quiet: [], acted: [], changed: false };
+  const mode = AU.modeOf(CONFIG);
+  if (mode === 'off') return none;
+  const candidates = (queue.tasks ?? []).filter((o) => o.status === 'review' && Array.isArray(o.review_reviewers) && o.review_reviewers.length);
+  if (!candidates.length) return none;
+  // cicd-RV30 (security L1): the spawned review-item runs in MAIN_TREE, so its own "not from a track worktree" guard
+  // never sees the caller; a pulse-check run from a track worktree closes no item by itself.
+  if (fromTrackWorktree()) return { ...none, lines: ['(auto defer: pulse-check runs in a track worktree; nothing is deferred from there)'] };
+  const entry = path.join(HERE, 'ravenseat.mjs');
+  const d = {
+    tip: (o) => String(gitRead(['rev-parse', '-q', '--verify', `refs/heads/${o.branch ?? `${PREFIX}${o.id}`}`]) ?? '').trim() || null,
+    reports: (o) => require('./lib/reviewItems.js').reportsOf(taskAgents(o), o.review_reviewers, L),
+    run: (args) => {
+      const r = spawnSync(process.execPath, [entry, ...args], { cwd: MAIN_TREE, encoding: 'utf8', env: autoEnv(), timeout: AUTO_DEFER_MS, maxBuffer: 16 * 1024 * 1024, windowsHide: true });
+      return { code: r.status ?? 1, out: `${r.stdout ?? ''}${r.stderr ?? ''}${r.error ? `\n(${r.error.message})` : ''}`.trimEnd() };
+    },
+    ...(deps ?? {}),
+  };
+  try {
+    if (!AU.takeLock(FOLDER, { now })) return { ...none, lines: ['(auto defer: another pulse holds auto-transitions.lock; nothing was deferred)'] };
+    try {
+      const memory = AU.readState(FOLDER);
+      if (memory == null) return { ...none, lines: [`(auto defer: ${AU.STATE_FILE} in ${FOLDER} does not parse, so nothing is deferred by itself)`] };
+      const done = new Set(memory.map((e) => e?.idempotency_key));
+      // The tip first: a handled key needs no transcript read (the NOOP of every later pulse on that tip is cheap), and
+      // neither does a task the cheap checks skip anyway (cicd-RV30: AU.deferPrecheck, the same reason decideDefer gives).
+      const reviews = candidates.map((o) => {
+        const tip = d.tip(o);
+        const handled = tip && done.has(AU.keyOf(o.id, String(tip).toLowerCase(), 'defer'));
+        return { id: o.id, tip, reports: handled || AU.deferPrecheck(o, tip) ? [] : d.reports(o) };
+      });
+      const actions = AU.decideDefer(queue, { mode, reviews, memory, cfg: CONFIG });
+      const lines = [];
+      const quiet = [];
+      const acted = [];
+      let entries = memory;
+      for (const act of actions) {
+        const short = String(act.headSha ?? '').slice(0, 12);
+        if (act.kind === 'skip' || act.kind === 'noop')
+          note('defer', { task: act.taskId, head: act.headSha ?? reviews.find((x) => x.id === act.taskId)?.tip, kind: act.kind, reason: act.reason ?? `already handled (${act.entry?.status ?? 'started'})` });
+        if (act.kind === 'noop') {
+          quiet.push(`NOOP AUTO DEFER ${act.taskId}: already handled at head ${short} (${act.entry?.status ?? 'started'}).`);
+          continue;
+        }
+        if (act.kind !== 'defer') continue; // skip: never automatic; the review items stay for the orchestrator
+        // The key goes to the state before the call (AU.attemptOnce): one attempt per key.
+        let r;
+        const res = AU.attemptOnce(
+          entries,
+          { ...AU.entryFor(act, { now, base: baseHead() }), items: act.keys },
+          () => {
+            r = d.run(['review-item', act.taskId, '--defer-all-L']);
+            return AU.deferOutcome(r).patch;
+          },
+          (s) => AU.writeState(FOLDER, s),
+        );
+        entries = res.entries;
+        const said = AU.deferOutcome(r ?? { code: 1, out: res.error ?? '' }).said;
+        note('defer', { task: act.taskId, head: act.headSha, kind: 'defer', outcome: `${res.ok ? 'done' : 'failed'}${said ? `: ${said}` : ''}` });
+        acted.push(act.taskId);
+        lines.push(
+          res.ok
+            ? `AUTO DEFER ${act.taskId}: ${CLI} review-item ${act.taskId} --defer-all-L at head ${short} (autonomy.transitions ${mode}): ${said || 'done'}`
+            : `AUTO DEFER ${act.taskId}: review-item --defer-all-L ${r?.code === 0 ? 'moved nothing' : `failed (exit ${r?.code ?? 1})`}: ${said}; not tried again on this head, the items stay open.`,
+        );
+        logEvent([{ schema_v: 1, time: new Date(now).toISOString(), event: 'auto-transition', action: res.ok ? 'done' : 'failed', kind: 'auto-defer-l', task: act.taskId, head: act.headSha, items: act.keys }]);
+      }
+      // AUTONOMY-FINISH-1: any review-item call may have edited queue.json (a failed one too), so the steps after this
+      // one read the queue again (AU.freshQueue).
+      return { lines, quiet, acted, changed: acted.length > 0 };
+    } finally {
+      AU.releaseLock(FOLDER);
+    }
+  } catch (e) {
+    return { ...none, lines: [`(auto defer: ${String(e?.message ?? e).split('\n')[0]}; nothing was deferred)`] };
+  }
+}
+
+// ---- Auto fix round 1 (GATE-AUTO-FIXPREP, PL-AUTONOMY-1 step 6; lib/autonomy.js decideFix) -----------------------
+
+/**
+ * The executor of lib/autonomy.js decideFix: with autonomy.transitions safe or full, a review task whose quick gate was
+ * red at receive, and whose fix round 1 receive prepared (the same prompt-<id>-r1.md or fix-<id>-r1.md resume writes),
+ * gets a START FIX item naming that file, so the orchestrator only starts (or continues) the agent. Only when gate
+ * evidence shows the failing test files green on the current base tip; otherwise nothing here (the orchestrator decides,
+ * as before). The key (fix:<id>:<tip>) is written to auto-transitions.json, so a key is sent once; the next pulse on the
+ * same tip is a NOOP (a quiet line). Round 2 and later are never touched. `deps` ({ tip(o), base(), output(o, command), exists(file),
+ * baseHealth() }) is for a test double. Returns { items, quiet }. Never throws.
+ */
+export function autoFixStep(queue, { entries = () => [], now = Date.now(), deps = null } = {}) {
+  const none = { items: [], quiet: [] };
+  const mode = AU.modeOf(CONFIG);
+  if (mode === 'off') return none;
+  const candidates = (queue.tasks ?? []).filter((o) => {
+    const last = (o.resumed ?? []).at(-1);
+    return o.status === 'review' && L.openBlockOf(o)?.code === 'gate-red' && last?.reason === 'fix' && last.round === 1;
+  });
+  if (!candidates.length) return none;
+  // cicd-RV38: a pulse from a track worktree writes no fix key (the orchestrator's next pulse would see it as sent).
+  if (fromTrackWorktree()) return none;
+  const d = {
+    tip: (o) => String(gitRead(['rev-parse', '-q', '--verify', `refs/heads/${o.branch ?? `${PREFIX}${o.id}`}`]) ?? '').trim() || null,
+    base: baseHead,
+    output: redOutput,
+    exists: (f) => fs.existsSync(f),
+    baseHealth: baseFact,
+    ...(deps ?? {}),
+  };
+  try {
+    if (!AU.takeLock(FOLDER, { now })) return none;
+    try {
+      const memory = AU.readState(FOLDER);
+      if (memory == null) return none; // a state file that does not parse: nothing automatic (fail closed)
+      const all = entries() ?? [];
+      const base = d.base();
+      const DCL = require('./lib/deltaClass.js');
+      const reds = candidates.map((o) => {
+        const g = o.gate_check ?? {};
+        const entry = g.evidence_id ? (all.find((e) => e?.id === g.evidence_id) ?? null) : null;
+        // Only one red command is ever acted on (decideFix); its own section of the log, never the other commands'.
+        const failed = Array.isArray(entry?.failed) && entry.failed.length === 1 ? entry.failed[0] : null;
+        const text = failed ? d.output(o, failed) : null;
+        const scratch = o.scratchpad ? path.resolve(o.scratchpad) : null;
+        const file = scratch ? path.join(scratch, AU.fixRoundFile(o)) : null;
+        return {
+          id: o.id,
+          tip: d.tip(o),
+          base,
+          failing: text ? DCL.failingTestFiles(text) : null,
+          entry,
+          prepared: file && d.exists(file) ? file : null,
+        };
+      });
+      const actions = AU.decideFix(queue, { mode, reds, memory, entries: all, cfg: CONFIG, baseHealth: d.baseHealth() });
+      const items = [];
+      const quiet = [];
+      let state = memory;
+      for (const act of actions) {
+        const short = String(act.headSha ?? '').slice(0, 12);
+        if (act.kind === 'skip' || act.kind === 'noop')
+          note('fix', { task: act.taskId, head: act.headSha ?? reds.find((x) => x.id === act.taskId)?.tip, kind: act.kind, reason: act.reason ?? 'round 1 already sent' });
+        if (act.kind === 'noop') {
+          quiet.push(`NOOP AUTO FIX ${act.taskId}: round 1 already sent at head ${short}.`);
+          continue;
+        }
+        if (act.kind !== 'fix') continue; // skip: the orchestrator decides, as before
+        state = AU.withEntry(state, { ...AU.entryFor(act, { now, base: act.base }), status: 'done', files: act.files, prepared: act.prepared });
+        AU.writeState(FOLDER, state);
+        note('fix', { task: act.taskId, head: act.headSha, kind: 'fix', outcome: `round 1 sent (${act.files.join(', ')})` });
+        const how = (queue.tasks ?? []).find((o) => o.id === act.taskId)?.resumed?.at(-1)?.mode === 'continue' ? 'continue the agent with the brief' : 'start its agent with the prompt';
+        items.push(
+          `START FIX ${act.taskId}: the red quick gate at ${short} is the track's own (${act.files.join(', ')} green on ${BASE}: ${act.proof}); ` +
+            `fix round 1 is prepared, ${how} ${act.prepared} (autonomy.transitions ${mode}).`,
+        );
+        logEvent([{ schema_v: 1, time: new Date(now).toISOString(), event: 'auto-transition', action: 'done', kind: 'auto-fix-prep', task: act.taskId, head: act.headSha, files: act.files }]);
+      }
+      return { items, quiet };
+    } finally {
+      AU.releaseLock(FOLDER);
+    }
+  } catch {
+    return none; // error-ignored: nothing automatic, the orchestrator decides as before
+  }
+}
+
+// ---- Auto hold (GATE-AUTO-HOLD, PL-AUTONOMY-1 step 7; lib/autonomyHold.js decideHold) ----------------------------
+
+const AH = require('./lib/autonomyHold.js');
+/** How long the one `resume <id> --reason context` call may take (it writes the round files under the queue lock). */
+const AUTO_RESUME_MS = 2 * 60 * 1000;
+
+/**
+ * The executor of lib/autonomyHold.js decideHold: with autonomy.transitions safe or full, run
+ * `ravenseat resume <id> --reason context` for an idle merged partial with a free slot and free files (resume checks
+ * the claim again itself and never steals). It edits no park (PARK-MERGE-1B: lib/autoUnblock.js owns them). Every key
+ * is written to auto-transitions.json, so it acts once. `deps` ({ busy(), slots(q), run(args) }) is for a test double.
+ * Returns { items, lines, quiet, changed }: `items` the prepared rounds the orchestrator starts. Never throws.
+ */
+export function autoHoldStep(queue, { heldIds = new Set(), scratch = '<scratchpad>', rows = null, now = Date.now(), deps = null } = {}) {
+  const none = { items: [], lines: [], quiet: [], changed: false };
+  const mode = AU.modeOf(CONFIG);
+  if (mode === 'off') return none;
+  if (fromTrackWorktree()) return { ...none, lines: ['(auto hold: pulse-check runs in a track worktree; nothing is resumed from there)'] };
+  // The time log rows (for a reviewer that still runs, reviewHold.js reviewersRun), read only with the switch on.
+  let reviewRows = null;
+  try {
+    reviewRows = typeof rows === 'function' ? rows() : rows;
+  } catch {
+    reviewRows = null; // error-ignored: no reviewer known to run; a live attempt or round still keeps the task
+  }
+  const entry = path.join(HERE, 'ravenseat.mjs');
+  const d = {
+    busy: busyIds,
+    slots: slotsNow,
+    run: (args) => {
+      const r = spawnSync(process.execPath, [entry, ...args], { cwd: MAIN_TREE, encoding: 'utf8', env: autoEnv(), timeout: AUTO_RESUME_MS, maxBuffer: 16 * 1024 * 1024, windowsHide: true });
+      return { code: r.status ?? 1, out: `${r.stdout ?? ''}${r.stderr ?? ''}${r.error ? `\n(${r.error.message})` : ''}`.trimEnd() };
+    },
+    ...(deps ?? {}),
+  };
+  try {
+    if (!AU.takeLock(FOLDER, { now })) return none;
+    try {
+      const memory = AU.readState(FOLDER);
+      if (memory == null) return none; // a state file that does not parse: nothing automatic (fail closed)
+      const CF = require('./lib/logic/conflicts.js');
+      const anyPartial = (queue.tasks ?? []).some((o) => CF.idlePartial(o, now));
+      const facts = { mode, now, memory, heldIds, busy: d.busy(), slotsFree: anyPartial ? d.slots(queue) : 0, spinMin: queue.limits?.spinMin, reviewRows };
+      const plan = AH.decideHold(queue, facts);
+      const items = [];
+      const lines = [];
+      const quiet = [];
+      let state = memory;
+      let changed = false;
+      const iso = new Date(now).toISOString();
+      const withScratch = scratch === '<scratchpad>' ? [] : ['--scratchpad', scratch];
+      for (const act of plan) {
+        if (act.kind !== 'resume') {
+          note('hold', { task: act.taskId, head: act.headSha ?? null, kind: act.kind, reason: act.reason ?? (act.kind === 'noop' ? `already handled (${act.rule ?? 'hold'})` : null) });
+          const l = AH.holdLine(act, { cli: CLI });
+          if (l) quiet.push(l);
+          continue;
+        }
+        // The key goes to the state before the run (AU.attemptOnce): one attempt per key.
+        let said = '';
+        const r = { code: 1 };
+        const res = AU.attemptOnce(
+          state,
+          AU.entryFor(act, { now, base: baseHead() }),
+          () => {
+            const out = d.run(['resume', act.taskId, '--reason', 'context', ...withScratch]);
+            r.code = Number.isInteger(out?.code) ? out.code : 1;
+            said = String(out?.out ?? '').split(/\r?\n/).filter(Boolean).at(-1) ?? '';
+            return r.code === 0 ? { status: 'done' } : { status: 'failed', error: said.slice(0, 300) || `exit ${r.code}` };
+          },
+          (s) => AU.writeState(FOLDER, s),
+        );
+        state = res.entries;
+        const ok = res.ok;
+        if (!said) said = res.error ?? '';
+        changed = changed || ok;
+        note('hold', { task: act.taskId, head: act.headSha, kind: 'resume', outcome: `${ok ? 'done' : `failed (exit ${r.code})`}${said ? `: ${said}` : ''}` });
+        if (ok) items.push(`${AH.holdLine(act, { cli: CLI })} ran (autonomy.transitions ${mode}): ${said}`);
+        else lines.push(`AUTO RESUME ${act.taskId}: ${CLI} resume ${act.taskId} --reason context failed (exit ${r.code}): ${said}; not tried again for this merge, its claims stay released.`);
+        logEvent([{ schema_v: 1, time: iso, event: 'auto-transition', action: ok ? 'done' : 'failed', kind: 'auto-resume-partial', task: act.taskId, head: act.headSha }]);
+      }
+      return { items, lines, quiet, changed };
+    } finally {
+      AU.releaseLock(FOLDER);
+    }
+  } catch (e) {
+    return { ...none, lines: [`(auto hold: ${String(e?.message ?? e).split('\n')[0]}; nothing was resumed)`] };
+  }
+}
+
+// ---- Auto re-entry fix round (REENTRY-AUTO-RESUME-1; lib/reentryAutoResume.js) -----------------------------------
+
+/**
+ * The executor of lib/reentryAutoResume.js runStep: with autonomy.transitions safe or full, a REENTRY CONFLICT task with
+ * fix-round budget left, a free slot and a conflict that is not hard gets `resume <id> --reason fix` (a START REENTRY
+ * FIX item: start its agent), once per conflict; a round prepared here that no agent took within
+ * attempts.reservationTtlMin gets `attempt close <id> --outcome abandoned` (back to waiting). Off, from a track worktree,
+ * the lock held or a state file that does not parse: nothing, and the REENTRY CONFLICT line stays. `deps` overrides
+ * the real ones for a test double (PULSE-WIRING-TEST-1 adds mode, folder, fromTrack and logEvent, so a unit test runs
+ * it on a temporary data folder with no process start). Returns { items, lines, changed }. Never throws.
+ */
+export function autoReentryStep(queue, { heldIds = new Set(), scratch = '<scratchpad>', now = Date.now(), deps = null } = {}) {
+  const none = { items: [], lines: [], changed: false };
+  const mode = deps?.mode ?? AU.modeOf(CONFIG);
+  if (mode === 'off') return none;
+  const folder = deps?.folder ?? FOLDER;
+  const RAR = require('./lib/reentryAutoResume.js');
+  const hasConflict = (queue.tasks ?? []).some((o) => o.merge_conflict?.source === 'reentry');
+  if (!hasConflict) {
+    // A prepared round of ours may still wait for its agent: only then is the state read.
+    const st = AU.readState(folder);
+    if (!(st ?? []).some((e) => e?.kind === RAR.KIND && e.status === 'done' && e.attempt)) return none;
+  }
+  // cicd-RV38: a track worktree writes no state. The real check stays written out (tests/guards/
+  // pulseTrackWorktreeGuard.test.mjs reads this step's source for it); a test double may answer in its place.
+  if (typeof deps?.fromTrack === 'function') {
+    if (deps.fromTrack()) return none;
+  } else if (fromTrackWorktree()) return none;
+  const entry = path.join(HERE, 'ravenseat.mjs');
+  const d = {
+    busy: busyIds,
+    slots: slotsNow,
+    noAgent: () => findWithoutAgent(queue),
+    attemptOf: (id) => AT.current(read().tasks.find((o) => o.id === id)),
+    run: (args) => {
+      const r = spawnSync(process.execPath, [entry, ...args], { cwd: MAIN_TREE, encoding: 'utf8', env: autoEnv(), timeout: AUTO_RESUME_MS, maxBuffer: 16 * 1024 * 1024, windowsHide: true });
+      return { code: r.status ?? 1, out: `${r.stdout ?? ''}${r.stderr ?? ''}${r.error ? `\n(${r.error.message})` : ''}`.trimEnd() };
+    },
+    logEvent,
+    ...(deps ?? {}),
+  };
+  try {
+    if (!AU.takeLock(folder, { now })) return none;
+    try {
+      const memory = AU.readState(folder);
+      if (memory == null) return none; // a state file that does not parse: nothing automatic (fail closed)
+      const res = RAR.runStep(queue, {
+        mode,
+        memory,
+        write: (s) => AU.writeState(folder, s),
+        run: d.run,
+        attemptOf: d.attemptOf,
+        noAgent: d.noAgent,
+        ttlMin: AT.reservationTtlMin(CONFIG),
+        slotsFree: hasConflict ? d.slots(queue) : 0,
+        busy: d.busy(),
+        heldIds,
+        cfg: CONFIG,
+        now,
+        cli: CLI,
+        scratchArgs: scratch === '<scratchpad>' ? [] : ['--scratchpad', scratch],
+      });
+      for (const x of res.decisions) note('reentry', x);
+      if (res.changed)
+        d.logEvent([{ schema_v: 1, time: new Date(now).toISOString(), event: 'auto-transition', action: 'done', kind: RAR.KIND, tasks: res.decisions.filter((x) => x.outcome).map((x) => x.task) }]);
+      return { items: res.items, lines: res.lines, changed: res.changed };
+    } finally {
+      AU.releaseLock(folder);
+    }
+  } catch (e) {
+    return { ...none, lines: [`(auto re-entry: ${String(e?.message ?? e).split('\n')[0]}; nothing was prepared)`] };
   }
 }
