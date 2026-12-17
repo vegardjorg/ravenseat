@@ -105,7 +105,7 @@ describe('queue.config.example.json leaves the mode- and platform-dependent sett
     expect(lite.features.focus).toBe(false);
     const full = QC.resolveOwn(QC.merge(QC.STANDARD, { ...example, mode: 'full' }), { ...example, mode: 'full' });
     expect(full.gitSurface).toBe('warn');
-    expect(full.wiring.stop).toBe(true);
+    expect(full.wiring.stop).toBe('warn'); // SEC-EASE-2 (owner 17.12): done warns on open wiring items in full
     expect(full.reviewItems.stop).toBe(true);
     expect(full.scopeNotes.drift).toBe(true);
     expect(full.features.focus).toBe(true);
