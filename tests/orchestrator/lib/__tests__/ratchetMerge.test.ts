@@ -5,6 +5,7 @@
 import { describe, expect, it } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
+import os from 'node:os';
 
 /* eslint-disable-next-line @typescript-eslint/no-require-imports */
 const RM = require('../../../../plugin/scripts/orchestrator/lib/ratchetMerge.js');
@@ -189,12 +190,46 @@ describe('ratchetRaises and raisedBaselines (the counts a branch raises)', () =>
     expect(RM.ratchetRaises(canon({ max: 5 }), canon([5]))).toEqual(['(the file): was an entry with counts, is now a list']);
   });
 
+  /**
+   * The repo's baselines under tests/ and scripts/ (relative, with /). Skips node_modules and every dot folder: the
+   * untracked copies (scripts/.queue/clean-gate/<run>/..., .claude/worktrees) all sit under one, and the repo keeps no
+   * tracked baseline there. A file walk, not git ls-files, so this unit file starts no process.
+   */
+  const repoBaselines = (root: string): string[] => {
+    const out: string[] = [];
+    const walk = (rel: string) => {
+      for (const e of fs.readdirSync(path.join(root, rel), { withFileTypes: true })) {
+        const r = `${rel}/${e.name}`;
+        if (e.isDirectory()) {
+          if (!e.name.startsWith('.') && e.name !== 'node_modules') walk(r);
+        } else if (RM.isRatchetBaseline(r)) out.push(r);
+      }
+    };
+    for (const d of ['tests', 'scripts']) if (fs.existsSync(path.join(root, d))) walk(d);
+    return out.sort();
+  };
+
+  it('the repo baseline list skips untracked copies in dot folders (clean-gate runs) and node_modules', () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(),'ratchet-repo-'));
+    try {
+      const put = (rel: string, body: string) => {
+        fs.mkdirSync(path.dirname(path.join(tmp, rel)), { recursive: true });
+        fs.writeFileSync(path.join(tmp, rel), body);
+      };
+      put('tests/guards/a.baseline.json', canon({ max: 1 }));
+      put('scripts/b.Baseline.JSON', canon({ max: 1 }));
+      put('scripts/.queue/clean-gate/run1/tests/x/renameAllowed.baseline.json', '{ "files": { "a": { "count": 1 } } }\n');
+      put('tests/node_modules/p/c.baseline.json', '{}');
+      expect(repoBaselines(tmp)).toEqual(['scripts/b.Baseline.JSON', 'tests/guards/a.baseline.json']);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
   it('every *.baseline.json in the repo is canonical, except the known hand-formatted one (reported as a WIRE item)', () => {
     // The committed blob is LF (the checkout may turn it into CRLF on Windows), so the check reads it with LF.
     const root = path.join(__dirname, '..', '..', '..', '..');
-    const files = ['tests', 'scripts']
-      .flatMap((d) => (fs.readdirSync(path.join(root, d), { recursive: true }) as string[]).map((f) => `${d}/${String(f).replace(/\\/g, '/')}`))
-      .filter((f) => !f.includes('node_modules/') && RM.isRatchetBaseline(f));
+    const files = repoBaselines(root);
     expect(files.length).toBeGreaterThanOrEqual(5);
     const notCanonical = files.filter((f) => RM.canonicalProblem(fs.readFileSync(path.join(root, f), 'utf8').replace(/\r\n/g, '\n')));
     // renameAllowed.baseline.json writes its entries on one line each; a branch that changes it must canonicalize it.
