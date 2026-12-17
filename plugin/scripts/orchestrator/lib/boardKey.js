@@ -53,7 +53,7 @@ function readStored(folder, fsm = fs) {
 
 /**
  * Keeps a new key. A missing file is created exclusively (wx), so two boards starting at once end with one key: the
- * loser reads the winner's. A file that exists but holds no valid key is replaced with a tmp write and a rename.
+ * loser reads the winner's. A file that exists but holds no valid key is replaced with an atomic write (fileBackend.writeText).
  * Returns the key in the file afterwards. Throws when the folder cannot be written.
  */
 function storeKey(folder, key, fsm = fs) {
@@ -67,9 +67,8 @@ function storeKey(folder, key, fsm = fs) {
   }
   const other = readStored(folder, fsm);
   if (other) return other;
-  const tmp = `${file}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
-  fsm.writeFileSync(tmp, `${key}\n`, { mode: 0o600 });
-  fsm.renameSync(tmp, file);
+  // A tmp write and a rename (lib/store/fileBackend.js writeText removes the tmp when the rename fails).
+  require('./store/fileBackend.js').writeText(file, `${key}\n`, { fs: fsm, mkdir: false });
   return key;
 }
 
