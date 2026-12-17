@@ -10,8 +10,8 @@
 // Used by: queue.mjs (dispatch). Tested in: lib/__tests__/queueSchedule.test.ts.
 // =============================================================
 
-import { a, CH, die, FOLDER, L, read, require, TK } from './context.mjs';
-import { measureLoad, readTimeLog } from './tracks.mjs';
+import { a, CH, die, FOLDER, L, read, require, TIME_LOG } from './context.mjs';
+import { measureLoad } from './tracks.mjs';
 
 const SC = require('./lib/queueSchedule.js');
 const UN = require('./lib/scheduleUncertainty.js');
@@ -38,7 +38,7 @@ export function cmdSchedule() {
   try {
     const running = (queue.tasks ?? []).filter((o) => o.status === 'running').length;
     // With the archived tasks: the cost model and the track hours read done work (queue-archive.json).
-    const p = CH.forecast({ queue: require('./lib/queueArchive.js').withArchive(queue, FOLDER), events: TK.usageEvents(readTimeLog({ from: now - 8 * 86_400_000 })), observed: CH.readObserved(FOLDER) });
+    const p = CH.forecast({ queue: require('./lib/queueArchive.js').withArchive(queue, FOLDER), events: require('./lib/store/logBackend.js').usageEventsOf(TIME_LOG, { now }), observed: CH.readObserved(FOLDER) });
     quotaSlots = SC.quotaSlotsFrom(p, running);
   } catch {
     quotaSlots = null;

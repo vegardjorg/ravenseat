@@ -19,7 +19,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 
 import {
   a, autoCleanFocus, BASE, branchFor, branchInfo, CE, CH, CONFIG, CLI, cut, die, edit, focusCleanOut, FOLDER, git, GIT_ROOT, HERE, L, MIGR,
-  missionFile, parallelWarning, positional, pulseCursor, read, readCursor, require, startCheckLines, TK, uncommittedPaths, val, values,
+  missionFile, parallelWarning, positional, pulseCursor, read, readCursor, require, startCheckLines, TIME_LOG, uncommittedPaths, val, values,
   WIDTH, writeExternalWarning,
 } from './context.mjs';
 import {
@@ -630,7 +630,8 @@ export async function cmdFill() {
         const t = CH.quotaCap(
           // The window is the quota week (since the last reset, at most 7 days): older archives are not read.
           // QUOTA-REAL-1: Claude's own 7-day reading (status line) beats the time log estimate.
-          CH.forecast({ queue, events: TK.usageEvents(readTimeLog({ from: Date.now() - 8 * 86_400_000 })), observed: CH.readObserved(FOLDER) }),
+          // LOG-USAGE-IDX-1: the 8-day usage events through the sidecar index (times.jsonl.usage.idx), new bytes only.
+          CH.forecast({ queue, events: require('./lib/store/logBackend.js').usageEventsOf(TIME_LOG), observed: CH.readObserved(FOLDER) }),
           activeOnes,
         );
         if (t.message) quotaMessage = t.message;

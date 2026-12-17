@@ -6,7 +6,8 @@
 // line being written; the sidecar index folds in only the new bytes and gives the same answer as a full scan, also when
 // a writer appended without updating it, after a monthly rotation, with a broken sidecar and with a log rewritten
 // shorter; the F-id index and the agent start index agree with the scans they replace (findingLog highestId, the
-// backward scan in hook-time.mjs), and findingLog.append still numbers rows F-1, F-2 ... across a rotation.
+// backward scan in hook-time.mjs), the usage index gives the same events as usageEvents over the 8-day read (seeded
+// from an archive on a rebuild), and findingLog.append still numbers rows F-1, F-2 ... across a rotation.
 // =============================================================
 import fs from 'node:fs';
 import os from 'node:os';
@@ -117,6 +118,66 @@ describe('the sidecar index', () => {
     LB.append(file, { time: new Date(t0 + LB.START_KEEP_MS + 60_000).toISOString(), event: 'start', agent_id: 'new', wave: 'w' });
     expect(LB.byId(file, LB.AGENT_STARTS, 'old')).toBeNull();
     expect(LB.byId(file, LB.AGENT_STARTS, 'new')?.wave).toBe('w');
+  });
+});
+
+describe('the usage index (LOG-USAGE-IDX-1)', () => {
+  const TK = require('../../../../plugin/scripts/orchestrator/lib/timeCost.js');
+  const TA = require('../../../../plugin/scripts/orchestrator/lib/timeLogArchive.js');
+  const DAY = 86_400_000;
+  /** The old read: usageEvents over readText(8 d), the events of the window. Sorted, as the index keeps no file order. */
+  const byScan = (log: string, now: number) =>
+    sorted(TK.usageEvents(TK.readRows(TA.readText(log, { from: now - 8 * DAY }))).filter((e: any) => Date.parse(e.time) >= now - 8 * DAY));
+  const sorted = (events: any[]) => [...events].sort((x, y) => `${x.agent}|${x.time}`.localeCompare(`${y.agent}|${y.time}`));
+
+  it('gives the same events as usageEvents(readTimeLog 8 d): seeded from an archive, then incremental, then rebuilt', () => {
+    const dir = tmpFolder();
+    const log = path.join(dir, 'times.jsonl');
+    const now = Date.now();
+    const at = (daysAgo: number) => new Date(now - daysAgo * DAY).toISOString();
+    const done = (agent: string, daysAgo: number, input: number, extra: object = {}) => ({
+      time: at(daysAgo), event: 'done', agent_id: agent, agent_type: 'ravenseat:track', track: `T-${agent}`, model: 'claude-opus-4-1',
+      tokens: { input, output: input / 10, cache_read: input * 2, cache_written: 0 }, modelTurns: input / 100, note: 'not kept', ...extra,
+    });
+    const lines = (rows: object[]) => rows.map((r) => `${JSON.stringify(r)}\n`).join('');
+    // The archive (a month name the archive pattern matches, ending after the window start) holds rows inside the window.
+    const month = new Date(now).toISOString().slice(0, 7);
+    fs.writeFileSync(path.join(dir, `times-${month}.jsonl`), lines([
+      done('gone', 20, 900), // only outside the window: no event either way
+      done('span', 10, 100), // the cumulative row before the window: the in-window event is the growth after it
+      { time: at(4), event: 'start', agent_id: 'span', wave: 'w' },
+      done('span', 3, 300, { byModel: { 'claude-opus-4-1': { tokens: { input: 300, output: 30, cache_read: 600, cache_written: 0 } } } }),
+      done('arch', 2, 400, { output_split: { thinking: 5, text: 20, tool_args: 15 }, cache_read_after_5m: 40 }),
+    ]));
+    fs.writeFileSync(log, lines([done('span', 1, 500), done('cur', 0.5, 200)]));
+
+    // A rebuild (no sidecar): seeded from the archive's rows, then the current file.
+    const first = LB.usageEventsOf(log, { now });
+    expect(sorted(first)).toEqual(byScan(log, now));
+    expect(first.filter((e: any) => e.agent === 'span').map((e: any) => e.tokens.input).sort()).toEqual([200, 200]);
+    expect(first.some((e: any) => e.agent === 'gone')).toBe(false);
+    const side = LB.sidecarOf(log, 'usage');
+    expect(JSON.parse(fs.readFileSync(side, 'utf8')).size).toBe(fs.statSync(log).size);
+    expect(fs.readFileSync(side, 'utf8')).not.toContain('not kept'); // slimmed rows
+
+    // Another writer appends (one row half written): only the new complete bytes are folded in.
+    fs.appendFileSync(log, lines([done('arch', 0.2, 700), done('cur', 0.1, 260)]) + '{"time":"x","event":"do');
+    const second = LB.usageEventsOf(log, { now });
+    expect(sorted(second)).toEqual(byScan(log, now));
+    expect(second.length).toBe(first.length + 2);
+
+    // A lost sidecar: rebuilt from the archive and the whole current file, same answer.
+    fs.rmSync(side);
+    expect(sorted(LB.usageEventsOf(log, { now }))).toEqual(byScan(log, now));
+  });
+
+  it('forgets an agent whose newest row is older than the keep window, by the log\'s own clock', () => {
+    const file = path.join(tmpFolder(), 'times.jsonl');
+    const t0 = Date.UTC(2026, 10, 1);
+    const row = (agent: string, t: number) => ({ time: new Date(t).toISOString(), event: 'done', agent_id: agent, tokens: { input: 10 } });
+    LB.append(file, row('old', t0));
+    LB.append(file, row('new', t0 + LB.USAGE_KEEP_MS + 60_000));
+    expect(Object.keys(LB.indexOf(file, LB.USAGE).agents)).toEqual(['new']);
   });
 });
 

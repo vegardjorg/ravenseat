@@ -25,9 +25,10 @@
 //
 // Families (lib/store/families.js 'log-index'): findings.jsonl.lastid.idx (findingLog: the highest F-id, so append no
 // longer parses every archive under its lock) and times.jsonl.starts.idx (hook-time.mjs: the wave an agent started in,
-// instead of reading the last week of the time log on every SubagentStop).
+// instead of reading the last week of the time log on every SubagentStop) and times.jsonl.usage.idx (USAGE: the done
+// rows of the last 8 days per agent, so the quota line, fill and schedule read only new bytes; usageEventsOf).
 //
-// Used by: lib/findingLog.js, hook-time.mjs. Tested in: lib/__tests__/logBackend.test.ts.
+// Used by: lib/findingLog.js, hook-time.mjs, cli/pulseCheck.mjs, cli/run.mjs, cli/schedule.mjs. Tested in: lib/__tests__/logBackend.test.ts.
 // =============================================================
 'use strict';
 
@@ -246,4 +247,58 @@ const AGENT_STARTS = {
   },
 };
 
-module.exports = { VERSION, HEAD_BYTES, START_KEEP_MS, sidecarOf, append, last, indexOf, byId, completeRows, FINDINGS_LAST_ID, AGENT_STARTS };
+/** How long the usage index keeps an agent's done rows: the 8-day window pulse, fill and schedule read. */
+const USAGE_KEEP_MS = 8 * 86_400_000;
+/** The fields of a done row that timeCost.usageEvents (and costOf, costAssumed) read; the rest stays out of the sidecar. */
+const USAGE_FIELDS = ['event', 'agent_id', 'agent_type', 'track', 'time', 'tokens', 'byModel', 'model', 'modelTurns', 'cache_expiry', 'cache_expiry_usd', 'output_split', 'cache_read_after_5m'];
+
+/**
+ * times.jsonl (LOG-USAGE-IDX-1): per agent its cumulative done rows with tokens (slimmed to USAGE_FIELDS), for the agents
+ * whose newest row is inside the keep window, by the log's own clock. The rows are cumulative and there are about 1.2
+ * per agent, so keeping an agent's rows (not a running sum) lets usageEventsOf run timeCost.usageEvents itself: the
+ * events stay exactly what usageEvents(readTimeLog 8 d) gives for those agents, with no copy of its arithmetic here.
+ */
+const USAGE = {
+  name: 'usage',
+  init: () => ({ newest: null, agents: {} }),
+  reduce(state, r) {
+    if (!r || r.event !== 'done' || !r.tokens) return state;
+    // The key usageEvents deduplicates on (timeCost agentKey).
+    const key = r.agent_id ?? `${r.track ?? '?'}|${r.time}`;
+    const slim = {};
+    for (const f of USAGE_FIELDS) if (r[f] !== undefined) slim[f] = r[f];
+    if (!Object.prototype.hasOwnProperty.call(state.agents, key)) state.agents[key] = { last: null, rows: [] };
+    const entry = state.agents[key];
+    entry.rows.push(slim);
+    const t = Date.parse(r.time ?? '');
+    if (Number.isFinite(t) && (!entry.last || t > Date.parse(entry.last))) entry.last = r.time;
+    if (Number.isFinite(t) && (!state.newest || t > Date.parse(state.newest))) {
+      state.newest = r.time;
+      for (const [k, v] of Object.entries(state.agents)) if (!(Date.parse(v.last ?? '') >= t - USAGE_KEEP_MS)) delete state.agents[k];
+    }
+    return state;
+  },
+  seed(file) {
+    const state = USAGE.init();
+    // The archives readText(8 d) reads (its margin included), so an agent's earlier cumulative row in an older file counts.
+    const margin = require('../timeLogArchive.js').MARGIN_MS;
+    for (const r of archiveRows(file, Date.now() - USAGE_KEEP_MS - margin)) USAGE.reduce(state, r);
+    return state;
+  },
+};
+
+/**
+ * The usage events (timeCost.usageEvents) of the last keepMs (default 8 days) of the time log `file`, through the
+ * USAGE sidecar: only the bytes appended since the last call are read. Events before now - keepMs are left out (the
+ * quota forecast reads at most the quota week).
+ */
+function usageEventsOf(file, { now = Date.now(), keepMs = USAGE_KEEP_MS, tz, fs: f } = {}) {
+  const TK = require('../timeCost.js');
+  const state = indexOf(file, USAGE, f ? { fs: f } : {});
+  const rows = [];
+  for (const v of Object.values(state?.agents ?? {})) if (Array.isArray(v?.rows)) rows.push(...v.rows);
+  const from = now - keepMs;
+  return TK.usageEvents(rows, tz).filter((e) => Date.parse(e.time) >= from);
+}
+
+module.exports = { VERSION, HEAD_BYTES, START_KEEP_MS, USAGE_KEEP_MS, sidecarOf, append, last, indexOf, byId, completeRows, usageEventsOf, FINDINGS_LAST_ID, AGENT_STARTS, USAGE };
