@@ -1402,6 +1402,66 @@
         "caughtSince": null,
         "lastRed": null
       }
+    },
+    {
+      "id": "G-41",
+      "title": "vi.spyOn stays a lint error in lib unit tests",
+      "explain": "The repo eslint config must keep vi.spyOn, vi.mock, vi.stubEnv and fake timers as errors in tests/orchestrator/lib/__tests__, so a spy in a unit test stays red in npm run lint.",
+      "kind": "gate",
+      "against": {
+        "signature": "b28fd152f0fd",
+        "lesson": "eslint: <n>:<line> error vi.spyOn moves every test in this file to the E2E fork pool (scripts/test-pools.mjs UNIT_SIGNS): move the test that needs it to an E2E test file, or mark this file /* e2e-ok: <reason…"
+      },
+      "command": "node --test tests/guards/insp-53.test.mjs",
+      "task": "INSP-53",
+      "built": "2026-12-17",
+      "status": "active",
+      "measures": {
+        "runs": null,
+        "redRuns": null,
+        "caughtSince": null,
+        "lastRed": null
+      }
+    },
+    {
+      "id": "G-42",
+      "title": "Move files with renameWithRetry",
+      "explain": "In plugin/scripts move a file with lib/stateFile.js renameWithRetry, never fs.renameSync; the gate G-36 already keeps the lint rule red.",
+      "kind": "instruction",
+      "against": {
+        "signature": "70cfefc9687b",
+        "lesson": "eslint: <n>:<line> error A raw renameSync fails on Windows while a reader holds the target (EPERM): use lib/stateFile.js renameWithRetry, or add the file with a reason to tests/orchestrator/__tests__/redteam…"
+      },
+      "command": null,
+      "task": "INSP-54",
+      "built": "2026-12-17",
+      "status": "active",
+      "measures": {
+        "runs": null,
+        "redRuns": null,
+        "caughtSince": null,
+        "lastRed": null
+      }
+    },
+    {
+      "id": "G-43",
+      "title": "Git path lists unquoted",
+      "explain": "A git call in plugin/scripts that prints paths takes -c core.quotepath=off or -z; GATE-23 already catches a miss at test:guards.",
+      "kind": "instruction",
+      "against": {
+        "signature": null,
+        "lesson": "git quoted non-ASCII paths broke path matching in receiveChecks (FIXUSER-5)"
+      },
+      "command": null,
+      "task": "INSP-55",
+      "built": "2026-12-17",
+      "status": "active",
+      "measures": {
+        "runs": null,
+        "redRuns": null,
+        "caughtSince": null,
+        "lastRed": null
+      }
     }
   ]
 }
