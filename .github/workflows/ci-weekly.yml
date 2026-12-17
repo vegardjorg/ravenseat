@@ -43,7 +43,7 @@ jobs:
       - run: npm ci
       - run: npm test
 
-  # REDTEAM-WEEKLY-1 (owner 17.12): the slow niche red-team files (WEEKLY in scripts/redteam-run.mjs) run here on both
+  # REDTEAM-WEEKLY-1 (owner 17.12): the slow niche red-team files (WEEKLY in scripts/red-team-run.mjs) run here on both
   # systems instead of on every push; ci.yml's redteam job (npm run redteam:all) runs the rest of the folder.
   redteam-weekly:
     name: redteam weekly (${{ matrix.os }})

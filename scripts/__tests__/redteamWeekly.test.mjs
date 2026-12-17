@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
-import { REDTEAM_DIR, WEEKLY, redteamFiles, splitRedteam, vitestArgs } from '../redteam-run.mjs';
+import { REDTEAM_DIR, WEEKLY, redteamFiles, splitRedteam, vitestArgs } from '../red-team-run.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const read = (rel) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
@@ -48,8 +48,8 @@ describe('red-team per-push and weekly lists', () => {
 
   it('wires the lists into package.json and both workflows', () => {
     const scripts = JSON.parse(read('package.json')).scripts;
-    expect(scripts['redteam:all']).toBe('node scripts/redteam-run.mjs push');
-    expect(scripts['redteam:weekly']).toBe('node scripts/redteam-run.mjs weekly');
+    expect(scripts['redteam:all']).toBe('node scripts/red-team-run.mjs push');
+    expect(scripts['redteam:weekly']).toBe('node scripts/red-team-run.mjs weekly');
     expect(read('.github/workflows/ci.yml')).toMatch(/run: npm run redteam:all\b/);
     const weekly = read('.github/workflows/ci-weekly.yml');
     expect(weekly).toMatch(/run: npm run redteam:weekly\b/);
