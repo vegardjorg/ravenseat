@@ -18,6 +18,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - The owner's prompt hook skips the decide-list build while the queue is unchanged and reads queue.json once, so each owner message starts faster.
 - A short owner yes ("yes", "as recommended", "yes to both", "as recommended on 2 questions") now approves the ids the orchestrator's last question named and stays usable for 30 minutes; protected-file grants, bulk decides and pushes still ask (`approvals.assent`, loose by default; rigid restores the old reading).
 - The push guard answers a plain git status, diff or log about twice as fast; it asks git for the branch only when a rule needs it, with the same decision for every command.
+- Start --force and resume --force now go past a read overlap (another task changes a file this one only reads, or the other way round) and print one line naming it; an owned-file clash still stops them.
 
 ### Added
 - The advanced setting `approvals.protectedGrantDialog` (on by default) lets a protected-file grant pass on your quoted chat yes when off, and the dialog it keeps when on now names that setting.
