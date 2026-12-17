@@ -841,9 +841,10 @@ function baseCommand(command) {
  * Runs one shell command (cli/gates/runner.mjs makeRunShell), made at its first use: a function, so --precheck (which
  * runs before the code further down) can use it. Resolves to { status, out, timedOut, stalled, overflow, lastTestFile }.
  */
-let runShellNow = null;
+// The made runShell sits on the function itself, not in a `let`: --precheck calls runShell before a `let` here would be
+// initialised (a temporal dead zone), while a function declaration and its properties are there from the start.
 function runShell(command, options) {
-  runShellNow ??= makeRunShell({
+  runShell.made ??= makeRunShell({
     baseCommand,
     runCwd: () => runCwd, // the gate folder, or the clean copy (lib/gateClean.js)
     // Hidden windows passed on to the gate command and its children (lib/hideWindows.cjs: windowsHide here does not reach what the run starts).
@@ -857,7 +858,7 @@ function runShell(command, options) {
     },
     slotProgress: () => slotProgress,
   });
-  return runShellNow(command, options);
+  return runShell.made(command, options);
 }
 
 /**
