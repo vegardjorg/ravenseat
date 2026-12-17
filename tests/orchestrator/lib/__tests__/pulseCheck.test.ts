@@ -264,3 +264,48 @@ describe('AUD-B5-1: the pulse never hides a failed resume and never prints GONE 
     expect(goneLines([{ ...gone[0], id: 'W' }], { waiting: new Set(['W']) })).toEqual([]);
   });
 });
+
+// PPM-2: the pulse's part of push mode per-merge (cli/autoPush.mjs pulseAutoPush, pure): a failed background push is
+// retried once its backoff is due, and the pulse prints one line only on a failure or a pause.
+const { pulseAutoPush } = await import('../../../../plugin/scripts/orchestrator/cli/autoPush.mjs');
+const APL = require('../../../../plugin/scripts/orchestrator/lib/autoPush.js') as any;
+
+describe('PPM-2: the pulse retries a failed background push once its backoff is due', () => {
+  const now = Date.parse('2026-12-17T12:00:00.000Z');
+  const ago = (ms: number) => new Date(now - ms).toISOString();
+  const mode = 'per-merge';
+
+  it('a failure past its backoff: retry, with the failure line', () => {
+    const r = pulseAutoPush({ mode, state: { status: 'failed', attempts: 1, at: ago(APL.BACKOFF_MS + 1000) }, now });
+    expect(r.retry).toBe(true);
+    expect(r.line).toBe('Push: failed (failure 1 of 3), retrying now.');
+  });
+
+  it('a failure inside its backoff: no retry, the line says when', () => {
+    const r = pulseAutoPush({ mode, state: { status: 'failed', attempts: 2, at: ago(60_000) }, now });
+    expect(r.retry).toBe(false);
+    expect(r.line).toBe('Push: failed, will retry in 4 min.');
+  });
+
+  it('MAX_FAILURES failures in a row: paused, no retry, the paused line', () => {
+    const r = pulseAutoPush({ mode, state: { status: 'failed', attempts: 3, at: ago(APL.BACKOFF_MS * 10) }, now });
+    expect(r).toEqual({ retry: false, line: 'Push: paused: remote is ahead, pull and push by hand' });
+  });
+
+  it('a block (secret, red base, hold) is a line and no retry; a running push or a held lock is quiet', () => {
+    expect(pulseAutoPush({ mode, state: { status: 'blocked', reason: 'secret-found' }, now })).toEqual({ retry: false, line: 'Push: blocked: secret found' });
+    expect(pulseAutoPush({ mode, state: { status: 'pushing' }, now })).toEqual({ retry: false, line: null });
+    expect(pulseAutoPush({ mode, state: { status: 'failed', attempts: 1, at: ago(APL.BACKOFF_MS * 2) }, lockBusy: true, now })).toEqual({ retry: false, line: null });
+  });
+
+  it('an ok push prints nothing; a pending tip newer than the pushed one is taken along', () => {
+    expect(pulseAutoPush({ mode, state: { status: 'ok', sha: 'a1' }, now })).toEqual({ retry: false, line: null });
+    expect(pulseAutoPush({ mode, state: { status: 'ok', sha: 'a1', pending_tip: 'a1' }, now })).toEqual({ retry: false, line: null });
+    expect(pulseAutoPush({ mode, state: { status: 'ok', sha: 'a1', pending_tip: 'b2' }, now })).toEqual({ retry: true, line: null });
+  });
+
+  it('owner or threshold mode, or no state: nothing at all', () => {
+    for (const m of ['owner', 'threshold']) expect(pulseAutoPush({ mode: m, state: { status: 'failed', attempts: 1, at: ago(APL.BACKOFF_MS * 2) }, now })).toEqual({ retry: false, line: null });
+    expect(pulseAutoPush({ mode, state: null, now })).toEqual({ retry: false, line: null });
+  });
+});

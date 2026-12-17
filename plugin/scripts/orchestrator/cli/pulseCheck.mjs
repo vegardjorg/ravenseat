@@ -166,6 +166,7 @@ import { logQueueSession } from './events.mjs';
 import { conflictPulseItems } from './conflicts.mjs';
 import { a, CLI, CONFIG, FOLDER, HERE, L, MAIN_TREE, pulseCursor, read, readCursor, require } from './context.mjs';
 import { evidenceReader } from './merge.mjs';
+import { pulseRetry } from './autoPush.mjs';
 import { findDeliveries, findGone, findSilent } from './tracks.mjs';
 import {
   batchItems, beginPulseRound, busyIds, deliveryItems, endPulseRound, refreshPulseRound, endedItems, fixRouteItems, gateQueueLine, gateSnapshot, gateWaiting,
@@ -451,6 +452,10 @@ function pulseRound(args, ciRecheckLine) {
   // HF-FLOW-A: what waits for the hold (IDLE, JAMMED with a merge next) and the held tasks that block waiting work.
   lines.push(...idleShown.filter(notNamed), ...(jammed.display ?? []), ...heldBlocks.filter((l) => !said.hidden.has(l)));
   if (ciRecheckLine) lines.push(`CI recheck: ${ciRecheckLine}`);
+  // PPM-2: push mode per-merge: a failed background push is retried once its backoff is due (a pending tip is taken
+  // along); one display line only on a failure or a pause, never an item or the exit code.
+  const autoPushLine = pulseRetry({ cfg: CONFIG, folder: FOLDER, root: process.env.QUEUE_GIT ?? MAIN_TREE });
+  if (autoPushLine) lines.push(autoPushLine);
   // JAM-9: what the sweep fixed, and the stuck states that wait on the owner (display, never the exit code).
   // FR-58: first the tracks waiting in the gate queue, whose WAITING line replaced their GONE or SILENT line.
   lines.push(...inflight.receiving.map((x) => x.line), ...recvEnd.lines, ...autoRecv.lines, ...autoDefer.lines, ...waiting.lines, ...sweep.lines.filter((l) => !said.hidden.has(l)), ...auto.lines);

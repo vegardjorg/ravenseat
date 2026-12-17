@@ -188,6 +188,10 @@ try {
 // CIPROOF-PREPUSH-1: the same PROOF the push guard passes, so a green full or CI proof covers the pre-push run and a
 // missing one is the only next step (never two proofs of one tip).
 const PREPUSH = require('./lib/prepushEvidence.js').check({ cfg: K, folder: dataFolder(), sha: toSha, proof: PROOF });
+// PPM-2: the background push of push mode per-merge (push-async.json, lib/autoPush.js statusLine): one line, display
+// only; the board's Push: line reads this verdict.
+const AUTO_PUSH_STATE = (await import('./cli/autoPush.mjs')).readStatus(dataFolder());
+const AUTO_PUSH_LINE = require('./lib/autoPush.js').statusLine(AUTO_PUSH_STATE);
 const blocked = [
   ...PB.blockedTexts({ external: plan.externalOnes.length, behind: back, from: FROM, to: TO, mode: SETUP.mode, mergeHolds }),
   // JAM-2: a red CI stops the push (not the merges) until its fix task is merged or a newer run is green.
@@ -302,6 +306,8 @@ if (AS_JSON) {
           verdict: verdict.verdict,
           reason: verdict.reason,
           ...(NEXT ? { next_step: NEXT } : {}),
+          // PPM-2: the background push's state (push mode per-merge), with its one line.
+          ...(AUTO_PUSH_LINE ? { auto_push: { status: AUTO_PUSH_STATE.status ?? null, sha: AUTO_PUSH_STATE.sha ?? null, at: AUTO_PUSH_STATE.at ?? null, attempts: AUTO_PUSH_STATE.attempts ?? 0, reason: AUTO_PUSH_STATE.reason ?? null, error: AUTO_PUSH_STATE.error ?? null, line: AUTO_PUSH_LINE } } : {}),
           // PUSH-PROOF-CMD-1: the CI proof push as data (never run here); free false = the remote was not read.
           ...(PROOF_PUSH ? { proof_push: PROOF_PUSH } : {}),
         },
@@ -439,6 +445,7 @@ function batchLines() {
     // JAM-2: the CI red stops the push, never the merges (push.ciRedBlocksMerge false, the default).
     ...(ciBlock ? [`CI RED: ${ciBlock.text}. Merges go on; only the push waits.`] : []),
     `Verdict: ${PB.verdictWord(verdict.verdict)} (${verdict.reason}).`,
+    ...(AUTO_PUSH_LINE ? [`${AUTO_PUSH_LINE}${AUTO_PUSH_STATE?.error && AUTO_PUSH_STATE.status === 'failed' ? ` (${AUTO_PUSH_STATE.error})` : ''}.`] : []),
     ...(NEXT ? [NEXT] : []),
     ...(missingControls.length && K.push?.controlsWarning !== false && !require('./lib/guidance.js').readQuiet(dataFolder())
       ? [
