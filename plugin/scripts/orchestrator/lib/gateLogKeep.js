@@ -3,7 +3,7 @@
 // lib/gateLogKeep.js: the one keep rule for <dataFolder>/gate-logs/ (DEVTEST-LOG-1, CLEANUP-1).
 //
 // WHY: gates.mjs prunes before a run's first gate log and cli/cleanupSweep.mjs sweeps the same folder; each had its own
-// copy of the name pattern, the 20 runs and the 7 days, and the copies already differed (CLEANUP-1 review). Both read
+// copy of the name pattern, the 20 runs and the days kept, and the copies already differed (CLEANUP-1 review). Both read
 // this file now, so the rule lives in one place.
 //
 // THE RULE: a plain file named <stamp>-<pid>-<n>.log; files older than KEEP_DAYS go, and of the rest only the newest
@@ -15,7 +15,8 @@
 const fs = require('node:fs');
 const path = require('node:path');
 
-const KEEP_DAYS = 7;
+/** LOG-PRUNE-1 (owner 17.12): 3 days, was 7; the newest KEEP_RUNS runs still stay inside it. */
+const KEEP_DAYS = 3;
 const KEEP_RUNS = 20;
 const NAME = /^(\d{8}T\d{6}Z-\d+)-\d+\.log$/;
 

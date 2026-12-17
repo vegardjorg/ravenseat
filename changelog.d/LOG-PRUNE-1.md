@@ -1,0 +1,1 @@
+Changed: the cleanup sweep now trims old queue logs: finished leftovers in runs/ after 24 hours, changelog archive months after 90 days or past 20 MB (never the newest), and gate logs after 3 days instead of 7.
