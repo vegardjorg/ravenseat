@@ -252,6 +252,14 @@ describe('the CI proof push command (PUSH-PROOF-CMD-1)', { concurrent: true, tim
     // A name that is not a batch/ branch name is never printed as free.
     expect(PB.proofPush({ now, tip, batchName: 'main; rm -rf x' }).free).toBe(false);
   });
+  it('fix round 1 L1: a remote git could read as an option is never passed to ls-remote (the placeholder instead); -- fences the rest', () => {
+    expect(PB.lsRemoteArgs('origin')).toEqual(['--no-optional-locks', 'ls-remote', '--heads', '--', 'origin', 'refs/heads/batch/*']);
+    for (const bad of ['--upload-pack=x', '-u', '', null]) expect(PB.lsRemoteArgs(bad as never)).toBeNull();
+  });
+  it('fix round 1 M1: every push-asking flag is recognised (with or without =value); other flags are not', () => {
+    for (const flag of ['--push', '--run', '--execute', '--yes', '--go', '--push=1', '--YES']) expect(PB.asksToPush(['--json', flag])).toBe(true);
+    for (const argv of [[], ['--json'], ['--from', 'origin/main'], ['--pushy'], ['push']]) expect(PB.asksToPush(argv)).toBe(false);
+  });
   it('acceptance 1 and 2: one ready command to the free name, and it passes the push guard\'s assess with the CI proof on', () => {
     const batchName = PB.nextBatchName({ heads: PB.parseRemoteHeads(ls(['batch/2026-12-17-1', 'batch/2026-12-17-2'])), day: '2026-12-17' });
     const step = PB.proofStep({ fullGate: 'missing', ciProof: true, now, tip, batchName }) ?? '';
@@ -697,9 +705,12 @@ describe('push-check batch status', { concurrent: true, timeout: 240_000 }, () =
     // Read only: the remote has the same branches after both runs, the new name included nowhere.
     expect(heads()).toBe(before);
     // Asked to push, push-check refuses and still pushes nothing.
-    const asked = await p.pushCheck('--push');
-    expect(asked.code).toBe(1);
-    expect(asked.out).toContain('push-check: refused: push-check never pushes');
+    // Fix round 1 M1: each flag that asks for a push (and a --push=value) is refused the same way.
+    for (const flag of ['--push', '--run', '--execute', '--yes', '--go', '--push=1']) {
+      const asked = await p.pushCheck(flag);
+      expect(asked.code, flag).toBe(1);
+      expect(asked.out, flag).toContain('push-check: refused: push-check never pushes');
+    }
     expect(heads()).toBe(before);
   }, 240_000);
   it('DP-5: a green CI run on exactly the tip is the full proof for push-check and the push guard; pending, another sha or off is not', async () => {

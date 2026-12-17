@@ -64,7 +64,7 @@ if (process.argv.includes('--watch-ci') || process.argv.includes('--ci-recheck')
 // PUSH-PROOF-CMD-1: push-check prints the proof push command and never runs it. A push is the owner's word, said to the
 // main session; a flag here that pushed (or a "push word on record" it read) could be set by any agent. So a request to
 // push through push-check is refused, whoever asks.
-if (process.argv.slice(2).some((x) => /^--(push|run|execute|yes|go)(=|$)/i.test(x))) {
+if (PB.asksToPush(process.argv.slice(2))) {
   console.error(
     'push-check: refused: push-check never pushes. It prints the one push command; the main session runs it only on ' +
       "the owner's word, and the push guard checks it then. An agent never pushes.",
@@ -206,8 +206,11 @@ function remoteHeads() {
       return null; // error-ignored: no stand-in output is an unreadable remote (the placeholder name)
     }
   }
+  // A remote name git could read as an option (`--upload-pack=x`) is never passed: the placeholder instead.
+  const args = PB.lsRemoteArgs(K.remote || 'origin');
+  if (!args) return null;
   try {
-    return execFileSync('git', ['--no-optional-locks', 'ls-remote', '--heads', K.remote || 'origin', 'refs/heads/batch/*'], {
+    return execFileSync('git', args, {
       cwd: process.env.QUEUE_GIT ?? K.root,
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'ignore'],

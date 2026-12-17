@@ -185,6 +185,24 @@ function parseRemoteHeads(text) {
 }
 
 /**
+ * PUSH-PROOF-CMD-1 (fix round 1, security L1): the git arguments that list the remote's batch/ heads, or null for a
+ * remote name git could read as an option (empty, or starting with `-`, such as `--upload-pack=x`): the caller then
+ * prints the placeholder. `--` ends the options before the remote as a second fence. Pure.
+ */
+function lsRemoteArgs(remote) {
+  if (typeof remote !== 'string' || !remote || remote.startsWith('-')) return null;
+  return ['--no-optional-locks', 'ls-remote', '--heads', '--', remote, 'refs/heads/batch/*'];
+}
+
+/**
+ * PUSH-PROOF-CMD-1 (fix round 1, tests M1): does push-check's argv ask it to push (or run, execute, say yes, go)? Such a
+ * request is refused, whoever asks: push-check only prints the command. Pure.
+ */
+function asksToPush(argv) {
+  return (Array.isArray(argv) ? argv : []).some((x) => /^--(push|run|execute|yes|go)(=|$)/i.test(String(x)));
+}
+
+/**
  * PUSH-PROOF-CMD-1: the next free batch/<day>-<n> on the remote: one above the highest <n> for that day (1 when there is
  * none), so it never reuses a name. null when the heads are unknown (null): the caller prints a placeholder, never a
  * guess. Pure.
@@ -501,6 +519,8 @@ module.exports = {
   proofPush,
   parseRemoteHeads,
   nextBatchName,
+  lsRemoteArgs,
+  asksToPush,
   ciProofOn,
   blockedTexts,
   openMergeHolds,
