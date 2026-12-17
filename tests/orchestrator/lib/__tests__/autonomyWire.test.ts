@@ -60,6 +60,17 @@ describe('decideWire', () => {
     expect(AU.wireDoubt({ status: 'open', file: 'queue.config.json' }, [])).toMatch(/protected/);
   });
 
+  it('AUD-B6-6: a .ravenseat/guards.json item is never auto-wired (it waits for the owner\'s yes)', () => {
+    const guard = `WIRE .ravenseat/guards.json | after \`"allow": [\`: \`"x",\``;
+    expect(AU.wireDoubt({ status: 'open', file: '.ravenseat/guards.json', text: 'x' }, [])).toMatch(/guard change/);
+    const a = AU.decideWire(task(`${REPORT.split('\n')[0]}\n${guard}`), { mode: 'full', tip: TIP, protectedPaths: [] });
+    expect(a.kind).toBe('wire');
+    expect(a.items.map((x: { file: string }) => x.file)).toEqual([SAFE]);
+    expect(a.manual).toEqual([{ id: 'W2', reason: expect.stringContaining('guard change') }]);
+    const only = AU.decideWire(task(guard), { mode: 'full', tip: TIP, protectedPaths: [] });
+    expect(only.kind).toBe('skip');
+  });
+
   it('one attempt per (task, tip, wire): the same key is a noop', () => {
     const key = AU.keyOf('T-1', TIP, 'wire');
     const a = AU.decideWire(task(), { mode: 'full', tip: TIP, memory: [{ idempotency_key: key }] });
@@ -171,9 +182,13 @@ function stepFixture(gateOk: boolean) {
   fs.mkdirSync(path.join(dir, 'src'), { recursive: true });
   fs.writeFileSync(path.join(dir, SAFE), SOURCE);
   const queue = { tasks: [task()] };
-  const s = { head: PRE, ff: [] as string[], removed: 0, calls: [] as string[] };
+  const s = { head: PRE, ff: [] as string[], removed: 0, calls: [] as string[], untracked: new Set<string>() };
   const git = (args: string[], { cwd }: { cwd: string }) => {
     s.calls.push(`${cwd === dir ? 'copy' : 'main'}: ${args.join(' ')}`);
+    if (args[0] === 'ls-files') {
+      const f = args.at(-1) as string;
+      return { code: 0, out: s.untracked.has(f) ? '' : f, err: '' };
+    }
     if (args[0] === 'rev-parse' && args.includes('HEAD')) return { code: 0, out: WIRED, err: '' };
     if (args[0] === 'rev-parse') return { code: 0, out: s.head, err: '' };
     if (args[0] === 'symbolic-ref') return { code: 0, out: 'main', err: '' };
@@ -193,7 +208,7 @@ function stepFixture(gateOk: boolean) {
     copy: () => ({ at: () => dir, remove: () => (s.removed += 1) }),
     read: () => queue,
     edit: (fn: (q: unknown) => unknown) => fn(queue),
-    report: () => REPORT,
+    report: (() => REPORT) as (t: unknown) => string | null,
     git,
     gate: () => ({ ok: gateOk, why: gateOk ? undefined : 'the quick gate was red (exit 1)' }),
     log: () => {},
@@ -257,5 +272,35 @@ describe('autoWireStep (the done step of merge)', () => {
     expect(WA.autoWireStep(ctx).kind).toBe('refused');
     expect(s.removed).toBe(0);
     expect(s.ff).toEqual([]);
+  });
+
+  it('AUD-B6-6: a target git does not track in the copy is skipped; nothing is written or landed, the item stays open', () => {
+    const { ctx, s, queue } = stepFixture(true);
+    s.untracked.add(SAFE);
+    const lines: string[] = [];
+    ctx.log = (l: string) => lines.push(l);
+    const r = WA.autoWireStep(ctx);
+    expect(r.kind).toBe('refused');
+    expect(s.calls.some((c) => c === `copy: ls-files -- ${SAFE}`)).toBe(true);
+    expect(s.calls.some((c) => c.startsWith('copy: commit'))).toBe(false);
+    expect(s.ff).toEqual([]);
+    expect(s.removed).toBe(1);
+    expect(lines.some((l) => l.includes('W1: by hand') && l.includes('not a tracked file'))).toBe(true);
+    expect(WI.openItems(queue.tasks[0]).map((x: { id: string }) => x.id)).toEqual(['W1', 'W2']);
+  });
+
+  it('AUD-B6-6: items that all carry full need no report text; one without full still does', () => {
+    const { ctx } = stepFixture(true);
+    let asked = 0;
+    ctx.report = () => {
+      asked += 1;
+      return null;
+    };
+    expect(WA.autoWireStep(ctx)).toMatchObject({ kind: 'applied', closed: ['W1'] });
+    expect(asked).toBe(0);
+    const second = stepFixture(true);
+    delete second.queue.tasks[0].wiring[0].full;
+    second.ctx.report = () => null;
+    expect(WA.autoWireStep(second.ctx)).toMatchObject({ kind: 'refused', reason: expect.stringContaining('no track report') });
   });
 });

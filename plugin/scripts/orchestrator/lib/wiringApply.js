@@ -545,7 +545,9 @@ function autoWireStep(c) {
     const files = [...new Set(action.items.map((x) => x.file))];
     const dirty = git(['status', '--porcelain', '--', ...files], { cwd: c.root });
     if (dirty.code !== 0 || dirty.out) return stop('refused', `uncommitted changes in the main checkout on ${files.join(', ')}`);
-    const reportText = c.report(task);
+    // AUD-B6-6: the report is read only when an item lacks its full text (as merge --batch: cli/merge.mjs).
+    const needsReport = action.items.some((x) => !(typeof x?.full === 'string' && x.full.trim()));
+    const reportText = needsReport ? c.report(task) : '';
     if (reportText == null) return stop('refused', 'no track report to read the full WIRE text from');
     const fs = require('node:fs');
     const path = require('node:path');
@@ -554,11 +556,27 @@ function autoWireStep(c) {
     try {
       const dir = copy.at(preSha);
       const inCopy = (file) => path.join(dir, file);
+      // AUD-B6-6: a target git does not track in the copy is skipped (cli/wiring.mjs apply refuses it too); its item
+      // stays open for the normal wiring flow.
+      const tracked = new Map();
+      const isTracked = (file) => {
+        if (!tracked.has(file)) {
+          const t = git(['ls-files', '--', file], { cwd: dir });
+          tracked.set(file, t.code === 0 && Boolean(t.out));
+        }
+        return tracked.get(file);
+      };
+      const items = action.items.filter((x) => {
+        if (isTracked(x.file)) return true;
+        log(`${tag} ${x.id}: by hand (${x.file} is not a tracked file on ${c.base}).`);
+        return false;
+      });
+      if (!items.length) return stop('refused', `no target is a tracked file on ${c.base}`);
       const { redact } = require('./askBundle.js');
       const commitSign = require('./commitSign.js');
       r = autoWire({
         id,
-        items: action.items,
+        items,
         reportText,
         protectedPaths: c.config?.protectedPaths,
         preSha,

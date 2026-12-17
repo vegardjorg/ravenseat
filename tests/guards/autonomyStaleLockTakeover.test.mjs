@@ -20,6 +20,8 @@ const LOCK = 'auto-transitions.lock';
 const temp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'au-lock-'));
 const writeLock = (d, token) => fs.writeFileSync(path.join(d, LOCK), JSON.stringify({ pid: 1, at: new Date().toISOString(), token }));
 const tokenIn = (d) => JSON.parse(fs.readFileSync(path.join(d, LOCK), 'utf8')).token;
+// AUD-B6-6: old enough to be stale (the lock outlives a 120 s pulse child, so its stale age is above that).
+const OLD = AU.LOCK_STALE_MS + 60_000;
 const age = (file, ms) => {
   const t = new Date(Date.now() - ms);
   fs.utimesSync(file, t, t);
@@ -28,7 +30,7 @@ const age = (file, ms) => {
 test('a stale lock is taken over, and the takeover leaves no side file', () => {
   const d = temp();
   writeLock(d, 'dead-pulse');
-  age(path.join(d, LOCK), 120_000);
+  age(path.join(d, LOCK), OLD);
   assert.equal(AU.takeLock(d), true);
   assert.notEqual(tokenIn(d), 'dead-pulse');
   assert.deepEqual(fs.readdirSync(d), [LOCK]);
@@ -39,7 +41,7 @@ test('a stale lock is taken over, and the takeover leaves no side file', () => {
 test('while another pulse takes a stale lock over (its mutex is live), a second takeover touches nothing', () => {
   const d = temp();
   writeLock(d, 'dead-pulse');
-  age(path.join(d, LOCK), 120_000);
+  age(path.join(d, LOCK), OLD);
   fs.writeFileSync(path.join(d, `${LOCK}.takeover`), 'pulse-b');
   assert.equal(AU.takeLock(d), false);
   assert.equal(tokenIn(d), 'dead-pulse');
@@ -73,7 +75,7 @@ test('race: a pulse that moves a lock which turned fresh puts it back (a second 
   assert.equal(AU.moveAsideIfStale(file, `${file}.pulse-b.stale`, stale), 'kept');
   assert.equal(tokenIn(d), 'pulse-c');
   assert.deepEqual(fs.readdirSync(d), [LOCK]);
-  age(file, 120_000);
+  age(file, OLD);
   assert.equal(AU.moveAsideIfStale(file, `${file}.pulse-b.stale`, stale), 'moved');
   assert.deepEqual(fs.readdirSync(d), []);
   assert.equal(AU.moveAsideIfStale(file, `${file}.pulse-b.stale`, stale), 'gone');
@@ -88,7 +90,7 @@ test('race: B read a dead mutex, A cleared it, C made a fresh one; B\'s clean-up
   assert.equal(fs.readFileSync(mutex, 'utf8'), 'pulse-c');
   assert.deepEqual(fs.readdirSync(d), [`${LOCK}.takeover`]);
   // An old file with another token is kept too: only the token B read goes.
-  age(mutex, 120_000);
+  age(mutex, OLD);
   assert.equal(AU.moveAsideIfStale(mutex, `${mutex}.pulse-b.dead`, dead), 'kept');
   assert.equal(fs.readFileSync(mutex, 'utf8'), 'pulse-c');
 });
@@ -102,10 +104,10 @@ test('a mutex that cannot be created (not EEXIST) makes the pulse step back inst
 test('a mutex left by a pulse that died inside the takeover is cleared, and the next pulse takes the lock over', () => {
   const d = temp();
   writeLock(d, 'dead-pulse');
-  age(path.join(d, LOCK), 120_000);
+  age(path.join(d, LOCK), OLD);
   const mutex = path.join(d, `${LOCK}.takeover`);
   fs.writeFileSync(mutex, 'died-inside');
-  age(mutex, 120_000);
+  age(mutex, OLD);
   assert.equal(AU.takeLock(d), false); // this pulse clears the dead mutex and steps back
   assert.equal(fs.existsSync(mutex), false);
   assert.equal(tokenIn(d), 'dead-pulse');
