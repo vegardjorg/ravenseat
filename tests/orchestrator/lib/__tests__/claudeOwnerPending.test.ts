@@ -173,6 +173,17 @@ describe('ownerPending', () => {
     expect(ACK_REMIND_LINE).toMatch(/^OWNER ACK \(remind\): .*received/);
   });
 
+  // COMMS-FORMAT-1 (owner 17.12): the answer itself is the receipt; only a reply that cannot answer yet gets one short
+  // line of what happens and when. OWNER FIRST (answer before queue steps) is unchanged.
+  it('COMMS-FORMAT-1: the receipt rule says the answer itself is the receipt, no separate "Received" line', () => {
+    for (const text of [ACK_REMIND_LINE, ackReason({ at: '2026-12-17T10:00:00Z', text: 'Hvorfor?' }, 'Read')]) {
+      expect(text).toMatch(/the answer itself is the receipt/i);
+      expect(text).toMatch(/no separate line saying it was received/);
+      expect(text).toMatch(/only when you cannot answer yet.*one short line of what happens and when/i);
+      expect(text).not.toMatch(/that it is received and what you do with it now/);
+    }
+  });
+
   it('a cut first line and a compact summary are ignored', () => {
     const t = ['ype":"user","origin":{"kind":"human"}}', J({ type: 'user', origin: { kind: 'human' }, isCompactSummary: true, timestamp: '2026-12-11T11:00:00Z', message: { content: 'summary' } })];
     expect(ownerPending(t.join('\n')).pending).toBe(false);

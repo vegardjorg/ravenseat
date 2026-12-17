@@ -34,7 +34,7 @@ Run the `ravenseat` commands yourself; show the owner the result, not the comman
 ## Skills
 
 Plugin install: `/ravenseat:<name>`; vendored: `/<name>`. ALWAYS `/parallel-wave` for parallel agents.
-- `/queue`: run as orchestrator (fill, receive, review, merge, collect owner questions).
+- `/queue`: run as orchestrator (fill, receive, review, merge, collect owner questions; chat in the queue skill's "Chat format").
 - A custom helper agent shown as "Needs review" or "Changed since approval": review it with `add-helper` (scan, read
   it all, report) BEFORE it is on. Never `ravenseat helpers approve|on` one without the owner's yes in this chat.
 

@@ -18,6 +18,7 @@ const KV = require('../../../../plugin/scripts/orchestrator/lib/contextGuard.js'
   STANDARD: object;
   AFTER_COMPACT_MAX_DRAW: number;
   AFTER_COMPACT_CAPS: Record<string, number>;
+  CHAT_FORMAT_LINE: string;
   activeTasks: (queue: unknown) => Active[];
   afterCompactText: (input: Record<string, unknown>) => string;
 };
@@ -83,6 +84,19 @@ describe('afterCompactText: the core is reserved first (TOKEN-17)', () => {
     const coreEnd = t.indexOf('Full state:');
     for (const later of ['## Orchestrator rules', 'Open owner questions', 'The queue (ravenseat show):'])
       expect(t.indexOf(later)).toBeGreaterThan(coreEnd);
+  });
+
+  // COMMS-FORMAT-1: the chat format reminder is one line in the core, inside its cap, also when everything else is long.
+  it('the core carries one chat format reminder line, within its cap, before the capped parts', () => {
+    const line = KV.CHAT_FORMAT_LINE;
+    expect(line).toMatch(/silent on routine substeps; no tables; number questions 1\.\.N/i);
+    expect(line).not.toMatch(/\n/);
+    expect(line.length).toBeLessThanOrEqual(KV.AFTER_COMPACT_CAPS.chat);
+    for (const t of [full(), KV.afterCompactText({ show: '', question: [], unpushed: 0, compactions: 1, g })]) {
+      expect(t.length).toBeLessThanOrEqual(MAX);
+      expect(t.split(line).length - 1).toBe(1);
+      expect(t.indexOf(line)).toBeLessThan(t.indexOf('Full state:'));
+    }
   });
 
   it('a stop message from the owner survives everything long around it', () => {

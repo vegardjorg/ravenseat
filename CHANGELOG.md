@@ -14,6 +14,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - The board shows fewer rows above the columns: focus and Next up share one status line (a small Set focus pill when no focus is set), the duplicate next-step row is gone, the view tabs hide on Decisions and Checks, one Clear all empties search, filters and toggles, a Search / Go to (Ctrl+K) button opens the command palette, and selected cards use the bottom bar on every screen with the preview starting by itself.
 - Every board page has a "?" with a short plain-English explanation, Statistics links open only settings the gear shows (by their names), and shorthand like S, T1, P50/P85 and the bare class letters is written out.
 - Decisions shows every choice of a question as its own button with the question first; Since you left and Sort start folded, the catalog sits behind a link, Seen on a stuck card is kept after a reload, and away mode shows its approved lines with Apply approved.
+- The orchestrator chat reads well in a terminal, the desktop app and on a phone: no tables, quiet routine steps, numbered owner questions with a recommendation and a reply hint, and the answer itself counts as the receipt.
 
 ### Fixed
 - The guards no longer refuse harmless commands that only mention a guarded name: a grep pattern, a commit message or a test name filter, an escaped `\$(`, a redirect into the scratchpad, `rm "$TMP/x"`, `tar -tzf` and `sc query`; a real write to the guarded file is still refused.

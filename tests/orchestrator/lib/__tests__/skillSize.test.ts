@@ -59,6 +59,29 @@ describe('the skills Claude Code re-injects after compaction keep a short core',
     expect(read('skills/add-to-queue/SKILL.md')).toContain('Background: `${CLAUDE_PLUGIN_ROOT}/skills/parallel-wave/SKILL.md`');
   });
 
+  // COMMS-FORMAT-1 (owner 17.12): the chat format for CLI, desktop and phone ships in the instructions; the core keeps
+  // the three hard rules and points to the details section, which holds the full rules and the templates.
+  it('the queue core and its details teach the chat format: silent routine, no tables, numbered questions with Rec', () => {
+    const core = read('skills/queue/SKILL.md');
+    expect(core).toContain('## Chat format');
+    expect(core).toMatch(/never use Markdown tables in chat/i);
+    expect(core).toMatch(/silent on routine substeps/i);
+    expect(core).toMatch(/line 1 is the verdict, result or action/i);
+    const details = read('docs/queue/skill-queue-details.md');
+    const at = details.indexOf('## Chat format (CLI, desktop and phone)');
+    expect(at).toBeGreaterThan(-1);
+    const sec = details.slice(at, details.indexOf('\n## ', at + 5) === -1 ? undefined : details.indexOf('\n## ', at + 5));
+    expect(sec).toMatch(/never use Markdown tables in chat/i);
+    expect(sec).toMatch(/pulse ticks/);
+    expect(sec).toMatch(/Need your OK \(2\):/);
+    expect(sec).toMatch(/\n1\. .+ - .+\n {3}Rec: /);
+    expect(sec).toMatch(/Reply: "yes all"/);
+    expect(sec).toMatch(/On it\./);
+    expect(sec).not.toMatch(/—/);
+    expect(read('skills/decide/SKILL.md')).toMatch(/Rec: /);
+    expect(read('CLAUDE.queue.md')).toMatch(/no tables in chat/i);
+  });
+
   it('every skill description is at most 400 characters', () => {
     for (const d of fs.readdirSync(path.join(PLUGIN, 'skills'))) {
       const f = path.join(PLUGIN, 'skills', d, 'SKILL.md');

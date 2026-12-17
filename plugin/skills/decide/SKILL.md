@@ -42,11 +42,13 @@ first."), then start.
 For each item, in order, ask ONE numbered question in chat (plain text, never a batch), then end the turn and wait
 for the owner's answer. (A popup with AskUserQuestion works only with `ownerQuestions.popup` on; off, the default, the
 hook denies it.) The question:
-- **question:** `<verb in words> <id>: <title>`, then on new lines, each only when the item has it:
-  `Category: <categoryTitle>` (a question), `Not filled in by the agent` (when `notFilled`), `Recommendation: <recommendation>`,
-  `If you follow the recommendation: <ifYes>`, `If you choose something else: <ifNo>`, `Why: <background>`, then the
-  `impact_line` and at most two `context` lines. Write the consequence lines as they are; never fill one in yourself
-  when it is missing (an old post has none).
+- **question** (the compact form of "Chat format" in `${CLAUDE_PLUGIN_ROOT}/docs/queue/skill-queue-details.md`: no
+  tables, short lines that read on a phone): `<n>. <id> - <verb in words>: <title>`, then on new indented lines, each
+  only when the item has it: `Category: <categoryTitle>` (a question), `Not filled in by the agent` (when `notFilled`),
+  `Rec: <recommendation> - <ifYes>`, `If no: <ifNo>` (leave it out when the consequence is obvious), `Why: <background>`,
+  then the `impact_line` and at most two `context` lines. Write the consequence text as it is; never fill one in
+  yourself when it is missing (an old post has none). The options follow, then a reply hint:
+  `Reply: "1", or another option number` (add "or your own words" when `free` is set).
   Verbs in words: decide = "Decide", check = "Check", approve = "Approve", unstick = "Unstick".
 - **numbered options**, in this order, at most 4 in all:
   1. the option with `recommended: true`, labeled `<label> (Recommended)` (an item without one, such as the

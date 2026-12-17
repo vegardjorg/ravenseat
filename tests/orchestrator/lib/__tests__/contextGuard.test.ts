@@ -1274,7 +1274,7 @@ describe('hook-context.mjs and queue.mjs: the wind-down step end to end', () => 
       writeFileSync(configFile, JSON.stringify({ ownerQuestions: { ack: 'remind' } }));
       extraEnv = { QUEUE_ROOT: folder, QUEUE_CONFIG: configFile };
       const out = hookWith({}, 'Hvorfor stoppet køen?');
-      expect(context(out)).toMatch(/^OWNER ACK \(remind\): .*received and what you do with it now/);
+      expect(context(out)).toMatch(/^OWNER ACK \(remind\): .*the answer itself is the receipt/i);
       expect(out.decision).toBeUndefined();
       expect(out.systemMessage).toBeFalsy();
       expect(hookWith({ session_id: 's-tn' }, '<task-notification><task-id>x</task-id>')).toBeNull();
