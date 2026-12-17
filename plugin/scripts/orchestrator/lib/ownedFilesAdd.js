@@ -225,6 +225,14 @@ function addFilesPlan(task, files, { tasks = [], protectedPaths = [], isHotspot 
       out.refused.push({ path: p, reason: d.reason, owner: false });
       continue;
     }
+    // AUD-B3-2 (A11): a track never adds an env, key or credentials file (grantDecision.js SECRET_FILE, via hardCode),
+    // protected or not; the owner's own add is not stopped (owner 17.12: no owner step, no dialog). Only a protected one
+    // keeps the ready owner command it had before (owner: true).
+    if (!owner && require('./grantDecision.js').hardCode(p, protectedPaths)?.code === 'secret') {
+      const reason = 'a secrets, env or key file: a track never owns one';
+      out.refused.push({ path: p, reason, owner: mustConfirm(p, protectedPaths, { existsAtBase }) });
+      continue;
+    }
     if (!owner && mustConfirm(p, protectedPaths, { existsAtBase })) {
       const why = typeof autoGrant === 'function' ? autoGrant(p) : null;
       if (why) {

@@ -2333,3 +2333,17 @@ describe('FIXUSER-1: the owner line is spent only by a call that is let through'
     });
   });
 });
+
+// AUD-B3-2: a GitHub write always asks, and the guard reads --add-files the way the CLI runs it.
+describe('AUD-B3-2: outbound first, and every --add-files word', () => {
+  const R = 'raven' + 'seat';
+  const OFF = { ask: false, boardPort: 2000 };
+  it('A2b: a GitHub write asks with ask off, also with --by owner or --i-understand', () => {
+    for (const command of [`${R} pr --post --by owner`, `${R} pr --post --i-understand`, `${R} issues report --post --by owner`])
+      expect(AA.overrideFinding(command, OFF), command).toMatchObject({ decision: 'ask', rule: 'outbound-github' });
+  });
+  it('A4: every word after --add-files is checked, as the CLI adds them all', () => {
+    expect(AA.editGrantsProtected(['Q-1', '--add-files', 'src/safe.ts', 'CLAUDE.md', '--by', 'owner'])).toBe(true);
+    expect(AA.editGrantsProtected(['Q-1', '--add-files', 'src/safe.ts', 'docs/b.md', '--by', 'owner'])).toBe(false);
+  });
+});

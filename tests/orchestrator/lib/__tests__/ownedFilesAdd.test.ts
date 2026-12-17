@@ -60,6 +60,16 @@ describe('the rules (pure)', () => {
     expect(OFA.addFilesPlan(o, files, { protectedPaths: PROT, owner: true }).add).toEqual(files);
   });
 
+  // AUD-B3-2 (A11): env, key and credentials files are never a track's; the owner's own add is not stopped.
+  it('a track never adds an env, key or secrets file; the owner does', () => {
+    const o = task('A-1', 'running');
+    const secret = ['.env', 'config/.env.local', 'secrets.json', 'id_rsa', 'certs/server.key'];
+    const plan = OFA.addFilesPlan(o, [...secret, 'src/a.ts'], { protectedPaths: PROT, existsAtBase: () => false, autoGrant: () => 'agreed' });
+    expect(plan.add).toEqual(['src/a.ts']);
+    expect(plan.refused.map((r: { path: string; owner: boolean }) => [r.path, r.owner])).toEqual(secret.map((f) => [f, false]));
+    expect(OFA.addFilesPlan(o, [...secret, 'src/a.ts'], { protectedPaths: PROT, existsAtBase: () => false, owner: true }).add).toEqual([...secret, 'src/a.ts']);
+  });
+
   it('a file another active task owns, a hotspot and a path outside the repo are refused for everyone', () => {
     const o = task('A-1', 'running');
     const tasks = [o, task('B-1', 'running', { owned_files: ['src/b/'] }), task('C-1', 'done', { owned_files: ['src/c.js'] })];
