@@ -29,7 +29,7 @@ function identityRefused(ident, allow = []) {
 
 /** The identity git would commit with here: { ident, refused }. */
 function readIdentity(cwd) {
-  const r = spawnSync('git', ['var', 'GIT_COMMITTER_IDENT'], { encoding: 'utf8', ...(cwd ? { cwd } : {}) });
+  const r = spawnSync('git', ['var', 'GIT_COMMITTER_IDENT'], { encoding: 'utf8', windowsHide: true, ...(cwd ? { cwd } : {}) });
   const ident = r.status === 0 ? String(r.stdout ?? '').trim().replace(/\s+\d+\s+[+-]\d{4}$/, '') : '';
   let allow = [];
   try {

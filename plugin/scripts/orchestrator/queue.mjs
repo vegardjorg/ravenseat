@@ -28,6 +28,8 @@
 // each module on its own, so a module that only worked after the others had loaded is caught there.
 import fs from 'node:fs';
 import { a, command, CONFIG, CLI, die, HERE, KK, require } from './cli/context.mjs';
+// WINHIDE-1: every process call of a queue command defaults to windowsHide, however it was started (twice is one wrap).
+require('./lib/hideWindows.cjs').installHideDefault();
 
 // ---- Switched-off modules (features in queue.config.json, lib/queueConfig.js) ------------------------------------
 // The commands of a module that is off answer that with exit 0 (not an error: the project chose it). The plan register
