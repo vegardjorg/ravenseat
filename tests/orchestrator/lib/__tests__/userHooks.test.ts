@@ -8,7 +8,8 @@
 // data only: approve/push words change nothing; (4) after.merge gets one v1 object with the task id, branch and merge
 // sha; (5) no hook set: no process, no file; (6) owner.needed at most once per hour, queue.idle once per idle period;
 // (7) a track that changes .ravenseat/ is stopped by the merge guard.
-// Unit level: no child process (the runner and spawn are stubs; real processes are in __tests__/hooksCli.test.ts).
+// (8) `ravenseat hooks` and `hooks test <event>` (cli/hooks.mjs hooksMain) print the hook's exit code, time and note.
+// Unit level: no child process (the runner and spawn are stubs).
 // =============================================================
 import { describe, it, expect, afterAll } from 'vitest';
 import fs from 'node:fs';
@@ -403,6 +404,55 @@ describe('shared helpers', () => {
     await expect(JA.readBounded(Readable.from(['12345']), { maxBytes: 3 })).rejects.toThrow(/size limit/);
     expect(await codex.readBounded(Readable.from(['ab']), 10)).toBe('ab');
     expect(await ag.readBounded(Readable.from(['cd']))).toBe('cd');
+  });
+});
+
+describe('ravenseat hooks (cli/hooks.mjs hooksMain, stubbed runner)', () => {
+  const echoRun = (seen: any[]) => (o: any) => {
+    seen.push(o);
+    return { ok: true, exit: 0, timedOut: false, durationSec: 0.2, tail: [], stdout: JSON.stringify({ note: `saw ${JSON.parse(o.input).task.id}` }) };
+  };
+
+  it('hooks test <event> runs the configured command with a sample payload and prints its answer', async () => {
+    const { hooksMain } = await import('../../../../plugin/scripts/orchestrator/cli/hooks.mjs');
+    const root = project();
+    const seen: any[] = [];
+    const lines: string[] = [];
+    const cfg = { baseBranch: 'main', hooks: { 'after.merge': [{ cmd: ['node', '.ravenseat/hooks/x.mjs'] }] } };
+    expect(hooksMain(['test', 'after.merge'], { cfg, root, out: (l: string) => lines.push(l), run: echoRun(seen) })).toBe(0);
+    expect(seen[0].argv).toEqual(['node', '.ravenseat/hooks/x.mjs']);
+    expect(JSON.parse(seen[0].input)).toMatchObject({ schema: UH.SCHEMA, event: 'after.merge', task: { id: 'SAMPLE-1', branch: 'queue/SAMPLE-1' } });
+    expect(lines[0]).toMatch(/^Payload \(ravenseat\.hook\.v1, sample\): /);
+    expect(lines).toContain('hook x.mjs: exit 0 in 0.2 s');
+    expect(lines).toContain('  note: "saw SAMPLE-1"');
+    expect(fs.existsSync(path.join(root, 'data'))).toBe(false); // a test run writes no log
+  });
+
+  it('hooks test --task sends the real task; a failing hook exits 1 with its stderr tail', async () => {
+    const { hooksMain } = await import('../../../../plugin/scripts/orchestrator/cli/hooks.mjs');
+    const root = project();
+    const seen: any[] = [];
+    const lines: string[] = [];
+    const cfg = { baseBranch: 'main', hooks: { 'after.merge': [{ cmd: ['node', '.ravenseat/hooks/x.mjs'] }, { cmd: ['node', '.ravenseat/hooks/x.mjs', '--fail'] }] } };
+    const queue = { tasks: [{ id: 'B-2', title: 'Real', class: 'K', owned_files: ['b.js'], merge_commit: 'beef' }] };
+    let n = 0;
+    const run = (o: any) => (n++ === 0 ? echoRun(seen)(o) : { ok: false, exit: 4, timedOut: false, durationSec: 0.1, tail: ['bad config'], stdout: '' });
+    expect(hooksMain(['test', 'after.merge', '--task', 'B-2'], { cfg, root, queue, out: (l: string) => lines.push(l), run })).toBe(1);
+    expect(JSON.parse(seen[0].input).task).toEqual({ id: 'B-2', title: 'Real', class: 'K', branch: 'queue/B-2', mergeSha: 'beef', files: ['b.js'] });
+    expect(lines.some((l) => /^hook x\.mjs: exit 4 in/.test(l))).toBe(true);
+    expect(lines).toContain('  stderr | bad config');
+  });
+
+  it('hooks lists what is set and names a string cmd; usage errors exit 2', async () => {
+    const { hooksMain, parseHooksArgs } = await import('../../../../plugin/scripts/orchestrator/cli/hooks.mjs');
+    const lines: string[] = [];
+    const cfg = { baseBranch: 'main', hooks: { 'queue.idle': [{ cmd: ['node', '.ravenseat/hooks/i.mjs'] }], 'owner.needed': [{ cmd: 'node x.mjs' }] } };
+    expect(hooksMain([], { cfg, root: os.tmpdir(), out: (l: string) => lines.push(l) })).toBe(1);
+    expect(lines).toContain('queue.idle: node .ravenseat/hooks/i.mjs (timeout 30 s, async)');
+    expect(lines.some((l) => l.startsWith('CONFIG: hooks.owner.needed[0].cmd is a string'))).toBe(true);
+    expect(hooksMain(['test', 'after.lunch'], { cfg, root: os.tmpdir(), out: () => {} })).toBe(2);
+    expect(parseHooksArgs(['test'])).toEqual({ error: 'hooks test needs an event' });
+    expect(parseHooksArgs(['test', 'queue.idle', '--task', 'X'])).toEqual({ mode: 'test', event: 'queue.idle', task: 'X' });
   });
 });
 

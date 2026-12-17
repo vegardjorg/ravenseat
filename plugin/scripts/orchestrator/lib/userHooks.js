@@ -25,8 +25,7 @@
 //
 // The call points go through lib/lifecycle.js emit (the single call point); cli/hooks.mjs is `ravenseat hooks`.
 // Pure except runAll/runHook (they run the hook), appendLog (one file) and fireAndForget (one detached start).
-// Tested in tests/orchestrator/lib/__tests__/userHooks.test.ts (no process) and
-// tests/orchestrator/__tests__/hooksCli.test.ts (real hook processes).
+// Tested in tests/orchestrator/lib/__tests__/userHooks.test.ts (no process: the runner and spawn are stubs).
 // =============================================================
 'use strict';
 

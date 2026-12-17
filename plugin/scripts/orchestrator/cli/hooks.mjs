@@ -7,7 +7,7 @@
 //
 // The test run is synchronous (the hook's own timeout bounds it) and writes no log row: it is the owner trying a hook.
 // A note is shown quoted and never acted on. Exit codes: 0 all green (or nothing set), 1 a hook failed, 2 a usage error.
-// Used by: queue.mjs (dispatch, a WIRE line). Tested in tests/orchestrator/__tests__/hooksCli.test.ts (hooksMain).
+// Used by: queue.mjs (dispatch, a WIRE line). Tested in tests/orchestrator/lib/__tests__/userHooks.test.ts (hooksMain, stubbed runner).
 // =============================================================
 
 import path from 'node:path';
