@@ -67,7 +67,8 @@ describe('REENTRY-AUTO-RESUME-1: the pulse prepares a re-entry fix round', () =>
     expect(RI.reentryConflictItems(queue, { now: NOW })).toHaveLength(1); // today's line before the step
     const { d, calls } = harness(queue);
     const r = RAR.runStep(queue, d);
-    expect(calls).toEqual([['resume', 'A', '--reason', 'fix', '--scratchpad', 'C:/s']]);
+    // AUD-B6-2: --new-agent, so a warm deliverer never makes it a continue round without an attempt or a prompt line.
+    expect(calls).toEqual([['resume', 'A', '--reason', 'fix', '--new-agent', '--scratchpad', 'C:/s']]);
     expect(r.changed).toBe(true);
     expect(r.items).toHaveLength(1);
     expect(r.items[0]).toMatch(/^START REENTRY FIX A: .*autonomy\.transitions safe.*prompt C:\/s\/prompt-A-r2\.md/);

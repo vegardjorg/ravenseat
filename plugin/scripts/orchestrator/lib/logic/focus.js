@@ -1152,9 +1152,15 @@ function waitsLines(waits, { cli = 'ravenseat', tasks = [] } = {}) {
 /**
  * PARK-RELEASE-1: claims again for the held tasks `continue` left waiting (parked.reclaim) whose files are free now:
  * takes them off hold (as proceed does) and returns the ids. Called by fill under the lock. Mutates the queue.
+ * AUD-B6-2: `sink.changed` (optional) gets the other tasks it changed: an expired park lifted, or one turned into a
+ * reclaim wait, so the pulse step (lib/autoUnblock.js) counts them and writes the queue.
+ * @param {object} queue
+ * @param {number|string} [now]
+ * @param {{ changed?: { id: string, kind: 'expired'|'reclaim-wait' }[] }} [sink]
  * @returns {string[]}
  */
-function reclaimReady(queue, now = Date.now()) {
+function reclaimReady(queue, now = Date.now(), sink = null) {
+  const note = (id, kind) => Array.isArray(sink?.changed) && sink.changed.push({ id, kind });
   const tasks = queue?.tasks ?? [];
   const out = [];
   for (const o of tasks) {
@@ -1173,9 +1179,11 @@ function reclaimReady(queue, now = Date.now()) {
         const { to: was, ...rest } = o.parked;
         const at = typeof now === 'number' ? new Date(now).toISOString() : String(now);
         o.parked = { ...rest, to_was: was, reclaim: { at, with: k.with, text: k.text } };
+        note(o.id, 'reclaim-wait');
         continue;
       }
       liftPark(o, now, 'expired');
+      note(o.id, 'expired');
       continue;
     }
     if (o.status !== RH.HOLD_STATUS || !o.parked?.reclaim || !parkedNow(o, now)) continue;

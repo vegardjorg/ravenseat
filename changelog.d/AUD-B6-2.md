@@ -1,0 +1,1 @@
+Fixed: the pulse names an open continue round instead of calling the task idle, an abandoned new round frees its review slot after the configured reservation time, a re-entry conflict clears once fixed after an auto park, and parks left on done or cancelled tasks no longer cost a queue copy every pulse.

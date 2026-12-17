@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest';
 import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
-const { reviewIdleItems, reentryConflictItems } = require('../../../../plugin/scripts/orchestrator/lib/reviewIdle.js');
+const { reviewIdleItems, reentryConflictItems, lastTouch } = require('../../../../plugin/scripts/orchestrator/lib/reviewIdle.js');
 const Q = require('../../../../plugin/scripts/orchestrator/lib/logic/questions.js');
 
 const NOW = Date.parse('2026-12-11T15:00:00Z');
@@ -185,5 +185,42 @@ describe('resolve closes answered question blocks', () => {
     Q.resolve(q, ['A-1', 'A-2'], { answer: 'ok', now: OLD });
     expect(q.tasks[1].blocks[0].to).toBeUndefined();
     expect(q.tasks[2].blocks[0].to).toBeUndefined();
+  });
+});
+
+describe('AUD-B6-2: a continue round is open, not idle', () => {
+  const MIN = 60_000;
+  const at = (ms: number) => new Date(ms).toISOString();
+  const warm = (minAgo: number, extra: object = {}) =>
+    task('W', {
+      review_at: at(NOW - 120 * MIN),
+      report_received: at(NOW - 120 * MIN),
+      resumed: [{ round: 3, reason: 'fix', mode: 'continue', time: at(NOW - minAgo * MIN) }],
+      ...extra,
+    });
+
+  it('red first: receive 120 min ago plus a continue round 10 min ago is not IDLE and names the open round', () => {
+    const display: string[] = [];
+    const out = reviewIdleItems({ tasks: [warm(10)] }, { now: NOW, display });
+    expect(out.join('\n')).not.toMatch(/IDLE/);
+    expect(out).toEqual([]);
+    expect(display).toEqual([`OPEN W: continue round r3 open since ${at(NOW - 10 * MIN)}, no delivery yet.`]);
+  });
+
+  it('lastTouch reads each resumed time (the list itself parsed as NaN)', () => {
+    expect(lastTouch(warm(10))).toBe(NOW - 10 * MIN);
+  });
+
+  it('an open continue round past idleMin is a stale-round line, never "nothing open ... merge"', () => {
+    const out = reviewIdleItems({ tasks: [warm(90)] }, { now: NOW });
+    expect(out).toHaveLength(1);
+    expect(out[0]).toMatch(/^STALE ROUND W \(untouched 90 min\): continue round r3 open since .*, no delivery yet\./);
+    expect(out[0]).not.toMatch(/merge W/);
+  });
+
+  it('a delivery after the continue round closes it: back to the IDLE line', () => {
+    const out = reviewIdleItems({ tasks: [warm(90, { report_received: at(NOW - 80 * MIN) })] }, { now: NOW });
+    expect(out).toHaveLength(1);
+    expect(out[0]).toMatch(/^IDLE W/);
   });
 });

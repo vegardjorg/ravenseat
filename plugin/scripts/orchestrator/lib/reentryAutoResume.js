@@ -193,7 +193,9 @@ function runStep(queue, d) {
       state,
       entry,
       () => {
-        const r = d.run(['resume', act.taskId, '--reason', 'fix', ...(d.scratchArgs ?? [])]);
+        // AUD-B6-2: always a new agent, so the round has a reservation (attempt, expiry) and a prompt line; a warm
+        // deliverer would give a continue round with neither.
+        const r = d.run(['resume', act.taskId, '--reason', 'fix', '--new-agent', ...(d.scratchArgs ?? [])]);
         code = Number.isInteger(r?.code) ? r.code : 1;
         out = String(r?.out ?? '');
         if (code !== 0) return { status: 'failed', error: out.split(/\r?\n/).filter(Boolean).at(-1)?.slice(0, 300) || `exit ${code}` };

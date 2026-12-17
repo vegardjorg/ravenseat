@@ -23,7 +23,7 @@
 // Tested in lib/__tests__/reviewHold.test.ts.
 // =============================================================
 
-const { utcText, openBlockOf } = require('./base.js');
+const { utcText, openBlockOf, cfg } = require('./base.js');
 const { reviewHolder } = require('./projects.js');
 const { parkedNow } = require('./ranking.js');
 const { isAgentSource } = require('./questions.js');
@@ -241,14 +241,16 @@ const msOf = (t) => (typeof t === 'number' ? t : Date.parse(t ?? ''));
  * not past its bound), or the last `resumed` entry (a fix round or continuation, also one that continues the same
  * agent and so opens no attempt) is within spinMin. Then the task keeps its slot whatever block it has.
  */
-function roundLive(o, { now, spinMin }) {
+function roundLive(o, { now, spinMin, ttlMin }) {
   const AT = require('./attempt.js');
   const C = require('./conflicts.js');
   const x = AT.current(o);
   // HF2-PARK (B1d): a running attempt the pulse marked gone (conflicts.js staleRunning, autoUnblock.js markGone) has no
   // agent, so it frees the slot as the claim does (liveAttempt). A kept mark (the agent shows life again) still holds it.
   const goneRun = x?.state === 'running' && C.staleRunning(x) && !(Array.isArray(x.gone?.kept) && x.gone.kept.length);
-  if (x && ((x.state === 'running' && !goneRun) || (x.state === 'reserved' && !AT.isExpired(x, { now })))) return true;
+  // AUD-B6-2: the reservation bound is the config's (attempts.reservationTtlMin), not the default; opts may pass it.
+  const ttl = Number(ttlMin) > 0 ? Number(ttlMin) : AT.reservationTtlMin(cfg());
+  if (x && ((x.state === 'running' && !goneRun) || (x.state === 'reserved' && !AT.isExpired(x, { now, ttlMin: ttl })))) return true;
   // Round 5 L4: a bad date counts as expired; a time in the future is clamped to now (it never keeps the slot longer).
   const raw = lastResumeMs(o);
   if (!Number.isFinite(raw)) return false;
@@ -256,7 +258,9 @@ function roundLive(o, { now, spinMin }) {
   const min = Number(spinMin) > 0 ? Number(spinMin) : SPIN_FALLBACK_MIN;
   if (now - t <= min * 60_000) return true;
   // Round 5 (challenger M1): a continue-mode round opens no attempt, so the agent may work past spinMin. The slot stays
-  // until a report newer than the resume arrives, at most ROUND_CEILING_MIN after the resume.
+  // until a report newer than the resume arrives, at most ROUND_CEILING_MIN after the resume. AUD-B6-2: only a continue
+  // round; a new-mode round opens an attempt, so its reservation bound above frees an abandoned round's slot.
+  if (!continueRound(o)) return false;
   const report = Math.max(msOf(o.report_seen) || 0, msOf(o.report_received) || 0);
   return report <= t && now - t <= ROUND_CEILING_MIN * 60_000;
 }
@@ -265,6 +269,19 @@ function roundLive(o, { now, spinMin }) {
 function lastResumeMs(o) {
   const r = Array.isArray(o?.resumed) ? o.resumed[o.resumed.length - 1] : null;
   return msOf(r?.time);
+}
+
+/**
+ * AUD-B6-2: is the last `resumed` entry a continue round (the warm agent goes on, no attempt)? Mode continue, yes; mode
+ * new, no. An entry with no mode (a context round, or one from before the field) counts as continue only when no attempt
+ * was opened for its round: a new agent always opens one.
+ */
+function continueRound(o) {
+  const r = Array.isArray(o?.resumed) ? o.resumed[o.resumed.length - 1] : null;
+  if (!r) return false;
+  if (r.mode === 'continue') return true;
+  if (r.mode) return false;
+  return !(Array.isArray(o.attempts) && o.attempts.some((x) => x?.round != null && x.round === r.round));
 }
 
 /** Does the task's last receive have chosen reviewers (a review package and review_reviewers)? Only then can one run. */
@@ -361,11 +378,11 @@ const RECEIVE_REASON = 'delivered, waits for receive';
  *   reviewRows?: object[]|null }} [opt]
  * @returns {string|null}
  */
-function reviewWaitReason(o, { now = Date.now(), resolved = [], spinMin = SPIN_FALLBACK_MIN, busy = null, reviewRows = null } = {}) {
+function reviewWaitReason(o, { now = Date.now(), resolved = [], spinMin = SPIN_FALLBACK_MIN, busy = null, reviewRows = null, ttlMin } = {}) {
   if (!o || !reviewHolder(o) || heldInReview(o, now)) return null;
   if (busy?.has?.(o.id)) return null;
   // A live round (fix round 3, H1) or a started reviewer that has not answered (SLOT-FREE-2): worked on, the slot stays.
-  if (roundLive(o, { now, spinMin }) || reviewersRun(o, now, reviewRows)) return null;
+  if (roundLive(o, { now, spinMin, ttlMin }) || reviewersRun(o, now, reviewRows)) return null;
   // The shared open-block reader (base.js openBlockOf; a task has at most one open block, monitor.js openBlock).
   const b = openBlockOf(o);
   // Fix round 3 addendum (owner's external review): ANY open block sets the task aside (gate-red, gate-broken,
