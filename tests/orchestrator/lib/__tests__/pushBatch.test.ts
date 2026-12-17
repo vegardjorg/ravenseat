@@ -485,6 +485,35 @@ describe('the push guard hook', { concurrent: true, timeout: 240_000 }, () => {
     p.g(['reset', '-q', '--hard', 'HEAD~1']);
     expect((await p.hook('git push origin main', { agent_type: 'track' }))?.permissionDecision).toBe('deny');
   }, 240_000);
+  // PUSH-CHAT-1: the owner's own "push" in the chat stands in for the owner-mode question, and only for it.
+  it('push.chatWord: the owner\'s chat "push" skips the owner question with one line; a forced push, another branch, "push?" or off still ask or deny', async () => {
+    const p = project({ minTasks: 0, ownerAsk: true });
+    p.queueMerge('A-1');
+    const transcript = path.join(p.root, 'session.jsonl');
+    const ownerRow = (text: string) =>
+      JSON.stringify({ type: 'user', origin: { kind: 'human' }, uuid: `u-${text}`, timestamp: new Date(Date.now() - 5 * 60_000).toISOString(), message: { role: 'user', content: text } });
+    fs.writeFileSync(transcript, `${ownerRow('push')}\n`);
+    const withWord = { transcript_path: transcript };
+    // A forced push and another branch keep their own deny or ask, with the word in the chat.
+    expect((await p.hook('git push --force origin main', withWord))?.permissionDecision).toBe('deny');
+    expect(['ask', 'deny']).toContain((await p.hook('git push origin feat/x', withWord))?.permissionDecision);
+    // The plain push of the base: no question, the line as context.
+    const h = await p.hook('git push origin main', withWord);
+    expect(h?.permissionDecision).toBeUndefined();
+    expect(h?.additionalContext).toMatch(/^I pushed on your chat word "push" \(.+ UTC\) by default \(push\.chatWord on\)\. To change it: .*settings set push\.chatWord off \(every push asks again\)\.$/);
+    // No transcript: the owner question as before.
+    expect((await p.hook('git push origin main'))?.permissionDecisionReason).toMatch(/push\.mode is owner: .*Your chat "push" did not count: no chat transcript/);
+    // A question in the chat: asked.
+    const q = project({ minTasks: 0, ownerAsk: true });
+    q.queueMerge('A-1');
+    fs.writeFileSync(transcript, `${ownerRow('push?')}\n`);
+    expect((await q.hook('git push origin main', withWord))?.permissionDecision).toBe('ask');
+    // push.chatWord off: every push asks again.
+    const off = project({ minTasks: 0, ownerAsk: true, chatWord: false });
+    off.queueMerge('A-1');
+    fs.writeFileSync(transcript, `${ownerRow('push')}\n`);
+    expect((await off.hook('git push origin main', withWord))?.permissionDecisionReason).toMatch(/^push-guard: push\.mode is owner: .*\(push\.ownerAsk\)\.$/);
+  }, 240_000);
   it('asks on a red base at the tip even above the threshold and with minTasks 0', async () => {
     const p = project({ minTasks: 0 }, { red: true });
     p.queueMerge('A-1');

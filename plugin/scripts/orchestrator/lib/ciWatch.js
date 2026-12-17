@@ -82,6 +82,32 @@ function ciWatchSetup(cfg = {}) {
   };
 }
 
+/**
+ * PUSH-CHAT-1 (owner 16.12: the chat word "should be valid until ci green"): where CI stands on the tips one owner push
+ * word pushed (lib/pushBatch.js chatWordCheck), from what the CI watch already records; no gh call, no wait.
+ *   green    a green entry in the CI file (lib/baseHealth.js CI_FILE, `ciState`) or a green ciWatch row in the time log
+ *            (`ciRows`) names one of the tips: the word is spent.
+ *   red      the CI file's open red, or the newest ciWatch row for the tips, is red on one of them.
+ *   pending  nothing recorded yet, the CI watch is on and the last push of the word is within its time limit.
+ *   unknown  anything else (watch off, past its limit): the push asks (fail closed).
+ * Pure.
+ * @param {{ tips: string[], ciState?: object|null, ciRows?: object[], cfg?: object, lastPushAt?: string, now?: number }} x
+ * @returns {'green'|'red'|'pending'|'unknown'}
+ */
+function chatWordCi({ tips, ciState = null, ciRows = [], cfg = {}, lastPushAt, now = Date.now() }) {
+  const set = new Set((Array.isArray(tips) ? tips : []).filter((t) => typeof t === 'string' && t));
+  if (!set.size) return 'unknown';
+  const entries = [ciState?.current, ...(Array.isArray(ciState?.history) ? ciState.history : [])].filter(isObject);
+  const rows = (Array.isArray(ciRows) ? ciRows : []).filter((r) => isObject(r) && r.event === 'ciWatch' && set.has(r.sha));
+  if (entries.some((e) => e.status === 'green' && set.has(e.sha)) || rows.some((r) => r.verdict === 'green')) return 'green';
+  const current = isObject(ciState?.current) ? ciState.current : null;
+  if ((current?.status === 'red' && set.has(current.sha)) || rows[rows.length - 1]?.verdict === 'check') return 'red';
+  const setup = ciWatchSetup(cfg);
+  const since = now - Date.parse(lastPushAt ?? '');
+  if (setup.enabled && Number.isFinite(since) && since >= 0 && since <= setup.timeoutMin * 60_000) return 'pending';
+  return 'unknown';
+}
+
 /** The problems in the ciWatch keys of config().push, for `ravenseat doctor` (texts, empty when valid). */
 function setupProblems(push) {
   if (!isObject(push)) return [];
@@ -385,6 +411,7 @@ module.exports = {
   WATCH_FIELDS,
   preferBatchGreen,
   ciWatchSetup,
+  chatWordCi,
   setupProblems,
   ciProofSetup,
   runListArgs,
