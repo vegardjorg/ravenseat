@@ -1,1 +1,1 @@
-Fixed: an owner call that reuses an owner line already spent on a protected grant no longer opens a permission dialog; it is refused with one batched `decide --apply-recommended` call to run instead.
+Fixed: an owner call that reuses an owner line already spent on a protected grant no longer opens a permission dialog; it is refused with the next step to take (one batched `decide --apply-recommended` for question answers, a new owner line for a file grant).
