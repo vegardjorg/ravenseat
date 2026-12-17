@@ -1794,7 +1794,11 @@ export function autoReentryStep(queue, { heldIds = new Set(), scratch = '<scratc
     const st = AU.readState(folder);
     if (!(st ?? []).some((e) => e?.kind === RAR.KIND && e.status === 'done' && e.attempt)) return none;
   }
-  if ((deps?.fromTrack ?? fromTrackWorktree)()) return none;
+  // cicd-RV38: a track worktree writes no state. The real check stays written out (tests/guards/
+  // pulseTrackWorktreeGuard.test.mjs reads this step's source for it); a test double may answer in its place.
+  if (typeof deps?.fromTrack === 'function') {
+    if (deps.fromTrack()) return none;
+  } else if (fromTrackWorktree()) return none;
   const entry = path.join(HERE, 'ravenseat.mjs');
   const d = {
     busy: busyIds,
