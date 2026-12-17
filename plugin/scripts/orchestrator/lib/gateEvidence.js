@@ -2013,11 +2013,10 @@ const baseName = (w) => String(w ?? '').replace(/\\/g, '/').split('/').pop().toL
 /** Do these words write a file: a redirect to a file (not 2>&1 or a null device) or a search option that runs or writes? */
 function wordsWrite(words) {
   const t = words.map(unquotedPart).join(' ');
-  if (/(?:^|\s)(?:--pre|--output|--open-files-in-pager)(?:=|\s|$)|(?:^|\s)-[A-Za-z]*O/.test(t)) return true;
-  const re = />>?(?!&)\s*(\S*)/g;
-  let m;
-  while ((m = re.exec(t))) if (!/^(?:\/dev\/null|nul|\$null)$/i.test(m[1])) return true;
-  return false;
+  if (/(?:^|\s)(?:--pre|--output|--open-files-in-pager|--ext-diff|--textconv)(?:=|\s|$)|(?:^|\s)-[A-Za-z]*O/.test(t)) return true;
+  // Fix round 2 (sec M1): one fail-closed rule. Only 2>&1 and a redirect to the null device are no write; any other
+  // redirect form (>&file, &>, >|, 2>file, a > left over) keeps the words.
+  return />/.test(t.replace(/(?:^|\s)\d?>>?\s*(?:\/dev\/null|nul|\$null)(?=\s|$)|(?:^|\s)2>&1(?=\s|$)/gi, ' '));
 }
 
 function textArgsOf(words) {
@@ -2025,13 +2024,18 @@ function textArgsOf(words) {
   while (k < words.length && /^[A-Za-z_]\w*=/.test(words[k])) k++;
   const cmd = baseName(words[k]);
   let sub = null;
+  let gitConfig = false;
   if (cmd === 'git') {
     let j = k + 1;
-    while (j < words.length && words[j].startsWith('-')) j += /^-[Cc]$/.test(words[j]) ? 2 : 1;
+    while (j < words.length && words[j].startsWith('-')) {
+      if (/^(?:-c|--config-env)(?:=|$)/.test(words[j])) gitConfig = true;
+      j += /^-[Cc]$/.test(words[j]) ? 2 : 1;
+    }
     sub = (words[j] ?? '').toLowerCase();
   }
   const search = SEARCH_WORDS.has(cmd) || (cmd === 'git' && (sub === 'grep' || sub === 'log'));
-  if (search) return wordsWrite(words) ? words : null;
+  // Fix round 2 (sec M1): a search is skipped only without an env prefix (NAME=) or git -c, which can run a program.
+  if (search) return k > 0 || gitConfig || wordsWrite(words) ? words : null;
   const names = words.map(baseName);
   const cli = new RegExp(`^(?:${CLI_PATTERN}|queue)$`);
   const gitMessage = cmd === 'git' && /^(?:commit|tag|merge|stash)$/.test(sub);
@@ -2043,7 +2047,10 @@ function textArgsOf(words) {
         ? CLI_TEXT_FLAG
         : null;
   if (!flag) return words;
-  const safe = (v) => v !== undefined && !/[<>]/.test(unquotedPart(v)) && !v.replace(/["']/g, '').startsWith('-');
+  // Fix round 2 (sec M2): a value is hidden only when it is one plain word or one quoted span with no backslash and no
+  // quote inside; anything else stays and is checked.
+  const safe = (v) =>
+    v !== undefined && /^(?:"[^"\\']*"|'[^'"\\]*'|[^"'\\]*)$/.test(v) && !/[<>]/.test(unquotedPart(v)) && !v.replace(/["']/g, '').startsWith('-');
   const out = [];
   for (let j = 0; j < words.length; j++) {
     const x = words[j];

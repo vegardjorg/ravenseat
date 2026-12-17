@@ -1332,9 +1332,11 @@ function isTargetedRun(words, maxFiles) {
   const at = list.findIndex((w) => /(^|[\\/])vitest(\.[cm]?js)?$/i.test(w));
   if (at < 0 || list[at + 1] !== 'run') return false;
   // AUD-B3-6 (log review 17.12, 22 refusals): the value of a vitest flag (-t <name>, --root <dir>) is no test file. As
-  // its own argv word heavy quotes it (cli/heavy.mjs shellWord), so | ; & < > ( ) in it are text; $ ` " never are.
+  // its own argv word heavy quotes it (cli/heavy.mjs shellWord), so | ; & < > ( ) in it are text. Fix round 2 (sec M2):
+  // a quote, backslash, $, backtick or % anywhere in the word as given (before the quote strip above) can end or expand
+  // that quoting in cmd.exe, so such a value makes no targeted run.
   const isValue = (k) => argv && k > at + 1 && VALUE_FLAG.test(list[k - 1]);
-  if (list.some((w, k) => (isValue(k) ? /[`$"]/.test(w) : CHAIN.test(w)))) return false;
+  if (list.some((w, k) => (isValue(k) ? /[`$"'\\%]/.test(String(words[k])) : CHAIN.test(w)))) return false;
   if (!list.slice(0, at).every((w) => LAUNCHER.test(w))) return false;
   let files = 0;
   for (let k = at + 2; k < list.length; k++) {

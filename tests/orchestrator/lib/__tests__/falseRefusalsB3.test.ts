@@ -23,7 +23,7 @@ describe('AUD-B3-6 (B18): the owner record guard reads the temp folder, tar -t a
   const repo = path.resolve('/work/repo');
   const data = join(repo, 'scripts', '.queue');
   const tmp = path.resolve('/tmp-fake');
-  const where = { transcript, folderOf: () => data, cwd: repo, tmp };
+  const where = { transcript, folderOf: () => data, cwd: repo, tmp, env: { TMP: tmp, TEMP: tmp } };
   const decision = (command: string, x: object = where) => AA.ownerRecordShellFinding(command, x)?.decision ?? null;
 
   it.each([
@@ -61,6 +61,13 @@ describe('AUD-B3-6 (B18): the owner record guard reads the temp folder, tar -t a
     ['a tar that lists and runs a program', 'tar -t --to-command="rm x" -f "$A"'],
     ['a tar with a compress program', 'tar -tI "sh -c x" -f "$A"'],
     ['Set-Content through its alias', 'sc "$F" x'],
+    // Fix round 2 (sec M3): the line changes the variable, or the path steps out of the temp folder.
+    ['printf -v sets the variable', 'printf -v TMP "%s" /home/fake-user/.claude; rm -rf "$TMP/projects"'],
+    ['unset TMP', 'unset TMP; rm -rf "$TMP/projects"'],
+    ['read TMP', 'read TMP < f; rm -rf "$TMP/projects"'],
+    ['for TMP in', 'for TMP in /home/fake-user/.claude; do rm -rf "$TMP/projects"; done'],
+    ['export TMP', 'export TMP; rm -rf "$TMP/x"'],
+    ['a .. step out of the temp folder', 'rm -rf "$TMP/../.claude/x"'],
   ])('still asks: %s', (_why, command) => {
     expect(decision(command), command).toBe('ask');
   });
@@ -68,6 +75,12 @@ describe('AUD-B3-6 (B18): the owner record guard reads the temp folder, tar -t a
   it('a write under the temp folder still asks when the temp folder holds the transcript folder', () => {
     expect(decision('rm -rf "$TMP/c--work-repo"', { ...where, tmp: path.resolve('/home/fake-user/.claude/projects') })).toBe('ask');
     expect(decision('rm -rf "$TMP"', { ...where, tmp: path.resolve('/home/fake-user/.claude') })).toBe('ask');
+  });
+
+  it('$TMP is the temp folder only when the environment sets it', () => {
+    expect(decision('rm -f "$TMP/x.log"', { ...where, env: {} })).toBe('ask');
+    expect(decision('rm -f "$TEMP/x.log"', { ...where, env: { TMP: tmp } })).toBe('ask');
+    expect(decision('rm -f "$TMP/x.log"', { ...where, env: { TMP: tmp } })).toBeNull();
   });
 
   it('git clean asks when the folder it cleans holds the transcript folder', () => {
@@ -90,6 +103,11 @@ describe('AUD-B3-6 (log review 17.12): a targeted heavy run reads the value of a
     expect(t(['npx vitest run tests/a.test.ts -t a|b'])).toBe(false);
     expect(t(['npx', 'vitest', 'run', 'tests/a.test.ts', 'x|y'])).toBe(false);
     expect(t(['npx', 'vitest', 'run', '-t', 'x', 'tests'])).toBe(false);
+    // Fix round 2 (sec M2): a quote, backslash or % in the value can end heavy's "..." quoting in cmd.exe.
+    expect(t(['npx', 'vitest', 'run', '-t', '"&calc&"', 'tests/a.test.ts'])).toBe(false);
+    expect(t(['npx', 'vitest', 'run', '-t', 'a\\" & calc & \\"', 'tests/a.test.ts'])).toBe(false);
+    expect(t(['npx', 'vitest', 'run', '-t', "it's", 'tests/a.test.ts'])).toBe(false);
+    expect(t(['npx', 'vitest', 'run', '-t', '%PATH%', 'tests/a.test.ts'])).toBe(false);
   });
 });
 
@@ -138,6 +156,8 @@ describe('AUD-B3-6 (B19): a queue step is the command run, not text in quotes', 
     'git commit -m "a; ravenseat resume X" -- a.js',
     'echo done ravenseat merge',
     'ravenseat finding "ravenseat approve is slow"',
+    'echo then ravenseat-ish text',
+    'git log --grep "do ravenseat fill"',
   ])('no step: %s', (command) => {
     expect(isQueueStep(command), command).toBeNull();
   });
@@ -153,6 +173,23 @@ describe('AUD-B3-6 (B19): a queue step is the command run, not text in quotes', 
     ['& "C:\\p\\ravenseat.cmd" wait', 'wait'],
     ['bash -c "ravenseat fill"', 'fill'],
     ['git commit -m "x" -- a.js && ravenseat merge A', 'merge'],
+    // Fix round 2 (tests M1, sec L1): the launchers and then/do.
+    ['env ravenseat fill', 'fill'],
+    ['env QUEUE_X=1 ravenseat start A', 'start'],
+    ['command ravenseat merge A', 'merge'],
+    ['time ravenseat receive A', 'receive'],
+    ['timeout 600 ravenseat wait', 'wait'],
+    ['nohup ravenseat fill', 'fill'],
+    ['exec ravenseat fill', 'fill'],
+    ['npx -y ravenseat approve A', 'approve'],
+    ['pnpm exec ravenseat triage', 'triage'],
+    ['sudo ravenseat fill', 'fill'],
+    ['sudo env nohup ravenseat fill', 'fill'],
+    ['node ravenseat.mjs fill', 'fill'],
+    ['if true; then ravenseat fill; fi', 'fill'],
+    ['while true; do ravenseat wait; done', 'wait'],
+    ['cmd /c ravenseat fill', 'fill'],
+    ['cmd.exe /c "ravenseat fill"', 'fill'],
   ])('a step: %s', (command, step) => {
     expect(isQueueStep(command), command).toBe(step);
   });

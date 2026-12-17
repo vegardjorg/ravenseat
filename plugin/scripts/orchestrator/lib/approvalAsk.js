@@ -3437,7 +3437,7 @@ function tarLists(args) {
  * other run-time part, read as the temp folder (`tmp`) plus the rest; null when the line sets that variable itself or
  * the word is anything else (it stays unread; $TMPDIR too, which HF2-OWNER B3a pins as a variable that asks).
  */
-function tempWord(word, { tmp, line }) {
+function tempWord(word, { tmp, line, env = process.env }) {
   if (!word.unread || !tmp) return null;
   const m = /^\$(?:\{(TMP|TEMP)\}|(TMP|TEMP)(?![\w}]))(.*)$/.exec(word.text) ?? /^\$env:(TMP|TEMP)()(?!\w)(.*)$/i.exec(word.text);
   if (!m) return null;
@@ -3445,7 +3445,14 @@ function tempWord(word, { tmp, line }) {
   const rest = m[3];
   if (rest && !/^[/\\]/.test(rest)) return null;
   if (/[$`%]/.test(rest)) return null;
-  if (new RegExp(`(?:^|[^\\w])${name}\\s*=`, 'i').test(String(line ?? ''))) return null;
+  // Fix round 2 (sec M3): only a variable the environment really sets, never a `..` step out of it, and never on a
+  // line that names the variable any other way than reading it ($TMP, ${TMP}, $env:TMP): an assignment, printf -v,
+  // read, for … in, unset or export can change what it holds.
+  if (!env?.[name] || /(?:^|[/\\])\.\.(?:[/\\]|$)/.test(rest)) return null;
+  const text = String(line ?? '');
+  if (new RegExp(`(?:^|[^\\w])${name}\\s*=`, 'i').test(text)) return null;
+  const bare = text.replace(new RegExp(`\\$(?:\\{${name}\\}|env:${name}|${name})(?!\\w)`, 'gi'), '');
+  if (new RegExp(`(?:^|[^\\w.$])${name}(?![\\w.])`).test(bare)) return null;
   return { text: `${tmp}${rest}`, unread: false };
 }
 
@@ -3673,7 +3680,7 @@ function shellWriteReach(text, ctx, depth = 0) {
  * (shellWriteReach), then a wide text match (a mark named by a redirect, or with a writing command). Limit: a path
  * built at run time is not seen (plugin/docs/redteam.md RT-41).
  */
-function ownerRecordShellFinding(command, { transcript = null, folderOf = null, cwd = null, platform = process.platform, tmp = undefined } = {}) {
+function ownerRecordShellFinding(command, { transcript = null, folderOf = null, cwd = null, platform = process.platform, tmp = undefined, env = process.env } = {}) {
   const text = String(command ?? '');
   if (!text) return null;
   const path = require('node:path');
@@ -3691,6 +3698,7 @@ function ownerRecordShellFinding(command, { transcript = null, folderOf = null, 
       platform,
       tmp: typeof temp === 'string' && temp ? temp : null,
       line: text,
+      env,
     });
   } catch {
     structural = 'from the shell in a form the guard could not read'; // error-ignored: unreadable, so it asks (fail closed)

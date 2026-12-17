@@ -206,6 +206,8 @@ describe('tamperReason', () => {
       'ravenseat heavy --now -- npx vitest run -t "gate-evidence"',
       'ravenseat finding "x" --detail "the git-surface baseline"',
       'Select-String -Pattern "gate-evidence" -Path a.js',
+      'grep -n gate-evidence a.js > /dev/null',
+      'git log --oneline --grep "gate-evidence" 2>&1',
     ])
       expect(GE.tamperReason(ok), ok).toBeNull();
   });
@@ -225,6 +227,19 @@ describe('tamperReason', () => {
       ['ravenseat gates --precheck --detail "--evidence"', /without --evidence/],
       ['cat scripts/.queue/gate-evidence.json', /only by the orchestrator/],
       ['grep "unclosed gate-evidence', /only by the orchestrator/],
+      // Fix round 2 (sec M1, tests L2): every redirect form but the null device keeps a search; an env prefix, git -c
+      // and --ext-diff/--textconv (they run a program) too.
+      ['grep x a.js >&scripts/.queue/gate-evidence.json', /only by the orchestrator/],
+      ['grep x a.js &>gate-evidence.json', /only by the orchestrator/],
+      ['grep x a.js >|gate-evidence.json', /only by the orchestrator/],
+      ['grep x a.js 2>gate-evidence.json', /only by the orchestrator/],
+      ['GREP_COLOR=1 grep gate-evidence a.js', /only by the orchestrator/],
+      ['git -c core.pager="tee gate-evidence.json" log', /only by the orchestrator/],
+      ['git log --ext-diff -p -- gate-evidence.json', /only by the orchestrator/],
+      ['git log --textconv -p -- gate-evidence.json', /only by the orchestrator/],
+      // Fix round 2 (sec M2): a text value with a backslash or a quote inside stays and is checked.
+      ['git commit -m "a\\" > gate-evidence.json \\"" -- x.js', /only by the orchestrator/],
+      ["ravenseat finding x --detail \"it's gate-evidence\"", /only by the orchestrator/],
     ] as const)
       expect(GE.tamperReason(bad), bad).toMatch(why);
   });

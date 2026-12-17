@@ -137,7 +137,13 @@ function ownerPending(jsonlText, { now = Date.now() } = {}) {
 // assignments, sudo, npx or node and its flags, as a bare word or a path), and quoted text is read as text first
 // (unquoted), so `git commit -m "fix ravenseat merge bug"` and `grep "ravenseat start"` are no steps. A quoted span that
 // is the program path (it ends in the name) or the script of sh -c / pwsh -Command stays.
-const STEP = /(?:^|[;&|(\n])\s*(?:[A-Za-z_]\w*=\S*\s+)*(?:sudo\s+)?(?:npx\s+|node(?:\.exe)?(?:\s+-\S+)*\s+)?(?:["']?[^\s"';&|()]*[\\/])?(?:ravenseat(?:\.mjs|\.cmd)?|queue\.mjs)["']?\s+(fill|start|merge|receive|resume|approve|triage|batch\s+pack|wait)\b/;
+// Fix round 2 (tests M1, sec L1): command position is a line start, a separator or then/do, followed by any run of
+// env assignments and launchers (env, command, time, timeout N, nohup, exec, sudo, npx [-y], pnpm exec, node with its
+// flags, cmd /c).
+const LAUNCHER = String.raw`(?:[A-Za-z_]\w*=\S*|env|command|time|nohup|exec|sudo|timeout\s+\S+|npx(?:\s+-y)?|pnpm\s+exec|node(?:\.exe)?(?:\s+-\S+)*|cmd(?:\.exe)?\s+\/c)\s+`;
+const STEP_HEAD = String.raw`(?:^|[;&|(\n]|\b(?:then|do)\s)\s*(?:${LAUNCHER})*`;
+const STEP_PROGRAM = /(?:["']?[^\s"';&|()]*[\\/])?(?:ravenseat(?:\.mjs|\.cmd)?|queue\.mjs)["']?\s+(fill|start|merge|receive|resume|approve|triage|batch\s+pack|wait)\b/;
+const STEP = new RegExp(STEP_HEAD + STEP_PROGRAM.source);
 const PROGRAM_END = /(?:^|[\\/])(?:ravenseat(?:\.mjs|\.cmd)?|queue\.mjs)$/;
 function unquotedText(command) {
   return command.replace(/"(?:[^"\\]|\\.)*"|'[^']*'/g, (span) => {
