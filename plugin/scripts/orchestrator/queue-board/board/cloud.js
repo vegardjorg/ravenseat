@@ -33,18 +33,24 @@ async function copyText(text, ok) {
   }
 }
 
-/** The help text in the Cloud view. The base branch comes from queue.config.json (baseBranch). */
+/**
+ * The help line in the Cloud view (UXD-5: one line, was four sentences). The base branch comes from queue.config.json
+ * (baseBranch); "Completed in cloud" and `ravenseat cloud setup` explain themselves where they are.
+ */
 const cloudHelp = () =>
-  'Copy a command and run it in a terminal in the project folder. It starts a cloud session, which counts against ' +
-  `your plan's usage limits. The cloud sees only what is pushed to ${t.data?.baseBranch ?? 'main'}. ` +
-  'When ravenseat cloud check says it has finished, press "Completed in cloud". The gates then run here, at receive and merge. ' +
-  'What it needs: ravenseat cloud setup.';
+  `Run a copied command in the project folder: the cloud session sees only what is pushed to ${t.data?.baseBranch ?? 'main'} and counts against your plan's usage limits.`;
+
+/**
+ * A task id in the Cloud view (UXD-5): a link to the task (board/checks.js checksTaskLink, which opens the panel for a
+ * task the board has and follows the link for one it does not).
+ */
+const cloudTaskId = (id) => el('span', { class: 'cloud-id' }, checksTaskLink(id));
 
 function cloudRow(id, title, ...extra) {
   return el(
     'li',
     { class: 'cloud-row' },
-    el('span', { class: 'cloud-id', text: id }),
+    cloudTaskId(id),
     el('span', { class: 'cloud-name', text: title ?? '' }),
     ...extra,
   );
@@ -57,7 +63,8 @@ function drawCloudQueue() {
     el(
       'section',
       { class: 'cloud-del' },
-      el('h2', { class: 'cloud-title', text: title }),
+      // h3 under the view's h2 "Cloud" (UXD-5).
+      el('h3', { class: 'cloud-title', text: title }),
       content,
     );
 
@@ -131,7 +138,23 @@ function drawCloudQueue() {
     el(
       'div',
       { class: 'cloud-view' },
-      el('p', { class: 'cloud-help', text: cloudHelp() }),
+      // UXD-5: a heading, a Refresh (a fresh read of the bundles now, not at the next 15 s poll) and the one help line.
+      el(
+        'div',
+        { class: 'checks-head cloud-head' },
+        el('h2', { class: 'decide-heading', text: 'Cloud' }),
+        el('button', {
+          type: 'button',
+          class: 'button button-outline',
+          text: fetchingCloud ? 'Refreshing …' : 'Refresh',
+          disabled: fetchingCloud,
+          onclick: () => {
+            getCloudQueue();
+            draw();
+          },
+        }),
+        el('p', { class: 'cloud-help checks-note', text: cloudHelp() }),
+      ),
       chunk(`In cloud now (${inCloud.length}${sessions})`, inProgress),
       chunk(`Ready bundles (${d?.bundles.length ?? 0})`, bundles),
     ),
