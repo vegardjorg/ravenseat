@@ -209,7 +209,7 @@ describe('the top: the markup in the top', () => {
     // They live in the gear now: the help button above the settings tabs, the theme choice in the Chat and board tab (B8).
     // SU-1: "Show only what I changed" (changedList) is the alternative to the tabs, right after the head; SU-2: so are
     // the search hits, all three drawn by settingsBody.
-    expect(js).toMatch(/helpSection\(\),\s*registryHead\(d\),\s*settingsBody\(d\),/);
+    expect(js).toMatch(/settingsHelpButton\(\),[\s\S]{0,400}?registryHead\(d\),\s*settingsBody\(d\),/);
     expect(js).toMatch(/function settingsBody\(d\) \{[\s\S]{0,600}?settingsTabs\(now\)/);
     expect(js).toMatch(/theme: \{\s*draw: \(\) => \{\s*const s = themeSection\(\);/);
   });
@@ -228,7 +228,7 @@ describe('the top: the markup in the top', () => {
     expect(order[0]).toBeLessThan(order[1]);
     expect(order[1]).toBeLessThan(order[2]);
     // B8: the mascot choice is the last thing in Settings, while loading and as the last part of the last tab.
-    expect(js).toMatch(/themeSection\(\),\s*mascotSection\(\),\s*\);/);
+    expect(js).toMatch(/themeSection\(\),\s*mascotRow\(\),\s*\);/);
     expect(js).toMatch(/'cat:cloud', 'mascot'\],?\s*\}/);
     expect(js).toMatch(/QueueMascotView\?\.newState\(t\.data\)/);
     const mascot = readFileSync(join(folder, 'mascot.js'), 'utf8');
