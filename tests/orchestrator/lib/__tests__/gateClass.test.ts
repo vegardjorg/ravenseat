@@ -24,8 +24,12 @@ describe('gatesForTask', () => {
     expect(GC.line(p)).toBe('class K: gates.byClass.K');
   });
 
-  it('a K task touching a protected path gets D+, and the rule is named', () => {
-    const p = GC.gatesForTask({ class: 'K' }, ['src/a.ts', 'plugin/scripts/orchestrator/gates.mjs'], { gates, protectedPaths: PROTECTED });
+  it('a K task touching a protected path gets D+ under gates.raisePaths true, and the rule is named', () => {
+    // Test changes (SEC-EASE-2): a protected path raises only with gates.raisePaths true (the old behaviour); by default
+    // only the floor raises, so the same diff keeps the K list.
+    const files = ['src/a.ts', 'plugin/scripts/orchestrator/gates.mjs'];
+    expect(GC.gatesForTask({ class: 'K' }, files, { gates, protectedPaths: PROTECTED })).toMatchObject({ cls: 'K', rule: null });
+    const p = GC.gatesForTask({ class: 'K' }, files, { gates: { ...gates, raisePaths: true }, protectedPaths: PROTECTED });
     expect(p).toMatchObject({ asked: 'K', cls: 'D+', commands: BY['D+'], from: 'gates.byClass.D+' });
     expect(p.rule).toContain('plugin/scripts/orchestrator/gates.mjs');
     expect(GC.line(p)).toMatch(/^class K raised to D\+ by protected path plugin\/scripts\/orchestrator\/gates\.mjs/);
@@ -49,7 +53,8 @@ describe('gatesForTask', () => {
   });
 
   it('a raise with no D+ entry runs gates.quick', () => {
-    const p = GC.gatesForTask({ class: 'K' }, ['package.json'], { gates: { quick: QUICK, byClass: { K: ['npm run lint'] } }, protectedPaths: PROTECTED });
+    // Test changes (SEC-EASE-2): raised by the floor (CLAUDE.md), since package.json no longer raises by default.
+    const p = GC.gatesForTask({ class: 'K' }, ['CLAUDE.md'], { gates: { quick: QUICK, byClass: { K: ['npm run lint'] } }, protectedPaths: PROTECTED });
     expect(p).toMatchObject({ cls: 'D+', commands: QUICK, from: 'gates.quick' });
   });
 
@@ -71,8 +76,13 @@ describe('gatesForTask', () => {
     expect(hook.rule).toContain('gates.raisePaths entry plugin/scripts/orchestrator/hook-*.mjs');
     expect(GC.gatesForTask({ class: 'K' }, ['plugin/scripts/orchestrator/lib/writeGuard.js'], { gates: g, protectedPaths: PROTECTED }).cls).toBe('D+');
     expect(GC.gatesForTask({ class: 'K' }, ['queue.config.json'], { gates: g, protectedPaths: PROTECTED }).cls).toBe('D+');
-    // Without raisePaths (null) the old list counts.
-    expect(GC.gatesForTask({ class: 'K' }, ['plugin/scripts/orchestrator/cli/board.mjs'], { gates: { ...gates, raisePaths: null }, protectedPaths: PROTECTED }).cls).toBe('D+');
+    // Test changes (SEC-EASE-2): without raisePaths (null) only the floor raises; raisePaths true restores the old list.
+    const board = ['plugin/scripts/orchestrator/cli/board.mjs'];
+    expect(GC.gatesForTask({ class: 'K' }, board, { gates: { ...gates, raisePaths: null }, protectedPaths: PROTECTED }).cls).toBe('K');
+    expect(GC.gatesForTask({ class: 'K' }, ['CLAUDE.md'], { gates: { ...gates, raisePaths: null }, protectedPaths: PROTECTED }).rule).toBe(
+      'protected path CLAUDE.md (the core floor entry CLAUDE.md)',
+    );
+    expect(GC.gatesForTask({ class: 'K' }, board, { gates: { ...gates, raisePaths: true }, protectedPaths: PROTECTED }).cls).toBe('D+');
   });
 });
 
@@ -94,7 +104,8 @@ describe('probeFor, planBudget, planEstimate and overBudget (TEST-EFF-2)', () =>
   });
 
   it('a raised track probes the D+ list; quoted program paths match word for word', () => {
-    const raised = GC.gatesForTask({ class: 'K' }, ['package.json'], { gates, protectedPaths: PROTECTED });
+    // Test changes (SEC-EASE-2): raised by a floor path, since package.json no longer raises by default.
+    const raised = GC.gatesForTask({ class: 'K' }, ['queue.config.json'], { gates, protectedPaths: PROTECTED });
     expect(GC.probeFor(raised, 'npm test --list', gates).command).toBe('npm test --list');
     const q = 'node "C:/a b/tc.cjs"';
     const g2 = { quick: [`${q} --gate`], byClass: { K: [`${q} --gate --unit-only`] } };

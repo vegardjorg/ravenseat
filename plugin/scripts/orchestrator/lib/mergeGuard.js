@@ -10,6 +10,8 @@
 // The rule:
 //   - STOP: the diff touches a protected path (config().protectedPaths) that is not in the task's owned_files or
 //     shared_patch. `--allow-guard` overrides; merge-track.mjs logs it in the time log (event "guard-overridden").
+//     SEC-EASE-2: only on the stop floor (inStopFloor); any other protected path is a WARNING (mergeGuard.stopAll true
+//     restores the stop on every protected path).
 //   - WARNING: other files outside owned_files + shared_patch (ownership drift). Migrations in the task's migr_block
 //     count as owned. If the task has no ownership at all, no drift warning: nothing was promised, so nothing drifted.
 //     Those files come back as `unlisted`, so a queue task without owned_files still shows what its merge changes.
@@ -74,7 +76,35 @@ const CORE_PROTECTED = [
   '**/.gemini/',
 ];
 
-/** The default list (STANDARD.protectedPaths), read lazily so this module stays pure for the tests. */
+// SEC-EASE-2 (owner 17.12, Q-SEC-EASE): the merge STOPS only for the stop floor: CORE_PROTECTED (.claude/, CLAUDE.md,
+// the git hook files, the queue config and scripts) plus MERGE_STOP_EXTRA (.github/workflows/ and .npmrc: they can send
+// secrets or packages off the machine). The extras stop whether or not the project's protectedPaths lists them. The
+// other agent tools' instruction files (AGENT_STEER below) stop too while the project's list holds them. Every
+// other protected path the task does not own merges with a WARNING line (guardWarned). mergeGuard.stopAll true in
+// queue.config.json restores the old stop on every protected path. A dependency file still stops while dependencyFiles
+// is "stop" (its own setting).
+const MERGE_STOP_EXTRA = Object.freeze(['.github/workflows/', '.npmrc']);
+
+// The CLAUDE.md and .claude/ of other agent tools (TTM-3 defaults): instruction files and configs that steer an agent
+// or start a program in its next session (.mcp.json starts MCP servers in Claude Code). They stop like the floor while
+// they are in the project's protectedPaths; a project that removed them on purpose (EX-S5: its product is AGENTS.md
+// files) gets neither stop nor warning, as before.
+const AGENT_STEER = Object.freeze([
+  'AGENTS.md',
+  '.agents/',
+  '**/.agents/',
+  '.cursor/',
+  '**/.cursor/',
+  '.codex/',
+  '.github/copilot-instructions.md',
+  '.mcp.json',
+]);
+
+/** Is the path on the merge stop floor (CORE_PROTECTED or MERGE_STOP_EXTRA)? A protected path there always stops. */
+function inStopFloor(p) {
+  return inList(p, [...CORE_PROTECTED, ...MERGE_STOP_EXTRA]);
+}
+
 /** Protected paths that only warn (mergeGuard.warnOnly): test folders. The floor (CORE_PROTECTED) still stops. */
 const WARN_ONLY = Object.freeze(['**/__tests__/']);
 
@@ -385,6 +415,9 @@ function autoOwnsNewTest(p, ownedFiles, newTestFiles = NEW_TEST_FILES) {
  *   the floor in guardWarned instead (a warning, no stop). Friction: the stop needs --allow-guard per merge; warn is the
  *   off switch, a weakened guard doctor names. The floor (CORE_PROTECTED) and the migration rule stop in both modes: the
  *   floor carries the switches themselves, so a track can never merge a change to them on a warning.
+ *   SEC-EASE-2: under "stop" only the stop floor (inStopFloor: CORE_PROTECTED plus .github/workflows/ and .npmrc) and a
+ *   dependency file (dependencyFiles not "warn") stop; any other protected path goes in guardWarned. stopAll
+ *   (config().mergeGuard.stopAll === true) restores the stop on every protected path.
  *   newTestFiles: the OWN-2 patterns (default NEW_TEST_FILES; the parameter is for tests). An added file (status A) that matches, is off the floor and would otherwise drift goes in autoOwned when the
  *   task's owned_files hold at least one non-test entry (isTestEntry). A task that owns only tests gets no allowance.
  * @returns {{ violations: { path: string, reason: string }[], drift: string[], unlisted: string[], warned: string[],
@@ -400,6 +433,7 @@ function assessGuard({
   allowGuard = false,
   dependencyFiles = 'stop',
   mode = 'stop',
+  stopAll = false,
   warnOnly = WARN_ONLY,
   newTestFiles = NEW_TEST_FILES,
 }) {
@@ -426,13 +460,21 @@ function assessGuard({
       seen.add(p);
       if (isOwned(p)) return;
       if (dependencyFiles === 'warn' && isProtected(p, protectedPaths) && isDependencyFile(p)) warned.push(p);
-      else if (isProtected(p, protectedPaths)) {
+      else if (isProtected(p, protectedPaths) || inStopFloor(p)) {
         let reason = "protected path, not in the task's owned_files/shared_patch";
         if (move && e.status === 'R')
           reason += i === 1 ? ` (renamed from ${e.paths[0]})` : ` (renamed to ${e.paths[1]})`;
         // REVIEW-PILE 11.12: a test file under a protected folder (warnOnly, default **/__tests__/) is a warning, not a
         // stop: in this repo the whole product is protected, and a track that had to touch one test stopped at merge.
-        const soft = (mode === 'warn' || inList(p, warnOnly || [])) && !isProtected(p, []);
+        // SEC-EASE-2: off the stop floor every protected path warns, unless stopAll (mergeGuard.stopAll) or a dependency
+        // file under dependencyFiles "stop".
+        const hard =
+          inStopFloor(p) ||
+          (inList(p, AGENT_STEER) && isProtected(p, protectedPaths)) ||
+          (dependencyFiles !== 'warn' && isDependencyFile(p));
+        const soft = !hard && (mode === 'warn' || !stopAll || inList(p, warnOnly || []));
+        if (soft && !stopAll && mode !== 'warn' && !inList(p, warnOnly || []))
+          reason += ', outside the merge stop floor: a warning (mergeGuard.stopAll true makes it a stop)';
         (soft ? guardWarned : violations).push({ path: p, reason });
       } else if (!migrBlock && (protectedPaths || []).length > 0 && isMigrationPath(p, migrations)) {
         // A migration changes a database, so it never goes in with an ordinary task. An empty list turns the guard off.
@@ -605,7 +647,53 @@ function ownershipPulseLines(tips, tasks, filesOf) {
   return lines;
 }
 
+// ---- SEC-EASE-2: review stops at merge that only warn (owner 17.12) ------------------------------------------------
+// The merge stops on an open HIGH finding only. A chosen reviewer with no (or no parsed) FINDINGS line, and open M or L
+// review items, merge with one WARNING line; the items stay open on the task and are listed. The callers
+// (cli/merge/mergeChecks.mjs, cli/merge.mjs, cli/merge/mergeSteps.mjs, cli/taskEdit.mjs) ask these two before they stop.
+// review.missingStop true and reviewItems.stopAll true restore the old stops. Pure.
+
+/**
+ * The warning line when the review gate (lib/reviewItems.js reviewGate/mergeGate) fails only on missing reports, or null
+ * when it passes or must stop: a HIGH, a stale review (commits after it), no readable receive time (fail closed), or
+ * review.missingStop true.
+ * @param {{ missing?: string[], high?: object[], stale?: object|null, noSince?: boolean } | null} gate
+ * @param {object} [config]
+ */
+function reviewGateSoft(gate, config = {}) {
+  if (config?.review?.missingStop === true || !gate) return null;
+  const missing = Array.isArray(gate.missing) ? gate.missing : [];
+  if (!missing.length || (gate.high ?? []).length || gate.stale || gate.noSince) return null;
+  return (
+    `WARNING review: no FINDINGS report after the last receive from ${missing.join(', ')}; merged on a warning ` +
+    '(an open high finding still stops; review.missingStop true in queue.config.json makes this a stop).'
+  );
+}
+
+/**
+ * The warning line when a task's open review items hold no HIGH (only M, L or unparsed ones), or null when none is
+ * open, one is a HIGH (the stop stays), or reviewItems.stopAll is true (every open item stops, as before).
+ * @param {{ id?: string, review_items?: object[] } | null} task
+ * @param {object} [config]
+ */
+function reviewItemsSoft(task, config = {}) {
+  const open = (Array.isArray(task?.review_items) ? task.review_items : []).filter((x) => x?.status === 'open');
+  if (!open.length || config?.reviewItems?.stopAll === true) return null;
+  if (open.some((x) => String(x?.severity ?? '').toUpperCase() === 'H')) return null;
+  const keys = open.map((x) => String(x?.key ?? '?'));
+  return (
+    `WARNING review items: ${task?.id ?? '?'} has ${open.length} open review item(s) with no high finding ` +
+    `(${keys.slice(0, 10).join(', ')}${keys.length > 10 ? ', ...' : ''}); not a stop, they stay open on the task ` +
+    '(reviewItems.stopAll true in queue.config.json makes them a stop).'
+  );
+}
+
 module.exports = {
+  MERGE_STOP_EXTRA,
+  AGENT_STEER,
+  inStopFloor,
+  reviewGateSoft,
+  reviewItemsSoft,
   WARN_ONLY,
   NEW_TEST_FILES,
   autoOwnsNewTest,

@@ -16,7 +16,8 @@
 //     on the item with the time. `--done "<what>"` (FR-92) closes one made outside git (a target git does not track, a
 //     dashboard, by hand) as done with ref OUTSIDE_GIT and the text as its note, no commit.
 // The setting wiring.stop (default true) turns the stop off; then done passes with open items, says so (offLine), and
-// the registry reports it as a weakened guard (lib/settingsRegistry.js).
+// the registry reports it as a weakened guard (lib/settingsRegistry.js). SEC-EASE-2: done waits only when wiring.mode is
+// "stop" as well (doneStopOn); by default done passes with a warning and the items stay open and listed.
 //
 // The report is written by an agent, so everything in it is untrusted DATA: nothing in a WIRE line is ever run, the
 // file must be a plain relative path inside the repo, the description is one line of printable text with a length cap,
@@ -179,6 +180,15 @@ function stopOn(config) {
   return config?.mode !== 'lite';
 }
 
+/**
+ * SEC-EASE-2 (owner 17.12): does `done` wait for the open items? Only when stopOn holds AND wiring.mode is "stop" (the
+ * old behaviour). Otherwise done passes with the items open and says so (offLine); they stay listed, and stopOn still
+ * decides that merge tracks them and applies the exact-text ones (lib/wiringApply.js).
+ */
+function doneStopOn(config) {
+  return stopOn(config) && config?.wiring?.mode === 'stop';
+}
+
 /** One item as a short line: id, file (or why it has none) and the description. */
 function itemLine(x) {
   const where = x.file ?? `(no valid file: ${x.invalid ?? 'unknown'})`;
@@ -219,7 +229,7 @@ function offLine(o, cli = 'ravenseat') {
   const open = openItems(o);
   if (!open.length) return null;
   return (
-    `WIRING STOP OFF (wiring.stop false in queue.config.json): ${o.id} is done with ${open.length} open wiring item(s): ` +
+    `WIRING STOP OFF (a warning; wiring.stop true with wiring.mode "stop" in queue.config.json makes done wait): ${o.id} is done with ${open.length} open wiring item(s): ` +
     `${open.map((x) => `${x.id} ${x.file ?? '(no file)'}`).join(', ')}. They stay open on the task; ${cli} wiring ${o.id} lists them.`
   );
 }
@@ -315,6 +325,7 @@ module.exports = {
   mergeItems,
   openItems,
   stopOn,
+  doneStopOn,
   refusalLines,
   offLine,
   closeCommands,

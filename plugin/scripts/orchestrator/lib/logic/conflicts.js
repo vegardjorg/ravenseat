@@ -118,9 +118,10 @@ function sharedPatchCollides(opts = {}) {
 // ---- Soft lock (LOCK-SOFT-1, owner 15.12) ---------------------------------------------------------------------
 // Tasks merge one at a time, and the second merge syncs the base in a staging copy, so two tasks that own the same
 // ordinary file can run at once: the overlap is a NOTE (SOFT LOCK), not a block. A HARD lock (the old block) stays for
-// the files where a hand merge is costly or unsafe: migrations, protected paths (the merge guard's list plus CLAUDE*.md
-// and README.md; program source in a protected code folder is soft, LOCK-SOFT-3 below), hotspots, and the config list `locks.hard` (ratchet and budget files, dependency and lock files,
-// generated files). `locks.mode: "hard"` is the off switch (every overlap blocks, as before); a config without the
+// the files where a hand merge is costly or unsafe: migrations, CLAUDE*.md and README.md, hotspots, and the config list
+// `locks.hard` (ratchet and budget files, dependency and lock files,
+// generated files). A protected path is soft (SEC-EASE-2; `locks.protectedHard: true` makes it hard again, with the
+// LOCK-SOFT-3 rule below). `locks.mode: "hard"` is the off switch (every overlap blocks, as before); a config without the
 // `locks` key is soft (LOCK-SOFT-2, see locksMode). DB objects (owner_db),
 // shared patches and hotspot_patch are always hard: they are handled below the file loop and never soft.
 
@@ -213,8 +214,8 @@ function hardLocks(c = cfg()) {
 }
 
 /**
- * Is a path hard-locked: a migration, a protected path (not program source in a protected code folder, LOCK-SOFT-3), a
- * hotspot, CLAUDE*.md/README.md or a `locks.hard` entry? A
+ * Is a path hard-locked: a migration, a hotspot, CLAUDE*.md/README.md or a `locks.hard` entry? A protected path is
+ * soft since SEC-EASE-2 (locks.protectedHard true: hard again unless program source in a protected code folder). A
  * folder entry ("docs/") is judged on its own name, so a folder that is itself covered (a migrations folder, a protected
  * folder) is hard; the caller treats a folder-to-folder overlap as hard anyway.
  * @param {string} p
@@ -226,7 +227,10 @@ function isHardPath(p, c = cfg()) {
   const path = norm(p);
   if (G.isMigrationPath(path, c?.migrations ?? null)) return true;
   const protectedList = Array.isArray(c?.protectedPaths) ? c.protectedPaths : require('../queueConfig.js').STANDARD.protectedPaths;
-  if (G.isProtected(path, protectedList) && !isProtectedSource(path, protectedList)) return true;
+  // SEC-EASE-2 (owner 17.12): a protected path is a soft lock like any other file (protection decides who may merge a
+  // change, lib/mergeGuard.js, not who may work on it at once). locks.protectedHard true restores the hard lock on
+  // protected paths (LOCK-SOFT-3 rule: protected program source in a code folder still soft).
+  if (c?.locks?.protectedHard === true && G.isProtected(path, protectedList) && !isProtectedSource(path, protectedList)) return true;
   if (G.inList(path, HARD_FLOOR)) return true;
   if (H.isHotspot(path, H.hotspotsOf(c))) return true;
   return G.inList(path, hardLocks(c));

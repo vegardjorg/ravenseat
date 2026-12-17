@@ -7,9 +7,9 @@
 // without it. gates --full, the base gate and pre-push never read byClass.
 //
 // The safety valve: a track whose changed files (the real git diff of its branch against the base, never owned_files)
-// touch a protected path (lib/mergeGuard.js: CORE_PROTECTED plus protectedPaths; guards, hooks, the orchestrator
-// scripts with the merge lock, gates and store, the queue config) gets the D+ entry (or gates.quick without one),
-// whatever its class says. So does a track whose changed files git could not list. The rule that raised it is named.
+// touch the core floor (lib/mergeGuard.js CORE_PROTECTED: .claude/, CLAUDE.md, git hooks, the queue config and
+// scripts) or a gates.raisePaths entry gets the D+ entry (or gates.quick without one), whatever its class says.
+// SEC-EASE-2: the rest of protectedPaths no longer raises; gates.raisePaths true restores that. So does a track whose changed files git could not list. The rule that raised it is named.
 //
 // TEST-EFF-2: receive's probe is the class's own test command with --list (probeFor), and its estimate is held against
 // the class's time budget (planBudget, overBudget); see the block above module.exports.
@@ -68,9 +68,13 @@ function gatesForTask(task, changedFiles, { gates, protectedPaths, migrations = 
   if (!byClassOn(gates)) return { asked, cls: asked, commands: commandsOf(gates?.quick), from: 'gates.quick', rule: null };
   let cls = asked;
   let rule = null;
-  // RAISE-1: gates.raisePaths, when a list, replaces protectedPaths as the raise list (the floor still counts).
-  const raise = Array.isArray(gates?.raisePaths) ? gates.raisePaths : protectedPaths;
-  const field = Array.isArray(gates?.raisePaths) ? 'gates.raisePaths' : 'protectedPaths';
+  // RAISE-1: gates.raisePaths, when a list, is the raise list (the floor still counts). SEC-EASE-2 (owner 17.12): without
+  // a list only the floor (CORE_PROTECTED) raises, so a protected path no longer puts redteam into a receive gate;
+  // gates.raisePaths true restores the old raise on every protected path (protectedPaths).
+  const list = Array.isArray(gates?.raisePaths);
+  const old = gates?.raisePaths === true;
+  const raise = list ? gates.raisePaths : old ? protectedPaths : [];
+  const field = list ? 'gates.raisePaths' : old ? 'protectedPaths' : 'the core floor';
   if (asked !== RAISED) {
     if (!Array.isArray(changedFiles)) rule = 'the changed files are not known (git diff against the base failed)';
     else {

@@ -22,13 +22,16 @@ const task = { id: 'A-1', owned_files: ['src/a.ts', 'src/own/'], shared_patch: [
 const warn = (o: Record<string, unknown>) => WW.assessTrackWrite({ task, protectedPaths: ['.github/', 'vitest.config.*', 'package.json'], ...o });
 
 describe('what warns', () => {
-  it('a protected path the task does not own warns; an owned one does not', () => {
-    const w = warn({ rel: 'vitest.config.ts', before: 'x', after: 'y' });
+  it('a stop-floor path the task does not own warns; an owned one does not', () => {
+    // Test changes (SEC-EASE-2): the merge stops only on the stop floor (.claude/, CLAUDE.md, git hooks,
+    // .github/workflows/, .npmrc), so the write warning follows it; vitest.config.ts only warns at merge now.
+    const w = warn({ rel: '.npmrc', before: 'x', after: 'y' });
     expect(w).toHaveLength(1);
     expect(w[0].kind).toBe('protected');
     expect(w[0].text).toContain('merge guard');
     expect(warn({ rel: '.github/workflows/ci.yml', before: null, after: 'y' })[0].kind).toBe('protected');
-    expect(warn({ rel: 'vitest.config.ts', before: 'x', after: 'y', task: { ...task, owned_files: ['vitest.config.ts'] } })).toEqual([]);
+    expect(warn({ rel: 'vitest.config.ts', before: 'x', after: 'y' })).toEqual([]);
+    expect(warn({ rel: '.npmrc', before: 'x', after: 'y', task: { ...task, owned_files: ['.npmrc'] } })).toEqual([]);
     expect(warn({ rel: 'src/a.ts', before: 'x', after: 'y' })).toEqual([]);
   });
 
@@ -115,10 +118,11 @@ describe('the hook', () => {
 
   it('a track writing a protected path it does not own gets a warning, once; never a denial', () => {
     const p = project();
-    const out = p.run('track', 'vitest.config.ts');
+    // Test changes (SEC-EASE-2): a stop-floor path (.npmrc); vitest.config.ts no longer stops a merge.
+    const out = p.run('track', '.npmrc');
     expect(out.hookSpecificOutput.permissionDecision).toBeUndefined();
-    expect(out.hookSpecificOutput.additionalContext).toContain('vitest.config.ts');
-    expect(p.run('track', 'vitest.config.ts')).toBeNull();
+    expect(out.hookSpecificOutput.additionalContext).toContain('.npmrc');
+    expect(p.run('track', '.npmrc')).toBeNull();
     expect(p.run('track', 'src/a.ts')).toBeNull();
   });
 
