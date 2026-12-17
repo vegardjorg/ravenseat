@@ -237,11 +237,14 @@ describe('vitest.config.mjs loads with the pool and string globs only (TEST-EFF-
     ].join('\n');
     const env = { ...process.env };
     delete env.CI;
+    // TESTRAM-1 fix round 1: the memory cap off in the child and here, so two live free-memory reads never differ.
+    env.RAVENSEAT_TEST_LOAD = 'off';
     const r = spawnSync(process.execPath, ['--input-type=module', '-e', code], { cwd: root, env, encoding: 'utf8', timeout: 60_000 });
     expect(r.status, r.stderr).toBe(0);
     const out = JSON.parse(r.stdout.trim().split('\n').at(-1));
     expect(out).toMatchObject({ bad: [], nested: false, maxWorkers: LOCAL_MAX_WORKERS, n: 3 });
     expect(out.forks).toBe(poolFor({ argv: [], env }).forks);
+    expect(out.forks).toBe(Math.max(1, Math.min(E2E_LOCAL_FORKS, resolveWorkers(LOCAL_MAX_WORKERS))));
   });
 
   // PHASE-EXCLUDE (review 13.12): vitest gives --exclude to the root config only, so the projects listed the file anyway.
