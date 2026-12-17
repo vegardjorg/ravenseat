@@ -25,6 +25,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - `ravenseat xreview pack --scratchpad <dir> <id>` reads the task id, no longer the folder, when the flag comes first.
 - `catalog propose --from-answer` finds an owner answer that the archive pass moved to queue-archive.json.
 - The track start map now reads long missions stored as files, checks every moved reference, shows tests for scripts and default-only modules, and finds multi-line export lists and `.js` imports of TypeScript files.
+- Track agents may run `ravenseat test <id> <files>` as their instructions say, and `draft-result` keeps the threat model, self-review and red-first sections in track-result.md
 
 ### Hardened
 - Add and edit refuse a dependency on a parked task (or a chain to one) unless --reason says why, the fill diagnosis names such waits as blockers, and park lists the tasks that now wait on it.
