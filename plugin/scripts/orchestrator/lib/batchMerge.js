@@ -91,7 +91,14 @@ const subjectFor = (branch, into = 'main') =>
  * @param {{ branch: string, issue?: object|null }} c the task's branch and its stored issue link
  */
 function messageFor(c, { into = 'main', originRepo = null, config = {} } = {}) {
-  const subject = subjectFor(c.branch, into);
+  // GITFLOW-2: git.commitStyle conventional gives "<type>(<area>): <title> (<id>)" for a task with a title; a squash
+  // (c.squash, merge.strategy squash) gives the task's own subject and the Queue-Tip trailer. Plain merge: as before.
+  const conventional = commitStyleOf(config) === 'conventional' && c?.id && c?.title;
+  const subject = conventional
+    ? conventionalSubject(c)
+    : c?.squash
+      ? squashSubject(c)
+      : subjectFor(c.branch, into);
   let message = subject;
   if (c?.issue) {
     try {
@@ -101,7 +108,155 @@ function messageFor(c, { into = 'main', originRepo = null, config = {} } = {}) {
     }
   }
   // GIT-SIGN-1: commits.trailers (e.g. Signed-off-by) on ravenseat's merge commit, after the Refs trailer.
-  return require('./pushBatch.js').withTaskTrailer(require('./commitSign.js').withTrailers(message, config), c?.id);
+  const out = require('./pushBatch.js').withTaskTrailer(require('./commitSign.js').withTrailers(message, config), c?.id);
+  return c?.squash ? withTipTrailer(out, c.tip) : out;
+}
+
+// ---- GITFLOW-2: merge.strategy and git.commitStyle ------------------------------------------------------------------
+// WHY: a repo with GitHub's "Require linear history" refuses the queue's two-parent merge commits, and many teams want
+// one commit per task; a repo with commitlint, semantic-release or release-please refuses a subject that is not
+// conventional. Both are opt-in; the defaults (merge, plain) keep every message and every parent exactly as before.
+// A squash commit has one parent, so "is the track tip in the base" (git merge-base --is-ancestor) is no longer true;
+// the commit carries "Queue-Tip: <the squashed tip>" beside Queue-Task, and squashedInto answers from that trailer.
+
+/** The trailer that names the track tip a squash commit holds (the squash counterpart of the second parent). */
+const TIP_TRAILER_KEY = 'Queue-Tip';
+const SHA = /^[0-9a-f]{40,64}$/;
+/** The conventional types this writes (commitlint's config-conventional type-enum holds all three). */
+const CONVENTIONAL_TYPES = Object.freeze(['feat', 'fix', 'chore']);
+/** The longest subject this writes (commitlint's default header-max-length is 100; 72 fits git's one-line views). */
+const SUBJECT_MAX = 72;
+
+/** merge.strategy: 'squash' only when set so; anything else (unset, a typo) is the default 'merge'. Pure. */
+const mergeStrategyOf = (cfg) => (cfg?.merge?.strategy === 'squash' ? 'squash' : 'merge');
+/** git.commitStyle: 'conventional' only when set so; anything else is the default 'plain'. Pure. */
+const commitStyleOf = (cfg) => (cfg?.git?.commitStyle === 'conventional' ? 'conventional' : 'plain');
+
+/** A documentation-only path: Markdown, reStructuredText or AsciiDoc, or anything under docs/. Pure. */
+const isDocPath = (p) => {
+  const n = norm(p);
+  return /^docs\//i.test(n) || /\.(md|mdx|markdown|rst|adoc)$/i.test(n);
+};
+
+/**
+ * The conventional type of a task: fix for a bug (task kind/type "bug", a title that starts with "fix", or a "Fixed:"
+ * line in its changelog fragment), chore when every changed file is documentation, feat otherwise. Pure.
+ * @param {{ title?: string, kind?: string, type?: string, files?: string[], fragment?: string|(() => string|null) }} c
+ */
+function conventionalType(c) {
+  const frag = typeof c?.fragment === 'function' ? c.fragment() : c?.fragment;
+  const bug = [c?.kind, c?.type].some((v) => String(v ?? '').toLowerCase() === 'bug');
+  if (bug || /^\s*fix(e[sd])?\b/i.test(String(c?.title ?? '')) || /^\s*Fixed:/m.test(String(frag ?? ''))) return 'fix';
+  const files = Array.isArray(c?.files) ? c.files.filter(Boolean) : [];
+  if (files.length && files.every(isDocPath)) return 'chore';
+  return 'feat';
+}
+
+/** The scope: the task's feature, else its domain, else its project, as lower-case words joined by "-"; '' when none. Pure. */
+function conventionalArea(c) {
+  for (const v of [c?.feature, c?.domain, c?.project]) {
+    const s = String(v ?? '')
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '');
+    if (s) return s.slice(0, 24).replace(/-+$/, '');
+  }
+  return '';
+}
+
+/**
+ * The title as a commit subject: one line, no trailing full stop, a leading "Word" lower-cased, cut so
+ * `head + title + tail` fits `max`. Pure. The case rule mirrors commitlint's sentence-case test (the first
+ * space-separated word, its first letter upper and the rest lower): a first word that is one capital letter ("A", "I"),
+ * a capital with no other capitals after it ("Add", "A,"), or a capital then lower case is lower-cased; an acronym
+ * with more capitals ("API", "CI", "I/O") stays, since commitlint does not read it as sentence case.
+ */
+function subjectTitle(title, room) {
+  let t = String(title ?? '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/[.\s]+$/, '');
+  const word = t.split(' ')[0];
+  if (/^[A-Z][a-z]/.test(t) || (/^[A-Z]/.test(word) && word.slice(1) === word.slice(1).toLowerCase())) t = t[0].toLowerCase() + t.slice(1);
+  if (t.length > room) t = t.slice(0, Math.max(room, 1)).replace(/[\s,;:.-]+$/, '');
+  return t || 'update';
+}
+
+/**
+ * GITFLOW-2: "<type>(<area>): <title> (<id>)", at most SUBJECT_MAX characters (the title is cut, the id is kept);
+ * without an area "<type>: <title> (<id>)". Passes commitlint's config-conventional header rules. Pure.
+ * @param {{ id: string, title: string, feature?: string, domain?: string, project?: string, files?: string[], fragment?: any }} c
+ */
+function conventionalSubject(c) {
+  const area = conventionalArea(c);
+  const head = `${conventionalType(c)}${area ? `(${area})` : ''}: `;
+  const tail = c?.id ? ` (${c.id})` : '';
+  return `${head}${subjectTitle(c?.title, SUBJECT_MAX - head.length - tail.length)}${tail}`;
+}
+
+/** The plain subject of a squash commit: "<title> (<id>)" (cut to SUBJECT_MAX), else "Squash branch '<branch>'". Pure. */
+function squashSubject(c) {
+  if (!c?.title) return `Squash branch '${c?.branch ?? ''}'`;
+  const tail = c?.id ? ` (${c.id})` : '';
+  const t = String(c.title).replace(/\s+/g, ' ').trim();
+  const room = SUBJECT_MAX - tail.length;
+  return `${t.length > room ? t.slice(0, room).trimEnd() : t}${tail}`;
+}
+
+/** The message with "Queue-Tip: <tip>" in its trailer block (added once; a tip that is no full sha adds nothing). Pure. */
+function withTipTrailer(message, tip) {
+  const text = String(message ?? '').replace(/\s+$/, '');
+  if (!SHA.test(String(tip ?? ''))) return text;
+  const line = `${TIP_TRAILER_KEY}: ${tip}`;
+  const para = text.split(/\n\s*\n/);
+  const last = para.length > 1 ? para[para.length - 1] : '';
+  if (last.split('\n').includes(line)) return text;
+  const isTrailers = last && last.split('\n').every((l) => /^[A-Za-z0-9-]+:[ \t]*\S/.test(l));
+  return `${text}${isTrailers ? '\n' : '\n\n'}${line}`;
+}
+
+/** The Queue-Tip value of a full commit message's closing trailer block, or null. Pure. */
+function squashTipOf(message) {
+  const para = String(message ?? '').replace(/\s+$/, '').split(/\r?\n[ \t]*\r?\n/);
+  if (para.length < 2) return null;
+  for (const l of para[para.length - 1].split(/\r?\n/)) {
+    const m = /^Queue-Tip:[ \t]*([0-9a-f]{40,64})[ \t]*$/i.exec(l.trim());
+    if (m) return m[1].toLowerCase();
+  }
+  return null;
+}
+
+/**
+ * GITFLOW-2: does `ref`'s first-parent line hold a squash commit of `tip` (one parent, the Queue-Tip trailer = tip)?
+ * Only with merge.strategy squash (the default never trusts a trailer for ancestry). `read(args)` runs git and gives
+ * its stdout, or null on a failure (cli/context.mjs git). Fail closed: anything unreadable is false.
+ */
+function squashedInto(read, tip, ref, cfg) {
+  let k = cfg;
+  if (k === undefined) {
+    try {
+      k = require('./queueConfig.js').config();
+    } catch {
+      return false; // error-ignored: no config, no squash, the ancestry answer stands
+    }
+  }
+  if (mergeStrategyOf(k) !== 'squash' || !SHA.test(String(tip ?? '')) || !ref) return false;
+  const out = read(['log', '--first-parent', '-n', '1', '--fixed-strings', `--grep=${TIP_TRAILER_KEY}: ${tip}`, '--format=%H%x00%P%x00%B', String(ref)]);
+  return squashTipAt(out) === tip;
+}
+
+/** The tip of one `%H%x00%P%x00%B` record when the commit has exactly one parent and carries Queue-Tip, else null. Pure. */
+function squashTipAt(out) {
+  const [sha, parents, body] = String(out ?? '').split('\0');
+  if (!SHA.test(String(sha ?? '').trim())) return null;
+  if (String(parents ?? '').trim().split(/\s+/).filter(Boolean).length !== 1) return null;
+  return squashTipOf(body);
+}
+
+/** GITFLOW-2: the tip the commit `sha` squashed (one parent, Queue-Tip), or null. `read` as in squashedInto. */
+function squashCommitTip(read, sha) {
+  if (!sha) return null;
+  return squashTipAt(read(['log', '-1', '--format=%H%x00%P%x00%B', String(sha)]));
 }
 
 /**
@@ -442,7 +597,10 @@ function pack(x) {
 /** HF-4: how many start points pack() tries at most (each is one trial merge per candidate). */
 const PACK_STARTS = 6;
 
-function packFrom({ git, base, candidates, maxSize = DEFAULTS.maxSize, unionFiles = DEFAULTS.unionFiles, into = 'main', message }) {
+function packFrom({ git, base, candidates, maxSize = DEFAULTS.maxSize, unionFiles = DEFAULTS.unionFiles, into = 'main', message, strategy = 'merge' }) {
+  // GITFLOW-2: merge.strategy squash writes each task as one commit with one parent (the chain) and the Queue-Tip
+  // trailer; the default keeps the two-parent merge commit.
+  const squash = strategy === 'squash';
   let head = base;
   const chain = [];
   const waiting = [];
@@ -466,7 +624,9 @@ function packFrom({ git, base, candidates, maxSize = DEFAULTS.maxSize, unionFile
       waiting.push({ id: c.id, reason: `the trial merge failed: ${m.error}` });
       continue;
     }
-    const subject = message ? message(c) : subjectFor(c.branch, into);
+    // GITFLOW-2: the changelog fragment and the files feed a conventional subject's type; read only when asked.
+    const mc = { ...c, fragment: () => fragmentText(git, c.tip, c.id), ...(squash ? { squash: true } : {}) };
+    const subject = message ? message(mc) : squash ? messageFor(mc, { into }) : subjectFor(c.branch, into);
     // P1-4 (review 13.12): the task's own changelog fragment folded into CHANGELOG.md in its merge commit, as the solo merge does.
     const f = foldFragment(git, { tree: m.tree, tip: c.tip, id: c.id });
     // WIRE-BATCH-1: the task's exact-text wiring made on its merge tree, so the batch gate tests it and the merge commit
@@ -476,7 +636,9 @@ function packFrom({ git, base, candidates, maxSize = DEFAULTS.maxSize, unionFile
       waiting.push({ id: c.id, reason: `its wiring could not be applied on the batch (${w.error}); merge it solo`, wiring: true });
       continue;
     }
-    const r = git(['commit-tree', w?.tree ?? f.tree ?? m.tree, '-p', head, '-p', c.tip, '-F', '-'], { input: `${subject}\n` });
+    const parents = squash ? ['-p', head] : ['-p', head, '-p', c.tip];
+    const text = squash ? withTipTrailer(subject, c.tip) : subject;
+    const r = git(['commit-tree', w?.tree ?? f.tree ?? m.tree, ...parents, '-F', '-'], { input: `${text}\n` });
     const commit = r.out.trim();
     if (r.code !== 0 || !/^[0-9a-f]{40,64}$/.test(commit)) {
       waiting.push({ id: c.id, reason: `the merge commit could not be written: ${(r.err || '').trim().split('\n')[0]}` });
@@ -497,6 +659,13 @@ function packFrom({ git, base, candidates, maxSize = DEFAULTS.maxSize, unionFile
  * or a CHANGELOG.md that is no regular file, leaves the tree as it is with a NOT FOLDED line.
  * @returns {{ tree: string|null, line: string|null }} tree null: unchanged
  */
+/** GITFLOW-2: the text of the task's changelog fragment at `tip` (changelog.d/<id>.md), or null. */
+function fragmentText(git, tip, id) {
+  if (!id || !tip) return null;
+  const r = git(['show', `${tip}:changelog.d/${id}.md`]);
+  return r?.code === 0 ? String(r.out ?? '') : null;
+}
+
 function foldFragment(git, { tree, tip, id }) {
   const CF = require('./changelogFrag.js');
   const none = { tree: null, line: null };
@@ -873,7 +1042,7 @@ function findCulprit({ base, chain, failing = [], filesRed = null, gateRed, file
  * @returns {{ landed: object[], tip: string|null, waiting: object[], culprits: object[], gateRuns: number, fileRuns: number,
  *   stop: string|null }}
  */
-function runBatch({ git, base, into = 'main', candidates, setup = setupOf({}), gate, filesRun = null, filesOf = () => [], log = () => {}, message, baseGreen = false }) {
+function runBatch({ git, base, into = 'main', candidates, setup = setupOf({}), gate, filesRun = null, filesOf = () => [], log = () => {}, message, baseGreen = false, strategy = 'merge' }) {
   let pool = [...(candidates ?? [])];
   let baseKnownGreen = Boolean(baseGreen);
   const culprits = [];
@@ -882,7 +1051,7 @@ function runBatch({ git, base, into = 'main', candidates, setup = setupOf({}), g
   let fileRuns = 0;
   const baseMemo = new Map(); // BISECT-BASE-1: one base check per batch
   for (let round = 1; round <= setup.maxRounds; round++) {
-    const packed = pack({ git, base, candidates: pool, maxSize: setup.maxSize, unionFiles: setup.unionFiles, into, message });
+    const packed = pack({ git, base, candidates: pool, maxSize: setup.maxSize, unionFiles: setup.unionFiles, into, message, strategy });
     // The tasks that wait for the next batch: those of this packing (a culprit's absence can free a conflict).
     waiting = packed.waiting;
     const ids = packed.chain.map((c) => c.id);
@@ -1945,6 +2114,19 @@ module.exports = {
   setupOf,
   subjectFor,
   messageFor,
+  TIP_TRAILER_KEY,
+  CONVENTIONAL_TYPES,
+  SUBJECT_MAX,
+  mergeStrategyOf,
+  commitStyleOf,
+  conventionalType,
+  conventionalArea,
+  conventionalSubject,
+  squashSubject,
+  withTipTrailer,
+  squashTipOf,
+  squashedInto,
+  squashCommitTip,
   eligibility,
   parseMergeTree,
   isUnionFile,

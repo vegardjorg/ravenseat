@@ -46,6 +46,12 @@
 // leaves the main tree in the middle of a merge (review 2026-11-11, V2). An older git keeps the old way (with a note):
 // the merge is then left in place for such a file.
 //
+// SQUASH (GITFLOW-2, merge.strategy "squash", opt-in): `git merge --squash <sha>`, the same conflict handling and
+// checks, then ONE commit with one parent (the base before), the task's subject and the Queue-Task and Queue-Tip
+// trailers; the repo's commit hooks run on it. A conflict by hand, a failed check or a refused commit undoes the squash
+// (git reset --merge), so the base never moves. git.commitStyle "conventional" gives "<type>(<area>): <title> (<id>)"
+// for a merge or a squash (lib/batchMerge.js conventionalSubject). The defaults (merge, plain) are as before.
+//
 // AFTER a successful merge the track worktree is cleaned up (cleanup-worktree.mjs: the links are removed as links, then
 // `git worktree remove` without --force). The branch is kept here (`ravenseat merge` deletes a merged queue branch at the very end). The cleanup is best effort: it never turns a successful merge
 // into exit ≠ 0, and locked, dirty or unmerged worktrees are left alone.
@@ -785,17 +791,49 @@ function resolveOne(file, stages, current) {
 // A task linked to a GitHub issue (GH-2) gets a local "Refs: #12" trailer on the merge commit, never "Closes": the
 // issue stays open until someone closes it on GitHub. issues.refsTrailer false leaves it out. The repo part comes from
 // the stored link and the origin remote, never from issue text (lib/issueLink.js withRefs). No queue: no trailer.
+// GITFLOW-2: merge.strategy squash (one commit, one parent, the Queue-Tip trailer) and git.commitStyle conventional
+// ("<type>(<area>): <title> (<id>)") are opt-in; with the defaults the message is exactly as before.
+const SQUASH = BM.mergeStrategyOf(K) === 'squash';
+const CONVENTIONAL = BM.commitStyleOf(K) === 'conventional';
+/** The task's fields a conventional or squash subject reads (title, area, files, changelog fragment). */
+const subjectFields = (task, id) => {
+  if (!SQUASH && !CONVENTIONAL) return {};
+  const files = gitOk('diff', '--name-only', '--no-renames', `HEAD...${TIP}`);
+  return {
+    id: task?.id ?? id ?? undefined,
+    title: task?.title ?? null,
+    feature: task?.feature ?? null,
+    domain: task?.domain ?? null,
+    project: task?.project ?? null,
+    kind: task?.kind ?? null,
+    type: task?.type ?? null,
+    files: files.status === 0 ? files.stdout.split(/\r?\n/).filter(Boolean) : [],
+    fragment: () => {
+      const r = id ? gitOk('show', `${TIP}:changelog.d/${id}.md`) : null;
+      return r?.status === 0 ? r.stdout : null;
+    },
+    ...(SQUASH ? { squash: true, tip: TIP } : {}),
+  };
+};
 const mergeSubject = (() => {
   try {
     const { dataFolder } = require('./lib/queueConfig.js');
     const tasks = JSON.parse(fs.readFileSync(path.join(dataFolder(), 'queue.json'), 'utf8')).tasks || [];
     const id = require('./lib/mergeGuard.js').taskIdFromBranch(branch, K.branchPrefix);
     const task = tasks.find((o) => o.branch === branch) ?? (id ? tasks.find((o) => o.id === id) : null);
-    if (!task?.issue) return mergeMessage(now);
+    const extra = subjectFields(task, id);
+    if (!task?.issue) return SQUASH || CONVENTIONAL ? BM.messageFor({ branch, ...extra }, { into: now, config: K }) : mergeMessage(now);
     const IL = require('./lib/issueLink.js');
     const origin = IL.originRepo(require('./lib/repoVisibility.js').remoteUrlOf(process.cwd(), K.remote ?? 'origin'));
-    return BM.messageFor({ branch, issue: task.issue }, { into: now, originRepo: origin, config: K });
+    return BM.messageFor({ branch, issue: task.issue, ...extra }, { into: now, originRepo: origin, config: K });
   } catch {
+    try {
+      // No queue here (a wave track or a test): the subject from the branch's task id alone.
+      const id = require('./lib/mergeGuard.js').taskIdFromBranch(branch, K.branchPrefix);
+      if (SQUASH || CONVENTIONAL) return BM.messageFor({ branch, ...subjectFields(null, id) }, { into: now, config: K });
+    } catch {
+      // error-ignored: the plain subject below
+    }
     return mergeMessage(now);
   }
 })();
@@ -809,9 +847,31 @@ const mergeMessageWithTask = (() => {
     return mergeSubject;
   }
 })();
-const m = commitOk('the merge commit', 'merge', '--no-ff', '-m', mergeMessageWithTask, TIP);
+// GITFLOW-2: a squash stages the tip's changes without a commit (git merge --squash never commits); the one commit with
+// the task's message is written at the end, so a refusal anywhere before it puts the checkout back (squashUndo).
+const m = SQUASH
+  ? gitOk('merge', '--squash', TIP)
+  : commitOk('the merge commit', 'merge', '--no-ff', '-m', mergeMessageWithTask, TIP);
 const conflicts = git('diff', '--name-only', '--diff-filter=U').split('\n').filter(Boolean);
+/**
+ * GITFLOW-2: undo a squash that will not be committed: the index and the files it staged back to HEAD (git reset
+ * --merge keeps the user's own unstaged work; there is no MERGE_HEAD, so git merge --abort cannot), and the
+ * SQUASH_MSG file removed. Then the stop, with what to do. The base branch never moved: a squash commits nothing before.
+ */
+function squashUndo(why, next) {
+  const r = gitOk('reset', '--merge');
+  try {
+    const p = gitOk('rev-parse', '--git-path', 'SQUASH_MSG');
+    if (p.status === 0 && p.stdout.trim()) fs.rmSync(path.resolve(p.stdout.trim()), { force: true });
+  } catch {
+    // error-ignored: a leftover SQUASH_MSG only pre-fills the next hand commit's message
+  }
+  const back = r.status === 0 ? `${now} is unchanged at ${HEAD_BEFORE.slice(0, 12)} and the squash was undone` : `the squash could not be undone (git reset --merge: ${`${r.stderr}${r.stdout}`.trim().split('\n')[0]}); run git reset --merge yourself`;
+  console.error(`\nNOT MERGED (squash): ${why}\nNothing was committed: ${back}.\nWhat to do: ${next}`);
+  process.exit(1);
+}
 if (m.status !== 0 && !conflicts.length) {
+  if (SQUASH) squashUndo(`git merge --squash failed without conflicts: ${`${m.stdout}${m.stderr}`.trim().split('\n')[0]}`, `read git status, fix the cause, then ${CLI} merge <id> again.`);
   console.error(`git merge failed without conflicts:\n${m.stdout}${m.stderr}`);
   process.exit(1);
 }
@@ -1045,6 +1105,15 @@ if (overlap.length) {
 }
 if (manual.length || error.length) {
   logSoftConflicts(manual);
+  if (SQUASH && !WITHOUT_COMMIT) {
+    console.log('\nMUST BE RESOLVED BY HAND:');
+    for (const x of [...manual, ...error]) console.log(`  ${x}`);
+    squashUndo(
+      `${manual.length + error.length} file(s) must be resolved by hand.`,
+      `resolve it on the branch: a fix round (${CLI} resume <id> --reason fix) merges ${now} into ${branch} and ` +
+        `resolves it there. Then ${CLI} receive <id> and ${CLI} merge <id>.`,
+    );
+  }
   console.log('\nMUST BE RESOLVED BY HAND (the merge is left in place; git merge --abort undoes it):');
   for (const x of [...manual, ...error]) console.log(`  ${x}`);
   process.exit(1);
@@ -1171,6 +1240,36 @@ function foldChangelog({ amend }) {
     return;
   }
   console.log(`CHANGELOG FOLDED: ${entries.length} line(s) from ${frags.join(', ')} into ${CF.FILE} under ${CF.OPEN}; the fragment(s) removed.`);
+}
+// GITFLOW-2: the squash commit. One parent (the base before), the task's message with Queue-Task and Queue-Tip, and
+// the repo's own commit hooks (a commitlint commit-msg hook among them) run as on any commit. A refusal (a hook, a
+// signing failure, nothing to commit) undoes the squash: the base stays where it was.
+if (SQUASH) {
+  foldChangelog({ amend: false });
+  const staged = gitOk('diff', '--cached', '--quiet');
+  if (staged.status === 0)
+    squashUndo(`${branch} at ${TIP.slice(0, 12)} adds no change to ${now} (it is already in it).`, `nothing to merge; check git log ${now} for the task's commit.`);
+  const c = commitOk('the squash commit', 'commit', '-q', '-m', mergeMessageWithTask);
+  if (c.status !== 0) {
+    const said = `${c.stdout ?? ''}${c.stderr ?? ''}`.trim().split('\n').slice(0, 6).map((l) => `  ${l}`).join('\n');
+    squashUndo(
+      `git commit refused the squash commit (a commit-msg or pre-commit hook, or commit signing):\n${said}`,
+      `fix what the hook names (a commitlint hook wants git.commitStyle "conventional" in queue.config.json), then ` +
+        `${CLI} merge <id> again.`,
+    );
+  }
+  const parents = git('rev-list', '--parents', '-n', '1', 'HEAD').trim().split(/\s+/).slice(1);
+  if (parents.length !== 1 || parents[0] !== HEAD_BEFORE) {
+    console.error(
+      `The squash commit ${git('rev-parse', '--short=12', 'HEAD').trim()} does not have ${HEAD_BEFORE.slice(0, 12)} ` +
+        `(${now} before the merge) as its only parent. Check git log -3 before anything else.`,
+    );
+    process.exit(1);
+  }
+  console.log(`\nSquashed and committed (merge.strategy squash): ${git('log', '--oneline', '-1').trim()}`);
+  printGateReuse();
+  cleanupAfterMerge();
+  process.exit(0);
 }
 const mergeInProgress = gitOk('rev-parse', '-q', '--verify', 'MERGE_HEAD').status === 0;
 if (!mergeInProgress) {
