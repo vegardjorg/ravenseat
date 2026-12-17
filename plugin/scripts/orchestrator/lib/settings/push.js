@@ -102,8 +102,14 @@ const ROWS = Object.freeze([
   // owner's word; off is today's stricter behaviour (every push asks), so on is the owner's default, not a weakening.
   row('push.chatWord', 'push', 'onoff', 'Your "push" in the chat is the push approval',
     'On: with push.ownerAsk, a push of the base goes without the question when your latest "push" in the chat is not ' +
-    'taken back by a later message (no push, stop, wait), is under 24 h old and not spent; it also covers the CI fix ' +
-    're-pushes while CI on its tip is red or pending, and is spent once CI is green. Off: every push asks again.'),
+    'taken back by a later message (no, not yet, stop, wait, cancel, a condition or delay), is under 24 h old and not ' +
+    'spent; it also covers the CI fix re-pushes for push.chatWordWindowMin from its first push, and is spent at the end ' +
+    'of that window or once CI is green. Off: every push asks again.'),
+  // PUSH-CHAT-1 fix round 3. Friction: none added; it bounds the re-pushes one chat "push" covers by the guard's own
+  // clock instead of CI files the session can write. Clamped to 10..180 (lib/pushBatch.js chatWordWindowMin).
+  row('push.chatWordWindowMin', 'push', 'integer', 'Re-push window of a chat "push" (minutes)',
+    'After its first push your chat "push" also covers re-pushes (CI fixes) for this many minutes, or until CI is ' +
+    'green. Default 90, from 10 to 180.'),
   // Friction: a deny (default) stops the main session's forced push, --all/--mirror, --tags and a delete of the base
   // until the owner does it from their own terminal. Default deny: each one rewrites or removes what others pull, and
   // cannot be undone. ask makes it one question, off judges it as a plain push (lib/pushGuard.js). Subagents stay denied.

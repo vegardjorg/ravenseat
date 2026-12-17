@@ -447,7 +447,9 @@ function ownerPushQuestion(cwd, k, chat = {}) {
   const cli = require('./lib/projectRoot.js').cliCommand();
   const word = PB.chatWordCheck({ cfg: k, transcript: chat.transcript ?? null, folder, tip, timeLog, cli });
   if (!word.skip) return `${question} (Your chat "push" did not count: ${word.why}.)`;
-  if (typeof chat.said === 'function') chat.said(word.line, word.commit, `${question} (Your chat "push" did not count: its use could not be recorded.)`);
+  // Fix round 3: with no way to record the use, the question stays (fail closed).
+  if (typeof chat.said !== 'function') return question;
+  chat.said(word.line, word.commit, `${question} (Your chat "push" did not count: its use could not be recorded.)`);
   return null;
 }
 

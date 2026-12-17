@@ -218,8 +218,9 @@ const STANDARD = Object.freeze({
   // exactly the tip count as the full gate in push-check and the push guard (one gh call, never a wait). Off by
   // default: it trusts the remote CI setup in place of the local full gate, so turning it on needs the confirmation.
   // chatWord (PUSH-CHAT-1, owner 16.12, a hidden row): the owner's own "push" in the chat is the ownerAsk approval
-  // (lib/pushBatch.js chatWordCheck) until CI is green on a tip it pushed; false = every push asks again.
-  push: { mode: 'owner', minTasks: 10, ciWatch: 'off', ciWatchIntervalSec: 60, ciWatchTimeoutMin: 90, ciRedBlocksMerge: false, controlsWarning: true, ownerAsk: true, chatWord: true, allowBranches: [], pr: 'off', irreversible: 'deny', unreadAsk: 'ask', fullGateAsk: true, verdictAsk: true, tagAsk: true, otherBranches: 'ask', ciProof: false, ciProofWorkflows: [], prepushRequired: true },
+  // (lib/pushBatch.js chatWordCheck); after its first push it covers re-pushes for chatWordWindowMin minutes (clamped
+  // 10..180) or until CI is green on a tip it pushed; false = every push asks again.
+  push: { mode: 'owner', minTasks: 10, ciWatch: 'off', ciWatchIntervalSec: 60, ciWatchTimeoutMin: 90, ciRedBlocksMerge: false, controlsWarning: true, ownerAsk: true, chatWord: true, chatWordWindowMin: 90, allowBranches: [], pr: 'off', irreversible: 'deny', unreadAsk: 'ask', fullGateAsk: true, verdictAsk: true, tagAsk: true, otherBranches: 'ask', ciProof: false, ciProofWorkflows: [], prepushRequired: true },
   // The branch that goes live (production). null = unknown. `ravenseat doctor` warns when it is the same as baseBranch: every
   // batch push would then go straight to production. Nothing else reads it yet.
   productionBranch: null,

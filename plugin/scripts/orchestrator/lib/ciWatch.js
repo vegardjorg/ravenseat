@@ -65,6 +65,8 @@ const INFRA_LOG = [
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const short = (sha) => String(sha ?? '').slice(0, 7);
 const positive = (v, standard) => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : standard);
+/** The longest CI watch limit taken from push.ciWatchTimeoutMin (6 h). */
+const TIMEOUT_MAX_MIN = 360;
 
 /**
  * The CI watch setup from config().push.
@@ -77,35 +79,30 @@ function ciWatchSetup(cfg = {}) {
     mode,
     enabled: mode !== 'off',
     intervalSec: positive(own.ciWatchIntervalSec, DEFAULTS.intervalSec),
-    timeoutMin: positive(own.ciWatchTimeoutMin, DEFAULTS.timeoutMin),
+    // PUSH-CHAT-1 fix round 3: clamped, so a huge value cannot keep a watch (or anything that reads its limit) open.
+    timeoutMin: Math.min(TIMEOUT_MAX_MIN, positive(own.ciWatchTimeoutMin, DEFAULTS.timeoutMin)),
     noRunsMin: NO_RUNS_MIN,
   };
 }
 
 /**
- * PUSH-CHAT-1 (owner 16.12: the chat word "should be valid until ci green"): where CI stands on the tips one owner push
- * word pushed (lib/pushBatch.js chatWordCheck), from what the CI watch already records; no gh call, no wait.
- *   green    a green entry in the CI file (lib/baseHealth.js CI_FILE, `ciState`) or a green ciWatch row in the time log
- *            (`ciRows`) names one of the tips: the word is spent.
- *   red      the CI file's open red, or the newest ciWatch row for the tips, is red on one of them.
- *   pending  nothing recorded yet, the CI watch is on and the last push of the word is within its time limit.
- *   unknown  anything else (watch off, past its limit): the push asks (fail closed).
+ * PUSH-CHAT-1 (owner 16.12: the chat word "should be valid until ci green"): is CI green on one of the tips one owner
+ * push word pushed (lib/pushBatch.js chatWordCheck)? From what the CI watch already records; no gh call, no wait.
+ *   green  a green entry in the CI file (lib/baseHealth.js CI_FILE, `ciState`) or a green ciWatch row in the time log
+ *          (`ciRows`) names one of the tips: the word is spent.
+ *   open   anything else. Fix round 3: a red or infra record no longer extends the word (the main session can write
+ *          both files); the guard's own re-push window (push.chatWordWindowMin) decides instead. Green only ends it
+ *          sooner, so a forged green can only make the guard stricter.
  * Pure.
- * @param {{ tips: string[], ciState?: object|null, ciRows?: object[], cfg?: object, lastPushAt?: string, now?: number }} x
- * @returns {'green'|'red'|'pending'|'unknown'}
+ * @param {{ tips: string[], ciState?: object|null, ciRows?: object[] }} x
+ * @returns {'green'|'open'}
  */
-function chatWordCi({ tips, ciState = null, ciRows = [], cfg = {}, lastPushAt, now = Date.now() }) {
+function chatWordCi({ tips, ciState = null, ciRows = [] }) {
   const set = new Set((Array.isArray(tips) ? tips : []).filter((t) => typeof t === 'string' && t));
-  if (!set.size) return 'unknown';
+  if (!set.size) return 'open';
   const entries = [ciState?.current, ...(Array.isArray(ciState?.history) ? ciState.history : [])].filter(isObject);
   const rows = (Array.isArray(ciRows) ? ciRows : []).filter((r) => isObject(r) && r.event === 'ciWatch' && set.has(r.sha));
-  if (entries.some((e) => e.status === 'green' && set.has(e.sha)) || rows.some((r) => r.verdict === 'green')) return 'green';
-  const current = isObject(ciState?.current) ? ciState.current : null;
-  if ((current?.status === 'red' && set.has(current.sha)) || rows[rows.length - 1]?.verdict === 'check') return 'red';
-  const setup = ciWatchSetup(cfg);
-  const since = now - Date.parse(lastPushAt ?? '');
-  if (setup.enabled && Number.isFinite(since) && since >= 0 && since <= setup.timeoutMin * 60_000) return 'pending';
-  return 'unknown';
+  return entries.some((e) => e.status === 'green' && set.has(e.sha)) || rows.some((r) => r.verdict === 'green') ? 'green' : 'open';
 }
 
 /** The problems in the ciWatch keys of config().push, for `ravenseat doctor` (texts, empty when valid). */
