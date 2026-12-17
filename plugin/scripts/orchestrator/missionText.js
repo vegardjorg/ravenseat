@@ -232,8 +232,8 @@ function testLevelOf(header) {
 
 /**
  * PROC-GUARD-1 (process review 17.12, proposal 1): the first owned file of the task on a raise path, or null. The raise
- * list is the one the gate class reads (lib/gateClass.js gatesForTask): gates.raisePaths when a list, else
- * protectedPaths (undefined: the defaults), plus the floor. 6 of 6 multi-round guard tasks were class K while they
+ * list is the one the gate class reads (lib/gateClass.js raiseList, SEC-EASE-2): gates.raisePaths when a list,
+ * protectedPaths (undefined: the defaults) when gates.raisePaths is true, else none; the floor always. 6 of 6 multi-round guard tasks were class K while they
  * owned such files, so their missions had no threat model. Pure apart from loading the path rules.
  * @param {{ owned_files?: string[] }|null} task
  * @param {{ gates?: object|null, protectedPaths?: string[] }} [cfg]
