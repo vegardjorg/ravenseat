@@ -501,7 +501,9 @@ describe('chatWordCheck (the transcript and state files)', () => {
     expect(fs.existsSync(t.markOf('uuid:w-real'))).toBe(true);
   });
 
-  it('PUSH-CHAT-2: a write that keeps failing (EPERM) returns one line, records nothing, and the next re-push asks', () => {
+  // KS-S41 (HOOK-CHATWORD-1 review security L1): with no marker the word could never be spent, so commit answers false
+  // and the hook asks (fail closed) instead of letting every later push skip the question for 24 h.
+  it('KS-S41: a write that keeps failing (EPERM), the marker included, returns false and records nothing', () => {
     const t = setup([owner('push', NOW - 5 * MIN, { uuid: 'w-real' })]);
     let calls = 0;
     const fsImpl = {
@@ -513,18 +515,12 @@ describe('chatWordCheck (the transcript and state files)', () => {
     };
     const r = PB.chatWordCheck({ cfg: {}, transcript: t.transcript, folder: t.folder, tip: TIP1, now: NOW, fsImpl });
     expect(r.skip).toBe(true);
-    const said = r.skip ? r.commit() : null;
-    expect(said).toBe(PB.CHAT_WORD_UNRECORDED);
-    expect(String(said).split('\n')).toHaveLength(1);
-    expect(said).toMatch(/could not be recorded.*a later re-push after a newer line of yours asks/);
-    expect(calls).toBe(2); // the first try and one retry
+    expect(r.skip ? r.commit() : null).toBe(false);
+    expect(calls).toBe(3); // the first try, one retry, then the marker alone
     expect(fs.existsSync(t.markOf('uuid:w-real'))).toBe(false);
-    // The re-push after a newer owner line: no re-push cover was recorded, so it asks.
-    t.add(owner('stopp', NOW + MIN));
-    expect(t.check(TIP2, NOW + 2 * MIN)).toMatchObject({ skip: false, why: expect.stringMatching(/newer message of yours/) });
   });
 
-  it('fix round 4: a use whose hint write fails leaves no marker, so the asked push is not the word\'s first push', () => {
+  it('KS-S41: a use whose hint write fails is recorded by its marker alone, so CI green still spends the word', () => {
     const t = setup([owner('push', NOW - 5 * MIN, { uuid: 'w-real' })]);
     const fsImpl = {
       ...fs,
@@ -534,9 +530,32 @@ describe('chatWordCheck (the transcript and state files)', () => {
       },
     };
     const r = PB.chatWordCheck({ cfg: {}, transcript: t.transcript, folder: t.folder, tip: TIP1, now: NOW, fsImpl });
-    expect(r.skip && r.commit()).toBe(PB.CHAT_WORD_UNRECORDED);
+    const said = r.skip ? r.commit() : null;
+    expect(said).toBe(PB.CHAT_WORD_UNRECORDED);
+    expect(String(said).split('\n')).toHaveLength(1);
+    expect(said).toMatch(/could not be saved \(its use is recorded\)/);
+    const mark = JSON.parse(fs.readFileSync(t.markOf('uuid:w-real'), 'utf8'));
+    expect(mark).toMatchObject({ key: 'uuid:w-real', tips: [TIP1], spent: false, firstPushAt: iso(NOW) });
+    // The word is used, not unused: the next push is a re-push, never a second first push.
+    expect(PB.chatWordDecision({ scan: PB.chatWordScan(fs.readFileSync(t.transcript, 'utf8')), mark, now: NOW + HOUR, ci: () => 'open' })).toMatchObject({ skip: true, repush: true });
+    // And CI green on that tip spends it.
+    expect(PB.chatWordDecision({ scan: PB.chatWordScan(fs.readFileSync(t.transcript, 'utf8')), mark, now: NOW + HOUR, ci: () => 'green' })).toMatchObject({ skip: false, spend: 'uuid:w-real' });
+  });
+
+  it('fix round 4: a use whose hint and marker writes fail leaves no marker, so the asked push is not the word\'s first push', () => {
+    const t = setup([owner('push', NOW - 5 * MIN, { uuid: 'w-real' })]);
+    const fsImpl = {
+      ...fs,
+      writeFileSync: (...a: Parameters<typeof fs.writeFileSync>) => {
+        const name = String(a[0]);
+        if (name.endsWith(PB.CHAT_WORD_FILE) || name.startsWith(path.dirname(t.markOf('uuid:w-real')))) throw Object.assign(new Error('fake-disk-full'), { code: 'ENOSPC' });
+        return fs.writeFileSync(...a);
+      },
+    };
+    const r = PB.chatWordCheck({ cfg: {}, transcript: t.transcript, folder: t.folder, tip: TIP1, now: NOW, fsImpl });
+    expect(r.skip && r.commit()).toBe(false);
     expect(fs.existsSync(t.markOf('uuid:w-real'))).toBe(false);
-    // The word is still unused: the next push is still its first (no re-push).
+    // The hook asked that push (commit false), so the word is still unused: the next push is still its first (no re-push).
     expect(t.check(TIP1, NOW + 2 * HOUR)).toMatchObject({ skip: true });
     expect(JSON.parse(fs.readFileSync(t.markOf('uuid:w-real'), 'utf8')).firstPushAt).toBe(iso(NOW + 2 * HOUR));
   });
@@ -551,7 +570,7 @@ describe('PUSH-FRICTION-1: the push guard on a chat push (hook-push-guard.mjs de
   afterAll(() => {
     for (const d of temporary) fs.rmSync(d, { recursive: true, force: true });
   });
-  const run = async (o: { word: boolean; denies?: object[] }) => {
+  const run = async (o: { word: boolean; denies?: object[]; used?: unknown }) => {
     const { decideShell } = await import('../../../../plugin/scripts/orchestrator/hook-push-guard.mjs');
     // eslint-disable-next-line @typescript-eslint/no-require-imports
     const HK = require('../../../../plugin/scripts/orchestrator/lib/clients/index.js').clientFor().hooks;
@@ -572,9 +591,10 @@ describe('PUSH-FRICTION-1: the push guard on a chat push (hook-push-guard.mjs de
       logSecretRead: () => undefined,
       ...(o.denies ? { denies: o.denies } : {}),
       questions: {
-        ownerPushQuestion: (_cwd: string, _k: object, chat: { said: (l: string, c: () => true, q: string) => void }) => {
+        ownerPushQuestion: (_cwd: string, _k: object, chat: { said: (l: string, c: () => unknown, q: string) => void }) => {
           if (!o.word) return 'push.mode is owner: push?';
-          chat.said('I pushed on your chat word "push".', () => (commits.push('used'), true), 'push.mode is owner: push?');
+          const used = 'used' in o ? o.used : true;
+          chat.said('I pushed on your chat word "push".', () => (commits.push('used'), used), 'push.mode is owner: push? (its use could not be recorded)');
           return null;
         },
         batchQuestion: (_cwd: string, _k: object, opts?: { chatWord?: boolean }) => {
@@ -603,6 +623,20 @@ describe('PUSH-FRICTION-1: the push guard on a chat push (hook-push-guard.mjs de
     expect(r).toMatchObject({ decision: 'ask' });
     expect(r.reason).toContain('3 of 10 merged tasks');
     expect(commits).toEqual([]);
+  });
+  // KS-S41 (HOOK-CHATWORD-1 review tests L1): the hook's two commit branches after a failed record.
+  it('KS-S41: a use recorded by its marker alone (CHAT_WORD_UNRECORDED) goes on and prints that line once', async () => {
+    const { r, commits } = await run({ word: true, used: PB.CHAT_WORD_UNRECORDED });
+    expect(r.decision).not.toBe('ask');
+    expect(commits).toEqual(['used']);
+    expect(String(r.note).split(PB.CHAT_WORD_UNRECORDED)).toHaveLength(2);
+  });
+  it.each([[false], [undefined], ['another line'], [null]])('KS-S41: commit answer %j (no marker) asks the owner question (fail closed)', async (used) => {
+    const { r, commits } = await run({ word: true, used });
+    expect(commits).toEqual(['used']);
+    expect(r).toMatchObject({ decision: 'ask', rule: 'push-questions' });
+    expect(r.reason).toContain('its use could not be recorded');
+    expect(String(r.note ?? '')).not.toContain('I pushed on your chat word');
   });
   it('acceptance 1 (P0-2): a push the owner-first check refuses does not spend the word', async () => {
     const deny = { decision: 'deny', reason: 'OWNER FIRST: answer the owner first', rule: 'owner-first', guard: 'owner-first' };
