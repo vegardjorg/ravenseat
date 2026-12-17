@@ -439,6 +439,7 @@ function writeWithNewAttempt(file, text) {
   }
 }
 
+{ const uhStop = require('./lib/lifecycle.js').beforeMergeStep({ branch, tip: TIP, prefix: K.branchPrefix }); if (uhStop.stop) process.exit(4); }
 require('./lib/ratchetMerge.js').checkBaselinesAtMerge({ branch, tip: TIP, allowGuard: ALLOW_GUARD, branchPrefix: K.branchPrefix, logFile: require('./lib/queueConfig.js').timeLog() });
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'merge-track-'));
 

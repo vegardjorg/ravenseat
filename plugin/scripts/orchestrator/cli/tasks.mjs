@@ -649,6 +649,7 @@ export function cmdAdd() {
   // entry that exists, the test file of an owned source file, files shared with another task without a depends_on path,
   // a temporary path, an efficiency task without its measurement. Not for a track's proposal (as the start checks).
   const addLines = track ? [] : addCheckAfter(newOnes, baseFiles);
+  for (const l of require('./lib/lifecycle.js').taskAdded(newOnes.filter((n) => added.result.some((r) => r.id === n.id)), { edit })) (a.includes('--answer-json') ? console.error : console.log)(l);
   // --answer-json (the board and scripts): one JSON line instead of the text, with the link problems in it.
   if (a.includes('--answer-json')) {
     console.log(

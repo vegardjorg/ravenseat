@@ -116,6 +116,7 @@ export function afterMerge({
   const printBase = () => {
     for (const l of baseLines) console.log(l);
   };
+  { const UHS = require('./lib/lifecycle.js').mergeHookStop({ ok: res.ok, step: res.stop?.step, code: mergeCode, out: mergeOut, excerpt: res.stop?.excerpt, branch }); if (UHS) { for (const l of UHS.lines) console.log(l); ML.clearState(FOLDER, id); mergeBlock(id, 'user-hook', UHS.note); console.log('Full log: ' + logFile); process.exit(4); } }
   if (!res.ok && res.stop.step === 'merge' && mergeCode === 4) {
     // The merge guard: nothing was merged. Say what to do instead of a raw exit code. Two causes share exit 4: protected
     // paths the task does not own, and files another active task owns (OWNERSHIP in the excerpt).
