@@ -105,6 +105,18 @@ export function branchAhead(branch) {
   return /^\d+$/.test(n) ? Number(n) : null;
 }
 
+/**
+ * The round's ahead count for lib/stuckSweep.js noAgentFacts: a number, null (unknown), or undefined when no snapshot
+ * is open (outside a round or a failed read: the caller asks git per branch). The snapshot holds the base branch, so a
+ * branch it lacks has no commits over the base (0), as noAgentFacts' own missingBranch read says.
+ */
+export function roundAhead(branch) {
+  const refs = roundRefs();
+  if (!refs) return undefined;
+  const hit = refs.get(`refs/heads/${branch}`);
+  return hit ? hit.ahead : 0;
+}
+
 /** The scratchpad to name in the commands: --scratchpad, QUEUE_SCRATCHPAD, or a placeholder. */
 export function scratchText(given) {
   const s = given ?? process.env.QUEUE_SCRATCHPAD;
@@ -531,7 +543,7 @@ export function stuckFacts(queue, { scratch = null, found = null, silent = [], g
     // HF-FLOW-B: the noAgent row's facts (commits ahead, the holding worktree and its dirt) for the NO AGENT list.
     noAgent: (() => {
       try {
-        return SW.noAgentFacts(findWithoutAgent(queue), { base: BASE, git: gitRead });
+        return SW.noAgentFacts(findWithoutAgent(queue), { base: BASE, git: round?.git ?? gitRead, ahead: roundAhead });
       } catch {
         return []; // error-ignored: the rest of the sweep
       }
@@ -554,7 +566,7 @@ export function runTips(command, args) {
   return require('./lib/waitMode.js')
     .keyArgs(command, args)
     .filter((w) => typeof w === 'string' && /^[A-Za-z0-9][\w.-]*$/.test(w))
-    .map((id) => String(gitRead(['rev-parse', '--verify', '-q', `refs/heads/${PREFIX}${id}^{commit}`]) ?? '').trim() || null);
+    .map((id) => branchTip(`${PREFIX}${id}`)); // WINHIDE-2: the round's one for-each-ref (a branch head is a commit)
 }
 
 /**

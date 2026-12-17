@@ -168,7 +168,7 @@ import { a, CLI, CONFIG, FOLDER, HERE, L, MAIN_TREE, pulseCursor, read, readCurs
 import { evidenceReader } from './merge.mjs';
 import { findDeliveries, findGone, findSilent } from './tracks.mjs';
 import {
-  batchItems, beginPulseRound, busyIds, deliveryItems, endPulseRound, refreshPulseRound, taskTip, endedItems, fixRouteItems, gateQueueLine, gateSnapshot, gateWaiting,
+  batchItems, beginPulseRound, busyIds, deliveryItems, endPulseRound, refreshPulseRound, endedItems, fixRouteItems, gateQueueLine, gateSnapshot, gateWaiting,
   grantStartItems, hungItems, inspectionItems, jammedFor, notDeliveredReports, autoAcceptItems, pulseLog, quotaLine, scratchText,
   startItems, wiringItems,
 } from './pulse/collect.mjs';
@@ -310,7 +310,9 @@ function pulseRound(args, ciRecheckLine) {
   // and only when one of them needs it); both get this pulse's queue, so neither reads queue.json again.
   const entries = evidenceReader();
   // GATE-AUTO-DEFER: the deferrable LOWs into the batch task before the auto batch counts what is ready to merge.
-  const autoDefer = autoDeferStep(seen, { deps: { tip: taskTip } });
+  // WINHIDE-2 (review L1): the defer's precheck compares against heads read just before the step, not at pulse start.
+  refreshPulseRound();
+  const autoDefer = autoDeferStep(seen);
   if (autoDefer.changed) refreshPulseRound(); // a review-item call ran: read the heads again if asked
   // AUTONOMY-FINISH-1: a defer that ran may have edited queue.json; every automatic step after it (fix, batch, hold)
   // reads the queue again, once (held tasks left out as above where `seen` was used), and the deliveries from it.
@@ -319,7 +321,7 @@ function pulseRound(args, ciRecheckLine) {
   const steps = AU.afterDefer({ changed: autoDefer.changed, queue, seen, found, heldIds, read, deliveries: findDeliveries });
   const { fresh, found: freshFound } = steps;
   // GATE-AUTO-FIXPREP: fix round 1 that receive prepared, sent by itself only on a red proven the track's own.
-  const autoFix = fresh ? autoFixStep(fresh, { entries, deps: { tip: taskTip } }) : { items: [], quiet: [] };
+  const autoFix = fresh ? autoFixStep(fresh, { entries }) : { items: [], quiet: [] };
   const auto = fresh
     ? autoBatchStep(fresh, { found: freshFound, entries })
     : { started: false, active: false, lines: ['(auto fix and auto batch: queue.json could not be read again after the auto defer; nothing more automatic this pulse)'], quiet: [] };

@@ -130,6 +130,70 @@ describe('WINHIDE-2: one pulse over 10 tasks in review reads the branch heads wi
   });
 });
 
+// Fix round 1 (review M1): the real act.mjs path (stuckSweep: stuckFacts and noAgentFacts) through the counting stub,
+// and a pin on the pulse sources, so a per-task site left outside the round or a missing round fails here.
+describe('WINHIDE-2: the real pulse path in a round reads git a fixed number of times', () => {
+  let A: any;
+  beforeAll(async () => {
+    A = await import('../../../../plugin/scripts/orchestrator/cli/pulse/act.mjs');
+  });
+
+  /** stuckSweep over n tasks in review with a delivery each; the deps record any action instead of starting it. */
+  function sweepCount(n: number) {
+    const review = Array.from({ length: n }, (_, k) => ({ id: `T${k + 1}`, title: `Task ${k + 1}`, status: 'review', branch: `queue/T${k + 1}`, delivered: delivered(k), attempts: [] }));
+    const found = review.map((o) => ({ id: o.id, status: 'DONE', mtimeMs: Date.now() }));
+    const acted: unknown[] = [];
+    const deps = new Proxy({}, { get: () => (...args: unknown[]) => (acted.push(args), null) });
+    calls.length = 0;
+    C.beginPulseRound();
+    try {
+      A.stuckSweep({ tasks: review }, { scratch: null, found, silentAll: [], gate: {}, deps });
+    } finally {
+      C.endPulseRound();
+    }
+    return { branchReads: gitCalls(BRANCH_READS), forEachRef: calls.filter((a) => a[0] === 'for-each-ref').length };
+  }
+
+  it('stuckSweep over 10 and over 3 tasks in review: the same git count, one for-each-ref', () => {
+    const ten = sweepCount(T);
+    const three = sweepCount(3);
+    expect(ten.forEachRef).toBe(1);
+    expect(ten.branchReads).toBe(1);
+    expect(ten).toEqual(three);
+  });
+
+  it('noAgentFacts takes the ahead count from the round (no rev-list per track); undefined falls back to git', () => {
+    const SW = require('../../../../plugin/scripts/orchestrator/lib/stuckSweep.js') as any;
+    const list = Array.from({ length: T }, (_, k) => ({ id: `R${k + 1}`, branch: `queue/R${k + 1}`, age_ms: 1 }));
+    calls.length = 0;
+    C.beginPulseRound({ git: stubGit });
+    const rows = SW.noAgentFacts(list, { base: 'main', git: stubGit, ahead: C.roundAhead });
+    C.endPulseRound();
+    expect(rows.map((r: any) => r.commits)).toEqual(Array(T).fill(0));
+    expect(gitCalls(['rev-list', 'rev-parse'])).toBe(0);
+    expect(gitCalls(['for-each-ref'])).toBe(1);
+    calls.length = 0;
+    const legacy = SW.noAgentFacts(list, { base: 'main', git: stubGit, ahead: C.roundAhead }); // no round: per track
+    expect(legacy.map((r: any) => r.commits)).toEqual(Array(T).fill(0));
+    expect(gitCalls(['rev-list'])).toBe(T);
+  });
+
+  it('pin: cmdPulseCheck runs the pulse inside one round, and no per-task branch read is left outside it', () => {
+    const root = path.resolve(__dirname, '../../../../plugin/scripts/orchestrator');
+    const src = (rel: string) => fs.readFileSync(path.join(root, rel), 'utf8');
+    expect(src('cli/pulseCheck.mjs')).toMatch(/beginPulseRound\(\);\s*try\s*\{\s*pulseRound\([^)]*\);\s*\}\s*finally\s*\{\s*endPulseRound\(\);/);
+    const reads = (rel: string) => (src(rel).match(/'rev-(parse|list)'/g) ?? []).length;
+    // collect.mjs: branchTip and branchAhead's fallbacks, and fromTrackWorktree's two reads of its own cwd (once per pulse).
+    expect(reads('cli/pulse/collect.mjs')).toBe(4);
+    // act.mjs: startRun's main tree HEAD (once per started run, not per task).
+    expect(reads('cli/pulse/act.mjs')).toBe(1);
+    expect(reads('cli/pulseCheck.mjs')).toBe(0);
+    // stuckSweep.js: noAgentFacts' fallback without a round (rev-list, and missingBranch's rev-parse).
+    expect(reads('lib/stuckSweep.js')).toBe(2);
+    expect(src('cli/pulse/collect.mjs')).toMatch(/noAgentFacts\(findWithoutAgent\(queue\), \{[^}]*ahead: roundAhead \}\)/);
+  });
+});
+
 describe('WINHIDE-2: checkIgnoreBatch answers many paths with one git check-ignore --stdin', () => {
   let TLC: any;
   beforeAll(async () => {

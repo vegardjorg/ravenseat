@@ -24,7 +24,7 @@ import { evidenceReader } from '../merge.mjs';
 import { autoThreshold, batchDecision } from '../merge/batchSlotLine.mjs';
 import { findDeliveries, findWithoutAgent, logTime, taskAgents } from '../tracks.mjs';
 import {
-  autoReady, autoReadyFacts, baseFact, baseHead, busyIds, fromTrackWorktree, gateSnapshot, mergeLockWait, mergingIds, redOutput, runFacts, runTips, scratchText,
+  autoReady, autoReadyFacts, baseFact, baseHead, branchTip, busyIds, taskTip, fromTrackWorktree, gateSnapshot, mergeLockWait, mergingIds, redOutput, runFacts, runTips, scratchText,
   slotsNow, stuckFacts, unmergedFiles,
 } from './collect.mjs';
 import { EXIT_USAGE, sweepDrop } from './format.mjs';
@@ -746,7 +746,7 @@ export function autoReceiveStep(queue, { found = [], scratch = '<scratchpad>', n
       const deliveries = found.map((d) => {
         const t = (queue.tasks ?? []).find((o) => o.id === d.id);
         const branch = t?.branch ?? `${PREFIX}${d.id}`;
-        const tip = String(gitRead(['rev-parse', '-q', '--verify', `refs/heads/${branch}`]) ?? '').trim() || null;
+        const tip = branchTip(branch); // WINHIDE-2: the pulse round's one for-each-ref (per branch outside a round)
         return { ...d, branch, tip };
       });
       const receiving = AU.receivingIds(PR.runFacts(FOLDER, now), SW.receiveClaimIds(FOLDER));
@@ -824,7 +824,7 @@ export function autoDeferStep(queue, { now = Date.now(), deps = null } = {}) {
   if (fromTrackWorktree()) return { ...none, lines: ['(auto defer: pulse-check runs in a track worktree; nothing is deferred from there)'] };
   const entry = path.join(HERE, 'ravenseat.mjs');
   const d = {
-    tip: (o) => String(gitRead(['rev-parse', '-q', '--verify', `refs/heads/${o.branch ?? `${PREFIX}${o.id}`}`]) ?? '').trim() || null,
+    tip: taskTip, // WINHIDE-2: the pulse round's one for-each-ref (per branch outside a round)
     reports: (o) => require('./lib/reviewItems.js').reportsOf(taskAgents(o), o.review_reviewers, L),
     run: (args) => {
       const r = spawnSync(process.execPath, [entry, ...args], { cwd: MAIN_TREE, encoding: 'utf8', env: autoEnv(), timeout: AUTO_DEFER_MS, maxBuffer: 16 * 1024 * 1024, windowsHide: true });
@@ -915,7 +915,7 @@ export function autoFixStep(queue, { entries = () => [], now = Date.now(), deps 
   // cicd-RV38: a pulse from a track worktree writes no fix key (the orchestrator's next pulse would see it as sent).
   if (fromTrackWorktree()) return none;
   const d = {
-    tip: (o) => String(gitRead(['rev-parse', '-q', '--verify', `refs/heads/${o.branch ?? `${PREFIX}${o.id}`}`]) ?? '').trim() || null,
+    tip: taskTip, // WINHIDE-2: the pulse round's one for-each-ref (per branch outside a round)
     base: baseHead,
     output: redOutput,
     exists: (f) => fs.existsSync(f),
