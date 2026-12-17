@@ -257,7 +257,8 @@
           x.blocks ? `blocks ${x.blocks} plan ${x.blocks === 1 ? 'entry' : 'entries'}` : null,
           x.deadline ? `deadline ${x.deadline}${x.urgent ? ' (urgent)' : ''}` : null,
         ],
-        onOpen: () => h.use({ surface: 'decision', sp: x.id }, { scroll: true }),
+        // UXD-6: Plans has no Decisions tab of its own; the owner question opens in the app's Decisions room.
+        onOpen: () => h.openDecisions?.(),
       }),
     );
   }
@@ -312,7 +313,7 @@
                   'data-focus': `answer:${x.type}:${x.id}`,
                   onclick: () =>
                     x.type === 'owner'
-                      ? h.use({ surface: 'decision', sp: x.id }, { scroll: true })
+                      ? h.openDecisions?.()
                       : h.use({ surface: 'jur', jur: x.id }, { scroll: true }),
                 }),
               ),

@@ -242,6 +242,12 @@
   }
   /** The word for a priority: "Owner" reads "Needs decision" (UXD-6, plain words); the rest as V.PRIORITY. */
   const priText = (val) => (val === 'owner' ? 'Needs decision' : (V.PRIORITY[val]?.text ?? val ?? 'unknown'));
+  /** The Now categories of a plan in words; "before prod" only with plans.launch on (UXD-6). '' when none. */
+  const catText = (p) =>
+    (p.now_category ?? [])
+      .filter((k) => k !== 'for-prod' || featureOn('plans.launch'))
+      .map((k) => V.CATEGORY[k] ?? k)
+      .join(', ');
 
   /**
    * New state: the url is updated (push = a new step in the history; otherwise the step is replaced, e.g. while you
@@ -811,6 +817,8 @@
     // UXD-6: the module switches (plans.legal, plans.launch), so legal and launch text stays out when they are off.
     featureOn: (name) => featureOn(name),
     legalOn,
+    // UXD-6: owner questions are answered in the app's Decisions room (overview.js, legal.js through the helpers below)
+    openDecisions: () => openDecisions(),
     copy,
     copyButton,
     cliChip,
@@ -1552,10 +1560,7 @@
 
   function priEl(p) {
     const v = V.PRIORITY[p.priority] ?? { text: p.priority ?? 'unknown', symbol: '·' };
-    const cat =
-      p.priority === 'now' && p.now_category?.length
-        ? ` · ${p.now_category.map((k) => V.CATEGORY[k] ?? k).join(', ')}`
-        : '';
+    const cat = p.priority === 'now' && catText(p) ? ` · ${catText(p)}` : '';
     return el(
       'span',
       { class: `plans-pri pri-${p.priority}` },
@@ -1828,9 +1833,7 @@
           field(
             'Priority in the plan register',
             `${v ? `${v.symbol} ${priText(p.priority)}` : p.priority}${
-              p.now_category.length
-                ? ` (${p.now_category.map((x) => V.CATEGORY[x] ?? x).join(', ')})`
-                : ''
+              catText(p) ? ` (${catText(p)})` : ''
             }, set by ${p.priority_set_by === 'owner' ? 'the owner' : 'agent'}`,
           ),
           field('Reason', p.priority_reason),

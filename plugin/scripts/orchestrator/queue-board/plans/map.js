@@ -444,13 +444,14 @@
     const isSelected = selected?.id === p.id;
     const boosted = k.boosted?.id === p.id;
     const from = b.moved ? V.mapColumn(b.from) : null;
-    const cat =
+    // UXD-6: with plans.launch off the "before prod" category is not named
+    const also =
       p.priority === 'now' && (p.now_category ?? []).length > 1 && !b.moved
-        ? ` (also ${p.now_category
-            .filter((x) => `now-${x}` !== col.id)
-            .map((x) => V.CATEGORY[x] ?? x)
-            .join(', ')})`
-        : '';
+        ? p.now_category.filter(
+            (x) => `now-${x}` !== col.id && (x !== 'for-prod' || window.QueueFeatures?.on?.('plans.launch') !== false),
+          )
+        : [];
+    const cat = also.length ? ` (also ${also.map((x) => V.CATEGORY[x] ?? x).join(', ')})` : '';
     const label =
       `${p.id} ${p.title}. ${col.text}${cat}` +
       `${from ? `, moved in draft from ${from.text}` : ''}` +
@@ -781,10 +782,13 @@
     );
   }
 
-  /** Click on a badge: the entry (the owner action in the Decisions tab) or the document. */
+  /**
+   * Click on a badge: the entry or the document. UXD-6: the plan has no Decisions tab any more; its summary shows the
+   * open owner questions with the link to the Decisions room.
+   */
   function opened(h, e) {
     if (e.doc) h.selectDoc(e.doc);
-    else if (e.entry) h.selectEntry(e.entry, e.type === 'owner' ? 'decisions' : 'summary');
+    else if (e.entry) h.selectEntry(e.entry, 'summary');
   }
 
   window.QueuePlanMap = {

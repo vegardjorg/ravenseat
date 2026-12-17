@@ -52,7 +52,7 @@ const REGISTER = {
     },
     {
       id: 'PL-NOW',
-      title: 'Before prod work',
+      title: 'Release work',
       priority: 'now',
       now_category: ['for-prod'],
       maturity: 'ready',
@@ -64,13 +64,16 @@ const REGISTER = {
   changelog: [],
 };
 
-const PAYLOAD = V.plansData(REGISTER, { tasks: [], projects: {} }, { now: new Date('2026-12-17T10:00:00Z') });
+const PAYLOAD = {
+  ...V.plansData(REGISTER, { tasks: [], projects: {} }, { now: new Date('2026-12-17T10:00:00Z') }),
+  exists: true,
+};
 
 let flags: Record<string, boolean> = {};
 let posts: string[] = [];
 
 /** Loads the Plans room at `search` with the given module switches, and waits until the register is drawn. */
-async function room(search: string, on: Record<string, boolean>) {
+async function room(search: string, on: Record<string, boolean>, payload: Any = PAYLOAD) {
   flags = on;
   posts = [];
   document.body.replaceChildren();
@@ -98,7 +101,7 @@ async function room(search: string, on: Record<string, boolean>) {
   (globalThis as Any).fetch = vi.fn(async (url: string, init: Any) => {
     if (init?.method === 'POST') posts.push(url);
     if (String(url).startsWith('/api/plans'))
-      return { ok: true, status: 200, json: async () => ({ data: PAYLOAD, version: 'v1' }) };
+      return { ok: true, status: 200, json: async () => ({ data: payload, version: 'v1' }) };
     return { ok: true, status: 200, json: async () => ({ unregistered: [], groups: [] }) };
   });
   for (const [, src] of SCRIPTS) new Function('window', src)(w);
@@ -161,6 +164,20 @@ describe('1. plans.legal and plans.launch off: no legal or launch surface, filte
     expect(docs).toMatch(/name: 'Before prod'[^\n]*feature: 'plans\.launch'/);
   });
 
+  it('a visible Now plan with the before prod category: no "before prod" label anywhere with plans.launch off', async () => {
+    const r = await room('?room=plans&surface=entries&entry=PL-NOW', OFF);
+    const row = r.querySelector('.plans-middle .plans-entry[data-entry="PL-NOW"]') as HTMLElement;
+    expect(row).not.toBeNull();
+    expect(row.querySelector('.plans-pri > span:last-child')?.textContent).toBe('Now');
+    expect({ hit: (r.textContent ?? '').match(/.{0,60}before prod.{0,30}/i)?.[0] }).toEqual({ hit: undefined });
+    // the Spec / Docs tab has no second Add to queue (the one primary button sits above the tabs)
+    (r.querySelector('#plans-tab-doc') as HTMLButtonElement).click();
+    expect([...r.querySelectorAll('.plans-detail button')].filter((b) => b.textContent === 'Add to queue').length).toBe(1);
+    // with plans.launch on the category is named again
+    const on = await room('?room=plans&surface=entries&entry=PL-NOW', { 'plans.legal': true, 'plans.launch': true });
+    expect(on.querySelector('.plans-middle .plans-entry[data-entry="PL-NOW"] .plans-pri > span:last-child')?.textContent).toBe('Now · before prod');
+  });
+
   it('with plans.legal on the Legal tab and the row mark are back', async () => {
     const r = await room('?room=plans&surface=entries&entry=PL-HEALTH&tab=legal', { 'plans.legal': true, 'plans.launch': true });
     const detailTabs = [...r.querySelectorAll('.plans-tabs [role="tab"]')].map((b) => (b.textContent ?? '').replace(/\d+$/, ''));
@@ -199,21 +216,33 @@ describe('2. no Decisions tab of its own; 1 to 4 do the same kind of thing every
     expect(r.querySelector('.plans-row-menu')).toBeNull();
   });
 
-  it('1 to 4 on a row go to the Inbox proposal (as on the Roadmap) and nothing else', async () => {
-    await room('?room=plans&surface=entries', OFF);
-    const W = (window as Any).QueuePlanWork;
-    const calls: [string, string][] = [];
-    const h = { triageKey: (id: string, k: string) => (calls.push([id, k]), id === 'PL-INBOX') };
-    expect(W.numberKey(h, 'PL-INBOX', '2')).toBe(true);
-    expect(W.numberKey(h, 'PL-HEALTH', '2')).toBe(false);
-    expect(W.numberKey(h, null, '2')).toBe(false);
-    expect(calls).toEqual([
-      ['PL-INBOX', '2'],
-      ['PL-HEALTH', '2'],
-    ]);
+  it('1 to 4 on Plan entries never reach the Inbox triage (no proposal block is drawn there), and the help says so', async () => {
+    const r = await room('?room=plans&surface=entries&entry=PL-NOW', OFF);
+    const triage = (window as Any).QueuePlanTriage;
+    const seen: string[] = [];
+    const key = triage?.key;
+    if (triage) triage.key = (...a: Any[]) => (seen.push(String(a[2])), false);
+    for (const k of ['1', '2', '3', '4']) document.dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true }));
+    if (triage) triage.key = key;
+    expect(seen).toEqual([]);
+    expect(posts).toEqual([]);
+    expect(r.querySelector('.plans-row-menu, [role="dialog"]')).toBeNull();
     const work = fs.readFileSync(path.join(CLIENT, 'plans', 'work.js'), 'utf8');
     expect(work).not.toMatch(/priorityFromKey/);
-    expect(work).toMatch(/1 to 4 answer an Inbox proposal \(Accept, Edit, Decline, Merge\) on the Roadmap and in Plan entries alike/);
+    expect(work).toMatch(/1 to 4 answer an Inbox proposal \(Accept, Edit, Decline, Merge\) on the Roadmap; in Plan entries they do nothing/);
+  });
+
+  it('an owner question under Waiting on you opens the Decisions room, not a Plans tab', async () => {
+    const decisions = { ...(PAYLOAD.decisions ?? {}), openOnes: [{ id: 'SP-1', text: 'Which export?', entries: ['PL-HEALTH'] }] };
+    const r = await room('?room=plans&surface=overview', OFF, { ...PAYLOAD, decisions });
+    let opened = 0;
+    document.getElementById('show-decisions')!.addEventListener('click', () => (opened += 1));
+    const answer = r.querySelector('[data-focus="answer:owner:SP-1"]') as HTMLButtonElement;
+    expect(answer).not.toBeNull();
+    answer.click();
+    expect(opened).toBe(1);
+    expect(new URLSearchParams(location.search).get('surface')).not.toBe('decision');
+    expect(fs.readFileSync(path.join(CLIENT, 'plans', 'overview.js'), 'utf8')).not.toMatch(/surface: 'decision'/);
   });
 });
 
@@ -233,7 +262,7 @@ describe('3. one primary Add to queue on a plan page, opening the existing dialo
     const dialog = document.querySelector('[role="dialog"]') as HTMLElement;
     expect(dialog).not.toBeNull();
     expect(dialog.querySelector('h2')?.textContent).toBe('Add to queue: PL-NOW');
-    expect((dialog.querySelector('#plans-to-task-title') as HTMLInputElement).value).toBe('Before prod work');
+    expect((dialog.querySelector('#plans-to-task-title') as HTMLInputElement).value).toBe('Release work');
   });
 
   it('the detail panel: Add to queue is the one primary action; the Claude prompt is under More', async () => {

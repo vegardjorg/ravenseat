@@ -374,8 +374,7 @@
     return h.el(
       'div',
       {},
-      // PC-3: "Add to queue" opens the form for a proposed task linked to this entry.
-      h.el('div', { class: 'unregistered-buttons' }, addButton(h, p)),
+      // PC-3 "Add to queue": since UXD-6 only the one primary button above the tabs (plans.js addTaskButton).
       h.list(
         p.sources.map((k) => {
           const error = V.readPathError(k.path);
@@ -619,7 +618,13 @@
             sk.field.priority === 'now'
               ? fieldEl(h, sk, 'category', 'Category in Now', {
                   tag: 'select',
-                  option: [['', 'Select category'], ...Object.entries(V.CATEGORY)],
+                  // UXD-6: "before prod" only with plans.launch on
+                  option: [
+                    ['', 'Select category'],
+                    ...Object.entries(V.CATEGORY).filter(
+                      ([k]) => k !== 'for-prod' || window.QueueFeatures?.on?.('plans.launch') !== false,
+                    ),
+                  ],
                 })
               : null,
             fieldEl(h, sk, 'reason', 'Reason (optional)', {

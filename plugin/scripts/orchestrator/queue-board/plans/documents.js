@@ -99,6 +99,9 @@
     { name: 'Before prod', search: '?dpri=now', feature: 'plans.launch' },
   ];
   // UXD-6: a shortcut that belongs to a module that is off (plans.legal, plans.launch) does not show.
+  // UXD-6: with plans.launch off the "before prod" Now category is not shown.
+  const launchOn = () => window.QueueFeatures?.on?.('plans.launch') !== false;
+  const shownCats = (list) => (list ?? []).filter((k) => k !== 'for-prod' || launchOn());
   const shortcuts = (h) => SHORTCUTS.filter((v) => !v.feature || h.featureOn?.(v.feature) !== false);
 
   function filtersEl(h, all, match) {
@@ -616,8 +619,8 @@
           'Priority',
           x.priority
             ? `${V.PRIORITY[x.priority]?.text ?? x.priority}${
-                x.now_category.length
-                  ? ` (${x.now_category.map((k) => V.CATEGORY[k] ?? k).join(', ')})`
+                shownCats(x.now_category).length
+                  ? ` (${shownCats(x.now_category).map((k) => V.CATEGORY[k] ?? k).join(', ')})`
                   : ''
               }, set by ${x.priority_set_by === 'owner' ? 'the owner' : 'agent'}`
             : null,

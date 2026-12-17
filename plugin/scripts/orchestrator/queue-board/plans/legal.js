@@ -1244,7 +1244,8 @@
             class: 'link-button',
             text: `${x.id} ${x.text ?? ''}`,
             'data-focus': `launch-sp:${x.id}`,
-            onclick: () => go({ surface: 'decision', sp: x.id }),
+            // UXD-6: Plans has no Decisions tab; owner questions open in the app's Decisions room
+            onclick: () => (h.openDecisions ? h.openDecisions() : go({ surface: 'decision', sp: x.id })),
           }),
           h.el(
             'span',

@@ -2,8 +2,8 @@
 // work.js: efficient work in the Plans room (see docs/board.md).
 // Vanilla JS, no build step, no CDN. All text is set with textContent (via h.el), never innerHTML.
 //
-//   - Keyboard in the list: j and k move, Enter opens the panel, / jumps to the search, 1 to 4 answer an Inbox
-//     proposal as on the Roadmap (UXD-6; they never change a priority at once), c copies the start line (for
+//   - Keyboard in the list: j and k move, Enter opens the panel, / jumps to the search, 1 to 4 do nothing here
+//     (UXD-6: they answer an Inbox proposal on the Roadmap and never change a priority at once), c copies the start line (for
 //     all chosen when something is selected), x marks the row for multi select, Esc clears the selection, f opens
 //     the Filter menu (also on the Roadmap; P4, plans/filter.js).
 //   - Ctrl+K (Cmd+K): the command line. Jumps to a module, project or entry (the matches show the breadcrumb, recently
@@ -20,6 +20,9 @@
 
 (function () {
   const V = window.QueuePlanView;
+  // UXD-6: the Now categories to offer; "before prod" only with plans.launch on.
+  const categories = () =>
+    Object.entries(V.CATEGORY).filter(([k]) => k !== 'for-prod' || window.QueueFeatures?.on?.('plans.launch') !== false);
   const KEY = 'queue-board-key'; // same as board.js (sessionStorage)
   const RECENT_STORAGE = 'queue-board-plans-recent';
   const CHANGED_MS = 12_000; // how long "changed by session" shows
@@ -323,7 +326,7 @@
               h,
               'Category',
               m.category,
-              Object.entries(V.CATEGORY),
+              categories(),
               (v) => (m.category = v),
               'option-cat',
             ),
@@ -564,7 +567,7 @@
       const cat = p.priority === 'now' ? (p.now_category ?? []) : [];
       content = [
         h.el('p', { class: 'plans-menu-title', text: 'Priority' }),
-        ...Object.entries(V.CATEGORY).map(([k, text]) =>
+        ...categories().map(([k, text]) =>
           point(`${V.PRIORITY.now.symbol} Now · ${text}`, cat.length === 1 && cat[0] === k, () =>
             selectPriority(h, p, 'now', k),
           ),
@@ -644,7 +647,7 @@
         class: 'plans-palette-help',
         text:
           'Arrow up and down select, Enter goes, Esc closes. In the room: j and k move, / searches, f filters, n is a new plan, ' +
-          'and 1 to 4 answer an Inbox proposal (Accept, Edit, Decline, Merge) on the Roadmap and in Plan entries alike.',
+          'and 1 to 4 answer an Inbox proposal (Accept, Edit, Decline, Merge) on the Roadmap; in Plan entries they do nothing.',
       }),
       status,
     );
@@ -822,15 +825,6 @@
     button?.scrollIntoView?.({ block: 'nearest' });
   }
 
-  /**
-   * 1 to 4 on a plan row (UXD-6): the Inbox proposal's Accept, Edit, Decline and Merge (plans/triage.js through
-   * h.triageKey), the same as on the Roadmap; true when the key did something. Other rows: nothing.
-   */
-  function numberKey(h, id, key) {
-    if (!id || !h.triageKey) return false;
-    return h.triageKey(id, key) === true;
-  }
-
   function keyPress(h, e) {
     const t = V.keyAction(e, {
       inputField: inputField(document.activeElement),
@@ -912,9 +906,10 @@
       f?.focus();
       f?.select?.();
     } else if (t.type === 'priority') {
-      // UXD-6: 1 to 4 mean the same as on the Roadmap (Accept, Edit, Decline, Merge on an Inbox row) and nothing
-      // elsewhere; they never change a priority at once. The priority is set in the row menu.
-      if (numberKey(h, rowId, e.key)) e.preventDefault();
+      // UXD-6: 1 to 4 do nothing on Plan entries. They answer an Inbox proposal on the Roadmap, where the proposal
+      // block (and its Undo) is drawn; Plan entries draws no such block, so they never accept or change a priority
+      // here. The priority is set in the row menu.
+      return;
     } else if (t.type === 'copy') {
       e.preventDefault();
       if (a.marked.size) copySelected(h);
@@ -988,8 +983,5 @@
       }),
     rowMenuEl: (h, p) => rowMenuEl(h, p),
     optionLine,
-    // for the tests (UXD-6): what a number key does on a plan row
-    numberKey,
-    keyPress,
   };
 })();
