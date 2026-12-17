@@ -61,4 +61,4 @@ Optional non-blocking sink: configure `events.onEventCommand` (argv `string[]`, 
 | `guard-ask` | `wave`, `track`, `guard`, `rule`, `agent_type`, `agent_id?`, `package?`, `ms?` | A guard hook asks the owner (`lib/guardLog.js row`). |
 | `guard-log` | `wave`, `track`, `guard`, `rule`, `agent_type`, `agent_id?`, `ms?` | An allowed secret-read decision is logged (`lib/guardLog.js row`). |
 | `guard-slow` | `wave`, `track`, `guard`, `rule`, `agent_type`, `agent_id?`, `ms` | A push or write guard run that decided nothing took 5 s or more (rule `pass`, `lib/guardLog.js recordSlow`); counted in doctor's decisions row. |
-| `config-changed-outside-cli` | `key`, `to`, `where?` | A weakened or command-bearing setting changed outside `ravenseat settings` (`lib/guardLog.js outsideCliRow`). |
+| `config-changed-outside-cli` | `key`, `to?`, `to_sha256?`, `where?` | A weakened or command-bearing setting changed outside `ravenseat settings` (`lib/guardLog.js outsideCliRow`). A command-bearing key keeps `to_sha256` (a hash of the value, which can hold a token), any other key the value as `to`. |
