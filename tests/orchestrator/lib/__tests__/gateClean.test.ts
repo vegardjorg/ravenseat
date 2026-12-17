@@ -227,6 +227,24 @@ describe('sweep', () => {
     expect(fs.readFileSync(path.join(old.target, 'keep.txt'), 'utf8')).toBe('must survive');
   });
 
+  it('red first (AUD-B2-2 8d): a copy made before the last boot is swept, though its pid now runs another process', () => {
+    const base = tmp();
+    const c = fakeCopy(base, { pid: process.pid });
+    const beforeBoot = new Date(Date.now() - os.uptime() * 1000 - 24 * 3_600_000).toISOString();
+    const meta = JSON.parse(fs.readFileSync(GC.metaFile(base, c.name), 'utf8'));
+    fs.writeFileSync(GC.metaFile(base, c.name), JSON.stringify({ ...meta, start: beforeBoot }));
+    const hourAgo = new Date(Date.now() - 2 * 3_600_000);
+    fs.utimesSync(GC.metaFile(base, c.name), hourAgo, hourAgo);
+    fs.utimesSync(c.folder, hourAgo, hourAgo);
+    // The default liveness: process.pid runs, but not since before the boot.
+    const r = GC.sweep({ base, gitCwd: null, afterHours: 1 });
+    expect(r.removed).toBe(1);
+    expect(fs.existsSync(c.folder)).toBe(false);
+    expect(fs.readFileSync(path.join(c.target, 'keep.txt'), 'utf8')).toBe('must survive');
+    // A copy of this process with its true start stays.
+    expect(GC.isAlive(process.pid, new Date(Date.now() - process.uptime() * 1000).toISOString())).toBe(true);
+  });
+
   it('a stale copy that cannot be removed is listed as kept, for the doctor', () => {
     const base = tmp();
     const c = fakeCopy(base, { pid: 111, extraLink: true });

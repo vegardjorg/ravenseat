@@ -506,9 +506,26 @@ function removeCopy({ base, name, gitCwd, runGit = runGitDefault }) {
   return { removed: true };
 }
 
-/** Is `pid` running? A process we may not signal is running too (lib/pidIdentity.js, the one bare pid check). */
-function isAlive(pid) {
-  return require('./pidIdentity.js').pidAlive(pid);
+/**
+ * Is `pid` running? A process we may not signal is running too (lib/pidIdentity.js). AUD-B2-2 (8d): with the copy's
+ * start, the pid identity rule (holderAlive: started before the last boot, or the live pid is newer, means reused), so
+ * a reused pid no longer keeps a dead run's copy on disk until that pid ends.
+ */
+function isAlive(pid, started = null) {
+  const PI = require('./pidIdentity.js');
+  return started != null ? PI.holderAlive({ pid, started }) : PI.pidAlive(pid);
+}
+
+/** When a copy was made: its meta's start, else the folder's birth time (else its mtime), or null. */
+function startOf(base, name) {
+  const start = readMeta(base, name)?.start;
+  if (start) return start;
+  try {
+    const st = fs.lstatSync(path.join(base, name));
+    return st.birthtimeMs > 0 ? st.birthtimeMs : st.mtimeMs;
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -532,7 +549,7 @@ function sweep({ base, gitCwd, alive = isAlive, now = Date.now(), afterHours = 1
   const kept = [];
   for (const name of own) {
     const { pid } = parseName(name);
-    if (alive(pid)) continue;
+    if (alive(pid, startOf(base, name))) continue;
     let mtime = 0;
     for (const p of [path.join(base, name), metaFile(base, name)]) {
       try {

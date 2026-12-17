@@ -922,6 +922,55 @@ describe('LH-T2b: one takeover at a time, a busy release is tried again, a bare 
   });
 });
 
+describe('AUD-B2-2: a busy holder.json is no loss and no free slot; a reused pid holds nothing', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+  const busy = () => Object.assign(new Error('busy'), { code: 'EBUSY' });
+
+  it('red first (4a): a beat whose touch stays busy does not end the run; the next beat goes on', () => {
+    const root = rootDir();
+    const r = GQ.tryAcquire({ root, slots: 1, who, pid: 7, now: NOW, alive });
+    const lost: string[] = [];
+    const b = GQ.startBeat(r.slot, { timer: false, onLost: (why: string) => lost.push(why) });
+    vi.spyOn(fs, 'utimesSync').mockImplementation(() => {
+      throw busy();
+    });
+    b.tick();
+    vi.restoreAllMocks();
+    expect(lost).toEqual([]);
+    expect(b.stopped()).toBe(false);
+    b.tick();
+    expect(lost).toEqual([]);
+  });
+
+  it('red first (4b): a holder.json Windows holds busy counts as held, never as a slot without a holder', () => {
+    const root = rootDir();
+    const dir = holdSlot(root, { pid: 42, started: iso(NOW) });
+    const realRead = fs.readFileSync;
+    vi.spyOn(fs, 'readFileSync').mockImplementation(((p: fs.PathOrFileDescriptor, o?: unknown) => {
+      if (String(p).endsWith('holder.json')) throw busy();
+      return realRead(p, o as BufferEncoding);
+    }) as typeof fs.readFileSync);
+    // Later than CREATING_MS after the folder was made: an unreadable holder used to read as "no readable holder".
+    const later = Date.now() + 5 * 60_000;
+    expect(GQ.readSlot(dir)).toMatchObject({ unreadable: true, holder: null });
+    expect(GQ.heldBy(root, 1, { now: later, alive })).toHaveLength(1);
+    expect(GQ.tryAcquire({ root, slots: 1, who, now: later, pid: 7, alive }).ok).toBe(false);
+    vi.restoreAllMocks();
+    expect(JSON.parse(fs.readFileSync(path.join(dir, 'holder.json'), 'utf8')).pid).toBe(42);
+  });
+
+  it('red first (8d): by default a holder whose start is before the last boot is stale, though its pid runs now', () => {
+    const beforeBoot = iso(Date.now() - os.uptime() * 1000 - 24 * 3_600_000);
+    const now = Date.now();
+    expect(GQ.staleReason({ pid: process.pid, started: beforeBoot }, { now })).toMatch(/is gone/);
+    // The same live pid with its true start still holds (no heartbeat fields: the 3 hour rule).
+    const ownStart = iso(Date.now() - process.uptime() * 1000);
+    expect(GQ.staleReason({ pid: process.pid, started: ownStart }, { now })).toBe(null);
+  });
+});
+
 // GQ-PRIO (FR-78: a base check after a merge waited 13+ min behind three track heavy runs that had aged into base).
 describe('GQ-PRIO: gateQueue.priority', () => {
   const at = (m: number) => new Date(NOW - m * MIN).toISOString();

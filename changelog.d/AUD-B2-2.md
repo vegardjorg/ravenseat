@@ -1,0 +1,1 @@
+Fixed: a reused pid no longer holds a gate lane or keeps leftover gate folders, a busy holder file no longer ends a gate run, and a stopped run is no longer marked stopped while alive nor wakes the session; a waiter whose lock was taken over now ends instead of waking twice.

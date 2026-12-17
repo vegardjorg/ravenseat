@@ -348,7 +348,9 @@ function runState(folder, id, { now = Date.now(), alive = PI.holderAlive } = {})
     const started = Date.parse(meta.startedAt);
     const hardSec = Number(meta.hardSec);
     if (Number.isFinite(started) && hardSec > 0 && now - started > hardSec * 1000 + LOST_MARGIN_MS) return { meta, lost: true };
-    return alive({ pid, started: meta.startedAt }) ? { meta, running: true } : { meta, lost: true };
+    if (alive({ pid, started: meta.startedAt })) return { meta, running: true };
+    // AUD-B2-2 (3): the runner may have written its result and ended while alive() looked: the next read has it.
+    return fs.existsSync(f.done) ? { meta, running: true } : { meta, lost: true };
   }
   return now - Date.parse(meta.startedAt) < STARTING_MS ? { meta, running: true } : { meta, lost: true };
 }
@@ -456,7 +458,7 @@ const pauseSync = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),
  * run's processes held are freed by their own pid rule (lib/gateQueue.js staleReason: "the process is gone") once the
  * tree is gone. A reused pid is never killed: the run is lost, and only its done file is written.
  * @returns {{ unknown: true } | { already: 'finished'|'stopped'|'lost', exit?: unknown } | { starting: true }
- *   | { stopped: true, pid: number, meta: object }}
+ *   | { stopped: true, pid: number, meta: object } | { survived: true, pid: number, meta: object }}
  */
 function stopRun({ folder, id, reason = null, now = Date.now(), alive = PI.holderAlive, kill = killRunTree, goneMs = STOP_GONE_MS, uid = typeof process.getuid === 'function' ? process.getuid() : null }) {
   if (!/^[a-z]+-[a-z0-9]+$/.test(String(id ?? ''))) return { unknown: true };
@@ -478,6 +480,9 @@ function stopRun({ folder, id, reason = null, now = Date.now(), alive = PI.holde
   while (alive(holder) && Date.now() < until) pauseSync(50);
   // The runner wrote its own result just before the kill: that result stays.
   if (readJson(f.done)) return { already: 'finished', exit: runState(folder, id, { now, alive }).exit, meta: s.meta };
+  // AUD-B2-2 (8b): the runner outlived the kill: no done file (the run is not shown stopped and its key stays held while
+  // its tree may still run); the caller says so.
+  if (alive(holder)) return { survived: true, pid, meta: s.meta };
   writeJson(f.done, { exit: STOPPED, reason: reason ? String(reason) : null, stoppedPid: pid, endedAt: new Date().toISOString() });
   return { stopped: true, pid, meta: s.meta };
 }
@@ -854,7 +859,33 @@ async function mainWait({ o, folder, blockSec, background, say, what, untilDone,
   return notDone(r, run.meta, run.id);
 }
 
+/**
+ * AUD-B2-2 (9b): one heartbeat of a background waiter that holds a lock (cli/wait.mjs). It writes only while `held()`
+ * still says the lock is its own (asked twice, so one failed read is not a loss); false means another waiter took the
+ * lock over (after a sleep past the stale limit) and this one must stop, so two waiters never wake the session. A failed
+ * write is not a loss. Never throws.
+ * @param {{ held: () => boolean, write: () => void }} x
+ * @returns {boolean}
+ */
+function lockedBeat({ held, write }) {
+  const ours = () => {
+    try {
+      return held() === true;
+    } catch {
+      return false;
+    }
+  };
+  if (!ours() && !ours()) return false;
+  try {
+    write();
+  } catch {
+    /* the reader then says the answers are picked up later; waiting goes on */
+  }
+  return true;
+}
+
 module.exports = {
+  lockedBeat,
   DEFAULT_BLOCK_SEC,
   MAX_BLOCK_SEC,
   RUNNING_EXIT,

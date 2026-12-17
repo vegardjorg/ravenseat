@@ -145,6 +145,24 @@ describe('sweep: what a killed run left', () => {
     expect(fs.existsSync(dir)).toBe(true);
   });
 
+  it('red first (AUD-B2-2 8d): the pid is judged with the folder birth time, so a reused pid holds no folder', () => {
+    const b = base();
+    const dir = GT.create({ base: b, pid: 777 });
+    old(dir);
+    const seen: unknown[][] = [];
+    // A pid that runs now but started after the folder was made is somebody else: the folder goes.
+    const alive = (pid: number, started?: number) => {
+      seen.push([pid, started]);
+      return started == null;
+    };
+    expect(GT.sweep(b, { alive })).toBe(1);
+    expect(seen[0][0]).toBe(777);
+    expect(typeof seen[0][1]).toBe('number');
+    // The default: this live process with a start before the last boot is a reused pid.
+    expect(GT.isAlive(process.pid, Date.now() - os.uptime() * 1000 - 24 * 3_600_000)).toBe(false);
+    expect(GT.isAlive(process.pid)).toBe(true);
+  });
+
   it('create sweeps, so leftovers do not pile up', () => {
     const b = base();
     const dir = GT.create({ base: b, pid: 555 });

@@ -94,6 +94,7 @@ function finishedRuns(dataFolder, { said = {}, cli = 'ravenseat' } = {}) {
     if (said[id]) continue; // said on an earlier tick: never again
     const s = W.runState(folder, id);
     if (!s.done && !s.lost) continue; // still running (or not a run): nothing to do yet
+    if (s.stopped) continue; // AUD-B2-2 (11c): stopped on purpose (run stop, a superseded receive): nothing to wake for
     const shown = readJson(path.join(folder, `${id}.shown.json`));
     const unread =
       !shown ||

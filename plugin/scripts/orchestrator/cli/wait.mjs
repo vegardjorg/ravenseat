@@ -315,16 +315,21 @@ export function cmdWait() {
   const queue = readQueue();
   if (!queue) die(`Could not read ${FILE}.`);
   const base = W.snapshot(queue, { since });
+  // AUD-B2-2 (9b): a waiter back from a sleep past BEAT_STALE_MS may find its lock taken over by a newer `wait`: it then
+  // stops (one line), never overwrites the new waiter's heartbeat, and never wakes the session a second time.
   const beat = () => {
-    try {
-      require('./lib/store/fileBackend.js').writeText(
-        HEARTBEAT,
-        JSON.stringify({ pid: process.pid, startedAt, beatAt: new Date().toISOString() }) + '\n',
-        { mkdir: false },
-      );
-    } catch {
-      /* the board then says the answers are picked up later; waiting goes on */
-    }
+    const ok = require('./lib/waitMode.js').lockedBeat({
+      held: () => QL.isHeld(LOCK_DIR, me),
+      write: () =>
+        require('./lib/store/fileBackend.js').writeText(
+          HEARTBEAT,
+          JSON.stringify({ pid: process.pid, startedAt, beatAt: new Date().toISOString() }) + '\n',
+          { mkdir: false },
+        ),
+    });
+    if (ok) return;
+    console.log(`HANDED OVER: another ${CLI} wait holds the wait lock now; this waiter (pid ${process.pid}) ends. Nothing to do.`);
+    process.exit(0);
   };
   beat();
   setInterval(beat, BEAT_MS);

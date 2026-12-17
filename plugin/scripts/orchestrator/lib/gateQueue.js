@@ -75,6 +75,17 @@ const os = require('node:os');
 const path = require('node:path');
 const { pidAlive } = require('./mergeLock.js');
 
+/**
+ * AUD-B2-2 (8d): the default liveness of a slot holder: its pid together with its start (lib/pidIdentity.js holderAlive:
+ * started before the last boot, or the live pid started after the holder did, means the pid is reused). Before, a bare
+ * pid check let a reused pid hold a lane without a heartbeat (the receive lane) for up to MAX_AGE_MS. A pid alone (a
+ * line ticket, a parent mark): the bare check.
+ */
+function holderLive(pid, holder = null) {
+  if (holder && holder.started != null) return require('./pidIdentity.js').holderAlive({ pid, started: holder.started });
+  return pidAlive(pid);
+}
+
 /** The defaults for config().gateQueue (queueConfig STANDARD holds the same values; these are the fallback). */
 const DEFAULTS = Object.freeze({ enabled: true, slots: 1, heavyAfterSec: 120, agingMin: 10, staleMin: 5, maxWaitMin: 30, stuckMin: 20 });
 /**
@@ -376,8 +387,10 @@ function startBeat(slot, { everyMs = HOLD_BEAT_MS, onLost = null, timer: useTime
     }
     try {
       const t = Date.now() / 1000;
-      fs.utimesSync(file, t, t);
-    } catch {
+      busyRetry(() => fs.utimesSync(file, t, t));
+    } catch (e) {
+      // AUD-B2-2 (4a): still busy after the short retry (Windows holds a handle): not a loss, the next beat tries again.
+      if (BUSY.has(e?.code)) return;
       stop(); // released or taken over between the read and the touch: the next holder's own beat counts
       try {
         onLost?.('its slot is gone (taken over as stale)');
@@ -606,9 +619,9 @@ const takesGoneOnly = (dir, seen, why) => !String(why).startsWith(BEAT_STOPPED);
  * A holder with a heartbeat (staleSec, beatFields) is stale when its holder.json (mtimeMs) was not touched for staleSec,
  * or past the safety ceiling MAX_HELD_MS; one without keeps the old rule (older than maxAgeMs, 3 hours).
  */
-function staleReason(holder, { now = Date.now(), alive = pidAlive, maxAgeMs = MAX_AGE_MS, mtimeMs = now } = {}) {
+function staleReason(holder, { now = Date.now(), alive = holderLive, maxAgeMs = MAX_AGE_MS, mtimeMs = now } = {}) {
   if (!holder || typeof holder !== 'object') return now - mtimeMs > CREATING_MS ? 'it has no readable holder' : null;
-  if (!alive(holder.pid)) return `the process ${holder.pid} is gone`;
+  if (!alive(holder.pid, holder)) return `the process ${holder.pid} is gone`;
   const started = Date.parse(holder.started ?? '');
   const staleSec = Number(holder.staleSec);
   if (staleSec > 0) {
@@ -631,18 +644,29 @@ function heldText(ms) {
   return ms < 2 * 3_600_000 ? `${Math.round(ms / 60_000)} min` : `${Math.round(ms / 3_600_000)} hours`;
 }
 
-/** What a slot folder holds: { missing: true }, or { text, holder, mtimeMs } (holder null when it cannot be read). */
+/**
+ * What a slot folder holds: { missing: true }, or { text, holder, mtimeMs } (holder null when it cannot be read).
+ * AUD-B2-2 (4b): a holder.json Windows holds busy (EBUSY, EPERM) is read again briefly; still busy gives
+ * `unreadable: true`, which tryAcquire and heldBy count as held, never as "no holder" that a waiter takes over.
+ */
 function readSlot(dir) {
   try {
     const file = path.join(dir, HOLDER_FILE);
-    const text = fs.readFileSync(file, 'utf8');
+    const text = busyRetry(() => fs.readFileSync(file, 'utf8'));
     const mtimeMs = fs.statSync(file).mtimeMs;
     try {
       return { text, holder: JSON.parse(text), mtimeMs };
     } catch {
       return { text, holder: null, mtimeMs };
     }
-  } catch {
+  } catch (e) {
+    if (BUSY.has(e?.code)) {
+      try {
+        return { text: null, holder: null, unreadable: true, mtimeMs: fs.statSync(dir).mtimeMs };
+      } catch {
+        return { missing: true };
+      }
+    }
     try {
       return { text: null, holder: null, mtimeMs: fs.statSync(dir).mtimeMs };
     } catch {
@@ -748,10 +772,10 @@ function dropDeadGuard(guard) {
  * @returns {{ ok: true, slot: { dir: string, holder: object } } | { ok: false, holders: object[], failed: boolean }}
  *   failed: a file error other than "already there" kept a slot from being looked at.
  */
-function tryAcquire({ root, slots, who = {}, now = Date.now(), pid = process.pid, alive = pidAlive, confirm = null }) {
+function tryAcquire({ root, slots, who = {}, now = Date.now(), pid = process.pid, alive = holderLive, confirm = null }) {
   const holder = { ...who, pid, started: new Date(now).toISOString() };
   // This process holds no slot when it asks, so a holder with its own pid is a leftover from a reused pid.
-  const elseAlive = (p) => p !== pid && alive(p);
+  const elseAlive = (p, h) => p !== pid && alive(p, h);
   const holders = [];
   let failed = false;
   try {
@@ -772,7 +796,7 @@ function tryAcquire({ root, slots, who = {}, now = Date.now(), pid = process.pid
         }
         const seen = readSlot(dir);
         if (seen.missing) continue;
-        const why = staleReason(seen.holder, { now, alive: elseAlive, mtimeMs: seen.mtimeMs });
+        const why = seen.unreadable ? null : staleReason(seen.holder, { now, alive: elseAlive, mtimeMs: seen.mtimeMs });
         // confirm (acquireWait, LH-15): a holder judged silent is taken only on a second look; until then it is held.
         if (why && (!confirm || confirm(dir, seen, why))) {
           if (takeOver(dir, seen, { pid, now })) continue;
@@ -817,16 +841,16 @@ function release(slot) {
 }
 
 /** How many slots are not held by a live, young holder (a stale slot counts as free: tryAcquire takes it over). */
-function freeSlots(root, slots, { now = Date.now(), alive = pidAlive } = {}) {
+function freeSlots(root, slots, { now = Date.now(), alive = holderLive } = {}) {
   return Math.max(0, slots - heldBy(root, slots, { now, alive }).length);
 }
 
 /** The live, young holders of the slots (a slot being created counts as held, with no holder to name). */
-function heldBy(root, slots, { now = Date.now(), alive = pidAlive } = {}) {
+function heldBy(root, slots, { now = Date.now(), alive = holderLive } = {}) {
   const out = [];
   for (let i = 0; i < slots; i++) {
     const seen = readSlot(path.join(root, `slot-${i}`));
-    if (seen.missing || staleReason(seen.holder, { now, alive, mtimeMs: seen.mtimeMs })) continue;
+    if (seen.missing || (!seen.unreadable && staleReason(seen.holder, { now, alive, mtimeMs: seen.mtimeMs }))) continue;
     out.push(seen.holder ? withStuck(seen.holder, path.join(root, `slot-${i}`), now) : {});
   }
   return out;
@@ -1163,7 +1187,7 @@ const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
  *   slot null with failedOpen: the queue could not be used; the caller runs without it. gaveUp: the deadline came
  *   first; holders: who held the slots at the last look.
  */
-async function acquireWait({ root, slots, who = {}, order = null, onWait = () => {}, pollMs = POLL_MS, sleep = pause, now = Date.now, pid = process.pid, alive = pidAlive, deadline = null, env = process.env }) {
+async function acquireWait({ root, slots, who = {}, order = null, onWait = () => {}, pollMs = POLL_MS, sleep = pause, now = Date.now, pid = process.pid, alive = holderLive, deadline = null, env = process.env }) {
   const t0 = now();
   const waited = () => Math.round((now() - t0) / 100) / 10;
   // MERGE-REUSE-1: the part of the wait not yet credited to the wait-mode run (creditWait skips less than CREDIT_MIN_MS,
@@ -1190,7 +1214,7 @@ async function acquireWait({ root, slots, who = {}, order = null, onWait = () =>
   const own = order ? { ...who, class: order.cls, pid, arrived: new Date(t0).toISOString(), ...prio } : null;
   let file = own ? joinLine(root, own, { now: t0 }) : null;
   // This process holds no slot and has only its own ticket, so another entry with its pid is a leftover.
-  const elseAlive = (p) => p !== pid && alive(p);
+  const elseAlive = (p, h) => p !== pid && alive(p, h);
   // LH-15: a holder whose heartbeat looks stopped is taken over only when this waiter saw the same silent holder.json
   // (same text, same mtime) on an earlier poll at least one of the holder's beat intervals ago, by this waiter's own
   // clock. After a sleep or a clock jump the holder then gets its beat in first. A gone pid is taken at once, as before.

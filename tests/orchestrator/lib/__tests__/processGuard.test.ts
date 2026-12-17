@@ -343,14 +343,25 @@ describe('the hook-ins (doctor, pulse, Checks)', () => {
     expect(H.rowsFor({ folder, cfg: { processGuard: { sweep: false } }, tasks: [] })).toEqual([]);
   });
   it('the Checks facts and card lines name pid, owner, age and the stop command', () => {
-    const { folder } = setUp();
+    // AUD-B2-2 (8c): the facts judge a row by the boot rule too, so the row carries this process's true start.
+    const { folder } = setUp({ own: true });
     const f = H.factsFor({ folder, cfg: {}, tasks: [], platform: 'win32' });
     expect(f.left.map((e) => e.pid)).toEqual([process.pid]);
     const line = H.cardLine('processes-left', f) as string;
-    expect(line).toContain(`pid ${process.pid} (T-1, 5 min, owner gone)`);
+    expect(line).toMatch(new RegExp(`pid ${process.pid} \\(T-1, \\d+ min, owner gone\\)`));
     expect(line).toContain(`taskkill /pid ${process.pid} /T /F`);
     expect(H.cardLine('tracks-overtime', { overtime: [{ id: 'A', elapsedMin: 70, estimateMin: 30 }], factor: 2 })).toBe('Over 2x the estimate: A (70 min, estimate 30 min).');
     expect(H.cardLine('processes-untagged', f)).toBeNull();
+  });
+  it('AUD-B2-2 (8c): a row from before the last boot is not shown with a stop command, though its pid runs now', () => {
+    const folder = tempDir();
+    const dir = path.join(folder, 'processes');
+    fs.mkdirSync(dir, { recursive: true });
+    const beforeBoot = new Date(Date.now() - os.uptime() * 1000 - 24 * 3_600_000).toISOString();
+    fs.writeFileSync(path.join(dir, `${process.pid}.json`), JSON.stringify({ pid: process.pid, parentPid: deadPid(), kind: 'gate', owner: 'T-1', track: 'T-1', maxMs: null, startedAt: beforeBoot }));
+    const f = H.factsFor({ folder, cfg: {}, tasks: [], platform: 'win32' });
+    expect(f.left).toEqual([]);
+    expect(f.untagged).toEqual([]);
   });
 });
 

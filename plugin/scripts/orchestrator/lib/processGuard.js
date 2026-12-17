@@ -411,7 +411,9 @@ function pulseFor({ folder, cfg, now = Date.now(), platform = process.platform, 
  * The facts for the Checks cards (cli/checks.mjs, lib/checksCatalog.js conditions processes-left, processes-untagged,
  * tracks-overtime). Read only: no pruning and no stop here, since the board reads this on every refresh.
  */
-function factsFor({ folder, cfg, tasks = [], now = Date.now(), platform = process.platform, isAlive = alive }) {
+function factsFor({ folder, cfg, tasks = [], now = Date.now(), platform = process.platform, isAlive = rowAlive }) {
+  // AUD-B2-2 (8c): rowAlive (the boot rule, as classify and sweepFolder use), so a row from before a reboot is not shown
+  // as a live process with a stop command for a pid that now belongs to another process.
   const s = setupOf(cfg);
   const out = { left: [], untagged: [], overtime: [], factor: s.overtimeFactor };
   try {
