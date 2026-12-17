@@ -284,6 +284,8 @@ const STUCK_BLOCK_CODES = Object.freeze([
   'quota',
   // Receive found a possible secret in the track's commits (cli/merge.mjs receiveSecretScan): the merge refuses.
   'secret-found',
+  // HOOKS-2: the project's own before.merge hook stopped the merge (lib/lifecycle.js beforeMergeStep).
+  'user-hook',
   'other',
 ]);
 
