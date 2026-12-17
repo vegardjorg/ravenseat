@@ -13,6 +13,8 @@
 // check and guard files, and its reason names file:line per hit ("signal loosening: scripts/check-x.mjs:12 removed a
 // guard line"). The reason reaches the receive line ("Review signal: reviewer-security for signal loosening: ...")
 // and the Reviewers section of the package, like every other signal.
+// `allow-rule` (FR-123) is its mirror for what a diff ADDS: a new allow or grant decision in guard, grant or permission
+// code, or a new allow entry in .claude/settings*.json or queue.config.json, again with file:line per hit.
 //
 // Narrow on purpose. A signal that fires on nearly every task gets ignored, and every review costs: no hit on the word
 // "auth" alone or on reading the signed-in user (useAuth(), getUser()). The hit rate per signal is measured from the
@@ -131,6 +133,19 @@ const BUILTIN = Object.freeze({
     // review.signals.loosening.words: more guard-line words (a removed line with one counts as a removed guard).
     words: Object.freeze([]),
     check: 'loosening',
+  }),
+  // FR-123: a change that ADDS an allow or auto-grant rule (a grant decision, a hook's allow, an allow entry in the
+  // settings) is a loosening too, but it removes nothing, so `loosening` did not see it and receive listed only the gap
+  // and tests reviewers. Narrow on purpose: only guard-like code files (and the settings files), only added lines that
+  // decide "allow" or "grant". Fail closed in the settings: an added entry whose list the hunk does not show counts.
+  'allow-rule': Object.freeze({
+    reviewer: 'reviewer-security',
+    text: 'A new allow or auto-grant rule: a grant or allow decision in guard, grant or permission code, or an allow entry in the settings.',
+    // A path alone never hits: an added line must decide allow (allowRules() below).
+    paths: Object.freeze(['*grant*', '*guard*', '*approv*', '*permission*', '*policy*', '*policies*', '*allow*', '*hook*']),
+    // review.signals["allow-rule"].words: more allow-decision words, tried on the added lines of those files.
+    words: Object.freeze([]),
+    check: 'allow-rule',
   }),
 });
 
@@ -407,6 +422,58 @@ function loosening(diff, inScope, extraWords = []) {
   return out;
 }
 
+// ---- The allow-rule check (FR-123) ----
+
+/** An added line that decides allow or grant: `decision: GRANT`, `permissionDecision: 'allow'`, `autoGrant: true` ... */
+const ALLOW_DECISION = [
+  /\b\w*(?:decision|verdict|behavior)\s*[:=]\s*['"`]?(?:allow|grant|approve|accept)\w*\b/i,
+  /\bauto-?(?:grant|approve|allow)\w*['"`]?\s*[:=]\s*true\b/i,
+  /\breturn\s+['"`](?:allow|grant|approve)\w*['"`]/i,
+];
+/** The settings files whose allow lists the check reads (JSON, so no code file). */
+const SETTINGS_FILE = /(^|\/)(?:\.claude\/settings(?:\.local)?\.json|queue\.config\.json)$/i;
+/** A settings key whose entries let something through; any other key closes the allow context (deny, ask, gates). */
+const ALLOW_KEY = /^(?:allow\w*|agentPackages|auto-?(?:grant|approve|allow)\w*|trusted\w*|additionalDirectories)$/i;
+const JSON_KEY = /"((?:\\.|[^"\\])*)"\s*:/g;
+
+/** The allow entries added in a settings file: [{ line, what }]. An entry whose list the hunk does not show counts. */
+function settingsAllows(f) {
+  const out = [];
+  let ctx = null; // null = unknown (fail closed), 'allow', 'other'
+  for (const r of f.rows) {
+    if (r.header || r.kind === '-') continue;
+    const keys = [...r.text.matchAll(JSON_KEY)].map((m) => m[1]);
+    const ownAllow = keys.some((k) => ALLOW_KEY.test(k));
+    if (keys.length) ctx = ALLOW_KEY.test(keys[keys.length - 1]) ? 'allow' : 'other';
+    if (r.kind === '+') {
+      const entries = (r.text.replace(JSON_KEY, '').match(/"(?:\\.|[^"\\])*"/g) ?? []).length;
+      // An allow key of its own (`"allow": [...]`), or a bare entry in an allow list or in a list the hunk does not name.
+      if (ownAllow || (entries && !keys.length && ctx !== 'other')) out.push({ line: r.line, what: 'new allow entry' });
+    }
+    if (/\]/.test(r.text.replace(/"(?:\\.|[^"\\])*"/g, ''))) ctx = null;
+  }
+  return out;
+}
+
+/** The allow-rule hits of a diff: [{ file, line, what }]: code files in scope (`inScope`) and the settings files. */
+function allowRules(diff, inScope, isSettings, extraWords = []) {
+  const out = [];
+  for (const f of diffFiles(diff)) {
+    if (isSettings(f.file)) {
+      for (const h of settingsAllows(f)) out.push({ file: f.file, ...h });
+      continue;
+    }
+    if (!inScope(f.file)) continue;
+    for (const r of f.rows) {
+      if (r.kind !== '+' || isCommentLine(r.text)) continue;
+      const text = r.text.length > MAX_LINE ? r.text.slice(0, MAX_LINE) : r.text;
+      if (ALLOW_DECISION.some((re) => re.test(text)) || extraWords.some((re) => re.test(text)))
+        out.push({ file: f.file, line: r.line, what: 'new allow or grant rule' });
+    }
+  }
+  return out;
+}
+
 // ---- The setup ----
 
 /** A word as a regular expression, or a problem text. */
@@ -504,6 +571,17 @@ function signalHits({ config, changedPaths = [], diff = null, packs = undefined 
       gates = gates ?? gateFiles(config);
       const inScope = (p) => product(p) && (matchesAny(p, s.paths) || gates.has(norm(p).toLowerCase()));
       const hits = loosening(diff, inScope, s.words);
+      if (!hits.length) continue;
+      const shown = hits.slice(0, 3).map((h) => `${h.file}:${h.line} ${h.what}`).join('; ');
+      const more = hits.length > 3 ? ` and ${hits.length - 3} more` : '';
+      out.push({ name: s.name, reviewer: s.reviewer, reason: `signal ${s.name}: ${shown}${more}` });
+      continue;
+    }
+    if (s.check === 'allow-rule') {
+      // FR-123: an added allow or grant decision in guard-like code, or an added allow entry in the settings.
+      const inScope = (p) => product(p) && matchesAny(p, s.paths);
+      const isSettings = (p) => SETTINGS_FILE.test(norm(p)) && !isTestPath(p);
+      const hits = allowRules(diff, inScope, isSettings, s.words);
       if (!hits.length) continue;
       const shown = hits.slice(0, 3).map((h) => `${h.file}:${h.line} ${h.what}`).join('; ');
       const more = hits.length > 3 ? ` and ${hits.length - 3} more` : '';
