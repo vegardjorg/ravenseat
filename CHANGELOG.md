@@ -63,6 +63,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - After a move from the vendored install to the plugin, `setup --settings` removes the old local hook entries so each hook runs once; update guidance names the scope active here and adds `claude plugin update... --scope local` after `pin-local --refresh`; a vendored upgrade now writes raised guard timeouts and widened matchers; `setup --record` refreshes a stale status line.
 - `ravenseat doctor` checks done tasks in at most three git processes instead of two or three per task, names pnpm, yarn or bun in the node_modules fix, says nothing about.gitignore where there is no git, and reads settings files saved with a byte order mark; the guard for an unreadable config also catches `git -C "<path with spaces>" push`.
 - The cleanup sweep keeps temp files an open store journal needs, tidy no longer half-deletes a worktree when Windows holds a file, worktrees with only a node_modules/.vite cache and Claude Code agent-locked worktrees are cleared, and old clean-gate copies are swept.
+- Settings prune removes only settings that repeat their default (an active time limit, the data folder and private paths stay), and permission switches saved for you in queue.json now show and count as weakened guards.
 
 ### Hardened
 - Add and edit refuse a dependency on a parked task (or a chain to one) unless --reason says why, the fill diagnosis names such waits as blockers, and park lists the tasks that now wait on it.

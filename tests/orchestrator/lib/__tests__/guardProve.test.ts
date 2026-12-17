@@ -56,6 +56,20 @@ beforeAll(() => {
   g(['commit', '-q', '-m', 'fix(src): adds one (GATE-1)']);
   g(['checkout', '-q', 'main']);
   g(['merge', '-q', '--no-ff', '-m', "Merge branch 'queue/GATE-1'", 'queue/GATE-1']);
+  // B7-SETTINGS-PRUNE-PERMS: a gate task merged under another branch prefix, whose fix HEAD has since changed again, so
+  // its red-first diff no longer applies. Its own commit names no task, so only the merge finds it.
+  write('lib.js', 'a\n');
+  g(['add', '-A']);
+  g(['commit', '-q', '-m', 'lib a']);
+  g(['checkout', '-q', '-b', 'feat/GATE-3']);
+  write('lib.js', 'b\n');
+  g(['add', '-A']);
+  g(['commit', '-q', '-m', 'lib b']);
+  g(['checkout', '-q', 'main']);
+  g(['merge', '-q', '--no-ff', '-m', "Merge branch 'feat/GATE-3'", 'feat/GATE-3']);
+  write('lib.js', 'c\n');
+  g(['add', '-A']);
+  g(['commit', '-q', '-m', 'lib c']);
   // A break the registry can name: a patch file in the repo.
   write('src.js', 'module.exports = (x) => x + 5;\n');
   const patch = g(['diff', '--', 'src.js']);
@@ -132,6 +146,29 @@ describe('a sabotage run with fixture guards', () => {
     const r = run(gate({ id: 'G-6', command: 'node -e "process.exit(3)"', sabotage: { patch: 'sabotage/break.patch' } }));
     expect(r.result).toBe('RED_BASE');
     expect(r.row).toBeNull();
+    expectNoCopy();
+  }, 60_000);
+
+  it('finds the gate task merged under any branch prefix, not only queue/', () => {
+    const c = GP.taskCommit('GATE-3', { root: repo });
+    expect(c).not.toBeNull();
+    expect(g(['log', '-n', '1', '--format=%s', c.sha])).toBe("Merge branch 'feat/GATE-3'");
+  });
+
+  it('a red-first diff that no longer applies falls back to the registry patch before any gate run', () => {
+    const r = run(gate({ id: 'G-9', task: 'GATE-3', sabotage: { patch: 'sabotage/break.patch' } }));
+    expect(r.result).toBe('CATCHES');
+    expect(r.source).toBe('registry');
+    expect(r.files).toEqual(['src.js']);
+    expectNoCopy();
+  }, 60_000);
+
+  it('a red-first diff that no longer applies, with no registry patch, is ERROR and runs nothing', () => {
+    let ran = 0;
+    const r = run(gate({ id: 'G-10', task: 'GATE-3' }), { run: () => { ran++; return { status: 0 }; } });
+    expect(r.result).toBe('ERROR');
+    expect(r.detail).toMatch(/does not apply at HEAD/);
+    expect(ran).toBe(0);
     expectNoCopy();
   }, 60_000);
 
