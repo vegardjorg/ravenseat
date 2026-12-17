@@ -113,8 +113,11 @@ export function cmdResolve() {
     // AUTO-PARK-3: the answer to a FILE GRANT a parked task waits on: approve marks it for its next round (the resume
     // below), decline keeps it parked with the reason. Before continuePlan, which then leaves both parks alone.
     const picked = before && choice != null ? L.pickChoice(before.q, choice).choice : null;
-    const applied = !!action?.result && !action.result.error && (action.result.add.length > 0 || action.result.already.length > 0);
-    const grants = before ? AU.grantAnswer(queue, sp[0], { picked, applied, now }) : [];
+    // AUD-B3-5 (B11): only the files the action granted (added or already owned) count; a full refusal, an error or an
+    // answer that applied nothing is no approval, and the task stays parked (grantAnswer).
+    const granted = action?.result && !action.result.error ? [...action.result.add, ...action.result.already] : [];
+    const applied = granted.length > 0;
+    const grants = before ? AU.grantAnswer(queue, sp[0], { picked, applied, granted, now }) : [];
     // AUTO-UNBLOCK-1: a task the queue parked while it waited on this answer continues at once, not at the next pulse.
     for (const l of AU.continueLines(AU.continuePlan(queue, { now }), { cli: CLI })) console.log(l);
     // The answer (with a choice: the choice's text and the note) is written into the mission of every task that waits
@@ -209,7 +212,9 @@ function applyChoiceAction(queue, sp, before, choice, now) {
   const manual = `${CLI} edit ${act.task} --add-files ${act.addFiles.join(',')} --by owner`;
   if (before.answered)
     return { line: `ACTION ${sp}: not applied: the question was answered before, so its action is not taken (by hand: ${manual}).` };
-  if (!OWNER_BY.has(by) || queueBranchId())
+  // AUD-B3-5 (B11): --by Owner is the owner too (the guards read --by in any case, as awayMode isOwnerBy does).
+  const byOwner = [...OWNER_BY].some((w) => w.toLowerCase() === by.toLowerCase());
+  if (!byOwner || queueBranchId())
     return { line: `ACTION ${sp}: not applied: only an answer --by owner, outside a track, applies "${QACT.actionText(act)}" (by hand: ${manual}).` };
   const hotspots = HOT.hotspotsOf(CONFIG);
   const forQueue = L.cloneJson({ tasks: queue.tasks ?? [], projects: queue.projects ?? {} });

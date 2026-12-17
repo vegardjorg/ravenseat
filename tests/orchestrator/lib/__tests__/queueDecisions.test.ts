@@ -332,6 +332,38 @@ describe('decided for you (phase 1 of the question level study, section 5.2)', (
 
 // TSTL-8B: the day window of "Decided today" and "Decided for you" with a fixed now and stamps just before and after
 // local midnight (the CLI test in queueDecide.test.ts only checks that the sections print).
+describe('decide --apply: a note on a recommended answer (AUD-B3-5, B12)', () => {
+  const item = {
+    id: 'Q-2',
+    options: [{ label: 'As recommended', recommended: true, optionalText: true, action: { type: 'resolve', sp: 'Q-2', answer: 'Yes, behind a flag' } }],
+  };
+  it('keeps the recommended text and puts the note after it', () => {
+    const r = D.answerPlan([item], [{ id: 'Q-2', answer: 'recommended', note: 'ship Friday' }]);
+    expect(r.errors).toEqual([]);
+    expect(r.apply[0].action.answer).toBe('Yes, behind a flag (owner comment: ship Friday)');
+  });
+  it('a numbered choice keeps the note as its answer', () => {
+    const choice = { id: 'Q-1', options: [{ label: 'Vendor B', action: { type: 'resolve', sp: 'Q-1', choice: 2 } }] };
+    const r = D.answerPlan([choice], [{ id: 'Q-1', answer: 'Vendor B', note: 'cheaper' }]);
+    expect(r.apply[0].action).toMatchObject({ choice: 2, answer: 'cheaper' });
+  });
+});
+
+// The decision log feed (lib/logic/questions.js resolve and unlogged): an operational answer is no decision row.
+describe('operational answers are logged at once (AUD-B3-5, B13)', () => {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const L = require('../../../../plugin/scripts/orchestrator/lib/queueLogic') as any;
+  it('ask-<n>, stop-<...> and Q-<id>-FILES get logged: true; a product question stays unlogged', () => {
+    const queue: any = { tasks: [], question: {}, resolved: [], resolutions: {} };
+    const ids = ['ask-3', 'stop-allow-guard-T-1', 'Q-T-1-FILES', 'Q-9'];
+    for (const id of ids) queue.question[id] = { type: 'question', text: `${id}?` };
+    const r = L.resolve(queue, ids, { answer: 'Yes', by: 'owner', now: '2026-12-17T05:00:00.000Z' });
+    expect(r.error).toEqual([]);
+    expect(ids.map((id) => queue.resolutions[id].logged)).toEqual([true, true, true, false]);
+    expect(L.unlogged(queue).map((x: any) => x.sp)).toEqual(['Q-9']);
+  });
+});
+
 describe('the local-day window around midnight (TSTL-8B)', () => {
   const midnight = new Date(2026, 4, 11, 0, 0, 0, 0).getTime();
   const before = new Date(midnight - 1000).toISOString(); // 23:59:59 the day before

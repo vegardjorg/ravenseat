@@ -1,0 +1,1 @@
+Fixed: Owner answers pass more often: a refused call no longer uses up the owner's line, dotted and mixed-case ids match, "<item>, as recommended" answers a listed recommendation, a file grant that granted nothing keeps the task parked, and a decide note no longer replaces the recommended answer.

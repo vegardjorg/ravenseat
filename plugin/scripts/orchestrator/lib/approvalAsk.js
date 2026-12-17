@@ -646,13 +646,27 @@ function lineOwnerCall(call, o, protectedPaths = [], grantDialog = true) {
   return splitSaid(args).raw != null;
 }
 
-/** OWNER-LINE-3 r1 (S-M1): an id word (T-1, KS-S5-REST-1, TOKEN-POLL-HINT): a letter first, at least one hyphen. */
-const ID_TOKEN = /^[A-Za-z][A-Za-z0-9_]*(?:-[A-Za-z0-9_]+)+$/;
-/** Flags whose value is free text, never an id the call acts on. */
+/**
+ * OWNER-LINE-3 r1 (S-M1): an id word (T-1, KS-S5-REST-1, TOKEN-POLL-HINT): a letter first, at least one hyphen.
+ * AUD-B3-5 (FR-131): a dotted suffix belongs to the id (PUSH-CHAT-1.fixcap3, X-1.plateau1): one whole id, never X-1.
+ */
+const ID_TOKEN = /^[A-Za-z][A-Za-z0-9_]*(?:-[A-Za-z0-9_]+)+(?:\.[A-Za-z0-9_]+)*$/;
+/** Flags whose value is free text, never an id the call acts on. AUD-B3-5 (B15b): --remark, --status, --mode too. */
 const FREE_TEXT_FLAGS = new Set([
   '--reason', '--answer', '--note', '--text', '--title', '--detail', '--context', '--message', '--choice',
-  '--recommendation', '--if-yes', '--if-no', '--mission',
+  '--recommendation', '--if-yes', '--if-no', '--mission', '--remark', '--status', '--mode',
 ]);
+
+/**
+ * AUD-B3-5 (FR-131): the words of a text as written, split on everything but letters, digits, `_`, `-` and `.`, each
+ * without leading or trailing `-` and `.` (a sentence's end "T-1." is T-1; PUSH-CHAT-1.fixcap3 stays one word).
+ */
+function textWords(text) {
+  return String(text ?? '')
+    .split(/[^A-Za-z0-9_.-]+/)
+    .map((t) => t.replace(/^[-.]+|[-.]+$/g, ''))
+    .filter(Boolean);
+}
 
 /**
  * HF2-OWNER (B3b): flags whose value is a label (an area, a class, a project, a lens), never a task the call acts on.
@@ -746,13 +760,7 @@ function callIds(call) {
 
 /** The whole words of an owner line, lower case (ids keep their hyphens). */
 function lineTokens(text) {
-  return new Set(
-    String(text ?? '')
-      .toLowerCase()
-      .split(/[^a-z0-9_-]+/)
-      .map((t) => t.replace(/^-+|-+$/g, ''))
-      .filter(Boolean),
-  );
+  return new Set(textWords(text).map((t) => t.toLowerCase()));
 }
 
 /** r2 (S2-L1): the command words an owner line can name: the owner-answer commands and a few more the queue knows. */
@@ -760,10 +768,7 @@ const LINE_VERBS = new Set([...OWNER_ANSWER_COMMANDS, 'cancel', 'merge', 'receiv
 
 /** HF2-OWNER (B3b): the LINE_VERBS words of an owner line that stand right before an id word ("park T-1"), lower case. */
 function commandWordsBeforeIds(text) {
-  const words = String(text ?? '')
-    .split(/[^A-Za-z0-9_-]+/)
-    .map((t) => t.replace(/^-+|-+$/g, ''))
-    .filter(Boolean);
+  const words = textWords(text);
   const out = [];
   for (let i = 0; i + 1 < words.length; i++) {
     const w = words[i].toLowerCase();
@@ -816,12 +821,17 @@ function isBareAssent(text) {
   return BARE_ASSENTS.has(t);
 }
 
-/** HF-FLOW-C: the id words a text names as written (upper case: T-12, KS-S5-REST-1), lower-cased. Prose ("follow-up") is no id. */
-function askedIds(text) {
+/**
+ * HF-FLOW-C: the id words a text names as written (upper case: T-12, KS-S5-REST-1), lower-cased. Prose ("follow-up") is
+ * no id. AUD-B3-5 (B15): an id word equal to one of `known` (the call's real ids, lower case) counts in any case
+ * (cicd-RV60, push-chat-1.fixcap3); a dotted suffix stays part of the id (FR-131).
+ */
+function askedIds(text, known = []) {
+  const real = new Set(known.map((id) => String(id).toLowerCase()));
   const out = new Set();
-  for (const raw of String(text ?? '').split(/[^A-Za-z0-9_-]+/)) {
-    const w = raw.replace(/^-+|-+$/g, '');
-    if (/^[A-Z][A-Z0-9_]*(?:-[A-Z0-9_]+)+$/.test(w)) out.add(w.toLowerCase());
+  for (const w of textWords(text)) {
+    const low = w.toLowerCase();
+    if (/^[A-Z][A-Z0-9_]*(?:-[A-Z0-9_]+)+(?:\.[A-Za-z0-9_]+)*$/.test(w) || (real.has(low) && ID_TOKEN.test(w))) out.add(low);
   }
   return out;
 }
@@ -852,9 +862,58 @@ function assentNamesCall(line, call) {
   if (!asked.includes('?')) return false;
   const c = callIds(call);
   if (c.unreadable || !c.ids.length) return false;
-  const named = askedIds(asked);
+  const named = askedIds(asked, c.ids);
   if (named.size !== c.ids.length || !c.ids.every((id) => named.has(id))) return false;
   return lineNamesCall(asked, call, { question: true });
+}
+
+/** AUD-B3-5 (FR-121/127/129): an owner line that takes the recommendation ("as recommend", "som anbefalt"). */
+const RECOMMEND_LINE = /\b(?:as\s+recommend(?:ed)?|as\s+you\s+recommend(?:ed)?|som\s+anbefalt)\b/i;
+/** AUD-B3-5: the words of such a line that pick nothing (the phrase itself, assents, small words). */
+const RECOMMEND_FILLER = new Set([
+  'as', 'you', 'recommend', 'recommended', 'recommendation', 'som', 'anbefalt', 'yes', 'ok', 'okay', 'please', 'go',
+  'ahead', 'do', 'it', 'the', 'and', 'with', 'for', 'that', 'this', 'one', 'ja', 'takk', 'kjør', 'det', 'og', 'med',
+]);
+
+/**
+ * AUD-B3-5 (FR-121/127/129, owner 17.12): an owner line that answers "as recommended" and names its item by its words
+ * ("Push chat window, as recommend"), right after the assistant's last text (line.asked) listed that item's id with a
+ * recommendation. True only when: the line holds the phrase, no question mark and no id of its own; the call acts on
+ * exactly one readable id; the assistant text (its own words, not quoted material) says "recommend" and names that id;
+ * and of the ids it names exactly one matches the line: every other word of the line (3+ letters) is in that id or on
+ * the assistant's lines that name it (a line of only the phrase matches every id, so the text must name just one).
+ * A command word in the line must be the call's. Anything else is false (fail closed).
+ */
+function recommendNamesCall(line, call) {
+  if (!line || typeof line.asked !== 'string' || typeof line.text !== 'string') return false;
+  const said = ownerLineKey(line.text);
+  if (!RECOMMEND_LINE.test(said) || said.includes('?')) return false;
+  const c = callIds(call);
+  if (c.unreadable || c.ids.length !== 1) return false;
+  const own = textWords(said).filter((w) => ID_TOKEN.test(w));
+  if (own.length) return false; // the line names ids itself: lineNamesCall decides
+  const tokens = [...lineTokens(said)];
+  const verbs = tokens.filter((t) => LINE_VERBS.has(t));
+  if (verbs.length && !verbs.every((v) => v === c.name)) return false;
+  // An id in inline code (`T-1`) is how a list names it, so it counts here; fenced blocks, block quotes and
+  // double-quoted spans are still shown material (ownWords).
+  const asked = ownWords(
+    String(line.asked)
+      .replace(/```[\s\S]*?(?:```|$)/g, ' ')
+      .replace(/~~~[\s\S]*?(?:~~~|$)/g, ' ')
+      .replace(/`([^`\n]*)`/g, '$1'),
+  );
+  if (!/recommend|anbefal/i.test(asked)) return false;
+  const named = [...askedIds(asked, c.ids)];
+  if (!named.includes(c.ids[0])) return false;
+  const words = tokens.filter((t) => t.length >= 3 && !RECOMMEND_FILLER.has(t) && !LINE_VERBS.has(t));
+  const rows = asked.split(/\r?\n/);
+  const matching = named.filter((id) => {
+    const near = new Set(id.split(/[-.]/));
+    for (const row of rows) if (lineTokens(row).has(id)) for (const t of lineTokens(row)) near.add(t);
+    return words.every((w) => near.has(w));
+  });
+  return matching.length === 1 && matching[0] === c.ids[0];
 }
 
 /** OWNER-LINE-3: the hidden row approvals.ownerLine: 'ask' (the dialog, as before) or 'strict' (the default, any other value). */
@@ -1520,8 +1579,16 @@ function findingOf(
       // HF-FLOW-C: a bare assent names the ids of the question it answers (assentNamesCall). It passes ONE call: its
       // spend key is the owner message alone, so a second call on the same "yes" is spent.
       const byAssent = matches && !byLine && assentNamesCall(line, call);
-      const named = byLine || byAssent;
-      const key = !line ? null : byAssent ? `${line.key}\u0000assent` : `${line.key}\u0000${callKey(call)}`;
+      // AUD-B3-5 (FR-121/127/129): "<item words>, as recommend" names the one recommended id it matches; one call per line.
+      const byRecommend = matches && !byLine && !byAssent && recommendNamesCall(line, call);
+      const named = byLine || byAssent || byRecommend;
+      const key = !line
+        ? null
+        : byAssent
+          ? `${line.key}\u0000assent`
+          : byRecommend
+            ? `${line.key}\u0000recommend`
+            : `${line.key}\u0000${callKey(call)}`;
       if (named && !used.has(key) && spendOnce(ownerSpend, key, spent)) {
         used.add(key);
         passed += 1;
@@ -1917,12 +1984,39 @@ function spendOwnerLine(folder, key) {
     const fs = require('node:fs');
     const dir = require('node:path').join(folder, SPENT_DIR);
     fs.mkdirSync(dir, { recursive: true });
-    fs.closeSync(fs.openSync(require('node:path').join(dir, hashOf(key).slice(0, 40)), 'wx'));
+    const file = require('node:path').join(dir, hashOf(key).slice(0, 40));
+    fs.closeSync(fs.openSync(file, 'wx'));
+    SPENT_NOW.push(file);
     return true;
   } catch {
     return false; // error-ignored: spent already (EEXIST) or not writable; no pass, the question stays
   }
 }
+
+/** AUD-B3-5 (B9): the spent records this process wrote (one hook process per tool call), for refundOwnerSpends. */
+const SPENT_NOW = [];
+
+/**
+ * AUD-B3-5 (B9): the tool call was refused after its owner line was spent (a folded deny, a later push guard deny, the
+ * time budget running out): removes the spent records this process wrote, so the retry passes on the same line. Only
+ * records this process made; a refused call never ran, so this only gives back a pass that was never used. Returns how
+ * many were removed. Never throws.
+ */
+function refundOwnerSpends() {
+  let n = 0;
+  for (const file of SPENT_NOW.splice(0)) {
+    try {
+      require('node:fs').unlinkSync(file);
+      n += 1;
+    } catch {
+      // error-ignored: the record stays; the retry asks for a new owner line, as before
+    }
+  }
+  return n;
+}
+
+/** AUD-B3-5 (B9): true when the hook's final answer refuses the call (its owner line spend is given back). */
+const refusesCall = (decision) => decision === 'deny';
 
 /** FIXUSER-1: true when owner message `key` has no spent record yet in the data folder (a check only, nothing written). */
 function ownerLineUnspent(folder, key) {
@@ -2574,6 +2668,8 @@ module.exports = {
   ownerAnswerOptions,
   holdOwnerSpend,
   releaseOwnerSpend,
+  refundOwnerSpends,
+  refusesCall,
   ownerRecordWriteFinding,
   ownerRecordShellFinding,
   ASK_MODES,

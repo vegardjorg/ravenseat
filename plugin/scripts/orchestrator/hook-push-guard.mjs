@@ -1097,6 +1097,9 @@ if (!AS_LIBRARY) {
         }
         // HOLE-1: a finding made while some check was cut off says so too.
         if (budgetOut && rule !== 'time-budget') reason = `${reason}\n${budgetText()}`;
+        // AUD-B3-5 (B9): a refused call never runs, so an owner line it spent (a prompt-shape deny, a later push guard
+        // deny, the time budget) is given back: the retry passes on the same line.
+        if (require('./lib/approvalAsk.js').refusesCall(decision)) require('./lib/approvalAsk.js').refundOwnerSpends();
         const out = HK.decision('PreToolUse', decision, reason);
         if (heavyNote) out.hookSpecificOutput.additionalContext = heavyNote;
         logged = true;

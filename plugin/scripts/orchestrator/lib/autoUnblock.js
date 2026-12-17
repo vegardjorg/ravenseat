@@ -654,12 +654,14 @@ function continuePlan(queue, { now = new Date().toISOString() } = {}) {
  *     lifts it, cli/run.mjs liftParkOnResume), and grantStartLines lists the START line until its agent starts;
  *   - decline (a picked option with no action for the task): `parked.grant` with the choice, and the park's reason says
  *     why; continuePlan never continues it (a hand continue or resume does).
- * A free answer (no choice), or an action that was not applied (not the owner's answer), changes nothing here.
+ * A free answer (no choice) changes nothing here. AUD-B3-5 (B11): the task's own grant picked but not applied (every
+ * file refused, not the owner's answer) keeps it parked (`grant.answer` 'not-applied'); `granted` (the files the action
+ * added or the task already owned) is what an approval lists.
  * @param {object} queue  @param {string} sp the question id
- * @param {{ picked?: string|null, applied?: boolean, now?: string }} [o]
+ * @param {{ picked?: string|null, applied?: boolean, granted?: string[]|null, now?: string }} [o]
  * @returns {{ id: string, sp: string, approved: boolean, files: string[], choice: string|null }[]}
  */
-function grantAnswer(queue, sp, { picked = null, applied = false, now = new Date().toISOString() } = {}) {
+function grantAnswer(queue, sp, { picked = null, applied = false, granted = null, now = new Date().toISOString() } = {}) {
   const card = queue?.question?.[sp];
   const acts = card?.actions && typeof card.actions === 'object' ? card.actions : null;
   if (!acts || picked == null) return [];
@@ -670,9 +672,22 @@ function grantAnswer(queue, sp, { picked = null, applied = false, now = new Date
     if (!on.includes(sp)) continue;
     const act = Object.hasOwn(acts, picked) ? acts[picked] : null;
     const mine = act?.task === o.id && Array.isArray(act.addFiles) && act.addFiles.length > 0;
-    if (mine && !applied) continue;
+    // AUD-B3-5 (B11): the owner picked this task's grant but nothing was applied (every file refused, not --by owner,
+    // an error): it stays parked with the reason, never continued as if the grant were in.
+    // A task that already owns every file of the grant (granted by hand before this answer) has it: approved below.
+    const owns = mine && act.addFiles.every((f) => (o.owned_files ?? []).includes(f));
+    if (mine && !applied && !owns) {
+      o.parked = {
+        ...o.parked,
+        grant: { sp, answer: 'not-applied', choice: picked, at: now },
+        reason: cut(`file grant ${sp} (${picked}) was answered but no file was granted; it stays parked until a hand continue or resume`, REASON_MAX),
+      };
+      out.push({ id: o.id, sp, approved: false, files: [], choice: picked, notApplied: true });
+      continue;
+    }
     if (mine) {
-      const files = [...act.addFiles];
+      // AUD-B3-5 (B11): a partial grant lists only the files it gave; the refused ones are not the task's.
+      const files = Array.isArray(granted) && granted.length ? [...granted] : [...act.addFiles];
       o.parked = { ...o.parked, grant: { sp, answer: 'approved', at: now, files } };
       o.grant_resume = { sp, at: now, files };
       out.push({ id: o.id, sp, approved: true, files, choice: picked });
@@ -690,6 +705,8 @@ function grantAnswer(queue, sp, { picked = null, applied = false, now = new Date
 
 /** AUTO-PARK-3: resolve's line for a grant answer (display). */
 function grantAnswerLine(g, { cli = 'ravenseat' } = {}) {
+  if (g.notApplied)
+    return `GRANT NOT APPLIED ${g.id}: ${g.sp} (${g.choice}) granted no file (see the ACTION line); it stays parked. ${cli} continue ${g.id} or ${cli} resume ${g.id} takes it back.`;
   if (!g.approved)
     return `GRANT DECLINED ${g.id}: the owner declined ${g.sp} (${g.choice}); it stays parked with its files released. ${cli} continue ${g.id} or ${cli} resume ${g.id} takes it back.`;
   return `GRANT APPROVED ${g.id}: ${g.sp} adds ${named(g.files)}; its next round (${cli} resume ${g.id} --reason context) lifts the park.`;

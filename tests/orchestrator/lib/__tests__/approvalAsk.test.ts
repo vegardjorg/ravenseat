@@ -2334,6 +2334,127 @@ describe('FIXUSER-1: the owner line is spent only by a call that is let through'
   });
 });
 
+// AUD-B3-5: owner answers work more often: a refused call gives its spend back, dotted and mixed-case ids, free-text
+// flags, the command word before an id, and "<item words>, as recommend" after a listed recommendation.
+describe('AUD-B3-5: owner lines that answer the way the owner writes them', () => {
+  const R = 'raven' + 'seat';
+  const row = (o: object) => JSON.stringify(o);
+  const owner = (text: string, uuid: string) => row({ type: 'user', uuid, origin: { kind: 'human' }, message: { role: 'user', content: text } });
+  const assistant = (text: string) => row({ type: 'assistant', message: { content: [{ type: 'text', text }] } });
+  const withDir = (fn: (dir: string) => void) => {
+    const dir = mkdtempSync(join(tmpdir(), 'aud-b3-5-'));
+    try {
+      fn(dir);
+    } finally {
+      AA.refundOwnerSpends();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  };
+  const wired = (dir: string) => ({
+    ask: false,
+    queueWork: true,
+    boardPort: 2000,
+    ...AA.ownerAnswerOptions(join(dir, 'session.jsonl'), () => join(dir, 'data')),
+  });
+  const transcript = (dir: string, rows: string[]) => writeFileSync(join(dir, 'session.jsonl'), `${rows.join('\n')}\n`);
+  const spentFiles = (dir: string) => {
+    try {
+      return readdirSync(join(dir, 'data', 'owner-said-spent')).length;
+    } catch {
+      return 0;
+    }
+  };
+
+  it('B9: a call refused after its line was spent gets the spend back; the retry passes once', () => {
+    withDir((dir) => {
+      const L = 'ja, approve T-1';
+      transcript(dir, [owner(L, 'u-1')]);
+      const call = `${R} approve T-1 --by owner --owner-said "${L}"`;
+      expect(AA.overrideFinding(call, wired(dir))).toBeNull();
+      expect(spentFiles(dir)).toBe(1);
+      // The hook's final answer is a deny (a prompt-shape deny, a later guard deny, the time budget): refund.
+      expect(AA.refusesCall('deny')).toBe(true);
+      expect(AA.refundOwnerSpends()).toBe(1);
+      expect(spentFiles(dir)).toBe(0);
+      expect(AA.overrideFinding(call, wired(dir))).toBeNull();
+      expect(spentFiles(dir)).toBe(1);
+      // A call that ran (allow, no answer) or asks the owner keeps its spend.
+      expect(AA.refusesCall('allow')).toBe(false);
+      expect(AA.refusesCall('ask')).toBe(false);
+      expect(AA.refusesCall(undefined)).toBe(false);
+    });
+  });
+
+  it('FR-131: a dotted id is one whole id: the line naming PUSH-CHAT-1.fixcap3 passes it, never PUSH-CHAT-1', () => {
+    withDir((dir) => {
+      const L = 'Approved PUSH-CHAT-1.fixcap3 another fix round. Approved FIXUSER-5 split';
+      transcript(dir, [owner(L, 'u-1')]);
+      expect(AA.overrideFinding(`${R} resolve PUSH-CHAT-1.fixcap3 --answer yes --by owner --owner-said "${L}"`, wired(dir))).toBeNull();
+      expect(AA.overrideFinding(`${R} resolve PUSH-CHAT-1 --answer yes --by owner --owner-said "${L}"`, wired(dir))?.decision).toBe('deny');
+    });
+  });
+
+  it('B15: a bare yes to a question naming a mixed-case id passes that call', () => {
+    withDir((dir) => {
+      transcript(dir, [assistant('Approve cicd-RV60?'), owner('yes', 'u-1')]);
+      expect(AA.overrideFinding(`${R} approve cicd-RV60 --by owner --owner-said "yes"`, wired(dir))).toBeNull();
+      // Prose in the question is still no id; another id named in mixed case is not the call's.
+      transcript(dir, [assistant('Approve cicd-RV61 as a follow-up?'), owner('yes', 'u-2')]);
+      expect(AA.overrideFinding(`${R} approve cicd-RV60 --by owner --owner-said "yes"`, wired(dir))?.decision).toBe('deny');
+    });
+  });
+
+  it('B15b: the values of --remark, --status and --mode are free text, never ids the line must name', () => {
+    withDir((dir) => {
+      const L = 'ja, edit T-1';
+      transcript(dir, [owner(L, 'u-1')]);
+      expect(AA.overrideFinding(`${R} edit T-1 --remark follow-up --by owner --owner-said "${L}"`, wired(dir))).toBeNull();
+      transcript(dir, [owner(L, 'u-2')]);
+      expect(AA.overrideFinding(`${R} edit T-1 --status in-progress --mode soft-lock --by owner --owner-said "${L}"`, wired(dir))).toBeNull();
+    });
+  });
+
+  describe('FR-121/127/129: "<item words>, as recommend" right after a listed recommendation', () => {
+    const LIST = [
+      'Open items:',
+      '1. `PUSH-CHAT-1-WINDOW`: the push chat window. Recommend: yes.',
+      '2. `ARCHIVE-READERS-1`: archive readers. Recommend: approve.',
+    ].join('\n');
+
+    it('the item named by its words passes once; the other id and a second call do not', () => {
+      withDir((dir) => {
+        const L = 'Push chat window, as recommend';
+        transcript(dir, [assistant(LIST), owner(L, 'u-1')]);
+        expect(AA.overrideFinding(`${R} resolve ARCHIVE-READERS-1 --answer yes --by owner --owner-said "${L}"`, wired(dir))?.decision).toBe('deny');
+        expect(AA.overrideFinding(`${R} resolve PUSH-CHAT-1-WINDOW --answer yes --by owner --owner-said "${L}"`, wired(dir))).toBeNull();
+        expect(AA.overrideFinding(`${R} decide --seen PUSH-CHAT-1-WINDOW --by owner --owner-said "${L}"`, wired(dir))?.decision).toBe('deny');
+      });
+    });
+
+    it('a bare "as recommend" passes only when the text named exactly one id', () => {
+      withDir((dir) => {
+        transcript(dir, [assistant(LIST), owner('As recommend', 'u-1')]);
+        expect(AA.overrideFinding(`${R} resolve PUSH-CHAT-1-WINDOW --answer yes --by owner --owner-said "As recommend"`, wired(dir))?.decision).toBe('deny');
+        transcript(dir, [assistant('PUSH-CHAT-1-WINDOW: I recommend yes.'), owner('As recommend', 'u-2')]);
+        expect(AA.overrideFinding(`${R} resolve PUSH-CHAT-1-WINDOW --answer yes --by owner --owner-said "As recommend"`, wired(dir))).toBeNull();
+      });
+    });
+
+    it('fails closed: no recommendation in the text, words that match no item, or a quoted id', () => {
+      withDir((dir) => {
+        const L = 'Push chat window, as recommend';
+        transcript(dir, [assistant('1. PUSH-CHAT-1-WINDOW: the push chat window.'), owner(L, 'u-1')]);
+        expect(AA.overrideFinding(`${R} resolve PUSH-CHAT-1-WINDOW --answer yes --by owner --owner-said "${L}"`, wired(dir))?.decision).toBe('deny');
+        const M = 'Billing export, as recommend';
+        transcript(dir, [assistant(LIST), owner(M, 'u-2')]);
+        expect(AA.overrideFinding(`${R} resolve PUSH-CHAT-1-WINDOW --answer yes --by owner --owner-said "${M}"`, wired(dir))?.decision).toBe('deny');
+        transcript(dir, [assistant('> PUSH-CHAT-1-WINDOW: I recommend yes.'), owner('As recommend', 'u-3')]);
+        expect(AA.overrideFinding(`${R} resolve PUSH-CHAT-1-WINDOW --answer yes --by owner --owner-said "As recommend"`, wired(dir))?.decision).toBe('deny');
+      });
+    });
+  });
+});
+
 // AUD-B3-2: a GitHub write always asks, and the guard reads --add-files the way the CLI runs it.
 describe('AUD-B3-2: outbound first, and every --add-files word', () => {
   const R = 'raven' + 'seat';
