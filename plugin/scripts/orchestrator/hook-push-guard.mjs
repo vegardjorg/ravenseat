@@ -1023,10 +1023,14 @@ export function decideShell(p, ctx = {}) {
   });
   // PUSH-CHAT-1: the chat word line, and its use recorded, only when the push goes on without a dialog (no other
   // question, no deny): an asked or refused push leaves the word as it was (fix round 1 M2). A use that cannot be
-  // recorded asks the owner question after all (fix round 2 L1, fail closed).
+  // recorded after its retry (lib/pushBatch.js CHAT_WORD_UNRECORDED) still goes on and prints that line too
+  // (HOOK-CHATWORD-1); any other answer asks the owner question after all (fix round 2 L1, fail closed).
   if (chatLine && (!answer || answer.decision === 'allow')) {
-    if (typeof chatCommit === 'function' && chatCommit() === true) note = note ? `${note} ${chatLine}` : chatLine;
-    else answer = { decision: 'ask', rule: 'push-questions', reason: chatQuestion ?? 'push.mode is owner: push?', approval: true };
+    const used = typeof chatCommit === 'function' ? chatCommit() : undefined;
+    if (used === true || used === require('./lib/pushBatch.js').CHAT_WORD_UNRECORDED) {
+      const line = used === true ? chatLine : `${chatLine} ${used}`;
+      note = note ? `${note} ${line}` : line;
+    } else answer = { decision: 'ask', rule: 'push-questions', reason: chatQuestion ?? 'push.mode is owner: push?', approval: true };
   }
   if (!answer) return quiet();
   // An approval ask (lib/approvalAsk.js) is a deny in dontAsk and bypassPermissions, where no one sees the dialog.

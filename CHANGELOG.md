@@ -56,6 +56,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - `ravenseat merge` now stops on a flag it does not know instead of merging anyway, and `merge <id> --dry` prints what the merge would do without merging.
 - `wiring <task> <item> --done "<what>"` closes a wiring item made outside git (an untracked file, a dashboard); `inspection snooze` keeps the owner's file grant to the proposal and gives it to the next one; `resume --answer` refuses while a file grant for the task is not in its owned files yet, and names the grant command.
 - The queue rules and skills now only show steps the hooks accept: owner questions in chat, owner calls with `--owner-said`, no `$(...)` commands, `pulse-check --agent`, and `tidy --worktree` for cleanup.
+- A chat "push" whose use cannot be recorded now goes on with one printed line instead of opening a push dialog.
 
 ### Hardened
 - Add and edit refuse a dependency on a parked task (or a chain to one) unless --reason says why, the fill diagnosis names such waits as blockers, and park lists the tasks that now wait on it.
