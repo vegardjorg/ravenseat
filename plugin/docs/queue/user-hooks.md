@@ -62,7 +62,36 @@ The three waited-for events:
   you only: it never goes into a mission or an agent's prompt. A `block` or any other key is ignored with one line; the
   task is never changed, and the add never fails on a hook.
 
-A hook can only stop a step or add a note. It never approves, grants or starts anything.
+Without a `may` list a hook can only stop a step or add a note. It never approves, grants or starts anything (see
+Powers below).
+
+## Powers
+
+A hook may do more when you say so in its own entry, with `may`:
+
+```json
+"before.merge": [{ "cmd": ["node", ".ravenseat/hooks/ci-ok.mjs"], "may": ["approve", "grant-files"] }]
+```
+
+| `may` word | Answer | Read on | What happens |
+|---|---|---|---|
+| `approve` | `{ "approve": true }` | `before.merge` | passes the task's review hold (`continue`) and each open merge hold (`resolve`) |
+| `grant-files` | `{ "grant": ["src/a.js"] }` | `before.merge`, `worktree.created` | adds free files to the task (`edit --add-files`); a hotspot or a file another task owns is refused as for anyone but you |
+| `answer` | `{ "answer": { "id": "Q-1", "text": "Vendor B" } }` | `owner.needed` | resolves that open owner question (`resolve --answer`) |
+| `push` | `{ "push": true }` | `after.merge` | asks for one push of the base; the push guard judges it (secret scan, push-check's verdict, your push mode) and a refusal is one `hooks.log` row with the guard's reason |
+
+- `may` is off by default. An unknown word is a config error and the hook does not run.
+- A hook that answers one of these without the word in its `may` list changes nothing and gets one `hooks.log` row
+  that names the missing word.
+- Every change goes through the queue's own command and is recorded as `hook:<script name>`: in the queue log, the
+  decision log, the board and the statistics. It is never recorded as you and never counts as an owner intervention.
+- A `before.merge` hook with `approve` or `grant-files` runs once more before the merge checks, so its approval or
+  grant counts before the holds and the merge guard read the task. Its `block` is still read in the normal run.
+- In push mode `owner` the push guard asks before every push, so a hook's push is always refused there.
+- `ravenseat doctor` lists every hook with a `may` list and its powers.
+
+The risk: a hook that approves from agent-written text turns that text into approvals. Give `may` only to a hook whose
+decision rests on facts it checks itself (CI status, a ticket state), never on what a track wrote.
 
 ## The contract: `ravenseat.hook.v1`
 

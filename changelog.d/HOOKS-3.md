@@ -1,0 +1,1 @@
+Added: user hooks can approve, grant free files, answer owner questions or ask for a push when their own "may" list says so; every such change is recorded as hook:<name>, never as you, and a push still passes the push guard.
