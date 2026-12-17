@@ -2157,7 +2157,7 @@ function shellForms(command) {
  * deny; reading them stays fine. The whole name is the capture.
  */
 const STATE_NAME =
-  '((?:queue|base-health|ci-health|queue\\.config|permissions-managed|permissions-deny-managed|quarantine|secret-scan-ignore|push-chat-word|outbound-preview)\\.json|owner-mark\\.key|gate-budget-runs\\.jsonl)';
+  '((?:queue|base-health|ci-health|queue\\.config|permissions-managed|permissions-deny-managed|quarantine|secret-scan-ignore|push-chat-word|outbound-preview)\\.json|owner-mark\\.key|gate-budget-runs\\.jsonl|statusline-run\\.mjs)';
 /** The name as a word of its own (after a space, a path separator, = : ( , or the start), not my-queue.json. */
 const STATE_WORD = new RegExp(`(?:^|[\\s/=:(,;|&<>])${STATE_NAME}`);
 /**

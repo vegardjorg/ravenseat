@@ -92,6 +92,12 @@ const PROTECTED = Object.freeze([
     re: /^permissions-deny-managed\.json(?:\..*\.tmp)?$/i, anywhere: false, what: 'the record of the deny rules Ravenseat wrote', how: 'only ravenseat setup --settings writes it',
     next: 'put the deny rule you need in track-result.md; the owner runs ravenseat setup --settings',
   },
+  // The status line trampoline (lib/upgradeFlow.js, B7-UPGRADE-SIMPLIFY): the statusLine setting runs it as code in the
+  // owner's session, so a track that wrote it would run its own code there.
+  {
+    re: /^statusline-run\.mjs(?:\..*\.tmp)?$/i, anywhere: false, what: "the status line trampoline (it runs in the owner's status line)", how: 'only ravenseat setup writes it',
+    next: 'put the change in track-result.md; the owner runs ravenseat setup --upgrade',
+  },
   // DATA-GUARD-1: the register (lib/store/families.js) marks these track-denied, and storeRegister.test.ts fails on a
   // track-denied file this list does not deny. The key of the owner mark (lib/ownerMark.js): a written key would make the
   // next missions' marks ones the writer knows.
