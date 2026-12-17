@@ -11,6 +11,9 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - Merge now stops only for the safety floor (.claude/, CLAUDE.md, git hooks,.github/workflows/,.npmrc and other agents' instruction files) and warns for other protected paths; protected paths no longer block parallel starts or raise a task to the D+ gate, a missing review report or open medium and low review items warn instead of stopping, and done no longer waits for wiring items (each old stop has a setting to bring it back).
 - Calmer defaults: the fix-round plateau question is off (the fix-round cap stays), a git hooks or config difference warns instead of stopping receive, merge and push-check (gitSurface warn), and a guard hook that itself fails lets the call through in a vendored install (guards.onHookFailure allow; forced pushes, branch deletes and --mirror stay denied)
 
+### Fixed
+- The guards no longer refuse harmless commands that only mention a guarded name: a grep pattern, a commit message or a test name filter, an escaped `\$(`, a redirect into the scratchpad, `rm "$TMP/x"`, `tar -tzf` and `sc query`; a real write to the guarded file is still refused.
+
 ## 0.32.0 (2026-12-17)
 
 ### Changed

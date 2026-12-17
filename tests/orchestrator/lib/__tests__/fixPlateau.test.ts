@@ -147,6 +147,22 @@ describe('plateauOf: only rounds whose agent ran (RCV-1, root cause R2 of 09.12)
     expect(FP.plateauOf(other, { tip: 'aaa', signature: 's2' })).toBeNull();
   });
 
+  // AUD-B3-6 (FR-137, LOCK-GUARD-1 17.12): round 2 continued round 1's agent two minutes after it had ended, and no
+  // agent ran it; the old start still counted it, and the owner was asked "fix round 2 committed nothing".
+  it('a continued round whose agent had ended before the round was written did not run', () => {
+    const first = { round: 1, state: 'ended', started: '2026-12-17T10:00:17Z', ended: '2026-12-17T10:18:16Z', session_id: 'a47' };
+    const r2 = { round: 2, reason: 'fix', mode: 'continue', agent: 'a47', time: '2026-12-17T10:20:06Z', tip: 'aaa', signature: 'gate:1:x' } as Round;
+    const o = withAttempts([first], r2);
+    expect(FP.plateauOf(o, { tip: 'aaa', signature: 'gate:1:x' })).toBeNull();
+    expect(FP.neverRanRound(o, {})).toBe(2);
+    // The agent ended after the round was written (it ran the continuation): the round counts.
+    const ranOn = withAttempts([{ ...first, ended: '2026-12-17T10:40:00Z' }], r2);
+    expect(FP.plateauOf(ranOn, { tip: 'aaa', signature: 'gate:1:x' })?.kind).toBe('tip');
+    // Still running (no end yet): counts.
+    const running = withAttempts([{ ...first, ended: undefined, state: 'running' }], r2);
+    expect(FP.plateauOf(running, { tip: 'aaa', signature: 'gate:1:x' })?.kind).toBe('tip');
+  });
+
   it('skips the never-run round and compares with the last round that ran', () => {
     const o = withAttempts(
       [ran(0), ran(1), neverRan(2)],
