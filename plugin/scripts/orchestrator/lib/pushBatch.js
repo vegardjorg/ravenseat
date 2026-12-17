@@ -9,7 +9,8 @@
 // How merged tasks are counted (cheap, and the same in push-check, the push guard and the board):
 //   the first-parent line of <remote>/<baseBranch>..<baseBranch> (one `git log --first-parent`), where a commit with two
 //   or more parents and the subject "Merge branch '<branchPrefix><id>' ..." is a merged task (the message `ravenseat merge`
-//   writes with `git merge --no-ff --no-edit`; logic/commits.js queueIdFromMerge). Distinct ids, so a task merged twice
+//   writes with `git merge --no-ff --no-edit`; logic/commits.js queueIdFromMerge), or any commit with the trailer
+//   "Queue-Task: <id>" (GITFLOW-1, taskIdFromCommit: also a squash merge with one parent). Distinct ids, so a task merged twice
 //   counts once. The queue state (queue.json) is not read: the merge commits on the line ARE the tasks that are done
 //   via ravenseat merge and not yet on the remote, and git answers that in one call without parsing the queue. Commits are the
 //   secondary figure (`git rev-list --count`, everything the push sends, also the track commits under the merges).
@@ -46,6 +47,64 @@ function queueIdFromMerge(subject, prefix) {
   const safe = String(p).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const m = new RegExp(`^Merge branch '${safe}([^']+)'`).exec(String(subject ?? ''));
   return m ? m[1] : null;
+}
+
+// ---- GITFLOW-1: the Queue-Task trailer ------------------------------------------------------------------------------
+// Every queue merge commit carries the trailer "Queue-Task: <id>" (merge-track.mjs, the batch merge). It is the stable
+// carrier of the task id: a squash merge (one parent) or a conventional commit subject still names the task. The old
+// subject rule (two parents and "Merge branch '<prefix><id>'") stays as the fallback for the merges made before it.
+// The same rules as logic/commits.js (a test holds them equal), kept here so the push guard hook stays light.
+
+/** The trailer key. */
+const TASK_TRAILER_KEY = 'Queue-Task';
+/** The git log placeholder for the trailer's values, comma separated on one line (git's own trailer parser). */
+const TASK_TRAILER_FORMAT = '%(trailers:key=Queue-Task,valueonly,separator=%x2c)';
+const TASK_ID_SAFE = /^[^\s',]+$/;
+const TASK_TRAILER_LINE = /^Queue-Task:[ \t]*(\S+)[ \t]*$/i;
+
+/**
+ * The task id from the Queue-Task trailer, or null. `trailer` is the value of TASK_TRAILER_FORMAT (git parsed it; the
+ * first value wins); without it, `body` (the full message, %B) is read: only its closing paragraph, never the subject.
+ */
+function taskIdFromTrailer(trailer, body) {
+  if (trailer != null) {
+    const first = String(trailer)
+      .split(/[,\n]/)
+      .map((s) => s.trim())
+      .find(Boolean);
+    return first && TASK_ID_SAFE.test(first) ? first : null;
+  }
+  const para = String(body ?? '').replace(/\s+$/, '').split(/\r?\n[ \t]*\r?\n/);
+  if (para.length < 2) return null;
+  for (const line of para[para.length - 1].split(/\r?\n/)) {
+    const m = TASK_TRAILER_LINE.exec(line.trim());
+    if (m && TASK_ID_SAFE.test(m[1])) return m[1];
+  }
+  return null;
+}
+
+/**
+ * The queue task a commit carries: the Queue-Task trailer first (any number of parents), then the old subject rule for
+ * a commit with two or more parents. null for anything else.
+ * @param {{ subject?: string, body?: string, trailer?: string, parents?: string[] }} c
+ * @param {string} [prefix]
+ */
+function taskIdFromCommit(c, prefix) {
+  const fromTrailer = taskIdFromTrailer(c?.trailer, c?.body);
+  if (fromTrailer) return fromTrailer;
+  return (c?.parents?.length ?? 0) >= 2 ? queueIdFromMerge(c?.subject, prefix) : null;
+}
+
+/** The message with "Queue-Task: <id>" in its closing trailer block (once; the subject untouched). No id: unchanged. */
+function withTaskTrailer(message, id) {
+  const text = String(message ?? '').replace(/\s+$/, '');
+  if (!id || !TASK_ID_SAFE.test(String(id))) return text;
+  const line = `${TASK_TRAILER_KEY}: ${id}`;
+  if (taskIdFromTrailer(null, text) === String(id)) return text;
+  const para = text.split(/\n\s*\n/);
+  const last = para.length > 1 ? para[para.length - 1] : '';
+  const isTrailers = last && last.split('\n').every((l) => /^[A-Za-z0-9-]+:[ \t]*\S/.test(l));
+  return `${text}${isTrailers ? '\n' : '\n\n'}${line}`;
 }
 
 /** The defaults for config().push (lib/queueConfig.js STANDARD.push holds the same values). */
@@ -95,8 +154,7 @@ function summarize(rows, { prefix, commits = null } = {}) {
   const list = rows ?? [];
   const ids = [];
   for (const r of list) {
-    if ((r?.parents?.length ?? 0) < 2) continue;
-    const id = queueIdFromMerge(r.subject, prefix);
+    const id = taskIdFromCommit(r, prefix);
     if (id && !ids.includes(id)) ids.push(id);
   }
   // Oldest first in the result (the order they were merged).
@@ -116,14 +174,18 @@ function summarize(rows, { prefix, commits = null } = {}) {
 const US = String.fromCharCode(0x1f);
 const RS = String.fromCharCode(0x1e);
 
-/** Parses `git log --format=%x1e%H%x1f%P%x1f%ct%x1f%s`: rows newest first. */
+/** The log format readBatch reads: sha, parents, committer time, subject and the Queue-Task trailer (GITFLOW-1). */
+const BATCH_FORMAT = `${RS}%H${US}%P${US}%ct${US}%s${US}${TASK_TRAILER_FORMAT}`;
+
+/** Parses `git log --format=BATCH_FORMAT` (the trailer field optional): rows newest first. */
 function parseRows(out) {
   return String(out ?? '')
     .split(RS)
     .filter((r) => r.includes(US))
     .map((r) => {
-      const [sha, parents = '', ct = '', subject = ''] = r.split(US);
-      return { sha: sha.trim(), parents: parents.trim().split(' ').filter(Boolean), time: Number(ct.trim()) * 1000, subject: subject.trim() };
+      const [sha, parents = '', ct = '', subject = '', trailer] = r.split(US);
+      const row = { sha: sha.trim(), parents: parents.trim().split(' ').filter(Boolean), time: Number(ct.trim()) * 1000, subject: subject.trim() };
+      return trailer === undefined ? row : { ...row, trailer: trailer.trim() };
     });
 }
 
@@ -134,7 +196,7 @@ function parseRows(out) {
  * @param {{ from: string, to: string, prefix?: string, withCommits?: boolean }} o
  */
 function readBatch(git, { from, to, prefix, withCommits = true }) {
-  const out = git(['log', '--first-parent', `--format=${RS}%H${US}%P${US}%ct${US}%s`, `${from}..${to}`, '--']);
+  const out = git(['log', '--first-parent', `--format=${BATCH_FORMAT}`, `${from}..${to}`, '--']);
   if (out == null) return null;
   let commits = null;
   if (withCommits) {
@@ -1044,6 +1106,12 @@ module.exports = {
   openMergeHolds,
   verdictWord,
   queueIdFromMerge,
+  TASK_TRAILER_KEY,
+  TASK_TRAILER_FORMAT,
+  BATCH_FORMAT,
+  taskIdFromTrailer,
+  taskIdFromCommit,
+  withTaskTrailer,
   guardQuestion,
   ownerAskOn,
   ownerQuestion,

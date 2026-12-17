@@ -432,7 +432,7 @@ function conflictFilesFromOutput(out) {
  */
 function mergeConflictContext({ out = '', task, tasks = [], run, base, branch, prefix = 'queue/', now = new Date() }) {
   const { fileOverlap } = require('./logic/conflicts.js');
-  const { queueIdFromMerge } = require('./logic/commits.js');
+  const { taskIdFromCommit } = require('./logic/commits.js');
   let files = conflictFilesFromOutput(out);
   if (!files.length) {
     const u = run(['diff', '--name-only', '--diff-filter=U']);
@@ -446,10 +446,12 @@ function mergeConflictContext({ out = '', task, tasks = [], run, base, branch, p
     const ids = [];
     const commits = [];
     if (fork) {
-      const log = run(['log', '--first-parent', '--format=%h%x1f%s', `${fork}..${base}`, '--', file]);
+      // GITFLOW-1: the Queue-Task trailer (one line of values) names the task first, then the merge subject.
+      const format = '--format=%h%x1f%P%x1f%s%x1f%(trailers:key=Queue-Task,valueonly,separator=%x2c)';
+      const log = run(['log', '--first-parent', format, `${fork}..${base}`, '--', file]);
       for (const l of log.code === 0 ? splitLines(log.stdout) : []) {
-        const [sha, subject = ''] = l.split('\x1f');
-        const id = queueIdFromMerge(subject, prefix);
+        const [sha, parentList = '', subject = '', trailer = ''] = l.split('\x1f');
+        const id = taskIdFromCommit({ subject, trailer, parents: parentList.trim().split(/\s+/).filter(Boolean) }, prefix);
         if (id && id !== task.id) {
           if (!ids.includes(id)) ids.push(id);
         } else if (!id && commits.length < 3) commits.push(`${sha} ${subject}`.trim());
