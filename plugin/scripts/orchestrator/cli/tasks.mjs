@@ -376,6 +376,8 @@ export function cmdAdd() {
   let filesQuestions = [];
   // The tasks as they would be stored, for the dry answer.
   const storedOnes = [];
+  // FRICTION-SMALL-1: one WARNING line per new dependency on a parked task (the task is added either way).
+  const parkWarnings = [];
   // --dry reads under the same lock and never writes; otherwise edit (read, change, write).
   const change = dry ? (fn) => withLock(() => fn(read())) : edit;
   const added = change((queue) => {
@@ -464,15 +466,17 @@ export function cmdAdd() {
       const f = L.cycleError({ status: 'waiting', ...n }, after, { cycles });
       if (f.length) error.push(`${n.id ?? '(without id)'}: ${f.join('; ')}`);
     }
-    // PARK-DEP-CHECK-1: a depends_on on a parked task (or a chain to one) would never start; --reason "<why>" lets a
-    // deliberate wait through, and the reason goes into the task's remarks below.
+    // PARK-DEP-CHECK-1, FRICTION-SMALL-1: a depends_on on a parked task (or a chain to one) cannot start until it is
+    // continued. A warning, never a refusal (an auto park made an ordinary follow-up add fail); --reason "<why>" marks
+    // the wait as deliberate: no warning, and the reason goes into the task's remarks below.
     const parkReason = String(val('--reason') ?? '').trim() || null;
     const parkedDeps = new Map();
+    parkWarnings.length = 0;
     for (const n of newOnes) {
-      const f = PDC().parkedDependencyError({ status: 'waiting', ...n }, after, { cli: CLI });
-      if (!f.length) continue;
-      if (parkReason) parkedDeps.set(n.id, f);
-      else error.push(`${n.id ?? '(without id)'}: ${f.join('; ')}`);
+      const w = PDC().parkedDependencyWarnings({ status: 'waiting', ...n }, after, { cli: CLI });
+      if (!w.length) continue;
+      if (parkReason) parkedDeps.set(n.id, w);
+      else parkWarnings.push(...w);
     }
     for (const n of LITE ? [] : newOnes) {
       const f = L.batchedError({ status: 'waiting', ...n }, after, queue.resolved);
@@ -630,6 +634,7 @@ export function cmdAdd() {
         ...(largeBatch ? { largeBatch } : {}),
         ...(zoneNotes.length ? { zones: zoneNotes } : {}),
         ...(addLines.length ? { addChecks: addLines } : {}),
+        ...(parkWarnings.length ? { parkedDependency: parkWarnings } : {}),
         ...(ownedGlobs.notes.length ? { ownedGlobs: ownedGlobs.notes } : {}),
         ...(filesQuestions.length
           ? {
@@ -654,6 +659,7 @@ export function cmdAdd() {
   if (waiting.length) console.log(`Added: ${waiting.join(', ')}`);
   for (const m of missionMoved) console.log(missionMovedLine(m));
   for (const x of liteNotes) console.log(`Note: ${x}`);
+  for (const x of parkWarnings) console.log(x);
   for (const x of ownedGlobs.notes) console.log(`Note: ${x}`);
   for (const x of added.autoAccepted)
     console.log(`Auto-accepted ${x.id} by the owner's rules (${x.reason}); undo: ${CLI} proposals undo ${x.id}`);
