@@ -53,8 +53,10 @@ describe('nowFlag and nowPlan', () => {
     const t = (line: string | string[]) => GQ.isTargetedRun(Array.isArray(line) ? line : [line], HC.TARGETED_MAX);
     expect(t(['npx', 'vitest', 'run', 'a.test.ts', 'b.test.ts'])).toBe(true);
     expect(t('npx vitest run tests/x/a.test.ts --bail=1')).toBe(true);
-    // A name filter's value is not a test file, so it is not a targeted run (the hook's rule too).
-    expect(t('npx vitest run tests/x/a.test.ts -t name')).toBe(false);
+    // AUD-B3-6 (log review 17.12, owner mark om-9c36718e2b9c): a name filter's value is skipped; the test files still
+    // bound the run. A name filter with no test file is the whole suite, so it is no targeted run.
+    expect(t('npx vitest run tests/x/a.test.ts -t name')).toBe(true);
+    expect(t('npx vitest run -t name')).toBe(false);
     expect(t(['node', 'node_modules/vitest/vitest.mjs', 'run', 'a.test.js'])).toBe(true);
     const ten = Array.from({ length: 10 }, (_, i) => `t${i}.test.ts`);
     expect(t(['npx', 'vitest', 'run', ...ten])).toBe(true);

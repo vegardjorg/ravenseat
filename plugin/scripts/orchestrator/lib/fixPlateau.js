@@ -115,7 +115,12 @@ function plateauQuestionId(id, n) {
 function roundRan(round, attempts, id = null, entry = null) {
   const list = (Array.isArray(attempts) ? attempts : []).filter(Boolean);
   if (list.some((x) => x.round === round && (x.started || reportOfRound(x.artifacts?.report, id, round)))) return true;
-  return entry?.mode === 'continue' && !!entry.agent && list.some((x) => x.started && x.session_id === entry.agent);
+  // AUD-B3-6 (FR-137, LOCK-GUARD-1 17.12): round 2 continued the agent of round 1, which had ended at 10:18; the round
+  // was written at 10:20 and never ran, yet that old start counted it. The continued agent counts only when it was
+  // still running, or ended, after the round was written.
+  const since = Date.parse(entry?.time ?? '');
+  const after = (x) => !Number.isFinite(since) || !x.ended || Date.parse(x.ended) >= since;
+  return entry?.mode === 'continue' && !!entry.agent && list.some((x) => x.started && x.session_id === entry.agent && after(x));
 }
 
 /**

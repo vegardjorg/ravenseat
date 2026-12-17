@@ -11,6 +11,7 @@ import path from 'node:path';
 
 import * as AA from '../../../../plugin/scripts/orchestrator/lib/approvalAsk';
 import { isQueueStep } from '../../../../plugin/scripts/orchestrator/lib/clients/claude/ownerPending';
+import * as GQ from '../../../../plugin/scripts/orchestrator/lib/gateQueue';
 
 const join = path.join;
 
@@ -69,6 +70,24 @@ describe('AUD-B3-6 (B18): the owner record guard reads the temp folder, tar -t a
 
   it('git clean asks when the folder it cleans holds the transcript folder', () => {
     expect(decision('git clean -fdx', { ...where, cwd: path.resolve('/home/fake-user/.claude') })).toBe('ask');
+  });
+});
+
+describe('AUD-B3-6 (log review 17.12): a targeted heavy run reads the value of a vitest flag as its value', () => {
+  const t = (words: string[]) => GQ.isTargetedRun(words, 5);
+  it('a name filter or a root next to test files is still a targeted run', () => {
+    expect(t(['npx', 'vitest', 'run', 'tests/a.test.ts', '-t', 'TIDY-SCRATCH-1'])).toBe(true);
+    expect(t(['npx', 'vitest', 'run', '-t', 'phantom|fill skips', 'tests/a.test.ts'])).toBe(true);
+    expect(t(['npx', 'vitest', 'run', '--root', 'C:/p/.claude/worktrees/agent-1', 'tests/a.test.ts'])).toBe(true);
+    expect(t(['npx', 'vitest', 'run', '--testNamePattern', 'a (b)', 'tests/a.test.ts'])).toBe(true);
+  });
+  it('a name filter alone, a value with $ or a backtick, and a chain in one typed line are not', () => {
+    expect(t(['npx', 'vitest', 'run', '-t', 'TIDY-SCRATCH-1'])).toBe(false);
+    expect(t(['npx', 'vitest', 'run', '-t', '$(rm x)', 'tests/a.test.ts'])).toBe(false);
+    expect(t(['npx', 'vitest', 'run', '-t', 'a`b`', 'tests/a.test.ts'])).toBe(false);
+    expect(t(['npx vitest run tests/a.test.ts -t a|b'])).toBe(false);
+    expect(t(['npx', 'vitest', 'run', 'tests/a.test.ts', 'x|y'])).toBe(false);
+    expect(t(['npx', 'vitest', 'run', '-t', 'x', 'tests'])).toBe(false);
   });
 });
 
