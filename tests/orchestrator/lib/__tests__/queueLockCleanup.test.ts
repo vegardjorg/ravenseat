@@ -187,7 +187,9 @@ describe('queueLock: a delete that Windows refuses', () => {
   it('giving up clears a leftover of this round, so the others are not held up by it until this process ends', () => {
     const lock = path.join(tmp(), '.lockState');
     const own = path.join(lock, 'owner-1.json');
-    let refusals = 5; // RM_TRIES: the back-out's delete fails every time, the give-up's succeeds
+    // RETRY_TRIES in queueLock.js (8): the back-out's delete fails every try, the give-up's succeeds.
+    let refusals = 8;
+    let leftoverBeforeGiveUp: boolean | null = null;
     let intruded = false;
     const writeFileSync = (p: string, data: string, o?: fs.WriteFileOptions) => {
       fs.writeFileSync(p, data, o);
@@ -197,7 +199,11 @@ describe('queueLock: a delete that Windows refuses', () => {
       }
     };
     const rmSync = (p: string, o?: object) => {
-      if (path.resolve(p) === path.resolve(own) && refusals-- > 0) throw eperm(p);
+      if (path.resolve(p) === path.resolve(own)) {
+        if (refusals-- > 0) throw eperm(p);
+        // The first delete after the back-out gave up: the give-up's. The back-out's token must still be there.
+        if (leftoverBeforeGiveUp === null) leftoverBeforeGiveUp = fs.existsSync(own);
+      }
       return fs.rmSync(p, o as fs.RmOptions);
     };
     const t = fakeTime();
@@ -205,6 +211,7 @@ describe('queueLock: a delete that Windows refuses', () => {
     const got = L.acquire(lock, { waitMs: 0 });
     expect(got.ok).toBe(false);
     expect(refusals).toBeLessThan(0);
+    expect(leftoverBeforeGiveUp).toBe(true);
     expect(fs.existsSync(own)).toBe(false);
     expect(fs.readdirSync(lock)).toEqual(['owner-2.json']);
   });

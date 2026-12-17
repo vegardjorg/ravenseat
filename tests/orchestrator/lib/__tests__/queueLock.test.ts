@@ -269,6 +269,44 @@ describe('the atomic steps, without processes', () => {
     expect(slept).toBeGreaterThanOrEqual(25);
     expect(fs.existsSync(lock)).toBe(false);
   });
+  it('a token read that stays busy gives up after 8 tries (25..1600 ms apart): release answers false', () => {
+    const lock = folder();
+    const got = QL.acquire(lock);
+    let reads = 0;
+    const readFileSync = (p: string, ...rest: unknown[]) => {
+      if (String(p).includes('.lockState')) {
+        reads++;
+        throw busy();
+      }
+      return (fs.readFileSync as (...a: unknown[]) => unknown)(p, ...rest);
+    };
+    const waits: number[] = [];
+    const L = QL.lockOn({ fs: busyFs({ readFileSync }), sleep: (ms: number) => void waits.push(ms) });
+    expect(L.release(lock, got.me)).toBe(false);
+    expect(reads).toBe(8);
+    expect(waits).toEqual([25, 50, 100, 200, 400, 800, 1600]);
+    expect(QL.release(lock, got.me)).toBe(true);
+  });
+  it('a token read that fails for another reason (ENOENT, EISDIR) answers at once, with no wait', () => {
+    for (const code of ['ENOENT', 'EISDIR']) {
+      const lock = folder();
+      const got = QL.acquire(lock);
+      let reads = 0;
+      const readFileSync = (p: string, ...rest: unknown[]) => {
+        if (String(p).includes('.lockState')) {
+          reads++;
+          throw Object.assign(new Error(code), { code });
+        }
+        return (fs.readFileSync as (...a: unknown[]) => unknown)(p, ...rest);
+      };
+      const waits: number[] = [];
+      const L = QL.lockOn({ fs: busyFs({ readFileSync }), sleep: (ms: number) => void waits.push(ms) });
+      expect(L.release(lock, got.me)).toBe(false);
+      expect(reads).toBe(1);
+      expect(waits).toEqual([]);
+      expect(QL.release(lock, got.me)).toBe(true);
+    }
+  });
   it('release keeps trying a refused delete for about 3 s, as long as a rename', () => {
     const lock = folder();
     const got = QL.acquire(lock);
