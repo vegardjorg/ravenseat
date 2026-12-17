@@ -899,7 +899,7 @@ function loadRed(o, check, before, { branch, tip }) {
   const rerun = TF.fileRerunCommand(command, v.files, scripts, readFile);
   const plan = trackPlan(o, { tip, cwd });
   const run = runInTrack(o, { command: rerun, cwd, base: plan.base, timeoutSec: LOAD_RERUN_SEC, tailLines: WIDE_PROBE_LINES, what: 'the load rerun at receive' });
-  const g = (...args) => spawnSync('git', ['-C', cwd, ...args], { encoding: 'utf8', windowsHide: true, timeout: 15000 });
+  const g = (...args) => spawnSync('git', ['-c', 'core.quotepath=off', '-C', cwd, ...args], { encoding: 'utf8', windowsHide: true, timeout: 15000 });
   const head = g('rev-parse', 'HEAD');
   const status = g('status', '--porcelain', '--untracked-files=no');
   const after = { sha: head.status === 0 ? head.stdout.trim() : null, clean: status.status === 0 ? !status.stdout.trim() : false };
