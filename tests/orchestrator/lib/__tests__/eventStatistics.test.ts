@@ -116,6 +116,19 @@ describe('session cost and the orchestration overhead', () => {
     const text = ES.overheadLines(o, 'x').join('\n');
     expect(text).toContain("own transcript cost $3.00");
     expect(text).not.toContain('nothing subtracted');
+    expect(o.own_sessions).toBe(1);
+    expect(text).not.toContain('without own_usd');
+  });
+
+  it('cicd-RV54: a session without own_usd rows keeps the estimate, and the line says how many sessions are estimated', () => {
+    const own = (usd: number, ownUsd: number, ms: number) => ({ ...session('S', usd, ms), own_usd: ownUsd, usage_at: at(ms) });
+    // S carries own_usd (1 -> 3); T is an older session with the status line total only (0 -> 5), one subagent for 2.
+    const rows = [own(2, 1, 0), own(10, 3, DAY), session('T', 0, 0), session('T', 5, DAY)];
+    const events = [{ agent: 't1', time: at(DAY / 2), usd: 2 }];
+    const agents = new Map([['T', new Set(['t1'])]]);
+    const o = ES.orchestrationOverhead({ rows, events, from: T0 - 1, to: T0 + 2 * DAY, agentsBySession: agents });
+    expect(o).toMatchObject({ sessions: 2, own_sessions: 1, own_known: true, usd: 6 });
+    expect(ES.overheadLines(o, 'x').join('\n')).toContain('1 session(s) without own_usd rows estimated as the status line minus their subagent events');
   });
 });
 

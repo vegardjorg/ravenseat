@@ -182,7 +182,8 @@ function readAgentsBySession(transcriptsDir, sessionIds) {
  *   headline's merged count and total (costEstimate.perMergedChange), so the figures share one window
  * @returns {{ sessions: number, gross_usd: number, subagent_usd: number, usd: number, usd_per_merged: number|null,
  *   share_pct: number|null, other: { sessions: number, gross_usd: number, subagent_usd: number, usd: number },
- *   subagents_known: boolean, own_known: boolean }}  own_known = an orchestrator session's own_usd was used
+ *   subagents_known: boolean, own_known: boolean, own_sessions: number }}  own_known = an orchestrator session's own_usd
+ *   was used; own_sessions = how many orchestrator sessions it was used for (the rest are the fallback estimate)
  */
 function orchestrationOverhead({ rows, events = [], from, to, merged = 0, trackUsd = 0, agentsBySession = new Map() }) {
   const inWindow = (t) => Number.isFinite(t) && t >= from && t < to;
@@ -192,6 +193,7 @@ function orchestrationOverhead({ rows, events = [], from, to, merged = 0, trackU
     let gross = 0;
     let sub = 0;
     let net = 0;
+    let ownSessions = 0;
     for (const s of list) {
       // The session's own transcript cost when its rows carry it: the status line total less that is the subagents.
       if (owned.has(s.session_id)) {
@@ -199,8 +201,12 @@ function orchestrationOverhead({ rows, events = [], from, to, merged = 0, trackU
         gross += s.usd;
         sub += Math.max(0, s.usd - own);
         net += own;
+        ownSessions += 1;
         continue;
       }
+      // cicd-RV54 (COST-METRICS-FIX-1 L2): a session with no own_usd row (rows written before the column existed, or a
+      // status line that cannot read the transcript) has no own figure to use, so it keeps the estimate: the status line
+      // total less the subagent events. Dropping it would hide that session's overhead; the line names how many.
       const agents = agentsBySession.get(s.session_id) ?? new Set();
       const own = (events ?? [])
         .filter((h) => agents.has(h.agent) && inWindow(Date.parse(h.time ?? '')))
@@ -209,7 +215,7 @@ function orchestrationOverhead({ rows, events = [], from, to, merged = 0, trackU
       sub += Math.min(own, s.usd);
       net += Math.max(0, s.usd - own);
     }
-    return { sessions: list.length, gross_usd: round2(gross), subagent_usd: round2(sub), usd: round2(net) };
+    return { sessions: list.length, own_sessions: ownSessions, gross_usd: round2(gross), subagent_usd: round2(sub), usd: round2(net) };
   };
   const orch = part(costs.filter((s) => s.orchestrator));
   const other = part(costs.filter((s) => !s.orchestrator));
@@ -239,7 +245,10 @@ function overheadLines(o, label) {
         (o.share_pct != null ? `, ${o.share_pct} % of track cost + overhead` : '') +
         ' (not in the figure above)',
       o.own_known
-        ? `  own transcript cost ${$(o.usd)} (own_usd); session total ${$(o.gross_usd)} from the status line, of which ${$(o.subagent_usd)} is subagents and not counted here`
+        ? `  own transcript cost ${$(o.usd)} (own_usd); session total ${$(o.gross_usd)} from the status line, of which ${$(o.subagent_usd)} is subagents and not counted here` +
+            (o.own_sessions != null && o.own_sessions < o.sessions
+              ? `; ${o.sessions - o.own_sessions} session(s) without own_usd rows estimated as the status line minus their subagent events`
+              : '')
         : `  session total ${$(o.gross_usd)} from the status line, minus ${$(o.subagent_usd)} for the subagents the session started` +
             (o.subagents_known ? '' : ' (no subagent transcripts found for the session: nothing subtracted)'),
     );
