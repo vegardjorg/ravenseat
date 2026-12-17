@@ -196,14 +196,15 @@ function isCommand(candidate, command) {
   if (k.length === 0) return false;
   const c = core(candidate);
   for (let i = 0; i + k.length <= c.length; i++) {
-    if (k.every((word, j) => c[i + j] === word)) return true;
+    // The program name without case (AUD-B3-1: `Supabase db push`, `PRISMA migrate` run the same program on Windows).
+    if (k.every((word, j) => (j === 0 ? c[i].toLowerCase() === word.toLowerCase() : c[i + j] === word))) return true;
   }
   return false;
 }
 
 /** The migration command this run is, or null: the configured one or a usual tool's. */
 function migrationMatch(t, migrations) {
-  if (ONLY_MENTIONS.has(core(t)[0])) return null;
+  if (ONLY_MENTIONS.has(String(core(t)[0] ?? '').toLowerCase())) return null;
   return [migrations?.pushCommand, ...MIGRATION_COMMANDS].find((m) => m && isCommand(t, m)) ?? null;
 }
 
@@ -229,9 +230,11 @@ function plainCommand(t) {
 
 /** The deploy command this chunk starts with (a whole-word prefix match), or null. */
 function deployMatch(t, deployCommands) {
-  const line = plainCommand(t);
+  // The program name without case (AUD-B3-1: `Vercel --prod` runs vercel on Windows).
+  const fold = (s) => s.replace(/^\S+/, (w) => w.toLowerCase());
+  const line = fold(plainCommand(t));
   for (const d of deployCommands) {
-    const want = tokens(String(d || '')).join(' ');
+    const want = fold(tokens(String(d || '')).join(' '));
     if (want && (line === want || line.startsWith(`${want} `))) return want;
   }
   return null;
@@ -2188,7 +2191,8 @@ function assess(command, context = {}) {
   // never push) and only when nothing is denied. All the questions go in one dialog. In push mode "owner" the push asks
   // every time (context.ownerPushQuestion, lib/pushBatch.js ownerQuestion, push.ownerAsk): an approval, so the
   // permission mode rule applies to it (lib/approvalAsk.js forMode).
-  if (basePush && noDeny() && !context.agentType) {
+  // The main-session flag, not "no agent_type" (AUD-B3-1): `claude --agent x` is a main session with an agent_type.
+  if (basePush && noDeny() && main) {
     const owner = typeof context.ownerPushQuestion === 'function' ? context.ownerPushQuestion() : null;
     // HF2-PUSH A1: the secret precheck reads what each base target sends (`feat:main` sends feat).
     const secret =
