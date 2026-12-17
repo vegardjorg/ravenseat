@@ -36,34 +36,70 @@ export const BATCH_ONLY_FLAGS = Object.freeze(['--batch', '--plan', '--json', '-
 /** The merge flags that take a value, as the next argument (the code reads `--flag value` only). */
 export const MERGE_VALUE_FLAGS = Object.freeze(['--scratchpad', '--done-cwd', '--by', '--session']);
 
+/** The switches a batch merge reads (merge.mjs cmdMergeBatch). --dry is not one: `merge --batch --dry` is refused. */
+export const BATCH_SWITCHES = Object.freeze(['--batch', '--plan', '--json', '--resume']);
+
+/** The flags with a value a batch merge takes (merge.mjs cmdMergeBatch, tracks.mjs scratchpadFor). */
+export const BATCH_VALUE_FLAGS = Object.freeze(['--max', '--skip', '--scratchpad', '--by', '--session']);
+
+/**
+ * KS-S38 (cicd-RV65): the one parse of `ravenseat merge`'s arguments (after `merge`). cli/merge.mjs decides the merge
+ * hold and the batch route from it, never from `a.includes(...)` on the raw list, so a flag hidden as a flag value
+ * (`merge T --by --plan`) cannot pass the hold while the flag check reads it as a value. Every flag with a value takes
+ * the next argument; a value that is missing or starts with '-' is refused (`--by --plan`, `--scratchpad --resume`).
+ * The mode is batch when `--batch` is a flag; then only the batch flags count as known (so `--batch --dry` is refused),
+ * else only the solo ones (so the batch-only flags are refused on a solo merge).
+ * @param {string[]} args
+ * @returns {{ batch: boolean, plan: boolean, resume: boolean, holdExempt: boolean, bad: string[], ids: string[] }}
+ */
+export function parseMergeArgs(args, { solo = false } = {}) {
+  const list = Array.isArray(args) ? args.map((x) => String(x ?? '')) : [];
+  const walk = (valueFlags, switches) => {
+    const flags = [];
+    const ids = [];
+    const bad = [];
+    const addBad = (x) => {
+      if (!bad.includes(x)) bad.push(x);
+    };
+    for (let i = 0; i < list.length; i++) {
+      const x = list[i];
+      if (!x.startsWith('-')) ids.push(x);
+      else if (valueFlags.includes(x)) {
+        const v = list[i + 1];
+        if (v === undefined || v.startsWith('-')) addBad(`${x} ${v ?? '(no value)'}`);
+        else i++;
+      } else {
+        flags.push(x);
+        if (switches && !switches.includes(x)) addBad(x);
+      }
+    }
+    return { flags, ids, bad };
+  };
+  // First the mode: --batch counts only as a flag, never as the value of a flag (either mode's value flags).
+  const batch = !solo && walk([...new Set([...MERGE_VALUE_FLAGS, ...BATCH_VALUE_FLAGS])], null).flags.includes('--batch');
+  const { flags, ids, bad } = batch ? walk(BATCH_VALUE_FLAGS, BATCH_SWITCHES) : walk(MERGE_VALUE_FLAGS, MERGE_SWITCHES);
+  const plan = batch && flags.includes('--plan');
+  const resume = flags.includes('--resume');
+  return { batch, plan, resume, holdExempt: resume || plan, bad, ids };
+}
+
 /**
  * The flags in `args` (the arguments after `merge`) a solo merge does not take, in order, each once: an unknown flag, a
- * batch-only flag (BATCH_ONLY_FLAGS) and any `--flag=value` form (the code reads `a.includes('--dry')` and `--flag value`
- * only, so `--dry=1` would be ignored and merge for real). A flag value (the argument after a value flag) is never read
- * as a flag.
+ * batch-only flag (BATCH_ONLY_FLAGS), any `--flag=value` form (the code reads `a.includes('--dry')` and `--flag value`
+ * only, so `--dry=1` would be ignored and merge for real) and a flag value that is missing or starts with '-'
+ * (parseMergeArgs). A flag value (the argument after a value flag) is never read as a flag.
  * @param {string[]} args
  * @returns {string[]}
  */
 export function unknownFlags(args) {
-  const out = [];
-  const list = Array.isArray(args) ? args : [];
-  for (let i = 0; i < list.length; i++) {
-    const x = String(list[i] ?? '');
-    if (!x.startsWith('-')) continue;
-    if (MERGE_VALUE_FLAGS.includes(x)) {
-      i++;
-      continue;
-    }
-    if (MERGE_SWITCHES.includes(x)) continue;
-    if (!out.includes(x)) out.push(x);
-  }
-  return out;
+  return parseMergeArgs(args, { solo: true }).bad;
 }
 
 /** The one line an unknown flag gets: what is unknown, that nothing ran, and the known flags. */
-export function unknownFlagLine(unknown, { cli = 'ravenseat' } = {}) {
-  const known = [...MERGE_SWITCHES, ...MERGE_VALUE_FLAGS.map((f) => `${f} <value>`)].join(' ');
-  return `STOP: ${cli} merge does not know ${unknown.join(', ')}; nothing was done. Known flags: ${known}`;
+export function unknownFlagLine(unknown, { cli = 'ravenseat', batch = false } = {}) {
+  const [switches, values] = batch ? [BATCH_SWITCHES, BATCH_VALUE_FLAGS] : [MERGE_SWITCHES, MERGE_VALUE_FLAGS];
+  const known = [...switches, ...values.map((f) => `${f} <value>`)].join(' ');
+  return `STOP: ${cli} merge${batch ? ' --batch' : ''} does not know ${unknown.join(', ')}; nothing was done. Known flags: ${known}`;
 }
 
 /**
