@@ -343,3 +343,233 @@ describe('UX-3: a toggletip on every board page', () => {
     }
   });
 });
+
+// UXD-4: the Focus view (plan.js) and the Dependencies graph (graph.js) in jsdom, each drawn with a small hand-made
+// context instead of the whole board. The pure parts (the sweep stripe's words, the stored default) are in the unit file
+// queueBoardFocusGraph.test.ts; these cases need the DOM, so they live in this E2E file (the e2eFiles baseline).
+describe('UXD-4: Focus and Dependencies without clutter', () => {
+  const w = window as any;
+  const load = (f: string) => (0, eval)(readFileSync(join(CLIENT, f), 'utf8'));
+  /** The board's el (board/core.js), so the views build the same DOM. */
+  function el(tag: string, attr: Record<string, any> | null, ...children: any[]): HTMLElement {
+    const e = document.createElement(tag);
+    for (const [k, v] of Object.entries(attr ?? {})) {
+      if (v == null || v === false) continue;
+      if (k === 'class') e.className = v;
+      else if (k === 'text') e.textContent = v;
+      else if (k.startsWith('on')) e.addEventListener(k.slice(2), v);
+      else if (k.startsWith('--')) e.style.setProperty(k, v);
+      else e.setAttribute(k, v === true ? '' : v);
+    }
+    for (const b of children.flat()) if (b != null && b !== false) e.append(b);
+    return e;
+  }
+  const click = (x: Element | null) => (x as HTMLElement).dispatchEvent(new MouseEvent('click', { bubbles: true }));
+  const settle = async () => {
+    for (let i = 0; i < 10; i++) await Promise.resolve();
+  };
+
+  beforeEach(() => {
+    localStorage.clear();
+    w.CSS = { escape: (s: string) => String(s).replace(/["\\]/g, '\\$&') };
+  });
+
+  // ---- Focus ----
+  const project = (pid: string) => ({
+    pid, title: `Project ${pid}`, area: null, features: [], waiting: 1, readyOnes: 1, min_left: 30, activeOnes: 0, movable: true,
+  });
+  const focusData = () => ({
+    focus: { now: ['project:p1', 'project:p2', 'project:p3'], next: [], now_count: 1, rest: 'wait', drag_with: true },
+    plan: {
+      areas: [{ oid: 'a1', title: 'Area one', in_register: true, projects: [] }],
+      projects: [project('p1'), project('p2'), project('p3')],
+      step_tasks: { 'project:p1': [{ id: 'T-1', title: 'First task', state: 'ready' }] },
+      step_status: {},
+      task_steps: {},
+    },
+    forecast: { text: 'Done by Friday (85 %)', enough: true, remaining: 3, runs: 1000, windowDays: 28 },
+    columns: {},
+  });
+  function mountFocus(api: any = vi.fn()) {
+    load('plan.js');
+    const main = document.createElement('main');
+    document.body.append(main);
+    const ctx: any = {
+      main, data: focusData(), el, icon: () => document.createElement('span'), api,
+      message: vi.fn(), messageWithInfo: vi.fn(), update: vi.fn(async () => {}), status: vi.fn(), openPanel: vi.fn(),
+    };
+    ctx.drawOnNew = () => {
+      main.replaceChildren();
+      w.QueuePlan.draw(ctx);
+    };
+    ctx.drawOnNew();
+    return ctx;
+  }
+  const steps = (main: HTMLElement) =>
+    [...main.querySelectorAll('.plan-section-focus .plan-element')].map((x) => (x as HTMLElement).dataset.key);
+
+  it('Focus: each step row has up, down and remove; they reorder the draft with no confirm dialog', () => {
+    const ctx = mountFocus();
+    const main = ctx.main as HTMLElement;
+    expect(main.querySelectorAll('.plan-step-buttons')).toHaveLength(3);
+    expect((main.querySelector('#plan-step-up-project\\:p1') as HTMLButtonElement).disabled).toBe(true);
+    expect((main.querySelector('#plan-step-down-project\\:p3') as HTMLButtonElement).disabled).toBe(true);
+    click(main.querySelector('#plan-step-down-project\\:p1'));
+    expect(steps(main)).toEqual(['project:p2', 'project:p1', 'project:p3']);
+    click(main.querySelector('#plan-step-up-project\\:p3'));
+    expect(steps(main)).toEqual(['project:p2', 'project:p3', 'project:p1']);
+    click(main.querySelector('#plan-step-remove-project\\:p2'));
+    expect(steps(main)).toEqual(['project:p3', 'project:p1']);
+    expect(main.querySelector('.plan-section-later [data-key="project:p2"]')).not.toBeNull();
+    // No dialog opened and nothing was sent: the change is only in the draft, and Discard undoes it.
+    expect(document.getElementById('plan-dialog-background')).toBeNull();
+    expect(ctx.api).not.toHaveBeenCalled();
+    expect(w.QueuePlan.hasDraft()).toBe(true);
+    click([...main.querySelectorAll('button')].find((b) => b.textContent === 'Discard')!);
+    expect(steps(main)).toEqual(['project:p1', 'project:p2', 'project:p3']);
+  });
+
+  it('Focus: a task in an open step opens the side panel', () => {
+    const ctx = mountFocus();
+    const main = ctx.main as HTMLElement;
+    click(main.querySelector('#plan-tasks-toggle-1'));
+    const task = main.querySelector('.plan-tasks-open') as HTMLButtonElement;
+    expect(task.textContent).toBe('First task');
+    click(task);
+    expect(ctx.openPanel).toHaveBeenCalledWith('T-1');
+  });
+
+  it('Focus: Clear focus is in the toolbar while a focus is set, and the words are plain', () => {
+    const ctx = mountFocus();
+    const main = ctx.main as HTMLElement;
+    const clear = main.querySelector('.plan-tool .plan-clear-focus') as HTMLButtonElement;
+    expect(clear?.textContent).toBe('Clear focus');
+    expect(main.querySelector('.plan-settings .plan-clear-focus')).toBeNull();
+    const text = main.textContent ?? '';
+    expect(text).toContain('Auto-include prerequisites');
+    expect(text).toContain('Other tasks');
+    for (const gone of ['Drag dependencies along', 'projectBonus', 'Monte Carlo', 'the rest waits']) expect(text).not.toContain(gone);
+    expect(main.innerHTML).not.toContain('projectBonus');
+    expect(main.innerHTML).not.toContain('rest waits');
+    // The forecast method is a tooltip now.
+    expect((main.querySelector('.plan-forecast-text') as HTMLElement).title).toContain('1000');
+    click(clear);
+    expect(steps(main)).toEqual([]);
+    expect(main.querySelector('.plan-clear-focus')).toBeNull();
+  });
+
+  it('Focus: a keyboard change in the area menu alone saves nothing; Move saves after the dry run, with no confirm dialog', async () => {
+    const api = vi.fn(async (_url: string, body: any) => (body.dry ? { can: true, changed: 'v7', lines: ['p1 to a1'] } : { message: 'Moved' }));
+    const ctx = mountFocus(api);
+    w.QueuePlan.openAreas(ctx);
+    const select = document.querySelector('select[aria-label="Area for p1"]') as HTMLSelectElement;
+    const move = select.nextElementSibling as HTMLButtonElement;
+    expect(move.textContent).toBe('Move');
+    expect(move.disabled).toBe(true);
+    // Arrow keys on a closed select fire change per press: nothing is saved.
+    select.value = 'a1';
+    select.dispatchEvent(new Event('change'));
+    await settle();
+    expect(api).not.toHaveBeenCalled();
+    expect(move.disabled).toBe(false);
+    click(move);
+    await settle();
+    expect(api).toHaveBeenCalledTimes(2);
+    expect(api.mock.calls[0][1]).toMatchObject({ action: 'move', pid: 'p1', oid: 'a1', dry: true });
+    expect(api.mock.calls[1][1]).toMatchObject({ action: 'move', pid: 'p1', oid: 'a1', expect: 'v7' });
+    expect(document.getElementById('plan-dialog-title')?.textContent).toBe('Areas');
+    document.getElementById('plan-dialog-background')?.remove();
+  });
+
+  // ---- Dependencies ----
+  const graphData = (sweep: unknown[] | undefined = []) => ({
+    columns: {
+      queue: [
+        { id: 'A', title: 'Alpha', status: 'waiting', depends_on: ['B'], estimate: 30 },
+        { id: 'B', title: 'Beta', status: 'waiting', estimate: 30 },
+      ],
+    },
+    inbox: { question: [{ sp: 'SP-1', text: 'Pick a colour?', direct: ['A'], count: 1 }] },
+    projects: [],
+    sweep,
+  });
+  function mountGraph(data: any = graphData()) {
+    load('../lib/queueGraph.js');
+    load('graph.js');
+    const main = document.createElement('main');
+    document.body.append(main);
+    const ctx: any = {
+      main, data, version: '1', filterKey: '', visible: () => true, el,
+      openPanel: vi.fn(), openDecisions: vi.fn(), resetChain: vi.fn(), chainCauses: () => [],
+    };
+    ctx.drawOnNew = () => {
+      main.replaceChildren();
+      w.QueueGraphView.draw(ctx);
+    };
+    ctx.drawOnNew();
+    return ctx;
+  }
+
+  it('Graph: the legend is behind a closed Legend button and the Show switches behind Display', () => {
+    const { main } = mountGraph();
+    const legend = main.querySelector('details.graph-legend') as HTMLDetailsElement;
+    expect(legend.open).toBe(false);
+    expect(legend.querySelector('summary')?.textContent).toBe('Legend');
+    expect(legend.querySelector('ul.graph-draw')).not.toBeNull();
+    const display = main.querySelector('details.graph-display') as HTMLDetailsElement;
+    expect(display.open).toBe(false);
+    expect(display.querySelectorAll('.graph-switch')).toHaveLength(3);
+  });
+
+  it('Graph: minus, plus and Fit change the zoom', () => {
+    const { main } = mountGraph();
+    const [minus, plus, fit] = [...(main.querySelector('.graph-zoom') as HTMLElement).querySelectorAll('button')];
+    expect([minus.getAttribute('aria-label'), plus.getAttribute('aria-label'), fit.textContent]).toEqual(['Zoom out', 'Zoom in', 'Fit']);
+    const scale = () => /scale\(([\d.]+)\)/.exec(main.querySelector('.graph-make')!.getAttribute('transform') ?? '')?.[1];
+    expect(scale()).toBe('1');
+    click(plus);
+    expect(scale()).toBe('1.25');
+    click(minus);
+    expect(scale()).toBe('1');
+    click(plus);
+    click(fit);
+    expect(scale()).toBe('1');
+  });
+
+  it('Graph: the chain pill is hidden until a chain is picked (no empty reserved row)', () => {
+    const { main } = mountGraph();
+    const pill = main.querySelector('.graph-chain-status') as HTMLElement;
+    expect(pill.hidden).toBe(true);
+    expect(main.querySelector('.graph-top .graph-chain-status')).toBeNull();
+    w.QueueGraphView.mark('A', { before: ['B'], after: [] });
+    expect(pill.hidden).toBe(false);
+    w.QueueGraphView.mark(null, null);
+    expect(pill.hidden).toBe(true);
+  });
+
+  it('Graph: a click on a question node shows the question in place, with a Decide link', () => {
+    const ctx = mountGraph();
+    const main = ctx.main as HTMLElement;
+    click(main.querySelector('.node.sp'));
+    const pop = main.querySelector('.graph-question') as HTMLElement;
+    expect(pop.textContent).toContain('Pick a colour?');
+    expect(ctx.openDecisions).not.toHaveBeenCalled();
+    expect(main.querySelector('.graph-svg')).not.toBeNull();
+    click([...pop.querySelectorAll('button')].find((b) => b.textContent === 'Decide')!);
+    expect(ctx.openDecisions).toHaveBeenCalledWith('decide:SP-1');
+    pop.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    expect(main.querySelector('.graph-question')).toBeNull();
+  });
+
+  it('Graph: one warning stripe only when the sweep sends a dependency cycle or deadlock', () => {
+    const cycle = { kind: 'dependency-cycle', ids: ['X', 'Y'], text: 'dependency cycle: X -> Y wait on each other, none can start', fix: 'f' };
+    const dead = { kind: 'dead-dependency', ids: ['Z', 'Y'], text: 'Z depends on Y, which is cancelled', fix: 'g' };
+    const busy = { kind: 'question-blocks', ids: ['SP-1', 'A'], text: 'owner question SP-1 holds 3 tasks', fix: 'h' };
+    expect(mountGraph(graphData([])).main.querySelectorAll('.graph-sweep')).toHaveLength(0);
+    expect(mountGraph(graphData([busy])).main.querySelectorAll('.graph-sweep')).toHaveLength(0);
+    const locked = mountGraph(graphData([cycle, dead, busy])).main;
+    expect(locked.querySelectorAll('.graph-sweep')).toHaveLength(1);
+    // The layout's own cycle badge stays away while the sweep speaks.
+    expect(locked.querySelector('.graph-lead .badge.old')).toBeNull();
+  });
+});
