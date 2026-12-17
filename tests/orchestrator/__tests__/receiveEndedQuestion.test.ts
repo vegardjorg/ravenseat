@@ -181,6 +181,29 @@ describe('a track that ends with 0 commits and only owner questions (TRACK-ENDQ-
     }
   });
 
+  it('an explicit --result on a stale report never takes the question text from an unchecked stale reply (AUD-B6-5 L1)', () => {
+    const p = endedWithQuestion();
+    // The track's last answer as ravenseat finds it (transcript and time log row), with its own question section.
+    const session = path.join(p.folder, 'transcripts', 'session1', 'subagents');
+    fs.mkdirSync(session, { recursive: true });
+    const time = new Date().toISOString();
+    const text = ['Done for now.', '', '## Owner questions', '', '- Stale question about PowerShell from an old reply?'].join('\n');
+    fs.writeFileSync(
+      path.join(session, 'agent-trackA1.jsonl'),
+      JSON.stringify({ type: 'assistant', timestamp: time, message: { id: 's1', role: 'assistant', content: [{ type: 'text', text }], usage: { input_tokens: 1, output_tokens: 1 } } }) + '\n',
+    );
+    fs.appendFileSync(
+      p.timeLog,
+      JSON.stringify({ time, wave: 'queue', track: 'A', event: 'done', agent_id: 'trackA1', agent_type: 'track', tokens: { input: 1, output: 1 } }) + '\n',
+    );
+    reportSeen(p, ['report_seen', 'report_received']);
+    const explicit = 'RESULT status=PARTIAL branch=queue/A commits=0 migr=- gates=- probe=- ownerQuestions=1 edge=-';
+    const r = p.run(['receive', 'A', '--result', explicit]);
+    expect(r.out).toContain(`The track says: ${explicit}`);
+    expect(`${r.out}\n${r.error}`).not.toContain('Stale question');
+    expect(JSON.stringify(p.find('A'))).not.toContain('Stale question');
+  });
+
   it('pulse-check names the running task with ended attempts and nothing to receive, with the command to move it', () => {
     const p = endedWithQuestion();
     // The block receive would open, as a receive before this change left it (status still running).

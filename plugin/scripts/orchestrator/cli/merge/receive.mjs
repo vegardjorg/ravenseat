@@ -111,10 +111,12 @@ export function receiveIntake() {
     const explicit = L.parseResult(val('--result'));
     const said = explicit ?? (fresh ? (L.parseResult(reply) ?? L.parseResult(reportText)) : null);
     // CLW-1: another attempt's report opens no question and is not shown as this track's word.
-    if (fresh || explicit) stopOnForeignAttempt(o0, { reply: fresh ? reply : null, reportText, reportPath: file });
+    // A stale reply is never read: not checked for a foreign attempt, so not used for the question text either.
+    const freshReply = fresh ? reply : null;
+    if (fresh || explicit) stopOnForeignAttempt(o0, { reply: freshReply, reportText, reportPath: file });
     if (said) console.log(`The track says: ${said.line}`);
-    const asked = L.trackQuestion({ result: said, reportText, reply });
-    ownerQuestionNote({ result: said, reportText, reply });
+    const asked = L.trackQuestion({ result: said, reportText, reply: freshReply });
+    ownerQuestionNote({ result: said, reportText, reply: freshReply });
     let waitsOn = null;
     if (asked) {
       printQuestion(asked);
