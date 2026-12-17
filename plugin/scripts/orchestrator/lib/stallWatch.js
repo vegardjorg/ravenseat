@@ -134,11 +134,12 @@ function assertSafeArgs(args) {
  * The shell command line of one tick (cli/stallWatch.mjs runTick, run through lib/treeRun.js runBounded so a time-out
  * ends the whole tree): node and queue.mjs quoted, then the arguments, each a plain word (letters, digits, `-`, `.`,
  * `=`), so the line holds nothing a shell would read. Throws on an owner-only flag, any other argument, or a path with a
- * quote, a `%` or a line break. Pure.
+ * quote, a `%` or a line break, or a `$` or a backtick (cicd-RV49, KS-S7-REST-1 security L1: a POSIX shell, guardShellArgs
+ * `shell` under treeRun.runBounded, still expands both inside double quotes). Pure.
  */
 function tickCommand(execPath, script, args) {
   assertSafeArgs(args);
-  for (const x of [execPath, script]) if (/["%\r\n]/.test(String(x))) throw new Error(`stall watch: a path the tick cannot quote: ${x}`);
+  for (const x of [execPath, script]) if (/["%$`\r\n]/.test(String(x))) throw new Error(`stall watch: a path the tick cannot quote: ${x}`);
   for (const x of args) if (!/^[\w.=-]+$/.test(String(x))) throw new Error(`stall watch: an argument that is not a plain word: ${x}`);
   return [`"${execPath}"`, `"${script}"`, ...args].join(' ');
 }

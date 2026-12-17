@@ -223,7 +223,8 @@ function reenter({ run, task, tasks = [], base, branch, worktree, prefix = 'queu
 /**
  * Writes the outcome on the task (inside the caller's queue edit). Up to date, synced or deferred (a clean check left to
  * the merge): the marker and a re-entry conflict record are cleared. Conflict: the record replaces a re-entry one (a
- * conflict a real merge recorded is kept). Dirty or an error: unchanged, so the next resume checks again. Mutates `x`.
+ * conflict a real merge recorded is kept). Dirty or an error: the marker stays (the next resume checks again), with the
+ * outcome noted on it (noteOutcome) so fill does not print it again for the same tips. Mutates `x`.
  */
 function applyOutcome(x, outcome) {
   if (!x || !outcome) return x;
@@ -232,8 +233,28 @@ function applyOutcome(x, outcome) {
     if (x.merge_conflict?.source === 'reentry') delete x.merge_conflict;
   } else if (outcome.state === 'conflict' && outcome.conflict) {
     if (!x.merge_conflict || x.merge_conflict.source === 'reentry') x.merge_conflict = outcome.conflict;
+  } else if (outcome.state === 'dirty' || outcome.state === 'error') {
+    noteOutcome(x, outcome.state, outcome.check?.tipSha, outcome.check?.baseSha);
   }
   return x;
+}
+
+/**
+ * cicd-RV49 (PARK-REENTRY-1 review gap#2 L1): fill's catch-up of marked tasks printed the same NOT SYNCED (dirty), NOTE
+ * (error) or on-main line on every fill, since those outcomes leave the marker. The marker now notes the outcome with the
+ * branch tip and base tip it was seen at; alreadyNoted lets fill skip the task until either tip moves. Resume never
+ * skips (it checks again). Without both tips nothing is noted. Mutates `x`.
+ */
+function noteOutcome(x, state, tipSha, baseSha) {
+  if (!x || !x.reentry || typeof x.reentry !== 'object' || !tipSha || !baseSha) return x;
+  x.reentry = { ...x.reentry, noted: { state, tip_sha: tipSha, base_sha: baseSha } };
+  return x;
+}
+
+/** Has fill already printed this task's outcome for the same branch tip and base tip (noteOutcome)? Pure. */
+function alreadyNoted(o, tipSha, baseSha) {
+  const n = o?.reentry?.noted;
+  return !!n && !!tipSha && !!baseSha && n.tip_sha === tipSha && n.base_sha === baseSha;
 }
 
 /** The lines a context round's prompt gets for a re-entry conflict (a fix round's brief has them via fixWorkLines). */
@@ -263,6 +284,8 @@ module.exports = {
   conflictRecord,
   reenter,
   applyOutcome,
+  noteOutcome,
+  alreadyNoted,
   promptLines,
   batchReason,
 };
