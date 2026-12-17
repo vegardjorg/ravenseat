@@ -27,14 +27,14 @@ const J = (o: object) => JSON.stringify(o);
 const ago = (min: number) => new Date(Date.now() - min * 60_000).toISOString();
 
 /** The push guard's own options over a transcript whose newest owner message is `line` (nothing spent yet). */
-function wired(line: string, uuid = 'u-91') {
+function wired(line: string, uuid = 'u-91', { age = 1, asked = 'DX-1 stops on the merge guard (e2e cap). Merge past it?' } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'owner-guard-'));
   dirs.push(dir);
   const data = join(dir, 'data');
   mkdirSync(data, { recursive: true });
   const rows = [
-    J({ type: 'assistant', timestamp: ago(2), message: { role: 'assistant', content: [{ type: 'text', text: 'DX-1 stops on the merge guard (e2e cap). Merge past it?' }] } }),
-    J({ type: 'user', uuid, timestamp: ago(1), origin: { kind: 'human' }, message: { role: 'user', content: line } }),
+    J({ type: 'assistant', timestamp: ago(age + 1), message: { role: 'assistant', content: [{ type: 'text', text: asked }] } }),
+    J({ type: 'user', uuid, timestamp: ago(age), origin: { kind: 'human' }, message: { role: 'user', content: line } }),
   ];
   writeFileSync(join(dir, 'session.jsonl'), `${rows.join('\n')}\n`);
   return { ask: false, queueWork: true, boardPort: 2000, ...AA.ownerAnswerOptions(join(dir, 'session.jsonl'), () => data) };
@@ -95,6 +95,42 @@ describe('OWNER-GUARD-NODIALOG-1: merge --allow-guard on the owner fresh line', 
     const F = '--force' + '-red-gate';
     expect(AA.overrideFinding(`${R} merge DX-1 ${F} --owner-said "${LINE}"`, wired(LINE))?.decision).toBe('ask');
     expect(AA.overrideFinding(`${R} merge DX-1 ${G} ${F} --owner-said "${LINE}"`, wired(LINE))?.decision).toBe('ask');
+  });
+
+  it('r2 (tests M1): an owner line over 30 minutes old is the owner-line-old deny, in strict and in log mode', () => {
+    const strict = AA.overrideFinding(DX1, wired(LINE, 'u-40', { age: 40 }));
+    expect(strict?.decision).toBe('deny');
+    expect(strict.rule).toBe('owner-line-old');
+    // approvals.ownerLine log passes other owner calls on an old line with a note; a merge override is denied.
+    const log = AA.overrideFinding(DX1, { ...wired(LINE, 'u-41', { age: 40 }), ownerLineMode: 'log' });
+    expect(log?.decision).toBe('deny');
+    expect(log.rule).toBe('owner-line-old');
+  });
+
+  it('r2 (tests M2a): a bare "yes" to a question naming the task passes; a "yes" to an unrelated question is denied', () => {
+    const yes = `${R} merge DX-1 ${G} --owner-said "yes"`;
+    expect(AA.overrideFinding(yes, wired('yes', 'u-50'))?.decision).toBe('allow');
+    const f = AA.overrideFinding(yes, wired('yes', 'u-51', { asked: 'Shall I start INSP-61 next?' }));
+    expect(f?.decision).toBe('deny');
+    expect(f.rule).toBe('owner-flag-line');
+    expect(f.reason).toMatch(/names DX-1/);
+  });
+
+  it('r2 (tests M2b): a merge override beside a queue call that is not same-line safe keeps the one ask', () => {
+    const f = AA.overrideFinding(`${DX1}; ${R} park INSP-61`, wired(LINE));
+    expect(f?.decision).toBe('ask');
+    expect(f.rule).toBe('override-flag');
+  });
+
+  it('r2 (tests L2): no owner line known is the noline deny; --by bob is no owner call and keeps the ask', () => {
+    const o = { ask: false, queueWork: true, boardPort: 2000, ownerLine: () => null, ownerSpend: () => true };
+    const f = AA.overrideFinding(DX1, o);
+    expect(f?.decision).toBe('deny');
+    expect(f.rule).toBe('owner-flag-line');
+    expect(f.reason).toMatch(/no owner chat line is known/);
+    const bob = AA.overrideFinding(`${R} merge DX-1 ${G} --by bob --owner-said "${LINE}"`, wired(LINE));
+    expect(bob?.decision).toBe('ask');
+    expect(bob.rule).toBe('override-flag');
   });
 
   it('approvals.ownerLine ask keeps the dialog the owner chose', () => {

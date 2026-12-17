@@ -383,7 +383,9 @@ describe('PERM-12B: a recorded owner answer passes; decide --apply without one a
     expect(f?.reason).toContain('resolve');
     // OWNER-GUARD-NODIALOG-1: a merge --allow-guard beside it with no --owner-said of its own never passes either.
     const g = AA.overrideFinding(`${R} resolve Q-1 --answer yes --by owner ${SAID}; ${R} merge Q-1 --allow-guard`, WORK_SAID);
-    expect(['ask', 'deny']).toContain(g?.decision);
+    expect(g?.decision).toBe('deny');
+    expect(g?.rule).toBe('owner-flag-line');
+    expect(g?.reason).toMatch(/it has no --owner-said/);
   });
   it('with approvals.ask on the dialog stays: the line is a record, not the yes', () => {
     for (const command of [`${R} resolve Q-1 --answer yes --by owner ${SAID}`, `${R} decide --apply a.json --by owner ${SAID}`])
