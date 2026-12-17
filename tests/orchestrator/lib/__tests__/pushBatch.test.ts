@@ -44,8 +44,9 @@ function spawnAsync(cmd: string, args: string[], options: { cwd: string; env: No
 }
 // The tests wait on child processes, not on this worker's CPU: more of them at once than vitest's default 5. Read when
 // the run starts, after this file is collected; reset by vitest after the file. LOAD-3 (owner 11.12): 6, not 32 (see
-// queueBaseGate.test.ts: 32 at once in the heavy files reached about 575 node processes and 1 GB free).
-vi.setConfig({ maxConcurrency: 6 });
+// queueBaseGate.test.ts: 32 at once in the heavy files reached about 575 node processes and 1 GB free). TESTRAM-1
+// (owner 17.12): 3, not 6: each test is a chain of node processes, and 6 at once took too much memory.
+vi.setConfig({ maxConcurrency: 3 });
 
 const temporary: string[] = [];
 afterAll(() => {
