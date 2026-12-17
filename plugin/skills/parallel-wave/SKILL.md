@@ -26,7 +26,8 @@ The owner need not type commands. Read requests in any language as queue actions
 - "I'll do one myself", "give me something from the queue" → `pick`; "show the board" → `board`.
 - "I'm leaving", "back", "cut to 2 tracks", "stop new tasks" → the plain phrases in `${CLAUDE_PLUGIN_ROOT}/docs/queue.md`.
 - "what about plan X", "update the plan" → `plans`.
-- "add this as a helper agent", "review the helper agent X" → `add-helper`.
+- "add this as a helper agent", "review the helper agent X" → the owner runs `/add-helper` themselves (it is
+  owner-invoked only); say so, never run it.
 - A task planned and agreed in this chat: offer to queue it in the same turn, add it on yes; if
   the owner said always queue planned work, add it unasked and say so.
 Run the `ravenseat` commands yourself; show the owner the result, not the command.
@@ -35,8 +36,8 @@ Run the `ravenseat` commands yourself; show the owner the result, not the comman
 
 Plugin install: `/ravenseat:<name>`; vendored: `/<name>`. ALWAYS `/parallel-wave` for parallel agents.
 - `/queue`: run as orchestrator (fill, receive, review, merge, collect owner questions; chat in the queue skill's "Chat format").
-- A custom helper agent shown as "Needs review" or "Changed since approval": review it with `add-helper` (scan, read
-  it all, report) BEFORE it is on. Never `ravenseat helpers approve|on` one without the owner's yes in this chat.
+- A custom helper agent shown as "Needs review" or "Changed since approval": tell the owner to review it with
+  `/add-helper` (owner-invoked) BEFORE it is on. Never `ravenseat helpers approve|on` one without the owner's yes in this chat.
 
 ## Lite mode
 

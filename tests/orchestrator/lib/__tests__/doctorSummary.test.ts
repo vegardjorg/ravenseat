@@ -5,8 +5,11 @@
 // Why: doctor prints 40 or more rows and a fix often names several commands in prose; the owner had to read them all.
 // Pure functions, no process.
 // =============================================================
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import { createRequire } from 'node:module';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 
 const require = createRequire(import.meta.url);
 const DS = require('../../../../plugin/scripts/orchestrator/lib/doctorSummary.js');
@@ -75,5 +78,62 @@ describe('nextCommand', () => {
   it('a vendored cli (a node command line) counts as a command', () => {
     const cli = 'node scripts/orchestrator/ravenseat.mjs';
     expect(DS.nextCommand(`run ${cli} setup --upgrade, then restart`, { cli })).toBe(`${cli} setup --upgrade`);
+  });
+});
+
+// CTX-DOCTOR-MCP-2: the unused-context row read only the first 1 MB of each transcript and let subagent files fill the
+// newest 12, so it called servers in use "unused". One read of a temp folder each; no process.
+describe('readContextFacts transcripts (CTX-DOCTOR-MCP-2)', () => {
+  let tmp = '';
+  afterEach(() => {
+    if (tmp) fs.rmSync(tmp, { recursive: true, force: true });
+    tmp = '';
+  });
+  const use = (name: string) => `${JSON.stringify({ message: { content: [{ type: 'tool_use', name, input: {} }] } })}\n`;
+  const pad = (n: number) => `${JSON.stringify({ type: 'user', message: { content: 'x'.repeat(1000) } })}\n`.repeat(n);
+  const setup = () => {
+    tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ctx-doctor-2-'));
+    const root = path.join(tmp, 'proj');
+    const claudeDir = path.join(tmp, 'claude');
+    const tdir = path.join(tmp, 'transcripts');
+    for (const d of [root, claudeDir, tdir]) fs.mkdirSync(d, { recursive: true });
+    return { root, claudeDir, tdir, transcriptsDir: tdir, userConfigFile: path.join(tmp, '.claude.json') };
+  };
+  const at = (file: string, text: string, secondsAgo: number) => {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, text);
+    const t = Date.now() / 1000 - secondsAgo;
+    fs.utimesSync(file, t, t);
+  };
+
+  it('sees a tool used after the first megabyte of a long transcript', () => {
+    const o = setup();
+    at(path.join(o.tdir, 's1.jsonl'), `${pad(1500)}${use('mcp__db__q')}`, 10);
+    const facts = DS.readContextFacts(o);
+    expect(facts.sessions).toBe(1);
+    expect(facts.used).toContain('mcp__db__q');
+  });
+
+  it('picks and counts main sessions only; subagent files neither push them out nor count as sessions', () => {
+    const o = setup();
+    at(path.join(o.tdir, 's1.jsonl'), use('mcp__db__q'), 300);
+    at(path.join(o.tdir, 's2.jsonl'), use('Read'), 200);
+    for (const a of ['a', 'b', 'c']) at(path.join(o.tdir, 's2', 'subagents', `agent-${a}.jsonl`), use(`mcp__gh${a}__x`), 5);
+    at(path.join(o.tdir, 's0', 'subagents', 'agent-z.jsonl'), use('mcp__old__x'), 1);
+    const facts = DS.readContextFacts({ ...o, maxFiles: 2 });
+    expect(facts.sessions).toBe(2);
+    expect(facts.used).toEqual(expect.arrayContaining(['mcp__db__q', 'Read', 'mcp__gha__x', 'mcp__ghc__x']));
+    // A subagent of a session outside the newest main sessions is not read.
+    expect(facts.used).not.toContain('mcp__old__x');
+  });
+
+  it('a transcript over the per-file budget gives its head and tail; a zero total budget reads nothing', () => {
+    const o = setup();
+    const delta = JSON.stringify({ type: 'attachment', attachment: { type: 'mcp_instructions_delta', addedNames: ['db'], addedBlocks: ['y'.repeat(80)] } });
+    at(path.join(o.tdir, 's1.jsonl'), `${delta}\n${pad(50)}${use('mcp__db__q')}`, 10);
+    const facts = DS.readContextFacts({ ...o, bytes: 4096 });
+    expect(facts.sizes).toEqual({ db: 80 });
+    expect(facts.used).toContain('mcp__db__q');
+    expect(DS.readContextFacts({ ...o, totalBytes: 0 }).sessions).toBe(0);
   });
 });
