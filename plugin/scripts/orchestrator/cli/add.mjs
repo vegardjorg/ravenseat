@@ -89,8 +89,12 @@ function defaultRoot() {
  */
 export function newPathsThatExist(tasks, o = {}) {
   const errors = [];
-  const NEW_RE = /([\w@.-]+(?:\/[\w@.-]+)+\.[A-Za-z0-9]+)\s*\((?:new|ny)\)/gi;
+  // FIXUSER-7 (FR-71): the path may sit in backticks, quotes or bold ("`lib/x.js` (new)"), and the mark may read
+  // "(new file)" / "(ny fil)"; before, only a bare "lib/x.js (new)" was seen.
+  const NEW_RE = /([\w@.-]+(?:\/[\w@.-]+)+\.[A-Za-z0-9]+)[`'"*]*\s*\((?:new|ny)(?:\s+(?:file|fil))?\)/gi;
   let tracked;
+  let set;
+  let top;
   for (const t of tasks ?? []) {
     if (!t || typeof t !== 'object') continue;
     const text = [...(Array.isArray(t.owned_files) ? t.owned_files : []), t.title ?? '', typeof t.mission === 'string' ? t.mission : ''].join('\n');
@@ -98,11 +102,75 @@ export function newPathsThatExist(tasks, o = {}) {
     if (!marked.length) continue;
     if (tracked === undefined) tracked = o.tracked !== undefined ? o.tracked : trackedFiles(o.root ?? defaultRoot());
     if (!tracked) return errors; // git could not list the files: no refusal on a guess
-    const set = new Set(tracked);
-    for (const p of marked)
-      if (set.has(p)) errors.push(`${t.id ?? '(without id)'}: ${p} is marked (new) but already exists; drop "(new)" and own the existing file, or name a new path.`);
+    if (!set) {
+      set = new Set(tracked);
+      top = new Set(tracked.filter((p) => p.includes('/')).map((p) => p.split('/')[0]));
+    }
+    const id = t.id ?? '(without id)';
+    for (const p of marked) {
+      if (set.has(p)) {
+        errors.push(`${id}: ${p} is marked (new) but already exists; drop "(new)" and own the existing file, or name a new path.`);
+        continue;
+      }
+      // FIXUSER-7 (FR-71, TIMES-ROTATE-1 "lib/timeLogArchive.js (new)"): a short form, that is a path whose first folder
+      // is no top-level folder of the repo, that is the tail of a tracked file names that file. A full path (it starts
+      // with a top-level folder) is taken as written: a file of the same name in another folder is no match.
+      if (top.has(p.split('/')[0])) continue;
+      const full = tracked.filter((x) => x.endsWith(`/${p}`)).sort();
+      if (!full.length) continue;
+      const named = full.slice(0, 3).join(', ') + (full.length > 3 ? ` and ${full.length - 3} more` : '');
+      errors.push(
+        `${id}: ${p} is marked (new) but already exists as ${named}; own the existing file, or write the full path of the new one.`,
+      );
+    }
   }
   return errors;
+}
+
+/**
+ * FIXUSER-7 (FR-87): the next free id with the same prefix as `id`. "FIXUSER-7" has the prefix "FIXUSER-" and the
+ * number 7; "SETTINGS-CUT-B2" has "SETTINGS-CUT-B" and 2; an id without a trailing number gets "-2", "-3" ... The answer
+ * is one above the highest taken number of that prefix (never a gap, which may be a cancelled task's id), compared
+ * without case.
+ * @param {string} id the refused id
+ * @param {Iterable<string>} taken every id that is taken (queue, archived, the other ids of the same add)
+ */
+export function nextFreeId(id, taken) {
+  const s = String(id ?? '').trim();
+  const m = /^(.*?)(\d+)$/.exec(s);
+  const prefix = m && m[1] ? m[1] : `${s}-`;
+  const low = prefix.toLowerCase();
+  let max = m && m[1] ? Number(m[2]) : 1;
+  for (const x of taken ?? []) {
+    const t = String(x ?? '').toLowerCase();
+    if (!t.startsWith(low)) continue;
+    const rest = t.slice(low.length);
+    if (/^\d+$/.test(rest)) max = Math.max(max, Number(rest));
+  }
+  return `${prefix}${max + 1}`;
+}
+
+/**
+ * FIXUSER-7 (FR-87): one hint line per new task whose id is taken (a task in the queue or an archived one, as
+ * review-item counts archived ids since REVIEWITEM-ARCHIVE-1), naming the next free id with the same prefix. Two
+ * refused ids never get the same suggestion. Said with the "already exists" refusal, so a second try does not hit it again.
+ * @param {object[]} newOnes the tasks being added
+ * @param {{ tasks?: { id?: string }[], archived?: Record<string, unknown> }} queue
+ * @returns {string[]}
+ */
+export function takenIdHints(newOnes, queue) {
+  const inQueue = [...(queue?.tasks ?? []).map((x) => x?.id), ...Object.keys(queue?.archived ?? {})].filter((x) => typeof x === 'string');
+  const queueSet = new Set(inQueue.map((x) => x.toLowerCase()));
+  const taken = [...inQueue, ...(newOnes ?? []).map((n) => n?.id).filter((x) => typeof x === 'string')];
+  const lines = [];
+  for (const n of newOnes ?? []) {
+    const id = n && typeof n === 'object' && typeof n.id === 'string' ? n.id : null;
+    if (!id || !queueSet.has(id.toLowerCase())) continue;
+    const next = nextFreeId(id, taken);
+    taken.push(next);
+    lines.push(`${id}: the id is taken (also archived ids count); the next free id with the same prefix is ${next}`);
+  }
+  return lines;
 }
 
 export function expandOwnedGlobs(tasks, o = {}) {

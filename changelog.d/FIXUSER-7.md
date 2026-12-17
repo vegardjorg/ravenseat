@@ -1,0 +1,1 @@
+Fixed: `add` refuses a path marked "(new)" in backticks, as "(new file)" or in short form when the file already exists, naming the existing path, and a taken id now comes with the next free id of the same prefix.
