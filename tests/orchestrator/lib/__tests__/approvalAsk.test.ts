@@ -466,6 +466,70 @@ describe('GRANT-DIALOG-OPT-1: approvals.protectedGrantDialog', () => {
   });
 });
 
+// OWNER-GRANT-LINE-1 (owner 17.12): with approvals.protectedGrantDialog on (the default), a protected-file grant passes
+// on the owner's newest chat line when that line names the task id and every granted file; without such a line it asks.
+describe('OWNER-GRANT-LINE-1: an owner line that names the task and every file is the mark for a protected grant', () => {
+  const R = 'raven' + 'seat';
+  const FILE = 'plugin/scripts/orchestrator/lib/writeGuard.js';
+  const LINE = `Approved PUSH-CHAT-1 add-files ${FILE}`;
+  const on = (line: string, spend: () => boolean = () => true) => ({ ask: false, queueWork: true, boardPort: 2000, ownerLine: () => line, ownerSpend: spend });
+  const edit = (files: string, line = LINE) => `${R} edit PUSH-CHAT-1 --add-files ${files} --by owner --owner-said "${line}"`;
+
+  it('the owner 17.12 line passes the grant with no dialog', () => {
+    expect(AA.overrideFinding(edit(FILE), on(LINE))).toBeNull();
+  });
+
+  it('the same grant asks when the line names the task but not the file, or the file under another task', () => {
+    const noFile = 'Approved PUSH-CHAT-1 add-files';
+    expect(AA.overrideFinding(edit(FILE, noFile), on(noFile))?.decision).toBe('ask');
+    const otherTask = `Approved PUSH-CHAT-2 add-files ${FILE}`;
+    expect(AA.overrideFinding(edit(FILE, otherTask), on(otherTask))?.decision).toBe('ask');
+  });
+
+  it('every granted file must be named: one of two left out asks', () => {
+    const two = `${FILE},plugin/hooks/hooks.json`;
+    expect(AA.overrideFinding(edit(two), on(LINE))?.decision).toBe('ask');
+    const both = `Approved PUSH-CHAT-1 add-files ${FILE}, plugin/hooks/hooks.json.`;
+    expect(AA.overrideFinding(edit(two, both), on(both))).toBeNull();
+  });
+
+  it('a file named only as a longer path or a part of one does not count', () => {
+    const longer = `Approved PUSH-CHAT-1 add-files ${FILE}x`;
+    expect(AA.overrideFinding(edit(FILE, longer), on(longer))?.decision).toBe('ask');
+    const part = 'Approved PUSH-CHAT-1 add-files writeGuard.js';
+    expect(AA.overrideFinding(edit(FILE, part), on(part))?.decision).toBe('ask');
+  });
+
+  it('a stale line, a spent line or a missing --owner-said still asks', () => {
+    expect(AA.overrideFinding(edit(FILE), on('nei'))?.decision).toBe('ask');
+    expect(AA.overrideFinding(edit(FILE), on(LINE, () => false))?.decision).toBe('ask');
+    expect(AA.overrideFinding(`${R} edit PUSH-CHAT-1 --add-files ${FILE} --by owner`, on(LINE))?.decision).toBe('ask');
+  });
+
+  it('an unreadable grant (a glob, a folder, a run-time word) asks even when the line names it', () => {
+    for (const files of ['"plugin/scripts/**"', 'plugin/', '"$(cat list)"']) {
+      const line = `Approved PUSH-CHAT-1 add-files ${files.replace(/"/g, '')}`;
+      expect(AA.overrideFinding(edit(files, line), on(line))?.decision, files).toBe('ask');
+    }
+  });
+
+  it('add --json: the task id and its protected files named in the line pass; a task without an id asks', () => {
+    const line = 'Approved Q-TASK-1 with queue.config.json';
+    const add = (json: string) => `${R} add --json '${json}' --by owner --owner-said "${line}"`;
+    expect(AA.overrideFinding(add('{"id":"Q-TASK-1","title":"x","owned_files":["queue.config.json"]}'), on(line))).toBeNull();
+    expect(AA.overrideFinding(add('{"title":"x","owned_files":["queue.config.json"]}'), on(line))?.decision).toBe('ask');
+  });
+
+  it('lineNamesGrant: the pure check', () => {
+    const call = { name: 'edit', args: ['PUSH-CHAT-1', '--add-files', FILE, '--by', 'owner'] };
+    expect(AA.lineNamesGrant(LINE, call)).toBe(true);
+    expect(AA.lineNamesGrant('Approved PUSH-CHAT-1', call)).toBe(false);
+    expect(AA.lineNamesGrant(`Approved ${FILE}`, call)).toBe(false);
+    expect(AA.lineNamesGrant(`(PUSH-CHAT-1: "${FILE}")`, call)).toBe(true);
+    expect(AA.lineNamesGrant(LINE, { name: 'edit', args: ['PUSH-CHAT-1', '--by', 'owner'] })).toBe(false);
+  });
+});
+
 // PERM-12B r1 (review points 1, 2 and 4): the --owner-said line passes only when it is the owner's latest chat message
 // word for word (after trim and whitespace folding), never for an away mode line (ask-<n>); plan and catalog owner calls
 // pass the same way.
