@@ -276,6 +276,64 @@ function board(queue, option = {}) {
   return L.withIndex(tasks, () => buildBoard(queue, tasks, option));
 }
 
+/**
+ * HOOK-PERF-INBOX-1 (audit Bolk 3 C5): "Waiting on you" alone, equal to `board(queue, { now }).inbox` (the board's
+ * defaults: no branches, age limits or measured lists), without building every card. inbox() reads only the proposed,
+ * batch, in progress and review columns, and only a few fields of each card, so this builds just those cards with just
+ * those fields, in the board's order. The prompt hook's decide line (lib/ownerWait.js decideBuild) uses it on a cache
+ * miss; the board server keeps board(). A field inbox() starts reading must be added here too (the equality test in
+ * tests/orchestrator/lib/__tests__/ownerWait.test.ts compares the two).
+ */
+function inboxOnly(queue, { now = Date.now() } = {}) {
+  const tasks = queue.tasks ?? [];
+  return L.withIndex(tasks, () => {
+    const map = chainMap(tasks);
+    const fk = L.rankingContext(queue, now);
+    const card = (o) => {
+      const start = o.started ?? o.picked_at ?? (L.isExternalRow(o) ? o.added_at : null) ?? null;
+      let old = false; // as buildBoard's summary, with branches {}
+      if (o.status === 'picked') old = L.isOldPick(o, {}, now);
+      else if (start && L.isExternalRow(o)) old = now - Date.parse(start) > L.OLD_PICK_MS;
+      const lockState = unlocksOf(queue, o.id, map);
+      return {
+        id: o.id,
+        title: o.title ?? '',
+        status: o.status,
+        class: o.class ?? null,
+        estimate: L.estimate(o),
+        value: Number(o.value ?? 5),
+        added_by: o.added_by ?? null,
+        ...(require('./knownBugGate.js').gateWithoutPlace(o) ? { gate_without_place: true } : {}),
+        batched: L.isBatched(o),
+        start,
+        old,
+        aging: L.isExternalRow(o) ? null : aging(o, {}, now),
+        unlocks: lockState.count ? { count: lockState.count, minutes: lockState.minutes, direct: lockState.direct } : null,
+        picked_by: o.picked_by ?? null,
+        delivered: o.delivered ?? null,
+      };
+    };
+    const columns = { proposed: [], batch: [], inProgress: [], review: [] };
+    for (const o of tasks) {
+      const k = columnFor(o);
+      if (k && columns[k]) columns[k].push(card(o));
+    }
+    const time = (s) => (s ? Date.parse(s) || 0 : 0);
+    columns.proposed.sort((a, b) => b.value - a.value || a.id.localeCompare(b.id));
+    if (columns.batch.some((k) => k.status === 'proposed')) {
+      const batchSequence = new Map(
+        L.batchGroups(queue)
+          .flatMap((g) => g.tasks.map((x) => x.id))
+          .map((id, i) => [id, i]),
+      );
+      columns.batch.sort((a, b) => (batchSequence.get(a.id) ?? 0) - (batchSequence.get(b.id) ?? 0));
+    }
+    columns.inProgress.sort((a, b) => time(a.start) - time(b.start) || a.id.localeCompare(b.id));
+    columns.review.sort((a, b) => time(a.delivered) - time(b.delivered) || a.id.localeCompare(b.id));
+    return inbox(queue, columns, { map, context: fk, now });
+  });
+}
+
 function buildBoard(
   queue,
   tasks,
@@ -2282,12 +2340,20 @@ function assessBulk(queue, action, add) {
  * (lib/settingsRegistry.js; the rows are in lib/settings/project.js, `limits.<name>`), which is the one place those
  * texts are written.
  */
-const REGISTRY = require('./settingsRegistry.js');
-const SETTINGS_VIEW = require('./settingsView.js');
-const SETTINGS = L.LIMIT_NAME.map((name) => {
-  const r = REGISTRY.rowFor(`limits.${name}`);
-  return { name, title: r.title, explanation: r.explanation, type: r.type };
-});
+// HOOK-PERF-INBOX-1: the registry and the settings view load on first use (about 13 ms of module load), so a caller
+// that only needs the board or the inbox (the prompt hook's decide line) never pays for them. SETTINGS is a getter in
+// module.exports, built once.
+let settingsFields = null;
+function settingsList() {
+  if (!settingsFields) {
+    const REGISTRY = require('./settingsRegistry.js');
+    settingsFields = L.LIMIT_NAME.map((name) => {
+      const r = REGISTRY.rowFor(`limits.${name}`);
+      return { name, title: r.title, explanation: r.explanation, type: r.type };
+    });
+  }
+  return settingsFields;
+}
 
 /**
  * The settings panel: each field with current value, default and saverMode (all as text, as queue.mjs shows them).
@@ -2297,8 +2363,9 @@ const SETTINGS = L.LIMIT_NAME.map((name) => {
  */
 function settings(queue, { migrations = true, mode = 'full' } = {}) {
   const g = { ...L.DEFAULT_LIMITS, ...(queue.limits ?? {}) };
+  const REGISTRY = require('./settingsRegistry.js');
   const fullOnly = (name) => mode === 'lite' && !REGISTRY.rowFor(`limits.${name}`).modes.includes('lite');
-  return SETTINGS.filter((f) => (migrations || f.name !== 'maxDb') && !fullOnly(f.name)).map((f) => ({
+  return settingsList().filter((f) => (migrations || f.name !== 'maxDb') && !fullOnly(f.name)).map((f) => ({
     ...f,
     val: L.limitText(f.name, g[f.name]),
     standard: L.limitText(f.name, L.DEFAULT_LIMITS[f.name]),
@@ -2311,7 +2378,7 @@ function settings(queue, { migrations = true, mode = 'full' } = {}) {
  * storage place and marks, by category, plus the mode and the weakened guards (the banner).
  */
 function settingsGroups(queue, { config, migrations = true } = {}) {
-  return SETTINGS_VIEW.settingsView({ config, queue, migrations });
+  return require('./settingsView.js').settingsView({ config, queue, migrations });
 }
 
 /**
@@ -2852,6 +2919,7 @@ module.exports = {
   gateRed,
   nextUp,
   inbox,
+  inboxOnly,
   sortList,
   sortSuggestion,
   focusLine,
@@ -2874,7 +2942,9 @@ module.exports = {
   bulkPlan,
   packPreview,
   bulkSummary,
-  SETTINGS,
+  get SETTINGS() {
+    return settingsList();
+  },
   settingsGroups,
   settings,
   helperSwitchArgs,
