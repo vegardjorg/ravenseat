@@ -1,0 +1,1 @@
+Changed: Focus starts with "How focus works" closed, each step has up, down and remove buttons, tasks in an open step open the side panel, and Dependencies folds its legend and options, adds zoom buttons, shows a question in place and warns once when the queue is locked by a dependency cycle.
