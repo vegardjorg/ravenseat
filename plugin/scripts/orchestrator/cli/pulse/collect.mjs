@@ -32,6 +32,91 @@ const BM = require('./lib/batchMerge.js');
 const MLK = require('./lib/mergeLock.js');
 const AU = require('./lib/autonomy.js');
 
+// ---- WINHIDE-2: one git read of the branch heads per pulse round -------------------------------------------------
+// The pulse read each task's tip (rev-parse) and commits ahead (rev-list --count) with one git spawn per task and site,
+// about 3-4 x T spawns per pulse. Inside a round (cli/pulseCheck.mjs opens one per pulse) one `git for-each-ref` with
+// the ahead count against the base gives every head; every per-task site reads that map. The read is lazy (a pulse
+// that asks no branch fact spawns nothing) and refreshed after a step that may have moved refs (refreshPulseRound).
+// Outside a round (merge --auto-batch-run, receive, the board) every call reads git as before, so a long-running caller
+// never sees a stale head. A failed batched read (no git, an old git without %(ahead-behind), no base branch) falls
+// back to the per-branch reads, so the answers never change, only the spawn count.
+
+let round = null; // { git, refs: undefined (not read yet) | null (read failed) | Map }
+
+/** Opens the pulse round (a fresh lazy snapshot). `git` is the runner (default gitRead; a test passes a counter). */
+export function beginPulseRound({ git = gitRead } = {}) {
+  round = { git, refs: undefined };
+}
+
+/** The next branch read in this round reads git again (after a step that may have moved a ref). */
+export function refreshPulseRound() {
+  if (round) round.refs = undefined;
+}
+
+/** Closes the round: every read after it goes to git per call, as before. */
+export function endPulseRound() {
+  round = null;
+}
+
+/**
+ * Parses `git for-each-ref --format=%(refname) %(objectname) %(ahead-behind:<base>)`: refname -> { tip, ahead }
+ * (ahead null when the field is missing). null for a failed read (null output).
+ */
+export function parseRefRows(out) {
+  if (out == null) return null;
+  const map = new Map();
+  for (const row of String(out).split(/\r?\n/)) {
+    const [ref, sha, ahead] = row.trim().split(' ');
+    if (!ref || !/^[0-9a-f]{40,64}$/i.test(sha ?? '')) continue;
+    map.set(ref, { tip: sha, ahead: /^\d+$/.test(ahead ?? '') ? Number(ahead) : null });
+  }
+  return map;
+}
+
+/** The round's map, read once (null outside a round or when the batched read failed). */
+function roundRefs() {
+  if (!round) return null;
+  if (round.refs === undefined) {
+    round.refs = parseRefRows(round.git(['for-each-ref', `--format=%(refname) %(objectname) %(ahead-behind:refs/heads/${BASE})`, 'refs/heads/']));
+    // Without the base branch every ahead count is unknown (the per-call read gave null too), but the tips hold.
+    if (round.refs && !round.refs.has(`refs/heads/${BASE}`)) round.refs = null;
+  }
+  return round.refs;
+}
+
+/** The branch's head sha, or null when git has no such branch. One map lookup inside a round. */
+export function branchTip(branch) {
+  const refs = roundRefs();
+  if (refs) return refs.get(`refs/heads/${branch}`)?.tip ?? null;
+  return String((round?.git ?? gitRead)(['rev-parse', '-q', '--verify', `refs/heads/${branch}`]) ?? '').trim() || null;
+}
+
+/** A task's head (its branch, or `<branchPrefix><id>`): the `tip` the autonomy steps take as a dependency. */
+export const taskTip = (o) => branchTip(o.branch ?? `${PREFIX}${o.id}`);
+
+/** Commits the branch has over the base branch, or null when git cannot say (no such branch). */
+export function branchAhead(branch) {
+  const refs = roundRefs();
+  if (refs) {
+    const hit = refs.get(`refs/heads/${branch}`);
+    return hit ? hit.ahead : null;
+  }
+  const n = String((round?.git ?? gitRead)(['rev-list', '--count', `refs/heads/${BASE}..refs/heads/${branch}`]) ?? '').trim();
+  return /^\d+$/.test(n) ? Number(n) : null;
+}
+
+/**
+ * The round's ahead count for lib/stuckSweep.js noAgentFacts: a number, null (unknown), or undefined when no snapshot
+ * is open (outside a round or a failed read: the caller asks git per branch). The snapshot holds the base branch, so a
+ * branch it lacks has no commits over the base (0), as noAgentFacts' own missingBranch read says.
+ */
+export function roundAhead(branch) {
+  const refs = roundRefs();
+  if (!refs) return undefined;
+  const hit = refs.get(`refs/heads/${branch}`);
+  return hit ? hit.ahead : 0;
+}
+
 /** The scratchpad to name in the commands: --scratchpad, QUEUE_SCRATCHPAD, or a placeholder. */
 export function scratchText(given) {
   const s = given ?? process.env.QUEUE_SCRATCHPAD;
@@ -128,8 +213,8 @@ export function endedItems(queue) {
     const answered = asked && registered.length > 0 && !open.length;
     if (asked && (registered.length < total || !registered.length)) continue;
     const branch = o.branch ?? branchFor(o.id);
-    const count = String(gitRead(['rev-list', '--count', `${BASE}..refs/heads/${branch}`]) ?? '').trim();
-    if (!/^\d+$/.test(count)) continue;
+    const count = branchAhead(branch); // WINHIDE-2: the round's one for-each-ref
+    if (count == null) continue;
     const outcome = AT.current(o)?.outcome ?? 'ended';
     if (Number(count) > 0) {
       // HF2-PULSE (B1b): commits, but a report that is not a delivery: no RECEIVE line comes, so this one names it.
@@ -423,9 +508,8 @@ export function stuckFacts(queue, { scratch = null, found = null, silent = [], g
   for (const d of found ?? findDeliveries(queue)) {
     // JAM-9d: commits the branch has over the base (0: the work is already on main, so no receive). null: not known.
     const t = queue.tasks.find((o) => o.id === d.id);
-    const n = gitRead(['rev-list', '--count', `refs/heads/${BASE}..refs/heads/${t?.branch ?? `${PREFIX}${d.id}`}`]);
-    const ahead = n == null || String(n).trim() === '' ? null : Number(String(n).trim());
-    deliveries.push({ id: d.id, status: d.status, mtimeMs: d.mtimeMs, ahead: Number.isFinite(ahead) ? ahead : null });
+    const ahead = branchAhead(t?.branch ?? `${PREFIX}${d.id}`); // WINHIDE-2: the round's one for-each-ref
+    deliveries.push({ id: d.id, status: d.status, mtimeMs: d.mtimeMs, ahead });
     if (d.status !== 'PARTIAL') continue;
     try {
       reports[d.id] = trackReport(queue.tasks.find((o) => o.id === d.id)).report?.text ?? '';
@@ -459,7 +543,7 @@ export function stuckFacts(queue, { scratch = null, found = null, silent = [], g
     // HF-FLOW-B: the noAgent row's facts (commits ahead, the holding worktree and its dirt) for the NO AGENT list.
     noAgent: (() => {
       try {
-        return SW.noAgentFacts(findWithoutAgent(queue), { base: BASE, git: gitRead });
+        return SW.noAgentFacts(findWithoutAgent(queue), { base: BASE, git: round?.git ?? gitRead, ahead: roundAhead });
       } catch {
         return []; // error-ignored: the rest of the sweep
       }
@@ -482,7 +566,7 @@ export function runTips(command, args) {
   return require('./lib/waitMode.js')
     .keyArgs(command, args)
     .filter((w) => typeof w === 'string' && /^[A-Za-z0-9][\w.-]*$/.test(w))
-    .map((id) => String(gitRead(['rev-parse', '--verify', '-q', `refs/heads/${PREFIX}${id}^{commit}`]) ?? '').trim() || null);
+    .map((id) => branchTip(`${PREFIX}${id}`)); // WINHIDE-2: the round's one for-each-ref (a branch head is a commit)
 }
 
 /**
@@ -495,7 +579,7 @@ export function mergeLockWait(ids) {
   return `AUTO BATCH waits for ${h.command ?? 'merge'} ${h.task ?? '?'} (pid ${h.pid ?? '?'}): the merge lock is held; ${ids.length} task(s) ready to merge (${ids.join(' ')}).`;
 }
 
-export const baseHead = () => String(gitRead(['rev-parse', '-q', '--verify', `refs/heads/${BASE}`]) ?? '').trim() || null;
+export const baseHead = () => branchTip(BASE);
 
 /**
  * The tasks ready to merge (lib/batchMerge.js mergeReady), oldest delivery first. Read only. BM-AUDIT-2 (P1-4.1): a
@@ -517,7 +601,7 @@ export function autoReadyFacts(queue, found, { entries = evidenceReader() } = {}
     .filter((o) => o.status === 'review')
     .sort((x, y) => String(x.delivered ?? '').localeCompare(String(y.delivered ?? '')));
   for (const o of review) {
-    const tip = String(gitRead(['rev-parse', '-q', '--verify', `refs/heads/${o.branch ?? `${PREFIX}${o.id}`}`]) ?? '').trim() || null;
+    const tip = taskTip(o); // WINHIDE-2: the round's one for-each-ref
     const f = { tip, unreceived: pending.get(o.id) ?? null, blockCode: L.openBlockOf(o)?.code ?? null };
     if (!BM.mergeReady(o, f).ok) continue;
     const gate = evidenceGate(o, tip, entries);

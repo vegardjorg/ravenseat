@@ -168,7 +168,7 @@ import { a, CLI, CONFIG, FOLDER, HERE, L, MAIN_TREE, pulseCursor, read, readCurs
 import { evidenceReader } from './merge.mjs';
 import { findDeliveries, findGone, findSilent } from './tracks.mjs';
 import {
-  batchItems, busyIds, deliveryItems, endedItems, fixRouteItems, gateQueueLine, gateSnapshot, gateWaiting,
+  batchItems, beginPulseRound, busyIds, deliveryItems, endPulseRound, refreshPulseRound, endedItems, fixRouteItems, gateQueueLine, gateSnapshot, gateWaiting,
   grantStartItems, hungItems, inspectionItems, jammedFor, notDeliveredReports, autoAcceptItems, pulseLog, quotaLine, scratchText,
   startItems, wiringItems,
 } from './pulse/collect.mjs';
@@ -266,6 +266,18 @@ export function cmdPulseCheck() {
     const last = r.error ? null : String(r.stdout ?? '').trim().split('\n').filter(Boolean).pop();
     if (last) ciRecheckLine = last.trim();
   }
+  // WINHIDE-2: one git read of the branch heads and ahead counts for the whole pulse (cli/pulse/collect.mjs), not
+  // one spawn per task and site; closed in the finally, so nothing after the pulse reads a stale head.
+  beginPulseRound();
+  try {
+    pulseRound(args, ciRecheckLine);
+  } finally {
+    endPulseRound();
+  }
+}
+
+/** The pulse itself, inside the round cmdPulseCheck opened. */
+function pulseRound(args, ciRecheckLine) {
   const queue = read();
   // The marker, as orchestrator pulse writes it (--session, otherwise QUEUE_SESSION, otherwise the previous name).
   pulseCursor('pulse-check');
@@ -298,7 +310,10 @@ export function cmdPulseCheck() {
   // and only when one of them needs it); both get this pulse's queue, so neither reads queue.json again.
   const entries = evidenceReader();
   // GATE-AUTO-DEFER: the deferrable LOWs into the batch task before the auto batch counts what is ready to merge.
+  // WINHIDE-2 (review L1): the defer's precheck compares against heads read just before the step, not at pulse start.
+  refreshPulseRound();
   const autoDefer = autoDeferStep(seen);
+  if (autoDefer.changed) refreshPulseRound(); // a review-item call ran: read the heads again if asked
   // AUTONOMY-FINISH-1: a defer that ran may have edited queue.json; every automatic step after it (fix, batch, hold)
   // reads the queue again, once (held tasks left out as above where `seen` was used), and the deliveries from it.
   // null (the read failed): nothing more automatic this pulse.
@@ -310,6 +325,7 @@ export function cmdPulseCheck() {
   const auto = fresh
     ? autoBatchStep(fresh, { found: freshFound, entries })
     : { started: false, active: false, lines: ['(auto fix and auto batch: queue.json could not be read again after the auto defer; nothing more automatic this pulse)'], quiet: [] };
+  if (auto.started) refreshPulseRound(); // an inline batch run (test seam) may have moved the base
   const hungLines = hungBlockLines(queue, heldIds); // SLOT-FREE-2 A4: a hung receive or merge run gets an open block and is named
   // TRACK-ENDQ-1: an ENDED line replaces the task's RECEIVE line (receive alone would refuse it); a task a hung or sweep
   // line already names keeps that line only.
@@ -359,6 +375,7 @@ export function cmdPulseCheck() {
   // agent took given back after its TTL; START, JAMMED and the REENTRY CONFLICT lines read the queue after it.
   const reentryAuto = steps.hold ? autoReentryStep(afterHold, { heldIds, scratch }) : { items: [], lines: [], changed: false };
   const live = reentryAuto.changed ? read() : afterHold;
+  if (unblock.changed || hold.changed || reentryAuto.changed) refreshPulseRound(); // the queue moved: read the heads again if asked
   const startState = {};
   const starts = startItems(live, scratch, startState);
   require('./lib/lifecycle.js').pulse(live, startState); // HOOKS-1 owner.needed and queue.idle, fail-open
