@@ -297,7 +297,7 @@ function ownerAnswersOnce(original, answer = null) {
  * then the review findings to fix (or, with no reviewer files and a red check, that check is the work). The same lines
  * go into a new agent's mission (resumeBlock) and into a continued agent's brief (lib/fixRound.js continueBrief).
  */
-function fixWorkLines({ o, reviewFiles = [], doneCheck = null, gateCheck = null, base = baseBranch(), branch = null }) {
+function fixWorkLines({ o, reviewFiles = [], findingsFile = null, doneCheck = null, gateCheck = null, base = baseBranch(), branch = null }) {
   branch ??= o.branch ?? `${branchPrefix()}${o.id}`;
   // A red done command (lib/doneCheck.js): the command and its last output lines go into the brief itself, so the new
   // agent sees what failed without opening another file. Only the tail was kept (no full output, see doneCheck.js).
@@ -332,7 +332,10 @@ function fixWorkLines({ o, reviewFiles = [], doneCheck = null, gateCheck = null,
         ]
       : [];
   // A red check or a conflict is the work when no reviewer has looked yet: "fix the review findings" would point at nothing.
-  const machineOnly = (conflictLines.length || doneRed.length || gateRed.length) && !reviewFiles.length;
+  // FIXBRIEF-FINDINGS-1 (FR-134): an explicit findings file is review findings too, so the conflict comes first and the
+  // findings to fix follow it.
+  const hasFindings = reviewFiles.length > 0 || (typeof findingsFile === 'string' && findingsFile.trim() !== '');
+  const machineOnly = (conflictLines.length || doneRed.length || gateRed.length) && !hasFindings;
   return [
     ...conflictLines,
     ...doneRed,
@@ -417,7 +420,7 @@ function resumeBlock({
   // against the task's owned files and the paths of its mission. An unreadable findings file adds no line.
   const findingsRead = fix && findingsFile ? findingsReadAlso(findingsFile, o, original) : [];
   const work = fix
-    ? fixWorkLines({ o, reviewFiles, doneCheck, gateCheck, base, branch })
+    ? fixWorkLines({ o, reviewFiles, findingsFile, doneCheck, gateCheck, base, branch })
     : handoverPath
       ? [
           'Continue where the previous agent stopped (context guard): do "remaining" from the handover, with "next command"',

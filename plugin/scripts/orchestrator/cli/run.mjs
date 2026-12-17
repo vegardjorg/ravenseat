@@ -1598,7 +1598,7 @@ export function cmdResume() {
     now: Date.now(),
   });
   if (mode.mode === 'continue') {
-    const work = L.fixWorkLines({ o, reviewFiles, doneCheck, gateCheck, base: BASE, branch });
+    const work = L.fixWorkLines({ o, reviewFiles, findingsFile: roundFindings, doneCheck, gateCheck, base: BASE, branch });
     if (reentry?.state === 'synced') work.unshift(`${reentry.lines[0]} Your worktree moved with it; build on it.`, '');
     if (reason === 'fix') work.push('', ...require('./lib/logic/foldWire.js').fixRideLines(read().tasks.find((y) => y.id === id) ?? o, CONFIG));
     if (briefAnswer) work.unshift(`**The owner answers the track's question:** ${briefAnswer}`, '');
