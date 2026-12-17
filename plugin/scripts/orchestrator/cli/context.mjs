@@ -546,11 +546,11 @@ export function write(queue) {
   }
   // PERF (11.12): compact JSON; the indentation was about 1.2 MB of a 5 MB queue.json that every command parses.
   const text = JSON.stringify(queue) + '\n';
-  // The changelog entries that fell out of the last CHANGELOG_MAX (lib/logic/edit.js) go to an append-only file.
+  // The changelog entries that fell out of the last CHANGELOG_MAX (lib/logic/edit.js) go to an append-only file, array
+  // fields as { added, removed } and split by month (lib/changelogArchive.js; nothing is ever deleted).
   if (Array.isArray(queue.__changelogDropped) && queue.__changelogDropped.length) {
     try {
-      fs.mkdirSync(FOLDER, { recursive: true });
-      fs.appendFileSync(path.join(FOLDER, 'changelog-archive.jsonl'), queue.__changelogDropped.map((e) => JSON.stringify(e)).join('\n') + '\n');
+      require('./lib/changelogArchive.js').appendDropped(FOLDER, queue.__changelogDropped);
       queue.__changelogDropped = [];
     } catch {
       /* the entry is lost from the archive file, never the write */
