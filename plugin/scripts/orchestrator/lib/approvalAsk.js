@@ -353,6 +353,7 @@ const LINE_ONLY = new Set(['limit']);
  * PERM-12D: the names of the critical items an owner chat line never passes (they keep their dialog); exported for the
  * tests. A list of names only, read by no decision code (KS-S23): each item is held by its own check (the push guard,
  * bulkDecideBlocked, grantsProtected, CRITICAL_SHAPED ...), so adding a name here changes nothing by itself.
+ * GRANT-DIALOG-OPT-1: the owner may turn off the one for protected-file-grant (approvals.protectedGrantDialog off).
  */
 const CRITICAL = Object.freeze([
   'push', 'push-verdict', 'push-questions', 'push-branch', 'deploy', 'migration', 'prod', 'gh-write', 'outbound-github',
@@ -379,7 +380,7 @@ const EDIT_FILE_FLAGS = ['--add-files', '--files'];
 const EDIT_FILE_FIELDS = ['owned_files', 'shared_patch', 'hotspot_patch'];
 
 /** PERM-12D: true when an edit call grants a protected file or names files the guard cannot read (fails closed). */
-function editGrantsProtected(args, extra = []) {
+function editGrantsProtected(args, extra = [], shapeOnly = false) {
   try {
     const MG = require('./mergeGuard.js');
     const OFA = require('./ownedFilesAdd.js');
@@ -414,7 +415,9 @@ function editGrantsProtected(args, extra = []) {
       if (n.includes(':') || /[. ](\/|$)/.test(n)) return true;
       if (folderHoldsProtected(n, [...MG.CORE_PROTECTED, ...list])) return true;
       if (/[*?[\]{}]/.test(n)) return true;
-      return /(^|\/)\.\.(\/|$)/.test(n) || /^([a-z]:)?\//i.test(n) || MG.isProtected(n, list) || OFA.isProtected(n, list);
+      if (/(^|\/)\.\.(\/|$)/.test(n) || /^([a-z]:)?\//i.test(n)) return true;
+      // GRANT-DIALOG-OPT-1: shapeOnly keeps every fail-closed check above and skips only the protected-list match.
+      return !shapeOnly && (MG.isProtected(n, list) || OFA.isProtected(n, list));
     });
   } catch {
     return true; // error-ignored: unknown files, so the grant keeps its dialog
@@ -422,11 +425,11 @@ function editGrantsProtected(args, extra = []) {
 }
 
 /** OWNER-SAID-ALL-1: true when an edit or add call may grant a protected file (add --file always). Fails closed. */
-function grantsProtected(name, args, extra = []) {
-  if (name === 'edit') return editGrantsProtected(args, extra);
+function grantsProtected(name, args, extra = [], shapeOnly = false) {
+  if (name === 'edit') return editGrantsProtected(args, extra, shapeOnly);
   if (name !== 'add') return false;
   try {
-    if (args.some((x) => flagName(x) === '--file')) return true;
+    if (args.some((x) => flagName(x) === '--file')) return true; // the task file is read at run time (tasks.mjs)
     const rest = [];
     for (let i = 0; i < args.length; i += 1) {
       const x = String(args[i]);
@@ -436,20 +439,52 @@ function grantsProtected(name, args, extra = []) {
       }
       if (!x.startsWith('--json=')) rest.push(x);
     }
-    if (editGrantsProtected(rest, extra)) return true;
+    if (editGrantsProtected(rest, extra, shapeOnly)) return true;
     for (const v of valuesOf(args, '--json')) {
       if (SC.isBuiltWord(v)) return true;
       const j = JSON.parse(v);
       const tasks = Array.isArray(j) ? j : j && typeof j === 'object' && Array.isArray(j.tasks) ? [j, ...j.tasks] : [j];
       for (const t of tasks) {
-        if (t == null || typeof t !== 'object') continue;
-        if (editGrantsProtected(['--json', JSON.stringify(t)], extra)) return true;
+        if (t == null || typeof t !== 'object') {
+          if (shapeOnly) return true; // GRANT-DIALOG-OPT-1: a task that is no object is unread, so it keeps its dialog
+          continue;
+        }
+        if (editGrantsProtected(['--json', JSON.stringify(t)], extra, shapeOnly)) return true;
       }
     }
     return false;
   } catch {
     return true; // error-ignored: unknown files, so the grant keeps its dialog
   }
+}
+
+/**
+ * GRANT-DIALOG-OPT-1: the advanced row approvals.protectedGrantDialog. 'off' (or false) lets a protected-file grant pass
+ * on the owner line like any other owner call; any other value, a missing one and a reader that throws are 'on' (the
+ * dialog, fail closed).
+ */
+function grantDialogOn(value) {
+  try {
+    const v = typeof value === 'function' ? value() : value;
+    return !(v === false || String(v ?? '').trim().toLowerCase() === 'off');
+  } catch {
+    return true; // error-ignored: the safe default (the dialog) stands
+  }
+}
+
+/** GRANT-DIALOG-OPT-1: the line the dialog adds when it asks only because the call grants a protected file. */
+const GRANT_DIALOG_NOTE =
+  'A protected file is granted here, so your chat yes is checked once more in this dialog. To skip this check: ' +
+  `${NAMES.CLI_NAME} settings set approvals.protectedGrantDialog off.`;
+
+/**
+ * GRANT-DIALOG-OPT-1: true when a grant's files cannot be read exactly: every fail-closed case of grantsProtected
+ * (a run-time word, a --json that does not parse or has a non-list or non-string entry, a task that is no object,
+ * add --file whose task file is read at run time, a folder, a glob, a non-canonical or outside path), only not the
+ * match against the protected list. Such a grant keeps its dialog even with approvals.protectedGrantDialog off.
+ */
+function grantUnreadable(name, args, extra = []) {
+  return grantsProtected(name, args, extra, true);
 }
 
 /**
@@ -560,9 +595,9 @@ function spendOnce(ownerSpend, key, spent) {
  * PERM-12B: true when this override-by-owner call (every --by exactly owner) carries a readable --owner-said equal to
  * the owner's latest chat message (ownerLineKey), names no ask-<n>, is no bulk decide and grants no protected file.
  */
-function recordedOwnerAnswer(call, o, ownerSaid, protectedPaths = []) {
+function recordedOwnerAnswer(call, o, ownerSaid, protectedPaths = [], grantDialog = true) {
   if (typeof ownerSaid !== 'string' || !ownerLineKey(ownerSaid)) return false;
-  if (!lineOwnerCall(call, o, protectedPaths)) return false;
+  if (!lineOwnerCall(call, o, protectedPaths, grantDialog)) return false;
   const { raw } = splitSaid((call.args ?? []).map(String));
   return raw != null && ownerLineKey(raw) === ownerLineKey(ownerSaid);
 }
@@ -571,14 +606,16 @@ function recordedOwnerAnswer(call, o, ownerSaid, protectedPaths = []) {
  * OWNER-LINE-3: true when this call is an owner call the line can pass: every condition of recordedOwnerAnswer except
  * the line itself (an owner-answer command, every --by exactly owner, no ask-<n>, no bulk decide, no protected-file
  * grant, and a readable --owner-said value that is no run-time word). Only such a call gets the stale-line deny; any
- * other keeps its dialog.
+ * other keeps its dialog. grantDialog false (GRANT-DIALOG-OPT-1, approvals.protectedGrantDialog off): a protected-file
+ * grant counts too, unless its files are known only at run time (grantUnreadable).
  */
-function lineOwnerCall(call, o, protectedPaths = []) {
+function lineOwnerCall(call, o, protectedPaths = [], grantDialog = true) {
   const name = String(call.name ?? '');
   if (!OWNER_ANSWER_COMMANDS.has(name)) return false;
   const args = (call.args ?? []).map(String);
   if (name === 'decide' && bulkDecideBlocked(args)) return false;
-  if (grantsProtected(name, splitSaid(args).args.map(String), protectedPaths)) return false;
+  const plainArgs = splitSaid(args).args.map(String);
+  if (grantDialog ? grantsProtected(name, plainArgs, protectedPaths) : grantUnreadable(name, plainArgs, protectedPaths)) return false;
   const by = byValues(args);
   const byOwner = o.rule === 'override-by-owner' && by.includes('owner') && by.every((v) => v === 'owner');
   if (!byOwner) return false;
@@ -1304,7 +1341,9 @@ function dataWordsLine(command, platform = process.platform) {
  * reader), ownerSpend(key) (true only on first use). Without ownerLine and ownerSpend no owner call passes.
  * ownerLineMode (OWNER-LINE-3, the hidden row approvals.ownerLine, a value or a reader): 'strict' (missing = the
  * default) denies a line owner call whose line is missing, stale or spent with { decision: 'deny', rule:
- * 'owner-line-stale' }; 'ask' keeps the dialog.
+ * 'owner-line-stale' }; 'ask' keeps the dialog. protectedGrantDialog (GRANT-DIALOG-OPT-1, the advanced row
+ * approvals.protectedGrantDialog, a value or a reader): 'off' lets a protected-file grant pass on the owner line;
+ * 'on' (missing = the default) keeps its dialog, whose reason then names the setting (GRANT_DIALOG_NOTE).
  */
 function overrideFinding(command, o = {}) {
   if (typeof o.ownerLine === 'function') {
@@ -1413,10 +1452,13 @@ function findingOf(
     ownerLineMode = undefined,
     spent = new Map(),
     protectedPaths = [],
+    protectedGrantDialog = 'on',
   } = {},
   cleanOnly = false,
 ) {
   const read = SC.commandList(String(command ?? ''));
+  const grantDialog = grantDialogOn(protectedGrantDialog);
+  let grantNote = false;
   const texts = [];
   let rule = null;
   const groups = groupsOf(queueWork);
@@ -1436,7 +1478,7 @@ function findingOf(
       if (!group) continue;
       const mayPass = OWNER_ANSWER_COMMANDS.has(String(call.name ?? '')) && (call.args ?? []).some((x) => String(x).startsWith(OWNER_SAID_FLAG));
       const line = mayPass ? ownerLineFrom(ownerLine, memo) : null;
-      const matches = Boolean(line) && recordedOwnerAnswer(call, o, line.text, protectedPaths);
+      const matches = Boolean(line) && recordedOwnerAnswer(call, o, line.text, protectedPaths, grantDialog);
       // OWNER-LINE-3 r1 (S-M1): the line must also name every id the call acts on.
       const byLine = matches && lineNamesCall(line.text, call);
       // HF-FLOW-C: a bare assent names the ids of the question it answers (assentNamesCall). It passes ONE call: its
@@ -1453,11 +1495,13 @@ function findingOf(
       // OWNER-LINE-3: a line owner call whose line is missing, stale or spent is denied with the fix (strict, the
       // default); approvals.ownerLine ask keeps the dialog below. Every other call (a protected-file grant, a bulk
       // decide, an ask-<n>) never gets here as a line owner call and keeps its dialog.
-      if (mayPass && modeOf(ownerLineMode) === 'strict' && lineOwnerCall(call, o, protectedPaths)) {
+      if (mayPass && modeOf(ownerLineMode) === 'strict' && lineOwnerCall(call, o, protectedPaths, grantDialog)) {
         stale.push({ call, why: !line ? 'none' : !matches ? 'stale' : !named ? 'unnamed' : 'spent' });
         continue;
       }
       if (!covering) continue;
+      // GRANT-DIALOG-OPT-1: asking only because the call grants a protected file: one line names the setting.
+      if (mayPass && grantDialog && !lineOwnerCall(call, o, protectedPaths) && lineOwnerCall(call, o, protectedPaths, false)) grantNote = true;
       via.add(group);
     }
     rule = rule ?? o.rule;
@@ -1511,6 +1555,7 @@ function findingOf(
     };
   if (!texts.length) return null;
   for (const group of via) texts.push(queueWorkNote(group));
+  if (grantNote) texts.push(GRANT_DIALOG_NOTE);
   return { decision: 'ask', rule, approval: true, reason: `Approval: ${[...new Set(texts)].join(' ')} ${TAIL}` };
 }
 
@@ -2441,6 +2486,8 @@ module.exports = {
   bareOwnerLine,
   callKey,
   editGrantsProtected,
+  grantDialogOn,
+  GRANT_DIALOG_NOTE,
   OWNER_SAID_FLAG,
   OWNER_SAID_ENV,
   OWNER_SAID_MAX,

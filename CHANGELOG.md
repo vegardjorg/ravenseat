@@ -9,6 +9,9 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - The queue changelog archive stores list changes as the added and removed items and splits into one file per month (changelog-archive-YYYY-MM.jsonl), so it grows far slower; no row is ever deleted.
 - Approving a file grant for a parked task now prepares its next round in the same answer and the pulse names its start; a declined grant keeps the task parked with the reason.
 
+### Added
+- The advanced setting `approvals.protectedGrantDialog` (on by default) lets a protected-file grant pass on your quoted chat yes when off, and the dialog it keeps when on now names that setting.
+
 ## 0.31.0 (2026-12-16)
 
 **Nothing that waits without an agent holds the queue any more: the pulse parks idle review tasks to free slots, takes back files whose holder is done, and a parked task comes back up to date with the base. One proof per push (a green CI run is enough), a merge-only hold while a push is tested, a plain "yes" answers the question before it, one park engine that checks who holds a file before a park ends, and fewer settings.**

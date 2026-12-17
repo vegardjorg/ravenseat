@@ -348,6 +348,111 @@ describe('PERM-12B: a recorded owner answer passes; decide --apply without one a
   });
 });
 
+// GRANT-DIALOG-OPT-1 (owner 16.12, FR-94): approvals.protectedGrantDialog off lets a protected-file grant pass on the
+// owner's chat line; on (the default) keeps the dialog, and that dialog names the setting in one line.
+describe('GRANT-DIALOG-OPT-1: approvals.protectedGrantDialog', () => {
+  const R = 'raven' + 'seat';
+  const LINE = 'ja, gi Q-1 filen: edit, add, decide og merge';
+  const SAID = `--owner-said "${LINE}"`;
+  const BASE = { ask: false, queueWork: true, boardPort: 2000, ownerLine: () => LINE, ownerSpend: () => true };
+  const OFF = { ...BASE, protectedGrantDialog: 'off' };
+  const GRANTS = [
+    `${R} edit Q-1 --add-files plugin/scripts/orchestrator/lib/settings/guards.js --by owner ${SAID}`,
+    `${R} edit Q-1 --add-files plugin/hooks/hooks.json --by owner ${SAID}`,
+    `${R} edit Q-1 --files src/a.ts,queue.config.json --by owner ${SAID}`,
+    `${R} edit Q-1 --json '{"owned_files":[".claude/settings.json"]}' --by owner ${SAID}`,
+    // Fix round 1 (reviewer-tests M1): add --json grants too.
+    `${R} add --json '{"id":"Q-1","title":"x","owned_files":["queue.config.json"]}' --by owner ${SAID}`,
+    `${R} add --json '{"tasks":[{"id":"Q-1","title":"x","shared_patch":["plugin/hooks/hooks.json"]}]}' --by owner ${SAID}`,
+  ];
+
+  it.each(GRANTS)('off: a protected-file grant with the matching --owner-said passes without a dialog: %s', (command) => {
+    expect(AA.overrideFinding(command, OFF)).toBeNull();
+    expect(AA.overrideFinding(command, { ...BASE, protectedGrantDialog: false })).toBeNull();
+    expect(AA.overrideFinding(command, { ...BASE, protectedGrantDialog: () => 'OFF' })).toBeNull();
+  });
+
+  it.each(GRANTS)('on, missing or unknown: the grant asks as today: %s', (command) => {
+    for (const o of [BASE, { ...BASE, protectedGrantDialog: 'on' }, { ...BASE, protectedGrantDialog: 'maybe' }, { ...BASE, protectedGrantDialog: () => { throw new Error('x'); } }])
+      expect(AA.overrideFinding(command, o)?.decision).toBe('ask');
+    expect(AA.overrideFinding(command, BASE)?.reason).toContain(AA.GRANT_DIALOG_NOTE);
+  });
+
+  it.each([`${R} add --json '[1]' --by owner ${SAID}`, `${R} add --json '{"tasks":[1]}' --by owner ${SAID}`])(
+    'off: an add --json task that is no object is unread and asks (on reads it as no grant, as before): %s',
+    (command) => {
+      expect(AA.overrideFinding(command, OFF)?.decision).toBe('ask');
+      expect(AA.overrideFinding(command, OFF)?.reason).not.toContain('protectedGrantDialog');
+    },
+  );
+
+  it('off: a stale line on a protected grant is denied with the fix (strict), never passed', () => {
+    const f = AA.overrideFinding(GRANTS[0], { ...OFF, ownerLine: () => 'nei' });
+    expect(f?.decision).toBe('deny');
+    expect(f?.rule).toBe('owner-line-stale');
+  });
+
+  it.each([
+    // A bulk decide, an ask-<n> line, a grant whose files are known only at run time, and an override flag (critical).
+    `${R} decide --apply answers.json --by owner ${SAID}`,
+    `${R} decide --apply-recommended --ids 1-3 --by owner ${SAID}`,
+    `${R} edit Q-1 --add-files plugin/hooks/hooks.json --reason ask-12 --by owner ${SAID}`,
+    `${R} edit Q-1 --add-files "$(cat list)" --by owner ${SAID}`,
+    `${R} edit Q-1 --json 'not json' --by owner ${SAID}`,
+    `${R} merge Q-1 --allow-guard ${SAID}`,
+    `${R} merge Q-1 --by owner ${SAID}`,
+    // Fix round 1 (security M1, L1; tests M2): add --file reads its task file at run time; a folder, a glob, a
+    // non-canonical or outside path, a non-list owned_files, a non-string entry and a task that is no object stay unread.
+    `${R} add --file tasks.json --by owner ${SAID}`,
+    `${R} add --file=plugin/x.json --by owner ${SAID}`,
+    `${R} edit Q-1 --add-files plugin/ --by owner ${SAID}`,
+    `${R} edit Q-1 --add-files plugin --by owner ${SAID}`,
+    `${R} edit Q-1 --add-files "plugin/scripts/**" --by owner ${SAID}`,
+    `${R} edit Q-1 --add-files CLAUDE.md. --by owner ${SAID}`,
+    `${R} edit Q-1 --add-files ./src/a.js --by owner ${SAID}`,
+    `${R} edit Q-1 --add-files ../outside.txt --by owner ${SAID}`,
+    `${R} edit Q-1 --json '{"owned_files":"plugin/hooks/hooks.json"}' --by owner ${SAID}`,
+    `${R} edit Q-1 --json '{"owned_files":[1]}' --by owner ${SAID}`,
+  ])('off: these still ask: %s', (command) => {
+    expect(AA.overrideFinding(command, OFF)?.decision).toBe('ask');
+    // They ask in every state, and the dialog does not offer the setting (turning it off would not help).
+    const on = AA.overrideFinding(command, BASE);
+    expect(on?.decision).toBe('ask');
+    expect(on?.reason).not.toContain('protectedGrantDialog');
+  });
+
+  it('the dialog of a protected grant names the setting and how to turn it off, in one line', () => {
+    const reason = AA.overrideFinding(GRANTS[0], BASE)?.reason as string;
+    expect(reason).toContain(AA.GRANT_DIALOG_NOTE);
+    expect(AA.GRANT_DIALOG_NOTE).toContain(`${R} settings set approvals.protectedGrantDialog off`);
+    expect(AA.GRANT_DIALOG_NOTE).not.toContain('\n');
+    expect(reason.split('approvals.protectedGrantDialog').length).toBe(2);
+  });
+
+  it('other dialog reasons do not name the setting', () => {
+    for (const command of [
+      `${R} decide --apply answers.json --by owner ${SAID}`,
+      `${R} merge Q-1 --allow-guard ${SAID}`,
+      `${R} edit Q-1 --add-files plugin/hooks/hooks.json --by owner`,
+      `${R} edit Q-1 --add-files "$(cat list)" --by owner ${SAID}`,
+    ]) {
+      const f = AA.overrideFinding(command, BASE);
+      expect(f?.decision, command).toBe('ask');
+      expect(f?.reason, command).not.toContain('protectedGrantDialog');
+    }
+    // approvals.ask on: every override asks anyway, so the line is not the reason and is left out.
+    expect(AA.overrideFinding(GRANTS[0], { ...BASE, ask: true })?.reason).not.toContain('protectedGrantDialog');
+  });
+
+  it('grantDialogOn: only off or false turns the dialog off; a throwing reader keeps it', () => {
+    expect(AA.grantDialogOn(undefined)).toBe(true);
+    expect(AA.grantDialogOn('on')).toBe(true);
+    expect(AA.grantDialogOn(' Off ')).toBe(false);
+    expect(AA.grantDialogOn(false)).toBe(false);
+    expect(AA.grantDialogOn(() => { throw new Error('x'); })).toBe(true);
+  });
+});
+
 // PERM-12B r1 (review points 1, 2 and 4): the --owner-said line passes only when it is the owner's latest chat message
 // word for word (after trim and whitespace folding), never for an away mode line (ask-<n>); plan and catalog owner calls
 // pass the same way.
