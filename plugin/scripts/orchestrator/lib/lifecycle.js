@@ -24,6 +24,21 @@ const UP = () => require('./userHookPowers.js');
 
 /** The state file, and how many pushed shas it remembers. */
 const STATE_FILE = 'hooks-state.json';
+/**
+ * HOOKS-3: beforeMergeApprove (merge, one process) notes in the state file when it vetted a task's powered hooks;
+ * beforeMergeStep (merge-track, another process) then logs no second refusal row for them within this window.
+ */
+const VETTED_MS = 30 * 60_000;
+const nowOf = (deps) => (typeof deps?.now === 'function' ? deps.now() : Number.isFinite(deps?.now) ? deps.now : Date.now());
+const vettedEarly = (state, id, now) => {
+  const at = Number(state?.vetted?.[id]);
+  return Number.isFinite(at) && now - at >= 0 && now - at < VETTED_MS;
+};
+function markVetted(folder, id, now) {
+  const state = readState(folder);
+  const kept = Object.fromEntries(Object.entries(state.vetted ?? {}).filter(([, at]) => now - Number(at) < VETTED_MS));
+  writeState(folder, { ...state, vetted: { ...kept, [id]: now } });
+}
 const PUSHED_KEEP = 20;
 
 /** The config, root and data folder: injected in tests, else lib/queueConfig.js. */
@@ -282,8 +297,11 @@ function beforeMergeStep({ branch, tip, prefix = 'queue/' }, deps = {}) {
     const error = deps.error ?? console.error;
     for (const w of r.warnings) log(w);
     // HOOKS-3: approve and grant acted in beforeMergeApprove (before the merge checks); here they are vetted only, so a
-    // hook without the may word gets its one log row.
-    for (const l of UP().applySync('before.merge', r.runs, { root: deps.root, folder, applyKeys: [], now: deps.now }).lines) log(`NOTE ${l}`);
+    // hook without the may word gets its one log row. A hook beforeMergeApprove already vetted for this task in this process
+    // logged its refusal there, so it is not logged twice.
+    const early = id != null && vettedEarly(readState(folder), id, nowOf(deps));
+    const vetted = early ? (e) => UP().mayAny(e, ['approve', 'grant-files']) : null;
+    for (const l of UP().applySync('before.merge', r.runs, { root: deps.root, folder, applyKeys: [], vetted, now: deps.now }).lines) log(`NOTE ${l}`);
     if (r.stop)
       error(
         `\n${HOOK_STOP_MARK} ${r.stop}\nThe project's own before.merge hook (hooks in queue.config.json) stopped ${branch}. ` +
@@ -324,6 +342,7 @@ function beforeMergeApprove(task, deps = {}) {
       queue = null;
     }
     const p = UP().applySync('before.merge', r.runs, { root, folder, task, queue, run: deps.queueRun, applyKeys: ['approve', 'grant'], now: deps.now });
+    markVetted(folder, task.id, nowOf(deps));
     const log = deps.log ?? console.log;
     for (const l of p.lines) log(`HOOK: ${l}`);
     if (!p.changed || typeof deps.read !== 'function') return task;

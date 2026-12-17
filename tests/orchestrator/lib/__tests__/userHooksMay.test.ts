@@ -358,3 +358,97 @@ describe('acceptance 5: doctor lists every hook with a may list', () => {
     expect(UP.setupLine({})).toBeNull();
   });
 });
+
+describe('fix round 1: hook output never becomes a CLI flag', () => {
+  const entry = { name: 'x.mjs', may: ['answer', 'grant-files'] };
+  const task = { id: 'A-1' };
+  const tryOne = (event: string, obj: object) => {
+    const queue = heldQueue();
+    const { calls, run } = queueRunner(queue);
+    const rows: { result: string; detail: string }[] = [];
+    UP.applySync(event, [{ entry, stdout: JSON.stringify(obj) }], { queue, task, run, log: (r: { result: string; detail: string }) => rows.push(r), now: () => NOW });
+    return { calls, rows, queue };
+  };
+
+  it.each(['--by', ' --by', '--early', '--keep', '-x owner'])('answer text %j is refused: no queue command, one power-refused row', (text) => {
+    const { calls, rows, queue } = tryOne('owner.needed', { answer: { id: 'Q-1', text } });
+    expect(calls).toEqual([]);
+    expect(queue.resolved).toEqual([]);
+    expect(rows).toHaveLength(1);
+    expect(rows[0].result).toBe('power-refused');
+    expect(rows[0].detail).toMatch(/neither may start with "-"/);
+  });
+
+  it.each(['-Q', '--by', ' -Q-1'])('question id %j is refused', (id) => {
+    const { calls, rows } = tryOne('owner.needed', { answer: { id, text: 'Vendor B' } });
+    expect(calls).toEqual([]);
+    expect(rows.map((r) => r.result)).toEqual(['power-refused']);
+  });
+
+  it.each([[[' --x']], [['src/a.js', '--by']], [['-']]])('grant %j is refused as a whole', (grant) => {
+    const { calls, rows } = tryOne('worktree.created', { grant });
+    expect(calls).toEqual([]);
+    expect(rows.map((r) => r.result)).toEqual(['power-refused']);
+    expect(rows[0].detail).toMatch(/none may start with "-"/);
+  });
+
+  it('argValue is the one gate: trims, refuses empty and a leading dash; the id pattern never starts with "-"', () => {
+    expect(UP.argValue('  src/a.js ')).toBe('src/a.js');
+    expect(UP.argValue(' --by')).toBeNull();
+    expect(UP.argValue('')).toBeNull();
+    expect(UP.argValue(7)).toBeNull();
+    expect(UP.QUESTION_ID.test('-Q')).toBe(false);
+    expect(UP.QUESTION_ID.test('Q-1')).toBe(true);
+    // planOf refuses a hand-made request too (a later caller that skips requestsOf).
+    const queue = heldQueue();
+    expect(UP.planOf('answer', entry, { answer: { id: 'Q-1', text: '--early' } }, { queue }).commands).toEqual([]);
+    expect(UP.planOf('grant', entry, { grant: ['--by'] }, { task }).commands).toEqual([]);
+  });
+
+  it('a clean answer and grant still run (trimmed)', () => {
+    expect(tryOne('owner.needed', { answer: { id: ' Q-1 ', text: '  Vendor B ' } }).calls).toEqual([['resolve', 'Q-1', '--answer', 'Vendor B', '--by', 'hook:x.mjs']]);
+    expect(tryOne('worktree.created', { grant: [' src/n.js '] }).calls).toEqual([['edit', 'A-1', '--add-files', 'src/n.js', '--by', 'hook:x.mjs']]);
+  });
+});
+
+describe('fix round 1: a hook answer enters the mission as HOOK_ANSWER, never OWNER_ANSWER', () => {
+  const waiting = () => ({ tasks: [{ id: 'B-1', status: 'waiting', waiting_on: ['Q-1'], bonus: [] as { text: string }[] }] });
+  const texts = (q: ReturnType<typeof waiting>) => q.tasks[0].bonus.map((b) => b.text);
+
+  it('by hook:<name>: HOOK_ANSWER <q> (hook:<name>): <text>, once', () => {
+    const q = waiting();
+    expect(L.ownerAnswerBonus(q, ['Q-1'], 'Vendor B', '2026-12-17T12:00:00.000Z', { by: 'hook:x.mjs' })).toEqual([{ id: 'B-1', sp: 'Q-1' }]);
+    expect(L.ownerAnswerBonus(q, ['Q-1'], 'Vendor B', '2026-12-17T12:00:00.000Z', { by: 'hook:x.mjs' })).toEqual([]);
+    expect(texts(q)).toEqual(['HOOK_ANSWER Q-1 (hook:x.mjs): Vendor B']);
+  });
+
+  it('the owner (or no by) is unchanged: OWNER_ANSWER <q> (<date>): <text>', () => {
+    for (const by of ['owner', null]) {
+      const q = waiting();
+      L.ownerAnswerBonus(q, ['Q-1'], 'Vendor A', '2026-12-17T12:00:00.000Z', { by });
+      expect(texts(q)).toEqual(['OWNER_ANSWER Q-1 (2026-12-17): Vendor A']);
+    }
+    const q = waiting();
+    L.ownerAnswerBonus(q, ['Q-1'], 'Vendor A', '2026-12-17T12:00:00.000Z');
+    expect(texts(q)).toEqual(['OWNER_ANSWER Q-1 (2026-12-17): Vendor A']);
+  });
+});
+
+describe('fix round 1: a hook vetted by beforeMergeApprove gets one refusal row, not two', () => {
+  it('may approve, answers approve and grant: the early run logs grant-files once; the late merge-track run adds none', () => {
+    const { root, folder } = project();
+    const queue = heldQueue();
+    const { run: queueRun } = queueRunner(queue);
+    const cfg = cfgOf('before.merge', { may: ['approve'] });
+    const run = answering({ approve: true, grant: ['src/b.js'] });
+    LC.beforeMergeApprove(queue.tasks[0], { cfg, root, folder, run, queueRun, read: () => queue, files: [], log: () => undefined, now: () => NOW });
+    const refused = () => readLog(folder).filter((x: { result: string }) => x.result === 'power-refused');
+    expect(refused()).toHaveLength(1);
+    expect(refused()[0].detail).toMatch(/no "grant-files"/);
+    LC.beforeMergeStep({ branch: 'queue/A-1', tip: 'f00d' }, { cfg, root, folder, run, queueRun, files: [], log: () => undefined, now: () => NOW + 60_000 });
+    expect(refused()).toHaveLength(1);
+    // Without the early run (or long after it), the late run logs its own row.
+    LC.beforeMergeStep({ branch: 'queue/A-1', tip: 'f00d' }, { cfg, root, folder, run, queueRun, files: [], log: () => undefined, now: () => NOW + 3_600_000 });
+    expect(refused()).toHaveLength(2);
+  });
+});

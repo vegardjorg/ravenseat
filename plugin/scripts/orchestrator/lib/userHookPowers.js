@@ -80,6 +80,20 @@ function cleanText(v, max = ANSWER_TEXT_MAX) {
 }
 
 /**
+ * THE one gate for every argv value built from hook output (answer text, question id, grant paths, any later field):
+ * the value trimmed, or null when it is empty or starts with "-" (the queue CLI has no "--" end-of-options marker, so a
+ * value like "--by owner" or "--early" would be read as a flag). Pure.
+ * @returns {string|null}
+ */
+function argValue(v) {
+  const s = typeof v === 'string' ? v.trim() : '';
+  return s && !s.startsWith('-') ? s : null;
+}
+
+/** A question id a hook may name: starts with a letter, digit, dot or underscore (never "-"), at most 40 characters. */
+const QUESTION_ID = /^[A-Za-z0-9._][A-Za-z0-9._-]{0,39}$/;
+
+/**
  * The power requests in a hook's stdout (one JSON object). Keys that are there but malformed go in `bad`.
  * @param {string} stdout
  * @returns {{ approve: boolean, grant: string[]|null, answer: { id: string, text: string }|null, push: boolean, bad: string[] }}
@@ -100,16 +114,16 @@ function requestsOf(stdout) {
     else out.bad.push('approve must be true');
   }
   if ('grant' in obj) {
-    const list = Array.isArray(obj.grant) ? obj.grant.filter((f) => typeof f === 'string' && f.trim() && !f.includes(',') && !f.startsWith('-')) : [];
-    if (list.length && list.length === obj.grant.length && list.length <= GRANT_MAX) out.grant = list.map((f) => f.trim());
-    else out.bad.push(`grant must be a list of at most ${GRANT_MAX} repo-relative paths`);
+    const list = Array.isArray(obj.grant) ? obj.grant.map(argValue).filter((f) => f && !f.includes(',')) : [];
+    if (list.length && list.length === obj.grant.length && list.length <= GRANT_MAX) out.grant = list;
+    else out.bad.push(`grant must be a list of at most ${GRANT_MAX} repo-relative paths (none may start with "-")`);
   }
   if ('answer' in obj) {
     const a = obj.answer;
-    const id = isObject(a) && typeof a.id === 'string' ? a.id.trim() : '';
-    const said = isObject(a) ? cleanText(a.text) : '';
-    if (/^[A-Za-z0-9._-]{1,40}$/.test(id) && said) out.answer = { id, text: said };
-    else out.bad.push('answer must be { "id": "<question id>", "text": "<answer>" }');
+    const id = argValue(isObject(a) ? a.id : null) ?? '';
+    const said = argValue(isObject(a) ? cleanText(a.text) : null);
+    if (QUESTION_ID.test(id) && said) out.answer = { id, text: said };
+    else out.bad.push('answer must be { "id": "<question id>", "text": "<answer>" } (neither may start with "-")');
   }
   if ('push' in obj) {
     if (obj.push === true) out.push = true;
@@ -169,6 +183,8 @@ function planOf(key, entry, req, { task = null, queue = null, now = Date.now() }
   const id = typeof task?.id === 'string' ? task.id : null;
   if (key === 'grant') {
     if (!id) return { commands: [], line: `your hook ${entry.name} asked for a grant, but there is no task: nothing changed` };
+    if (!Array.isArray(req?.grant) || !req.grant.every((f) => argValue(f) === f))
+      return { commands: [], line: `your hook ${entry.name} asked for a grant with a path that starts with "-": nothing changed` };
     return { commands: [['edit', id, '--add-files', req.grant.join(','), '--by', by]], line: null };
   }
   if (key === 'approve') {
@@ -182,7 +198,9 @@ function planOf(key, entry, req, { task = null, queue = null, now = Date.now() }
     return { commands, line: commands.length ? null : `your hook ${entry.name} approved ${id}, which has no review hold or merge hold: nothing to pass` };
   }
   if (key === 'answer') {
-    const q = req.answer.id;
+    const q = req?.answer?.id;
+    if (!QUESTION_ID.test(String(q ?? '')) || argValue(req.answer.text) !== req.answer.text)
+      return { commands: [], line: `your hook ${entry.name} answered with an id or text that starts with "-": nothing changed` };
     if (!isObject(queue?.question?.[q])) return { commands: [], line: `your hook ${entry.name} answered ${q}, which is not a question in the queue: nothing changed` };
     if ((queue?.resolved ?? []).includes(q)) return { commands: [], line: `your hook ${entry.name} answered ${q}, which is already resolved: nothing changed` };
     return { commands: [['resolve', q, '--answer', req.answer.text, '--by', by]], line: null };
@@ -279,7 +297,8 @@ const logOf = (o) => o.log ?? ((row) => (o.folder ? require('./userHooks.js').ap
  * @param {{ root: string, folder?: string|null, task?: object|null, queue?: object|null, applyKeys?: string[]|null,
  *   run?: Function, log?: Function, now?: () => number }} o
  *   run: one queue command (runQueue); log: appendLog (tests swap them); applyKeys: only these allowed keys act (the
- *   rest are vetted and logged only; the late before.merge run leaves approve and grant to beforeMergeApprove)
+ *   rest are vetted and logged only; the late before.merge run leaves approve and grant to beforeMergeApprove);
+ *   vetted(entry): true for a hook an earlier run already vetted on this step (its refusal row is not written twice)
  * @returns {{ lines: string[], changed: number, pushes: object[] }}
  */
 function applySync(event, runs, o = {}) {
@@ -293,7 +312,7 @@ function applySync(event, runs, o = {}) {
     try {
       const req = requestsOf(stdout);
       const v = vet(event, entry, req);
-      if (v.line) {
+      if (v.line && !(typeof o.vetted === 'function' && o.vetted(entry))) {
         lines.push(v.line);
         log(powerRow({ event, hook: entry.name, power: v.missing.join(',') || 'none', result: 'power-refused', detail: v.line, now: now() }));
       }
@@ -398,6 +417,8 @@ module.exports = {
   BY_PREFIX,
   byOf,
   isHookBy,
+  argValue,
+  QUESTION_ID,
   readMay,
   requestsOf,
   asksAnything,
