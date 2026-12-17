@@ -160,6 +160,17 @@ describe('item 2: more wait kinds park', () => {
     stepF(q2);
     expect(byId(q2, 'S').parked).toBeUndefined();
   });
+
+  it('cicd-RV49: a running attempt that delivered under 2 min ago is left to wind down; after that it parks', () => {
+    readers();
+    const stuck = () => ({ id: 'a2', state: 'running', reserved: ago(400), started: ago(400) });
+    const fresh = queueWith([review('S', 1, { attempts: [stuck()], owned_files: ['lib/shared.ts'] }), task('W1', { owned_files: ['lib/shared.ts'] })]);
+    stepF(fresh);
+    expect(byId(fresh, 'S').parked).toBeUndefined();
+    const later = queueWith([review('S', 3, { attempts: [stuck()], owned_files: ['lib/shared.ts'] }), task('W1', { owned_files: ['lib/shared.ts'] })]);
+    stepF(later);
+    expect(byId(later, 'S').parked).toMatchObject({ by: 'auto-unblock' });
+  });
 });
 
 describe('item 3: a parked task frees its per-domain and DB slot', () => {

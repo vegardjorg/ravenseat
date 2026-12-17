@@ -1,0 +1,220 @@
+'use strict';
+// =============================================================
+// reentryAutoResume.js: a re-entry conflict gets its fix round prepared by the pulse (REENTRY-AUTO-RESUME-1).
+//
+// Why (owner review 16.12): HF-FLOW-A gave a review task back from a park with a conflicting trial merge a REENTRY
+// CONFLICT item (lib/reviewIdle.js reentryConflictItems) whose next step is `resume <id> --reason fix`. Running that
+// resume from the pulse risks the strand bug HF-FLOW-B fixed: resume reserves a round, and a round no agent takes holds
+// a slot. So, under autonomy.transitions safe or full:
+//   - prepare: a REENTRY CONFLICT task with fix-round budget left (doneCheck.js fixCap, never at the cap), a free run
+//     slot, no owner block and a conflict that is not hard gets `resume <id> --reason fix` from the pulse, once per
+//     conflict (key reentry-fix:<id>:<tip at the check>, in auto-transitions.json), and one START REENTRY FIX item that
+//     wakes the session with the round's prompt;
+//   - expire: a round prepared here that no agent took (the NO AGENT facts: cli/tracks.mjs findWithoutAgent, prepared)
+//     once its reservation passed attempts.reservationTtlMin (logic/attempt.js, default 30 min) gets
+//     `attempt close <id> --outcome abandoned`, so the task is back to waiting with its REENTRY CONFLICT line (the key
+//     stays used: the pulse never prepares the same conflict twice; the orchestrator resumes it by hand).
+// Off, no budget, no slot or a hard conflict: nothing is done and the REENTRY CONFLICT line stays as it is.
+// A hard conflict: more than MAX_FILES files, or a file that is protected (mergeGuard.js) or a hotspot (hotspots.js)
+// and not in the task's owned_files or hotspot_patch (the fix agent could not change it without the owner).
+//
+// Pure except for what the caller injects (`run`, `write`). Used by: cli/pulseCheck.mjs autoReentryStep.
+// Tested in: tests/orchestrator/lib/__tests__/reentryAutoResume.test.ts.
+// =============================================================
+
+const RI = require('./reviewIdle.js');
+const AT = require('./logic/attempt.js');
+const DC = require('./doneCheck.js');
+const AU = require('./autonomy.js');
+
+/** The state entry kind (auto-transitions.json) of a prepared re-entry fix round. */
+const KIND = 'auto-reentry-fix';
+/** More conflicting files than this is a hard conflict (the owner or the orchestrator looks first). */
+const MAX_FILES = 8;
+const OWNER_CODES = new Set(['track-question', 'owner-question']);
+
+const openBlock = (o) => (Array.isArray(o?.blocks) ? o.blocks : []).find((b) => b && !b.to) ?? null;
+
+/** The once-key of one re-entry conflict: the branch tip the check saw (else the record time). */
+function keyOf(o) {
+  const mc = o?.merge_conflict ?? {};
+  return `reentry-fix:${o?.id}:${mc.tip_sha ?? mc.at ?? 'unknown'}`;
+}
+
+/**
+ * Why the conflict is hard (a reason), or null. `cfg` gives protectedPaths and hotspots.
+ * @param {object} o the task
+ * @param {{ protectedPaths?: string[], hotspots?: string[] }} [cfg]
+ */
+function hardReason(o, cfg = {}) {
+  const files = (o?.merge_conflict?.files ?? []).map((f) => f?.file).filter(Boolean);
+  if (!files.length) return 'the conflict names no file';
+  if (files.length > MAX_FILES) return `${files.length} conflicting files (more than ${MAX_FILES})`;
+  const G = require('./mergeGuard.js');
+  const H = require('./hotspots.js');
+  const { fileOverlap } = require('./logic/conflicts.js');
+  const owned = [...(o.owned_files ?? []), ...(Array.isArray(o.hotspot_patch) ? o.hotspot_patch : [])].filter((x) => typeof x === 'string');
+  const hot = H.hotspotsOf(cfg);
+  for (const f of files) {
+    if (owned.some((x) => fileOverlap(x, f))) continue;
+    if (G.isProtected(f, Array.isArray(cfg.protectedPaths) ? cfg.protectedPaths : undefined)) return `${f} is a protected path the task does not own`;
+    if (H.isHotspot(f, hot)) return `${f} is a hotspot the task does not own`;
+  }
+  return null;
+}
+
+/**
+ * What to prepare this pulse. Pure. The tasks are the ones reviewIdle.js gives a REENTRY CONFLICT item (review, no
+ * agent, not merge-held, no open attempt, not busy), minus the held ones.
+ * @param {object} queue
+ * @param {{ mode: string, memory: object[], busy?: Set<string>, heldIds?: Set<string>, slotsFree?: number,
+ *   cfg?: object, now?: number }} facts
+ * @returns {{ kind: 'prepare'|'skip'|'noop', taskId: string, key: string, headSha: string|null, reason?: string }[]}
+ */
+function decideReentry(queue, facts) {
+  const { mode = 'off', memory = [], busy = new Set(), heldIds = new Set(), cfg = {}, now = Date.now() } = facts ?? {};
+  if (!AU.MODES.includes(mode) || mode === 'off') return [];
+  let slots = Number(facts?.slotsFree ?? 0);
+  const ids = RI.reentryConflictItems(queue, { now, busy })
+    .map((l) => /^REENTRY CONFLICT (\S+?):/.exec(l)?.[1])
+    .filter((id) => id && !heldIds.has(id));
+  const out = [];
+  for (const id of ids) {
+    const o = (queue?.tasks ?? []).find((x) => x.id === id);
+    if (!o) continue;
+    const key = keyOf(o);
+    const headSha = o.merge_conflict?.tip_sha ?? null;
+    const base = { taskId: id, key, headSha };
+    if ((memory ?? []).some((e) => e?.idempotency_key === key)) {
+      out.push({ ...base, kind: 'noop', reason: 'prepared once already for this conflict' });
+      continue;
+    }
+    const block = openBlock(o);
+    if (block && OWNER_CODES.has(block.code)) {
+      out.push({ ...base, kind: 'skip', reason: `waits on the owner (${block.code})` });
+      continue;
+    }
+    const hard = hardReason(o, cfg);
+    if (hard) {
+      out.push({ ...base, kind: 'skip', reason: `hard conflict: ${hard}` });
+      continue;
+    }
+    const cap = DC.fixCap(o, queue, cfg);
+    if (cap.reached) {
+      out.push({ ...base, kind: 'skip', reason: `no fix-round budget left (${cap.used} of ${cap.max})` });
+      continue;
+    }
+    if (!(slots > 0)) {
+      out.push({ ...base, kind: 'skip', reason: 'no free run slot' });
+      continue;
+    }
+    slots -= 1;
+    out.push({ ...base, kind: 'prepare' });
+  }
+  return out;
+}
+
+/**
+ * The prepared rounds to give back. Pure. An entry of KIND with status done whose task's current attempt is still the
+ * one reserved for it, that the NO AGENT facts list as a prepared round no agent took, and whose reservation is past
+ * `ttlMin`.
+ * @param {object} queue
+ * @param {{ memory: object[], noAgent: { id: string, prepared?: boolean }[], ttlMin: number, now?: number }} facts
+ * @returns {{ taskId: string, key: string, attempt: string }[]}
+ */
+function expireReentry(queue, facts) {
+  const { memory = [], noAgent = [], ttlMin, now = Date.now() } = facts ?? {};
+  const untaken = new Set((noAgent ?? []).filter((x) => x?.prepared).map((x) => x.id));
+  const out = [];
+  for (const e of memory ?? []) {
+    if (e?.kind !== KIND || e.status !== 'done' || !e.attempt) continue;
+    const o = (queue?.tasks ?? []).find((x) => x.id === e.task_id);
+    const cur = AT.current(o);
+    if (!o || !cur || cur.id !== e.attempt || cur.state !== 'reserved') continue;
+    if (!untaken.has(o.id)) continue;
+    if (!AT.isExpired(cur, { now, ttlMin })) continue;
+    out.push({ taskId: o.id, key: e.idempotency_key, attempt: cur.id });
+  }
+  return out;
+}
+
+/** The prompt path from resume's output (`RESUME <track> (fix): prompt <file>`), or null. Pure. */
+function promptOf(out) {
+  const m = /^RESUME \S+ \(fix\): prompt (.+?)(?:\s{2}WARNING:.*)?$/m.exec(String(out ?? ''));
+  return m ? m[1].trim() : null;
+}
+
+/**
+ * The step: expire, then prepare. `d` is injected: { mode, memory, write(entries), run(args) -> { code, out },
+ * attemptOf(id) -> attempt|null (after the resume), noAgent() -> list, ttlMin, slotsFree, busy, heldIds, cfg, now, cli,
+ * scratchArgs }. Each key is written before its command runs (AU.attemptOnce), so a key acts once.
+ * @returns {{ items: string[], lines: string[], decisions: object[], changed: boolean, entries: object[] }}
+ */
+function runStep(queue, d) {
+  const cli = d.cli ?? 'ravenseat';
+  const mode = d.mode ?? 'off';
+  const now = d.now ?? Date.now();
+  const items = [];
+  const lines = [];
+  const decisions = [];
+  let state = Array.isArray(d.memory) ? d.memory : [];
+  let changed = false;
+  if (!AU.MODES.includes(mode) || mode === 'off') return { items, lines, decisions, changed, entries: state };
+
+  const ours = state.filter((e) => e?.kind === KIND && e.status === 'done' && e.attempt);
+  const expire = ours.length ? expireReentry(queue, { memory: state, noAgent: d.noAgent ? d.noAgent() : [], ttlMin: d.ttlMin, now }) : [];
+  for (const x of expire) {
+    const r = d.run(['attempt', 'close', x.taskId, '--outcome', 'abandoned']);
+    const ok = r?.code === 0;
+    const entry = state.find((e) => e?.idempotency_key === x.key);
+    state = AU.withEntry(state, { ...entry, status: ok ? 'expired' : 'expire-failed', ended_at: new Date(now).toISOString() });
+    d.write(state);
+    changed = changed || ok;
+    decisions.push({ task: x.taskId, head: entry?.head_sha ?? null, kind: 'expire', outcome: ok ? 'round given back' : `close failed (exit ${r?.code})` });
+    lines.push(
+      ok
+        ? `REENTRY ROUND EXPIRED ${x.taskId}: no agent took the prepared fix round (attempt ${x.attempt}) within ${d.ttlMin} min; closed it (abandoned), so the task waits again with its REENTRY CONFLICT line (${cli} resume ${x.taskId} --reason fix by hand).`
+        : `REENTRY ROUND EXPIRED ${x.taskId}: ${cli} attempt close ${x.taskId} --outcome abandoned failed (exit ${r?.code}); the reservation stays (its TTL frees the slot).`,
+    );
+  }
+
+  const plan = decideReentry(queue, { mode, memory: state, busy: d.busy, heldIds: d.heldIds, slotsFree: d.slotsFree, cfg: d.cfg, now });
+  for (const act of plan) {
+    if (act.kind !== 'prepare') {
+      decisions.push({ task: act.taskId, head: act.headSha, kind: act.kind, reason: act.reason });
+      continue;
+    }
+    let out = '';
+    let code = 1;
+    const entry = { ...AU.entryFor({ kind: 'reentry', key: act.key, taskId: act.taskId, headSha: act.headSha }, { now }), kind: KIND };
+    const res = AU.attemptOnce(
+      state,
+      entry,
+      () => {
+        const r = d.run(['resume', act.taskId, '--reason', 'fix', ...(d.scratchArgs ?? [])]);
+        code = Number.isInteger(r?.code) ? r.code : 1;
+        out = String(r?.out ?? '');
+        if (code !== 0) return { status: 'failed', error: out.split(/\r?\n/).filter(Boolean).at(-1)?.slice(0, 300) || `exit ${code}` };
+        const at = d.attemptOf ? d.attemptOf(act.taskId) : null;
+        return { status: 'done', attempt: at?.state === 'reserved' ? at.id : null, round: at?.round ?? null };
+      },
+      (s) => d.write(s),
+    );
+    state = res.entries;
+    changed = changed || res.ok;
+    decisions.push({ task: act.taskId, head: act.headSha, kind: 'prepare', outcome: res.ok ? 'round prepared' : `failed: ${res.error ?? `exit ${code}`}` });
+    if (res.ok) {
+      const prompt = promptOf(out);
+      items.push(
+        `START REENTRY FIX ${act.taskId}: back from a park with a conflict; the fix round is prepared (autonomy.transitions ${mode}), ` +
+          `start its agent with the prompt ${prompt ?? `in its scratchpad (${cli} fill --only-rounds prints the line)`}. ` +
+          `Not taken within ${d.ttlMin} min, it goes back to waiting.`,
+      );
+    } else {
+      lines.push(`AUTO REENTRY ${act.taskId}: ${cli} resume ${act.taskId} --reason fix failed (exit ${code}): ${res.error ?? ''}; not tried again for this conflict, its REENTRY CONFLICT line stays.`);
+    }
+  }
+  return { items, lines, decisions, changed, entries: state };
+}
+
+module.exports = { KIND, MAX_FILES, keyOf, hardReason, decideReentry, expireReentry, promptOf, runStep };

@@ -8,9 +8,17 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 ### Changed
 - The queue changelog archive stores list changes as the added and removed items and splits into one file per month (changelog-archive-YYYY-MM.jsonl), so it grows far slower; no row is ever deleted.
 - Approving a file grant for a parked task now prepares its next round in the same answer and the pulse names its start; a declined grant keeps the task parked with the reason.
+- A track's matching test file and its own changelog fragment are granted by rule and logged with the reason (follow-on-test, own-changelog); another task's fragment and a protected ratchet baseline now go to the owner.
+- Intake triage gives a young task a ready verdict from code, with no triage agent, when none of its owned files changed on the base branch since it was added (`triage.skipMaxAgeHours`, default 48).
+- The owner-first refusal now names the owner message that waits (its time and first 80 characters, secrets redacted) and says to answer it in text before rerunning the step.
 
 ### Added
 - The advanced setting `approvals.protectedGrantDialog` (on by default) lets a protected-file grant pass on your quoted chat yes when off, and the dialog it keeps when on now names that setting.
+- Under autonomy safe or full, the pulse merges one clean ready-to-merge task by itself (green proof on its tip, no open review or wiring item, no merge hold) instead of waking you to type the merge; `ravenseat autonomy` counts these merges.
+- Under autonomy safe or full, the pulse prepares the fix round of a task back from a park with a conflict (budget left, a free slot, no hard conflict) and wakes the session once with a START REENTRY FIX line; a prepared round no agent takes goes back to waiting after its reservation time.
+
+### Fixed
+- `resolve --by owner --owner-said "..."` keeps the owner's line on the answer, and an unquoted word that is no question id is refused with the flag it belonged to.
 
 ## 0.31.0 (2026-12-16)
 

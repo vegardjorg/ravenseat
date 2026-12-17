@@ -581,6 +581,24 @@ describe('items before the merge, closed without a commit (IN-10 #44, FB-1 #72, 
 
 // TOKEN-13 (review rest cicd-RV10): the open-item list prints one row per item and the close syntax once; the --map
 // hint only when two or more items fit.
+describe('--batch with an archived rest task (REVIEWITEM-ARCHIVE-1)', () => {
+  it('never picks the archived rest task id: the new rest task gets the next free one', () => {
+    const p = reviewed();
+    expect(p.run(['review-item', 'A']).code).toBe(0);
+    // A-RV1 was done and archived: queue.json keeps only its id in archived.
+    const file = path.join(p.folder, 'queue.json');
+    const q = JSON.parse(fs.readFileSync(file, 'utf8'));
+    q.archived = { 'A-RV1': 'done' };
+    fs.writeFileSync(file, JSON.stringify(q));
+    const r = p.run(['review-item', 'A', 'reviewer#1:L1', '--batch']);
+    expect(r.code, r.all).toBe(0);
+    expect(r.all).toMatch(/A-RV2/);
+    expect(r.all).not.toMatch(/A-RV1/);
+    expect(p.find('A-RV2')).toMatchObject({ labels: ['review-rest'] });
+    expect(p.find().review_items?.find((x) => x.key === 'reviewer#1:L1')?.disposition).toEqual({ kind: 'batch', ref: 'A-RV2' });
+  });
+});
+
 describe('the open-item list: one row per item, the close syntax once, --map at two or more (TOKEN-13)', () => {
   const FIVE = [
     'FINDINGS H=0 M=1 L=4',

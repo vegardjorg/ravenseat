@@ -103,7 +103,10 @@ describe('HOOK-MERGE-1: OWNER-FIRST / OWNER-ACK inside the push guard', () => {
     const { dir, tr } = project({}, 'Hvorfor?', '2026-12-14T10:01:00Z');
     const command = 'ravenseat fill --scratchpad s';
     const p = HK.read({ cwd: dir, transcript_path: tr, tool_name: 'Bash', tool_input: { command } });
-    const want = OP.denyReason(OP.ownerPending(fs.readFileSync(tr, 'utf8')), OP.isQueueStep(command));
+    const base = OP.denyReason(OP.ownerPending(fs.readFileSync(tr, 'utf8')), OP.isQueueStep(command));
+    // OWNERFIRST-NAME-1: the waiting message's line goes before the default line, which stays last.
+    const cut = base.length - OP.OWNER_FIRST_LINE.length;
+    const want = `${base.slice(0, cut)}Waiting owner message (2026-12-14T10:01:00Z): "Hvorfor?"; answer it in text first, then rerun. ${OP.OWNER_FIRST_LINE}`;
     expect(foldedDenies(p, shapeOpts)).toEqual([{ decision: 'deny', reason: want, rule: 'fill', guard: 'owner-first' }]);
     expect(ownerFirstDeny(p)?.reason).toBe(want);
     expect(foldedDenies(HK.read({ cwd: dir, transcript_path: tr, agent_id: 'a1', agent_type: 'ravenseat:track', tool_name: 'Bash', tool_input: { command } }), shapeOpts)).toEqual([]);

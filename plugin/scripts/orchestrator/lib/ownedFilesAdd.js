@@ -18,7 +18,8 @@
 //               task still does not own, ONE ready owner command with the exact list (ownerAddCommand).
 // GRANT-FILTER-1 (owner 13.12): the grant, ask and refuse rules are one decision, lib/grantDecision.js. addFilesPlan
 // takes its refusals from it, and autoGrant (lib/autoAgreed.js grantFor) asks it; every automatic grant is a remark
-// (grantedRemark, by auto-grant) and an AUTO-GRANTED line at receive (autoGranted).
+// (grantedRemark, by auto-grant) and an AUTO-GRANTED line at receive (autoGranted). GRANT-FOLLOW-1: a free path the
+// decision grants as a follow-on (the matching test of an owned file, the own changelog fragment) is in `granted` too.
 // Pure: no file or process access; the callers pass the task, the queue's tasks and the config lists.
 // Tested in lib/__tests__/ownedFilesAdd.test.ts and lib/__tests__/grantDecision.test.ts.
 // =============================================================
@@ -238,6 +239,14 @@ function addFilesPlan(task, files, { tasks = [], protectedPaths = [], isHotspot 
       out.refused.push({ path: p, reason, owner: true });
       continue;
     }
+    // GRANT-FOLLOW-1: another task's changelog fragment is the owner's to add; the matching test of an owned source
+    // file and the task's own fragment are added as before, but as an automatic grant with its reason (logged).
+    if (!owner && d.decision === 'ask' && d.rule === 'other-changelog') {
+      out.refused.push({ path: p, reason: d.reason, owner: true });
+      continue;
+    }
+    const follow = !owner && typeof autoGrant === 'function' ? autoGrant(p) : null;
+    if (follow && require('./grantDecision.js').FOLLOW_ON_REASON.test(follow)) out.granted.push({ path: p, reason: follow });
     out.add.push(p);
     mine.push(p);
   }

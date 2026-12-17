@@ -1,0 +1,200 @@
+// REENTRY-AUTO-RESUME-1 (lib/reentryAutoResume.js): a REENTRY CONFLICT gets its fix round prepared by the pulse under
+// autonomy safe, once, and a prepared round no agent takes goes back to waiting after its TTL. Pure: the resume and
+// attempt close commands are test doubles (no process, no git, no queue folder).
+import { describe, expect, it } from 'vitest';
+
+/* eslint-disable @typescript-eslint/no-require-imports, @typescript-eslint/no-explicit-any */
+const RAR = require('../../../../plugin/scripts/orchestrator/lib/reentryAutoResume.js') as any;
+const RI = require('../../../../plugin/scripts/orchestrator/lib/reviewIdle.js') as any;
+
+const NOW = Date.parse('2026-12-17T12:00:00.000Z');
+const iso = (ms: number) => new Date(ms).toISOString();
+
+function task(id: string, extra: Record<string, unknown> = {}) {
+  return {
+    id,
+    status: 'review',
+    branch: `queue/${id}`,
+    owned_files: ['src/a.js', 'src/b.js'],
+    merge_conflict: { source: 'reentry', at: iso(NOW - 60_000), tip_sha: 'abc123', base_sha: 'def456', files: [{ file: 'src/a.js', tasks: ['B'], commits: [] }] },
+    ...extra,
+  };
+}
+
+/** The injected deps: a resume that reserves attempt a2 on the task, and an attempt close that ends it. */
+function harness(queue: any, over: Record<string, unknown> = {}) {
+  const calls: string[][] = [];
+  const writes: any[][] = [];
+  const d: any = {
+    mode: 'safe',
+    memory: [],
+    write: (s: any[]) => writes.push(s),
+    run: (args: string[]) => {
+      calls.push(args);
+      const o = queue.tasks.find((x: any) => x.id === args[args[0] === 'resume' ? 1 : 2]);
+      if (args[0] === 'resume') {
+        o.attempts = [...(o.attempts ?? []), { id: 'a2', round: 2, state: 'reserved', reserved: iso(NOW) }];
+        (o.resumed ??= []).push({ round: 2, reason: 'fix' });
+        return { code: 0, out: `some line\nRESUME ${o.id}-r2 (fix): prompt C:/s/prompt-${o.id}-r2.md\n` };
+      }
+      if (args[0] === 'attempt') {
+        o.attempts = o.attempts.map((x: any) => (x.state === 'reserved' ? { ...x, state: 'ended', outcome: 'abandoned' } : x));
+        return { code: 0, out: `${o.id}: attempt a2 closed (abandoned).` };
+      }
+      return { code: 1, out: 'unknown' };
+    },
+    attemptOf: (id: string) => {
+      const o = queue.tasks.find((x: any) => x.id === id);
+      return o?.attempts?.at(-1) ?? null;
+    },
+    noAgent: () => [],
+    ttlMin: 30,
+    slotsFree: 2,
+    busy: new Set(),
+    heldIds: new Set(),
+    cfg: {},
+    now: NOW,
+    cli: 'ravenseat',
+    scratchArgs: ['--scratchpad', 'C:/s'],
+    ...over,
+  };
+  return { d, calls, writes };
+}
+
+describe('REENTRY-AUTO-RESUME-1: the pulse prepares a re-entry fix round', () => {
+  it('under autonomy safe with budget left: one resume --reason fix and one START REENTRY FIX item, then never again for the conflict', () => {
+    const queue = { tasks: [task('A')] };
+    expect(RI.reentryConflictItems(queue, { now: NOW })).toHaveLength(1); // today's line before the step
+    const { d, calls } = harness(queue);
+    const r = RAR.runStep(queue, d);
+    expect(calls).toEqual([['resume', 'A', '--reason', 'fix', '--scratchpad', 'C:/s']]);
+    expect(r.changed).toBe(true);
+    expect(r.items).toHaveLength(1);
+    expect(r.items[0]).toMatch(/^START REENTRY FIX A: .*autonomy\.transitions safe.*prompt C:\/s\/prompt-A-r2\.md/);
+    const entry = r.entries.find((e: any) => e.idempotency_key === 'reentry-fix:A:abc123');
+    expect(entry).toMatchObject({ kind: RAR.KIND, status: 'done', attempt: 'a2', task_id: 'A' });
+    // The open reservation hides the REENTRY CONFLICT line; the next pulse wakes no one and runs nothing.
+    expect(RI.reentryConflictItems(queue, { now: NOW })).toEqual([]);
+    const again = harness(queue, { memory: r.entries });
+    const r2 = RAR.runStep(queue, again.d);
+    expect(again.calls).toEqual([]);
+    expect(r2.items).toEqual([]);
+  });
+
+  it('the key is written before the resume runs, so a crash in between never makes a second attempt', () => {
+    const queue = { tasks: [task('A')] };
+    const { d, writes } = harness(queue);
+    let seenBefore = false;
+    const run = d.run;
+    d.run = (args: string[]) => {
+      seenBefore = writes.at(-1)?.some((e: any) => e.idempotency_key === 'reentry-fix:A:abc123' && e.status === 'started') ?? false;
+      return run(args);
+    };
+    RAR.runStep(queue, d);
+    expect(seenBefore).toBe(true);
+  });
+
+  it('a failed resume is said once, keeps the REENTRY CONFLICT line and is not tried again', () => {
+    const queue = { tasks: [task('A')] };
+    const { d } = harness(queue, { run: () => ({ code: 8, out: 'FIX-ROUND CAP: ...' }) });
+    const r = RAR.runStep(queue, d);
+    expect(r.items).toEqual([]);
+    expect(r.lines[0]).toMatch(/^AUTO REENTRY A: .*failed \(exit 8\)/);
+    expect(RI.reentryConflictItems(queue, { now: NOW })).toHaveLength(1);
+    expect(RAR.decideReentry(queue, { mode: 'safe', memory: r.entries, slotsFree: 1, now: NOW })[0].kind).toBe('noop');
+  });
+});
+
+describe('REENTRY-AUTO-RESUME-1: a prepared round no agent takes goes back to waiting within its TTL', () => {
+  function prepared() {
+    const queue = { tasks: [task('A')] };
+    const h = harness(queue);
+    const r = RAR.runStep(queue, h.d);
+    return { queue, entries: r.entries };
+  }
+
+  it('past the reservation TTL with no agent: attempt close --outcome abandoned, and the REENTRY CONFLICT line is back', () => {
+    const { queue, entries } = prepared();
+    const later = NOW + 31 * 60_000;
+    const h = harness(queue, { memory: entries, now: later, noAgent: () => [{ id: 'A', prepared: true, age_ms: 31 * 60_000 }] });
+    const r = RAR.runStep(queue, h.d);
+    expect(h.calls).toEqual([['attempt', 'close', 'A', '--outcome', 'abandoned']]);
+    expect(r.lines[0]).toMatch(/^REENTRY ROUND EXPIRED A: no agent took .* within 30 min/);
+    expect(r.entries.find((e: any) => e.idempotency_key === 'reentry-fix:A:abc123').status).toBe('expired');
+    expect(RI.reentryConflictItems(queue, { now: later })).toEqual(['REENTRY CONFLICT A: src/a.js; Next: ravenseat resume A --reason fix']);
+    // Back to waiting, never prepared a second time for the same conflict.
+    expect(r.items).toEqual([]);
+  });
+
+  it('within the TTL, or when an agent took it, the round is left alone', () => {
+    const { queue, entries } = prepared();
+    const early = harness(queue, { memory: entries, now: NOW + 20 * 60_000, noAgent: () => [{ id: 'A', prepared: true }] });
+    RAR.runStep(queue, early.d);
+    expect(early.calls).toEqual([]);
+    const taken = harness(queue, { memory: entries, now: NOW + 40 * 60_000, noAgent: () => [] });
+    RAR.runStep(queue, taken.d);
+    expect(taken.calls).toEqual([]);
+    expect(RAR.expireReentry(queue, { memory: entries, noAgent: [{ id: 'A', prepared: true }], ttlMin: 30, now: NOW + 40 * 60_000 })).toEqual([
+      { taskId: 'A', key: 'reentry-fix:A:abc123', attempt: 'a2' },
+    ]);
+  });
+});
+
+describe('REENTRY-AUTO-RESUME-1: the pulse refuses and keeps the REENTRY CONFLICT line', () => {
+  const line = ['REENTRY CONFLICT A: src/a.js; Next: ravenseat resume A --reason fix'];
+
+  it('autonomy off: nothing runs, nothing is decided', () => {
+    const queue = { tasks: [task('A')] };
+    const { d, calls } = harness(queue, { mode: 'off' });
+    const r = RAR.runStep(queue, d);
+    expect(calls).toEqual([]);
+    expect(r).toMatchObject({ items: [], lines: [], decisions: [], changed: false });
+    expect(RI.reentryConflictItems(queue, { now: NOW })).toEqual(line);
+  });
+
+  it('no fix-round budget left (at maxFixRounds): a skip, no resume', () => {
+    const resumed = [1, 2, 3].map((round) => ({ round, reason: 'fix' }));
+    const queue = { tasks: [task('A', { resumed })] };
+    const { d, calls } = harness(queue);
+    const r = RAR.runStep(queue, d);
+    expect(calls).toEqual([]);
+    expect(r.decisions).toEqual([expect.objectContaining({ task: 'A', kind: 'skip', reason: expect.stringMatching(/no fix-round budget left \(3 of 3\)/) })]);
+    expect(RI.reentryConflictItems(queue, { now: NOW })).toEqual(line);
+  });
+
+  it('a hard conflict (a protected path or hotspot the task does not own, or too many files): a skip, no resume', () => {
+    const files = (n: number) => Array.from({ length: n }, (_, i) => ({ file: `src/f${i}.js`, tasks: [], commits: [] }));
+    const many = task('A', { owned_files: ['src/'], merge_conflict: { ...task('A').merge_conflict, files: files(RAR.MAX_FILES + 1) } });
+    expect(RAR.hardReason(many, {})).toMatch(/9 conflicting files/);
+    const prot = task('A', { merge_conflict: { ...task('A').merge_conflict, files: [{ file: 'queue.config.json', tasks: [], commits: [] }] } });
+    expect(RAR.hardReason(prot, {})).toMatch(/queue\.config\.json is a protected path/);
+    const hot = task('A', { merge_conflict: { ...task('A').merge_conflict, files: [{ file: 'src/routes.ts', tasks: [], commits: [] }] } });
+    expect(RAR.hardReason(hot, { hotspots: ['src/routes.ts'] })).toMatch(/hotspot/);
+    expect(RAR.hardReason(task('A', { hotspot_patch: ['src/routes.ts'], merge_conflict: hot.merge_conflict }), { hotspots: ['src/routes.ts'] })).toBeNull();
+    expect(RAR.hardReason(task('A'), {})).toBeNull();
+    const queue = { tasks: [prot] };
+    const { d, calls } = harness(queue);
+    const r = RAR.runStep(queue, d);
+    expect(calls).toEqual([]);
+    expect(r.decisions[0]).toMatchObject({ kind: 'skip', reason: expect.stringMatching(/^hard conflict/) });
+    expect(RI.reentryConflictItems(queue, { now: NOW })).toHaveLength(1);
+  });
+
+  it('no free slot, an owner block or a held task: no resume (a slot or the owner may come back, so no key is used)', () => {
+    const queue = { tasks: [task('A'), task('B', { blocks: [{ code: 'owner-question', from: iso(NOW) }] }), task('C')] };
+    const { d, calls } = harness(queue, { slotsFree: 0, heldIds: new Set(['C']) });
+    const r = RAR.runStep(queue, d);
+    expect(calls).toEqual([]);
+    expect(r.entries).toEqual([]);
+    expect(r.decisions.map((x: any) => [x.task, x.reason])).toEqual([
+      ['A', 'no free run slot'],
+      ['B', 'waits on the owner (owner-question)'],
+    ]);
+  });
+
+  it('promptOf reads the prompt path from resume output, with or without the setup warning', () => {
+    expect(RAR.promptOf('RESUME A-r2 (fix): prompt C:/x/p.md')).toBe('C:/x/p.md');
+    expect(RAR.promptOf('RESUME A-r2 (fix): prompt C:/x/p.md  WARNING: could not find')).toBe('C:/x/p.md');
+    expect(RAR.promptOf('nothing')).toBeNull();
+  });
+});

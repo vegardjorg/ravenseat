@@ -15,7 +15,9 @@
 //      lib/grantDecision.js grants it (GRANT-FILTER-1: plausible for the task and not on the short hard list). Logged
 //      as "files-auto-granted" and listed at receive (AUTO-GRANTED). A folder and the hard list (guard and hook core,
 //      permission and settings, CI, secrets and env, migrations, the queue config, rule modules, red team tests,
-//      protected config names) stay the owner's.
+//      protected config names) stay the owner's. GRANT-FOLLOW-1: a free (non-protected) path the decision grants as a
+//      follow-on, the test matching an owned source file or the task's own changelog.d/<id>.md, gets its reason here
+//      too ("follow-on-test: ...", "own-changelog: ..."), so `edit --add-files` logs it as "files-auto-granted".
 //   3. questionRefusal: a track's question in the category "technical" (small technical choices, the agent's own
 //      judgment in ask-catalog/categories.json) is refused with "decide it and record it under Assumptions"; one that
 //      carries an owner action (--action, the file grant the owner applies; cli/owner.mjs cmdQuestion) is not. Genuine

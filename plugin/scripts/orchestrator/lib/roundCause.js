@@ -27,9 +27,12 @@ const CAUSES = ['review-H', 'review-M', 'gate-red', 'gate-infra', 'ownership', '
 // A review item id with an optional role prefix (opsBatch review-item): `M1`, `reviewer-security:H2`, `reviewer-gap#1:M1`.
 const FINDING_ID = /^(?:([A-Za-z][\w-]*?)(?:#(\d+))?:)?(H|M|L)(\d+)$/;
 
-/** One finding per line: `H1 …`, `- M2 …`, `**L1** …`, `reviewer-gap#1:M1 …`, `[H] …`, `HIGH: …`, `- MEDIUM …`. */
+/**
+ * One finding per line: `H1 …`, `- M2 …`, `**L1** …`, `reviewer-gap#1:M1 …`, `[H] …`, `HIGH: …`, `- MEDIUM …`. The id
+ * form is captured whole (group 2) and read by parseFindingId, so the line and the id share one parser (cicd-RV54).
+ */
 const FINDING_LINE =
-  /^\s*(?:[-*+]\s+|\d+[.)]\s+)?(?:\*\*)?(?:\[(H|M|L)\]|(?:[A-Za-z][\w-]*?(?:#\d+)?:)?(H|M|L)\d+\b|(HIGH|MEDIUM|LOW)\b)/;
+  /^\s*(?:[-*+]\s+|\d+[.)]\s+)?(?:\*\*)?(?:\[(H|M|L)\]|((?:[A-Za-z][\w-]*?(?:#\d+)?:)?(?:H|M|L)\d+)\b|(HIGH|MEDIUM|LOW)\b)/;
 
 /**
  * A review item id read with its role prefix, or null when it is not one.
@@ -60,8 +63,9 @@ function severityCounts(text) {
   for (const line of text.split(/\r?\n/)) {
     const m = FINDING_LINE.exec(line);
     if (!m) continue;
-    const s = (m[1] ?? m[2] ?? m[3]).charAt(0).toUpperCase();
-    n[s] += 1;
+    // The id form through parseFindingId (the role-prefixed id parser); `[H]` and the HIGH/MEDIUM/LOW words by letter.
+    const s = m[2] != null ? parseFindingId(m[2])?.severity : (m[1] ?? m[3]).charAt(0).toUpperCase();
+    if (s) n[s] += 1;
   }
   return n;
 }

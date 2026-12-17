@@ -187,6 +187,98 @@ describe('when a task needs a triage verdict (needsTriage)', () => {
   });
 });
 
+describe('TRIAGE-SKIP-1: a code verdict when no owned file changed on the base branch since the task was added', () => {
+  const HOUR = 3_600_000;
+  const hoursAgo = (h: number) => new Date(NOW - h * HOUR).toISOString();
+  // An agent-added task (a proposal approved), 10 hours old, two owned paths (a file and a folder).
+  const proposal = (extra: Record<string, unknown> = {}) =>
+    task('P', { added_by: 'X-1', added_at: hoursAgo(10), owned_files: ['src/a.js', 'src/lib/'], ...extra });
+  const parent = () => task('X-1', { status: 'done', done: hoursAgo(20) });
+  // The git side, injected: the head at a time, and the commits on the base branch since a sha that touch the paths.
+  const git = ({ changed = [] as string[], head = 'abc1234567890' as string | null } = {}) => {
+    const calls: { sha: string; paths: string[] }[] = [];
+    return {
+      calls,
+      headAt: () => head,
+      commitsSince: (sha: string, paths: string[]) => {
+        calls.push({ sha, paths });
+        return paths.filter((p) => changed.includes(p)).length;
+      },
+    };
+  };
+  const check = (o: Task, q: Queue, g = git(), more: Record<string, unknown> = {}) =>
+    T.codeVerdict(o, q, { now: NOW, setup: setupFor(q), headAt: g.headAt, commitsSince: g.commitsSince, ...more });
+
+  it('unchanged owned files: a ready verdict by code, no triage step (no candidate), recorded with the note', () => {
+    const o = proposal();
+    const q: Queue = { tasks: [parent(), o], resolved: [] };
+    expect(need(o, q).need).toBe(true);
+    const g = git();
+    expect(check(o, q, g)).toEqual({ skip: true, base: 'abc1234567890', note: 'owned files unchanged since abc123456789' });
+    expect(g.calls).toEqual([{ sha: 'abc1234567890', paths: ['src/a.js', 'src/lib/'] }]);
+    const code: { id: string; note: string }[] = [];
+    const codeCheck = (x: Task) => check(x, q, g);
+    expect(T.triageCandidates(q, { now: NOW, setup: setupFor(q), codeCheck, codeOut: code })).toEqual([]);
+    expect(code).toEqual([{ id: 'P', base: 'abc1234567890', note: 'owned files unchanged since abc123456789' }]);
+    const at = new Date(NOW).toISOString();
+    expect(T.applyCodeVerdicts(q, code, { head: 'def000', now: at })).toEqual(['P']);
+    expect(o.triage).toEqual({ verdict: 'ready', at, by: 'code', head: 'def000', note: 'owned files unchanged since abc123456789' });
+    // The verdict holds: no triage need afterwards.
+    expect(need(o, q).need).toBe(false);
+    expect(T.verdictStatistics(q)).toMatchObject({ ready: 1, total: 1 });
+  });
+
+  it('one changed owned file keeps the agent step', () => {
+    const o = proposal();
+    const q: Queue = { tasks: [parent(), o], resolved: [] };
+    const g = git({ changed: ['src/lib/'] });
+    expect(check(o, q, g)).toEqual({ skip: false, why: 'an owned file changed since abc123456789' });
+    const code: unknown[] = [];
+    const list = T.triageCandidates(q, { now: NOW, setup: setupFor(q), codeCheck: (x: Task) => check(x, q, g), codeOut: code });
+    expect(list.map((x: { id: string }) => x.id)).toEqual(['P']);
+    expect(code).toEqual([]);
+  });
+
+  it('a missing base sha keeps the agent (no head at add, or git cannot say)', () => {
+    const q: Queue = { tasks: [parent(), proposal()] };
+    expect(check(q.tasks[1], q, git({ head: null })).skip).toBe(false);
+    expect(check(task('N', { added_by: 'X-1', added_at: undefined, owned_files: ['a'] }), q).skip).toBe(false);
+    const unknown = { headAt: () => 'abc', commitsSince: () => null };
+    expect(T.codeVerdict(q.tasks[1], q, { now: NOW, setup: setupFor(q), ...unknown }).skip).toBe(false);
+  });
+
+  it('an old task (skipMaxAgeHours, default 48) keeps the agent; the setting moves the limit', () => {
+    const q: Queue = { tasks: [parent(), proposal({ added_at: hoursAgo(49) })] };
+    expect(setupFor(q).skipMaxAgeHours).toBe(48);
+    expect(check(q.tasks[1], q)).toEqual({ skip: false, why: 'added 49 hours ago (skipMaxAgeHours 48)' });
+    const longer = T.triageSetup(conf({ triage: { skipMaxAgeHours: 72 } }), q);
+    expect(T.codeVerdict(q.tasks[1], q, { now: NOW, setup: longer, ...git() }).skip).toBe(true);
+    const off = T.triageSetup(conf({ triage: { skipMaxAgeHours: 0 } }), q);
+    expect(T.codeVerdict(q.tasks[1], q, { now: NOW, setup: off, ...git() }).skip).toBe(false);
+  });
+
+  it('a plan review need, no owned files, or a dependency merged after the add keeps the agent', () => {
+    const q: Queue = { tasks: [parent(), proposal()] };
+    expect(check(q.tasks[1], q, git(), { planNeed: true })).toEqual({ skip: false, why: 'it needs a plan review' });
+    expect(check(proposal({ owned_files: [] }), q).skip).toBe(false);
+    const dep = task('D', { status: 'done', done: hoursAgo(2) });
+    const withDep: Queue = { tasks: [parent(), dep, proposal({ depends_on: ['D'] })] };
+    expect(check(withDep.tasks[2], withDep)).toEqual({ skip: false, why: 'it depends on D, merged after it was added' });
+    const early: Queue = { tasks: [parent(), { ...dep, done: hoursAgo(30) }, proposal({ depends_on: ['D'] })] };
+    expect(check(early.tasks[2], early).skip).toBe(true);
+    // A dependency the queue no longer holds (archived): unknown, so the agent runs.
+    expect(check(proposal({ depends_on: ['GONE'] }), q).skip).toBe(false);
+  });
+
+  it('the last verdict head is the base when there is one (a re-triage compares from there)', () => {
+    const g = git();
+    const o = proposal({ triage: { verdict: 'ready', at: hoursAgo(5), head: 'feed0000' } });
+    const q: Queue = { tasks: [parent(), o] };
+    expect(check(o, q, g).skip).toBe(true);
+    expect(g.calls[0].sha).toBe('feed0000');
+  });
+});
+
 describe('the verdicts (recordVerdict) and the owner choice', () => {
   const fresh = (): Queue => ({ tasks: [task('A', { added_at: ago(10) }), task('B')], resolved: [] });
   const at = new Date(NOW).toISOString();

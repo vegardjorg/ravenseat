@@ -44,9 +44,34 @@ const HOT = require('./lib/hotspots.js');
 /** The values of a repeated flag (`--choice A --choice B`): the argument right after each occurrence. */
 const repeated = (flag) => a.flatMap((x, i) => (x === flag ? [a[i + 1] ?? ''] : []));
 
+/** RESOLVE-SAID-1: the resolve flags that take a value; their value is never a question id. */
+const RESOLVE_VALUE_FLAGS = ['--answer', '--by', '--choice', '--owner-said', '--note'];
+
+/**
+ * RESOLVE-SAID-1 (FR-83, FR-87): a positional that cannot be a question id (not registered, not waited on and not of
+ * the id shape) is most likely an unquoted rest of a flag's value. Returns the refusal naming that flag (the nearest
+ * value flag before it in the words as typed, `--owner-said` included), or null.
+ * @param {{ question?: Record<string, unknown>, tasks?: { waiting_on?: string[] }[] }} queue
+ * @param {string[]} ids the positionals resolve read as question ids
+ * @param {string[]} typed the words as typed (process.argv, before --owner-said is split off)
+ * @returns {string | null}
+ */
+function strayIdError(queue, ids, typed) {
+  const q = queue?.question ?? {};
+  const waits = new Set((queue?.tasks ?? []).flatMap((o) => (Array.isArray(o?.waiting_on) ? o.waiting_on : [])));
+  const stray = ids.find((id) => !Object.hasOwn(q, id) && !waits.has(id) && !L.QUESTION_ID_PATTERN.test(String(id)));
+  if (stray == null) return null;
+  const at = typed.lastIndexOf(stray);
+  const flag = typed.slice(0, at < 0 ? 0 : at).reverse().find((w) => RESOLVE_VALUE_FLAGS.includes(String(w).split('=')[0]));
+  const hint = flag
+    ? `it looks like the rest of the ${String(flag).split('=')[0]} value: quote the whole value (${String(flag).split('=')[0]} "...")`
+    : 'a question id is letters, digits, ".", "_" and "-" (at most 40 characters); quote a flag value that has spaces';
+  return `Nothing resolved: ${JSON.stringify(stray)} is not a question id; ${hint}.`;
+}
+
 /** `ravenseat resolve` (the usage is at the top of queue.mjs). */
 export function cmdResolve() {
-  const sp = positional(1, ['--answer', '--by', '--choice']);
+  const sp = positional(1, RESOLVE_VALUE_FLAGS);
   if (!sp.length) die('resolve <question> [...] [--answer "..."] [--choice <n|text>] [--keep] [--early] [--by "..."]');
   // PARK-MERGE-1B: a --by reserved for the queue's own auto park is refused before anything is resolved, so a Stop,
   // Adjust or Rewrite answer is never stored with its park left out.
@@ -75,8 +100,13 @@ export function cmdResolve() {
         : null;
     // --early: answer a checkpoint (PG-4) before its stage is done; without it resolve refuses one that is still hidden.
     const slip = questionIdSlip(queue, sp, a); if (slip) die(slip);
+    const stray = strayIdError(queue, sp, process.argv.slice(2)); if (stray) die(stray);
     const s = L.resolve(queue, sp, { answer, choice, by: val('--by') ?? null, early: a.includes('--early'), now });
     if (s.error.length) die(`Nothing resolved:\n  ${s.error.join('\n  ')}`);
+    // RESOLVE-SAID-1: an owner answer keeps the owner's chat line (--owner-said) on each resolution written now.
+    const said = require('./lib/approvalAsk.js').ownerSaidEntry(val('--by') ?? null);
+    if (said.owner_said)
+      for (const id of s.resolved) if (queue.resolutions?.[id]?.time === now) queue.resolutions[id] = { ...queue.resolutions[id], ...said };
     const AU = require('./lib/autoUnblock.js');
     // OWN-APPLY: the picked option's action, before the continue below (AUTO-PARK-3: a grant's park reads whether it applied).
     const action = before ? applyChoiceAction(queue, sp[0], before, choice, now) : null;

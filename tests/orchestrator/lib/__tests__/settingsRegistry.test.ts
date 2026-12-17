@@ -945,4 +945,19 @@ describe('tunable settings: the TUNABLE list and its ratchet (SETTINGS-TUNE-1)',
     for (const k of ['loadGuard.minFreeMemoryPct', 'gateQueue.enabled'])
       expect(R.ADVISED_SETTINGS.some((r: Row & { advise?: unknown }) => r.key === k && typeof r.advise === 'function'), k).toBe(true);
   });
+
+  // LOCKS-PRUNE-1: locks was in neither CORE nor TUNABLE, so `settings prune --yes` removed a pinned locks.mode hard and
+  // the project fell back to soft locks (a weakened guard). Same steps as cli/settings.mjs pruneSettings, without a file.
+  it('settings prune --yes keeps a pinned locks.mode hard (locks is tunable)', () => {
+    /* eslint-disable-next-line @typescript-eslint/no-require-imports, @typescript-eslint/no-explicit-any */
+    const SV = require('../../../../plugin/scripts/orchestrator/lib/settingsView.js') as any;
+    const own = { locks: { mode: 'hard' } };
+    const text = `${JSON.stringify(own, null, 2)}\n`;
+    const set = SV.internalSet({ config: own, own });
+    expect(set.map((s: { key: string }) => s.key)).not.toContain('locks');
+    let next = text;
+    for (const s of set.filter((x: { keep: boolean }) => !x.keep)) next = SV.removeJsonText(next, s.segs);
+    expect(JSON.parse(next).locks).toEqual({ mode: 'hard' });
+    expect(R.isTunable('locks')).toBe(true);
+  });
 });

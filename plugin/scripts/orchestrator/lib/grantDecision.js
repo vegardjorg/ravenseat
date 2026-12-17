@@ -25,6 +25,14 @@
 //           plugin/docs/ (never README.md, never a file the hard list holds for another reason) are granted when the
 //           mission names the file outside a "do not touch" sentence, its diff is at most TEXT_EDIT_MAX_LINES changed
 //           lines, and no changed line has an `@` import or a word of TEXT_EDIT_WORDS. Otherwise ask, as before.
+//   follow-on (GRANT-FOLLOW-1): with merge.autoAgreed on and agreed work, two kinds of NON-protected file are granted
+//           by rule and logged (reason "follow-on-test: ..." or "own-changelog: ..."), where before they were a plain
+//           free add with no reason: the test that matches an owned source file by name (followOnSource: the repo
+//           layout tests/<dir>/__tests__/<name>.test.ts for plugin/scripts/<dir>/<name>.js, or a test next to the
+//           source or in its __tests__/ folder) and the task's own changelog fragment changelog.d/<id>.md. Never a
+//           protected path, a hard-list file, a red team test, a *.baseline.json or a guard test (tests/guards/ or
+//           a guard-named test such as a hook-*.mjs script's). Another task's fragment is asked
+//           (rule other-changelog), and a protected *.baseline.json is asked, never granted as plausible (rule baseline).
 // Callers: lib/autoAgreed.js grantReason (the autoGrant of addFilesPlan, missingProtected and receiveLines, used by
 // `edit --add-files` and receive, which passes the diff), lib/startChecks.js filesNeedingOwner and cli/tasks.mjs
 // registerFilesQuestions (add: grants, and the asked files go on the task as named_protected, no question), and
@@ -67,6 +75,20 @@ const RULE_MODULE =
   /(^|\/)(lib\/(settings\/|ownedFilesAdd\.js$|autoAgreed\.js$|grantDecision\.js$|queueConfig\.js$|mergeGuard\.js$|hotspots\.js$|pushGuard[^/]*$|trackGuard\.js$|approvalAsk\.js$|permissionRules\.js$|shellCommands\.js$|ownerMark\.js$)|merge-track\.mjs$)/i;
 /** Red team tests check the guards themselves. */
 const RED_TEAM = /(^|\/)redteam\//i;
+/** A ratchet baseline (lib/ratchetMerge.js RATCHET_FILE): a tightened and a loosened one look alike, so it is guard work. */
+const BASELINE = /(^|\/)[^/]+\.baseline\.json$/i;
+/** GRANT-FOLLOW-1: the rule name and the reason codes of a follow-on grant. */
+const FOLLOW_ON_RULE = 'follow-on';
+const FOLLOW_ON_TEST = 'follow-on-test';
+const OWN_CHANGELOG = 'own-changelog';
+/** A reason a follow-on grant gives (ownedFilesAdd.addFilesPlan logs only these for a free path). */
+const FOLLOW_ON_REASON = /^(follow-on-test|own-changelog):/;
+/** A test file name: <stem>.test.<ext> or <stem>.spec.<ext>. */
+const TEST_NAME = /^(.+)\.(test|spec)\.[cm]?[jt]sx?$/i;
+/** The repo's guard tests (fix round 1, M1): never a follow-on grant. */
+const GUARD_TESTS = /(^|\/)tests\/guards\//i;
+/** A source file extension a follow-on test may match. */
+const SOURCE_EXT = /\.[cm]?[jt]sx?$/i;
 /** The project catalog: the design choices a track works under. */
 const CATALOG = /(^|\/)(docs\/queue\/catalog|\.ravenseat\/queue\/catalog)\//i;
 /** The queue's own config files (also on the floor, lib/mergeGuard.js CORE_PROTECTED). */
@@ -376,6 +398,57 @@ function plausibleReason(task, s, { diff } = {}) {
 }
 
 /**
+ * GRANT-FOLLOW-1: the owned source file the test `s` belongs to by name, or null. The test is <stem>.test.<ext> (or
+ * .spec.) and the owned file <stem>.<js|mjs|cjs|ts|...> (not itself a test), and the test sits in the repo layout
+ * tests/<dir>/__tests__/ for plugin/scripts/<dir>/ (lib, cli and the hook scripts alike), in <dir>/__tests__/ or in
+ * <dir>/ itself. No other test file qualifies (a different stem, an .e2e. middle part, another folder).
+ * @param {object} task
+ * @param {string} s a normalised path
+ */
+function followOnSource(task, s) {
+  const low = String(s ?? '').toLowerCase();
+  const m = TEST_NAME.exec(low.split('/').pop());
+  if (!m) return null;
+  const stem = m[1];
+  const dir = OFA.dirOf(low);
+  for (const e of task?.owned_files ?? []) {
+    const o = OFA.norm(e);
+    if (!o || o.endsWith('/')) continue;
+    const name = o.toLowerCase().split('/').pop();
+    if (!SOURCE_EXT.test(name) || TEST_NAME.test(name) || name.replace(SOURCE_EXT, '') !== stem) continue;
+    const sd = OFA.dirOf(o);
+    const mirrored = `tests/${sd.replace(/^plugin\/scripts\//, '')}__tests__/`;
+    if (dir === mirrored || dir === `${sd}__tests__/` || dir === sd) return o;
+  }
+  return null;
+}
+
+/**
+ * GRANT-FOLLOW-1: why a non-protected path is a safe follow-on of the task, or null: the test of an owned source file
+ * (followOnSource) or the task's own changelog fragment. Never a protected path, a red team test, a *.baseline.json
+ * or a guard test (tests/guards/, a GUARD_NAME test name; the hard list is decided before this is asked).
+ */
+function followOnReason(task, s, protectedPaths) {
+  if (OFA.isProtected(s, protectedPaths) || RED_TEAM.test(s) || BASELINE.test(s)) return null;
+  const CF = require('./changelogFrag.js');
+  if (CF.isFragment(s)) {
+    const own = String(task?.id ?? '').toLowerCase();
+    return own && s.toLowerCase() === `changelog.d/${own}.md` ? `${OWN_CHANGELOG}: the task's own changelog fragment` : null;
+  }
+  // Fix round 1 (M1): a guard test is guard work: tests/guards/, and a guard-named test (GUARD_NAME: a hook-*.mjs
+  // script's test included) keep their earlier decision, never the follow-on label.
+  if (GUARD_TESTS.test(s) || GUARD_NAME.test(s.split('/').pop())) return null;
+  const src = followOnSource(task, s);
+  return src ? `${FOLLOW_ON_TEST}: the test of the owned file ${src}` : null;
+}
+
+/** GRANT-FOLLOW-1: is `s` a changelog fragment of another task (changelog.d/<other id>.md)? */
+function otherFragment(task, s) {
+  if (!require('./changelogFrag.js').isFragment(s)) return false;
+  return s.toLowerCase() !== `changelog.d/${String(task?.id ?? '').toLowerCase()}.md`;
+}
+
+/**
  * CLAIM-SSOT-1: the paths another task holds against a grant: its claim now (lib/logic/conflicts.js effectiveClaims, the
  * same as fill: [] when parked or an idle merged partial, the branch diff for a review task with no agent, [] when
  * merged and its branch is gone) plus its shared_patch (its own rule, as before), none when it has released its files.
@@ -423,12 +496,23 @@ function grantDecision(task, path, { tasks = [], protectedPaths, isHotspot = () 
       return { decision: GRANT, reason: `named in the mission of an owner-approved task (${hard})`, rule: 'owner-approved' };
     return { decision: ASK, reason: `${hard}: the owner adds it`, rule: 'hard' };
   }
+  // GRANT-FOLLOW-1: another task's changelog fragment is that task's entry, never this one's to add.
+  if (otherFragment(task, s))
+    return { decision: ASK, reason: "another task's changelog fragment: a track writes only changelog.d/<its id>.md; the owner adds it", rule: 'other-changelog' };
+  // GRANT-FOLLOW-1: the matching test and the own fragment (non-protected only) are granted by rule and logged.
+  if (AA.on(config) && AA.agreed(task)) {
+    const follow = followOnReason(task, s, protectedPaths);
+    if (follow) return { decision: GRANT, reason: follow, rule: FOLLOW_ON_RULE };
+  }
   if (!OFA.mustConfirm(s, OFA.protectedList(protectedPaths), { existsAtBase }))
     return { decision: GRANT, reason: OFA.isProtected(s, protectedPaths) ? 'a new file in the code folder' : 'not protected', rule: 'free' };
   if (!AA.on(config)) return { decision: ASK, reason: 'merge.autoAgreed off: the owner adds a protected path', rule: 'setting-off' };
   // A proposal (or a cancelled task) is not agreed work: its protected files wait for the owner (review M2, round 2), so
   // a track's own proposal gets no plugin/ file before the owner approves it.
   if (!AA.agreed(task)) return { decision: ASK, reason: 'a proposal, not agreed work yet: the owner adds a protected path', rule: 'not-agreed' };
+  // GRANT-FOLLOW-1: a protected ratchet baseline is never granted as plausible (it sits in a test folder): guard work.
+  if (BASELINE.test(s))
+    return { decision: ASK, reason: 'a ratchet baseline (*.baseline.json): a loosened one looks like a tightened one; the owner adds it', rule: 'baseline' };
   const why = plausibleReason(task, s, { diff });
   if (why) return { decision: GRANT, reason: why, rule: 'plausible' };
   return { decision: ASK, reason: 'a protected path the task does not name, test or sit next to: the owner adds it', rule: 'not-plausible' };
@@ -544,4 +628,11 @@ module.exports = {
   grantDecision,
   isAutoGrant,
   splitNamed,
+  FOLLOW_ON_RULE,
+  FOLLOW_ON_TEST,
+  OWN_CHANGELOG,
+  FOLLOW_ON_REASON,
+  followOnSource,
+  followOnReason,
+  otherFragment,
 };

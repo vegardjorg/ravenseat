@@ -214,6 +214,9 @@ describe('LOCK-SOFT-3: source in a protected code folder is soft, instructions, 
       '.claude/hooks/guard.mjs',
       '.github/workflows/ci.js',
       'plugin/hooks/hook-x.mjs',
+      // cicd-RV49: a hook script in the code folder stays hard too.
+      'plugin/scripts/orchestrator/hook-owner-first.mjs',
+      'scripts/orchestrator/hook-push-guard.mjs',
       'plugin/skills/queue/run.js',
       'eslint-rules/no-x.js',
     ]) {
