@@ -67,6 +67,8 @@ const NAME = /^(\d+)-([0-9a-f]{8})-([0-9a-z]{6})$/;
 const SETUP_RED = 'CLEAN COPY SETUP RED:';
 /** The one hint for a worktree run that could see ignored files or a shared folder from another lockfile. */
 const HINT = 'Hint: `gates.runner clean` would run the full gate on the exact commit (about 2 s more here).';
+/** B7-TIDY-SWEEP-SAFE: the longest a git or tar step of a copy may take (a copy of a large repo, never a hang for good). */
+const COPY_TIMEOUT_MS = 10 * 60 * 1000;
 /** Above this many stale copies after a sweep the doctor says so (a count, never a stop). */
 const CAP = 5;
 const WIN = process.platform === 'win32';
@@ -230,7 +232,7 @@ function readMeta(base, name) {
 /** git with nothing that starts a program: hooks in an empty folder, fsmonitor off. { status, stdout, stderr, error }. */
 function runGitDefault(args, { cwd, noHooks } = {}) {
   const pre = noHooks ? ['-c', `core.hooksPath=${noHooks}`, '-c', 'core.fsmonitor=false'] : ['-c', 'core.fsmonitor=false'];
-  return spawnSync('git', [...pre, ...args], { cwd, encoding: 'utf8', windowsHide: true, maxBuffer: 64 << 20 });
+  return spawnSync('git', [...pre, ...args], { cwd, encoding: 'utf8', windowsHide: true, maxBuffer: 64 << 20, timeout: COPY_TIMEOUT_MS });
 }
 
 const firstLine = (s) => String(s ?? '').trim().split(/\r?\n/)[0]?.slice(0, 200) ?? '';
@@ -279,7 +281,7 @@ function make({ base, cwd, sha, copy = 'worktree', pid = process.pid, runGit = r
   if (a.error) return { ok: false, error: missing(a, 'git') ?? `git archive failed (${a.error.message})`, folder, name };
   if (a.status !== 0) return { ok: false, error: `git archive failed (${firstLine(a.stderr) || `exit ${a.status}`})`, folder, name };
   // The tar file by a relative name, read with the copy as the working folder: GNU tar reads "C:\..." as host:path.
-  const x = spawnSync('tar', ['-xf', tar], { cwd: folder, encoding: 'utf8', windowsHide: true });
+  const x = spawnSync('tar', ['-xf', tar], { cwd: folder, encoding: 'utf8', windowsHide: true, timeout: COPY_TIMEOUT_MS });
   try {
     fs.unlinkSync(path.join(folder, tar));
   } catch {
@@ -511,11 +513,11 @@ function removeCopy({ base, name, gitCwd, runGit = runGitDefault }) {
 /**
  * Is `pid` running? A process we may not signal is running too (lib/pidIdentity.js). AUD-B2-2 (8d): with the copy's
  * start, the pid identity rule (holderAlive: started before the last boot, or the live pid is newer, means reused), so
- * a reused pid no longer keeps a dead run's copy on disk until that pid ends.
+ * a reused pid no longer keeps a dead run's copy on disk until that pid ends. B7-TIDY-SWEEP-SAFE: always holderAlive,
+ * never a bare pidAlive (with no start, holderAlive is the pid test alone: the same answer, one rule).
  */
 function isAlive(pid, started = null) {
-  const PI = require('./pidIdentity.js');
-  return started != null ? PI.holderAlive({ pid, started }) : PI.pidAlive(pid);
+  return require('./pidIdentity.js').holderAlive({ pid, started });
 }
 
 /** When a copy was made: its meta's start, else the folder's birth time (else its mtime), or null. */

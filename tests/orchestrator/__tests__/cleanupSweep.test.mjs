@@ -252,9 +252,105 @@ describe('the data folder kinds and the throttle', () => {
   });
 });
 
+describe('B7-TIDY-SWEEP-SAFE', () => {
+  const dataOnly = () => {
+    const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'cleanup-b7-')));
+    made.push(root);
+    const data = path.join(root, 'data');
+    fs.mkdirSync(data, { recursive: true });
+    return { root, data, ctx: { main: root, folder: data, base: 'main', prefix: 'queue/', tasks: [], queueInMain: false } };
+  };
+  const old = (file, ms = 2 * 3600e3) => fs.utimesSync(file, new Date(Date.now() - ms), new Date(Date.now() - ms));
+
+  test('the tmp rule keeps a .tmp over 1 h old that an open .journal entry names, and removes an unreferenced one', () => {
+    const { data, ctx } = dataOnly();
+    const named = path.join(data, `queue.json.${process.pid}.aaaaaaaaaaaa.tmp`);
+    const loose = path.join(data, 'owner-log.json.99.bbbbbbbbbbbb.tmp');
+    const trash = path.join(data, '.journal', 'tx1.0.removed.tmp');
+    fs.mkdirSync(path.join(data, '.journal'));
+    for (const f of [named, loose, trash]) {
+      fs.writeFileSync(f, '{}');
+      old(f);
+    }
+    fs.writeFileSync(
+      path.join(data, '.journal', 'tx1.json'),
+      JSON.stringify({ id: 'tx1', families: ['queue'], targets: [{ family: 'queue', path: path.join(data, 'queue.json'), op: 'put', tmp: named }, { op: 'remove', trash }] }),
+    );
+    const k = kindOf(sweep(ctx, { execute: true, now: Date.now(), rules: RULES.filter((r) => r.kind === 'tmp') }), 'tmp');
+    expect(k.removed.map((r) => path.basename(r.path))).toEqual([path.basename(loose)]);
+    expect(fs.existsSync(named)).toBe(true);
+    expect(fs.existsSync(trash)).toBe(true);
+    expect(k.kept['an open store journal names it (its recovery needs it)']).toBe(1);
+    // A journal that cannot be read keeps every .tmp (it could name any of them).
+    const another = path.join(data, 'queue-archive.json.7.cccccccccccc.tmp');
+    fs.writeFileSync(another, '{}');
+    old(another);
+    fs.writeFileSync(path.join(data, '.journal', 'tx2.json'), '{ broken');
+    const k2 = kindOf(sweep(ctx, { execute: true, force: true, now: Date.now(), rules: RULES.filter((r) => r.kind === 'tmp') }), 'tmp');
+    expect(k2.removed).toEqual([]);
+    expect(fs.existsSync(another)).toBe(true);
+  });
+
+  test('the pulse sweep removes a clean agent-locked worktree; a manual lock and a fresh transcript keep theirs', () => {
+    const { repo, wts, ctx } = fixture();
+    // t1 is merged and clean: Claude Code's own agent lock on it.
+    git(repo, 'worktree', 'lock', '--reason', 'claude agent agent-abc123 (pid 4242)', path.join(wts, 't1'));
+    // t6, t7: merged (at main) and clean, one with a manual lock, one whose agent transcript changed just now.
+    git(repo, 'worktree', 'add', '-q', '-b', 'queue/T6', path.join(wts, 't6'), 'main');
+    git(repo, 'worktree', 'lock', '--reason', 'kept by hand', path.join(wts, 't6'));
+    git(repo, 'worktree', 'add', '-q', '-b', 'queue/T7', path.join(wts, 't7'), 'main');
+    git(repo, 'worktree', 'lock', '--reason', 'claude agent agent-fff999 (pid 4243)', path.join(wts, 't7'));
+    const transcripts = path.join(repo, '..', 'transcripts');
+    fs.mkdirSync(path.join(transcripts, 'session-1', 'subagents'), { recursive: true });
+    fs.writeFileSync(path.join(transcripts, 'session-1', 'subagents', 'agent-fff999.jsonl'), '{}\n');
+    const k = kindOf(sweep({ ...ctx, transcriptsDir: transcripts }, { execute: true, now: Date.now() }), 'worktrees');
+    expect(k.error).toBeNull();
+    expect(k.removed.map((r) => path.basename(r.path))).toEqual(['t1']);
+    expect(fs.existsSync(path.join(wts, 't1'))).toBe(false);
+    expect(git(repo, 'worktree', 'list')).not.toMatch(/t1/);
+    expect(fs.existsSync(path.join(wts, 't6'))).toBe(true);
+    expect(fs.existsSync(path.join(wts, 't7'))).toBe(true);
+    expect(Object.keys(k.kept).join(' | ')).toMatch(/locked/);
+    expect(git(repo, 'worktree', 'list', '--porcelain')).toMatch(/locked claude agent agent-fff999/);
+    expect(fs.readFileSync(path.join(repo, 'node_modules', 'pkg', 'index.js'), 'utf8')).toContain('module.exports');
+  });
+
+  test('the clean-gate rule removes an old copy and prove patch of a run that is gone, and keeps a live or young one', () => {
+    const { data, ctx } = dataOnly();
+    const base = path.join(data, 'clean-gate');
+    fs.mkdirSync(base);
+    const dead = '99999999-abcdef12-abc123';
+    fs.mkdirSync(path.join(base, dead));
+    fs.writeFileSync(path.join(base, dead, 'file.txt'), 'x');
+    fs.writeFileSync(path.join(base, `${dead}.json`), JSON.stringify({ pid: 99999999, start: new Date(Date.now() - 3 * 3600e3).toISOString(), links: [] }));
+    for (const p of [path.join(base, dead), path.join(base, `${dead}.json`)]) old(p);
+    const live = `${process.pid}-abcdef12-def456`;
+    fs.mkdirSync(path.join(base, live));
+    fs.writeFileSync(path.join(base, `${live}.json`), JSON.stringify({ pid: process.pid, start: new Date(Date.now() - process.uptime() * 1000).toISOString(), links: [] }));
+    for (const p of [path.join(base, live), path.join(base, `${live}.json`)]) old(p);
+    const patch = path.join(base, `prove-99999999-${Date.now() - 3 * 3600e3}.patch`);
+    fs.writeFileSync(patch, 'diff');
+    old(patch);
+    const young = path.join(base, `prove-99999998-${Date.now()}.patch`);
+    fs.writeFileSync(young, 'diff');
+    const other = path.join(base, 'notes.txt');
+    fs.writeFileSync(other, 'mine');
+    old(other);
+    const rules = RULES.filter((r) => r.kind === 'clean-gate');
+    const dry = kindOf(sweep(ctx, { execute: false, rules }), 'clean-gate');
+    expect(dry.remove.map((r) => path.basename(r.path)).sort()).toEqual([dead, path.basename(patch)].sort());
+    expect(fs.existsSync(path.join(base, dead))).toBe(true);
+    const k = kindOf(sweep(ctx, { execute: true, force: true, now: Date.now(), rules }), 'clean-gate');
+    expect(k.removed.map((r) => path.basename(r.path)).sort()).toEqual([dead, path.basename(patch)].sort());
+    expect(fs.existsSync(path.join(base, dead))).toBe(false);
+    expect(fs.existsSync(path.join(base, `${dead}.json`))).toBe(false);
+    for (const f of [path.join(base, live), young, other]) expect(fs.existsSync(f), f).toBe(true);
+  });
+});
+
 describe('the registry', () => {
   test('every kind the queue leaves behind has exactly one rule, with where, keep, safety and owner', () => {
-    const kinds = ['worktrees', 'branches', 'runs', 'run-keys', 'gate-logs', 'tmp', 'processes', 'review-folders', 'scratch'];
+    const kinds = ['worktrees', 'branches', 'runs', 'run-keys', 'gate-logs', 'tmp', 'clean-gate', 'processes', 'review-folders', 'scratch'];
     expect(RULES.map((r) => r.kind).sort()).toEqual([...kinds].sort());
     for (const r of RULES) {
       for (const field of ['where', 'keep', 'safety', 'owner']) expect(typeof r[field]).toBe('string');

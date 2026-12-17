@@ -262,6 +262,93 @@ test('with --unlock-agent-locked a merged, clean agent-locked worktree is unlock
   }
 });
 
+// ---- B7-TIDY-SWEEP-SAFE: the out-link check runs before git worktree remove; the age rule ignores the folder's own mtime ----
+const junction = (at, target) => fs.symlinkSync(target, at, process.platform === 'win32' ? 'junction' : 'dir');
+
+/** lockedRepo without the lock, with the main tree's node_modules (a sentinel) linked into the worktree. */
+function plainRepo() {
+  const r = lockedRepo(AGENT);
+  r.g('worktree', 'unlock', r.wt);
+  const shared = path.join(r.main, 'node_modules');
+  fs.mkdirSync(shared);
+  fs.writeFileSync(path.join(shared, 'sentinel.txt'), 'keep me\n');
+  junction(path.join(r.wt, 'node_modules'), shared);
+  const w = worktreeList(r.main).find((x) => x.path.toLowerCase() === path.resolve(r.wt).toLowerCase());
+  return { ...r, shared, w };
+}
+
+/** Every file in the worktree (not through a link) and its HEAD and logs/HEAD set back `hours`; the root keeps its mtime. */
+function ageFiles(wt, hours) {
+  const when = new Date(Date.now() - hours * 3600e3);
+  const gd = path.resolve(wt, fs.readFileSync(path.join(wt, '.git'), 'utf8').match(/^gitdir:\s*(.+)$/m)[1].trim());
+  for (const f of [path.join(gd, 'HEAD'), path.join(gd, 'logs', 'HEAD')]) if (fs.existsSync(f)) fs.utimesSync(f, when, when);
+  const stack = [wt];
+  while (stack.length) {
+    const d = stack.pop();
+    for (const n of fs.readdirSync(d)) {
+      const p = path.join(d, n);
+      const st = fs.lstatSync(p);
+      if (st.isSymbolicLink()) continue;
+      if (st.isDirectory()) stack.push(p);
+      else fs.utimesSync(p, when, when);
+    }
+  }
+}
+
+test('a folder link out of the worktree besides the shared links stops it before git worktree remove; nothing is unlinked', () => {
+  const r = plainRepo();
+  const outside = path.join(r.top, 'package-src');
+  fs.mkdirSync(outside);
+  fs.writeFileSync(path.join(outside, 'index.js'), 'keep\n');
+  try {
+    // An ignored package link (a monorepo junction), so the worktree stays clean and assess says yes.
+    fs.mkdirSync(path.join(r.main, '.git', 'info'), { recursive: true });
+    fs.appendFileSync(path.join(r.main, '.git', 'info', 'exclude'), '\npkg\n');
+    junction(path.join(r.wt, 'pkg'), outside);
+    expect(assess(r.w, { against: 'main', main: r.main }).cleanup).toBe(true);
+    const res = cleanupRegistered(r.w, { against: 'main', minAgeHours: 0, main: r.main });
+    expect(res.status).toBe('skipped');
+    expect(res.message).toMatch(/folder link points out of the worktree/);
+    expect(res.unlinked).toEqual([]);
+    // Untouched: still registered, both links in place, their targets whole.
+    expect(r.g('worktree', 'list')).toContain('agent-e6f7d591891494877');
+    expect(fs.lstatSync(path.join(r.wt, 'pkg')).isSymbolicLink()).toBe(true);
+    expect(fs.lstatSync(path.join(r.wt, 'node_modules')).isSymbolicLink()).toBe(true);
+    expect(fs.readFileSync(path.join(outside, 'index.js'), 'utf8')).toBe('keep\n');
+    // With only the shared link left, the same worktree goes, and the shared folder stays.
+    removeLinkOnly(path.join(r.wt, 'pkg'));
+    const again = cleanupRegistered(r.w, { against: 'main', minAgeHours: 0, main: r.main });
+    expect(again.status, again.message).toBe('removed');
+    expect(fs.existsSync(r.wt)).toBe(false);
+    expect(fs.readFileSync(path.join(r.shared, 'sentinel.txt'), 'utf8')).toBe('keep me\n');
+  } finally {
+    if (fs.existsSync(path.join(r.wt, 'pkg'))) removeLinkOnly(path.join(r.wt, 'pkg'));
+    if (fs.existsSync(path.join(r.wt, 'node_modules'))) removeLinkOnly(path.join(r.wt, 'node_modules'));
+    fs.rmSync(r.top, { recursive: true, force: true });
+  }
+});
+
+test('with a minimum age, only a fresh root mtime (a junction just removed) does not keep a worktree; a fresh file does', () => {
+  const r = plainRepo();
+  try {
+    ageFiles(r.wt, 5);
+    // A fresh file keeps it (content unchanged, so git status stays clean).
+    fs.utimesSync(path.join(r.wt, 'README.md'), new Date(), new Date());
+    const kept = assess(r.w, { against: 'main', minAgeHours: 3, main: r.main });
+    expect(kept).toMatchObject({ cleanup: false, reason: 'changed recently (below the minimum age)' });
+    // Every file old; the root's own mtime is fresh (a sweep just removed and re-made a link in it).
+    ageFiles(r.wt, 5);
+    fs.utimesSync(r.wt, new Date(), new Date());
+    const res = cleanupRegistered(r.w, { against: 'main', minAgeHours: 3, main: r.main });
+    expect(res.status, res.message).toBe('removed');
+    expect(fs.existsSync(r.wt)).toBe(false);
+    expect(fs.readFileSync(path.join(r.shared, 'sentinel.txt'), 'utf8')).toBe('keep me\n');
+  } finally {
+    if (fs.existsSync(path.join(r.wt, 'node_modules'))) removeLinkOnly(path.join(r.wt, 'node_modules'));
+    fs.rmSync(r.top, { recursive: true, force: true });
+  }
+});
+
 test('a removal that fails after the unlock locks the worktree again with the original reason', () => {
   const r = lockedRepo(AGENT);
   try {
