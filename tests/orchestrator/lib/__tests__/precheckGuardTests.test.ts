@@ -3,7 +3,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 
 import { guardTestCheck, precheckMode } from '../../../../plugin/scripts/orchestrator/cli/gates/precheck.mjs';
 
@@ -33,7 +33,6 @@ describe('guardTestCheck', () => {
 describe('precheckMode with the guard tests', () => {
   const dirs: string[] = [];
   afterEach(() => {
-    vi.restoreAllMocks();
     for (const d of dirs.splice(0)) fs.rmSync(d, { recursive: true, force: true });
   });
 
@@ -42,9 +41,11 @@ describe('precheckMode with the guard tests', () => {
     const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'precheck-guards-'));
     dirs.push(cwd);
     fs.writeFileSync(path.join(cwd, 'package.json'), JSON.stringify({ scripts: SCRIPTS }));
-    vi.spyOn(console, 'log').mockImplementation(() => {});
     const ran: string[] = [];
     const K = { root: cwd, gates: { precheck: [{ name: 'lint', command: 'npm run lint' }], raisePaths: RAISE } };
+    // The precheck lines go to console.log; kept quiet here (a plain swap: vi.spyOn moves a file to the E2E pool).
+    const log = console.log;
+    console.log = () => {};
     const exit = await precheckMode({
       args: [],
       cwd,
@@ -58,6 +59,8 @@ describe('precheckMode with the guard tests', () => {
       writeGateLog: () => null,
       logRun: () => {},
       logCommand: () => {},
+    }).finally(() => {
+      console.log = log;
     });
     return { exit, ran };
   }
