@@ -686,13 +686,14 @@ function registerNow(folder, id, { register = registerQuestion, cwd = process.cw
 
 /** Starts the detached child that registers the question; the hook does not wait for it. */
 function spawnRegister(folder, id, { cwd = process.cwd(), env = process.env } = {}) {
-  const c = require('node:child_process').spawn(process.execPath, [__filename, '--register', folder, id], {
+  // WINHIDE-3: this file runs as its own entry (--register) with no hide default installed: hiddenStart passes the preload on.
+  const c = require('node:child_process').spawn(process.execPath, [__filename, '--register', folder, id], require('./hideWindows.cjs').hiddenStart({
     cwd,
     env,
     detached: true,
     stdio: 'ignore',
     windowsHide: true,
-  });
+  }));
   c.on('error', () => {
     // error-ignored: the record stays question:false; the same line queued again tries once more
   });

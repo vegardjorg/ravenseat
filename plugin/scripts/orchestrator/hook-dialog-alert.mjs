@@ -197,12 +197,13 @@ async function hook() {
   const dir = waitsDir();
   DA.startWait(store(dir), input, watchedFile(input));
   if (alive(lockPid(dir))) return;
-  const child = spawn(process.execPath, [fileURLToPath(import.meta.url), '--wait'], {
+  // WINHIDE-3: a hook installs no hide default, so the waiter gets the preload through hiddenStart (no windows below it).
+  const child = spawn(process.execPath, [fileURLToPath(import.meta.url), '--wait'], require('./lib/hideWindows.cjs').hiddenStart({
     detached: true,
     stdio: 'ignore',
     windowsHide: true,
     cwd: process.cwd(),
-  });
+  }));
   child.unref();
 }
 
