@@ -1,0 +1,1 @@
+Added: under autonomy safe or full, the pulse merges one clean ready-to-merge task by itself (green proof on its tip, no open review or wiring item, no merge hold) instead of waking you to type the merge; `ravenseat autonomy` counts these merges.
