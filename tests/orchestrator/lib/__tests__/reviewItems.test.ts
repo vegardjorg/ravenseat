@@ -101,6 +101,22 @@ describe('itemsFromReport and mergeItems', () => {
     expect(R.mergeItems([], [...mid, ...low], { now: NOW }).items[0]).toMatchObject({ severity: 'M', mark: 'mechanical' });
   });
 
+  it('a closed item is not raised by a later joined H: the H is its own open item; an equal or lower one still joins', () => {
+    const low = itemsOf('FINDINGS H=0 M=0 L=1\nFINDING L1 L defer time-zone @ src/report/day.ts:17 | local time', 'reviewer', 1);
+    const high = itemsOf('FINDINGS H=1 M=0 L=0\nFINDING H1 H fix-round time-zone @ src/report/day.ts:17 | wrong day', 'reviewer-security', 1);
+    const o = { id: 'A', review_items: R.mergeItems([], low, { now: NOW }).items };
+    expect(R.closeItem(o, 'reviewer#1:L1', { kind: 'fixed', ref: 'abc1234', now: NOW, by: 'test' }).error).toBeUndefined();
+    const m = R.mergeItems(o.review_items, high, { now: NOW });
+    expect(m.items).toHaveLength(2);
+    expect(m.items[0]).toMatchObject({ key: 'reviewer#1:L1', severity: 'L' });
+    expect(m.items[0].status).not.toBe('open');
+    expect(m.items[0].also).toBeUndefined();
+    expect(m.items[1]).toMatchObject({ key: 'reviewer-security#1:H1', severity: 'H' });
+    expect(R.highsClosed({ id: 'A', review_items: m.items }, 'reviewer-security', 1)).toBe(false);
+    const lowToo = itemsOf('FINDINGS H=0 M=0 L=1\nFINDING L1 L defer time-zone @ src/report/day.ts:17 | same', 'reviewer-tests', 1);
+    expect(R.mergeItems(o.review_items, lowToo, { now: NOW }).items).toHaveLength(1);
+  });
+
   it('counts with no FINDING lines give one summary item that only a rejection closes, with the worst severity', () => {
     const items = itemsOf('FINDINGS H=0 M=2 L=3', 'reviewer', 1);
     expect(items).toHaveLength(1);

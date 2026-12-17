@@ -259,6 +259,15 @@ describe('the handover block (HANDOVER-PRUNE-1)', () => {
     // Handover mode: no free-text note to read or keep updated.
     expect(t).not.toContain('Keep the note updated');
     expect(t).toContain('handover rule "<text>"');
+    expect(t).toContain('`ravenseat handover show` (the rules and notes).');
+  });
+
+  it('a block beside an old note still present (now given): the note mode stays, with the note in Full state', () => {
+    const b = block();
+    const t = full({ handover: b, now: '## Now\n- active: A' });
+    expect(t).toContain(b);
+    expect(t).toContain('`ravenseat handover now` (the note).');
+    expect(t).not.toContain('`ravenseat handover show` (the rules and notes).');
   });
 
   it('many long active tasks never push out the questions and unpushed lines (fix round 2, M1)', () => {
