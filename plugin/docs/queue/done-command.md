@@ -31,12 +31,12 @@ the task's `waiting_on` and opens the blocker `owner-question`, prints `FIX-ROUN
 its brief; the next one asks again. A higher cap: `ravenseat edit <id> --json '{"max_fix_rounds": 5}'`; giving up:
 `ravenseat set <id> cancelled`.
 
-**The fix-round plateau.** Before a fix round the queue also asks the owner, the same way, when the previous fix round
+**The fix-round plateau** (off by default since 17.12: every recorded plateau was a false alarm, and the cap above
+still bounds the rounds; `"fixPlateau": true` turns it on). When on, before a fix round the queue also asks the owner, the same way, when the previous fix round
 committed nothing (the branch tip did not move) or the check fails exactly as before it (same kind, exit and output
 tail; durations, clock times and shas do not count). The question is `<id>.plateau<N>` and the output says
 `FIX-ROUND PLATEAU` (exit 8). The cap is checked first, and a round the owner allowed past the cap is not asked again.
-Each fix round saves `tip` and `signature` in `resumed`, so the next one can compare. `"fixPlateau": false` in
-`queue.config.json` turns it off.
+Each fix round saves `tip` and `signature` in `resumed`, so the next one can compare, also while the check is off.
 
 **The gate cannot run.** A red quick gate at `receive` whose own first program is not found (sh exit 127 "not found",
 cmd.exe "is not recognized" or 9009, PowerShell "The term ... is not recognized", spawn ENOENT) is run once more on the

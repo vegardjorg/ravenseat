@@ -131,9 +131,12 @@ function slowWriteGuard(config: object | null, timeLog?: string, head?: string):
   });
 }
 
+/** SEC-EASE-3 (owner 17.12): the shipped default is allow, so the fail-closed cases pin block. */
+const BLOCK = { guards: { onHookFailure: 'block' } };
+
 describe('the write guard on a slow path', () => {
-  it('denies with the reason and how to retry (guards.onHookFailure block, the default)', async () => {
-    const r = await slowWriteGuard(null);
+  it('denies with the reason and how to retry (guards.onHookFailure block)', async () => {
+    const r = await slowWriteGuard(BLOCK);
     expect(r.code).toBe(0);
     const answer = JSON.parse(r.out).hookSpecificOutput;
     expect(answer.permissionDecision).toBe('deny');
@@ -148,7 +151,7 @@ describe('the write guard on a slow path', () => {
     // A fake secret built at run time, in the half payload: it must never reach the row.
     const secret = ['tok', 'en', '-', 'x'.repeat(6), '9'].join('');
     const head = `{"agent_type":"track","tool_name":"Write","tool_input":{"file_path":"/x/${secret}.env","content":"${secret}"},`;
-    const r = await slowWriteGuard(null, log, head);
+    const r = await slowWriteGuard(BLOCK, log, head);
     expect(JSON.parse(r.out).hookSpecificOutput.permissionDecision).toBe('deny');
     const rows = fs.readFileSync(log, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
     expect(rows).toHaveLength(1);
@@ -163,7 +166,7 @@ describe('the write guard on a slow path', () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ravenseat-wg-log-'));
     temporary.push(dir);
     // The log path is a folder: the append fails, the block must stand.
-    const r = await slowWriteGuard(null, dir);
+    const r = await slowWriteGuard(BLOCK, dir);
     expect(r.code).toBe(0);
     expect(JSON.parse(r.out).hookSpecificOutput.permissionDecision).toBe('deny');
   }, 30000);

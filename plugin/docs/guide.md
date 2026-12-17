@@ -577,7 +577,7 @@ the main session is asked, a queue agent is denied.
 
 Known gaps in the secret scan: it finds known patterns, not every secret, and it fails open on an internal error inside
 the hook (the push guard still denies a forced push, a branch delete and `--mirror` then). If the guard process itself
-crashes or times out, the call is blocked instead (`guards.onHookFailure`). A scan that does not finish (a diff over 2 MB, a git call over 3 seconds) asks instead of passing. Queue agents
+crashes or times out, the call goes ahead by default in a vendored install (`guards.onHookFailure` allow; `block` refuses it, and the plugin's own hooks file always blocks). A scan that does not finish (a diff over 2 MB, a git call over 3 seconds) asks instead of passing. Queue agents
 cannot push at all, so these gaps only apply to your own pushes from the main session.
 
 A focus marker (`.only(`, `fit(`, `fdescribe(`) added to a test file stops the merge (`--allow-focus` overrides, logged), since the other tests never ran. Deleted tests, skip markers and a test file left with no assertions do not stop a merge: a skip can be intended. `ravenseat receive` prints a `WARN test

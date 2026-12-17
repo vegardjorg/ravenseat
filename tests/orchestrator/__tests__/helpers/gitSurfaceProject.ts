@@ -75,8 +75,13 @@ export function project(config: Record<string, unknown> = { gates: { quick: [OK_
     path.join(folder, 'queue.json'),
     JSON.stringify({ created: task.started, limits: {}, next_migr: 3600, resolved: [], tasks: [task] }),
   );
+  // SEC-EASE-3 (owner 17.12): the shipped default is warn, so the full-mode stop cases pin stop (a test's own value
+  // still wins; a lite config keeps no value, to test what lite gives on its own).
   const setConfig = (c: Record<string, unknown>) =>
-    fs.writeFileSync(env.QUEUE_CONFIG as string, JSON.stringify({ baseBranch: 'develop', maxFixRounds: 3, ...c }));
+    fs.writeFileSync(
+      env.QUEUE_CONFIG as string,
+      JSON.stringify({ baseBranch: 'develop', maxFixRounds: 3, ...(c.mode === 'lite' ? {} : { gitSurface: 'stop' }), ...c }),
+    );
   setConfig(config);
   fs.mkdirSync(path.join(scratch, 'A'), { recursive: true });
   fs.writeFileSync(path.join(scratch, 'A', 'track-result.md'), `${RES}\n`);

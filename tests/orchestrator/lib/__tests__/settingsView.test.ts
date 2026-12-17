@@ -536,21 +536,23 @@ describe('detailLines: one setting in full (M1)', () => {
   const detail = (key: string, o: { own?: object; queue?: object } = {}) =>
     SV.detailLines(key, { config: KK.resolveOwn(configFor(o.own ?? {}), o.own ?? {}), queue: o.queue ?? { tasks: [] }, own: o.own ?? {}, cli: 'ravenseat' });
 
+  // SEC-EASE-3: dependencyFiles is the example row, since gitSurface loses its default per mode with the SEC-EASE-3 WIRE lines.
   it('a choice row with a default per mode: title, group, level, value and source, both defaults, values, texts, command', () => {
-    const r = R.rowFor('gitSurface');
-    const text = detail('gitSurface', { own: { mode: 'lite' } }).join('\n');
-    expect(text.split('\n')[0]).toBe(`${r.title} (gitSurface)`);
+    const r = R.rowFor('dependencyFiles');
+    const text = detail('dependencyFiles', { own: { mode: 'lite' } }).join('\n');
+    expect(text.split('\n')[0]).toBe(`${r.title} (dependencyFiles)`);
     expect(text).toContain('Group: File and read guards. Level: Advanced.');
     expect(text).toContain('Now: warn (the lite default).');
     expect(text).toContain('Default: warn in lite, stop in full.');
-    expect(text).toContain('Values: stop, warn or off.');
+    expect(text).toContain('Values: stop or warn.');
     expect(text).toContain(r.explanation);
     expect(text).toContain(`Protects against: ${r.protects}`);
-    expect(text).toContain('Weakens a guard: off');
+    // In lite, warn is the default already: no value is weaker, so the row gives the general line.
+    expect(text).toContain('Weakens a guard: a value that gives less than the default');
     expect(text).toContain(`Why not: ${r.whyNot}`);
     expect(text).toContain(`What changes: ${r.changes}`);
     expect(text).toContain('Saved for the project (queue.config.json, remember to commit).');
-    expect(text).toContain('Change it: ravenseat settings set gitSurface <stop|warn|off>');
+    expect(text).toContain('Change it: ravenseat settings set dependencyFiles <stop|warn>');
     expect(text).not.toMatch(/[\u2013\u2014]/);
   });
 

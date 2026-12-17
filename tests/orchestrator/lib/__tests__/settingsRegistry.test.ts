@@ -602,10 +602,10 @@ describe('the weakening rows from the design', () => {
     expect(fs.readFileSync(path.resolve(__dirname, '..', '..', '..', '..', 'plugin', 'scripts', 'orchestrator', 'cli', 'kickstart.mjs'), 'utf8')).not.toContain('guardWeakening');
   });
 
-  it('lite softens gitSurface and dependencyFiles by default (defaultByMode follows config())', () => {
-    for (const key of ['gitSurface', 'dependencyFiles']) {
-      expect(ROWS.find((x) => x.key === key)?.defaultByMode, key).toEqual({ lite: 'warn', full: 'stop' });
-    }
+  // SEC-EASE-3: the gitSurface line changes to toBeNull() with the WIRE line that removes its defaultByMode.
+  it('lite softens dependencyFiles by default (defaultByMode follows config()); the gitSurface row follows its own default', () => {
+    expect(ROWS.find((x) => x.key === 'dependencyFiles')?.defaultByMode).toEqual({ lite: 'warn', full: 'stop' });
+    expect(ROWS.find((x) => x.key === 'gitSurface')?.defaultByMode).toEqual({ lite: 'warn', full: 'stop' });
   });
 });
 
