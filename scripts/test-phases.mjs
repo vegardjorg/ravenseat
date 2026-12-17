@@ -476,7 +476,7 @@ async function main(argv) {
   if (argv.length === 1 && argv[0] === '--guards') {
     const g = runGuards();
     if (g !== 0) return g;
-    return runSteps(guardExtraSteps({ changed: changedFiles() }), { run: (s) => spawnSync(process.execPath, s.args, { cwd: ROOT, stdio: 'inherit' }).status ?? 1 });
+    return runSteps(guardExtraSteps({ changed: guardCodeFilesChanged() }), { run: (s) => spawnSync(process.execPath, s.args, { cwd: ROOT, stdio: 'inherit' }).status ?? 1 });
   }
   if (argv.length) return plainVitest(argv);
   const live = startLiveLog();
@@ -588,9 +588,12 @@ export function runSteps(steps, { run, now = Date.now, say = console.log }) {
 /**
  * The files this checkout changed for the repo guards: the commits since the base (origin/main, else main) and what is
  * not committed yet, repo-relative. Fail open: [] (precheck-guards then runs only its repo-wide e2eFiles ratchet).
+ * Its own name (cicd-RV59): the other changed-file helpers (cli/planCheck.mjs, gates.mjs, lib/conflictPredict.js,
+ * test-changed.mjs) differ in base, filter and error shape (a log since a date, the configured base with a fork point and
+ * an error object, rename status), and this one is code files only under a command line cap, so it is not shared.
  */
 const CODE_FILE = /\.(ts|mts|cts|js|mjs|cjs)$/;
-function changedFiles() {
+function guardCodeFilesChanged() {
   const git = (args) => spawnSync('git', args, { cwd: ROOT, encoding: 'utf8', timeout: 10000, windowsHide: true });
   const base = ['origin/main', 'main'].find((b) => git(['rev-parse', '-q', '--verify', `${b}^{commit}`]).status === 0);
   const out = new Set();

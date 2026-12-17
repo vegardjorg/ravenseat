@@ -1720,6 +1720,8 @@ describe('AUTO-MERGE-ONE-1: the pure rules of the auto merge of one', () => {
     expect(run(clean('A', { wiring: [{ status: 'open' }] }))).toMatch(/1 open wiring item/);
     expect(run(clean('A', { parked: { at: 'x', reason: 'owner' } }))).toMatch(/merge hold/);
     expect(run(clean('A', { class: 'D+' }))).toMatch(/D\+/);
+    // example-RV34 L2: the branch moved to a new tip after the pulse; the green proof (gate_check.tip) is for the old one.
+    expect(run(clean('A'), { facts: [cand(clean('A'), { tip: 'd'.repeat(40) })] })).toMatch(/^A no longer passes the auto merge guards: no green quick gate proof on its tip/);
     // No facts for a run of one: fail closed. A batch run (no one-mark) is not asked for them.
     expect(run(clean('A'), { facts: null })).toMatch(/could not be read again for A/);
     expect(BM.autoRunRefusal({ ids: ['A'], threshold: 3, known: ['A'], ready: ['A'], memory: { key: memory.key }, base: BASE })).toBeNull();
@@ -1844,6 +1846,9 @@ describe('AUTO-BATCH: pulse-check starts the batch merge itself (temp repos, the
   });
 
   // KS-S35 (autonomi-RV2 gap L2): MERGE-HOLD-1, `pause --merges` on the queue: the pulse merges nothing by itself.
+  // What it locks (example-RV34 L1): the pulse's own hold check (cli/pulseCheck.mjs autoBatchStep, L.mergeHoldOf); without
+  // it the pulse would print AUTO MERGE started (merge itself would then exit 15, so the status alone proves nothing).
+  // The run of one's re-check (autoRunRefusal) is locked by the pure test above, not here.
   it('AUTO-MERGE-ONE-1: under a merge hold (pause --merges) one clean task under autonomy safe is not merged by the pulse', async () => {
     const held = autoProject(3);
     const cfgFile = path.join(held.folder, 'queue.config.json');

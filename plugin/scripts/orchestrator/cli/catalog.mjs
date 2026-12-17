@@ -568,12 +568,16 @@ export function writeProposal({ title, invariant, paths, supersedes = null, plan
  * The draft of a design choice from the owner's stored answer to `sp` (roadmap 0z Z-A, lib/catalog.js answerDraft):
  * the question's text, the answer in `resolutions`, and the tasks that wait on the question. Throws when there is no
  * answer to keep. `over` replaces fields (the flags of `catalog propose --from-answer`).
+ * ARCHIVE-READERS-1: the question and its answer are read with the archived ones (lib/queueArchive.js
+ * withArchivedQuestions, `folder` the data folder), so an answer the archive pass moved is still found; the queue's own
+ * copy wins.
  */
-export function draftFromAnswer(queue, sp, over = {}) {
-  const answer = queue.resolutions?.[sp]?.answer;
+export function draftFromAnswer(queue, sp, over = {}, { folder = FOLDER } = {}) {
+  const archived = require('./lib/queueArchive.js').withArchivedQuestions(queue, folder);
+  const answer = archived.resolutions?.[sp]?.answer;
   if (answer == null || !String(answer).trim()) throw new Error(`${sp} has no stored answer to keep (${CLI} resolve ${sp} --answer "..." first)`);
   const tasks = (queue.tasks ?? []).filter((t) => (t.waiting_on ?? []).includes(sp));
-  const d = C().answerDraft({ sp, question: queue.question?.[sp] ?? null, answer, tasks });
+  const d = C().answerDraft({ sp, question: archived.question?.[sp] ?? null, answer, tasks });
   for (const [k, v] of Object.entries(over)) if (v != null && !(Array.isArray(v) && !v.length)) d[k] = v;
   return d;
 }

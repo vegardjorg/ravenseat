@@ -114,6 +114,9 @@ describe('ravenseat gate', () => {
     for (const x of ['a', 'b', 'c']) p.run('gate', x);
     p.archive({ 'GATE-1': 'done', 'GATE-2': 'cancelled', 'GATE-3': 'cancelled' });
     expect(p.run('gate', 'a').all).toContain('GATE-1 already covers "a"');
+    // The GATE-4 id is a guard against id reuse, not a check of ARCHIVE-GATE-1: nextId already read the keys of
+    // queue.archived before it (cicd-RV58). The "already covers" line above and the cancelled test are the ones that
+    // fail with cli/gate.mjs back on queue.tasks alone.
     const r = p.run('gate', 'd');
     expect(r.all).toContain('GATE-4 proposed');
     expect(p.tasks().map((o) => o.id)).toEqual(['GATE-4']);
@@ -136,6 +139,17 @@ describe('ravenseat gate', () => {
     const p = project();
     p.run('gate', 'a missing check');
     expect(JSON.parse(p.run('kickstart', '--json').all).knownBugs).toMatchObject({ mode: 'propose', proposed: 1, open: 1 });
+  });
+  // ARCHIVE-GATE-1 review r3 M1: checks.mjs makeReport reads the gate tasks with the archive; with queue.tasks alone
+  // the archived done task would drop out and knownBugs.done would be 0.
+  it('ARCHIVE-GATE-1: checks --json still counts a done gate task that moved to the archive', () => {
+    const p = project();
+    p.run('gate', 'a missing check');
+    p.archive({ 'GATE-1': 'done' });
+    expect(p.tasks()).toEqual([]);
+    const r = p.run('checks', '--json');
+    expect(r.code, r.all).toBe(0);
+    expect(JSON.parse(r.all).knownBugs).toMatchObject({ mode: 'propose', done: 1 });
   });
 });
 

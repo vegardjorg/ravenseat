@@ -347,6 +347,71 @@ describe('ARCHIVE-RUN-1: resolved questions and their resolutions move to the ar
   });
 });
 
+// ARCHIVE-READERS-1: every reader of queue.resolutions, through the queue its caller hands it (withArchive or
+// withArchivedQuestions), gives the same answer after the pass that moved the answered question as before it.
+describe('ARCHIVE-READERS-1: readers of queue.resolutions still see an archived answer', () => {
+  const answered = (time: string) => ({ time, answer: 'Keep the lock in lib/', by: 'owner', logged: true });
+  /** A done task D that waited on OLDQ (answered 9 days ago) and the fix-round cap question of D; nothing open. */
+  const live = () =>
+    queueOf([task('D', { waiting_on: ['OLDQ'], started: ago(12), done: ago(8) })], {
+      question: { OLDQ: { type: 'question', text: 'Where does the lock live?', added_at: ago(10) }, 'D.fixcap2': { type: 'question', text: 'One more round?', added_at: ago(11) } },
+      resolutions: { OLDQ: answered(ago(9)), 'D.fixcap2': answered(ago(10.5)) },
+      resolved: ['OLDQ', 'D.fixcap2'],
+    });
+  /** The same queue after the archive pass (both questions and D moved). */
+  const archived = () => {
+    const q: any = live();
+    const r = QA.archiveDone(q, { folder, days: 1, now: NOW });
+    expect(r.questions.sort()).toEqual(['D.fixcap2', 'OLDQ']);
+    expect(q.resolutions).toEqual({}); // queue.json alone forgets the answers
+    return q;
+  };
+  /* eslint-disable @typescript-eslint/no-require-imports, @typescript-eslint/no-explicit-any */
+  const ES = require('../../../../plugin/scripts/orchestrator/lib/eventStatistics.js') as any;
+  const HIST = require('../../../../plugin/scripts/orchestrator/lib/taskHistory.js') as any;
+  /* eslint-enable @typescript-eslint/no-require-imports, @typescript-eslint/no-explicit-any */
+
+  it('queueStatistics responseTimesOf (statistics, schedule): the same answer times over withArchive', () => {
+    const before = S.responseTimesOf(live());
+    expect(before).toHaveLength(2);
+    const q = archived();
+    expect(S.responseTimesOf(q)).toEqual([]);
+    expect(S.responseTimesOf(QA.withArchive(q, folder))).toEqual(before);
+    // withArchivedQuestions alone is not enough here: the wait counts from the first task waiting on the question, and
+    // D moved too (so a statistics caller reads withArchive, as queue-board/data/statistics.mjs does).
+    expect(S.responseTimesOf(QA.withArchivedQuestions(q, folder))).not.toEqual(before);
+  });
+
+  it('eventStatistics ownerActionTimes and ownerTouched (the autonomy figures): the same over withArchive', () => {
+    const before = ES.ownerActionTimes(live());
+    expect(before).toHaveLength(2);
+    const q = archived();
+    expect(ES.ownerActionTimes(q)).toEqual([]);
+    const view = QA.withArchive(q, folder);
+    expect(ES.ownerActionTimes(view)).toEqual(before);
+    const d = view.tasks.find((o: any) => o.id === 'D');
+    expect(ES.ownerTouched(task('D', { waiting_on: ['OLDQ'], started: ago(12), done: ago(8) }), live())).toBe(true);
+    expect(ES.ownerTouched(d, view)).toBe(true);
+  });
+
+  it('taskHistory (info --history, the board card): the answered step is still there over withArchive', () => {
+    const steps = (q: any) => HIST.taskHistory({ task: q.tasks.find((o: any) => o.id === 'D'), queue: q, now: NOW }).steps.filter((s: any) => s.kind === 'answered' || s.kind === 'question');
+    const before = steps(live());
+    expect(before.map((s: any) => s.kind).sort()).toEqual(['answered', 'answered', 'question', 'question']);
+    expect(steps(QA.withArchive(archived(), folder))).toEqual(before);
+  });
+
+  it('catalog propose --from-answer (cli/catalog.mjs draftFromAnswer): the archived answer is still the draft', async () => {
+    const { draftFromAnswer } = await import('../../../../plugin/scripts/orchestrator/cli/catalog.mjs');
+    const before = draftFromAnswer(live(), 'OLDQ', {}, { folder });
+    expect(JSON.stringify(before)).toContain('Keep the lock in lib/');
+    const q = archived();
+    expect(draftFromAnswer(q, 'OLDQ', {}, { folder })).toEqual(before);
+    // Without the archive folder the answer is gone, as it was before this change.
+    expect(() => draftFromAnswer(q, 'OLDQ', {}, { folder: null })).toThrow(/has no stored answer/);
+  });
+});
+
 describe('reading archived tasks', () => {
   it('lookup finds an archived task by id, read-only (a copy); withArchive marks them archived and adds them last', () => {
     const q = queueOf([task('OLD'), task('OPEN', { status: 'waiting', done: undefined })]);
