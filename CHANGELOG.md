@@ -19,6 +19,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 
 ### Added
 - A read-only Safety options page on the board lists every guard setting, also the hidden ones, with what it guards, its value now, its default and the command that changes it; Settings links to it.
+- `ravenseat setup --upgrade` brings settings, permissions and project copies up to date in one idempotent run and stops in a session still on the old version; the status line no longer names a plugin version, `ravenseat update` prints the two exact steps, and the setup skill asks one question.
 
 ## 0.32.0 (2026-12-17)
 
