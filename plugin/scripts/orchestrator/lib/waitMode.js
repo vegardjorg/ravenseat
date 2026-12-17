@@ -525,6 +525,15 @@ function staleLine(x) {
 }
 
 /**
+ * general-RV2 (review AUD-B2-2 security#1 L1): the line a stopRun result `{ survived }` gets (the runner outlived the
+ * kill: no done file, its key stays held), or null for every other result. The callers print it, so a survivor is said.
+ */
+function survivedLine(r, id) {
+  if (!r?.survived) return null;
+  return `NOT STOPPED: run ${id} (pid ${r.pid}) outlived the stop; its key stays held until it ends. Stop pid ${r.pid} yourself if it hangs.`;
+}
+
+/**
  * Removes finished (or lost) runs older than KEEP_MS. Housekeeping: errors are ignored. GL-2: at most once per
  * SWEEP_EVERY_MS (the marker's mtime), so a start does not read and stat the whole folder each time. True when it swept.
  */
@@ -847,6 +856,7 @@ async function mainWait({ o, folder, blockSec, background, say, what, untilDone,
   for (const x of staleRuns({ folder, command: o.command, args: o.args, keyCwd: runCwd, tips, sha, linked })) {
     const r = stopRun({ folder, id: x.id, reason: `superseded: tip is now ${x.now}` });
     if (r.stopped) await say(staleLine(x));
+    else if (r.survived) await say(survivedLine(r, x.id));
   }
   const run = startOrAttach({ folder, command: o.command, args: o.args, key, what, childArgv: o.childArgv, cwd: o.cwd, hardSec: o.setup.hardSec, env: guardEnv(o), extra });
   if (run.attached)
@@ -920,6 +930,7 @@ module.exports = {
   stopRun,
   staleRuns,
   staleLine,
+  survivedLine,
   sweep,
   startOrAttach,
   waitFor,

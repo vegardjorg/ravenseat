@@ -53,6 +53,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - A task whose agent died no longer keeps a slot after `set waiting|done|cancelled`, fix tasks respect the free-disk floor, `fill --ids A,A` starts A once, and `resume --new-agent` after an unreachable continue no longer asks a false plateau question.
 - The pulse no longer reports a failed silent resume as fixed, catches a first start whose branch was never made, treats a track holding the evidence lock as waiting for the gate, and never prints GONE and FIXED for one task.
 - An owner grant of a protected file no longer asks a second time in a dialog when the owner's chat line, quoted in --owner-said, names the task id and every granted file.
+- `ravenseat merge` now stops on a flag it does not know instead of merging anyway, and `merge <id> --dry` prints what the merge would do without merging.
 
 ### Hardened
 - Add and edit refuse a dependency on a parked task (or a chain to one) unless --reason says why, the fill diagnosis names such waits as blockers, and park lists the tasks that now wait on it.
