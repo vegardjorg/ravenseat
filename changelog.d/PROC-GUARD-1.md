@@ -1,0 +1,1 @@
+Hardened: tasks that own guard files get the threat model and security self-check in their mission, add warns when such a task has no "must never" criterion, and their targeted pick includes the red-team tests that import the changed guard.
