@@ -760,4 +760,29 @@ describe('after a fix round (IN-10 #45, #41)', () => {
       { key: 'reviewer#1:M1', ref: 'tip2', note: 'green delta review by reviewer (round 2)' },
     ]);
   });
+
+  it('AUD-B6-1: sharersGreen edge cases: a same-reviewer repeat, an unreadable also key, a sharer that never reports', () => {
+    const base = {
+      key: 'reviewer#1:M1', code: 'M1', severity: 'M', mark: 'mechanical', class: 'other', file: 'a.ts', line: 3,
+      text: 't', status: 'open', disposition: null, reviewer: 'reviewer', round: 1,
+    };
+    const fix = (t: string) => ({ reason: 'fix', time: t });
+    const task = (also: string[], resumed: object[]) => ({
+      id: 'A',
+      review_items: [{ ...base, also }],
+      resumed,
+      review_sha: 'tip',
+      review_at: '2026-11-16T12:00:00.000Z',
+    });
+    const green = { type: 'reviewer', time: '2026-11-16T12:30:00.000Z', report: RES.reportFindings('FINDINGS H=0 M=0 L=0') };
+    // (a) The repeat key reviewer#2:M1: a green round 2 is not after it, a green round 3 is.
+    const r2 = task(['reviewer#2:M1'], [fix('2026-11-16T10:00:00.000Z')]);
+    expect(R.greenDeltaCloses(r2, [green])).toEqual([]);
+    const r3 = task(['reviewer#2:M1'], [fix('2026-11-16T10:00:00.000Z'), fix('2026-11-16T11:00:00.000Z')]);
+    expect(R.greenDeltaCloses(r3, [green]).map((c: { key: string }) => c.key)).toEqual(['reviewer#1:M1']);
+    // (b) An also key that cannot be read holds the item open.
+    expect(R.greenDeltaCloses(task(['not a key'], [fix('2026-11-16T10:00:00.000Z')]), [green])).toEqual([]);
+    // (c) A sharer that never reports again: the item stays open.
+    expect(R.greenDeltaCloses(task(['reviewer-gap#1:M1'], [fix('2026-11-16T10:00:00.000Z')]), [green])).toEqual([]);
+  });
 });

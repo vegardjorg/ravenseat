@@ -124,10 +124,17 @@ const NO_FILE_OPEN_LINE =
 /** AUD-B6-1: the heading appended to a copied findings file for the open H/M items it does not name. */
 const OPEN_NOT_NAMED_LINE = 'Also open on the task (not named above): verify each is fixed.';
 
-/** Does the findings text name item `x` by its key or one of its `also` keys (case-insensitive)? */
+/**
+ * Does the findings text name item `x` by its key or one of its `also` keys (case-insensitive, whole key only:
+ * `gap#5:H1` is not named by `gap#5:H10` or `xgap#5:H1`)?
+ */
 function namesItem(content, x) {
-  const t = String(content).toLowerCase();
-  return [x.key, ...(x.also ?? [])].some((k) => k && t.includes(String(k).toLowerCase()));
+  const t = String(content);
+  return [x.key, ...(x.also ?? [])].some((k) => {
+    if (!k) return false;
+    const esc = String(k).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    return new RegExp(`(?<![A-Za-z0-9_-])${esc}(?![A-Za-z0-9_])`, 'i').test(t);
+  });
 }
 
 /**
