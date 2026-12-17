@@ -93,8 +93,8 @@ function missionAddendum(ctx = {}) {
         '  or name it in the report.',
         ...wrap(
           `- The push guard also denies every \`git push\` and every queue command except \`${allowedQueueCommands().join(', ')}\`` +
-            ' (no `merge`, `set`, other `edit`, `approve`, `resolve`, `undo`, `--allow-guard`, `--force` or `--by owner`). Ownership is' +
-            ' fixed; `--add-files` adds a free file.',
+            ' (no `merge`, `set`, other `edit`, `approve`, `resolve`, `undo`, `--allow-guard`, `--force` or `--by owner`).' +
+            ' `--add-files` adds only a free file.',
         ),
       ].join('\n'),
       // Decide or ask: how a question that blocks the whole track reaches the orchestrator.
