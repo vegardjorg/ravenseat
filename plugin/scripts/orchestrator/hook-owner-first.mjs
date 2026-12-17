@@ -4,8 +4,8 @@
 // merge, receive, resume, approve, triage, batch pack, wait) or the start of a track, reviewer or triage agent is
 // denied while a message from the owner has no answer (lib/ownerPending.js reads the transcript tail). Owner 11.12:
 // the queue ran on for 20 minutes while the owner's questions waited; a rule in the instructions was not enough.
-// OWNER-FIRST-SOFT-1 (owner 17.12, design B): only owner-affecting steps (resolve, approve, decide, add, cancel, park,
-// set, settings, push) wait; routine steps run with a note to answer first; a stop word in the message holds them all.
+// OWNER-FIRST-SOFT-1 (owner 17.12, design B), LOCK-GUARD-1 (owner 17.12): only a push waits; every other queue step
+// runs with a note to answer first, and a stop word in the message adds a line to the note (never a hold).
 //
 // Only the main session (no agent_id in the payload) and only in a project with queue.config.json. Fails OPEN: a
 // missing or unreadable transcript, a bad payload or any error gives no decision. Off with
@@ -144,15 +144,18 @@ function readTail(file) {
 }
 
 // OWNER-FIRST-SOFT-1 (owner 17.12, design B; before it a fast owner message kept the queue from starting work, only 1
-// of 4 tracks ran): only the steps the owner's message can change wait for the answer. Owner-affecting steps record an
-// owner decision or change what the owner set: resolve, approve, decide, add, cancel, park, set, settings set|unset|reset
-// and a push. Routine steps already decided (lib/clients/claude/ownerPending.js isQueueStep: fill, start, merge incl.
+// of 4 tracks ran): only the steps the owner's message can change wait for the answer. LOCK-GUARD-1: of those only a
+// push still waits; resolve, approve, decide, add, cancel, park, set and settings set|unset|reset run with the note.
+// Routine steps already decided (lib/clients/claude/ownerPending.js isQueueStep: fill, start, merge incl.
 // --resume, receive, resume, triage, batch pack, wait; plus wiring, review-item, pulse-check and the Agent start of a
 // track, reviewer or triage) run with a note. Reads (show, info, ...) are no step, as before.
+// LOCK-GUARD-1 (owner 17.12, "Its not a bank, its git, rollback a click away"): only a push still waits for the answer.
+// The owner-affecting steps (resolve, approve, decide, add, cancel, park, set, settings) run with the same note as the
+// routine steps; the model reads the message and judges. They stay named here so the note can say which kind ran.
 const QUEUE_CMD = String.raw`\b(?:ravenseat(?:\.mjs)?|queue\.mjs)["']?\s+`;
-// PUSH-FRICTION-1 (P0-3): the word ends at no hyphen either, so `ravenseat push-check` (a read) is no hard step; there is
-// no `ravenseat push` command, so a push is only GIT_PUSH below.
-const HARD_STEP = new RegExp(`${QUEUE_CMD}(resolve|approve|decide|add|cancel|park|set|settings\\s+(?:set|unset|reset))(?![-\\w])`);
+// PUSH-FRICTION-1 (P0-3): the word ends at no hyphen either, so `ravenseat push-check` (a read) is no step; there is no
+// `ravenseat push` command, so the one hard step is GIT_PUSH below.
+const OWNER_STEP = new RegExp(`${QUEUE_CMD}(resolve|approve|decide|add|cancel|park|set|settings\\s+(?:set|unset|reset))(?![-\\w])`);
 const GIT_PUSH = /\bgit\s+push\b/;
 const ROUTINE_EXTRA = new RegExp(`${QUEUE_CMD}(wiring|review-item|pulse-check)\\b`);
 
@@ -165,17 +168,19 @@ const ROUTINE_EXTRA = new RegExp(`${QUEUE_CMD}(wiring|review-item|pulse-check)\\
  */
 export function stepOf(command, isQueueStep) {
   const line = String(command || '');
-  const hard = HARD_STEP.exec(line);
-  if (hard) return { name: hard[1].replace(/\s+/g, ' '), hard: true };
   if (GIT_PUSH.test(line)) return { name: 'push', hard: true };
+  const owner = OWNER_STEP.exec(line);
+  if (owner) return { name: owner[1].replace(/\s+/g, ' '), hard: false };
   const routine = isQueueStep(line);
-  if (routine) return { name: routine, hard: routine === 'approve' };
+  if (routine) return { name: routine, hard: false };
   const extra = ROUTINE_EXTRA.exec(line);
   return extra ? { name: extra[1], hard: false } : null;
 }
 
-// A stop, wait or pause word in the waiting owner message holds every step (owner 17.12). Whole words only, so
-// "threshold" or "venter" do not count; a false hit holds the step, as every step was held before.
+// A stop, wait or pause word in the waiting owner message (owner 17.12). Whole words only, so "threshold" or "venter"
+// do not count. LOCK-GUARD-1 (owner 17.12: "Wait 7 minutes.... Start a reviewer" held the reviewer): a stop word no
+// longer holds anything in code; it adds a line to the note that tells the model to read the message and judge.
+// The list content is KS-S40's (language words); this track only changed what a hit does.
 const STOP_WORD =
   /(?:^|[^\p{L}\p{N}])(stopp?(?:et|ed)?|wait|vent|paused?|hold(?:\s+igjen)?|ikke\s+start|don['’]?t\s+start|do\s+not\s+start)(?=$|[^\p{L}\p{N}])/iu;
 
@@ -185,19 +190,30 @@ export function stopWordIn(text) {
   return m ? m[1].toLowerCase().replace(/\s+/g, ' ') : null;
 }
 
-/** The first line of a refusal for a stop word. */
+/** The first line of a push hold when the waiting message also holds a stop word. */
 function stopLine(word) {
-  return `OWNER FIRST (stop word "${word}"): the waiting owner message says to stop or wait, so every queue step waits for the answer.`;
+  return `OWNER FIRST (stop word "${word}"): the waiting owner message says to stop or wait, and a push waits for the answer.`;
 }
 
-/** The note of a routine step: the step runs, and the owner's answer comes first in this message. */
-export function softNote(state, step) {
+/**
+ * LOCK-GUARD-1: the note's line for a stop word: never a hold, the model reads the whole message and judges ("Wait 7
+ * minutes.... Start a reviewer" asks for the reviewer now).
+ */
+export function stopNote(word) {
+  return (
+    `The message holds "${word}": read the whole message and judge whether this step is what the owner wants now; ` +
+    'if the owner asked to stop or wait for it, end the turn instead of running it.'
+  );
+}
+
+/** The note of a step let through: the step runs, and the owner's answer comes first in this message. */
+export function softNote(state, step, stop = null) {
   const flat = redacted(state.text).replace(/\s+/g, ' ').trim();
   const excerpt = flat.length > EXCERPT_CHARS ? `${flat.slice(0, EXCERPT_CHARS)}...` : flat;
   const who = state.waiting ? 'a queued owner message waits to be read' : `the owner wrote at ${state.at || 'time unknown'} and has no answer yet`;
   return (
-    `OWNER FIRST (note): ${who} ("${excerpt}"). ${step} runs, as a routine step already decided: answer the owner first in this message. ` +
-    'Resolve, approve, decide, add, cancel, park, set, settings and push wait for the answer, and a stop or wait word holds every step.' +
+    `OWNER FIRST (note): ${who} ("${excerpt}"). ${step} runs: answer the owner first in this message. ` +
+    `${stop ? `${stopNote(stop)} ` : ''}Only a push waits for the answer.` +
     // PUSH-FRICTION-1: an answer already written in this message is not in the transcript yet; it is not written twice.
     (state.waiting ? '' : ` ${require('./lib/clients/claude/ownerPending.js').SAME_MESSAGE_LINE}`)
   );
@@ -206,9 +222,21 @@ export function softNote(state, step) {
 /** The notes of routine steps let through, per payload (the push guard reads it after ownerFirstDeny, same object). */
 const NOTES = new WeakMap();
 
-/** OWNER-FIRST-SOFT-1: the note for a payload ownerFirstDeny let through as a routine step, or null. */
+/**
+ * OWNER-FIRST-SOFT-1: the note for a payload ownerFirstDeny let through as a routine step, or null. LOCK-GUARD-1: plus
+ * the owner line notes the push guard's owner call check left in this process (lib/approvalAsk.js takeOwnerLineNotes:
+ * a stale or spent line that passed, an --owner-said taken from the newest line), read once.
+ */
 export function ownerFirstNote(p) {
-  return (p && typeof p === 'object' && NOTES.get(p)) || null;
+  const own = (p && typeof p === 'object' && NOTES.get(p)) || null;
+  let line = [];
+  try {
+    line = require('./lib/approvalAsk.js').takeOwnerLineNotes();
+  } catch {
+    line = []; // error-ignored: the step's own note stands
+  }
+  const all = [own, ...line].filter(Boolean);
+  return all.length ? all.join('\n') : null;
 }
 
 /**
@@ -244,8 +272,8 @@ function ownerFirstDecision(p) {
   const project = p.transcript || popup ? projectWithQueue(p.cwd) : null;
   if (!project) return null;
   const cfg = readConfig(project);
-  if (popup && ownerAway(project, cfg)) return { reason: AWAY_POPUP_REASON, rule: 'owner-popup' };
-  if (popup && !popupAllowed(cfg)) return { reason: POPUP_REASON, rule: 'owner-popup' };
+  if (popup && ownerAway(project, cfg)) return { reason: AWAY_POPUP_REASON, rule: 'owner-popup' }; // refusal: owner-popup-away
+  if (popup && !popupAllowed(cfg)) return { reason: POPUP_REASON, rule: 'owner-popup' }; // refusal: owner-popup
   if (!p.transcript || process.env.RAVENSEAT_OWNER_FIRST === 'off') return null;
   const { ownerPending, isQueueStep, isQueueAgent, ackReason, ackMode } = require('./lib/clients/claude/ownerPending.js');
   const input = p.tool.input || {};
@@ -258,18 +286,19 @@ function ownerFirstDecision(p) {
   if (!step && !ack) return null;
   const state = ownerPending(readTail(p.transcript));
   if (!state.pending) return null;
-  // OWNER-FIRST-SOFT-1 (owner 17.12, design B): an owner-affecting step waits for the answer, and so does every step
-  // while the waiting message holds a stop word. A routine step runs with a note to answer the owner first in this
-  // message. Any other tool call waits only for a receipt (OWNER-ACK), and only for a message that has come in: one
+  // OWNER-FIRST-SOFT-1 (owner 17.12, design B), LOCK-GUARD-1: a push waits for the answer; every other step runs with a
+  // note to answer the owner first in this message. Any other tool call waits only for a receipt (OWNER-ACK), and only for a message that has come in: one
   // still waiting in the input queue arrives after this tool call.
   // GUARD-LOG-2: the rule is the step held back as a word ("approve", "resolve", "push"), for the guard row.
+  // LOCK-GUARD-1: only a push (step.hard) is held; a stop word adds its line to the note (refusalRegistry.js
+  // owner-first-push is the one hold left here).
   if (step) {
     const stop = stopWordIn(state.text);
-    if (step.hard || stop) {
+    if (step.hard) {
       const reason = stop ? `${stopLine(stop)} ${stepReason(state, step.name)}` : stepReason(state, step.name);
-      return { reason, rule: require('./lib/guardLog.js').ownerFirstRule(step.name) };
+      return { reason, rule: require('./lib/guardLog.js').ownerFirstRule(step.name) }; // refusal: owner-first-push
     }
-    NOTES.set(p, softNote(state, step.name));
+    NOTES.set(p, softNote(state, step.name, stop));
     if (!ack) return null;
   }
   if (state.waiting) return null;
@@ -285,7 +314,11 @@ function ownerFirstDecision(p) {
     process.stderr.write(`hook-owner-first: cannot write the receipt mark in ${path.dirname(mark)}; OWNER-ACK lets the call through\n`);
     return null;
   }
-  return { reason: ackReason(state, p.tool.name), rule: 'owner-ack' };
+  // LOCK-GUARD-1 (owner 17.12): the receipt reminder is a note once per owner message, never a deny the next call
+  // must retry (a tick). The call runs.
+  const ackNote = ackReason(state, p.tool.name).replace(/^OWNER ACK:/, 'OWNER ACK (note, this call runs):').replace(', just repeat the call', '');
+  NOTES.set(p, [NOTES.get(p), ackNote].filter(Boolean).join(' '));
+  return null;
 }
 
 /** OWNERFIRST-NAME-1: how much of the waiting owner message the refusal quotes in its own line. */
@@ -343,7 +376,7 @@ function main(raw) {
   } catch {
     // error-ignored: the decision stands without its row
   }
-  process.stdout.write(JSON.stringify(H.deny('PreToolUse', d.reason)));
+  process.stdout.write(JSON.stringify(H.deny('PreToolUse', d.reason))); // refusal-emit: ownerFirstDeny's reason
 }
 
 /** The mark file of one transcript: which owner message OWNER-ACK has denied once already. */

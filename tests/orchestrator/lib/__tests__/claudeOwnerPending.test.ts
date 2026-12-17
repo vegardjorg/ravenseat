@@ -198,39 +198,47 @@ describe('hook-owner-first.mjs', () => {
   const run = (payload: object, env: NodeJS.ProcessEnv = {}) =>
     spawnSync(process.execPath, [HOOK], { input: JSON.stringify(payload), encoding: 'utf8', env: { ...cleanEnvNoGit(), ...env }, timeout: 30_000 });
 
-  it('denies approve while the owner waits, allows it after an answer, ignores subagents and other commands', () => {
+  // LOCK-GUARD-1 (owner 17.12, "Its not a bank, its git"): only a push waits for the answer; every other step and the
+  // OWNER-ACK receipt run with a note (additionalContext), never a deny.
+  const hso = (r: { stdout: string }) => JSON.parse(r.stdout).hookSpecificOutput;
+
+  it('denies a push while the owner waits, lets approve run with a note, ignores subagents; nothing after an answer', () => {
     fs.writeFileSync(tr, [said('2026-12-11T10:00:00Z', 'ok'), owner('2026-12-11T10:01:00Z', 'Hvorfor svarer du ikke?')].join('\n') + '\n');
-    const p = { cwd: dir, transcript_path: tr, tool_name: 'Bash', tool_input: { command: 'ravenseat approve A-1' } };
-    const r = run(p);
+    const push = { cwd: dir, transcript_path: tr, tool_name: 'Bash', tool_input: { command: 'git push origin main' } };
+    const r = run(push);
     expect(r.status).toBe(0);
-    const out = JSON.parse(r.stdout);
-    expect(out.hookSpecificOutput.permissionDecision).toBe('deny');
-    expect(out.hookSpecificOutput.permissionDecisionReason).toMatch(/OWNER FIRST.*Hvorfor svarer du ikke\?/);
-    expect(run({ ...p, agent_id: 'a1' }).stdout).toBe('');
-    // OWNER-ACK: another command waits for a receipt, not for the full answer.
-    expect(JSON.parse(run({ ...p, tool_input: { command: 'ravenseat show' } }).stdout).hookSpecificOutput.permissionDecisionReason).toMatch(/^OWNER ACK/);
+    expect(hso(r).permissionDecision).toBe('deny');
+    expect(hso(r).permissionDecisionReason).toMatch(/OWNER FIRST.*Hvorfor svarer du ikke\?/);
+    expect(run({ ...push, agent_id: 'a1' }).stdout).toBe('');
+    // approve runs with the OWNER FIRST note, and (ack on) the receipt note once for this message.
+    const approve = hso(run({ ...push, tool_input: { command: 'ravenseat approve A-1' } }));
+    expect(approve.permissionDecision).toBeUndefined();
+    expect(approve.additionalContext).toMatch(/^OWNER FIRST \(note\)/);
+    expect(approve.additionalContext).toContain('OWNER ACK (note, this call runs):');
+    // The receipt note came once: another command runs with nothing.
+    expect(run({ ...push, tool_input: { command: 'ravenseat show' } }).stdout).toBe('');
     // OWNER-FIRST-SOFT-1: a track start is routine: it runs, with the note to answer the owner first.
-    const start = JSON.parse(run({ ...p, tool_name: 'Agent', tool_input: { subagent_type: 'ravenseat:track' } }).stdout).hookSpecificOutput;
+    const start = hso(run({ ...push, tool_name: 'Agent', tool_input: { subagent_type: 'ravenseat:track' } }));
     expect(start.permissionDecision).toBeUndefined();
     expect(start.additionalContext).toMatch(/^OWNER FIRST \(note\).*answer the owner first in this message/);
     fs.appendFileSync(tr, said('2026-12-11T10:02:00Z', 'Svar: ...') + '\n');
-    expect(run(p).stdout).toBe('');
+    expect(run(push).stdout).toBe('');
   });
 
-  it('OWNER-ACK: any tool waits for one line of receipt after an owner message; a message still queued does not hold it', () => {
+  it('OWNER-ACK: any tool gets one receipt note after an owner message, never a deny; a message still queued gives none', () => {
     fs.writeFileSync(tr, [said('2026-12-11T10:00:00Z', 'ok'), owner('2026-12-11T10:01:10Z', 'Ser du dette?')].join('\n') + '\n');
     const read = { cwd: dir, transcript_path: tr, tool_name: 'Read', tool_input: { file_path: 'x' } };
-    const out = JSON.parse(run(read).stdout).hookSpecificOutput;
-    expect(out.permissionDecision).toBe('deny');
-    expect(out.permissionDecisionReason).toMatch(/OWNER ACK.*Ser du dette\?.*received/);
-    // FR-86: the receipt reaches the transcript only after PreToolUse, so the next call for the same message passes.
+    const out = hso(run(read));
+    expect(out.permissionDecision).toBeUndefined();
+    expect(out.additionalContext).toMatch(/OWNER ACK \(note, this call runs\):.*Ser du dette\?.*received/);
+    // FR-86: the receipt reaches the transcript only after PreToolUse; the note comes once per message.
     expect(run({ ...read, tool_name: 'Grep' }).stdout).toBe('');
     fs.appendFileSync(tr, said('2026-12-11T10:01:30Z', 'Mottatt, ser på det nå.') + '\n');
     expect(run(read).stdout).toBe('');
     const queued = JSON.stringify({ type: 'queue-operation', operation: 'enqueue', timestamp: new Date().toISOString(), content: 'ny melding' });
     fs.appendFileSync(tr, queued + '\n');
     expect(run(read).stdout).toBe('');
-    expect(JSON.parse(run({ ...read, tool_name: 'Bash', tool_input: { command: 'ravenseat approve A-1' } }).stdout).hookSpecificOutput.permissionDecisionReason).toMatch(/^OWNER FIRST/);
+    expect(hso(run({ ...read, tool_name: 'Bash', tool_input: { command: 'ravenseat approve A-1' } })).additionalContext).toMatch(/^OWNER FIRST \(note\)/);
   });
 
   it('U3: an unwritable temp folder fails open with one stderr line instead of denying every call', () => {
@@ -245,7 +253,7 @@ describe('hook-owner-first.mjs', () => {
     }
   });
 
-  it('Q-U1: OWNER-ACK is off without ownerQuestions.ack; OWNER-FIRST still holds queue steps', () => {
+  it('Q-U1: OWNER-ACK is off without ownerQuestions.ack; OWNER-FIRST still notes queue steps', () => {
     const other = fs.mkdtempSync(path.join(os.tmpdir(), 'owner-ack-off-'));
     fs.writeFileSync(path.join(other, 'queue.config.json'), '{}');
     fs.mkdirSync(path.join(other, 'scripts', '.queue'), { recursive: true });
@@ -254,12 +262,13 @@ describe('hook-owner-first.mjs', () => {
     fs.writeFileSync(t2, [said('2026-12-11T10:00:00Z', 'ok'), owner('2026-12-11T10:06:00Z', 'Hei')].join('\n') + '\n');
     expect(run({ cwd: other, transcript_path: t2, tool_name: 'Read', tool_input: { file_path: 'x' } }).stdout).toBe('');
     const fill = run({ cwd: other, transcript_path: t2, tool_name: 'Bash', tool_input: { command: 'ravenseat approve A-1' } });
-    expect(JSON.parse(fill.stdout).hookSpecificOutput.permissionDecisionReason).toMatch(/^OWNER FIRST/);
-    // RAVENSEAT_OWNER_ACK=on turns it on without the key.
-    expect(JSON.parse(run({ cwd: other, transcript_path: t2, tool_name: 'Grep', tool_input: {} }, { RAVENSEAT_OWNER_ACK: 'on' }).stdout).hookSpecificOutput.permissionDecisionReason).toMatch(/^OWNER ACK/);
+    expect(hso(fill).permissionDecision).toBeUndefined();
+    expect(hso(fill).additionalContext).toMatch(/^OWNER FIRST \(note\)/);
+    // RAVENSEAT_OWNER_ACK=on turns it on without the key (a note, LOCK-GUARD-1).
+    expect(hso(run({ cwd: other, transcript_path: t2, tool_name: 'Grep', tool_input: {} }, { RAVENSEAT_OWNER_ACK: 'on' })).additionalContext).toMatch(/^OWNER ACK \(note/);
   });
 
-  it('TOKEN-2: ack remind never denies a tool call (OWNER-FIRST still holds steps); ack strict denies as true does', () => {
+  it('TOKEN-2: ack remind gives no hook note (OWNER-FIRST still notes steps); ack strict gives the receipt note as true does', () => {
     const mk = (ack: unknown) => {
       const d = fs.mkdtempSync(path.join(os.tmpdir(), 'owner-ack-mode-'));
       fs.writeFileSync(path.join(d, 'queue.config.json'), JSON.stringify({ ownerQuestions: { ack } }));
@@ -272,11 +281,11 @@ describe('hook-owner-first.mjs', () => {
     const remind = mk('remind');
     for (const tool_name of ['Read', 'Grep', 'Edit']) expect(run({ ...remind, tool_name, tool_input: { file_path: 'x' } }).stdout, tool_name).toBe('');
     expect(run({ ...remind, tool_name: 'Bash', tool_input: { command: 'ravenseat show' } }).stdout).toBe('');
-    expect(JSON.parse(run({ ...remind, tool_name: 'Bash', tool_input: { command: 'ravenseat approve A-1' } }).stdout).hookSpecificOutput.permissionDecisionReason).toMatch(/^OWNER FIRST/);
+    expect(hso(run({ ...remind, tool_name: 'Bash', tool_input: { command: 'ravenseat approve A-1' } })).additionalContext).toMatch(/^OWNER FIRST \(note\)/);
     // RAVENSEAT_OWNER_ACK=strict overrides remind.
-    expect(JSON.parse(run({ ...remind, tool_name: 'Read', tool_input: { file_path: 'x' } }, { RAVENSEAT_OWNER_ACK: 'strict' }).stdout).hookSpecificOutput.permissionDecisionReason).toMatch(/^OWNER ACK/);
+    expect(hso(run({ ...remind, tool_name: 'Read', tool_input: { file_path: 'x' } }, { RAVENSEAT_OWNER_ACK: 'strict' })).additionalContext).toMatch(/^OWNER ACK \(note/);
     const strict = mk('strict');
-    expect(JSON.parse(run({ ...strict, tool_name: 'Read', tool_input: { file_path: 'x' } }).stdout).hookSpecificOutput.permissionDecisionReason).toMatch(/^OWNER ACK/);
+    expect(hso(run({ ...strict, tool_name: 'Read', tool_input: { file_path: 'x' } })).additionalContext).toMatch(/^OWNER ACK \(note/);
   });
 
   it('U3: a project with queue.config.json but no queue.json yet gets no decision', () => {
@@ -301,7 +310,7 @@ describe('hook-owner-first.mjs', () => {
     const t4 = path.join(main, 't.jsonl');
     fs.writeFileSync(t4, [said('2026-12-11T10:00:00Z', 'ok'), owner('2026-12-11T10:08:00Z', 'Vent')].join('\n') + '\n');
     const r = run({ cwd: wt, transcript_path: t4, tool_name: 'Bash', tool_input: { command: 'ravenseat fill' } });
-    expect(JSON.parse(r.stdout).hookSpecificOutput.permissionDecisionReason).toMatch(/^OWNER FIRST/);
+    expect(hso(r).additionalContext).toMatch(/^OWNER FIRST \(note\)/);
   });
 
   it('fails open on a missing transcript', () => {

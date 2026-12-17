@@ -41,11 +41,12 @@ describe('OWNER-LINE-LLM-1: refusal words are the orchestrator\'s reading, never
         withDir((dir) => {
           transcript(dir, [owner(line, 'u-1')]);
           expect(AA.overrideFinding(`${R} approve T-1 --by owner --owner-said "${line}"`, wired(dir, assent))).toBeNull();
-          // One use per call still holds.
-          expect(AA.overrideFinding(`${R} approve T-1 --by owner --owner-said "${line}"`, wired(dir, assent))?.decision).toBe('deny');
-          // A stale line still refuses, whatever it says.
+          // LOCK-GUARD-1 (owner 17.12): a fresh line has no one-use rule, so the same call runs again.
+          expect(AA.overrideFinding(`${R} approve T-1 --by owner --owner-said "${line}"`, wired(dir, assent))).toBeNull();
+          // LOCK-GUARD-1: a line that is no longer the newest runs with a note, never a deny or a dialog.
           transcript(dir, [owner(line, 'u-1'), owner('vent', 'u-2')]);
-          expect(AA.overrideFinding(`${R} approve T-2 --by owner --owner-said "${line}"`, wired(dir, assent))?.decision).toBe('deny');
+          AA.takeOwnerLineNotes();
+          expect(AA.overrideFinding(`${R} approve T-2 --by owner --owner-said "${line}"`, wired(dir, assent))?.decision ?? 'none').not.toMatch(/deny|ask/);
         });
       });
 

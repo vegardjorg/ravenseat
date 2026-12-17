@@ -99,16 +99,19 @@ describe('HOOK-MERGE-1: OWNER-FIRST / OWNER-ACK inside the push guard', () => {
     return { dir, tr };
   };
 
-  it('an owner-affecting queue step waits for the answer with the old message; a subagent and a plain line pass', () => {
+  it('only a push waits for the answer with the old message; approve, fill, a subagent and a plain line pass (LOCK-GUARD-1)', () => {
     const { dir, tr } = project({}, 'Hvorfor?', '2026-12-14T10:01:00Z');
-    // OWNER-FIRST-SOFT-1: fill is routine now (runs with a note); approve still waits.
-    const command = 'ravenseat approve A-1';
+    // LOCK-GUARD-1 (owner 17.12): only a push waits; approve and fill run with a note.
+    const command = 'git push origin main';
     const p = HK.read({ cwd: dir, transcript_path: tr, tool_name: 'Bash', tool_input: { command } });
-    const base = OP.denyReason(OP.ownerPending(fs.readFileSync(tr, 'utf8')), OP.isQueueStep(command));
+    const base = OP.denyReason(OP.ownerPending(fs.readFileSync(tr, 'utf8')), 'push');
     // OWNERFIRST-NAME-1: the waiting message's line goes before the default line, which stays last.
     const cut = base.length - OP.OWNER_FIRST_LINE.length;
     const want = `${base.slice(0, cut)}Waiting owner message (2026-12-14T10:01:00Z): "Hvorfor?"; answer it in text first, then rerun. ${OP.OWNER_FIRST_LINE}`;
-    expect(foldedDenies(p, shapeOpts)).toEqual([{ decision: 'deny', reason: want, rule: 'approve', guard: 'owner-first' }]);
+    expect(foldedDenies(p, shapeOpts)).toEqual([{ decision: 'deny', reason: want, rule: 'push', guard: 'owner-first' }]);
+    const approve = HK.read({ cwd: dir, transcript_path: tr, tool_name: 'Bash', tool_input: { command: 'ravenseat approve A-1' } });
+    expect(foldedDenies(approve, shapeOpts)).toEqual([]);
+    expect(ownerFirstNote(approve)).toMatch(/^OWNER FIRST \(note\)/);
     const fill = HK.read({ cwd: dir, transcript_path: tr, tool_name: 'Bash', tool_input: { command: 'ravenseat fill --scratchpad s' } });
     expect(foldedDenies(fill, shapeOpts)).toEqual([]);
     // OWNER-FIRST-SOFT-1 (review H1): the fold path leaves the note for this payload, read by the helper the push
@@ -120,24 +123,24 @@ describe('HOOK-MERGE-1: OWNER-FIRST / OWNER-ACK inside the push guard', () => {
     expect(foldedDenies(HK.read({ cwd: dir, transcript_path: tr, tool_name: 'Bash', tool_input: { command: 'git status' } }), shapeOpts)).toEqual([]);
   });
 
-  it('OWNER-ACK (on): the first call without a command (Monitor) gets the receipt deny once per owner message', () => {
+  // LOCK-GUARD-1 (owner 17.12): the OWNER-ACK receipt is a note once per owner message, never a deny the next call retries.
+  it('OWNER-ACK (on): the first call without a command (Monitor) runs with the receipt note once per owner message', () => {
     const { dir, tr } = project({ ownerQuestions: { ack: true } }, 'Ser du dette?', '2026-12-14T10:02:00Z');
     const p = HK.read({ cwd: dir, transcript_path: tr, tool_name: 'Monitor', tool_input: {} });
-    const first = foldedDenies(p, shapeOpts);
-    expect(first).toHaveLength(1);
-    expect(first[0].rule).toBe('owner-ack');
-    expect(first[0].reason).toBe(OP.ackReason(OP.ownerPending(fs.readFileSync(tr, 'utf8')), 'Monitor'));
     expect(foldedDenies(p, shapeOpts)).toEqual([]);
+    expect(ownerFirstNote(p)).toMatch(/^OWNER ACK \(note, this call runs\):/);
+    const again = HK.read({ cwd: dir, transcript_path: tr, tool_name: 'Monitor', tool_input: {} });
+    expect(foldedDenies(again, shapeOpts)).toEqual([]);
+    expect(ownerFirstNote(again)).toBeNull();
   });
 
-  it('OWNER-ACK (on), review M1: an Edit call gets the receipt deny while an owner message has come in, none while it is still queued', () => {
+  it('OWNER-ACK (on), review M1: an Edit call gets the receipt note while an owner message has come in, none while it is still queued', () => {
     // Times relative to now: a queued entry older than QUEUED_MAX_MS (10 min) no longer holds, so fixed dates went red.
     const ago = (min: number) => new Date(Date.now() - min * 60_000).toISOString();
     const { dir, tr } = project({ ownerQuestions: { ack: true } }, 'Hva med Edit?', ago(3));
     const p = HK.read({ cwd: dir, transcript_path: tr, tool_name: 'Edit', tool_input: { file_path: 'a.txt', old_string: 'a', new_string: 'b' } });
-    const d = ownerFirstDeny(p);
-    expect(d?.rule).toBe('owner-ack');
-    expect(d?.reason).toBe(OP.ackReason(OP.ownerPending(fs.readFileSync(tr, 'utf8')), 'Edit'));
+    expect(ownerFirstDeny(p)).toBeNull();
+    expect(ownerFirstNote(p)).toMatch(/^OWNER ACK \(note, this call runs\):/);
     // A message still waiting in the input queue arrives after this call: no receipt can be asked for yet.
     const q = project({ ownerQuestions: { ack: true } }, 'eldre', ago(2));
     fs.appendFileSync(q.tr, J({ type: 'queue-operation', operation: 'enqueue', timestamp: ago(1), content: 'Ny melding' }) + '\n');

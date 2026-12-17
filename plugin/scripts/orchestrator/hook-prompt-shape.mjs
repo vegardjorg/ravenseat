@@ -28,7 +28,6 @@ const require = createRequire(import.meta.url);
  * (lib/projectRoot.js hasQueue, asked last and only when a shape is found, so a plain line costs no file read).
  * Every shape deny ends with OFF_LINE (DIALOG-SHAPE-2).
  * @param {{ tool?: { name?: string, input?: { command?: unknown } } } | null} p
- * PERM-12C: also a main-session owner call that would ask only for a missing --owner-said (ownerSaidDeny below).
  * @param {{ env?: NodeJS.ProcessEnv, hasQueue?: () => boolean, shapeOn?: () => boolean, approvals?: () => { ask: boolean, queueWork: unknown } }} [o]
  *   shapeOn: guards.promptShape (read from the config by default, only when a shape is found)
  *   approvals: the approval setup (approvals.ask and the Permission prompts groups); read from the config by default
@@ -39,17 +38,17 @@ export function promptShapeDeny(p, o = {}) {
   if (env.QUEUE_PROMPT_SHAPE === 'off') return null;
   const tool = p?.tool;
   const hasQueue = o.hasQueue ?? (() => require('./lib/projectRoot.js').hasQueue());
-  // PERM-12C: the owner call's dialog comes from the push guard in either shell, so its deny reads PowerShell too.
   // DIALOG-SHAPE-2: the shapes marked for PowerShell (a hand kill, a redirect into a file) are read there too.
   if (tool?.name !== 'Bash' && tool?.name !== 'PowerShell') return null;
   const main = !(typeof p?.agent?.id === 'string' && p.agent.id !== '');
   const shell = tool.name === 'PowerShell' ? 'powershell' : 'bash';
   const shape = require('./lib/promptShape.js').shapeOf(tool.input?.command, { shell, main });
-  if (!shape) return ownerSaidDeny(p, o, hasQueue);
+  if (!shape) return null;
   if (!hasQueue()) return null;
   // DIALOG-SHAPE-2: guards.promptShape false (a hidden row) turns the shape denials off; read only when a shape is found.
   if (!(o.shapeOn ?? shapeOnInConfig)()) return null;
   return {
+    // refusal: dialog-shape
     reason:
       `DIALOG GUARD: a ${shape.kind} makes Claude Code ask the owner for approval, which stops the work until they answer. Instead: ${shape.fix}.\n` +
       OFF_LINE,
@@ -71,31 +70,9 @@ function shapeOnInConfig() {
   }
 }
 
-/** A line that may hold an owner call: the only lines ownerSaidDeny reads on (a plain line costs no config read). */
-const OWNER_CALL_SHAPED = /--(?:set-)?by[\s=]+["']?owner\b|--apply-recommended\b/i;
-
-/**
- * PERM-12C (owner 14.12: a dialog at night stops the queue until morning, and that time does not come back): a
- * main-session `resolve|decide|plan|catalog ... --by owner` (plan: --set-by owner) that the push guard would ask about
- * only because it has no readable --owner-said is denied at once with the fix line (lib/approvalAsk.js ownerSaidMissing,
- * the push guard's own reading). Only while approvals.ask is off and a Permission prompts group that covers the command
- * is in force; approvals.ask on keeps its dialog (the dialog is the yes there). A subagent is never read here: the agent
- * guard denies its --by owner anyway. Fails open: an error or an unreadable setup is no decision.
- */
-function ownerSaidDeny(p, o, hasQueue) {
-  const command = p?.tool?.input?.command;
-  if (typeof command !== 'string' || !OWNER_CALL_SHAPED.test(command)) return null;
-  if (typeof p?.agent?.id === 'string' && p.agent.id !== '') return null;
-  try {
-    if (!hasQueue()) return null;
-    const setup = (o.approvals ?? approvalSetup)();
-    if (!setup) return null;
-    const fix = require('./lib/approvalAsk.js').ownerSaidMissing(command, setup);
-    return fix ? { reason: fix, rule: 'owner-said-missing' } : null;
-  } catch {
-    return null; // error-ignored: no decision; the push guard's own question stays
-  }
-}
+// PERM-12C's OWNER-SAID GUARD (a deny for an owner call with no --owner-said) is gone (LOCK-GUARD-1, owner 17.12): the
+// push guard takes the owner's newest chat line itself for such a call (lib/approvalAsk.js findingOf, autoSaid) and
+// records it with the call, so the call no longer costs a turn.
 
 /**
  * The approval setup as the push guard reads it: approvals.ask, and the groups from the config, queue.json and the
@@ -154,7 +131,7 @@ if (runAsHook()) {
     // GUARD-LOG-2: one guard-deny row (lib/guardLog.js, guardLog.enabled): the guard and the shape's kind, never the
     // command. The push guard writes the same row when it runs this check for a Bash call (HOOK-MERGE-1).
     logDeny(p, d.rule);
-    process.stdout.write(JSON.stringify(HK.deny('PreToolUse', d.reason)));
+    process.stdout.write(JSON.stringify(HK.deny('PreToolUse', d.reason))); // refusal-emit: promptShapeDeny's reason
   }
 }
 

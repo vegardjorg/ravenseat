@@ -22,16 +22,13 @@ const opts = (setup: unknown = { ask: false, queueWork: { queueWork: true, queue
   approvals: () => setup,
 });
 
-describe('promptShapeDeny: an owner call without --owner-said (PERM-12C)', () => {
+describe('promptShapeDeny: an owner call without --owner-said (PERM-12C; LOCK-GUARD-1 removed the deny)', () => {
   it.each([
     `${R} resolve SETTINGS-CUT-B --choice 1 --by owner`,
     `${R} decide --seen Q-2 --by owner`,
     `${R} plan accept PL-3 --set-by owner`,
-  ])('is denied with one fix line, never asked: %s', (command) => {
-    const d = promptShapeDeny(bash(command), opts());
-    expect(d?.rule).toBe('owner-said-missing');
-    expect(d?.reason).toMatch(/^OWNER-SAID GUARD: .*add --owner-said "<the owner's latest chat message, word for word>"/);
-    expect(d?.reason).not.toContain('\n');
+  ])('LOCK-GUARD-1: is never denied here (the push guard reads the newest owner line itself): %s', (command) => {
+    expect(promptShapeDeny(bash(command), opts())).toBeNull();
   });
   it.each([
     `${R} resolve SETTINGS-CUT-B --choice 1 --by owner --owner-said "${LINE}"`,
@@ -60,9 +57,9 @@ describe('promptShapeDeny: an owner call without --owner-said (PERM-12C)', () =>
     expect(promptShapeDeny(bash(`${R} resolve Q-1 --by owner`), { ...opts(), env: { QUEUE_PROMPT_SHAPE: 'off' } })).toBeNull();
     expect(promptShapeDeny({ tool: { name: 'Write', input: { command: `${R} resolve Q-1 --by owner` } } }, opts())).toBeNull();
   });
-  it('the PowerShell tool gets the owner call deny too (the push guard asks there as well), never the bash-only shapes', () => {
+  it('the PowerShell tool gets no owner call deny either (LOCK-GUARD-1), and never the bash-only shapes', () => {
     const ps = (command: string) => ({ tool: { name: 'PowerShell', input: { command } }, agent: {} });
-    expect(promptShapeDeny(ps(`${R} resolve Q-1 --by owner`), opts())?.rule).toBe('owner-said-missing');
+    expect(promptShapeDeny(ps(`${R} resolve Q-1 --by owner`), opts())).toBeNull();
     expect(promptShapeDeny(ps(`${R} resolve Q-1 --by owner --owner-said "${LINE}"`), opts())).toBeNull();
     expect(promptShapeDeny(ps('echo "$(date)"'), opts())).toBeNull();
   });
