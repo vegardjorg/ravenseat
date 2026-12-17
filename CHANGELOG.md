@@ -22,6 +22,9 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - `ravenseat setup --upgrade` brings settings, permissions and project copies up to date in one idempotent run and stops in a session still on the old version; the status line no longer names a plugin version, `ravenseat update` prints the two exact steps, and the setup skill asks one question.
 - Push.mode per-merge (opt-in, "Automatically after each merge"): the rules for pushing the base after each merge, with the weaken warning in Settings and an extra line when the base branch is the production branch.
 
+### Hardened
+- The state-file guard skips a search only when every flag is a known read-only one, and a commit message with an apostrophe or a Windows path passes again
+
 ## 0.32.0 (2026-12-17)
 
 ### Changed

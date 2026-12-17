@@ -239,9 +239,72 @@ describe('tamperReason', () => {
       ['git log --textconv -p -- gate-evidence.json', /only by the orchestrator/],
       // Fix round 2 (sec M2): a text value with a backslash or a quote inside stays and is checked.
       ['git commit -m "a\\" > gate-evidence.json \\"" -- x.js', /only by the orchestrator/],
-      ["ravenseat finding x --detail \"it's gate-evidence\"", /only by the orchestrator/],
+      ['ravenseat finding x --detail "a\\" > gate-evidence.json"', /only by the orchestrator/],
     ] as const)
       expect(GE.tamperReason(bad), bad).toMatch(why);
+  });
+
+  it('AUD-B3-6F (sec M1): the search skip is an allow-list; what it cannot read is checked, not skipped', () => {
+    for (const bad of [
+      'grep -h . f >& .queue/gate-evidence.json',
+      'grep -h . f &> .queue/gate-evidence.json',
+      'grep -h . f >| .queue/gate-evidence.json',
+      'grep -h . f 1>>.queue/gate-evidence.json',
+      'rg --hostname-bin "cp f gate-evidence.json" x',
+      'rg --pre-glob "*" --pre sh gate-evidence x',
+      'rg "--pre" sh gate-evidence x',
+      'rg \\-\\-pre sh gate-evidence x',
+      'rg --no-such-flag gate-evidence x',
+      'rg "$OPT" gate-evidence x',
+      'git log --show-signature -- gate-evidence.json',
+      'git log --output-indicator-new=x -- gate-evidence.json',
+      'git --exec-path=. log -- gate-evidence.json',
+      'git --git-dir=x grep gate-evidence',
+      'git -p log -- gate-evidence.json',
+      'git grep -nO"cp f gate-evidence.json" x',
+      'git log -p --ext-diff -- gate-evidence.json',
+      "GIT_EXTERNAL_DIFF='sh -c \"cp f .queue/gate-evidence.json\"' git log -p --ext-diff",
+      'GIT_PAGER="tee gate-evidence.json" git log',
+      'Select-String -Pattern x -Path a.js -OutFile gate-evidence.json',
+    ])
+      expect(GE.tamperReason(bad), bad).toMatch(/only by the orchestrator/);
+    // The usual read-only forms stay skipped (no new refusal).
+    for (const ok of [
+      'grep -rn --include="*.js" "gate-evidence" plugin',
+      'grep -c gate-evidence a.js b.js',
+      'rg -n --glob "*.ts" -C 2 gate-evidence tests',
+      'rg -l gate-evidence --type js',
+      'git -C ../x grep -n "gate-evidence" -- plugin',
+      'git --no-pager log --oneline -5 -- plugin/scripts/.queue/gate-evidence.json',
+      'git log -p -S"gate-evidence" --since=2.weeks',
+      'git log --format=%H --name-only --grep gate-evidence',
+      'findstr /s /i gate-evidence *.js',
+      'Select-String -Pattern "gate-evidence" -Path a.js -SimpleMatch',
+      'sls -Pat gate-evidence -Path a.js',
+    ])
+      expect(GE.tamperReason(ok), ok).toBeNull();
+  });
+
+  it('AUD-B3-6F (tests L3): a commit message with an apostrophe or a Windows path is never refused', () => {
+    for (const ok of [
+      `git commit -m "don't touch gate-evidence" -- a.js`,
+      `git commit -m "fix C:\\Users\\me\\.queue\\gate-evidence.json read" -- a.js`,
+      `git commit -m "path C:\\\\x\\\\owner-log.json" -- a.js`,
+      `git commit -m 'read C:\\x\\gate-evidence.json' -- a.js`,
+      `git commit -m fix\\.gate-evidence -- a.js`,
+      `git commit --message="it's the claim-cache" -- a.js`,
+      `ravenseat finding x --detail "it's gate-evidence"`,
+      `npx vitest run -t "doesn't touch gate-evidence" tests/x.test.ts`,
+    ])
+      expect(GE.tamperReason(ok), ok).toBeNull();
+    // A \\" (bash: a quote inside; PowerShell and cmd.exe: the end of the span) and a trailing backslash stay checked.
+    for (const bad of [
+      'git commit -m "a\\" > gate-evidence.json \\"" -- x.js',
+      'git commit -m "C:\\dir\\" > gate-evidence.json "x" -- a.js',
+      'git commit -m "a\\\\\\" > gate-evidence.json" -- a.js',
+      `git commit -m 'it"s' > gate-evidence.json -- a.js`,
+    ])
+      expect(GE.tamperReason(bad), bad).toMatch(/only by the orchestrator/);
   });
 });
 
