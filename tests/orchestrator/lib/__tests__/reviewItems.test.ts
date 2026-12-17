@@ -79,6 +79,28 @@ describe('itemsFromReport and mergeItems', () => {
     expect(later.added).toHaveLength(3);
   });
 
+  it('AUD-B6-1: an L joined by another reviewer\'s H becomes H/fix-round, in either order, and highsClosed sees the H', () => {
+    const low = itemsOf('FINDINGS H=0 M=0 L=1\nFINDING L1 L defer time-zone @ src/report/day.ts:17 | local time', 'reviewer', 1);
+    const high = itemsOf('FINDINGS H=1 M=0 L=0\nFINDING H1 H fix-round time-zone @ src/report/day.ts:17 | wrong day', 'reviewer-security', 1);
+    for (const order of [[...low, ...high], [...high, ...low]]) {
+      const m = R.mergeItems([], order, { now: NOW });
+      expect(m.items).toHaveLength(1);
+      expect(m.items[0]).toMatchObject({ severity: 'H', mark: 'fix-round', status: 'open' });
+    }
+    // L parsed first: the item keeps the reviewer's key, the H is in `also`, and the merge gate counts it.
+    const items = R.mergeItems([], [...low, ...high], { now: NOW }).items;
+    expect(items[0].key).toBe('reviewer#1:L1');
+    expect(items[0].also).toEqual(['reviewer-security#1:H1']);
+    const o = { id: 'A', review_items: items };
+    expect(R.highsClosed(o, 'reviewer-security', 1)).toBe(false);
+    R.closeItem(o, 'reviewer#1:L1', { kind: 'fixed', ref: 'abc1234', now: NOW, by: 'test' });
+    expect(R.highsClosed(o, 'reviewer-security', 1)).toBe(true);
+    // An M joined to an L/defer takes the M and its mark; an L joined to an M keeps the M.
+    const mid = itemsOf('FINDINGS H=0 M=1 L=0\nFINDING M1 M mechanical time-zone @ src/report/day.ts:17 | x', 'reviewer-tests', 1);
+    expect(R.mergeItems([], [...low, ...mid], { now: NOW }).items[0]).toMatchObject({ severity: 'M', mark: 'mechanical' });
+    expect(R.mergeItems([], [...mid, ...low], { now: NOW }).items[0]).toMatchObject({ severity: 'M', mark: 'mechanical' });
+  });
+
   it('counts with no FINDING lines give one summary item that only a rejection closes, with the worst severity', () => {
     const items = itemsOf('FINDINGS H=0 M=2 L=3', 'reviewer', 1);
     expect(items).toHaveLength(1);
@@ -452,9 +474,9 @@ describe('the review binding: tip, commit and round', () => {
       R.itemsFromReport(h1, { reviewer: 'reviewer', round: 1, sha: A }),
       { now: NOW },
     ).items;
-    // The H joined the M item (same round, place and class): one item, severity M, the H key in also.
+    // The H joined the M item (same round, place and class): one item, raised to H (AUD-B6-1), the H key in also.
     expect(items).toHaveLength(1);
-    expect(items[0]).toMatchObject({ key: 'reviewer-tests#1:M1', severity: 'M', also: ['reviewer#1:H1'], status: 'open' });
+    expect(items[0]).toMatchObject({ key: 'reviewer-tests#1:M1', severity: 'H', also: ['reviewer#1:H1'], status: 'open' });
     // Open: the stop holds (an open HIGH never merges).
     expect(R.mergeGate({ ...round1, review_items: items }, { tip: A, reports: [own] }).high).toEqual([{ type: 'reviewer', H: 1 }]);
     // Closed by a commit, a task or a rejection: the stop clears (before, nothing but --allow-unreviewed did).
@@ -715,5 +737,27 @@ describe('after a fix round (IN-10 #45, #41)', () => {
     expect(R.deltaCloseOn({})).toBe(true);
     // SETTINGS-CUT-B: always on; a leftover deltaClose false in a config changes nothing.
     expect(R.deltaCloseOn({ reviewItems: { deltaClose: false } })).toBe(true);
+  });
+
+  it('AUD-B6-1: a shared item stays open after only its owning reviewer\'s green delta, and closes after both', () => {
+    const items = R.mergeItems([], [...itemsOf(REPORT, 'reviewer', 1), ...itemsOf(REPORT, 'reviewer-security', 1)], { now: NOW }).items;
+    expect(items[0]).toMatchObject({ key: 'reviewer#1:M1', also: ['reviewer-security#1:M1'] });
+    const o = {
+      id: 'A',
+      review_items: items,
+      resumed: [{ reason: 'fix', time: '2026-11-16T10:10:00.000Z' }],
+      review_sha: 'tip2',
+      review_at: '2026-11-16T10:20:00.000Z',
+    };
+    const green = (type: string) => ({ type, time: '2026-11-16T10:30:00.000Z', report: RES.reportFindings('FINDINGS H=0 M=0 L=0') });
+    expect(R.greenDeltaCloses(o, [green('reviewer')])).toEqual([]);
+    // The sharer red: still open.
+    const red = { ...green('reviewer-security'), report: RES.reportFindings('FINDINGS H=0 M=1 L=0') };
+    expect(R.greenDeltaCloses(o, [green('reviewer'), red])).toEqual([]);
+    // Only the sharer green closes nothing either: the owner has not agreed.
+    expect(R.greenDeltaCloses(o, [green('reviewer-security')])).toEqual([]);
+    expect(R.greenDeltaCloses(o, [green('reviewer'), green('reviewer-security')])).toEqual([
+      { key: 'reviewer#1:M1', ref: 'tip2', note: 'green delta review by reviewer (round 2)' },
+    ]);
   });
 });
