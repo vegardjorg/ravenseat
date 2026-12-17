@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+/* e2e-ok: draws the Safety options page in jsdom; the pure part is the unit file boardSafety.test.ts */
 // =============================================================
 // boardSafetyPage.e2e.test.ts: the board's "Safety options" page drawn in jsdom (queue-board/board/safety.js,
 // SEC-EASE-4). The pure part (which rows, the commands, the states, the Settings link) is in boardSafety.test.ts.
