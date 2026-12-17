@@ -44,7 +44,7 @@ import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const require = createRequire(import.meta.url);
 const {
@@ -254,6 +254,23 @@ const branchText = CONTINUE
 // with the run command, the last 5 commits. Best effort on the branch just set: it never denies, and a track works
 // the same without it. The task is read from the queue file (a fix round X-r1 is task X).
 let startLines = []; // CTX-START-1: the start block printed under the READY line
+/**
+ * PICK-TRIM-1: the test pick's scanCode from scripts/codeScanner.mjs, loaded read-only when the file is the Ravenseat
+ * scanner (its head line and export are checked first, so a project's own file with the same name is never run).
+ * Null otherwise: the context pack then reads imports with a regex.
+ */
+async function loadCodeScanner(file) {
+  try {
+    const text = fs.readFileSync(file, 'utf8');
+    if (!/scripts\/codeScanner\.mjs: the code scanner of the Ravenseat test pick/.test(text) || !/export function scanCode\(/.test(text)) return null;
+    const scannerUrl = pathToFileURL(file).href;
+    // test-pick: computed load of the code scanner checked above (its path is built at run time from this file's place)
+    const mod = await import(scannerUrl);
+    return typeof mod.scanCode === 'function' ? mod.scanCode : null;
+  } catch {
+    return null; // error-ignored: no scanner, the pack uses its regex
+  }
+}
 /** The round's prompt (<scratchpad root>/prompt-<TRACK>.md) and the findings file it names, as reference text, or ''. */
 function roundRefText(track) {
   const readOrNull = (p) => {
@@ -287,8 +304,9 @@ function roundRefText(track) {
     if (owned.length) {
       const CP = CP0;
       // The test pick's lexer, read-only, from the plugin's own repo copy (absent in an installed plugin: regex then).
+      // PICK-TRIM-1: from its own module, so a change to the pick rules does not reach this file (and merge, receive).
       const here = path.dirname(fileURLToPath(import.meta.url));
-      const scan = await CP.loadScanner(path.resolve(here, '..', '..', '..', 'scripts', 'test-changed.mjs'));
+      const scan = await loadCodeScanner(path.resolve(here, '..', '..', '..', 'scripts', 'codeScanner.mjs'));
       // Known root files that only the main tree has (local config, plans/): not in a fresh worktree.
       const mainOnly = CP.mainOnlyFiles(
         (p) => fs.existsSync(path.join(MAIN, p)),

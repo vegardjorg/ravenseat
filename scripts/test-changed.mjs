@@ -145,6 +145,10 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { E2E_LOCAL_FORKS, fixedArgs, fixedLine, loadLine, measurePlan, poolFor, vitestLoadArgs } from './test-load.mjs';
 import { appendRun, DEFAULT_DAYS, enabled, fileTimesPath, logPath, readRuns, runStats, statsLines } from './test-runs.mjs';
 import { isUnitFile } from './test-pools.mjs';
+import { codeOnly, isP, lex, literal, scanCode, seamLines, unreasonedSeam } from './codeScanner.mjs';
+
+// PICK-TRIM-1: the scanner moved to codeScanner.mjs; its importers here keep these names.
+export { codeOnly, lex, runTimeArg, scanCode, seamLines, unreasonedSeam } from './codeScanner.mjs';
 
 const require = createRequire(import.meta.url);
 const TD = require('../plugin/scripts/orchestrator/lib/trackDiff.js');
@@ -671,146 +675,7 @@ const runsProcesses = (text) => RUNS_CALL.test(text) || (/child_process/.test(te
 const READS = /\b(readFileSync|readFile|createReadStream|copyFileSync|cpSync|copyFile)\s*\(/;
 const LOCATES_ITSELF = /__dirname|import\.meta|process\.cwd\(\)|\bHERE\b/;
 
-// ---- Lexing --------------------------------------------------------------------------------------------------
-
-/** Tokens after which a `/` starts a regular expression (not a division). */
-const REGEX_AFTER_PUNC = new Set('( , = : [ ! & | ? { } ; + - * % < > ~ ^ =>'.split(' '));
-const REGEX_AFTER_WORD = new Set(['return', 'typeof', 'case', 'do', 'else', 'in', 'of', 'new', 'delete', 'void', 'throw', 'instanceof', 'yield', 'await']);
-
-/**
- * A small JS/TS lexer: enough to tell code from comments, strings, template literals and regular expressions.
- * Gives the tokens (id, str, tpl, punc, and regex and num with their `raw` text). A template literal is one token: its value is the raw text and `interp` says
- * whether it has a ${...} part. It does not need to be exact: a misread only changes which strings are seen, and the
- * test text is matched whole anyway.
- */
-export function lex(text) {
-  const tokens = [];
-  let i = 0;
-  const n = text.length;
-  const last = () => tokens[tokens.length - 1];
-  const regexAllowed = () => {
-    const t = last();
-    if (!t) return true;
-    if (t.t === 'punc') return REGEX_AFTER_PUNC.has(t.v);
-    if (t.t === 'id') return REGEX_AFTER_WORD.has(t.v);
-    return false;
-  };
-  while (i < n) {
-    const c = text[i];
-    if (c === '/' && text[i + 1] === '/') {
-      const e = text.indexOf('\n', i);
-      i = e < 0 ? n : e;
-    } else if (c === '/' && text[i + 1] === '*') {
-      const e = text.indexOf('*/', i + 2);
-      i = e < 0 ? n : e + 2;
-    } else if (c === "'" || c === '"') {
-      let j = i + 1;
-      let v = '';
-      while (j < n && text[j] !== c && text[j] !== '\n') {
-        if (text[j] === '\\') {
-          v += text[j + 1] ?? '';
-          j += 2;
-        } else v += text[j++];
-      }
-      tokens.push({ t: 'str', v });
-      i = j + 1;
-    } else if (c === '`') {
-      // Read to the closing backtick; ${...} parts are skipped with a brace count (strings inside them included).
-      let j = i + 1;
-      let v = '';
-      let interp = false;
-      while (j < n && text[j] !== '`') {
-        if (text[j] === '\\') {
-          v += text[j + 1] ?? '';
-          j += 2;
-        } else if (text[j] === '$' && text[j + 1] === '{') {
-          interp = true;
-          let depth = 1;
-          j += 2;
-          v += '${';
-          while (j < n && depth > 0) {
-            const d = text[j];
-            if (d === '{') depth++;
-            else if (d === '}') depth--;
-            else if (d === "'" || d === '"' || d === '`') {
-              // a quoted part inside ${}: copy it as is
-              const q = d;
-              v += text[j++];
-              while (j < n && text[j] !== q) {
-                if (text[j] === '\\') v += text[j++];
-                v += text[j++] ?? '';
-              }
-            }
-            if (depth > 0) v += text[j] ?? '';
-            j++;
-          }
-          v += '}';
-        } else v += text[j++];
-      }
-      tokens.push({ t: 'tpl', v, interp });
-      i = j + 1;
-    } else if (c === '/' && regexAllowed()) {
-      let j = i + 1;
-      let inClass = false;
-      while (j < n && text[j] !== '\n') {
-        if (text[j] === '\\') j += 2;
-        else if (text[j] === '[') (inClass = true), j++;
-        else if (text[j] === ']') (inClass = false), j++;
-        else if (text[j] === '/' && !inClass) break;
-        else j++;
-      }
-      j++;
-      while (j < n && /[a-z]/i.test(text[j])) j++;
-      tokens.push({ t: 'regex', raw: text.slice(i, j) });
-      i = j;
-    } else if (/[A-Za-z_$]/.test(c)) {
-      let j = i + 1;
-      while (j < n && /[\w$]/.test(text[j])) j++;
-      tokens.push({ t: 'id', v: text.slice(i, j), at: i });
-      i = j;
-    } else if (/\s/.test(c)) {
-      i++;
-    } else if (/\d/.test(c)) {
-      let j = i + 1;
-      while (j < n && /[\w.]/.test(text[j])) j++;
-      tokens.push({ t: 'num', raw: text.slice(i, j) });
-      i = j;
-    } else {
-      const two = text.slice(i, i + 2);
-      if (two === '=>') {
-        tokens.push({ t: 'punc', v: '=>' });
-        i += 2;
-      } else {
-        tokens.push({ t: 'punc', v: c });
-        i++;
-      }
-    }
-  }
-  return tokens;
-}
-
-/**
- * The strings in a template literal: the text between the ${...} parts, and each quoted string inside them
- * (`node ${path.join(HERE, 'gates.mjs')}` gives "node ", "" and "gates.mjs").
- */
-function templateParts(raw) {
-  const out = [];
-  let rest = raw;
-  for (;;) {
-    const i = rest.indexOf('${');
-    if (i < 0) break;
-    out.push(rest.slice(0, i));
-    const e = rest.indexOf('}', i);
-    const inner = rest.slice(i + 2, e < 0 ? rest.length : e);
-    for (const m of inner.matchAll(/'([^']*)'|"([^"]*)"/g)) out.push(m[1] ?? m[2]);
-    rest = e < 0 ? '' : rest.slice(e + 1);
-  }
-  out.push(rest);
-  return out;
-}
-
-/** A literal module path: a quoted string, or a template literal without a ${...} part. */
-const literal = (t) => t && (t.t === 'str' || (t.t === 'tpl' && !t.interp));
+// ---- Lexing: the lexer and scanCode live in codeScanner.mjs (PICK-TRIM-1), imported above --------------------
 
 /**
  * scanCode, kept per text for this process: readsDoc and the read facts lexed the same test text again for every doc
@@ -825,145 +690,6 @@ function scanMemo(text) {
     SCAN_MEMO.set(text, s);
   }
   return s;
-}
-
-/**
- * What a code file says about its dependencies: the module specifiers (literal), the other string literals (for name
- * mentions), and every import()/require() whose argument is computed (except the known env seam).
- */
-export function scanCode(text) {
-  const tokens = lex(text);
-  const specs = [];
-  const strings = [];
-  const computed = [];
-  // PICK-PATHWORD-1: `words` is `strings` without the one-word literals that are a whole argument of a path builder
-  // (path.join/resolve, join, resolve): path.resolve(__dirname, 'scripts', 'orchestrator', 'queue.mjs') names a folder,
-  // it runs no 'orchestrator' command (513 such literals in 322 tests picked cli/orchestrator.mjs and its imports).
-  const words = [];
-  let seams = null; // PICK-SEAM-1: the lines a reasoned computed-load marker covers, read on the first computed load
-  const seamed = []; // PICK-SEAM-1: computed loads a reasoned marker covers (honoured in source files only)
-  for (let k = 0; k < tokens.length; k++) {
-    const t = tokens[k];
-    if (t.t === 'str') {
-      strings.push(t.v);
-      if (!pathPart(tokens, k)) words.push(t.v);
-    } else if (t.t === 'tpl') {
-      const parts = templateParts(t.v);
-      strings.push(...parts);
-      words.push(...parts);
-    }
-    if (t.t !== 'id') continue;
-    const prev = tokens[k - 1];
-    const next = tokens[k + 1];
-    if ((t.v === 'from' || t.v === 'import') && literal(next)) specs.push(next.v);
-    if ((t.v === 'import' || t.v === 'require') && next?.t === 'punc' && next.v === '(') {
-      if (prev?.t === 'punc' && prev.v === '.') continue; // obj.require(...): a method, not the loader
-      if (prev?.t === 'id' && prev.v === 'function') continue; // a function that happens to be called require
-      const arg = tokens[k + 2];
-      if (literal(arg)) specs.push(arg.v);
-      else if (envSeam(tokens, k + 2)) continue;
-      else if ((seams ??= seamLines(text)).has(lineOf(t.at)) && runTimeArg(tokens, k + 2, text)) seamed.push(t.v);
-      else computed.push(t.v);
-    }
-  }
-  return { specs, strings, computed, words, seamed };
-
-  function lineOf(at) {
-    let line = 0;
-    for (let i = text.indexOf('\n'); i >= 0 && i < at; i = text.indexOf('\n', i + 1)) line++;
-    return line;
-  }
-}
-
-// PICK-SEAM-1: a computed import()/require() that loads a path chosen at run time (one a caller passes on argv, a test
-// seam a worker gets), never a repo module the pick could follow, says so with a marker on its own line or the line
-// just above it:
-//   const TR = require(treeRun); // test-pick: computed load of <what> (<reason>)
-// That load is then not "computed" (it gives no FULL). Fail closed, as the "stop at" marker: a marker without a
-// "what" or a reason in parentheses does nothing (the FULL reason says so), and it covers only those two lines. It is
-// honoured only for a load of a bare run-time value (runTimeArg: names, dots, brackets, no literal, no __dirname, no
-// path.join/resolve, which would point into the repo), and only in source files: a marked test still counts as one that
-// can load any file (computedReaders).
-const SEAM_MARKER = /\/\/[ \t]*test-pick:[ \t]*computed load of\b([^\n]*)/g;
-const SEAM_REASONED = /^[ \t]+[^(\s][^(]*\(\s*[^)\s][^)]*\)\s*$/;
-
-/** The 0-based lines a reasoned computed-load marker covers: its own line, and the next one when it is alone on its line. */
-export function seamLines(text) {
-  const lines = new Set();
-  if (!text.includes('computed load of')) return lines;
-  for (const m of text.matchAll(SEAM_MARKER)) {
-    if (!SEAM_REASONED.test(m[1])) continue;
-    const start = text.lastIndexOf('\n', m.index) + 1;
-    const line = text.slice(0, start).split('\n').length - 1;
-    lines.add(line);
-    if (!text.slice(start, m.index).trim()) lines.add(line + 1);
-  }
-  return lines;
-}
-
-/**
- * PICK-SEAM-1: is a loader's argument (from tokens[from] to its closing ")") a bare run-time value the marker may cover?
- * No call inside it (a helper such as pluginPath(n) can build a repo path), and, for a single name, no assignment in
- * the file (`text`) from a literal, a template, __dirname, path.join/resolve, new URL or import.meta.
- */
-export function runTimeArg(tokens, from, text = '') {
-  let depth = 1;
-  for (let k = from; k < tokens.length; k++) {
-    const t = tokens[k];
-    if (t.t === 'punc' && t.v === '(') return false;
-    if (t.t === 'punc' && t.v === '[') depth++;
-    else if (t.t === 'punc' && (t.v === ')' || t.v === ']')) {
-      if (--depth === 0) return k > from && !(k === from + 1 && repoBound(text, tokens[from].v));
-    } else if (t.t === 'id') {
-      if (t.v === '__dirname' || t.v === '__filename' || t.v === 'join' || t.v === 'resolve' || t.v === 'import') return false;
-    } else if (t.t !== 'punc' || !['.', '?'].includes(t.v)) return false; // a literal, a number, a regex, an operator
-  }
-  return false;
-}
-
-const REPO_BOUND = /['"`]|\b__dirname\b|\b__filename\b|\bjoin\s*\(|\bresolve\s*\(|\bnew\s+URL\b|\bimport\s*\.\s*meta\b/;
-
-/** Is the name `id` assigned anywhere in the text (a declaration or a plain "=") from something that can name a repo file? */
-function repoBound(text, id) {
-  if (!id || !/^[A-Za-z_$][\w$]*$/.test(id)) return true;
-  const esc = id.replace(/\$/g, '\\$');
-  // PICK-SEAM-1 review L1: `\s*` after the "=" lets the value start on the next line (`const x =\n  path.join(...)`).
-  for (const m of text.matchAll(new RegExp(`(?:^|[^\\w$.])${esc}\\s*=(?![=>])\\s*([^;\\n]*)`, 'g'))) if (REPO_BOUND.test(m[1])) return true;
-  return false;
-}
-
-/** Does the text have a computed-load marker that does nothing (no "what", or no reason in parentheses)? */
-export const unreasonedSeam = (text) => [...text.matchAll(SEAM_MARKER)].some((m) => !SEAM_REASONED.test(m[1]));
-
-/** Path builders whose one-word arguments are path parts (path.join, path.posix.resolve, join, resolve). */
-const PATH_BUILDER = new Set(['join', 'resolve']);
-
-/**
- * Is the string token at k a whole argument of a path builder call: join(ROOT, 'orchestrator', 'queue.mjs')? The token
- * must stand alone between ( or , and , or ), and the call's ( must follow `join` or `resolve` (a.join or a bare call).
- */
-function pathPart(tokens, k) {
-  if (!(isP(tokens[k - 1], '(') || isP(tokens[k - 1], ','))) return false;
-  if (!(isP(tokens[k + 1], ')') || isP(tokens[k + 1], ','))) return false;
-  // walk back to the ( that opens this argument list
-  let depth = 0;
-  for (let j = k - 1; j >= 0; j--) {
-    const t = tokens[j];
-    if (t.t !== 'punc') continue;
-    if (t.v === ')' || t.v === ']' || t.v === '}') depth++;
-    else if (t.v === '[' || t.v === '{') {
-      if (depth === 0) return false; // an array or object literal, not a call's arguments
-      depth--;
-    } else if (t.v === '(') {
-      if (depth > 0) {
-        depth--;
-        continue;
-      }
-      const callee = tokens[j - 1];
-      return callee?.t === 'id' && PATH_BUILDER.has(callee.v);
-    }
-  }
-  return false;
 }
 
 /**
@@ -1096,13 +822,6 @@ export function saveScanCache(file, cache) {
   }
 }
 
-/** import(pathToFileURL(path.resolve(process.env.X)).href): a module the test names in an env variable. */
-function envSeam(tokens, from) {
-  const words = tokens.slice(from, from + 16).map((t) => t.v ?? '');
-  const s = words.join(' ');
-  return /^pathToFileURL \( path \. resolve \( process \. env \. [A-Z_]+ \) \) \. href \)/.test(s);
-}
-
 /**
  * Does a source list a folder found from its own location? Yes when a listing call's argument uses __dirname,
  * import.meta or a name defined (in this file, through any number of steps) from them, or HERE (cli/context.mjs).
@@ -1204,11 +923,137 @@ function firstArg(args) {
   return args.trim();
 }
 
+/** The top-level arguments of an argument list. */
+function argList(args) {
+  const out = [];
+  let depth = 0;
+  let from = 0;
+  for (let k = 0; k < args.length; k++) {
+    const ch = args[k];
+    if (ch === '(' || ch === '[' || ch === '{') depth++;
+    else if (ch === ')' || ch === ']' || ch === '}') depth--;
+    else if (ch === ',' && depth === 0) (out.push(args.slice(from, k).trim()), (from = k + 1));
+  }
+  if (args.trim()) out.push(args.slice(from).trim());
+  return out;
+}
+
+// ---- PICK-TRIM-1: fixture parts and parameters ---------------------------------------------------------------
+//
+// Two kinds of listing base the folder rule read as "cannot be told" (the test was then picked for every change), cut
+// after the logged picks (PICK-PRICE-1) showed them among the most costly:
+//   fixture parts  `const { p, g, scratch } = setup(false)`: the lower-case names destructured from a call are the
+//                  parts of a fixture the test made, as `p.folder` of `const p = project()` already was (temp).
+//                  Not for a loader or a path call (require, import, path.*, fs.*, fileURLToPath) or a call handed
+//                  __dirname, __filename, import.meta, process.cwd() or HERE.
+//   parameters     `function removeNoFollow(p) { ... readdirSync(p) ... }`: a parameter of the function the listing
+//                  is in has the kind of what this file's callers hand it (recursive calls inside the function do not
+//                  count). A function that is exported, used as a value or never called here stays unknown.
+
+/** The def value a fixture part gets: baseKind reads it as temp. */
+const FIXTURE = '\u0000fixture';
+const NOT_FIXTURE_CALL = /^(?:require|import|createRequire|fileURLToPath|pathToFileURL|path\.|fs\.|url\.)/;
+
+/** The lower-case names destructured from a call's result (fixture parts), from the code (codeOnly) and its text. */
+function fixtureNames(code, text) {
+  const out = [];
+  for (const m of code.matchAll(/\b(?:const|let|var)\s*[{[]([^{}[\]]*)[}\]]\s*=\s*(?:await\s+)?([A-Za-z_$][\w$.]*)\s*\(([^\n]*)/g)) {
+    const args = text.slice(m.index + m[0].length - m[3].length, m.index + m[0].length);
+    if (NOT_FIXTURE_CALL.test(m[2]) || LOCATES_ITSELF.test(args) || /__filename/.test(args)) continue;
+    for (const part of m[1].split(',')) {
+      const name = /^\s*(?:\.\.\.)?(?:[A-Za-z_$][\w$]*\s*:\s*)?([A-Za-z_$][\w$]*)/.exec(part)?.[1];
+      if (name && /^[a-z_]/.test(name)) out.push(name);
+    }
+  }
+  return out;
+}
+
+/**
+ * The named functions in the code (codeOnly): `function f(a, b) {...}` and `const f = (a, b) => ...`, each with its
+ * parameter names (null for a destructured one), where its body starts and ends, and whether it is exported.
+ */
+function functionsOf(code) {
+  const out = [];
+  const re = /\b(?:function\s*\*?\s*([A-Za-z_$][\w$]*)\s*(?:<[^>()]*>)?\s*\(|(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:async\s*)?\()/g;
+  for (const m of code.matchAll(re)) {
+    const name = m[1] ?? m[2];
+    const open = m.index + m[0].length;
+    const head = code.slice(open, open + 4000);
+    const params = callArgs(head);
+    if (params === head) continue; // no closing parenthesis near
+    const close = open + params.length + 1;
+    const arrow = /^\s*(?::[^=;{]*)?=>\s*/.exec(code.slice(close, close + 200));
+    if (m[2] && !arrow) continue; // const x = (a): a value in parentheses, not an arrow function
+    let start = m[2] ? close + arrow[0].length : code.indexOf('{', close);
+    let end;
+    if (code[start] === '{') {
+      let depth = 0;
+      for (end = start; end < code.length; end++) {
+        if (code[end] === '{') depth++;
+        else if (code[end] === '}' && --depth === 0) break;
+      }
+    } else if (m[2]) end = code.indexOf('\n', start) < 0 ? code.length : code.indexOf('\n', start); // an expression body
+    else continue;
+    const names = argList(params).map((p) => /^(?:\.\.\.)?([A-Za-z_$][\w$]*)/.exec(p)?.[1] ?? null);
+    out.push({ name, params: names, start, end, decl: m.index, exported: /\bexport\s+(?:default\s+)?(?:async\s+)?$/.test(code.slice(Math.max(0, m.index - 30), m.index)) });
+  }
+  return out;
+}
+
+/** The two branches of a conditional expression at depth 0 (`a ? b : c`), or null. */
+function ternaryBranches(e) {
+  let depth = 0;
+  let q = -1;
+  let nested = 0;
+  for (let k = 0; k < e.length; k++) {
+    const ch = e[k];
+    if (ch === '(' || ch === '[' || ch === '{') depth++;
+    else if (ch === ')' || ch === ']' || ch === '}') depth--;
+    else if (depth !== 0) continue;
+    else if (ch === '?' && e[k + 1] !== '.' && e[k + 1] !== '?' && e[k - 1] !== '?') {
+      if (q < 0) q = k;
+      else nested++;
+    } else if (ch === ':' && q >= 0) {
+      if (nested) nested--;
+      else return [e.slice(q + 1, k), e.slice(k + 1)];
+    }
+  }
+  return null;
+}
+
+/** The innermost function around scope.at that has `name` as a parameter, or undefined. */
+const enclosingFn = (name, { fns, at }) => fns.filter((f) => f.start <= at && at <= f.end && f.params.includes(name)).sort((a, b) => b.start - a.start)[0];
+
+/**
+ * The kind of a listing base that is the parameter `name` of fn (enclosingFn): the kinds of what this file's calls of
+ * that function hand it, outside its own body.
+ */
+function paramKind(name, fn, scope, defs, seen) {
+  const { code, text } = scope;
+  if (fn.exported) return 'unknown';
+  const i = fn.params.indexOf(name);
+  const esc = escapeRe(fn.name);
+  const uses = [...code.matchAll(new RegExp(`(?<![\\w$.])${esc}(?![\\w$])`, 'g'))];
+  const calls = [...code.matchAll(new RegExp(`(?<![\\w$.])${esc}\\s*\\(`, 'g'))].filter((c) => !/\bfunction\s*\*?\s*$/.test(code.slice(Math.max(0, c.index - 12), c.index)));
+  // the declaration's own name is one use; any other use than a call (passed as a value, exported by name): cannot tell
+  if (uses.length !== calls.length + 1) return 'unknown';
+  const outside = calls.filter((c) => c.index < fn.start || c.index > fn.end);
+  if (!outside.length) return 'unknown';
+  const kinds = outside.map((c) => {
+    const open = c.index + c[0].length;
+    const span = callArgs(code.slice(open, open + 4000)).length;
+    const arg = argList(text.slice(open, open + span))[i];
+    return arg ? baseKind(arg, defs, new Set(seen), { ...scope, at: c.index }) : 'unknown';
+  }).filter((k) => k !== 'cycle'); // a call handing the parameter on to itself through a loop
+  if (!kinds.length) return 'unknown';
+  return kinds.includes('repo') ? 'repo' : kinds.includes('unknown') ? 'unknown' : 'temp';
+}
+
 /**
  * Classify the folder one listing argument names: 'repo', 'temp' or 'unknown'. defs: name -> its defining expression
  * (const/let/var and plain assignments in the file); seen guards against a loop.
  */
-function baseKind(expr, defs, seen = new Set()) {
+function baseKind(expr, defs, seen = new Set(), scope = null) {
   let e = expr.trim();
   if (LOCATES_ITSELF.test(e)) return 'repo';
   // path.join(...) / path.resolve(...) / join(...) / resolve(...): the first argument is the base folder
@@ -1217,21 +1062,48 @@ function baseKind(expr, defs, seen = new Set()) {
     const lit = e.slice(1).split(/['"`$]/)[0];
     return path.isAbsolute(lit) || /^[A-Za-z]:[\\/]/.test(lit) ? 'unknown' : 'repo';
   }
+  // PICK-TRIM-1: `a ? b : c` (ROOT = process.env.X ? path.resolve(process.env.X) : REPO): both branches count
+  const branches = ternaryBranches(e);
+  if (branches) {
+    const kinds = branches.map((b) => baseKind(b, defs, new Set(seen), scope)).filter((k) => k !== 'cycle');
+    return kinds.includes('repo') ? 'repo' : kinds.includes('unknown') || !kinds.length ? 'unknown' : 'temp';
+  }
   if (TEMP_MAKER.test(e)) return 'temp';
   const m = /^([A-Za-z_$][\w$]*)(\s*\.\s*[A-Za-z_$][\w$]*)?/.exec(e);
   if (!m) return 'unknown';
   const [, name, field] = m;
-  if (seen.has(name)) return 'unknown';
-  seen.add(name);
+  if (name === 'process') return 'unknown'; // process.env.X, process.argv[2]: any folder, the repo too
+  // PICK-TRIM-1: a parameter of the function the listing is in: the folders its callers in this file hand it
+  const fn = scope ? enclosingFn(name, scope) : null;
+  // PICK-TRIM-1: a name of this file met again on its own chain (dir = GE.runDir(file), file = GE.storeFile(dir)) adds
+  // no kind of its own: 'cycle', which the defs drop (all cycles: the caller reads it as unknown). An imported name
+  // (GE) is no loop.
+  if (fn || defs.has(name)) {
+    // a parameter is its own binding: `d` of tmpLeft(d) is not the caller's `d`
+    const key = fn ? `${name}@${fn.decl}` : name;
+    if (seen.has(key)) return 'cycle';
+    seen.add(key);
+  }
+  if (fn) return paramKind(name, fn, scope, defs, seen);
   if (defs.has(name)) {
     // H10: `let root = ''` is a placeholder a beforeAll fills (readdirSync('') lists nothing): only the other defs count
     const real = defs.get(name).filter((d) => !/^(['"`])\1$/.test(d.trim()));
-    const kinds = (real.length ? real : defs.get(name)).map((d) => (TEMP_MAKER.test(d) ? 'temp' : baseKind(d, defs, seen)));
+    // PICK-TRIM-1: each distinct def on its own copy of the names seen (a second `file = GE.storeFile(dir)` is not a loop)
+    const kinds = [...new Set(real.length ? real : defs.get(name))]
+      .map((d) => (d === FIXTURE || TEMP_MAKER.test(d) ? 'temp' : baseKind(d, defs, new Set(seen), scope)))
+      .filter((k) => k !== 'cycle');
+    if (!kinds.length) return 'cycle';
     const kind = kinds.includes('repo') ? 'repo' : kinds.includes('unknown') ? 'unknown' : 'temp';
-    // a field of a defined object: the object's own kind, but an object built from a call (project(), setup()) is a
-    // fixture: temp
-    if (field && kind === 'unknown' && defs.get(name).every((d) => /^[\w$.]+\s*\(/.test(d.trim()) && !LOCATES_ITSELF.test(d))) return 'temp';
+    // a field of a defined object: the object's own kind, but an object built from a call (project(), setup()) or a
+    // fixture part is a fixture: temp
+    if (field && kind === 'unknown' && defs.get(name).every((d) => d === FIXTURE || (/^[\w$.]+\s*\(/.test(d.trim()) && !LOCATES_ITSELF.test(d)))) return 'temp';
     return kind;
+  }
+  // PICK-TRIM-1: a function of an imported module called with a folder the test made (GE.runDir(file)) gives a folder
+  // of that fixture, not of the repo
+  if (field && /^\s*\(/.test(e.slice(m[0].length))) {
+    const a0 = firstArg(callArgs(e.slice(m[0].length).replace(/^\s*\(/, '')));
+    if (a0 && baseKind(a0, defs, new Set(seen), scope) === 'temp') return 'temp';
   }
   if (/^[A-Z][A-Z0-9_]*$/.test(name)) return 'repo'; // ROOT, PLUGIN, DIR from an import: the repo
   if (field && /^[a-z]/.test(name)) return 'temp'; // p.folder of a fixture object handed in (a beforeEach variable)
@@ -1243,15 +1115,21 @@ function baseKind(expr, defs, seen = new Set()) {
  * no file access.
  */
 export function testListings(text) {
+  // PICK-TRIM-1: declarations and listing calls are read from the code only (codeOnly): a script the test writes into a
+  // string (node -e "...readdirSync(d)...", `const require = createRequire(import.meta.url)`) runs in another process,
+  // in a folder the test sets up. Each value is then read from the text itself (a literal path stays a repo path).
+  const code = codeOnly(text);
+  const own = (m, g) => text.slice(m.index + m[0].length - m[g].length, m.index + m[0].length);
   const defs = new Map();
-  for (const m of text.matchAll(/(?:\b(?:const|let|var)\s+|(?:^|[;{}\s])(?=[A-Za-z_$][\w$]*\s*=[^=>]))([A-Za-z_$][\w$]*)\s*=\s*([^;\n]+)/gm)) {
-    if (!defs.has(m[1])) defs.set(m[1], []);
-    defs.get(m[1]).push(m[2]);
-  }
+  const def = (name, value) => (defs.get(name) ?? defs.set(name, []).get(name)).push(value);
+  for (const m of code.matchAll(/(?:\b(?:const|let|var)\s+|(?:^|[;{}\s])(?=[A-Za-z_$][\w$]*\s*=[^=>]))([A-Za-z_$][\w$]*)\s*=\s*([^;\n]+)/gm)) def(m[1], own(m, 2));
+  for (const name of fixtureNames(code, text)) def(name, FIXTURE);
+  const scope = { code, text, fns: functionsOf(code) };
   const out = { repo: [], unknown: [], temp: 0, lsFiles: /\bls-files\b/.test(listingText(text)), marked: TEMP_ONLY_MARKER.test(text) };
-  for (const m of text.matchAll(LIST_CALL_RE)) {
-    const arg = firstArg(callArgs(m[2]));
-    const kind = baseKind(arg, defs);
+  for (const m of code.matchAll(LIST_CALL_RE)) {
+    const arg = firstArg(callArgs(own(m, 2)));
+    const found = baseKind(arg, defs, new Set(), { ...scope, at: m.index });
+    const kind = found === 'cycle' ? 'unknown' : found;
     if (kind === 'temp') out.temp++;
     else out[kind].push(arg.slice(0, 60));
   }
@@ -1337,7 +1215,6 @@ const TEST_CALL = new Set(['it', 'test', 'describe', 'each', 'skip', 'only', 'to
 /** Keywords where a const's expression has surely ended (tokens carry no newlines). */
 const STATEMENT_START = new Set(['const', 'let', 'var', 'function', 'class', 'export', 'import', 'if', 'for', 'while', 'return', 'it', 'test', 'describe', 'beforeAll', 'beforeEach', 'afterAll', 'afterEach', 'expect']);
 
-const isP = (t, v) => t?.t === 'punc' && t.v === v;
 /** Is the token at k the b of a.b (a member), not a name after a spread (...walk(d))? */
 const afterDot = (tokens, k) => isP(tokens[k - 1], '.') && !(isP(tokens[k - 2], '.') && isP(tokens[k - 3], '.'));
 
@@ -3327,7 +3204,9 @@ export function pruneScanCaches(file, keep = SCAN_CACHE_KEEP, { graceMs = SCAN_C
 /** The cache salt: this script's own text (the lexer lives here), so a change to it parses everything again. */
 function ownSalt() {
   try {
-    return blobSha(fs.readFileSync(fileURLToPath(import.meta.url), 'utf8'));
+    // PICK-TRIM-1: the scan is made by codeScanner.mjs, so its text is part of the salt (a scanner change parses again)
+    const own = fs.readFileSync(fileURLToPath(import.meta.url), 'utf8');
+    return blobSha(own + fs.readFileSync(fileURLToPath(new URL('./codeScanner.mjs', import.meta.url)), 'utf8'));
   } catch {
     // error-ignored: no salt that can match: every entry is parsed again
     return `unreadable-${Date.now()}`;
