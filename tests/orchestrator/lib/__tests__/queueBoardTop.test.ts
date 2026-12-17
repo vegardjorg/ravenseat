@@ -181,7 +181,9 @@ describe('the top: the markup in the top', () => {
   it('row 1 has the room tabs, title, status and the gear; row 2 has the tabs, the search and the grouping', () => {
     const row1 = top.slice(top.indexOf('top-row1'), top.indexOf('top-row2'));
     const row2 = top.slice(top.indexOf('top-row2'));
-    for (const id of ['room-option', 'show-decisions', 'status', 'settings']) expect(row1).toContain(`id="${id}"`);
+    // UX-1: the visible Search / Go to (Ctrl+K) button for the command palette sits in row 1 too.
+    for (const id of ['room-option', 'show-decisions', 'palette-open', 'status', 'settings'])
+      expect(row1).toContain(`id="${id}"`);
     // CHK-UI-C: the "Waiting on you" button is gone; the count is on the Decisions tab.
     expect(html).not.toContain('id="inbox"');
     expect(html).not.toContain('Waiting on you');
@@ -190,6 +192,15 @@ describe('the top: the markup in the top', () => {
       expect(row2).toContain(`id="${id}"`);
     // QA-1d: the Selection button (id="views") and "Select all matches" (id="mark-match") are folded into Filter.
     for (const id of ['views', 'mark-match']) expect(row2).not.toContain(`id="${id}"`);
+  });
+
+  it('UX-1: under the top there is no #next-step row, and the focus line and the strip are one status line', () => {
+    expect(html).not.toContain('next-step');
+    expect(js).not.toMatch(/id: 'next-step'/);
+    expect(css).not.toMatch(/\.next-step\b/);
+    expect(html).toMatch(
+      /<div id="status-line" class="status-line">\s*<div id="focusLine"[^>]*><\/div>\s*<div id="stripe"[^>]*><\/div>\s*<\/div>/,
+    );
   });
 
   it('help and theme are out of the top, and board.js does not look up the buttons that are gone', () => {

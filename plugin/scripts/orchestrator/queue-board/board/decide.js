@@ -1412,7 +1412,9 @@ document.addEventListener('keydown', (e) => {
   }
 });
 
-// ---- The "Next step" bar (GitHub #3) ----
+// ---- The "Next step" bar (GitHub #3), removed in UX-1 ----
+// UX-1 (owner 17.12): the row is no longer drawn; it repeated the Decisions count and Next up. nextStepPick (the rules
+// below) stays as pure reading, and drawNextStep stays as the draw path's reset of the Decisions room.
 //
 // One row under the top bar on every tab but Decisions that says what to do next, first match wins:
 //   1. a decision waits on the owner: the top item in the Decisions room's own order (QueueDecisions.walkOrder), with
@@ -1426,21 +1428,6 @@ document.addEventListener('keydown', (e) => {
 // stops work. Both steps repeat what the Decisions count and Next up already say.
 // The bar is rebuilt only when what it says changes, so the 15-second poll never takes the focus from its button,
 // and it is not a live region (a poll must not talk).
-
-/**
- * The bar's element right after the top bar, made on first use (a function, not a const, so a draw that runs before
- * this script has loaded never meets an uninitialized name).
- */
-function nextStepBar() {
-  const found = document.getElementById('next-step');
-  if (found) return found;
-  const top = document.querySelector('header.top');
-  if (!top) return null;
-  const bar = el('div', { id: 'next-step', class: 'next-step', role: 'region', 'aria-label': 'Next step' });
-  bar.hidden = true;
-  top.after(bar);
-  return bar;
-}
 
 /** The task button's target: leaves Plans for the queue first, then opens the task's panel. */
 function nextStepOpenTask(id) {
@@ -1486,41 +1473,19 @@ function nextStepPick() {
   return null;
 }
 
-/** Draws the bar (called from draw, the room tabs and a new plan register). Rebuilt only when its words change. */
+/** Called from draw, the room tabs and a new plan register: resets the Decisions room's kept section (no bar any more). */
 function drawNextStep() {
   // Before this script has loaded (t.decide is set at its top) there is nothing to read yet.
-  const bar = t.decide ? nextStepBar() : null;
-  if (!bar) return;
+  if (!t.decide) return;
   // Every draw path comes here: another view on screen drops the Decisions room's kept section (DEC-UI-2), so the
   // room is drawn fresh, at the top, the next time it opens.
   if (t.view !== 'decisions') {
     t.decide.root = null;
     t.decide.lastFocus = null;
   }
-  const pick = nextStepPick();
-  const shown = t.decide.nextStep;
-  const same = (a, b) => a && b && a.key === b.key && a.text === b.text && a.note === b.note && a.label === b.label;
-  if (same(pick, shown)) {
-    shown.go = pick.go;
-    return;
-  }
-  t.decide.nextStep = pick;
-  if (!pick) {
-    bar.replaceChildren();
-    bar.hidden = true;
-    return;
-  }
-  // A rebuild while the bar has the keyboard focus gives it to the new button (or the bar), never to the page.
-  const hadFocus = bar.contains(document.activeElement);
-  bar.replaceChildren(
-    el('p', { class: 'next-step-line', title: pick.note ? `${pick.text} · ${pick.note}` : pick.text },
-      el('span', { class: 'next-step-text', text: pick.text }),
-      pick.note ? el('span', { class: 'next-step-note', text: pick.note }) : null,
-    ),
-    pick.label
-      ? el('button', { type: 'button', class: 'button button-outline next-step-button', text: pick.label, onclick: () => t.decide.nextStep?.go?.() })
-      : null,
-  );
-  bar.hidden = false;
-  if (hadFocus) bar.querySelector('button')?.focus();
+  // UX-1 (owner 17.12): the bar is gone. The Decisions tab has the red count and Next up shows the next task, so the
+  // row only repeated them. The draw path stays (draw, the room tabs and the plans register still call it), and so
+  // does nextStepPick for anything that reads it, but nothing is drawn: a bar left from before is removed.
+  t.decide.nextStep = null;
+  document.getElementById('next-step')?.remove();
 }

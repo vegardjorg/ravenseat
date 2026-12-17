@@ -150,13 +150,17 @@ const HELP = [
     id: 'filters',
     title: 'Filter, tabs and grouping',
     text: [
-      'The Filter menu starts with Quick filters (Focus now, Ready in focus, On hold, Sort, New since last visit …) and ' +
+      'The Filter menu starts with Preset views (Focus now, Ready in focus, On hold, Sort, New since last visit …) and ' +
         'Saved: your own filters (search, filter, grouping and view), saved in this browser with "Save current as…". ' +
         'Under them are the filter sections. The Filter button says what is in use ("Filter · 2", or the name of the ' +
-        'quick or saved filter), and "Show all" at the top of the menu clears it. With a search or filter on, the first ' +
-        'row is "Select all N matches". The tabs (Flat, Project lanes, Focus …) are the views; the arrow keys move ' +
-        'between them, Enter selects. The grouping beside the tabs splits the cards by area and project, project and ' +
-        'feature, or focus step.',
+        'preset view or saved filter). "Clear all" (at the top of the menu, and in the row of toggles over the columns) ' +
+        'empties the search, the checked filters, the preset view and the toggles in one go. With a search or filter ' +
+        'on, the first row is "Select all N matches". The tabs (Flat, Project lanes, Focus …) are the views; the arrow ' +
+        'keys move between them, Enter selects. The grouping beside the tabs splits the cards by area and project, ' +
+        'project and feature, or focus step.',
+      'Search examples: class:D+ finds the heavy database tasks, project:auth the tasks in one project, label:visual ' +
+        'the tasks with that label. Plain words search the id, the title and the feature. Search / Go to (Ctrl+K) at ' +
+        'the top jumps to a task, a view or a setting.',
     ],
   },
   {
@@ -164,12 +168,12 @@ const HELP = [
     title: 'Bulk actions',
     text: [
       'Select cards with the checkbox, x on the card, Ctrl/Cmd-click or Shift-click, Ctrl/Cmd+A or "Select all N ' +
-        'matches" at the top of the Filter menu. The group header selects the whole group. The selection menu next to the box you checked last (a bar ' +
-        'at the bottom on a narrow or touch screen) moves to a project, puts on hold, moves as a block, adds to the ' +
+        'matches" at the top of the Filter menu. The group header selects the whole group. The selection bar at the bottom of the screen (Esc clears ' +
+        'the selection and the bar) moves to a project, puts on hold, moves as a block, adds to the ' +
         'batch queue or sets a label.',
       'You always see what changes before it is saved, everything happens together or not at all, and "Undo" is ready ' +
-        'afterward. In the menu the arrow keys move, Esc closes it and Shift+F10 on a card opens it again. Esc clears ' +
-        'the selection.',
+        'afterward: the preview comes by itself a moment after you change a field. Shift+F10 on a card moves the focus ' +
+        'into the bar. "Pack into track" is marked as a warning: it cannot be undone.',
     ],
   },
   {
@@ -548,21 +552,22 @@ function drawFilter() {
     ['Filter', name ? `${name} in use` : null, n ? `${n} active` : null].filter(Boolean).join(', '),
   );
   filterButton.title = name
-    ? `Filter: "${name}" is in use${n ? `, ${n} filters checked` : ''}. Quick filters, saved filters and the filter sections.`
+    ? `Filter: "${name}" is in use${n ? `, ${n} filters checked` : ''}. Preset views, saved filters and the filter sections.`
     : n
-      ? `Filter: ${n} checked. Quick filters, saved filters and the filter sections.`
-      : 'Quick filters, saved filters and the filter sections. They change what you see, not the queue.';
+      ? `Filter: ${n} checked. Preset views, saved filters and the filter sections.`
+      : 'Preset views, saved filters and the filter sections. They change what you see, not the queue.';
   filterButton.classList.toggle('active', n > 0 || !!name || !!t.special);
   if (!filterMenu.hidden) drawFilterMenu();
 }
 
 /**
  * The first row of the Filter menu when anything narrows the board: "Select all N matches" (Q9, it used to sit in the
- * top bar) and "Show all" (clears the quick or saved filter, the checked filters and the search). Null otherwise.
+ * top bar) and "Clear all" (UX-1, clearAll in board/views.js: the preset or saved filter, the checked filters, the
+ * search and the quick toggles in one go; it replaced "Show all" here and "Reset" at the bottom). Null otherwise.
  */
 function filterTopRow() {
   const mm = markMatchState();
-  const anything = !!t.special || !!t.viewName || countFilters() > 0 || !!t.filter.search;
+  const anything = anythingFilters();
   if (!mm && !anything) return null;
   return el(
     'div',
@@ -588,10 +593,11 @@ function filterTopRow() {
       ? el('button', {
           type: 'button',
           class: 'button button-outline button-small',
-          'data-focus': 'show-all',
-          text: 'Show all',
-          title: 'Remove the quick or saved filter, the checked filters and the search, and show every card again',
-          onclick: showAll,
+          'data-focus': 'clear-all',
+          text: 'Clear all',
+          title:
+            'Empty the search, the checked filters, the preset view or saved filter and the quick toggles, and show every card again',
+          onclick: () => clearAll(),
         })
       : null,
   );
@@ -678,17 +684,17 @@ function drawFilterMenu() {
       el('button', {
         type: 'button',
         class: 'button button-outline',
-        'data-focus': 'reset',
-        text: 'Reset',
-        disabled: countFilters() === 0,
-        onclick: () => {
-          for (const set of Object.values(t.filter.selected)) set.clear();
-          changedFilter();
-        },
+        // UX-1: the old Reset (only the checkboxes) is the same Clear all as at the top of the menu.
+        'data-focus': 'clear-all-bottom',
+        text: 'Clear all',
+        title:
+          'Empty the search, the checked filters, the preset view or saved filter and the quick toggles, and show every card again',
+        disabled: !anythingFilters(),
+        onclick: () => clearAll(),
       }),
     ),
   );
-  // QA-1d: the top row, then Quick filters and Saved (board/views.js), then the filter sections and Reset.
+  // QA-1d: the top row, then Preset views and Saved (board/views.js), then the filter sections and Clear all.
   // replaceChildren() turns null into the text "null", so the top row is added only when it exists.
   const top = filterTopRow();
   filterMenu.replaceChildren(...(top ? [top] : []), ...presetSections(), ...parts);
