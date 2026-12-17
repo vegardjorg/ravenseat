@@ -200,7 +200,7 @@ function weakenCheck(row, value, queue, b) {
       message: `This weakens a guard (${row.key} ${SV.valueText(row, value)}). Nothing was changed.`,
       protects: row.protects,
       whyNot: row.whyNot,
-      changes: row.changes,
+      changes: require('../../lib/settings/push.js').changesFor(row, KK.config({ fresh: true })),
       storeText: SV.STORE_TEXT[row.store],
       ...SV.weakenTexts(row, value, now, { limits: queue?.limits }),
     },

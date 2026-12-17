@@ -148,8 +148,35 @@ function ownerPending(jsonlText, { now = Date.now() } = {}) {
 // Fix round 2 (tests M1, sec L1): command position is a line start, a separator or then/do, followed by any run of
 // env assignments and launchers (env, command, time, timeout N, nohup, exec, sudo, npx [-y], pnpm exec, node with its
 // flags, cmd /c).
-const LAUNCHER = String.raw`(?:[A-Za-z_]\w*=\S*|env|command|time|nohup|exec|sudo|timeout\s+\S+|npx(?:\s+-y)?|pnpm\s+exec|node(?:\.exe)?(?:\s+-\S+)*|cmd(?:\.exe)?\s+\/c)\s+`;
-const STEP_HEAD = String.raw`(?:^|[;&|(\n]|\b(?:then|do)\s)\s*(?:${LAUNCHER})*`;
+// AUD-B3-6F (sec L1, tests M1 round 3): each launcher with its own flags (an allow-list per launcher, so a flag's
+// value is never taken for the program): env -i / -u NAME / -C DIR, command -p, time -p, exec -a NAME, sudo -u USER,
+// timeout -s SIG N, npx --yes / -p PKG, pnpm exec|dlx, npm exec [--], yarn [exec|dlx], pnpx, bunx, xargs -I {} / -n N,
+// nice -n N, cmd /d /s /c, and an unquoted pwsh or powershell [-NoProfile …] -Command|-c script.
+const LAUNCHER = [
+  String.raw`[A-Za-z_]\w*=\S*`,
+  String.raw`env(?:\s+(?:-[uC]\s*[^\s-]\S*|--(?:unset|chdir)[=\s]\S+|-[iv0S]+|--(?:ignore-environment|null|debug|split-string)))*`,
+  String.raw`command(?:\s+-[pvV]+)?`,
+  String.raw`time(?:\s+-[pv]+|\s+--(?:portability|verbose))*`,
+  'nohup',
+  String.raw`exec(?:\s+-a\s+\S+|\s+-[cl]+)*`,
+  String.raw`sudo(?:\s+(?:-[ugCDhpRrT]\s+\S+|--[\w-]+=\S+|-[A-Za-z]+))*`,
+  String.raw`timeout(?:\s+(?:-[sk]\s+\S+|--[\w-]+(?:=\S+)?|-[A-Za-z]+))*\s+\S+`,
+  String.raw`npx(?:\s+(?:-p\s+\S+|--package(?:=|\s+)\S+|-y|--yes|--no|--no-install|-q|--quiet))*`,
+  String.raw`pnpm\s+(?:exec|dlx)`,
+  String.raw`npm\s+exec(?:\s+--yes|\s+-y)*(?:\s+--)?`,
+  String.raw`yarn(?:\s+(?:exec|dlx))?`,
+  'pnpx',
+  'bunx',
+  String.raw`xargs(?:\s+(?:-[IdLnPsE]\s+\S+|-[A-Za-z0-9]+|--[\w-]+(?:=\S+)?))*`,
+  String.raw`nice(?:\s+(?:-n\s+\S+|-\d+|--adjustment=\S+))*`,
+  String.raw`node(?:\.exe)?(?:\s+-\S+)*`,
+  String.raw`cmd(?:\.exe)?(?:\s+\/[a-bd-jl-zA-BD-JL-Z](?::\S*)?)*\s+\/[cCkK]`,
+  String.raw`(?:pwsh|powershell)(?:\.exe)?(?:\s+-(?![cC](?:ommand)?\b)[A-Za-z]+(?:\s+(?!-)[^\s"']\S*)?)*\s+-[cC](?:ommand)?`,
+]
+  .map((l) => `(?:${l})`)
+  .join('|');
+const LAUNCHER_RUN = String.raw`(?:${LAUNCHER})\s+`;
+const STEP_HEAD = String.raw`(?:^|[;&|(\n]|\b(?:then|do)\s)\s*(?:${LAUNCHER_RUN})*`;
 // B8-2: `ravenseat queue <step>` (ravenseat.mjs routes it to queue.mjs) is the same step.
 const STEP_PROGRAM = /(?:["']?[^\s"';&|()]*[\\/])?(?:ravenseat(?:\.mjs|\.cmd)?|queue\.mjs)["']?\s+(?:queue\s+)?(fill|start|merge|receive|resume|approve|triage|batch\s+pack|wait)\b/;
 const STEP = new RegExp(STEP_HEAD + STEP_PROGRAM.source);

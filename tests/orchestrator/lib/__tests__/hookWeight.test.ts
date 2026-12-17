@@ -14,12 +14,20 @@ import { describe, expect, it } from 'vitest';
 
 const ROOT = path.resolve(__dirname, '..', '..', '..', '..', 'plugin', 'scripts', 'orchestrator');
 
+/** The child's env (hermeticEnv): no GIT_*, HOME or RAVENSEAT_* from the runner, and no NODE_OPTIONS preloads. */
+function childEnv(): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { ...process.env, NODE_OPTIONS: '' };
+  for (const k of Object.keys(env)) if (/^(?:GIT_|RAVENSEAT_)/i.test(k) || /^HOME$/i.test(k)) delete env[k];
+  return env;
+}
+const CHILD_ENV = childEnv();
+
 /** The modules loaded in a fresh node, as paths relative to the orchestrator folder. */
 function loaded(modules: string[]): string[] {
   const code =
     `for (const m of ${JSON.stringify(modules)}) require(require('node:path').join(${JSON.stringify(ROOT)}, m));` +
     `process.stdout.write(JSON.stringify(Object.keys(require.cache)));`;
-  const r = spawnSync(process.execPath, ['-e', code], { encoding: 'utf8', env: { ...process.env, NODE_OPTIONS: '' } });
+  const r = spawnSync(process.execPath, ['-e', code], { encoding: 'utf8', env: CHILD_ENV });
   expect(r.status, r.stderr).toBe(0);
   return (JSON.parse(r.stdout) as string[]).map((f) => path.relative(ROOT, f).replace(/\\/g, '/'));
 }
@@ -59,7 +67,7 @@ describe('a hot track hook stays light', () => {
     const code =
       `require(require('node:path').join(${JSON.stringify(ROOT)}, 'lib/clients/index.js')).clientFor().hooks.read({});` +
       `process.stdout.write(JSON.stringify(Object.keys(require.cache)));`;
-    const r = spawnSync(process.execPath, ['-e', code], { encoding: 'utf8', env: { ...process.env, NODE_OPTIONS: '' } });
+    const r = spawnSync(process.execPath, ['-e', code], { encoding: 'utf8', env: CHILD_ENV });
     expect(r.status, r.stderr).toBe(0);
     const mods = (JSON.parse(r.stdout) as string[]).map((f) => path.relative(ROOT, f).replace(/\\/g, '/')).sort();
     expect(mods).toEqual(['lib/clients/claude/hookInput.js', 'lib/clients/claude/index.js', 'lib/clients/index.js']);
@@ -69,7 +77,7 @@ describe('a hot track hook stays light', () => {
     const code =
       `require(require('node:path').join(${JSON.stringify(ROOT)}, 'lib/clients/index.js')).clientFor().entries.entry({});` +
       `process.stdout.write(JSON.stringify(Object.keys(require.cache)));`;
-    const r = spawnSync(process.execPath, ['-e', code], { encoding: 'utf8', env: { ...process.env, NODE_OPTIONS: '' } });
+    const r = spawnSync(process.execPath, ['-e', code], { encoding: 'utf8', env: CHILD_ENV });
     expect(r.status, r.stderr).toBe(0);
     const mods = (JSON.parse(r.stdout) as string[]).map((f) => path.relative(ROOT, f).replace(/\\/g, '/')).sort();
     expect(mods).toEqual(['lib/clients/claude/entries.js', 'lib/clients/claude/index.js', 'lib/clients/index.js']);
@@ -82,7 +90,7 @@ describe('a hot track hook stays light', () => {
     const code =
       `import(${JSON.stringify(hook)}).then((m) => { m.approvalSetup(${qc});` +
       `process.stdout.write(JSON.stringify(Object.keys(require.cache))); });`;
-    const r = spawnSync(process.execPath, ['-e', code], { encoding: 'utf8', env: { ...process.env, NODE_OPTIONS: '' } });
+    const r = spawnSync(process.execPath, ['-e', code], { encoding: 'utf8', env: CHILD_ENV });
     expect(r.status, r.stderr).toBe(0);
     const mods = (JSON.parse(r.stdout) as string[]).map((f) => path.relative(ROOT, f).replace(/\\/g, '/'));
     expect(mods).not.toContain('lib/approvalAsk.js');
