@@ -4,6 +4,8 @@
 // merge, receive, resume, approve, triage, batch pack, wait) or the start of a track, reviewer or triage agent is
 // denied while a message from the owner has no answer (lib/ownerPending.js reads the transcript tail). Owner 11.12:
 // the queue ran on for 20 minutes while the owner's questions waited; a rule in the instructions was not enough.
+// OWNER-FIRST-SOFT-1 (owner 17.12, design B): only owner-affecting steps (resolve, approve, decide, add, cancel, park,
+// set, settings, push) wait; routine steps run with a note to answer first; a stop word in the message holds them all.
 //
 // Only the main session (no agent_id in the payload) and only in a project with queue.config.json. Fails OPEN: a
 // missing or unreadable transcript, a bad payload or any error gives no decision. Off with
@@ -141,6 +143,70 @@ function readTail(file) {
   }
 }
 
+// OWNER-FIRST-SOFT-1 (owner 17.12, design B; before it a fast owner message kept the queue from starting work, only 1
+// of 4 tracks ran): only the steps the owner's message can change wait for the answer. Owner-affecting steps record an
+// owner decision or change what the owner set: resolve, approve, decide, add, cancel, park, set, settings set|unset|reset
+// and a push. Routine steps already decided (lib/clients/claude/ownerPending.js isQueueStep: fill, start, merge incl.
+// --resume, receive, resume, triage, batch pack, wait; plus wiring, review-item, pulse-check and the Agent start of a
+// track, reviewer or triage) run with a note. Reads (show, info, ...) are no step, as before.
+const QUEUE_CMD = String.raw`\b(?:ravenseat(?:\.mjs)?|queue\.mjs)["']?\s+`;
+const HARD_STEP = new RegExp(`${QUEUE_CMD}(resolve|approve|decide|add|cancel|park|set|settings\\s+(?:set|unset|reset)|push)\\b`);
+const GIT_PUSH = /\bgit\s+push\b/;
+const ROUTINE_EXTRA = new RegExp(`${QUEUE_CMD}(wiring|review-item|pulse-check)\\b`);
+
+/**
+ * The queue step of a shell line: { name, hard } or null. hard: it waits for the owner's answer; otherwise it is
+ * routine and runs with a note. `isQueueStep`: ownerPending.js's reader of the routine steps (approve in it is hard).
+ * @param {unknown} command
+ * @param {(c: string) => string | null} isQueueStep
+ * @returns {{ name: string, hard: boolean } | null}
+ */
+export function stepOf(command, isQueueStep) {
+  const line = String(command || '');
+  const hard = HARD_STEP.exec(line);
+  if (hard) return { name: hard[1].replace(/\s+/g, ' '), hard: true };
+  if (GIT_PUSH.test(line)) return { name: 'push', hard: true };
+  const routine = isQueueStep(line);
+  if (routine) return { name: routine, hard: routine === 'approve' };
+  const extra = ROUTINE_EXTRA.exec(line);
+  return extra ? { name: extra[1], hard: false } : null;
+}
+
+// A stop, wait or pause word in the waiting owner message holds every step (owner 17.12). Whole words only, so
+// "threshold" or "venter" do not count; a false hit holds the step, as every step was held before.
+const STOP_WORD =
+  /(?:^|[^\p{L}\p{N}])(stopp?(?:et|ed)?|wait|vent|paused?|hold(?:\s+igjen)?|ikke\s+start|don['’]?t\s+start|do\s+not\s+start)(?=$|[^\p{L}\p{N}])/iu;
+
+/** The first stop word in the owner's text (lower case, spaces folded), or null. */
+export function stopWordIn(text) {
+  const m = STOP_WORD.exec(String(text ?? ''));
+  return m ? m[1].toLowerCase().replace(/\s+/g, ' ') : null;
+}
+
+/** The first line of a refusal for a stop word. */
+function stopLine(word) {
+  return `OWNER FIRST (stop word "${word}"): the waiting owner message says to stop or wait, so every queue step waits for the answer.`;
+}
+
+/** The note of a routine step: the step runs, and the owner's answer comes first in this message. */
+export function softNote(state, step) {
+  const flat = redacted(state.text).replace(/\s+/g, ' ').trim();
+  const excerpt = flat.length > EXCERPT_CHARS ? `${flat.slice(0, EXCERPT_CHARS)}...` : flat;
+  const who = state.waiting ? 'a queued owner message waits to be read' : `the owner wrote at ${state.at || 'time unknown'} and has no answer yet`;
+  return (
+    `OWNER FIRST (note): ${who} ("${excerpt}"). ${step} runs, as a routine step already decided: answer the owner first in this message. ` +
+    'Resolve, approve, decide, add, cancel, park, set, settings and push wait for the answer, and a stop or wait word holds every step.'
+  );
+}
+
+/** The notes of routine steps let through, per payload (the push guard reads it after ownerFirstDeny, same object). */
+const NOTES = new WeakMap();
+
+/** OWNER-FIRST-SOFT-1: the note for a payload ownerFirstDeny let through as a routine step, or null. */
+export function ownerFirstNote(p) {
+  return (p && typeof p === 'object' && NOTES.get(p)) || null;
+}
+
 /**
  * HOOK-MERGE-1 (GUARD-INVENTORY 4.3): the OWNER-FIRST / OWNER-ACK decision for one hook payload in the core's names
  * (lib/clients/claude/hookInput.js read), or null for no decision. hook-push-guard.mjs runs it in its own process for
@@ -182,16 +248,26 @@ function ownerFirstDecision(p) {
   let step = null;
   // ownerFirst.enabled off: no queue step is held (OWNER-ACK keeps its own setting).
   if (!onOff(cfg?.ownerFirst?.enabled, true)) step = null;
-  else if (p.tool.name === 'Agent' || p.tool.name === 'Task') step = isQueueAgent(input.subagent_type) ? `Starting ${input.subagent_type}` : null;
-  else if (p.tool.name === 'Bash' || p.tool.name === 'PowerShell') step = isQueueStep(input.command);
+  else if (p.tool.name === 'Agent' || p.tool.name === 'Task') step = isQueueAgent(input.subagent_type) ? { name: `Starting ${input.subagent_type}`, hard: false } : null;
+  else if (p.tool.name === 'Bash' || p.tool.name === 'PowerShell') step = stepOf(input.command, isQueueStep);
   const ack = ownerAckStrict(cfg, ackMode);
   if (!step && !ack) return null;
   const state = ownerPending(readTail(p.transcript));
   if (!state.pending) return null;
-  // A queue step waits for the answer (OWNER-FIRST). Any other tool call waits only for a receipt (OWNER-ACK), and only
-  // for a message that has come in: one still waiting in the input queue arrives after this tool call.
-  // GUARD-LOG-2: the rule is the step held back as a word ("fill", "batch-pack", "agent-track"), for the guard row.
-  if (step) return { reason: stepReason(state, step), rule: require('./lib/guardLog.js').ownerFirstRule(step) };
+  // OWNER-FIRST-SOFT-1 (owner 17.12, design B): an owner-affecting step waits for the answer, and so does every step
+  // while the waiting message holds a stop word. A routine step runs with a note to answer the owner first in this
+  // message. Any other tool call waits only for a receipt (OWNER-ACK), and only for a message that has come in: one
+  // still waiting in the input queue arrives after this tool call.
+  // GUARD-LOG-2: the rule is the step held back as a word ("approve", "resolve", "push"), for the guard row.
+  if (step) {
+    const stop = stopWordIn(state.text);
+    if (step.hard || stop) {
+      const reason = stop ? `${stopLine(stop)} ${stepReason(state, step.name)}` : stepReason(state, step.name);
+      return { reason, rule: require('./lib/guardLog.js').ownerFirstRule(step.name) };
+    }
+    NOTES.set(p, softNote(state, step.name));
+    if (!ack) return null;
+  }
   if (state.waiting) return null;
   // The receipt is written in the same assistant message as this tool call, and Claude Code flushes that text line to
   // the transcript only after PreToolUse (11.12: a 600 ms wait and a 2 s poll both still denied, FR-86). So the
@@ -249,7 +325,12 @@ function main(raw) {
   const H = require('./lib/clients/claude/hookInput.js');
   const p = H.read(JSON.parse(String(raw || '{}').replace(/^\uFEFF/, '')));
   const d = ownerFirstDeny(p);
-  if (!d) return;
+  if (!d) {
+    // OWNER-FIRST-SOFT-1: a routine step (an Agent start here) runs with the note to answer the owner first.
+    const note = ownerFirstNote(p);
+    if (note) process.stdout.write(JSON.stringify(H.context('PreToolUse', note)));
+    return;
+  }
   // GUARD-LOG-2: one guard-deny row (lib/guardLog.js, guardLog.enabled): owner-first with the step, or owner-ack (the
   // row names it from the rule), never the command. The push guard writes the same row for a shell call (HOOK-MERGE-1).
   try {
