@@ -647,11 +647,12 @@ export function receivePackage({
       // the clean "no findings" line; no recorded file keeps that line.
       const prev = DR.previousFindingsText({
         recorded: !!delta.findings,
-        readable: !!delta.findings && fs.existsSync(delta.findings),
+        readable: !!delta.findings && fs.existsSync(delta.findings), content: !!delta.findings && fs.existsSync(delta.findings) ? fs.readFileSync(delta.findings, 'utf8') : null,
         items: RI.openItems(o0),
       });
       if (prev.state === 'copied') {
         fs.copyFileSync(delta.findings, path.join(folder, 'previous-findings.md'));
+        if (prev.append) fs.appendFileSync(path.join(folder, 'previous-findings.md'), prev.append);
         files.previousFindings = true;
       } else {
         fs.writeFileSync(path.join(folder, 'previous-findings.md'), `${prev.text}\n`);
