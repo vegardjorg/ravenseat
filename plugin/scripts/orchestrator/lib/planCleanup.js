@@ -140,6 +140,22 @@ function isAskTask(task) {
   return typeof task?.id === 'string' && task.id.startsWith(ASK_PREFIX);
 }
 
+/** A timestamp with a time of day (not a bare YYYY-MM-DD date). */
+const hasTime = (s) => /^\d{4}-\d{2}-\d{2}T/.test(s) && time(s) != null;
+
+/**
+ * Did a work task finish after the verification at `date`? Both with a time of day: the full timestamps count, so a
+ * task finished later the same day makes the verdict stale and one finished earlier that day keeps it (the date cut
+ * used to keep both). A bare date on either side: compared by date, as before (the same day keeps the verdict).
+ */
+function finishedAfter(date, work) {
+  for (const o of work ?? []) {
+    if (o?.status !== 'done' || typeof o.done !== 'string') continue;
+    if (hasTime(date) && hasTime(o.done) ? time(date) < time(o.done) : date.slice(0, 10) < o.done.slice(0, 10)) return true;
+  }
+  return false;
+}
+
 /**
  * The agent verdict recorded with `plan verify <id> --findings "<WORD>: …"`, or null: no verification, findings that do
  * not start with one of AGENT_WORDS (an owner's Keep, an old free-text verify), or a verification older than the last
@@ -153,12 +169,7 @@ function agentVerdict(entry, work = []) {
   if (!isObject(v) || typeof v.findings !== 'string' || typeof v.date !== 'string') return null;
   const m = /^\s*(NOT\s+COVERED|PARTLY|COVERED)\b\s*[:.\-–]?\s*([\s\S]*)$/i.exec(v.findings);
   if (!m) return null;
-  const lastDone = (work ?? [])
-    .filter((o) => o?.status === 'done' && typeof o.done === 'string')
-    .map((o) => o.done.slice(0, 10))
-    .sort()
-    .pop();
-  if (lastDone && v.date.slice(0, 10) < lastDone) return null;
+  if (finishedAfter(v.date, work)) return null;
   const word = m[1].toUpperCase().replace(/\s+/g, ' ');
   return { word, text: m[2].replace(/\s+/g, ' ').trim(), date: v.date.slice(0, 10), commit: v.commit ?? null };
 }

@@ -1,0 +1,1 @@
+Fixed: `ravenseat doctor` checks done tasks in at most three git processes instead of two or three per task, names pnpm, yarn or bun in the node_modules fix, says nothing about .gitignore where there is no git, and reads settings files saved with a byte order mark; the guard for an unreadable config also catches `git -C "<path with spaces>" push`.
