@@ -186,6 +186,52 @@ describe('ownerPending', () => {
     for (const a of ['ravenseat:track', 'track-d', 'ravenseat:reviewer-gap', 'triage']) expect(isQueueAgent(a), a).toBe(true);
     for (const a of ['ravenseat:researcher', 'Explore', 'general-purpose']) expect(isQueueAgent(a), a).toBe(false);
   });
+
+  describe('B8-2: the transcript read right', () => {
+    const apiError = (at: string, extra: object = {}) =>
+      J({ type: 'assistant', timestamp: at, ...extra, message: { role: 'assistant', model: '<synthetic>', content: [{ type: 'text', text: 'API Error: 529 Overloaded' }] } });
+
+    it('an API error row (isApiErrorMessage, or the <synthetic> model) is no answer', () => {
+      const t = [said('2026-12-11T10:00:00Z', 'ok'), owner('2026-12-11T10:01:00Z', 'Stopp')];
+      expect(ownerPending([...t, apiError('2026-12-11T10:01:10Z', { isApiErrorMessage: true })].join('\n'))).toMatchObject({ pending: true, text: 'Stopp' });
+      expect(ownerPending([...t, apiError('2026-12-11T10:01:10Z')].join('\n'))).toMatchObject({ pending: true, text: 'Stopp' });
+      expect(ownerPending([...t, apiError('2026-12-11T10:01:10Z', { isApiErrorMessage: true }), said('2026-12-11T10:01:20Z', 'Stopped.')].join('\n')).pending).toBe(false);
+    });
+
+    it('a mid-turn message is dated by its delivery (row time), not by when it was typed', () => {
+      const typedThenDelivered = J({
+        type: 'attachment',
+        timestamp: '2026-12-11T10:00:30Z',
+        attachment: { type: 'queued_command', prompt: 'why?', origin: { kind: 'human' }, timestamp: '2026-12-11T10:00:00Z' },
+      });
+      const base = [owner('2026-12-11T09:59:00Z', 'go'), said('2026-12-11T09:59:10Z', 'ok'), said('2026-12-11T10:00:10Z', 'working on it')];
+      expect(ownerPending([...base, typedThenDelivered].join('\n'))).toMatchObject({ pending: true, text: 'why?', at: '2026-12-11T10:00:30Z' });
+      expect(ownerPending([...base, typedThenDelivered, said('2026-12-11T10:00:40Z', 'Because.')].join('\n')).pending).toBe(false);
+      // A row with no time of its own falls back to the attachment time.
+      const noRowTime = J({ type: 'attachment', attachment: { type: 'queued_command', prompt: 'why?', humanTurn: true, timestamp: '2026-12-11T10:00:20Z' } });
+      expect(ownerPending([...base, noRowTime].join('\n'))).toMatchObject({ pending: true, at: '2026-12-11T10:00:20Z' });
+    });
+
+    it('a queued_command attachment with a system or loop prompt never becomes the owner message', () => {
+      const P = 'Rescue pulse: go through docs/pulse-checklist.md in order. Run `ravenseat pulse-check --include-owner --until 2026-12-11T20:00Z` and act on its lines.';
+      const sys = (prompt: string) => J({ type: 'attachment', timestamp: '2026-12-11T10:01:00Z', attachment: { type: 'queued_command', prompt, humanTurn: true } });
+      const base = [owner('2026-12-11T10:00:00Z', 'go'), said('2026-12-11T10:00:10Z', 'ok')];
+      expect(ownerPending([...base, sys(P), tool('2026-12-11T10:02:00Z')].join('\n')).pending).toBe(false);
+      expect(ownerPending([...base, sys('<task-notification>\n<status>completed</status>\n</task-notification>')].join('\n')).pending).toBe(false);
+      expect(ownerPending([...base, sys('Hva nå?')].join('\n'))).toMatchObject({ pending: true, text: 'Hva nå?' });
+    });
+
+    it('isQueueStep: ravenseat queue <step> and ravenseat.cmd <step> give the step word', () => {
+      expect(isQueueStep('ravenseat queue fill')).toBe('fill');
+      expect(isQueueStep('ravenseat queue merge A-1')).toBe('merge');
+      expect(isQueueStep('ravenseat.cmd merge X')).toBe('merge');
+      expect(isQueueStep('& "C:\\Users\\x\\bin\\ravenseat.cmd" merge X')).toBe('merge');
+      expect(isQueueStep('"C:\\Program Files\\x\\ravenseat.cmd" queue start B-1')).toBe('start');
+      expect(isQueueStep('ravenseat queue show')).toBeNull();
+      expect(isQueueStep('git commit -m "ravenseat merge"')).toBeNull();
+      expect(isQueueStep('git commit -m "ravenseat queue merge"')).toBeNull();
+    });
+  });
 });
 
 describe('hook-owner-first.mjs', () => {
