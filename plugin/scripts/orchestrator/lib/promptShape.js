@@ -102,9 +102,10 @@ const SHAPES = [
   },
   {
     // FR-139 (owner 17.12): a Bash `cp <tool-results file> <scratchpad file>` raised a command dialog. A cp or mv in
-    // command position (line start or after ; & | or a parenthesis), outside single quotes; `git mv` is not one.
+    // command position (line start or after ; & | or a parenthesis), outside single and double quotes (a commit message
+    // "a; mv x y" is text); `git mv` is not one.
     kind: 'file copy or move',
-    test: (c, u) => /(?:^|[;&|(\n])\s*(?:sudo\s+)?(?:cp|mv)\s/.test(u),
+    test: (c, u) => /(?:^|[;&|(\n])\s*(?:sudo\s+)?(?:cp|mv)\s/.test(withoutQuoted(u)),
     fix: 'use Read and Write, or pass the original path to the agent (a file copy or move by hand is not needed)',
   },
   {

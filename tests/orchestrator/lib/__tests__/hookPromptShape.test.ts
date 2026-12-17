@@ -120,6 +120,11 @@ describe('promptShapeDeny: DIALOG-SHAPE-2 (kill, redirect, PowerShell, the hidde
     for (const c of ['git mv a b', 'git grep -n "cp a b"', "echo 'mv x y'", 'npm run cpu-check', 'ls mvn']) expect(promptShapeDeny(bash(c), opts())).toBeNull();
     expect(promptShapeDeny(ps('cp a b'), opts())).toBeNull();
   });
+  it('FR-139 fix round 1: cp or mv after ; && or a newline inside double quotes is text, no deny; bare ones still are', () => {
+    for (const c of ['git commit -m "a; mv x y" -- a.js', 'echo "a && cp b c"', 'git commit -m "first line\ncp is mentioned here" -- a.js'])
+      expect(promptShapeDeny(bash(c), opts()), c).toBeNull();
+    for (const c of ['cp a b', 'x; mv a b']) expect(promptShapeDeny(bash(c), opts())?.rule, c).toBe('file-copy-or-move');
+  });
   it('every shape deny ends with the one line that names the default and the hidden switch', () => {
     for (const p of [bash('echo $(date)'), bash('kill 4242'), ps('echo x >> file')]) {
       const lines = String(promptShapeDeny(p, opts())?.reason).split('\n');
