@@ -663,8 +663,9 @@ function lineNamesGrant(text, call, protectedPaths = []) {
 /**
  * PHONE-PATH-1 (owner 17.12, the chat path for grants): true when the owner's line names every task id the grant acts
  * on, or one of the files it grants (a whole word, as written in the call), and the call's --reading names the task ids
- * (readingNamesGrantIds: readable files only). Such a grant passes on the line without the dialog; a grant whose files
- * are known only at run time never does. Never throws.
+ * (readingNamesGrantIds: readable files only). A line that names a file (not the task) passes only when the line or the
+ * reading names every protected file the grant gives (r1, security M1). Such a grant passes on the line without the
+ * dialog; a grant whose files are known only at run time never does. Never throws.
  */
 function lineNamesGrantTask(text, call, protectedPaths = []) {
   try {
@@ -676,7 +677,16 @@ function lineNamesGrantTask(text, call, protectedPaths = []) {
     if (c.ids.length && c.ids.every((id) => namesId(ids, id))) return true;
     const files = grantFiles(name, args) ?? [];
     const words = lineFileWords(text);
-    return files.some((f) => words.has(f));
+    if (!files.some((f) => words.has(f))) return false;
+    // r1 (security M1): a line that names one granted file is no mark for another: every protected file the grant gives
+    // is named by the line or the reading (path or file name, case and slashes folded), as readingNamesGrant asks.
+    const fold = (p) => String(p).trim().replace(/\\/g, '/').replace(/^\.\//, '').toLowerCase();
+    const named = new Set([...lineFileWords(fold(text)), ...lineFileWords(fold(readingOf(call)))].map(fold));
+    return files.every((f) => {
+      if (!editGrantsProtected(['--add-files', f], protectedPaths)) return true;
+      const n = fold(f);
+      return named.has(n) || named.has(n.split('/').pop());
+    });
   } catch {
     return false; // error-ignored: the grant keeps its dialog
   }
@@ -1976,6 +1986,7 @@ function findingOf(
     protectedPaths = [],
     protectedGrantDialog = 'on',
     ownerAssent = undefined,
+    onChatApply = null,
   } = {},
   cleanOnly = false,
 ) {
@@ -2048,7 +2059,7 @@ function findingOf(
       if (named && !used.has(key) && spendOnce(ownerSpend, key, spent)) {
         used.add(key);
         passed += 1;
-        passedCalls.push({ key: variantKey(call), t: JSON.stringify(c.t) });
+        passedCalls.push({ key: variantKey(call), t: JSON.stringify(c.t), ck: callKey(call) });
         if (!covering) lineOnlyPassed = true;
         continue;
       }
@@ -2134,13 +2145,18 @@ function findingOf(
     passed === read.commands.length &&
     SC.fullyRead(text, read) &&
     bareOwnerLine(text, passed)
-  )
+  ) {
+    chatApplied(onChatApply, passedCalls);
     return {
       decision: 'allow',
       rule: 'owner-line',
       reason: "The owner's latest chat message, quoted word for word in --owner-said, is the owner's answer for this call (approvals.ask off).",
     };
-  if (!texts.length) return null;
+  }
+  if (!texts.length) {
+    chatApplied(onChatApply, passedCalls);
+    return null;
+  }
   for (const group of via) texts.push(queueWorkNote(group));
   if (grantNote) texts.push(GRANT_DIALOG_NOTE);
   // PHONE-PATH-1: the chat path first, in the dialog and in every deny forMode makes of it (away, dontAsk).
@@ -2641,7 +2657,74 @@ function ownerAnswerOptions(transcript, folderOf) {
       if (HELD_SPENDS.has(transcript)) return ownerLineUnspent(folder, key);
       return spendOwnerLine(folder, key);
     },
+    // PHONE-PATH-1 r1 (security L2): an away ask the chat path just applied is closed, so away apply never runs it twice.
+    onChatApply: (keys) => {
+      if (HELD_SPENDS.has(transcript)) return; // FIXUSER-1: refused by another check, so nothing ran
+      try {
+        closeChatAsks(typeof folderOf === 'function' ? folderOf() : null, keys);
+      } catch {
+        // error-ignored: the ask stays queued; the commands on the chat path are idempotent
+      }
+    },
   };
+}
+
+/** PHONE-PATH-1 r1 (L2): hands the spend keys (callKey) of the calls an owner line passed to onChatApply. Never throws. */
+function chatApplied(onChatApply, passedCalls) {
+  if (typeof onChatApply !== 'function' || !passedCalls.length) return;
+  try {
+    onChatApply(passedCalls.map((p) => p.ck).filter(Boolean));
+  } catch {
+    // error-ignored: the pass stands; an open away ask stays queued
+  }
+}
+
+/** The callKey of every command of a shell line, or null when one of them is no queue call (fail toward leaving it). */
+function lineCallKeys(command) {
+  const read = SC.commandList(String(command ?? ''));
+  if (!read.commands.length || read.unsure?.length) return null;
+  const keys = [];
+  for (const c of read.commands) {
+    const call = callAt(c.t, c.i0);
+    if (!call || c.opaque) return null;
+    keys.push(callKey(call));
+  }
+  return keys;
+}
+
+/**
+ * PHONE-PATH-1 r1 (security L2): marks applied every queued away ask (lib/awayMode.js, ask-<n>) whose line is only calls
+ * the owner's chat line just passed (the same callKey: --owner-said and --reading left out), so a later `away apply`
+ * never runs it a second time. A queued line with another command in it stays queued. Returns the ids closed.
+ */
+function closeChatAsks(folder, keys, now = new Date()) {
+  if (typeof folder !== 'string' || !folder || !Array.isArray(keys) || !keys.length) return [];
+  const AW = require('./awayMode.js');
+  const want = new Set(keys);
+  const open = (asks) =>
+    Object.entries(asks ?? {})
+      .filter(([id, r]) => /^ask-\d+$/.test(id) && r?.status === 'queued')
+      .filter(([, r]) => {
+        const k = lineCallKeys(r.command);
+        return k != null && k.every((x) => want.has(x));
+      })
+      .map(([id]) => id);
+  if (!open(AW.readAsks(folder)).length) return []; // the common case: no lock taken
+  const closed = [];
+  AW.updateAsks(folder, (asks) => {
+    for (const id of open(asks)) {
+      asks[id] = {
+        ...asks[id],
+        status: 'applied',
+        done_at: now.toISOString(),
+        done_by: 'owner (chat line)',
+        note: "applied from the main session on the owner's chat line (--owner-said); away apply skips it",
+      };
+      closed.push(id);
+    }
+    return asks;
+  });
+  return closed;
 }
 
 /** The transcript folder and the spent record, as given (null for each one unknown). */
@@ -3287,6 +3370,7 @@ module.exports = {
   SPENT_DIR,
   spendOwnerLine,
   ownerAnswerOptions,
+  closeChatAsks,
   holdOwnerSpend,
   releaseOwnerSpend,
   ownerRecordWriteFinding,

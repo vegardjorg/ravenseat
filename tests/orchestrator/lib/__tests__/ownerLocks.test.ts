@@ -17,6 +17,8 @@ import { tmpdir } from 'node:os';
 const AA = require('../../../../plugin/scripts/orchestrator/lib/approvalAsk.js');
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const OB = require('../../../../plugin/scripts/orchestrator/lib/opsBatch.js');
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const AW = require('../../../../plugin/scripts/orchestrator/lib/awayMode.js');
 
 const R = 'raven' + 'seat';
 const SOURCE = join(__dirname, '../../../../plugin/scripts/orchestrator/lib/approvalAsk.js');
@@ -217,6 +219,40 @@ describe('PHONE-PATH-1 (2): away and dontAsk modes name the chat path, and a lat
     expect(AA.forMode(AA.overrideFinding(CALL, opts(null)), 'dontAsk').decision).toBe('deny');
   });
 
+  it('r1 (security L2): the away ask the chat path applied is closed, so away apply never runs it twice', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'phone-path-away-'));
+    try {
+      const at = '2026-12-17T08:00:00.000Z';
+      writeFileSync(
+        join(dir, AW.ASKS_FILE),
+        JSON.stringify({
+          'ask-3': { command: CALL, tool: 'Bash', rule: 'override-by-owner', cwd: '', at, status: 'queued', question: false },
+          'ask-4': { command: `${CALL} && git status`, tool: 'Bash', rule: 'override-by-owner', cwd: '', at, status: 'queued', question: false },
+          'ask-5': { command: `${R} park Q-2 --by owner`, tool: 'Bash', rule: 'override-by-owner', cwd: '', at, status: 'queued', question: false },
+        }),
+      );
+      const line = 'Q-1 yes';
+      const closed: string[][] = [];
+      const o = opts(line, { onChatApply: (keys: string[]) => closed.push(AA.closeChatAsks(dir, keys)) });
+      expect(AA.overrideFinding(`${CALL} --owner-said "${line}"`, o)).toBeNull();
+      expect(closed).toEqual([['ask-3']]);
+      const asks = JSON.parse(readFileSync(join(dir, AW.ASKS_FILE), 'utf8'));
+      expect(asks['ask-3'].status).toBe('applied');
+      // A line with another command in it, and another call, stay queued.
+      expect(asks['ask-4'].status).toBe('queued');
+      expect(asks['ask-5'].status).toBe('queued');
+      // away apply: a "Run it" answer for ask-3 no longer runs it.
+      const queue = { resolved: ['ask-3'], resolutions: { 'ask-3': { answer: 'Run it', by: 'owner', time: '2026-12-17T09:00:00.000Z' } }, question: {} };
+      const plan = AW.applyPlan(asks, queue, ['ask-3']);
+      expect(plan.run).toEqual([]);
+      // A refused call (no owner line) closes nothing.
+      expect(AA.overrideFinding(`${R} park Q-2 --by owner --owner-said "Q-2 park"`, opts(null, { onChatApply: () => closed.push(['x']) }))?.decision).toBe('deny');
+      expect(closed).toEqual([['ask-3']]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('a critical item (a merge override) names no chat path in any mode', () => {
     const f = AA.overrideFinding(`${R} merge Q-1 --allow-guard`, opts('merge Q-1'));
     expect(f?.decision).toBe('ask');
@@ -239,6 +275,19 @@ describe('PHONE-PATH-1 (3): grants and decide --apply pass on a chat line that n
     const line = 'ok, plugin/hooks/hooks.json';
     const f = AA.overrideFinding(`${GRANT} --owner-said "${line}" --reading "Q-1: grant because 'ok'"`, opts(line));
     expect(f).toBeNull();
+  });
+
+  it('r1 (security M1): a line naming one plain granted file is no mark for a protected one in the same grant', () => {
+    const MIXED = `${R} edit T-5 --add-files lib/foo.js,plugin/hooks/hooks.json --by owner`;
+    const line = 'ok, lib/foo.js';
+    const f = AA.overrideFinding(`${MIXED} --owner-said "${line}" --reading "T-5"`, opts(line));
+    expect(f?.decision).toBe('deny');
+    expect(passes(f)).toBe(false);
+    expect(AA.lineNamesGrantTask(line, { name: 'edit', args: ['T-5', '--add-files', 'lib/foo.js,plugin/hooks/hooks.json', '--by', 'owner', '--reading', 'T-5'] })).toBe(false);
+    // The line (or the reading) naming the protected file too passes it.
+    const both = 'ok, lib/foo.js and plugin/hooks/hooks.json';
+    expect(AA.overrideFinding(`${MIXED} --owner-said "${both}" --reading "T-5"`, opts(both))).toBeNull();
+    expect(AA.overrideFinding(`${MIXED} --owner-said "${line}" --reading "T-5: lib/foo.js, hooks.json"`, opts(line))).toBeNull();
   });
 
   it('a plain line whose reading misses the protected file is denied with the fix, never passed', () => {
