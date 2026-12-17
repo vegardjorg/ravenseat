@@ -9,10 +9,10 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 
 /* eslint-disable @typescript-eslint/no-require-imports */
-const GE = require('../../../../plugin/scripts/orchestrator/lib/gateEvidence.js') as { writeInAcks: (file: string, target: string) => void };
+const GE = require('../../../../plugin/scripts/orchestrator/lib/gateEvidence.js') as { writeInAcks: (file: string, target: string, f?: object) => void };
 const PE = require('../../../../plugin/scripts/orchestrator/lib/prepushEvidence.js') as {
   verdict: (x: object) => { state: string; blocked: boolean; text: string | null };
   dirtyPaths: (porcelain: string) => string[];
@@ -52,18 +52,14 @@ describe('gateEvidence.writeInAcks: the acks folder removed between mkdir and wr
       const store = path.join(folder, 'gate-evidence.json');
       const acks = path.join(folder, 'gate-evidence.d', 'acks');
       const target = path.join(acks, 'w1.beat');
-      const real = fs.writeFileSync;
       let raced = 0;
-      const spy = vi.spyOn(fs, 'writeFileSync').mockImplementation(((p: fs.PathOrFileDescriptor, ...rest: unknown[]) => {
+      const writeFileSync = (p: string, ...rest: unknown[]) => {
         // another window's closeWindow empties and removes the folder right before the first write
         if (p === target && raced++ === 0) fs.rmdirSync(acks);
-        return (real as (...a: unknown[]) => void)(p, ...rest);
-      }) as typeof fs.writeFileSync);
-      try {
-        GE.writeInAcks(store, target);
-      } finally {
-        spy.mockRestore();
-      }
+        return (fs.writeFileSync as (...a: unknown[]) => void)(p, ...rest);
+      };
+      const racing = new Proxy(fs, { get: (t, k) => (k === 'writeFileSync' ? writeFileSync : Reflect.get(t, k)) });
+      GE.writeInAcks(store, target, racing);
       expect(raced).toBe(2);
       expect(fs.existsSync(target)).toBe(true);
     } finally {

@@ -776,13 +776,13 @@ function awaitChecks(file, pending, { ackWaitMs = ACK_WAIT_MS, pollMs = 100 } = 
 /**
  * Writes an empty file in the acks folder, making the folder first. general-RV2 (review AUD-B2-3 security#1 L1): another
  * process's closeWindow may rmdir the empty folder between the mkdir and the write; that ENOENT makes the folder again
- * and writes once more, so the ack or beat is not lost for a round. Throws any other error.
+ * and writes once more, so the ack or beat is not lost for a round. Throws any other error. `f`: the file system (tests).
  */
-function writeInAcks(file, target) {
+function writeInAcks(file, target, f = fs) {
   for (let i = 0; ; i++) {
-    fs.mkdirSync(path.join(runDir(file), ACKS_NAME), { recursive: true });
+    f.mkdirSync(path.join(runDir(file), ACKS_NAME), { recursive: true });
     try {
-      fs.writeFileSync(target, '');
+      f.writeFileSync(target, '');
       return;
     } catch (e) {
       if (e?.code !== 'ENOENT' || i >= 2) throw e;
