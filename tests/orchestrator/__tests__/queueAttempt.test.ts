@@ -11,11 +11,13 @@
 // The round 3 and 4 files were removed in TC-1b; their guard cases live here and in lib/__tests__/pushGuard.test.ts.
 // =============================================================
 import { describe, expect, it } from 'vitest';
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import {
   Attempt,
   RESULT,
+  SCRIPTS,
   project,
   registerTempCleanup,
   task,
@@ -44,10 +46,20 @@ describe('reservation', () => {
     expect(Number.isNaN(Date.parse(String(x.reserved)))).toBe(false);
   });
 
-  it('fill reserves too, and keeps the attempt out of queue-fill.json and stdout', () => {
+  it('fill reserves too, and keeps the attempt out of queue-fill.json and stdout; it reads queue.json a few times (AUD-B1-4)', () => {
     const p = project([task('A'), task('B')]);
-    const r = p.run(['fill']);
+    // A --require preload (fixtures/fillReadsPreload.cjs) counts the reads of queue.json: once before the lock, once in
+    // it, once after it, plus the helpers that read on their own (7 for this fill; it was 20, about 22 ms each on a
+    // 2.3 MB queue).
+    const counts = path.join(p.folder, 'fill-reads.json');
+    const run = spawnSync(process.execPath, ['--require', path.join(__dirname, 'fixtures', 'fillReadsPreload.cjs'), path.join(SCRIPTS, 'queue.mjs'), 'fill'], {
+      encoding: 'utf8',
+      env: { ...p.env, FILL_READS_OUT: counts },
+      cwd: p.folder,
+    });
+    const r = { code: run.status, out: run.stdout ?? '', error: run.stderr ?? '' };
     expect(r.code, r.error).toBe(0);
+    expect(JSON.parse(fs.readFileSync(counts, 'utf8')).reads).toBeLessThanOrEqual(8);
     expect(r.out).not.toMatch(/attempt/i);
     expect(p.find('A').attempts?.map((x) => x.id)).toEqual(['a1']);
     expect(p.find('B').attempts?.map((x) => x.id)).toEqual(['a1']);

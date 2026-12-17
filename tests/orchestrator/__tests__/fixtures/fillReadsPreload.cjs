@@ -1,4 +1,4 @@
-// fillReadsPreload.cjs: loaded with `node --require` by fillReads.test.ts into one queue.mjs process. Counts the reads
+// fillReadsPreload.cjs: loaded with `node --require` by queueAttempt.test.ts into one queue.mjs process. Counts the reads
 // of queue.json and writes { reads } to FILL_READS_OUT at exit. Test only; it patches fs in that process, nothing on disk.
 'use strict';
 
