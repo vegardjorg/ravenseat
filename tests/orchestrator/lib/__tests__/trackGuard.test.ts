@@ -16,6 +16,8 @@ import {
   TRACK_THRESHOLD,
   readRules,
   lastContext,
+  lastContextFromFile,
+  readTail,
   subagentTranscript,
   assessContext,
   assessReading,
@@ -47,6 +49,58 @@ describe('lastContext', () => {
     expect(lastContext([useLine(346_000), limit].join('\n'))).toBeNull();
     // After the first answer following the compaction, the new, small value applies.
     expect(lastContext([useLine(346_000), limit, useLine(95_000)].join('\n'))).toBe(95_000);
+  });
+
+  it('skips a synthetic API error row (usage 0) and returns the previous real value (AUD-B5-2)', () => {
+    const synthetic = JSON.stringify({
+      type: 'assistant',
+      isApiErrorMessage: true,
+      message: {
+        model: '<synthetic>',
+        content: [{ type: 'text', text: 'API Error: 429' }],
+        usage: { input_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 },
+      },
+    });
+    expect(lastContext([useLine(210_000), synthetic].join('\n'))).toBe(210_000);
+    expect(lastContext(synthetic)).toBeNull();
+  });
+});
+
+describe('lastContextFromFile (AUD-B5-2: a short tail first)', () => {
+  const filler = (bytes: number) =>
+    Array.from({ length: Math.ceil(bytes / 60) }, (_, i) => JSON.stringify({ type: 'user', message: { content: `row ${i} ${'x'.repeat(20)}` } }));
+  const withFile = (lines: string[], fn: (file: string) => void) => {
+    const d = fs.mkdtempSync(path.join(os.tmpdir(), 'trackGuard-tail-'));
+    try {
+      const file = path.join(d, 'agent.jsonl');
+      fs.writeFileSync(file, lines.join('\n') + '\n');
+      fn(file);
+    } finally {
+      fs.rmSync(d, { recursive: true, force: true });
+    }
+  };
+
+  it('the short tail gives the same value as the full read', () => {
+    withFile([...filler(8_000), useLine(120_000), ...filler(4_000), useLine(245_790), ...filler(200)], (file) => {
+      expect(lastContextFromFile(file, { short: 1024 })).toBe(245_790);
+      expect(lastContextFromFile(file, { short: 1024 })).toBe(lastContext(readTail(file)));
+    });
+  });
+
+  it('falls back to the long read when the short tail has no usage row', () => {
+    withFile([useLine(180_000), ...filler(6_000)], (file) => {
+      expect(lastContext(readTail(file, 1024))).toBeNull();
+      expect(lastContextFromFile(file, { short: 1024 })).toBe(180_000);
+    });
+  });
+
+  it('a small file without a usage row, or a compaction boundary in the tail: null, as the full read', () => {
+    withFile(filler(300), (file) => expect(lastContextFromFile(file, { short: 1024 })).toBeNull());
+    const boundary = JSON.stringify({ type: 'system', subtype: 'compact_boundary' });
+    withFile([useLine(300_000), boundary, ...filler(4_000)], (file) => {
+      expect(lastContextFromFile(file, { short: 1024 })).toBeNull();
+      expect(lastContext(readTail(file))).toBeNull();
+    });
   });
 });
 
