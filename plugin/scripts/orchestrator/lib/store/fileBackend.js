@@ -105,7 +105,7 @@ function keepPrevious(file, o = {}) {
   let tmp = null;
   try {
     const text = o.bytes ?? f.readFileSync(file, 'utf8');
-    if (!known) JSON.parse(String(text));
+    if (!known) SF.parseJson(text);
     const prev = SF.prevPath(file);
     tmp = tmpName(prev, o.pid);
     f.writeFileSync(tmp, text);
@@ -200,7 +200,7 @@ function readJson(file, { onCorrupt = 'fail', fallback = null, describe, cache =
     throw e;
   }
   try {
-    const value = JSON.parse(String(text).replace(/^\uFEFF/, ''));
+    const value = SF.parseJson(text);
     const after = statOf(file, f);
     if (before && after && sameStat(before, after))
       seenOf(f).set(path.resolve(file), { ...after, good: true, ...(cache ? { value } : {}) });
@@ -209,7 +209,7 @@ function readJson(file, { onCorrupt = 'fail', fallback = null, describe, cache =
     if (onCorrupt === 'fail') throw new StoreCorruptError(file, e, SF.recoveryHint(file, { fs: f, describe }));
     if (onCorrupt === 'restorePrev') {
       try {
-        return JSON.parse(f.readFileSync(SF.prevPath(file), 'utf8'));
+        return SF.parseJson(f.readFileSync(SF.prevPath(file), 'utf8'));
       } catch {
         return fallback;
       }

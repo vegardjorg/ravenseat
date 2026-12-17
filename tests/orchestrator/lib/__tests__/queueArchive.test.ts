@@ -424,6 +424,14 @@ describe('reading archived tasks', () => {
     expect(ids(q)).toEqual(['OPEN']); // the queue itself is unchanged
   });
 
+  it('an archive saved with a byte order mark (Notepad, PowerShell) still reads as ok', () => {
+    fs.mkdirSync(folder, { recursive: true });
+    fs.writeFileSync(QA.archiveFile(folder), String.fromCharCode(0xfeff) + QA.archiveText([task('OLD')]));
+    const a = QA.load(folder);
+    expect(a.state).toBe('ok');
+    expect(a.tasks.map((t: any) => t.id)).toEqual(['OLD']);
+  });
+
   it('withArchive with no archive file is the queue as it is', () => {
     const q = queueOf([task('A', { status: 'waiting' })]);
     expect(QA.withArchive(q, folder).tasks).toEqual(q.tasks);

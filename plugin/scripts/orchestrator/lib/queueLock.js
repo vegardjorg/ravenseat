@@ -56,6 +56,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const PI = require('./pidIdentity.js');
+const { RETRY_CODES } = require('./stateFile.js');
 
 /** A lock whose holder cannot be asked (other host, no readable owner) is stale after this long. */
 const STALE_AGE_MS = 60_000;
@@ -138,12 +139,27 @@ function newOwner({ generation = 1, pid = process.pid, hostname = os.hostname(),
   return { ...(meta && typeof meta === 'object' ? meta : {}), generation, pid, nonce, hostname, started: new Date(now).toISOString() };
 }
 
-/** The text of a token file, or null when it is gone. */
+// A file Windows holds for a moment (a reader, a virus scanner, the indexer) answers EPERM, EBUSY or EACCES. Reads and
+// deletes here retry as lib/stateFile.js renameWithRetry does: RETRY_TRIES tries in all, 25, 50, 100 ... ms apart,
+// about 3.2 s (audit bolk 4: one EBUSY on the token read made release keep its own lock).
+const RETRY_TRIES = 8;
+const retryWait = (i) => 25 * 2 ** (i - 1);
+
+// The read retries' share of acquire's wait: acquire sets it to the time it has left for each round, so a busy token
+// never makes acquire({ waitMs: 0 }) sleep 3.2 s. Infinity outside acquire (release, isHeld, readState).
+let readBudgetMs = Infinity;
+
+/** The text of a token file, or null when it is gone (or still held after the retries, or the budget is spent). */
 function readText(file) {
-  try {
-    return IO.fs.readFileSync(file, 'utf8');
-  } catch {
-    return null;
+  for (let i = 1; ; i++) {
+    try {
+      return IO.fs.readFileSync(file, 'utf8');
+    } catch (e) {
+      const w = retryWait(i);
+      if (i >= RETRY_TRIES || !RETRY_CODES.has(e?.code) || w > readBudgetMs) return null;
+      readBudgetMs -= w;
+      IO.sleep(w);
+    }
   }
 }
 
@@ -219,18 +235,15 @@ function removeFolderIfEmpty(lockDir) {
 //     deletes it first, and while it is still there, it is recognised as this process's own and never waited on.
 // Both maps are per process and keyed by the random nonce, so the memory backend's several pids in one process stay apart.
 
-/** How often a delete is tried, 25 ms apart. */
-const RM_TRIES = 5;
-
-/** Deletes a file (recursive: a folder), with a few tries. True when it is gone. Never throws. */
+/** Deletes a file (recursive: a folder), with RETRY_TRIES tries (about 3.2 s). True when it is gone. Never throws. */
 function removeWithRetry(file, { recursive = false } = {}) {
   for (let i = 1; ; i++) {
     try {
       IO.fs.rmSync(file, { force: true, recursive });
       return true;
     } catch {
-      if (i >= RM_TRIES) return false;
-      IO.sleep(25);
+      if (i >= RETRY_TRIES) return false;
+      IO.sleep(retryWait(i));
     }
   }
 }
@@ -370,12 +383,16 @@ function acquire(lockDir, { waitMs = WAIT_MS, hostname = os.hostname(), isAlive 
   let last = { verdict: null, state: null };
   for (;;) {
     let r;
+    const outer = readBudgetMs;
+    readBudgetMs = Math.min(outer, Math.max(0, waitMs - (now() - started)));
     try {
       r = tryOnce(lockDir, { hostname, isAlive, now, pid, meta, staleAgeMs });
     } catch {
       // A file system error in this round: try until the deadline, which then ends in the error, as an unusable data
       // folder always did.
       r = { ok: false, verdict: null, state: null };
+    } finally {
+      readBudgetMs = outer;
     }
     if (r.ok) return r;
     // A round that lost a race says nothing about the holder: keep the last real answer for the message.

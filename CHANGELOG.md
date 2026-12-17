@@ -35,6 +35,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - A merge whose fast-forward fails after green gates is finished by `merge --resume` with no second gate run, and the PARTIAL merge stop leads with the resume that needs no owner dialog.
 - The board's settings can now change the extra limits (such as maxReview and reviewTakesSlot) instead of answering "unknown setting", and an idle board no longer rebuilds its view and plan register every minute.
 - Cancelling a task that has folded parts now puts the parts back in the queue, as setting it cancelled does; order-only queue changes keep their detail in the changelog archive, and the changelog archive moves to its month file after a missed rotation.
+- A queue lock no longer stays behind when Windows holds its file for a moment at release, and state files saved with a byte order mark (Notepad, PowerShell) read everywhere.
 
 ### Hardened
 - Add and edit refuse a dependency on a parked task (or a chain to one) unless --reason says why, the fill diagnosis names such waits as blockers, and park lists the tasks that now wait on it.
@@ -43,6 +44,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - Queue agents can no longer run an orchestrator script (such as make-mission) through a renamed copy, and a change that adds an allow or auto-grant rule now gets a security review.
 - The gate runner never ends a reused process id on Windows, a stalled or cut-off rerun never counts as green, evidence reads during compaction keep the newest run, and a run leaves no empty lock or beat files behind.
 - A GitHub post with `--by owner` or `--i-understand` still asks, `edit --add-files a b` checks every listed file, and a track can no longer add an env, key or secrets file to its task.
+- `edit --json` from a track worktree can no longer set the owner stamp, fix-round record, review items, wiring, blockers or park state, and a `--json` value that is not an object is refused with a clear line.
 
 ## 0.31.0 (2026-12-16)
 

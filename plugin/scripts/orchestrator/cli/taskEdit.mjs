@@ -327,6 +327,10 @@ export function cmdEdit() {
   // CMD-HINTS-1: there is no --remove-files (removing is replacing the list); say the exact --files command instead.
   if (a.includes('--remove-files')) die(removeFilesHint(id, read().tasks.find((x) => x.id === id), val('--remove-files')));
   const field = JSON.parse(val('--json') ?? '{}');
+  // AUD-B4-3: --json is a set of fields; null, an array, a string or a number is refused (Object.assign would skip it or
+  // spread an array's indexes into the task).
+  if (field === null || typeof field !== 'object' || Array.isArray(field))
+    die(`edit ${id}: --json must be an object of fields, like '{"priority_bonus":2}'.`);
   // --accept "<criterion>" (repeatable) replaces the acceptance criteria (null in --json removes them).
   const accepts = values('--accept');
   if (accepts.length) field.acceptance = accepts;
@@ -389,6 +393,13 @@ export function cmdEdit() {
     'approved_by',
   ])
     delete field[f];
+  // AUD-B4-3: from a track worktree, the owner stamp, the fix-round record, the review items, the wiring, the blockers and
+  // the park state are the queue's and the owner's, never the track's (a track could clear its own guards). The main
+  // session and the owner keep every field. Asked only when one of them is in the edit.
+  const TRACK_DENIED = ['added_by', 'resumed', 'review_items', 'wiring', 'blocks', 'parked', 'auto_park_skip'];
+  const denied = TRACK_DENIED.filter((f) => Object.hasOwn(field, f));
+  if (denied.length && trackBranchHere())
+    die(`Not changed: edit ${id} from a track worktree (${trackBranchHere()}) cannot set ${denied.join(', ')}; the orchestrator or the owner sets them.`);
   // An edit with nothing to write (a mistyped flag, or only fields with their own commands) must not look like it worked.
   const unknownFlags = a.filter(
     (x) => x.startsWith('--') && !['--json', '--files', '--accept', '--bonus', '--description', '--issue', '--risk-first', '--no-criteria-reason', '--unhold', '--by', '--reason'].includes(x),

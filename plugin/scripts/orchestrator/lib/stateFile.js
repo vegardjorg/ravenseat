@@ -52,10 +52,19 @@ function renameWithRetry(from, to, o = {}) {
 /** The path of the previous-state copy. */
 const prevPath = (file) => `${file}.prev`;
 
+/**
+ * JSON.parse of a state file's text without a leading byte order mark (an editor such as Notepad or PowerShell's
+ * Out-File may save one; JSON.parse fails on it, so a hand-saved file looked broken).
+ */
+function parseJson(text) {
+  const s = String(text);
+  return JSON.parse(s.charCodeAt(0) === 0xfeff ? s.slice(1) : s);
+}
+
 /** Does the file exist and hold valid JSON? */
 function parses(file, f = nodeFs) {
   try {
-    JSON.parse(f.readFileSync(file, 'utf8'));
+    parseJson(f.readFileSync(file, 'utf8'));
     return true;
   } catch {
     return false;
@@ -107,7 +116,7 @@ function recoveryHint(file, o = {}) {
   const prev = prevPath(file);
   let q;
   try {
-    q = JSON.parse(f.readFileSync(prev, 'utf8'));
+    q = parseJson(f.readFileSync(prev, 'utf8'));
   } catch {
     return null;
   }
@@ -135,7 +144,7 @@ function readQueueOrEmpty(file, f = nodeFs) {
     if (e?.code === 'ENOENT') return { tasks: [] };
     throw e;
   }
-  return JSON.parse(text);
+  return parseJson(text);
 }
 
 /**
@@ -156,6 +165,7 @@ module.exports = {
   RETRY_CODES,
   renameWithRetry,
   prevPath,
+  parseJson,
   parses,
   keepPrevious,
   writeState,
