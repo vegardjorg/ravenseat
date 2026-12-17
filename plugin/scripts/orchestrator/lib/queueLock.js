@@ -145,14 +145,20 @@ function newOwner({ generation = 1, pid = process.pid, hostname = os.hostname(),
 const RETRY_TRIES = 8;
 const retryWait = (i) => 25 * 2 ** (i - 1);
 
-/** The text of a token file, or null when it is gone (or still held after the retries). */
+// The read retries' share of acquire's wait: acquire sets it to the time it has left for each round, so a busy token
+// never makes acquire({ waitMs: 0 }) sleep 3.2 s. Infinity outside acquire (release, isHeld, readState).
+let readBudgetMs = Infinity;
+
+/** The text of a token file, or null when it is gone (or still held after the retries, or the budget is spent). */
 function readText(file) {
   for (let i = 1; ; i++) {
     try {
       return IO.fs.readFileSync(file, 'utf8');
     } catch (e) {
-      if (i >= RETRY_TRIES || !RETRY_CODES.has(e?.code)) return null;
-      IO.sleep(retryWait(i));
+      const w = retryWait(i);
+      if (i >= RETRY_TRIES || !RETRY_CODES.has(e?.code) || w > readBudgetMs) return null;
+      readBudgetMs -= w;
+      IO.sleep(w);
     }
   }
 }
@@ -377,12 +383,16 @@ function acquire(lockDir, { waitMs = WAIT_MS, hostname = os.hostname(), isAlive 
   let last = { verdict: null, state: null };
   for (;;) {
     let r;
+    const outer = readBudgetMs;
+    readBudgetMs = Math.min(outer, Math.max(0, waitMs - (now() - started)));
     try {
       r = tryOnce(lockDir, { hostname, isAlive, now, pid, meta, staleAgeMs });
     } catch {
       // A file system error in this round: try until the deadline, which then ends in the error, as an unusable data
       // folder always did.
       r = { ok: false, verdict: null, state: null };
+    } finally {
+      readBudgetMs = outer;
     }
     if (r.ok) return r;
     // A round that lost a race says nothing about the holder: keep the last real answer for the message.

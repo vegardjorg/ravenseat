@@ -307,6 +307,40 @@ describe('the atomic steps, without processes', () => {
       expect(QL.release(lock, got.me)).toBe(true);
     }
   });
+  it('acquire retries a peer token read that is busy once, and with waitMs 0 never sleeps on a read that stays busy', () => {
+    const lock = folder();
+    fs.mkdirSync(lock);
+    const peer = QL.newOwner({ pid: process.pid }); // a live holder: acquire must see it and wait, not judge it unreadable
+    putToken(lock, peer); // defined below in this describe; set by the time the test runs
+    let fails = 1;
+    const readFileSync = (p: string, ...rest: unknown[]) => {
+      if (fails > 0 && String(p).endsWith('owner-1.json')) {
+        fails--;
+        throw busy();
+      }
+      return (fs.readFileSync as (...a: unknown[]) => unknown)(p, ...rest);
+    };
+    let t = Date.now();
+    const waits: number[] = [];
+    const sleep = (ms: number) => {
+      waits.push(ms);
+      t += ms;
+    };
+    const L = QL.lockOn({ fs: busyFs({ readFileSync }), sleep, now: () => t });
+    const once = L.acquire(lock, { waitMs: 150 });
+    expect(once.ok).toBe(false);
+    expect(fails).toBe(0);
+    expect(waits[0]).toBe(25); // the read retry, then the poll waits
+    expect(once.verdict.action).toBe('wait');
+    expect(once.state.tokens[0].owner.nonce).toBe(peer.nonce);
+    // A read that stays busy, with no time to wait: one round, no sleep at all.
+    fails = Infinity;
+    waits.length = 0;
+    const none = L.acquire(lock, { waitMs: 0 });
+    expect(none.ok).toBe(false);
+    expect(waits).toEqual([]);
+    expect(QL.isHeld(lock, peer)).toBe(true);
+  });
   it('release keeps trying a refused delete for about 3 s, as long as a rename', () => {
     const lock = folder();
     const got = QL.acquire(lock);
