@@ -1,0 +1,1 @@
+Fixed: `wiring <task> <item> --done "<what>"` closes a wiring item made outside git (an untracked file, a dashboard); `inspection snooze` keeps the owner's file grant to the proposal and gives it to the next one.

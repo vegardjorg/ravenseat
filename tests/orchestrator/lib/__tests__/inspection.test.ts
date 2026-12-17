@@ -138,6 +138,64 @@ describe('the threshold and the proposal', () => {
     expect(I.snooze(r.state, 'nothing', { now: NOW })).toHaveProperty('error');
   });
 
+  // FIXUSER-3 (FR-85): snooze cancels the proposal; an owner grant to it (files already added, or a -FILES question
+  // answered before or after the snooze) is kept on the entry and given to the next proposal, never lost.
+  it('snooze keeps the granted files and the -FILES question; the next proposal owns what the owner granted', () => {
+    const rows = [red('A-1', 5), red('B-2', 4)];
+    let r = scan(null, rows);
+    const id = r.due[0].id;
+    I.recordProposal(r.state, id, 'INSP-1', day(4));
+    const queue = {
+      tasks: [{ id: 'INSP-1', status: 'proposed', owned_files: ['tests/guards/insp-1.test.mjs', 'docs/baseline.json'] }],
+      question: {
+        'Q-INSP-1-FILES': { choices: ['Add the files', 'Leave them out'], actions: { 'Add the files': { task: 'INSP-1', addFiles: ['scripts/scan.mjs'] } } },
+        'Q-OTHER': { choices: ['Yes', 'No'], actions: { Yes: { task: 'OTHER-1', addFiles: ['x.js'] } } },
+      },
+      resolutions: {},
+    };
+    const held = I.heldFrom(queue.tasks[0], queue);
+    expect(held).toEqual({
+      from: 'INSP-1',
+      files: ['docs/baseline.json'],
+      questions: [{ id: 'Q-INSP-1-FILES', grants: { 'Add the files': ['scripts/scan.mjs'] } }],
+    });
+    I.snooze(r.state, 'INSP-1', { now: NOW, days: 7, held });
+    r = scan(r.state, rows, [{ id: 'INSP-1', status: 'cancelled' }]);
+    expect(r.state.entries[id].held).toEqual(held);
+    // Not answered: only the files the task already had.
+    expect(I.grantedFiles(r.state.entries[id], {})).toEqual({ files: ['docs/baseline.json'], open: ['Q-INSP-1-FILES'] });
+    // The owner said yes after the snooze (with a note): the question's files are granted too.
+    const yes = { 'Q-INSP-1-FILES': { answer: 'Add the files (note: ok)' } };
+    expect(I.grantedFiles(r.state.entries[id], yes)).toEqual({ files: ['docs/baseline.json', 'scripts/scan.mjs'], open: [] });
+    // A no grants nothing more and is no longer open.
+    expect(I.grantedFiles(r.state.entries[id], { 'Q-INSP-1-FILES': { answer: 'Leave them out' } })).toEqual({ files: ['docs/baseline.json'], open: [] });
+    // Due again after the date: the new proposal owns the granted files beside its own test file.
+    r = scan(r.state, rows, [{ id: 'INSP-1', status: 'cancelled' }], { now: NOW + 8 * 86_400_000 });
+    const entry = r.due[0];
+    const g = I.grantedFiles(entry, yes);
+    const t = I.proposalTask({ id: 'INSP-2', entry, cli: 'ravenseat', lite: false, registryFile: 'g.json', granted: g });
+    expect(t.owned_files).toEqual(['tests/guards/insp-2.test.mjs', 'docs/baseline.json', 'scripts/scan.mjs']);
+    expect(t.new_files).toEqual(['tests/guards/insp-2.test.mjs']);
+    expect(t.mission).toContain('the owner granted them to INSP-1 before it was snoozed');
+    // The record clears what was held (it is now on the new task).
+    I.recordProposal(r.state, entry.id, 'INSP-2', day(0));
+    expect(r.state.entries[entry.id]).not.toHaveProperty('held');
+  });
+
+  it('a second snooze keeps what the first held; no grant is no held field', () => {
+    const rows = [red('A-1', 5), red('B-2', 4)];
+    const r = scan(null, rows);
+    const id = r.due[0].id;
+    I.recordProposal(r.state, id, 'INSP-1', day(4));
+    I.snooze(r.state, id, { now: NOW, held: { from: 'INSP-1', files: ['a.js'], questions: [] } });
+    I.snooze(r.state, id, { now: NOW, held: { from: 'INSP-1', files: ['b.js'], questions: [{ id: 'Q-1', grants: { Yes: ['c.js'] } }] } });
+    expect(r.state.entries[id].held).toEqual({ from: 'INSP-1', files: ['a.js', 'b.js'], questions: [{ id: 'Q-1', grants: { Yes: ['c.js'] } }] });
+    expect(I.heldFrom({ id: 'INSP-3', owned_files: ['tests/guards/insp-3.test.mjs'] }, { question: {} })).toBeNull();
+    const t = I.proposalTask({ id: 'INSP-4', entry: r.state.entries[id], cli: 'ravenseat', lite: false, registryFile: 'g.json' });
+    expect(t.owned_files).toEqual(['tests/guards/insp-4.test.mjs']);
+    expect(t.mission).not.toContain('snoozed');
+  });
+
   it(`at most ${3} open proposals at a time, the most incidents first`, () => {
     expect(I.MAX_OPEN).toBe(3);
     const rows = ['a', 'b', 'c', 'd', 'e'].flatMap((x, i) =>
