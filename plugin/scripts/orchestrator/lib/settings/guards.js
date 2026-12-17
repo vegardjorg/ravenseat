@@ -296,6 +296,23 @@ const ROWS = Object.freeze([
       whyNot: 'You turned it on so that an override from the main session waits for your click; off, the CLI only sees the flag and cannot tell the model\'s from yours.',
       changes: 'Back to the default: the main session passes overrides and writes the control files without a question. The queue\'s agents stay denied, and GitHub writes (gh, --post) and an owner-mode push still ask.',
     }),
+  // GRANT-DIALOG-OPT-1 (owner 16.12, FR-94: a chat yes to a protected-file grant was asked again in a dialog). Friction:
+  // on (the default, today's behaviour) costs one dialog per protected-file grant; the dialog names this key. Off lets
+  // such a grant pass on the owner's chat line like any other owner call, so it weakens a guard and asks to turn off.
+  // Category push (as approvals.ownerLine), since the guards group is at its cap of 25 rows (settingsRegistry.test.ts).
+  row('approvals.protectedGrantDialog', 'push', 'choice', 'Dialog on protected-file grants',
+    'on (default): a --by owner grant of a protected file (edit --add-files, --files or --json, add --file) asks in ' +
+    'Claude Code\'s dialog even when --owner-said quotes your latest chat line, and the dialog names this setting. off: ' +
+    'such a grant passes on your chat line like any other owner call. A bulk decide, an ask-<n> line, a line known only ' +
+    'at run time and the critical steps (push, deploy, migration) still ask.', {
+      level: 'advanced',
+      choices: ['on', 'off'],
+      choiceLabels: { on: 'Ask in a dialog', off: 'Pass on your chat line' },
+      weakens: rankWeakens(['on', 'off']),
+      protects: 'A model granting itself a hook, a setting or a guard file on a chat line it quoted or misread.',
+      whyNot: 'A protected file runs code or gives instructions with your rights; the dialog is the last check that the yes was yours.',
+      changes: 'A protected-file grant with --owner-said equal to your latest chat line runs without a dialog. Doctor will report it.',
+    }),
   row('approvals.ownerLine', 'push', 'choice', 'Owner calls with a stale owner line', 'strict (default): a --by owner call whose --owner-said is not your newest chat line, does not name the ids it acts on, or was already used for the same call, is refused with text instead of a permission dialog. ask: such a call opens Claude Code\'s dialog as before.', { choices: ['strict', 'ask'], protects: 'Unattended work standing still in a permission dialog because a call quoted an old or used owner line.' }),
   // Friction: none at home (ask, the default, is today's dialog). Away (queue, or night inside limits.nightWindow, or
   // `ravenseat away on`) no guard asks: the line is denied and queued as owner question ask-<n>, so the owner's own
