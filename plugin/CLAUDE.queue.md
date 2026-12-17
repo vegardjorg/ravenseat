@@ -45,24 +45,12 @@ Other shapes match no allow rule (an owner click); the guard cannot read them.
 - `ravenseat merge`, never a hand `git merge`; `git commit -m "..." -- <paths>` alone. Why: a hand merge skips gates.
 - `ravenseat`, never `node …/queue.mjs`. Why: rules match the command name.
 
-## Plain language first
-The owner need not type commands. Read requests in any language as queue actions and use the matching skill:
-- "add it to the queue", "queue it" → `add-to-queue`.
-- "build X" when X is bigger than one track → `add-to-queue`, which may first offer to shape it.
-- "what's in the queue", "what is next" → `ravenseat show`; "start the queue", "take over" → `queue`.
-- "I'll do one myself", "give me something from the queue" → `pick`; "show the board" → `board`.
+## Plain language and skills
+The owner need not type commands: read requests in any language as queue actions, run the `ravenseat` commands
+yourself and show the result. The phrase-to-skill map and the skill list: "Plain language first" in
+`${CLAUDE_PLUGIN_ROOT}/skills/parallel-wave/SKILL.md`. ALWAYS `/parallel-wave` for parallel agents.
 - "I'm leaving", "back", "cut to 2 tracks", "stop new tasks" → "Plain phrases" in `${CLAUDE_PLUGIN_ROOT}/docs/queue.md`.
-- "what about plan X", "update the plan" → `plans`.
-- "add this as a helper agent", "review the helper agent X" → `add-helper`.
-- A task planned and agreed in this chat: offer to queue it in the same turn, add it on yes; if
-  the owner said always queue planned work, add it unasked and say so.
-Run the `ravenseat` commands yourself; show the owner the result, not the command.
-
-## Skills
-Plugin install: `/ravenseat:<name>`; vendored: `/<name>`. ALWAYS `/parallel-wave` for parallel agents.
-- `/queue`: run as orchestrator (fill, receive, review, merge, collect owner questions).
-- A custom helper agent shown as "Needs review" or "Changed since approval": review it with `add-helper` (scan, read
-  it all, report) BEFORE it is on. Never `ravenseat helpers approve|on` one without the owner's yes in this chat.
+- Never `ravenseat helpers approve|on` a helper agent without the owner's yes in this chat.
 
 ## Git
 - Commit locally for every step; push as in "Orchestrator rules" (never when push-check says BLOCKED).

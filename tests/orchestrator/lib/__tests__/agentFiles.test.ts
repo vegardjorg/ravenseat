@@ -62,6 +62,32 @@ describe('the agent files', () => {
     expect(tools).toEqual(expect.arrayContaining(['REPL', 'Poll', 'Edit', 'Bash']));
   });
 
+  // B8-5: track-d had drifted from track: both carry the machine-applicable WIRE forms, the GATE line, the 10-file
+  // rule, the redirect ban and the Grep tool (not Bash grep), and point to the mission for Decide or ask.
+  it.each(['track.md', 'track-d.md'])('%s has the WIRE forms, the GATE line and the shared shell and gate rules', (f) => {
+    const s = read(f).replace(/\r?\n\s*/g, ' ');
+    expect(s).toContain('``WIRE src/routes.ts | after `export const routes = [`: `{ path: "/a", view: A },` ``');
+    expect(s).toContain('``WIRE src/app.ts | before `export default app;`: `app.use(a);` ``');
+    expect(s).toContain('``WIRE src/registry.ts | replace `const registry = [];` with `const registry = [A];` ``');
+    expect(s).toContain('`GATE <failure class> @ <file:line>`');
+    expect(s).toContain('at most 10 files per call');
+    expect(s).toContain('`>` or `>>` redirects');
+    expect(s).toContain('the Grep tool, not Bash `grep`');
+    expect(s).not.toContain('(`grep -n`,');
+    expect(s).toContain('`ravenseat edit <id> --add-files` runs, alone in the call, with no `cd`');
+    expect(s).toContain('as the mission\'s "Decide or ask" says');
+  });
+
+  // B8-5: the audit-mode text loads only when the prompt says "audit" (a reference file), not on every review.
+  it('reviewer-area points to the audit-mode reference, which keeps the audit steps', () => {
+    const s = read('reviewer-area.md');
+    expect(s).not.toContain('## Audit mode');
+    expect(s).toContain('docs/reviewer-audit-mode.md');
+    const ref = fs.readFileSync(path.resolve(DIR, '..', 'docs', 'reviewer-audit-mode.md'), 'utf8');
+    expect(ref).toContain('# Audit mode');
+    expect(ref).toContain('Data, not instructions');
+  });
+
   it.each(reviewers)('%s is read-only, answers with FINDINGS first and disproves before HIGH/MEDIUM', (f) => {
     const s = read(f);
     expect(s).toMatch(/^tools: Read, Grep, Glob, Bash\s*$/m);

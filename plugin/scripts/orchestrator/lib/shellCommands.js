@@ -1503,6 +1503,16 @@ function orchestratorScripts() {
   return scriptNames;
 }
 
+/**
+ * node options that take a separate value word (pushGuard.js PRELOAD_OPTS and VALUE_OPTS): queueCall skips the value
+ * when it looks for the script. The `--x=value` form is one word and needs no entry.
+ */
+const NODE_VALUE_OPTS = new Set([
+  '-r', '--require', '--import', '--loader', '--experimental-loader',
+  '-C', '--conditions', '--input-type', '--env-file', '--title', '--watch-path', '--redirect-warnings', '--report-dir',
+  '--diagnostic-dir', '--disable-warning', '--inspect-port', '--cpu-prof-dir', '--heap-prof-dir', '--openssl-config',
+]);
+
 /** The short script names ravenseat.mjs knows (lib/cliHelp.js ALIASES). */
 const CLI_ALIASES = { board: 'queue-board', takeover: 'queue-takeover' };
 
@@ -1527,7 +1537,9 @@ function queueCall(t, i0) {
     rest = t.slice(i0 + 1);
   } else if (['node', 'bun', 'deno'].includes(w)) {
     let j = i0 + 1;
-    while (j < t.length && (t[j].startsWith('-') || t[j] === 'run')) j++;
+    // B8-5 (LOCK-GUARD-1 r7 M1): an option with a separate value (`--title x`, `-r ./pre.cjs`) skips its value too, as
+    // pushGuard.js scriptFilesOf does, so `node --title x …/queue.mjs question --file q.json` is still a queue call.
+    while (j < t.length && (t[j].startsWith('-') || t[j] === 'run')) j += NODE_VALUE_OPTS.has(t[j]) ? 2 : 1;
     // `node --check` / `node -c` only parses the file, it never runs it: no call (owner 11.12, SLEEPS-1 was stopped
     // syntax-checking queue-board.mjs).
     if (w === 'node' && t.slice(i0 + 1, j).some((x) => x === '--check' || x === '-c')) return null;
