@@ -221,6 +221,7 @@ async function watch() {
     return true;
   }
 
+  require('./lib/lifecycle.js').pushed(sha, BASE); // HOOKS-1 after.push, once per sha, fail-open
   // The poll loop. Newest run wins (JAM-2): a rerun of a workflow replaces its older run before the runs are judged.
   const started = Date.now();
   let summary = null;

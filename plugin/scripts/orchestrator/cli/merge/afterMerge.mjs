@@ -246,6 +246,7 @@ export function afterMerge({
     printBase();
     process.exit(1);
   }
+  require('./lib/lifecycle.js').emit('after.merge', { task: { id, title: o.title, class: o.class, branch, mergeSha: mergeCommit ?? mstate.merge_commit ?? null, files: o.owned_files ?? [] } }); // HOOKS-1, detached, fail-open
   // The timestamps and the size. t_review is the first reviewer start after t_receive (hook-time writes
   // the start row with the task id from the path rev-<id>); the tests run with an injected runner, without a real merge.
   // What the merge was checked by (lib/controls.js): res.ok means the gates and the done command that exist were green.

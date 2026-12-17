@@ -1422,6 +1422,7 @@ export async function cmdDoctor() {
     ['deps', checkDepsAudit], ['links', checkLinks], ['guards', checkGuards], ['guard-decisions', checkGuardDecisions],
     // AUTO-MERGE-1: merge.autoAgreed in one INFO row (lib/autoAgreed.js doctorRow); neither value is a weakened guard.
     ['auto-agreed', () => [require('./lib/autoAgreed.js').doctorRow(CONFIG)]],
+    ['user-hooks', () => require('./lib/userHooks.js').doctorRows(CONFIG, MAIN_TREE)], // HOOKS-1
     ['canary', checkCanary], ['code mode', checkCodeMode], ['mcp-instructions', checkMcpInstructions],
     ...REPO_CHECKS.map((fn) => [fn.name, fn]),
     ['cloud', checkCloud], ['machine', checkMachine],

@@ -74,6 +74,7 @@ const CORE_PROTECTED = [
   'GEMINI.md',
   '.gemini/',
   '**/.gemini/',
+  '.ravenseat/', // HOOKS-1: user hooks (.ravenseat/hooks/) run as the owner; no track may plant or change one
 ];
 
 // SEC-EASE-2 (owner 17.12, Q-SEC-EASE): the merge STOPS only for the stop floor: CORE_PROTECTED (.claude/, CLAUDE.md,

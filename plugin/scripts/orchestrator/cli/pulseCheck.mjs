@@ -786,6 +786,7 @@ export function cmdPulseCheck() {
   const live = reentryAuto.changed ? read() : afterHold;
   const startState = {};
   const starts = startItems(live, scratch, startState);
+  require('./lib/lifecycle.js').pulse(live, startState); // HOOKS-1 owner.needed and queue.idle, fail-open
   const jammed = jammedFor(live, startState, { heldIds, found, reviewRows: log.rows });
   // HF-FLOW-A: while merges are held an IDLE line (its next step a merge that exits 15) is a display line, no wake.
   const RI = require('./lib/reviewIdle.js');

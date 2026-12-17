@@ -634,6 +634,7 @@ const STANDARD = Object.freeze({
     '.github/',
     '.vscode/', // tasks.json with runOn folderOpen runs when the folder is opened
     '.mcp.json',
+    '.ravenseat/', // user hooks and the opt-in config home (HOOKS-1); also on the merge stop floor
     'CLAUDE.md', // instructions to the orchestrator session (any folder: Claude Code loads nested ones too)
     'CLAUDE.local.md',
     // Other tools' instruction files (TTM-3): they steer Codex, Cursor, Copilot and other agents the way CLAUDE.md and
@@ -1047,6 +1048,7 @@ const STANDARD = Object.freeze({
     command: null,
   },
   // The modules that can be switched off (FEATURES above): { "cloud": true } turns one on. Unknown keys are ignored.
+  hooks: {}, // HOOKS-1 user hooks: { "<event>": [{ "cmd": [...], "timeoutSec": 30 }] } (lib/userHooks.js, plugin/docs/queue/user-hooks.md)
   features: FEATURES,
 });
 

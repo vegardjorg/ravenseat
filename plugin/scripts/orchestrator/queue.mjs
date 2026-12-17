@@ -245,6 +245,8 @@ if (command === 'init') {
   (await import('./cli/autonomy.mjs')).cmdAutonomy();
 } else if (command === 'sweep') {
   (await import('./cli/sweep.mjs')).cmdSweep();
+} else if (command === 'hooks') {
+  await (await import('./cli/hooks.mjs')).cmdHooks();
 } else if (command === 'idle-ok') {
   (await import('./cli/idleOk.mjs')).cmdIdleOk();
 } else if (command === 'pulse-check' && a.includes('--stale')) {
