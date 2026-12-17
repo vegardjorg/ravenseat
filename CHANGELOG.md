@@ -7,6 +7,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 
 ### Changed
 - The queue changelog archive stores list changes as the added and removed items and splits into one file per month (changelog-archive-YYYY-MM.jsonl), so it grows far slower; no row is ever deleted.
+- Approving a file grant for a parked task now prepares its next round in the same answer and the pulse names its start; a declined grant keeps the task parked with the reason.
 
 ## 0.31.0 (2026-12-16)
 

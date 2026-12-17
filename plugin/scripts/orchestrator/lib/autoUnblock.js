@@ -223,10 +223,14 @@ function roundOpen(o, now = Date.now()) {
  * Can the task be parked by auto-unblock: review, no live agent, no round resumed since its last delivery, not parked
  * or released, not held or busy?
  */
-function parkable(o, { now, heldIds, busy, reviewRows = null }) {
+function parkable(o, { now, heldIds, busy, merging = null, reviewRows = null }) {
   if (!o || o.status !== 'review' || B.isExternalRow(o)) return false;
   if (o.parked || C.releasedNow(o, now)) return false;
-  if (B.holdOf(o) || heldIds.has(o.id) || busy.has(o.id)) return false;
+  // AUTO-PARK-3 (AUTO-PARK-2 review L2): only a merge run keeps an idle task from the park when the caller reads the
+  // merge runs apart (`merging`); a receive or gate run on it does not (a live agent is idleReview's). Without
+  // `merging`, every busy run keeps it, as before.
+  const running = merging ?? busy;
+  if (B.holdOf(o) || heldIds.has(o.id) || running.has(o.id)) return false;
   // PARK-MERGE-1B: a reviewer of its round that has not answered works on it (the parity autonomyHold.js rule 2 had).
   if (reviewerRunning(o, now, reviewRows)) return false;
   return (C.idleReview(o, now) || deliveredRunning(o)) && !roundOpen(o, now);
@@ -389,9 +393,9 @@ const HELD_CODES = new Set(['start-unknown', 'diff-unread', 'contested']);
  * in queue order. `blocked` the waiting tasks its claim blocks (conflictPart of the waiter against it), `files` the
  * files named in those conflicts; `held` the tasks parkGuard stopped with a line to give.
  */
-function planParks(queue, { now = Date.now(), heldIds = [], busy = [], unmerged = null, reviewRows = null } = {}) {
+function planParks(queue, { now = Date.now(), heldIds = [], busy = [], merging = null, unmerged = null, reviewRows = null } = {}) {
   const tasks = queue?.tasks ?? [];
-  const opts = { now, heldIds: asSet([...heldIds]), busy: asSet([...busy]), reviewRows };
+  const opts = { now, heldIds: asSet([...heldIds]), busy: asSet([...busy]), merging: merging == null ? null : asSet([...merging]), reviewRows };
   const waiting = waitingTasks(tasks, opts);
   const held = [];
   const skipped = [];
@@ -613,6 +617,9 @@ function continuePlan(queue, { now = new Date().toISOString() } = {}) {
       (o) =>
         o.parked &&
         !o.parked.reclaim &&
+        // AUTO-PARK-3: an answered FILE GRANT is never continued here: approved, its next round (resume) lifts the
+        // park; declined, it stays parked with the reason.
+        !o.parked.grant &&
         CONTINUE_KINDS.has(o.parked.wait_kind ?? OWNER_KIND) &&
         !ownerWaitOf(o, parts) &&
         !legacyOpen(o),
@@ -629,6 +636,85 @@ function continuePlan(queue, { now = new Date().toISOString() } = {}) {
     if (o?.parked) o.parked = { ...o.parked, reason: cut(`answered; waits for ${w.with} to claim its files again (${w.text})`, REASON_MAX) };
   }
   return { continued: [...lifted, ...(r.still ?? [])], waits, soft: (r.waits ?? []).filter((w) => w.soft), late };
+}
+
+/**
+ * AUTO-PARK-3 (owner 16.12 bonus b): the owner's answer to a FILE GRANT card (grantCard) for a task the queue parked
+ * while it waited on that card. Called by resolve under the same lock as the answer, before continuePlan. Mutates the
+ * queue:
+ *   - approve (the picked option's action adds files to the task and was applied, `applied`): `parked.grant` and
+ *     `grant_resume` { sp, at, files } are recorded; the park stays until the next round (resume --reason context, which
+ *     lifts it, cli/run.mjs liftParkOnResume), and grantStartLines lists the START line until its agent starts;
+ *   - decline (a picked option with no action for the task): `parked.grant` with the choice, and the park's reason says
+ *     why; continuePlan never continues it (a hand continue or resume does).
+ * A free answer (no choice), or an action that was not applied (not the owner's answer), changes nothing here.
+ * @param {object} queue  @param {string} sp the question id
+ * @param {{ picked?: string|null, applied?: boolean, now?: string }} [o]
+ * @returns {{ id: string, sp: string, approved: boolean, files: string[], choice: string|null }[]}
+ */
+function grantAnswer(queue, sp, { picked = null, applied = false, now = new Date().toISOString() } = {}) {
+  const card = queue?.question?.[sp];
+  const acts = card?.actions && typeof card.actions === 'object' ? card.actions : null;
+  if (!acts || picked == null) return [];
+  const out = [];
+  for (const o of queue.tasks ?? []) {
+    if (!grantCard(card, o?.id) || o.status !== 'review' || !C.isAutoPark(o) || o.parked.reclaim) continue;
+    const on = Array.isArray(o.parked.wait_on) ? o.parked.wait_on.map(String) : [];
+    if (!on.includes(sp)) continue;
+    const act = Object.hasOwn(acts, picked) ? acts[picked] : null;
+    const mine = act?.task === o.id && Array.isArray(act.addFiles) && act.addFiles.length > 0;
+    if (mine && !applied) continue;
+    if (mine) {
+      const files = [...act.addFiles];
+      o.parked = { ...o.parked, grant: { sp, answer: 'approved', at: now, files } };
+      o.grant_resume = { sp, at: now, files };
+      out.push({ id: o.id, sp, approved: true, files, choice: picked });
+      continue;
+    }
+    o.parked = {
+      ...o.parked,
+      grant: { sp, answer: 'declined', choice: picked, at: now },
+      reason: cut(`the owner declined file grant ${sp} (${picked}); it stays parked until a hand continue or resume`, REASON_MAX),
+    };
+    out.push({ id: o.id, sp, approved: false, files: [], choice: picked });
+  }
+  return out;
+}
+
+/** AUTO-PARK-3: resolve's line for a grant answer (display). */
+function grantAnswerLine(g, { cli = 'ravenseat' } = {}) {
+  if (!g.approved)
+    return `GRANT DECLINED ${g.id}: the owner declined ${g.sp} (${g.choice}); it stays parked with its files released. ${cli} continue ${g.id} or ${cli} resume ${g.id} takes it back.`;
+  return `GRANT APPROVED ${g.id}: ${g.sp} adds ${named(g.files)}; its next round (${cli} resume ${g.id} --reason context) lifts the park.`;
+}
+
+/**
+ * AUTO-PARK-3: the pulse START lines for tasks whose FILE GRANT the owner approved (grant_resume) and whose agent has not
+ * started since: no round prepared yet (the resume did not run or failed): the resume command; a round prepared and
+ * only reserved: start its agent. Nothing once an attempt started or a delivery came after the approval. Pure.
+ */
+function grantStartLines(queue, { cli = 'ravenseat', scratch = null } = {}) {
+  const AT = require('./logic/attempt.js');
+  const out = [];
+  for (const o of queue?.tasks ?? []) {
+    const g = o?.grant_resume;
+    if (!g || typeof g !== 'object' || !['review', 'running'].includes(o.status)) continue;
+    const at = msOf(g.at);
+    if (!Number.isFinite(at)) continue;
+    const delivered = Math.max(...[msOf(o.delivered), msOf(o.report_received)].filter(Number.isFinite), -Infinity);
+    if (delivered >= at) continue;
+    const cur = AT.current(o);
+    if (Number.isFinite(msOf(cur?.started)) && msOf(cur.started) >= at) continue;
+    const last = Array.isArray(o.resumed) ? o.resumed.at(-1) : null;
+    const files = named(Array.isArray(g.files) ? g.files : []);
+    if (Number.isFinite(msOf(last?.time)) && msOf(last.time) >= at) {
+      out.push(`START GRANT ${o.id}: the owner approved file grant ${g.sp} (${files}); round ${last.round ?? '?'} is prepared (resume --reason context). Next: start its agent with that round's prompt.`);
+      continue;
+    }
+    const sc = scratch ? ` --scratchpad ${scratch}` : '';
+    out.push(`START GRANT ${o.id}: the owner approved file grant ${g.sp} (${files}); its next round is not prepared yet. Next: ${cli} resume ${o.id} --reason context${sc}`);
+  }
+  return out;
 }
 
 /** The pulse lines for a park and a continue (display; the park needs no action). */
@@ -866,10 +952,12 @@ function step(
     unknown = [],
     unmerged = null,
     reviewRows = null,
+    merging = null,
   } = {},
 ) {
   const iso = new Date(now).toISOString();
   if (typeof busy === 'function') busy = busy();
+  if (typeof merging === 'function') merging = merging();
   const gm = markGone(queue, gone, { now: iso, gateWaiting, unknown, detail: true });
   const marks = gm.changed;
   // PARK-MERGE-1B: a park about to end whose file is held elsewhere waits via reclaim, before reclaimReady ends it.
@@ -879,7 +967,7 @@ function step(
   // a long done BATCH-S20 while no fill ran).
   const reclaimed = require('./logic/focus.js').reclaimReady(queue, now);
   const cont = continuePlan(queue, { now: iso });
-  const plan = planParks(queue, { now, heldIds, busy, unmerged, reviewRows });
+  const plan = planParks(queue, { now, heldIds, busy, merging, unmerged, reviewRows });
   const parked = applyPark(queue, plan.park, { now: iso });
   const rows = [
     ...ended.map((e) => ({ id: e.id, event: END_WAIT_EVENT, remark: cut(`park end waits: ${e.text}`, REASON_MAX) })),
@@ -923,6 +1011,9 @@ module.exports = {
   applyPark,
   continuePlan,
   continueLines,
+  grantAnswer,
+  grantAnswerLine,
+  grantStartLines,
   parkLine,
   SKIP_MAX_H,
   skipStamp,

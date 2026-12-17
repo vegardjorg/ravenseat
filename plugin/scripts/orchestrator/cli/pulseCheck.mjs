@@ -476,6 +476,21 @@ function busyIds() {
   return require('./lib/pulseWake.js').busyFrom(runFacts(Date.now()), SW.receiveClaimIds(FOLDER));
 }
 
+/** AUTO-PARK-3: the tasks a running merge run works on now (busyFrom on the merge runs only, no receive claims). */
+function mergingIds() {
+  const runs = runFacts(Date.now());
+  return require('./lib/pulseWake.js').busyFrom((Array.isArray(runs) ? runs : []).filter((r) => r?.command === 'merge'), []);
+}
+
+/** AUTO-PARK-3: the START GRANT items (lib/autoUnblock.js grantStartLines); never throws. */
+function grantStartItems(queue, scratch) {
+  try {
+    return require('./lib/autoUnblock.js').grantStartLines(queue, { cli: CLI, scratch: scratch === '<scratchpad>' ? null : scratch });
+  } catch {
+    return []; // error-ignored: the rest of the pulse
+  }
+}
+
 /**
  * AUTO-UNBLOCK-1 (lib/autoUnblock.js): under the queue lock, continue the review tasks the queue parked whose owner
  * wait is over, then park the review tasks with no agent that wait on the owner (a question, a merge hold, an away
@@ -498,11 +513,12 @@ function autoUnblockStep(queue, { heldIds, gone = null, gateWaiting = [], review
     } catch {
       reviewRows = null; // error-ignored: no reviewer known to run; a live attempt or round still keeps the task
     }
-    const facts = { now: Date.now(), heldIds, busy: busyIds(), cli: CLI, gone, gateWaiting, unknown: heldIds, unmerged: unmergedFiles, reviewRows };
+    // AUTO-PARK-3 (AUTO-PARK-2 review L2): only a merge run keeps an idle task from the park; a receive run does not.
+    const facts = { now: Date.now(), heldIds, busy: busyIds(), merging: mergingIds(), cli: CLI, gone, gateWaiting, unknown: heldIds, unmerged: unmergedFiles, reviewRows };
     // A dry run on a copy first: most pulses change nothing, and then the queue is neither locked nor written.
     const dry = AU.step(L.cloneJson(queue), facts);
     if (!dry.changed) return { lines: dry.lines, items: [], changed: false };
-    const r = edit((q) => AU.step(q, { ...facts, busy: busyIds }));
+    const r = edit((q) => AU.step(q, { ...facts, busy: busyIds, merging: mergingIds }));
     const iso = new Date().toISOString();
     for (const row of r?.rows ?? []) {
       logTime(row.id, row.event, row.remark);
@@ -2093,6 +2109,7 @@ export function cmdPulseCheck() {
     ...inspectionItems(queue),
     ...require('./lib/quarantine.js').pulseItems({ config: CONFIG, folder: FOLDER }),
     ...starts,
+    ...grantStartItems(live, scratch),
     ...drainedItems(queue),
     // STALL-WAKE-1: nothing moved for stall.minutes while work could run (idle-ok silences it until the state changes).
     ...stallItems(live, seen, { startState, found, keep: inflight.keep, goneList, waitingIds: waiting.ids, entries }),
