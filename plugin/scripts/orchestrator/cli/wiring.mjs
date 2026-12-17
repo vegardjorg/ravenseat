@@ -8,7 +8,9 @@
 // as a git option) is resolved once, with the files it changes, and each item is checked on its own (WI.commitError):
 // the ones that pass are closed in one logged change, and each failure gets a line (exit 1). Touching the right file is
 // no proof that every item on it was made, so only the listed items are closed, never every item on the file.
-// --reject: a non-empty reason. Either is kept on the item with the time and --by. Logged in the changelog like an edit,
+// --reject: a non-empty reason. --done "<what>" (FR-92): one sentence on what was done outside git, for a target git does
+// not track (a dashboard, a generated or ignored file) or an item made by hand; it closes as done with no commit, the
+// same shape as review-item --done. Each is kept on the item with the time and --by. Logged in the changelog like an edit,
 // so `ravenseat undo` takes it back, and refused from inside a track worktree whatever --by says (a track does not close
 // its own spec). A queue agent never gets here: the push guard's allow-list (lib/pushGuard.js) does not have the command.
 //
@@ -29,8 +31,12 @@ import { scratchpadFor, trackReport } from './tracks.mjs';
 const WI = require('./lib/wiringItems.js');
 const WA = require('./lib/wiringApply.js');
 const USE =
-  'wiring <task> | wiring <task> <items> --commit <sha> | wiring <task> <items> --reject "<reason>" | ' +
+  'wiring <task> | wiring <task> <items> --commit <sha> | wiring <task> <items> --done "<what>" | ' +
+  'wiring <task> <items> --reject "<reason>" | ' +
   'wiring <task> [<items>] --apply [--dry-run] [--by "..."]   (<items>: W1 or W1,W2)';
+
+/** The flags that close items; exactly one per call. */
+const CLOSE_FLAGS = ['--commit', '--done', '--reject'];
 
 /** `ravenseat wiring <task>`: the items, open first, with the commands for the open ones. */
 function list(id) {
@@ -72,7 +78,7 @@ function commitFacts(sha) {
  * Closes items in one logged change: with a commit (each checked against the facts first, and again under the lock) or a
  * reason. Prints one line of closed ids and one per failure; exit 1 when any failed.
  */
-function closeMany(id, itemIds, { sha = null, reason = null }) {
+function closeMany(id, itemIds, { sha = null, done: doneText = null, reason = null }) {
   const o0 = read().tasks.find((x) => x.id === id) ?? die(`Unknown task ${id}`);
   const failures = [];
   let ok = itemIds;
@@ -97,6 +103,7 @@ function closeMany(id, itemIds, { sha = null, reason = null }) {
         for (const itemId of ok) {
           const r = WI.closeItem(o, itemId, {
             commit,
+            done: doneText,
             // --reject followed by another flag (or nothing) has no reason.
             reason: reason != null && !String(reason).startsWith('--') ? reason : '',
             now,
@@ -110,9 +117,10 @@ function closeMany(id, itemIds, { sha = null, reason = null }) {
     : [];
   if (closed.length === 1 && !failures.length) {
     const c = closed[0];
-    console.log(`${id} ${c.id} ${c.status}${c.commit ? ` in ${c.commit.slice(0, 12)}` : `: ${c.reason}`} (${c.closed}).`);
+    const how = c.commit ? ` in ${c.commit.slice(0, 12)}` : c.ref === WI.OUTSIDE_GIT ? ` outside git: ${c.note}` : `: ${c.reason}`;
+    console.log(`${id} ${c.id} ${c.status}${how} (${c.closed}).`);
   } else if (closed.length) {
-    const how = commit ? `done in ${commit.slice(0, 12)}` : `rejected: ${closed[0].reason}`;
+    const how = commit ? `done in ${commit.slice(0, 12)}` : doneText != null ? `done outside git: ${closed[0].note}` : `rejected: ${closed[0].reason}`;
     console.log(`${id} closed ${closed.map((x) => x.id).join(',')} (${how}).`);
   }
   for (const f of failures) console.log(`Not closed: ${f.id}: ${f.error}.`);
@@ -122,15 +130,18 @@ function closeMany(id, itemIds, { sha = null, reason = null }) {
   if (failures.length) process.exit(1);
 }
 
-/** `ravenseat wiring <task> <items> --commit <sha> | --reject "<reason>"`. */
+/** `ravenseat wiring <task> <items> --commit <sha> | --done "<what>" | --reject "<reason>"`. */
 function close(id, itemIds) {
-  const hasCommit = a.includes('--commit');
-  const hasReject = a.includes('--reject');
-  if (hasCommit === hasReject) die(`Give exactly one of --commit <sha> and --reject "<reason>". ${USE}`);
+  const ways = CLOSE_FLAGS.filter((f) => a.includes(f));
+  if (ways.length !== 1) die(`Give exactly one of --commit <sha>, --done "<what>" and --reject "<reason>". ${USE}`);
   const branch = trackBranchHere();
   if (branch) die(`A wiring item cannot be closed from inside a track worktree (branch ${branch}); the orchestrator closes it.`);
-  if (hasCommit) closeMany(id, itemIds, { sha: String(val('--commit') ?? '') });
-  else closeMany(id, itemIds, { reason: val('--reject') ?? '' });
+  if (ways[0] === '--commit') closeMany(id, itemIds, { sha: String(val('--commit') ?? '') });
+  else if (ways[0] === '--done') {
+    const what = String(val('--done') ?? '').trim();
+    if (!what || what.startsWith('--')) die(`Not closed: --done needs one sentence on what was done outside git: --done "<what>". ${USE}`);
+    closeMany(id, itemIds, { done: what });
+  } else closeMany(id, itemIds, { reason: val('--reject') ?? '' });
 }
 
 /** Runs git in the repo and throws with its output (an apply must not go on past a failed step). */
@@ -199,14 +210,15 @@ function apply(id, itemIds) {
 
 /** `ravenseat wiring` (the usage is at the top of queue.mjs). */
 export function cmdWiring() {
-  const [id, ...rest] = positional(1, ['--commit', '--reject', '--by']);
+  const [id, ...rest] = positional(1, [...CLOSE_FLAGS, '--by']);
   if (!id) die(USE);
   const itemIds = idsOf(rest);
+  const closing = CLOSE_FLAGS.some((f) => a.includes(f));
   if (a.includes('--apply')) {
-    if (a.includes('--commit') || a.includes('--reject')) die(USE);
+    if (closing) die(USE);
     apply(id, itemIds);
   } else if (!itemIds.length) {
-    if (a.includes('--commit') || a.includes('--reject')) die(USE);
+    if (closing) die(USE);
     list(id);
   } else close(id, itemIds);
 }

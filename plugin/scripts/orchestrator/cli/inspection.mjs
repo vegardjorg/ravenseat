@@ -6,7 +6,8 @@
 //                                                 (a `proposed` task INSP-<n>; the owner approves, cancels or snoozes it)
 //                                                 and lists the entries. The state is <dataFolder>/inspection.json.
 //   ravenseat inspection snooze <id> [--days 14]  holds an entry (by its proposal task or its signature) until a date,
-//                                                 and cancels its proposal
+//                                                 and cancels its proposal; what the owner granted it (its extra
+//                                                 files, its -FILES question) is kept and owned by the next one (FR-85)
 //   ravenseat guards [--json]                     the guard registry (lib/guardRegistry.js) with the measures from the
 //                                                 gate rows
 //                                                 and an INFO line for a gate guard with 0 runs after
@@ -130,9 +131,12 @@ function scanAndPropose({ now = Date.now() } = {}) {
     const lite = LM.isLite(CONFIG);
     if (!lite) ensureProject();
     const known = [...tasks, ...Object.values(archived)];
+    // FR-85: a snoozed entry's held grant: the answers (also archived ones) decide which held files the new task owns.
+    const resolutions = due.some((e) => e.held) ? (QA().withArchive(read(), FOLDER).resolutions ?? {}) : {};
     for (const entry of due) {
       const id = I().nextId(known);
-      const task = { ...I().proposalTask({ id, entry, cli: CLI, lite, registryFile: registryRel() }), ...(lite ? {} : { project: 'cicd' }) };
+      const granted = entry.held ? I().grantedFiles(entry, resolutions) : null;
+      const task = { ...I().proposalTask({ id, entry, cli: CLI, lite, registryFile: registryRel(), granted }), ...(lite ? {} : { project: 'cicd' }) };
       const r = addTask(task);
       if (!r.ok) {
         errors.push(`${entry.id}: ${r.output}`);
@@ -331,7 +335,14 @@ function cmdSnooze() {
   const ref = a[2];
   if (!ref || ref.startsWith('--')) die(`inspection snooze <id> [--days ${I().SNOOZE_DAYS}]   (the proposal task or the signature id)`);
   const state = readState() ?? { version: 1, entries: {} };
-  const r = I().snooze(state, ref, { days: val('--days') ?? I().SNOOZE_DAYS });
+  // FR-85: what the owner granted the proposal (files it owns, its -FILES question) is kept on the entry before the task
+  // is cancelled, so a yes (given or still to come) reaches the next proposal instead of a cancelled task.
+  const entries = Object.values(state.entries ?? {});
+  const proposalId = (entries.find((x) => x.id === ref) ?? entries.find((x) => x.proposal === ref))?.proposal ?? null;
+  const queue = proposalId && fs.existsSync(FILE) ? QA().withArchive(read(), FOLDER) : null;
+  const proposal = queue ? (queue.tasks ?? []).find((o) => o.id === proposalId) : null;
+  const held = proposal ? I().heldFrom(proposal, queue) : null;
+  const r = I().snooze(state, ref, { days: val('--days') ?? I().SNOOZE_DAYS, held });
   if (r.error) die(r.error);
   saveState(state);
   if (r.proposal && fs.existsSync(FILE)) {
@@ -347,6 +358,11 @@ function cmdSnooze() {
     }
   }
   console.log(`${r.id}: snoozed until ${r.until.slice(0, 10)}${r.proposal ? ` (${r.proposal} cancelled)` : ''}. It is proposed again after that if it still repeats.`);
+  if (held)
+    console.log(
+      `  Kept for the next proposal: ${[...held.files, ...held.questions.map((q) => `the answer to ${q.id}`)].join(', ')} ` +
+        '(the owner\'s grant to the cancelled task is not lost).',
+    );
 }
 
 export function cmdInspection() {

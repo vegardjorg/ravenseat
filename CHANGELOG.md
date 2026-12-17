@@ -54,6 +54,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - The pulse no longer reports a failed silent resume as fixed, catches a first start whose branch was never made, treats a track holding the evidence lock as waiting for the gate, and never prints GONE and FIXED for one task.
 - An owner grant of a protected file no longer asks a second time in a dialog when the owner's chat line, quoted in --owner-said, names the task id and every granted file.
 - `ravenseat merge` now stops on a flag it does not know instead of merging anyway, and `merge <id> --dry` prints what the merge would do without merging.
+- `wiring <task> <item> --done "<what>"` closes a wiring item made outside git (an untracked file, a dashboard); `inspection snooze` keeps the owner's file grant to the proposal and gives it to the next one; `resume --answer` refuses while a file grant for the task is not in its owned files yet, and names the grant command.
 
 ### Hardened
 - Add and edit refuse a dependency on a parked task (or a chain to one) unless --reason says why, the fill diagnosis names such waits as blockers, and park lists the tasks that now wait on it.

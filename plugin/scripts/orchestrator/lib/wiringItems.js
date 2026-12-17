@@ -13,7 +13,8 @@
 //     per item and the commands that close it;
 //   - `ravenseat wiring <task> <item> --commit <sha>` closes one as done in a commit that is in the base branch and touches the
 //     target file (commitError), `--reject "<reason>"` closes one as not needed (a reason is required). Both are kept
-//     on the item with the time.
+//     on the item with the time. `--done "<what>"` (FR-92) closes one made outside git (a target git does not track, a
+//     dashboard, by hand) as done with ref OUTSIDE_GIT and the text as its note, no commit.
 // The setting wiring.stop (default true) turns the stop off; then done passes with open items, says so (offLine), and
 // the registry reports it as a weakened guard (lib/settingsRegistry.js).
 //
@@ -184,11 +185,18 @@ function itemLine(x) {
   return `${x.id} ${where}: ${x.text}`;
 }
 
-/** The commands that close one item. An item without a valid file can only be rejected (with what was done instead). */
+/**
+ * The commands that close one item. --commit needs a valid file; --done "<what>" (FR-92) closes one made outside git (a
+ * file git does not track, a dashboard) or by hand; --reject closes one that is not needed.
+ */
 function closeCommands(taskId, x, cli = 'ravenseat') {
+  const done = `${cli} wiring ${taskId} ${x.id} --done "<what>"`;
   const reject = `${cli} wiring ${taskId} ${x.id} --reject "<reason>"`;
-  return x.file ? [`${cli} wiring ${taskId} ${x.id} --commit <sha>`, reject] : [reject];
+  return x.file ? [`${cli} wiring ${taskId} ${x.id} --commit <sha>`, done, reject] : [done, reject];
 }
+
+/** The ref of an item closed with --done: made outside git, so there is no commit (the same word as review-item --done). */
+const OUTSIDE_GIT = 'outside-git';
 
 /**
  * Why `done` is refused, as lines (null when nothing is open). One line per open item with the commands that close it.
@@ -224,7 +232,7 @@ const SHA = /^[0-9a-f]{4,40}$/i;
  * `inBase` (the commit is in the base branch) and `touched` (the paths the commit changes).
  */
 function commitError(x, { sha, full, inBase, touched, base = 'the base branch' }) {
-  if (!x.file) return `${x.id} has no valid target file (${x.invalid ?? 'unknown'}): apply it by hand and close it with --reject "<what you did instead>"`;
+  if (!x.file) return `${x.id} has no valid target file (${x.invalid ?? 'unknown'}): apply it by hand and close it with --done "<what you did>" (or --reject "<reason>" when it is not needed)`;
   if (!SHA.test(String(sha ?? ''))) return `--commit needs a commit sha (4 to 40 hex characters), got "${plain(sha, 60)}"`;
   if (!full) return `no commit ${sha} in this repo`;
   if (!inBase) return `commit ${full.slice(0, 12)} is not in ${base}: the wiring counts only once it is on the base branch`;
@@ -235,10 +243,11 @@ function commitError(x, { sha, full, inBase, touched, base = 'the base branch' }
 }
 
 /**
- * Closes one item on the task (mutates o.wiring). `commit` (the full sha, already checked) or `reason`.
+ * Closes one item on the task (mutates o.wiring). `commit` (the full sha, already checked), `done` (what was done outside
+ * git: status done, ref OUTSIDE_GIT, the text as the note, no commit) or `reason`.
  * @returns {{ item?: object, error?: string }}
  */
-function closeItem(o, itemId, { commit = null, reason = null, now, by = null }) {
+function closeItem(o, itemId, { commit = null, done = null, reason = null, now, by = null }) {
   const list = Array.isArray(o?.wiring) ? o.wiring : [];
   const x = list.find((y) => String(y.id).toLowerCase() === String(itemId ?? '').toLowerCase());
   if (!x) return { error: `${o?.id ?? '?'} has no wiring item ${itemId}${list.length ? ` (it has ${list.map((y) => y.id).join(', ')})` : ''}` };
@@ -246,6 +255,12 @@ function closeItem(o, itemId, { commit = null, reason = null, now, by = null }) 
   if (commit) {
     x.status = 'done';
     x.commit = commit;
+  } else if (done != null) {
+    const what = plain(done, 500);
+    if (!what) return { error: '--done needs one sentence on what was done outside git: --done "<what>"' };
+    x.status = 'done';
+    x.ref = OUTSIDE_GIT;
+    x.note = what;
   } else {
     const why = plain(reason ?? '', 500);
     if (!why) return { error: '--reject needs a reason: --reject "<why the item is not needed>"' };
@@ -279,7 +294,9 @@ function summaryLine(tasks, cli = 'ravenseat') {
 function itemLines(o) {
   return (Array.isArray(o?.wiring) ? o.wiring : []).map((x) => {
     const how =
-      x.status === 'done'
+      x.status === 'done' && x.ref === OUTSIDE_GIT
+        ? ` (done outside git: ${x.note}, ${x.closed})`
+        : x.status === 'done'
         ? ` (commit ${String(x.commit ?? '').slice(0, 12)}, ${x.closed})`
         : x.status === 'rejected'
           ? ` (rejected ${x.closed}: ${x.reason})`
@@ -292,6 +309,7 @@ module.exports = {
   MAX_FULL,
   MAX_ITEMS,
   MAX_TEXT,
+  OUTSIDE_GIT,
   parseWiring,
   checkPath,
   mergeItems,
