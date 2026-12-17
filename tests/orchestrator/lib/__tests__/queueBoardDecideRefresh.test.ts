@@ -325,7 +325,12 @@ describe('UXD-3 every choice on the card, a quiet room', () => {
     const data = roomData({ heldBack: [{ id: 'EX-1', file: 'src/a.ts' }] });
     data.inbox = { ...data.inbox, question: [], stuck: [], sort: [], count: 0 };
     await poll('u4', data);
-    expect(q('.decide-head .decide-attention')!.textContent).toContain('EX-1: src/a.ts');
+    const warning = q('.decide-head .decide-attention')!;
+    expect(warning.textContent).toContain('EX-1: src/a.ts');
+    expect(warning.textContent).toContain('commit it and it can start');
+    // The whole warning shows: nothing in it carries the one-line class with an ellipsis (decide-focus-text, nowrap).
+    expect(warning.querySelector('.decide-focus-text')).toBeNull();
+    expect(warning.querySelector('.decide-attention-text')).not.toBeNull();
     expect(document.body.textContent).not.toContain('Nothing waiting on you');
     expect(q('.decide-head .inbox-listening')).toBeNull();
   });

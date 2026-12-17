@@ -1324,7 +1324,8 @@ function attentionLine() {
       ? `${cancelled.length} waiting on a cancelled task (${ids(cancelled.map((x) => `${x.id} on ${x.dep}`))}); they never start until the dependency changes`
       : null,
   ].filter(Boolean);
-  return el('p', { class: 'decide-focus warn decide-attention', role: 'note' }, el('span', { class: 'decide-focus-text', text: `${parts.join('. ')}.` }));
+  // Its own text class, not decide-focus-text (one line with an ellipsis): the ids, files and what to do must show in full.
+  return el('p', { class: 'decide-focus warn decide-attention', role: 'note' }, el('span', { class: 'decide-attention-text', text: `${parts.join('. ')}.` }));
 }
 
 /**
