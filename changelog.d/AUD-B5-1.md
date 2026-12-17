@@ -1,0 +1,1 @@
+Fixed: the pulse no longer reports a failed silent resume as fixed, catches a first start whose branch was never made, treats a track holding the evidence lock as waiting for the gate, and never prints GONE and FIXED for one task.
