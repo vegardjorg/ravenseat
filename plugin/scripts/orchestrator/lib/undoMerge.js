@@ -9,7 +9,9 @@
 // THE RULES:
 //   * The merge commit: the task's merge_commit (written by ravenseat merge); without it, the newest commit on the base's
 //     first-parent line whose subject is "Merge branch '<prefix><id>'" (the merge log). It must be in the base, on its
-//     first-parent line, and have two parents (a fast-forward has no merge to revert; that is done by hand).
+//     first-parent line, and have two parents (a fast-forward has no merge to revert; that is done by hand). GITFLOW-1:
+//     the Queue-Task trailer finds it first; a one-parent commit with the task's trailer (a squash merge) is reverted
+//     as a plain commit, without -m 1 (revertArgs).
 //   * What is shown before the question: the later work on the same line that shares a file with the merge (later
 //     tasks, and commits by hand), the later tasks that depend on it (depends_on), and the open tasks that will wait for
 //     it again. Nothing of that is reverted: it is shown so the owner knows what may break; the base gate checks it.
@@ -27,36 +29,59 @@
 // =============================================================
 'use strict';
 
-const { queueIdFromMerge } = require('./pushBatch.js');
+const { taskIdFromCommit, taskIdFromTrailer, TASK_TRAILER_FORMAT } = require('./pushBatch.js');
 
 const short = (sha) => String(sha ?? '').slice(0, 12);
 
-/** The format cli/undo.mjs passes to `git log --first-parent`: sha, parents and subject, split by the unit separator. */
-const LOG_FORMAT = '%H%x1f%P%x1f%s';
+/**
+ * The format cli/undo.mjs passes to `git log --first-parent`: sha, parents, subject and (GITFLOW-1) the Queue-Task
+ * trailer's values on one line, split by the unit separator.
+ */
+const LOG_FORMAT = `%H%x1f%P%x1f%s%x1f${TASK_TRAILER_FORMAT}`;
 
 /**
- * The rows of `git log --first-parent --format=LOG_FORMAT <base>`, newest first.
- * @returns {{ sha: string, parents: string[], subject: string }[]}
+ * The rows of `git log --first-parent --format=LOG_FORMAT <base>`, newest first. `trailer` only when the log has it.
+ * @returns {{ sha: string, parents: string[], subject: string, trailer?: string }[]}
  */
 function parseLog(text) {
   return String(text ?? '')
     .split(/\r?\n/)
     .filter((l) => l.trim())
     .map((l) => {
-      const [sha, parents = '', subject = ''] = l.split('\x1f');
-      return { sha: sha.trim(), parents: parents.trim() ? parents.trim().split(/\s+/) : [], subject };
+      const [sha, parents = '', subject = '', trailer] = l.split('\x1f');
+      const row = { sha: sha.trim(), parents: parents.trim() ? parents.trim().split(/\s+/) : [], subject };
+      return trailer === undefined ? row : { ...row, trailer: trailer.trim() };
     });
 }
 
 /**
- * The task's merge commit: `recorded` (merge_commit) when there is one, otherwise the newest row whose subject is the
- * task's merge. `index` is its place in `rows` (-1: not on the base's first-parent line). null when nothing is found.
+ * Is the row a one-parent commit that names `id` in its Queue-Task trailer (a squash merge)? Then the undo reverts it
+ * as a plain commit, without -m 1 (GITFLOW-1).
+ */
+const singleTaskCommit = (row, id) => row?.parents?.length === 1 && taskIdFromTrailer(row.trailer, row.body) === id;
+
+/**
+ * The task's merge commit: `recorded` (merge_commit) when there is one, otherwise the newest row that carries the task
+ * (the Queue-Task trailer, or the old merge subject on a two-parent commit). `index` is its place in `rows` (-1: not on
+ * the base's first-parent line); `single` says the commit is a one-parent commit with the task's trailer. null when
+ * nothing is found.
  */
 function findMerge({ id, recorded = null, rows = [], prefix = 'queue/' }) {
-  if (recorded) return { sha: recorded, source: 'merge_commit', index: rows.findIndex((r) => r.sha === recorded) };
-  const index = rows.findIndex((r) => r.parents.length > 1 && queueIdFromMerge(r.subject, prefix) === id);
-  return index < 0 ? null : { sha: rows[index].sha, source: 'merge log', index };
+  if (recorded) {
+    const index = rows.findIndex((r) => r.sha === recorded);
+    return { sha: recorded, source: 'merge_commit', index, single: index >= 0 && singleTaskCommit(rows[index], id) };
+  }
+  const index = rows.findIndex((r) => taskIdFromCommit(r, prefix) === id);
+  return index < 0 ? null : { sha: rows[index].sha, source: 'merge log', index, single: singleTaskCommit(rows[index], id) };
 }
+
+/** The arguments of `git revert` for the task's commit: -m 1 only for a merge (two or more parents). */
+function revertArgs(sha, parents = 2) {
+  return ['revert', ...(parents >= 2 ? ['-m', '1'] : []), '--no-commit', sha];
+}
+
+/** "git revert -m 1 <sha>" or, for a one-parent commit, "git revert <sha>". */
+const revertText = (sha, parents = 2) => `git revert ${parents >= 2 ? '-m 1 ' : ''}${sha}`;
 
 /**
  * The work merged after the merge at `index` that the owner should know about, oldest first: tasks that share a file
@@ -68,7 +93,7 @@ function laterWork({ rows, index, id, prefix = 'queue/', filesOf, ownFiles = [],
   const out = { tasks: [], commits: [] };
   for (const row of rows.slice(0, Math.max(0, index)).reverse()) {
     const shared = (filesOf(row) ?? []).filter((f) => own.has(f));
-    const tid = row.parents.length > 1 ? queueIdFromMerge(row.subject, prefix) : null;
+    const tid = taskIdFromCommit(row, prefix);
     if (tid && tid !== id) {
       const dependsOn = (tasks.find((t) => t.id === tid)?.depends_on ?? []).includes(id);
       if (shared.length || dependsOn) out.tasks.push({ id: tid, sha: row.sha, shared, dependsOn });
@@ -123,7 +148,8 @@ function refusal(f) {
     if (!f.inBase) return `the merge commit ${short(f.found.sha)} of ${f.id} is not in ${f.base}.`;
     if (f.found.index < 0)
       return `the merge commit ${short(f.found.sha)} is in ${f.base} but not on its first-parent line (it came in through another merge). Revert it by hand.`;
-    if (f.parents < 2)
+    // GITFLOW-1: a one-parent commit with this task's Queue-Task trailer (a squash merge) is reverted as a plain commit.
+    if (f.parents < 2 && !f.found.single)
       return `${short(f.found.sha)} is not a merge commit (a fast-forward): there is no single merge to revert. Revert its commits by hand.`;
     if (f.alreadyUndone) return `the merge ${short(f.found.sha)} of ${f.id} was already undone by ${short(f.alreadyUndone)}.`;
     return null;
@@ -132,7 +158,7 @@ function refusal(f) {
 }
 
 /** The plan shown before the question (and by --dry). */
-function planLines({ id, sha, subject, source, base, files = [], later, waiting = [], baseGate }) {
+function planLines({ id, sha, subject, source, base, files = [], later, waiting = [], baseGate, parents = 2 }) {
   const lines = [
     `Undo ${id}: revert its merge ${short(sha)} ("${subject}", found by ${source === 'merge_commit' ? 'the task\'s merge_commit' : 'the merge log'}).`,
     `  It changed ${files.length} file(s)${files.length ? `: ${files.slice(0, 8).join(', ')}${files.length > 8 ? ', ...' : ''}` : ''}.`,
@@ -149,25 +175,25 @@ function planLines({ id, sha, subject, source, base, files = [], later, waiting 
   }
   if (waiting.length) lines.push(`  Waiting on ${id} again afterwards: ${waiting.map((t) => t.id).join(', ')}.`);
   lines.push(
-    `  What happens: git revert -m 1 ${short(sha)} as ONE new commit on ${base} (nothing rewritten, never pushed), ` +
+    `  What happens: ${revertText(short(sha), parents)} as ONE new commit on ${base} (nothing rewritten, never pushed), ` +
       `${id} goes back to waiting with a note${baseGate ? ', then the base gate runs on the new tip as after a merge' : ''}.`,
   );
   return lines;
 }
 
 /** The revert commit's message: what was undone, and the trailer that marks the orchestrator's own commits. */
-function commitMessage({ id, sha, subject }) {
+function commitMessage({ id, sha, subject, parents = 2 }) {
   return [
-    `Undo ${id}: revert merge ${short(sha)}`,
+    `Undo ${id}: revert ${parents >= 2 ? 'merge' : 'commit'} ${short(sha)}`,
     '',
-    `Reverts "${subject}" (${sha}) with git revert -m 1 (ravenseat undo ${id}).`,
+    `Reverts "${subject}" (${sha}) with ${revertText('', parents).trim()} (ravenseat undo ${id}).`,
     '',
     'Queue: orchestrator',
   ].join('\n');
 }
 
 /** What to say when the revert conflicted. `aborted`: git revert --abort put the checkout back. */
-function conflictLines({ id, sha, files = [], root, aborted }) {
+function conflictLines({ id, sha, files = [], root, aborted, parents = 2 }) {
   return [
     `The revert of ${id}'s merge ${short(sha)} conflicts with later work${files.length ? ` in ${files.join(', ')}` : ''}.`,
     aborted
@@ -175,7 +201,7 @@ function conflictLines({ id, sha, files = [], root, aborted }) {
       : `  git revert --abort failed: check ${root} with git status. Nothing in the queue was changed.`,
     '  To do it by hand:',
     `    cd ${root}`,
-    `    git revert -m 1 ${sha}`,
+    `    ${revertText(sha, parents)}`,
     '    (resolve the files, git add them, git revert --continue; or give up with git revert --abort)',
     `  Then set the task back yourself: ravenseat set ${id} waiting --remark "undone by hand".`,
   ];
@@ -228,6 +254,7 @@ module.exports = {
   LOG_FORMAT,
   parseLog,
   findMerge,
+  revertArgs,
   laterWork,
   waitingOn,
   alreadyUndone,
