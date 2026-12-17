@@ -45,6 +45,9 @@ const DEFAULTS = Object.freeze({
   maxPerFill: 3,
   // A triage step that was printed is not printed again for this many minutes (the agent may still be running).
   askAgainMin: 60,
+  // TRIAGE-SKIP-1: a task younger than this (hours) whose owned files have no commits on the base branch since its base
+  // gets a ready verdict from code, with no agent (codeVerdict). 0 or null: never. `triage.skipMaxAgeHours` sets it.
+  skipMaxAgeHours: 48,
 });
 
 /**
@@ -83,7 +86,13 @@ function triageSetup(config, queue = null) {
   else if (!h.enabled) why = 'switched off (ravenseat helpers on triage)';
   // Lite mode keeps the core loop: triage only when the owner switched it on in the queue itself.
   else if (lite && !(h.switchedInQueue && h.wantedOn)) why = 'off in lite mode (ravenseat helpers on triage)';
-  return { on: !why, why, ...ruleSetup() };
+  return { on: !why, why, ...ruleSetup(), skipMaxAgeHours: skipHoursOf(config) };
+}
+
+/** TRIAGE-SKIP-1: `triage.skipMaxAgeHours` (a number of hours, 0 = off), else the default 48. */
+function skipHoursOf(config) {
+  const v = config?.triage?.skipMaxAgeHours;
+  return typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : DEFAULTS.skipMaxAgeHours;
 }
 
 /**
@@ -169,6 +178,59 @@ function needsTriage(o, queue, { now = Date.now(), setup, missionMtimeMs = null 
 }
 
 /**
+ * TRIAGE-SKIP-1: may this task get a ready verdict from code, with no triage agent? Yes only when every owned path (a
+ * file or a folder) has zero commits on the base branch between the task's base and now: the code it was written
+ * against is the code it meets. The base is the head recorded at the last verdict (`triage.head`), else the base
+ * branch's head when the task was added (`headAt(added_at)`, from git). Fail safe: any doubt keeps the agent.
+ * Refused (the agent runs) when: the code skip is off (skipMaxAgeHours 0), the task needs a plan review (`planNeed`),
+ * it has no added_at or is skipMaxAgeHours old or more, it lists no owned file, it depends on a task that is not in the
+ * queue or merged after the base, no base sha is known, git cannot say (`commitsSince` null), or a path changed.
+ * Pure: the git side is injected (`headAt(iso)` -> sha|null, `commitsSince(sha, paths)` -> count|null).
+ * @returns {{ skip: true, base: string, note: string } | { skip: false, why: string }}
+ */
+function codeVerdict(o, queue, { now = Date.now(), setup, planNeed = false, headAt = () => null, commitsSince = () => null } = {}) {
+  const no = (why) => ({ skip: false, why });
+  const maxH = setup?.skipMaxAgeHours;
+  if (!(typeof maxH === 'number' && maxH > 0)) return no('the code skip is off');
+  if (planNeed) return no('it needs a plan review');
+  const added = ms(o?.added_at);
+  if (!Number.isFinite(added)) return no('no added_at');
+  const hours = (now - added) / 3_600_000;
+  if (hours >= maxH) return no(`added ${Math.floor(hours)} hours ago (skipMaxAgeHours ${maxH})`);
+  const paths = (Array.isArray(o?.owned_files) ? o.owned_files : []).filter((f) => typeof f === 'string' && f.trim());
+  if (!paths.length) return no('no owned files');
+  const last = isObject(o?.triage) && typeof o.triage.head === 'string' && o.triage.head ? o.triage : null;
+  const baseAt = last ? Math.max(added, verdictTime(o)) : added;
+  const tasks = queue?.tasks ?? [];
+  for (const d of Array.isArray(o?.depends_on) ? o.depends_on : []) {
+    const dep = tasks.find((x) => x?.id === d);
+    if (!dep) return no(`it depends on ${d}, which the queue no longer holds`);
+    const done = ms(dep.done);
+    if (dep.status === 'done' && !(Number.isFinite(done) && done <= baseAt)) return no(`it depends on ${d}, merged after it was added`);
+  }
+  const base = last ? last.head : headAt(new Date(added).toISOString());
+  if (typeof base !== 'string' || !base) return no('no base sha');
+  const n = commitsSince(base, paths);
+  if (typeof n !== 'number' || !Number.isFinite(n)) return no('git could not count the commits');
+  if (n > 0) return no(`an owned file changed since ${base.slice(0, 12)}`);
+  return { skip: true, base, note: `owned files unchanged since ${base.slice(0, 12)}` };
+}
+
+/**
+ * TRIAGE-SKIP-1: records the code verdicts triageCandidates collected (`code`: { id, note }[]) as ready, by 'code',
+ * with the current base head (the next base). Mutates the queue (the caller writes it under the lock).
+ * @returns {string[]} the ids recorded
+ */
+function applyCodeVerdicts(queue, code, { head = null, now = new Date().toISOString() } = {}) {
+  const done = [];
+  for (const c of Array.isArray(code) ? code : []) {
+    const r = recordVerdict(queue, c.id, { verdict: 'ready', note: c.note, by: 'code', head, now });
+    if (!r.error) done.push(c.id);
+  }
+  return done;
+}
+
+/**
  * The tasks that need a verdict and would otherwise be startable now (waiting, no blockers, not parked, paused or
  * outside the focus, no uncommitted owned file), in ranked order. `asked` = the step was printed less than
  * askAgainMin ago (the agent may be running); `fill` skips those in the print, but never starts them either.
@@ -177,7 +239,12 @@ function needsTriage(o, queue, { now = Date.now(), setup, missionMtimeMs = null 
  * (`triage` and `plan` say which parts its prompt asks for). `zonesOf(o)`: the accepted zones the task meets.
  * @returns {{ id: string, reason: string, asked: boolean, triage: boolean, plan: boolean, zones: object[] }[]}
  */
-function triageCandidates(queue, { now = Date.now(), setup, uncommitted = [], missionMtimeMs = () => null, planSetup = null, zonesOf = () => [] } = {}) {
+// TRIAGE-SKIP-1: `codeCheck(o)` (codeVerdict with the git side bound) for a task that needs only the triage (no plan
+// review): when it says skip, the task is no candidate and goes to `codeOut` ({ id, base, note }) for applyCodeVerdicts.
+function triageCandidates(
+  queue,
+  { now = Date.now(), setup, uncommitted = [], missionMtimeMs = () => null, planSetup = null, zonesOf = () => [], codeCheck = null, codeOut = null } = {},
+) {
   if (!setup?.on && !planSetup?.on) return [];
   const L = lazyL();
   const PR = require('./planReview.js');
@@ -194,6 +261,13 @@ function triageCandidates(queue, { now = Date.now(), setup, uncommitted = [], mi
       return { o, r: L.ranking(o, queue, k), t, p, zones };
     })
     .filter((x) => !x.r.out && (x.t.need || x.p.need))
+    .filter((x) => {
+      if (!codeCheck || !x.t.need || x.p.need) return true;
+      const c = codeCheck(x.o);
+      if (!c?.skip) return true;
+      if (Array.isArray(codeOut)) codeOut.push({ id: x.o.id, base: c.base, note: c.note });
+      return false;
+    })
     .sort(L.compareRanking)
     .map(({ o, t, p, zones }) => ({
       id: o.id,
@@ -457,8 +531,7 @@ function verdictStatistics(queue, { since = null } = {}) {
       if (!VERDICTS.includes(r?.verdict)) continue;
       if (Number.isFinite(from) && !(ms(r.at) >= from)) continue;
       out[r.verdict] += 1;
-      out.total += 1;
-    }
+      out.total += 1;    }
   out.saved = out.done + out.stale;
   return out;
 }
@@ -482,6 +555,8 @@ module.exports = {
   agentAdded,
   continuation,
   needsTriage,
+  codeVerdict,
+  applyCodeVerdicts,
   triageCandidates,
   questionIdFor,
   choicesFor,
