@@ -9,7 +9,10 @@
 // over the line limit, outside the owned files, on a protected path, or without green gates gives one line each; (6)
 // the settings switch each part off; (7) the package section is empty without warnings.
 // =============================================================
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 
 const RC = require('../../../../plugin/scripts/orchestrator/lib/receiveClaims.js');
 
@@ -118,6 +121,102 @@ describe('fixRoundWarnings (LN-2)', () => {
   it('the line limit is fixed at 200 (fixRoundMaxLines retired), and the switch turns it all off', () => {
     expect(RC.fixRoundWarnings({ ...ok, lines: 250, config: { receiveChecks: { fixRoundMaxLines: 300 } } })).toHaveLength(1);
     expect(RC.fixRoundWarnings({ ...ok, gates: 'off', config: { receiveChecks: { fixRoundLimits: false } } })).toEqual([]);
+  });
+});
+
+// AUD-B6-5 (verify-B 3.4): the receive claim (cli/merge/receiveChecks.mjs claimFile, the loop of claimReceive). An
+// unreadable claim may be one another receive has just created and not yet written, so it is read again, never deleted.
+describe('claimFile: the receive claim (AUD-B6-5)', () => {
+  const dirs: string[] = [];
+  afterEach(() => {
+    for (const d of dirs.splice(0)) fs.rmSync(d, { recursive: true, force: true });
+  });
+  const claimPath = () => {
+    const d = fs.mkdtempSync(path.join(os.tmpdir(), 'rcv-claim-'));
+    dirs.push(d);
+    return path.join(d, 'theProject--A.json');
+  };
+  const mine = JSON.stringify({ pid: process.pid, id: 'A', at: 'now' });
+  const load = () => import('../../../../plugin/scripts/orchestrator/cli/merge/receiveChecks.mjs');
+
+  it('an unreadable claim is retried, never deleted, and the receive goes on unclaimed after the last try', async () => {
+    const RC2 = await load();
+    for (const junk of ['', '{"pid":', 'not json', '{"id":"A"}']) {
+      const file = claimPath();
+      fs.writeFileSync(file, junk);
+      const reads: string[] = [];
+      const waits: number[] = [];
+      const out = RC2.claimFile(file, mine, {
+        alive: () => false,
+        read: (f: string) => {
+          const t = fs.readFileSync(f, 'utf8');
+          reads.push(t);
+          return t;
+        },
+        wait: (ms: number) => waits.push(ms),
+      });
+      expect(out, junk).toBe('unclaimed');
+      expect(fs.readFileSync(file, 'utf8'), junk).toBe(junk);
+      expect(reads, junk).toHaveLength(RC2.CLAIM_TRIES);
+      expect(waits, junk).toHaveLength(RC2.CLAIM_TRIES - 1);
+    }
+  });
+
+  it('a claim that becomes readable on a retry is judged then: its live holder refuses, a dead one is taken over', async () => {
+    const RC2 = await load();
+    const held = JSON.stringify({ pid: 999999, id: 'A', started: 'then', at: 'then' });
+    for (const [live, want] of [
+      [true, 'refused'],
+      [false, 'claimed'],
+    ] as const) {
+      const file = claimPath();
+      fs.writeFileSync(file, '');
+      let n = 0;
+      const out = (() => {
+        try {
+          return RC2.claimFile(file, mine, {
+            alive: () => live,
+            onLive: () => {
+              throw new Error('refused');
+            },
+            // The other receive writes its claim between our first and second read.
+            read: (f: string) => {
+              if (n++ === 0) {
+                const t = fs.readFileSync(f, 'utf8');
+                fs.writeFileSync(f, held);
+                return t;
+              }
+              return fs.readFileSync(f, 'utf8');
+            },
+            wait: () => {},
+          });
+        } catch (e) {
+          return (e as Error).message;
+        }
+      })();
+      expect(out).toBe(want);
+      expect(fs.readFileSync(file, 'utf8')).toBe(live ? held : mine);
+    }
+  });
+
+  it('a claim removed while it was read is taken on the next try; a live holder whose stale run stopped is taken over', async () => {
+    const RC2 = await load();
+    const gone = claimPath();
+    fs.writeFileSync(gone, '');
+    const out = RC2.claimFile(gone, mine, {
+      alive: () => false,
+      read: (f: string) => {
+        fs.rmSync(f, { force: true });
+        throw Object.assign(new Error('gone'), { code: 'ENOENT' });
+      },
+      wait: () => {},
+    });
+    expect(out).toBe('claimed');
+    expect(fs.readFileSync(gone, 'utf8')).toBe(mine);
+    const stale = claimPath();
+    fs.writeFileSync(stale, JSON.stringify({ pid: 999999, id: 'A', tip: 'old' }));
+    expect(RC2.claimFile(stale, mine, { alive: () => true, onLive: () => true, wait: () => {} })).toBe('claimed');
+    expect(fs.readFileSync(stale, 'utf8')).toBe(mine);
   });
 });
 
