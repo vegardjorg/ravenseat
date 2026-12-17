@@ -430,19 +430,24 @@ function assessReading({ agentType, filePath, offset, limit, countLines, maxLine
   if (limit != null || typeof countLines !== 'number' || NOT_TEXT.test(norm(filePath)))
     return null;
   const max = maxLines ?? r.maxLines;
-  if (isLargeFile(filePath, r) && countLines > max) {
+  // AUD-B3-6 (log review 17.12, point 3): a Read with offset and no limit reads from that line to the end; only those
+  // lines count. A Read near the end of a long file was denied as if it read the whole file.
+  const start = Number.isFinite(Number(offset)) && Number(offset) > 1 ? Math.floor(Number(offset)) : 1;
+  const lines = Math.max(0, countLines - start + 1);
+  const has = start > 1 ? `the Read takes ${lines} lines (from line ${start} of ${countLines})` : `the file has ${countLines} lines`;
+  if (isLargeFile(filePath, r) && lines > max) {
     return {
       rule: 'large-file',
       reason:
-        `readGuard: the file has ${countLines} lines (max ${max} without a limit for this file type). Read in excerpts: ` +
+        `readGuard: ${has} (max ${max} without a limit for this file type). Read in excerpts: ` +
         'Grep -n for the function, table or name you need, then Read with offset and limit around the match.',
     };
   }
-  if (countLines > r.blockLines) {
+  if (lines > r.blockLines) {
     return {
       rule: 'long-file',
       reason:
-        `readGuard: the file has ${countLines} lines (over ${r.blockLines}). Read in excerpts: Grep -n for what you ` +
+        `readGuard: ${has} (over ${r.blockLines}). Read in excerpts: Grep -n for what you ` +
         'need, then Read with offset and limit around the match.',
     };
   }

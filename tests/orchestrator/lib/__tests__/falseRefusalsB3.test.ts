@@ -12,6 +12,8 @@ import path from 'node:path';
 import * as AA from '../../../../plugin/scripts/orchestrator/lib/approvalAsk';
 import { isQueueStep } from '../../../../plugin/scripts/orchestrator/lib/clients/claude/ownerPending';
 import * as GQ from '../../../../plugin/scripts/orchestrator/lib/gateQueue';
+import * as TG from '../../../../plugin/scripts/orchestrator/lib/trackGuard';
+import * as PG from '../../../../plugin/scripts/orchestrator/lib/pushGuard';
 
 const join = path.join;
 
@@ -88,6 +90,43 @@ describe('AUD-B3-6 (log review 17.12): a targeted heavy run reads the value of a
     expect(t(['npx vitest run tests/a.test.ts -t a|b'])).toBe(false);
     expect(t(['npx', 'vitest', 'run', 'tests/a.test.ts', 'x|y'])).toBe(false);
     expect(t(['npx', 'vitest', 'run', '-t', 'x', 'tests'])).toBe(false);
+  });
+});
+
+describe('AUD-B3-6 (log review 17.12): a Read with offset counts the lines from offset', () => {
+  const rules = TG.readRules({}, { folder: 'db/migrations' });
+  const read = (a: Record<string, unknown>) => TG.assessReading({ agentType: 'track', rules, ...a });
+  const mig = '/r/db/migrations/0042_x.sql';
+  it('an offset near the end of a long file passes', () => {
+    expect(read({ filePath: '/r/a.ts', countLines: 2600, offset: 2400 })).toBeNull();
+    expect(read({ filePath: mig, countLines: 900, offset: 800 })).toBeNull();
+  });
+  it('a whole read, or an offset that still takes too many lines, is still denied', () => {
+    expect(read({ filePath: '/r/a.ts', countLines: 2600 })?.reason).toMatch(/the file has 2600 lines/);
+    expect(read({ filePath: '/r/a.ts', countLines: 2600, offset: 1 })?.reason).toMatch(/the file has 2600 lines/);
+    expect(read({ filePath: '/r/a.ts', countLines: 5000, offset: 10 })?.reason).toMatch(/takes 4991 lines \(from line 10 of 5000\)/);
+    expect(read({ filePath: mig, countLines: 900, offset: 2 })?.rule).toBe('large-file');
+  });
+});
+
+describe('AUD-B3-6 (log review 17.12): the push guard lets a track read projects and keeps Windows paths in Next:', () => {
+  const R = 'raven' + 'seat';
+  const ctx = { baseBranch: 'main', migrations: {}, deployCommands: [], knownPackage: () => true, agentType: 'track', branch: 'queue/A', branchPrefix: 'queue/', tool: 'Bash', trackTaskIds: () => [] };
+  const verdict = (c: string) => PG.assess(c, ctx);
+  it('ravenseat projects passes; a word or flag after it is still denied', () => {
+    expect(verdict(`${R} projects`)?.decision ?? 'allow').not.toBe('deny');
+    expect(verdict(`${R} projects --fix`)?.decision).toBe('deny');
+    expect(verdict(`${R} projects x`)?.decision).toBe('deny');
+    expect(verdict(`${R} merge A`)?.decision).toBe('deny');
+  });
+  it('the Next: line keeps the backslashes of a Windows path, and the override is still refused', () => {
+    const v = verdict(`${R} draft-result A --scratchpad "C:\\Users\\me\\scratch" --force`);
+    expect(v?.decision).toBe('deny');
+    const next = String(v?.reason).split('\n').at(-1);
+    expect(next).toContain('"C:\\Users\\me\\scratch"');
+    expect(next).not.toContain('--force');
+    // An escaped flag still comes out plain.
+    expect(String(verdict(`${R} show --for\\ce`)?.reason).split('\n').at(-1)).toContain(`${R} show --force`);
   });
 });
 

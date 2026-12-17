@@ -929,6 +929,9 @@ const AGENT_QUEUE_COMMANDS = Object.freeze({
   stats: (args) =>
     readOnlyArgs(args, { flags: ['--json'], valued: { '--days': /^\d{1,4}$/, '--transcript': PLAIN_PATH }, words: (w) => w.length <= 1 && w.every((x) => x === 'comms') }),
   doctor: (args) => readOnlyArgs(args, { flags: ['--json', '--all'] }),
+  // AUD-B3-6 (log review 17.12, point 6: 3 refusals): `projects` only prints the project overview (cli/projects.mjs
+  // cmdProjects reads queue.json and takes no argument).
+  projects: (args) => readOnlyArgs(args, {}),
   setup: (args) =>
     args.includes('--dry') &&
     readOnlyArgs(args, {
@@ -938,7 +941,7 @@ const AGENT_QUEUE_COMMANDS = Object.freeze({
     }),
 });
 /** For the reasons: the allowed commands as text. */
-const AGENT_QUEUE_LIST = 'prepare-track, gates, show, info, help, blockers, finding, draft-result, question, block, deliver, plan show|get|cleanup, catalog show|check|find, settings [--json] (no set), stats, doctor (no --fix), setup --dry, heavy -- <command>, test <id> <files>, add (on its own, from your own track branch, with no cd), edit <your id> --add-files a,b';
+const AGENT_QUEUE_LIST = 'prepare-track, gates, show, info, help, blockers, finding, draft-result, question, block, deliver, plan show|get|cleanup, catalog show|check|find, settings [--json] (no set), stats, doctor (no --fix), projects, setup --dry, heavy -- <command>, test <id> <files>, add (on its own, from your own track branch, with no cd), edit <your id> --add-files a,b';
 
 /**
  * GUARD-MSG-1 (acceptance 1): a queue-command, unread-queue or unread-command deny ends with one line `Next: <step>`, the
@@ -1216,7 +1219,12 @@ function agentQueueReason(call, where = {}) {
   const shown = name ? `${NAMES.CLI_NAME} ${name}` : NAMES.CLI_NAME;
   // GUARD-MSG-1: the plain words of the call (the shell's escapes dropped), for the Next: lines below.
   const plain = (x) => String(x).replace(/[\\$'"`{}]/g, '');
-  const plainCall = (args) => `\`${[NAMES.CLI_NAME, plain(name), ...args.map(plain)].filter(Boolean).join(' ')}\` on its own line.`;
+  // AUD-B3-6 (log review 17.12, point 8): a Windows path argument (`C:\Users\…`, `.\x`) kept its words but lost its
+  // backslashes (`C:Users…`), so the Next: line failed when copied. Such a path keeps them, in double quotes; the
+  // Next: line is only text, it allows nothing.
+  const winPath = (x) => /^(?:[A-Za-z]:\\|\.{1,2}\\)[^$'"`{}]*$/.test(String(x));
+  const plainArg = (x) => (winPath(x) ? `"${x}"` : plain(x));
+  const plainCall = (args) => `\`${[NAMES.CLI_NAME, plain(name), ...args.map(plainArg)].filter(Boolean).join(' ')}\` on its own line.`;
   // fr678 fix round 1 (review M1, also before fr678): the shell drops a backslash and reads `$'…'` and `${X:-…}`, the
   // reading here does not, so `--for\ce`, `$'--force'` and `se\ttings` passed the checks below. A command name must be
   // plain, and so must any flag once those characters are gone; --by takes only a plain name.
