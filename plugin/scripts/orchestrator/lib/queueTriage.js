@@ -89,6 +89,29 @@ function triageSetup(config, queue = null) {
   return { on: !why, why, ...ruleSetup(), skipMaxAgeHours: skipHoursOf(config) };
 }
 
+/** An owned path as a git pathspec: a glob gets the :(glob) magic, a plain file or folder stays as it is. Pure. */
+const pathspec = (p) => (/[*?[]/.test(p) ? `:(glob)${p}` : p);
+
+/**
+ * TRIAGE-SKIP-1: the git side of codeVerdict, bound to a git runner (`git(args)` gives the trimmed stdout or null) and
+ * the base branch (cli/triage.mjs codeGit binds the project's). headAt: the base branch's head at a time (first parent,
+ * so a merge counts when it landed). commitsSince: the commits on the base branch after `sha` that touch the paths (0
+ * or more), or null when git cannot say (an unknown sha). Both read only.
+ * @param {(args: string[]) => string|null} git
+ * @param {string} base
+ */
+function codeGitFor(git, base) {
+  return Object.freeze({
+    headAt: (iso) => git(['rev-list', '-1', '--first-parent', `--before=${iso}`, base]) || null,
+    commitsSince: (sha, paths) => {
+      if (!/^[0-9a-f]{4,64}$/i.test(String(sha))) return null;
+      const out = git(['rev-list', '--count', `${sha}..${base}`, '--', ...paths.map(pathspec)]);
+      const n = out == null ? NaN : Number(out);
+      return Number.isInteger(n) && n >= 0 ? n : null;
+    },
+  });
+}
+
 /** TRIAGE-SKIP-1: `triage.skipMaxAgeHours` (a number of hours, 0 = off), else the default 48. */
 function skipHoursOf(config) {
   const v = config?.triage?.skipMaxAgeHours;
@@ -556,6 +579,8 @@ module.exports = {
   continuation,
   needsTriage,
   codeVerdict,
+  pathspec,
+  codeGitFor,
   applyCodeVerdicts,
   triageCandidates,
   questionIdFor,

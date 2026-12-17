@@ -279,6 +279,75 @@ describe('TRIAGE-SKIP-1: a code verdict when no owned file changed on the base b
   });
 });
 
+// cicd-RV55 (TRIAGE-SKIP-1 review gap L1): the git side itself (codeGitFor, which cli/triage.mjs codeGit binds) on a
+// temp repo: a folder, a glob and a renamed file as owned paths, the first-parent head at a time, an unknown sha.
+describe('TRIAGE-SKIP-1: the git side (codeGitFor) on a temp repo', () => {
+  const dirs: string[] = [];
+  afterAll(() => {
+    for (const d of dirs) fs.rmSync(d, { recursive: true, force: true });
+  });
+  const repo = () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'triage-git-'));
+    dirs.push(dir);
+    const run = (args: string[], env: Record<string, string> = {}) =>
+      execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'commit.gpgsign=false', ...args], {
+        cwd: dir,
+        encoding: 'utf8',
+        env: { ...process.env, ...env },
+      }).trim();
+    const commit = (file: string, at: string) => {
+      fs.mkdirSync(path.dirname(path.join(dir, file)), { recursive: true });
+      fs.writeFileSync(path.join(dir, file), `${file} ${at}\n`);
+      run(['add', '-A']);
+      run(['commit', '-q', '-m', file], { GIT_AUTHOR_DATE: at, GIT_COMMITTER_DATE: at });
+      return run(['rev-parse', 'HEAD']);
+    };
+    run(['init', '-q', '-b', 'main']);
+    const git = (args: string[]) => {
+      try {
+        return run(args);
+      } catch {
+        return null;
+      }
+    };
+    return { dir, run, commit, G: T.codeGitFor(git, 'main') };
+  };
+
+  it('pathspec: a glob gets :(glob), a file or folder stays as it is', () => {
+    expect(T.pathspec('src/**/*.ts')).toBe(':(glob)src/**/*.ts');
+    expect(T.pathspec('src/a?.js')).toBe(':(glob)src/a?.js');
+    expect(T.pathspec('src/lib')).toBe('src/lib');
+    expect(T.pathspec('src/lib/a.js')).toBe('src/lib/a.js');
+  });
+
+  it('commitsSince counts base commits after the sha that touch a folder, a glob or a renamed file; an unknown sha is null', () => {
+    const r = repo();
+    const start = r.commit('src/lib/a.js', '2026-11-01T10:00:00Z');
+    r.commit('docs/x.md', '2026-11-01T11:00:00Z');
+    expect(r.G.commitsSince(start, ['src/lib'])).toBe(0);
+    r.commit('src/lib/deep/b.js', '2026-11-01T12:00:00Z');
+    expect(r.G.commitsSince(start, ['src/lib'])).toBe(1);
+    expect(r.G.commitsSince(start, ['src/**/*.js'])).toBe(1);
+    expect(r.G.commitsSince(start, ['src/**/*.ts'])).toBe(0);
+    // A rename of an owned file touches the old path (and the new one).
+    r.run(['mv', 'src/lib/a.js', 'src/lib/renamed.js']);
+    r.run(['commit', '-q', '-m', 'rename'], { GIT_AUTHOR_DATE: '2026-11-01T13:00:00Z', GIT_COMMITTER_DATE: '2026-11-01T13:00:00Z' });
+    expect(r.G.commitsSince(start, ['src/lib/a.js'])).toBe(1);
+    expect(r.G.commitsSince(start, ['docs'])).toBe(1);
+    expect(r.G.commitsSince('0123abcd', ['src'])).toBeNull();
+    expect(r.G.commitsSince('not a sha', ['src'])).toBeNull();
+  });
+
+  it('headAt is the base head at a time (first parent), or null before the first commit', () => {
+    const r = repo();
+    const first = r.commit('a.txt', '2026-11-01T10:00:00Z');
+    const second = r.commit('b.txt', '2026-11-01T12:00:00Z');
+    expect(r.G.headAt('2026-11-01T11:00:00Z')).toBe(first);
+    expect(r.G.headAt('2026-11-01T13:00:00Z')).toBe(second);
+    expect(r.G.headAt('2026-10-01T00:00:00Z')).toBeNull();
+  });
+});
+
 describe('the verdicts (recordVerdict) and the owner choice', () => {
   const fresh = (): Queue => ({ tasks: [task('A', { added_at: ago(10) }), task('B')], resolved: [] });
   const at = new Date(NOW).toISOString();
