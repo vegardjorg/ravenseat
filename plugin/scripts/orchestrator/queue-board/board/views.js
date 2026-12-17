@@ -104,18 +104,18 @@ function focusActions(k) {
       type: 'button',
       class: 'button button-outline',
       text: 'Remove from focus',
-      title: `Takes step T${c.index + 1} (this task) out of the focus. You see what changes before it is saved.`,
+      title: `Takes step ${c.index + 1} (this task) out of the focus. You see what changes before it is saved.`,
       onclick: () => changeFocus({ action: 'remove', steps: [`task:${k.id}`] }),
     });
   if (c.kind === 'step')
     return el('p', {
       class: 'sp-meta focus-cover',
-      text: `In focus through step T${c.index + 1}: ${c.title}. Change that step on the Focus tab.`,
+      text: `In focus through step ${c.index + 1}: ${c.title}. Change that step on the Focus tab.`,
     });
   if (c.kind === 'dragged')
     return el('p', {
       class: 'sp-meta focus-cover',
-      text: `In focus because ${c.by} in step T${c.index + 1} waits on it.`,
+      text: `In focus because ${c.by} in step ${c.index + 1} waits on it.`,
     });
   return null;
 }
@@ -344,7 +344,7 @@ function focusCounts(f) {
       : null,
     f.active && f.dragged_with
       ? el('span', {
-          text: `${f.dragged_with} dragged along`,
+          text: `${f.dragged_with} pulled along`,
           title:
             'Tasks outside the steps that something in focus waits on. They get the focus task\'s step.',
         })
@@ -713,7 +713,7 @@ function groupFor(k, g) {
     return { key: 't:outside', title: 'Outside focus', orderState: [9990, 0, ''] };
   return {
     key: `t:${pl.step}`,
-    title: `T${pl.step + 1} ${f.stage?.[pl.step]?.title ?? ''}`,
+    title: `Step ${pl.step + 1} ${f.stage?.[pl.step]?.title ?? ''}`,
     orderState: [pl.step, 0, ''],
   };
 }
@@ -830,7 +830,7 @@ const BUILT_IN = [
     name: 'Ready in focus',
     special: 'readyFocus',
     explain: 'Ready tasks in any focus step.',
-    title: 'Ready tasks in the focus steps, including those dragged along.',
+    title: 'Ready tasks in the focus steps, including those pulled along.',
   },
   {
     name: 'Outside focus, ready',

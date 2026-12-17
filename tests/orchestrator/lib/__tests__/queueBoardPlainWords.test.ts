@@ -34,15 +34,7 @@ const SHORTHAND: [name: string, re: RegExp][] = [
 // Lines in files this task could not change (board/views.js is UX-1's area, board/menus.js is wired by the
 // orchestrator): each has a WIRE line in track-result.md. When a line is wired it drops out of the hits by itself; a NEW
 // hit anywhere still fails.
-const PENDING_WIRE = new Set([
-  'board/views.js: title: `Takes step T${c.index + 1} (this task) out of the focus. You see what changes before it is saved.`,',
-  'board/views.js: text: `In focus through step T${c.index + 1}: ${c.title}. Change that step on the Focus tab.`,',
-  'board/views.js: text: `In focus because ${c.by} in step T${c.index + 1} waits on it.`,',
-  'board/views.js: text: `${f.dragged_with} dragged along`,',
-  "board/views.js: title: `T${pl.step + 1} ${f.stage?.[pl.step]?.title ?? ''}`,",
-  "board/views.js: title: 'Ready tasks in the focus steps, including those dragged along.',",
-  "board/menus.js: 'on are dragged along. The focus applies until you change it, or until the end date. The focus line at the top ' +",
-]);
+const PENDING_WIRE = new Set<string>([]);
 
 describe('UX-3: no internal shorthand in board text', () => {
   it('the board scripts were found', () => {

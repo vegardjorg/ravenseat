@@ -18,7 +18,7 @@ const HELP = [
     text: [
       'The tabs at the top left are the rooms: Queue holds the cards, Decisions what waits on you, Plans the plan ' +
         'register, and Checks (when it is on) what your project has for checking its code. In Queue the columns are ' +
-        'In queue, In progress, Review and Built; Blocked gets a column of its own when that is switched on in Settings.',
+        'In queue, In progress, Review and Built.',
       'The view tabs under the rooms show the queue in other ways: Flat, Project lanes, Focus, Dependencies and ' +
         'Statistics (Cloud when the cloud is on). The gear at the top right opens Settings, where this help lives, and ' +
         'the "?" in a room\'s header opens the help at that room.',
@@ -85,12 +85,12 @@ const HELP = [
         'Within a step the points apply. A step is an area, a project or a feature. The most specific wins: a project ' +
         'with a step of its own takes precedence over its area\'s step. "Rest waits" means nothing outside the steps ' +
         'starts; "fill free slots" starts them only when the focus has nothing ready. Tasks that something in focus waits ' +
-        'on are dragged along. The focus applies until you change it, or until the end date. The focus line at the top ' +
+        'on are pulled along. The focus applies until you change it, or until the end date. The focus line at the top ' +
         'turns red when the focus has nothing ready, and says which answer unlocks the most.',
       'The Focus tab shows the focus as one ordered list, In focus (the steps in order, each one opens to show its ' +
         'tasks), then Not in focus (the rest) and On pause (projects on pause). Drag areas, projects and features ' +
         'between them, or lift with Space, move with the arrow keys (up and down in In focus, left and right between ' +
-        'the sections) and drop with Space (Esc cancels). The name, the rest, the end date, dragging along, what ' +
+        'the sections) and drop with Space (Esc cancels). The name, the rest, the end date, pulling along, what ' +
         'happens when the focus is done and Areas sit in Focus settings below the lists. The changes are a draft until ' +
         'you press "Save focus"; then you first see what changes and what the queue starts next.',
     ],
@@ -142,7 +142,7 @@ const HELP = [
     text: [
       'Statistics shows throughput, lead time and usage over the last days: the key figures, the forecast, the charts ' +
         'of done and added per day, the blockers and guard decisions of the last 7 days, and the flow. The legend for ' +
-        'the badges on the cards is at the bottom, as here.',
+        'the badges on the cards is in this help, under Legend.',
     ],
   },
   {
