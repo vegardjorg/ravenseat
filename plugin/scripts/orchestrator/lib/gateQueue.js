@@ -1336,6 +1336,15 @@ const VITEST_VALUE_FLAG = /^(?:-t|--testNamePattern|--root|-r|--dir|--reporter|-
 /** vitest flags given as one name=value word, so no next word is taken (--reporter=dot, --bail=1). */
 const VITEST_INLINE = /^(?:--testNamePattern|--root|--dir|--reporter|--config|--project|--pool|--environment|--outputFile|--bail)=[^=]+$/;
 
+/**
+ * Fix 3 (sec r3 M2, fail closed): a target word counts only when it is literal, so no glob or regex character (* ? + [ ]
+ * { } ...) can widen it (jest reads a path as a regex, a shell expands a glob). A pytest node id may end in one
+ * [param] part, in argv form only (a typed line goes through a shell that may glob it).
+ */
+const LITERAL_TARGET = /^[\w./\\:@-]+$/;
+const PYTEST_PARAM_ID = /^[\w./\\:@-]+::[\w.:@-]+\[[\w.,@-]+\]$/;
+const isLiteralTarget = (w, paramIdOk) => LITERAL_TARGET.test(w) || (paramIdOk && PYTEST_PARAM_ID.test(w));
+
 /** A flag word as a runner reads it: 'bool' (no value, or its value in the same word), 'value' (takes the next word) or null (not allowed). */
 function flagKind(runner, word) {
   if (runner.noValue.includes(word)) return 'bool';
@@ -1456,13 +1465,9 @@ function isTargetedRun(words, maxFiles) {
   let targets = 0;
   for (let k = start; k < list.length; k++) {
     const w = list[k];
-    if (w === '--') {
-      // gap L (fix 2): after a bare `--` only targets the tool names; anything else (cargo's harness flags) is not targeted
-      const rest = list.slice(k + 1);
-      if (!rest.every((x) => runner.target(x))) return false;
-      targets += rest.length;
-      break;
-    }
+    // fix 3 (sec r3 M1, fail closed): a `--` after the runner start is never targeted (vitest and dotnet do not read the
+    // words after it as targets, cargo hands them to its harness).
+    if (w === '--') return false;
     if (w.startsWith('-') && w.length > 1) {
       if (runner.targetFlag?.test(w)) {
         const value = list[++k];
@@ -1475,7 +1480,7 @@ function isTargetedRun(words, maxFiles) {
       if (kind === 'value' && ++k >= list.length) return false;
       continue;
     }
-    if (!runner.target(w)) return false;
+    if (!isLiteralTarget(w, argv && runner.name === 'pytest') || !runner.target(w)) return false;
     targets++;
   }
   return targets >= 1 && targets <= maxFiles;

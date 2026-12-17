@@ -106,7 +106,10 @@ describe('heavy --now accepts targeted runs beyond vitest (acceptance 3)', () =>
     expect(t(['pytest', 'tests/test_a.py'])).toBe(true);
     expect(t(['python', '-m', 'pytest', 'tests/test_a.py::TestX::test_y[1-2]', '-q'])).toBe(true);
     expect(t(['uv', 'run', 'pytest', '-x', 'pkg/b_test.py'])).toBe(true);
-    expect(t(['pytest', '--', 'tests/test_a.py'])).toBe(true);
+    // fix 3 (sec r3): any `--` after the runner, and a non-literal target, are not targeted
+    expect(t(['pytest', '--', 'tests/test_a.py'])).toBe(false);
+    expect(t('pytest tests/test_a.py::TestX::test_y[1-2]')).toBe(false);
+    expect(t(['pytest', 'tests/test_*.py'])).toBe(false);
     // fix 2: a flag with a value goes to the machine queue
     expect(t(['pytest', '-k', 'a and not b', 'pkg/b_test.py'])).toBe(false);
     expect(t('pytest')).toBe(false);
@@ -208,6 +211,19 @@ describe('heavy --now accepts targeted runs beyond vitest (acceptance 3)', () =>
     expect(t(['pytest', 'test_1.py', 'test_2.py', 'test_3.py', 'test_4.py', 'test_5.py', 'test_6.py'])).toBe(false);
     expect(t(['go', 'test', './a', './b', './c', './d', './e', './f'])).toBe(false);
     expect(t(['bash', '-c', 'pytest tests/test_a.py'])).toBe(false);
+  });
+
+  it('fails closed on a `--` after the runner and on glob or regex characters in a target (fix 3, sec r3)', () => {
+    expect(t(['npx', 'jest', 'a*.test.ts'])).toBe(false);
+    expect(t(['npx', 'jest', 'src/a.test.ts?'])).toBe(false);
+    expect(t(['npx', 'jest', 'src/(a|b).test.ts'])).toBe(false);
+    expect(t('npx jest src/*.test.ts')).toBe(false);
+    expect(t(['npx', 'vitest', 'run', 'src/[ab].test.ts'])).toBe(false);
+    expect(t(['npx', 'vitest', 'run', 'src/{a,b}.test.ts'])).toBe(false);
+    expect(t(['npx', 'vitest', 'run', '--', 'a.test.ts'])).toBe(false);
+    expect(t(['dotnet', 'test', '--', 'A.csproj'])).toBe(false);
+    expect(t(['dotnet', 'test', 'A.Tests.csproj', '--'])).toBe(false);
+    expect(t(['npx', 'vitest', 'run', 'lib\\__tests__\\b.test.ts'])).toBe(true);
   });
 
   it('a vitest run keeps its rule', () => {
