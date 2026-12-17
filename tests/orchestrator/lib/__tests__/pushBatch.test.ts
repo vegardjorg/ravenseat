@@ -187,7 +187,7 @@ describe('nextStep (#68)', { concurrent: true, timeout: 240_000 }, () => {
   it('CIPROOF-PREPUSH-1: cheapest proof first: delta run, else the batch/ push for the CI proof (ciProof on), else the full run', async () => {
     const now = Date.parse('2026-12-16T20:00:00Z');
     const ci = (x: Record<string, unknown>) =>
-      PB.nextStep({ verdict: v({ ...x, ciProof: true }), batch, setup: SETUP, ciProof: true, now, remote: 'up', base: 'trunk', ...x } as never);
+      PB.nextStep({ verdict: v({ ...x, ciProof: true }), batch, setup: SETUP, ciProof: true, now, remote: 'up', base: 'trunk', pushWord: true, ...x } as never);
     expect(ci({ fullGate: 'missing', deltaBase: 'd'.repeat(40) })).toContain('Next: ravenseat gates --delta in the main checkout');
     const push = ci({ fullGate: 'missing' });
     expect(push).toBe(
@@ -203,23 +203,24 @@ describe('nextStep (#68)', { concurrent: true, timeout: 240_000 }, () => {
     expect(String(ci({ fullGate: 'green' }))).not.toMatch(/batch\/\d|gates --(full|delta)|prepush/);
     // The verdict's text names the CI proof too, never a local full run beside it.
     const r = PB.batchVerdict({ batch, setup: SETUP, fullGate: 'missing', ciProof: true }).reason;
-    expect(r).toContain('push it to a batch/ branch for the CI proof, no local full run needed');
+    expect(r).toContain("the CI proof is a batch/ branch run, only on the owner's push word; no local full run needed");
     expect(r).not.toContain('gates --full');
     // The push guard's question says the same one step as push-check (ciProof threaded into guardQuestion).
     const q = PB.guardQuestion({ batch, setup: SETUP, fullGate: 'missing', ciProof: true } as never);
-    expect(q).toContain('push it to a batch/ branch for the CI proof, no local full run needed');
+    expect(q).toContain("the CI proof is a batch/ branch run, only on the owner's push word; no local full run needed");
     expect(q).not.toContain('gates --full');
     expect(PB.guardQuestion({ batch, setup: SETUP, fullGate: 'missing' } as never)).toContain('run ravenseat gates --full');
     expect(PB.ciProofOn({ push: { ciProof: true, ciProofWorkflows: ['CI'] } })).toBe(true);
     expect(PB.ciProofOn({ push: { ciProof: true, ciProofWorkflows: [] } })).toBe(false);
     expect(PB.ciProofOn({})).toBe(false);
   });
-  it('NOT YET: the owner word overrides the batch size, in both modes', async () => {
-    expect(PB.nextStep({ verdict: v({}), batch, setup: SETUP })).toBe(
+  it('NOT YET: the owner word overrides the batch size, in both modes (printed only after the word, PUSH-WORD-ONLY-1)', async () => {
+    expect(PB.nextStep({ verdict: v({}), batch, setup: SETUP })).toBeNull();
+    expect(PB.nextStep({ verdict: v({}), batch, setup: SETUP, pushWord: true })).toBe(
       'Next: the batch size is only information in push mode owner. When the owner has said "push", their word overrides minTasks (1 of 10): push now; the full gate proof above still applies.',
     );
     const th = { ...SETUP, mode: 'threshold' };
-    expect(PB.nextStep({ verdict: PB.batchVerdict({ batch, setup: th }), batch, setup: th })).toBe(
+    expect(PB.nextStep({ verdict: PB.batchVerdict({ batch, setup: th }), batch, setup: th, pushWord: true })).toBe(
       'Next: the orchestrator does not push by itself below minTasks (1 of 10). When the owner has said "push", their word overrides it: push now (the push guard asks once); the full gate proof above still applies.',
     );
   });
@@ -388,7 +389,7 @@ describe('the guard question', { concurrent: true, timeout: 240_000 }, () => {
   });
   it('asks without a green full gate on the tip, also above the threshold and with minTasks 0', async () => {
     expect(PB.guardQuestion({ batch: fake(12), setup: SETUP, fullGate: 'missing', now })).toMatch(/^no green full gate recorded on m0 .*push anyway\?$/);
-    expect(PB.guardQuestion({ batch: fake(12), setup: SETUP, fullGate: 'missing', ciProof: true, now })).toMatch(/batch\/ branch for the CI proof, no local full run needed\); push anyway\?$/);
+    expect(PB.guardQuestion({ batch: fake(12), setup: SETUP, fullGate: 'missing', ciProof: true, now })).toMatch(/the CI proof is a batch\/ branch run, only on the owner's push word; no local full run needed\); push anyway\?$/);
     expect(PB.guardQuestion({ batch: fake(1), setup: { ...SETUP, minTasks: 0 }, fullGate: 'red', now })).toMatch(/^the full gate is red at m0/);
     expect(PB.guardQuestion({ batch: fake(12), setup: SETUP, fullGate: 'green', now })).toBeNull();
     expect(PB.guardQuestion({ batch: fake(0), setup: SETUP, fullGate: 'missing', now })).toBeNull();
@@ -511,6 +512,18 @@ function project(push: object, { red = false, extra = {} as Record<string, unkno
   const gates = (args: string[], cwd = r.dir) =>
     spawnAsync(process.execPath, [path.join(ORCH, 'gates.mjs'), ...args], { env, cwd });
   return { ...r, data, env, markHealth, hook, pushCheck, gates };
+}
+
+/**
+ * PUSH-WORD-ONLY-1: the owner's "push" in a main session transcript push-check reads (QUEUE_TRANSCRIPTS, a temporary
+ * folder of this project), so push-check prints its push steps.
+ */
+function ownerWord(p: { root: string; env: NodeJS.ProcessEnv }) {
+  const dir = path.join(p.root, 'transcripts');
+  fs.mkdirSync(dir, { recursive: true });
+  const row = { type: 'user', origin: { kind: 'human' }, uuid: 'u-owner-push', timestamp: new Date(Date.now() - 60_000).toISOString(), message: { role: 'user', content: 'push' } };
+  fs.writeFileSync(path.join(dir, 'session.jsonl'), `${JSON.stringify(row)}\n`);
+  p.env.QUEUE_TRANSCRIPTS = dir;
 }
 
 describe('the push guard hook', { concurrent: true, timeout: 240_000 }, () => {
@@ -832,7 +845,10 @@ describe('push-check batch status', { concurrent: true, timeout: 240_000 }, () =
     expect((await p.gates(['--full'])).status).toBe(0);
     c = (await p.pushCheck());
     expect(c.out).toContain('Verdict: NOT YET (1 of 2 merged tasks).');
-    expect(c.out).toContain(
+    // PUSH-WORD-ONLY-1: no owner word in the chat, so no push step.
+    expect(c.out).not.toMatch(/push now|git push/);
+    ownerWord(p);
+    expect((await p.pushCheck()).out).toContain(
       'Next: the batch size is only information in push mode owner. When the owner has said "push", their word overrides minTasks (1 of 2): push now; the full gate proof above still applies.',
     );
   }, 240_000);
@@ -867,6 +883,12 @@ describe('push-check batch status', { concurrent: true, timeout: 240_000 }, () =
     for (const n of [1, 3]) p.g(['branch', `batch/${day}-${n}`, 'main'], {}, bare);
     const heads = () => p.g(['for-each-ref', '--format=%(refname)', 'refs/heads/'], {}, bare);
     const before = heads();
+    // PUSH-WORD-ONLY-1: without the owner's word, the state only: no push command.
+    const quiet = await p.pushCheck();
+    expect(quiet.out).toContain('Verdict: BLOCKED (no green full gate recorded on');
+    expect(quiet.out).not.toMatch(/git push|Next: push/);
+    expect(JSON.parse((await p.pushCheck('--json')).out).batch.proof_push).toBeUndefined();
+    ownerWord(p);
     const c = await p.pushCheck();
     expect(c.out).toContain('Verdict: BLOCKED (no green full gate recorded on');
     const pushes = c.out.match(/git push \S+ \S+:refs\/heads\/[^\s;]+/g) ?? [];
@@ -887,6 +909,8 @@ describe('push-check batch status', { concurrent: true, timeout: 240_000 }, () =
   }, 240_000);
   it('DP-5: a green CI run on exactly the tip is the full proof for push-check and the push guard; pending, another sha or off is not', async () => {
     const { p, tip, runs, calls, callList, agent } = ciProject();
+    // PUSH-WORD-ONLY-1: the owner said "push", so push-check prints the proof push command below.
+    ownerWord(p);
 
     // Pending: no proof, today's verdict, with one line saying why; the guard asks the main session and denies an agent.
     runs({ status: 'in_progress', conclusion: '' });
@@ -1170,8 +1194,8 @@ describe('push-check batch status', { concurrent: true, timeout: 240_000 }, () =
 // IN-20 FL-4: after a merge and in the pulse, one quiet line on what is held, once per new base tip, never a question.
 describe('the held-push line (IN-20 FL-4)', { concurrent: true, timeout: 240_000 }, () => {
   it('heldLine: the count and the base in owner mode; nothing for 0 commits or threshold mode', async () => {
-    expect(PB.heldLine({ commits: 3, base: 'main', cfg: {} })).toBe('3 commits held on main, not pushed (say "push" when ready)');
-    expect(PB.heldLine({ commits: 1, base: 'main', cfg: {} })).toBe('1 commit held on main, not pushed (say "push" when ready)');
+    expect(PB.heldLine({ commits: 3, base: 'main', cfg: {} })).toBe('3 commits held on main, not pushed');
+    expect(PB.heldLine({ commits: 1, base: 'main', cfg: {} })).toBe('1 commit held on main, not pushed');
     expect(PB.heldLine({ commits: 0, base: 'main', cfg: {} })).toBeNull();
     expect(PB.heldLine({ commits: 3, base: 'main', cfg: { push: { mode: 'threshold' } } })).toBeNull();
     // SETTINGS-CUT-B: push.heldLine is retired, so a leftover false changes nothing.
@@ -1186,7 +1210,8 @@ describe('the held-push line (IN-20 FL-4)', { concurrent: true, timeout: 240_000
       })).stdout;
     p.queueMerge('A-1');
     const first = (await pulse());
-    expect(first).toContain('3 commits held on main, not pushed (say "push" when ready)');
+    expect(first).toContain('3 commits held on main, not pushed');
+    expect(first).not.toMatch(/when ready|git push/);
     expect(first).not.toMatch(/held on main.*\?/);
     // The same tip: said once, not again every round.
     expect((await pulse())).not.toContain('held on main');

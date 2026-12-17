@@ -35,7 +35,7 @@ function pushCheckLines(proof, evidence = null) {
   const ciProof = PB.ciProofOn(CFG);
   const fullGate = proof.verdict;
   const verdict = PB.batchVerdict({ batch, setup, fullGate, blocked, deltaBase: proof.deltaBase ?? null, ciProof });
-  const next = PB.nextStep({ verdict, batch, setup, fullGate, blocked, deltaBase: proof.deltaBase ?? null, ciProof, now: NOW });
+  const next = PB.nextStep({ verdict, batch, setup, fullGate, blocked, deltaBase: proof.deltaBase ?? null, ciProof, now: NOW, pushWord: true });
   return { pre, verdict, next };
 }
 

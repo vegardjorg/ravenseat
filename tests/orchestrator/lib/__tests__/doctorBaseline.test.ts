@@ -231,6 +231,18 @@ describe('ravenseat doctor: the safety baseline', () => {
     expect(r.stdout).toContain('normal before the first push');
     expect(r.stdout).toContain('git remote add origin');
     p.g('remote', 'add', 'origin', 'https://example.invalid/x.git');
+    // PUSH-WORD-ONLY-1: no owner "push" in the chat (an empty transcripts folder): the state only, no push command.
+    const transcripts = path.join(p.root, '..', `${path.basename(p.root)}-transcripts`);
+    temporary.push(transcripts);
+    fs.mkdirSync(transcripts, { recursive: true });
+    p.env.QUEUE_TRANSCRIPTS = transcripts;
+    r = push();
+    expect(r.status).toBe(0);
+    expect(r.stdout).toContain("The first push is the owner's word.");
+    expect(r.stdout).not.toContain('git push');
+    // The owner's "push" in the main session's transcript: the first push command as before.
+    const row = { type: 'user', origin: { kind: 'human' }, uuid: 'u-push', timestamp: new Date(Date.now() - 60_000).toISOString(), message: { role: 'user', content: 'push' } };
+    fs.writeFileSync(path.join(transcripts, 'session.jsonl'), `${JSON.stringify(row)}\n`);
     r = push();
     expect(r.status).toBe(0);
     expect(r.stdout).toContain('git push -u origin main');
