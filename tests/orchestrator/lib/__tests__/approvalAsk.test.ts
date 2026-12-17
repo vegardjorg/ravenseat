@@ -240,7 +240,7 @@ describe('PERM-12B: a recorded owner answer passes; decide --apply without one a
     // r2 (review point 1): decide's bulk calls carry answers a model wrote, so even the matching owner line asks.
     `${R} decide --apply answers.json --by owner ${SAID}`,
     `${R} decide --apply=answers.json --by=owner ${SAID}`,
-    `${R} decide --apply-recommended --ids 1-3 ${SAID}`,
+    // PUSH-FRICTION-1 (P1-2): --apply-recommended --ids 1-3 with no --by is an owner call now (the PUSH-FRICTION-1 block).
     // PERM-12D: --apply-recommended passes only with a readable --ids (and --by owner).
     `${R} decide --apply-recommended --by owner ${SAID}`,
     `${R} decide --apply-recommended --ids "" --by owner ${SAID}`,
@@ -1806,7 +1806,8 @@ describe('PERM-12D: timeBudgetAnswer', () => {
       'override-flag', 'owner-record', 'config-error', 'protected-file-grant', 'away-line'])
       expect(AA.CRITICAL).toContain(item);
     expect(Object.isFrozen(AA.CRITICAL)).toBe(true);
-    expect([...AA.LINE_ONLY]).toEqual(['limit']);
+    // PUSH-FRICTION-1 (P1-6): cancel passes on the owner line only as this explicit allow (no allow rule covers it).
+    expect([...AA.LINE_ONLY]).toEqual(['limit', 'cancel']);
   });
   it('editGrantsProtected: guard, config and protected files, and unreadable lists, are grants; plain source files are not', () => {
     expect(AA.editGrantsProtected(['Q-1', '--add-files', 'src/a.ts,docs/b.md'])).toBe(false);
@@ -2966,5 +2967,81 @@ describe('AUD-B3-5 (B15b): free-text flag values are never ids the owner line mu
       AA.settleOwnerSpends('deny');
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe('PUSH-FRICTION-1: the last owner-line dialogs (cancel, decide --apply-recommended, extensionless files, single quotes)', () => {
+  const R = 'raven' + 'seat';
+  const opts = (line: string) => ({ ask: false, queueWork: true, boardPort: 2000, ownerLine: () => line, ownerSpend: () => true });
+
+  it('acceptance 3 (P1-6): cancel --by owner passes on the owner line as an explicit allow, alone on its line', () => {
+    const L = 'yes, cancel T-1';
+    const cmd = `${R} cancel T-1 --by owner --owner-said "${L}"`;
+    expect(AA.overrideFinding(cmd, opts(L))).toMatchObject({ decision: 'allow', rule: 'owner-line' });
+    // Another line (LOCK-GUARD-1): it runs with a note, never a deny or a dialog. No --owner-said: it runs on the newest line.
+    AA.takeOwnerLineNotes();
+    expect(AA.overrideFinding(cmd, opts('no'))?.decision ?? 'none').not.toMatch(/deny|ask/);
+    expect(AA.takeOwnerLineNotes().join(' ')).toMatch(/OWNER LINE \(note\)/);
+    expect(AA.overrideFinding(`${R} cancel T-1 --by owner`, opts(L))).toMatchObject({ decision: 'allow', rule: 'owner-line' });
+    // Something else on the line: no allow.
+    expect(AA.overrideFinding(`${cmd} && ${R} show T-1`, opts(L))).toBeNull();
+  });
+
+  it('acceptance 3 (P1-2): decide --apply-recommended --ids <list> with no --by passes on the owner line', () => {
+    const L = 'yes, decide Q-1 as recommended';
+    expect(AA.overrideFinding(`${R} decide --apply-recommended --ids Q-1 --owner-said "${L}"`, opts(L))).toBeNull();
+    // A range with no reading (LOCK-GUARD-1): it runs with a note that asks for --reading, never a deny or a dialog.
+    const range = `${R} decide --apply-recommended --ids 1-3 --owner-said "${L}"`;
+    AA.takeOwnerLineNotes();
+    expect(AA.overrideFinding(range, opts(L))?.decision ?? 'none').not.toMatch(/deny|ask/);
+    expect(AA.takeOwnerLineNotes().join(' ')).toMatch(/--reading/);
+    expect(AA.overrideFinding(`${range} --reading "Q-1, Q-2, Q-3: as recommended because 'as recommended'"`, opts(L))).toBeNull();
+    // Another line: it runs with a note.
+    expect(AA.overrideFinding(`${R} decide --apply-recommended --ids Q-1 --owner-said "${L}"`, opts('no'))?.decision ?? 'none').not.toMatch(/deny|ask/);
+    // Bulk forms keep their dialog: no --ids, a run-time --ids, and --apply <file>.
+    expect(AA.overrideFinding(`${R} decide --apply-recommended --owner-said "${L}"`, opts(L))?.decision).toBe('ask');
+    expect(AA.overrideFinding(`${R} decide --apply-recommended --ids $IDS --owner-said "${L}"`, opts(L))?.decision).toBe('ask');
+    expect(AA.overrideFinding(`${R} decide --apply-recommended --ids all --owner-said "${L}"`, opts(L))?.decision).toBe('ask');
+    expect(AA.overrideFinding(`${R} decide --apply answers.json --by owner --owner-said "${L}"`, opts(L))?.decision).toBe('ask');
+  });
+
+  it('acceptance 3 (P1-4): a Makefile in the project is a file, not a folder; an unknown extensionless name keeps the dialog', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'push-friction-files-'));
+    const old = process.env.QUEUE_ROOT;
+    try {
+      writeFileSync(join(dir, 'Makefile'), 'all:\n');
+      process.env.QUEUE_ROOT = dir;
+      const L = 'yes, edit T-1 Makefile Dockerfile';
+      expect(AA.overrideFinding(`${R} edit T-1 --add-files Makefile --by owner --owner-said "${L}"`, opts(L))).toBeNull();
+      expect(AA.overrideFinding(`${R} edit T-1 --add-files Dockerfile --by owner --owner-said "${L}"`, opts(L))?.decision).toBe('ask');
+    } finally {
+      if (old === undefined) delete process.env.QUEUE_ROOT;
+      else process.env.QUEUE_ROOT = old;
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('acceptance 3 (P1-5): a single-quoted $ or leading @ in --owner-said opens no dialog; double quotes still do', () => {
+    const L = 'yes, resolve Q-1: $5 is fine';
+    expect(AA.overrideFinding(`${R} resolve Q-1 --choice 1 --by owner --owner-said '${L}'`, opts(L))).toBeNull();
+    expect(AA.overrideFinding(`${R} resolve Q-1 --choice 1 --by owner --owner-said='${L}'`, opts(L))).toBeNull();
+    const A = '@claude resolve Q-1, go ahead';
+    expect(AA.overrideFinding(`${R} resolve Q-1 --choice 1 --by owner --owner-said '${A}'`, opts(A))).toBeNull();
+    // Bash expands "$5" in double quotes: known only at run time, so the dialog stays.
+    expect(AA.overrideFinding(`${R} resolve Q-1 --choice 1 --by owner --owner-said "${L}"`, opts(L))?.decision).toBe('ask');
+  });
+
+  it('singleQuotedLiteral: only a word that stands in single quotes everywhere it appears', () => {
+    expect(AA.singleQuotedLiteral('$5', `x --a '$5'`)).toBe(true);
+    expect(AA.singleQuotedLiteral('--a=$5', `x --a='$5'`)).toBe(true);
+    expect(AA.singleQuotedLiteral('@me', `x '@me' y`)).toBe(true);
+    // The same text unquoted or in double quotes elsewhere on the line: built.
+    expect(AA.singleQuotedLiteral('$5', `x '$5' $5`)).toBe(false);
+    expect(AA.singleQuotedLiteral('$5', `x "'$5'"`)).toBe(false);
+    expect(AA.singleQuotedLiteral('$5', `x "$5"`)).toBe(false);
+    // cmd's %NAME% and a word with a quote in it are never literal here.
+    expect(AA.singleQuotedLiteral('%PATH%', `x '%PATH%'`)).toBe(false);
+    expect(AA.singleQuotedLiteral("a'$b", `x 'a'"'"'$b'`)).toBe(false);
+    expect(AA.singleQuotedLiteral('', `x ''`)).toBe(false);
   });
 });

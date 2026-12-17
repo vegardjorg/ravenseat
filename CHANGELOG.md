@@ -20,6 +20,8 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - The push guard answers a plain git status, diff or log about twice as fast; it asks git for the branch only when a rule needs it, with the same decision for every command.
 - Start --force and resume --force now go past a read overlap (another task changes a file this one only reads, or the other way round) and print one line naming it; an owned-file clash still stops them.
 - A waiting owner message no longer stops routine queue steps (receive, merge, fill, pulse-check, track starts); they run with a note to answer first, while approve, resolve, add, cancel, settings and push still wait, and a stop or wait word holds everything.
+- Every owner action now has a chat path: surface, owner-log, unlock and helpers accept pass on your chat line, away and dontAsk refusals name the chat path first, protected grants and a digest-bound decide --apply pass on a line that names the task, and a message starting with "!" is read as your own command line.
+- The orchestrator's wind-down (about 350k context) now gives a note on next, start and fill instead of stopping new starts with exit 6; only the hard context stop refuses.
 
 ### Added
 - The advanced setting `approvals.protectedGrantDialog` (on by default) lets a protected-file grant pass on your quoted chat yes when off, and the dialog it keeps when on now names that setting.
@@ -67,6 +69,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - Reviewer FINDING lines in bold, numbered or quoted form are now read, the reviewer prompt shows a filled example and the count rule, and FINDINGS counts that differ from cleanly parsed lines are a notice instead of stopping auto-defer.
 - `ravenseat mode`, `kickstart gates --apply`, doctor and the permission sync read config, settings and queue files saved with a byte order mark (Notepad, PowerShell); `kickstart gates --apply` keeps the file's line endings and writes atomically, and `doctor --fix` leaves `.gitignore` alone while queue.config.json does not parse.
 - Owner answers pass more often: free-text flag values (--remark, --status, --mode) never need naming in the owner's line, a file grant that granted nothing keeps the task parked, a decide note no longer replaces the recommended answer, and operational answers are logged.
+- Statistics now count owner interventions and reopens from the archived changelog, show the orchestrator's own cost per day and the 5-hour quota window, and leave tasks from clients that report no usage out of the cost figures.
 
 ### Hardened
 - Add and edit refuse a dependency on a parked task (or a chain to one) unless --reason says why, the fill diagnosis names such waits as blockers, and park lists the tasks that now wait on it.

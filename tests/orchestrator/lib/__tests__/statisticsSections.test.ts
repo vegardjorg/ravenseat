@@ -236,3 +236,91 @@ describe('quality section', () => {
     expect(X.slimGateRow({ time: iso(1), event: 'gate', gates: ['lint'], failed: [], duration_s: 1, reused: ['lint'] }).reused).toEqual(['lint']);
   });
 });
+
+describe('ST-DATA-1: kept gate fields, the gate window, the orchestrator cost and the 5-hour window', () => {
+  const fullGate = {
+    time: iso(60),
+    event: 'gate',
+    kind: 'track',
+    gates: ['test'],
+    failed: [],
+    duration_s: 5,
+    flaky_files: ['a.test.ts'],
+    layers: ['deferral'],
+    clean: true,
+    excerpt: 'never kept',
+  };
+
+  it('slimGateRow keeps flaky_files, layers, clean and kind, never the excerpt; a gateLayer row keeps its layer', () => {
+    const slim = X.slimGateRow(fullGate);
+    expect(slim).toMatchObject({ flaky_files: ['a.test.ts'], layers: ['deferral'], clean: true, kind: 'track' });
+    expect(slim.excerpt).toBeUndefined();
+    expect(X.slimGateRow({ time: iso(1), event: 'gateLayer', layer: 'deferral', source: 'receive', reason: 'long text' })).toEqual({
+      time: iso(1),
+      event: 'gateLayer',
+      layer: 'deferral',
+      source: 'receive',
+    });
+  });
+
+  it('the gate health reads the slim rows: flaky files and layer counts are no longer 0, and only the window counts', () => {
+    const old = { ...fullGate, time: iso(30 * 24 * H), flaky_files: ['old.test.ts'] };
+    const layer = X.slimGateRow({ time: iso(10), event: 'gateLayer', layer: 'deferral', source: 'merge' });
+    const gateRows = [X.slimGateRow(old), X.slimGateRow(fullGate), layer];
+    const out = X.sections({ queue: { tasks: [] }, rows: [], gateRows, statistics: S.statistics({ tasks: [] }, [], { now }), now });
+    expect(out.quality.gates.runs).toBe(1);
+    expect(out.quality.gates.flakyFiles).toMatchObject({ runs: 1, top: [{ file: 'a.test.ts', count: 1 }] });
+    const quick = out.quality.gates.layers.counts.find((c: { layer: string }) => c.layer === 'deferral');
+    expect(out.quality.gates.layers).toMatchObject({ recorded: 1, outside: 1 });
+    expect(quick).toMatchObject({ runs: 1, acts: 1 });
+  });
+
+  it('cost.orchestrator is the whole orchestratorSplit answer, with its state (ok, empty, error)', () => {
+    const session = (min: number, own: number) => ({ time: iso(min), usage_at: iso(min), event: 'session', session_id: 'S', orchestrator: true, usd: own, own_usd: own });
+    const rows = [session(120, 1), session(60, 4)];
+    const out = X.sections({ queue: { tasks: [] }, rows: [], eventRows: rows, statistics: S.statistics({ tasks: [] }, [], { now }), now });
+    expect(out.cost.orchestrator).toMatchObject({ state: 'ok', sessions: 1, usd: 4 });
+    expect(out.cost.orchestrator.pulse).toBeDefined();
+    expect(out.cost.orchestrator.by_kind).toBeDefined();
+    const none = X.sections({ queue: { tasks: [] }, rows: [], statistics: S.statistics({ tasks: [] }, [], { now }), now });
+    expect(none.cost.orchestrator).toMatchObject({ state: 'empty', sessions: 0 });
+    const broken = X.orchestratorCost({ queue: { tasks: [] }, rows: { [Symbol.iterator]: () => { throw new Error('bad rows'); } }, events: [], from: 0, to: now });
+    expect(broken).toEqual({ state: 'error', error: 'bad rows' });
+  });
+
+  it('the 5-hour window next to the 7-day one: ok, empty (no line), too-few (old reading) and error', () => {
+    const resets5 = (now + 2 * 3_600_000) / 1000;
+    const resets7 = (now + 3 * 86_400_000) / 1000;
+    const observed = { time: iso(5), five_hour: { used_percentage: 42, resets_at: resets5 }, seven_day: { used_percentage: 30, resets_at: resets7 } };
+    const q = X.weekQuota(observed, now);
+    expect(q.five_hour).toMatchObject({ state: 'ok', used_pct: 42, age_min: 5, line: '5-hour window 42 %' });
+    const top = X.sections({ queue: { tasks: [] }, rows: [], observed, statistics: S.statistics({ tasks: [] }, [], { now }), now }).top;
+    expect(top.fiveHour.line).toBe('5-hour window 42 %');
+    // No rate-limits file (observed null) or no 5-hour window: empty, no line.
+    expect(X.fiveHourQuota(null, now)).toEqual({ state: 'empty', line: null });
+    expect(X.fiveHourQuota({ time: iso(5), five_hour: null }, now)).toEqual({ state: 'empty', line: null });
+    // A reading older than the hour rateLimits accepts: too few data, said in the line.
+    const stale = X.fiveHourQuota({ time: iso(3 * H), five_hour: { used_percentage: 42, resets_at: resets5 } }, now);
+    expect(stale.state).toBe('too-few');
+    expect(stale.line).toContain('no fresh reading');
+    const bad = X.fiveHourQuota({ time: 'not a time', five_hour: { used_percentage: 42 } }, now);
+    expect(bad.state).toBe('error');
+    expect(bad.line).toContain('cannot be read');
+  });
+
+  it('the cost figures read costQueue (without unmeasured clients), the open questions the whole queue', () => {
+    const queue = {
+      tasks: [
+        task('A', { cost: { usd: 3 } }),
+        task('CX', { client: 'codex', cost: { usd: 2 } }),
+        task('W', { status: 'waiting', waiting_on: ['Q1'], client: 'codex', done: undefined }),
+      ],
+    };
+    const costQueue = { tasks: [queue.tasks[0]] };
+    const out = X.sections({ queue, costQueue, rows: [], statistics: S.statistics(queue, [], { now }), now });
+    expect(out.top.waiting.open).toBe(1);
+    expect(out.cost.expensive.map((e: { id: string }) => e.id)).toEqual(['A']);
+    const whole = X.sections({ queue, rows: [], statistics: S.statistics(queue, [], { now }), now });
+    expect(whole.cost.expensive.map((e: { id: string }) => e.id)).toEqual(['A', 'CX']);
+  });
+});

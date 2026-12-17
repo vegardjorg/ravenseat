@@ -70,6 +70,8 @@ const SINKS = Object.freeze([
   row('cli/merge/receiveChecks.mjs', 'tailOf', 'tailOf(', "the reused red quick gates' tail at receive on an unchanged tip (gates-<id>.md, RCV-DEDUP-1)"),
   row('cli/wiring.mjs', 'redact', 'redact(', "wiring --apply puts the track's exact-text WIRE lines (anchor once, else refused) into the item's target file on the base branch; text that matches a secret pattern refuses the apply"),
   row('lib/wiringApply.js', 'redact', 'redact(', "auto-wire (autonomy.transitions full) puts the same exact-text WIRE lines into a file outside the protected paths in the merge staging copy; text that matches a secret pattern refuses the apply"),
+  // LOCK-GUARD-1: reads the transcript tail for the owner's newest line; writes the spend marks and owner-said-auto.jsonl.
+  row('lib/approvalAsk.js', 'redact', 'redact(', "the owner line a --by owner call with no --owner-said ran on (owner-said-auto.jsonl, savedSaid: cut, then redacted) and the owner-said-spent marks (hashes only)"),
 ]);
 
 module.exports = { ROUTES, AGENT_TEXT, WRITES, SINKS };

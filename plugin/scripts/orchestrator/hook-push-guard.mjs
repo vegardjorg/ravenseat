@@ -407,11 +407,14 @@ function tagOnBase(cwd, k, name) {
  * push goes on; with push.verdictAsk on, pushVerdict asks then). When push-check's verdict already says BLOCKED, its
  * reason holds the red base and the full gate, so this question stays out of the dialog.
  */
-function batchQuestion(cwd, k) {
+function batchQuestion(cwd, k, { chatWord = false } = {}) {
   try {
     const PB = require('./lib/pushBatch.js');
     const s = tipState(cwd, k);
-    const { batch, setup, health, proof } = s;
+    const { batch, health, proof } = s;
+    // PUSH-FRICTION-1 (P0-1): the owner's chat "push" is the owner's word to push now, so the count part (push.minTasks)
+    // asks nothing; the red base and the full gate still ask.
+    const setup = chatWord ? { ...s.setup, minTasks: 0 } : s.setup;
     if (s.error || !batch || batch.firstParent === 0) return null;
     if (s.verdict?.verdict === 'BLOCKED') return null;
     // RP-1 (FR-52): a repair proof (a red full run fixed by a tests/docs-only change) says so in the question's words.
@@ -970,7 +973,8 @@ export function decideShell(p, ctx = {}) {
       : undefined,
     // guards.agentPackages (tc1): the owner's extra npx names; lib/pushGuard.js checks each name.
     agentPackages: guarded ? k.guards?.agentPackages : undefined,
-    batchQuestion: () => Q.batchQuestion(cwd, k),
+    // PUSH-FRICTION-1 (P0-1): lib/pushGuard.js asks ownerPushQuestion first, so chatLine is set by then.
+    batchQuestion: () => Q.batchQuestion(cwd, k, { chatWord: chatLine != null }),
     pushVerdict: (info) => Q.pushVerdict(cwd, k, info, mainSession),
     // FR-19 (push.tagAsk, on by default since Q-U2, off when exactly false): a tag whose commit the remote base already
     // has, and a plain `git push --tags`, ask instead of the deny.
@@ -1025,7 +1029,10 @@ export function decideShell(p, ctx = {}) {
   // question, no deny): an asked or refused push leaves the word as it was (fix round 1 M2). A use that cannot be
   // recorded after its retry (lib/pushBatch.js CHAT_WORD_UNRECORDED) still goes on and prints that line too
   // (HOOK-CHATWORD-1); any other answer asks the owner question after all (fix round 2 L1, fail closed).
-  if (chatLine && (!answer || answer.decision === 'allow')) {
+  // PUSH-FRICTION-1 (P0-2): a call a folded check refuses (owner-first, prompt shape; ctx.denies) never runs, so the
+  // word is not used for it.
+  const refused = Array.isArray(ctx.denies) && ctx.denies.length > 0;
+  if (chatLine && !refused && (!answer || answer.decision === 'allow')) {
     const used = typeof chatCommit === 'function' ? chatCommit() : undefined;
     if (used === true || used === require('./lib/pushBatch.js').CHAT_WORD_UNRECORDED) {
       const line = used === true ? chatLine : `${chatLine} ${used}`;
@@ -1110,7 +1117,7 @@ if (!AS_LIBRARY) {
       }
       k = config();
       // The decision (GT-M1: decideShell above, the same function the tests call); the answer and its row below.
-      const r = withFolded(decideShell(p, { k }), denies);
+      const r = withFolded(decideShell(p, { k, denies }), denies);
       // The heavy-run line of context (lib/heavyCommand.js), sent with whatever is answered.
       const heavyNote = [r.note, fold?.ownerFirstNote?.(p)].filter(Boolean).join('\n') || null;
       // HOLE-1: what the answer says when the time budget ran out (budgetOut): the checks after that step were cut off,

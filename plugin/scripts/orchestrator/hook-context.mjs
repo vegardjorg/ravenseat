@@ -64,6 +64,9 @@
 // (OQ-QUIET), again after compaction; ownerQuestions.reminder "full" gives it every turn. Never in a track (subagent or a linked worktree), none when nothing
 // waits, none with ownerQuestions.reminder off. See waitingReminder below; tested in lib/__tests__/contextGuard.test.ts.
 //
+// "!" LINE (PHONE-PATH-1): an owner message that starts with "!" and the CLI name ("!ravenseat resolve Q-1 --choice 1",
+// typed on the phone) gets one context line: it is the owner's own command line, run with --owner-said (bangAdvice).
+//
 // Fails OPEN: any internal error gives no output and exit 0, so the hook never blocks normal work.
 // =============================================================
 import fs from 'node:fs';
@@ -275,6 +278,24 @@ function onceAt(sessionId, b) {
   }
 }
 
+/**
+ * PHONE-PATH-1: a "!" owner message ("!ravenseat resolve Q-1 --choice 1", typed on the phone, where it arrives as text)
+ * is the owner's own command line: one context line says so (lib/approvalAsk.js bangLine, BANG_LINE_NOTE), so the model
+ * runs it with --owner-said and the owner line guard passes it. Main session only, never a system message; null
+ * otherwise or on any error (advice only).
+ */
+export function bangAdvice(input) {
+  try {
+    const prompt = String(input?.prompt || '');
+    if (!prompt.trim() || KV.isSystemMessage(prompt)) return null;
+    if (require('./lib/ownerWait.js').inTrackSession(input)) return null;
+    const AA = require('./lib/approvalAsk.js');
+    return AA.bangLine(prompt) ? { additionalContext: AA.BANG_LINE_NOTE } : null;
+  } catch {
+    return null; // error-ignored: advice only, the hook fails open
+  }
+}
+
 /** Adds an advice's text (pause advice, away loop, reminders) to the context hook's output (a block stands alone). */
 function merge(out, advice) {
   if (!advice) return out;
@@ -346,10 +367,11 @@ export async function main(given = null) {
   // The owner reminder (REMIND-HOOK): every main-session turn while something waits on the owner, never in a track.
   const waiting = require('./lib/skillHint.js').addTo(waitingReminder(input, queueJson), { input, folder: QUEUE_FOLDER }); // U5: + skill hint
   const ack = ackRemind(input); // TOKEN-2: ownerQuestions.ack remind, the receipt reminder (never a deny)
+  const bang = bangAdvice(input); // PHONE-PATH-1: a "!" owner message is the owner's own command line
   if (n == null || n < Math.min(g.notice, g.windDown, g.compact)) {
     if (n != null) onceAt(sessionId, { action: 'none' });
     if (bind.changed) writeCursor(bind.cursor);
-    const out = merge(merge(merge(merge(merge(null, pause), away), instructions), waiting), ack);
+    const out = merge(merge(merge(merge(merge(merge(null, pause), away), instructions), waiting), ack), bang);
     if (out) process.stdout.write(JSON.stringify(out));
     return;
   }
@@ -378,7 +400,7 @@ export async function main(given = null) {
     ? KV.hookOutput(b, { n, orchestrator: bind.orchestrator, g, compactions, mode })
     : null;
   const out = merge(merge(merge(warning, pause), away), instructions);
-  const withWaiting = merge(merge(out, waiting), ack);
+  const withWaiting = merge(merge(merge(out, waiting), ack), bang);
   if (withWaiting) process.stdout.write(JSON.stringify(withWaiting));
 }
 

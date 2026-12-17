@@ -212,7 +212,7 @@ describe('OWNER-FIRST-SOFT-1: routine steps run with a note, owner-affecting ste
     expect(ownerFirstNote(other)).toBeNull();
   });
 
-  it.each([['git push origin main'], ['ravenseat push']])('LOCK-GUARD-1: %j (a push) still waits for the answer', (command) => {
+  it.each([['git push origin main'], ['git push']])('LOCK-GUARD-1: %j (a push) still waits for the answer', (command) => {
     const pr = projectSaying({}, 'Hvorfor?');
     const d = ownerFirstDeny(bash(pr, command));
     expect(d?.rule).toBe('push');
@@ -302,13 +302,33 @@ describe('OWNER-FIRST-SOFT-1: routine steps run with a note, owner-affecting ste
     // LOCK-GUARD-1: only a push is hard.
     expect(stepOf('ravenseat approve A', OP.isQueueStep)).toEqual({ name: 'approve', hard: false });
     expect(stepOf('node scripts/orchestrator/ravenseat.mjs resolve Q', OP.isQueueStep)).toEqual({ name: 'resolve', hard: false });
-    expect(stepOf('ravenseat push', OP.isQueueStep)).toEqual({ name: 'push', hard: true });
     expect(stepOf('git push origin main', OP.isQueueStep)).toEqual({ name: 'push', hard: true });
     expect(stepOf('ravenseat merge --resume', OP.isQueueStep)).toEqual({ name: 'merge', hard: false });
     expect(stepOf('ravenseat pulse-check --agent', OP.isQueueStep)).toEqual({ name: 'pulse-check', hard: false });
     expect(stepOf('ravenseat settings show', OP.isQueueStep)).toBeNull();
     expect(stepOf('ravenseat edit A --add-files x', OP.isQueueStep)).toBeNull();
     expect(stepOf('git status', OP.isQueueStep)).toBeNull();
+  });
+
+  it('PUSH-FRICTION-1 (P0-3): ravenseat push-check is a read, not a push; git push still holds', () => {
+    expect(stepOf('ravenseat push-check', OP.isQueueStep)).toBeNull();
+    expect(stepOf('ravenseat push-check --json', OP.isQueueStep)).toBeNull();
+    expect(stepOf('ravenseat push', OP.isQueueStep)).toBeNull(); // no such command
+    expect(stepOf('ravenseat add-files x', OP.isQueueStep)).toBeNull();
+    expect(stepOf('git push origin main', OP.isQueueStep)).toEqual({ name: 'push', hard: true });
+    // LOCK-GUARD-1: the owner-affecting steps run with a note (hard: false); only git push holds.
+    expect(stepOf('ravenseat cancel T-1 --by owner', OP.isQueueStep)).toEqual({ name: 'cancel', hard: false });
+    expect(stepOf('ravenseat settings set x y', OP.isQueueStep)).toEqual({ name: 'settings set', hard: false });  });
+
+  it('PUSH-FRICTION-1: no new language words (owner 17.12): the stop list is as before', () => {
+    for (const t of ['ikke kjør', 'avbryt', 'stans', 'ikke push']) expect(stopWordIn(t), t).toBeNull();
+  });
+
+  it('PUSH-FRICTION-1: softNote tells the model not to answer twice (SAME_MESSAGE_LINE) when the message was read', () => {
+    const read = softNote({ pending: true, waiting: false, at: 'x', text: 'how is it going' }, 'fill');
+    expect(read.endsWith(OP.SAME_MESSAGE_LINE)).toBe(true);
+    const queued = softNote({ pending: true, waiting: true, at: 'x', text: 'how is it going' }, 'fill');
+    expect(queued).not.toContain(OP.SAME_MESSAGE_LINE);
   });
 
   it('softNote redacts secrets and says when the message is still queued', () => {

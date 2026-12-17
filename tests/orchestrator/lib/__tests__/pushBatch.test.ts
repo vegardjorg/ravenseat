@@ -601,6 +601,49 @@ describe('the push guard hook', { concurrent: true, timeout: 240_000 }, () => {
     // Fix round 4: no marker either, so a later re-push after a newer owner line asks.
     expect(fs.existsSync(path.join(p.data, 'owner-said-spent'))).toBe(false);
   }, 240_000);
+  // PUSH-FRICTION-1 fix round 1 (tests M2): the real batch question (no stub), with a batch under push.minTasks.
+  it('PUSH-FRICTION-1 (P0-1): a chat push in owner mode under push.minTasks asks no count question; without the word the count asks', async () => {
+    const p = project({ minTasks: 10, ownerAsk: true });
+    p.queueMerge('A-1');
+    p.queueMerge('A-2');
+    p.queueMerge('A-3');
+    const transcript = path.join(p.root, 'session.jsonl');
+    const row = { type: 'user', origin: { kind: 'human' }, uuid: 'u-push', timestamp: new Date(Date.now() - 5 * 60_000).toISOString(), message: { role: 'user', content: 'push' } };
+    fs.writeFileSync(transcript, `${JSON.stringify(row)}\n`);
+    const h = await p.hook('git push origin main', { transcript_path: transcript });
+    expect(h?.permissionDecision).toBeUndefined();
+    expect(h?.permissionDecisionReason ?? '').not.toMatch(/merged tasks/);
+    expect(h?.additionalContext).toMatch(/^I pushed on your chat word "push"/);
+    // The same batch without the owner mode question: the count still asks.
+    const q = project({ minTasks: 10 });
+    q.queueMerge('A-1');
+    q.queueMerge('A-2');
+    q.queueMerge('A-3');
+    expect((await q.hook('git push origin main'))?.permissionDecisionReason).toMatch(/^push-guard: 3 of 10 merged tasks since the last push/);
+  }, 240_000);
+  // PUSH-FRICTION-1 fix round 1 (tests M1): the hook's own wiring (foldedDenies into decideShell), not a ctx stub. The
+  // owner's "push" has no answer yet, so the owner-first check refuses the push; the word stays unused for the retry.
+  it('PUSH-FRICTION-1 (P0-2): a chat push the owner-first check refuses does not spend the word; the answered retry uses it', async () => {
+    const p = project({ minTasks: 0, ownerAsk: true });
+    p.queueMerge('A-1');
+    const transcript = path.join(p.root, 'session.jsonl');
+    const row = { type: 'user', origin: { kind: 'human' }, uuid: 'u-push', timestamp: new Date(Date.now() - 5 * 60_000).toISOString(), message: { role: 'user', content: 'push' } };
+    fs.writeFileSync(transcript, `${JSON.stringify(row)}\n`);
+    const bash = { transcript_path: transcript, tool_name: 'Bash' };
+    const refused = await p.hook('git push origin main', bash);
+    expect(refused?.permissionDecision).toBe('deny');
+    expect(refused?.permissionDecisionReason).toMatch(/OWNER FIRST/);
+    expect(refused?.additionalContext ?? '').not.toMatch(/chat word/);
+    expect(fs.existsSync(path.join(p.data, 'push-chat-word.json'))).toBe(false);
+    expect(fs.existsSync(path.join(p.data, 'owner-said-spent'))).toBe(false);
+    // The owner is answered: the retry goes on the same word, and only now is it recorded as used.
+    const answer = { type: 'assistant', timestamp: new Date(Date.now() - 4 * 60_000).toISOString(), message: { role: 'assistant', content: [{ type: 'text', text: 'Pushing main now.' }] } };
+    fs.appendFileSync(transcript, `${JSON.stringify(answer)}\n`);
+    const ok = await p.hook('git push origin main', bash);
+    expect(ok?.permissionDecision).toBeUndefined();
+    expect(ok?.additionalContext).toMatch(/I pushed on your chat word "push"/);
+    expect(JSON.parse(fs.readFileSync(path.join(p.data, 'push-chat-word.json'), 'utf8')).active).toMatchObject({ key: 'uuid:u-push' });
+  }, 240_000);
   it('push.chatWord fix round 6 (tests M1): a green ciWatch row in the time log on the pushed tip spends the word; the next push asks', async () => {
     const p = project({ minTasks: 0, ownerAsk: true });
     p.queueMerge('A-1');
@@ -608,7 +651,8 @@ describe('the push guard hook', { concurrent: true, timeout: 240_000 }, () => {
     const row = { type: 'user', origin: { kind: 'human' }, uuid: 'u-push', timestamp: new Date(Date.now() - 5 * 60_000).toISOString(), message: { role: 'user', content: 'push' } };
     fs.writeFileSync(transcript, `${JSON.stringify(row)}\n`);
     expect((await p.hook('git push origin main', { transcript_path: transcript }))?.permissionDecision).toBeUndefined();
-    fs.writeFileSync(p.env.QUEUE_TIME_LOG, `${JSON.stringify({ event: 'ciWatch', sha: p.g(['rev-parse', 'main']), verdict: 'green' })}\n`);
+    // PUSH-FRICTION-1 (P0-2): a green counts only at or after the word's first push.
+    fs.writeFileSync(p.env.QUEUE_TIME_LOG, `${JSON.stringify({ event: 'ciWatch', sha: p.g(['rev-parse', 'main']), verdict: 'green', time: new Date(Date.now() + 1000).toISOString() })}\n`);
     const h = await p.hook('git push origin main', { transcript_path: transcript });
     expect(h?.permissionDecision).toBe('ask');
     expect(h?.permissionDecisionReason).toMatch(/Your chat "push" did not count: your "push" is spent: CI is green/);

@@ -283,7 +283,7 @@ describe('statistics: the time log', () => {
     // 30.09: a1 first row (00:30, night) + a1 growth (11:00) + r1 (10:00).
     expect(today?.usd).toBe(r2(usd(300_000) + usd(10_000)));
     expect(today?.night).toBe(r2(usd(100_000)));
-    expect(yesterday).toEqual({ day: '2026-09-29', usd: r2(usd(50_000)), night: 0 });
+    expect(yesterday).toEqual({ day: '2026-09-29', usd: r2(usd(50_000)), night: 0, orchestrator: null });
     expect(s.keyFigures.usageToday).toBe(today?.usd);
   });
 
@@ -504,4 +504,55 @@ describe('statistics: USD per merged change (keyFigures.costPerMerged, lib/costE
       usd_per_content_min: 0.06,
     });
   });
+});
+
+describe('ST-DATA-1: the orchestrator part of the cost per day', () => {
+  /* eslint-disable @typescript-eslint/no-explicit-any */
+  const SX = S as any;
+  const sessionRow = (iso: string, own: number, orchestrator = true) => ({
+    time: iso,
+    usage_at: iso,
+    event: 'session',
+    session_id: 'S1',
+    orchestrator,
+    usd: own,
+    own_usd: own,
+  });
+  const days = (stat: any) => Object.fromEntries(stat.costPerDay.map((r: any) => [r.day, r.orchestrator]));
+
+  it('carries the orchestrator own cost per day from orchestratorSplit, next to the subagents (usd unchanged)', () => {
+    const rows = [sessionRow('2026-09-28T08:00:00Z', 1), sessionRow('2026-09-28T12:00:00Z', 3), sessionRow('2026-09-29T09:00:00Z', 5)];
+    const stat = SX.statistics({ tasks: [] }, [], { now: NOW, sessionRows: rows });
+    expect(days(stat)['2026-09-28']).toBe(3);
+    expect(days(stat)['2026-09-29']).toBe(2);
+    expect(days(stat)['2026-09-30']).toBeNull();
+    expect(stat.costPerDay.every((r: any) => r.usd === 0)).toBe(true);
+    expect(stat.orchestratorDays).toMatchObject({ state: 'ok', days: 2, note: null });
+  });
+
+  it('a session that is not the orchestrator adds nothing', () => {
+    const stat = SX.statistics({ tasks: [] }, [], { now: NOW, sessionRows: [sessionRow('2026-09-28T08:00:00Z', 4, false)] });
+    expect(stat.orchestratorDays.state).toBe('empty');
+  });
+
+  it('states: empty (no session usage), too-few (one day) and error, each with its note', () => {
+    const empty = SX.statistics({ tasks: [] }, [], { now: NOW });
+    expect(empty.orchestratorDays).toMatchObject({ state: 'empty', days: 0 });
+    expect(empty.orchestratorDays.note).toContain('no session usage logged');
+    expect(empty.costPerDay.every((r: any) => r.orchestrator === null)).toBe(true);
+
+    const few = SX.statistics({ tasks: [] }, [], { now: NOW, sessionRows: [sessionRow('2026-09-29T09:00:00Z', 2)] });
+    expect(few.orchestratorDays).toMatchObject({ state: 'too-few', days: 1 });
+    expect(few.orchestratorDays.note).toContain('measured on 1 day(s) only');
+
+    const broken = {
+      [Symbol.iterator]() {
+        throw new Error('unreadable rows');
+      },
+    };
+    const err = SX.statistics({ tasks: [] }, [], { now: NOW, sessionRows: broken });
+    expect(err.orchestratorDays).toMatchObject({ state: 'error', error: 'unreadable rows' });
+    expect(err.orchestratorDays.note).toContain('could not be computed');
+  });
+  /* eslint-enable @typescript-eslint/no-explicit-any */
 });

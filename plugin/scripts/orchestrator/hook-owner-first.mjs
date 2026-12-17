@@ -153,8 +153,9 @@ function readTail(file) {
 // The owner-affecting steps (resolve, approve, decide, add, cancel, park, set, settings) run with the same note as the
 // routine steps; the model reads the message and judges. They stay named here so the note can say which kind ran.
 const QUEUE_CMD = String.raw`\b(?:ravenseat(?:\.mjs)?|queue\.mjs)["']?\s+`;
-const HARD_STEP = new RegExp(`${QUEUE_CMD}(push)\\b`);
-const OWNER_STEP = new RegExp(`${QUEUE_CMD}(resolve|approve|decide|add|cancel|park|set|settings\\s+(?:set|unset|reset))\\b`);
+// PUSH-FRICTION-1 (P0-3): the word ends at no hyphen either, so `ravenseat push-check` (a read) is no step; there is no
+// `ravenseat push` command, so the one hard step is GIT_PUSH below.
+const OWNER_STEP = new RegExp(`${QUEUE_CMD}(resolve|approve|decide|add|cancel|park|set|settings\\s+(?:set|unset|reset))(?![-\\w])`);
 const GIT_PUSH = /\bgit\s+push\b/;
 const ROUTINE_EXTRA = new RegExp(`${QUEUE_CMD}(wiring|review-item|pulse-check)\\b`);
 
@@ -167,8 +168,6 @@ const ROUTINE_EXTRA = new RegExp(`${QUEUE_CMD}(wiring|review-item|pulse-check)\\
  */
 export function stepOf(command, isQueueStep) {
   const line = String(command || '');
-  const hard = HARD_STEP.exec(line);
-  if (hard) return { name: hard[1].replace(/\s+/g, ' '), hard: true };
   if (GIT_PUSH.test(line)) return { name: 'push', hard: true };
   const owner = OWNER_STEP.exec(line);
   if (owner) return { name: owner[1].replace(/\s+/g, ' '), hard: false };
@@ -214,7 +213,9 @@ export function softNote(state, step, stop = null) {
   const who = state.waiting ? 'a queued owner message waits to be read' : `the owner wrote at ${state.at || 'time unknown'} and has no answer yet`;
   return (
     `OWNER FIRST (note): ${who} ("${excerpt}"). ${step} runs: answer the owner first in this message. ` +
-    `${stop ? `${stopNote(stop)} ` : ''}Only a push waits for the answer.`
+    `${stop ? `${stopNote(stop)} ` : ''}Only a push waits for the answer.` +
+    // PUSH-FRICTION-1: an answer already written in this message is not in the transcript yet; it is not written twice.
+    (state.waiting ? '' : ` ${require('./lib/clients/claude/ownerPending.js').SAME_MESSAGE_LINE}`)
   );
 }
 

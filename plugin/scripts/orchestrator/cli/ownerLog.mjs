@@ -49,7 +49,9 @@ export function cmdOwnerLog() {
   const id = a[2];
   const by = String(val('--by') ?? '').trim();
   if (!OL.OWNER_BY.has(by))
-    die(`${CLI} owner-log accept needs --by owner: confirming an owner row is the owner's decision. Nothing was changed.`);
+    die(`${CLI} owner-log accept needs --by owner: confirming an owner row is the owner's decision. ` +
+        "From chat: --by owner with the owner's chat line in --owner-said passes it (no board or terminal step). Nothing was changed.",
+    );
   const track = queueBranchId();
   if (track) die(`${CLI} owner-log accept cannot be run from inside a track worktree (task ${track}); ask the owner (ravenseat question).`);
   const r = withLock(() => {
