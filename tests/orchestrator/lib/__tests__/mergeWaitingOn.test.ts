@@ -281,6 +281,24 @@ describe('merge --dry and unknown flags (MERGE-DRY-1)', () => {
       expect(r.out).toContain(`does not know ${bad}; nothing was done`);
       expect(g(['rev-parse', 'main']).trim()).toBe(mainBefore);
     }
+    // KS-S38 (cicd-RV65): cli/merge.mjs routes on the parsed flags (merge/mergeFlags.mjs parseMergeArgs). A batch merge
+    // reads no --dry, so `merge --batch ... --dry` is refused (it merged for real when the route was a.includes('--batch')).
+    const batchDry = run(['merge', '--batch', 'MD1', '--dry']);
+    expect(batchDry.code, batchDry.out).not.toBe(0);
+    expect(batchDry.out).toContain('merge --batch does not know --dry; nothing was done');
+    expect(g(['rev-parse', 'main']).trim()).toBe(mainBefore);
+    expect(status()).toBe('review');
+    // Under a merge hold, --plan hidden as --by's value passes nothing (with a.includes('--plan') the batch skipped the
+    // hold and ran its plan, exit 0).
+    expect(run(['pause', '--merges', '--reason', 'proof run']).code).toBe(0);
+    for (const args of [['merge', 'MD1', '--without-fill', '--by', '--plan'], ['merge', '--batch', 'MD1', '--by', '--plan']]) {
+      const r = run(args);
+      expect(r.code, r.out).not.toBe(0);
+      expect(r.out).toContain('does not know --by --plan');
+      expect(g(['rev-parse', 'main']).trim()).toBe(mainBefore);
+    }
+    expect(run(['pause', '--merges', '--off']).code).toBe(0);
+    expect(status()).toBe('review');
 
     const dry = run(['merge', 'MD1', '--without-fill', '--dry']);
     expect(dry.code, dry.out).toBe(0);
