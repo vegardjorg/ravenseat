@@ -181,9 +181,115 @@ function cycleError(o, after = [], { cycles = null } = {}) {
   return own.map((c) => `depends_on would create a cycle: ${c.join(' -> ')} (none of them could ever start; remove one of the dependencies)`);
 }
 
+/**
+ * PARK-DEP-CHECK-1: the parked task a dependency leads to, directly or through the open tasks' own depends_on chain.
+ * Returns { parked, path } (path = the ids from `dep` to the parked one, both included) or null. Done and cancelled tasks
+ * block nothing and end the walk; an id not in `tasks` and a `<repo>:<id>` entry are left out. Cycle safe. Pure, no I/O.
+ */
+function parkedVia(dep, tasks = [], { now = Date.now() } = {}) {
+  const { parkedNow } = require('./ranking.js');
+  const open = new Map();
+  for (const o of tasks) if (o && o.id && o.status !== 'done' && o.status !== 'cancelled') open.set(o.id, o);
+  const seen = new Set();
+  // Breadth first, so the shortest chain to a parked task is the one named.
+  const queue = [[dep]];
+  while (queue.length) {
+    const path = queue.shift();
+    const id = path[path.length - 1];
+    if (seen.has(id)) continue;
+    seen.add(id);
+    const o = open.get(id);
+    if (!o) continue;
+    if (parkedNow(o, now)) return { parked: o, path };
+    for (const d of Array.isArray(o.depends_on) ? o.depends_on : []) if (typeof d === 'string' && !seen.has(d)) queue.push([...path, d]);
+  }
+  return null;
+}
+
+/**
+ * PARK-DEP-CHECK-1: the errors for a task whose depends_on names a parked task, or a task whose own chain reaches one: it
+ * could never start while that task is parked, and the fill diagnosis said nothing. `tasks` = the queue as it will be.
+ * `earlier` (an edit): the depends_on entries the task had before; only the new ones are checked, so an old wait never
+ * blocks an unrelated edit. `reason` (add/edit --reason): a deliberate wait, no error. A done or cancelled task: none.
+ */
+function parkedDependencyError(o, tasks = [], { now = Date.now(), earlier = [], reason = null, cli = 'ravenseat' } = {}) {
+  if (!o || o.status === 'done' || o.status === 'cancelled') return [];
+  if (reason != null && String(reason).trim()) return [];
+  const before = new Set(Array.isArray(earlier) ? earlier : []);
+  const errors = [];
+  for (const dep of Array.isArray(o.depends_on) ? o.depends_on : []) {
+    if (typeof dep !== 'string' || before.has(dep) || dep === o.id) continue;
+    const hit = parkedVia(dep, tasks.filter((x) => x?.id !== o.id), { now });
+    if (!hit) continue;
+    const p = hit.parked;
+    const why = p.parked?.reason ? `parked: ${p.parked.reason}` : `parked by ${p.parked?.by ?? '?'}, no reason given`;
+    const chain = hit.path.length > 1 ? ` through ${hit.path.join(' -> ')}` : '';
+    errors.push(
+      `depends_on ${dep} waits on the parked task ${p.id}${chain} (${why}); ${o.id ?? 'the task'} could never start while ` +
+        `it is parked. Drop the dependency, or ${cli} continue ${p.id}; a deliberate wait passes with --reason "<why>"`,
+    );
+  }
+  return errors;
+}
+
+/**
+ * PARK-DEP-CHECK-1: the open tasks that wait on `id`, directly or through a chain of depends_on (for `ravenseat park`
+ * and the diagnosis). Each as { id, path } with path = the ids from the waiting task down to `id`. Sorted by id. Pure.
+ */
+function parkedDependents(id, tasks = []) {
+  const open = tasks.filter((o) => o && o.id && o.id !== id && o.status !== 'done' && o.status !== 'cancelled');
+  const result = [];
+  for (const o of open) {
+    for (const dep of Array.isArray(o.depends_on) ? o.depends_on : []) {
+      if (typeof dep !== 'string') continue;
+      const hit = pathTo(dep, id, open);
+      if (hit) {
+        result.push({ id: o.id, path: [o.id, ...hit] });
+        break;
+      }
+    }
+  }
+  return result.sort((x, y) => x.id.localeCompare(y.id));
+}
+
+/**
+ * PARK-DEP-CHECK-1: the lines `ravenseat park` prints, one per open task that now waits on one of `ids` (directly or
+ * through a chain), with the command that clears it. Empty when nothing waits on them.
+ */
+function parkedDependentsLines(ids = [], tasks = [], { cli = 'ravenseat' } = {}) {
+  const out = [];
+  for (const id of ids)
+    for (const d of parkedDependents(id, tasks)) {
+      const chain = d.path.length > 2 ? ` (through ${d.path.slice(1, -1).join(' -> ')})` : '';
+      out.push(`Now waits on parked ${id}: ${d.id}${chain}; it cannot start until ${cli} continue ${id}, or the dependency is dropped.`);
+    }
+  return out;
+}
+
+/** The shortest depends_on path from `from` to `target` among the open tasks (both included), or null. */
+function pathTo(from, target, open) {
+  const perId = new Map(open.map((o) => [o.id, o]));
+  const seen = new Set();
+  const queue = [[from]];
+  while (queue.length) {
+    const path = queue.shift();
+    const id = path[path.length - 1];
+    if (id === target) return path;
+    if (seen.has(id)) continue;
+    seen.add(id);
+    const o = perId.get(id);
+    for (const d of Array.isArray(o?.depends_on) ? o.depends_on : []) if (typeof d === 'string' && !seen.has(d)) queue.push([...path, d]);
+  }
+  return null;
+}
+
 module.exports = {
   validate,
   validateNewField,
   dependencyCycles,
   cycleError,
+  parkedVia,
+  parkedDependencyError,
+  parkedDependents,
+  parkedDependentsLines,
 };

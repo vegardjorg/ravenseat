@@ -387,7 +387,7 @@ export function cmdEdit() {
     delete field[f];
   // An edit with nothing to write (a mistyped flag, or only fields with their own commands) must not look like it worked.
   const unknownFlags = a.filter(
-    (x) => x.startsWith('--') && !['--json', '--files', '--accept', '--bonus', '--description', '--issue', '--risk-first', '--no-criteria-reason', '--unhold', '--by'].includes(x),
+    (x) => x.startsWith('--') && !['--json', '--files', '--accept', '--bonus', '--description', '--issue', '--risk-first', '--no-criteria-reason', '--unhold', '--by', '--reason'].includes(x),
   );
   if (!Object.keys(field).length && bonus == null && !read().tasks.some((x) => x.id === id)) die(`Unknown task ${id}`);
   if (!Object.keys(field).length && bonus == null)
@@ -461,11 +461,28 @@ export function cmdEdit() {
     // depends_on or status, so a cycle made before this check existed never blocks an unrelated edit (doctor reports it).
     if ('depends_on' in field || 'status' in field)
       f.push(...L.cycleError(fresh, queue.tasks.map((x) => (x.id === id ? fresh : x))));
+    // PARK-DEP-CHECK-1: a new depends_on on a parked task (or a chain to one) would never start; the entries the task
+    // already had are left alone. --reason "<why>" lets a deliberate wait through and records it in the remarks below.
+    const parkReason = String(val('--reason') ?? '').trim() || null;
+    let parkedDepsAllowed = false;
+    if ('depends_on' in field) {
+      const pd = require('./lib/logic/validate.js').parkedDependencyError(fresh, queue.tasks.map((x) => (x.id === id ? fresh : x)), {
+        earlier: o.depends_on ?? [],
+        cli: CLI,
+      });
+      if (pd.length && parkReason) parkedDepsAllowed = true;
+      else f.push(...pd);
+    }
     // `fixes` must name tasks in the queue, never the task itself (lib/fixLinks.js; validate has checked the shape).
     if ('fixes' in field && !FX.fixesShapeError(fresh).length)
       f.push(...FX.fixesError(fresh, queue.tasks.map((x) => x.id)));
     if (f.length) die(`Invalid change: ${f.join('; ')}`);
     Object.assign(o, field);
+    if (parkedDepsAllowed)
+      o.remarks = [
+        ...(Array.isArray(o.remarks) ? o.remarks : []),
+        `${new Date().toISOString()} waits on a parked task on purpose (--reason): ${parkReason}`,
+      ];
     // Stored as a list; null or [] removes the link.
     if ('fixes' in field) {
       const list = FX.fixesList(field.fixes);

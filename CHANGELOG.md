@@ -20,6 +20,9 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 ### Fixed
 - `resolve --by owner --owner-said "..."` keeps the owner's line on the answer, and an unquoted word that is no question id is refused with the flag it belonged to.
 
+### Hardened
+- Add and edit refuse a dependency on a parked task (or a chain to one) unless --reason says why, the fill diagnosis names such waits as blockers, and park lists the tasks that now wait on it.
+
 ## 0.31.0 (2026-12-16)
 
 **Nothing that waits without an agent holds the queue any more: the pulse parks idle review tasks to free slots, takes back files whose holder is done, and a parked task comes back up to date with the base. One proof per push (a green CI run is enough), a merge-only hold while a push is tested, a plain "yes" answers the question before it, one park engine that checks who holds a file before a park ends, and fewer settings.**

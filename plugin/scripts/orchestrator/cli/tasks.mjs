@@ -45,6 +45,8 @@ const sc = () => require('./lib/startChecks.js');
 const AA_FILES_GRANTED_EVENT = require('./lib/autoAgreed.js').FILES_GRANTED_EVENT;
 // depends_on on another repo's task, `<repo>:<id>` (XREPO-DEP-1, lib/crossRepo.js).
 const xr = () => require('./lib/crossRepo.js');
+// PARK-DEP-CHECK-1: the parked-dependency check (lib/logic/validate.js), lazy like the others.
+const PDC = () => require('./lib/logic/validate.js');
 
 /**
  * Adds the data folder and the agents' worktrees to the repo's .gitignore on a fresh init, so a new user does not have to.
@@ -219,7 +221,7 @@ export function cmdAdd() {
   // Lite: `add "<title>" [--mission ...] [--priority N] [--files a,b] [--depends a,b] [--id X] [--by ...]` builds the task from the flags.
   const quickTitle = val('--title') ?? positional(1, [
     '--file', '--json', '--title', '--mission', '--priority', '--files', '--depends', '--id', '--by', '--plan', '--accept',
-    '--description', '--issue', '--risk-first', '--no-criteria-reason', '--expect-changed',
+    '--description', '--issue', '--risk-first', '--no-criteria-reason', '--expect-changed', '--reason',
   ])[0];
   let source = val('--file') ? fs.readFileSync(val('--file'), 'utf8') : val('--json');
   if (!source && quickTitle != null) {
@@ -462,6 +464,16 @@ export function cmdAdd() {
       const f = L.cycleError({ status: 'waiting', ...n }, after, { cycles });
       if (f.length) error.push(`${n.id ?? '(without id)'}: ${f.join('; ')}`);
     }
+    // PARK-DEP-CHECK-1: a depends_on on a parked task (or a chain to one) would never start; --reason "<why>" lets a
+    // deliberate wait through, and the reason goes into the task's remarks below.
+    const parkReason = String(val('--reason') ?? '').trim() || null;
+    const parkedDeps = new Map();
+    for (const n of newOnes) {
+      const f = PDC().parkedDependencyError({ status: 'waiting', ...n }, after, { cli: CLI });
+      if (!f.length) continue;
+      if (parkReason) parkedDeps.set(n.id, f);
+      else error.push(`${n.id ?? '(without id)'}: ${f.join('; ')}`);
+    }
     for (const n of LITE ? [] : newOnes) {
       const f = L.batchedError({ status: 'waiting', ...n }, after, queue.resolved);
       if (f.length) error.push(`${n.id ?? '(without id)'}: ${f.join('; ')}`);
@@ -506,6 +518,12 @@ export function cmdAdd() {
       require('./lib/taskFields.js').normalizeClient(stored);
       // SEAM-1: normalize provider-agnostic per-task model and effort (lib/modelRouting.js).
       require('./lib/modelRouting.js').normalizeModelAndEffort(stored);
+      // PARK-DEP-CHECK-1: a wait on a parked task let through with --reason is recorded, with the reason.
+      if (parkedDeps.has(n.id))
+        stored.remarks = [
+          ...(Array.isArray(stored.remarks) ? stored.remarks : []),
+          `${new Date().toISOString()} waits on a parked task on purpose (--reason): ${parkReason}`,
+        ];
       // A mission longer than queue.missionInlineMax goes to <dataFolder>/mission/<id>.md now that every check has
       // passed (cli/context.mjs moveLongMission), so queue.json stays small; the agent reads the file as before. Only
       // the stored copy gets the path: `n` keeps the text, so the warnings after the write (a protected path the

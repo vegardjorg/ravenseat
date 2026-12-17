@@ -12,6 +12,7 @@ import { mkdtempSync, rmSync, writeFileSync, readFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { seedQueue } from '../../__tests__/helpers/seedQueue';
+import { cleanEnv, runNode } from '../../__tests__/helpers/runNode';
 
 type Parked = { by: string; at: string; reason?: string; to?: string };
 type Task = {
@@ -927,5 +928,69 @@ describe('queue.mjs: area, areas, focus, park, continue (against a copy)', () =>
     const f = run(['continue', 'SB-1', 'VP-1']);
     expect(f.out).toMatch(/Off hold: SB-1, VP-1/);
     expect(readQueue().tasks.some((x) => x.parked)).toBe(false);
+  });
+});
+
+// ---- PARK-DEP-CHECK-1 through the CLI: the pure checks are in parkDeps.test.ts; these prove the wiring --------------
+describe('queue.mjs: a dependency on a parked task at add, edit and park (PARK-DEP-CHECK-1, against a copy)', () => {
+  const QUEUE_MJS = join(__dirname, '..', '..', '..', '..', 'plugin', 'scripts', 'orchestrator', 'queue.mjs');
+  const PARKED: Parked = { by: 'owner', at: '2026-12-14T00:00:00.000Z', reason: 'scope freeze' };
+  const task = (id: string, extra: Record<string, unknown> = {}) => ({
+    id,
+    title: `Task ${id}`,
+    domain: 'core',
+    class: 'K',
+    mission: `Do ${id}`,
+    project: 'example',
+    feature: 'Parking',
+    ...extra,
+  });
+  let folder: string;
+  const run = (args: string[]) => {
+    const r = runNode(QUEUE_MJS, args, {
+      env: cleanEnv({ QUEUE_FOLDER: folder, QUEUE_GIT: folder, QUEUE_TIME_LOG: join(folder, 'times.jsonl') }),
+    });
+    return { code: r.code, out: r.stdout, error: r.stderr };
+  };
+  const taskIn = (id: string) =>
+    (JSON.parse(readFileSync(join(folder, 'queue.json'), 'utf8')) as { tasks: (Task & { remarks?: string[] })[] }).tasks.find(
+      (x) => x.id === id,
+    );
+
+  beforeEach(() => {
+    folder = mkdtempSync(join(tmpdir(), 'park-deps-'));
+    seedQueue(folder, { tasks: [task('EX-1', { parked: PARKED }), task('EX-2'), task('EX-3')] });
+  });
+  afterEach(() => rmSync(folder, { recursive: true, force: true }));
+
+  it('add refuses a dependency on a parked task, and passes with --reason, recording it in the remarks', () => {
+    const json = JSON.stringify(task('EX-4', { depends_on: ['EX-1'] }));
+    const refused = run(['add', '--json', json]);
+    expect(refused.code).not.toBe(0);
+    expect(refused.error).toMatch(/waits on the parked task EX-1 \(parked: scope freeze\)/);
+    expect(taskIn('EX-4')).toBeUndefined();
+    const passed = run(['add', '--json', json, '--reason', 'waits for the freeze to lift']);
+    expect(passed.code, passed.error).toBe(0);
+    expect(taskIn('EX-4')?.remarks?.join('\n')).toMatch(/waits on a parked task on purpose \(--reason\): waits for the freeze to lift/);
+  });
+
+  it('edit refuses a new dependency on a parked task, and passes with --reason, recording it in the remarks', () => {
+    const json = JSON.stringify({ depends_on: ['EX-1'] });
+    const refused = run(['edit', 'EX-2', '--json', json]);
+    expect(refused.code).not.toBe(0);
+    expect(refused.error).toMatch(/waits on the parked task EX-1/);
+    expect(taskIn('EX-2')?.depends_on ?? []).toEqual([]);
+    const passed = run(['edit', 'EX-2', '--json', json, '--reason', 'deliberate']);
+    expect(passed.code, passed.error).toBe(0);
+    expect(taskIn('EX-2')?.depends_on).toEqual(['EX-1']);
+    expect(taskIn('EX-2')?.remarks?.join('\n')).toMatch(/on purpose \(--reason\): deliberate/);
+  });
+
+  it('park prints the tasks that now wait on the parked one', () => {
+    seedQueue(folder, { tasks: [task('EX-1'), task('EX-2', { depends_on: ['EX-1'] }), task('EX-3', { depends_on: ['EX-2'] })] });
+    const p = run(['park', 'EX-1', '--reason', 'later', '--by', 'owner']);
+    expect(p.code, p.error).toBe(0);
+    expect(p.out).toMatch(/Now waits on parked EX-1: EX-2; it cannot start until/);
+    expect(p.out).toMatch(/Now waits on parked EX-1: EX-3 \(through EX-2\)/);
   });
 });
