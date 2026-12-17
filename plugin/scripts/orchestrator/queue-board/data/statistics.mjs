@@ -76,6 +76,89 @@ function boardPromptsOrNull(rows) {
   }
 }
 
+/** ST-DATA-1: a ciWatch row in the board's slim form (the verdict and counts only, never failures or excerpts). */
+export function slimCiWatchRow(r) {
+  return { time: r.time, event: 'ciWatch', sha: r.sha ?? null, verdict: r.verdict ?? null, runs: r.runs ?? null, red: r.red ?? null };
+}
+
+/** ST-DATA-1: an owner decision row in the board's slim form (no question text). */
+export function slimDecisionRow(r) {
+  return {
+    time: r.time,
+    event: 'decision',
+    category: r.category ?? null,
+    followed: r.followed ?? null,
+    asked_at: r.asked_at ?? null,
+    answered_at: r.answered_at ?? null,
+  };
+}
+
+/** A compaction row as time and scope; a main session's (scope session) with its orchestrator mark (ST-DATA-1). */
+export function slimCompactRow(r) {
+  if (r.scope === 'session') return { time: r.time, scope: 'session', orchestrator: r.orchestrator === true };
+  return { time: r.time, scope: r.scope ?? 'track' };
+}
+
+/** The parsed rows sorted into what the board reads (the same filters as before AUD-B4-4, now shared by both reads). */
+export function sortTimeLogRows(all) {
+  const rows = all.filter((r) => r?.event === 'done');
+  // The flow rows apart (boardFlow), so the "done" rows stay exactly as before.
+  // ST-DATA-1: a ciWatch row in its slim form (never its failures or excerpts).
+  const events = all.filter((r) => ER.EVENTS.has(r?.event)).map((r) => (r.event === 'ciWatch' ? slimCiWatchRow(r) : r));
+  // AUTO-3b: the dialog waits (lib/dialogAlert.js endRow), for "How long do dialogs wait at night?".
+  const dialogs = all.filter((r) => r?.event === DN.EVENT);
+  // The guards' decisions and the overrides (lib/guardLog.js), for "Guard decisions last 7 days"; with the guard-slow
+  // rows (ST-DATA-1), which its slow count reads.
+  const guards = all.filter(
+    (r) => GL.OVERRIDES.includes(r?.event) || r?.event === GL.EVENTS.deny || r?.event === GL.EVENTS.ask || r?.event === GL.EVENTS.slow,
+  );
+  // ST-DATA-1: the owner decision rows in a slim form, kept for later figures.
+  const decisions = all.filter((r) => r?.event === 'decision').map(slimDecisionRow);
+  // S3: the gate, flakyGate and (ST-DATA-1) gateLayer rows in a slim form (the numbers only, never an excerpt), for the
+  // Machine and Quality sections; the compaction rows as time and scope (a main session's with its orchestrator mark).
+  const gates = [];
+  const compacts = [];
+  // "Since you left" (lib/awaySummary.js): a track's red gate runs as time, track, kind and the red command names only.
+  const redGates = [];
+  // The card's History (lib/taskHistory.js, J5): every track gate run, red and green, in the same slim form.
+  const trackGates = [];
+  // PERM-1B: the main session's permission prompts (hook-approval-wait.mjs) in a slim form (tool, first word, mode).
+  const prompts = [];
+  for (const r of all) {
+    if (r?.event === 'permission-prompt') prompts.push(slimPromptRow(r));
+    if (r?.event === 'gate' || r?.event === 'flakyGate' || r?.event === 'gateLayer') gates.push(SX.slimGateRow(r));
+    else if (r?.event === 'compact') compacts.push(slimCompactRow(r));
+    if (r?.event === 'gate' && r.track) {
+      const slim = { time: r.time, event: 'gate', track: r.track, kind: r.kind ?? null, ok: r.ok === false ? false : r.ok === true, failed: r.failed ?? [] };
+      trackGates.push(slim);
+      if (r.ok === false) redGates.push(slim);
+    }
+  }
+  // JAM-9c: stuck, the stuck sweep's automatic fixes (lib/stuckSweep.js stuckRow).
+  const stuck = all.filter((r) => r?.event === 'stuck-fixed');
+  return { rows, events, guards, gates, compacts, redGates, trackGates, prompts, dialogs, stuck, decisions };
+}
+
+/**
+ * ST-DATA-1: the queues the statistics read. `queue`: a copy with the archived changelog of the window joined
+ * (lib/changelogArchive.js statisticsQueue; the right-first-time, reopen and owner figures read it); `costQueue`: that
+ * queue without the tasks of a client that reports no token use (lib/costMeasures.js measuredQueue, as `ravenseat cost`),
+ * for the cost figures; `notMeasuredLine`: the one-line note on those tasks (null when none finished in the window).
+ * Never throws for the archive (its error is in `archive.error`).
+ * @param {object} queue the queue with its archived tasks (queueArchive.withArchive)
+ * @param {{ folder: string, now?: number, windowDays?: number, read?: Function }} o  `read` replaces
+ *   CA.statisticsQueue (the board passes its cached read)
+ */
+export function statisticsQueues(queue, { folder, now = Date.now(), windowDays = SX.EFFICIENCY_DAYS, read = null } = {}) {
+  const CA = require('../../lib/changelogArchive.js');
+  const CM = require('../../lib/costMeasures.js');
+  const from = now - windowDays * 86_400_000;
+  const joined = (read ?? CA.statisticsQueue)(folder, queue, { from });
+  const { queue: costQueue, notMeasured } = CM.measuredQueue(joined.queue);
+  const since = new Date(now - S.WINDOW_DAYS * 86_400_000).toISOString();
+  return { queue: joined.queue, costQueue, notMeasured, notMeasuredLine: CM.notMeasuredLine(notMeasured, { since }), archive: joined.archive };
+}
+
 export function statisticsData(ctx) {
   const { ROOT, REAL } = ctx;
 
@@ -217,45 +300,14 @@ export function statisticsData(ctx) {
   /** The earlier read's sorted rows with the new ones after them (new arrays; the old cache is never changed). */
   function joinRows(old, add) {
     const out = {};
-    for (const k of ['rows', 'events', 'dialogs', 'guards', 'gates', 'compacts', 'redGates', 'trackGates', 'prompts', 'stuck'])
+    for (const k of ['rows', 'events', 'dialogs', 'guards', 'gates', 'compacts', 'redGates', 'trackGates', 'prompts', 'stuck', 'decisions'])
       out[k] = add[k].length ? [...(old[k] ?? []), ...add[k]] : (old[k] ?? []);
     out.error = null;
     return out;
   }
 
-  /** The parsed rows sorted into what the board reads (the same filters as before AUD-B4-4, now shared by both reads). */
-  function sortRows(all) {
-    const rows = all.filter((r) => r?.event === 'done');
-    // The flow rows apart (boardFlow), so the "done" rows stay exactly as before.
-    const events = all.filter((r) => ER.EVENTS.has(r?.event));
-    // AUTO-3b: the dialog waits (lib/dialogAlert.js endRow), for "How long do dialogs wait at night?".
-    const dialogs = all.filter((r) => r?.event === DN.EVENT);
-    // The guards' decisions and the overrides (lib/guardLog.js), for "Guard decisions last 7 days".
-    const guards = all.filter((r) => GL.OVERRIDES.includes(r?.event) || r?.event === GL.EVENTS.deny || r?.event === GL.EVENTS.ask);
-    // S3: the gate and flakyGate rows in a slim form (the numbers only, never an excerpt), for the Machine and Quality
-    // sections; the compaction rows only as time and scope.
-    const gates = [];
-    const compacts = [];
-    // "Since you left" (lib/awaySummary.js): a track's red gate runs as time, track, kind and the red command names only.
-    const redGates = [];
-    // The card's History (lib/taskHistory.js, J5): every track gate run, red and green, in the same slim form.
-    const trackGates = [];
-    // PERM-1B: the main session's permission prompts (hook-approval-wait.mjs) in a slim form (tool, first word, mode).
-    const prompts = [];
-    for (const r of all) {
-      if (r?.event === 'permission-prompt') prompts.push(slimPromptRow(r));
-      if (r?.event === 'gate' || r?.event === 'flakyGate') gates.push(SX.slimGateRow(r));
-      else if (r?.event === 'compact' && r.scope !== 'session') compacts.push({ time: r.time });
-      if (r?.event === 'gate' && r.track) {
-        const slim = { time: r.time, event: 'gate', track: r.track, kind: r.kind ?? null, ok: r.ok === false ? false : r.ok === true, failed: r.failed ?? [] };
-        trackGates.push(slim);
-        if (r.ok === false) redGates.push(slim);
-      }
-    }
-    // JAM-9c: stuck, the stuck sweep's automatic fixes (lib/stuckSweep.js stuckRow).
-    const stuck = all.filter((r) => r?.event === 'stuck-fixed');
-    return { rows, events, guards, gates, compacts, redGates, trackGates, prompts, dialogs, stuck };
-  }
+  /** The parsed rows sorted into what the board reads (module level since ST-DATA-1, so a test reaches it). */
+  const sortRows = sortTimeLogRows;
 
   /** The forecast for the board; an error never stops the state or the statistics (the box is then left out). */
   function boardForecast(queue) {
@@ -302,6 +354,14 @@ export function statisticsData(ctx) {
   // Read once at start, in the real data folder (as before the split).
   const FINDINGS_FILE = path.join(REAL.FOLDER, 'findings.jsonl');
   const RATE_FILE = path.join(REAL.FOLDER, RL.FILE);
+  // ST-DATA-1: queue.config.json (where KK.config reads it: the root or the .ravenseat/ folder), for the cache key.
+  const CONFIG_FILE = (() => {
+    try {
+      return KK.configFile();
+    } catch {
+      return path.join(REAL.FOLDER, 'queue.config.json'); // error-ignored: no root found, the data folder's copy then
+    }
+  })();
   /** A file's mtime for a cache key, 0 when it is missing. */
   function mtimeOf(file) {
     try {
@@ -326,7 +386,7 @@ export function statisticsData(ctx) {
    * The reworked sections (lib/statisticsSections.js: top row, Cost and tokens, Machine, Quality); an error leaves them
    * out and the older charts still show.
    */
-  function boardSections(queue, log, stat, cap) {
+  function boardSections(queue, log, stat, cap, costQueue = null) {
     try {
       let findings = [];
       try {
@@ -349,6 +409,7 @@ export function statisticsData(ctx) {
       }
       const out = SX.sections({
         queue,
+        costQueue,
         rows: log.rows,
         gateRows: log.gates ?? [],
         loadRows: (log.events ?? []).filter((r) => r?.event === 'load'),
@@ -369,7 +430,11 @@ export function statisticsData(ctx) {
       });
       const from = Date.now() - S.WINDOW_DAYS * 86_400_000;
       out.cost.context.source = cap.source;
-      out.cost.context.compactions = (log.compacts ?? []).filter((c) => Date.parse(c.time) >= from).length;
+      // The tracks' compactions as before; the main sessions' (ST-DATA-1) apart, the orchestrator's among them.
+      const inWin = (log.compacts ?? []).filter((c) => Date.parse(c.time) >= from);
+      out.cost.context.compactions = inWin.filter((c) => c.scope !== 'session').length;
+      const sessionCompacts = inWin.filter((c) => c.scope === 'session');
+      out.cost.context.sessionCompactions = { count: sessionCompacts.length, orchestrator: sessionCompacts.filter((c) => c.orchestrator).length };
       // Which settings are on now, for the "Does this look bad?" lines (no figure, only the advice text).
       out.settings = { machineSampleMin: require('../../lib/machineSample.js').minutesFrom(fresh) };
       return out;
@@ -389,22 +454,50 @@ export function statisticsData(ctx) {
     }
   }
 
+  // ST-DATA-1: the changelog archive read (the large part of the join) is kept until the archive or the read start
+  // changes; a failed read is kept the same way, so it is not tried again on every poll.
+  const CA = require('../../lib/changelogArchive.js');
+  let changelogRead = { key: null, value: null, error: null };
+  function cachedReadSince(folder, opts) {
+    const key = `${TA.signature(CA.archiveFile(folder))}|${opts.from}`;
+    if (changelogRead.key !== key) {
+      try {
+        changelogRead = { key, value: CA.readSince(folder, opts), error: null };
+      } catch (e) {
+        changelogRead = { key, value: null, error: e };
+      }
+    }
+    if (changelogRead.error) throw changelogRead.error;
+    return changelogRead.value;
+  }
+  /** The rotated finding log month files next to findings.jsonl (their names and sizes), for the cache key. */
+  const findingArchives = () => TA.archives(FINDINGS_FILE).map((a) => `${path.basename(a.file)}:${a.size}`).join(',');
+
   let statCache = null;
   function statistics() {
     const log = timeLogRows();
     // plans.json is in the key too: a new finding with --cause changes the right-first-time figure. So are the quota
-    // reading, the finding log and the settings files that set the context cap.
-    const extra = [ctx.PLAN_FILE, RATE_FILE, FINDINGS_FILE, ...COMPACT_FILES.map((f) => f[1])].map(mtimeOf).join('|');
-    const key = `${log.key}|${SF.mtimeOrZero(ctx.FILE)}|${archiveMtime()}|${extra}|${TK.dayFor(new Date().toISOString())}`;
+    // reading, the finding log and the settings files that set the context cap. ST-DATA-1: and queue.config.json, the
+    // finding log's month files and the changelog archive.
+    const extra = [ctx.PLAN_FILE, RATE_FILE, FINDINGS_FILE, CONFIG_FILE, ...COMPACT_FILES.map((f) => f[1])].map(mtimeOf).join('|');
+    const key = `${log.key}|${SF.mtimeOrZero(ctx.FILE)}|${archiveMtime()}|${extra}|${findingArchives()}|${TA.signature(CA.archiveFile(ctx.FOLDER))}|${TK.dayFor(new Date().toISOString())}`;
     if (statCache?.key === key) return statCache;
-    // With the archived tasks, so no figure changes when a task moves to the archive.
-    const queue = QARCH.withArchive(SF.readQueueOrEmpty(ctx.FILE), ctx.FOLDER);
+    // With the archived tasks, so no figure changes when a task moves to the archive. ST-DATA-1: joined with the
+    // archived changelog (a copy, never written), and without the unmeasured clients' tasks for the cost figures.
+    const qs = statisticsQueues(QARCH.withArchive(SF.readQueueOrEmpty(ctx.FILE), ctx.FOLDER), {
+      folder: ctx.FOLDER,
+      read: (folder, q, o) => CA.statisticsQueue(folder, q, { ...o, read: cachedReadSince }),
+    });
+    const queue = qs.queue;
     // The context cap follows the compaction window (roadmap B13) instead of a fixed 300k.
     const cap = SX.compactWindow(COMPACT_FILES.map(([name, file]) => ({ name, settings: jsonOrNull(file) })));
-    const stat = S.statistics(queue, log.rows, { cap: cap.cap });
+    const stat = S.statistics(queue, log.rows, { cap: cap.cap, costQueue: qs.costQueue, sessionRows: (log.events ?? []).filter((r) => r?.event === 'session') });
     const data = {
       ...stat,
-      sections: boardSections(queue, log, stat, cap),
+      // ST-DATA-1: the tasks of a client that reports no token use, left out of the cost figures (a one-line note).
+      notMeasured: { count: qs.notMeasured.length, line: qs.notMeasuredLine },
+      changelogArchive: qs.archive,
+      sections: boardSections(queue, log, stat, cap, qs.costQueue),
       // "Blockers last 7 days" (queueLogic.blockerSummary, the same numbers as ravenseat blockers).
       blockers: L.blockerSummary(queue, { days: 7 }),
       // "Guard decisions last 7 days" (lib/guardLog.js counts, the same numbers as the doctor's decisions row).

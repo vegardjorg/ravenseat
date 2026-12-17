@@ -33,6 +33,9 @@
 //     names it (`ravenseat finding --cause <id>`). Owner interventions are the changelog entries by owner or theBoard that
 //     change the task between its start (started, otherwise picked_at) and done. The changelog keeps the last 50
 //     entries, so a task started before the oldest kept entry is "unknown" for interventions (when entries fell out).
+//     ST-DATA-1: the board and `ravenseat cost` pass a queue joined with the archived changelog of the window
+//     (lib/changelogArchive.js statisticsQueue); its `changelog_from` says from when the join is complete, so a task
+//     started after it is known. The reopens, ownerTouched and the longest stretch read the same joined changelog.
 //   reviewers: per reviewer type, over the tasks done in the window with a cost measurement (cost.agents, saved at
 //     set done): runs, runs whose FINDINGS line had H+M+L > 0, runs with no FINDINGS line recorded, the fix rounds the
 //     orchestrator attributed to the type (`resumed[].from`, from `ravenseat resume --from`), and the dismissed ones (runs
@@ -297,6 +300,9 @@ function rightFirstTime(merged, queue, plans, wasReverted = () => false) {
   const oldestNr = log.reduce((m, e) => Math.min(m, Number(e.nr) || Infinity), Infinity);
   const oldestAt = log.reduce((m, e) => Math.min(m, Date.parse(e.at ?? '') || Infinity), Infinity);
   const complete = !log.length || oldestNr <= 1;
+  // ST-DATA-1: a queue joined with the archived changelog (lib/changelogArchive.js statisticsQueue) is complete from
+  // `changelog_from` on, though its oldest kept entry is later (only the owner's and the status rows are read back).
+  const completeFrom = Date.parse(queue?.changelog_from ?? '');
   const findings = (plans?.entries ?? []).filter((p) => p?.finding && Array.isArray(p.finding.causes));
   let right = 0;
   let defects = 0;
@@ -327,7 +333,7 @@ function rightFirstTime(merged, queue, plans, wasReverted = () => false) {
     // Owner interventions: the owner's logged edits of the task while it ran (start to done).
     const start = Date.parse(o.started ?? o.picked_at ?? '');
     const end = Date.parse(o.done ?? '');
-    if (!Number.isFinite(start) || !Number.isFinite(end) || (!complete && !(oldestAt <= start))) continue;
+    if (!Number.isFinite(start) || !Number.isFinite(end) || (!complete && !(oldestAt <= start) && !(completeFrom <= start))) continue;
     known += 1;
     interventions += log.filter((e) => {
       const t = Date.parse(e.at ?? '');
@@ -932,6 +938,7 @@ function promptLines(s, label) {
 }
 
 module.exports = {
+  OWNER_BY,
   sessionCosts,
   ownCosts,
   readAgentsBySession,

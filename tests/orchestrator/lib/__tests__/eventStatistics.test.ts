@@ -351,3 +351,62 @@ describe('load history', () => {
     expect(ES.loadLines(ES.loadStatistics([], { from: 0, to: 1 }), 'x')[0]).toContain('no fill or start recorded yet');
   });
 });
+
+describe('ST-DATA-1: the archived changelog in the owner and reopen figures', () => {
+  const CA = require('../../../../plugin/scripts/orchestrator/lib/changelogArchive.js');
+  const change = (id: string, field: string, before: unknown, after: unknown) => ({ id, field, before, after });
+  const entry = (nr: number, ms: number, by: string, changes: object[]) => ({ nr, at: at(ms), by, action: 'edit', changes });
+  const tasks = [
+    { id: 'A', class: 'K', status: 'done', started: at(2 * DAY), done: at(5 * DAY) },
+    { id: 'B', class: 'K', status: 'done', started: at(1 * DAY), done: at(6 * DAY) },
+  ];
+  // queue.json: its last 20 entries, all after both tasks ran and none by the owner.
+  const kept = Array.from({ length: 20 }, (_, i) => entry(31 + i, 6.5 * DAY + i * 60_000, 'agent', [change('Z', 'title', 'a', 'b')]));
+  // The archive: entry 1, an owner edit of A while it ran, and B reopened (done -> running) while it ran.
+  const archived = [
+    entry(1, 0.5 * DAY, 'agent', [change('Y', 'title', 'a', 'b')]),
+    entry(5, 3 * DAY, 'theBoard', [change('A', 'content_min', 30, 60)]),
+    entry(6, 3.5 * DAY, 'agent', [change('B', 'status', 'done', 'running')]),
+    entry(7, 3.6 * DAY, 'agent', [change('Y', 'title', 'b', 'c')]),
+  ];
+  const window = { from: T0, to: T0 + 10 * DAY };
+
+  function folderWith(lines: string[]) {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ravenseat-st-data-1-'));
+    temporary.push(dir);
+    fs.writeFileSync(CA.archiveFile(dir), lines.join('\n') + '\n');
+    return dir;
+  }
+
+  it('without the archive the interventions are unknown and the reopen is missed', () => {
+    const f = ES.flowStatistics({ tasks, changelog: kept }, [], window);
+    expect(f.rightFirstTime.interventions_known).toBe(0);
+    expect(f.rightFirstTime.right).toBe(2);
+  });
+
+  it('with 20 entries in queue.json and older owner entries in the archive: the interventions count them and the reopen breaks right first time', () => {
+    const dir = folderWith(archived.map((e) => JSON.stringify(e)));
+    const joined = CA.statisticsQueue(dir, { tasks, changelog: kept }, { from: T0 });
+    expect(joined.archive).toMatchObject({ covered: true, broken: 0, error: null });
+    const rft = ES.flowStatistics(joined.queue, [], window).rightFirstTime;
+    expect(rft.interventions_known).toBe(2);
+    expect(rft.interventions).toBe(1);
+    expect(rft.right).toBe(1);
+    expect(rft.misses).toEqual([expect.objectContaining({ id: 'B', reopened: true })]);
+  });
+
+  it('the owner action times and "touched by the owner" read the archived entries too', () => {
+    const dir = folderWith(archived.map((e) => JSON.stringify(e)));
+    const q = CA.statisticsQueue(dir, { tasks, changelog: kept }, { from: T0 }).queue;
+    expect(ES.ownerActionTimes(q)).toEqual([Date.parse(at(3 * DAY))]);
+    expect(ES.ownerTouched(tasks[0], q)).toBe(true);
+    expect(ES.ownerTouched(tasks[0], { tasks, changelog: kept })).toBe(false);
+  });
+
+  it('a broken archive line is counted and skipped; the rest still counts', () => {
+    const dir = folderWith([JSON.stringify(archived[0]), '{"by":"owner", broken', ...archived.slice(1).map((e) => JSON.stringify(e))]);
+    const joined = CA.statisticsQueue(dir, { tasks, changelog: kept }, { from: T0 });
+    expect(joined.archive.broken).toBe(1);
+    expect(ES.flowStatistics(joined.queue, [], window).rightFirstTime.interventions).toBe(1);
+  });
+});

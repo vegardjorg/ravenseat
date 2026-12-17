@@ -9,10 +9,12 @@
 //
 //   - top: the trend of the cost per merged change (this week against the week before), "waiting on you" (median
 //     answer time, open owner questions now and the oldest wait), the quota (the 7-day percentage against the time gone
-//     of the quota week, else the daily quota), and whether the queue grew in both of the last two weeks;
+//     of the quota week, else the daily quota, with the 5-hour window beside it), and whether the queue grew in both of
+//     the last two weeks;
 //   - cost: the token mix per day as USD per kind (input, output, cache read, cache write), the cost per phase (build,
 //     review, fix round) per class from the tasks' measured cost.phases, the cache expiries per day (and their USD when
-//     the rows carry cache_expiry_usd), the five most expensive tasks, and one context point per track against the cap;
+//     the rows carry cache_expiry_usd), the five most expensive tasks, one context point per track against the cap,
+//     and the orchestrator's own cost (costMeasures.orchestratorSplit; the token mix and expiries are subagents only);
 //   - machine: per day the fills and starts the load guard limited or stopped, the lowest free memory, the gate queue
 //     wait p50/p95, and the gate time p50 against how many tracks ran at the same time (1, 2, 3, 4+);
 //   - quality: the gate health (lib/gateHealth.js) and the finding log per source and severity, with how many deferred
@@ -106,12 +108,38 @@ function weekQuota(observed, now = Date.now()) {
     resets_at: new Date(resets * 1000).toISOString(),
     reading_at: observed.time ?? null,
     warn: pace != null && elapsed >= QUOTA_MIN_ELAPSED_PCT && pace > 100,
+    // ST-DATA-1: the 5-hour window next to the 7-day one.
+    five_hour: fiveHourQuota(observed, now),
+  };
+}
+
+/**
+ * ST-DATA-1: the 5-hour window from rate-limits.json (lib/rateLimits.js observedWindow, the same age and reset rules
+ * as the 7-day calibration). state: 'ok' (used_pct, resets_at, age_min), 'empty' (no reading: `line` null, the board
+ * shows no line), 'too-few' (the reading is too old or from a window that has reset) or 'error' (the reading cannot
+ * be read: no percentage or no valid time). `line` is the text the quota tile shows.
+ */
+function fiveHourQuota(observed, now = Date.now()) {
+  const w = observed?.five_hour;
+  if (!w || typeof w !== 'object') return { state: 'empty', line: null };
+  if (num(w.used_percentage) == null || !Number.isFinite(Date.parse(observed.time ?? ''))) {
+    return { state: 'error', line: '5-hour window: the saved reading cannot be read (no percentage or no valid time).' };
+  }
+  const r = require('./rateLimits.js').observedWindow(observed, 'five_hour', { now });
+  if (r.error) return { state: 'too-few', line: `5-hour window: no fresh reading (${r.error}).` };
+  const used = round(Number(r.percent), 1);
+  return {
+    state: 'ok',
+    used_pct: used,
+    resets_at: r.resets_at != null ? new Date(r.resets_at * 1000).toISOString() : null,
+    age_min: r.age_min,
+    line: `5-hour window ${used} %`,
   };
 }
 
 /** The top row's own figures (the rest come from queueStatistics and the flow figures). */
-function topFigures({ queue, events, inOutPerDay, responseTime, observed, now }) {
-  const per = (from, to) => CE.perMergedChange({ queue, events, from, to });
+function topFigures({ queue, costQueue = null, events, inOutPerDay, responseTime, observed, now }) {
+  const per = (from, to) => CE.perMergedChange({ queue: costQueue ?? queue, events, from, to });
   const thisWeek = per(now - WEEK_MS, now + 1);
   const lastWeek = per(now - 2 * WEEK_MS, now - WEEK_MS);
   const open = openQuestions(queue);
@@ -132,6 +160,8 @@ function topFigures({ queue, events, inOutPerDay, responseTime, observed, now })
       warn: (responseTime?.median ?? 0) > WAIT_WARN_MEDIAN_MIN || (oldestMin ?? 0) > WAIT_WARN_OLDEST_MIN,
     },
     quota: weekQuota(observed, now),
+    // ST-DATA-1: the 5-hour window on its own too, so the tile shows it when there is no 7-day reading.
+    fiveHour: fiveHourQuota(observed, now),
     // The queue grew in both of the last two weeks (the in-versus-out tile turns warn only then).
     growing: days.length >= 14 && net(days.slice(-14, -7)) > 0 && net(days.slice(-7)) > 0,
   };
@@ -302,7 +332,8 @@ function machineSection({ queue, gateRows, loadRows, days, tz, now }) {
 
 /** Section C: gate health and the finding log. */
 function qualitySection({ gateRows, findings, from, tasks = [], now = Date.now() }) {
-  const h = GH.gateHealth(gateRows ?? []);
+  // ST-DATA-1: the gate rows of the window only (it read every row ever logged before).
+  const h = GH.gateHealth((gateRows ?? []).filter((r) => Date.parse(r?.time ?? '') >= from));
   const sources = new Map();
   let deferred = 0;
   let deferredFixed = 0;
@@ -331,6 +362,9 @@ function qualitySection({ gateRows, findings, from, tasks = [], now = Date.now()
       })),
       neverRed: h.neverRed.map((c) => c.command),
       flaky: h.commands.filter((c) => c.flaky > 0).length,
+      // The files named flaky without a flaky command, and the gate layer counts (runs and acts outside a run).
+      flakyFiles: h.flakyFiles,
+      layers: h.layers,
     },
     findings: {
       sources: [...sources.values()].sort((a, b) => b.H + b.M + b.L - (a.H + a.M + a.L) || a.source.localeCompare(b.source)),
@@ -351,10 +385,14 @@ function qualitySection({ gateRows, findings, from, tasks = [], now = Date.now()
  */
 function slimGateRow(r) {
   if (r?.event === 'flakyGate') return { time: r.time, event: r.event, source: r.source ?? null, commands: r.commands ?? [] };
+  // ST-DATA-1: a gate layer's act outside a run (lib/timeLogRows.js gateLayerRow), for gateHealth's layer counts.
+  if (r?.event === 'gateLayer') return { time: r.time, event: r.event, layer: r.layer ?? null, source: r.source ?? null };
   const out = { time: r.time, event: 'gate', gates: r.gates ?? [], failed: r.failed ?? [], duration_s: r.duration_s };
   // sha: the commit the run checked, so "Gates run twice" (CI-1) finds the merge step's quick gates on a merge commit.
   // reused: a gate result reuse mark, so the catch report (lib/findingStats.js) counts those runs apart.
-  for (const k of ['durations', 'wait_sec', 'min_free_memory_pct', 'start_free_memory_pct', 'flaky', 'timed_out', 'sha', 'reused'])
+  // flaky_files, layers, clean (ST-DATA-1): gateHealth's flaky files, layer counts and red-then-green pairing read them;
+  // kind: gateReuse (lib/gateReuse.js) counts per kind and skips a row without one.
+  for (const k of ['durations', 'wait_sec', 'min_free_memory_pct', 'start_free_memory_pct', 'flaky', 'timed_out', 'sha', 'reused', 'flaky_files', 'layers', 'clean', 'kind'])
     if (r[k] != null) out[k] = r[k];
   return out;
 }
@@ -657,6 +695,22 @@ function efficiencySection({ queue, eventRows, events, now, efficiency = {} }) {
 }
 
 /**
+ * ST-DATA-1: the orchestrator's own cost over the tab's window: the whole lib/costMeasures.js orchestratorSplit answer
+ * (by kind, pulse turns and USD, share, per merged task) with a `state`: 'ok', 'empty' (no orchestrator session with
+ * usage columns in the window) or 'error' ({ state, error } only). The board names the token and waiting charts
+ * "subagents only" next to it.
+ */
+function orchestratorCost({ queue, rows, events, from, to }) {
+  try {
+    const merged = CE.perMergedChange({ queue, events, from, to }).merged;
+    const split = CM.orchestratorSplit({ rows: rows ?? [], events, from, to, merged });
+    return { ...split, state: split.sessions ? 'ok' : 'empty' };
+  } catch (e) {
+    return { state: 'error', error: String(e?.message ?? e) };
+  }
+}
+
+/**
  * All sections for the board.
  * @param {{ queue: object, rows: object[], eventRows?: object[], gateRows?: object[], loadRows?: object[],
  *   findings?: object[], observed?: object|null, cap?: number, statistics: object, now?: number, tz?: string,
@@ -664,15 +718,22 @@ function efficiencySection({ queue, eventRows, events, now, efficiency = {} }) {
  *   agentsBySession?: Map<string, Set<string>>|((ids: string[]) => Map<string, Set<string>>) } }} input
  *   `statistics` is queueStatistics.statistics' answer (inOutPerDay and responseTime are read from it); `eventRows`
  *   are the time log's flow and session rows for the Efficiency block (default `rows`); `efficiency` its other inputs
- *   (the plan register for the findings' causes, the reviewer types, the reverted merge commits, the subagents per session)
+ *   (the plan register for the findings' causes, the reviewer types, the reverted merge commits, the subagents per session).
+ *   `costQueue` (ST-DATA-1): the queue for the cost figures (lib/costMeasures.js measuredQueue), default `queue`;
+ *   `cost.orchestrator` is orchestratorCost over the session rows in `eventRows`
  */
-function sections({ queue, rows, eventRows = null, gateRows = [], loadRows = [], findings = [], observed = null, cap = S.CONTEXT_CAP, statistics, plans = null, efficiency = {}, now = Date.now(), tz = TK.TZ }) {
+function sections({ queue, costQueue = null, rows, eventRows = null, gateRows = [], loadRows = [], findings = [], observed = null, cap = S.CONTEXT_CAP, statistics, plans = null, efficiency = {}, now = Date.now(), tz = TK.TZ }) {
   const days = S.daysBackward(now, S.WINDOW_DAYS, tz);
   const events = TK.usageEvents(rows ?? [], tz);
+  // ST-DATA-1: the cost figures read the measured queue (lib/costMeasures.js measuredQueue), the rest the whole queue.
+  const cq = costQueue ?? queue;
   return {
-    efficiency: efficiencySection({ queue, eventRows: eventRows ?? rows, events, now, efficiency }),
-    top: topFigures({ queue, events, inOutPerDay: statistics?.inOutPerDay, responseTime: statistics?.keyFigures?.responseTime, observed, now }),
-    cost: costSection({ queue, rows, events, days, cap, tz, now }),
+    efficiency: efficiencySection({ queue: cq, eventRows: eventRows ?? rows, events, now, efficiency }),
+    top: topFigures({ queue, costQueue: cq, events, inOutPerDay: statistics?.inOutPerDay, responseTime: statistics?.keyFigures?.responseTime, observed, now }),
+    cost: {
+      ...costSection({ queue: cq, rows, events, days, cap, tz, now }),
+      orchestrator: orchestratorCost({ queue: cq, rows: eventRows ?? rows, events, from: now - S.WINDOW_DAYS * DAY_MS, to: now + 1 }),
+    },
     machine: machineSection({ queue, gateRows, loadRows, days, tz, now }),
     quality: qualitySection({ gateRows, findings, from: now - S.WINDOW_DAYS * DAY_MS, tasks: queue?.tasks ?? [], now }),
     // PG-6 (lib/planPostCheck.js): the built plans against their estimates. Only when the caller passes the register
@@ -688,6 +749,8 @@ module.exports = {
   compactWindow,
   openQuestions,
   weekQuota,
+  fiveHourQuota,
+  orchestratorCost,
   runningAt,
   slimGateRow,
   sections,
