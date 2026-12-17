@@ -53,6 +53,9 @@ At most the budget in your prompt (about 800 characters when it names none). Fir
 `FINDING <code> <H|M|L> <mark> <class> @ <file:line|-> | <one sentence>`
 (code H1, M1, L1 ...; mark: H fix-round, M fix-round or mechanical, L defer or before-merge.
 Classes: unchecked-error, access-control, injection, secret-leak, contract-drift, null-undefined, concurrency-order, migration-schema, config-env, dependency-build, time-zone, data-loss, test-weakening, ui-state, duplication, scope-drift, other (or -).)
+Example: FINDING M1 M fix-round contract-drift @ src/a.js:12 | The handler drops the error; return it.
+A plain line: no bold, no list number, one line number (not a range), no backticks around the path.
+The FINDINGS counts are the number of FINDING lines per severity, LOW `defer` lines included.
 
 The sentence gives the problem and the fix. HIGH means it breaks the task or exposes data or a
 secret. MEDIUM is a real bug a user can hit. LOW is one sentence. With no findings, the first line and the two Door and Blast radius lines are enough (only
