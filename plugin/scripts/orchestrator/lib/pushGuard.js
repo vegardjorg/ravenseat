@@ -1733,7 +1733,8 @@ function assess(command, context = {}) {
   const read = SC.commandList(command, 0, readOpts);
   const unread = [...read.unsure];
   // A queue agent's `ravenseat add` is judged by the branch where it runs: a line that moves or repoints it first is not that branch.
-  let moved = /\bQUEUE_[A-Z_]+\s*=/.test(command);  if (guarded && read.commands.some((c) => SC.queueCall(c.t, c.i0))) {
+  let moved = /\bQUEUE_[A-Z_]+\s*=/.test(command);
+  if (guarded && read.commands.some((c) => SC.queueCall(c.t, c.i0))) {
     const hidden = queueCallUnread(command);
     if (hidden)
       findings.push({

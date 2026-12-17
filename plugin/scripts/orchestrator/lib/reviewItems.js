@@ -204,7 +204,11 @@ function mergeItems(existing, parsed, { now } = {}) {
     // (highsClosed) sees that round's H: still open, it stops. Closed as fixed, the repeat says the fix did not hold:
     // the item opens again (the old close kept in `reopened`), so the merge stops. Closed by a judgement (rejected,
     // placed in a task or batch), the decision stands.
-    const joined = sameFinding(items, p);
+    // A closed item (rejected, fixed, placed) is never raised after the fact: its close was decided on the lower
+    // severity, and a joined H would count as closed in the merge gate unseen. A higher finding on it is its own open
+    // item instead (AUD-B6-1 review, tests#1 L2); an equal or lower one still joins.
+    const near = sameFinding(items, p);
+    const joined = near && near.status !== 'open' && severityRank(p.severity) > severityRank(near.severity) ? null : near;
     const repeat = joined ? null : repeatedFinding(items, p);
     const same = joined ?? repeat;
     if (same) {

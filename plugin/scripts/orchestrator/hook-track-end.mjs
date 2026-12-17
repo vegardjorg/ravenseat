@@ -67,7 +67,8 @@ function ownCommits(track) {
   if (!queue) return null;
   // AUD-B5-2: a fix round's mission names "X-r2"; rounds: true finds X. The round's own start is the current attempt's
   // base_sha (the branch tip when the round began), so round-1 commits do not count for round 2.
-  const o = HQ.taskOf(queue, track, { rounds: true });
+  // The exact id wins: a real id ending in -r<N> (SEC-R1) is never read as a round of another task (SEC).
+  const o = HQ.taskOf(queue, track) ?? HQ.taskOf(queue, track, { rounds: true });
   const branch = o?.branch ?? (o ? `${k.branchPrefix ?? 'queue/'}${o.id}` : null);
   const start = require('./lib/logic/attempt.js').current(o)?.base_sha ?? o?.head_start;
   const base = k.baseBranch;

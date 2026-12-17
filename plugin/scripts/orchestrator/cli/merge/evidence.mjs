@@ -394,7 +394,7 @@ const trackGatesMemo = new Map();
 
 /** The config a plan reads, as one string for a memo key: the gate lists, the protected paths, the receive checks, the base. */
 function planConfigKey() {
-  return JSON.stringify([CONFIG.gates ?? null, CONFIG.protectedPaths ?? null, CONFIG.receiveChecks ?? null, BASE ?? null]);
+  return JSON.stringify([CONFIG.gates ?? null, CONFIG.protectedPaths ?? null, CONFIG.migrations ?? null, CONFIG.receiveChecks ?? null, BASE ?? null]);
 }
 
 /**
@@ -411,7 +411,8 @@ export function trackGates(o, { tip }) {
   // The full ref, never the bare name: a tag named like the base would win over the branch (KS-S26, review gap#3 L1).
   const out = tip ? git(['diff', '--name-only', '--no-renames', `refs/heads/${BASE}...${tip}`]) : null;
   const files = out == null ? null : out.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
-  const pick = GC.gatesForTask(o, files, { gates: CONFIG.gates, protectedPaths: CONFIG.protectedPaths });
+  // FINDINGS-PARSE-1 (AUD-B1-5 low a): the project's own migrations.folder raises a migration file to D+ as well.
+  const pick = GC.gatesForTask(o, files, { gates: CONFIG.gates, protectedPaths: CONFIG.protectedPaths, migrations: CONFIG.migrations });
   trackGatesMemo.set(key, pick);
   return pick;
 }

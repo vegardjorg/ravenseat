@@ -197,6 +197,7 @@ const HJ = require('../../../../plugin/scripts/orchestrator/lib/queueHandover.js
   readHandover: (folder: string, now?: Date) => { data: HData; updatedMs: number; pruned: number } | null;
   writeHandover: (folder: string, d: HData) => void;
   handoverJsonCommand: (args: string[], o: Record<string, unknown>) => boolean;
+  handoverBlock: (o: Record<string, unknown>) => string;
 };
 
 describe('queueHandover: handover.json (HANDOVER-PRUNE-1)', () => {
@@ -256,6 +257,27 @@ describe('queueHandover: handover.json (HANDOVER-PRUNE-1)', () => {
     expect(r.pruned).toBe(1);
     expect(r.data.rules).toEqual([{ date: '2020-01-01', text: 'old rule stays' }]);
     expect(r.data.notes.map((n) => n.text)).toEqual(['today still', 'no until']);
+  });
+
+  it('a hand-edited DD.MM until counts from the note date, so it expires once past (not next year)', () => {
+    const raw = { notes: [{ date: '2026-12-01', text: 'past', until: '20.12' }, { date: '2026-12-15', text: 'next year', until: '05.01' }] };
+    const after = HJ.normalizeHandover(raw, new Date(2026, 11, 21, 9, 0));
+    expect(after.data.notes.map((n) => n.text)).toEqual(['next year']);
+    expect(after.pruned).toBe(1);
+    // A note with no date (or a future one) still reads from today.
+    expect(HJ.normalizeHandover({ notes: [{ text: 'undated', until: '20.12' }] }, new Date(2026, 11, 21)).data.notes).toHaveLength(1);
+  });
+
+  it('the questions line cuts 30 long ids to "+N more (decide)" within 160; a tiny block is cut hard', () => {
+    const ids = Array.from({ length: 30 }, (_, i) => `QUESTION-WITH-A-LONG-ID-${String(i).padStart(2, '0')}`);
+    const round = { active: [], merge: null, questions: ids, unpushed: 0 };
+    const block = HJ.handoverBlock({ data: null, round, now: NOW.getTime() });
+    const q = block.split('\n').find((l) => l.includes('Open owner questions')) as string;
+    expect(q).toMatch(/^ {2}Open owner questions \(30\): QUESTION-WITH-A-LONG-ID-00, .*\+\d+ more \(ravenseat decide\)$/);
+    expect(q.length - '  Open owner questions (30): '.length).toBeLessThanOrEqual(160);
+    const tiny = HJ.handoverBlock({ data: null, round, now: NOW.getTime(), max: 220 });
+    expect(tiny.length).toBeLessThanOrEqual(220);
+    expect(tiny.endsWith('…')).toBe(true);
   });
 
   it('migrateNote: "Owner instructions to remember" bullets become rules, "Important" ones notes, the rest goes to the archive', () => {
@@ -383,6 +405,26 @@ describe('queueHandover: handover.json (HANDOVER-PRUNE-1)', () => {
       writeFileSync(join(folder, 'handover-ongoing.md'), '## Owner instructions to remember\n- push only on «push»\n');
       run('migrate');
       expect((JSON.parse(readFileSync(join(folder, 'handover.json'), 'utf8')) as HData).rules).toHaveLength(2);
+    });
+
+    it('migrate on the retired stub adds nothing to the archive; over the soft cap it says what to drop', () => {
+      const bullets = Array.from({ length: HJ.RULES_CAP + 1 }, (_, i) => `- rule ${i}`).join('\n');
+      writeFileSync(join(folder, 'handover-ongoing.md'), `# Note\n\n## Owner instructions to remember\n${bullets}\n`);
+      expect(run('migrate').out).toMatch(/Over the soft cap: 13 rules \(soft cap 12\)\. Drop the old ones \(ravenseat handover show, then drop <n>\)/);
+      const archive = join(folder, 'handover-archive', '2026-10.md');
+      const once = readFileSync(archive, 'utf8');
+      const again = run('migrate');
+      expect(again.out).toMatch(/already retired/);
+      expect(readFileSync(archive, 'utf8')).toBe(once);
+      expect((JSON.parse(readFileSync(join(folder, 'handover.json'), 'utf8')) as HData).rules).toHaveLength(HJ.RULES_CAP + 1);
+    });
+
+    it('drop with no number or a word, and --until with no value, are refused and change nothing', () => {
+      run('rule', 'keep');
+      expect(() => run('drop')).toThrow(/No item undefined: there are 1/);
+      expect(() => run('drop', 'two')).toThrow(/No item two/);
+      expect(() => run('note', 'x', '--until')).toThrow(/--until needs a date/);
+      expect((JSON.parse(readFileSync(join(folder, 'handover.json'), 'utf8')) as HData).rules).toHaveLength(1);
     });
   });
 });

@@ -472,7 +472,10 @@ describe('(1B-g) fill ends an expired park with the claim check too (focus.js re
     readers();
     const T = NOW + 5 * 60_000;
     const q = queueWith([review('R', { parked: { by: 'owner', at: ago(30), to: new Date(T).toISOString() } }), holder()]);
-    expect(F.reclaimReady(q, T + 60_000)).toEqual([]);
+    // AUD-B6-2: the sink names the reclaim wait, so the pulse step counts it as a change (step.changed).
+    const sink = { changed: [] as { id: string; kind: string }[] };
+    expect(F.reclaimReady(q, T + 60_000, sink)).toEqual([]);
+    expect(sink.changed).toEqual([{ id: 'R', kind: 'reclaim-wait' }]);
     expect(byId(q, 'R').parked).toMatchObject({ by: 'owner', to_was: new Date(T).toISOString(), reclaim: { with: 'B' } });
     expect(byId(q, 'R').parked.to).toBeUndefined();
     expect(C.effectiveClaims(byId(q, 'R'), { now: T + 60_000 })).toEqual([]);
@@ -485,8 +488,10 @@ describe('(1B-g) fill ends an expired park with the claim check too (focus.js re
   it('free files: the expired park ends as before', () => {
     readers();
     const q = queueWith([review('R', { parked: { by: 'owner', at: ago(30), to: ago(1) } }), waiter()]);
-    F.reclaimReady(q, NOW);
+    const sink = { changed: [] as { id: string; kind: string }[] };
+    F.reclaimReady(q, NOW, sink);
     expect(byId(q, 'R').parked).toBeUndefined();
+    expect(sink.changed).toEqual([{ id: 'R', kind: 'expired' }]);
   });
 });
 

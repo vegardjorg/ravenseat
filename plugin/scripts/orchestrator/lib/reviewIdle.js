@@ -137,6 +137,8 @@ function reviewIdleItems(queue, { now = Date.now(), idleMin = 60, cli = 'ravense
   return out;
 }
 
+// Deliberately local (AUD-B6-2 review): the same one-line reader lives in several modules (reviewHold, autoUnblock,
+// conflicts ...); none exports it, and a shared time module is a refactor of its own, not this module's job.
 const msOf = (t) => (typeof t === 'number' ? t : Date.parse(t ?? ''));
 
 /**

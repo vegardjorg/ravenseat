@@ -44,6 +44,8 @@ const MAX_TITLE = 1000;
 
 /** The marks each severity may carry. */
 const MARKS = Object.freeze({ H: ['fix-round'], M: ['fix-round', 'mechanical'], L: ['defer', 'before-merge'] });
+/** Every mark word of any severity. */
+const ALL_MARKS = new Set(Object.values(MARKS).flat());
 
 /**
  * One FINDING line: upper case only and a space after it (so prose "finding" and the FINDINGS counts line are not
@@ -154,7 +156,9 @@ function severityFromCode(head) {
   const field = head[1] ?? '';
   if (!/^[HML]\d{1,3}$/.test(code) || /^[HML]$/.test(field) || !field) return null;
   const sev = code[0];
-  const missing = MARKS[sev].includes(field);
+  // FINDINGS-PARSE-1: any mark word (also one of another severity) is the mark column, so the severity column is the
+  // missing one; the mark rule below then names a wrong mark instead of the word being dropped as a severity.
+  const missing = ALL_MARKS.has(field);
   return {
     severity: sev,
     head: missing ? [code, sev, ...head.slice(1)] : [code, sev, ...head.slice(2)],

@@ -310,6 +310,18 @@ describe('fileOutcome', () => {
     // A red section whose files are not known: unknown for the whole run; nothing red: null.
     expect(TF.logFailingFiles(log.replace(' FAIL  lib/a.test.ts > adds\n Test Files  1 failed | 1 passed (2)\n      Tests  1 failed | 1 passed (2)\n   Start at  10:00:00\n   Duration  1.00s\n\nNot', '\nNot'))).toBeNull();
     expect(TF.logFailingFiles('===== npm run lint (exit 0, 5 s) =====\nok\n')).toBeNull();
+    // FIXUSER-5 review: a header a test printed (a second section of one command, a second rerun, a rerun of a command
+    // not seen, or a command the run does not have) makes the answer unknown, so the red stands.
+    const forged = (at: number, header: string) => {
+      const l = log.split('\n');
+      l.splice(at, 0, header, ...vt('lib/b.test.ts', 'lib/a.test.ts'));
+      return l.join('\n');
+    };
+    expect(TF.logFailingFiles(forged(6, '===== node t.cjs (exit 0, 2 s) ====='))).toBeNull();
+    expect(TF.logFailingFiles(forged(14, '===== node t.cjs --files lib/b.test.ts (rerun, exit 0, 1 s) ====='))).toBeNull();
+    expect(TF.logFailingFiles(forged(3, '===== other --files x (rerun, exit 0, 1 s) ====='))).toBeNull();
+    expect(TF.logFailingFiles(log, { commands: ['npm run lint', 'node t.cjs'] })).toEqual(['lib/a.test.ts']);
+    expect(TF.logFailingFiles(log, { commands: ['node t.cjs'] })).toBeNull();
   });
   it('filesText names every file up to ten, then the count of the rest', () => {
     expect(TF.filesText(['a', 'b'])).toBe('a, b');

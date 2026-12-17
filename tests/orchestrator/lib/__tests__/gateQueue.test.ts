@@ -1222,6 +1222,18 @@ describe('FIXUSER-4 (FR-72): a receive supersedes its task own queued run', () =
     expect(line).toContain('neither green nor red (exit 3)');
   });
 
+  it('two clones with one name: only the waiter with the same root key is marked (an older ticket without one still is)', () => {
+    const root = rootDir();
+    const twin = ticket(root, { pid: 7, track: 'A', class: 'track', root_key: 'clone-2' });
+    const mine = ticket(root, { pid: 8, track: 'A', class: 'track', root_key: 'clone-1' });
+    const legacy = ticket(root, { pid: 9, track: 'A', class: 'track' });
+    const marked = GQ.supersedeTrackWaiters(root, { project: 'demo', rootKey: 'clone-1', track: 'A', by: 99 }, { alive });
+    expect(marked.map((t: { pid: number }) => t.pid).sort()).toEqual([8, 9]);
+    expect(GQ.supersededBy(twin)).toBeNull();
+    expect(GQ.supersededBy(mine)).toMatchObject({ by: 99 });
+    expect(GQ.supersededBy(legacy)).toMatchObject({ by: 99 });
+  });
+
   it('a dead waiter or a missing line marks nothing', () => {
     const root = rootDir();
     expect(GQ.supersedeTrackWaiters(root, { project: 'demo', track: 'A', by: 1 })).toEqual([]);
@@ -1249,6 +1261,22 @@ describe('FIXUSER-4 (FR-41): the detached run of a recording track gate', () => 
     expect(a.out).toBe(a.mark.replace(/\.json$/, '.out'));
     expect(GQ.runFiles('/r', { project: '/p2', track: 'A', sha: 'a'.repeat(40) }).mark).not.toBe(a.mark);
     expect(GQ.runFiles('/r', { project: '/p1', track: 'A', sha: 'b'.repeat(40) }).mark).not.toBe(a.mark);
+    // The scope (--cwd, --class, track range) is in the key; an empty scope keeps the old key.
+    expect(GQ.runFiles('/r', { project: '/p1', track: 'A', sha: 'a'.repeat(40), scope: '' }).mark).toBe(a.mark);
+    const wt = GQ.runFiles('/r', { project: '/p1', track: 'A', sha: 'a'.repeat(40), scope: '/wt\u0000K\u0000\u0000' });
+    expect(wt.mark).not.toBe(a.mark);
+    expect(GQ.runFiles('/r', { project: '/p1', track: 'A', sha: 'a'.repeat(40), scope: '/wt\u0000D\u0000\u0000' }).mark).not.toBe(wt.mark);
+  });
+
+  it('the worker output is opened truncated: an old file is replaced, never appended', () => {
+    const dir = rootDir();
+    fs.mkdirSync(dir, { recursive: true });
+    const file = path.join(dir, 'x.out');
+    fs.writeFileSync(file, 'old');
+    const fd = GQ.openRunOutput(file);
+    fs.writeSync(fd, 'new');
+    fs.closeSync(fd);
+    expect(fs.readFileSync(file, 'utf8')).toBe('new');
   });
 
   it('a live run is followed; its end comes from the exit file, even when it ended before its mark was written', () => {
