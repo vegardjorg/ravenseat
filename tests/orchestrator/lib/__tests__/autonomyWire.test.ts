@@ -281,7 +281,7 @@ describe('autoWireStep (the done step of merge)', () => {
     ctx.log = (l: string) => lines.push(l);
     const r = WA.autoWireStep(ctx);
     expect(r.kind).toBe('refused');
-    expect(s.calls.some((c) => c === `copy: ls-files -- ${SAFE}`)).toBe(true);
+    expect(s.calls.some((c) => c === `copy: ls-files -z -- ${SAFE}`)).toBe(true);
     expect(s.calls.some((c) => c.startsWith('copy: commit'))).toBe(false);
     expect(s.ff).toEqual([]);
     expect(s.removed).toBe(1);

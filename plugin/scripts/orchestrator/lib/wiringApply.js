@@ -561,7 +561,7 @@ function autoWireStep(c) {
       const tracked = new Map();
       const isTracked = (file) => {
         if (!tracked.has(file)) {
-          const t = git(['ls-files', '--', file], { cwd: dir });
+          const t = git(['ls-files', '-z', '--', file], { cwd: dir });
           tracked.set(file, t.code === 0 && Boolean(t.out));
         }
         return tracked.get(file);
