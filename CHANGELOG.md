@@ -17,6 +17,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - The advanced setting `approvals.protectedGrantDialog` (on by default) lets a protected-file grant pass on your quoted chat yes when off, and the dialog it keeps when on now names that setting.
 - Under autonomy safe or full, the pulse merges one clean ready-to-merge task by itself (green proof on its tip, no open review or wiring item, no merge hold) instead of waking you to type the merge; `ravenseat autonomy` counts these merges.
 - Under autonomy safe or full, the pulse prepares the fix round of a task back from a park with a conflict (budget left, a free slot, no hard conflict) and wakes the session once with a START REENTRY FIX line; a prepared round no agent takes goes back to waiting after its reservation time.
+- `ravenseat tidy --scratch` lists the scratch folders of tasks done or cancelled over 7 days ago with sizes and removes them with `--apply`; `ravenseat tidy --idle-agents` does the same for clean agent worktrees idle for 48 h.
 
 ### Fixed
 - `resolve --by owner --owner-said "..."` keeps the owner's line on the answer, and an unquoted word that is no question id is refused with the flag it belonged to.

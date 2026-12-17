@@ -1075,6 +1075,232 @@ function tidyWorktree(target, o) {
   return { ...out, status: 'removed', reason: 'removed' };
 }
 
+/**
+ * TIDY-SCRATCH-1 (17.12 disk report, owner-approved rule): `ravenseat tidy --scratch` removes old per-task scratch entries.
+ * Only entries the queue recorded for a task: inside that task's own recorded scratchpad root (task.scratchpad, the root
+ * prepare-track gets), the names <id>/, <id>-r<N>/, rev-<id>/ (folders) and prompt-<id>.md, prompt-<id>-r<N>.md,
+ * fix-<id>-r<N>.md (files). Never the root itself (other tasks share it), never a name another known task id owns
+ * better (the longest matching id wins: prompt-KS-S3-1.md is KS-S3-1's, not KS-S3's), never a link, never an entry of a
+ * task with any open record, and only when the task is done or cancelled since more than SCRATCH_MIN_AGE_DAYS: the
+ * latest of queue.terminal_since[id], o.done and o.archived_at (no known time keeps it).
+ */
+const SCRATCH_MIN_AGE_DAYS = 7;
+const DAY_MS = 24 * 3600e3;
+const SAFE_ID = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
+const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+/** The entries one task id owns in its scratchpad root: [pattern, 'folder' | 'file']. */
+function scratchPatterns(id) {
+  const e = escapeRe(id);
+  return [
+    [new RegExp(`^${e}$`), 'folder'],
+    [new RegExp(`^${e}-r\\d+$`), 'folder'],
+    [new RegExp(`^rev-${e}$`), 'folder'],
+    [new RegExp(`^prompt-${e}(-r\\d+)?\\.md$`), 'file'],
+    [new RegExp(`^fix-${e}-r\\d+\\.md$`), 'file'],
+  ];
+}
+
+/** When a finished task finished (ms), the latest time the queue knows, or null when none is known. */
+function finishedAtMs(o, terminalSince = {}) {
+  const id = String(o?.id);
+  const times = [terminalSince?.[id], o?.status === 'done' ? o.done : null, o?.archived_at].map((t) => Date.parse(t ?? '')).filter(Number.isFinite);
+  return times.length ? Math.max(...times) : null;
+}
+
+/**
+ * The scratch entries tidy --scratch would remove (read only). o: { tasks (the queue with its archive), terminalSince
+ * (queue.terminal_since), now, minAgeDays = 7, sizes = true }. Returns [{ task, status, finishedAt, root, path, name,
+ * kind, bytes, capped }].
+ */
+function scratchCandidates({ tasks = [], terminalSince = {}, now = Date.now(), minAgeDays = SCRATCH_MIN_AGE_DAYS, sizes = true } = {}) {
+  const byId = new Map();
+  const open = new Set();
+  for (const o of Array.isArray(tasks) ? tasks : []) {
+    if (!o || o.id == null) continue;
+    const id = String(o.id);
+    if (!FINISHED.has(o.status)) open.add(id);
+    if (!byId.has(id)) byId.set(id, o);
+  }
+  const ids = [...byId.keys()];
+  const patterns = new Map();
+  const patternsOf = (id) => {
+    if (!patterns.has(id)) patterns.set(id, scratchPatterns(id));
+    return patterns.get(id);
+  };
+  const listing = new Map();
+  const seen = new Set();
+  const out = [];
+  const days = Number.isFinite(Number(minAgeDays)) ? Math.max(0, Number(minAgeDays)) : SCRATCH_MIN_AGE_DAYS;
+  for (const [id, o] of byId) {
+    if (open.has(id) || !FINISHED.has(o.status) || !SAFE_ID.test(id)) continue;
+    if (typeof o.scratchpad !== 'string' || !o.scratchpad.trim()) continue;
+    const at = finishedAtMs(o, terminalSince);
+    if (at == null || now - at <= days * DAY_MS) continue;
+    const root = path.resolve(o.scratchpad.trim());
+    if (path.parse(root).root === root) continue; // a drive root is never a scratchpad root
+    if (!listing.has(root)) {
+      try {
+        listing.set(root, fs.readdirSync(root));
+      } catch {
+        listing.set(root, []); // error-ignored: the root is gone, so nothing of it is left to remove
+      }
+    }
+    const longer = ids.filter((y) => y.length > id.length && y.startsWith(id));
+    for (const name of listing.get(root)) {
+      const hit = patternsOf(id).find(([re]) => re.test(name));
+      if (!hit) continue;
+      if (longer.some((y) => patternsOf(y).some(([re]) => re.test(name)))) continue;
+      const p = path.join(root, name);
+      if (linkType(p) !== hit[1] || seen.has(p.toLowerCase())) continue;
+      seen.add(p.toLowerCase());
+      let size = { bytes: 0, capped: false };
+      if (sizes) {
+        if (hit[1] === 'folder') size = folderSize(p);
+        else {
+          try {
+            size = { bytes: fs.lstatSync(p).size, capped: false };
+          } catch {
+            // error-ignored: a file that vanished counts as 0 B
+          }
+        }
+      }
+      out.push({ task: id, status: o.status, finishedAt: new Date(at).toISOString(), root, path: p, name, kind: hit[1], ...size });
+    }
+  }
+  return out;
+}
+
+/**
+ * Removes the entries scratchCandidates found. A folder goes through removeFolderSafely with no allowed link (any link
+ * inside keeps it, named); a file only while it is still a plain file. Returns { removed: [x], skipped: [{ ...x, reason }] }.
+ */
+function removeScratch(found) {
+  const removed = [];
+  const skipped = [];
+  for (const x of found ?? []) {
+    const t = linkType(x.path);
+    if (t === 'missing') continue;
+    if (t !== x.kind) {
+      skipped.push({ ...x, reason: `is a ${t} now, not a ${x.kind}` });
+      continue;
+    }
+    if (x.kind === 'folder') {
+      const r = removeFolderSafely(x.path, []);
+      if (r.status === 'removed') removed.push(x);
+      else skipped.push({ ...x, reason: r.reason });
+      continue;
+    }
+    try {
+      fs.unlinkSync(x.path);
+      removed.push(x);
+    } catch (e) {
+      skipped.push({ ...x, reason: `could not remove: ${e.code ?? e.message}` });
+    }
+  }
+  return { removed, skipped };
+}
+
+/**
+ * TIDY-SCRATCH-1: idle agent worktrees under <main>/.claude/worktrees/. One goes only when ALL hold: 0 commits beyond
+ * the base (scan's merged: its HEAD is in the base), no uncommitted or untracked change, no active task points at it, no
+ * live agent (no attempt of any task that is not ended names its agent id or its folder, an agent lock only when
+ * canUnlockAgentLock allows it, and no agent transcript changed within the window), not locked by hand, and nothing in
+ * it changed within AGENT_IDLE_HOURS (48). Read only. o: the scan options plus { idleHours = 48, transcriptsDir }.
+ * Returns [{ ...scan worktree, agentId, removable, reason }].
+ */
+const AGENT_IDLE_HOURS = 48;
+const AGENT_FOLDER = /^agent-([0-9a-z]+)$/i;
+
+function agentIdOf(w) {
+  const byLock = agentFromLockReason(w.agentLock);
+  if (byLock) return byLock;
+  const byFolder = AGENT_FOLDER.exec(path.basename(w.path));
+  if (byFolder) return byFolder[1].toLowerCase();
+  const byBranch = /^worktree-agent-([0-9a-z]+)$/i.exec(String(w.branch ?? ''));
+  return byBranch ? byBranch[1].toLowerCase() : null;
+}
+
+/** The task whose attempt is not ended and names this agent or worktree, or null. Any status: an attempt is the fact. */
+function liveAttemptFor({ agentId, wtPath }, tasks) {
+  for (const o of tasks ?? []) {
+    for (const x of Array.isArray(o?.attempts) ? o.attempts : []) {
+      if (!x || x.state === 'ended') continue;
+      const sid = typeof x.session_id === 'string' ? x.session_id.toLowerCase() : '';
+      if (agentId && (sid === agentId || sid === `agent-${agentId}`)) return o.id ?? '?';
+      if (wtPath && typeof o.worktree === 'string' && same(o.worktree, wtPath)) return o.id ?? '?';
+    }
+  }
+  return null;
+}
+
+function idleAgentWorktrees(o) {
+  const hours = Number.isFinite(Number(o.idleHours)) ? Math.max(0, Number(o.idleHours)) : AGENT_IDLE_HOURS;
+  const now = o.now ?? Date.now();
+  const picture = scan({ ...o, sizes: o.sizes ?? false, minAgeHours: hours, unlockAgentLocked: true, agentMinAgeHours: hours, now });
+  const home = path.join(picture.worktrees[0]?.path ?? o.main, '.claude', 'worktrees');
+  let transcripts = null;
+  const transcriptMs = (id) => {
+    if (!transcripts) transcripts = agentTranscriptTimes(o.transcriptsDir === undefined ? defaultTranscriptsDir(o.main) : o.transcriptsDir);
+    return transcripts.get(id) ?? null;
+  };
+  const out = [];
+  for (const w of picture.worktrees) {
+    if (w.isMain || w.missing || !within(w.path, home) || same(w.path, home)) continue;
+    const agentId = agentIdOf(w);
+    let reason = w.reason === 'not merged' ? 'has commits beyond the base' : w.reason;
+    if (!reason) {
+      const live = liveAttemptFor({ agentId, wtPath: w.path }, o.tasks);
+      if (live) reason = `a live agent: an attempt of ${live} has not ended`;
+    }
+    if (!reason && agentId && hours > 0) {
+      const t = transcriptMs(agentId);
+      if (Number.isFinite(t) && now - t < hours * 3600e3) reason = `the agent's transcript changed within ${hours} h (it may still run)`;
+    }
+    if (reason === 'changed recently (below tidy.minAgeHours)') reason = `changed within ${hours} h`;
+    out.push({ ...w, agentId, removable: !reason, reason: reason ?? null });
+  }
+  return out;
+}
+
+/**
+ * Removes the idle agent worktrees idleAgentWorktrees lets go, each through removeWorktreeFolder (the shared links as
+ * links first, any other link keeps it), then git worktree prune and git branch -d of an unprotected branch. Never a raw
+ * git worktree remove. Returns { removed: [{ kind, name }], skipped: [{ kind, name, reason }], stopped }.
+ */
+function removeIdleAgentWorktrees(o) {
+  const list = idleAgentWorktrees({ ...o, sizes: false });
+  const git = gitIn(o.main);
+  const keep = protectedBranches({ base: o.base, production: o.production, exclude: o.exclude, mainBranch: null });
+  const removed = [];
+  const skipped = [];
+  let stopped = null;
+  for (const w of list) {
+    const name = `${w.path}${w.branch ? ` (${w.branch})` : ''}`;
+    if (!w.removable) {
+      skipped.push({ kind: 'agent worktree', name, reason: w.reason });
+      continue;
+    }
+    const r = removeWorktreeFolder(w, { ...o, unlockAgentLocked: true });
+    if (r.status !== 'removed') {
+      skipped.push({ kind: 'agent worktree', name, reason: r.reason });
+      if (r.status === 'error') {
+        stopped = r.reason;
+        break;
+      }
+      continue;
+    }
+    git(['worktree', 'prune']);
+    removed.push({ kind: 'agent worktree', name: w.path });
+    if (w.branch && !keep.has(w.branch)) {
+      const d = git(['branch', '-d', w.branch]);
+      if (d.ok) removed.push({ kind: 'branch', name: w.branch });
+      else skipped.push({ kind: 'branch', name: w.branch, reason: `git branch -d refused: ${d.error.split('\n')[0]}` });
+    }
+  }
+  return { removed, skipped, stopped };
+}
+
 /** The doctor's INFO row text, or null when there is nothing to remove. */
 function doctorText(t, cli = 'ravenseat') {
   if (!t.worktrees && !t.branches) return null;
@@ -1124,4 +1350,10 @@ module.exports = {
   startAutoSweep,
   runAutoSweep,
   doctorText,
+  SCRATCH_MIN_AGE_DAYS,
+  scratchCandidates,
+  removeScratch,
+  AGENT_IDLE_HOURS,
+  idleAgentWorktrees,
+  removeIdleAgentWorktrees,
 };
