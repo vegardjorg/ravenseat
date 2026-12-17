@@ -747,6 +747,36 @@ function commandWordsBeforeIds(text) {
 }
 
 /**
+ * cicd-RV48 (S3-L1): true when every id is named at least once on the line under the command word `name`. The words
+ * that govern an id are the LINE_VERBS words between it and the id before it ("approve T-1, park T-2": park governs
+ * T-2 only); none there: those after it up to the next id ("Q-1: edit, add"); none there either: the nearest one
+ * before it ("approve T-1 and T-2"); else every one on the line. `beforeIdsOnly`: only a word right before an id is a
+ * command word (commandWordsBeforeIds). Pure.
+ */
+function idsUnderVerb(text, ids, name, beforeIdsOnly = false) {
+  const words = String(text ?? '')
+    .split(/[^A-Za-z0-9_-]+/)
+    .map((t) => t.replace(/^-+|-+$/g, ''))
+    .filter(Boolean);
+  const verbAt = words.map((w, i) => {
+    const l = w.toLowerCase();
+    return LINE_VERBS.has(l) && (!beforeIdsOnly || (i + 1 < words.length && ID_TOKEN.test(words[i + 1]))) ? l : null;
+  });
+  const isId = words.map((w) => ID_TOKEN.test(w));
+  const governing = (i) => {
+    const back = [];
+    for (let j = i - 1; j >= 0 && !isId[j]; j -= 1) if (verbAt[j]) back.push(verbAt[j]);
+    if (back.length) return back;
+    const ahead = [];
+    for (let j = i + 1; j < words.length && !isId[j]; j += 1) if (verbAt[j]) ahead.push(verbAt[j]);
+    if (ahead.length) return ahead;
+    for (let j = i - 1; j >= 0; j -= 1) if (verbAt[j]) return [verbAt[j]];
+    return verbAt.filter(Boolean);
+  };
+  return ids.every((id) => words.some((w, i) => w.toLowerCase() === id && governing(i).includes(name)));
+}
+
+/**
  * OWNER-LINE-3 r1 (S-M1): true when the owner line names what the call acts on: every id of the call as a whole word
  * (case-insensitive); a call with no ids needs its command word or one of its positional words (4+ characters, not a
  * number). False when the ids cannot be read. A quoted line about T-1 never passes a call on Q-9.
@@ -762,7 +792,12 @@ function lineNamesCall(text, call) {
   const answers = c.name === 'resolve' && c.ids.length > 0;
   const verbs = answers ? commandWordsBeforeIds(text) : [...tokens].filter((t) => LINE_VERBS.has(t));
   if (verbs.length && !verbs.includes(c.name)) return false;
-  if (c.ids.length) return c.ids.every((id) => tokens.has(id));
+  if (c.ids.length) {
+    if (!c.ids.every((id) => tokens.has(id))) return false;
+    // cicd-RV48 (S3-L1): with command words on the line, each id is paired with the words that govern it
+    // (idsUnderVerb), so "approve T-1, park T-2" never passes park T-1.
+    return !verbs.length || idsUnderVerb(text, c.ids, c.name, answers);
+  }
   if (c.name && tokens.has(c.name)) return true;
   return c.words.some((w) => w.length >= 4 && !/^\d+$/.test(w) && tokens.has(w));
 }
@@ -1715,7 +1750,9 @@ function loopPromptForms() {
     const { prompt } = require('./rescuePulse.js').loopLines({ now: 0, hours: 1, cli: NAMES.CLI_NAME, checklist: MARK('C'), scratch: MARK('S') });
     rescue = escapeRe(prompt)
       .replace(escapeRe(` --scratchpad ${MARK('S')}`), '(?: --scratchpad [^`\\n]+)?')
-      .replace(escapeRe(MARK('C')), '[^\\n]+?')
+      // cicd-RV48 (S4-L1): the checklist slot is the checklist path only (it always ends docs/pulse-checklist.md, no
+      // comma, semicolon, ! or ?, no dot before a space), so owner words such as "x. nei, park T-1." never fit in it.
+      .replace(escapeRe(MARK('C')), '(?:[^\\n,;!?.]|\\.(?!\\s))*?docs/pulse-checklist\\.md')
       .replace(escapeRe('1970-01-01T01:00Z'), '\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}Z');
   } catch {
     rescue = null; // error-ignored: the rescue prompt is then not known as a loop prompt (fail closed)

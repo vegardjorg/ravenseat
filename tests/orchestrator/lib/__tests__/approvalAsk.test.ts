@@ -421,6 +421,12 @@ describe('GRANT-DIALOG-OPT-1: approvals.protectedGrantDialog', () => {
     expect(on?.reason).not.toContain('protectedGrantDialog');
   });
 
+  it('cicd-RV48 (tests#2 L1): off: a folder above an entry of a custom protected-paths list still asks', () => {
+    const command = `${R} edit Q-1 --add-files deploy.d --by owner ${SAID}`;
+    expect(AA.overrideFinding(command, OFF)).toBeNull();
+    expect(AA.overrideFinding(command, { ...OFF, protectedPaths: ['deploy.d/secret.txt'] })?.decision).toBe('ask');
+  });
+
   it('the dialog of a protected grant names the setting and how to turn it off, in one line', () => {
     const reason = AA.overrideFinding(GRANTS[0], BASE)?.reason as string;
     expect(reason).toContain(AA.GRANT_DIALOG_NOTE);
@@ -2040,7 +2046,11 @@ describe('OWNER-LINE-3: a stale or spent owner line gives a deny with text, neve
     });
     it('r3 M1: a loop prompt with owner words after it is no loop prompt (the older line is denied)', () => {
       const rescue = RP.loopLines({ cli: R }).prompt;
+      // cicd-RV48 (S4-L1): owner words in the checklist slot make it no loop prompt either.
+      const inSlot = rescue.replace(/go through .*? in order\./, 'go through x. nei, park T-1. in order.');
+      expect(inSlot).not.toBe(rescue);
       for (const text of [
+        inSlot,
         'run pulse-check --until 18:00, then hold T-1',
         `Run \`${R} pulse-check --agent --until 07:30\`\nhold T-1`,
         `${rescue}\nhold T-1`,
@@ -2113,6 +2123,24 @@ describe('OWNER-LINE-3: a stale or spent owner line gives a deny with text, neve
       // "unblock" is not "block".
       transcript(dir, [owner('unblock T-3', 'u-3')]);
       expect(AA.overrideFinding(`${R} block T-3 --by owner --owner-said "unblock T-3"`, wired(dir))?.decision).toBe('deny');
+    });
+  });
+
+  it('cicd-RV48 S3-L1: each id is paired with the command word that governs it on the line', () => {
+    withDir((dir) => {
+      const two = 'approve T-1, park T-2';
+      transcript(dir, [owner(two, 'u-1')]);
+      expect(AA.overrideFinding(`${R} park T-1 --by owner --owner-said "${two}"`, wired(dir))?.decision).toBe('deny');
+      expect(AA.overrideFinding(`${R} approve T-2 --by owner --owner-said "${two}"`, wired(dir))?.decision).toBe('deny');
+      expect(AA.overrideFinding(`${R} approve T-1 --by owner --owner-said "${two}"`, wired(dir))).toBeNull();
+      expect(AA.overrideFinding(`${R} park T-2 --by owner --owner-said "${two}"`, wired(dir))).toBeNull();
+      // One verb for a list of ids, and verbs after the id, still pass.
+      const list = 'approve T-1 and T-2';
+      transcript(dir, [owner(list, 'u-2')]);
+      expect(AA.overrideFinding(`${R} approve T-2 --by owner --owner-said "${list}"`, wired(dir))).toBeNull();
+      const after = 'ja, gi T-3 filen: edit og park';
+      transcript(dir, [owner(after, 'u-3')]);
+      expect(AA.overrideFinding(`${R} park T-3 --by owner --owner-said "${after}"`, wired(dir))).toBeNull();
     });
   });
 
