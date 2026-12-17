@@ -701,6 +701,62 @@ const teeArgs = ({ outFile, maxMs, gateArgs, program = process.execPath }) => [
   '-e', `(${batchGateTee.toString()})()`, '--', outFile, String(maxMs), path.join(__dirname, 'treeRun.js'), program, ...gateArgs,
 ];
 
+/** GATE-LOGS-TIDY-1: the folder in the data folder the gate logs go to (the one gates.mjs and cleanupSweep use). */
+const GATE_LOG_DIR = 'gate-logs';
+/** A batch gate log's name: merge-batch-gates-<n>.log, or .stdout.log for the tee's copy of gates.mjs's stdout. */
+const BATCH_LOG_NAME = /^merge-batch-gates-\d+(?:\.stdout)?\.log$/;
+
+/**
+ * GATE-LOGS-TIDY-1 (owner 17.12): batch gate logs that earlier versions wrote loose in the data folder go into
+ * gate-logs/. A log already there under the same name is newer (it was written since), so the loose one is removed.
+ * Housekeeping, fail open: never throws. Returns the names moved or removed.
+ * @param {string} folder the data folder
+ * @returns {string[]}
+ */
+function tidyLooseBatchLogs(folder) {
+  const done = [];
+  let names;
+  try {
+    names = fs.readdirSync(folder);
+  } catch {
+    return done; // error-ignored: no data folder, nothing loose
+  }
+  for (const name of names.filter((n) => BATCH_LOG_NAME.test(n))) {
+    const from = path.join(folder, name);
+    const to = path.join(folder, GATE_LOG_DIR, name);
+    try {
+      if (!fs.lstatSync(from).isFile()) continue;
+      fs.mkdirSync(path.dirname(to), { recursive: true });
+      if (fs.existsSync(to)) fs.rmSync(from, { force: true });
+      else fs.renameSync(from, to);
+      done.push(name);
+    } catch {
+      // error-ignored: housekeeping; the next batch tries again
+    }
+  }
+  return done;
+}
+
+/**
+ * GATE-LOGS-TIDY-1: the two files of batch gate run `n` (cli/merge.mjs runBatchGated): the gates.mjs --log file and the
+ * tee's stdout copy, both under <folder>/gate-logs/ (made here), not loose in the data folder. Loose ones from earlier
+ * versions are moved there first (tidyLooseBatchLogs). The names are fixed per run number, so they never pile up, and
+ * the gate-logs keep rule (lib/gateLogKeep.js, run-id names only) leaves them alone.
+ * @param {string} folder the data folder
+ * @param {number} n the gate run's number in this batch (from 1)
+ * @returns {{ logFile: string, outFile: string }}
+ */
+function batchGateLogs(folder, n) {
+  tidyLooseBatchLogs(folder);
+  const dir = path.join(folder, GATE_LOG_DIR);
+  try {
+    fs.mkdirSync(dir, { recursive: true });
+  } catch {
+    // error-ignored: gates.mjs reports a log it cannot write; the verdict does not depend on it
+  }
+  return { logFile: path.join(dir, `merge-batch-gates-${n}.log`), outFile: path.join(dir, `merge-batch-gates-${n}.stdout.log`) };
+}
+
 /**
  * The verdict of one red-files run from its exit code: false green (0), null no verdict (no exit code: cut off or not
  * started; or one of FILES_NO_VERDICT_EXITS), true red. Pure.
@@ -1904,6 +1960,9 @@ module.exports = {
   gateVerdict,
   filesVerdict,
   teeArgs,
+  GATE_LOG_DIR,
+  batchGateLogs,
+  tidyLooseBatchLogs,
   receiveWaived,
   receiveGateLine,
   standingDeferral,
