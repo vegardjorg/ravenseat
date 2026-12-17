@@ -407,13 +407,16 @@ const OWNER_ANSWER_COMMANDS = new Set([
   'relay', 'add',
   // PHONE-PATH-1 (owner 17.12, "never remote desktop again"): the owner-only commands get the chat path too.
   'owner-log', 'surface', 'unlock', 'helpers',
+  // PUSH-FRICTION-1 (P1-6): cancel --by owner (the queue's own fix line for a declined proposal) is local and
+  // git-reversible; no allow rule covers it, so it passes as LINE_ONLY below.
+  'cancel',
 ]);
 
 /**
  * PERM-12D: owner-answer commands no allow rule covers; their pass is an explicit allow for a line of nothing else.
  * PHONE-PATH-1: every OWNER_ANSWER_COMMANDS entry no group in force covers is judged the same way (answerGroup).
  */
-const LINE_ONLY = new Set(['limit']);
+const LINE_ONLY = new Set(['limit', 'cancel']);
 
 /**
  * PERM-12D: the names of the critical items an owner chat line never passes (they keep their dialog); exported for the
@@ -480,6 +483,52 @@ function applyFileNamed(call, line, { read = null } = {}) {
   if (!ids) return false;
   const words = new Set([...lineTokens(line), ...lineTokens(readingOf(call) ?? '')]);
   return ids.every((id) => namesId(words, id));
+}
+
+/**
+ * PUSH-FRICTION-1 (P1-5): true when `word` (an unquoted argv word that SC.isBuiltWord flags for its `$` or leading `@`)
+ * stands in `line` only inside single quotes, as a whole word (`'yes, $5 is fine'`) or as a flag's value
+ * (`--owner-said='$5'`): bash and PowerShell both keep such a word literal. Every place the word's text appears in the
+ * line must be such a quoted form, so the same text unquoted or in double quotes elsewhere keeps it built. A `%NAME%`
+ * (cmd) or a quote inside the word is never literal here. Pure; fails closed (false).
+ */
+function singleQuotedLiteral(word, line) {
+  const w = String(word ?? '');
+  const text = String(line ?? '');
+  if (!w || !text || /%[A-Za-z_]\w*%/.test(w) || w.includes("'")) return false;
+  const flag = /^(--?[A-Za-z][\w-]*=)([\s\S]+)$/.exec(w);
+  for (const [prefix, core] of [['', w], ...(flag ? [[flag[1], flag[2]]] : [])]) {
+    // A flag's value alone (`--owner-said='$5'` read as `$5`) follows its `=`.
+    const form = new RegExp(`(?:^|\\s${prefix ? '' : '|='})${escapeRe(prefix)}'${escapeRe(core)}'(?=$|[\\s;&|)])`, 'g');
+    const quoted = (text.match(form) ?? []).length;
+    if (quoted > 0 && quoted === text.split(core).length - 1) return true;
+  }
+  return false;
+}
+
+/** PUSH-FRICTION-1 (P1-5): SC.isBuiltWord, except a word that is a single-quoted literal on the call's own line. */
+function builtIn(call, word) {
+  return SC.isBuiltWord(word) && !(typeof call?.line === 'string' && singleQuotedLiteral(word, call.line));
+}
+
+/**
+ * PUSH-FRICTION-1 (P1-2): decide --apply-recommended with one readable --ids and no --by at all is the owner's call
+ * (decide never asks for --by owner), so the owner line judges it as if it said --by owner. --apply <file> and an
+ * unreadable --ids stay out (bulkDecideBlocked) and keep their dialog, and so does `--ids all` (the whole printed list,
+ * PERM-12B r2 point 1): only a list the owner can see by its ids passes without --by.
+ */
+function recommendedArgs(args) {
+  return (
+    args.some((x) => flagName(x) === '--apply-recommended') &&
+    !bulkDecideBlocked(args) &&
+    byValues(args).length === 0 &&
+    !valuesOf(args, '--ids').some((v) => /\ball\b/i.test(v))
+  );
+}
+
+function recommendedOwnerCall(call, o) {
+  if (String(call?.name ?? '') !== 'decide' || o?.rule !== 'override-owner-command') return false;
+  return recommendedArgs((call.args ?? []).map(String));
 }
 
 /** PERM-12D: the edit flags that name files (a grant), and the --json fields that hold files. */
@@ -705,7 +754,20 @@ function folderHoldsProtected(n, list) {
   if (entries.some((b) => b.startsWith(dir))) return true;
   const anyFolder = entries.some((b) => b.startsWith('**/') || !b.replace(/\/+$/, '').includes('/'));
   const last = dir.slice(0, -1).split('/').pop() ?? '';
-  return anyFolder && !last.includes('.');
+  // PUSH-FRICTION-1 (P1-4): a value that is a regular file in the project (Makefile, Dockerfile, bin/ravenseat) is no
+  // folder; an unknown path keeps the rule above.
+  return anyFolder && !last.includes('.') && !projectFile(n);
+}
+
+/** PUSH-FRICTION-1 (P1-4): true when `rel` names a regular file in the project's tree (lib/projectRoot.js). Never throws. */
+function projectFile(rel) {
+  try {
+    const path = require('node:path');
+    const tree = require('./projectRoot.js').roots().tree;
+    return Boolean(tree) && require('node:fs').statSync(path.resolve(tree, String(rel))).isFile();
+  } catch {
+    return false; // error-ignored: unknown, so read as a folder (fails closed)
+  }
 }
 
 /**
@@ -912,18 +974,20 @@ function lineOwnerCall(call, o, protectedPaths = [], grantDialog = true) {
   if (name === 'decide' && bulkDecideBlocked(args) && !applyFileIds(call)) return false;
   const plainArgs = splitSaid(args).args.map(String);
   if (grantDialog ? grantsProtected(name, plainArgs, protectedPaths) : grantUnreadable(name, plainArgs, protectedPaths)) return false;
-  const by = byValues(args);
-  const byOwner = o.rule === 'override-by-owner' && by.includes('owner') && by.every((v) => v === 'owner');
+  // PUSH-FRICTION-1 (P1-2): decide --apply-recommended --ids <list> with no --by counts as --by owner.
+  const recommended = recommendedOwnerCall(call, o);
+  const by = recommended ? ['owner'] : byValues(args);
+  const byOwner = (o.rule === 'override-by-owner' || recommended) && by.includes('owner') && by.every((v) => v === 'owner');
   if (!byOwner) return false;
   if (args.some((x) => ASK_ID.test(x))) return false;
   for (let i = 0; i < args.length; i += 1) {
     const x = args[i];
     const v = x === OWNER_SAID_FLAG ? args[i + 1] : x.startsWith(`${OWNER_SAID_FLAG}=`) ? x.slice(OWNER_SAID_FLAG.length + 1) : null;
-    if (v != null && SC.isBuiltWord(v)) return false;
+    if (v != null && builtIn(call, v)) return false;
   }
   // OWNER-LINE-LLM-1: a --reading known only at run time keeps the dialog too.
   const { reading } = splitSaid(args);
-  if (reading != null && SC.isBuiltWord(reading)) return false;
+  if (reading != null && builtIn(call, reading)) return false;
   // ids the guard cannot read keep the dialog. OWNER-LINE-LLM-1 (H1, FR-136): decide's --ids words that are no ids
   // ("1-5,7", "all", "all except 2": decide's own pickIds reads them) make the call a line owner call: with --reading
   // it passes, without it the deny names --reading (lineNamesCall keeps the strict reading, so no command word passes it).
@@ -1415,7 +1479,7 @@ function ownerSaidMissing(command, { ask, queueWork, platform = process.platform
       const args = (call.args ?? []).map(String);
       // decide --apply-recommended --ids <list> with no --by: the fix line names both flags.
       const recommended =
-        call.name === 'decide' && o.rule !== 'override-by-owner' && args.includes('--apply-recommended') && !bulkDecideBlocked(args) && byValues(args).length === 0;
+        call.name === 'decide' && o.rule !== 'override-by-owner' && recommendedArgs(args);
       if (o.rule !== 'override-by-owner' && !recommended) continue;
       const group = answerGroup(call.name, groups);
       if (!group) continue;
@@ -1424,7 +1488,8 @@ function ownerSaidMissing(command, { ask, queueWork, platform = process.platform
       const by = recommended ? ['owner'] : byValues(args);
       if (!by.includes('owner') || !by.every((v) => v === 'owner')) continue;
       if (args.some((x) => ASK_ID.test(x))) continue;
-      const built = args.some((x, i) => (x === OWNER_SAID_FLAG ? SC.isBuiltWord(args[i + 1] ?? '') : x.startsWith(`${OWNER_SAID_FLAG}=`) && SC.isBuiltWord(x.slice(OWNER_SAID_FLAG.length + 1))));
+      const runTime = (v) => SC.isBuiltWord(v) && !singleQuotedLiteral(v, text);
+      const built = args.some((x, i) => (x === OWNER_SAID_FLAG ? runTime(args[i + 1] ?? '') : x.startsWith(`${OWNER_SAID_FLAG}=`) && runTime(x.slice(OWNER_SAID_FLAG.length + 1))));
       if (splitSaid(args).raw != null && !built) continue;
       const flag = recommended ? 'no --by' : valueOf(args, '--set-by') != null ? '--set-by owner' : '--by owner';
       const add = recommended ? '--by owner --owner-said' : '--owner-said';
@@ -1571,7 +1636,7 @@ function overrideUnreadShaped(command, read) {
   if (!SC.fullyRead(text, read)) return QUEUE_SHAPED_OLD.test(text);
   if (opaqueCodeLine(text, read)) return true;
   if (quoteAwareSegments(text).some((seg) => QUEUE_SHAPED.test(seg) && OVERRIDE_TOKEN.test(seg))) return true;
-  return read.commands.some((c) => (callAt(c.t, c.i0)?.args ?? []).some((a) => SC.isBuiltWord(a)));
+  return read.commands.some((c) => (callAt(c.t, c.i0)?.args ?? []).some((a) => SC.isBuiltWord(a) && !singleQuotedLiteral(a, text)));
 }
 
 /** The task ids of the queue calls in a line (the same ids the reason names), at most three. For away mode's record. */
@@ -2009,9 +2074,11 @@ function findingOf(
     const call = callAt(c.t, c.i0);
     const o = call ? overrideOf(call) : null;
     if (!o) continue;
+    // PUSH-FRICTION-1 (P1-5): the line the call was read from, so a single-quoted word is read as the literal it is.
+    call.line = String(command ?? '');
     if (outboundOnly && !ALWAYS_RULES.has(o.rule)) {
       const covering = keptRule(o, call) ? coveringGroup(call.name, groups) : null;
-      const group = covering ?? (o.rule === 'override-by-owner' ? answerGroup(call.name, groups) : null);
+      const group = covering ?? (o.rule === 'override-by-owner' || recommendedOwnerCall(call, o) ? answerGroup(call.name, groups) : null);
       if (!group) continue;
       const mayPass = OWNER_ANSWER_COMMANDS.has(String(call.name ?? '')) && (call.args ?? []).some((x) => String(x).startsWith(OWNER_SAID_FLAG));
       const newest = mayPass ? ownerLineFrom(ownerLine, memo) : null;
@@ -2115,7 +2182,7 @@ function findingOf(
     /(^|[\s;&|(])(?:eval|iex|invoke-expression)\b/i.test(text) || /\b(?:npx|pnpx|bunx|exec)\b[^;&|]*\s(?:-c|--call)(?:\s|=)/i.test(text)
       ? ['eval of built text']
       : [];
-  const builtArgs = read.commands.some((c) => (callAt(c.t, c.i0)?.args ?? []).some((a) => SC.isBuiltWord(a)))
+  const builtArgs = read.commands.some((c) => (callAt(c.t, c.i0)?.args ?? []).some((a) => SC.isBuiltWord(a) && !singleQuotedLiteral(a, text)))
     ? ['a queue command argument known only at run time']
     : [];
   const unread = [...read.unsure, ...read.commands.map((c) => c.opaque).filter(Boolean), ...evals, ...builtArgs];
@@ -2276,7 +2343,7 @@ function splitSaid(argv) {
 /** OWNER-LINE-LLM-1: the call's readable --reading (raw), or null (none, empty, or known only at run time). */
 function readingOf(call) {
   const { reading } = splitSaid((call.args ?? []).map(String));
-  return reading != null && !SC.isBuiltWord(reading) ? reading : null;
+  return reading != null && !builtIn(call, reading) ? reading : null;
 }
 
 /**
@@ -2377,6 +2444,12 @@ function outsideFrames(block) {
   if (first[1] === '/' || last[1] !== '/') return BLIND;
   const words = [block.slice(0, first.index), block.slice(last.index + last[0].length)].map((s) => s.trim()).filter(Boolean);
   return words.length ? words.join(' ') : BLIND;
+}
+
+/** PUSH-FRICTION-1 (AUD-B3-5 review L2): outsideFrames for another reader (lib/pushBatch.js chatRowWords): null is BLIND. */
+function ownerTextOutsideFrames(block) {
+  const words = outsideFrames(block);
+  return words === BLIND ? null : words;
 }
 
 /** The text blocks of a message's content (a string is one block); images and tool results add nothing. */
@@ -3392,4 +3465,6 @@ module.exports = {
   controlWriteFinding,
   broadMatcher,
   permissionHookFindings,
+  ownerTextOutsideFrames,
+  singleQuotedLiteral,
 };

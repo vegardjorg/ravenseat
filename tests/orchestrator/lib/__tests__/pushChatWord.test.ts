@@ -39,6 +39,15 @@ const jsonl = (...rows: string[]) => `${rows.join('\n')}\n`;
 /** A tool output longer than the transcript tail chatWordCheck reads (4 MB), so a word before it is out of the tail. */
 const BIG = 5 * 1024 * 1024;
 
+describe('guardQuestion (the batch question): PUSH-FRICTION-1 P0-1, the count part off', () => {
+  const batch = { firstParent: 3, taskCount: 3, tip: TIP1, tasks: ['T-1', 'T-2', 'T-3'] };
+  it('minTasks 0 (a chat push) asks nothing for the count; the red base still asks', () => {
+    expect(PB.guardQuestion({ batch, setup: { minTasks: 10, maxAgeHours: 0 }, health: 'green', now: NOW })).toMatch(/3 of 10 merged tasks/);
+    expect(PB.guardQuestion({ batch, setup: { minTasks: 0, maxAgeHours: 0 }, health: 'green', now: NOW })).toBeNull();
+    expect(PB.guardQuestion({ batch, setup: { minTasks: 0 }, health: 'red', now: NOW })).toMatch(/base is red/);
+  });
+});
+
 describe('the push word (isPushWord)', () => {
   // Fix round 7 (owner 17.12, "move intent to the LLM"): a fact only, the word "push" (any case, word boundary). A
   // condition, a "no" or a delay is the orchestrator model's call, not the guard's.
@@ -83,9 +92,19 @@ describe('chatWordScan (the transcript)', () => {
   it('a row the reader cannot tell from a hand-back, or a system tag plus owner text, is a newer line, never a word', () => {
     expect(PB.chatWordScan(jsonl(owner('push'), owner('[Subagent hand-back] all done'))).newer).toBe(true);
     expect(PB.chatWordScan(jsonl(owner('push'), owner('see <task-notification> above'))).newer).toBe(true);
-    expect(PB.chatWordScan(jsonl(owner('push'), owner('<task-notification>x</task-notification> push it')))).toMatchObject({ newer: true, word: { line: 'push' } });
+    // PUSH-FRICTION-1 (AUD-B3-5 review L2): owner text outside the system frames is read; a "push" there is the word.
+    expect(PB.chatWordScan(jsonl(owner('push'), owner('<task-notification>x</task-notification> push it')))).toMatchObject({ newer: false, word: { line: 'push it' } });
     // PUSH-CHAT-2 (review L1): a whole system block with owner text trailing it is an owner line, newer than the word.
     expect(PB.chatWordScan(jsonl(owner('push'), owner('<task-notification>stop</task-notification> trailing')))).toMatchObject({ newer: true, word: { line: 'push' } });
+  });
+  it('PUSH-FRICTION-1 (AUD-B3-5 review L2): a push in the same message as a notification is read; text between frames never is', () => {
+    const before = PB.chatWordScan(jsonl(owner('push\n<task-notification>T-1 done</task-notification>')));
+    expect(before).toMatchObject({ newer: false, word: { line: 'push' } });
+    // A "push" only inside the frame (an agent report) is no word: the row is an owner line without one.
+    expect(PB.chatWordScan(jsonl(owner('thanks <task-notification>push now</task-notification>')))).toEqual({ word: null, newer: true });
+    // A frame that closes first or opens last is not trusted: BLIND, never a word.
+    expect(PB.chatWordScan(jsonl(owner('push </task-notification> x')))).toEqual({ word: null, newer: true });
+    expect(PB.chatWordScan(jsonl(owner('push <task-notification> x')))).toEqual({ word: null, newer: true });
   });
   it('a message still waiting in the input queue is a newer line, never a word; a pure system one is neither', () => {
     const enqueue = (content: unknown) => JSON.stringify({ type: 'queue-operation', operation: 'enqueue', timestamp: iso(NOW - MIN), content });
@@ -117,10 +136,23 @@ describe('chatWordScan (the transcript)', () => {
 });
 
 describe('chatWordCi (is CI green on a tip the word pushed)', () => {
-  const base = { tips: [TIP1] };
+  // PUSH-FRICTION-1 (P0-2): since = the word's first push, base = the base branch.
+  const base = { tips: [TIP1], since: iso(NOW), base: 'main' };
+  const at = iso(NOW + 5 * MIN);
   it('green in the CI file or a green ciWatch row on a tip: green', () => {
-    expect(CW.chatWordCi({ ...base, ciState: { current: null, history: [{ sha: TIP1, status: 'green' }] } })).toBe('green');
-    expect(CW.chatWordCi({ ...base, ciRows: [{ event: 'ciWatch', sha: TIP1, verdict: 'green' }] })).toBe('green');
+    expect(CW.chatWordCi({ ...base, ciState: { current: null, history: [{ sha: TIP1, status: 'green', at }] } })).toBe('green');
+    expect(CW.chatWordCi({ ...base, ciRows: [{ event: 'ciWatch', sha: TIP1, verdict: 'green', time: at }] })).toBe('green');
+  });
+  it('PUSH-FRICTION-1 (P0-2): a green before the first push, on another branch, with no time or no first push is open', () => {
+    const before = iso(NOW - MIN);
+    // The push.ciProof run on batch/ before the push: same commit, green, but earlier and not the base branch.
+    expect(CW.chatWordCi({ ...base, ciRows: [{ event: 'ciWatch', sha: TIP1, verdict: 'green', time: before }] })).toBe('open');
+    expect(CW.chatWordCi({ ...base, ciState: { current: { sha: TIP1, status: 'green', at: before }, history: [] } })).toBe('open');
+    expect(CW.chatWordCi({ ...base, ciRows: [{ event: 'ciWatch', sha: TIP1, verdict: 'green', time: at, branch: 'batch/b1' }] })).toBe('open');
+    expect(CW.chatWordCi({ ...base, ciRows: [{ event: 'ciWatch', sha: TIP1, verdict: 'green' }] })).toBe('open');
+    expect(CW.chatWordCi({ ...base, since: null, ciRows: [{ event: 'ciWatch', sha: TIP1, verdict: 'green', time: at }] })).toBe('open');
+    // At the first push itself, and on the base branch by name: counts.
+    expect(CW.chatWordCi({ ...base, ciRows: [{ event: 'ciWatch', sha: TIP1, verdict: 'green', time: iso(NOW), branch: 'main' }] })).toBe('green');
   });
   it('fix round 3: red, infra or nothing recorded is only open (a red record extends nothing)', () => {
     expect(CW.chatWordCi({ ...base, ciState: { current: { sha: TIP1, status: 'red' }, history: [] } })).toBe('open');
@@ -133,8 +165,8 @@ describe('chatWordCi (is CI green on a tip the word pushed)', () => {
     expect(CW.chatWordCi({ ...base, ciRows: [{ event: 'gate', sha: TIP1, verdict: 'green' }] })).toBe('open');
   });
   it('KS-S31 tests L1: a red row followed by a green one on a pushed tip is green, in either order', () => {
-    const red = { event: 'ciWatch', sha: TIP1, verdict: 'red' };
-    const green = { event: 'ciWatch', sha: TIP1, verdict: 'green' };
+    const red = { event: 'ciWatch', sha: TIP1, verdict: 'red', time: at };
+    const green = { event: 'ciWatch', sha: TIP1, verdict: 'green', time: at };
     expect(CW.chatWordCi({ ...base, ciRows: [red, green] })).toBe('green');
     expect(CW.chatWordCi({ ...base, ciRows: [green, red] })).toBe('green');
   });
@@ -329,7 +361,7 @@ describe('chatWordCheck (the transcript and state files)', () => {
     fs.writeFileSync(path.join(t.folder, 'ci-health.json'), JSON.stringify({ current: { sha: TIP2, status: 'red', at: iso(NOW) }, history: [] }));
     expect(t.check(TIP2, NOW + 60 * MIN).skip).toBe(true);
     // Green on a pushed tip (a ciWatch row in the time log): spent, the push asks, and asks again after.
-    fs.writeFileSync(path.join(t.folder, 'times.jsonl'), `${JSON.stringify({ event: 'ciWatch', sha: TIP2, verdict: 'green' })}\n`);
+    fs.writeFileSync(path.join(t.folder, 'times.jsonl'), `${JSON.stringify({ event: 'ciWatch', sha: TIP2, verdict: 'green', time: iso(NOW + 65 * MIN) })}\n`);
     expect(t.check(TIP2, NOW + 70 * MIN)).toMatchObject({ skip: false, why: expect.stringMatching(/spent: CI is green/) });
     expect(t.state()).toMatchObject({ active: null, spent: [expect.stringMatching(/^uuid:/)] });
     expect(t.check(TIP2, NOW + 71 * MIN).skip).toBe(false);
@@ -343,9 +375,20 @@ describe('chatWordCheck (the transcript and state files)', () => {
     expect(t.check(TIP1).skip).toBe(true);
     fs.writeFileSync(path.join(t.folder, 'ci-health.json'), JSON.stringify({ current: { sha: TIP1, status: 'red', at: iso(NOW) }, history: [] }));
     expect(t.check(TIP2, NOW + 2 * HOUR).skip).toBe(true);
-    fs.writeFileSync(path.join(t.folder, 'times.jsonl'), `${JSON.stringify({ event: 'ciWatch', sha: TIP2, verdict: 'green' })}\n`);
+    fs.writeFileSync(path.join(t.folder, 'times.jsonl'), `${JSON.stringify({ event: 'ciWatch', sha: TIP2, verdict: 'green', time: iso(NOW + 150 * MIN) })}\n`);
     expect(t.check(TIP2, NOW + 3 * HOUR)).toMatchObject({ skip: false, why: expect.stringMatching(/spent: CI is green/) });
     expect(JSON.parse(fs.readFileSync(t.markOf(t.state().spent[0]), 'utf8'))).toMatchObject({ spent: true });
+  });
+
+  it('PUSH-FRICTION-1 (P0-2): a green recorded before the word\'s first push (the push.ciProof run) does not spend it', () => {
+    const t = setup([owner('push', NOW - 5 * MIN)]);
+    fs.writeFileSync(path.join(t.folder, 'times.jsonl'), `${JSON.stringify({ event: 'ciWatch', sha: TIP1, verdict: 'green', time: iso(NOW - 2 * MIN) })}\n`);
+    fs.writeFileSync(path.join(t.folder, 'ci-health.json'), JSON.stringify({ current: { sha: TIP1, status: 'green', at: iso(NOW - 2 * MIN) }, history: [] }));
+    expect(t.check(TIP1).skip).toBe(true);
+    // The retry of the same push: still on the word, not spent by the earlier green.
+    expect(t.check(TIP1, NOW + MIN)).toMatchObject({ skip: true });
+    fs.appendFileSync(path.join(t.folder, 'times.jsonl'), `${JSON.stringify({ event: 'ciWatch', sha: TIP1, verdict: 'green', time: iso(NOW + 20 * MIN) })}\n`);
+    expect(t.check(TIP1, NOW + 30 * MIN)).toMatchObject({ skip: false, why: expect.stringMatching(/spent: CI is green/) });
   });
 
   it('fix round 6: with the CI watch off (no ciWatch row) a re-push goes on until the 24 h limit, then asks', () => {
@@ -406,7 +449,7 @@ describe('chatWordCheck (the transcript and state files)', () => {
   it('fix round 2 M1: deleting the hint file after a spend does not bring the word back', () => {
     const t = setup([owner('push', NOW - 5 * MIN, { uuid: 'w-real' })]);
     expect(t.check(TIP1).skip).toBe(true);
-    fs.writeFileSync(path.join(t.folder, 'times.jsonl'), `${JSON.stringify({ event: 'ciWatch', sha: TIP1, verdict: 'green' })}\n`);
+    fs.writeFileSync(path.join(t.folder, 'times.jsonl'), `${JSON.stringify({ event: 'ciWatch', sha: TIP1, verdict: 'green', time: iso(NOW + MIN / 2) })}\n`);
     expect(t.check(TIP1, NOW + MIN)).toMatchObject({ skip: false, why: expect.stringMatching(/spent/) });
     expect(JSON.parse(fs.readFileSync(t.markOf('uuid:w-real'), 'utf8'))).toMatchObject({ spent: true });
     fs.rmSync(t.stateFile);
@@ -496,6 +539,76 @@ describe('chatWordCheck (the transcript and state files)', () => {
     // The word is still unused: the next push is still its first (no re-push).
     expect(t.check(TIP1, NOW + 2 * HOUR)).toMatchObject({ skip: true });
     expect(JSON.parse(fs.readFileSync(t.markOf('uuid:w-real'), 'utf8')).firstPushAt).toBe(iso(NOW + 2 * HOUR));
+  });
+});
+
+describe('PUSH-FRICTION-1: the push guard on a chat push (hook-push-guard.mjs decideShell, in process)', () => {
+  // GT-M1: the hook's own decision function, imported as a library (no stdin, no exit). The questions are the test's:
+  // the owner's chat word counts (ownerPushQuestion calls `said`), and the batch question asks the minTasks count
+  // unless the chat word was passed on (P0-1).
+  (globalThis as Record<string, unknown>).RAVENSEAT_HOOK_LIBRARY = true;
+  const temporary: string[] = [];
+  afterAll(() => {
+    for (const d of temporary) fs.rmSync(d, { recursive: true, force: true });
+  });
+  const run = async (o: { word: boolean; denies?: object[] }) => {
+    const { decideShell } = await import('../../../../plugin/scripts/orchestrator/hook-push-guard.mjs');
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const HK = require('../../../../plugin/scripts/orchestrator/lib/clients/index.js').clientFor().hooks;
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'push-friction-'));
+    temporary.push(dir);
+    const commits: string[] = [];
+    const batchCalls: unknown[] = [];
+    const k = { baseBranch: 'main', branchPrefix: 'queue/', root: dir, push: { mode: 'owner', minTasks: 10 } };
+    const p = HK.read({ tool_name: 'Bash', tool_input: { command: 'git push origin main' }, cwd: dir, session_id: 's', transcript_path: path.join(dir, 't.jsonl') });
+    const r = decideShell(p, {
+      k,
+      guardedTypes: () => new Set(),
+      git: () => null,
+      dataFolder: () => dir,
+      configFile: () => path.join(dir, 'queue.config.json'),
+      env: {},
+      readEnvironment: () => null,
+      logSecretRead: () => undefined,
+      ...(o.denies ? { denies: o.denies } : {}),
+      questions: {
+        ownerPushQuestion: (_cwd: string, _k: object, chat: { said: (l: string, c: () => true, q: string) => void }) => {
+          if (!o.word) return 'push.mode is owner: push?';
+          chat.said('I pushed on your chat word "push".', () => (commits.push('used'), true), 'push.mode is owner: push?');
+          return null;
+        },
+        batchQuestion: (_cwd: string, _k: object, opts?: { chatWord?: boolean }) => {
+          batchCalls.push(opts ?? null);
+          return opts?.chatWord ? null : '3 of 10 merged tasks since the last push; push anyway?';
+        },
+        pushVerdict: () => null,
+        tagOnBase: () => null,
+        secretQuestion: () => null,
+        controlsQuestion: () => null,
+        trackingDeny: () => null,
+      },
+    });
+    return { r, commits, batchCalls };
+  };
+  it('acceptance 1 (P0-1): a chat push in owner mode under push.minTasks opens no dialog, and the word is used once', async () => {
+    const { r, commits, batchCalls } = await run({ word: true });
+    expect(r.decision).not.toBe('ask');
+    expect(r.decision).not.toBe('deny');
+    expect(batchCalls).toEqual([{ chatWord: true }]);
+    expect(commits).toEqual(['used']);
+    expect(r.note).toContain('I pushed on your chat word');
+  });
+  it('without the chat word the owner question and the count still ask', async () => {
+    const { r, commits } = await run({ word: false });
+    expect(r).toMatchObject({ decision: 'ask' });
+    expect(r.reason).toContain('3 of 10 merged tasks');
+    expect(commits).toEqual([]);
+  });
+  it('acceptance 1 (P0-2): a push the owner-first check refuses does not spend the word', async () => {
+    const deny = { decision: 'deny', reason: 'OWNER FIRST: answer the owner first', rule: 'owner-first', guard: 'owner-first' };
+    const { r, commits } = await run({ word: true, denies: [deny] });
+    expect(commits).toEqual([]);
+    expect(String(r.note ?? '')).not.toContain('I pushed on your chat word');
   });
 });
 
