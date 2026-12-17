@@ -5,7 +5,7 @@
 // guard's answer and the folded denials combine as Claude Code combined the separate hooks (a deny wins).
 // In process only: the hooks are imported as libraries, no process is started.
 // =============================================================
-import { describe, it, expect, afterAll } from 'vitest';
+import { describe, it, expect, afterAll, beforeAll } from 'vitest';
 import { createRequire } from 'node:module';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -250,5 +250,86 @@ describe('HOOK-MERGE-1: one process per event where there were two', () => {
     const src = (f: string) => fs.readFileSync(path.join(PLUGIN, 'scripts', 'orchestrator', f), 'utf8');
     expect(src('hook-context.mjs')).toMatch(/import\('\.\/hook-effort\.mjs'\)\)\.recordEffort\(raw\)/);
     expect(src('hook-dialog-alert.mjs')).toMatch(/import\('\.\/hook-approval-wait\.mjs'\)\)\.recordApprovalWait\(input\)/);
+  });
+});
+
+// AUD-B5-3 (audit Bolk 5, 9b): the context hook read and parsed queue.json up to three times per run (the owner reminder,
+// the pause advice and the compact mode above the limits), about 20 ms each on a 2 MB queue. Now once. The hook runs in
+// process as a library (RAVENSEAT_HOOK_LIBRARY, set at the top of this file) against a temporary data folder.
+describe('AUD-B5-3: the context hook reads queue.json once per run', () => {
+  const ENV_KEYS = [
+    'QUEUE_FOLDER',
+    'CONTEXT_WARN_STATE',
+    'CONTEXT_WARNING',
+    'CONTEXT_STOP',
+    'CONTEXT_WIND_DOWN',
+    'CONTEXT_STOP_ORCHESTRATOR',
+    'CONTEXT_COMPACT',
+    'CONTEXT_PAUSE',
+    'RAVENSEAT_CLAUDE_DIR',
+    'RAVENSEAT_MANAGED_CLAUDE_MD',
+    'RAVENSEAT_INSTRUCTIONS_TOP',
+  ];
+  const saved: Record<string, string | undefined> = {};
+  let dir = '';
+  beforeAll(() => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hook-merge-queue-once-'));
+    for (const k of ENV_KEYS) saved[k] = process.env[k];
+    Object.assign(process.env, {
+      QUEUE_FOLDER: dir,
+      CONTEXT_WARN_STATE: dir,
+      CONTEXT_WARNING: '',
+      CONTEXT_STOP: '',
+      CONTEXT_WIND_DOWN: '',
+      CONTEXT_STOP_ORCHESTRATOR: '',
+      CONTEXT_COMPACT: '',
+      CONTEXT_PAUSE: '',
+      RAVENSEAT_CLAUDE_DIR: path.join(dir, 'claude'),
+      RAVENSEAT_MANAGED_CLAUDE_MD: '',
+      RAVENSEAT_INSTRUCTIONS_TOP: dir,
+    });
+  });
+  afterAll(() => {
+    for (const k of ENV_KEYS) {
+      if (saved[k] === undefined) delete process.env[k];
+      else process.env[k] = saved[k];
+    }
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('a pause message from the bound orchestrator above the limits: one read, for the reminder, the pause tip and the mode', async () => {
+    const now = new Date().toISOString();
+    const queueFile = path.join(dir, 'queue.json');
+    fs.writeFileSync(
+      queueFile,
+      J({ tasks: [{ id: 'T1', title: 'T1', status: 'waiting', waiting_on: ['Q-1'] }], question: { 'Q-1': { text: 'Pick?', added_at: now } } }),
+    );
+    fs.writeFileSync(path.join(dir, 'orchestrator.json'), J({ session: 'q', updated: now, event: 'pulse', session_id: 's1' }));
+    const tr = path.join(dir, 't.jsonl');
+    const usage = { type: 'assistant', timestamp: now, message: { content: [{ type: 'text', text: 'ok' }], usage: { input_tokens: 1, cache_read_input_tokens: 359_999 } } };
+    fs.writeFileSync(tr, J(usage) + '\n');
+    const { main } = await import('../../../../plugin/scripts/orchestrator/hook-context.mjs');
+    // Count the queue file's reads and keep the hook's answer by wrapping the two functions for the run only.
+    const realRead = fs.readFileSync;
+    const realWrite = process.stdout.write;
+    let reads = 0;
+    let out = '';
+    const counting = ((file: fs.PathOrFileDescriptor, ...rest: unknown[]) => {
+      if (typeof file === 'string' && path.resolve(file) === path.resolve(queueFile)) reads++;
+      return (realRead as (...a: unknown[]) => unknown)(file, ...rest);
+    }) as typeof fs.readFileSync;
+    fs.readFileSync = counting;
+    process.stdout.write = ((s: string | Uint8Array) => ((out += String(s)), true)) as typeof process.stdout.write;
+    try {
+      await main({ session_id: 's1', transcript_path: tr, prompt: 'good night, back tomorrow', cwd: dir });
+    } finally {
+      fs.readFileSync = realRead;
+      process.stdout.write = realWrite;
+    }
+    expect(reads).toBe(1);
+    // The run reached the limit path (the orchestrator above the limits gets the wind-down text).
+    expect(out).toMatch(/WIND_DOWN|compact/i);
+    // and the reminder path (it needs the queue) ran in the same run.
+    expect(out).toMatch(/1 waiting on you: Q-1/);
   });
 });

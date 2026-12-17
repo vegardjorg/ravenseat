@@ -383,40 +383,116 @@ function forgetQuiet(folder, { file = null, session = null } = {}) {
 const DECIDE_MAX_IDS = 5;
 const DECIDE_MAX_RECOMMENDATION = 60;
 
+// AUD-B5-3 (audit Bolk 5, 9a/9c): building the board costs about 75 cold modules (178-249 ms) on every owner message,
+// mostly to find that the waiting set did not change. With `quiet` and a `stamp` (queue.json mtimeMs and size), the
+// remembered set and line are kept under "decide-cache <session>" in the same quiet state file, keyed on the stamp, the
+// reminder and a 10-minute time bucket (the focus evaluation and the board read `now`). An unchanged key gives the
+// remembered line through the same quiet rule, without queueLogic, queueBoard or the queue itself (`queue` may be a
+// function that loads it). forgetQuiet drops the record with the session's others, so a compaction rebuilds it.
+const DECIDE_BUCKET_MS = 10 * 60_000;
+
+/** The decide cache's key: the queue file stamp, the reminder and the time bucket; null without a usable stamp. */
+function decideCacheKey(stamp, reminder, now) {
+  const m = Number(stamp?.mtimeMs);
+  const s = Number(stamp?.size);
+  if (!Number.isFinite(m) || !Number.isFinite(s)) return null;
+  return `${m}:${s}|${reminder}|${Math.floor(now / DECIDE_BUCKET_MS)}`;
+}
+
+/** The decide cache's file and record name for `quiet`, or null when there is no quiet file. Never throws. */
+function decideCacheSlot(quiet) {
+  try {
+    const file = quiet.file ?? quietFile(quiet.folder);
+    if (!file) return null;
+    const session = quiet.session ?? cursorSession(quiet.folder ?? path.dirname(file));
+    return { file, name: `decide-cache ${session}` };
+  } catch {
+    return null;
+  }
+}
+
+/** The remembered { set, line } for `key` in the slot, or null (missing, broken or another key). */
+function readDecideCache(slot, key) {
+  try {
+    const rec = JSON.parse(fs.readFileSync(slot.file, 'utf8'))?.lines?.[slot.name];
+    if (rec?.key !== key || !Array.isArray(rec.set)) return null;
+    return { set: rec.set.map(String), line: typeof rec.line === 'string' ? rec.line : null };
+  } catch {
+    return null;
+  }
+}
+
+/** Remembers { set, line } under `key` in the slot; the other records stay. A failed write only means a rebuild next time. */
+function writeDecideCache(slot, key, set, line, now) {
+  let state = null;
+  try {
+    state = JSON.parse(fs.readFileSync(slot.file, 'utf8'));
+  } catch {
+    state = null; // missing or broken: start a new state
+  }
+  const raw = state && typeof state === 'object' ? state.lines : null;
+  const lines = raw && typeof raw === 'object' && !Array.isArray(raw) ? { ...raw } : {};
+  lines[slot.name] = { key, set, line, at: new Date(now).toISOString() };
+  const keep = Object.entries(lines)
+    .sort((a, b) => String(b[1]?.at ?? '').localeCompare(String(a[1]?.at ?? '')))
+    .slice(0, QUIET_KEEP);
+  writeJsonFile(slot.file, { lines: Object.fromEntries(keep) });
+}
+
 /**
  * The decide-list reminder line, or null when nothing waits, with `reminder` (ownerQuestions.reminder) off, without a
  * queue, or on any error (advice only, the hooks fail open). Lazy requires: wait.mjs and the board never need them.
+ * `queue` is the queue or a function that loads it (called only when the board is built); `stamp` ({ mtimeMs, size }
+ * of queue.json) turns on the decide cache when `quiet` is set (AUD-B5-3, above).
  */
-function decideLine(queue, { reminder = 'ladder', now = Date.now(), quiet = null } = {}) {
+function decideLine(queue, { reminder = 'ladder', now = Date.now(), quiet = null, stamp = null } = {}) {
   try {
     if (reminder === 'off' || !queue) return null;
     // U3 (audit 12.12 section 4.1): with `quiet` (OQ-QUIET, kind "decide") the line comes only when the set of waiting
     // ids changed since it was last given in this session, again after compaction (forgetQuiet) and every turn with
     // reminder "full". The empty set is recorded too, so the same ids waiting again give the line again.
     const quietOk = (ids) => !quiet || reminder === 'full' || quietSays(ids, { kind: 'decide', ...quiet });
-    let shown = queue;
-    try {
-      const fe = require('./queueLogic.js').focusWithoutDone(queue, now);
-      if (fe.focus) shown = { ...queue, focus: fe.focus };
-    } catch {
-      // the focus evaluation failed: the queue as it is (as decide does)
-    }
-    const inbox = require('./queueBoard.js').board(shown, { now }).inbox;
-    const items = require('./queueDecisions.js').decisions(inbox);
-    const ids = items.map((x) => x.id);
-    const first = items[0];
-    let rec = String(first?.recommendation ?? first?.options?.find((o) => o.recommended)?.label ?? '')
-      .replace(/\s+/g, ' ')
-      .trim();
-    if (rec.length > DECIDE_MAX_RECOMMENDATION) rec = `${rec.slice(0, DECIDE_MAX_RECOMMENDATION - 1)}…`;
-    // TOKEN-17: the shown recommendation is part of the remembered set, so a changed recommendation gives the line
-    // again even when the ids are the same.
-    if (!quietOk(rec ? [...ids, `rec:${rec}`] : ids) || !items.length) return null;
-    const more = ids.length > DECIDE_MAX_IDS ? ` +${ids.length - DECIDE_MAX_IDS} more` : '';
-    return `${ids.length} waiting on you: ${ids.slice(0, DECIDE_MAX_IDS).join(', ')}${more}` + (rec ? `, I recommend: ${rec}` : '');
+    const key = quiet && !quiet.force ? decideCacheKey(stamp, reminder, now) : null;
+    const slot = key ? decideCacheSlot(quiet) : null;
+    const hit = slot ? readDecideCache(slot, key) : null;
+    if (hit) return quietOk(hit.set) && hit.line ? hit.line : null;
+    if (typeof queue === 'function') queue = queue();
+    if (!queue) return null;
+    const built = decideBuild(queue, now);
+    if (slot) writeDecideCache(slot, key, built.set, built.line, now);
+    if (!quietOk(built.set) || !built.line) return null;
+    return built.line;
   } catch {
     return null; // error-ignored: a reminder only, the hooks fail open
   }
+}
+
+/**
+ * Builds the decide list: the set the quiet rule remembers (the ids, plus the shown recommendation) and the line, null
+ * when nothing waits. Throws on a broken queue (decideLine fails open).
+ */
+function decideBuild(queue, now) {
+  let shown = queue;
+  try {
+    const fe = require('./queueLogic.js').focusWithoutDone(queue, now);
+    if (fe.focus) shown = { ...queue, focus: fe.focus };
+  } catch {
+    // the focus evaluation failed: the queue as it is (as decide does)
+  }
+  const inbox = require('./queueBoard.js').board(shown, { now }).inbox;
+  const items = require('./queueDecisions.js').decisions(inbox);
+  const ids = items.map((x) => x.id);
+  const first = items[0];
+  let rec = String(first?.recommendation ?? first?.options?.find((o) => o.recommended)?.label ?? '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (rec.length > DECIDE_MAX_RECOMMENDATION) rec = `${rec.slice(0, DECIDE_MAX_RECOMMENDATION - 1)}…`;
+  // TOKEN-17: the shown recommendation is part of the remembered set, so a changed recommendation gives the line
+  // again even when the ids are the same.
+  const set = rec ? [...ids, `rec:${rec}`] : ids;
+  if (!items.length) return { set, line: null };
+  const more = ids.length > DECIDE_MAX_IDS ? ` +${ids.length - DECIDE_MAX_IDS} more` : '';
+  return { set, line: `${ids.length} waiting on you: ${ids.slice(0, DECIDE_MAX_IDS).join(', ')}${more}` + (rec ? `, I recommend: ${rec}` : '') };
 }
 
 /**
