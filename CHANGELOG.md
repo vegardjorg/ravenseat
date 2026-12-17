@@ -42,6 +42,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - User hooks can approve, grant free files, answer owner questions or ask for a push when their own "may" list says so; every such change is recorded as hook:<name>, never as you, and a push still passes the push guard.
 - Doctor and settings advise name enabled MCP servers and plugins that recent sessions never used, with their rough token cost in the start context.
 - `ravenseat hooks enable <sample>` copies a readable sample hook (diff-hygiene, migration-safety, bootstrap-codegen) into.ravenseat/hooks/ and wires it in queue.config.json; `hooks disable` unwires it and keeps the file.
+- After a push with a session log over 150 MB and an empty queue, the push output offers /clear; the fresh session resumes with the same queue state and handover notes as after a compaction.
 
 ### Hardened
 - The state-file guard skips a search only when every flag is a known read-only one, and a commit message with an apostrophe or a Windows path passes again
