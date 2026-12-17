@@ -1,0 +1,7 @@
+node scripts/orchestrator/queue.mjs sweep [--json]
+     (the queue sweep, read only: dependency locks and stuck slots, one line each with the fix as a command. Kinds:
+      dead-dependency (a waiting task depends on a parked, cancelled or hand-run task), dependency-cycle, read-overlap
+      (a waiting task held only by read overlaps), no-agent (running with no agent), delivered-slot (delivered, not
+      received, holds a slot) and question-blocks (one owner question holds 3 or more tasks). pulse-check runs it at
+      most every 30 min, or sooner when a slot is free and nothing starts, as SWEEP lines. Exit 0 when nothing is
+      found, 1 when something is, 2 on a usage error. lib/queueSweep.js, cli/sweep.mjs)

@@ -1,0 +1,1 @@
+Added: `ravenseat sweep` lists dependency locks and stuck slots (dead or circular dependencies, read-only holds, running tasks with no agent, unreceived deliveries, one question holding many tasks), each with its fix; the pulse runs it now and then.
