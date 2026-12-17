@@ -17,6 +17,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - The orchestrator chat reads well in a terminal, the desktop app and on a phone: no tables, quiet routine steps, numbered owner questions with a recommendation and a reply hint, and the answer itself counts as the receipt.
 - Focus starts with "How focus works" closed, each step has up, down and remove buttons, tasks in an open step open the side panel, and Dependencies folds its legend and options, adds zoom buttons, shows a question in place and warns once when the queue is locked by a dependency cycle.
 - /ravenseat:tune, /ravenseat:kickstart and /ravenseat:add-helper now run only when you type them, so they no longer add to every session's start context.
+- The cleanup sweep now trims old queue logs: finished leftovers in runs/ after 24 hours, changelog archive months after 90 days or past 20 MB (never the newest), and gate logs after 3 days instead of 7.
 
 ### Fixed
 - The guards no longer refuse harmless commands that only mention a guarded name: a grep pattern, a commit message or a test name filter, an escaped `\$(`, a redirect into the scratchpad, `rm "$TMP/x"`, `tar -tzf` and `sc query`; a real write to the guarded file is still refused.
