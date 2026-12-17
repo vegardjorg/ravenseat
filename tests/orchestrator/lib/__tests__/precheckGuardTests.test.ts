@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { guardTestCheck, precheckMode } from '../../../plugin/scripts/orchestrator/cli/gates/precheck.mjs';
+import { guardTestCheck, precheckMode } from '../../../../plugin/scripts/orchestrator/cli/gates/precheck.mjs';
 
 const RAISE = ['plugin/scripts/orchestrator/hook-*.mjs', 'plugin/scripts/orchestrator/lib/*guard*.js'];
 const SCRIPTS = { 'test:guards': 'node scripts/test-phases.mjs --guards', lint: 'eslint .' };
@@ -31,19 +31,19 @@ describe('guardTestCheck', () => {
 });
 
 describe('precheckMode with the guard tests', () => {
-  const dirs = [];
+  const dirs: string[] = [];
   afterEach(() => {
     vi.restoreAllMocks();
     for (const d of dirs.splice(0)) fs.rmSync(d, { recursive: true, force: true });
   });
 
   /** precheckMode in a temp folder with these changed files; gives the shell commands it ran. */
-  async function run(files) {
+  async function run(files: string[]) {
     const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'precheck-guards-'));
     dirs.push(cwd);
     fs.writeFileSync(path.join(cwd, 'package.json'), JSON.stringify({ scripts: SCRIPTS }));
     vi.spyOn(console, 'log').mockImplementation(() => {});
-    const ran = [];
+    const ran: string[] = [];
     const K = { root: cwd, gates: { precheck: [{ name: 'lint', command: 'npm run lint' }], raisePaths: RAISE } };
     const exit = await precheckMode({
       args: [],
@@ -51,7 +51,7 @@ describe('precheckMode with the guard tests', () => {
       K,
       logFile: null,
       changed: () => ({ base: 'main', files }),
-      runShell: async (command) => {
+      runShell: async (command: string) => {
         ran.push(command);
         return { status: 0, out: '' };
       },
