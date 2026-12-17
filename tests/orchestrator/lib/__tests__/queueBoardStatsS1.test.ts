@@ -15,6 +15,7 @@
 import { describe, it, expect, beforeAll } from 'vitest';
 import { readFileSync } from 'fs';
 import { join } from 'path';
+import { createRequire } from 'module';
 import { CLIENT } from './boardClient';
 
 const statSource = readFileSync(join(CLIENT, 'board', 'statistics.js'), 'utf8');
@@ -31,6 +32,9 @@ type Stats = {
   // ST-DATA-1: the cost section and the key figures, for the orchestrator part and the 5-hour line.
   costSectionOf: (d: unknown) => HTMLElement;
   topRow: (d: unknown) => HTMLElement;
+  // UX-3: the Open in Settings links.
+  SETTING_NAMES: Record<string, string>;
+  settingButton: (key: string) => HTMLButtonElement | null;
 };
 let S: Stats;
 
@@ -45,7 +49,7 @@ beforeAll(() => {
   ].join('\n');
   // A strict indirect eval keeps its top-level names to itself, so the trailer hands them out.
   (0, eval)(
-    `${src}\n;globalThis.__stats = { HELP_TEXTS, graph, barGraph, lineGraph, horizontalGraph, axisMoney, costSectionOf, topRow };`,
+    `${src}\n;globalThis.__stats = { HELP_TEXTS, graph, barGraph, lineGraph, horizontalGraph, axisMoney, costSectionOf, topRow, SETTING_NAMES, settingButton };`,
   );
   S = (globalThis as any).__stats;
 });
@@ -83,9 +87,10 @@ describe('graph(): one "?" per card, advice only when crossed', () => {
     const advice = loud.querySelector('.graph-advice')!;
     expect(advice.textContent).toContain('1 day over the daily quota.');
     expect(advice.textContent).toContain(S.HELP_TEXTS['stat.chart.costDays'].more!.text);
+    // UX-3: the buttons carry the name Settings shows, never the raw key.
     expect([...advice.querySelectorAll('.graph-setting')].map((b) => b.textContent)).toEqual([
-      'limits.dailyBudget',
-      'limits.nightRun',
+      'Daily quota (USD)',
+      'Night run',
     ]);
   });
 
@@ -148,6 +153,68 @@ describe('the registry holds every chart card', () => {
       expect(S.HELP_TEXTS, key).toHaveProperty([key]);
       expect(S.HELP_TEXTS[key].more?.text, key).toBeTruthy();
     }
+  });
+});
+
+// UX-3: every "Open in Settings" link in Statistics (the help texts' more.settings and the advice lines' keys) names a
+// setting the gear really shows: a public registry row (lib/settingsRegistry.js CORE) or one an own section of
+// board/settings.js covers (OWN_PARTS covers). The button says the row's title, never the raw key; a hidden setting has
+// no button at all.
+describe('UX-3: the Open in Settings links lead somewhere', () => {
+  const R = createRequire(import.meta.url)('../../../../plugin/scripts/orchestrator/lib/settingsRegistry.js');
+  const settingsSource = readFileSync(join(CLIENT, 'board', 'settings.js'), 'utf8');
+  // The own sections' exact keys (covers: (k) => k === '<key>'), the ones a Statistics link may name besides CORE.
+  const ownKeys = new Set([...settingsSource.matchAll(/covers: \(k\) => k === '([^']+)'/g)].map((m) => m[1]));
+  const shown = (key: string) => R.isPublic(key) || ownKeys.has(key);
+  const linked = () => {
+    const fromHelp = Object.values(S.HELP_TEXTS).flatMap((e) => e.more?.settings ?? []);
+    const fromAdvice = [...statSource.matchAll(/adviceLine\('(?:[^'\\]|\\.)*',\s*\[([^\]]*)\]\)/g)].flatMap((m) =>
+      [...m[1].matchAll(/'([^']+)'/g)].map((x) => x[1]),
+    );
+    return [...new Set([...fromHelp, ...fromAdvice])];
+  };
+
+  it('the own sections were found (the regex still reads settings.js)', () => {
+    expect(ownKeys.has('helpers')).toBe(true);
+  });
+
+  it('every linked key is a setting Settings shows, with a name, and the name is the row title', () => {
+    const keys = linked();
+    expect(keys.length).toBeGreaterThanOrEqual(6);
+    expect(keys).toEqual(expect.arrayContaining(['helpers', 'gates.quick', 'gates.full']));
+    for (const key of keys) {
+      expect(shown(key), `${key} is not shown in Settings`).toBe(true);
+      expect(S.SETTING_NAMES, key).toHaveProperty([key]);
+      expect(S.SETTING_NAMES[key], key).toBe(R.rowFor(key)?.title);
+    }
+  });
+
+  it('every named setting is shown in Settings, and no name is a raw key', () => {
+    for (const [key, name] of Object.entries(S.SETTING_NAMES)) {
+      expect(shown(key), key).toBe(true);
+      expect(name, key).not.toMatch(/^[A-Za-z]+(\.[A-Za-z0-9]+)+$/);
+      expect(name, key).not.toBe(key);
+    }
+  });
+
+  it('a button shows the name; a hidden setting such as loadGuard.allSlotsFreeMemoryPct gets no button', () => {
+    const b = S.settingButton('limits.maxConcurrent')!;
+    expect(b.textContent).toBe('Concurrent tracks');
+    expect(b.getAttribute('aria-label')).toBe('Open Concurrent tracks in Settings');
+    for (const hidden of ['loadGuard.allSlotsFreeMemoryPct', 'maxFixRounds', 'gates.flakyRerun', 'notify.afterMin', 'reviewers']) {
+      expect(R.isPublic(hidden), hidden).toBe(false);
+      expect(S.settingButton(hidden), hidden).toBeNull();
+    }
+  });
+
+  it('the toggletip of a chart lists only shown settings, by name', () => {
+    const button = S.graph('Machine', costBars([1, 2]), [], { help: 'stat.chart.machine' }).querySelector('button[data-toggletip-id]') as HTMLButtonElement;
+    document.body.append(button);
+    button.click();
+    const popup = document.getElementById(button.getAttribute('aria-controls')!)!;
+    expect([...popup.querySelectorAll('.graph-setting')].map((x) => x.textContent)).toEqual(['Concurrent tracks']);
+    button.click();
+    button.remove();
   });
 });
 

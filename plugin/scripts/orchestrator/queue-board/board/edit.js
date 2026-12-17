@@ -15,6 +15,13 @@
 // The open form lives in t.taskForm ({ id, mode: edit|cancel|decline, values }), so a redraw (polling) keeps it open.
 const TASK_EDIT_STATUSES = new Set(['waiting', 'proposed']);
 const TASK_CLASSES = ['K', 'D', 'D+', 'U'];
+// UX-3: the class picker says what each letter means; the stored value stays the letter.
+const TASK_CLASS_NAMES = Object.freeze({
+  K: 'Ordinary code',
+  D: 'Database change',
+  'D+': 'High-risk or security',
+  U: 'Research or plan',
+});
 function taskEditActions(k) {
   if (['running', 'picked', 'review'].includes(k.status))
     return el(
@@ -119,7 +126,7 @@ function editForm(k, f) {
   const klass = el(
     'select',
     { id: 'edit-class' },
-    TASK_CLASSES.map((c) => el('option', { value: c, text: c })),
+    TASK_CLASSES.map((c) => el('option', { value: c, text: `${c} ${TASK_CLASS_NAMES[c]}` })),
   );
   klass.value = v.class ?? k.class ?? 'K';
   klass.addEventListener('change', keep('class'));

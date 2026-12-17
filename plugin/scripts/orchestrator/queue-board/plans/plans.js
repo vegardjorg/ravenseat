@@ -1029,8 +1029,8 @@
           return `Filters${n ? ` (${n})` : ''}`;
         })(),
       ),
-      // B30: the "?" for the Plans room, last in its one-line header (roomHelp is the board's, board/menus.js).
-      typeof roomHelp === 'function' ? roomHelp('plans', 'Plans') : null,
+      // B30, UX-3: the "?" toggletip for the Plans room, last in its one-line header (toggletip is the board's, board/tips.js).
+      typeof toggletip === 'function' ? toggletip('plans.page', { label: 'Plans' }) : null,
     );
   }
 

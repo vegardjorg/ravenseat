@@ -185,8 +185,8 @@
       chunk('t-active', 'in progress'),
       // deps M4: review has its own ring and word, so it is never read as "in progress".
       chunk('t-review', 'in review'),
-      // The batch queue has its own badge (dotted ring and "S").
-      chunk('t-batch', 'in the batch queue (packed into a track)'),
+      // The batch queue has its own badge (dotted ring and "B", Batch).
+      chunk('t-batch', 'B: in the batch queue (packed into a track)'),
       chunk('t-sp', 'owner question'),
       // deps M3: the signs the legend never named. The fill is the project, the arrows point from what must finish
       // first to what waits, a line from a "?" square is a wait on that question (solid: only a blocked ring is
@@ -270,7 +270,9 @@
           ctx.drawOnNew();
         },
       });
-    if (empty) return el('div', { class: 'graph-option' }, toggle('freeOnes', 'Show standalone'));
+    // UX-3: the view's "?" toggletip (the board's, board/tips.js), last in the option row.
+    const help = typeof toggletip === 'function' ? toggletip('graph.page', { label: 'Dependencies' }) : null;
+    if (empty) return el('div', { class: 'graph-option' }, toggle('freeOnes', 'Show standalone'), help);
     return el(
       'div',
       { class: 'graph-option' },
@@ -290,6 +292,7 @@
         title: 'Show the whole graph',
         onclick: () => customize(),
       }),
+      help,
     );
   }
 
@@ -371,13 +374,14 @@
       n.state === 'qa'
         ? s('circle', { class: 'qa-dot', cx: n.r + 3, cy: -n.r - 1, r: 3 })
         : null,
-      // The batch queue gets a small "S" badge at the top right.
+      // The batch queue gets a small "B" (Batch) badge at the top right.
       n.state === 'batch'
         ? s(
             'g',
             { class: 'batch-badge', transform: `translate(${n.r + 2} ${-n.r - 2})` },
+            s('title', { text: 'Batch' }),
             s('circle', { r: 6.5 }),
-            s('text', { y: 3.5, text: 'S' }),
+            s('text', { y: 3.5, text: 'B' }),
           )
         : null,
       n.label

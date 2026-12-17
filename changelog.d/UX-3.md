@@ -1,0 +1,1 @@
+Changed: every board page has a "?" with a short plain-English explanation, Statistics links open only settings the gear shows (by their names), and shorthand like S, T1, P50/P85 and the bare class letters is written out.

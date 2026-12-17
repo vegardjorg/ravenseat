@@ -228,6 +228,10 @@ function toggletip(id, o = {}) {
   button.setAttribute('aria-label', `? About ${label}`);
   button.setAttribute('aria-expanded', 'false');
   button.setAttribute('data-toggletip-id', id);
+  // UX-3: as on roomHelp's "?", data-help lets closePanel (panel.js) find the button again after a redraw while the help
+  // it opened ("More in the help") was showing.
+  const help = helpText(id)?.help;
+  if (help) button.setAttribute('data-help', help);
   button.addEventListener('click', (e) => {
     e.stopPropagation();
     if (tipState.open?.button === button) closeToggletip(false);
@@ -272,7 +276,11 @@ function openToggletip(button, id, label, extra) {
   if (entry?.tip) popup.append(toggletipPara(entry.tip));
   if (entry?.more?.text) popup.append(toggletipPara(entry.more.text));
   const actions = [];
-  for (const key of entry?.more?.settings ?? []) if (typeof settingButton === 'function') actions.push(settingButton(key));
+  // settingButton gives null for a setting Settings does not show (UX-3): no button that does nothing.
+  for (const key of entry?.more?.settings ?? []) {
+    const link = typeof settingButton === 'function' ? settingButton(key) : null;
+    if (link) actions.push(link);
+  }
   actions.push(...extra);
   if (entry?.help && typeof openHelp === 'function') {
     const more = document.createElement('button');
@@ -280,7 +288,8 @@ function openToggletip(button, id, label, extra) {
     more.className = 'link-button toggletip-help';
     more.textContent = 'More in the help';
     more.addEventListener('click', () => {
-      closeToggletip(false);
+      // Focus back on the "?" first, so the help panel returns focus there when it closes.
+      closeToggletip(true);
       openHelp({ at: entry.help });
     });
     actions.push(more);
