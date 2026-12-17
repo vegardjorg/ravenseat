@@ -1,7 +1,11 @@
 {
   "about": "E2E-RATCHET-1: at most this many E2E test files (the vitest e2e include list minus the unit pool, scripts/lib/e2eFiles.mjs). A new E2E file replaces one, or raises max with a { file, reason } entry in the same change; a deletion lowers max. Read by scripts/precheck-guards.mjs.",
-  "max": 372,
+  "max": 373,
   "reasons": [
+    {
+      "file": "tests/orchestrator/__tests__/flakyRecheck-e2e.test.ts",
+      "reason": "FLAKY-RECHECK-TEST-1 (mission asks for a new E2E file, AUD-B2-1 review M1): flakyRecheck runs only in a spawned queue.mjs merge whose real gates.mjs step goes red on a temporary repo, in a gate queue slot; recheckBase itself is unit tested"
+    },
     {
       "file": "tests/orchestrator/__tests__/reentryFlow.test.ts",
       "reason": "REENTRY-WIRE-TEST-1 (mission asks for a new E2E file): the re-entry wiring in cli/run.mjs (cmdResume's holder lookup and fill's reenterTasks with the alreadyNoted skip) runs only in a spawned queue.mjs against a real git repo with worktrees; parkReentry.js itself is unit tested"
