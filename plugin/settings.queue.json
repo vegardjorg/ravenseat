@@ -49,10 +49,11 @@
       { "matcher": "Write|Edit|NotebookEdit", "hooks": [{ "type": "command", "command": "node", "args": ["${CLAUDE_PROJECT_DIR}/scripts/orchestrator/hook-write-guard.mjs"], "timeout": 30, "onFailure": "block" }] }
     ],
     "PostToolUse": [
+    { "matcher": "Bash|PowerShell", "hooks": [{ "type": "command", "if": "Bash(git push*)", "command": "node", "args": ["${CLAUDE_PROJECT_DIR}/scripts/orchestrator/hook-after-compact.mjs"], "timeout": 10 }, { "type": "command", "if": "PowerShell(git push*)", "command": "node", "args": ["${CLAUDE_PROJECT_DIR}/scripts/orchestrator/hook-after-compact.mjs"], "timeout": 10 }] },
       { "matcher": "*", "hooks": [{ "type": "command", "command": "node", "args": ["${CLAUDE_PROJECT_DIR}/scripts/orchestrator/hook-track-context.mjs"], "timeout": 10 }] }
     ],
     "SessionStart": [
-      { "matcher": "compact", "hooks": [{ "type": "command", "command": "node", "args": ["${CLAUDE_PROJECT_DIR}/scripts/orchestrator/hook-after-compact.mjs"], "timeout": 30 }] }
+      { "matcher": "compact|clear", "hooks": [{ "type": "command", "command": "node", "args": ["${CLAUDE_PROJECT_DIR}/scripts/orchestrator/hook-after-compact.mjs"], "timeout": 30 }] }
     ],
     "SubagentStart": [
       { "matcher": "*", "hooks": [{ "type": "command", "command": "node", "args": ["${CLAUDE_PROJECT_DIR}/scripts/orchestrator/hook-time.mjs"], "timeout": 30 }] }

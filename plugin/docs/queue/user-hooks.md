@@ -33,6 +33,26 @@ Check your hooks:
   prints the exit code, the time, the note and the end of stderr.
 - `ravenseat doctor` has one `user-hooks` row per hook: the program is found and the event is known.
 
+## Enable a sample
+
+`ravenseat hooks enable <sample>` copies a readable sample script to `.ravenseat/hooks/<sample>.mjs` and adds
+`{ "cmd": ["node", ".ravenseat/hooks/<sample>.mjs"], "required": false }` under its event in `queue.config.json`. Nothing
+runs at enable. The copy is your file: read it before you run it, and change it as you like. A second enable changes
+nothing, and a copy that differs from the sample is never overwritten. `ravenseat hooks disable <sample>` removes the
+config entry and keeps the file. Both are refused from a track worktree.
+
+| Sample | Event | What it does |
+|---|---|---|
+| `diff-hygiene` | `before.merge` | names added `DO NOT MERGE`, `debugger`, focused tests (`.only(`) and `console.log` outside test files, as file:line |
+| `migration-safety` | `before.merge` | names added `DROP TABLE`, `DROP COLUMN`, `TRUNCATE` and `ALTER ... DROP` in `.sql` files and migration folders |
+| `bootstrap-codegen` | `worktree.created` | runs `prisma generate`, `drizzle-kit generate`, `graphql-codegen` or an `openapi` script, only when package.json or the lockfile shows that tool |
+| `ntfy-owner-needed` | `owner.needed` | a phone ping through ntfy (when shipped) |
+| `slack-queue-idle` | `queue.idle` | a Slack message (when shipped) |
+
+The two `before.merge` samples answer a note by default, so the merge goes on. `enable diff-hygiene --block` (or
+`migration-safety --block`) writes `--block` into the command, and the sample then answers a block that stops the merge.
+`bootstrap-codegen` runs tools through `npx --no` (no download); raise its `timeoutSec` if codegen takes longer than 30 s.
+
 ## The events
 
 | Event | When | Runs |

@@ -62,6 +62,13 @@
 // linked worktree whose branch is a task's) gets the track block instead (id, owned files, acceptance, done command, git
 // status, last 3 commits; about 200 tokens) and the same bullets. Every other session still gets nothing.
 //
+// CLEAR-WINDOW-1 (lib/clearWindow.js): the same file also runs on PostToolUse for the shell tools (matcher
+// Bash|PowerShell). After a push of the base branch by a main session it records the push in
+// <dataFolder>/clear-window.json and, when the session log is over 150 MB and nothing is active or in review, adds one
+// line that offers /clear (a plugin cannot run /clear; the owner types it). SessionStart(clear) then injects the same
+// resume text as after a compaction, only inside the window (the last push under 1 h ago, or an offer not used yet);
+// the binding, the snapshot and the owner's last lines come from the session that pushed.
+//
 // Fails OPEN: any internal error gives no output and exit 0.
 // =============================================================
 import fs from 'node:fs';
@@ -71,12 +78,17 @@ import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 
 const require = createRequire(import.meta.url);
+// CLEAR-WINDOW-1: stdin first, so a shell call without "push" (PostToolUse runs after every Bash and PowerShell call
+// whose hook `if` filter lets it through) returns before any config or client module loads. Unreadable input: {}.
+const RAW = await readIn().catch(() => ({}));
+if (RAW?.hook_event_name === 'PostToolUse' && !/\bpush\b/.test(String(RAW?.tool_input?.command ?? ''))) process.exit(0);
 // Not a queue project (no queue.config.json): do nothing. A plugin's hooks run in every project the user opens.
 if (!require('./lib/projectRoot.js').queueActive()) process.exit(0);
-const KV = require('./lib/contextGuard.js');
 const { config, dataFolder, timeLog } = require('./lib/queueConfig.js');
 // queueLogic and timeLogRows are only for the SessionStart run, so they are loaded there (main below): the PreCompact
 // run of the same file stays a short process that writes the fixed focus and nothing else (COMPACT-HOOK-ONCE).
+// CLEAR-WINDOW-1: contextGuard is loaded in main too, after the PostToolUse run (every shell call) has returned.
+let KV;
 let L;
 let TL;
 
@@ -193,8 +205,11 @@ function logSessionCost({ sessionId, orchestrator }) {
 async function main() {
   // The payload in the core's names (lib/clients/claude/hookInput.js, through the adapter).
   const HK = require('./lib/clients/index.js').clientFor().hooks;
-  const input = HK.read(await readIn());
+  const input = HK.read(RAW);
   const sessionId = input.session ?? null;
+  // CLEAR-WINDOW-1: after a shell call, the clear window offer when it pushed the base branch. Nothing else runs here.
+  if (input.event === 'PostToolUse') return afterPush(input, HK);
+  KV = require('./lib/contextGuard.js');
   if (input.event === 'PreCompact') {
     // The fixed focus for the summary, for every session (always on: compact.focus is retired since SETTINGS-CUT-A2).
     // Never blocks (always exit 0).
@@ -214,19 +229,50 @@ async function main() {
   }
   // The matcher in hooks.json is `compact`; the check here makes the hook safe also without a matcher. `source` is a
   // SessionStart field only, so the resume context comes from SessionStart(compact) alone: once per compaction.
-  if (input.source !== 'compact') return;
+  // CLEAR-WINDOW-1: source `clear` gets the same text, only inside the clear window (lib/clearWindow.js clearResume: the
+  // last push under 1 h ago, or an offered window not used yet). The fresh session has a new id and an empty transcript,
+  // so the binding, the snapshot and the owner's last lines come from the session that pushed. A track (a subagent,
+  // RAVENSEAT_TASK_ID, or a linked worktree) never takes the window, and only a clear from the pushing session's project
+  // cwd and transcripts folder does (clearResume); the window is used once.
+  const clear = input.source === 'clear';
+  if (!clear && input.source !== 'compact') return;
+  const cursor = readJson(CURSOR);
+  let resume = null;
+  if (clear) {
+    if (input.agent?.id || process.env.RAVENSEAT_TASK_ID) return;
+    if (require('./lib/ownerWait.js').inTrackSession(input)) return;
+    const CW = require('./lib/clearWindow.js');
+    resume = CW.clearResume({
+      record: CW.readState(QUEUE_FOLDER),
+      cursor,
+      now: Date.now(),
+      cwd: input.cwd ?? null,
+      session: sessionId,
+      transcript: input.transcript ?? null,
+    });
+    if (!resume) return;
+    try {
+      CW.markUsed(QUEUE_FOLDER);
+    } catch {
+      return; // error-ignored: a window that cannot be marked used is not used, so a second clear cannot take it again
+    }
+  }
   L = require('./lib/queueLogic.js');
   TL = require('./lib/timeLogRows.js');
-  const cursor = readJson(CURSOR);
   // A subagent track has the orchestrator's session_id plus its own agent id: never bound (V3, P0-6).
-  const bound = KV.afterCompactBound({ cursor, sessionId, agentId: input.agent?.id ?? null });
-  // One compaction row for every main session. Fail open: the log is for measurement only.
-  try {
-    TL.appendRows(timeLog(), TL.sessionCompactRow({ sessionId, orchestrator: bound }));
-  } catch {
-    // error-ignored: the re-injection below is what matters
+  const bound = clear ? resume.bound : KV.afterCompactBound({ cursor, sessionId, agentId: input.agent?.id ?? null });
+  // The session the cursor holds: after a clear the one that pushed, else this one.
+  const boundSession = clear ? resume.session : sessionId;
+  const from = clear ? { ...input, session: resume.session, transcript: resume.transcript } : input;
+  // One compaction row for every main session (a clear is no compaction). Fail open: the log is for measurement only.
+  if (!clear) {
+    try {
+      TL.appendRows(timeLog(), TL.sessionCompactRow({ sessionId, orchestrator: bound }));
+    } catch {
+      // error-ignored: the re-injection below is what matters
+    }
+    logSessionCost({ sessionId, orchestrator: bound });
   }
-  logSessionCost({ sessionId, orchestrator: bound });
   if (!bound) {
     // U5: a queue track (a session in a worktree whose branch, or RAVENSEAT_TASK_ID, is a queue task) gets its own block.
     const track = trackRestore(input);
@@ -243,7 +289,7 @@ async function main() {
     return;
   }
 
-  const revoke = KV.withoutWindDown(cursor, sessionId);
+  const revoke = KV.withoutWindDown(cursor, boundSession);
   if (revoke.changed) {
     try {
       require('./lib/store/fileBackend.js').writeText(CURSOR, JSON.stringify(revoke.cursor, null, 2) + '\n', { mkdir: false });
@@ -254,7 +300,7 @@ async function main() {
 
   // TOKEN-17: only this session's quiet records go (the hook's and the cursor's key for this session id); another
   // session that shares the data folder keeps its own, so it is not reminded again by this compaction.
-  try { require('./lib/ownerWait.js').forgetQuiet(QUEUE_FOLDER, { session: sessionId }); } catch { /* error-ignored: OQ-QUIET, the next pulse then stays quiet on an unchanged set */ }
+  try { require('./lib/ownerWait.js').forgetQuiet(QUEUE_FOLDER, { session: boundSession }); } catch { /* error-ignored: OQ-QUIET, the next pulse then stays quiet on an unchanged set */ }
   try { require('./lib/pulseSaid.js').forget(QUEUE_FOLDER); } catch { /* error-ignored: TOKEN-5, the shown lines then come back after 60 min */ }
   const queue = readJson(QUEUE_FILE);
   // A checkpoint whose stage is not done yet (PG-4) is not an open question for the owner yet.
@@ -297,10 +343,10 @@ async function main() {
     // apart, so afterCompactText reserves their room first and a long rule block or question list never cuts them.
     active: KV.activeTasks(queue),
     decide,
-    owner: ownerRestore(input),
+    owner: ownerRestore(from),
     away: awayRule(),
     // V3 (P0-5): inside the capped text, before the queue view, so Claude Code's 10,000-character limit never cuts them.
-    restore: orchestratorRestore(input),
+    restore: orchestratorRestore(from),
   });
   process.stdout.write(JSON.stringify(HK.context('SessionStart', text)));
   // TOKEN-17: the reminder counts as given only when it fitted; then the next unchanged turn in hook-context.mjs, which
@@ -312,6 +358,38 @@ async function main() {
     } catch {
       // error-ignored: the next turn then gives the line once more
     }
+  }
+}
+
+/**
+ * CLEAR-WINDOW-1 (lib/clearWindow.js), PostToolUse on the shell tools: after a push of the base branch by a main
+ * session, record the push (the clear window's start) and, when the session log is over 150 MB and nothing is active or
+ * in review, end the push output with the one line that offers /clear. Only an offer: the owner types /clear. A subagent
+ * (a track never pushes) and every other shell call return at once. Fails open.
+ */
+function afterPush(input, HK) {
+  try {
+    if (input.agent?.id) return;
+    const command = input.tool?.input?.command;
+    if (typeof command !== 'string' || !/\bpush\b/.test(command)) return;
+    const CW = require('./lib/clearWindow.js');
+    if (!CW.isBasePush({ command, output: CW.outputText(input.tool?.response), base: K.baseBranch })) return;
+    let bytes = null;
+    try {
+      bytes = input.transcript ? fs.statSync(input.transcript).size : null;
+    } catch {
+      bytes = null; // error-ignored: no size, no offer
+    }
+    const line = CW.offerClear({ transcriptBytes: bytes, ...CW.workCounts(readJson(QUEUE_FILE)) });
+    CW.recordPush(QUEUE_FOLDER, {
+      session: input.session ?? null,
+      transcript: input.transcript ?? null,
+      cwd: input.cwd ?? null,
+      offered: Boolean(line),
+    });
+    if (line) process.stdout.write(JSON.stringify(HK.context('PostToolUse', line)));
+  } catch {
+    // error-ignored: an offer only, the hook fails open
   }
 }
 

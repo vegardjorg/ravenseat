@@ -209,6 +209,8 @@ const LIST = [
       'session-usage.json', 'stall-fingerprint.json', 'stall-watch.json', 'stuck-sweep.json', 'tidy-auto.json', 'tidy-sweep.json',
       // QUEUE-SWEEP-1: the last pulse run of the queue sweep (cli/sweep.mjs STAMP_FILE).
       'queue-sweep.json',
+      // CLEAR-WINDOW-1: the last base push and the clear window offer (lib/clearWindow.js STATE_FILE).
+      'clear-window.json',
     ],
     note: 'one small JSON each: cursors, caches and per-feature state',
   },

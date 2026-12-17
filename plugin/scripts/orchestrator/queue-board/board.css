@@ -7030,6 +7030,10 @@ body.stale .summary.stuck::before {
 .checks-detail[hidden] {
   display: none;
 }
+.checks-more-menu { position: relative; display: inline-block; }
+.checks-more-menu > summary { list-style: none; cursor: pointer; padding: 0 var(--distance-xs); }
+.checks-more-menu > summary::-webkit-details-marker { display: none; }
+.checks-more-items { position: absolute; right: 0; top: 100%; z-index: 2; display: grid; gap: var(--distance-xs); padding: var(--distance-sm); background: var(--color-surface); border: 1px solid var(--color-outline-variant); border-radius: var(--radius-md); white-space: nowrap; }
 .checks-badge {
   margin-left: var(--distance-xs);
 }

@@ -5,6 +5,11 @@
 // session key hook-context.mjs uses (so the next unchanged turn does not repeat it), and forgets only s1's quiet
 // records, so s2 is not reminded again. The pure parts are unit tested in
 // tests/orchestrator/lib/__tests__/afterCompactBudget.test.ts.
+//
+// CLEAR-WINDOW-1 (second smoke, its own data folder): a push of the base branch by the bound orchestrator with a session
+// log over 150 MB and an empty queue ends with the line that offers /clear; the fresh session after /clear gets the same
+// resume text as a compaction of the pushing session; outside the window a clear gets nothing. The pure parts are unit
+// tested in tests/orchestrator/lib/__tests__/clearWindow.test.ts.
 // =============================================================
 import { afterAll, describe, it, expect } from 'vitest';
 import { execFileSync } from 'node:child_process';
@@ -17,21 +22,21 @@ const ORCH = path.resolve(__dirname, '../../../plugin/scripts/orchestrator');
 const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'token17-sessions-'));
 afterAll(() => fs.rmSync(folder, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
 
-const env = () =>
+const env = (dir = folder) =>
   cleanEnv({
-    QUEUE_FOLDER: folder,
-    QUEUE_GIT: folder,
-    QUEUE_TIME_LOG: path.join(folder, 'times.jsonl'),
-    RAVENSEAT_CLAUDE_DIR: path.join(folder, 'claude'),
+    QUEUE_FOLDER: dir,
+    QUEUE_GIT: dir,
+    QUEUE_TIME_LOG: path.join(dir, 'times.jsonl'),
+    RAVENSEAT_CLAUDE_DIR: path.join(dir, 'claude'),
     RAVENSEAT_MANAGED_CLAUDE_MD: '',
-    RAVENSEAT_INSTRUCTIONS_TOP: folder,
+    RAVENSEAT_INSTRUCTIONS_TOP: dir,
     CONTEXT_BLOCK_OTHERS: '',
     COST_GUARD_BY: '1',
   });
 
-function run(file: string, args: string[], input?: string): string {
+function run(file: string, args: string[], input?: string, dir = folder, extra: Record<string, string> = {}): string {
   return execFileSync(process.execPath, [path.join(ORCH, file), ...args], {
-    env: env(),
+    env: { ...env(dir), ...extra },
     encoding: 'utf8',
     input,
     stdio: [input == null ? 'ignore' : 'pipe', 'pipe', 'pipe'],
@@ -40,8 +45,8 @@ function run(file: string, args: string[], input?: string): string {
 }
 
 let nr = 0;
-/** A small transcript; with `call`, an orchestrator pulse call (binds the session to the cursor). */
-function transcript(call: boolean, compactions = 0): string {
+/** A small transcript; with `call`, an orchestrator pulse call (binds the session to the cursor); `bytes` pads it. */
+function transcript(call: boolean, compactions = 0, bytes = 0): string {
   const at = new Date().toISOString();
   const lines = [
     ...Array.from({ length: compactions }, () => ({ type: 'system', subtype: 'compact_boundary', timestamp: at })),
@@ -52,6 +57,7 @@ function transcript(call: boolean, compactions = 0): string {
   ];
   const file = path.join(folder, `t-${nr++}.jsonl`);
   fs.writeFileSync(file, lines.map((l) => JSON.stringify(l)).join('\n') + '\n');
+  if (bytes) fs.truncateSync(file, bytes);
   return file;
 }
 
@@ -97,5 +103,70 @@ describe('after-compact reminders per session (TOKEN-17)', () => {
       // s2's record survived s1's compaction: no new reminder for s2.
       expect(turn('s2')).not.toMatch(/waiting on you/);
     }
+  }, 120_000);
+});
+
+describe('the clear window after a push (CLEAR-WINDOW-1)', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'clear-window-'));
+  afterAll(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
+  const STATE = path.join(dir, 'clear-window.json');
+  const ctx = (out: string): string => (out ? (JSON.parse(out).hookSpecificOutput?.additionalContext ?? '') : '');
+  const hook = (payload: object, extra: Record<string, string> = {}) =>
+    ctx(run('hook-after-compact.mjs', [], JSON.stringify({ cwd: dir, ...payload }), dir, extra));
+  const queue = (status: string) =>
+    fs.writeFileSync(
+      path.join(dir, 'queue.json'),
+      JSON.stringify({
+        tasks: [{ id: 'T1', title: 'T1', domain: 'client', class: 'K', status, mission: 'x' }],
+        limits: { maxConcurrent: 5, maxDPlus: 2, maxPerDomain: 7, maxDb: 5 },
+        next_migr: 100,
+      }),
+    );
+  const shell = (session: string, file: string, command: string, stderr: string) =>
+    hook({ hook_event_name: 'PostToolUse', session_id: session, transcript_path: file, tool_name: 'Bash', tool_input: { command }, tool_response: { stdout: '', stderr } });
+  const push = (session: string, file: string) => shell(session, file, 'git push origin main', 'To example:o/r.git\n   1a2b3c4..5d6e7f8  main -> main\n');
+  const start = (session: string, source: string, file: string, over: object = {}, extra: Record<string, string> = {}) =>
+    hook({ hook_event_name: 'SessionStart', session_id: session, source, transcript_path: file, ...over }, extra);
+
+  it('offers /clear over 150 MB with an empty queue, and the clear resumes like a compaction', () => {
+    queue('done');
+    run('queue.mjs', ['orchestrator', 'pulse', '--session', 'queue B'], undefined, dir);
+    run('hook-context.mjs', [], JSON.stringify({ session_id: 's1', transcript_path: transcript(true), prompt: 'hello', cwd: dir }), dir);
+    const big = transcript(true, 0, 151 * 1024 * 1024);
+
+    // Work active, or a small log: no line.
+    queue('running');
+    expect(push('s1', big)).toBe('');
+    queue('done');
+    expect(push('s1', transcript(true))).toBe('');
+    // A shell call that is no push: nothing, and the window state is untouched.
+    const state = fs.readFileSync(STATE, 'utf8');
+    expect(shell('s1', big, 'git status', 'main -> main')).toBe('');
+    expect(fs.readFileSync(STATE, 'utf8')).toBe(state);
+
+    expect(push('s1', big)).toBe(
+      'Clear window: the session log is 151 MB and the queue is empty; type /clear now if you want a fresh context. The queue resumes from handover.json.',
+    );
+    // A foreign session (another cwd) and a track session (RAVENSEAT_TASK_ID) that clear get nothing and leave the
+    // window unused.
+    const other = fs.mkdtempSync(path.join(os.tmpdir(), 'clear-window-other-'));
+    expect(start('sx', 'clear', transcript(false), { cwd: other })).toBe('');
+    fs.rmSync(other, { recursive: true, force: true });
+    expect(start('st', 'clear', transcript(false), {}, { RAVENSEAT_TASK_ID: 'T1' })).toBe('');
+    expect(JSON.parse(fs.readFileSync(STATE, 'utf8')).usedAt).toBeNull();
+
+    // The fresh session after /clear (a new id, an empty log) gets the text a compaction of s1 gets.
+    const cleared = start('s2', 'clear', transcript(false));
+    expect(cleared).toMatch(/^\[hook-after-compact\]/);
+    expect(cleared).toBe(start('s1', 'compact', big));
+    // Used once: a second clear right after gets nothing.
+    expect(start('s2b', 'clear', transcript(false))).toBe('');
+
+    // Outside the window (the push over 1 h ago, no offer): a clear gets nothing; a startup never does.
+    const rec = JSON.parse(fs.readFileSync(STATE, 'utf8'));
+    expect(rec.usedAt).toEqual(expect.any(Number));
+    fs.writeFileSync(STATE, JSON.stringify({ ...rec, usedAt: null, offeredAt: null, pushAt: Date.now() - 2 * 3_600_000 }));
+    expect(start('s3', 'clear', transcript(false))).toBe('');
+    expect(start('s4', 'startup', transcript(false))).toBe('');
   }, 120_000);
 });

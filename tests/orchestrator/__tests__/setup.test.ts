@@ -146,7 +146,8 @@ describe('setup.mjs mergeSettings', () => {
     });
     // The project's own hook is left as it is, and hook-track-context.mjs is not added a second time.
     expect(after.hooks.PostToolUse[0].hooks[1]).toEqual(own);
-    expect(after.hooks.PostToolUse).toHaveLength(1);
+    // Only one group carries hook-track-context.mjs (CLEAR-WINDOW-1 adds its own git push group next to it).
+    expect(after.hooks.PostToolUse.filter((g) => JSON.stringify(g).includes('hook-track-context.mjs'))).toHaveLength(1);
     expect(scriptsPerEvent(after).SubagentStop).toEqual(['hook-time.mjs', 'hook-track-end.mjs']);
     // A second run changes nothing.
     const before = readFileSync(file, 'utf8');

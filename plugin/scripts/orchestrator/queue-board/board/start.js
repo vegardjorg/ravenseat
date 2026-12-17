@@ -112,6 +112,11 @@ function drawUpdateBanner() {
         ),
       );
   }
+  // G-11 (UXD-5): version drift and duplicate hooks (board/settings.js healthLines), only when there are; they cannot be
+  // closed, since they go away when fixed. Nothing is added when all is well.
+  const health = typeof healthLines === 'function' ? healthLines({ update: n }) : [];
+  if (health.length)
+    parts.push(el('ul', { class: 'update-steps update-health' }, health.map((x) => el('li', { class: 'update-step', text: x }))));
   if (!parts.length) {
     box.hidden = true;
     box.replaceChildren();

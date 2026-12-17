@@ -1424,6 +1424,7 @@ export async function cmdDoctor() {
     ['auto-agreed', () => [require('./lib/autoAgreed.js').doctorRow(CONFIG)]],
     ['user-hooks', () => require('./lib/userHooks.js').doctorRows(CONFIG, MAIN_TREE)], // HOOKS-1
     ['canary', checkCanary], ['code mode', checkCodeMode], ['mcp-instructions', checkMcpInstructions],
+    ['unused-context', () => require('./lib/doctorSummary.js').unusedContextRows(require('./lib/doctorSummary.js').readContextFacts({ root: MAIN_TREE }), { cli: CLI }).map((r) => info(r.name, r.message, r.fix))],
     ...REPO_CHECKS.map((fn) => [fn.name, fn]),
     ['cloud', checkCloud], ['machine', checkMachine],
     ['limit', () => require('./lib/limitHint.js').doctorRows({ config: CONFIG, queue: readJson(FILE)?.value })],
