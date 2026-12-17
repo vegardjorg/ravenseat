@@ -114,6 +114,12 @@ const PROTECTED = Object.freeze([
     re: /^secret-scan-ignore\.json(?:\..*\.tmp)?$/i, anywhere: false, what: "the owner's ignores for the secret scan", how: 'only the owner adds an ignore',
     next: 'put the secret scan finding in track-result.md; the owner decides on an ignore',
   },
+  // cicd-RV55 (DATA-GUARD-1 review security L1): the GitHub post preview (lib/ghOutbound.js PREVIEW_FILE). The push guard
+  // reads its visibility and targets for the owner's --post question, so a forged one would word that question.
+  {
+    re: /^outbound-preview\.json(?:\..*\.tmp)?$/i, anywhere: false, what: 'the preview of a GitHub post', how: 'only ravenseat gh writes it, in the main session (lib/ghOutbound.js)',
+    next: 'put the GitHub post you propose in track-result.md; the orchestrator previews and the owner posts it',
+  },
 ]);
 
 /** Always guarded, whatever the config says. */

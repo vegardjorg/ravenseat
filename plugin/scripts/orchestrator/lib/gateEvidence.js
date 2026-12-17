@@ -1989,11 +1989,11 @@ function shellForms(command) {
 /**
  * The queue's state files a shell write is checked for (lib/writeGuard.js covers the file tools). cicd-RV55 (DATA-GUARD-1
  * review): also the track-denied files PROTECTED added since (the owner mark key, the gate budget history, the test
- * quarantine, the secret scan ignore list, the chat push word hint), so a shell write is no way around the file tools'
+ * quarantine, the secret scan ignore list, the chat push word hint, the GitHub post preview), so a shell write is no way around the file tools'
  * deny; reading them stays fine. The whole name is the capture.
  */
 const STATE_NAME =
-  '((?:queue|base-health|ci-health|queue\\.config|permissions-managed|permissions-deny-managed|quarantine|secret-scan-ignore|push-chat-word)\\.json|owner-mark\\.key|gate-budget-runs\\.jsonl)';
+  '((?:queue|base-health|ci-health|queue\\.config|permissions-managed|permissions-deny-managed|quarantine|secret-scan-ignore|push-chat-word|outbound-preview)\\.json|owner-mark\\.key|gate-budget-runs\\.jsonl)';
 /** The name as a word of its own (after a space, a path separator, = : ( , or the start), not my-queue.json. */
 const STATE_WORD = new RegExp(`(?:^|[\\s/=:(,;|&<>])${STATE_NAME}`);
 /**

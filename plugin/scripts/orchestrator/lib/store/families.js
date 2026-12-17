@@ -149,7 +149,7 @@ const LIST = [
   { name: 'small-logs', trust: 'public', kind: 'log', onCorrupt: 'skip', share: 'never', match: ['cleanup-log.jsonl', 'stall-idle-ok.log.jsonl'], note: 'small append-only logs: the cleanup sweep (cli/cleanupSweep.mjs LOG) and the idle-ok marks (lib/stallFingerprint.js IDLE_LOG)' },
   // ---- GitHub writes (cli/ghWrite.mjs, lib/ghOutbound.js) ------------------------------------------------------------
   { name: 'gh-write-ledger', trust: 'public', file: 'issue-reports.json', writers: ['main'], share: 'never', owner: 'cli/ghWrite.mjs', note: 'the GitHub write log: which issue reports were posted, so none is posted twice (cli/ghWrite.mjs)' },
-  { name: 'gh-outbound-preview', trust: 'public', file: 'outbound-preview.json', writers: ['main'], kind: 'cache', share: 'never', owner: 'lib/ghOutbound.js', note: 'the preview of a GitHub post awaiting --post (lib/ghOutbound.js)' },
+  { name: 'gh-outbound-preview', trust: 'track-denied', file: 'outbound-preview.json', writers: ['main'], kind: 'cache', share: 'never', owner: 'lib/ghOutbound.js', note: 'the preview of a GitHub post awaiting --post (lib/ghOutbound.js)' },
   // ---- Secrets ------------------------------------------------------------------------------------------------------
   { name: 'secret-scan', trust: 'public', file: 'secret-scan.json', share: 'never', note: 'the last secret scan (lib/repoSecretScan.js)' },
   { name: 'secret-scan-ignore', trust: 'track-denied', file: 'secret-scan-ignore.json', share: 'never', note: "the owner's ignores for the secret scan" },
