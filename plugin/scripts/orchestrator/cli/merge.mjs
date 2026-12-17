@@ -607,7 +607,7 @@ async function cmdMergeBatch() {
     else if (e.ok && f.gate === 'stale') stale++;
     if (e.ok)
       candidates.push({
-        id: o.id, branch: f.branch, tip: f.tip, files: f.files ?? [], head_start: o.head_start ?? null, issue: o.issue ?? null, pick: f.pick ?? null,
+        id: o.id, title: o.title ?? null, feature: o.feature ?? null, domain: o.domain ?? null, project: o.project ?? null, branch: f.branch, tip: f.tip, files: f.files ?? [], head_start: o.head_start ?? null, issue: o.issue ?? null, pick: f.pick ?? null,
         class: o.class ?? null, migr_block: o.migr_block ?? null, ...(f.wiringBatch?.length ? { wiring: f.wiringBatch } : {}),
       });
     else solo.push({ id: o.id, reason: e.reason });
@@ -630,7 +630,7 @@ async function cmdMergeBatch() {
   if (!mainHead) die(`${BASE} has no commit. Nothing was done.`);
   const message = messageWriter();
   if (plan) {
-    const p = BM.pack({ git: gitRun, base: mainHead, into: BASE, candidates, maxSize: setup.maxSize, unionFiles: setup.unionFiles, message });
+    const p = BM.pack({ strategy: BM.mergeStrategyOf(CONFIG), git: gitRun, base: mainHead, into: BASE, candidates, maxSize: setup.maxSize, unionFiles: setup.unionFiles, message });
     say(`BATCH ${p.chain.map((c) => c.id).join(' ') || '(none)'} on ${BASE} ${short(mainHead)}: one gate run for ${p.chain.length} merge(s).`);
     for (const c of p.chain) if (c.union.length) say(`UNION ${c.id}: ${c.union.join(', ')} (append-only, both sides kept)`);
     for (const w of p.waiting) say(`NEXT BATCH ${w.id}: ${w.reason}`);
@@ -815,7 +815,7 @@ async function runBatchGated({ candidates, setup, mainHead, folder, message, gat
   const baseGreen = gateSet.kind === 'full' && baseFullGreen(mainHead);
   try {
     return BM.runBatch({
-      git: gitRun, base: mainHead, into: BASE, candidates, setup, gate, filesRun, filesOf: (c) => c.files, log: (l) => console.log(l), message, baseGreen,
+      strategy: BM.mergeStrategyOf(CONFIG), git: gitRun, base: mainHead, into: BASE, candidates, setup, gate, filesRun, filesOf: (c) => c.files, log: (l) => console.log(l), message, baseGreen,
     });
   } finally {
     copy.remove();

@@ -21,7 +21,7 @@ export const ML = require('./lib/mergeLock.js');
 
 /** True when `ancestor` is in the history of `ref` (git merge-base --is-ancestor). */
 export const containsCommit = (ancestor, ref) =>
-  !!ancestor && !!ref && git(['merge-base', '--is-ancestor', ancestor, ref]) !== null;
+  !!ancestor && !!ref && (git(['merge-base', '--is-ancestor', ancestor, ref]) !== null || require('./lib/batchMerge.js').squashedInto(git, ancestor, ref));
 
 /**
  * The absolute paths of files in the main checkout's git directory, from ONE `git rev-parse --git-path a --git-path b ...`

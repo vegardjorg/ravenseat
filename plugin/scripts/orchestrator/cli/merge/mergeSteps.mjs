@@ -803,7 +803,7 @@ export async function mergeSteps({
         const second = git(['rev-parse', '-q', '--verify', `${head}^2`]);
         // Asked once: both are commit shas here, so the answer cannot change between the two branches below.
         const tipInHead = containsCommit(trackTip, head);
-        if (tipInHead && second !== trackTip) {
+        if (tipInHead && second !== trackTip && !(second == null && require('./lib/batchMerge.js').squashCommitTip(git, head) === trackTip)) {
           notAsChecked = true;
           r = {
             code: 1,
