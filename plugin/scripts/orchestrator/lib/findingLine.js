@@ -106,7 +106,11 @@ function parseBody(raw, classes, seen) {
   const body = cm ? raw.slice(0, cm.index) : raw;
   const catchable = cm ? require('./findingLog.js').catchableOf(cm[1]) || null : null;
   const bar = body.indexOf('|');
-  const head = (bar >= 0 ? body.slice(0, bar) : body).trim().split(/\s+/);
+  const given = (bar >= 0 ? body.slice(0, bar) : body).trim().split(/\s+/);
+  // FIXUSER-2 (FR-120): `FINDING M1 F fix-round ...` (a wrong severity field) or `FINDING M1 fix-round ...` (none) reads
+  // the severity from the code's letter, and the item says so (severity_note), instead of being stored unparsed.
+  const fromCode = severityFromCode(given);
+  const head = fromCode ? fromCode.head : given;
   const severity = /^[HML]$/.test(head[1] ?? '') ? head[1] : null;
   const fail = (error) => ({ error, severity });
   if (head.length < 4) return fail('too few fields: want <code> <H|M|L> <mark> <class> @ <place> | <sentence>');
@@ -134,7 +138,29 @@ function parseBody(raw, classes, seen) {
       text,
       ...(place.error ? { place_error: place.error } : {}),
       ...(catchable ? { catchable_by: catchable } : {}),
+      ...(fromCode ? { severity_note: fromCode.note } : {}),
     },
+  };
+}
+
+/**
+ * FR-120: the severity from the code when the severity field is not H, M or L. Only for a code like M1 (letter and
+ * number): a field that is a mark of that severity is a missing severity field (the rest moves up one), any other word
+ * is a wrong severity field (replaced). A field that is H, M or L is never touched here, so `FINDING M1 H ...` stays a
+ * mismatch. Returns the head with the severity in place and a note, or null.
+ */
+function severityFromCode(head) {
+  const code = head[0] ?? '';
+  const field = head[1] ?? '';
+  if (!/^[HML]\d{1,3}$/.test(code) || /^[HML]$/.test(field) || !field) return null;
+  const sev = code[0];
+  const missing = MARKS[sev].includes(field);
+  return {
+    severity: sev,
+    head: missing ? [code, sev, ...head.slice(1)] : [code, sev, ...head.slice(2)],
+    note: missing
+      ? `no severity field; read ${sev} from the code ${code}`
+      : `the severity field "${cut(oneLine(field), 20)}" is not H, M or L; read ${sev} from the code ${code}`,
   };
 }
 

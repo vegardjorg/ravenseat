@@ -442,6 +442,48 @@ describe('the review binding: tip, commit and round', () => {
     }
   });
 
+  it('FIXUSER-2 (FR-89/FR-84): an H that joined another reviewer\'s M item stops while that item is open and merges once it is closed', () => {
+    const place = 'access-control @ src/a.ts:7 | no check';
+    const m1 = report(`FINDINGS H=0 M=1 L=0\nFINDING M1 M fix-round ${place}`);
+    const h1 = report(`FINDINGS H=1 M=0 L=0\nFINDING H1 H fix-round ${place}`);
+    const own = { type: 'reviewer', time: at(T1, 2), report: h1, bound: { sha: A, round: 1 } };
+    const items = R.mergeItems(
+      R.mergeItems([], R.itemsFromReport(m1, { reviewer: 'reviewer-tests', round: 1, sha: A }), { now: NOW }).items,
+      R.itemsFromReport(h1, { reviewer: 'reviewer', round: 1, sha: A }),
+      { now: NOW },
+    ).items;
+    // The H joined the M item (same round, place and class): one item, severity M, the H key in also.
+    expect(items).toHaveLength(1);
+    expect(items[0]).toMatchObject({ key: 'reviewer-tests#1:M1', severity: 'M', also: ['reviewer#1:H1'], status: 'open' });
+    // Open: the stop holds (an open HIGH never merges).
+    expect(R.mergeGate({ ...round1, review_items: items }, { tip: A, reports: [own] }).high).toEqual([{ type: 'reviewer', H: 1 }]);
+    // Closed by a commit, a task or a rejection: the stop clears (before, nothing but --allow-unreviewed did).
+    for (const disposition of [
+      { kind: 'fixed', ref: B },
+      { kind: 'task', ref: 'T-9' },
+      { kind: 'rejected', ref: 'false-positive', note: 'checked' },
+    ]) {
+      const closed = items.map((x: object) => ({ ...x, status: 'closed', disposition }));
+      expect(R.mergeGate({ ...round1, review_items: closed }, { tip: A, reports: [own] })).toMatchObject({ missing: [], high: [] });
+    }
+    // A closed joined item next to an open own H of the same round: still a stop.
+    const closed = items.map((x: object) => ({ ...x, status: 'closed', disposition: { kind: 'fixed', ref: B } }));
+    const ownOpen = { ...R.itemsFromReport(h1, { reviewer: 'reviewer', round: 1, sha: A })[0], key: 'reviewer#1:H2', code: 'H2' };
+    expect(R.mergeGate({ ...round1, review_items: [...closed, ownOpen] }, { tip: A, reports: [own] }).high).toHaveLength(1);
+  });
+
+  it('FIXUSER-2 (FR-120): a FINDING line with a wrong severity field becomes a parsed item with the code\'s severity and a note', () => {
+    const r = report('FINDINGS H=0 M=2 L=0\nFINDING M1 F fix-round injection @ src/a.ts:3 | raw query\nFINDING M2 mechanical - @ - | no field');
+    expect(r.counts).toMatchObject({ H: 0, M: 2, L: 0 });
+    const got = R.itemsFromReport(r, { reviewer: 'reviewer-security', round: 1 });
+    expect(got.map((x: { key: string; severity: string; invalid?: string }) => [x.key, x.severity, x.invalid])).toEqual([
+      ['reviewer-security#1:M1', 'M', undefined],
+      ['reviewer-security#1:M2', 'M', undefined],
+    ]);
+    expect(got[0].severity_note).toMatch(/"F" is not H, M or L; read M from the code M1/);
+    expect(got[0].file).toBe('src/a.ts');
+  });
+
   it('a report without a binding never counts for the merge (fail closed); the board call without sha keeps the time rule', () => {
     const unbound = { type: 'reviewer', time: at(T2, 1), report: clean, bound: null };
     expect(R.mergeGate(round2, { tip: B, reports: [unbound] }).missing).toEqual(['reviewer']);

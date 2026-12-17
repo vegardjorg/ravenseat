@@ -85,6 +85,8 @@ function itemsFromReport(report, { reviewer, round, sha = null }) {
     ...(f.invalid ? { invalid: f.invalid } : {}),
     // GF-3: what could have caught it, when the reviewer said (lib/findingLine.js); goes to the finding log row.
     ...(f.catchable_by ? { catchable_by: f.catchable_by } : {}),
+    // FIXUSER-2 (FR-120): the severity was read from the code letter (lib/findingLine.js severityFromCode); kept so it shows.
+    ...(f.severity_note ? { severity_note: f.severity_note } : {}),
     status: 'open',
     disposition: null,
     reviewer,
@@ -575,14 +577,19 @@ function reviewGate({ required, since, reports, sha, round, tip }) {
  * Are reviewer `type`'s HIGH findings of review round `round` all closed on the task? True only when the task holds at
  * least one severity H item of that reviewer and round (its own, or another reviewer's item its finding joined through
  * `also`, IN-10 #36) and none of them is open. No items at all, or a round that is not a number, is false (fail closed).
+ * FIXUSER-2 (FR-89/FR-84): an item that carries a key of that reviewer and round in `also` counts whatever its own
+ * severity: another reviewer's M at the same place that this reviewer's H joined (sameFinding does not compare severity)
+ * holds that H, and before, closing it could never clear the stop (only --allow-unreviewed did). Counting it only adds an
+ * item that must be closed, so an open H still stops.
  */
 function highsClosed(o, type, round) {
   if (!Number.isInteger(round)) return false;
   const prefix = `${type}#${round}:`.toLowerCase();
   const mine = (Array.isArray(o?.review_items) ? o.review_items : []).filter(
     (x) =>
-      x?.severity === 'H' &&
-      ((x.reviewer === type && Number(x.round) === round) || (x.also ?? []).some((k) => String(k).toLowerCase().startsWith(prefix))),
+      x &&
+      ((x.severity === 'H' && x.reviewer === type && Number(x.round) === round) ||
+        (x.also ?? []).some((k) => String(k).toLowerCase().startsWith(prefix))),
   );
   return mine.length > 0 && mine.every((x) => x.status !== 'open');
 }

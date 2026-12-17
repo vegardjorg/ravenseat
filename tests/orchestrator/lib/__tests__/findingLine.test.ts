@@ -77,6 +77,22 @@ describe('parseFindingLines: a malformed line is still an item, without a file, 
       expect(x.place_error).toBeTruthy();
     }
   });
+  it('FR-120: a severity field that is not H, M or L is read from the code letter, and the item says so', () => {
+    const wrong = one('FINDING M1 F fix-round injection @ src/a.ts:3 | raw query');
+    expect(wrong).toMatchObject({ code: 'M1', severity: 'M', mark: 'fix-round', class: 'injection', file: 'src/a.ts', line: 3, text: 'raw query' });
+    expect(wrong.invalid).toBeUndefined();
+    expect(wrong.severity_note).toBe('the severity field "F" is not H, M or L; read M from the code M1');
+    // No severity field at all: the mark moves up one.
+    const missing = one('FINDING H2 fix-round - @ - | no field');
+    expect(missing).toMatchObject({ code: 'H2', severity: 'H', mark: 'fix-round' });
+    expect(missing.severity_note).toBe('no severity field; read H from the code H2');
+    // The counts follow the code letter.
+    expect(F.parseFindingLines('FINDING M1 F fix-round - @ - | a\nFINDING M2 F mechanical - @ - | b').counts).toEqual({ H: 0, M: 2, L: 0 });
+    // A valid line has no note; a real severity that differs from the code stays a mismatch; the mark rules still hold.
+    expect(one('FINDING M1 M mechanical - @ - | y').severity_note).toBeUndefined();
+    expect(one('FINDING M1 H fix-round - @ - | y').invalid).toMatch(/code/);
+    expect(one('FINDING L1 F fix-round - @ - | y').invalid).toMatch(/mark/);
+  });
   it('a code used twice in one report: the second is malformed', () => {
     const r = F.parseFindingLines('FINDING L1 L defer - @ - | a\nFINDING L1 L defer - @ - | b');
     expect(r.items[0].code).toBe('L1');
