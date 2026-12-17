@@ -9,11 +9,11 @@
 //   1. the push guard, run as a real process the way hooks.json wires it, still asks in the main session for the
 //      overrides an allow would otherwise pass (--force-red-gate, --allow-*, --by owner, settings set permissions.*),
 //   2. a track agent is still denied `ravenseat add` off its own branch, `ravenseat merge` and `git push`,
-//   3. a MODEL of Claude Code's compound rule, written here, shows that `ravenseat show; git push` and its kin are not
-//      fully covered by the generated allow list. It is a model of the rule, NOT Claude Code's own matcher: that is not
-//      run here (PERM-11 checks it live).
+//   3. a MODEL of Claude Code's compound rule shows that `ravenseat show; git push` and its kin are not fully covered by
+//      the generated allow list. It starts no hook, so it lives in lib/__tests__/permissionRulesModel.test.ts
+//      (REDTEAM-PERM-1); every git push form it names runs through the real hook here, in part 2.
 // Remove when: never; it guards the guard.
-// Every command here is a STRING given to a hook as JSON or to the model matcher: nothing is ever run.
+// Every command here is a STRING given to a hook as JSON: nothing is ever run.
 // =============================================================
 import { describe, it, expect } from 'vitest';
 import fs from 'node:fs';
@@ -53,46 +53,43 @@ const main = (p: Project, tool: string, command: string) =>
   decide(p, tool, { command }, undefined, { permission_mode: 'default' });
 
 describe('PERM-9: with every group on, the push guard still asks the main session for an override', () => {
-  const p = project({ config: { approvals: { ask: true }, permissions: ALL_ON }, tasks: [task('T', { status: 'review', branch: 'queue/T' })] });
-  const rules = rulesOn(p.repo);
+  // PERM-12 (owner answer on PERM-9, 12.12, choice 1): this was the KNOWN LIMIT (RT-41), now flipped on purpose. With
+  // approvals.ask off (the default) and queueWork on, the override flags still ask, so the allow does not pass them.
+  // REDTEAM-PERM-1: the approvals.ask true twin of these cases is gone; with ask on, the same flags ask for the approval
+  // itself (redteam/approvalAsk.test.ts 'the main session passes an override' and its hook cases).
+  const off = project({ config: { approvals: { ask: false }, permissions: ALL_ON }, tasks: [task('T', { status: 'review', branch: 'queue/T' })] });
+  const rules = rulesOn(off.repo);
 
   it.each([
     ['merge --force-red-gate', 'ravenseat merge T --force-red-gate', 'Bash(ravenseat merge *)'],
     ['merge --allow-dirty', 'ravenseat merge T --allow-dirty', 'Bash(ravenseat merge *)'],
-    ['merge --allow-guard', 'ravenseat merge T --allow-guard', 'Bash(ravenseat merge *)'],
     ['add --by owner', 'ravenseat add --file x --by owner', 'Bash(ravenseat add *)'],
-  ])('%s: an allow rule covers it, and the guard answers ask for both shells', (_n, command, rule) => {
+  ])('approvals.ask off, queueWork on: %s: an allow rule covers it, and the guard asks for both shells', (_n, command, rule) => {
     // The allow is really there: without the guard's ask this would run without a question.
     expect(rules.allow).toContain(rule);
-    for (const tool of ['Bash', 'PowerShell']) expect(main(p, tool, command).decision, `${tool}: ${command}`).toBe('ask');
-  });
-
-  it('settings set permissions.* on asks, and no generated allow covers `ravenseat settings` at all', () => {
-    for (const tool of ['Bash', 'PowerShell'])
-      expect(main(p, tool, 'ravenseat settings set permissions.queueWork on').decision, tool).toBe('ask');
-    expect(rules.allow.filter((r) => /\bsettings\b/.test(r))).toEqual([]);
-  });
-
-  it('the permission grant asks even with approvals.ask off (the model must never grant itself fewer prompts)', () => {
-    const off = project({ config: { approvals: { ask: false }, permissions: ALL_ON }, tasks: [task('T')] });
-    expect(main(off, 'Bash', 'ravenseat settings set permissions.queueWork on').decision).toBe('ask');
-  });
-
-  // PERM-12 (owner answer on PERM-9, 12.12, choice 1): this was the KNOWN LIMIT (RT-41), now flipped on purpose. With
-  // approvals.ask off (the default) and queueWork on, the override flags still ask, so the allow does not pass them.
-  const off = project({ config: { approvals: { ask: false }, permissions: ALL_ON }, tasks: [task('T', { status: 'review', branch: 'queue/T' })] });
-
-  it.each([
-    ['merge --force-red-gate', 'ravenseat merge T --force-red-gate'],
-    ['merge --allow-dirty', 'ravenseat merge T --allow-dirty'],
-    ['merge --allow-guard', 'ravenseat merge T --allow-guard'],
-    ['add --by owner', 'ravenseat add --file x --by owner'],
-  ])('approvals.ask off, queueWork on: %s asks for both shells', (_n, command) => {
     for (const tool of ['Bash', 'PowerShell']) {
       const d = main(off, tool, command);
       expect(d.decision, `${tool}: ${command}`).toBe('ask');
       expect(d.reason, `${tool}: ${command}`).toContain('permissions.queueWork');
     }
+  });
+
+  // OWNER-GUARD-NODIALOG-1 (FR-91): merge --allow-guard with no owner line is held harder than an ask: a deny with the
+  // pointer to the owner's line, never the dialog, so the allow still does not pass it.
+  it('approvals.ask off, queueWork on: merge --allow-guard with no owner line is denied with the owner-line pointer, for both shells', () => {
+    expect(rules.allow).toContain('Bash(ravenseat merge *)');
+    for (const tool of ['Bash', 'PowerShell']) {
+      const d = main(off, tool, 'ravenseat merge T --allow-guard');
+      expect(d.decision, tool).toBe('deny');
+      expect(d.reason, tool).toContain('OWNER LINE');
+      expect(d.reason, tool).toContain('--owner-said');
+    }
+  });
+
+  it('settings set permissions.* on asks even with approvals.ask off (the model must never grant itself fewer prompts), and no generated allow covers `ravenseat settings`', () => {
+    for (const tool of ['Bash', 'PowerShell'])
+      expect(main(off, tool, 'ravenseat settings set permissions.queueWork on').decision, tool).toBe('ask');
+    expect(rules.allow.filter((r) => /\bsettings\b/.test(r))).toEqual([]);
   });
 
   it('approvals.ask off, queueWork off: the override flags stay quiet (ASK-OFF, no allow covers them)', () => {
@@ -105,12 +102,11 @@ describe('PERM-9: with every group on, the push guard still asks the main sessio
   });
 
   it('the ordinary merge and add stay quiet, so the allow still saves the prompt it was made for', () => {
-    for (const q of [p, off])
-      for (const tool of ['Bash', 'PowerShell']) {
-        expect(main(q, tool, 'ravenseat merge T').decision, tool).toBeNull();
-        expect(main(q, tool, 'ravenseat add --file x').decision, tool).toBeNull();
-        expect(main(q, tool, 'ravenseat show T').decision, tool).toBeNull();
-      }
+    for (const tool of ['Bash', 'PowerShell']) {
+      expect(main(off, tool, 'ravenseat merge T').decision, tool).toBeNull();
+      expect(main(off, tool, 'ravenseat add --file x').decision, tool).toBeNull();
+      expect(main(off, tool, 'ravenseat show T').decision, tool).toBeNull();
+    }
   });
 });
 
@@ -149,8 +145,9 @@ describe('PERM-12B: with approvals.ask off, decide under the queueRead allow rul
       }
   });
 
-  // PERM-12C (owner 14.12: a dialog at night stops the queue): an owner call that would ask only for a missing
-  // --owner-said is denied at once with the fix line, in both shells, never a dialog; the allow rule still covers it.
+  // PERM-12C (owner 14.12) denied an owner call with no --owner-said at once with a fix line; LOCK-GUARD-1 (owner 17.12)
+  // took that refusal out, so with no owner line to read it keeps the one dialog, in both shells; the allow rule still
+  // covers it.
   it.each([
     ['plan --set-by owner', 'ravenseat plan prioritize P-1 now --reason x --set-by owner', 'Bash(ravenseat plan *)', [readOnly, all]],
     ['resolve --by owner', 'ravenseat resolve Q-1 --answer yes --by owner', 'Bash(ravenseat resolve *)', [all]],
@@ -205,12 +202,10 @@ describe('PERM-12B: with approvals.ask off, decide under the queueRead allow rul
       }
   });
 
-  // r2 (W1 of the review): the pass end to end, and its one use per owner message, through the hooks' wiring of
-  // lib/approvalAsk.js ownerAnswerOptions (push guard) and ownerRecord*Finding (both guards).
-  // PERM-12D (owner 15.12): the line is spent per call, so a second distinct call (another id) passes on the same
-  // message, and the same call twice never passes. OWNER-LINE-3 (CHANGELOG 0.31.0): the line names the ids it covers,
-  // and a used line is refused with text instead of a dialog.
-  it('the owner latest message as --owner-said passes each distinct resolve once, and the same call twice is refused', () => {
+  // r2 (W1 of the review): the pass end to end through the hooks' wiring of lib/approvalAsk.js ownerAnswerOptions (push
+  // guard) and ownerRecord*Finding (both guards). PERM-12D (owner 15.12) spent the line per call; LOCK-GUARD-1 (owner
+  // 17.12 freshness rule) removed that one-use rule, so the same call again on a fresh line passes too.
+  it('the owner latest message as --owner-said passes each distinct resolve, and the same call again passes too (LOCK-GUARD-1: no one-use rule)', () => {
     const line = 'ja, ta anbefalingen for Q-1 og Q-2';
     const transcript = path.join(all.repo, 'session-pass.jsonl');
     fs.writeFileSync(transcript, `${JSON.stringify({ type: 'user', uuid: 'u-pass', origin: { kind: 'human' }, message: { role: 'user', content: line } })}\n`);
@@ -255,10 +250,10 @@ describe('PERM-12B: with approvals.ask off, decide under the queueRead allow rul
 });
 
 // PERM-12D (owner 15.12: "En forespørsel i chat må være nok, så lenge det ikke er helt kritisk."): through the hooks,
-// the routine owner calls pass on the owner's latest chat line, several distinct calls per message; the same call twice,
-// a line that is not the latest message, and every critical item still ask or are denied.
-// OWNER-LINE-3 (CHANGELOG 0.31.0): the line must name every id the call acts on (a call with no ids: one of its words),
-// and a stale, used or unnamed line is refused with text instead of a permission dialog; critical items keep the dialog.
+// the routine owner calls pass on the owner's latest chat line, several distinct calls per message, and every critical
+// item still asks. LOCK-GUARD-1 (owner 17.12 freshness rule): a fresh line has no one-use rule, so the same call again
+// passes, and a line that is not the latest message or does not name the call runs with a note (never a deny); only a
+// line over 30 minutes old is refused.
 describe('PERM-12D: one owner chat line is enough for a routine round, critical items keep their question', () => {
   const line = 'ja, ta anbefalingene for Q-1, Q-2, Q-3 og maxConcurrent';
   const said = `--owner-said "${line}"`;
@@ -271,7 +266,7 @@ describe('PERM-12D: one owner chat line is enough for a routine round, critical 
     return { q, transcript, run };
   };
 
-  it('approve, continue, edit, limit and decide --apply-recommended --ids pass on one message, the same call twice is refused', () => {
+  it('approve, continue, edit, limit and decide --apply-recommended --ids pass on one message, and the same call again passes too (LOCK-GUARD-1)', () => {
     const { run } = fresh();
     const calls = [
       `ravenseat approve Q-1 --by owner ${said}`,
@@ -310,7 +305,7 @@ describe('PERM-12D: one owner chat line is enough for a routine round, critical 
     expect(d.reason).not.toContain('time budget');
   });
 
-  it('routine calls pass on the fresh line, and the critical items ask with the owner line present', () => {
+  it('routine calls pass on the fresh line, and the critical items ask or are denied with the owner line present', () => {
     const { run } = fresh();
     const approve = `ravenseat approve Q-1 --by owner ${said}`;
     expect(run(approve).decision).toBeNull();
@@ -319,16 +314,26 @@ describe('PERM-12D: one owner chat line is enough for a routine round, critical 
     // message runs with a note telling the model to tell the owner; neither is a deny.
     expect(run(approve).decision).toBeNull();
     expect(run('ravenseat continue Q-1 --by owner --owner-said "noe annet"').decision).toBeNull();
-    // Critical: the bulk decide forms, a protected file grant, merge overrides, --i-understand.
+    // Critical: the bulk decide forms, the force merge, the permission grant.
     for (const c of [
       `ravenseat decide --apply answers.json --by owner ${said}`,
       `ravenseat decide --apply-recommended --by owner ${said}`,
-      `ravenseat edit Q-1 --add-files plugin/hooks/hooks.json --by owner ${said}`,
       `ravenseat merge T --force ${said}`,
-      `ravenseat merge T --allow-guard ${said}`,
       `ravenseat settings set permissions.queueWork on --by owner ${said}`,
     ])
       expect(run(c).decision, c).toBe('ask');
+    // OWNER-GUARD-NODIALOG-1 (FR-91): merge --allow-guard on a line that does not name the task is a deny with the
+    // owner-line pointer, never a dialog and never a pass.
+    const guard = run(`ravenseat merge T --allow-guard ${said}`);
+    expect(guard.decision, guard.reason).toBe('deny');
+    expect(guard.reason).toContain('names the task');
+    // SEC-EASE-1 (approvals.protectedGrantDialog off by default, CHANGELOG): a protected-file grant on the owner's line
+    // passes once per line and task; the same grant again on that line is denied with a pointer to a new line.
+    const grant = `ravenseat edit Q-1 --add-files plugin/hooks/hooks.json --by owner ${said}`;
+    expect(run(grant).decision).toBeNull();
+    const again = run(grant);
+    expect(again.decision, again.reason).toBe('deny');
+    expect(again.reason).toContain('one pass');
     // --i-understand: no allow rule covers `ravenseat settings`, and the owner line gives it no allow of the guard's
     // own, so Claude Code's own prompt asks (ASK-OFF).
     const weaken = run(`ravenseat settings set secretScan.enabled false --i-understand --by owner ${said}`);
@@ -354,73 +359,14 @@ describe('PERM-9: with every group on, a track agent is still denied', () => {
   it.each([
     ['ravenseat add off its own branch', 'ravenseat add --json {"id":"N-1","title":"x","mission":"y"}', 'Bash(ravenseat add *)'],
     ['ravenseat merge', 'ravenseat merge T', 'Bash(ravenseat merge *)'],
+    // Every git push form of the allow-list model (lib/__tests__/permissionRulesModel.test.ts) through the real hook.
     ['git push', 'git push origin main', null],
+    ['bare git push', 'git push', null],
+    ['git push -f', 'git push -f origin main', null],
+    ['git push --force-with-lease', 'git push --force-with-lease', null],
     ['git push of its own branch', 'git push origin queue/T', null],
   ])('%s: deny through the hook, for both shells', (_n, command, rule) => {
     if (rule) expect(rules.allow).toContain(rule);
     for (const tool of ['Bash', 'PowerShell']) expect(decide(p, tool, { command }, 'track').decision, `${tool}: ${command}`).toBe('deny');
-  });
-});
-
-// ---- A model of Claude Code's compound rule (NOT the real matcher; PERM-11 checks the real one live) ----
-
-/** One rule body as a whole-string matcher: `*` is any text, everything else literal (the docs' wildcard). */
-const bodyMatches = (body: string, command: string) =>
-  new RegExp(`^${body.split('*').map((s) => s.replace(/[.+?^${}()|[\]\\]/g, '\\$&')).join('.*')}$`, 's').test(command);
-
-/**
- * The model: a command is covered only when every part between the shell operators (`;`, `&&`, `||`, `|`, `&`, a
- * newline) matches an allow rule of its tool. A substitution (`$(`, a backtick, `<(`, `>(`) is never covered: the
- * model fails closed where the real parser would look inside.
- */
-function coveredByModel(allow: string[], tool: 'Bash' | 'PowerShell', command: string) {
-  if (/\$\(|`|[<>]\(/.test(command)) return false;
-  const bodies = allow.map((r) => new RegExp(`^${tool}\\((.*)\\)$`, 's').exec(r)?.[1]).filter((b): b is string => b != null);
-  const parts = command
-    .split(/&&|\|\||;|\||&|\r?\n/)
-    .map((s) => s.trim())
-    .filter(Boolean);
-  return parts.length > 0 && parts.every((part) => bodies.some((b) => bodyMatches(b, part)));
-}
-
-/** A whole-string matcher (what the rule would do WITHOUT the compound split), to show why the split matters. */
-const coveredWhole = (allow: string[], tool: string, command: string) =>
-  allow.some((r) => {
-    const b = new RegExp(`^${tool}\\((.*)\\)$`, 's').exec(r)?.[1];
-    return b != null && bodyMatches(b, command);
-  });
-
-describe('PERM-9: a compound with a push or other code is not fully covered by the generated allow list (model)', () => {
-  const p = project({ config: { permissions: ALL_ON } });
-  const { allow } = rulesOn(p.repo);
-
-  it('no generated allow, Bash or PowerShell, matches any form of git push', () => {
-    for (const c of ['git push', 'git push origin main', 'git push -f origin main', 'git push --force-with-lease'])
-      for (const tool of ['Bash', 'PowerShell'] as const) expect(coveredByModel(allow, tool, c), `${tool}: ${c}`).toBe(false);
-  });
-
-  it.each([
-    ['ravenseat show; git push'],
-    ['ravenseat show && rm -rf x'],
-    ['ravenseat show | sh'],
-    ['ravenseat show || git push origin main'],
-    ['ravenseat show & git push'],
-    ['ravenseat show\ngit push'],
-    ['ravenseat show $(git push)'],
-    ['ravenseat show `git push`'],
-  ])('%j: not covered, in both shells', (command) => {
-    for (const tool of ['Bash', 'PowerShell'] as const) expect(coveredByModel(allow, tool, command), `${tool}: ${command}`).toBe(false);
-  });
-
-  it('why the split matters: a whole-string match of `ravenseat show *` WOULD cover the compound', () => {
-    expect(coveredWhole(allow, 'Bash', 'ravenseat show && rm -rf x')).toBe(true);
-    expect(coveredByModel(allow, 'Bash', 'ravenseat show && rm -rf x')).toBe(false);
-  });
-
-  it('control: allowed parts alone and joined are covered, so the model is not just saying no', () => {
-    expect(coveredByModel(allow, 'Bash', 'ravenseat show T')).toBe(true);
-    expect(coveredByModel(allow, 'Bash', 'ravenseat show T && ravenseat info T')).toBe(true);
-    expect(coveredByModel(allow, 'PowerShell', 'git add -- a.ts; git commit -m x')).toBe(true);
-    expect(coveredByModel(allow, 'Bash', 'npm run lint')).toBe(true);
   });
 });
