@@ -510,7 +510,7 @@ function groupEntries(log, group) {
   if (!all.some((p) => p.groupSeq != null)) {
     const error =
       log.length >= CHANGELOG_MAX
-        ? `the group was logged before group files and the changelog is full, so its oldest entries may have been archived (changelog-archive.jsonl); ${tail}`
+        ? `the group was logged before group files and the changelog is full, so its oldest entries may have been archived (changelog-archive.jsonl and its month files changelog-archive-YYYY-MM.jsonl); ${tail}`
         : null;
     return { open: openOf(all), error };
   }
