@@ -43,6 +43,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - Queue agents can no longer run an orchestrator script (such as make-mission) through a renamed copy, and a change that adds an allow or auto-grant rule now gets a security review.
 - The gate runner never ends a reused process id on Windows, a stalled or cut-off rerun never counts as green, evidence reads during compaction keep the newest run, and a run leaves no empty lock or beat files behind.
 - A GitHub post with `--by owner` or `--i-understand` still asks, `edit --add-files a b` checks every listed file, and a track can no longer add an env, key or secrets file to its task.
+- `edit --json` from a track worktree can no longer set the owner stamp, fix-round record, review items, wiring, blockers or park state, and a `--json` value that is not an object is refused with a clear line.
 
 ## 0.31.0 (2026-12-16)
 
