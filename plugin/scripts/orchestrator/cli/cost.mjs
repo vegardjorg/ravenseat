@@ -473,15 +473,23 @@ function transcriptMetricsSince(from) {
 
 // ---- Turns and tools (lib/turnTools.js): the transcripts of the window, read once each ----
 /**
+ * A byte limit from the environment (a whole number above 0), else the default. Test seam only (KS-S39 r2:
+ * costBigFile.test.ts runs the command with small limits); not a setting.
+ */
+const envBytes = (name, dflt) => {
+  const n = Number(process.env[name]);
+  return Number.isInteger(n) && n > 0 ? n : dflt;
+};
+/**
  * The bytes read at most per `ravenseat cost` (newest transcripts first); the rest is counted as skipped. Measured
  * 2026-11-13: about 1 GB of transcripts took several minutes on a loaded machine, so the budget keeps the command short.
  */
-const TURN_READ_BUDGET = 256 * 1024 ** 2;
+const TURN_READ_BUDGET = envBytes('RAVENSEAT_COST_READ_BUDGET', 256 * 1024 ** 2);
 /**
  * One transcript larger than this is read in part (COST-BIGFILE-1): from the first row of the window on, at most this
  * many bytes and never past the read budget (lib/transcriptWindow.js). It was skipped before, as hook-time.mjs still does.
  */
-const TURN_MAX_FILE = 300 * 1024 * 1024;
+const TURN_MAX_FILE = envBytes('RAVENSEAT_COST_MAX_FILE', 300 * 1024 * 1024);
 
 /** COST-BIGFILE-1: the window reads of a large transcript (readEach, wasteFiles, ...; unit tested in transcriptWindow.test.ts). */
 const TW = require('./lib/transcriptWindow.js');

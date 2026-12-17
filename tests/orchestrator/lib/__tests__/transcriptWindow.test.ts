@@ -90,6 +90,13 @@ describe('windowStart (COST-BIGFILE-1)', () => {
     expect(rowsFrom(f, w.start).map((r: { i: number }) => r.i)).toEqual([2]);
   });
 
+  it('a file under STEP_BYTES with no row older than the window is read from byte 0 (default step)', () => {
+    const f = transcript('understep.jsonl', 100);
+    const size = fs.statSync(f).size;
+    expect(size).toBeLessThan(TW.STEP_BYTES);
+    expect(TW.windowStart(f, T0 - 1000)).toEqual({ start: 0, bytes: size, size, complete: true });
+  });
+
   it('a missing file throws, so the caller counts it as unreadable', () => {
     expect(() => TW.windowStart(path.join(dir, 'gone.jsonl'), T0, small)).toThrow();
   });

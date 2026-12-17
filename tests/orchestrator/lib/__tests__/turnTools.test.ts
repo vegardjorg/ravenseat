@@ -12,6 +12,7 @@
 // =============================================================
 import { describe, it, expect } from 'vitest';
 import { seedQueue } from '../../__tests__/helpers/seedQueue';
+import { cleanEnv } from '../../__tests__/helpers/runNode';
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const T = require('../../../../plugin/scripts/orchestrator/lib/timeCost');
@@ -357,15 +358,14 @@ describe('queue.mjs cost: the Turns and tools block from real files', () => {
           .map((r) => JSON.stringify(r))
           .join('\n') + '\n',
       );
-      const env = {
-        ...process.env,
+      const env = cleanEnv({
         QUEUE_FOLDER: folder,
         QUEUE_CONFIG: configFile,
         QUEUE_ROOT: root,
         QUEUE_GIT: root,
         QUEUE_TIME_LOG: log,
         QUEUE_TRANSCRIPTS: tr,
-      };
+      });
       const run = (...args: string[]) => {
         const r = spawnSync(process.execPath, [path.join(ORCHESTRATOR, 'queue.mjs'), ...args], { encoding: 'utf8', env });
         return { code: r.status, out: r.stdout ?? '', error: r.stderr ?? '' };
@@ -588,5 +588,121 @@ describe('TOK-3: whole Reads of saved tool outputs', () => {
     const none = TT.turnsAndTools({ transcripts: [{ group: 'track', session: null, main: false, detail: detailOf(session()) }], roots: [ROOT] });
     expect(none.groups[0].tool_output_reads).toEqual({ count: 0, chars: 0, approx_tokens: 0 });
     expect(TT.turnsToolsLines(none, 'x').join('\n')).not.toMatch(/saved tool outputs/);
+  });
+});
+
+// ---- COST-BIGFILE-1 (KS-S39 r2): the cli/cost.mjs wiring around lib/transcriptWindow.js, through the command ----
+// Small limits through RAVENSEAT_COST_MAX_FILE and RAVENSEAT_COST_READ_BUDGET (a test seam). A transcript over the cap is
+// read from the window start: in-window turns at the head of the file (which a read from byte 0 would count) must not
+// reach Turns and tools or Waste, and `cost --polls` must share one read budget between the subagent and main scans.
+describe('queue.mjs cost: a transcript over the cap is read from the window start (COST-BIGFILE-1 wiring)', () => {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const fs = require('node:fs');
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const os = require('node:os');
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const path = require('node:path');
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const { spawnSync } = require('node:child_process');
+  const ORCHESTRATOR = path.join(__dirname, '..', '..', '..', '..', 'plugin', 'scripts', 'orchestrator');
+
+  /** One prompt and one assistant turn at `at` (epoch ms). */
+  const bigTurn = (id: string, at: number, cwd: string): string[] => {
+    const t = new Date(at).toISOString();
+    return [
+      JSON.stringify({ type: 'user', timestamp: t, cwd, message: { role: 'user', content: `go ${id}` } }),
+      JSON.stringify({
+        type: 'assistant',
+        timestamp: t,
+        cwd,
+        version: '2.1.320',
+        message: { id, role: 'assistant', model: 'claude-opus-5-5', usage: SMALL, content: [{ type: 'text', text: `done ${id}` }] },
+      }),
+    ];
+  };
+
+  function setup() {
+    const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'queue-bigfile-'));
+    const root = path.join(folder, 'app');
+    fs.mkdirSync(root);
+    seedQueue(folder, { projects: {} });
+    const configFile = path.join(folder, 'queue.config.json');
+    fs.writeFileSync(configFile, '{}');
+    const tr = path.join(folder, 'transcripts');
+    fs.mkdirSync(tr, { recursive: true });
+    const log = path.join(folder, 'times.jsonl');
+    const now = Date.now();
+    fs.writeFileSync(
+      log,
+      `${[
+        { time: new Date(now - 50 * 60_000).toISOString(), event: 'session', session_id: 's-orch', usd: 2, orchestrator: true },
+        { time: new Date(now - 30 * 60_000).toISOString(), event: 'start', agent_id: 'ab12', agent_type: 'track', track: 'ab12' },
+      ]
+        .map((r) => JSON.stringify(r))
+        .join('\n')}\n`,
+    );
+    const run = (extra: Record<string, string>, ...args: string[]) => {
+      const env = cleanEnv({ QUEUE_FOLDER: folder, QUEUE_CONFIG: configFile, QUEUE_ROOT: root, QUEUE_GIT: root, QUEUE_TIME_LOG: log, QUEUE_TRANSCRIPTS: tr, ...extra });
+      const r = spawnSync(process.execPath, [path.join(ORCHESTRATOR, 'queue.mjs'), ...args], { encoding: 'utf8', env });
+      return { code: r.status, out: r.stdout ?? '', error: r.stderr ?? '' };
+    };
+    return { folder, tr, now, run, cwd: root.replace(/\\/g, '/') };
+  }
+
+  it('Turns and tools and Waste count only the rows from the start byte; the file is named as read in part', () => {
+    const s = setup();
+    try {
+      const old = s.now - 400 * 86_400_000;
+      // Head: 3 turns inside the window (a read from byte 0 would count them), then old filler, then the 2 tail turns.
+      const head = [0, 1, 2].flatMap((i) => bigTurn(`head${i}`, s.now - 40 * 60_000 + i * 1000, s.cwd));
+      const filler = Array.from({ length: 300 }, (_, i) => JSON.stringify({ type: 'system', timestamp: new Date(old + i).toISOString(), pad: 'f'.repeat(150) }));
+      const tail = [0, 1].flatMap((i) => bigTurn(`tail${i}`, s.now - 10 * 60_000 + i * 1000, s.cwd));
+      const body = `${[...head, ...filler, ...tail].join('\n')}\n`;
+      fs.writeFileSync(path.join(s.tr, 's-orch.jsonl'), body);
+      const tailBytes = Buffer.byteLength(`${tail.join('\n')}\n`);
+      // The cap ends inside the filler: the read starts at an old row there, after the head.
+      const cap = String(tailBytes + 20_000);
+      expect(Buffer.byteLength(body)).toBeGreaterThan(tailBytes + 40_000);
+      const j = s.run({ RAVENSEAT_COST_MAX_FILE: cap }, 'cost', '--json');
+      expect(j.code, j.error).toBe(0);
+      const data = JSON.parse(j.out);
+      const orch = data.turnsAndTools.groups.find((g: { group: string }) => g.group === 'orchestrator');
+      expect(orch.turns).toBe(2);
+      expect(data.turnsAndTools.partial).toHaveLength(1);
+      expect(data.turnsAndTools.oversized).toEqual([]);
+      // Waste's counted rounds in the window: the 2 tail turns only (the 3 head turns sit before the start byte).
+      expect(data.waste.rounds).toBe(2);
+      expect(data.waste.skipped.files).toBe(0);
+      const t = s.run({ RAVENSEAT_COST_MAX_FILE: cap }, 'cost');
+      expect(t.code, t.error).toBe(0);
+      expect(t.out).toMatch(/Read in part \(over 0 MiB, from the window start on\): 1 transcript\(s\)/);
+      expect(t.out).toMatch(/s-orch\.jsonl: .* MiB read/);
+    } finally {
+      fs.rmSync(s.folder, { recursive: true, force: true });
+    }
+  });
+
+  it('cost --polls shares one budget between the subagent scan and the main scan', () => {
+    const s = setup();
+    try {
+      const at = s.now - 20 * 60_000;
+      const agent = `${[0, 1, 2].flatMap((i) => bigTurn(`a${i}`, at + i * 1000, s.cwd)).join('\n')}\n`;
+      const main = `${[0, 1, 2].flatMap((i) => bigTurn(`m${i}`, at + i * 1000, s.cwd)).join('\n')}\n`;
+      fs.mkdirSync(path.join(s.tr, 's-orch', 'subagents'), { recursive: true });
+      fs.writeFileSync(path.join(s.tr, 's-orch', 'subagents', 'agent-ab12.jsonl'), agent);
+      fs.writeFileSync(path.join(s.tr, 's-orch.jsonl'), main);
+      const a = Buffer.byteLength(agent);
+      const m = Buffer.byteLength(main);
+      // Each fits alone, both do not: the main scan (read second) must see what the subagent scan spent.
+      const budget = String(Math.max(a, m) + Math.floor(Math.min(a, m) / 2));
+      const j = s.run({ RAVENSEAT_COST_READ_BUDGET: budget }, 'cost', '--polls', '--json');
+      expect(j.code, j.error).toBe(0);
+      const rep = JSON.parse(j.out);
+      expect(rep.scan).toMatchObject({ files: 1, skipped: 0, bytes: a });
+      expect(rep.mainScan).toMatchObject({ files: 0, skipped: 1, bytes: 0 });
+      expect(rep.budgetCut).toBe(true);
+    } finally {
+      fs.rmSync(s.folder, { recursive: true, force: true });
+    }
   });
 });
