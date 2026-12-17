@@ -66,11 +66,11 @@ const guard = setTimeout(() => {
   } catch {
     mode = 'block'; // fail-closed: an unreadable setting reads as the default
   }
-  if (mode === 'allow') process.exit(0);
+  if (mode === 'allow' && !require('./lib/hookFailure.js').FAIL_CLOSED.includes('hook-read-guard.mjs')) process.exit(0);
   const reason =
     `read-guard (hook-read-guard.mjs): the check did not finish in ${Math.round(BUDGET_MS / 1000)} s (a busy machine or ` +
     'a stalled hook), so the read was stopped instead of let through unchecked. Try the same read again; if it keeps ' +
-    'happening, run `ravenseat doctor` (guards.onHookFailure "allow" lets such reads through).';
+    'happening, run `ravenseat doctor` (the read guard stops such reads whatever guards.onHookFailure says).';
   let text;
   try {
     text = JSON.stringify(require('./lib/clients/claude/hookInput.js').deny('PreToolUse', reason));
@@ -166,11 +166,11 @@ function decideFailed(error) {
   } catch {
     mode = 'block'; // fail-closed: an unreadable setting reads as the default
   }
-  if (mode === 'allow') return;
+  if (mode === 'allow' && !require('./lib/hookFailure.js').FAIL_CLOSED.includes('hook-read-guard.mjs')) return;
   const kind = String(error?.code ?? error?.name ?? 'Error').replace(/[^\w.-]/g, '').slice(0, 40) || 'Error';
   const reason =
     `read-guard (hook-read-guard.mjs): its check failed with an internal error (${kind}), so the read was stopped ` +
-    'instead of let through unchecked. Run `ravenseat doctor` and report it; guards.onHookFailure "allow" lets such reads through.';
+    'instead of let through unchecked. Run `ravenseat doctor` and report it; the read guard stops such reads whatever guards.onHookFailure says.';
   let text;
   try {
     text = JSON.stringify(require('./lib/clients/claude/hookInput.js').deny('PreToolUse', reason));

@@ -331,7 +331,8 @@ function runAll(event, payload, { hooks, root, folder = null, run = null, now = 
     const r = runHook(event, payload, { entry, root, run: wrapped });
     if (folder) appendLog(folder, logRow(r, now()));
     out.push(r);
-    if (typeof onRun === 'function' && !r.refused && !r.timedOut)
+    // HOOKS-5: a crashed (exit not 0), timed out or refused hook carries out none of its powers.
+    if (typeof onRun === 'function' && !r.refused && !r.timedOut && r.exit === 0)
       try {
         onRun(entry, r, typeof raw?.stdout === 'string' ? raw.stdout : '');
       } catch {

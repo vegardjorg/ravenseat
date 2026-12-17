@@ -612,6 +612,13 @@ async function cmdMergeBatch() {
       });
     else solo.push({ id: o.id, reason: e.reason });
   }
+  // HOOKS-5: the project's before.merge hooks run for each batch task, as merge-track runs them for a solo merge; a task
+  // they stop leaves the batch before any gate runs. The plan (the pulse) runs no hook.
+  if (!plan && candidates.length) {
+    const hooked = require('./lib/lifecycle.js').batchBeforeMerge(candidates, { gitCwd: GIT_ROOT });
+    candidates.splice(0, candidates.length, ...hooked.keep);
+    solo.push(...hooked.stopped);
+  }
   for (const s of solo) say(BM.soloLine(s, CLI));
   if (candidates.length < setup.minSize) {
     say(
