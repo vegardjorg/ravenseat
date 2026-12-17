@@ -14,7 +14,7 @@
 // or DP-5's CI proof with push.ciProof on: every workflow in push.ciProofWorkflows already finished green on exactly the tip,
 // read with one `gh run list`, never waited for; QUEUE_CI_GH replaces gh in the tests, as for --watch-ci)
 // and a verdict line: READY, NOT YET (n of minTasks), BLOCKED (base red, no green full gate on the tip while gates.full
-// is set up, external commits, or the remote is ahead), LARGE (over warnTasks: push recommended)
+// is set up, external commits, or the remote is ahead), LARGE (over warnTasks: the state only)
 // or NOTHING. In push mode "threshold" the orchestrator may push on READY or LARGE by itself, never on BLOCKED; in mode
 // "owner" (the default) only on the owner's word. The verdict does not change the exit code.
 //
@@ -24,7 +24,8 @@
 // green; while it stays open the verdict is BLOCKED with the CI line. --ci-recheck does only that recheck (the pulse).
 // PUSH-PROOF-CMD-1: when the next step is the CI proof push, one `git ls-remote --heads` (read-only) finds the next free
 // batch/<day>-<n>, and the Next line holds the one ready command and the --watch-ci follow-up. It is printed, never
-// run: --push (or any such flag) is refused.
+// run: --push (or any such flag) is refused. PUSH-WORD-ONLY-1: in push mode owner, every push command and push step
+// (the proof push, the cut point, the first push, the NOT YET override) is printed only after the owner's "push".
 //
 // Use: node scripts/orchestrator/push-check.mjs [--from <remote>/<baseBranch>] [--to <baseBranch>] [--json]
 //      node scripts/orchestrator/push-check.mjs --watch-ci <sha> [--interval <sec>] [--timeout <min>]
@@ -114,10 +115,24 @@ const sha = (ref) =>
 
 const fromSha = sha(FROM);
 const toSha = sha(TO);
+// PUSH-WORD-ONLY-1 (owner 17.12, "Only push on push. Dont recommend push."): a push command or a push step is printed
+// only after the owner's "push" (lib/pushBatch.js ownerSaidPush: the main session's newest transcript, the reading the
+// push guard uses; mode threshold always). Without it the output is the state only. Display only: the guard checks the
+// word again at the push.
+let pushWordValue = null;
+const pushWord = () =>
+  (pushWordValue ??= PB.ownerSaidPush({
+    cfg: K,
+    dir: require('./lib/clients/claude/transcript.js').transcriptsDir(K.root),
+    folder: dataFolder(),
+    timeLog: require('./lib/queueConfig.js').timeLog(),
+  }));
 // Before the first push there is no remote branch to compare with, and that is normal, not a failure.
 if (!fromSha && toSha && val('--from') == null) {
   const hasRemote = String(git(['remote']) ?? '').split(/\r?\n/).includes(K.remote);
-  const next = hasRemote
+  const next = !pushWord()
+    ? `${hasRemote ? '' : `Next: add the remote (git remote add ${K.remote} <url>). `}The first push is the owner's word.`
+    : hasRemote
     ? `Next: git push -u ${K.remote} ${K.baseBranch} (when the owner says push). The check has something to compare with after that.`
     : `Next: add the remote (git remote add ${K.remote} <url>), then git push -u ${K.remote} ${K.baseBranch} when the owner says push.`;
   const message = `push-check: nothing to compare with yet: ${FROM} does not exist, which is normal before the first push. ${next}`;
@@ -189,9 +204,10 @@ const verdict = PB.batchVerdict({ batch, setup: SETUP, health, fullGate, blocked
 // `git ls-remote --heads`, only then); an unreadable remote gives the placeholder, never a guessed name.
 const NOW = Date.now();
 // cicd-RV47: the same rule as proofStep's (lib/pushBatch.js ciProofDue), so the remote is read exactly when the step needs it.
-const PROOF_DUE = verdict.verdict === 'BLOCKED' && PB.ciProofDue({ fullGate, deltaBase: PROOF.deltaBase ?? null, ciProof: CI_PROOF });
+// PUSH-WORD-ONLY-1: the proof push (and the remote read for its name) only after the owner's word.
+const PROOF_DUE = verdict.verdict === 'BLOCKED' && PB.ciProofDue({ fullGate, deltaBase: PROOF.deltaBase ?? null, ciProof: CI_PROOF }) && pushWord();
 const BATCH_NAME = PROOF_DUE ? PB.nextBatchName({ heads: PB.parseRemoteHeads(remoteHeads()), day: new Date(NOW).toISOString().slice(0, 10) }) : null;
-const NEXT = PB.nextStep({ verdict, batch, setup: SETUP, health, fullGate, blocked, deltaBase: PROOF.deltaBase ?? null, ciProof: CI_PROOF, remote: K.remote || 'origin', base: K.baseBranch || 'main', now: NOW, tip: toSha, batchName: BATCH_NAME });
+const NEXT = PB.nextStep({ verdict, batch, setup: SETUP, health, fullGate, blocked, deltaBase: PROOF.deltaBase ?? null, ciProof: CI_PROOF, remote: K.remote || 'origin', base: K.baseBranch || 'main', now: NOW, tip: toSha, batchName: BATCH_NAME, pushWord: pushWord() });
 const PROOF_PUSH = PROOF_DUE ? PB.proofPush({ now: NOW, remote: K.remote || 'origin', base: K.baseBranch || 'main', tip: toSha, batchName: BATCH_NAME }) : null;
 
 /**
@@ -328,7 +344,7 @@ function textReport() {
   else if (SETUP.mode === 'owner')
     out.push(
       `${plan.externalOnes.length} commit(s) outside the queue go along with the next push (ravenseat external lists them).` +
-        (plan.cutPoint ? ` To leave them out: git push ${K.remote} ${plan.cutPoint}:${K.baseBranch}` : '') +
+        (plan.cutPoint && pushWord() ? ` To leave them out: git push ${K.remote} ${plan.cutPoint}:${K.baseBranch}` : '') +
         ' Push only when the owner has said "push".',
     );
   else {

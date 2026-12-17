@@ -23,8 +23,8 @@
 //            the tip (`fullGate`, the gate evidence store, lib/gateEvidence.js pushProof; only when gates.full has
 //            commands; DP-1: a delta proof on the tip counts as green, and its words go along as `proofText`), or
 //            push-check's own checks fail (external commits, or the remote has commits the base does not). Never push.
-//   LARGE    merged tasks >= warnTasks (50, fixed since SETTINGS-CUT-B): push recommended (a big batch makes a red CI
-//            harder to bisect). Never a block.
+//   LARGE    merged tasks >= warnTasks (50, fixed since SETTINGS-CUT-B): the state only (a big batch makes a red CI
+//            harder to bisect), never a push suggestion (PUSH-WORD-ONLY-1). Never a block.
 //   READY    merged tasks >= minTasks (0 = no lower limit).
 //   NOT_YET  below minTasks ("4 of 10").
 //
@@ -156,7 +156,8 @@ function fullGateText(fullGate, tip, deltaBase = null, failing = null, ciProof =
   const files = Array.isArray(failing) ? failing.filter((f) => typeof f === 'string' && f) : [];
   // CIPROOF-PREPUSH-1: with the CI proof on, a green CI run on exactly the tip stands in for the local full run (also a
   // red one), so the hint names it instead of a second local full run.
-  const ci = ciProof ? '; or a green CI run on exactly this tip (push it to a batch/ branch)' : '';
+  // PUSH-WORD-ONLY-1: the state, never a push suggestion; the batch/ run starts only on the owner's push word.
+  const ci = ciProof ? '; or a green CI run on exactly this tip (a batch/ branch run, only on the owner\'s push word)' : '';
   if (fullGate === 'red' && files.length)
     return (
       `the full gate is red at ${at} in ${files.length} test file(s): ${files.slice(0, 10).join(', ')}${files.length > 10 ? ` (+${files.length - 10} more)` : ''} ` +
@@ -166,7 +167,7 @@ function fullGateText(fullGate, tip, deltaBase = null, failing = null, ciProof =
   if (fullGate === 'missing' && deltaBase)
     return `no green full gate recorded on ${at} (only tests and docs changed since the full run on ${String(deltaBase).slice(0, 7)}: run ravenseat gates --delta in the main checkout, on the tip, with no uncommitted changes)`;
   if (fullGate === 'missing' && ciProof)
-    return `no green full gate recorded on ${at} (no green CI run on exactly this tip either: push it to a batch/ branch for the CI proof, no local full run needed)`;
+    return `no green full gate recorded on ${at} (no green CI run on exactly this tip either: the CI proof is a batch/ branch run, only on the owner's push word; no local full run needed)`;
   if (fullGate === 'missing')
     return `no green full gate recorded on ${at} (run ravenseat gates --full in the main checkout, on the tip, with no uncommitted changes)`;
   return null;
@@ -332,7 +333,7 @@ function batchVerdict({ batch, setup, health = 'unknown', fullGate = 'off', bloc
   if (large > 0 && n >= large)
     return {
       verdict: 'LARGE',
-      reason: `${n} merged tasks unpushed (${large} or more): push recommended, a large batch makes a red CI harder to bisect`,
+      reason: `${n} merged tasks unpushed (${large} or more): a large batch makes a red CI harder to bisect`,
     };
   if (n >= setup.minTasks) return { verdict: 'READY', reason: `${n} of ${setup.minTasks} merged tasks` };
   return { verdict: 'NOT_YET', reason: `${n} of ${setup.minTasks} merged tasks` };
@@ -355,17 +356,21 @@ function batchVerdict({ batch, setup, health = 'unknown', fullGate = 'off', bloc
  *   judged and the next free batch/ name it read from the remote (null: the placeholder; proofPush)
  * @returns {string|null}
  */
-function nextStep({ verdict, batch, setup, health = 'unknown', fullGate = 'off', blocked = [], deltaBase = null, cli = 'ravenseat', ciProof = false, now = Date.now(), remote = 'origin', base = 'main', tip = null, batchName = null }) {
+function nextStep({ verdict, batch, setup, health = 'unknown', fullGate = 'off', blocked = [], deltaBase = null, cli = 'ravenseat', ciProof = false, now = Date.now(), remote = 'origin', base = 'main', tip = null, batchName = null, pushWord = false }) {
   const v = verdict?.verdict;
+  // PUSH-WORD-ONLY-1 (owner 17.12, "Only push on push. Dont recommend push."): without the owner's push word (pushWord,
+  // ownerSaidPush) no step that is a push is printed: the CI proof push stays out (the verdict names the state), and
+  // NOT YET gets no line. With the word, the steps are as before.
+  const held = !pushWord && ciProofDue({ fullGate, deltaBase, ciProof });
   if (v === 'BLOCKED') {
-    const step = proofStep({ fullGate, deltaBase, ciProof, cli, now, remote, base, tip, batchName });
-    const others = (health === 'red' ? 1 : 0) + (Array.isArray(blocked) ? blocked.length : 0) + (fullGate === 'red' && !step ? 1 : 0);
+    const step = held ? null : proofStep({ fullGate, deltaBase, ciProof, cli, now, remote, base, tip, batchName });
+    const others = (health === 'red' ? 1 : 0) + (Array.isArray(blocked) ? blocked.length : 0) + (fullGate === 'red' && !step && !held ? 1 : 0);
     if (step && !others) return `Next: ${step}, then ${cli} push-check again.`;
     if (step) return `Next: ${step}; also clear the ${others} other block(s) the verdict names, then ${cli} push-check again.`;
     if (!others) return null;
     return `Next: clear the ${others} block(s) the verdict names (it says how for each), then ${cli} push-check again.`;
   }
-  if (v !== 'NOT_YET') return null;
+  if (v !== 'NOT_YET' || !pushWord) return null;
   const count = `${batch?.taskCount ?? 0} of ${setup.minTasks}`;
   return setup.mode === 'threshold'
     ? `Next: the orchestrator does not push by itself below minTasks (${count}). When the owner has said "push", their word overrides it: push now (the push guard asks once); the full gate proof above still applies.`
@@ -530,15 +535,15 @@ function workflowCost(text) {
 
 
 /**
- * The held-push line (IN-20 FL-4): "N commits held on <base>, not pushed (say "push" when ready)", printed after a merge
- * and by the pulse in push mode owner, so the owner sees what waits without being asked. null for 0 commits, in mode
+ * The held-push line (IN-20 FL-4): "N commits held on <base>, not pushed", printed after a merge and by the pulse in
+ * push mode owner: the state only, never a push suggestion (PUSH-WORD-ONLY-1, owner 17.12: "Dont recommend push"). null for 0 commits, in mode
  * threshold (the orchestrator pushes there). Always on (fixed since SETTINGS-CUT-B). Friction: none; one line, never a question,
  * no tokens beyond it, so it is on by default.
  * @param {{ commits: number, base: string, cfg?: object }} o
  */
 function heldLine({ commits, base, cfg = {} }) {
   if (!(commits > 0) || pushSetup(cfg).mode !== 'owner') return null;
-  return `${commits} ${commits === 1 ? 'commit' : 'commits'} held on ${base}, not pushed (say "push" when ready)`;
+  return `${commits} ${commits === 1 ? 'commit' : 'commits'} held on ${base}, not pushed`;
 }
 
 // ---- PUSH-CHAT-1: the owner's "push" in chat is the push approval (push.chatWord) ------------------------------------
@@ -923,7 +928,99 @@ function chatWordCheck({ cfg, transcript = null, folder = null, tip = null, time
   }
 }
 
+// ---- PUSH-WORD-ONLY-1: only the owner's "push" starts a push, the batch/ CI proof push included -------------------
+//
+// Why (owner 17.12, "No push. Only push on push. Dont recommend push."): the owner answered "As recommend" to a message
+// that ended with "push main now?", push-check's Next line held the batch/ proof push command, and the batch/ branch
+// was pushed. Now, in push mode owner: push-check prints a push command or a push step only after the owner's word
+// (ownerSaidPush), and the push guard denies a batch/ push without it, with one text line, never a dialog
+// (proofWordCheck). Both reuse PUSH-CHAT-1's reading of the word (chatWordCheck): the owner's newest line holds "push",
+// under 24 h, and a used word keeps covering the CI-fix re-pushes (main and batch/) until CI is green on the base
+// branch for a tip it pushed; then the word is spent and the next push needs a new one. In mode threshold the mode is
+// the owner's standing word, as for the base branch.
+
+/** Does a push need the owner's word (push mode owner, the default)? */
+function wordNeeded(cfg) {
+  return pushSetup(isObject(cfg) ? cfg : {}).mode === 'owner';
+}
+
+/** cfg with push.chatWord on: the batch/ rule reads the word whatever that setting says (it only skips a question). */
+function wordCfg(cfg) {
+  const own = isObject(cfg) ? cfg : {};
+  return { ...own, push: { ...(isObject(own.push) ? own.push : {}), chatWord: true } };
+}
+
+/** The deny line for a batch/ push without the owner's word (`why` from chatWordCheck). */
+function proofWordDenyText(why) {
+  return (
+    `a push to a batch/ branch is a push, and only the owner's "push" starts one (${why}). ` +
+    'Nothing was pushed. Do not ask the owner about a push; wait for their word.'
+  );
+}
+
+/**
+ * PUSH-WORD-ONLY-1: the push guard's check for the main session's push to a batch/ branch. { deny: null } lets it go on
+ * (mode threshold, or the owner's word counts: then `line` and `commit` as chatWordCheck gives them, so the hook records
+ * the use exactly as for the base branch and the CI-fix re-push cover holds for both); { deny } is the one text line.
+ * A batch/ push records the word's use with no tip: the CI watch records every run as the base branch's, so a batch/
+ * tip in the marker would let the green proof run spend the word before the base push of that round. The base push
+ * adds its tip, and a green CI there spends the word (lib/ciWatch.js chatWordCi). Never throws (chatWordCheck fails
+ * closed: deny).
+ * @param {{ cfg: object, transcript?: string|null, folder?: string|null, timeLog?: string|null, now?: number,
+ *   cli?: string, fsImpl?: object }} x
+ * @returns {{ deny: null, line?: string, commit?: () => true|string } | { deny: string }}
+ */
+function proofWordCheck({ cfg = {}, transcript = null, folder = null, timeLog = null, now = Date.now(), cli = 'ravenseat', fsImpl = null } = {}) {
+  if (!wordNeeded(cfg)) return { deny: null };
+  const w = chatWordCheck({ cfg: wordCfg(cfg), transcript, folder, tip: null, timeLog, now, cli, fsImpl });
+  if (w.skip) return { deny: null, line: w.line, commit: w.commit };
+  return { deny: proofWordDenyText(w.why) };
+}
+
+/** The newest main session transcript (a .jsonl file directly in `dir`), or null. */
+function newestMainTranscript(dir, fsImpl = null) {
+  const fs = fsImpl ?? require('node:fs');
+  const path = require('node:path');
+  let best = null;
+  let bestMs = -Infinity;
+  let entries = [];
+  try {
+    entries = fs.readdirSync(dir, { withFileTypes: true });
+  } catch {
+    return null; // error-ignored: no transcripts folder, so no word
+  }
+  for (const e of entries) {
+    if (!e.isFile() || !e.name.endsWith('.jsonl')) continue;
+    const file = path.join(dir, e.name);
+    let ms = -Infinity;
+    try {
+      ms = fs.statSync(file).mtimeMs;
+    } catch {
+      continue; // a file that went away
+    }
+    if (ms > bestMs) [best, bestMs] = [file, ms];
+  }
+  return best;
+}
+
+/**
+ * PUSH-WORD-ONLY-1: may push-check print push commands and push steps? True in mode threshold, else only when the
+ * owner's word counts in the main session's transcript (the newest .jsonl in `dir`, the project's transcripts folder;
+ * `transcript` names one instead). Display only: it never records a use (the push guard does, at the push), and the
+ * guard checks the word again on its own.
+ */
+function ownerSaidPush({ cfg = {}, dir = null, transcript = null, folder = null, timeLog = null, now = Date.now(), fsImpl = null } = {}) {
+  if (!wordNeeded(cfg)) return true;
+  const file = transcript ?? (dir ? newestMainTranscript(dir, fsImpl) : null);
+  return proofWordCheck({ cfg, transcript: file, folder, timeLog, now, fsImpl }).deny === null;
+}
+
 module.exports = {
+  wordNeeded,
+  proofWordCheck,
+  proofWordDenyText,
+  newestMainTranscript,
+  ownerSaidPush,
   heldLine,
   DEFAULTS,
   MODES,

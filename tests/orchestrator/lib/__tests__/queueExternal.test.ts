@@ -525,7 +525,15 @@ describe('against a temporary git repo', () => {
     const p = plan(r);
     expect(p).toMatchObject({ cutPoint: merge, merged: false });
     expect(p.externalOnes).toHaveLength(1);
-    const cli = run('push-check.mjs', [], { QUEUE_GIT: r.dir });
+    // PUSH-WORD-ONLY-1: the push command only after the owner's "push" (a temporary transcripts folder, never the real one).
+    const transcripts = path.join(r.dir, '.transcripts');
+    fs.mkdirSync(transcripts);
+    const quiet = run('push-check.mjs', [], { QUEUE_GIT: r.dir, QUEUE_TRANSCRIPTS: transcripts });
+    expect(quiet.code).toBe(0);
+    expect(quiet.out).not.toContain('git push');
+    const row = { type: 'user', origin: { kind: 'human' }, uuid: 'u-push', timestamp: new Date(Date.now() - 60_000).toISOString(), message: { role: 'user', content: 'push' } };
+    fs.writeFileSync(path.join(transcripts, 'session.jsonl'), `${JSON.stringify(row)}\n`);
+    const cli = run('push-check.mjs', [], { QUEUE_GIT: r.dir, QUEUE_TRANSCRIPTS: transcripts });
     expect(cli.code).toBe(0);
     expect(cli.out).toContain(`To leave them out: git push origin ${merge}:main`);
   }, 60_000);
