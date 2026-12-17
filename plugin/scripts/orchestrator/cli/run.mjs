@@ -219,15 +219,27 @@ function uncommittedForStart() {
   return CONFIG.start?.uncommittedCheck === false ? [] : uncommittedPaths();
 }
 
+/**
+ * PHONE-PATH-WINDDOWN-1: the wind-down (lib/logic/guards.js windDownGuard) is a note on next, start and fill, never a
+ * refusal; only the hard context stop (STOP_ORCHESTRATOR, hook-context.mjs) stops the orchestrator. Prints one NOTE
+ * line when the session is in wind-down; returns whether it did.
+ */
+function windDownNote() {
+  const by = L.windDownGuard(readCursor());
+  if (by.stop) console.log(`NOTE: ${by.message}`);
+  return by.stop;
+}
+
 export function cmdNext() {
   const queue = read();
   // Budget guard: over the daily budget nothing is proposed (exit 4, so a loop does not take it for "empty queue").
   // Night guard: nightRun off and inside the night window gives exit 5 for the same reason.
-  // Wind-down guard: the orchestrator in windDown (hook-context, about 350k) gives exit 6.
+  // Wind-down: the orchestrator in windDown (hook-context, about 350k) gives a NOTE line, not exit 6 (PHONE-PATH-WINDDOWN-1).
   // Load guard: the machine is full gives exit 7.
   // The wiring spec's open items (lib/wiringItems.js): said first, also when a guard stops new starts below.
   const wiringLine = require('./lib/wiringItems.js').summaryLine(queue.tasks, CLI);
   if (wiringLine) console.log(wiringLine);
+  windDownNote();
   const usage = dailyUsageFor(queue);
   const load = measureLoad();
   const guard = L.startGuard(queue, usage, { cursor: readCursor(), load });
@@ -328,7 +340,9 @@ export function cmdStart() {
     refuseOtherClient(o);
     // Budget guard (exit 4), night guard (exit 5) and load guard (exit 7): --force (the owner's word) overrides, as
     // for the other limits.
-    // U2 (audit P0-4.4): a red base's fix task goes past the budget, the night and the wind-down (lib/logic/guards.js).
+    // U2 (audit P0-4.4): a red base's fix task goes past the budget and the night (lib/logic/guards.js). The wind-down
+    // is a NOTE line only (PHONE-PATH-WINDDOWN-1).
+    if (!a.includes('--force')) windDownNote();
     const guard = L.startGuard(queue, usage, {
       force: a.includes('--force'),
       cursor: readCursor(),
@@ -505,13 +519,9 @@ export async function cmdFill() {
   if (!(max >= 0)) die('--max must be a number >= 0');
   // `--ids A B` and `--ids A,B` are the same (R5: the comma form was read as one unknown id); a repeat counts once.
   const ids = require('./lib/logic/select.js').fillIds(values('--ids'));
-  // Without --ids fill only starts new ones; during windDown that is refused before anything else (exit 6). Not while a
-  // red base's fix task waits (V2, review P1-4): the start guard below lets it through the wind-down (L.baseFixPass), as
-  // start, next and pulse-check do.
-  if (!ids.length) {
-    const by = L.windDownGuard(readCursor());
-    if (by.stop && !(read().tasks ?? []).some((o) => o.status === 'waiting' && L.fixesRedBase(o))) die(by.message, 6);
-  }
+  // During windDown fill says so in a NOTE line and goes on (PHONE-PATH-WINDDOWN-1: no exit 6 any more; only the hard
+  // context stop, STOP_ORCHESTRATOR in hook-context.mjs, refuses).
+  windDownNote();
   const head = baseCommitOrDie();
   // Said before the work starts, not after it at the merge. A warning: the tracks themselves can run.
   const identity = GI.readIdentity(GIT_ROOT);
@@ -582,11 +592,9 @@ export async function cmdFill() {
           // The owner's drain (IN-18) also stops new starts via --ids; start <id> --force is the owner's way past it.
           const dr = L.drainGuard(queue, CLI);
           if (dr) die(`${dr.message} Nothing was started.`, dr.code);
-          // U2 (audit P0-4.4): a red base's fix task goes past the wind-down, the day budget and the night pause.
+          // U2 (audit P0-4.4): a red base's fix task goes past the day budget and the night pause. The wind-down is
+          // the NOTE line fill printed above (PHONE-PATH-WINDDOWN-1).
           const baseFix = L.fixesRedBase(o);
-          // The wind-down also stops new starts via --ids (new prompt files for running ones still work).
-          const by = baseFix ? { stop: false } : L.windDownGuard(readCursor());
-          if (by.stop) die(`${by.message} Nothing was started.`, 6);
           // The load guard also stops new starts via --ids (--over-load overrides).
           const lg = L.loadGuard(queue, load);
           if (lg.stop) die(`${lg.message} Nothing was started.`, 7);

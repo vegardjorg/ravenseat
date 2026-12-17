@@ -387,7 +387,8 @@ describe('queue.mjs merge with the base gate', { concurrent: true, timeout: 240_
 
   // V2 (review P1-4): fill's early wind-down exit came before L.baseFixPass, so fill died with exit 6 when pulse-check
   // had told it to start the base fix.
-  it('fill in the wind-down starts the red base fix task, and only it', async () => {
+  // PHONE-PATH-WINDDOWN-1: the wind-down is now a NOTE line, not a stop, so fill starts as usual (the fix task first).
+  it('fill in the wind-down gives a NOTE and starts the red base fix task', async () => {
     const { p, fix } = await redThenFixedByHand();
     p.track('N', { 'docs/n.md': 'n\n' }, 'develop', { status: 'waiting', started: undefined, branch: undefined });
     const now = new Date().toISOString();
@@ -398,9 +399,8 @@ describe('queue.mjs merge with the base gate', { concurrent: true, timeout: 240_
     await loopTurn();
     const f = await p.run('fill', '--scratchpad', p.scratch);
     expect(f.code, f.out + f.error).not.toBe(6);
-    expect(f.out).toContain(`windDown stops new starts, but the red base's fix task ${fix} starts anyway`);
+    expect(f.out).toContain('NOTE: WIND_DOWN');
     expect(p.find(fix)?.status).toBe('running');
-    expect(p.find('N')?.status).toBe('waiting');
   }, 240_000);
 
   it('the skip rule trusts only ravenseat receive\'s gate run, never the track\'s own run or a time log row', async () => {

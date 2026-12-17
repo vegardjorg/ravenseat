@@ -641,15 +641,16 @@ function nightGuard(queue, now = Date.now(), tz = NIGHT_TZ) {
 
 /**
  * Does a guard stop new starts now? The usage limit first (exit 12; `usageLimit` is the record, read from the data
- * folder when not given), then the budget (exit 4), the night (exit 5), the wind-down (exit 6; requires `cursor`, the
- * orchestrator cursor) and the load (exit 7; requires `load`, the measurement). `force` (owner's word, `start --force`)
- * overrides all of them. Used by `next`, `start`, `fill`, `show` and `state`.
- * @returns {{ code: 4|5|6|7|12, stop: 'usageLimit'|'dailyBudget'|'nightPause'|'windDown'|'load', summary?: string, message: string } | null}
+ * folder when not given), then the budget (exit 4), the night (exit 5) and the load (exit 7; requires `load`, the
+ * measurement). The wind-down no longer stops (PHONE-PATH-WINDDOWN-1): `cursor` is kept for the callers, which print
+ * windDownGuard's message as a note. `force` (owner's word, `start --force`) overrides all of them. Used by `next`,
+ * `start`, `fill`, `show` and `state`.
+ * @returns {{ code: 4|5|7|12, stop: 'usageLimit'|'dailyBudget'|'nightPause'|'load', summary?: string, message: string } | null}
  */
 function startGuard(
   queue,
   dailyUsage,
-  { now = Date.now(), force = false, cursor = null, load = null, usageLimit, baseFix = false } = {},
+  { now = Date.now(), force = false, cursor: _cursor = null, load = null, usageLimit, baseFix = false } = {},
 ) {
   if (force) return null;
   // The owner's drain (IN-18) first: it is their explicit word, so it is the reason given when several stops apply.
@@ -664,9 +665,9 @@ function startGuard(
     if (b.stop) return { code: 4, stop: 'dailyBudget', message: b.message };
     const n = nightGuard(queue, now);
     if (n.stop) return { code: 5, stop: 'nightPause', summary: n.summary, message: n.message };
-    const by = windDownGuard(cursor, now);
-    if (by.stop) return { code: 6, stop: 'windDown', summary: by.summary, message: by.message };
   }
+  // PHONE-PATH-WINDDOWN-1: the wind-down (windDownGuard) is no stop here any more; next, start and fill print its
+  // message as a NOTE line and go on. Only the hard context stop (STOP_ORCHESTRATOR in hook-context.mjs) refuses.
   // The machine is full (exit 7). Only with a measurement (`load`); without it the guard is off.
   const lg = loadGuard(queue, load);
   if (lg.stop) return { code: 7, stop: 'load', summary: lg.summary, message: lg.message, wait: lg.wait };
@@ -949,14 +950,15 @@ function handoverNote() {
 
 /**
  * Is the orchestrator in wind-down? hook-context.mjs sets `windDown` in the orchestrator cursor when the active
- * orchestrator session passes approx. 350k context (contextGuard.js). Then no new tasks are started
- * (`next`, `start` and `fill` give exit 6), while receiving, review, fix rounds, merge and `set` go on as before.
+ * orchestrator session passes approx. 350k context (contextGuard.js). `stop` here means "in wind-down": since
+ * PHONE-PATH-WINDDOWN-1 `next`, `start` and `fill` print the message as a NOTE line and go on (no exit 6); only the hard
+ * context stop (STOP_ORCHESTRATOR, hook-context.mjs) refuses. `orchestrator pulse` and the takeover show it too.
  * Applies only as long as the cursor is active (not expired). The normal way out is compaction:
  * hook-after-compact.mjs lifts the wind-down. Also reset when a new session takes the cursor (emergency rotation:
  * `orchestrator pulse --session "<new name>"`, or the hook binds the cursor to another session) and with `orchestrator stop`.
  * contextGuard.windDownK 0 switches it off (windDownOff): a wind-down set earlier no longer refuses; a valid
  * CONTEXT_WIND_DOWN wins over the setting, as in contextGuard.limits.
- * Friction: exit 6 stops new starts until the owner compacts. On by default at 350k (today's behavior).
+ * Friction: a note only, no refusal. On by default at 350k.
  * @returns {{ active: boolean, stop: boolean, summary?: string, message?: string }}
  */
 function windDownGuard(cursor, now = Date.now(), { off = windDownOff() } = {}) {
@@ -971,12 +973,12 @@ function windDownGuard(cursor, now = Date.now(), { off = windDownOff() } = {}) {
     stop: true,
     summary: 'windDown (compact the session)',
     message:
-      `WIND_DOWN: the orchestrator session "${cursor.session ?? '?'}" went into wind-down ${from}${context}. No new tasks ` +
-      'are started from this session. Finish receiving, review, fix rounds and merge of started tasks, update ' +
+      `WIND_DOWN: the orchestrator session "${cursor.session ?? '?'}" went into wind-down ${from}${context}. New starts ` +
+      'still go on (a note, not a stop), but compact soon: finish receiving, review, fix rounds and merge, update ' +
       `the handover note (${handoverNote()}) and ask the owner to compact now (the hook message has ` +
       'a ready /compact line); the wind-down is lifted by itself after the compaction. A new session only as ' +
       'a last resort (the session has hung): `ravenseat orchestrator pulse --session "<new name>"` resets the wind-down. ' +
-      "Owner's word: start <id> --force.",
+      'Only the hard context stop (STOP_ORCHESTRATOR) refuses.',
   };
 }
 
