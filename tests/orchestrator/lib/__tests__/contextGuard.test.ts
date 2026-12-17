@@ -1069,8 +1069,11 @@ describe('hook-context.mjs and queue.mjs: the wind-down step end to end', () => 
   it('orchestrator stop removes the cursor and with it the wind-down', () => {
     expect(run('queue.mjs', ['orchestrator', 'pulse', '--session', 'queue A']).code).toBe(0);
     hook('s1', 360_000, 'hello');
-    expect(run('queue.mjs', ['start', 'A']).code).toBe(6);
+    // PHONE-PATH-WINDDOWN-1: the wind-down is a NOTE line, so the check is the note, not exit 6.
+    expect(run('queue.mjs', ['next']).out).toMatch(/NOTE: WIND_DOWN/);
     expect(run('queue.mjs', ['orchestrator', 'stop']).code).toBe(0);
+    const after = run('queue.mjs', ['next']);
+    expect(after.out).not.toMatch(/NOTE: WIND_DOWN/);
     expect(run('queue.mjs', ['start', 'A']).code).toBe(0);
   });
 
