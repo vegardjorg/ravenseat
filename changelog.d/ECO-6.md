@@ -1,0 +1,1 @@
+Added: The board has an Add task button beside the search, file paths in the detail panel can open in VS Code, Cursor or Zed (board.editor, off by default), and in WSL, containers, Codespaces and SSH the board prints its link instead of trying to start a browser.
