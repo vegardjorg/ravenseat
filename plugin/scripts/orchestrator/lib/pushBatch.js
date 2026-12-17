@@ -784,15 +784,15 @@ function wordRowAt(fs, file, offset, size, active, branches = []) {
  * word's marker in `folder`/owner-said-spent/, the read hint file in `folder`, and (for a re-push only) the CI file and
  * the time log's tail. Never throws: any error, a missing transcript or folder asks (fail closed).
  * @param {{ cfg: object, transcript?: string|null, folder?: string|null, tip?: string|null, timeLog?: string|null,
- *   now?: number, cli?: string }} x
+ *   now?: number, cli?: string, fsImpl?: object }} x
  * @returns {{ skip: true, line: string, commit: () => boolean } | { skip: false, why: string }} `commit` records the
  *   use (call it only when the push goes on) and says whether that worked; when not, the question must be asked.
  */
-function chatWordCheck({ cfg, transcript = null, folder = null, tip = null, timeLog = null, now = Date.now(), cli = 'ravenseat' }) {
+function chatWordCheck({ cfg, transcript = null, folder = null, tip = null, timeLog = null, now = Date.now(), cli = 'ravenseat', fsImpl = null }) {
   if (!chatWordOn(cfg)) return { skip: false, why: 'push.chatWord is off' };
   if (typeof transcript !== 'string' || !transcript || typeof folder !== 'string' || !folder) return { skip: false, why: 'no chat transcript to read' };
   try {
-    const fs = require('node:fs');
+    const fs = fsImpl ?? require('node:fs'); // fsImpl: a test's failing writes
     const path = require('node:path');
     const file = path.join(folder, CHAT_WORD_FILE);
     // The read hint only (fix round 2): a missing or broken one means the tail is read, and the marker still decides.

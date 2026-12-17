@@ -1,7 +1,7 @@
 // PUSH-CHAT-1 (owner 16.12, "Push in chat, yes"): the owner's own "push" in the chat stands in for the owner-mode push
 // question (lib/pushBatch.js chatWordScan, chatWordDecision, chatWordCheck; lib/ciWatch.js chatWordCi). Pure logic and
 // temporary files only: no process is started here. The hook process smoke tests are in pushBatch.test.ts.
-import { afterAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, describe, expect, it } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -372,16 +372,18 @@ describe('chatWordCheck (the transcript and state files)', () => {
 
   it('fix round 2 L1: commit says false when the use cannot be written', () => {
     const t = setup([owner('push')]);
-    const r = t.check(TIP1, NOW, false);
+    let failing = true;
+    const fsImpl = {
+      ...fs,
+      writeFileSync: (...a: Parameters<typeof fs.writeFileSync>) => {
+        if (failing) throw Object.assign(new Error('fake-disk-full'), { code: 'ENOSPC' });
+        return fs.writeFileSync(...a);
+      },
+    };
+    const r = PB.chatWordCheck({ cfg: {}, transcript: t.transcript, folder: t.folder, tip: TIP1, now: NOW, fsImpl });
     expect(r.skip).toBe(true);
-    const spy = vi.spyOn(fs, 'writeFileSync').mockImplementation(() => {
-      throw Object.assign(new Error('fake-disk-full'), { code: 'ENOSPC' });
-    });
-    try {
-      expect(r.skip && r.commit()).toBe(false);
-    } finally {
-      spy.mockRestore();
-    }
+    expect(r.skip && r.commit()).toBe(false);
+    failing = false;
     expect(r.skip && r.commit()).toBe(true);
   });
 });
