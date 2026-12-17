@@ -91,10 +91,23 @@ describe('switching mode with ravenseat mode', () => {
 
 describe('the registry rows say the same', () => {
   const byKey = (k: string) => REG.SETTINGS.find((r: any) => r.key === k);
-  it.each(['wiring.stop', 'scopeNotes.drift', 'features.focus'])('%s: defaultByMode lite false, full true', (key) => {
+  it.each(['scopeNotes.drift', 'features.focus'])('%s: defaultByMode lite false, full true', (key) => {
     const r = byKey(key);
     expect(r.defaultByMode).toEqual({ lite: false, full: true });
     expect(r.explanation).toMatch(/lite/i);
+  });
+  // SEC-EASE-2 (owner 17.12): wiring.stop is stop, warn or off; full is warn, lite stays false (off).
+  it('wiring.stop: defaultByMode lite false, full warn; the words "off" and "stop" rank as false and true', () => {
+    const r = byKey('wiring.stop');
+    expect(r.defaultByMode).toEqual({ lite: false, full: 'warn' });
+    expect(r.choices).toEqual([true, 'warn', false]);
+    expect(r.explanation).toMatch(/lite/i);
+    expect(r.weakens(false, 'warn')).toBe(true);
+    expect(r.weakens('off', 'warn')).toBe(true);
+    expect(r.weakens('warn', true)).toBe(true);
+    expect(r.weakens(true, 'warn')).toBe(false);
+    expect(r.weakens('stop', 'warn')).toBe(false);
+    expect(r.weakens('warn', 'warn')).toBe(false);
   });
   it('reviewItems.stop keeps the same pattern', () => {
     expect(byKey('reviewItems.stop').defaultByMode).toEqual({ lite: false, full: true });

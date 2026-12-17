@@ -97,8 +97,15 @@ describe('dependency files in the merge guard', () => {
   });
 
   it('warn softens nothing else: the floor and the test configs still stop', () => {
-    for (const p of ['queue.config.json', '.claude/settings.json', 'scripts/orchestrator/package.json', 'vitest.config.ts', 'Makefile']) {
-      expect(guard('warn', p)).toMatchObject({ stop: true, warned: [] });
+    for (const p of ['queue.config.json', '.claude/settings.json', 'scripts/orchestrator/package.json']) {
+      expect(guard('warn', p), p).toMatchObject({ stop: true, warned: [] });
+    }
+    // SEC-EASE-2 (owner 17.12): the test configs and a Makefile are off the merge stop floor and only warn at merge
+    // (mergeGuard.stopAll restores the stop); dependencyFiles "warn" changes nothing about them.
+    for (const p of ['vitest.config.ts', 'Makefile']) {
+      expect(guard('warn', p), p).toEqual(guard(undefined, p));
+      expect(guard('warn', p).stop, p).toBe(false);
+      expect(G.assessGuard({ changes: changed(p), dependencyFiles: 'warn', stopAll: true }).stop, p).toBe(true);
     }
   });
 

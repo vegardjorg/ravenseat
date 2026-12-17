@@ -260,9 +260,41 @@ const REVIEW = [
   'FINDING L2 L before-merge - @ - | the new setting is missing from the docs table',
 ].join('\n');
 
+// SEC-EASE-2 (owner 17.12): a missing FINDINGS report and open M/L review items warn by default; only an open HIGH stops.
+// review.missingStop true and reviewItems.stopAll true restore the old stops, which the stop tests below set.
+const OLD_STOPS = { review: { missingStop: true }, reviewItems: { stopAll: true } };
+
 describe('the merge gate and the review items', () => {
-  it('stops without the chosen review and on H>0, then records items, refuses done, closes each, and done passes', () => {
+  it('the defaults: a missing review and open M/L items merge with a WARNING line each, and the task ends done', () => {
     const p = project();
+    p.report(`${RES}\n\n# Report A\n`);
+    expect(p.run(['receive', 'A']).code).toBe(0);
+    const m0 = p.run(['merge', 'A', '--without-fill']);
+    expect(m0.code, m0.all).toBe(0);
+    expect(m0.all).toMatch(/WARNING review: no FINDINGS report after the last receive from reviewer/);
+    expect(m0.all).not.toMatch(/unreviewed-overridden/);
+    expect(p.find().status).toBe('done');
+    const q = reviewed();
+    const m1 = q.run(['merge', 'A', '--without-fill']);
+    expect(m1.code, m1.all).toBe(0);
+    expect(m1.all).toMatch(/WARNING review items: A has 3 open review item\(s\) with no high finding/);
+    expect(q.find().status).toBe('done');
+    expect((q.find().review_items ?? []).filter((x) => x.status === 'open')).toHaveLength(3);
+  });
+
+  it('the defaults: an open HIGH in the newest review still stops the merge, and the base does not move', () => {
+    const p = reviewed({}, 'FINDINGS H=1 M=0 L=0\nFINDING H1 H fix-round access-control @ lib/A.ts:1 | no check');
+    const tip = p.g(['rev-parse', 'develop']);
+    const m = p.run(['merge', 'A', '--without-fill']);
+    expect(m.code).not.toBe(0);
+    expect(m.all).toMatch(/HIGH finding\(s\) in the newest review: reviewer H=1/);
+    expect(m.all).not.toMatch(/WARNING review/);
+    expect(p.g(['rev-parse', 'develop'])).toBe(tip);
+    expect(p.find().status).toBe('review');
+  });
+
+  it('stops without the chosen review and on H>0, then records items, refuses done, closes each, and done passes', () => {
+    const p = project(OLD_STOPS);
     p.report(`${RES}\n\n# Report A\n`);
     const rec = p.run(['receive', 'A']);
     expect(rec.code, rec.all).toBe(0);
@@ -362,8 +394,8 @@ describe('the merge gate and the review items', () => {
     // About 14 s alone, but some 20 CLI runs in a row: 67.6 s in the 13.12 full gate under load went past the 60 s default.
   }, 180_000);
 
-  it('--allow-unreviewed merges past a missing review and logs it', () => {
-    const p = project();
+  it('review.missingStop true: --allow-unreviewed merges past a missing review and logs it', () => {
+    const p = project({ review: { missingStop: true } });
     p.report(`${RES}\n\n# Report A\n`);
     expect(p.run(['receive', 'A']).code).toBe(0);
     const m = p.run(['merge', 'A', '--without-fill', '--allow-unreviewed']);
@@ -814,10 +846,10 @@ describe('a fix round after the review (IN-10 #45, #41)', () => {
 describe('a fix round, then set done and the stop switch', () => {
   let p: Project;
   beforeAll(() => {
-    p = reviewed();
+    p = reviewed({ reviewItems: { stopAll: true } });
   });
 
-  it('resume --reason fix records the items (before any merge), and set done refuses with an open item', () => {
+  it('reviewItems.stopAll true: resume --reason fix records the items (before any merge), and set done refuses with an open item', () => {
     expect(p.run(['resume', 'A', '--reason', 'fix']).code).toBe(0);
     expect((p.find().review_items ?? []).length).toBe(3);
     const s = p.run(['set', 'A', 'done']);
@@ -937,7 +969,8 @@ describe('GATE-AUTO-DEFER: the pulse defers the LOWs by itself', () => {
 // stopped with "On the owner's word only: --allow-partial".
 describe('PARTIAL: receive and merge follow one rule (PARTIAL-AGREE-1)', () => {
   const PARTIAL = (questions: number) => RES.replace('status=DONE', 'status=PARTIAL').replace('ownerQuestions=0', `ownerQuestions=${questions}`);
-  const config = { review: { requireFindings: false }, merge: { partialSplit: false } };
+  // SEC-EASE-2: partialStop true and reviewItems.stopAll true, so the partial-auto and stop paths these lock still run.
+  const config = { review: { requireFindings: false }, merge: { partialSplit: false, partialStop: true }, reviewItems: { stopAll: true } };
 
   it('no owner block, no open review item: receive says partial-auto and merge takes it in without --allow-partial', () => {
     const p = project(config);

@@ -8,6 +8,8 @@
 // touch the target file, and closes the item with a commit on the base that does; (5) `--reject` refuses an empty
 // reason and closes with one; (6) `merge --resume` then sets the task done; (7) a track worktree cannot close items;
 // (8) wiring.stop false lets `set done` pass with open items, says so, and doctor and settings report it as weakened.
+// SEC-EASE-2 (owner 17.12): the standard is wiring.stop "warn" (done passes with a WARNING line, the items stay open), so
+// the stop tests (1)-(7) set wiring.stop "stop", the value that restores the wait; (9) pins the "warn" default.
 // Runs queue.mjs against a temporary queue (QUEUE_FOLDER), a temporary git repo (QUEUE_GIT) with a worktree for the track
 // branch and an injected merge runner (QUEUE_MERGE_RUNNING), as queueDoneCheck.test.ts. Never the main repo or queue.
 // =============================================================
@@ -134,8 +136,8 @@ const SPEC = [
 ].join('\n');
 
 describe('the wiring spec stops done until each item is closed', () => {
-  it('receive records two items, done refuses, one closed by commit, one rejected with a reason, then done passes', () => {
-    const p = project();
+  it('wiring.stop "stop": receive records two items, done refuses, one closed by commit, one rejected with a reason, then done passes', () => {
+    const p = project({ wiring: { stop: 'stop' } });
     p.report(SPEC);
 
     // ---- 1. receive records each WIRE line as an open item, and says so ----
@@ -243,8 +245,8 @@ describe('the wiring spec stops done until each item is closed', () => {
     expect(p.find().status).toBe('done');
   });
 
-  it('a WIRE line with a path that leaves the repo still stops done, and can only be rejected', () => {
-    const p = project();
+  it('wiring.stop "stop": a WIRE line with a path that leaves the repo still stops done, and can only be rejected', () => {
+    const p = project({ wiring: { stop: 'stop' } });
     p.report(`${RES}\n\nWIRE ../outside.ts | add it\nWIRE none\n`);
     const r = p.run(['receive', 'A']);
     expect(r.code).toBe(0);
@@ -271,5 +273,31 @@ describe('the wiring spec stops done until each item is closed', () => {
     expect(p.run(['settings']).all).toMatch(/Weakened guards: 1 \(wiring\.stop/);
     // SETTINGS-HIDE-1: wiring.stop is internal, so its row is shown by its key, not in the list.
     expect(p.run(['settings', 'wiring.stop']).all).toContain('Now: off (set in queue.config.json). Weaker than the default.');
+  });
+
+  it('the default (wiring.stop "warn"): merge with an open WIRE item ends done, prints the warning, and the item stays open', () => {
+    const p = project();
+    p.report(SPEC);
+    expect(p.run(['receive', 'A']).code).toBe(0);
+    expect(p.find().wiring).toHaveLength(2);
+    const m = p.run(['merge', 'A', '--without-fill']);
+    expect(m.all).not.toContain('NOT DONE');
+    expect(m.code, m.all).toBe(0);
+    expect(m.out).toContain('WIRING STOP OFF (a warning; wiring.stop "stop" in queue.config.json makes done wait)');
+    expect(m.out).toContain('W1 src/routes.ts');
+    expect(p.find().status).toBe('done');
+    expect(p.find().wiring?.map((x) => x.status)).toEqual(['open', 'open']);
+  });
+
+  it('the default (wiring.stop "warn"): set done passes with a WARNING line, and the item stays open and listed', () => {
+    const item: Item = { id: 'W1', file: 'src/routes.ts', text: 'add the A route', status: 'open' };
+    const p = project({}, { status: 'review', delivered: '2026-01-01T01:00:00.000Z', wiring: [item] });
+    const s = p.run(['set', 'A', 'done']);
+    expect(s.all).not.toContain('NOT DONE');
+    expect(s.code, s.all).toBe(0);
+    expect(s.all).toContain('WIRING STOP OFF (a warning; wiring.stop "stop" in queue.config.json makes done wait)');
+    expect(s.all).toContain('W1 src/routes.ts');
+    expect(p.find()).toMatchObject({ status: 'done', wiring: [{ id: 'W1', status: 'open' }] });
+    expect(JSON.parse(p.run(['state']).out).wiring).toHaveLength(1);
   });
 });

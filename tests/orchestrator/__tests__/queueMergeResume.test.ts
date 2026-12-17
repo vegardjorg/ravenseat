@@ -486,11 +486,12 @@ describe('ravenseat merge --allow-partial keeps the rest of the task (MERGE-PART
     expect(fs.existsSync(scratch)).toBe(false);
   });
 
-  it('merge.autoAgreed false: a merge without the flag still stops, and a merge of a finished delivery still ends done', () => {
+  // SEC-EASE-2 (owner 17.12): merge.partialStop is false by default, so the stop and partial-auto tests set it true.
+  it('merge.autoAgreed false (partialStop true): a merge without the flag still stops, and a merge of a finished delivery still ends done', () => {
     const p = project();
     p.track('A', { 'a.txt': 'from A\n' });
     patch(p.folder, 'A', markPartial);
-    fs.writeFileSync(path.join(p.folder, 'queue.config.json'), JSON.stringify({ baseBranch: 'develop', merge: { autoAgreed: false } }));
+    fs.writeFileSync(path.join(p.folder, 'queue.config.json'), JSON.stringify({ baseBranch: 'develop', merge: { autoAgreed: false, partialStop: true } }));
     const stop = p.run('merge', 'A', '--without-fill');
     expect(stop.code).not.toBe(0);
     expect(stop.error).toContain('--allow-partial');
@@ -500,11 +501,11 @@ describe('ravenseat merge --allow-partial keeps the rest of the task (MERGE-PART
     expect(p.find('C')?.status).toBe('done');
   });
 
-  it('merge.partialStop false: no stop, the merge goes in with a WARNING and the task stays in review (off switch)', () => {
+  it('merge.partialStop default (false since SEC-EASE-2): no stop, the merge goes in with a WARNING and the task stays in review', () => {
     const p = project();
     const tip = p.track('A', { 'a.txt': 'from A\n' });
     patch(p.folder, 'A', markPartial);
-    splitOff(p.folder, { partialStop: false });
+    splitOff(p.folder);
     const m = p.run('merge', 'A', '--without-fill');
     expect(m.error).toBe('');
     expect(m.code).toBe(0);
@@ -514,9 +515,9 @@ describe('ravenseat merge --allow-partial keeps the rest of the task (MERGE-PART
   });
 
   // AUTO-MERGE-1 (lib/autoAgreed.js): agreed work merges without an owner yes; only push needs the owner.
-  it('merge.autoAgreed default: an agreed PARTIAL delivery merges as partial-auto, logged, and the task stays in review', () => {
+  it('merge.autoAgreed default (partialStop true): an agreed PARTIAL delivery merges as partial-auto, logged, and the task stays in review', () => {
     const p = project();
-    splitOff(p.folder);
+    splitOff(p.folder, { partialStop: true });
     const tip = p.track('A', { 'a.txt': 'from A\n' });
     patch(p.folder, 'A', markPartial);
     const m = p.run('merge', 'A', '--without-fill');
@@ -531,11 +532,11 @@ describe('ravenseat merge --allow-partial keeps the rest of the task (MERGE-PART
     expect(m.out).toMatch(/A stays in review/);
   });
 
-  it('merge.autoAgreed false: the same PARTIAL delivery is refused, nothing is merged', () => {
+  it('merge.autoAgreed false (partialStop true): the same PARTIAL delivery is refused, nothing is merged', () => {
     const p = project();
     const tip = p.track('A', { 'a.txt': 'from A\n' });
     patch(p.folder, 'A', markPartial);
-    fs.writeFileSync(path.join(p.folder, 'queue.config.json'), JSON.stringify({ baseBranch: 'develop', merge: { autoAgreed: false } }));
+    fs.writeFileSync(path.join(p.folder, 'queue.config.json'), JSON.stringify({ baseBranch: 'develop', merge: { autoAgreed: false, partialStop: true } }));
     const m = p.run('merge', 'A', '--without-fill');
     expect(m.code).not.toBe(0);
     expect(m.error).toContain('--allow-partial');
@@ -602,8 +603,10 @@ describe('ravenseat merge --allow-partial keeps the rest of the task (MERGE-PART
   });
 
   // The done gate is not weakened: an open WIRE item of the merged part refuses set done; the rest is split anyway.
-  it('merge.partialSplit default: an open wiring item refuses set done; A stays in review, A-REST waits, the track is kept', () => {
+  // SEC-EASE-2: done waits for wiring items only under wiring.stop "stop" (the default "warn" lets done pass).
+  it('merge.partialSplit default, wiring.stop "stop": an open wiring item refuses set done; A stays in review, A-REST waits, the track is kept', () => {
     const p = project();
+    fs.writeFileSync(path.join(p.folder, 'queue.config.json'), JSON.stringify({ baseBranch: 'develop', wiring: { stop: 'stop' } }));
     const tip = p.track('A', { 'a.txt': 'from A\n' });
     patch(p.folder, 'A', (t) => {
       markPartial(t);
