@@ -23,6 +23,19 @@ const basePayload = (step = 'preGate') =>
     root: process.cwd(),
   });
 
+describe('AUD-B6-4 (verify-B 2.5): the pre-gate payload names the track tip', () => {
+  it('pre-gate gets no merge commit, so its range is base..track tip and never empty', () => {
+    // cli/merge/mergeSteps.mjs hookMergeCommit passes null for pre-gate (the merge has not happened yet).
+    const p = MH.buildHookPayload({ step: 'preGate', baseBranch: 'main', trackTip: 'aaaa1111', mergeCommit: null });
+    expect(p.merge_commit).toBeNull();
+    expect(p.sha).toBe('aaaa1111');
+    expect(p.merge_range).toBe('main..aaaa1111');
+    // Before the fix HEAD (the base tip itself) came in as the merge commit: base..base, an empty range.
+    const head = MH.buildHookPayload({ step: 'preGate', baseBranch: 'main', trackTip: 'aaaa1111', mergeCommit: 'main' });
+    expect(head.merge_range).toBe('main..main');
+  });
+});
+
 describe('lib/outsideEnv.js & lib/mergeHooks.js config hardening (SEAM-4)', () => {
   it('accepts argv arrays and rejects shell strings with a clear doctor message', () => {
     expect(OE.parseArgvCommand(null, 'merge.hooks.preGate')).toEqual({ ok: true, argv: null, error: null });

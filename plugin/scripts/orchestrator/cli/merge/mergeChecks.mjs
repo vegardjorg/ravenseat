@@ -255,9 +255,13 @@ export function fastForward(sha) {
  * trusted gate evidence (a green quick run for this track, never the time log), and it lands only when it is exactly
  * the merge of the base as it is now and the tip: first parent the base, second parent the tip, and the tree git's own
  * merge of the two gives (so a commit made by hand with other content never lands). Then the fast-forward runs again.
+ * AUD-B6-4 (verify-B 2.4): the tree may also be git's merge plus this task's own changelog fold (merge-track folds
+ * changelog.d/<id>.md into CHANGELOG.md in the merge commit; foldedTreeMatches redoes that fold and compares). The main
+ * checkout must be on the base branch (git merge --ff-only moves whatever HEAD is), and the user's own work there is
+ * checked first (lib/mergeUserWork.js), as the staged merge does; either gives a reason instead of a fast-forward.
  * @returns {{ landed: true, sha: string } | { landed: false, why: string|null }} why null: no such tested commit
  */
-export function retryStagedFastForward({ id, tip }) {
+export function retryStagedFastForward({ id, tip, branch = null }) {
   const before = git(['rev-parse', '-q', '--verify', `refs/heads/${BASE}`]);
   if (!before || !tip) return { landed: false, why: null };
   const rows = gateRowsNow().filter((e) => e && e.track === id && e.kind === 'quick' && e.ok === true && /^[0-9a-f]{40}$/.test(String(e.sha ?? '')));
@@ -267,13 +271,51 @@ export function retryStagedFastForward({ id, tip }) {
     if (git(['rev-parse', '-q', '--verify', `${e.sha}^2`]) !== tip) continue;
     const want = (git(['merge-tree', '--write-tree', before, tip]) ?? '').split(/\r?\n/)[0];
     const have = git(['rev-parse', '-q', '--verify', `${e.sha}^{tree}`]);
-    if (!want || want !== have)
+    if (!want || !have || !foldedTreeMatches({ id, want, have }))
       return { landed: false, why: `the tested merge commit ${short(e.sha)} does not hold git's own merge of ${short(before)} and ${short(tip)}, so it is not landed` };
+    const head = git(['symbolic-ref', '-q', 'HEAD']);
+    if (head !== `refs/heads/${BASE}`)
+      return {
+        landed: false,
+        why: `the main checkout is on ${head ? head.replace(/^refs\/heads\//, '') : 'a detached HEAD'}, not ${BASE}, so the fast-forward to ${short(e.sha)} would move the wrong branch; switch to ${BASE} first`,
+      };
+    const uw = require('./lib/mergeUserWork.js').checkUserWork({ cwd: GIT_ROOT, tip: e.sha, branch: branch ?? branchFor(id) });
+    if (uw.stop) return { landed: false, why: uw.stop.replace(/\s+/g, ' ').trim() };
     const ff = fastForward(e.sha);
     if (!ff.ok) return { landed: false, why: `the fast-forward of ${BASE} to the tested merge commit ${short(e.sha)} failed again: ${ff.why}` };
     return { landed: true, sha: e.sha };
   }
   return { landed: false, why: null };
+}
+
+/**
+ * AUD-B6-4: is the tree `have` (a staged merge commit) exactly the tree `want` (git's own merge of the base and the tip),
+ * or `want` with only this task's changelog fragment folded (merge-track.mjs foldChangelog): changelog.d/<id>.md removed
+ * and CHANGELOG.md exactly lib/changelogFrag.js fold() of `want`'s CHANGELOG.md with the fragment's curated entries
+ * (line endings aside: the fold follows the checkout's file). Any other difference, or a fragment the fold would have
+ * left in place, is false.
+ */
+export function foldedTreeMatches({ id, want, have }) {
+  if (want === have) return true;
+  const CF = require('./lib/changelogFrag.js');
+  const frag = `${CF.FOLDER}/${id}.md`;
+  if (!id || !CF.isFragment(frag)) return false;
+  const raw = git(['diff-tree', '-r', '--no-renames', '--name-status', '-z', want, have]);
+  if (raw == null) return false;
+  const parts = raw.split('\0').filter((s) => s !== '');
+  const changes = new Map();
+  for (let i = 0; i + 1 < parts.length; i += 2) changes.set(parts[i + 1], parts[i]);
+  const log = changes.get(CF.FILE);
+  if (changes.size !== 2 || changes.get(frag) !== 'D' || (log !== 'M' && log !== 'A')) return false;
+  const parsed = CF.parseFragment(git(['show', `${want}:${frag}`]) ?? '');
+  if (parsed.errors.length || !parsed.entries.length) return false;
+  const cur = CF.curate(parsed.entries);
+  if (cur.internal.length) return false;
+  const norm = (s) => String(s ?? '').replace(/\r\n/g, '\n').trimEnd();
+  const from = log === 'A' ? '' : git(['show', `${want}:${CF.FILE}`]);
+  const got = git(['show', `${have}:${CF.FILE}`]);
+  if (from == null || got == null) return false;
+  return norm(CF.fold(norm(from), cur.entries)) === norm(got);
 }
 
 /**
@@ -437,7 +479,7 @@ export async function mergeChecks() {
   // merge commit (no second gate run), or says why not.
   let resumedGate = null;
   if (resume && !tipInBase) {
-    const ff = retryStagedFastForward({ id, tip: trackTip });
+    const ff = retryStagedFastForward({ id, tip: trackTip, branch });
     if (!ff.landed)
       die(
         `${branch} at ${String(trackTip).slice(0, 12)} is not in ${BASE}, so there is nothing to resume: the merge itself ` +
