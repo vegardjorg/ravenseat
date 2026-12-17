@@ -1,0 +1,1 @@
+Changed: owner messages no longer hold queue steps: only a push waits, a stop word or an unmatched owner line gives a note, an owner call without --owner-said runs on the owner's newest line, and an owner line over 30 minutes old is refused
