@@ -18,10 +18,9 @@
 //   Suggestions  at most 3, from fixed rules (suggestions), each with the exact command; left out when empty. Nothing
 //                runs without the owner's answer.
 //
-// THE RETURN (autoBriefStep): on the first owner message after `since.autoBrief` hours (default 4) without one, the
-// hook (hook-context.mjs) adds the brief as context once; the last owner message time is <dataFolder>/owner-active.json
-// and the seen mark moves to now, so the brief is shown once. `since.autoBrief`: false or "off" turns it off, a number
-// sets the hours.
+// THE RETURN (autoBriefStep): on the first owner message after 4 hours (AUTO_BRIEF_HOURS) without one, the hook
+// (hook-context.mjs) adds the brief as context once; the last owner message time is <dataFolder>/owner-active.json
+// and the seen mark moves to now, so the brief is shown once. Always on, no setting (the settings registry is at its cap).
 //
 // Tested in lib/__tests__/morningBrief.test.ts.
 // =============================================================
@@ -323,19 +322,6 @@ function waitingGroups(queue, now = Date.now()) {
 
 // ---- The return (the hook) ------------------------------------------------------------------------------------------
 
-/** The auto brief setting (`since.autoBrief`): false/"off"/0 = off, a number = the hours, otherwise on at 4 hours. */
-function autoBriefSetting(cfg) {
-  const s = cfg?.since?.autoBrief;
-  if (s === false || s === 'off' || s === 0) return { on: false, hours: AUTO_BRIEF_HOURS };
-  if (typeof s === 'number' && Number.isFinite(s) && s > 0) return { on: true, hours: s };
-  if (s && typeof s === 'object') {
-    if (s.on === false) return { on: false, hours: AUTO_BRIEF_HOURS };
-    const h = num(s.hours);
-    return { on: true, hours: h != null && h > 0 ? h : AUTO_BRIEF_HOURS };
-  }
-  return { on: true, hours: AUTO_BRIEF_HOURS };
-}
-
 /** The last owner message time in ms, or null. */
 function readActive(folder) {
   try {
@@ -356,20 +342,19 @@ function writeActive(folder, now) {
 }
 
 /**
- * One owner message: the brief context text when this is the first owner message after the set hours without one,
+ * One owner message: the brief context text when this is the first owner message after AUTO_BRIEF_HOURS without one,
  * otherwise null. Records the message time; when the brief is given the seen mark moves to now, so it is shown once.
  * `owner` is false for a track session, a system message or a loop prompt: then nothing is read or written.
- * `build(from)` returns the brief lines for a window starting at `from` (ms).
- * @param {{ folder: string, cfg?: object, now?: number, owner: boolean, build: (from: number) => string[] }} o
+ * `build(from)` returns the brief lines for a window starting at `from` (ms). Always on: no setting (the settings
+ * registry is at its cap).
+ * @param {{ folder: string, now?: number, owner: boolean, build: (from: number) => string[] }} o
  */
-function autoBriefStep({ folder, cfg = {}, now = Date.now(), owner, build }) {
+function autoBriefStep({ folder, now = Date.now(), owner, build }) {
   try {
     if (!owner) return null;
-    const set = autoBriefSetting(cfg);
-    if (!set.on) return null;
     const last = readActive(folder);
     writeActive(folder, now);
-    if (last == null || last > now || now - last < set.hours * H) return null;
+    if (last == null || last > now || now - last < AUTO_BRIEF_HOURS * H) return null;
     const lines = build(last);
     if (!Array.isArray(lines) || !lines.length) return null;
     require('./seenMark.js').writeSeen(folder, { by: 'cli', now });
@@ -390,6 +375,6 @@ module.exports = {
   suggestions,
   morningBrief,
   waitingGroups,
-  autoBriefSetting,
+  AUTO_BRIEF_HOURS,
   autoBriefStep,
 };

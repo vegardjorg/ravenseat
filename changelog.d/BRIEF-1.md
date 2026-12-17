@@ -1,1 +1,1 @@
-Added: `ravenseat since --brief`, a short phone-friendly morning brief (work, cost, machine, stops with their cause, what waits on you, suggestions with their commands), shown once by itself on your first message after 4 hours away (`since.autoBrief`).
+Added: `ravenseat since --brief`, a short phone-friendly morning brief (work, cost, machine, stops with their cause, what waits on you, suggestions with their commands), shown once by itself on your first message after 4 hours away.

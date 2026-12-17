@@ -4,7 +4,7 @@
 // Locks: a quiet night and a night with a 2 h stop (start and cause shown); each suggestion rule fires and does not
 // fire; a missing data source drops its line instead of guessing; no line ever suggests or asks about a push; the
 // brief stays at most 14 lines; the one-time brief on the owner's return (first message after 4 h gets it, the next
-// does not, a track session never, the setting turns it off or sets the hours).
+// does not, a track session never; always on with a fixed 4 h threshold).
 // =============================================================
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createRequire } from 'node:module';
@@ -234,12 +234,9 @@ describe('the one-time brief on the owner return', () => {
     expect(MB.autoBriefStep({ folder: dir, now: NOW + 1000, owner: true, build })).toContain('Morning brief');
   });
 
-  it('since.autoBrief off turns it off; a number sets the hours', () => {
-    MB.autoBriefStep({ folder: dir, now: NOW - 6 * H, owner: true, build });
-    expect(MB.autoBriefStep({ folder: dir, cfg: { since: { autoBrief: false } }, now: NOW, owner: true, build })).toBeNull();
-    MB.autoBriefStep({ folder: dir, now: NOW - 3 * H, owner: true, build });
-    expect(MB.autoBriefStep({ folder: dir, cfg: { since: { autoBrief: 2 } }, now: NOW, owner: true, build })).toContain('Morning brief');
-    expect(MB.autoBriefSetting({})).toEqual({ on: true, hours: 4 });
-    expect(MB.autoBriefSetting({ since: { autoBrief: 'off' } }).on).toBe(false);
+  it('the threshold is a fixed 4 h: exactly 4 h gets it', () => {
+    expect(MB.AUTO_BRIEF_HOURS).toBe(4);
+    MB.autoBriefStep({ folder: dir, now: NOW - 4 * H, owner: true, build });
+    expect(MB.autoBriefStep({ folder: dir, now: NOW, owner: true, build })).toContain('Morning brief');
   });
 });

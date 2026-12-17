@@ -67,8 +67,7 @@
 // "!" LINE (PHONE-PATH-1): an owner message that starts with "!" and the CLI name ("!ravenseat resolve Q-1 --choice 1",
 // typed on the phone) gets one context line: it is the owner's own command line, run with --owner-said (bangAdvice).
 //
-// MORNING BRIEF (BRIEF-1): the first owner message in the main session after `since.autoBrief` hours (default 4)
-// without one gets the morning brief (lib/morningBrief.js, the `ravenseat since --brief` lines) as context, once, with
+// MORNING BRIEF (BRIEF-1): the first owner message in the main session after 4 hours without one gets the morning brief (lib/morningBrief.js, the `ravenseat since --brief` lines) as context, once, with
 // "show this brief to the owner as it is, first"; the seen mark moves to now. Never in a track. See morningBriefAdvice.
 //
 // Fails OPEN: any internal error gives no output and exit 0, so the hook never blocks normal work.
@@ -301,7 +300,7 @@ export function bangAdvice(input) {
 }
 
 /**
- * BRIEF-1: the morning brief, once, on the first owner message after `since.autoBrief` hours (default 4) without one
+ * BRIEF-1: the morning brief, once, on the first owner message after 4 hours (MB.AUTO_BRIEF_HOURS) without one
  * (lib/morningBrief.js autoBriefStep: the last owner message time in <dataFolder>/owner-active.json, the seen mark
  * moves to now). Main session only: never in a track, a system message or a loop prompt. The brief is the same as
  * `ravenseat since --brief` without the unpushed count (no git call in a hook). Null otherwise or on any error.
@@ -338,7 +337,7 @@ function morningBriefAdvice(input, queueJson) {
       const summary = AWAY.awaySummary({ queue, rows, from: w.from, to: w.to, waiting: null, max: 0 });
       return MB.morningBrief({ queue, rows, summary, from: w.from, to: w.to, groups }, { cli: require('./lib/projectRoot.js').cliCommand() });
     };
-    const text = MB.autoBriefStep({ folder: QUEUE_FOLDER, cfg: config(), owner, build });
+    const text = MB.autoBriefStep({ folder: QUEUE_FOLDER, owner, build });
     return text ? { additionalContext: text } : null;
   } catch {
     return null; // error-ignored: advice only, the hook fails open
