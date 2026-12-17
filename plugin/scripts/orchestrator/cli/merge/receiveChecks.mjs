@@ -661,7 +661,8 @@ export const UNREADABLE_STALE_MS = 30_000;
  * the receive goes on unclaimed, as before.
  * @returns {'claimed'|'unclaimed'}
  */
-export function claimFile(file, body, { alive, onClaimed = () => {}, onLive = () => false, read = (f) => fs.readFileSync(f, 'utf8'), wait = sleepSync, tries = CLAIM_TRIES, age = (f) => Date.now() - fs.statSync(f).mtimeMs } = {}) {
+export function claimFile(file, body, { alive, onClaimed = () => {}, onLive = () => false, read = (f) => fs.readFileSync(f, 'utf8'), wait = sleepSync, tries = CLAIM_TRIES, age = (f) => Date.now() - fs.statSync(f).mtimeMs, lockAge = (f) => Date.now() - fs.statSync(f).mtimeMs, lockWrite = (f, text) => fs.writeFileSync(f, text, { flag: 'wx' }) } = {}) {
+  const takeover = { age, lockAge, lockWrite };
   for (let i = 0; i < tries; i++) {
     try {
       fs.writeFileSync(file, body, { flag: 'wx' });
@@ -692,7 +693,7 @@ export function claimFile(file, body, { alive, onClaimed = () => {}, onLive = ()
         old = false; // error-ignored: gone or unreadable stat; the next try decides
       }
       if (old) {
-        takeOverIfSame(file, raw, read);
+        if (takeOverIfSame(file, raw, read, takeover) === 'busy' && i < tries - 1) wait(25 * (i + 1));
         continue;
       }
       if (i < tries - 1) wait(25 * (i + 1));
@@ -701,50 +702,63 @@ export function claimFile(file, body, { alive, onClaimed = () => {}, onLive = ()
     // onLive true: the holder is gone now (its stale run was stopped), so its claim is taken over below.
     if (held.pid !== process.pid && alive(held) && !onLive(held)) continue;
     // A dead holder: take the claim over, but only while the file is still the one read (another taker may have won).
-    takeOverIfSame(file, raw, read);
+    if (takeOverIfSame(file, raw, read, takeover) === 'busy' && i < tries - 1) wait(25 * (i + 1));
   }
   return 'unclaimed';
 }
 
+/** A takeover lock (`<claim>.takeover`) older than this (ms) was left by a taker killed inside it: it is removed. */
+export const TAKEOVER_LOCK_STALE_MS = 30_000;
+
 /**
- * Removes the claim `file` only when it is still the claim `raw` that was read (autonomi-RV8, review security L1). A
- * read-then-delete let a second taker delete the fresh claim the first one wrote between that read and the delete, so
- * two receives ran. Here the file is first renamed aside (atomic: only one taker gets it), and the moved file is
- * compared: the one that was read is deleted; another (a fresh claim written in between) is put back with an exclusive
- * write, so it never overwrites a claim made meanwhile. Never throws: the next exclusive write decides.
+ * Removes the claim `file` only when it is still the claim `raw` that was read (autonomi-RV8 and RV9, review security
+ * L1/L2). A read-then-delete let a second taker delete the fresh claim the first one wrote between that read and the
+ * delete, so two receives ran; moving the claim aside to compare it hid a live claim for a moment, and a lost put-back
+ * then let two receives run as well. Here every taker first takes the takeover lock `<file>.takeover` (an exclusive
+ * write, so one taker at a time), then reads the claim again and deletes it only when it is still the one read. The
+ * claim itself is never moved, so a live claim is never hidden and never needs putting back. Only a taker deletes a
+ * claim of another pid, and a new claim is only written with an exclusive write while no claim exists, so the claim
+ * cannot change between that read and the delete. A lock older than TAKEOVER_LOCK_STALE_MS (a taker killed inside it)
+ * is removed, and the next try takes it. A claim that could not be read at all (`raw` null, autonomi-RV6) and still
+ * cannot be read under the lock is removed when `age(file)` is still over UNREADABLE_STALE_MS, so it never turns the
+ * one-receive rule off for good.
+ * @returns {'done'|'busy'} busy: another taker holds the lock, so the caller waits before its next try. Never throws.
  */
-function takeOverIfSame(file, raw, read) {
-  const aside = `${file}.take-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+function takeOverIfSame(file, raw, read, { age, lockAge, lockWrite }) {
+  const lock = `${file}.takeover`;
   try {
-    require('./lib/stateFile.js').renameWithRetry(file, aside);
-  } catch {
-    return; // error-ignored: gone already (another taker moved it) or held; the next exclusive write decides
-  }
-  let got = null;
-  try {
-    got = read(aside);
-  } catch {
-    got = null; // error-ignored: unreadable now; treated as not the one read, so it is put back
-  }
-  if (got !== raw) {
+    lockWrite(lock, JSON.stringify({ pid: process.pid, at: new Date().toISOString() }));
+  } catch (e) {
+    if (e?.code !== 'EEXIST') return 'done'; // error-ignored: no lock can be written, so nothing is deleted; the next try decides
     try {
-      fs.linkSync(aside, file); // no-clobber: fails with EEXIST when a new claim was made meanwhile
+      if (lockAge(lock) > TAKEOVER_LOCK_STALE_MS) fs.rmSync(lock, { force: true });
+    } catch {
+      // error-ignored: the lock is gone already or its age cannot be read; the next try decides
+    }
+    return 'busy';
+  }
+  try {
+    let now = null;
+    let unreadable = false;
+    try {
+      now = read(file);
     } catch (e) {
-      // error-ignored: EEXIST, a new claim was made meanwhile and it stands; else (no hard links) an exclusive write
-      if (e?.code !== 'EEXIST' && got !== null) {
-        try {
-          fs.writeFileSync(file, got, { flag: 'wx' });
-        } catch {
-          // error-ignored: a new claim was made meanwhile; it stands
-        }
-      }
+      now = null; // error-ignored: gone (ENOENT, nothing to remove) or unreadable now (judged below)
+      unreadable = e?.code !== 'ENOENT';
+    }
+    if (now !== null && now === raw) fs.rmSync(file, { force: true });
+    // autonomi-RV6 kept: unreadable when read and still unreadable and old under the lock: a dead creator's leftover.
+    else if (raw === null && unreadable && age(file) > UNREADABLE_STALE_MS) fs.rmSync(file, { force: true });
+  } catch {
+    // error-ignored: the claim could not be removed; the next exclusive write decides
+  } finally {
+    try {
+      fs.rmSync(lock, { force: true });
+    } catch {
+      // error-ignored: a leftover lock is removed once it is older than TAKEOVER_LOCK_STALE_MS
     }
   }
-  try {
-    fs.rmSync(aside, { force: true });
-  } catch {
-    // error-ignored: a leftover aside file is not a claim and stops nothing
-  }
+  return 'done';
 }
 
 /** RCV-DEDUP-1: a live receive of the same id holds the claim, so this one stops with the line that names it. */
