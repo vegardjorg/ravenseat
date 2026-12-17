@@ -558,6 +558,7 @@ const BOARD_SCRIPTS = [
   'menus.js',
   'statistics.js',
   'settings.js',
+  'safety.js',
   'question.js',
   'decide.js',
   'checks.js',
