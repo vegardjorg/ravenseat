@@ -1086,13 +1086,13 @@ function checkGuardDecisions() {
     const view = SV.settingsView({ config: require('./lib/alwaysOn.js').inForce(CONFIG), queue, migrations: !!CONFIG.migrations?.folder });
     const weakened = view.categories.flatMap((x) => x.rows).filter((r) => r.weakened).map((r) => ({ key: r.key, value: r.value }));
     const all = TC.readRows(require('./lib/timeLogArchive.js').readText(KK.timeLog()));
-    const keys = [...new Set([...GL.outsideCli(weakened, all), ...GL.outsideCliCommands(CONFIG, all)])];
+    const keys = GL.outsideCliFindings({ weakened, cfg: CONFIG, own: (() => { try { return KK.readConfigFile(KK.configFile(MAIN_TREE)).own; } catch { return {}; } })(), rows: all }).map((f) => f.key);
     if (keys.length)
       out.push(
         warn(
           'config-cli',
           `${keys.join(', ')} ${keys.length === 1 ? 'is' : 'are'} weakened with no setting-weakened row: queue.config.json was edited outside the CLI (receive logs it as config-changed-outside-cli)`,
-          `look at queue.config.json; ${CLI} settings set <key> <value> --i-understand --by owner is the way that logs it`,
+          `look at queue.config.json; ${GL.outsideCliFix(keys, CLI)}`,
         ),
       );
   } catch {
@@ -1285,7 +1285,7 @@ function checkSettings() {
     }
     const facts = SA.readFacts({ root: MAIN_TREE, config: CONFIG, timeLogText: tl });
     // SETTINGS-HIDE-1: advice only for the public rows, as `settings advise` gives it.
-    const rows = require('./lib/settingsRegistry.js').PUBLIC_SETTINGS;
+    const rows = require('./lib/settingsRegistry.js').ADVISED_SETTINGS;
     advised = SA.doctorRow(SA.differences({ facts, config: CONFIG, queue, cli: CLI, rows }), { cli: CLI });
   } catch {
     advised = null; // error-ignored: the advice row is display only and never stops doctor
