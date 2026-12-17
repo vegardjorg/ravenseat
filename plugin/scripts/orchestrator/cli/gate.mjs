@@ -10,11 +10,15 @@
 
 import fs from 'node:fs';
 
-import { a, CONFIG, CLI, die, edit, FILE, git, read, require, val } from './context.mjs';
+import { a, CONFIG, CLI, die, edit, FILE, FOLDER, git, read, require, val } from './context.mjs';
 import { addTask, ensureProject } from './kickstart.mjs';
 import { guardRecord } from './inspection.mjs';
 
 const G = require('./lib/knownBugGate.js');
+const QA = require('./lib/queueArchive.js');
+
+/** The gate tasks' readers see the archive too (ARCHIVE-GATE-1): a cancelled gate task there still counts as declined. */
+const queueWithArchive = () => QA.withArchive(read(), FOLDER);
 
 /**
  * Applies the setting and the rules to one failure class. Returns the line to show, or null when the setting is off.
@@ -24,7 +28,7 @@ const G = require('./lib/knownBugGate.js');
 export function proposeGate({ title: raw, from, where, detail, class: cls = null }) {
   const title = G.cleanTitle(raw);
   const mode = G.modeOf(CONFIG);
-  const queue = read();
+  const queue = queueWithArchive();
   const d = G.decide({ title, tasks: queue.tasks, mode });
   if (d.action === 'off') return null;
   if (d.action === 'exists') return `Gate: ${d.task.id} already covers "${title}". A bug in that class again means the check needs a look.`;
@@ -86,7 +90,7 @@ function projectField() {
 }
 
 function list() {
-  const gates = read().tasks.filter((o) => o.labels?.includes('gate'));
+  const gates = (queueWithArchive().tasks ?? []).filter((o) => o.labels?.includes('gate'));
   if (!gates.length) return console.log('No gate tasks yet.');
   for (const o of gates) console.log(`${o.id.padEnd(10)} ${String(o.status).padEnd(10)} ${o.title}`);
 }

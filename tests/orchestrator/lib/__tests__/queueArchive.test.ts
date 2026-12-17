@@ -26,6 +26,7 @@ const RC = require('../../../../plugin/scripts/orchestrator/lib/roundCause.js') 
 const CAT = require('../../../../plugin/scripts/orchestrator/lib/catalog.js') as any;
 const RPR = require('../../../../plugin/scripts/orchestrator/lib/recipePrecision.js') as any;
 const INSP = require('../../../../plugin/scripts/orchestrator/lib/inspection.js') as any;
+const KBG = require('../../../../plugin/scripts/orchestrator/lib/knownBugGate.js') as any;
 /* eslint-enable @typescript-eslint/no-require-imports, @typescript-eslint/no-explicit-any */
 const ORCH = path.resolve(__dirname, '..', '..', '..', '..', 'plugin', 'scripts', 'orchestrator');
 
@@ -83,13 +84,16 @@ describe('candidates', () => {
     expect(QA.candidates(closed, { days: 1, now: NOW }).map((t: any) => t.id).sort()).toEqual(['HOST', 'PART']);
   });
 
-  it('gate and kickstart tasks stay (their readers look up what the owner declined), and a task without a time too', () => {
+  it('a task without a time stays', () => {
+    expect(QA.candidates(queueOf([{ id: 'NOTIME', status: 'done' }]), { days: 30, now: NOW })).toEqual([]);
+  });
+
+  it('ARCHIVE-GATE-1: gate and kickstart tasks move like any other (their readers read the archive)', () => {
     const q = queueOf([
       task('GATE-1', { status: 'cancelled', labels: ['gate'] }),
       task('KICK', { status: 'cancelled', labels: ['kickstart'] }),
-      { id: 'NOTIME', status: 'done' },
     ]);
-    expect(QA.candidates(q, { days: 30, now: NOW })).toEqual([]);
+    expect(QA.candidates(q, { days: 30, now: NOW }).map((t: any) => t.id)).toEqual(['GATE-1', 'KICK']);
   });
 
   it('a changelog entry (or an undo) that touched the task recently keeps it: it can still be undone', () => {
@@ -184,6 +188,28 @@ describe('ARCHIVE-RUN-1: with archiveDoneAfterDays 1, old finished work leaves q
     expect(r.moved).toEqual(['OLD']);
     expect(ids(q)).toEqual(['RECENT', 'DEP', 'FIXED', 'ACTIVE']);
     expect(QA.lookup(folder, 'OLD').id).toBe('OLD');
+  });
+});
+
+describe('ARCHIVE-GATE-1: finished gate tasks leave queue.json, and the gate reader still finds them in the archive', () => {
+  it('a gate task done more than archiveDoneAfterDays ago leaves queue.json; an open one stays', () => {
+    const q = queueOf([
+      task('GATE-1', { title: 'Unchecked error', labels: ['gate'], done: ago(3) }),
+      task('GATE-2', { title: 'Wrong lock', labels: ['gate'], status: 'waiting', done: undefined }),
+    ]);
+    expect(QA.archiveDone(q, { folder, days: 1, now: NOW }).moved).toEqual(['GATE-1']);
+    expect(ids(q)).toEqual(['GATE-2']);
+    expect(QA.lookup(folder, 'GATE-1').labels).toEqual(['gate']);
+  });
+
+  it('a cancelled gate task in the archive still makes decide answer declined (cli/gate.mjs reads withArchive)', () => {
+    const q = queueOf([task('GATE-3', { title: 'Missing timeout', labels: ['gate'], status: 'cancelled', done: ago(3) })]);
+    QA.archiveDone(q, { folder, days: 1, now: NOW });
+    expect(ids(q)).toEqual([]);
+    expect(KBG.decide({ title: 'Missing timeout', tasks: q.tasks, mode: 'propose' }).action).toBe('add'); // queue.json alone forgets
+    const d = KBG.decide({ title: 'Missing timeout', tasks: QA.withArchive(q, folder).tasks, mode: 'propose' });
+    expect(d.action).toBe('declined');
+    expect(d.task.id).toBe('GATE-3');
   });
 });
 

@@ -10,9 +10,9 @@
 // task such as a QA close, and every changelog entry or undo that names the task, so a task whose last change can still
 // be undone stays), and none of these:
 //   - an open task (not done, not cancelled) names it in depends_on, fixes or qa_original;
-//   - its QA is not settled (qa_status waiting or deviation);
-//   - it is a gate or kickstart task (labels gate or kickstart): knownBugGate and kickstart read those by class or key
-//     to know what the owner declined, so they stay where those readers look.
+//   - its QA is not settled (qa_status waiting or deviation).
+// Gate and kickstart tasks move like any other (ARCHIVE-GATE-1): their readers (cli/gate.mjs, cli/kickstart.mjs,
+// cli/catalog.mjs, cli/checks.mjs, cli/inspection.mjs) read the queue with its archive, so a declined one stays declined.
 // A task without any readable time is never a candidate.
 //
 // SEEN SINCE: not every status change leaves a time on the task (a cancel does not), so the pass keeps
@@ -66,8 +66,6 @@ const path = require('node:path');
 const FILE_NAME = 'queue-archive.json';
 const DAY_MS = 86_400_000;
 const TERMINAL = new Set(['done', 'cancelled']);
-/** Labels whose tasks stay in the queue (their readers look up the owner's decisions there). */
-const KEEP_LABELS = ['gate', 'kickstart'];
 const TIME_FIELDS = ['done', 'delivered', 'started', 'picked_at', 'added_at', 't_merge'];
 
 const isObject = (x) => !!x && typeof x === 'object' && !Array.isArray(x);
@@ -147,7 +145,6 @@ function dueTimes(queue, { days, now = Date.now() }) {
     const id = String(o.id);
     if (held.has(id)) continue;
     if (o.qa_status === 'waiting' || o.qa_status === 'deviation') continue;
-    if (Array.isArray(o.labels) && o.labels.some((l) => KEEP_LABELS.includes(l))) continue;
     const stamped = Date.parse(since[id] ?? '');
     const seen = Number.isFinite(stamped) ? stamped : now;
     const times = TIME_FIELDS.map((f) => Date.parse(o[f] ?? '')).filter(Number.isFinite);
@@ -478,7 +475,6 @@ function stats(folder) {
 
 module.exports = {
   FILE_NAME,
-  KEEP_LABELS,
   archiveFile,
   daysOf,
   archivedIds,
