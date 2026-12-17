@@ -54,6 +54,8 @@ describe('verdict: ciProof on and push.prepush set', () => {
     const old = PE.verdict({ cfg, evidence: rec({ command: 'npm run old-prepush' }), sha: TIP });
     expect(old).toMatchObject({ state: 'stale', blocked: true });
     expect(old.text).toMatch(/npm run old-prepush.*run ravenseat prepush/);
+    // a red run of another command is stale too (the run to fix is the configured one)
+    expect(PE.verdict({ cfg, evidence: rec({ command: 'npm run old-prepush', ok: false, exit: 1 }), sha: TIP })).toMatchObject({ state: 'stale', blocked: true });
     for (const command of [null, undefined, ''])
       expect(PE.verdict({ cfg, evidence: rec({ command }), sha: TIP })).toMatchObject({ state: 'stale', blocked: true });
     // the configured command is compared trimmed, as commandOf reads it

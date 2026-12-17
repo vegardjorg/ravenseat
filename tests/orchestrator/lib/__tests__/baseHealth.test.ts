@@ -245,6 +245,11 @@ describe('AUD-B2-1: {base} in the base gate commands and the recheck base', () =
     expect(h.seen).toEqual([]);
     expect(r).toMatchObject({ ok: false, failed: 'echo {base}', exit: 1 });
     expect(r.tail.join('\n')).toMatch(/outside a flag value/);
+    // the commands before it still run first, and their red wins
+    const k = seenBy();
+    const r2 = runBaseGateFilled({ commands: ['npm test', 'echo {base}'], cwd: os.tmpdir(), guard: k.guard }, null);
+    expect(k.seen).toEqual(['npm test']);
+    expect(r2).toMatchObject({ ok: false, failed: 'npm test' });
   });
 
   it('the flaky recheck base is the check plan base; none or a failing plan gives null', async () => {

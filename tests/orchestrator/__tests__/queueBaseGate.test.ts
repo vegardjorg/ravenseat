@@ -813,6 +813,40 @@ describe('JAM-5: the base check diffs from the last green base', { concurrent: t
     expect(before).toMatchObject({ status: 'green', gate_base: green, gate_mode: 'targeted' });
   });
 
+  it('AUD-B2-1: a base command with `--changed {base}` gets the green tip filled in, in the check and in its flaky rerun', async () => {
+    const p = project({ gates: { quick: [CHECK] } });
+    const seen = path.join(p.folder, 'argv-seen.jsonl');
+    const mark = path.join(p.folder, 'red-once.marker');
+    const script = path.join(p.folder, 'argv.cjs');
+    fs.writeFileSync(
+      script,
+      "const fs = require('fs');\n" +
+        `fs.appendFileSync(${JSON.stringify(seen)}, JSON.stringify({ args: process.argv.slice(2), base: process.env.QUEUE_GATE_BASE || null }) + '\\n');\n` +
+        `if (fs.existsSync(${JSON.stringify(mark)})) { fs.rmSync(${JSON.stringify(mark)}); console.log('red once'); process.exit(1); }\n`,
+    );
+    const command = `node "${script.split(path.sep).join('/')}" --changed {base}`;
+    fs.writeFileSync(
+      path.join(p.folder, 'queue.config.json'),
+      JSON.stringify({ baseBranch: 'develop', gateEvidence: { mode: 'off' }, gates: { quick: [CHECK] }, baseGate: { commands: [command] } }),
+    );
+    p.track('A', { 'lib/b.js': 'exports.b = 1;\n' });
+    expect((await p.run('merge', 'A', '--without-fill')).code).toBe(0);
+    const green = p.tip();
+    expect(p.health().current).toMatchObject({ tip: green, status: 'green' });
+    handCommit(p, 'README.md', 'docs\n');
+    fs.writeFileSync(mark, 'x');
+    p.track('B', { 'lib/c.js': 'exports.c = 1;\n' });
+    const m = await p.run('merge', 'B', '--without-fill');
+    expect(m.code, m.out + m.error).toBe(0);
+    expect(m.out).toContain(`FLAKY: \`${command}\``);
+    const runs = fs.readFileSync(seen, 'utf8').trim().split('\n').map((l) => JSON.parse(l) as { args: string[]; base: string | null });
+    // never the literal placeholder; the red check and its rerun both diff from the green tip
+    expect(runs.every((r) => !r.args.includes('{base}'))).toBe(true);
+    const filled = runs.filter((r) => r.args.join(' ') === `--changed ${green}`);
+    expect(filled.length).toBeGreaterThanOrEqual(2);
+    expect(filled.every((r) => r.base === green)).toBe(true);
+  });
+
   it('base --recheck: a README commit sees only README.md, a code commit only its own reach; never the whole suite', async () => {
     const p = project({ gates: { quick: [CHECK] } });
     const s = seer(p);
