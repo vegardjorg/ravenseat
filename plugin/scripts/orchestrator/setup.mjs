@@ -363,6 +363,7 @@ export function refreshedLines(names, dry) {
  * @param {boolean} [o.hooks]               also merge the hooks into .claude/settings.json (vendored install only;
  *                                          a plugin has its own hooks/hooks.json)
  * @param {string} [o.home]                 the user's home folder for the duplicate hook check (tests; os.homedir())
+ * @param {object} [o.env]                  the environment that names the Claude folder there (tests; process.env)
  * @param {(text: string) => string} [o.transformMd]  rewrites the Markdown on the way (install.mjs: ravenseat -> node form)
  */
 export function setupProject(o) {
@@ -534,7 +535,7 @@ export function setupProject(o) {
   log.notes.push(...mergeSettings(t, { dry: o.dry, keys: !!settings, local: settings === 'local', hooks: o.hooks }));
   // 6a (B7-UPGRADE-HOOKS): in a plugin install, queue hooks left in the project's .claude settings by an earlier
   // vendored install run next to the plugin's: --settings takes them out (removeLocalHookDuplicates).
-  if (settings && !o.hooks) log.notes.push(...removeLocalHookDuplicates(t, { dry: o.dry, home: o.home }));
+  if (settings && !o.hooks) log.notes.push(...removeLocalHookDuplicates(t, { dry: o.dry, home: o.home, env: o.env }));
 
   // 6b: the managed permission rules (PERM-5, lib/permissionSync.js), after the merge above, always in the personal
   // settings.local.json. Not for the vendored install: its rules would name `ravenseat`, which it does not run.
@@ -1261,17 +1262,17 @@ function writeSettingsFile(file, value) {
  * script keeps its hooks), and only from --settings. Returns the notes.
  * Friction: none; it removes double runs. No setting: a duplicate is never wanted.
  */
-export function removeLocalHookDuplicates(target, { dry = false, home = os.homedir() } = {}) {
+export function removeLocalHookDuplicates(target, { dry = false, home = os.homedir(), env = process.env } = {}) {
   if (!runsFromPlugin()) return [];
   const SS = require('./lib/setupSources.js');
   const notes = [];
-  const dups = SS.localHookDuplicates(target, home);
+  const dups = SS.localHookDuplicates(target, home, env);
   for (const where of ['.claude/settings.json', '.claude/settings.local.json']) {
     if (!dups.some((d) => !d.user && d.where === where)) continue;
     const file = path.join(target, ...where.split('/'));
     let settings;
     try {
-      settings = JSON.parse(fs.readFileSync(file, 'utf8').replace(/^﻿/, ''));
+      settings = JSON.parse(fs.readFileSync(file, 'utf8').trimStart()); // trimStart also drops a byte order mark
     } catch (e) {
       notes.push(`${where}: could not read it as JSON (${e.message}); local queue hooks not removed`);
       continue;
@@ -1283,7 +1284,7 @@ export function removeLocalHookDuplicates(target, { dry = false, home = os.homed
   }
   const user = dups.filter((d) => d.user);
   if (user.length)
-    notes.push(`~/.claude/settings.json runs queue hook(s) the plugin already runs (${user.map((d) => `${d.event} ${d.script}`).join(', ')}), so they run twice; ` +
+    notes.push(`${user[0].where} runs queue hook(s) the plugin already runs (${user.map((d) => `${d.event} ${d.script}`).join(', ')}), so they run twice; ` +
       'setup does not change your user settings: remove those entries by hand');
   return notes;
 }
@@ -1302,7 +1303,7 @@ export function refreshStatusLine(target, { dry = false } = {}) {
     const file = path.join(target, ...where.split('/'));
     let settings;
     try {
-      settings = JSON.parse(fs.readFileSync(file, 'utf8').replace(/^﻿/, ''));
+      settings = JSON.parse(fs.readFileSync(file, 'utf8').trimStart()); // trimStart also drops a byte order mark
     } catch {
       continue; // error-ignored: no file (or a broken one) holds no status line to refresh; setup --settings names a broken one
     }

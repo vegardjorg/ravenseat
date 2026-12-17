@@ -104,30 +104,38 @@ function stripLocalHooks(settings) {
 }
 
 /** The settings files a plugin install's duplicates can sit in: [{ file, where, user }]. */
-function duplicateHookFiles(root, home) {
+function duplicateHookFiles(root, home, env) {
   const files = [];
   if (root) {
     files.push({ file: path.join(root, '.claude', 'settings.json'), where: '.claude/settings.json', user: false });
     files.push({ file: path.join(root, '.claude', 'settings.local.json'), where: '.claude/settings.local.json', user: false });
   }
-  if (home) files.push({ file: path.join(home, '.claude', 'settings.json'), where: '~/.claude/settings.json', user: true });
+  if (home) {
+    // The user's Claude folder follows CLAUDE_CONFIG_DIR (issue #6); named ~/.claude when it is the default.
+    const { claudeDir } = require('./clients/claude/folder.js');
+    const dir = claudeDir(env ?? {}, home);
+    const file = path.join(dir, 'settings.json');
+    const plain = path.resolve(dir) === path.resolve(home, '.claude'); // claude-folder-ok: only to name the default as ~/.claude
+    files.push({ file, where: plain ? '~/.claude/settings.json' : file.split(path.sep).join('/'), user: true });
+  }
   return files;
 }
 
 /**
  * B7-UPGRADE-HOOKS (audit 1.1): the queue hooks that local settings still run in a plugin install (a project moved from
  * the vendored install to the plugin keeps them, so every hook ran twice while doctor said OK). Reads
- * <root>/.claude/settings.json, <root>/.claude/settings.local.json and <home>/.claude/settings.json; a missing or
- * unreadable file gives nothing. The one function here that reads files (the callers only need the answer).
+ * <root>/.claude/settings.json, <root>/.claude/settings.local.json and the user's Claude settings (<home>/.claude, or
+ * CLAUDE_CONFIG_DIR / RAVENSEAT_CLAUDE_DIR in `env`); a missing or unreadable file gives nothing. The one function here
+ * that reads files (the callers only need the answer).
  * @returns {{ file: string, where: string, user: boolean, event: string, script: string, matcher: string|null }[]}
  */
-function localHookDuplicates(root, home) {
+function localHookDuplicates(root, home, env = process.env) {
   const fs = require('fs');
   const out = [];
-  for (const f of duplicateHookFiles(root, home)) {
+  for (const f of duplicateHookFiles(root, home, env)) {
     let settings;
     try {
-      settings = JSON.parse(fs.readFileSync(f.file, 'utf8').replace(/^﻿/, ''));
+      settings = JSON.parse(fs.readFileSync(f.file, 'utf8').trimStart()); // trimStart also drops a byte order mark
     } catch {
       continue; // error-ignored: a missing or broken file runs no hooks of ours here; doctor names a broken one elsewhere
     }
@@ -140,15 +148,15 @@ function localHookDuplicates(root, home) {
  * The doctor row for localHookDuplicates, or null when there are none: { message, fix } with the exact command.
  * @param {string} cli the command name (ravenseat)
  */
-function duplicateHooksWarning(root, home, cli = 'ravenseat') {
-  const dups = localHookDuplicates(root, home);
+function duplicateHooksWarning(root, home, cli = 'ravenseat', env = process.env) {
+  const dups = localHookDuplicates(root, home, env);
   if (!dups.length) return null;
   const list = [...new Set(dups.map((d) => `${d.where} ${d.event} ${d.script}`))].join(', ');
   const user = dups.some((d) => d.user);
   const project = dups.some((d) => !d.user);
   const fix = [
     project ? `${cli} setup --settings (removes them from the project's .claude settings files)` : null,
-    user ? 'remove the scripts/orchestrator/hook-*.mjs entries from ~/.claude/settings.json by hand' : null,
+    user ? `remove the scripts/orchestrator/hook-*.mjs entries from ${dups.find((d) => d.user).where} by hand` : null,
   ].filter(Boolean).join('; ');
   return { message: `local settings run queue hooks the plugin already runs, so they run twice: ${list}`, fix };
 }

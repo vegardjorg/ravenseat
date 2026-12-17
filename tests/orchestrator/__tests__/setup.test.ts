@@ -396,11 +396,11 @@ describe('setup.mjs --settings removes local queue hooks the plugin already runs
     const userText = JSON.stringify({ hooks: { SessionEnd: [{ hooks: [q('hook-session-end.mjs')] }] } });
     writeFileSync(user, userText);
 
-    const dry = removeLocalHookDuplicates(target, { dry: true, home }).join('\n');
+    const dry = removeLocalHookDuplicates(target, { dry: true, home, env: {} }).join('\n');
     expect(dry).toContain('.claude/settings.json: would remove local queue hook(s) the plugin already runs: PreToolUse hook-push-guard.mjs');
     expect(readFileSync(shared, 'utf8')).toContain('hook-push-guard.mjs');
 
-    const log = setupProject({ target, settings: true, home });
+    const log = setupProject({ target, settings: true, home, env: {} });
     const notes = log.notes.join('\n');
     expect(notes).toContain('.claude/settings.json: removed local queue hook(s) the plugin already runs: PreToolUse hook-push-guard.mjs');
     expect(notes).toContain('.claude/settings.local.json: removed local queue hook(s) the plugin already runs: SubagentStop hook-time.mjs, SubagentStop hook-track-end.mjs');
@@ -411,7 +411,7 @@ describe('setup.mjs --settings removes local queue hooks the plugin already runs
     // The user's own file is never changed.
     expect(readFileSync(user, 'utf8')).toBe(userText);
     // A second run finds nothing in the project files.
-    expect(removeLocalHookDuplicates(target, { home }).join('\n')).not.toContain('removed');
+    expect(removeLocalHookDuplicates(target, { home, env: {} }).join('\n')).not.toContain('removed');
   });
 });
 

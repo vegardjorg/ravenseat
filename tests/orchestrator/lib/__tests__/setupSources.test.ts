@@ -64,13 +64,13 @@ describe('localHookDuplicates', () => {
       hooks: { SubagentStop: [{ matcher: '*', hooks: [{ type: 'command', command: 'node scripts\\orchestrator\\hook-time.mjs' }] }] },
     });
     writeJson(path.join(home, '.claude', 'settings.json'), { hooks: { SessionEnd: [{ hooks: [q('hook-session-end.mjs')] }] } });
-    const dups = SS.localHookDuplicates(root, home);
+    const dups = SS.localHookDuplicates(root, home, {});
     expect(dups.map((d: { where: string; event: string; script: string; user: boolean }) => [d.where, d.event, d.script, d.user])).toEqual([
       ['.claude/settings.json', 'PreToolUse', 'hook-push-guard.mjs', false],
       ['.claude/settings.local.json', 'SubagentStop', 'hook-time.mjs', false],
       ['~/.claude/settings.json', 'SessionEnd', 'hook-session-end.mjs', true],
     ]);
-    const w = SS.duplicateHooksWarning(root, home, 'ravenseat');
+    const w = SS.duplicateHooksWarning(root, home, 'ravenseat', {});
     expect(w.message).toContain('run twice');
     expect(w.message).toContain('.claude/settings.json PreToolUse hook-push-guard.mjs');
     expect(w.fix).toContain('ravenseat setup --settings');
@@ -83,8 +83,20 @@ describe('localHookDuplicates', () => {
     fs.mkdirSync(path.join(root, '.claude'), { recursive: true });
     fs.writeFileSync(path.join(root, '.claude', 'settings.json'), '{ broken');
     writeJson(path.join(root, '.claude', 'settings.local.json'), { hooks: { Stop: [{ hooks: [{ type: 'command', command: 'node tools/hook-mine.mjs' }] }] } });
-    expect(SS.localHookDuplicates(root, home)).toEqual([]);
-    expect(SS.duplicateHooksWarning(root, home)).toBeNull();
+    expect(SS.localHookDuplicates(root, home, {})).toEqual([]);
+    expect(SS.duplicateHooksWarning(root, home, 'ravenseat', {})).toBeNull();
+  });
+
+  it('the user file follows CLAUDE_CONFIG_DIR, and a byte order mark does not hide a file', () => {
+    const root = tempDir('ss-bom-');
+    const home = tempDir('ss-home-');
+    const config = tempDir('ss-config-');
+    fs.mkdirSync(path.join(root, '.claude'), { recursive: true });
+    fs.writeFileSync(path.join(root, '.claude', 'settings.json'), String.fromCharCode(0xfeff) + JSON.stringify({ hooks: { Stop: [{ hooks: [q('hook-time.mjs')] }] } }));
+    writeJson(path.join(config, 'settings.json'), { hooks: { SessionEnd: [{ hooks: [q('hook-session-end.mjs')] }] } });
+    const dups = SS.localHookDuplicates(root, home, { CLAUDE_CONFIG_DIR: config });
+    expect(dups.map((d: { script: string }) => d.script)).toEqual(['hook-time.mjs', 'hook-session-end.mjs']);
+    expect(dups[1].where).toBe(path.join(config, 'settings.json').split(path.sep).join('/'));
   });
 });
 
