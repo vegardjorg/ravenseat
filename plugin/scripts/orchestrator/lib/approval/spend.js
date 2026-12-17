@@ -1,0 +1,396 @@
+// =============================================================
+// approval/spend.js: one pass per owner message (PERM-12B r2): owner-said-spent/, owner-said-auto.jsonl, the held
+// and settled spends, the chat asks it closes, and the owner record places the session may not write.
+// Split out of lib/approvalAsk.js (SPLIT-APPROVAL-1), which re-exports the public names; no behaviour change.
+// =============================================================
+'use strict';
+
+const PK = require('../pathKey.js');
+const SC = require('../shellCommands.js');
+const { TAIL, OWNER_WORDS, callAt } = require('./calls.js');
+const { hashOf, OWNER_SAID_ENV, ownerLineKey, ownerSaidText, ownerSaidSplit } = require('./ownerSaid.js');
+const { callIds } = require('./ownerLine.js');
+const { callKey } = require('./ownerCall.js');
+const { ownerAnswerOfTranscript } = require('./transcript.js');
+const { ownerLineNote, callShown, lineExcerpt } = require('./lineNotes.js');
+
+/**
+ * LOCK-GUARD-1 (item 3): an owner call that passed with the owner's line taken by the guard (no --owner-said): a note
+ * that names the line, and the record (ownerRecord, the push guard's data folder log). Never throws.
+ */
+function autoSaidRecord(ownerRecord, call, line) {
+  const excerpt = lineExcerpt(line.text);
+  ownerLineNote(`OWNER LINE (note): ${callShown(call)} had no --owner-said; it runs on the owner's line "${excerpt}", recorded with the call.`);
+  try {
+    if (typeof ownerRecord === 'function')
+      ownerRecord({ at: new Date().toISOString(), command: String(call.name ?? ''), ids: callIds(call).ids, key: line.key, said: savedSaid(line.text) });
+  } catch {
+    // error-ignored: the note stands without its record
+  }
+}
+
+/**
+ * LOCK-GUARD-1 r4 (security M3): an owner call whose --owner-said is none of the owner's chat lines ran on the model's
+ * word: its record in owner-said-auto.jsonl says so (owner_said_unverified), and ownerSaidEntry marks the change log
+ * entry the CLI writes for it the same way. Never throws.
+ */
+function unverifiedSaidRecord(ownerRecord, call) {
+  try {
+    // The stored form the CLI gets in RAVENSEAT_OWNER_SAID (ownerSaidSplit: the line, with its reading), so they compare.
+    const { said } = ownerSaidSplit((call.args ?? []).map(String));
+    if (typeof ownerRecord === 'function' && said != null)
+      ownerRecord({ at: new Date().toISOString(), command: String(call.name ?? ''), ids: callIds(call).ids, said: savedSaid(said), owner_said_unverified: true });
+  } catch {
+    // error-ignored: the note stands without its record
+  }
+}
+
+/** r4 (M3): how long an unverified record marks the change log entry of the call it was written for. */
+const UNVERIFIED_KEEP_MS = 10 * 60 * 1000;
+
+/** r4 (M3): true when owner-said-auto.jsonl in `folder` has a recent unverified record for this line. Never throws. */
+function saidUnverified(folder, said, now = Date.now()) {
+  try {
+    if (typeof folder !== 'string' || !folder) return false;
+    const fs = require('node:fs');
+    const file = require('node:path').join(folder, AUTO_SAID_FILE);
+    if (!fs.existsSync(file) || fs.statSync(file).size > 1024 * 1024) return false;
+    const key = savedSaid(said);
+    return fs
+      .readFileSync(file, 'utf8')
+      .split('\n')
+      .slice(-200)
+      .some((row) => {
+        let e = null;
+        try {
+          e = JSON.parse(row);
+        } catch {
+          return false; // error-ignored: a broken row (or an empty one) is no record
+        }
+        const at = Date.parse(e?.at);
+        return e?.owner_said_unverified === true && e.said === key && Number.isFinite(at) && Math.abs(now - at) <= UNVERIFIED_KEEP_MS;
+      });
+  } catch {
+    return false; // error-ignored: the entry keeps its line without the mark
+  }
+}
+
+/**
+ * The owner line as kept in owner-said-auto.jsonl: redacted first (lib/askBundle.js redact; the transcript text may
+ * hold a secret the owner pasted, and a cut could split it so the redaction misses it), then cut. A failed redaction
+ * keeps no text (lib/sinkRegister.js row).
+ */
+function savedSaid(text) {
+  try {
+    return ownerSaidText(require('../askBundle.js').redact(ownerLineKey(text)).text);
+  } catch {
+    return '[line not shown]'; // error-ignored: no raw text when the redaction fails
+  }
+}
+
+/** The file in the data folder that keeps the owner lines the guard took for calls with no --owner-said. */
+const AUTO_SAID_FILE = 'owner-said-auto.jsonl';
+
+/** Appends one auto-said record to the data folder's log. Never throws; false when it could not be written. */
+function appendAutoSaid(folder, entry) {
+  if (typeof folder !== 'string' || !folder) return false;
+  try {
+    const fs = require('node:fs');
+    fs.mkdirSync(folder, { recursive: true });
+    fs.appendFileSync(require('node:path').join(folder, AUTO_SAID_FILE), `${JSON.stringify(entry)}\n`);
+    return true;
+  } catch {
+    return false; // error-ignored: the call still ran on the owner's line; only the record is missing
+  }
+}
+
+// ---- PERM-12B r2: one pass per owner message, and the records the session may not write ----------------------------
+
+/** The folder in the data folder that holds one empty file per owner message a pass has used (spendOwnerLine). */
+const SPENT_DIR = 'owner-said-spent';
+/** Claude Code's auto-memory, inside the transcript folder: the session writes it by design, and no guard reads it. */
+const MEMORY_DIR = 'memory';
+
+/**
+ * r2: records that owner message `key` gave its one pass: an exclusive create of an empty file in
+ * `<data folder>/owner-said-spent/`. True only for the call that made it; false otherwise. Never throws.
+ */
+function spendOwnerLine(folder, key) {
+  if (typeof folder !== 'string' || !folder || typeof key !== 'string' || !key) return false;
+  try {
+    const fs = require('node:fs');
+    const dir = require('node:path').join(folder, SPENT_DIR);
+    fs.mkdirSync(dir, { recursive: true });
+    const file = require('node:path').join(dir, hashOf(key).slice(0, 40));
+    fs.closeSync(fs.openSync(file, 'wx'));
+    SPENT_NOW.push(file);
+    return true;
+  } catch {
+    return false; // error-ignored: spent already (EEXIST) or not writable; no pass, the question stays
+  }
+}
+
+/** OWNER-LINE-LLM-1 r3 (P0-5, ported from AUD-B3-5 B9): the spent records this process wrote (one hook process per tool call). */
+const SPENT_NOW = [];
+
+/**
+ * OWNER-LINE-LLM-1 r3 (P0-5, AUD-B3-5 B9): the tool call was refused after its owner line was spent (a folded deny, a
+ * later push guard deny, the time budget): removes the spent records this process wrote, so the retry passes on the
+ * same line. Only records this process made; a refused call never ran. Returns how many were removed. Never throws.
+ */
+function refundOwnerSpends() {
+  let n = 0;
+  for (const file of SPENT_NOW.splice(0)) {
+    try {
+      require('node:fs').unlinkSync(file);
+      n += 1;
+    } catch {
+      // error-ignored: the record stays; the retry asks for a new owner line, as before
+    }
+  }
+  return n;
+}
+
+/**
+ * OWNER-LINE-LLM-1 r3 (P0-5, AUD-B3-5 B9): the push guard's answer step: a deny gives back the owner line spends this
+ * process made; an ask or allow keeps them (a record list emptied either way is not needed: one process per call).
+ * Returns how many were given back. Never throws. Wired in hook-push-guard.mjs (track-result WIRE line).
+ */
+function settleOwnerSpends(decision) {
+  return decision === 'deny' ? refundOwnerSpends() : 0;
+}
+
+/** FIXUSER-1: true when owner message `key` has no spent record yet in the data folder (a check only, nothing written). */
+function ownerLineUnspent(folder, key) {
+  if (typeof folder !== 'string' || !folder || typeof key !== 'string' || !key) return false;
+  try {
+    const p = require('node:path');
+    return !require('node:fs').existsSync(p.join(folder, SPENT_DIR, hashOf(key).slice(0, 40)));
+  } catch {
+    return false; // error-ignored: unknown counts as spent, no pass
+  }
+}
+
+/**
+ * FIXUSER-1 (FR-118): the transcripts whose current tool call another check of this hook process has already refused
+ * (hook-owner-first.mjs ownerFirstDeny runs before the push guard's decision, hook-push-guard.mjs foldedDenies). That
+ * call never runs, so its owner line is only checked, never spent: the retry after the owner's answer passes. Process
+ * memory only (one hook process per tool call); a hold can only keep a record from being written, never pass a call
+ * the refusal does not already deny.
+ */
+const HELD_SPENDS = new Set();
+
+/** FIXUSER-1: the current tool call of this transcript was refused by another check; its owner line stays unspent. */
+function holdOwnerSpend(transcript) {
+  if (typeof transcript === 'string' && transcript) HELD_SPENDS.add(transcript);
+}
+
+/** FIXUSER-1: ends holdOwnerSpend for this transcript. */
+function releaseOwnerSpend(transcript) {
+  HELD_SPENDS.delete(transcript);
+}
+
+/** r2: the push guard's ownerLine and ownerSpend options for overrideFinding (folderOf read only when a pass is due). */
+function ownerAnswerOptions(transcript, folderOf) {
+  return {
+    ownerLine: () => ownerAnswerOfTranscript(transcript),
+    ownerSpend: (key) => {
+      let folder = null;
+      try {
+        folder = typeof folderOf === 'function' ? folderOf() : null;
+      } catch {
+        folder = null; // error-ignored: no record, so no pass
+      }
+      // FIXUSER-1: a refused call is judged as if it ran, but writes no record (the refusal stands in the hook).
+      if (HELD_SPENDS.has(transcript)) return ownerLineUnspent(folder, key);
+      return spendOwnerLine(folder, key);
+    },
+    // LOCK-GUARD-1 (item 3): the owner line the guard took for a call with no --owner-said, kept in the data folder.
+    // A call another check refused never ran, so it writes no record.
+    ownerRecord: (entry) => {
+      if (HELD_SPENDS.has(transcript)) return false;
+      let folder = null;
+      try {
+        folder = typeof folderOf === 'function' ? folderOf() : null;
+      } catch {
+        folder = null; // error-ignored: no record; the note still names the line
+      }
+      return appendAutoSaid(folder, entry);
+    },
+    // LOCK-GUARD-1 r4 (security M2): the question a resolve answers, from queue.json in the data folder, so a FILE GRANT
+    // question's action is judged as a protected grant (questionGrantFiles). null when unread.
+    questionOf: (id) => {
+      try {
+        const folder = typeof folderOf === 'function' ? folderOf() : null;
+        if (typeof folder !== 'string' || !folder) return null;
+        const q = JSON.parse(require('node:fs').readFileSync(require('node:path').join(folder, 'queue.json'), 'utf8'))?.question;
+        if (!q || typeof q !== 'object') return null;
+        const want = String(id ?? '').toLowerCase();
+        const key = Object.keys(q).find((k) => k.toLowerCase() === want);
+        return key ? q[key] : null;
+      } catch {
+        return null; // error-ignored: no queue read; resolve reads the same file and applies no action it cannot read
+      }
+    },
+    // PHONE-PATH-1 r1 (security L2): an away ask the chat path just applied is closed, so away apply never runs it twice.
+    onChatApply: (keys) => {
+      if (HELD_SPENDS.has(transcript)) return; // FIXUSER-1: refused by another check, so nothing ran
+      try {
+        closeChatAsks(typeof folderOf === 'function' ? folderOf() : null, keys);
+      } catch {
+        // error-ignored: the ask stays queued; the commands on the chat path are idempotent
+      }
+    },
+  };
+}
+
+/** PHONE-PATH-1 r1 (L2): hands the spend keys (callKey) of the calls an owner line passed to onChatApply. Never throws. */
+function chatApplied(onChatApply, passedCalls) {
+  if (typeof onChatApply !== 'function' || !passedCalls.length) return;
+  try {
+    onChatApply(passedCalls.map((p) => p.ck).filter(Boolean));
+  } catch {
+    // error-ignored: the pass stands; an open away ask stays queued
+  }
+}
+
+/** The callKey of every command of a shell line, or null when one of them is no queue call (fail toward leaving it). */
+function lineCallKeys(command) {
+  const read = SC.commandList(String(command ?? ''));
+  if (!read.commands.length || read.unsure?.length) return null;
+  const keys = [];
+  for (const c of read.commands) {
+    const call = callAt(c.t, c.i0);
+    if (!call || c.opaque) return null;
+    keys.push(callKey(call));
+  }
+  return keys;
+}
+
+/**
+ * PHONE-PATH-1 r1 (security L2): marks applied every queued away ask (lib/awayMode.js, ask-<n>) whose line is only calls
+ * the owner's chat line just passed (the same callKey: --owner-said and --reading left out), so a later `away apply`
+ * never runs it a second time. A queued line with another command in it stays queued. Returns the ids closed.
+ */
+function closeChatAsks(folder, keys, now = new Date()) {
+  if (typeof folder !== 'string' || !folder || !Array.isArray(keys) || !keys.length) return [];
+  const AW = require('../awayMode.js');
+  const want = new Set(keys);
+  const open = (asks) =>
+    Object.entries(asks ?? {})
+      .filter(([id, r]) => /^ask-\d+$/.test(id) && r?.status === 'queued')
+      .filter(([, r]) => {
+        const k = lineCallKeys(r.command);
+        return k != null && k.every((x) => want.has(x));
+      })
+      .map(([id]) => id);
+  if (!open(AW.readAsks(folder)).length) return []; // the common case: no lock taken
+  const closed = [];
+  AW.updateAsks(folder, (asks) => {
+    for (const id of open(asks)) {
+      asks[id] = {
+        ...asks[id],
+        status: 'applied',
+        done_at: now.toISOString(),
+        done_by: 'owner (chat line)',
+        note: "applied from the main session on the owner's chat line (--owner-said); away apply skips it",
+      };
+      closed.push(id);
+    }
+    return asks;
+  });
+  return closed;
+}
+
+/** The transcript folder and the spent record, as given (null for each one unknown). */
+function ownerRecordPlaces(transcript, folderOf) {
+  const path = require('node:path');
+  const dir = typeof transcript === 'string' && transcript && path.isAbsolute(transcript) ? path.dirname(transcript) : null;
+  let folder = null;
+  try {
+    folder = typeof folderOf === 'function' ? folderOf() : null;
+  } catch {
+    folder = null; // error-ignored: the transcript folder is still checked
+  }
+  const spent = typeof folder === 'string' && folder ? path.join(folder, SPENT_DIR) : null;
+  return { dir, spent };
+}
+
+/** The reason of an owner record write ask. */
+const recordReason = (what) =>
+  `Approval: the session writes ${what}. The guard reads the owner's latest chat message from the session transcript ` +
+  "and keeps the owner messages a pass has used in the data folder's owner-said-spent/, so a write there could make up " +
+  `an owner answer or use one twice (PERM-12B). ${TAIL}`;
+
+/**
+ * r2: the ask for a file tool's write under the transcript folder or the spent record, or null. memory/ stays free
+ * only when every form of the path (pathKey rels) is below it.
+ */
+function ownerRecordWriteFinding({ filePath, transcript = null, folderOf = null, platform = process.platform }) {
+  if (typeof filePath !== 'string' || !filePath) return null;
+  const { dir, spent } = ownerRecordPlaces(transcript, folderOf);
+  const o = { platform };
+  const ask = (what) => ({ decision: 'ask', rule: 'owner-record-write', approval: true, reason: recordReason(what) });
+  if (spent && PK.inside(filePath, spent, o)) return ask("the guard's record of spent owner messages");
+  if (dir) {
+    const forms = PK.rels(filePath, dir, o);
+    if (forms.some((r) => !r.startsWith(`${MEMORY_DIR}/`))) return ask(`${PK.shown(filePath, dir, o)} in the session transcript folder`);
+  }
+  return null;
+}
+
+/** A redirection (>, >>, &>, *>, 1>, 2>>) and its target word; 2>&1 is none (as lib/controlFiles.js REDIRECT). */
+const RECORD_REDIRECT = /(?:^|[^=>-])(?:&|\*)?>>?\|?\s*([^\s;|&<>()]+)/g;
+/** The commands and calls that write, copy over, move or remove a file (the family of lib/controlFiles.js WRITES). */
+const RECORD_WRITES = new RegExp(
+  '\\b(?:tee|cp|mv|rm|ln|dd|truncate|install|sponge|del|erase|copy|move|ren|rename|touch|set-content|add-content|' +
+    'out-file|clear-content|remove-item|move-item|copy-item|new-item|rename-item|writefile(?:sync)?|appendfile(?:sync)?|' +
+    'writealltext|appendalltext|writeallbytes|rmsync|unlink(?:sync)?|renamesync|copyfile(?:sync)?|createwritestream|' +
+    'cpsync|write_text|write_bytes|rd|rmdir(?:sync)?|robocopy|xcopy|rsync|tar|shred|os\\.remove|os\\.unlink|os\\.rmdir|' +
+    'shutil\\.rmtree|shutil\\.move|shutil\\.copy\\w*|rmtree)\\b|\\bsed\\s+(?:-[a-z]*i|--in-place)|\\bperl\\s+-[a-z]*i|' +
+    '\\bopen\\s*\\([^)]*,\\s*[wax]b?\\+?\\s*\\)|\\bfind\\b[^;|&]*\\s-(?:delete|exec)|\\bgit\\s+clean\\b',
+  'i',
+);
+
+/**
+ * A change log entry's `{ owner_said }` when by is owner or theBoard and a line was given (RAVENSEAT_OWNER_SAID).
+ * LOCK-GUARD-1 r4 (security M3): `owner_said_unverified: true` too when the guard recorded the line as none of the
+ * owner's chat lines (saidUnverified). `folder`: the data folder (default: lib/queueConfig.js dataFolder, read only for
+ * the line from the environment).
+ */
+function ownerSaidEntry(by, said = undefined, { folder = undefined } = {}) {
+  if (!OWNER_WORDS.has(String(by ?? '').trim().toLowerCase())) return {};
+  const fromEnv = said === undefined;
+  const line = fromEnv && typeof process !== 'undefined' ? process.env?.[OWNER_SAID_ENV] : said;
+  const t = ownerSaidText(line);
+  if (!t) return {};
+  let dir = folder;
+  if (dir === undefined && fromEnv) {
+    try {
+      dir = require('../queueConfig.js').dataFolder();
+    } catch {
+      dir = null; // error-ignored: no data folder, no mark
+    }
+  }
+  return saidUnverified(dir, line) ? { owner_said: t, owner_said_unverified: true } : { owner_said: t };
+}
+
+module.exports = {
+  autoSaidRecord,
+  unverifiedSaidRecord,
+  AUTO_SAID_FILE,
+  SPENT_DIR,
+  spendOwnerLine,
+  settleOwnerSpends,
+  holdOwnerSpend,
+  releaseOwnerSpend,
+  ownerAnswerOptions,
+  chatApplied,
+  closeChatAsks,
+  ownerRecordPlaces,
+  recordReason,
+  ownerRecordWriteFinding,
+  RECORD_REDIRECT,
+  RECORD_WRITES,
+  ownerSaidEntry,
+};

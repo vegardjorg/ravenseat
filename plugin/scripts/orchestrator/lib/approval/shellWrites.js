@@ -1,0 +1,582 @@
+// =============================================================
+// approval/shellWrites.js: the targets of a shell write, read word by word (PERM-12B r4), and the finding for a
+// shell line that writes an owner record. Pure.
+// Split out of lib/approvalAsk.js (SPLIT-APPROVAL-1), which re-exports the public names; no behaviour change.
+// =============================================================
+'use strict';
+
+const { SPENT_DIR, ownerRecordPlaces, recordReason, RECORD_REDIRECT, RECORD_WRITES } = require('./spend.js');
+
+// ---- PERM-12B r4: the targets of a shell write, read word by word ---------------------------------------------------
+
+/** A shell command that removes or moves (its targets count as sources too: a folder above a record is risky). */
+const SHELL_REMOVE = new Set(['rm', 'rmdir', 'rd', 'del', 'erase', 'unlink', 'shred', 'remove-item', 'ri', 'mv', 'move',
+  'move-item', 'mi', 'ren', 'rename', 'rename-item', 'rni', 'robocopy', 'rsync', 'xcopy']);
+/** A shell command that writes, copies over or creates a file. */
+const SHELL_WRITE = new Set(['cp', 'copy', 'copy-item', 'cpi', 'tee', 'touch', 'truncate', 'dd', 'install', 'ln', 'sponge',
+  'tar', 'new-item', 'ni', 'set-content', 'sc', 'add-content', 'ac', 'out-file', 'clear-content']);
+/** cmd.exe style commands: a /x word is a switch, not a path. */
+const CMD_SWITCHES = new Set(['rd', 'rmdir', 'del', 'erase', 'robocopy', 'xcopy', 'copy', 'move', 'ren', 'rename']);
+/** Words that only lead a command (the command is the next word). */
+const SHELL_LEAD = new Set(['sudo', 'env', 'command', 'exec', 'nohup', 'time', 'nice', '!', '{', 'then', 'do', 'else',
+  'if', 'elif', 'while', 'until', 'builtin']);
+/** PowerShell parameters whose value is text, not a path. */
+const PS_VALUE = new Set(['-value', '-encoding', '-inputobject', '-itemtype', '-message', '-m']);
+
+/**
+ * PERM-12B r4: a small shell lexer for what a line writes: [{ words, targets }], each word { text, unread } (unread:
+ * part only known at run time). Here-document bodies are skipped. Never throws.
+ */
+function shellCommands(text) {
+  const cmds = [];
+  let cur = { words: [], targets: [] };
+  let w = null;
+  let into = 'words'; // where the next word goes: words, targets, or drop (an input file, a here-string, a dup)
+  const docs = [];
+  const n = text.length;
+  const word = () => (w ??= { text: '', unread: false });
+  const flush = () => {
+    if (!w) return;
+    if (/%[A-Za-z_]\w*%/.test(w.text)) w.unread = true;
+    if (into === 'targets') {
+      // a dup (&1, -) is no file, and PowerShell's $null is no file either
+      if (!/^&?\d*-?$/.test(w.text) && !/^\$null$/i.test(w.text)) cur.targets.push(w);
+    } else if (into === 'words') cur.words.push(w);
+    into = 'words';
+    w = null;
+  };
+  const end = () => {
+    flush();
+    if (cur.words.length || cur.targets.length) cmds.push(cur);
+    cur = { words: [], targets: [] };
+    into = 'words';
+  };
+  // From i at an opening ( of $( or <( / >(: the index after its matching ), quotes inside skipped.
+  const closeParen = (i) => {
+    let depth = 0;
+    for (; i < n; i++) {
+      const ch = text[i];
+      if (ch === "'" || ch === '"') {
+        const q = text.indexOf(ch, i + 1);
+        if (q < 0) return n;
+        i = q;
+      } else if (ch === '(') depth++;
+      else if (ch === ')' && --depth === 0) return i + 1;
+    }
+    return n;
+  };
+  let i = 0;
+  while (i < n) {
+    const ch = text[i];
+    if (ch === '\n') {
+      end();
+      i++;
+      // A here-document body: skip lines up to the delimiter line.
+      while (docs.length) {
+        const { tag, dash } = docs.shift();
+        while (i < n) {
+          const eol = text.indexOf('\n', i);
+          const line = text.slice(i, eol < 0 ? n : eol);
+          i = eol < 0 ? n : eol + 1;
+          if ((dash ? line.replace(/^\t+/, '') : line).trimEnd() === tag) break;
+        }
+      }
+      continue;
+    }
+    if (ch === ' ' || ch === '\t' || ch === '\r') {
+      flush();
+      i++;
+      continue;
+    }
+    if (ch === "'") {
+      const q = text.indexOf("'", i + 1);
+      word().text += text.slice(i + 1, q < 0 ? n : q);
+      i = q < 0 ? n : q + 1;
+      continue;
+    }
+    if (ch === '"') {
+      let j = i + 1;
+      let s = '';
+      for (; j < n && text[j] !== '"'; j++) {
+        if (text[j] === '\\' && (text[j + 1] === '"' || text[j + 1] === '`')) {
+          s += text[++j];
+          continue;
+        }
+        if (text[j] === '`' || (text[j] === '$' && /[A-Za-z_{(]/.test(text[j + 1] ?? ''))) word().unread = true;
+        s += text[j];
+      }
+      word().text += s;
+      i = j + 1;
+      continue;
+    }
+    if (ch === '`') {
+      const q = text.indexOf('`', i + 1);
+      word().unread = true;
+      word().text += text.slice(i, q < 0 ? n : q + 1);
+      i = q < 0 ? n : q + 1;
+      continue;
+    }
+    if (ch === '$' && text[i + 1] === '(') {
+      const j = closeParen(i + 1);
+      word().unread = true;
+      word().text += text.slice(i, j);
+      i = j;
+      continue;
+    }
+    if (ch === '$' && /[A-Za-z_{0-9@*#]/.test(text[i + 1] ?? '')) word().unread = true;
+    if (ch === '>' || (ch === '&' && text[i + 1] === '>') || (ch === '<' && text[i + 1] !== '<')) {
+      // A redirection; a word of only digits (or * in PowerShell) right before it is its stream number.
+      if (w && /^(?:\d+|\*)$/.test(w.text) && into === 'words') w = null;
+      else flush();
+      if (ch === '<') {
+        i++;
+        if (text[i] === '(') {
+          i = closeParen(i); // <(...): a read, its inside never writes here
+          continue;
+        }
+        into = 'drop';
+        continue;
+      }
+      if (ch === '&') i++;
+      i++;
+      if (text[i] === '>') i++;
+      if (text[i] === '|') i++;
+      if (text[i] === '&') {
+        // >&1 or >&-: a dup, no file
+        i++;
+        into = /\d|-/.test(text[i] ?? '') ? 'drop' : 'targets';
+        continue;
+      }
+      if (text[i] === '(') {
+        const j = closeParen(i);
+        cur.targets.push({ text: text.slice(i - 1, j), unread: true });
+        i = j;
+        continue;
+      }
+      into = 'targets';
+      continue;
+    }
+    if (ch === '<') {
+      // << or <<- (here-document) or <<< (here-string)
+      flush();
+      i += 2;
+      if (text[i] === '<') {
+        i++;
+        into = 'drop';
+        continue;
+      }
+      const dash = text[i] === '-';
+      if (dash) i++;
+      while (text[i] === ' ' || text[i] === '\t') i++;
+      const m = /^(?:'([^'\n]*)'|"([^"\n]*)"|\\?([^\s;|&<>()]+))/.exec(text.slice(i));
+      if (m) {
+        docs.push({ tag: m[1] ?? m[2] ?? m[3], dash });
+        i += m[0].length;
+      }
+      continue;
+    }
+    if (ch === ';' || ch === '|' || ch === '&' || ch === '(' || ch === ')') {
+      end();
+      i++;
+      continue;
+    }
+    word().text += ch;
+    i++;
+  }
+  end();
+  return cmds;
+}
+
+/** A path as the guard compares it: / for \, lower case, Git Bash /c/ as c:/, no trailing /, . and .. folded. */
+function shellPathForm(p, platform) {
+  let s = String(p).replace(/\\/g, '/').toLowerCase();
+  if (platform === 'win32') s = s.replace(/^\/([a-z])(?=\/|$)/, '$1:');
+  const abs = s.startsWith('/') || /^[a-z]:(?:\/|$)/.test(s);
+  const parts = [];
+  for (const seg of s.split('/')) {
+    if (seg === '' || seg === '.') continue;
+    if (seg === '..' && parts.length && parts[parts.length - 1] !== '..') {
+      if (!(abs && parts.length === 1 && /^[a-z]:$/.test(parts[0]))) parts.pop();
+      continue;
+    }
+    parts.push(seg);
+  }
+  if (!abs) return parts.join('/') || '.';
+  return s.startsWith('/') ? `/${parts.join('/')}` : parts.join('/');
+}
+const isAbsForm = (s) => s.startsWith('/') || /^[a-z]:(?:\/|$)/.test(s);
+const segsOf = (s) => (s === '/' ? [''] : s.split('/'));
+const GLOB = /[*?]|\[[^\]]+\]/;
+
+/** A glob segment as a regex (whole segment); a pattern that does not compile matches anything (fail closed). */
+function globSegment(seg) {
+  if (!GLOB.test(seg)) return (s) => s === seg;
+  try {
+    let re = '';
+    for (let k = 0; k < seg.length; k++) {
+      const c = seg[k];
+      if (c === '*') re += '[^/]*';
+      else if (c === '?') re += '[^/]';
+      else if (c === '[' && seg.indexOf(']', k + 2) > 0) {
+        const close = seg.indexOf(']', k + 2);
+        const body = seg.slice(k + 1, close).replace(/^!/, '^').replace(/\\/g, '\\\\');
+        re += `[${body}]`;
+        k = close;
+      } else re += c.replace(/[.+^${}()|[\]\\]/g, '\\$&');
+    }
+    const rx = new RegExp(`^${re}$`);
+    return (s) => rx.test(s);
+  } catch {
+    return () => true; // error-ignored: an unreadable pattern matches anything, so it asks
+  }
+}
+
+/**
+ * PERM-12B r4: the place ('t' transcript folder, 's' spent record) a write target can reach, or null: the place, inside
+ * it, or above it for a remove (any write for 't'); globs match per segment; without cwd a relative path matches ends.
+ */
+function targetReach(target, kind, { places, cwd, platform }) {
+  let form = shellPathForm(target.replace(/^~(?=\/|\\|$)/, () => require('node:os').homedir()), platform);
+  if (!isAbsForm(form) && cwd) form = shellPathForm(`${cwd}/${form}`, platform);
+  const glob = GLOB.test(form);
+  for (const [name, place] of places) {
+    const above = kind === 'remove' || name === 't';
+    const ps = segsOf(place);
+    if (isAbsForm(form)) {
+      const gs = segsOf(form);
+      const k = gs.indexOf('**');
+      const upto = k >= 0 ? k : gs.length;
+      let ok = true;
+      for (let j = 0; j < Math.min(upto, ps.length) && ok; j++) ok = globSegment(gs[j])(ps[j]);
+      if (!ok) continue;
+      if (k >= 0 && k <= ps.length) return name; // ** after a matching start reaches everything below
+      if (gs.length >= ps.length || above) return name;
+      continue;
+    }
+    // Relative and no cwd: match the end of the place's path (or a folder above it).
+    if (/^\.\.?(?:\/\.\.)*$/.test(form)) {
+      if (above) return name;
+      continue;
+    }
+    const gs = segsOf(form);
+    for (let end = ps.length; end >= gs.length; end--) {
+      const tail = ps.slice(end - gs.length, end);
+      if (!gs.every((g, j) => globSegment(g)(tail[j]))) continue;
+      if (end === ps.length || above) return name;
+    }
+    if (glob) {
+      // a relative wildcard whose start could sit inside the place (cwd unknown): every segment must fit some
+      // segment of the place's path, so `owner-said-sp*` reaches the record and `*.log` does not
+      if (gs.every((g) => ps.some((p) => globSegment(g)(p)))) return name;
+    }
+  }
+  return null;
+}
+
+/** AUD-B3-6 (B18): sc.exe's verbs that read or start and stop a service (the PowerShell alias sc is Set-Content). */
+const SC_VERB = /^(?:query|queryex|qc|qdescription|qfailure|qfailureflag|qsidtype|qprivs|qtriggerinfo|qpreferrednode|qmanagedaccount|qprotection|quserservice|start|stop|pause|continue|interrogate|getdisplayname|getkeyname|enumdepend|sdshow|showsid)$/i;
+
+/**
+ * AUD-B3-6 (B18): does this tar only list (-t or --list, as a bundled first word too: `tzf`)? Only the short options
+ * t v f z j J a C and a few long ones are allowed with it; any other (a mode that writes, an option that runs a program
+ * or writes a file) keeps it a write.
+ */
+function tarLists(args) {
+  const words = args.map((a) => a.text);
+  const long = words.filter((t) => t.startsWith('--'));
+  if (long.some((t) => !/^--(?:list|file|gzip|gunzip|bzip2|xz|zstd|verbose|wildcards|directory|exclude|null|force-local|ignore-case)(?:=|$)/i.test(t))) return false;
+  const letters = words.filter((t, k) => /^-[A-Za-z]/.test(t) || (k === 0 && /^[A-Za-z]+$/.test(t))).join('').replace(/-/g, '');
+  return (long.some((t) => /^--list$/i.test(t)) || letters.includes('t')) && /^[tvfzjJaC]*$/.test(letters);
+}
+
+/**
+ * AUD-B3-6 (B18): a target that starts with the temp folder variable ($TMP, ${TEMP}, PowerShell $env:TMP) and holds no
+ * other run-time part, read as the temp folder (`tmp`) plus the rest; null when the line sets that variable itself or
+ * the word is anything else (it stays unread; $TMPDIR too, which HF2-OWNER B3a pins as a variable that asks).
+ */
+function tempWord(word, { tmp, line, env = process.env }) {
+  if (!word.unread || !tmp) return null;
+  const m = /^\$(?:\{(TMP|TEMP)\}|(TMP|TEMP)(?![\w}]))(.*)$/.exec(word.text) ?? /^\$env:(TMP|TEMP)()(?!\w)(.*)$/i.exec(word.text);
+  if (!m) return null;
+  const name = m[1] || m[2];
+  const rest = m[3];
+  if (rest && !/^[/\\]/.test(rest)) return null;
+  if (/[$`%]/.test(rest)) return null;
+  // Fix round 2 (sec M3): only a variable the environment really sets, never a `..` step out of it, and never on a
+  // line that names the variable any other way than reading it ($TMP, ${TMP}, $env:TMP): an assignment, printf -v,
+  // read, for … in, unset or export can change what it holds.
+  if (!env?.[name] || /(?:^|[/\\])\.\.(?:[/\\]|$)/.test(rest)) return null;
+  const text = String(line ?? '');
+  if (new RegExp(`(?:^|[^\\w])${name}\\s*=`, 'i').test(text)) return null;
+  const bare = text.replace(new RegExp(`\\$(?:\\{${name}\\}|env:${name}|${name})(?!\\w)`, 'gi'), '');
+  if (new RegExp(`(?:^|[^\\w.$])${name}(?![\\w.])`).test(bare)) return null;
+  return { text: `${tmp}${rest}`, unread: false };
+}
+
+/** PERM-12B r4: the targets a simple command writes, each `{ word, kind }`, or `{ fed: true }` for xargs. */
+function writeTargets(cmd) {
+  const words = cmd.words.slice();
+  let fed = false;
+  while (words.length) {
+    const t = words[0].text.toLowerCase();
+    if (SHELL_LEAD.has(t) || (/^[A-Za-z_]\w*=/.test(words[0].text) && !t.startsWith('-'))) words.shift();
+    else if (t === 'xargs') {
+      fed = true;
+      words.shift();
+      while (words.length && words[0].text.startsWith('-')) {
+        const f = words.shift().text;
+        if (/^-[IdLnPsE]$/.test(f)) words.shift();
+      }
+    } else break;
+  }
+  const out = cmd.targets.map((word) => ({ word, kind: 'write' }));
+  if (!words.length) return out;
+  const name = words[0].text.replace(/\\/g, '/').split('/').pop().toLowerCase().replace(/\.(?:exe|cmd|bat|com)$/, '');
+  const args = words.slice(1);
+  let kind = SHELL_REMOVE.has(name) ? 'remove' : SHELL_WRITE.has(name) ? 'write' : null;
+  // AUD-B3-6 (B18): a tar that only lists and sc.exe's service verbs (sc query) write no file.
+  if ((name === 'tar' && tarLists(args)) || (name === 'sc' && SC_VERB.test(args[0]?.text ?? ''))) kind = null;
+  let paths = args;
+  if (name === 'git') {
+    let j = 0;
+    while (j < args.length && args[j].text.startsWith('-')) j += /^-[Cc]$/.test(args[j].text) ? 2 : 1;
+    if (args[j]?.text.toLowerCase() !== 'clean') return out;
+    kind = 'remove';
+    paths = args.slice(j + 1).filter((a) => !a.text.startsWith('-'));
+    if (!paths.length) paths = [{ text: '.', unread: false }];
+  } else if (name === 'find') {
+    // -exec / -execdir / -ok count only when the command they run removes or writes (PERM-12B-W M2)
+    // (a lead word is skipped; a shell it runs counts, since its script is not read here)
+    const runsWrite = (j) => {
+      let k = j + 1;
+      while (k < args.length && SHELL_LEAD.has(args[k].text.toLowerCase())) k++;
+      const c = (args[k]?.text ?? '').replace(/\\/g, '/').split('/').pop().toLowerCase().replace(/\.(?:exe|cmd|bat|com)$/, '');
+      return SHELL_REMOVE.has(c) || SHELL_WRITE.has(c) || /^(?:(?:ba|z|da)?sh|cmd|pwsh|powershell)$/.test(c);
+    };
+    const writes = args.some((a, j) =>
+      /^-(?:delete|fprint\w*)$/i.test(a.text) || (/^-(?:exec|execdir|ok|okdir)$/i.test(a.text) && runsWrite(j)));
+    if (!writes) return out;
+    kind = 'remove';
+    const k = args.findIndex((a) => /^[-(!]/.test(a.text));
+    paths = args.slice(0, k < 0 ? args.length : k);
+    if (!paths.length) paths = [{ text: '.', unread: false }];
+  }
+  if (!kind) return out;
+  if (fed) out.push({ fed: true });
+  const lone = [];
+  for (let j = 0; j < paths.length; j++) {
+    const a = paths[j];
+    const t = a.text;
+    if (name === 'dd') {
+      if (/^of=/i.test(t)) lone.push({ ...a, text: t.slice(3) });
+      continue;
+    }
+    if (t.startsWith('-')) {
+      if (PS_VALUE.has(t.toLowerCase())) j++;
+      else if (/^--?[\w-]+=/.test(t)) lone.push({ ...a, text: t.slice(t.indexOf('=') + 1) });
+      continue;
+    }
+    if (CMD_SWITCHES.has(name) && /^\/[a-z]+(?::\S*)?$/i.test(t)) continue;
+    lone.push(a);
+  }
+  for (const word of lone) out.push({ word, kind });
+  return out;
+}
+
+/** The commands that change the folder later commands on the line run in. */
+const SHELL_CD = new Set(['cd', 'chdir', 'pushd', 'popd', 'set-location', 'sl', 'push-location', 'pop-location']);
+/** HF2-OWNER (B3a): the most forms one word's brace lists may give before the word counts as unread (fail closed). */
+const BRACE_MAX = 64;
+
+/**
+ * HF2-OWNER (B3a): a brace list as bash expands it: `{a,b}` gives each piece (nested lists too), a sequence `{1..3}` is a
+ * wildcard for its one segment (its items hold no `/`). The word as written is kept too (a quoted brace is literal).
+ * Null when it gives more than BRACE_MAX forms or a sequence holds a `/` (the word stays unread).
+ */
+function braceForms(text) {
+  const out = new Set([text]);
+  const todo = [text];
+  while (todo.length) {
+    const s = todo.pop();
+    let open = -1;
+    let close = -1;
+    let commas = [];
+    for (let i = 0; i < s.length && close < 0; i++) {
+      if (s[i] !== '{') continue;
+      let depth = 0;
+      const at = [];
+      for (let j = i; j < s.length; j++) {
+        if (s[j] === '{') depth++;
+        else if (s[j] === '}' && --depth === 0) {
+          close = j;
+          break;
+        } else if (s[j] === ',' && depth === 1) at.push(j);
+      }
+      if (close < 0) break; // no closing brace: the rest is literal
+      const body = s.slice(i + 1, close);
+      if (at.length || /\.\./.test(body)) {
+        open = i;
+        commas = at;
+      } else close = -1; // `{}` or `{x}`: literal, look further on
+    }
+    if (open < 0) continue;
+    const head = s.slice(0, open);
+    const tail = s.slice(close + 1);
+    const pieces = [];
+    if (commas.length) {
+      let from = open + 1;
+      for (const c of [...commas, close]) {
+        pieces.push(s.slice(from, c));
+        from = c + 1;
+      }
+    } else {
+      if (/[/\\]/.test(s.slice(open + 1, close))) return null;
+      pieces.push('*');
+    }
+    for (const p of pieces) {
+      const next = `${head}${p}${tail}`;
+      if (out.has(next)) continue;
+      out.add(next);
+      if (out.size > BRACE_MAX) return null;
+      todo.push(next);
+    }
+  }
+  // Only the forms with no list left are what the shell writes; the word as written stays as the literal reading.
+  return [...out].filter((f) => f === text || !/\{[^}]*(?:,|\.\.)[^}]*\}/.test(f));
+}
+
+/**
+ * HF2-OWNER (B3a): the paths a write target can stand for, or null when the guard cannot read it. A Windows 8.3 short
+ * name (RUNNER~1, inside a path, never the word's start, where bash reads ~1 as the folder stack) stands for one segment,
+ * so it reads as `*` there; a brace list gives its pieces (braceForms). A variable, a substitution, xargs, a leading
+ * ~N or ~user stay unread: such a word can still name any folder.
+ */
+function targetForms(word) {
+  if (word.unread || /^~[^/\\]/.test(word.text)) return null;
+  const forms = /[{}]/.test(word.text) ? braceForms(word.text) : [word.text];
+  if (!forms) return null;
+  const out = [];
+  for (const f of forms) {
+    if (/^~[^/\\]/.test(f)) return null; // a piece that starts ~N or ~user (bash expands ~ after the braces)
+    out.push(f.split(/([/\\])/).map((seg, k) => (k % 2 === 0 && /~\d/.test(seg) ? '*' : seg)).join(''));
+  }
+  return out;
+}
+
+/** PERM-12B-W: a cd-like command's new folder `{ cwd }`, `{ lost: true }` when unreadable, or null when no cd. */
+function cdMove(cmd, cwd, platform) {
+  const words = cmd.words.slice();
+  while (words.length && SHELL_LEAD.has(words[0].text.toLowerCase())) words.shift();
+  if (!words.length || !SHELL_CD.has(words[0].text.toLowerCase())) return null;
+  const name = words[0].text.toLowerCase();
+  if (name === 'popd' || name === 'pop-location') return { lost: true };
+  const args = words.slice(1).filter((a) => !/^(?:-(?:[LPe@]|path|literalpath|passthru|stackname)|\/d)$/i.test(a.text));
+  if (args.length > 1) return { lost: true };
+  const a = args[0] ?? { text: '~', unread: false };
+  if (a.text === '-' || GLOB.test(a.text)) return { lost: true };
+  // HF2-OWNER (B3a): an 8.3 short name in the path (the CI runner's C:\Users\RUNNER~1\...) is a one-segment wildcard
+  // in the new folder (targetForms); anything else the guard cannot read, a brace list included, loses the folder.
+  const forms = targetForms(a);
+  if (!forms || forms.length !== 1) return { lost: true };
+  const form = shellPathForm(forms[0].replace(/^~(?=\/|\\|$)/, () => require('node:os').homedir()), platform);
+  if (isAbsForm(form)) return { cwd: form };
+  const next = cwd ? shellPathForm(`${cwd}/${form}`, platform) : form;
+  if (!isAbsForm(next) && next.split('/')[0] === '..') return { lost: true };
+  return { cwd: next };
+}
+
+/** PERM-12B r4: why a shell line's write may reach an owner record (an unread target, or targetReach), or null. */
+function shellWriteReach(text, ctx, depth = 0) {
+  let here = ctx;
+  let lost = !!ctx.lost;
+  for (const cmd of shellCommands(text)) {
+    const move = cdMove(cmd, lost ? null : here.cwd, here.platform);
+    if (move) {
+      if (move.lost) lost = true;
+      else if (!lost || isAbsForm(move.cwd)) {
+        here = { ...here, cwd: move.cwd === '.' ? here.cwd : move.cwd };
+        lost = false;
+      }
+      continue;
+    }
+    const head = cmd.words.map((x) => x.text.toLowerCase());
+    const shell = (head[0] ?? '').replace(/\\/g, '/').split('/').pop().replace(/\.exe$/, '');
+    const inner =
+      /^(?:ba|z|da)?sh$/.test(shell) ? head.findIndex((x) => /^-[a-z]*c$/.test(x))
+        : shell === 'cmd' ? head.findIndex((x) => x === '/c' || x === '/k')
+          : /^(?:pwsh|powershell)$/.test(shell) ? head.findIndex((x) => /^-c(?:ommand)?$/.test(x))
+            : -1;
+    if (inner > 0 && depth < 2) {
+      const rest = cmd.words.slice(inner + 1).map((x) => x.text).join(' ');
+      const r = shellWriteReach(rest, { ...here, lost }, depth + 1);
+      if (r) return r;
+    }
+    for (const t of writeTargets(cmd)) {
+      if (t.fed) return 'from the shell to targets that come from stdin (xargs), which the guard cannot read';
+      // HF2-OWNER (B3a): a brace list and an 8.3 short name are read as the paths they can stand for (targetForms), so
+      // only a form that can reach a record asks; a variable, a substitution or a leading ~N still asks wherever it is.
+      // AUD-B3-6 (B18): "$TMP/x" is the temp folder, which the guard knows (tempWord).
+      const forms = targetForms(tempWord(t.word, here) ?? t.word);
+      if (!forms) {
+        return 'from the shell to a target only known when it runs (a variable, a substitution, a brace list or a ~N short name), which the guard cannot read';
+      }
+      for (const s of forms) {
+        if (lost && !/^~(?=\/|\\|$)/.test(s) && !isAbsForm(shellPathForm(s, here.platform))) {
+          return 'from the shell to a relative target after a cd the guard cannot read (a glob, a variable, popd or cd -)';
+        }
+        const reach = targetReach(s, t.kind, here);
+        if (reach) return reach === 't' ? 'the session transcript folder from the shell' : 'the spent owner record, or a folder that holds it, from the shell';
+      }
+    }
+  }
+  return null;
+}
+
+/**
+ * r2/r4: the ask for a shell line that writes the transcript folder or the spent record, or null: word by word
+ * (shellWriteReach), then a wide text match (a mark named by a redirect, or with a writing command). Limit: a path
+ * built at run time is not seen (plugin/docs/redteam.md RT-41).
+ */
+function ownerRecordShellFinding(command, { transcript = null, folderOf = null, cwd = null, platform = process.platform, tmp = undefined, env = process.env } = {}) {
+  const text = String(command ?? '');
+  if (!text) return null;
+  const path = require('node:path');
+  const { dir, spent } = ownerRecordPlaces(transcript, folderOf);
+  const ask = (what) => ({ decision: 'ask', rule: 'owner-record-write', approval: true, reason: recordReason(what) });
+  const places = [];
+  if (dir) places.push(['t', shellPathForm(dir, platform)]);
+  if (spent) places.push(['s', shellPathForm(spent, platform)]);
+  let structural;
+  try {
+    const temp = tmp === undefined ? require('node:os').tmpdir() : tmp;
+    structural = shellWriteReach(text, {
+      places,
+      cwd: typeof cwd === 'string' && cwd ? shellPathForm(cwd, platform) : null,
+      platform,
+      tmp: typeof temp === 'string' && temp ? temp : null,
+      line: text,
+      env,
+    });
+  } catch {
+    structural = 'from the shell in a form the guard could not read'; // error-ignored: unreadable, so it asks (fail closed)
+  }
+  if (structural) return ask(structural);
+  // The spent record by its folder name, wherever the data folder is (also as Git Bash writes the drive, /c/...).
+  const marks = ['.claude/projects', SPENT_DIR];
+  if (dir) {
+    const slug = path.basename(dir).toLowerCase();
+    if (slug.length >= 3) marks.push(slug);
+    const sid = path.basename(transcript).replace(/\.jsonl$/i, '').toLowerCase();
+    if (sid.length >= 8) marks.push(sid);
+  }
+  const form = text.replace(/["'`]/g, '').replace(/\\/g, '/').toLowerCase();
+  const names = (s) => marks.some((m) => s.includes(m));
+  if (!names(form)) return null;
+  const redirect = [...form.matchAll(RECORD_REDIRECT)].some((r) => names(r[1]));
+  if (!redirect && !RECORD_WRITES.test(form)) return null;
+  return ask('the session transcript folder or the spent owner record from the shell');
+}
+
+module.exports = {
+  ownerRecordShellFinding,
+};
