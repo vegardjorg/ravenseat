@@ -142,14 +142,14 @@ describe('npm run test:guards also runs the register tests and the repo guards (
 describe('a test run leaves no detached gate worker behind (TESTRAM-2)', () => {
   it('inside a vitest run QUEUE_GATE_DETACH is off unless the caller set it', () => {
     // vitest.config.mjs sets the default before any test file loads, so a test that runs receive or merge and fails or
-    // times out never leaves a live detached `gates.mjs --quick --evidence --track` tree. A caller's own value wins.
-    const config = fs.readFileSync(path.join(ROOT, 'vitest.config.mjs'), 'utf8');
-    expect(config).toMatch(/^process\.env\.QUEUE_GATE_DETACH = process\.env\.QUEUE_GATE_DETACH \|\| 'off';$/m);
-    expect(process.env.QUEUE_GATE_DETACH).toBeTruthy();
+    // times out never leaves a live detached `gates.mjs --quick --evidence --track` tree. The config drops every QUEUE_*
+    // value the run was started with (TSTL-3), so it is always off here; a test that wants the detached run sets 'on' in
+    // its own child's env (hermeticTestEnv.test.mjs pins the planted value and cleanEnv).
+    expect(process.env.QUEUE_GATE_DETACH).toBe('off');
     const GQ = createRequire(import.meta.url)('../../plugin/scripts/orchestrator/lib/gateQueue.js');
     const args = ['--quick', '--evidence', '--track', 'A'];
-    expect(GQ.detachWanted({ args, env: { [GQ.DETACH_ENV]: 'off' } })).toBe(false);
-    if (process.env.QUEUE_GATE_DETACH === 'off') expect(GQ.detachWanted({ args, env: process.env })).toBe(false);
+    expect(GQ.detachWanted({ args, env: process.env })).toBe(false);
+    expect(GQ.detachWanted({ args, env: { ...process.env, [GQ.DETACH_ENV]: 'on' } })).toBe(true);
   });
 });
 
