@@ -301,10 +301,13 @@ describe('PHONE-PATH-1 registry: every owner action has a chat-line case', () =>
   });
 
   // LOCK-GUARD-1 (owner 17.12): a line that does not match runs the call with a note, never a deny or a dialog.
+  // LOCK-GUARD-1 r6 (item 3): the trust-setting commands keep the one dialog on an unmatched line instead.
+  const TRUST = new Set(['surface', 'owner-log', 'unlock', 'helpers']);
   it.each(Object.keys(CHAT_CASES))('%s: an unmatched owner line runs it with a note, never a deny', (name) => {
     const c = CHAT_CASES[name];
     const f = AA.overrideFinding(lineOf(c), opts('something else entirely'));
-    expect(f?.decision ?? 'none').not.toMatch(/deny|ask/);
+    if (TRUST.has(name)) expect(f?.decision).toBe('ask');
+    else expect(f?.decision ?? 'none').not.toMatch(/deny|ask/);
   });
 
   it('every ask/deny rule of the guard has a chat path or keeps its guard on purpose (a new rule fails here)', () => {
@@ -341,8 +344,8 @@ describe('PHONE-PATH-1 (1): the owner-only commands pass on the owner chat line'
     const line = 'unlock it';
     const cmd = `${R} unlock --force --by owner --owner-said "${line}"`;
     expect(AA.overrideFinding(cmd, opts(line, { queueWork: { queueRead: true } }))).toMatchObject({ decision: 'allow' });
-    // LOCK-GUARD-1: an unrelated line runs it with a note, never a deny.
-    expect(AA.overrideFinding(cmd, opts('unrelated words', { queueWork: { queueRead: true } }))?.decision ?? 'none').not.toMatch(/deny|ask/);
+    // LOCK-GUARD-1 r6 (item 3): unlock --force changes trust, so an unrelated line keeps the one dialog (never a deny).
+    expect(AA.overrideFinding(cmd, opts('unrelated words', { queueWork: { queueRead: true } }))?.decision).toBe('ask');
   });
 
   it('a plain line with --reading passes a call on no id (surface accept)', () => {
@@ -566,12 +569,42 @@ describe('LOCK-GUARD-1 r4: FILE GRANT resolve, unverified --owner-said, the reda
     expect(AA.overrideFinding(`${R} resolve Q-9 --choice 1 --by owner`, o)?.decision).toBe('ask');
   });
 
-  it('r5 (security M1): an owner answer call next to a queue-writing call on the same line keeps the one dialog', () => {
+  it('r5/r6 (security M1): an owner answer call next to a grant-capable call on the same line keeps the one dialog', () => {
     // The exploit: the question call adds the file grant the guard (which read queue.json before the line) never sees.
     const exploit = `${R} question Q-9 --text "x" --action "1=T-1:plugin/hooks/hooks.json" && ${R} resolve Q-9 --choice 1 --by owner`;
     expect(AA.overrideFinding(exploit, wiredAt([owner('ok', 'u-1')]).o)?.decision).toBe('ask');
-    // Any writing neighbor, even with a line that names the call.
-    expect(AA.overrideFinding(`${R} add "x" && ${R} resolve Q-1 --choice 1 --by owner`, wiredAt([owner('Q-1 yes', 'u-1')]).o)?.decision).toBe('ask');
+    // r6 (LOCK-GUARD-2): the same with a flag first, read as the CLI reads it (--reading stripped): still a question.
+    const flagFirst = `${R} --reading x question Q-9 --text y --action "1=T-1:plugin/hooks/hooks.json" && ${R} resolve Q-9 --choice 1 --by owner`;
+    expect(AA.overrideFinding(flagFirst, wiredAt([owner('ok', 'u-1')]).o)?.decision).toBe('ask');
+    // A neighbour whose command word stays a flag cannot be read: grant-capable (fail closed).
+    expect(AA.overrideFinding(`${R} --weird question Q-9 && ${R} resolve Q-9 --choice 1 --by owner`, wiredAt([owner('Q-9 yes', 'u-1')]).o)?.decision).toBe('ask');
+    // Any grant-capable neighbor, even with a line that names the call.
+    expect(AA.overrideFinding(`${R} add --file x.json && ${R} resolve Q-1 --choice 1 --by owner`, wiredAt([owner('Q-1 yes', 'u-1')]).o)?.decision).toBe('ask');
+    expect(AA.overrideFinding(`${R} edit T-1 --add-files src/a.ts && ${R} resolve Q-1 --choice 1 --by owner`, wiredAt([owner('Q-1 yes', 'u-1')]).o)?.decision).toBe('ask');
+  });
+
+  it('r6 (item 2): neighbours that cannot change a grant are judged as before', () => {
+    const both = `${R} resolve Q-1 --choice 1 --by owner && ${R} resolve Q-2 --choice 1 --by owner`;
+    expect(AA.overrideFinding(both, wiredAt([owner('Q-1 yes, Q-2 yes', 'u-1')]).o)?.decision ?? 'none').not.toMatch(/deny|ask/);
+    expect(AA.overrideFinding(`${R} approve T-1 --by owner && ${R} fill`, wiredAt([owner('approve T-1', 'u-1')]).o)?.decision ?? 'none').not.toMatch(/deny|ask/);
+    expect(AA.overrideFinding(`${R} add "x" && ${R} resolve Q-1 --choice 1 --by owner`, wiredAt([owner('Q-1 yes', 'u-1')]).o)?.decision ?? 'none').not.toMatch(/deny|ask/);
+  });
+
+  it.each([
+    ['surface accept --by owner', 'yes, accept the surface'],
+    ['unlock --force --by owner', 'unlock it'],
+    ['helpers approve my-helper --by owner', 'helpers my-helper is fine'],
+    ['owner-log accept Q-1 --by owner', 'owner-log accept Q-1, they are mine'],
+  ])('r6 (item 3): %s keeps the dialog on an unrelated line, passes on a line naming it', (call, naming) => {
+    expect(AA.overrideFinding(`${R} ${call}`, wiredAt([owner('hvordan går det?', 'u-1')]).o)?.decision).toBe('ask');
+    expect(AA.overrideFinding(`${R} ${call}`, wiredAt([owner(naming, 'u-1')]).o)?.decision ?? 'none').not.toMatch(/deny|ask/);
+  });
+
+  it('r6 (item 4): decide --apply-recommended --ids Q-1 --by owner with no --owner-said passes on a line naming Q-1', () => {
+    expect(AA.overrideFinding(`${R} decide --apply-recommended --ids Q-1 --by owner`, wiredAt([owner('decide Q-1 as recommended', 'u-1')]).o)?.decision ?? 'none').not.toMatch(/deny|ask/);
+  });
+
+  it('r5: a read-only or plain neighbour leaves a lone answer call as it was', () => {
     // The same resolve alone, naming nothing protected: unchanged (no dialog).
     expect(AA.overrideFinding(`${R} resolve Q-9 --choice 1 --by owner`, wiredAt([owner('ok', 'u-1')]).o)?.decision ?? 'none').not.toMatch(/deny|ask/);
     // A read-only neighbor changes nothing: the line naming Q-1 passes.
