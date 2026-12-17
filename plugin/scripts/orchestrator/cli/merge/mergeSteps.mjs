@@ -489,7 +489,7 @@ export async function mergeSteps({
     if (!merged || merged === before || !require('./lib/batchMerge.js').mergeOfTip(inCopy, merged, trackTip))
       return {
         kind: 'fail',
-        r: { code: 1, out: `${m.out}\nNOT MERGED: the merge commit in the staging copy (${short(merged)}) is not the merge of ${short(trackTip)} (not its second parent, no squash of it); ${untouched}.` },
+        r: { code: 1, out: `${m.out}\nNOT MERGED: the merge commit in the staging copy (${short(merged)}) does not have ${short(trackTip)} as its second parent and is no squash of it; ${untouched}.` },
       };
     // Review 13.12 P2: uncommitted changes in the main tree on a file the fast-forward changes would make it fail after
     // the gate (minutes to hours): said now, before the gate, as merge --batch does.
