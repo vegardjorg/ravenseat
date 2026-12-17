@@ -932,12 +932,6 @@ const RECOMMEND_NEGATION = /\b(?:not|don'?t|doesn'?t|never|ikke|aldri)\b/i;
 /** AUD-B3-5 review r2: the label and what follows it ("Recommend: yes", "I recommend park", "Anbefaling: ja"). */
 const RECOMMEND_LABEL = /(?<![A-Za-z0-9])(?:recommend(?:ed|ation|s)?|anbefal(?:t|er|ing)?)(?![A-Za-z0-9])[ \t]*:?[ \t]*/gi;
 
-/**
- * AUD-B3-5 design A (r3): where an unquoted pick ends: a sentence end, "because" / "fordi" (the because-part never
- * counts), or a word that turns away from it ("park, not approve", "park or approve": only park binds).
- */
-const PICK_END = /[.;!?\n]|\b(?:because|fordi|not|don'?t|never|ikke|aldri|but|men|or|eller|except|unntatt)\b/i;
-
 /** AUD-B3-5 design A (r3): a double-quoted span blanked to spaces of the same length (the row keeps its indexes). */
 const blankQuoted = (row) => row.replace(/"[^"\n]*"|“[^”\n]*”/g, (m) => ' '.repeat(m.length));
 
@@ -945,8 +939,8 @@ const blankQuoted = (row) => row.replace(/"[^"\n]*"|“[^”\n]*”/g, (m) => ' 
  * AUD-B3-5 review M1 (r1-r3, design A): what the assistant recommended for an id: { words, whole }. On its own rows that
  * name the id, the label ("Recommend:" / "I recommend" / "Anbefaling:") counts only in the assistant's own words, never
  * inside a double-quoted span. Markdown bold/italic around and after the label is skipped ("**Recommend:** park"). The
- * pick is one quoted choice (`Recommend: "Vendor B"`, whole = "vendor b") or the words up to the first sentence end,
- * because/fordi or a turning word (PICK_END; whole = null). A row with a negation before the label binds nothing, and two
+ * pick is one quoted choice (`Recommend: "Vendor B"`, whole = "vendor b") or the first word after the label (whole =
+ * null; the because-part and any later word never count). A row with a negation before the label binds nothing, and two
  * different recommendations for the id bind nothing. null: no binding (the call then falls back to the normal path).
  */
 function recommendedFor(rows, id) {
@@ -960,7 +954,8 @@ function recommendedFor(rows, id) {
       // trimEnd: the label's trailing blanks may run into a blanked quote, which is the pick itself.
       const rest = row.slice(m.index + m[0].trimEnd().length).replace(/^[*_ \t]*:?[*_ \t]*/, '');
       const quoted = /^["“]([^"”\n]+)["”]/.exec(rest);
-      const raw = quoted ? quoted[1] : rest.split(PICK_END)[0];
+      // r4: an unquoted pick is the first word only ("Recommend: yes, no risk" binds yes, never no).
+      const raw = quoted ? quoted[1] : (/^[^\s,.;:!?()*]+/.exec(rest)?.[0] ?? '');
       const words = textWords(raw.replace(/[*_]+/g, ' ')).map((w) => w.toLowerCase()).filter((w) => w !== id);
       if (!words.length) continue;
       const whole = quoted ? words.join(' ') : null;
@@ -1126,30 +1121,9 @@ function holdTokens(text, callIdSet) {
 }
 
 /**
- * OWNER-YES-1 / PL-FINDING-194 (2): the id list around the id at t[i], as [first, last] token indexes. Ids joined by
- * and, og, or, eller form one list. A comma joins two ids only when a word join follows it ("T-1, and T-2") or when the
- * list ends at a stop mark or the end of the line ("wait with T-1, T-2 and T-3"); otherwise it splits them, so "skip
- * T-2, T-1 is fine" does not put T-1 under skip.
- */
-function idListAround(t, i) {
-  const joins = (k) => t[k].id || ID_JOIN.has(t[k].w);
-  let rs = i;
-  for (let k = i - 1; k >= 0 && joins(k); k -= 1) if (t[k].id) rs = k;
-  let re = i;
-  for (let k = i + 1; k < t.length && joins(k); k += 1) if (t[k].id) re = k;
-  if (re + 1 >= t.length || t[re + 1].stop) return [rs, re];
-  const commaSplits = (k) => t[k].w === ',' && !(k + 1 < t.length && t[k + 1].w !== ',' && ID_JOIN.has(t[k + 1].w));
-  let first = i;
-  for (let k = i - 1; k >= rs && !commaSplits(k); k -= 1) if (t[k].id) first = k;
-  let last = i;
-  for (let k = i + 1; k <= re && !commaSplits(k); k += 1) if (t[k].id) last = k;
-  return [first, last];
-}
-
-/**
  * OWNER-YES-1 (loose, review M1): true when the owner line holds one of the call's ids back. The window is the clause
- * around the id or its id list ("X-1, Y-1 and Z-1", idListAround): up to three words before it and two after it, cut at a
- * stop mark and at another id (the look-ahead for that id runs to the next stop mark). "yes but wait with X-1" holds X-1; "approve T-1, not T-2" and "approve T-1 now, wait on T-2" pass
+ * around the id or its id list ("X-1, Y-1 and Z-1"): up to three words before it and two after it, cut at a stop mark
+ * and at another id. "yes but wait with X-1" holds X-1; "approve T-1, not T-2" and "approve T-1 now, wait on T-2" pass
  * T-1 as they do today. A hold word after an id that leads into another id ("T-1 not T-2") belongs to that other id.
  */
 function lineHoldsBack(text, call) {
@@ -1157,15 +1131,18 @@ function lineHoldsBack(text, call) {
   const t = holdTokens(text, ids);
   for (let i = 0; i < t.length; i += 1) {
     if (!t[i].id) continue;
+    // The id list this id stands in: ids joined only by a comma, and, og, or, eller.
+    let first = i;
+    for (let k = i - 1; k >= 0 && (ID_JOIN.has(t[k].w) || t[k].id); k -= 1) if (t[k].id) first = k;
+    let last = i;
+    for (let k = i + 1; k < t.length && (ID_JOIN.has(t[k].w) || t[k].id); k += 1) if (t[k].id) last = k;
     if (!ids.has(t[i].id)) continue;
-    const [first, last] = idListAround(t, i);
     const before = [];
     for (let k = first - 1; k >= 0 && before.length < 3 && !t[k].stop && !t[k].id; k -= 1) before.push(t[k].w);
     if (before.some((w) => HOLD_BEFORE.has(w))) return true;
-    // PL-FINDING-194 (1): look ahead to the next stop mark or id, so "T-1 but not yet T-2" leads on to T-2.
     const after = [];
     let leadsOn = false;
-    for (let k = last + 1; k < t.length && !t[k].stop; k += 1) {
+    for (let k = last + 1; k < t.length && k <= last + 3 && !t[k].stop; k += 1) {
       if (t[k].id) { leadsOn = true; break; }
       after.push(t[k].w);
     }

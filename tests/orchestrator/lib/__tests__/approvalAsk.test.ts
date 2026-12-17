@@ -2540,10 +2540,16 @@ describe('AUD-B3-5: owner lines that answer the way the owner writes them', () =
         });
       });
 
-      it('3: the pick runs to the sentence end or because, never past it or past a turning word', () => {
+      it('3 (r4): an unquoted pick is the first word only; a quoted pick ends at its quote, never the because-part', () => {
         withDir((dir) => {
-          transcript(dir, [assistant('X-1: release? Recommend: ship later, because the gate is red.'), owner(L, 'u-1')]);
-          expect(AA.overrideFinding(said('resolve X-1 --answer "ship later"'), wired(dir))).toBeNull();
+          transcript(dir, [assistant('X-1: release? Recommend: yes, no risk'), owner(L, 'u-1')]);
+          expect(AA.overrideFinding(said('resolve X-1 --answer no'), wired(dir))?.decision).toBe('deny');
+          transcript(dir, [assistant('X-1: the export. Recommend: approve, park is too early'), owner(L, 'u-4')]);
+          expect(AA.overrideFinding(said('park X-1'), wired(dir))?.decision).toBe('deny');
+          transcript(dir, [assistant('X-1: leverandør. Anbefaling: "Vendor B", fordi Vendor A er dyrere.'), owner('som anbefalt', 'u-5')]);
+          const sa = (cmd: string) => `${R} ${cmd} --by owner --owner-said "som anbefalt"`;
+          expect(AA.overrideFinding(sa('resolve X-1 --answer "Vendor A"'), wired(dir))?.decision).toBe('deny');
+          expect(AA.overrideFinding(sa('resolve X-1 --answer "Vendor B"'), wired(dir))).toBeNull();
           transcript(dir, [assistant('X-1: the export. Recommend: park. Approve it next week.'), owner(L, 'u-2')]);
           expect(AA.overrideFinding(said('approve X-1'), wired(dir))?.decision).toBe('deny');
           transcript(dir, [assistant('X-1: the export. Recommend: park, not approve'), owner(L, 'u-3')]);
@@ -2704,13 +2710,13 @@ describe('OWNER-YES-1: approvals.assent loose and rigid', () => {
     expect(verdict('wait with T-1, T-2 and T-3', 'T-2')).toBe('deny');
     expect(verdict('T-1 can wait, approve T-2', 'T-1')).toBe('deny');
     expect(verdict('T-1 can wait, approve T-2', 'T-2')).toBe('pass');
-    // PL-FINDING-194 (1): the look-ahead runs to the next stop mark or id, not three words.
-    expect(verdict('approve T-1 but not yet T-2', 'T-1')).toBe('pass');
-    expect(verdict('approve T-1 but not yet T-2', 'T-2')).toBe('deny');
-    // PL-FINDING-194 (2): a comma alone does not join ids when the list runs on into words.
-    expect(verdict('skip T-2, T-1 is fine', 'T-1')).toBe('pass');
-    expect(verdict('skip T-2, T-1 is fine', 'T-2')).toBe('deny');
-    expect(verdict('skip T-2, and T-1 too', 'T-1')).toBe('deny');
+    // AUD-B3-5 r4: the comma join and the 3-word look-ahead stay (fail closed); these hold lines the owner wrote.
+    expect(verdict('yes, but wait with T-1, T-2 for now', 'T-2')).toBe('deny');
+    expect(verdict('yes, T-1 can wait until T-2 lands', 'T-1')).toBe('deny');
+    for (const id of ['T-2', 'T-3']) {
+      expect(verdict('wait with T-1, T-2 and T-3 for now', id), id).toBe('deny');
+      expect(verdict('skip T-1, T-2, T-3 please', id), id).toBe('deny');
+    }
   });
 
   it('the short forms pass: yes to both, yes all, ok to both, as recommended, som anbefalt på begge', () => {
