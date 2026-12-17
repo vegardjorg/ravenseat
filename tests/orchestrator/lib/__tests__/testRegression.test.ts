@@ -19,6 +19,19 @@ const require = createRequire(import.meta.url);
 const TR = require('../../../../plugin/scripts/orchestrator/lib/testRegression.js');
 
 const dirs: string[] = [];
+/** Can this machine make a file symlink (Windows needs developer mode or admin)? */
+const CAN_LINK = (() => {
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'rs-rg-ln-'));
+  try {
+    fs.writeFileSync(path.join(d, 't'), '');
+    fs.symlinkSync(path.join(d, 't'), path.join(d, 'l'), 'file');
+    return true;
+  } catch {
+    return false;
+  } finally {
+    fs.rmSync(d, { recursive: true, force: true });
+  }
+})();
 afterAll(() => {
   for (const d of dirs) fs.rmSync(d, { recursive: true, force: true });
 });
@@ -147,6 +160,17 @@ describe('receiveLines, packageSection, findingRow, needsReviewer', () => {
     const lines = TR.receiveLines('T-1', rec([{ path: 'a.test.ts', result: 'not-run', reason: 'the old file cannot load: x', failures: [], explained: false }]));
     expect(lines).toEqual(['INFO regression T-1: not run: a.test.ts (the old file cannot load: x).']);
   });
+
+  // KS-S35 (example-RV33 security L2): names and assertion lines come from output the track controls.
+  it('track-controlled failure text: escapes and control characters are dropped, markdown stays text in an inline code span', () => {
+    const out = [' FAIL  tests/x.test.ts > evil \u001b]8;;http://x.invalid\u0007[click](http://x.invalid)\u001b]8;;\u0007 <img src=x>', '→ expected `a` to be ‮b\u0007'].join('\n');
+    const failures = TR.failuresOf(out);
+    expect(failures).toHaveLength(1);
+    expect(failures[0].name).not.toMatch(/[\u0000-\u001f‮]/);
+    expect(failures[0].assertion).not.toMatch(/[\u0000-\u001f‮]/);
+    const section = TR.packageSection(rec([{ ...RED, failures }])).join('\n');
+    expect(section).toContain("  - `evil [click](http://x.invalid) <img src=x>: expected 'a' to be b`");
+  });
 });
 
 describe('check with a fake copy, git and runner', () => {
@@ -188,6 +212,34 @@ describe('check with a fake copy, git and runner', () => {
     expect(r.files[0].explained).toBe(true);
     expect(removed).toEqual(['copy-1']);
     expect(r.removed).toBe(true);
+  });
+
+  // KS-S35 (example-RV33 security L1): a test file that is a symlink in the copy is never written through.
+  it.skipIf(!CAN_LINK)('a symlinked test file in the copy is not run, and the link target is left alone', () => {
+    const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'rs-rg-'));
+    dirs.push(folder);
+    fs.mkdirSync(path.join(folder, 'tests'));
+    const outside = path.join(folder, 'outside.txt');
+    fs.writeFileSync(outside, 'keep\n');
+    fs.symlinkSync(outside, path.join(folder, 'tests', 'link.test.ts'), 'file');
+    const ran: string[] = [];
+    const r = TR.check({
+      root: '/repo',
+      base: '/copies',
+      mergeBase: 'mb1',
+      tip: 'tip1',
+      files: ['tests/link.test.ts'],
+      command: 'npx vitest run {files}',
+      copies: fakeCopies(folder, []),
+      git: () => ({ status: 0, stdout: 'overwritten\n' }),
+      run: (command: string) => {
+        ran.push(command);
+        return { status: 0, output: 'ok' };
+      },
+    });
+    expect(ran).toEqual([]);
+    expect(r.files[0]).toMatchObject({ result: 'not-run', reason: 'the file is a symlink in the delivered code' });
+    expect(fs.readFileSync(outside, 'utf8')).toBe('keep\n');
   });
 
   // The fixture repo: a track changes sum() to add one more and the test's expected value from 2 to 3 to match

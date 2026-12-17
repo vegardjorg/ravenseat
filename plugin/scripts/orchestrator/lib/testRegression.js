@@ -58,12 +58,23 @@ const LOAD_ERRORS = [
 /** Output that says the command itself could not start. */
 const NO_START = [/is not recognized as an internal or external command/i, /command not found/i];
 
-const stripAnsi = (s) => String(s ?? '').replace(/\u001b\[[0-9;]*[A-Za-z]/g, '');
+// KS-S35 (example-RV33 L2): the shared stripAnsi (lib/outputTrim.js) also drops OSC and other escape sequences, not only
+// colour codes. clip and norm stay here: contextGuard.js's clip keeps line breaks and its one-line shortLine is not
+// exported, and queueHelpers.js's norm is private (and strips "./"); neither matches what this module needs.
+const { stripAnsi } = require('./outputTrim.js');
+/** Control characters (C0 but tab, DEL, C1) and the bidi overrides: output of track-controlled code never carries them on. */
+const CONTROL = /[\u0000-\u0008\u000a-\u001f\u007f-\u009f‪-‮⁦-⁩]/g;
+/** One line of at most `n` characters, control characters folded to a space (KS-S35, example-RV33 security L2). */
 const clip = (s, n = 200) => {
-  const t = String(s ?? '').trim();
+  const t = String(s ?? '').replace(CONTROL, ' ').replace(/\s+/g, ' ').trim();
   return t.length > n ? `${t.slice(0, n - 1)}…` : t;
 };
 const norm = (p) => String(p ?? '').trim().replace(/\\/g, '/');
+/**
+ * A failing test's text inside 00-package.md: an inline code span, so markdown (links, images, headings, HTML) written by
+ * track-controlled output shows as text, never as markup (KS-S35, example-RV33 security L2). Backticks become '.
+ */
+const codeSpan = (s) => `\`${String(s ?? '').replace(/`/g, "'")}\``;
 
 /**
  * The modified test files from `git diff --name-status --no-renames <mergeBase>..<tip>`: `files` to run (status M, a
@@ -233,8 +244,15 @@ function check(o) {
         entry.reason = 'the gate budget ran out';
         continue;
       }
+      const dest = path.join(made.folder, ...p.split('/'));
+      // KS-S35 (example-RV33 security L1): a test file that is a symlink in the copy (git reports a changed link target
+      // as M) would be written through the link to wherever the track points it. Never follow it: not run.
+      if (isLink(dest)) {
+        entry.reason = 'the file is a symlink in the delivered code';
+        continue;
+      }
       try {
-        fs.writeFileSync(path.join(made.folder, ...p.split('/')), old.stdout);
+        fs.writeFileSync(dest, old.stdout);
       } catch (e) {
         entry.reason = `the base version could not be written in the copy (${e?.code ?? e?.message ?? e})`;
         continue;
@@ -259,6 +277,15 @@ function check(o) {
       const r = GC.removeCopy({ base, name: made.name, gitCwd: root });
       rec.removed = r.removed ? true : r.reason ?? 'not removed';
     }
+  }
+}
+
+/** Is `p` a symlink (or a junction)? False when it does not exist. */
+function isLink(p) {
+  try {
+    return fs.lstatSync(p).isSymbolicLink();
+  } catch {
+    return false; // error-ignored: no file there; writeFileSync then makes a plain one
   }
 }
 
@@ -318,7 +345,7 @@ function packageSection(rec) {
   ];
   for (const f of list) {
     out.push(`- \`${f.path}\`${f.explained ? ' (the report has a Test changes line)' : ' (no Test changes line in the report)'}`);
-    for (const x of f.failures.slice(0, 5)) out.push(`  - ${fname(x)}`);
+    for (const x of f.failures.slice(0, 5)) out.push(`  - ${codeSpan(fname(x))}`);
   }
   const green = (rec.files ?? []).filter((f) => f.result === 'green');
   if (green.length) out.push('', `Green on the delivered code (tidying): ${green.map((f) => `\`${f.path}\``).join(', ')}.`);

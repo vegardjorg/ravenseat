@@ -274,6 +274,28 @@ describe('ARCHIVE-RUN-1: resolved questions and their resolutions move to the ar
     expect(off.question.OLDQ).toBeDefined();
   });
 
+  // KS-S35 (cicd-RV57 gap L2): the two helpers on their own, not only through questionCandidates and archiveDone.
+  it('namedQuestions: waiting_on, merge_waiting_on and a block\'s registered of open tasks only; junk is skipped', () => {
+    const q: any = { tasks: [
+      task('W', { status: 'waiting', done: undefined, waiting_on: ['Q1'], merge_waiting_on: ['Q2'] }),
+      task('R', { status: 'running', done: undefined, blocks: [{ code: 'owner-question', registered: ['Q3'] }, null, 'x', { code: 'hung' }] }),
+      task('D', { waiting_on: ['QD'], blocks: [{ registered: ['QD2'] }] }),
+      task('C', { status: 'cancelled', merge_waiting_on: ['QC'] }),
+      null,
+      task('N', { status: 'review', done: undefined, waiting_on: 'Q4' }), // a single id, not in a list, counts too
+    ] };
+    expect([...QA.namedQuestions(q)].sort()).toEqual(['Q1', 'Q2', 'Q3', 'Q4']);
+    expect([...QA.namedQuestions({})]).toEqual([]);
+    expect([...QA.namedQuestions(null)]).toEqual([]);
+  });
+
+  it('archivedQuestionIds: the ids as strings, [] when the list is missing or not a list', () => {
+    expect(QA.archivedQuestionIds({ archived_questions: ['A', 7] })).toEqual(['A', '7']);
+    expect(QA.archivedQuestionIds({ archived_questions: 'A' })).toEqual([]);
+    expect(QA.archivedQuestionIds({})).toEqual([]);
+    expect(QA.archivedQuestionIds(null)).toEqual([]);
+  });
+
   it('an archive written as a plain task list (older files) still reads, with no questions', () => {
     fs.writeFileSync(QA.archiveFile(folder), QA.archiveText([task('X')]));
     expect(QA.load(folder).questions).toEqual({});

@@ -52,6 +52,11 @@
 // resolution follows on a pass after it is logged. The id stays in queue.resolved (the blockers read that list), and queue.archived_questions lists the moved ids. An
 // archived question an open task names again comes back on the next write (the archive keeps its copy). Readers:
 // withArchive and withArchivedQuestions put them back read-only (the queue's own copy wins).
+// Readers of queue.resolutions that see only the queue's copy (KS-S35, cicd-RV57 gap L1): cli/catalog.mjs (a question's
+// answer), lib/eventStatistics.js and lib/queueStatistics.js (owner actions and the question-to-answer median),
+// lib/taskHistory.js through cli/view.mjs (the board's history wraps it), lib/awaySummary.js (only answers since the
+// last session, newer than N days, so it loses nothing). An archived answer drops out of the first four until their
+// callers read withArchivedQuestions; that follow-up is proposed as its own task.
 //
 // THE CHANGELOG: lib/logic/edit.js already keeps only the last CHANGELOG_MAX (20) entries, which is the undo window, and
 // moves the rest to changelog-archive.jsonl; this pass does not touch it.

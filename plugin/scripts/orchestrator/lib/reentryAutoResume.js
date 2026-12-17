@@ -33,12 +33,14 @@ const KIND = 'auto-reentry-fix';
 const MAX_FILES = 8;
 const OWNER_CODES = new Set(['track-question', 'owner-question']);
 
-const openBlock = (o) => (Array.isArray(o?.blocks) ? o.blocks : []).find((b) => b && !b.to) ?? null;
+// KS-S35 (autonomi-RV2 gap L1): the shared open-block reader (logic/base.js openBlockOf) and key shape (autonomy.js
+// keyOf), not copies of them.
+const { openBlockOf: openBlock } = require('./logic/base.js');
 
 /** The once-key of one re-entry conflict: the branch tip the check saw (else the record time). */
 function keyOf(o) {
   const mc = o?.merge_conflict ?? {};
-  return `reentry-fix:${o?.id}:${mc.tip_sha ?? mc.at ?? 'unknown'}`;
+  return AU.keyOf(o?.id, mc.tip_sha ?? mc.at ?? 'unknown', 'reentry-fix');
 }
 
 /**
