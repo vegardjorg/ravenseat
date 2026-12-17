@@ -129,7 +129,10 @@ function place(p, setupFiles, include = null) {
     if (fixture) return { why: `named like a test but inside a fixture folder (${fixture}): data for tests, not a test` };
     // r1 #4: a test the runner never runs proves nothing, whatever its name.
     if (include === UNREADABLE) return { why: "the test config's include could not be read, so it is unknown whether this test runs" };
-    if (Array.isArray(include) && !include.some((re) => re.test(p))) return { why: "named like a test, but the test config's include does not run it" };
+    if (Array.isArray(include) && !include.some((re) => re.test(p))) {
+      if (include[PARTIAL]) return { why: "no literal include of the test config runs it and another include could not be read, so it is unknown whether this test runs" };
+      return { why: "named like a test, but the test config's include does not run it" };
+    }
     return { test: true };
   }
   if (folders.includes('__tests__')) return { why: 'a file under __tests__ that is not a test (a helper, fixture or snapshot)' };
@@ -214,6 +217,8 @@ const PINNED = ['-c', 'core.quotepath=off', '--literal-pathspecs'];
 
 /** The test config's include could not be read (r1 #4). */
 const UNREADABLE = Symbol('unreadable include');
+/** On an include list: some of the config's include lists could not be read, so a miss is unknown (AUD-B1-5). */
+const PARTIAL = Symbol('partly read include');
 /** The vitest config files, in the order vitest looks for them (a vite config only when there is no vitest one). */
 const CONFIG_NAMES = ['vitest.config.ts', 'vitest.config.mts', 'vitest.config.cts', 'vitest.config.js', 'vitest.config.mjs', 'vitest.config.cjs', 'vite.config.ts', 'vite.config.mts', 'vite.config.js', 'vite.config.mjs'];
 
@@ -271,14 +276,39 @@ function testConfig(text) {
     if (body.replace(/(['"`])[^'"`]*\1/g, '').replace(/\/\/[^\n]*/g, '').replace(/[\s,]/g, '') !== '') return UNREADABLE;
     return strings(body);
   };
-  const inc = listOf('include');
-  let include = inc;
-  if (Array.isArray(inc)) {
-    const res = inc.map(globRe);
-    include = res.some((r) => r == null) ? UNREADABLE : res;
-  }
   const setup = listOf('setupFiles');
-  return { include, setupFiles: Array.isArray(setup) ? setup : [] };
+  return { include: includeOf(src, strings), setupFiles: Array.isArray(setup) ? setup : [] };
+}
+
+/**
+ * AUD-B1-5 (8a): the include of a config with several `include:` keys (vitest projects: one list per project, some of
+ * them a variable built at load time). The union of the literal lists, marked PARTIAL when some list is not literal: a
+ * test that none of the literal lists runs is then unknown (fail closed), not "not run". UNREADABLE when no list is
+ * literal, when a glob is not readable, or when the config also has a coverage, typecheck or benchmark block (their
+ * include is not a test list, so the union would be wrong). One key: the old reading, unchanged. Pure.
+ */
+function includeOf(src, strings) {
+  const hits = [...src.matchAll(/\binclude\s*:/g)];
+  if (!hits.length) return null;
+  if (hits.length > 1 && /\b(?:coverage|typecheck|benchmark)\s*:/.test(src)) return UNREADABLE;
+  const globs = [];
+  let partial = false;
+  for (const h of hits) {
+    const m = /^\w+\s*:\s*(\[([^\]]*)\]|(['"`])([^'"`]*)\3)/.exec(src.slice(h.index));
+    // Only string literals and commas: anything else (a name, a spread, a call) cannot be followed.
+    const plain = m && (m[4] != null || m[2].replace(/(['"`])[^'"`]*\1/g, '').replace(/\/\/[^\n]*/g, '').replace(/[\s,]/g, '') === '');
+    if (!plain) {
+      if (hits.length === 1) return UNREADABLE;
+      partial = true;
+      continue;
+    }
+    globs.push(...(m[4] != null ? [m[4]] : strings(m[2])));
+  }
+  if (!globs.length && partial) return UNREADABLE;
+  const res = globs.map(globRe);
+  if (res.some((r) => r == null)) return UNREADABLE;
+  if (partial) res[PARTIAL] = true;
+  return res;
 }
 
 /** The test config at a commit (the first of CONFIG_NAMES git has there), or null when there is none. */
@@ -752,4 +782,5 @@ module.exports = {
   configBails,
   CONFIG_NAMES,
   UNREADABLE,
+  PARTIAL,
 };

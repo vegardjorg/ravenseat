@@ -39,6 +39,15 @@ describe('gatesForTask', () => {
     expect(p.rule).toMatch(/not known/);
   });
 
+  // AUD-B1-5 (17a): a migration file raises like a protected path (the batch path already gates it in full).
+  it('a K task whose diff has a migration file gets D+, with the rule named', () => {
+    const p = GC.gatesForTask({ class: 'K' }, ['src/a.ts', 'db/migrations/0001_x.sql'], { gates, protectedPaths: PROTECTED });
+    expect(p).toMatchObject({ asked: 'K', cls: 'D+', commands: BY['D+'] });
+    expect(p.rule).toBe('migration file db/migrations/0001_x.sql');
+    expect(GC.gatesForTask({ class: 'K' }, ['sql/up/1_a.sql'], { gates, protectedPaths: PROTECTED, migrations: { folder: 'sql/up' } }).cls).toBe('D+');
+    expect(GC.gatesForTask({ class: 'K' }, ['src/migrationsHelp.ts'], { gates, protectedPaths: PROTECTED }).cls).toBe('K');
+  });
+
   it('a raise with no D+ entry runs gates.quick', () => {
     const p = GC.gatesForTask({ class: 'K' }, ['package.json'], { gates: { quick: QUICK, byClass: { K: ['npm run lint'] } }, protectedPaths: PROTECTED });
     expect(p).toMatchObject({ cls: 'D+', commands: QUICK, from: 'gates.quick' });

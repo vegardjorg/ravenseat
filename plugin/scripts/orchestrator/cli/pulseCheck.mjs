@@ -453,20 +453,29 @@ function startItems(queue, scratch, state = {}) {
     const pass = L.baseFixPass(queue, usage, guard, { cursor: readCursor(), load, uncommitted });
     return pass ? [`START ${pass.line} Next: ${CLI} fill --scratchpad ${scratch}`] : [];
   }
-  const triage = triageState(queue, { uncommitted });
   const now = Date.now();
+  // AUD-B1-5 (13c): the slots first. With none free (read, not unknown) nothing can start, so the triage state and its
+  // git spawns (rev-list per candidate) are skipped; selectNext would give no task anyway, except a fix or unblock task
+  // (it may start past full slots, lib/logic/select.js take), so one waiting keeps the full path.
+  let slotsRead = false;
+  try {
+    const available = L.spaceUse(queue, { now }).available;
+    state.slotsFree = Math.max(0, load ? Math.min(available, L.loadSlotsFor(queue, load).newSlots) : available);
+    slotsRead = true;
+  } catch {
+    state.slotsFree = 0; // error-ignored: no slot reading, no JAMMED item
+  }
+  if (slotsRead && state.slotsFree === 0) {
+    const G = require('./lib/logic/guards.js');
+    if (!queue.tasks.some((o) => o.status === 'waiting' && (G.unblocks(o) || G.isFixTask(o)))) return [];
+  }
+  const triage = triageState(queue, { uncommitted });
   const startable = L.selectNext(queue, now, { uncommitted, load, skip: triage.skip }).map((v) => v.id);
   // A task waiting on a triage verdict: fill prints its step, unless the step was given recently (an agent may run).
   const slotted = new Set(L.selectNext(queue, now, { uncommitted, load }).map((v) => v.id));
   const triageDue = triage.list.filter((x) => !x.asked && slotted.has(x.id)).map((x) => x.id);
   state.startable = startable.length + triageDue.length;
   state.startIds = [...startable, ...triageDue]; // STALL-WAKE-1: the waiting tasks that could start, for the fingerprint
-  try {
-    const available = L.spaceUse(queue, { now }).available;
-    state.slotsFree = Math.max(0, load ? Math.min(available, L.loadSlotsFor(queue, load).newSlots) : available);
-  } catch {
-    state.slotsFree = 0; // error-ignored: no slot reading, no JAMMED item
-  }
   if (!startable.length && !triageDue.length) return [];
   const parts = [];
   if (startable.length) parts.push(`${startable.length} task(s) can start (${startable.join(', ')})`);

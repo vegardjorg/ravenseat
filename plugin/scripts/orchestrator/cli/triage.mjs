@@ -103,12 +103,18 @@ export function triageState(queue, { now = Date.now(), uncommitted = [] } = {}) 
  * TRIAGE-SKIP-1: records the code verdicts of a triageState (`state.code`) as ready by 'code', with the base head now,
  * and logs a triage event for each (by 'code', so the stats count them). Mutates the queue: call it under the lock,
  * inside the same edit as the triageState (fill). Returns the lines to print.
+ * AUD-B1-5 (13b): with `rows` (a list) the triage rows go there, not to the log: the caller logs them after its edit
+ * wrote the queue, so a later die in the same edit leaves no phantom row.
  */
-export function recordCodeVerdicts(queue, state, { now = new Date().toISOString() } = {}) {
+export function recordCodeVerdicts(queue, state, { now = new Date().toISOString(), rows = null } = {}) {
   if (!state?.code?.length) return [];
   const head = git(['rev-parse', BASE]);
   const ids = T.applyCodeVerdicts(queue, state.code, { head, now });
-  for (const id of ids) logEvent(ER.triageRow({ task: id, verdict: 'ready', by: 'code' }));
+  for (const id of ids) {
+    const row = ER.triageRow({ task: id, verdict: 'ready', by: 'code' });
+    if (Array.isArray(rows)) rows.push(row);
+    else logEvent(row);
+  }
   return ids.map((id) => `${id}: triage ready from code (${state.code.find((c) => c.id === id).note}); no triage agent.`);
 }
 
