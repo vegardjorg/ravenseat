@@ -254,13 +254,19 @@ function choiceLines(q) {
 
 /**
  * Finds the choice the owner picked: a number (1-based, "2") or the text of the choice (ignoring case). `q` is the
- * registered question.
- * @returns {{ choice: string|null, error: string|null }}
+ * registered question. FR-140 (owner 17.12): on a question with no choices, `1` or a yes word picks its recommendation
+ * (with `note`, one line saying so); any other pick, or no recommendation, keeps the error.
+ * @returns {{ choice: string|null, error: string|null, note?: string }}
  */
 function pickChoice(q, pick) {
   const list = Array.isArray(q?.choices) ? q.choices : [];
-  if (!list.length) return { choice: null, error: 'the question has no choices: answer with --answer "..."' };
   const s = String(pick ?? '').trim();
+  if (!list.length) {
+    const rec = typeof q?.recommendation === 'string' ? q.recommendation.trim() : '';
+    if (rec && NO_CHOICE_YES.has(s.toLowerCase()))
+      return { choice: rec, error: null, note: `the question has no choices: --choice ${s} recorded its recommendation` };
+    return { choice: null, error: 'the question has no choices: answer with --answer "..."' };
+  }
   const numbered = list.map((c, i) => `${i + 1}. ${c}`).join(', ');
   if (/^\d+$/.test(s)) {
     const n = Number(s);
@@ -272,6 +278,9 @@ function pickChoice(q, pick) {
     ? { choice: hit, error: null }
     : { choice: null, error: `unknown choice ${JSON.stringify(s)} (${numbered})` };
 }
+
+/** FR-140: the picks that take a no-choice question's recommendation (the owner's phone yes). */
+const NO_CHOICE_YES = new Set(['1', 'yes', 'y', 'ja', 'ok', 'recommended', 'as recommended']);
 
 /** The answer that is stored when the owner picks a choice: the choice's text, plus a free text note when one is given. */
 function choiceAnswer(choice, note = null) {
@@ -409,13 +418,18 @@ function resolve(queue, ids, { answer = null, choice = null, by = null, early = 
         );
     }
   let s = answer == null ? null : String(answer).trim();
+  let note = null;
   if (choice != null) {
     // A choice belongs to one question: picking "2" for several at once would be a guess.
     if (list.length !== 1) error.push('--choice takes exactly one question id');
     else {
       const p = pickChoice(queue.question?.[list[0]], choice);
       if (p.error) error.push(`${list[0]}: ${p.error}`);
-      else s = choiceAnswer(p.choice, s);
+      else {
+        // FR-140: a no-choice question's recommendation picked with --choice 1 or yes keeps one note line with it.
+        note = p.note ? `${list[0]}: ${p.note}` : null;
+        s = choiceAnswer(p.choice, s || (p.note ?? null));
+      }
     }
   } else if (answer != null && !s)
     error.push('the answer is empty: write the answer, or how the condition is fulfilled');
@@ -431,7 +445,7 @@ function resolve(queue, ids, { answer = null, choice = null, by = null, early = 
     if (s != null) resolutions[id].logged = OPERATIONAL_ID.test(id);
   }
   queue.resolutions = resolutions;
-  return { resolved: list, error: [], answer: s, unblocked: closeAnsweredBlocks(queue, { now }) };
+  return { resolved: list, error: [], answer: s, unblocked: closeAnsweredBlocks(queue, { now }), ...(note ? { note } : {}) };
 }
 
 /**

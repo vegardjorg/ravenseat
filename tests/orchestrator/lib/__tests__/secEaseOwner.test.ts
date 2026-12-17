@@ -11,6 +11,12 @@ import { describe, it, expect } from 'vitest';
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const AA = require('../../../../plugin/scripts/orchestrator/lib/approvalAsk.js');
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const QL = require('../../../../plugin/scripts/orchestrator/lib/logic/questions.js');
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const SV = require('../../../../plugin/scripts/orchestrator/lib/settingsView.js');
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const REG = require('../../../../plugin/scripts/orchestrator/lib/settingsRegistry.js');
 
 const R = 'raven' + 'seat';
 const WORK = { ask: false, queueWork: true, boardPort: 2000, ownerSpend: () => true };
@@ -101,5 +107,64 @@ describe('acceptance 3: decide --apply-recommended with literal --ids and add --
   it('add --by owner that grants a protected file keeps the grant rule (protectedGrantDialog on)', () => {
     const command = `${R} add --json '{"id":"Q-9","title":"x","owned_files":["queue.config.json"]}' --by owner`;
     expect(AA.overrideFinding(command, { ...WORK, ownerLine: () => LINE, protectedGrantDialog: 'on' })?.decision).toBe('ask');
+  });
+
+  it('approvals.ownerLine ask brings the add dialog back', () => {
+    const command = `${R} add --json '{"id":"Q-9","title":"x"}' --by owner`;
+    expect(AA.overrideFinding(command, { ...WORK, ownerLine: () => null, ownerLineMode: 'ask' })?.decision).toBe('ask');
+  });
+});
+
+describe('acceptance 4: settings set turning a guard down (lib/settingsView.js)', () => {
+  const row = REG.rowFor('secretScan.enabled');
+
+  it('needs --i-understand only with approvals.ask on (the owner chose to click every override)', () => {
+    expect(SV.weakenNeedsFlag({})).toBe(false);
+    expect(SV.weakenNeedsFlag(undefined)).toBe(false);
+    expect(SV.weakenNeedsFlag({ approvals: { ask: false } })).toBe(false);
+    expect(SV.weakenNeedsFlag({ approvals: { ask: true } })).toBe(true);
+  });
+
+  it('the warning is one line that names the key, the value and what it protects against', () => {
+    const line = SV.weakenWarningLine(row, 'off');
+    expect(line).not.toContain('\n');
+    expect(line).toMatch(/^WARNING: this weakens a guard \(secretScan\.enabled off\)/);
+    expect(line).toContain(String(row.protects).replace(/\s+/g, ' ').trim());
+    expect(line).not.toContain('--i-understand');
+  });
+});
+
+describe('FR-140: resolve --choice on a question with and without choices', () => {
+  const queue = () => ({
+    tasks: [],
+    question: {
+      'Q-N': { text: 'Go on?', choices: ['Yes', 'No'], recommendation: 'Yes' },
+      'Q-F': { text: 'Use plan B?', recommendation: 'Use plan B, it is smaller' },
+      'Q-X': { text: 'Free text only' },
+    },
+  });
+
+  it('a numbered question: --choice 2 records that choice, no note', () => {
+    const q = queue();
+    const r = QL.resolve(q, ['Q-N'], { choice: '2', by: 'owner' });
+    expect(r.error).toEqual([]);
+    expect(r.answer).toBe('No');
+    expect(r.note).toBeUndefined();
+  });
+
+  it.each(['1', 'yes', 'Yes', 'ja'])('a no-choice question: --choice %s records the recommendation with one note line', (pick) => {
+    const q = queue();
+    const r = QL.resolve(q, ['Q-F'], { choice: pick, by: 'owner' });
+    expect(r.error).toEqual([]);
+    expect(r.answer).toMatch(/^Use plan B, it is smaller \(note: the question has no choices: --choice /);
+    expect(r.note).toMatch(/^Q-F: the question has no choices/);
+    expect(String(r.note)).not.toContain('\n');
+    expect(q.resolutions['Q-F'].answer).toBe(r.answer);
+  });
+
+  it('a no-choice question: an --answer given with --choice 1 is the note; other picks and no recommendation still fail', () => {
+    expect(QL.resolve(queue(), ['Q-F'], { choice: '1', answer: 'go' }).answer).toBe('Use plan B, it is smaller (note: go)');
+    expect(QL.resolve(queue(), ['Q-F'], { choice: '2' }).error.join('\n')).toContain('answer with --answer');
+    expect(QL.resolve(queue(), ['Q-X'], { choice: '1' }).error.join('\n')).toContain('answer with --answer');
   });
 });

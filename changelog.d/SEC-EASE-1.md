@@ -1,0 +1,1 @@
+Changed: fewer stops on owner calls: add --by owner and decide --apply-recommended with a literal --ids list no longer ask, approvals.ownerLine log runs a call on an old owner line with a note, and resolve --choice 1 on a question with no choices records its recommendation.
