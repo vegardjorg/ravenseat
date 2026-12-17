@@ -451,12 +451,8 @@ export async function mergeChecks() {
     // "partial-auto" (a time log row, not an override); the task stays in review the same way. Off: the stop below.
     const AA = require('./lib/autoAgreed.js');
     const partialMode = o.delivered_partial ? AA.partialMode(CONFIG, o, { flag: a.includes('--allow-partial') }) : null;
-    if (partialMode === 'stop')
-      ownerStop(
-        id,
-        `STOP: ${id} is not merged. Its last receive was a PARTIAL delivery: unfinished, and no gates ran on it. Next: ${CLI} resume ${id} --reason context${L.openBlockOf(o)?.code === 'track-question' ? ' --answer "<text>"' : ''}, then ${CLI} receive ${id}. ` +
-          `On the owner's word only: ${CLI} merge ${id} --allow-partial (logged as "partial-overridden"). Nothing was done.`,
-      );
+    // FIXUSER-6: the text leads with the way that needs no owner dialog; --allow-partial is named last (lib/partialSplit.js).
+    if (partialMode === 'stop') ownerStop(id, require('./lib/partialSplit.js').partialStopText(id, { cli: CLI, task: o, config: CONFIG }));
     if (partialMode) {
       logTime(id, partialMode === 'auto' ? AA.PARTIAL_AUTO_EVENT : 'partial-overridden', `tip ${String(trackTip).slice(0, 12)}`);
       console.log(AA.partialLine(id, partialMode));

@@ -98,6 +98,17 @@ describe('the decide item', () => {
     expect(r.set.sort()).toEqual(['stop-GL-7-gate-red', 'stop-JAM-9-red-base']);
   });
 
+  // FIXUSER-6: --allow-partial asks the owner (an override flag); the card recommends the way that needs no dialog.
+  it('a PARTIAL stop recommends the resume to DONE (no dialog) and keeps --allow-partial as the other choice', () => {
+    const partial = 'STOP: P-1 is not merged. Its last receive was a PARTIAL delivery. On the owner\'s word only: ravenseat merge P-1 --allow-partial (logged).';
+    const q = AS.questionFile([AS.parseStop({ text: partial })])['stop-P-1-partial'];
+    expect(q.recommendation).toMatch(/to DONE/);
+    expect(q.context).toMatch(/no dialog/);
+    expect(q.choices).toEqual([q.recommendation, 'Override once: --allow-partial']);
+    const r = Q.setQuestion({}, { 'stop-P-1-partial': q }, '2026-12-07T03:00:00.000Z', { strict: true });
+    expect(r.error).toEqual([]);
+  });
+
   it('a long task id keeps a valid id of at most 40 characters that ends in the kind', () => {
     const id = AS.stopId('A-VERY-LONG-TASK-ID-THAT-GOES-ON-AND-ON-AND-ON', 'red-base');
     expect(id.length).toBeLessThanOrEqual(40);
