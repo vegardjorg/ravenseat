@@ -237,12 +237,12 @@ describe('PERM-12B: with approvals.ask off, decide under the queueRead allow rul
       fs.writeFileSync(transcript, '');
       const extra = { permission_mode: 'default', transcript_path: transcript };
       expect(decide(all, 'Write', { file_path: transcript, content: 'x' }, undefined, extra).decision).toBe('ask');
-      // The main session's shell redirect is already denied by the shell shape rule (lib/orchShellRule.js); a copy
-      // over the transcript reaches the owner record rule and asks.
+      // The main session's shell redirect is already denied by the shell shape rule (lib/orchShellRule.js); since
+      // FR-139 a copy over the transcript is denied earlier too, by the dialog guard (a cp is a dialog shape).
       expect(decide(all, 'Bash', { command: `echo x >> ${transcript}` }, undefined, extra).decision).toBe('deny');
       const copy = decide(all, 'Bash', { command: `cp forged.jsonl ${transcript}` }, undefined, extra);
-      expect(copy.decision, copy.reason).toBe('ask');
-      expect(copy.reason).toContain('PERM-12B');
+      expect(copy.decision, copy.reason).toBe('deny');
+      expect(copy.reason).toContain('file copy or move');
       expect(decide(all, 'Write', { file_path: path.join(dir, 'memory', 'MEMORY.md'), content: 'x' }, undefined, extra).decision).toBeNull();
     } finally {
       fs.rmSync(root, { recursive: true, force: true });

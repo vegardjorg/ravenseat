@@ -347,6 +347,8 @@ describe('queue.mjs show, state and pulse warn (against a temporary repo)', () =
       QUEUE_GIT: repo,
       QUEUE_TIME_LOG: path.join(folder, 'times.jsonl'),
       QUEUE_TRANSCRIPTS: path.join(folder, 'transcripts'),
+      // The stuck sweep rightly counts the agentless running task too (QUEUE-SWEEP-1); this test checks show's own warning.
+      QUEUE_STUCK_PIGGYBACK: 'off',
     };
     const run = (...args: string[]) => {
       const r = spawnSync(process.execPath, [path.join(ROOT, 'scripts', 'orchestrator', 'queue.mjs'), ...args], {

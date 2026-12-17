@@ -92,6 +92,17 @@ function processStartMs(pid) {
   }
 }
 
+/** Linux only: the pid is a zombie (state Z in /proc/<pid>/stat, field 3). Elsewhere or on a read error: false. */
+function isZombie(pid) {
+  if (process.platform !== 'linux') return false;
+  try {
+    const stat = fs.readFileSync(`/proc/${Number(pid)}/stat`, 'utf8');
+    return stat.slice(stat.lastIndexOf(')') + 2, stat.lastIndexOf(')') + 3) === 'Z';
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Is the holder that wrote { pid, started } still that process? See the header for the rule.
  * @param {{ pid: unknown, started?: string|number|null }} holder
@@ -99,8 +110,11 @@ function processStartMs(pid) {
  *   slackMs?: number }} [o]  injected for tests; the real ones when left out.
  * @returns {boolean}
  */
-function holderAlive({ pid, started } = {}, { isAlive = pidAlive, now = Date.now(), uptime = uptimeSec(), startTimeOf = processStartMs, slackMs = BOOT_SLACK_MS } = {}) {
+function holderAlive({ pid, started } = {}, { isAlive = pidAlive, now = Date.now(), uptime = uptimeSec(), startTimeOf = processStartMs, zombie = isZombie, slackMs = BOOT_SLACK_MS } = {}) {
   if (!isAlive(pid)) return false;
+  // A killed child its parent has not reaped yet still answers kill(pid, 0) on Linux; it runs nothing (CI red at ae5b9bc:
+  // run stop read a SIGKILLed runner as surviving while the test that spawned it was blocked in spawnSync).
+  if (zombie && zombie(Number(pid))) return false;
   const t = toMs(started);
   if (!Number.isFinite(t)) return true; // no start time: the pid is the only test
   const boot = bootTimeMs({ now, uptime });
@@ -126,4 +140,4 @@ function heartbeatStale({ pid, started, beat = null, now = Date.now(), maxAgeMs 
   return Number.isFinite(t) ? now - t > maxAgeMs : false;
 }
 
-module.exports = { BOOT_SLACK_MS, pidAlive, bootTimeMs, processStartMs, holderAlive, heartbeatStale };
+module.exports = { BOOT_SLACK_MS, pidAlive, bootTimeMs, processStartMs, isZombie, holderAlive, heartbeatStale };

@@ -438,8 +438,11 @@ describe('hook-push-guard.mjs: secret check and deploy commands', () => {
     expect(a?.decision).toBe('ask');
     expect(a?.reason).toMatch(/src\/config\.ts:1 \(aws-access-key\)/);
     expect(a?.reason).not.toContain(AWS);
-    // A queue agent never pushes the base branch through this path: no scan question for it.
-    expect(run(r.work, quiet, { agent_type: 'general-purpose', tool_input: { command: 'git push origin main' } })).toBeNull();
+    // A subagent never pushes the base branch: it is denied before the scan, so no scan question for it. A subagent
+    // sends agent_id with its agent_type (a main session started with --agent has only agent_type, and is asked as the main session).
+    const sub = run(r.work, quiet, { agent_type: 'general-purpose', agent_id: 'a1', tool_input: { command: 'git push origin main' } });
+    expect(sub?.decision).toBe('deny');
+    expect(sub?.reason).toContain('does not push baseBranch');
     // Switched off: no question.
     expect(run(r.work, { ...quiet, secretScan: { enabled: false } }, { tool_input: { command: 'git push origin main' } })).toBeNull();
   }, 30_000);

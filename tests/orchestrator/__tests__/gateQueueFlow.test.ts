@@ -284,14 +284,17 @@ describe('GQ-1: no single run freezes the queue', () => {
   it('a holder without progress for its stuckSec is named STUCK with its pid and command; nothing is stopped', async () => {
     // maxWaitMin 0: the 3 s budget from the wait's start ends the wait (the wait is outside the budget since U2).
     const p = project({ quick: [sleepGate(100)], extra: { gateQueue: { maxWaitMin: 0 } } });
-    holdForTest(p, 0, { stuckSec: 60, started: new Date(Date.now() - 30 * 60_000).toISOString() });
+    // `started` is this process's own start: a start 30 min back is before a fresh CI runner's boot (or this pid's own
+    // start), and AUD-B2-2's holderAlive then reads the test's pid as reused, so the slot looked free (CI red at
+    // ae5b9bc). stuckSec 1, so the holder is silent past it however young the test process is.
+    holdForTest(p, 0, { stuckSec: 1, started: new Date(Date.now() - Math.ceil(process.uptime() * 1000) - 2000).toISOString() });
     fs.writeFileSync(
       path.join(p.queueRoot, 'slot-0', 'progress.json'),
       JSON.stringify({ command: 'npx vitest run', commandAt: new Date(Date.now() - 25 * 60_000).toISOString(), outputAt: new Date(Date.now() - 21 * 60_000).toISOString() }),
     );
     const run = start(p, '--quick', '--timeout-sec', '3');
     const r = await run.done;
-    expect(r.out).toMatch(/STUCK: pid \d+ is alive but has had no output and no child CPU for 21 min, command: npx vitest run/);
+    expect(r.out).toMatch(/STUCK: pid \d+ is alive but has had no output and no child CPU for \d+ min, command: npx vitest run/);
     expect(r.out).toContain('nothing is stopped automatically');
     expect(fs.existsSync(holderFile(p))).toBe(true);
   }, 60_000);
