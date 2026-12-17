@@ -156,9 +156,27 @@ describe('Holds, blocks and the chain dimming', () => {
     const mark = fn(edit, 'markButtons');
     expect(mark).toMatch(/reviewHoldButtons\(k\)/);
     expect(mark).toMatch(/'aria-label': 'Review hold'/);
-    // The hold reason is the panel's On hold fact (waitText names k.parked.reason).
-    expect(panel).toMatch(/facts\('On hold', k\.parked \? waitText\(k\.parked\) : null\)/);
+    expect(mark).toMatch(/role: 'group', 'aria-label': 'Review hold'/);
+    expect(mark).toMatch(/role: 'group', 'aria-label': 'Select and combine'/);
     expect(fn(panel, 'actionsFor')).toMatch(/box\.append\(\.\.\.mark\)/);
+  });
+
+  it('a held review card renders its hold reason beside Take off hold (review), outside the closed Details fold', () => {
+    // Run reviewHoldButtons itself with a stub el, so the check is on what it renders, not on its source text.
+    type Node = { tag: string; props: Record<string, unknown> };
+    const stubEl = (tag: string, props: Record<string, unknown>): Node => ({ tag, props });
+    const make = new Function('el', 'action', `${fn(edit, 'reviewHoldButtons')}\nreturn reviewHoldButtons;`);
+    const reviewHoldButtons = make(stubEl, () => {}) as (k: unknown) => Node[] | null;
+    const held = reviewHoldButtons({ id: 'EX-1', status: 'review', parked: { reason: 'waiting on the vendor' } });
+    expect(held?.map((n) => n.props.text)).toEqual(['On hold: waiting on the vendor', 'Take off hold (review)']);
+    expect(held?.[0].tag).toBe('p');
+    // No reason: only the button, no empty line.
+    const bare = reviewHoldButtons({ id: 'EX-1', status: 'review', parked: {} });
+    expect(bare?.map((n) => n.props.text)).toEqual(['Take off hold (review)']);
+    expect(reviewHoldButtons({ id: 'EX-1', status: 'review' })?.map((n) => n.props.text)).toEqual([
+      'Put on hold (review)',
+    ]);
+    expect(reviewHoldButtons({ id: 'EX-1', status: 'queue', parked: { reason: 'x' } })).toBeNull();
   });
 
   it('a held card shows Unhold and a blocked card Clear block, only when the field exists', () => {
