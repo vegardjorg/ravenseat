@@ -1,0 +1,1 @@
+Changed: start --force and resume --force now go past a read overlap (another task changes a file this one only reads, or the other way round) and print one line naming it; an owned-file clash still stops them.
