@@ -237,7 +237,7 @@ const ELSEWHERE_DIRS: Record<string, string | [string, string[]]> = {
   '.ravenseat': 'the project tree', 'changelog.d': 'the project tree', diffs: ['a review package folder (lib/reviewIndex.js)', ['lib/reviewIndex.js']],
   failed: ['inside .journal (family journal)', ['lib/store/index.js']], fast: ['the gate queue in the temp folder', ['lib/gateQueue.js']],
   receive: ['the gate queue in the temp folder', ['lib/gateQueue.js']], waiting: ['the gate queue in the temp folder', ['lib/gateQueue.js']],
-  memory: ['the session transcript folder', ['lib/approvalAsk.js']],
+  memory: ['the session transcript folder', ['lib/approval/spend.js']],
 };
 
 /** Is `name`, seen in script `where`, excused by an ELSEWHERE table? */

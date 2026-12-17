@@ -1,0 +1,104 @@
+// =============================================================
+// approval/ownerSaid.js: the --owner-said and --reading flags (PERM-12B): their text, their split off a call,
+// and the owner line key and hash the spend records use. Pure.
+// Split out of lib/approvalAsk.js (SPLIT-APPROVAL-1), which re-exports the public names; no behaviour change.
+// =============================================================
+'use strict';
+
+const { builtIn } = require('./calls.js');
+
+/** A sha256 hex of a text (the names of the spent record). */
+const hashOf = (text) => require('node:crypto').createHash('sha256').update(String(text)).digest('hex');
+
+// OWNER-SAID (owner 10.12): an owner call may carry `--owner-said "<line>"`; the CLI takes it out of the arguments
+// (ownerSaidSplit), passes it in RAVENSEAT_OWNER_SAID and the change log keeps it (a record, never a proof). The guard's
+// one use: recordedOwnerAnswer.
+/** The flag, the environment variable that carries the line to the change log, and its length cap. */
+const OWNER_SAID_FLAG = '--owner-said';
+const OWNER_SAID_ENV = 'RAVENSEAT_OWNER_SAID';
+const OWNER_SAID_MAX = 500;
+
+/** A chat line folded the way the guard compares it: control characters as spaces, whitespace folded, trimmed; no cap. */
+function ownerLineKey(value) {
+  return String(value ?? '')
+    .replace(/[\u0000-\u001f\u007f]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/** The chat line as stored: control characters as spaces, whitespace folded, cut to OWNER_SAID_MAX; '' when empty. */
+function ownerSaidText(value) {
+  const t = ownerLineKey(value);
+  return t.length > OWNER_SAID_MAX ? `${t.slice(0, OWNER_SAID_MAX - 1)}…` : t;
+}
+
+/**
+ * OWNER-LINE-LLM-1: the orchestrator's reading of a plain-language owner line ("Q-1: yes because 'go ahead'"). It rides
+ * with --owner-said, never reaches the command, and goes into the change log next to the line (ownerSaidSplit).
+ */
+const READING_FLAG = '--reading';
+const READING_MAX = 200;
+
+/**
+ * The arguments without `--owner-said` and `--reading`, the last non-empty line given (raw) and the last non-empty
+ * reading, or null for each; a valueless flag is dropped.
+ */
+function splitSaid(argv) {
+  const args = [];
+  let raw = null;
+  let reading = null;
+  const list = Array.isArray(argv) ? argv : [];
+  for (let i = 0; i < list.length; i += 1) {
+    const x = String(list[i]);
+    const flag = [OWNER_SAID_FLAG, READING_FLAG].find((f) => x === f || x.startsWith(`${f}=`));
+    if (!flag) {
+      args.push(list[i]);
+      continue;
+    }
+    let v = null;
+    if (x !== flag) v = x.slice(flag.length + 1);
+    else {
+      const next = list[i + 1];
+      if (next == null || String(next).startsWith('--')) continue;
+      v = next;
+      i += 1;
+    }
+    if (!ownerLineKey(v)) continue;
+    if (flag === OWNER_SAID_FLAG) raw = String(v);
+    else reading = String(v);
+  }
+  return { args, raw, reading };
+}
+
+/** OWNER-LINE-LLM-1: the call's readable --reading (raw), or null (none, empty, or known only at run time). */
+function readingOf(call) {
+  const { reading } = splitSaid((call.args ?? []).map(String));
+  return reading != null && !builtIn(call, reading) ? reading : null;
+}
+
+/**
+ * Takes `--owner-said` and `--reading` out of argv: { args, said } (the last line, stored form). OWNER-LINE-LLM-1: with
+ * a reading, said is `<line> [read as: <reading>]` within OWNER_SAID_MAX, so the change log keeps how the line was read.
+ */
+function ownerSaidSplit(argv) {
+  const { args, raw, reading } = splitSaid(argv);
+  if (raw == null) return { args, said: null };
+  if (reading == null) return { args, said: ownerSaidText(raw) };
+  const r = ownerLineKey(reading);
+  const part = ` [read as: ${r.length > READING_MAX ? `${r.slice(0, READING_MAX - 1)}…` : r}]`;
+  const line = ownerLineKey(raw);
+  const room = OWNER_SAID_MAX - part.length;
+  return { args, said: `${line.length > room ? `${line.slice(0, room - 1)}…` : line}${part}` };
+}
+
+module.exports = {
+  hashOf,
+  OWNER_SAID_FLAG,
+  OWNER_SAID_ENV,
+  OWNER_SAID_MAX,
+  ownerLineKey,
+  ownerSaidText,
+  splitSaid,
+  readingOf,
+  ownerSaidSplit,
+};

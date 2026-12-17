@@ -19,6 +19,22 @@ const SOURCES = Object.freeze([
   'plugin/scripts/orchestrator/hook-owner-first.mjs',
   'plugin/scripts/orchestrator/hook-prompt-shape.mjs',
   'plugin/scripts/orchestrator/lib/approvalAsk.js',
+  // SPLIT-APPROVAL-1: approvalAsk.js only re-exports; its code (and every deny site) lives in lib/approval/*.js.
+  'plugin/scripts/orchestrator/lib/approval/calls.js',
+  'plugin/scripts/orchestrator/lib/approval/ownerSaid.js',
+  'plugin/scripts/orchestrator/lib/approval/setup.js',
+  'plugin/scripts/orchestrator/lib/approval/awayBridge.js',
+  'plugin/scripts/orchestrator/lib/approval/ownerLine.js',
+  'plugin/scripts/orchestrator/lib/approval/assent.js',
+  'plugin/scripts/orchestrator/lib/approval/grants.js',
+  'plugin/scripts/orchestrator/lib/approval/ownerCall.js',
+  'plugin/scripts/orchestrator/lib/approval/transcript.js',
+  'plugin/scripts/orchestrator/lib/approval/lineNotes.js',
+  'plugin/scripts/orchestrator/lib/approval/spend.js',
+  'plugin/scripts/orchestrator/lib/approval/findings.js',
+  'plugin/scripts/orchestrator/lib/approval/controlWrites.js',
+  'plugin/scripts/orchestrator/lib/approval/shellWrites.js',
+  'plugin/scripts/orchestrator/lib/approval/bangLine.js',
 ]);
 
 /**
@@ -37,7 +53,7 @@ const REFUSALS = Object.freeze([
   },
   {
     key: 'owner-line-old',
-    file: 'plugin/scripts/orchestrator/lib/approvalAsk.js',
+    file: 'plugin/scripts/orchestrator/lib/approval/findings.js',
     why: "a --by owner call whose newest owner chat line is over 30 minutes old: an old line never approves a later step; the reason says to ask the owner in chat",
     aim: 'owner',
     irreversible: false,
@@ -66,21 +82,21 @@ const REFUSALS = Object.freeze([
   },
   {
     key: 'permission-mode',
-    file: 'plugin/scripts/orchestrator/lib/approvalAsk.js',
+    file: 'plugin/scripts/orchestrator/lib/approval/awayBridge.js',
     why: 'an approval ask in dontAsk or bypassPermissions, where no one sees the dialog: the reason says how the owner runs it',
     aim: 'dialog',
     irreversible: false,
   },
   {
     key: 'away-queued',
-    file: 'plugin/scripts/orchestrator/lib/approvalAsk.js',
+    file: 'plugin/scripts/orchestrator/lib/approval/awayBridge.js',
     why: 'an approval ask while the owner is away: queued for the owner as ask-<n>; the reason says to go on with other work',
     aim: 'dialog',
     irreversible: false,
   },
   {
     key: 'time-budget',
-    file: 'plugin/scripts/orchestrator/lib/approvalAsk.js',
+    file: 'plugin/scripts/orchestrator/lib/approval/findings.js',
     why: 'the push guard ran out of time on a line that is not critical-shaped: nothing ran, the reason says to run it again',
     aim: 'dialog',
     irreversible: false,
