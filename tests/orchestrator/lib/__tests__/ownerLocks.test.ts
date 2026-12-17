@@ -538,6 +538,20 @@ describe('PHONE-PATH-1 (3): grants and decide --apply pass on a chat line that n
     }
   });
 
+  // B8-5 (r7 tests review L2): each other-ids flag on its own, in both orders and both forms, takes the file shortcut away.
+  it.each([[['--seen', '1']], [['--seen=1']], [['--ids', 'Q-3']], [['--ids=Q-3']], [['--apply-recommended']]])(
+    'applyFileIds: %j beside a bound --apply file gives null',
+    (extra) => {
+      const bytes = Buffer.from(JSON.stringify([{ id: 'Q-1', answer: '1' }]));
+      const digest = OB.boundEntries(bytes, undefined).digest;
+      const read = () => bytes;
+      const base = ['--apply', 'answers.json', '--digest', digest];
+      expect(AA.applyFileIds({ name: 'decide', args: base }, { read })).toEqual(['q-1']);
+      expect(AA.applyFileIds({ name: 'decide', args: [...base, ...extra] }, { read })).toBeNull();
+      expect(AA.applyFileIds({ name: 'decide', args: [...extra, ...base] }, { read })).toBeNull();
+    },
+  );
+
   it('r4 (security M1): a line "yes Q-1" and a bound file answering Q-1..Q-6 keeps the one dialog', () => {
     const dir = mkdtempSync(join(tmpdir(), 'phone-path-bulk-'));
     try {
@@ -616,6 +630,16 @@ describe('LOCK-GUARD-1 r4: FILE GRANT resolve, unverified --owner-said, the reda
     'show --file x.json',
     '--reading x question Q-9 --text y --action "1=T-1:plugin/hooks/hooks.json"',
     '--weird question Q-9',
+    // B8-5 (r7 tests review): plan and catalog subcommands not in SAME_LINE_SAFE_SUBS, the bare command, and the
+    // --file=x form beside an answer call, also on an allowlisted word.
+    'plan accept PL-1',
+    'plan set x',
+    'plan',
+    'catalog add x',
+    'catalog accept DEC-1',
+    'show --file=x.json',
+    'resolve --file=x.json',
+    'fill --file x',
   ])('r7: neighbour %s keeps the dialog, before and after the answer call', (n) => {
     for (const line of both(n)) expect(AA.overrideFinding(line, wiredAt([owner(NAMING, 'u-1')]).o)?.decision, line).toBe('ask');
   });
@@ -639,11 +663,32 @@ describe('LOCK-GUARD-1 r4: FILE GRANT resolve, unverified --owner-said, the reda
     ['owner-log accept Q-1 --by owner', 'owner-log accept Q-1, they are mine'],
   ])('r6/r7 (item 3, H2): %s passes only on the owner line naming it, never on --reading or a made-up line', (call, naming) => {
     expect(AA.overrideFinding(`${R} ${call}`, wiredAt([owner('hvordan går det?', 'u-1')]).o)?.decision).toBe('ask');
-    expect(AA.overrideFinding(`${R} ${call} --reading "x"`, wiredAt([owner('hvordan går det?', 'u-1')]).o)?.decision).toBe('ask');
+    // B8-5 (r7 L1): a reading that covers the call (as the surface accept test above), so only the trust rule asks.
+    const covering = `${call.replace(/ --by owner$/, '')}: yes because 'hvordan går det?'`;
+    expect(AA.overrideFinding(`${R} ${call} --reading "${covering}"`, wiredAt([owner('hvordan går det?', 'u-1')]).o)?.decision).toBe('ask');
     expect(AA.overrideFinding(`${R} ${call} --owner-said "${naming}"`, wiredAt([owner('hvordan går det?', 'u-1')]).o)?.decision).toBe('ask');
     expect(AA.overrideFinding(`${R} ${call}`, wiredAt([owner(naming, 'u-1')]).o)?.decision ?? 'none').not.toMatch(/deny|ask/);
     // No owner line at all: as before (the guard sends no deny).
     expect(AA.overrideFinding(`${R} ${call}`, wiredAt([assistant('x')]).o)?.decision).not.toBe('deny');
+  });
+
+  // B8-5 (LOCK-GUARD-1 r7 M1): queueCall skips a node option's value, so a queue call behind `node --title x` or a
+  // preload is still read as a neighbour and keeps the dialog.
+  it.each([
+    'node --title x plugin/scripts/orchestrator/queue.mjs question --file q.json',
+    'node -r ./pre.cjs plugin/scripts/orchestrator/queue.mjs question --file q.json',
+    'node --title=x plugin/scripts/orchestrator/queue.mjs question --file q.json',
+  ])('r7 M1: %s beside the answer call keeps the dialog', (n) => {
+    for (const line of [`${n} && ${ANSWER}`, `${ANSWER} && ${n}`]) expect(AA.overrideFinding(line, wiredAt([owner(NAMING, 'u-1')]).o)?.decision, line).toBe('ask');
+  });
+
+  it('r7 M1: queueCall reads the script after a node option and its value', () => {
+    const SC = require('../../../../plugin/scripts/orchestrator/lib/shellCommands.js');
+    const words = (s: string) => s.split(' ');
+    expect(SC.queueCall(words('node --title x plugin/scripts/orchestrator/queue.mjs question --file q.json'), 0)).toEqual({ name: 'question', args: ['--file', 'q.json'] });
+    expect(SC.queueCall(words('node --require ./pre.cjs plugin/scripts/orchestrator/queue.mjs show'), 0)).toEqual({ name: 'show', args: [] });
+    expect(SC.queueCall(words('node --no-warnings plugin/scripts/orchestrator/queue.mjs show'), 0)).toEqual({ name: 'show', args: [] });
+    expect(SC.queueCall(words('node --check plugin/scripts/orchestrator/queue.mjs'), 0)).toBeNull();
   });
 
   it('r6 (item 4): decide --apply-recommended --ids Q-1 --by owner with no --owner-said passes on a line naming Q-1', () => {
@@ -697,6 +742,19 @@ describe('PHONE-PATH-1 (5): a leading "!" owner message is the owner\'s own comm
     expect(clean(AA.overrideFinding(`${call} --owner-said "${line}"`, opts(line)))).toBe(true);
   });
 
+  // FR-138 (17.12): a "!" line with a dotted task id is the owner's newest line, with and without --owner-said.
+  it('a "!" line with a dotted id passes the call it names', () => {
+    const line = `!${R} resolve LOCK-GUARD-1.plateau1 --choice 1`;
+    const call = `${R} resolve LOCK-GUARD-1.plateau1 --choice 1 --by owner`;
+    expect(clean(AA.overrideFinding(`${call} --owner-said "${line}"`, opts(line)))).toBe(true);
+    // Read from the transcript: the "!" message is the newest owner line and matches (no fallback note).
+    matched(`${call} --owner-said "${line}"`, wired([owner(line, 'u-1')]));
+    // With no --owner-said the guard takes that line itself (its note names the line) and the call runs.
+    AA.takeOwnerLineNotes();
+    expect(AA.overrideFinding(call, wired([owner(line, 'u-1')]))?.decision ?? 'none').not.toMatch(/deny|ask/);
+    expect(AA.takeOwnerLineNotes().join(' ')).toContain('LOCK-GUARD-1.plateau1');
+  });
+
   it('a "!" line passes only the command it names; another command on it runs with a note (LOCK-GUARD-1)', () => {
     const line = `!${R} resolve Q-1 --choice 1`;
     AA.takeOwnerLineNotes();
@@ -709,6 +767,15 @@ describe('PREPUSH-CLEAN-1 (3): small dialog leaks', () => {
   it('hasChatPath: decide --apply-recommended without --by owner keeps the chat path in dontAsk mode', () => {
     const f = { decision: 'ask', approval: true, rule: 'override-owner-command', reason: `x. ${AA.CHAT_PATH_MARK ?? 'Chat path:'} the owner's next chat line ...` };
     expect(AA.forMode(f, 'dontAsk')?.reason).toContain('Ask the owner in chat');
+  });
+
+  // B8-5 (LOCK-GUARD-1 r6 review): the same through the guard itself, not a hand-made finding.
+  it('hasChatPath through overrideFinding: a real decide --apply-recommended without --by, refused in dontAsk with the chat path', () => {
+    const f = AA.overrideFinding(`${R} decide --apply-recommended --ids Q-1`, opts(null));
+    expect(f?.decision).toBe('ask');
+    const denied = AA.forMode(f, 'dontAsk');
+    expect(denied?.decision).toBe('deny');
+    expect(denied?.reason).toContain('Ask the owner in chat');
   });
 
   it("singleQuotedLiteral: a '$5' line repeated inside the single-quoted --reading stays literal", () => {
