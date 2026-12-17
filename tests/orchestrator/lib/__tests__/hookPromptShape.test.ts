@@ -103,6 +103,28 @@ describe('promptShapeDeny: DIALOG-SHAPE-2 (kill, redirect, PowerShell, the hidde
     expect(promptShapeDeny(bash('git status > /dev/null 2>&1'), opts())).toBeNull();
     expect(promptShapeDeny(ps('git status 2>&1 > $null'), opts())).toBeNull();
   });
+  // FR-139 (owner 17.12): a Bash `cp <tool-results file> <scratchpad file>` in the main session raised a command dialog.
+  it.each([
+    'cp /c/Users/x/tool-results/a.txt /c/Users/x/scratchpad/a.txt',
+    'mv old.md new.md',
+    'git status && cp a b',
+    'cp -r dir1 dir2',
+  ])('a Bash file copy or move %j is denied with the Read and Write hint, for agents too', (command) => {
+    for (const p of [bash(command), bash(command, 'agent-1')]) {
+      const d = promptShapeDeny(p, opts());
+      expect(d?.rule).toBe('file-copy-or-move');
+      expect(d?.reason).toContain('use Read and Write, or pass the original path to the agent');
+    }
+  });
+  it('FR-139: git mv, a cp or mv inside quotes or a word, and the PowerShell tool are no copy-or-move deny', () => {
+    for (const c of ['git mv a b', 'git grep -n "cp a b"', "echo 'mv x y'", 'npm run cpu-check', 'ls mvn']) expect(promptShapeDeny(bash(c), opts())).toBeNull();
+    expect(promptShapeDeny(ps('cp a b'), opts())).toBeNull();
+  });
+  it('FR-139 fix round 1: cp or mv after ; && or a newline inside double quotes is text, no deny; bare ones still are', () => {
+    for (const c of ['git commit -m "a; mv x y" -- a.js', 'echo "a && cp b c"', 'git commit -m "first line\ncp is mentioned here" -- a.js'])
+      expect(promptShapeDeny(bash(c), opts()), c).toBeNull();
+    for (const c of ['cp a b', 'x; mv a b']) expect(promptShapeDeny(bash(c), opts())?.rule, c).toBe('file-copy-or-move');
+  });
   it('every shape deny ends with the one line that names the default and the hidden switch', () => {
     for (const p of [bash('echo $(date)'), bash('kill 4242'), ps('echo x >> file')]) {
       const lines = String(promptShapeDeny(p, opts())?.reason).split('\n');

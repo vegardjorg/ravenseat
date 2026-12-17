@@ -217,6 +217,33 @@ describe('the fix round after a red gate (test round 2: M11, M12)', () => {
     expect(p.run(['resume', 'A', '--reason', 'fix']).code).toBe(0);
     expect(fs.readFileSync(path.join(p.scratch, 'prompt-A-r1.md'), 'utf8')).toContain('Fix the review findings');
   });
+  // CI-d9312cb fix round 1 (M2): a findings file is machine output only when every cause of the round is done_when
+  // (cli/run.mjs findingsFromMachine, .every): a mixed cause keeps the review-findings text, and so does a findings
+  // file with no --from (FR-134). Each case is a first round on a task whose quick gates were red at receive.
+  const redGateBrief = (from: string | null) => {
+    const p = project([
+      task('A', { status: 'review', branch: 'queue/A', started: new Date().toISOString(), gate_check: { ok: false, exit: 3, file: path.join(os.tmpdir(), 'fake-gone-gate.md') } }),
+    ]);
+    p.branch('A');
+    const findings = path.join(p.scratch, 'gate-tail.md');
+    fs.mkdirSync(p.scratch, { recursive: true });
+    fs.writeFileSync(findings, 'the gate says no\n');
+    const r = p.run(['resume', 'A', '--reason', 'fix', '--findings-file', findings, ...(from ? ['--from', from] : [])]);
+    expect(r.code, r.error).toBe(0);
+    return fs.readFileSync(path.join(p.scratch, 'prompt-A-r1.md'), 'utf8');
+  };
+  it('M2: --from done_when alone: the red gate is the work, no review findings', () => {
+    const brief = redGateBrief('done_when');
+    expect(brief).toContain('quick gates are RED');
+    expect(brief).not.toContain('Fix the review findings');
+    expect(brief).toContain('There are no review findings for this round');
+  });
+  it('M2: --from done_when plus a reviewer keeps "Fix the review findings" (fails if the rule were .some)', () => {
+    expect(redGateBrief('done_when,reviewer-security')).toContain('Fix the review findings');
+  });
+  it('M2: --findings-file without --from keeps the review-findings text (FR-134)', () => {
+    expect(redGateBrief(null)).toContain('Fix the review findings');
+  });
   it('resume warns about a merge left open in the main tree (M13)', () => {
     const p = project([task('A', { status: 'review', branch: 'queue/A', started: new Date().toISOString() })]);
     p.branch('A');

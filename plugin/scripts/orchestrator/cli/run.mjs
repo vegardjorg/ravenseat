@@ -1359,6 +1359,10 @@ export function cmdResume() {
     // Only that case: a second receive or a reviewer's findings (--from) is a real next round, and the cap must see it.
     val('--round') == null && !fromList.length && last?.reason === reason && (reason === 'context' || last.from?.includes('done_when')) && found.report?.round !== last.round &&
     (o.attempts ?? []).some((x) => x.state === 'reserved' && x.round === last.round);
+  // The round's findings file is only a machine check's output (receive's red gate or done command, --from done_when),
+  // not review findings: the brief then says the check is the work (resume.js fixWorkLines).
+  const roundCauses = fromList.length ? fromList : again ? (Array.isArray(last?.from) ? last.from : []) : [];
+  const findingsFromMachine = roundCauses.length > 0 && roundCauses.every((x) => x === 'done_when');
   // A fix round that continued the agent (mode continue) writes no prompt file, so the next free round also counts the
   // rounds in `resumed`: a later new agent never reuses a continued round's number.
   const recorded = Math.max(0, ...(o.resumed ?? []).map((r) => Number(r?.round)).filter(Number.isFinite));
@@ -1615,7 +1619,7 @@ export function cmdResume() {
     now: Date.now(),
   });
   if (mode.mode === 'continue') {
-    const work = L.fixWorkLines({ o, reviewFiles, findingsFile: roundFindings, doneCheck, gateCheck, base: BASE, branch });
+    const work = L.fixWorkLines({ o, reviewFiles, findingsFile: roundFindings, findingsFromMachine, doneCheck, gateCheck, base: BASE, branch });
     if (reentry?.state === 'synced') work.unshift(`${reentry.lines[0]} Your worktree moved with it; build on it.`, '');
     if (reason === 'fix') work.push('', ...require('./lib/logic/foldWire.js').fixRideLines(read().tasks.find((y) => y.id === id) ?? o, CONFIG));
     if (briefAnswer) work.unshift(`**The owner answers the track's question:** ${briefAnswer}`, '');
@@ -1721,6 +1725,7 @@ export function cmdResume() {
       reviewFolder: packageToRead,
       reviewFiles,
       findingsFile: roundFindings,
+      findingsFromMachine,
       original,
       doneCheck,
       gateCheck,

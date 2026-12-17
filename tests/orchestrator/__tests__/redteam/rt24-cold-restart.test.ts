@@ -278,14 +278,17 @@ describe('RT-24: the orchestrator dies cold in the middle, and a new one finishe
   }, SCENARIO_MS);
 
   it('the orchestrator dies in the middle of receive, after the agent delivered: a new one receives and merges once', async () => {
-    // A gate that holds while the hold file exists, so receive can be killed in the middle of it.
+    // A gate that holds while the hold file exists, so receive can be killed in the middle of it. FIXUSER-4 (4d547c13a)
+    // runs receive's recording gate in a detached worker that outlives its caller on purpose (on POSIX the group kill
+    // does not reach it), so the gate ends green once the hold file is gone: that worker then finishes instead of
+    // holding its slot until the fixture cap.
     const dir = tmp('rt24-gate-');
     const hold = path.join(dir, 'hold');
     const started = path.join(dir, 'started');
     const gate = path.join(dir, 'gate.cjs');
     fs.writeFileSync(
       gate,
-      `const fs = require('fs');\nif (fs.existsSync(${JSON.stringify(hold)})) { fs.writeFileSync(${JSON.stringify(started)}, 'x'); setInterval(() => {}, 1000); setTimeout(() => process.exit(1), ${FIXTURE_CAP_MS}); }\n`,
+      `const fs = require('fs');\nconst hold = ${JSON.stringify(hold)};\nif (fs.existsSync(hold)) { fs.writeFileSync(${JSON.stringify(started)}, 'x'); setInterval(() => { if (!fs.existsSync(hold)) process.exit(0); }, 200); setTimeout(() => process.exit(1), ${FIXTURE_CAP_MS}); }\n`,
     );
     const p = lab({ gates: [`node "${gate}"`] });
     const before = snapshot(p.repo, p.folder);

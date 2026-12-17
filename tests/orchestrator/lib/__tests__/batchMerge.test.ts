@@ -263,7 +263,7 @@ describe('merge --batch: one gate run for N merges (red first)', { concurrent: t
     p.track('A', { 'a.txt': 'A\n' });
     p.track('B', { 'b.txt': 'B\n' });
     p.track('C', { 'c.txt': 'C\n' });
-    const r = await p.run('merge', '--batch', 'A', 'B', 'C', '--without-fill');
+    const r = await p.run('merge', '--batch', 'A', 'B', 'C');
     expect(r.out).toContain('BATCH DONE: 3 task(s)');
     expect(r.code).toBe(0);
     const ran = p.ranSteps();
@@ -299,7 +299,7 @@ describe('merge --batch: one gate run for N merges (red first)', { concurrent: t
     p.track('B', { 'b.txt': 'B\n' });
     (p.tasks.find((t) => t.id === 'A') as Task).issue = { repo: 'acme/tool', number: 12 };
     p.writeQueue();
-    expect((await p.run('merge', '--batch', '--without-fill')).code).toBe(0);
+    expect((await p.run('merge', '--batch')).code).toBe(0);
     const a = p.find('A').merge_commit as string;
     expect(p.g(['log', '-1', '--format=%B', a])).toBe("Merge branch 'queue/A' into develop\n\nRefs: acme/tool#12");
     expect(p.g(['log', '-1', '--format=%B', p.find('B').merge_commit as string])).toBe("Merge branch 'queue/B' into develop");
@@ -309,7 +309,7 @@ describe('merge --batch: one gate run for N merges (red first)', { concurrent: t
     const p = project();
     p.track('A', { 'a.txt': 'A\n' });
     p.track('B', { 'b.txt': 'B\n' });
-    expect((await p.run('merge', '--batch', '--without-fill')).code).toBe(0);
+    expect((await p.run('merge', '--batch')).code).toBe(0);
     const tip = p.g(['rev-parse', 'develop']);
     const landed = ['A', 'B'].map((id) => {
       const t = p.find(id);
@@ -323,10 +323,10 @@ describe('merge --batch: one gate run for N merges (red first)', { concurrent: t
       plan: ['ff', 'verdict', 'done', 'tidy'], steps_done: [], done_ids: [], landed,
     };
     fs.writeFileSync(path.join(p.folder, 'merge-state---batch.json'), JSON.stringify(state));
-    const refused = await p.run('merge', '--batch', '--without-fill');
+    const refused = await p.run('merge', '--batch');
     expect(refused.code).not.toBe(0);
     expect(refused.out).toContain('merge --batch --resume');
-    const r = await p.run('merge', '--batch', '--resume', '--without-fill');
+    const r = await p.run('merge', '--batch', '--resume');
     expect(r.out).toContain('BATCH DONE: 2 task(s)');
     expect(r.code).toBe(0);
     expect(p.g(['rev-parse', 'develop'])).toBe(tip);
@@ -342,7 +342,7 @@ describe('merge --batch: one gate run for N merges (red first)', { concurrent: t
     p.track('A', { 'a.txt': 'A\n' });
     p.track('B', { 'b.txt': 'B\n' });
     p.track('C', { 'c.txt': 'C\n' });
-    expect((await p.run('merge', '--batch', '--without-fill')).code).toBe(0);
+    expect((await p.run('merge', '--batch')).code).toBe(0);
     const git = G.makeGit(p.repo);
     const batch = PB.readBatch(git, { from: p.start, to: 'develop', prefix: 'queue/' });
     expect(batch.tasks).toEqual(['A', 'B', 'C']);
@@ -367,7 +367,7 @@ describe('BM-2b L5: merge --batch --resume on a moved base, a base at or past th
   async function landedBatch(ids: string[]) {
     const p = project();
     for (const id of ids) p.track(id, { [`${id.toLowerCase()}.txt`]: `${id}\n` });
-    expect((await p.run('merge', '--batch', '--without-fill')).code).toBe(0);
+    expect((await p.run('merge', '--batch')).code).toBe(0);
     const tip = p.g(['rev-parse', 'develop']);
     const landed = ids.map((id) => {
       const t = p.find(id);
@@ -397,7 +397,7 @@ describe('BM-2b L5: merge --batch --resume on a moved base, a base at or past th
     const moved = commitOn('other.txt');
     p.writeQueue();
     cutOff({});
-    const r = await p.run('merge', '--batch', '--resume', '--without-fill');
+    const r = await p.run('merge', '--batch', '--resume');
     expect(r.code).toBe(1);
     expect(r.out).toContain('NOT MERGED: develop is at');
     expect(r.out).toContain('A, B stay in review');
@@ -412,7 +412,7 @@ describe('BM-2b L5: merge --batch --resume on a moved base, a base at or past th
     const at = await landedBatch(['A', 'B']);
     at.p.writeQueue();
     at.cutOff({});
-    const r = await at.p.run('merge', '--batch', '--resume', '--without-fill');
+    const r = await at.p.run('merge', '--batch', '--resume');
     expect(r.out).toContain('BATCH DONE: 2 task(s)');
     expect(r.code).toBe(0);
     expect(at.p.g(['rev-parse', 'develop'])).toBe(at.tip);
@@ -430,7 +430,7 @@ describe('BM-2b L5: merge --batch --resume on a moved base, a base at or past th
     const later = past.commitOn('later.txt');
     past.p.writeQueue();
     past.cutOff({});
-    const r2 = await past.p.run('merge', '--batch', '--resume', '--without-fill');
+    const r2 = await past.p.run('merge', '--batch', '--resume');
     expect(r2.out).toContain('BATCH DONE: 2 task(s)');
     expect(r2.code).toBe(0);
     expect(past.p.g(['rev-parse', 'develop'])).toBe(later);
@@ -449,7 +449,7 @@ describe('BM-2b L5: merge --batch --resume on a moved base, a base at or past th
     p.tasks[1] = b0 as Task;
     p.writeQueue();
     cutOff({ steps_done: ['ff', 'verdict'], done_ids: ['A'] });
-    const r = await p.run('merge', '--batch', '--resume', '--without-fill');
+    const r = await p.run('merge', '--batch', '--resume');
     expect(r.out).toContain('BATCH DONE: 3 task(s)');
     expect(r.code).toBe(0);
     expect(r.out).not.toContain('MERGED A:');
@@ -474,7 +474,7 @@ describe('merge --batch: a red batch', { concurrent: true, timeout: 240_000 }, (
     p.track('A', { 'a.txt': 'A\n' });
     p.track('B', { 'b.txt': 'B\n', 'broken.txt': 'x\n' });
     p.track('C', { 'c.txt': 'C\n' });
-    const r = await p.run('merge', '--batch', 'A', 'B', 'C', '--without-fill');
+    const r = await p.run('merge', '--batch', 'A', 'B', 'C');
     expect(r.out).toContain('CULPRIT B');
     expect(r.code).toBe(0);
     const ran = p.ranSteps();
@@ -498,7 +498,7 @@ describe('merge --batch: a red batch', { concurrent: true, timeout: 240_000 }, (
     const before = p.g(['rev-parse', 'develop']);
     p.track('A', { 'a.txt': 'A\n' });
     p.track('B', { 'b.txt': 'B\n' });
-    const r = await p.run('merge', '--batch', 'A', 'B', '--without-fill');
+    const r = await p.run('merge', '--batch', 'A', 'B');
     expect(r.code).toBe(1);
     expect(r.out).toContain('NOT MERGED');
     expect(r.out).not.toContain('CULPRIT');
@@ -518,7 +518,7 @@ describe('merge --batch: packing', { concurrent: true, timeout: 240_000 }, () =>
     expect(plan.out).toContain('BATCH A C');
     expect(plan.out).toContain('NEXT BATCH B');
     expect(p.ranSteps()).toEqual([]);
-    const r = await p.run('merge', '--batch', '--without-fill');
+    const r = await p.run('merge', '--batch');
     expect(r.code).toBe(0);
     expect(r.out).toContain('NEXT BATCH B');
     expect(p.firstParent()).toEqual(["Merge branch 'queue/A' into develop", "Merge branch 'queue/C' into develop"]);
@@ -533,7 +533,7 @@ describe('merge --batch: packing', { concurrent: true, timeout: 240_000 }, () =>
     const p = project();
     p.track('A', { 'a.txt': 'A\n', 'changelog.d/A.md': 'Added: Line A.\n' });
     const tipC = p.track('C', { 'c.txt': 'C\n', 'changelog.d/C.md': 'Fixed: Line C.\n', 'changelog.d/Z.md': 'Added: Not C.\n' });
-    const r = await p.run('merge', '--batch', 'A', 'C', '--without-fill');
+    const r = await p.run('merge', '--batch', 'A', 'C');
     expect(r.code, r.out).toBe(0);
     expect(r.out).toMatch(/CHANGELOG FOLDED A: 1 line/);
     const log = p.g(['show', 'develop:CHANGELOG.md']);
@@ -549,7 +549,7 @@ describe('merge --batch: packing', { concurrent: true, timeout: 240_000 }, () =>
     const p = project();
     p.track('A', { 'a.txt': 'A\n', 'changelog.d/A.md': 'Added: (A-1) Merge shows the cost.\n' });
     p.track('C', { 'c.txt': 'C\n', 'changelog.d/C.md': 'Changed: CI runs the red team.\n' });
-    const r = await p.run('merge', '--batch', 'A', 'C', '--without-fill');
+    const r = await p.run('merge', '--batch', 'A', 'C');
     expect(r.code, r.out).toBe(0);
     expect(r.out).toMatch(/CHANGELOG FOLDED A: 1 line/);
     expect(r.out).toMatch(/CHANGELOG FLAGGED: changelog\.d\/C\.md looks internal/);
@@ -567,7 +567,7 @@ describe('merge --batch: packing', { concurrent: true, timeout: 240_000 }, () =>
     const b = p.tasks.find((t) => t.id === 'B') as Task;
     b.class = 'D+';
     p.writeQueue();
-    const r = await p.run('merge', '--batch', '--without-fill');
+    const r = await p.run('merge', '--batch');
     expect(r.out).toContain('SOLO B: class D+');
     expect(r.out).toContain('No batch');
     expect(r.code).toBe(1);
@@ -582,7 +582,7 @@ describe('merge --batch: packing', { concurrent: true, timeout: 240_000 }, () =>
     (p.tasks.find((t) => t.id === 'B') as Task).gate_check = { ok: true, tip: 'f'.repeat(40) };
     delete (p.tasks.find((t) => t.id === 'C') as Task).gate_check;
     p.writeQueue();
-    const r = await p.run('merge', '--batch', '--without-fill');
+    const r = await p.run('merge', '--batch');
     expect(r.out).toMatch(/SOLO B: [^\n]*no green gate on its tip/);
     expect(r.out).toMatch(/SOLO C: [^\n]*no green gate on its tip/);
     expect(r.out).toContain('No batch');
@@ -594,7 +594,7 @@ describe('merge --batch: packing', { concurrent: true, timeout: 240_000 }, () =>
     p.track('A', { 'a.txt': 'A\n' });
     p.track('B', { 'b.txt': 'B\n' });
     p.force({ moveBase: true });
-    const r = await p.run('merge', '--batch', 'A', 'B', '--without-fill');
+    const r = await p.run('merge', '--batch', 'A', 'B');
     expect(r.code).toBe(1);
     expect(r.out).toMatch(/NOT MERGED: develop moved during the batch/);
     expect(p.firstParent()).toEqual(['moved mid-batch']);
@@ -606,7 +606,7 @@ describe('merge --batch: packing', { concurrent: true, timeout: 240_000 }, () =>
     p.track('A', { 'a.txt': 'A\n' });
     p.track('B', { 'b.txt': 'B\n' });
     p.force({ probeLock: true });
-    const r = await p.run('merge', '--batch', 'A', 'B', '--without-fill');
+    const r = await p.run('merge', '--batch', 'A', 'B');
     expect(r.code, r.out).toBe(0);
     expect(fs.readFileSync(path.join(p.folder, 'lock-probe.txt'), 'utf8').trim()).toBe('ok');
     expect(r.out).toContain('BATCH DONE: 2 task(s)');
@@ -619,7 +619,7 @@ describe('merge --batch: packing', { concurrent: true, timeout: 240_000 }, () =>
     p.track('A', { 'a.txt': 'A\n' });
     p.track('B', { 'b.txt': 'B\n' });
     p.force({ holdLock: true });
-    const r = await p.run('merge', '--batch', 'A', 'B', '--without-fill');
+    const r = await p.run('merge', '--batch', 'A', 'B');
     expect(r.code).toBe(1);
     expect(r.out).toMatch(/NOT MERGED: the merge lock is held by merge SOLO/);
     expect(p.firstParent()).toEqual([]);
@@ -633,7 +633,7 @@ describe('merge --batch: packing', { concurrent: true, timeout: 240_000 }, () =>
     p.track('B', { 'b.txt': 'B\n' });
     const lock = path.join(p.folder, BM.BATCH_RUN_LOCK);
     fs.writeFileSync(lock, JSON.stringify({ pid: process.pid, at: new Date().toISOString(), key: 'X Y' }));
-    const r = await p.run('merge', '--batch', 'A', 'B', '--without-fill');
+    const r = await p.run('merge', '--batch', 'A', 'B');
     expect(r.code).toBe(1);
     expect(r.out).toMatch(new RegExp(`Another merge --batch is running \\(pid ${process.pid}, since `));
     expect(p.firstParent()).toEqual([]);
@@ -641,7 +641,7 @@ describe('merge --batch: packing', { concurrent: true, timeout: 240_000 }, () =>
     expect(JSON.parse(fs.readFileSync(lock, 'utf8')).pid).toBe(process.pid);
     // Its holder gone (the file removed): the batch runs and leaves no lock behind.
     fs.rmSync(lock);
-    const ok = await p.run('merge', '--batch', 'A', 'B', '--without-fill');
+    const ok = await p.run('merge', '--batch', 'A', 'B');
     expect(ok.code, ok.out).toBe(0);
     expect(fs.existsSync(lock)).toBe(false);
   });
@@ -656,7 +656,7 @@ describe("RV-BM1: merge --batch runs the solo merge's guards (red first: each ta
     p.track('X', files);
     Object.assign(p.tasks.find((t) => t.id === 'X') as Task, task);
     p.writeQueue();
-    return { p, r: await p.run('merge', '--batch', '--without-fill') };
+    return { p, r: await p.run('merge', '--batch') };
   };
   /** X is named SOLO with `reason`, stays in review and off develop; A and B land in one batch. */
   const soloX = (p: ReturnType<typeof project>, r: { code: number | null; out: string }, reason: RegExp, file: string) => {
@@ -709,7 +709,7 @@ describe("RV-BM1: merge --batch runs the solo merge's guards (red first: each ta
     const plan = await p.run('merge', '--batch', '--plan');
     expect(plan.out).toMatch(/SOLO X: [^\n]*owner row/);
     expect(plan.out).toContain('BATCH A B on develop');
-    const r = await p.run('merge', '--batch', '--without-fill');
+    const r = await p.run('merge', '--batch');
     expect(r.out).toMatch(/SOLO X: [^\n]*owner row/);
     expect(p.find('X').status).toBe('review');
     expect(p.firstParent()).toEqual(["Merge branch 'queue/A' into develop", "Merge branch 'queue/B' into develop"]);
@@ -720,7 +720,7 @@ describe("RV-BM1: merge --batch runs the solo merge's guards (red first: each ta
     p.track('A', { 'a.txt': 'A\n' });
     p.track('B', { 'b.txt': 'B\n' });
     const before = p.g(['rev-parse', 'develop']);
-    const r = await p.run('merge', '--batch', '--without-fill');
+    const r = await p.run('merge', '--batch');
     expect(r.out).toMatch(/SOLO A: [^\n]*git identity/);
     expect(r.out).toMatch(/SOLO B: [^\n]*git identity/);
     expect(r.out).toContain('No batch');
@@ -744,7 +744,7 @@ describe('WIRE-BATCH-1: merge --batch applies exact-text wiring (temp repos)', {
     const long = `const value = "${'v'.repeat(260)}";`;
     (p.tasks.find((t) => t.id === 'X') as Task).wiring = wiringOf('WIRE shared.txt | after `base`: `wired by X`', `WIRE shared.txt | after \`wired by X\`: \`${long}\``);
     p.writeQueue();
-    const r = await p.run('merge', '--batch', '--without-fill');
+    const r = await p.run('merge', '--batch');
     expect(r.out).toContain('WIRED X: W1, W2 applied in its merge commit on the batch (shared.txt), before the gate');
     expect(r.out).toContain('BATCH DONE: 2 task(s)');
     expect(r.code).toBe(0);
@@ -768,7 +768,7 @@ describe('WIRE-BATCH-1: merge --batch applies exact-text wiring (temp repos)', {
     (p.tasks.find((t) => t.id === 'X') as Task).wiring = wiringOf('WIRE shared.txt | after `base`: `ok`', 'WIRE shared.txt | line 1: base -> wired');
     (p.tasks.find((t) => t.id === 'Y') as Task).wiring = wiringOf('WIRE shared.txt | after `base`: `y` and run ravenseat guards add y-rule');
     p.writeQueue();
-    const r = await p.run('merge', '--batch', '--without-fill');
+    const r = await p.run('merge', '--batch');
     expect(r.out).toMatch(/SOLO X: [^\n]*open wiring item\(s\)[^\n]*W2 is free text, not exact text/);
     expect(r.out).toMatch(/SOLO Y: [^\n]*W1 is a guard change/);
     expect(r.out).toContain('BATCH DONE: 2 task(s)');
@@ -787,7 +787,7 @@ describe('WIRE-BATCH-1: merge --batch applies exact-text wiring (temp repos)', {
     p.track('X', { 'x.txt': 'X\n' });
     (p.tasks.find((t) => t.id === 'X') as Task).wiring = wiringOf('WIRE shared.txt | after `no such line`: `x`');
     p.writeQueue();
-    const r = await p.run('merge', '--batch', '--without-fill');
+    const r = await p.run('merge', '--batch');
     expect(r.out).toMatch(/NEXT BATCH X: its wiring could not be applied on the batch \(W1: the anchor `no such line` is not in shared\.txt\); merge it solo/);
     expect(r.out).toContain('BATCH DONE: 2 task(s)');
     expect(p.find('X').status).toBe('review');
@@ -977,7 +977,7 @@ describe('RV-BM2: merge --batch gives honest verdicts (temp repos)', { concurren
     });
     p.writeQueue();
     waiverStore(p.folder, [deferralEntry('A', a), timeoutEntry(b), waitGaveUpEntry('C', c)]);
-    const r = await p.run('merge', '--batch', '--without-fill');
+    const r = await p.run('merge', '--batch');
     expect(r.out).not.toMatch(/SOLO [ABC]:/);
     expect(r.out).toContain('BATCH DONE: 3 task(s)');
     expect(r.code).toBe(0);
@@ -999,7 +999,7 @@ describe('RV-BM2: merge --batch gives honest verdicts (temp repos)', { concurren
     });
     p.writeQueue();
     waiverStore(p.folder, [deferralEntry('B', b)]);
-    const r = await p.run('merge', '--batch', '--without-fill', '--plan');
+    const r = await p.run('merge', '--batch', '--plan');
     expect(r.out).toMatch(/SOLO A: no green gate on its tip/);
     expect(r.out).not.toMatch(/SOLO B:/);
   });
@@ -1007,7 +1007,7 @@ describe('RV-BM2: merge --batch gives honest verdicts (temp repos)', { concurren
   it('(2) exit 7 (the disk under its floor) is no verdict: nothing lands, nobody is blamed, no search', async () => {
     const p = three({ 'batch-gate': { code: 7, out: 'DISK: 2.1 GB free, under loadGuard.minFreeDiskGb 5. This full gate run does not start.' } });
     const before = p.g(['rev-parse', 'develop']);
-    const r = await p.run('merge', '--batch', '--without-fill');
+    const r = await p.run('merge', '--batch');
     nothingLanded(p, r, before);
     expect(r.out).toMatch(/exit 7/);
     expect(p.ranSteps().filter((s) => s.startsWith('batch-'))).toEqual(['batch-gate']);
@@ -1021,7 +1021,7 @@ describe('RV-BM2: merge --batch gives honest verdicts (temp repos)', { concurren
     ].join('\n');
     const p = three({ 'batch-gate': { code: 1, out } });
     const before = p.g(['rev-parse', 'develop']);
-    const r = await p.run('merge', '--batch', '--without-fill');
+    const r = await p.run('merge', '--batch');
     nothingLanded(p, r, before);
     expect(r.out).toMatch(/stalled/);
     expect(p.ranSteps().filter((s) => s.startsWith('batch-'))).toEqual(['batch-gate']);
@@ -1038,7 +1038,7 @@ describe('RV-BM2: merge --batch gives honest verdicts (temp repos)', { concurren
     p.track('C', { 'c.txt': 'C\n' });
     // Red with the files not known: the search runs full gates.
     p.force({ redOut: 'RED: 1 of 1 gate(s) --full failed (3 s)\nRed test files: unknown (the output does not account for every failure), see the log.' });
-    const r = await p.run('merge', '--batch', '--without-fill');
+    const r = await p.run('merge', '--batch');
     nothingLanded(p, r, before);
     expect(r.out).toMatch(/red on the base/);
     // The batch tip, then the base: two full runs, no prefix searched.
@@ -1054,7 +1054,7 @@ describe('RV-BM2: merge --batch gives honest verdicts (temp repos)', { concurren
       ].join('\n'),
     });
     p.track('X', { 'x.txt': 'X\n', 'broken.txt': 'x\n' });
-    const r = await p.run('merge', '--batch', '--without-fill');
+    const r = await p.run('merge', '--batch');
     expect(r.out).toContain('the red files are not known');
     expect(r.out).toContain('CULPRIT X');
     expect(p.ranSteps().filter((s) => s === 'batch-files')).toEqual([]);
@@ -1063,7 +1063,7 @@ describe('RV-BM2: merge --batch gives honest verdicts (temp repos)', { concurren
   it('merge-batch-gates-N.log is fresh per batch: a log left from an earlier batch is gone before the gate starts', async () => {
     const p = three(null);
     fs.writeFileSync(path.join(p.folder, 'merge-batch-gates-1.log'), 'Red test files (1): old.test.ts. Run only them: npx vitest run old.test.ts\n');
-    const r = await p.run('merge', '--batch', '--without-fill');
+    const r = await p.run('merge', '--batch');
     expect(r.out).toContain('BATCH DONE: 3 task(s)');
     expect(p.ranSteps()).not.toContain('stale-log');
     // GATE-LOGS-TIDY-1: the loose log from before went into gate-logs/, where the batch's own log is written.

@@ -338,8 +338,9 @@ describe('RCV-1: a receive gate that is not a real red', () => {
     const src = fs.readFileSync(testChanged, 'utf8');
     expect(src).toContain('console.log(`test:changed: ${pick.tests.length} of ${pick.total} test files (');
     expect(src).toContain('console.log(`test:changed: FULL: ${pick.reason}');
-    // TC-CONFIG-1 put the old texts (`before`) into the call, cicd-RV7 the explicit gate flag; the pick line above is unchanged.
-    expect(src).toMatch(/selectTests\(\{ changed, files, (before: beforeTexts\(ref, changed\), )?maxShare: gate \? 1 : FULL_SHARE(, gate: !!gate)?(, cache)? \}\)/);
+    // TC-CONFIG-1 put the old texts (`before`) into the call, cicd-RV7 the explicit gate flag, PERF-SMALL-1 (1bcd63aa1)
+    // moved the call into graphRun (maxShare and gate computed there); the pick line above is unchanged.
+    expect(src).toMatch(/selectTests\(\{ changed, files, (before: beforeTexts\(ref, changed\), )?maxShare: gate \? 1 : FULL_SHARE(, gate: !!gate)?(, cache)? \}\)|selectTests\(\{ changed, files, before: before\(\), maxShare, gate, cache \}\)/);
   });
 
   // Fix round 1 (M2): with gateEvidence.mode off, merge reads only gate_check and runs no gate of its own, so a record

@@ -170,7 +170,7 @@ describe('LOG-11 / BATCH-USERWORK-1: merge --batch checks the checkout before an
     p.track('B', { 'b.txt': 'B\n' });
     p.write('a.txt', 'staged by the user\n');
     p.g(['add', '--', 'a.txt']);
-    const r = await p.run('merge', '--batch', 'A', 'B', '--without-fill');
+    const r = await p.run('merge', '--batch', 'A', 'B');
     expect(r.code, r.out).toBe(1);
     expect(r.out).toContain('Not merged: the checkout has staged changes that are not committed: a.txt');
     expect(r.out).toContain('Nothing was touched.');
@@ -184,7 +184,7 @@ describe('LOG-11 / BATCH-USERWORK-1: merge --batch checks the checkout before an
     p.track('A', { 'shared.txt': 'from A\n' });
     p.track('B', { 'b.txt': 'B\n' });
     p.write('shared.txt', 'the user edits it\n');
-    const r = await p.run('merge', '--batch', 'A', 'B', '--without-fill');
+    const r = await p.run('merge', '--batch', 'A', 'B');
     expect(r.code, r.out).toBe(1);
     expect(r.out).toContain('Not merged: the batch (A, B) changes files that have uncommitted work in this checkout: shared.txt');
     expect(batchSteps(p)).toEqual([]);
@@ -199,7 +199,7 @@ describe('LOG-11 / BATCH-USERWORK-1: merge --batch checks the checkout before an
     p.write('newdir/x.txt');
     // git status names the folder once ("?? newdir/"): the clash is behind that entry.
     expect(p.g(['status', '--porcelain'])).toBe('?? newdir/');
-    const r = await p.run('merge', '--batch', 'A', 'B', '--without-fill');
+    const r = await p.run('merge', '--batch', 'A', 'B');
     expect(r.code, r.out).toBe(1);
     expect(r.out).toContain('changes files that have uncommitted work in this checkout: newdir/x.txt (untracked)');
     expect(batchSteps(p)).toEqual([]);
@@ -211,7 +211,7 @@ describe('LOG-11 / BATCH-USERWORK-1: merge --batch checks the checkout before an
     p.track('A', { 'newdir/x.txt': 'A\n' });
     p.track('B', { 'b.txt': 'B\n' });
     p.write('newdir/y.txt');
-    const r = await p.run('merge', '--batch', 'A', 'B', '--without-fill');
+    const r = await p.run('merge', '--batch', 'A', 'B');
     expect(r.code, r.out).toBe(0);
     expect(r.out).toContain('BATCH DONE');
     expect(fs.readFileSync(path.join(p.repo, 'newdir', 'y.txt'), 'utf8')).toBe('mine\n');
@@ -223,7 +223,7 @@ describe('LOG-11 / BATCH-USERWORK-1: merge --batch checks the checkout before an
     p.track('A', { 'a.txt': 'A\n' });
     p.track('B', { 'b.txt': 'B\n' });
     fs.writeFileSync(p.dirtyAt, 'a.txt');
-    const r = await p.run('merge', '--batch', 'A', 'B', '--without-fill');
+    const r = await p.run('merge', '--batch', 'A', 'B');
     expect(r.code, r.out).toBe(1);
     expect(r.out).toContain('changes files that have uncommitted work in this checkout: a.txt (untracked)');
     expect(r.out).toMatch(/The green batch is kept: \S*\s?merge --batch --resume lands it/);
@@ -231,7 +231,7 @@ describe('LOG-11 / BATCH-USERWORK-1: merge --batch checks the checkout before an
     expect(p.g(['rev-parse', 'develop'])).toBe(p.start);
     expect(fs.existsSync(path.join(p.folder, 'merge-state---batch.json'))).toBe(true);
     fs.rmSync(path.join(p.repo, 'a.txt'));
-    const again = await p.run('merge', '--batch', '--resume', '--without-fill');
+    const again = await p.run('merge', '--batch', '--resume');
     expect(again.code, again.out).toBe(0);
     expect(again.out).toContain('BATCH DONE');
     expect(batchSteps(p)).toEqual(['batch-gate']);

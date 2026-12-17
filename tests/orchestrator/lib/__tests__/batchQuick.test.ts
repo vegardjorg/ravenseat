@@ -151,7 +151,7 @@ describe('BATCH-QUICK-1: a batch of quick-class tracks runs the quick gate set w
     p.track('A', { 'a.txt': 'A\n' });
     p.track('B', { 'b.txt': 'B\n' });
     const base = p.g(['rev-parse', 'develop']);
-    const r = await p.run('merge', '--batch', 'A', 'B', '--without-fill');
+    const r = await p.run('merge', '--batch', 'A', 'B');
     expect(r.code, r.out).toBe(0);
     expect(r.out).toMatch(/BATCH GATE quick \(class K\): every task's own class gate is quick/);
     const runs = p.gateArgs();
@@ -168,7 +168,7 @@ describe('BATCH-QUICK-1: a batch of quick-class tracks runs the quick gate set w
     const p = project({ ...CI, gates: { quick: ['node check.js'], full: ['node check.js', 'node suite.js'], byClass: { K: ['node k.js'], D: ['node d.js'] } } });
     p.track('A', { 'a.txt': 'A\n' }, 'K');
     p.track('B', { 'b.txt': 'B\n' }, 'D');
-    const r = await p.run('merge', '--batch', 'A', 'B', '--without-fill');
+    const r = await p.run('merge', '--batch', 'A', 'B');
     expect(r.code, r.out).toBe(0);
     const runs = p.gateArgs();
     expect(runs[0]).toEqual(expect.arrayContaining(['--quick', '--class', 'D']));
@@ -178,7 +178,7 @@ describe('BATCH-QUICK-1: a batch of quick-class tracks runs the quick gate set w
     const off = project({});
     off.track('A', { 'a.txt': 'A\n' });
     off.track('B', { 'b.txt': 'B\n' });
-    const r1 = await off.run('merge', '--batch', 'A', 'B', '--without-fill');
+    const r1 = await off.run('merge', '--batch', 'A', 'B');
     expect(r1.code, r1.out).toBe(0);
     expect(r1.out).toContain('BATCH GATE full: push.ciProof is off');
     expect(off.gateArgs()[0]).toContain('--full');
@@ -186,7 +186,7 @@ describe('BATCH-QUICK-1: a batch of quick-class tracks runs the quick gate set w
     const raised = project({ ...CI, gates: { quick: ['node check.js'], full: ['node check.js'], raisePaths: ['special/'] } });
     raised.track('A', { 'a.txt': 'A\n' });
     raised.track('B', { 'special/b.txt': 'B\n' });
-    const r2 = await raised.run('merge', '--batch', 'A', 'B', '--without-fill');
+    const r2 = await raised.run('merge', '--batch', 'A', 'B');
     expect(r2.code, r2.out).toBe(0);
     expect(r2.out).toMatch(/BATCH GATE full: B is raised to D\+ by special\/b\.txt/);
     expect(raised.gateArgs()[0]).toContain('--full');
@@ -208,7 +208,7 @@ describe('BATCH-QUICK-1: a batch of quick-class tracks runs the quick gate set w
     p.track('A', { 'a.txt': 'A\n' });
     p.track('B', { 'b.txt': 'B\n', 'broken.txt': 'red\n' });
     p.track('C', { 'c.txt': 'C\n' });
-    const r = await p.run('merge', '--batch', 'A', 'B', 'C', '--without-fill');
+    const r = await p.run('merge', '--batch', 'A', 'B', 'C');
     expect(r.out).toMatch(/CULPRIT B/);
     const runs = p.gateArgs();
     expect(runs.length).toBeGreaterThan(2);
@@ -225,7 +225,7 @@ describe('BATCH-QUICK-1: a batch of quick-class tracks runs the quick gate set w
     p.track('B', { 'b.txt': 'B\n', 'broken.txt': 'red\n' });
     p.track('C', { 'c.txt': 'C\n' });
     const base = p.g(['rev-parse', 'develop']);
-    const r = await p.run('merge', '--batch', 'A', 'B', 'C', '--without-fill');
+    const r = await p.run('merge', '--batch', 'A', 'B', 'C');
     expect(r.out).toMatch(/CULPRIT B/);
     const onBase = p.gateRuns().filter((s) => s.tip === base);
     expect(onBase.length).toBe(1);
@@ -240,7 +240,7 @@ describe('BATCH-QUICK-1: a batch of quick-class tracks runs the quick gate set w
     const p = project({ push: { ciProof: true, ciProofWorkflows: [] } });
     p.track('A', { 'a.txt': 'A\n' });
     p.track('B', { 'b.txt': 'B\n' });
-    const r = await p.run('merge', '--batch', 'A', 'B', '--without-fill');
+    const r = await p.run('merge', '--batch', 'A', 'B');
     expect(r.code, r.out).toBe(0);
     expect(r.out).toMatch(/BATCH GATE full: push\.ciProofWorkflows is empty/);
     expect(p.gateArgs()[0]).toContain('--full');
