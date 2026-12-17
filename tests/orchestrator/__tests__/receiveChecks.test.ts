@@ -137,7 +137,9 @@ describe('receive: a command key changed outside the CLI', () => {
     const rows = fs.readFileSync(p.env.QUEUE_TIME_LOG as string, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
     const logged = rows.filter((x) => x.event === 'config-changed-outside-cli' && x.key === 'tracks.launch');
     expect(logged).toHaveLength(1);
-    expect(logged[0].to).toEqual(['node', 'launch.mjs']);
+    // cicd-RV79: a command key's row keeps a hash of the value, never the value (it can carry a token).
+    expect(logged[0]).not.toHaveProperty('to');
+    expect(logged[0].to_sha256).toMatch(/^[0-9a-f]{64}$/);
   }, 60_000);
 });
 
