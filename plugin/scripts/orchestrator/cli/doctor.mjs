@@ -1423,6 +1423,8 @@ export async function cmdDoctor() {
     // AUTO-MERGE-1: merge.autoAgreed in one INFO row (lib/autoAgreed.js doctorRow); neither value is a weakened guard.
     ['auto-agreed', () => [require('./lib/autoAgreed.js').doctorRow(CONFIG)]],
     ['canary', checkCanary], ['code mode', checkCodeMode], ['mcp-instructions', checkMcpInstructions],
+    // BOARD-KEY-1: board.key off is one WARN (any local process, an agent too, can act as the owner on the board).
+    ['board key', () => require('./lib/boardKey.js').doctorRows(CONFIG).map((r) => warn(r.name, r.message, r.fix))],
     ...REPO_CHECKS.map((fn) => [fn.name, fn]),
     ['cloud', checkCloud], ['machine', checkMachine],
     ['limit', () => require('./lib/limitHint.js').doctorRows({ config: CONFIG, queue: readJson(FILE)?.value })],
