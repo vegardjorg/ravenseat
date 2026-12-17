@@ -1,7 +1,8 @@
 // =============================================================
 // checks.js: the Checks tab: what the project has for checking its code, and prioritized suggestions, each with a button
-// that adds its investigation and planning to the queue. CHK-UI: a header with "Read N min ago", a status strip (one row
-// per group, worst first), then sub-tabs (Suggestions, In place, Guards and failures, Secret reads) with one panel each.
+// that adds its investigation and planning to the queue. CHK-UI: a header with "Read N min ago" and (UXD-5) one line that
+// says these are the project's own checks, then one tab row (Suggestions, In place, Guards and failures, Secret reads)
+// with a status dot and count per group, one panel each that starts with the group's state. Five badge words (CHECKS_BADGES).
 // CHK-UI-B: every panel is rows in a table (status, name, state, action), not cards; task ids are links to the task and
 // every command shown has a copy button.
 // The sub-tab stands in the address (#view=checks&sub=guards, board/route.js). The menu item's count is checksAttention.
@@ -41,11 +42,6 @@ const CHECKS_WHERE = { ci: 'CI', gate: 'Gate', script: 'Script', hook: 'Git hook
 const CHECKS_PRIORITY = { high: 'High', medium: 'Medium', low: 'Low' };
 /** The levels, highest first: the order of the tally at the top of the view (QA-1a). */
 const CHECKS_LEVELS = ['high', 'medium', 'low'];
-/**
- * The classes of a level pill (QA-1a). board.css colors checks-pill-high with the danger tone (red), -medium with
- * caution (orange) and -low with warn (yellow); a level outside the three gets the plain pill shape and no color.
- */
-const checksPillClass = (level) => `checks-pill checks-pill-${CHECKS_LEVELS.includes(level) ? level : 'other'}`;
 
 /**
  * What needs the owner on Checks, for the count on the menu item (CHK-UI, top.js drawMenuMarkers): the Broken and
@@ -237,8 +233,15 @@ function checksButton(s) {
 
 function checksButtonOf(s) {
   const busy = t.checks.busy === s.key;
-  // The suggestion quick-gate-add has one button per guard, in its details (checksQuickGateList), not one for the row.
-  if (s.action === 'quick-gate') return null;
+  // UXD-5: the real actions stand in the Action column, not only in Details. quick-gate-add: the first guard's "Add to
+  // gates.quick" (each guard keeps its own button in the details); ledger-recipes: "Build as gate" for the first due
+  // class that has no proposal yet (the other classes are in the details).
+  if (s.action === 'quick-gate') {
+    const first = s.quickGate?.[0];
+    return first ? checksQuickAddButton(first, s.quickGate.length > 1 ? `Add ${first.guard} to gates.quick` : 'Add to gates.quick', true) : null;
+  }
+  const due = s.ledger?.items?.find((i) => i.proposal?.state === 'add');
+  if (due) return checksBuildGate(due, true);
   if (s.action === 'ask')
     return el('button', {
       type: 'button',
@@ -300,14 +303,14 @@ function checksButtonOf(s) {
  * line). The click posts { action: 'build-gate', item } through the same keyed write as the other buttons; the server
  * checks the key and `ravenseat checks build-gate` adds ONE proposed gate task, which waits for Approve like any proposal.
  */
-function checksBuildGate(i) {
+function checksBuildGate(i, filled = false) {
   const state = i.proposal?.state;
   if (state === 'full') return el('span', { class: 'checks-source', text: ' Build as gate waits for a free slot.' });
   if (state !== 'add') return null;
   const busy = t.checks.busy === 'build-gate';
   return el('button', {
     type: 'button',
-    class: 'button button-outline',
+    class: `button ${filled ? 'button-filled' : 'button-outline'}`,
     text: busy ? 'Adding …' : 'Build as gate',
     disabled: busy,
     'data-focus': `checks:gate:${i.key}`,
@@ -394,7 +397,6 @@ function checksLedgerList(ledger) {
  * registry, can only add it, and never runs it.
  */
 function checksQuickGateList(items) {
-  const busy = t.checks.busy === 'quick-add';
   const lines = items.map((i) =>
     el(
       'li',
@@ -402,18 +404,24 @@ function checksQuickGateList(items) {
       el('span', { class: 'checks-where', text: `${i.guard} ${i.title}: ` }),
       checksCommand(i.command),
       el('span', { text: i.inFull ? ' (in gates.full only)' : '' }),
-      el('button', {
-        type: 'button',
-        class: 'button button-outline',
-        text: busy ? 'Saving …' : 'Add to gates.quick',
-        disabled: busy,
-        'data-focus': `checks:quick:${i.guard}`,
-        title: `Adds "${i.command}" at the end of gates.quick in queue.config.json. Nothing runs now, and no command is removed. Commit the file afterwards.`,
-        onclick: () => checksWrite({ action: 'quick-add', item: i.guard }, 'Added to gates.quick'),
-      }),
+      checksQuickAddButton(i),
     ),
   );
   return el('ul', { class: 'checks-places' }, ...lines);
+}
+
+/** One guard's "Add to gates.quick" (posts only the guard id); `label` names it when the button stands in the Action column. */
+function checksQuickAddButton(i, label = 'Add to gates.quick', filled = false) {
+  const busy = t.checks.busy === 'quick-add';
+  return el('button', {
+    type: 'button',
+    class: `button ${filled ? 'button-filled' : 'button-outline'}`,
+    text: busy ? 'Saving …' : label,
+    disabled: busy,
+    'data-focus': `checks:quick:${i.guard}`,
+    title: `Adds "${i.command}" at the end of gates.quick in queue.config.json. Nothing runs now, and no command is removed. Commit the file afterwards.`,
+    onclick: () => checksWrite({ action: 'quick-add', item: i.guard }, 'Added to gates.quick'),
+  });
 }
 
 /** What a suggestion's details row holds (the lists and the text for Claude), or null when it has none. */
@@ -459,32 +467,20 @@ function checksSuggestionRows(s, categories) {
   const detail = checksSuggestionDetail(s);
   const detailId = `checks-detail-${id}`;
   const open = t.checks.open.has(`detail:${s.key}`);
-  const state = under ? [under, s.taskId ? checksTaskLink(s.taskId) : '-'] : [s.applies === false ? 'Does not apply now' : 'Open'];
+  // UXD-5: the state is one of the five badges (Suggested, Active, Off), with the task link or the reason as text.
+  const state = under
+    ? [checksBadge('active'), ` ${under}`, s.taskId ? checksTaskLink(s.taskId) : '-']
+    : s.applies === false
+      ? [checksBadge('off'), ' Does not apply now']
+      : [checksBadge('suggested')];
+  // UXD-5: the Action cell holds the real action; "Set aside" (and "keep as not building") sit in the row's "⋯" menu.
   const action = under
     ? null
     : el(
         'div',
         { class: 'checks-actions' },
         checksButton(s),
-        el('button', {
-          type: 'button',
-          class: 'link-button',
-          text: 'Set aside',
-          'data-focus': `checks:aside:${s.key}`,
-          onclick: () => checksWrite({ action: 'dismiss', key: s.key }, 'Set aside'),
-        }),
-        // "Not building" (roadmap 0f): set aside and also write a proposed entry in the project catalog, which the owner
-        // accepts later. Only while catalog.captureAnswers is not off (the state's captureAnswers).
-        ['explicit', 'suggest'].includes(t.data?.captureAnswers)
-          ? el('button', {
-              type: 'button',
-              class: 'link-button',
-              text: 'Set aside, keep as not building',
-              'data-focus': `checks:keep:${s.key}`,
-              title: 'Sets the suggestion aside and writes a proposed "not building" entry in the project catalog. You accept it yourself later.',
-              onclick: () => checksWrite({ action: 'dismiss', key: s.key, keep: true }, 'Set aside, kept as a proposed "not building" entry'),
-            })
-          : null,
+        checksMoreMenu(s),
       );
   const row = el(
     'tr',
@@ -494,8 +490,8 @@ function checksSuggestionRows(s, categories) {
       'data-focus': `checks:card:${s.key}`,
       'data-focus-row': `checks:row:${s.key}`,
     },
-    // The level word is a pill in its level's color (QA-1a); the word still carries the meaning without color.
-    el('td', null, el('span', { class: `checks-priority ${checksPillClass(s.priority)}`, text: CHECKS_PRIORITY[s.priority] ?? s.priority })),
+    // UXD-5: the level is a plain word (High, Medium, Low), not a badge: the five badge words are CHECKS_BADGES.
+    el('td', null, el('span', { class: 'checks-priority', text: CHECKS_PRIORITY[s.priority] ?? s.priority })),
     el(
       'th',
       { scope: 'row' },
@@ -518,6 +514,45 @@ function checksSuggestionRows(s, categories) {
       ),
     );
   return el('tbody', { class: `checks-suggestion checks-${s.priority}` }, ...rows);
+}
+
+/**
+ * UXD-5: a suggestion's "⋯" menu (a native details/summary, so the keyboard and a screen reader get it for free):
+ * "Set aside", and "Set aside, keep as not building" (roadmap 0f: also writes a proposed entry in the project catalog,
+ * which the owner accepts later; only while catalog.captureAnswers is not off, the state's captureAnswers).
+ */
+function checksMoreMenu(s) {
+  const menu = el(
+    'details',
+    { class: 'checks-more-menu' },
+    el('summary', { class: 'link-button', text: '⋯', 'aria-label': `More actions: ${s.title}`, 'data-focus': `checks:more:${s.key}` }),
+    // One box for the items, laid over the row (board.css .checks-more-items), so an open menu does not grow the row.
+    el(
+      'div',
+      { class: 'checks-more-items' },
+      el('button', {
+      type: 'button',
+      class: 'link-button',
+      text: 'Set aside',
+      'data-focus': `checks:aside:${s.key}`,
+      onclick: () => checksWrite({ action: 'dismiss', key: s.key }, 'Set aside'),
+    }),
+    ['explicit', 'suggest'].includes(t.data?.captureAnswers)
+      ? el('button', {
+          type: 'button',
+          class: 'link-button',
+          text: 'Set aside, keep as not building',
+          'data-focus': `checks:keep:${s.key}`,
+          title: 'Sets the suggestion aside and writes a proposed "not building" entry in the project catalog. You accept it yourself later.',
+          onclick: () => checksWrite({ action: 'dismiss', key: s.key, keep: true }, 'Set aside, kept as a proposed "not building" entry'),
+        })
+      : null,
+    ),
+  );
+  // Open again after a redraw while focus is inside it (a write redraws the view).
+  if (t.checks.open.has(`more:${s.key}`)) menu.open = true;
+  menu.addEventListener('toggle', () => (menu.open ? t.checks.open.add(`more:${s.key}`) : t.checks.open.delete(`more:${s.key}`)));
+  return menu;
 }
 
 const CHECKS_LEVEL_RANK = (level) => {
@@ -619,7 +654,8 @@ function checksGuardRow(g) {
       'td',
       null,
       el('span', { text: GUARD_KIND[g.kind] ?? g.kind }),
-      g.status === 'retired' ? el('span', { class: 'badge checks-badge', text: 'Retired' }) : null,
+      // UXD-5: a retired guard is Off (one of the five badges); "retired" stays in plain words.
+      g.status === 'retired' ? [' ', checksBadge('off'), el('span', { class: 'checks-source', text: ' retired' })] : null,
     ),
     // The explanation is a visible second line (review M1), the name's description; the title stays as a mouse extra.
     el(
@@ -730,7 +766,8 @@ function checksPrecisionSection(precision) {
   ];
 }
 
-const INSPECTION_PILL = { due: 'high', proposed: 'low', approved: 'ok', built: 'ok', watching: 'off', rejected: 'off', snoozed: 'off' };
+/** UXD-5: a repeated failure's status as one of the five badges (CHECKS_BADGES); the exact status is plain text beside it. */
+const INSPECTION_BADGE = { due: 'needs', proposed: 'suggested', approved: 'active', built: 'active', watching: 'off', rejected: 'off', snoozed: 'off' };
 
 /** One repeated failure (report.inspection.entries, lib/inspection.js boardData) as a row; its proposal is a task link. */
 function checksInspectionRow(e) {
@@ -747,7 +784,9 @@ function checksInspectionRow(e) {
     el(
       'td',
       { class: 'checks-nowrap' },
-      el('span', { class: `checks-pill checks-pill-${INSPECTION_PILL[e.status] ?? 'off'}`, text: status }),
+      checksBadge(INSPECTION_BADGE[e.status] ?? 'off'),
+      ' ',
+      el('span', { class: 'checks-source', text: status }),
       linked ? [el('span', { class: 'hidden-for-eye', text: ':' }), ' ', checksTaskLink(e.proposal)] : null,
     ),
     // The excerpt is a visible second line (review M1), the name's description; the title stays as a mouse extra.
@@ -774,7 +813,9 @@ function checksInspectionSection(insp) {
   if (!insp) return [];
   const help = `A failure that goes red the same way ${insp.minRepeats} or more times (separate tasks or commits) within ${insp.windowDays} days becomes one proposal: add a guard, or nothing. You decide.`;
   const title = checksSectionTitle('Repeated failures', insp.mode === 'off' ? null : help, 'checks-help-failures');
-  if (insp.mode === 'off') return [...title, el('p', { class: 'checks-text', text: 'The inspection queue is off (inspection.mode). Settings turns it on.' })];
+  // UXD-5: inspection.mode is not in Settings (an internal key), so the line names the command, not a dead place.
+  if (insp.mode === 'off')
+    return [...title, el('p', { class: 'checks-text' }, 'The inspection queue is off. Turn it on: ', checksCommand('ravenseat settings set inspection.mode on'))];
   const list = (insp.entries ?? []).filter((e) => e.status !== 'watching');
   return [
     ...title,
@@ -801,14 +842,30 @@ const CHECKS_SUBS = [
  * (danger, caution, warn) plus ok and neutral, all token pairs (board.css .checks-pill-*).
  */
 const CHECKS_STATUS = {
-  broken: { word: 'Broken', rank: 0, pill: 'high' },
-  needs: { word: 'Needs you', rank: 1, pill: 'high' },
-  warning: { word: 'Warning', rank: 2, pill: 'medium' },
-  due: { word: 'Due', rank: 3, pill: 'low' },
-  ok: { word: 'OK', rank: 4, pill: 'ok' },
-  off: { word: 'Off', rank: 5, pill: 'off' },
+  broken: { rank: 0, badge: 'broken' },
+  needs: { rank: 1, badge: 'needs' },
+  warning: { rank: 2, badge: 'needs' },
+  due: { rank: 3, badge: 'suggested' },
+  ok: { rank: 4, badge: 'active' },
+  off: { rank: 5, badge: 'off' },
 };
-const checksStatusPill = (status) => el('span', { class: `checks-pill checks-pill-${CHECKS_STATUS[status].pill}`, text: CHECKS_STATUS[status].word });
+
+/**
+ * UXD-5: the only five badge words in Checks (it had 17 overlapping ones). Every pill in the view comes from
+ * checksBadge; the finer state (In CI, Approved, Retired …) is plain text beside it, never another badge word. The pill
+ * tones are the level tones plus ok and neutral (board.css .checks-pill-*), and the word carries the meaning.
+ */
+const CHECKS_BADGES = {
+  broken: { word: 'Broken', pill: 'high' },
+  needs: { word: 'Needs attention', pill: 'medium' },
+  suggested: { word: 'Suggested', pill: 'low' },
+  active: { word: 'Active', pill: 'ok' },
+  off: { word: 'Off', pill: 'off' },
+};
+const checksBadge = (kind) => el('span', { class: `checks-pill checks-pill-${CHECKS_BADGES[kind].pill}`, text: CHECKS_BADGES[kind].word });
+/** A group status (CHECKS_STATUS) as its word and its badge. */
+const checksStatusWord = (status) => CHECKS_BADGES[CHECKS_STATUS[status].badge].word;
+const checksStatusPill = (status) => checksBadge(CHECKS_STATUS[status].badge);
 
 /** "just now", "3 min ago", "2 h ago" or "4 days ago" from an ISO time; '-' without one. */
 function checksAge(iso) {
@@ -941,7 +998,6 @@ function checksStripRows(r) {
   return rows.sort((a, b) => CHECKS_STATUS[a.status].rank - CHECKS_STATUS[b.status].rank || order.indexOf(a.key) - order.indexOf(b.key));
 }
 
-const checksSubLabel = (key) => CHECKS_SUBS.find((x) => x.key === key)?.label ?? key;
 
 /** The sub-tab shown now: the chosen one when it is there, else the worst group that is not OK, else Suggestions. */
 function checksSubNow(rows) {
@@ -978,44 +1034,22 @@ function checksNext(row) {
   return el('button', { type: 'button', class: 'link-button', text: n.text, 'data-focus': `checks:next:${row.key}`, onclick: n.go });
 }
 
-/** The status strip: one row per group, worst first; the Group cell chooses that sub-tab and moves focus to it. */
-function checksStrip(rows) {
+/**
+ * UXD-5: the group's state as one line at the top of its panel (the separate status table above the tabs is gone; the
+ * tab row carries the status dot and the count): the badge, the state, the age and the next step.
+ */
+function checksGroupLine(row) {
   return el(
-    'div',
-    { class: 'checks-table-wrap' },
-    el(
-      'table',
-      { class: 'checks-table checks-strip' },
-      el('caption', { class: 'hidden-for-eye', text: 'Status per group' }),
-      el('thead', null, el('tr', null, ...['Status', 'Group', 'State', 'Age', 'Next step'].map((h) => el('th', { scope: 'col', text: h })))),
-      el(
-        'tbody',
-        null,
-        ...rows.map((row) =>
-          el(
-            'tr',
-            { 'data-group': row.key, 'data-status': row.status },
-            el('td', null, checksStatusPill(row.status)),
-            el(
-              'th',
-              { scope: 'row' },
-              el('button', {
-                type: 'button',
-                class: 'link-button',
-                text: checksSubLabel(row.key),
-                'data-focus': `checks:strip:${row.key}`,
-                onclick: () => chooseChecksSub(row.key, true),
-              }),
-            ),
-            el('td', { text: row.state }),
-            el('td', { class: 'checks-nowrap', text: row.age }),
-            el('td', null, checksNext(row)),
-          ),
-        ),
-      ),
-    ),
+    'p',
+    { class: 'checks-text checks-group-line', 'data-group': row.key, 'data-status': row.status },
+    checksStatusPill(row.status),
+    ` ${row.state}${row.age && row.age !== '-' ? ` (${row.age})` : ''} `,
+    checksNext(row),
   );
 }
+
+/** UXD-5: the dot tone per group status, from the theme's tone tokens (the word is in the tab's accessible name). */
+const CHECKS_DOT = { high: 'var(--color-tone-danger)', medium: 'var(--color-tone-caution)', low: 'var(--color-tone-warn)', ok: 'var(--color-tone-ok)', off: 'var(--color-outline)' };
 
 /**
  * The sub-tabs: a WAI-ARIA tablist with roving tabindex. The arrow keys, Home and End move and select at once
@@ -1041,22 +1075,26 @@ function checksTabs(rows, sub) {
     },
     ...subs.map((x) => {
       const row = rows.find((r) => r.key === x.key);
-      const mark = row.status === 'broken' || row.status === 'needs';
+      const pill = CHECKS_BADGES[CHECKS_STATUS[row.status].badge].pill;
       return el(
         'button',
         {
           type: 'button',
           role: 'tab',
           id: `checks-tab-${x.key}`,
-          class: `toggles-button${mark ? ' has-marker' : ''}`,
+          class: 'toggles-button checks-tab',
+          'data-status': row.status,
           'aria-selected': x.key === sub ? 'true' : 'false',
           'aria-controls': `checks-panel-${x.key}`,
           tabindex: x.key === sub ? '0' : '-1',
           'data-focus': `checks:tab:${x.key}`,
           onclick: () => chooseChecksSub(x.key, true),
         },
+        // UXD-5: a status dot per group (tone token), the label with its count, and the status word for a screen reader.
+        el('span', { class: 'dot checks-dot', 'aria-hidden': 'true', '--p': CHECKS_DOT[pill] }),
+        ' ',
         tabLabel(`${x.label} (${row.count})`),
-        mark ? el('span', { class: 'hidden-for-eye', text: `, ${CHECKS_STATUS[row.status].word.toLowerCase()}` }) : null,
+        el('span', { class: 'hidden-for-eye', text: `, ${checksStatusWord(row.status).toLowerCase()}` }),
       );
     }),
   );
@@ -1103,7 +1141,7 @@ function checksSuggestionsPanel(r) {
       el(
         'tr',
         { 'data-focus-row': `checks:row:${s.key}` },
-        el('td', null, el('span', { class: `checks-priority ${checksPillClass(s.priority)}`, text: CHECKS_PRIORITY[s.priority] ?? s.priority })),
+        el('td', null, el('span', { class: 'checks-priority', text: CHECKS_PRIORITY[s.priority] ?? s.priority })),
         el('th', { scope: 'row', text: s.title }),
         // Its condition no longer holds: brought back, it shows among the suggestions again once it applies.
         el('td', { class: 'checks-source', text: s.applies === false ? 'Does not apply now; brought back, it shows again once it applies.' : '-' }),
@@ -1151,9 +1189,12 @@ function checksInPlacePanel(r) {
     el(
       'tr',
       { 'data-status': p.notRunnable ? 'broken' : inCi ? 'ok' : 'off' },
-      el('td', null, p.notRunnable ? checksStatusPill('broken') : el('span', { class: `checks-pill checks-pill-${inCi ? 'ok' : 'off'}`, text: inCi ? 'In CI' : 'Not in CI' })),
+      // UXD-5: Broken or Active as the badge; whether CI runs it is plain text in the Where cell.
+      el('td', null, checksBadge(p.notRunnable ? 'broken' : 'active')),
       el('th', { scope: 'row', text: k.title }),
-      el('td', { text: `${CHECKS_WHERE[p.where] ?? p.where}${p.notRunnable ? ` (configured, but not runnable: ${p.notRunnable})` : ''}` }),
+      el('td', {
+        text: `${CHECKS_WHERE[p.where] ?? p.where}${p.where === 'ci' ? '' : inCi ? ', also in CI' : ', not in CI'}${p.notRunnable ? ` (configured, but not runnable: ${p.notRunnable})` : ''}`,
+      }),
       el('td', null, p.command ? checksCommand(p.command) : '-'),
       el('td', { class: 'checks-source', text: [p.file, p.job ? `job ${p.job}` : null].filter(Boolean).join(', ') || '-' }),
       el('td', null, p.notRunnable ? checksCommand('ravenseat doctor') : null),
@@ -1162,9 +1203,9 @@ function checksInPlacePanel(r) {
     el(
       'tr',
       { 'data-status': 'ci' },
-      el('td', null, el('span', { class: 'checks-pill checks-pill-off', text: 'CI config' })),
+      el('td', null, checksBadge('active')),
       el('th', { scope: 'row', text: c.host }),
-      el('td', { text: 'CI' }),
+      el('td', { text: 'CI config' }),
       el('td', { class: 'checks-source', text: [c.triggers?.length ? `Runs on: ${c.triggers.join(', ')}.` : '', c.jobs?.length ? `Jobs: ${c.jobs.join(', ')}.` : ''].filter(Boolean).join(' ') || '-' }),
       el('td', { class: 'checks-source' }, el('code', { text: c.file })),
       el('td'),
@@ -1233,9 +1274,16 @@ function checksRestoreFocus(view, sub) {
   }
 }
 
-/** The header: the title, the room's "?", "Read again" and the stamp "Read N min ago" with the caveat as its help. */
+/**
+ * UXD-5: the one line under the heading that says what the view is: the project's own checks (bring your own: its
+ * stack, its tools), read from its files and not run by Ravenseat, and suggestions that become tasks made for its stack.
+ */
+const CHECKS_INTRO =
+  "Overview of your project's own checks. Suggestions become tasks made for your stack. Read from your files, nothing was run: this shows what is set up, not that it works.";
+
+/** The header: the title, the room's "?", "Rescan config", the stamp "Read N min ago" and the line that says what this is. */
 function checksHeader(r) {
-  const stamp = r ? el('span', { class: 'checks-stamp', tabindex: '0', text: `Read ${checksAge(r.scannedAt)}` }) : null;
+  const stamp = r ? el('span', { class: 'checks-stamp', text: `Read ${checksAge(r.scannedAt)}` }) : null;
   return el(
     'div',
     { class: 'checks-head' },
@@ -1244,12 +1292,14 @@ function checksHeader(r) {
     el('button', {
       type: 'button',
       class: 'button button-outline',
-      text: t.checks.fetching ? 'Reading …' : 'Read again',
+      text: t.checks.fetching ? 'Rescanning …' : 'Rescan config',
+      title: 'Reads the checks from your files again. Nothing is run.',
       disabled: t.checks.fetching,
       'data-focus': 'checks:read',
       onclick: () => getChecks(true),
     }),
-    stamp ? checksHelp(stamp, 'checks-stamp-help', 'Read from your files. Ravenseat did not run any of it, so this shows what is set up, not that it works.') : null,
+    stamp,
+    el('p', { class: 'checks-text checks-note checks-intro', text: CHECKS_INTRO }),
   );
 }
 
@@ -1307,7 +1357,8 @@ function drawChecks() {
     t.checks.sub = sub;
     checksSyncSub();
   }
-  wrap.append(checksStrip(rows), checksTabs(rows, sub));
+  // UXD-5: one tab row (a status dot and the count per group); no separate status table above it.
+  wrap.append(checksTabs(rows, sub));
   for (const x of CHECKS_SUBS.filter((c) => rows.some((row) => row.key === c.key))) {
     const panel = el('div', {
       role: 'tabpanel',
@@ -1319,7 +1370,7 @@ function drawChecks() {
     });
     // Every panel is drawn (as the one long view was), the others hidden: each tab's aria-controls has its panel, and
     // a find in the page or a test reads the same text as before.
-    panel.append(...checksPanelContent(r, x.key));
+    panel.append(checksGroupLine(rows.find((row) => row.key === x.key)), ...checksPanelContent(r, x.key));
     panel.hidden = x.key !== sub;
     wrap.append(panel);
   }
