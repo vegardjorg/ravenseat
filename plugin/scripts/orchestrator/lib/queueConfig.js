@@ -283,8 +283,8 @@ const STANDARD = Object.freeze({
   // The check of git hooks and executing git config against the accepted baseline (lib/gitSurfaceBaseline.js): "stop" = a
   // difference stops receive, merge and the push check until the owner decides; "warn" = the same text as a warning, nothing
   // stops; "off" = no comparison. For a repository where hook tools or git settings change often enough to be friction.
-  // Not set: "warn" in lite mode, "stop" in full (config() below). A value in the file always wins.
-  gitSurface: 'stop',
+  // Not set: "warn" in both modes (SEC-EASE-3, owner 17.12: a normal global git setting stopped push-check). A value in the file always wins.
+  gitSurface: 'warn',
   // A task that changes a dependency file it does not own (package.json, package-lock.json, pyproject.toml, Cargo.toml,
   // requirements*.txt, go.mod, Gemfile, pom.xml, build.gradle(.kts), composer.json):
   // "stop" = the merge guard stops it like any protected path; "warn" = a warning, and the merge goes on. Not set: "warn"
@@ -301,8 +301,8 @@ const STANDARD = Object.freeze({
   // null (settings set maxFixRounds none) = no cap: the queue never asks (lib/doneCheck.js maxFixRoundsFor).
   maxFixRounds: 3,
   // The fix-round plateau (lib/fixPlateau.js): before a fix round, the owner is asked when the previous fix round
-  // committed nothing or the check fails the same way as before it. false = off (only the cap stops the rounds).
-  fixPlateau: true,
+  // committed nothing or the check fails the same way as before it. false (the default, SEC-EASE-3: every recorded plateau was false) = off (only the cap stops the rounds).
+  fixPlateau: false,
   // A fix round as a continuation (lib/fixRound.js): `resume --reason fix` tells the orchestrator to send the fix list to
   // the agent that delivered (SendMessage) instead of starting a new one, when that agent stopped at most
   // continueWithinMin minutes ago (its prompt cache is still warm; 0 = always a new agent) and its context at the last
@@ -344,9 +344,9 @@ const STANDARD = Object.freeze({
   // one row in the time log (rule only, never the command), shown on the Checks tab. "block" = denied, with the hint to
   // reference the variable instead. "off" = nothing. Block is not the default because it can stop work.
   // onHookFailure (lib/hookFailure.js, C2): "block" = Claude Code refuses the call when the push or write guard process
-  // itself fails (onFailure "block" on those two hooks); "allow" = the call runs ("continue"). Block is the default by
-  // owner exception (23.11): since v2.1.329 a call from Code Mode runs after a hook failure, so a broken guard would
-  // guard nothing. Setup writes it into a vendored install; the plugin's hooks.json always blocks.
+  // itself fails (onFailure "block" on those two hooks); "allow" = the call runs ("continue"). Allow is the default
+  // (SEC-EASE-3, owner 17.12): forced pushes, branch deletes and --mirror stay denied by the push guard's fallback and
+  // the permission deny rules. Setup writes it into a vendored install; the plugin's hooks.json always blocks.
   // unreadCommand (MC-3): a program only known at run time ($x$y as the command word) with no push word left. 'agents'
   // (owner decision 02.12.2026) denies it for queue agents only; 'all' also asks in the main session; 'off'.
   // stateFiles (lib/writeGuard.js): a queue agent's Write/Edit on the queue's state files (queue.json, gate-evidence.json,
@@ -358,7 +358,7 @@ const STANDARD = Object.freeze({
   // not have them. [] so every package an agent fetches is one the project chose.
   // promptShape (DIALOG-SHAPE-2, hook-prompt-shape.mjs): dialog-prone command shapes are denied with the way around;
   // false brings Claude Code's own dialog back. On by default (owner 16.12), an internal row.
-  guards: { secretReads: 'log', onHookFailure: 'block', unreadCommand: 'agents', stateFiles: true, agentNetwork: 'deny', askRepeatHint: 3, agentPackages: [], promptShape: true },
+  guards: { secretReads: 'log', onHookFailure: 'allow', unreadCommand: 'agents', stateFiles: true, agentNetwork: 'deny', askRepeatHint: 3, agentPackages: [], promptShape: true },
   // The values of the project's own .env files (main tree; never .env.example and the like) removed as literals from
   // everything Ravenseat stores from transcripts and commands (lib/secretLiterals.js, SP-1): held in memory only. It
   // only removes text, stops nothing, so it is on. false = the pattern redaction alone (a weakened setting).

@@ -459,7 +459,7 @@ describe('the weakening rows from the design', () => {
   /** [key, a weaker value] for every setting the design says weakens a guard when changed from its default. */
   const WEAKER: [string, unknown][] = [
     ['protectedPaths', []],
-    ['gitSurface', 'warn'],
+    // SEC-EASE-3 (owner 17.12): warn is the gitSurface default now, so only off is weaker.
     ['gitSurface', 'off'],
     ['dependencyFiles', 'warn'],
     ['secretScan.enabled', false],
@@ -605,7 +605,7 @@ describe('the weakening rows from the design', () => {
   // SEC-EASE-3: the gitSurface line changes to toBeNull() with the WIRE line that removes its defaultByMode.
   it('lite softens dependencyFiles by default (defaultByMode follows config()); the gitSurface row follows its own default', () => {
     expect(ROWS.find((x) => x.key === 'dependencyFiles')?.defaultByMode).toEqual({ lite: 'warn', full: 'stop' });
-    expect(ROWS.find((x) => x.key === 'gitSurface')?.defaultByMode).toEqual({ lite: 'warn', full: 'stop' });
+    expect(ROWS.find((x) => x.key === 'gitSurface')?.defaultByMode).toBeNull();
   });
 });
 

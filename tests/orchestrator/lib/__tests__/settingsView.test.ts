@@ -157,7 +157,7 @@ describe('values, defaults and weakened guards', () => {
 
   it('confirmFor names the options that would weaken from the value now', () => {
     const r = (v: any, k: string) => v.categories.flatMap((c: any) => c.rows).find((x: any) => x.key === k);
-    expect(r(view(), 'gitSurface').confirmFor).toEqual(['warn', 'off']);
+    expect(r(view(), 'gitSurface').confirmFor).toEqual(['off']);
     expect(r(view({ own: { gitSurface: 'off' } }), 'gitSurface').confirmFor).toEqual([]);
     expect(r(view(), 'secretScan.enabled').confirmFor).toEqual(['off']);
     expect(r(view(), 'maxFixRounds').confirmFor).toEqual([]);
@@ -344,7 +344,7 @@ describe('doctorRows: the doctor row settings', () => {
       expect.objectContaining({
         status: 'INFO',
         message:
-          'lite: dependencyFiles, gitSurface, wiring.stop and reviewItems.stop are softer than in full (set them in queue.config.json for full strength)',
+          'lite: dependencyFiles, wiring.stop and reviewItems.stop are softer than in full (set them in queue.config.json for full strength)',
       }),
     );
     // Set in the file, the lite line names only what is still softened.

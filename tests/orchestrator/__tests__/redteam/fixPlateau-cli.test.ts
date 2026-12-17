@@ -190,7 +190,7 @@ describe('the fix-round plateau', () => {
   // nothing and the gate fails the same way) gets fix rounds through receive and resume until the cap of 3 asks.
   // SHIPPED is the queue.config.json value: the SEC-EASE-3 WIRE line makes it undefined (no key, the shipped default)
   // when the default lands; until then it is the value that default will have.
-  const SHIPPED = { fixPlateau: false };
+  const SHIPPED = { fixPlateau: undefined };
   it('SEC-EASE-3: the shipped config on the plateau pattern: rounds 2 and 3 start, the cap asks before round 4', () => {
     const { p, A, fixRound, questions } = setup(SHIPPED);
     expect(p.run('receive', 'A').out).toContain('RESUME A-r1 (fix)');

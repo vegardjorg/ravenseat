@@ -45,12 +45,11 @@ const ROWS = Object.freeze([
     }),
   row('gitSurface', 'files', 'choice', 'Git hooks and config',
     'Git hooks and git settings that run code (core.hooksPath and similar) are compared with what you accepted. Stop: ' +
-    'a change stops receive and merge until you accept it. Warn: only a warning. Off: no check. The default is stop in ' +
-    'full mode, since a hook runs with your rights on your next commit or push, and warn in lite, where a first try ' +
-    'should not meet a hard stop.', {
+    'a change stops receive and merge until you accept it. Warn: only a warning. Off: no check. The default is warn: ' +
+    'a normal global git setting (core.editor, a system gitconfig) is a difference too, and a stop on it only cost time; ' +
+    'stop brings the hard stop back.', {
       choices: ['stop', 'warn', 'off'],
       choiceLabels: { stop: 'Stop until you decide', warn: 'Warn only', off: 'Off: no check' },
-      defaultByMode: { lite: 'warn', full: 'stop' },
       weakens: rankWeakens(['stop', 'warn', 'off']),
       protects: 'A git hook or git setting added while a track ran, which then runs on your next commit or push.',
       whyNot: 'Hooks and settings like core.hooksPath run code with your rights, outside every other guard.',
@@ -212,8 +211,8 @@ const ROWS = Object.freeze([
     }),
   // Friction: low. It stops work only when the push or write guard itself is broken (node missing, a crash before its
   // own catch, the 10 s timeout): Bash, PowerShell, Monitor, Write, Edit and NotebookEdit are then refused until it is
-  // fixed. Default block by owner exception to "can stop work = off" (23.11, C2): since Claude Code v2.1.329 a call
-  // from Code Mode runs after a hook failure, and a guard that fails open guards nothing (lib/hookFailure.js).
+  // fixed. Default allow (SEC-EASE-3, owner 17.12): forced pushes, branch deletes and --mirror stay denied by the push
+  // guard's fallback and the permission deny rules, so block only stopped harmless calls (lib/hookFailure.js).
   row('guards.onHookFailure', 'guards', 'choice', 'When a guard itself fails',
     'What Claude Code does when the push guard or the write guard process fails (cannot start, crashes, times out, ' +
     'prints invalid output): block refuses the call ("onFailure": "block" on those two hooks), allow lets it run. ' +

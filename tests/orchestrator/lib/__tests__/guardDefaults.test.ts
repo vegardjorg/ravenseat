@@ -34,7 +34,7 @@ const guard = (dependencyFiles: string | undefined, ...paths: string[]) =>
 describe('the defaults that follow the mode', () => {
   it('lite warns, full stops, and a value in the file wins in both', () => {
     expect(configOf({ mode: 'lite' })).toMatchObject({ gitSurface: 'warn', dependencyFiles: 'warn' });
-    expect(configOf({})).toMatchObject({ gitSurface: 'stop', dependencyFiles: 'stop' });
+    expect(configOf({})).toMatchObject({ gitSurface: 'warn', dependencyFiles: 'stop' });
     expect(configOf({ gitSurface: 'stop' }).gitSurface).toBe('stop');
     expect(configOf({ mode: 'lite', gitSurface: 'stop', dependencyFiles: 'stop' })).toMatchObject({
       gitSurface: 'stop',
@@ -62,8 +62,8 @@ describe('acceptance 2 (SEC-EASE-3): push-check with a global core.editor set wa
 
   it('a core.editor that is not in the accepted baseline: one WARNING line, and the check push-check stops on gives null', () => {
     const { data, repo, before } = accepted({ 'user.name': ['someone'] });
-    // The SEC-EASE-3 WIRE line makes this configOf({}) (the shipped default) when the default lands.
-    vi.spyOn(QC, 'config').mockReturnValue(configOf({ gitSurface: 'warn' }));
+    // The shipped default (SEC-EASE-3, owner 17.12: gitSurface warn).
+    vi.spyOn(QC, 'config').mockReturnValue(configOf({}));
     vi.spyOn(GX, 'gitOut').mockReturnValue('');
     vi.spyOn(GX, 'readSurface').mockReturnValue({ ...before, config: { ...before.config, 'core.editor': ['code --wait'] } });
     const err = vi.spyOn(console, 'error').mockImplementation(() => {});

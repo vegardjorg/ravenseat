@@ -49,7 +49,7 @@ const ROWS = Object.freeze([
     // Friction: the cap stops the rounds with an owner question (exit 8). none (null) turns it off; not a guard, so no weakens.
     { protects: 'A task that loops through fix rounds without end instead of coming to you.', nullable: true }),
   row('fixPlateau', 'gates', 'onoff', 'Ask when a fix round stalls',
-    'Before a fix round, ask when the previous one committed nothing or the check fails the same way.'),
+    'Before a fix round, ask when the previous one committed nothing or the check fails the same way. Off by default: the fix-round cap still bounds the rounds.'),
   row('fixRound.continueWithinMin', 'gates', 'integer', 'Continue the agent for a fix round (minutes)',
     'A fix round goes to the agent that delivered when it stopped at most this many minutes ago (warm cache). 0 = always a new agent.'),
   row('fixRound.continueMaxContextK', 'gates', 'integer', 'Continue only under this context (thousand tokens)',

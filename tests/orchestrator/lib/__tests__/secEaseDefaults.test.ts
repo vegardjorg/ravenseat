@@ -37,6 +37,7 @@ const configOf = (own: unknown = {}) => {
 describe('acceptance 1: a failing guard hook lets a plain call through; the fallback still denies the irreversible pushes', () => {
   it('allow gives the guard hooks onFailure "continue"', () => {
     // the shipped default: onHookFailure
+    expect([QC.STANDARD.guards.onHookFailure, HF.settingOf(configOf())]).toEqual(['allow', 'allow']);
     const setting = HF.settingOf(configOf({ guards: { onHookFailure: 'allow' } }));
     expect(setting).toBe('allow');
     expect(HF.onFailureFor(setting)).toBe('continue');
@@ -66,6 +67,7 @@ describe('acceptance 1: a failing guard hook lets a plain call through; the fall
 describe('acceptance 2: push-check with a global core.editor set warns and goes on', () => {
   it('warn in full mode and in lite; stop stays one setting away', () => {
     // the shipped default: gitSurface
+    expect([QC.STANDARD.gitSurface, configOf().gitSurface, configOf({ mode: 'full' }).gitSurface]).toEqual(['warn', 'warn', 'warn']);
     expect(configOf({ mode: 'full', gitSurface: 'warn' }).gitSurface).toBe('warn');
     expect(configOf({ mode: 'lite' }).gitSurface).toBe('warn');
     expect(configOf({ gitSurface: 'stop' }).gitSurface).toBe('stop');
@@ -77,6 +79,7 @@ describe('acceptance 2: push-check with a global core.editor set warns and goes 
 describe('acceptance 3: a track on the plateau pattern gets another fix round until the round cap', () => {
   it('plateau check off; maxFixRounds stays 3; true turns it back on', () => {
     // the shipped default: fixPlateau
+    expect([QC.STANDARD.fixPlateau, FP.plateauOn(configOf()), configOf().maxFixRounds]).toEqual([false, false, 3]);
     const cfg = configOf({ fixPlateau: false });
     expect(FP.plateauOn(cfg)).toBe(false);
     expect(cfg.maxFixRounds).toBe(3);
