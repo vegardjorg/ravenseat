@@ -249,6 +249,41 @@ describe('board: column split', () => {
     expect(ids(t.columns.review)).toEqual(['V-11']);
   });
 
+  it('UXD-2: a review card carries its open review items and merge conflict files; other cards carry neither', () => {
+    const item = (n: number, status: string) => ({
+      key: `security#${n}:a`,
+      reviewer: 'security',
+      round: 1,
+      severity: 'H',
+      mark: 'before-merge',
+      file: 'src/a.ts',
+      line: n,
+      text: `finding ${n}`,
+      status,
+    });
+    const conflict = { at: hoursSince(1), files: [{ file: 'src/a.ts', tasks: [], commits: [] }, 'src/b.ts'] };
+    const q2: Queue = {
+      ...queue,
+      tasks: [
+        up('R-1', { status: 'review', delivered: hoursSince(1), review_items: [item(1, 'open'), item(2, 'closed')], merge_conflict: conflict }),
+        up('R-2', { status: 'review', delivered: hoursSince(1), review_items: [item(3, 'closed')] }),
+        up('R-3', { value: 5, review_items: [item(4, 'open')], merge_conflict: conflict }),
+      ],
+    } as Queue;
+    const t2 = T.board(q2, { now: NOW });
+    const all = Object.values(t2.columns).flat() as Summary[];
+    const r1 = all.find((k) => k.id === 'R-1') as any;
+    expect(r1.merge_conflict).toEqual({ files: ['src/a.ts', 'src/b.ts'] });
+    expect(r1.review_items).toEqual(['security#1:a H before-merge src/a.ts:1: finding 1']);
+    const r2 = all.find((k) => k.id === 'R-2') as any;
+    expect(r2.review_items).toBeUndefined();
+    expect(r2.merge_conflict).toBeUndefined();
+    const r3 = all.find((k) => k.id === 'R-3') as any;
+    expect(r3).toBeDefined();
+    expect(r3.review_items).toBeUndefined();
+    expect(r3.merge_conflict).toBeUndefined();
+  });
+
   it('the score on the card is the queue\'s own priority (queueLogic.score with the project\'s bonus)', () => {
     const k = t.columns.queue.find((x) => x.id === 'V-1');
     const o = queue.tasks.find((x) => x.id === 'V-1') as Task;
