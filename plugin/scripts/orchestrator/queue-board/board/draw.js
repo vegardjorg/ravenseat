@@ -438,7 +438,52 @@ function columnHeader(col, summary) {
         }),
       );
   }
+  if (col === 'review') header.append(...reviewHeaderParts());
   return header;
+}
+
+/**
+ * The Review column header's extras (UXD-1), each only when it says something: G-3 the review count against maxReview
+ * ("4 of 6 · 2 held"; only when limits.maxReview is set), and G-6 the merge hold ("Merges held until 14:30") with Lift
+ * (`ravenseat pause --merges --off`). Nothing in the normal state.
+ */
+function reviewHeaderParts() {
+  const out = [];
+  const maxReview = t.data.limits?.maxReview;
+  if (maxReview != null) {
+    const held = t.data.wip?.reviewHeld?.length ?? 0;
+    const counted = Math.max(0, (t.data.columns?.review ?? []).length - held);
+    const text = `${counted} of ${maxReview}${held ? ` · ${held} held` : ''}`;
+    out.push(
+      el('span', {
+        class: `wip${counted >= maxReview ? ' full' : ''}`,
+        text,
+        title: `${text}. Tasks in review against the review limit (maxReview); a task on hold does not count.`,
+      }),
+    );
+  }
+  const hold = t.data.pushBatch?.mergeHold;
+  if (hold?.until) {
+    const until = new Date(hold.until);
+    const at = Number.isFinite(until.getTime())
+      ? until.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+      : String(hold.until);
+    out.push(
+      el('span', {
+        class: 'badge old',
+        text: `Merges held until ${at}`,
+        title: `Merges wait while the push is tested${hold.reason ? ` (${hold.reason})` : ''}; it ends by itself at ${at}.`,
+      }),
+      el('button', {
+        type: 'button',
+        class: 'button button-outline button-small',
+        text: 'Lift',
+        title: 'Lifts the merge hold: merges go again (ravenseat pause --merges --off).',
+        onclick: () => action({ type: 'merges-lift' }, 'The merge hold is lifted'),
+      }),
+    );
+  }
+  return out;
 }
 
 // ---- Card motion (queue-board/motion.js) ----
@@ -918,6 +963,16 @@ function drawStripe() {
     next.append(
       name('Next up'),
       el('span', { class: 'badge old', text: n.text, title: n.message ?? n.text }),
+      // G-6: a drained queue gets Resume beside its badge (`ravenseat resume` with no id lifts the drain).
+      n.stop === 'drain'
+        ? el('button', {
+            type: 'button',
+            class: 'button button-outline button-small',
+            text: 'Resume',
+            title: 'Lifts the drain: new tracks start again (ravenseat resume).',
+            onclick: () => action({ type: 'queue-resume' }, 'The drain is lifted'),
+          })
+        : '',
     );
   else if (n.startable.length) {
     const shown = kept(n.startable);

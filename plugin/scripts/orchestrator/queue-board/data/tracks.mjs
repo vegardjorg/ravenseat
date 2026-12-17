@@ -27,6 +27,62 @@ const ES = require('../../lib/eventStatistics.js');
 const BH = require('../../lib/baseHealth.js');
 const PB = require('../../lib/pushBatch.js');
 const TA = require('../../lib/timeLogArchive.js');
+const PE = require('../../lib/prepushEvidence.js');
+const KK = require('../../lib/queueConfig.js');
+
+/**
+ * UXD-1 G-1: the board's Push: verdict, put together from the same pieces push-check.mjs uses (lib/pushBatch.js
+ * blockedTexts with the open merge holds, batchVerdict and nextStep; lib/baseHealth.js ciPushBlockIn; lib/prepushEvidence.js
+ * check), so the line says BLOCKED with the reason and the next command `ravenseat push-check` gives. The git facts
+ * (batch, external commits, behind, the push proof) come in; the small files (queue.json, ci-health.json, the pre-push
+ * record) are read here on every call, so a new CI red, merge hold or pre-push run shows at once.
+ * What the board leaves out: push-check's one gh recheck of an open CI red, and the owner's push word (the board reads no
+ * transcript), so a CI proof push step is never named, as in push-check before the word.
+ * `mergeHold` (G-6) is the queue's merge hold ({ since, until, reason }) while it holds, for the Review header; only then.
+ * @returns {{ verdict: string|null, reason?: string, tasks?: number, minTasks?: number, text: string|null, next?: string,
+ *   mergeHold?: object }|null} null = no batch and no merge hold
+ */
+export function pushVerdict({ batch, cfg, folder, queue: given, health = 'unknown', proof = null, external = 0, behind = 0, remote = 'origin', base = 'main', now = Date.now() }) {
+  // `queue` (tests) stands in for <folder>/queue.json; the server always reads the file.
+  let queue = given ?? null;
+  if (given === undefined)
+    try {
+      queue = JSON.parse(fs.readFileSync(path.join(String(folder), 'queue.json'), 'utf8'));
+    } catch {
+      queue = null; // error-ignored: no queue, so no merge hold and no held merge
+    }
+  const hold = L.mergeHoldOf(queue, now);
+  const mergeHold = hold ? { mergeHold: { since: hold.since, until: hold.until, reason: hold.reason ?? null } } : {};
+  if (!batch) return hold ? { verdict: null, text: null, ...mergeHold } : null;
+  const setup = PB.pushSetup(cfg);
+  const ciBlock = BH.ciPushBlockIn(folder);
+  const prepush = PE.check({ cfg, folder, sha: batch.tip, proof });
+  const blocked = [
+    ...PB.blockedTexts({ external, behind, from: `${remote}/${base}`, to: base, mode: setup.mode, mergeHolds: PB.openMergeHolds(queue) }),
+    ...(ciBlock ? [ciBlock.text] : []),
+    ...(prepush.blocked ? [prepush.text] : []),
+  ];
+  const fullGate = proof?.verdict ?? 'off';
+  const deltaBase = proof?.deltaBase ?? null;
+  const ciProof = PB.ciProofOn(cfg);
+  const verdict = PB.batchVerdict({ batch, setup, health, fullGate, blocked, deltaBase, failing: proof?.failing ?? null, ciProof });
+  const next = PB.nextStep({ verdict, batch, setup, health, fullGate, blocked, deltaBase, ciProof, remote, base, now, tip: batch.tip, pushWord: false });
+  // The words boardBatch uses ("4 of 10 tasks, NOT YET"), with push-check's reason and next command.
+  const counts = setup.minTasks > 0 && setup.mode !== 'per-merge' ? `${batch.taskCount} of ${setup.minTasks}` : `${batch.taskCount}`;
+  const text =
+    verdict.verdict === 'NOTHING'
+      ? 'nothing to push'
+      : `${counts} tasks, ${PB.verdictWord(verdict.verdict)}${verdict.verdict === 'BLOCKED' ? ` (${verdict.reason})` : ''}${next ? `. ${next}` : ''}`;
+  return {
+    verdict: verdict.verdict,
+    reason: verdict.reason,
+    tasks: batch.taskCount,
+    minTasks: setup.minTasks,
+    text,
+    ...(next ? { next } : {}),
+    ...mergeHold,
+  };
+}
 
 /** tracksData(ctx): the builders bound to the server's context, with their caches in this closure. */
 export function tracksData(ctx) {
@@ -374,40 +430,50 @@ export function tracksData(ctx) {
   }
 
   // ---- The push batch (merged tasks not on <remote>/<baseBranch>, lib/pushBatch.js) ------------------------------------
-  const PUSH_SETUP = PB.pushSetup(CONFIG);
-  let pushBatchCache = { time: 0, batch: null, blocked: [], fullGate: 'off' };
-  /** What push-check would stop on besides the base: external commits and a remote ahead of us, and the full gate on the tip. */
-  function pushStops(from, to, batch) {
-    if (!batch) return { blocked: [], fullGate: 'off' };
+  let pushBatchCache = { time: 0, batch: null, external: 0, behind: 0, proof: null };
+  let verdictCache = { key: null, value: null };
+  /** The git facts push-check stops on besides the base: external commits, a remote ahead of us, the proof on the tip. */
+  function pushFacts(from, to, batch, cfg) {
+    if (!batch) return { external: 0, behind: 0, proof: null };
     const raw = G.readFirstParents(gitRead, { from, to }) ?? [];
     const plan = L.pushPlan(G.classify(gitRead, raw, { from }).reverse());
     const behind = Number(String(gitRead(['rev-list', '--count', `${to}..${from}`]) ?? '0').trim()) || 0;
     // dp1 r1 #10: the push proof push-check reads (a full run on the tip, or a delta proof), so the board agrees.
-    const proof = require('../../lib/gateEvidence.js').pushProof({ folder: ctx.FOLDER, sha: batch.tip, cfg: CONFIG, git: gitRead });
-    return {
-      blocked: PB.blockedTexts({ external: plan.externalOnes.length, behind, from: `${REMOTE}/${BASE}`, to: BASE, mode: PUSH_SETUP.mode }),
-      fullGate: proof.verdict,
-      deltaBase: proof.deltaBase ?? null,
-    };
+    const proof = require('../../lib/gateEvidence.js').pushProof({ folder: ctx.FOLDER, sha: batch.tip, cfg, git: gitRead });
+    return { external: plan.externalOnes.length, behind, proof };
   }
-  /** { verdict, tasks, minTasks, text } or null (no remote ref yet, or git failed). git is read at most once a minute. */
-  function pushBatchNow(baseHealth) {
+  /**
+   * The Push: line (pushVerdict) or null (no remote ref yet and no merge hold, or git failed). git is read at most once a
+   * minute; the config (UXD-1: fresh, as push-check reads it), the base health of the tip, the CI red, the merge holds
+   * and the pre-push record on every call.
+   */
+  function pushBatchNow() {
     try {
+      const cfg = KK.config({ fresh: true });
       if (Date.now() - pushBatchCache.time > 60_000) {
         const from = `refs/remotes/${REMOTE}/${BASE}`;
         const to = `refs/heads/${BASE}`;
         const batch = PB.readBatch(gitRead, { from, to, prefix: BRANCH_PREFIX, withCommits: false });
-        pushBatchCache = { time: Date.now(), batch, ...pushStops(from, to, batch) };
+        pushBatchCache = { time: Date.now(), batch, ...pushFacts(from, to, batch, cfg) };
       }
-      // The health is the base gate's verdict for the tip (red blocks); unknown when the gate is off.
-      return PB.boardBatch({
-        batch: pushBatchCache.batch,
-        setup: PUSH_SETUP,
-        health: baseHealth?.status ?? 'unknown',
-        fullGate: pushBatchCache.fullGate,
-        blocked: pushBatchCache.blocked,
-        deltaBase: pushBatchCache.deltaBase ?? null,
-      });
+      const { batch, external, behind, proof } = pushBatchCache;
+      // The state is asked for on every poll: the files are only read again when one of them, the push setup, the git
+      // facts or the minute (a merge hold ends by itself) changed.
+      const folder = ctx.FOLDER;
+      const stamp = (f) => {
+        try {
+          return fs.statSync(path.join(folder, f)).mtimeMs;
+        } catch {
+          return 0; // error-ignored: a missing file has no time
+        }
+      };
+      const key = JSON.stringify([folder, pushBatchCache.time, cfg.push ?? null, Math.floor(Date.now() / 60_000), ...['queue.json', BH.CI_FILE, PE.FILE, 'base-health.json'].map(stamp)]);
+      if (verdictCache.key === key) return verdictCache.value;
+      // The health as push-check reads it: base-health.json's verdict for exactly the tip (red blocks).
+      const health = batch?.tip ? BH.verdict(BH.readState(path.join(folder, 'base-health.json')), batch.tip) : 'unknown';
+      const value = pushVerdict({ batch, cfg, folder, health, proof, external, behind, remote: REMOTE, base: BASE });
+      verdictCache = { key, value };
+      return value;
     } catch {
       return null;
     }
@@ -447,7 +513,8 @@ export function tracksData(ctx) {
       reviewsCache = { key: null, list: [] };
       spinCache = { time: 0, key: null, list: [] };
       baseTipCache = { time: 0, tip: null };
-      pushBatchCache = { time: 0, batch: null, blocked: [], fullGate: 'off' };
+      pushBatchCache = { time: 0, batch: null, external: 0, behind: 0, proof: null };
+      verdictCache = { key: null, value: null };
       revertedCache = { time: 0, commits: new Set() };
     },
   };

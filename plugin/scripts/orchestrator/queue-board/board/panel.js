@@ -179,6 +179,8 @@ function closePanel(o) {
   panelChanges++;
   document.body.classList.remove('panel-float');
   panel.replaceChildren();
+  // UXD-1: the chain dimming came with the open card (openPanel selectChain), so it goes with the panel.
+  if (t.chain) resetChain();
   drawGearExpanded();
   // Inert off before focus moves back (an inert element cannot get focus).
   window.QueueA11y.setInert(
@@ -651,18 +653,7 @@ function drawPanel(fresh) {
       facts('Area', areaTitle(k.area)),
       facts('Depends on', depends_on.length ? depends_on : null),
       facts('Unlocks', unlocksOf),
-      facts(
-        'Waiting on',
-        k.waiting_on.length
-          ? list2(
-              k.waiting_on.map(
-                (v) =>
-                  `${v.sp}${v.resolved ? ' (resolved)' : ''}` +
-                  (spText.get(v.sp) ? `: ${spText.get(v.sp)}` : ''),
-              ),
-            )
-          : null,
-      ),
+      facts('Waiting on', waitingOnList(k, spText)),
       col === 'queue' && k.blockers.length ? facts('Blockers', list2(k.blockers)) : [],
       // PG-4: the staged plan's checkpoint, the same words as the card's badge tooltip (cards.js checkpointText).
       facts('Checkpoint', k.checkpoint ? checkpointText(k.checkpoint) : null),
@@ -746,6 +737,55 @@ function drawPanel(fresh) {
   panel.replaceChildren(...parts.filter((p) => p != null && p !== false));
   if (focusAgain && !panel.contains(document.activeElement)) panel.querySelector(focusAgain)?.focus({ preventScroll: true });
   panel.scrollTop = scroll;
+}
+
+/**
+ * "Waiting on" in the panel, or null: the owner questions the task waits on, and (G-4) the ones its merge waits on
+ * (merge_waiting_on), marked "(before merge)".
+ */
+function waitingOnList(k, spText) {
+  const all = [...(k.waiting_on ?? []), ...(k.merge_waiting_on ?? []).map((v) => ({ ...v, beforeMerge: true }))];
+  if (!all.length) return null;
+  return list2(
+    all.map(
+      (v) =>
+        `${v.sp}${v.beforeMerge ? ' (before merge)' : ''}${v.resolved ? ' (resolved)' : ''}` +
+        (spText.get(v.sp) ? `: ${spText.get(v.sp)}` : ''),
+    ),
+  );
+}
+
+/**
+ * G-4: the owner's hold and the open block, each with its reason and the one button that clears it, or null. Only when
+ * the field exists, so a card without either gets nothing. Unhold = `ravenseat edit <id> --unhold`, Clear block =
+ * `ravenseat unblock <id>` (the board's actions unhold and unblock). A secret-found block is never cleared from here:
+ * that stays a terminal step (unblock also clears the scan's record).
+ */
+function holdBlockActions(k) {
+  const parts = [];
+  if (k.held)
+    parts.push(
+      el('p', { class: 'none', text: `Held by the owner: ${k.held.reason}` }),
+      el('button', {
+        type: 'button',
+        class: 'button button-muted',
+        text: 'Unhold',
+        title: 'Clears the hold: the task can start again (ravenseat edit --unhold).',
+        onclick: () => action({ type: 'unhold', id: k.id }, `${k.id}: the hold is cleared`),
+      }),
+    );
+  if (k.open_block && k.open_block !== 'secret-found')
+    parts.push(
+      el('p', { class: 'none', text: k.block ? blockText(k) : `Blocked by ${k.open_block}` }),
+      el('button', {
+        type: 'button',
+        class: 'button button-muted',
+        text: 'Clear block',
+        title: 'Closes the open block (ravenseat unblock).',
+        onclick: () => action({ type: 'unblock', id: k.id }, `${k.id}: ${k.open_block} closed`),
+      }),
+    );
+  return parts.length ? parts : null;
 }
 
 function actionsFor(k, col) {
@@ -903,6 +943,9 @@ function actionsFor(k, col) {
       );
     }
   }
+  // G-4: the owner's hold and the open block, with Unhold and Clear block (only when there is one).
+  const holdBlock = holdBlockActions(k);
+  if (holdBlock) box.append(...holdBlock);
   // B21: "Add to focus" / "Remove from focus", or what step covers the task (views.js focusActions).
   const inFocus = focusActions(k);
   if (inFocus) box.append(...[].concat(inFocus)); // one element, or two buttons for a task outside the focus

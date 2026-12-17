@@ -365,8 +365,39 @@ function markButtons(k, col) {
           }),
     );
   }
+  // G-3: a review card is held and continued with the same commands (park / continue), one card at a time.
+  const review = reviewHoldButtons(k);
+  if (review) parts.push(...review);
   if (!parts.length) return null;
   return el('div', { class: 'mark-actions', 'aria-label': 'Select and combine' }, parts);
+}
+
+/**
+ * G-3: Put on hold for a card in review (`ravenseat park`: it no longer counts against maxReview and merges skip it), and
+ * for a held one its reason with Take off hold (`ravenseat continue`). Null for every other status.
+ */
+function reviewHoldButtons(k) {
+  if (k.status !== 'review') return null;
+  if (k.parked)
+    return [
+      k.parked.reason ? el('p', { class: 'none', text: `On hold: ${k.parked.reason}` }) : null,
+      el('button', {
+        type: 'button',
+        class: 'button button-muted',
+        text: 'Take off hold',
+        title: 'The task counts against the review limit again and can be merged.',
+        onclick: () => action({ type: 'review-continue', id: k.id }, `${k.id} is off hold`),
+      }),
+    ].filter(Boolean);
+  return [
+    el('button', {
+      type: 'button',
+      class: 'button button-muted',
+      text: 'Put on hold',
+      title: 'The task stays in review, but no longer counts against the review limit, and merges skip it until you take it off hold.',
+      onclick: () => action({ type: 'review-hold', id: k.id }, `${k.id} is on hold in review`),
+    }),
+  ];
 }
 
 // ---- Simple markdown (headings, lists, code blocks, tables as code, **bold** and `code`) ----
