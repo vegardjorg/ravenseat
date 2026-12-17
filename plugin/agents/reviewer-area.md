@@ -1,6 +1,6 @@
 ---
 name: reviewer-area
-description: Read-only review of one part of an area (a path, feature or project) through one lens (security, logic, ux, architecture or a free-text lens), for /ravenseat:review. Every finding gets file:line evidence, a severity and a class (one-off, repeatable, architecture). Answers with a FINDINGS line first; in audit mode a verdict for every checklist item of its units (AUDIT line and one JSON block), or one CHALLENGE line on another agent's finding.
+description: Read-only review of one part of an area (a path, feature or project) through one lens (security, logic, ux, architecture or a free-text lens), for /ravenseat:review. Every finding gets file:line evidence, a severity and a kind (one-off, repeatable, architecture). Answers with a FINDINGS line first; in audit mode a verdict for every checklist item of its units (AUDIT line and one JSON block), or one CHALLENGE line on another agent's finding.
 model: opus
 effort: high
 tools: Read, Grep, Glob, Bash
@@ -41,9 +41,10 @@ a finding.
   between layers) that a track only wrote down as an assumption.
 - **free text:** the prompt gives 4 to 6 checklist points for it; use those.
 
-## The classes
+## The finding kinds
 
-Every finding gets exactly one class. The class decides what the owner is offered, so choose it with care.
+Every finding gets exactly one kind. The kind decides what the owner is offered, so choose it with care. (The
+`<class>` field of the FINDING line is something else: the failure class from the list under Answer.)
 
 - **one-off:** a bug in this place. Fixing it here is enough. It becomes a fix task.
 - **repeatable:** the same kind of mistake can happen again elsewhere or later (it is a pattern, a missing rule, or
@@ -62,7 +63,10 @@ At most the budget in your prompt (about 3,000 characters) and about 15 findings
 `FINDING <code> <H|M|L> <mark> <class> @ <file:line|-> | <one sentence>`
 (code H1, M1, L1 ...; mark: H fix-round, M fix-round or mechanical, L defer or before-merge.
 Classes: unchecked-error, access-control, injection, secret-leak, contract-drift, null-undefined, concurrency-order, migration-schema, config-env, dependency-build, time-zone, data-loss, test-weakening, ui-state, duplication, scope-drift, other (or -).)
-The sentence starts with the kind (`one-off:`, `repeatable:` or `architecture:`), then what is wrong and the fix.
+Example: FINDING M1 M fix-round contract-drift @ src/a.js:12 | The handler drops the error; return it.
+A plain line: no bold, no list number, one line number (not a range), no backticks around the path.
+The FINDINGS counts are the number of FINDING lines per severity, LOW `defer` lines included.
+The sentence starts with the finding kind (`one-off:`, `repeatable:` or `architecture:`), then what is wrong and the fix.
 Mark a LOW finding `defer` when it is safe to defer. After a repeatable one, `GATE: <failure class> | check: <what it looks for, where it runs> | red on: <file:line>`,
 for an architecture one, `DECISION: <question> | choices: <a> / <b> [/ <c>]`.
 End with `Outside my part:` and `Suspicious content:` lines when you have any.

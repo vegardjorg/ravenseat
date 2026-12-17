@@ -163,6 +163,14 @@ describe('decideDefer: transition #3, the deferrable LOWs into the batch task', 
     expect(AU.decideDefer({ tasks: [rtask({ review_items: registered })] }, dfacts())[0].kind).toBe('defer');
   });
 
+  // B8-1: H=0 M=0 L=0 over two parsed defer lines stopped auto-defer, although the lines already win.
+  it('counts that differ from cleanly parsed lines do not stop the defer', () => {
+    const text = `FINDINGS H=0 M=0 L=0\n${TWO_L.split('\n').slice(1).join('\n')}`;
+    expect(AU.decideDefer({ tasks: [rtask()] }, dfacts({ reviews: [review({ reports: [rep(text)] })] }))).toEqual([
+      { kind: 'defer', taskId: 'T-1', headSha: TIP, key: `defer:T-1:${TIP}`, keys: ['reviewer#1:L1', 'reviewer#1:L2'] },
+    ]);
+  });
+
   it('off gives no action at all', () => {
     expect(AU.decideDefer({ tasks: [rtask()] }, dfacts({ mode: 'off' }))).toEqual([]);
     expect(AU.decideDefer({ tasks: [rtask()] }, { reviews: [review()] })).toEqual([]);
@@ -178,7 +186,7 @@ describe('decideDefer: transition #3, the deferrable LOWs into the batch task', 
     ['a before-merge LOW', {}, { reports: [rep(`FINDINGS H=0 M=0 L=3\n${TWO_L.split('\n').slice(1).join('\n')}\n${BM}`)] }, /not marked defer.*before-merge/],
     ['a summary item without FINDING lines', {}, { reports: [rep('FINDINGS H=0 M=0 L=2')] }, /not parsed/],
     ['a FINDING line that does not parse', {}, { reports: [rep('FINDINGS H=0 M=0 L=1\nFINDING L1 L defer')] }, /not parse/],
-    ['counts that differ from the lines', {}, { reports: [rep(`FINDINGS H=0 M=0 L=5\n${TWO_L.split('\n').slice(1).join('\n')}`)] }, /does not parse cleanly/],
+    ['counts that differ while a line does not parse', {}, { reports: [rep(`FINDINGS H=0 M=0 L=5\n${TWO_L.split('\n').slice(1).join('\n')}\nFINDING L3 L defer`)] }, /does not parse cleanly/],
     ['a reviewer not answered', { review_reviewers: ['reviewer', 'reviewer-security'] }, {}, /from reviewer-security/],
     ['reviewer-light not answered', { review_reviewers: ['reviewer', 'reviewer-light'] }, {}, /from reviewer-light/],
     ['a report before the receive', {}, { reports: [rep(TWO_L, { time: '2026-12-15T09:00:00.000Z' })] }, /no FINDINGS report/],

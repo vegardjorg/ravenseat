@@ -26,9 +26,13 @@ describe('parseFindings with FINDING lines', () => {
   it('the marks win over a deferrable= that is also there', () => {
     expect(RES.parseFindings(NEW.replace('L=2', 'L=2 deferrable=L1,L2')).deferrable).toEqual(['L1']);
   });
-  it('counts that differ from the lines: the lines count and the note says so', () => {
+  it('counts that differ from cleanly parsed lines: the lines count and there is no note (B8-1: a notice only)', () => {
     const f = RES.parseFindings(NEW.replace('M=1', 'M=4'));
     expect(f.M).toBe(1);
+    expect(f.note).toBeUndefined();
+  });
+  it('counts that differ while a line does not parse: the note says so', () => {
+    const f = RES.parseFindings(`${NEW.replace('M=1', 'M=4')}\nFINDING L3 L defer`);
     expect(f.note).toMatch(/differ/);
   });
 });

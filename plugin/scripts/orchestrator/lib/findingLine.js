@@ -47,11 +47,32 @@ const MARKS = Object.freeze({ H: ['fix-round'], M: ['fix-round', 'mechanical'], 
 /** Every mark word of any severity. */
 const ALL_MARKS = new Set(Object.values(MARKS).flat());
 
+/** A line end, the same ones the old /m regex knew: CR LF, LF, CR, and the Unicode line and paragraph separators.
+ * Built from parts so the source keeps the escapes as text (a raw separator in a regex literal is a syntax error). */
+const LINE_END = new RegExp(['\\r\\n|', '[\\n\\r', '\\u', '2028', '\\u', '2029]'].join(''));
+
+/** The markdown a reviewer puts before a line: `>` quotes, then a list mark (`-`, `*`, `+`) or number (`1.`, `1)`). */
+const LEAD = /^(?:>[ \t]*)*(?:(?:[-*+]|\d{1,3}[.)])[ \t]+)?/;
+
 /**
- * One FINDING line: upper case only and a space after it (so prose "finding" and the FINDINGS counts line are not
- * one), optionally a list item or the whole line in backticks. Group 1 is the opening backtick, group 2 the rest.
+ * The body of one FINDING line (the text after the word), or null when the line is no FINDING line. The word is upper
+ * case only with a space after it, so prose "finding" and the FINDINGS counts line are not one. B8-1: the harmless
+ * markdown reviewers write around it is taken off first, the same tolerance results.js fixedLine has for RESULT and
+ * FINDINGS: `>` quotes, a list mark or number, bold around the word (`**FINDING**`) or around the whole line, and
+ * backticks around the whole line. The body itself is never changed here; parseBody reads it as before.
  */
-const LINE = /^[ \t]*(?:[-*][ \t]+)?(`?)FINDING[ \t]+([^\n]*?)\1[ \t]*$/gm;
+function findingBody(raw) {
+  let s = String(raw).trim().replace(LEAD, '');
+  const word = /^\*\*FINDING\*\*[ \t]+(.*)$/.exec(s);
+  if (word) return word[1];
+  if (s.length > 4 && s.startsWith('**') && s.endsWith('**')) s = s.slice(2, -2).trim();
+  if (s.startsWith('`')) {
+    if (s.length < 2 || !s.endsWith('`')) return null;
+    s = s.slice(1, -1);
+  }
+  const m = /^FINDING[ \t]+(.*)$/.exec(s);
+  return m ? m[1] : null;
+}
 
 /** One line of printable text: control characters out, white space collapsed. Not cut. */
 function oneLine(text) {
@@ -220,8 +241,10 @@ function parseFindingLines(text, { classes = FC.coreClasses() } = {}) {
   const seen = new Set();
   let lines = 0;
   let bad = 0;
-  for (const m of String(text ?? '').matchAll(LINE)) {
-    const body = m[2].trim();
+  for (const raw of String(text ?? '').split(LINE_END)) {
+    const found = findingBody(raw);
+    if (found == null) continue;
+    const body = found.trim();
     if (!body || /^(none|n\/a|no|-)$/i.test(body)) continue;
     lines += 1;
     const r = parseBody(body, classes, seen);
@@ -261,7 +284,9 @@ function countsOfLine(rest) {
  * With counts over 0 and no FINDING lines, one summary item, so the counts never pass alone.
  * @param {string} text the report
  * @param {{ counts?: { H: number, M: number, L: number } | null, classes?: object[] }} [o] counts: from the FINDINGS line
- * @returns {{ items: object[], lines: number, counts: object, deferrable: string[], note: string|null }}
+ * note: a doubt that stops auto-defer (counts that differ while a line did not parse); countNote: the same text when
+ * every line parsed, a notice only.
+ * @returns {{ items: object[], lines: number, counts: object, deferrable: string[], note: string|null, countNote: string|null }}
  */
 function findingsOf(text, { counts = null, classes } = {}) {
   const parsed = parseFindingLines(text, classes ? { classes } : {});
@@ -271,17 +296,22 @@ function findingsOf(text, { counts = null, classes } = {}) {
     const items = total
       ? [invalidItem(1, null, `${['H', 'M', 'L'].filter((k) => c[k]).map((k) => `${k}=${c[k]}`).join(' ')} without FINDING lines; read the report`, 'no lines')]
       : [];
-    return { items, lines: 0, counts: { ...c }, deferrable: [], note: null };
+    return { items, lines: 0, counts: { ...c }, deferrable: [], note: null, countNote: null };
   }
   const differ = counts && ['H', 'M', 'L'].some((k) => counts[k] !== parsed.counts[k]);
+  const differText = differ
+    ? `the FINDINGS counts (${countText(counts)}) differ from the FINDING lines (${countText(parsed.counts)}); the lines count`
+    : null;
+  // B8-1: when every FINDING line parsed, the lines already say it all, so counts that differ are only a notice
+  // (countNote, shown, never a stop). With a line that did not parse they stay the note that stops auto-defer.
+  const clean = !parsed.items.some((x) => x.invalid);
   return {
     items: parsed.items,
     lines: parsed.lines,
     counts: parsed.counts,
     deferrable: deferrableOf(parsed.items),
-    note: differ
-      ? `the FINDINGS counts (${countText(counts)}) differ from the FINDING lines (${countText(parsed.counts)}); the lines count`
-      : null,
+    note: clean ? null : differText,
+    countNote: clean ? differText : null,
   };
 }
 
@@ -337,6 +367,10 @@ function contractLines(classes = FC.coreClasses()) {
     '`FINDING <code> <H|M|L> <mark> <class> @ <file:line|-> | <one sentence>`',
     '(code H1, M1, L1 ...; mark: H fix-round, M fix-round or mechanical, L defer or before-merge.',
     `${FC.promptLine(classes)})`,
+    // B8-1: one filled line and the slips that made reports unreadable, plus the count rule.
+    'Example: FINDING M1 M fix-round contract-drift @ src/a.js:12 | The handler drops the error; return it.',
+    'A plain line: no bold, no list number, one line number (not a range), no backticks around the path.',
+    'The FINDINGS counts are the number of FINDING lines per severity, LOW `defer` lines included.',
   ];
 }
 
