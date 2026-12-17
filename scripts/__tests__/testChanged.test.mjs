@@ -1497,6 +1497,18 @@ describe('PICK-TRIM-1: the costly false links are cut, the real ones stay', () =
     expect(got).toContain('realList.test.ts');
   });
 
+  // cicd-RV52 (review PICK-TRIM-1, cut 5): X.f(arg) of an imported module has the kind of its argument, on its own
+  // (not only inside a child script): a temp argument cuts the link, a repo argument keeps it.
+  it("an imported module's call over a temp folder is temp; over the repo it keeps the link", () => {
+    const own = "const GE = require('../lib/gateEvidence.js');\n";
+    const temp = HERE + own + 'const dir = fs.mkdtempSync(path.join(os.tmpdir(), "t"));\nconst file = GE.storeFile(dir);\nexpect(fs.readdirSync(GE.runDir(file))).toEqual([]);\n';
+    const repoArg = HERE + own + "expect(fs.readdirSync(GE.runDir(path.join(__dirname, '..')))).toEqual([]);\n";
+    expect(listsRepoFolders(temp)).toBe(false);
+    const got = pickAdded({ [`${O}/__tests__/tempCall.test.ts`]: temp, [`${O}/__tests__/repoCall.test.ts`]: repoArg });
+    expect(got).not.toContain('tempCall.test.ts');
+    expect(got).toContain('repoCall.test.ts');
+  });
+
   it('the parts of a fixture destructured from a call are temp; a call handed __dirname is not', () => {
     const fixture = HERE + "const { p, scratch } = setup(false);\nconst pkg = path.join(scratch, 'rev-A');\nexpect(fs.readdirSync(pkg)).toEqual([]);\n";
     const located = HERE + 'const { root } = locate(__dirname);\nexpect(fs.readdirSync(root)).toEqual([]);\n';

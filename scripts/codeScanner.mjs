@@ -136,6 +136,9 @@ export function lex(text) {
  * template literal apart from its ${...} code. Code a test writes into a string (a script it runs with node -e, a
  * child's source: `const require = createRequire(import.meta.url)`) is then not read as the test's own code: its
  * declarations and folder listings belong to another process, in a folder the test sets up. Pure.
+ * Not the same contract as eslint-rules/no-spawn-in-unit-tests.mjs codeOnly (cicd-RV52): that one drops comments and
+ * regex text and shortens strings, for a count of process starts; this one keeps every offset (the same length, lex's
+ * tokens), which the listing scan needs, so the two stay apart.
  */
 export function codeOnly(text) {
   const out = text.split('');
