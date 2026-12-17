@@ -322,7 +322,7 @@ export function cmdStart() {
   const r = edit((queue) => {
     const o = queue.tasks.find((x) => x.id === id);
     if (!o) die(`Unknown task ${id}`);
-    const h = L.blockers(o, queue.tasks, queue.resolved);
+    const h = require('./lib/logic/conflicts.js').forcedBlockers(o, queue.tasks, queue.resolved, { force: a.includes('--force') });
     if (h.length) die(`${id} cannot be started: ${h.join(' · ')}`);
     // CX-0a: a task for another client is never started as an agent here, not even with --force.
     refuseOtherClient(o);
@@ -396,6 +396,7 @@ export function cmdStart() {
     });
   });
   logStart(r);
+  for (const l of require('./lib/logic/conflicts.js').forcedReadLines(r, read().tasks, { force: a.includes('--force') })) console.log(l);
   console.log(
     `Started ${id}: branch ${r.branch}${r.migr_block ? `, migration block ${r.migr_block}` : ''}, estimate ${SC.estimateText(r, L.estimate(r))}.`,
   );
@@ -1143,7 +1144,7 @@ function causeLine(cause, why, reason) {
 
 /** CLAIM-SSOT-1: the resume claim check (lib/logic/conflicts.js resumeClaimRefusal); run under the queue lock too. */
 function claimRefusal(o, tasks) {
-  return require('./lib/logic/conflicts.js').resumeClaimRefusal(o, tasks);
+  return require('./lib/logic/conflicts.js').resumeClaimRefusal(o, tasks, Date.now(), { force: a.includes('--force') });
 }
 
 /**
@@ -1311,6 +1312,7 @@ export function cmdResume() {
   // so two resumes at the same time cannot both claim the same file.
   const early = claimRefusal(o, queue.tasks);
   if (early) die(early);
+  for (const l of require('./lib/logic/conflicts.js').forcedReadLines(o, queue.tasks, { force: a.includes('--force') })) console.log(l);
   const parkedNo = parkRefusal(o);
   if (parkedNo) die(parkedNo);
   // FR-63: an answer whose question grants files the task does not own yet: the grant comes first, or the round comes
