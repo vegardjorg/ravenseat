@@ -87,6 +87,42 @@ describe('acceptance 1: no push command or push suggestion without the owner\'s 
     expect(PB.newestMainTranscript(c.root)).toBe(c.transcript);
     expect(PB.newestMainTranscript(path.join(c.root, 'missing'))).toBeNull();
   });
+  it('newestMainTranscript: of two main .jsonl files the one with the newer mtime wins, in either order', () => {
+    const c = chat([['As recommend', 2]]);
+    const other = path.join(c.root, 'other.jsonl');
+    fs.writeFileSync(other, '{}\n');
+    const t = Date.now() / 1000;
+    fs.utimesSync(c.transcript, t - 600, t - 600);
+    fs.utimesSync(other, t - 60, t - 60);
+    expect(PB.newestMainTranscript(c.root)).toBe(other);
+    fs.utimesSync(c.transcript, t - 10, t - 10);
+    expect(PB.newestMainTranscript(c.root)).toBe(c.transcript);
+    // ownerSaidPush reads the newest one only: the word in an older session does not count.
+    c.add('push', 1);
+    fs.utimesSync(c.transcript, t - 600, t - 600);
+    expect(PB.ownerSaidPush({ cfg: {}, dir: c.root, folder: c.folder, now })).toBe(false);
+    fs.utimesSync(other, t - 900, t - 900);
+    expect(PB.ownerSaidPush({ cfg: {}, dir: c.root, folder: c.folder, now })).toBe(true);
+  });
+  it('ownerSaidPush: a "push" older than 24 h does not count', () => {
+    const c = chat([['push', 24 * 60 + 5]]);
+    expect(PB.ownerSaidPush({ cfg: {}, dir: c.root, folder: c.folder, now })).toBe(false);
+    const fresh = chat([['push', 24 * 60 - 5]]);
+    expect(PB.ownerSaidPush({ cfg: {}, dir: fresh.root, folder: fresh.folder, now })).toBe(true);
+  });
+  it('wordNeeded: true in push mode owner (the default and an unknown mode), false in threshold', () => {
+    expect(PB.wordNeeded({})).toBe(true);
+    expect(PB.wordNeeded(null)).toBe(true);
+    expect(PB.wordNeeded({ push: { mode: 'owner' } })).toBe(true);
+    expect(PB.wordNeeded({ push: { mode: 'bogus' } })).toBe(true);
+    expect(PB.wordNeeded({ push: { mode: 'threshold' } })).toBe(false);
+  });
+  it('proofWordDenyText: one line with the reason, no question, no push suggestion', () => {
+    const t = PB.proofWordDenyText('no chat transcript to read');
+    expect(t).toBe('a push to a batch/ branch is a push, and only the owner\'s "push" starts one (no chat transcript to read). Nothing was pushed. Do not ask the owner about a push; wait for their word.');
+    expect(t).not.toMatch(/[\r\n?]/);
+    expect(t).not.toMatch(SUGGESTS);
+  });
 });
 
 describe('acceptance 2: a batch/ push without the owner\'s word is refused in one text line', () => {
