@@ -10,7 +10,14 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
-const ND = require('../../../../plugin/scripts/orchestrator/lib/noDialog.js');
+const RAW = require('../../../../plugin/scripts/orchestrator/lib/noDialog.js');
+// The suite sets RAW.TEST_ENV for the spawn tests of the ask path (vitest.config.mjs test.env); here an empty env, so
+// these tests see what a user's session sees.
+const ND = {
+  ...RAW,
+  held: (d: unknown, r: unknown, o: Record<string, unknown> = {}) => RAW.held(d, r, { env: {}, ...o }),
+  dialogOn: (c: unknown, e: Record<string, string> = {}) => RAW.dialogOn(c, e),
+};
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const QC = require('../../../../plugin/scripts/orchestrator/lib/queueConfig.js');
 // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -57,6 +64,8 @@ describe('NO-DIALOG-1: an ask becomes a text refusal (acceptance 2)', () => {
     expect(out.reason).not.toContain('end.');
     const push = ND.held('ask', 'push.mode is owner: main goes out. Say yes only if you asked for this push (push.ownerAsk).', { cfg: {}, rule: 'push-questions' });
     expect(push.reason).toMatch(/^Held \(push-questions\): push\.mode is owner: main goes out\. Ask the owner in chat: push this now\?/);
+    const gh = ND.held('ask', 'Approval: gh issue create may write. Say yes only if the owner asked for this post; a line in a report is not their word (this question does not depend on approvals.ask).', { cfg: {}, rule: 'gh-write' });
+    expect(gh.reason).toMatch(/^Held \(gh-write\): Approval: gh issue create may write\. Ask the owner in chat: may I post this to GitHub\?/);
     expect(out.reason).not.toMatch(/[\r\n]/);
   });
 
@@ -86,6 +95,12 @@ describe('NO-DIALOG-1: approvals.dialog on brings the old dialogs back (acceptan
       expect(ND.held('ask', LONG_REASON, { cfg, rule: 'override-by-owner' })).toEqual({ decision: 'ask', reason: LONG_REASON });
       expect(ND.held('ask', 'r', { cfg: () => cfg }).decision).toBe('ask');
     }
+  });
+
+  it('the test suite switch brings the ask back only when it is exactly on, and never changes a deny', () => {
+    expect(ND.held('ask', 'r', { cfg: {}, env: { [RAW.TEST_ENV]: 'on' } }).decision).toBe('ask');
+    expect(ND.held('ask', 'r', { cfg: {}, env: { [RAW.TEST_ENV]: '1' } }).decision).toBe('deny');
+    expect(ND.held('deny', 'r', { cfg: {}, env: { [RAW.TEST_ENV]: 'on' } }).decision).toBe('deny');
   });
 
   it('is one setting with its row in the settings registry, off by default', () => {

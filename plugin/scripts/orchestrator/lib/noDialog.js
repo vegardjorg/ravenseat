@@ -16,13 +16,23 @@ const HELD_MAX = 900;
  * The dialog's own tail (lib/approvalAsk.js TAIL, lib/pushBatch.js ownerQuestion): "Say yes only if ... (setting)." It
  * speaks to the person who clicks, so the chat line leaves it out.
  */
-const DIALOG_TAIL = /\s*Say yes only if [^(]*\([\w.]+\)\.?/g;
+const DIALOG_TAIL = /\s*Say yes only if [^(]*\([^)]*\)\.?/g;
 
 /**
- * True when approvals.dialog is on ('on' or true). `cfg` is the config or a reader of it; a missing key, any other value,
- * or a reader that throws reads as off (the default): an unreadable setting never brings a dialog back.
+ * The test suite's switch (vitest.config.mjs test.env): the many spawn tests written for the ask path keep reading it,
+ * while tests/orchestrator/lib/__tests__/noDialog.test.ts checks the default with an empty env. It can only bring the
+ * old dialog back, never pass a step, and a hook reads it from the environment Claude Code was started with, which a
+ * command prefix in a tool call does not reach.
  */
-function dialogOn(cfg) {
+const TEST_ENV = 'CQ_TEST_DIALOG';
+
+/**
+ * True when approvals.dialog is on ('on' or true), or TEST_ENV is 'on' in `env`. `cfg` is the config or a reader of
+ * it; a missing key, any other value, or a reader that throws reads as off (the default): an unreadable setting never
+ * brings a dialog back.
+ */
+function dialogOn(cfg, env = process.env) {
+  if (env?.[TEST_ENV] === 'on') return true;
   try {
     const k = typeof cfg === 'function' ? cfg() : cfg;
     const v = k?.approvals?.dialog;
@@ -67,12 +77,12 @@ function questionFor(rule) {
  * an ask with approvals.dialog on, is returned unchanged.
  * @param {string|undefined} decision 'allow' | 'deny' | 'ask' | ...
  * @param {string|undefined} reason
- * @param {{ cfg?: object|(() => object), rule?: string }} [o]
+ * @param {{ cfg?: object|(() => object), rule?: string, env?: object }} [o] env: process.env by default
  */
-function held(decision, reason, { cfg, rule } = {}) {
-  if (decision !== 'ask' || dialogOn(cfg)) return { decision, reason };
+function held(decision, reason, { cfg, rule, env = process.env } = {}) {
+  if (decision !== 'ask' || dialogOn(cfg, env)) return { decision, reason };
   const label = rule ? `Held (${rule})` : 'Held';
-  // refusal: no-dialog (approvals.dialog off)
+  // The no-dialog deny (approvals.dialog off): it keeps a dialog away from the owner, never a new refusal of a step.
   return {
     decision: 'deny',
     reason:
@@ -81,4 +91,4 @@ function held(decision, reason, { cfg, rule } = {}) {
   };
 }
 
-module.exports = { dialogOn, held, heldStep, questionFor, HELD_MAX };
+module.exports = { dialogOn, held, heldStep, questionFor, HELD_MAX, TEST_ENV };
