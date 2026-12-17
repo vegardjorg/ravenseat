@@ -263,6 +263,7 @@ describe('review gap M1 and L1, tests L1/L2: the stop lists by name', () => {
       '.github/workflows/', '.github/actions/', '.npmrc', '.yarnrc', '.yarnrc.yml', '.pnpmfile.cjs', 'bunfig.toml',
       '.pre-commit-config.yaml', '.pre-commit-config.yml', 'lefthook.*', '.lefthook.*', 'lefthook-local.*', '.lefthook-local.*',
       '.config/lefthook.*', '.config/lefthook-local.*', '.simple-git-hooks.*', 'simple-git-hooks.*',
+      '.lefthook/', '.lefthook-local/', '.huskyrc', '.huskyrc.*', 'husky.config.*', '.overcommit.yml', 'captainhook.json',
     ]);
     for (const p of ['.github/actions/setup/action.yml', '.yarnrc', '.yarnrc.yml', '.pnpmfile.cjs', 'bunfig.toml', 'packages/web/.yarnrc.yml']) {
       expect(MG.inStopFloor(p), p).toBe(true);
@@ -281,6 +282,10 @@ describe('review gap M1 and L1, tests L1/L2: the stop lists by name', () => {
       '.config/lefthook.yml', '.config/lefthook.toml', '.config/lefthook-local.yaml',
       '.simple-git-hooks.js', '.simple-git-hooks.cjs', '.simple-git-hooks.json', 'simple-git-hooks.js', 'simple-git-hooks.json',
       '.githooks/pre-commit', '.husky/pre-push',
+      // SEC-EASE-2B (delta review): lefthook script folders, husky v4, overcommit and CaptainHook.
+      '.lefthook/pre-commit/lint.sh', '.lefthook-local/pre-push/check.sh',
+      '.huskyrc', '.huskyrc.json', '.huskyrc.js', '.huskyrc.yaml', 'husky.config.js', 'husky.config.cjs',
+      '.overcommit.yml', 'captainhook.json',
     ];
     for (const p of forms) {
       expect(MG.inStopFloor(p), p).toBe(true);
@@ -292,6 +297,8 @@ describe('review gap M1 and L1, tests L1/L2: the stop lists by name', () => {
     expect(guard(['package.json']).stop).toBe(true);
     // A file merely named like a hook tool elsewhere is no hook config.
     expect(MG.inStopFloor('docs/lefthook-guide.md')).toBe(false);
+    expect(MG.inStopFloor('docs/husky-notes.md')).toBe(false);
+    expect(MG.inStopFloor('src/overcommit.ts')).toBe(false);
   });
 
   it('a dependency file or an agent file inside a warnOnly test folder still stops', () => {

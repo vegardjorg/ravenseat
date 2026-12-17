@@ -53,7 +53,8 @@ function partialHint(id, task, resumeCmd) {
       `On the owner's word only: ${CLI} merge ${id} --allow-partial (logged as "partial-overridden").`
     );
   }
-  const open = RI.stopOn(CONFIG) ? RI.openItems(task).length : 0;
+  // SEC-EASE-2: open M/L items only warn at merge (lib/mergeGuard.js reviewItemsSoft), so they are no stop to name here.
+  const open = RI.stopOn(CONFIG) && !require('./lib/mergeGuard.js').reviewItemsSoft(task, CONFIG) ? RI.openItems(task).length : 0;
   if (open)
     return (
       `${head} ${open} open review item(s) stop the merge first: close each (${CLI} review-item ${id}), then ${CLI} merge ${id} ` +
