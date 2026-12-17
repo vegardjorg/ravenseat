@@ -464,3 +464,68 @@ describe('hook-push-guard.mjs: secret check and deploy commands', () => {
     expect(run(r.work, {}, { tool_input: { command: 'vercel --prod' } })).toBeNull();
   }, 30_000);
 });
+
+// Moved from redteam/secretAtReceive-cli.test.ts (REDTEAM-SLIM-1), which built a whole project per permutation: the scan
+// receive runs on a track's commits (cli/merge/receiveChecks.mjs receiveSecretScan: scanRange from the base to the branch,
+// with secretScan.testPrefix) and the lines receive prints for it (secretScanLines). The end-to-end stop (receive opens
+// secret-found, merge refuses) stays in that file.
+describe('the scan at receive: the permutations and receive\'s lines (secretScan.atReceive)', () => {
+  const load = () => import('../../../../plugin/scripts/orchestrator/cli/merge/receiveChecks.mjs');
+  const atReceive = (work: string, extra: Record<string, unknown> = {}) =>
+    scanRange({ cwd: work, from: 'origin/main', to: 'main', testPrefix: 'fake-', ...extra });
+
+  it('a hit: file:line and the rule, never the value, in the scan and in the SECRET line', async () => {
+    const { secretScanLines } = await load();
+    const r = repo({ 'lib/client.ts': `export const token = '${GH}';\n` });
+    const out = atReceive(r.work);
+    expect(out?.hits).toMatchObject([{ file: 'lib/client.ts', line: 1, rule: 'github-token' }]);
+    expect(JSON.stringify(out)).not.toContain(GH);
+    const lines = secretScanLines('A', out);
+    expect(lines.join('\n')).toMatch(/^SECRET: .*lib\/client\.ts:1 \(github-token\)/m);
+    expect(lines.join('\n')).toContain('--allow-secret');
+    expect(lines.join('\n')).not.toContain(GH);
+  });
+
+  it('a fix round that takes the key out of the branch history: the next scan finds nothing', async () => {
+    const { secretScanLines } = await load();
+    const r = repo({ 'lib/client.ts': `export const token = '${GH}';\n` });
+    fs.writeFileSync(path.join(r.work, 'lib', 'client.ts'), 'export const token = process.env.API_TOKEN;\n');
+    r.g(r.work, 'add', '--', 'lib/client.ts');
+    r.g(r.work, 'commit', '-q', '--amend', '-m', 'more');
+    const out = atReceive(r.work);
+    expect(out?.hits).toEqual([]);
+    expect(secretScanLines('A', out)).toEqual([]);
+  });
+
+  it('test and fixture files get the push check\'s exceptions: a generic name = value there is quiet, elsewhere a hit', () => {
+    const line = `const API_KEY = '${GENERIC_VALUE}';\n`;
+    expect(atReceive(repo({ 'lib/__tests__/client.test.ts': line }).work)?.hits).toEqual([]);
+    expect(atReceive(repo({ 'lib/config.ts': line }).work)?.hits).toMatchObject([{ file: 'lib/config.ts', line: 1, rule: 'generic-secret' }]);
+  });
+
+  it('a fake- value in a test path passes, named, never silent; testPrefix "" turns that off (IN-11)', async () => {
+    const { secretScanLines } = await load();
+    const b64 = (o: object) => Buffer.from(JSON.stringify(o)).toString('base64url');
+    const FAKE_JWT = [b64({ alg: 'HS256' }), b64({ sub: 'fake-user' }), 'c2lnLW5vdC1yZWFs__--'].join('.');
+    const r = repo({ 'lib/__tests__/client.test.ts': `const token = 'fake-${FAKE_JWT}';\n` });
+    const on = secretScanLines('A', atReceive(r.work)).join('\n');
+    expect(on).toContain('SECRET (test fake, allowed): lib/__tests__/client.test.ts:1 (jwt)');
+    expect(on).toMatch(/1 test fake\(s\) allowed/);
+    expect(on).not.toMatch(/SECRET: /);
+    expect(on).not.toContain(FAKE_JWT);
+    const off = secretScanLines('A', atReceive(r.work, { testPrefix: '' })).join('\n');
+    expect(off).toMatch(/^SECRET: .*lib\/__tests__\/client\.test\.ts:1 \(jwt\)/m);
+    expect(off).not.toMatch(/test fake/);
+  });
+
+  it('an incomplete scan warns and blocks nothing; no scan (atReceive off) prints nothing', async () => {
+    const { secretScanLines } = await load();
+    const r = repo({ 'lib/client.ts': `export const token = '${GH}';\n` });
+    const big = atReceive(r.work, { setup: { maxBytes: 10 } });
+    expect(big?.incomplete).toBeTruthy();
+    const lines = secretScanLines('A', big).join('\n');
+    expect(lines).toMatch(/secret scan at receive did not finish/i);
+    expect(lines).not.toMatch(/^SECRET: /m);
+    expect(secretScanLines('A', null)).toEqual([]);
+  });
+});

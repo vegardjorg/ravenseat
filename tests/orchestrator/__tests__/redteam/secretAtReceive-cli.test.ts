@@ -5,8 +5,10 @@
 // its history keeps the key. Receive scans the track's own commits (<base>..<branch>, every commit, the same patterns
 // and exceptions as the push check). A hit opens the block secret-found with file:line and the rule, never the value,
 // and the merge refuses until a clean receive closes it; `merge --allow-secret` (owner and orchestrator only) goes past,
-// logged. An incomplete scan warns and blocks nothing. The check is opt-in (lib/optInChecks.js): these tests turn
-// secretScan.atReceive on, and the default (off) scans nothing.
+// logged. The check is opt-in (lib/optInChecks.js): these tests turn secretScan.atReceive on.
+// REDTEAM-SLIM-1: only the end-to-end stop stays here (a key that is pushed cannot be taken back). The pattern
+// permutations (test and fixture exceptions, test fakes, an incomplete scan, off) are unit cases in
+// lib/__tests__/secretScan.test.ts ("the scan at receive"), on scanRange and receive's secretScanLines.
 // The fake keys are joined at run time, so this file holds none of them literally.
 // =============================================================
 import { describe, it, expect } from 'vitest';
@@ -16,7 +18,6 @@ import { project, task } from './project';
 import { merge } from './merge';
 
 const GH = ['gh', 'p_', 'a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8'].join('');
-const GENERIC_VALUE = ['q8Zr2Lm9', 'Xw4Tb7Kd1Vn6'].join('');
 
 type Block = { code: string; to?: string; note?: string };
 
@@ -40,7 +41,7 @@ function delivered(files: Record<string, string>, config: Record<string, unknown
 }
 
 describe('a key in a track\'s commits is found at receive, and the merge stops on it', () => {
-  it('receive names file:line and the rule, never the value, and opens secret-found; merge stops, nothing merged', () => {
+  it('receive names file:line and the rule, never the value, and opens secret-found; merge stops; --allow-secret goes past, logged', () => {
     const d = delivered({ 'lib/client.ts': `export const token = '${GH}';\n` });
     expect(d.r.code, d.r.out).toBe(0);
     expect(d.r.out).toMatch(/SECRET: .*lib\/client\.ts:1 \(github-token\)/);
@@ -62,13 +63,10 @@ describe('a key in a track\'s commits is found at receive, and the merge stops o
     expect(m.out).toContain('--allow-secret');
     expect(m.out).not.toContain(GH);
     expect(d.p.taskOf('A')?.status).toBe('review');
-  }, 240_000);
-
-  it('--allow-secret goes past the stop, logged as secret-overridden', () => {
-    const d = delivered({ 'lib/client.ts': `export const token = '${GH}';\n` });
-    const m = d.p.run('merge', 'A', '--scratchpad', path.join(d.p.folder, 'collect', 'A'), '--allow-secret');
-    expect(m.out).not.toMatch(/STOP: A is not merged\. .*secret/);
-    expect(m.out).toContain('secret-overridden');
+    // The same delivery: the owner's --allow-secret goes past the stop, logged as secret-overridden.
+    const past = d.p.run('merge', 'A', '--scratchpad', path.join(d.p.folder, 'collect', 'A'), '--allow-secret');
+    expect(past.out).not.toMatch(/STOP: A is not merged\. .*secret/);
+    expect(past.out).toContain('secret-overridden');
     expect(fs.readFileSync(path.join(d.p.folder, 'times.jsonl'), 'utf8')).toContain('secret-overridden');
   }, 240_000);
 
@@ -83,50 +81,6 @@ describe('a key in a track\'s commits is found at receive, and the merge stops o
     expect(again.out).not.toMatch(/SECRET:/);
     expect(d.openBlock()?.code ?? null).not.toBe('secret-found');
     expect(d.task0().secret_found).toBeUndefined();
-  }, 240_000);
-
-  it('test and fixture files get the push check\'s exceptions: a generic name = value there blocks nothing', () => {
-    const line = `const API_KEY = '${GENERIC_VALUE}';\n`;
-    const quiet = delivered({ 'lib/__tests__/client.test.ts': line });
-    expect(quiet.r.code, quiet.r.out).toBe(0);
-    expect(quiet.r.out).not.toMatch(/SECRET:/);
-    expect(quiet.openBlock()?.code ?? null).not.toBe('secret-found');
-    const loud = delivered({ 'lib/config.ts': line });
-    expect(loud.r.out).toMatch(/SECRET: .*lib\/config\.ts:1 \(generic-secret\)/);
-    expect(loud.openBlock()?.code).toBe('secret-found');
-  }, 240_000);
-
-  it('a fake- value in a test path passes, named and logged, never silent; "" turns that off (IN-11)', () => {
-    // A fake JWT carries the prefix in its payload too (review M2): { "sub": "fake-user" }, built at run time.
-    const b64 = (o: object) => Buffer.from(JSON.stringify(o)).toString('base64url');
-    const JWT = [b64({ alg: 'HS256' }), b64({ sub: 'fake-user' }), 'c2lnLW5vdC1yZWFs__--'].join('.');
-    const files = { 'lib/__tests__/client.test.ts': `const token = 'fake-${JWT}';\n` };
-    const on = delivered(files);
-    expect(on.r.code, on.r.out).toBe(0);
-    expect(on.r.out).toContain('SECRET (test fake, allowed): lib/__tests__/client.test.ts:1 (jwt)');
-    expect(on.r.out).toMatch(/1 test fake\(s\) allowed/);
-    expect(on.r.out).not.toMatch(/SECRET: /);
-    expect(on.r.out).not.toContain(JWT);
-    expect(on.openBlock()?.code ?? null).not.toBe('secret-found');
-    const times = fs.readFileSync(path.join(on.p.folder, 'times.jsonl'), 'utf8');
-    expect(times).toContain('secret-test-fake');
-    expect(times).toContain('lib/__tests__/client.test.ts:1 (jwt)');
-    expect(times).not.toContain(JWT);
-    const off = delivered(files, { secretScan: { testPrefix: '' } });
-    expect(off.r.out).toMatch(/SECRET: .*lib\/__tests__\/client\.test\.ts:1 \(jwt\)/);
-    expect(off.r.out).not.toMatch(/test fake/);
-    expect(off.openBlock()?.code).toBe('secret-found');
-  }, 240_000);
-
-  it('an incomplete scan warns and blocks nothing; off (the default) scans nothing', () => {
-    const big = delivered({ 'lib/client.ts': `export const token = '${GH}';\n` }, { secretScan: { maxBytes: 10 } });
-    expect(big.r.code, big.r.out).toBe(0);
-    expect(big.r.out).toMatch(/secret scan at receive did not finish/i);
-    expect(big.openBlock()?.code ?? null).not.toBe('secret-found');
-    const off = delivered({ 'lib/client.ts': `export const token = '${GH}';\n` }, { secretScan: { atReceive: undefined } });
-    expect(off.r.code, off.r.out).toBe(0);
-    expect(off.r.out).not.toMatch(/SECRET:|secret scan at receive/i);
-    expect(off.openBlock()?.code ?? null).not.toBe('secret-found');
   }, 240_000);
 });
 
