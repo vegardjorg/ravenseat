@@ -498,6 +498,73 @@ export function withoutRedteam(pick) {
 }
 
 /**
+ * PROC-GUARD-1 (process review 17.12, proposal 5): about 50 of 126 fix briefs started from a red receive gate on a
+ * red-team or consistency test the track never ran. A track whose changed files hit a raise path (gates.raisePaths when
+ * a list, else protectedPaths, plus the floor: the same rule as lib/gateClass.js gatesForTask) therefore gets the
+ * red-team files that import a changed module directly in its targeted pick, at most this many.
+ */
+export const REDTEAM_PICK_MAX = 3;
+
+/**
+ * The changed paths that hit the raise list (lib/gateClass.js protectedHit, so the floor counts too). `raise`
+ * undefined: the default protected paths; null: off (no hits). Pure apart from loading the plugin's path rules.
+ * @param {{ path: string }[]} changed
+ * @param {string[]|null|undefined} raise
+ */
+export function raiseHits(changed, raise) {
+  if (raise === null) return [];
+  const GC = require('../plugin/scripts/orchestrator/lib/gateClass.js');
+  return (changed ?? []).filter((c) => c.status !== 'D' && GC.protectedHit([c.path], raise)).map((c) => c.path);
+}
+
+/**
+ * The red-team files for a raise-path change: those in REDTEAM_DIR that import a changed module directly (one edge),
+ * the ones that import a raise-path file first, then the light ones, then by name; at most `max`. A red-team file the
+ * change touched itself is the track's own test and is not counted here. Gives { hits, tests, why, cut }: cut names
+ * the importing files over the cap (they run in the full gate and CI). Pure apart from raiseHits.
+ * @param {{ changed: { path: string, status: string }[], files: Map<string, string|null>, raise?: string[]|null,
+ *   max?: number, isHeavy?: (file: string) => boolean }} o
+ */
+export function raiseRedteam({ changed, files, raise, max = REDTEAM_PICK_MAX, isHeavy = (f) => heavyRedteam(f, (p) => files.get(p) ?? '') }) {
+  const hits = raiseHits(changed, raise);
+  const why = new Map();
+  if (!hits.length) return { hits, tests: [], why, cut: [] };
+  const changedSet = new Set(changed.map((c) => c.path));
+  const hitSet = new Set(hits);
+  const exists = (p) => files.has(p);
+  const found = [];
+  for (const [p, text] of files) {
+    if (!p.startsWith(REDTEAM_DIR) || !/\.test\.[cm]?[jt]sx?$/.test(p) || text == null || changedSet.has(p)) continue;
+    const deps = scanCode(text).specs.flatMap((sp) => resolve(p, sp, exists));
+    const hit = deps.find((d) => hitSet.has(d)) ?? deps.find((d) => changedSet.has(d));
+    if (hit) found.push({ p, hit, guard: hitSet.has(hit), heavy: isHeavy(p) });
+  }
+  found.sort((a, b) => Number(b.guard) - Number(a.guard) || Number(a.heavy) - Number(b.heavy) || a.p.localeCompare(b.p));
+  const kept = found.slice(0, Math.max(0, max));
+  for (const f of kept) why.set(f.p, `red-team (raise path): imports ${f.hit}`);
+  return { hits, tests: kept.map((f) => f.p).sort(), why, cut: found.slice(kept.length).map((f) => f.p).sort() };
+}
+
+/**
+ * The raise list from the project config: gates.raisePaths when a list, else protectedPaths (undefined, the defaults,
+ * when the config cannot be read: the stronger reading).
+ */
+export function raiseListOf(cfg) {
+  if (Array.isArray(cfg?.gates?.raisePaths)) return cfg.gates.raisePaths;
+  return Array.isArray(cfg?.protectedPaths) ? cfg.protectedPaths : undefined;
+}
+
+/** The project config (queueConfig finds the main checkout's file), or null when it cannot be read. */
+function projectConfig() {
+  try {
+    return require('../plugin/scripts/orchestrator/lib/queueConfig.js').config();
+  } catch {
+    // error-ignored: no config gives the default raise list (raiseListOf), the stronger reading
+    return null;
+  }
+}
+
+/**
  * PREPUSH-1: the red-team files `npm run redteam` names (package.json scripts.redteam), from the package.json text.
  * The same rule as scripts/test-phases.mjs redteamScriptFiles (which imports this file, so it is not imported back).
  * [] when the text does not parse. Pure.
@@ -563,11 +630,14 @@ export function prepushPick({ pick, files, slow, redteamScript = [], isHeavyRed 
  *   - its direct unit-pool neighbors: the unit-pool test files (scripts/test-pools.mjs isUnitFile, the set
  *     vitest.config.mjs runs as project "unit") that import a changed file directly (one edge, no further; a deleted
  *     file by its old path);
- *   - the repo-wide consistency tests (CONSISTENCY_TESTS, about 5 s).
+ *   - the repo-wide consistency tests (CONSISTENCY_TESTS, about 5 s);
+ *   - PROC-GUARD-1: when a changed file hits the raise list (`raise`, null = off), up to REDTEAM_PICK_MAX red-team
+ *     files that import a changed module (raiseRedteam); `redteamCut` names the importing ones over the cap.
  * Never FULL: what the change reaches beyond that is the full suite's before push. Pure.
- * @param {{ changed: { path: string, status: string }[], files: Map<string, string|null>, list?: Record<string,string> }} o
+ * @param {{ changed: { path: string, status: string }[], files: Map<string, string|null>, list?: Record<string,string>,
+ *   raise?: string[]|null, isHeavy?: (file: string) => boolean }} o
  */
-export function unitOnlyPick({ changed, files, list = CONSISTENCY_TESTS }) {
+export function unitOnlyPick({ changed, files, list = CONSISTENCY_TESTS, raise = null, isHeavy }) {
   const why = new Map();
   const live = changed.filter((c) => c.status !== 'D' && files.has(c.path));
   const changedSet = new Set(changed.map((c) => c.path));
@@ -582,11 +652,14 @@ export function unitOnlyPick({ changed, files, list = CONSISTENCY_TESTS }) {
     if (hit) why.set(p, `unit neighbor: imports ${hit}`);
   }
   for (const t of Object.keys(list)) if (files.has(t) && !why.has(t)) why.set(t, `consistency: ${list[t]} (always in a --gate pick)`);
+  const red = raise === null ? null : raiseRedteam({ changed, files, raise, ...(isHeavy ? { isHeavy } : {}) });
+  for (const t of red?.tests ?? []) if (!why.has(t)) why.set(t, red.why.get(t));
   const tests = [...why.keys()].sort();
   const total = [...files.keys()].filter((p) => /\.test\.[cm]?[jt]sx?$/.test(p)).length;
   const n = (k) => [...why.values()].filter((r) => r.startsWith(k)).length;
-  const reason = `--unit-only: ${n('changed')} changed, ${n('unit neighbor')} unit neighbors, ${n('consistency')} consistency`;
-  return { mode: tests.length ? 'some' : 'none', reason, tests, total, why };
+  const redPart = red?.hits.length ? `, ${n('red-team (raise path)')} red-team (raise path ${red.hits[0]})` : '';
+  const reason = `--unit-only: ${n('changed')} changed, ${n('unit neighbor')} unit neighbors, ${n('consistency')} consistency${redPart}`;
+  return { mode: tests.length ? 'some' : 'none', reason, tests, total, why, ...(red?.hits.length ? { redteamCut: red.cut } : {}) };
 }
 
 /**
@@ -3571,7 +3644,8 @@ function main(argv) {
   if (noBase) pick = full(ctx.reason ?? 'no gate base (QUEUE_GATE_BASE)', []);
   else if (!files) pick = full('git cannot list the repo files', []);
   else if (!changed) pick = full(`git cannot give the change against ${ref}`, []);
-  else if (unitOnly) pick = unitOnlyPick({ changed, files });
+  // PROC-GUARD-1: a raise-path change also runs the red-team files that import it (raiseRedteam).
+  else if (unitOnly) pick = unitOnlyPick({ changed, files, raise: raiseListOf(projectConfig()) });
   // A --gate run has no share cliff (TSP-4): with the slow files out, the pick is always cheaper than everything.
   else ({ pick, scanCounts } = graphRun({ changed, files, before: () => beforeTexts(ref, changed), gate: !!gate }));
   // The quick gate skips the slow end-to-end files (TSP-4); the full gate (npm test) and CI run them.
@@ -3662,6 +3736,13 @@ function main(argv) {
   }
   if (skipLine) console.log(skipLine);
   if (redLine) console.log(redLine);
+  // PROC-GUARD-1: the red-team files a raise-path change adds, with their measured cost (the added time).
+  const raised = pick.tests.filter((t) => String(pick.why.get(t) ?? '').startsWith('red-team (raise path)'));
+  if (raised.length || pick.redteamCut?.length) {
+    const est = pickEstimates(raised, files, readFileMedians(fileTimesPath(logRoot())));
+    const cut = pick.redteamCut?.length ? `; ${pick.redteamCut.length} more import it (the full gate and CI run them)` : '';
+    console.log(`test:changed: a raise-path change adds ${raised.length} red-team test files (about ${est.measured ?? est.old} s)${cut}`);
+  }
   // TEST-EFF-2: the estimate before the file lines, so a probe that keeps only the head still sees it.
   const priced = priceLines(pick, files, row, { list, gate });
   if (list) {
@@ -3673,7 +3754,8 @@ function main(argv) {
   if (!pick.tests.length) return logged({ ...row, run_s: 0, exit: 0, tests: 0, failed: 0 }, 0);
   console.log(`npx vitest run ${pick.tests.join(' ')}`);
   // FIX-RERUN-1: a heavy red-team file the change itself touched runs in its own vitest run; a pick that runs nothing is refused.
-  const own = pick.tests.filter((t) => pick.why.get(t) === 'changed');
+  // PROC-GUARD-1: a raise-path red-team file is picked on purpose, so a heavy one runs in its own run too.
+  const own = pick.tests.filter((t) => pick.why.get(t) === 'changed' || String(pick.why.get(t) ?? '').startsWith('red-team (raise path)'));
   return vitest(pick.tests, row, { own, explicit: true });
 }
 

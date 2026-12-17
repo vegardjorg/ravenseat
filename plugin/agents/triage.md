@@ -35,6 +35,11 @@ the additions to it, the base branch and the commit to check against.
   the mission points at code that is now elsewhere. Write the corrected note for the track: the new paths, what is
   already done (file:line), what is left. The note is added to the mission as you write it.
 
+**Guard tasks:** a task that owns a guard, hook, permission, approval, lock, claim or park file, or is class D+ or
+labelled security, needs an acceptance criterion that says what must never happen (never, must not, fails closed, or
+an `invariant` field), and its criteria together must cover the mission's Why line. If either is missing, the verdict
+is `adjust`, with the missing criterion written out in the note.
+
 `done` and `stale` never close the task: the owner decides. So do not soften the evidence, and do not overstate it.
 
 ## Answer
