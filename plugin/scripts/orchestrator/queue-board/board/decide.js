@@ -42,6 +42,8 @@ t.decide = {
   nbOpen: false, // "Not building" is open (roadmap 0f)
   nbQuery: '', // its search, kept across the redraws
   catOpen: false, // "Project catalog" is open (roadmap 0å KD-0)
+  sortOpen: false, // "Sort (N)" is open (UXD-3: closed by default, it is cleanup)
+  reference: null, // UXD-3: 'catalog' or 'nb' when the owner opened that reference from its link at the bottom
   queueView: VIEWS.includes(savedView) && savedView !== 'decisions' ? savedView : 'flat',
   landed: false,
   nextStep: null, // what the "Next step" bar shows now ({ key, text, note, label, go }), see drawNextStep
@@ -190,9 +192,12 @@ function scheduleDecision(item, option, text) {
   t.decide.form = null;
   t.decide.draft.delete(item.key);
   if (write.type === 'keep') {
-    message(`${label} (until the board is reloaded).`);
     drawDecisionsTab();
     drawDecisions(true);
+    // UXD-3 (G-2): "Seen" on a stuck card whose recommendation writes nothing is recorded on the server, the same
+    // `ravenseat decide --seen` (<dataFolder>/decide-seen.json), so it stays seen after a reload and in ravenseat decide.
+    if (option.recommended && seenableCard(item)) saveSeen(item, label);
+    else message(`${label}. Nothing to write, so the card shows again on the next reload.`);
     return;
   }
   t.decide.pending = {
@@ -210,6 +215,29 @@ function scheduleDecision(item, option, text) {
     setView('plan');
     draw();
   }
+}
+
+/** A stuck card whose recommended answer writes nothing (lib/decideSeen.js seenable): "Seen" on it is recorded. */
+function seenableCard(item) {
+  return String(item?.key ?? '').startsWith('unstick:') && item.options?.find((o) => o.recommended)?.action?.type === 'keep';
+}
+
+/**
+ * Records "Seen" (POST /api/action decide-seen, which runs `ravenseat decide --seen <id> --by owner`). The card left the
+ * list at once; when the write fails it says so, and the card comes back with the next state.
+ */
+async function saveSeen(item, label) {
+  let saved = false;
+  try {
+    saved = !!(await writeWithGuard('/api/action', { type: 'decide-seen', id: item.id }));
+  } catch {
+    saved = false;
+  }
+  if (saved) message(`${label}. Kept as seen until its facts change.`);
+  else message(`${item.id}: "Seen" could not be saved, so the card shows again after a reload.`, true);
+  await update(true);
+  drawDecisionsTab();
+  if (t.view === 'decisions') drawDecisions(false);
 }
 
 /** Writes the waiting answer now (the timer, a new answer, or leaving the page). */
@@ -394,9 +422,10 @@ function keepOffered(item) {
 }
 
 /**
- * The "Keep as design choice" toggle under a question's answers: pressed, the answer is also written as a proposed
- * design choice in the catalog (resolve --keep), which the owner accepts later with `catalog accept`. Never pressed by
- * itself; with suggest, a question that reads like a lasting rule gets a short hint beside it.
+ * The "Keep as design choice" checkbox after a question's answers (UXD-3: a quiet checkbox, no longer a button that
+ * read as the main action): ticked, the answer is also written as a proposed design choice in the catalog (resolve
+ * --keep), which the owner accepts later with `catalog accept`. Never ticked by itself; with suggest, a question that
+ * reads like a lasting rule gets a short hint beside it.
  */
 function keepRow(item) {
   const kind = keepOffered(item);
@@ -406,24 +435,26 @@ function keepRow(item) {
   const hint = kind === 'design' && t.data.captureAnswers === 'suggest' && item.keepSuggested;
   const nb = kind === 'not-building';
   return el(
-    'div',
-    { class: 'decide-keep' },
-    el('button', {
-      type: 'button',
-      class: `button button-small ${on ? 'button-filled' : 'button-outline'}`,
-      'aria-pressed': on ? 'true' : 'false',
-      'aria-describedby': hint ? hintId : null,
-      'data-focus': `keep:${item.key}`,
+    'label',
+    {
+      class: 'decide-keep',
       title: nb
         ? 'If you decline it, also writes a proposed "not building" entry in the project catalog, your reason as its text. You accept it yourself later.'
         : 'Also writes the answer as a proposed design choice in the project catalog. You accept it yourself later.',
-      text: nb ? 'Keep as not building' : 'Keep as design choice',
-      onclick: () => {
-        if (t.decide.keep.has(item.key)) t.decide.keep.delete(item.key);
-        else t.decide.keep.add(item.key);
+    },
+    el('input', {
+      type: 'checkbox',
+      class: 'decide-keep-check',
+      checked: on,
+      'aria-describedby': hint ? hintId : null,
+      'data-focus': `keep:${item.key}`,
+      onchange: (e) => {
+        if (e.target.checked) t.decide.keep.add(item.key);
+        else t.decide.keep.delete(item.key);
         drawDecisions(true);
       },
     }),
+    el('span', { text: nb ? ' Keep as not building' : ' Keep as design choice' }),
     hint ? el('span', { id: hintId, class: 'decide-keep-hint', text: 'Reads like a lasting rule' }) : null,
   );
 }
@@ -508,29 +539,72 @@ function decisionCard(item, focusKey, { check = false } = {}) {
     // An owner question: the shared blocks (the question, the recommendation, why, and the muted line with what it
     // unlocks, what waits and the source). The other cards: the title, the impact and their context lines.
     ...(question
-      ? questionBody(item)
+      ? [...questionBody(item), ...questionLines(item)]
       : [
           el('p', { class: 'decide-title', text: item.title }),
           el('p', { class: 'decide-impact', text: D.impactLine(item) }),
-          ...item.context.slice(0, 2).map((c) => el('p', { class: 'decide-context', text: c })),
+          ...machineLines(item),
           // A delivery: the track's door and blast radius (MS-1), with a reviewer who disagrees.
           dangerBlock(item),
-          // A machine card (approval, QA): what follows from each answer, from code (question.js consequenceBlock).
-          consequenceBlock(item),
+          // UXD-3: what follows from each answer on a machine card (approval, QA) and raw ravenseat commands sit in a
+          // closed "Details" fold, so the card reads as its title and its buttons.
+          detailsFold(item),
         ]),
-    // L2: the "Keep as ..." toggle comes before the answers in tab order, so it is set before an answer is sent.
-    keepRow(item),
     open ? decisionForm(item) : decisionButtons(item),
+    // UXD-3: the "Keep as ..." checkbox is quiet and comes after the answers (tick it, then answer).
+    keepRow(item),
   );
+}
+
+/** A context line that is a raw command (`ravenseat ...`, a --flag): folded on a machine card (UXD-3). */
+const CLI_LINE = /\bravenseat\s|(^|\s)--[a-z]/;
+
+/** The first two context lines of a machine card that read as words (the commands go to the fold). */
+function machineLines(item) {
+  return item.context
+    .slice(0, 2)
+    .filter((c) => !CLI_LINE.test(c))
+    .map((c) => el('p', { class: 'decide-context', text: c }));
+}
+
+/** The closed "Details" fold of a machine card: its command lines and what follows from each answer. Null when empty. */
+function detailsFold(item) {
+  const commands = item.context.slice(0, 2).filter((c) => CLI_LINE.test(c));
+  const follows = consequenceBlock(item);
+  if (!commands.length && !follows) return null;
+  return el(
+    'details',
+    { class: 'decide-done decide-more' },
+    el('summary', { text: 'Details' }),
+    ...commands.map((c) => el('p', { class: 'decide-context', text: c })),
+    follows,
+  );
+}
+
+/**
+ * The lines an owner question card adds when they are set (UXD-3, G-7): why it is asked now (the question's why_now)
+ * and the file grant its answer applies (questionActions.grantInfoLine), from the state's questionLines; and on a queued
+ * away ask (ask-<n>) that "Run it" only approves the line, which runs with "Apply approved".
+ */
+function questionLines(item) {
+  const q = t.data?.questionLines?.[item.id] ?? null;
+  return [
+    q?.whyNow ? el('p', { class: 'decide-context decide-why-now' }, el('strong', { text: 'Why now: ' }), q.whyNow) : null,
+    q?.grant ? el('p', { class: 'decide-context decide-grant', text: q.grant }) : null,
+    /^ask-\d+$/.test(String(item.id ?? ''))
+      ? el('p', { class: 'decide-hint decide-away-note', text: '"Run it" approves the line; it runs when you press Apply approved.' })
+      : null,
+  ];
 }
 
 /**
  * A delivery's door and blast radius (MS-1, lib/queueDecisions.js dangerView): the track's call in words, and one line
  * per reviewer who disagrees, shown side by side and never resolved. Display only: the buttons are the same either way.
+ * UXD-3: only on a one-way door ("hard to undo") or when a reviewer disagrees; a plain two-way door says nothing.
  */
 function dangerBlock(item) {
   const d = item.danger;
-  if (!d) return null;
+  if (!d || (!d.oneWay && !d.disagree?.length)) return null;
   return el(
     'div',
     { class: `decide-danger${d.oneWay ? ' one-way' : ''}` },
@@ -641,10 +715,11 @@ function sortPart(rows) {
           )
         : null,
     );
-  return el(
-    'section',
-    { class: 'decide-group decide-sort', 'aria-labelledby': 'decide-sort' },
-    el('h3', { id: 'decide-sort', class: 'decide-group-title', text: `Sort (${rows.length})` }),
+  // UXD-3: one closed line by default ("Sort (N)"); it opens on a click and stays as the owner left it.
+  const box = el(
+    'details',
+    { class: 'decide-done decide-sort', open: t.decide.sortOpen },
+    el('summary', { id: 'decide-sort', text: `Sort (${rows.length})` }),
     el('p', {
       class: 'decide-hint',
       text: 'Cleanup, not something that stops the queue: the project decides the area and the focus step a task ends up in.',
@@ -677,6 +752,8 @@ function sortPart(rows) {
         )
       : null,
   );
+  box.addEventListener('toggle', () => (t.decide.sortOpen = box.open));
+  return box;
 }
 
 // ---- "Since you left" (roadmap 3e AW-2, AW-3, AW-8; plans/borte-flate-vurdering-2026-11-21.md) ----
@@ -711,6 +788,7 @@ t.since = {
   from: null, // the start of the visit's "since last seen" window (ms)
   seenAt: undefined, // the server's seen mark when the page opened (ms, null: none), for "New since last visit"
   hidden: false, // X: hidden for this visit
+  open: false, // UXD-3: the band is one closed line until "Expand"
   listOpen: true,
   timer: null,
   marked: false, // the seen mark was set on this visit
@@ -803,7 +881,28 @@ document.addEventListener('visibilitychange', () => {
   } else if (!document.hidden && t.view === 'decisions' && main.querySelector('.since')) armSeenTimer();
 });
 
-/** The band, or null (off, hidden, not fetched yet, or nothing happened in the window). */
+/**
+ * The band's one closed line (UXD-3): "Since last seen: 4 merged · 1 blocked · $2.10", only the numbers that are not
+ * zero; the events count when all are zero.
+ */
+function sinceLine(d, choice) {
+  const c = d.summary.counts ?? {};
+  const name = SINCE_CHOICES.find(([k]) => k === choice)?.[1] ?? 'Since you left';
+  const parts = [
+    c.merged ? `${c.merged} merged` : null,
+    c.recovered ? `${c.recovered} recovered without you` : null,
+    c.blocked ? `${c.blocked} blocked` : null,
+    c.waiting ? `${c.waiting} waiting on you` : null,
+    c.spend_usd ? `$${c.spend_usd.toFixed(2)}` : null,
+  ].filter(Boolean);
+  const events = d.summary.total_events ?? d.summary.events?.length ?? 0;
+  return `${name}: ${parts.length ? parts.join(' · ') : `${events} ${events === 1 ? 'event' : 'events'}`}`;
+}
+
+/**
+ * The band, or null (off, hidden, not fetched yet, or nothing happened in the window). UXD-3 (owner 17.12): one closed
+ * line by default with Expand and Mark seen, so the decisions come first; Expand shows the window, numbers and events.
+ */
 function sinceBand() {
   const s = t.since;
   getSince();
@@ -811,6 +910,7 @@ function sinceBand() {
   if (s.hidden || !d?.on || !d.summary || d.summary.empty) return null;
   const c = d.summary.counts;
   const choice = s.choice ?? d.default_choice ?? 'last-seen';
+  const line = sinceLine(d, choice);
   const number = (n, label, extra = '') => el('li', { class: `since-number${extra}` }, el('strong', { text: String(n) }), el('span', { text: label }));
   const numbers = [
     number(c.merged, 'merged'),
@@ -844,16 +944,27 @@ function sinceBand() {
   );
   const band = el(
     'section',
-    { class: 'since', 'aria-labelledby': 'since-title' },
+    { class: `since${s.open ? ' open' : ''}`, 'aria-labelledby': 'since-title' },
     el(
       'div',
       { class: 'since-head' },
-      el('h3', { id: 'since-title', class: 'since-title', text: 'Since you left' }),
-      el('span', { class: 'since-window', text: d.window?.text ?? '' }),
+      el('h3', { id: 'since-title', class: 'since-title', text: line }),
+      s.open ? el('span', { class: 'since-window', text: d.window?.text ?? '' }) : null,
       el(
         'span',
         { class: 'since-tools' },
-        select,
+        s.open ? select : null,
+        el('button', {
+          type: 'button',
+          class: 'button button-muted since-expand',
+          'data-focus': 'since-expand',
+          'aria-expanded': s.open ? 'true' : 'false',
+          text: s.open ? 'Collapse' : 'Expand',
+          onclick: () => {
+            s.open = !s.open;
+            drawDecisions(false);
+          },
+        }),
         el('button', {
           type: 'button',
           class: 'button button-muted',
@@ -876,9 +987,9 @@ function sinceBand() {
         }, icon('close')),
       ),
     ),
-    d.window?.note ? el('p', { class: 'since-note', text: `${d.window.note[0].toUpperCase()}${d.window.note.slice(1)}.` }) : null,
-    el('ul', { class: 'since-numbers', 'aria-label': 'Since you left in numbers' }, numbers),
-    events.length ? list : null,
+    s.open && d.window?.note ? el('p', { class: 'since-note', text: `${d.window.note[0].toUpperCase()}${d.window.note.slice(1)}.` }) : null,
+    s.open ? el('ul', { class: 'since-numbers', 'aria-label': 'Since you left in numbers' }, numbers) : null,
+    s.open && events.length ? list : null,
   );
   armSeenTimer();
   return band;
@@ -923,7 +1034,12 @@ function decidedPart() {
 function decidedForYouPart() {
   const sd = t.since.data;
   const windowed = sd?.on && Array.isArray(sd.decided_for_you) && sd.window;
-  const list = windowed ? sd.decided_for_you : (t.data?.inbox?.decided_for_you ?? []);
+  const base = windowed ? sd.decided_for_you : (t.data?.inbox?.decided_for_you ?? []);
+  // UXD-3 (G-9): the pulse's auto-merges and auto-defers (auto-transitions.log.jsonl, the state's autoDecided), in the
+  // same window as the rest, newest first.
+  const from = windowed && Number.isFinite(sd.window.from) ? sd.window.from : new Date().setHours(0, 0, 0, 0);
+  const auto = (t.data?.autoDecided ?? []).filter((x) => Date.parse(x.at) >= from);
+  const list = auto.length ? [...base, ...auto].sort((a, b) => String(b.at).localeCompare(String(a.at))) : base;
   if (!list.length) return null;
   const clock = (iso) => (windowed ? sinceClock(iso) : new Date(iso).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }));
   const box = el(
@@ -1152,6 +1268,106 @@ function notBuildingPart() {
   return box;
 }
 
+/**
+ * UXD-3 (owner 17.12): "Project catalog" and "Not building" are reference, not decisions, so the room shows them only
+ * behind one quiet link line at the bottom ("Reference: Project catalog (N) · Not building (M)"); a link opens that part
+ * under it, a second click closes it. Nothing is drawn when both are empty.
+ */
+function referencePart() {
+  const catalogCount = (t.data?.catalogGroups ?? []).reduce((s, g) => s + (g.entries?.length ?? 0), 0);
+  const nbCount = (t.data?.notBuilding ?? []).length;
+  if (!catalogCount && !nbCount) return null;
+  const open = t.decide.reference;
+  const link = (key, text) =>
+    el('button', {
+      type: 'button',
+      class: 'link-button',
+      'data-focus': `reference:${key}`,
+      'aria-expanded': open === key ? 'true' : 'false',
+      text,
+      onclick: () => {
+        t.decide.reference = open === key ? null : key;
+        if (key === 'catalog') t.decide.catOpen = true;
+        else t.decide.nbOpen = true;
+        drawDecisions(false);
+      },
+    });
+  return el(
+    'div',
+    { class: 'decide-reference' },
+    el(
+      'p',
+      { class: 'decide-hint' },
+      'Reference: ',
+      catalogCount ? link('catalog', `Project catalog (${catalogCount})`) : null,
+      catalogCount && nbCount ? ' · ' : null,
+      nbCount ? link('nb', `Not building (${nbCount})`) : null,
+    ),
+    open === 'catalog' ? catalogPart() : open === 'nb' ? notBuildingPart() : null,
+  );
+}
+
+/**
+ * UXD-3 (G-7): one warning line in the head when the queue is held without a decision card: a task that owns an
+ * uncommitted file (held_back) or one that waits on a cancelled task (waiting_on_cancelled). Null when neither.
+ */
+function attentionLine() {
+  const held = t.data?.heldBack ?? [];
+  const cancelled = t.data?.waitingOnCancelled ?? [];
+  if (!held.length && !cancelled.length) return null;
+  const ids = (list, max = 3) => `${list.slice(0, max).join(', ')}${list.length > max ? ` and ${list.length - max} more` : ''}`;
+  const parts = [
+    held.length
+      ? `Held back: ${held.length} ${held.length === 1 ? 'task owns' : 'tasks own'} an uncommitted file (${ids(held.map((h) => `${h.id}: ${h.file}`))}); commit it and ${held.length === 1 ? 'it' : 'they'} can start`
+      : null,
+    cancelled.length
+      ? `${cancelled.length} waiting on a cancelled task (${ids(cancelled.map((x) => `${x.id} on ${x.dep}`))}); they never start until the dependency changes`
+      : null,
+  ].filter(Boolean);
+  return el('p', { class: 'decide-focus warn decide-attention', role: 'note' }, el('span', { class: 'decide-focus-text', text: `${parts.join('. ')}.` }));
+}
+
+/**
+ * UXD-3 (G-5): away mode in the head (the state's away: lib/awayMode.js). On: "Away mode on [Turn off]". Asks the owner
+ * answered "Run it" that wait to run: "N approved ready [Apply approved]", which runs `ravenseat away apply --by
+ * theBoard` on the server. Nothing when away is off and nothing waits.
+ */
+function awayPills() {
+  const a = t.data?.away;
+  if (!a || (!a.on && !a.ready)) return [];
+  const pill = (text, button, warn = false) =>
+    el('p', { class: `decide-focus decide-away${warn ? ' warn' : ''}` }, el('span', { class: 'decide-focus-text', text }), button);
+  return [
+    a.on
+      ? pill(
+          'Away mode on',
+          el('button', {
+            type: 'button',
+            class: 'link-button',
+            'data-focus': 'away-off',
+            title: 'The guards ask again instead of queueing (ravenseat away off)',
+            text: 'Turn off',
+            onclick: () => action({ type: 'away-off' }, 'Away mode off'),
+          }),
+        )
+      : null,
+    a.ready
+      ? pill(
+          `${a.ready} approved ready`,
+          el('button', {
+            type: 'button',
+            class: 'link-button',
+            'data-focus': 'away-apply',
+            title: 'Runs the queued lines you answered "Run it", each checked again first (ravenseat away apply --by theBoard)',
+            text: 'Apply approved',
+            onclick: () => action({ type: 'away-apply' }, 'Applied the approved lines'),
+          }),
+          true,
+        )
+      : null,
+  ].filter(Boolean);
+}
+
 /** Answers given but not entered in the decision log yet (the orchestrator does that). */
 function unloggedLine() {
   const list = t.data?.inbox?.unlogged ?? [];
@@ -1190,7 +1406,7 @@ function cardSignature(item, check) {
   if (t.decide.form?.key === item.key) return null;
   const picked = (item.verb === 'check' ? t.selectedQa : item.verb === 'approve' ? t.selectedSuggestion : null)?.has(item.id) ?? false;
   try {
-    return JSON.stringify([item, check, picked, t.decide.keep.has(item.key), t.data?.captureAnswers ?? null]);
+    return JSON.stringify([item, check, picked, t.decide.keep.has(item.key), t.data?.captureAnswers ?? null, t.data?.questionLines?.[item.id] ?? null]);
   } catch {
     return null;
   }
@@ -1292,13 +1508,18 @@ function drawDecisions(fresh) {
       : null,
     // The focus as one small chip (DEC-UI-2, board/views.js), in place of the focus line's whole row.
     focusChip(),
-    listeningLine(Math.max(items.length, 1)),
+    ...awayPills(),
+    // UXD-3: only when something waits on the owner (it showed with none before).
+    listeningLine(items.length),
     t.data.baseHealth?.status === 'red' ? el('p', { class: 'decide-base-red', text: t.data.baseHealth.text }) : null,
   );
-  // "Since you left" (AW-2) under the head, above the groups.
+  const attention = attentionLine();
+  if (attention) head.append(attention);
+  // "Since you left" (AW-2) under the head, above the groups: one closed line (UXD-3).
   const parts = [head, sinceBand()];
   const kept = keptCards(root);
-  if (!items.length)
+  // Held back or waiting on a cancelled task: the head says so, so the room never says "Nothing waiting on you" then.
+  if (!items.length && !attention)
     parts.push(
       el('p', { class: 'inbox-empty' }, icon('checkmark'), el('span', { text: 'Nothing waiting on you' })),
       el('p', {
@@ -1328,7 +1549,7 @@ function drawDecisions(fresh) {
       ),
     );
   }
-  parts.push(sortPart(t.data.inbox?.sort), unloggedLine(), decidedPart(), decidedForYouPart(), catalogPart(), notBuildingPart());
+  parts.push(sortPart(t.data.inbox?.sort), unloggedLine(), decidedPart(), decidedForYouPart(), referencePart());
   // Patch the kept section in place (the unchanged cards are the same nodes), or make it the first time.
   if (!root) {
     root = el('section', { class: 'decide', 'aria-labelledby': 'decide-title' });

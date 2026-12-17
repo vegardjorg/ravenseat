@@ -1,0 +1,1 @@
+Changed: Decisions shows every choice of a question as its own button with the question first; Since you left and Sort start folded, the catalog sits behind a link, Seen on a stuck card is kept after a reload, and away mode shows its approved lines with Apply approved.
