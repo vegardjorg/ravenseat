@@ -89,16 +89,28 @@ function ciWatchSetup(cfg = {}) {
  *          (`ciRows`) names one of the tips: the word is spent.
  *   open   anything else (red, pending, infra or nothing recorded): the word keeps covering re-pushes, up to its
  *          24 h net. Green only ends it, so a forged green can only make the guard stricter.
+ * PUSH-FRICTION-1 (P0-2): a green counts only when it was recorded at or after `since` (the word's first push,
+ * firstPushAt) and for the base branch `base`. A green from before the push (the push.ciProof run on a batch/ branch
+ * of the same commit) never spends a word that has pushed nothing yet. An entry with no readable time, or a `since`
+ * that cannot be read, does not count (open is the lenient side here). An entry with a `branch` field counts only on
+ * `base`; one without it is the CI watch's own record, which only ever watches the base branch.
  * Pure.
- * @param {{ tips: string[], ciState?: object|null, ciRows?: object[] }} x
+ * @param {{ tips: string[], ciState?: object|null, ciRows?: object[], since?: string|null, base?: string|null }} x
  * @returns {'green'|'open'}
  */
-function chatWordCi({ tips, ciState = null, ciRows = [] }) {
+function chatWordCi({ tips, ciState = null, ciRows = [], since = null, base = null }) {
   const set = new Set((Array.isArray(tips) ? tips : []).filter((t) => typeof t === 'string' && t));
-  if (!set.size) return 'open';
+  const from = Date.parse(String(since ?? ''));
+  if (!set.size || !Number.isFinite(from)) return 'open';
+  const counts = (e, time) => {
+    const at = Date.parse(String(time ?? ''));
+    if (!Number.isFinite(at) || at < from) return false;
+    return e.branch === undefined || (typeof base === 'string' && base !== '' && e.branch === base);
+  };
   const entries = [ciState?.current, ...(Array.isArray(ciState?.history) ? ciState.history : [])].filter(isObject);
   const rows = (Array.isArray(ciRows) ? ciRows : []).filter((r) => isObject(r) && r.event === 'ciWatch' && set.has(r.sha));
-  return entries.some((e) => e.status === 'green' && set.has(e.sha)) || rows.some((r) => r.verdict === 'green') ? 'green' : 'open';
+  const green = entries.some((e) => e.status === 'green' && set.has(e.sha) && counts(e, e.at)) || rows.some((r) => r.verdict === 'green' && counts(r, r.time));
+  return green ? 'green' : 'open';
 }
 
 /** The problems in the ciWatch keys of config().push, for `ravenseat doctor` (texts, empty when valid). */

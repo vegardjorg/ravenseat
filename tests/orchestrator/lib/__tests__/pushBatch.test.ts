@@ -608,7 +608,8 @@ describe('the push guard hook', { concurrent: true, timeout: 240_000 }, () => {
     const row = { type: 'user', origin: { kind: 'human' }, uuid: 'u-push', timestamp: new Date(Date.now() - 5 * 60_000).toISOString(), message: { role: 'user', content: 'push' } };
     fs.writeFileSync(transcript, `${JSON.stringify(row)}\n`);
     expect((await p.hook('git push origin main', { transcript_path: transcript }))?.permissionDecision).toBeUndefined();
-    fs.writeFileSync(p.env.QUEUE_TIME_LOG, `${JSON.stringify({ event: 'ciWatch', sha: p.g(['rev-parse', 'main']), verdict: 'green' })}\n`);
+    // PUSH-FRICTION-1 (P0-2): a green counts only at or after the word's first push.
+    fs.writeFileSync(p.env.QUEUE_TIME_LOG, `${JSON.stringify({ event: 'ciWatch', sha: p.g(['rev-parse', 'main']), verdict: 'green', time: new Date(Date.now() + 1000).toISOString() })}\n`);
     const h = await p.hook('git push origin main', { transcript_path: transcript });
     expect(h?.permissionDecision).toBe('ask');
     expect(h?.permissionDecisionReason).toMatch(/Your chat "push" did not count: your "push" is spent: CI is green/);

@@ -290,6 +290,27 @@ describe('OWNER-FIRST-SOFT-1: routine steps run with a note, owner-affecting ste
     expect(stepOf('git status', OP.isQueueStep)).toBeNull();
   });
 
+  it('PUSH-FRICTION-1 (P0-3): ravenseat push-check is a read, not a push; git push still holds', () => {
+    expect(stepOf('ravenseat push-check', OP.isQueueStep)).toBeNull();
+    expect(stepOf('ravenseat push-check --json', OP.isQueueStep)).toBeNull();
+    expect(stepOf('ravenseat push', OP.isQueueStep)).toBeNull(); // no such command
+    expect(stepOf('ravenseat add-files x', OP.isQueueStep)).toBeNull();
+    expect(stepOf('git push origin main', OP.isQueueStep)).toEqual({ name: 'push', hard: true });
+    expect(stepOf('ravenseat cancel T-1 --by owner', OP.isQueueStep)).toEqual({ name: 'cancel', hard: true });
+    expect(stepOf('ravenseat settings set x y', OP.isQueueStep)).toEqual({ name: 'settings set', hard: true });
+  });
+
+  it('PUSH-FRICTION-1: no new language words (owner 17.12): the stop list is as before', () => {
+    for (const t of ['ikke kjør', 'avbryt', 'stans', 'ikke push']) expect(stopWordIn(t), t).toBeNull();
+  });
+
+  it('PUSH-FRICTION-1: softNote tells the model not to answer twice (SAME_MESSAGE_LINE) when the message was read', () => {
+    const read = softNote({ pending: true, waiting: false, at: 'x', text: 'how is it going' }, 'fill');
+    expect(read.endsWith(OP.SAME_MESSAGE_LINE)).toBe(true);
+    const queued = softNote({ pending: true, waiting: true, at: 'x', text: 'how is it going' }, 'fill');
+    expect(queued).not.toContain(OP.SAME_MESSAGE_LINE);
+  });
+
   it('softNote redacts secrets and says when the message is still queued', () => {
     const secret = 'fake-' + 'b2'.repeat(15);
     const n = softNote({ pending: true, waiting: true, at: 'x', text: `api_key=${secret}` }, 'fill');

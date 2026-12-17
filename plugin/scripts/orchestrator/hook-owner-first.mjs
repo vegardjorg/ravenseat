@@ -150,7 +150,9 @@ function readTail(file) {
 // --resume, receive, resume, triage, batch pack, wait; plus wiring, review-item, pulse-check and the Agent start of a
 // track, reviewer or triage) run with a note. Reads (show, info, ...) are no step, as before.
 const QUEUE_CMD = String.raw`\b(?:ravenseat(?:\.mjs)?|queue\.mjs)["']?\s+`;
-const HARD_STEP = new RegExp(`${QUEUE_CMD}(resolve|approve|decide|add|cancel|park|set|settings\\s+(?:set|unset|reset)|push)\\b`);
+// PUSH-FRICTION-1 (P0-3): the word ends at no hyphen either, so `ravenseat push-check` (a read) is no hard step; there is
+// no `ravenseat push` command, so a push is only GIT_PUSH below.
+const HARD_STEP = new RegExp(`${QUEUE_CMD}(resolve|approve|decide|add|cancel|park|set|settings\\s+(?:set|unset|reset))(?![-\\w])`);
 const GIT_PUSH = /\bgit\s+push\b/;
 const ROUTINE_EXTRA = new RegExp(`${QUEUE_CMD}(wiring|review-item|pulse-check)\\b`);
 
@@ -195,7 +197,9 @@ export function softNote(state, step) {
   const who = state.waiting ? 'a queued owner message waits to be read' : `the owner wrote at ${state.at || 'time unknown'} and has no answer yet`;
   return (
     `OWNER FIRST (note): ${who} ("${excerpt}"). ${step} runs, as a routine step already decided: answer the owner first in this message. ` +
-    'Resolve, approve, decide, add, cancel, park, set, settings and push wait for the answer, and a stop or wait word holds every step.'
+    'Resolve, approve, decide, add, cancel, park, set, settings and push wait for the answer, and a stop or wait word holds every step.' +
+    // PUSH-FRICTION-1: an answer already written in this message is not in the transcript yet; it is not written twice.
+    (state.waiting ? '' : ` ${require('./lib/clients/claude/ownerPending.js').SAME_MESSAGE_LINE}`)
   );
 }
 

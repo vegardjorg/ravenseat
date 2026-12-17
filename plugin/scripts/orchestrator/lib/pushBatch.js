@@ -623,8 +623,12 @@ function chatRowWords(content) {
   // system tag plus owner text is an owner line (BLIND below: newer than the word, never a word itself).
   const E = require('./clients/claude/entries.js');
   if (kept.some((b) => E.isLoopPrompt(b))) return null;
-  if (kept.some((b) => SYSTEM_TAG.test(b))) return BLIND;
-  const text = kept.join(' ');
+  // PUSH-FRICTION-1 (AUD-B3-5 review L2): a block with system tags keeps the owner's words outside the frames (the text
+  // before the first tag and after the last, lib/approvalAsk.js outsideFrames), so a "push" sent in the same message as
+  // a notification is read; nothing left outside, or a frame the reader cannot trust, is BLIND as before.
+  const own = kept.map((b) => (SYSTEM_TAG.test(b) ? require('./approvalAsk.js').ownerTextOutsideFrames(b) : b));
+  if (own.some((b) => b === null)) return BLIND;
+  const text = own.join(' ');
   return HANDBACK_TEXT.test(text) ? BLIND : text;
 }
 
@@ -881,7 +885,9 @@ function chatWordCheck({ cfg, transcript = null, folder = null, tip = null, time
       } catch {
         rows = []; // no time log: the CI file alone
       }
-      return require('./ciWatch.js').chatWordCi({ tips: a.tips, ciState, ciRows: rows });
+      // PUSH-FRICTION-1 (P0-2): only a green on the base branch since the word's first push spends it.
+      const base = typeof cfg?.baseBranch === 'string' && cfg.baseBranch ? cfg.baseBranch : 'main';
+      return require('./ciWatch.js').chatWordCi({ tips: a.tips, ciState, ciRows: rows, since: a.firstPushAt ?? null, base });
     };
     const decision = chatWordDecision({ scan, state, mark, now, ci });
     // The read hint first, then the marker (what the decision trusts): fix round 4, a use whose hint write fails leaves
