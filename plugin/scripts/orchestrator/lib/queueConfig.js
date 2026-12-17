@@ -296,6 +296,7 @@ const STANDARD = Object.freeze({
   // GIT-SIGN-1 (lib/commitSign.js): trailers = "Token: value" lines (e.g. "Signed-off-by: Name <mail>") added to
   // ravenseat's merge commits; signTimeoutSec = the time limit of a ravenseat commit when commit.gpgsign is on (5..600).
   commits: { trailers: [], signTimeoutSec: 60 },
+  git: { commitStyle: 'plain' },
   // The fix-round cap per task (`resume --reason fix`, also the one receive starts after a red done command). At the cap
   // the task becomes an owner question instead of another round. The task field `max_fix_rounds` overrides it.
   // null (settings set maxFixRounds none) = no cap: the queue never asks (lib/doneCheck.js maxFixRoundsFor).
@@ -411,7 +412,7 @@ const STANDARD = Object.freeze({
   // (the done gate as always) and adds <id>-REST waiting with the unfinished rest; false = the task stays in review.
   // merge.hooks (SEAM-4, lib/mergeHooks.js): optional argv-only commands at named merge steps (preGate, postGate,
   // postPush) with bounded timeoutSec (1..300, default 60). Exit 0 pass, 2 hold (opens owner question), other fail.
-  merge: { autoBatch: 0, maxTracks: 0, partialStop: false, autoAgreed: true, partialSplit: true, hooks: { preGate: null, postGate: null, postPush: null, timeoutSec: 60 } },
+  merge: { strategy: 'merge', autoBatch: 0, maxTracks: 0, partialStop: false, autoAgreed: true, partialSplit: true, hooks: { preGate: null, postGate: null, postPush: null, timeoutSec: 60 } },
   // GATE-AUTO-RECV (lib/autonomy.js, PL-AUTONOMY-1 step 2): transitions "off" (default in the trial period) = pulse-check
   // only names the next command; "safe" | "full" = it receives a DONE delivery whose RESULT head= equals its branch tip
   // itself (once per task, head and kind; <dataFolder>/auto-transitions.json). Any other value reads as off. Not a guard.
