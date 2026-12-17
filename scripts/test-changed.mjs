@@ -3495,6 +3495,28 @@ function priceLines(pick, files, row, { list, gate }) {
   return out;
 }
 
+/** The scan cache's file operations (graphRun); a test gives its own. */
+const SCAN_CACHE_IO = { file: () => scanCacheFile(), load: (f) => loadScanCache(f, ownSalt()), save: (f, c) => saveScanCache(f, c), prune: (f) => pruneScanCaches(f) };
+
+/**
+ * The graph pick of a plain or --gate run with its scan cache: { pick, scanCounts }. `before` gives the old texts
+ * (beforeTexts; called only when something changed). PERF-SMALL-1: with no changed file the pick is the same "none"
+ * (graphPick reads no file text for it), so the cache is neither found, read, parsed, written nor pruned (measured 17.12:
+ * a clean `--gate --list` read and parsed the whole cache to print 3 lines). saveScanCache already writes nothing when
+ * the run parsed no file (scan_misses 0).
+ */
+export function graphRun({ changed, files, before = () => new Map(), gate = false, io = SCAN_CACHE_IO }) {
+  const maxShare = gate ? 1 : FULL_SHARE;
+  if (!changed.length) return { pick: selectTests({ changed, files, maxShare, gate, cache: null }), scanCounts: null };
+  const cacheFile = io.file();
+  const cache = cacheFile ? io.load(cacheFile) : null;
+  const pick = selectTests({ changed, files, before: before(), maxShare, gate, cache });
+  if (!cache) return { pick, scanCounts: null };
+  io.save(cacheFile, cache);
+  io.prune(cacheFile);
+  return { pick, scanCounts: cache.stats };
+}
+
 function main(argv) {
   if (argv.includes('--stats')) return stats(argv);
   const only = filesArg(argv);
@@ -3551,16 +3573,7 @@ function main(argv) {
   else if (!changed) pick = full(`git cannot give the change against ${ref}`, []);
   else if (unitOnly) pick = unitOnlyPick({ changed, files });
   // A --gate run has no share cliff (TSP-4): with the slow files out, the pick is always cheaper than everything.
-  else {
-    const cacheFile = scanCacheFile();
-    const cache = cacheFile ? loadScanCache(cacheFile, ownSalt()) : null;
-    pick = selectTests({ changed, files, before: beforeTexts(ref, changed), maxShare: gate ? 1 : FULL_SHARE, gate: !!gate, cache });
-    if (cache) {
-      saveScanCache(cacheFile, cache);
-      pruneScanCaches(cacheFile);
-      scanCounts = cache.stats;
-    }
-  }
+  else ({ pick, scanCounts } = graphRun({ changed, files, before: () => beforeTexts(ref, changed), gate: !!gate }));
   // The quick gate skips the slow end-to-end files (TSP-4); the full gate (npm test) and CI run them.
   const skip = gate && files && !unitOnly ? slowSkips({ slow: readSlow(files.get(SLOW_LIST) ?? ''), changed, files }) : [];
   const skipLine = skip.length

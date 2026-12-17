@@ -525,7 +525,8 @@ function autoUnblockStep(queue, { heldIds, gone = null, gateWaiting = [], review
     // AUTO-PARK-3 (AUTO-PARK-2 review L2): only a merge run keeps an idle task from the park; a receive run does not.
     const facts = { now: Date.now(), heldIds, busy: busyIds(), merging: mergingIds(), cli: CLI, gone, gateWaiting, unknown: heldIds, unmerged: unmergedFiles, reviewRows };
     // A dry run on a copy first: most pulses change nothing, and then the queue is neither locked nor written.
-    const dry = AU.step(L.cloneJson(queue), facts);
+    // PERF-SMALL-1: with nothing in review or parked (AU.idle) there is no copy at all (1.65 MB a pulse).
+    const dry = AU.dryStep(queue, facts, { clone: L.cloneJson });
     if (!dry.changed) return { lines: dry.lines, items: [], changed: false };
     const r = edit((q) => AU.step(q, { ...facts, busy: busyIds, merging: mergingIds }));
     const iso = new Date().toISOString();

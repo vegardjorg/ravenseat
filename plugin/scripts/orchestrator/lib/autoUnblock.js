@@ -1003,8 +1003,38 @@ function step(
   };
 }
 
+/**
+ * PERF-SMALL-1: true when `step` can change nothing and say nothing: no task in review, none parked, no gone mark on
+ * any attempt, and GONE facts that were read (`gone` an array) and name nothing. Every part of `step` (markGone,
+ * holdEnd, reclaimReady, continuePlan, planParks) acts only on such tasks, so the pulse skips its copy of the queue.
+ * @param {object} queue
+ * @param {unknown} gone the pulse's GONE facts (null: unread)
+ */
+function idle(queue, gone) {
+  if (!Array.isArray(gone) || gone.length) return false;
+  for (const o of queue?.tasks ?? []) {
+    if (o?.status === 'review' || o?.parked) return false;
+    if (Array.isArray(o?.attempts) && o.attempts.some((x) => x?.gone)) return false;
+  }
+  return true;
+}
+
+/**
+ * PERF-SMALL-1: the pulse's dry run: `step` on a copy (`clone`, the caller's deep copy), skipped with no copy when the
+ * queue is idle (see idle). Returns step's result shape ({ lines, items, changed, rows }).
+ * @param {object} queue
+ * @param {Parameters<typeof step>[1]} facts
+ * @param {{ clone: (q: object) => object }} opts
+ */
+function dryStep(queue, facts, { clone }) {
+  if (idle(queue, facts?.gone)) return { changed: false, lines: [], items: [], rows: [] };
+  return step(clone(queue), facts);
+}
+
 module.exports = {
   AUTO_BY,
+  idle,
+  dryStep,
   PARK_EVENT,
   CONTINUE_EVENT,
   WAIT_KINDS,

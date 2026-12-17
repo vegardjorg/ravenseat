@@ -32,6 +32,7 @@ import {
   fullLine,
   gateContext,
   globToRegex,
+  graphRun,
   heavySplit,
   HUB_SHARE,
   hubLine,
@@ -1432,6 +1433,38 @@ describe('the scan cache (TC-CACHE-1)', () => {
       fs.rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  // PERF-SMALL-1: a clean `--gate --list` read and parsed the whole cache to print 3 lines (5.2 s measured 17.12).
+  it('no changed file: the same pick, and the cache is never found, read, written or pruned', () => {
+    const files = repo();
+    const calls = [];
+    const io = {
+      file: () => (calls.push('file'), '/fake/cache.json'),
+      load: () => (calls.push('load'), scanCache(null, 'salt')),
+      save: () => calls.push('save'),
+      prune: () => calls.push('prune'),
+    };
+    for (const gate of [true, false]) {
+      calls.length = 0;
+      const before = () => {
+        calls.push('before');
+        return new Map();
+      };
+      const r = graphRun({ changed: [], files, before, gate, io });
+      expect(calls).toEqual([]);
+      expect(r.scanCounts).toBeNull();
+      // the pick the run made before the early exit: selectTests with the cache over the same empty change
+      const cached = pick([], files, { maxShare: gate ? 1 : undefined, gate, cache: scanCache(null, 'salt') });
+      same(r.pick, cached);
+      expect(r.pick.reason).toBe(cached.reason);
+      expect(r.pick.total).toBe(cached.total);
+    }
+    // a change still uses the cache, once each
+    calls.length = 0;
+    const r = graphRun({ changed: [{ path: `${O}/lib/util.js`, status: 'M' }], files, gate: true, io });
+    expect(calls).toEqual(['file', 'load', 'save', 'prune']);
+    expect(r.scanCounts?.misses).toBeGreaterThan(0);
+  });
 });
 
 // PICK-TRIM-1: the costly false links the logged picks (PICK-PRICE-1) showed, each cut with a control that a real link
@@ -1462,6 +1495,18 @@ describe('PICK-TRIM-1: the costly false links are cut, the real ones stay', () =
     const got = pickAdded({ [`${O}/__tests__/childScript.test.ts`]: child, [`${O}/__tests__/realList.test.ts`]: child + repoList });
     expect(got).not.toContain('childScript.test.ts');
     expect(got).toContain('realList.test.ts');
+  });
+
+  // cicd-RV52 (review PICK-TRIM-1, cut 5): X.f(arg) of an imported module has the kind of its argument, on its own
+  // (not only inside a child script): a temp argument cuts the link, a repo argument keeps it.
+  it("an imported module's call over a temp folder is temp; over the repo it keeps the link", () => {
+    const own = "const GE = require('../lib/gateEvidence.js');\n";
+    const temp = HERE + own + 'const dir = fs.mkdtempSync(path.join(os.tmpdir(), "t"));\nconst file = GE.storeFile(dir);\nexpect(fs.readdirSync(GE.runDir(file))).toEqual([]);\n';
+    const repoArg = HERE + own + "expect(fs.readdirSync(GE.runDir(path.join(__dirname, '..')))).toEqual([]);\n";
+    expect(listsRepoFolders(temp)).toBe(false);
+    const got = pickAdded({ [`${O}/__tests__/tempCall.test.ts`]: temp, [`${O}/__tests__/repoCall.test.ts`]: repoArg });
+    expect(got).not.toContain('tempCall.test.ts');
+    expect(got).toContain('repoCall.test.ts');
   });
 
   it('the parts of a fixture destructured from a call are temp; a call handed __dirname is not', () => {

@@ -574,8 +574,18 @@ const RES = require('../../../../plugin/scripts/orchestrator/lib/logic/results.j
 // (`file` or `f.file`; the `.meta.json` sibling read through `.replace(` is not a transcript read).
 function unsafeTranscriptReads(src: string): string[] {
   const bad: string[] = [];
-  for (const m of src.matchAll(/TR\.readLines\(([^()]*)\)/g)) {
-    if (!/,\s*\{\s*strict:\s*true\s*\}\s*$/.test(m[1])) bad.push(m[0]);
+  // cicd-RV52: the arguments up to the matching parenthesis, so a call whose argument holds parentheses
+  // (TR.readLines(path.join(d, f))) is checked too; an unclosed call is unsafe.
+  for (const m of src.matchAll(/TR\.readLines\(/g)) {
+    const from = (m.index ?? 0) + m[0].length;
+    let depth = 1;
+    let k = from;
+    for (; k < src.length && depth > 0; k++) {
+      if (src[k] === '(') depth++;
+      else if (src[k] === ')') depth--;
+    }
+    const args = depth === 0 ? src.slice(from, k - 1) : null;
+    if (args == null || !/,\s*\{\s*strict:\s*true\s*\}\s*$/.test(args)) bad.push(src.slice(m.index, k));
   }
   for (const m of src.matchAll(/fs\.(?:readFileSync|createReadStream|openSync|readSync)\(\s*(?:f\.)?file\b(?!\.replace\()[^)]*\)/g)) {
     bad.push(m[0]);
@@ -658,6 +668,10 @@ describe('TM-1: transcripts are streamed, never read whole', () => {
     expect(unsafeTranscriptReads('a(TR.readLines(f.file));')).toHaveLength(1);
     expect(unsafeTranscriptReads('a(TR.readLines(file, { start: 0 }));')).toHaveLength(1);
     expect(unsafeTranscriptReads('a(TR.readLines(f.file, { strict: false }));')).toHaveLength(1);
+    // cicd-RV52: an argument with parentheses was skipped by the old pattern; it is checked like any other call
+    expect(unsafeTranscriptReads('a(TR.readLines(path.join(d, name(x))));')).toHaveLength(1);
+    expect(unsafeTranscriptReads('a(TR.readLines(path.join(d, name(x)), { strict: true }));')).toEqual([]);
+    expect(unsafeTranscriptReads('a(TR.readLines(path.join(d, x)')).toHaveLength(1);
     expect(unsafeTranscriptReads('const t = fs.readFileSync(f.file, "utf8");')).toHaveLength(1);
     expect(unsafeTranscriptReads('const s = fs.createReadStream(file);')).toHaveLength(1);
     // GUARD-RETIRE-B5b: hook-context.mjs read agent transcripts only for the retired cost guard; it reads none now.

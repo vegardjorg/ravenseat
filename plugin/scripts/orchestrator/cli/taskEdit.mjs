@@ -328,8 +328,9 @@ export function cmdEdit() {
   const accepts = values('--accept');
   if (accepts.length) field.acceptance = accepts;
   // --files a,b replaces the files the task owns (--files "" empties the list). Locked after the start like --json.
+  // EDIT-FILES-MULTI-1 (FR-60): the space form `--files a b c` takes every argument up to the next flag; it kept only a.
   if (a.includes('--files'))
-    field.owned_files = String(val('--files') ?? '').split(',').map((s) => s.trim().replace(/\\/g, '/')).filter(Boolean);
+    field.owned_files = values('--files').join(',').split(',').map((s) => s.trim().replace(/\\/g, '/')).filter(Boolean);
   // --description "<text>" sets or replaces the short human summary; --description "" removes it (as null or "" in
   // --json does). Stored trimmed (lib/taskDescription.js); a value that is not text is refused by validate below.
   if (a.includes('--description')) field.description = val('--description') ?? '';
@@ -617,7 +618,8 @@ function addFilesEdit(id) {
   const OFA = require('./lib/ownedFilesAdd.js');
   const other = a.filter((x) => x.startsWith('--') && !['--add-files', '--by', '--answer-json'].includes(x));
   if (other.length) die(`Not changed: --add-files goes alone (not with ${other.join(', ')}). ${CLI} edit ${id} --add-files a,b`);
-  const files = OFA.splitFiles(val('--add-files'));
+  // EDIT-FILES-MULTI-1: every argument up to the next flag (`--add-files a b` or `a,b`); a track's guard shape stays a,b.
+  const files = OFA.splitFiles(values('--add-files').join(','));
   // REVIEW-PILE 11.12: a typo in a path (PERM-1B got queue-board/... for plugin/scripts/orchestrator/queue-board/...)
   // was only caught by the merge guard hours later. Refused now: a path whose folder is not in the repo while a tracked
   // file of the same name is (the likely meaning). A new file, also in a new folder, with a new name is fine.
