@@ -13,7 +13,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 
-import { NEW_TEST_FILES, assessGuard, foreignOwners, ownershipPulseLines, globMatch, isProtected, migrCovered, ownerNotes, readDiff, taskIdFromBranch } from '../../../../plugin/scripts/orchestrator/lib/mergeGuard';
+import { NEW_TEST_FILES, assessGuard, foreignOwners, ownershipPulseLines, globMatch, isProtected, migrCovered, ownerNotes, readDiff, taskIdFromBranch, withPaths } from '../../../../plugin/scripts/orchestrator/lib/mergeGuard';
 import { mergePlan } from '../../../../plugin/scripts/orchestrator/lib/logic/merge';
 import { STANDARD } from '../../../../plugin/scripts/orchestrator/lib/queueConfig';
 
@@ -216,6 +216,30 @@ describe('assessGuard mode (mergeGuard.mode, off switch)', () => {
   it('ownerNotes keeps the warn lines of both guards', () => {
     const out = 'WARNING protected path (A): 1 file(s)\n  x\nWARNING ownership (A): 1 file(s)\n  y\nother';
     expect(ownerNotes(out)).toEqual(['WARNING protected path (A): 1 file(s)', '  x', 'WARNING ownership (A): 1 file(s)', '  y']);
+  });
+});
+
+describe("BM-HELPER-RED-1: a custom helper's agent file (withPaths extra) stops the merge, off the stop floor too", () => {
+  const prot = withPaths(undefined, ['helpers/house-check.md']);
+  it('stops in every mode and without stopAll, unless the task owns the file; other protected paths still only warn', () => {
+    for (const mode of ['stop', 'warn']) {
+      const g = assessGuard({ changes: changed('helpers/house-check.md'), ownedFiles: ['x.txt'], protectedPaths: prot, mode });
+      expect(g.stop, mode).toBe(true);
+      expect(g.violations.map((v) => v.path)).toEqual(['helpers/house-check.md']);
+    }
+    // Case and a backslash compare as the guard compares.
+    expect(assessGuard({ changes: changed('Helpers\\House-Check.md'), ownedFiles: ['x.txt'], protectedPaths: prot }).stop).toBe(true);
+    expect(assessGuard({ changes: changed('helpers/house-check.md'), ownedFiles: ['helpers/house-check.md'], protectedPaths: prot }).stop).toBe(false);
+    const other = assessGuard({ changes: changed('vitest.config.mjs'), ownedFiles: ['x.txt'], protectedPaths: prot });
+    expect(other.stop).toBe(false);
+    expect(other.guardWarned.map((v) => v.path)).toEqual(['vitest.config.mjs']);
+  });
+  it('the list stays a plain list: the hard paths are not enumerable, and a list without extras has none', () => {
+    expect(Object.keys(prot).every((k) => /^\d+$/.test(k))).toBe(true);
+    expect(prot).toContain('helpers/house-check.md');
+    const plain = assessGuard({ changes: changed('helpers/house-check.md'), ownedFiles: ['x.txt'], protectedPaths: withPaths(['helpers/']) });
+    expect(plain.stop).toBe(false);
+    expect(plain.guardWarned.map((v) => v.path)).toEqual(['helpers/house-check.md']);
   });
 });
 
