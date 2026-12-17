@@ -16,6 +16,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { GATE, ORCH, project, registerTempCleanup, temporary } from '../../__tests__/helpers/gateEvidenceFlowProject';
 import { cleanEnv, runNode } from '../../__tests__/helpers/runNode';
+import { seedQueue } from '../../__tests__/helpers/seedQueue';
 import { pulseAutoPush, readStatus, runAutoPush, triggerAutoPush } from '../../../../plugin/scripts/orchestrator/cli/autoPush.mjs';
 
 /* eslint-disable @typescript-eslint/no-require-imports, @typescript-eslint/no-explicit-any */
@@ -24,8 +25,9 @@ const QL = require('../../../../plugin/scripts/orchestrator/lib/queueLock.js') a
 registerTempCleanup();
 
 const ID = ['-c', 'user.name=queue-test', '-c', 'user.email=queue-test@example.invalid'];
+const GIT_ENV = cleanEnv();
 const git = (cwd: string, args: string[]) =>
-  execFileSync('git', ['-C', cwd, ...ID, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 30_000 }).trim();
+  execFileSync('git', ['-C', cwd, ...ID, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 30_000, env: GIT_ENV }).trim();
 
 type Cfg = Record<string, unknown>;
 const clean = () => ({ hits: [] as unknown[], scanner: 'built-in' });
@@ -47,7 +49,7 @@ function setup(push: Cfg = { mode: 'per-merge' }) {
   git(repo, ['remote', 'add', 'origin', bare]);
   git(repo, ['push', '-q', 'origin', 'develop']);
   git(repo, ['fetch', '-q', 'origin']);
-  fs.writeFileSync(path.join(folder, 'queue.json'), JSON.stringify({ tasks: [] }));
+  seedQueue(folder);
   const cfg: Cfg = { baseBranch: 'develop', remote: 'origin', push };
   let n = 0;
   const commit = (name = `f${++n}.txt`) => {
@@ -138,7 +140,7 @@ describe('PPM-2: the background push worker (runAutoPush)', () => {
     const p = setup();
     const before = p.remoteHead();
     p.commit();
-    fs.writeFileSync(path.join(p.folder, 'queue.json'), JSON.stringify({ tasks: [], merge_hold: { since: new Date().toISOString(), reason: 'push proof' } }));
+    seedQueue(p.folder, { extra: { merge_hold: { since: new Date().toISOString(), reason: 'push proof' } } });
     const r = runAutoPush({ root: p.repo, folder: p.folder, cfg: p.cfg, scan: clean, ciWatch: () => false });
     expect(r.last).toMatchObject({ status: 'blocked', reason: 'merge-hold' });
     expect(p.remoteHead()).toBe(before);
@@ -148,7 +150,7 @@ describe('PPM-2: the background push worker (runAutoPush)', () => {
     const p = setup();
     // Someone else pushed to the remote.
     const other = path.join(p.dir, 'other');
-    execFileSync('git', ['clone', '-q', '-b', 'develop', p.bare, other], { stdio: 'ignore', timeout: 30_000 });
+    execFileSync('git', ['clone', '-q', '-b', 'develop', p.bare, other], { stdio: 'ignore', timeout: 30_000, env: GIT_ENV });
     fs.writeFileSync(path.join(other, 'x.txt'), 'x\n');
     git(other, ['add', '--', 'x.txt']);
     git(other, ['commit', '-q', '-m', 'outside']);
