@@ -917,7 +917,8 @@ function priorRedFiles(o, { branch, scratch, tip }) {
   const known = GE.latest(GE.readStore(GE.storeFile(FOLDER)).entries, { sha: tip, kinds: ['quick'], commands, ...trust });
   if (!known || known.ok !== false || known.tampered || known.timed_out) return null;
   const text = redRunLog(o, known, scratch ?? FOLDER);
-  return text == null ? null : require('./lib/trackFlaky.js').logFailingFiles(text);
+  // GATE-LOWS-S24-1: the run's gate commands, so a forged header for a command the run does not have reads as unknown.
+  return text == null ? null : require('./lib/trackFlaky.js').logFailingFiles(text, { commands });
 }
 
 /** receiveGatesInLane, with the load check on a red run (see the block above). */
@@ -931,7 +932,8 @@ function receiveGatesLoadAware(o, { branch, scratch, pin = null, tip }) {
 /** The deferral of a load red (the files passed on their rerun), or null: the red stands. */
 function loadRed(o, check, before, { branch, tip }) {
   const TF = require('./lib/trackFlaky.js');
-  const now = TF.logFailingFiles(String(check.log ?? ''));
+  const commands = quickCommands(o, branch, tip);
+  const now = TF.logFailingFiles(String(check.log ?? ''), { commands });
   // L1: the red entry this run wrote; the deferral names it, and only a deferral that names it stands over it.
   const redId = check.record?.evidence_id ?? null;
   if (!redId) return null;
@@ -955,7 +957,6 @@ function loadRed(o, check, before, { branch, tip }) {
   } catch {
     scripts = null; // error-ignored: no package scripts, so only a plain vitest command qualifies
   }
-  const commands = quickCommands(o, branch, tip);
   const fileCfg = TF.fileSetup(CONFIG);
   const command = commands.find((c) => TF.fileRerunCommand(c, v.files, scripts, readFile));
   if (!fileCfg.enabled || !command || v.files.length > fileCfg.maxFiles) {

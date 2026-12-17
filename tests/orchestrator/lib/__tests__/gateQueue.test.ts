@@ -1279,6 +1279,60 @@ describe('FIXUSER-4 (FR-41): the detached run of a recording track gate', () => 
     expect(fs.readFileSync(file, 'utf8')).toBe('new');
   });
 
+  it('GATE-LOWS-S24-1: a run output under a foreign-owned or linked folder is refused; a 0777 own folder is set to 700', () => {
+    const ME = 1000;
+    const dirStat = (uid: number, mode: number, link = false) => ({ uid, mode, isSymbolicLink: () => link, isDirectory: () => !link });
+    const fake = (stats: Record<string, ReturnType<typeof dirStat>>, fileUid = ME) => {
+      const calls = { open: 0, chmod: [] as Array<[string, number]>, closed: 0 };
+      const fsx = {
+        constants: fs.constants,
+        lstatSync: (p: string) => {
+          const s = stats[p];
+          if (!s) throw Object.assign(new Error('nope'), { code: 'ENOENT' });
+          return s;
+        },
+        chmodSync: (p: string, m: number) => {
+          calls.chmod.push([p, m]);
+          stats[p] = { ...stats[p], mode: m };
+        },
+        openSync: () => {
+          calls.open++;
+          return 42;
+        },
+        fstatSync: () => ({ uid: fileUid }),
+        closeSync: () => {
+          calls.closed++;
+        },
+      };
+      return { fsx, calls };
+    };
+    const root = path.join('/tmp', `ravenseat-gate-queue-${ME}`);
+    const runs = path.join(root, GQ.RUNS_DIR);
+    const file = path.join(runs, 'A-x.out');
+    // Own folders, 700: opened.
+    let f = fake({ [runs]: dirStat(ME, 0o40700), [root]: dirStat(ME, 0o40700) });
+    expect(GQ.openRunOutput(file, { fs: f.fsx, uid: ME })).toBe(42);
+    // The gate queue folder owned by another user (planted first in the shared temp root): refused, nothing opened.
+    f = fake({ [runs]: dirStat(ME, 0o40700), [root]: dirStat(1001, 0o40700) });
+    expect(() => GQ.openRunOutput(file, { fs: f.fsx, uid: ME })).toThrow(/owned by user 1001/);
+    expect(f.calls.open).toBe(0);
+    // A link in place of the runs folder: refused.
+    f = fake({ [runs]: dirStat(ME, 0o120777, true), [root]: dirStat(ME, 0o40700) });
+    expect(() => GQ.openRunOutput(file, { fs: f.fsx, uid: ME })).toThrow(/is a link/);
+    // An own 0777 folder (umask 000): set to 700 first, then opened.
+    f = fake({ [runs]: dirStat(ME, 0o40777), [root]: dirStat(ME, 0o40777) });
+    expect(GQ.openRunOutput(file, { fs: f.fsx, uid: ME })).toBe(42);
+    expect(f.calls.chmod).toEqual([[runs, 0o700], [root, 0o700]]);
+    // A file another user planted while the folder was open: closed and refused.
+    f = fake({ [runs]: dirStat(ME, 0o40700), [root]: dirStat(ME, 0o40700) }, 1001);
+    expect(() => GQ.openRunOutput(file, { fs: f.fsx, uid: ME })).toThrow(/A-x\.out: it is owned by user 1001/);
+    expect(f.calls.closed).toBe(1);
+    // No user ids (Windows): no folder check.
+    f = fake({});
+    expect(GQ.openRunOutput(file, { fs: f.fsx, uid: null })).toBe(42);
+    expect(GQ.runDirSafe(runs, { fs: f.fsx, uid: ME })).toMatch(/cannot be read \(ENOENT\)/);
+  });
+
   it('a live run is followed; its end comes from the exit file, even when it ended before its mark was written', () => {
     const { mark } = GQ.runFiles(rootDir(), { project: '/p', track: 'A', sha: 'c'.repeat(40) });
     // The worker ended first: no mark of its own yet, only the exit file.
