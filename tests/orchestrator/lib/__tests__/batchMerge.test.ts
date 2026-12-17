@@ -158,6 +158,8 @@ function project(extra: Record<string, unknown> = {}) {
       // result ({ "batch-gate": { code, out } }) or the out of a red gate ({ redOut }).
       "    const li = (args ?? []).indexOf('--log');",
       `    if (li >= 0 && fs.existsSync(args[li + 1])) fs.appendFileSync(${JSON.stringify(steps)}, 'stale-log\\n');`,
+      // GATE-LOGS-TIDY-1 (KS-S33 r1): the --log path each gate run gets, one per line, so a test sees where the log goes.
+      `    if (li >= 0) fs.appendFileSync(${JSON.stringify(path.join(folder, 'gate-log-paths.txt'))}, args[li + 1] + '\\n');`,
       `    const forcedFile = ${JSON.stringify(path.join(folder, 'gate-result.json'))};`,
       "    const forced = fs.existsSync(forcedFile) ? JSON.parse(fs.readFileSync(forcedFile, 'utf8')) : {};",
       // EX-S10 (BM-2 L3): { moveBase: true } puts a commit on develop while the batch gate runs (the base moves mid-batch).
@@ -1066,6 +1068,10 @@ describe('RV-BM2: merge --batch gives honest verdicts (temp repos)', { concurren
     expect(p.ranSteps()).not.toContain('stale-log');
     // GATE-LOGS-TIDY-1: the loose log from before went into gate-logs/, where the batch's own log is written.
     expect(fs.existsSync(path.join(p.folder, 'merge-batch-gates-1.log'))).toBe(false);
+    // KS-S33 r1 (review L2): the real batch hands its gate the log path under gate-logs/, never a loose one.
+    const logs = fs.readFileSync(path.join(p.folder, 'gate-log-paths.txt'), 'utf8').split('\n').filter(Boolean);
+    expect(logs[0]).toBe(path.join(p.folder, 'gate-logs', 'merge-batch-gates-1.log'));
+    for (const l of logs) expect(path.dirname(l)).toBe(path.join(p.folder, 'gate-logs'));
   });
 });
 

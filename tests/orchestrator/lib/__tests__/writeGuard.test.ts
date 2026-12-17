@@ -166,6 +166,27 @@ describe('push guard shell writes to the permission record (PLF-28)', () => {
     }
     expect(GE.tamperReason(`cat ${rec}`)).toBeNull();
   });
+
+  // KS-S33 r1 (cicd-RV55 review M1): the track-denied files added to STATE_NAME are refused to a shell write too, and the
+  // reason names the whole file; a read and a look-alike name pass.
+  it('refuses a shell write to the newer track-denied files, names the file, lets a read and a look-alike through', () => {
+    const GE = require('../../../../plugin/scripts/orchestrator/lib/gateEvidence.js') as { tamperReason: (c: string) => string | null };
+    const files = [
+      ['.queue/owner-mark.key', /owner-mark\.key/],
+      ['.queue/gate-budget-runs.jsonl', /gate-budget-runs\.jsonl/],
+      ['.queue/quarantine.json', /quarantine\.json/],
+      ['.queue/secret-scan-ignore.json', /secret-scan-ignore\.json/],
+      ['.queue/push-chat-word.json', /push-chat-word\.json/],
+      ['.queue/outbound-preview.json', /outbound-preview\.json/],
+    ] as const;
+    for (const [rec, name] of files) {
+      for (const c of [`echo x > ${rec}`, `echo x >> ${rec}`, `cp /tmp/forged ${rec}`]) {
+        expect(GE.tamperReason(c), c).toMatch(name);
+      }
+      expect(GE.tamperReason(`cat ${rec}`), `cat ${rec}`).toBeNull();
+    }
+    expect(GE.tamperReason('echo x > my-quarantine.json.bak')).toBeNull();
+  });
 });
 
 describe('hook-write-guard.mjs', () => {
