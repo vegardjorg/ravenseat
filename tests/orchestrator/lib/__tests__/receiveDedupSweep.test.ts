@@ -24,8 +24,11 @@ describe('RCV-DEDUP-1 (3): the stuck sweep never starts a receive for an id with
     expect(receiveOf(SS.detect({ now, deliveries, runs: byTrack }))).toEqual([]);
     expect(receiveOf(SS.detect({ now, deliveries, runs: byArg }))).toEqual([]);
     // A finished run or a run of another command does not hold the id.
-    const other = [{ running: false, command: 'receive', track: 'A', args: ['A'] }, { running: true, command: 'merge', track: 'A', args: ['A'] }];
+    const other = [{ running: false, command: 'receive', track: 'A', args: ['A'] }, { running: true, command: 'fill', track: 'A', args: ['A'] }];
     expect(receiveOf(SS.detect({ now, deliveries, runs: other }))).toHaveLength(1);
+    // FIXUSER-4 (FR-97): a live merge run of A takes A in, so the sweep starts no receive beside it either.
+    const merging = [{ running: true, command: 'merge', track: 'A', args: ['A'] }];
+    expect(receiveOf(SS.detect({ now, deliveries, runs: merging }))).toEqual([]);
   });
 
   it('a live receive of any id counts against the one receive per sweep: act starts none', () => {
