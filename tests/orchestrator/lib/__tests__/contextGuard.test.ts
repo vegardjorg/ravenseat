@@ -730,16 +730,23 @@ describe('queueLogic: wind-down guard and cursor', () => {
   };
   const inWindDown = KV.withWindDown(cursor({ session_id: 's1' }), { sessionId: 's1', n: 360_000, now: NOW });
 
-  it('start/next refuse with exit 6 during wind-down; --force overrides; an expired cursor does not count', () => {
-    expect(L.startGuard(queue, 0, { now: NOW, cursor: inWindDown })).toMatchObject({
-      code: 6,
-      stop: 'windDown',
-    });
+  // PHONE-PATH-WINDDOWN-1: the wind-down is a note on start/next/fill, never exit 6; the other stops still refuse.
+  it('wind-down: startGuard gives no stop (no code 6), windDownGuard gives the note text; an expired cursor does not count', () => {
+    expect(L.startGuard(queue, 0, { now: NOW, cursor: inWindDown })).toBeNull();
     expect(L.startGuard(queue, 0, { now: NOW, cursor: inWindDown, force: true })).toBeNull();
     expect(L.startGuard(queue, 0, { now: NOW + 3 * 60 * MIN, cursor: inWindDown })).toBeNull();
     expect(L.startGuard(queue, 0, { now: NOW, cursor: cursor() })).toBeNull();
+    const note = L.windDownGuard(inWindDown, NOW) as { stop: boolean; message?: string };
+    expect(note.stop).toBe(true);
+    expect(note.message).toMatch(/WIND_DOWN/);
+    expect(note.message).toMatch(/still go on \(a note, not a stop\)/);
+    expect(L.windDownGuard(inWindDown, NOW + 3 * 60 * MIN).stop).toBe(false);
     const t = L.state(queue, 0, { now: NOW, cursor: inWindDown });
-    expect(t).toMatchObject({ canStart: 0, stop: 'windDown' });
+    expect(t).toMatchObject({ canStart: 1 });
+    expect(t).not.toHaveProperty('stop', 'windDown');
+    // A real stop next to the wind-down still refuses: the day budget (exit 4) comes through unchanged.
+    const spent = { ...queue, limits: { dailyBudget: 1 } };
+    expect(L.startGuard(spent, 5, { now: NOW, cursor: inWindDown })).toMatchObject({ code: 4, stop: 'dailyBudget' });
   });
 
   it('newCursor: the same session keeps binding and wind-down; a new name (new session) resets', () => {
@@ -903,7 +910,31 @@ describe('hook-context.mjs and queue.mjs: the wind-down step end to end', () => 
     expect(existsSync(join(folder, 'orchestrator.json'))).toBe(false);
   });
 
-  it('orchestrator: 360k sets wind-down, start/next/fill refuse (exit 6), a new session resets', () => {
+  // PHONE-PATH-WINDDOWN-1 (review M1): start in the wind-down gives the NOTE and starts; start --force prints no note.
+  it('start in the wind-down: NOTE line and exit 0; start --force: no NOTE', () => {
+    writeFileSync(
+      join(folder, 'queue.json'),
+      JSON.stringify({
+        tasks: [
+          { id: 'A', title: 'A', domain: 'client', class: 'K', status: 'waiting', mission: 'x' },
+          { id: 'B', title: 'B', domain: 'client', class: 'K', status: 'waiting', mission: 'y' },
+        ],
+        limits: { maxConcurrent: 5, maxDPlus: 2, maxPerDomain: 7, maxDb: 5 },
+        next_migr: 100,
+      }),
+    );
+    expect(run('queue.mjs', ['orchestrator', 'pulse', '--session', 'queue A']).code).toBe(0);
+    hook('s1', 360_000, 'hello');
+    expect(readCursor().windDown).toBeDefined();
+    const start = run('queue.mjs', ['start', 'A']);
+    expect(start.code, start.out + start.error).toBe(0);
+    expect(start.out).toMatch(/NOTE: WIND_DOWN/);
+    const forced = run('queue.mjs', ['start', 'B', '--force']);
+    expect(forced.code, forced.out + forced.error).toBe(0);
+    expect(forced.out).not.toMatch(/NOTE: WIND_DOWN/);
+  });
+
+  it('orchestrator: 360k sets wind-down, next/fill give a NOTE (not exit 6), 560k is the hard stop, a new session resets', () => {
     expect(run('queue.mjs', ['orchestrator', 'pulse', '--session', 'queue A']).code).toBe(0);
     // Below the limit: no output, but the cursor is bound to the session.
     expect(hook('s1', 100_000, 'hello')).toBeNull();
@@ -916,11 +947,13 @@ describe('hook-context.mjs and queue.mjs: the wind-down step end to end', () => 
     expect(hook('s1', 450_000, 'hello')).toBeNull();
     expect(hook('s1', 560_000, 'hello')).toMatchObject({ decision: 'block' });
 
+    // PHONE-PATH-WINDDOWN-1: next and fill go on with a NOTE line; the hard stop above (560k, block) still refuses.
     const next = run('queue.mjs', ['next']);
-    expect(next.code).toBe(6);
-    expect(next.error).toMatch(/WIND_DOWN/);
-    expect(run('queue.mjs', ['start', 'A']).code).toBe(6);
-    expect(run('queue.mjs', ['fill', '--scratchpad', join(folder, 's')]).code).toBe(6);
+    expect(next.code).not.toBe(6);
+    expect(next.out).toMatch(/NOTE: WIND_DOWN/);
+    const fill = run('queue.mjs', ['fill', '--scratchpad', join(folder, 's')]);
+    expect(fill.code).not.toBe(6);
+    expect(fill.out).toMatch(/NOTE: WIND_DOWN/);
     // set is not affected, and the same session keeps the wind-down (pulse without a new name).
     expect(run('queue.mjs', ['orchestrator', 'pulse']).code).toBe(0);
     expect(readCursor().windDown).toBeDefined();
@@ -932,17 +965,20 @@ describe('hook-context.mjs and queue.mjs: the wind-down step end to end', () => 
   });
 
   // contextGuard.windDownK 0 (off switch, owner request 02.12): no wind-down at 360k, and a wind-down set before the
-  // switch was turned off no longer refuses start, next or fill.
-  it('contextGuard.windDownK 0: no wind-down, and an old one no longer refuses (exit 0, not 6)', () => {
+  // switch was turned off no longer gives the NOTE line on next (PHONE-PATH-WINDDOWN-1: a note, never exit 6).
+  it('contextGuard.windDownK 0: no wind-down, and an old one no longer gives the note', () => {
     expect(run('queue.mjs', ['orchestrator', 'pulse', '--session', 'queue A']).code).toBe(0);
     hook('s1', 360_000, 'hello');
     expect(readCursor().windDown).toBeDefined();
-    expect(run('queue.mjs', ['next']).code).toBe(6);
+    expect(run('queue.mjs', ['next']).out).toMatch(/NOTE: WIND_DOWN/);
     const configFile = join(folder, 'queue.config.json');
     writeFileSync(configFile, JSON.stringify({ contextGuard: { windDownK: 0 } }));
     extraEnv = { QUEUE_ROOT: folder, QUEUE_CONFIG: configFile };
-    expect(run('queue.mjs', ['next']).code).toBe(0);
+    const off = run('queue.mjs', ['next']);
+    expect(off.code).toBe(0);
+    expect(off.out).not.toMatch(/NOTE: WIND_DOWN/);
     expect(run('queue.mjs', ['orchestrator', 'pulse', '--session', 'queue B']).code).toBe(0);
+    expect(run('queue.mjs', ['next']).out).not.toMatch(/NOTE: WIND_DOWN/);
     const out = hook('s2', 400_000, 'hello');
     expect(JSON.stringify(out ?? {})).not.toMatch(/WIND_DOWN/);
     expect(readCursor().windDown).toBeUndefined();
@@ -1060,8 +1096,11 @@ describe('hook-context.mjs and queue.mjs: the wind-down step end to end', () => 
   it('orchestrator stop removes the cursor and with it the wind-down', () => {
     expect(run('queue.mjs', ['orchestrator', 'pulse', '--session', 'queue A']).code).toBe(0);
     hook('s1', 360_000, 'hello');
-    expect(run('queue.mjs', ['start', 'A']).code).toBe(6);
+    // PHONE-PATH-WINDDOWN-1: the wind-down is a NOTE line, so the check is the note, not exit 6.
+    expect(run('queue.mjs', ['next']).out).toMatch(/NOTE: WIND_DOWN/);
     expect(run('queue.mjs', ['orchestrator', 'stop']).code).toBe(0);
+    const after = run('queue.mjs', ['next']);
+    expect(after.out).not.toMatch(/NOTE: WIND_DOWN/);
     expect(run('queue.mjs', ['start', 'A']).code).toBe(0);
   });
 
