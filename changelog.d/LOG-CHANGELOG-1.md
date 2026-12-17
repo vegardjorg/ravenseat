@@ -1,0 +1,1 @@
+Changed: the queue changelog archive stores list changes as the added and removed items and splits into one file per month (changelog-archive-YYYY-MM.jsonl), so it grows far slower; no row is ever deleted.
