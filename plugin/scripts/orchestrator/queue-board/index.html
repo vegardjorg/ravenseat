@@ -170,6 +170,16 @@
         </div>
         <h1 class="title">{{TITLE}}</h1>
         <span class="top-fill"></span>
+        <!-- UX-1: the command palette (board/palette.js) gets a visible button; Ctrl+K still opens it too. -->
+        <button
+          type="button"
+          id="palette-open"
+          class="button button-outline button-small palette-open"
+          aria-keyshortcuts="Control+K"
+          title="Search for a task, a view or a setting and go there (Ctrl+K)"
+        >
+          Search / Go to <kbd>Ctrl+K</kbd>
+        </button>
         <p id="status" class="status" role="status" aria-live="polite">Fetching the queue …</p>
         <button
           type="button"
@@ -279,6 +289,7 @@
             type="search"
             placeholder="Search id, title or feature"
             aria-label="Search id, title or feature"
+            title="Search id, title or feature. Examples: class:D+ finds the heavy database tasks, project:auth the tasks in one project, label:visual the tasks with that label."
             autocomplete="off"
           />
           <!-- J6: the structured search's suggestions (a listbox the search box controls as a combobox) and the hint for
@@ -324,8 +335,12 @@
          always (QA-1d): the steps that do not fit go into "+N more", a popover with every step (board/views.js). -->
     <!-- Not hidden at load: it keeps its one-row height from the first paint, so the board does not jump down when the
          first state arrives (it stays empty until then). -->
-    <div id="focusLine" class="focusLine" aria-label="Focus"></div>
-    <div id="stripe" class="stripe" aria-label="Next up and the chain" hidden></div>
+    <!-- UX-1: the focus line and the strip are one status line (focus on the left, Next up on the right), shown only on
+         Flat, Project lanes and Dependencies (board/views.js drawStatusLine). -->
+    <div id="status-line" class="status-line">
+      <div id="focusLine" class="focusLine" aria-label="Focus"></div>
+      <div id="stripe" class="stripe" aria-label="Next up and the chain" hidden></div>
+    </div>
     <!-- J4: the quick filter buttons (Changed 24 h, Older than usual, Red gate), drawn by board/views.js. -->
     <div id="quick-filters" class="quick-filters" role="group" aria-label="Quick filters" hidden></div>
     <!-- Shown when the server answers 401 (restarted); polling stops until the key is in place. -->
