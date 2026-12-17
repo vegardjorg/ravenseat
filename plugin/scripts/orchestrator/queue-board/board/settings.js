@@ -1615,6 +1615,8 @@ function settingField(f, d, o = {}) {
       save.click();
     }
   });
+  // UXD-1: an on/off select (Night run) saves on change, like the other selects in the gear; Save stays for the keyboard.
+  if (f.type === 'onoff') control.addEventListener('change', () => saveLimit(f, control.value, error));
   // SU-1 item 1: a limit drawn from its registry row (o.row) says its default once while unchanged; changed, it says
   // what it is now and gets the changed line with Reset, which saves through the limit's own path (/api/limit).
   const changed = o.row?.changed === true;
@@ -1666,10 +1668,15 @@ function autoAcceptSection(a, d) {
     'aria-describedby': 'aa-help',
   });
   // Switching auto-accept on weakens a guard (its registry row): the switch stays off, the warning dialog opens, and
-  // only a completed slide saves the rules with it on.
+  // only a completed slide saves the rules with it on. UXD-1: switching it off strengthens the guard, so it saves at
+  // once, with no dialog and no Save click.
   const row = registryRow(d, 'proposals.autoAccept.enabled');
   enabled.addEventListener('change', async () => {
-    if (!enabled.checked || !row?.confirmFor?.includes('on')) return;
+    if (!enabled.checked) {
+      saveAutoAccept({ enabled, classes, maxEstimate, maxValue }, error);
+      return;
+    }
+    if (!row?.confirmFor?.includes('on')) return;
     enabled.checked = false;
     if (!(await confirmWeaken(row, 'on'))) return;
     enabled.checked = true;
