@@ -271,6 +271,7 @@ const RULE_CHAT: Record<string, string> = {
   'override-owner-command': 'surface / owner-log accept and helpers approve with --by owner become override-by-owner: CHAT_CASES',
   'owner-line-old': "LOCK-GUARD-1 (owner 17.12 freshness rule): the deny's fix is a fresh owner chat line (tested above)",
   'owner-line': 'the pass itself',
+  'owner-line-one-pass': "OWNER-SPENT-DENY-1: the deny's fix is one batched decide on the line, or a new owner line (ownerSpentDeny.test.ts)",
 };
 const KEPT: Record<string, string> = {
   'override-board-key': "the board's key in a file Claude reads; no owner decision to answer",

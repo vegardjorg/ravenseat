@@ -1,5 +1,5 @@
 // =============================================================
-// redteam/agentPushExecAbbrev.test.ts: an abbreviated program option does not hide a command (PERM-4c, PERM-4 review L1).
+// lib/__tests__/agentPushExecAbbrev.test.ts (moved from redteam/, REDTEAM-UNIT-1: pure, unit project): an abbreviated program option does not hide a command (PERM-4c, PERM-4 review L1).
 //
 // Why: git takes any unambiguous abbreviation of a long option, so `--upl=x` is `--upload-pack=x`, `--rec=x` (push)
 // is `--receive-pack=x` and `--e=x` (push) is `--exec=x`. Each runs a program of the caller's choice. The reading

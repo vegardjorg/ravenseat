@@ -578,18 +578,25 @@ function heartbeatStale(at, { now = Date.now(), setup = setupFrom({}), cli = 'ra
  * A prepared round is left out (it is a later round, never a first start). Never throws.
  * @returns {{ id: string, age_ms: number, commits: number|null, worktree: string|null, dirty: number|null }[]}
  */
-function noAgentFacts(list, { base = 'main', git } = {}) {
+function noAgentFacts(list, { base = 'main', git, ahead = null } = {}) {
   const out = [];
   if (typeof git !== 'function') return out;
   let porcelain = null;
   for (const x of list ?? []) {
     if (!x?.id || !x.branch || x.prepared) continue;
     try {
-      const n = git(['rev-list', '--count', `refs/heads/${base}..refs/heads/${x.branch}`]);
-      let commits = n == null || String(n).trim() === '' ? null : Number(String(n).trim());
-      // AUD-B5-1: prepare-track makes the branch, so a first start no agent took often has none: rev-list fails on
-      // the missing ref. The base resolves and the branch does not: the branch has no commits (not "unknown").
-      if (commits == null && missingBranch(git, base, x.branch)) commits = 0;
+      // WINHIDE-2: `ahead(branch)` (cli/pulse/collect.mjs roundAhead) answers from the pulse round's one for-each-ref:
+      // a count, null (unknown), or undefined when no snapshot is open (then git is asked per branch, as before).
+      const known = typeof ahead === 'function' ? ahead(x.branch) : undefined;
+      let commits;
+      if (known !== undefined) commits = known;
+      else {
+        const n = git(['rev-list', '--count', `refs/heads/${base}..refs/heads/${x.branch}`]);
+        commits = n == null || String(n).trim() === '' ? null : Number(String(n).trim());
+        // AUD-B5-1: prepare-track makes the branch, so a first start no agent took often has none: rev-list fails on
+        // the missing ref. The base resolves and the branch does not: the branch has no commits (not "unknown").
+        if (commits == null && missingBranch(git, base, x.branch)) commits = 0;
+      }
       porcelain ??= git(['worktree', 'list', '--porcelain']) ?? '';
       const block = String(porcelain).split(/\r?\n\r?\n/).find((b) => b.split(/\r?\n/).includes(`branch refs/heads/${x.branch}`));
       const worktree = block ? block.split(/\r?\n/)[0].replace(/^worktree /, '') || null : null;

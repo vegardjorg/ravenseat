@@ -48,6 +48,38 @@ export function changedFiles({ git, cwd, K, option }) {
   return { base: ref, files: files.filter((f) => fs.existsSync(path.join(cwd, f))).sort() };
 }
 
+/** PRECHECK-GUARDS-2: the package.json script that runs the guard tests (the quick gate's `npm run test:guards`). */
+export const GUARD_TEST_SCRIPT = 'test:guards';
+
+/**
+ * PRECHECK-GUARDS-2 (INSP-61): the guard test check a precheck adds when the branch changed a guard file, else null.
+ * A guard file is one the gate class raises on (lib/gateClass.js raiseList: gates.raisePaths, else the core floor; the
+ * same list that puts a track on the D+ gate, so no second list). The guard tests are the project's own
+ * `npm run test:guards` (package.json `scripts`), the same files the quick gate runs at receive; a project without that
+ * script gets nothing, and so does one whose gates.precheck already runs it. Pure.
+ * @param {{ files: string[], gates?: object, protectedPaths?: string[], scripts?: object|null, checks?: { command: string }[] }} o
+ * @returns {{ name: string, command: string, hit: { path: string, entry: string } } | null}
+ */
+export function guardTestCheck({ files, gates, protectedPaths, scripts, checks = [] }) {
+  if (!scripts || typeof scripts[GUARD_TEST_SCRIPT] !== 'string' || !scripts[GUARD_TEST_SCRIPT].trim()) return null;
+  const command = `npm run ${GUARD_TEST_SCRIPT}`;
+  if (checks.some((c) => typeof c?.command === 'string' && c.command.includes(GUARD_TEST_SCRIPT))) return null;
+  const GC = require('../../lib/gateClass.js');
+  const hit = GC.protectedHit(files ?? [], GC.raiseList(gates, protectedPaths).raise);
+  if (!hit) return null;
+  return { name: `guard tests (${command}: ${hit.path} is a guard file)`, command, hit };
+}
+
+/** The `scripts` of package.json in `dir`, or null (no file, or it does not parse). */
+function packageScripts(dir) {
+  try {
+    const pkg = JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf8'));
+    return pkg && typeof pkg.scripts === 'object' ? pkg.scripts : null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * --precheck. Exit 0 green (or nothing to check), 1 red, 3 a check over its time budget, 2 setup error.
  * `changed()`: changedFiles of this run; `runShell`, `writeGateLog`, `logRun`: the run's own (gates.mjs);
@@ -74,6 +106,9 @@ export async function precheckMode({ args, cwd, K, logFile, changed, runShell, w
     else console.error(`precheck: ${ch.error}`);
     return 2;
   }
+  // PRECHECK-GUARDS-2: a branch that changed a guard file also runs the guard tests, last (the cheap checks stop first).
+  const guard = guardTestCheck({ files: ch.files, gates: K.gates, protectedPaths: K.protectedPaths, scripts: packageScripts(cwd), checks });
+  if (guard) checks.push(...P.checksFrom({ ...K.gates, precheck: [{ name: guard.name, command: guard.command }] }, exists));
   if (logFile) fs.writeFileSync(logFile, `gates --precheck in ${cwd} against ${ch.base}\n${ch.files.join('\n')}\n`);
   const t0 = Date.now();
   const r = await P.runPrecheck({ checks, changed: ch.files, run: runCommand, root: cwd });

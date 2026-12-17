@@ -1,5 +1,5 @@
 // =============================================================
-// redteam/agentPushExec.test.ts: a queue agent cannot push through a git command that runs a command itself (review
+// lib/__tests__/agentPushExec.test.ts (moved from redteam/, REDTEAM-UNIT-1: pure, unit project): a queue agent cannot push through a git command that runs a command itself (review
 // 2026-11-11, S2).
 //
 // Why: the push guard reads the command text. `git push …` alone was denied, but git has many ways to run another

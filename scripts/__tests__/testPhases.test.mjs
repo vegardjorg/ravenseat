@@ -216,14 +216,14 @@ describe('the output says which phase was red', () => {
     expect(phaseCounts({ getUnhandledErrors: () => { throw new Error('x'); } }, undefined)).toMatchObject({ unhandled: 0, failedFiles: 0, exitCode: 0 });
   });
 
-  // TEST-EFF-3: the six light red-team files ran in the main suite and again in npm run redteam (gates.full).
+  // TEST-EFF-3: the light red-team files ran in the main suite and again in npm run redteam (gates.full).
   it('the main suite leaves out the files npm run redteam names, unless RAVENSEAT_REDTEAM=1', () => {
     const pkg = JSON.stringify({ scripts: { redteam: 'vitest run tests/orchestrator/__tests__/redteam/ghCli.test.ts tests\\orchestrator\\__tests__\\redteam\\x.test.mjs --reporter dot' } });
     expect(redteamScriptFiles(pkg)).toEqual(['tests/orchestrator/__tests__/redteam/ghCli.test.ts', 'tests\\orchestrator\\__tests__\\redteam\\x.test.mjs']);
     expect(redteamScriptFiles('{ broken')).toEqual([]);
     // the real list: every light file it names is left out of the main suite
     const real = redteamScriptFiles();
-    for (const light of ['agentGuardGaps', 'agentPushExec', 'agentPushExecAbbrev', 'ghCli', 'mergeTrackGaps', 'reviewGaps2'])
+    for (const light of ['ghCli', 'mergeTrackGaps', 'reviewGaps2'])
       expect(real).toContain(`tests/orchestrator/__tests__/redteam/${light}.test.ts`);
     expect(SRC).toMatch(/cliExclude: \[\.\.\.consistency, \.\.\.redteam\]/);
     expect(SRC).toMatch(/RAVENSEAT_REDTEAM === '1' \? \[\] : redteamScriptFiles\(\)/);
