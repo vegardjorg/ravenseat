@@ -1,0 +1,1 @@
+Added: a gate row can be `{ "cmd": ..., "paths": [...] }`, so in a monorepo the quick gate runs it only when the change touches those paths (full gate and push proof still run every row), and the ntfy and Slack sample hooks ping you when questions wait or the queue is idle.
