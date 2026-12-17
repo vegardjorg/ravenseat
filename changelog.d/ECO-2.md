@@ -1,0 +1,1 @@
+Added: kickstart proposes gates from Makefile, justfile and Taskfile targets (test, check, lint), a pnpm-lock.yaml repo is run with pnpm, and `heavy --now` starts targeted pytest, go test, cargo test, jest and dotnet test runs at once.

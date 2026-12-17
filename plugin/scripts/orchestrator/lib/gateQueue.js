@@ -39,7 +39,7 @@
 //     after two looks one beat interval apart, so a sleep or clock jump never takes a live holder. The evidence lock
 //     holder declares its own ceiling (LH-T2c: about 3 x the run's budget + 10 min, ceilingSec 0 only for a run without a
 //     budget): not taken over by age before it while it lives and beats. A `ravenseat heavy` run naming a few test
-//     files gets the FAST LANE (<root>/fast, gateQueue.fastSlots/fastMaxFiles/fastMaxMin, heavyLane, startLaneCap).
+//     files (vitest, jest, pytest, go test, cargo test, dotnet test: RUNNERS, ECO-2) gets the FAST LANE (<root>/fast, gateQueue.fastSlots/fastMaxFiles/fastMaxMin, heavyLane, startLaneCap).
 //     An older Ravenseat sharing the store does not read ceilingSec: it still takes a live evidence lock holder after
 //     MAX_HELD_MS (6 h), as it always did.
 //   - LH-T2b: one process at a time takes over a stale slot (the guard <slot>.takeover, takeOver), and it renames the slot
@@ -1320,36 +1320,141 @@ const CHAIN = /[;&|<>`$()]/;
 /** vitest flags whose next word is their value (a name filter, a folder, a reporter), not a test file. */
 const VALUE_FLAG = /^(?:-t|--testNamePattern|--root|-r|--dir|--reporter|--config|-c|--project|--pool|--environment|--outputFile)$/;
 
+/** The word after which a runner's subcommand follows (`go test`, `cargo test`, `dotnet test`). */
+const subcommandAt = (re, sub) => (list) => {
+  const at = list.findIndex((w, k) => re.test(w) && list[k + 1] === sub);
+  return at < 0 ? null : { at, start: at + 2 };
+};
+/** A go package that is one folder (./pkg/x, ./pkg/x/...), never the whole module (./..., ..., all, std). */
+const GO_PACKAGE = (w) => {
+  const base = w.replace(/\/\.\.\.$/, '');
+  return /^\.\/[\w@-][\w.@/-]*$/.test(base) && !/(^|\/)\.\.?(\/|$)/.test(base.slice(2));
+};
+
 /**
- * Is this `ravenseat heavy` command a small targeted run? A vitest run (`vitest run`, never watch) that names 1 to
- * fastMaxFiles test files and nothing else positional (no folder or name filter, which can match a whole suite), with
- * no chained command. Pure.
+ * ECO-2: the targeted form of each test runner heavy --now and the fast lane accept. Per runner: where it stands in the
+ * words (`at`, `start` = the first word of its own arguments), the words allowed before it (launcher), the flags that
+ * take a value (valueFlag), the flags that make it no targeted run (refuse: a watch or whole-workspace mode), the flags
+ * whose value is a target (targetFlag, checked with targetValue) and the rule for a positional target. Each target counts
+ * toward the same max-files limit.
+ */
+const RUNNERS = Object.freeze([
+  {
+    name: 'vitest',
+    find: (list) => {
+      const at = list.findIndex((w) => /(^|[\\/])vitest(\.[cm]?js)?$/i.test(w));
+      return at < 0 || list[at + 1] !== 'run' ? null : { at, start: at + 2 };
+    },
+    launcher: LAUNCHER,
+    valueFlag: VALUE_FLAG,
+    refuse: /^--watch\b|^-w$/,
+    target: (w) => TEST_FILE.test(w),
+  },
+  {
+    name: 'jest',
+    find: (list) => {
+      const at = list.findIndex((w) => /(^|[\\/])jest(\.[cm]?js)?$/i.test(w));
+      return at < 0 ? null : { at, start: at + 1 };
+    },
+    launcher: LAUNCHER,
+    valueFlag: /^(?:-t|--testNamePattern|-c|--config|--rootDir|--selectProjects|--reporters|--outputFile|--testTimeout|-w|--maxWorkers|--shard)$/,
+    refuse: /^--watch(?:All)?\b|^--all$/,
+    target: (w) => TEST_FILE.test(w),
+  },
+  {
+    name: 'pytest',
+    find: (list) => {
+      const at = list.findIndex((w) => /(^|[\\/])py\.?test(\.exe)?$/i.test(w));
+      return at < 0 ? null : { at, start: at + 1 };
+    },
+    // python -m pytest, py -m pytest, uv run pytest, poetry run pytest, pipenv run pytest
+    launcher: /^(?:python[\d.]*(?:\.exe)?|py|-m|uv|poetry|pipenv|run|--)$/i,
+    valueFlag: /^(?:-k|-m|-p|-c|-o|-n|-W|--rootdir|--confcutdir|--basetemp|--junitxml|--maxfail|--tb|--durations|--deselect|--ignore|--log-level)$/,
+    refuse: /^(?:-f|--looponfail)$/,
+    // a test file (test_x.py, x_test.py) with an optional ::node id, never a folder
+    target: (w) => /^(?:[^\\/:]+[\\/])*(?:test_[^\\/:]*|[^\\/:]+_test)\.py(?:::[\w.\-[\],]+)*$/i.test(w),
+  },
+  {
+    name: 'go test',
+    find: subcommandAt(/(^|[\\/])go(\.exe)?$/i, 'test'),
+    launcher: /^--$/,
+    valueFlag: /^-(?:run|skip|bench|benchtime|count|timeout|tags|p|parallel|cpu|coverprofile|coverpkg|covermode|o|shuffle)$/,
+    refuse: /^-(?:exec|toolexec)(?:=|$)/,
+    target: GO_PACKAGE,
+  },
+  {
+    name: 'cargo test',
+    find: subcommandAt(/(^|[\\/])cargo(\.exe)?$/i, 'test'),
+    launcher: /^--$/,
+    valueFlag: /^(?:-F|--features|--target|-j|--jobs|--manifest-path|--profile|--target-dir|--bin|--example|--bench|--color|--message-format)$/,
+    refuse: /^(?:--workspace|--all|--exclude)(?:=|$)/,
+    targetFlag: /^(?:-p|--package|--test)$/,
+    targetValue: (v) => /^[\w.-]+(?:@[\w.+-]+)?$/.test(v),
+    // one test name filter; after `--` only the test harness's own flags
+    target: (w) => /^[\w:.-]+$/.test(w),
+    harnessAfterDash: true,
+  },
+  {
+    name: 'dotnet test',
+    find: subcommandAt(/(^|[\\/])dotnet(\.exe)?$/i, 'test'),
+    launcher: /^--$/,
+    valueFlag: /^(?:--filter|-c|--configuration|-f|--framework|-l|--logger|-r|--runtime|--results-directory|-s|--settings|-v|--verbosity|-a|--arch|--os|--blame-hang-timeout)$/,
+    refuse: /^--watch\b/,
+    // one test project; a solution or a folder can be the whole suite
+    target: (w) => /^(?:[^\\/]+[\\/])*[^\\/]+\.(?:cs|fs|vb)proj$/i.test(w),
+  },
+]);
+
+/**
+ * Is this `ravenseat heavy` command a small targeted run? A run of one of RUNNERS (vitest run, jest, pytest, go test,
+ * cargo test, dotnet test; never a watch mode) that names 1 to maxFiles targets (test files, packages, a crate, a test
+ * project) and nothing else positional (no folder or name filter, which can match a whole suite), with no chained
+ * command. Pure.
  */
 function isTargetedRun(words, maxFiles) {
   const argv = words.length !== 1;
   const list = (argv ? words.map(String) : String(words[0]).trim().split(/\s+/)).map((w) => w.replace(/^["']|["']$/g, ''));
   if (!list.length) return false;
-  const at = list.findIndex((w) => /(^|[\\/])vitest(\.[cm]?js)?$/i.test(w));
-  if (at < 0 || list[at + 1] !== 'run') return false;
-  // AUD-B3-6 (log review 17.12, 22 refusals): the value of a vitest flag (-t <name>, --root <dir>) is no test file. As
-  // its own argv word heavy quotes it (cli/heavy.mjs shellWord), so | ; & < > ( ) in it are text. Fix round 2 (sec M2):
-  // a quote, backslash, $, backtick or % anywhere in the word as given (before the quote strip above) can end or expand
-  // that quoting in cmd.exe, so such a value makes no targeted run.
-  const isValue = (k) => argv && k > at + 1 && VALUE_FLAG.test(list[k - 1]);
+  // The runner that comes first in the words: a runner name later on is an argument (a -t value), not the command.
+  let runner = null;
+  let hit = null;
+  for (const r of RUNNERS) {
+    const h = r.find(list);
+    if (h && (!hit || h.at < hit.at)) [runner, hit] = [r, h];
+  }
+  if (!runner) return false;
+  const { at, start } = hit;
+  // AUD-B3-6 (log review 17.12, 22 refusals): the value of a runner flag (-t <name>, --root <dir>, --filter <expr>) is no
+  // test file. As its own argv word heavy quotes it (cli/heavy.mjs shellWord), so | ; & < > ( ) in it are text. Fix
+  // round 2 (sec M2): a quote, backslash, $, backtick or % anywhere in the word as given (before the quote strip above)
+  // can end or expand that quoting in cmd.exe, so such a value makes no targeted run.
+  const isValue = (k) => argv && k > start && runner.valueFlag.test(list[k - 1]);
   if (list.some((w, k) => (isValue(k) ? /[`$"'\\%]/.test(String(words[k])) : CHAIN.test(w)))) return false;
-  if (!list.slice(0, at).every((w) => LAUNCHER.test(w))) return false;
-  let files = 0;
-  for (let k = at + 2; k < list.length; k++) {
+  if (!list.slice(0, at).every((w) => runner.launcher.test(w))) return false;
+  let targets = 0;
+  for (let k = start; k < list.length; k++) {
     const w = list[k];
+    if (runner.harnessAfterDash && w === '--') {
+      if (!list.slice(k + 1).every((x) => x.startsWith('-') && !/^--(?:ignored|include-ignored)$/.test(x))) return false;
+      break;
+    }
     if (w.startsWith('-')) {
-      if (/^--watch\b|^-w$/.test(w)) return false;
-      if (VALUE_FLAG.test(w)) k++;
+      if (runner.refuse.test(w)) return false;
+      const eq = w.indexOf('=');
+      const flag = eq > 0 ? w.slice(0, eq) : w;
+      if (runner.targetFlag?.test(flag)) {
+        const value = eq > 0 ? w.slice(eq + 1) : list[++k];
+        if (value == null || !runner.targetValue(value)) return false;
+        targets++;
+        continue;
+      }
+      if (runner.valueFlag.test(w)) k++;
       continue;
     }
-    if (!TEST_FILE.test(w)) return false;
-    files++;
+    if (!runner.target(w)) return false;
+    targets++;
   }
-  return files >= 1 && files <= maxFiles;
+  return targets >= 1 && targets <= maxFiles;
 }
 
 /**
