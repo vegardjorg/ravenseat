@@ -546,7 +546,9 @@ describe('the push guard hook', { concurrent: true, timeout: 240_000 }, () => {
     // The plain push of the base: no question, the line as context.
     const h = await p.hook('git push origin main', withWord);
     expect(h?.permissionDecision).toBeUndefined();
-    expect(h?.additionalContext).toMatch(/^I pushed on your chat word "push" \(.+ UTC\) by default \(push\.chatWord on\)\. To change it: .*settings set push\.chatWord off \(every push asks again\)\.$/);
+    expect(h?.additionalContext).toMatch(/^I pushed on your chat word "push" \(.+ UTC\) by default \(push\.chatWord on\)\. .* To change it: .*settings set push\.chatWord off \(every push asks again\)\.$/);
+    // PUSH-CHAT-2 (review M2): the line tells the model that the owner's intent is its call.
+    expect(h?.additionalContext).toContain('The code only checks that your newest owner line holds the word push; the model judges what you meant');
     expect(JSON.parse(fs.readFileSync(path.join(p.data, 'push-chat-word.json'), 'utf8')).active).toMatchObject({ key: 'uuid:u-push', wordOffset: 0 });
     // No transcript: the owner question as before.
     expect((await p.hook('git push origin main'))?.permissionDecisionReason).toMatch(/push\.mode is owner: .*Your chat "push" did not count: no chat transcript/);
