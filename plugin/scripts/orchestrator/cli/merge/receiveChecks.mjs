@@ -1541,8 +1541,16 @@ export function controlFileLines(id, before, others = []) {
  * config-changed-outside-cli, as lines. `where` names the command that found it. Never throws.
  */
 export function outsideCliLines(where) {
+  let GL;
   try {
-    const GL = require('./lib/guardLog.js');
+    GL = require('./lib/guardLog.js');
+  } catch (e) {
+    // A check, never a stop; but a failed check is named, not silent (B7-SETTINGS-PRUNE-PERMS review M1).
+    return [`Note: the check for config changed outside the CLI did not run (${e?.message ?? e}).`];
+  }
+  // KS-S42: the flow (findings, one row each, the line, the Note on a failure) is GL.outsideCliReport, unit tested in
+  // tests/orchestrator/lib/__tests__/guardLog.test.ts; here only the inputs are read.
+  const load = () => {
     const SV = require('./lib/settingsView.js');
     const queue = fs.existsSync(path.join(FOLDER, 'queue.json')) ? read() : { tasks: [] };
     // The six always-on guards are never weakened, whatever the file says (SAFETY-ALWAYS-ON-1, lib/alwaysOn.js); doctor
@@ -1559,13 +1567,8 @@ export function outsideCliLines(where) {
     } catch {
       own = undefined; // error-ignored: without the file's own text the resolved values are compared, as before
     }
-    const found = GL.outsideCliFindings({ weakened, cfg: CONFIG, own, rows: readTimeLog() });
-    if (!found.length) return [];
-    const TA = require('./lib/timeLogArchive.js');
-    for (const f of found) TA.appendText(TIME_LOG, `${JSON.stringify(GL.outsideCliRow(f.key, f.value, { where }))}\n`);
-    return [GL.outsideCliText(found.map((f) => f.key), CLI)];
-  } catch (e) {
-    // A check, never a stop; but a failed check is named, not silent (B7-SETTINGS-PRUNE-PERMS review M1).
-    return [`Note: the check for config changed outside the CLI did not run (${e?.message ?? e}).`];
-  }
+    return { weakened, cfg: CONFIG, own, rows: readTimeLog() };
+  };
+  const append = (row) => require('./lib/timeLogArchive.js').appendText(TIME_LOG, `${JSON.stringify(row)}\n`);
+  return GL.outsideCliReport({ load, append, where, cli: CLI });
 }

@@ -72,6 +72,23 @@ describe('the ten rows with advise()', () => {
     expect(Object.keys(KK.RETIRED_SETTINGS)).toContain('costGuard.mode');
   });
 
+  // KS-S42 (review tests#1 L2): the rules doctor's checkConfig (cli/doctor.mjs) applies to a `push` object that sets the
+  // two keys, in process: push is a closed object (a key not in STANDARD.push is unknown), the value has the default's
+  // type (or the default is null), and the push value rules (lib/pushBatch.js, lib/ciWatch.js) name neither key.
+  it('a config that sets push.prepush and push.prepushTimeoutSec passes doctor\'s unknown-key, type and push rules', () => {
+    const PB = require('../../../../plugin/scripts/orchestrator/lib/pushBatch.js');
+    const CW = require('../../../../plugin/scripts/orchestrator/lib/ciWatch.js');
+    const own = { push: { prepush: 'npm test', prepushTimeoutSec: 900 } };
+    const kind = (v: unknown) => (v === null ? 'null' : Array.isArray(v) ? 'array' : typeof v);
+    for (const [n, w] of Object.entries(own.push)) {
+      expect(Object.hasOwn(KK.STANDARD.push, n), `push.${n} is a known key`).toBe(true);
+      const want = kind(KK.STANDARD.push[n]);
+      expect(want === 'null' || kind(w) === want, `push.${n} has the default's type`).toBe(true);
+    }
+    const problems = [...PB.setupProblems(own.push), ...CW.setupProblems(own.push)];
+    expect(problems.filter((p: string) => /prepush/.test(p))).toEqual([]);
+  });
+
   it('advise() stays out of the row as data (the registry snapshot and the JSON view are unchanged)', () => {
     const row = R.rowFor('limits.maxConcurrent');
     expect(Object.keys(row)).not.toContain('advise');

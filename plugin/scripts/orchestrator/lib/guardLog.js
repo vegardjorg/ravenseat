@@ -439,6 +439,28 @@ function outsideCliRow(key, value, { now = new Date(), where = null } = {}) {
   return { schema_v: 1, time: now.toISOString(), event: 'config-changed-outside-cli', key, to: value, ...(where ? { where } : {}) };
 }
 
+/** The line for a check of config changed outside the CLI that could not run: named, never silent (review M1). */
+function outsideCliFailedText(e) {
+  return `Note: the check for config changed outside the CLI did not run (${e?.message ?? e}).`;
+}
+
+/**
+ * receive's check for config changed outside the CLI (cli/merge/receiveChecks.mjs outsideCliLines), with its inputs
+ * passed in so the whole flow is unit tested (KS-S42): `load()` gives { weakened, cfg, own, rows } for
+ * outsideCliFindings, `append(row)` writes one config-changed-outside-cli row per finding. Returns the lines to print:
+ * none, the CONFIG CHANGED line, or a Note when the check failed. Never throws: a check, never a stop.
+ */
+function outsideCliReport({ load, append, where = null, cli = 'ravenseat' } = {}) {
+  try {
+    const found = outsideCliFindings(load());
+    if (!found.length) return [];
+    for (const f of found) append(outsideCliRow(f.key, f.value, { where }));
+    return [outsideCliText(found.map((f) => f.key), cli)];
+  } catch (e) {
+    return [outsideCliFailedText(e)];
+  }
+}
+
 // ---- FL-9: a hint when the same guard question repeats in one session ----
 // Why: in one owner's session the guards asked the same kind of question again and again (nine dialogs on three
 // tracks, none stopped anything dangerous). A guard that asks the same thing a third time should instead say once how
@@ -556,6 +578,8 @@ module.exports = {
   outsideCliFindings,
   outsideCliText,
   outsideCliFix,
+  outsideCliReport,
+  outsideCliFailedText,
   STANDARD_ASK_REPEAT,
   askRepeatEvery,
   askShape,

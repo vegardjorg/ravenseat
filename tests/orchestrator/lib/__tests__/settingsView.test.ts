@@ -713,6 +713,43 @@ describe('internal keys in the file: doctor INFO line and prune (SETTINGS-HIDE-1
     for (const s of set) expect(s, s.key).toMatchObject({ keep: true });
   });
 
+  // KS-S42 (review B7-SETTINGS-PRUNE-PERMS tests#1 L1): the test above fed only two identity keys, and privatePaths [] read
+  // as active anyway. Here every internal row prune must never remove (identity, edit: 'file', a guard) is set to the
+  // very default internalSet compares with, so only the never rule can keep it.
+  it('every identity, file-only and guard row at its exact default is kept with why "never"', () => {
+    const get = (o: any, key: string) => key.split('.').reduce((a: any, k) => (a && typeof a === 'object' ? a[k] : undefined), o);
+    const put = (o: any, key: string, v: unknown) => {
+      const segs = key.split('.');
+      let at = o;
+      for (const s of segs.slice(0, -1)) at = at[s] ??= {};
+      at[segs[segs.length - 1]] = v;
+    };
+    const identity = ['projectName', 'dataFolder', 'timeLog', 'privatePaths'];
+    const never = R.SETTINGS.filter(
+      (r: any) =>
+        !R.isPublic(r.key) && !R.isTunable(r.key) && r.store === 'config' && (identity.includes(r.key) || r.edit === 'file' || r.weakens || r.protects),
+    );
+    // Pass 1: learn the default internalSet compares with (its standardText) from a probe value per row.
+    const probe: any = {};
+    for (const r of never) put(probe, r.key, get(KK.STANDARD, r.key) ?? 'probe-value');
+    const std = new Map<string, unknown>();
+    for (const s of SV.internalSet({ config: KK.resolveOwn(configFor(probe), probe), own: probe })) {
+      const row = never.find((r: any) => r.key === s.key);
+      if (row && s.why !== 'active' && s.why !== 'stronger') std.set(s.key, get(probe, s.key));
+    }
+    const kinds = never.filter((r: any) => std.has(r.key));
+    expect(kinds.some((r: any) => identity.includes(r.key)), 'an identity row at its default').toBe(true);
+    expect(kinds.some((r: any) => r.edit === 'file' && !identity.includes(r.key)), 'a file-only row at its default').toBe(true);
+    expect(kinds.some((r: any) => (r.weakens || r.protects) && !identity.includes(r.key)), 'a guard row at its default').toBe(true);
+    // Pass 2: each of them alone, at its default, is kept as "never" (not "active").
+    for (const r of kinds) {
+      const own: any = {};
+      put(own, r.key, std.get(r.key));
+      const set = SV.internalSet({ config: KK.resolveOwn(configFor(own), own), own });
+      expect(set.find((s: any) => s.key === r.key), r.key).toMatchObject({ keep: true, why: 'never' });
+    }
+  });
+
   it('doctor: one INFO line naming the keys that repeat their default, and the prune command as the fix', () => {
     const rows = SV.doctorRows({ config: config(), queue: { tasks: [] }, own, cli: 'ravenseat' });
     const info = rows.filter((r: any) => r.status === 'INFO' && /internal setting/.test(r.message));
