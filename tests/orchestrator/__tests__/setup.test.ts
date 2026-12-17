@@ -363,6 +363,16 @@ describe('setup.mjs mergeSettings', () => {
     expect(refreshStatusLine(target).join('\n')).toContain('run ravenseat setup --settings');
     expect(read().statusLine.command).toContain('/old/');
   });
+
+  // Review M3: refreshStatusLine follows staleStatusLines (the banner's test), so a clone or a pinned copy stays.
+  it('refreshStatusLine leaves a clone or pinned-copy status line alone (not stale for the banner)', () => {
+    mkdirSync(join(target, '.claude'));
+    for (const command of ['node "/home/u/src/ravenseat/plugin/scripts/orchestrator/statusline.mjs"', 'node "C:\\pins\\ravenseat\\plugin\\scripts\\orchestrator\\statusline.mjs"', 'node "/somewhere/scripts/orchestrator/statusline.mjs"']) {
+      writeFileSync(localFile(), JSON.stringify({ statusLine: { type: 'command', command } }));
+      expect(refreshStatusLine(target)).toEqual([]);
+      expect(readLocal().statusLine.command).toBe(command);
+    }
+  });
 });
 
 // B7-UPGRADE-HOOKS (audit 1.1): a project moved from the vendored install to the plugin kept its queue hooks in
@@ -413,6 +423,20 @@ describe('setup.mjs --settings removes local queue hooks the plugin already runs
     // A second run finds nothing in the project files.
     expect(removeLocalHookDuplicates(target, { home, env: {} }).join('\n')).not.toContain('removed');
   });
+
+  // Review M1: a vendored-copy setup (setupProject with settings and hooks) writes the queue hooks itself, so the
+  // project's own scripts/orchestrator/hook-*.mjs entries stay (the `settings && !o.hooks` guard).
+  it('a vendored-copy setup (settings and hooks) keeps the project`s hook-*.mjs entries', () => {
+    mkdirSync(join(target, '.claude'));
+    const shared = join(target, '.claude', 'settings.json');
+    const local = join(target, '.claude', 'settings.local.json');
+    writeFileSync(shared, JSON.stringify({ hooks: { PreToolUse: [{ matcher: 'Bash|PowerShell|Monitor', hooks: [q('hook-push-guard.mjs')] }] } }));
+    writeFileSync(local, JSON.stringify({ hooks: { SubagentStop: [{ matcher: '*', hooks: [q('hook-time.mjs')] }] } }));
+    const notes = setupProject({ target, settings: true, hooks: true, home, env: {} }).notes.join('\n');
+    expect(notes).not.toContain('local queue hook(s) the plugin already runs');
+    expect(readFileSync(shared, 'utf8')).toContain('scripts/orchestrator/hook-push-guard.mjs');
+    expect(readFileSync(local, 'utf8')).toContain('scripts/orchestrator/hook-time.mjs');
+  });
 });
 
 describe('setup.mjs records the plugin version it set up (for the setup notice on the board)', () => {
@@ -438,7 +462,7 @@ describe('setup.mjs records the plugin version it set up (for the setup notice o
 
   // IN-13 #1: a setup done in the chat (/ravenseat:setup) records itself with `ravenseat setup --record`, which writes
   // setup.json and nothing else: no settings file, no config, no .gitignore, no copies.
-  it('--record writes only setup.json with the running version and touches no settings file', () => {
+  it('--record writes only setup.json with the running version and touches no settings file without a stale status line', () => {
     mkdirSync(join(target, '.claude'));
     const settings = join(target, '.claude', 'settings.json');
     writeFileSync(settings, '{ "own": 1 }\n');
@@ -453,6 +477,21 @@ describe('setup.mjs records the plugin version it set up (for the setup notice o
     expect(readFileSync(settings, 'utf8')).toBe('{ "own": 1 }\n');
     expect(existsSync(join(target, '.claude', 'settings.local.json'))).toBe(false);
     for (const f of ['queue.config.json', '.gitignore', 'CLAUDE.queue.md', 'docs']) expect(existsSync(join(target, f))).toBe(false);
+  });
+
+  // Review M2: --record calls refreshStatusLine; --record --dry only says what it would do.
+  it('--record rewrites a stale queue status line in settings.local.json; --record --dry leaves it', () => {
+    mkdirSync(join(target, '.claude'));
+    const local = join(target, '.claude', 'settings.local.json');
+    const old = 'node "/old/ravenseat/1.0.0/scripts/orchestrator/statusline.mjs"';
+    writeFileSync(local, JSON.stringify({ statusLine: { type: 'command', command: old } }));
+    const setupScript = join(PLUGIN_ROOT, 'scripts', 'orchestrator', 'setup.mjs');
+    const dry = execFileSync(process.execPath, [setupScript, '--record', '--dry', '--target', target], { encoding: 'utf8', env: cleanEnv() });
+    expect(dry).toContain('statusLine would be refreshed');
+    expect(JSON.parse(readFileSync(local, 'utf8')).statusLine.command).toBe(old);
+    const out = execFileSync(process.execPath, [setupScript, '--record', '--target', target], { encoding: 'utf8', env: cleanEnv() });
+    expect(out).toContain('statusLine refreshed');
+    expect(JSON.parse(readFileSync(local, 'utf8')).statusLine.command).toBe(`node "${join(PLUGIN_ROOT, 'scripts', 'orchestrator', 'statusline.mjs').split('\\').join('/')}"`);
   });
 
   it('--record with another write flag is refused (it records, nothing else)', () => {

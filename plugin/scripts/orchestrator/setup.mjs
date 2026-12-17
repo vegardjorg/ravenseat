@@ -1291,7 +1291,8 @@ export function removeLocalHookDuplicates(target, { dry = false, home = os.homed
 
 /**
  * B7-UPGRADE-HOOKS (audit 2.3): --record also brings a stale queue status line (an older plugin's statusline.mjs path)
- * in .claude/settings.local.json up to the running plugin, so the banner does not go away while the old one runs. Only
+ * in .claude/settings.local.json up to the running plugin, so the banner does not go away while the old one runs. Stale means what
+ * staleStatusLines (lib/projectFiles.js) says: a clone or pinned-copy path is left alone. Only
  * the command changes; someone else's status line, or none, is left alone. One in the shared settings.json is named
  * with setup --settings (which moves it to the personal file). Returns the notes.
  */
@@ -1299,7 +1300,11 @@ export function refreshStatusLine(target, { dry = false } = {}) {
   if (!runsFromPlugin()) return [];
   const notes = [];
   const command = pluginStatusCommand();
+  // Only what the board's banner calls stale (staleStatusLines: a plugin-cache path with another version folder); a
+  // clone or a pinned copy (.../ravenseat/plugin/scripts/...) is the owner's choice and stays.
+  const stale = new Set(require('./lib/projectFiles.js').staleStatusLines(PLUGIN_ROOT, target).map((s) => s.file));
   for (const where of ['.claude/settings.local.json', '.claude/settings.json']) {
+    if (!stale.has(where)) continue;
     const file = path.join(target, ...where.split('/'));
     let settings;
     try {

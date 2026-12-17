@@ -337,7 +337,21 @@ describe('the plugin install section', () => {
     writeJson(path.join(f.project, '.ravenseat', 'pin-local.json'), { version: '0.19.0', marketplace: 'ravenseat-pinned' });
     const facts = PI.readFacts({ env: { RAVENSEAT_CLAUDE_DIR: f.dir, CLAUDE_PLUGIN_ROOT: copy }, projectDir: f.project });
     expect(facts.globalPlugin).toBeNull();
-    expect(PI.updateHow(facts)).toMatchObject({ kind: 'pin-local', refresh: 'node "<your Ravenseat clone>/plugin/scripts/orchestrator/ravenseat.mjs" pin-local --refresh' });
+    expect(PI.updateHow(facts)).toEqual({
+      kind: 'pin-local',
+      refresh: 'node "<your Ravenseat clone>/plugin/scripts/orchestrator/ravenseat.mjs" pin-local --refresh',
+      update: 'claude plugin update ravenseat@ravenseat-pinned --scope local',
+    });
+  });
+
+  // pinMarketplace fallback: a pin-local.json without a marketplace, and no install entry naming one, gives the placeholder.
+  it('a pin-local copy whose pin-local.json names no marketplace: the update step names the placeholder', () => {
+    const f = fixture({ installs: [{ key: 'ravenseat@ravenseat', scope: 'user', version: '0.20.0' }] });
+    const copy = pluginAt(path.join(f.project, '.ravenseat', 'plugin'), '0.19.0');
+    writeJson(path.join(f.project, '.ravenseat', 'pin-local.json'), { version: '0.19.0' });
+    const facts = PI.readFacts({ env: { RAVENSEAT_CLAUDE_DIR: f.dir, CLAUDE_PLUGIN_ROOT: copy }, projectDir: f.project });
+    expect(facts.running.pinMarketplace).toBeNull();
+    expect(PI.updateHow(facts)).toMatchObject({ kind: 'pin-local', update: 'claude plugin update ravenseat@<pinned marketplace> --scope local' });
   });
 
   // B7-UPGRADE-HOOKS (audit 1.2): user, project and local installs of one version share one cache folder. The first
