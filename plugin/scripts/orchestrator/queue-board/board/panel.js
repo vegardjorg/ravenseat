@@ -221,11 +221,12 @@ function facts(dt, dd) {
   if (dd == null || dd === '' || (Array.isArray(dd) && !dd.length)) return [];
   return [el('dt', { text: dt }), el('dd', null, dd)];
 }
+const fileCode = (text) => window.QueueEditorLink?.code(text) ?? el('code', { text });
 const list2 = (values, code) =>
   el(
     'ul',
     null,
-    values.map((v) => el('li', null, code ? el('code', { text: v }) : v)),
+    values.map((v) => el('li', null, code ? fileCode(v) : v)),
   );
 
 /** The title of an area (oid) from the board, "Without area" for without-area, or null when the card has no area. */
@@ -642,7 +643,7 @@ function xreviewSection(d) {
               el(
                 'span',
                 { class: 'history-text' },
-                f.file ? el('code', { text: `${f.file}${Number.isInteger(f.line) ? `:${f.line}` : ''}` }) : null,
+                f.file ? fileCode(`${f.file}${Number.isInteger(f.line) ? `:${f.line}` : ''}`) : null,
                 ` ${String(f.excerpt ?? '')}`,
               ),
               el('span', { class: 'history-gap', text: f.verdict ?? 'open' }),

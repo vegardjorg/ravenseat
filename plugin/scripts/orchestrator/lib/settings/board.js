@@ -98,6 +98,7 @@ const ROWS = Object.freeze([
   row('board.port', 'board', 'integer', 'Board port',
     'The local port the board listens on (2000 by default). Change it when another program already uses that port.'),
   row('board.title', 'board', 'text', 'Board title', 'The title in the board\'s header and browser tab.'),
+  row('board.editor', 'board', 'choice', 'Open files in an editor', 'Off (the default) keeps file paths on the board plain text. vscode, cursor or zed makes a file:line in a review finding, a merge conflict file and an owned file in the detail panel a link that opens it in that editor.', { choices: ['off', 'vscode', 'cursor', 'zed'] }),
   row('board.hideKey', 'board', 'onoff', 'Keep the board key from Claude',
     'The board opens itself in your browser with its key and prints the link without it; ravenseat board open opens ' +
     'it again. A write without the Origin of the board (a script, not the browser) is refused.', {
