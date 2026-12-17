@@ -145,6 +145,13 @@ describe('staleStatusLines', () => {
     put(project, '.claude/settings.local.json', line('0.9.0-beta.1'));
     expect(PF.staleStatusLines(plugin, project)).toEqual([{ file: '.claude/settings.local.json', version: '0.9.0-beta.1' }]);
   });
+  // KS-S42 (review B7-UPGRADE-HOOKS tests#2 L1): Windows PowerShell 5 Set-Content writes a BOM; setup's refreshStatusLine
+  // gates on this list, so a BOM file read as "not JSON" would never be refreshed.
+  it('a settings file that starts with a BOM is read: its old status line is found', () => {
+    const { plugin, project } = pair();
+    put(project, '.claude/settings.local.json', `﻿${line('0.8.14')}`);
+    expect(PF.staleStatusLines(plugin, project)).toEqual([{ file: '.claude/settings.local.json', version: '0.8.14' }]);
+  });
 });
 
 describe('through the commands', () => {
