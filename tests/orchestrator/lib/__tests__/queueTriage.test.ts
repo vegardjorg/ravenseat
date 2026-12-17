@@ -8,6 +8,7 @@
 // =============================================================
 import { afterAll, describe, expect, it } from 'vitest';
 import { seedQueue } from '../../__tests__/helpers/seedQueue';
+import { cleanEnvNoGit } from '../../__tests__/helpers/runNode';
 import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -293,7 +294,7 @@ describe('TRIAGE-SKIP-1: the git side (codeGitFor) on a temp repo', () => {
       execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'commit.gpgsign=false', ...args], {
         cwd: dir,
         encoding: 'utf8',
-        env: { ...process.env, ...env },
+        env: cleanEnvNoGit(env),
       }).trim();
     const commit = (file: string, at: string) => {
       fs.mkdirSync(path.dirname(path.join(dir, file)), { recursive: true });

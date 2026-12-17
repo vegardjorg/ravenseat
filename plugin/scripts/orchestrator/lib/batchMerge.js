@@ -728,7 +728,7 @@ function tidyLooseBatchLogs(folder) {
       if (!fs.lstatSync(from).isFile()) continue;
       fs.mkdirSync(path.dirname(to), { recursive: true });
       if (fs.existsSync(to)) fs.rmSync(from, { force: true });
-      else fs.renameSync(from, to);
+      else require('./stateFile.js').renameWithRetry(from, to);
       done.push(name);
     } catch {
       // error-ignored: housekeeping; the next batch tries again
