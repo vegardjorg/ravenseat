@@ -167,14 +167,16 @@ describe('gates.mjs --full --clean: a one-off run in a clean copy', () => {
     expect(store.entries.at(-1).tests_seen ?? null).toBeNull();
   });
 
-  it('a red run removes the copy, unless keepOnRed', () => {
+  it('a red run keeps its copy until the next clean run removes it (GATE-LOGS-TIDY-1)', () => {
     const p = project(['red']);
     expect(p.run('--full', '--clean', '--cwd', p.repo).code).toBe(1);
-    expect(p.copies()).toEqual([]);
-    p.writeConfig({ clean: { keepOnRed: true } });
+    const first = p.copies().filter((n) => !n.endsWith('.json'));
+    expect(first).toHaveLength(1);
     const r = p.run('--full', '--clean', '--cwd', p.repo);
     expect(r.code).toBe(1);
-    expect(p.copies().filter((n) => !n.endsWith('.json'))).toHaveLength(1);
+    const second = p.copies().filter((n) => !n.endsWith('.json'));
+    expect(second).toHaveLength(1);
+    expect(second[0]).not.toBe(first[0]);
     expect(r.out).toMatch(/kept for inspection/);
   });
 

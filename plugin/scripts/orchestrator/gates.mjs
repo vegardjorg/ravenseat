@@ -906,7 +906,7 @@ function removeCleanCopy() {
   try {
     const GC = require('./lib/gateClean.js');
     if (keepCopy) {
-      console.log(`CLEAN COPY: ${c.folder} kept for inspection (gates.clean.keepOnRed); a later clean run or the doctor sweeps it after ${GC.setup(K).sweepAfterHours} h.`);
+      console.log(`CLEAN COPY: ${c.folder} kept for inspection (a red run); the next clean run removes it, or with gates.clean.keepOnRed a clean run or the doctor after ${GC.setup(K).sweepAfterHours} h.`);
       return;
     }
     const r = GC.removeCopy({ base: c.base, name: c.name, gitCwd: cwd });
@@ -1952,7 +1952,7 @@ async function setUpCleanCopy() {
   const { dataFolder } = require('./lib/queueConfig.js');
   const base = path.join(dataFolder(), GC.FOLDER);
   // Old copies first (a killed run's, a kept red one past its time): our names only, the process gone, links first.
-  const swept = GC.sweep({ base, gitCwd: cwd, afterHours: CLEAN_SETUP.sweepAfterHours });
+  const swept = GC.sweep({ base, gitCwd: cwd, afterHours: GC.runSweepHours(CLEAN_SETUP) });
   if (swept.removed) console.log(`CLEAN COPY: swept ${swept.removed} old cop${swept.removed === 1 ? 'y' : 'ies'} from earlier runs.`);
   for (const k of swept.kept) console.log(`CLEAN COPY: an old copy stays: ${k.reason}.`);
   if (!START.sha) setupRed('no commit to copy (git rev-parse HEAD failed)');
@@ -2947,7 +2947,7 @@ if (recorded.warning && !recorded.tampered) console.log(`EVIDENCE WARNING: ${rec
 const cleanHint = recorded.entry ? GC.hint(recorded.entry, CLEAN_SETUP) : null;
 if (cleanHint) console.log(cleanHint);
 // The commands are done and the evidence is recorded: the clean copy goes now (kept for a red run with keepOnRed).
-keepCopy = CLEAN_SETUP.keepOnRed && exitCode !== 0;
+keepCopy = GC.afterRun({ exitCode }) === 'keep';
 removeCleanCopy();
 // A run in a linked worktree without --evidence (a track's own run) records nothing, by design (lib/gateEvidence.js):
 // said here, so a green result is not taken for one that receive or merge will reuse.
