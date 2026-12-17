@@ -249,8 +249,12 @@ describe('the fix-round cap routed by error category (ERR-ROUTE-1, lib/errorRout
     expect(cap({ resumed: fix(1), review_items: [item('architecture')] }, { resolved: ['A.fixcap1'] })).toMatchObject({ allowed: true, byOwner: true });
   });
 
-  it('no known cause at the cap asks, as before', () => {
+  it('no known cause at the cap asks, as before; an unknown cause asks at once, below the cap too', () => {
     expect(cap({ resumed: fix(3) })).toMatchObject({ allowed: false, route: 'owner', classes: ['unknown'] });
+    const unknown = (DC.fixCap as unknown as (o: object, q: object, c: object, x: object) => Routed)({ id: 'A', resumed: fix(0) }, {}, {}, {
+      causes: [{ source: 'weather' }],
+    });
+    expect(unknown).toMatchObject({ reached: false, allowed: false, route: 'owner', classes: ['unknown'], questionId: 'A.fixcap0' });
   });
 
   it('the hard ceiling (errorRoute.hardCap, default 8) asks for code causes too, and says so', () => {

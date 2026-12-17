@@ -20,14 +20,15 @@
 // the sentence is the reliable way for a reviewer to ask for an owner call.
 //
 // route(class): code and ci go to 'fix-round'; the rest to 'owner'.
-// decide(causes, { used, max, cfg }): below the cap a round goes on unless a cause is architecture or security-design
-// (then the owner is asked, so such a finding never starts a round by itself). At the cap the round goes on only when
+// decide(causes, { used, max, cfg }): below the cap a round goes on unless a cause is architecture, security-design or
+// unknown (then the owner is asked at once, so such a cause never starts a round by itself). At the cap the round goes on only when
 // every cause is code or ci and the rounds are below errorRoute.hardCap (default 8): the hard ceiling, so a loop never
 // runs forever. No known cause at the cap is unknown: ask, as before. Mode 'ask' (errorRoute.mode) is the old
 // behaviour: every cap asks, nothing below it does.
 //
 // The text in a finding is reviewer output, so DATA: it is only matched against fixed tags, never run or echoed whole.
-// Pure: no I/O. Used by lib/doneCheck.js fixCap (opt-in with { route: true } or { causes }). Tested in
+// Pure: no I/O. Used by lib/doneCheck.js fixCap (opt-in with { route: true } or { causes }; cli/run.mjs resume and
+// lib/reentryAutoResume.js pass them), cli/run.mjs at the plateau (plateauRoute) and cli/pulseCheck.mjs (deliveryRoute). Tested in
 // lib/__tests__/errorRoute.test.ts and lib/__tests__/doneCheck.test.ts.
 // =============================================================
 'use strict';
@@ -71,6 +72,8 @@ const SOURCE_CLASS = Object.freeze({
   'gate-red': 'code',
   done_when: 'code',
   'done-when': 'code',
+  // A merge conflict with the base (a re-entry conflict) is fixed in code.
+  'merge-conflict': 'code',
   ci: 'ci',
   flake: 'ci',
 });
@@ -156,7 +159,8 @@ function decide(causes, { used, max, cfg = {} }) {
   const out = (r, reason, note = null, cls = classes) => ({ route: r, classes: cls, reason, note, hardCap: s.hardCap });
   const ownerCall = found.has('architecture') || found.has('security-design');
   if (s.mode === 'ask') return reached ? out('owner', 'mode-ask') : out('fix-round', 'below-cap');
-  if (!reached) return ownerCall ? out('owner', 'owner-call') : out('fix-round', 'below-cap');
+  // M3 (gap review): an architecture, security-design or unknown cause asks at once, not only at the cap.
+  if (!reached) return ownerCall || found.has('unknown') ? out('owner', 'owner-call') : out('fix-round', 'below-cap');
   if (!classes.length) return out('owner', 'owner-call', null, ['unknown']);
   if (classes.some((c) => route(c) === 'owner')) return out('owner', 'owner-call');
   if (used >= s.hardCap) return out('owner', 'hard-cap');
@@ -169,15 +173,43 @@ function decide(causes, { used, max, cfg = {} }) {
 }
 
 /**
+ * The causes of a `resume <id> --reason fix`: the task's own (causesOf), `--from done_when` (receive's red done command
+ * or quick gate), and `--cause gate-red` (code) or `--cause gate-infra` (a red CI or infrastructure run: ci).
+ */
+function resumeCauses(o, { from = [], cause = null } = {}) {
+  const out = causesOf(o);
+  if ((Array.isArray(from) ? from : []).includes('done_when') && !out.some((c) => c.source === 'done_when')) out.push({ source: 'done_when' });
+  if (cause === 'gate-red') out.push({ source: 'gate' });
+  if (cause === 'gate-infra') out.push({ source: 'ci' });
+  return out;
+}
+
+/**
+ * The fix-round plateau (lib/fixPlateau.js, a round that committed nothing or failed the same way): the same routing as
+ * at the cap. Code and ci causes below the hard ceiling go on with a note; the rest, no known cause or mode 'ask' ask.
+ */
+function plateauRoute(causes, { used, cfg = {} }) {
+  const d = decide(causes, { used, max: 0, cfg });
+  if (d.route !== 'fix-round') return d;
+  return {
+    ...d,
+    note:
+      `Fix-round plateau without an owner question: the causes are ${d.classes.join(', ')} (errorRoute.mode auto); ` +
+      `the hard ceiling ${d.hardCap} (errorRoute.hardCap) still asks.`,
+  };
+}
+
+/**
  * The route for a delivery's open findings (receive, the plateau and the pulse): null without open findings. Code and
  * ci kinds give the ready resume line; any other kind, or mode 'ask', goes to the owner (action null).
  */
 function deliveryRoute(o, { cfg = {}, cli = 'ravenseat' } = {}) {
-  const items = openFindings(o);
+  // Only the findings that call for a fix round: a mechanical M or a before-merge L is the orchestrator's, not a round's.
+  const items = openFindings(o).filter((x) => x.mark === 'fix-round' || (x.mark == null && (x.severity === 'H' || x.severity === 'M')));
   if (!items.length) return null;
   const classes = sorted(new Set(items.map((x) => classifyFinding(x.class, x.text))));
   const fix = setup(cfg).mode === 'auto' && classes.every((c) => route(c) === 'fix-round');
   return { route: fix ? 'fix-round' : 'owner', classes, action: fix ? `${cli} resume ${o.id} --reason fix` : null };
 }
 
-module.exports = { DEFAULTS, MODES, CLASSES, setup, classify, route, causesOf, decide, deliveryRoute };
+module.exports = { DEFAULTS, MODES, CLASSES, setup, classify, route, causesOf, resumeCauses, decide, plateauRoute, deliveryRoute };

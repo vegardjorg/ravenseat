@@ -3,8 +3,9 @@
 //
 // Locks: (1) a red gate, a red done command, a red CI run, a known flake and a reviewer finding of a code kind are
 // code or ci and route to a new fix round; (2) a finding the reviewer marks architecture or security-design (the fix
-// changes what a guard allows or denies) and anything that fits no class route to the owner; (3) decide() at the cap
-// goes on for code and ci causes only, asks for any other, asks in mode 'ask' and at errorRoute.hardCap (default 8);
+// changes what a guard allows or denies) and anything that fits no class route to the owner, at once (not only at the
+// cap); (3) decide() at the cap and plateauRoute() go on for code and ci causes only, ask for any other, ask in mode
+// 'ask' and at errorRoute.hardCap (default 8);
 // (4) the task's own red checks and open findings are its causes; (5) a delivery with code-only findings gives the
 // ready resume line. Pure: no process, no file.
 // =============================================================
@@ -19,6 +20,8 @@ const ER = require('../../../../plugin/scripts/orchestrator/lib/errorRoute.js') 
   route: (cls: string) => string;
   causesOf: (o: object) => object[];
   decide: (causes: unknown[], x: { used: number; max: number; cfg?: object }) => Decision;
+  resumeCauses: (o: object, x?: { from?: string[]; cause?: string | null }) => object[];
+  plateauRoute: (causes: unknown[], x: { used: number; cfg?: object }) => Decision;
   deliveryRoute: (o: object, x?: object) => { route: string; classes: string[]; action: string | null } | null;
 };
 /* eslint-enable @typescript-eslint/no-require-imports */
@@ -72,9 +75,11 @@ describe('classify and route: each class both ways', () => {
 describe('decide: at the cap code and ci go on, the rest asks, the hard ceiling holds', () => {
   const code = [{ source: 'gate' }, { source: 'finding', class: 'test-weakening', text: 'weaker assert' }];
 
-  it('below the cap a round goes on, also with unknown causes (the old behaviour)', () => {
+  it('below the cap a round goes on for code, ci and no known cause; an unknown cause asks at once (criterion A2)', () => {
     expect(ER.decide([], { used: 1, max: 3 })).toMatchObject({ route: 'fix-round', reason: 'below-cap' });
-    expect(ER.decide([{ source: 'weather' }], { used: 1, max: 3 }).route).toBe('fix-round');
+    expect(ER.decide([{ source: 'gate' }, { source: 'ci' }], { used: 0, max: 3 }).route).toBe('fix-round');
+    expect(ER.decide([{ source: 'weather' }], { used: 1, max: 3 })).toMatchObject({ route: 'owner', reason: 'owner-call', classes: ['unknown'] });
+    expect(ER.decide([{ source: 'gate' }, { source: 'finding', class: 'made-up-kind' }], { used: 0, max: 3 }).route).toBe('owner');
   });
 
   it('a security-design or architecture finding asks even below the cap; never a round by itself', () => {
@@ -131,7 +136,27 @@ describe('the causes on a task and the delivery route', () => {
     expect(ER.causesOf({ id: 'B', done_check: { ok: true }, blocks: [{ code: 'gate-red', from: 't', to: 'u' }] })).toEqual([]);
   });
 
+  it('a resume adds --from done_when, --cause gate-red (code) and --cause gate-infra (ci); a merge conflict is code', () => {
+    const c = ER.resumeCauses({ id: 'A' }, { from: ['done_when'], cause: 'gate-infra' });
+    expect(c.map((x) => ER.classify(x))).toEqual(['code', 'ci']);
+    expect(ER.resumeCauses({ id: 'A' }, { cause: 'gate-red' }).map((x) => ER.classify(x))).toEqual(['code']);
+    expect(ER.resumeCauses({ id: 'A', done_check: { ok: false } }, { from: ['done_when'] })).toHaveLength(1);
+    expect(ER.classify({ source: 'merge-conflict' })).toBe('code');
+  });
+
+  it('the plateau goes on for code and ci below the hard ceiling, asks otherwise', () => {
+    const p = ER.plateauRoute([{ source: 'gate' }], { used: 2 });
+    expect(p.route).toBe('fix-round');
+    expect(p.note).toMatch(/^Fix-round plateau without an owner question: the causes are code/);
+    expect(ER.plateauRoute([], { used: 2 }).route).toBe('owner');
+    expect(ER.plateauRoute([{ source: 'finding', class: 'architecture' }], { used: 1 }).route).toBe('owner');
+    expect(ER.plateauRoute([{ source: 'gate' }], { used: 8 }).reason).toBe('hard-cap');
+    expect(ER.plateauRoute([{ source: 'gate' }], { used: 1, cfg: { errorRoute: { mode: 'ask' } } }).route).toBe('owner');
+  });
+
   it('a delivery with code-only findings gives the ready resume line; a design finding goes to the owner', () => {
+    // A mechanical M or a before-merge L is no fix round: nothing to route.
+    expect(ER.deliveryRoute({ id: 'A', review_items: [finding({ mark: 'mechanical' })] })).toBeNull();
     expect(ER.deliveryRoute({ id: 'A', review_items: [finding({})] })).toMatchObject({
       route: 'fix-round',
       action: 'ravenseat resume A --reason fix',
