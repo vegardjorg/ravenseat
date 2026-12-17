@@ -34,23 +34,33 @@ describe('gates.mjs no-progress watchdog', () => {
   /** A repo with one commit, a fixture script per step, and a quick gate list that runs them. */
   function run(
     steps: Record<string, string>,
-    { noProgressMin = 2, evidence = false, minuteMs = MINUTE_MS }: { noProgressMin?: number; evidence?: boolean; minuteMs?: number } = {},
+    {
+      noProgressMin = 2,
+      evidence = false,
+      minuteMs = MINUTE_MS,
+      worktree = false,
+      timeRows = [],
+    }: { noProgressMin?: number; evidence?: boolean; minuteMs?: number; worktree?: boolean; timeRows?: object[] } = {},
   ) {
     const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'gate-watchdog-'));
     temporary.push(folder);
-    const repo = path.join(folder, 'repo');
-    fs.mkdirSync(repo);
-    const g = (...a: string[]) => spawnSync('git', ['-C', repo, '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', ...a], { encoding: 'utf8', env: cleanEnv() });
+    const main = path.join(folder, 'repo');
+    fs.mkdirSync(main);
+    const g = (...a: string[]) => spawnSync('git', ['-C', main, '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', ...a], { encoding: 'utf8', env: cleanEnv() });
     g('init', '-q', '-b', 'develop');
-    fs.writeFileSync(path.join(repo, 'README.md'), 'x\n');
+    fs.writeFileSync(path.join(main, 'README.md'), 'x\n');
     g('add', '--', 'README.md');
     g('commit', '-q', '-m', 'start');
+    // A track's linked worktree: a run there records no evidence (gates.mjs evidenceWanted).
+    const repo = worktree ? path.join(folder, 'wt') : main;
+    if (worktree) g('worktree', 'add', '-q', '-b', 'queue/T-1', repo);
     const quick = Object.entries(steps).map(([name, body]) => {
       const file = path.join(folder, `${name}.js`);
       fs.writeFileSync(file, body);
       return `node "${file}"`;
     });
     const log = path.join(folder, 'times.jsonl');
+    if (timeRows.length) fs.writeFileSync(log, timeRows.map((x) => `${JSON.stringify(x)}\n`).join(''));
     const configFile = path.join(folder, 'queue.config.json');
     fs.writeFileSync(configFile, JSON.stringify({ gates: { quick, noProgressMin, flakyRerun: false } }));
     const t0 = Date.now();
@@ -200,4 +210,57 @@ describe('gates.mjs no-progress watchdog', () => {
     expect(r.out).not.toContain('STALLED');
     expect(r.status, r.out).toBe(0);
   }, 160_000);
+
+  it('AUD-B2-3 (6a): a gate command gets QUEUE_EVIDENCE_LOCK only from a run that records evidence', () => {
+    const seen = (worktree: boolean) => {
+      const out = path.join(os.tmpdir(), `gate-watchdog-lock-${process.pid}-${worktree ? 'wt' : 'main'}.txt`);
+      temporary.push(out);
+      const body = `require('fs').writeFileSync(${JSON.stringify(out)}, process.env.QUEUE_EVIDENCE_LOCK ?? 'none');`;
+      const r = run({ env: body }, { noProgressMin: 0, worktree, evidence: !worktree });
+      expect(r.status, r.out).toBe(0);
+      return fs.readFileSync(out, 'utf8');
+    };
+    // A track's own run (a linked worktree, no --evidence) holds no lock: no token.
+    expect(seen(true)).toBe('none');
+    // A recording run holds the lock: its commands carry the token, so a nested gates.mjs never waits for it.
+    expect(seen(false)).toMatch(/^held:[0-9a-f]{16}$/);
+  }, 160_000);
+
+  it('AUD-B2-3 (8a): the guard pid is never killed once the guard has exited (a reused pid on Windows)', () => {
+    const src = fs.readFileSync(GATES, 'utf8');
+    const body = /function killTree\(child\) \{([\s\S]*?)\n\}/.exec(src)?.[1] ?? '';
+    // Checked before TR.killTree: on Windows nothing is killed, on POSIX only the group (never the bare-pid fallback).
+    expect(body.indexOf('child.exitCode != null || child.signalCode != null')).toBeGreaterThanOrEqual(0);
+    expect(body.indexOf('child.exitCode')).toBeLessThan(body.indexOf('TR.killTree'));
+    expect(body).toMatch(/process\.platform === 'win32'\) return;/);
+  });
+
+  it('AUD-B2-3 (14g): the time log archives are read once per run (timeLogText), logRun included', () => {
+    const src = fs.readFileSync(GATES, 'utf8');
+    const reads = src.split(/\r?\n/).filter((l) => l.includes("timeLogArchive.js').readText("));
+    // One in timeLogText (cached) and one in --health (a read-only command that runs no gate).
+    expect(reads).toHaveLength(2);
+    expect(reads.some((l) => l.includes('timeLogCache ='))).toBe(true);
+    expect(src).toMatch(/TL\.gateAttempt\(`\$\{timeLogText\(\) \?\? ''\}\$\{timeLogOwnRows\}`/);
+  });
+
+  it('AUD-B2-3 (14g): logRun still counts earlier gate rows of the same branch as attempts', () => {
+    const earlier = { event: 'gate', kind: 'quick', branch: 'develop' };
+    const r = run({ ok: "console.log('ok');" }, { noProgressMin: 0, timeRows: [earlier, earlier, { ...earlier, kind: 'full' }] });
+    expect(r.status, r.out).toBe(0);
+    expect(r.row?.attempt).toBe(3);
+  }, 160_000);
+
+  it("AUD-B2-3 (11a): ravenseat.mjs reads a stall only from the wait runner's own line, never from the run's output", () => {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const W = require('../../../../plugin/scripts/orchestrator/lib/waitMode.js') as { stalledLine: (a: { what: string; id: string; stallSec: number }) => string };
+    const src = fs.readFileSync(path.join(path.dirname(GATES), 'ravenseat.mjs'), 'utf8');
+    const lit = /const STALL_MARK = \/(.*)\/([a-z]*);/.exec(src);
+    expect(lit).toBeTruthy();
+    const mark = new RegExp(lit![1], lit![2]);
+    expect(mark.test(`${W.stalledLine({ what: 'ravenseat gates --quick (x)', id: 'gates-abc123', stallSec: 600 })}\n`)).toBe(true);
+    // gates.mjs's own closing line and a command's output that starts with STALLED: are not the runner's marker.
+    expect(mark.test('STALLED: `node hang.js` stalled (no output for gates.noProgressMin); not completed, the slot was freed (3 s)\n')).toBe(false);
+    expect(mark.test('some output\nSTALLED: anything\n')).toBe(false);
+  });
 });

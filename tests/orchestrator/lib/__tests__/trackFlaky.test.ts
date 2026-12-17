@@ -241,6 +241,16 @@ describe('fileOutcome', () => {
     expect(stopped).toMatchObject({ ok: false, accounted: false });
     expect(stopped.reason).toContain('stopped at the time budget on the rerun');
   });
+  it('AUD-B2-3: a rerun the watchdog stalled or stopped for too much output is never green, even when it exited 0', () => {
+    for (const cut of [{ stalled: true }, { overflow: true }]) {
+      const r = { status: 0, out: pass, timedOut: false, ...cut };
+      expect(TF.runGreen(r)).toBe(false);
+      expect(TF.fileOutcome({ runs, results: [r], startSha: SHA, after })).toMatchObject({ ok: false, accounted: false, passed: [] });
+    }
+    expect(TF.runGreen({ status: 0, out: pass, timedOut: false, stalled: false, overflow: false })).toBe(true);
+    expect(TF.runGreen({ status: 0, timedOut: true })).toBe(false);
+    expect(TF.runGreen({ status: 1 })).toBe(false);
+  });
   it('REV-M1: a red rerun whose output does not name exactly the files it did not show as passed accounts for nothing', () => {
     // a passed, b not shown, and the output names no failing file it can account for (an unhandled error).
     const unplaced = ' ✓ lib/a.test.ts (2 tests) 5ms\n Unhandled Rejection\n Test Files  1 failed | 1 passed (2)\n';

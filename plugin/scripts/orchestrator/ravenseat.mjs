@@ -31,6 +31,8 @@ const HELP = createRequire(import.meta.url)('./lib/cliHelp.js');
 
 // Short names for scripts whose file name is long or starts with "queue-".
 const ALIASES = HELP.ALIASES;
+/** The wait runner's STALLED line (lib/waitMode.js stalledLine), the whole chunk: one line, run id, "Not green." at the end. */
+const STALL_MARK = /^STALLED: [^\n]* \(run [a-z]+-[a-z0-9]+\) printed nothing for \d+ min; [^\n]*Not green\.\r?\n$/;
 
 /** The scripts a user or agent may start (hooks are started by Claude Code, not by hand). */
 function scripts() {
@@ -127,7 +129,9 @@ if (name && name !== 'setup') createRequire(import.meta.url)('./lib/queueConfig.
       let stalled = false;
       const write = process.stdout.write.bind(process.stdout);
       process.stdout.write = (chunk, ...rest) => {
-        if (/^STALLED:/m.test(String(chunk))) stalled = true;
+        // AUD-B2-3 (claim 11a): only the runner's own line (lib/waitMode.js stalledLine, written as one chunk), never a
+        // STALLED line in the run's output (gates.mjs prints its own, and a gate command can print anything).
+        if (STALL_MARK.test(String(chunk))) stalled = true;
         return write(chunk, ...rest);
       };
       const code = await W.main({

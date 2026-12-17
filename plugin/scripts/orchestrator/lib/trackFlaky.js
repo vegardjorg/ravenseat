@@ -289,6 +289,15 @@ function passedFiles(output) {
 }
 
 /**
+ * Is one rerun ({ status, timedOut, stalled, overflow } from gates.mjs runShell) green? Exit 0 by itself only: a run
+ * stopped at the budget, by the no-progress watchdog or for too much output is never green, whatever its exit code
+ * (AUD-B2-3: the kill races the child's own exit). Pure.
+ */
+function runGreen(r) {
+  return r?.status === 0 && !r.timedOut && !r.stalled && !r.overflow;
+}
+
+/**
  * The outcome of the file rerun. `results[i]` ({ status, out, timedOut }) is the run of `runs[i]`. A file is green only
  * when its run showed it as passed; a run that exits 0 without showing a file leaves it red (a `--passWithNoTests` run
  * that matched nothing), and a run that is red while every named file passed is red outside them. Then outcome() above:
@@ -309,7 +318,8 @@ function fileOutcome({ runs, results, startSha, after, firstSec = 0, rerunSec = 
   (runs ?? []).forEach((run, i) => {
     const r = results?.[i] ?? { status: null, out: '', timedOut: false };
     for (const f of run.files) if (!all.includes(f)) all.push(f);
-    if (r.timedOut) {
+    // AUD-B2-3: a rerun stopped by the watchdog or for too much output proves nothing, as one stopped at the budget.
+    if (r.timedOut || r.stalled || r.overflow) {
       red.push(...run.files);
       stopped.push(...run.files);
       return;
@@ -475,6 +485,7 @@ module.exports = {
   filePlan,
   passedFiles,
   fileOutcome,
+  runGreen,
   filesText,
   changedByTrack,
   fileFlakyLine,

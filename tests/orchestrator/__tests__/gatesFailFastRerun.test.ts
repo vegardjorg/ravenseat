@@ -156,6 +156,11 @@ describe('a fail-fast red full run: file rerun, then the skipped commands (FAILF
     expect(Object.keys(row.durations as object)).toEqual(expect.arrayContaining(['node redteam.js', 'node last.js']));
     // The file rerun's seconds, under the command it reran.
     expect(Object.keys(row.rerun_durations as object)).toEqual(['vitest run']);
+    // AUD-B2-3 (10a, 10c): the run that waited in the evidence lock's line and watched its window leaves no empty line
+    // folder and no watch beat behind.
+    expect(fs.existsSync(path.join(p.data, 'gate-evidence.json.lock', 'waiting'))).toBe(false);
+    const acks = path.join(p.data, 'gate-evidence.d', 'acks');
+    expect(fs.existsSync(acks) ? fs.readdirSync(acks).filter((n) => n.endsWith('.beat')) : []).toEqual([]);
   }, 120_000);
 
   it('A2: a file rerun still red: the red stands and the skipped commands never start', () => {

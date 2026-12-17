@@ -286,9 +286,14 @@ function readStoreText(file) {
  * (EVIDENCE-LOCK-1). An empty store when nothing can be read (missing evidence is the safe direction).
  */
 function readStore(file) {
-  const store = parseStore(readRaw(file));
+  // AUD-B2-3 (claim 1): the run folder first, the compacted file second, and a run entry whose id is already in the
+  // compacted file is dropped. Compaction (writeLocked) writes the file, then clears the folder, without a reader lock: in
+  // the other order a reader between those two steps saw [S, e, S], and latest() took the old S over the newer e.
   const dir = readRunDir(file);
-  return Object.keys(dir.sealed).length ? { version: 1, entries: [...store.entries, ...sealedEntries(dir)] } : store;
+  const store = parseStore(readRaw(file));
+  if (!Object.keys(dir.sealed).length) return store;
+  const ids = new Set(store.entries.map((x) => x.id).filter((id) => id != null));
+  return { version: 1, entries: [...store.entries, ...sealedEntries(dir).filter((x) => x.id == null || !ids.has(x.id))] };
 }
 
 /**
@@ -1106,6 +1111,14 @@ function closeWindow(win, { handOver = false } = {}) {
       FB.writeJson(path.join(windowsDir(win.file), `${win.id}${HANDED_OVER}`), w);
     }
     fs.rmSync(f, { force: true });
+    // AUD-B2-3 (claim 10c): this window's watch beat goes with it, and the acks folder when nothing else is in it (rmdir
+    // of a folder that is not empty fails, so another window's beat or ack stays).
+    fs.rmSync(beatFile(win.file, win.id), { force: true });
+    try {
+      fs.rmdirSync(path.join(runDir(win.file), ACKS_NAME));
+    } catch {
+      // error-ignored: not empty, or not there
+    }
   } catch {
     // error-ignored: a window left behind is not live once its pid is gone
   }
