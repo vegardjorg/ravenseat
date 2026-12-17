@@ -297,7 +297,10 @@ function roundRefText(track) {
     // CTX-START-1: without owned files the code paths the mission and the read-first list name are navigation candidates
     // only (never ownership); the map then says so.
     const CP0 = require('./lib/contextPack.js');
-    const missionText = [task?.mission, ...(task?.reads ?? [])].filter((s) => typeof s === 'string').join('\n');
+    // AUD-B1-2 (12a): a long mission is stored as a path (<dataFolder>/mission/<id>.md); read the file it names.
+    const MP = require('./lib/missionPath.js');
+    const body = CP0.missionBody(task?.mission, (m) => MP.readMissionText(m, { roots: [WT, MAIN], dataFolder: dataFolder() }));
+    const missionText = [body, ...(task?.reads ?? [])].filter((s) => typeof s === 'string').join('\n');
     const { owned, navOnly } = task
       ? CP0.ownedOrCandidates(ownedFiles, missionText, (p) => fs.existsSync(path.join(WT, p)))
       : { owned: ownedFiles, navOnly: false };

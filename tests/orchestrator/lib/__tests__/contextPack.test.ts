@@ -220,6 +220,72 @@ const ONE_FILE_BEFORE: string[] = [
   'Map   map',
 ];
 
+// AUD-B1-2: start points the pack missed (outside audit 12a-12d, 12g).
+describe('AUD-B1-2 missed start points', () => {
+  it('12a: reads a mission stored as a path, keeps inline text as it is', () => {
+    const read = (m: string) => (m === 'scripts/.queue/mission/X-1.md' ? 'Fix `alphaHandler0` in src/alpha.js' : null);
+    expect(CP.missionBody('scripts/.queue/mission/X-1.md', read)).toBe('Fix `alphaHandler0` in src/alpha.js');
+    expect(CP.missionBody('a short inline mission', read)).toBe('a short inline mission');
+    expect(CP.missionBody('line one\nline two', () => 'never')).toBe('line one\nline two');
+    expect(CP.missionBody(undefined, read)).toBeNull();
+  });
+
+  it('12b: checks the Moved references of every owned file, not only the first, in a long block', () => {
+    const text: Record<string, string> = {};
+    const names = ['alpha', 'bravo', 'charlie'];
+    for (const n of names) {
+      text[`src/${n}.js`] = [0, 1, 2].map((i) => `export function ${n}Handler${i}(input, options) {}`).join('\n');
+      text[`src/use-${n}.js`] = `import { x } from './${n}.js';\nconst r = ${n}Handler0(1, {});\n`;
+      text[`tests/${n}.test.ts`] = `import { y } from '../src/${n}.js';\nit('${n}Handler0 works', () => {});\n`;
+    }
+    const read = (p: string) => text[p] ?? null;
+    const owned = names.map((n) => `src/${n}.js`);
+    const facts = CP.buildPack({ track: 'T', owned, read, files: Object.keys(text), grep: () => Object.keys(text), log: () => '' }).facts;
+    const mission = names.map((n) => `src/${n}.js:9 ${n}Handler2`).join('\n');
+    const lines: string[] = CP.readyStartBlock({ facts, read, mission, runFiles: 'run {files}', packPath: 'map' });
+    const moved = lines.filter((l) => l.startsWith('Moved'));
+    expect(moved).toContain('Moved src/alpha.js:9 alphaHandler2 -> :3');
+    expect(moved).toContain('Moved src/bravo.js:9 bravoHandler2 -> :3');
+  });
+
+  it('12c: a default-only module still gets its Test and Run lines', () => {
+    const text: Record<string, string> = {
+      'scripts/tool.mjs': 'export default function main() {}\n',
+      'scripts/tool.test.ts': "import main from './tool.mjs';\nit('tool runs', () => {});\n",
+    };
+    const read = (p: string) => text[p] ?? null;
+    const facts = CP.buildPack({ track: 'T', owned: ['scripts/tool.mjs'], read, files: Object.keys(text), grep: () => Object.keys(text), log: () => '' }).facts;
+    const lines: string[] = CP.readyStartBlock({ facts, read, mission: '', runFiles: 'run {files}', packPath: 'map' });
+    expect(lines).toContain('Test  scripts/tool.test.ts:2  tool runs');
+    expect(lines).toContain('Run   run scripts/tool.test.ts');
+  });
+
+  it('12d: a quoted findings path with spaces is read whole', () => {
+    const seen: string[] = [];
+    const read = (p: string) => {
+      seen.push(p);
+      return p === 'C:/Users/A B/scratch/findings.md' ? 'src/a.js:3 alpha' : null;
+    };
+    const text = CP.roundRefText('The findings to fix: "C:/Users/A B/scratch/findings.md"\n', read);
+    expect(seen).toEqual(['C:/Users/A B/scratch/findings.md']);
+    expect(text).toContain('src/a.js:3 alpha');
+    CP.roundRefText('The findings to fix: C:/plain/f.md.\n', (p: string) => (seen.push(p), null));
+    expect(seen[1]).toBe('C:/plain/f.md');
+  });
+
+  it('12g: a multi-line export list gives its names, and a .js import finds the .ts source', () => {
+    expect(CP.exportNames('const a = 1;\nexport {\n  a,\n  b as c, // note\n};')).toEqual([
+      { name: 'a', line: 1 },
+      { name: 'c', line: 4 },
+    ]);
+    const files = new Set(['src/z.ts', 'src/y.mts', 'src/w.tsx']);
+    const exists = (p: string) => files.has(p);
+    expect(CP.resolveSpec('src/a.ts', './z.js', exists)).toEqual(['src/z.ts']);
+    expect(CP.resolveSpec('src/a.ts', './y.mjs', exists)).toEqual(['src/y.mts']);
+    expect(CP.resolveSpec('src/a.ts', './w.js', exists)).toEqual(['src/w.tsx']);
+  });
+});
+
 describe('writeContextPack on this repo', () => {
   it('writes context-pack.md in the track folder and records the time', async () => {
     const root = path.resolve(__dirname, '..', '..', '..', '..');
