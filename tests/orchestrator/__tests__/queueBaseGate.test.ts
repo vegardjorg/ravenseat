@@ -24,6 +24,7 @@ import { copyRepo } from './fixtures/gitTemplate';
 import { seedQueue } from './helpers/seedQueue';
 import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
+import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -1258,5 +1259,119 @@ describe('BASE-SLOT: the base check runs in a gate queue slot', { concurrent: tr
     expect(current.fix_task).not.toBe('A-BASE1');
     // V2 (review P1-5): it follows A-BASE1, so it keeps the normal start limits (one pass per red base).
     expect(p.find(current.fix_task)).toMatchObject({ status: 'waiting', value: 10, base_fix_follows: 'A-BASE1' });
+  });
+});
+
+// AUD-B6-4 (plans/audit-bolk6/verify-B.md 2.4, 2.5, 2.7): the solo merge's staged fast-forward retry, the pre-gate hook's
+// range and the base record after a reused tip run.
+describe('AUD-B6-4: staged fast-forward retry, pre-gate range, reused tip base', { concurrent: true, timeout: 240_000 }, () => {
+  const CF = createRequire(import.meta.url)(path.join(ROOT, 'scripts', 'orchestrator', 'lib', 'changelogFrag.js'));
+  const cli = (f: string) => JSON.stringify(pathToFileURL(path.join(ROOT, 'scripts', 'orchestrator', 'cli', ...f.split('/'))).href);
+
+  /** A project with CHANGELOG.md on develop and track A (with its changelog fragment), and A's staged merge commit. */
+  const staged = (opts: { extra?: string } = {}) => {
+    const p = project({ gates: { quick: [CHECK] } });
+    fs.writeFileSync(path.join(p.repo, 'CHANGELOG.md'), '# Changelog\n\n## Unreleased\n\n## 1.0.0\n\n### Added\n- The first release\n');
+    p.g(['add', '--', 'CHANGELOG.md']);
+    p.g(['commit', '-q', '-m', 'changelog']);
+    p.track('A', { 'lib/b.js': 'exports.b = 1;\n', 'changelog.d/A.md': 'Added: Merges show a summary page\n' });
+    // The staged merge as merge-track makes it: git's merge, then the fragment folded into CHANGELOG.md, amended.
+    const stage = path.join(p.folder, 'stage');
+    p.g(['worktree', 'add', '-q', '--detach', stage, 'develop']);
+    p.g(['merge', '--no-ff', '--no-edit', 'queue/A'], stage);
+    const frag = fs.readFileSync(path.join(stage, 'changelog.d', 'A.md'), 'utf8');
+    const log = fs.readFileSync(path.join(stage, 'CHANGELOG.md'), 'utf8');
+    const folded = CF.fold(log, CF.curate(CF.parseFragment(frag).entries).entries);
+    fs.writeFileSync(path.join(stage, 'CHANGELOG.md'), folded + (opts.extra ?? ''));
+    p.g(['rm', '-q', '--', 'changelog.d/A.md'], stage);
+    p.g(['add', '--', 'CHANGELOG.md'], stage);
+    p.g(['commit', '-q', '--amend', '--no-edit'], stage);
+    return { p, sha: p.g(['rev-parse', 'HEAD'], stage), before: p.tip(), tip: p.g(['rev-parse', 'queue/A']) };
+  };
+
+  /** retryStagedFastForward for A, with one green quick evidence row (trusted, this setup) on `sha`. */
+  const retry = async (p: ReturnType<typeof project>, sha: string, tip: string) => {
+    const script = [
+      `const M = await import(${cli('merge/mergeChecks.mjs')});`,
+      `const C = await import(${cli('context.mjs')});`,
+      "const fs = await import('node:fs'); const path = await import('node:path');",
+      "const GE = C.require('./lib/gateEvidence.js');",
+      'const [sha, tip] = process.argv.slice(2);',
+      "const row = { writer: 'orchestrator', track: 'A', kind: 'quick', ok: true, sha, setup_hash: GE.setupHash(C.CONFIG.gates) };",
+      "fs.writeFileSync(path.join(C.FOLDER, 'gate-evidence.json'), JSON.stringify({ version: 1, entries: [row] }));",
+      "console.log('RESULT ' + JSON.stringify(M.retryStagedFastForward({ id: 'A', tip })));",
+      '',
+    ].join('\n');
+    const file = path.join(p.folder, 'retry.mjs');
+    fs.writeFileSync(file, script);
+    const r = await spawnAsync(process.execPath, [file, sha, tip], { cwd: p.repo, env: p.env });
+    const line = r.stdout.split('\n').find((l) => l.startsWith('RESULT '));
+    expect(line, r.stdout + r.stderr).toBeTruthy();
+    return JSON.parse(String(line).slice(7)) as { landed: boolean; sha?: string; why?: string | null };
+  };
+
+  it('2.4: a staged merge commit with the folded changelog lands; one with other content does not', async () => {
+    const bad = staged({ extra: '- a line nobody folded\n' });
+    const refused = await retry(bad.p, bad.sha, bad.tip);
+    expect(refused.landed).toBe(false);
+    expect(refused.why).toContain('does not hold git\'s own merge');
+    expect(bad.p.tip()).toBe(bad.before);
+    const good = staged();
+    const landed = await retry(good.p, good.sha, good.tip);
+    expect(landed).toEqual({ landed: true, sha: good.sha });
+    expect(good.p.tip()).toBe(good.sha);
+  });
+
+  it('2.4: with HEAD on another branch the retry gives the reason and does not fast-forward', async () => {
+    const s = staged();
+    s.p.g(['switch', '-q', '-c', 'other']);
+    const r = await retry(s.p, s.sha, s.tip);
+    expect(r.landed).toBe(false);
+    expect(r.why).toContain('the main checkout is on other, not develop');
+    expect(s.p.tip()).toBe(s.before);
+    expect(s.p.g(['rev-parse', 'other'])).toBe(s.before);
+  });
+
+  it('2.5: the pre-gate hook gets a non-empty base..sha range (the track tip, not the base itself)', async () => {
+    const p = project({ gates: { quick: [CHECK] }, baseGate: { enabled: false }, merge: { hooks: { preGate: ['node', 'hook.js'] } } });
+    const seen = path.join(p.folder, 'pre-gate.json');
+    const runner = path.join(p.folder, 'runner-hook.mjs');
+    fs.writeFileSync(
+      runner,
+      [
+        `import base from ${JSON.stringify(pathToFileURL(path.join(p.folder, 'runner.mjs')).href)};`,
+        "import fs from 'node:fs';",
+        'export default (x) => {',
+        `  if (x.step === 'pre-gate') { fs.writeFileSync(${JSON.stringify(seen)}, JSON.stringify(x.payload)); return { code: 0, out: 'hook ok' }; }`,
+        '  return base(x);',
+        '};',
+        '',
+      ].join('\n'),
+    );
+    p.env.QUEUE_MERGE_RUNNING = runner;
+    p.track('A', { 'lib/b.js': 'exports.b = 1;\n' });
+    const before = p.tip();
+    const tip = p.g(['rev-parse', 'queue/A']);
+    const m = await p.run('merge', 'A', '--without-fill');
+    expect(m.code, m.out + m.error).toBe(0);
+    const payload = JSON.parse(fs.readFileSync(seen, 'utf8'));
+    expect(payload.merge_commit).toBeNull();
+    expect(payload.sha).toBe(tip);
+    expect(payload.merge_range).toBe(`develop..${tip}`);
+    expect(Number(p.g(['rev-list', '--count', `${before}..${payload.sha}`]))).toBeGreaterThan(0);
+  });
+
+  it('2.7: after REUSED TIP EVIDENCE the base is recorded unverified (not completed), never left unknown', async () => {
+    const p = project({ gates: { quick: [CHECK] } });
+    p.track('A', { 'lib/b.js': 'exports.b = 1;\n' });
+    p.env.TEST_REUSE_LINE = 'REUSED TIP EVIDENCE';
+    p.env.TEST_REUSE = 'same';
+    const m = await p.run('merge', 'A', '--without-fill');
+    expect(m.code, m.out + m.error).toBe(0);
+    expect(p.stepsRun()).not.toContain('gates');
+    expect(m.out).toContain('BASE UNVERIFIED');
+    expect(m.out).not.toContain('is not checked yet');
+    expect(p.health().current).toMatchObject({ tip: p.tip(), status: 'unverified', not_completed: true });
+    expect(p.find('A')?.status).toBe('done');
   });
 });
