@@ -297,13 +297,13 @@ const ROWS = Object.freeze([
       changes: 'Back to the default: the main session passes overrides and writes the control files without a question. The queue\'s agents stay denied, and GitHub writes (gh, --post) and an owner-mode push still ask.',
     }),
   // GRANT-DIALOG-OPT-1 (owner 16.12, FR-94: a chat yes to a protected-file grant was asked again in a dialog). Friction:
-  // on (the default, today's behaviour) costs one dialog per protected-file grant; the dialog names this key. Off lets
+  // on (the default until SEC-EASE-1; off since owner 17.12) costs one dialog per protected-file grant; the dialog names this key. Off lets
   // such a grant pass on the owner's chat line like any other owner call, so it weakens a guard and asks to turn off.
   // Category push (as approvals.ownerLine), since the guards group is at its cap of 25 rows (settingsRegistry.test.ts).
   row('approvals.protectedGrantDialog', 'push', 'choice', 'Dialog on protected-file grants',
-    'on (default): a --by owner grant of a protected file (edit --add-files, --files or --json, add --file) asks in ' +
-    'Claude Code\'s dialog even when --owner-said quotes your latest chat line, and the dialog names this setting. off: ' +
-    'such a grant passes on your chat line like any other owner call. add --file (its task file is read at run time), ' +
+    'off (default, owner 17.12): a --by owner grant of a protected file (edit --add-files, --files or --json, add --file, ' +
+    'resolve of a file-grant question) passes on your chat line like any other owner call. on: such a grant asks in ' +
+    'Claude Code\'s dialog even when --owner-said quotes your latest chat line, and the dialog names this setting. add --file (its task file is read at run time), ' +
     'a folder, a glob, a path that is not plain, a file list known only at run time, a bulk decide, an ask-<n> line ' +
     'and the critical steps (push, deploy, migration) still ask.', {
       level: 'advanced',

@@ -483,14 +483,20 @@ describe('the weakening rows from the design', () => {
     ['mode', 'lite'],
     ['cloud.collect', 'auto'],
     ['tracks.autoMerge', true],
-    // cicd-RV48 (GRANT-DIALOG-OPT-1 gap L2): turning the protected-grant dialog off is itself a guard change (--i-understand).
-    ['approvals.protectedGrantDialog', 'off'],
   ];
 
   it.each(WEAKER)('%s = %j weakens', (key, value) => {
     const r = ROWS.find((x) => x.key === key);
     expect(r, key).toBeTruthy();
     expect(r?.weakens?.(value, standardOf(r as Row)), key).toBe(true);
+  });
+
+  // SEC-EASE-1 (owner 17.12): off is the shipped default now, so off is no weakening; on to off still weakens.
+  it('approvals.protectedGrantDialog: off is the default, and off from on still weakens', () => {
+    const r = ROWS.find((x) => x.key === 'approvals.protectedGrantDialog');
+    expect(standardOf(r as Row)).toBe('off');
+    expect(r?.weakens?.('off', 'off')).toBe(false);
+    expect(r?.weakens?.('off', 'on')).toBe(true);
   });
 
   it('a stronger or equal value never weakens', () => {

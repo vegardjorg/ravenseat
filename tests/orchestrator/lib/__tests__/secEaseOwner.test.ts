@@ -18,8 +18,17 @@ const SV = require('../../../../plugin/scripts/orchestrator/lib/settingsView.js'
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const REG = require('../../../../plugin/scripts/orchestrator/lib/settingsRegistry.js');
 
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const QC = require('../../../../plugin/scripts/orchestrator/lib/queueConfig.js');
+
 const R = 'raven' + 'seat';
 const WORK = { ask: false, queueWork: true, boardPort: 2000, ownerSpend: () => true };
+/** The options hook-push-guard.mjs passes from the shipped configuration (k.approvals). */
+const SHIPPED = {
+  ownerLineMode: QC.STANDARD.approvals.ownerLine,
+  protectedGrantDialog: QC.STANDARD.approvals.protectedGrantDialog,
+  ownerAssent: QC.STANDARD.approvals.assent,
+};
 
 /** Runs the guard and returns its finding and the owner line notes it queued. */
 function run(command: string, o: Record<string, unknown>) {
@@ -65,7 +74,12 @@ describe('acceptance 2: a protected-file grant on the owner line', () => {
   const grant = `${R} edit Q-1 --add-files plugin/hooks/hooks.json --by owner --owner-said "${LINE}"`;
   const o = { ...WORK, ownerLine: () => LINE };
 
-  // The shipped default itself lives in lib/queueConfig.js (approvals.protectedGrantDialog), which this task does not own.
+  it('the shipped defaults: approvals.protectedGrantDialog off and approvals.ownerLine log', () => {
+    expect(QC.STANDARD.approvals.protectedGrantDialog).toBe('off');
+    expect(QC.STANDARD.approvals.ownerLine).toBe('log');
+    expect(AA.overrideFinding(grant, { ...o, ...SHIPPED })).toBeNull();
+  });
+
   it('approvals.protectedGrantDialog off raises no dialog', () => {
     expect(AA.overrideFinding(grant, { ...o, protectedGrantDialog: 'off' })).toBeNull();
   });
@@ -74,6 +88,27 @@ describe('acceptance 2: a protected-file grant on the owner line', () => {
     const f = AA.overrideFinding(grant, { ...o, protectedGrantDialog: 'on' });
     expect(f?.decision).toBe('ask');
     expect(f?.reason).toContain(AA.GRANT_DIALOG_NOTE);
+  });
+
+  // Owner 17.12 (phone): this exact shape raised a dialog although the owner had answered in chat.
+  describe('resolve <ID>-FILES --choice 1 --by owner --owner-said ... --reading ... (a file-grant question)', () => {
+    const PROTECTED = ['queue.config.json', 'plugin/hooks/hooks.json'];
+    const questionOf = (id: string) =>
+      id.toUpperCase() === 'SEC-EASE-1-FILES' ? { text: 'Grant the files?', actions: { 1: { addFiles: ['queue.config.json'] } } } : null;
+    const call = `${R} resolve SEC-EASE-1-FILES --choice 1 --by owner --owner-said "As recommend" --reading "SEC-EASE-1-FILES: choice 1 because 'As recommend'"`;
+    const opts = { ...WORK, ownerLine: () => 'As recommend', protectedPaths: PROTECTED, questionOf };
+
+    // permissions.queueWork on (as on the owner's machine): the allow rule covers resolve, so no finding from the guard
+    // means the hook lets it run (allow); the 17.12 dialog was the guard's own ask (rule override-by-owner).
+    it('with the shipped defaults the hook does not ask (no finding: the allow rule runs it), with at most one note line', () => {
+      const { f, notes } = run(call, { ...opts, ...SHIPPED });
+      expect(f).toBeNull();
+      expect(notes.length).toBeLessThanOrEqual(1);
+    });
+
+    it('approvals.protectedGrantDialog on brings the dialog back (the 17.12 ask)', () => {
+      expect(AA.overrideFinding(call, { ...opts, ...SHIPPED, protectedGrantDialog: 'on' })).toMatchObject({ decision: 'ask', rule: 'override-by-owner' });
+    });
   });
 });
 
