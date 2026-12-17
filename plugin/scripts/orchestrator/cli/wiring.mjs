@@ -195,9 +195,10 @@ function apply(id, itemIds) {
     console.log(`DRY RUN: would apply ${plan.applied.join(', ')} on ${BASE} in ${files.join(', ')} and commit with the orchestrator trailer.`);
     return;
   }
-  for (const [file, f] of plan.files) fs.writeFileSync(path.join(GIT_ROOT, file), f.after);
   const message = require('./lib/commitSign.js').withTrailers(WA.commitMessage(id, plan.applied), CONFIG);
   try {
+    // AUD-B6-6: the writes are inside the try, so a failed write puts every file back as well.
+    for (const [file, f] of plan.files) fs.writeFileSync(path.join(GIT_ROOT, file), f.after);
     gitOrThrow(['commit', '-q', '-m', message, '--', ...files]);
   } catch (e) {
     for (const [file, f] of plan.files) fs.writeFileSync(path.join(GIT_ROOT, file), f.before);

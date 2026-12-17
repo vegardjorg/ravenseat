@@ -267,9 +267,23 @@ describe('the state file and its lock', () => {
     const now = Date.now();
     expect(AU.takeLock(d, { now })).toBe(true);
     expect(AU.takeLock(d, { now })).toBe(false);
-    expect(AU.takeLock(d, { now: now + 120_000 })).toBe(true);
+    expect(AU.takeLock(d, { now: now + AU.LOCK_STALE_MS + 1_000 })).toBe(true);
     AU.releaseLock(d);
     expect(AU.takeLock(d, { now })).toBe(true);
+    AU.releaseLock(d);
+  });
+
+  it('AUD-B6-6: the lock is not stale while a 120 s pulse child may still run', () => {
+    expect(AU.CHILD_MAX_MS).toBeGreaterThanOrEqual(120_000);
+    expect(AU.LOCK_STALE_MS).toBeGreaterThan(AU.CHILD_MAX_MS);
+    // cli/autonomy.mjs reads this export for its status line (one value, no second copy at 60 s).
+    expect(AU.LOCK_STALE_MS).toBe(180_000);
+    const d = temp();
+    const now = Date.now();
+    expect(AU.takeLock(d, { now })).toBe(true);
+    // A holder whose child runs its full 120 s (and a little more) still holds the lock.
+    expect(AU.takeLock(d, { now: now + 120_000 + 5_000 })).toBe(false);
+    expect(AU.takeLock(d, { now: now + AU.LOCK_STALE_MS + 1_000 })).toBe(true);
     AU.releaseLock(d);
   });
 
@@ -286,7 +300,7 @@ describe('the state file and its lock', () => {
     AU.releaseLock(d);
     expect(fs.existsSync(file)).toBe(true);
     // A stale takeover leaves no side file behind, and its own release removes the lock.
-    expect(AU.takeLock(d, { now: now + 120_000 })).toBe(true);
+    expect(AU.takeLock(d, { now: now + AU.LOCK_STALE_MS + 1_000 })).toBe(true);
     expect(fs.readdirSync(d)).toEqual(['auto-transitions.lock']);
     AU.releaseLock(d);
     expect(fs.readdirSync(d)).toEqual([]);
@@ -331,6 +345,22 @@ describe('attemptOnce: the key is in the state before the start, once', () => {
     let started = false;
     expect(() => AU.attemptOnce([], AU.entryFor(act, { now: 1 }), () => { started = true; return {}; }, () => { throw new Error('disk'); })).toThrow('disk');
     expect(started).toBe(false);
+  });
+
+  it('AUD-B6-6: with reread, an entry another step wrote during start() is kept in the second write', () => {
+    let disk: object[] = [];
+    const other = { idempotency_key: 'defer:T-2:x', status: 'started' };
+    const r = AU.attemptOnce([], AU.entryFor(act, { now: 1 }), () => {
+      disk = [...disk, other];
+      return { run: 'r-1' };
+    }, (s: object[]) => {
+      disk = s;
+    }, () => disk);
+    expect(disk).toEqual(r.entries);
+    expect(disk).toEqual([other, expect.objectContaining({ idempotency_key: act.key, run: 'r-1' })]);
+    // Without reread the in-memory state wins (the old order), and a reread that does not parse falls back to it.
+    const plain = AU.attemptOnce([], AU.entryFor(act, { now: 1 }), () => ({}), () => {}, () => null);
+    expect(plain.entries).toHaveLength(1);
   });
 });
 
