@@ -31,6 +31,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - Background runs on Windows no longer open console windows from their child processes: every detached start passes the hidden-window setting on, and the last unhidden calls hide their window.
 - An owner call that reuses an owner line already spent on a protected grant no longer opens a permission dialog; it is refused with the next step to take (one batched `decide --apply-recommended` for question answers, a new owner line for a file grant).
 - `merge --allow-guard` and `--allow-unreviewed` with the owner's fresh chat line in --owner-said now run without a permission dialog, once per line; a missing or used line is refused with a pointer to ask the owner in chat.
+- Doctor's unused MCP server and plugin line now reads whole recent sessions (head and tail of very long ones) and judges by main sessions, so servers in use are no longer called unused.
 
 ### Added
 - A read-only Safety options page on the board lists every guard setting, also the hidden ones, with what it guards, its value now, its default and the command that changes it; Settings links to it.

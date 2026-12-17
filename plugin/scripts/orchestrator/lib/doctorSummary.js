@@ -248,15 +248,46 @@ function unusedContextRows(facts, { cli = 'ravenseat' } = {}) {
   ];
 }
 
+const MB = 1024 * 1024;
+
+/**
+ * A transcript's text within `budget` bytes: the whole file when it fits, else its first and last half budget joined
+ * by a newline (the head holds the start context, the tail the latest use; a line cut at either edge fails to parse
+ * and is skipped by contextUsage). Null when the file cannot be read or the budget is 0.
+ */
+function readWithin(fs, file, budget) {
+  const max = Math.floor(Number(budget) || 0);
+  if (max <= 0) return null;
+  let fd;
+  try {
+    fd = fs.openSync(file, 'r');
+    const size = fs.fstatSync(fd).size;
+    const read = (len, pos) => {
+      const buf = Buffer.alloc(len);
+      return buf.subarray(0, fs.readSync(fd, buf, 0, len, pos)).toString('utf8');
+    };
+    if (size <= max) return read(size, 0);
+    const head = Math.ceil(max / 2);
+    const tail = max - head;
+    return `${read(head, 0)}\n${tail > 0 ? read(tail, size - tail) : ''}`;
+  } catch {
+    return null; // error-ignored: an unreadable transcript is skipped
+  } finally {
+    if (fd != null) fs.closeSync(fd);
+  }
+}
+
 /**
  * The facts unusedContextRows needs, read only: the settings (user ~/.claude/settings.json, then the project's
  * .claude/settings.json and .claude/settings.local.json, later wins for enabledPlugins; mcpServers from .mcp.json and
- * ~/.claude.json, top level and this project's entry) and the usage in the newest `maxFiles` transcripts (their first
- * `bytes` each). A missing or broken file counts as empty. Paths can be given (tests); the defaults are Claude Code's.
- * @param {{ root: string, claudeDir?: string, userConfigFile?: string, transcriptsDir?: string, maxFiles?: number, bytes?: number }} o
+ * ~/.claude.json, top level and this project's entry) and the usage in the newest `maxFiles` main session transcripts
+ * and their subagents (each whole up to `bytes`, a larger one its head and tail; all together at most `totalBytes`).
+ * `sessions` counts main session transcripts only. A missing or broken file counts as empty. Paths can be given
+ * (tests); the defaults are Claude Code's.
+ * @param {{ root: string, claudeDir?: string, userConfigFile?: string, transcriptsDir?: string, maxFiles?: number, bytes?: number, totalBytes?: number }} o
  * @returns {{ settings: object, used: string[], sizes: Record<string, number>, sessions: number }}
  */
-function readContextFacts({ root, claudeDir, userConfigFile, transcriptsDir, maxFiles = 12, bytes = 1024 * 1024 } = {}) {
+function readContextFacts({ root, claudeDir, userConfigFile, transcriptsDir, maxFiles = 12, bytes = 8 * MB, totalBytes = 48 * MB } = {}) {
   const fs = require('fs');
   const path = require('path');
   const readJson = (p) => {
@@ -303,24 +334,26 @@ function readContextFacts({ root, claudeDir, userConfigFile, transcriptsDir, max
       return -Infinity; // error-ignored: a file that went away sorts last
     }
   };
-  const newest = files.map((t) => ({ ...t, ms: mtime(t.file) })).sort((a, b) => b.ms - a.ms).slice(0, maxFiles);
+  // Only main session transcripts pick the newest sessions and count as sessions; a busy session writes many subagent
+  // files, which would push older sessions out. The subagents of the picked sessions still count as use, after the
+  // main files, within the same total budget.
+  const newest = files
+    .filter((t) => t.main !== false)
+    .map((t) => ({ ...t, ms: mtime(t.file) }))
+    .sort((a, b) => b.ms - a.ms)
+    .slice(0, maxFiles);
+  const picked = new Set(newest.map((t) => t.session));
+  const subs = files.filter((t) => t.main === false && picked.has(t.session));
   const used = new Set();
   const sizes = {};
   const sessions = new Set();
-  for (const t of newest) {
-    let text = null;
-    let fd;
-    try {
-      fd = fs.openSync(t.file, 'r');
-      const buf = Buffer.alloc(bytes);
-      text = buf.subarray(0, fs.readSync(fd, buf, 0, bytes, 0)).toString('utf8');
-    } catch {
-      text = null; // error-ignored: an unreadable transcript is skipped
-    } finally {
-      if (fd != null) fs.closeSync(fd);
-    }
+  let left = Math.max(0, Number(totalBytes) || 0);
+  for (const t of [...newest, ...subs]) {
+    if (left <= 0) break;
+    const text = readWithin(fs, t.file, Math.min(bytes, left));
     if (text == null) continue;
-    sessions.add(t.session);
+    left -= Buffer.byteLength(text);
+    if (t.main !== false) sessions.add(t.session);
     const u = contextUsage(text);
     for (const n of u.used) used.add(n);
     for (const [n, c] of Object.entries(u.sizes)) sizes[n] = Math.max(sizes[n] ?? 0, c);
