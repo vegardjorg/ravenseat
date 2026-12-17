@@ -32,6 +32,7 @@ import {
   fullLine,
   gateContext,
   globToRegex,
+  graphRun,
   heavySplit,
   HUB_SHARE,
   hubLine,
@@ -1431,6 +1432,38 @@ describe('the scan cache (TC-CACHE-1)', () => {
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  // PERF-SMALL-1: a clean `--gate --list` read and parsed the whole cache to print 3 lines (5.2 s measured 17.12).
+  it('no changed file: the same pick, and the cache is never found, read, written or pruned', () => {
+    const files = repo();
+    const calls = [];
+    const io = {
+      file: () => (calls.push('file'), '/fake/cache.json'),
+      load: () => (calls.push('load'), scanCache(null, 'salt')),
+      save: () => calls.push('save'),
+      prune: () => calls.push('prune'),
+    };
+    for (const gate of [true, false]) {
+      calls.length = 0;
+      const before = () => {
+        calls.push('before');
+        return new Map();
+      };
+      const r = graphRun({ changed: [], files, before, gate, io });
+      expect(calls).toEqual([]);
+      expect(r.scanCounts).toBeNull();
+      // the pick the run made before the early exit: selectTests with the cache over the same empty change
+      const cached = pick([], files, { maxShare: gate ? 1 : undefined, gate, cache: scanCache(null, 'salt') });
+      same(r.pick, cached);
+      expect(r.pick.reason).toBe(cached.reason);
+      expect(r.pick.total).toBe(cached.total);
+    }
+    // a change still uses the cache, once each
+    calls.length = 0;
+    const r = graphRun({ changed: [{ path: `${O}/lib/util.js`, status: 'M' }], files, gate: true, io });
+    expect(calls).toEqual(['file', 'load', 'save', 'prune']);
+    expect(r.scanCounts?.misses).toBeGreaterThan(0);
   });
 });
 
