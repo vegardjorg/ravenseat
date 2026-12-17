@@ -26,7 +26,7 @@ import {
   attemptRows, dailyUsageFor, findGone, findTranscript, findWithoutAgent, loadSlotsLine, logStart, makeTrackBlocks, markStarted, measureLoad, readTimeLog,
   missionMark, reserveAttempt, runningAttempt, scratchpadFor, scratchpadHint, syncAttempts, takenForMigr, trackReport, trackRoots,
 } from './tracks.mjs';
-import { askedLine, triageReason, triageState, writeTriageSteps } from './triage.mjs';
+import { askedLine, recordCodeVerdicts, triageReason, triageState, writeTriageSteps } from './triage.mjs';
 import { detectPushes, logEvent, logLoad, logQueueSession } from './events.mjs';
 import { roundHintLines } from './events.mjs';
 import { registerQuietly } from './reviewItem.mjs';
@@ -559,6 +559,7 @@ export async function cmdFill() {
     for (const r of queue.tasks.filter((x) => x.status === 'running')) syncAttempts(r, attemptLog);
     const out = [];
     const triage = triageState(queue, { uncommitted });
+    for (const l of recordCodeVerdicts(queue, triage)) console.log(l);
     if (ids.length) {
       const can = L.selectNext(queue, Date.now(), { uncommitted, load, skip: triage.skip }).map((v) => v.id);
       for (const id of ids) {
