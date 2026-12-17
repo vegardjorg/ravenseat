@@ -12,7 +12,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, describe, expect, it, vi } from 'vitest';
 
 const LB = require('../../../../plugin/scripts/orchestrator/lib/store/logBackend.js');
 const { createMemory } = require('../../../../plugin/scripts/orchestrator/lib/store/memoryBackend.js');
@@ -119,6 +119,39 @@ describe('the sidecar index', () => {
     expect(LB.byId(file, LB.AGENT_STARTS, 'old')).toBeNull();
     expect(LB.byId(file, LB.AGENT_STARTS, 'new')?.wave).toBe('w');
   });
+
+  it('a sidecar saved for an empty log is not trusted: the log rotated and refilled is seeded again (AUD-B4-2)', () => {
+    const file = path.join(tmpFolder(), 'times.jsonl');
+    let seeds = 0;
+    const SEEDED = { ...COUNT, name: 'seeded', seed: () => (seeds++, { rows: 1000, lastN: null }) };
+    fs.writeFileSync(file, '');
+    expect(LB.indexOf(file, SEEDED).rows).toBe(1000);
+    // Rotated (the archive now holds what the seed reads) and two rows written before any other indexOf.
+    fs.writeFileSync(file, '{"n":1}\n{"n":2}\n');
+    LB.indexOf(file, SEEDED);
+    expect(seeds).toBe(2);
+  });
+
+  it('prunes once per day of log, not per row; still across the year change (AUD-B4-2)', () => {
+    const file = path.join(tmpFolder(), 'times.jsonl');
+    const t0 = Date.UTC(2026, 11, 23, 12);
+    let text = `${JSON.stringify({ time: new Date(t0).toISOString(), event: 'start', agent_id: 'old', wave: 'w' })}\n`;
+    // 300 agents started one minute apart, on one day.
+    for (let i = 0; i < 300; i++) text += `${JSON.stringify({ time: new Date(t0 + 3_600_000 + i * 60_000).toISOString(), event: 'start', agent_id: `a${i}`, wave: 'w' })}\n`;
+    fs.writeFileSync(file, text);
+    const spy = vi.spyOn(Date, 'parse');
+    try {
+      LB.indexOf(file, LB.AGENT_STARTS);
+      expect(spy.mock.calls.length).toBeLessThan(301 * 4); // was about one parse per kept agent per row (about 45000)
+    } finally {
+      spy.mockRestore();
+    }
+    // 1 January, past the keep window of the December rows: the first row of the new day prunes them.
+    LB.append(file, { time: '2027-01-01T00:30:00.000Z', event: 'start', agent_id: 'jan', wave: 'w' });
+    expect(LB.byId(file, LB.AGENT_STARTS, 'old')).toBeNull();
+    expect(LB.byId(file, LB.AGENT_STARTS, 'jan')?.wave).toBe('w');
+    expect(Object.keys(LB.indexOf(file, LB.AGENT_STARTS).starts)).toEqual(['jan']);
+  });
 });
 
 describe('the usage index (LOG-USAGE-IDX-1)', () => {
@@ -178,6 +211,21 @@ describe('the usage index (LOG-USAGE-IDX-1)', () => {
     LB.append(file, row('old', t0));
     LB.append(file, row('new', t0 + LB.USAGE_KEEP_MS + 60_000));
     expect(Object.keys(LB.indexOf(file, LB.USAGE).agents)).toEqual(['new']);
+  });
+
+  it('prunes once per day of log, not per row (AUD-B4-2)', () => {
+    const file = path.join(tmpFolder(), 'times.jsonl');
+    const t0 = Date.UTC(2026, 11, 31, 1);
+    let text = '';
+    for (let i = 0; i < 300; i++) text += `${JSON.stringify({ time: new Date(t0 + i * 60_000).toISOString(), event: 'done', agent_id: `a${i}`, tokens: { input: 10 } })}\n`;
+    fs.writeFileSync(file, text);
+    const spy = vi.spyOn(Date, 'parse');
+    try {
+      expect(Object.keys(LB.indexOf(file, LB.USAGE).agents).length).toBe(300);
+      expect(spy.mock.calls.length).toBeLessThan(300 * 6); // was about one parse per kept agent per row (about 45000)
+    } finally {
+      spy.mockRestore();
+    }
   });
 });
 

@@ -140,7 +140,7 @@ function archives(log) {
   return out.sort((a, b) => a.month.localeCompare(b.month) || a.n - b.n);
 }
 
-/** 'YYYY-MM' of the first row's `time` in the log (its first FIRST_ROW_BYTES), or null when it has none. Never throws. */
+/** 'YYYY-MM' of the first row's `time` (else its `at`) in the log (its first FIRST_ROW_BYTES), or null when it has none. Never throws. */
 function firstRowMonth(log) {
   let fd;
   try {
@@ -149,7 +149,9 @@ function firstRowMonth(log) {
     const n = fs.readSync(fd, buf, 0, FIRST_ROW_BYTES, 0);
     const text = buf.subarray(0, n).toString('utf8');
     const end = text.indexOf('\n');
-    const m = /"time"\s*:\s*"(\d{4}-\d{2})-\d{2}T/.exec(end < 0 ? text : text.slice(0, end));
+    const first = end < 0 ? text : text.slice(0, end);
+    // "time" (the time log, findings) or else "at" (changelog-archive.jsonl rows), so the catch-up works for both.
+    const m = /"time"\s*:\s*"(\d{4}-\d{2})-\d{2}T/.exec(first) ?? /"at"\s*:\s*"(\d{4}-\d{2})-\d{2}T/.exec(first);
     return m ? m[1] : null;
   } catch {
     return null;

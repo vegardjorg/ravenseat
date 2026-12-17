@@ -1,0 +1,1 @@
+Fixed: cancelling a task that has folded parts now puts the parts back in the queue, as setting it cancelled does; order-only queue changes keep their detail in the changelog archive, and the changelog archive moves to its month file after a missed rotation.

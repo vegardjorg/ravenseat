@@ -9,7 +9,8 @@
 // COMPACT FORM: a change whose `before` and `after` are both arrays is written as { ...the rest, added, removed }: the
 // items of `after` that `before` does not hold, and the items of `before` that `after` does not hold (compared as JSON
 // text, counted, so a repeated item is kept as often as it moved). Every added and removed item is kept; what the delta
-// drops is only the unchanged items, which the entries before it hold. Every other change (text, numbers, an array that
+// drops is only the unchanged items, which the entries before it hold. An order-only change (same items, new order, as
+// focus.order) has no delta, so it is written whole. Every other change (text, numbers, an array that
 // was null) is written as it is.
 //
 // MONTHS: rows are appended through lib/store/logBackend.js append with rotate 'monthly' (lib/timeLogArchive.js): the
@@ -51,7 +52,11 @@ function missingFrom(a, b) {
 function compactChange(change) {
   if (!change || typeof change !== 'object' || !Array.isArray(change.before) || !Array.isArray(change.after)) return change;
   const { before, after, ...rest } = change;
-  return { ...rest, added: missingFrom(after, before), removed: missingFrom(before, after) };
+  const added = missingFrom(after, before);
+  const removed = missingFrom(before, after);
+  // Only the order changed (focus.order): the delta would be empty, so the change is kept whole.
+  if (!added.length && !removed.length && JSON.stringify(before) !== JSON.stringify(after)) return change;
+  return { ...rest, added, removed };
 }
 
 /** One changelog entry with its changes in the compact form; the entry itself is never changed. */

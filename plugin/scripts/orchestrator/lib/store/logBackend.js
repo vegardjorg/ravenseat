@@ -154,6 +154,8 @@ function indexOf(file, spec, { fs: f = nodeFs } = {}) {
     saved &&
     saved.version === VERSION &&
     Number.isInteger(saved.size) &&
+    // A state for an empty log has an empty head, which every file matches: it would survive a rotation (AUD-B4-2).
+    saved.size > 0 &&
     Number.isInteger(saved.headLen) &&
     saved.size <= size &&
     saved.headLen <= size &&
@@ -192,6 +194,19 @@ function byId(file, spec, key, o) {
 const F_ID = /^F-([1-9][0-9]*)$/;
 /** How long an agent's start row is kept in the starts index (the old scan read the last week too). */
 const START_KEEP_MS = 8 * 86_400_000;
+const DAY_MS = 86_400_000;
+
+/**
+ * Moves state.newest to `time` (ms t) when it is newer; true when that crosses into a later UTC day. The indexes prune
+ * their old entries only then: once per day of log, not once per row (a cold rebuild parsed every entry on every row).
+ */
+function advanceNewest(state, time, t) {
+  if (!Number.isFinite(t)) return false;
+  const prev = state.newest ? Date.parse(state.newest) : NaN;
+  if (state.newest && !(t > prev)) return false;
+  state.newest = time;
+  return !(Math.floor(t / DAY_MS) <= Math.floor(prev / DAY_MS));
+}
 
 /** The rows of the archives of `file` (lib/timeLogArchive.js), oldest first; `sinceMs` skips archives that ended before. */
 function archiveRows(file, sinceMs = null) {
@@ -233,9 +248,9 @@ const AGENT_STARTS = {
     if (!r || r.event !== 'start' || !r.agent_id || !r.wave) return state;
     const t = Date.parse(r.time ?? '');
     state.starts[r.agent_id] = { wave: r.wave, track: r.track ?? null, time: r.time ?? null };
-    if (Number.isFinite(t) && (!state.newest || t > Date.parse(state.newest))) {
-      state.newest = r.time;
-      // Drop what is older than the keep window, measured from the newest row (the clock of the log, not of the reader).
+    if (advanceNewest(state, r.time, t)) {
+      // Drop what is older than the keep window, measured from the newest row (the clock of the log, not of the reader),
+      // once a day of log (advanceNewest).
       for (const [k, v] of Object.entries(state.starts)) if (Date.parse(v.time ?? '') < t - START_KEEP_MS) delete state.starts[k];
     }
     return state;
@@ -272,8 +287,7 @@ const USAGE = {
     entry.rows.push(slim);
     const t = Date.parse(r.time ?? '');
     if (Number.isFinite(t) && (!entry.last || t > Date.parse(entry.last))) entry.last = r.time;
-    if (Number.isFinite(t) && (!state.newest || t > Date.parse(state.newest))) {
-      state.newest = r.time;
+    if (advanceNewest(state, r.time, t)) {
       for (const [k, v] of Object.entries(state.agents)) if (!(Date.parse(v.last ?? '') >= t - USAGE_KEEP_MS)) delete state.agents[k];
     }
     return state;
