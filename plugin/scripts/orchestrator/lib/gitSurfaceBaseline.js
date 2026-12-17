@@ -25,8 +25,8 @@
 // remove this file outside a gate run (the guards deny the commands that name it, see lib/gateEvidence.js tamperReason
 // and lib/writeGuard.js). What exists at the first ensure is trusted.
 //
-// The setting: config().gitSurface. "stop" (the default) is all of the above; "warn" says the same things on stderr and
-// stops nothing; "off" compares nothing. Read here, in mode(), so that every check follows it. `ravenseat surface`, `ravenseat surface
+// The setting: config().gitSurface. "stop" is all of the above; "warn" says the same things on stderr and stops nothing,
+// except a git hook or config written during a run (SEC-EASE-3B, WATCHED_FILE below); "off" compares nothing. Read here, in mode(), so that every check follows it. `ravenseat surface`, `ravenseat surface
 // accept` and ravenseat doctor still report the real state in any mode. The evidence store's own check (lib/gateEvidence.js) is
 // not part of this setting. queue.config.json is a protected path for a track; a run of track code that weakens the
 // setting directly in the file is named by watch.
@@ -74,7 +74,17 @@ const DOCS = 'docs/queue.md, "Git hooks and config"';
  */
 const KNOWN_DEFAULTS = [{ key: 'diff.astextplain.textconv', scopes: ['system'], value: 'astextplain', shown: 'astextplain' }];
 
-const fileOf = (folder) => (folder ? path.join(folder, FILE_NAME) : null);
+const fileOf = (folder, name = FILE_NAME) => (folder ? path.join(folder, name) : null);
+
+// SEC-EASE-3B (owner 17.12 on SEC-EASE-3, "keep both strict via follow-ups"): gitSurface "warn" stops nothing, but one
+// case stays red: a git hook or git config written DURING a run of the code under test (a gate, a track's own run). That
+// is the planted hook that runs at the next push. watch records the names such a run changed (hooks and config keys,
+// never a value) in <dataFolder>/git-surface-watched.json, and stopDetail (push-check, receive, merge, sync, undo) stops
+// on a difference from the baseline that the record names, in "warn" too. A difference that no run made (the owner's
+// husky, a global alias) stays a warning. `ravenseat surface accept --by owner` clears the record; so does a check that
+// finds none of the recorded differences any more (removed). A record that does not parse reads as the whole surface
+// (fail closed until accept). Limit: same OS user, as for the baseline file (header).
+const WATCHED_FILE = 'git-surface-watched.json';
 
 /** The mode a config asks for; anything else is "stop" (ravenseat doctor names a wrong value). Pure. */
 const modeOf = (k) => (MODES.includes(k?.gitSurface) ? k.gitSurface : 'stop');
@@ -99,18 +109,98 @@ function modeInFile() {
 }
 
 /** The baseline file's text, or null when it is missing or there is no folder. */
-function readText(folder) {
+function readText(folder, name = FILE_NAME) {
   try {
-    return fs.readFileSync(fileOf(folder), 'utf8');
+    return fs.readFileSync(fileOf(folder, name), 'utf8');
   } catch {
     return null;
   }
 }
 
 /** Writes through a temporary file and a rename, so a reader sees the old text or the new one. */
-function writeText(folder, text) {
+function writeText(folder, text, name = FILE_NAME) {
   fs.mkdirSync(folder, { recursive: true });
-  require('./store/fileBackend.js').writeText(fileOf(folder), text, { mkdir: false });
+  require('./store/fileBackend.js').writeText(fileOf(folder, name), text, { mkdir: false });
+}
+
+/**
+ * SEC-EASE-3B: the names a run changed between two surfaces (as GX.readSurface gives them): hooks and config keys,
+ * sorted, never a value. `whole` when the hooks folder moved or could no longer be found, or the config could no longer
+ * be read: then every difference counts as made by the run. Pure.
+ * @returns {{ hooks: string[], config: string[], whole: boolean }}
+ */
+function changedNames(before, after) {
+  const out = { hooks: [], config: [], whole: false };
+  if (before?.hooksDir && before.hooks && after) {
+    if (!after.hooks || after.hooksDir !== before.hooksDir) out.whole = true;
+    else out.hooks = GX.differingKeys(before.hooks, after.hooks);
+  }
+  if (before?.config && after) {
+    if (!after.config) out.whole = true;
+    else out.config = GX.differingKeys(before.config, after.config);
+  }
+  return out;
+}
+
+/** The differences (differences()) a watched record names: a hook by its name, a config key by its key; all when whole. Pure. */
+function watchedHits(watched, list) {
+  if (!watched || !Array.isArray(list)) return [];
+  const has = (names, n) => Array.isArray(names) && names.includes(n);
+  return list.filter(
+    (d) =>
+      watched.whole === true ||
+      (/^hook (added|changed|removed)$/.test(d?.kind) && has(watched.hooks, d.name)) ||
+      (/^git config /.test(d?.kind) && has(watched.config, d.name)),
+  );
+}
+
+/** The watched record, null when there is none; one that does not parse reads as the whole surface (fail closed). */
+function readWatched(folder) {
+  const text = readText(folder, WATCHED_FILE);
+  if (text == null) return null;
+  try {
+    const w = JSON.parse(text);
+    if (w && w.v === 1 && Array.isArray(w.hooks) && Array.isArray(w.config)) return { ...w, whole: w.whole === true };
+  } catch {
+    // fall through: unreadable
+  }
+  return { v: 1, hooks: [], config: [], whole: true, unreadable: true };
+}
+
+/** Adds what a run changed (changedNames) to the record, each name once. Never throws: the run's own red still stands. */
+function recordWatched(folder, names) {
+  try {
+    if (!names || (!names.whole && !names.hooks?.length && !names.config?.length)) return;
+    const prev = readWatched(folder) ?? { hooks: [], config: [], whole: false };
+    const join = (a, b) => [...new Set([...(a ?? []), ...(b ?? [])])].sort();
+    const next = {
+      v: 1,
+      at: new Date().toISOString(),
+      hooks: join(prev.hooks, names.hooks),
+      config: join(prev.config, names.config),
+      whole: Boolean(prev.whole || names.whole),
+    };
+    writeText(folder, `${JSON.stringify(next, null, 2)}\n`, WATCHED_FILE);
+  } catch {
+    // error-ignored: the run that saw the change is already red; only the later check loses its memory of it
+  }
+}
+
+/** The names in `before` that `now` no longer has (null when none): what a run took out of the record. Pure. */
+function lostWatched(before, now) {
+  if (!before) return null;
+  const missing = (a, b) => (a ?? []).filter((n) => !(b ?? []).includes(n));
+  const lost = { hooks: missing(before.hooks, now?.hooks), config: missing(before.config, now?.config), whole: Boolean(before.whole && !now?.whole) };
+  return lost.whole || lost.hooks.length || lost.config.length ? lost : null;
+}
+
+/** Removes the watched record (accept, or nothing it names differs any more). Never throws. */
+function clearWatched(folder) {
+  try {
+    if (folder) fs.rmSync(fileOf(folder, WATCHED_FILE), { force: true });
+  } catch {
+    // error-ignored: a record left behind keeps the check red, the safe side; the next accept tries again
+  }
 }
 
 /**
@@ -222,6 +312,7 @@ function accept(folder, cwd, by) {
   try {
     const baseline = { v: 1, ...now, accepted_at: new Date().toISOString(), by };
     writeText(folder, `${JSON.stringify(baseline, null, 2)}\n`);
+    clearWatched(folder); // SEC-EASE-3B: what a run changed is accepted with the rest
     return { ok: true, baseline };
   } catch (e) {
     return { ok: false, error: `could not write ${fileOf(folder)}: ${e?.message ?? e}` };
@@ -311,21 +402,34 @@ const isDriftOnly = (reason) => String(reason ?? '').startsWith(DRIFT_PREFIX);
  * Combines (1) the comparison during the run, (2) the baseline file itself: a change is undone (the old text written
  * back, or the file removed when there was none) and named, (3) the drift check, unless `drift: false` (a track's own run:
  * an owner's new hook must not make every track red), (4) the setting weakened in the file during the run.
- * Mode "warn": (1) and (2) go to stderr and the reason is null. Mode "off": nothing is read. @returns the reason text, or
- * null. Names only.
+ * Mode "warn": (2) goes to stderr; (1) stays the reason (SEC-EASE-3B), and in any mode its names go to the watched
+ * record so push-check and receive stay red on it until accepted or removed. Mode "off": nothing is read. @returns the reason text, or
+ * null. Names only. `modeNow` (mode) and `surfaceOf` (GX.readSurface) are for the unit tests (no git, no config).
  */
-function watch(folder, cwd) {
-  const startMode = mode();
+function watch(folder, cwd, { modeNow = mode, surfaceOf = GX.readSurface } = {}) {
+  const startMode = modeNow();
   if (startMode === 'off') return { finish: () => null };
-  const before = GX.readSurface(cwd);
+  const before = surfaceOf(cwd);
   const textBefore = readText(folder);
+  const watchedBefore = readWatched(folder);
   return {
     finish({ drift = true } = {}) {
       const parts = [];
+      // SEC-EASE-3B: a run that removes names from the watched record gets them written back (a union, so another run's
+      // own record in the meantime is kept); the later checks then still stop on them.
+      const lost = lostWatched(watchedBefore, readWatched(folder));
+      if (lost) {
+        recordWatched(folder, lost);
+        console.error('WARNING: the record of git hooks or config changed during earlier runs lost names during this run; they were written back.');
+      }
       if (startMode === 'stop' && modeInFile() !== 'stop') parts.push('git hooks or config: the gitSurface setting was weakened during the run');
-      const after = GX.readSurface(cwd);
+      const after = surfaceOf(cwd);
       const during = GX.surfaceChanges(before, after);
-      if (during.length) parts.push(`git hooks or config changed during the run (${during.join('; ')})`);
+      const duringPart = during.length ? `git hooks or config changed during the run (${during.join('; ')})` : null;
+      if (duringPart) {
+        parts.push(duringPart);
+        recordWatched(folder, changedNames(before, after)); // SEC-EASE-3B: the later checks stay red on it
+      }
       if (readText(folder) !== textBefore) {
         let back = 'the old text was written back';
         try {
@@ -337,8 +441,9 @@ function watch(folder, cwd) {
         parts.push(`the accepted baseline file changed during the run; ${back}`);
       }
       if (startMode === 'warn') {
-        for (const part of parts) console.error(`WARNING (gitSurface is warn, nothing stopped): ${part}.`);
-        return null;
+        // SEC-EASE-3B: a hook or config written during the run stays red under warn; the rest is a warning.
+        for (const part of parts) if (part !== duringPart) console.error(`WARNING (gitSurface is warn, nothing stopped): ${part}.`);
+        return duringPart ? `${duringPart}; gitSurface "warn" does not cover a change made during a run` : null;
       }
       if (drift) {
         // A run in the main checkout: the read just above is the main checkout's surface now (no git command and no
@@ -487,12 +592,32 @@ function driftDetail(folder, cwd, { write = true } = {}) {
 
 /**
  * What a check that may stop acts on: driftDetail in mode "stop"; in "warn" a short note on stderr and null; in "off" null.
+ * `detailOf` is driftDetail and `modeNow` is mode; the unit tests pass their own (no git, no config).
  */
-function stopDetail(folder, cwd, { ravenseat = 'ravenseat' } = {}) {
-  const m = mode();
+function stopDetail(folder, cwd, { ravenseat = 'ravenseat', detailOf = driftDetail, modeNow = mode } = {}) {
+  const m = modeNow();
   if (m === 'off') return null;
-  const detail = driftDetail(folder, cwd);
-  if (!detail || m === 'stop') return detail;
+  const detail = detailOf(folder, cwd);
+  if (m === 'stop') {
+    if (!detail) clearWatched(folder); // nothing differs: a record of a run's change has nothing left to name
+    return detail;
+  }
+  // SEC-EASE-3B: in "warn" a difference a run made (the watched record) still stops; the record goes once none is left.
+  const watched = readWatched(folder);
+  if (watched) {
+    const hits = detail ? watchedHits(watched, detail.differences) : [];
+    const whole = Boolean(detail && watched.whole);
+    if (hits.length || whole) {
+      const names = whole && !hits.length ? detail.changes : [...new Set(hits.map((d) => d.name))];
+      return {
+        ...detail,
+        reason: `${detail.reason}; made during a run (${names.join(', ')}), which gitSurface "warn" does not cover`,
+        watched: names,
+      };
+    }
+    clearWatched(folder);
+  }
+  if (!detail) return null;
   console.error(`WARNING (gitSurface is warn, nothing stopped): ${detail.reason}. ${ravenseat} surface shows each difference.`);
   return null;
 }
@@ -512,17 +637,21 @@ function nextSteps({ ravenseat, again }) {
  * normal, why the stop, the next step. No queue words: it must read the same in lite mode. Pure.
  * @param {{ changes: string[], hint?: string|null, ravenseat: string, again?: string|null, afterRun?: boolean }} o
  */
-function driftMessage({ changes, hint = null, ravenseat, again = null, afterRun = false }) {
+function driftMessage({ changes, hint = null, ravenseat, again = null, afterRun = false, watched = null }) {
   const what = "this repository's git hooks or git settings are not the ones accepted earlier.";
+  const duringRun = Array.isArray(watched) && watched.length > 0;
   return [
     afterRun ? `This check counts as failed: ${what}` : `Stopped before running anything: ${what}`,
     `  What differs: ${changes.join('; ')}`,
+    ...(duringRun
+      ? [`  Made during a run of the code under test: ${watched.join(', ')}. gitSurface "warn" does not cover a change made during a run.`]
+      : []),
     ...(hint ? [`  Hint: this ${hint}. It is only a hint; nothing is accepted because of it.`] : []),
     'This is normal after installing a hook tool (husky, lefthook) or changing your git config.',
     'Why it stops: hooks and these settings run code at the next git command, with your credentials, and automated work',
     'in this repository could have put them there. Only you can tell which it is.',
     ...nextSteps({ ravenseat, again }),
-    'Too much friction for this repository? Set "gitSurface": "warn" (or "off") in queue.config.json.',
+    ...(duringRun ? [] : ['Too much friction for this repository? Set "gitSurface": "warn" (or "off") in queue.config.json.']),
     `${afterRun ? '' : 'Nothing changed. '}More in ${DOCS}.`,
   ].join('\n');
 }
@@ -569,5 +698,12 @@ module.exports = {
   driftDetail,
   stopDetail,
   driftMessage,
+  WATCHED_FILE,
+  changedNames,
+  watchedHits,
+  readWatched,
+  recordWatched,
+  lostWatched,
+  clearWatched,
   tamperedMessage,
 };

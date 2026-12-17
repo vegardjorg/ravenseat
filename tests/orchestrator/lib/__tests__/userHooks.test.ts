@@ -464,3 +464,50 @@ describe('.ravenseat/ is a protected path (acceptance 5)', () => {
     expect(r.violations.map((v: any) => v.path)).toContain('.ravenseat/hooks/x.mjs');
   });
 });
+
+describe('cicd-RV86: review rests of HOOKS-2', () => {
+  const missing = ['node', '.ravenseat/hooks/missing.mjs'];
+  const cfgOf = (required: boolean) => ({ baseBranch: 'main', hooks: { 'before.merge': [{ cmd: missing, required }] } });
+
+  it.each([
+    [true, 'stops'],
+    [false, 'warns'],
+  ])('a refused script (missing file) with required %s %s, as "refused:"', (required) => {
+    const root = project();
+    const folder = tempDir();
+    let ran = 0;
+    const r = LC.runSync('before.merge', { task: { id: 'A-1' } }, { cfg: cfgOf(required), root, folder, run: () => (ran++, ok('{}')()) });
+    expect(ran).toBe(0);
+    expect(r.runs).toEqual([]);
+    if (required) {
+      expect(r.stop).toMatch(/did not answer \(refused: .*required is true\)/);
+      expect(r.warnings).toEqual([]);
+    } else {
+      expect(r.stop).toBeNull();
+      expect(r.warnings[0]).toMatch(/did not answer on before\.merge \(refused: .*required is false, so it goes on\)/);
+    }
+    expect(readLog(folder)[0].result).toBe('refused');
+  });
+
+  it('taskAdded: a failing edit gives one warning and still shows the note; hook_notes keeps the last 20', () => {
+    const root = project();
+    const folder = tempDir();
+    const cfg = { baseBranch: 'main', hooks: { 'task.added': [entry] } };
+    const t = { id: 'A-1', title: 'x', class: 'K', owned_files: [] };
+    const failed = LC.taskAdded([t], { cfg, root, folder, run: ok('{"note":"hello"}'), edit: () => { throw new Error('locked'); } });
+    expect(failed).toContain('WARNING could not store the hook note on A-1; it is only shown here.');
+    expect(failed.some((l: string) => l.startsWith('Hook note on A-1 from x.mjs: "hello"'))).toBe(true);
+    const queue = { tasks: [{ id: 'A-1', hook_notes: Array.from({ length: 20 }, (_, i) => ({ hook: 'old', note: `"${i}"`, at: 'x' })) }] };
+    LC.taskAdded([t], { cfg, root, folder, run: ok('{"note":"new"}'), edit: (fn: (q: object) => unknown) => fn(queue) });
+    expect(queue.tasks[0].hook_notes).toHaveLength(20);
+    expect(queue.tasks[0].hook_notes[0].note).toBe('"1"');
+    expect(queue.tasks[0].hook_notes[19].note).toBe('"new"');
+  });
+
+  it('pins the exported names: SYNC_EVENTS, HOOK_STOP_MARK and CREATED_MARK', () => {
+    expect(LC.SYNC_EVENTS).toEqual(['worktree.created', 'task.added', 'before.merge']);
+    expect(Object.isFrozen(LC.SYNC_EVENTS)).toBe(true);
+    expect(LC.HOOK_STOP_MARK).toBe('USER HOOK:');
+    expect(LC.CREATED_MARK).toBe('ravenseat-worktree-created');
+  });
+});

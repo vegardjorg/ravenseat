@@ -68,6 +68,9 @@
 // line that offers /clear (a plugin cannot run /clear; the owner types it). SessionStart(clear) then injects the same
 // resume text as after a compaction, only inside the window (the last push under 1 h ago, or an offer not used yet);
 // the binding, the snapshot and the owner's last lines come from the session that pushed.
+// CLEAR-WINDOW-2: the hooks.json filter is `git *`, so `git -C <path> push` and other option forms reach the push parser
+// (clearWindow.isBasePush); the offer is a systemMessage the owner sees; a clear of the bound orchestrator re-binds
+// orchestrator.json to the fresh session; the clear gets its own text and the git state taken now.
 //
 // Fails OPEN: any internal error gives no output and exit 0.
 // =============================================================
@@ -208,7 +211,7 @@ async function main() {
   const input = HK.read(RAW);
   const sessionId = input.session ?? null;
   // CLEAR-WINDOW-1: after a shell call, the clear window offer when it pushed the base branch. Nothing else runs here.
-  if (input.event === 'PostToolUse') return afterPush(input, HK);
+  if (input.event === 'PostToolUse') return afterPush(input);
   KV = require('./lib/contextGuard.js');
   if (input.event === 'PreCompact') {
     // The fixed focus for the summary, for every session (always on: compact.focus is retired since SETTINGS-CUT-A2).
@@ -236,7 +239,7 @@ async function main() {
   // cwd and transcripts folder does (clearResume); the window is used once.
   const clear = input.source === 'clear';
   if (!clear && input.source !== 'compact') return;
-  const cursor = readJson(CURSOR);
+  let cursor = readJson(CURSOR);
   let resume = null;
   if (clear) {
     if (input.agent?.id || process.env.RAVENSEAT_TASK_ID) return;
@@ -261,8 +264,20 @@ async function main() {
   TL = require('./lib/timeLogRows.js');
   // A subagent track has the orchestrator's session_id plus its own agent id: never bound (V3, P0-6).
   const bound = clear ? resume.bound : KV.afterCompactBound({ cursor, sessionId, agentId: input.agent?.id ?? null });
-  // The session the cursor holds: after a clear the one that pushed, else this one.
-  const boundSession = clear ? resume.session : sessionId;
+  // CLEAR-WINDOW-2 (H3): a clear of the bound orchestrator re-binds the cursor to the fresh session at once, so it is the
+  // orchestrator now and not only after the next pulse. A failed write leaves the old binding (the next pulse takes over).
+  let rebound = false;
+  if (clear) {
+    ({ cursor, rebound } = KV.applyClearRebind({
+      cursor,
+      bound,
+      from: resume.session,
+      to: sessionId,
+      write: (c) => require('./lib/store/fileBackend.js').writeText(CURSOR, JSON.stringify(c, null, 2) + '\n', { mkdir: false }),
+    }));
+  }
+  // The session the cursor holds: after a clear the fresh one once re-bound (else the one that pushed), else this one.
+  const boundSession = clear && !rebound ? resume.session : sessionId;
   const from = clear ? { ...input, session: resume.session, transcript: resume.transcript } : input;
   // One compaction row for every main session (a clear is no compaction). Fail open: the log is for measurement only.
   if (!clear) {
@@ -346,7 +361,9 @@ async function main() {
     owner: ownerRestore(from),
     away: awayRule(),
     // V3 (P0-5): inside the capped text, before the queue view, so Claude Code's 10,000-character limit never cuts them.
-    restore: orchestratorRestore(from),
+    // CLEAR-WINDOW-2 (M2): after a clear the state now, not the pushing session's older PreCompact snapshot.
+    restore: clear ? clearRestore(input) : orchestratorRestore(from),
+    clear,
   });
   process.stdout.write(JSON.stringify(HK.context('SessionStart', text)));
   // TOKEN-17: the reminder counts as given only when it fitted; then the next unchanged turn in hook-context.mjs, which
@@ -367,27 +384,31 @@ async function main() {
  * in review, end the push output with the one line that offers /clear. Only an offer: the owner types /clear. A subagent
  * (a track never pushes) and every other shell call return at once. Fails open.
  */
-function afterPush(input, HK) {
+function afterPush(input) {
   try {
     if (input.agent?.id) return;
     const command = input.tool?.input?.command;
     if (typeof command !== 'string' || !/\bpush\b/.test(command)) return;
-    const CW = require('./lib/clearWindow.js');
-    if (!CW.isBasePush({ command, output: CW.outputText(input.tool?.response), base: K.baseBranch })) return;
     let bytes = null;
     try {
       bytes = input.transcript ? fs.statSync(input.transcript).size : null;
     } catch {
       bytes = null; // error-ignored: no size, no offer
     }
-    const line = CW.offerClear({ transcriptBytes: bytes, ...CW.workCounts(readJson(QUEUE_FILE)) });
-    CW.recordPush(QUEUE_FOLDER, {
+    // CLEAR-WINDOW-2: every push form (git -C <path> push too; the hooks.json filter is `git *`) is decided here, and
+    // the offer goes to the owner as a systemMessage as well as to the model.
+    const answer = require('./lib/contextGuard.js').afterPushClearWindow({
+      command,
+      output: input.tool?.response,
+      base: K.baseBranch,
       session: input.session ?? null,
       transcript: input.transcript ?? null,
       cwd: input.cwd ?? null,
-      offered: Boolean(line),
+      bytes,
+      queue: readJson(QUEUE_FILE),
+      folder: QUEUE_FOLDER,
     });
-    if (line) process.stdout.write(JSON.stringify(HK.context('PostToolUse', line)));
+    if (answer) process.stdout.write(JSON.stringify(answer));
   } catch {
     // error-ignored: an offer only, the hook fails open
   }
@@ -410,6 +431,22 @@ function orchestratorRestore(input) {
   try {
     const CR = require('./lib/compactRestore.js');
     return [CR.SHELL_GIT_BLOCK, CR.readSnapshot(QUEUE_FOLDER, input.session)].filter(Boolean).join('\n\n');
+  } catch {
+    return '';
+  }
+}
+
+/**
+ * CLEAR-WINDOW-2 (M2) for the bound orchestrator after /clear: the shell and git bullets and the git state and active
+ * runs taken now (the PreCompact snapshot is from before the push). '' on any error.
+ */
+function clearRestore(input) {
+  try {
+    const CR = require('./lib/compactRestore.js');
+    const facts = CR.gitFacts(process.env.QUEUE_GIT ?? input.cwd ?? MAIN_TREE);
+    const lines = CR.snapshotLines({ ...facts, runs: CR.activeRuns(QUEUE_FOLDER), at: new Date().toISOString() });
+    lines[0] = String(lines[0]).replace('Snapshot before the compaction', 'State at the clear');
+    return [CR.SHELL_GIT_BLOCK, lines.join('\n')].join('\n\n');
   } catch {
     return '';
   }

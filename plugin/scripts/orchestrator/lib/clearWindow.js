@@ -93,7 +93,11 @@ function isBasePush({ command, output, base = 'main' } = {}) {
   return new RegExp(`->\\s+${escape(base)}(?=\\s|$)`, 'm').test(output);
 }
 
-/** Two paths the same after resolving (case-insensitive on Windows); false when either is missing. Pure. */
+/**
+ * Two paths the same after resolving (case-insensitive on Windows); false when either is missing. Pure. Not
+ * lib/projectRoot.js samePath on purpose: that one reads the disk (realpath) and treats two missing inputs as equal,
+ * while clearResume must stay pure and must give no resume when a cwd is unknown.
+ */
 function samePath(a, b) {
   if (typeof a !== 'string' || typeof b !== 'string' || !a || !b) return false;
   const n = (p) => {
