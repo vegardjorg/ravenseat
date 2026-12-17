@@ -11,6 +11,10 @@
 // execFileSync is not in scope: it throws on 128, so the test goes red. Pure text scan: no process, no git.
 //
 // Run: node --test tests/guards/gitProbeCwd.test.mjs
+// Red first (GATE-26 criterion 4, command and result line of both runs):
+//   red, with the ORIGINAL probe still in mergeTipLock.test.ts: `node --test tests/guards/gitProbeCwd.test.mjs`
+//     -> `ℹ tests 3` `ℹ pass 2` `ℹ fail 1` (the scan test names mergeTipLock.test.ts:91)
+//   green, after b3ea06a44: `node --test tests/guards/gitProbeCwd.test.mjs` -> `ℹ tests 3` `ℹ pass 3` `ℹ fail 0`
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
