@@ -133,16 +133,28 @@ const spent = (step) => {
 // code in the same process can set it), so the default is always the full hook.
 const AS_LIBRARY = globalThis.RAVENSEAT_HOOK_LIBRARY === true;
 let loadError = null;
-let assess, readEnvironment, isGuardedAgent, isTrackAgent, config, dataFolder, HK;
+let config, dataFolder, HK;
 try {
   if (!AS_LIBRARY && !require('./lib/projectRoot.js').queueActive()) process.exit(0);
-  ({ assess, readEnvironment, isGuardedAgent, isTrackAgent } = require('./lib/pushGuard.js'));
   ({ config, dataFolder } = require('./lib/queueConfig.js'));
   // The hook payload in the core's names and the hook answers (lib/clients/claude/hookInput.js).
   HK = require('./lib/clients/index.js').clientFor().hooks;
 } catch (e) {
   loadError = e;
 }
+
+/**
+ * PUSHGUARD-LAZY-1: lib/pushGuard.js (the shell reading and the rules, with lib/shellCommands.js) loads on first use, so
+ * a call with no command (Monitor) never loads it. Every shell line still reaches it: decideShell asks it whether the
+ * agent is guarded before any rule. A load error throws where it is used, inside the stdin handler's try, so failSafe
+ * gives the same answer as for a load error above (a forced push, a branch delete or --mirror denied).
+ */
+let pushGuardModule = null;
+const PG = () => (pushGuardModule ??= require('./lib/pushGuard.js'));
+const assess = (...a) => PG().assess(...a);
+const readEnvironment = (...a) => PG().readEnvironment(...a);
+const isGuardedAgent = (...a) => PG().isGuardedAgent(...a);
+const isTrackAgent = (...a) => PG().isTrackAgent(...a);
 
 // HOOK-MERGE-1 (GUARD-INVENTORY 4.3): the DIALOG-1 shape check (hook-prompt-shape.mjs) and OWNER-FIRST / OWNER-ACK
 // (hook-owner-first.mjs) run here, in this process, for every call this hook sees, instead of one node start each.
@@ -709,6 +721,10 @@ function shellContext() {
     k: null, // config() when not given
     guardedTypes: () => require('./lib/trackGuard.js').queueAgentTypes(),
     git,
+    // PUSHGUARD-LAZY-1: marks a step as cut off when the run's budget is already spent (spent above), as git does.
+    budgetDue: (step) => {
+      if (budgetLeft() <= 0) spent(step);
+    },
     dataFolder: () => dataFolder(),
     scriptsDir: path.dirname(fileURLToPath(import.meta.url)),
     configFile: (root) => require('./lib/queueConfig.js').configFile(root),
@@ -740,8 +756,10 @@ export function decideShell(p, ctx = {}) {
   const k = c.k ?? config();
   // agent_type exists only when the hook fires in a subagent (tracks, reviewers and helpers get the network guard).
   const agentType = typeof p.agent.type === 'string' ? p.agent.type : null;
-  // The guarded types are read once (config + queue.json), and only in a subagent.
-  const guardedTypes = agentType ? c.guardedTypes() : new Set();
+  // The guarded types are read once (config + queue.json), and only in a subagent that is not a track: a track type is
+  // guarded before the set is looked at (lib/pushGuard.js isGuardedAgent), and assess reads the set only through
+  // isGuardedAgent, so a track's every call skips the queue.json read (PUSHGUARD-LAZY-1) with the same answer.
+  const guardedTypes = agentType && !isTrackAgent(agentType) ? c.guardedTypes() : new Set();
   // Every subagent is guarded unless agentGuard excepts its type (owner decision B3, lib/agentGuard.js). agent_id is
   // only sent inside a subagent: a main session started with --agent has an agent_type and no agent_id.
   // queueRules: agentGuard.queueRules (lib/agentGuard.js queueRulesOn), read by lib/pushGuard.js assess.
@@ -899,16 +917,35 @@ export function decideShell(p, ctx = {}) {
 
   // The git calls only when the command can be a push or a migration push.
   // Also for a queue agent's `ravenseat add`, which only a track's own branch may run (lib/pushGuard.js agentAddReason).
-  const branch = gitContext || (guarded && /\badd\b/.test(command)) ? c.git(cwd, ['rev-parse', '--abbrev-ref', 'HEAD']) : null;
-  const top = gitContext ? c.git(cwd, ['rev-parse', '--show-toplevel']) : null;
-  const environment = gitContext ? c.readEnvironment([top, top && mainTree(top), k.root], k.migrations?.environmentFile) : null;
+  // PUSHGUARD-LAZY-1: and only when a rule reads them. assess gets the branch and the environment file as getters (each
+  // asked once, the same value as before), so `git status`, which no rule asks the branch of, spawns no git at all,
+  // while a push, a migration push or a track's add reads them exactly as before.
+  const once = (f) => {
+    let done = false;
+    let v;
+    return () => (done ? v : ((done = true), (v = f())));
+  };
+  const branchOf = once(() => (gitContext || (guarded && /\badd\b/.test(command)) ? c.git(cwd, ['rev-parse', '--abbrev-ref', 'HEAD']) : null));
+  const environmentOf = once(() => {
+    if (!gitContext) return null;
+    const top = c.git(cwd, ['rev-parse', '--show-toplevel']);
+    return c.readEnvironment([top, top && mainTree(top), k.root], k.migrations?.environmentFile);
+  });
+  // HOLE-1 kept: where the branch was asked before, a budget that is already spent still marks the step, so such a run
+  // gets the same time-budget answer as before. Only a git call that no rule reads is skipped, never the budget.
+  if (gitContext || (guarded && /\badd\b/.test(command))) c.budgetDue('git rev-parse');
   const Q = c.questions;
   let chatLine = null;
   let chatCommit = null;
   let chatQuestion = null;
   let answer = assess(command, {
-    branch: branch === 'HEAD' ? null : branch,
-    environment,
+    get branch() {
+      const branch = branchOf();
+      return branch === 'HEAD' ? null : branch;
+    },
+    get environment() {
+      return environmentOf();
+    },
     baseBranch: k.baseBranch,
     branchPrefix: k.branchPrefix,
     allowBranches: k.push?.allowBranches,
