@@ -276,7 +276,7 @@ describe('BM-AUDIT-1 P0-2 and P0-3: a real merge --batch with a red lint (stagin
     p.track('A', { 'a.txt': 'A\n' });
     p.track('B', { 'b.txt': 'B\n', 'lintbad.txt': 'x\n' });
     p.track('C', { 'c.txt': 'C\n' });
-    const r = await p.run('merge', '--batch', 'A', 'B', 'C', '--without-fill');
+    const r = await p.run('merge', '--batch', 'A', 'B', 'C');
     expect(r.out, r.out).toContain('CULPRIT B');
     expect(r.code, r.out).toBe(0);
     const rows = fs.readFileSync(steps, 'utf8').trim().split('\n').map((l) => JSON.parse(l)) as { step: string; left: boolean; nm: boolean }[];
@@ -311,7 +311,7 @@ describe('BM-AUDIT-1 P0-4: base-health.json says red after a proven red base, gr
     const base = p.seedGreenBase();
     p.track('A', { 'a.txt': 'A\n' });
     p.track('B', { 'b.txt': 'B\n' });
-    const r = await p.run('merge', '--batch', 'A', 'B', '--without-fill');
+    const r = await p.run('merge', '--batch', 'A', 'B');
     expect(r.code).toBe(1);
     expect(r.out).toContain('NOT MERGED');
     expect(r.out).toContain('BASE RED');
@@ -330,7 +330,7 @@ describe('BM-AUDIT-1 P0-4: base-health.json says red after a proven red base, gr
     fs.writeFileSync(path.join(p.folder, 'red-out.txt'), 'RED: 1 of 2 gate(s) failed\nRed test files (1): node check.js. Run only them: node check.js\n');
     p.track('A', { 'a.txt': 'A\n' });
     p.track('B', { 'b.txt': 'B\n' });
-    const r = await p.run('merge', '--batch', 'A', 'B', '--without-fill');
+    const r = await p.run('merge', '--batch', 'A', 'B');
     expect(r.code).toBe(1);
     expect(r.out).toContain('BASE RED');
     expect(p.health().current).toMatchObject({ tip: base, status: 'red', failed: 'node check.js' });
@@ -342,7 +342,7 @@ describe('BM-AUDIT-1 P0-4: base-health.json says red after a proven red base, gr
     fs.writeFileSync(path.join(p.folder, 'red-out.txt'), 'RED: 1 of 2 gate(s) failed\nRed test files (1): node redteam.js. Run only them: node redteam.js\n');
     p.track('A', { 'a.txt': 'A\n' });
     p.track('B', { 'b.txt': 'B\n' });
-    const r = await p.run('merge', '--batch', 'A', 'B', '--without-fill');
+    const r = await p.run('merge', '--batch', 'A', 'B');
     expect(r.code).toBe(1);
     expect(r.out).toMatch(/BASE UNCHECKED: develop at \w+ is red under the batch gate \(node redteam\.js\)/);
     expect(r.out).not.toContain('BASE RED');
@@ -355,7 +355,7 @@ describe('BM-AUDIT-1 P0-4: base-health.json says red after a proven red base, gr
     const off = project({ extra: { gates: { quick: ['node check.js'], full: ['node check.js'] } }, baseFiles: { 'broken.txt': 'on the base\n' } });
     off.track('A', { 'a.txt': 'A\n' });
     off.track('B', { 'b.txt': 'B\n' });
-    const r1 = await off.run('merge', '--batch', 'A', 'B', '--without-fill');
+    const r1 = await off.run('merge', '--batch', 'A', 'B');
     expect(r1.out).toContain('NOT MERGED');
     // The culprit search got as far as proving the base red (review L2): only the recording is left out.
     expect(r1.out).toMatch(/red on the base \w+ too: the base, not a task/);
@@ -367,7 +367,7 @@ describe('BM-AUDIT-1 P0-4: base-health.json says red after a proven red base, gr
     moved.track('A', { 'a.txt': 'A\n' });
     moved.track('B', { 'b.txt': 'B\n' });
     fs.writeFileSync(path.join(moved.folder, 'move-base'), '');
-    const r2 = await moved.run('merge', '--batch', 'A', 'B', '--without-fill');
+    const r2 = await moved.run('merge', '--batch', 'A', 'B');
     expect(r2.out).toContain('NOT MERGED');
     expect(r2.out).toMatch(/red on the base \w+ too: the base, not a task/);
     expect(moved.g(['rev-parse', 'develop'])).not.toBe(base);
@@ -380,7 +380,7 @@ describe('BM-AUDIT-1 P0-4: base-health.json says red after a proven red base, gr
     p.seedGreenBase();
     p.track('A', { 'a.txt': 'A\n' });
     p.track('B', { 'b.txt': 'B\n' });
-    const r = await p.run('merge', '--batch', 'A', 'B', '--without-fill');
+    const r = await p.run('merge', '--batch', 'A', 'B');
     expect(r.code, r.out).toBe(0);
     const tip = p.g(['rev-parse', 'develop']);
     expect(p.health().current).toMatchObject({ tip, status: 'green' });
@@ -391,7 +391,7 @@ describe('BM-AUDIT-1 P0-4: base-health.json says red after a proven red base, gr
     const before = p.seedGreenBase();
     p.track('A', { 'a.txt': 'A\n' });
     p.track('B', { 'b.txt': 'B\n' });
-    const r = await p.run('merge', '--batch', 'A', 'B', '--without-fill');
+    const r = await p.run('merge', '--batch', 'A', 'B');
     expect(r.code, r.out).toBe(0);
     expect(r.out).toMatch(/BASE UNCHECKED: develop at \w+: the batch gate did not run the base gate command\(s\) node smoke\.js/);
     const tip = p.g(['rev-parse', 'develop']);
