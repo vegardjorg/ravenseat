@@ -264,7 +264,7 @@ function load(folder) {
     return { state: 'broken', tasks: [], questions: {}, error: `${archiveFile(folder)} cannot be read (${e?.code ?? e?.message ?? e})` };
   }
   try {
-    const s = JSON.parse(text);
+    const s = require('./stateFile.js').parseJson(text);
     if (isObject(s) && Array.isArray(s.tasks))
       return { state: 'ok', tasks: s.tasks.filter((o) => isObject(o) && o.id != null), questions: isObject(s.questions) ? s.questions : {} };
   } catch {

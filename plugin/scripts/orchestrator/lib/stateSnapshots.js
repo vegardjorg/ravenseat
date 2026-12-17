@@ -21,7 +21,7 @@
 // =============================================================
 
 const nodeFs = require('node:fs');
-const { renameWithRetry } = require('./stateFile.js');
+const { renameWithRetry, parseJson } = require('./stateFile.js');
 const path = require('node:path');
 
 const DEFAULT_TIERS = ['1h', '5h', '1d', '2d', '7d'];
@@ -104,7 +104,7 @@ function roll(file, tiers, o = {}) {
     }
     if (due(0)) {
       const text = f.readFileSync(file, 'utf8');
-      JSON.parse(text);
+      parseJson(text);
       ensureFolder();
       const target = copyPath(file, tiers[0].name);
       require('./store/fileBackend.js').writeText(target, text, { mkdir: false, fs: f });
@@ -130,7 +130,7 @@ function list(file, tiers, o = {}) {
     }
     let tasks = null;
     try {
-      const q = JSON.parse(f.readFileSync(p, 'utf8'));
+      const q = parseJson(f.readFileSync(p, 'utf8'));
       tasks = Array.isArray(q?.tasks) ? q.tasks.length : null;
     } catch {
       /* listed, with no count */

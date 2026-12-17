@@ -56,6 +56,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const PI = require('./pidIdentity.js');
+const { RETRY_CODES } = require('./stateFile.js');
 
 /** A lock whose holder cannot be asked (other host, no readable owner) is stale after this long. */
 const STALE_AGE_MS = 60_000;
@@ -138,12 +139,21 @@ function newOwner({ generation = 1, pid = process.pid, hostname = os.hostname(),
   return { ...(meta && typeof meta === 'object' ? meta : {}), generation, pid, nonce, hostname, started: new Date(now).toISOString() };
 }
 
-/** The text of a token file, or null when it is gone. */
+// A file Windows holds for a moment (a reader, a virus scanner, the indexer) answers EPERM, EBUSY or EACCES. Reads and
+// deletes here retry as lib/stateFile.js renameWithRetry does: RETRY_TRIES tries in all, 25, 50, 100 ... ms apart,
+// about 3.2 s (audit bolk 4: one EBUSY on the token read made release keep its own lock).
+const RETRY_TRIES = 8;
+const retryWait = (i) => 25 * 2 ** (i - 1);
+
+/** The text of a token file, or null when it is gone (or still held after the retries). */
 function readText(file) {
-  try {
-    return IO.fs.readFileSync(file, 'utf8');
-  } catch {
-    return null;
+  for (let i = 1; ; i++) {
+    try {
+      return IO.fs.readFileSync(file, 'utf8');
+    } catch (e) {
+      if (i >= RETRY_TRIES || !RETRY_CODES.has(e?.code)) return null;
+      IO.sleep(retryWait(i));
+    }
   }
 }
 
@@ -219,18 +229,15 @@ function removeFolderIfEmpty(lockDir) {
 //     deletes it first, and while it is still there, it is recognised as this process's own and never waited on.
 // Both maps are per process and keyed by the random nonce, so the memory backend's several pids in one process stay apart.
 
-/** How often a delete is tried, 25 ms apart. */
-const RM_TRIES = 5;
-
-/** Deletes a file (recursive: a folder), with a few tries. True when it is gone. Never throws. */
+/** Deletes a file (recursive: a folder), with RETRY_TRIES tries (about 3.2 s). True when it is gone. Never throws. */
 function removeWithRetry(file, { recursive = false } = {}) {
   for (let i = 1; ; i++) {
     try {
       IO.fs.rmSync(file, { force: true, recursive });
       return true;
     } catch {
-      if (i >= RM_TRIES) return false;
-      IO.sleep(25);
+      if (i >= RETRY_TRIES) return false;
+      IO.sleep(retryWait(i));
     }
   }
 }

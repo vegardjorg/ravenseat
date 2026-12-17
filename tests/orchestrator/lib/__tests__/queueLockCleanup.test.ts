@@ -96,7 +96,8 @@ describe('queueLock: a delete that Windows refuses', () => {
     };
     const t = fakeTime();
     const L = QL.lockOn({ fs: faultyFs({ rmSync, writeFileSync }), pid: ME, pidAlive: (pid: number) => pid === ME, ...t });
-    const got = L.acquire(lock, { waitMs: 2000 });
+    // The refused back-out delete is tried for about 3.2 s (fake time) before it is kept as a leftover.
+    const got = L.acquire(lock, { waitMs: 6000 });
     expect(intruded).toBe(true);
     expect(got.ok).toBe(true);
     expect(got.me.generation).toBe(3);

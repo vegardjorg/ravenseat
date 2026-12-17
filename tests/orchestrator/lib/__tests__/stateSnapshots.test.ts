@@ -109,6 +109,28 @@ describe('the roll', () => {
   });
 });
 
+describe('a state file saved with a byte order mark (Notepad, PowerShell Out-File)', () => {
+  const FB = require('../../../../plugin/scripts/orchestrator/lib/store/fileBackend.js');
+  const bom = (text: string) => String.fromCharCode(0xfeff) + text;
+
+  it('the roll copies it and the list counts its tasks', () => {
+    const { file } = folder();
+    fs.writeFileSync(file, bom(state(3)));
+    expect(SS.roll(file, SS.tiersFrom({ tiers: ['1h', '5h'] }), { now: Date.now() })).toEqual(['1h']);
+    expect(SS.list(file, SS.tiersFrom({ tiers: ['1h', '5h'] })).map((x: { tasks: number }) => x.tasks)).toEqual([3]);
+  });
+
+  it('the board read, the recovery hint and the restorePrev read all parse it', () => {
+    const { file } = folder();
+    fs.writeFileSync(file, bom(state(2)));
+    expect(SF.readQueueOrEmpty(file).tasks.length).toBe(2);
+    fs.writeFileSync(SF.prevPath(file), bom(state(4)));
+    expect(SF.recoveryHint(file)).toContain('4 task(s)');
+    fs.writeFileSync(file, '{ broken');
+    expect(FB.readJson(file, { onCorrupt: 'restorePrev' }).tasks.length).toBe(4);
+  });
+});
+
 describe('through the real write', () => {
   it('writeState makes the copy of the state before the write, and none when it is turned off', () => {
     const { d, file } = folder();
