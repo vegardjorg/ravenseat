@@ -46,7 +46,7 @@ import { registerReviewItems, reviewReports } from './reviewItem.mjs';
 import { receiveIntake, receivePackage } from './merge/receive.mjs';
 import { catalogRulesFor, receiveEvidence } from './merge/receiveChecks.mjs';
 import { receiveRecord } from './merge/receiveRecord.mjs';
-import { mergeChecks } from './merge/mergeChecks.mjs';
+import { fastForward, mergeChecks } from './merge/mergeChecks.mjs';
 import { mergeSteps, stagingCopy } from './merge/mergeSteps.mjs';
 import { afterMerge, tidyAfterMerge } from './merge/afterMerge.mjs';
 import { GE_MODE, stopOnDrift, trackGates } from './merge/evidence.mjs';
@@ -342,6 +342,13 @@ function batchFacts(o, tasks, { register, shared = batchShared() }) {
   if (nameStatus.code !== 0) f.guardStop = 'its diff could not be read';
   else if (shared.helperError) f.guardStop = shared.helperError;
   else if (guard.stop) f.guardStop = guard.violations.slice(0, 3).map((v) => v.path).join(', ');
+  else {
+    // AUD-B6-3 (audit bolk 6, 2.2): the solo merge's ratchet check (merge-track.mjs checkBaselinesAtMerge) in its
+    // non-exiting form. A granted baseline is owned, so the guard above passes it; a raise sends the task solo, where the
+    // solo merge asks as today. Only a task that changes a baseline costs the git reads.
+    const RM = require('./lib/ratchetMerge.js');
+    if (files.some((p) => RM.isRatchetBaseline(p))) f.guardStop = BM.baselineStop(RM.raises({ tip, base: `refs/heads/${BASE}`, cwd: GIT_ROOT }));
+  }
   // As merge-track.mjs: a copy's source is not changed, so it is no collision (audit 11.12).
   const touched = [...new Set(changes.flatMap((e) => (e.status === 'C' ? e.paths.slice(1) : e.paths)))];
   // HF-6: a sibling in review holds only what its branch changed (one git diff per sibling, cached for the whole plan).
@@ -638,6 +645,8 @@ async function cmdMergeBatch() {
   // batch gates, so two runs would share the gate log names. A run that dies leaves a dead pid, taken over as stale.
   const runLock = BM.takeAutoLock(FOLDER, { name: BM.BATCH_RUN_LOCK, key: candidates.map((c) => c.id).join(' ') });
   if (!runLock.ok) die(runLock.error ? `merge --batch could not take its run lock: ${runLock.error}. Nothing was done.` : BM.batchRunHeldText(runLock.held, { cli: CLI }));
+  // AUD-B6-3 (audit bolk 6, 2.6): a die or process.exit inside the run skips the finally, so the exit releases it too.
+  const offExit = BM.releaseOnExit(FOLDER, { name: BM.BATCH_RUN_LOCK });
   try {
     // BATCH-QUICK-1: the batch's gate set (quick or full), the same for the batch tip and the culprit search.
     const gateSet = batchGateSet(candidates);
@@ -645,6 +654,7 @@ async function cmdMergeBatch() {
     const result = await runBatchGated({ candidates, setup, mainHead, folder, message, gateSet });
     landBatch({ result, mainHead, gateSet });
   } finally {
+    offExit();
     BM.releaseAutoLock(FOLDER, { name: BM.BATCH_RUN_LOCK });
   }
 }
@@ -991,14 +1001,17 @@ function finishBatch(state, lockCtl) {
         process.exitCode = 1;
         return;
       }
-      const ff = gitOut(['rev-parse', '--abbrev-ref', 'HEAD']) === BASE
-        ? gitRun(['merge', '--ff-only', '-q', state.tip])
-        : gitRun(['update-ref', `refs/heads/${BASE}`, state.tip, state.base_before]);
-      if (ff.code !== 0) {
+      // AUD-B6-3 (audit bolk 6, 2.8): the solo merge's fast-forward (mergeChecks.mjs fastForward: a time limit and a
+      // retry on a lock or a busy index) when the base is checked out; else an update-ref from the packed base.
+      const ff = BM.landBatchTip(
+        { onBase: gitOut(['rev-parse', '--abbrev-ref', 'HEAD']) === BASE, tip: state.tip, baseRef: `refs/heads/${BASE}`, baseBefore: state.base_before },
+        { fastForward, updateRef: (ref, sha, old) => gitRun(['update-ref', ref, sha, old]) },
+      );
+      if (!ff.ok) {
         // The state is kept: the batch is green and the base has not moved, so once the main tree is settled (most
         // often local changes in the way) --resume lands it without hours of gating again (audit 11.12).
         console.log(
-          `NOT MERGED: the fast-forward of ${BASE} to ${short(state.tip)} failed: ${(ff.err || ff.out).trim().split('\n')[0]}. ` +
+          `NOT MERGED: the fast-forward of ${BASE} to ${short(state.tip)} failed: ${ff.why}. ` +
             `${BASE} is untouched. Settle that, then ${CLI} merge --batch --resume lands the green batch.`,
         );
         process.exitCode = 1;

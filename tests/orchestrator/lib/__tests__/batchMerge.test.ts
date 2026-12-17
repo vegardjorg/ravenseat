@@ -1951,3 +1951,97 @@ describe('receiveGateLine: BATCH GATE DECIDES only when the task joins a batch',
     for (const status of ['green', 'red', 'off', undefined]) expect(BM.receiveGateLine({ id: 'A', status, joinsBatch: true })).toBeNull();
   });
 });
+
+describe('AUD-B6-3: the baseline check, the lock identity, the release on exit and the landing of the tip', () => {
+  const RM = require('../../../../plugin/scripts/orchestrator/lib/ratchetMerge.js');
+  const { EventEmitter } = require('node:events');
+  const okFacts = { tip: 'a'.repeat(40), ahead: 1, gate: 'green', done: 'off' };
+
+  it('a batch member that raises a baseline gets guardStop and goes solo; one that lowers it stays in', () => {
+    const BL = 'tests/guards/x.baseline.json';
+    const body = (n: number) => `${JSON.stringify({ about: 'x', files: { 'a.test.ts': n } }, null, 2)}\n`;
+    const git = (tipText: string) => (...args: string[]) => {
+      if (args[0] === 'diff') return { status: 0, stdout: `M\0${BL}\0` };
+      if (args[0] === 'merge-base') return { status: 0, stdout: 'fork\n' };
+      if (args[0] === 'show') return { status: 0, stdout: args[1].startsWith('fork:') ? body(5) : tipText };
+      return { status: 1, stdout: '' };
+    };
+    const o = { id: 'X', status: 'review', class: 'K' };
+    const raised = BM.baselineStop(RM.raises({ tip: 't', base: 'refs/heads/main', git: git(body(6)) }));
+    expect(raised).toMatch(/raises a ratchet baseline \(tests\/guards\/x\.baseline\.json\)/);
+    const e = BM.eligibility(o, { ...okFacts, guardStop: raised });
+    expect(e.ok).toBe(false);
+    expect(e.reason).toMatch(/merge guard stops its own diff: it raises a ratchet baseline/);
+    // A lowered or unchanged baseline: no stop, the task stays in the batch.
+    expect(BM.baselineStop(RM.raises({ tip: 't', git: git(body(4)) }))).toBeNull();
+    expect(BM.eligibility(o, { ...okFacts, guardStop: BM.baselineStop([]) })).toEqual({ ok: true, reason: null });
+  });
+
+  it('a batch lock held by a reused pid with another start time is taken over; the same start time stays held', () => {
+    const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'queue-batchrun-id-'));
+    temporary.push(folder);
+    const name = BM.BATCH_RUN_LOCK;
+    const now = Date.now();
+    const taken = now - 10 * 60_000;
+    expect(BM.takeAutoLock(folder, { pid: 101, now: taken, key: 'A', name, identity: { isAlive: () => true, startTimeOf: () => taken - 1000 } })).toEqual({ ok: true });
+    expect(JSON.parse(fs.readFileSync(path.join(folder, name), 'utf8'))).toMatchObject({ pid: 101, started: new Date(taken).toISOString() });
+    // The holder refreshes (at moves, started stays): still the same run, held.
+    expect(BM.refreshAutoLock(folder, { pid: 101, now, name })).toBe(true);
+    const same = { isAlive: () => true, startTimeOf: () => taken - 1000, uptime: 86_400 };
+    expect(BM.readAutoLock(folder, { now, name, identity: same })).toMatchObject({ pid: 101, key: 'A' });
+    expect(BM.takeAutoLock(folder, { pid: 202, now, name, identity: same })).toMatchObject({ ok: false, held: { pid: 101 } });
+    // Pid 101 is alive, but the process behind it started 5 minutes after the lock was taken: a reused pid.
+    const reused = { isAlive: () => true, startTimeOf: () => taken + 5 * 60_000, uptime: 86_400 };
+    expect(BM.readAutoLock(folder, { now, name, identity: reused })).toBeNull();
+    expect(BM.takeAutoLock(folder, { pid: 202, now, name, identity: reused })).toEqual({ ok: true });
+    expect(JSON.parse(fs.readFileSync(path.join(folder, name), 'utf8')).pid).toBe(202);
+    // A holder from before the last boot is dead too (the pid count alone would say alive).
+    expect(BM.lockAlive(303, { started: new Date(now - 2 * 86_400_000).toISOString() }, { isAlive: () => true, now, uptime: 3600, startTimeOf: () => NaN })).toBe(false);
+  });
+
+  it('the batch run lock is released when the process exits, and only its own', () => {
+    const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'queue-batchrun-exit-'));
+    temporary.push(folder);
+    const name = BM.BATCH_RUN_LOCK;
+    const file = path.join(folder, name);
+    const proc = new EventEmitter();
+    expect(BM.takeAutoLock(folder, { pid: process.pid, name, key: 'A' })).toEqual({ ok: true });
+    BM.releaseOnExit(folder, { name, proc });
+    expect(fs.existsSync(file)).toBe(true);
+    proc.emit('exit', 1);
+    expect(fs.existsSync(file)).toBe(false);
+    // The off switch removes the listener; another pid's lock is never removed on our exit.
+    expect(BM.takeAutoLock(folder, { pid: 4242, name, alive: () => true })).toEqual({ ok: true });
+    const off = BM.releaseOnExit(folder, { name, proc });
+    proc.emit('exit', 0);
+    expect(fs.existsSync(file)).toBe(true);
+    off();
+    expect(proc.listenerCount('exit')).toBe(1); // the first registration (test only, never switched off)
+  });
+
+  it('finishBatch lands the tip through the shared fastForward helper when the base is checked out', () => {
+    const tip = 'b'.repeat(40);
+    const calls: string[][] = [];
+    const io = {
+      fastForward: (sha: string) => (calls.push(['ff', sha]), { ok: true, why: null }),
+      updateRef: (ref: string, sha: string, old: string) => (calls.push(['update-ref', ref, sha, old]), { code: 0 }),
+    };
+    expect(BM.landBatchTip({ onBase: true, tip, baseRef: 'refs/heads/main', baseBefore: 'c'.repeat(40) }, io)).toEqual({ ok: true, why: null });
+    expect(calls).toEqual([['ff', tip]]);
+    // Not checked out: an update-ref from the packed base, never over a moved one.
+    expect(BM.landBatchTip({ onBase: false, tip, baseRef: 'refs/heads/main', baseBefore: 'c'.repeat(40) }, io)).toEqual({ ok: true, why: null });
+    expect(calls[1]).toEqual(['update-ref', 'refs/heads/main', tip, 'c'.repeat(40)]);
+    // A failed fast-forward keeps git's reason.
+    const failed = BM.landBatchTip({ onBase: true, tip, baseRef: 'refs/heads/main', baseBefore: 'c' }, { ...io, fastForward: () => ({ ok: false, why: 'Not possible to fast-forward' }) });
+    expect(failed).toEqual({ ok: false, why: 'Not possible to fast-forward' });
+    const refFail = BM.landBatchTip({ onBase: false, tip, baseRef: 'refs/heads/main', baseBefore: 'c' }, { ...io, updateRef: () => ({ code: 1, err: 'fatal: cannot lock ref\nmore' }) });
+    expect(refFail).toEqual({ ok: false, why: 'fatal: cannot lock ref' });
+    // finishBatch (cli/merge.mjs) lands through it, with mergeChecks.mjs's fastForward and no raw merge --ff-only.
+    const src = fs.readFileSync(path.resolve(__dirname, '..', '..', '..', '..', 'plugin', 'scripts', 'orchestrator', 'cli', 'merge.mjs'), 'utf8');
+    expect(src).toMatch(/import \{[^}]*\bfastForward\b[^}]*\} from '\.\/merge\/mergeChecks\.mjs'/);
+    const finish = src.slice(src.indexOf('function finishBatch('), src.indexOf("if (!state.steps_done.includes('verdict'))"));
+    expect(finish).toMatch(/BM\.landBatchTip\(/);
+    expect(finish).toMatch(/\{ fastForward, updateRef/);
+    expect(finish).not.toMatch(/'--ff-only'/);
+  });
+});

@@ -1,8 +1,9 @@
 // =============================================================
 // lib/ratchetMerge.js: RATCHET-MERGE-1. A conflict in a ratchet baseline file (`*.baseline.json`: allowed counts per
 // file, or a total `max`, that may only shrink) is resolved by a three-way merge of the values, never by hand.
-// Pure logic, no git and no files, except checkBaselinesAtMerge at the end (FRICTION-SMALL-1: the merge's check that a
-// branch's baseline only lowers counts; it reads both versions with git).
+// Pure logic, no git and no files, except raises and checkBaselinesAtMerge at the end (FRICTION-SMALL-1: the merge's
+// check that a branch's baseline only lowers counts; it reads both versions with git; raises is its non-exiting core,
+// which merge --batch also runs, AUD-B6-3).
 //
 // Why: on the night of 14.12 three tracks each lowered entries in the same baseline (rawQueueSeed.baseline.json); git
 // saw edits on neighbouring lines as a conflict, so each merge stopped (6 conflicts, 2 guard overrides). The values
@@ -306,6 +307,41 @@ function checkBaselinesAtMerge({
   git = null,
   exit = (c) => process.exit(c),
 }) {
+  const stops = raises({ tip, cwd, base, timeoutMs, git });
+  if (!stops.length) return [];
+  if (!allowGuard) {
+    console.error(raisedBaselinesText(branch, stops));
+    exit(4);
+    return stops;
+  }
+  console.log(raisedBaselinesText(branch, stops, { allowGuard: true }));
+  let track = branch;
+  try {
+    track = require('./mergeGuard.js').taskIdFromBranch(branch, branchPrefix) ?? branch;
+  } catch {
+    /* error-ignored: the branch name stands in for the task id in the row */
+  }
+  const row = { time: new Date().toISOString(), wave: track !== branch ? 'queue' : null, track, event: 'guard-overridden', branch, baselines: stops.map((r) => r.path) };
+  try {
+    if (typeof log === 'function') log(row);
+    else if (logFile) require('./timeLogArchive.js').appendText(logFile, `${JSON.stringify(row)}\n`);
+  } catch (e) {
+    console.error(`  (could not log guard-overridden: ${e?.message ?? e})`);
+  }
+  return stops;
+}
+
+/**
+ * AUD-B6-3 (audit bolk 6, 2.2): the non-exiting core of checkBaselinesAtMerge: the baselines `tip` raises against
+ * `base` (or cannot prove lower, fail closed with the reason), as [{ path, raises }]. It prints nothing (a base that is
+ * not canonical is noted with one line, as before), never exits and never logs, so `merge --batch` (cli/merge.mjs
+ * batchFacts) can send a task that raises one solo, where the solo merge's own check asks as today.
+ * `git` (tests): (...args) => { status, stdout, error? }, default a git child process in `cwd` with a time limit.
+ * @param {{ tip: string, cwd?: string, base?: string, timeoutMs?: number,
+ *   git?: (...args: string[]) => { status: number|null, stdout: string, error?: Error }|null }} o
+ * @returns {{ path: string, raises: string[] }[]}
+ */
+function raises({ tip, cwd = process.cwd(), base = 'HEAD', timeoutMs = 60_000, git = null }) {
   if (typeof git !== 'function') {
     const { spawnSync } = require('child_process');
     git = (...args) => spawnSync('git', args, gitSpawnOptions(cwd, timeoutMs));
@@ -351,26 +387,6 @@ function checkBaselinesAtMerge({
       }
     }
   }
-  if (!stops.length) return [];
-  if (!allowGuard) {
-    console.error(raisedBaselinesText(branch, stops));
-    exit(4);
-    return stops;
-  }
-  console.log(raisedBaselinesText(branch, stops, { allowGuard: true }));
-  let track = branch;
-  try {
-    track = require('./mergeGuard.js').taskIdFromBranch(branch, branchPrefix) ?? branch;
-  } catch {
-    /* error-ignored: the branch name stands in for the task id in the row */
-  }
-  const row = { time: new Date().toISOString(), wave: track !== branch ? 'queue' : null, track, event: 'guard-overridden', branch, baselines: stops.map((r) => r.path) };
-  try {
-    if (typeof log === 'function') log(row);
-    else if (logFile) require('./timeLogArchive.js').appendText(logFile, `${JSON.stringify(row)}\n`);
-  } catch (e) {
-    console.error(`  (could not log guard-overridden: ${e?.message ?? e})`);
-  }
   return stops;
 }
 
@@ -383,5 +399,6 @@ module.exports = {
   raisedBaselines,
   raisedBaselinesText,
   gitSpawnOptions,
+  raises,
   checkBaselinesAtMerge,
 };
