@@ -3,8 +3,10 @@
 // no-irregular-whitespace). Seen 7 times in 6 tasks, 16.12 to 17.12 (B7-BOM-SETUP-SAFETY, B7-SETTINGS-PRUNE-PERMS,
 // B7-TIDY-SWEEP-SAFE, AUD-B4-1, FRICTION-SMALL-1), after G-19 (INSP-31) and G-39 (INSP-51) already recorded the lint
 // gate: the gate stops it every time, the cost is the fix round. The guard chosen is an instruction line (in the KS-S49
-// report): write such a character as its escape (﻿,  ), never literally. This file pins that the repo's lint
-// config stays red on the literal forms and green on the escapes, so the instruction and the gate agree.
+// report): write such a character as its escape (backslash u FEFF, backslash u 00A0) or String.fromCharCode, never
+// literally. Why it recurs: a Write or Edit tool input is JSON, so a single-backslash escape typed there arrives in the
+// file as the character itself (KS-S49 did it in this very comment); type the backslash twice. This file pins that the
+// repo's lint config stays red on the literal forms and green on the escapes, so the instruction and the gate agree.
 //
 // In process (the ESLint class, lintText on a path that need not exist): no process, no file written. This file holds no
 // literal irregular character itself: each is built from its code point.
