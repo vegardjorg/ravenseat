@@ -56,6 +56,21 @@ function protectedHit(files, protectedPaths) {
 }
 
 /**
+ * SEC-EASE-2: the raise list one rule reads for the solo gate (gatesForTask), the batch gate (cli/merge.mjs
+ * batchGateSet) and the mission's security flag (missionText.js guardFileHit): gates.raisePaths when a list, every
+ * protected path when gates.raisePaths is true (the old raise), else none (protectedHit still adds the core floor).
+ * `field` names the source in the raise rule. Pure.
+ * @param {{ raisePaths?: string[]|boolean }|null|undefined} gates
+ * @param {string[]|undefined} protectedPaths
+ * @returns {{ raise: string[], field: string }}
+ */
+function raiseList(gates, protectedPaths) {
+  if (Array.isArray(gates?.raisePaths)) return { raise: gates.raisePaths, field: 'gates.raisePaths' };
+  if (gates?.raisePaths === true) return { raise: Array.isArray(protectedPaths) ? protectedPaths : MG.withPaths(undefined), field: 'protectedPaths' };
+  return { raise: [], field: 'the core floor' };
+}
+
+/**
  * The quick gate for one track. `changedFiles` is the branch's git diff against its base (null: git could not say).
  * Returns { asked, cls, commands, from, rule }: asked = the task's class, cls = the class whose list runs (D+ when
  * raised), rule = why it was raised (null when not).
@@ -71,10 +86,7 @@ function gatesForTask(task, changedFiles, { gates, protectedPaths, migrations = 
   // RAISE-1: gates.raisePaths, when a list, is the raise list (the floor still counts). SEC-EASE-2 (owner 17.12): without
   // a list only the floor (CORE_PROTECTED) raises, so a protected path no longer puts redteam into a receive gate;
   // gates.raisePaths true restores the old raise on every protected path (protectedPaths).
-  const list = Array.isArray(gates?.raisePaths);
-  const old = gates?.raisePaths === true;
-  const raise = list ? gates.raisePaths : old ? protectedPaths : [];
-  const field = list ? 'gates.raisePaths' : old ? 'protectedPaths' : 'the core floor';
+  const { raise, field } = raiseList(gates, protectedPaths);
   if (asked !== RAISED) {
     if (!Array.isArray(changedFiles)) rule = 'the changed files are not known (git diff against the base failed)';
     else {
@@ -185,5 +197,5 @@ function overBudget(estimate, budgetSec, cls) {
 
 module.exports = {
   CLASSES, PLAN_BUDGET_SEC, RAISED, byClassOn, classList, commandsOf, gatesForTask, line, overBudget, planBudget, planEstimate,
-  probeFor, programOf, protectedHit, words,
+  probeFor, programOf, protectedHit, raiseList, words,
 };

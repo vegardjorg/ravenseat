@@ -5,7 +5,7 @@
 // the rest of CORE_PROTECTED) and warns on any other protected path (mergeGuard.stopAll restores the stop); a protected
 // path is a soft lock at fill (locks.protectedHard restores the hard lock); only the floor raises a track to D+
 // (gates.raisePaths true restores the old raise); the review gate stops only on an open HIGH (review.missingStop and
-// reviewItems.stopAll restore the old stops); done does not wait for wiring items unless wiring.mode is "stop".
+// reviewItems.stopAll restore the old stops); done does not wait for wiring items unless wiring.stop is true or "stop".
 // Unit only: no process is started.
 // =============================================================
 import { afterAll, afterEach, describe, expect, it } from 'vitest';
@@ -22,6 +22,7 @@ const B = require('../../../../plugin/scripts/orchestrator/lib/logic/base.js') a
 const C = require('../../../../plugin/scripts/orchestrator/lib/queueConfig.js') as any;
 const GC = require('../../../../plugin/scripts/orchestrator/lib/gateClass.js') as any;
 const WI = require('../../../../plugin/scripts/orchestrator/lib/wiringItems.js') as any;
+const BM = require('../../../../plugin/scripts/orchestrator/lib/batchMerge.js') as any;
 /* eslint-enable @typescript-eslint/no-explicit-any */
 
 const changed = (...paths: string[]) => paths.map((p) => ({ status: 'M', paths: [p] }));
@@ -202,13 +203,120 @@ describe('a protected path no longer raises a track to D+ (gates.raisePaths)', (
   });
 });
 
-describe('wiring: done passes with open items unless wiring.mode is "stop"', () => {
-  it('doneStopOn needs stopOn and wiring.mode stop', () => {
-    expect(WI.doneStopOn({ wiring: { stop: true } })).toBe(false);
-    expect(WI.doneStopOn({ wiring: { stop: true, mode: 'stop' } })).toBe(true);
-    expect(WI.doneStopOn({ wiring: { stop: false, mode: 'stop' } })).toBe(false);
-    expect(WI.doneStopOn({ mode: 'lite', wiring: { mode: 'stop' } })).toBe(false);
-    // stopOn itself is unchanged: merge still tracks and applies the items.
+describe('the batch gate and the solo gate read one raise rule (review gap M1)', () => {
+  const gates = { quick: ['npm test'], byClass: { K: ['npm run lint'], 'D+': ['npm test', 'npm run redteam'] } };
+  // What cli/merge.mjs batchGateSet hands lib/batchMerge.js gateKindFor once its WIRE line lands: raised from
+  // GC.raiseList and GC.protectedHit, the same pair gatesForTask uses.
+  const batchKind = (files: string[], cfg: { gates: object; protectedPaths?: string[] }) => {
+    const hit = GC.protectedHit(files, GC.raiseList(cfg.gates, cfg.protectedPaths).raise);
+    return BM.gateKindFor([{ id: 'A', class: 'K', migr_block: null, raised: hit ? `${hit.path} (${hit.entry})` : null }], { ciProof: true, workflows: ['ci.yml'] }).kind;
+  };
+
+  it('for each file and each raisePaths value, the batch is full exactly when the solo gate raises to D+', () => {
+    const protectedPaths = MG.withPaths(undefined);
+    const files = ['.vscode/tasks.json', '.claude/settings.json', 'queue.config.json', 'src/a.ts', '.github/dependabot.yml'];
+    for (const raisePaths of [undefined, true, ['src/']]) {
+      const cfg = { gates: { ...gates, ...(raisePaths === undefined ? {} : { raisePaths }) }, protectedPaths };
+      for (const f of files) {
+        const solo = GC.gatesForTask({ class: 'K' }, [f], cfg).cls === 'D+';
+        expect(batchKind([f], cfg) === 'full', `${f} raisePaths=${JSON.stringify(raisePaths)}`).toBe(solo);
+      }
+    }
+  });
+
+  it('raiseList: a list wins, true is every protected path, else none (the floor is added by protectedHit)', () => {
+    expect(GC.raiseList({ raisePaths: ['x/'] }, ['y/'])).toEqual({ raise: ['x/'], field: 'gates.raisePaths' });
+    expect(GC.raiseList({ raisePaths: true }, ['y/'])).toEqual({ raise: ['y/'], field: 'protectedPaths' });
+    expect(GC.raiseList({}, ['y/'])).toEqual({ raise: [], field: 'the core floor' });
+    expect(GC.raiseList(null, undefined).raise).toEqual([]);
+  });
+});
+
+describe('wiring.stop: "warn" (the new standard) lets done pass; true or "stop" waits; false or "off" is off', () => {
+  it('doneStopOn waits only on true or "stop"', () => {
+    expect(WI.doneStopOn({ wiring: { stop: true } })).toBe(true);
+    expect(WI.doneStopOn({ wiring: { stop: 'stop' } })).toBe(true);
+    expect(WI.doneStopOn({ wiring: { stop: 'warn' } })).toBe(false);
+    expect(WI.doneStopOn({ wiring: { stop: false } })).toBe(false);
+    expect(WI.doneStopOn({ wiring: { stop: 'off' } })).toBe(false);
+    expect(WI.doneStopOn({})).toBe(false);
+    expect(WI.doneStopOn({ mode: 'lite' })).toBe(false);
+  });
+
+  it('stopOn (merge tracks and applies the items) holds under "warn" and "stop", not under "off"', () => {
+    expect(WI.stopOn({ wiring: { stop: 'warn' } })).toBe(true);
+    expect(WI.stopOn({ wiring: { stop: 'stop' } })).toBe(true);
+    expect(WI.stopOn({ wiring: { stop: 'off' } })).toBe(false);
     expect(WI.stopOn({ wiring: { stop: true } })).toBe(true);
+    expect(WI.stopOn({ mode: 'lite' })).toBe(false);
+  });
+
+  it('the done warning names the "stop" value that restores the wait', () => {
+    const o = { id: 'A', wiring: [{ id: 'W1', file: 'a.ts', text: 'x', status: 'open' }] };
+    expect(WI.offLine(o)).toMatch(/^WIRING STOP OFF \(a warning; wiring\.stop "stop" in queue\.config\.json makes done wait\): A /);
+  });
+});
+
+describe('review gap M1 and L1, tests L1/L2: the stop lists by name', () => {
+  it('MERGE_STOP_EXTRA holds the CI and package manager files, and each stops at merge', () => {
+    expect([...MG.MERGE_STOP_EXTRA]).toEqual(['.github/workflows/', '.github/actions/', '.npmrc', '.yarnrc', '.yarnrc.yml', '.pnpmfile.cjs', 'bunfig.toml']);
+    for (const p of ['.github/actions/setup/action.yml', '.yarnrc', '.yarnrc.yml', '.pnpmfile.cjs', 'bunfig.toml', 'packages/web/.yarnrc.yml']) {
+      expect(MG.inStopFloor(p), p).toBe(true);
+      expect(guard([p]).stop, p).toBe(true);
+      expect(guard([p], { protectedPaths: [] }).stop, p).toBe(true);
+      expect(guard([p], { mode: 'warn' }).stop, p).toBe(true);
+    }
+  });
+
+  it('AGENT_STEER is the agent instruction list the owner kept in the stop floor (17.12)', () => {
+    expect([...MG.AGENT_STEER]).toEqual(['AGENTS.md', '.agents/', '**/.agents/', '.cursor/', '**/.cursor/', '.codex/', '.github/copilot-instructions.md', '.mcp.json']);
+  });
+
+  it('under mode "warn" an agent file and a dependency file warn as before; the stop floor still stops', () => {
+    for (const p of ['AGENTS.md', '.mcp.json', 'package.json']) {
+      const r = guard([p], { mode: 'warn' });
+      expect(r.stop, p).toBe(false);
+      expect(r.guardWarned.map((v: { path: string }) => v.path), p).toEqual([p]);
+      // Under the merge's own mode ("stop") they stop.
+      expect(guard([p]).stop, p).toBe(true);
+    }
+    expect(guard(['.claude/settings.json'], { mode: 'warn' }).stop).toBe(true);
+  });
+
+  it('a report bound to another sha or round (unbound) stops, even with only a missing line', () => {
+    const g = { missing: ['reviewer-security'], high: [], stale: null, noSince: false, sha: 'abc', round: 1 };
+    expect(MG.reviewGateSoft({ ...g, unbound: [{ type: 'reviewer-security', bound: { sha: 'def', round: 1 } }] }, {})).toBeNull();
+    expect(MG.reviewGateSoft({ ...g, unbound: [] }, {})).toMatch(/^WARNING review:/);
+  });
+});
+
+describe('a merged queue.config.json reaches assessGuard (the caller reads mergeGuard.stopAll from config())', () => {
+  const oldConfig = process.env.QUEUE_CONFIG;
+  const made: string[] = [];
+  afterAll(() => {
+    for (const d of made.splice(0)) fs.rmSync(d, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  });
+  afterEach(() => {
+    if (oldConfig == null) delete process.env.QUEUE_CONFIG;
+    else process.env.QUEUE_CONFIG = oldConfig;
+    C.config({ fresh: true });
+  });
+  const merged = (cfg: object) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sec-ease-mg-'));
+    made.push(dir);
+    const file = path.join(dir, 'queue.config.json');
+    fs.writeFileSync(file, JSON.stringify(cfg));
+    process.env.QUEUE_CONFIG = file;
+    return C.config({ fresh: true });
+  };
+  // The option shape the WIRE lines give merge-track.mjs, cli/merge.mjs and mergeChecks.mjs.
+  const fromConfig = (k: { mergeGuard?: { stopAll?: unknown } }) => ({ stopAll: k.mergeGuard?.stopAll === true });
+
+  it('mergeGuard.stopAll true in the file stops a non-floor protected path; unset warns', () => {
+    const on = merged({ mergeGuard: { stopAll: true } });
+    expect(on.mergeGuard.mode).toBe('stop');
+    expect(guard(['.vscode/tasks.json'], fromConfig(on)).stop).toBe(true);
+    const off = merged({});
+    expect(guard(['.vscode/tasks.json'], fromConfig(off)).stop).toBe(false);
   });
 });

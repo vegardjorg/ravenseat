@@ -77,13 +77,23 @@ const CORE_PROTECTED = [
 ];
 
 // SEC-EASE-2 (owner 17.12, Q-SEC-EASE): the merge STOPS only for the stop floor: CORE_PROTECTED (.claude/, CLAUDE.md,
-// the git hook files, the queue config and scripts) plus MERGE_STOP_EXTRA (.github/workflows/ and .npmrc: they can send
-// secrets or packages off the machine). The extras stop whether or not the project's protectedPaths lists them. The
+// the git hook files, the queue config and scripts) plus MERGE_STOP_EXTRA (CI workflows and actions, package manager
+// configs: they can send secrets or packages off the machine or run code at install). The extras stop whether or not the project's protectedPaths lists them. The
 // other agent tools' instruction files (AGENT_STEER below) stop too while the project's list holds them. Every
 // other protected path the task does not own merges with a WARNING line (guardWarned). mergeGuard.stopAll true in
 // queue.config.json restores the old stop on every protected path. A dependency file still stops while dependencyFiles
 // is "stop" (its own setting).
-const MERGE_STOP_EXTRA = Object.freeze(['.github/workflows/', '.npmrc']);
+// Review M2: the other package managers' config files (.yarnrc, .yarnrc.yml, bunfig.toml: registry and token settings;
+// .pnpmfile.cjs: code that runs at install) and .github/actions/ (local actions the workflows run) stop the same way.
+const MERGE_STOP_EXTRA = Object.freeze([
+  '.github/workflows/',
+  '.github/actions/',
+  '.npmrc',
+  '.yarnrc',
+  '.yarnrc.yml',
+  '.pnpmfile.cjs',
+  'bunfig.toml',
+]);
 
 // The CLAUDE.md and .claude/ of other agent tools (TTM-3 defaults): instruction files and configs that steer an agent
 // or start a program in its next session (.mcp.json starts MCP servers in Claude Code). They stop like the floor while
@@ -467,11 +477,12 @@ function assessGuard({
         // REVIEW-PILE 11.12: a test file under a protected folder (warnOnly, default **/__tests__/) is a warning, not a
         // stop: in this repo the whole product is protected, and a track that had to touch one test stopped at merge.
         // SEC-EASE-2: off the stop floor every protected path warns, unless stopAll (mergeGuard.stopAll) or a dependency
-        // file under dependencyFiles "stop".
+        // file under dependencyFiles "stop". Under mode "warn" only the stop floor stops: the agent files and dependency
+        // files warn there as they did before SEC-EASE-2 (review L1).
         const hard =
           inStopFloor(p) ||
-          (inList(p, AGENT_STEER) && isProtected(p, protectedPaths)) ||
-          (dependencyFiles !== 'warn' && isDependencyFile(p));
+          (mode !== 'warn' &&
+            ((inList(p, AGENT_STEER) && isProtected(p, protectedPaths)) || (dependencyFiles !== 'warn' && isDependencyFile(p))));
         const soft = !hard && (mode === 'warn' || !stopAll || inList(p, warnOnly || []));
         if (soft && !stopAll && mode !== 'warn' && !inList(p, warnOnly || []))
           reason += ', outside the merge stop floor: a warning (mergeGuard.stopAll true makes it a stop)';
@@ -655,15 +666,17 @@ function ownershipPulseLines(tips, tasks, filesOf) {
 
 /**
  * The warning line when the review gate (lib/reviewItems.js reviewGate/mergeGate) fails only on missing reports, or null
- * when it passes or must stop: a HIGH, a stale review (commits after it), no readable receive time (fail closed), or
- * review.missingStop true.
- * @param {{ missing?: string[], high?: object[], stale?: object|null, noSince?: boolean } | null} gate
+ * when it passes or must stop: a HIGH, a stale review (commits after it), no readable receive time (fail closed), a
+ * report bound to another sha or round (unbound), or review.missingStop true.
+ * @param {{ missing?: string[], high?: object[], stale?: object|null, noSince?: boolean, unbound?: object[] } | null} gate
  * @param {object} [config]
  */
 function reviewGateSoft(gate, config = {}) {
   if (config?.review?.missingStop === true || !gate) return null;
   const missing = Array.isArray(gate.missing) ? gate.missing : [];
-  if (!missing.length || (gate.high ?? []).length || gate.stale || gate.noSince) return null;
+  // Review M1: a report bound to another sha or round (unbound) is a review of other code, not a missing line: it stops.
+  const unbound = Array.isArray(gate.unbound) ? gate.unbound : gate.unbound ? [gate.unbound] : [];
+  if (!missing.length || (gate.high ?? []).length || gate.stale || gate.noSince || unbound.length) return null;
   return (
     `WARNING review: no FINDINGS report after the last receive from ${missing.join(', ')}; merged on a warning ` +
     '(an open high finding still stops; review.missingStop true in queue.config.json makes this a stop).'
