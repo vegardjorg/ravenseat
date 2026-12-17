@@ -414,6 +414,8 @@ const COMMAND_CONFIG_KEYS = Object.freeze([
   'tracks.launch',
   'capacity.providerCommand',
   'events.onEventCommand',
+  // The shell command `ravenseat prepush` runs (B7-SETTINGS-PRUNE-PERMS made it a known key).
+  'push.prepush',
 ]);
 
 /** Configured (non-null) command-bearing entries from a resolved config object: [{ key, value }]. */

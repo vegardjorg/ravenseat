@@ -250,6 +250,19 @@ describe('ravenseat settings set: the weakening pattern', () => {
     expect(Date.parse(rows[0].time)).toBeGreaterThan(0);
   });
 
+  // B7-SETTINGS-PRUNE-PERMS (audit 2.1): a BOM (Notepad, PowerShell) made the idleGuardDays parse throw; the write is
+  // atomic (temp file and rename), so no temp file is left next to queue.config.json.
+  it('(e0) a file with a leading BOM: settings set learning.idleGuardDays works and the file still parses', async () => {
+    fs.writeFileSync(configFile(), '﻿{\n  "mode": "full",\n  "learning": { "idleGuardInfo": false }\n}\n');
+    const before = fs.readdirSync(path.dirname(configFile())).sort();
+    const r = await ravenseat(['settings', 'set', 'learning.idleGuardDays', '3']);
+    expect(r.code, r.err).toBe(0);
+    const after = JSON.parse(fs.readFileSync(configFile(), 'utf8').replace(/^﻿/, ''));
+    expect(after.learning.idleGuardDays).toBe(3);
+    expect(after.learning.idleGuardInfo).toBe(true);
+    expect(fs.readdirSync(path.dirname(configFile())).sort()).toEqual(before);
+  });
+
   it('(e) queue.config.json keeps its order, indentation, one-line lists and _comment keys', async () => {
     const text = [
       '{',

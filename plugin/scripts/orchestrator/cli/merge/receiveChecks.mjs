@@ -1564,7 +1564,8 @@ export function outsideCliLines(where) {
     const TA = require('./lib/timeLogArchive.js');
     for (const f of found) TA.appendText(TIME_LOG, `${JSON.stringify(GL.outsideCliRow(f.key, f.value, { where }))}\n`);
     return [GL.outsideCliText(found.map((f) => f.key), CLI)];
-  } catch {
-    return []; // error-ignored: a check, never a stop
+  } catch (e) {
+    // A check, never a stop; but a failed check is named, not silent (B7-SETTINGS-PRUNE-PERMS review M1).
+    return [`Note: the check for config changed outside the CLI did not run (${e?.message ?? e}).`];
   }
 }

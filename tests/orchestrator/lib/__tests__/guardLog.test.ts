@@ -135,6 +135,14 @@ describe('outsideCliFindings: what receive and doctor report as changed outside 
     expect(GL.outsideCliFindings({ weakened: [], cfg, own: cfg, rows: [row] })).toEqual([]);
   });
 
+  it('a hand edit of push.prepush (the shell command prepush runs) is reported like tracks.launch', () => {
+    const cfg = { push: { prepush: 'npm test', prepushTimeoutSec: 600 } };
+    const found = GL.outsideCliFindings({ weakened: [], cfg, own: cfg, rows: [] });
+    expect(found).toEqual([{ key: 'push.prepush', value: 'npm test' }]);
+    expect(GL.outsideCliText(['push.prepush'], 'ravenseat')).toContain('push.prepush is edited in queue.config.json by hand');
+    expect(GL.outsideCliFindings({ weakened: [], cfg: { push: { prepush: null } }, own: {}, rows: [] })).toEqual([]);
+  });
+
   it('a new standard protected path gives no config-changed-outside-cli', () => {
     const own = { protectedPaths: ['hooks/', 'queue.config.json'] };
     // Logged once as the file writes it; the plugin then adds a default path, so the resolved list changes.
