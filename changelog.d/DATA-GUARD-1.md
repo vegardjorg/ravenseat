@@ -1,0 +1,1 @@
+Hardened: queue agents can no longer write the owner mark key, the test quarantine list, the secret scan ignores or the gate budget history with the file tools, and every state file in the data folder now states who may write it.
