@@ -219,6 +219,8 @@ describe('OWNER-FIRST-SOFT-1: routine steps run with a note, owner-affecting ste
     ['ravenseat park A-1', 'park'],
     ['ravenseat set A-1 prio 1', 'set'],
     ['ravenseat settings set ownerFirst.enabled off', 'settings-set'],
+    ['ravenseat settings unset ownerFirst.enabled', 'settings-unset'],
+    ['ravenseat settings reset', 'settings-reset'],
     ['git push origin main', 'push'],
   ])('acceptance 4: %j waits for the answer', (command, rule) => {
     const pr = projectSaying({}, 'Hvorfor?');
@@ -228,7 +230,7 @@ describe('OWNER-FIRST-SOFT-1: routine steps run with a note, owner-affecting ste
     expect(d?.reason.endsWith(FIRST_LINE)).toBe(true);
   });
 
-  it.each(['Stopp køen', 'stop', 'wait a moment', 'Vent', 'pause the queue', 'hold igjen merge', 'ikke start flere', "don't start X", 'Køen er stoppet'])(
+  it.each(['Stopp køen', 'stop', 'hold','wait a moment', 'Vent', 'pause the queue', 'hold igjen merge', 'ikke start flere', "don't start X", 'Køen er stoppet'])(
     'acceptance 3: the owner message %j holds every step, routine ones too',
     (text) => {
       const pr = projectSaying({}, text);
@@ -250,6 +252,32 @@ describe('OWNER-FIRST-SOFT-1: routine steps run with a note, owner-affecting ste
     const p = bash(pr, 'ravenseat fill');
     expect(ownerFirstDeny(p)).toBeNull();
     expect(ownerFirstNote(p)).toBeNull();
+  });
+
+  it('review M1: with ownerQuestions.ack strict a routine step gets the receipt deny once, then runs with the note', () => {
+    const pr = projectSaying({ ownerQuestions: { ack: 'strict' } }, `Kvittering ${Date.now()}`);
+    const first = ownerFirstDeny(bash(pr, 'ravenseat fill'));
+    expect(first?.rule).toBe('owner-ack');
+    const again = bash(pr, 'ravenseat fill');
+    expect(ownerFirstDeny(again)).toBeNull();
+    expect(ownerFirstNote(again)).toMatch(/^OWNER FIRST \(note\)/);
+  });
+
+  it('review M2: a message still queued holds every step with a stop word, and lets a routine step run with the note without one', () => {
+    const ago = (min: number) => new Date(Date.now() - min * 60_000).toISOString();
+    const queuedProject = (text: string) => {
+      const made = project({}, { transcript: false });
+      const tr = path.join(made.dir, 'queued.jsonl');
+      fs.writeFileSync(tr, [said(ago(3), 'ok'), J({ type: 'queue-operation', operation: 'enqueue', timestamp: ago(1), content: text })].join('\n') + '\n');
+      return { dir: made.dir, tr };
+    };
+    const calm = queuedProject('Hvordan går det?');
+    const p = bash(calm, 'ravenseat fill');
+    expect(ownerFirstDeny(p)).toBeNull();
+    expect(ownerFirstNote(p)).toMatch(/^OWNER FIRST \(note\): a queued owner message waits to be read \("Hvordan går det\?"\)/);
+    expect(ownerFirstDeny(bash(calm, 'ravenseat approve A-1'))?.rule).toBe('approve');
+    const stop = queuedProject('Vent, ikke merge');
+    for (const command of [...ROUTINE, 'ravenseat approve A-1']) expect(ownerFirstDeny(bash(stop, command))?.reason, command).toMatch(/^OWNER FIRST \(stop word "vent"\)/);
   });
 
   it('stepOf: hard, routine and no step', () => {

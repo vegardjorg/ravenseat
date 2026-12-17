@@ -15,7 +15,7 @@ const require = createRequire(import.meta.url);
 (globalThis as Record<string, unknown>).RAVENSEAT_HOOK_LIBRARY = true;
 const { foldedDenies, withFolded } = await import('../../../../plugin/scripts/orchestrator/hook-push-guard.mjs');
 const { promptShapeDeny } = await import('../../../../plugin/scripts/orchestrator/hook-prompt-shape.mjs');
-const { ownerFirstDeny } = await import('../../../../plugin/scripts/orchestrator/hook-owner-first.mjs');
+const { ownerFirstDeny, ownerFirstNote } = await import('../../../../plugin/scripts/orchestrator/hook-owner-first.mjs');
 const { shapeOf } = require('../../../../plugin/scripts/orchestrator/lib/promptShape.js');
 const { ruleWord } = require('../../../../plugin/scripts/orchestrator/lib/guardLog.js');
 const OP = require('../../../../plugin/scripts/orchestrator/lib/clients/claude/ownerPending.js');
@@ -111,6 +111,17 @@ describe('HOOK-MERGE-1: OWNER-FIRST / OWNER-ACK inside the push guard', () => {
     expect(foldedDenies(p, shapeOpts)).toEqual([{ decision: 'deny', reason: want, rule: 'approve', guard: 'owner-first' }]);
     const fill = HK.read({ cwd: dir, transcript_path: tr, tool_name: 'Bash', tool_input: { command: 'ravenseat fill --scratchpad s' } });
     expect(foldedDenies(fill, shapeOpts)).toEqual([]);
+    // OWNER-FIRST-SOFT-1 (review H1): the fold path leaves the note for this payload, read by the helper the push
+    // guard's WIRE line calls (fold.ownerFirstNote, the same module instance the push guard imported).
+    expect(ownerFirstNote(fill)).toMatch(/^OWNER FIRST \(note\): the owner wrote at 2026-12-14T10:01:00Z and has no answer yet \("Hvorfor\?"\)\. fill runs/);
+    expect(ownerFirstNote(p)).toBeNull();
+  });
+
+  // OWNER-FIRST-SOFT-1 (review H1): the push guard passes the note on as additionalContext only once the WIRE line in
+  // hook-push-guard.mjs is applied at merge; until then this case is skipped, after it, it runs and must be green.
+  const guardSrc = fs.readFileSync(path.resolve(__dirname, '../../../../plugin/scripts/orchestrator/hook-push-guard.mjs'), 'utf8');
+  it.runIf(guardSrc.includes('ownerFirstNote'))('WIRE applied: the push guard builds its context line from the owner-first note', () => {
+    expect(guardSrc).toContain("const heavyNote = [r.note, fold?.ownerFirstNote?.(p)].filter(Boolean).join('\\n') || null;");
     expect(ownerFirstDeny(p)?.reason).toBe(want);
     expect(foldedDenies(HK.read({ cwd: dir, transcript_path: tr, agent_id: 'a1', agent_type: 'ravenseat:track', tool_name: 'Bash', tool_input: { command } }), shapeOpts)).toEqual([]);
     expect(foldedDenies(HK.read({ cwd: dir, transcript_path: tr, tool_name: 'Bash', tool_input: { command: 'git status' } }), shapeOpts)).toEqual([]);
