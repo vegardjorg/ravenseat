@@ -1,0 +1,1 @@
+Hardened: add and edit refuse a dependency on a parked task (or a chain to one) unless --reason says why, the fill diagnosis names such waits as blockers, and park lists the tasks that now wait on it.

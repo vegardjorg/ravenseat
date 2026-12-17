@@ -561,6 +561,9 @@ export function cmdPark() {
         `suggested merge order, and merge <id> refuses): ${r.held.join(', ')}`,
     );
   for (const x of r.warnings) console.log(`WARNING: ${x}`);
+  // PARK-DEP-CHECK-1: the open tasks that now wait on a parked one (directly or through a chain), one line each.
+  const PDC = require('./lib/logic/validate.js');
+  for (const l of PDC.parkedDependentsLines(parkedOnly, read().tasks ?? [], { cli: CLI })) console.log(l);
   if (undoHint()) console.log(undoHint());
 }
 
