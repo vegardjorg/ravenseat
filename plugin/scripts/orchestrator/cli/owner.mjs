@@ -11,10 +11,12 @@
 // Tested in: lib/__tests__/queueQuestion.test.ts, queueAnswer.test.ts, queueProposals.test.ts, queueQaEvidence.test.ts.
 // =============================================================
 
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
+import path from 'node:path';
 
 import {
-  a, autoAcceptContext, autoAcceptRules, autoCleanFocus, CLI, CONFIG, cut, die, edit, FOLDER, focusCleanOut, GIT_ROOT, L, positional,
+  a, autoAcceptContext, autoAcceptRules, autoCleanFocus, CLI, CONFIG, cut, die, edit, FOLDER, focusCleanOut, GIT_ROOT, HERE, L, positional,
   PR, queueBranchId, read, require, val, WIDTH,
 } from './context.mjs';
 import { guardWeakening, logWeakened } from './settings.mjs';
@@ -75,8 +77,16 @@ export function cmdResolve() {
     const slip = questionIdSlip(queue, sp, a); if (slip) die(slip);
     const s = L.resolve(queue, sp, { answer, choice, by: val('--by') ?? null, early: a.includes('--early'), now });
     if (s.error.length) die(`Nothing resolved:\n  ${s.error.join('\n  ')}`);
+    const AU = require('./lib/autoUnblock.js');
+    // OWN-APPLY: the picked option's action, before the continue below (AUTO-PARK-3: a grant's park reads whether it applied).
+    const action = before ? applyChoiceAction(queue, sp[0], before, choice, now) : null;
+    // AUTO-PARK-3: the answer to a FILE GRANT a parked task waits on: approve marks it for its next round (the resume
+    // below), decline keeps it parked with the reason. Before continuePlan, which then leaves both parks alone.
+    const picked = before && choice != null ? L.pickChoice(before.q, choice).choice : null;
+    const applied = !!action?.result && !action.result.error && (action.result.add.length > 0 || action.result.already.length > 0);
+    const grants = before ? AU.grantAnswer(queue, sp[0], { picked, applied, now }) : [];
     // AUTO-UNBLOCK-1: a task the queue parked while it waited on this answer continues at once, not at the next pulse.
-    for (const l of require('./lib/autoUnblock.js').continueLines(require('./lib/autoUnblock.js').continuePlan(queue, { now }), { cli: CLI })) console.log(l);
+    for (const l of AU.continueLines(AU.continuePlan(queue, { now }), { cli: CLI })) console.log(l);
     // The answer (with a choice: the choice's text and the note) is written into the mission of every task that waits
     // on the question (idempotent).
     const added = L.ownerAnswerBonus(queue, sp, s.answer, now);
@@ -88,9 +98,11 @@ export function cmdResolve() {
     // One decision row per answered question, and `category` and `followed` on its resolution (section 7.1). A resolve
     // without an answer (a condition marked met) is no decision. The rows are written after the save, below.
     const rows = s.answer == null ? [] : decisionRowsFor(queue, sp, { answer, choice, now });
-    const action = before ? applyChoiceAction(queue, sp[0], before, choice, now) : null;
-    return { stored: s.answer, added, triage, checkpoint, rows, action, unblocked: s.unblocked ?? [] };
+    const scratch = Object.fromEntries(grants.map((g) => [g.id, queue.tasks.find((o) => o.id === g.id)?.scratchpad ?? null]));
+    return { stored: s.answer, added, triage, checkpoint, rows, action, grants, scratch, unblocked: s.unblocked ?? [] };
   });
+  for (const g of r.grants ?? []) console.log(require('./lib/autoUnblock.js').grantAnswerLine(g, { cli: CLI }));
+  for (const g of (r.grants ?? []).filter((x) => x.approved)) grantResume(g.id, r.scratch?.[g.id] ?? null);
   logEvent(r.rows);
   for (const id of r.unblocked ?? []) console.log(`${id}: every question it asked is answered; its block is closed. RESUME: ravenseat resume ${id} --reason context (the answer is in its mission).`);
   if (r.action) {
@@ -126,6 +138,30 @@ export function cmdResolve() {
     else console.log(`Checkpoint ${c.sp}: the answer is not Continue, Adjust or Stop, so ${list} can start; park or cancel them by hand if that was not meant.`);
   }
   keepAnswers(sp, { keep, answered: r.stored != null });
+}
+
+/** AUTO-PARK-3: how long the one `resume <id> --reason context` after an approved grant may take. */
+const GRANT_RESUME_MS = 2 * 60 * 1000;
+
+/**
+ * AUTO-PARK-3: after the owner approved a FILE GRANT for a parked task, the same resolve prepares its next round
+ * (`resume <id> --reason context`, which lifts the park and writes the round's prompt), so no hand step is left but
+ * starting the agent. A failed resume is one line with the command; the pulse's START GRANT line keeps naming it.
+ */
+function grantResume(id, scratch) {
+  const args = [path.join(HERE, 'ravenseat.mjs'), 'resume', id, '--reason', 'context', ...(scratch ? ['--scratchpad', scratch] : [])];
+  const r = spawnSync(process.execPath, args, { cwd: GIT_ROOT, encoding: 'utf8', timeout: GRANT_RESUME_MS, maxBuffer: 16 * 1024 * 1024, windowsHide: true });
+  const out = `${r.stdout ?? ''}${r.stderr ?? ''}`.trimEnd();
+  if (r.status === 0) {
+    console.log(`GRANT RESUME ${id}: its next round is prepared (resume --reason context); the park is lifted.`);
+    if (out) console.log(out);
+    return;
+  }
+  const said = out.split(/\r?\n/).filter(Boolean).at(-1) ?? (r.error ? r.error.message : '');
+  console.log(
+    `START GRANT ${id}: the grant is applied, but its next round was not prepared (resume exit ${r.status ?? '?'}${said ? `: ${cut(said, 200)}` : ''}). ` +
+      `Next: ${CLI} resume ${id} --reason context${scratch ? ` --scratchpad ${scratch}` : ''}`,
+  );
 }
 
 /**
@@ -362,6 +398,9 @@ export function cmdQuestion() {
         `  ${cut(r.text ?? '(missing text: ravenseat question <id> --text "...")', WIDTH - 2)}`,
       );
       for (const line of QACT.choiceActionLines(queue.question?.[r.sp], L.choiceLines(r))) console.log(`    ${cut(line, WIDTH - 4)}`);
+      // AUTO-PARK-3: a FILE GRANT card names its files, why and the recommendation in one line (no dialog here).
+      const grant = r.resolved ? null : QACT.grantInfoLine(queue.question?.[r.sp]);
+      if (grant) console.log(`  ${cut(grant, WIDTH - 2)}`);
       if (r.category !== 'uncategorized') console.log(`  category: ${r.category}`);
       if (r.recommendation) console.log(`  ${cut(`recommendation: ${r.recommendation}`, WIDTH - 2)}`);
       else if (r.type === 'question' && !r.resolved) console.log(`  ${cut(`no recommendation: ${r.no_recommendation_reason ?? 'none was given, so this needs your call'}`, WIDTH - 2)}`);

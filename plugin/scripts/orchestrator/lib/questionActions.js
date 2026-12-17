@@ -177,6 +177,22 @@ function applyAction(queue, act, { protectedPaths = [], isHotspot = () => false,
   return result;
 }
 
+/**
+ * AUTO-PARK-3: the one info line a FILE GRANT card shows (decide, the question list): which files go to which task, why
+ * and the recommendation. Display only, no dialog: the one dialog is the owner's answer, which applies the grant.
+ * null for a question with no action that adds files. Pure.
+ */
+function grantInfoLine(q) {
+  const acts = isObject(q?.actions) ? Object.values(q.actions) : [];
+  const grants = acts.filter((x) => isObject(x) && typeof x.task === 'string' && Array.isArray(x.addFiles) && x.addFiles.length);
+  if (!grants.length) return null;
+  const what = grants.map((x) => `${x.addFiles.join(', ')} to ${x.task}`).join('; ');
+  const short = (s, n) => (s.length > n ? `${s.slice(0, n - 3)}...` : s);
+  const why = String(q?.context ?? '').trim().replace(/\s+/g, ' ');
+  const rec = String(q?.recommendation ?? '').trim();
+  return `File grant: ${what}${why ? `; why: ${short(why, 160)}` : ''}${rec ? `; recommended: ${short(rec, 80)}` : ''} (your answer applies it; approve resumes the parked task).`;
+}
+
 /** The one line resolve prints for an applied (or refused) action. */
 function resultLine(sp, r) {
   if (r.error) return `ACTION ${sp}: not applied (${r.error}); nothing changed.`;
@@ -215,4 +231,5 @@ module.exports = {
   choiceActionLines,
   applyAction,
   resultLine,
+  grantInfoLine,
 };
