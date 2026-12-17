@@ -27,6 +27,7 @@ import { a, CLI, die, FOLDER, MAIN_TREE, queueBranchId, require } from './contex
 import { trackBranchHere } from './settings.mjs';
 
 const ST = require('./lib/store/index.js');
+const SH = require('./lib/storeHolder.js');
 
 const USAGE = `${CLI} store [--json] | store sweep --tmp [--dry] [--json] | store journal drop <id>`;
 /** How many names one doctor row shows before "+N more". */
@@ -67,8 +68,15 @@ export function storeDoctorRows(info) {
  */
 export function storeJournalRows(warn) {
   return store()
-    .journals()
+    .journals({ held: true })
     .map((j) => {
+      // QUEUE-LOCK-1: a target another process holds open (Windows) names that process, and the owner's two ways on.
+      if (j.held?.length && (j.plan === 'forward' || j.plan === 'back'))
+        return warn(
+          'store journal',
+          `journal ${j.id} (${j.families.join(', ') || 'unreadable'}) is left by a store commit that stopped part way; its target is ${SH.heldText(j.held)}, so a recovery cannot rename it yet`,
+          SH.heldFixText(j.held, CLI),
+        );
       const what = `journal ${j.id} (${j.families.join(', ') || 'unreadable'}) is left by a store commit that stopped part way`;
       // A failed one is marked so in its file once a recovery has seen it (lib/store/index.js markFailed): doctor --fix
       // then leaves it, and the owner sets it aside after a look.

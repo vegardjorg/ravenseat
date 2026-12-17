@@ -1,0 +1,1 @@
+Hardened: when another program holds the queue file open on Windows, the error and doctor now name that program, a stopped write waits longer before giving up, and agents are steered from raw reads of the data folder to ravenseat info.

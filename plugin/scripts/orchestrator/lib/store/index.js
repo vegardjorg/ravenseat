@@ -44,6 +44,14 @@ const FAM = require('./families.js');
 const FB = require('./fileBackend.js');
 const QL = require('../queueLock.js');
 const SF = require('../stateFile.js');
+const SH = require('../storeHolder.js');
+
+/**
+ * A recovery's renames over a target another process holds open (QUEUE-LOCK-1): 10 tries, 20 ms doubling, about 10 s
+ * in all, where a normal write gives up after about 3 s (lib/stateFile.js renameWithRetry). The recovery is the last
+ * step before a write stops for the owner, so it waits longer for a reader (an indexer, a grep) to let go.
+ */
+const HELD_RETRY = Object.freeze({ tries: 10, baseMs: 20 });
 
 const LOCK_DIR = '.storeLock';
 /** The lock folder of each lock kind (a family's `lock`, lib/store/families.js). '.lockState' is cli/context.mjs LOCK. */
@@ -79,8 +87,10 @@ function releaseAll() {
  *   outerLocks: { queue: () => token|null }, a lock this process already holds outside the store (cli/context.mjs
  *   holds the queue lock with its own token): transaction() uses it instead of waiting on itself, and never releases it.
  *   journalRecover: 'auto' (default) | 'report', the store.journalRecover setting (see TRANSACTIONS below).
+ *   holderOf: (files) => [{ pid, name }] | null, who holds a target open (lib/storeHolder.js holdersOf; tests inject one).
+ *   heldRetry: { tries, baseMs } of a recovery's renames over a held target (HELD_RETRY: about 10 s in all).
  */
-function openStore({ folder, tree = null, lockWaitMs, now, pidAlive, io = null, outerLocks = {}, journalRecover = 'auto' } = {}) {
+function openStore({ folder, tree = null, lockWaitMs, now, pidAlive, io = null, outerLocks = {}, journalRecover = 'auto', holderOf, heldRetry } = {}) {
   if (!folder) throw new Error('openStore needs the data folder');
   const f = io?.fs ?? fs;
   const fsOf = f;
@@ -265,10 +275,35 @@ function openStore({ folder, tree = null, lockWaitMs, now, pidAlive, io = null, 
     return r && !r.startsWith('..') ? r.replace(/\\/g, '/') : p;
   };
 
-  /** Moves a target of a journal into place: a tmp file over its target, or a removed file into the journal folder. */
-  function applyTarget(t) {
-    if (t.op === 'remove') SF.renameWithRetry(t.path, t.trash, { fs: f });
-    else SF.renameWithRetry(t.tmp, t.path, { fs: f });
+  /**
+   * Moves a target of a journal into place: a tmp file over its target, or a removed file into the journal folder.
+   * `retry` the renameWithRetry options (a recovery waits longer: HELD_RETRY). A refused rename carries the target's
+   * path as e.target, for the holder lookup.
+   */
+  function applyTarget(t, retry = io?.sleep ? { sleep: io.sleep } : {}) {
+    try {
+      if (t.op === 'remove') SF.renameWithRetry(t.path, t.trash, { fs: f, ...retry });
+      else SF.renameWithRetry(t.tmp, t.path, { fs: f, ...retry });
+    } catch (e) {
+      if (e && typeof e === 'object' && !e.target) e.target = t.path;
+      throw e;
+    }
+  }
+
+  const recoveryRetry = { ...HELD_RETRY, ...(heldRetry ?? {}), ...(io?.sleep ? { sleep: io.sleep } : {}) };
+  const lookupHolders = holderOf ?? SH.holdersOf;
+
+  /** "queue.json held open by grep.exe (process 1234)" for a refused rename, or null for any other error. Never throws. */
+  function heldReason(e) {
+    if (!SH.isHeldError(e) || !e.target) return null;
+    let holders = null;
+    try {
+      holders = lookupHolders([e.target]);
+    } catch {
+      holders = null; // error-ignored: best effort, the text says "a process holds it open"
+    }
+    const text = holders?.length ? `${rel(e.target)} is ${SH.heldText(holders)}` : `a process holds ${rel(e.target)} open`;
+    return { file: e.target, holders: holders ?? [], text };
   }
 
   /** Removes a file and ignores a failure (left for doctor's orphan row and the sweep). */
@@ -359,11 +394,11 @@ function openStore({ folder, tree = null, lockWaitMs, now, pidAlive, io = null, 
         if (!a.marked) markFailed(file, a.reason);
         return { ...a, outcome: 'failed' };
       }
-      if (a.plan === 'forward') a.targets.forEach((t, i) => a.states[i] === 'ready' && applyTarget(t));
+      if (a.plan === 'forward') a.targets.forEach((t, i) => a.states[i] === 'ready' && applyTarget(t, recoveryRetry));
       if (a.plan === 'back')
         a.targets.forEach((t, i) => {
           if (a.states[i] !== 'done') return;
-          if (t.op === 'remove') SF.renameWithRetry(t.trash, t.path, { fs: f });
+          if (t.op === 'remove') applyTarget({ op: 'put', tmp: t.trash, path: t.path }, recoveryRetry);
           else FB.writeText(t.path, f.readFileSync(SF.prevPath(t.path)), { fs: f, pid });
         });
       // Done: the tmp files and removed copies that are left go, and the journal last.
@@ -374,7 +409,10 @@ function openStore({ folder, tree = null, lockWaitMs, now, pidAlive, io = null, 
       f.rmSync(file, { force: true });
       return { ...a, outcome: a.plan };
     } catch (e) {
-      return { ...(a ?? { id: path.basename(file, '.json'), file, families: [] }), outcome: 'failed', reason: `the recovery stopped: ${e?.code ?? e?.message ?? e}` };
+      // QUEUE-LOCK-1: a rename another process refused names that process (lib/storeHolder.js), best effort.
+      const held = heldReason(e);
+      const why = `${e?.code ?? e?.message ?? e}${held ? `: ${held.text}` : ''}`;
+      return { ...(a ?? { id: path.basename(file, '.json'), file, families: [] }), outcome: 'failed', reason: `the recovery stopped: ${why}`, ...(held ? { held } : {}) };
     }
   }
 
@@ -409,13 +447,26 @@ function openStore({ folder, tree = null, lockWaitMs, now, pidAlive, io = null, 
     }
   }
 
-  /** Every journal left behind with what a recovery would do (read-only: doctor's row). */
-  function journals() {
+  /**
+   * Every journal left behind with what a recovery would do (read-only: doctor's row). o.held (doctor): for a journal a
+   * recovery would still rename (forward or back), the processes that hold its targets open, as `held` [{ pid, name }]
+   * (lib/storeHolder.js, one lookup per journal, best effort; left out when none is known). QUEUE-LOCK-1.
+   */
+  function journals(o = {}) {
     return journalFiles().map((file) => {
       try {
         const { targets, states, ...a } = analyse(file);
         // The removed files a roll back takes out of the journal folder (doctor's row names that copy, not .prev).
         const removedBack = (targets ?? []).filter((t, i) => t.op === 'remove' && states?.[i] === 'done').map((t) => rel(t.path));
+        if (o.held && (a.plan === 'forward' || a.plan === 'back')) {
+          let holders = null;
+          try {
+            holders = lookupHolders((targets ?? []).map((t) => t.path));
+          } catch {
+            holders = null; // error-ignored: best effort, the row stays as it was
+          }
+          if (holders?.length) return { ...a, removedBack, held: holders };
+        }
         return { ...a, removedBack };
       } catch (e) {
         return { id: path.basename(file, '.json'), file, families: [], plan: 'failed', reason: e?.code ?? e?.message ?? String(e) };
@@ -519,8 +570,11 @@ function openStore({ folder, tree = null, lockWaitMs, now, pidAlive, io = null, 
     let pending = on();
     if (!pending.length) return;
     const recoverHere = recoverMode === 'auto' && o.pending !== 'refuse';
+    const heldBy = new Map(); // journal id -> the holder text a recovery here found (QUEUE-LOCK-1)
     if (recoverHere) {
-      sayRecovered(recover(fams).results);
+      const results = recover(fams).results;
+      sayRecovered(results);
+      for (const r of results) if (r.held) heldBy.set(r.id, r.held.text);
       pending = on();
     }
     // A failed one not marked yet (report, or pending 'refuse': no recovery ran here) is marked now and said once;
@@ -535,7 +589,7 @@ function openStore({ folder, tree = null, lockWaitMs, now, pidAlive, io = null, 
       recoverMode === 'report'
         ? 'store.journalRecover is report, so it is not finished now'
         : 'its recovery did not get through yet';
-    const list = open.map((j) => `journal ${j.id} (${j.families.join(', ')})`).join(', ');
+    const list = open.map((j) => `journal ${j.id} (${j.families.join(', ')}${heldBy.has(j.id) ? `; ${heldBy.get(j.id)}` : ''})`).join(', ');
     throw Object.assign(
       new Error(
         `${list} is left by a store commit that stopped part way, and ${why}. Nothing is written: this write would go ` +
@@ -654,6 +708,9 @@ function openStore({ folder, tree = null, lockWaitMs, now, pidAlive, io = null, 
     } catch (e) {
       const r = recoverFile(file);
       if (r.outcome !== 'forward' && r.outcome !== 'done') {
+        // QUEUE-LOCK-1: the holder the recovery found (one lookup), else a lookup for this error.
+        const held = r.held ?? heldReason(e);
+        if (held) e.message = `${e.message} (${held.text})`;
         e.message = `${e.message} (a store commit of ${fams.join(', ')} stopped part way; the journal ${file} is kept for the recovery, and ravenseat doctor shows it)`;
         throw e;
       }
