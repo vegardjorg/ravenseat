@@ -1,7 +1,11 @@
 // =============================================================
 // cli/since.mjs: `ravenseat since`, what happened while you were away (roadmap 3e AW-4).
 //
-//   ravenseat since [--window last-seen|24h|7d] [--json] [--mark] [--max <n>]
+//   ravenseat since [--window last-seen|24h|7d] [--brief] [--json] [--mark] [--max <n>]
+//
+// --brief (BRIEF-1): the short, phone-friendly morning brief instead (lib/morningBrief.js, at most 14 lines): work,
+// cost, machine, stops with their cause, what waits by kind, the unpushed count (never a push suggestion) and at most
+// three suggestions with their commands. With --json: { window, brief: [lines] }.
 //
 // Why: the morning question "what happened while I was away?" took several commands (cost, decide, the time log), and
 // Claude had to read each to answer it. This is one read: the window line, four parts of one line each (Done, Stuck,
@@ -29,17 +33,19 @@ const AWAY = require('./lib/awaySummary.js');
 const SEEN = require('./lib/seenMark.js');
 const TA = require('./lib/timeLogArchive.js');
 const QARCH = require('./lib/queueArchive.js');
+const BRIEF = require('./lib/morningBrief.js');
 
-const USE = 'Use: ravenseat since [--window last-seen|24h|7d] [--json] [--mark] [--max <n>]';
+const USE = 'Use: ravenseat since [--window last-seen|24h|7d] [--brief] [--json] [--mark] [--max <n>]';
 /** The events shown by default in the terminal. */
 const MAX_DEFAULT = 20;
 
 /** The arguments after the command word, or the reason they are wrong. */
 export function parseSinceArgs(args) {
-  const out = { window: null, json: false, mark: false, max: MAX_DEFAULT };
+  const out = { window: null, json: false, mark: false, brief: false, max: MAX_DEFAULT };
   for (let i = 0; i < args.length; i += 1) {
     const x = args[i];
     if (x === '--json') out.json = true;
+    else if (x === '--brief') out.brief = true;
     else if (x === '--mark') out.mark = true;
     else if (x === '--window' || x === '--max') {
       const v = args[i + 1];
@@ -125,7 +131,18 @@ export function cmdSince() {
     groups = null;
   }
   const s = AWAY.awaySummary({ queue, rows, from: w.from, to: w.to, waiting, max: o.max });
-  if (o.json) console.log(JSON.stringify({ window: { ...w, text: AWAY.windowText(w) }, seen, ...s, ...(groups ? { groups } : {}) }, null, 2));
+  if (o.brief) {
+    // BRIEF-1: the short morning brief (lib/morningBrief.js); the unpushed count only, never a push suggestion.
+    let unpushed = null;
+    try {
+      unpushed = heldBatch()?.batch?.commits ?? null;
+    } catch {
+      unpushed = null; // no git or no remote: the line is left out
+    }
+    const lines = BRIEF.morningBrief({ queue, rows, summary: s, from: w.from, to: w.to, groups, waiting, unpushed }, { cli: CLI });
+    if (o.json) console.log(JSON.stringify({ window: { ...w, text: AWAY.windowText(w) }, brief: lines }, null, 2));
+    else for (const line of lines) console.log(line);
+  } else if (o.json) console.log(JSON.stringify({ window: { ...w, text: AWAY.windowText(w) }, seen, ...s, ...(groups ? { groups } : {}) }, null, 2));
   else for (const line of AWAY.summaryLines(s, w, { ravenseat: CLI, groups })) console.log(line);
   if (o.mark) {
     const m = SEEN.writeSeen(FOLDER, { by: 'cli', now });

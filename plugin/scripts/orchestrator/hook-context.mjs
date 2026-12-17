@@ -67,6 +67,10 @@
 // "!" LINE (PHONE-PATH-1): an owner message that starts with "!" and the CLI name ("!ravenseat resolve Q-1 --choice 1",
 // typed on the phone) gets one context line: it is the owner's own command line, run with --owner-said (bangAdvice).
 //
+// MORNING BRIEF (BRIEF-1): the first owner message in the main session after `since.autoBrief` hours (default 4)
+// without one gets the morning brief (lib/morningBrief.js, the `ravenseat since --brief` lines) as context, once, with
+// "show this brief to the owner as it is, first"; the seen mark moves to now. Never in a track. See morningBriefAdvice.
+//
 // Fails OPEN: any internal error gives no output and exit 0, so the hook never blocks normal work.
 // =============================================================
 import fs from 'node:fs';
@@ -296,6 +300,51 @@ export function bangAdvice(input) {
   }
 }
 
+/**
+ * BRIEF-1: the morning brief, once, on the first owner message after `since.autoBrief` hours (default 4) without one
+ * (lib/morningBrief.js autoBriefStep: the last owner message time in <dataFolder>/owner-active.json, the seen mark
+ * moves to now). Main session only: never in a track, a system message or a loop prompt. The brief is the same as
+ * `ravenseat since --brief` without the unpushed count (no git call in a hook). Null otherwise or on any error.
+ */
+function morningBriefAdvice(input, queueJson) {
+  try {
+    const prompt = String(input.prompt || '');
+    const owner =
+      !!prompt.trim() &&
+      !KV.isSystemMessage(prompt) &&
+      !require('./lib/clients/claude/entries.js').isLoopPrompt(prompt) &&
+      !require('./lib/ownerWait.js').inTrackSession(input);
+    const MB = require('./lib/morningBrief.js');
+    const build = (from) => {
+      const now = Date.now();
+      const live = queueJson();
+      if (!live) return [];
+      const AWAY = require('./lib/awaySummary.js');
+      let queue = live;
+      try {
+        queue = require('./lib/queueArchive.js').withArchive(live, QUEUE_FOLDER);
+      } catch {
+        queue = live; // no archive: the live queue
+      }
+      let rows = [];
+      try {
+        const log = require('./lib/queueConfig.js').timeLog();
+        rows = require('./lib/timeCost.js').readRows(require('./lib/timeLogArchive.js').readText(log, { from }));
+      } catch {
+        rows = []; // no time log: the lines from it are left out
+      }
+      const w = AWAY.resolveWindow({ from, now });
+      const groups = MB.waitingGroups(live, now);
+      const summary = AWAY.awaySummary({ queue, rows, from: w.from, to: w.to, waiting: null, max: 0 });
+      return MB.morningBrief({ queue, rows, summary, from: w.from, to: w.to, groups }, { cli: require('./lib/projectRoot.js').cliCommand() });
+    };
+    const text = MB.autoBriefStep({ folder: QUEUE_FOLDER, cfg: config(), owner, build });
+    return text ? { additionalContext: text } : null;
+  } catch {
+    return null; // error-ignored: advice only, the hook fails open
+  }
+}
+
 /** Adds an advice's text (pause advice, away loop, reminders) to the context hook's output (a block stands alone). */
 function merge(out, advice) {
   if (!advice) return out;
@@ -368,10 +417,11 @@ export async function main(given = null) {
   const waiting = require('./lib/skillHint.js').addTo(waitingReminder(input, queueJson), { input, folder: QUEUE_FOLDER }); // U5: + skill hint
   const ack = ackRemind(input); // TOKEN-2: ownerQuestions.ack remind, the receipt reminder (never a deny)
   const bang = bangAdvice(input); // PHONE-PATH-1: a "!" owner message is the owner's own command line
+  const brief = morningBriefAdvice(input, queueJson); // BRIEF-1: the morning brief, once on the owner's return
   if (n == null || n < Math.min(g.notice, g.windDown, g.compact)) {
     if (n != null) onceAt(sessionId, { action: 'none' });
     if (bind.changed) writeCursor(bind.cursor);
-    const out = merge(merge(merge(merge(merge(merge(null, pause), away), instructions), waiting), ack), bang);
+    const out = merge(merge(merge(merge(merge(merge(merge(null, brief), pause), away), instructions), waiting), ack), bang);
     if (out) process.stdout.write(JSON.stringify(out));
     return;
   }
@@ -399,7 +449,7 @@ export async function main(given = null) {
   const warning = onceAt(sessionId, { ...b, key: `${b.action}:${compactions}:${mode}` })
     ? KV.hookOutput(b, { n, orchestrator: bind.orchestrator, g, compactions, mode })
     : null;
-  const out = merge(merge(merge(warning, pause), away), instructions);
+  const out = merge(merge(merge(merge(warning, brief), pause), away), instructions);
   const withWaiting = merge(merge(merge(out, waiting), ack), bang);
   if (withWaiting) process.stdout.write(JSON.stringify(withWaiting));
 }
