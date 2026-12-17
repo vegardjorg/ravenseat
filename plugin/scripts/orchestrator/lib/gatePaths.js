@@ -11,8 +11,10 @@
 // branch itself) every row runs.
 //
 // A path entry follows the protectedPaths rules (lib/mergeGuard.js inList): "folder/" covers the folder, a glob (*, ?,
-// **), "dir/file" one file, a bare name the file name in any folder. Compared without case: a wrong match runs a row,
-// never skips one.
+// **), "dir/file" one file, a bare name the file name in any folder; an entry without a glob also covers the folder of
+// that name ("apps/web" = "apps/web/"). Compared without case: a wrong match runs a row, never skips one.
+// The changed list (gates.mjs pathGateFiles) has no renames (--no-renames: a move counts at both places) and is read
+// only when the gate folder sits where the project root does (sameRoot); otherwise every row runs.
 // Used by: gates.mjs. Tested in tests/orchestrator/lib/__tests__/gatePaths.test.ts.
 // =============================================================
 'use strict';
@@ -82,8 +84,26 @@ function fileMatches(paths, file) {
   if (!f) return false;
   const list = (paths ?? []).map(norm).filter(Boolean);
   if (MG.inList(f, list)) return true;
-  // inList leaves node_modules out on purpose (protected paths); a gate path may name such a folder all the same.
-  return list.some((p) => (/[*?]/.test(p) ? MG.globMatch(p, f, { ignoreCase: true }) : p.endsWith('/') && f.toLowerCase().startsWith(p.toLowerCase())));
+  // inList leaves node_modules out on purpose (protected paths); a gate path may name such a folder all the same. An
+  // entry without a glob is a folder too ("apps/web" covers apps/web/**, as "apps/web/" does), so a row is never
+  // skipped because its folder was written without the trailing slash.
+  const lower = f.toLowerCase();
+  return list.some((p) => {
+    if (/[*?]/.test(p)) return MG.globMatch(p, f, { ignoreCase: true });
+    const dir = p.replace(/\/+$/, '').toLowerCase();
+    return lower === dir || lower.startsWith(`${dir}/`);
+  });
+}
+
+/**
+ * Can the changed files (read relative to the gate folder) be compared with the config's paths (relative to the project
+ * root)? Only when both sit at the same place in their checkout (`git rev-parse --show-prefix` of each). null (git could
+ * not tell) is a doubt, and a doubt skips no row.
+ * @param {string|null} rootPrefix @param {string|null} cwdPrefix
+ */
+function sameRoot(rootPrefix, cwdPrefix) {
+  if (rootPrefix == null || cwdPrefix == null) return false;
+  return norm(rootPrefix).replace(/\/+$/, '') === norm(cwdPrefix).replace(/\/+$/, '');
 }
 
 /** The one line for a skipped row. */
@@ -114,4 +134,4 @@ function planRows(rows, { mode, files = null, unknownReason = null } = {}) {
   return { run, skipped, lines: skipped.map(skipLine) };
 }
 
-module.exports = { rowProblem, rowsOf, hasPaths, fileMatches, skipLine, planRows };
+module.exports = { rowProblem, rowsOf, hasPaths, fileMatches, sameRoot, skipLine, planRows };

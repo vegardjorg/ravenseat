@@ -63,6 +63,29 @@ describe('planRows on --quick', () => {
     expect(GP.fileMatches(['apps/web/'], 'apps/web/node_modules/x/index.js')).toBe(true);
   });
 
+  it('an entry without a slash at the end or a glob covers its folder too (review M2)', () => {
+    expect(GP.fileMatches(['apps/web'], 'apps/web/src/App.tsx')).toBe(true);
+    expect(GP.fileMatches(['apps/web'], 'apps/web')).toBe(true);
+    expect(GP.fileMatches(['apps'], 'apps/web/x.ts')).toBe(true);
+    expect(GP.fileMatches(['apps/web'], 'apps/webby/x.ts')).toBe(false);
+    const p = GP.planRows(GP.rowsOf([{ cmd: 'web', paths: ['apps/web'] }]).rows, { mode: 'quick', files: ['apps/web/a.ts'] });
+    expect(p.run).toEqual(['web']);
+  });
+
+  it('a moved file counts at its old place: the row of the folder it left runs (review M1)', () => {
+    // gates.mjs reads the list with --no-renames, so a move apps/api/x.ts -> lib/x.ts gives both paths.
+    const p = GP.planRows(rows(), { mode: 'quick', files: ['apps/api/x.ts', 'lib/x.ts'] });
+    expect(p.run).toContain('npm --prefix apps/api test');
+  });
+
+  it('sameRoot: only the same place in both checkouts; unknown is a doubt (review M1)', () => {
+    expect(GP.sameRoot('', '')).toBe(true);
+    expect(GP.sameRoot('sub/', 'sub/')).toBe(true);
+    expect(GP.sameRoot('', 'apps/web/')).toBe(false);
+    expect(GP.sameRoot(null, '')).toBe(false);
+    expect(GP.sameRoot('', null)).toBe(false);
+  });
+
   it('skips every paths row when the change touches none, with the paths named', () => {
     const p = GP.planRows(rows(), { mode: 'quick', files: ['docs/a.md'] });
     expect(p.run).toEqual(['npm run lint', 'npm run typecheck']);

@@ -939,15 +939,25 @@ if (GATE_ROWS.errors.length) {
  * or HEAD has no change of its own (the base branch itself): then every row runs.
  */
 function pathGateFiles() {
+  // The config's paths are relative to the project root (K.root). The list is read relative to the gate folder, so the
+  // gate folder must sit at the same place in its checkout as the root in the project's (both at the top in the usual
+  // case, a worktree included). In doubt (another place, or git cannot tell): no row is skipped.
+  const prefixAt = (dir) => {
+    const r = spawnSync('git', ['-C', dir, 'rev-parse', '--show-prefix'], { encoding: 'utf8', windowsHide: true });
+    return r.status === 0 ? String(r.stdout).trim() : null;
+  };
+  if (!require('./lib/gatePaths.js').sameRoot(K.root ? prefixAt(K.root) : null, prefixAt(cwd)))
+    return { files: null, reason: 'the gate folder is not at the project root in its checkout, so the paths cannot be compared' };
   const trackBase = option('--track-base');
   const base = require('./lib/trackDiff.js').gateBase({ git, trackBase, head: START.sha, baseBranch: K.baseBranch, remote: K.remote });
   if (!base) return { files: null, reason: 'no change against the base branch to compare' };
   const lines = (t) => String(t ?? '').split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+  // --no-renames: a moved file counts at its old place and its new one, so a move out of a path still runs its row.
   if (trackBase) {
-    const own = git('diff', '--name-only', `${trackBase}...${option('--track-tip') || 'HEAD'}`);
+    const own = git('diff', '--name-only', '--no-renames', '--relative', `${trackBase}...${option('--track-tip') || 'HEAD'}`);
     return own == null ? { files: null, reason: 'git diff of the track failed' } : { files: lines(own) };
   }
-  const tracked = git('diff', '--name-only', base);
+  const tracked = git('diff', '--name-only', '--no-renames', '--relative', base);
   const untracked = git('ls-files', '--others', '--exclude-standard');
   if (tracked == null || untracked == null) return { files: null, reason: 'git diff failed in the gate folder' };
   return { files: [...new Set([...lines(tracked), ...lines(untracked)])] };
@@ -960,15 +970,15 @@ for (const l of PATH_PLAN.lines) {
   if (logFile) fs.appendFileSync(logFile, `${l}\n`);
 }
 const gates = PATH_PLAN.run;
-if (gates.length === 0 && PATH_PLAN.skipped.length) {
+// Every row skipped: the run goes on with no command, so it still records its evidence entry (ran none, path_skipped
+// once wired), and receive and merge read a green run on this tip, not a run that left nothing.
+if (gates.length === 0 && PATH_PLAN.skipped.length)
   console.log(`GATES SKIPPED: all ${PATH_PLAN.skipped.length} gate row(s) --${mode} have paths, and the change touches none of them.`);
-  process.exit(0);
-}
 if (gates.length === 0 && mode === 'delta') {
   console.log('DELTA: no quick gates are set up in queue.config.json, so a delta run has nothing to run; use --full.');
   process.exit(2);
 }
-if (gates.length === 0) {
+if (gates.length === 0 && !PATH_PLAN.skipped.length) {
   console.log('no gates set up in queue.config.json');
   process.exit(0);
 }
