@@ -5,7 +5,7 @@
 // =============================================================
 'use strict';
 
-const { builtIn } = require('./calls.js');
+const { builtIn, byValues } = require('./calls.js');
 
 /** A sha256 hex of a text (the names of the spent record). */
 const hashOf = (text) => require('node:crypto').createHash('sha256').update(String(text)).digest('hex');
@@ -91,7 +91,28 @@ function ownerSaidSplit(argv) {
   return { args, said: `${line.length > room ? `${line.slice(0, room - 1)}…` : line}${part}` };
 }
 
+/**
+ * OWNER-GUARD-NODIALOG-1 (FR-91, owner 17.12 NO-DIALOG-1): the merge override flags the owner's fresh chat line may pass,
+ * like --by owner: a merge guard stop and a missing review are git-revertible. The red base and red gate forces, a
+ * secret, a partial delivery and the rest keep their own path.
+ */
+const OWNER_FLAGS = Object.freeze(['--allow-guard', '--allow-unreviewed']);
+
+/**
+ * OWNER-GUARD-NODIALOG-1: true when this override-flag call (calls.js overrideOf rule override-flag) is a merge whose
+ * every override flag is in OWNER_FLAGS and whose every --by (if any) is exactly owner. Such a call passes on the
+ * owner's fresh line quoted in --owner-said (one pass per line and call) and is denied, never asked, otherwise.
+ */
+function flagOwnerCall(call, o) {
+  if (o?.rule !== 'override-flag' || String(call?.name ?? '') !== 'merge') return false;
+  const flags = Array.isArray(o.flags) ? o.flags.map(String) : [];
+  if (!flags.length || !flags.every((f) => OWNER_FLAGS.includes(f))) return false;
+  return byValues((call.args ?? []).map(String)).every((v) => v === 'owner');
+}
+
 module.exports = {
+  OWNER_FLAGS,
+  flagOwnerCall,
   hashOf,
   OWNER_SAID_FLAG,
   OWNER_SAID_ENV,

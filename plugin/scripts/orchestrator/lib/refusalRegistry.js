@@ -106,6 +106,13 @@ const REFUSALS = Object.freeze([
     irreversible: false,
   },
   {
+    key: 'owner-flag-line',
+    file: 'plugin/scripts/orchestrator/lib/approval/ownerCall.js',
+    why: 'a merge --allow-guard / --allow-unreviewed with no owner line to pass on (no --owner-said, a quote that is none of the owner lines, or a line that does not name the task) would keep a dialog: the reason says to ask the owner in chat for a line naming the task and run the merge once with --owner-said',
+    aim: 'dialog',
+    irreversible: false,
+  },
+  {
     key: 'time-budget',
     file: 'plugin/scripts/orchestrator/lib/approval/findings.js',
     why: 'the push guard ran out of time on a line that is not critical-shaped: nothing ran, the reason says to run it again',

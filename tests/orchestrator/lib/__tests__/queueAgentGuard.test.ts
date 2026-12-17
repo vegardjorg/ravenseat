@@ -346,7 +346,9 @@ describe('hook-push-guard.mjs: queue agents', () => {
       expect(run('ravenseat show', 'ravenseat:track')).toBeNull();
       // The orchestrator is not denied: the override asks the owner with approvals.ask on, and passes with it off (the
       // default since ASK-OFF, owner 10.12; see redteam/approvalAsk.test.ts and pushGuard.test.ts ASK-OFF).
-      expect(run('ravenseat merge R --allow-guard')).not.toBe('deny');
+      // OWNER-GUARD-NODIALOG-1: --allow-guard with no owner line is the owner-line deny now (ownerGuardNoDialog.test.ts),
+      // so the orchestrator case uses a force flag, which keeps the old ask.
+      expect(run('ravenseat merge R --force-red-gate')).not.toBe('deny');
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
     }
