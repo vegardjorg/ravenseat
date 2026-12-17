@@ -80,6 +80,14 @@ describe('the watched record file', () => {
     expect(fs.existsSync(path.join(folder, GB.WATCHED_FILE))).toBe(false);
   });
 
+  it('lostWatched names what a later run took out of the record, and nothing when it only grew', () => {
+    const before = { hooks: ['post-merge'], config: ['core.fsmonitor'], whole: false };
+    expect(GB.lostWatched(before, null)).toEqual({ hooks: ['post-merge'], config: ['core.fsmonitor'], whole: false });
+    expect(GB.lostWatched(before, { hooks: ['post-merge', 'pre-push'], config: ['core.fsmonitor'], whole: false })).toBeNull();
+    expect(GB.lostWatched(null, null)).toBeNull();
+    expect(GB.lostWatched({ hooks: [], config: [], whole: true }, { hooks: [], config: [], whole: false })).toMatchObject({ whole: true });
+  });
+
   it('a record that does not parse reads as the whole surface (fail closed)', () => {
     const folder = tempFolder();
     fs.writeFileSync(path.join(folder, GB.WATCHED_FILE), '{ not json');

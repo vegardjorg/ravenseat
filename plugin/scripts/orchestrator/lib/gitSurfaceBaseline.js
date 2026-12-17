@@ -186,6 +186,14 @@ function recordWatched(folder, names) {
   }
 }
 
+/** The names in `before` that `now` no longer has (null when none): what a run took out of the record. Pure. */
+function lostWatched(before, now) {
+  if (!before) return null;
+  const missing = (a, b) => (a ?? []).filter((n) => !(b ?? []).includes(n));
+  const lost = { hooks: missing(before.hooks, now?.hooks), config: missing(before.config, now?.config), whole: Boolean(before.whole && !now?.whole) };
+  return lost.whole || lost.hooks.length || lost.config.length ? lost : null;
+}
+
 /** Removes the watched record (accept, or nothing it names differs any more). Never throws. */
 function clearWatched(folder) {
   try {
@@ -403,9 +411,17 @@ function watch(folder, cwd) {
   if (startMode === 'off') return { finish: () => null };
   const before = GX.readSurface(cwd);
   const textBefore = readText(folder);
+  const watchedBefore = readWatched(folder);
   return {
     finish({ drift = true } = {}) {
       const parts = [];
+      // SEC-EASE-3B: a run that removes names from the watched record gets them written back (a union, so another run's
+      // own record in the meantime is kept); the later checks then still stop on them.
+      const lost = lostWatched(watchedBefore, readWatched(folder));
+      if (lost) {
+        recordWatched(folder, lost);
+        console.error('WARNING: the record of git hooks or config changed during earlier runs lost names during this run; they were written back.');
+      }
       if (startMode === 'stop' && modeInFile() !== 'stop') parts.push('git hooks or config: the gitSurface setting was weakened during the run');
       const after = GX.readSurface(cwd);
       const during = GX.surfaceChanges(before, after);
@@ -686,6 +702,7 @@ module.exports = {
   watchedHits,
   readWatched,
   recordWatched,
+  lostWatched,
   clearWatched,
   tamperedMessage,
 };
