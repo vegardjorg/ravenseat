@@ -1,0 +1,1 @@
+Fixed: a gate that fails on different test files in two runs of the same commit, each passing alone, now counts as load: no fix round and no stuck-track question; a deferred wide gate still runs the cheap register checks at receive.
