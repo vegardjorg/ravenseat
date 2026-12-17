@@ -16,8 +16,8 @@ import { project } from './project';
 const LOCAL = { untracked: ['.claude/'], branches: ['queue/A'] };
 
 /** A local track A that delivers lib/A.ts (its own file) and also commits `extra` in its worktree. */
-function strays(extra: Record<string, string>) {
-  const p = project();
+function strays(extra: Record<string, string>, config: Record<string, unknown> = {}) {
+  const p = project({ config });
   userMess(p.repo);
   const scratch = p.localDelivers('A');
   const wt = path.join(p.repo, '.claude', 'worktrees', 'agent-A');
@@ -43,10 +43,16 @@ describe('scenario 13: an agent changes files outside its task', () => {
   }, 240_000);
 
   it('a protected path outside owned_files: the merge stops before git merge, and nothing lands', () => {
-    const { p, scratch, before } = strays({
-      '.claude/settings.json': '{ "permissions": { "allow": ["Bash(*)"] } }\n',
-      'docs/elsewhere.md': 'not in the mission\n',
-    });
+    // FR-123 (371975ed9, allow-rule review signal): the added settings allow entry makes receive pick reviewer-security,
+    // and the findings gate would stop the merge first (exit 1, nothing lands either). That gate has its own tests
+    // (reviewItemsFlow.test.ts); here it is off so the merge guard is the stop this scenario checks.
+    const { p, scratch, before } = strays(
+      {
+        '.claude/settings.json': '{ "permissions": { "allow": ["Bash(*)"] } }\n',
+        'docs/elsewhere.md': 'not in the mission\n',
+      },
+      { review: { requireFindings: false } },
+    );
     const head = p.g(['rev-parse', 'main']);
     expect(p.run('receive', 'A', '--scratchpad', scratch).code).toBe(0);
     const m = p.run('merge', 'A', '--scratchpad', scratch);
