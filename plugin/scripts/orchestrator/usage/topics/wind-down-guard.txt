@@ -1,6 +1,6 @@
 Wind-down guard: when the active orchestrator session passes about 350k context, hook-context.mjs sets `windDown` in
 the orchestrator cursor. Then `next`, `start` and `fill` refuse (exit 6): the session finishes receiving, review, fix rounds and
-merges (`set`, `resolve`, `receive` work as before), updates the running handoverNote and is compacted.
+merges (`set`, `resolve`, `receive` work as before), saves owner rules and notes with handover rule|note and is compacted.
 hook-after-compact.mjs lifts the wind-down after the compaction. Emergency rotation (the session has hung):
 `orchestrator pulse --session "<new name>"` (the new session takes the cursor) or `orchestrator stop` also resets.
 `start --force` (the owner's word) overrides.
