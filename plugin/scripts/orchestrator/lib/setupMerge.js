@@ -23,7 +23,11 @@ const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 
-const lf = (s) => String(s).replace(/\r\n/g, '\n');
+// A leading BOM does not count either: an editor (Notepad, PowerShell's Out-File) may add one to a copy, and that gave a
+// false conflict on line 1.
+const lf = (s) => String(s).replace(/^﻿/, '').replace(/\r\n/g, '\n');
+/** The cap of one `git merge-file` (a hung git must not hold setup --update). */
+const MERGE_TIMEOUT_MS = 60_000;
 
 /** The merge of three texts with `git merge-file` (temp files), or null when git is missing. */
 function mergeFile(local, base, upstream) {
@@ -37,7 +41,7 @@ function mergeFile(local, base, upstream) {
     const r = spawnSync(
       'git',
       ['merge-file', '-p', '-L', 'your copy', '-L', 'base', '-L', 'plugin', f('local', local), f('base', base), f('upstream', upstream)],
-      { encoding: 'utf8' },
+      { encoding: 'utf8', windowsHide: true, timeout: MERGE_TIMEOUT_MS },
     );
     // Exit 0 = clean, 1..127 = that many conflicts, other = an error.
     if (r.error || r.status == null || r.status < 0 || r.status > 127) return null;

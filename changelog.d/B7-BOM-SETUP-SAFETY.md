@@ -1,0 +1,1 @@
+Fixed: `ravenseat mode`, `kickstart gates --apply`, doctor and the permission sync read config, settings and queue files saved with a byte order mark (Notepad, PowerShell); `kickstart gates --apply` keeps the file's line endings and writes atomically, and `doctor --fix` leaves `.gitignore` alone while queue.config.json does not parse.

@@ -39,6 +39,7 @@
 const nodeFs = require('node:fs');
 const path = require('node:path');
 const FB = require('./store/fileBackend.js');
+const SF = require('./stateFile.js'); // parseJson: a leading BOM (an editor's save) is no parse error
 
 const KEYS = Object.freeze(['allow', 'ask', 'additionalDirectories']);
 const FILE_REL = '.claude/settings.local.json';
@@ -91,7 +92,7 @@ function readRecord(file, f) {
   if (text == null) return { exists: false, text: null, lists: emptyLists() };
   let v;
   try {
-    v = JSON.parse(text);
+    v = SF.parseJson(text);
   } catch (e) {
     return { error: `${file} does not parse (${e.message}); Ravenseat no longer knows which rules it wrote. Fix or delete it (deleting means no rule is removed)` };
   }
@@ -110,7 +111,7 @@ function readSettings(file, f) {
   if (text == null) return { text: null, value: {} };
   let value;
   try {
-    value = JSON.parse(text);
+    value = SF.parseJson(text);
   } catch (e) {
     return { error: `${FILE_REL} does not parse (${e.message}); fix it, then run setup --settings again` };
   }

@@ -16,7 +16,7 @@ import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
-import { a, CONFIG, CLI, die, FILE, GIT_ROOT, KK, LM, MAIN_TREE, read, readQueueForPlan, require } from './context.mjs';
+import { a, CONFIG, CLI, die, FB, FILE, GIT_ROOT, KK, LM, MAIN_TREE, read, readQueueForPlan, require, SF } from './context.mjs';
 import { checkSecrets } from './doctorBaseline.mjs';
 
 const K = require('./lib/kickstart.js');
@@ -25,6 +25,7 @@ const KNOWN = require('./lib/knownBugGate.js');
 const QUEUE_PATH = fileURLToPath(new URL('../queue.mjs', import.meta.url));
 /** The cap of a queue.mjs child (project, add) (LH-T6): a hung child must not hold kickstart. */
 const CHILD_TIMEOUT_MS = 120_000;
+const isPlainObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const timedOut = (r) => (r.error?.code === 'ETIMEDOUT' ? `stopped after ${CHILD_TIMEOUT_MS / 1000} s (its time cap)` : '');
 
 // Outside a git repo the project root falls back to where the scripts live, which is the plugin's own folder in a plugin
@@ -34,7 +35,7 @@ export const PROJECT = NO_PROJECT_ROOT ? process.cwd() : MAIN_TREE;
 
 function git(args) {
   try {
-    return execFileSync('git', ['-C', GIT_ROOT, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true }).trim();
+    return execFileSync('git', ['-C', GIT_ROOT, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true, timeout: 30_000 }).trim();
   } catch {
     return null;
   }
@@ -144,14 +145,24 @@ function gates() {
   }
   const file = KK.configFile(MAIN_TREE);
   let own = {};
+  let text = null;
   if (fs.existsSync(file)) {
     try {
-      own = JSON.parse(fs.readFileSync(file, 'utf8'));
+      text = fs.readFileSync(file, 'utf8');
+      own = SF.parseJson(text); // a leading BOM (Notepad, PowerShell's Out-File) is no parse error
     } catch (e) {
       die(`queue.config.json does not parse (${e.message}). Nothing written.`);
     }
   }
-  fs.writeFileSync(file, `${JSON.stringify({ ...own, gates: { ...own.gates, ...lists } }, null, 2)}\n`);
+  // B7-BOM-SETUP-SAFETY: a spread of a string gates value gave character keys ("0": "n", ...) in the file.
+  if (!isPlainObject(own)) die('queue.config.json is not a JSON object. Nothing written.');
+  if (own.gates !== undefined && !isPlainObject(own.gates))
+    die('gates in queue.config.json is not an object (it should be { "quick": [...], "full": [...] }). Fix it by hand. Nothing written.');
+  // The file's own form stays: its BOM and its line endings (CRLF on a Windows checkout), and an atomic write.
+  const raw = text ?? '';
+  const bom = raw.charCodeAt(0) === 0xfeff ? '﻿' : '';
+  const out = `${JSON.stringify({ ...own, gates: { ...own.gates, ...lists } }, null, 2)}\n`;
+  FB.writeText(file, `${bom}${/\r\n/.test(raw) ? out.replace(/\n/g, '\r\n') : out}`);
   console.log(`Written to queue.config.json. ${CLI} gates --full runs them now, so you can see whether they pass today.`);
 }
 
@@ -167,6 +178,7 @@ export function ensureProject() {
     encoding: 'utf8',
     timeout: CHILD_TIMEOUT_MS,
     killSignal: 'SIGKILL',
+    windowsHide: true,
   });
   if (r.status !== 0) die(`Could not create the project cicd: ${timedOut(r) || r.stderr || r.stdout}`);
 }
@@ -181,6 +193,7 @@ export function addTask(task, { approved = false } = {}) {
       encoding: 'utf8',
       timeout: CHILD_TIMEOUT_MS,
       killSignal: 'SIGKILL',
+      windowsHide: true,
     });
     return { ok: r.status === 0, output: [`${r.stdout ?? ''}${r.stderr ?? ''}`.trim(), timedOut(r)].filter(Boolean).join('\n') };
   } finally {
