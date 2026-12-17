@@ -95,6 +95,24 @@ describe('the plugin install section', () => {
     expect(rows.every((r: { name: string }) => r.name === 'plugin')).toBe(true);
   });
 
+  // KS-S42 (review B7-UPGRADE-HOOKS tests#1 L2): norm() takes the real path (audit 1.2: 8.3 short names and junctions
+  // named one folder two ways). The running copy is named through a junction (a dir symlink elsewhere) to the cache
+  // folder, and the project folder through another; without the realpath step neither would match its install.
+  it('a running copy and a project folder named through a link still match their install', () => {
+    const f = fixture({
+      installs: [{ key: 'ravenseat@ravenseat', scope: 'local', version: '0.20.0', projectPath: 'HERE' }],
+      localEnabled: { 'ravenseat@ravenseat': true },
+    });
+    const links = tempDir('pi-links-');
+    const rootLink = path.join(links, 'root');
+    const projectLink = path.join(links, 'project');
+    fs.symlinkSync(f.paths['ravenseat@ravenseat:local'], rootLink, 'junction');
+    fs.symlinkSync(f.project, projectLink, 'junction');
+    const facts = PI.readFacts({ env: { RAVENSEAT_CLAUDE_DIR: f.dir, CLAUDE_PLUGIN_ROOT: rootLink }, projectDir: projectLink });
+    expect(facts.running).toMatchObject({ key: 'ravenseat@ravenseat', scope: 'local' });
+    expect(facts.installs[0].mark).toBe('active here');
+  });
+
   it('an old project install for another folder is INFO "other project", never a WARN', () => {
     const f = fixture({
       installs: [

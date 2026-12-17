@@ -279,7 +279,12 @@ describe('ravenseat settings set: the weakening pattern', () => {
     const after = JSON.parse(fs.readFileSync(configFile(), 'utf8').replace(/^﻿/, ''));
     expect(after.learning.idleGuardDays).toBe(3);
     expect(after.learning.idleGuardInfo).toBe(true);
-    expect(fs.readdirSync(path.dirname(configFile())).sort()).toEqual(before);
+    expect(after.mode).toBe('full');
+    // No temp file of the tmp-and-rename write (lib/store/fileBackend.js tmpName: <file>.<pid>.<hex>.tmp) is left, and
+    // nothing else was added next to the file (KS-S42, review tests#2 L2: say what the listing compare stands for).
+    const listing = fs.readdirSync(path.dirname(configFile()));
+    expect(listing.filter((n) => /^queue\.config\.json\.\d+\.[0-9a-f]+\.tmp$/.test(n))).toEqual([]);
+    expect(listing.sort()).toEqual(before);
   });
 
   it('(e) queue.config.json keeps its order, indentation, one-line lists and _comment keys', async () => {

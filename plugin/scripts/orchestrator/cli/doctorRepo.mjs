@@ -430,18 +430,12 @@ export function checkAwayMode({ cfg = CONFIG, folder = FOLDER } = {}) {
 }
 
 /**
- * node-modules (DOCTOR-NM, FR-18 and FR-51): the main checkout's node_modules is missing or emptied. Twice a worktree
- * removal on Windows went through a node_modules junction and emptied the main tree's folder; tidy --worktree and
- * WT-FREE-B made that rarer, but nothing told the user afterwards, and every gate then fails in a confusing way.
- * Only when package.json lists dependencies. WARN when node_modules is missing or empty, or has no .bin and none of the
- * listed packages; fix: the lock file's own install command (installCommand: pnpm, yarn, bun, npm ci, or npm install
- * without a lockfile). Fails open: a folder that cannot be read is INFO, and a
- * missing or unreadable package.json gives no row. Read only.
- */
-/**
  * The install command the lock file in `root` asks for: pnpm-lock.yaml -> pnpm install, yarn.lock -> yarn install,
  * bun.lock(b) -> bun install, package-lock.json or npm-shrinkwrap.json -> npm ci, none -> npm install. pnpm and yarn
  * first: a repo that switched keeps an old package-lock.json at times, and its own manager's lock is the newer word.
+ * Not lib/gateClean.js installCommand on purpose (KS-S42, review B7-DOCTOR-PERF-WIN): that one runs by itself in a gate
+ * copy, so it adds --frozen-lockfile and --no-audit, checks npm first and gives null without a lock file; this one is a
+ * fix line the owner types in the main checkout, plain and always a command. A new package manager goes in both.
  */
 export function installCommand(root, exists = (f) => fs.existsSync(path.join(root, f))) {
   if (exists('pnpm-lock.yaml')) return 'pnpm install';
@@ -451,6 +445,15 @@ export function installCommand(root, exists = (f) => fs.existsSync(path.join(roo
   return 'npm install';
 }
 
+/**
+ * node-modules (DOCTOR-NM, FR-18 and FR-51): the main checkout's node_modules is missing or emptied. Twice a worktree
+ * removal on Windows went through a node_modules junction and emptied the main tree's folder; tidy --worktree and
+ * WT-FREE-B made that rarer, but nothing told the user afterwards, and every gate then fails in a confusing way.
+ * Only when package.json lists dependencies. WARN when node_modules is missing or empty, or has no .bin and none of the
+ * listed packages; fix: the lock file's own install command (installCommand: pnpm, yarn, bun, npm ci, or npm install
+ * without a lockfile). Fails open: a folder that cannot be read is INFO, and a
+ * missing or unreadable package.json gives no row. Read only.
+ */
 export function checkMainNodeModules({ root = MAIN_TREE } = {}) {
   let pkg;
   try {

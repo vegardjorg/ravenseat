@@ -167,6 +167,42 @@ describe('outsideCliFindings: what receive and doctor report as changed outside 
   });
 });
 
+// KS-S42 (review B7-SETTINGS-PRUNE-PERMS gap#2 L1, tests#2 L1): receive's outsideCliLines (cli/merge/receiveChecks.mjs)
+// hands its inputs to outsideCliReport. The success path is also spawned in tests/orchestrator/__tests__/receiveChecks.test.ts;
+// here the Note on a failed check, which reverting the catch to `return []` would turn silent.
+describe('outsideCliReport: the receive flow for config changed outside the CLI', () => {
+  it('a finding: one row appended with the file value and where, and the CONFIG CHANGED line', () => {
+    const appended: unknown[] = [];
+    const cfg = { tracks: { launch: ['node', 'launch.mjs'] } };
+    const lines = GL.outsideCliReport({ load: () => ({ weakened: [], cfg, own: cfg, rows: [] }), append: (r: unknown) => appended.push(r), where: 'receive', cli: 'ravenseat' });
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toMatch(/^CONFIG CHANGED OUTSIDE THE CLI: tracks\.launch was changed/);
+    expect(appended).toEqual([expect.objectContaining({ event: 'config-changed-outside-cli', key: 'tracks.launch', to: ['node', 'launch.mjs'], where: 'receive' })]);
+  });
+
+  it('nothing changed: no line and no row', () => {
+    const append = () => {
+      throw new Error('no row expected');
+    };
+    expect(GL.outsideCliReport({ load: () => ({ weakened: [], cfg: {}, own: {}, rows: [] }), append })).toEqual([]);
+  });
+
+  it('a failed check (load or append throws) is a Note naming the error, never silent and never a throw', () => {
+    const load = () => {
+      throw new Error('time log unreadable');
+    };
+    expect(GL.outsideCliReport({ load, append: () => {} })).toEqual([
+      'Note: the check for config changed outside the CLI did not run (time log unreadable).',
+    ]);
+    const cfg = { tracks: { launch: ['node', 'x.mjs'] } };
+    const append = () => {
+      throw new Error('disk full');
+    };
+    expect(GL.outsideCliReport({ load: () => ({ weakened: [], cfg, own: cfg, rows: [] }), append })[0]).toMatch(/^Note: .*did not run \(disk full\)\.$/);
+    expect(GL.outsideCliFailedText('plain')).toBe('Note: the check for config changed outside the CLI did not run (plain).');
+  });
+});
+
 describe('every merge override is counted', () => {
   it('unreviewed, no-test and catalog overrides count next to the others (0l bolk 4)', () => {
     const rows = ['unreviewed-overridden', 'no-test-overridden', 'catalog-overridden'].map((event) => ({
