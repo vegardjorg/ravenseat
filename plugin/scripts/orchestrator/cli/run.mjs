@@ -23,7 +23,7 @@ import {
   WIDTH, writeExternalWarning,
 } from './context.mjs';
 import {
-  attemptRows, claudeFpNow, dailyUsageFor, findGone, findTranscript, findWithoutAgent, loadSlotsLine, logStart, makeTrackBlocks, markStarted, measureLoad, readTimeLog,
+  attemptRows, dailyUsageFor, findGone, findTranscript, findWithoutAgent, loadSlotsLine, logStart, makeTrackBlocks, markStarted, measureLoad, readTimeLog,
   missionMark, reserveAttempt, runningAttempt, scratchpadFor, scratchpadHint, syncAttempts, takenForMigr, trackReport, trackRoots,
 } from './tracks.mjs';
 import { askedLine, recordCodeVerdicts, triageReason, triageState, writeTriageSteps } from './triage.mjs';
@@ -319,8 +319,6 @@ export function cmdStart() {
   logLoad({ command: 'start', queue: pre, load });
   logQueueSession({ kind: 'active', command: 'start', queue: pre }); // AW-5: opens a queue session once
   const attemptLog = attemptRows(pre.tasks.filter((x) => x.id === id));
-  // AUD-B1-4: the owner's Claude setup is hashed before the lock, not while every other command waits for it.
-  const claudeFp = claudeFpNow();
   const r = edit((queue) => {
     const o = queue.tasks.find((x) => x.id === id);
     if (!o) die(`Unknown task ${id}`);
@@ -395,7 +393,6 @@ export function cmdStart() {
       head,
       scratchpad: scratchpadFor(),
       rows: attemptLog,
-      claudeFp,
     });
   });
   logStart(r);
@@ -546,14 +543,6 @@ export async function cmdFill() {
     }
   }
   const attemptLog = attemptRows(pre.tasks.filter((x) => x.status === 'waiting' || x.status === 'running'));
-  // AUD-B1-4: the owner's Claude setup is hashed before the lock (about 140 ms), once for every start of this fill, and
-  // only when the selection on this read would start something (markStarted makes it itself when this guess missed).
-  let claudeFp;
-  try {
-    if (ids.length || L.selectNext(pre, Date.now(), { uncommitted, load }).length) claudeFp = claudeFpNow();
-  } catch {
-    claudeFp = undefined; // error-ignored: markStarted makes it under the lock, as before
-  }
   let quotaMessage = null;
   let loadMessage = null;
   // The intake triage (lib/queueTriage.js): the tasks that need a verdict are skipped (others take the slots), and the
@@ -700,7 +689,7 @@ export async function cmdFill() {
         });
     for (const x of go) {
       if (x.new) for (const l of require('./lib/logic/foldWire.js').foldAtFill(queue, x.o.id, CONFIG, { exclude: go.map((y) => y.o.id), scoreOf: (t) => L.score(t, queue.tasks, Date.now(), queue.projects ?? {}) }).lines) console.log(l);
-      if (x.new) markStarted(queue, x.o, { head, scratchpad: scratch, rows: attemptLog, claudeFp });
+      if (x.new) markStarted(queue, x.o, { head, scratchpad: scratch, rows: attemptLog });
       // Already running (new prompt files, for example after make-mission failed): a live reservation is kept.
       else reserveAttempt(x.o, { head, scratch, rows: attemptLog });
     }
