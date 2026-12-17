@@ -1102,3 +1102,116 @@ describe('MERGE-REUSE-1: a wait for the slot is credited to the wait-mode run', 
     expect(GQ.creditSec(file)).toBe(3.5);
   });
 });
+
+describe('FIXUSER-4 (FR-72): a receive supersedes its task own queued run', () => {
+  const ticket = (root: string, t: Record<string, unknown>) =>
+    // Arrived after the waiter under test, so it never stands ahead of it.
+    GQ.joinLine(root, { project: 'demo', kind: 'quick', arrived: new Date(Date.now() + 3_600_000).toISOString(), ...t }, { now: Date.now() });
+
+  it('a receive joining the line marks the same task own waiter, never another task, project or class', async () => {
+    const root = rootDir();
+    const mine = ticket(root, { pid: 7, track: 'A', class: 'track' });
+    const other = ticket(root, { pid: 8, track: 'B', class: 'track' });
+    const elsewhere = ticket(root, { pid: 9, track: 'A', class: 'track', project: 'other' });
+    const receive = ticket(root, { pid: 10, track: 'A', class: 'receive' });
+    const r = await GQ.acquireWait({
+      root,
+      slots: 1,
+      who,
+      pid: 99,
+      order: { cls: 'receive', agingMs: 600_000 },
+      alive,
+      sleep: async () => {},
+    });
+    expect(r.slot).toBeTruthy();
+    GQ.release(r.slot);
+    expect(GQ.supersededBy(mine)).toMatchObject({ by: 99, track: 'A' });
+    expect([other, elsewhere, receive].map((f) => GQ.supersededBy(f))).toEqual([null, null, null]);
+    // It keeps no place in line until it leaves.
+    expect(GQ.readLine(root, { alive }).map((t: { pid: number }) => t.pid).sort()).toEqual([10, 8, 9].sort());
+  });
+
+  it('the superseded waiter leaves at its next look, without a slot, and its ticket and mark are gone', async () => {
+    const root = rootDir();
+    holdSlot(root, { pid: 111, kind: 'quick', project: 'demo', track: 'X', started: new Date().toISOString() });
+    let looks = 0;
+    const r = await GQ.acquireWait({
+      root,
+      slots: 1,
+      who,
+      pid: 7,
+      order: { cls: 'track', agingMs: 600_000 },
+      alive,
+      sleep: async () => {
+        looks++;
+        GQ.supersedeTrackWaiters(root, { project: 'demo', track: 'A', by: 99 }, { alive });
+      },
+    });
+    expect(looks).toBe(1);
+    expect(r).toMatchObject({ slot: null, gaveUp: false, failedOpen: false, superseded: { by: 99 } });
+    expect(fs.readdirSync(path.join(root, 'waiting'))).toEqual([]);
+    const line = GQ.supersededLine(r.superseded, 'A');
+    expect(line).toMatch(/^SUPERSEDED: ravenseat receive runs the quick gates of A .*\(pid 99\)/);
+    expect(line).toContain('neither green nor red (exit 3)');
+  });
+
+  it('a dead waiter or a missing line marks nothing', () => {
+    const root = rootDir();
+    expect(GQ.supersedeTrackWaiters(root, { project: 'demo', track: 'A', by: 1 })).toEqual([]);
+    ticket(root, { pid: 7, track: 'A', class: 'track' });
+    expect(GQ.supersedeTrackWaiters(root, { project: 'demo', track: 'A', by: 1 }, { alive: dead })).toEqual([]);
+  });
+});
+
+describe('FIXUSER-4 (FR-41): the detached run of a recording track gate', () => {
+  const ARGS = ['--quick', '--evidence', '--cwd', 'wt', '--track', 'A'];
+
+  it('detaches only a recording --quick run for a track, never the worker, a nested run or with QUEUE_GATE_DETACH=off', () => {
+    expect(GQ.detachWanted({ args: ARGS, env: {} })).toBe(true);
+    expect(GQ.detachWanted({ args: ARGS.filter((a) => a !== '--evidence'), env: {} })).toBe(false);
+    expect(GQ.detachWanted({ args: ['--full', '--evidence', '--track', 'A'], env: {} })).toBe(false);
+    expect(GQ.detachWanted({ args: ['--quick', '--evidence', '--track', '--log'], env: {} })).toBe(false);
+    expect(GQ.detachWanted({ args: ARGS, env: { [GQ.WORKER_ENV]: 'x.json' } })).toBe(false);
+    expect(GQ.detachWanted({ args: ARGS, env: {}, nested: true })).toBe(false);
+    expect(GQ.detachWanted({ args: ARGS, env: { [GQ.DETACH_ENV]: 'off' } })).toBe(false);
+  });
+
+  it('one set of files per project, task and tip', () => {
+    const a = GQ.runFiles('/r', { project: '/p1', track: 'A', sha: 'a'.repeat(40) });
+    expect(a.mark).toMatch(/[\\/]runs[\\/]A-aaaaaaaaaaaa-[0-9a-f]{10}\.json$/);
+    expect(a.out).toBe(a.mark.replace(/\.json$/, '.out'));
+    expect(GQ.runFiles('/r', { project: '/p2', track: 'A', sha: 'a'.repeat(40) }).mark).not.toBe(a.mark);
+    expect(GQ.runFiles('/r', { project: '/p1', track: 'A', sha: 'b'.repeat(40) }).mark).not.toBe(a.mark);
+  });
+
+  it('a live run is followed; its end comes from the exit file, even when it ended before its mark was written', () => {
+    const { mark } = GQ.runFiles(rootDir(), { project: '/p', track: 'A', sha: 'c'.repeat(40) });
+    // The worker ended first: no mark of its own yet, only the exit file.
+    expect(GQ.finishRun(mark, { pid: 7, exit: 1 })).toBe(false);
+    GQ.writeRun(mark, { pid: 7, status: 'running' });
+    expect(GQ.liveRun(mark, { alive })).toBeNull();
+    expect(GQ.runEnd(GQ.readRun(mark), { alive, file: mark })).toEqual({ exit: 1 });
+  });
+
+  it('a running worker is live until it finishes; a worker gone without an end is not completed (exit 3)', () => {
+    const { mark } = GQ.runFiles(rootDir(), { project: '/p', track: 'A', sha: 'd'.repeat(40) });
+    GQ.writeRun(mark, { pid: 8, status: 'running' });
+    expect(GQ.liveRun(mark, { alive })).toMatchObject({ pid: 8 });
+    expect(GQ.runEnd(GQ.readRun(mark), { alive, file: mark })).toBeNull();
+    expect(GQ.runEnd(GQ.readRun(mark), { alive: dead, file: mark })).toEqual({ exit: 3, lost: true });
+    expect(GQ.finishRun(mark, { pid: 9, exit: 0 })).toBe(false); // another pid never writes this mark
+    expect(GQ.finishRun(mark, { pid: 8, exit: 0 })).toBe(true);
+    expect(GQ.readRun(mark)).toMatchObject({ status: 'done', exit: 0 });
+    expect(GQ.liveRun(mark, { alive })).toBeNull();
+    expect(GQ.runEnd(GQ.readRun(mark), { alive: dead, file: mark })).toEqual({ exit: 0 });
+  });
+
+  it('old run files are pruned, new ones kept', () => {
+    const root = rootDir();
+    const { mark } = GQ.runFiles(root, { project: '/p', track: 'A', sha: 'e'.repeat(40) });
+    GQ.writeRun(mark, { pid: 1, status: 'done', exit: 0 });
+    expect(GQ.pruneRuns(root)).toBe(0);
+    expect(GQ.pruneRuns(root, { now: Date.now() + 8 * 24 * 3600_000 })).toBe(1);
+    expect(fs.existsSync(mark)).toBe(false);
+  });
+});

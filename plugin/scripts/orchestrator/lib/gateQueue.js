@@ -1661,6 +1661,7 @@ function runEnd(mark, { alive = pidAlive, file = null } = {}) {
 function finishRun(file, { pid = process.pid, exit, now = Date.now() } = {}) {
   const code = Number.isInteger(exit) ? exit : 3;
   try {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
     fs.writeFileSync(exitFile(file, pid), `${code}\n`);
   } catch {
     /* error-ignored: the mark below, or the follower sees the pid gone (not completed) */
