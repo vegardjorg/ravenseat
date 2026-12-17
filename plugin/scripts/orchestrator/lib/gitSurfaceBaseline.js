@@ -404,12 +404,12 @@ const isDriftOnly = (reason) => String(reason ?? '').startsWith(DRIFT_PREFIX);
  * an owner's new hook must not make every track red), (4) the setting weakened in the file during the run.
  * Mode "warn": (2) goes to stderr; (1) stays the reason (SEC-EASE-3B), and in any mode its names go to the watched
  * record so push-check and receive stay red on it until accepted or removed. Mode "off": nothing is read. @returns the reason text, or
- * null. Names only.
+ * null. Names only. `modeNow` (mode) and `surfaceOf` (GX.readSurface) are for the unit tests (no git, no config).
  */
-function watch(folder, cwd) {
-  const startMode = mode();
+function watch(folder, cwd, { modeNow = mode, surfaceOf = GX.readSurface } = {}) {
+  const startMode = modeNow();
   if (startMode === 'off') return { finish: () => null };
-  const before = GX.readSurface(cwd);
+  const before = surfaceOf(cwd);
   const textBefore = readText(folder);
   const watchedBefore = readWatched(folder);
   return {
@@ -423,7 +423,7 @@ function watch(folder, cwd) {
         console.error('WARNING: the record of git hooks or config changed during earlier runs lost names during this run; they were written back.');
       }
       if (startMode === 'stop' && modeInFile() !== 'stop') parts.push('git hooks or config: the gitSurface setting was weakened during the run');
-      const after = GX.readSurface(cwd);
+      const after = surfaceOf(cwd);
       const during = GX.surfaceChanges(before, after);
       const duringPart = during.length ? `git hooks or config changed during the run (${during.join('; ')})` : null;
       if (duringPart) {
@@ -592,10 +592,10 @@ function driftDetail(folder, cwd, { write = true } = {}) {
 
 /**
  * What a check that may stop acts on: driftDetail in mode "stop"; in "warn" a short note on stderr and null; in "off" null.
- * `detailOf` is driftDetail; the unit tests pass their own (no git).
+ * `detailOf` is driftDetail and `modeNow` is mode; the unit tests pass their own (no git, no config).
  */
-function stopDetail(folder, cwd, { ravenseat = 'ravenseat', detailOf = driftDetail } = {}) {
-  const m = mode();
+function stopDetail(folder, cwd, { ravenseat = 'ravenseat', detailOf = driftDetail, modeNow = mode } = {}) {
+  const m = modeNow();
   if (m === 'off') return null;
   const detail = detailOf(folder, cwd);
   if (m === 'stop') {
