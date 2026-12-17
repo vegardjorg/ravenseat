@@ -418,7 +418,8 @@ const REGISTER_CHECK_SEC = 300;
 
 /**
  * FIXUSER-5 (FR-114): the quick gate commands a deferral still runs: every command of the track's list but the test pick
- * the probe judged wide (its program words, lib/gateClass.js programOf, as probeFor matched it). These are the cheap
+ * the probe judged wide (its program words, lib/gateClass.js programOf, as probeFor matched it); none when no command is
+ * that pick (a fixed wideProbe without gates.byClass may plan something else). These are the cheap
  * register and lint checks (`npm run test:guards`): a missing sink register entry was caught only at merge, after the
  * reviewers. Pure.
  * @param {string[]} commands the track's quick gate commands
@@ -427,11 +428,18 @@ const REGISTER_CHECK_SEC = 300;
 export function registerChecksOf(commands, probe) {
   const GC = require('./lib/gateClass.js');
   const prog = GC.programOf(probe);
-  return (commands ?? []).filter((c) => {
+  const isPick = (c) => {
     const w = GC.words(c);
-    return !(prog.length && w.length >= prog.length && prog.every((x, i) => w[i] === x));
-  });
+    return prog.length > 0 && w.length >= prog.length && prog.every((x, i) => w[i] === x);
+  };
+  const list = commandsOrEmpty(commands);
+  // No command is the probed test pick (a fixed wideProbe apart from the gate list): which one is wide is not known, so
+  // nothing runs here and the whole gate is deferred, as before.
+  if (!list.some(isPick)) return [];
+  return list.filter((c) => !isPick(c));
 }
+
+const commandsOrEmpty = (v) => (Array.isArray(v) ? v.filter((c) => typeof c === 'string' && c.trim()) : []);
 
 /**
  * FIXUSER-5 (FR-114): a deferral still runs the register checks (registerChecksOf) in the track's worktree, one at a
