@@ -1041,7 +1041,7 @@ function runAutoBatch(ids, { say = (l) => console.log(l) } = {}) {
       ids,
       threshold: autoThreshold(),
       known: (queue.tasks ?? []).map((o) => o.id),
-      ready: autoReady(queue, findDeliveries(queue)),
+      ...BM.autoRunFacts(autoReadyFacts(queue, findDeliveries(queue)), AU.modeOf(CONFIG)),
       memory,
       base,
     });
