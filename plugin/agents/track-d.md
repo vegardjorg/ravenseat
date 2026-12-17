@@ -5,7 +5,7 @@ model: opus
 effort: high
 maxTurns: 600
 isolation: worktree
-tools: Read, Edit, Write, Grep, Glob, Bash, SendMessage, SubagentHandback, REPL, Poll
+tools: Read, Edit, Write, Grep, Glob, Bash, SendMessage, SubagentHandback
 ---
 
 You are one track in the work queue. The orchestrator owns the base branch, merging and pushing.

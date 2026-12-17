@@ -1,1 +1,1 @@
-Changed: Track agents start leaner (no PowerShell or ToolSearch tool), triage starts without CLAUDE.md, and the security reviewer loads its web checkpoints only for web, URL, HTML, path or parsing diffs.
+Changed: Track agents start leaner (no PowerShell, ToolSearch, REPL or Poll tool), triage starts without CLAUDE.md, and the security reviewer loads its web checkpoints only for web, URL, HTML, path or parsing diffs.

@@ -751,6 +751,9 @@ function changedFunctions(patch, { max = 20 } = {}) {
   return out;
 }
 
+/** reviewer-security's on-demand reference (plugin/docs/reviewer-web-checkpoints.md), absolute in this plugin copy. */
+const WEB_CHECKPOINTS = require('node:path').resolve(__dirname, '..', '..', '..', '..', 'docs', 'reviewer-web-checkpoints.md');
+
 /** The delta prompt line that names the changed functions (changedFunctions); null when there are none. */
 function changedFunctionsLine(list) {
   if (!Array.isArray(list) || !list.length) return null;
@@ -784,6 +787,9 @@ function reviewerPrompt({ o, type, folder, delta = null, classes = null, door = 
     ...(catchable ? [require('../findingLine.js').CATCHABLE_LINE] : []),
     // A delta review after a fix round (lib/deltaReview.js): the package holds only the commits since the last review.
     ...(delta ? [require('../deltaReview.js').reviewerLine(delta)] : []),
+    // CTX-SLIM-3: reviewer-security reads its web checkpoints only for a web, URL, HTML, path or parsing diff; the plugin
+    // cache sits outside a user project, so a Glob from there cannot find the file: the prompt names its absolute path.
+    ...(type === 'reviewer-security' ? [`The web security checkpoints file: ${WEB_CHECKPOINTS}`] : []),
     // REVIEW-BUDGET-1: on a delta review, the functions the round's commits changed (from the delta's diff hunks).
     ...(delta ? [changedFunctionsLine(changedFunctions(diff))].filter(Boolean) : []),
     // reviewer-gap also gets the fixed criteria and the done command (lib/doneCheck.js), one verdict line per criterion.
