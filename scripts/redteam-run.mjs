@@ -9,7 +9,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 export const REDTEAM_DIR = 'tests/orchestrator/__tests__/redteam';
 
@@ -61,8 +61,9 @@ export function vitestArgs(mode, files, weekly = WEEKLY, extra = []) {
   return { error: `redteam-run: unknown mode "${mode}" (push or weekly)` };
 }
 
-const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
-if (isMain) {
+// Compared without case: a drive letter can be c: in one spelling and C: in the other on Windows, and a missed match
+// would exit 0 having run nothing.
+if (import.meta.url.toLowerCase() === pathToFileURL(process.argv[1] ?? '').href.toLowerCase()) {
   const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
   const [mode, ...extra] = process.argv.slice(2);
   const plan = vitestArgs(mode, redteamFiles(root), WEEKLY, extra);
