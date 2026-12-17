@@ -21,7 +21,7 @@ import {
   missionMovedJson, missionMovedLine, moveLongMission, PREFIX, pulseCursor, read, readCursor, readMission, readPlans, require, undoHint, val, values, CONFIG, CLI, G, git,
   restoreArchived,
 } from './context.mjs';
-import { attemptRows, logTime, measurementLine, measureTask, minutes, readTimeLog, saveMeasurement, turnWarningLines } from './tracks.mjs';
+import { attemptRows, findGone, logTime, measurementLine, measureTask, minutes, readTimeLog, saveMeasurement, turnWarningLines } from './tracks.mjs';
 import { linkProblems, linkProblemsJson, printLinkWarning } from './taskLinksCheck.mjs';
 import { keepAsNotBuilding, keepRefused, remarkReason } from './notBuilding.mjs';
 import { issueArg } from './issues.mjs';
@@ -109,6 +109,21 @@ function postCheckFor(id) {
   }
 }
 
+/**
+ * AUD-B1-3 (1): the gone entry (cli/tracks.mjs findGone) for task `id`'s running attempt, or null. A task already set
+ * back to waiting is checked as running, since its attempt is what blocks. Read only; null on any error (nothing closes).
+ */
+function goneOf(id) {
+  try {
+    const queue = read();
+    const o = queue.tasks.find((x) => x.id === id);
+    if (!o || !Array.isArray(o.attempts) || !o.attempts.some((x) => x?.state !== 'ended')) return null;
+    return findGone(queue, [{ ...o, status: 'running' }], null, { failed: [] }).find((x) => x.id === id) ?? null;
+  } catch {
+    return null; // error-ignored: without proof the agent is gone, its attempt stays open
+  }
+}
+
 /** The note when --by owner was not needed (PERM-APPLY-1): the change needs no owner, so the owner dialog was spare. */
 export const OWNER_NOT_NEEDED =
   'Note: --by owner was not needed here. Priority, depends_on, a bonus on a task not started and every field that is not ' +
@@ -152,6 +167,11 @@ export function cmdSet() {
   let tolLines = [];
   // The reason of the owner's hold this set cleared (PULSE-HOLD-2), or null.
   let holdCleared = null;
+  // AUD-B1-3 (1): a running attempt whose agent the queue can show is gone (findGone: quiet and its session over), read
+  // before the lock. Set waiting/done/cancelled ends that attempt, so it no longer blocks every later fill. An attempt
+  // whose agent may be alive stays open: no second agent can start beside it.
+  const gone = ['waiting', 'done', 'cancelled'].includes(status) ? goneOf(id) : null;
+  let goneClosed = null;
   const r = edit((queue) => {
     const o = queue.tasks.find((x) => x.id === id);
     if (!o) die(`Unknown task ${id}`);
@@ -184,6 +204,13 @@ export function cmdSet() {
     const s = L.setStatus(o, status, now);
     if (s.error) die(s.error);
     qa = s.qa;
+    if (gone) {
+      const closed = require('./lib/logic/attempt.js').closeGone(o.attempts, gone, { now });
+      if (closed !== o.attempts) {
+        o.attempts = closed;
+        goneClosed = gone;
+      }
+    }
     // PULSE-HOLD-2: a status set by hand is the owner taking the task in hand, so it clears the hold (said below,
     // unless the task closes: a done or cancelled task holds nothing anyway).
     if (o.hold) {
@@ -221,6 +248,8 @@ export function cmdSet() {
     `${id}: ${status}${qa ? ' · label visual: now in the owner QA list (ravenseat qa)' : ''}`,
   );
   for (const l of tolLines) console.log(l);
+  if (goneClosed)
+    console.log(`${id}: attempt ${goneClosed.attempt}'s agent is gone (${require('./lib/logic/attempt.js').goneWhy(goneClosed)}): ended it (interrupted).`);
   if (holdCleared != null)
     console.log(`${id}: the owner's hold is cleared (${holdCleared}); pulse-check reports it and fill can start it again.`);
   if (postCheckAdded)

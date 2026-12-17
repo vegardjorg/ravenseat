@@ -1,0 +1,1 @@
+Fixed: a task whose agent died no longer keeps a slot after `set waiting|done|cancelled`, fix tasks respect the free-disk floor, `fill --ids A,A` starts A once, and `resume --new-agent` after an unreachable continue no longer asks a false plateau question.

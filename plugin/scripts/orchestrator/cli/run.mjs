@@ -502,11 +502,8 @@ export async function cmdFill() {
   APB.ensure(GIT_ROOT, CONFIG);
   const max = val('--max') != null ? Number(val('--max')) : Infinity;
   if (!(max >= 0)) die('--max must be a number >= 0');
-  // `--ids A B` and `--ids A,B` are the same (R5: the comma form was read as one unknown id).
-  const ids = values('--ids')
-    .flatMap((s) => s.split(','))
-    .map((s) => s.trim())
-    .filter(Boolean);
+  // `--ids A B` and `--ids A,B` are the same (R5: the comma form was read as one unknown id); a repeat counts once.
+  const ids = require('./lib/logic/select.js').fillIds(values('--ids'));
   // Without --ids fill only starts new ones; during windDown that is refused before anything else (exit 6). Not while a
   // red base's fix task waits (V2, review P1-4): the start guard below lets it through the wind-down (L.baseFixPass), as
   // start, next and pulse-check do.
@@ -817,11 +814,14 @@ function continueExistingBranches(descriptors, head) {
     // Audit P0-12 (11.12): an old worktree that still holds the branch made prepare-track --continue fail at once. A
     // clean one lets go of the branch (switch --detach, as the fix-round rule says); a dirty one stays and is named.
     let holder = null;
-    const wt = (git(['worktree', 'list', '--porcelain']) ?? '').split(/\r?\n\r?\n/);
-    for (const blk of wt) {
-      if (!blk.split(/\r?\n/).includes(`branch refs/heads/${branch}`)) continue;
-      const dir = (/^worktree (.+)$/m.exec(blk) ?? [])[1];
-      if (!dir) continue;
+    let mainHolds = false;
+    for (const { dir, main } of AT.branchHolders(git(['worktree', 'list', '--porcelain']), branch)) {
+      // AUD-B1-3 (6c): the main checkout is never detached (as resume): it is named instead.
+      if (main) {
+        mainHolds = true;
+        holder = dir;
+        continue;
+      }
       const dirty = (git(['-C', dir, 'status', '--porcelain', '--untracked-files=no']) ?? 'x').trim();
       if (!dirty && git(['-C', dir, 'switch', '--detach', '-q']) != null) continue;
       holder = dir;
@@ -838,7 +838,8 @@ function continueExistingBranches(descriptors, head) {
       `CONTINUE ${d.task_id}: ${branch} has ${ahead} commit(s) ahead of ${BASE}, so its prompt continues the branch ` +
         `(prepare-track --continue, no reset) instead of a fresh start.` +
         `${adjusted.swapped ? '' : `  WARNING: could not add --continue to the setup line in ${d.prompt_file}; add it by hand, or the commits are reset.`}` +
-        `${holder ? `  WARNING: the worktree ${holder} holds ${branch} with uncommitted changes; commit or save them there, then git -C "${holder}" switch --detach, before the agent starts.` : ''}`,
+        `${mainHolds ? `  WARNING: the main checkout ${holder} has ${branch} checked out; switch it to another branch there before the agent starts.` : ''}` +
+        `${holder && !mainHolds ? `  WARNING: the worktree ${holder} holds ${branch} with uncommitted changes; commit or save them there, then git -C "${holder}" switch --detach, before the agent starts.` : ''}`,
     );
   }
   return lines;
@@ -1447,7 +1448,10 @@ export function cmdResume() {
     const signature = FP.failureSignature({ doneCheck, gateCheck, findingsText });
     plateauFields = { ...(tip ? { tip } : {}), ...(signature ? { signature } : {}) };
     const known = AT.deriveRunning(o.attempts, resumeRows, { taskId: id }).attempts;
-    const p = FP.plateauOn(CONFIG) && !DC.fixCap(o, queue, CONFIG).byOwner ? FP.plateauOf(o, { tip, signature, attempts: known }) : null;
+    const p0 = FP.plateauOn(CONFIG) && !DC.fixCap(o, queue, CONFIG).byOwner ? FP.plateauOf(o, { tip, signature, attempts: known }) : null;
+    // AUD-B1-3 (2): --new-agent after a continued round is the fallback for an agent the continue could not reach, so the
+    // unchanged tip is no proof that round ran: no "committed nothing" plateau (a same-failure plateau still asks).
+    const p = p0?.kind === 'tip' && AT.newAgentAfterContinue(o.resumed, a.includes('--new-agent')) ? null : p0;
     // A round with no recorded agent start is no plateau (PLATEAU-NOAGENT-1): say so, with how to start it instead.
     const idle = !p && FP.plateauOn(CONFIG) ? FP.neverRanRound(o, { attempts: known }) : null;
     if (idle != null) console.log(FP.restartHint(id, idle));
@@ -1625,7 +1629,9 @@ export function cmdResume() {
       }
       backfill(x);
       unpick(x);
-      (x.resumed ??= []).push({
+      // AUD-B1-3 (7d): a round receive made that no agent ran is the same round (as the new-agent path): its entry takes
+      // the continue fields, and no second entry or fixRound row is written (the cap counts them).
+      const entry = {
         round,
         reason,
         mode: 'continue',
@@ -1636,10 +1642,11 @@ export function cmdResume() {
         ...(roundFindings ? { findings: roundFindings } : {}),
         ...plateauFields,
         ...answerFields,
-      });
+      };
+      x.resumed = AT.continueRound(x.resumed, entry, { again, update: { mode: 'continue', agent: mode.agent, ...answerFields } });
     });
-    console.log(causeLine(cause, causeFlag ? 'set with --cause' : inferred.why, reason));
-    logEvent(ER.fixRoundRow({ task: id, reason, round, from: fromList }));
+    if (!again) console.log(causeLine(cause, causeFlag ? 'set with --cause' : inferred.why, reason));
+    if (!again) logEvent(ER.fixRoundRow({ task: id, reason, round, from: fromList }));
     const unknown = fromList.filter((x) => x !== 'done_when' && !L.REVIEWER_TYPES.includes(x));
     if (unknown.length)
       console.log(`WARNING: --from ${unknown.join(', ')} is not a reviewer type here (${L.REVIEWER_TYPES.join(', ')}); saved as given.`);
