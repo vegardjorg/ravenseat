@@ -58,7 +58,7 @@ export function coverageNow(want, { git, K }) {
  * @returns {{ recorded: boolean, tampered: boolean, reason?: string, covered?: string, windowClosed?: boolean }}
  */
 export function recordEvidence(
-  { kind, ran, failed, exit, timedOut = false, want, before, coverage = null, tamperReason = null, flaky = [], flakyFiles = [], quarantined = [], zeroTests = [], testsSeen = null, failingFiles = null, deltaFields = null },
+  { kind, ran, failed, exit, timedOut = false, want, before, coverage = null, tamperReason = null, flaky = [], flakyFiles = [], quarantined = [], zeroTests = [], testsSeen = null, failingFiles = null, deltaFields = null, pathSkipped = [] },
   { K, start, headNow, trackOption, cleanRun, timedOutGates, stalledGates, notStarted },
 ) {
   try {
@@ -97,6 +97,7 @@ export function recordEvidence(
       zeroTests,
       testsSeen,
       failingFiles,
+      pathSkipped,
       track,
       branch,
       mainTree: want.mainTree,
