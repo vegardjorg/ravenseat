@@ -267,9 +267,11 @@ function tailOf(text, n = DEFAULT_TAIL_LINES) {
  * `spawn` is a spawnSync, called as spawn(file, args, options) (lib/gateEnv.js trackCodeSpawn gives one).
  * `processGuard` ({ cfg, folder, kind, track }, lib/processGuard.js): the run registers itself, is tagged with the track
  * and runs at a lower priority, as processGuard.* says. null (tests, callers without a data folder): none of that.
+ * `argv` (an argument array) instead of `command`: runArgv below, no shell, with `input` on stdin (user hooks, HOOKS-1).
  * @returns {{ ok: boolean, exit: number|null, timedOut: boolean, durationSec: number, tail: string[] }}
  */
-function runDoneWhen({ command, cwd, timeoutSec = DEFAULT_TIMEOUT_SEC, tailLines = DEFAULT_TAIL_LINES, spawn = null, processGuard = null }) {
+function runDoneWhen({ command, argv = null, input = null, env = null, cwd, timeoutSec = DEFAULT_TIMEOUT_SEC, tailLines = DEFAULT_TAIL_LINES, spawn = null, processGuard = null }) {
+  if (argv) return runArgv({ argv, input, env, cwd, timeoutSec, tailLines, spawn });
   const t0 = Date.now();
   const meta = processGuard
     ? require('./processGuard.js').metaFor(processGuard.cfg ?? {}, { ...processGuard, maxMs: timeoutSec * 1000, command })
@@ -294,6 +296,54 @@ function runDoneWhen({ command, cwd, timeoutSec = DEFAULT_TIMEOUT_SEC, tailLines
   if (timedOut)
     tail.push(`(stopped at the time limit (timeout) of ${timeoutSec} s; raise it with: ravenseat settings set doneCheck.timeoutSec <seconds>)`);
   return { ok: exit === 0 && !timedOut, exit, timedOut, durationSec: Math.round((Date.now() - t0) / 100) / 10, tail };
+}
+
+/** The most stdout an argv run keeps (ARGV_STDOUT_MAX); more ends the run (spawnSync's maxBuffer) as a failed one. */
+const ARGV_STDOUT_MAX = 1024 * 1024;
+
+/**
+ * The argv form of runDoneWhen (HOOKS-1, owner 17.12: user hooks run with this runner, no new one): `argv` is an
+ * argument array run WITHOUT a shell (execFile semantics: no quoting, no expansion), `input` goes to its stdin, `env`
+ * replaces the environment when given. Hidden window (windowsHide), the budget as spawnSync's timeout with SIGKILL: with
+ * no shell in between, the process the budget ends is the command itself. Returns runDoneWhen's shape plus `stdout`
+ * (the raw answer, at most ARGV_STDOUT_MAX; the caller reads and caps it) and the tail of stderr only.
+ * @returns {{ ok: boolean, exit: number|null, timedOut: boolean, durationSec: number, tail: string[], stdout: string }}
+ */
+function runArgv({ argv, input, env, cwd, timeoutSec, tailLines, spawn }) {
+  const t0 = Date.now();
+  const run = spawn ?? require('node:child_process').spawnSync;
+  let s;
+  try {
+    s = run(String(argv[0]), argv.slice(1).map(String), {
+      cwd,
+      input: input ?? '',
+      env: env ?? process.env,
+      encoding: 'utf8',
+      timeout: timeoutSec * 1000,
+      killSignal: 'SIGKILL',
+      maxBuffer: ARGV_STDOUT_MAX,
+      windowsHide: true,
+      shell: false,
+    });
+  } catch (e) {
+    s = { status: null, stdout: '', stderr: '', error: e };
+  }
+  const timedOut = s?.error?.code === 'ETIMEDOUT';
+  const exit = !timedOut && typeof s?.status === 'number' ? s.status : null;
+  const text = [s?.stderr ?? '', s?.error && !timedOut ? s.error.message : '']
+    .map((x) => String(x).replace(/\s+$/, ''))
+    .filter(Boolean)
+    .join('\n');
+  const tail = tailOf(text, tailLines);
+  if (timedOut) tail.push(`(stopped at the time limit (timeout) of ${timeoutSec} s)`);
+  return {
+    ok: exit === 0 && !timedOut && !s?.error,
+    exit,
+    timedOut,
+    durationSec: Math.round((Date.now() - t0) / 100) / 10,
+    tail,
+    stdout: String(s?.stdout ?? ''),
+  };
 }
 
 /** The file the orchestrator keeps the red run in (overwritten each run): markdown with the command and the tail. */
