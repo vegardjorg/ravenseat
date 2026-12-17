@@ -50,9 +50,9 @@ export function cmdDiff() {
   const branch = o.branch ?? branchFor(id);
   const range = taskRange(branch);
   if (!range) fail(`${id} has no work to show: no branch ${branch} ahead of ${BASE} and no merge commit (never started?)`);
-  const flags = [];
-  if (a.includes('--stat')) flags.push('--stat');
-  if (a.includes('--name-only')) flags.push('--name-only');
+  // The only flags passed on; the call below turns core.quotepath off, so --name-only prints plain UTF-8 paths.
+  const PASSED = ['--stat', '--name-only'];
+  const flags = PASSED.filter((f) => a.includes(f));
   const r = spawnSync(
     'git',
     ['--no-pager', '-c', 'core.quotepath=off', 'diff', process.stdout.isTTY ? '--color=auto' : '--no-color', ...flags, range.diff],
