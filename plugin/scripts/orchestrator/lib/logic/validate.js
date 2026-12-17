@@ -213,10 +213,22 @@ function parkedVia(dep, tasks = [], { now = Date.now() } = {}) {
  * blocks an unrelated edit. `reason` (add/edit --reason): a deliberate wait, no error. A done or cancelled task: none.
  */
 function parkedDependencyError(o, tasks = [], { now = Date.now(), earlier = [], reason = null, cli = 'ravenseat' } = {}) {
-  if (!o || o.status === 'done' || o.status === 'cancelled') return [];
   if (reason != null && String(reason).trim()) return [];
+  return parkedDependencyHits(o, tasks, { now, earlier }).map(
+    ({ dep, p, chain, why }) =>
+      `depends_on ${dep} waits on the parked task ${p.id}${chain} (${why}); ${o.id ?? 'the task'} could never start while ` +
+      `it is parked. Drop the dependency, or ${cli} continue ${p.id}; a deliberate wait passes with --reason "<why>"`,
+  );
+}
+
+/**
+ * FRICTION-SMALL-1: the new depends_on entries of `o` that lead to a parked task, each as { dep, p (the parked task),
+ * chain (" through A -> B" or ""), why (its park reason) }. Shared by parkedDependencyError and the warning below.
+ */
+function parkedDependencyHits(o, tasks = [], { now = Date.now(), earlier = [] } = {}) {
+  if (!o || o.status === 'done' || o.status === 'cancelled') return [];
   const before = new Set(Array.isArray(earlier) ? earlier : []);
-  const errors = [];
+  const hits = [];
   for (const dep of Array.isArray(o.depends_on) ? o.depends_on : []) {
     if (typeof dep !== 'string' || before.has(dep) || dep === o.id) continue;
     const hit = parkedVia(dep, tasks.filter((x) => x?.id !== o.id), { now });
@@ -224,12 +236,23 @@ function parkedDependencyError(o, tasks = [], { now = Date.now(), earlier = [], 
     const p = hit.parked;
     const why = p.parked?.reason ? `parked: ${p.parked.reason}` : `parked by ${p.parked?.by ?? '?'}, no reason given`;
     const chain = hit.path.length > 1 ? ` through ${hit.path.join(' -> ')}` : '';
-    errors.push(
-      `depends_on ${dep} waits on the parked task ${p.id}${chain} (${why}); ${o.id ?? 'the task'} could never start while ` +
-        `it is parked. Drop the dependency, or ${cli} continue ${p.id}; a deliberate wait passes with --reason "<why>"`,
-    );
+    hits.push({ dep, p, chain, why });
   }
-  return errors;
+  return hits;
+}
+
+/**
+ * FRICTION-SMALL-1: add and edit WARN on a depends_on on a parked task (PARK-DEP-CHECK-1 refused it, and an auto park
+ * made an ordinary follow-up task fail). One WARNING line per new dependency that leads to a parked task, naming
+ * `<cli> continue <id>`; the task is saved either way. `reason` (--reason): a deliberate wait, recorded, no warning.
+ */
+function parkedDependencyWarnings(o, tasks = [], { now = Date.now(), earlier = [], reason = null, cli = 'ravenseat' } = {}) {
+  if (reason != null && String(reason).trim()) return [];
+  return parkedDependencyHits(o, tasks, { now, earlier }).map(
+    ({ dep, p, chain, why }) =>
+      `WARNING: ${o.id ?? 'the task'} depends on ${dep}, which waits on the parked task ${p.id}${chain} (${why}); it cannot ` +
+      `start until ${cli} continue ${p.id}, or the dependency is dropped.`,
+  );
 }
 
 /**
@@ -290,6 +313,8 @@ module.exports = {
   cycleError,
   parkedVia,
   parkedDependencyError,
+  parkedDependencyHits,
+  parkedDependencyWarnings,
   parkedDependents,
   parkedDependentsLines,
 };
