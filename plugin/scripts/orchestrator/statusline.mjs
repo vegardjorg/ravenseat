@@ -90,7 +90,7 @@ function queueFolder(input) {
   const { main } = PR.resolveRoots({ cwd });
   if (!PR.queueActive({ main })) return null;
   const k = require('./lib/queueConfig.js').config({ root: main });
-  timeLogFile = process.env.QUEUE_TIME_LOG ?? path.join(main, k.timeLog);
+  timeLogFile = require('./lib/queueConfig.js').timeLog(process.env, k);
   return process.env.QUEUE_FOLDER ?? path.join(main, k.dataFolder);
 }
 /** The project's time log, set by queueFolder (config().timeLog in the main tree; QUEUE_TIME_LOG overrides). */

@@ -1300,9 +1300,9 @@ function timeLogLeftBehind(own, root) {
   return `timeLog is still ${log} while dataFolder is ${folder}: the time rows go to a folder the project no longer uses`;
 }
 
-/** Absolute path to the time log (QUEUE_TIME_LOG overrides). */
-function timeLog() {
-  return process.env.QUEUE_TIME_LOG ?? path.join(config().root, config().timeLog);
+/** Absolute path to the time log: QUEUE_TIME_LOG, else <QUEUE_FOLDER>/times.jsonl, else <k.root>/<k.timeLog>; null without a root or timeLog. */
+function timeLog(env = process.env, k = config()) {
+  return env.QUEUE_TIME_LOG ?? (env.QUEUE_FOLDER != null ? path.join(env.QUEUE_FOLDER, 'times.jsonl') : k?.root && k?.timeLog ? path.resolve(k.root, k.timeLog) : null);
 }
 
 /**

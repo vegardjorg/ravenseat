@@ -455,7 +455,7 @@ function ownerPushQuestion(cwd, k, chat = {}) {
   let timeLog = null;
   try {
     folder = typeof chat.folderOf === 'function' ? chat.folderOf() : null;
-    timeLog = process.env.QUEUE_TIME_LOG ?? (k.root && k.timeLog ? path.resolve(k.root, k.timeLog) : null);
+    timeLog = require('./lib/queueConfig.js').timeLog(process.env, k);
   } catch {
     folder = folder ?? null; // error-ignored: no folder, so chatWordCheck asks
   }
@@ -978,7 +978,7 @@ export function decideShell(p, ctx = {}) {
           } catch {
             folder = null; // error-ignored: no folder, so proofWordCheck denies (fail closed)
           }
-          const timeLog = process.env.QUEUE_TIME_LOG ?? (k.root && k.timeLog ? path.resolve(k.root, k.timeLog) : null);
+          const timeLog = require('./lib/queueConfig.js').timeLog(process.env, k);
           const w = require('./lib/pushBatch.js').proofWordCheck({ cfg: k, transcript: p.transcript ?? null, folder, timeLog, cli: require('./lib/projectRoot.js').cliCommand() });
           if (!w.deny && w.line && !chatLine) {
             chatLine = w.line;
