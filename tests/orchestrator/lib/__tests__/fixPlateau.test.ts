@@ -22,6 +22,8 @@ const FP = require('../../../../plugin/scripts/orchestrator/lib/fixPlateau.js') 
     now: { tip: string | null; signature: string | null; attempts?: object[] },
   ) => { kind: 'tip' | 'failure'; previous: number; questionId: string } | null;
   plateauQuestionId: (id: string, n: number) => string;
+  signatureFiles: (signature: string | null) => string[] | null;
+  loadRound: (prev: { tip?: string | null; signature?: string | null }, now: { tip: string | null; signature: string | null }) => boolean;
   plateauQuestion: (
     o: { id: string; title?: string },
     p: { kind: string; previous: number; questionId: string },
@@ -182,6 +184,39 @@ describe('plateauOf: only rounds whose agent ran (RCV-1, root cause R2 of 09.12)
     expect(FP.roundRan(3, [ran(1)], 'A')).toBe(false);
     // A start without an end (the stop row missed) is a recorded start.
     expect(FP.roundRan(1, [{ round: 1, state: 'running', started: '2026-12-09T12:00:00Z' }], 'A')).toBe(true);
+  });
+});
+
+// FIXUSER-5 (FR-112): under load one commit failed on one test file, then on another, each passing alone. The round
+// committed nothing (nothing was wrong), so the unmoved tip read as stuck and the owner was asked.
+describe('plateauOf: a load red is never a plateau (FR-112)', () => {
+  const red = (file: string, exit = 1) => ({
+    exit,
+    tail: [` ❯ ${file} (1 test | 1 failed) 4ms`, ` FAIL  ${file} > adds`, ' Test Files  1 failed | 3 passed (4)'],
+  });
+  const sig = (file: string) => FP.failureSignature({ gateCheck: red(file) }) as string;
+  const ran = { round: 1, state: 'ended', started: '2026-12-09T12:00:00Z', ended: '2026-12-09T12:30:00Z' };
+  const task = (signature: string, tip = 'aaa') => ({ id: 'A', resumed: [{ round: 1, reason: 'fix', tip, signature }], attempts: [ran] });
+
+  it('the signature carries the failing test files when the output accounts for them', () => {
+    expect(FP.signatureFiles(sig('lib/a.test.ts'))).toEqual(['lib/a.test.ts']);
+    expect(FP.signatureFiles(FP.failureSignature({ gateCheck: { exit: 1, tail: ['FAIL lib/x.test.ts > adds'] } }))).toBeNull();
+    expect(FP.signatureFiles(null)).toBeNull();
+  });
+
+  it('the same commit red on other test files: no plateau, by tip or by failure', () => {
+    expect(FP.plateauOf(task(sig('lib/a.test.ts')), { tip: 'aaa', signature: sig('lib/b.test.ts') })).toBeNull();
+    expect(FP.loadRound({ tip: 'aaa', signature: sig('lib/a.test.ts') }, { tip: 'aaa', signature: sig('lib/b.test.ts') })).toBe(true);
+  });
+
+  it('the same file red twice on the same commit stays a plateau (a code red)', () => {
+    expect(FP.plateauOf(task(sig('lib/a.test.ts')), { tip: 'aaa', signature: sig('lib/a.test.ts') })?.kind).toBe('tip');
+  });
+
+  it('another commit, or unknown files on one side: the old rules', () => {
+    // Another commit with the same failure is still the failure plateau.
+    expect(FP.plateauOf(task(sig('lib/a.test.ts')), { tip: 'bbb', signature: sig('lib/a.test.ts') })?.kind).toBe('failure');
+    expect(FP.plateauOf(task('gate:1:abc'), { tip: 'aaa', signature: sig('lib/b.test.ts') })?.kind).toBe('tip');
   });
 });
 

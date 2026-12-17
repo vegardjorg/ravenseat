@@ -16,6 +16,9 @@
 // not run again (redGateReused; `--rerun-gates` runs it anew).
 // RUN-STOP-1: the claim records the tip it gates; a receive on a moved tip stops the live claim's wait-mode run
 // (lib/waitMode.js stopRun, the STOPPED stale run line) and takes the claim over; on the same tip it still refuses.
+// FIXUSER-5: a deferred quick gate still runs its register checks (FR-114, registerChecksOf: every command but the wide
+// test pick), and a fresh red on a tip whose previous red failed on other test files only is load (FR-112, loadRed: the
+// files rerun once; green defers to the batch gate, never a fix round).
 //
 // Used by: cli/merge.mjs (cmdReceive), cli/merge/receive.mjs, cli/merge/receiveRecord.mjs, cli/merge/mergeChecks.mjs.
 // Tested in: __tests__/redteam/redOnBase-cli.test.ts, __tests__/redteam/secretAtReceive-cli.test.ts,
@@ -73,7 +76,7 @@ export function receiveEvidence({ id, o0, scratch, branch, folder, attemptLog, t
       ? { status: 'off' }
       : trackSaidGreen
         ? trackWordGates(branch, tip)
-        : (redGateReused(o0, { branch, scratch, tip }) ?? wideGateDeferred(o0, { branch, tip }) ?? receiveGatesInLane(o0, { branch, scratch, pin }));
+        : (redGateReused(o0, { branch, scratch, tip }) ?? wideGateDeferred(o0, { branch, tip, scratch }) ?? receiveGatesLoadAware(o0, { branch, scratch, pin, tip }));
   // A run that changed what runs at the next git command (or the evidence store) is the owner's decision: no red path,
   // no blocker, no fix round, no attempt closed. The rerun hits the drift stop while the hook is there, else runs again.
   if (gateCheck.tampered)
@@ -325,7 +328,7 @@ function wideLine(lines, share) {
  * (receiveChecks.planBudgetSec, lib/gateClass.js planBudget) is deferred too: to the batch/pre-push gate, marked
  * `unverified: true`. Without gates.byClass the fixed wideProbe runs as before (the fallback).
  */
-function wideGateDeferred(o, { branch, tip: pinned = null }) {
+function wideGateDeferred(o, { branch, tip: pinned = null, scratch = null }) {
   const wide = typeof CONFIG.receiveChecks?.wideProbe === 'string' ? CONFIG.receiveChecks.wideProbe.trim() : '';
   // gateEvidence.mode off: no batch gate or merge run would decide (merge reads only gate_check), so the gate runs here.
   // LOG-10: --rerun-gates asks for a run now, so nothing is deferred.
@@ -343,27 +346,8 @@ function wideGateDeferred(o, { branch, tip: pinned = null }) {
     console.log(`No test probe for ${o.id}: ${plan.probe.why}; the quick gate runs as usual.`);
     return null;
   }
-  const DC = require('./lib/doneCheck.js');
-  const GV = require('./lib/gateEnv.js');
-  const TD = require('./lib/trackDiff.js');
   const base = plan.base;
-  // The scrubbed environment of track code (lib/gateEnv.js drops every QUEUE_ name), then the two a gate command gets,
-  // set here as gates.mjs sets them (never the caller's values).
-  const env = {
-    ...GV.trackCodeEnv(process.env, { storeFile: require('./lib/gateEvidence.js').storeFile(FOLDER), root: CONFIG.root }).env,
-    [TD.GATE_RUN_ENV]: 'evidence',
-    ...(base ? { QUEUE_GATE_BASE: base } : {}),
-  };
-  const spawn = (file, argsOrOptions, maybeOptions) =>
-    Array.isArray(argsOrOptions) ? spawnSync(file, argsOrOptions, { ...maybeOptions, env }) : spawnSync(file, { ...argsOrOptions, env });
-  const watch = GB.watch(FOLDER, cwd);
-  const run = DC.runDoneWhen({
-    command: probe, cwd, timeoutSec: WIDE_PROBE_SEC, tailLines: WIDE_PROBE_LINES, spawn,
-    processGuard: { cfg: CONFIG, folder: FOLDER, kind: 'done', track: o.id },
-  });
-  const tampered = watch.finish();
-  if (tampered)
-    die(GB.tamperedMessage({ what: 'the wide gate probe run at receive', reason: tampered, ravenseat: CLI, again: `${CLI} receive ${o.id}` }));
+  const run = runInTrack(o, { command: probe, cwd, base, timeoutSec: WIDE_PROBE_SEC, tailLines: WIDE_PROBE_LINES, what: 'the wide gate probe run at receive' });
   if (!run.ok) {
     console.log(
       `NOTE wide gate probe (${o.id}): \`${probe}\` ${run.timedOut ? `took over ${WIDE_PROBE_SEC} s` : `exited ${run.exit ?? '?'}`}, ` +
@@ -386,8 +370,7 @@ function wideGateDeferred(o, { branch, tip: pinned = null }) {
       ok: null, kind: 'quick', tip, at: new Date().toISOString(), ran: false, state: 'deferred', deferred: 'batch gate', reason: line,
       ...deferredSetup(commands),
     };
-    recordDeferral(o, record);
-    return { status: 'deferred', record };
+    return deferWithRegisterChecks(o, record, { commands, probe, cwd, base, tip, scratch });
   }
   // TEST-EFF-2: a narrow pick whose estimate is over the class's budget (receiveChecks.planBudgetSec; 298 of 654 files
   // ran 37 min yet passed as narrow) is not run here either: deferred to the batch/pre-push gate and marked UNVERIFIED.
@@ -403,8 +386,127 @@ function wideGateDeferred(o, { branch, tip: pinned = null }) {
     unverified: true, reason: over, estimate_s: plan.estimate.seconds, budget_s: plan.budgetSec, class: plan.cls,
     ...deferredSetup(commands),
   };
-  recordDeferral(o, record);
-  return { status: 'deferred', record };
+  return deferWithRegisterChecks(o, record, { commands, probe, cwd, base, tip, scratch });
+}
+
+/**
+ * Runs `command` in the track's worktree as receive's probe does: the scrubbed environment of track code (lib/gateEnv.js
+ * drops every QUEUE_ name) plus the two a gate command gets, set here as gates.mjs sets them (never the caller's
+ * values), the process guard and the git surface watch. A run that changed the git surface stops receive for the owner.
+ * @returns {{ ok: boolean, exit: number|null, timedOut: boolean, durationSec: number, tail: string[] }}
+ */
+function runInTrack(o, { command, cwd, base = null, timeoutSec, tailLines, what }) {
+  const DC = require('./lib/doneCheck.js');
+  const GV = require('./lib/gateEnv.js');
+  const TD = require('./lib/trackDiff.js');
+  const env = {
+    ...GV.trackCodeEnv(process.env, { storeFile: require('./lib/gateEvidence.js').storeFile(FOLDER), root: CONFIG.root }).env,
+    [TD.GATE_RUN_ENV]: 'evidence',
+    ...(base ? { QUEUE_GATE_BASE: base } : {}),
+  };
+  const spawn = (file, argsOrOptions, maybeOptions) =>
+    Array.isArray(argsOrOptions) ? spawnSync(file, argsOrOptions, { ...maybeOptions, env }) : spawnSync(file, { ...argsOrOptions, env });
+  const watch = GB.watch(FOLDER, cwd);
+  const run = DC.runDoneWhen({ command, cwd, timeoutSec, tailLines, spawn, processGuard: { cfg: CONFIG, folder: FOLDER, kind: 'done', track: o.id } });
+  const tampered = watch.finish();
+  if (tampered) die(GB.tamperedMessage({ what, reason: tampered, ravenseat: CLI, again: `${CLI} receive ${o.id}` }));
+  return run;
+}
+
+/** FIXUSER-5 (FR-114): the time budget of one register check run on a deferral (seconds). */
+const REGISTER_CHECK_SEC = 300;
+
+/**
+ * FIXUSER-5 (FR-114): the quick gate commands a deferral still runs: every command of the track's list but the test pick
+ * the probe judged wide (its program words, lib/gateClass.js programOf, as probeFor matched it); none when no command is
+ * that pick (a fixed wideProbe without gates.byClass may plan something else). These are the cheap
+ * register and lint checks (`npm run test:guards`): a missing sink register entry was caught only at merge, after the
+ * reviewers. Pure.
+ * @param {string[]} commands the track's quick gate commands
+ * @param {string} probe the probe command that ran (plan.probe.command)
+ */
+export function registerChecksOf(commands, probe) {
+  const GC = require('./lib/gateClass.js');
+  const prog = GC.programOf(probe);
+  const isPick = (c) => {
+    const w = GC.words(c);
+    return prog.length > 0 && w.length >= prog.length && prog.every((x, i) => w[i] === x);
+  };
+  const list = commandsOrEmpty(commands);
+  // No command is the probed test pick (a fixed wideProbe apart from the gate list): which one is wide is not known, so
+  // nothing runs here and the whole gate is deferred, as before.
+  if (!list.some(isPick)) return [];
+  return list.filter((c) => !isPick(c));
+}
+
+const commandsOrEmpty = (v) => (Array.isArray(v) ? v.filter((c) => typeof c === 'string' && c.trim()) : []);
+
+/**
+ * FIXUSER-5 (FR-114): a deferral still runs the register checks (registerChecksOf) in the track's worktree, one at a
+ * time. The first red one is a red gate (the same fix round as any red quick gate, with its output in gates-<id>.md);
+ * one stopped at its budget is said and left to the batch gate. All green, or none to run: the deferral is recorded
+ * (recordDeferral) with `register_checks`, and the review package goes on.
+ */
+function deferWithRegisterChecks(o, record, { commands, probe, cwd, base, tip, scratch }) {
+  const checks = registerChecksOf(commands, probe);
+  const passed = [];
+  for (const command of checks) {
+    const run = runInTrack(o, {
+      command, cwd, base, timeoutSec: REGISTER_CHECK_SEC, tailLines: require('./lib/doneCheck.js').doneCheckSetup(CONFIG).tailLines,
+      what: 'a register check run at receive',
+    });
+    if (run.timedOut) {
+      console.log(`NOTE register check (${o.id}): \`${command}\` took over ${REGISTER_CHECK_SEC} s; the batch gate runs it.`);
+      continue;
+    }
+    if (run.ok) {
+      passed.push(command);
+      continue;
+    }
+    return registerCheckRed(o, { command, run, tip, scratch, record });
+  }
+  if (checks.length)
+    console.log(`REGISTER CHECKS green for ${o.id} at ${String(tip).slice(0, 12)}: ${passed.map((c) => `\`${c}\``).join(', ') || 'none finished'}; the rest of the quick gate is deferred.`);
+  const out = { ...record, ...(checks.length ? { register_checks: { commands: passed, ok: true } } : {}) };
+  recordDeferral(o, out);
+  return { status: 'deferred', record: out };
+}
+
+/** The red gate check of a register check that failed on a deferral (the shape receiveGates gives a red run). */
+function registerCheckRed(o, { command, run, tip, scratch, record }) {
+  const file = path.join(scratch ?? FOLDER, `gates-${o.id}.md`);
+  const tail = run.tail ?? [];
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(
+    file,
+    [
+      `# Quick gates for ${o.id} at ${String(tip).slice(0, 12)}: RED (exit ${run.exit ?? '?'})`,
+      '',
+      `- Commands: \`${command}\``,
+      `- A register check run at receive; the rest of the quick gate was deferred (${record.deferred}: ${record.reason})`,
+      '',
+      `The last ${tail.length} line(s) of the output:`,
+      '',
+      '~~~~',
+      ...tail,
+      '~~~~',
+      '',
+    ].join('\n'),
+  );
+  console.log(
+    `REGISTER CHECK RED: ${o.id}'s \`${command}\` failed (exit ${run.exit ?? '?'}) at ${String(tip).slice(0, 12)}. The wide ` +
+      'test pick is deferred, but a register check is cheap and red here, so this is a red gate.',
+  );
+  return {
+    status: 'red',
+    record: {
+      ok: false, kind: 'quick', tip, at: new Date().toISOString(), ran: true, exit: run.exit ?? null, file,
+      register_checks: { commands: [command], ok: false }, deferred_rest: record.deferred,
+    },
+    check: { run: { tail, exit: run.exit ?? null }, file },
+    log: tail.join('\n'),
+    commands: [command],
+  };
 }
 
 /**
@@ -428,6 +530,9 @@ function recordDeferral(o, record) {
     time: record.at, by: 'receive', writer: GE.WRITER, sha: record.tip, kind: 'deferred', state: 'deferred', ok: null,
     ran: false, task: String(o.id), gate_setup: record.setup_hash, commands: [...record.commands],
     deferred: record.deferred, reason: String(record.reason ?? ''),
+    // FIXUSER-5 fix round 3 (L1): a load deferral names the one red entry it answers (the run just before it), so batch
+    // and solo merge can let it stand over exactly that red and no other (lib/batchMerge.js receiveWaived, WIRE).
+    ...(record.supersedes ? { supersedes: String(record.supersedes), load_files: [...(record.load_files ?? [])] } : {}),
   };
   if (!GE.append(GE.storeFile(FOLDER), e, { waitMs: GE.lockWaitMs(CONFIG) })) {
     console.log(`NOTE: the deferral of ${o.id}'s quick gate could not be recorded in the evidence store; merge will run the gate.`);
@@ -667,22 +772,7 @@ function redGateReused(o, { branch, scratch, tip: pinned = null }) {
   const known = GE.latest(GE.readStore(GE.storeFile(FOLDER)).entries, { sha: tip, kinds: ['quick', 'full'], commands, ...trust });
   if (!known || known.ok !== false || known.kind !== 'quick' || known.tampered || known.timed_out) return null;
   const folder = scratch ?? FOLDER;
-  // GEMINI-P2-1: the red run may have written its log in another scratchpad (a receive without --scratchpad, then one
-  // with another): this receive's scratchpad first, then the task's saved one, then the queue folder (as merge.mjs
-  // receivePick looks). None in the run's window: the safe rerun below.
-  const roots = [...new Set([folder, o.scratchpad ? path.resolve(o.scratchpad) : null, FOLDER].filter(Boolean).map((d) => path.resolve(d)))];
-  const at = Date.parse(known.time);
-  let text = null;
-  for (const root of roots) {
-    try {
-      const logFile = path.join(root, `gates-receive-${o.id}.log`);
-      const mtime = fs.statSync(logFile).mtimeMs;
-      if (Number.isFinite(at) && mtime >= at - RED_LOG_BEFORE_MS && mtime <= at + RED_LOG_AFTER_MS) text = fs.readFileSync(logFile, 'utf8');
-    } catch {
-      text = null; // error-ignored: no log in this folder, the next one is looked at
-    }
-    if (text != null) break;
-  }
+  const text = redRunLog(o, known, folder);
   if (text == null) {
     console.log(
       `Gates red at ${String(tip).slice(0, 12)} before (ravenseat's own run at ${known.time}), but that run's log is gone, ` +
@@ -723,6 +813,120 @@ function redGateReused(o, { branch, scratch, tip: pinned = null }) {
     log: text,
     commands,
   };
+}
+
+/**
+ * The receive gate log of ravenseat's own red run `known` (gates-receive-<id>.log, written within the run's window), or
+ * null. GEMINI-P2-1: the red run may have written its log in another scratchpad (a receive without --scratchpad, then one
+ * with another): this receive's scratchpad first, then the task's saved one, then the queue folder (as merge.mjs
+ * receivePick looks).
+ */
+function redRunLog(o, known, folder) {
+  const roots = [...new Set([folder, o.scratchpad ? path.resolve(o.scratchpad) : null, FOLDER].filter(Boolean).map((d) => path.resolve(d)))];
+  const at = Date.parse(known.time);
+  for (const root of roots) {
+    try {
+      const logFile = path.join(root, `gates-receive-${o.id}.log`);
+      const mtime = fs.statSync(logFile).mtimeMs;
+      if (Number.isFinite(at) && mtime >= at - RED_LOG_BEFORE_MS && mtime <= at + RED_LOG_AFTER_MS) return fs.readFileSync(logFile, 'utf8');
+    } catch {
+      // error-ignored: no log in this folder, the next one is looked at
+    }
+  }
+  return null;
+}
+
+// ---- FIXUSER-5 (FR-112, FR-55): load is not code ---------------------------------------------------------------------
+// Under load a receive gate failed on one test file, and its rerun on the same commit on another, each passing alone; each
+// red wrote a fix round, and the unmoved tip then raised a plateau question. A fresh red run on a tip whose previous red
+// run of ravenseat's own failed on other test files only (lib/trackFlaky.js loadRedVerdict) reruns those files once
+// (fileRerunCommand, fileOutcome, bound to the same clean commit). Green: load, not code. The verdict goes to the batch
+// gate as a deferral (recordDeferral), so no fix round is written and no plateau counts it. A file red in both runs, a
+// red rerun, unknown files or no file rerun command: the red stands as before.
+
+/** The time budget of the load rerun of the failing files (seconds). */
+const LOAD_RERUN_SEC = 300;
+
+/** The failing test files of ravenseat's own previous red quick run on `tip`, read before a new run replaces its log. */
+function priorRedFiles(o, { branch, scratch, tip }) {
+  if (!tip || GE_MODE === 'off') return null;
+  const commands = quickCommands(o, branch, tip);
+  if (!commands.length) return null;
+  const GE = require('./lib/gateEvidence.js');
+  const trust = { setupHash: GE.setupHash(CONFIG.gates), legacy: false };
+  const known = GE.latest(GE.readStore(GE.storeFile(FOLDER)).entries, { sha: tip, kinds: ['quick'], commands, ...trust });
+  if (!known || known.ok !== false || known.tampered || known.timed_out) return null;
+  const text = redRunLog(o, known, scratch ?? FOLDER);
+  return text == null ? null : require('./lib/trackFlaky.js').logFailingFiles(text);
+}
+
+/** receiveGatesInLane, with the load check on a red run (see the block above). */
+function receiveGatesLoadAware(o, { branch, scratch, pin = null, tip }) {
+  const before = priorRedFiles(o, { branch, scratch, tip });
+  const check = receiveGatesInLane(o, { branch, scratch, pin });
+  if (check?.status !== 'red' || check.tampered || !before) return check;
+  return loadRed(o, check, before, { branch, tip }) ?? check;
+}
+
+/** The deferral of a load red (the files passed on their rerun), or null: the red stands. */
+function loadRed(o, check, before, { branch, tip }) {
+  const TF = require('./lib/trackFlaky.js');
+  const now = TF.logFailingFiles(String(check.log ?? ''));
+  // L1: the red entry this run wrote; the deferral names it, and only a deferral that names it stands over it.
+  const redId = check.record?.evidence_id ?? null;
+  if (!redId) return null;
+  const v = TF.loadRedVerdict({ before: { sha: tip, files: before }, now: { sha: tip, files: now } });
+  if (!v.load) {
+    if (now) console.log(`Not load: ${v.reason}; the red stands.`);
+    return null;
+  }
+  const cwd = trackCwd(branch, tip);
+  if (!cwd || !fs.existsSync(cwd)) return null;
+  const readFile = (rel) => {
+    try {
+      return fs.readFileSync(path.join(cwd, rel), 'utf8');
+    } catch {
+      return null; // error-ignored: no such file, so no declared wrapper
+    }
+  };
+  let scripts = null;
+  try {
+    scripts = JSON.parse(readFile('package.json') ?? 'null')?.scripts ?? null;
+  } catch {
+    scripts = null; // error-ignored: no package scripts, so only a plain vitest command qualifies
+  }
+  const commands = quickCommands(o, branch, tip);
+  const fileCfg = TF.fileSetup(CONFIG);
+  const command = commands.find((c) => TF.fileRerunCommand(c, v.files, scripts, readFile));
+  if (!fileCfg.enabled || !command || v.files.length > fileCfg.maxFiles) {
+    console.log(`Maybe load (${v.reason}), but the failing files cannot be rerun alone here; the red stands.`);
+    return null;
+  }
+  const rerun = TF.fileRerunCommand(command, v.files, scripts, readFile);
+  const plan = trackPlan(o, { tip, cwd });
+  const run = runInTrack(o, { command: rerun, cwd, base: plan.base, timeoutSec: LOAD_RERUN_SEC, tailLines: WIDE_PROBE_LINES, what: 'the load rerun at receive' });
+  const g = (...args) => spawnSync('git', ['-c', 'core.quotepath=off', '-C', cwd, ...args], { encoding: 'utf8', windowsHide: true, timeout: 15000 });
+  const head = g('rev-parse', 'HEAD');
+  const status = g('status', '--porcelain', '--untracked-files=no');
+  const after = { sha: head.status === 0 ? head.stdout.trim() : null, clean: status.status === 0 ? !status.stdout.trim() : false };
+  const out = TF.fileOutcome({
+    runs: [{ command, files: v.files, rerun }],
+    results: [{ status: run.exit, out: (run.tail ?? []).join('\n'), timedOut: run.timedOut }],
+    startSha: tip,
+    after,
+  });
+  if (!out.ok) {
+    console.log(`Not load: ${v.reason}, but the rerun of only those files was not green (${out.reason}); the red stands.`);
+    return null;
+  }
+  console.log(TF.loadLine(o.id, v, tip));
+  const record = {
+    ok: null, kind: 'quick', tip, at: new Date().toISOString(), ran: false, state: 'deferred', deferred: 'batch gate',
+    reason: `load: ${v.reason}`, load_files: v.files, supersedes: redId, ...deferredSetup(commands),
+  };
+  console.log(`(The deferral names the red run ${redId} it answers; merge honours it over that run only.)`);
+  recordDeferral(o, record);
+  return { status: 'deferred', record };
 }
 
 function takeReceiveLane(id) {

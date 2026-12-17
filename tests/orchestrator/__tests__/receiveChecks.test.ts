@@ -38,7 +38,7 @@ afterAll(() => {
   }
 });
 
-function project(taskExtra: Record<string, unknown> = {}) {
+function project(taskExtra: Record<string, unknown> = {}, configExtra: Record<string, unknown> = {}) {
   // .native: the long form of a Windows 8.3 tmpdir (CI: C:\Users\RUNNER~1\...), as git worktree list prints it.
   const folder = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'queue-receive-checks-')));
   temporary.push(folder);
@@ -79,7 +79,7 @@ function project(taskExtra: Record<string, unknown> = {}) {
     JSON.stringify({ created: task.started, limits: {}, next_migr: 3600, resolved: [], tasks: [task] }),
   );
   const configFile = path.join(folder, 'queue.config.json');
-  fs.writeFileSync(configFile, JSON.stringify({ baseBranch: 'develop', maxFixRounds: 3, gates: { quick: [GATE] } }));
+  fs.writeFileSync(configFile, JSON.stringify({ baseBranch: 'develop', maxFixRounds: 3, gates: { quick: [GATE] }, ...configExtra }));
   fs.mkdirSync(path.join(folder, 'docs'));
   fs.copyFileSync(path.join(ROOT, 'docs', 'mission-template.md'), path.join(folder, 'docs', 'mission-template.md'));
   const env = {
@@ -166,6 +166,126 @@ describe('receive: a delivered branch held by no worktree (FR-29)', () => {
     expect(fs.existsSync(path.join(p.repo, '.claude', 'worktrees'))).toBe(false);
     expect(p.find().status).toBe('running');
   });
+});
+
+// FIXUSER-5 (FR-114): a quick gate the wide probe defers still runs its register checks (every command but the wide test
+// pick), so a missing register entry is red at receive, not only at merge after the reviewers.
+describe('receive: a deferred wide gate still runs the register checks (FR-114)', () => {
+  const deferred = (registerOk: boolean) => {
+    const p = project({}, { gates: { quick: ['node t.cjs', 'node reg.cjs'] }, receiveChecks: { wideProbe: 'node t.cjs --list' } });
+    // The test pick: the probe calls it wide; the gate itself would fail, so a run of it would show.
+    fs.writeFileSync(path.join(p.worktree, 't.cjs'), "if (process.argv.includes('--list')) console.log('FULL: every test file'); else process.exit(1);\n");
+    fs.writeFileSync(
+      path.join(p.worktree, 'reg.cjs'),
+      registerOk ? "console.log('registers ok');\n" : "console.error('sink register: no entry for lib/A.ts'); process.exit(1);\n",
+    );
+    p.g(['add', 't.cjs', 'reg.cjs'], p.worktree);
+    p.g(['commit', '-q', '-m', 'test: gate scripts'], p.worktree);
+    p.report(`${RES}\n\n# Report A\n`);
+    return { p, r: p.run('receive', 'A') };
+  };
+
+  it('a red register check is a red gate, though the test pick is deferred', () => {
+    const { p, r } = deferred(false);
+    expect(r.out).toMatch(/GATE DEFERRED: A's quick gate would be wide/);
+    expect(r.out).toMatch(/REGISTER CHECK RED: A's `node reg\.cjs` failed \(exit 1\)/);
+    expect(r.code).not.toBe(0);
+    expect(p.find().gate_check).toMatchObject({ ok: false, register_checks: { commands: ['node reg.cjs'], ok: false } });
+  });
+
+  it('green register checks: the deferral stands and says which checks ran', () => {
+    const { p, r } = deferred(true);
+    expect(r.code, r.error + r.out).toBe(0);
+    expect(r.out).toMatch(/REGISTER CHECKS green for A at \w+: `node reg\.cjs`/);
+    expect(p.find().gate_check).toMatchObject({ ok: null, state: 'deferred', register_checks: { commands: ['node reg.cjs'], ok: true } });
+  });
+});
+
+// FIXUSER-5 (FR-112) fix round 3 (L2): the load path at receive. The first receive is red on one test file; a receive
+// with --rerun-gates on the same tip is red again. Only other files in the second run, with a green rerun of only those
+// files on the same clean commit, is load (a deferral naming the red entry); anything else stays red.
+describe('receive: a red from load, not code, on the same tip (FR-112)', () => {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const GE = require(path.join(ROOT, 'scripts', 'orchestrator', 'lib', 'gateEvidence.js')) as {
+    readStore: (file: string) => { entries: Record<string, unknown>[] };
+    storeFile: (folder: string) => string;
+  };
+  type Plan = { main: string[]; files: boolean[]; dirty?: boolean; m?: number; f?: number };
+  const SCRIPT = [
+    '// gate-file-rerun: --files',
+    "const fs = require('fs');",
+    'const P = process.env.FAKE_GATE_PLAN || PLAN_PATH;',
+    "const s = JSON.parse(fs.readFileSync(P, 'utf8'));",
+    's.m = s.m || 0; s.f = s.f || 0;',
+    "const i = process.argv.indexOf('--files');",
+    "const tail = ['      Tests  x', '   Start at  10:00:00', '   Duration  1.00s'];",
+    'const red = (files, green) => {',
+    "  for (const f of files) console.log(' \\u276f ' + f + ' (1 test | 1 failed) 4ms');",
+    "  for (const g of green) console.log(' \\u2713 ' + g + ' (1 test) 2ms');",
+    "  for (const f of files) console.log(' FAIL  ' + f + ' > adds');",
+    "  console.log(' Test Files  ' + files.length + ' failed' + (green.length ? ' | ' + green.length + ' passed' : '') + ' (' + (files.length + green.length) + ')');",
+    "  for (const l of tail) console.log(l); process.exit(1);",
+    '};',
+    'if (i < 0) {',
+    '  const f = s.main[Math.min(s.m, s.main.length - 1)]; s.m++;',
+    "  fs.writeFileSync(P, JSON.stringify(s));",
+    "  red([f], ['lib/z.test.ts']);",
+    '} else {',
+    '  const files = process.argv.slice(i + 1); const pass = s.files[Math.min(s.f, s.files.length - 1)]; s.f++;',
+    "  fs.writeFileSync(P, JSON.stringify(s));",
+    "  if (pass && s.dirty) fs.appendFileSync('lib/A.ts', '// changed by the rerun\\n');",
+    '  if (!pass) red(files, []);',
+    "  for (const f of files) console.log(' \\u2713 ' + f + ' (1 test) 2ms');",
+    "  console.log(' Test Files  ' + files.length + ' passed (' + files.length + ')');",
+    '  for (const l of tail) console.log(l);',
+    '}',
+  ].join('\n');
+
+  const twoReceives = (plan: Plan) => {
+    const p = project({}, { gates: { quick: ['node t.cjs'] } });
+    const planFile = path.join(p.folder, 'gate-plan.json');
+    fs.writeFileSync(planFile, JSON.stringify(plan));
+    fs.writeFileSync(path.join(p.worktree, 't.cjs'), `const PLAN_PATH = ${JSON.stringify(planFile)};\n${SCRIPT}\n`);
+    p.g(['add', 't.cjs'], p.worktree);
+    p.g(['commit', '-q', '-m', 'test: gate script'], p.worktree);
+    p.report(`${RES}\n\n# Report A\n`);
+    const first = p.run('receive', 'A');
+    const second = p.run('receive', 'A', '--rerun-gates');
+    const store = (): Record<string, unknown>[] => GE.readStore(GE.storeFile(p.folder)).entries;
+    return { p, first, second, store };
+  };
+
+  it('other files on the same tip, green alone: load, deferred over exactly the red entry', () => {
+    const { p, first, second, store } = twoReceives({ main: ['lib/a.test.ts', 'lib/b.test.ts'], files: [false, false, true] });
+    expect(first.code, first.out).not.toBe(0);
+    expect(second.out).toMatch(/LOAD: A's quick gate is red from load, not code: two runs of \w+ failed on different test files/);
+    expect(p.find().gate_check, second.out).toMatchObject({ ok: null, state: 'deferred', supersedes: expect.any(String) });
+    const def = store().filter((e) => e.kind === 'deferred');
+    const gc = p.find().gate_check as { supersedes: string };
+    expect(def.at(-1)).toMatchObject({ supersedes: gc.supersedes, load_files: ['lib/a.test.ts', 'lib/b.test.ts'] });
+    // It names the red entry the second run wrote, the newest red quick entry before it.
+    const reds = store().filter((e) => e.kind === 'quick' && e.ok === false);
+    expect(gc.supersedes).toBe(reds.at(-1)?.id);
+  }, 240_000);
+
+  it('the same file red in both runs stays red (a code red)', () => {
+    const { p, second } = twoReceives({ main: ['lib/a.test.ts', 'lib/a.test.ts'], files: [false] });
+    expect(second.out).toMatch(/Not load: lib\/a\.test\.ts failed in both runs of the same commit: a code red/);
+    expect(second.out).not.toMatch(/^LOAD:/m);
+    expect(p.find().gate_check).toMatchObject({ ok: false });
+  }, 240_000);
+
+  it('a rerun of the files that is red again stays red', () => {
+    const { p, second } = twoReceives({ main: ['lib/a.test.ts', 'lib/b.test.ts'], files: [false] });
+    expect(second.out).toMatch(/Not load: .*the rerun of only those files was not green/);
+    expect(p.find().gate_check).toMatchObject({ ok: false });
+  }, 240_000);
+
+  it('a green rerun that leaves the tree unclean stays red', () => {
+    const { p, second } = twoReceives({ main: ['lib/a.test.ts', 'lib/b.test.ts'], files: [false, false, true], dirty: true });
+    expect(second.out).toMatch(/Not load: .*the rerun of only those files was not green \(.*uncommitted/);
+    expect(p.find().gate_check).toMatchObject({ ok: false });
+  }, 240_000);
 });
 
 // RUN-STOP-1 (acceptance 3): a receive whose task branch moved since a live receive of the same task claimed it stops
