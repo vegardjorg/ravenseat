@@ -38,8 +38,10 @@
 //                public        a queue agent may write it (caches, cursors, logs, scratch); nothing trusts it as proof
 //                track-denied  a queue agent never writes it: lib/writeGuard.js PROTECTED names every file (and folder)
 //                              of the family, the test checks it
-//                owner-record  the owner's own record, closed to every agent by its owner module's guard (lib/awayMode.js
-//                              guardsFile, lib/approvalAsk.js owner-record places)
+//                owner-record  the owner's own record, closed to every agent by its owner module's guard. Only two
+//                              modules close one: lib/awayMode.js (guardsFile names the file) and lib/approvalAsk.js (its
+//                              SPENT_DIR, ownerRecordWriteFinding); the test calls that guard for every name, so a
+//                              module that only mentions the file does not count
 //              Tree families (root 'tree') leave it out: the merge guard's protectedPaths cover them.
 //
 // ADDING A STATE FILE: add a family here with its trust mark (and use lib/store/index.js to read and write it). Doctor
@@ -163,6 +165,7 @@ const LIST = [
   { name: 'compact-snapshot', trust: 'public', file: 'compact-snapshot.json', kind: 'cache', writers: ['hook'], share: 'never', owner: 'lib/compactRestore.js', note: 'per session: branch, git status, active runs and last commits written at PreCompact and read back after the compaction (hook-after-compact.mjs, U5); newest 10 sessions' },
   { name: 'wave-active', trust: 'public', file: 'wave-active', kind: 'cache', onCorrupt: 'skip', share: 'never', note: 'the wave id the orchestrator set at wave start, one line of text (hook-time.mjs, hook-track-context.mjs)' },
   { name: 'changelog-frag-migrated', trust: 'public', file: 'changelog-frag-migrated', kind: 'cache', onCorrupt: 'skip', share: 'never', owner: 'cli/tasks.mjs', note: 'the one-time marker that the CHANGELOG-FRAG-1 migration of the queued tasks ran (cli/tasks.mjs add); one line of text, only its presence counts' },
+  { name: 'instructions-plan', trust: 'public', file: 'instructions-plan.md', kind: 'blob', backend: 'file-only', onCorrupt: 'skip', share: 'never', owner: 'cli/instructions.mjs', note: 'the instruction file plan ravenseat instructions --plan saves for the owner to read and hand to Claude (cli/instructions.mjs PLAN_FILE); nothing trusts it' },
   { name: 'release-notes', trust: 'public', dir:'release-notes', kind: 'blob', backend: 'file-only', note: 'release notes drafts' },
   { name: 'ask', trust: 'public', dir: 'ask', kind: 'blob', backend: 'file-only', note: 'ask bundles per task' },
   { name: 'xreview', trust: 'public', dir: 'xreview', kind: 'blob', backend: 'file-only', writers: ['main'], share: 'never', note: 'change packages for a review run by hand, <id>-<sha12>.md (cli/xreview.mjs)' },
