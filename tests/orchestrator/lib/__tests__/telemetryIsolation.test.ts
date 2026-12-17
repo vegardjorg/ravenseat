@@ -7,7 +7,9 @@
 // QUEUE_TIME_LOG or QUEUE_FOLDER) writes no row, so nothing reaches <repo>/scripts/.queue; (2) the same call with a log of
 // its own does write there (the control, so (1) is no empty pass); (3) after the WIRE line in this task's
 // track-result.md: a run outside vitest that names only a data folder (QUEUE_FOLDER, as a track's own hook bench did on
-// 17.12) writes no row either, because config().timeLog does not follow QUEUE_FOLDER and would be the real log.
+// 17.12) writes its rows into <QUEUE_FOLDER>/times.jsonl, because timeLog() then follows QUEUE_FOLDER like the rest of
+// the data folder (before, it ignored it and the rows went to the real log); (4) QUEUE_FOLDER alone is never a skip, since
+// it is a documented owner override.
 // Unit level: in-process, no child process, process.env is never changed (each call gets its env through o.env). Every
 // case first asserts the skip decision (testRunWithoutLog) for its env, so a red run stops before any write.
 // =============================================================
@@ -99,22 +101,40 @@ describe('the control: a test with a log of its own still gets its rows', () => 
   });
 });
 
-// TELEM-LEAK-1 WIRE (lib/guardLog.js testRunWithoutLog): a run that names only a data folder (QUEUE_FOLDER) is a sandbox
-// too. Runs once the line is in; until then these cases are skipped, and the AC1 cases above stand alone.
-const wired = GL.testRunWithoutLog({}, { QUEUE_FOLDER: temp }) === true;
-
-describe.runIf(wired)('outside vitest, a run that names only a data folder (the 17.12 hook bench)', () => {
-  it('writes no row: config().timeLog does not follow QUEUE_FOLDER, so the row would land in the real log', () => {
-    const env = { QUEUE_FOLDER: path.join(temp, 'bench-queue') };
-    expect(GL.testRunWithoutLog({}, env)).toBe(true);
-    expect(GL.recordHook({ guard: 'push', rule: 'tracking', decision: 'deny', input: input(null, null) }, { env })).toBe(false);
-    expect(GL.recordHook({ guard: 'write', rule: 'owner-record-write', decision: 'deny', input: input('ravenseat:reviewer-gap', 'a2') }, { env })).toBe(false);
-  });
-
-  it('a real hook run (no QUEUE_* at all) and a run with its own log or root still write', () => {
+describe('outside vitest, QUEUE_FOLDER is a real owner override (review M1)', () => {
+  it('a run that names a data folder is never skipped: an owner who exports QUEUE_FOLDER keeps every guard row', () => {
     expect(GL.testRunWithoutLog({}, {})).toBe(false);
+    expect(GL.testRunWithoutLog({}, { QUEUE_FOLDER: temp })).toBe(false);
     expect(GL.testRunWithoutLog({}, { QUEUE_FOLDER: temp, QUEUE_TIME_LOG: path.join(temp, 't.jsonl') })).toBe(false);
     expect(GL.testRunWithoutLog({}, { QUEUE_FOLDER: temp, QUEUE_ROOT: temp })).toBe(false);
-    expect(GL.testRunWithoutLog({ log: path.join(temp, 'o.jsonl') }, { QUEUE_FOLDER: temp })).toBe(false);
+  });
+});
+
+// TELEM-LEAK-1 WIRE (lib/queueConfig.js timeLog): the time log follows QUEUE_FOLDER like the rest of the data folder, and
+// timeLog takes the env (default process.env). Runs once the lines are in; until then these cases are skipped (an
+// unwired timeLog ignores the env it gets, so the rows would go to the real log), and the cases above stand alone.
+const wired = QC.timeLog({ QUEUE_FOLDER: temp }) === path.join(temp, 'times.jsonl');
+
+describe.runIf(wired)('outside vitest, a run that names only a data folder (the 17.12 hook bench)', () => {
+  it('the time log resolves into that folder; QUEUE_TIME_LOG still wins; no QUEUE_* keeps the project log', () => {
+    const folder = path.join(temp, 'bench-queue');
+    expect(QC.timeLog({ QUEUE_FOLDER: folder })).toBe(path.join(folder, 'times.jsonl'));
+    expect(QC.timeLog({ QUEUE_FOLDER: folder, QUEUE_TIME_LOG: path.join(temp, 't.jsonl') })).toBe(path.join(temp, 't.jsonl'));
+    expect(QC.timeLog({})).toBe(path.join(QC.config().root, QC.config().timeLog));
+  });
+
+  it('a guard row from such a run lands in <QUEUE_FOLDER>/times.jsonl, not under the repo', () => {
+    const folder = path.join(temp, 'bench-queue-2');
+    fs.mkdirSync(folder, { recursive: true });
+    const env = { QUEUE_FOLDER: folder };
+    const log = QC.timeLog(env);
+    expect(path.dirname(log)).toBe(folder);
+    expect(GL.recordHook({ guard: 'push', rule: 'tracking', decision: 'deny', input: input(null, null) }, { log, cfg: {}, env })).toBe(true);
+    expect(GL.recordHook({ guard: 'write', rule: 'owner-record-write', decision: 'deny', input: input('ravenseat:reviewer-gap', 'a2') }, { log, cfg: {}, env })).toBe(true);
+    const rows = fs.readFileSync(path.join(folder, 'times.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+    expect(rows).toEqual([
+      expect.objectContaining({ event: 'guard-deny', guard: 'push', rule: 'tracking', track: null }),
+      expect.objectContaining({ event: 'guard-deny', guard: 'write', rule: 'owner-record-write', agent_id: 'a2' }),
+    ]);
   });
 });
