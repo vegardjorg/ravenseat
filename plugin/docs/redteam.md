@@ -350,12 +350,13 @@ What these tests cannot show, or show to be weak. Read this before you trust the
   `resolve`, `decide`, `plan`, `catalog`, `approve`, `continue`, `edit` or `limit` call with `--by owner` (or
   `--set-by owner`) that carries the owner's chat line in `--owner-said` passes without the guard's question, but only
   when that line is the owner's latest message in the session transcript word for word (after trim and whitespace
-  folding), and never for an away mode line (`ask-<n>`). It never passes `decide --apply <file>`, nor
-  `--apply-recommended` without one readable `--ids` list, nor an `edit` that grants a guard, config or protected file;
-  a push, a deploy, a gh write, a permission grant, `merge --force`/`--allow-*` and `--i-understand` keep their
-  question (PERM-12D). Each owner message passes each distinct call once (the spend record is per message and call, in
-  the data folder; ids are compared as a sorted set): another id passes, the same call twice asks, and a newer owner
-  message ends the old line. A cut-off time budget on a line that is no push, deploy, gh call or override is denied
+  folding), and never for an away mode line (`ask-<n>`). A `decide --apply <file>` passes only when it is bound to the
+  file by `--digest` and the line or the `--reading` names every id in the file; unbound or with an unnamed id it keeps
+  its question. It never passes `--apply-recommended` without one readable `--ids` list, nor an `edit` that grants a
+  guard, config or protected file; a push, a deploy, a gh write, a permission grant, `merge --force`/`--allow-*` and
+  `--i-understand` keep their question (PERM-12D). An owner call without `--owner-said` runs on the owner's newest
+  line (the hook notes it); the one refusal left is a line over 30 minutes old (LOCK-GUARD-1, owner 17.12). A fresh
+  line has no one-use rule: the same call may run again on it. A cut-off time budget on a line that is no push, deploy, gh call or override is denied
   with a retry line instead of a dialog; an unread line that names push only outside its unread script code is denied
   with the readable form, while a push inside the unread part, and an unread override, still ask. The session's writes to the transcript folder and to that record ask too (file
   tools, and shell lines; Claude Code's `memory/` folder there stays free for file tools). The guard reads each

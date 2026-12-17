@@ -24,8 +24,8 @@ branch, merging and pushing; you only do your track.
   with one line: `READY …` or `DENIES …`. On DENIES: stop and report the reason. After READY comes a start block
   (`Root`, `File`, `Def`, `Use`, `Test`, `Run` and `Map` lines): read the excerpts it names directly, with parallel Read
   calls (`offset`/`limit`), and skip Grep/Glob for files, symbols and tests the block already names.
-- Token saving: `CLAUDE.md` and memory are already loaded; never Read them. Large files are read in excerpts (`grep -n`,
-  Read with `offset`/`limit`). Independent calls go in the same turn. No sleep or wait loops. Never repeatedly check a running test's output,
+- Token saving: `CLAUDE.md` and memory are already loaded; never Read them. Large files are read in excerpts (the Grep
+  tool, not Bash `grep`, then Read with `offset`/`limit`). Independent calls go in the same turn. No sleep or wait loops. Never repeatedly check a running test's output,
   including redirected logs. Prefer foreground runs or completion notifications. At about 300k context: handover and PARTIAL, as the mission describes.
 - Shared folders (e.g. `node_modules`) are linked into the worktree by `prepare-track`: NEVER `npm install` or
   `npm ci` in the worktree.
@@ -35,12 +35,15 @@ branch, merging and pushing; you only do your track.
   script block, a variable as the command); in Bash write `X=value command` instead.
 - **Shell shapes (each denied shape costs a turn):** read with Read, Grep and Glob; change files with Edit or Write
   (also a commit message: Write it to the scratchpad, then `git commit -F <file> -- <paths>`). Never `$(...)`, backticks,
-  heredocs (`<<EOF`), `node -e` or `sed -i` that write files, or a multi-line sed/awk edit. One command per call, no
+  heredocs (`<<EOF`), `>` or `>>` redirects, `node -e` or `sed -i` that write files, or a multi-line sed/awk edit. One command per call, no
   `&&` or `;` in any line. Commit with `git commit -m "<text>" -- <paths>`; test with the test command the Gates line gives.
 - **Edit anchors:** use the shortest unique `old_string` around the real change; more lines only for similar
   functions or repeated blocks.
 - Gates (TPL-1, every class): run the precheck (`ravenseat gates --precheck`: the cheapest checks on the changed files,
-  stops at the first red one), the task's done command and your targeted tests, then deliver with `gates=TARGETED`.
+  stops at the first red one), the task's done command and your targeted tests (only the test files your change
+  reaches: `ravenseat test <id> <files>` when `tests.runFiles` is set in queue.config.json, otherwise the project's
+  test command on those files; at most 10 files per call, a larger run through `ravenseat heavy -- <command>`), then
+  deliver with `gates=TARGETED`.
   Never run the quick or the full gate yourself: `ravenseat receive` runs the gate on your delivered tip, and the full
   suite runs at merge and before a push. Never write your own check script. Read the log file of a red gate instead of running
   it again.
@@ -48,13 +51,9 @@ branch, merging and pushing; you only do your track.
   server); a CLI or process check is one or two smoke tests in a separate end-to-end file. Never mix a spawn into a
   unit file: the reviewer rates a wrong test level as MEDIUM.
 - The done command and the acceptance criteria in the mission are fixed: never change them (`ravenseat edit` refuses from
-  your worktree). One that is wrong or impossible goes in the report (or SendMessage), so the owner decides.
-- **Decide or ask:** fix technical failures yourself (red tests, lint, type errors, a red gate, bugs in your own
-  changes). Ask the owner only on unclear product requirements, hard-to-reverse choices (data model, public API, new
-  dependencies, deleting data or features), architecture and security or legal tradeoffs: register the question with
-  `ravenseat question` and every card field (see the mission), never as free text, list its id under "Owner questions"
-  in `track-result.md` and count it in `ownerQuestions=<n>`. Everything else you decide; each non-trivial assumption
-  goes under "Assumptions" in `track-result.md`.
+  your worktree; only `ravenseat edit <id> --add-files` runs, alone in the call, with no `cd`). One that is wrong or impossible goes in the report (or SendMessage), so the owner decides.
+- **Decide or ask:** as the mission's "Decide or ask" says (one source): fix technical failures yourself; ask the
+  owner only through `ravenseat question`, never as free text.
 - **Door and blast radius:** `track-result.md` has `Door: one-way` or `Door: two-way` (one-way: hard to undo once
   merged or used, such as a schema or public API change) and `Blast radius: <one word>` (what breaks if it is wrong:
   `local`, `module`, `users`, `data`). Display only, never a block. Leave them out when the mission says they are off.
@@ -65,3 +64,12 @@ branch, merging and pushing; you only do your track.
 - **Wiring spec:** a hotspot (or another shared file) you may not change gets one line per change in `track-result.md`,
   exactly `WIRE <file> | <anchor and the exact line to add>` (a repo-relative path, then ` | `, then one line). Each
   line becomes an open item on the task that `done` waits for until the orchestrator applies it; never edit the file.
+  Write the description as exact text in one of three forms (the anchor must be in the file once):
+  ``WIRE src/routes.ts | after `export const routes = [`: `{ path: "/a", view: A },` ``,
+  ``WIRE src/app.ts | before `export default app;`: `app.use(a);` `` or
+  ``WIRE src/registry.ts | replace `const registry = [];` with `const registry = [A];` ``. The batch merge applies
+  these itself; free text ("line 286: ...", "add the flag") keeps the task out of the batch. A guard change
+  (`ravenseat guards add ...`) is never applied by the batch: it waits for the owner's yes.
+- **Known bug:** when you fixed a bug another change could easily repeat, add one line `GATE <failure class> @ <file:line>`
+  to `track-result.md` (the mission says when). Optionally the new form: `GATE <class> @ <file:line> | <one sentence>`,
+  with a class id from the reviewers' list (`unchecked-error`, `access-control`, ... `other`).

@@ -110,13 +110,13 @@ creates `<scratchpad>/<TRACK>/` (`<folder>` below) and sets the branch. Answer: 
 **Reading and context** (every turn re-reads the whole context, so cost is roughly turns times context):
 <!-- when: fix -->
 <CLIENT_AUTOLOAD>
-- Read the findings, your own diff and excerpts of the files they name (`grep -n`, then a range), never whole big
+- Read the findings, your own diff and excerpts of the files they name (search, then a range), never whole big
   files and never the same file twice. Independent calls in the same turn; no sleep or wait loops.
 - <CLIENT_CONTEXT_CAP>: commit what is done, write `<folder>/handover.md` (done, remaining, next command, open
   questions, at most 5 `Ruled out: tried X, failed because Y` lines), run `git switch --detach` and deliver PARTIAL.
 <!-- /when -->
 <!-- when: !fix -->
-- Map: `<folder>/context-pack.md` (made from code: your files' exports, importers, tests and last commits; start there)
+- Start from the READY block; `<folder>/context-pack.md` (exports, importers, tests, last commits) only for what it lacks.
 <CLIENT_AUTOLOAD>
 - <READ_ALSO>
 <CLIENT_READING>
@@ -149,10 +149,9 @@ names the file, so the owner can add it to the task.
   Everything else you decide; each non-trivial assumption goes under "Assumptions" in `track-result.md`.
 <!-- /when -->
 <!-- when: !fix -->
-- Ask the owner only on: (1) unclear product requirements (what the feature should do for its users); (2) choices
-  that are hard to reverse: the data model or schema, a public API or file format, a new dependency, deleting data
-  or a feature; (3) architecture: a new module boundary, a pattern other modules will follow, or moving
-  responsibility between layers; (4) security or legal tradeoffs.
+- Ask the owner only on: (1) unclear product requirements; (2) hard-to-reverse choices: data model or schema, a
+  public API or file format, a new dependency, deleting data or a feature; (3) architecture: a new module boundary, a
+  pattern others will follow, moving responsibility between layers; (4) security or legal tradeoffs.
 - Ask by registering the question: `ravenseat question <id> --text "<question>" --category <key> --context "<why,
   at most 600 characters>" --if-yes "<what follows your recommendation>" --if-no "<what follows another choice>"
   --recommendation "<your pick>" --choice "<first>" --choice "<second>"` (2 to 4 choices, your pick among them; if-yes and if-no differ, at most 300 characters each). For more owned files add --action
@@ -220,9 +219,9 @@ names the file, so the owner can add it to the task.
 <!-- /class -->
 <!-- when: security -->
 
-**Threat model (D+ and security):** before the first edit, three lines atop `track-result.md`: `Attacker:`,
-`Must stop:`, `Documented limits:`; build to them. A parser or guard fails closed on what it cannot read and parses
-with the consumer's own function.
+**Threat model (D+ and security):** before the first edit, settle three lines, `Attacker:`, `Must stop:`,
+`Documented limits:`, and build to them; they go in `threatModel` in `judgement.json` (atop `track-result.md`). A parser
+or guard fails closed on what it cannot read and parses with the consumer's own function.
 8. Self-check: run the `reviewer-security` checklist on your diff, probe each bypass's siblings, fix, list
    what you checked.
 <!-- /when -->
@@ -268,7 +267,9 @@ output to that file, so read the log file of a red gate instead of running it ag
 <!-- /when -->
 
 <!-- when: fix -->
-**Report:** write the long version<CLIENT_REPORT_WITH> to `<folder>/track-result.md`, NEVER in the answer. The answer and
+**Report:** after the last commit and green precheck, Write `<folder>/judgement.json` and run `ravenseat draft-result
+<TRACK> --scratchpad "<scratchpad-root>" --judgement "<folder>/judgement.json"`: it writes the long version to
+`<folder>/track-result.md` (an older one is kept aside; no `--force`), NEVER in the answer. The answer and
 `track-result.md` both START with one line, no spaces inside the values (commits = all on the branch):
 `RESULT status=DONE|PARTIAL branch=<branch> head=<sha> commits=<n> migr=<first-last|-> gates=TARGETED|OK|RED probe=<before→after|-> ownerQuestions=<n> edge=<functions|->`
 (`head` = the first 12 characters of `git rev-parse HEAD` after your last commit.) The answer is at most about 1,500 characters: the RESULT line, at most 5 lines, then the path to `track-result.md`. In
@@ -280,24 +281,21 @@ A fixed bug another change could easily repeat gets one line `GATE <failure clas
 refused, put the `GATE` and `EVIDENCE` lines and the owner questions in the answer, and say the file was refused.
 <!-- /when -->
 <!-- when: !fix -->
-**Report:** after the last commit and green precheck, Write `<folder>/judgement.json` (status, summary, ownerQuestions, assumptions, deviations, evidence, wire, gate, door, blast, probe, edge, acceptance, notRun, threatModel, selfReview, redFirst), run `ravenseat draft-result <TRACK> --scratchpad "<scratchpad-root>" --judgement "<folder>/judgement.json"`: it writes `track-result.md`, do not Read it (long version there<CLIENT_REPORT_WITH>, not in the answer). The answer STARTS with that RESULT line, no spaces in values:
+**Report:** after the last commit and green precheck, Write `<folder>/judgement.json` (status, summary, ownerQuestions, assumptions, deviations, evidence, wire, gate, door, blast, probe, edge, acceptance, notRun, threatModel, selfReview, redFirst), run `ravenseat draft-result <TRACK> --scratchpad "<scratchpad-root>" --judgement "<folder>/judgement.json"` (no `--force`): it writes `track-result.md`, do not Read it (long version there<CLIENT_REPORT_WITH>, not in the answer). The answer STARTS with that RESULT line, no spaces in values:
 `RESULT status=DONE|PARTIAL branch=<branch> head=<sha> commits=<n> migr=<first-last|-> gates=TARGETED|OK|RED probe=<before→after|-> ownerQuestions=<n> edge=<functions|->`,
 for example `RESULT status=DONE branch=queue/X head=880cc399 commits=3 migr=- gates=TARGETED probe=- ownerQuestions=0 edge=-`
 (`gates`: `TARGETED` = precheck, done command and targeted tests green; `edge` = functions to deploy).
 If the file is refused, do not try other names: put the `GATE` and `EVIDENCE` lines and the owner questions in the answer, and say the file was refused.
 **Report cap: the answer to the orchestrator is at most about 1,500 characters**: the RESULT line, then at most 5
 lines (owner questions one sentence each, HIGH findings, what must be deployed, what the orchestrator must do
-while merging), then the path to `<folder>/track-result.md`. In `track-result.md` also: append-only files touched, deploy
-needs, **owner questions** and **Assumptions** in their own sections (one line each: what, why, how to change it; "none"
-when there were none), and the `WIRE` lines (each an open item `done` waits for). Also `Door: one-way` or `Door: two-way` (one-way:
-hard to undo) and `Blast radius: <one word>` (what breaks if wrong), each on its own line; never a guard.
-**Known bugs:** when you fixed a bug that another change could easily repeat, add one line `GATE <failure class> @ <file:line>` to
-`track-result.md`, with the class in general words and where the bug was (`GATE a fetch result used without checking the error @ src/api.js:42`).
-Optionally use a class id and a sentence instead: `GATE <class> @ <file:line> | <one sentence>`, with a class from the
-reviewers' list (`unchecked-error`, `access-control`, `injection`, ... `other`). No bug fixed, or a one-off (a typo, one
-wrong value): no line. `ravenseat receive` makes the line a task for the owner.
-When the track block has **Acceptance criteria (fixed, do not change)**, `track-result.md` says for each one how it is
-met (file:line or test).
+while merging), then the path to `<folder>/track-result.md`. In `judgement.json`: `append` (append-only files
+touched), `assumptions` (one line each: what, why, how to change it), `wire` (the `WIRE` lines, each an open item `done`
+waits for), `door` (`one-way`: hard to undo, or `two-way`) and `blast` (one word: what breaks if wrong); never a guard.
+**Known bugs:** a fixed bug another change could easily repeat gets a `gate` entry `GATE <failure class> @ <file:line>`
+(`GATE a fetch result used without checking the error @ src/api.js:42`) or `GATE <class> @ <file:line> | <one sentence>`
+with a class from the reviewers' list (`unchecked-error`, `access-control`, ... `other`); a one-off (a typo): none.
+When the track block has **Acceptance criteria (fixed, do not change)**, `acceptance` says for each one, in order, how
+it is met (file:line or test).
 <!-- /when -->
 <!-- when: gate -->
 **Gate tasks (label `gate`, title `Gate: <failure class>`):** red first. Show the new check failing on the original

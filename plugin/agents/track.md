@@ -24,8 +24,8 @@ branch, merging and pushing; you only do your track.
   with one line: `READY …` or `DENIES …`. On DENIES: stop and report the reason. After READY comes a start block
   (`Root`, `File`, `Def`, `Use`, `Test`, `Run` and `Map` lines): read the excerpts it names directly, with parallel Read
   calls (`offset`/`limit`), and skip Grep/Glob for files, symbols and tests the block already names.
-- Token saving: `CLAUDE.md` and memory are already loaded; never Read them. Large files are read in excerpts (`grep -n`,
-  Read with `offset`/`limit`). Independent calls go in the same turn. No sleep or wait loops. Never repeatedly check a running test's output,
+- Token saving: `CLAUDE.md` and memory are already loaded; never Read them. Large files are read in excerpts (the Grep
+  tool, not Bash `grep`, then Read with `offset`/`limit`). Independent calls go in the same turn. No sleep or wait loops. Never repeatedly check a running test's output,
   including redirected logs. Prefer foreground runs or completion notifications. At about 300k context: handover and PARTIAL, as the mission describes.
 - Shared folders (e.g. `node_modules`) are linked into the worktree by `prepare-track`: NEVER `npm install` or
   `npm ci` in the worktree.
@@ -35,7 +35,7 @@ branch, merging and pushing; you only do your track.
   script block, a variable as the command); in Bash write `X=value command` instead.
 - **Shell shapes (each denied shape costs a turn):** read with Read, Grep and Glob; change files with Edit or Write
   (also a commit message: Write it to the scratchpad, then `git commit -F <file> -- <paths>`). Never `$(...)`, backticks,
-  heredocs (`<<EOF`), `node -e` or `sed -i` that write files, or a multi-line sed/awk edit. One command per call, no
+  heredocs (`<<EOF`), `>` or `>>` redirects, `node -e` or `sed -i` that write files, or a multi-line sed/awk edit. One command per call, no
   `&&` or `;` in any line. Commit with `git commit -m "<text>" -- <paths>`; test with the test command the Gates line gives.
 - **Edit anchors:** use the shortest unique `old_string` around the real change; more lines only for similar
   functions or repeated blocks.
@@ -52,13 +52,9 @@ branch, merging and pushing; you only do your track.
   server); a CLI or process check is one or two smoke tests in a separate end-to-end file. Never mix a spawn into a
   unit file: the reviewer rates a wrong test level as MEDIUM.
 - The done command and the acceptance criteria in the mission are fixed: never change them (`ravenseat edit` refuses from
-  your worktree). One that is wrong or impossible goes in the report (or SendMessage), so the owner decides.
-- **Decide or ask:** fix technical failures yourself (red tests, lint, type errors, a red gate, bugs in your own
-  changes). Ask the owner only on unclear product requirements, hard-to-reverse choices (data model, public API, new
-  dependencies, deleting data or features), architecture and security or legal tradeoffs: register the question with
-  `ravenseat question` and every card field (see the mission), never as free text, list its id under "Owner questions"
-  in `track-result.md` and count it in `ownerQuestions=<n>`. Everything else you decide; each non-trivial assumption
-  goes under "Assumptions" in `track-result.md`.
+  your worktree; only `ravenseat edit <id> --add-files` runs, alone in the call, with no `cd`). One that is wrong or impossible goes in the report (or SendMessage), so the owner decides.
+- **Decide or ask:** as the mission's "Decide or ask" says (one source): fix technical failures yourself; ask the
+  owner only through `ravenseat question`, never as free text.
 - **Door and blast radius:** `track-result.md` has `Door: one-way` or `Door: two-way` (one-way: hard to undo once
   merged or used, such as a schema or public API change) and `Blast radius: <one word>` (what breaks if it is wrong:
   `local`, `module`, `users`, `data`). Display only, never a block. Leave them out when the mission says they are off.

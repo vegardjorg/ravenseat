@@ -95,8 +95,8 @@ function makeQueueCommon(template, scratch, k = {}, missionAddendum = defaultAdd
     s,
     '<READ_ALSO>',
     [
-      'The source the track block names: read only the part that applies to this track (`grep -n` on the id or',
-      `  heading, then excerpts${addendum.readExcerpts ?? ''}).`,
+      'The source the track block names: read only the part that applies to this track (search it for the id',
+      `  or heading, then excerpts${addendum.readExcerpts ?? ''}).`,
       ...(rules.length
         ? ['- The project architecture rules (binding, from `queue.config.json`):', ...rules.map((r) => `  - ${r}`)]
         : []),
@@ -873,7 +873,7 @@ function readFirstSizes(block, linesOf, big = BIG_FILE_LINES, { must = [] } = {}
     if (x.tier === TIER_MUST && x.ranged) return `${x.line} (lines: ${x.size} in all; ${TIER_MUST}: this range)`;
     if (x.tier === TIER_MUST) return `${x.line} (lines: ${x.size}; ${TIER_MUST}${x.see.length ? `, see lines ${x.see.join(', ')}` : ''})`;
     if (x.tier === TIER_RANGE) return `${x.line} (lines: ${x.size} in all; ${TIER_RANGE}, widen it when callers or side effects need it)`;
-    return `${x.line} (lines: ${x.size}; ${TIER_REF}: ${CODE}grep -n${CODE} first, then Read a range)`;
+    return `${x.line} (lines: ${x.size}; ${TIER_REF}: search it first, then Read a range)`;
   };
   const tiers = [TIER_MUST, TIER_RANGE, TIER_REF].flatMap((t) => kept.filter((x) => x.tier === t).map(note));
   return [lines[0], ...tiers, ...other].join('\n');

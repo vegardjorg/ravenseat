@@ -33,14 +33,9 @@ section a step names, when it comes up (Grep the heading, Read with `offset`/`li
 
 ## Shell shape
 
-Why for each line: details "Shell shape".
-- One command per call: no `&&`, `;` or pipes except into `head`, `tail`, `grep`, `wc`. No `cd` (absolute paths).
-- Write or Edit for files, never heredoc, `cat >`, `>>`, `tee`, `Set-Content`, `Out-File` or `node -e`. Read for
-  task output, transcripts and track files.
-- Queue data through the CLI (`ravenseat info <id> --json`, `ravenseat state`), never `node -e` on `queue.json`.
-- `ravenseat merge`, never a hand `git merge`. Commits: `git commit -m "..." -- <paths>`, alone in the call; never
-  touch files another session has uncommitted; your base-branch commits get `--trailer "Queue: orchestrator"`.
-- Always `ravenseat`, never `node plugin/scripts/orchestrator/queue.mjs`.
+"Shell shape" in CLAUDE.queue.md holds (one command per call, no `cd`, Write/Edit and Read for files, no `node -e`,
+`ravenseat merge`, `git commit -m "..." -- <paths>` alone); why for each line: details "Shell shape". Never touch
+files another session has uncommitted; your base-branch commits get `--trailer "Queue: orchestrator"`.
 
 ## Steps
 
