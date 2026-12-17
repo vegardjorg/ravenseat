@@ -457,6 +457,8 @@ the rows only so far: nothing reads them yet, and no rule is written (the rule g
 
 | Key | Default | Used for | Marks |
 |---|---|---|---|
+| `merge.strategy` | `"merge"` | `"merge"`: one merge commit per task. `"squash"`: one commit per task with one parent (a linear history), with Queue-Task and Queue-Tip trailers | Advanced |
+| `git.commitStyle` | `"plain"` | Merge commit subjects. `"plain"`: the queue subject. `"conventional"`: `<type>(<area>): <title> (<id>)`, accepted by commitlint config-conventional | Advanced |
 | `push.ciWatchIntervalSec`, `push.ciWatchTimeoutMin` | `60`, `90` | How often the CI watch (`push.ciWatch` `github`) asks GitHub how the runs are going, and after how many minutes it stops with a timeout (exit 10, no fix task) | Advanced |
 | `push.minTasks` | `10` | Batch push threshold, counted in merged tasks since the last push. Below `minTasks` (0 = off) or on a red base the push guard asks before a plain push of the base branch; never denies. From 50 merged tasks a batch is LARGE (fixed). `threshold` with 10 for projects with expensive CI (see orchestration.md, Batch push) | Advanced |
 | `push.allowBranches` | `[]` | Branches the main session may push besides the base, for pull request flows: `["feat/*"]`, where `*` is any text. A forced push of such a branch asks first. Queue agents never push, a forced push of the base or a delete stays denied, and the secret scan runs on these too. Without it, you can also point `baseBranch` at an integration branch and open the pull request from that | Advanced |

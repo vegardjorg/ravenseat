@@ -77,8 +77,8 @@ function spawnAsync(cmd: string, args: string[], options: { cwd: string; env: No
 // The tests wait on child processes, not on this worker's CPU: more of them at once than vitest's default 5. Read when
 // the run starts, after this file is collected; reset by vitest after the file. LOAD-3 (owner 11.12): 6, not 32. Each
 // test spawns a tree of queue.mjs, gates.mjs and their children; 32 at once in two or three such files reached about
-// 575 node processes and 1 GB free (runs 11.12 22:07 and 23:00).
-vi.setConfig({ maxConcurrency: 6 });
+// 575 node processes and 1 GB free (runs 11.12 22:07 and 23:00). BASEGATE-RED-1 (owner 17.12): 3, not 6, for the RAM.
+vi.setConfig({ maxConcurrency: 3 });
 
 const temporary: string[] = [];
 afterAll(() => {
@@ -702,7 +702,8 @@ describe('the base gate and the trust rules', { concurrent: true, timeout: 240_0
       "  fs.mkdirSync(hooks, { recursive: true });\n" +
       "  fs.writeFileSync(path.join(hooks, 'post-rewrite'), '#!/bin/sh\\nexit 0\\n');\n" +
       '}\n';
-    const p = project({ gates: { quick: ['node plant-gate.js'] } });
+    // gitSurface stop set here: the default is warn since SEC-EASE-3 (e913fa140), and this test locks the owner stop.
+    const p = project({ gates: { quick: ['node plant-gate.js'] }, gitSurface: 'stop' });
     fs.writeFileSync(path.join(p.repo, 'plant-gate.js'), script);
     p.g(['add', '--', 'plant-gate.js']);
     p.g(['commit', '-q', '-m', 'the gate']);
@@ -755,7 +756,8 @@ describe('the base gate and the trust rules', { concurrent: true, timeout: 240_0
   });
 
   it('a base gate that changes the executing git config is an owner stop, with no flaky rerun and no fix task', async () => {
-    const p = project({ gates: { quick: [CHECK] }, baseGate: { commands: ['git config core.pager cat'] } });
+    // gitSurface stop: the default is warn since SEC-EASE-3 (e913fa140); this test locks the owner stop.
+    const p = project({ gates: { quick: [CHECK] }, baseGate: { commands: ['git config core.pager cat'] }, gitSurface: 'stop' });
     p.track('A', { 'lib/b.js': 'exports.b = 1;\n' });
     const m = await p.run('merge', 'A', '--without-fill');
     expect(m.out).toContain('TAMPERED: git hooks or config changed during the run (git config changed: core.pager)');
