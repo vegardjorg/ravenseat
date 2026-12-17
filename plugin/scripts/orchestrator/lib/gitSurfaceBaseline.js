@@ -592,11 +592,12 @@ function driftDetail(folder, cwd, { write = true } = {}) {
 
 /**
  * What a check that may stop acts on: driftDetail in mode "stop"; in "warn" a short note on stderr and null; in "off" null.
+ * `detailOf` is driftDetail; the unit tests pass their own (no git).
  */
-function stopDetail(folder, cwd, { ravenseat = 'ravenseat' } = {}) {
+function stopDetail(folder, cwd, { ravenseat = 'ravenseat', detailOf = driftDetail } = {}) {
   const m = mode();
   if (m === 'off') return null;
-  const detail = driftDetail(folder, cwd);
+  const detail = detailOf(folder, cwd);
   if (m === 'stop') {
     if (!detail) clearWatched(folder); // nothing differs: a record of a run's change has nothing left to name
     return detail;

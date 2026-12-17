@@ -6,7 +6,7 @@
 // Pure rules and the record file only; the spawned flow (receive, push-check) is in
 // tests/orchestrator/__tests__/gitSurfaceBaseline-setting.test.ts.
 // =============================================================
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -14,6 +14,8 @@ import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
 const GB = require('../../../../plugin/scripts/orchestrator/lib/gitSurfaceBaseline.js');
+const QC = require('../../../../plugin/scripts/orchestrator/lib/queueConfig.js');
+const GX = require('../../../../plugin/scripts/orchestrator/lib/gitExecSurface.js');
 
 const made: string[] = [];
 afterAll(() => {
@@ -92,6 +94,75 @@ describe('the watched record file', () => {
     const folder = tempFolder();
     fs.writeFileSync(path.join(folder, GB.WATCHED_FILE), '{ not json');
     expect(GB.readWatched(folder)).toMatchObject({ whole: true });
+  });
+});
+
+describe('stopDetail under gitSurface "warn" (injected detail, no git)', () => {
+  afterEach(() => vi.restoreAllMocks());
+  const warnMode = () => {
+    vi.spyOn(QC, 'config').mockReturnValue({ gitSurface: 'warn' });
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+  };
+  const detail = (names: string[]) => ({
+    reason: 'git hooks or config differ',
+    changes: names.map((n) => `hook added: ${n}`),
+    differences: names.map((n) => ({ kind: 'hook added', name: n, where: 'x' })),
+    hint: null,
+  });
+
+  it('a record that does not parse stops on every difference (fail closed)', () => {
+    warnMode();
+    const folder = tempFolder();
+    fs.writeFileSync(path.join(folder, GB.WATCHED_FILE), '{ not json');
+    const r = GB.stopDetail(folder, folder, { detailOf: () => detail(['pre-push']) });
+    expect(r.reason).toContain('which gitSurface "warn" does not cover');
+    expect(r.watched).toEqual(['pre-push']);
+    expect(fs.existsSync(path.join(folder, GB.WATCHED_FILE))).toBe(true);
+  });
+
+  it('a whole record with no differences left: null, and the record goes', () => {
+    warnMode();
+    const folder = tempFolder();
+    GB.recordWatched(folder, { hooks: [], config: [], whole: true });
+    expect(GB.stopDetail(folder, folder, { detailOf: () => null })).toBeNull();
+    expect(GB.readWatched(folder)).toBeNull();
+  });
+
+  it('a named hit stops; a difference the record does not name only warns and clears the record', () => {
+    warnMode();
+    const folder = tempFolder();
+    GB.recordWatched(folder, { hooks: ['post-merge'], config: [], whole: false });
+    expect(GB.stopDetail(folder, folder, { detailOf: () => detail(['post-merge', 'pre-commit']) }).watched).toEqual(['post-merge']);
+    expect(GB.stopDetail(folder, folder, { detailOf: () => detail(['pre-commit']) })).toBeNull();
+    expect(GB.readWatched(folder)).toBeNull();
+    expect(console.error).toHaveBeenCalledWith(expect.stringContaining('WARNING (gitSurface is warn, nothing stopped)'));
+  });
+});
+
+describe('watch.finish and recordWatched failures', () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  it('a run that empties the record gets the lost names written back', () => {
+    vi.spyOn(QC, 'config').mockReturnValue({ gitSurface: 'warn' });
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const same = surface({ 'pre-commit': 'a' }, {});
+    vi.spyOn(GX, 'readSurface').mockReturnValue(same);
+    vi.spyOn(GX, 'surfaceChanges').mockReturnValue([]);
+    const folder = tempFolder();
+    GB.recordWatched(folder, { hooks: ['post-merge'], config: ['core.fsmonitor'], whole: false });
+    const w = GB.watch(folder, folder);
+    GB.clearWatched(folder); // the run takes the record out
+    expect(w.finish()).toBeNull();
+    expect(GB.readWatched(folder)).toMatchObject({ hooks: ['post-merge'], config: ['core.fsmonitor'] });
+    expect(console.error).toHaveBeenCalledWith(expect.stringContaining('were written back'));
+  });
+
+  it('recordWatched that cannot write never throws and leaves no record', () => {
+    const parent = tempFolder();
+    const notAFolder = path.join(parent, 'file');
+    fs.writeFileSync(notAFolder, 'x');
+    expect(() => GB.recordWatched(notAFolder, { hooks: ['post-merge'], config: [], whole: false })).not.toThrow();
+    expect(GB.readWatched(notAFolder)).toBeNull();
   });
 });
 

@@ -72,6 +72,30 @@ describe('guards.onHookFailure allow (acceptance 1 and 2)', () => {
   });
 });
 
+// The read guard's own deny paths (the budget timer and decideFailed) read the setting themselves. The 4 WIRE lines of
+// KS-S51 make each "allow" early exit check FAIL_CLOSED, so they deny under allow too. This reads the guard's source (no
+// spawn): it is red on the track branch until the orchestrator applies those WIRE lines at merge, and the merge's full
+// gate then proves them.
+describe("the read guard's own deny paths under allow (WIRE lines of KS-S51)", () => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const src: string = fs.readFileSync(
+    path.resolve(__dirname, '..', '..', '..', '..', 'plugin', 'scripts', 'orchestrator', 'hook-read-guard.mjs'),
+    'utf8',
+  );
+  const allowExits = src.split('\n').filter((l) => /mode === 'allow'/.test(l));
+
+  it('the timer and decideFailed each have one allow exit, and each consults FAIL_CLOSED for the read guard', () => {
+    expect(allowExits).toHaveLength(2);
+    for (const l of allowExits) expect(l, l.trim()).toContain(".FAIL_CLOSED.includes('hook-read-guard.mjs')");
+    expect(src).not.toMatch(/if \(mode === 'allow'\) (?:process\.exit\(0\)|return);/);
+  });
+
+  it('no deny reason tells the agent that allow lets such reads through', () => {
+    expect(src).not.toContain('"allow" lets such reads through');
+  });
+});
+
 describe('guards.onHookFailure block (acceptance 2)', () => {
   it('all three guards block, and every guard reads block', () => {
     const h = installed('continue');
