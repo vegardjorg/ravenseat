@@ -32,7 +32,7 @@ import { configSavedLine, guardWeakening, logWeakened } from './settings.mjs';
 import { linkProblems, linkProblemsJson, printLinkWarning } from './taskLinksCheck.mjs';
 import { notBuildingLines } from './notBuilding.mjs';
 import { issueArg } from './issues.mjs';
-import { expandOwnedGlobs, newPathsThatExist } from './add.mjs';
+import { expandOwnedGlobs, newPathsThatExist, takenIdHints } from './add.mjs';
 
 // Loaded on first use (SPD-6): only `add` needs these, so init, mode and classify skip them. The paths stay static
 // strings, so scripts/test-changed.mjs still follows them; require caches, so a second call costs a lookup.
@@ -442,6 +442,7 @@ export function cmdAdd() {
     for (const n of newOnes)
       if (n?.id != null && queue.archived?.[n.id] !== undefined)
         error.push(`${n.id}: the id belongs to an archived task (${queue.archived[n.id]}; ${CLI} info ${n.id}); choose another id`);
+    error.push(...takenIdHints(newOnes, queue));
     // Every waiting_on id must be a registered question (text and type), from before or in the same file
     // (setQuestion above has added them to queue.question; nothing is written when error is not empty). Free text is rejected.
     if (!sp.error.length)
