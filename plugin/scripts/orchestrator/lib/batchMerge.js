@@ -1290,6 +1290,88 @@ function autoBatchDecision({ threshold, ready = [], lock = null, memory = null, 
   return { start: true, key, state: 'start', why: `${ready.length} ready to merge, over merge.autoBatch ${threshold}` };
 }
 
+// ---- Auto merge of one (AUTO-MERGE-ONE-1, owner review 16.12) --------------------------------------------------------
+//
+// At or below merge.autoBatch the batch waits, and a clean receive used to wake the orchestrator only to type
+// `merge <id> --wait`. Under autonomy.transitions safe or full the pulse merges one such task itself, through the auto
+// batch's own run (`merge --auto-batch-run <id>`: its lock, its once-memory with the tried keys of HF2-GATE B2f, the
+// plan, then `merge <id> --without-fill`), and only a task that passes the guards below. Anything else keeps the wake.
+
+/**
+ * Why one ready task must not be merged by the pulse alone, or null when it may. Stricter than mergeReady: a green quick
+ * gate on exactly its tip (receive's record, and the evidence store green when it has a word: a deferred, timed-out or
+ * stale gate leaves the merge to a person), no open review item, no open wiring item, no merge hold, no open block, not
+ * D+ and not PARTIAL. Pure.
+ * @param {object} o the task
+ * @param {{ tip?: string|null, gate?: string|null, blockCode?: string|null }} f gate: tipGate's fact (null: evidence off)
+ */
+function autoOneRefusal(o, f = {}) {
+  if (!o || o.status !== 'review') return `status ${o?.status ?? 'unknown'}, not review`;
+  if (RH.mergeHeld(o)) return `${RH.holdText(o)}: a merge hold`;
+  if (o.class === 'D+') return 'class D+ is merged by a person';
+  if (o.delivered_partial) return 'the last delivery was PARTIAL';
+  if (f.blockCode) return `an open block (${f.blockCode})`;
+  if (!f.tip) return 'its branch does not exist';
+  const open = (list) => (Array.isArray(list) ? list : []).filter((x) => x?.status === 'open').length;
+  const review = open(o.review_items);
+  if (review) return `${review} open review item(s)`;
+  const wiring = open(o.wiring);
+  if (wiring) return `${wiring} open wiring item(s)`;
+  if (o.gate_check?.ok !== true || o.gate_check.tip !== f.tip) return 'no green quick gate proof on its tip';
+  if (f.gate != null && f.gate !== 'green') return `the gate evidence on its tip is ${f.gate}, not green`;
+  return null;
+}
+
+/**
+ * Whether the pulse merges one task by itself now, and which one. `candidates` are the tasks ready to merge (mergeReady),
+ * oldest delivery first, each { id, task, tip, gate, blockCode }; `batch` is the auto batch decision's state: only
+ * 'below' (at or under merge.autoBatch) leaves room, any other state is the batch's own. The first candidate that passes
+ * autoOneRefusal and was not started once on this base head (the memory's key or its tried keys) is the one. Pure.
+ * @returns {{ start: boolean, id: string|null, tip: string|null, key: string|null, state: 'off'|'batch'|'running'|'once'|'none'|'start', why: string, skips: { id: string, tip: string|null, reason: string }[] }}
+ */
+function autoOneDecision({ mode = 'off', batch = 'off', maxTracks = 0, candidates = [], lock = null, memory = null, base = null }) {
+  const out = (state, why, extra = {}) => ({ start: false, id: null, tip: null, key: null, state, why, skips: [], ...extra });
+  if (mode !== 'safe' && mode !== 'full') return out('off', 'autonomy.transitions is off');
+  if (maxTracks > 0) return out('batch', 'merge.maxTracks decides the batches');
+  if (batch !== 'below') return out('batch', `the auto batch decides (${batch})`);
+  if (lock) return out('running', `a run is going (pid ${lock.pid ?? '?'} since ${lock.at ?? '?'})`);
+  const tried = new Set([memory?.key, ...(Array.isArray(memory?.tried) ? memory.tried : [])].filter(Boolean));
+  const skips = [];
+  let once = null;
+  for (const c of Array.isArray(candidates) ? candidates : []) {
+    const reason = autoOneRefusal(c?.task, c ?? {});
+    if (reason) {
+      skips.push({ id: c?.id ?? c?.task?.id ?? '?', tip: c?.tip ?? null, reason });
+      continue;
+    }
+    const key = autoKey([c.id], base);
+    if (tried.has(key)) {
+      once ??= c.id;
+      continue;
+    }
+    return { start: true, id: c.id, tip: c.tip ?? null, key, state: 'start', why: `one clean task ready to merge, autonomy.transitions ${mode}`, skips };
+  }
+  if (once) return out('once', `a merge of ${once} was started once already on this base head and did not land`, { skips, id: once });
+  return out('none', 'no task passes the auto merge guards', { skips });
+}
+
+/**
+ * The autonomy log row (lib/autonomyLog.js, step 'merge') for the end of an auto merge of one, so `ravenseat autonomy`
+ * counts it (AUTONOMY-FINISH-1 counters): 'completed' on a green merge, 'failed' on any other exit, a 'skip' with the
+ * plan's reason when the plan left the task to a person. null when the run was not a merge of one. Pure.
+ * @param {{ one?: boolean, ids?: string[], tip?: string|null }|null} memory the run's memory (writeAutoMemory)
+ * @param {{ steps: { command: string, code: number }[], left: { id: string, reason: string }[] }} result
+ */
+function autoOneEndRow(memory, { steps = [], left = [] } = {}) {
+  if (!memory?.one || !Array.isArray(memory.ids) || memory.ids.length !== 1) return null;
+  const id = memory.ids[0];
+  const head = memory.tip ?? null;
+  const step = steps.find((s) => String(s?.command ?? '').startsWith(`merge ${id} `));
+  if (step) return { step: 'merge', task: id, head, kind: step.code === 0 ? 'completed' : 'failed', outcome: `merge ${id} exit ${step.code}` };
+  const l = left.find((x) => x?.id === id);
+  return { step: 'merge', task: id, head, kind: 'skip', reason: l?.reason ?? 'the plan merged nothing' };
+}
+
 /** A task id as the run takes it: a letter or digit first (never a dash, so never a flag), then letters, digits, _ . -. */
 const TASK_ID = /^[A-Za-z0-9][\w.-]*$/;
 
@@ -1765,6 +1847,10 @@ module.exports = {
   mergeReady,
   autoKey,
   autoBatchDecision,
+  // AUTO-MERGE-ONE-1: the pulse merges one clean task under autonomy safe or full
+  autoOneRefusal,
+  autoOneDecision,
+  autoOneEndRow,
   pidAlive,
   readAutoLock,
   takeAutoLock,

@@ -86,6 +86,11 @@
 //   AUTO BATCH <ids>: ... started once already       the same set on the same base: the plan command for what is left
 //   AUTO BATCH waits for merge <id> (pid ...): ...   a merge holds the merge lock (mergeLock.js heldBy): nothing started,
 //                                                   no memory written; the next pulse after it starts the batch
+// AUTO-MERGE-ONE-1 (autoOneStep; lib/batchMerge.js autoOneDecision): at or below the threshold, under autonomy.transitions
+// safe or full, the same run merges one clean task (a green proof on its tip, no open review or wiring item, no merge
+// hold; once per task on one base head) with `merge <id> --without-fill`; its READY TO MERGE item is left out then:
+//   AUTO MERGE started for <id> ...                  display; a refused task keeps its wake and gets one AUTO SKIP line
+//   AUTO MERGE <id>: ... did not land ...            an item: the run was started once on this base head, merge by hand
 //
 // Auto-receive (GATE-AUTO-RECV, lib/autonomy.js; autonomy.transitions off by default): with safe or full, a DONE
 // delivery whose RESULT line has head= equal to its branch tip, gates TARGETED or OK and ownerQuestions=0 is received by
@@ -953,17 +958,28 @@ const baseHead = () => String(gitRead(['rev-parse', '-q', '--verify', `refs/head
  * the pulse's one reader), so a red entry on its tip keeps it out of the count.
  */
 function autoReady(queue, found, { entries = evidenceReader() } = {}) {
+  return autoReadyFacts(queue, found, { entries }).map((c) => c.id);
+}
+
+/**
+ * autoReady's tasks with the facts read for them ({ id, task, tip, gate, blockCode }), oldest delivery first: the auto
+ * merge of one (AUTO-MERGE-ONE-1, lib/batchMerge.js autoOneDecision) checks its guards on them with no second git read.
+ */
+function autoReadyFacts(queue, found, { entries = evidenceReader() } = {}) {
   const pending = new Map((found ?? []).map((d) => [d.id, d.status ?? 'a report']));
-  return (queue.tasks ?? [])
+  const out = [];
+  const review = (queue.tasks ?? [])
     .filter((o) => o.status === 'review')
-    .sort((x, y) => String(x.delivered ?? '').localeCompare(String(y.delivered ?? '')))
-    .filter((o) => {
-      const tip = String(gitRead(['rev-parse', '-q', '--verify', `refs/heads/${o.branch ?? `${PREFIX}${o.id}`}`]) ?? '').trim() || null;
-      const f = { tip, unreceived: pending.get(o.id) ?? null, blockCode: L.openBlockOf(o)?.code ?? null };
-      if (!BM.mergeReady(o, f).ok) return false;
-      return BM.mergeReady(o, { ...f, gate: evidenceGate(o, tip, entries) }).ok;
-    })
-    .map((o) => o.id);
+    .sort((x, y) => String(x.delivered ?? '').localeCompare(String(y.delivered ?? '')));
+  for (const o of review) {
+    const tip = String(gitRead(['rev-parse', '-q', '--verify', `refs/heads/${o.branch ?? `${PREFIX}${o.id}`}`]) ?? '').trim() || null;
+    const f = { tip, unreceived: pending.get(o.id) ?? null, blockCode: L.openBlockOf(o)?.code ?? null };
+    if (!BM.mergeReady(o, f).ok) continue;
+    const gate = evidenceGate(o, tip, entries);
+    if (!BM.mergeReady(o, { ...f, gate }).ok) continue;
+    out.push({ id: o.id, task: o, tip, gate, blockCode: f.blockCode });
+  }
+  return out;
 }
 
 /**
@@ -999,26 +1015,27 @@ function runAutoBatch(ids, { say = (l) => console.log(l) } = {}) {
       say(`${hold} Nothing was done; the pulse after the hold tries again.`);
       return { ran: false, steps: [], left: [], refused: 'merges are held' };
     }
+    const memory = BM.readAutoMemory(FOLDER);
     const refused = BM.autoRunRefusal({
       ids,
       threshold: autoThreshold(),
       known: (queue.tasks ?? []).map((o) => o.id),
       ready: autoReady(queue, findDeliveries(queue)),
-      memory: BM.readAutoMemory(FOLDER),
+      memory,
       base,
     });
     if (refused) {
       say(`AUTO BATCH: refused, ${refused}; nothing was done.`);
       return { ran: false, steps: [], left: [], refused };
     }
-    return autoRunSteps(ids, { say, key: BM.autoKey(ids, base) });
+    return autoRunSteps(ids, { say, key: BM.autoKey(ids, base), memory });
   } finally {
     BM.releaseAutoLock(FOLDER);
   }
 }
 
 /** The steps of a run that holds the lock and passed autoRunRefusal (runAutoBatch). */
-function autoRunSteps(ids, { say, key = null }) {
+function autoRunSteps(ids, { say, key = null, memory = null }) {
   const entry = path.join(HERE, 'ravenseat.mjs');
   const run = (args, timeout) => {
     const r = spawnSync(process.execPath, [entry, ...args], {
@@ -1078,6 +1095,9 @@ function autoRunSteps(ids, { say, key = null }) {
     schema_v: 1, time: new Date().toISOString(), event: 'auto-batch', action: 'ran', ids,
     plan: plan.code, steps, left: left.map((l) => l.id), ...(lost ? { lost_lock: true } : {}), ...(held ? { merge_hold: true } : {}),
   }]);
+  // AUTO-MERGE-ONE-1: the end of a merge of one is a row of the autonomy log (step merge), so the counters see it.
+  const endRow = BM.autoOneEndRow(memory, { steps, left });
+  if (endRow) for (const l of AL.recordDecisions(FOLDER, [endRow], { mode: AU.modeOf(CONFIG) }).lines) say(l);
   return { ran: true, steps, left, lost, held };
 }
 
@@ -1130,45 +1150,93 @@ function autoBatchStep(queue, { found = [], now = Date.now(), entries = evidence
     if (!threshold) return none;
     // MERGE-HOLD-1: while a push is tested no auto batch starts (the pulse shows the one MERGE HOLD line itself).
     if (L.mergeHoldOf(queue, now)) return none;
-    const d = batchDecision({ queue, ready: autoReady(queue, found, { entries }), lock: BM.readAutoLock(FOLDER, { now }), memory: BM.readAutoMemory(FOLDER), base: baseHead() });
+    const facts = autoReadyFacts(queue, found, { entries });
+    const lock = BM.readAutoLock(FOLDER, { now });
+    const memory = BM.readAutoMemory(FOLDER);
+    const base = baseHead();
+    const d = batchDecision({ queue, ready: facts.map((c) => c.id), lock, memory, base });
     const ready = d.ids;
     const slots = [...(d.line ? [d.line] : []), ...RH.heldLines(queue.tasks ?? [], { cli: CLI, what: 'auto-batch' })];
-    if (d.state === 'below') return slots.length ? { ...none, quiet: slots } : none;
+    if (d.state === 'below') {
+      // AUTO-MERGE-ONE-1: at or below merge.autoBatch, one clean task is merged by the same run under autonomy safe/full.
+      const one = autoOneStep({ facts, lock, memory, base, now, slots });
+      if (one) return one;
+      return slots.length ? { ...none, quiet: slots } : none;
+    }
     const list = ready.join(' ');
     if (d.state === 'running') return { ...none, active: true, quiet: [`AUTO BATCH running: ${d.why}; ${ready.length} task(s) ready to merge (${list}).`, ...slots] };
     if (d.state === 'once') return { ...none, quiet: [`AUTO BATCH ${list}: ${d.why}. What is left: ${CLI} merge --batch --plan ${list}`, ...slots] };
     // A merge holds the merge lock (FR-105): start nothing and write no memory; the next pulse after it starts the batch.
     const waits = mergeLockWait(ready);
     if (waits) return { ...none, quiet: [waits, ...slots] };
-    // The memory is the run's permission (autoRunRefusal reads it), so it is written before the start. U2 (audit P0-5.4):
-    // a start that fails takes it back, or the same set was never tried again on that base.
-    const before = BM.readAutoMemory(FOLDER) ?? {};
-    if (!BM.writeAutoMemory(FOLDER, { key: d.key, at: new Date(now).toISOString(), ids: ready }))
-      return { ...none, lines: [`(auto batch: its memory could not be written in ${FOLDER}, so nothing was started)`] };
-    const forget = () => BM.writeAutoMemory(FOLDER, before);
     const head = `AUTO BATCH started for ${list} (${d.why}): the plan, the batch, then the cost-solo merges in delivery order`;
-    if (BM.autoInline(process.env)) {
-      const out = [];
-      try {
-        runAutoBatch(ready, { say: (l) => out.push(l) });
-      } catch (e) {
-        forget();
-        throw e;
-      }
-      return { started: true, active: true, lines: [`${head}.`, ...out], quiet: [] };
-    }
-    let file;
-    try {
-      file = spawnAutoBatch(ready, { onError: forget });
-    } catch (e) {
-      forget();
-      return { ...none, lines: [`(auto batch: the run could not be started (${String(e?.message ?? e).split('\n')[0]}); the next pulse tries again)`] };
-    }
-    logEvent([{ schema_v: 1, time: new Date(now).toISOString(), event: 'auto-batch', action: 'started', ids: ready }]);
-    return { started: true, active: true, lines: [`${head}; log ${file}`], quiet: [] };
+    return startAutoRun(ready, { key: d.key, head, now, none });
   } catch (e) {
     return { ...none, lines: [`(auto batch: ${String(e?.message ?? e).split('\n')[0]})`] };
   }
+}
+
+/**
+ * Starts the auto batch's run for `ids` (inline under the test seam, else detached) after writing its memory. The memory
+ * is the run's permission (autoRunRefusal reads it), so it is written before the start. U2 (audit P0-5.4): a start that
+ * fails takes it back, or the same set was never tried again on that base. `extra` goes in the memory (the merge of one
+ * marks itself there, so the run counts its end). Returns autoBatchStep's shape.
+ */
+function startAutoRun(ids, { key, head, now, none, extra = {} }) {
+  const before = BM.readAutoMemory(FOLDER) ?? {};
+  if (!BM.writeAutoMemory(FOLDER, { key, at: new Date(now).toISOString(), ids, ...extra }))
+    return { ...none, lines: [`(auto batch: its memory could not be written in ${FOLDER}, so nothing was started)`] };
+  const forget = () => BM.writeAutoMemory(FOLDER, before);
+  if (BM.autoInline(process.env)) {
+    const out = [];
+    try {
+      runAutoBatch(ids, { say: (l) => out.push(l) });
+    } catch (e) {
+      forget();
+      throw e;
+    }
+    return { ...none, started: true, active: true, lines: [`${head}.`, ...out], quiet: [] };
+  }
+  let file;
+  try {
+    file = spawnAutoBatch(ids, { onError: forget });
+  } catch (e) {
+    forget();
+    return { ...none, lines: [`(auto batch: the run could not be started (${String(e?.message ?? e).split('\n')[0]}); the next pulse tries again)`] };
+  }
+  logEvent([{ schema_v: 1, time: new Date(now).toISOString(), event: 'auto-batch', action: 'started', ids }]);
+  return { ...none, started: true, active: true, lines: [`${head}; log ${file}`], quiet: [] };
+}
+
+/**
+ * AUTO-MERGE-ONE-1 (owner review 16.12): under autonomy.transitions safe or full, with the auto batch below its
+ * threshold, one task ready to merge that passes lib/batchMerge.js autoOneDecision's guards (a green proof on its tip, no
+ * open review or wiring item, no merge hold, not started once on this base head) is merged by the auto batch's own run:
+ * the plan, then `merge <id> --without-fill`, with every check of a merge. Its READY TO MERGE wake is left out of this
+ * pulse (`merging`). A refused task keeps today's wake and gets one AUTO SKIP line (autonomy log, step merge); the start
+ * and the end are counted there (AUTONOMY-FINISH-1 counters). null when nothing starts. Never throws past autoBatchStep.
+ */
+function autoOneStep({ facts, lock, memory, base, now, slots }) {
+  const mode = AU.modeOf(CONFIG);
+  if (mode === 'off' || fromTrackWorktree()) return null;
+  const maxTracks = require('./lib/batchSlots.js').maxTracksOf(CONFIG);
+  const o = BM.autoOneDecision({ mode, batch: 'below', maxTracks, candidates: facts, lock, memory, base });
+  for (const s of o.skips) note('merge', { task: s.id, head: s.tip, kind: 'skip', reason: s.reason });
+  const none = { started: false, active: false, lines: [], quiet: [], merging: new Set(), items: [] };
+  // Started once on this base head and still ready: the run did not land it, so a person merges it (one item, a wake).
+  if (o.state === 'once' && o.id)
+    return { ...none, items: [`AUTO MERGE ${o.id}: ${o.why}; its run log is in the runs folder. Merge by hand: ${CLI} merge ${o.id} --wait`], quiet: slots };
+  if (!o.start) return null;
+  // A merge holds the merge lock (FR-105): the merge would exit 1, so nothing starts and the wake stays.
+  const waits = mergeLockWait([o.id]);
+  if (waits) return { ...none, quiet: [waits, ...slots] };
+  const head = `AUTO MERGE started for ${o.id} (${o.why}): the plan, then ${CLI} merge ${o.id} --without-fill`;
+  const r = startAutoRun([o.id], { key: o.key, head, now, none, extra: { one: true, tip: o.tip } });
+  if (r.started) {
+    note('merge', { task: o.id, head: o.tip, kind: 'merge', outcome: 'started' });
+    r.merging = new Set([o.id]);
+  }
+  return r;
 }
 
 // ---- Auto-receive (GATE-AUTO-RECV, PL-AUTONOMY-1 step 2; lib/autonomy.js) --------------------------------------
@@ -2030,7 +2098,9 @@ export function cmdPulseCheck() {
     ...sweep.items,
     ...hungLines,
     ...cloud.action,
-    ...recvEnd.items,
+    // AUTO-MERGE-ONE-1: a READY TO MERGE wake whose task the auto merge took this pulse is left out (its AUTO MERGE line says it).
+    ...recvEnd.items.filter((l) => !auto.merging?.has(String(l).match(/^READY TO MERGE (\S+):/)?.[1])),
+    ...(auto.items ?? []),
     ...runItems().filter((l) => !recvEnd.runIds.has(String(l).split(' ')[1])),
     ...processItems(),
     ...wiringItems(queue),

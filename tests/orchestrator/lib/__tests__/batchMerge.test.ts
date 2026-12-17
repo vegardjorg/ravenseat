@@ -1619,6 +1619,95 @@ describe('AUTO-BATCH: the pure rules (threshold, 0 = off, once, the PARTIAL that
   });
 });
 
+describe('AUTO-MERGE-ONE-1: the pure rules of the auto merge of one', () => {
+  const AL = require('../../../../plugin/scripts/orchestrator/lib/autonomyLog.js');
+  const TIP = 'a'.repeat(40);
+  const BASE = 'b'.repeat(40);
+  const clean = (id: string, extra: Record<string, unknown> = {}) => ({
+    id, status: 'review', class: 'K', gate_check: { ok: true, tip: TIP }, ...extra,
+  });
+  const cand = (task: Record<string, unknown>, f: Record<string, unknown> = {}) => ({ id: task.id, task, tip: TIP, gate: null, blockCode: null, ...f });
+  const one = (candidates: unknown[], x: Record<string, unknown> = {}) =>
+    BM.autoOneDecision({ mode: 'safe', batch: 'below', candidates, base: BASE, ...x });
+
+  it('autonomy safe: one clean READY TO MERGE task with a green proof starts, and its run merges it with --without-fill', () => {
+    const d = one([cand(clean('A'))]);
+    expect(d).toMatchObject({ start: true, id: 'A', tip: TIP, key: BM.autoKey(['A'], BASE), state: 'start' });
+    expect(d.skips).toEqual([]);
+    // The run's plan for one eligible task is a SOLO verdict; autoSteps makes it the solo merge without fill.
+    const plan = BM.parsePlan('VERDICT: SOLO A (a batch needs 2 in the chain)');
+    expect(BM.autoSteps(plan, ['A']).steps.map((s: { args: string[] }) => s.args.join(' '))).toEqual(['merge A --without-fill']);
+    // Evidence green on the tip counts as the proof too; full mode works as safe does.
+    expect(one([cand(clean('A'), { gate: 'green' })], { mode: 'full' }).start).toBe(true);
+  });
+
+  it('open items, wiring, a merge hold or no green proof are refused (the wake stays) and named once as a skip', () => {
+    const cases: [Record<string, unknown>, Record<string, unknown>, RegExp][] = [
+      [clean('R', { review_items: [{ key: 'R1', status: 'open', severity: 'M' }, { key: 'R2', status: 'closed' }] }), {}, /1 open review item/],
+      [clean('W', { wiring: [{ status: 'open', file: 'src/a.ts' }] }), {}, /1 open wiring item/],
+      // An owner's park of a review task (lib/logic/reviewHold.js mergeHeld): the merge waits for `continue`.
+      [clean('H', { parked: { at: '2026-12-17T00:00:00.000Z', reason: 'owner said wait' } }), {}, /merge hold/],
+      [clean('G', { gate_check: { ok: false, tip: TIP } }), {}, /no green quick gate proof/],
+      [clean('T', { gate_check: { ok: true, tip: 'c'.repeat(40) } }), {}, /no green quick gate proof/],
+      [clean('E'), { gate: 'deferred' }, /evidence on its tip is deferred/],
+      [clean('P', { delivered_partial: true }), {}, /PARTIAL/],
+      [clean('D', { class: 'D+' }), {}, /D\+/],
+      [clean('B'), { blockCode: 'hung' }, /open block/],
+    ];
+    for (const [task, f, why] of cases) {
+      const reason = BM.autoOneRefusal(task, { tip: TIP, gate: null, blockCode: null, ...f });
+      expect(reason, String(task.id)).toMatch(why);
+      const d = one([cand(task, f)]);
+      expect(d.start, String(task.id)).toBe(false);
+      expect(d.state).toBe('none');
+      expect(d.skips).toEqual([{ id: task.id, tip: TIP, reason }]);
+    }
+    // A refused task does not stop a clean one behind it.
+    const d = one([cand(clean('W', { wiring: [{ status: 'open' }] })), cand(clean('A'))]);
+    expect(d).toMatchObject({ start: true, id: 'A' });
+    expect(d.skips.map((s: { id: string }) => s.id)).toEqual(['W']);
+  });
+
+  it('a start once on this base head is not tried again (the tried keys of HF2-GATE B2f), and a held lock waits', () => {
+    const key = BM.autoKey(['A'], BASE);
+    expect(one([cand(clean('A'))], { memory: { key } })).toMatchObject({ start: false, state: 'once', id: 'A' });
+    expect(one([cand(clean('A'))], { memory: { key: 'X@1', tried: [key] } })).toMatchObject({ start: false, state: 'once' });
+    // The tried one is passed over for the next clean task; a new base head is a new key.
+    expect(one([cand(clean('A')), cand(clean('B'))], { memory: { key } })).toMatchObject({ start: true, id: 'B' });
+    expect(one([cand(clean('A'))], { memory: { key }, base: 'c'.repeat(40) })).toMatchObject({ start: true, id: 'A' });
+    // A run that holds the lock: nothing starts.
+    expect(one([cand(clean('A'))], { lock: { pid: 1, at: 'x' } })).toMatchObject({ start: false, state: 'running' });
+  });
+
+  it('with autonomy off nothing merges by itself; above the threshold or with merge.maxTracks the batch decides', () => {
+    expect(one([cand(clean('A'))], { mode: 'off' })).toMatchObject({ start: false, state: 'off' });
+    expect(BM.autoOneDecision({ batch: 'below', candidates: [cand(clean('A'))], base: BASE })).toMatchObject({ start: false, state: 'off' });
+    expect(one([cand(clean('A'))], { mode: 'nonsense' }).start).toBe(false);
+    for (const batch of ['start', 'running', 'once', 'off']) expect(one([cand(clean('A'))], { batch })).toMatchObject({ start: false, state: 'batch' });
+    expect(one([cand(clean('A'))], { maxTracks: 2 })).toMatchObject({ start: false, state: 'batch' });
+    expect(one([])).toMatchObject({ start: false, state: 'none' });
+  });
+
+  it('each auto merge is counted in the AUTONOMY-FINISH-1 counters: started at the pulse, completed or failed at the end', () => {
+    const memory = { key: BM.autoKey(['A'], BASE), ids: ['A'], one: true, tip: TIP };
+    const ok = BM.autoOneEndRow(memory, { steps: [{ command: 'merge A --without-fill', code: 0 }], left: [] });
+    expect(ok).toMatchObject({ step: 'merge', task: 'A', head: TIP, kind: 'completed' });
+    const red = BM.autoOneEndRow({ ...memory, ids: ['B'] }, { steps: [{ command: 'merge B --without-fill', code: 1 }], left: [] });
+    expect(red).toMatchObject({ task: 'B', kind: 'failed' });
+    const left = BM.autoOneEndRow({ ...memory, ids: ['C'] }, { steps: [], left: [{ id: 'C', reason: 'class D+ always merges solo' }] });
+    expect(left).toMatchObject({ task: 'C', kind: 'skip', reason: 'class D+ always merges solo' });
+    // A batch run (no one-mark, or more ids) writes no row.
+    expect(BM.autoOneEndRow({ ids: ['A'] }, { steps: [{ command: 'merge A --without-fill', code: 0 }] })).toBeNull();
+    expect(BM.autoOneEndRow({ one: true, ids: ['A', 'B'] }, { steps: [] })).toBeNull();
+    // The pulse's start note (step merge, kind merge, outcome started) and the end rows, as the log holds them.
+    const rows = [
+      { step: 'merge', task: 'A', head: TIP, kind: 'merge', outcome: 'started' }, ok,
+      { step: 'merge', task: 'B', head: TIP, kind: 'merge', outcome: 'started' }, red,
+    ].map((r) => AL.buildRow(r, { now: Date.parse('2026-12-17T00:00:00Z'), mode: 'safe' }));
+    expect(AL.usageCounters(rows).merge).toMatchObject({ eligible: 2, started: 2, completed: 1, failed: 1 });
+  });
+});
+
 describe('AUTO-BATCH: pulse-check starts the batch merge itself (temp repos, the run in-process)', { concurrent: true, timeout: 240_000 }, () => {
   /** A project whose pulse runs the auto batch in its own process (RAVENSEAT_AUTO_BATCH=inline), with merge.autoBatch. */
   const autoProject = (autoBatch: number | null) => {
@@ -1702,6 +1791,38 @@ describe('AUTO-BATCH: pulse-check starts the batch merge itself (temp repos, the
     fs.rmSync(path.join(p.folder, 'auto-batch.json'), { force: true });
     expect((await p.run('pulse-check')).out).toMatch(/AUTO BATCH .* merge --batch A B C D: exit 0/);
     for (const id of ['A', 'B', 'C', 'D']) expect(p.find(id).status).toBe('done');
+  });
+
+  it('AUTO-MERGE-ONE-1: under autonomy safe one clean task merges with --without-fill and is counted; a task with an open item and autonomy off do not', async () => {
+    const withAutonomy = (p: ReturnType<typeof project>, transitions: string) => {
+      const file = path.join(p.folder, 'queue.config.json');
+      const cfg = JSON.parse(fs.readFileSync(file, 'utf8'));
+      fs.writeFileSync(file, JSON.stringify({ ...cfg, autonomy: { transitions } }));
+    };
+    const p = autoProject(3);
+    withAutonomy(p, 'safe');
+    // B is the older delivery, so the step checks it first and passes it over for A.
+    p.track('B', { 'b.txt': 'B\n' });
+    p.track('A', { 'a.txt': 'A\n' });
+    (p.tasks.find((t) => t.id === 'B') as Record<string, unknown>).review_items = [{ key: 'B-R1', status: 'open', severity: 'M', text: 'a finding' }];
+    p.writeQueue();
+    const r = await p.run('pulse-check', '--include-owner');
+    expect(r.out).toMatch(/AUTO MERGE started for A \(one clean task ready to merge, autonomy\.transitions safe\)/);
+    expect(r.out).toMatch(/AUTO BATCH \S+ merge A --without-fill: exit 0/);
+    expect(r.out).toMatch(/AUTO SKIP B \(merge\): 1 open review item/);
+    expect(p.find('A').status).toBe('done');
+    expect(p.find('B').status).toBe('review');
+    const rows = fs.readFileSync(path.join(p.folder, 'auto-transitions.log.jsonl'), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
+    const merge = rows.filter((x) => x.step === 'merge' && x.task === 'A').map((x) => x.kind).sort();
+    expect(merge).toEqual(['completed', 'merge']);
+
+    const off = autoProject(3);
+    withAutonomy(off, 'off');
+    off.track('A', { 'a.txt': 'A\n' });
+    const o = (await off.run('pulse-check', '--include-owner')).out;
+    expect(o).not.toMatch(/AUTO MERGE|AUTO BATCH/);
+    expect(off.ranSteps()).toEqual([]);
+    expect(off.find('A').status).toBe('review');
   });
 });
 
