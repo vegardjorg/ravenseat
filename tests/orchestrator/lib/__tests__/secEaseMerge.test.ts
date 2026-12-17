@@ -259,13 +259,51 @@ describe('wiring.stop: "warn" (the new standard) lets done pass; true or "stop" 
 
 describe('review gap M1 and L1, tests L1/L2: the stop lists by name', () => {
   it('MERGE_STOP_EXTRA holds the CI and package manager files, and each stops at merge', () => {
-    expect([...MG.MERGE_STOP_EXTRA]).toEqual(['.github/workflows/', '.github/actions/', '.npmrc', '.yarnrc', '.yarnrc.yml', '.pnpmfile.cjs', 'bunfig.toml']);
+    expect([...MG.MERGE_STOP_EXTRA]).toEqual([
+      '.github/workflows/', '.github/actions/', '.npmrc', '.yarnrc', '.yarnrc.yml', '.pnpmfile.cjs', 'bunfig.toml',
+      '.pre-commit-config.yaml', '.pre-commit-config.yml', 'lefthook.*', '.lefthook.*', 'lefthook-local.*', '.lefthook-local.*',
+      '.config/lefthook.*', '.config/lefthook-local.*', '.simple-git-hooks.*', 'simple-git-hooks.*',
+    ]);
     for (const p of ['.github/actions/setup/action.yml', '.yarnrc', '.yarnrc.yml', '.pnpmfile.cjs', 'bunfig.toml', 'packages/web/.yarnrc.yml']) {
       expect(MG.inStopFloor(p), p).toBe(true);
       expect(guard([p]).stop, p).toBe(true);
       expect(guard([p], { protectedPaths: [] }).stop, p).toBe(true);
       expect(guard([p], { mode: 'warn' }).stop, p).toBe(true);
     }
+  });
+
+  it('every git event hook config form stops at merge (review round 2 M1), also with the project list emptied', () => {
+    const forms = [
+      '.pre-commit-config.yaml', '.pre-commit-config.yml',
+      'lefthook.yml', 'lefthook.yaml', 'lefthook.json', 'lefthook.toml',
+      '.lefthook.yml', '.lefthook.yaml', '.lefthook.json', '.lefthook.toml',
+      'lefthook-local.yml', 'lefthook-local.yaml', '.lefthook-local.json',
+      '.config/lefthook.yml', '.config/lefthook.toml', '.config/lefthook-local.yaml',
+      '.simple-git-hooks.js', '.simple-git-hooks.cjs', '.simple-git-hooks.json', 'simple-git-hooks.js', 'simple-git-hooks.json',
+      '.githooks/pre-commit', '.husky/pre-push',
+    ];
+    for (const p of forms) {
+      expect(MG.inStopFloor(p), p).toBe(true);
+      expect(guard([p]).stop, p).toBe(true);
+      expect(guard([p], { protectedPaths: [] }).stop, p).toBe(true);
+      expect(guard([p], { mode: 'warn' }).stop, p).toBe(true);
+    }
+    // simple-git-hooks set in package.json is a dependency file: it stops while dependencyFiles is "stop".
+    expect(guard(['package.json']).stop).toBe(true);
+    // A file merely named like a hook tool elsewhere is no hook config.
+    expect(MG.inStopFloor('docs/lefthook-guide.md')).toBe(false);
+  });
+
+  it('a dependency file or an agent file inside a warnOnly test folder still stops', () => {
+    // Hard on purpose: npm runs the scripts of a package.json in any folder, and agent tools load AGENTS.md and .mcp.json
+    // wherever they sit, so a test folder name gives no safety; warnOnly softens only ordinary protected paths.
+    for (const p of ['src/__tests__/package.json', 'src/__tests__/AGENTS.md']) {
+      const r = guard([p], { warnOnly: ['**/__tests__/'] });
+      expect(r.stop, p).toBe(true);
+      expect(r.violations.map((v: { path: string }) => v.path), p).toEqual([p]);
+    }
+    // An ordinary protected path in the same folder keeps the test folder warning, also under stopAll.
+    expect(guard(['plugin/hooks/__tests__/x.test.ts'], { warnOnly: ['**/__tests__/'], stopAll: true }).stop).toBe(false);
   });
 
   it('AGENT_STEER is the agent instruction list the owner kept in the stop floor (17.12)', () => {
@@ -290,33 +328,5 @@ describe('review gap M1 and L1, tests L1/L2: the stop lists by name', () => {
   });
 });
 
-describe('a merged queue.config.json reaches assessGuard (the caller reads mergeGuard.stopAll from config())', () => {
-  const oldConfig = process.env.QUEUE_CONFIG;
-  const made: string[] = [];
-  afterAll(() => {
-    for (const d of made.splice(0)) fs.rmSync(d, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
-  });
-  afterEach(() => {
-    if (oldConfig == null) delete process.env.QUEUE_CONFIG;
-    else process.env.QUEUE_CONFIG = oldConfig;
-    C.config({ fresh: true });
-  });
-  const merged = (cfg: object) => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sec-ease-mg-'));
-    made.push(dir);
-    const file = path.join(dir, 'queue.config.json');
-    fs.writeFileSync(file, JSON.stringify(cfg));
-    process.env.QUEUE_CONFIG = file;
-    return C.config({ fresh: true });
-  };
-  // The option shape the WIRE lines give merge-track.mjs, cli/merge.mjs and mergeChecks.mjs.
-  const fromConfig = (k: { mergeGuard?: { stopAll?: unknown } }) => ({ stopAll: k.mergeGuard?.stopAll === true });
-
-  it('mergeGuard.stopAll true in the file stops a non-floor protected path; unset warns', () => {
-    const on = merged({ mergeGuard: { stopAll: true } });
-    expect(on.mergeGuard.mode).toBe('stop');
-    expect(guard(['.vscode/tasks.json'], fromConfig(on)).stop).toBe(true);
-    const off = merged({});
-    expect(guard(['.vscode/tasks.json'], fromConfig(off)).stop).toBe(false);
-  });
-});
+// The config-to-caller path (mergeGuard.stopAll in queue.config.json reaching merge-track.mjs) is pinned by a
+// merge-track temp-repo test in mergeGuard.test.ts, delivered as a WIRE line with the merge-track.mjs line it needs.

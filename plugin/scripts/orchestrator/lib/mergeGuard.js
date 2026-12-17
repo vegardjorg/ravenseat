@@ -93,6 +93,19 @@ const MERGE_STOP_EXTRA = Object.freeze([
   '.yarnrc.yml',
   '.pnpmfile.cjs',
   'bunfig.toml',
+  // Review round 2 M1 (close the class): every file that sets what runs on a git event, in each form its tool reads.
+  // CORE_PROTECTED names lefthook.yml, .lefthook.yml and lefthook-local.yml; the globs take every other extension.
+  // simple-git-hooks in package.json stays with the dependency file rule (dependencyFiles).
+  '.pre-commit-config.yaml',
+  '.pre-commit-config.yml',
+  'lefthook.*',
+  '.lefthook.*',
+  'lefthook-local.*',
+  '.lefthook-local.*',
+  '.config/lefthook.*',
+  '.config/lefthook-local.*',
+  '.simple-git-hooks.*',
+  'simple-git-hooks.*',
 ]);
 
 // The CLAUDE.md and .claude/ of other agent tools (TTM-3 defaults): instruction files and configs that steer an agent
