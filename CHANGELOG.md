@@ -14,6 +14,9 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 ### Fixed
 - The guards no longer refuse harmless commands that only mention a guarded name: a grep pattern, a commit message or a test name filter, an escaped `\$(`, a redirect into the scratchpad, `rm "$TMP/x"`, `tar -tzf` and `sc query`; a real write to the guarded file is still refused.
 
+### Added
+- A read-only Safety options page on the board lists every guard setting, also the hidden ones, with what it guards, its value now, its default and the command that changes it; Settings links to it.
+
 ## 0.32.0 (2026-12-17)
 
 ### Changed
