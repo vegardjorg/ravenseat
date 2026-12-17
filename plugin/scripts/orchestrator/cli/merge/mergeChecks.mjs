@@ -485,7 +485,7 @@ export async function mergeChecks() {
     for (const l of await dryRun(known)) console.log(l);
     return null;
   }
-  const reviewHeld = resume ? null : RH.mergeRefusal(known, { cli: CLI });
+  const reviewHeld = resume ? null : RH.mergeRefusal(require('./lib/lifecycle.js').beforeMergeApprove(known, { read }), { cli: CLI });
   if (reviewHeld) die(reviewHeld);
   for (const l of require('./lib/logic/conflicts.js').autoParkSoftLines(known, read().tasks, { what: 'merges' })) console.log(l);
   // Before any git merge step, and also for --resume: the merge itself is what would run a planted hook. A merge cut off
