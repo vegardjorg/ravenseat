@@ -138,6 +138,40 @@ describe('jammedItems: a review task with no agent holding files', () => {
   });
 });
 
+// JAM-FALSE-1 (FR-125): three false JAMMED alarms on 17.12.
+describe('jammedItems: a parked or worked-on review task is no holder', () => {
+  const plain = { delivered_partial: false, merge_commit: null, t_merge: null };
+  const deps = () => [task('W1', { depends_on: ['CUT'] }), task('W2', { depends_on: ['CUT'] })];
+  const ago = (min: number) => new Date(NOW - min * 60_000).toISOString();
+
+  it('a task held in review by a park blocks its dependants without a JAMMED line (PUSH-CHAT-1)', () => {
+    const parked = partial({ ...plain, parked: { by: 'owner', at: OLD, reason: 'later' } });
+    expect(jammedItems({ tasks: [parked, ...deps()] }, facts).items).toEqual([]);
+    // A park the queue made itself is no merge hold: it keeps its line, as lib/reviewIdle.js keeps its IDLE line.
+    const auto = partial({ ...plain, parked: { by: 'auto-unblock', at: OLD } });
+    expect(jammedItems({ tasks: [auto, ...deps()] }, facts).items).toEqual([expect.stringMatching(/^JAMMED CUT: /)]);
+  });
+
+  it('a live fix round that opened no attempt (continue mode) is no holder until a newer report (KS-S31)', () => {
+    const live = partial({ ...plain, resumed: [{ time: ago(40), reason: 'fix' }], report_seen: ago(90) });
+    expect(jammedItems({ tasks: [live, ...waiters()] }, facts).items).toEqual([]);
+    const reported = partial({ ...plain, resumed: [{ time: ago(40), reason: 'fix' }], report_seen: ago(10) });
+    expect(jammedItems({ tasks: [reported, ...waiters()] }, facts).items).toEqual([expect.stringMatching(/^JAMMED CUT: /)]);
+  });
+
+  it('a reviewer receive started that has not answered keeps the task from being a holder (KS-S31 round 2)', () => {
+    const rev = partial({ ...plain, review_package: 'pkg.md', review_reviewers: ['reviewer'], review_at: ago(10) });
+    const rows = [{ agent_id: 'ag1', agent_type: 'reviewer', event: 'start', time: ago(5) }];
+    expect(jammedItems({ tasks: [rev, ...waiters()] }, { ...facts, reviewRows: rows }).items).toEqual([]);
+    expect(jammedItems({ tasks: [rev, ...waiters()] }, { ...facts, reviewRows: () => rows }).items).toEqual([]);
+    // Every reviewer answered: idle again. No rows read: no reviewer is known to run.
+    const done = [...rows, { agent_id: 'ag1', agent_type: 'reviewer', event: 'done', track: 'CUT', time: ago(2) }];
+    expect(jammedItems({ tasks: [rev, ...waiters()] }, { ...facts, reviewRows: done }).items).toHaveLength(1);
+    expect(jammedItems({ tasks: [rev, ...waiters()] }, facts).items).toHaveLength(1);
+    expect(jammedItems({ tasks: [rev, ...waiters()] }, { ...facts, reviewRows: () => { throw new Error('unreadable'); } }).items).toHaveLength(1);
+  });
+});
+
 describe('heldBlockLines (HF-FLOW-A)', () => {
   it('names a held task that blocks waiting tasks, with its files and the unhold command, whatever the slots', () => {
     const q = { tasks: [partial({ hold: { reason: 'owner said', from: OLD } }), ...waiters()] };

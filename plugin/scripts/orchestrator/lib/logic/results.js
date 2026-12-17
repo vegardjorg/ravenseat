@@ -121,15 +121,17 @@ function trackQuestion({ result, reportText = null, reply = null }) {
 
 /**
  * The counts on the FINDINGS line alone, e.g. `FINDINGS H=0 M=1 L=3 deferrable=L2,L3`, with the old deferrable= list.
- * Missing line or no number: null. A missing number becomes 0 when at least one of H/M/L is there.
+ * Missing line or no number: null. A missing number becomes 0 when at least one of H/M/L is there. `L3` reads as `L=3`.
  */
 function countsLine(text) {
   const f = fixedLine(text, 'FINDINGS');
   if (!f) return null;
   const kv = keyValues(f.rest);
-  const h = numberOrNull(kv.h);
-  const m = numberOrNull(kv.m);
-  const l = numberOrNull(kv.l);
+  // JAM-FALSE-1 (FR-125): `L3` counts as `L=3` (lib/findingLine.js countsOfLine), so a short-form LOW count is not 0.
+  const c = require('../findingLine.js').countsOfLine(f.rest);
+  const h = c.H ?? numberOrNull(kv.h);
+  const m = c.M ?? numberOrNull(kv.m);
+  const l = c.L ?? numberOrNull(kv.l);
   if (h == null && m == null && l == null) return null;
   const u = String(kv.deferrable ?? '').trim();
   return {

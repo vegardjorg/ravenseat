@@ -8,7 +8,8 @@
 //
 // Two kinds of line, only when slots are free (after the start guards):
 //   JAMMED <id>: in review with no agent, holds <n> file(s) that block <m> waiting task(s) (<up to 5 ids>). Next: <cmd>
-//     one per holder: a task in review (or picked) with no open attempt, no running receive or merge, not held, whose
+//     one per holder: a task in review (or picked) with no open attempt, no running receive or merge, not held (nor held
+//     in review by a park), no live round and no running reviewer (JAM-FALSE-1), whose
 //     claims (or that as a dependency, PULSE-JAMMED-2) block waiting, unparked tasks that have no other blocker. The
 //     blockers are the ones `show --full` prints (queueLogic blockerParts, conflict parts from conflicts.js
 //     conflictPart): never a second rule. Also a partial jam (PULSE-JAMMED-2): more free slots than startable tasks; the
@@ -22,6 +23,7 @@
 const L = require('./queueLogic.js');
 const AT = require('./logic/attempt.js');
 const B = require('./logic/base.js');
+const RH = require('./logic/reviewHold.js');
 
 const OWNER_CODES = new Set(['track-question', 'owner-question']);
 const MAX_NAMED = 5;
@@ -62,11 +64,33 @@ function nextStep(o, { resolved, unreceived, cli, config }) {
   return { text: `${cli} merge ${o.id} (or ${cli} park ${o.id} when it must wait)`, merge: true };
 }
 
-/** Can this active task be a holder: review or picked, no open attempt, no running receive or merge, not held? */
-function idleHolder(o, { busy, heldIds }) {
+/**
+ * Can this active task be a holder: review or picked, no open attempt, no running receive or merge, not held?
+ * JAM-FALSE-1 (FR-125): "held" also means held in review by a park (`ravenseat park`, logic/reviewHold.js mergeHeld; a
+ * park the queue made itself keeps its line, as in lib/reviewIdle.js), and a review task that is worked on is no holder
+ * either: the same rule that keeps its run slot (reviewHold.js reviewWaitReason null: a live round, also a continue-mode
+ * fix round that opens no attempt, or a started reviewer of the current round that has not answered).
+ */
+function idleHolder(o, { busy, heldIds, now = Date.now(), spinMin, reviewRows = null, resolved = new Set() }) {
   if (!o || (o.status !== 'review' && o.status !== 'picked')) return false;
   if (heldIds.has(o.id) || B.holdOf(o) || busy.has(o.id)) return false;
-  return !AT.hasOpen(o.attempts);
+  if (AT.hasOpen(o.attempts)) return false;
+  if (o.status !== 'review' || o.picked_by) return true;
+  if (RH.mergeHeld(o, now)) return false;
+  // reviewWaitReason gives null for any park too; a park the queue made itself is left (no merge hold) and only the
+  // work on the task counts here, so the park is read off a copy.
+  const unparked = o.parked ? { ...o, parked: null } : o;
+  return RH.reviewWaitReason(unparked, { now, resolved, spinMin, reviewRows }) !== null;
+}
+
+/** The time-log rows: an array, or a function that reads them (cli/pulseCheck.mjs log.rows); null when unreadable. */
+function rowsOf(rows) {
+  try {
+    const r = typeof rows === 'function' ? rows() : rows;
+    return Array.isArray(r) ? r : null;
+  } catch {
+    return null; // error-ignored: no reviewer known to run; a live attempt or round still keeps the task
+  }
 }
 
 /** The waiting tasks that count: waiting, not parked, not held. */
@@ -174,9 +198,11 @@ function dependencyItem(tasks, waiting, { resolved, heldIds, cli, minDepWaiting 
  * `config` (the queue config) decides whether an unmerged PARTIAL would stop the merge (lib/autoAgreed.js partialMode).
  * @param {object} queue
  * @param {{ slotsFree: number, startable: number, heldIds?: Set<string>, busy?: Set<string>, unreceived?: Set<string>,
- *   now?: number, cli?: string, minDepWaiting?: number, mergeHeld?: boolean, config?: object|null }} facts
+ *   now?: number, cli?: string, minDepWaiting?: number, mergeHeld?: boolean, config?: object|null,
+ *   reviewRows?: object[]|(() => object[])|null }} facts  reviewRows: the time-log rows (JAM-FALSE-1: a started reviewer
+ *   that has not answered keeps its task from being a holder); null = not read, no reviewer known to run.
  */
-function jammedItems(queue, { slotsFree, startable, heldIds = new Set(), busy = new Set(), unreceived = new Set(), now = Date.now(), cli = 'ravenseat', minDepWaiting = 5, mergeHeld = false, config = null } = {}) {
+function jammedItems(queue, { slotsFree, startable, heldIds = new Set(), busy = new Set(), unreceived = new Set(), now = Date.now(), cli = 'ravenseat', minDepWaiting = 5, mergeHeld = false, config = null, reviewRows = null } = {}) {
   const none = { items: [], ids: new Set(), display: [] };
   const free = Number(slotsFree);
   const canStart = Math.max(0, Number(startable) || 0);
@@ -185,7 +211,8 @@ function jammedItems(queue, { slotsFree, startable, heldIds = new Set(), busy = 
   if (!(free > 0) || !(free > canStart)) return none;
   const tasks = queue?.tasks ?? [];
   const resolved = new Set(queue?.resolved ?? []);
-  const opts = { resolved, busy, heldIds, unreceived, now, cli, minDepWaiting, config };
+  const spinMin = queue?.limits?.spinMin;
+  const opts = { resolved, busy, heldIds, unreceived, now, cli, minDepWaiting, config, spinMin, reviewRows: rowsOf(reviewRows) };
   const waiting = waitingTasks(tasks, opts);
   if (!waiting.length) return none;
   const holders = holderItems(tasks, waiting, opts, canStart > 0 ? { slotsFree: free, startable: canStart } : null);
