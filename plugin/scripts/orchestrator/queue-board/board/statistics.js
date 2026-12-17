@@ -1076,13 +1076,16 @@ function costSectionOf(d) {
       [
         ['s-day', 'Day'],
         ['s-night', `Night (${night})`],
-        ['s-review', 'Orchestrator'],
+        // No orchestrator reading in the window: no legend entry for a series that is not there.
+        ...(d.orchestratorDays?.state === 'empty' ? [] : [['s-review', 'Orchestrator']]),
         ...(n.dailyBudget ? [['line-quota', 'Daily quota', true]] : []),
       ],
       {
         help: 'stat.chart.costDays',
-        inline: `${nightShare} % at night.`,
-        crossed: chartCrossed('quota', { days: d.costPerDay.map((r) => r.usd), quota: n.dailyBudget }),
+        // The orchestrator note (too few days, error) as visible text, not only in the chart's aria-label.
+        inline: `${nightShare} % at night.` + (orchNote ? ` ${orchNote}` : ''),
+        // The bars carry the orchestrator part, so "days over quota" counts the same total.
+        crossed: chartCrossed('quota', { days: d.costPerDay.map((r) => r.usd + (r.orchestrator ?? 0)), quota: n.dailyBudget }),
       },
     ),
   ];

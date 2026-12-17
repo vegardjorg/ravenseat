@@ -403,6 +403,19 @@ describe('ST-DATA-1: the archived changelog in the owner and reopen figures', ()
     expect(ES.ownerTouched(tasks[0], { tasks, changelog: kept })).toBe(false);
   });
 
+  it('changelog_from: a task started after it is known though the oldest kept entry is later; one started before is not', () => {
+    const run = [
+      { id: 'C', class: 'K', status: 'done', started: at(2 * DAY), done: at(5 * DAY) },
+      { id: 'D', class: 'K', status: 'done', started: at(0.5 * DAY), done: at(5 * DAY) },
+    ];
+    const changelog = [entry(40, 3 * DAY, 'owner', [change('C', 'title', 'a', 'b')])];
+    const rft = ES.flowStatistics({ tasks: run, changelog, changelog_from: at(1 * DAY) }, [], window).rightFirstTime;
+    expect(rft.interventions_known).toBe(1);
+    expect(rft.interventions).toBe(1);
+    // Without changelog_from the oldest kept entry (nr 40, day 3) decides: both tasks started before it, so neither is known.
+    expect(ES.flowStatistics({ tasks: run, changelog }, [], window).rightFirstTime.interventions_known).toBe(0);
+  });
+
   it('a broken archive line is counted and skipped; the rest still counts', () => {
     const dir = folderWith([JSON.stringify(archived[0]), '{"by":"owner", broken', ...archived.slice(1).map((e) => JSON.stringify(e))]);
     const joined = CA.statisticsQueue(dir, { tasks, changelog: kept }, { from: T0 });
