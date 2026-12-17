@@ -1268,7 +1268,7 @@ describe('FIXUSER-4 (FR-41): the detached run of a recording track gate', () => 
     expect(GQ.runFiles('/r', { project: '/p1', track: 'A', sha: 'a'.repeat(40), scope: '/wt\u0000D\u0000\u0000' }).mark).not.toBe(wt.mark);
   });
 
-  it('the worker output is opened fresh and exclusive: an old file is replaced, never appended or written through', () => {
+  it('the worker output is opened truncated: an old file is replaced, never appended', () => {
     const dir = rootDir();
     fs.mkdirSync(dir, { recursive: true });
     const file = path.join(dir, 'x.out');

@@ -1647,13 +1647,13 @@ function runFiles(root, { project, track, sha, scope = '' }) {
 }
 
 /**
- * FIXUSER-4 review (L3): opens a worker output file for writing without following a planted link: the old file (or
- * link) is removed first and the new one is created exclusively ('wx'), so a symlink in the temp root is never written
- * through. Throws on an error (the caller then runs in its own process, fail open).
+ * FIXUSER-4 review (L3): opens a worker output file for writing (truncated, mode 600) without following a planted
+ * link: O_NOFOLLOW where the platform has it (POSIX, where the temp root is shared), so a symlink there makes the open
+ * fail instead of writing through it. Throws on an error (the caller then runs in its own process, fail open).
  */
 function openRunOutput(file) {
-  fs.rmSync(file, { force: true });
-  return fs.openSync(file, 'wx', 0o600);
+  const C = fs.constants;
+  return fs.openSync(file, C.O_WRONLY | C.O_CREAT | C.O_TRUNC | (C.O_NOFOLLOW ?? 0), 0o600);
 }
 
 /** The run mark, or null when it is missing or cannot be read. Never throws. */
