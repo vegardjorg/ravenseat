@@ -67,11 +67,12 @@ describe('setup.mjs mergeSettings', () => {
   // C2 (guards.onHookFailure, lib/hookFailure.js): the vendored install writes the push and write guard's onFailure from
   // the project's setting, on a new install and on an older one whose guard hooks have none. HOOK-FAILCLOSED-1 (c): the
   // read guard too, and an older read guard's 10 s timeout goes to 30 s.
+  // SEC-EASE-3A: the read guard always gets "block", whatever the setting.
   it.each([
     [undefined, 'continue'],
     ['block', 'block'],
     ['allow', 'continue'],
-  ])('guards.onHookFailure %s writes onFailure "%s" on the three guards', (setting, want) => {
+  ])('guards.onHookFailure %s writes onFailure "%s" on the push and write guard, "block" on the read guard', (setting, want) => {
     if (setting) writeFileSync(join(target, 'queue.config.json'), JSON.stringify({ guards: { onHookFailure: setting } }));
     mkdirSync(join(target, '.claude'));
     const file = join(target, '.claude', 'settings.json');
@@ -88,14 +89,14 @@ describe('setup.mjs mergeSettings', () => {
       }),
     );
     const notes = mergeSettings(target, { hooks: true }).join('\n');
-    expect(notes).toContain(`onFailure ${want}: hook-push-guard.mjs, hook-read-guard.mjs`);
+    expect(notes).toContain(`onFailure ${want}: hook-push-guard.mjs, hook-read-guard.mjs${want === 'block' ? '' : ' (block)'}`);
     const after: Settings = JSON.parse(readFileSync(file, 'utf8'));
     const by: Record<string, unknown> = {};
     for (const g of after.hooks.PreToolUse)
       for (const h of g.hooks) by[/(hook-[\w-]+\.mjs)/.exec(line(h))?.[1] ?? line(h)] = (h as Hook & { onFailure?: string }).onFailure;
     expect(by['hook-push-guard.mjs']).toBe(want);
     expect(by['hook-write-guard.mjs']).toBe(want);
-    expect(by['hook-read-guard.mjs']).toBe(want);
+    expect(by['hook-read-guard.mjs']).toBe('block');
     const readGuard = after.hooks.PreToolUse.flatMap((g) => g.hooks).find((h) => line(h).includes('hook-read-guard.mjs'));
     expect(readGuard?.timeout).toBe(30);
     // A second run changes nothing.

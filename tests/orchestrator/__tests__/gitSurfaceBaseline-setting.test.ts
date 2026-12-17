@@ -71,15 +71,28 @@ describe('the gitSurface setting', () => {
     expect(() => JSON.parse(json.stdout)).not.toThrow();
   });
 
-  it('warn: a gate that plants a hook is named, the run stays green and not tampered', () => {
+  // SEC-EASE-3B (owner 17.12 on SEC-EASE-3): a hook written DURING a run stays red under warn, at the run and at
+  // push-check after it, until the owner removes or accepts it. The difference from before any run (above) only warns.
+  it('warn: a gate that plants a hook is red and tampered, and push-check stays red until it is removed', () => {
     const p = project({ gates: { quick: ['node plant.cjs'] }, gitSurface: 'warn' }, { 'plant.cjs': PLANT_GATE });
     const r = p.run(['receive', 'A']);
-    expect(r.code).toBe(0);
-    expect(r.err).toContain('gitSurface is warn');
-    expect(r.err).toContain('hook added: post-merge');
-    expect(p.evidence().at(-1)).toMatchObject({ ok: true });
-    expect(p.evidence().at(-1)?.tampered).toBeFalsy();
-    expect(p.find().status).toBe('review');
+    expect(r.code).toBe(1);
+    expect(r.all).toContain('hook added: post-merge');
+    expect(r.all).toContain('TAMPERED');
+    expect(p.evidence().at(-1)).toMatchObject({ ok: false, tampered: true });
+    const check = p.pushCheck();
+    expect(check.code).toBe(2);
+    expect(check.out).toContain('Made during a run of the code under test: post-merge');
+    fs.rmSync(`${p.hooksDir()}/post-merge`);
+    expect(p.pushCheck().code).not.toBe(2);
+  });
+
+  it('warn: after the owner accepts a hook a run planted, push-check goes on', () => {
+    const p = project({ gates: { quick: ['node plant.cjs'] }, gitSurface: 'warn' }, { 'plant.cjs': PLANT_GATE });
+    expect(p.run(['receive', 'A']).code).toBe(1);
+    expect(p.pushCheck().code).toBe(2);
+    expect(p.run(['surface', 'accept', '--by', 'owner']).code).toBe(0);
+    expect(p.pushCheck().code).not.toBe(2);
   });
 
   it('off: no word about it, and a gate that plants a hook stays green', () => {
