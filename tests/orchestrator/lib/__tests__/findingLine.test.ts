@@ -93,6 +93,23 @@ describe('parseFindingLines: a malformed line is still an item, without a file, 
     expect(one('FINDING M1 H fix-round - @ - | y').invalid).toMatch(/code/);
     expect(one('FINDING L1 F fix-round - @ - | y').invalid).toMatch(/mark/);
   });
+  it('FINDINGS-PARSE-1: a mark word in the severity column takes the severity from the code and the mark from the column', () => {
+    const l1 = one('FINDING L1 defer config-env @ plugin/x.js:414 | text');
+    expect(l1).toMatchObject({ code: 'L1', severity: 'L', mark: 'defer', file: 'plugin/x.js', line: 414, text: 'text' });
+    expect(l1.invalid).toBeUndefined();
+    const l2 = one('FINDING L2 before-merge concurrency-order @ a.js:22 | t');
+    expect(l2).toMatchObject({ code: 'L2', severity: 'L', mark: 'before-merge', file: 'a.js', line: 22 });
+    expect(l2.invalid).toBeUndefined();
+    // A mark word of another severity is still the mark (never dropped as a wrong severity), so the mark rule names it.
+    const wrongMark = one('FINDING L3 mechanical - @ - | y');
+    expect(wrongMark.severity).toBe('L');
+    expect(wrongMark.invalid).toMatch(/mark "mechanical" is not allowed on L/);
+    // No severity anywhere (neither a column nor a code letter): still the not-parsed X row.
+    const none = one('FINDING X1 defer other @ a.js:1 | t');
+    expect(none.code).toMatch(/^X\d+$/);
+    expect(none.severity).toBeNull();
+    expect(none.invalid).toMatch(/severity/);
+  });
   it('a code used twice in one report: the second is malformed', () => {
     const r = F.parseFindingLines('FINDING L1 L defer - @ - | a\nFINDING L1 L defer - @ - | b');
     expect(r.items[0].code).toBe('L1');

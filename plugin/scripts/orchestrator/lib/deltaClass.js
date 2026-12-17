@@ -291,6 +291,10 @@ function includeOf(src, strings) {
   const hits = [...src.matchAll(/\binclude\s*:/g)];
   if (!hits.length) return null;
   if (hits.length > 1 && /\b(?:coverage|typecheck|benchmark)\s*:/.test(src)) return UNREADABLE;
+  // FINDINGS-PARSE-1 (AUD-B1-5 low b): with several keys, an include under any other named block (optimizeDeps,
+  // deps.optimizer, browser, server ...) is no test list either: fail closed unless every include sits only under
+  // `test` and `projects` (and unnamed array entries).
+  if (hits.length > 1 && hits.some((h) => enclosingKeys(src, h.index).some((k) => k !== 'test' && k !== 'projects'))) return UNREADABLE;
   const globs = [];
   let partial = false;
   for (const h of hits) {
@@ -309,6 +313,32 @@ function includeOf(src, strings) {
   if (res.some((r) => r == null)) return UNREADABLE;
   if (partial) res[PARTIAL] = true;
   return res;
+}
+
+/**
+ * The named keys of the objects and arrays around `at`, innermost first (`{ test: { projects: [{ test: { include` gives
+ * test, projects, test). An opener after `(`, `=` or nothing (the config root) ends the walk; an opener with no key in
+ * front (an array entry) adds no name. A bracket in a string or comment can mislead the walk; the caller treats any
+ * unexpected name as a reason to fail closed. Pure.
+ */
+function enclosingKeys(src, at) {
+  const keys = [];
+  let depth = 0;
+  for (let i = at - 1; i >= 0; i -= 1) {
+    const c = src[i];
+    if (c === '}' || c === ']' || c === ')') depth += 1;
+    else if (c === '{' || c === '[' || c === '(') {
+      if (depth > 0) {
+        depth -= 1;
+        continue;
+      }
+      if (c === '(') break;
+      const key = /(?:['"`]?)([\w$.-]+)(?:['"`]?)\s*:\s*$/.exec(src.slice(Math.max(0, i - 200), i));
+      if (key) keys.push(key[1]);
+      else if (!/[,[]\s*$/.test(src.slice(Math.max(0, i - 200), i))) break;
+    }
+  }
+  return keys;
 }
 
 /** The test config at a commit (the first of CONFIG_NAMES git has there), or null when there is none. */
