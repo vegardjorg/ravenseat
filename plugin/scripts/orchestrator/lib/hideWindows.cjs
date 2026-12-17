@@ -28,6 +28,7 @@ const path = require('node:path');
 const PRELOAD = path.join(__dirname, 'hideWindowsPreload.cjs').replace(/\\/g, '/');
 
 const MARK = 'ravenseatHidesWindows';
+const PROMISIFY = require('node:util').promisify.custom;
 
 /** A plain options object (not an argument list, not a callback, not null). */
 function isOptions(v) {
@@ -97,6 +98,16 @@ function installHideDefault(cp = require('node:child_process'), platform = proce
       return original.apply(this, detachable ? hideDetached(form(a), platform) : form(a));
     };
     Object.defineProperty(wrapped, MARK, { value: true });
+    // H1 (review 17.12 21:38): exec and execFile carry util.promisify.custom (it resolves { stdout, stderr }); without
+    // it on the wrapper, util.promisify(exec) resolved a bare string. The custom form gets the same windowsHide default.
+    const custom = original[PROMISIFY];
+    if (typeof custom === 'function')
+      Object.defineProperty(wrapped, PROMISIFY, {
+        value: function (...a) {
+          return custom.apply(this, form(a));
+        },
+        configurable: true,
+      });
     cp[name] = wrapped;
     changed = true;
   }

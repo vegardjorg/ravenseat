@@ -1509,7 +1509,7 @@ function orchestratorScripts() {
  */
 const NODE_VALUE_OPTS = new Set([
   '-r', '--require', '--import', '--loader', '--experimental-loader',
-  '-C', '--conditions', '--input-type', '--env-file', '--title', '--watch-path', '--redirect-warnings', '--report-dir',
+  '-C', '--conditions', '--input-type', '--env-file', '--env-file-if-exists', '--title', '--watch-path', '--redirect-warnings', '--report-dir',
   '--diagnostic-dir', '--disable-warning', '--inspect-port', '--cpu-prof-dir', '--heap-prof-dir', '--openssl-config',
 ]);
 
@@ -1539,10 +1539,21 @@ function queueCall(t, i0) {
     let j = i0 + 1;
     // B8-5 (LOCK-GUARD-1 r7 M1): an option with a separate value (`--title x`, `-r ./pre.cjs`) skips its value too, as
     // pushGuard.js scriptFilesOf does, so `node --title x …/queue.mjs question --file q.json` is still a queue call.
-    while (j < t.length && (t[j].startsWith('-') || t[j] === 'run')) j += NODE_VALUE_OPTS.has(t[j]) ? 2 : 1;
+    // H6 (review 17.12 21:38): only an option word itself is a syntax check, never the value of a value option
+    // (`node --env-file -c queue.mjs set …` runs queue.mjs with -c as the env file).
+    let check = false;
+    while (j < t.length && (t[j].startsWith('-') || t[j] === 'run')) {
+      if (t[j] === '--check' || t[j] === '-c') check = true;
+      j += NODE_VALUE_OPTS.has(t[j]) ? 2 : 1;
+    }
     // `node --check` / `node -c` only parses the file, it never runs it: no call (owner 11.12, SLEEPS-1 was stopped
     // syntax-checking queue-board.mjs).
-    if (w === 'node' && t.slice(i0 + 1, j).some((x) => x === '--check' || x === '-c')) return null;
+    if (w === 'node' && check) return null;
+    script = scriptOf(t[j]);
+    // H6, fails closed: an option this list does not know may take the next word as its value (`--new-opt v queue.mjs`),
+    // so a script right after that word is still read as the call.
+    const prev = t[j - 1] ?? '';
+    if (!script && j > i0 + 1 && /^--?[^=]+$/.test(prev) && !NODE_VALUE_OPTS.has(prev) && scriptOf(t[j + 1])) j += 1;
     script = scriptOf(t[j]);
     rest = t.slice(j + 1);
   } else {

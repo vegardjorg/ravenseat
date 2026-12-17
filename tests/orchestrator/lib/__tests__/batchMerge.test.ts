@@ -2301,3 +2301,33 @@ describe('GITFLOW-2: squash merges and conventional subjects (temp repos)', { co
     expect(p.g(['log', '-1', '--format=%B', merged.chain[0].commit])).toBe("Merge branch 'queue/A' into develop");
   });
 });
+
+// H2 (review 17.12 21:38): the staged merge (mergeSteps.mjs stagedIn) and its fast-forward retry asked only for the
+// second parent, so a squash commit (one parent, the Queue-Tip trailer) was NOT MERGED every time. mergeOfTip is the one
+// check for both forms (fake git, no repo).
+describe('H2: mergeOfTip accepts a merge commit or a squash commit of exactly the checked tip', () => {
+  const TIP = 'a'.repeat(40);
+  const OTHER = 'c'.repeat(40);
+  const SHA = 'd'.repeat(40);
+  const BASE = 'b'.repeat(40);
+  const fakeGit = (second: string | null, log: string | null) => (args: string[]) => {
+    if (args[0] === 'rev-parse') return second;
+    if (args[0] === 'log') return log;
+    return null;
+  };
+  const squashLog = (tip: string) => `${SHA}\0${BASE}\0Add a thing (T-1)\n\nQueue-Task: T-1\nQueue-Tip: ${tip}\n`;
+  it('a merge commit counts only with the tip as its second parent', () => {
+    expect(BM.mergeOfTip(fakeGit(TIP, null), SHA, TIP)).toBe(true);
+    expect(BM.mergeOfTip(fakeGit(OTHER, squashLog(TIP)), SHA, TIP)).toBe(false);
+  });
+  it('a squash commit counts with one parent and Queue-Tip = the tip', () => {
+    expect(BM.mergeOfTip(fakeGit(null, squashLog(TIP)), SHA, TIP)).toBe(true);
+    expect(BM.mergeOfTip(fakeGit(null, squashLog(OTHER)), SHA, TIP)).toBe(false);
+    expect(BM.mergeOfTip(fakeGit(null, `${SHA}\0${BASE}\0plain commit\n`), SHA, TIP)).toBe(false);
+  });
+  it('fails closed on no commit, no tip or nothing readable', () => {
+    expect(BM.mergeOfTip(fakeGit(null, null), SHA, TIP)).toBe(false);
+    expect(BM.mergeOfTip(fakeGit(TIP, null), null, TIP)).toBe(false);
+    expect(BM.mergeOfTip(fakeGit(TIP, null), SHA, null)).toBe(false);
+  });
+});
