@@ -428,6 +428,7 @@ function writeWithNewAttempt(file, text) {
   }
 }
 
+require('./lib/ratchetMerge.js').checkBaselinesAtMerge({ branch, tip: TIP, allowGuard: ALLOW_GUARD, branchPrefix: K.branchPrefix, logFile: require('./lib/queueConfig.js').timeLog() });
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'merge-track-'));
 
 // ---- 1) Merge ------------------------------------------------------------------------
