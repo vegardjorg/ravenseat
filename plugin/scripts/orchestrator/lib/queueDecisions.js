@@ -978,7 +978,9 @@
     const field = TEXT_FIELD[o.action?.type];
     if (o.needsText && !o.optionalText && !note) return { why: `"${o.label}" needs a note (${o.needsText})` };
     if (note && !field) return { why: `"${o.label}" takes no note` };
-    return { action: note ? { ...o.action, [field]: note } : o.action, label: o.label, option: o };
+    // AUD-B3-5 (B12): a resolve option's note goes after its recommended text (withComment), never in its place.
+    const text = note && o.action?.type === 'resolve' ? withComment(o, note) : note;
+    return { action: note ? { ...o.action, [field]: text } : o.action, label: o.label, option: o };
   }
 
   /**

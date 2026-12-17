@@ -2939,3 +2939,30 @@ describe('OWNER-LINE-LLM-1: plain-language owner lines pass with the orchestrato
     expect(AA.ownerSaidEntry('owner', long)).toEqual({ owner_said: long });
   });
 });
+
+describe('AUD-B3-5 (B15b): free-text flag values are never ids the owner line must name', () => {
+  const R = 'raven' + 'seat';
+  const owner = (text: string, uuid: string) =>
+    JSON.stringify({ type: 'user', uuid, origin: { kind: 'human' }, message: { role: 'user', content: text } });
+  const wired = (dir: string) => ({
+    ask: false,
+    queueWork: true,
+    boardPort: 2000,
+    ...AA.ownerAnswerOptions(join(dir, 'session.jsonl'), () => join(dir, 'data')),
+  });
+  const transcript = (dir: string, rows: string[]) => writeFileSync(join(dir, 'session.jsonl'), `${rows.join('\n')}\n`);
+
+  it('--remark, --status and --mode values (follow-up, in-progress, soft-lock) need no naming in the line', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'aud-b3-5-'));
+    try {
+      const L = 'ja, edit T-1';
+      transcript(dir, [owner(L, 'u-1')]);
+      expect(AA.overrideFinding(`${R} edit T-1 --remark follow-up --by owner --owner-said "${L}"`, wired(dir))).toBeNull();
+      transcript(dir, [owner(L, 'u-2')]);
+      expect(AA.overrideFinding(`${R} edit T-1 --status in-progress --mode soft-lock --by owner --owner-said "${L}"`, wired(dir))).toBeNull();
+    } finally {
+      AA.settleOwnerSpends('deny');
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});

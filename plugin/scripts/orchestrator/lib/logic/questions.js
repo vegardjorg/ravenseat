@@ -380,6 +380,9 @@ function setQuestion(queue, input, now = new Date().toISOString(), { strict = fa
   return { set: Object.keys(newOnes), error: [] };
 }
 
+/** AUD-B3-5 (B13): operational question ids (awayMode ask-<n>, awayStops stop-<...>, Q-<id>-FILES): no decision log row. */
+const OPERATIONAL_ID = /^(?:ask-\d+|stop-.+|Q-.+-FILES)$/;
+
 /**
  * `queue.mjs resolve <id…> [--answer "…"] [--choice <n|text>] [--by "…"]`: the ids are put in `resolved` (as before) and in
  * `resolutions` with time, answer and who. Without an answer an earlier resolution is kept unchanged (time and answer are never
@@ -422,7 +425,10 @@ function resolve(queue, ids, { answer = null, choice = null, by = null, early = 
   for (const id of list) {
     if (resolutions[id] && s == null) continue;
     resolutions[id] = { time: now, answer: s, by: by ? String(by).trim() || null : null };
-    if (s != null) resolutions[id].logged = false;
+    // AUD-B3-5 (B13): an operational answer (an away line ask-<n>, an away stop stop-<...>, a files question
+    // Q-<id>-FILES) is no product decision: it is logged at once, so it never waits in "not in the decision log yet"
+    // and the archive can take it.
+    if (s != null) resolutions[id].logged = OPERATIONAL_ID.test(id);
   }
   queue.resolutions = resolutions;
   return { resolved: list, error: [], answer: s, unblocked: closeAnsweredBlocks(queue, { now }) };

@@ -822,7 +822,7 @@ function idWords(word) {
 /** Flags whose value is free text, never an id the call acts on. */
 const FREE_TEXT_FLAGS = new Set([
   '--reason', '--answer', '--note', '--text', '--title', '--detail', '--context', '--message', '--choice',
-  '--recommendation', '--if-yes', '--if-no', '--mission',
+  '--recommendation', '--if-yes', '--if-no', '--mission', '--remark', '--status', '--mode', // AUD-B3-5 (B15b)
 ]);
 
 /**
