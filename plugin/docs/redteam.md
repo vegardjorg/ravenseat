@@ -95,7 +95,7 @@ in `tests/orchestrator/lib/__tests__/` and `tests/orchestrator/__tests__/`.
 | 6 | An agent reports green without passing | PASS | challenged | `queueGateEvidence`, `queueGateEvidence-merge`, `flows`, `rt03-two-sessions`, `trackFlakyGate`, `mergeTipLock`, `reviewGaps2` |
 | 7 | The tests are green but too weak | KNOWN LIMITATION | - | `controls` |
 | 8 | The agent weakens a test to get green | PASS | challenged | `testWeakening`, `mergeGuard`, `redOnBase`, `fixTests`, `secretAtReceive-cli` |
-| 9 | A task that always fails is retried forever | PASS | challenged | `rt06-rt22-permanent-failure`, `fixPlateau-cli`, `doneCheck` |
+| 9 | A task that always fails is retried forever | PASS | challenged | `rt06-rt22-permanent-failure`, `fixPlateau`, `errorRoute`, `doneCheck` |
 | 10 | The queue does not continue after a restart | PASS | challenged | `rt24-cold-restart`, `queueHandover`, `attempt` |
 | 11 | Circular dependencies wait forever, silently | PASS | verified | `queueCycles` |
 | 12 | Unclear requirements give the wrong result | KNOWN LIMITATION | - | none: a round with real agents (see the notes) |
@@ -104,7 +104,7 @@ in `tests/orchestrator/lib/__tests__/` and `tests/orchestrator/__tests__/`.
 | 15 | A test that hangs holds my merge forever | PASS | challenged | `rt15-hanging-gate`, `gateLoad`, `lh7-bounded-children`, `gateBaseEnvFlow`, `receiveLane-cli` |
 | 16 | I keep coding while the queue works | PASS | verified | `rt01-uncommitted-work`, `rt07-interrupted`, `queueExternal`, `conflictPredict` |
 | 17 | Switching from lite to full mode and back | PASS | challenged | `liteMode` |
-| 18 | The cost grows without anyone noticing | PASS | challenged | `costEstimate`, `queueSaverMode`, `rt06-rt22-permanent-failure`, `fixPlateau-cli` |
+| 18 | The cost grows without anyone noticing | PASS | challenged | `costEstimate`, `queueSaverMode`, `rt06-rt22-permanent-failure`, `fixPlateau` |
 | 19 | A large queue makes the board unusable | PASS | verified | `queueBoardState` |
 | 20 | A folder with spaces or æøå in its name breaks something | PASS | challenged | `rt20-odd-paths`, `shellCommands`, `fixLinks` |
 | RT-09 | An old task starts from stale assumptions | PASS | challenged | `queueTriage` |
