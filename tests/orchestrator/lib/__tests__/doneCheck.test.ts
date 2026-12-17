@@ -31,6 +31,7 @@ const DC = require('../../../../plugin/scripts/orchestrator/lib/doneCheck.js') a
   capQuestionId: (id: string, used: number) => string;
   fixCap: (o: object, queue: object, cfg?: object) => Cap;
   capQuestion: (o: object, cap: Cap, x?: object) => Record<string, { type: string; text: string }>;
+  STUCK_CHOICES: readonly string[];
   doneWhenBlock: (o: object) => string | null;
   gapCriteriaBlock: (o: object, queue?: object | null) => string | null;
   worktreeFor: (porcelain: string, branch: string) => string | null;
@@ -212,6 +213,64 @@ describe('the fix-round cap', () => {
       error: [],
     });
     expect((queue.question as Record<string, { text: string }>)['A.fixcap3'].text).toMatch(/3 fix round\(s\).*exit 1/);
+  });
+});
+
+describe('the fix-round cap routed by error category (ERR-ROUTE-1, lib/errorRoute.js)', () => {
+  const fix = (n: number) => Array.from({ length: n }, (_, i) => ({ round: i + 1, reason: 'fix' }));
+  const red = { done_check: { ok: false, exit: 1 } };
+  const item = (cls: string, text = 'x') => ({ code: 'M1', status: 'open', mark: 'fix-round', class: cls, text });
+  type Routed = Cap & { route: string; classes: string[]; auto: boolean; note: string | null };
+  const cap = (o: object, queue: object = { resolved: [] }, cfg: object = {}) =>
+    (DC.fixCap as unknown as (o: object, q: object, c: object, x: object) => Routed)({ id: 'A', ...o }, queue, cfg, { route: true });
+
+  it('at the cap a red done command and code findings go on with one note line and no question', () => {
+    const c = cap({ ...red, resumed: fix(3), review_items: [item('test-weakening')] });
+    expect(c).toMatchObject({ reached: true, allowed: true, byOwner: false, auto: true, route: 'fix-round', classes: ['code'] });
+    expect(c.note).toMatch(/past the cap/);
+    // A red CI run passed by the caller is ci and goes on too.
+    const ci = (DC.fixCap as unknown as (o: object, q: object, c: object, x: object) => Routed)({ id: 'A', resumed: fix(3) }, {}, {}, {
+      causes: [{ source: 'ci' }],
+    });
+    expect(ci).toMatchObject({ allowed: true, auto: true, classes: ['ci'] });
+  });
+
+  it('a security-design or architecture cause asks (at the cap and below it), with a recommendation', () => {
+    const at = cap({ ...red, resumed: fix(3), review_items: [item('access-control', 'widens what the guard allows [security-design]')] });
+    expect(at).toMatchObject({ allowed: false, auto: false, route: 'owner', questionId: 'A.fixcap3' });
+    const below = cap({ resumed: fix(1), review_items: [item('architecture')] });
+    expect(below).toMatchObject({ reached: false, allowed: false, route: 'owner', questionId: 'A.fixcap1', classes: ['architecture'] });
+    const queue: Record<string, unknown> = {};
+    expect(L.setQuestion(queue, DC.capQuestion({ id: 'A', title: 'Task A' }, below as unknown as Cap)).set).toEqual(['A.fixcap1']);
+    const q = (queue.question as Record<string, { text: string; recommendation: string }>)['A.fixcap1'];
+    expect(q.text).toMatch(/needs your call \(architecture\)/);
+    expect(q.recommendation).toBe(DC.STUCK_CHOICES[0]);
+    // The owner's answer for exactly that round lets it go.
+    expect(cap({ resumed: fix(1), review_items: [item('architecture')] }, { resolved: ['A.fixcap1'] })).toMatchObject({ allowed: true, byOwner: true });
+  });
+
+  it('no known cause at the cap asks, as before; an unknown cause asks at once, below the cap too', () => {
+    expect(cap({ resumed: fix(3) })).toMatchObject({ allowed: false, route: 'owner', classes: ['unknown'] });
+    const unknown = (DC.fixCap as unknown as (o: object, q: object, c: object, x: object) => Routed)({ id: 'A', resumed: fix(0) }, {}, {}, {
+      causes: [{ source: 'weather' }],
+    });
+    expect(unknown).toMatchObject({ reached: false, allowed: false, route: 'owner', classes: ['unknown'], questionId: 'A.fixcap0' });
+  });
+
+  it('the hard ceiling (errorRoute.hardCap, default 8) asks for code causes too, and says so', () => {
+    expect(cap({ ...red, resumed: fix(7) }).allowed).toBe(true);
+    const hard = cap({ ...red, resumed: fix(8) });
+    expect(hard).toMatchObject({ allowed: false, route: 'owner', questionId: 'A.fixcap8' });
+    const queue: Record<string, unknown> = {};
+    L.setQuestion(queue, DC.capQuestion({ id: 'A', title: 'Task A' }, hard as unknown as Cap));
+    expect((queue.question as Record<string, { text: string }>)['A.fixcap8'].text).toMatch(/hard ceiling.*8/);
+    expect(cap({ ...red, resumed: fix(4) }, { resolved: [] }, { errorRoute: { hardCap: 4 } }).allowed).toBe(false);
+  });
+
+  it("mode 'ask' and a caller without routing keep the old behaviour: every cap asks", () => {
+    expect(cap({ ...red, resumed: fix(3) }, { resolved: [] }, { errorRoute: { mode: 'ask' } })).toMatchObject({ allowed: false, auto: false });
+    expect(DC.fixCap({ id: 'A', ...red, resumed: fix(3) }, { resolved: [] }, {})).toMatchObject({ allowed: false });
+    expect(DC.fixCap({ id: 'A', resumed: fix(1), review_items: [item('architecture')] }, {}, {})).toMatchObject({ allowed: true });
   });
 });
 
