@@ -894,8 +894,9 @@ const AGENT_QUEUE_COMMANDS = Object.freeze({
   // configured tests.runFiles line, only on files that exist inside the task's worktree (cli/testRun.mjs checkFiles:
   // plain names, no `..`, no leading `-`), through the heavy slot; it writes no queue state. So it allows less than heavy.
   test: true,
-  help: true,
-  '': true, // bare `ravenseat`: the help
+  // Bare `ravenseat` and `ravenseat help`: the help (agentQueueReason reads `help` as this key; unlisted in the
+  // mission text, whose size has a budget: ownInstructionBudget.test.ts).
+  '': true,
   show: true,
   info: true,
   blockers: true,
@@ -1097,7 +1098,8 @@ function agentQueueReason(call, where = {}) {
   if (name === 'add') return agentAddReason(call, where);
   // OF-1: a track adds free files to its own task, only as `edit <own id> --add-files <files>` (no --by, no folder).
   if (name === 'edit' && call.args.some((x) => x === '--add-files' || x.startsWith('--add-files='))) return trackAddFilesReason(call, where);
-  const rule = Object.hasOwn(AGENT_QUEUE_COMMANDS, name) ? AGENT_QUEUE_COMMANDS[name] : false;
+  const key = name === 'help' ? '' : name;
+  const rule = Object.hasOwn(AGENT_QUEUE_COMMANDS, key) ? AGENT_QUEUE_COMMANDS[key] : false;
   if (rule === true) return null;
   if (typeof rule === 'function') {
     if (rule(call.args)) return null;

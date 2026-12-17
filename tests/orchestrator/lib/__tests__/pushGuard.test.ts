@@ -1685,7 +1685,7 @@ describe('FR-7: queue agents may run the read-only queue commands', () => {
       expect(answer(c), c).toBe('deny queue-command');
   });
   it('AUD-B1-1: a track runs `test <id> <files>` (agents/track.md names it); the deny list names it too', () => {
-    for (const c of [`${R} test T-1 tests/a.test.ts`, `${R} test T-1 tests/a.test.ts tests/b.test.ts`])
+    for (const c of [`${R} test T-1 tests/a.test.ts`, `${R} test T-1 tests/a.test.ts tests/b.test.ts`, `${R} help`, R])
       for (const ctx of [TRACK, RELAXED]) expect(answer(c, ctx), c).toBeNull();
     const denied = assess(`${R} merge T-1`, { ...STD, ...TRACK });
     expect(denied?.reason).toMatch(/\btest <id> <files>/);
