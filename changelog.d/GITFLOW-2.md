@@ -1,0 +1,1 @@
+Added: Opt-in squash merges (merge.strategy squash: one commit per task for repos that require a linear history) and conventional commit subjects (git.commitStyle conventional, accepted by commitlint's default rules); the defaults are unchanged.
