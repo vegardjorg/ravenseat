@@ -203,7 +203,8 @@ async function main() {
   V = require('./lib/trackGuard.js');
   H = require('./readHint.js');
   HINT_LINES = Number(process.env.READ_HINT_MAX_LINES) || H.HINT_LINES;
-  const rules = V.readRules();
+  // AUD-B3-7 (C2): a built-in type skips the queue.json read for the type list (lib/trackGuard.js queueAgentTypes).
+  const rules = V.readRules(undefined, undefined, { agentType });
   if (!rules.types.has(agentType)) return;
   const ti = input.tool.input || {};
   const filePath = typeof ti.file_path === 'string' ? ti.file_path : '';

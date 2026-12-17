@@ -227,11 +227,13 @@ const NOTES = new WeakMap();
  * the owner line notes the push guard's owner call check left in this process (lib/approvalAsk.js takeOwnerLineNotes:
  * a stale or spent line that passed, an --owner-said taken from the newest line), read once.
  */
-export function ownerFirstNote(p) {
+export function ownerFirstNote(p, { lineNotes = true } = {}) {
   const own = (p && typeof p === 'object' && NOTES.get(p)) || null;
   let line = [];
   try {
-    line = require('./lib/approvalAsk.js').takeOwnerLineNotes();
+    // AUD-B3-7 (C4): this hook's own process (main below) runs no owner call check, so it has no line notes to take and
+    // does not load lib/approvalAsk.js for them (about 12 ms on every non-shell tool call).
+    if (lineNotes) line = require('./lib/approvalAsk.js').takeOwnerLineNotes();
   } catch {
     line = []; // error-ignored: the step's own note stands
   }
@@ -364,7 +366,7 @@ function main(raw) {
   const d = ownerFirstDeny(p);
   if (!d) {
     // OWNER-FIRST-SOFT-1: a routine step (an Agent start here) runs with the note to answer the owner first.
-    const note = ownerFirstNote(p);
+    const note = ownerFirstNote(p, { lineNotes: false });
     if (note) process.stdout.write(JSON.stringify(H.context('PreToolUse', note)));
     return;
   }

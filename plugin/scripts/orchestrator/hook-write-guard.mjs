@@ -254,7 +254,8 @@ function writeContext() {
     config: () => KK().config(),
     configFile: (root) => KK().configFile(root),
     scriptsDir: HERE,
-    guardedTypes: () => require('./lib/trackGuard.js').queueAgentTypes(),
+    // AUD-B3-7 (C2): a built-in type (track, reviewer, ask ...) gets the built-in set without the queue.json read.
+    guardedTypes: (agentType) => require('./lib/trackGuard.js').queueAgentTypes(agentType),
     // The main session's ask (mainSessionAsk, which answers itself); none unless the hook passes it.
     mainAsk: () => false,
   };
@@ -322,7 +323,7 @@ export function decideWrite(input, ctx = {}) {
   } catch {
     folder = null; // the store is still guarded anywhere
   }
-  const guardedTypes = c.guardedTypes();
+  const guardedTypes = c.guardedTypes(input.agent.type);
   // Every subagent is guarded unless agentGuard excepts its type (owner decision B3, lib/agentGuard.js); agent_id is only
   // sent inside a subagent, so a main session started with --agent is not.
   const AG = require('./lib/agentGuard.js');

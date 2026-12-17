@@ -1,0 +1,75 @@
+// lib/gitHead.js (AUD-B3-7, audit bolk 3 C1): the branch from the HEAD file, as `git rev-parse --abbrev-ref HEAD`
+// prints it, without a git spawn; undefined (ask git) for every case the reader is not sure of. Hand-made .git folders
+// in a temp folder, no git process.
+import { afterEach, describe, expect, it } from 'vitest';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+import { headBranch } from '../../../../plugin/scripts/orchestrator/lib/gitHead.js';
+
+const SHA = 'a'.repeat(40);
+const roots: string[] = [];
+const noEnv = {};
+
+/** A repository folder with a .git folder: HEAD text, loose refs and packed-refs lines. */
+function repo({ head, loose = [], packed = [] }: { head: string; loose?: string[]; packed?: string[] }) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'githead-'));
+  roots.push(root);
+  const git = path.join(root, '.git');
+  fs.mkdirSync(path.join(git, 'refs', 'heads'), { recursive: true });
+  fs.writeFileSync(path.join(git, 'HEAD'), `${head}\n`);
+  for (const ref of loose) {
+    fs.mkdirSync(path.dirname(path.join(git, ref)), { recursive: true });
+    fs.writeFileSync(path.join(git, ref), `${SHA}\n`);
+  }
+  if (packed.length) fs.writeFileSync(path.join(git, 'packed-refs'), `# pack-refs with: peeled fully-peeled sorted\n${packed.map((r) => `${SHA} ${r}`).join('\n')}\n`);
+  return root;
+}
+
+afterEach(() => {
+  for (const r of roots.splice(0)) fs.rmSync(r, { recursive: true, force: true });
+});
+
+describe('headBranch', () => {
+  it('a branch with a loose or a packed ref: its short name, also from a subfolder', () => {
+    const r = repo({ head: 'ref: refs/heads/queue/X-1', loose: ['refs/heads/queue/X-1'] });
+    expect(headBranch(r, noEnv)).toBe('queue/X-1');
+    fs.mkdirSync(path.join(r, 'src', 'a'), { recursive: true });
+    expect(headBranch(path.join(r, 'src', 'a'), noEnv)).toBe('queue/X-1');
+    expect(headBranch(repo({ head: 'ref: refs/heads/main', packed: ['refs/heads/main'] }), noEnv)).toBe('main');
+  });
+
+  it('a detached HEAD: HEAD; an unborn branch: null (git rev-parse fails there)', () => {
+    expect(headBranch(repo({ head: SHA }), noEnv)).toBe('HEAD');
+    expect(headBranch(repo({ head: 'ref: refs/heads/main' }), noEnv)).toBeNull();
+  });
+
+  it('a linked worktree (.git file, commondir): HEAD from its own folder, refs from the common one', () => {
+    const main = repo({ head: 'ref: refs/heads/main', loose: ['refs/heads/main', 'refs/heads/queue/T'] });
+    const wtGit = path.join(main, '.git', 'worktrees', 't');
+    fs.mkdirSync(wtGit, { recursive: true });
+    fs.writeFileSync(path.join(wtGit, 'HEAD'), 'ref: refs/heads/queue/T\n');
+    fs.writeFileSync(path.join(wtGit, 'commondir'), '../..\n');
+    const wt = fs.mkdtempSync(path.join(os.tmpdir(), 'githead-wt-'));
+    roots.push(wt);
+    fs.writeFileSync(path.join(wt, '.git'), `gitdir: ${wtGit}\n`);
+    expect(headBranch(wt, noEnv)).toBe('queue/T');
+  });
+
+  it('a short name another ref also has (a tag, a remote, refs/<name>): undefined, git prints the longer name', () => {
+    expect(headBranch(repo({ head: 'ref: refs/heads/v1', loose: ['refs/heads/v1', 'refs/tags/v1'] }), noEnv)).toBeUndefined();
+    expect(headBranch(repo({ head: 'ref: refs/heads/v1', loose: ['refs/heads/v1'], packed: ['refs/tags/v1'] }), noEnv)).toBeUndefined();
+    expect(headBranch(repo({ head: 'ref: refs/heads/up', loose: ['refs/heads/up', 'refs/remotes/up/HEAD'] }), noEnv)).toBeUndefined();
+  });
+
+  it('not sure: a missing folder, a git variable set, a reftable store or a HEAD that is no branch', () => {
+    expect(headBranch(path.join(os.tmpdir(), `githead-missing-${process.pid}`, 'x'), noEnv)).toBeUndefined();
+    const r = repo({ head: 'ref: refs/heads/main', loose: ['refs/heads/main'] });
+    expect(headBranch(r, { GIT_DIR: path.join(r, '.git') })).toBeUndefined();
+    expect(headBranch(repo({ head: 'ref: refs/remotes/origin/main' }), noEnv)).toBeUndefined();
+    const t = repo({ head: 'ref: refs/heads/main', loose: ['refs/heads/main'] });
+    fs.mkdirSync(path.join(t, '.git', 'reftable'));
+    expect(headBranch(t, noEnv)).toBeUndefined();
+  });
+});

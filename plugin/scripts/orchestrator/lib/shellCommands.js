@@ -816,6 +816,26 @@ function liftSubstitutions(s, escapes = false) {
  * @param {string} command @param {number} [depth] @param {{ powershell?: boolean }} [opts]
  */
 function commandList(command, depth = 0, opts = {}) {
+  // AUD-B3-7 (C3): one hook call reads the same line in up to five places (push guard, approvals, control files, heavy
+  // run, turn tools). A top-level reading is remembered per line and options, and each caller gets its own deep copy
+  // (structuredClone, a few microseconds), so a caller that changes its copy never changes another's.
+  if (depth !== 0) return readLine(command, depth, opts);
+  const key = JSON.stringify([String(command || ''), Boolean(opts.powershell), opts.root ?? null, Boolean(opts.fresh)]);
+  let hit = LIST_MEMO.get(key);
+  if (!hit) {
+    hit = readLine(command, depth, opts);
+    if (LIST_MEMO.size >= LIST_MEMO_MAX) LIST_MEMO.delete(LIST_MEMO.keys().next().value);
+    LIST_MEMO.set(key, hit);
+  }
+  return structuredClone(hit);
+}
+
+/** commandList's remembered top-level readings (AUD-B3-7), oldest first; at most LIST_MEMO_MAX lines. */
+const LIST_MEMO = new Map();
+const LIST_MEMO_MAX = 32;
+
+/** commandList's reading itself (see there). */
+function readLine(command, depth, opts) {
   const s = String(command || '');
   // A line that builds code from text (a script block, .Invoke(), Add-Type …) keeps every variable unread.
   const ps = Boolean(opts.powershell) && !PS_BUILDS_CODE.test(s);

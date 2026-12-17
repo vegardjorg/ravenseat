@@ -6,8 +6,9 @@
 // files, but lets excerpts through, and can be extended with config().readGuard. Finally a smoke test of the hooks themselves
 // (child process, temp files). The logic: lib/trackGuard.js.
 // =============================================================
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { spawnSync } from 'node:child_process';
+import { createRequire } from 'node:module';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -15,6 +16,7 @@ import path from 'node:path';
 import {
   TRACK_THRESHOLD,
   readRules,
+  queueAgentTypes,
   lastContext,
   lastContextFromFile,
   readTail,
@@ -235,6 +237,46 @@ describe('readGuard', () => {
     expect(v({ agentType: 'track', filePath: mig, countLines: 900 })).toBeNull();
     expect(v({ agentType: 'track', filePath: '/r/a.ts', countLines: 5000 })).toBeNull();
     expect(read({ agentType: 'track', filePath: '/r/a.ts', countLines: 5000 })).not.toBeNull();
+  });
+});
+
+// AUD-B3-7 (C2): a built-in agent type gets the built-in set without the config and queue.json read; any other type
+// (a custom helper) still reads them. Every caller only asks has() for that same type, so the answer is unchanged.
+describe('queueAgentTypes: the built-in fast path (AUD-B3-7)', () => {
+  const nodeRequire = createRequire(import.meta.url);
+  const KK = nodeRequire('../../../../plugin/scripts/orchestrator/lib/queueConfig.js');
+  const builtIn = ['track', 'track-d', 'reviewer', 'reviewer-security', 'reviewer-gap', 'ask', 'researcher', 'triage'];
+
+  it('a built-in type (bare or with a plugin prefix) reads no config, and the full set holds the same type', () => {
+    const full = queueAgentTypes();
+    const spy = vi.spyOn(KK, 'config');
+    try {
+      for (const t of [...builtIn, ...builtIn.map((x) => `ravenseat:${x}`)]) {
+        const fast = queueAgentTypes(t);
+        expect(fast.has(t.replace(/^.*:/, ''))).toBe(true);
+        for (const x of fast) expect(full.has(x)).toBe(true);
+      }
+      expect(spy).not.toHaveBeenCalled();
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('another type reads the config as before and gets the full set', () => {
+    const spy = vi.spyOn(KK, 'config');
+    try {
+      expect([...queueAgentTypes('my-helper')].sort()).toEqual([...queueAgentTypes()].sort());
+      expect(spy).toHaveBeenCalled();
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('readRules for a built-in type answers has() the same as without the type', () => {
+    for (const t of builtIn) {
+      expect(readRules({}, {}, { agentType: t }).types.has(t)).toBe(readRules({}, {}).types.has(t));
+    }
+    expect(readRules({ agentTypes: ['mine'] }, {}, { agentType: 'track' }).types.has('mine')).toBe(true);
   });
 });
 
