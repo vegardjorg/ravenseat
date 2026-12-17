@@ -1684,6 +1684,12 @@ describe('FR-7: queue agents may run the read-only queue commands', () => {
     for (const c of [`${R} plan new P-9 --title x`, `${R} plan edit P-1 --status done`, `${R} plan accept P-1`, `${R} plan undo`])
       expect(answer(c), c).toBe('deny queue-command');
   });
+  it('AUD-B1-1: a track runs `test <id> <files>` (agents/track.md names it); the deny list names it too', () => {
+    for (const c of [`${R} test T-1 tests/a.test.ts`, `${R} test T-1 tests/a.test.ts tests/b.test.ts`])
+      for (const ctx of [TRACK, RELAXED]) expect(answer(c, ctx), c).toBeNull();
+    const denied = assess(`${R} merge T-1`, { ...STD, ...TRACK });
+    expect(denied?.reason).toMatch(/\btest <id> <files>/);
+  });
   it('OWNER-SAID: a queue agent never records the owner\'s word, also on an allowed command or relaxed', () => {
     for (const c of [`${R} question T-1 --text x --owner-said "yes"`, `${R} deliver T-1 --owner-said=ok`, `${R} show --owner-said yes`])
       for (const ctx of [TRACK, RELAXED]) expect(answer(c, ctx), c).toBe('deny queue-command');

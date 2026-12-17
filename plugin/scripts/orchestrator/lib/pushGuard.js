@@ -890,6 +890,10 @@ const AGENT_QUEUE_COMMANDS = Object.freeze({
   // A heavy test run through the machine queue (cli/heavy.mjs, roadmap 0s V10). The command after `--` is read by every
   // guard as if it ran bare (lib/shellCommands.js innerCommand), so the wrapper allows nothing the command alone is not.
   heavy: true,
+  // AUD-B1-1: agents/track.md tells tracks to run their targeted tests with `test <id> <files>`. It runs only the
+  // configured tests.runFiles line, only on files that exist inside the task's worktree (cli/testRun.mjs checkFiles:
+  // plain names, no `..`, no leading `-`), through the heavy slot; it writes no queue state. So it allows less than heavy.
+  test: true,
   help: true,
   '': true, // bare `ravenseat`: the help
   show: true,
@@ -930,7 +934,7 @@ const AGENT_QUEUE_COMMANDS = Object.freeze({
     }),
 });
 /** For the reasons: the allowed commands as text. */
-const AGENT_QUEUE_LIST = 'prepare-track, gates, show, info, help, blockers, finding, draft-result, question, block, deliver, plan show|get|cleanup, catalog show|check|find, settings [--json] (no set), stats, doctor (no --fix), setup --dry, heavy -- <command>, add (on its own, from your own track branch, with no cd), edit <your id> --add-files a,b';
+const AGENT_QUEUE_LIST = 'prepare-track, gates, show, info, help, blockers, finding, draft-result, question, block, deliver, plan show|get|cleanup, catalog show|check|find, settings [--json] (no set), stats, doctor (no --fix), setup --dry, heavy -- <command>, test <id> <files>, add (on its own, from your own track branch, with no cd), edit <your id> --add-files a,b';
 
 /**
  * GUARD-MSG-1 (acceptance 1): a queue-command, unread-queue or unread-command deny ends with one line `Next: <step>`, the

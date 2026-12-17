@@ -276,7 +276,18 @@ const JUDGED_MARK = 'built by draft-result --judgement';
 const JUDGEMENT_KEYS = [
   'status', 'summary', 'ownerQuestions', 'assumptions', 'deviations', 'evidence', 'wire', 'gate', 'door', 'blast',
   'probe', 'edge', 'acceptance', 'notRun', 'suspicious', 'append',
+  // AUD-B1-1: the sections docs/mission-template.md asks for (threat model atop the report, self-review, red first).
+  'threatModel', 'selfReview', 'redFirst',
 ];
+/** The threat model's three lines (docs/mission-template.md): the key in an object value and its label. */
+const THREAT_LINES = [['attacker', 'Attacker'], ['mustStop', 'Must stop'], ['documentedLimits', 'Documented limits']];
+
+/** The threat model lines: an object {attacker, mustStop, documentedLimits} as labelled lines, else a list of lines. */
+function threatLines(v) {
+  if (v != null && typeof v === 'object' && !Array.isArray(v))
+    return THREAT_LINES.filter(([k]) => v[k] != null && String(v[k]).trim() !== '').map(([k, label]) => `${label}: ${proseLine(v[k])}`);
+  return list(v).map(proseLine).filter(Boolean);
+}
 const LIST_MAX = 40;
 const TEXT_MAX = 4000;
 const CLAIM_WORD = /^([\s>*`_-]*)(RESULT|FINDINGS?|GATE|WIRE|EVIDENCE)\b/;
@@ -397,6 +408,8 @@ function buildReport(d, judgement) {
   const out = [result, ''];
   out.push(`# ${word(d.id)}: track result (${JUDGED_MARK}: facts from git and the gate runs, judgement from the track)`, '');
   out.push(`Branch ${word(d.branch)} against ${word(d.base)}, tip ${d.tip ? String(d.tip).slice(0, 12) : 'unknown'}.`, '');
+  const threat = threatLines(j.threatModel);
+  if (threat.length) out.push('## Threat model', '', ...threat, '');
   const summary = prose(j.summary);
   if (!summary) warnings.push('no summary given');
   out.push('## Summary', '', summary || `${TODO}: what changed and why.`, '');
@@ -451,6 +464,10 @@ function buildReport(d, judgement) {
   section('Deviations', list(j.deviations));
   const suspicious = list(j.suspicious);
   if (suspicious.length) section('Suspicious content', suspicious);
+  const selfReview = list(j.selfReview);
+  if (selfReview.length) section('Self-review', selfReview);
+  const redFirst = list(j.redFirst);
+  if (redFirst.length) section('Red first', redFirst);
 
   const claims = [];
   for (const [key, kind] of [['wire', 'WIRE'], ['gate', 'GATE'], ['evidence', 'EVIDENCE']]) {

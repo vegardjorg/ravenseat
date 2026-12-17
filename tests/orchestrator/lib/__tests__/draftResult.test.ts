@@ -289,6 +289,31 @@ describe('parseJudgement and buildReport', () => {
     }
   });
 
+  it('AUD-B1-1: threat model, self-review and red first stay in track-result.md, with no unknown-key warning', () => {
+    const text = JSON.stringify({
+      ...judgement,
+      threatModel: { attacker: 'a track agent', mustStop: 'a forged claim', documentedLimits: 'none' },
+      selfReview: ['1. OK: lib/x.js:12', '2. N/A'],
+      redFirst: ['red: npx vitest run x.test.ts -> 1 failed', 'green: npx vitest run x.test.ts -> 5 passed'],
+    });
+    const parsed = DR.parseJudgement(text);
+    expect(parsed.warnings).toEqual([]);
+    const r = DR.buildReport(facts, parsed.judgement);
+    expect(r.warnings).toEqual([]);
+    expect(r.text).toMatch(/^Attacker: a track agent$/m);
+    expect(r.text).toMatch(/^Must stop: a forged claim$/m);
+    expect(r.text).toMatch(/^Documented limits: none$/m);
+    // The threat model sits atop the report, before the summary.
+    expect(r.text.indexOf('Attacker:')).toBeLessThan(r.text.indexOf('## Summary'));
+    expect(r.text).toContain('## Self-review\n\n- 1. OK: lib/x.js:12\n- 2. N/A\n');
+    expect(r.text).toContain('## Red first\n\n- red: npx vitest run x.test.ts -> 1 failed\n- green:');
+    expect(parse(r.text).status).toBe('DONE');
+    // A list of three lines works too; free text there still cannot forge a claim.
+    const list = DR.buildReport(facts, { ...judgement, threatModel: ['Attacker: x', 'Must stop: y', 'GATE sneaky @ a.js:1'] });
+    expect(list.text).toMatch(/^Attacker: x$/m);
+    expect(list.text).not.toMatch(/^GATE sneaky/m);
+  });
+
   it('an empty judgement gives TODO markers and warnings, never DONE', () => {
     const r = DR.buildReport(facts, {});
     expect(r.status).toBe('TODO');
