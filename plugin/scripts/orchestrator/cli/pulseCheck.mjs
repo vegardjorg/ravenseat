@@ -546,7 +546,7 @@ export function autoUnblockStep(queue, { heldIds, gone = null, gateWaiting = [],
   }
 }
 
-function jammedFor(queue, state, { heldIds, found }) {
+function jammedFor(queue, state, { heldIds, found, reviewRows = null }) {
   try {
     const busy = busyIds();
     return require('./lib/pulseJammed.js').jammedItems(queue, {
@@ -554,7 +554,7 @@ function jammedFor(queue, state, { heldIds, found }) {
       startable: state.startable,
       heldIds,
       busy,
-      unreceived: new Set((found ?? []).map((d) => d.id)),
+      unreceived: new Set((found ?? []).map((d) => d.id)), reviewRows,
       cli: CLI,
       // HF-FLOW-A: a holder whose next step is a merge is a display line while merges are held (no wake for an exit 15).
       mergeHeld: !!L.mergeHoldOf(queue),
@@ -2162,15 +2162,9 @@ export function cmdPulseCheck() {
   // AUTONOMY-FINISH-1: a defer that ran may have edited queue.json; every automatic step after it (fix, batch, hold)
   // reads the queue again, once (held tasks left out as above where `seen` was used), and the deliveries from it.
   // null (the read failed): nothing more automatic this pulse.
-  const queueAfterDefer = AU.freshQueue(autoDefer.changed, queue, read);
-  const fresh = !queueAfterDefer
-    ? null
-    : queueAfterDefer === queue
-      ? seen
-      : heldIds.size
-        ? { ...queueAfterDefer, tasks: (queueAfterDefer.tasks ?? []).filter((o) => !heldIds.has(o.id)) }
-        : queueAfterDefer;
-  const freshFound = fresh === seen ? found : fresh ? findDeliveries(fresh) : [];
+  // cicd-RV53: which queue each later step reads is lib/autonomy.js afterDefer (pinned by its unit test).
+  const steps = AU.afterDefer({ changed: autoDefer.changed, queue, seen, found, heldIds, read, deliveries: findDeliveries });
+  const { fresh, found: freshFound } = steps;
   // GATE-AUTO-FIXPREP: fix round 1 that receive prepared, sent by itself only on a red proven the track's own.
   const autoFix = fresh ? autoFixStep(fresh, { entries }) : { items: [], quiet: [] };
   const auto = fresh
@@ -2214,19 +2208,19 @@ export function cmdPulseCheck() {
   // AUTONOMY-FINISH-1 (review H1): both steps read the queue as it is after the auto defer.
   // PARK-MERGE-1B: auto-unblock is the one park engine and runs first (always on); the hold step then only resumes an
   // idle merged partial, on the queue as the unblock step left it.
-  const unblock = autoUnblockStep(queueAfterDefer ?? queue, { heldIds, gone: goneFacts, gateWaiting: waiting.ids, reviewRows: log.rows });
-  const afterUnblock = unblock.changed ? read() : (queueAfterDefer ?? queue);
-  const hold = queueAfterDefer
+  const unblock = autoUnblockStep(steps.unblock, { heldIds, gone: goneFacts, gateWaiting: waiting.ids, reviewRows: log.rows });
+  const afterUnblock = unblock.changed ? read() : steps.unblock;
+  const hold = steps.hold
     ? autoHoldStep(afterUnblock, { heldIds, scratch, rows: log.rows })
     : { items: [], lines: ['(auto hold: queue.json could not be read again after the auto defer; nothing is resumed this pulse)'], quiet: [], changed: false };
   const afterHold = hold.changed ? read() : afterUnblock;
   // REENTRY-AUTO-RESUME-1: a REENTRY CONFLICT's fix round prepared (one START REENTRY FIX item), or a round of it no
   // agent took given back after its TTL; START, JAMMED and the REENTRY CONFLICT lines read the queue after it.
-  const reentryAuto = queueAfterDefer ? autoReentryStep(afterHold, { heldIds, scratch }) : { items: [], lines: [], changed: false };
+  const reentryAuto = steps.hold ? autoReentryStep(afterHold, { heldIds, scratch }) : { items: [], lines: [], changed: false };
   const live = reentryAuto.changed ? read() : afterHold;
   const startState = {};
   const starts = startItems(live, scratch, startState);
-  const jammed = jammedFor(live, startState, { heldIds, found });
+  const jammed = jammedFor(live, startState, { heldIds, found, reviewRows: log.rows });
   // HF-FLOW-A: while merges are held an IDLE line (its next step a merge that exits 15) is a display line, no wake.
   const RI = require('./lib/reviewIdle.js');
   const idleShown = [];

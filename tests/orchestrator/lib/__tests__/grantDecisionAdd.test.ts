@@ -147,3 +147,64 @@ describe('call site: receive, the text-edit rule (GRANT-TIER-1, cli/merge/receiv
     expect((p.find('INSP-3') as { owned_files: string[] }).owned_files).not.toContain('CLAUDE.md');
   });
 });
+
+// FRICTION-SMALL-1 (fix round 1, tests M1): the merge half of the baseline grant, with the real git in a temporary repo:
+// the HEAD...tip range, merge-base and show <fork>:<path> that lib/ratchetMerge.js checkBaselinesAtMerge runs.
+describe('call site: merge, a granted ratchet baseline is checked against its fork point (real git)', () => {
+  const RM = require('../../../../plugin/scripts/orchestrator/lib/ratchetMerge.js');
+  const BL = 'tests/guards/x.baseline.json';
+  const repos: string[] = [];
+  afterEach(() => {
+    for (const f of repos.splice(0)) fs.rmSync(f, { recursive: true, force: true });
+  });
+  const counts = (n: number) => `${JSON.stringify({ about: 'x', files: { 'a.test.ts': n, 'b.test.ts': 2 } }, null, 2)}\n`;
+
+  function repo() {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ratchet-git-'));
+    repos.push(dir);
+    const env = { ...process.env };
+    for (const k of Object.keys(env)) if (k.startsWith('GIT_')) delete env[k];
+    const git = (...args: string[]) =>
+      execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'commit.gpgsign=false', ...args], {
+        cwd: dir,
+        env,
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+    const commit = (n: number, msg: string) => {
+      fs.writeFileSync(path.join(dir, BL), counts(n));
+      git('add', '--', BL);
+      git('commit', '-q', '-m', msg, '--', BL);
+    };
+    git('init', '-q', '-b', 'main');
+    fs.mkdirSync(path.join(dir, 'tests', 'guards'), { recursive: true });
+    commit(5, 'base');
+    git('checkout', '-q', '-b', 'queue/LOW-1');
+    commit(3, 'lower');
+    git('checkout', '-q', 'main');
+    git('checkout', '-q', '-b', 'queue/HIGH-1');
+    commit(6, 'raise');
+    git('checkout', '-q', 'main');
+    // The base branch moves on after the fork (a lower count there): the check compares with the fork point, not HEAD.
+    commit(4, 'main moves on');
+    return dir;
+  }
+
+  it('the branch that lowers the count passes; the branch that raises it stops with exit 4, naming the count', () => {
+    const dir = repo();
+    const exits: number[] = [];
+    const lines: string[] = [];
+    const err = console.error;
+    console.error = (s: string) => lines.push(s);
+    try {
+      expect(RM.checkBaselinesAtMerge({ branch: 'queue/LOW-1', tip: 'queue/LOW-1', cwd: dir, exit: (c: number) => exits.push(c) })).toEqual([]);
+      expect(exits).toEqual([]);
+      const raised = RM.checkBaselinesAtMerge({ branch: 'queue/HIGH-1', tip: 'queue/HIGH-1', cwd: dir, exit: (c: number) => exits.push(c) });
+      expect(raised).toEqual([{ path: BL, raises: ['files.a.test.ts: 5 -> 6'] }]);
+    } finally {
+      console.error = err;
+    }
+    expect(exits).toEqual([4]);
+    expect(lines.join('\n')).toMatch(/RATCHET BASELINE: queue\/HIGH-1/);
+  });
+});

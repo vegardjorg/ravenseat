@@ -1,0 +1,1 @@
+Hardened: an owner chat line now covers each task only under the command word that names it ("approve T-1, park T-2" no longer passes park T-1), and an automatic receive lifts reviewer or merge lines only for the head it ran on.

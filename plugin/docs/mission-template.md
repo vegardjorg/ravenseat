@@ -280,10 +280,10 @@ A fixed bug another change could easily repeat gets one line `GATE <failure clas
 refused, put the `GATE` and `EVIDENCE` lines and the owner questions in the answer, and say the file was refused.
 <!-- /when -->
 <!-- when: !fix -->
-**Report:** after your last commit and a green precheck, Write `<folder>/judgement.json` (status, summary, ownerQuestions, assumptions, deviations, evidence, wire, gate, door, blast, probe, edge, acceptance, notRun; threatModel, selfReview, redFirst when your class asks for them), run `ravenseat draft-result <TRACK> --scratchpad "<scratchpad-root>" --judgement "<folder>/judgement.json"`: it writes `track-result.md`, do not Read it (long version there<CLIENT_REPORT_WITH>, not in the answer). The answer STARTS with the same RESULT line, no spaces inside the values:
+**Report:** after the last commit and green precheck, Write `<folder>/judgement.json` (status, summary, ownerQuestions, assumptions, deviations, evidence, wire, gate, door, blast, probe, edge, acceptance, notRun, threatModel, selfReview, redFirst), run `ravenseat draft-result <TRACK> --scratchpad "<scratchpad-root>" --judgement "<folder>/judgement.json"`: it writes `track-result.md`, do not Read it (long version there<CLIENT_REPORT_WITH>, not in the answer). The answer STARTS with that RESULT line, no spaces in values:
 `RESULT status=DONE|PARTIAL branch=<branch> head=<sha> commits=<n> migr=<first-last|-> gates=TARGETED|OK|RED probe=<before→after|-> ownerQuestions=<n> edge=<functions|->`,
 for example `RESULT status=DONE branch=queue/X head=880cc399 commits=3 migr=- gates=TARGETED probe=- ownerQuestions=0 edge=-`
-(`gates`: `TARGETED` = precheck, done command and targeted tests green; `RED` = red; `edge` = server functions to deploy).
+(`gates`: `TARGETED` = precheck, done command and targeted tests green; `edge` = functions to deploy).
 If the file is refused, do not try other names: put the `GATE` and `EVIDENCE` lines and the owner questions in the answer, and say the file was refused.
 **Report cap: the answer to the orchestrator is at most about 1,500 characters**: the RESULT line, then at most 5
 lines (owner questions one sentence each, HIGH findings, what must be deployed, what the orchestrator must do

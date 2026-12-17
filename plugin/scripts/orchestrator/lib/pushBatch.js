@@ -195,6 +195,40 @@ function lsRemoteArgs(remote) {
 }
 
 /**
+ * cicd-RV47: the remote's batch/ heads as `git ls-remote` prints them (push-check.mjs), or null when the remote name is
+ * refused (lsRemoteArgs: `exec` is never called) or the call fails (a time-out, no network, a login refused). `exec` is
+ * execFileSync's shape (a test double in the tests); never a prompt, at most 15 s.
+ */
+function readRemoteHeads(remote, { exec, cwd, env = process.env } = {}) {
+  const args = lsRemoteArgs(remote);
+  if (!args || typeof exec !== 'function') return null;
+  try {
+    const out = exec('git', args, {
+      cwd,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+      timeout: 15_000,
+      windowsHide: true,
+      env: { ...env, GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never' },
+    });
+    return typeof out === 'string' ? out : null;
+  } catch {
+    return null; // error-ignored: an unreadable remote gives the placeholder name, never a guess
+  }
+}
+
+/**
+ * cicd-RV47: is the next step the CI proof push? The one rule push-check (PROOF_DUE: it reads the remote only then) and
+ * proofStep share: the CI proof on, the full run missing or red, and not the case where only the delta run is missing.
+ * Pure.
+ */
+function ciProofDue({ fullGate = 'off', deltaBase = null, ciProof = false } = {}) {
+  if (!ciProof) return false;
+  if (fullGate === 'missing' && deltaBase) return false;
+  return fullGate === 'missing' || fullGate === 'red';
+}
+
+/**
  * PUSH-PROOF-CMD-1 (fix round 1, tests M1): does push-check's argv ask it to push (or run, execute, say yes, go)? Such a
  * request is refused, whoever asks: push-check only prints the command. Pure.
  */
@@ -227,11 +261,14 @@ function proofPush({ now = Date.now(), remote = 'origin', base = 'main', tip = n
   const day = new Date(Number.isFinite(now) ? now : Date.now()).toISOString().slice(0, 10);
   const free = typeof batchName === 'string' && /^batch\/[\w.-]+$/.test(batchName);
   const branch = free ? batchName : `batch/${day}-<n>`;
-  const src = typeof tip === 'string' && /^[0-9a-f]{40,64}$/i.test(tip) ? tip : base;
+  // cicd-RV47 (security#2 L1): a remote or base git could read as an option (`--receive-pack=x`) is never printed in a
+  // command; the placeholder instead. Fix round 1 (L3): only git ref-name characters, no leading '-', no '..'.
+  const name = (v, placeholder) => (typeof v === 'string' && /^[A-Za-z0-9._/][A-Za-z0-9._/-]*$/.test(v) && !v.includes('..') ? v : placeholder);
+  const src = typeof tip === 'string' && /^[0-9a-f]{40,64}$/i.test(tip) ? tip : name(base, '<base>');
   return {
     branch,
     free,
-    command: `git push ${remote} ${src}:refs/heads/${branch}`,
+    command: `git push ${name(remote, '<remote>')} ${src}:refs/heads/${branch}`,
     watch: src === tip ? `${cli} push-check --watch-ci ${tip}` : null,
   };
 }
@@ -246,7 +283,7 @@ function proofPush({ now = Date.now(), remote = 'origin', base = 'main', tip = n
  */
 function proofStep({ fullGate = 'off', deltaBase = null, ciProof = false, cli = 'ravenseat', now = Date.now(), remote = 'origin', base = 'main', tip = null, batchName = null }) {
   if (fullGate === 'missing' && deltaBase) return `${cli} gates --delta in the main checkout (runs the delta gate on the tip, pushes nothing)`;
-  if ((fullGate === 'missing' || fullGate === 'red') && ciProof) {
+  if (ciProofDue({ fullGate, deltaBase, ciProof })) {
     const p = proofPush({ now, remote, base, tip, batchName, cli });
     // PUSH-PROOF-CMD-1: one ready command (the next free name and the exact tip when push-check read them), then the CI
     // watch on that tip. Printed only: push-check never runs it; the push stays the owner's word.
@@ -520,6 +557,8 @@ module.exports = {
   parseRemoteHeads,
   nextBatchName,
   lsRemoteArgs,
+  readRemoteHeads,
+  ciProofDue,
   asksToPush,
   ciProofOn,
   blockedTexts,

@@ -888,7 +888,9 @@ describe('GATE-AUTO-DEFER: the pulse defers the LOWs by itself', () => {
     const file = path.join(p.folder, 'queue.json');
     const q = JSON.parse(fs.readFileSync(file, 'utf8'));
     q.tasks[0].status = 'review';
-    q.tasks[0].result = { ...(q.tasks[0].result ?? {}), status: 'DONE' };
+    // cicd-RV53: the delivery and the review recorded for the head the receive ran on.
+    q.tasks[0].result = { ...(q.tasks[0].result ?? {}), status: 'DONE', head: tip.slice(0, 12) };
+    q.tasks[0].review_sha = tip;
     fs.writeFileSync(file, JSON.stringify(q));
     const W = require('../../../plugin/scripts/orchestrator/lib/waitMode.js');
     const runs = W.runsFolder(p.folder);

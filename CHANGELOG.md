@@ -12,6 +12,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - Intake triage gives a young task a ready verdict from code, with no triage agent, when none of its owned files changed on the base branch since it was added (`triage.skipMaxAgeHours`, default 48).
 - The owner-first refusal now names the owner message that waits (its time and first 80 characters, secrets redacted) and says to answer it in text before rerunning the step.
 - The archive pass also moves old resolved owner questions and their logged answers out of queue.json, so every command reads a smaller file; `resolutions`, `ask` and the board's task history still find them.
+- A depends_on on a parked task now adds the task with one warning line naming `ravenseat continue`, and a ratchet baseline is granted to the task that owns its guard, with the merge stopping a raised count for the owner.
 
 ### Added
 - The advanced setting `approvals.protectedGrantDialog` (on by default) lets a protected-file grant pass on your quoted chat yes when off, and the dialog it keeps when on now names that setting.
@@ -27,6 +28,8 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - The track start map now reads long missions stored as files, checks every moved reference, shows tests for scripts and default-only modules, and finds multi-line export lists and `.js` imports of TypeScript files.
 - Track agents may run `ravenseat test <id> <files>` as their instructions say, and `draft-result` keeps the threat model, self-review and red-first sections in track-result.md
 - Receive no longer warns CLAUDE SETUP CHANGED when the Claude app syncs its own skills into ~/.claude/skills/synced/; your own skills are still watched.
+- An owner call held back by OWNER FIRST no longer uses up the owner's chat line, so the retry passes without a repeat ask; `plan prioritize-many --set-by owner` passes on the owner's line like the other plan calls.
+- Pulse-check no longer says JAMMED for a task parked in review, a live fix round or reviewers still at work, and a FINDINGS line with `L3` counts three LOW findings.
 
 ### Hardened
 - Add and edit refuse a dependency on a parked task (or a chain to one) unless --reason says why, the fill diagnosis names such waits as blockers, and park lists the tasks that now wait on it.

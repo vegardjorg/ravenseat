@@ -401,6 +401,8 @@ export function cmdEdit() {
   // The mission this edit moved out of queue.json (moveLongMission), for the NOTE line and --answer-json.
   const missionMoved = [];
   let ownerNotNeeded = false;
+  // FRICTION-SMALL-1: the WARNING lines for a new dependency on a parked task (the change is saved either way).
+  let parkWarnings = [];
   editLogged('edit', (queue) => {
     const o = queue.tasks.find((x) => x.id === id);
     if (!o) die(`Unknown task ${id}`);
@@ -462,17 +464,19 @@ export function cmdEdit() {
     // depends_on or status, so a cycle made before this check existed never blocks an unrelated edit (doctor reports it).
     if ('depends_on' in field || 'status' in field)
       f.push(...L.cycleError(fresh, queue.tasks.map((x) => (x.id === id ? fresh : x))));
-    // PARK-DEP-CHECK-1: a new depends_on on a parked task (or a chain to one) would never start; the entries the task
-    // already had are left alone. --reason "<why>" lets a deliberate wait through and records it in the remarks below.
+    // PARK-DEP-CHECK-1, FRICTION-SMALL-1: a new depends_on on a parked task (or a chain to one) cannot start until it is
+    // continued: a WARNING line, never a refusal; the entries the task already had are left alone. --reason "<why>"
+    // marks the wait as deliberate: no warning, and the reason goes into the remarks below.
     const parkReason = String(val('--reason') ?? '').trim() || null;
     let parkedDepsAllowed = false;
+    parkWarnings = [];
     if ('depends_on' in field) {
-      const pd = require('./lib/logic/validate.js').parkedDependencyError(fresh, queue.tasks.map((x) => (x.id === id ? fresh : x)), {
+      const pd = require('./lib/logic/validate.js').parkedDependencyWarnings(fresh, queue.tasks.map((x) => (x.id === id ? fresh : x)), {
         earlier: o.depends_on ?? [],
         cli: CLI,
       });
       if (pd.length && parkReason) parkedDepsAllowed = true;
-      else f.push(...pd);
+      else parkWarnings = pd;
     }
     // `fixes` must name tasks in the queue, never the task itself (lib/fixLinks.js; validate has checked the shape).
     if ('fixes' in field && !FX.fixesShapeError(fresh).length)
@@ -552,10 +556,12 @@ export function cmdEdit() {
         ...(descriptionLine ? { descriptionWarning: [descriptionLine] } : {}),
         ...(ownedGlobs.notes.length ? { ownedGlobs: ownedGlobs.notes } : {}),
         ...(ownerNotNeeded ? { ownerNotNeeded: true } : {}),
+        ...(parkWarnings.length ? { parkedDependency: parkWarnings } : {}),
       }),
     );
   else {
     console.log(`${id} changed: ${changedField.join(', ')}`);
+    for (const x of parkWarnings) console.log(x);
     if (ownerNotNeeded) console.log(OWNER_NOT_NEEDED);
     for (const x of ownedGlobs.notes) console.log(`Note: ${x}`);
     for (const m of missionMoved) console.log(missionMovedLine(m));
