@@ -73,7 +73,7 @@ import { createRequire } from 'node:module';
 // Transcript reading is shared with the track hooks (hook-track-context.mjs): lib/trackGuard.js.
 const require = createRequire(import.meta.url);
 // Not a queue project (no queue.config.json): do nothing. A plugin's hooks run in every project the user opens.
-if (!require('./lib/projectRoot.js').queueActive()) process.exit(0);
+if (globalThis.RAVENSEAT_HOOK_LIBRARY !== true && !require('./lib/projectRoot.js').queueActive()) process.exit(0);
 const { lastContext, readTail, cachedCompactions } = require('./lib/trackGuard.js');
 export { lastContext };
 const KV = require('./lib/contextGuard.js');
@@ -135,6 +135,22 @@ function readJson(filePath) {
 }
 
 /**
+ * AUD-B5-3 (audit Bolk 5, 9b): queue.json read and parsed at most once per run (about 20 ms each on a 2 MB queue), for
+ * the owner reminder, the pause advice and the compact mode. A function, so a run that needs none never reads it.
+ */
+function onceReader(filePath) {
+  let done = false;
+  let value = null;
+  return () => {
+    if (!done) {
+      value = readJson(filePath);
+      done = true;
+    }
+    return value;
+  };
+}
+
+/**
  * The away loop advice (FL-5): when the owner writes while a loop runs, one context line to stop it, and the loop is
  * recorded as ended (so pulse-check's next tick says LOOP END even if the model missed the line). Null otherwise.
  * Friction: none; it reads one small file per orchestrator message and adds one line only when a loop runs.
@@ -175,7 +191,7 @@ function awayLoopAdvice({ prompt, orchestrator }) {
  * Null when nothing waits, in a track, with the reminder off or on any error (advice only, the hook fails open).
  * The line itself is lib/ownerWait.js decideLine (REMIND-LIB), shared with hook-after-compact.mjs so the two never drift.
  */
-function waitingReminder(input) {
+function waitingReminder(input, queueJson = () => readJson(QUEUE_FILE)) {
   try {
     const reminder = config().ownerQuestions?.reminder;
     if (reminder === 'off') return null;
@@ -184,7 +200,15 @@ function waitingReminder(input) {
     // U3 (audit 12.12 section 4.1): OQ-QUIET, the line only when the set of waiting ids changed in this session.
     // TOKEN-17: the same session key hook-after-compact.mjs acknowledges a fitted reminder under (hookQuietSession).
     const quiet = { folder: QUEUE_FOLDER, session: OW.hookQuietSession(input.session) };
-    const line = OW.decideLine(readJson(QUEUE_FILE), { reminder, now: Date.now(), quiet });
+    // AUD-B5-3: the queue file's stamp lets decideLine skip the board (and the queue read) when nothing changed.
+    let stamp = null;
+    try {
+      const st = fs.statSync(QUEUE_FILE);
+      stamp = { mtimeMs: st.mtimeMs, size: st.size };
+    } catch {
+      stamp = null; // no queue file: no cache, decideLine reads (and finds no queue)
+    }
+    const line = OW.decideLine(queueJson, { reminder, now: Date.now(), quiet, stamp });
     return line ? { additionalContext: line } : null;
   } catch {
     return null; // error-ignored: a reminder only, the hook fails open
@@ -264,8 +288,10 @@ function merge(out, advice) {
   };
 }
 
-async function main() {
-  const raw = await readIn();
+/** One hook run. `given` is the hook payload (a library caller); without it the payload is read from stdin. */
+export async function main(given = null) {
+  const raw = given ?? (await readIn());
+  const queueJson = onceReader(QUEUE_FILE); // AUD-B5-3: one queue.json read per run
   // HOOK-MERGE-1 (GUARD-INVENTORY 4.3): the thinking level (hook-effort.mjs) is recorded here, in this process, on
   // every message, instead of one node start of its own. First, so a message without a transcript still records it.
   try {
@@ -297,7 +323,7 @@ async function main() {
     n,
     orchestrator: bind.orchestrator,
     threshold: Number(process.env.CONTEXT_PAUSE) || KV.PAUSE_THRESHOLD,
-    mode: bind.orchestrator && KV.isPauseMessage(pausePrompt) ? KV.compactMode(readJson(QUEUE_FILE)) : 'manual',
+    mode: bind.orchestrator && KV.isPauseMessage(pausePrompt) ? KV.compactMode(queueJson()) : 'manual',
   });
   // The away loop (FL-5, lib/ownerWait.js): the owner writes in the orchestrator session while a loop is recorded as
   // running, so the loop is recorded as ended and the model is told to stop it. Advice only; an error never blocks.
@@ -318,7 +344,7 @@ async function main() {
     instructions = null;
   }
   // The owner reminder (REMIND-HOOK): every main-session turn while something waits on the owner, never in a track.
-  const waiting = require('./lib/skillHint.js').addTo(waitingReminder(input), { input, folder: QUEUE_FOLDER }); // U5: + skill hint
+  const waiting = require('./lib/skillHint.js').addTo(waitingReminder(input, queueJson), { input, folder: QUEUE_FOLDER }); // U5: + skill hint
   const ack = ackRemind(input); // TOKEN-2: ownerQuestions.ack remind, the receipt reminder (never a deny)
   if (n == null || n < Math.min(g.notice, g.windDown, g.compact)) {
     if (n != null) onceAt(sessionId, { action: 'none' });
@@ -332,7 +358,7 @@ async function main() {
   // Counted incrementally (only the bytes since the last message are read). The count is only shown in the message.
   const compactions =
     bind.orchestrator && n >= Math.min(g.compact, g.windDown) ? compactionsIn(input.transcript) : 0;
-  const mode = bind.orchestrator ? KV.compactMode(readJson(QUEUE_FILE)) : 'manual';
+  const mode = bind.orchestrator ? KV.compactMode(queueJson()) : 'manual';
   const b = KV.assess({
     n,
     prompt: String(input.prompt || ''),
@@ -356,4 +382,6 @@ async function main() {
   if (withWaiting) process.stdout.write(JSON.stringify(withWaiting));
 }
 
-main().catch(() => process.exit(0));
+// Imported as a library (tests set globalThis.RAVENSEAT_HOOK_LIBRARY before the import, as for the push guard): no
+// stdin read and no exit; the caller runs main(payload). A real hook process never has the flag.
+if (globalThis.RAVENSEAT_HOOK_LIBRARY !== true) main().catch(() => process.exit(0));

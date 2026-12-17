@@ -68,8 +68,11 @@ const W = require('../../../../plugin/scripts/orchestrator/lib/ownerWait.js') as
     o: { key: string; ids: string[]; force?: boolean; now?: number },
   ) => { print: boolean; write: boolean; state: { lines: Record<string, { ids: string[]; at: string }> } };
   quietSays: (ids: string[], o?: Quiet) => boolean;
-  forgetQuiet: (folder: string | null, o?: { file?: string | null }) => boolean;
-  decideLine: (q: Queue | null, o?: { reminder?: string; now?: number }) => string | null;
+  forgetQuiet: (folder: string | null, o?: { file?: string | null; session?: string | null }) => boolean;
+  decideLine: (
+    q: Queue | null | (() => Queue | null),
+    o?: { reminder?: string; now?: number; quiet?: Quiet | null; stamp?: { mtimeMs: number; size: number } | null },
+  ) => string | null;
   inTrackSession: (input: { agent?: { id?: string }; cwd?: string }) => boolean;
 };
 
@@ -769,6 +772,75 @@ describe('decideLine and inTrackSession: the decide-list reminder both hooks sha
 
   it('a broken queue never throws: null (the hooks fail open)', () => {
     expect(W.decideLine({ tasks: 'not a list' } as unknown as Queue, { now: NOW })).toBeNull();
+  });
+
+  // AUD-B5-3: the decide cache. The board (queueBoard and its graph) is built only when the queue stamp, the reminder or
+  // the 10-minute time bucket changed; an unchanged key gives what the quiet rule would, without loading the board.
+  describe('the decide cache (AUD-B5-3)', () => {
+    const BOARD = require.resolve('../../../../plugin/scripts/orchestrator/lib/queueBoard.js');
+    let dir: string;
+    let quiet: Quiet;
+    beforeEach(() => {
+      dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ravenseat-decide-cache-'));
+      quiet = { file: path.join(dir, 'quiet.json'), session: 'hook|s1' };
+    });
+    afterEach(() => fs.rmSync(dir, { recursive: true, force: true }));
+    /** decideLine with a counted lazy queue: `loads` counts how often the queue (and so the board) was built. */
+    const counted = (q: Queue) => {
+      const c = { loads: 0, load: () => (c.loads++, q) };
+      return c;
+    };
+
+    it('an unchanged key: the board is not loaded, the queue not read, and the answer is the one a full build gives', () => {
+      const stamp = { mtimeMs: 1000, size: 50 };
+      const c = counted(withQuestions(2));
+      const first = W.decideLine(c.load, { now: NOW, quiet, stamp, reminder: 'full' });
+      expect(first).toMatch(/^2 waiting on you: Q-1, Q-2, I recommend: Option A/);
+      expect(c.loads).toBe(1);
+      delete require.cache[BOARD];
+      const again = W.decideLine(c.load, { now: NOW + 60_000, quiet, stamp, reminder: 'full' });
+      expect(again).toBe(first);
+      expect(c.loads).toBe(1);
+      expect(require.cache[BOARD]).toBeUndefined();
+      // The same answer as a build without the cache (same quiet rule: full prints every turn).
+      expect(W.decideLine(withQuestions(2), { now: NOW, reminder: 'full' })).toBe(first);
+    });
+
+    it('ladder: the cached turn stays quiet as an unchanged set does; a compaction (forgetQuiet) gives the line again', () => {
+      const stamp = { mtimeMs: 1000, size: 50 };
+      const c = counted(withQuestions(1));
+      expect(W.decideLine(c.load, { now: NOW, quiet, stamp })).toMatch(/^1 waiting on you: Q-1/);
+      expect(W.decideLine(c.load, { now: NOW, quiet, stamp })).toBeNull();
+      expect(c.loads).toBe(1);
+      W.forgetQuiet(null, { file: quiet.file, session: 's1' });
+      expect(W.decideLine(c.load, { now: NOW, quiet, stamp })).toMatch(/^1 waiting on you: Q-1/);
+      expect(c.loads).toBe(2);
+    });
+
+    it('a changed mtime, size, reminder or time bucket rebuilds the line; no stamp never caches', () => {
+      const c = counted(withQuestions(1));
+      const opts = { now: NOW, quiet, reminder: 'full' };
+      W.decideLine(c.load, { ...opts, stamp: { mtimeMs: 1000, size: 50 } });
+      expect(c.loads).toBe(1);
+      W.decideLine(c.load, { ...opts, stamp: { mtimeMs: 1001, size: 50 } });
+      expect(c.loads).toBe(2);
+      W.decideLine(c.load, { ...opts, stamp: { mtimeMs: 1001, size: 51 } });
+      expect(c.loads).toBe(3);
+      W.decideLine(c.load, { ...opts, now: NOW + 10 * 60_000, stamp: { mtimeMs: 1001, size: 51 } });
+      expect(c.loads).toBe(4);
+      W.decideLine(c.load, { ...opts, now: NOW + 10 * 60_000, reminder: 'ladder', stamp: { mtimeMs: 1001, size: 51 } });
+      expect(c.loads).toBe(5);
+      W.decideLine(c.load, { ...opts, stamp: null });
+      W.decideLine(c.load, { ...opts, stamp: null });
+      expect(c.loads).toBe(7);
+    });
+
+    it('a changed queue behind a changed stamp gives the new line, as a full build does', () => {
+      const one = W.decideLine(() => withQuestions(1), { now: NOW, quiet, stamp: { mtimeMs: 1, size: 1 } });
+      expect(one).toMatch(/^1 waiting on you/);
+      const three = W.decideLine(() => withQuestions(3), { now: NOW, quiet, stamp: { mtimeMs: 2, size: 1 } });
+      expect(three).toMatch(/^3 waiting on you: Q-1, Q-2, Q-3/);
+    });
   });
 
   it('inTrackSession: a subagent or a linked git worktree is a track; the main tree and a plain folder are not', () => {
