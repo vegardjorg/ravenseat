@@ -1,0 +1,147 @@
+// =============================================================
+// errorRoute.test.ts: the error categories that route a failure (lib/errorRoute.js).
+//
+// Locks: (1) a red gate, a red done command, a red CI run, a known flake and a reviewer finding of a code kind are
+// code or ci and route to a new fix round; (2) a finding the reviewer marks architecture or security-design (the fix
+// changes what a guard allows or denies) and anything that fits no class route to the owner; (3) decide() at the cap
+// goes on for code and ci causes only, asks for any other, asks in mode 'ask' and at errorRoute.hardCap (default 8);
+// (4) the task's own red checks and open findings are its causes; (5) a delivery with code-only findings gives the
+// ready resume line. Pure: no process, no file.
+// =============================================================
+import { describe, expect, it } from 'vitest';
+
+type Decision = { route: string; classes: string[]; reason: string; note: string | null };
+/* eslint-disable @typescript-eslint/no-require-imports */
+const ER = require('../../../../plugin/scripts/orchestrator/lib/errorRoute.js') as {
+  DEFAULTS: { mode: string; hardCap: number };
+  setup: (cfg?: object) => { mode: string; hardCap: number };
+  classify: (f: unknown) => string;
+  route: (cls: string) => string;
+  causesOf: (o: object) => object[];
+  decide: (causes: unknown[], x: { used: number; max: number; cfg?: object }) => Decision;
+  deliveryRoute: (o: object, x?: object) => { route: string; classes: string[]; action: string | null } | null;
+};
+/* eslint-enable @typescript-eslint/no-require-imports */
+
+describe('classify and route: each class both ways', () => {
+  it('a red gate and a red done command are code; a red CI run and a known flake are ci; all go to a fix round', () => {
+    expect(ER.classify({ source: 'gate' })).toBe('code');
+    expect(ER.classify({ source: 'done_when' })).toBe('code');
+    expect(ER.classify('gate')).toBe('code');
+    expect(ER.classify({ source: 'ci' })).toBe('ci');
+    expect(ER.classify({ source: 'flake' })).toBe('ci');
+    expect(ER.route('code')).toBe('fix-round');
+    expect(ER.route('ci')).toBe('fix-round');
+  });
+
+  it('a finding of a code kind is code, as an object and as a FINDING line', () => {
+    for (const kind of ['correctness', 'test-weakening', 'contract-drift', 'config-env', 'concurrency-order', 'other', 'unchecked-error'])
+      expect(ER.classify({ source: 'finding', class: kind, text: 'The handler drops the error.' })).toBe('code');
+    expect(ER.classify('FINDING M1 M fix-round contract-drift @ src/a.js:12 | The handler drops the error; return it.')).toBe('code');
+  });
+
+  it('access-control and scope-drift are code when the fix restores the mission, security-design when it changes a guard', () => {
+    expect(ER.classify({ source: 'finding', class: 'access-control', text: 'The check is missing; add it back as the mission says.' })).toBe('code');
+    expect(ER.classify({ source: 'finding', class: 'scope-drift', text: 'Touches a file outside the mission; revert it.' })).toBe('code');
+    expect(ER.classify({ source: 'finding', class: 'access-control', text: 'The fix changes what the guard allows: [security-design]' })).toBe(
+      'security-design',
+    );
+    expect(ER.classify({ source: 'finding', class: 'scope-drift', text: 'This changes what the push guard denies.' })).toBe('security-design');
+    expect(ER.classify('FINDING H1 H fix-round access-control @ a.js:3 | route: security-design, widens the allow list')).toBe('security-design');
+    expect(ER.route('security-design')).toBe('owner');
+  });
+
+  it('an explicit architecture or design kind, or the tag on any kind, is architecture and goes to the owner', () => {
+    expect(ER.classify({ source: 'finding', class: 'architecture', text: 'x' })).toBe('architecture');
+    expect(ER.classify({ source: 'finding', class: 'design', text: 'x' })).toBe('architecture');
+    expect(ER.classify({ source: 'finding', class: 'contract-drift', text: 'Moves a layer boundary [architecture]' })).toBe('architecture');
+    expect(ER.route('architecture')).toBe('owner');
+  });
+
+  it('anything else is unknown and goes to the owner', () => {
+    expect(ER.classify({ source: 'finding', class: 'made-up-kind', text: 'x' })).toBe('unknown');
+    expect(ER.classify({ source: 'weather' })).toBe('unknown');
+    expect(ER.classify('the build felt slow')).toBe('unknown');
+    expect(ER.classify(null)).toBe('unknown');
+    expect(ER.classify(42)).toBe('unknown');
+    expect(ER.route('unknown')).toBe('owner');
+    expect(ER.route('nonsense')).toBe('owner');
+  });
+});
+
+describe('decide: at the cap code and ci go on, the rest asks, the hard ceiling holds', () => {
+  const code = [{ source: 'gate' }, { source: 'finding', class: 'test-weakening', text: 'weaker assert' }];
+
+  it('below the cap a round goes on, also with unknown causes (the old behaviour)', () => {
+    expect(ER.decide([], { used: 1, max: 3 })).toMatchObject({ route: 'fix-round', reason: 'below-cap' });
+    expect(ER.decide([{ source: 'weather' }], { used: 1, max: 3 }).route).toBe('fix-round');
+  });
+
+  it('a security-design or architecture finding asks even below the cap; never a round by itself', () => {
+    const d = ER.decide([{ source: 'finding', class: 'access-control', text: '[security-design]' }], { used: 0, max: 3 });
+    expect(d).toMatchObject({ route: 'owner', reason: 'owner-call', classes: ['security-design'] });
+  });
+
+  it('at the cap, code and ci causes go on with one note line', () => {
+    const d = ER.decide([...code, { source: 'ci' }], { used: 3, max: 3 });
+    expect(d.route).toBe('fix-round');
+    expect(d.reason).toBe('auto');
+    expect(d.classes).toEqual(['code', 'ci']);
+    expect(d.note).toMatch(/^Fix round 4 past the cap \(3\).*code, ci.*hard ceiling 8/);
+    expect(d.note).not.toMatch(/\n/);
+  });
+
+  it('at the cap, no known cause or an unknown one asks', () => {
+    expect(ER.decide([], { used: 3, max: 3 })).toMatchObject({ route: 'owner', reason: 'owner-call', classes: ['unknown'] });
+    expect(ER.decide([...code, { source: 'weather' }], { used: 3, max: 3 })).toMatchObject({ route: 'owner', reason: 'owner-call' });
+  });
+
+  it('the hard ceiling (default 8, errorRoute.hardCap) asks for code and ci too', () => {
+    expect(ER.DEFAULTS.hardCap).toBe(8);
+    expect(ER.decide(code, { used: 7, max: 3 }).route).toBe('fix-round');
+    expect(ER.decide(code, { used: 8, max: 3 })).toMatchObject({ route: 'owner', reason: 'hard-cap' });
+    expect(ER.decide(code, { used: 5, max: 3, cfg: { errorRoute: { hardCap: 5 } } })).toMatchObject({ route: 'owner', reason: 'hard-cap' });
+  });
+
+  it("mode 'ask' is the old behaviour: every cap asks and a design finding below it does not", () => {
+    const cfg = { errorRoute: { mode: 'ask' } };
+    expect(ER.decide(code, { used: 3, max: 3, cfg })).toMatchObject({ route: 'owner', reason: 'mode-ask' });
+    expect(ER.decide([{ source: 'finding', class: 'architecture' }], { used: 0, max: 3, cfg }).route).toBe('fix-round');
+  });
+
+  it('setup reads the config and falls back to auto and 8', () => {
+    expect(ER.setup({})).toEqual({ mode: 'auto', hardCap: 8 });
+    expect(ER.setup({ errorRoute: { mode: 'ask', hardCap: 4 } })).toEqual({ mode: 'ask', hardCap: 4 });
+    expect(ER.setup({ errorRoute: { mode: 'loud', hardCap: -1 } })).toEqual({ mode: 'auto', hardCap: 8 });
+  });
+});
+
+describe('the causes on a task and the delivery route', () => {
+  const finding = (extra: object) => ({ code: 'M1', status: 'open', mark: 'fix-round', class: 'contract-drift', text: 'x', ...extra });
+
+  it('a red done command, an open gate-red blocker and the open findings (not deferred, not closed) are the causes', () => {
+    const o = {
+      id: 'A',
+      done_check: { ok: false, exit: 1 },
+      blocks: [{ code: 'gate-red', from: 't' }],
+      review_items: [finding({}), finding({ code: 'L1', mark: 'defer' }), finding({ code: 'M2', status: 'closed' })],
+    };
+    const causes = ER.causesOf(o);
+    expect(causes.map((c) => ER.classify(c))).toEqual(['code', 'code', 'code']);
+    expect(ER.causesOf({ id: 'B', done_check: { ok: true }, blocks: [{ code: 'gate-red', from: 't', to: 'u' }] })).toEqual([]);
+  });
+
+  it('a delivery with code-only findings gives the ready resume line; a design finding goes to the owner', () => {
+    expect(ER.deliveryRoute({ id: 'A', review_items: [finding({})] })).toMatchObject({
+      route: 'fix-round',
+      action: 'ravenseat resume A --reason fix',
+    });
+    expect(ER.deliveryRoute({ id: 'A', review_items: [finding({ class: 'access-control', text: '[security-design]' })] })).toMatchObject({
+      route: 'owner',
+      classes: ['security-design'],
+      action: null,
+    });
+    expect(ER.deliveryRoute({ id: 'A', review_items: [] })).toBeNull();
+    expect(ER.deliveryRoute({ id: 'A', review_items: [finding({})] }, { cfg: { errorRoute: { mode: 'ask' } } })?.route).toBe('owner');
+  });
+});

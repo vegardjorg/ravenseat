@@ -12,6 +12,8 @@
 // with the queue's existing mechanism: a registered owner question (`queue.question`), the id in the task's `waiting_on`
 // (so the answer reaches the next brief through answerBlock) and an open blocker `owner-question`. Each round beyond the
 // cap needs its own resolved question (`<id>.fixcap<N>`), so the owner is asked again if the next round also fails.
+// ERR-ROUTE-1: a caller that asks fixCap to route (lib/errorRoute.js) lets code and CI causes go on past the cap with
+// one note line, up to errorRoute.hardCap (default 8); only architecture, security-design and unknown causes ask.
 //
 // Secrets: the command's output can hold anything the project prints (tokens in an error, env dumps). Only the TAIL is
 // kept (40 lines, fixed since SETTINGS-CUT-B, each cut to LINE_MAX characters); the full output is never written
@@ -340,15 +342,50 @@ function capQuestionId(id, used) {
 /**
  * May the task get one more fix round? `allowed` is true below the cap, and at or above it only when the owner has
  * resolved the question for exactly this round (queue.resolved has capQuestionId).
- * @returns {{ used: number, max: number, reached: boolean, questionId: string, allowed: boolean, byOwner: boolean }}
+ * ERR-ROUTE-1 (lib/errorRoute.js), opt-in with `{ route: true }` (the causes the task records) or `{ causes }`: at the
+ * cap a round whose causes are all code or ci goes on with `auto` and one `note` line, below errorRoute.hardCap; an
+ * architecture, security-design or unknown cause asks (an architecture or security-design one also below the cap).
+ * Without the option the old rule holds: every cap asks.
+ * @returns {{ used: number, max: number, reached: boolean, questionId: string, allowed: boolean, byOwner: boolean,
+ *   route?: string, classes?: string[], auto?: boolean, note?: string|null, reason?: string, hardCap?: number }}
  */
-function fixCap(o, queue, cfg = {}) {
+function fixCap(o, queue, cfg = {}, { route = false, causes = null } = {}) {
   const used = fixRoundsUsed(o);
   const max = maxFixRoundsFor(o, cfg);
   const questionId = capQuestionId(o?.id, used);
   const reached = used >= max;
-  const byOwner = reached && answerAllowsRound(queue, questionId);
-  return { used, max, reached, questionId, allowed: !reached || byOwner, byOwner };
+  if (!route && !Array.isArray(causes)) {
+    const byOwner = reached && answerAllowsRound(queue, questionId);
+    return { used, max, reached, questionId, allowed: !reached || byOwner, byOwner };
+  }
+  const ER = require('./errorRoute.js');
+  const d = ER.decide(Array.isArray(causes) ? causes : ER.causesOf(o), { used, max, cfg });
+  const ask = d.route === 'owner';
+  const byOwner = ask && answerAllowsRound(queue, questionId);
+  const auto = !ask && reached;
+  return {
+    used,
+    max,
+    reached,
+    questionId,
+    allowed: !ask || byOwner,
+    byOwner,
+    route: d.route,
+    classes: d.classes,
+    reason: d.reason,
+    hardCap: d.hardCap,
+    auto,
+    note: auto ? d.note : null,
+  };
+}
+
+/** The extra sentence of a cap question routed by error category: why it comes to the owner. */
+function routeWhy(cap) {
+  if (cap?.reason === 'hard-cap')
+    return ` The causes are code or CI, but the hard ceiling for automatic rounds is reached (errorRoute.hardCap ${cap.hardCap}).`;
+  if (cap?.reason === 'owner-call' && Array.isArray(cap.classes) && cap.classes.length)
+    return ` A cause needs your call (${cap.classes.filter((c) => c !== 'code' && c !== 'ci').join(', ')}).`;
+  return '';
 }
 
 /** The choices of a stuck-task question (the fix-round cap here, the plateau in fixPlateau.js); the first is recommended. */
@@ -377,7 +414,7 @@ function stuckLines(id, questionId) {
 
 /** The owner question (the input for queueLogic.setQuestion) when the cap is reached. */
 function capQuestion(o, cap, { lastFailure = null } = {}) {
-  const why = lastFailure ? ` The last check: ${lastFailure}.` : '';
+  const why = `${lastFailure ? ` The last check: ${lastFailure}.` : ''}${routeWhy(cap)}`;
   return {
     [cap.questionId]: {
       type: 'question',
