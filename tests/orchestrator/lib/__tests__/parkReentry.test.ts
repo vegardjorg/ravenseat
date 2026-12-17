@@ -164,6 +164,25 @@ describe('acceptance 1: a clean check brings the base onto the branch as a merge
     expect(o.reentry).toBeUndefined();
     expect(o.merge_conflict).toBeUndefined();
   });
+  it('cicd-RV49: a dirty or failed outcome is noted with its tips, so fill skips it until a tip moves', () => {
+    const o: any = taskA({ reentry: { at: NOW_ISO, by: 'continue' } });
+    PR.applyOutcome(o, { state: 'dirty', check: { tipSha: 'tip1', baseSha: 'base1' } });
+    expect(o.reentry).toEqual({ at: NOW_ISO, by: 'continue', noted: { state: 'dirty', tip_sha: 'tip1', base_sha: 'base1' } });
+    expect(PR.alreadyNoted(o, 'tip1', 'base1')).toBe(true);
+    expect(PR.alreadyNoted(o, 'tip2', 'base1')).toBe(false);
+    expect(PR.alreadyNoted(o, 'tip1', 'base2')).toBe(false);
+    expect(PR.alreadyNoted(o, null, null)).toBe(false);
+    // An error check without tips notes nothing; a clean outcome clears the marker with its note.
+    const e: any = taskA({ reentry: { at: NOW_ISO, by: 'continue' } });
+    PR.applyOutcome(e, { state: 'error', check: { state: 'error', error: 'no base branch main' } });
+    expect(e.reentry.noted).toBeUndefined();
+    PR.applyOutcome(o, { state: 'up-to-date' });
+    expect(o.reentry).toBeUndefined();
+    // No marker, nothing noted (a task without a re-entry is never given one).
+    const none: any = taskA({});
+    PR.noteOutcome(none, 'on-main', 'tip1', 'base1');
+    expect(none.reentry).toBeUndefined();
+  });
 });
 
 describe('HF2-PARK (A3): a reviewed task is never stranded by the sync, and an unknown worktree is never moved', () => {
@@ -240,7 +259,9 @@ describe('acceptance 3: a worktree with uncommitted changes is never touched', (
     expect(g.did('update-ref')).toBe(false);
     expect(g.calls.some((c) => c.includes('merge') && c[0] === '-C')).toBe(false);
     PR.applyOutcome(o, out);
-    expect(o.reentry).toEqual({ at: NOW_ISO, by: 'continue' });
+    // The marker stays; cicd-RV49: with the outcome noted at the tips it was seen at.
+    expect(o.reentry).toMatchObject({ at: NOW_ISO, by: 'continue', noted: { state: 'dirty' } });
+    expect(PR.alreadyNoted(o, out.check.tipSha, out.check.baseSha)).toBe(true);
     expect(out.lines[0]).toContain('never track-result.md');
   });
   it('HF-FLOW-B: an untracked track-result.md alone (tidy.js IGNORE_UNTRACKED) is not dirty: the fast-forward goes ahead', () => {

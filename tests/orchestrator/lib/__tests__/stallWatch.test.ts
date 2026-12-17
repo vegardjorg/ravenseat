@@ -186,5 +186,9 @@ describe('tickCommand: the shell line of one tick', () => {
       expect(() => SW.tickCommand('node', 'q.mjs', ['run', bad])).toThrow(/not a plain word/);
     expect(() => SW.tickCommand('no"de', 'q.mjs', ['run'])).toThrow(/cannot quote/);
     expect(() => SW.tickCommand('node', 'C:\\%TEMP%\\q.mjs', ['run'])).toThrow(/cannot quote/);
+    // cicd-RV49: a POSIX shell expands $ and backticks inside double quotes.
+    for (const bad of ['/home/$USER/q.mjs', '/tmp/`id`/q.mjs', '/x/$(id)/q.mjs'])
+      expect(() => SW.tickCommand('node', bad, ['run'])).toThrow(/cannot quote/);
+    expect(() => SW.tickCommand('/opt/$HOME/node', 'q.mjs', ['run'])).toThrow(/cannot quote/);
   });
 });

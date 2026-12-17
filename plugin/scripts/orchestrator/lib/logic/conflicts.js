@@ -159,7 +159,8 @@ const HARD_FLOOR = Object.freeze(['CLAUDE*.md', 'README.md']);
 //   - no folder or file name on the path starts with "." (.claude/, .githooks/, .husky/, .github/, .vscode/, .cursor/:
 //     tool folders that steer agents or run code on commit or open stay hard);
 //   - it is not under PROTECTED_HARD_FOLDERS (the plugin's hooks, agents, skills, the catalog and the lint rules: they
-//     steer agents or run inside every gate).
+//     steer agents or run inside every gate);
+//   - its file name does not start with "hook-" (a hook script in the code folder runs on every tool call: hard).
 // So scripts/orchestrator/ and plugin/scripts/orchestrator/ (and any project folder entry) make their source files soft.
 // A project makes such a file hard again with locks.hard (checked first in isHardPath).
 
@@ -188,6 +189,9 @@ function isProtectedSource(path, protectedList) {
   if (path.endsWith('/') || !SOURCE_EXT.test(path)) return false;
   if (path.split('/').some((seg) => seg.startsWith('.'))) return false;
   if (G.inList(path, PROTECTED_HARD_FOLDERS)) return false;
+  // cicd-RV49 (LOCK-SOFT-3 review gap L1, "hooks stay hard"): a hook script in the code folder (hook-*.mjs next to the
+  // orchestrator's source) runs on every tool call, so it stays hard like the hook folders above.
+  if (/^hook-/i.test(path.split('/').pop() ?? '')) return false;
   const hits = [...G.CORE_PROTECTED, ...(protectedList || [])].filter((e) => G.inList(path, [e]));
   return hits.length > 0 && hits.every((e) => norm(e).endsWith('/') && !/[*?]/.test(e));
 }

@@ -59,6 +59,7 @@ import { taskAgents } from './tracks.mjs';
 import { trackBranchHere } from './taskEdit.mjs';
 
 const RI = require('./lib/reviewItems.js');
+const QA = require('./lib/queueArchive.js');
 /** The cap of the queue.mjs add child (LH-T6). */
 const CHILD_TIMEOUT_MS = 120_000;
 const FLOG = require('./lib/findingLog.js');
@@ -270,10 +271,9 @@ function toBatch(id, keys) {
   let warnings = [];
   if (!target) {
     // IN-10b #46: named after the project (or the feature), since it collects items from every track there.
-    target = RI.nextBatchId(
-      o0,
-      q0.tasks.map((x) => x.id),
-    );
+    // REVIEWITEM-ARCHIVE-1 (FR-103/FR-109): the archived ids count as taken too, so an archived rest task's id is never
+    // picked again (nextBatchId wants every id in the queue and the archive).
+    target = RI.nextBatchId(o0, [...q0.tasks.map((x) => x.id), ...QA.archivedIds(q0)]);
     // IN-10b #48: the new task owns the items' files, except one another active task owns (named, the owner decides).
     const plan = own ? RI.ownedPlan({ id: target, status: 'waiting', owned_files: [] }, items0, q0.tasks, id) : null;
     if (plan) warnings = RI.ownedLines(target, plan, CLI);

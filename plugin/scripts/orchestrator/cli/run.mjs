@@ -1228,7 +1228,11 @@ export function reenterTasks(ids) {
       if (!branchInfo(branch).exists) continue;
       // A conflict already recorded for this same branch tip and base tip: nothing new to say every fill.
       const mc = o.merge_conflict;
-      if (mc?.source === 'reentry' && mc.tip_sha === git(['rev-parse', `refs/heads/${branch}`]) && mc.base_sha === git(['rev-parse', BASE])) continue;
+      const tip = git(['rev-parse', `refs/heads/${branch}`]);
+      const baseTip = git(['rev-parse', BASE]);
+      if (mc?.source === 'reentry' && mc.tip_sha === tip && mc.base_sha === baseTip) continue;
+      // cicd-RV49: a dirty worktree, an error or the main checkout already printed for these same tips: not again.
+      if (PR.alreadyNoted(o, tip, baseTip)) continue;
       let wt;
       try {
         wt = PR.holderOf(run, branch);
@@ -1236,7 +1240,13 @@ export function reenterTasks(ids) {
         console.log(`NOTE ${id}: ${e?.message ?? e}; the branch is left as it is.`); // fail closed (HF2-PARK)
         continue;
       }
-      reentryFor(o, q.tasks, branch, wt, !!wt && same(wt, GIT_ROOT), { sync: o.status !== 'review' });
+      const onMain = !!wt && same(wt, GIT_ROOT);
+      reentryFor(o, q.tasks, branch, wt, onMain, { sync: o.status !== 'review' });
+      if (onMain)
+        edit((q2) => {
+          const x = q2.tasks.find((y) => y.id === id);
+          if (x) PR.noteOutcome(x, 'on-main', tip, baseTip);
+        });
     }
   } catch (e) {
     console.log(`NOTE: the re-entry sync failed (${e?.message ?? e}); the branches are left as they are.`);

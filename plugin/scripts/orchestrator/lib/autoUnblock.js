@@ -233,7 +233,7 @@ function parkable(o, { now, heldIds, busy, merging = null, reviewRows = null }) 
   if (B.holdOf(o) || heldIds.has(o.id) || running.has(o.id)) return false;
   // PARK-MERGE-1B: a reviewer of its round that has not answered works on it (the parity autonomyHold.js rule 2 had).
   if (reviewerRunning(o, now, reviewRows)) return false;
-  return (C.idleReview(o, now) || deliveredRunning(o)) && !roundOpen(o, now);
+  return (C.idleReview(o, now) || deliveredRunning(o, now)) && !roundOpen(o, now);
 }
 
 /**
@@ -252,14 +252,19 @@ function reviewerRunning(o, now, rows) {
  * attempt began (delivered or report_received, the track-result.md time, newer than the attempt's start)? The agent
  * hands back on delivery, so the stored state lags and no agent works on it: idle for the park (a stale attempt, the
  * gone mark, is idle already through conflicts.js idleReview). A kept gone mark (the agent showed life) is never idle.
+ * cicd-RV49 (PARK-UNBLOCK-3 review L1): only DELIVERED_GRACE_MS after the delivery, so an agent still winding down
+ * (its hand-back, a last commit) is not parked under its feet.
  */
-function deliveredRunning(o) {
+function deliveredRunning(o, now = Date.now()) {
   const cur = require('./logic/attempt.js').current(o);
   if (cur?.state !== 'running' || cur.gone?.kept) return false;
   const began = msOf(cur.started ?? cur.reserved);
   const delivered = Math.max(...[msOf(o?.delivered), msOf(o?.report_received)].filter(Number.isFinite), -Infinity);
-  return Number.isFinite(began) && delivered > began;
+  return Number.isFinite(began) && delivered > began && now - delivered >= DELIVERED_GRACE_MS;
 }
+
+/** cicd-RV49: how long a delivered task's attempt still marked running is left alone before it counts as idle. */
+const DELIVERED_GRACE_MS = 2 * 60_000;
 
 /**
  * AUTO-UNBLOCK-2: may a review task that waits on the owner be parked so the tasks it blocks get its files? The one

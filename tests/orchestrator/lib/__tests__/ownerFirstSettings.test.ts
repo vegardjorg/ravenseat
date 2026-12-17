@@ -89,11 +89,28 @@ describe('ownerFirst.enabled (default on): the queue-step hold', () => {
     const { dir, tr } = project({});
     const d = ownerFirstDeny(HK.read({ cwd: dir, transcript_path: tr, tool_name: 'Bash', tool_input: fill }));
     expect(d?.rule).toBe('fill');
-    expect(d?.reason).toBe(OP.denyReason(OP.ownerPending(fs.readFileSync(tr as string, 'utf8')), OP.isQueueStep(fill.command)));
+    const base = OP.denyReason(OP.ownerPending(fs.readFileSync(tr as string, 'utf8')), OP.isQueueStep(fill.command));
+    expect(d?.reason).toBe(`${base.slice(0, -FIRST_LINE.length)}Waiting owner message (2026-12-16T10:01:00Z): "Hvorfor?"; answer it in text first, then rerun. ${FIRST_LINE}`);
     expect(d?.reason).toMatch(/^OWNER FIRST/);
     expect(d?.reason).toMatch(/The one next step: write the answer to the owner in plain text, then run the step once\./);
     expect(d?.reason.endsWith(FIRST_LINE)).toBe(true);
     expect(OP.OWNER_FIRST_LINE).toBe(FIRST_LINE);
+  });
+
+  it('OWNERFIRST-NAME-1: the refusal names the waiting message (time, first 80 characters, secrets redacted)', () => {
+    const { dir } = project({}, { transcript: false });
+    const tr = path.join(dir, 'named.jsonl');
+    const secret = 'fake-' + 'a1'.repeat(15);
+    const long = `Stopp køen nå, api_key=${secret} og svar meg først om batchen ` + 'x'.repeat(120);
+    fs.writeFileSync(tr, [said('2026-12-17T01:20:00Z', 'ok'), owner('2026-12-17T01:21:00Z', long)].join('\n') + '\n');
+    const d = ownerFirstDeny(HK.read({ cwd: dir, transcript_path: tr, tool_name: 'Bash', tool_input: fill }));
+    expect(d?.rule).toBe('fill');
+    expect(d?.reason).toMatch(/Waiting owner message \(2026-12-17T01:21:00Z\): "Stopp køen nå, api_key=\[REDACTED:[a-z-]+\]/);
+    expect(d?.reason).toMatch(/\.\.\."; answer it in text first, then rerun\. /);
+    expect(d?.reason).not.toContain(secret);
+    expect(d?.reason.endsWith(FIRST_LINE)).toBe(true);
+    const excerpt = /Waiting owner message \([^)]*\): "([^"]*)\.\.\."/.exec(d?.reason ?? '')?.[1] ?? '';
+    expect(excerpt.length).toBe(80);
   });
 
   it('off in the file, or RAVENSEAT_OWNER_FIRST=off: the step runs', () => {
