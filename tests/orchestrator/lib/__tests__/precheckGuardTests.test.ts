@@ -43,7 +43,7 @@ describe('precheckMode with the guard tests', () => {
     fs.writeFileSync(path.join(cwd, 'package.json'), JSON.stringify({ scripts: SCRIPTS }));
     const ran: string[] = [];
     const K = { root: cwd, gates: { precheck: [{ name: 'lint', command: 'npm run lint' }], raisePaths: RAISE } };
-    // The precheck lines go to console.log; kept quiet here (a plain swap: vi.spyOn moves a file to the E2E pool).
+    // The precheck lines go to console.log; kept quiet here (a plain swap keeps the file in the unit pool).
     const log = console.log;
     console.log = () => {};
     const exit = await precheckMode({
