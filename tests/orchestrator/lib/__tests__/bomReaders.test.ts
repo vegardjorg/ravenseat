@@ -5,7 +5,7 @@
 // Why: Notepad and PowerShell 5.1's Out-File save a leading BOM (EF BB BF), and this repo's own queue.config.json has
 // one. JSON.parse fails on it, so `ravenseat mode lite` crashed, readOwnMode said "no mode", permissionSync refused a
 // BOM settings.local.json and setupMerge saw a false conflict on line 1. One BOM fixture per reader, no process
-// started; the CLI paths (mode, kickstart gates --apply, the queue read, doctor --fix) are in doctorFix.test.ts.
+// started; the CLI paths (mode, kickstart gates --apply, the queue read, doctor --fix) are at the end of the E2E file liteMode.test.ts.
 // =============================================================
 import { afterEach, describe, expect, it } from 'vitest';
 import fs from 'node:fs';
@@ -18,7 +18,7 @@ const PS = require('../../../../plugin/scripts/orchestrator/lib/permissionSync.j
 const SM = require('../../../../plugin/scripts/orchestrator/lib/setupMerge.js');
 /* eslint-enable @typescript-eslint/no-require-imports */
 
-const BOM = '﻿';
+const BOM = String.fromCharCode(0xfeff);
 const dirs: string[] = [];
 const tmp = () => {
   const d = fs.mkdtempSync(path.join(os.tmpdir(), 'ravenseat-bom-'));

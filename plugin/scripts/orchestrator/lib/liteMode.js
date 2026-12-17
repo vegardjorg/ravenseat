@@ -160,7 +160,7 @@ function setModeText(text, value) {
   if (!MODES.includes(value)) throw new Error(`mode must be ${MODES.join(' or ')}`);
   // A leading BOM (Notepad, PowerShell's Out-File) is kept as it was but never parsed: JSON.parse fails on it.
   const raw = text == null ? '' : String(text);
-  const bom = raw.charCodeAt(0) === 0xfeff ? '﻿' : '';
+  const bom = raw.charCodeAt(0) === 0xfeff ? raw.slice(0, 1) : '';
   const body = raw.slice(bom.length);
   return `${bom}${modeTextOf(body.trim() ? body : '{}', value)}`;
 }

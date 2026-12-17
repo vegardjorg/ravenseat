@@ -160,7 +160,7 @@ function gates() {
     die('gates in queue.config.json is not an object (it should be { "quick": [...], "full": [...] }). Fix it by hand. Nothing written.');
   // The file's own form stays: its BOM and its line endings (CRLF on a Windows checkout), and an atomic write.
   const raw = text ?? '';
-  const bom = raw.charCodeAt(0) === 0xfeff ? '﻿' : '';
+  const bom = raw.charCodeAt(0) === 0xfeff ? raw.slice(0, 1) : '';
   const out = `${JSON.stringify({ ...own, gates: { ...own.gates, ...lists } }, null, 2)}\n`;
   FB.writeText(file, `${bom}${/\r\n/.test(raw) ? out.replace(/\n/g, '\r\n') : out}`);
   console.log(`Written to queue.config.json. ${CLI} gates --full runs them now, so you can see whether they pass today.`);

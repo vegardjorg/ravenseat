@@ -25,7 +25,8 @@ const { spawnSync } = require('node:child_process');
 
 // A leading BOM does not count either: an editor (Notepad, PowerShell's Out-File) may add one to a copy, and that gave a
 // false conflict on line 1.
-const lf = (s) => String(s).replace(/^﻿/, '').replace(/\r\n/g, '\n');
+const noBom = (t) => (t.charCodeAt(0) === 0xfeff ? t.slice(1) : t);
+const lf = (s) => noBom(String(s)).replace(/\r\n/g, '\n');
 /** The cap of one `git merge-file` (a hung git must not hold setup --update). */
 const MERGE_TIMEOUT_MS = 60_000;
 
