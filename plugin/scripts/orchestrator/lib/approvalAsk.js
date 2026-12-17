@@ -1022,6 +1022,17 @@ function readingNamesGrant(call, protectedPaths = []) {
   }
 }
 
+/**
+ * SEC-EASE-1 (FR-101): true when the call is an `add --by owner` that grants no protected file and whose files the guard
+ * can read (add --file, a run-time word, a --json that does not parse keep their dialog). Never throws.
+ */
+function addOnly(call, o, protectedPaths = []) {
+  if (String(call?.name ?? '') !== 'add' || o?.rule !== 'override-by-owner') return false;
+  const args = splitSaid((call?.args ?? []).map(String)).args.map(String);
+  if (args.some((x) => ASK_ID.test(x))) return false;
+  return !grantUnreadable('add', args, protectedPaths) && !grantsProtected('add', args, protectedPaths);
+}
+
 /** OWNER-LINE-LLM-1 r3 (M1): true when the call grants a protected file (readable files). */
 function protectedGrant(call, protectedPaths = []) {
   const name = String(call?.name ?? '');
@@ -1516,8 +1527,15 @@ function newerDecides(texts, call) {
   });
 }
 
-/** OWNER-LINE-3: the hidden row approvals.ownerLine: 'ask' (the dialog, as before) or 'strict' (the default, any other value). */
-const lineMode = (value) => (String(value ?? '').trim().toLowerCase() === 'ask' ? 'ask' : 'strict');
+/**
+ * OWNER-LINE-3: the hidden row approvals.ownerLine: 'ask' (the dialog, as before) or 'strict' (any other value).
+ * SEC-EASE-1 (owner 17.12): 'log' (the shipped default in queue.config) is strict, except that an owner line over 30
+ * minutes old gives a note line and the call runs, instead of the owner-line-old deny.
+ */
+const lineMode = (value) => {
+  const v = String(value ?? '').trim().toLowerCase();
+  return v === 'ask' || v === 'log' ? v : 'strict';
+};
 
 /** lineMode of a value or a reader; a reader that throws is the default (strict). */
 function modeOf(value) {
@@ -2195,6 +2213,15 @@ function ownerLineOldDeny(found, now) {
   };
 }
 
+/** SEC-EASE-1 (approvals.ownerLine log): the one note line for an owner call that ran on an owner line over 30 min old. */
+function ownerLineOldNote(call, at, now) {
+  const mins = Math.floor((now - at) / 60000);
+  return (
+    `OWNER LINE (note): ${callShown(call)} ran on the owner's newest chat line, which is ${mins} minutes old (over 30); ` +
+    'tell the owner what ran.'
+  );
+}
+
 /** findingOf's answer for a rewritten line that still has something unread: judge the line as written instead. */
 const UNREAD = Symbol('unread');
 
@@ -2267,7 +2294,8 @@ function findingOf(
       // chat line (autoSaid); the hook takes the line itself and records it with the call (recordAutoSaid, a note).
       const ownerCall = OWNER_ANSWER_COMMANDS.has(String(call.name ?? ''));
       const hasSaid = (call.args ?? []).some((x) => String(x).startsWith(OWNER_SAID_FLAG));
-      const autoSaid = ownerCall && !hasSaid && o.rule === 'override-by-owner';
+      // SEC-EASE-1: decide --apply-recommended with one literal --ids list and no --by is read the same way (FR-136).
+      const autoSaid = ownerCall && !hasSaid && (o.rule === 'override-by-owner' || recommendedOwnerCall(call, o));
       const mayPass = ownerCall && (hasSaid || autoSaid);
       const newest = mayPass ? ownerLineFrom(ownerLine, memo) : null;
       const said = (text) => (autoSaid ? { ...call, args: [...(call.args ?? []), OWNER_SAID_FLAG, text] } : call);
@@ -2283,8 +2311,19 @@ function findingOf(
       const isGrant = protectedGrant(call, protectedPaths) || qFiles.length > 0 || mixed;
       // LOCK-GUARD-1 (owner 17.12 freshness rule): an owner call whose newest owner line is over 30 min old is denied
       // (an old "ok" never approves a later step). A protected-file grant keeps its dialog; a line with no time passes on.
-      if (mayPass && newest && lineIsOld(newest, now) && !isGrant) {
+      // SEC-EASE-1 (approvals.ownerLine log): the old line is a warning line and the call runs; strict keeps the deny.
+      const logMode = modeOf(ownerLineMode) === 'log';
+      if (mayPass && newest && lineIsOld(newest, now) && !isGrant && !logMode) {
         oldCalls.push({ call, at: newest.at });
+        continue;
+      }
+      if (mayPass && newest && lineIsOld(newest, now) && !isGrant && logMode && !isBulk && !trustCall(call)) {
+        passed += 1;
+        passedCalls.push({ key: variantKey(call), t: JSON.stringify(c.t), ck: callKey(call) });
+        if (!covering) lineOnlyPassed = true;
+        if (hasSaid) unverifiedSaidRecord(ownerRecord, call);
+        else autoSaidRecord(ownerRecord, call, newest);
+        ownerLineNote(ownerLineOldNote(call, newest.at, now));
         continue;
       }
       const asLine = (e) => ({ text: e.text, key: e.key, ...(e.asked ? { asked: e.asked } : {}), loose: { asked: e.looseAsked ?? null } });
@@ -2372,7 +2411,7 @@ function findingOf(
       // all, every protected-file grant (isGrant) and every bulk decide (isBulk, r4 security M1: also a digest-bound
       // --apply whose ids the line does not name) keep the one dialog, and so does an ask-<n>.
       // r6 (item 3): a trust-setting call (trustCall) keeps the dialog too.
-      if (mayPass && modeOf(ownerLineMode) === 'strict' && line && !isGrant && !isBulk && !trustCall(call) && lineOwnerCall(cur, o, protectedPaths, grantDialog)) {
+      if (mayPass && modeOf(ownerLineMode) !== 'ask' && line && !isGrant && !isBulk && !trustCall(call) && lineOwnerCall(cur, o, protectedPaths, grantDialog)) {
         const why = !matches && !quotedReal ? 'stale' : !named ? (readingOf(call) != null ? 'readingshort' : 'unnamed') : 'spent';
         // r4 (security M3): an --owner-said that is none of the owner's lines is recorded as unverified.
         if (why === 'stale' && hasSaid) unverifiedSaidRecord(ownerRecord, call);
@@ -2385,6 +2424,11 @@ function findingOf(
           continue;
         }
       }
+      // SEC-EASE-1 (FR-101, owner 17.12): an add --by owner only writes a queue row (it starts nothing; approval comes
+      // later), so where it would ask (no owner line at all, an id the guard cannot read) it runs instead. An add that
+      // grants a protected file, or whose files are read at run time or cannot be read, keeps its dialog; so does a
+      // mixed line. approvals.ownerLine ask brings the dialog back.
+      if (addOnly(call, o, protectedPaths) && !mixed && modeOf(ownerLineMode) !== 'ask') continue;
       // r6 (item 3): a trust-setting call on a line that does not name it asks even where no allow rule covers it.
       if (!covering && !(trustCall(call) && line)) continue;
       // GRANT-DIALOG-OPT-1: asking only because the call grants a protected file: one line names the setting.
