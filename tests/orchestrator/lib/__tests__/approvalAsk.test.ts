@@ -2516,6 +2516,51 @@ describe('AUD-B3-5: owner lines that answer the way the owner writes them', () =
       });
     });
 
+    // Design A (r3), each case red without its fix.
+    describe('design A: own-words label, markdown, pick end, whole quoted pick', () => {
+      const L = 'as recommend';
+      const said = (cmd: string) => `${R} ${cmd} --by owner --owner-said "${L}"`;
+
+      it('1: a label inside a double-quoted span is shown material, never a recommendation', () => {
+        withDir((dir) => {
+          transcript(dir, [assistant('X-1: the export. I recommend park. The old note said "Recommend: approve".'), owner(L, 'u-1')]);
+          expect(AA.overrideFinding(said('approve X-1'), wired(dir))?.decision).toBe('deny');
+          expect(AA.overrideFinding(said('park X-1'), wired(dir))).toBeNull();
+        });
+      });
+
+      it('2: markdown bold and italic around the label are skipped', () => {
+        withDir((dir) => {
+          transcript(dir, [assistant('**X-1**: the export. **Recommend:** park'), owner(L, 'u-1')]);
+          expect(AA.overrideFinding(said('approve X-1'), wired(dir))?.decision).toBe('deny');
+          expect(AA.overrideFinding(said('park X-1'), wired(dir))).toBeNull();
+          transcript(dir, [assistant('X-1: the export. _Recommend_: *yes*'), owner(L, 'u-2')]);
+          expect(AA.overrideFinding(said('resolve X-1 --answer no'), wired(dir))?.decision).toBe('deny');
+          expect(AA.overrideFinding(said('resolve X-1 --answer yes'), wired(dir))).toBeNull();
+        });
+      });
+
+      it('3: the pick runs to the sentence end or because, never past it or past a turning word', () => {
+        withDir((dir) => {
+          transcript(dir, [assistant('X-1: release? Recommend: ship later, because the gate is red.'), owner(L, 'u-1')]);
+          expect(AA.overrideFinding(said('resolve X-1 --answer "ship later"'), wired(dir))).toBeNull();
+          transcript(dir, [assistant('X-1: the export. Recommend: park. Approve it next week.'), owner(L, 'u-2')]);
+          expect(AA.overrideFinding(said('approve X-1'), wired(dir))?.decision).toBe('deny');
+          transcript(dir, [assistant('X-1: the export. Recommend: park, not approve'), owner(L, 'u-3')]);
+          expect(AA.overrideFinding(said('approve X-1'), wired(dir))?.decision).toBe('deny');
+          expect(AA.overrideFinding(said('park X-1'), wired(dir))).toBeNull();
+        });
+      });
+
+      it('4: a multi-word quoted pick passes only the whole answer, never a subset of its words', () => {
+        withDir((dir) => {
+          transcript(dir, [assistant('X-1: when? Recommend: "ship later", because the gate is red.'), owner(L, 'u-1')]);
+          expect(AA.overrideFinding(said('resolve X-1 --answer later'), wired(dir))?.decision).toBe('deny');
+          expect(AA.overrideFinding(said('resolve X-1 --answer " Ship Later "'), wired(dir))).toBeNull();
+        });
+      });
+    });
+
     it('fails closed: no recommendation in the text, words that match no item, or a quoted id', () => {
       withDir((dir) => {
         const L = 'Push chat window, as recommend';
@@ -2659,6 +2704,13 @@ describe('OWNER-YES-1: approvals.assent loose and rigid', () => {
     expect(verdict('wait with T-1, T-2 and T-3', 'T-2')).toBe('deny');
     expect(verdict('T-1 can wait, approve T-2', 'T-1')).toBe('deny');
     expect(verdict('T-1 can wait, approve T-2', 'T-2')).toBe('pass');
+    // PL-FINDING-194 (1): the look-ahead runs to the next stop mark or id, not three words.
+    expect(verdict('approve T-1 but not yet T-2', 'T-1')).toBe('pass');
+    expect(verdict('approve T-1 but not yet T-2', 'T-2')).toBe('deny');
+    // PL-FINDING-194 (2): a comma alone does not join ids when the list runs on into words.
+    expect(verdict('skip T-2, T-1 is fine', 'T-1')).toBe('pass');
+    expect(verdict('skip T-2, T-1 is fine', 'T-2')).toBe('deny');
+    expect(verdict('skip T-2, and T-1 too', 'T-1')).toBe('deny');
   });
 
   it('the short forms pass: yes to both, yes all, ok to both, as recommended, som anbefalt på begge', () => {
@@ -2713,7 +2765,8 @@ describe('OWNER-YES-1: approvals.assent loose and rigid', () => {
       // or a deny), loose reads it as rigid does, and the yes is not spent on it.
       for (const line of [`${R} push T-1 T-2 --by owner --owner-said "yes to both"`, 'git push origin main']) {
         const got = AA.overrideFinding(line, wired(dir));
-        expect(got === null || got.decision === 'deny', line).toBe(true);
+        // PL-FINDING-194 (3): the stated outcome: no finding here, the push guard owns the push (its own dialog).
+        expect(got, line).toBeNull();
         expect(got, line).toEqual(AA.overrideFinding(line, wired(dir, 'rigid')));
       }
       const spent = join(dir, 'data', 'owner-said-spent');
