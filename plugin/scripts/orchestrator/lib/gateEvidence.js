@@ -423,6 +423,9 @@ function lockWaitMs(config) {
 }
 /** How often append looks at the lock again while it waits. */
 const LOCK_POLL_MS = 200;
+/** FLAKE-FR-1: how often a recording run's write waits for the lock in all (recordWindow), and each retry's wait. */
+const WRITE_TRIES = 3;
+const WRITE_RETRY_WAIT_MS = 30_000;
 /** A waiter goes on without the lock (fail open, as the gate queue) after this many rounds of only file errors. */
 const LOCK_FAILED_ROUNDS = 3;
 const pauseSync = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Math.max(1, ms));
@@ -1271,29 +1274,31 @@ function writeNotes(file, notes) {
  * recordRun with a window (EVIDENCE-LOCK-1): the lock only for the compare and the write, then the window closes.
  * Review r2 F-H2: the window's watch beats (and answers writers) until this run's own check under the lock is done.
  */
-function recordWindow({ file, win, entry: e, tamperReason, waitMs, pollMs, env, onWait, ackWaitMs, tableSync }) {
+function recordWindow({ file, win, entry: e, tamperReason, waitMs, pollMs, env, onWait, ackWaitMs, tableSync, writeTries = WRITE_TRIES }) {
   let r;
   judgeBeforeLock(file, win, tableSync);
   try {
-    r = withStoreLock(
-      file,
-      () => {
-        win.watch?.drain();
-        const t = windowTamper(file, win, { tableSync });
-        win.watch?.stop();
-        const warn = t.warning ? { warning: t.warning } : {};
-        if (t.unverified) {
-          closeWindow(win);
-          return { pending: null, result: { recorded: false, tampered: false, unverified: true, reason: `${t.unverified}; no evidence recorded, run the gate again`, ...warn } };
-        }
-        const reason = [t.reason, tamperReason].filter(Boolean).join('; ');
-        const pending = writeLocked(file, reason ? { ...e, ok: false, tampered: true, tamper_reason: reason } : e, { except: win.id });
+    // FLAKE-FR-1 (FR-111/FR-113): a write whose wait for the lock ended does not drop the run at once: the window stays
+    // open and the write waits again (each retry at most WRITE_RETRY_WAIT_MS, inside receive's GATE_CHILD_MARGIN_SEC).
+    const write = () => {
+      win.watch?.drain();
+      const t = windowTamper(file, win, { tableSync });
+      win.watch?.stop();
+      const warn = t.warning ? { warning: t.warning } : {};
+      if (t.unverified) {
         closeWindow(win);
-        const plain = !tamperReason && t.reason === 'the evidence store changed during the run';
-        return { pending, result: reason ? { recorded: true, tampered: true, ...(plain ? {} : { reason }), ...warn } : { recorded: true, tampered: false, ...warn } };
-      },
-      { waitMs, pollMs, env, onWait },
-    );
+        return { pending: null, result: { recorded: false, tampered: false, unverified: true, reason: `${t.unverified}; no evidence recorded, run the gate again`, ...warn } };
+      }
+      const reason = [t.reason, tamperReason].filter(Boolean).join('; ');
+      const pending = writeLocked(file, reason ? { ...e, ok: false, tampered: true, tamper_reason: reason } : e, { except: win.id });
+      closeWindow(win);
+      const plain = !tamperReason && t.reason === 'the evidence store changed during the run';
+      return { pending, result: reason ? { recorded: true, tampered: true, ...(plain ? {} : { reason }), ...warn } : { recorded: true, tampered: false, ...warn } };
+    };
+    for (let i = 1; i <= Math.max(1, writeTries); i++) {
+      r = withStoreLock(file, write, { waitMs: i === 1 ? waitMs : Math.min(waitMs, WRITE_RETRY_WAIT_MS), pollMs, env, onWait });
+      if (r.ran) break;
+    }
   } finally {
     closeWindow(win);
   }
@@ -1313,14 +1318,15 @@ function recordWindow({ file, win, entry: e, tamperReason, waitMs, pollMs, env, 
  * entry, run again; review r2 F-H1) and `warning` (another window's tamper note) as windowTamper says; `tableSync`
  * replaces the OS query (tests only).
  * @param {{ file: string, before: string|null|object, entry: object|null, tamperReason?: string|null, waitMs?: number,
- *   pollMs?: number, env?: object, onWait?: Function, ackWaitMs?: number, tableSync?: Function|null }} r
+ *   pollMs?: number, env?: object, onWait?: Function, ackWaitMs?: number, tableSync?: Function|null, writeTries?: number }} r
+ * `writeTries` (FLAKE-FR-1, a window only): how often the write waits for the lock before the run records nothing.
  * @returns {{ recorded: boolean, tampered: boolean, reason?: string, gaveUp?: boolean, unverified?: boolean, warning?: string }}
  */
-function recordRun({ file, before, entry: e, tamperReason = null, waitMs = LOCK_WAIT_MS, pollMs = LOCK_POLL_MS, env = process.env, onWait = defaultOnWait, ackWaitMs = ACK_WAIT_MS, tableSync = null }) {
+function recordRun({ file, before, entry: e, tamperReason = null, waitMs = LOCK_WAIT_MS, pollMs = LOCK_POLL_MS, env = process.env, onWait = defaultOnWait, ackWaitMs = ACK_WAIT_MS, tableSync = null, writeTries = WRITE_TRIES }) {
   try {
     if (before?.kind === 'window' && !e) closeWindow(before);
     if (!file || !e) return { recorded: false, tampered: false };
-    if (before?.kind === 'window') return recordWindow({ file, win: before, entry: e, tamperReason, waitMs, pollMs, env, onWait, ackWaitMs, tableSync });
+    if (before?.kind === 'window') return recordWindow({ file, win: before, entry: e, tamperReason, waitMs, pollMs, env, onWait, ackWaitMs, tableSync, writeTries });
     const storeChanged = readStoreText(file) !== before;
     // The caller holds the evidence lock (gates.mjs), so the appends here never wait for it (withStoreLock).
     if (!storeChanged && !tamperReason) return { recorded: append(file, e, { lockHeld: true }), tampered: false };

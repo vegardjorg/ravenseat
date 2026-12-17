@@ -13,6 +13,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import * as GE from '../../../../plugin/scripts/orchestrator/lib/gateEvidence';
+import * as GQ from '../../../../plugin/scripts/orchestrator/lib/gateQueue';
 
 const dirs: string[] = [];
 const tempDir = () => {
@@ -108,5 +109,40 @@ describe('FR-111/FR-113: a green run whose entry the plain read missed is read a
       },
     });
     expect(got).toBe(entry);
+  });
+});
+
+describe('FR-111/FR-113: a green run whose evidence write lost the lock wait waits again and is recorded (gateEvidence recordRun)', () => {
+  it('acceptance: the first write gives up while another receive holds the lock; the retry records the green entry', () => {
+    const file = GE.storeFile(tempDir());
+    const o = GE.openWindow(file, { env: {}, prune: false });
+    expect(o.opened).toBe(true);
+    // Another receive holds the evidence lock: a slot of a live process that is not this one (the parent).
+    const held = GQ.tryAcquire({ root: GE.lockRoot(file), slots: 1, who: { kind: 'test-holder' }, pid: process.ppid });
+    expect(held.ok).toBe(true);
+    let waits = 0;
+    // onWait is told once per wait for the lock: the holder lets go when the second wait starts (the retry).
+    const onWait = () => {
+      if (++waits === 2) GQ.release(held.slot);
+    };
+    const r = GE.recordRun({ file, before: o.window, entry: green(), env: {}, waitMs: 400, pollMs: 50, onWait, ackWaitMs: 1_000, tableSync: () => [] });
+    expect(waits).toBe(2);
+    expect(r).toMatchObject({ recorded: true, tampered: false });
+    expect(findIn(file)()).toMatchObject({ ok: true, sha: SHA });
+  });
+
+  it('a lock that stays held: every try gives up, nothing is recorded and the lock is not taken over', () => {
+    const file = GE.storeFile(tempDir());
+    const o = GE.openWindow(file, { env: {}, prune: false });
+    const held = GQ.tryAcquire({ root: GE.lockRoot(file), slots: 1, who: { kind: 'test-holder' }, pid: process.ppid });
+    let waits = 0;
+    try {
+      const r = GE.recordRun({ file, before: o.window, entry: green(), env: {}, waitMs: 200, pollMs: 50, onWait: () => waits++, writeTries: 2, tableSync: () => [] });
+      expect(r).toMatchObject({ recorded: false, gaveUp: true });
+      expect(waits).toBe(2);
+      expect(findIn(file)()).toBeNull();
+    } finally {
+      GQ.release(held.slot);
+    }
   });
 });
