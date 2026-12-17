@@ -1112,7 +1112,7 @@ if (!AS_LIBRARY) {
       // The decision (GT-M1: decideShell above, the same function the tests call); the answer and its row below.
       const r = withFolded(decideShell(p, { k }), denies);
       // The heavy-run line of context (lib/heavyCommand.js), sent with whatever is answered.
-      const heavyNote = r.note ?? null;
+      const heavyNote = [r.note, fold?.ownerFirstNote?.(p)].filter(Boolean).join('\n') || null;
       // HOLE-1: what the answer says when the time budget ran out (budgetOut): the checks after that step were cut off,
       // so "nothing found" is not known.
       const budgetText = () =>
