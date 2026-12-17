@@ -661,7 +661,8 @@ export const UNREADABLE_STALE_MS = 30_000;
  * the receive goes on unclaimed, as before.
  * @returns {'claimed'|'unclaimed'}
  */
-export function claimFile(file, body, { alive, onClaimed = () => {}, onLive = () => false, read = (f) => fs.readFileSync(f, 'utf8'), wait = sleepSync, tries = CLAIM_TRIES, age = (f) => Date.now() - fs.statSync(f).mtimeMs, lockAge = (f) => Date.now() - fs.statSync(f).mtimeMs } = {}) {
+export function claimFile(file, body, { alive, onClaimed = () => {}, onLive = () => false, read = (f) => fs.readFileSync(f, 'utf8'), wait = sleepSync, tries = CLAIM_TRIES, age = (f) => Date.now() - fs.statSync(f).mtimeMs, lockAge = (f) => Date.now() - fs.statSync(f).mtimeMs, lockWrite = (f, text) => fs.writeFileSync(f, text, { flag: 'wx' }) } = {}) {
+  const takeover = { age, lockAge, lockWrite };
   for (let i = 0; i < tries; i++) {
     try {
       fs.writeFileSync(file, body, { flag: 'wx' });
@@ -692,7 +693,7 @@ export function claimFile(file, body, { alive, onClaimed = () => {}, onLive = ()
         old = false; // error-ignored: gone or unreadable stat; the next try decides
       }
       if (old) {
-        if (takeOverIfSame(file, raw, read, lockAge) === 'busy' && i < tries - 1) wait(25 * (i + 1));
+        if (takeOverIfSame(file, raw, read, takeover) === 'busy' && i < tries - 1) wait(25 * (i + 1));
         continue;
       }
       if (i < tries - 1) wait(25 * (i + 1));
@@ -701,7 +702,7 @@ export function claimFile(file, body, { alive, onClaimed = () => {}, onLive = ()
     // onLive true: the holder is gone now (its stale run was stopped), so its claim is taken over below.
     if (held.pid !== process.pid && alive(held) && !onLive(held)) continue;
     // A dead holder: take the claim over, but only while the file is still the one read (another taker may have won).
-    if (takeOverIfSame(file, raw, read, lockAge) === 'busy' && i < tries - 1) wait(25 * (i + 1));
+    if (takeOverIfSame(file, raw, read, takeover) === 'busy' && i < tries - 1) wait(25 * (i + 1));
   }
   return 'unclaimed';
 }
@@ -718,13 +719,15 @@ export const TAKEOVER_LOCK_STALE_MS = 30_000;
  * claim itself is never moved, so a live claim is never hidden and never needs putting back. Only a taker deletes a
  * claim of another pid, and a new claim is only written with an exclusive write while no claim exists, so the claim
  * cannot change between that read and the delete. A lock older than TAKEOVER_LOCK_STALE_MS (a taker killed inside it)
- * is removed, and the next try takes it.
+ * is removed, and the next try takes it. A claim that could not be read at all (`raw` null, autonomi-RV6) and still
+ * cannot be read under the lock is removed when `age(file)` is still over UNREADABLE_STALE_MS, so it never turns the
+ * one-receive rule off for good.
  * @returns {'done'|'busy'} busy: another taker holds the lock, so the caller waits before its next try. Never throws.
  */
-function takeOverIfSame(file, raw, read, lockAge = (f) => Date.now() - fs.statSync(f).mtimeMs) {
+function takeOverIfSame(file, raw, read, { age, lockAge, lockWrite }) {
   const lock = `${file}.takeover`;
   try {
-    fs.writeFileSync(lock, JSON.stringify({ pid: process.pid, at: new Date().toISOString() }), { flag: 'wx' });
+    lockWrite(lock, JSON.stringify({ pid: process.pid, at: new Date().toISOString() }));
   } catch (e) {
     if (e?.code !== 'EEXIST') return 'done'; // error-ignored: no lock can be written, so nothing is deleted; the next try decides
     try {
@@ -736,12 +739,16 @@ function takeOverIfSame(file, raw, read, lockAge = (f) => Date.now() - fs.statSy
   }
   try {
     let now = null;
+    let unreadable = false;
     try {
       now = read(file);
-    } catch {
-      now = null; // error-ignored: gone or unreadable now, so it is not the one read and stays
+    } catch (e) {
+      now = null; // error-ignored: gone (ENOENT, nothing to remove) or unreadable now (judged below)
+      unreadable = e?.code !== 'ENOENT';
     }
     if (now !== null && now === raw) fs.rmSync(file, { force: true });
+    // autonomi-RV6 kept: unreadable when read and still unreadable and old under the lock: a dead creator's leftover.
+    else if (raw === null && unreadable && age(file) > UNREADABLE_STALE_MS) fs.rmSync(file, { force: true });
   } catch {
     // error-ignored: the claim could not be removed; the next exclusive write decides
   } finally {
