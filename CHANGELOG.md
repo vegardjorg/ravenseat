@@ -17,6 +17,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - The handover after a compaction is a short block (at most 1,500 characters) with the owner's rules and notes from handover.json, its age, a warning when it is older than the last merge or owner decision, and the last round read from the queue; `ravenseat handover rule|note|drop|show|migrate` edit it.
 - The owner's prompt hook skips the decide-list build while the queue is unchanged and reads queue.json once, so each owner message starts faster.
 - A short owner yes ("yes", "as recommended", "yes to both", "as recommended on 2 questions") now approves the ids the orchestrator's last question named and stays usable for 30 minutes; protected-file grants, bulk decides and pushes still ask (`approvals.assent`, loose by default; rigid restores the old reading).
+- The push guard answers a plain git status, diff or log about twice as fast; it asks git for the branch only when a rule needs it, with the same decision for every command.
 
 ### Added
 - The advanced setting `approvals.protectedGrantDialog` (on by default) lets a protected-file grant pass on your quoted chat yes when off, and the dialog it keeps when on now names that setting.
