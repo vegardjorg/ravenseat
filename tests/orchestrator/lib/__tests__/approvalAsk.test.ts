@@ -2347,3 +2347,181 @@ describe('AUD-B3-2: outbound first, and every --add-files word', () => {
     expect(AA.editGrantsProtected(['Q-1', '--add-files', 'src/safe.ts', 'docs/b.md', '--by', 'owner'])).toBe(false);
   });
 });
+
+// OWNER-YES-1 (owner 17.12, FR-116/FR-118): the hidden row approvals.assent. loose (the setting's default, passed by the
+// push guard): a short owner yes approves the ids the question part of the main session's last text named, and an owner
+// line stays usable 30 min for its ids while newer owner messages decide nothing about them. rigid (and a missing
+// option): HF-FLOW-C as before (tests/orchestrator/lib/__tests__/ownerAssent.test.ts, unchanged).
+describe('OWNER-YES-1: approvals.assent loose and rigid', () => {
+  const R = 'raven' + 'seat';
+  const row = (o: object) => JSON.stringify(o);
+  const ago = (min: number) => new Date(Date.now() - min * 60_000).toISOString();
+  const owner = (text: string, uuid: string, min: number) =>
+    row({ type: 'user', uuid, timestamp: ago(min), origin: { kind: 'human' }, message: { role: 'user', content: text } });
+  const assistant = (text: string, id: string, min: number) =>
+    row({ type: 'assistant', timestamp: ago(min), message: { id, content: [{ type: 'text', text }] } });
+  const toolResult = (min: number) => row({ type: 'user', timestamp: ago(min), message: { content: [{ type: 'tool_result', tool_use_id: 'tu-1', content: 'ok' }] } });
+  const withDir = (fn: (dir: string) => void) => {
+    const dir = mkdtempSync(join(tmpdir(), 'owner-yes-1-'));
+    try {
+      fn(dir);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  };
+  const wired = (dir: string, assent: unknown = 'loose') => ({
+    ask: false,
+    queueWork: true,
+    boardPort: 2000,
+    ownerAssent: assent,
+    ...AA.ownerAnswerOptions(join(dir, 'session.jsonl'), () => join(dir, 'data')),
+  });
+  const transcript = (dir: string, rows: string[]) => writeFileSync(join(dir, 'session.jsonl'), `${rows.join('\n')}\n`);
+  const approve = (ids: string, said: string) => `${R} approve ${ids} --by owner --owner-said "${said}"`;
+  // The 17.12 message (FR-116): context paragraphs name other ids; the question part names exactly two.
+  const ASKED = [
+    'All three things waiting on you are small. My recommendations:',
+    '1. **ARCHIVE-GATE-1:** approve it, proposed by the ARCHIVE-RUN-1 track.\n2. **REENTRY-WIRE-TEST-1:** approve it, it closes the KS-S32 gap.\n3. **Q-RECEIVE-STOP-1:** resolve it on 18.12.',
+    'Meanwhile, PLANREVIEW-GRANT-1 and PARK-DEP-CHECK-1 are in review.',
+    'Should I approve ARCHIVE-GATE-1 and REENTRY-WIRE-TEST-1? A short "yes" covers both.',
+  ].join('\n\n');
+  const YES = 'As recommend on 2 questions';
+
+  it('criterion 1: "As recommend on 2 questions" right after a question naming two ids passes both approve calls once', () => {
+    withDir((dir) => {
+      transcript(dir, [assistant(ASKED, 'm-1', 3), owner(YES, 'u-1', 2)]);
+      expect(AA.overrideFinding(approve('ARCHIVE-GATE-1', YES), wired(dir))).toBeNull();
+      expect(AA.overrideFinding(approve('REENTRY-WIRE-TEST-1', YES), wired(dir))).toBeNull();
+      // One call per command and id set: the same call again is spent.
+      expect(AA.overrideFinding(approve('ARCHIVE-GATE-1', YES), wired(dir))).toMatchObject({ decision: 'deny', rule: 'owner-line-stale' });
+      // Both in one call passes too (its own id set).
+      expect(AA.overrideFinding(approve('ARCHIVE-GATE-1 REENTRY-WIRE-TEST-1', YES), wired(dir))).toBeNull();
+    });
+  });
+
+  it('the real 17.12 shape: a mid-turn queued yes, after a notification and tool results, answers the question before it', () => {
+    withDir((dir) => {
+      const note = row({ type: 'user', timestamp: ago(2.8), message: { content: '<task-notification>done</task-notification>' } });
+      const later = assistant('Merged PLANREVIEW-GRANT-1. Approve PARK-DEP-CHECK-1?', 'm-2', 1);
+      const queued = row({
+        type: 'attachment',
+        uuid: 'u-q',
+        timestamp: ago(1.5),
+        attachment: { type: 'queued_command', humanTurn: true, origin: { kind: 'human' }, prompt: [{ type: 'text', text: YES }], timestamp: ago(1.5) },
+      });
+      // The later question was written after the owner typed (enqueue time): the yes cannot answer it.
+      transcript(dir, [assistant(ASKED, 'm-1', 3), note, toolResult(2.5), later, queued]);
+      expect(AA.overrideFinding(approve('ARCHIVE-GATE-1', YES), wired(dir))).toBeNull();
+      expect(AA.overrideFinding(approve('PARK-DEP-CHECK-1', YES), wired(dir))?.decision).toBe('deny');
+    });
+  });
+
+  it('criterion 3: never an id the last question did not name: a third id or a context-only id is denied', () => {
+    withDir((dir) => {
+      transcript(dir, [assistant(ASKED, 'm-1', 3), owner(YES, 'u-1', 2)]);
+      for (const id of ['Q-RECEIVE-STOP-1', 'ARCHIVE-RUN-1', 'PLANREVIEW-GRANT-1', 'T-99'])
+        expect(AA.overrideFinding(approve(id, YES), wired(dir))?.decision, id).toBe('deny');
+      expect(AA.overrideFinding(approve('ARCHIVE-GATE-1 T-99', YES), wired(dir))?.decision).toBe('deny');
+      // An id named only in a context line above the question is not asked.
+      transcript(dir, [assistant('T-7 is merged.\n\nApprove T-8?', 'm-2', 3), owner('yes', 'u-2', 2)]);
+      expect(AA.overrideFinding(approve('T-7', 'yes'), wired(dir))?.decision).toBe('deny');
+      expect(AA.overrideFinding(approve('T-8', 'yes'), wired(dir))).toBeNull();
+    });
+  });
+
+  it('a count that differs from the asked ids, another verb, or more words than an assent pass nothing', () => {
+    withDir((dir) => {
+      transcript(dir, [assistant(ASKED, 'm-1', 3), owner('As recommend on 3 questions', 'u-1', 2)]);
+      expect(AA.overrideFinding(approve('ARCHIVE-GATE-1', 'As recommend on 3 questions'), wired(dir))?.decision).toBe('deny');
+      transcript(dir, [assistant('What about T-1 and T-2?', 'm-2', 3), owner('ok to both', 'u-2', 2)]);
+      expect(AA.overrideFinding(`${R} park T-1 --by owner --owner-said "ok to both"`, wired(dir))?.decision).toBe('deny');
+      const said = 'yes but wait with X-1';
+      transcript(dir, [assistant('Approve X-1 and Y-1?', 'm-3', 3), owner(said, 'u-3', 2)]);
+      expect(AA.overrideFinding(approve('X-1', said), wired(dir))?.decision).toBe('deny');
+      expect(AA.overrideFinding(approve('Y-1', said), wired(dir))?.decision).toBe('deny');
+    });
+  });
+
+  it('the short forms pass: yes to both, yes all, ok to both, as recommended, som anbefalt på begge', () => {
+    const forms = ['yes to both', 'Yes, all.', 'ok to both', 'as recommended', 'Som anbefalt på begge'];
+    forms.forEach((said, n) =>
+      withDir((dir) => {
+        transcript(dir, [assistant('Approve T-1 and T-2?', 'm-1', 3), owner(said, `u-${n}`, 2)]);
+        expect(AA.overrideFinding(approve('T-2', said), wired(dir)), said).toBeNull();
+      }),
+    );
+    expect(AA.looseAssentOf('As recommend on 2 questions')).toEqual({ count: 2, verb: null });
+    expect(AA.looseAssentOf('approve both')).toEqual({ count: 2, verb: 'approve' });
+    expect(AA.looseAssentOf('yes but wait')).toBeNull();
+    expect(AA.looseAssentOf('As recommend archive run tasks')).toBeNull();
+    expect(AA.questionPart('A-1 done.\n\nApprove B-1?\n\nAnd C-1?')).toBe('Approve B-1?\n\nAnd C-1?');
+  });
+
+  it('an older line stays usable 30 min while a newer owner question decides nothing; spent stays spent', () => {
+    withDir((dir) => {
+      const follow = owner('What does the archive gate change for the board?', 'u-2', 4);
+      transcript(dir, [assistant(ASKED, 'm-1', 10), owner(YES, 'u-1', 9), assistant('Approving both now.', 'm-2', 8), follow]);
+      expect(AA.overrideFinding(approve('ARCHIVE-GATE-1', YES), wired(dir))).toBeNull();
+      expect(AA.overrideFinding(approve('ARCHIVE-GATE-1', YES), wired(dir))).toMatchObject({ decision: 'deny', rule: 'owner-line-stale' });
+      // rigid: the follow-up made the line stale, as before.
+      expect(AA.overrideFinding(approve('REENTRY-WIRE-TEST-1', YES), wired(dir, 'rigid'))?.decision).toBe('deny');
+      expect(AA.overrideFinding(approve('REENTRY-WIRE-TEST-1', YES), wired(dir))).toBeNull();
+    });
+    for (const [newer, why] of [
+      ['no, wait with that', 'a decision word'],
+      ['What about ARCHIVE-GATE-1 first?', 'it names the id'],
+    ])
+      withDir((dir) => {
+        transcript(dir, [assistant(ASKED, 'm-1', 10), owner(YES, 'u-1', 9), owner(newer, 'u-2', 4)]);
+        expect(AA.overrideFinding(approve('ARCHIVE-GATE-1', YES), wired(dir))?.decision, why).toBe('deny');
+      });
+    withDir((dir) => {
+      transcript(dir, [assistant(ASKED, 'm-1', 40), owner(YES, 'u-1', 31), owner('How is the queue?', 'u-2', 4)]);
+      expect(AA.overrideFinding(approve('ARCHIVE-GATE-1', YES), wired(dir))?.decision).toBe('deny');
+    });
+  });
+
+  it('criterion 3: a loose assent never passes a protected-file grant, a bulk decide or a push', () => {
+    withDir((dir) => {
+      transcript(dir, [assistant('Grant CLAUDE.md to T-12 and approve T-13?', 'm-1', 3), owner('yes to both', 'u-1', 2)]);
+      expect(AA.overrideFinding(`${R} edit T-12 --add-files CLAUDE.md --by owner --owner-said "yes to both"`, wired(dir))?.decision).toBe('ask');
+      transcript(dir, [assistant('Apply the recommendations for Q-1 and Q-2?', 'm-2', 3), owner('yes to both', 'u-2', 2)]);
+      // A bulk decide keeps its dialog; one with listed ids is no pass either (its question named no decide).
+      expect(AA.overrideFinding(`${R} decide --apply-recommended --ids all --by owner --owner-said "yes to both"`, wired(dir))?.decision).toBe('ask');
+      expect(AA.overrideFinding(`${R} decide --apply-recommended --ids Q-1,Q-2 --by owner --owner-said "yes to both"`, wired(dir))?.decision).toBe('deny');
+      transcript(dir, [assistant('Push main with T-1 and T-2?', 'm-3', 3), owner('yes to both', 'u-3', 2)]);
+      // A push is no owner-answer command: the push guard decides it, and the loose reading changes nothing here.
+      for (const line of [`${R} push T-1 T-2 --by owner --owner-said "yes to both"`, 'git push origin main'])
+        expect(AA.overrideFinding(line, wired(dir)), line).toEqual(AA.overrideFinding(line, wired(dir, 'rigid')));
+    });
+  });
+
+  it('criterion 2: rigid and a missing option keep HF-FLOW-C exactly', () => {
+    expect(AA.assentMode(undefined)).toBe('rigid');
+    expect(AA.assentMode('RIGID')).toBe('rigid');
+    expect(AA.assentMode('something')).toBe('rigid');
+    expect(AA.assentMode(() => ' Loose ')).toBe('loose');
+    expect(
+      AA.assentMode(() => {
+        throw new Error('x');
+      }),
+    ).toBe('rigid');
+    withDir((dir) => {
+      transcript(dir, [assistant(ASKED, 'm-1', 3), owner(YES, 'u-1', 2)]);
+      expect(AA.overrideFinding(approve('ARCHIVE-GATE-1', YES), wired(dir, 'rigid'))?.decision).toBe('deny');
+      const missing = Object.fromEntries(Object.entries(wired(dir)).filter(([k]) => k !== 'ownerAssent'));
+      expect(AA.overrideFinding(approve('ARCHIVE-GATE-1', YES), missing)?.decision).toBe('deny');
+      // A line that names the id passes in both modes, as today.
+      transcript(dir, [owner('approve T-5', 'u-2', 2)]);
+      expect(AA.overrideFinding(approve('T-5', 'approve T-5'), wired(dir, 'rigid'))).toBeNull();
+    });
+  });
+
+  it('ownerAnswerOf adds the loose reading only when there is one', () => {
+    const text = [assistant(ASKED, 'm-1', 3), owner(YES, 'u-1', 2)].join('\n');
+    const got = AA.ownerAnswerOf(text);
+    expect(got.loose.asked).toBe(ASKED);
+    expect(got.loose.earlier).toEqual([]);
+    expect(Object.keys(AA.ownerAnswerOf(owner('ja', 'u-9', 1)))).toEqual(['text', 'key']);
+  });
+});
