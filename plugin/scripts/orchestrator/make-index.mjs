@@ -65,20 +65,54 @@ if (!fs.existsSync(INDEX)) {
   process.exit(0);
 }
 
-/** Does git ignore the path? (Without git, or outside a repo: no.) */
+const ignoredCache = new Map(); // path -> boolean (WINHIDE-2: filled by one batched read, see below)
+
+/** Does git ignore the path? (Without git, or outside a repo: no.) Answered from the batch when it has the path. */
 function gitIgnores(filePath) {
+  if (ignoredCache.has(filePath)) return ignoredCache.get(filePath);
   try {
-    execFileSync('git', ['check-ignore', '-q', '--', filePath], { cwd: DOC_ROOT, stdio: 'ignore' });
+    execFileSync('git', ['check-ignore', '-q', '--', filePath], { cwd: DOC_ROOT, stdio: 'ignore', windowsHide: true });
     return true; // exit 0: ignored
   } catch {
     return false; // exit 1 (not ignored) or git missing
   }
 }
 
+/**
+ * WINHIDE-2: one `git check-ignore -z --stdin` for every path (not one spawn per document). Exit 0: the printed paths
+ * are ignored, the rest not; exit 1: none is; anything else (no git): nothing cached, gitIgnores asks per path.
+ */
+function primeIgnored(paths) {
+  const list = [...new Set(paths)].filter((p) => !ignoredCache.has(p));
+  if (!list.length) return;
+  let out;
+  try {
+    out = execFileSync('git', ['check-ignore', '-z', '--stdin'], { cwd: DOC_ROOT, input: `${list.join('\0')}\0`, encoding: 'utf8', stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true });
+  } catch (e) {
+    if (e?.status !== 1) return; // error-ignored: no git or not a repo; the per-path read answers
+    out = '';
+  }
+  const slash = (p) => String(p).replace(/\\/g, '/').replace(/^(\.\/)+/, '');
+  const hit = new Set(String(out).split('\0').filter(Boolean).map(slash));
+  for (const p of list) ignoredCache.set(p, hit.has(slash(p)));
+}
+
 const old = fs.readFileSync(INDEX, 'utf8');
+const indexRelPath = path.relative(DOC_ROOT, INDEX).split(path.sep).join('/');
+// A dry pass names the existing documents (makeIndex is pure), one git call answers them all, then the real pass.
+const existing = [];
+I.makeIndex(old, reg, queue, {
+  exists: (filePath) => {
+    const yes = fs.existsSync(path.join(DOC_ROOT, filePath));
+    if (yes) existing.push(filePath);
+    return yes;
+  },
+  index: indexRelPath,
+});
+primeIgnored(existing);
 const r = I.makeIndex(old, reg, queue, {
   exists: (filePath) => fs.existsSync(path.join(DOC_ROOT, filePath)) && !gitIgnores(filePath),
-  index: path.relative(DOC_ROOT, INDEX).split(path.sep).join('/'),
+  index: indexRelPath,
 });
 
 if (r.error.length) {

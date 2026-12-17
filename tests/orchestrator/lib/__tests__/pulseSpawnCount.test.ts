@@ -1,0 +1,150 @@
+// =============================================================
+// pulseSpawnCount.test.ts: WINHIDE-2. The pulse's per-task git reads (cli/pulse/collect.mjs endedItems, stuckFacts,
+// autoReadyFacts, baseHead and the tip the autonomy steps take, taskTip) inside one pulse round cost one git call in
+// all, not one per task and site. The git runner is a counting stub (lib/queueGit.js makeGit is replaced before the
+// pulse modules load, so gitRead goes through it): no process starts. The data folder is a temporary one.
+// Also the batched gitignore answer (cli/taskLinksCheck.mjs checkIgnoreBatch) with a stub runner.
+// =============================================================
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+
+/* eslint-disable @typescript-eslint/no-require-imports, @typescript-eslint/no-explicit-any */
+const QG = require('../../../../plugin/scripts/orchestrator/lib/queueGit.js') as any;
+
+const T = 10;
+const sha = (n: number) => n.toString(16).padStart(40, '0');
+const calls: string[][] = [];
+
+/** The stub git: one answer per command word, every call counted. */
+function stubGit(args: string[]) {
+  calls.push(args);
+  const [cmd] = args;
+  if (cmd === 'for-each-ref') {
+    const rows = [`refs/heads/main ${sha(999)} 0 0`];
+    for (let i = 1; i <= T; i += 1) rows.push(`refs/heads/queue/T${i} ${sha(i)} 2 0`, `refs/heads/queue/R${i} ${sha(100 + i)} 0 3`);
+    return `${rows.join('\n')}\n`;
+  }
+  if (cmd === 'rev-list') return /queue\/R/.test(args.at(-1) ?? '') ? '0\n' : '2\n';
+  if (cmd === 'rev-parse') {
+    const m = /refs\/heads\/queue\/([TR])(\d+)/.exec(args.at(-1) ?? '');
+    return m ? `${sha((m[1] === 'R' ? 100 : 0) + Number(m[2]))}\n` : `${sha(999)}\n`;
+  }
+  return null;
+}
+
+let folder = '';
+let saved: { makeGit: unknown; env: string | undefined };
+let C: any;
+
+beforeAll(async () => {
+  folder = fs.mkdtempSync(path.join(os.tmpdir(), 'ravenseat-spawncount-'));
+  saved = { makeGit: QG.makeGit, env: process.env.QUEUE_FOLDER };
+  process.env.QUEUE_FOLDER = folder;
+  QG.makeGit = () => stubGit;
+  C = await import('../../../../plugin/scripts/orchestrator/cli/pulse/collect.mjs');
+});
+afterAll(() => {
+  QG.makeGit = saved.makeGit;
+  if (saved.env == null) delete process.env.QUEUE_FOLDER;
+  else process.env.QUEUE_FOLDER = saved.env;
+  fs.rmSync(folder, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+});
+beforeEach(() => {
+  calls.length = 0;
+  C.endPulseRound();
+});
+
+const delivered = (i: number) => new Date(Date.UTC(2026, 11, 17, 10, i)).toISOString();
+/** 10 tasks in review, each with a delivery, and 10 running tasks whose attempts have all ended. */
+function fixture() {
+  const review = Array.from({ length: T }, (_, k) => ({ id: `T${k + 1}`, title: `Task ${k + 1}`, status: 'review', branch: `queue/T${k + 1}`, delivered: delivered(k), attempts: [] }));
+  const running = Array.from({ length: T }, (_, k) => ({ id: `R${k + 1}`, title: `Run ${k + 1}`, status: 'running', branch: `queue/R${k + 1}`, attempts: [{ id: 'a1', state: 'ended', outcome: 'ended' }] }));
+  const queue = { tasks: [...review, ...running] };
+  const found = review.map((o) => ({ id: o.id, status: 'DONE', mtimeMs: Date.now() }));
+  return { queue, found, review };
+}
+
+/** The per-task sites one pulse reads git in (cli/pulseCheck.mjs order), with their answers. */
+function pulseSites() {
+  const { queue, found, review } = fixture();
+  const ended = C.endedItems(queue);
+  const facts = C.stuckFacts(queue, { found });
+  const ready = C.autoReadyFacts(queue, found, { entries: () => [] });
+  const tips = review.map((o) => C.taskTip(o)); // autoDeferStep / autoFixStep deps.tip
+  const base = C.baseHead();
+  return { ended: ended.map((x: any) => x.id), ahead: facts.deliveries.map((d: any) => d.ahead), ready: ready.map((x: any) => x.tip), tips, base };
+}
+
+const gitCalls = (words: string[]) => calls.filter((a) => words.includes(a[0])).length;
+const BRANCH_READS = ['for-each-ref', 'rev-list', 'rev-parse'];
+
+describe('WINHIDE-2: one pulse over 10 tasks in review reads the branch heads with a fixed number of git calls', () => {
+  it('before (no round, as every pulse did): one spawn per task and site; after (one round): one for-each-ref', () => {
+    const before = pulseSites();
+    const beforeCount = gitCalls(BRANCH_READS);
+    // stuckFacts 10 rev-list, endedItems 10 rev-list, autoReadyFacts 10 rev-parse, 10 tips, 1 base head.
+    expect(beforeCount).toBe(4 * T + 1);
+
+    calls.length = 0;
+    C.beginPulseRound();
+    const after = pulseSites();
+    const afterCount = gitCalls(BRANCH_READS);
+    C.endPulseRound();
+    expect(afterCount).toBe(1);
+    expect(calls.filter((a) => a[0] === 'for-each-ref')).toHaveLength(1);
+    // The same answers either way.
+    expect(after).toEqual(before);
+    expect(after.ended).toEqual(Array.from({ length: T }, (_, k) => `R${k + 1}`));
+    expect(after.ahead).toEqual(Array(T).fill(2));
+    expect(after.tips).toEqual(Array.from({ length: T }, (_, k) => sha(k + 1)));
+    console.log(`WINHIDE-2 spawn count, ${T} tasks in review: before ${beforeCount}, after ${afterCount}`);
+  });
+
+  it('the count does not grow with the number of tasks, and a refresh reads once more only when asked again', () => {
+    C.beginPulseRound();
+    pulseSites();
+    pulseSites();
+    expect(gitCalls(BRANCH_READS)).toBe(1);
+    C.refreshPulseRound();
+    expect(gitCalls(BRANCH_READS)).toBe(1); // lazy: nothing read until a branch fact is asked
+    C.taskTip({ id: 'T1', branch: 'queue/T1' });
+    expect(gitCalls(BRANCH_READS)).toBe(2);
+  });
+
+  it('a failed batched read (old git, no base branch) falls back to the per-branch reads with the same answers', () => {
+    const before = pulseSites();
+    calls.length = 0;
+    C.beginPulseRound({ git: (args: string[]) => (args[0] === 'for-each-ref' ? (calls.push(args), null) : stubGit(args)) });
+    expect(pulseSites()).toEqual(before);
+    C.endPulseRound();
+  });
+
+  it('parseRefRows: refname, sha and ahead; a row without a sha is skipped; null output is null', () => {
+    const m = C.parseRefRows(`refs/heads/a ${sha(1)} 3 1\nrefs/heads/b ${sha(2)}\ngarbage\n`);
+    expect(m.get('refs/heads/a')).toEqual({ tip: sha(1), ahead: 3 });
+    expect(m.get('refs/heads/b')).toEqual({ tip: sha(2), ahead: null });
+    expect(m.size).toBe(2);
+    expect(C.parseRefRows(null)).toBeNull();
+  });
+});
+
+describe('WINHIDE-2: checkIgnoreBatch answers many paths with one git check-ignore --stdin', () => {
+  let TLC: any;
+  beforeAll(async () => {
+    TLC = await import('../../../../plugin/scripts/orchestrator/cli/taskLinksCheck.mjs');
+  });
+
+  it('one call for every path; exit 0 marks the printed ones, exit 1 none, anything else gives no answer', () => {
+    const inputs: string[] = [];
+    const rels = ['docs/a.md', 'plans/b.md', 'docs/c.md'];
+    const r = TLC.checkIgnoreBatch(rels, (input: string) => (inputs.push(input), { status: 0, stdout: 'plans/b.md\0' }));
+    expect(inputs).toEqual(['docs/a.md\0plans/b.md\0docs/c.md\0']);
+    expect([...r.entries()]).toEqual([['docs/a.md', false], ['plans/b.md', true], ['docs/c.md', false]]);
+    expect([...TLC.checkIgnoreBatch(rels, () => ({ status: 1, stdout: '' })).values()]).toEqual([false, false, false]);
+    expect(TLC.checkIgnoreBatch(rels, () => ({ status: 128 })).size).toBe(0);
+    expect(TLC.checkIgnoreBatch(rels, () => { throw new Error('no git'); }).size).toBe(0);
+    expect(TLC.checkIgnoreBatch([], () => { throw new Error('never called'); }).size).toBe(0);
+  });
+});
