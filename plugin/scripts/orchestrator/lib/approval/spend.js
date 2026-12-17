@@ -116,7 +116,17 @@ const MEMORY_DIR = 'memory';
  * `<data folder>/owner-said-spent/`. True only for the call that made it; false otherwise. Never throws.
  */
 function spendOwnerLine(folder, key) {
-  if (typeof folder !== 'string' || !folder || typeof key !== 'string' || !key) return false;
+  return spendOwnerLineWhy(folder, key) === true;
+}
+
+/**
+ * OWNER-SPENT-DENY-1: spendOwnerLine with the reason it gave no pass: true (spent now), SPENT_ALREADY (the record
+ * exists: an earlier call, or the EEXIST loser of two parallel calls), or a short plain reason the record could not be
+ * written. Never throws.
+ */
+function spendOwnerLineWhy(folder, key) {
+  if (typeof folder !== 'string' || !folder) return 'no data folder is known';
+  if (typeof key !== 'string' || !key) return 'the owner line has no key';
   try {
     const fs = require('node:fs');
     const dir = require('node:path').join(folder, SPENT_DIR);
@@ -125,12 +135,14 @@ function spendOwnerLine(folder, key) {
     fs.closeSync(fs.openSync(file, 'wx'));
     SPENT_NOW.push(file);
     return true;
-  } catch {
-    // error-ignored: spent already (EEXIST, also the loser of two parallel calls) or not writable; no pass.
-    // OWNER-SPENT-DENY-1: a call that would keep a dialog gets the batched decide deny (ownerCall.js ownerLineSpentDeny).
-    return false;
+  } catch (e) {
+    // error-ignored: no pass either way; ownerCall.js ownerLineSpentDeny words the deny by the reason.
+    return e?.code === 'EEXIST' ? SPENT_ALREADY : `the spend record could not be written (${String(e?.code ?? 'error')})`;
   }
 }
+
+/** OWNER-SPENT-DENY-1: spendOwnerLineWhy's answer when the owner line already gave its one pass. */
+const SPENT_ALREADY = 'spent';
 
 /** OWNER-LINE-LLM-1 r3 (P0-5, ported from AUD-B3-5 B9): the spent records this process wrote (one hook process per tool call). */
 const SPENT_NOW = [];
@@ -204,8 +216,12 @@ function ownerAnswerOptions(transcript, folderOf) {
         folder = null; // error-ignored: no record, so no pass
       }
       // FIXUSER-1: a refused call is judged as if it ran, but writes no record (the refusal stands in the hook).
-      if (HELD_SPENDS.has(transcript)) return ownerLineUnspent(folder, key);
-      return spendOwnerLine(folder, key);
+      // OWNER-SPENT-DENY-1: a no-pass answer carries its reason (SPENT_ALREADY or why the record was not written).
+      if (HELD_SPENDS.has(transcript)) {
+        if (typeof folder !== 'string' || !folder) return 'no data folder is known';
+        return ownerLineUnspent(folder, key) || SPENT_ALREADY;
+      }
+      return spendOwnerLineWhy(folder, key);
     },
     // LOCK-GUARD-1 (item 3): the owner line the guard took for a call with no --owner-said, kept in the data folder.
     // A call another check refused never ran, so it writes no record.
@@ -383,6 +399,8 @@ module.exports = {
   AUTO_SAID_FILE,
   SPENT_DIR,
   spendOwnerLine,
+  spendOwnerLineWhy,
+  SPENT_ALREADY,
   settleOwnerSpends,
   holdOwnerSpend,
   releaseOwnerSpend,

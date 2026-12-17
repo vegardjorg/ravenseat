@@ -14,7 +14,7 @@ const { CHAT_PATH_NOTE } = require('./awayBridge.js');
 const { callIds, readingCovers, lineNamesCall, assentNamesCall } = require('./ownerLine.js');
 const { assentMode, ASSENT_KEEP_MS, looseAssentNamesCall, lineMode } = require('./assent.js');
 const { grantText, GRANT_TOKEN, ALWAYS_RULES, QUEUE_WORK_TOKEN, queueWorkNote, coveringGroup, answerGroup, keptRule, trustCall, unsafeNeighbour, bulkDecideBlocked, recommendedOwnerCall, grantDialogOn, GRANT_DIALOG_NOTE } = require('./grants.js');
-const { bareOwnerLine, callKey, variantKey, ownerLineFrom, spendOnce, recordedOwnerAnswer, addOnly, protectedGrant, questionGrantFiles, questionGrantMarked, lineOwnerCall, chatCall, ownerLineSpentDeny } = require('./ownerCall.js');
+const { bareOwnerLine, callKey, variantKey, ownerLineFrom, spendOnce, recordedOwnerAnswer, addOnly, protectedGrant, questionGrantFiles, questionGrantMarked, lineOwnerCall, chatCall, ownerLineSpentDeny, spendWhy, SPENT } = require('./ownerCall.js');
 const { ownerLineNote, callShown } = require('./lineNotes.js');
 const { autoSaidRecord, unverifiedSaidRecord, chatApplied } = require('./spend.js');
 
@@ -603,7 +603,7 @@ function findingOf(
   const oldCalls = [];
   const spentCalls = []; // OWNER-SPENT-DENY-1
   let spentLine = null;
-  const read =SC.commandList(String(command ?? ''));
+  const read = SC.commandList(String(command ?? ''));
   const grantDialog = grantDialogOn(protectedGrantDialog);
   const loose = assentMode(ownerAssent) === 'loose';
   let grantNote = false;
@@ -751,9 +751,12 @@ function findingOf(
       }
       // OWNER-SPENT-DENY-1 (FR-90, owner 17.12 NO-DIALOG-1): the line named the call but already gave its one pass (a
       // spent record, or the EEXIST loser of a parallel call), and the call would keep a dialog: a deny that names one
-      // batched decide instead. It never passes. approvals.ownerLine ask keeps the dialog the owner chose.
-      if (named && line && !used.has(key) && spent.get(key) === false && modeOf(ownerLineMode) !== 'ask') {
-        spentCalls.push(call);
+      // batched decide instead. It never passes. approvals.ownerLine ask keeps the dialog the owner chose. r1 (gap M2):
+      // a second call on a key an earlier call of the same command took (used) is spent too. A spend that could not be
+      // recorded is a deny that says so (spendWhy).
+      const spentWhy = !line ? null : used.has(key) ? SPENT : spendWhy(spent, key);
+      if (named && line && spentWhy && modeOf(ownerLineMode) !== 'ask') {
+        spentCalls.push({ call, why: spentWhy });
         spentLine = spentLine ?? line;
         continue;
       }

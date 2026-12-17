@@ -528,7 +528,7 @@ describe('OWNER-GRANT-LINE-1: an owner line that names the task and every file i
     expect(AA.overrideFinding(edit(FILE, part), on(part))?.decision).toBe('ask');
   });
 
-  it('a stale line or a spent line still asks; a missing --owner-said runs on the newest line (LOCK-GUARD-1)', () => {
+  it('a stale line still asks, a spent line is a deny (OWNER-SPENT-DENY-1); a missing --owner-said runs on the newest line (LOCK-GUARD-1)', () => {
     expect(AA.overrideFinding(edit(FILE), on('nei'))?.decision).toBe('ask');
     // OWNER-SPENT-DENY-1: a spent line is a deny that names one batched decide, never a dialog, never a pass.
     expect(AA.overrideFinding(edit(FILE), on(LINE, () => false))?.decision).toBe('deny');
@@ -1004,7 +1004,8 @@ describe('PERM-12B r2: bulk decide asks, one pass per owner message, and the own
       const o = AA.ownerAnswerOptions(join(dir, 'session.jsonl'), () => {
         throw new Error('fake-no-folder');
       });
-      expect(o.ownerSpend('uuid:u-5')).toBe(false);
+      // OWNER-SPENT-DENY-1: a no-pass answer carries its reason (never true).
+      expect(o.ownerSpend('uuid:u-5')).toBe('no data folder is known');
     });
   });
 

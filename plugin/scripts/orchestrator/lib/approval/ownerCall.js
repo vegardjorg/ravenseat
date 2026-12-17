@@ -100,17 +100,39 @@ function ownerLineFrom(ownerLine, memo) {
   return memo.value;
 }
 
-/** Spends the owner message key through ownerSpend, once per key per overrideFinding call; true only on a first spend. */
+/** OWNER-SPENT-DENY-1: the answer of an ownerSpend whose owner line already gave its one pass (spend.js SPENT_ALREADY). */
+const SPENT = 'spent';
+/** OWNER-SPENT-DENY-1: where spendOnce keeps why a key gave no pass, beside the key's boolean in the same map. */
+const whyKey = (key) => `${key}\u0001why`;
+
+/**
+ * Spends the owner message key through ownerSpend, once per key per overrideFinding call; true only on a first spend.
+ * OWNER-SPENT-DENY-1: ownerSpend answers true, SPENT (already spent), or a reason the record was not written; any other
+ * no-pass answer (false, a throw, no ownerSpend) is kept as a reason too (spendWhy).
+ */
 function spendOnce(ownerSpend, key, spent) {
   if (spent.has(key)) return spent.get(key);
   let ok = false;
+  let why = null;
   try {
-    ok = typeof ownerSpend === 'function' && ownerSpend(key) === true;
+    if (typeof ownerSpend !== 'function') why = 'no spend record is wired';
+    else {
+      const r = ownerSpend(key);
+      ok = r === true;
+      if (!ok) why = typeof r === 'string' && r ? r : 'the spend record gave no pass';
+    }
   } catch {
     ok = false; // error-ignored: not spent, so no pass; the question stays
+    why = 'the spend record could not be read';
   }
   spent.set(key, ok);
+  if (!ok) spent.set(whyKey(key), why);
   return ok;
+}
+
+/** OWNER-SPENT-DENY-1: why spendOnce gave key no pass (SPENT or a reason), or null when it passed or never ran. */
+function spendWhy(spent, key) {
+  return spent?.get?.(key) === false ? (spent.get(whyKey(key)) ?? 'the spend record gave no pass') : null;
 }
 
 /**
@@ -287,34 +309,62 @@ const SPENT_LINE_MAX = 200;
 /**
  * OWNER-SPENT-DENY-1 (FR-90, owner 17.12 NO-DIALOG-1): the deny for owner calls whose owner line already gave its one
  * pass (a spent record, or the EEXIST loser of a parallel call) and that would otherwise keep a dialog. It keeps a
- * dialog away from the owner; the call does not run. The reason names ONE batched decide for every answer of the line,
- * or a new owner line. calls: the denied calls; line: the owner line ({ text }). Never throws.
+ * dialog away from the owner; the call does not run. Question answers (resolve and the other answer commands) get ONE
+ * batched decide for every answer of the line; a task grant (edit/add, which decide does not answer) gets a new owner
+ * line that names the task and its files. A line whose spend could not be recorded says so (no pass either way).
+ * entries: [{ call, why }] (why: SPENT or the reason, spendWhy); line: the owner line ({ text }). Never throws.
  */
-function ownerLineSpentDeny(calls, line) {
-  let ids = [];
-  try {
-    for (const call of calls ?? []) {
-      const c = callIds(call);
-      if (!c.unreadable) ids.push(...c.ids.map((id) => String(id).toUpperCase()));
+function ownerLineSpentDeny(entries, line) {
+  const list = (entries ?? []).map((e) => (e && e.call ? e : { call: e, why: SPENT }));
+  const idsOf = (calls) => {
+    const ids = [];
+    try {
+      for (const call of calls) {
+        const c = callIds(call);
+        if (!c.unreadable) ids.push(...c.ids.map((id) => String(id).toUpperCase()));
+      }
+    } catch {
+      return []; // error-ignored: the reason keeps the placeholder
     }
-  } catch {
-    ids = []; // error-ignored: the reason keeps the placeholder
-  }
-  ids = [...new Set(ids)];
-  const said = ownerLineKey(String(line?.text ?? '').replace(/["`$\\]/g, ' ')).slice(0, SPENT_LINE_MAX) || '<the owner line>';
-  const idList = ids.length ? ids.join(',') : '<nr list or ids>';
-  return {
-    decision: 'deny', // refusal: owner-line-one-pass
-    rule: 'owner-line-one-pass',
-    reason:
-      `OWNER LINE: this owner line already gave its one pass to an earlier owner call, so the call did not run and no dialog was raised. ` +
-      `Put every answer for this owner line in ONE call: \`${NAMES.CLI_NAME} decide --apply-recommended --ids "${idList}" --by owner --owner-said "${said}"\` ` +
-      '(every id the line answers in the list), or wait for a new owner line. Never run the calls one per id on the same line.',
+    return [...new Set(ids)];
   };
+  const unrecorded = list.find((e) => e.why !== SPENT);
+  const label = { decision: 'deny', rule: 'owner-line-one-pass' }; // refusal: owner-line-one-pass
+  if (unrecorded) {
+    const why = String(unrecorded.why ?? 'unknown').replace(/\s+/g, ' ').slice(0, 120);
+    // refusal: owner-line-one-pass
+    return {
+      ...label,
+      reason:
+        `OWNER LINE: the owner line could not be recorded (${why}), so no owner call passes on it; the call did not run and no dialog was raised. ` +
+        'Ask the owner in chat, then run the call once on their answer.',
+    };
+  }
+  const grants = list.filter((e) => ['edit', 'add'].includes(String(e.call?.name ?? ''))).map((e) => e.call);
+  const answers = list.filter((e) => !grants.includes(e.call)).map((e) => e.call);
+  const said = ownerLineKey(String(line?.text ?? '').replace(/["`$\\]/g, ' ')).slice(0, SPENT_LINE_MAX) || '<the owner line>';
+  const parts = ['OWNER LINE: this owner line already gave its one pass to an earlier owner call, so the call did not run and no dialog was raised.'];
+  if (answers.length) {
+    const ids = idsOf(answers);
+    const idList = ids.length ? ids.join(',') : '<nr list or ids>';
+    parts.push(
+      `Put every answer for this owner line in ONE call: \`${NAMES.CLI_NAME} decide --apply-recommended --ids "${idList}" --by owner --owner-said "${said}"\` ` +
+        '(every question id the line answers in the list), or wait for a new owner line. Never run the calls one per id on the same line.',
+    );
+  }
+  if (grants.length) {
+    const ids = idsOf(grants);
+    parts.push(
+      `A file grant passes once per owner line and task: ask the owner in chat for a new line that names ${ids.length ? ids.join(', ') : 'the task'} and each protected file, then run the grant once on that line.`,
+    );
+  }
+  return { ...label, reason: parts.join(' ') }; // refusal: owner-line-one-pass
 }
 
 module.exports = {
   ownerLineSpentDeny,
+  spendWhy,
+  SPENT,
   bareOwnerLine,
   callKey,
   variantKey,
