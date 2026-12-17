@@ -141,6 +141,21 @@ describe('a changed format gives findings, without content', () => {
     });
   });
 
+  it('B8-4: camelCase keys are kept apart, the common entry fields are removed, other keys and values stay hidden', () => {
+    const row = { type: 'system', subtype: 'api_error', version: '2.1.400', isSidechain: false, sessionId: SECRET, retryInMs: 5000, maxRetries: 10, error: 'server_busy' };
+    const s = K.summarize([row]);
+    expect(s.systemErrorShapes).toEqual([
+      { shape: { error: 'string:server_busy', maxRetries: 'number', retryInMs: 'number', subtype: 'string:api_error', type: 'string:system', version: 'string' }, count: 1 },
+    ]);
+    const long = 'k'.repeat(41);
+    expect(K.shapeOf({ 'has space': 1, [long]: 2, 'Has-Dash9': 'Some Long Value With Spaces', retryInMs: 'abcdefghijklmnopqrstuvwxyzabcdefghijklmno' })).toEqual({
+      '<key>': 'number',
+      'Has-Dash9': 'string',
+      retryInMs: 'string',
+    });
+    expect(JSON.stringify(s)).not.toContain(SECRET);
+  });
+
   it('a row type that is unknown on purpose gives no finding', () => {
     for (const type of K.QUIET_TYPES) expect(K.hasSignal(K.summarize([{ type, version: '2.1.317' }])), type).toBe(false);
   });

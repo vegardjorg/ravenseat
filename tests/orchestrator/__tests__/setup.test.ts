@@ -654,6 +654,7 @@ describe('setup.mjs --ci: the GitHub Actions template (opt-in, never over an exi
     expect(log.notes.join(' | ')).toMatch(/\.github\/workflows\/ravenseat-gates\.yml: written \(runs gates\.quick on push to develop/);
     expect(text).toMatch(/branches: \[develop\]/);
     expect(text).not.toContain('__BASE_BRANCH__');
+    expect(text).not.toContain('__CONFIG_FILE__');
     expect(text).toMatch(/jq -r '\(\.gates\.quick \/\/ \[\]\)\[\]' queue\.config\.json/);
     // Every action is pinned to a full commit SHA, with the version as a comment.
     expect(text).toMatch(/# - uses: actions\/setup-node@[0-9a-f]{40} # v4/);
@@ -1120,6 +1121,21 @@ describe('setup.mjs --root .ravenseat (the one-folder layout)', () => {
 
   it('refuses another folder name', () => {
     expect(() => setupProject({ target, root: 'elsewhere' })).toThrow(/--root .*\.ravenseat/);
+  });
+
+  it('B8-4: --ci writes a workflow that reads .ravenseat/queue.config.json, the file setup wrote', () => {
+    const config = process.env.QUEUE_CONFIG;
+    delete process.env.QUEUE_CONFIG;
+    try {
+      setupProject({ target, root: '.ravenseat', ci: true });
+      const text = readFileSync(join(target, '.github', 'workflows', 'ravenseat-gates.yml'), 'utf8');
+      expect(existsSync(folder('queue.config.json'))).toBe(true);
+      expect(text).toMatch(/jq -r '\(\.gates\.quick \/\/ \[\]\)\[\]' \.ravenseat\/queue\.config\.json /);
+      expect(text).not.toContain('__CONFIG_FILE__');
+      expect(text).not.toMatch(/\]' queue\.config\.json/);
+    } finally {
+      if (config !== undefined) process.env.QUEUE_CONFIG = config;
+    }
   });
 });
 

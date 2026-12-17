@@ -65,7 +65,9 @@ if (first === '--version' || first === '-v') {
   process.exit(0);
 }
 // `ravenseat decide --help` asks about decide; running the command instead would answer something else, or change something.
-// A script (ravenseat board, ravenseat setup) has its own --help, so it still goes there.
+// A script (ravenseat board, ravenseat setup) has its own --help, so it still goes there. `ravenseat queue decide --help`
+// is the same question about decide: `queue` is unwrapped first (B8-4).
+if (first === 'queue' && rest.length >= 2 && (rest[1] === '--help' || rest[1] === '-h')) [first, ...rest] = rest;
 if (first && first !== 'help' && !HELP.ALIASES[first] && !scripts().includes(first) && (rest[0] === '--help' || rest[0] === '-h')) {
   [first, rest] = ['help', [first]];
 }
@@ -98,8 +100,9 @@ const file = path.join(HERE, `${name ?? 'queue'}.mjs`);
 const args = name ? rest : [first, ...rest];
 
 // queue.config.json exists but does not parse: a script stops here instead of running on the defaults (H3). A queue
-// command is checked by queue.mjs itself (where `doctor` is exempt); `setup` is exempt (it never replaces the file).
-if (name && name !== 'setup') createRequire(import.meta.url)('./lib/queueConfig.js').stopIfConfigUnreadable();
+// command is checked by queue.mjs itself (where `doctor` is exempt), also when it is named (`ravenseat queue doctor`,
+// B8-4); `setup` is exempt (it never replaces the file).
+if (name && name !== 'setup' && name !== 'queue') createRequire(import.meta.url)('./lib/queueConfig.js').stopIfConfigUnreadable();
 
 // The wait mode for long calls (lib/waitMode.js): `gates`, `receive` and `merge` block for at most wait.blockSec (default
 // 280 s, under the prompt cache's 5 minutes); a run not done by then goes on in a detached runner, and the call prints one

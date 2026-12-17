@@ -484,6 +484,17 @@ describe('the pick: FULL', () => {
     expect(scanCode(marked).seamed).toEqual(['require']);
   });
 
+  it('B8-4: the Codex and Antigravity bridges load their policy through a seam the picker honours (no FULL)', () => {
+    const repoRoot = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
+    for (const client of ['codex', 'antigravity']) {
+      const text = fs.readFileSync(path.join(repoRoot, O, 'lib', 'clients', client, 'bridge.cjs'), 'utf8');
+      const scan = scanCode(text);
+      expect(scan.computed, client).toEqual([]);
+      expect(scan.seamed, client).toEqual(['require']);
+      expect(unreasonedSeam(text), client).toBe(false);
+    }
+  });
+
   it('the env seam import(pathToFileURL(path.resolve(process.env.X)).href) is not a computed import', () => {
     const files = repo({ [`${O}/lib/util.js`]: 'const m = await import(pathToFileURL(path.resolve(process.env.QUEUE_X)).href);' });
     expect(pick([`${O}/lib/util.js`], files, { maxShare: 1 }).mode).toBe('some');
