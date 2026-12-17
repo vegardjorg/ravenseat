@@ -541,3 +541,55 @@ describe('HF2-PARK (B1d): a running attempt marked gone frees the run slot, as i
     expect(RH.reviewWaitReason(reviewTask('G', { ...base, attempts: [run({ at: started, sign: 'quiet', kept: ['lib/G.ts'] })] }), { now: NOW })).toBeNull();
   });
 });
+
+describe('AUD-B6-2: an abandoned new-mode round frees its review slot (config reservation TTL)', () => {
+  const MIN = 60_000;
+  const iso = (ms: number) => new Date(ms).toISOString();
+  const B = require('../../../../plugin/scripts/orchestrator/lib/logic/base.js') as any;
+  const QC = require('../../../../plugin/scripts/orchestrator/lib/queueConfig.js') as any;
+  /** A new-mode fix round resumed 30 min ago whose reserved attempt no agent took; nothing delivered since. */
+  const abandoned = (extra: Record<string, unknown> = {}) =>
+    reviewTask('N-1', {
+      review_items: [],
+      report_received: iso(NOW - 90 * MIN),
+      resumed: [{ round: 2, reason: 'fix', mode: 'new', time: iso(NOW - 30 * MIN) }],
+      attempts: [{ id: 'a2', round: 2, state: 'reserved', reserved: iso(NOW - 30 * MIN) }],
+      ...extra,
+    });
+  const withConfig = (cfg: Record<string, unknown>, fn: () => void) => {
+    const file = process.env.QUEUE_CONFIG as string;
+    const old = readFileSync(file, 'utf8');
+    writeFileSync(file, JSON.stringify({ ...JSON.parse(old), ...cfg }));
+    QC.config({ fresh: true });
+    B.resetConfig();
+    try {
+      fn();
+    } finally {
+      writeFileSync(file, old);
+      QC.config({ fresh: true });
+      B.resetConfig();
+    }
+  };
+
+  it('red first: the config TTL (20 min) frees the slot of a reservation 30 min old; the default (30) would keep it', () => {
+    withConfig({ attempts: { reservationTtlMin: 20 } }, () => {
+      expect(RH.reviewWaitReason(abandoned(), { now: NOW })).toBe('ready, waits for merge');
+    });
+    withConfig({ attempts: { reservationTtlMin: 60 } }, () => {
+      expect(RH.reviewWaitReason(abandoned(), { now: NOW })).toBeNull();
+    });
+    // The opts may pass the bound directly.
+    expect(RH.reviewWaitReason(abandoned(), { now: NOW, ttlMin: 20 })).toBe('ready, waits for merge');
+  });
+
+  it('red first: the 120 min ceiling holds only a continue round; a closed new round 30 min ago is not live', () => {
+    const closed = abandoned({ attempts: [{ id: 'a2', round: 2, state: 'ended', outcome: 'abandoned', reserved: iso(NOW - 30 * MIN), ended: iso(NOW - 25 * MIN) }] });
+    expect(RH.reviewWaitReason(closed, { now: NOW })).toBe('ready, waits for merge');
+    // A context round has no mode: its own attempt (same round) marks it a new agent; without one it counts as continue.
+    const ctx = { ...closed, resumed: [{ round: 2, reason: 'context', time: iso(NOW - 30 * MIN) }] };
+    expect(RH.reviewWaitReason(ctx, { now: NOW })).toBe('ready, waits for merge');
+    expect(RH.reviewWaitReason({ ...ctx, attempts: [] }, { now: NOW })).toBeNull();
+    const cont = abandoned({ attempts: [], resumed: [{ round: 2, reason: 'fix', mode: 'continue', time: iso(NOW - 30 * MIN) }] });
+    expect(RH.reviewWaitReason(cont, { now: NOW })).toBeNull();
+  });
+});

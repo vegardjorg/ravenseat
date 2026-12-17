@@ -13,7 +13,9 @@ const RH = require('./logic/reviewHold.js');
 const AT = require('./logic/attempt.js');
 
 function lastTouch(o) {
-  const times = [o.review_at, o.report_received, o.started, o.resumed];
+  const times = [o.review_at, o.report_received, o.started];
+  // AUD-B6-2: `resumed` is a list of rounds; each entry's time counts (the list itself parsed as NaN).
+  for (const r of Array.isArray(o.resumed) ? o.resumed : []) times.push(r?.time);
   for (const b of Array.isArray(o.blocks) ? o.blocks : []) times.push(b.from, b.to);
   // A remark is a string that starts with its ISO time ("2026-12-11T12:52:52.935Z merged ..."); an object keeps .time.
   for (const r of Array.isArray(o.remarks) ? o.remarks.slice(-3) : [])
@@ -48,6 +50,7 @@ function registeredOf(b, o, queue) {
 function stepSince(o, closed) {
   const times = [o.review_at, o.gate_check?.at, o.gate_check?.time];
   for (const x of Array.isArray(o.attempts) ? o.attempts : []) times.push(x?.started);
+  for (const r of Array.isArray(o.resumed) ? o.resumed : []) times.push(r?.time);
   if (!Number.isFinite(closed)) return false;
   return times.some((t) => {
     const ms = Date.parse(t ?? '');
@@ -106,8 +109,14 @@ function reviewIdleItems(queue, { now = Date.now(), idleMin = 60, cli = 'ravense
     if (!answered && waits.some((q) => !resolved.has(q))) continue;
     const touched = lastTouch(o);
     const idle = touched ? Math.round((now - touched) / 60_000) : null;
+    // AUD-B6-2: a continue round (the warm agent goes on, no attempt) with no delivery since is open, not idle.
+    const round = openContinueRound(o);
+    const roundText = round ? `continue round r${round.round ?? '?'} open since ${round.time}, no delivery yet` : '';
     // An answered question is reported at once: the round is ready and waits on nobody but the orchestrator.
-    if (!answered && idle != null && idle < idleMin) continue;
+    if (!answered && idle != null && idle < idleMin) {
+      if (round && !open && Array.isArray(display)) display.push(`OPEN ${o.id}: ${roundText}.`);
+      continue;
+    }
     const since = idle == null ? '' : ` (untouched ${idle >= 120 ? `${Math.round(idle / 60)} h` : `${idle} min`})`;
     // An owner-question block (fix-round cap or plateau, a gate that could not run) asked before the next fix round or
     // receive, not about the mission: the step its question named comes next (U2, audit P0-4.1).
@@ -117,6 +126,8 @@ function reviewIdleItems(queue, { now = Date.now(), idleMin = 60, cli = 'ravense
       out.push(`RESUME ${o.id}${since}: every question it asked is answered (${reg.join(', ')}). Next: ${cli} resume ${o.id} --reason context, and start the agent line it prints.`);
     else if (open)
       out.push(`STUCK ${o.id}${since}: in review with block ${block.code}${block.note ? ` (${String(block.note).slice(0, 80)})` : ''}. Next: ${cli} show ${o.id}, then a fix round (${cli} resume ${o.id} --reason fix) or ${cli} unblock ${o.id} and merge.`);
+    else if (round)
+      out.push(`STALE ROUND ${o.id}${since}: ${roundText}. Next: check that its agent still works; if it is gone, ${cli} resume ${o.id} --reason fix --new-agent.`);
     else if (mergeHeld) {
       if (Array.isArray(display))
         display.push(`IDLE ${o.id}${since}: in review, nothing open on it; merges are held, so ${cli} merge ${o.id} waits for the hold to end (${cli} review-item ${o.id} meanwhile).`);
@@ -124,6 +135,22 @@ function reviewIdleItems(queue, { now = Date.now(), idleMin = 60, cli = 'ravense
       out.push(`IDLE ${o.id}${since}: in review, nothing open on it. Next: ${cli} review-item ${o.id} (close or map the findings), then ${cli} merge ${o.id}; or a fix round when a finding needs one.`);
   }
   return out;
+}
+
+const msOf = (t) => (typeof t === 'number' ? t : Date.parse(t ?? ''));
+
+/**
+ * AUD-B6-2: the last `resumed` entry when it is a continue round (reviewHold.js continueRound) and no report newer than
+ * it has come (report_seen, report_received), so the warm agent still works on it; else null.
+ */
+function openContinueRound(o) {
+  const r = Array.isArray(o?.resumed) ? o.resumed[o.resumed.length - 1] : null;
+  // The same rule as the slot hold (reviewHold.js continueRound): a mode-less entry with no attempt of its round counts.
+  if (!r || !RH.continueRound(o)) return null;
+  const t = msOf(r.time);
+  if (!Number.isFinite(t)) return null;
+  const report = Math.max(msOf(o.report_seen) || 0, msOf(o.report_received) || 0);
+  return report > t ? null : r;
 }
 
 /** The re-entry conflict record (lib/parkReentry.js conflictRecord, source 'reentry') with files, or null. */
@@ -154,4 +181,4 @@ function reentryConflictItems(queue, { now = Date.now(), cli = 'ravenseat', busy
   return out;
 }
 
-module.exports = { reviewIdleItems, reentryConflictItems, lastTouch };
+module.exports = { reviewIdleItems, reentryConflictItems, lastTouch, openContinueRound };

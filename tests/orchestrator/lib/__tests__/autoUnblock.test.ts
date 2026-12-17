@@ -958,3 +958,53 @@ describe('HF2-PARK (B1d): a running task whose agent is gone is marked, and noth
     expect(byId(q, 'LIVE').attempts[0].gone).toBeUndefined();
   });
 });
+
+describe('AUD-B6-2: idle ignores done and cancelled tasks; every park change sets changed', () => {
+  const ownerPark = (extra: Record<string, unknown> = {}) => ({ by: 'owner', at: ago(600), reason: 'later', ...extra });
+
+  it('red first: cancelled and done tasks with an owner park leave idle() true (no queue copy every pulse)', () => {
+    const q = queueWith([
+      task('X1', { status: 'cancelled', parked: ownerPark() }),
+      task('X2', { status: 'done', parked: ownerPark() }),
+      task('W1'),
+    ]);
+    expect(AU.idle(q, [])).toBe(true);
+    // A waiting task with a park still counts, and so does a done task whose auto park step drops.
+    expect(AU.idle(queueWith([task('P', { parked: ownerPark() })]), [])).toBe(false);
+    expect(AU.idle(queueWith([task('D', { status: 'done', parked: { by: C.AUTO_PARK_BY, at: ago(60), reason: 'x' } })]), [])).toBe(false);
+  });
+
+  it('an owner park past its `to` on a cancelled or done task keeps idle() false (step lifts it); a future `to` does not', () => {
+    const inFuture = new Date(NOW + 60 * 60_000).toISOString();
+    for (const status of ['cancelled', 'done']) {
+      expect(AU.idle(queueWith([task('X', { status, parked: ownerPark({ to: ago(5) }) })]), [], NOW)).toBe(false);
+      expect(AU.idle(queueWith([task('X', { status, parked: ownerPark({ to: inFuture }) })]), [], NOW)).toBe(true);
+    }
+    // Through dryStep with `now` in the facts: the expired one runs step on the copy, the future one is skipped.
+    let copies = 0;
+    const clone = (q: any) => {
+      copies += 1;
+      return JSON.parse(JSON.stringify(q));
+    };
+    const expired = queueWith([task('X', { status: 'cancelled', parked: ownerPark({ to: ago(5) }) })]);
+    AU.dryStep(expired, { now: NOW, gone: [], unmerged: noDiff }, { clone });
+    expect(copies).toBe(1);
+    const future = queueWith([task('X', { status: 'cancelled', parked: ownerPark({ to: inFuture }) })]);
+    expect(AU.dryStep(future, { now: NOW, gone: [], unmerged: noDiff }, { clone })).toEqual({ changed: false, lines: [], items: [], rows: [] });
+    expect(copies).toBe(1);
+  });
+
+  it('red first: an expired park lift marks the step as changed', () => {
+    const q = queueWith([review('E', { parked: ownerPark({ to: ago(5) }) })]);
+    const r = stepF(q, { now: NOW, gone: [] });
+    expect(byId(q, 'E').parked).toBeUndefined();
+    expect(r.changed).toBe(true);
+  });
+
+  it('an auto park dropped from a task that left review marks the step as changed', () => {
+    const q = queueWith([task('D', { status: 'done', parked: { by: C.AUTO_PARK_BY, at: ago(60), reason: 'x', wait_kind: 'gate-red' } })]);
+    const r = stepF(q, { now: NOW, gone: [] });
+    expect(byId(q, 'D').parked).toBeUndefined();
+    expect(r.changed).toBe(true);
+  });
+});

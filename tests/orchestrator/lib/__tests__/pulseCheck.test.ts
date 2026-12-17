@@ -163,7 +163,7 @@ describe('PULSE-WIRING-TEST-1: autoReentryStep (cli/pulseCheck.mjs) around lib/r
     expect(r.changed).toBe(true);
     expect(r.items).toHaveLength(1);
     expect(r.items[0]).toMatch(/^START REENTRY FIX A: .*prompt C:\/s\/prompt-A-r2\.md/);
-    expect(ran).toEqual([['resume', 'A', '--reason', 'fix', '--scratchpad', 'C:/s']]);
+    expect(ran).toEqual([['resume', 'A', '--reason', 'fix', '--new-agent', '--scratchpad', 'C:/s']]);
     expect(slots).toHaveBeenCalledWith(queue); // slotsNow is read only with a conflict
     expect(events).toMatchObject([{ event: 'auto-transition', kind: 'auto-reentry-fix', tasks: ['A'] }]);
     const memory = AUT.readState(folder);

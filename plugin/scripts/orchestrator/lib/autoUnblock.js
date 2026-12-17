@@ -586,11 +586,13 @@ function continuePlan(queue, { now = new Date().toISOString() } = {}) {
   // since the park: both checked the claim; conflicts.js autoParkResumed already counts its full claim): the park is
   // lifted, with nothing to claim here. An older attempt that turns live again never lifts it (fix round 2).
   const lifted = [];
+  const dropped = [];
   const late = { lifted: [], waits: [] };
   for (const o of mine) {
     if (o.status !== 'review' || C.autoParkResumed(o, nowMs)) {
       delete o.parked;
-      if (o.status === 'review') lifted.push(o.id);
+      // AUD-B6-2: a dropped park on a task that left review is a change too (step's `changed` writes the queue).
+      (o.status === 'review' ? lifted : dropped).push(o.id);
       continue;
     }
     // PARK-MERGE-1B: a late start (conflicts.js lateStart) passed no claim check: it takes its files back only when no
@@ -630,9 +632,9 @@ function continuePlan(queue, { now = new Date().toISOString() } = {}) {
         !legacyOpen(o),
     )
     .map((o) => o.id);
-  if (!ready.length) return { continued: lifted, waits: [], late };
+  if (!ready.length) return { continued: lifted, waits: [], late, dropped };
   const r = require('./logic/focus.js').proceed(queue, ready, { by: 'orchestrator', now });
-  if (r.error?.length) return { continued: lifted, waits: [], late };
+  if (r.error?.length) return { continued: lifted, waits: [], late, dropped };
   const perId = new Map((queue.tasks ?? []).map((o) => [o.id, o]));
   // A soft wait (locks.mode soft) continued anyway: it is in `still`, and its SOFT LOCK line stays in `soft`.
   const waits = (r.waits ?? []).filter((w) => !w.soft);
@@ -640,7 +642,7 @@ function continuePlan(queue, { now = new Date().toISOString() } = {}) {
     const o = perId.get(w.id);
     if (o?.parked) o.parked = { ...o.parked, reason: cut(`answered; waits for ${w.with} to claim its files again (${w.text})`, REASON_MAX) };
   }
-  return { continued: [...lifted, ...(r.still ?? [])], waits, soft: (r.waits ?? []).filter((w) => w.soft), late };
+  return { continued: [...lifted, ...(r.still ?? [])], waits, soft: (r.waits ?? []).filter((w) => w.soft), late, dropped };
 }
 
 /**
@@ -970,7 +972,9 @@ function step(
   // PARK-UNBLOCK-3 item 4: every pulse (not only fill) a parked task waiting to reclaim (parked.reclaim) whose holder
   // is done takes its files back first, before a continue or a new park is planned (KS-S26 sat parked about 7 h behind
   // a long done BATCH-S20 while no fill ran).
-  const reclaimed = require('./logic/focus.js').reclaimReady(queue, now);
+  // AUD-B6-2: the expired lifts and reclaim waits it makes count as changes too (`quiet`), so the state is written.
+  const quiet = { changed: [] };
+  const reclaimed = require('./logic/focus.js').reclaimReady(queue, now, quiet);
   const cont = continuePlan(queue, { now: iso });
   const plan = planParks(queue, { now, heldIds, busy, merging, unmerged, reviewRows });
   const parked = applyPark(queue, plan.park, { now: iso });
@@ -984,7 +988,7 @@ function step(
     ...parked.map((p) => ({ id: p.id, event: PARK_EVENT, remark: p.reason })),
   ];
   return {
-    changed: rows.length > 0 || marks > 0,
+    changed: rows.length > 0 || marks > 0 || quiet.changed.length > 0 || (cont.dropped?.length ?? 0) > 0,
     lines: [
       ...(gm.unread.length ? [unreadLine(gm.unread)] : []),
       ...gm.kept.map(keptLine),
@@ -1003,6 +1007,12 @@ function step(
   };
 }
 
+/** A park with a `to` that has passed (focus.js reclaimReady lifts it). */
+function parkEnded(o, now) {
+  const to = msOf(o?.parked?.to);
+  return Number.isFinite(to) && to <= now;
+}
+
 /**
  * PERF-SMALL-1: true when `step` can change nothing and say nothing: no task in review, none parked, no gone mark on
  * any attempt, and GONE facts that were read (`gone` an array) and name nothing. Every part of `step` (markGone,
@@ -1010,11 +1020,15 @@ function step(
  * @param {object} queue
  * @param {unknown} gone the pulse's GONE facts (null: unread)
  */
-function idle(queue, gone) {
+function idle(queue, gone, now = Date.now()) {
   if (!Array.isArray(gone) || gone.length) return false;
   for (const o of queue?.tasks ?? []) {
-    if (o?.status === 'review' || o?.parked) return false;
     if (Array.isArray(o?.attempts) && o.attempts.some((x) => x?.gone)) return false;
+    // AUD-B6-2: an owner park left on a done or cancelled task (a cancel keeps it) changes nothing in step, so it no
+    // longer costs a queue copy every pulse. An auto park (continuePlan drops it) or a park past its `to` (reclaimReady
+    // lifts it) still runs step once.
+    if ((o?.status === 'done' || o?.status === 'cancelled') && !C.isAutoPark(o) && !parkEnded(o, now)) continue;
+    if (o?.status === 'review' || o?.parked) return false;
   }
   return true;
 }
@@ -1027,7 +1041,7 @@ function idle(queue, gone) {
  * @param {{ clone: (q: object) => object }} opts
  */
 function dryStep(queue, facts, { clone }) {
-  if (idle(queue, facts?.gone)) return { changed: false, lines: [], items: [], rows: [] };
+  if (idle(queue, facts?.gone, facts?.now ?? Date.now())) return { changed: false, lines: [], items: [], rows: [] };
   return step(clone(queue), facts);
 }
 

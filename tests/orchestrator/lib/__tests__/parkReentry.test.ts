@@ -248,6 +248,33 @@ describe('acceptance 2: a conflict names the paths in the brief and keeps the ta
   });
 });
 
+describe('AUD-B6-2: a re-entry conflict on an auto-parked task is checked again after the lift', () => {
+  const C = require('../../../../plugin/scripts/orchestrator/lib/logic/conflicts.js') as any;
+  it('red first: the conflict keeps a marker through the lift, and a clean check later clears the record', () => {
+    const o: any = taskA({ parked: { by: C.AUTO_PARK_BY, at: NOW_ISO, reason: 'gate-red', wait_on: ['gate-red'], wait_kind: 'gate-red' } });
+    expect(C.isAutoPark(o)).toBe(true);
+    const bad = PR.reenter({ run: fakeGit({ trial: { code: 1, stdout: `${TREE}\0lib/a.js\0` } }).run, task: o, tasks: [o], base: 'main', branch: 'queue/A', sync: false });
+    expect(bad.state).toBe('conflict');
+    PR.applyOutcome(o, bad);
+    // The resume lifts an auto park (run.mjs liftParkOnResume): the park goes, nothing else is set.
+    delete o.parked;
+    // Fill's catch-up picks marked tasks (x.reentry) and resume asks needsReentry: both see it.
+    expect(o.reentry).toBeTruthy();
+    expect(PR.needsReentry(o)).toBe(true);
+    // The conflict round merged the base: the trial merge is clean now, and the record and marker are cleared.
+    const ok = PR.reenter({ run: fakeGit().run, task: o, tasks: [o], base: 'main', branch: 'queue/A', sync: false });
+    expect(['deferred', 'up-to-date']).toContain(ok.state);
+    PR.applyOutcome(o, ok);
+    expect(o.merge_conflict).toBeUndefined();
+    expect(o.reentry).toBeUndefined();
+    expect(PR.needsReentry(o)).toBe(false);
+  });
+  it('a recorded re-entry conflict alone (no marker, no park) still needs the re-entry check', () => {
+    expect(PR.needsReentry(taskA({ merge_conflict: reentryConflict }))).toBe(true);
+    expect(PR.needsReentry(taskA({ merge_conflict: { at: NOW_ISO, files: [{ file: 'lib/x.js' }] } }))).toBe(false);
+  });
+});
+
 describe('acceptance 3: a worktree with uncommitted changes is never touched', () => {
   it('a dirty worktree (tracked or untracked): NOT SYNCED, no commit, no ref move, no merge; the marker stays', () => {
     const g = fakeGit({ holder: '/wt/A', status: ' M lib/other.js\n?? lib/new.js\n' });

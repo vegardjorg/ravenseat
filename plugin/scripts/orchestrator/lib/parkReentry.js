@@ -46,6 +46,9 @@ function markReentry(o, { at = new Date().toISOString(), by = 'continue' } = {})
 function needsReentry(o, now = Date.now()) {
   if (!o) return false;
   if (o.reentry || o.parked) return true;
+  // AUD-B6-2: a recorded re-entry conflict is checked again, so fill's catch-up clears it (applyOutcome) once the
+  // branch merges cleanly. An auto park's lift (run.mjs liftParkOnResume) leaves no marker, so it stayed for good.
+  if (o.merge_conflict?.source === 'reentry') return true;
   try {
     return !!require('./logic/conflicts.js').releasedNow(o, now);
   } catch {
@@ -223,7 +226,7 @@ function reenter({ run, task, tasks = [], base, branch, worktree, prefix = 'queu
 /**
  * Writes the outcome on the task (inside the caller's queue edit). Up to date, synced or deferred (a clean check left to
  * the merge): the marker and a re-entry conflict record are cleared. Conflict: the record replaces a re-entry one (a
- * conflict a real merge recorded is kept). Dirty or an error: the marker stays (the next resume checks again), with the
+ * conflict a real merge recorded is kept), and a re-entry record keeps or sets the marker. Dirty or an error: the marker stays (the next resume checks again), with the
  * outcome noted on it (noteOutcome) so fill does not print it again for the same tips. Mutates `x`.
  */
 function applyOutcome(x, outcome) {
@@ -233,6 +236,9 @@ function applyOutcome(x, outcome) {
     if (x.merge_conflict?.source === 'reentry') delete x.merge_conflict;
   } else if (outcome.state === 'conflict' && outcome.conflict) {
     if (!x.merge_conflict || x.merge_conflict.source === 'reentry') x.merge_conflict = outcome.conflict;
+    // AUD-B6-2: the marker stays (or is set: an auto park's lift leaves none), so fill's catch-up checks the branch again
+    // once its tip moves and clears the record when the conflict is fixed (the same-tips skip keeps it quiet till then).
+    if (x.merge_conflict?.source === 'reentry' && !x.reentry) markReentry(x, { by: 'conflict' });
   } else if (outcome.state === 'dirty' || outcome.state === 'error') {
     noteOutcome(x, outcome.state, outcome.check?.tipSha, outcome.check?.baseSha);
   }
