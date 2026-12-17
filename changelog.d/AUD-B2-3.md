@@ -1,0 +1,1 @@
+Hardened: the gate runner never ends a reused process id on Windows, a stalled or cut-off rerun never counts as green, evidence reads during compaction keep the newest run, and a run leaves no empty lock or beat files behind.
