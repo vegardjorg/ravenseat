@@ -226,3 +226,41 @@ describe('PULSE-WIRING-TEST-1: autoUnblockStep (cli/pulseCheck.mjs) hands the pu
     expect(broken.step).not.toHaveBeenCalled();
   });
 });
+
+// AUD-B5-1: the sweep's drop set comes from the actions that succeeded, and it filters the GONE lines too.
+const { goneLines, sweepDrop } = await import('../../../../plugin/scripts/orchestrator/cli/pulseCheck.mjs');
+const SWP = require('../../../../plugin/scripts/orchestrator/lib/stuckSweep.js') as any;
+
+describe('AUD-B5-1: the pulse never hides a failed resume and never prints GONE and FIXED for one task', () => {
+  const NOW = Date.parse('2026-12-17T12:00:00Z');
+  const silentFacts = { now: NOW, tasks: [task('A', { status: 'running', started: new Date(NOW - 7_200_000).toISOString() })], silent: [{ id: 'A', silent_ms: 3_600_000 }], scratch: '/s' };
+  const gone = [{ id: 'A', attempt: 1, agent: 'fake-agent', sign: 'session-ended', quietMs: 3_600_000 }];
+  const runSweep = (code: number) => {
+    const setup = SWP.setupFrom({});
+    const planned = SWP.plan(SWP.detect(silentFacts, { setup }), { setup, memory: {} });
+    const deps = { runSync: () => ({ code, out: 'AGENT: start the agent for A round 2\n' }), log: () => {} };
+    return SWP.act(planned, { deps, memory: {}, now: NOW });
+  };
+
+  it('a resume that worked: FIXED, and both the SILENT and the GONE line are dropped', () => {
+    const r = runSweep(0);
+    const printed = [...r.items, ...r.lines, ...goneLines(gone, { drop: sweepDrop([], r.acted) })];
+    expect(printed.filter((l) => /^FIXED silent A:/.test(l))).toHaveLength(1);
+    expect(printed.filter((l) => /^GONE A:/.test(l))).toEqual([]);
+  });
+
+  it('a resume that exited 1: STUCK, not dropped, so the track stays visible (GONE line kept, no FIXED)', () => {
+    const r = runSweep(1);
+    const drop = sweepDrop([], r.acted);
+    expect(drop.has('A')).toBe(false);
+    const printed = [...r.items, ...r.lines, ...goneLines(gone, { drop })];
+    expect(printed.some((l) => /^FIXED/.test(l))).toBe(false);
+    expect(printed.filter((l) => /^STUCK silent A: .*tried and failed \(exit 1\)/.test(l))).toHaveLength(1);
+    expect(printed.filter((l) => /^GONE A:/.test(l))).toHaveLength(1);
+  });
+
+  it('a gate waiter is dropped whatever the sweep did; a waiting track has no GONE line', () => {
+    expect([...sweepDrop(['W'], [{ state: 'delivered', task: 'D' }, { state: 'silent', task: 'S' }])].sort()).toEqual(['S', 'W']);
+    expect(goneLines([{ ...gone[0], id: 'W' }], { waiting: new Set(['W']) })).toEqual([]);
+  });
+});

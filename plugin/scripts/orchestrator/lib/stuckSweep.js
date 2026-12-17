@@ -219,9 +219,13 @@ function partialGatesReceive({ result = null, reportText = '', trackReply = '', 
 
 /** The place in the gate queue of a track that waits there with a live ticket, or holds a slot (1e), else null. */
 function waitingForGate(id, gate = {}) {
-  const holder = (gate.holders ?? []).find((h) => h?.track === id);
+  // AUD-B5-1: the evidence lock (gate.lock, lib/pulseRuns.js gateSnapshot) is part of the gate too.
+  const g = gate ?? {};
+  const holders = [...(g.holders ?? []), ...(g.lock?.holders ?? [])];
+  const waiters = [...(g.waiters ?? []), ...(g.lock?.waiters ?? [])];
+  const holder = holders.find((h) => h?.track === id);
   if (holder) return { holds: true, slot: holder.slot ?? null };
-  const w = (gate.waiters ?? []).find((x) => x?.track === id);
+  const w = waiters.find((x) => x?.track === id);
   return w ? { holds: false, position: w.position ?? null } : null;
 }
 
@@ -582,7 +586,10 @@ function noAgentFacts(list, { base = 'main', git } = {}) {
     if (!x?.id || !x.branch || x.prepared) continue;
     try {
       const n = git(['rev-list', '--count', `refs/heads/${base}..refs/heads/${x.branch}`]);
-      const commits = n == null || String(n).trim() === '' ? null : Number(String(n).trim());
+      let commits = n == null || String(n).trim() === '' ? null : Number(String(n).trim());
+      // AUD-B5-1: prepare-track makes the branch, so a first start no agent took often has none: rev-list fails on
+      // the missing ref. The base resolves and the branch does not: the branch has no commits (not "unknown").
+      if (commits == null && missingBranch(git, base, x.branch)) commits = 0;
       porcelain ??= git(['worktree', 'list', '--porcelain']) ?? '';
       const block = String(porcelain).split(/\r?\n\r?\n/).find((b) => b.split(/\r?\n/).includes(`branch refs/heads/${x.branch}`));
       const worktree = block ? block.split(/\r?\n/)[0].replace(/^worktree /, '') || null : null;
@@ -597,6 +604,15 @@ function noAgentFacts(list, { base = 'main', git } = {}) {
     }
   }
   return out;
+}
+
+/** True when `base` resolves to a commit and `branch` has no local ref (git rev-parse -q --verify). */
+function missingBranch(git, base, branch) {
+  const has = (ref) => {
+    const out = git(['rev-parse', '-q', '--verify', `refs/heads/${ref}`]);
+    return out != null && String(out).trim() !== '';
+  };
+  return has(base) && !has(branch);
 }
 
 // ---- Plan and act ------------------------------------------------------------------------------------------
@@ -665,7 +681,8 @@ function plan(findings, { setup = setupFrom({}), memory = {}, mode = 'pulse', pu
  *   deps.runSync(args) -> { code, out }        a short ravenseat command, its output shown
  *   deps.editQueue(fn) -> value                the queue under its lock
  *   deps.log(row)                              one time-log row
- * An action that throws is one line, never a stop. Each acted key is recorded in memory.done (the once-rule).
+ * An action that throws, or a sync command that exits non-zero, is one STUCK item, never a stop and never in
+ * `acted` (only the actions that succeeded are). Each acted key is recorded in memory.done (the once-rule).
  * @returns {{ items: string[], lines: string[], acted: object[], memory: object }}
  */
 function act(planned, { deps = {}, memory = {}, now = Date.now(), cli = 'ravenseat', liveReceives = 0 } = {}) {
@@ -715,6 +732,12 @@ function act(planned, { deps = {}, memory = {}, now = Date.now(), cli = 'ravense
       } else if (a.kind === 'sync') {
         const r = deps.runSync(a.args) ?? {};
         const tail = String(r.out ?? '').trim().split('\n').filter(Boolean).slice(-3).join(' | ');
+        // AUD-B5-1: a command that exits non-zero (or is killed: code null) failed; it is STUCK, never FIXED.
+        if ('code' in r && r.code !== 0) {
+          mem.done[f.key] = at;
+          items.push(`STUCK ${label(f)}: ${f.text}. The sweep tried and failed (exit ${r.code ?? 'killed'})${tail ? `: ${tail}` : ''}. Next: ${f.next}`);
+          continue;
+        }
         what = `ran ${cli} ${a.args.join(' ')} (exit ${r.code ?? '?'})${tail ? `: ${tail}` : ''}`;
         item = true; // resume prints the agent line to start
       } else if (a.kind === 'edit') {

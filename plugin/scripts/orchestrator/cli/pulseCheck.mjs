@@ -348,6 +348,22 @@ function notDeliveryNext(id, r) {
   );
 }
 
+/**
+ * AUD-B5-1: the GONE lines, without a track that waits in the gate queue or that the sweep acted on this pulse (its
+ * FIXED line says what was done), so one task never prints both GONE and FIXED.
+ */
+export function goneLines(goneList, { waiting = new Set(), drop = new Set() } = {}) {
+  return (goneList ?? []).filter((x) => !waiting.has(x.id) && !drop.has(x.id)).map((x) => AT.goneLine(x.id, x, CLI, L.ageText));
+}
+
+/**
+ * AUD-B5-1: the silent tracks whose SILENT (and GONE) line the sweep replaced: those waiting in the gate queue and those
+ * it acted on with success (SW.act's `acted`). A planned resume that failed stays visible.
+ */
+export function sweepDrop(waitingIds, acted) {
+  return new Set([...(waitingIds ?? []), ...(acted ?? []).filter((a) => a?.state === 'silent' && a.task).map((a) => a.task)]);
+}
+
 /** Tracks no agent took and silent tracks, with the next command each. */
 function hungItems(queue, scratch, { silentAll = findSilent(queue), goneList = findGone(queue), drop = new Set(), waiting = new Set(), rows = null, badReports = new Map() } = {}) {
   const none = findWithoutAgent(queue).map((x) =>
@@ -364,7 +380,7 @@ function hungItems(queue, scratch, { silentAll = findSilent(queue), goneList = f
   // FR-58: a track whose agent waits in the gate queue (a live ticket, or a slot it holds) is alive whatever its session
   // says: its WAITING line (gateWaiting) replaces GONE, SILENT and SPINNING, so nobody starts a second agent on its branch.
   const goneIds = new Set(goneList.map((x) => x.id));
-  const gone = goneList.filter((x) => !waiting.has(x.id)).map((x) => AT.goneLine(x.id, x, CLI, L.ageText));
+  const gone = goneLines(goneList, { waiting, drop });
   const silentList = silentAll.filter((x) => !goneIds.has(x.id));
   // JAM-9: a silent track the sweep resumed, or that waits in the gate queue (1e), has its own line instead.
   const silent = silentList.filter((x) => !drop.has(x.id) && !waiting.has(x.id)).map(
@@ -903,7 +919,8 @@ function sweepDeps() {
 
 /**
  * The full sweep of the pulse: detect, act on the safe states once, and the lines. Returns { items, lines, drop }:
- * `drop` is the silent tracks whose SILENT line the sweep replaced (resumed, or waiting in the gate queue). Never throws.
+ * `drop` is the silent tracks whose SILENT and GONE lines the sweep replaced (resumed with success, or waiting in the
+ * gate queue; sweepDrop). Never throws.
  */
 function stuckSweep(queue, { scratch = null, found = null, silentAll = [], gate = gateSnapshot(), args = {}, deps = null, now = Date.now() } = {}) {
   // The same lock as the piggyback run (JAM-9d): before, the pulse read and wrote stuck-sweep.json without it, so a
@@ -922,7 +939,7 @@ function stuckSweep(queue, { scratch = null, found = null, silentAll = [], gate 
     const changed = JSON.stringify(r.memory.done ?? {}) !== JSON.stringify(memory.done ?? {});
     if (changed || args.until != null || SW.hasMemory(FOLDER))
       SW.writeMemory(FOLDER, { ...r.memory, heartbeat: new Date(now).toISOString() }, { now, setup });
-    const drop = new Set([...waitingIds, ...planned.filter((f) => f.state === 'silent').map((f) => f.task)]);
+    const drop = sweepDrop(waitingIds, r.acted);
     return { items: r.items, lines: r.lines, drop };
   } catch (e) {
     return { items: [], lines: [`(stuck sweep: ${String(e?.message ?? e).split('\n')[0]})`], drop: new Set() };
