@@ -36,6 +36,14 @@ const REFUSALS = Object.freeze([
     irreversible: true,
   },
   {
+    key: 'owner-line-old',
+    file: 'plugin/scripts/orchestrator/lib/approvalAsk.js',
+    why: "a --by owner call whose newest owner chat line is over 30 minutes old: an old line never approves a later step; the reason says to ask the owner in chat",
+    aim: 'owner',
+    irreversible: false,
+    ownerDecision: 'owner 17.12 freshness rule ("LOCK-GUARD-1, as recommend"): a line over 30 minutes old is a real deny',
+  },
+  {
     key: 'owner-popup',
     file: 'plugin/scripts/orchestrator/hook-owner-first.mjs',
     why: 'AskUserQuestion with ownerQuestions.popup off: the reason says to ask in chat instead, in the same turn',
@@ -100,10 +108,15 @@ function refusalOf(key) {
   return REFUSALS.find((r) => r.key === key) ?? null;
 }
 
-/** True when an entry may be a deny: a dialog-avoiding deny, or an owner-aimed one that guards the irreversible. */
+/**
+ * True when an entry may be a deny: a dialog-avoiding deny, an owner-aimed one that guards the irreversible, or an
+ * owner-aimed one the owner approved in writing (ownerDecision: when and what, e.g. the 17.12 freshness rule).
+ */
 function mayDeny(entry) {
   if (!entry || typeof entry.file !== 'string' || !entry.file || typeof entry.why !== 'string' || !entry.why.trim()) return false;
-  return entry.aim === 'dialog' || (entry.aim === 'owner' && entry.irreversible === true);
+  if (entry.aim === 'dialog') return true;
+  if (entry.aim !== 'owner') return false;
+  return entry.irreversible === true || (typeof entry.ownerDecision === 'string' && entry.ownerDecision.trim().length > 0);
 }
 
 module.exports = { SOURCES, REFUSALS, REMOVED, refusalOf, mayDeny };

@@ -659,6 +659,8 @@ function ownerLineFrom(ownerLine, memo) {
       // HF-FLOW-C: the assistant's last text before the line (ownerAnswerOf), kept only as a string.
       const asked = v && typeof v === 'object' && typeof v.asked === 'string' && v.asked ? v.asked : null;
       memo.value = asked ? { text, key, asked } : { text, key };
+      // LOCK-GUARD-1: the line's time (ms), when the reader knows it (ownerAnswerOf); no time = age unknown.
+      if (v && typeof v === 'object' && Number.isFinite(v.at)) memo.value.at = v.at;
       // OWNER-YES-1: the loose reading (ownerAnswerOf): the question the owner could have read, and the older lines.
       const loose = v && typeof v === 'object' && v.loose && typeof v.loose === 'object' ? v.loose : null;
       if (loose) {
@@ -1635,7 +1637,8 @@ function dataWordsLine(command, platform = process.platform) {
  * reader), ownerSpend(key) (true only on first use). Without ownerLine and ownerSpend no owner call passes.
  * ownerLineMode (OWNER-LINE-3, the hidden row approvals.ownerLine, a value or a reader): 'strict' (missing = the
  * default) denies a line owner call whose line does not name it and has no (or a short) --reading with { decision:
- * 'deny', rule: 'owner-line-stale' }; LOCK-GUARD-1: a stale or spent line passes with a note (takeOwnerLineNotes) and
+ * 'deny', rule: 'owner-line-stale' }; LOCK-GUARD-1: an unnamed line passes with a note (takeOwnerLineNotes), a spent
+ * one passes, a newest line over 30 min old is denied ({ rule: 'owner-line-old' }, owner 17.12; o.now sets the clock) and
  * no line keeps the dialog; 'ask' keeps the dialog. ownerRecord(entry): the record of a line taken for a call with no
  * --owner-said. protectedGrantDialog (GRANT-DIALOG-OPT-1, the advanced row
  * approvals.protectedGrantDialog, a value or a reader): 'off' lets a protected-file grant pass on the owner line;
@@ -1795,6 +1798,26 @@ function appendAutoSaid(folder, entry) {
   }
 }
 
+/** LOCK-GUARD-1 (owner 17.12 freshness rule): true when the line has a time and is over 30 min old (or in the future). */
+function lineIsOld(line, now) {
+  const at = line?.at;
+  if (!Number.isFinite(at) || !Number.isFinite(now)) return false;
+  return now - at > ASSENT_KEEP_MS || at > now + ASSENT_KEEP_MS;
+}
+
+/** LOCK-GUARD-1 (owner 17.12 freshness rule): the deny for owner calls whose newest owner line is over 30 min old. */
+function ownerLineOldDeny(found, now) {
+  const shown = [...new Set(found.map(({ call }) => callShown(call)))].join(', ');
+  const mins = Math.max(...found.map(({ at }) => Math.floor((now - at) / 60000)));
+  return {
+    decision: 'deny', // refusal: owner-line-old
+    rule: 'owner-line-old',
+    reason:
+      `OWNER LINE GUARD: ${shown} runs on the owner's word, and the owner's newest chat line is ${mins} minutes old (over 30). ` +
+      'An old line never approves a later step: ask the owner in chat, then run the call on their fresh answer.',
+  };
+}
+
 /** findingOf's answer for a rewritten line that still has something unread: judge the line as written instead. */
 const UNREAD = Symbol('unread');
 
@@ -1817,9 +1840,11 @@ function findingOf(
     protectedGrantDialog = 'on',
     ownerAssent = undefined,
     ownerRecord = null,
+    now = Date.now(),
   } = {},
   cleanOnly = false,
 ) {
+  const oldCalls = [];
   const read = SC.commandList(String(command ?? ''));
   const grantDialog = grantDialogOn(protectedGrantDialog);
   const loose = assentMode(ownerAssent) === 'loose';
@@ -1849,6 +1874,12 @@ function findingOf(
       const mayPass = ownerCall && (hasSaid || autoSaid);
       const newest = mayPass ? ownerLineFrom(ownerLine, memo) : null;
       const said = (text) => (autoSaid ? { ...call, args: [...(call.args ?? []), OWNER_SAID_FLAG, text] } : call);
+      // LOCK-GUARD-1 (owner 17.12 freshness rule): an owner call whose newest owner line is over 30 min old is denied
+      // (an old "ok" never approves a later step). A protected-file grant keeps its dialog; a line with no time passes on.
+      if (mayPass && newest && lineIsOld(newest, now) && !protectedGrant(call, protectedPaths)) {
+        oldCalls.push({ call, at: newest.at });
+        continue;
+      }
       const asLine = (e) => ({ text: e.text, key: e.key, ...(e.asked ? { asked: e.asked } : {}), loose: { asked: e.looseAsked ?? null } });
       let line = null;
       let cur = call;
@@ -1919,10 +1950,10 @@ function findingOf(
         pass(null);
         continue;
       }
-      // LOCK-GUARD-1 (item 2): a spent line is a note, never a deny: the same call on the same owner line runs again
-      // (a repeat of an idempotent queue call; git push keeps its own one use in lib/pushGuard.js).
+      // LOCK-GUARD-1 (item 2, owner 17.12 freshness rule): a fresh line has no one-use rule for local reversible queue
+      // calls: the same call on the same owner line runs again, silently (git push keeps its own one use in lib/pushGuard.js).
       if (named && line && !protectedGrant(call, protectedPaths)) {
-        pass(`OWNER LINE (note): ${callShown(call)} runs again on an owner line it already used ("${lineExcerpt(line.text)}"); check that the owner wants it twice.`);
+        pass(null);
         continue;
       }
       // OWNER-LINE-3: a line owner call that the line cannot pass (strict, the default); approvals.ownerLine ask keeps
@@ -1956,6 +1987,7 @@ function findingOf(
     }
     texts.push(o.rule === 'outbound-github' ? outboundText(call, o, outboundPreview) : callText(call, o, tip, answersOf, opsOf));
   }
+  if (oldCalls.length) return ownerLineOldDeny(oldCalls, now);
   if (!outboundOnly && boardApi(command, boardPort)) {
     rule = rule ?? 'override-board-api';
     texts.push("A call to the board's API, from the main session: the board is the owner's, and it runs every owner action.");
@@ -2373,6 +2405,8 @@ function ownerAnswerOf(jsonlText, { now = Date.now() } = {}) {
   }
   const looseAsked = newest && newest.key === key ? newest.looseAsked : null;
   if (looseAsked || earlier.length) out.loose = { asked: looseAsked, earlier };
+  // LOCK-GUARD-1 (owner 17.12 freshness rule): the newest line's time, so an owner call on a line over 30 min old is denied.
+  if (newest && newest.key === key && Number.isFinite(newest.at)) out.at = newest.at;
   return out;
 }
 

@@ -7,7 +7,7 @@
 //   1. a deny site has no `refusal: <key>` marker (or `refusal-emit: <what>` for a site that only sends a reason on);
 //   2. a marker names a key that is not in the registry, or one of the removed owner locks;
 //   3. a registry entry has no file or written why, an entry aimed at the owner's messages (owner lines, owner-first,
-//      stop words) is not irreversible, or an entry is never used. A deny that keeps a dialog away (aim 'dialog') may stay.
+//      stop words) is not irreversible and has no written ownerDecision, or an entry is never used. A deny that keeps a dialog away (aim 'dialog') may stay.
 // The scan itself is a pure function (denySites); the planted sources below show it red on each bad case.
 //
 // Run: node --test tests/guards/refusalRegistry.test.mjs (npm run test:guards runs every file in this folder).
@@ -134,6 +134,15 @@ test('red on an unknown key, a removed lock, an owner lock, a missing why and an
   assert.match(registryProblems([], [ENTRY], []).join('\n'), /"fake-ok" is used by no deny site/);
   assert.deepEqual(registryProblems(site('fake-ok'), [ENTRY], []), []);
   assert.deepEqual(registryProblems(site('fake-ok'), [{ ...lock, irreversible: true }], []), []);
+  // An owner-approved exception (ownerDecision) may deny; an empty one is still a lock.
+  assert.deepEqual(registryProblems(site('fake-ok'), [{ ...lock, ownerDecision: 'owner 17.12 planted rule' }], []), []);
+  assert.match(registryProblems(site('fake-ok'), [{ ...lock, ownerDecision: ' ' }], []).join('\n'), /not irreversible: a lock/);
+});
+
+test('the owner-line freshness deny is the one owner-approved, reversible exception', () => {
+  const owned = RR.REFUSALS.filter((r) => r.aim === 'owner' && !r.irreversible);
+  assert.deepEqual(owned.map((r) => r.key), ['owner-line-old']);
+  assert.match(owned[0].ownerDecision, /17\.12/);
 });
 
 test('a marker up to two lines above counts; a guard log row and a sent-on deny are no new site', () => {
