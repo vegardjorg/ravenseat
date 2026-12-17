@@ -280,7 +280,7 @@ async function main() {
   if (!(KV.partialSaid(triggered) && reportSaid)) {
     tp = V.subagentTranscript(input);
     if (tp) {
-      context = V.lastContext(V.readTail(tp));
+      context = V.lastContextFromFile(tp); // AUD-B5-2: a 256 KB tail first, the 4 MB read only as a fallback
       if (!KV.partialSaid(triggered)) {
         try {
           compact = countCompactions(tp, compact);
@@ -338,9 +338,12 @@ async function main() {
     }
   };
   const poll = pollNext ? pollNext.poll : keep(state.poll);
-  fs.writeFileSync(
+  // AUD-B5-2: tmp plus rename (lib/store/fileBackend.js writeText), so a parallel hook never reads a torn file. No lock:
+  // a lost update between two parallel calls costs at most one repeated hint.
+  require('./lib/store/fileBackend.js').writeText(
     stateFile(input.agent.id),
     JSON.stringify({ agent_id: input.agent.id, triggered: newTriggered, compact, ...(poll ? { poll } : {}) }),
+    { mkdir: false },
   );
   // One time log row per new compaction (the state above is written first, so a row is never repeated).
   if (compact.n > state.compact.n) {

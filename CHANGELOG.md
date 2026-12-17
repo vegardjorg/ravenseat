@@ -16,6 +16,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - Fill reads queue.json a few times instead of about twenty, and its hint lines read only the recent end of the time log (about 0.4 s faster per fill on a large queue).
 - The handover after a compaction is a short block (at most 1,500 characters) with the owner's rules and notes from handover.json, its age, a warning when it is older than the last merge or owner decision, and the last round read from the queue; `ravenseat handover rule|note|drop|show|migrate` edit it.
 - The owner's prompt hook skips the decide-list build while the queue is unchanged and reads queue.json once, so each owner message starts faster.
+- A short owner yes ("yes", "as recommended", "yes to both", "as recommended on 2 questions") now approves the ids the orchestrator's last question named and stays usable for 30 minutes; protected-file grants, bulk decides and pushes still ask (`approvals.assent`, loose by default; rigid restores the old reading).
 
 ### Added
 - The advanced setting `approvals.protectedGrantDialog` (on by default) lets a protected-file grant pass on your quoted chat yes when off, and the dialog it keeps when on now names that setting.
@@ -44,6 +45,11 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - Receive's gate run now keeps running when receive itself is stopped (a timeout or a closed session), a second receive on the same commit follows it instead of running the gates twice, a track's own queued gate run gives its place to the receive of that track, and the stuck sweep no longer starts a receive beside a live merge of the same task.
 - Away nights no longer open a dialog for a timed-out push guard check or an AskUserQuestion, a busy away.json keeps its last value, and a nightly `--until 08:00` loop runs again on night 2.
 - The pulse names an open continue round instead of calling the task idle, an abandoned new round frees its review slot after the configured reservation time, a re-entry conflict clears once fixed after an auto park, and parks left on done or cancelled tasks no longer cost a queue copy every pulse.
+- The track end check now covers fix rounds, counts only an end line at a line start, and the track context guard skips API error rows and reads a short transcript tail first.
+- A review finding shared by two reviewers keeps the highest severity, and a green delta review closes it only when every reviewer that raised it agrees; the delta package now lists open findings instead of "no findings".
+- Merge --resume now lands a tested merge commit that carries the folded changelog and says why when the checkout is on another branch; pre-gate hooks get the real commit range.
+- Receive now opens the owner question of a track that ended with no commits even after the pulse listed its report, always uses an explicit --result, never deletes a receive claim it cannot read yet, and keeps the last review package when it stops with "Nothing changed".
+- A task whose agent died no longer keeps a slot after `set waiting|done|cancelled`, fix tasks respect the free-disk floor, `fill --ids A,A` starts A once, and `resume --new-agent` after an unreachable continue no longer asks a false plateau question.
 
 ### Hardened
 - Add and edit refuse a dependency on a parked task (or a chain to one) unless --reason says why, the fill diagnosis names such waits as blockers, and park lists the tasks that now wait on it.

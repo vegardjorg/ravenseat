@@ -117,18 +117,60 @@ const NO_FINDINGS_LINE = 'No findings from the last review: there is nothing to 
 const UNAVAILABLE_LINE =
   "Previous findings unavailable: the last review's findings file could not be read. Verify against the recorded review items or ask for a full review (--full-review).";
 
+/** AUD-B6-1: the first line of previous-findings.md when no findings file was recorded but open H/M items remain. */
+const NO_FILE_OPEN_LINE =
+  'No findings file was recorded for the last fix round, but the task still has open review items: verify each is fixed, or say a full review (--full-review) is needed.';
+
+/** AUD-B6-1: the heading appended to a copied findings file for the open H/M items it does not name. */
+const OPEN_NOT_NAMED_LINE = 'Also open on the task (not named above): verify each is fixed.';
+
+/**
+ * Does the findings text name item `x` by its key or one of its `also` keys (case-insensitive, whole key only:
+ * `gap#5:H1` is not named by `gap#5:H10` or `xgap#5:H1`)?
+ */
+function namesItem(content, x) {
+  const t = String(content);
+  return [x.key, ...(x.also ?? [])].some((k) => {
+    if (!k) return false;
+    const esc = String(k).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    return new RegExp(`(?<![A-Za-z0-9_-])${esc}(?![A-Za-z0-9_])`, 'i').test(t);
+  });
+}
+
 /**
  * PREV-FINDINGS-1: what previous-findings.md holds. `recorded`: the fix round named a findings file (delta.findings set);
  * `readable`: that file exists; `items`: the task's open review items (lib/reviewItems.js openItems). A recorded file that
  * is gone is "unavailable" (unknown), never "no findings" (clean): the text lists the open items instead.
  * 'copied': the caller copies the file itself, text null.
- * @returns {{ state: 'copied'|'none'|'unavailable', text: string|null }}
+ * AUD-B6-1: no recorded file but open H/M items is 'unavailable' too (the open-items list, never "no findings"), and a
+ * readable file given as `content` gets `append`: the open H/M items it does not name, for the caller to append.
+ * @returns {{ state: 'copied'|'none'|'unavailable', text: string|null, append?: string }}
  */
-function previousFindingsText({ recorded, readable, items } = {}) {
-  if (!recorded) return { state: 'none', text: NO_FINDINGS_LINE };
-  if (readable) return { state: 'copied', text: null };
+function previousFindingsText({ recorded, readable, items, content } = {}) {
   const open = Array.isArray(items) ? items : [];
   const { itemLine } = require('./reviewItems.js');
+  // AUD-B6-1 (audit 1.2A): the open H and M items are what a green delta review closes, so the package must show them.
+  const closable = open.filter((x) => x && ['H', 'M'].includes(x.severity) && !x.invalid);
+  if (!recorded) {
+    if (!closable.length) return { state: 'none', text: NO_FINDINGS_LINE };
+    // No findings file (a gate-red round, or a fix round without one), but open H/M items: never "no findings".
+    return {
+      state: 'unavailable',
+      text: [NO_FILE_OPEN_LINE, '', 'Open review items recorded on the task:', ...open.map((x) => `- ${itemLine(x)}`)].join('\n'),
+    };
+  }
+  if (readable) {
+    // AUD-B6-1: the keys of open H/M items the copied file does not name, appended by the caller (`append`), so the
+    // reviewer sees every item its green delta can close. Without `content` (not read) nothing is appended.
+    const missing = typeof content === 'string' ? closable.filter((x) => !namesItem(content, x)) : [];
+    return missing.length
+      ? {
+          state: 'copied',
+          text: null,
+          append: ['', OPEN_NOT_NAMED_LINE, ...missing.map((x) => `- ${itemLine(x)}`), ''].join('\n'),
+        }
+      : { state: 'copied', text: null };
+  }
   const body = open.length
     ? ['Open review items recorded on the task:', ...open.map((x) => `- ${itemLine(x)}`)]
     : ['No recorded review items on the task.'];
@@ -225,5 +267,7 @@ module.exports = {
   reviewerOutputFiles,
   NO_FINDINGS_LINE,
   UNAVAILABLE_LINE,
+  NO_FILE_OPEN_LINE,
+  OPEN_NOT_NAMED_LINE,
   previousFindingsText,
 };

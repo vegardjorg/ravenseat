@@ -97,7 +97,8 @@ function lastContext(text) {
     if (o === undefined) continue; // the first line in the tail may be cut in the middle; skip it
     const e = E.entry(o);
     const u = e.usage;
-    if (e.kind !== 'assistant' || !u) continue;
+    // AUD-B5-2: a synthetic API error row (429/529) carries usage 0; it is no context size, so look further back.
+    if (e.kind !== 'assistant' || !u || e.synthetic || e.apiError) continue;
     return (u.input || 0) + (u.cacheRead || 0) + (u.cacheWritten || 0);
   }
   return null;
@@ -115,6 +116,23 @@ function readTail(filePath, bytes = TAIL_BYTES) {
   } finally {
     fs.closeSync(fd);
   }
+}
+
+/** The short tail lastContextFromFile tries first: the last usage row is almost always in it. */
+const SHORT_TAIL_BYTES = 256 * 1024;
+
+/**
+ * lastContext of a transcript file, read cheaply (AUD-B5-2): a 256 KB tail first, and the full TAIL_BYTES read only when
+ * that tail gives null and the file is larger than it. Same value as lastContext(readTail(file)) in both cases (a
+ * compaction boundary in the short tail is also the first stop in the long one). Throws what readTail throws.
+ * @param {string} filePath
+ * @param {{ short?: number, long?: number }} [o]
+ */
+function lastContextFromFile(filePath, { short = SHORT_TAIL_BYTES, long = TAIL_BYTES } = {}) {
+  const n = lastContext(readTail(filePath, short));
+  if (n !== null) return n;
+  if (fs.statSync(filePath).size <= short) return null;
+  return lastContext(readTail(filePath, long));
 }
 
 /** Reads the first `bytes` of a file as text (the mission is at the top of the transcript). */
@@ -431,6 +449,7 @@ module.exports = {
   MAX_LINES,
   BLOCK_LINES,
   lastContext,
+  lastContextFromFile,
   readTail,
   readHeader,
   subagentTranscript,

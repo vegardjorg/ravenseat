@@ -90,6 +90,15 @@ export function stagingCopy({ what = 'batch' } = {}) {
   return { at, remove };
 }
 
+/**
+ * AUD-B6-4 (verify-B 2.5): the merge commit a merge hook's payload names. pre-gate runs before the merge, so there is
+ * none: null, and lib/mergeHooks.js buildHookPayload takes the track tip as `sha` (range base..tip). HEAD there was the
+ * base itself, which made the range base..base empty. After the merge, `known()` gives the merge commit.
+ */
+export function hookMergeCommit(step, known) {
+  return step === 'pre-gate' ? null : known();
+}
+
 /** The plan, the state and the steps of `ravenseat merge`, after mergeChecks (everything it found is passed in). */
 export async function mergeSteps({
   id, resume, allowGuard, lockCtl, o, branch, trackTip, state0, keepReview, restLine, withoutFill, scratch, resumeCommit,
@@ -652,7 +661,7 @@ export async function mergeSteps({
         branch,
         baseBranch: BASE,
         trackTip,
-        mergeCommit: mstate.merge_commit ?? mergeCommit ?? git(['rev-parse', '-q', '--verify', 'HEAD']),
+        mergeCommit: hookMergeCommit(x.step, () => mstate.merge_commit ?? mergeCommit ?? git(['rev-parse', '-q', '--verify', 'HEAD'])),
         changedFiles: name == null ? [] : name.split(/\r?\n/).filter(Boolean),
         gateOk: x.step === 'post-gate' ? true : null,
         root: GIT_ROOT,
@@ -724,12 +733,22 @@ export async function mergeSteps({
         return r;
       }
       // MERGE-REUSE-1: a clean merge with no overlap reuses the tip's green run. The merge commit's own tree was not
-      // tested, so nothing is recorded for the base gate; the full gate before push covers it.
+      // tested, so no green is recorded for the base gate; the full gate before push covers it.
+      // AUD-B6-4 (verify-B 2.7): recorded as unverified and not completed, as DEFER-MERGE-1 does above, so the base is
+      // never left unknown (which made the next merge run a synchronous base check first) and never counted green.
       const tipReuse = /^REUSED TIP EVIDENCE (\S+) \| (.*)$/m.exec(mergeOut);
       if (tipReuse && tipReuse[1] === trackTip) {
         const why = `reused the tip's green gate ${short(tipReuse[1])}: ${tipReuse[2]}`;
         logReuse('reuseTip');
         writeLog(`===== gates (${why}) =====`);
+        if (BASE_SETUP.enabled && BASE_SETUP.sameAsQuick && mergeCommit) {
+          const check = { ok: false, failed: null, exit: null, timedOut: false, unverified: true, notCompleted: true, durationSec: null, tail: [] };
+          const line =
+            `BASE UNVERIFIED: ${BASE} at ${short(mergeCommit)}: the merge reused the tip's green gate (${short(tipReuse[1])}), ` +
+            'so the merge commit itself has no gate verdict. Not red: no fix task, merges go on. The batch/pre-push gate or CI decides.';
+          // The step result stays as it was (no new stop): a base already red stays red in its record either way.
+          settleBase({ ok: false, check, unverified: true, stayedInReview: true, note: `unverified: ${why}`, line });
+        }
         return { code: 0, out: `skipped: ${why}` };
       }
     }

@@ -103,15 +103,20 @@ export function receiveIntake() {
     const reply = lastTrackReply(taskAgents(o0));
     const found = trackReport(o0, [scratch, o0.scratchpad ?? null]);
     const file = found.report?.path && fs.existsSync(found.report.path) ? found.report.path : null;
-    // A report from before the last ravenseat resume has been dealt with (resume saves report_seen).
-    const fresh = !file || found.report.mtimeMs > Number(o0.report_seen ?? 0);
+    // AUD-B6-5: a report receive took in already, or one from before the last ravenseat resume, has been dealt with.
+    // Never report_seen: the pulse saves it when it first lists the report, so it says "seen", not "dealt with".
+    const fresh = !file || found.report.mtimeMs > dealtWith(o0);
     const reportText = file && fresh ? fs.readFileSync(file, 'utf8') : null;
-    const said = fresh ? (L.parseResult(val('--result')) ?? L.parseResult(reply) ?? L.parseResult(reportText)) : null;
+    // An explicit --result is the orchestrator's word and is always used; the reply and the report only when fresh.
+    const explicit = L.parseResult(val('--result'));
+    const said = explicit ?? (fresh ? (L.parseResult(reply) ?? L.parseResult(reportText)) : null);
     // CLW-1: another attempt's report opens no question and is not shown as this track's word.
-    if (fresh) stopOnForeignAttempt(o0, { reply, reportText, reportPath: file });
+    // A stale reply is never read: not checked for a foreign attempt, so not used for the question text either.
+    const freshReply = fresh ? reply : null;
+    if (fresh || explicit) stopOnForeignAttempt(o0, { reply: freshReply, reportText, reportPath: file });
     if (said) console.log(`The track says: ${said.line}`);
-    const asked = L.trackQuestion({ result: said, reportText, reply });
-    ownerQuestionNote({ result: said, reportText, reply });
+    const asked = L.trackQuestion({ result: said, reportText, reply: freshReply });
+    ownerQuestionNote({ result: said, reportText, reply: freshReply });
     let waitsOn = null;
     if (asked) {
       printQuestion(asked);
@@ -186,9 +191,6 @@ export function receiveIntake() {
   // CLW-1: a delivery that names another attempt stops here, before anything is printed as its word or recorded.
   // LOG-6: also before the package folder below is replaced, so a refused delivery leaves the last package as it was.
   stopOnForeignAttempt(o0, { reply: trackReply, reportText, reportPath: trackFound.report?.path ?? null });
-  // The package is made again every time (a new round after a fix replaces the old one). Only files we made ourselves.
-  fs.rmSync(folder, { recursive: true, force: true });
-  fs.mkdirSync(path.join(folder, 'files'), { recursive: true });
   // The whole track diff. WHICH reviewers run, the DB objects, the test-weakening check and the ownership notes always
   // use it, also when the package itself is a delta (below).
   const stat = gitLarge(['diff', '--stat', scope]) ?? '';
@@ -198,20 +200,33 @@ export function receiveIntake() {
     gitLarge(['diff', '--numstat', '--no-renames', scope]),
   );
   const files = {};
-  if (trackReply) {
-    // Agent text: redacted before it is stored, withheld if that fails (lib/storeText.js, lib/sinkRegister.js).
-    fs.writeFileSync(path.join(folder, 'trackReply.md'), require('./lib/storeText.js').storeText(trackReply));
-    files.trackReply = true;
-  }
-  for (const [k, measure, n] of [
-    [reportPath, 'trackReport.md', 'report'],
-    [trackFound.handover?.path, 'handover.md', 'handover'],
-  ]) {
-    if (k && fs.existsSync(k)) {
-      fs.copyFileSync(k, path.join(folder, measure));
-      files[n] = true;
+  /**
+   * AUD-B6-5 (verify-B 3.5): the package folder is made again (a new round after a fix replaces the old one; only files
+   * we made ourselves) by the first step that records this delivery: receivePackage after its pin check, or a red
+   * gate, done command or question stop in receiveEvidence. Never here, so a receive that stops with "Nothing changed"
+   * (a moved pin, no worktree for the gates) leaves the last package as it was. Runs once.
+   */
+  let freshDone = false;
+  const freshPackage = () => {
+    if (freshDone) return;
+    freshDone = true;
+    fs.rmSync(folder, { recursive: true, force: true });
+    fs.mkdirSync(path.join(folder, 'files'), { recursive: true });
+    if (trackReply) {
+      // Agent text: redacted before it is stored, withheld if that fails (lib/storeText.js, lib/sinkRegister.js).
+      fs.writeFileSync(path.join(folder, 'trackReply.md'), require('./lib/storeText.js').storeText(trackReply));
+      files.trackReply = true;
     }
-  }
+    for (const [k, measure, n] of [
+      [reportPath, 'trackReport.md', 'report'],
+      [trackFound.handover?.path, 'handover.md', 'handover'],
+    ]) {
+      if (k && fs.existsSync(k)) {
+        fs.copyFileSync(k, path.join(folder, measure));
+        files[n] = true;
+      }
+    }
+  };
   const asked = L.trackQuestion({ result, reportText, reply: trackReply });
   // Owner claims without this mission's owner mark (lib/ownerMark.js, roadmap 0æ N4): a line and a package section.
   const OM = require('./lib/ownerMark.js');
@@ -248,11 +263,11 @@ export function receiveIntake() {
   const claims = claimLines({ id, o0, branch, result, pin });
   for (const l of claims) console.log(l);
   // IN-16: a missing report is not an unfinished track; uncommitted files in the worktree are named (lines only).
-  for (const l of reportMissing({ id, branch, commits: gi.commits, hasReport: !!files.report, status: result?.status ?? null }))
+  for (const l of reportMissing({ id, branch, commits: gi.commits, hasReport: !!reportPath && fs.existsSync(reportPath), status: result?.status ?? null }))
     console.log(l);
   return {
     id, o0, scratch, branch, gi, openQuestion, scope, folder, stat, diff, copy, skipped, attemptLog, trackReply, files,
-    trackFound, reportText, result, asked, suspicious, assumptions, claims, pin,
+    trackFound, reportText, result, asked, suspicious, assumptions, claims, pin, freshPackage,
   };
 }
 
@@ -262,6 +277,18 @@ export function receiveIntake() {
  * its report path. Each source is checked on its own: --result, the track's answer and the report file. A RESULT line
  * without an attempt is read as before (Claude tracks, and every report from before CLW-1).
  */
+/**
+ * AUD-B6-5 (verify-A 1.4): the time (ms) up to which the task's reports have been dealt with: the last report receive took
+ * in (report_received) or the last ravenseat resume (resumed[].time), whichever is later; 0 when neither. report_seen is
+ * left out on purpose: the pulse sets it to the report's mtime when it lists a delivery, which made a 0-commit track's
+ * report look old to receive, so its question never opened.
+ */
+export function dealtWith(o) {
+  const resumed = Array.isArray(o?.resumed) ? o.resumed : [];
+  const times = [Number(o?.report_received ?? 0) || 0, ...resumed.map((r) => Date.parse(r?.time ?? '') || 0)];
+  return Math.max(0, ...times);
+}
+
 function stopOnForeignAttempt(o0, { reply, reportText, reportPath }) {
   const attempt = AT.current(o0);
   const foreign = AT.foreignReports(attempt, [
@@ -429,9 +456,8 @@ function claimLines({ id, o0, branch, result, pin }) {
  * or a rule word) is taken back (ruleGrantsBroken), so the OWNER question below asks for it. Updates o0 too, so the
  * ownership lines after it read the task as the queue now has it. Returns the lines.
  */
-function grantByRule(o0, changedNames, { diff, protectedPaths }) {
+function grantByRule(o0, changedNames, { diff, protectedPaths, pin = null }) {
   const GD = require('./lib/grantDecision.js');
-  const OFA = require('./lib/ownedFilesAdd.js');
   // Review M1/L1: no task owns a hotspot, so the rule never grants one (as taskEdit.mjs addFilesPlan); review L1: a
   // mission moved to a file is read as its text.
   const ctx = (tasks) => ({ diff, tasks, protectedPaths, config: CONFIG, ...grantContext() });
@@ -443,19 +469,8 @@ function grantByRule(o0, changedNames, { diff, protectedPaths }) {
   let applied = { grants: [], broken: [] };
   try {
     editLogged('grant-by-rule', (queue) => {
-      const o = (queue.tasks ?? []).find((x) => x.id === o0.id);
-      if (!o) return;
-      const now = pending(o, queue.tasks);
-      if (!now.grants.length && !now.broken.length) return;
-      const at = new Date().toISOString();
-      const gone = new Set(now.broken.map((b) => b.path.toLowerCase()));
-      o.owned_files = [...(o.owned_files ?? []).filter((e) => !gone.has(OFA.norm(e).toLowerCase())), ...now.grants.map((g) => g.path)];
-      o.remarks = [...(Array.isArray(o.remarks) ? o.remarks : [])];
-      if (now.grants.length) o.remarks.push(`${at} ${OFA.grantedRemark(now.grants, { when: 'at receive', by: GD.GRANT_BY })}`);
-      if (now.broken.length) o.remarks.push(`${at} rule grant taken back at receive: ${now.broken.map((b) => `${b.path} [${b.reason}]`).join('; ')}`);
-      o0.owned_files = [...o.owned_files];
-      o0.remarks = [...o.remarks];
-      applied = now;
+      const now = ruleGrantEdit(queue, o0, { pending, stop: (o) => stopOnMovedPin(o0.id, pin, { task: o }) });
+      if (now) applied = now;
     });
   } catch (e) {
     return [`WARNING: ${o0.id}: the text-edit grant was not written (${String(e?.message ?? e)}); receive again.`];
@@ -475,6 +490,32 @@ function grantByRule(o0, changedNames, { diff, protectedPaths }) {
 }
 
 /**
+ * The write of grantByRule, under receive's lock (`queue` is the locked copy). AUD-B6-5 (verify-B 3.5): `stop(o)` is the
+ * pin check (stopOnMovedPin with the locked task) and runs before the first field is set, as on receive's other writes,
+ * so a branch, attempt or report that moved since the pin stops the edit with nothing written. Then the grants are
+ * decided again from the locked queue (`pending(o, tasks)`), applied to the task and mirrored on o0.
+ * @returns {{ grants: object[], broken: object[] }|null} what was applied, or null when nothing was
+ */
+export function ruleGrantEdit(queue, o0, { pending, stop }) {
+  const o = (queue.tasks ?? []).find((x) => x.id === o0.id);
+  if (!o) return null;
+  stop(o);
+  const now = pending(o, queue.tasks);
+  if (!now.grants.length && !now.broken.length) return null;
+  const GD = require('./lib/grantDecision.js');
+  const OFA = require('./lib/ownedFilesAdd.js');
+  const at = new Date().toISOString();
+  const gone = new Set(now.broken.map((b) => b.path.toLowerCase()));
+  o.owned_files = [...(o.owned_files ?? []).filter((e) => !gone.has(OFA.norm(e).toLowerCase())), ...now.grants.map((g) => g.path)];
+  o.remarks = [...(Array.isArray(o.remarks) ? o.remarks : [])];
+  if (now.grants.length) o.remarks.push(`${at} ${OFA.grantedRemark(now.grants, { when: 'at receive', by: GD.GRANT_BY })}`);
+  if (now.broken.length) o.remarks.push(`${at} rule grant taken back at receive: ${now.broken.map((b) => `${b.path} [${b.reason}]`).join('; ')}`);
+  o0.owned_files = [...o.owned_files];
+  o0.remarks = [...o.remarks];
+  return now;
+}
+
+/**
  * GRANT-TIER-1: the receive context of the grant decision beside the diff: the hotspot test (no task owns a hotspot,
  * the same test as cli/taskEdit.mjs `edit --add-files`) and the mission text reader (lib/missionPath.js readMissionText,
  * the rule hook-context.mjs classFor reads it by; a refused path is never read).
@@ -491,12 +532,14 @@ function grantContext() {
 
 export function receivePackage({
   id, o0, scratch, branch, scope, folder, stat, diff, copy, skipped, trackReply, files, reportText, result, suspicious,
-  assumptions, gateCheck, doneCheck, claims = [], pin,
+  assumptions, gateCheck, doneCheck, claims = [], pin, freshPackage = null,
 }) {
   const OM = require('./lib/ownerMark.js');
   // RECEIVE-SNAPSHOT-1: still the pinned delivery before the first write of this step (helpers, signals, grants); every
   // read below is by the pinned commits, so a commit after this point cannot mix into the package (the record checks again).
   stopOnMovedPin(id, pin);
+  // AUD-B6-5: the package folder is replaced only now, after the pin check (receiveIntake freshPackage).
+  freshPackage?.();
   const tipRev = pin?.tip ?? branch;
   // Nothing automatic looked at this delivery (lib/controls.js). A warning, never a stop; a PARTIAL track runs nothing anyway.
   if (result?.status !== 'PARTIAL' && !CONTROLS.commandsOf(CONFIG.gates?.quick).length && !doneCheck)
@@ -601,6 +644,9 @@ export function receivePackage({
   const DR = require('./lib/deltaReview.js');
   const RI = require('./lib/reviewItems.js');
   // RECEIVE-SNAPSHOT-1: the review binding is the pinned tip, the one the diff above was read at (LOG-2).
+  // AUD-B6-5 (verify-B 3.5): the regression check may add reviewer-tests to the lists, so it runs before deltaScope
+  // decides the package from them (a reviewer the last review did not have gets the whole diff).
+  const regression = ['PARTIAL'].includes(result?.status) ? null : regressionCheck(o0, { branch, pin, report: reportText ?? trackReply, reviewerList, reviewers });
   const reviewTip = pin?.tip ?? git(['rev-parse', '--verify', `refs/heads/${branch}`]);
   const reviewBase = (pin ? pin.mergeBase : git(['merge-base', `refs/heads/${BASE}`, `refs/heads/${branch}`])) || null;
   const picked = DR.deltaScope({
@@ -647,11 +693,12 @@ export function receivePackage({
       // the clean "no findings" line; no recorded file keeps that line.
       const prev = DR.previousFindingsText({
         recorded: !!delta.findings,
-        readable: !!delta.findings && fs.existsSync(delta.findings),
+        readable: !!delta.findings && fs.existsSync(delta.findings), content: !!delta.findings && fs.existsSync(delta.findings) ? fs.readFileSync(delta.findings, 'utf8') : null,
         items: RI.openItems(o0),
       });
       if (prev.state === 'copied') {
         fs.copyFileSync(delta.findings, path.join(folder, 'previous-findings.md'));
+        if (prev.append) fs.appendFileSync(path.join(folder, 'previous-findings.md'), prev.append);
         files.previousFindings = true;
       } else {
         fs.writeFileSync(path.join(folder, 'previous-findings.md'), `${prev.text}\n`);
@@ -784,7 +831,6 @@ export function receivePackage({
     result?.status === 'PARTIAL' ? null : FT.receiveLine(id, { fix: fixKind, task: o0, record: redBase, strict: FT.strictOn(CONFIG), cli: CLI });
   const redBaseLine = fixLine ?? RB.summaryLine(id, redBase);
   if (redBaseLine) console.log(redBaseLine);
-  const regression = ['PARTIAL'].includes(result?.status) ? null : regressionCheck(o0, { branch, pin, report: reportText ?? trackReply, reviewerList, reviewers });
   // Files another active task owns (lib/mergeGuard.js foreignOwners): the merge will stop on them, so say it now, while a
   // fix round is still cheap. A note, never a stop here.
   const changedNames = String(gitLarge(['diff', '--name-only', '--no-renames', scope]) ?? '').split(/\r?\n/).filter(Boolean);
@@ -810,7 +856,7 @@ export function receivePackage({
   const ownedProtected = require('./lib/mergeGuard.js').withPaths(CONFIG.protectedPaths);
   // GRANT-TIER-1: a small text edit to an instruction or doc file the mission names (rule text-edit, from the diff) is
   // granted here, logged as an automatic grant; only what the rule leaves becomes the OWNER question below.
-  for (const l of grantByRule(o0, changedNames, { diff, protectedPaths: ownedProtected })) console.log(l);
+  for (const l of grantByRule(o0, changedNames, { diff, protectedPaths: ownedProtected, pin })) console.log(l);
   for (const l of require('./lib/ownedFilesAdd.js').receiveLines(o0, changedNames, {
     tasks: read().tasks ?? [],
     protectedPaths: ownedProtected,

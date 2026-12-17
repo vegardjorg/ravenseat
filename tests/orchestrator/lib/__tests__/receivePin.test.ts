@@ -3,7 +3,7 @@
 // it records: a moved branch, a switched active attempt or a replaced report is a superseded receive; a field the
 // caller leaves out is not compared. Pure, no git and no process; the flow is in __tests__/queueGateEvidence-done.test.ts.
 // =============================================================
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const RP = require('../../../../plugin/scripts/orchestrator/lib/receivePin.js');
@@ -59,5 +59,44 @@ describe('receivePin', () => {
     expect(line).toMatch(/^SUPERSEDED: X: branch moved during receive, receive again/);
     expect(line).toContain('Nothing was recorded');
     expect(line).toContain('Next: ravenseat receive X.');
+  });
+});
+
+// AUD-B6-5 (verify-B 3.5): grantByRule's write (cli/merge/receive.mjs ruleGrantEdit) checks the pin under the lock before
+// its first field, as receive's other writes do. `stop` stands in for stopOnMovedPin (which exits the process): here it
+// throws the same SUPERSEDED line when the branch tip moved since the pin.
+describe('the pin under the lock of the text-edit grant (ruleGrantEdit, AUD-B6-5)', () => {
+  const grant = { path: 'CLAUDE.md', reason: 'text-edit: one pointer line', lines: 1 };
+  const setup = () => {
+    const queue = { tasks: [{ id: 'X', status: 'running', owned_files: ['lib/x.js'], remarks: ['old'] }] };
+    const o0 = { id: 'X', owned_files: ['lib/x.js'], remarks: ['old'] };
+    const pending = vi.fn(() => ({ grants: [grant], broken: [] }));
+    return { queue, o0, pending };
+  };
+  const stopAt = (tipNow: string) => (o: unknown) => {
+    expect(o).toMatchObject({ id: 'X' }); // the locked task, not o0
+    const problem = RP.pinProblem(pin, { tip: tipNow });
+    if (problem) throw new Error(RP.supersededMessage('X', problem, { cli: 'ravenseat' }));
+  };
+  const load = () => import('../../../../plugin/scripts/orchestrator/cli/merge/receive.mjs');
+
+  it('a pin that moved during grantByRule stops the edit: nothing is granted or written', async () => {
+    const R = await load();
+    const { queue, o0, pending } = setup();
+    expect(() => R.ruleGrantEdit(queue, o0, { pending, stop: stopAt(B) })).toThrow(/^SUPERSEDED: X: branch moved during receive/);
+    expect(pending).not.toHaveBeenCalled();
+    expect(queue.tasks[0]).toEqual({ id: 'X', status: 'running', owned_files: ['lib/x.js'], remarks: ['old'] });
+    expect(o0).toEqual({ id: 'X', owned_files: ['lib/x.js'], remarks: ['old'] });
+  });
+
+  it('the pinned delivery is granted as before, on the locked task and on o0', async () => {
+    const R = await load();
+    const { queue, o0, pending } = setup();
+    const applied = R.ruleGrantEdit(queue, o0, { pending, stop: stopAt(A) });
+    expect(applied).toEqual({ grants: [grant], broken: [] });
+    expect(queue.tasks[0].owned_files).toEqual(['lib/x.js', 'CLAUDE.md']);
+    expect(queue.tasks[0].remarks).toHaveLength(2);
+    expect(o0.owned_files).toEqual(['lib/x.js', 'CLAUDE.md']);
+    expect(R.ruleGrantEdit({ tasks: [] }, o0, { pending, stop: stopAt(B) })).toBeNull();
   });
 });

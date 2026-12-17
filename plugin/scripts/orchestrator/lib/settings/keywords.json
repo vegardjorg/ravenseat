@@ -159,6 +159,7 @@
   "guards.askRepeatHint": ["too many prompts","same question again","annoying questions","permission prompts"],
   "redact.envValues": ["password","api key","hide values","mask","credentials","logs"],
   "approvals.ask": ["force","permission prompt","confirm","dangerous","bypass"],
+  "approvals.assent": ["yes","as recommended","approve both","owner line","short answer","assent"],
   "agentGuard.enabled": ["subagents","security","explore agent","general-purpose","safety"],
   "agentGuard.except": ["exclude agents","skip agents","whitelist","allowlist","subagents"],
   "agentGuard.queueRules": ["agent permissions","no push","migration","safety","restrictions"],

@@ -61,7 +61,7 @@ function selectNext(queue, now = Date.now(), { uncommitted = [], load = null, sk
   // The unblock lane (guards.js unblocks): the fix task for a red base (added by the base gate or the CI watch) and a task
   // with the label `unblock` are the way out of a stop, so waiting for a free slot could wait for ever. They go ahead of
   // the slot count, the load-aware slots and the review WIP limit. The hard stops (the machine is full, budget,
-  // wind-down) still apply in startGuard.
+  // wind-down) still apply in startGuard; the free-disk floor applies here (diskFull below).
   const tasks = queue.tasks ?? [];
   const register = queue.projects ?? {};
   const use = spaceUse(queue);
@@ -69,7 +69,11 @@ function selectNext(queue, now = Date.now(), { uncommitted = [], load = null, sk
   let { available, dPlus, db } = use;
   // Load-aware slots (lib/loadSlots.js): with a measurement, fewer slots open under load. Without one (most callers),
   // exactly maxConcurrent as before.
-  if (load) available = Math.min(available, loadSlotsFor(queue, load).newSlots);
+  const slots = load ? loadSlotsFor(queue, load) : null;
+  if (slots) available = Math.min(available, slots.newSlots);
+  // AUD-B1-3 (3): the free-disk floor holds every start, fix and unblock tasks too (startGuard checks memory only, so
+  // the slot bypass below would let them through on a full disk).
+  const diskFull = slots?.by === 'disk';
   const perDomain = use.perDomain;
 
   // Common ranking (parked, paused and outside focus are out; then focusStep, score, id). Without focus and
@@ -98,6 +102,7 @@ function selectNext(queue, now = Date.now(), { uncommitted = [], load = null, sk
   const deferred = [];
   const take = (c, softOk) => {
     const { o, s, r } = c;
+    if (diskFull) return;
     // The review column is full (maxReview, JAM-3): nothing new starts but fix and unblock tasks, which empty it.
     if (use.reviewFull && !unblocks(o) && !isFixTask(o)) return;
     // A fix task empties review, which now holds its slots (reviewTakesSlot): it may not wait on those slots itself.
@@ -447,7 +452,17 @@ function state(
   };
 }
 
+/**
+ * AUD-B1-3 (7h): the task ids `fill --ids` names, from each value split on commas, trimmed and without repeats (`--ids
+ * A,A` started A twice), in the order given.
+ * @param {string[]} values
+ */
+function fillIds(values) {
+  return [...new Set((values ?? []).flatMap((s) => String(s).split(',')).map((s) => s.trim()).filter(Boolean))];
+}
+
 module.exports = {
+  fillIds,
   selectNext,
   assignMigrBlock,
   migrTens,

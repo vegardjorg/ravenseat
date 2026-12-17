@@ -214,4 +214,69 @@ describe('hook-track-end.mjs reads the task through the helper', () => {
     expect(project('missing')).toBe('');
     expect(project('corrupt')).toBe('');
   });
+
+  // AUD-B5-2: a fix round's mission names "T-R-r2"; the gate finds T-R and counts from the round's base_sha.
+  function fixRound(newCommit: boolean) {
+    const folder = tmp('hqr-round-');
+    const repo = path.join(folder, 'repo');
+    fs.mkdirSync(repo);
+    const git = (...args: string[]) =>
+      execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { cwd: repo, encoding: 'utf8', env: cleanEnvNoGit() }).trim();
+    git('init', '-q', '-b', 'trunk');
+    fs.writeFileSync(path.join(repo, 'a.txt'), 'a\n');
+    git('add', 'a.txt');
+    git('commit', '-q', '-m', 'start');
+    const start = git('rev-parse', 'HEAD');
+    git('checkout', '-q', '-b', 'queue/T-R');
+    fs.writeFileSync(path.join(repo, 'b.txt'), 'round 1\n');
+    git('add', 'b.txt');
+    git('commit', '-q', '-m', 'round 1 work');
+    const roundBase = git('rev-parse', 'HEAD');
+    if (newCommit) {
+      fs.writeFileSync(path.join(repo, 'c.txt'), 'round 2\n');
+      git('add', 'c.txt');
+      git('commit', '-q', '-m', 'round 2 fix');
+    }
+    git('checkout', '-q', 'trunk');
+    fs.writeFileSync(path.join(folder, 'queue.config.json'), JSON.stringify({ baseBranch: 'trunk' }));
+    fs.writeFileSync(
+      path.join(folder, 'queue.json'),
+      JSON.stringify({
+        tasks: [
+          {
+            id: 'T-R',
+            branch: 'queue/T-R',
+            head_start: start,
+            attempts: [
+              { id: 'a1', round: 1, state: 'ended', base_sha: start },
+              { id: 'a2', round: 2, state: 'running', base_sha: roundBase },
+            ],
+          },
+        ],
+      }),
+    );
+    const tp = path.join(folder, 'agent-r2.jsonl');
+    fs.writeFileSync(tp, JSON.stringify({ type: 'user', message: { content: 'The mission is in C:\\x\\prompt-T-R-r2.md' } }) + '\n');
+    const r = spawnSync(process.execPath, [path.join(ORCH, 'hook-track-end.mjs')], {
+      input: JSON.stringify({ hook_event_name: 'SubagentStop', agent_type: 'track', agent_id: 'r2', agent_transcript_path: tp, last_assistant_message: 'Done.' }),
+      encoding: 'utf8',
+      env: cleanEnvNoGit({
+        QUEUE_ROOT: folder,
+        QUEUE_FOLDER: folder,
+        QUEUE_CONFIG: path.join(folder, 'queue.config.json'),
+        QUEUE_TIME_LOG: path.join(folder, 'times.jsonl'),
+        QUEUE_GIT: repo,
+        TRACK_END_STATE: path.join(folder, 'end'),
+      }),
+    });
+    expect(r.status, r.stderr).toBe(0);
+    return r.stdout;
+  }
+
+  it('a -r2 fix round with no commits since its round base is blocked (round-1 commits do not count)', () => {
+    expect(JSON.parse(fixRound(false)).decision).toBe('block');
+  });
+  it('a -r2 fix round with a commit since its round base passes', () => {
+    expect(fixRound(true)).toBe('');
+  });
 });

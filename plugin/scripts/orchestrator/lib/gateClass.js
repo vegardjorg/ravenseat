@@ -61,9 +61,9 @@ function protectedHit(files, protectedPaths) {
  * raised), rule = why it was raised (null when not).
  * @param {{ class?: string } | null} task
  * @param {string[] | null} changedFiles
- * @param {{ gates?: object, protectedPaths?: string[] }} cfg
+ * @param {{ gates?: object, protectedPaths?: string[], migrations?: { folder?: string } | null }} cfg
  */
-function gatesForTask(task, changedFiles, { gates, protectedPaths } = {}) {
+function gatesForTask(task, changedFiles, { gates, protectedPaths, migrations = null } = {}) {
   const asked = typeof task?.class === 'string' ? task.class.trim() : null;
   if (!byClassOn(gates)) return { asked, cls: asked, commands: commandsOf(gates?.quick), from: 'gates.quick', rule: null };
   let cls = asked;
@@ -75,7 +75,10 @@ function gatesForTask(task, changedFiles, { gates, protectedPaths } = {}) {
     if (!Array.isArray(changedFiles)) rule = 'the changed files are not known (git diff against the base failed)';
     else {
       const hit = protectedHit(changedFiles, raise);
+      // AUD-B1-5: a migration file raises too (the solo merge path; the batch already gates a migr_block task in full).
+      const migr = hit ? null : changedFiles.find((f) => MG.isMigrationPath(f, migrations));
       if (hit) rule = `protected path ${hit.path} (${field} entry ${hit.entry})`;
+      else if (migr) rule = `migration file ${String(migr).replace(/\\/g, '/')}`;
     }
     if (rule) cls = RAISED;
   }

@@ -23,6 +23,10 @@ const AT = require('../../../../plugin/scripts/orchestrator/lib/logic/attempt.js
   deriveRunning: (attempts: Attempt[] | undefined, rows: Row[], o: { taskId: string }) => { attempts: Attempt[]; changed: boolean };
   relabelRows: (rows: Row[], lookup: (agent: string) => string | null, o: { from: number }) => Row[];
   close: (attempts: Attempt[], o: Row) => { attempts?: Attempt[]; closed?: Attempt; error?: string };
+  closeGone: (attempts: Attempt[] | undefined, gone: Row | null, o: Row) => Attempt[] | undefined;
+  newAgentAfterContinue: (resumed: Row[] | undefined, newAgent: boolean) => boolean;
+  continueRound: (resumed: Row[] | undefined, entry: Row, o?: { again?: boolean; update?: Row }) => Row[];
+  branchHolders: (list: string | null, branch: string) => { dir: string; main: boolean }[];
   goneAgent: (o: Row) => { agent: string | null; quietMs: number; sign: string } | null;
   goneLine: (taskId: string, x: Row, ravenseat: string, ageText: (ms: number) => string) => string;
   receiveOutcome: (o: Row) => string;
@@ -227,6 +231,62 @@ describe('close', () => {
     expect(AT.close(reserved(), { outcome: 'nope', now: at(2) }).error).toMatch(/--outcome/);
     expect(AT.close(r.attempts!, { outcome: 'failed', now: at(3) }).error).toMatch(/no open attempt/);
     expect(AT.close([], { outcome: 'failed', now: at(3) }).error).toMatch(/no open attempt/);
+  });
+});
+
+describe('AUD-B1-3: the start chain', () => {
+  const running = () => AT.deriveRunning(reserved(), [startRow(1)], { taskId: 'A' }).attempts;
+
+  it('(1) closeGone ends only the open attempt the gone entry names; a live agent keeps its attempt', () => {
+    const list = running();
+    const closed = AT.closeGone(list, { attempt: 'a1', sign: 'session-ended' }, { now: at(60) })!;
+    expect(closed[0]).toMatchObject({ state: 'ended', ended: at(60), outcome: 'interrupted' });
+    expect(AT.startBlock(closed)).toBeNull();
+    // No gone entry (the agent may be alive), another attempt, or nothing open: the same list.
+    expect(AT.closeGone(list, null, { now: at(60) })).toBe(list);
+    expect(AT.closeGone(list, { attempt: 'a9' }, { now: at(60) })).toBe(list);
+    expect(AT.closeGone(closed, { attempt: 'a1' }, { now: at(61) })).toBe(closed);
+  });
+
+  it('(2) a new agent right after a continued fix round is the fallback, not a plateau', () => {
+    const cont = [{ round: 1, reason: 'fix', mode: 'continue', agent: 'ag1', tip: 'T' }];
+    expect(AT.newAgentAfterContinue(cont, true)).toBe(true);
+    expect(AT.newAgentAfterContinue(cont, false)).toBe(false);
+    expect(AT.newAgentAfterContinue([...cont, { round: 2, reason: 'fix', mode: 'new' }], true)).toBe(false);
+    expect(AT.newAgentAfterContinue([...cont, { round: 2, reason: 'context' }], true)).toBe(true);
+    expect(AT.newAgentAfterContinue(undefined, true)).toBe(false);
+  });
+
+  it('(5) a late done row of another agent never ends a fresh reservation of the same round', () => {
+    const list = reserved();
+    const late = [doneRow(2, { agent_id: 'old', killed: true })];
+    const r = AT.deriveRunning(list, late, { taskId: 'A' });
+    expect(r.changed).toBe(false);
+    expect(r.attempts[0].state).toBe('reserved');
+    // The new agent's own rows still decide.
+    expect(AT.deriveRunning(list, [...late, startRow(3)], { taskId: 'A' }).attempts[0]).toMatchObject({ state: 'running', session_id: 'ag1' });
+  });
+
+  it('(6c) branchHolders marks the main checkout, which fill never detaches', () => {
+    const list = [
+      'worktree /repo\nHEAD 1\nbranch refs/heads/queue/A',
+      'worktree /wt/B\nHEAD 2\nbranch refs/heads/queue/B',
+      'worktree /wt/x\nHEAD 3\ndetached',
+    ].join('\n\n');
+    expect(AT.branchHolders(list, 'queue/A')).toEqual([{ dir: '/repo', main: true }]);
+    expect(AT.branchHolders(list, 'queue/B')).toEqual([{ dir: '/wt/B', main: false }]);
+    expect(AT.branchHolders(list.replace(/\n/g, '\r\n'), 'queue/B')).toEqual([{ dir: '/wt/B', main: false }]);
+    expect(AT.branchHolders(null, 'queue/A')).toEqual([]);
+  });
+
+  it('(7d) a continue of a round no agent ran updates its entry instead of adding one', () => {
+    const made = [{ round: 1, reason: 'fix', from: ['done_when'], time: at(0) }];
+    const entry = { round: 1, reason: 'fix', mode: 'continue', agent: 'ag1', time: at(5) };
+    const same = AT.continueRound(made, entry, { again: true, update: { mode: 'continue', agent: 'ag1' } });
+    expect(same).toEqual([{ round: 1, reason: 'fix', from: ['done_when'], time: at(0), mode: 'continue', agent: 'ag1' }]);
+    expect(made[0]).not.toHaveProperty('mode');
+    expect(AT.continueRound(made, entry)).toEqual([...made, entry]);
+    expect(AT.continueRound(undefined, entry, { again: true })).toEqual([entry]);
   });
 });
 

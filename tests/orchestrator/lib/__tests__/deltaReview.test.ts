@@ -252,6 +252,49 @@ describe('TOKEN-19: the delta after a gate-red round, no findings, and the packa
     expect(DR.previousFindingsText({ recorded: true, readable: true, items: [] }).state).toBe('copied');
   });
 
+  it('AUD-B6-1: no recorded findings but an open H gives the open-items list, never "no findings"', () => {
+    const items = [
+      { key: 'reviewer#1:H1', severity: 'H', mark: 'fix-round', file: 'src/a.js', line: 3, text: 'window too long', status: 'open' },
+      { key: 'reviewer#1:L1', severity: 'L', mark: 'defer', file: 'src/b.js', line: 4, text: 'naming', status: 'open' },
+    ];
+    const r = DR.previousFindingsText({ recorded: false, readable: false, items });
+    expect(r.state).toBe('unavailable');
+    expect(r.text).not.toContain(DR.NO_FINDINGS_LINE);
+    expect(r.text).toContain(DR.NO_FILE_OPEN_LINE);
+    expect(r.text).toContain('reviewer#1:H1 H fix-round src/a.js:3: window too long');
+    // Only open LOWs (a green delta never closes them): still the one "no findings" line.
+    expect(DR.previousFindingsText({ recorded: false, readable: false, items: [items[1]] })).toEqual({ state: 'none', text: DR.NO_FINDINGS_LINE });
+  });
+
+  it('AUD-B6-1: a recorded findings file gets the open H/M keys it does not name appended', () => {
+    const items = [
+      { key: 'gap#4:H1', severity: 'H', mark: 'fix-round', file: 'src/push.js', line: 693, text: '90 min window', status: 'open' },
+      { key: 'gap#5:H1', severity: 'H', mark: 'fix-round', file: 'src/push.js', line: 700, text: 'A2', status: 'open' },
+      { key: 'tests#5:M1', severity: 'M', mark: 'mechanical', file: null, line: null, text: 'hook e2e', status: 'open', also: ['gap#5:M9'] },
+      { key: 'gap#5:L1', severity: 'L', mark: 'defer', file: null, line: null, text: 'style', status: 'open' },
+    ];
+    const content = '# Fix brief\n- GAP#5:H1 keep the window\n- gap#5:M9 revoke list\n';
+    const r = DR.previousFindingsText({ recorded: true, readable: true, items, content });
+    expect(r.state).toBe('copied');
+    expect(r.text).toBeNull();
+    expect(r.append).toContain(DR.OPEN_NOT_NAMED_LINE);
+    expect(r.append).toContain('gap#4:H1');
+    expect(r.append).not.toContain('gap#5:H1 ');
+    expect(r.append).not.toContain('tests#5:M1');
+    expect(r.append).not.toContain('gap#5:L1');
+    // Every open H/M named, or no content given: nothing to append.
+    expect(DR.previousFindingsText({ recorded: true, readable: true, items, content: `${content} gap#4:H1` })).toEqual({ state: 'copied', text: null });
+    expect(DR.previousFindingsText({ recorded: true, readable: true, items })).toEqual({ state: 'copied', text: null });
+  });
+
+  it('AUD-B6-1: a key is named only as a whole key: gap#5:H10 or xgap#5:H1 does not name gap#5:H1', () => {
+    const items = [{ key: 'gap#5:H1', severity: 'H', mark: 'fix-round', file: 'a.js', line: 1, text: 't', status: 'open' }];
+    for (const content of ['- gap#5:H10 other', '- xgap#5:H1 other'])
+      expect(DR.previousFindingsText({ recorded: true, readable: true, items, content }).append).toContain('gap#5:H1');
+    for (const content of ['- gap#5:H1: fixed', '(GAP#5:H1)', 'gap#5:H1'])
+      expect(DR.previousFindingsText({ recorded: true, readable: true, items, content })).toEqual({ state: 'copied', text: null });
+  });
+
   it('PREV-FINDINGS-1: a delta marked unavailable never says "left no findings" in the package or the reviewer line', () => {
     const d = { from: 'a', to: 'c', round: 2, findings: null, findingsUnavailable: true };
     const line = DR.reviewerLine(d);

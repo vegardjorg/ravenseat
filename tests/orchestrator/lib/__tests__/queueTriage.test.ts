@@ -277,6 +277,28 @@ describe('TRIAGE-SKIP-1: a code verdict when no owned file changed on the base b
     expect(check(o, q, g).skip).toBe(true);
     expect(g.calls[0].sha).toBe('feed0000');
   });
+
+  // AUD-B1-5 (13a): the proposing track's start head is the base; shared_patch, hotspot_patch and reads count; a stale
+  // or done verdict is never replaced by a code ready.
+  it("the proposer's start head, every touched path, and never over a stale or done verdict", () => {
+    const g = git({ changed: ['src/shared.ts'] });
+    const o = proposal({ shared_patch: ['src/shared.ts'], hotspot_patch: ['src/nav.ts'], reads: ['src/a.js', 'docs/x.md'] });
+    const q: Queue = { tasks: [task('X-1', { status: 'done', done: hoursAgo(20), started: hoursAgo(30), head_start: 'start0000' }), o] };
+    expect(check(o, q, g)).toEqual({ skip: false, why: 'an owned file changed since start0000' });
+    expect(g.calls[0]).toEqual({ sha: 'start0000', paths: ['src/a.js', 'src/lib/', 'src/shared.ts', 'src/nav.ts', 'docs/x.md'] });
+    // Review r1 L2: a proposer restarted after the add has a newer head_start; the head at added_at is the base then.
+    const g2 = git();
+    const restarted: Queue = { tasks: [task('X-1', { status: 'running', started: hoursAgo(2), head_start: 'newer0000' }), o] };
+    check(o, restarted, g2);
+    expect(g2.calls[0].sha).toBe('abc1234567890');
+    for (const verdict of ['stale', 'done']) {
+      const held = proposal({ triage: { verdict, at: hoursAgo(5), head: 'feed0000', note: 'x' } });
+      const hq: Queue = { tasks: [parent(), held] };
+      expect(check(held, hq).why).toBe(`the last verdict is ${verdict}; the owner decides`);
+      expect(T.applyCodeVerdicts(hq, [{ id: 'P', note: 'n' }], { head: 'def000' })).toEqual([]);
+      expect(held.triage.verdict).toBe(verdict);
+    }
+  });
 });
 
 describe('the verdicts (recordVerdict) and the owner choice', () => {
@@ -482,6 +504,30 @@ describe('queue.mjs: fill, next, start, triage and resolve', () => {
     const res = h.run('resolve', 'triage-GONE', '--choice', '1', '--by', 'owner');
     expect(res.out).toMatch(/Triage GONE: cancelled/);
     expect(h.find('GONE').status).toBe('cancelled');
+  }, 60_000);
+
+  // AUD-B1-5 (13b): a fill --ids the drain stops logs no code-verdict row (the queue write was dropped); after the drain
+  // the same fill records the verdict and logs it once. The proposer's start head is the base (13a).
+  it('fill --ids under a drain logs no phantom triage row; the fill after it logs one', () => {
+    const h = harness([task('X-1', { status: 'done', started: realAgo(2), done: realAgo(1) }), task('P', { added_by: 'X-1', added_at: realAgo(0), owned_files: ['README.md'] })]);
+    const file = path.join(h.folder, 'queue.json');
+    const q = JSON.parse(fs.readFileSync(file, 'utf8'));
+    q.tasks.find((x: Task) => x.id === 'X-1').head_start = h.g(['rev-parse', 'HEAD']).trim();
+    q.drain = { since: realAgo(0), reason: 'test' };
+    fs.writeFileSync(file, JSON.stringify(q, null, 2));
+    const rows = () => (fs.existsSync(path.join(h.folder, 'times.jsonl')) ? fs.readFileSync(path.join(h.folder, 'times.jsonl'), 'utf8') : '')
+      .split('\n').filter((l) => l.includes('"event":"triage"'));
+    const stopped = h.run('fill', '--scratchpad', h.scratch, '--ids', 'P', '--over-load');
+    expect(stopped.code).not.toBe(0);
+    expect(rows()).toEqual([]);
+    expect(h.find('P').triage).toBeUndefined();
+    const q2 = JSON.parse(fs.readFileSync(file, 'utf8'));
+    delete q2.drain;
+    fs.writeFileSync(file, JSON.stringify(q2, null, 2));
+    const f = h.run('fill', '--scratchpad', h.scratch, '--ids', 'P', '--over-load');
+    expect(f.out).toMatch(/P: triage ready from code/);
+    expect(h.find('P').triage).toMatchObject({ verdict: 'ready', by: 'code' });
+    expect(rows()).toHaveLength(1);
   }, 60_000);
 
   it('config off: with the helper switched off, fill starts the old task as before', () => {

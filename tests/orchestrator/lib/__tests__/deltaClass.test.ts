@@ -502,6 +502,25 @@ describe('readDelta: the change from git, never from a report', () => {
     // An include the reader cannot follow (not a list of plain strings) makes every test full.
     const odd = config.replace(/include: \[[^\]]*\]/, 'include: INCLUDE');
     expect(DC.readDelta({ git: gitFor(['lib/x/__tests__/a.test.ts'], odd), base: A, tip: B }).reasons.join(';')).toMatch(/include/);
+    // AUD-B1-5 (8a): a projects config (several includes, some a variable) reads the literal lists; a test none of them
+    // runs stays unknown (full), and a coverage block beside them keeps the whole include unreadable.
+    const projects = [
+      'const UNIT = files();',
+      'export default defineConfig({ test: { projects: [',
+      "  { test: { name: 'main', include: ['lib/**/__tests__/**/*.test.{ts,mjs}', 'scripts/__tests__/*.test.ts'], exclude: [...UNIT] } },",
+      "  { test: { name: 'unit', include: UNIT } },",
+      ' ] } });',
+    ].join('\n');
+    expect(DC.readDelta({ git: gitFor(['lib/x/__tests__/a.test.ts', 'scripts/__tests__/c.test.ts'], projects), base: A, tip: B }).kind).toBe('delta');
+    const miss = DC.readDelta({ git: gitFor(['src/a.test.ts'], projects), base: A, tip: B });
+    expect(miss.kind).toBe('full');
+    expect(miss.reasons.join(';')).toMatch(/unknown whether this test runs/);
+    expect(DC.testConfig("include: A, include: B").include).toBe(DC.UNREADABLE);
+    // Our own vitest config: a tests-only change under tests/orchestrator is read as run (was UNREADABLE, so full).
+    const ours = DC.testConfig(require('node:fs').readFileSync(require('node:path').join(__dirname, '../../../../vitest.config.mjs'), 'utf8')).include;
+    expect(Array.isArray(ours) && ours.some((re: RegExp) => re.test('tests/orchestrator/lib/__tests__/gateClass.test.ts'))).toBe(true);
+    expect(ours[DC.PARTIAL]).toBe(true);
+    expect(DC.testConfig(`${projects}\n coverage: { include: ['src/**'] }`).include).toBe(DC.UNREADABLE);
     // No config at the tip: the name rule alone, as before.
     expect(DC.readDelta({ git: gitFor(['src/a.test.ts'], null), base: A, tip: B }).kind).toBe('delta');
     expect(DC.globRe('a/**/*.test.{ts,mjs}').test('a/b/c/d.test.mjs')).toBe(true);

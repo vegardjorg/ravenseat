@@ -142,6 +142,8 @@ const deltaCloseOn = () => true;
 function greenDeltaCloses(o, reports) {
   const out = [];
   const types = [...new Set((reports ?? []).map((r) => r?.type).filter(Boolean))];
+  // Each reviewer's green delta round (its newest report): round and tip.
+  const green = new Map();
   for (const type of types) {
     const last = (reports ?? [])
       .filter((r) => r?.type === type && r.report)
@@ -152,11 +154,34 @@ function greenDeltaCloses(o, reports) {
     const tip = reviewedSha(o, last.time, last.bound);
     if (round < 2 || !tip) continue;
     if (Number(last.report.counts?.H ?? 0) > 0 || Number(last.report.counts?.M ?? 0) > 0) continue;
-    for (const x of openItems(o))
-      if (x.reviewer === type && Number(x.round) < round && ['H', 'M'].includes(x.severity) && !x.invalid)
-        out.push({ key: x.key, ref: tip, note: `green delta review by ${type} (round ${round})` });
+    green.set(type, { round, tip });
   }
+  for (const [type, { round, tip }] of green)
+    for (const x of openItems(o))
+      if (
+        x.reviewer === type &&
+        Number(x.round) < round &&
+        ['H', 'M'].includes(x.severity) &&
+        !x.invalid &&
+        sharersGreen(x, green)
+      )
+        out.push({ key: x.key, ref: tip, note: `green delta review by ${type} (round ${round})` });
   return out;
+}
+
+/**
+ * AUD-B6-1 (audit 1.2B): a shared item (`also`, another reviewer's finding joined it, or a repeat of a later round)
+ * closes only when every reviewer its `also` keys name has a green delta round after that key's round too: the owning
+ * reviewer's green alone never closes what another reviewer still holds. A key that cannot be read holds the item open.
+ */
+function sharersGreen(x, green) {
+  for (const k of x.also ?? []) {
+    const m = /^(.+)#(\d+):[^#]*$/.exec(String(k));
+    if (!m) return false;
+    const g = green.get(m[1]);
+    if (!g || !(g.round > Number(m[2]))) return false;
+  }
+  return true;
 }
 
 /**
@@ -184,6 +209,7 @@ function mergeItems(existing, parsed, { now } = {}) {
     const same = joined ?? repeat;
     if (same) {
       same.also = [...(same.also ?? []), p.key];
+      if (joined) raiseToJoined(joined, p);
       if (repeat && repeat.status !== 'open' && repeat.disposition?.kind === 'fixed') reopen(repeat, p, now);
       continue;
     }
@@ -192,6 +218,25 @@ function mergeItems(existing, parsed, { now } = {}) {
     added.push(item);
   }
   return { items, added };
+}
+
+/** AUD-B6-1: how strict a mark is: fix-round > mechanical/before-merge > defer > none. */
+const MARK_RANK = Object.freeze({ 'fix-round': 3, mechanical: 2, 'before-merge': 2, defer: 1 });
+const markRank = (m) => MARK_RANK[m] ?? 0;
+const severityRank = (s) => {
+  const i = SEVERITY_ORDER.indexOf(s);
+  return i < 0 ? -1 : SEVERITY_ORDER.length - i;
+};
+
+/**
+ * AUD-B6-1 (audit 1.1): another reviewer's finding joined `item`: the item keeps the highest severity (H > M > L) and the
+ * strictest mark of the two, so the order the reports were read in never turns an H into an L/defer. An H always carries
+ * fix-round (the only H mark, lib/findingLine.js MARKS).
+ */
+function raiseToJoined(item, p) {
+  if (severityRank(p.severity) > severityRank(item.severity)) item.severity = p.severity;
+  if (markRank(p.mark) > markRank(item.mark)) item.mark = p.mark;
+  if (item.severity === 'H') item.mark = 'fix-round';
 }
 
 /** The item that is the same finding as `p` from another reviewer: same round, file, line and class. */
@@ -955,6 +1000,7 @@ module.exports = {
   gateOf,
   reviewGate,
   mergeGate,
+  highsClosed,
   reviewComplete,
   progress,
   reportsOf,

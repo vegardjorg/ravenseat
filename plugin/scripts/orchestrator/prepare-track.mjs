@@ -193,13 +193,19 @@ status.push(`scratchpad ${SCRATCH}`);
 // ---------- 5. branch ----------
 if (!git('rev-parse', '--verify', '--quiet', BASE).ok) deny(`cannot find ${BASE}`);
 const current = git('branch', '--show-current').out;
-const dirty = git('status', '--porcelain', '--untracked-files=no').out.length > 0;
-const ownCommits = Number(git('rev-list', '--count', `${BASE}..HEAD`).out) || 0;
+// AUD-B1-3 (6a): a git read that fails (index.lock, I/O) must never read as "clean" or "no commits": that could turn a
+// switch into `checkout -B` and leave the branch's commits only in the reflog. Fail closed; nothing has changed yet.
+const readOrDeny = (r, what) => {
+  if (!r.ok) deny(`git could not read ${what}, so the branch is not touched (try again): ${r.error}`);
+  return r.out;
+};
+const dirty = readOrDeny(git('status', '--porcelain', '--untracked-files=no'), 'the worktree status').length > 0;
+const ownCommits = Number(readOrDeny(git('rev-list', '--count', `${BASE}..HEAD`), `the commits on HEAD`)) || 0;
 // If the target branch already exists with commits ahead of the base (after `queue.mjs release`, or a continuation in a new
 // worktree), we switch to it and never reset it with -B: the commits would then only remain in the reflog.
 const measureExists = git('rev-parse', '--verify', '--quiet', `refs/heads/${BRANCH}`).ok;
 const measureCommits = measureExists
-  ? Number(git('rev-list', '--count', `${BASE}..refs/heads/${BRANCH}`).out) || 0
+  ? Number(readOrDeny(git('rev-list', '--count', `${BASE}..refs/heads/${BRANCH}`), `the commits on ${BRANCH}`)) || 0
   : 0;
 // --continue: take over an existing branch without reset, and deny clearly when another worktree holds it.
 const otherWorktree = (() => {
@@ -218,7 +224,7 @@ const b = CONTINUE
       // Only commits that would be left dangling count: those on neither the base nor the branch we switch to. A
       // worktree that `resume` detached sits exactly on the branch tip, and was once refused here (R5, 2026-11-08).
       ownCommits: measureExists
-        ? Number(git('rev-list', '--count', 'HEAD', `^${BASE}`, `^refs/heads/${BRANCH}`).out) || 0
+        ? Number(readOrDeny(git('rev-list', '--count', 'HEAD', `^${BASE}`, `^refs/heads/${BRANCH}`), 'the commits only on HEAD')) || 0
         : ownCommits,
       otherWorktree,
       base: BASE,

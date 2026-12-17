@@ -11,7 +11,7 @@
 // =============================================================
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { execFileSync } from 'child_process';
-import { mkdtempSync, rmSync, writeFileSync, readFileSync, mkdirSync, appendFileSync, existsSync } from 'fs';
+import { mkdtempSync, rmSync, writeFileSync, readFileSync, mkdirSync, appendFileSync, existsSync, statSync, readdirSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { seedQueue } from '../../__tests__/helpers/seedQueue';
@@ -187,6 +187,17 @@ describe('the soft checkpoint', () => {
     expect(S.countTurns([row(null), row(null), '{"type":"assistant","message":{"usage"', ''].join('\n'))).toEqual({ n: 2, last: null });
     expect(S.countTurns(JSON.stringify({ type: 'user', message: { content: '"usage"' } }))).toEqual({ n: 0, last: null });
   });
+
+  it('countTurns: a synthetic API error row (usage 0) is no model turn (AUD-B5-2)', () => {
+    const real = JSON.stringify({ type: 'assistant', message: { id: 'm1', content: [{ type: 'text', text: 'ok' }], usage: { input_tokens: 5 } } });
+    const synthetic = JSON.stringify({
+      type: 'assistant',
+      isApiErrorMessage: true,
+      message: { id: 's1', model: '<synthetic>', content: [{ type: 'text', text: 'API Error: 529' }], usage: { input_tokens: 0, cache_read_input_tokens: 0 } },
+    });
+    expect(S.countTurns([real, synthetic].join('\n'))).toEqual({ n: 1, last: 'm1' });
+    expect(S.countTurns(synthetic)).toEqual({ n: 0, last: null });
+  });
 });
 
 describe('pause words and pause advice', () => {
@@ -260,6 +271,16 @@ describe('the SubagentStop end gate', () => {
     ]);
     expect(KV.hasEndLine({ text: [handback, row([{ type: 'text', text: 'ok' }])].join('\n') })).toBe(true);
     expect(KV.hasEndLine({ text: row([{ type: 'text', text: 'still working' }]) })).toBe(false);
+  });
+  it('hasEndLine: only at a line start; PARTIAL mid-sentence is no end line (AUD-B5-2)', () => {
+    expect(KV.hasEndLine({ lastMessage: 'Here is the PARTIAL output so far, more to come.' })).toBe(false);
+    expect(KV.hasEndLine({ lastMessage: 'I will not REFUSE this, carrying on.' })).toBe(false);
+    expect(KV.hasEndLine({ lastMessage: 'PARTIAL: context cap reached, handover written.' })).toBe(true);
+    expect(KV.hasEndLine({ lastMessage: 'Summary of the work.\n  PARTIAL handover in handover.md' })).toBe(true);
+    expect(KV.hasEndLine({ lastMessage: 'Done.\nRESULT status=DONE branch=queue/X' })).toBe(true);
+    const row = (text: string) => JSON.stringify({ type: 'assistant', message: { content: [{ type: 'text', text }] } });
+    expect(KV.hasEndLine({ text: row('the PARTIAL output so far') })).toBe(false);
+    expect(KV.hasEndLine({ text: row('PARTIAL: out of context') })).toBe(true);
   });
 });
 
@@ -433,6 +454,22 @@ describe('the track hooks as processes (echoed payload)', () => {
     expect(run('hook-track-context.mjs', { agent_type: 'track', agent_id: 'o1', agent_transcript_path: tp })).toMatch(/Soft checkpoint/);
     writeFileSync(join(folder, 'cg', 'o2.json'), JSON.stringify({ agent_id: 'o2', triggered: [280_000] }));
     expect(run('hook-track-context.mjs', { agent_type: 'track', agent_id: 'o2', agent_transcript_path: tp })).not.toMatch(/Soft checkpoint/);
+  });
+
+  it('hook-track-context: the state file is written through tmp plus rename, never in place (AUD-B5-2)', () => {
+    softOn();
+    const tp = join(folder, 'agent-w1.jsonl');
+    writeFileSync(tp, usage(160_000) + '\n');
+    const cg = join(folder, 'cg');
+    mkdirSync(cg, { recursive: true });
+    const file = join(cg, 'w1.json');
+    writeFileSync(file, JSON.stringify({ agent_id: 'w1', triggered: [] }));
+    const before = statSync(file, { bigint: true }).ino;
+    expect(run('hook-track-context.mjs', { agent_type: 'track', agent_id: 'w1', agent_transcript_path: tp })).toMatch(/Soft checkpoint/);
+    // A rename puts a new file under the name (a new inode); an in-place write keeps the old one.
+    expect(statSync(file, { bigint: true }).ino).not.toBe(before);
+    expect(JSON.parse(readFileSync(file, 'utf8'))).toMatchObject({ agent_id: 'w1', triggered: ['soft'] });
+    expect(readdirSync(cg).filter((n) => n.endsWith('.tmp'))).toEqual([]);
   });
 
   it('hook-track-context: two compactions seen in one call give two rows, with the task from the mission', () => {
