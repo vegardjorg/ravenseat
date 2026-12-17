@@ -474,7 +474,9 @@ function fingerprint({ mainTree, scriptsDir = null, configFile = null, now = new
   const inHooks = filesUnder(path.join(rs, 'hooks'));
   if (inHooks.length > MAX_FILES) files['.ravenseat/hooks/'] = groupHash(path.join(rs, 'hooks'), inHooks);
   else for (const f of inHooks) files[`.ravenseat/hooks/${f}`] = fileHash(path.join(rs, 'hooks', f));
-  if (fs.existsSync(path.join(rs, 'guards.json'))) files['.ravenseat/guards.json'] = fileHash(path.join(rs, 'guards.json'));
+  // The guard registry, named through its tree family (lib/store/families.js 'guards', root tree): a project file.
+  const registry = require('./store/families.js').family('guards').file;
+  if (fs.existsSync(path.join(mainTree, registry))) files[registry] = fileHash(path.join(mainTree, registry));
   const dotGit = path.join(mainTree, '.git');
   try {
     if (fs.statSync(dotGit).isDirectory()) {
