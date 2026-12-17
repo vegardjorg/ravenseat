@@ -134,7 +134,16 @@ const CATEGORIES = Object.freeze([
 // push.prepush and push.prepushTimeoutSec (B7-SETTINGS-PRUNE-PERMS, audit 2.7): the pre-push command and its time limit
 // (lib/prepushEvidence.js). In STANDARD so doctor does not call them unknown; a command is edited in the file only, so
 // no row: `settings set` and the board never write a command line.
-const INTERNAL = Object.freeze(['board.updateCheck', 'modules', 'projectModuleSuggestion', 'push.prepush', 'push.prepushTimeoutSec']);
+// hooks (HOOKS-1): the user's lifecycle hook commands, a free-form map of event to argv lists (lib/userHooks.js,
+// plugin/docs/queue/user-hooks.md). In STANDARD so doctor does not call it unknown; commands are edited in the file only.
+const INTERNAL = Object.freeze([
+  'board.updateCheck',
+  'modules',
+  'projectModuleSuggestion',
+  'push.prepush',
+  'push.prepushTimeoutSec',
+  'hooks',
+]);
 
 /** queue.json keys with no counterpart in STANDARD (the limits are checked against LIMIT_NAME and LIMIT_EXTRA instead). */
 const QUEUE_ONLY = Object.freeze(['guidance', 'checksPanel.mode', 'checksPanel.marker']);
