@@ -98,6 +98,7 @@ function overview() {
   if (require('./lib/guidance.js').readQuiet(KK.dataFolder())) console.log(`Guidance is quiet (${CLI} guidance guided). Showing this because you asked.\n`);
   console.log(`Project: ${facts.stacks.length ? facts.stacks.join(', ') : 'no known stack found'}`);
   if (facts.checks.length) console.log(`Checks found: ${facts.checks.map((c) => `${c.command} (${c.source})`).join(', ')}`);
+  if (facts.sharedLinks?.length) console.log('Proposal, sharedLinks (not written): ' + facts.sharedLinks.map((l) => l.path + ' (' + l.why + ')').join(', '));
   if (facts.workspace)
     console.log(
       `Workspace (${facts.workspace.tools.join(', ')}): ${facts.workspace.packages
