@@ -67,6 +67,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - Reviewer FINDING lines in bold, numbered or quoted form are now read, the reviewer prompt shows a filled example and the count rule, and FINDINGS counts that differ from cleanly parsed lines are a notice instead of stopping auto-defer.
 - `ravenseat mode`, `kickstart gates --apply`, doctor and the permission sync read config, settings and queue files saved with a byte order mark (Notepad, PowerShell); `kickstart gates --apply` keeps the file's line endings and writes atomically, and `doctor --fix` leaves `.gitignore` alone while queue.config.json does not parse.
 - Owner answers pass more often: free-text flag values (--remark, --status, --mode) never need naming in the owner's line, a file grant that granted nothing keeps the task parked, a decide note no longer replaces the recommended answer, and operational answers are logged.
+- Statistics now count owner interventions and reopens from the archived changelog, show the orchestrator's own cost per day and the 5-hour quota window, and leave tasks from clients that report no usage out of the cost figures.
 
 ### Hardened
 - Add and edit refuse a dependency on a parked task (or a chain to one) unless --reason says why, the fill diagnosis names such waits as blockers, and park lists the tasks that now wait on it.

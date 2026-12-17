@@ -263,12 +263,14 @@ export function cmdCost() {
     // CLW-4: the tasks run in a client that reports no token use are left out of every figure below (lib/costMeasures.js
     // measuredQueue): their cost is unknown, and as $0 or as a merged change without cost they would pull the
     // medians and the USD per merged change down. Said once here, and listed by id under the per-task lines.
-    const { queue, notMeasured } = CM.measuredQueue(fullQueue);
-    const unmeasuredLine = CM.notMeasuredLine(notMeasured, { since });
-    if (unmeasuredLine && !a.includes('--json')) console.log(`${unmeasuredLine}\n`);
     // The headline: USD per merged change (lib/costEstimate.js), all measured cost in the window / merged tasks. The
     // window is --since, otherwise the last WINDOW_DAYS days (the per-class lines below keep their all-time default).
     const from = since ? Date.parse(since) : Date.now() - CE.WINDOW_DAYS * 86_400_000;
+    // ST-DATA-1: joined with the archived changelog of the window (a copy, never written), so the owner interventions
+    // and reopens are the board's (queue-board/data/statistics.mjs reads the same).
+    const { queue, notMeasured } = CM.measuredQueue(require('./lib/changelogArchive.js').statisticsQueue(FOLDER, fullQueue, { from }).queue);
+    const unmeasuredLine = CM.notMeasuredLine(notMeasured, { since });
+    if (unmeasuredLine && !a.includes('--json')) console.log(`${unmeasuredLine}\n`);
     const rows = readTimeLog();
     const events = TK.usageEvents(rows);
     const to = Date.now() + 1;

@@ -18,7 +18,8 @@
 // last write; a second one for the same month gets .2), then appends. A rename moves rows, it never drops or rewrites
 // one. Nothing here deletes a file or a row. Undo is not affected: it reads queue.json and changelog-groups/.
 //
-// Pure apart from appendDropped (one append). Used by: cli/context.mjs write. Family: 'changelog-archive'
+// Pure apart from appendDropped (one append) and the statistics read below (readSince). Used by: cli/context.mjs write;
+// queue-board/data/statistics.mjs and cli/cost.mjs (statisticsQueue, ST-DATA-1). Family: 'changelog-archive'
 // (lib/store/families.js). Tested in: lib/__tests__/changelogArchive.test.ts.
 // =============================================================
 'use strict';
@@ -78,4 +79,148 @@ function appendDropped(folder, entries, { now = Date.now() } = {}) {
   require('./store/logBackend.js').append(archiveFile(folder), text, { rotate: 'monthly', now });
 }
 
-module.exports = { FILE, archiveFile, compactChange, compactEntry, appendDropped };
+// ---- Reading for the statistics (ST-DATA-1) --------------------------------------------------------------------------
+// queue.json keeps the last CHANGELOG_MAX entries only, so the owner interventions, the reopens, the longest stretch
+// without the owner and "did the owner touch it" (lib/eventStatistics.js) saw almost nothing. The board
+// (queue-board/data/statistics.mjs) and `ravenseat cost` (cli/cost.mjs) read the archive rows of the window here and
+// join them to a COPY of the queue (statisticsQueue). Read only: the copy is never written, and the join is never put
+// into queueArchive.withArchive (cli/context.mjs writes that queue back).
+//
+// The archive is large (about 19 MB on a busy queue), so only the month files that end at or after the read start are
+// read, and a line is parsed only when it holds one of the `keep` texts (the owner's `by` or a status change): the
+// statistics read nothing else from the changelog. The join is complete from `from` on when the archive covers it: an
+// older month file exists, or the first row read is older than `from` (or is entry 1).
+
+/** How far before the statistics window the archive is read: a task merged in the window may have started before it. */
+const STAT_LEAD_MS = 14 * 86_400_000;
+
+/**
+ * The texts a changelog line must hold to matter for the statistics: the owner's `by` (eventStatistics OWNER_BY, also
+ * an undo's) or a status change (a reopen). The rows are JSON.stringify output, so there is no space after the colon.
+ */
+function statsKeep() {
+  const owners = [...require('./eventStatistics.js').OWNER_BY];
+  return [...owners.map((b) => `"by":${JSON.stringify(b)}`), '"field":"status"'];
+}
+
+/**
+ * The archive rows with `at` at or after `from` (read only, oldest first). Never parses a line without one of `keep`
+ * (null = every line). A broken line is counted, never thrown; a file that cannot be read throws (the caller says so).
+ * @param {string} folder the data folder
+ * @param {{ from: number, keep?: string[]|null }} o
+ * @returns {{ rows: object[], covered: boolean, firstAt: string|null, broken: number, files: number }}
+ */
+function readSince(folder, { from, keep = null } = {}) {
+  const fs = require('node:fs');
+  const file = archiveFile(folder);
+  const list = require('./timeLogArchive.js').archives(file);
+  // A month file that ended before the read start: the archive holds rows older than `from`.
+  let covered = list.some((a) => a.endMs < from);
+  const scan = [...list.filter((a) => !(a.endMs < from)).map((a) => a.file), file];
+  const rows = [];
+  let broken = 0;
+  let firstAt = null;
+  let first = true;
+  let files = 0;
+  for (const f of scan) {
+    let text;
+    try {
+      text = fs.readFileSync(f, 'utf8');
+    } catch (e) {
+      if (e?.code === 'ENOENT') continue; // no current file yet, or a month file moved while listing
+      throw e;
+    }
+    files += 1;
+    for (const line of text.split('\n')) {
+      if (!line.trim()) continue;
+      if (first) {
+        // The oldest row read says how far back the archive goes (it is read whatever `keep` says).
+        first = false;
+        try {
+          const r = JSON.parse(line);
+          const t = Date.parse(r?.at ?? '');
+          if (Number.isFinite(t)) firstAt = new Date(t).toISOString();
+          if ((Number.isFinite(t) && t < from) || Number(r?.nr) === 1) covered = true;
+        } catch {
+          // error-ignored: counted below as a broken line when it holds a keep text
+        }
+      }
+      if (keep && !keep.some((k) => line.includes(k))) continue;
+      let r;
+      try {
+        r = JSON.parse(line);
+      } catch {
+        broken += 1;
+        continue;
+      }
+      const t = Date.parse(r?.at ?? '');
+      if (!Number.isFinite(t) || !r || !Array.isArray(r.changes)) continue;
+      if (t < from) {
+        covered = true;
+        continue;
+      }
+      rows.push(r);
+    }
+  }
+  return { rows, covered, firstAt, broken, files };
+}
+
+/**
+ * A COPY of the queue with the archived entries before its own changelog (an entry the queue still holds, same nr, is
+ * not repeated), for the statistics only. `changelog_from` (ISO) is the time from which the joined changelog is
+ * complete: `from` when the archive covers it, else the archive's first row, else null (the old rule then applies:
+ * only what the kept entries show).
+ * @param {object} queue
+ * @param {{ rows?: object[], covered?: boolean, firstAt?: string|null }|null} read readSince's answer
+ * @param {{ from: number }} o
+ */
+function withArchivedChangelog(queue, read, { from }) {
+  const current = Array.isArray(queue?.changelog) ? queue.changelog : [];
+  const nrs = new Set(current.map((e) => e?.nr).filter((n) => n != null));
+  const older = (read?.rows ?? []).filter((e) => e && (e.nr == null || !nrs.has(e.nr)));
+  const completeFrom = read?.covered ? new Date(from).toISOString() : (read?.firstAt ?? null);
+  return { ...(queue ?? {}), changelog: [...older, ...current], changelog_from: completeFrom };
+}
+
+/** The read start for a statistics window that starts at `windowFrom`: STAT_LEAD_MS earlier, at the start of its UTC day. */
+function statsReadFrom(windowFrom) {
+  const t = windowFrom - STAT_LEAD_MS;
+  return t - (((t % 86_400_000) + 86_400_000) % 86_400_000);
+}
+
+/**
+ * The queue for the statistics: a copy with the archived changelog of the window joined (see above). Never throws: on a
+ * read error the queue comes back as it was, with `archive.error` set.
+ * @param {string} folder the data folder
+ * @param {object} queue
+ * @param {{ from: number, read?: typeof readSince }} o the statistics window's start (ms); `read` replaces readSince
+ *   (the board passes a cached one: the read start moves once a day, the archive only on a queue write)
+ * @returns {{ queue: object, archive: { rows: number, covered: boolean, broken: number, error: string|null } }}
+ */
+function statisticsQueue(folder, queue, { from, read: reader = readSince }) {
+  const readFrom = statsReadFrom(from);
+  if (!Number.isFinite(readFrom)) return { queue, archive: { rows: 0, covered: false, broken: 0, error: 'no window start' } };
+  try {
+    const read = reader(folder, { from: readFrom, keep: statsKeep() });
+    return {
+      queue: withArchivedChangelog(queue, read, { from: readFrom }),
+      archive: { rows: read.rows.length, covered: read.covered, broken: read.broken, error: null },
+    };
+  } catch (e) {
+    return { queue, archive: { rows: 0, covered: false, broken: 0, error: String(e?.message ?? e) } };
+  }
+}
+
+module.exports = {
+  FILE,
+  archiveFile,
+  compactChange,
+  compactEntry,
+  appendDropped,
+  STAT_LEAD_MS,
+  statsKeep,
+  readSince,
+  withArchivedChangelog,
+  statsReadFrom,
+  statisticsQueue,
+};

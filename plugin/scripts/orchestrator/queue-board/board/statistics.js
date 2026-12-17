@@ -1006,6 +1006,9 @@ function topRow(d) {
     );
   // 5. The quota: the week's when the status line saved one, else the daily quota, else what is missing.
   const q = top.quota;
+  // ST-DATA-1: one line on the 5-hour window (lib/statisticsSections.js fiveHourQuota); no reading, no line.
+  const fiveHour = top.fiveHour?.line ?? null;
+  const withFive = (detail) => [detail, fiveHour].filter(Boolean).join(' ') || null;
   if (q)
     out.push(
       tile(
@@ -1013,7 +1016,7 @@ function topRow(d) {
         `${counts(q.used_pct)} % used`,
         `${counts(q.elapsed_pct)} % of the quota week gone` +
           (q.pace_pct != null ? `; at this pace the week ends at about ${counts(q.pace_pct)} %` : ''),
-        q.warn ? 'At this pace the quota runs out before it resets.' : null,
+        withFive(q.warn ? 'At this pace the quota runs out before it resets.' : null),
         q.warn ? 'warn' : null,
       ),
     );
@@ -1023,11 +1026,11 @@ function topRow(d) {
         'Usage today',
         usd(n.usageToday),
         `of ${usd(n.dailyBudget)} daily quota (${Math.round((n.usageToday / n.dailyBudget) * 100)} %)`,
-        null,
+        withFive(null),
         n.usageToday > n.dailyBudget ? 'warn' : null,
       ),
     );
-  else out.push(tile('Weekly quota', 'no reading', 'the status line has saved no quota reading yet (Pro or Max only)'));
+  else out.push(tile('Weekly quota', 'no reading', 'the status line has saved no quota reading yet (Pro or Max only)', withFive(null)));
   return el('section', { class: 'keyFigures', 'aria-label': 'Key figures' }, out);
 }
 
@@ -1036,31 +1039,53 @@ function costSectionOf(d) {
   const n = d.keyFigures;
   const c = d.sections?.cost;
   const night = String(d.nightWindow ?? '23-06').replace('-', ' to ');
-  const costTotal = d.costPerDay.reduce((a, r) => a + r.usd, 0);
+  // ST-DATA-1: usd is the subagents; the orchestrator's own cost is its own part (null on a day without a reading).
+  const subTotal = d.costPerDay.reduce((a, r) => a + r.usd, 0);
+  const orchTotal = d.costPerDay.reduce((a, r) => a + (r.orchestrator ?? 0), 0);
+  const costTotal = subTotal + orchTotal;
   const nightTotal = d.costPerDay.reduce((a, r) => a + r.night, 0);
-  const nightShare = costTotal ? Math.round((nightTotal / costTotal) * 100) : 0;
+  const nightShare = subTotal ? Math.round((nightTotal / subTotal) * 100) : 0;
+  const orchNote = d.orchestratorDays?.note ?? null;
   const cards = [
     graph(
       'What do the days cost?',
       barGraph({
-        rows: d.costPerDay.map((r) => ({ day: r.day, dayPart: Math.max(0, r.usd - r.night), night: r.night, usd: r.usd })),
+        rows: d.costPerDay.map((r) => ({
+          day: r.day,
+          dayPart: Math.max(0, r.usd - r.night),
+          night: r.night,
+          orchestrator: r.orchestrator ?? 0,
+          usd: r.usd + (r.orchestrator ?? 0),
+        })),
         series: [
           { key: 'dayPart', css: 's-day' },
           { key: 'night', css: 's-night' },
+          { key: 'orchestrator', css: 's-review' },
         ],
         format: axisMoney,
-        tipsFor: (r) => `${date(r.day)}: ${usd(r.usd)}, of which night ${usd(r.night)}`,
+        tipsFor: (r) =>
+          `${date(r.day)}: ${usd(r.usd)}, of which night ${usd(r.night)}` + (r.orchestrator ? ` and orchestrator ${usd(r.orchestrator)}` : ''),
         stroke: n.dailyBudget ? { val: n.dailyBudget, css: 'line-quota', tips: `Daily quota ${usd(n.dailyBudget)}` } : null,
         summary:
-          `Cost per day in the last ${d.windowDays} days: ${usd(costTotal)} in total, ${nightShare} % at night (${night})` +
-          (n.dailyBudget ? `, daily quota ${usd(n.dailyBudget)}.` : '.'),
+          `Cost per day in the last ${d.windowDays} days: ${usd(costTotal)} in total, orchestrator ${usd(orchTotal)} of it, ` +
+          `${nightShare} % of the subagents' cost at night (${night})` +
+          (n.dailyBudget ? `, daily quota ${usd(n.dailyBudget)}.` : '.') +
+          (orchNote ? ` ${orchNote}` : ''),
         empty: `No cost logged in the last ${d.windowDays} days.`,
       }),
-      [['s-day', 'Day'], ['s-night', `Night (${night})`], ...(n.dailyBudget ? [['line-quota', 'Daily quota', true]] : [])],
+      [
+        ['s-day', 'Day'],
+        ['s-night', `Night (${night})`],
+        // No orchestrator reading in the window: no legend entry for a series that is not there.
+        ...(d.orchestratorDays?.state === 'empty' ? [] : [['s-review', 'Orchestrator']]),
+        ...(n.dailyBudget ? [['line-quota', 'Daily quota', true]] : []),
+      ],
       {
         help: 'stat.chart.costDays',
-        inline: `${nightShare} % at night.`,
-        crossed: chartCrossed('quota', { days: d.costPerDay.map((r) => r.usd), quota: n.dailyBudget }),
+        // The orchestrator note (too few days, error) as visible text, not only in the chart's aria-label.
+        inline: `${nightShare} % at night.` + (orchNote ? ` ${orchNote}` : ''),
+        // The bars carry the orchestrator part, so "days over quota" counts the same total.
+        crossed: chartCrossed('quota', { days: d.costPerDay.map((r) => r.usd + (r.orchestrator ?? 0)), quota: n.dailyBudget }),
       },
     ),
   ];
@@ -1115,7 +1140,9 @@ function costSectionOf(d) {
           format: axisMoney,
           tipsFor: (r) =>
             `${date(r.day)}: input ${usd(r.input)}, output ${usd(r.output)}, cache read ${usd(r.cache_read)}, cache write ${usd(r.cache_write)}`,
-          summary: `Cost per token kind per day, last ${d.windowDays} days` + (c.cacheWriteShare != null ? `; cache write ${c.cacheWriteShare} % of it.` : '.'),
+          summary:
+            `Cost per token kind per day, last ${d.windowDays} days, subagents only` +
+            (c.cacheWriteShare != null ? `; cache write ${c.cacheWriteShare} % of it.` : '.'),
           empty: `No token cost logged in the last ${d.windowDays} days.`,
         }),
         [['s-input', 'Input'], ['s-output', 'Output'], ['s-cache-read', 'Cache read'], ['s-cache-write', 'Cache write']],
@@ -1132,7 +1159,7 @@ function costSectionOf(d) {
           series: [{ key: 'count', css: 's-expiry' }],
           format: (v) => counts(v, v % 1 ? 1 : 0),
           tipsFor: (r) => `${date(r.day)}: ${r.count} cache expiries` + (r.usd ? `, about ${usd(r.usd)}` : ''),
-          summary: `Cache expiries per day, last ${d.windowDays} days: ${c.cacheExpiry.reduce((a, r) => a + r.count, 0)} in total.`,
+          summary: `Cache expiries per day, last ${d.windowDays} days, subagents only: ${c.cacheExpiry.reduce((a, r) => a + r.count, 0)} in total.`,
           empty: `No cache expiries in the last ${d.windowDays} days.`,
         }),
         [['s-expiry', 'Cache expiries']],

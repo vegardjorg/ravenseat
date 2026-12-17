@@ -111,6 +111,70 @@ describe('appendDropped', () => {
   });
 });
 
+describe('reading for the statistics (ST-DATA-1)', () => {
+  const owner = (nr: number, ms: number, id = 'A') => ({ nr, at: new Date(ms).toISOString(), by: 'owner', action: 'edit', changes: [{ id, field: 'title', before: 'a', after: 'b' }] });
+  const agent = (nr: number, ms: number) => ({ nr, at: new Date(ms).toISOString(), by: 'agent', action: 'edit', changes: [{ id: 'A', field: 'title', before: 'a', after: 'b' }] });
+  const write = (file: string, entries: object[], mtime: number) => {
+    fs.writeFileSync(file, entries.map((e) => JSON.stringify(e)).join('\n') + '\n');
+    fs.utimesSync(file, mtime / 1000, mtime / 1000);
+  };
+  const novFile = () => path.join(dir, 'changelog-archive-2026-11.jsonl');
+
+  it('skips a month file that ended before the read start (the archive covers it) and parses only the keep lines', () => {
+    write(novFile(), [owner(1, NOV)], NOV + 60_000);
+    write(CA.archiveFile(dir), [agent(2, DEC), owner(3, DEC + 60_000)], DEC + 60_000);
+    const r = CA.readSince(dir, { from: DEC - 86_400_000, keep: CA.statsKeep() });
+    expect(r.rows.map((e: { nr: number }) => e.nr)).toEqual([3]);
+    expect(r.covered).toBe(true);
+    expect(r.files).toBe(1);
+  });
+
+  it('reads the month file of the window start; not covered when its first row is later (complete from that row on)', () => {
+    write(novFile(), [owner(2, NOV)], NOV + 60_000);
+    write(CA.archiveFile(dir), [owner(3, DEC)], DEC + 60_000);
+    const from = Date.parse('2026-11-01T00:00:00.000Z');
+    const r = CA.readSince(dir, { from, keep: CA.statsKeep() });
+    expect(r.rows.map((e: { nr: number }) => e.nr)).toEqual([2, 3]);
+    expect(r.covered).toBe(false);
+    expect(r.firstAt).toBe(new Date(NOV).toISOString());
+    const q = CA.withArchivedChangelog({ tasks: [], changelog: [owner(4, DEC + 1000)] }, r, { from });
+    expect(q.changelog.map((e: { nr: number }) => e.nr)).toEqual([2, 3, 4]);
+    expect(q.changelog_from).toBe(new Date(NOV).toISOString());
+  });
+
+  it('the join is a copy: the queue is never changed, and an entry the queue still holds is not repeated', () => {
+    const queue = { tasks: [], changelog: [owner(3, DEC)] };
+    const before = JSON.stringify(queue);
+    const q = CA.withArchivedChangelog(queue, { rows: [owner(2, NOV), owner(3, DEC)], covered: true, firstAt: null }, { from: NOV });
+    expect(q.changelog.map((e: { nr: number }) => e.nr)).toEqual([2, 3]);
+    expect(q.changelog_from).toBe(new Date(NOV).toISOString());
+    expect(q).not.toBe(queue);
+    expect(JSON.stringify(queue)).toBe(before);
+  });
+
+  it('an empty archive (no file) joins nothing and leaves the old rule (changelog_from null)', () => {
+    const queue = { tasks: [], changelog: [owner(3, DEC)] };
+    const r = CA.statisticsQueue(dir, queue, { from: DEC });
+    expect(r.archive).toEqual({ rows: 0, covered: false, broken: 0, error: null });
+    expect(r.queue.changelog).toEqual(queue.changelog);
+    expect(r.queue.changelog_from).toBeNull();
+  });
+
+  it('an archive that cannot be read gives the queue back as it was, with the error', () => {
+    fs.mkdirSync(CA.archiveFile(dir));
+    const queue = { tasks: [], changelog: [] };
+    const r = CA.statisticsQueue(dir, queue, { from: DEC });
+    expect(r.queue).toBe(queue);
+    expect(r.archive.error).toBeTruthy();
+  });
+
+  it('the read starts STAT_LEAD_MS before the window, at the start of a UTC day', () => {
+    const t = CA.statsReadFrom(DEC);
+    expect(t).toBe(Date.parse('2026-11-18T00:00:00.000Z'));
+    expect(CA.STAT_LEAD_MS).toBe(14 * 86_400_000);
+  });
+});
+
 describe('the register', () => {
   it('knows the archive and its month files as the changelog-archive family, never shared', () => {
     expect(CA.FILE).toBe(FAM.family('changelog-archive').file);

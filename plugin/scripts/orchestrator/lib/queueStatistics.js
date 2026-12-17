@@ -14,6 +14,8 @@
 // The batch queue is counted separately in the key figures (`batchQueue`).
 // The main cost figure is USD per merged change (`costPerMerged`, lib/costEstimate.js): all measured cost in the window
 // divided by the tasks that reached done in it.
+// The cost per day carries the orchestrator's own cost as its own part (ST-DATA-1, orchestratorPerDay from
+// lib/costMeasures.js orchestratorSplit); `usd` stays the subagents' usage events.
 // Tested in tests/orchestrator/lib/__tests__/queueStatistics.test.ts.
 // =============================================================
 
@@ -153,14 +155,65 @@ function batchQueueNumber(queue) {
   };
 }
 
+/** The orchestrator part of the day chart is "too few data" with fewer days than this that carry it. */
+const ORCH_MIN_DAYS = 2;
+
+/**
+ * ST-DATA-1: the orchestrator's own cost per day (lib/costMeasures.js orchestratorSplit over each day), from the session
+ * rows. A day's window runs from its first session reading to the first reading of a later day, so the split's growth
+ * per reading lands on the day of the reading without any time zone arithmetic here.
+ * @returns {{ byDay: Map<string, number>, state: 'ok'|'empty'|'too-few'|'error', days: number, error?: string }}
+ */
+function orchestratorPerDay(sessionRows, days, tz = TK.TZ) {
+  const byDay = new Map();
+  try {
+    const CM = require('./costMeasures.js');
+    const first = new Map();
+    for (const r of sessionRows ?? []) {
+      if (r?.event !== 'session' || !r.session_id || r.own_usd == null) continue;
+      const t = Date.parse(r.usage_at ?? r.time ?? '');
+      if (!Number.isFinite(t)) continue;
+      const day = TK.dayFor(new Date(t).toISOString(), tz);
+      if (!first.has(day) || t < first.get(day)) first.set(day, t);
+    }
+    const starts = [...first.entries()].sort((a, b) => a[1] - b[1]);
+    const wanted = new Set(days);
+    let withData = 0;
+    for (let i = 0; i < starts.length; i++) {
+      const [day, from] = starts[i];
+      if (!wanted.has(day)) continue;
+      const to = i + 1 < starts.length ? starts[i + 1][1] : Infinity;
+      const split = CM.orchestratorSplit({ rows: sessionRows, from, to });
+      if (!split.sessions) continue;
+      byDay.set(day, split.usd);
+      withData += 1;
+    }
+    return { byDay, state: withData === 0 ? 'empty' : withData < ORCH_MIN_DAYS ? 'too-few' : 'ok', days: withData };
+  } catch (e) {
+    return { byDay: new Map(), state: 'error', days: 0, error: String(e?.message ?? e) };
+  }
+}
+
+/** The day chart's line on the orchestrator part for a state other than ok (null when ok). */
+function orchestratorNote(orch) {
+  if (orch.state === 'empty') return 'Orchestrator: no session usage logged in the window, so the days show the subagents only.';
+  if (orch.state === 'too-few')
+    return `Orchestrator: measured on ${orch.days} day(s) only (${ORCH_MIN_DAYS} needed to compare days); the other days show the subagents only.`;
+  if (orch.state === 'error') return 'Orchestrator: its part could not be computed, so the days show the subagents only.';
+  return null;
+}
+
 /**
  * The whole statistics for the board.
  * @param {object} queue the queue (queue.json)
  * @param {object[]} rows the time log (timeCost.readRows); the "done" rows are enough
- * @param {{ now?: number, tz?: string, cap?: number }} [option]  cap: the context cap (the compaction window,
- *   statisticsSections.compactWindow); CONTEXT_CAP without it
+ * @param {{ now?: number, tz?: string, cap?: number, sessionRows?: object[]|null, costQueue?: object|null }} [option]
+ *   cap: the context cap (the compaction window, statisticsSections.compactWindow); CONTEXT_CAP without it.
+ *   sessionRows: the time log's session rows, for the orchestrator part of costPerDay (ST-DATA-1; none = state empty).
+ *   costQueue: the queue for the cost figure (lib/costMeasures.js measuredQueue: without the tasks of a client that
+ *   reports no usage); `queue` without it
  */
-function statistics(queue, rows, { now = Date.now(), tz = TK.TZ, cap = CONTEXT_CAP } = {}) {
+function statistics(queue, rows, { now = Date.now(), tz = TK.TZ, cap = CONTEXT_CAP, sessionRows = null, costQueue = null } = {}) {
   const g = { ...L.DEFAULT_LIMITS, ...(queue?.limits ?? {}) };
   const days = daysBackward(now, WINDOW_DAYS, tz);
   const inWindow = new Set(days);
@@ -228,6 +281,8 @@ function statistics(queue, rows, { now = Date.now(), tz = TK.TZ, cap = CONTEXT_C
     row.usd += h.usd;
     if (L.inNightWindow(window, Date.parse(h.time), tz)) row.night += h.usd;
   }
+  // ST-DATA-1: the orchestrator's own cost per day beside the subagents' (usd above is the subagents only).
+  const orch = orchestratorPerDay(sessionRows, days, tz);
 
   // ---- The context of the build agents (last row per agent; the rows are cumulative) ----
   // The build agents are `track` (K, U) AND `track-d` (D, D+); the role map lives in timeCost.isBuildAgent, so
@@ -250,7 +305,7 @@ function statistics(queue, rows, { now = Date.now(), tz = TK.TZ, cap = CONTEXT_C
 
   // ---- USD per merged change: all measured cost in the window / the tasks that reached done in it ----
   const costPerMerged = CE.perMergedChange({
-    queue,
+    queue: costQueue ?? queue,
     events: TK.usageEvents(rows ?? [], tz),
     from: now - WINDOW_DAYS * 86_400_000,
     to: now + 1,
@@ -303,7 +358,12 @@ function statistics(queue, rows, { now = Date.now(), tz = TK.TZ, cap = CONTEXT_C
       day: r.day,
       usd: round(r.usd, 2),
       night: round(r.night, 2),
+      // The orchestrator's own cost that day (null: no reading that day); usd stays the subagents only.
+      orchestrator: orch.byDay.has(r.day) ? round(orch.byDay.get(r.day), 2) : null,
     })),
+    // The state of the orchestrator part: ok, empty (no session usage logged), too-few (fewer than ORCH_MIN_DAYS days)
+    // or error (the board says which).
+    orchestratorDays: { state: orch.state, days: orch.days, min_days: ORCH_MIN_DAYS, error: orch.error ?? null, note: orchestratorNote(orch) },
     context: {
       count: contexts.length,
       median: contexts.length ? round(median(contexts)) : null,
@@ -355,4 +415,6 @@ module.exports = {
   ageBounds,
   statistics,
   transcriptMetrics,
+  ORCH_MIN_DAYS,
+  orchestratorPerDay,
 };
