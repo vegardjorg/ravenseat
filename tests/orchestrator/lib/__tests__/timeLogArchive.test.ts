@@ -261,6 +261,25 @@ describe('the catch-up: a rotation missed on the first write of a month is not l
     expect(TA.rotateIfDue(log, { now: DEC_1 + 2 * 36e5, mode: 'monthly' }).rotated).toBe(false);
   });
 
+  it('a catch-up archive named after a later month ends at its last write: readText skips it past that + the margin (LOG-ARCH-END-1)', () => {
+    // Named December by the catch-up, rows and last write end on 11 December.
+    const archive = path.join(dir, 'times-2026-12.jsonl');
+    fs.writeFileSync(archive, row('2026-12-10T08:00:00.000Z', 1) + row('2026-12-11T09:00:00.000Z', 2));
+    const lastWrite = Date.parse('2026-12-11T09:00:00.000Z');
+    fs.utimesSync(archive, new Date(lastWrite), new Date(lastWrite));
+    fs.writeFileSync(log, row('2026-12-12T00:00:00.000Z', 3));
+    expect(TA.archives(log)[0].endMs).toBe(lastWrite);
+    const read = (from: number) => TK.readRows(TA.readText(log, { from })).map((r: any) => r.n);
+    // Before last write + margin: still read (an agent's earlier cumulative row may be in it).
+    expect(read(lastWrite + TA.MARGIN_MS - 36e5)).toEqual([1, 2, 3]);
+    // After it: skipped, although its month runs to 1 January.
+    expect(read(lastWrite + TA.MARGIN_MS + 36e5)).toEqual([3]);
+    // An archive last written after its month (a copy) still ends at its month's end.
+    const copy = path.join(dir, 'times-2026-10.jsonl');
+    fs.writeFileSync(copy, row('2026-10-30T00:00:00.000Z', 0));
+    expect(TA.archives(log).find((a: any) => a.month === '2026-10').endMs).toBe(TA.monthEnd('2026-10'));
+  });
+
   it('rotation off: the catch-up never moves anything either', () => {
     novemberLog(400);
     fs.utimesSync(log, new Date(DEC_1), new Date(DEC_1));
