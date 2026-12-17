@@ -212,6 +212,58 @@ describe('runBaseGate', () => {
   });
 });
 
+// AUD-B2-1 (audit claims 2 and 12c): cli/baseHealth.mjs fills `{base}` as gates.mjs does before a command runs, and the
+// flaky recheck after a merge gets the base the check would use. The guard sees the command that would run and refuses
+// it, so no process starts.
+describe('AUD-B2-1: {base} in the base gate commands and the recheck base', () => {
+  const cli = async () => (await import('../../../../plugin/scripts/orchestrator/cli/baseHealth.mjs')) as unknown as {
+    runBaseGateFilled: (opts: object, base?: string | null) => { ok: boolean; failed: string | null; exit: number | null; tail: string[] };
+    recheckBase: (tip: string, plan?: (tip: string) => { base?: string | null } | null) => string | null;
+  };
+  const seenBy = () => {
+    const seen: string[] = [];
+    return { seen, guard: (c: string) => (seen.push(c), 'refused in the test') };
+  };
+
+  it('a base fills {base} with the sha; the result names the configured command', async () => {
+    const { runBaseGateFilled } = await cli();
+    const g = seenBy();
+    const r = runBaseGateFilled({ commands: ['npx vitest run --changed {base} --passWithNoTests'], cwd: os.tmpdir(), guard: g.guard }, T1);
+    expect(g.seen).toEqual([`npx vitest run --changed ${T1} --passWithNoTests`]);
+    expect(r).toMatchObject({ ok: false, failed: 'npx vitest run --changed {base} --passWithNoTests' });
+  });
+
+  it('without a base the flag pair is dropped (the whole suite); a {base} outside a flag is red and never runs', async () => {
+    const { runBaseGateFilled } = await cli();
+    const g = seenBy();
+    runBaseGateFilled({ commands: ['npx vitest run --changed {base} --passWithNoTests'], cwd: os.tmpdir(), guard: g.guard }, null);
+    expect(g.seen).toHaveLength(1);
+    expect(g.seen[0]).not.toContain('{base}');
+    expect(g.seen[0]).not.toContain('--changed');
+    const h = seenBy();
+    const r = runBaseGateFilled({ commands: ['echo {base}', 'npm test'], cwd: os.tmpdir(), guard: h.guard }, null);
+    expect(h.seen).toEqual([]);
+    expect(r).toMatchObject({ ok: false, failed: 'echo {base}', exit: 1 });
+    expect(r.tail.join('\n')).toMatch(/outside a flag value/);
+    // the commands before it still run first, and their red wins
+    const k = seenBy();
+    const r2 = runBaseGateFilled({ commands: ['npm test', 'echo {base}'], cwd: os.tmpdir(), guard: k.guard }, null);
+    expect(k.seen).toEqual(['npm test']);
+    expect(r2).toMatchObject({ ok: false, failed: 'npm test' });
+  });
+
+  it('the flaky recheck base is the check plan base; none or a failing plan gives null', async () => {
+    const { recheckBase } = await cli();
+    expect(recheckBase(T2, () => ({ base: T1 }))).toBe(T1);
+    expect(recheckBase(T2, () => ({ base: null }))).toBeNull();
+    expect(
+      recheckBase(T2, () => {
+        throw new Error('no git');
+      }),
+    ).toBeNull();
+  });
+});
+
 describe('the lines', () => {
   it('keeps the error line of a long stack trace and says green, red or unknown in one line', () => {
     const tail = ['TypeError: x is not a function', ...Array.from({ length: 30 }, (_, i) => `    at frame ${i}`)];

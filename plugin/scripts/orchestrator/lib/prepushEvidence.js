@@ -118,6 +118,13 @@ function verdict({ cfg, evidence, sha, proof = null }) {
   const fix = `run ${RUN} on the tip (it runs ${command})`;
   if (!evidence) return { state: 'missing', blocked: true, text: `pre-push: no run recorded for ${tip}; ${fix}` };
   if (!sha || evidence.sha !== sha) return { state: 'stale', blocked: true, text: `pre-push: the last run was on ${String(evidence.sha).slice(0, 8)}, not on the tip ${tip}; ${fix}` };
+  // AUD-B2-1 (audit claim 7a): a run of another push.prepush command proves nothing about this one (the record keeps the
+  // command it ran, write(); prepush.mjs always passes it). A record without one cannot show it ran this command: stale too.
+  const ran = typeof evidence.command === 'string' ? evidence.command.trim() : '';
+  if (ran !== command) {
+    const what = ran ? `ran \`${ran}\`` : 'names no command';
+    return { state: 'stale', blocked: true, text: `pre-push: the last run on ${tip} ${what}, not the configured push.prepush; ${fix}` };
+  }
   if (!evidence.ok) {
     const why = evidence.timedOut ? 'timed out' : `red (exit ${evidence.exit ?? '?'})`;
     return { state: 'red', blocked: true, text: `pre-push: the run on ${tip} was ${why}; fix it, then ${fix}` };
@@ -160,8 +167,11 @@ const ROOT_CONFIG =
 function dirtyPaths(porcelain, { sourceDirs = SOURCE_DIRS } = {}) {
   const out = [];
   for (const l of String(porcelain ?? '').split(/\r?\n/)) {
-    if (l.trim().length <= 3) continue;
+    // Porcelain v1 by position: two status columns, a space, the path from column 3 (AUD-B2-1, audit claim 7b: a trimmed
+    // length dropped ` M a`, a change to a 1-character root file). Only the line ending is stripped.
+    if (l.length <= 3) continue;
     const p = l.slice(3).replace(/^"|"$/g, '').split(' -> ').pop();
+    if (!p.trim()) continue;
     const root = !p.includes('/');
     if (l.startsWith('??') && !(root ? ROOT_CONFIG.test(p) : sourceDirs.includes(p.split('/')[0]))) continue;
     out.push(p);

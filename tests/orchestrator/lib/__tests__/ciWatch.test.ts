@@ -170,4 +170,12 @@ describe('CIPROOF-PREPUSH-1: the watch accepts a green batch/ run of the same sh
     for (const other of [batch({ conclusion: 'failure' }), batch({ status: 'in_progress', conclusion: '' }), batch({ event: 'pull_request' }), batch({ headBranch: 'feature' }), batch({ workflowName: 'Lint', name: 'Lint' })])
       expect(X.preferBatchGreen([main()], [other, main()])).toEqual([main()]);
   });
+  it('AUD-B2-1 (7d): an older green batch/ run never stands in for a newer failed or running batch/ run of the same sha', () => {
+    const older = batch({ databaseId: 1 });
+    for (const newer of [batch({ databaseId: 2, conclusion: 'failure' }), batch({ databaseId: 2, status: 'in_progress', conclusion: '' })])
+      expect(X.preferBatchGreen([main()], [older, newer, main()])).toEqual([main()]);
+    // the newest batch/ run green: it counts, whatever older ones did
+    const newest = batch({ databaseId: 3 });
+    expect(X.preferBatchGreen([main()], [older, batch({ databaseId: 2, conclusion: 'failure' }), newest, main()])).toEqual([newest]);
+  });
 });
