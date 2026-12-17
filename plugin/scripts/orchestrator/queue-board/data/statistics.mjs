@@ -354,12 +354,12 @@ export function statisticsData(ctx) {
   // Read once at start, in the real data folder (as before the split).
   const FINDINGS_FILE = path.join(REAL.FOLDER, 'findings.jsonl');
   const RATE_FILE = path.join(REAL.FOLDER, RL.FILE);
-  // ST-DATA-1: queue.config.json (where KK.config reads it: the root or the .ravenseat/ folder), for the cache key.
+  // ST-DATA-1: the config file (where KK.config reads it: the root or the .ravenseat/ folder), for the cache key.
   const CONFIG_FILE = (() => {
     try {
       return KK.configFile();
     } catch {
-      return path.join(REAL.FOLDER, 'queue.config.json'); // error-ignored: no root found, the data folder's copy then
+      return null; // error-ignored: no root found, so no config file in the key (mtimeOf gives 0)
     }
   })();
   /** A file's mtime for a cache key, 0 when it is missing. */
@@ -431,7 +431,10 @@ export function statisticsData(ctx) {
       const from = Date.now() - S.WINDOW_DAYS * 86_400_000;
       out.cost.context.source = cap.source;
       // The tracks' compactions as before; the main sessions' (ST-DATA-1) apart, the orchestrator's among them.
-      const inWin = (log.compacts ?? []).filter((c) => Date.parse(c.time) >= from);
+      const inWin = (log.compacts ?? []).filter((c) => {
+        const t = Date.parse(c.time ?? '');
+        return Number.isFinite(t) && t >= from;
+      });
       out.cost.context.compactions = inWin.filter((c) => c.scope !== 'session').length;
       const sessionCompacts = inWin.filter((c) => c.scope === 'session');
       out.cost.context.sessionCompactions = { count: sessionCompacts.length, orchestrator: sessionCompacts.filter((c) => c.orchestrator).length };

@@ -333,7 +333,12 @@ function machineSection({ queue, gateRows, loadRows, days, tz, now }) {
 /** Section C: gate health and the finding log. */
 function qualitySection({ gateRows, findings, from, tasks = [], now = Date.now() }) {
   // ST-DATA-1: the gate rows of the window only (it read every row ever logged before).
-  const h = GH.gateHealth((gateRows ?? []).filter((r) => Date.parse(r?.time ?? '') >= from));
+  const h = GH.gateHealth(
+    (gateRows ?? []).filter((r) => {
+      const t = Date.parse(r?.time ?? '');
+      return Number.isFinite(t) && t >= from;
+    }),
+  );
   const sources = new Map();
   let deferred = 0;
   let deferredFixed = 0;
