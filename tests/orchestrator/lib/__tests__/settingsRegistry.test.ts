@@ -824,7 +824,7 @@ const PUBLIC_MAX = 46; // +1 owner 15.12: push.prepushRequired, the on/off switc
 // PUSH-CHAT-1 (owner 16.12, "Push in chat, yes"; mission mark om-24ce1462777d): +1 for the internal row push.chatWord.
 // OWNER-YES-1 (owner 17.12, "Make a hidden setting ... Default loose"; mission mark om-dcee76a67f4e): +1 for the
 // internal row approvals.assent (added by its wiring at merge).
-const ROWS_MAX = 390; // +1 owner 15.12: push.prepushRequired; +1 owner 16.12: locks (LOCK-SOFT-2); +1 owner 16.12: guards.promptShape (DIALOG-SHAPE-2); +1 owner 16.12: approvals.ownerLine (OWNER-LINE-3); +1 owner 16.12: approvals.protectedGrantDialog (GRANT-DIALOG-OPT-1)
+const ROWS_MAX = 390; // +1 owner 15.12: push.prepushRequired; +1 owner 16.12: locks (LOCK-SOFT-2); +1 owner 16.12: guards.promptShape (DIALOG-SHAPE-2); +1 owner 16.12: approvals.ownerLine (OWNER-LINE-3); +1 owner 16.12: approvals.protectedGrantDialog (GRANT-DIALOG-OPT-1); +1 owner 16.12: push.chatWord (PUSH-CHAT-1); +1 owner 17.12: approvals.assent (OWNER-YES-1)
 
 describe('public settings: the CORE list and the ratchet (SETTINGS-HIDE-1)', () => {
   it(`the ratchet: at most ${PUBLIC_MAX} public settings`, () => {
