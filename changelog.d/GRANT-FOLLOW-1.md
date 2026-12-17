@@ -1,0 +1,1 @@
+Changed: a track's matching test file and its own changelog fragment are granted by rule and logged with the reason (follow-on-test, own-changelog); another task's fragment and a protected ratchet baseline now go to the owner.
