@@ -396,8 +396,10 @@ function showAdvice() {
   const facts = SA.readFacts({ root: GIT_ROOT, config: CONFIG, timeLogText });
   // SETTINGS-HIDE-1, SETTINGS-TUNE-1: advice for the public and the tunable rows.
   const diffs = SA.differences({ facts, config: CONFIG, queue: queueOrEmpty(), cli: CLI, rows: R().ADVISED_SETTINGS });
-  if (a.includes('--json')) console.log(JSON.stringify({ facts, differences: diffs }, null, 2));
+  const unusedRows = require('./lib/doctorSummary.js').unusedContextRows(require('./lib/doctorSummary.js').readContextFacts({ root: GIT_ROOT }), { cli: CLI });
+  if (a.includes('--json')) console.log(JSON.stringify({ facts, differences: diffs, unused_context: unusedRows }, null, 2));
   else console.log(SA.adviseLines(diffs, { cli: CLI }).join('\n'));
+  if (!a.includes('--json')) for (const r of unusedRows) console.log('\n' + r.message + '\n  ' + r.fix);
 }
 
 /**

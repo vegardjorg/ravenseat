@@ -30,6 +30,7 @@ argument, take only that many from the top.
 Say in ONE line how many there are (e.g. "3 settings differ from the advice. One at a time, recommendation first."),
 then start.
 
+unused_context: zero or one row naming enabled MCP servers and plugins no recent session used, with their rough token cost. When present, show its message and fix once after the differences (also when there are none). Read only: never turn them off yourself.
 ## 2. One difference at a time
 
 For each difference, in order, ask ONE numbered question in chat (plain text, never a batch), then end the turn and
