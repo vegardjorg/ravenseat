@@ -152,9 +152,20 @@ function denyReason(p, step) {
     ' A queue the owner stopped stays stopped until they say otherwise.' +
     // OWNER-FIRST-SETTINGS-1 (owner 16.12): the one allowed next step, then the setting that turns the hold off.
     ` The one next step: ${p.waiting ? 'end this turn, answer the message in plain text' : 'write the answer to the owner in plain text'}, then run the step once.` +
+    (p.waiting ? '' : ` ${SAME_MESSAGE_LINE}`) +
     ` ${OWNER_FIRST_LINE}`
   );
 }
+
+/**
+ * OWNER-YES-1 (FR-99, FR-116, FR-118): an answer written in an EARLIER message of the same turn is in the transcript
+ * and lets the step run (ownerPending above). Text in the SAME message as the tool call is not: Claude Code writes that
+ * message to the transcript only after PreToolUse (FR-86; 17.12 rows: the "Got it" text block was stamped before both
+ * approve calls and still unread by both hooks). So the hold says how to go on without a second answer.
+ */
+const SAME_MESSAGE_LINE =
+  'An answer written in this same message before the call is not in the transcript yet (Claude Code adds it after this ' +
+  'check): if it is already there, do not write it again; run the step alone as the next call, which then sees it.';
 
 /** OWNER-FIRST-SETTINGS-1: the last line of every OWNER-FIRST deny, the default and how to change it. */
 const OWNER_FIRST_LINE =
@@ -206,4 +217,4 @@ const ACK_REMIND_LINE =
   'OWNER ACK (remind): this is a message from the owner. Start your answer with one line to the owner: that it is ' +
   'received and what you do with it now (answer, or when). Write it once, before or with your first tool call.';
 
-module.exports = { QUEUED_MAX_MS, ownerPending, isQueueStep, isQueueAgent, denyReason, ackReason, ackMode, ACK_REMIND_LINE, OWNER_FIRST_LINE };
+module.exports = { QUEUED_MAX_MS, ownerPending, isQueueStep, isQueueAgent, denyReason, ackReason, ackMode, ACK_REMIND_LINE, OWNER_FIRST_LINE, SAME_MESSAGE_LINE };

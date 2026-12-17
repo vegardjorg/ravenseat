@@ -1,0 +1,1 @@
+Changed: A short owner yes ("yes", "as recommended", "yes to both", "as recommended on 2 questions") now approves the ids the orchestrator's last question named and stays usable for 30 minutes; protected-file grants, bulk decides and pushes still ask (`approvals.assent`, loose by default; rigid restores the old reading).
