@@ -177,12 +177,15 @@ export function stepOf(command, isQueueStep) {
   return extra ? { name: extra[1], hard: false } : null;
 }
 
-// A stop, wait or pause word in the waiting owner message (owner 17.12). Whole words only, so "threshold" or "venter"
+// A stop, wait or hold word in the waiting owner message (owner 17.12). Whole words only, so "threshold" or "waiting"
 // do not count. LOCK-GUARD-1 (owner 17.12: "Wait 7 minutes.... Start a reviewer" held the reviewer): a stop word no
 // longer holds anything in code; it adds a line to the note that tells the model to read the message and judge.
-// The list content is KS-S40's (language words); this track only changed what a hit does.
-const STOP_WORD =
-  /(?:^|[^\p{L}\p{N}])(stopp?(?:et|ed)?|wait|vent|paused?|hold(?:\s+igjen)?|ikke\s+start|don['’]?t\s+start|do\s+not\s+start)(?=$|[^\p{L}\p{N}])/iu;
+// LANG-WORDS-2 (owner 17.12): a minimal English set, only a code backstop; the soft note asks the model to read a stop
+// or wait in any language (STOP_ANY_LANGUAGE).
+const STOP_WORD = /(?:^|[^\p{L}\p{N}])(stop|wait|hold)(?=$|[^\p{L}\p{N}])/iu;
+
+/** LANG-WORDS-2: the soft note's line for a stop in any language (the model reads the owner's message). */
+const STOP_ANY_LANGUAGE = "If the owner's message asks to stop or wait, in any language, hold further queue steps and answer first.";
 
 /** The first stop word in the owner's text (lower case, spaces folded), or null. */
 export function stopWordIn(text) {
@@ -213,7 +216,7 @@ export function softNote(state, step, stop = null) {
   const who = state.waiting ? 'a queued owner message waits to be read' : `the owner wrote at ${state.at || 'time unknown'} and has no answer yet`;
   return (
     `OWNER FIRST (note): ${who} ("${excerpt}"). ${step} runs: answer the owner first in this message. ` +
-    `${stop ? `${stopNote(stop)} ` : ''}Only a push waits for the answer.` +
+    `${stop ? `${stopNote(stop)} ` : ''}${STOP_ANY_LANGUAGE} Only a push waits for the answer.` +
     // PUSH-FRICTION-1: an answer already written in this message is not in the transcript yet; it is not written twice.
     (state.waiting ? '' : ` ${require('./lib/clients/claude/ownerPending.js').SAME_MESSAGE_LINE}`)
   );

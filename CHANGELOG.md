@@ -7,6 +7,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 
 ### Changed
 - Fewer stops on owner calls: add --by owner and decide --apply-recommended with a literal --ids list no longer ask, a protected-file grant on your chat line runs without a dialog (approvals.protectedGrantDialog off by default), an old owner line runs with a note (approvals.ownerLine log by default), settings set writes a weakened guard with one warning line, and resolve --choice 1 on a question with no choices records its recommendation.
+- Owner answers and stop words are read in English only; a yes in another language goes through the orchestrator's stated reading, any newer owner message ends reuse of an older short yes, and the owner-first note asks the model to read a stop or wait in any language.
 
 ## 0.32.0 (2026-12-17)
 

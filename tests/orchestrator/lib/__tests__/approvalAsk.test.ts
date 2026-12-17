@@ -2434,8 +2434,8 @@ describe('AUD-B3-2: outbound first, and every --add-files word', () => {
 });
 
 // OWNER-YES-1 (owner 17.12, FR-116/FR-118): the hidden row approvals.assent. loose (the setting's default, passed by the
-// push guard): a short owner yes approves the ids the question part of the main session's last text named, and an owner
-// line stays usable 30 min for its ids while newer owner messages decide nothing about them. rigid (and a missing
+// push guard): a short owner yes approves the ids the question part of the main session's last text named; LANG-WORDS-1:
+// any newer owner message ends reuse of that yes (no word list). rigid (and a missing
 // option): HF-FLOW-C as before (tests/orchestrator/lib/__tests__/ownerAssent.test.ts, unchanged).
 describe('OWNER-YES-1: approvals.assent loose and rigid', () => {
   const R = 'raven' + 'seat';
@@ -2547,8 +2547,8 @@ describe('OWNER-YES-1: approvals.assent loose and rigid', () => {
     expect(AA.takeOwnerLineNotes().join('\n')).toContain('--reading');
   });
 
-  it('the short forms pass: yes to both, yes all, ok to both, as recommended, som anbefalt på begge', () => {
-    const forms = ['yes to both', 'Yes, all.', 'ok to both', 'as recommended', 'Som anbefalt på begge'];
+  it('the short forms pass: yes to both, yes all, ok to both, as recommended, approve both', () => {
+    const forms = ['yes to both', 'Yes, all.', 'ok to both', 'as recommended', 'approve both'];
     forms.forEach((said, n) =>
       withDir((dir) => {
         transcript(dir, [assistant('Approve T-1 and T-2?', 'm-1', 3), owner(said, `u-${n}`, 2)]);
@@ -2559,22 +2559,24 @@ describe('OWNER-YES-1: approvals.assent loose and rigid', () => {
     expect(AA.looseAssentOf('approve both')).toEqual({ count: 2, verb: 'approve' });
     expect(AA.looseAssentOf('yes but wait')).toBeNull();
     expect(AA.looseAssentOf('As recommend archive run tasks')).toBeNull();
+    // LANG-WORDS-1: no Norwegian assent words; such a line is no loose assent (it takes the --reading note path).
+    for (const said of ['Som anbefalt på begge', 'ja til begge', 'godkjenn begge', 'kjør på'])
+      expect(AA.looseAssentOf(said), said).toBeNull();
+    withDir((dir) => {
+      transcript(dir, [assistant('Approve T-1 and T-2?', 'm-1', 3), owner('ja til begge', 'u-9', 2)]);
+      noted(() => AA.overrideFinding(approve('T-2', 'ja til begge'), wired(dir)));
+    });
     expect(AA.questionPart('A-1 done.\n\nApprove B-1?\n\nAnd C-1?')).toBe('Approve B-1?\n\nAnd C-1?');
   });
 
-  it('an older line stays usable 30 min while a newer owner question decides nothing; spent stays spent', () => {
-    withDir((dir) => {
-      const follow = owner('What does the archive gate change for the board?', 'u-2', 4);
-      transcript(dir, [assistant(ASKED, 'm-1', 10), owner(YES, 'u-1', 9), assistant('Approving both now.', 'm-2', 8), follow]);
-      expect(AA.overrideFinding(approve('ARCHIVE-GATE-1', YES), wired(dir))).toBeNull();
-      runsAgain(() => AA.overrideFinding(approve('ARCHIVE-GATE-1', YES), wired(dir)));
-      // rigid: the follow-up made the line stale, as before (LOCK-GUARD-1: a note, not a deny).
-      noted(() => AA.overrideFinding(approve('REENTRY-WIRE-TEST-1', YES), wired(dir, 'rigid')));
-      expect(AA.overrideFinding(approve('REENTRY-WIRE-TEST-1', YES), wired(dir))).toBeNull();
-    });
+  it('LANG-WORDS-1: any newer owner message, in any language, ends reuse of an older loose yes', () => {
     for (const [newer, why] of [
+      ['What does the archive gate change for the board?', 'an English follow-up question'],
+      ['Hva endrer arkivporten for tavla?', 'a Norwegian follow-up question'],
+      ['Was ändert das am Board?', 'a German follow-up question'],
       ['no, wait with that', 'a decision word'],
       ['What about ARCHIVE-GATE-1 first?', 'it names the id'],
+      ['ok', 'a bare ok'],
     ])
       withDir((dir) => {
         transcript(dir, [assistant(ASKED, 'm-1', 10), owner(YES, 'u-1', 9), owner(newer, 'u-2', 4)]);
