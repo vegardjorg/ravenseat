@@ -229,7 +229,7 @@ const ELSEWHERE: Record<string, string | [string, string[]]> = {
   'previous-gate.md': ['a review package folder', ['cli/merge/receive.mjs', 'lib/deltaReview.js']],
   'pulse-checklist.md': ['docs/ of the plugin (lib/rescuePulse.js CHECKLIST)', ['lib/rescuePulse.js']],
   'testRuns.log': ['a retired settings key, no file (lib/queueConfig.js)', ['lib/queueConfig.js']],
-  'x.md': ['a probe mission name, no file (cli/batch.mjs)', ['cli/batch.mjs']], 'x.log': ['a probe path for git check-ignore, no file (gates.mjs)', ['gates.mjs']],
+  'x.md': ['a probe mission name, no file (cli/batch.mjs)', ['cli/batch.mjs']], 'x.log': ['a probe path for git check-ignore, no file (cli/gates/gateLogs.mjs)', ['cli/gates/gateLogs.mjs']],
   'a.md': ['an example in a comment (lib/taskDescription.js)', ['lib/taskDescription.js']], '2026-11.md': ['an example in a comment (lib/store/index.js)', ['lib/store/index.js']],
   'prompt-A-4.md': ['an example in a comment (lib/logic/select.js)', ['lib/logic/select.js']], 'prompt-A-4-r2.md': ['an example in a comment (lib/logic/select.js)', ['lib/logic/select.js']],
 };
