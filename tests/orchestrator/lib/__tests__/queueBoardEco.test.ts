@@ -141,6 +141,57 @@ describe('Add task (board/addtask.js)', () => {
     expect(T.projectList(['board', 'auth', 'board', null])).toEqual(['auth', 'board']);
   });
 
+  it('Enter on an empty title shows the error alone, not the hint as well', async () => {
+    const f = T.flow({ post: vi.fn() });
+    await f.submit();
+    const v = T.view(f.state());
+    expect(v.error).toEqual(['Title is missing.']);
+    expect(v.hint).toBe('');
+  });
+
+  it('keeps the focus in the dialog: the hint while saving, the title after a failed save', async () => {
+    expect(T.focusAfter('ready', 'saving')).toBe('hint');
+    expect(T.focusAfter('saving', 'error')).toBe('title');
+    expect(T.focusAfter('saving', 'done')).toBeNull();
+    expect(T.focusAfter('ready', 'ready')).toBeNull();
+    expect(T.focusAfter(null, 'empty')).toBeNull();
+
+    // The form itself on a small fake document: who has the focus after each step.
+    const doc: Any = { activeElement: null };
+    doc.createElement = (tag: string) => {
+      const e: Any = { tagName: tag.toUpperCase(), attrs: {}, children: [], on: {}, value: '', disabled: false, hidden: false, textContent: '' };
+      e.setAttribute = (k: string, v: string) => (e.attrs[k] = v);
+      e.addEventListener = (k: string, fn: Any) => (e.on[k] = fn);
+      e.append = (...c: Any[]) => e.children.push(...c);
+      e.replaceChildren = (...c: Any[]) => (e.children = c);
+      e.focus = () => {
+        if (!e.disabled) doc.activeElement = e;
+      };
+      return e;
+    };
+    let release: (x: Any) => void = () => {};
+    const form = T.create({ document: doc, post: vi.fn(() => new Promise((r) => (release = r))) });
+    form.title.value = 'A task';
+    form.title.focus();
+    const running = form.submit();
+    expect(form.state().phase).toBe('saving');
+    expect(form.title.disabled).toBe(true);
+    expect(doc.activeElement?.className).toContain('add-task-hint');
+    release(Promise.reject(new Error('The board does not answer.')));
+    await running;
+    expect(form.state().phase).toBe('error');
+    expect(form.title.disabled).toBe(false);
+    expect(doc.activeElement).toBe(form.title);
+  });
+
+  it('the editor link has its own style: primary colour, underline and the focus ring', () => {
+    const css = fs.readFileSync(path.join(ORCH, 'queue-board', 'board.css'), 'utf8');
+    const rule = /\.editor-link \{([^}]*)\}/.exec(css)?.[1] ?? '';
+    expect(rule).toContain('color: var(--color-primary)');
+    expect(rule).toContain('text-decoration: underline');
+    expect(css).toMatch(/\.editor-link:focus-visible \{[^}]*outline: var\(--focus\)/);
+  });
+
   it('the board loads it and puts the button after the search and Filter', () => {
     expect(indexHtml).toMatch(/<script src="\/board\/addtask\.js" defer><\/script>/);
     expect(boardMjs).toContain("'addtask.js',");
@@ -152,14 +203,17 @@ describe('Add task (board/addtask.js)', () => {
 describe('the server action without a plan (api/planEdits.mjs)', () => {
   const FORM = { id: 'FIX-1', title: 'Fix it', class: 'K', domain: 'auth', project: 'auth', mission: 'Fix it.', files: '' };
 
-  it('is the same add --proposed call, without --plan, with the project', () => {
+  it('is the same add call, without --plan and --proposed (a waiting task), with the project', () => {
     const c = planToTaskCall({ plan: null, form: FORM, dry: true });
     expect(c.error).toEqual([]);
     expect(c.task).toMatchObject({ id: 'FIX-1', project: 'auth', domain: 'auth' });
     const args = c.args('/tmp/x.json');
     expect(args).not.toContain('--plan');
-    expect(args).toContain('--proposed');
+    expect(args).not.toContain('--proposed');
+    expect(args).not.toContain('--approved');
     expect(args).toContain('--dry');
+    // The plan dialog keeps its proposal.
+    expect(planToTaskCall({ plan: 'PL-GAP', form: FORM, dry: true }).args('f')).toEqual(expect.arrayContaining(['--plan', 'PL-GAP', '--proposed']));
     expect(planToTaskCall({ plan: 'nope', form: FORM, dry: true }).error).toContain('invalid plan entry');
     expect(planToTaskCall({ form: { ...FORM, project: 'two words' }, dry: true }).error.join(' ')).toContain('Project');
   });
@@ -169,12 +223,12 @@ describe('the server action without a plan (api/planEdits.mjs)', () => {
       FEATURES: { plans: false },
       tmpDir: () => os.tmpdir(),
       clearQuick: () => {},
-      queueJson: async () => ({ ok: true, code: 0, out: '', data: { ok: true, added: [{ id: 'FIX-1', status: 'proposed' }] } }),
+      queueJson: async () => ({ ok: true, code: 0, out: '', data: { ok: true, added: [{ id: 'FIX-1', status: 'waiting' }] } }),
     };
     const a = await planEditRoutes(ctx).planToTask({ form: FORM, expect: '2026-12-18T10:00:00.000Z' });
     expect(a.status).toBe(200);
-    expect(a.answer).toMatchObject({ ok: true, id: 'FIX-1', plan: null, status: 'proposed' });
-    expect(a.answer.message).toBe('Added FIX-1 as a proposed task. It starts when approved (Approve on the board, or ravenseat approve FIX-1).');
+    expect(a.answer).toMatchObject({ ok: true, id: 'FIX-1', plan: null, status: 'waiting' });
+    expect(a.answer.message).toBe('Added FIX-1; it waits in the queue.');
     expect((await planEditRoutes(ctx).planToTask({ plan: 'PL-GAP', form: FORM, dry: true })).status).toBe(403);
   });
 });

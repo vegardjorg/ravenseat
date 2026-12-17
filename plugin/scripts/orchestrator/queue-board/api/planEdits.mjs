@@ -278,7 +278,8 @@ function lawyerPackageWrite(ctx, b) {
 // (`add --dry`: every check under the lock, nothing written); otherwise --expect-changed with the queue's version from
 // the preview, so a queue changed meanwhile gives 409 with outdated: true. The task goes in a temporary file, never on
 // the command line. Off with features.plans. ECO-6: without `plan` it is the board's "Add task" (board/addtask.js):
-// the same call without --plan (and with an optional form.project), on also with the Plans room off.
+// the same call without --plan and --proposed (the owner's own action: a waiting task), with an optional
+// form.project, on also with the Plans room off.
 const PLAN_ID = /^PL-[A-Za-z0-9ÆØÅæøå-]{1,60}$/;
 const TASK_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,40}$/;
 const DOMAIN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,40}$/;
@@ -318,7 +319,7 @@ export function planToTaskCall(b) {
   const error = [];
   const form = b?.form && typeof b.form === 'object' ? b.form : {};
   // ECO-6: no plan (null, undefined or '') is the board's "Add task" in the top bar: the same checked call and the
-  // same `add --proposed`, only without the plan link. A plan that is given must still be a plan entry id.
+  // same `add`, only without the plan link and --proposed (a waiting task). A plan that is given must still be a plan entry id.
   const plan = b?.plan == null || b.plan === '' ? null : String(b.plan);
   if (plan !== null && !PLAN_ID.test(plan)) error.push('invalid plan entry');
   const project = String(form.project ?? '').trim();
@@ -348,8 +349,9 @@ export function planToTaskCall(b) {
     'add',
     '--file',
     file,
-    ...(plan ? ['--plan', plan] : []),
-    '--proposed',
+    // A plan entry's task is a proposal; the board's own "Add task" (no plan) is the owner's action on the keyed board,
+    // so it is added as waiting (ECO-6 acceptance 1).
+    ...(plan ? ['--plan', plan, '--proposed'] : []),
     '--answer-json',
     '--by',
     'theBoard',
@@ -409,7 +411,7 @@ async function planToTask(ctx, b) {
     }
     console.log(`${clock()} ${c.plan ? 'plan to task' : 'add task'} ${c.task.id}${c.plan ? ` (${c.plan})` : ''}: ok`);
     const row = (r.data.added ?? []).find((x) => x?.id === c.task.id);
-    const status = row?.status ?? 'proposed';
+    const status = row?.status ?? (c.plan ? 'proposed' : 'waiting');
     return {
       status: 200,
       answer: {
@@ -420,7 +422,9 @@ async function planToTask(ctx, b) {
         message:
           status === 'proposed'
             ? `Added ${c.task.id}${forPlan} as a proposed task. It starts when approved (Approve on the board, or ravenseat approve ${c.task.id}).`
-            : `Added ${c.task.id}${forPlan}; your auto-accept rules approved it, so it waits in the queue.`,
+            : c.plan
+              ? `Added ${c.task.id}${forPlan}; your auto-accept rules approved it, so it waits in the queue.`
+              : `Added ${c.task.id}; it waits in the queue.`,
       },
     };
   } finally {

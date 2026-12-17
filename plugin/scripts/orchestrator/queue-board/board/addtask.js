@@ -4,8 +4,8 @@
 // the search that opens a small form: title, description and an optional project. It writes through the same server
 // action as the plan's Add to queue dialog (POST /api/plan-to-task, api/planEdits.mjs), only without a plan: first the
 // dry run (`ravenseat add --dry`, every check, nothing written), then the save with `expect` = the queue's version from
-// that dry run. So it is no new write path: the task is a proposal (approve it to start it), or waits in the queue when
-// the owner's auto-accept rules approve it, exactly as from a plan entry.
+// that dry run. So it is no new write path. Unlike a plan entry's task (a proposal), this is the owner's own action on
+// the keyed board, so the task is added as waiting (the server leaves out --proposed when there is no plan).
 //
 // States: empty (no title yet: Add is off and says why), saving ("Adding …", the fields locked), error (the server's
 // or the form's reasons in a list, the form kept), done (the dialog closes, the board's message line says what was added).
@@ -99,7 +99,7 @@
     const project = mk(doc, 'input', { id: 'add-task-project', type: 'text', list: listId, autocomplete: 'off', 'aria-describedby': 'add-task-project-help' });
     const list = mk(doc, 'datalist', { id: listId });
     const errorBox = mk(doc, 'ul', { class: 'guard-list bulk-stop add-task-error', role: 'alert', hidden: true });
-    const hint = mk(doc, 'p', { class: 'field-help add-task-hint', 'aria-live': 'polite' });
+    const hint = mk(doc, 'p', { class: 'field-help add-task-hint', 'aria-live': 'polite', tabindex: '-1' });
     const add = mk(doc, 'button', { type: 'submit', class: 'button button-filled add-task-save' });
     const cancel = mk(doc, 'button', { type: 'button', class: 'button button-outline add-task-cancel', text: 'Cancel', onclick: () => o.cancel?.() });
 
@@ -120,7 +120,7 @@
       mk(doc, 'h2', { id: 'add-task-heading', text: 'Add task' }),
       mk(doc, 'p', {
         id: 'add-task-explanation',
-        text: 'A new task, added as a proposal: nothing starts until you approve it (your auto-accept rules may approve it at once).',
+        text: 'A new task, added to the queue as waiting: it starts when its turn comes, like any approved task.',
       }),
       row('Title', title),
       row('Description (optional)', description),
@@ -132,9 +132,12 @@
     );
 
     const f = flow({ ...o, ids, changed: () => draw() });
+    let shown = null; // the phase drawn last (focusAfter)
 
     function draw() {
       const v = view(f.state());
+      const was = shown;
+      shown = f.state().phase;
       for (const c of [title, description, project]) c.disabled = v.locked;
       add.disabled = v.addDisabled;
       add.textContent = v.addText;
@@ -142,6 +145,11 @@
       hint.textContent = v.hint;
       errorBox.replaceChildren(...v.error.map((x) => mk(doc, 'li', { text: x })));
       errorBox.hidden = !v.error.length;
+      // The fields are disabled while saving, which drops the focus out of the dialog (Esc and the focus trap would
+      // stop working): the hint line holds it while saving, and the title gets it back after a failed save.
+      const to = focusAfter(was, shown);
+      if (to === 'hint') hint.focus();
+      else if (to === 'title') title.focus();
     }
 
     const fromInputs = () => f.input({ title: title.value, description: description.value, project: project.value });
@@ -171,14 +179,26 @@
    */
   function view(s) {
     const saving = s?.phase === 'saving';
+    const error = Array.isArray(s?.error) ? [...s.error] : [];
     return {
       locked: saving,
       busy: saving,
       addDisabled: saving || s?.phase === 'empty',
       addText: saving ? 'Adding …' : 'Add task',
-      hint: s?.phase === 'empty' ? 'Write a title first.' : saving ? 'Checking and adding the task …' : '',
-      error: Array.isArray(s?.error) ? [...s.error] : [],
+      // One message at a time: an error (Enter on an empty title) replaces the hint.
+      hint: error.length ? '' : s?.phase === 'empty' ? 'Write a title first.' : saving ? 'Checking and adding the task …' : '',
+      error,
     };
+  }
+
+  /**
+   * Where the focus goes after a redraw (pure): 'hint' when saving starts (the disabled fields lose it), 'title' when a
+   * save ends without success (empty or error), null otherwise (done closes the dialog; typing keeps it where it is).
+   */
+  function focusAfter(was, now) {
+    if (now === 'saving' && was !== 'saving') return 'hint';
+    if (was === 'saving' && (now === 'error' || now === 'empty' || now === 'ready')) return 'title';
+    return null;
   }
 
   /**
@@ -311,7 +331,7 @@
       id: 'add-task-button',
       class: 'button button-outline add-task-button',
       text: 'Add task',
-      title: 'Add a task to the queue (as a proposal you approve)',
+      title: 'Add a task to the queue',
       'aria-haspopup': 'dialog',
       onclick: open,
     });
@@ -319,6 +339,6 @@
     return button;
   }
 
-  root.QueueAddTask = Object.freeze({ suggestId, localErrors, body, view, flow, projectList, create, open, close, mount });
+  root.QueueAddTask = Object.freeze({ suggestId, localErrors, body, view, focusAfter, flow, projectList, create, open, close, mount });
   mount();
 })(typeof window !== 'undefined' ? window : null);
