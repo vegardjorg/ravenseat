@@ -18,6 +18,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { seedQueue } from './helpers/seedQueue';
+import { cleanGitEnv } from './fixtures/gitTemplate';
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const PG = require('../../../plugin/scripts/orchestrator/lib/pushGuard.js');
@@ -166,7 +167,7 @@ describe('ravenseat settings set: the weakening pattern', () => {
     const tree = path.join(root, 'tree');
     fs.mkdirSync(tree);
     const g = (...args: string[]) =>
-      execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], { cwd: tree, stdio: 'pipe' });
+      execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], { cwd: tree, stdio: 'pipe', env: cleanGitEnv() });
     g('init', '-q', '-b', 'queue/A-1');
     g('commit', '-q', '--allow-empty', '-m', 'start');
     const before = fs.readFileSync(configFile(), 'utf8');
@@ -187,7 +188,7 @@ describe('ravenseat settings set: the weakening pattern', () => {
     const tree = path.join(root, 'main-tree');
     fs.mkdirSync(tree);
     const g = (...args: string[]) =>
-      execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], { cwd: tree, stdio: 'pipe' });
+      execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], { cwd: tree, stdio: 'pipe', env: cleanGitEnv() });
     g('init', '-q', '-b', 'main');
     g('commit', '-q', '--allow-empty', '-m', 'start');
     const linked = path.join(root, 'linked');
@@ -343,7 +344,7 @@ describe('the older commands follow the same weakening rule', () => {
     const tree = path.join(root, 'tree');
     fs.mkdirSync(tree);
     const g = (...args: string[]) =>
-      execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', ...args], { cwd: tree, stdio: 'pipe' });
+      execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', ...args], { cwd: tree, stdio: 'pipe', env: cleanGitEnv() });
     g('init', '-q', '-b', 'queue/A-1');
     g('commit', '-q', '--allow-empty', '-m', 'start');
     const r = await ravenseat(['proposals', 'auto', 'on', '--i-understand', '--by', 'owner'], tree);
@@ -369,7 +370,7 @@ function trackTree() {
   const tree = path.join(root, 'tree');
   fs.mkdirSync(tree);
   const g = (...args: string[]) =>
-    execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', ...args], { cwd: tree, stdio: 'pipe' });
+    execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', ...args], { cwd: tree, stdio: 'pipe', env: cleanGitEnv() });
   g('init', '-q', '-b', 'queue/A-1');
   g('commit', '-q', '--allow-empty', '-m', 'start');
   return tree;
