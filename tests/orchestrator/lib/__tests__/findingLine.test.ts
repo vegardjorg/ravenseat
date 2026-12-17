@@ -45,6 +45,7 @@ describe('parseFindingLines: a valid line', () => {
     ['2) FINDING L1 L defer - @ src/a.js:3 | numbered', 'L1'],
     ['> FINDING H1 H fix-round - @ src/a.js:3 | quoted', 'H1'],
     ['> 1. **`FINDING H1 H fix-round - @ src/a.js:3 | all of it`**', 'H1'],
+    ['+ FINDING L1 L defer - @ src/a.js:3 | plus list mark', 'L1'],
   ])('markdown around the line: %s', (line, code) => {
     const r = F.parseFindingLines(line);
     expect(r.items).toHaveLength(1);
@@ -58,6 +59,17 @@ describe('parseFindingLines: a valid line', () => {
     expect(one('> FINDING M1 | too short').invalid).toMatch(/fields/);
     // Bold prose and the counts line stay no line.
     expect(F.parseFindingLines('**FINDINGS H=0 M=1 L=0**\n1. Finding: a thing\n> the FINDING below').lines).toBe(0);
+  });
+  it('line ends: CR LF and the Unicode line separator split lines like LF', () => {
+    const a = 'FINDING L1 L defer - @ src/a.js:3 | first';
+    const b = 'FINDING L2 L defer - @ src/b.js:4 | second';
+    for (const sep of ['\r\n', String.fromCharCode(0x2028)]) {
+      const r = F.parseFindingLines(`${a}${sep}${b}`);
+      expect(r.items.map((x: { code: string; text: string }) => [x.code, x.text])).toEqual([
+        ['L1', 'first'],
+        ['L2', 'second'],
+      ]);
+    }
   });
   it('the filled example in the contract parses as a valid item', () => {
     const ex = F.contractLines().find((l: string) => l.startsWith('Example: '));
@@ -194,6 +206,13 @@ describe('findingsOf: the counts line and the fallback', () => {
   });
   it('counts that differ while a line does not parse: still the note that stops auto-defer', () => {
     const r = F.findingsOf('FINDING L1 L defer - @ - | a\nFINDING L2 L defer', { counts: { H: 0, M: 0, L: 0 } });
+    expect(r.note).toMatch(/differ/);
+    expect(r.countNote).toBeNull();
+  });
+  it('counts that differ with lines over the cap: the summary item is not parsed, so the note stays', () => {
+    const text = Array.from({ length: 21 }, (_, i) => `FINDING L${i + 1} L defer - @ - | n${i}`).join('\n');
+    const r = F.findingsOf(text, { counts: { H: 0, M: 0, L: 0 } });
+    expect(r.items.at(-1).invalid).toBe('over the cap');
     expect(r.note).toMatch(/differ/);
     expect(r.countNote).toBeNull();
   });
