@@ -1156,6 +1156,9 @@ if (!AS_LIBRARY) {
         }
         // HOLE-1: a finding made while some check was cut off says so too.
         if (budgetOut && rule !== 'time-budget') reason = `${reason}\n${budgetText()}`;
+        // NO-DIALOG-1 (lib/noDialog.js): with approvals.dialog off (the default) an ask becomes a one-line deny that
+        // names the owner question for the chat; on keeps Claude Code's dialog.
+        ({ decision, reason } = require('./lib/noDialog.js').held(decision, reason, { cfg: k, rule }));
         require('./lib/approvalAsk.js').settleOwnerSpends(decision); // OWNER-LINE-LLM-1 r3 (P0-5): a refused call gives back the owner line it spent
         const out = HK.decision('PreToolUse', decision, reason);
         if (heavyNote) out.hookSpecificOutput.additionalContext = heavyNote;

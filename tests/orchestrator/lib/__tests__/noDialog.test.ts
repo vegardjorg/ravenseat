@@ -20,6 +20,8 @@ const ND = {
 };
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const QC = require('../../../../plugin/scripts/orchestrator/lib/queueConfig.js');
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const R = require('../../../../plugin/scripts/orchestrator/lib/settingsRegistry.js');
 
 const HOOKS = path.resolve(__dirname, '../../../../plugin/scripts/orchestrator');
 const LONG_REASON =
@@ -100,6 +102,13 @@ describe('NO-DIALOG-1: approvals.dialog on brings the old dialogs back (acceptan
     expect(ND.held('ask', 'r', { cfg: {}, env: { [RAW.TEST_ENV]: '1' } }).decision).toBe('deny');
     expect(ND.held('deny', 'r', { cfg: {}, env: { [RAW.TEST_ENV]: 'on' } }).decision).toBe('deny');
   });
+
+  it('is one setting with its row in the settings registry, off by default', () => {
+    const row = R.rowFor('approvals.dialog');
+    expect(row).toBeTruthy();
+    expect(row.choices).toEqual(['off', 'on']);
+    expect(QC.STANDARD.approvals.dialog).toBe('off');
+  });
 });
 
 describe('NO-DIALOG-1: no hook answers "ask" with the shipped defaults (acceptance 1)', () => {
@@ -113,9 +122,25 @@ describe('NO-DIALOG-1: no hook answers "ask" with the shipped defaults (acceptan
   // writes a literal deny, goes through noDialog's held() first (within the lines just before it), or is the internal
   // error fallback (lib/pushGuardFallback.js, which only ever denies).
   const hooks = fs.readdirSync(HOOKS).filter((f) => /^hook-.*\.mjs$/.test(f));
+  const EMIT = /HK\.ask\(|HK\.decision\(|permissionDecision:/;
 
   it('finds the hook entry points', () => {
     expect(hooks).toEqual(expect.arrayContaining(['hook-push-guard.mjs', 'hook-write-guard.mjs', 'hook-owner-first.mjs', 'hook-prompt-shape.mjs']));
+  });
+
+  it.each(hooks)('%s writes no ask past approvals.dialog', (file) => {
+    const lines = fs.readFileSync(path.join(HOOKS, file), 'utf8').split(/\r?\n/);
+    const bad: string[] = [];
+    lines.forEach((line, i) => {
+      if (!EMIT.test(line)) return;
+      if (/^\s*(\/\/|\*)/.test(line)) return; // a comment
+      if (/permissionDecision:\s*'deny'|HK\.decision\(\s*'PreToolUse',\s*'deny'/.test(line)) return;
+      const before = lines.slice(Math.max(0, i - 8), i + 1).join('\n');
+      if (/noDialog\.js'\)\.held\(/.test(before)) return;
+      if (/fallbackAnswer\(/.test(before)) return;
+      bad.push(`${file}:${i + 1}: ${line.trim()}`);
+    });
+    expect(bad).toEqual([]);
   });
 
   it('the internal error fallback the scan lets through only ever denies', () => {

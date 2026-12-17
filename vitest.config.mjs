@@ -214,6 +214,9 @@ export default defineConfig({
       { extends: true, test: { name: 'e2e-concurrent', include: E2E_CONCURRENT, exclude: [...HEAVY_E2E, ...RUN_EXCLUDE, '**/node_modules/**'], sequence: { groupOrder: 1 } } },
       { extends: true, test: { name: 'unit', include: UNIT_FILES, exclude: [...RUN_EXCLUDE, '**/node_modules/**'], pool: 'threads', isolate: false, sequence: { groupOrder: 0 } } },
     ],
+    // NO-DIALOG-1: the hooks the tests spawn keep the ask path they were written for (lib/noDialog.js TEST_ENV); the
+    // default without it (a deny naming the owner question) is tested in tests/orchestrator/lib/__tests__/noDialog.test.ts.
+    env: { CQ_TEST_DIALOG: 'on' },
     testTimeout: 60000,
     // The same limit for hooks: an afterAll that removes many temporary git repos can take over the default 10 s on Windows
     // under load (fs.rmSync retries on EPERM), and then the file fails though every test in it passed.

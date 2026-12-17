@@ -230,6 +230,8 @@ async function main() {
   const r = decideWrite(input, { mainAsk: (i) => mainSessionAsk(HK, i) });
   deciding = false;
   if (!r || r.answered) return;
+  // NO-DIALOG-1 (lib/noDialog.js): approvals.dialog off (the default) turns the ask into a one-line deny.
+  if (r.decision === 'ask') Object.assign(r, require('./lib/noDialog.js').held(r.decision, r.reason, { cfg: () => require('./lib/queueConfig.js').config(), rule: r.rule }));
   if (r.decision === 'ask') { reply(HK.ask('PreToolUse', r.reason)); logDecision(r.rule, 'ask', input); return; }
   if (r.decision === 'deny') {
     reply(HK.deny('PreToolUse', r.reason));
@@ -400,8 +402,10 @@ function mainSessionAsk(HK, input) {
       });
       if (hint) reason = `${reason}\n${hint}`;
     }
-    reply(answer.decision === 'ask' ? HK.ask('PreToolUse', reason) : HK.deny('PreToolUse', reason));
-    logDecision(answer.rule, answer.decision, input);
+    // NO-DIALOG-1 (lib/noDialog.js): approvals.dialog off (the default) turns the ask into a one-line deny.
+    const held = require('./lib/noDialog.js').held(answer.decision, reason, { cfg: k, rule: answer.rule });
+    reply(held.decision === 'ask' ? HK.ask('PreToolUse', held.reason) : HK.deny('PreToolUse', held.reason));
+    logDecision(answer.rule, held.decision, input);
     return true;
   } catch {
     return false; // error-ignored: the guard fails open and must never stop the main session by a bug of its own
