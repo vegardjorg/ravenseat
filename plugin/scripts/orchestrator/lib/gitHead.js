@@ -32,6 +32,20 @@ function exists(p) {
   }
 }
 
+/** A folder (not a file, not missing). */
+function isDir(p) {
+  try {
+    return fs.statSync(p, { throwIfNoEntry: false })?.isDirectory() === true;
+  } catch {
+    return false;
+  }
+}
+
+/** git's own validity check of a git dir (setup.c is_git_directory): HEAD here, objects/ and refs/ in the common dir. */
+function validGitDir(gitDir, commonDir) {
+  return text(path.join(gitDir, 'HEAD')) != null && isDir(path.join(commonDir, 'objects')) && isDir(path.join(commonDir, 'refs'));
+}
+
 /** The .git file or folder git finds from `cwd` (the nearest one up), or null. */
 function findDotGit(cwd) {
   let d = path.resolve(cwd);
@@ -59,12 +73,16 @@ function headBranch(cwd, env = process.env) {
     if (!dotGit) return undefined;
     let gitDir = dotGit;
     if (fs.statSync(dotGit).isFile()) {
-      const m = /^gitdir:\s*(.+?)\s*$/m.exec(text(dotGit) ?? '');
+      // A .git file is one line, `gitdir: <path>` (git's read_gitfile); any other shape: ask git.
+      const m = /^gitdir: ([^\r\n]+?)[ \t]*(?:\r?\n)?$/.exec(text(dotGit) ?? '');
       if (!m) return undefined;
       gitDir = path.resolve(path.dirname(dotGit), m[1]);
     }
     const common = text(path.join(gitDir, 'commondir'));
     const commonDir = common != null ? path.resolve(gitDir, common.trim()) : gitDir;
+    // AUD-B3-7 fix round 1 (security review M): git's discovery skips a .git that is no valid git dir (is_git_directory:
+    // HEAD, objects/ and refs/) and goes on to the parent, so a planted sub/.git with only a HEAD must not answer here.
+    if (!validGitDir(gitDir, commonDir)) return undefined;
     if (exists(path.join(commonDir, 'reftable'))) return undefined;
     const head = text(path.join(gitDir, 'HEAD'));
     if (head == null) return undefined;

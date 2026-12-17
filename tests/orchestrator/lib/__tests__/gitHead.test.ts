@@ -18,6 +18,7 @@ function repo({ head, loose = [], packed = [] }: { head: string; loose?: string[
   roots.push(root);
   const git = path.join(root, '.git');
   fs.mkdirSync(path.join(git, 'refs', 'heads'), { recursive: true });
+  fs.mkdirSync(path.join(git, 'objects'), { recursive: true });
   fs.writeFileSync(path.join(git, 'HEAD'), `${head}\n`);
   for (const ref of loose) {
     fs.mkdirSync(path.dirname(path.join(git, ref)), { recursive: true });
@@ -55,6 +56,33 @@ describe('headBranch', () => {
     roots.push(wt);
     fs.writeFileSync(path.join(wt, '.git'), `gitdir: ${wtGit}\n`);
     expect(headBranch(wt, noEnv)).toBe('queue/T');
+  });
+
+  // Fix round 1 (security review M): git skips a .git that is no valid git dir and goes to the parent; the reader must
+  // never answer from such a folder (a planted sub/.git with a track branch in HEAD), it asks git instead.
+  it('a planted sub/.git without objects/ (or refs/): undefined, so git decides', () => {
+    const r = repo({ head: 'ref: refs/heads/main', loose: ['refs/heads/main'] });
+    const sub = path.join(r, 'sub');
+    fs.mkdirSync(path.join(sub, '.git', 'refs', 'heads', 'queue'), { recursive: true });
+    fs.writeFileSync(path.join(sub, '.git', 'HEAD'), 'ref: refs/heads/queue/X\n');
+    fs.writeFileSync(path.join(sub, '.git', 'refs', 'heads', 'queue', 'X'), `${SHA}\n`);
+    expect(headBranch(sub, noEnv)).toBeUndefined();
+    fs.mkdirSync(path.join(sub, '.git', 'objects'));
+    fs.rmSync(path.join(sub, '.git', 'refs'), { recursive: true });
+    expect(headBranch(sub, noEnv)).toBeUndefined();
+    expect(headBranch(r, noEnv)).toBe('main');
+  });
+
+  it('a .git file whose gitdir line is not the only first line: undefined', () => {
+    const main = repo({ head: 'ref: refs/heads/main', loose: ['refs/heads/main'] });
+    const wt = fs.mkdtempSync(path.join(os.tmpdir(), 'githead-wt2-'));
+    roots.push(wt);
+    fs.writeFileSync(path.join(wt, '.git'), `# note\ngitdir: ${path.join(main, '.git')}\n`);
+    expect(headBranch(wt, noEnv)).toBeUndefined();
+    fs.writeFileSync(path.join(wt, '.git'), `gitdir: ${path.join(main, '.git')}\nextra\n`);
+    expect(headBranch(wt, noEnv)).toBeUndefined();
+    fs.writeFileSync(path.join(wt, '.git'), `gitdir: ${path.join(main, '.git')}\n`);
+    expect(headBranch(wt, noEnv)).toBe('main');
   });
 
   it('a short name another ref also has (a tag, a remote, refs/<name>): undefined, git prints the longer name', () => {
