@@ -101,7 +101,7 @@ function messageFor(c, { into = 'main', originRepo = null, config = {} } = {}) {
     }
   }
   // GIT-SIGN-1: commits.trailers (e.g. Signed-off-by) on ravenseat's merge commit, after the Refs trailer.
-  return require('./commitSign.js').withTrailers(message, config);
+  return require('./pushBatch.js').withTaskTrailer(require('./commitSign.js').withTrailers(message, config), c?.id);
 }
 
 /**

@@ -301,8 +301,9 @@ describe('merge --batch: one gate run for N merges (red first)', { concurrent: t
     p.writeQueue();
     expect((await p.run('merge', '--batch')).code).toBe(0);
     const a = p.find('A').merge_commit as string;
-    expect(p.g(['log', '-1', '--format=%B', a])).toBe("Merge branch 'queue/A' into develop\n\nRefs: acme/tool#12");
-    expect(p.g(['log', '-1', '--format=%B', p.find('B').merge_commit as string])).toBe("Merge branch 'queue/B' into develop");
+    // GITFLOW-1: the batch merge carries the Queue-Task trailer as the solo merge does.
+    expect(p.g(['log', '-1', '--format=%B', a])).toBe("Merge branch 'queue/A' into develop\n\nRefs: acme/tool#12\nQueue-Task: A");
+    expect(p.g(['log', '-1', '--format=%B', p.find('B').merge_commit as string])).toBe("Merge branch 'queue/B' into develop\n\nQueue-Task: B");
   });
 
   it('a batch cut off after its gate is finished by merge --batch --resume, and a new batch waits for it', async () => {

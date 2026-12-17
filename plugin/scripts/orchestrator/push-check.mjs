@@ -166,7 +166,7 @@ const back = Number(String(git(['rev-list', '--count', `${TO}..${FROM}`]) ?? '0'
 // The batch: merged tasks on the first-parent line (the queue merge commits), the commit count and the oldest work.
 const SETUP = PB.pushSetup(K);
 const batch = PB.summarize(
-  raw.map((c) => ({ sha: c.sha, parents: c.parents, subject: c.subject, time: Date.parse(c.date) })),
+  raw.map((c) => ({ sha: c.sha, parents: c.parents, subject: c.subject, body: c.message, time: Date.parse(c.date) })),
   { prefix: K.branchPrefix, commits: total },
 );
 // The base health of the tip, as the base gate recorded it ('unknown' when the gate is off or has not checked this tip).
