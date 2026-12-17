@@ -51,7 +51,7 @@ const GB = require('./lib/gitSurfaceBaseline.js');
  * then the done command. A red one does not return (a fix round, exit 1 or 8; an owner question, exit 8; tampered: the
  * owner's stop). Returns { gateCheck, recordAttempt, doneCheck } for the package and the record.
  */
-export function receiveEvidence({ id, o0, scratch, branch, folder, attemptLog, trackFound, result, asked = null, reportText = '', trackReply = '', gi = null, pin = null }) {
+export function receiveEvidence({ id, o0, scratch, branch, folder, attemptLog, trackFound, result, asked = null, reportText = '', trackReply = '', gi = null, pin = null, freshPackage = null }) {
   // RECEIVE-SNAPSHOT-1 (lib/receivePin.js): every check reads the tip receive pinned at its start, never the branch again.
   const tip = tipFor(branch, pin?.tip);
   // The quick gates bound to the delivered tip (receiveGates), BEFORE the done command and any reviewer: the track's own
@@ -104,6 +104,7 @@ export function receiveEvidence({ id, o0, scratch, branch, folder, attemptLog, t
     // The gate cannot run (lib/gateBroken.js): a missing program on this machine is the owner's, not a fix round.
     const broken = brokenGate(o0, gateCheck);
     const { resolved: brokenResolved = false, ...brokenVerdict } = broken ?? {};
+    freshPackage?.(); // AUD-B6-5: the package folder is replaced only by a step that records the delivery
     edit((queue) => {
       const o = queue.tasks.find((x) => x.id === id);
       stopOnMovedPin(id, pin, { task: o }); // RECEIVE-SNAPSHOT-1: again under the lock, before the first field is set
@@ -174,6 +175,7 @@ export function receiveEvidence({ id, o0, scratch, branch, folder, attemptLog, t
   // RECEIVE-SNAPSHOT-1: the done command ran on the pinned tip; a commit during it is a superseded receive.
   if (doneCheck) stopOnMovedPin(id, pin);
   if (doneCheck && !doneCheck.ok) {
+    freshPackage?.(); // AUD-B6-5: as above
     edit((queue) => {
       const o = queue.tasks.find((x) => x.id === id);
       stopOnMovedPin(id, pin, { task: o }); // RECEIVE-SNAPSHOT-1: again under the lock
@@ -199,7 +201,7 @@ export function receiveEvidence({ id, o0, scratch, branch, folder, attemptLog, t
     if (!o0.picked_by) pulseCursor(`receive ${id} done command red`);
     doneCommandRed(id, doneCheck, { scratch });
   }
-  unregisteredQuestionStop({ id, o0, scratch, folder, trackFound, result, asked, recordAttempt, gateCheck, doneCheck });
+  unregisteredQuestionStop({ id, o0, scratch, folder, trackFound, result, asked, recordAttempt, gateCheck, doneCheck, pin, freshPackage });
   return { gateCheck, recordAttempt, doneCheck, ...(upgrade?.upgrade ? { result } : {}) };
 }
 
@@ -620,9 +622,9 @@ export function claimReceive(id) {
   } catch {
     return; // error-ignored: no claim folder, the receive goes on as before
   }
-  for (let i = 0; i < 2; i++) {
-    try {
-      fs.writeFileSync(file, body, { flag: 'wx' });
+  claimFile(file, body, {
+    alive,
+    onClaimed: () => {
       claimedHere.add(String(id));
       process.on('exit', () => {
         try {
@@ -631,45 +633,82 @@ export function claimReceive(id) {
           // error-ignored: the claim is gone already
         }
       });
-      return;
+    },
+    // RUN-STOP-1: the live holder gates another tip than the branch has now: its wait-mode run is stopped (the STOPPED
+    // line), and once the holder is gone its claim is taken over. The same tip, an older claim without a tip, or a
+    // foreground holder with no run to stop: refused as before.
+    onLive: (held) => {
+      if (staleClaimStopped(id, held, tip, alive)) return true;
+      return alreadyReceiving(id, held);
+    },
+  });
+}
+
+/** The number of times claimFile tries to take a claim before the receive goes on unclaimed. */
+export const CLAIM_TRIES = 3;
+
+/**
+ * The claim loop of claimReceive (AUD-B6-5, verify-B 3.4), with its effects passed in so it is tested without a
+ * process. Up to CLAIM_TRIES times: create `file` exclusively with `body` (claimed: onClaimed, 'claimed'); else read the
+ * claim there. A live holder of another pid: onLive(held), which refuses the receive (die), or returns true once it
+ * stopped a stale run and the holder is gone (its claim is then taken over as a dead one's). A dead holder: the claim is removed, only while the file is still the one read (another
+ * taker may have won), and taken on the next try. An unreadable claim (empty, half written, not JSON, no pid) is never
+ * removed: a receive that has just created its claim may not have written it yet, so deleting it let two receives run.
+ * It is read again after a short wait (`wait(ms)`). After the last try the receive goes on unclaimed, as before.
+ * @returns {'claimed'|'unclaimed'}
+ */
+export function claimFile(file, body, { alive, onClaimed = () => {}, onLive = () => false, read = (f) => fs.readFileSync(f, 'utf8'), wait = sleepSync, tries = CLAIM_TRIES } = {}) {
+  for (let i = 0; i < tries; i++) {
+    try {
+      fs.writeFileSync(file, body, { flag: 'wx' });
+      onClaimed();
+      return 'claimed';
     } catch (e) {
-      if (e?.code !== 'EEXIST') return; // error-ignored: a claim that cannot be written does not stop the receive
+      if (e?.code !== 'EEXIST') return 'unclaimed'; // error-ignored: a claim that cannot be written does not stop the receive
     }
     let raw = null;
     let held = null;
     try {
-      raw = fs.readFileSync(file, 'utf8');
+      raw = read(file);
       held = JSON.parse(raw);
-    } catch {
+    } catch (e) {
+      // A claim removed since the write failed: the next exclusive write decides.
+      if (e?.code === 'ENOENT') continue;
       held = null;
     }
-    // RUN-STOP-1: the live holder gates another tip than the branch has now: its wait-mode run is stopped (the STOPPED
-    // line), and once the holder is gone its claim is taken over below. The same tip, an older claim without a tip, or a
-    // foreground holder with no run to stop: refused as before.
-    if (held && Number.isInteger(held.pid) && held.pid !== process.pid && alive(held) && staleClaimStopped(id, held, tip, alive)) held = null;
-    if (held && Number.isInteger(held.pid) && held.pid !== process.pid && alive(held)) {
-      // RCV-DEDUP-1: the live run's own --wait line (the oldest wait-mode receive run of this id that is not this
-      // process's own runner); a receive in another session's foreground has no run to attach to.
-      const run = liveReceiveRun(id);
-      die(
-        `ALREADY RECEIVING: ${id} is being received by pid ${held.pid} since ${held.at ?? '?'}` +
-          (run
-            ? ` (run ${run.id}, started ${run.started}); this second receive starts no gate, so the same gate does not ` +
-              `run twice. Next: ${CLI} receive --wait ${run.id}`
-            : '; that receive runs in the foreground of another session (no wait-mode run to attach to), and this ' +
-              `second receive starts no gate, so the same gate does not run twice. Run ${CLI} receive ${id} again ` +
-              'once it has ended.') +
-          ' Nothing changed.',
-        1,
-      );
+    if (!held || typeof held !== 'object' || !Number.isInteger(held.pid)) {
+      // Unreadable: retried, never deleted.
+      if (i < tries - 1) wait(25 * (i + 1));
+      continue;
     }
+    // onLive true: the holder is gone now (its stale run was stopped), so its claim is taken over below.
+    if (held.pid !== process.pid && alive(held) && !onLive(held)) continue;
     // A dead holder: take the claim over, but only while the file is still the one read (another taker may have won).
     try {
-      if (raw == null || fs.readFileSync(file, 'utf8') === raw) fs.rmSync(file, { force: true });
+      if (read(file) === raw) fs.rmSync(file, { force: true });
     } catch {
       // error-ignored: gone already; the next exclusive write decides
     }
   }
+  return 'unclaimed';
+}
+
+/** RCV-DEDUP-1: a live receive of the same id holds the claim, so this one stops with the line that names it. */
+function alreadyReceiving(id, held) {
+  // The live run's own --wait line (the oldest wait-mode receive run of this id that is not this process's own runner);
+  // a receive in another session's foreground has no run to attach to.
+  const run = liveReceiveRun(id);
+  die(
+    `ALREADY RECEIVING: ${id} is being received by pid ${held.pid} since ${held.at ?? '?'}` +
+      (run
+        ? ` (run ${run.id}, started ${run.started}); this second receive starts no gate, so the same gate does not ` +
+          `run twice. Next: ${CLI} receive --wait ${run.id}`
+        : '; that receive runs in the foreground of another session (no wait-mode run to attach to), and this ' +
+          `second receive starts no gate, so the same gate does not run twice. Run ${CLI} receive ${id} again ` +
+          'once it has ended.') +
+      ' Nothing changed.',
+    1,
+  );
 }
 
 /** RUN-STOP-1: the tip of the task's branch now (the task's branch, else <branchPrefix><id>), or null. Never throws. */
@@ -1074,7 +1113,7 @@ function gateTimeSay(id, { from, laneWaitSec = 0, fast = false }) {
  * what the audit found, and the cost falls on the track that broke its own rule, not the owner.
  * receiveChecks.unregisteredQuestions false: the NOTE and the marked card, as before.
  */
-function unregisteredQuestionStop({ id, o0, scratch, folder, trackFound, result, asked, recordAttempt, gateCheck, doneCheck }) {
+function unregisteredQuestionStop({ id, o0, scratch, folder, trackFound, result, asked, recordAttempt, gateCheck, doneCheck, pin = null, freshPackage = null }) {
   if (!asked || result?.status === 'PARTIAL' || CONFIG.receiveChecks?.unregisteredQuestions === false) return;
   const reg = L.registeredQuestions(read(), id, asked.count);
   const line = L.registeredQuestionNote(id, reg, CLI, { stop: true });
@@ -1086,8 +1125,10 @@ function unregisteredQuestionStop({ id, o0, scratch, folder, trackFound, result,
     file,
     `# Owner questions not registered (${id})\n\n${line}\n\nWhat the report asked in free text:\n\n~~~~\n${questions.join('\n') || asked.note}\n~~~~\n`,
   );
+  freshPackage?.(); // AUD-B6-5: the package folder is replaced only by a step that records the delivery
   edit((queue) => {
     const o = queue.tasks.find((x) => x.id === id);
+    stopOnMovedPin(id, pin, { task: o }); // AUD-B6-5 (verify-B 3.5): again under the lock, before the first field is set
     if (o.status !== 'review') {
       const s = L.setStatus(o, 'review', new Date().toISOString());
       if (s.error) die(s.error);

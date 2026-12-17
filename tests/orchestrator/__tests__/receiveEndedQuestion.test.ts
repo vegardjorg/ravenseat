@@ -150,6 +150,37 @@ describe('a track that ends with 0 commits and only owner questions (TRACK-ENDQ-
     expect(p.run(['pulse-check']).out).not.toContain('The owner has answered');
   });
 
+  // AUD-B6-5 (verify-A 1.4): the pulse saves report_seen = the report's mtime when it lists a delivery, so receive must
+  // not read report_seen as "dealt with".
+  const reportSeen = (p: ReturnType<typeof endedWithQuestion>, fields: string[]) => {
+    const mtime = fs.statSync(path.join(p.scratch, 'A', 'track-result.md')).mtimeMs;
+    p.patch('A', (o) => {
+      for (const f of fields) o[f] = mtime;
+    });
+  };
+
+  it('with report_seen equal to the report time (the pulse saw it), the question still opens (AUD-B6-5)', () => {
+    const p = endedWithQuestion();
+    reportSeen(p, ['report_seen']);
+    const r = p.run(['receive', 'A']);
+    expect(r.error).toContain('now waits on you');
+    expect(r.error).toContain('resolve Q-A1');
+    const a = p.find('A') as { status: string; waiting_on?: string[] };
+    expect(a.status).toBe('waiting');
+    expect(a.waiting_on).toEqual(['Q-A1']);
+  });
+
+  it('an explicit --result is used when the pulse saw the report, and also when receive took it in already (AUD-B6-5)', () => {
+    const explicit = 'RESULT status=PARTIAL branch=queue/A commits=0 migr=- gates=TARGETED probe=- ownerQuestions=1 edge=-';
+    for (const fields of [['report_seen'], ['report_seen', 'report_received']]) {
+      const p = endedWithQuestion();
+      reportSeen(p, fields);
+      const r = p.run(['receive', 'A', '--result', explicit]);
+      expect(r.out, fields.join(',')).toContain(`The track says: ${explicit}`);
+      expect((p.find('A') as { result?: { gates?: string } }).result?.gates, fields.join(',')).toBe('TARGETED');
+    }
+  });
+
   it('pulse-check names the running task with ended attempts and nothing to receive, with the command to move it', () => {
     const p = endedWithQuestion();
     // The block receive would open, as a receive before this change left it (status still running).
