@@ -727,6 +727,7 @@ export function cmdAdd() {
         if (!(noFiles && l.startsWith(`WARNING: ${n.id}: class `) && l.includes('with no owned_files'))) console.log(l);
     // FEEDBACK #77: invisible or control characters in the mission (a bidi override the author meant as escape text),
     // one line naming the code points (lib/helperScan.js hiddenCharWarning). The mission file is read when it is one.
+    { const mn = require('./missionText.js').mustNeverWarning(n, { gates: CONFIG.gates, protectedPaths }); if (mn) console.log(mn); }
     const hidden = require('./lib/helperScan.js').hiddenCharWarning(n.id, readMission(n).text, 'mission');
     if (hidden) console.log(hidden);
   }

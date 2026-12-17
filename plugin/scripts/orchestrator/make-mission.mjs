@@ -264,7 +264,7 @@ for (let i = 0; i < parts.length; i += 2) {
   const task = queueTask(id);
   // HOTFIX-LEVEL-1: a `TEST-LEVEL: lint` header line (resume --test-level lint) swaps the test steps for the lint rules.
   const testLevel = O.testLevelOf(head0);
-  const flags = O.missionFlags({ task, body: raw, cls, evidenceLabels: evidenceLabels(), testLevel });
+  const flags = O.missionFlags({ task, body: raw, cls, evidenceLabels: evidenceLabels(), testLevel, gates: K.gates, protectedPaths: K.protectedPaths });
   // TOKEN-15B: the static protocol first, byte-identical for every track of the class (the prompt cache reuses it),
   // then everything that is this track's own: title, read-first list, migration block, the protocol's per-track
   // paragraphs (placeholders, fix-round and other flag sections), the track block and the checklist.
