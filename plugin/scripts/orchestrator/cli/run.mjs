@@ -553,6 +553,8 @@ export async function cmdFill() {
   let onlyBaseFix = null;
   // PARK-RELEASE-1: held tasks `continue` left waiting whose files are free again claim them now (under the lock).
   let reclaimed = [];
+  const codeRows = [];
+  let codeLines = [];
   // Under the lock: select (selectNext, or --ids) and mark started. With --ids a task that is already running gets
   // only new prompt files (e.g. after make-mission failed); a pending one must be startable now (otherwise start --force
   // on the owner's word first).
@@ -563,7 +565,8 @@ export async function cmdFill() {
     for (const r of queue.tasks.filter((x) => x.status === 'running')) syncAttempts(r, attemptLog);
     const out = [];
     const triage = triageState(queue, { uncommitted });
-    for (const l of recordCodeVerdicts(queue, triage)) console.log(l);
+    // AUD-B1-5 (13b): the rows and lines wait until the edit has written the queue (a die below writes nothing).
+    codeLines = recordCodeVerdicts(queue, triage, { rows: codeRows });
     if (ids.length) {
       const can = L.selectNext(queue, Date.now(), { uncommitted, load, skip: triage.skip }).map((v) => v.id);
       for (const id of ids) {
@@ -695,6 +698,8 @@ export async function cmdFill() {
     }
     return go.map((x) => ({ id: x.o.id, new: x.new }));
   });
+  for (const l of codeLines) console.log(l);
+  for (const row of codeRows) logEvent(row);
   // AUD-B1-4: one read after the lock for the lines below; read again only after a step that writes the queue (reentry).
   let after = read();
   // A check at every fill: loose waits (the owner does not see them, or an answer blocks anyway).

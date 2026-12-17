@@ -197,18 +197,26 @@ function codeVerdict(o, queue, { now = Date.now(), setup, planNeed = false, head
   if (!Number.isFinite(added)) return no('no added_at');
   const hours = (now - added) / 3_600_000;
   if (hours >= maxH) return no(`added ${Math.floor(hours)} hours ago (skipMaxAgeHours ${maxH})`);
-  const paths = (Array.isArray(o?.owned_files) ? o.owned_files : []).filter((f) => typeof f === 'string' && f.trim());
-  if (!paths.length) return no('no owned files');
+  // AUD-B1-5 (13a): a stale or done verdict waits on the owner's answer; a code "ready" must never replace it.
+  if (isObject(o?.triage) && (o.triage.verdict === 'stale' || o.triage.verdict === 'done')) return no(`the last verdict is ${o.triage.verdict}; the owner decides`);
+  if (!(Array.isArray(o?.owned_files) ? o.owned_files : []).some((f) => typeof f === 'string' && f.trim())) return no('no owned files');
+  // Every path the task touches or reads counts, not only owned_files (AUD-B1-5, 13a).
+  const paths = [...new Set(['owned_files', 'shared_patch', 'hotspot_patch', 'reads']
+    .flatMap((k) => (Array.isArray(o?.[k]) ? o[k] : []))
+    .filter((f) => typeof f === 'string' && f.trim()))];
   const last = isObject(o?.triage) && typeof o.triage.head === 'string' && o.triage.head ? o.triage : null;
   const baseAt = last ? Math.max(added, verdictTime(o)) : added;
   const tasks = queue?.tasks ?? [];
+  // A task a running track proposed was written against that track's start head, not the base at added_at.
+  const proposer = typeof o?.added_by === 'string' ? tasks.find((x) => x?.id === o.added_by) : null;
+  const proposedAt = typeof proposer?.head_start === 'string' && proposer.head_start ? proposer.head_start : null;
   for (const d of Array.isArray(o?.depends_on) ? o.depends_on : []) {
     const dep = tasks.find((x) => x?.id === d);
     if (!dep) return no(`it depends on ${d}, which the queue no longer holds`);
     const done = ms(dep.done);
     if (dep.status === 'done' && !(Number.isFinite(done) && done <= baseAt)) return no(`it depends on ${d}, merged after it was added`);
   }
-  const base = last ? last.head : headAt(new Date(added).toISOString());
+  const base = last ? last.head : proposedAt ?? headAt(new Date(added).toISOString());
   if (typeof base !== 'string' || !base) return no('no base sha');
   const n = commitsSince(base, paths);
   if (typeof n !== 'number' || !Number.isFinite(n)) return no('git could not count the commits');
@@ -224,6 +232,9 @@ function codeVerdict(o, queue, { now = Date.now(), setup, planNeed = false, head
 function applyCodeVerdicts(queue, code, { head = null, now = new Date().toISOString() } = {}) {
   const done = [];
   for (const c of Array.isArray(code) ? code : []) {
+    // AUD-B1-5 (13a): never over a stale or done verdict (it holds an owner question).
+    const v = (queue?.tasks ?? []).find((x) => x?.id === c.id)?.triage?.verdict;
+    if (v === 'stale' || v === 'done') continue;
     const r = recordVerdict(queue, c.id, { verdict: 'ready', note: c.note, by: 'code', head, now });
     if (!r.error) done.push(c.id);
   }
