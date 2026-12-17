@@ -1,0 +1,1 @@
+Changed: intake triage gives a young task a ready verdict from code, with no triage agent, when none of its owned files changed on the base branch since it was added (`triage.skipMaxAgeHours`, default 48).
