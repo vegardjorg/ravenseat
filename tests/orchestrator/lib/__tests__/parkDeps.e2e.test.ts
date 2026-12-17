@@ -6,11 +6,11 @@
 // passes with --reason (the reason in the remarks), edit the same, and park prints the tasks that now wait on it.
 // =============================================================
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { execFileSync } from 'child_process';
 import { mkdtempSync, rmSync, readFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { seedQueue } from '../../__tests__/helpers/seedQueue';
+import { cleanEnv, runNode } from '../../__tests__/helpers/runNode';
 
 type Task = { id: string; depends_on?: string[]; remarks?: string[]; parked?: { reason?: string } };
 
@@ -29,18 +29,11 @@ const task = (id: string, extra: Record<string, unknown> = {}) => ({
 
 describe('PARK-DEP-CHECK-1 through the CLI', () => {
   let folder: string;
-  function run(args: string[]): { code: number; out: string; error: string } {
-    try {
-      const out = execFileSync(process.execPath, [QUEUE_MJS, ...args], {
-        env: { ...process.env, QUEUE_FOLDER: folder, QUEUE_GIT: folder, QUEUE_TIME_LOG: join(folder, 'times.jsonl') },
-        encoding: 'utf8',
-        stdio: ['ignore', 'pipe', 'pipe'],
-      });
-      return { code: 0, out, error: '' };
-    } catch (e) {
-      const x = e as { status: number; stdout: string; stderr: string };
-      return { code: x.status, out: x.stdout ?? '', error: x.stderr ?? '' };
-    }
+  function run(args: string[]): { code: number | null; out: string; error: string } {
+    const r = runNode(QUEUE_MJS, args, {
+      env: cleanEnv({ QUEUE_FOLDER: folder, QUEUE_GIT: folder, QUEUE_TIME_LOG: join(folder, 'times.jsonl') }),
+    });
+    return { code: r.code, out: r.stdout, error: r.stderr };
   }
   const taskIn = (id: string): Task | undefined =>
     (JSON.parse(readFileSync(join(folder, 'queue.json'), 'utf8')) as { tasks: Task[] }).tasks.find((x) => x.id === id);
