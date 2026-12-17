@@ -400,20 +400,36 @@ const LAYERS = new Set();
 /** The evidence lock wait in seconds (null: this run did not take the lock), apart from the slot wait `waitSec`. */
 let lockWaitSec = null;
 
+/**
+ * The time log's text, or null when there is none yet. AUD-B2-3 (claim 14g): read once per run (the monthly archives
+ * took 145-215 ms a read, and a run read them up to three times); logRun adds the rows this run appended since
+ * (timeLogOwnRows), so its attempt counter still sees them.
+ */
+let timeLogCache;
+let timeLogOwnRows = '';
+function timeLogText() {
+  if (timeLogCache !== undefined) return timeLogCache;
+  try {
+    timeLogCache = require('./lib/timeLogArchive.js').readText(timeLog()); // across the monthly archives
+  } catch {
+    timeLogCache = null; // no log yet: this is the first run
+  }
+  return timeLogCache;
+}
+/** Appends rows to the time log and keeps them for this run's own later reads (timeLogText). */
+function appendTimeRows(file, rows) {
+  if (TL.appendRows(file, rows)) timeLogOwnRows += [].concat(rows).filter(Boolean).map((r) => `${JSON.stringify(r)}\n`).join('');
+}
+
 function logRun({ kind, ran, notRun = [], failed, durationSec, exit, timedOut = false, waitSec = null, minFreeMemoryPct = null, startFreeMemoryPct = null, flaky = [], flakyFiles = [], durations = null, rerunDurations = null, errors = null, logFiles = null }) {
   try {
     const head = headNow();
     const branch = head.branch;
     const track = option('--track') ?? TL.trackFromBranch(branch, K.branchPrefix);
     const file = timeLog();
-    let text = null;
-    try {
-      // Across the monthly archives (lib/timeLogArchive.js): a track's earlier runs count wherever they are.
-      text = require('./lib/timeLogArchive.js').readText(file);
-    } catch {
-      text = null; // no log yet: this is the first run
-    }
-    const attempt = TL.gateAttempt(text, { kind, track, branch });
+    // Across the monthly archives (lib/timeLogArchive.js): a track's earlier runs count wherever they are. The text this
+    // run read once (timeLogText), plus the rows it appended itself since.
+    const attempt = TL.gateAttempt(`${timeLogText() ?? ''}${timeLogOwnRows}`, { kind, track, branch });
     // A commit made during the run means the run checked neither commit exactly: no sha then.
     const sha = START.sha && head.sha === START.sha ? START.sha : null;
     const evidence = evidenceWanted().wanted;
@@ -422,7 +438,7 @@ function logRun({ kind, ran, notRun = [], failed, durationSec, exit, timedOut = 
     // empty error excerpt still says where the output is. Only on a row that is not green.
     const logs = exit !== 0 ? (logFiles ?? gateLogsOf(row.failed ?? failed ?? [])) : [];
     if (logs.length) row.log_files = logs;
-    TL.appendRows(file, row);
+    appendTimeRows(file, row);
     // The finding log (lib/findingSources.js): one row per red command, from the row just built (no extra run). A
     // failed write is one warning on stderr, so the gate's own output and exit code stay as they are. The precheck is
     // left out: it is a quick local check before the gate, the gate itself catches the same failure, and its run must
@@ -440,7 +456,7 @@ function logRun({ kind, ran, notRun = [], failed, durationSec, exit, timedOut = 
     // A green run after a flaky rerun (lib/trackFlaky.js): the flakyGate row ravenseat cost Flow counts, with the track.
     if (exit === 0 && flaky.length && sha) {
       const flakyRow = require('./lib/eventRows.js').flakyGateRow({ tip: sha, commands: flaky, source: `track gate (${kind})`, task: track });
-      TL.appendRows(file, flakyRow);
+      appendTimeRows(file, flakyRow);
       if (logFindings) FSRC.record(() => FSRC.fromTimeRow(flakyRow, { stage }), { warn });
     }
   } catch {
@@ -549,11 +565,13 @@ function childEnvironment() {
   const store = evidenceFile();
   const env = { ...require('./lib/gateEnv.js').trackCodeEnv(process.env, { storeFile: store, root: K.root }).env, QUEUE_GATE_QUEUE: 'off' };
   delete env.QUEUE_EVIDENCE_LOCK;
-  if (store) env.QUEUE_EVIDENCE_LOCK = require('./lib/gateEvidence.js').lockToken(store);
   // GQ-1 item 2: the mark of this run and its ancestors, with every store lock they hold (lib/gateQueue.js childMark). It
   // is not a QUEUE_* name, so a test or a user's script that drops the queue variables still passes it on.
   const GQm = require('./lib/gateQueue.js');
   const holdsLock = store && evidenceWanted().wanted ? require('./lib/gateEvidence.js').lockToken(store) : null;
+  // AUD-B2-3 (claim 6a): the token only from a run that records (holds the store's lock) or runs nested in one that does.
+  // A track's own run holds no lock, and a child with the token took the lockless path in lib/gateEvidence.js.
+  if (store && (holdsLock || nestedInStore())) env.QUEUE_EVIDENCE_LOCK = require('./lib/gateEvidence.js').lockToken(store);
   env[GQm.PARENT_ENV] = GQm.childMark(process.env, { lock: holdsLock });
   // MERGE-REUSE-1: only this run's own gate-queue waits are credited to its wait-mode run (lib/gateQueue.js creditWait);
   // a project's tests that wait on a gate queue of their own never move that run's hard cap.
@@ -889,8 +907,21 @@ function changedFiles() {
 /**
  * Ends a gate command and everything it started: its guard (lib/treeRun.js) and the command share one process group on
  * POSIX, and on Windows taskkill /T takes the tree.
+ * AUD-B2-3 (claim 8a): once the guard has exited (exitCode or signalCode set; 'close' can come much later while a
+ * grandchild holds the pipes), its pid may already belong to another process. Windows: no kill at all (taskkill /T /F on
+ * a reused pid would end a stranger's tree; what is left of ours gets its pipes destroyed by the caller's grace timer).
+ * POSIX: only the group signal, never the bare-pid fallback: a group id is not reused while a member of the group lives.
  */
 function killTree(child) {
+  if (child.exitCode != null || child.signalCode != null) {
+    if (process.platform === 'win32') return;
+    try {
+      process.kill(-child.pid, 'SIGKILL');
+    } catch {
+      // error-ignored: the group is gone too
+    }
+    return;
+  }
   TR.killTree(child.pid);
 }
 
@@ -1000,7 +1031,7 @@ function runShell(command, { timeoutMs = null, progressMs = null, stallMs = null
       clearTimeout(probe);
       if (ticker) clearInterval(ticker);
       runningChild = null;
-      resolve({ status, out, timedOut, stalled, lastTestFile });
+      resolve({ status, out, timedOut, stalled, overflow: full, lastTestFile });
     };
     const stop = () => {
       killTree(child);
@@ -1414,14 +1445,6 @@ async function ghRunList(sha) {
 // ---- The gate queue and the memory sampling (lib/gateQueue.js, lib/gateLoad.js) ----
 const GL = require('./lib/gateLoad.js');
 const LS = require('./lib/loadSlots.js');
-/** The time log's text, or null when there is none yet. */
-function timeLogText() {
-  try {
-    return require('./lib/timeLogArchive.js').readText(timeLog()); // across the monthly archives
-  } catch {
-    return null;
-  }
-}
 
 /** The load guard's limit in effect (the queue's own value wins, as for fill), or null when off or unknown. */
 function loadLimit() {
@@ -1613,6 +1636,20 @@ function releaseEvidenceLock() {
   evidenceSlot = null;
 }
 process.on('exit', releaseEvidenceLock);
+/**
+ * AUD-B2-3 (claim 10a): a run that waited in the evidence lock's line leaves the line's folder (<store>.lock/waiting,
+ * lib/gateQueue.js joinLine) behind once its ticket is gone. At exit it goes when it is empty; rmdir never removes a folder
+ * with another waiter's ticket in it, and a waiter whose folder went writes its ticket again at its next look.
+ */
+let waitedForEvidenceLock = false;
+process.on('exit', () => {
+  if (!waitedForEvidenceLock) return;
+  try {
+    fs.rmdirSync(path.join(require('./lib/gateEvidence.js').lockRoot(evidenceFile()), 'waiting'));
+  } catch {
+    // error-ignored: not empty (another run waits), or not there
+  }
+});
 // EVIDENCE-LOCK-1: this run's window on the store (lib/gateEvidence.js openWindow): its snapshot for the tamper check,
 // kept in this process only. recordRun closes it; any other end of the run closes it here.
 let evidenceWindow = null;
@@ -1712,6 +1749,7 @@ if (evidenceWanted().wanted && evidenceFile()) {
     // EVLOCK-FAIR-1 review L1: the timer never holds the process open, and a throw in the wait still clears it.
     lockHeartbeat.unref?.();
     let got;
+    waitedForEvidenceLock = true;
     try {
       got = await GQ.acquireWait({
       root: lockRoot,
@@ -2316,7 +2354,7 @@ async function gateStep(command) {
     timedOutGates.add(command);
   }
   const out = `${r.out}${timedOut ? `\n(stopped after the time budget of ${budgetSec} s: ${budgetSource})` : ''}`;
-  const green = r.status === 0 && !timedOut;
+  const green = r.status === 0 && !timedOut && !r.overflow;
   const notRun = !green && !timedOut && OWN_RUN && r.status === NOT_RUN_EXIT;
   if (notRun) notRunGates.push(command);
   // GT-1b (review L2): a command that announced its pick and ran to its end (green or red, not stopped) is one row of
@@ -2478,7 +2516,7 @@ if (FILE_PLAN?.runs.length) {
     addRerunSec(run.command, sec);
     results.push(r);
     const out = `${r.out}${r.timedOut ? `\n(stopped after the time budget of ${budgetSec} s: ${budgetSource})` : ''}`;
-    const green = r.status === 0 && !r.timedOut;
+    const green = TF.runGreen(r); // AUD-B2-3: a stalled or overflowed rerun is never green
     console.log(
       resultLine(
         { name: `${run.rerun} (rerun)`, status: green ? 'GREEN' : r.timedOut ? 'TIMEOUT' : 'RED', sec, first: green ? '' : rerunFirst(run.command, out, runCwd) },
@@ -2637,7 +2675,7 @@ if (RERUN.commands.length) {
       stoppedOnRerun.push(command);
     }
     const out = `${r.out}${r.timedOut ? `\n(stopped after the time budget of ${budgetSec} s: ${budgetSource})` : ''}`;
-    const green = r.status === 0 && !r.timedOut;
+    const green = TF.runGreen(r); // AUD-B2-3: a stalled or overflowed rerun is never green
     if (!green) {
       stillRed.push(command);
       noteFailing(command, r.out);

@@ -11,6 +11,7 @@
 // entry with another writer never counts; (7) recordRun drops a change made to the store during the run and records red.
 // =============================================================
 import { afterAll, describe, expect, it } from 'vitest';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -78,6 +79,37 @@ describe('the store', () => {
     for (let i = 0; i < GE.MAX_ENTRIES + 5; i++) store = GE.add(store, e({ time: String(i) }));
     expect(store.entries).toHaveLength(GE.MAX_ENTRIES);
     expect(store.entries.at(-1)?.time).toBe(String(GE.MAX_ENTRIES + 4));
+  });
+  it('AUD-B2-3: a reader during compaction never takes an old run file entry over a newer one (dedup on id)', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ravenseat-gate-evidence-'));
+    temporary.push(dir);
+    const file = GE.storeFile(dir);
+    const s = e({ time: 'green', id: 'run-a' });
+    const later = e({ time: 'red', id: 'run-b', exit: 1, failed: ['npm test'] });
+    // Between compaction's two steps: the compacted file has S and e, the run folder still holds the sealed S.
+    fs.writeFileSync(file, JSON.stringify({ version: 1, entries: [s, later] }));
+    const runDir = path.join(dir, 'gate-evidence.d');
+    fs.mkdirSync(runDir);
+    const name = '000000000001-run-a.json';
+    const text = JSON.stringify(s);
+    fs.writeFileSync(path.join(runDir, name), text);
+    fs.writeFileSync(path.join(runDir, 'sealed.json'), JSON.stringify({ [name]: { hash: createHash('sha256').update(text).digest('hex'), pid: 1 } }));
+    const entries = GE.readStore(file).entries;
+    expect(entries.map((x) => x.id)).toEqual(['run-a', 'run-b']);
+    expect(GE.verdict(entries, { sha: A, commands: ['npm test'] })).toBe('red');
+  });
+  it('AUD-B2-3: closing a window removes its watch beat and an acks folder left empty, never another window\'s file', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ravenseat-gate-evidence-'));
+    temporary.push(dir);
+    const file = GE.storeFile(dir);
+    const acks = path.join(dir, 'gate-evidence.d', 'acks');
+    fs.mkdirSync(acks, { recursive: true });
+    fs.writeFileSync(path.join(acks, 'w1.beat'), '');
+    fs.writeFileSync(path.join(acks, 'w2.beat'), '');
+    GE.closeWindow({ file, id: 'w1' } as never);
+    expect(fs.readdirSync(acks)).toEqual(['w2.beat']);
+    GE.closeWindow({ file, id: 'w2' } as never);
+    expect(fs.existsSync(acks)).toBe(false);
   });
   it('fullGateVerdict: off without full gates, missing without a store, green with a clean full run', () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ravenseat-gate-evidence-'));
