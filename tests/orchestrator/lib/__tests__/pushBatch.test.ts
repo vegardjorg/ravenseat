@@ -316,6 +316,11 @@ describe('the CI proof push command (PUSH-PROOF-CMD-1)', { concurrent: true, tim
     expect(PB.proofPush({ now, tip, remote: '--receive-pack=x', batchName: 'batch/2026-12-17-1' }).command).toBe(`git push <remote> ${tip}:refs/heads/batch/2026-12-17-1`);
     expect(PB.proofPush({ now, remote: 'origin', base: '--exec=x', batchName: 'batch/2026-12-17-1' }).command).toBe('git push origin <base>:refs/heads/batch/2026-12-17-1');
     expect(PB.proofPush({ now, tip, remote: 'up stream', batchName: null }).command).toMatch(/^git push <remote> /);
+    // Fix round 1 (L3): only ref-name characters; a shell character or '..' gives the placeholder.
+    for (const bad of ['origin;rm', 'o$x', 'a..b', 'or`x`'])
+      expect(PB.proofPush({ now, tip, remote: bad, batchName: 'batch/2026-12-17-1' }).command, bad).toMatch(/^git push <remote> /);
+    expect(PB.proofPush({ now, remote: 'origin', base: 'ma$in', batchName: 'batch/2026-12-17-1' }).command).toBe('git push origin <base>:refs/heads/batch/2026-12-17-1');
+    expect(PB.proofPush({ now, tip, remote: 'my-remote.2', batchName: 'batch/2026-12-17-1' }).command).toMatch(/^git push my-remote\.2 /);
     expect(PB.proofPush({ now, remote: 'origin', base: 'main', batchName: 'batch/2026-12-17-1' }).command).toBe('git push origin main:refs/heads/batch/2026-12-17-1');
   });
 });

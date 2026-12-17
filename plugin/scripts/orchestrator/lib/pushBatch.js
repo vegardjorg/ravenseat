@@ -262,8 +262,8 @@ function proofPush({ now = Date.now(), remote = 'origin', base = 'main', tip = n
   const free = typeof batchName === 'string' && /^batch\/[\w.-]+$/.test(batchName);
   const branch = free ? batchName : `batch/${day}-<n>`;
   // cicd-RV47 (security#2 L1): a remote or base git could read as an option (`--receive-pack=x`) is never printed in a
-  // command; the placeholder instead (the same rule as lsRemoteArgs).
-  const name = (v, placeholder) => (typeof v === 'string' && v && !v.startsWith('-') && !/\s/.test(v) ? v : placeholder);
+  // command; the placeholder instead. Fix round 1 (L3): only git ref-name characters, no leading '-', no '..'.
+  const name = (v, placeholder) => (typeof v === 'string' && /^[A-Za-z0-9._/][A-Za-z0-9._/-]*$/.test(v) && !v.includes('..') ? v : placeholder);
   const src = typeof tip === 'string' && /^[0-9a-f]{40,64}$/i.test(tip) ? tip : name(base, '<base>');
   return {
     branch,

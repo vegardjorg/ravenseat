@@ -2141,7 +2141,45 @@ describe('OWNER-LINE-3: a stale or spent owner line gives a deny with text, neve
       const after = 'ja, gi T-3 filen: edit og park';
       transcript(dir, [owner(after, 'u-3')]);
       expect(AA.overrideFinding(`${R} park T-3 --by owner --owner-said "${after}"`, wired(dir))).toBeNull();
+      // Fix round 1 (M1): a list id takes the verb before the list, never the next id's verb.
+      // (merge and drop are no owner calls, so the hook level uses approve and park; idsUnderVerb's own test has merge.)
+      const list3 = 'approve T-1, T-2, park T-3';
+      transcript(dir, [owner(list3, 'u-4')]);
+      expect(AA.overrideFinding(`${R} park T-2 --by owner --owner-said "${list3}"`, wired(dir))?.decision).toBe('deny');
+      expect(AA.overrideFinding(`${R} park T-3 --by owner --owner-said "${list3}"`, wired(dir))).toBeNull();
+      expect(AA.overrideFinding(`${R} approve T-2 --by owner --owner-said "${list3}"`, wired(dir))).toBeNull();
+      // Fix round 1 (L1): "<id> <verb>" takes that verb.
+      const trailing = 'T-1 approve, T-2 park';
+      transcript(dir, [owner(trailing, 'u-5')]);
+      expect(AA.overrideFinding(`${R} approve T-2 --by owner --owner-said "${trailing}"`, wired(dir))?.decision).toBe('deny');
+      expect(AA.overrideFinding(`${R} park T-1 --by owner --owner-said "${trailing}"`, wired(dir))?.decision).toBe('deny');
+      expect(AA.overrideFinding(`${R} approve T-1 --by owner --owner-said "${trailing}"`, wired(dir))).toBeNull();
+      expect(AA.overrideFinding(`${R} park T-2 --by owner --owner-said "${trailing}"`, wired(dir))).toBeNull();
     });
+  });
+
+  it('cicd-RV48 fix round 1: idsUnderVerb pairs ids and verbs, and refuses when the pairing is a doubt', () => {
+    const V = (text: string, id: string, verb: string, before = false) => AA.idsUnderVerb(text, [id], verb, before);
+    // The resolve path (only a word right before an id is a command word).
+    expect(V('resolve Q-1, park Q-2', 'q-2', 'resolve', true)).toBe(false);
+    expect(V('resolve Q-1, park Q-2', 'q-1', 'resolve', true)).toBe(true);
+    expect(V('resolve Q-1, park Q-2', 'q-2', 'park', true)).toBe(true);
+    expect(V('Q-1, resolve it', 'q-1', 'resolve', true)).toBe(false);
+    // Lists across ids and separators.
+    expect(V('merge T-1, T-2, drop T-3', 't-2', 'drop')).toBe(false);
+    expect(V('merge T-1, T-2, drop T-3', 't-2', 'merge')).toBe(true);
+    expect(V('approve og park T-1', 't-1', 'approve')).toBe(true);
+    expect(V('approve og park T-1', 't-1', 'park')).toBe(true);
+    // "<id> <verb>".
+    expect(V('T-1 approve, T-2 park', 't-2', 'approve')).toBe(false);
+    expect(V('T-1 approve og park', 't-1', 'park')).toBe(true);
+    // Doubts: a verb on both sides, a verb another id took, a verb after that stands before a later id.
+    expect(V('approve T-1 park', 't-1', 'approve')).toBe(false);
+    expect(V('approve T-1 park', 't-1', 'park')).toBe(false);
+    expect(V('T-1 approve, T-2', 't-2', 'approve')).toBe(false);
+    expect(V('T-1, merge T-2', 't-1', 'merge')).toBe(false);
+    // After the id only when nothing comes before it.
+    expect(V('Q-1: edit, add', 'q-1', 'add')).toBe(true);
   });
 
   // HF2-OWNER (B3b): everyday words in an answer are no command words for resolve; only a word right before an id is.

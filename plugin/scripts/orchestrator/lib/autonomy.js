@@ -754,7 +754,8 @@ function receiveFinish(entry, run, { text = null, read = false, task = null, cli
   // or was received again since would get instructions for another commit.
   const full = String(entry.head_sha ?? '').toLowerCase();
   const said = String(task.result?.head ?? '').toLowerCase();
-  if (!said || !full || !full.startsWith(said)) return doubt(`but the recorded delivery is of head ${said.slice(0, 12) || '(none)'}, not ${short} (received again, or the branch moved)`);
+  // Fix round 1 (L2): at least 7 hex characters (SHORT_SHA), so a head such as 'a' never matches a tip by its prefix.
+  if (!SHORT_SHA.test(said) || !full || !full.startsWith(said)) return doubt(`but the recorded delivery is of head ${said.slice(0, 12) || '(none)'}, not ${short} (received again, or the branch moved)`);
   const { reviewers, merge, ready } = liftReceiveLines(text, id);
   if (reviewers.length && String(task.review_sha ?? '').toLowerCase() !== full)
     return doubt(`but the recorded review is of ${String(task.review_sha ?? '').slice(0, 12) || 'no commit'}, not head ${short}`);
