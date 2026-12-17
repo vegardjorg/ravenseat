@@ -520,7 +520,8 @@ describe('AUTONOMY-FINISH-1 (b): an automatic receive ends in a clear state', ()
       finish({ done: true, exit: 0 }, { task: review({ result: { status: 'DONE' } }) }),
       // Fix round 1 (L2): a head under 7 hex characters never matches by its prefix.
       finish({ done: true, exit: 0 }, { task: review({ result: { status: 'DONE', head: TIP.slice(0, 1) } }) }),
-      finish({ done: true, exit: 0 }, { task: review({ result: { status: 'DONE', head: TIP.slice(0, 6) } }) }),      finish({ done: true, exit: 0 }, { task: review({ review_sha: moved }) }),
+      finish({ done: true, exit: 0 }, { task: review({ result: { status: 'DONE', head: TIP.slice(0, 6) } }) }),
+      finish({ done: true, exit: 0 }, { task: review({ review_sha: moved }) }),
       finish({ done: true, exit: 0 }, { task: review({ review_sha: undefined }) }),
     ];
     for (const f of cases) {

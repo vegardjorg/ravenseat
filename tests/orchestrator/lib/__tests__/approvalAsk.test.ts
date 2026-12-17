@@ -2165,6 +2165,16 @@ describe('OWNER-LINE-3: a stale or spent owner line gives a deny with text, neve
           expect(AA.overrideFinding(`${R} approve ${id} --by owner --owner-said "${line}"`, wired(dir)), `${line}: ${id}`).toBeNull();
         expect(AA.overrideFinding(`${R} park T-1 --by owner --owner-said "${line}"`, wired(dir))?.decision).toBe('deny');
       }
+      // Fix round 3 (tests M1): a question on the line keeps resolve's answer (the `answers ||` exemption), while the
+      // one-word and question rules still bind every other call on that line.
+      const why = 'Q-1: yes, why not?';
+      transcript(dir, [owner(why, 'u-3')]);
+      expect(AA.overrideFinding(`${R} resolve Q-1 --answer yes --by owner --owner-said "${why}"`, wired(dir))).toBeNull();
+      expect(AA.overrideFinding(`${R} approve Q-1 --by owner --owner-said "${why}"`, wired(dir))?.decision).toBe('deny');
+      const mixed = 'resolve Q-1, and park Q-2?';
+      transcript(dir, [owner(mixed, 'u-4')]);
+      expect(AA.overrideFinding(`${R} park Q-2 --by owner --owner-said "${mixed}"`, wired(dir))?.decision).toBe('deny');
+      expect(AA.overrideFinding(`${R} resolve Q-2 --answer yes --by owner --owner-said "${mixed}"`, wired(dir))?.decision).toBe('deny');
       const ids = 'for Q-1 Q-2: resolve';
       transcript(dir, [owner(ids, 'u-2')]);
       for (const id of ['Q-1', 'Q-2'])
