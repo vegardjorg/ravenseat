@@ -2,7 +2,7 @@
 // cli/xreview.mjs: `ravenseat xreview`, a neutral change package for a review the owner runs by hand, and the way its
 // findings come back in a fixed form (XR-1).
 //
-//   ravenseat xreview pack <id> [--out <dir>] [--max-bytes <n>]
+//   ravenseat xreview pack <id> [--out <dir>] [--max-bytes <n>] [--scratchpad <dir>]
 //        writes <dir>/<id>-<sha12>.md (default <dataFolder>/xreview/): the track branch's diff against the base, bound
 //        to the tip sha, without files under privatePaths, masked, capped; the locked criteria and a report excerpt;
 //        the fixed answer format last (lib/xreview.js packText). Recorded on the task (`xreview.packs`).
@@ -62,10 +62,11 @@ function record(id, kind, entry) {
   });
 }
 
-/** `xreview pack <id> [--out <dir>] [--max-bytes <n>]`. */
+/** `xreview pack <id> [--out <dir>] [--max-bytes <n>] [--scratchpad <dir>]`. */
 function pack() {
-  const id = positional(2, ['--out', '--max-bytes'])[0];
-  if (!id) die(`Use: ${CLI} xreview pack <id> [--out <dir>] [--max-bytes <n>]`);
+  // Every flag that takes a value is named here, so its value is never read as the id (`--scratchpad <dir> <id>`).
+  const id = positional(2, ['--out', '--max-bytes', '--scratchpad'])[0];
+  if (!id) die(`Use: ${CLI} xreview pack <id> [--out <dir>] [--max-bytes <n>] [--scratchpad <dir>]`);
   const o = taskOf(id);
   const branch = o.branch ?? branchFor(id);
   const sha = git(['rev-parse', '-q', '--verify', `refs/heads/${branch}`]);

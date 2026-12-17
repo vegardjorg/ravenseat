@@ -36,6 +36,7 @@
 // Use: node scripts/test-phases.mjs [vitest args]          (npm test)
 //      node scripts/test-phases.mjs --consistency-only     (only phase 1, as the full run starts it: a check in seconds)
 //      node scripts/test-phases.mjs --files a b            (one plain vitest run of these files; the gate's file rerun)
+//      node scripts/test-phases.mjs --guards               (npm run test:guards: the guard tests, the register tests, the repo guards)
 //      node scripts/test-phases.mjs --phase consistency|main [main's file filters] (one phase, in-process; what the parent starts)
 // =============================================================
 import { spawn, spawnSync } from 'node:child_process';
@@ -471,7 +472,12 @@ async function main(argv) {
   // --files a b: the gate's file rerun (gate-file-rerun above), one plain vitest run of exactly these files.
   if (argv[0] === '--files') return argv.length > 1 ? plainVitest(argv.slice(1)) : 2;
   // --guards: only the guard tests (npm run test:guards), with the file list Node 20 needs.
-  if (argv.length === 1 && argv[0] === '--guards') return runGuards();
+  // TEST-P0-1: then the register tests and the repo guards (guardExtraSteps), the quick gate's register coverage.
+  if (argv.length === 1 && argv[0] === '--guards') {
+    const g = runGuards();
+    if (g !== 0) return g;
+    return runSteps(guardExtraSteps({ changed: changedFiles() }), { run: (s) => spawnSync(process.execPath, s.args, { cwd: ROOT, stdio: 'inherit' }).status ?? 1 });
+  }
   if (argv.length) return plainVitest(argv);
   const live = startLiveLog();
   if (live) console.log(`test-phases: live failure log ${live} (FAIL, SLOW, UNHANDLED and RUNNING lines as they happen)`);
@@ -535,6 +541,69 @@ function runGuards() {
   const files = fs.readdirSync(path.join(ROOT, 'tests', 'guards')).filter((f) => f.endsWith('.test.mjs')).sort().map((f) => path.join('tests', 'guards', f));
   if (!files.length) return 1;
   return spawnSync(process.execPath, ['--test', ...files], { cwd: ROOT, stdio: 'inherit' }).status ?? 1;
+}
+
+/**
+ * TEST-P0-1: the register tests `npm run test:guards` also runs, in one vitest run after the node --test guard tests.
+ * The quick gate was cut to lint and test:guards on 16.12, so a register drift (a new store or sink write site, a
+ * setting, an instruction over budget) was first seen in the full gate or CI (4 CI reds at once at 21979be8). Each file
+ * is read-only and fast (the four together about 5 s on an idle machine). The full run keeps them in its consistency
+ * phase (CONSISTENCY_TESTS) and calls runGuards alone, so they never run twice there.
+ */
+export const GUARD_REGISTER_TESTS = [
+  'tests/orchestrator/lib/__tests__/storeRegister.test.ts',
+  'tests/orchestrator/lib/__tests__/sinkRegister.test.ts',
+  'tests/orchestrator/lib/__tests__/settingsRegistry.test.ts',
+  'tests/orchestrator/lib/__tests__/ownInstructionBudget.test.ts',
+];
+
+/**
+ * The steps of `npm run test:guards` after the guard tests, in order: the register tests that exist under root (one
+ * vitest run), then scripts/precheck-guards.mjs on `changed` (hermeticEnv, renameGuard, noRawQueueSeed and the e2eFiles
+ * ratchet, a text scan well under a second). Each step is { name, args } for `node <args>`. Pure.
+ */
+export function guardExtraSteps({ root = ROOT, registers = GUARD_REGISTER_TESTS, changed = [], exists = (f) => fs.existsSync(path.join(root, f)) } = {}) {
+  const files = registers.filter(exists);
+  const steps = [];
+  if (files.length) steps.push({ name: 'the register tests', args: [path.join(root, 'node_modules', 'vitest', 'vitest.mjs'), 'run', ...files] });
+  steps.push({ name: 'the repo guards (scripts/precheck-guards.mjs)', args: [path.join(root, 'scripts', 'precheck-guards.mjs'), ...changed] });
+  return steps;
+}
+
+/**
+ * Runs the steps one by one with `run(step)` (gives the exit code) and stops at the first red one. Says one line per
+ * step with its verdict and time, so the time each step adds to the quick gate is in its log. Gives the exit code.
+ * Pure apart from what the callbacks do.
+ */
+export function runSteps(steps, { run, now = Date.now, say = console.log }) {
+  for (const s of steps) {
+    const t = now();
+    const code = run(s);
+    say(`test:guards: ${s.name} ${code === 0 ? 'green' : 'RED'} in ${((now() - t) / 1000).toFixed(1)} s`);
+    if (code !== 0) return code || 1;
+  }
+  return 0;
+}
+
+/**
+ * The files this checkout changed for the repo guards: the commits since the base (origin/main, else main) and what is
+ * not committed yet, repo-relative. Fail open: [] (precheck-guards then runs only its repo-wide e2eFiles ratchet).
+ */
+const CODE_FILE = /\.(ts|mts|cts|js|mjs|cjs)$/;
+function changedFiles() {
+  const git = (args) => spawnSync('git', args, { cwd: ROOT, encoding: 'utf8', timeout: 10000, windowsHide: true });
+  const base = ['origin/main', 'main'].find((b) => git(['rev-parse', '-q', '--verify', `${b}^{commit}`]).status === 0);
+  const out = new Set();
+  for (const args of [base ? ['diff', '--name-only', `${base}...HEAD`] : null, ['diff', '--name-only', 'HEAD']]) {
+    if (!args) continue;
+    const r = git(args);
+    if (r.status === 0) for (const f of (r.stdout ?? '').split(/\r?\n/)) if (CODE_FILE.test(f.trim())) out.add(f.trim());
+  }
+  // Only code files are scanned; the list stays under the Windows command line limit (a long-lived branch).
+  const keep = [];
+  let chars = 0;
+  for (const f of out) if ((chars += f.length + 1) < 24_000) keep.push(f);
+  return keep;
 }
 
 /** A phase's row in the test run log (none in CI, as the counting reporter). */

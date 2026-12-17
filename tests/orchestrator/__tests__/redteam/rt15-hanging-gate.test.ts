@@ -24,7 +24,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { cleanEnv } from '../helpers/runNode';
 import { expectUserThingsIntact, snapshot, userMess } from './lab';
-import { FIXTURE_CAP_MS, killTree, ownTree, pidsStillAlive, project, queueSpace, SCRIPTS, tmp } from './project';
+import { FIXTURE_CAP_MS, killTree, ownLive, ownTree, pidsStillAlive, project, queueSpace, SCRIPTS, tmp } from './project';
 import { merge } from './merge';
 
 /**
@@ -160,6 +160,8 @@ async function crash(args: string[], gate: ReturnType<typeof hangingCommand>, { 
   // The guard looks every second; a tree kill takes a moment more on Windows. The hanging command is the leaf and wrote
   // its pid, so process.kill(pid, 0) answers (no PowerShell process list; test audit 11.12).
   const left = await pidsStillAlive(gate.started, 15_000);
+  // pidsStillAlive gives only pids that still run as this run's process (ownLive: the run mark in the command line), so a
+  // pid Windows gave to another process after the gate ended is never killed here.
   for (const pid of left) killTree(pid); // a red run: the leftover guard would end them anyway
   return left.map((pid) => `pid ${pid} (${gate.command})`);
 }
@@ -204,4 +206,25 @@ describe('RT-15: a runner that dies without warning takes its hanging command al
       expect(left, 'the command outlived the wait runner').toEqual([]);
     }, 120_000);
   }
+});
+
+describe('RT-15: a leftover verdict needs the process identity, not the pid alone (PID reuse)', () => {
+  it('a live process outside the run is never reported alive (so never killed); a live fixture of the run is', async () => {
+    // A process that is alive but not this run's: what a reused pid looks like. Its command line has no run mark.
+    const stranger = spawn(process.execPath, ['-e', `setTimeout(() => {}, ${FIXTURE_CAP_MS})`], { env: cleanEnv(), stdio: 'ignore' });
+    ownTree(stranger);
+    const gate = hangingCommand();
+    const fixture = spawn(process.execPath, [gate.file], { env: cleanEnv(), stdio: 'ignore' });
+    ownTree(fixture);
+    try {
+      await waitFor(gate.started);
+      const pidFile = path.join(tmp('og-reuse-'), 'pids');
+      fs.writeFileSync(pidFile, `${stranger.pid}\n${fixture.pid}\n`);
+      expect(await pidsStillAlive(pidFile, 0)).toEqual([fixture.pid]);
+      expect(ownLive([stranger.pid!])).toEqual([]);
+    } finally {
+      stranger.kill();
+      fixture.kill();
+    }
+  }, 60_000);
 });

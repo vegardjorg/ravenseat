@@ -2156,7 +2156,10 @@ describe('GUARD-MSG-1: every agent deny of the queue rules ends with one Next: l
   it('the samples hit the four rules', () => {
     for (const [c, rule] of SAMPLES) expect(`${assess(c, { ...STD, ...TRACK })?.decision} ${assess(c, { ...STD, ...TRACK })?.rule}`, c).toBe(`deny ${rule}`);
   });
-  it.skipIf(!wired)('each reason ends with exactly one Next: line naming a command or track-result.md', () => {
+  it('lib/pushGuard.js gives its reasons a Next: line (a hard check: a lost wiring goes red, never skips)', () => {
+    expect(wired, 'lib/pushGuard.js has no "\\nNext: " line any more').toBe(true);
+  });
+  it('each reason ends with exactly one Next: line naming a command or track-result.md', () => {
     for (const [c] of SAMPLES) {
       const reason = assess(c, { ...STD, ...TRACK })?.reason ?? '';
       const last = reason.split('\n').at(-1) ?? '';

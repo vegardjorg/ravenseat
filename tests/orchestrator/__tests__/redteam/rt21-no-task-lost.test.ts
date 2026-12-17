@@ -15,7 +15,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { expectUserThingsIntact, snapshot } from './lab';
-import { project, SCRIPTS, task } from './project';
+import { cleanEnv } from '../helpers/runNode';
+import { ownTree, pidAlive, project, SCRIPTS, task } from './project';
 
 type P = ReturnType<typeof project>;
 type Run = { code: number | null; out: string };
@@ -27,6 +28,7 @@ function together(p: P, runs: string[][]): Promise<Run[]> {
       (args) =>
         new Promise<Run>((resolve) => {
           const c = spawn(process.execPath, [path.join(SCRIPTS, 'queue.mjs'), ...args], { cwd: p.repo, env: p.env });
+          ownTree(c);
           let out = '';
           c.stdout.on('data', (d) => (out += d));
           c.stderr.on('data', (d) => (out += d));
@@ -150,7 +152,14 @@ describe('RT-21: no task disappears, none is doubled, none is done without proof
     const queueFile = path.join(p.folder, 'queue.json');
     const was = fs.readFileSync(queueFile, 'utf8');
     // What a process killed in the middle of a write leaves: its lock token and its half-written temporary file.
-    const dead = spawnSync(process.execPath, ['-e', '']).pid!;
+    // The pid of a process that ran and ended. Windows may give it to a new process at once, and the lock would then
+    // rightly not be taken over (a live owner), so a pid that is in use again when the token is written is not taken.
+    let dead = 0;
+    for (let i = 0; i < 20 && !dead; i++) {
+      const pid = spawnSync(process.execPath, ['-e', ''], { env: cleanEnv() }).pid!;
+      if (!pidAlive(pid)) dead = pid;
+    }
+    expect(dead, 'a pid that stays free after its process ended').toBeGreaterThan(0);
     const lock = path.join(p.folder, '.lockState');
     fs.mkdirSync(lock);
     fs.writeFileSync(
