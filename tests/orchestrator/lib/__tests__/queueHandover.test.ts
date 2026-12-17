@@ -8,11 +8,12 @@
 // are the real ones.
 // =============================================================
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { execFileSync } from 'child_process';
-import { mkdtempSync, rmSync, writeFileSync, readFileSync, existsSync, readdirSync } from 'fs';
+import { execFileSync, spawnSync } from 'child_process';
+import { mkdtempSync, rmSync, writeFileSync, readFileSync, existsSync, readdirSync, utimesSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { createRequire } from 'module';
+import { seedQueue } from '../../__tests__/helpers/seedQueue';
 
 const require = createRequire(import.meta.url);
 
@@ -559,6 +560,37 @@ describe('queue.mjs handover, hook-after-compact and statusline.mjs (against a t
     expect(ctx).not.toContain('handover-ongoing');
     expect(ctx).not.toMatch(/handover (archive|now|write)/);
     expect(ctx).toContain('handover.json');
+  });
+
+  // Fix round 1 (reviewer-gap L): `handover` with no sub-command or an unknown one exits non-zero with one usage line.
+  it('handover with no sub-command or an unknown one exits non-zero with the usage line', () => {
+    for (const args of [[], ['bogus']]) {
+      const r = spawnSync(process.execPath, [script('queue.mjs'), 'handover', ...args], { encoding: 'utf8', env: env() });
+      expect(r.status, args.join(' ')).not.toBe(0);
+      expect(`${r.stdout}${r.stderr}`, args.join(' ')).toMatch(/Use: .*handover <rule "<text>"\|note "<text>" \[--until <date>\]\|drop <n>\|show\|migrate>/);
+      expect(existsSync(join(folder, 'handover.json'))).toBe(false);
+    }
+  });
+
+  // Fix round 1 (reviewer-tests M2): queue-takeover.mjs skips the retired note even when it is the newest handover-*.md.
+  it('takeover shows the older handover-<time>.md, never the newer retired handover-ongoing.md', () => {
+    const takeover = () => {
+      const r = spawnSync(process.execPath, [script('queue-takeover.mjs'), '--json'], { cwd: folder, encoding: 'utf8', env: env() });
+      expect(r.status, r.stderr).toBe(0);
+      return { out: r.stdout, picture: JSON.parse(r.stdout) as { handoverNote: { path: string } | null } };
+    };
+    seedQueue(folder);
+    writeFileSync(note(), '# Running handover note\n- RETIRED-NOTE-TEXT\n');
+    expect(takeover().picture.handoverNote).toBeNull();
+    const older = join(folder, 'handover-2026-01-01T10-00.md');
+    writeFileSync(older, '# Handover 2026-01-01\n- OLDER-HANDOVER-TEXT\n');
+    const t = Date.now() / 1000;
+    utimesSync(older, t - 3600, t - 3600);
+    utimesSync(note(), t, t);
+    const { out, picture } = takeover();
+    expect(picture.handoverNote?.path).toBe(older);
+    expect(out).not.toContain('handover-ongoing.md');
+    expect(out).not.toContain('RETIRED-NOTE-TEXT');
   });
 
   it('statusline.mjs (smoke test with a sample payload): one line, "-" for missing fields, quiet failure', () => {
