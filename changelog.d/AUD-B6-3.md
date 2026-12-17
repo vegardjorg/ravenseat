@@ -1,0 +1,1 @@
+Hardened: merge --batch sends a task that raises a ratchet baseline to a solo merge, takes over a batch lock held by a reused pid, releases its run lock on exit, and retries a fast-forward blocked by a busy index.
