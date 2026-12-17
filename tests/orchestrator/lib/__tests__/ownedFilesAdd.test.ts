@@ -370,6 +370,17 @@ describe('queue.mjs (a temporary queue)', () => {
     expect(p.read().tasks[0].owned_files).toEqual(['src/a.js', 'src/b.js', 'plugin/scripts/orchestrator/lib/x.js']);
   });
 
+  // EDIT-FILES-MULTI-1 (FR-60): `--files a b c` kept only a; the space form now takes every path up to the next flag.
+  it('--files and --add-files take every path of the space form, up to the next flag', () => {
+    const p = project([task('A-1', 'waiting', { owned_files: ['src/a.js'] })]);
+    const r = p.ravenseat(['edit', 'A-1', '--files', 'src/x.js', 'src/y.js', 'src/z.js', '--by', 'owner']);
+    expect(r.code, r.out).toBe(0);
+    expect(p.read().tasks[0].owned_files).toEqual(['src/x.js', 'src/y.js', 'src/z.js']);
+    const add = p.ravenseat(['edit', 'A-1', '--add-files', 'src/m.js', 'src/n.js,src/o.js', '--by', 'owner']);
+    expect(add.code, add.out).toBe(0);
+    expect(p.read().tasks[0].owned_files).toEqual(['src/x.js', 'src/y.js', 'src/z.js', 'src/m.js', 'src/n.js', 'src/o.js']);
+  });
+
   it('fix round 1: a track cannot add a folder or an existing orchestrator module (H1, H2)', () => {
     const p = project([started()]);
     const r = p.ravenseat(['edit', 'A-1', '--add-files', 'supabase/,src/,plugin/scripts/orchestrator/lib/queueConfig.js'], p.tree);
