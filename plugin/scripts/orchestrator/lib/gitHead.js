@@ -46,16 +46,16 @@ function validGitDir(gitDir, commonDir) {
   return text(path.join(gitDir, 'HEAD')) != null && isDir(path.join(commonDir, 'objects')) && isDir(path.join(commonDir, 'refs'));
 }
 
-/** The .git file or folder git finds from `cwd` (the nearest one up), or null. */
+/** The .git file or folder directly in `cwd`, or null (none there, or cwd may itself be a git dir). */
+// AUD-B3-7 fix round 2 (security review, owner decision 17.12 option A): no walking up. git's discovery looks at each
+// level for .git and for the folder itself as a bare repository (HEAD, objects/, refs/), so a planted bare repo in a
+// subfolder would be the repository git uses while a walk up here read the outer .git. Only a .git directly in cwd, with
+// cwd itself no git dir, answers; every other case (a subfolder, a bare repo) is null and the caller asks git.
 function findDotGit(cwd) {
-  let d = path.resolve(cwd);
-  for (;;) {
-    const g = path.join(d, '.git');
-    if (exists(g)) return g;
-    const up = path.dirname(d);
-    if (up === d) return null;
-    d = up;
-  }
+  const d = path.resolve(cwd);
+  if (validGitDir(d, d) || exists(path.join(d, 'HEAD'))) return null; // cwd may itself be a (bare) git dir: git decides
+  const g = path.join(d, '.git');
+  return exists(g) ? g : null;
 }
 
 /**

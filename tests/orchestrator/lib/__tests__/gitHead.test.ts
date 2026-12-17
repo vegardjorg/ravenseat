@@ -33,11 +33,11 @@ afterEach(() => {
 });
 
 describe('headBranch', () => {
-  it('a branch with a loose or a packed ref: its short name, also from a subfolder', () => {
+  it('a branch with a loose or a packed ref at the repo root: its short name; a subfolder: undefined (no walk up)', () => {
     const r = repo({ head: 'ref: refs/heads/queue/X-1', loose: ['refs/heads/queue/X-1'] });
     expect(headBranch(r, noEnv)).toBe('queue/X-1');
     fs.mkdirSync(path.join(r, 'src', 'a'), { recursive: true });
-    expect(headBranch(path.join(r, 'src', 'a'), noEnv)).toBe('queue/X-1');
+    expect(headBranch(path.join(r, 'src', 'a'), noEnv)).toBeUndefined();
     expect(headBranch(repo({ head: 'ref: refs/heads/main', packed: ['refs/heads/main'] }), noEnv)).toBe('main');
   });
 
@@ -71,6 +71,21 @@ describe('headBranch', () => {
     fs.rmSync(path.join(sub, '.git', 'refs'), { recursive: true });
     expect(headBranch(sub, noEnv)).toBeUndefined();
     expect(headBranch(r, noEnv)).toBe('main');
+  });
+
+  // Fix round 2 (security review, owner decision option A): git also takes a folder as a bare repository (HEAD,
+  // objects/, refs/); a planted bare repo as cwd, even next to a .git, must not answer from the .git.
+  it('cwd that is a planted bare repo (also with a .git beside): undefined', () => {
+    const r = repo({ head: 'ref: refs/heads/main', loose: ['refs/heads/main'] });
+    const bare = path.join(r, 'sub');
+    fs.mkdirSync(path.join(bare, 'objects'), { recursive: true });
+    fs.mkdirSync(path.join(bare, 'refs', 'heads'), { recursive: true });
+    fs.writeFileSync(path.join(bare, 'HEAD'), 'ref: refs/heads/other\n');
+    expect(headBranch(bare, noEnv)).toBeUndefined();
+    fs.writeFileSync(path.join(r, 'HEAD'), 'ref: refs/heads/other\n');
+    fs.mkdirSync(path.join(r, 'objects'));
+    fs.mkdirSync(path.join(r, 'refs'));
+    expect(headBranch(r, noEnv)).toBeUndefined();
   });
 
   it('a .git file whose gitdir line is not the only first line: undefined', () => {
