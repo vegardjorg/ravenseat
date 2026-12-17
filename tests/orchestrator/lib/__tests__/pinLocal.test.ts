@@ -107,6 +107,11 @@ describe('ravenseat pin-local', () => {
     const refreshed = pin(root, '--refresh', '--yes');
     expect(refreshed.status, refreshed.stderr).toBe(0);
     expect(fs.existsSync(stray)).toBe(false);
+    // B7-UPGRADE-HOOKS (audit 1.3): the refresh changes the folder, not Claude Code's cached copy, so the local-scope
+    // update comes before /reload-plugins.
+    const update = 'claude plugin update ravenseat@ravenseat-my-app --scope local';
+    expect(refreshed.stdout).toContain(update);
+    expect(refreshed.stdout.indexOf(update)).toBeLessThan(refreshed.stdout.indexOf('/reload-plugins'));
     // IN-5 item 2 (IN-3 owner question 3): only the copy, its marketplace and its record are excluded, never the
     // whole folder, so a tracked .ravenseat/guards.json stays in git.
     const lines = () => readExclude(root).split(/\r?\n/).map((l) => l.trim());

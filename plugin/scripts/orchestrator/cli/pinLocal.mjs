@@ -54,6 +54,11 @@ export function marketplaceName(folder) {
   return `ravenseat-${clean || 'project'}`;
 }
 
+/** After pin-local --refresh: the command that updates Claude Code's cached copy of the pinned plugin (audit 1.3). */
+export function refreshUpdateCommand(marketplace) {
+  return `claude plugin update ravenseat@${marketplace} --scope local`;
+}
+
 /** Is `child` the folder `parent` or inside it? (case is ignored on Windows) */
 function within(child, parent) {
   const n = (p) => {
@@ -185,7 +190,13 @@ export function cmdPinLocal() {
       'or run again with --yes to add them to .git/info/exclude.');
 
   console.log('');
-  console.log(refresh ? 'Then, in Claude Code, run /reload-plugins (or start a new session).' : 'Then run these in a terminal in this project (Ravenseat does not run them for you):');
+  // B7-UPGRADE-HOOKS (audit 1.3): a refresh changes the folder, not Claude Code's cached copy of it, so the local
+  // install is updated before /reload-plugins.
+  if (refresh) {
+    console.log('Then run this in a terminal in this project (Ravenseat does not run it for you):');
+    console.log(`  ${refreshUpdateCommand(name)}`);
+    console.log('Then, in Claude Code, run /reload-plugins (or start a new session).');
+  } else console.log('Then run these in a terminal in this project (Ravenseat does not run them for you):');
   if (!refresh) {
     console.log(`  claude plugin marketplace add ./${rel} --scope local`);
     console.log(`  claude plugin install ravenseat@${name} --scope local`);
@@ -193,5 +204,6 @@ export function cmdPinLocal() {
     console.log('  "enabledPlugins": { "ravenseat@ravenseat": false } in .claude/settings.local.json');
     console.log(`Then restart Claude Code (desktop app: a new session). ravenseat doctor shows which installs are on here. Keep ${rel}/ out of your own vitest, jest, eslint and tsc if they walk every folder.`);
   }
-  console.log(`To refresh later, run from the newer Ravenseat: node <its plugin folder>/scripts/orchestrator/ravenseat.mjs pin-local --refresh${d >= 0 ? ` --dir ${rel}` : ''}`);
+  console.log(`To refresh later, run from the newer Ravenseat: node <its plugin folder>/scripts/orchestrator/ravenseat.mjs pin-local --refresh${d >= 0 ? ` --dir ${rel}` : ''}, ` +
+    `then ${refreshUpdateCommand(name)}, then /reload-plugins`);
 }
