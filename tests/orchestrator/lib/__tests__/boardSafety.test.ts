@@ -1,14 +1,13 @@
-// @vitest-environment jsdom
 // =============================================================
-// boardSafety.test.ts: the board's "Safety options" page (queue-board/board/safety.js, SEC-EASE-4).
+// boardSafety.test.ts: the board's "Safety options" page (queue-board/board/safety.js, SEC-EASE-4), its pure part.
 //
 // Locks: (1) the page lists every guard setting of the registry (a row with `protects` or `weakens`, the public and
 // the hidden ones) with its name, what it guards, the value now and the default, built from the same /api/settings
 // answer Settings reads, and the category titles stay equal to the registry's; (2) Settings has one link to the page
-// and the page changes nothing by itself: one GET, no field, no switch, no POST; the empty and error states.
-// Unit level: no server and no process; the DOM part evaluates safety.js in jsdom with the few board helpers stubbed.
+// and the page holds no write call; the empty and error states. Unit level: no DOM, server or process. The page drawn
+// in jsdom (one GET, no field or switch) is boardSafetyPage.e2e.test.ts.
 // =============================================================
-import { afterEach, describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { createRequire } from 'node:module';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -105,81 +104,7 @@ describe('safetyRows: every guard setting of the registry (acceptance 1)', () =>
   });
 });
 
-// ---- The page in the DOM (acceptance 2) ----
-const g = globalThis as any;
-const calls: { path: string; body: unknown }[] = [];
-
-function mountSafety(answer: unknown) {
-  document.body.innerHTML = '<aside id="panel" hidden></aside>';
-  calls.length = 0;
-  g.panel = document.getElementById('panel');
-  g.t = { selected: 'X-1', setting: {}, help: false };
-  g.el = (tag: string, attr: Record<string, any> | null, ...children: any[]) => {
-    const e = document.createElement(tag);
-    for (const [k, v] of Object.entries(attr ?? {})) {
-      if (v == null || v === false) continue;
-      if (k === 'class') e.className = v;
-      else if (k === 'text') e.textContent = v;
-      else if (k.startsWith('on')) e.addEventListener(k.slice(2), v);
-      else e.setAttribute(k, v === true ? '' : v);
-    }
-    for (const b of children.flat()) if (b != null && b !== false) e.append(b);
-    return e;
-  };
-  g.icon = () => document.createElement('span');
-  g.showPanel = () => (g.panel.hidden = false);
-  g.closePanel = () => (g.panel.hidden = true);
-  g.api = async (path: string, body?: unknown) => {
-    calls.push({ path, body });
-    if (answer instanceof Error) throw answer;
-    return answer;
-  };
-  // A strict script keeps its names to its own eval scope (boardClient.ts), so the page's entry points are handed out.
-  const src = readFileSync(join(BOARD, 'safety.js'), 'utf8');
-  (0, eval)(`${src}\nObject.assign(globalThis, { safetyLink, openSafety, drawSafety });`);
-}
-
-afterEach(() => {
-  for (const k of ['panel', 't', 'el', 'icon', 'showPanel', 'closePanel', 'api', 'safetyLink', 'openSafety', 'drawSafety'])
-    delete g[k];
-});
-
-describe('the Safety options page (acceptance 2)', () => {
-  it('opens from the one Settings link, makes one GET and draws every guard row read only', async () => {
-    mountSafety(answerFor());
-    const link = g.safetyLink();
-    document.body.append(link);
-    link.querySelector('a').click();
-    await new Promise((r) => setTimeout(r, 0));
-    expect(calls).toEqual([{ path: '/api/settings', body: undefined }]);
-    const panel = g.panel as HTMLElement;
-    expect(panel.hidden).toBe(false);
-    expect(g.t.selected).toBeNull();
-    expect(g.t.setting).toBeNull();
-    expect(panel.querySelector('h2')?.textContent).toBe('Safety options');
-    expect(panel.querySelectorAll('.safety-row').length).toBe(guardRows().length);
-    // Read only: no field, no switch, and the only buttons close the page.
-    expect(panel.querySelectorAll('input, select, textarea, [role="switch"]').length).toBe(0);
-    expect([...panel.querySelectorAll('button')].map((b) => b.getAttribute('aria-label') ?? b.textContent)).toEqual(['Close']);
-    const git = panel.querySelector('[data-key="gitSurface"]');
-    expect(git?.textContent).toMatch(/Guards against: /);
-    expect(git?.textContent).toMatch(/Now: .+\. Default: .+\./);
-    expect(git?.textContent).toMatch(/ravenseat settings set gitSurface /);
-  });
-
-  it('shows the error state when the fetch fails, and never writes', async () => {
-    mountSafety(new Error('offline'));
-    await g.openSafety();
-    expect(g.panel.textContent).toMatch(/Could not read the guard settings: offline/);
-    expect(calls.every((c) => c.body === undefined)).toBe(true);
-  });
-
-  it('shows the empty state when the registry has no guard rows', async () => {
-    mountSafety({ registry: { categories: [], internal: [] } });
-    await g.openSafety();
-    expect(g.panel.textContent).toMatch(/No guard settings were found/);
-  });
-
+describe('the page changes nothing by itself (acceptance 2)', () => {
   it('safety.js holds no write call (no POST body to api, no fetch of its own)', () => {
     const src = readFileSync(join(BOARD, 'safety.js'), 'utf8');
     expect(src).not.toMatch(/api\([^)]*,/);
