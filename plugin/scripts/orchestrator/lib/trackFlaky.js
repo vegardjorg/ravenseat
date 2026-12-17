@@ -402,6 +402,51 @@ function loadRedVerdict({ before, now } = {}) {
   return { load: true, files, reason: `two runs of ${short(now.sha)} failed on different test files (${filesText(a)}; then ${filesText(b)})` };
 }
 
+/** A command section of a gates.mjs --log file: `===== <command> (exit N, S s) =====` or `(rerun, exit N, ...)`. */
+const LOG_SECTION = /^===== (.+?) \((rerun, )?exit (\S+?)(?:,[^)]*)?\) =====$/;
+const ANY_SECTION = /^===== .* =====$/;
+
+/**
+ * FIXUSER-5 fix round 3: the failing test files of a red gates.mjs run, read from its --log file, or null when not known.
+ * gates.mjs writes one section per command (and per rerun) and appends its own lines after them (the FLAKY verdict, the
+ * red gate digest), so the log as a whole never ends in a vitest summary. Per command the LAST section counts (a file
+ * rerun names the files still red); a red one gives its files by lib/deltaClass.js failingTestFiles on its output cut
+ * after the summary's Duration line. A red command whose files are not known makes the whole answer null. Pure.
+ */
+function logFailingFiles(log) {
+  const lines = String(log ?? '').split(/\r?\n/);
+  const last = new Map();
+  let cur = null;
+  for (const raw of lines) {
+    const line = raw.replace(/\u001b\[[0-9;]*m/g, '');
+    const m = LOG_SECTION.exec(line);
+    if (m) {
+      cur = { exit: m[3], body: [] };
+      // A rerun's header is the command plus its files (fileRerunCommand): it stands in for that command's section.
+      const key = m[2] ? [...last.keys()].reverse().find((k) => m[1].startsWith(`${k} `)) ?? m[1] : m[1];
+      last.set(key, cur);
+      continue;
+    }
+    if (ANY_SECTION.test(line)) {
+      cur = null;
+      continue;
+    }
+    if (cur) cur.body.push(raw);
+  }
+  const files = [];
+  let red = 0;
+  for (const s of last.values()) {
+    if (s.exit === '0') continue;
+    red++;
+    const body = s.body.map((l) => l.replace(/\u001b\[[0-9;]*m/g, ''));
+    const end = body.map((l) => /^\s*Duration\s/.test(l)).lastIndexOf(true);
+    const found = end < 0 ? null : DC.failingTestFiles(body.slice(0, end + 1).join('\n'));
+    if (!Array.isArray(found) || !found.length) return null;
+    for (const f of found) if (!files.includes(f)) files.push(f);
+  }
+  return red ? files : null;
+}
+
 /** The LOAD line receive prints when the rerun of the failing files passed (loadRedVerdict, fileOutcome). */
 function loadLine(id, verdict, sha) {
   return (
@@ -435,4 +480,5 @@ module.exports = {
   fileFlakyLine,
   loadRedVerdict,
   loadLine,
+  logFailingFiles,
 };

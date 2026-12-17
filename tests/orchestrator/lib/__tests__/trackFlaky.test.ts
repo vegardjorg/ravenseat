@@ -284,6 +284,23 @@ describe('fileOutcome', () => {
     expect(TF.loadRedVerdict({}).load).toBe(false);
     expect(TF.loadLine('A', load, SHA)).toMatch(/^LOAD: A's quick gate is red from load, not code: .*No fix round is written/);
   });
+  it('logFailingFiles reads a gates.mjs log: the last section per command, past the lines gates.mjs adds', () => {
+    const vt = (red: string, green: string) => [
+      ` ❯ ${red} (1 test | 1 failed) 4ms`, ` ✓ ${green} (1 test) 2ms`, ` FAIL  ${red} > adds`,
+      ' Test Files  1 failed | 1 passed (2)', '      Tests  1 failed | 1 passed (2)', '   Start at  10:00:00', '   Duration  1.00s',
+    ];
+    const log = [
+      'gates --quick in /x', '', '===== npm run lint (exit 0, 5 s) =====', 'ok', '',
+      '===== node t.cjs (exit 1, 2 s) =====', ...vt('lib/a.test.ts', 'lib/b.test.ts'), '',
+      '===== node t.cjs --files lib/a.test.ts (rerun, exit 1, 1 s) =====', ...vt('lib/a.test.ts', 'lib/c.test.ts'), '',
+      'Not flaky: red again on the rerun: node t.cjs. The run stays red.', '',
+      '===== red gate digest: node t.cjs (lib/outputTrim.js) =====', 'FAIL lib/a.test.ts > adds',
+    ].join('\n');
+    expect(TF.logFailingFiles(log)).toEqual(['lib/a.test.ts']);
+    // A red section whose files are not known: unknown for the whole run; nothing red: null.
+    expect(TF.logFailingFiles(log.replace(' FAIL  lib/a.test.ts > adds\n Test Files  1 failed | 1 passed (2)\n      Tests  1 failed | 1 passed (2)\n   Start at  10:00:00\n   Duration  1.00s\n\nNot', '\nNot'))).toBeNull();
+    expect(TF.logFailingFiles('===== npm run lint (exit 0, 5 s) =====\nok\n')).toBeNull();
+  });
   it('filesText names every file up to ten, then the count of the rest', () => {
     expect(TF.filesText(['a', 'b'])).toBe('a, b');
     const many = Array.from({ length: 13 }, (_, i) => `f${i}`);

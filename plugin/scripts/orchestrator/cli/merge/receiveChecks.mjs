@@ -530,6 +530,9 @@ function recordDeferral(o, record) {
     time: record.at, by: 'receive', writer: GE.WRITER, sha: record.tip, kind: 'deferred', state: 'deferred', ok: null,
     ran: false, task: String(o.id), gate_setup: record.setup_hash, commands: [...record.commands],
     deferred: record.deferred, reason: String(record.reason ?? ''),
+    // FIXUSER-5 fix round 3 (L1): a load deferral names the one red entry it answers (the run just before it), so batch
+    // and solo merge can let it stand over exactly that red and no other (lib/batchMerge.js receiveWaived, WIRE).
+    ...(record.supersedes ? { supersedes: String(record.supersedes), load_files: [...(record.load_files ?? [])] } : {}),
   };
   if (!GE.append(GE.storeFile(FOLDER), e, { waitMs: GE.lockWaitMs(CONFIG) })) {
     console.log(`NOTE: the deferral of ${o.id}'s quick gate could not be recorded in the evidence store; merge will run the gate.`);
@@ -854,7 +857,7 @@ function priorRedFiles(o, { branch, scratch, tip }) {
   const known = GE.latest(GE.readStore(GE.storeFile(FOLDER)).entries, { sha: tip, kinds: ['quick'], commands, ...trust });
   if (!known || known.ok !== false || known.tampered || known.timed_out) return null;
   const text = redRunLog(o, known, scratch ?? FOLDER);
-  return text == null ? null : require('./lib/deltaClass.js').failingTestFiles(text);
+  return text == null ? null : require('./lib/trackFlaky.js').logFailingFiles(text);
 }
 
 /** receiveGatesInLane, with the load check on a red run (see the block above). */
@@ -868,7 +871,10 @@ function receiveGatesLoadAware(o, { branch, scratch, pin = null, tip }) {
 /** The deferral of a load red (the files passed on their rerun), or null: the red stands. */
 function loadRed(o, check, before, { branch, tip }) {
   const TF = require('./lib/trackFlaky.js');
-  const now = require('./lib/deltaClass.js').failingTestFiles(String(check.log ?? ''));
+  const now = TF.logFailingFiles(String(check.log ?? ''));
+  // L1: the red entry this run wrote; the deferral names it, and only a deferral that names it stands over it.
+  const redId = check.record?.evidence_id ?? null;
+  if (!redId) return null;
   const v = TF.loadRedVerdict({ before: { sha: tip, files: before }, now: { sha: tip, files: now } });
   if (!v.load) {
     if (now) console.log(`Not load: ${v.reason}; the red stands.`);
@@ -916,8 +922,9 @@ function loadRed(o, check, before, { branch, tip }) {
   console.log(TF.loadLine(o.id, v, tip));
   const record = {
     ok: null, kind: 'quick', tip, at: new Date().toISOString(), ran: false, state: 'deferred', deferred: 'batch gate',
-    reason: `load: ${v.reason}`, load_files: v.files, ...deferredSetup(commands),
+    reason: `load: ${v.reason}`, load_files: v.files, supersedes: redId, ...deferredSetup(commands),
   };
+  console.log(`(The deferral names the red run ${redId} it answers; merge honours it over that run only.)`);
   recordDeferral(o, record);
   return { status: 'deferred', record };
 }

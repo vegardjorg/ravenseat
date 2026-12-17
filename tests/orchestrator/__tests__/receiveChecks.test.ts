@@ -201,6 +201,93 @@ describe('receive: a deferred wide gate still runs the register checks (FR-114)'
   });
 });
 
+// FIXUSER-5 (FR-112) fix round 3 (L2): the load path at receive. The first receive is red on one test file; a receive
+// with --rerun-gates on the same tip is red again. Only other files in the second run, with a green rerun of only those
+// files on the same clean commit, is load (a deferral naming the red entry); anything else stays red.
+describe('receive: a red from load, not code, on the same tip (FR-112)', () => {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const GE = require(path.join(ROOT, 'scripts', 'orchestrator', 'lib', 'gateEvidence.js')) as {
+    readStore: (file: string) => { entries: Record<string, unknown>[] };
+    storeFile: (folder: string) => string;
+  };
+  type Plan = { main: string[]; files: boolean[]; dirty?: boolean; m?: number; f?: number };
+  const SCRIPT = [
+    '// gate-file-rerun: --files',
+    "const fs = require('fs');",
+    'const P = process.env.FAKE_GATE_PLAN || PLAN_PATH;',
+    "const s = JSON.parse(fs.readFileSync(P, 'utf8'));",
+    's.m = s.m || 0; s.f = s.f || 0;',
+    "const i = process.argv.indexOf('--files');",
+    "const tail = ['      Tests  x', '   Start at  10:00:00', '   Duration  1.00s'];",
+    'const red = (files, green) => {',
+    "  for (const f of files) console.log(' \\u276f ' + f + ' (1 test | 1 failed) 4ms');",
+    "  for (const g of green) console.log(' \\u2713 ' + g + ' (1 test) 2ms');",
+    "  for (const f of files) console.log(' FAIL  ' + f + ' > adds');",
+    "  console.log(' Test Files  ' + files.length + ' failed' + (green.length ? ' | ' + green.length + ' passed' : '') + ' (' + (files.length + green.length) + ')');",
+    "  for (const l of tail) console.log(l); process.exit(1);",
+    '};',
+    'if (i < 0) {',
+    '  const f = s.main[Math.min(s.m, s.main.length - 1)]; s.m++;',
+    "  fs.writeFileSync(P, JSON.stringify(s));",
+    "  red([f], ['lib/z.test.ts']);",
+    '} else {',
+    '  const files = process.argv.slice(i + 1); const pass = s.files[Math.min(s.f, s.files.length - 1)]; s.f++;',
+    "  fs.writeFileSync(P, JSON.stringify(s));",
+    "  if (pass && s.dirty) fs.appendFileSync('lib/A.ts', '// changed by the rerun\\n');",
+    '  if (!pass) red(files, []);',
+    "  for (const f of files) console.log(' \\u2713 ' + f + ' (1 test) 2ms');",
+    "  console.log(' Test Files  ' + files.length + ' passed (' + files.length + ')');",
+    '  for (const l of tail) console.log(l);',
+    '}',
+  ].join('\n');
+
+  const twoReceives = (plan: Plan) => {
+    const p = project({}, { gates: { quick: ['node t.cjs'] } });
+    const planFile = path.join(p.folder, 'gate-plan.json');
+    fs.writeFileSync(planFile, JSON.stringify(plan));
+    fs.writeFileSync(path.join(p.worktree, 't.cjs'), `const PLAN_PATH = ${JSON.stringify(planFile)};\n${SCRIPT}\n`);
+    p.g(['add', 't.cjs'], p.worktree);
+    p.g(['commit', '-q', '-m', 'test: gate script'], p.worktree);
+    p.report(`${RES}\n\n# Report A\n`);
+    const first = p.run('receive', 'A');
+    const second = p.run('receive', 'A', '--rerun-gates');
+    const store = (): Record<string, unknown>[] => GE.readStore(GE.storeFile(p.folder)).entries;
+    return { p, first, second, store };
+  };
+
+  it('other files on the same tip, green alone: load, deferred over exactly the red entry', () => {
+    const { p, first, second, store } = twoReceives({ main: ['lib/a.test.ts', 'lib/b.test.ts'], files: [false, false, true] });
+    expect(first.code, first.out).not.toBe(0);
+    expect(second.out).toMatch(/LOAD: A's quick gate is red from load, not code: two runs of \w+ failed on different test files/);
+    expect(p.find().gate_check, second.out).toMatchObject({ ok: null, state: 'deferred', supersedes: expect.any(String) });
+    const def = store().filter((e) => e.kind === 'deferred');
+    const gc = p.find().gate_check as { supersedes: string };
+    expect(def.at(-1)).toMatchObject({ supersedes: gc.supersedes, load_files: ['lib/a.test.ts', 'lib/b.test.ts'] });
+    // It names the red entry the second run wrote, the newest red quick entry before it.
+    const reds = store().filter((e) => e.kind === 'quick' && e.ok === false);
+    expect(gc.supersedes).toBe(reds.at(-1)?.id);
+  }, 240_000);
+
+  it('the same file red in both runs stays red (a code red)', () => {
+    const { p, second } = twoReceives({ main: ['lib/a.test.ts', 'lib/a.test.ts'], files: [false] });
+    expect(second.out).toMatch(/Not load: lib\/a\.test\.ts failed in both runs of the same commit: a code red/);
+    expect(second.out).not.toMatch(/^LOAD:/m);
+    expect(p.find().gate_check).toMatchObject({ ok: false });
+  }, 240_000);
+
+  it('a rerun of the files that is red again stays red', () => {
+    const { p, second } = twoReceives({ main: ['lib/a.test.ts', 'lib/b.test.ts'], files: [false] });
+    expect(second.out).toMatch(/Not load: .*the rerun of only those files was not green/);
+    expect(p.find().gate_check).toMatchObject({ ok: false });
+  }, 240_000);
+
+  it('a green rerun that leaves the tree unclean stays red', () => {
+    const { p, second } = twoReceives({ main: ['lib/a.test.ts', 'lib/b.test.ts'], files: [false, false, true], dirty: true });
+    expect(second.out).toMatch(/Not load: .*the rerun of only those files was not green \(.*uncommitted/);
+    expect(p.find().gate_check).toMatchObject({ ok: false });
+  }, 240_000);
+});
+
 // RUN-STOP-1 (acceptance 3): a receive whose task branch moved since a live receive of the same task claimed it stops
 // that receive's wait-mode run (its process tree) with one STOPPED line and receives; on the same tip it still refuses
 // with ALREADY RECEIVING and stops nothing. The old receive is a planted run whose runner is a sleeping process this
