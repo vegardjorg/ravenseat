@@ -49,6 +49,9 @@ process.env.QUEUE_GATE_QUEUE = process.env.QUEUE_GATE_QUEUE || 'off';
 // The wait mode is off the same way: without a TTY, gates, receive and merge would otherwise run in a detached runner, so a
 // test that kills such a command mid-run would leave the work going on. The tests of the wait mode delete QUEUE_WAIT.
 process.env.QUEUE_WAIT = process.env.QUEUE_WAIT || 'off';
+// No detached gate worker either (TESTRAM-2): a test that runs receive or merge and fails or times out would leave a live
+// detached `gates.mjs --quick --evidence --track` tree. The tests of the detached run set QUEUE_GATE_DETACH=on themselves.
+process.env.QUEUE_GATE_DETACH = process.env.QUEUE_GATE_DETACH || 'off';
 // The project root is an empty temporary folder, so a test never picks up the tree it happens to run in. Without this, the
 // same tests behave differently on a track branch (the queue treats the command as coming from that track) and in a checkout
 // with a real queue (queue.config.json, scripts/.queue/git-surface.json). A test that needs a root sets or removes QUEUE_ROOT.
