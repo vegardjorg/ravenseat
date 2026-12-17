@@ -154,6 +154,10 @@ function itemLines(x, { width = WIDTH } = {}) {
   }
   if (x.ifYes) out.push(cut(`   ${DEC.IF_YES_LABEL}: ${x.ifYes}`, width));
   if (x.ifNo) out.push(cut(`   ${DEC.IF_NO_LABEL}: ${x.ifNo}`, width));
+  if (x.verb === 'decide') {
+    const g = require('./lib/questionActions.js').grantInfoLine(read().question?.[x.id]);
+    if (g) out.push(cut(' ' + g, width));
+  }
   if (x.background) out.push(cut(`   Why: ${x.background}`, width));
   for (const c of x.context) out.push(`   ${c}`);
   x.options.forEach((o, i) => {
