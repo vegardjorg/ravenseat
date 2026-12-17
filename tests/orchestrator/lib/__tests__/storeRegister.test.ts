@@ -129,7 +129,8 @@ describe('the never-share list and the register agree', () => {
 //   - an owner-record family whose owner module does not close the file by a real guard call (no text mention counts).
 // Seen writes: path.join(<data folder>, '<name>') with any name, extensionless too (DATA_JOIN); path.join(<data folder>,
 // <CONST> | <alias>.<CONST>) with the constant read from its `const <CONST> = '<name>'` or family('<f>').file (DATA_JOIN_CONST);
-// every quoted file name ('<name>.json', .jsonl, .key, .spent, .md, .log) in the scripts; and every `const <X>_DIR = '<name>'`.
+// every quoted file name ('<name>.json', .jsonl, .key, .spent, .md, .log) in the scripts; a .mjs or .cjs name held in an
+// upper-case constant (STATE_SCRIPT_CONST, GUARD-SCAN-FIX-1); and every `const <X>_DIR = '<name>'`.
 // A name that lives elsewhere is in ELSEWHERE with where; a generic name is excused only in the files listed with it, so
 // the same name written at the top of the data folder by another script still fails.
 // Known gaps (forms the scan cannot see; a reviewer checks them by hand): a template-literal name (merge-state-${id}.json,
@@ -143,6 +144,17 @@ type Seen = { name: string; isDir: boolean | null; where: string };
 
 /** A quoted state or text file name anywhere in a script (r1: .md and .log too). */
 const STATE_NAME = /['"]([A-Za-z0-9_][A-Za-z0-9_.-]*\.(?:json|jsonl|key|spent|md|log))['"]/g;
+/**
+ * GUARD-SCAN-FIX-1: a code file the queue writes into the data folder (statusline-run.mjs, B7-UPGRADE-SIMPLIFY) is a
+ * .mjs or .cjs name held in a constant (`const TRAMPOLINE = 'statusline-run.mjs'`). Only that form: a quoted module
+ * name in a require, an import or a spawn path is the plugin's own code, not a state file, so it is not scanned.
+ */
+const STATE_SCRIPT_CONST = /\bconst\s+[A-Z][A-Z0-9_]*\s*=\s*['"]([A-Za-z0-9_][A-Za-z0-9_.-]*\.(?:mjs|cjs))['"]/g;
+
+/** The quoted state file names of one script text: STATE_NAME, and a .mjs/.cjs name held in a constant. Pure. */
+function quotedStateNames(text: string): string[] {
+  return [...[...text.matchAll(STATE_NAME)].map((m) => m[1]), ...[...text.matchAll(STATE_SCRIPT_CONST)].map((m) => m[1])];
+}
 /** A folder name constant (`const SPENT_DIR = 'owner-said-spent'`). */
 const DIR_CONST = /\bconst\s+[A-Z0-9_]*(?:DIR|FOLDER)[A-Z0-9_]*\s*=\s*['"]([A-Za-z0-9_.-]+)['"]/g;
 /** A data folder join whose name is a constant: path.join(FOLDER, PLAN_FILE) or path.join(FOLDER, GC.FOLDER). */
@@ -232,6 +244,8 @@ const ELSEWHERE: Record<string, string | [string, string[]]> = {
   'x.md': ['a probe mission name, no file (cli/batch.mjs)', ['cli/batch.mjs']], 'x.log': ['a probe path for git check-ignore, no file (cli/gates/gateLogs.mjs)', ['cli/gates/gateLogs.mjs']],
   'a.md': ['an example in a comment (lib/taskDescription.js)', ['lib/taskDescription.js']], '2026-11.md': ['an example in a comment (lib/store/index.js)', ['lib/store/index.js']],
   'prompt-A-4.md': ['an example in a comment (lib/logic/select.js)', ['lib/logic/select.js']], 'prompt-A-4-r2.md': ['an example in a comment (lib/logic/select.js)', ['lib/logic/select.js']],
+  // GUARD-SCAN-FIX-1: .mjs/.cjs names in a constant that are the plugin's own scripts, not data folder files.
+  'queue.mjs': ['a plugin script the cloud setup runs (cli/cloud.mjs)', ['cli/cloud.mjs']], 'gates.mjs': ['the plugin gate script (lib/gateBudget.js OWN_SOURCE)', ['lib/gateBudget.js']],
 };
 /** Folder name constants that are not a folder at the top of the data folder, and the scripts that hold them. */
 const ELSEWHERE_DIRS: Record<string, string | [string, string[]]> = {
@@ -352,9 +366,9 @@ function seenInCode(): { seen: Seen[]; quoted: Map<string, Set<string>>; dirCons
       if (name) seen.push({ name, isDir: null, where });
       else unresolved.push(`${m[1] ? `${m[1]}.` : ''}${m[2]} (${where})`);
     }
-    for (const m of text.matchAll(STATE_NAME)) {
-      note(quoted, m[1], where);
-      if (!excused(ELSEWHERE, m[1], where)) seen.push({ name: m[1], isDir: false, where });
+    for (const name of quotedStateNames(text)) {
+      note(quoted, name, where);
+      if (!excused(ELSEWHERE, name, where)) seen.push({ name, isDir: false, where });
     }
     for (const m of text.matchAll(DIR_CONST)) {
       note(dirConsts, m[1], where);
@@ -374,7 +388,7 @@ describe('every data folder file the queue writes carries a trust mark (DATA-GUA
     expect(joins).toBeGreaterThan(20);
     expect(constJoins).toBeGreaterThan(15);
     expect(quoted.size).toBeGreaterThan(120);
-    for (const n of ['claim-cache.json', 'prepush-evidence.json', 'permissions-managed.json', 'permissions-deny-managed.json', 'gate-budget-runs.jsonl', 'instructions-plan.md', 'clean-gate', 'wave-active'])
+    for (const n of ['claim-cache.json', 'prepush-evidence.json', 'permissions-managed.json', 'permissions-deny-managed.json', 'gate-budget-runs.jsonl', 'instructions-plan.md', 'clean-gate', 'wave-active', 'statusline-run.mjs'])
       expect(seen.some((s) => s.name === n), `the scan no longer sees ${n}`).toBe(true);
     // Fail closed: a constant join the scan cannot read could hide a new state file.
     expect(unresolved, 'name the file with a literal const or family(<name>).file, so the scan can read it').toEqual([]);
@@ -499,6 +513,19 @@ describe('the trust check fails closed (fixtures, red first)', () => {
     expect(excused(ELSEWHERE, 'package.json', 'lib/newThing.js')).toBe(true);
     expect(excused(ELSEWHERE_DIRS, 'fast', 'lib/newThing.js')).toBe(false);
     expect(check([], [], [{ name: 'tasks.json', isDir: false, where: 'lib/newThing.js' }]).join('\n')).toMatch(/tasks\.json \(lib\/newThing\.js\): written in the data folder but not in the register/);
+  });
+
+  // GUARD-SCAN-FIX-1: a code file the queue writes into the data folder, named in a constant, was never seen.
+  it('a .mjs or .cjs state file name in a constant is seen and fails when the register does not know it; a module path is no state name', () => {
+    const planted = "const RUNNER = 'hook-runner.cjs';\nconst TRAMP = \"session-run.mjs\";";
+    expect(quotedStateNames(planted)).toEqual(['hook-runner.cjs', 'session-run.mjs']);
+    const seen = quotedStateNames(planted).map((name) => ({ name, isDir: false, where: 'lib/planted.js' }));
+    const problems = trustProblems(FAM.all() as Fam[], WG.PROTECTED as Guard[], seen, FAM.classify).join('\n');
+    expect(problems).toMatch(/hook-runner\.cjs \(lib\/planted\.js\): written in the data folder but not in the register/);
+    expect(problems).toMatch(/session-run\.mjs \(lib\/planted\.js\): written in the data folder but not in the register/);
+    // The plugin's own code: a require, an import, a spawn path and a lower-case local are not state names.
+    const code = "require('./x.mjs'); import Y from './y.mjs'; start(path.join(SCRIPTS, 'queue-board.mjs')); const entry = 'run.mjs';";
+    expect(quotedStateNames(code)).toEqual([]);
   });
 
   it('a constant join is read from its const or its register name; one the scan cannot read is unresolved', () => {

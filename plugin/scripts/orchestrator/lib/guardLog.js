@@ -334,8 +334,10 @@ function doctorText(c, days) {
  */
 function outsideCli(weakened, rows, { own } = {}) {
   const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+  // cicd-RV79: a command key's row holds a hash of the value (outsideCliRow); an older row its plain `to`.
+  const matches = (r, value) => (typeof r.to_sha256 === 'string' ? r.to_sha256 === valueHash(value) : same(r.to, value));
   const seen = (key, value) =>
-    (rows ?? []).some((r) => (r?.event === 'setting-weakened' || r?.event === 'config-changed-outside-cli') && r.key === key && same(r.to, value));
+    (rows ?? []).some((r) => (r?.event === 'setting-weakened' || r?.event === 'config-changed-outside-cli') && r.key === key && matches(r, value));
   // B7-SETTINGS-PRUNE-PERMS (audit 2.4): a key whose value is resolved against the plugin's defaults (protectedPaths) is
   // compared as the file writes it too, so a new default path in a plugin update is no change outside the CLI.
   return (weakened ?? [])
@@ -434,9 +436,20 @@ function outsideCliCommands(cfg, rows) {
   return outsideCli(commandConfigEntries(cfg), rows);
 }
 
-/** The row for a weakened or command-bearing setting found outside the CLI; `to` is kept so the same value is reported once. */
+/** The hash a command key's row keeps instead of its value (cicd-RV79). */
+function valueHash(value) {
+  return require('node:crypto').createHash('sha256').update(JSON.stringify(value) ?? 'undefined').digest('hex');
+}
+
+/**
+ * The row for a weakened or command-bearing setting found outside the CLI; the value is kept so the same value is
+ * reported once. cicd-RV79 (review KS-S42, security L1): a command key (COMMAND_CONFIG_KEYS) can carry a token inline,
+ * so its row keeps `to_sha256` (a hash of the value) and never the value; outsideCli compares the hash. Other keys keep
+ * `to` (a mode, a flag, a path list: no secret, and views show it).
+ */
 function outsideCliRow(key, value, { now = new Date(), where = null } = {}) {
-  return { schema_v: 1, time: now.toISOString(), event: 'config-changed-outside-cli', key, to: value, ...(where ? { where } : {}) };
+  const kept = COMMAND_CONFIG_KEYS.includes(key) ? { to_sha256: valueHash(value) } : { to: value };
+  return { schema_v: 1, time: now.toISOString(), event: 'config-changed-outside-cli', key, ...kept, ...(where ? { where } : {}) };
 }
 
 /** The line for a check of config changed outside the CLI that could not run: named, never silent (review M1). */

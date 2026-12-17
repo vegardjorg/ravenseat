@@ -36,6 +36,15 @@ const WI = require('./wiringItems.js');
 const PR = require('./planReview.js');
 // Green, but no tests ran (GS-1): the small caveat on the card and in the panel.
 const ZT = require('./zeroTests.js');
+// UXD-2: the open review items and a merge conflict in the panel's Blockers part, and the card's Conflict pill.
+const RI = require('./reviewItems.js');
+
+/** UXD-2: a stored merge_conflict as { files: [names] } for the board (a file entry is { file, ... } or a string). */
+function mergeConflictRow(mc) {
+  if (!mc) return null;
+  const files = (Array.isArray(mc.files) ? mc.files : []).map((f) => String(f?.file ?? f));
+  return { files };
+}
 
 /** How far past the neighbor a card or a lane lands at the top or bottom (in priority points). */
 const STEP = 10;
@@ -530,6 +539,12 @@ function buildBoard(
       silent: silentFor.get(o.id) ?? null,
       // The merge gate as progress: the chosen reviewers that reported after receive, and any HIGH (only in Review).
       reviews: o.status === 'review' ? (reviewsFor.get(o.id) ?? null) : null,
+      // UXD-2: the open review items as one line each and the merge conflict (a resolved one is deleted from the task),
+      // only in Review and only when there are any, so the response does not grow for other cards.
+      ...(o.status === 'review' && RI.openItems(o).length ? { review_items: RI.openItems(o).map(RI.itemLine) } : {}),
+      ...(o.status === 'review' && o.merge_conflict ? { merge_conflict: mergeConflictRow(o.merge_conflict) } : {}),
+      ...(['review'].includes(o.status) && require('./reviewItems.js').openItems(o).length ? { review_items: require('./reviewItems.js').openItems(o).map(require('./reviewItems.js').itemLine) } : {}),
+      ...(o.merge_conflict ? { merge_conflict: { files: (Array.isArray(o.merge_conflict.files) ? o.merge_conflict.files : []).map((f) => String(f?.file ?? f)) } } : {}),
       // "Unlocks N" and the chain (only when they exist, so the response does not grow for cards without a chain).
       unlocks: lockState.count
         ? { count: lockState.count, minutes: lockState.minutes, direct: lockState.direct }

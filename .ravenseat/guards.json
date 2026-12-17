@@ -1462,6 +1462,66 @@
         "caughtSince": null,
         "lastRed": null
       }
+    },
+    {
+      "id": "G-44",
+      "title": "Register a new data folder file first",
+      "explain": "A new file in the queue data folder needs its family with a trust mark in lib/store/families.js, and a track-denied one an entry in lib/writeGuard.js PROTECTED, before the code writes it (DATA-GUARD-1, storeRegister.test.ts).",
+      "kind": "instruction",
+      "against": {
+        "signature": "b6803f19d662",
+        "lesson": "npm run test:guards: × every data folder file the queue writes carries a trust mark (DATA-GUARD-<n>) > the register and the code: every data folder name is a family with a mark, every track-denied file is in PROTECTED <d…"
+      },
+      "command": null,
+      "task": "INSP-56",
+      "built": "2026-12-17",
+      "status": "active",
+      "measures": {
+        "runs": null,
+        "redRuns": null,
+        "caughtSince": null,
+        "lastRed": null
+      }
+    },
+    {
+      "id": "G-45",
+      "title": "Escape invisible characters in tool input",
+      "explain": "Write a BOM or no-break space as a doubled-backslash escape or String.fromCharCode, never a single-backslash escape in Write or Edit input, which lands as the literal character and fails no-irregular-whitespace.",
+      "kind": "instruction",
+      "against": {
+        "signature": "91c65fe62cd0",
+        "lesson": "eslint: <n>:<line> error Irregular whitespace not allowed no-irregular-whitespace"
+      },
+      "command": null,
+      "task": "INSP-58",
+      "built": "2026-12-17",
+      "status": "active",
+      "measures": {
+        "runs": null,
+        "redRuns": null,
+        "caughtSince": null,
+        "lastRed": null
+      }
+    },
+    {
+      "id": "G-46",
+      "title": "ci-ok rolls up every CI job",
+      "explain": "ci-ok red only echoes another job's red; the gate keeps ci-ok needing every job and reading every result, so the failing job is always the one to fix.",
+      "kind": "gate",
+      "against": {
+        "signature": "5c9128406412",
+        "lesson": "ci: CI / ci-ok / Run echo \"dedupe=$DEDUPE (skip=$SKIP) lint=$LINT heavy=$HEAVY\": ##[error]Process completed with exit code <n>."
+      },
+      "command": "npm run test:guards",
+      "task": "INSP-59",
+      "built": "2026-12-17",
+      "status": "active",
+      "measures": {
+        "runs": null,
+        "redRuns": null,
+        "caughtSince": null,
+        "lastRed": null
+      }
     }
   ]
 }

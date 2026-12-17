@@ -2,7 +2,7 @@
 // queueBoardPlainWords.test.ts (UX-3): the board says things in plain words, not in internal shorthand.
 //   - no board text says (J7), T1 / T${n} for a focus step, Rests or dragged along (comments are not board text),
 //   - the Dependencies view's batch badge says B with the title Batch, not S,
-//   - the Edit class picker reads K Ordinary code, D Database change, D+ High-risk or security, U Research or plan,
+//   - the Edit class picker reads K Small, D Medium, D+ Heavy, U Investigation (UXD-2),
 //     and still stores the letter,
 //   - the Timeline says typical finish and safe estimate (85 %), not P50 and P85.
 // Text checks on the client scripts plus one small eval of edit.js's picker; no process, no server.
@@ -80,7 +80,7 @@ describe('UX-3: no internal shorthand in board text', () => {
 });
 
 describe('UX-3: the Edit class picker in plain words', () => {
-  it('reads K Ordinary code, D Database change, D+ High-risk or security, U Research or plan; the value stays the letter', () => {
+  it('reads K Small, D Medium, D+ Heavy, U Investigation (UXD-2); the value stays the letter', () => {
     const src = read('board/edit.js');
     const names = /const TASK_CLASSES = [^\n]*\n[\s\S]*?const TASK_CLASS_NAMES = Object\.freeze\(\{[\s\S]*?\}\);/.exec(src)?.[0];
     expect(names).toBeTruthy();
@@ -91,10 +91,10 @@ describe('UX-3: the Edit class picker in plain words', () => {
     };
     expect(P.TASK_CLASSES).toEqual(['K', 'D', 'D+', 'U']);
     expect(P.TASK_CLASSES.map((c) => `${c} ${P.TASK_CLASS_NAMES[c]}`)).toEqual([
-      'K Ordinary code',
-      'D Database change',
-      'D+ High-risk or security',
-      'U Research or plan',
+      'K Small',
+      'D Medium',
+      'D+ Heavy',
+      'U Investigation',
     ]);
     expect(src).toContain("el('option', { value: c, text: `${c} ${TASK_CLASS_NAMES[c]}` })");
   });

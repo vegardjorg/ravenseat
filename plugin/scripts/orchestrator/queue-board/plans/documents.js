@@ -94,10 +94,15 @@
   let searchTime = null;
   const SHORTCUTS = [
     { name: 'Has problems', search: '?dvars=problem-high,problem,miss,overdue' },
-    { name: 'To lawyer', search: '?dst=to-lawyer' },
+    { name: 'To lawyer', search: '?dst=to-lawyer', feature: 'plans.legal' },
     { name: 'Missing', search: '?dst=missing' },
-    { name: 'Before prod', search: '?dpri=now' },
+    { name: 'Before prod', search: '?dpri=now', feature: 'plans.launch' },
   ];
+  // UXD-6: a shortcut that belongs to a module that is off (plans.legal, plans.launch) does not show.
+  // UXD-6: with plans.launch off the "before prod" Now category is not shown.
+  const launchOn = () => window.QueueFeatures?.on?.('plans.launch') !== false;
+  const shownCats = (list) => (list ?? []).filter((k) => k !== 'for-prod' || launchOn());
+  const shortcuts = (h) => SHORTCUTS.filter((v) => !v.feature || h.featureOn?.(v.feature) !== false);
 
   function filtersEl(h, all, match) {
     const t = h.state();
@@ -136,7 +141,7 @@
         h.el(
           'ul',
           { class: 'plans-view-list' },
-          ...SHORTCUTS.map((v) => {
+          ...shortcuts(h).map((v) => {
             const f = V.readUrl(v.search).dfilter;
             return h.el(
               'li',
@@ -443,12 +448,8 @@
           h.el(
             'tr',
             {},
+            // UXD-6: no Copy column; the start line is copied from the detail panel.
             ...col.map((k) => h.el('th', { scope: 'col', text: k })),
-            h.el(
-              'th',
-              { scope: 'col' },
-              h.el('span', { class: 'hidden-for-eye', text: 'Copy' }),
-            ),
           ),
         ),
         h.el('tbody', {}, ...g.documents.map((x) => rowEl(h, x, selected))),
@@ -521,7 +522,6 @@
           : '–',
       ),
       h.el('td', {}, x.priority ? h.priEl(x) : '–'),
-      h.el('td', {}, h.copyButton(V.docLine(x), `Copy the start line for ${x.id}`)),
     );
   }
 
@@ -614,8 +614,8 @@
           'Priority',
           x.priority
             ? `${V.PRIORITY[x.priority]?.text ?? x.priority}${
-                x.now_category.length
-                  ? ` (${x.now_category.map((k) => V.CATEGORY[k] ?? k).join(', ')})`
+                shownCats(x.now_category).length
+                  ? ` (${shownCats(x.now_category).map((k) => V.CATEGORY[k] ?? k).join(', ')})`
                   : ''
               }, set by ${x.priority_set_by === 'owner' ? 'the owner' : 'agent'}`
             : null,
@@ -680,8 +680,9 @@
         ),
       ),
       section('Revisions', revisionsEl(h, x)),
+      // depends_on_docs are the documents this one depends on (used_by is the other direction).
       section(
-        'Depended on by',
+        'Depends on',
         h.list(
           x.depends_on_docs.map((a) =>
             h.el(
@@ -726,7 +727,7 @@
           'No linked plan entries.',
         ),
       ),
-      x.legal_points.length
+      x.legal_points.length && h.legalOn?.() !== false
         ? section(
             'Legal points',
             h.list(
@@ -756,7 +757,7 @@
         h.list(
           x.history.map((e) =>
             h.el('li', {
-              text: `nr. ${e.nr} ${h.date(e.at)} ${e.by ?? ''}: ${e.action ?? ''} (${e.field.join(', ')})`,
+              text: `Change ${e.nr}, ${h.date(e.at)} ${e.by ?? ''}: ${e.action ?? ''} (${e.field.join(', ')})`,
             }),
           ),
           'No changes in the log.',

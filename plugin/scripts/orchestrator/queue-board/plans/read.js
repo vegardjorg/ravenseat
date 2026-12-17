@@ -374,8 +374,7 @@
     return h.el(
       'div',
       {},
-      // PC-3: "Add to queue" opens the form for a proposed task linked to this entry.
-      h.el('div', { class: 'unregistered-buttons' }, addButton(h, p)),
+      // PC-3 "Add to queue": since UXD-6 only the one primary button above the tabs (plans.js addTaskButton).
       h.list(
         p.sources.map((k) => {
           const error = V.readPathError(k.path);
@@ -619,7 +618,13 @@
             sk.field.priority === 'now'
               ? fieldEl(h, sk, 'category', 'Category in Now', {
                   tag: 'select',
-                  option: [['', 'Select category'], ...Object.entries(V.CATEGORY)],
+                  // UXD-6: "before prod" only with plans.launch on
+                  option: [
+                    ['', 'Select category'],
+                    ...Object.entries(V.CATEGORY).filter(
+                      ([k]) => k !== 'for-prod' || window.QueueFeatures?.on?.('plans.launch') !== false,
+                    ),
+                  ],
                 })
               : null,
             fieldEl(h, sk, 'reason', 'Reason (optional)', {
@@ -773,6 +778,9 @@
           ? 'Unregistered: none, all documents have a plan entry'
           : `Unregistered: ${count} ${count === 1 ? 'document' : 'documents'} without a plan entry`;
     const open = u.open && count !== 0;
+    // UXD-6: no permanent line. The box shows when there are unregistered documents, or when Tools > Unregistered docs
+    // asked for it this visit (then "none" is an answer).
+    if (!count && !u.asked) return null;
     return h.el(
       'section',
       { class: `unregistered${count ? ' has-unregistered' : ''}`, 'aria-label': 'Unregistered documents' },
@@ -1155,11 +1163,16 @@
     } else if (focus) pt.box.querySelector('[data-focus="task-preview"]')?.focus();
   }
 
-  /** The "Add to queue" button on an entry (its Documents tab). */
-  function addButton(h, p) {
+  /**
+   * The "Add to queue" button on an entry. UXD-6: `primary` is the one filled button on a plan page and in the detail
+   * panel; it opens the same dialog. The room's helpers and data are attached first, so the dialog refreshes the room.
+   */
+  function addButton(h, p, { primary = false, d = null } = {}) {
+    if (primary) attach(h, d);
     return h.el('button', {
       type: 'button',
-      class: 'button-small button-outline plans-to-task-open',
+      class: primary ? 'button button-filled plans-to-task-open' : 'button-small button-outline plans-to-task-open',
+      'data-focus': primary ? `add-to-queue:${p.id}` : null,
       text: 'Add to queue',
       'aria-label': `Add to queue: a proposed task for ${p.id}`,
       'aria-haspopup': 'dialog',
@@ -1188,5 +1201,12 @@
     addButton,
     TASK_CLASSES,
   };
-  window.QueuePlanRead = { sourceTab, unregisteredBox, planDocument };
+  /** Tools > Unregistered docs (UXD-6): the box shows (and opens when there is something in it) on the next drawing. */
+  function openUnregistered() {
+    s.unreg.asked = true;
+    s.unreg.open = true;
+    setFlag(BOX_STORAGE, true);
+  }
+
+  window.QueuePlanRead = { sourceTab, unregisteredBox, planDocument, openUnregistered };
 })();

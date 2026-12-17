@@ -8,7 +8,7 @@
 const NAMES = require('../productNames.js');
 const SC = require('../shellCommands.js');
 const { TAIL, MERGE, valueOf, idsOf, callAt, overrideOf, OWNER_ANSWER_COMMANDS, singleQuotedLiteral } = require('./calls.js');
-const { OWNER_SAID_FLAG, readingOf, flagOwnerCall } = require('./ownerSaid.js');
+const { OWNER_SAID_FLAG, readingOf, readingBindsLine, flagOwnerCall } = require('./ownerSaid.js');
 const { groupsOf } = require('./setup.js');
 const { CHAT_PATH_NOTE } = require('./awayBridge.js');
 const { callIds, readingCovers, lineNamesCall, assentNamesCall } = require('./ownerLine.js');
@@ -703,6 +703,12 @@ function findingOf(
         const named = lineNamesCall(cand.text, c2);
         // r7 (security H2): a trust-setting call passes only on the owner's own line, never on the --reading.
         if (!named && (trusted || !readingCovers(c2))) continue;
+        // READING-BIND-1 (review H4): a merge override passes on a reading only when it names the merge's task ids and
+        // quotes words that occur in this owner line; any reading on an unrelated line never stands in for the id.
+        if (!named && flagCall) {
+          const ids = callIds(c2);
+          if (ids.unreadable || !readingBindsLine(readingOf(c2), cand.text, ids.ids)) continue;
+        }
         [line, cur, matches, byLine, byReading] = [cand === newest ? newest : cand, c2, true, named, !named];
         break;
       }

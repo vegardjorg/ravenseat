@@ -180,7 +180,7 @@
           'span',
           { class: 'overview-warnings' },
           notice('?', k.ownerQuestions, 'owner question', 'owner questions', 'v-owner'),
-          notice('§', k.legal, 'legal point', 'legal points', 'v-legal'),
+          h.legalOn?.() === false ? null : notice('§', k.legal, 'legal point', 'legal points', 'v-legal'),
           notice('⟳', k.stale, 'stale', 'stale', 'v-stale'),
           k.active
             ? h.el(
@@ -257,13 +257,15 @@
           x.blocks ? `blocks ${x.blocks} plan ${x.blocks === 1 ? 'entry' : 'entries'}` : null,
           x.deadline ? `deadline ${x.deadline}${x.urgent ? ' (urgent)' : ''}` : null,
         ],
-        onOpen: () => h.use({ surface: 'decision', sp: x.id }, { scroll: true }),
+        // UXD-6: Plans has no Decisions tab of its own; the owner question opens in the app's Decisions room.
+        onOpen: () => h.openDecisions?.(x.id),
       }),
     );
   }
 
   function waitingEl(h, d) {
-    const v = V.waitingOnYou(d);
+    // UXD-6: with plans.legal off the legal points are left out (no "§ Legal" rows).
+    const v = V.waitingOnYou(h.legalOn?.() === false ? { ...d, jur_points: [] } : d);
     return h.el(
       'section',
       { class: 'overview-box', 'aria-label': 'Waiting on you' },
@@ -311,7 +313,7 @@
                   'data-focus': `answer:${x.type}:${x.id}`,
                   onclick: () =>
                     x.type === 'owner'
-                      ? h.use({ surface: 'decision', sp: x.id }, { scroll: true })
+                      ? h.openDecisions?.(x.id)
                       : h.use({ surface: 'jur', jur: x.id }, { scroll: true }),
                 }),
               ),
@@ -361,7 +363,7 @@
     return h.el(
       'section',
       { class: 'overview-box', 'aria-label': 'Recent' },
-      h.el('h2', { class: 'overview-title', text: 'Recent changed' }),
+      h.el('h2', { class: 'overview-title', text: 'Recently changed' }),
       n.changed.length
         ? h.el(
             'ul',
@@ -370,7 +372,7 @@
               h.el(
                 'li',
                 { class: `overview-row${x.undone ? ' undone' : ''}` },
-                h.el('span', { class: 'badge', text: `nr. ${x.nr}` }),
+                h.el('span', { class: 'badge', text: `Change ${x.nr}` }),
                 h.el('span', {
                   class: 'overview-time',
                   text: `${h.date(x.at)} · ${x.action ?? ''} · ${x.by ?? ''}${x.undone ? ' · undone' : ''}`,

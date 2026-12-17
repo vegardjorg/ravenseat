@@ -15,12 +15,12 @@
 // The open form lives in t.taskForm ({ id, mode: edit|cancel|decline, values }), so a redraw (polling) keeps it open.
 const TASK_EDIT_STATUSES = new Set(['waiting', 'proposed']);
 const TASK_CLASSES = ['K', 'D', 'D+', 'U'];
-// UX-3: the class picker says what each letter means; the stored value stays the letter.
+// UX-3, UXD-2: the class picker says what each letter means in plain words; the stored value stays the letter.
 const TASK_CLASS_NAMES = Object.freeze({
-  K: 'Ordinary code',
-  D: 'Database change',
-  'D+': 'High-risk or security',
-  U: 'Research or plan',
+  K: 'Small',
+  D: 'Medium',
+  'D+': 'Heavy',
+  U: 'Investigation',
 });
 function taskEditActions(k) {
   if (['running', 'picked', 'review'].includes(k.status))
@@ -44,12 +44,13 @@ function taskEditActions(k) {
       class: 'button button-outline',
       text: 'Edit',
       'aria-expanded': String(f?.mode === 'edit'),
-      title: 'Change the value, the content minutes, the class and the description. "Undo" is ready afterwards.',
+      title: 'Change the value, the estimated size, the class and the description. "Undo" is ready afterwards.',
       onclick: () => open('edit'),
     }),
     el('button', {
       type: 'button',
-      class: 'button button-outline',
+      // UXD-2: Cancel task has the danger style, so it no longer looks like Edit (Decline is a plain answer to a proposal).
+      class: stop === 'decline' ? 'button button-outline' : 'button button-fare',
       text: stop === 'decline' ? 'Decline' : 'Cancel task',
       'aria-expanded': String(f?.mode === stop),
       title:
@@ -156,7 +157,7 @@ function editForm(k, f) {
       el(
         'div',
         { class: 'field' },
-        el('label', { for: 'edit-content', text: 'Content minutes' }),
+        el('label', { for: 'edit-content', text: 'Estimated size (min)' }),
         content,
       ),
       el('div', { class: 'field' }, el('label', { for: 'edit-class', text: 'Class' }), klass),

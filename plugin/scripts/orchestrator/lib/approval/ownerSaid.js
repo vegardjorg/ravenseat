@@ -91,6 +91,52 @@ function ownerSaidSplit(argv) {
   return { args, said: `${line.length > room ? `${line.slice(0, room - 1)}…` : line}${part}` };
 }
 
+/** The quoted parts of a reading ('…', "…", ‘…’, “…”), folded, lower case; those with no letter or digit dropped. */
+function quotedParts(reading) {
+  const out = [];
+  for (const m of String(reading ?? '').matchAll(/'([^']+)'|"([^"]+)"|‘([^’]+)’|“([^”]+)”/g)) {
+    const q = ownerLineKey(m[1] ?? m[2] ?? m[3] ?? m[4]).toLowerCase();
+    if (/[\p{L}\p{N}]/u.test(q)) out.push(q);
+  }
+  return out;
+}
+
+/**
+ * READING-BIND-1 r1 (L1): a quoted part counts only when it is at least 2 words or 8 characters ('ok' or 'o' is too
+ * common to tie a reading to one line) and occurs in the folded owner line on word boundaries. Pure.
+ */
+function quoteInLine(q, line) {
+  if (q.split(' ').length < 2 && q.length < 8) return false;
+  const at = (i) => i < 0 || i >= line.length || !/[\p{L}\p{N}]/u.test(line[i]);
+  for (let i = line.indexOf(q); i >= 0; i = line.indexOf(q, i + 1)) {
+    if (at(i - 1) && at(i + q.length)) return true;
+  }
+  return false;
+}
+
+/**
+ * READING-BIND-1 (review H4): true when a --reading binds the owner line to the call: it names every id the call acts
+ * on (ids, lower case; none means false) as a whole word, and at least one part it quotes occurs in the owner line
+ * (folded, case-insensitive). A reading for another task, or one that quotes words the owner never wrote, is false.
+ * Pure; never throws.
+ */
+function readingBindsLine(reading, lineText, ids) {
+  try {
+    if (reading == null || !Array.isArray(ids) || !ids.length) return false;
+    const words = new Set(
+      String(reading)
+        .toLowerCase()
+        .split(/[^\p{L}\p{N}_.-]+/u)
+        .map((w) => w.replace(/^[.-]+|[.-]+$/g, '')),
+    );
+    if (!ids.every((id) => words.has(String(id).toLowerCase()))) return false;
+    const line = ownerLineKey(lineText).toLowerCase();
+    return quotedParts(reading).some((q) => quoteInLine(q, line));
+  } catch {
+    return false; // error-ignored: no pass; the deny names --reading
+  }
+}
+
 /**
  * OWNER-GUARD-NODIALOG-1 (FR-91, owner 17.12 NO-DIALOG-1): the merge override flags the owner's fresh chat line may pass,
  * like --by owner: a merge guard stop and a missing review are git-revertible. The red base and red gate forces, a
@@ -121,5 +167,6 @@ module.exports = {
   ownerSaidText,
   splitSaid,
   readingOf,
+  readingBindsLine,
   ownerSaidSplit,
 };

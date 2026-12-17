@@ -19,6 +19,8 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - /ravenseat:tune, /ravenseat:kickstart and /ravenseat:add-helper now run only when you type them, so they no longer add to every session's start context.
 - The cleanup sweep now trims old queue logs: finished leftovers in runs/ after 24 hours, changelog archive months after 90 days or past 20 MB (never the newest), and gate logs after 3 days instead of 7.
 - The free-text handover note is retired; after compaction the handover comes from handover.json and queue.json only, and `handover now|write|archive` print one line that points to `handover rule|note|show`.
+- Plans is calmer: no legal or Before prod parts while those modules are off, owner questions link to Decisions, one Add to queue button per plan, the extra tools sit under Tools, and 1 to 4 no longer change a priority by surprise.
+- Board cards are calmer (one status signal, size only when heavy, no buttons on the card), and the task panel shows status, blockers and 2-3 main actions first, with More for the rest, Approve on proposals, and the mission and technical details folded.
 
 ### Fixed
 - The guards no longer refuse harmless commands that only mention a guarded name: a grep pattern, a commit message or a test name filter, an escaped `\$(`, a redirect into the scratchpad, `rm "$TMP/x"`, `tar -tzf` and `sc query`; a real write to the guarded file is still refused.
@@ -29,6 +31,9 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - Background runs on Windows no longer open console windows from their child processes: every detached start passes the hidden-window setting on, and the last unhidden calls hide their window.
 - An owner call that reuses an owner line already spent on a protected grant no longer opens a permission dialog; it is refused with the next step to take (one batched `decide --apply-recommended` for question answers, a new owner line for a file grant).
 - `merge --allow-guard` and `--allow-unreviewed` with the owner's fresh chat line in --owner-said now run without a permission dialog, once per line; a missing or used line is refused with a pointer to ask the owner in chat.
+- Doctor's unused MCP server and plugin line now reads whole recent sessions (head and tail of very long ones) and judges by main sessions, so servers in use are no longer called unused.
+- The clear window after a push now also starts for `git -C <path> push`, the /clear offer is shown to you as a visible line, and the fresh session after /clear is the orchestrator at once with its own resume text.
+- `merge --batch` now runs your before.merge hooks for each task and leaves out a task they stop, and a hook that crashes or blocks no longer approves, grants, answers or pushes anything.
 
 ### Added
 - A read-only Safety options page on the board lists every guard setting, also the hidden ones, with what it guards, its value now, its default and the command that changes it; Settings links to it.
@@ -43,10 +48,14 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - Doctor and settings advise name enabled MCP servers and plugins that recent sessions never used, with their rough token cost in the start context.
 - `ravenseat hooks enable <sample>` copies a readable sample hook (diff-hygiene, migration-safety, bootstrap-codegen) into.ravenseat/hooks/ and wires it in queue.config.json; `hooks disable` unwires it and keeps the file.
 - After a push with a session log over 150 MB and an empty queue, the push output offers /clear; the fresh session resumes with the same queue state and handover notes as after a compaction.
+- The board has an Add task button beside the search, file paths in the detail panel can open in VS Code, Cursor or Zed (board.editor, off by default), and in WSL, containers, Codespaces and SSH the board prints its link instead of trying to start a browser.
+- A gate row can be `{ "cmd":..., "paths": [...] }`, so in a monorepo the quick gate runs it only when the change touches those paths (full gate and push proof still run every row), and the ntfy and Slack sample hooks ping you when questions wait or the queue is idle.
 
 ### Hardened
 - The state-file guard skips a search only when every flag is a known read-only one, and a commit message with an apostrophe or a Windows path passes again
 - A change to a custom helper's agent file the task does not own stops the merge again, in the solo merge and the batch alike.
+- A merge override on the owner's chat line now needs a reading that names the task and quotes the owner's own words; a reading on an unrelated line is refused.
+- With gitSurface "warn", a git hook or git config written during a gate or track run now stops push-check, receive and merge until you remove or accept it, and a hand-set command in queue.config.json is logged as a hash, never its text. The read guard now stops a read when it fails, even with guards.onHookFailure "allow"; the push and write guards still follow the setting.
 
 ## 0.32.0 (2026-12-17)
 

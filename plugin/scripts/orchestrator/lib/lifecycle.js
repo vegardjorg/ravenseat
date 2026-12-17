@@ -231,7 +231,9 @@ function runSync(event, data = {}, deps = {}) {
       const cmd = shownCmd(entry);
       if (r.note) out.notes.push({ hook: r.hook, note: r.note });
       const block = r.refused || r.timedOut ? null : blockOf(raw?.stdout);
-      if (!r.refused && !r.timedOut && typeof raw?.stdout === 'string') out.runs.push({ entry, stdout: raw.stdout });
+      // HOOKS-5: only a hook that answered (exit 0, one JSON object) and did not block may carry out its powers; a
+      // crashed, timed out, refused or blocking hook's answer never reaches lib/userHookPowers.js.
+      if (!block && !failWhy(r) && typeof raw?.stdout === 'string') out.runs.push({ entry, stdout: raw.stdout });
       if (event === 'task.added') {
         const keys = [...new Set([...(block ? ['block'] : []), ...(r.ignored ?? [])])];
         if (keys.length) out.ignored.push(`NOTE your hook ${cmd} answered ${keys.join(', ')} on task.added: ignored (task.added only takes a note; it never changes the task).`);
@@ -283,13 +285,13 @@ function changedFiles(tip, cwd = process.cwd()) {
  * @param {{ cfg?: object, root?: string, folder?: string, run?: Function, files?: string[], log?: Function, error?: Function }} [deps]
  * @returns {{ stop: string|null, warnings: string[] }}
  */
-function beforeMergeStep({ branch, tip, prefix = 'queue/' }, deps = {}) {
+function beforeMergeStep({ branch, tip, prefix = 'queue/', id: known = null }, deps = {}) {
   const none = { stop: null, warnings: [] };
   try {
     const pre = deps.cfg ?? require('./queueConfig.js').config();
     if (!hooksFor(pre, ['before.merge'])) return none;
     const { folder } = env({ ...deps, cfg: pre });
-    const id = typeof branch === 'string' && branch.startsWith(prefix) ? branch.slice(prefix.length) : null;
+    const id = typeof known === 'string' && known ? known : typeof branch === 'string' && branch.startsWith(prefix) ? branch.slice(prefix.length) : null;
     const facts = taskFacts(folder, { id, branch });
     const task = { ...facts, branch: branch ?? facts.branch, files: deps.files ?? changedFiles(tip, deps.gitCwd ?? process.cwd()) };
     const r = runSync('before.merge', { task }, { ...deps, cfg: pre });
@@ -301,7 +303,8 @@ function beforeMergeStep({ branch, tip, prefix = 'queue/' }, deps = {}) {
     // logged its refusal there, so it is not logged twice.
     const early = id != null && vettedEarly(readState(folder), id, nowOf(deps));
     const vetted = early ? (e) => UP().mayAny(e, ['approve', 'grant-files']) : null;
-    for (const l of UP().applySync('before.merge', r.runs, { root: deps.root, folder, applyKeys: [], vetted, now: deps.now }).lines) log(`NOTE ${l}`);
+    // HOOKS-5: on a stop no power is vetted or carried out (the merge stops; nothing of the hooks' answers applies).
+    if (!r.stop) for (const l of UP().applySync('before.merge', r.runs, { root: deps.root, folder, applyKeys: [], vetted, now: deps.now }).lines) log(`NOTE ${l}`);
     if (r.stop)
       error(
         `\n${HOOK_STOP_MARK} ${r.stop}\nThe project's own before.merge hook (hooks in queue.config.json) stopped ${branch}. ` +
@@ -310,6 +313,34 @@ function beforeMergeStep({ branch, tip, prefix = 'queue/' }, deps = {}) {
     return { stop: r.stop, warnings: r.warnings };
   } catch {
     return none; // error-ignored: a broken hook setup never stops a merge on its own (required hooks stop above)
+  }
+}
+
+/**
+ * HOOKS-5: before.merge for each task of `merge --batch` (it used to skip the event): beforeMergeStep per candidate, before
+ * any gate runs. A task its hooks stop (a block, or a required hook that did not answer) leaves the batch with the hook's
+ * reason, as a solo merge stops it before git merge; the others go on. Cost with no before.merge hook: one look at
+ * config().hooks. Never throws.
+ * @param {{ id: string, branch: string, tip: string, files?: string[] }[]} candidates
+ * @param {{ cfg?: object, root?: string, folder?: string, run?: Function, gitCwd?: string, log?: Function }} [deps]
+ * @returns {{ keep: object[], stopped: { id: string, reason: string }[] }} reason ends "first)" (lib/batchMerge.js soloLine)
+ */
+function batchBeforeMerge(candidates, deps = {}) {
+  const list = Array.isArray(candidates) ? candidates : [];
+  try {
+    const pre = deps.cfg ?? require('./queueConfig.js').config();
+    if (!hooksFor(pre, ['before.merge'])) return { keep: list, stopped: [] };
+    const keep = [];
+    const stopped = [];
+    for (const c of list) {
+      const files = Array.isArray(c?.files) ? c.files : deps.files;
+      const r = beforeMergeStep({ branch: c?.branch, tip: c?.tip, id: c?.id }, { ...deps, cfg: pre, files, error: deps.error ?? (() => undefined) });
+      if (r.stop) stopped.push({ id: c.id, reason: `${HOOK_STOP_MARK} ${r.stop}; nothing of it was merged (fix what the hook names, or change the hook, first)` });
+      else keep.push(c);
+    }
+    return { keep, stopped };
+  } catch {
+    return { keep: list, stopped: [] }; // error-ignored: as beforeMergeStep (a broken hook setup never stops a merge on its own)
   }
 }
 
@@ -335,6 +366,9 @@ function beforeMergeApprove(task, deps = {}) {
     const facts = taskFacts(folder, { id: task.id, branch: task.branch ?? null });
     const files = deps.files ?? (task.branch ? changedFiles(task.branch, deps.gitCwd ?? root) : facts.files);
     const r = runSync('before.merge', { task: { ...facts, files } }, { ...deps, cfg: pre, only: powered });
+    // HOOKS-5: a powered hook that blocked or (required) did not answer stops the merge in merge-track: no approve and
+    // no grant of any hook changes the queue first.
+    if (r.stop) return task;
     let queue = null;
     try {
       queue = typeof deps.read === 'function' ? deps.read() : JSON.parse(fs.readFileSync(path.join(folder, 'queue.json'), 'utf8'));
@@ -484,6 +518,7 @@ module.exports = {
   pulse,
   runSync,
   beforeMergeStep,
+  batchBeforeMerge,
   beforeMergeApprove,
   mergeHookStop,
   worktreeCreated,

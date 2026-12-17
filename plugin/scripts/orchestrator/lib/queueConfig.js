@@ -1034,6 +1034,7 @@ const STANDARD = Object.freeze({
     // The key stays out of Claude's view (0l bolk 5): the board opens itself in the browser with the key and prints
     // the link without it; `ravenseat board open` opens it again. false prints the link with the key (weakened).
     hideKey: true,
+    editor: 'off',
     // The Timeline tab (roadmap TIDSLINJE T-A): the schedule (lib/queueSchedule.js) as a read-only chart and table.
     // Display only. Off in lite unless set (resolveOwn below). Read fresh by the board server.
     timeline: true,
