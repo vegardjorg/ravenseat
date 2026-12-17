@@ -1,0 +1,1 @@
+Hardened: `merge` reads its flags once, so a flag hidden as another flag's value no longer gets past the merge hold, and `merge --batch --dry` is refused instead of merging; `review-item --batch` and `--defer-all-L` now expand a bare file name in a finding to its full repo path, or leave it out of the task's files, so one loose path no longer blocks the other findings.
