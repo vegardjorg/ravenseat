@@ -226,6 +226,15 @@ describe('heavy --now accepts targeted runs beyond vitest (acceptance 3)', () =>
     expect(t(['npx', 'vitest', 'run', 'lib\\__tests__\\b.test.ts'])).toBe(true);
   });
 
+  it('a backslash in a jest target is a regex escape, so it is not targeted (fix 4, sec r4 M1)', () => {
+    expect(t(['npx', 'jest', '\\S.test.ts'])).toBe(false);
+    expect(t(['npx', 'jest', '\\w.test.ts'])).toBe(false);
+    expect(t(['npx', 'jest', '\\b.test.ts'])).toBe(false);
+    expect(t(['npx', 'jest', 'src\\a.test.ts'])).toBe(false);
+    expect(t(['npx', 'jest', 'src/a.test.ts'])).toBe(true);
+    expect(t(['npx', 'vitest', 'run', 'C:\\p\\tests\\a.test.ts'])).toBe(true);
+  });
+
   it('a vitest run keeps its rule', () => {
     expect(t(['npx', 'vitest', 'run', 'a.test.ts', '-t', 'pytest'])).toBe(true);
     expect(t(['npx', 'vitest', 'run'])).toBe(false);

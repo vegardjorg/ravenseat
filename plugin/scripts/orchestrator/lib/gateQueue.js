@@ -1394,7 +1394,9 @@ const RUNNERS = Object.freeze([
     },
     launcher: LAUNCHER,
     noValue: JEST_NO_VALUE,
-    target: (w) => TEST_FILE.test(w),
+    // fix 4 (sec r4 M1): jest reads a positional word as a regex, where \S, \w or \b match every test file; so a target
+    // with a backslash is not targeted (fail closed; vitest, pytest and dotnet read backslash paths literally)
+    target: (w) => !w.includes('\\') && TEST_FILE.test(w),
   },
   {
     name: 'pytest',
