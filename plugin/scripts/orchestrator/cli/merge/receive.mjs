@@ -838,6 +838,8 @@ export function receivePackage({
   // Shared config (hotspots, lib/hotspots.js) the task has not agreed: the merge stops on it too.
   const HS = require('./lib/hotspots.js');
   const hotChanged = HS.unagreed(changedNames, o0, HS.hotspotsOf(CONFIG));
+  // A changed file that is large and changes often (lib/hotFiles.js, HOT-GROW-1): one warning line, never a stop.
+  for (const l of require('./lib/hotFiles.js').receiveLines(id, changedNames, { ref: pin?.tip ?? null, run: (args) => git(args) })) console.log(l);
   if (hotChanged.length)
     console.log(
       `HOTSPOT: ${id} changes shared config it has not agreed (hotspot_patch): ${hotChanged.slice(0, 10).join(', ')}. ` +

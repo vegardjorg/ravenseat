@@ -196,7 +196,7 @@ export function afterMerge({
     if (code) mergeBlock(id, code, res.stop.message);
     // The mergeConflict row (lib/eventRows.js): only for a real conflict that merge-track itself reported. Fail open.
     if (code === 'merge-conflict' && mergeCode != null && mergeCode !== 0)
-      logEvent(ER.mergeConflictRow({ task: id, branch, files: ER.conflictFiles(mergeOut) }));
+      logEvent({ ...ER.mergeConflictRow({ task: id, branch, files: ER.conflictFiles(mergeOut) }), paths: require('./lib/hotFiles.js').conflictPaths(mergeOut) });
     console.log(`STOP in the step ${res.stop.step}: ${res.stop.message}`);
     if (res.stop.excerpt.length) console.log(res.stop.excerpt.map((l) => `  | ${l}`).join('\n'));
     if (res.stop.step === 'merge' && mergeCode === 6)
