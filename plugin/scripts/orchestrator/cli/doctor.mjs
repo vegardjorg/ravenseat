@@ -100,7 +100,7 @@ import { a, branchFor, CONFIG, CLI, FILE, FOLDER, FOLLOW_FILE, git, GIT_ROOT, HE
 import { storeDoctorRows, storeJournalFix, storeJournalRows } from './store.mjs';
 import { cloudSetupFacts } from './cloudParts.mjs';
 import { BASELINE_CHECKS } from './doctorBaseline.mjs';
-import { REPO_CHECKS } from './doctorRepo.mjs';
+import { detachedWorktreeState, REPO_CHECKS } from './doctorRepo.mjs';
 import { fixtureDoctorLine, idleGuardLines } from './inspection.mjs';
 import { checkTree } from './catalog.mjs';
 import { doctorNotBuilding } from './notBuilding.mjs';
@@ -708,11 +708,11 @@ function checkBranches() {
   const QG = require('./lib/queueGit.js');
   const agents = QG.mergedAgentBranches(git, CONFIG.baseBranch);
   // A worktree detached by an agent when it delivered has no branch name, so nothing above sees it.
-  const within = (x, y) => git(['merge-base', '--is-ancestor', x, y]) != null;
-  const root = path.resolve(GIT_ROOT, '.claude', 'worktrees').toLowerCase();
-  const detached = QG.readWorktrees(git).filter((w) => w.detached && w.head && path.resolve(w.path).toLowerCase().startsWith(root));
-  const merged = detached.filter((w) => within(w.head, CONFIG.baseBranch));
-  const abandoned = left.filter((b) => detached.some((w) => !within(w.head, CONFIG.baseBranch) && within(w.head, b)));
+  const DW = detachedWorktreeState({ git, base: CONFIG.baseBranch, left, root: path.resolve(GIT_ROOT, '.claude', 'worktrees') });
+  const { merged, abandoned } = DW;
+  // One worktree list, one rev-list and one for-each-ref per unmerged detached head (cli/doctorRepo.mjs detachedWorktreeState),
+  // instead of a merge-base per worktree and per branch pair (B7-DOCTOR-PERF-WIN).
+  // A detached head the base lacks is abandoned work of every finished or cancelled branch that contains it.
   const detachedLines = [
     ...(merged.length
       ? [warn('branches', `${merged.length} detached worktree(s) hold nothing the base lacks: ${merged.map((w) => path.basename(w.path)).join(' ')}`,
@@ -727,7 +727,7 @@ function checkBranches() {
   ];
   if (!left.length && !agents.length && !detachedLines.length) return [ok('branches', 'no branches of finished tasks left')];
   // git refuses to delete a branch a worktree has checked out, so those need the worktree cleaned up first.
-  const checkedOut = new Set((gitWorktrees() ?? []).map((w) => w.branch).filter(Boolean));
+  const checkedOut = new Set(DW.worktrees.map((w) => w.branch).filter(Boolean));
   const held = left.filter((b) => checkedOut.has(b));
   const free = left.filter((b) => !checkedOut.has(b));
   const line = (what, list) => {
