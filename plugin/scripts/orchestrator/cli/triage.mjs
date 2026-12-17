@@ -56,17 +56,60 @@ function missionMtimeMs(o) {
   }
 }
 
+/** An owned path as a git pathspec: a glob gets the :(glob) magic, a plain file or folder stays as it is. */
+const pathspec = (p) => (/[*?[]/.test(p) ? `:(glob)${p}` : p);
+
+/**
+ * TRIAGE-SKIP-1: the git side of lib/queueTriage.js codeVerdict. headAt: the base branch's head at a time (first
+ * parent, so a merge counts when it landed). commitsSince: the commits on the base branch after `sha` that touch the
+ * paths (0 or more), or null when git cannot say (an unknown sha). Both read only.
+ */
+export const codeGit = Object.freeze({
+  headAt: (iso) => git(['rev-list', '-1', '--first-parent', `--before=${iso}`, BASE]) || null,
+  commitsSince: (sha, paths) => {
+    if (!/^[0-9a-f]{4,64}$/i.test(String(sha))) return null;
+    const out = git(['rev-list', '--count', `${sha}..${BASE}`, '--', ...paths.map(pathspec)]);
+    const n = out == null ? NaN : Number(out);
+    return Number.isInteger(n) && n >= 0 ? n : null;
+  },
+});
+
+/** The code check for one task (codeVerdict with the git side bound), or null when the triage is off. */
+function codeCheckFor(queue, setup, now) {
+  if (!setup.on) return null;
+  return (o, { planNeed = false } = {}) => T.codeVerdict(o, queue, { now, setup, planNeed, ...codeGit });
+}
+
 /**
  * The triage state of the queue now: the setup, the candidates (lib/queueTriage.js triageCandidates) and the ids that
  * must not start yet (`skip`, for selectNext). Called under the lock by fill, and without it by next and start.
+ * TRIAGE-SKIP-1: `code` the tasks that get a ready verdict from code (no candidate, so they may start); fill records
+ * them with recordCodeVerdicts under its lock. Without that call nothing is written: they only are not held back.
  */
 export function triageState(queue, { now = Date.now(), uncommitted = [] } = {}) {
   const setup = T.triageSetup(CONFIG, queue);
   const planSetup = PR.setupOf(CONFIG);
   const zonesOf = planSetup.on ? zonesReader() : () => [];
+  const code = [];
+  const codeCheck = codeCheckFor(queue, setup, now);
   // withIndex: blockers per task reuse one index instead of a scan each (audit 11.12).
-  const list = L.withIndex(queue.tasks, () => T.triageCandidates(queue, { now, setup, uncommitted, missionMtimeMs, planSetup, zonesOf }));
-  return { setup, planSetup, list, skip: new Set(list.map((x) => x.id)) };
+  const list = L.withIndex(queue.tasks, () =>
+    T.triageCandidates(queue, { now, setup, uncommitted, missionMtimeMs, planSetup, zonesOf, codeCheck, codeOut: code }),
+  );
+  return { setup, planSetup, list, skip: new Set(list.map((x) => x.id)), code };
+}
+
+/**
+ * TRIAGE-SKIP-1: records the code verdicts of a triageState (`state.code`) as ready by 'code', with the base head now,
+ * and logs a triage event for each (by 'code', so the stats count them). Mutates the queue: call it under the lock,
+ * inside the same edit as the triageState (fill). Returns the lines to print.
+ */
+export function recordCodeVerdicts(queue, state, { now = new Date().toISOString() } = {}) {
+  if (!state?.code?.length) return [];
+  const head = git(['rev-parse', BASE]);
+  const ids = T.applyCodeVerdicts(queue, state.code, { head, now });
+  for (const id of ids) logEvent(ER.triageRow({ task: id, verdict: 'ready', by: 'code' }));
+  return ids.map((id) => `${id}: triage ready from code (${state.code.find((c) => c.id === id).note}); no triage agent.`);
 }
 
 /** Does this one task need a verdict or a plan review now (start, fill --ids)? The reason, or null. */
@@ -76,7 +119,9 @@ export function triageReason(queue, o, { now = Date.now() } = {}) {
   const t = T.needsTriage(o, queue, { now, setup, missionMtimeMs: mt });
   const planSetup = PR.setupOf(CONFIG);
   const p = planSetup.on ? PR.needsPlanReview(o, queue, { setup: planSetup, zones: zonesReader()(o), missionMtimeMs: mt }) : { need: false };
-  const why = [t.need ? t.reason : null, p.need ? p.reason : null].filter(Boolean);
+  // TRIAGE-SKIP-1: owned files unchanged since the base: no triage reason (fill records the code verdict).
+  const code = t.need && !p.need ? codeCheckFor(queue, setup, now)?.(o) : null;
+  const why = [t.need && !code?.skip ? t.reason : null, p.need ? p.reason : null].filter(Boolean);
   return why.length ? why.join('; ') : null;
 }
 
@@ -212,6 +257,7 @@ export function cmdTriage() {
       console.log(`Plan review (${s.planSetup.mode}): before a ${s.planSetup.classes.join(' or ') || 'no class'} task or a task in an accepted sensitive zone starts.`);
     if (!s.list.length) console.log('No task needs a triage verdict now.');
     for (const x of s.list) console.log(`  ${x.id.padEnd(12)} ${x.reason}${x.asked ? '  (step given, waiting on the verdict)' : ''}`);
+    for (const c of s.code) console.log(`  ${c.id.padEnd(12)} ready from code at the next fill: ${c.note} (no agent)`);
     return;
   }
   if (a.includes('--prompt')) {
