@@ -230,7 +230,7 @@ describe('OWNER-FIRST-SOFT-1: routine steps run with a note, owner-affecting ste
     expect(d?.reason.endsWith(FIRST_LINE)).toBe(true);
   });
 
-  it.each(['Stopp køen', 'stop', 'hold','wait a moment', 'Vent', 'pause the queue', 'hold igjen merge', 'ikke start flere', "don't start X", 'Køen er stoppet'])(
+  it.each(['Stopp køen', 'stop', 'hold', 'wait a moment', 'Vent', 'pause the queue', 'hold igjen merge', 'ikke start flere', "don't start X", 'Køen er stoppet'])(
     'acceptance 3: the owner message %j holds every step, routine ones too',
     (text) => {
       const pr = projectSaying({}, text);

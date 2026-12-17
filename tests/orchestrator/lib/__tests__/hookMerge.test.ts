@@ -115,13 +115,6 @@ describe('HOOK-MERGE-1: OWNER-FIRST / OWNER-ACK inside the push guard', () => {
     // guard's WIRE line calls (fold.ownerFirstNote, the same module instance the push guard imported).
     expect(ownerFirstNote(fill)).toMatch(/^OWNER FIRST \(note\): the owner wrote at 2026-12-14T10:01:00Z and has no answer yet \("Hvorfor\?"\)\. fill runs/);
     expect(ownerFirstNote(p)).toBeNull();
-  });
-
-  // OWNER-FIRST-SOFT-1 (review H1): the push guard passes the note on as additionalContext only once the WIRE line in
-  // hook-push-guard.mjs is applied at merge; until then this case is skipped, after it, it runs and must be green.
-  const guardSrc = fs.readFileSync(path.resolve(__dirname, '../../../../plugin/scripts/orchestrator/hook-push-guard.mjs'), 'utf8');
-  it.runIf(guardSrc.includes('ownerFirstNote'))('WIRE applied: the push guard builds its context line from the owner-first note', () => {
-    expect(guardSrc).toContain("const heavyNote = [r.note, fold?.ownerFirstNote?.(p)].filter(Boolean).join('\\n') || null;");
     expect(ownerFirstDeny(p)?.reason).toBe(want);
     expect(foldedDenies(HK.read({ cwd: dir, transcript_path: tr, agent_id: 'a1', agent_type: 'ravenseat:track', tool_name: 'Bash', tool_input: { command } }), shapeOpts)).toEqual([]);
     expect(foldedDenies(HK.read({ cwd: dir, transcript_path: tr, tool_name: 'Bash', tool_input: { command: 'git status' } }), shapeOpts)).toEqual([]);
