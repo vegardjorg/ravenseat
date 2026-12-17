@@ -31,6 +31,7 @@ const PR = require('./lib/pulseRuns.js');
 const OW = require('./lib/ownerWait.js');
 const BM = require('./lib/batchMerge.js');
 const RH = require('./lib/logic/reviewHold.js');
+const HW = require('./lib/hideWindows.cjs');
 
 /** `--hold <id> --reason` / `--unhold <id>`: sets or clears the task's hold under the queue lock; the line to print. */
 export function setHold(args) {
@@ -171,7 +172,8 @@ export function sweepDeps() {
   const W = require('./lib/waitMode.js');
   const entry = path.join(HERE, 'ravenseat.mjs');
   // The commands the sweep starts never run the piggyback sweep themselves (no nesting).
-  const env = { ...process.env, QUEUE_STUCK_PIGGYBACK: 'off' };
+  // WINHIDE-1: with the preload in NODE_OPTIONS, so nothing below a detached start opens a console window.
+  const env = HW.hiddenWindowsEnv({ ...process.env, QUEUE_STUCK_PIGGYBACK: 'off' });
   return {
     startRun(command, args) {
       const head = spawnSync('git', ['-C', MAIN_TREE, 'rev-parse', 'HEAD'], { encoding: 'utf8', windowsHide: true });
@@ -206,7 +208,7 @@ export function sweepDeps() {
       fs.mkdirSync(folder, { recursive: true });
       const log = fs.openSync(path.join(folder, `stuck-${args[0]}-${Date.now()}.log`), 'a');
       try {
-        spawn(process.execPath, [entry, ...args], { cwd: MAIN_TREE, detached: true, stdio: ['ignore', log, log], env, windowsHide: true }).unref();
+        spawn(process.execPath, [entry, ...args], HW.hiddenStart({ cwd: MAIN_TREE, detached: true, stdio: ['ignore', log, log], env, windowsHide: true })).unref();
       } finally {
         fs.closeSync(log);
       }
@@ -290,7 +292,8 @@ export const AUTO_STEP_MS = BM.autoStepMs(CONFIG);
 export const AUTO_PLAN_MS = 10 * 60 * 1000;
 
 /** The environment of the run and its commands: no piggyback sweep, no wait mode (the run itself waits). */
-export const autoEnv = () => ({ ...process.env, QUEUE_STUCK_PIGGYBACK: 'off', QUEUE_WAIT: 'off' });
+// WINHIDE-1: with the preload in NODE_OPTIONS, so a detached batch's merges and checks open no console windows.
+export const autoEnv = () => HW.hiddenWindowsEnv({ ...process.env, QUEUE_STUCK_PIGGYBACK: 'off', QUEUE_WAIT: 'off' });
 
 /**
  * The run itself (`merge --auto-batch-run <ids>`, started detached by autoBatchStep; cmdAutoBatchRun): under the lock,
@@ -435,9 +438,9 @@ export function spawnAutoBatch(ids, { onError = null } = {}) {
   const file = path.join(folder, `auto-batch-${Date.now()}.log`);
   const fd = fs.openSync(file, 'a');
   try {
-    const child = spawn(process.execPath, [path.join(HERE, 'ravenseat.mjs'), 'merge', '--auto-batch-run', ids.join(',')], {
+    const child = spawn(process.execPath, [path.join(HERE, 'ravenseat.mjs'), 'merge', '--auto-batch-run', ids.join(',')], HW.hiddenStart({
       cwd: MAIN_TREE, detached: true, stdio: ['ignore', fd, fd], env: autoEnv(), windowsHide: true,
-    });
+    }));
     // A start that fails after spawn returned (U2, audit P0-5.4): the caller takes its memory back.
     child.on('error', () => onError?.());
     child.unref();

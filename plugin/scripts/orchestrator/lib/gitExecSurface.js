@@ -148,7 +148,7 @@ function hookFiles(dir) {
 
 /** git in `cwd`: stdout, or null when the command failed. */
 function gitOut(cwd, args) {
-  const r = spawnSync('git', ['-C', cwd, ...args], { encoding: 'utf8', maxBuffer: 64 << 20 });
+  const r = spawnSync('git', ['-C', cwd, ...args], { encoding: 'utf8', maxBuffer: 64 << 20, windowsHide: true }); // WINHIDE-1
   return r.status === 0 ? r.stdout : null;
 }
 

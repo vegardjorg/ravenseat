@@ -101,6 +101,37 @@ describe('hideWindows: windowsHide is the default for every process call', () =>
     }
   });
 
+  // WINHIDE-1: the shared git wrappers take their process call with a CJS destructure at load time, a copy the hide
+  // default never reaches, so they pass windowsHide themselves. A fresh copy of each module is loaded while the process
+  // calls are recording stubs (no process starts); this file runs in an isolated fork, so the swap reaches no other file.
+  it('the shared git wrappers pass windowsHide: true (stubbed process calls)', () => {
+    const calls: unknown[][] = [];
+    const loadWithStubs = (file: string) => {
+      const cp = require('node:child_process');
+      const names = ['spawnSync', 'execFileSync'];
+      const saved = names.map((n) => cp[n]);
+      for (const n of names) cp[n] = (...a: unknown[]) => (calls.push(a), n === 'spawnSync' ? { status: 0, stdout: '', stderr: '' } : '');
+      const resolved = require.resolve(file);
+      const old = require.cache[resolved];
+      delete require.cache[resolved];
+      try {
+        return require(resolved);
+      } finally {
+        names.forEach((n, i) => (cp[n] = saved[i]));
+        if (old) require.cache[resolved] = old;
+        else delete require.cache[resolved];
+      }
+    };
+    const lib = '../../../../plugin/scripts/orchestrator/lib/';
+    loadWithStubs(`${lib}queueGit.js`).makeGit('.')(['status']);
+    loadWithStubs(`${lib}gitExecSurface.js`).gitOut('.', ['rev-parse', 'HEAD']);
+    const GI = loadWithStubs(`${lib}gitIdentity.js`);
+    GI.readIdentity();
+    GI.readIdentity('.');
+    expect(calls).toHaveLength(4);
+    for (const a of calls) expect((a.find((x) => typeof x === 'object' && x !== null && !Array.isArray(x)) as { windowsHide?: boolean }).windowsHide).toBe(true);
+  });
+
   it('the detached starts pass the preload on', () => {
     const lib = path.join(__dirname, '..', '..', '..', '..', 'plugin', 'scripts', 'orchestrator', 'lib');
     for (const f of ['waitMode.js', 'treeRun.js', 'queueUpdate.js', '../gates.mjs']) {

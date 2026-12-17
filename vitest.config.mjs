@@ -66,6 +66,14 @@ if (!process.env.QUEUE_ROOT) {
 // RAVENSEAT_TEST_ENV=off turns it off.
 import { testEnv } from './scripts/test-env.mjs';
 Object.assign(process.env, testEnv(process.env));
+// WINHIDE-1: no console windows from a test run on Windows. The preload (lib/hideWindows.cjs) goes into NODE_OPTIONS, so
+// every fork, CLI child and detached gates worker a test starts defaults to windowsHide. RAVENSEAT_HIDE_WINDOWS=off turns
+// it off; other platforms are left as they are.
+import { createRequire } from 'node:module';
+{
+  const hidden = createRequire(import.meta.url)('./plugin/scripts/orchestrator/lib/hideWindows.cjs').hiddenWindowsEnv(process.env).NODE_OPTIONS;
+  if (hidden !== undefined) process.env.NODE_OPTIONS = hidden;
+}
 import { defineConfig } from 'vitest/config';
 // One order for every run (scripts/test-sequencer.mjs sequencerClass, SHARD-BAL; never import a runnable script here:
 // PHASE-RECURSE-1): consistency files first, then last run's

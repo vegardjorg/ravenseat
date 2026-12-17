@@ -81,6 +81,8 @@ import path from 'node:path';
 import { cleanupWorktree } from './cleanup-worktree.mjs';
 
 const require = createRequire(import.meta.url);
+// WINHIDE-1: every process call in this merge defaults to windowsHide, however the merge was started.
+require('./lib/hideWindows.cjs').installHideDefault();
 const { config } = require('./lib/queueConfig.js');
 const CLI = require('./lib/projectRoot.js').cliCommand();
 /** LOCK-SOFT-1: a merge stop on a soft-locked file counts in the follow entry F-LOCK-SOFT-1 (best effort, never stops the merge). */
@@ -141,8 +143,10 @@ function cleanupAfterMerge() {
 // core.quotepath=off: git gives a path with non-ASCII characters as it is, not quoted with octal escapes. Every path list
 // below is read as plain paths (the guard, the conflicts, the staged and changed files; review 2026-11-11, S1).
 const QUOTE_OFF = ['-c', 'core.quotepath=off'];
-const git = (...a) => execFileSync('git', [...QUOTE_OFF, ...a], { encoding: 'utf8', maxBuffer: 256 << 20 });
-const gitOk = (...a) => spawnSync('git', [...QUOTE_OFF, ...a], { encoding: 'utf8', maxBuffer: 256 << 20 });
+// WINHIDE-1: windowsHide on the wrappers too (a merge runs below a detached auto batch; installHideDefault above covers
+// the other calls in this file).
+const git = (...a) => execFileSync('git', [...QUOTE_OFF, ...a], { encoding: 'utf8', maxBuffer: 256 << 20, windowsHide: true });
+const gitOk = (...a) => spawnSync('git', [...QUOTE_OFF, ...a], { encoding: 'utf8', maxBuffer: 256 << 20, windowsHide: true });
 
 // Identity guard BEFORE merge: merge commits must have the owner's real git identity. A test identity left behind
 // in the repo config (for example from a test of this script) would otherwise end up in all merge commits.

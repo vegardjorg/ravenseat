@@ -15,6 +15,7 @@
 //                           alike. Only on Windows (the flag means nothing elsewhere, so other platforms get env as is),
 //                           and not with RAVENSEAT_HIDE_WINDOWS=off
 //                           (escape hatches: hiding a window has no friction, so it is on by default).
+//   hiddenStart(opts)       the options of a detached start: windowsHide plus hiddenWindowsEnv on its env (WINHIDE-1).
 //
 // windowsHide changes nothing for the user beyond the missing window: output, exit codes and stdio are the same.
 // =============================================================
@@ -76,6 +77,7 @@ const FORMS = {
  * @returns {object} cp
  */
 function installHideDefault(cp = require('node:child_process')) {
+  let changed = false;
   for (const [name, form] of Object.entries(FORMS)) {
     const original = cp[name];
     if (typeof original !== 'function' || original[MARK]) continue;
@@ -84,8 +86,25 @@ function installHideDefault(cp = require('node:child_process')) {
     };
     Object.defineProperty(wrapped, MARK, { value: true });
     cp[name] = wrapped;
+    changed = true;
   }
+  // WINHIDE-1: an ESM `import { spawnSync } from 'node:child_process'` binding keeps the original until the builtin's ESM
+  // exports are synced (checked with node: false before, true after). Entry scripts install after their imports ran, so
+  // the sync is what makes the default reach them. A CJS `const { x } = require(...)` taken earlier stays a copy: the
+  // shared git wrappers pass windowsHide themselves for that reason.
+  if (changed && cp === require('node:child_process')) require('node:module').syncBuiltinESMExports();
   return cp;
+}
+
+/**
+ * The options for a detached start (no console of its own): windowsHide on that start, and an env that passes the
+ * preload on (hiddenWindowsEnv), so nothing below it opens a window either. env defaults to process.env; the caller's
+ * object is not changed. windowsHide is always true here: a detached start that shows a window is never wanted.
+ * @param {object} opts spawn options
+ * @param {string} [platform]
+ */
+function hiddenStart(opts = {}, platform = process.platform) {
+  return { ...opts, windowsHide: true, env: hiddenWindowsEnv(opts.env ?? process.env, platform) };
 }
 
 /**
@@ -107,4 +126,4 @@ function hiddenWindowsEnv(env, platform = process.platform, enabled = true) {
   return out;
 }
 
-module.exports = { installHideDefault, hiddenWindowsEnv, PRELOAD, MARK };
+module.exports = { installHideDefault, hiddenWindowsEnv, hiddenStart, PRELOAD, MARK };

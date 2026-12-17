@@ -183,7 +183,9 @@ const { firstErrorLine, gateType, resultLine } = require('./lib/orchestratorHelp
 const TL = require('./lib/timeLogRows.js');
 // The per-process memo for git path questions (git() and commonGitDir below).
 const GF = require('./lib/gitFacts.js');
-const { hiddenWindowsEnv } = require('./lib/hideWindows.cjs');
+const { hiddenWindowsEnv, hiddenStart, installHideDefault } = require('./lib/hideWindows.cjs');
+// WINHIDE-1: every process call in this run defaults to windowsHide, however the run was started.
+installHideDefault();
 const { timeLog } = require('./lib/queueConfig.js');
 const TR = require('./lib/treeRun.js');
 
@@ -293,13 +295,18 @@ async function runDetached(GQD) {
       const out = GQD.openRunOutput(files.out);
       const err = GQD.openRunOutput(files.err);
       try {
-        child = spawn(process.execPath, [fileURLToPath(import.meta.url), ...args], {
-          cwd: process.cwd(),
-          env: { ...process.env, [GQD.WORKER_ENV]: files.mark },
-          detached: true,
-          windowsHide: true,
-          stdio: ['ignore', out, err],
-        });
+        // WINHIDE-1: hiddenStart passes the preload on, so the worker's own git and node calls open no window either.
+        child = spawn(
+          process.execPath,
+          [fileURLToPath(import.meta.url), ...args],
+          hiddenStart({
+            cwd: process.cwd(),
+            env: { ...process.env, [GQD.WORKER_ENV]: files.mark },
+            detached: true,
+            windowsHide: true,
+            stdio: ['ignore', out, err],
+          }),
+        );
       } finally {
         fs.closeSync(out);
         fs.closeSync(err);
