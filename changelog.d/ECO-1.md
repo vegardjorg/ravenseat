@@ -1,0 +1,1 @@
+Added: queue.config.json has a JSON Schema, so VS Code, Cursor and JetBrains autocomplete and check it; setup adds "$schema" to a new config (or with --settings when it is missing) and never replaces one you set.
