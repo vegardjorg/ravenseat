@@ -298,8 +298,12 @@ describe('PERM-12D: one owner chat line is enough for a routine round, critical 
       expect(d.decision, c).toBe('deny');
       expect(d.reason, c).toContain('already used');
     }
-    // --ids that are no id words (a range) cannot be checked against the line: the call keeps its question.
-    expect(run(`ravenseat decide --apply-recommended --ids 1-3 --by owner ${said}`).decision).toBe('ask');
+    // OWNER-LINE-LLM-1 (H1): --ids words decide reads itself (a range) are no dialog: without --reading a deny that
+    // names it, with --reading the fresh line passes once.
+    const range = run(`ravenseat decide --apply-recommended --ids 1-3 --by owner ${said}`);
+    expect(range.decision).toBe('deny');
+    expect(range.reason).toContain('--reading');
+    expect(run(`ravenseat decide --apply-recommended --ids 1-3 --by owner ${said} --reading "1-3: as recommended"`).decision).toBeNull();
   });
 
   // Fix round 4 (gap L1): the hook marks the budget spent only inside a budgeted step (git, gh, the secret scan), and a

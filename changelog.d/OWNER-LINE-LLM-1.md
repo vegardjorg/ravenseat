@@ -1,0 +1,1 @@
+Changed: Owner answers in plain words ("yes to both", "1-5,7", "as recommended", "ja, kjør") pass owner calls without copying ids: the orchestrator states its reading with --reading, which the change log keeps next to the owner's line; dotted ids such as AUD-B3-5.fixcap3 and an owner line sent together with an agent report are read too.

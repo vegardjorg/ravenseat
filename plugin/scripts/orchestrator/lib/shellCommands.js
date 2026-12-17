@@ -46,10 +46,20 @@ const MAX_DEPTH = 4;
  * Simple tokens: whitespace split, and quotes removed wherever they stand in a word, as the shell does (`g"i"t` is git).
  * A backslash before a space or tab outside quotes keeps the word together and leaves the space
  * (`C:/Program\ Files/GitHub\ CLI/gh.exe` is one word, so commandWord finds gh); inside quotes it stays as written.
+ * OWNER-LINE-LLM-1: with escapes (the POSIX reading) a double-quoted string takes backslash escapes as bash does
+ * (`"say \"yes\""` is one word, say "yes"): `\"`, `\\`, `\$` and `` \` `` lose the backslash, any other stays; outside
+ * quotes a backslash escapes any character.
  */
-function tokens(chunk) {
-  return (String(chunk || '').match(/(?:"[^"]*"|'[^']*'|\\[ \t]|\S)+/g) || []).map((t) =>
-    t.replace(/"([^"]*)"|'([^']*)'|\\([ \t])/g, (_, a, b, c) => a ?? b ?? c),
+function tokens(chunk, escapes = false) {
+  if (!escapes)
+    return (String(chunk || '').match(/(?:"[^"]*"|'[^']*'|\\[ \t]|\S)+/g) || []).map((t) =>
+      t.replace(/"([^"]*)"|'([^']*)'|\\([ \t])/g, (_, a, b, c) => a ?? b ?? c),
+    );
+  // r3 (P0-4): outside quotes a backslash escapes any next character, as bash reads it (`'it'\''s'` is it's).
+  return (String(chunk || '').match(/(?:"(?:[^"\\]|\\[\s\S])*"|'[^']*'|\\[\s\S]|\S)+/g) || []).map((t) =>
+    t.replace(/"((?:[^"\\]|\\[\s\S])*)"|'([^']*)'|\\([\s\S])/g, (_, a, b, c) =>
+      a != null ? a.replace(/\\(["\\$`])/g, '$1') : b ?? c,
+    ),
   );
 }
 
@@ -77,6 +87,13 @@ function segments(command, escapes = false) {
   for (let i = 0; i < s.length; i++) {
     const c = s[i];
     if (quote) {
+      // OWNER-LINE-LLM-1 (M3): in the POSIX reading a backslash inside double quotes escapes the next character, so
+      // `echo "\"" ; git push` is two commands, as bash reads it.
+      if (escapes && quote === '"' && c === '\\' && i + 1 < s.length) {
+        buf += c + s[i + 1];
+        i++;
+        continue;
+      }
       buf += c;
       if (c === quote) quote = null;
       continue;
@@ -732,6 +749,12 @@ function liftSubstitutions(s, escapes = false) {
   for (let i = 0; i < s.length; i++) {
     const c = s[i];
     if (quote) {
+      // OWNER-LINE-LLM-1 (M3): in the POSIX reading a backslash inside double quotes escapes the next character (`\"`).
+      if (escapes && quote === '"' && c === '\\' && i + 1 < s.length) {
+        text += c + s[i + 1];
+        i++;
+        continue;
+      }
       text += c;
       if (c === quote) quote = null;
       continue;
@@ -1226,7 +1249,7 @@ function readCommands(command, depth, escapes, ps = false, rc = {}) {
   const lifted = liftSubstitutions(withoutWrittenHeredocs(command), escapes);
   for (const inner of lifted.inners) if (inner.trim()) nested(inner, true);
   for (const seg of segments(lifted.text, escapes)) {
-    const t = stripRedirects(tokens(seg.text));
+    const t = stripRedirects(tokens(seg.text, escapes));
     // Before the command word is found: a segment that is only an assignment (`export GIT_EDITOR=…`) has none.
     const env = execEnvAssignment(t);
     if (env) out.unsure.push(env);

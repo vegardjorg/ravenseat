@@ -1,8 +1,9 @@
 // =============================================================
-// ownerLineRefusal.test.ts: cicd-RV61 (review of KS-S31, security#3 L1). An owner line that refuses one id with a
-// word outside the command words ("approve T-1, reject T-2", "approve T-1, not T-2") passes the approve call on the
-// other id only, in both assent modes (lib/approvalAsk.js lineHoldsBack, now also in rigid mode). resolve keeps its
-// answers in rigid mode (a "no" is an answer). Pure: temporary transcript files, no process.
+// ownerLineRefusal.test.ts: cicd-RV61 (review of KS-S31, security#3 L1) and OWNER-LINE-LLM-1 (owner 17.12). The guard
+// no longer reads refusal words on an owner line ("approve T-1, reject T-2", "approve T-1, not T-2"): meaning is the
+// orchestrator's call, stated in --reading and kept in the change log next to the line, so a misread is visible and
+// undoable. The guard keeps the id match as the fast path, the newest line and one use per call. resolve keeps its
+// answers ("no Q-2" is the answer to Q-2). Pure: temporary transcript files, no process.
 // =============================================================
 import { describe, it, expect } from 'vitest';
 import { join } from 'node:path';
@@ -33,14 +34,18 @@ const wired = (dir: string, assent: string) => ({
 });
 const transcript = (dir: string, rows: string[]) => writeFileSync(join(dir, 'session.jsonl'), `${rows.join('\n')}\n`);
 
-describe('cicd-RV61: a refused id on the owner line is held back in both assent modes', () => {
+describe('OWNER-LINE-LLM-1: refusal words are the orchestrator\'s reading, never parsed by the guard', () => {
   for (const assent of ['rigid', 'loose'])
     for (const line of ['approve T-1, reject T-2', 'approve T-1, not T-2', 'approve T-1, deny T-2'])
-      it(`${assent}: "${line}" passes approve T-1, never approve T-2`, () => {
+      it(`${assent}: "${line}" passes approve T-1 once; the guard reads no refusal`, () => {
         withDir((dir) => {
           transcript(dir, [owner(line, 'u-1')]);
-          expect(AA.overrideFinding(`${R} approve T-2 --by owner --owner-said "${line}"`, wired(dir, assent))?.decision).toBe('deny');
           expect(AA.overrideFinding(`${R} approve T-1 --by owner --owner-said "${line}"`, wired(dir, assent))).toBeNull();
+          // One use per call still holds.
+          expect(AA.overrideFinding(`${R} approve T-1 --by owner --owner-said "${line}"`, wired(dir, assent))?.decision).toBe('deny');
+          // A stale line still refuses, whatever it says.
+          transcript(dir, [owner(line, 'u-1'), owner('vent', 'u-2')]);
+          expect(AA.overrideFinding(`${R} approve T-2 --by owner --owner-said "${line}"`, wired(dir, assent))?.decision).toBe('deny');
         });
       });
 
