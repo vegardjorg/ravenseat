@@ -12,6 +12,7 @@ name: gates
 on:
   push:
     branches: [__BASE_BRANCH__]
+    # Remove '**/*.md' (here and under pull_request) when your gates check markdown files.
     paths-ignore: ['**/*.md', 'docs/**']
   pull_request:
     paths-ignore: ['**/*.md', 'docs/**']
@@ -34,7 +35,7 @@ jobs:
 
       # ---- Your runtime setup goes here (pick what your project uses, then the install step) ----
       # - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
-      #   with: { node-version: 20, cache: npm }
+      #   with: { node-version: 22, cache: npm }
       # - run: npm ci
       #
       # - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
@@ -44,13 +45,13 @@ jobs:
       # - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
       #   with: { go-version: stable }
 
-      - name: Run the gates from queue.config.json
+      - name: Run the gates from __CONFIG_FILE__
         shell: bash
         run: |
           # gates.quick, one command per line (jq is preinstalled on GitHub's Ubuntu runners).
-          jq -r '(.gates.quick // [])[]' queue.config.json > "$RUNNER_TEMP/gates.txt"
+          jq -r '(.gates.quick // [])[]' __CONFIG_FILE__ > "$RUNNER_TEMP/gates.txt"
           if [ ! -s "$RUNNER_TEMP/gates.txt" ]; then
-            echo "gates.quick in queue.config.json is empty: nothing to run"
+            echo "gates.quick in __CONFIG_FILE__ is empty: nothing to run"
             exit 0
           fi
           while IFS= read -r cmd <&3; do

@@ -21,7 +21,7 @@
 
 const path = require('node:path');
 const { PLUGIN_LAYOUT } = require('./facts.js');
-const { isPolicyHost } = require('./bridge.cjs');
+const { isPolicyHost } = require('../trust.cjs');
 
 /** The skills and agents the plugin would carry (the queue's own, renamed to Antigravity's tools in B2). */
 const SKILLS = Object.freeze([

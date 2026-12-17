@@ -44,7 +44,8 @@
 //   7. --settings in a plugin install records the plugin version in <dataFolder>/setup.json, so the board can show
 //      that setup must be run again after an update (lib/queueUpdate.js).
 //   8. --ci: writes the GitHub Actions template <plugin>/templates/ci-github.yml to .github/workflows/ravenseat-gates.yml (it
-//      runs the project's own gates.quick, with baseBranch filled in). An existing file is NEVER replaced, also not
+//      runs the project's own gates.quick, with baseBranch and the config's path filled in, so a .ravenseat/ project
+//      works too). An existing file is NEVER replaced, also not
 //      with --overwrite. Opt-in only: /ravenseat:setup asks first.
 //   9. One TIP line for the opt-in checks that are off, then one line per check (lib/optInChecks.js tipLines: keys in
 //      approved commands, the project's own .gitignore, the secret scan at receive and the rest), so the setup skill
@@ -548,7 +549,7 @@ export function setupProject(o) {
   }
 
   // 8: --ci, the GitHub Actions template. Never over an existing workflow.
-  if (o.ci) log.notes.push(writeCiTemplate(t, { dry: o.dry }));
+  if (o.ci) log.notes.push(writeCiTemplate(t, { dry: o.dry, configFile: configTo }));
 
   // 9: one tip for the opt-in checks that are off (lib/optInChecks.js), each check only once: the keys tipped are kept in
   // setup-tips.json in the queue's data folder, so a second setup or --update does not ask again.
@@ -822,7 +823,11 @@ export function projectGates(target) {
   return { checks, lists: K.gateLists(checks) };
 }
 
-/** Writes the CI template to <target>/CI_WORKFLOW unless it exists. Returns a note for the log. */
+/**
+ * Writes the CI template to <target>/CI_WORKFLOW unless it exists. Returns a note for the log. o.configFile is the
+ * config's absolute path (default: where configHome finds it); the workflow reads it by its repo path (B8-4: with
+ * --root .ravenseat it is .ravenseat/queue.config.json, and a root path made CI fail at once).
+ */
 export function writeCiTemplate(target, o = {}) {
   const to = path.join(target, ...CI_WORKFLOW.split('/'));
   if (fs.existsSync(to)) return `${CI_WORKFLOW}: kept (already there; setup never overwrites a workflow)`;
@@ -832,7 +837,10 @@ export function writeCiTemplate(target, o = {}) {
   const base = KK.config({ root: target }).baseBranch || 'main';
   if (!o.dry) {
     fs.mkdirSync(path.dirname(to), { recursive: true });
-    fs.writeFileSync(to, fs.readFileSync(from, 'utf8').split('__BASE_BRANCH__').join(base));
+    const configFile = o.configFile ?? require('./lib/projectRoot.js').configHome(target).configFile;
+    const rel = path.relative(target, configFile).split(path.sep).join('/');
+    const text = fs.readFileSync(from, 'utf8').split('__BASE_BRANCH__').join(base).split('__CONFIG_FILE__').join(rel);
+    fs.writeFileSync(to, text);
   }
   const others = (() => {
     try {

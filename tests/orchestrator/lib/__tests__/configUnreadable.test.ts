@@ -105,6 +105,20 @@ describe('the CLI stops instead of running on the defaults', () => {
     expect(d.out).toMatch(/the queue commands stop/);
     expect(p.run('ravenseat.mjs', 'help').code).toBe(0);
   }, 60_000);
+
+  it('B8-4: ravenseat queue doctor runs too, and ravenseat queue decide --help prints help and changes nothing', () => {
+    const p = project(BROKEN);
+    const d = p.run('ravenseat.mjs', 'queue', 'doctor');
+    expect(d.code).toBe(1);
+    expect(d.out).toMatch(/^FAIL {2}config {5}.*queue\.config\.json does not parse \(line 4, column 1\)/m);
+    const before = fs.readdirSync(p.data);
+    const h = p.run('ravenseat.mjs', 'queue', 'decide', '--help');
+    expect(h.code).toBe(0);
+    expect(h.out).toMatch(/decide/);
+    expect(h.error).not.toMatch(/cannot be read/);
+    expect(fs.readdirSync(p.data)).toEqual(before);
+    expect(fs.readFileSync(p.file, 'utf8')).toBe(BROKEN);
+  }, 60_000);
 });
 
 describe('the push guard answer while the config is unreadable (lib/configGuard.js)', () => {
