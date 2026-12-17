@@ -17,6 +17,8 @@
     { "id": "ui-state", "title": "UI state" },
     { "id": "duplication", "title": "a rule or helper written again" },
     { "id": "scope-drift", "title": "a change outside the mission or its files" },
+    { "id": "architecture", "title": "a design change that needs the owner's call" },
+    { "id": "security-design", "title": "a change to what a guard allows or denies (owner's call)" },
     { "id": "other", "title": "anything else (never gives a proposal)" }
   ]
 }

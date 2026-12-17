@@ -116,8 +116,18 @@ function setup(config: Record<string, unknown> = {}, gates: string[] = [redForA(
 }
 
 describe('the fix-round plateau', () => {
-  it('the same red gate after a fix round: one owner question, and the answer allows the round', () => {
-    const { p, A, scratch, fixRound, questions } = setup();
+  it('ERR-ROUTE-1: the same red gate after a fix round is a code error: the next round starts with one note line, no question', () => {
+    const { p, fixRound, questions } = setup();
+    expect(p.run('receive', 'A').out).toContain('RESUME A-r1 (fix)');
+    fixRound(1);
+    const next = p.run('receive', 'A');
+    expect(next.out).toContain('Fix-round plateau without an owner question: the causes are code');
+    expect(next.out).toContain('RESUME A-r2 (fix)');
+    expect(questions()).toEqual([]);
+  }, 240_000);
+
+  it('errorRoute.mode ask: the same red gate after a fix round gives one owner question, and the answer allows the round', () => {
+    const { p, A, scratch, fixRound, questions } = setup({ errorRoute: { mode: 'ask' } });
     const first = p.run('receive', 'A');
     expect(first.out).toContain('RESUME A-r1 (fix)');
     expect(A().resumed?.[0]?.tip).toMatch(/^[0-9a-f]{40}$/);
@@ -191,7 +201,7 @@ describe('the fix-round plateau', () => {
   // SHIPPED is the queue.config.json value: the SEC-EASE-3 WIRE line makes it undefined (no key, the shipped default)
   // when the default lands; until then it is the value that default will have.
   const SHIPPED = { fixPlateau: undefined };
-  it('SEC-EASE-3: the shipped config on the plateau pattern: rounds 2 and 3 start, the cap asks before round 4', () => {
+  it('SEC-EASE-3 + ERR-ROUTE-1: the shipped config on the plateau pattern: rounds 2 and 3 start, and a red gate (code) goes past the cap with no question', () => {
     const { p, A, fixRound, questions } = setup(SHIPPED);
     expect(p.run('receive', 'A').out).toContain('RESUME A-r1 (fix)');
     for (const round of [1, 2]) {
@@ -202,11 +212,12 @@ describe('the fix-round plateau', () => {
     }
     fixRound(3, { commit: false });
     const capped = p.run('receive', 'A');
-    expect(capped.code, capped.out).toBe(8);
-    expect(capped.out).toContain('FIX-ROUND CAP: A has had 3 fix round(s) (cap 3)');
+    expect(capped.code, capped.out).not.toBe(8);
+    expect(capped.out).toContain('Fix round 4 past the cap (3) without an owner question: the causes are code');
+    expect(capped.out).toContain('RESUME A-r4 (fix)');
     expect(capped.out).not.toContain('FIX-ROUND PLATEAU');
-    expect(questions()).toEqual(['A.fixcap3']);
-    expect(A().resumed).toHaveLength(3);
+    expect(questions()).toEqual([]);
+    expect(A().resumed).toHaveLength(4);
   }, 240_000);
 });
 

@@ -3,7 +3,8 @@
 //
 // Locks: (1) `receive` runs the done command in the track's worktree before any review: red gives the blocker gate-red,
 // only the tail of the output, and a fix round whose brief carries that tail; (2) at the cap (maxFixRounds / max_fix_rounds)
-// the next fix round is not started: the task gets a registered owner question in waiting_on and the blocker
+// a red done command alone (a code error, ERR-ROUTE-1) starts the next round with a note line; with an architecture
+// finding on the task the next fix round is not started: the task gets a registered owner question in waiting_on and the blocker
 // owner-question (exit 8), and a resolved question allows one more round; (3) a green command lets receive go on, and
 // `merge` does not run it again on the same tip but does after a new commit; (4) `edit` validates and removes the field.
 // Runs queue.mjs against a temporary queue (QUEUE_FOLDER), a temporary git repo (QUEUE_GIT) with a worktree for the track
@@ -121,6 +122,11 @@ describe('queue.mjs receive, resume and merge with a done command', () => {
       return { code: r.status, out: r.stdout ?? '', error: r.stderr ?? '' };
     };
     const queue = () => JSON.parse(fs.readFileSync(path.join(folder, 'queue.json'), 'utf8')) as Queue;
+    // Edits the live queue in place (not a seed: the task is already there from add and receive).
+    const writeQueue = (q: Queue) => fs.writeFileSync(
+      path.join(folder, 'queue.json'),
+      JSON.stringify(q),
+    );
     const find = () => queue().tasks[0];
     const report = (dir: string, text: string) => {
       fs.mkdirSync(path.join(scratch, dir), { recursive: true });
@@ -170,15 +176,33 @@ describe('queue.mjs receive, resume and merge with a done command', () => {
     // The mission itself states the done command, so the agent runs it before it reports.
     expect(p1).toContain('**Done command (binding):**');
 
-    // ---- 2. The fix round delivers, still red: the cap (1) is reached, an owner question instead of round 2 ----
+    // ---- 2. The fix round delivers, still red: the cap (1) is reached, but a red done command is a code error
+    // (ERR-ROUTE-1, errorRoute.mode auto): round 2 starts with one note line and no owner question ----
+    // The fix round commits (a round that commits nothing is a tip plateau, which still asks the owner).
+    g(['switch', '-q', 'queue/A'], worktree);
+    fs.writeFileSync(path.join(worktree, 'lib', 'A1.ts'), 'export const a1 = 1;\n');
+    g(['add', '--', 'lib/A1.ts'], worktree);
+    g(['commit', '-q', '-m', 'fix: A round 1'], worktree);
     report('A-r1', `${RES}\n\n# Fix round 1\n`);
+    const m2a = run('receive', 'A');
+    expect(m2a.out).toContain('Fix round 2 past the cap (1) without an owner question: the causes are code');
+    expect(m2a.out).toContain('RESUME A-r2 (fix)');
+    expect(queue().question?.['A.fixcap1']).toBeUndefined();
+    g(['switch', '-q', 'queue/A'], worktree);
+    // A reviewer finding that needs the owner's call (class architecture) is on the task: the next red asks.
+    const withItem = queue();
+    withItem.tasks[0].review_items = [
+      { key: 'reviewer#1:M1', code: 'M1', severity: 'M', mark: 'fix-round', class: 'architecture', text: 'Moves a module boundary.', status: 'open', reviewer: 'reviewer', round: 1 },
+    ];
+    writeQueue(withItem);
+    report('A-r2', `${RES}\n\n# Fix round 2\n`);
     const m2 = run('receive', 'A');
     expect(m2.code).toBe(8);
-    expect(m2.out).toContain('FIX-ROUND CAP: A has had 1 fix round(s) (cap 1)');
-    expect(fs.existsSync(path.join(scratch, 'prompt-A-r2.md'))).toBe(false);
+    expect(m2.out).toContain('FIX-ROUND CAP: A has had 2 fix round(s) (cap 1)');
+    expect(fs.existsSync(path.join(scratch, 'prompt-A-r3.md'))).toBe(false);
     const q = queue();
-    expect(q.question?.['A.fixcap1']?.text).toMatch(/1 fix round\(s\).*still not done/);
-    expect(find().waiting_on).toEqual(['A.fixcap1']);
+    expect(q.question?.['A.fixcap2']?.text).toMatch(/2 fix round\(s\).*still not done.*needs your call \(architecture\)/);
+    expect(find().waiting_on).toEqual(['A.fixcap2']);
     expect((find().blocks as { code: string; to?: string }[]).find((b) => !b.to)?.code).toBe('owner-question');
     // resume by hand is refused the same way while the question is open.
     expect(run('resume', 'A', '--reason', 'fix').code).toBe(8);
@@ -186,22 +210,26 @@ describe('queue.mjs receive, resume and merge with a done command', () => {
     expect(run('resume', 'A', '--reason', 'context').code).toBe(0);
 
     // ---- 3. The owner answers: exactly one more round, with the answer in the brief ----
-    expect(run('resolve', 'A.fixcap1', '--answer', 'Use the cache, not a retry.').code).toBe(0);
+    expect(run('resolve', 'A.fixcap2', '--answer', 'Use the cache, not a retry.').code).toBe(0);
     // U2 (audit P0-4.1): the answer closes the owner-question block (registered), so the task does not sit in review.
     expect((find().blocks as { code: string; to?: string; registered?: string[] }[]).filter((b) => !b.to)).toEqual([]);
-    expect((find().blocks as { code: string; registered?: string[] }[]).find((b) => b.code === 'owner-question')?.registered).toEqual(['A.fixcap1']);
+    expect((find().blocks as { code: string; registered?: string[] }[]).find((b) => b.code === 'owner-question')?.registered).toEqual(['A.fixcap2']);
     const r3 = run('resume', 'A', '--reason', 'fix');
     expect(r3.code).toBe(0);
-    expect(r3.out).toContain("allowed by the owner's answer to A.fixcap1");
+    expect(r3.out).toContain("allowed by the owner's answer to A.fixcap2");
     // The fix round's resume detached the old worktree (WT-FREE-B); the new agent's prepare-track --continue re-attaches it.
     g(['switch', '-q', 'queue/A'], worktree);
     const round = (find().resumed as { round: number }[]).at(-1)?.round;
     const p3 = fs.readFileSync(path.join(scratch, `prompt-A-r${round}.md`), 'utf8');
     expect(p3).toContain('Use the cache, not a retry.');
     expect(p3).toContain('fail line 59');
-    // The next fix round needs a new answer (A.fixcap2).
+    // The architecture finding is still open, so the next fix round needs a new answer (A.fixcap3).
     expect(run('resume', 'A', '--reason', 'fix').code).toBe(8);
-    expect(queue().question?.['A.fixcap2']).toBeTruthy();
+    expect(queue().question?.['A.fixcap3']).toBeTruthy();
+    // The owner settled the design call: the finding is closed, so it no longer holds the merge.
+    const settled = queue();
+    settled.tasks[0].review_items = [];
+    writeQueue(settled);
 
     // ---- 4. Green: receive goes on to the review package, merge does not run it again on the same tip ----
     expect(run('edit', 'A', '--json', JSON.stringify({ done_when: GREEN }), '--by', 'owner').code).toBe(0);
@@ -224,8 +252,8 @@ describe('queue.mjs receive, resume and merge with a done command', () => {
     expect(mg2.code).toBe(0);
     expect(mg2.out).toContain('DONE COMMAND (merge)');
     expect(find().done_check).toMatchObject({ ok: true, step: 'merge' });
-    // Two red runs (receive and the fix round's receive) gave two rows; the green runs gave none.
-    expect(findingRows().map((r) => r.caught_by)).toEqual(['done-check', 'done-check']);
+    // Three red runs (receive and the two fix rounds' receives) gave three rows; the green runs gave none.
+    expect(findingRows().map((r) => r.caught_by)).toEqual(['done-check', 'done-check', 'done-check']);
 
     // ---- 5. null removes the field ----
     expect(run('edit', 'A', '--json', JSON.stringify({ done_when: null, max_fix_rounds: null }), '--by', 'owner').code).toBe(0);

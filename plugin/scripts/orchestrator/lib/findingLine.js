@@ -370,6 +370,8 @@ function contractLines(classes = FC.coreClasses()) {
     '`FINDING <code> <H|M|L> <mark> <class> @ <file:line|-> | <one sentence>`',
     '(code H1, M1, L1 ...; mark: H fix-round, M fix-round or mechanical, L defer or before-merge.',
     `${FC.promptLine(classes)})`,
+    // ERR-ROUTE-1 (lib/errorRoute.js): these two go to the owner; every other class goes straight to a fix round.
+    'Owner call: class architecture (a design change) or security-design (the fix changes what a guard allows or denies, not a bug fix), or the tag [architecture] or [security-design] in the sentence.',
     // B8-1: one filled line and the slips that made reports unreadable, plus the count rule.
     'Example: FINDING M1 M fix-round contract-drift @ src/a.js:12 | The handler drops the error; return it.',
     'A plain line: no bold, no list number, one line number (not a range), no backticks around the path.',

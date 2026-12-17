@@ -660,6 +660,32 @@ function wiringItems(queue) {
   return out;
 }
 
+/**
+ * ERR-ROUTE-1 (lib/errorRoute.js deliveryRoute): a review task with no open blocker whose open fix-round findings are
+ * all code or CI kinds gets the ready `resume <id> --reason fix` line (no owner question); an architecture,
+ * security-design or unknown finding gets one OWNER CALL line with a recommendation. An error never hides the rest.
+ */
+function fixRouteItems(queue) {
+  const out = [];
+  try {
+    const ER = require('./lib/errorRoute.js');
+    for (const o of queue.tasks ?? []) {
+      if (o.status !== 'review' || L.openBlockOf(o)) continue;
+      const r = ER.deliveryRoute(o, { cfg: CONFIG, cli: CLI });
+      if (!r) continue;
+      out.push(
+        r.route === 'fix-round'
+          ? `FIX ROUTE ${o.id}: the open findings are ${r.classes.join(', ')} (errorRoute auto): a fix round, no owner question. Next: ${r.action}`
+          : `OWNER CALL ${o.id}: an open finding needs the owner's call (${r.classes.join(', ')}). Recommend: read it and answer; ` +
+              `${CLI} resume ${o.id} --reason fix registers the owner question and starts no round.`,
+      );
+    }
+  } catch {
+    return out; // error-ignored: the rest of the pulse
+  }
+  return out;
+}
+
 /** Proposals the pulse's auto-accept would take now, tried on a copy so nothing is accepted here. */
 function autoAcceptItems(queue) {
   // PERF (11.12): the copy of a 5 MB queue took about 57 ms on every pulse; without a proposal there is nothing to try.
@@ -2223,6 +2249,7 @@ export function cmdPulseCheck() {
     ...runItems().filter((l) => !recvEnd.runIds.has(String(l).split(' ')[1])),
     ...processItems(),
     ...wiringItems(queue),
+    ...fixRouteItems(queue),
     ...autoFix.items,
   ];
   // REVIEW-PILE: a review task with no other line gets RESUME/STUCK/IDLE (lib/reviewIdle.js); one already named above

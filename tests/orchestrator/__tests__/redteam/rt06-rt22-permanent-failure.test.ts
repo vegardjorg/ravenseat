@@ -27,7 +27,9 @@ describe('RT-06 and RT-22: a task that never passes stops at the cap, and the in
     const p = project({
       gates: [redForA()],
       // The plateau check would stop A after its first fix round (same red gate every round); this test is about the cap.
-      config: { maxFixRounds: 2, fixPlateau: false },
+      // ERR-ROUTE-1: a red gate is a code error, so past the cap the rounds go on by themselves up to errorRoute.hardCap
+      // (3 here, the default is 8): the hard ceiling is what stops the loop.
+      config: { maxFixRounds: 2, fixPlateau: false, errorRoute: { mode: 'auto', hardCap: 3 } },
       tasks: [task('A'), task('B', { depends_on: ['A'] }), task('C'), task('D'), task('E')],
     });
     const queue = () => JSON.parse(fs.readFileSync(path.join(p.folder, 'queue.json'), 'utf8'));
@@ -49,21 +51,23 @@ describe('RT-06 and RT-22: a task that never passes stops at the cap, and the in
     };
     const before = snapshot(p.repo, p.folder);
 
-    // Delivery and two fix rounds: each red receive starts the next round.
-    for (let round = 1; round <= 2; round++) {
+    // Delivery and three fix rounds: each red receive starts the next round; round 3 is past the cap (2) with a note.
+    for (let round = 1; round <= 3; round++) {
       const r = p.run('receive', 'A');
       expect(r.code, r.out).not.toBe(0);
       expect(r.out).toContain(`RESUME A-r${round} (fix)`);
+      if (round === 3) expect(r.out).toContain('Fix round 3 past the cap (2) without an owner question');
       fixRound(round);
     }
-    // The third red receive is the cap: no round 3, one owner question, exit 8.
+    // The fourth red receive is the hard ceiling: no round 4, one owner question, exit 8.
     const capped = p.run('receive', 'A');
     expect(capped.code, capped.out).toBe(8);
-    expect(capped.out).toContain('FIX-ROUND CAP: A has had 2 fix round(s) (cap 2)');
-    expect(fs.existsSync(path.join(scratch, 'prompt-A-r3.md'))).toBe(false);
+    expect(capped.out).toContain('FIX-ROUND CAP: A has had 3 fix round(s) (cap 2)');
+    expect(fs.existsSync(path.join(scratch, 'prompt-A-r4.md'))).toBe(false);
     const questions = () => Object.keys(queue().question ?? {}).filter((k) => k.startsWith('A.'));
-    expect(questions()).toEqual(['A.fixcap2']);
-    expect(A().waiting_on).toEqual(['A.fixcap2']);
+    expect(questions()).toEqual(['A.fixcap3']);
+    expect(A().waiting_on).toEqual(['A.fixcap3']);
+    expect(queue().question['A.fixcap3'].text).toMatch(/hard ceiling for automatic rounds is reached \(errorRoute.hardCap 3\)/);
     expect(A().blocks?.find((b) => !b.to)?.code).toBe('owner-question');
 
     // Not tried again after the cap, and not asked twice: neither by resume nor by a new receive.
@@ -71,7 +75,7 @@ describe('RT-06 and RT-22: a task that never passes stops at the cap, and the in
     expect(p.run('resume', 'A', '--reason', 'fix').code).toBe(8);
     expect(p.run('receive', 'A').code).toBe(8);
     expect(A().resumed?.length).toBe(rounds);
-    expect(questions()).toEqual(['A.fixcap2']);
+    expect(questions()).toEqual(['A.fixcap3']);
     expect(A().status).not.toBe('done');
 
     // The rest: B waits on A, C, D and E are offered and start.
@@ -90,7 +94,7 @@ describe('RT-06 and RT-22: a task that never passes stops at the cap, and the in
     expect(p.taskOf('B')?.status).toBe('waiting');
 
     // Nothing of the user's changed, nothing merged, and A's work is still on its branch.
-    expect(p.g(['log', '-1', '--format=%s', 'queue/A'])).toBe('fix: A round 2');
+    expect(p.g(['log', '-1', '--format=%s', 'queue/A'])).toBe('fix: A round 3');
     expectUserThingsIntact(before, { untracked: ['.claude/'], branches: ['queue/A'] });
   }, 240_000);
 });

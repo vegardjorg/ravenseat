@@ -31,9 +31,14 @@ function project(content?: unknown) {
 }
 
 describe('coreClasses', () => {
-  it('has the 17 ids of the contract, other last, each with a title', () => {
+  it('has the 19 ids of the contract, other last, each with a title', () => {
     const ids = FC.coreClasses().map((c: { id: string }) => c.id);
-    expect(ids).toHaveLength(17);
+    expect(ids).toHaveLength(19);
+    // ERR-ROUTE-1: the owner-call classes are kept by normalizeClass, so lib/errorRoute.js can route them to the owner.
+    expect(ids).toContain('architecture');
+    expect(ids).toContain('security-design');
+    expect(FC.normalizeClass('architecture')).toBe('architecture');
+    expect(FC.normalizeClass('security-design')).toBe('security-design');
     // Repeated work and work outside the mission are counted per area, so they get their own classes.
     expect(ids).toContain('duplication');
     expect(ids).toContain('scope-drift');
@@ -123,7 +128,7 @@ describe('classesFor', () => {
   it('a broken file never throws: the core list and one warning', () => {
     for (const bad of ['{ not json', '"a string"', '[1,2]', '{"classes": 7}']) {
       const r = FC.classesFor(project(bad));
-      expect(r.classes).toHaveLength(17);
+      expect(r.classes).toHaveLength(19);
       expect(r.warnings.length).toBeGreaterThanOrEqual(1);
     }
   });

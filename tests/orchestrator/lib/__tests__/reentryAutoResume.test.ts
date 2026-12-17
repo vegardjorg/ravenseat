@@ -153,10 +153,27 @@ describe('REENTRY-AUTO-RESUME-1: the pulse refuses and keeps the REENTRY CONFLIC
     expect(RI.reentryConflictItems(queue, { now: NOW })).toEqual(line);
   });
 
-  it('no fix-round budget left (at maxFixRounds): a skip, no resume', () => {
+  it('ERR-ROUTE-1: at maxFixRounds the conflict is code, so the round is prepared; at the hard ceiling a skip', () => {
+    const atCap = { tasks: [task('A', { resumed: [1, 2, 3].map((round) => ({ round, reason: 'fix' })) })] };
+    const h = harness(atCap);
+    RAR.runStep(atCap, h.d);
+    expect(h.calls.map((c) => c[0])).toEqual(['resume']);
+    const hard = { tasks: [task('A', { resumed: Array.from({ length: 8 }, (_, i) => ({ round: i + 1, reason: 'fix' })) })] };
+    const h2 = harness(hard);
+    const r = RAR.runStep(hard, h2.d);
+    expect(h2.calls).toEqual([]);
+    expect(r.decisions).toEqual([expect.objectContaining({ task: 'A', kind: 'skip', reason: expect.stringMatching(/hard ceiling 8/) })]);
+    // An architecture finding on the task waits for the owner, below the cap too.
+    const design = { tasks: [task('A', { review_items: [{ code: 'M1', status: 'open', mark: 'fix-round', class: 'architecture', text: 'x' }] })] };
+    const h3 = harness(design);
+    expect(RAR.runStep(design, h3.d).decisions).toEqual([expect.objectContaining({ kind: 'skip', reason: expect.stringMatching(/owner first \(.*architecture/) })]);
+    expect(h3.calls).toEqual([]);
+  });
+
+  it('no fix-round budget left (at maxFixRounds, errorRoute.mode ask): a skip, no resume', () => {
     const resumed = [1, 2, 3].map((round) => ({ round, reason: 'fix' }));
     const queue = { tasks: [task('A', { resumed })] };
-    const { d, calls } = harness(queue);
+    const { d, calls } = harness(queue, { cfg: { errorRoute: { mode: 'ask' } } });
     const r = RAR.runStep(queue, d);
     expect(calls).toEqual([]);
     expect(r.decisions).toEqual([expect.objectContaining({ task: 'A', kind: 'skip', reason: expect.stringMatching(/no fix-round budget left \(3 of 3\)/) })]);

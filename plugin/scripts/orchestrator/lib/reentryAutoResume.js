@@ -6,7 +6,8 @@
 // CONFLICT item (lib/reviewIdle.js reentryConflictItems) whose next step is `resume <id> --reason fix`. Running that
 // resume from the pulse risks the strand bug HF-FLOW-B fixed: resume reserves a round, and a round no agent takes holds
 // a slot. So, under autonomy.transitions safe or full:
-//   - prepare: a REENTRY CONFLICT task with fix-round budget left (doneCheck.js fixCap, never at the cap), a free run
+//   - prepare: a REENTRY CONFLICT task with fix-round budget left (doneCheck.js fixCap routed by lib/errorRoute.js: the
+//     conflict is code, so past the cap only errorRoute.hardCap or mode ask stops it), a free run
 //     slot, no owner block and a conflict that is not hard gets `resume <id> --reason fix` from the pulse, once per
 //     conflict (key reentry-fix:<id>:<tip at the check>, in auto-transitions.json), and one START REENTRY FIX item that
 //     wakes the session with the round's prompt;
@@ -25,6 +26,7 @@
 const RI = require('./reviewIdle.js');
 const AT = require('./logic/attempt.js');
 const DC = require('./doneCheck.js');
+const ER = require('./errorRoute.js');
 const AU = require('./autonomy.js');
 
 /** The state entry kind (auto-transitions.json) of a prepared re-entry fix round. */
@@ -101,9 +103,16 @@ function decideReentry(queue, facts) {
       out.push({ ...base, kind: 'skip', reason: `hard conflict: ${hard}` });
       continue;
     }
-    const cap = DC.fixCap(o, queue, cfg);
-    if (cap.reached) {
-      out.push({ ...base, kind: 'skip', reason: `no fix-round budget left (${cap.used} of ${cap.max})` });
+    // ERR-ROUTE-1 (lib/errorRoute.js): the conflict is code, so past the cap the round goes on (errorRoute.mode auto)
+    // up to errorRoute.hardCap; an architecture, security-design or unknown cause on the task waits for the owner.
+    const cap = DC.fixCap(o, queue, cfg, { causes: [...ER.causesOf(o), { source: 'merge-conflict' }] });
+    if (!cap.allowed || cap.byOwner) {
+      const why = !cap.reached
+        ? `a cause needs the owner first (${(cap.classes ?? []).join(', ')})`
+        : cap.reason === 'hard-cap'
+          ? `no fix-round budget left (${cap.used} of the hard ceiling ${cap.hardCap})`
+          : `no fix-round budget left (${cap.used} of ${cap.max})`;
+      out.push({ ...base, kind: 'skip', reason: why });
       continue;
     }
     if (!(slots > 0)) {

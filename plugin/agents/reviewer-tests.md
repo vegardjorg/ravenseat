@@ -71,7 +71,8 @@ Disprove it first. This is a step inside your own review: never start other agen
 At most the budget in your prompt (about 1,500 characters when it names none). First line exactly: `FINDINGS H=<n> M=<n> L=<n>`. Then one line per finding, LOW too:
 `FINDING <code> <H|M|L> <mark> <class> @ <file:line|-> | <one sentence>`
 (code H1, M1, L1 ...; mark: H fix-round, M fix-round or mechanical, L defer or before-merge.
-Classes: unchecked-error, access-control, injection, secret-leak, contract-drift, null-undefined, concurrency-order, migration-schema, config-env, dependency-build, time-zone, data-loss, test-weakening, ui-state, duplication, scope-drift, other (or -).)
+Classes: unchecked-error, access-control, injection, secret-leak, contract-drift, null-undefined, concurrency-order, migration-schema, config-env, dependency-build, time-zone, data-loss, test-weakening, ui-state, duplication, scope-drift, architecture, security-design, other (or -).)
+Owner call: class architecture (a design change) or security-design (the fix changes what a guard allows or denies, not a bug fix), or the tag [architecture] or [security-design] in the sentence.
 Example: FINDING M1 M fix-round contract-drift @ src/a.js:12 | The handler drops the error; return it.
 A plain line: no bold, no list number, one line number (not a range), no backticks around the path.
 The FINDINGS counts are the number of FINDING lines per severity, LOW `defer` lines included.
