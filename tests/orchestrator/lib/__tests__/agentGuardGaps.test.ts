@@ -1,5 +1,5 @@
 // =============================================================
-// redteam/agentGuardGaps.test.ts: the gaps an outside review of the guards found (2026-11-11).
+// lib/__tests__/agentGuardGaps.test.ts (moved from redteam/, REDTEAM-UNIT-1: pure, runs in the unit project): the gaps an outside review of the guards found (2026-11-11).
 //
 // Why: three holes in the queue agents' guard rails, each one a command or a file a track could use by mistake or on
 // purpose:
