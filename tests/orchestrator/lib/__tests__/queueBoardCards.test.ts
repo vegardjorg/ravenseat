@@ -12,6 +12,7 @@
 // The whole board is mounted in jsdom (tests/.../boardClient.ts), with the board data from lib/queueBoard.js; no
 // process and no server.
 // =============================================================
+/* e2e-ok: mounts the whole board in jsdom (cards and side panel as drawn, as queueBoardBulk.test.ts UX-1); no process or server */
 import { describe, it, expect, beforeAll } from 'vitest';
 import { mountBoard, resetBoardWindow } from './boardClient';
 
