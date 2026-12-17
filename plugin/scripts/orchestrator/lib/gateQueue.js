@@ -645,9 +645,22 @@ function heldText(ms) {
 }
 
 /**
+ * AUD-B2-2 (review M1): how long a holder.json that stays unreadable still counts as held: the default heartbeat stale
+ * limit (staleMin), since its own staleSec cannot be read. Older than that (no beat touched it), it is stale as before.
+ */
+const UNREADABLE_STALE_MS = DEFAULTS.staleMin * 60_000;
+
+/** Is an unreadable slot (readSlot unreadable) still held? Only while its file was touched within UNREADABLE_STALE_MS. */
+function unreadableHeld(seen, now) {
+  return !!seen?.unreadable && Number.isFinite(seen.mtimeMs) && now - seen.mtimeMs <= UNREADABLE_STALE_MS;
+}
+
+/**
  * What a slot folder holds: { missing: true }, or { text, holder, mtimeMs } (holder null when it cannot be read).
  * AUD-B2-2 (4b): a holder.json Windows holds busy (EBUSY, EPERM) is read again briefly; still busy gives
- * `unreadable: true`, which tryAcquire and heldBy count as held, never as "no holder" that a waiter takes over.
+ * `unreadable: true`, which tryAcquire and heldBy count as held while it is young (unreadableHeld), never as "no holder"
+ * that a waiter takes over at once. Its mtimeMs is holder.json's own (a stat works while a read is refused, and the
+ * holder's beat touches it), else the folder's.
  */
 function readSlot(dir) {
   try {
@@ -661,11 +674,14 @@ function readSlot(dir) {
     }
   } catch (e) {
     if (BUSY.has(e?.code)) {
-      try {
-        return { text: null, holder: null, unreadable: true, mtimeMs: fs.statSync(dir).mtimeMs };
-      } catch {
-        return { missing: true };
+      for (const p of [path.join(dir, HOLDER_FILE), dir]) {
+        try {
+          return { text: null, holder: null, unreadable: true, mtimeMs: fs.statSync(p).mtimeMs };
+        } catch {
+          /* next: the folder */
+        }
       }
+      return { missing: true };
     }
     try {
       return { text: null, holder: null, mtimeMs: fs.statSync(dir).mtimeMs };
@@ -796,7 +812,7 @@ function tryAcquire({ root, slots, who = {}, now = Date.now(), pid = process.pid
         }
         const seen = readSlot(dir);
         if (seen.missing) continue;
-        const why = seen.unreadable ? null : staleReason(seen.holder, { now, alive: elseAlive, mtimeMs: seen.mtimeMs });
+        const why = unreadableHeld(seen, now) ? null : staleReason(seen.holder, { now, alive: elseAlive, mtimeMs: seen.mtimeMs });
         // confirm (acquireWait, LH-15): a holder judged silent is taken only on a second look; until then it is held.
         if (why && (!confirm || confirm(dir, seen, why))) {
           if (takeOver(dir, seen, { pid, now })) continue;
@@ -850,7 +866,7 @@ function heldBy(root, slots, { now = Date.now(), alive = holderLive } = {}) {
   const out = [];
   for (let i = 0; i < slots; i++) {
     const seen = readSlot(path.join(root, `slot-${i}`));
-    if (seen.missing || (!seen.unreadable && staleReason(seen.holder, { now, alive, mtimeMs: seen.mtimeMs }))) continue;
+    if (seen.missing || (!unreadableHeld(seen, now) && staleReason(seen.holder, { now, alive, mtimeMs: seen.mtimeMs }))) continue;
     out.push(seen.holder ? withStuck(seen.holder, path.join(root, `slot-${i}`), now) : {});
   }
   return out;

@@ -953,12 +953,30 @@ describe('AUD-B2-2: a busy holder.json is no loss and no free slot; a reused pid
       return realRead(p, o as BufferEncoding);
     }) as typeof fs.readFileSync);
     // Later than CREATING_MS after the folder was made: an unreadable holder used to read as "no readable holder".
-    const later = Date.now() + 5 * 60_000;
+    const later = Date.now() + 2 * 60_000;
     expect(GQ.readSlot(dir)).toMatchObject({ unreadable: true, holder: null });
     expect(GQ.heldBy(root, 1, { now: later, alive })).toHaveLength(1);
     expect(GQ.tryAcquire({ root, slots: 1, who, now: later, pid: 7, alive }).ok).toBe(false);
     vi.restoreAllMocks();
     expect(JSON.parse(fs.readFileSync(path.join(dir, 'holder.json'), 'utf8')).pid).toBe(42);
+  });
+
+  it('red first (review M1): a holder.json that stays unreadable and untouched past the stale limit is taken over', () => {
+    const root = rootDir();
+    const dir = holdSlot(root, { pid: 42, started: iso(NOW) });
+    const old = new Date(Date.now() - 10 * 60_000);
+    fs.utimesSync(path.join(dir, 'holder.json'), old, old);
+    fs.utimesSync(dir, old, old);
+    const realRead = fs.readFileSync;
+    vi.spyOn(fs, 'readFileSync').mockImplementation(((p: fs.PathOrFileDescriptor, o?: unknown) => {
+      if (String(p).endsWith('holder.json')) throw busy();
+      return realRead(p, o as BufferEncoding);
+    }) as typeof fs.readFileSync);
+    const now = Date.now();
+    expect(GQ.heldBy(root, 1, { now, alive })).toHaveLength(0);
+    expect(GQ.tryAcquire({ root, slots: 1, who, now, pid: 7, alive }).ok).toBe(true);
+    vi.restoreAllMocks();
+    expect(JSON.parse(fs.readFileSync(path.join(dir, 'holder.json'), 'utf8')).pid).toBe(7);
   });
 
   it('red first (8d): by default a holder whose start is before the last boot is stale, though its pid runs now', () => {
