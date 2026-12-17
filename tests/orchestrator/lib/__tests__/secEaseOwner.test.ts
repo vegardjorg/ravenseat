@@ -8,6 +8,8 @@
 // Pure: every command is a string given to the guard's functions; nothing is run.
 // =============================================================
 import { describe, it, expect } from 'vitest';
+import fs from 'node:fs';
+import path from 'node:path';
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const AA = require('../../../../plugin/scripts/orchestrator/lib/approvalAsk.js');
@@ -65,7 +67,53 @@ describe('acceptance 1: an --owner-said that is not the newest owner line runs, 
   });
 
   it('ask keeps the dialog as before', () => {
-    expect(AA.overrideFinding(call, { ...WORK, ownerLine: () => LINE, ownerLineMode: 'ask' })?.decision ?? null).not.toBe('deny');
+    expect(AA.overrideFinding(call, { ...WORK, ownerLine: () => LINE, ownerLineMode: 'ask' })?.decision).toBe('ask');
+  });
+
+  it('ask on an owner line over 30 minutes old keeps the freshness deny (as strict)', () => {
+    const now = Date.now();
+    const line = { text: 'approve T-1', key: 'uuid:u-1', at: now - 31 * 60_000 };
+    const old = `${R} approve T-1 --by owner --owner-said "approve T-1"`;
+    expect(AA.overrideFinding(old, { ...WORK, now, ownerLine: line, ownerLineMode: 'ask' })).toMatchObject({ decision: 'deny', rule: 'owner-line-old' });
+  });
+});
+
+// Review M3: the calls the log branch skips (a bulk decide, a trust-setting call, a protected grant) on an old line.
+describe('log mode: an owner line over 30 minutes old on the calls that keep their dialog', () => {
+  const now = Date.now();
+  const at = (age: number, text: string) => ({ text, key: 'uuid:u-1', at: now - age * 60_000 });
+  const find = (cmd: string, text: string, age: number, mode: string, extra: Record<string, unknown> = {}) =>
+    run(`${R} ${cmd} --by owner --owner-said "${text}"`, { ...WORK, now, ownerLine: at(age, text), ownerLineMode: mode, ...extra });
+
+  it.each([
+    ['decide --apply answers.json', 'decide --apply answers.json Q-1'],
+    ['decide --apply-recommended', 'decide --apply-recommended'],
+  ])('a bulk decide (%s) keeps its dialog in log; strict keeps the deny', (cmd, text) => {
+    const { f, notes } = find(cmd, text, 31, 'log');
+    expect(f).toMatchObject({ decision: 'ask' });
+    expect(notes).toEqual([]);
+    expect(find(cmd, text, 31, 'strict').f).toMatchObject({ decision: 'deny', rule: 'owner-line-old' });
+  });
+
+  it('a trust-setting call (surface accept) on an old line asks in log (it used to deny in strict, never runs silently)', () => {
+    const cmd = 'surface accept S-1';
+    expect(find(cmd, cmd, 1, 'log').f).toMatchObject({ decision: 'allow', rule: 'owner-line' });
+    const { f, notes } = find(cmd, cmd, 31, 'log');
+    expect(f).toMatchObject({ decision: 'ask' });
+    expect(notes).toEqual([]);
+    expect(find(cmd, cmd, 31, 'strict').f).toMatchObject({ decision: 'deny', rule: 'owner-line-old' });
+    expect(find('helpers approve reviewer-x', 'helpers approve reviewer-x', 31, 'log').f).toMatchObject({ decision: 'ask' });
+  });
+
+  it('a protected grant on a line naming its id and file behaves the same in log and strict, old or fresh (unchanged)', () => {
+    const cmd = 'edit Q-1 --add-files plugin/hooks/hooks.json';
+    const text = 'ja, gi Q-1 plugin/hooks/hooks.json';
+    for (const g of ['on', 'off'])
+      for (const age of [1, 31]) {
+        const strict = find(cmd, text, age, 'strict', { protectedGrantDialog: g }).f;
+        expect(find(cmd, text, age, 'log', { protectedGrantDialog: g }).f).toEqual(strict);
+        expect(strict).toBeNull();
+      }
   });
 });
 
@@ -78,6 +126,19 @@ describe('acceptance 2: a protected-file grant on the owner line', () => {
     expect(QC.STANDARD.approvals.protectedGrantDialog).toBe('off');
     expect(QC.STANDARD.approvals.ownerLine).toBe('log');
     expect(AA.overrideFinding(grant, { ...o, ...SHIPPED })).toBeNull();
+  });
+
+  // Review L2: the hook reads both rows from the merged configuration (a project file over the shipped defaults).
+  it('hook-push-guard passes approvals.ownerLine and protectedGrantDialog from the merged config to overrideFinding', () => {
+    const hook = fs.readFileSync(path.resolve(__dirname, '../../../../plugin/scripts/orchestrator/hook-push-guard.mjs'), 'utf8');
+    expect(hook).toContain('ownerLineMode: k.approvals?.ownerLine,');
+    expect(hook).toContain('protectedGrantDialog: k.approvals?.protectedGrantDialog,');
+    expect(hook).toMatch(/const k = [^\n]*config\(\)/);
+    // A project file that sets only one of them keeps the shipped default for the other.
+    const k = QC.merge(QC.STANDARD, { approvals: { ownerLine: 'strict' } });
+    expect(k.approvals).toMatchObject({ ownerLine: 'strict', protectedGrantDialog: 'off', ask: false });
+    expect(QC.merge(QC.STANDARD, { approvals: { protectedGrantDialog: 'on' } }).approvals).toMatchObject({ ownerLine: 'log', protectedGrantDialog: 'on' });
+    expect(AA.overrideFinding(grant, { ...o, ownerLineMode: k.approvals.ownerLine, protectedGrantDialog: k.approvals.protectedGrantDialog })).toBeNull();
   });
 
   it('approvals.protectedGrantDialog off raises no dialog', () => {

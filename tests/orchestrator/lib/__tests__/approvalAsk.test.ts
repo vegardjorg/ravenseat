@@ -1948,7 +1948,7 @@ describe('OWNER-LINE-3 (LOCK-GUARD-1): a stale or spent owner line gives a note,
         // SEC-EASE-1 (FR-101): an add with readable files only writes a queue row, so an id the guard cannot read runs
         // (the CLI checks the id itself); approvals.ownerLine ask keeps the dialog.
         const add = `${R} add --json '{"id":"a b"}' --by owner --owner-said "ja 1-3 all"`;
-        expect(AA.overrideFinding(add, wired(dir))?.decision ?? null).not.toBe('ask');
+        expect(AA.overrideFinding(add, wired(dir))).toBeNull();
         expect(AA.overrideFinding(add, wired(dir, { ownerLineMode: 'ask' }))?.decision).toBe('ask');
       });
     });

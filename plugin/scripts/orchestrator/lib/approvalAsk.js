@@ -2313,6 +2313,9 @@ function findingOf(
       // (an old "ok" never approves a later step). A protected-file grant keeps its dialog; a line with no time passes on.
       // SEC-EASE-1 (approvals.ownerLine log): the old line is a warning line and the call runs; strict keeps the deny.
       const logMode = modeOf(ownerLineMode) === 'log';
+      // SEC-EASE-1 review M3: in log a bulk decide and a trust-setting call on an old line pass on no line (where strict
+      // denied them): they keep the one dialog.
+      const oldKeep = logMode && mayPass && !!newest && lineIsOld(newest, now) && (isBulk || trusted);
       if (mayPass && newest && lineIsOld(newest, now) && !isGrant && !logMode) {
         oldCalls.push({ call, at: newest.at });
         continue;
@@ -2371,7 +2374,7 @@ function findingOf(
       const byLoose = loose && matches && !byLine && !byReading && !byAssent && looseAssentNamesCall(line, call);
       // r4 (security M2): a resolve that grants protected files passes only on a line (or reading) naming its id and files.
       const qBlocked = qFiles.length > 0 && !(line && questionGrantMarked(call, qFiles, line.text));
-      const named = !qBlocked && !mixed && (trusted ? byLine || byAssent : byLine || byReading || byAssent || byLoose);
+      const named = !oldKeep && !qBlocked && !mixed && (trusted ? byLine || byAssent : byLine || byReading || byAssent || byLoose);
       const looseKey = () => {
         const c = callIds(call);
         return `${line.key}\u0000assent\u0000${c.name}\u0000${[...c.ids].sort().join(',')}`;

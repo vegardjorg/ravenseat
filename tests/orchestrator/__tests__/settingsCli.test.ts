@@ -175,6 +175,8 @@ describe('ravenseat settings set: the weakening pattern', () => {
     for (const args of [
       ['settings', 'set', 'maxFixRounds', '4'],
       ['settings', 'set', 'gitSurface', 'off', '--i-understand', '--by', 'owner'],
+      // SEC-EASE-1 review M1: the one-line weakening (no flags, approvals.ask off) never lets a track weaken a guard.
+      ['settings', 'set', 'gitSurface', 'off'],
     ]) {
       const r = await ravenseat(args, tree);
       expect(r.code, args.join(' ')).toBe(1);
