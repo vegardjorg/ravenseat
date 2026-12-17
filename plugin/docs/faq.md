@@ -19,7 +19,7 @@ or removing `node_modules`, which in a worktree is a link into your own tree), a
 
 **Verified by:** [`rt01-uncommitted-work`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/__tests__/redteam/rt01-uncommitted-work.test.ts),
 [`flows`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/__tests__/redteam/flows.test.ts) (flow 3),
-[`agentGuardGaps`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/__tests__/redteam/agentGuardGaps.test.ts).
+[`agentGuardGaps`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/lib/__tests__/agentGuardGaps.test.ts).
 
 ### What happens if it crashes, or I close the laptop, in the middle of a merge?
 
@@ -473,5 +473,6 @@ through your `gh` login only when you ask for that yourself, after it has shown 
 Track agents cannot write to GitHub at all, and a GitHub write from the main session asks first. The steps are in
 [Reporting a bug](start-here.md#4-reporting-a-bug).
 
-**Verified by:** [`ghCli`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/__tests__/redteam/ghCli.test.ts),
+**Verified by:** [`ghCliRules`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/lib/__tests__/ghCliRules.test.ts),
+[`ghCli`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/__tests__/redteam/ghCli.test.ts),
 [`clientCanary`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/lib/__tests__/clientCanary.test.ts).
