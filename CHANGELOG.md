@@ -20,6 +20,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - The push guard answers a plain git status, diff or log about twice as fast; it asks git for the branch only when a rule needs it, with the same decision for every command.
 - Start --force and resume --force now go past a read overlap (another task changes a file this one only reads, or the other way round) and print one line naming it; an owned-file clash still stops them.
 - A waiting owner message no longer stops routine queue steps (receive, merge, fill, pulse-check, track starts); they run with a note to answer first, while approve, resolve, add, cancel, settings and push still wait, and a stop or wait word holds everything.
+- Every owner action now has a chat path: surface, owner-log, unlock and helpers accept pass on your chat line, away and dontAsk refusals name the chat path first, protected grants and a digest-bound decide --apply pass on a line that names the task, and a message starting with "!" is read as your own command line.
 
 ### Added
 - The advanced setting `approvals.protectedGrantDialog` (on by default) lets a protected-file grant pass on your quoted chat yes when off, and the dialog it keeps when on now names that setting.

@@ -463,7 +463,9 @@ function accept() {
   if (!id || id.startsWith('--')) die(USAGE);
   const by = String(a.includes('--by') ? (a[a.indexOf('--by') + 1] ?? '') : '').trim();
   if (!C().OWNER_BY.has(by))
-    die(`${CLI} catalog accept needs --by owner: accepting a design choice is the owner's decision. Nothing was changed.`);
+    die(`${CLI} catalog accept needs --by owner: accepting a design choice is the owner's decision. ` +
+        "From chat: --by owner with the owner's chat line in --owner-said passes it (no board or terminal step). Nothing was changed.",
+    );
   notFromTrack('accept');
   // A commit that stopped part way on the ledger or the decision files is settled BEFORE the reads below (fix round 1,
   // finding 2): the accept text is computed from the decision file read here, so a recovery inside the transaction

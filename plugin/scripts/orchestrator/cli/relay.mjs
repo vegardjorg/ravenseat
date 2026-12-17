@@ -35,6 +35,7 @@ export function cmdRelay() {
   if (String(val('--by') ?? '').trim() !== 'owner')
     die(
       `relay ${id}: refused: a relay carries the owner's own words, so it needs --by owner (${usage}). ` +
+        "From chat: --by owner with the owner's chat line in --owner-said passes it (no board or terminal step). " +
         'For your own note to the track, send it without a mark: the track reads it as the orchestrator\'s word.',
     );
   // A track never relays: its branch says who it is, whatever --by says.
