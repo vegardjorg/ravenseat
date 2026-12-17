@@ -953,7 +953,7 @@ function wordCfg(cfg) {
 /** The deny line for a batch/ push without the owner's word (`why` from chatWordCheck). */
 function proofWordDenyText(why) {
   return (
-    `push-guard: a push to a batch/ branch is a push, and only the owner's "push" starts one (${why}). ` +
+    `a push to a batch/ branch is a push, and only the owner's "push" starts one (${why}). ` +
     'Nothing was pushed. Do not ask the owner about a push; wait for their word.'
   );
 }

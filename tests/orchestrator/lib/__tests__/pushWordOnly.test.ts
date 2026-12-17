@@ -94,7 +94,7 @@ describe('acceptance 2: a batch/ push without the owner\'s word is refused in on
     const c = chat([['As recommend', 2]]);
     for (const x of [{ transcript: null }, { transcript: c.transcript }]) {
       const r = PB.proofWordCheck({ cfg: {}, folder: c.folder, timeLog: c.timeLog, now, ...x });
-      expect(r.deny).toMatch(/^push-guard: a push to a batch\/ branch is a push, and only the owner's "push" starts one/);
+      expect(r.deny).toMatch(/^a push to a batch\/ branch is a push, and only the owner's "push" starts one/);
       expect(r.deny).not.toMatch(/\n/);
       expect(r.deny).not.toMatch(/\?/);
     }
@@ -171,6 +171,6 @@ describe('the CI-fix window (orchestrator addition 17.12): reuses PUSH-CHAT-1\'s
   it('without the word there is no window: a red CI and a fix commit change nothing', () => {
     const c = chat([['As recommend', 30]]);
     fs.writeFileSync(c.timeLog, `${JSON.stringify({ event: 'ciWatch', sha: tip, verdict: 'red', time: ago(10) })}\n`);
-    expect(PB.proofWordCheck({ cfg: {}, transcript: c.transcript, folder: c.folder, timeLog: c.timeLog, now }).deny).toMatch(/^push-guard: /);
+    expect(PB.proofWordCheck({ cfg: {}, transcript: c.transcript, folder: c.folder, timeLog: c.timeLog, now }).deny).toMatch(/^a push to a batch\/ branch is a push/);
   });
 });
