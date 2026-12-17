@@ -798,6 +798,7 @@ function staleClaimStopped(id, held, tip, alive) {
   const run = liveReceiveRun(id, { match: gatesHeldTip });
   if (!run) return false;
   const r = W.stopRun({ folder: W.runsFolder(FOLDER), id: run.id, reason: `superseded: tip is now ${tip.slice(0, 12)}` });
+  if (r.survived) console.log(W.survivedLine(r, run.id));
   if (!r.stopped && r.already !== 'stopped') return false;
   if (r.stopped) console.log(W.staleLine({ id: run.id, old: String(held.tip).slice(0, 12), now: tip.slice(0, 12) }));
   const until = Date.now() + STALE_HOLDER_GONE_MS;

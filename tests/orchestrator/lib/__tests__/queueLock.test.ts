@@ -340,6 +340,13 @@ describe('the atomic steps, without processes', () => {
     expect(none.ok).toBe(false);
     expect(waits).toEqual([]);
     expect(QL.isHeld(lock, peer)).toBe(true);
+    // general-RV2 (review AUD-B4-1 tests#4 M1): acquire restores the read budget when it returns (its finally), so a
+    // busy read after it, outside acquire, retries again instead of giving up on the spent budget of waitMs 0.
+    fails = 1;
+    waits.length = 0;
+    expect(L.isHeld(lock, peer)).toBe(true);
+    expect(fails).toBe(0);
+    expect(waits).toEqual([25]);
   });
   it('release keeps trying a refused delete for about 3 s, as long as a rename', () => {
     const lock = folder();

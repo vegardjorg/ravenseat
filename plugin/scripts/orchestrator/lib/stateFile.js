@@ -55,6 +55,9 @@ const prevPath = (file) => `${file}.prev`;
 /**
  * JSON.parse of a state file's text without a leading byte order mark (an editor such as Notepad or PowerShell's
  * Out-File may save one; JSON.parse fails on it, so a hand-saved file looked broken).
+ * Throws on broken JSON (callers fall back to the .prev copy). The local parseJson helpers in checksScan.js, kickstart.js
+ * and workspaces.js are a deliberate other variant: they return null and keep no BOM rule (their files are written by
+ * ravenseat itself). Tested in lib/__tests__/reviewRestGeneralRV2.test.ts.
  */
 function parseJson(text) {
   const s = String(text);

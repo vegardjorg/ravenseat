@@ -1708,7 +1708,11 @@ function assess(command, context = {}) {
   // denied); the agent then gets the main session's push rules. The network guard has its own switch, and the config
   // writers, override flags and --by owner stay denied (agentQueueReason relaxed).
   const agentRules = guarded && context.agentGuard?.queueRules !== false;
-  const irreversible = context.agentType ? 'deny' : choice(context.irreversible, ['deny', 'ask', 'off'], 'deny');
+  // general-RV2 (review AUD-B3-1 security#1 L1): a subagent is a call with an agent_type OR one the caller marks as not
+  // the main session (mainSession false: an agent_id without a type). The irreversible switch and the tag, other-branch
+  // and forced-push questions below read this, as the base push reads `main`, so neither reading alone opens them.
+  const subagent = Boolean(context.agentType) || context.mainSession === false;
+  const irreversible = subagent ? 'deny' : choice(context.irreversible, ['deny', 'ask', 'off'], 'deny');
   // push.unreadAsk: a push the guard cannot read asks the main session (default) or, off, passes. Never a queue agent's.
   const unreadAsk = agentRules || choice(context.unreadPush, ['ask', 'off'], 'ask') === 'ask';
   // pg2: the narrowed readings (R1 pushShapedMain, R2 PowerShell expressions) are for the main session only. Any
@@ -1837,7 +1841,7 @@ function assess(command, context = {}) {
         // instead of the deny below (context.tagOnBase, the hook's git reading: the short sha, or null for no such tag).
         // Only when every named target is such a tag or allowed, so a mixed push keeps its deny.
         const tagged =
-          !context.agentType && context.tagAsk === true && typeof context.tagOnBase === 'function'
+          !subagent && context.tagAsk === true && typeof context.tagOnBase === 'function'
             ? named.filter((m) => !allowed.includes(m) && tagNames.has(m)).map((m) => ({ m, tag: tagNames.get(m), sha: context.tagOnBase(tagNames.get(m)) }))
             : [];
         const tagsOnBase = tagged.filter((x) => x.sha);
@@ -1854,7 +1858,7 @@ function assess(command, context = {}) {
         const withBase = template.includes(baseBranch);
         // Q-U2 (owner 12.12, push.otherBranches "ask", the config default): the main session's plain push of another
         // branch asks; a delete, an agent and push.otherBranches "deny" keep the deny.
-        const othersAsk = !context.agentType && context.otherBranches === 'ask' && !others.some((m) => deletes.includes(m));
+        const othersAsk = !subagent && context.otherBranches === 'ask' && !others.some((m) => deletes.includes(m));
         if (others.length > 0 && othersAsk) {
           // The tracking deny and the secret question below run on such a branch as on an allowed one (a name the
           // template keeps as a possible tag is a ref all the same).
@@ -1895,7 +1899,7 @@ function assess(command, context = {}) {
         force &&
         !all &&
         !tags &&
-        !context.agentType &&
+        !subagent &&
         !deletes.length &&
         template.length > 0 &&
         template.every((m) => m !== baseBranch && m !== '<unknown>' && allowedBranch(m, context.allowBranches));
@@ -1918,7 +1922,7 @@ function assess(command, context = {}) {
         const blocked = decision === 'ask' ? 'needs your yes (push.irreversible ask)' : 'is blocked';
         // Q-U2 (owner 12.12): the main session's plain `git push --tags` asks under push.tagAsk (default on in the
         // config); forced, --all/--mirror, a base delete and every agent stay as push.irreversible says.
-        const tagsAsk = tags && !force && !all && !deletes.includes(baseBranch) && !context.agentType && context.tagAsk === true;
+        const tagsAsk = tags && !force && !all && !deletes.includes(baseBranch) && !subagent && context.tagAsk === true;
         if (tagsAsk) {
           // V1 (P0-1): --tags only adds this question. The refspecs beside it are judged as a plain push: a delete stays
           // denied, another branch asks or is denied with its tracking and secret checks, the base gets its whole path,
