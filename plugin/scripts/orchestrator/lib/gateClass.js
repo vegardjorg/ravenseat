@@ -7,9 +7,9 @@
 // without it. gates --full, the base gate and pre-push never read byClass.
 //
 // The safety valve: a track whose changed files (the real git diff of its branch against the base, never owned_files)
-// touch a protected path (lib/mergeGuard.js: CORE_PROTECTED plus protectedPaths; guards, hooks, the orchestrator
-// scripts with the merge lock, gates and store, the queue config) gets the D+ entry (or gates.quick without one),
-// whatever its class says. So does a track whose changed files git could not list. The rule that raised it is named.
+// touch the core floor (lib/mergeGuard.js CORE_PROTECTED: .claude/, CLAUDE.md, git hooks, the queue config and
+// scripts) or a gates.raisePaths entry gets the D+ entry (or gates.quick without one), whatever its class says.
+// SEC-EASE-2: the rest of protectedPaths no longer raises; gates.raisePaths true restores that. So does a track whose changed files git could not list. The rule that raised it is named.
 //
 // TEST-EFF-2: receive's probe is the class's own test command with --list (probeFor), and its estimate is held against
 // the class's time budget (planBudget, overBudget); see the block above module.exports.
@@ -56,6 +56,21 @@ function protectedHit(files, protectedPaths) {
 }
 
 /**
+ * SEC-EASE-2: the raise list one rule reads for the solo gate (gatesForTask), the batch gate (cli/merge.mjs
+ * batchGateSet) and the mission's security flag (missionText.js guardFileHit): gates.raisePaths when a list, every
+ * protected path when gates.raisePaths is true (the old raise), else none (protectedHit still adds the core floor).
+ * `field` names the source in the raise rule. Pure.
+ * @param {{ raisePaths?: string[]|boolean }|null|undefined} gates
+ * @param {string[]|undefined} protectedPaths
+ * @returns {{ raise: string[], field: string }}
+ */
+function raiseList(gates, protectedPaths) {
+  if (Array.isArray(gates?.raisePaths)) return { raise: gates.raisePaths, field: 'gates.raisePaths' };
+  if (gates?.raisePaths === true) return { raise: Array.isArray(protectedPaths) ? protectedPaths : MG.withPaths(undefined), field: 'protectedPaths' };
+  return { raise: [], field: 'the core floor' };
+}
+
+/**
  * The quick gate for one track. `changedFiles` is the branch's git diff against its base (null: git could not say).
  * Returns { asked, cls, commands, from, rule }: asked = the task's class, cls = the class whose list runs (D+ when
  * raised), rule = why it was raised (null when not).
@@ -68,9 +83,10 @@ function gatesForTask(task, changedFiles, { gates, protectedPaths, migrations = 
   if (!byClassOn(gates)) return { asked, cls: asked, commands: commandsOf(gates?.quick), from: 'gates.quick', rule: null };
   let cls = asked;
   let rule = null;
-  // RAISE-1: gates.raisePaths, when a list, replaces protectedPaths as the raise list (the floor still counts).
-  const raise = Array.isArray(gates?.raisePaths) ? gates.raisePaths : protectedPaths;
-  const field = Array.isArray(gates?.raisePaths) ? 'gates.raisePaths' : 'protectedPaths';
+  // RAISE-1: gates.raisePaths, when a list, is the raise list (the floor still counts). SEC-EASE-2 (owner 17.12): without
+  // a list only the floor (CORE_PROTECTED) raises, so a protected path no longer puts redteam into a receive gate;
+  // gates.raisePaths true restores the old raise on every protected path (protectedPaths).
+  const { raise, field } = raiseList(gates, protectedPaths);
   if (asked !== RAISED) {
     if (!Array.isArray(changedFiles)) rule = 'the changed files are not known (git diff against the base failed)';
     else {
@@ -181,5 +197,5 @@ function overBudget(estimate, budgetSec, cls) {
 
 module.exports = {
   CLASSES, PLAN_BUDGET_SEC, RAISED, byClassOn, classList, commandsOf, gatesForTask, line, overBudget, planBudget, planEstimate,
-  probeFor, programOf, protectedHit, words,
+  probeFor, programOf, protectedHit, raiseList, words,
 };

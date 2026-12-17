@@ -119,13 +119,15 @@ describe('hard locks still block in soft mode', () => {
     expect(blocked('db/sql/0001.sql', { migrations: { folder: 'db/sql' } })).toHaveLength(1);
   });
 
-  it('protected paths: CLAUDE.md, CLAUDE.queue.md, README.md and the merge guard list', () => {
+  it('CLAUDE.md, CLAUDE.queue.md and README.md; the merge guard list only with locks.protectedHard (SEC-EASE-2)', () => {
     expect(blocked('CLAUDE.md')).toHaveLength(1);
     expect(blocked('CLAUDE.queue.md')).toHaveLength(1);
     expect(blocked('README.md')).toHaveLength(1);
     expect(blocked('plugin/README.md')).toHaveLength(1);
-    expect(blocked('queue.config.json')).toHaveLength(1);
-    expect(blocked('.claude/settings.json')).toHaveLength(1);
+    // Test changes (SEC-EASE-2): a protected path is a soft lock by default; locks.protectedHard true makes it hard again.
+    const hard = { locks: { mode: 'soft', protectedHard: true } };
+    expect(blocked('queue.config.json', hard)).toHaveLength(1);
+    expect(blocked('.claude/settings.json', hard)).toHaveLength(1);
   });
 
   it('a hotspot', () => {
@@ -182,8 +184,9 @@ describe('locks.mode hard: every overlap blocks as before', () => {
 // folder) is soft; named files, globs, dot folders and the hook, agent, skill and rule folders stay hard.
 describe('LOCK-SOFT-3: source in a protected code folder is soft, instructions, hooks and config stay hard', () => {
   const APPROVAL = 'plugin/scripts/orchestrator/lib/approvalAsk.js';
+  // Test changes (SEC-EASE-2): protected paths are soft by default now; this rule holds under locks.protectedHard true.
   const lockOf = (file: string, cfg: object = {}) => {
-    withConfig({ locks: { mode: 'soft' }, ...cfg });
+    withConfig({ locks: { mode: 'soft', protectedHard: true }, ...cfg });
     const t = pair(file);
     return { blockers: RC.blockers(t[1], t, []), soft: RC.softLockLines(t[1], t) };
   };
@@ -225,7 +228,7 @@ describe('LOCK-SOFT-3: source in a protected code folder is soft, instructions, 
   });
 
   it('a project protectedPaths folder: its source is soft, a named file or a glob entry stays hard', () => {
-    const cfg = { protectedPaths: ['infra/', 'src/auth/session.ts', 'src/pay/*.ts'] };
+    const cfg = { protectedPaths: ['infra/', 'src/auth/session.ts', 'src/pay/*.ts'], locks: { mode: 'soft', protectedHard: true } };
     expect(lockOf('infra/deploy.ts', cfg).blockers).toEqual([]);
     expect(lockOf('infra/deploy.yml', cfg).blockers).toHaveLength(1);
     expect(lockOf('src/auth/session.ts', cfg).blockers).toHaveLength(1);

@@ -198,9 +198,11 @@ describe('protected paths (the default list)', () => {
 });
 
 describe('assessGuard mode (mergeGuard.mode, off switch)', () => {
-  it('warn: a protected path outside the floor is a warning, no stop; the default still stops', () => {
+  it('warn: a protected path outside the floor is a warning, no stop; SEC-EASE-2: so is the default, stopAll still stops', () => {
     const changes = changed('vitest.config.ts', 'src/x.ts');
-    expect(assessGuard({ changes, ownedFiles: ['src/x.ts'] }).stop).toBe(true);
+    // Test changes (SEC-EASE-2): the default no longer stops off the stop floor; stopAll (mergeGuard.stopAll) does.
+    expect(assessGuard({ changes, ownedFiles: ['src/x.ts'] }).stop).toBe(false);
+    expect(assessGuard({ changes, ownedFiles: ['src/x.ts'], stopAll: true }).stop).toBe(true);
     const r = assessGuard({ changes, ownedFiles: ['src/x.ts'], mode: 'warn' });
     expect(r.stop).toBe(false);
     expect(r.violations).toEqual([]);
@@ -543,7 +545,7 @@ describe('merge-track.mjs in a temporary repo', () => {
     }
   });
 
-  it('mergeGuard.mode warn is ignored (always on, SAFETY-ALWAYS-ON-1): a protected path outside the floor still stops', () => {
+  it('SEC-EASE-2: the floor stops under any mode; a protected path outside the stop floor merges with a WARNING line', () => {
     const { repo, g, data, run } = setup();
     try {
       // The track's .claude/settings.json is in the floor: it stops with exit 4 under warn.
@@ -551,18 +553,18 @@ describe('merge-track.mjs in a temporary repo', () => {
       const head = g('rev-parse', 'HEAD');
       expect(run().status).toBe(4);
       expect(g('rev-parse', 'HEAD')).toBe(head);
-      // a.txt made protected by the project list (not the floor), .claude/ owned: warn used to merge it with a WARNING;
-      // now it stops with exit 4 like the default, and nothing is merged.
+      // Test changes (SEC-EASE-2): a.txt made protected by the project list (not the stop floor), .claude/ owned: it
+      // used to stop with exit 4; now it merges with one WARNING protected path line that names it.
       fs.writeFileSync(
         path.join(data, 'queue.json'),
         JSON.stringify({ tasks: [{ id: 'A', branch: 'queue/A', owned_files: ['.claude/'], shared_patch: [] }] }),
       );
-      fs.writeFileSync(path.join(repo, 'no-config.json'), JSON.stringify({ protectedPaths: ['a.txt'], mergeGuard: { mode: 'warn' } }));
-      const stopped = run();
-      expect(stopped.status, stopped.stdout + stopped.stderr).toBe(4);
-      expect(stopped.stdout).not.toMatch(/WARNING protected path/);
-      expect(`${stopped.stdout}${stopped.stderr}`).toMatch(/a\.txt/);
-      expect(g('rev-parse', 'HEAD')).toBe(head);
+      fs.writeFileSync(path.join(repo, 'no-config.json'), JSON.stringify({ protectedPaths: ['a.txt'] }));
+      const warned = run();
+      expect(warned.status, warned.stdout + warned.stderr).toBe(0);
+      expect(warned.stdout).toMatch(/^WARNING protected path \(A\): 1 file\(s\)/m);
+      expect(warned.stdout).toMatch(/^ {2}a\.txt {2}\(.*outside the merge stop floor/m);
+      expect(g('rev-parse', 'HEAD')).not.toBe(head);
     } finally {
       fs.rmSync(repo, { recursive: true, force: true });
     }
@@ -619,7 +621,10 @@ describe('the test, lint and type configs (default list, globs)', () => {
     expect(globMatch('a.b*', 'aXb')).toBe(false); // the dot is literal
   });
   it('a glob entry in owned_files is not needed: the exact path in owned_files owns the config', () => {
-    expect(assessGuard({ changes: changed('vitest.config.mjs'), ownedFiles: ['src/a.ts'] }).stop).toBe(true);
+    // Test changes (SEC-EASE-2): off the stop floor the default warns, so the old stop is pinned with stopAll.
+    const notOwned = assessGuard({ changes: changed('vitest.config.mjs'), ownedFiles: ['src/a.ts'] });
+    expect(notOwned.guardWarned.map((b) => b.path)).toEqual(['vitest.config.mjs']);
+    expect(assessGuard({ changes: changed('vitest.config.mjs'), ownedFiles: ['src/a.ts'], stopAll: true }).stop).toBe(true);
     expect(assessGuard({ changes: changed('vitest.config.mjs'), ownedFiles: ['vitest.config.mjs'] }).stop).toBe(false);
   });
 });
@@ -681,13 +686,14 @@ describe('merge-track.mjs and a test config change', () => {
     }
   });
 
-  it('the defaults stop a vitest.config change by a task that does not own it', () => {
+  it('SEC-EASE-2: the defaults merge a vitest.config change by a task that does not own it with a WARNING line', () => {
+    // Test changes (SEC-EASE-2): a test config is off the merge stop floor, so it used to stop (exit 4) and now warns.
     const { repo, run } = setup(['a.txt'], null);
     try {
       const r = run();
-      expect(r.status).toBe(4);
-      expect(r.stderr).toMatch(/vitest\.config\.mjs/);
-      expect(r.stderr).toMatch(/can switch checks off/);
+      expect(r.status, r.stdout + r.stderr).toBe(0);
+      expect(r.stdout).toMatch(/^WARNING protected path \(A\): 1 file\(s\)/m);
+      expect(r.stdout).toMatch(/^ {2}vitest\.config\.mjs /m);
     } finally {
       fs.rmSync(repo, { recursive: true, force: true });
     }
@@ -709,10 +715,12 @@ describe('merge-track.mjs and a test config change', () => {
     } finally {
       fs.rmSync(own.repo, { recursive: true, force: true });
     }
-    // A list that names the config (or a glob for it) stops it.
+    // A list that names the config (or a glob for it) warns on it (Test changes, SEC-EASE-2: it used to stop).
     const glob = setup(['a.txt'], { protectedPaths: ['vitest.*'] });
     try {
-      expect(glob.run().status).toBe(4);
+      const r = glob.run();
+      expect(r.status, r.stdout + r.stderr).toBe(0);
+      expect(r.stdout).toMatch(/^WARNING protected path \(A\)/m);
     } finally {
       fs.rmSync(glob.repo, { recursive: true, force: true });
     }
@@ -769,7 +777,9 @@ describe('OWN-2: new test files count as owned at merge', () => {
     const floor = ['.claude/__tests__/x.test.ts', 'pkg/.claude/__tests__/x.test.js', 'scripts/orchestrator/__tests__/x.test.mjs'];
     const r = guard(added(...floor, '.github/workflows/ci.test.mjs', 'plugin/hooks/x.test.ts'), ['lib/x.js']);
     expect(r.autoOwned).toEqual([]);
-    expect(r.violations.map((b) => b.path)).toEqual([...floor, '.github/workflows/ci.test.mjs', 'plugin/hooks/x.test.ts']);
+    // Test changes (SEC-EASE-2): plugin/hooks/ is off the stop floor, so it warns; .github/workflows/ stays a stop.
+    expect(r.violations.map((b) => b.path)).toEqual([...floor, '.github/workflows/ci.test.mjs']);
+    expect(r.guardWarned.map((b) => b.path)).toEqual(['plugin/hooks/x.test.ts']);
     expect(r.stop).toBe(true);
     // The floor stops also with mergeGuard.mode "warn" and with a pattern that matches everything.
     const warn = guard(added(...floor), ['lib/x.js'], { mode: 'warn', newTestFiles: ['**'] });
