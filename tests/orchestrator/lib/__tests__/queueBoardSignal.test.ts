@@ -51,6 +51,9 @@ describe('UXD-2 statusSignal: one signal per card', () => {
 
   it('queue: a ready card shows nothing; On hold before the checkpoint before the blockers', () => {
     expect(S.statusSignal({ id: 'X-1', ready: true, blockers: [] }, 'queue')).toBeNull();
+    // A hold shows even on a ready card (it will not start while held).
+    expect(signal('queue', { ready: true, ...held })).toBe('On hold');
+    expect(signal('queue', { ready: true, parked: { reason: 'later' } })).toBe('On hold');
     expect(signal('queue', { ready: false, ...held, ...checkpoint, ...blockers })).toBe('On hold');
     expect(signal('queue', { ready: false, parked: { reason: 'later' }, ...blockers })).toBe('On hold');
     expect(signal('queue', { ready: false, ...checkpoint, ...blockers })).toBe('Waiting on checkpoint');
@@ -90,6 +93,9 @@ describe('UXD-2 statusSignal: one signal per card', () => {
     expect(signal('review', { ...stopping, parked: { reason: 'x' } })).toBe('1/2 reviews · 1 critical');
     expect(signal('review', { ...passing, parked: { reason: 'x' } })).toBe('On hold');
     expect(signal('review', { ...passing, delivered: 'x' })).toBe('delivered 2 h ago');
+    // Nothing to say: no delivered time and no client gives no signal at all.
+    expect(S.statusSignal({ id: 'X-1', blockers: [], ...passing }, 'review')).toBeNull();
+    expect(S.statusSignal({ id: 'X-1', blockers: [] }, 'review')).toBeNull();
   });
 
   it('built: Waiting for QA, QA deviation, not verified, else the done age', () => {

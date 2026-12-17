@@ -77,6 +77,7 @@ Object.assign(row('EX-3'), {
   merge_conflict: { files: ['src/a.ts', 'src/b.ts'] },
 });
 Object.assign(row('EX-7'), { reviews: { done: 1, total: 2, missing: ['security'], high: [{ type: 'security', H: 1 }] } });
+Object.assign(row('EX-10'), { zone: { fact: 'payments: the checkout path\nauth: the login flow' } });
 Object.assign(row('EX-8'), { in_cloud: true, branch: 'queue/EX-8' });
 Object.assign(row('EX-9'), { qa_status: 'waiting' });
 const state = { version: 'v1', data };
@@ -248,6 +249,18 @@ describe('UXD-2 the side panel', () => {
     expect(blockers.textContent).toContain('the input is not checked');
     expect(at(panel, '.panel-blockers')).toBeLessThan(at(panel, '.panel-actions'));
     expect(texts(panel, '.panel-actions > .mark-actions button')).toContain('Put on hold (review)');
+  });
+
+  it('a card in a sensitive zone lists it in Blockers, not in Technical details', async () => {
+    const panel = await open('EX-10', 'queue');
+    const blockers = panel.querySelector('.panel-blockers') as HTMLElement;
+    expect(blockers).not.toBeNull();
+    expect(texts(blockers, 'dt')).toContain('Sensitive zone');
+    expect(blockers.textContent).toContain('payments: the checkout path');
+    expect(blockers.textContent).toContain('auth: the login flow');
+    const tech = [...panel.querySelectorAll(':scope > details.panel-details')].find((d) => d.querySelector('summary')?.textContent?.startsWith('Technical details')) as HTMLElement;
+    expect(tech).toBeTruthy();
+    expect(texts(tech, 'dt')).not.toContain('Sensitive zone');
   });
 
   it('a cloud session task keeps one main button; the branch field and Cancel cloud are behind More', async () => {
