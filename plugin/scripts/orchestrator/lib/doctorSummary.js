@@ -124,4 +124,213 @@ function summaryLines(checks, { cli = 'ravenseat' } = {}) {
   return ['', `Next steps (${out.length}, FAIL and WARN only, one command each):`, ...out];
 }
 
-module.exports = { nextCommand, summaryLines };
+// -------------------------------------------------------------
+// CTX-DOCTOR-MCP-1: the MCP servers and plugins enabled in the user and project settings that recent sessions never
+// used, with their rough share of the start context, so the owner can turn them off (follow-up to CTX-BASELINE-1).
+//
+//   contextUsage(text)                 what one transcript (JSONL text) used and which instruction blocks it loaded
+//   unusedContext({ settings, used, sizes })   the enabled servers and plugins no usage mark points to
+//   unusedContextRows(facts, { cli })  [] or one INFO row for doctor and the tune advice list
+//   readContextFacts({ root, ... })    reads the settings files and the newest transcripts (read only)
+//
+// Friction: none; one INFO line, read only, never changes a setting and never WARN or FAIL. No line without a session
+// to judge from, so a fresh machine is never told everything is unused.
+// -------------------------------------------------------------
+
+const isObj = (o) => !!o && typeof o === 'object' && !Array.isArray(o);
+
+/** Claude Code's tool-name form of a server or plugin name: anything outside [A-Za-z0-9_-] becomes _. */
+const toolForm = (s) => String(s ?? '').replace(/[^A-Za-z0-9_-]/g, '_');
+
+/** 12345 as "12,345". */
+const thousands = (x) => String(Math.round(x)).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+
+/**
+ * What one transcript used: tool names (mcp__server__tool), skills and agents by their "plugin:name", and slash
+ * commands; plus the size in characters of each MCP instruction block it loaded (mcp_instructions_delta rows). Names
+ * and sizes only, never the text. A line that is no JSON (cut by a read limit) is skipped.
+ * @param {string} text
+ * @returns {{ used: string[], sizes: Record<string, number> }}
+ */
+function contextUsage(text) {
+  const used = new Set();
+  const sizes = {};
+  for (const line of String(text ?? '').split('\n')) {
+    if (!line.includes('tool_use') && !line.includes('mcp_instructions_delta') && !line.includes('<command-name>')) continue;
+    for (const m of line.matchAll(/<command-name>\/?([^<\s]+)<\/command-name>/g)) used.add(m[1]);
+    let row;
+    try {
+      row = JSON.parse(line);
+    } catch {
+      continue; // error-ignored: a line cut by the read limit; the rest still counts
+    }
+    const att = row?.attachment;
+    if (row?.type === 'attachment' && att?.type === 'mcp_instructions_delta') {
+      const names = Array.isArray(att.addedNames) ? att.addedNames : [];
+      const blocks = Array.isArray(att.addedBlocks) ? att.addedBlocks : [];
+      names.forEach((name, i) => {
+        sizes[String(name)] = typeof blocks[i] === 'string' ? blocks[i].length : (sizes[String(name)] ?? 0);
+      });
+    }
+    const content = row?.message?.content;
+    if (!Array.isArray(content)) continue;
+    for (const b of content) {
+      if (b?.type !== 'tool_use') continue;
+      if (typeof b.name === 'string') used.add(b.name);
+      for (const k of ['skill', 'subagent_type']) if (typeof b.input?.[k] === 'string') used.add(b.input[k]);
+    }
+  }
+  return { used: [...used], sizes };
+}
+
+/** The enabled servers and plugins in a merged settings object: mcpServers (object or name list) minus the disabled ones,
+ * and the enabledPlugins keys set to true. */
+function enabledIn(settings) {
+  const s = isObj(settings) ? settings : {};
+  const off = new Set((Array.isArray(s.disabledMcpjsonServers) ? s.disabledMcpjsonServers : []).map(String));
+  const servers = Array.isArray(s.mcpServers) ? s.mcpServers.map(String) : isObj(s.mcpServers) ? Object.keys(s.mcpServers) : [];
+  const plugins = isObj(s.enabledPlugins) ? Object.keys(s.enabledPlugins).filter((k) => s.enabledPlugins[k] === true) : [];
+  return { servers: [...new Set(servers.filter((n) => n && !off.has(n)))], plugins: [...new Set(plugins)] };
+}
+
+/**
+ * The enabled MCP servers and plugins that no usage mark points to. A server counts as used by any mcp__<server>__ tool;
+ * a plugin by an mcp__plugin_<plugin>_ tool or a "<plugin>:" skill, agent or command. The plugin named `own` (Ravenseat
+ * itself, which runs this) is never listed. tokens: the measured instruction blocks / 4, or null when none was measured.
+ * @param {{ settings?: object, used?: string[], sizes?: Record<string, number>, own?: string }} [o]
+ * @returns {{ kind: 'MCP server'|'plugin', name: string, tokens: number|null }[]}
+ */
+function unusedContext({ settings, used = [], sizes = {}, own = 'ravenseat' } = {}) {
+  const { servers, plugins } = enabledIn(settings);
+  const marks = (Array.isArray(used) ? used : []).map(String);
+  const sz = isObj(sizes) ? sizes : {};
+  const tokens = (names) =>
+    names.length ? Math.round(names.reduce((s, n) => s + (Number(sz[n]) || 0), 0) / 4) : null;
+  const out = [];
+  for (const name of servers) {
+    const prefix = `mcp__${toolForm(name)}__`;
+    if (marks.some((u) => u.startsWith(prefix))) continue;
+    out.push({ kind: 'MCP server', name, tokens: tokens(name in sz ? [name] : []) });
+  }
+  for (const key of plugins) {
+    const name = key.split('@')[0];
+    if (!name || name === own) continue;
+    const tool = `mcp__plugin_${toolForm(name)}_`;
+    if (marks.some((u) => u.startsWith(tool) || u.startsWith(`${name}:`))) continue;
+    out.push({ kind: 'plugin', name: key, tokens: tokens(Object.keys(sz).filter((n) => n.startsWith(`plugin:${name}:`))) });
+  }
+  return out;
+}
+
+/**
+ * One INFO row (doctor row shape) naming the unused servers and plugins with their rough token cost, or [] when all are
+ * used, none is enabled, or no session was read (`facts.sessions` 0: nothing to judge from).
+ * @param {{ settings?: object, used?: string[], sizes?: Record<string, number>, sessions?: number }} facts
+ * @param {{ cli?: string }} [o]
+ * @returns {{ status: 'INFO', name: string, message: string, fix: string }[]}
+ */
+function unusedContextRows(facts, { cli = 'ravenseat' } = {}) {
+  const f = isObj(facts) ? facts : {};
+  const sessions = Number(f.sessions) || 0;
+  if (sessions < 1) return [];
+  const unused = unusedContext(f);
+  if (!unused.length) return [];
+  const cost = (u) => (u.tokens == null ? 'size not measured' : `about ${thousands(u.tokens)} tokens`);
+  const total = unused.reduce((s, u) => s + (u.tokens ?? 0), 0);
+  const list = unused.map((u) => `${u.kind} ${u.name} (${cost(u)})`).join(', ');
+  return [
+    {
+      status: 'INFO',
+      name: 'unused-context',
+      message: `${unused.length} enabled MCP server(s) or plugin(s) not used in the last ${sessions} session(s): ${list}${total ? `; together about ${thousands(total)} tokens in every start context` : ''}. Recommend: turn them off, because each one loads into every session and agent whether it is used or not`,
+      fix: `a plugin: claude plugin disable <name>; a server: /mcp in Claude Code, or list it in disabledMcpjsonServers in .claude/settings.json; nothing is changed here (${cli} doctor --json lists the row)`,
+    },
+  ];
+}
+
+/**
+ * The facts unusedContextRows needs, read only: the settings (user ~/.claude/settings.json, then the project's
+ * .claude/settings.json and .claude/settings.local.json, later wins for enabledPlugins; mcpServers from .mcp.json and
+ * ~/.claude.json, top level and this project's entry) and the usage in the newest `maxFiles` transcripts (their first
+ * `bytes` each). A missing or broken file counts as empty. Paths can be given (tests); the defaults are Claude Code's.
+ * @param {{ root: string, claudeDir?: string, userConfigFile?: string, transcriptsDir?: string, maxFiles?: number, bytes?: number }} o
+ * @returns {{ settings: object, used: string[], sizes: Record<string, number>, sessions: number }}
+ */
+function readContextFacts({ root, claudeDir, userConfigFile, transcriptsDir, maxFiles = 12, bytes = 1024 * 1024 } = {}) {
+  const fs = require('fs');
+  const path = require('path');
+  const readJson = (p) => {
+    try {
+      return JSON.parse(fs.readFileSync(p, 'utf8'));
+    } catch {
+      return null; // error-ignored: a missing or broken settings file counts as empty
+    }
+  };
+  const dir = claudeDir ?? require('./clients/claude/folder.js').claudeDir();
+  const moved = Boolean(process.env.RAVENSEAT_CLAUDE_DIR || process.env.CLAUDE_CONFIG_DIR);
+  const userFile = userConfigFile ?? path.join(moved ? dir : path.dirname(dir), '.claude.json');
+  const layers = [path.join(dir, 'settings.json'), path.join(root, '.claude', 'settings.json'), path.join(root, '.claude', 'settings.local.json')].map(readJson);
+  const enabledPlugins = {};
+  const disabled = [];
+  for (const l of layers) {
+    if (!isObj(l)) continue;
+    if (isObj(l.enabledPlugins)) Object.assign(enabledPlugins, l.enabledPlugins);
+    if (Array.isArray(l.disabledMcpjsonServers)) disabled.push(...l.disabledMcpjsonServers);
+  }
+  const names = (o) => (isObj(o) && isObj(o.mcpServers) ? Object.keys(o.mcpServers) : []);
+  const user = readJson(userFile);
+  const servers = [...names(readJson(path.join(root, '.mcp.json'))), ...names(user)];
+  if (isObj(user) && isObj(user.projects)) {
+    const norm = (x) => path.resolve(String(x)).replace(/[\\/]+$/, '');
+    const same = (p) => (process.platform === 'win32' ? norm(p).toLowerCase() === norm(root).toLowerCase() : norm(p) === norm(root));
+    for (const [p, entry] of Object.entries(user.projects)) {
+      if (!same(p)) continue;
+      servers.push(...names(entry));
+      if (Array.isArray(entry?.disabledMcpjsonServers)) disabled.push(...entry.disabledMcpjsonServers);
+    }
+  }
+  let files = [];
+  try {
+    const T = transcriptsDir ? require('./clients/claude/transcript.js') : require('./clients/index.js').clientFor().transcripts;
+    files = T.listTranscripts(transcriptsDir ?? T.transcriptsDir(root));
+  } catch {
+    files = []; // error-ignored: no transcripts, so no session to judge from and no row
+  }
+  const mtime = (f) => {
+    try {
+      return fs.statSync(f).mtimeMs;
+    } catch {
+      return -Infinity; // error-ignored: a file that went away sorts last
+    }
+  };
+  const newest = files.map((t) => ({ ...t, ms: mtime(t.file) })).sort((a, b) => b.ms - a.ms).slice(0, maxFiles);
+  const used = new Set();
+  const sizes = {};
+  const sessions = new Set();
+  for (const t of newest) {
+    let text = null;
+    let fd;
+    try {
+      fd = fs.openSync(t.file, 'r');
+      const buf = Buffer.alloc(bytes);
+      text = buf.subarray(0, fs.readSync(fd, buf, 0, bytes, 0)).toString('utf8');
+    } catch {
+      text = null; // error-ignored: an unreadable transcript is skipped
+    } finally {
+      if (fd != null) fs.closeSync(fd);
+    }
+    if (text == null) continue;
+    sessions.add(t.session);
+    const u = contextUsage(text);
+    for (const n of u.used) used.add(n);
+    for (const [n, c] of Object.entries(u.sizes)) sizes[n] = Math.max(sizes[n] ?? 0, c);
+  }
+  return {
+    settings: { mcpServers: [...new Set(servers)], enabledPlugins, disabledMcpjsonServers: disabled },
+    used: [...used],
+    sizes,
+    sessions: sessions.size,
+  };
+}
+
+module.exports = { nextCommand, summaryLines, contextUsage, unusedContext, unusedContextRows, readContextFacts };
