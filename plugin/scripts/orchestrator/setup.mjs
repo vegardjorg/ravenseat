@@ -580,7 +580,7 @@ export function syncPermissions(target, { dataDir, config, dry = false, adopt = 
   }
   let queue = null;
   try {
-    queue = JSON.parse(fs.readFileSync(path.join(dataDir, 'queue.json'), 'utf8'));
+    queue = require('./lib/stateFile.js').parseJson(fs.readFileSync(path.join(dataDir, 'queue.json'), 'utf8'));
   } catch (e) {
     if (e?.code !== 'ENOENT') {
       const error = `queue.json in ${dataDir} could not be read (${e.message}), so the permission switches are unknown; .claude/settings.local.json not changed`;
@@ -869,7 +869,7 @@ export function setupRecordFile(target, dataFolder) {
 /** The setup record as an object, or {} when it is missing or unreadable. */
 function readSetupRecordObject(target) {
   try {
-    const r = JSON.parse(fs.readFileSync(setupRecordFile(target), 'utf8'));
+    const r = require('./lib/stateFile.js').parseJson(fs.readFileSync(setupRecordFile(target), 'utf8'));
     return r && typeof r === 'object' && !Array.isArray(r) ? r : {};
   } catch {
     return {}; // error-ignored: no record yet
@@ -889,7 +889,7 @@ export function settingsChoice(target) {
   if (readSetupRecordObject(target).settings === 'local') return { local: true, why: 'local was chosen in an earlier setup' };
   const read = (name) => {
     try {
-      return JSON.parse(fs.readFileSync(path.join(target, '.claude', name), 'utf8')) ?? {};
+      return require('./lib/stateFile.js').parseJson(fs.readFileSync(path.join(target, '.claude', name), 'utf8')) ?? {};
     } catch {
       return {}; // error-ignored: missing or unreadable counts as setting nothing; mergeSettings names a broken file
     }
@@ -1066,7 +1066,7 @@ export function mergeSettings(target, o = {}) {
   const inLocal = !!o.local && !o.hooks;
   const settingsPath = inLocal ? localPath : path.join(target, '.claude', 'settings.json');
   const fileName = inLocal ? '.claude/settings.local.json' : '.claude/settings.json';
-  const readJson = (file) => (fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : {});
+  const readJson = (file) => (fs.existsSync(file) ? require('./lib/stateFile.js').parseJson(fs.readFileSync(file, 'utf8')) : {});
   let existing = {};
   try {
     existing = readJson(settingsPath);
@@ -1146,7 +1146,7 @@ export function mergeSettings(target, o = {}) {
     if (set === undefined) {
       wanted.push(`${key}=${JSON.stringify(val)}`);
       if (o.keys) existing[key] = val;
-    } else if (typeof val === 'object' && !Array.isArray(val) && typeof set === 'object') {
+    } else if (val !== null && typeof val === 'object' && !Array.isArray(val) && set !== null && typeof set === 'object' && !Array.isArray(set)) {
       for (const [k, v] of Object.entries(val))
         if (existing[key]?.[k] === undefined && sharedFile[key]?.[k] === undefined) {
           wanted.push(`${key}.${k}=${JSON.stringify(v)}`);
@@ -1403,7 +1403,7 @@ if (isMain) {
     process.exit(2);
   }
   const PR = require('./lib/projectRoot.js');
-  if (i < 0 && PR.noProjectFolder()) {
+  if (i < 0 && PR.noProjectFolder() && flags.has('--dry')) { console.log('[DRY] ' + (gitPrechecks(process.cwd()).line ?? 'Nothing to set up here yet.')); process.exit(0); } else if (i < 0 && PR.noProjectFolder()) {
     console.error('setup: this folder is not under git yet, so there is no project to set up. The queue needs git: ask Claude to run "git init" and make a first commit, then run setup again.');
     process.exit(2);
   }

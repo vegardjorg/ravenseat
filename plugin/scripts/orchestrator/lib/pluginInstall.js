@@ -75,7 +75,7 @@ function within(child, parent) {
 /** One JSON file: { value } or { missing: true } or { error }. */
 function readJson(file) {
   try {
-    return { value: JSON.parse(fs.readFileSync(file, 'utf8')) };
+    return { value: require('./stateFile.js').parseJson(fs.readFileSync(file, 'utf8')) };
   } catch (e) {
     return e?.code === 'ENOENT' ? { missing: true } : { error: e?.code ?? 'does not parse' };
   }

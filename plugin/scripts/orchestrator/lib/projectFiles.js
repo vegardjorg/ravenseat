@@ -107,7 +107,7 @@ const text = (file) => fs.readFileSync(file, 'utf8').replace(/\r\n/g, '\n');
  */
 function modeOf(target) {
   try {
-    const own = JSON.parse(fs.readFileSync(require('./projectRoot.js').configHome(target).configFile, 'utf8'));
+    const own = require('./stateFile.js').parseJson(fs.readFileSync(require('./projectRoot.js').configHome(target).configFile, 'utf8'));
     const m = own?.communication?.mode;
     if (typeof m === 'string' && MODES.includes(m)) return m;
   } catch {
@@ -306,7 +306,7 @@ function staleStatusLines(pluginRoot, target) {
   for (const file of ['.claude/settings.json', '.claude/settings.local.json']) {
     let command = '';
     try {
-      command = String(JSON.parse(fs.readFileSync(path.join(target, ...file.split('/')), 'utf8'))?.statusLine?.command ?? '');
+      command = String(require('./stateFile.js').parseJson(fs.readFileSync(path.join(target, ...file.split('/')), 'utf8'))?.statusLine?.command ?? '');
     } catch {
       continue;
     }
