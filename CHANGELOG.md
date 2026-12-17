@@ -40,6 +40,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - Kickstart proposes gates from Makefile, justfile and Taskfile targets (test, check, lint), a pnpm-lock.yaml repo is run with pnpm, and `heavy --now` starts targeted pytest, go test, cargo test, jest and dotnet test runs at once.
 - User hooks for before.merge (may stop a merge, with a required flag), worktree.created (setup in a new track worktree) and task.added (a quoted note on the task, for you only).
 - User hooks can approve, grant free files, answer owner questions or ask for a push when their own "may" list says so; every such change is recorded as hook:<name>, never as you, and a push still passes the push guard.
+- Doctor and settings advise name enabled MCP servers and plugins that recent sessions never used, with their rough token cost in the start context.
 
 ### Hardened
 - The state-file guard skips a search only when every flag is a known read-only one, and a commit message with an apostrophe or a Windows path passes again
