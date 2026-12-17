@@ -96,14 +96,16 @@ describe('writeGuard (pure)', () => {
   });
 });
 
-// PLF-28: the push guard's shell-write check (lib/gateEvidence.js tamperReason) is not this task's file; the change is a
-// WIRE line (STATE_NAME gets permissions-managed). Until it is applied the block is skipped; once the source names the
-// record, a shell write must be refused and a read let through.
+// PLF-28: the push guard's shell-write check (lib/gateEvidence.js tamperReason) names the record (STATE_NAME has
+// permissions-managed; the WIRE is in main since 0.31.0). A hard check, not a skip: a lost wiring goes red (TEST-P0-1).
 const GE_FILE = path.resolve(__dirname, '..', '..', '..', '..', 'plugin', 'scripts', 'orchestrator', 'lib', 'gateEvidence.js');
 const shellWired = fs.readFileSync(GE_FILE, 'utf8').includes('permissions-managed');
 
 describe('push guard shell writes to the permission record (PLF-28)', () => {
-  it.skipIf(!shellWired)('refuses a redirect, a copy and a PowerShell write, lets a read through', () => {
+  it('lib/gateEvidence.js names the permission record', () => {
+    expect(shellWired, 'lib/gateEvidence.js no longer names permissions-managed').toBe(true);
+  });
+  it('refuses a redirect, a copy and a PowerShell write, lets a read through', () => {
     const GE = require('../../../../plugin/scripts/orchestrator/lib/gateEvidence.js') as { tamperReason: (c: string) => string | null };
     const rec = '.queue/permissions-managed.json';
     for (const c of [

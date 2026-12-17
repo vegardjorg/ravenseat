@@ -171,10 +171,13 @@ describe('the time budget', () => {
     expect(fs.readFileSync(log, 'utf8')).toMatch(/time budget/);
   }, 60_000);
 
-  // GQ-PRIO: with gateQueue.priority merge-first the slot wait is outside the budget. Runs once gates.mjs reads it (the
-  // WIRE lines of GQ-PRIO in gates.mjs); until then it is skipped, as gates.mjs still counts the wait.
+  // GQ-PRIO: with gateQueue.priority merge-first the slot wait is outside the budget. gates.mjs reads it (the WIRE lines
+  // of GQ-PRIO are in main since 0.31.0); a hard check, not a skip, so a lost wiring goes red (TEST-P0-1).
   const WIRED = fs.readFileSync(GATES, 'utf8').includes('GQ.budgetAfterWait(');
-  it.skipIf(!WIRED)('merge-first: a wait longer than the budget is not counted; the run is green once the slot is free', async () => {
+  it('GQ-PRIO: gates.mjs calls GQ.budgetAfterWait', () => {
+    expect(WIRED, 'gates.mjs no longer calls GQ.budgetAfterWait(').toBe(true);
+  });
+  it('merge-first: a wait longer than the budget is not counted; the run is green once the slot is free', async () => {
     const p = project({ quick: [sleepGate(500)], extra: { gateQueue: { priority: 'merge-first', maxWaitMin: 0.5 } } });
     holdForTest(p);
     const run = start(p, '--quick', '--timeout-sec', '2');

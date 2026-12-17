@@ -205,13 +205,17 @@ describe('merge after an upgraded receive', () => {
   });
 });
 
-// ---- The receive wiring (WIRE lines in track-result.md for cli/merge/receiveChecks.mjs, owned elsewhere). The test
-// turns on by itself once the wiring has landed (skipIf until wired). ------------------------------------------------
+// ---- The receive wiring (WIRE lines in track-result.md for cli/merge/receiveChecks.mjs, owned elsewhere). The
+// wiring is in main since 0.31.0; a hard check, not a skip, so a lost wiring goes red (TEST-P0-1). --------------------
 const RC_FILE = path.join(ORCH, 'cli/merge/receiveChecks.mjs');
 const RC = fs.existsSync(RC_FILE) ? fs.readFileSync(RC_FILE, 'utf8') : '';
 const wired = RC.includes('partialGatesReceive(');
 
-describe.skipIf(!wired)('receiveEvidence calls the rule (on once the WIRE lines land)', () => {
+describe('receiveEvidence calls the rule (the WIRE lines are in)', () => {
+  it('cli/merge/receiveChecks.mjs calls partialGatesReceive', () => {
+    expect(wired, 'cli/merge/receiveChecks.mjs no longer calls partialGatesReceive(').toBe(true);
+  });
+
   it('runs the gate for a candidate, upgrades on green, and returns the result to cmdReceive', () => {
     expect(RC).toMatch(/result\?\.status === 'PARTIAL' && !partialGates\.run/);
     expect(RC).toMatch(/partialGates\.run \? partialGates\.after\(gateCheck\)/);

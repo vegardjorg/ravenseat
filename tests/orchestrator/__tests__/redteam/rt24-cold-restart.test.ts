@@ -23,7 +23,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { expectUserThingsIntact, snapshot, userMess } from './lab';
-import { FIXTURE_CAP_MS, ownTree, project, SCRIPTS, task, tmp } from './project';
+import { FIXTURE_CAP_MS, ownTree, pidsStillAlive, project, SCRIPTS, task, tmp } from './project';
 
 type P = ReturnType<typeof project>;
 /** The text with LF line ends: a checkout with core.autocrlf=true writes CRLF. */
@@ -31,10 +31,15 @@ const lf = (s: string) => s.replace(/\r\n/g, '\n');
 type Run = { code: number | null; out: string; ms: number };
 type Attempt = { id: string; state: string; outcome?: string; round: number; session_id?: string };
 
-/** Kills a process and everything it started, without warning: no signal handler and no exit handler runs. */
-function killTree(pid: number) {
-  if (process.platform === 'win32') spawnSync('taskkill', ['/pid', String(pid), '/T', '/F'], { stdio: 'ignore' });
-  else process.kill(-pid, 'SIGKILL');
+/**
+ * Kills a process of background() and everything it started, without warning: no signal handler and no exit handler
+ * runs. On Windows only while that child has not exited: its pid is the identity only until then (a pid that ended is
+ * given to the next process, and a taskkill /T /F on it ended another file's process: 9a32e7d7).
+ */
+function killTree(bg: { pid: number; running: () => boolean }) {
+  if (process.platform === 'win32') {
+    if (bg.running()) spawnSync('taskkill', ['/pid', String(bg.pid), '/T', '/F'], { stdio: 'ignore' });
+  } else process.kill(-bg.pid, 'SIGKILL'); // the group: still reaches what it started after the leader exited
 }
 
 /**
@@ -64,7 +69,7 @@ function background(p: P, args: string[], cwd = p.repo, env = p.env) {
   const child = spawn(process.execPath, args, { cwd, env, detached: process.platform !== 'win32', stdio: 'ignore' });
   ownTree(child);
   const exited = new Promise((r) => child.on('exit', r));
-  return { pid: child.pid!, exited };
+  return { pid: child.pid!, exited, running: () => child.exitCode === null && child.signalCode === null };
 }
 
 /**
@@ -182,8 +187,8 @@ describe('RT-24: the orchestrator dies cold in the middle, and a new one finishe
     await waitFor(work.marker);
 
     // ---- Cold death: the agent and the orchestrator's waiter are killed. No handover note, no stop row, no RESULT. ----
-    killTree(agent.pid);
-    killTree(waiter.pid);
+    killTree(agent);
+    killTree(waiter);
     await Promise.all([agent.exited, waiter.exited]);
     const waitLock = path.join(p.folder, '.waitLock');
     const token = fs.readdirSync(waitLock).find((n) => /^owner-\d+\.json$/.test(n))!;
@@ -301,7 +306,7 @@ describe('RT-24: the orchestrator dies cold in the middle, and a new one finishe
     fs.writeFileSync(hold, 'x');
     const recv1 = background(p, [path.join(SCRIPTS, 'queue.mjs'), 'receive', 'A', '--scratchpad', p.scratch]);
     await waitFor(started);
-    killTree(recv1.pid);
+    killTree(recv1);
     await recv1.exited;
     fs.rmSync(hold);
     // What it leaves: the task not received. EVIDENCE-LOCK-1: the gate evidence lock is held only to open a run's window
@@ -316,13 +321,12 @@ describe('RT-24: the orchestrator dies cold in the middle, and a new one finishe
     ]
       .filter((f) => fs.existsSync(f))
       .map((f) => JSON.parse(fs.readFileSync(f, 'utf8')).pid as number);
-    for (const pid of leftPids) {
-      // CI-d010707: the holder can be a child of the killed tree that takes a moment to die after its parent has exited,
-      // so wait (at most 60 s) for it to be gone, then assert that it is.
-      const gone = () => { try { process.kill(pid, 0); return false; } catch { return true; } };
-      for (const until = Date.now() + 60_000; !gone() && Date.now() < until; ) await new Promise((r) => setTimeout(r, 100));
-      expect(() => process.kill(pid, 0)).toThrow();
-    }
+    // CI-d010707: a holder can be a child of the killed tree that takes a moment to die after its parent has exited, so
+    // wait (at most 60 s) for them to be gone, then assert that they are. The verdict is pidsStillAlive's (ownLive): a
+    // pid Windows gave to another process meanwhile is not this run's, so it is not called a live holder.
+    const pidList = path.join(tmp('rt24-holders-'), 'pids');
+    fs.writeFileSync(pidList, leftPids.join('\n'));
+    expect(await pidsStillAlive(pidList, 60_000), 'a holder of the killed receive outlived it').toEqual([]);
 
     // ---- A new orchestrator. It finds the delivery without the agent's notification. ----
     const deliveries = await cli(p, 'deliveries', '--json');
@@ -369,7 +373,7 @@ describe('RT-24: the orchestrator dies cold in the middle, and a new one finishe
     // The queue lock of a process that died holding it (the orchestrator's command killed in the middle of a write).
     const dead = holder();
     await waitFor(dead.marker);
-    killTree(dead.proc.pid);
+    killTree(dead.proc);
     await dead.proc.exited;
     expect(fs.readdirSync(path.join(p.folder, '.lockState'))).toEqual(['owner-1.json']);
     const start = await runWithin(p, STEP_MS, 'start', 'A');
@@ -388,7 +392,7 @@ describe('RT-24: the orchestrator dies cold in the middle, and a new one finishe
     expect(refused.out).toMatch(/ravenseat unlock/);
     expect(fs.readFileSync(queueFile, 'utf8')).toBe(was);
     // Once that process is gone, its lock is taken over like any dead one.
-    killTree(live.proc.pid);
+    killTree(live.proc);
     await live.proc.exited;
     const after = await runWithin(p, STEP_MS, 'start', 'B');
     expect(after.code, after.out).toBe(0);
@@ -399,7 +403,7 @@ describe('RT-24: the orchestrator dies cold in the middle, and a new one finishe
     const second = await runWithin(p, STEP_MS, 'wait', '--check-min', '0', '--timeout', '0.0005');
     expect(second.code).toBe(0);
     expect(second.out).toMatch(new RegExp(`ALREADY WAITING \\(pid ${w1.pid}\\)`));
-    killTree(w1.pid);
+    killTree(w1);
     await w1.exited;
     const third = await runWithin(p, STEP_MS, 'wait', '--check-min', '0', '--timeout', '0.0005');
     expect(third.out).not.toMatch(/ALREADY WAITING/);

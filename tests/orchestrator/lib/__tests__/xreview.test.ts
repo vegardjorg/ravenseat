@@ -7,6 +7,8 @@
 // (2) the answer is read as JSON lines or as the markdown table, every row is checked, and a half row gives one error
 // line; (3) the plain lines for a fix round hold file:line and the summary, never the source.
 // =============================================================
+import fs from 'node:fs';
+import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -29,6 +31,28 @@ const diffOf = (files: Record<string, string>) =>
   Object.entries(files)
     .map(([f, body]) => `diff --git a/${f} b/${f}\n--- a/${f}\n+++ b/${f}\n@@ -0,0 +1 @@\n+${body}\n`)
     .join('');
+
+describe('xreview pack reads its id past every flag value (cli/xreview.mjs)', () => {
+  // pack() gives positional() the flags that take a value; a flag it reads with val() but leaves out of that list made
+  // its value the id (`xreview pack --scratchpad <dir> A-1` packed task "<dir>"; TEST-P0-1, the RESOLVE-SAID-1 class).
+  // The filter is cli/context.mjs positional's, applied to the list pack() hands it, so no CLI process starts here.
+  const src = fs.readFileSync(path.resolve(__dirname, '..', '..', '..', '..', 'plugin', 'scripts', 'orchestrator', 'cli', 'xreview.mjs'), 'utf8');
+  const body = src.slice(src.indexOf('function pack()'), src.indexOf('\n}\n', src.indexOf('function pack()')));
+  const listed = JSON.parse((/positional\(2, (\[[^\]]*\])\)/.exec(body)?.[1] ?? '[]').replace(/'/g, '"')) as string[];
+  const positional = (args: string[], from: number, withValue: string[]) =>
+    args.slice(from).filter((x, i, arr) => !x.startsWith('--') && !withValue.includes(arr[i - 1]));
+
+  it('every flag pack() reads with val() is in its positional list', () => {
+    const read = [...body.matchAll(/val\('(--[a-z-]+)'\)/g)].map((m) => m[1]);
+    expect(read.length).toBeGreaterThan(0);
+    for (const f of read) expect(listed, `${f} is read with val() but its value would be taken as the id`).toContain(f);
+  });
+
+  it('--scratchpad <dir> before the id: the id is still the id', () => {
+    expect(positional(['xreview', 'pack', '--scratchpad', 'C:/tmp/pad', 'A-1'], 2, listed)[0]).toBe('A-1');
+    expect(positional(['xreview', 'pack', '--out', 'out', '--max-bytes', '9000', '--scratchpad', 'pad', 'A-1'], 2, listed)).toEqual(['A-1']);
+  });
+});
 
 describe('the change package', () => {
   const base = {

@@ -154,10 +154,25 @@ export function pidAlive(pid: number): boolean {
 }
 
 /**
- * The pids in `pidFile` (one per line: a fixture that may run more than once appends its pid) still running after
- * `waitMs` for a kill to land. No file: none.
+ * The pids among `pids` that still run as a process of this run: alive, and with `mark` in their command line (the
+ * leftover guard's identity: every fixture, gate and CLI run of a scenario has a path under the run folder in it). A
+ * pid alone is not an identity: on Windows the pid of a process that ended is given to the next one, and a bare
+ * process.kill(pid, 0) then calls an unrelated process alive, and a killTree on it ends that process (9a32e7d7, CI
+ * 0c5e4bdd). The cheap check goes first: only a pid that answers to signal 0 costs one process listing, so a green run
+ * (every pid gone) lists nothing.
  */
-export async function pidsStillAlive(pidFile: string, waitMs = 2000): Promise<number[]> {
+export function ownLive(pids: number[], mark = RUN_MARK): number[] {
+  const live = pids.filter(pidAlive);
+  if (!live.length) return [];
+  const ours = new Set(leftovers(mark).map((p) => p.pid));
+  return live.filter((p) => ours.has(p));
+}
+
+/**
+ * The pids in `pidFile` (one per line: a fixture that may run more than once appends its pid) still running as this
+ * run's process after `waitMs` for a kill to land (ownLive: a reused pid is not counted, so never killed). No file: none.
+ */
+export async function pidsStillAlive(pidFile: string, waitMs = 2000, mark = RUN_MARK): Promise<number[]> {
   let pids: number[] = [];
   try {
     pids = fs
@@ -175,7 +190,7 @@ export async function pidsStillAlive(pidFile: string, waitMs = 2000): Promise<nu
     await new Promise((r) => setTimeout(r, 250));
     left = left.filter(pidAlive);
   }
-  return left;
+  return ownLive(left, mark);
 }
 
 /** The error a leak check throws: how many, and each one's pid and command line with the mark shortened. */

@@ -386,7 +386,10 @@ describe('hook-push-guard.mjs: queue agents', () => {
     }
   };
   it('ASK-OFF: the hook asks on a GitHub --post from the main session with config {} (seen and unread)', () => postAsks({}), 60_000);
-  it.skipIf(!wired)('ASK-OFF: the hook asks on --post with approvals.ask false (needs the hook WIRE)', () =>
+  it('ASK-OFF: the STANDARD default is approvals.ask false (the hook WIRE is in main; a hard check, never a skip)', () => {
+    expect(wired, 'lib/queueConfig.js STANDARD.approvals.ask is no longer false').toBe(true);
+  });
+  it('ASK-OFF: the hook asks on --post with approvals.ask false (needs the hook WIRE)', () =>
     postAsks({ approvals: { ask: false } }), 60_000);
   it('with an unreadable queue.config.json: git push asks (main) and is denied (queue agent); a track still runs only allowed commands', () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ravenseat-agentguard-bad-'));
