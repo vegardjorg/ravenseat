@@ -1,7 +1,15 @@
 {
   "about": "E2E-RATCHET-1: at most this many E2E test files (the vitest e2e include list minus the unit pool, scripts/lib/e2eFiles.mjs). A new E2E file replaces one, or raises max with a { file, reason } entry in the same change; a deletion lowers max. Read by scripts/precheck-guards.mjs.",
-  "max": 358,
+  "max": 360,
   "reasons": [
+    {
+      "file": "tests/orchestrator/lib/__tests__/queueBoardCards.test.ts",
+      "reason": "UXD-2 (mission asks for this new test file): the acceptance criteria are about the drawn card and side panel (no buttons on a ready card, panel order, folds closed, Approve, one conflict pill), which need the whole board mounted in jsdom; no existing board E2E file covers the card or panel layout"
+    },
+    {
+      "file": "tests/orchestrator/lib/__tests__/autoPushRun.test.ts",
+      "reason": "PPM-2 (mission asks for this new E2E file against a local bare remote): the background push runs git fetch and git push in the main tree, and two smoke runs go through a spawned queue.mjs merge to its detached worker; the pulse's retry decision (pulseAutoPush) is unit tested in lib/__tests__/pulseCheck.test.ts"
+    },
     {
       "file": "tests/orchestrator/__tests__/diffCli.test.ts",
       "reason": "DX-1 (mission asks for this new E2E file): ravenseat diff runs git against a temporary repo with a branch and a merged task, and lite add --mission - needs a spawned queue.mjs with stdin; status --bar is unit tested in lib/__tests__/statusBar.test.ts"
