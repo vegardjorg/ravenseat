@@ -100,7 +100,6 @@ describe('PERM-12: override flags ask with approvals.ask off while queueWork is 
   const WORK = { ask: false, queueWork: true, boardPort: 2000 };
   it.each([
     [`${R} merge Q-1 --force-red-gate`, 'override-flag'],
-    [`${R} merge Q-1 --allow-guard`, 'override-flag'],
     [`${R} merge Q-1 --allow-dirty`, 'override-flag'],
     [`${R} add --file x.json --by owner`, 'override-by-owner'],
     [`${R} resolve Q-1 --answer "yes" --by owner`, 'override-by-owner'],
@@ -116,6 +115,11 @@ describe('PERM-12: override flags ask with approvals.ask off while queueWork is 
     // A caller that does not pass queueWork, or passes anything but true, keeps the ASK-OFF answer.
     expect(AA.overrideFinding(command, { ask: false, boardPort: 2000 })).toBeNull();
     expect(AA.overrideFinding(command, { ...WORK, queueWork: 'yes' })).toBeNull();
+  });
+  it('OWNER-GUARD-NODIALOG-1: merge --allow-guard with no owner line is a deny with a pointer, quiet without queueWork', () => {
+    const command = `${R} merge Q-1 --allow-guard`;
+    expect(AA.overrideFinding(command, WORK)).toMatchObject({ decision: 'deny', rule: 'owner-flag-line' });
+    expect(AA.overrideFinding(command, { ask: false, boardPort: 2000 })).toBeNull();
   });
   it('an alias around a guarded merge, or an unread one, asks too (an override is critical)', () => {
     expect(AA.overrideFinding("alias m='ravenseat merge'; m A-1 --allow-guard", WORK)).toMatchObject({ decision: 'ask', rule: 'override-unread' });
@@ -373,10 +377,13 @@ describe('PERM-12B: a recorded owner answer passes; decide --apply without one a
   });
   it('the line passes only its own call: a second override in the same line still asks', () => {
     // LOCK-GUARD-1 r7: merge is not on the same-line allowlist, so the resolve beside it keeps the dialog too.
-    const f = AA.overrideFinding(`${R} resolve Q-1 --answer yes --by owner ${SAID}; ${R} merge Q-1 --allow-guard`, WORK_SAID);
+    const f = AA.overrideFinding(`${R} resolve Q-1 --answer yes --by owner ${SAID}; ${R} merge Q-1 --force-red-gate`, WORK_SAID);
     expect(f?.decision).toBe('ask');
     expect(f?.reason).toContain('merge');
     expect(f?.reason).toContain('resolve');
+    // OWNER-GUARD-NODIALOG-1: a merge --allow-guard beside it with no --owner-said of its own never passes either.
+    const g = AA.overrideFinding(`${R} resolve Q-1 --answer yes --by owner ${SAID}; ${R} merge Q-1 --allow-guard`, WORK_SAID);
+    expect(['ask', 'deny']).toContain(g?.decision);
   });
   it('with approvals.ask on the dialog stays: the line is a record, not the yes', () => {
     for (const command of [`${R} resolve Q-1 --answer yes --by owner ${SAID}`, `${R} decide --apply a.json --by owner ${SAID}`])
@@ -435,7 +442,8 @@ describe('GRANT-DIALOG-OPT-1: approvals.protectedGrantDialog', () => {
     `${R} edit Q-1 --add-files plugin/hooks/hooks.json --reason ask-12 --by owner ${SAID}`,
     `${R} edit Q-1 --add-files "$(cat list)" --by owner ${SAID}`,
     `${R} edit Q-1 --json 'not json' --by owner ${SAID}`,
-    `${R} merge Q-1 --allow-guard ${SAID}`,
+    // OWNER-GUARD-NODIALOG-1: --allow-guard passes on the owner line now; --force-red-gate keeps the dialog.
+    `${R} merge Q-1 --force-red-gate ${SAID}`,
     // Fix round 1 (security M1, L1; tests M2): add --file reads its task file at run time; a folder, a glob, a
     // non-canonical or outside path, a non-list owned_files, a non-string entry and a task that is no object stay unread.
     `${R} add --file tasks.json --by owner ${SAID}`,
@@ -473,7 +481,7 @@ describe('GRANT-DIALOG-OPT-1: approvals.protectedGrantDialog', () => {
   it('other dialog reasons do not name the setting', () => {
     for (const command of [
       `${R} decide --apply answers.json --by owner ${SAID}`,
-      `${R} merge Q-1 --allow-guard ${SAID}`,
+      `${R} merge Q-1 --force-red-gate ${SAID}`,
       `${R} edit Q-1 --add-files plugin/hooks/hooks.json --by owner`,
       `${R} edit Q-1 --add-files "$(cat list)" --by owner ${SAID}`,
     ]) {

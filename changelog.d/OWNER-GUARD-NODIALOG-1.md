@@ -1,0 +1,1 @@
+Fixed: `merge --allow-guard` and `--allow-unreviewed` with the owner's fresh chat line in --owner-said now run without a permission dialog, once per line; a missing or used line is refused with a pointer to ask the owner in chat.

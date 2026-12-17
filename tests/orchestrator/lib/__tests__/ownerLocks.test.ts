@@ -272,6 +272,7 @@ const RULE_CHAT: Record<string, string> = {
   'owner-line-old': "LOCK-GUARD-1 (owner 17.12 freshness rule): the deny's fix is a fresh owner chat line (tested above)",
   'owner-line': 'the pass itself',
   'owner-line-one-pass': "OWNER-SPENT-DENY-1: the deny's fix is one batched decide on the line, or a new owner line (ownerSpentDeny.test.ts)",
+  'owner-flag-line': "OWNER-GUARD-NODIALOG-1: the deny's fix is an owner chat line naming the task, quoted in --owner-said (ownerGuardNoDialog.test.ts)",
 };
 const KEPT: Record<string, string> = {
   'override-board-key': "the board's key in a file Claude reads; no owner decision to answer",
@@ -446,7 +447,8 @@ describe('PHONE-PATH-1 (2): away and dontAsk modes name the chat path, and a lat
   });
 
   it('a critical item (a merge override) names no chat path in any mode', () => {
-    const f = AA.overrideFinding(`${R} merge Q-1 --allow-guard`, opts('merge Q-1'));
+    // OWNER-GUARD-NODIALOG-1: --allow-guard takes the owner line now (ownerGuardNoDialog.test.ts); a force stays critical.
+    const f = AA.overrideFinding(`${R} merge Q-1 --force-red-gate`, opts('merge Q-1'));
     expect(f?.decision).toBe('ask');
     expect(f.reason).not.toContain(AA.CHAT_PATH_NOTE);
     expect(AA.forMode(f, 'dontAsk').reason).not.toContain('Ask the owner in chat');
