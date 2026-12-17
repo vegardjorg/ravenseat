@@ -171,6 +171,8 @@ beforeAll(async () => {
     task('V-1', 'review', { branch: 'queue/V-1', started: '2026-10-31T08:00:00.000Z' }),
     // A waiting host with one part folded into it (lib/logic/foldParts.js).
     task('FH-1', 'waiting'),
+    // AUD-B4-3: a task with a review item a track must not clear through edit --json.
+    task('TD-1', 'waiting', { review_items: [{ id: 'r1' }] } as unknown as Partial<Task>),
     task('FP-1', 'cancelled', { folded_into: 'FH-1', fold: { part: 'FH-1.2', from_status: 'waiting' } } as unknown as Partial<Task>),
   ] });
 }, 30_000);
@@ -258,13 +260,10 @@ describe('queue.mjs cancel and edit --answer-json', () => {
   // AUD-B4-3: from a track worktree, --json cannot set the owner stamp, the fix-round record, the review items, the
   // wiring, the blockers or the park state (a track could clear its own guards); the main session keeps every field.
   it('edit --json from a track worktree refuses added_by and review_items; the main session sets them', async () => {
-    const q = readQueue();
-    q.tasks.push(task('TD-1', 'waiting', { review_items: [{ id: 'r1' }] } as unknown as Partial<Task>));
-    fs.writeFileSync(queueFile(), JSON.stringify(q, null, 2));
     const wt = path.join(root, 'track-td');
     fs.mkdirSync(wt);
     const git = (...g: string[]) =>
-      new Promise<number | null>((done) => spawn('git', ['-c', 'user.name=t', '-c', 'user.email=t@t.invalid', ...g], { cwd: wt }).on('close', done));
+      new Promise<number | null>((done) => spawn('git', ['-c', 'user.name=t', '-c', 'user.email=t@t.invalid', ...g], { cwd: wt, env }).on('close', done));
     expect(await git('init', '-q', '-b', 'queue/TD-1')).toBe(0);
     expect(await git('commit', '-q', '--allow-empty', '-m', 'x')).toBe(0);
     const inTrack = (json: string) =>
@@ -325,7 +324,7 @@ describe('queue.mjs cancel and edit --answer-json', () => {
     const wt = path.join(root, 'track');
     fs.mkdirSync(wt);
     const git = (...g: string[]) =>
-      new Promise<number | null>((done) => spawn('git', ['-c', 'user.name=t', '-c', 'user.email=t@t.invalid', ...g], { cwd: wt }).on('close', done));
+      new Promise<number | null>((done) => spawn('git', ['-c', 'user.name=t', '-c', 'user.email=t@t.invalid', ...g], { cwd: wt, env }).on('close', done));
     expect(await git('init', '-q', '-b', 'queue/M-4')).toBe(0);
     expect(await git('commit', '-q', '--allow-empty', '-m', 'x')).toBe(0);
     const tr = await new Promise<number | null>((done) =>
