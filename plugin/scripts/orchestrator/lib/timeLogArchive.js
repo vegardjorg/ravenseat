@@ -35,7 +35,10 @@
 // write tries again (CATCH-UP above makes that true after the append has moved the mtime).
 //
 // READING (readText): the archives oldest first, then the current file, as one text. With `from` (a window's start, ms
-// or ISO) an archive whose month ended more than MARGIN_MS before it is skipped. The margin is there because the usage
+// or ISO) an archive that ended more than MARGIN_MS before it is skipped. An archive ends at its month's end or at its
+// mtime (its last write), whichever is earlier (LOG-ARCH-END-1: a CATCH-UP archive named after December whose rows end on
+// 11 December is skipped from 18 December on, not kept until 8 January). The mtime, not the last row's time: a
+// backfilled row may sit last with an older time, while no row can be later than the file's last write. The margin is there because the usage
 // rows are cumulative per agent (timeCost.usageEvents takes the growth since the agent's previous row): an agent's
 // earlier row in an older file must still be read. MARGIN_MS is 7 days; an agent running for longer than that across a
 // month boundary would be counted from its first row in the window (no agent runs that long). Without `from` everything
@@ -121,14 +124,18 @@ function archives(log) {
     if (!m) continue;
     const file = path.join(dir, name);
     let size = 0;
+    let endMs = monthEnd(m[1]);
     try {
       const st = fs.statSync(file);
       if (!st.isFile()) continue;
       size = st.size;
+      // LOG-ARCH-END-1: every row in the file was written by its last write, so an archive ends at its mtime when that is
+      // before its month's end (a CATCH-UP archive is named after a month its rows may end early in).
+      if (Number.isFinite(st.mtimeMs) && st.mtimeMs > 0) endMs = Math.min(endMs, st.mtimeMs);
     } catch {
       continue;
     }
-    out.push({ file, month: m[1], n: m[2] ? Number(m[2]) : 1, endMs: monthEnd(m[1]), size });
+    out.push({ file, month: m[1], n: m[2] ? Number(m[2]) : 1, endMs, size });
   }
   return out.sort((a, b) => a.month.localeCompare(b.month) || a.n - b.n);
 }
