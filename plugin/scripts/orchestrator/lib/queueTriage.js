@@ -209,7 +209,12 @@ function codeVerdict(o, queue, { now = Date.now(), setup, planNeed = false, head
   const tasks = queue?.tasks ?? [];
   // A task a running track proposed was written against that track's start head, not the base at added_at.
   const proposer = typeof o?.added_by === 'string' ? tasks.find((x) => x?.id === o.added_by) : null;
-  const proposedAt = typeof proposer?.head_start === 'string' && proposer.head_start ? proposer.head_start : null;
+  // Only when that start was before the add: markStarted rewrites head_start on a restart, and a head newer than the
+  // add would hide commits (review r1 L2); then headAt(added_at) is the older, safe base.
+  const proposerStart = ms(proposer?.started);
+  const proposedAt = typeof proposer?.head_start === 'string' && proposer.head_start && Number.isFinite(proposerStart) && proposerStart <= added
+    ? proposer.head_start
+    : null;
   for (const d of Array.isArray(o?.depends_on) ? o.depends_on : []) {
     const dep = tasks.find((x) => x?.id === d);
     if (!dep) return no(`it depends on ${d}, which the queue no longer holds`);

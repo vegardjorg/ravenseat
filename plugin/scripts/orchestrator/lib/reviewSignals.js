@@ -63,9 +63,17 @@ const BUILTIN = Object.freeze({
       'auth.*',
       '*auth.*',
       'auth.config.*',
-      // AUD-B1-5: a session module (session.ts, useSession.ts, sessions.py), not any name with "session" (sessionTimer.ts).
+      // AUD-B1-5: a session module (session.ts, useSession.ts, sessions.py, session-manager.ts, session_handler.py,
+      // sessionStore.ts), not any name with "session" (sessionTimer.ts).
       '*session.*',
       '*sessions.*',
+      '*session-*',
+      '*session_*',
+      '*sessionstore*',
+      '*sessionmanager*',
+      '*sessioncookie*',
+      '*sessionmiddleware*',
+      '*sessionhandler*',
       '*login*',
       '*signin*',
       '*sign-in*',

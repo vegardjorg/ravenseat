@@ -155,7 +155,7 @@ describe('the auth signal', () => {
   // AUD-B1-5 (17e): `*session*` hit any file named with "session" (sessionTimer.ts); a session module still hits.
   it('a file that only has "session" in a longer name is no auth path; a session module is', () => {
     expect(RS.signalHits({ config: {}, changedPaths: ['src/sessionTimer.ts'], diff: diffAdding('src/sessionTimer.ts', ['export const a = 1;']) })).toEqual([]);
-    for (const p of ['src/useSession.ts', 'lib/sessions.py', 'app/session.rb']) {
+    for (const p of ['src/useSession.ts', 'lib/sessions.py', 'app/session.rb', 'src/sessionStore.ts', 'src/session-manager.ts', 'app/session_handler.py', 'src/sessionCookie.ts', 'src/sessionMiddleware.ts']) {
       expect(names(RS.signalHits({ config: {}, changedPaths: [p], diff: diffAdding(p, ['export const a = 1;']) }))).toContain('auth');
     }
   });

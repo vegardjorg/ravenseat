@@ -283,9 +283,14 @@ describe('TRIAGE-SKIP-1: a code verdict when no owned file changed on the base b
   it("the proposer's start head, every touched path, and never over a stale or done verdict", () => {
     const g = git({ changed: ['src/shared.ts'] });
     const o = proposal({ shared_patch: ['src/shared.ts'], hotspot_patch: ['src/nav.ts'], reads: ['src/a.js', 'docs/x.md'] });
-    const q: Queue = { tasks: [task('X-1', { status: 'done', done: hoursAgo(20), head_start: 'start0000' }), o] };
+    const q: Queue = { tasks: [task('X-1', { status: 'done', done: hoursAgo(20), started: hoursAgo(30), head_start: 'start0000' }), o] };
     expect(check(o, q, g)).toEqual({ skip: false, why: 'an owned file changed since start0000' });
     expect(g.calls[0]).toEqual({ sha: 'start0000', paths: ['src/a.js', 'src/lib/', 'src/shared.ts', 'src/nav.ts', 'docs/x.md'] });
+    // Review r1 L2: a proposer restarted after the add has a newer head_start; the head at added_at is the base then.
+    const g2 = git();
+    const restarted: Queue = { tasks: [task('X-1', { status: 'running', started: hoursAgo(2), head_start: 'newer0000' }), o] };
+    check(o, restarted, g2);
+    expect(g2.calls[0].sha).toBe('abc1234567890');
     for (const verdict of ['stale', 'done']) {
       const held = proposal({ triage: { verdict, at: hoursAgo(5), head: 'feed0000', note: 'x' } });
       const hq: Queue = { tasks: [parent(), held] };
@@ -504,7 +509,7 @@ describe('queue.mjs: fill, next, start, triage and resolve', () => {
   // AUD-B1-5 (13b): a fill --ids the drain stops logs no code-verdict row (the queue write was dropped); after the drain
   // the same fill records the verdict and logs it once. The proposer's start head is the base (13a).
   it('fill --ids under a drain logs no phantom triage row; the fill after it logs one', () => {
-    const h = harness([task('X-1', { status: 'done', done: realAgo(1) }), task('P', { added_by: 'X-1', added_at: realAgo(0), owned_files: ['README.md'] })]);
+    const h = harness([task('X-1', { status: 'done', started: realAgo(2), done: realAgo(1) }), task('P', { added_by: 'X-1', added_at: realAgo(0), owned_files: ['README.md'] })]);
     const file = path.join(h.folder, 'queue.json');
     const q = JSON.parse(fs.readFileSync(file, 'utf8'));
     q.tasks.find((x: Task) => x.id === 'X-1').head_start = h.g(['rev-parse', 'HEAD']).trim();
