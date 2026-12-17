@@ -252,6 +252,34 @@ describe('silent: resume once, then ask; a gate-queue waiter is not silent (1e)'
     expect(SW.gateWaitText('A', SW.waitingForGate('A', { holders: [{ slot: 1, track: 'A' }] }))).toMatch(/running its gate in slot 1/);
     expect(SW.waitingForGate('B', gate)).toBe(null);
   });
+
+  it('AUD-B5-1: a track that holds or waits for the evidence lock (gate.lock) waits for the gate, not silent', () => {
+    const held = { holders: [], waiters: [], lock: { holders: [{ slot: 1, track: 'A' }], waiters: [] } };
+    expect(SW.waitingForGate('A', held)).toEqual({ holds: true, slot: 1 });
+    expect(sweep({ tasks, silent, scratch: '/s', gate: held }).planned).toEqual([]);
+    const queued = { lock: { holders: [], waiters: [{ position: 1, track: 'A' }] } };
+    expect(SW.waitingForGate('A', queued)).toEqual({ holds: false, position: 1 });
+    expect(SW.waitingForGate('B', held)).toBe(null);
+    expect(SW.waitingForGate('A', null)).toBe(null);
+  });
+
+  it('AUD-B5-1: a resume that exits non-zero is STUCK (tried and failed), never FIXED, and not in acted', () => {
+    const f = fakeDeps();
+    f.deps.runSync = (args: string[]) => {
+      f.calls.push(['sync', ...args]);
+      return { code: 1, out: 'resume: the attempt is still live\n' };
+    };
+    const r = sweep({ tasks, silent, scratch: '/s' }, { deps: f.deps });
+    expect(r.items).toHaveLength(1);
+    expect(r.items[0]).toMatch(/^STUCK silent A: .*The sweep tried and failed \(exit 1\): resume: the attempt is still live\. Next: /);
+    expect(r.items.join('\n')).not.toMatch(/FIXED/);
+    expect(r.acted).toEqual([]);
+    expect(f.rows).toEqual([]);
+    expect(Object.keys(r.memory.done)).toHaveLength(1);
+    const killed = fakeDeps();
+    killed.deps.runSync = () => ({ code: null, out: '' });
+    expect(sweep({ tasks, silent, scratch: '/s' }, { deps: killed.deps }).items[0]).toMatch(/tried and failed \(exit killed\)/);
+  });
 });
 
 // HF-FLOW-B: a first start no agent took held its run slot until someone read the NO AGENT line.
@@ -307,6 +335,26 @@ describe('noAgent: a first start no agent took goes back to waiting once', () =>
       { id: 'M', age_ms: 2, commits: 3, worktree: null, dirty: null },
     ]);
     expect(SW.noAgentFacts(list, {})).toEqual([]);
+  });
+
+  it('AUD-B5-1: a branch that was never made has commits 0 and gives one HF-FLOW-B row; an unreadable repo stays unknown', () => {
+    const repo = (refs: string[]) => (args: string[]) => {
+      if (args[0] === 'rev-list') return null; // git fails on the missing ref
+      if (args[0] === 'rev-parse') return refs.includes(args[3]) ? 'abc123\n' : null;
+      if (args[0] === 'worktree') return 'worktree /main\nHEAD x\nbranch refs/heads/main\n';
+      return null;
+    };
+    const list = [{ id: 'N', branch: 'queue/N', age_ms: 40 * MIN }];
+    const got = SW.noAgentFacts(list, { base: 'main', git: repo(['refs/heads/main']) });
+    expect(got).toEqual([{ id: 'N', age_ms: 40 * MIN, commits: 0, worktree: null, dirty: null }]);
+    const f = fakeDeps();
+    const r = sweep({ tasks, noAgent: got }, { deps: f.deps });
+    expect(r.planned).toHaveLength(1);
+    expect(r.planned[0]).toMatchObject({ state: 'silent', task: 'N' });
+    expect(r.items[0]).toMatch(/^FIXED silent N: running for 40 min on its first start, but no agent took it/);
+    // The base does not resolve either (git unusable): unknown, so no row.
+    expect(SW.noAgentFacts(list, { base: 'main', git: repo([]) })[0].commits).toBe(null);
+    expect(sweep({ tasks, noAgent: SW.noAgentFacts(list, { base: 'main', git: repo([]) }) }).planned).toEqual([]);
   });
 });
 
