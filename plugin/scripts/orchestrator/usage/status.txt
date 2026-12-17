@@ -8,3 +8,6 @@ node scripts/orchestrator/queue.mjs status [--gates] [--runs] [--agents] [--all]
       each one is now (its slot, its place in a line or the evidence lock's line, its run). No flag: every part; --all:
       every part and the finished runs already read. --json: the same data as one object (for the board). It reads no
       Claude Code task-output file and never takes a slot, removes a ticket or marks a run as read. cli/status.mjs)
+node scripts/orchestrator/queue.mjs status --bar
+     (one line for tmux, Starship or an editor status bar, e.g. `rs 3 run 2 review`, from <dataFolder>/queue-counts.json
+      only: it never opens queue.json and never writes. No queue: prints nothing, exit 0)

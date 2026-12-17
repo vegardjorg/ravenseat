@@ -207,6 +207,21 @@ export function cmdMode() {
   if (want === 'lite') console.log(LM.switchLine(CLI));
 }
 
+/** The most a lite add takes from stdin (DX-1): a mission, not a file dump. */
+export const STDIN_MAX_BYTES = 20 * 1024;
+/**
+ * Lite add's stdin text (DX-1): the trailing newlines cut, refused when empty or over STDIN_MAX_BYTES.
+ * @returns {{ text: string, firstLine: string, error?: undefined } | { error: string }}
+ */
+export function stdinText(raw, max = STDIN_MAX_BYTES) {
+  const s = String(raw ?? '').replace(/^﻿/, '');
+  if (Buffer.byteLength(s, 'utf8') > max) return { error: `stdin is over ${Math.round(max / 1024)} kB; put the mission in a file (--mission <path>)` };
+  const text = s.replace(/(\r?\n)+$/, '');
+  if (!text.trim()) return { error: 'stdin is empty (--mission - reads the mission from stdin)' };
+  const firstLine = text.split(/\r?\n/).find((l) => l.trim())?.trim() ?? '';
+  return { text, firstLine };
+}
+
 /** `ravenseat add` (the usage is at the top of queue.mjs). */
 export function cmdAdd() {
   const LITE = LM.isLite(CONFIG);
@@ -224,14 +239,28 @@ export function cmdAdd() {
     '--description', '--issue', '--risk-first', '--no-criteria-reason', '--expect-changed', '--reason',
   ])[0];
   let source = val('--file') ? fs.readFileSync(val('--file'), 'utf8') : val('--json');
-  if (!source && quickTitle != null) {
+  // DX-1: lite `--mission -` (and a title `-`) reads the text from stdin; with no title, the first line is the title.
+  // Stdin is read only when `-` is given, so a plain add never waits on an open pipe.
+  const missionDash = val('--mission') === '-';
+  let title = quickTitle;
+  let mission = val('--mission');
+  if (!source && LITE && (missionDash || quickTitle === '-')) {
+    const s = stdinText(fs.readFileSync(0, 'utf8'));
+    if (s.error) refuse(`Nothing added: ${s.error}`, read().projects);
+    if (missionDash) mission = s.text;
+    if (quickTitle == null || quickTitle === '-') {
+      title = s.firstLine;
+      if (!missionDash && s.text !== s.firstLine) mission = s.text;
+    }
+  }
+  if (!source && title != null) {
     if (!LITE)
       die(
         `add requires --file <task.json> or --json '{...}' in full mode (a title alone works in lite mode: ${CLI} mode lite)`,
       );
     const q = LM.quickTask({
-      title: quickTitle,
-      mission: val('--mission'),
+      title,
+      mission,
       priority: val('--priority'),
       files: val('--files'),
       depends: val('--depends'),

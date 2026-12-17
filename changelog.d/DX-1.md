@@ -1,0 +1,1 @@
+Added: `ravenseat diff <id>` shows what a task changed (its branch, or its merge commit once merged), `status --bar` prints one short line for a shell or editor status bar, and lite `add --mission -` takes the mission from stdin.
