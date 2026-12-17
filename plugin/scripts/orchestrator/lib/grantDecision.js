@@ -75,7 +75,7 @@ const SETUP_FOLDER = /(^|\/)(hooks|agents|skills|\.claude|\.claude-plugin|\.husk
 const GUARD_NAME = /(guard|hook|permission|settings|secret|sandbox|approvalask)/i;
 /** The modules that carry the grant, guard, merge and config rules themselves (AUTO-MERGE-1 review M1, OF-1 H2). */
 const RULE_MODULE =
-  /(^|\/)(lib\/(settings\/|ownedFilesAdd\.js$|autoAgreed\.js$|grantDecision\.js$|queueConfig\.js$|mergeGuard\.js$|hotspots\.js$|pushGuard[^/]*$|trackGuard\.js$|approvalAsk\.js$|permissionRules\.js$|shellCommands\.js$|ownerMark\.js$)|merge-track\.mjs$)/i;
+  /(^|\/)(lib\/(settings\/|approval\/|ownedFilesAdd\.js$|autoAgreed\.js$|grantDecision\.js$|queueConfig\.js$|mergeGuard\.js$|hotspots\.js$|pushGuard[^/]*$|trackGuard\.js$|approvalAsk\.js$|permissionRules\.js$|shellCommands\.js$|ownerMark\.js$)|merge-track\.mjs$)/i;
 /** Red team tests check the guards themselves. */
 const RED_TEAM = /(^|\/)redteam\//i;
 /** A ratchet baseline (lib/ratchetMerge.js RATCHET_FILE): a tightened and a loosened one look alike, so it is guard work. */

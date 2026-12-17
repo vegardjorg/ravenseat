@@ -289,7 +289,7 @@ export function bangAdvice(input) {
     const prompt = String(input?.prompt || '');
     if (!prompt.trim() || KV.isSystemMessage(prompt)) return null;
     if (require('./lib/ownerWait.js').inTrackSession(input)) return null;
-    const AA = require('./lib/approvalAsk.js');
+    const AA = require('./lib/approval/bangLine.js');
     return AA.bangLine(prompt) ? { additionalContext: AA.BANG_LINE_NOTE } : null;
   } catch {
     return null; // error-ignored: advice only, the hook fails open

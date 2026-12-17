@@ -75,6 +75,20 @@ describe('a hot track hook stays light', () => {
     expect(mods).toEqual(['lib/clients/claude/entries.js', 'lib/clients/claude/index.js', 'lib/clients/index.js']);
   });
 
+  it('hook-prompt-shape.mjs (every shell call): its approval setup loads approval/setup.js only, never approvalAsk.js', () => {
+    // SPLIT-APPROVAL-1: approvalAsk.js re-exports 15 modules; the shape hook needs only setupOf and queueWorkInFolder.
+    const hook = require('node:url').pathToFileURL(path.join(ROOT, 'hook-prompt-shape.mjs')).href;
+    const qc = '{ config: () => ({}), dataFolder: () => { throw new Error("no data folder"); } }';
+    const code =
+      `import(${JSON.stringify(hook)}).then((m) => { m.approvalSetup(${qc});` +
+      `process.stdout.write(JSON.stringify(Object.keys(require.cache))); });`;
+    const r = spawnSync(process.execPath, ['-e', code], { encoding: 'utf8', env: { ...process.env, NODE_OPTIONS: '' } });
+    expect(r.status, r.stderr).toBe(0);
+    const mods = (JSON.parse(r.stdout) as string[]).map((f) => path.relative(ROOT, f).replace(/\\/g, '/'));
+    expect(mods).not.toContain('lib/approvalAsk.js');
+    expect(mods.filter((m) => m.startsWith('lib/approval/'))).toEqual(['lib/approval/setup.js']);
+  });
+
   it('orchestratorBinding still works when it loads the queue logic itself', () => {
     const KV = require(path.join(ROOT, 'lib', 'contextGuard.js'));
     // A cursor and a session: the binding reaches orchestratorStatus, which lives in queueLogic.js.

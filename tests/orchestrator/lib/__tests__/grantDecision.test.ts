@@ -62,6 +62,7 @@ const ROWS: Row[] = [
   ['an owner-approved task, a guard its mission does not name', OWNER_GUARD, 'plugin/scripts/orchestrator/hook-write-guard.mjs', {}, 'ask', /guard/],
   ['the push guard module', T(), 'plugin/scripts/orchestrator/lib/pushGuard.js', {}, 'ask', /grant, guard, merge or config rules/],
   ['approvalAsk.js', T(), 'plugin/scripts/orchestrator/lib/approvalAsk.js', {}, 'ask', /rules/],
+  ['SPLIT-APPROVAL-1: a module in lib/approval/ (the approval code behind approvalAsk.js)', T(), 'plugin/scripts/orchestrator/lib/approval/ownerLine.js', {}, 'ask', /rules/],
   ['PERM-10: permissionRules.js', T({ mission: 'Change lib/permissionRules.js.' }), 'plugin/scripts/orchestrator/lib/permissionRules.js', {}, 'ask', /settings or permission/],
   ['hooks.json', T(), 'plugin/hooks/hooks.json', {}, 'ask', /settings or permission/],
   ['.claude/settings.json', T(), '.claude/settings.json', {}, 'ask', /settings or permission/],
