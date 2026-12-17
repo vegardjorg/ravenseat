@@ -126,6 +126,28 @@ describe('findingsOf: the counts line and the fallback', () => {
   });
 });
 
+// JAM-FALSE-1 (FR-125): 'FINDINGS H=0 M=0 L3' read L as 0, so auto-defer skipped the LOW findings.
+describe('countsOfLine: the counts on a FINDINGS line', () => {
+  it('reads L3 the same as L=3', () => {
+    expect(F.countsOfLine('H=0 M=0 L3')).toEqual({ H: 0, M: 0, L: 3 });
+    expect(F.countsOfLine('H=0 M=0 L=3')).toEqual({ H: 0, M: 0, L: 3 });
+    expect(F.countsOfLine('h1 m2 l3')).toEqual({ H: 1, M: 2, L: 3 });
+  });
+  it('a deferrable list, a word with more after the number and a missing count are no count', () => {
+    expect(F.countsOfLine('H=0 M=1 deferrable=L2,L3')).toEqual({ H: 0, M: 1, L: null });
+    expect(F.countsOfLine('L3x L3,L4 HL3')).toEqual({ H: null, M: null, L: null });
+    expect(F.countsOfLine(null)).toEqual({ H: null, M: null, L: null });
+  });
+  it('"=" wins over the short form on one line', () => {
+    expect(F.countsOfLine('L2 L=5')).toMatchObject({ L: 5 });
+  });
+  it('the counts line parseFindings reads takes the short form (lib/logic/results.js countsLine)', () => {
+    /* eslint-disable-next-line @typescript-eslint/no-require-imports */
+    const R = require('../../../../plugin/scripts/orchestrator/lib/logic/results.js');
+    expect(R.parseFindings('FINDINGS H=0 M=0 L3')).toMatchObject({ H: 0, M: 0, L: 3 });
+  });
+});
+
 describe('parseGateLine: the old and the new GATE line', () => {
   it('the old free-text line: the text is the title, the class other', () => {
     expect(F.parseGateLine('GATE a fetch result unchecked @ src/api.js:42')).toEqual({
