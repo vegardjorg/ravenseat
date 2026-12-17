@@ -67,10 +67,12 @@ describe('vitest.config.mjs: one hermetic environment for the whole test run', (
   });
 
   it('the defaults win over planted values, and the time zone is fixed', () => {
-    const env = childEnv({ TZ: 'UTC', QUEUE_GATE_QUEUE: 'on', QUEUE_WAIT: 'on', QUEUE_LOAD: 'free=1' });
+    const env = childEnv({ TZ: 'UTC', QUEUE_GATE_QUEUE: 'on', QUEUE_WAIT: 'on', QUEUE_LOAD: 'free=1', QUEUE_GATE_DETACH: 'on' });
     expect(env.TZ).toBe('Europe/Oslo');
     expect(env.QUEUE_GATE_QUEUE).toBe('off');
     expect(env.QUEUE_WAIT).toBe('off');
+    // TESTRAM-2: no detached gate worker outlives a test run.
+    expect(env.QUEUE_GATE_DETACH).toBe('off');
     expect(env.QUEUE_LOAD).toBe('free=100');
   });
 
@@ -97,5 +99,15 @@ describe('vitest.config.mjs: one hermetic environment for the whole test run', (
     expect(env.RAVENSEAT_HIDE_WINDOWS).toBe('off');
     expect(env.RAVENSEAT_TEST_RUNS).toBe('off');
     expect(env.HERMETIC_UNRELATED).toBe('kept');
+  });
+});
+
+describe('cleanEnv: a test child gets no detached gate worker unless the test asks for one (TESTRAM-2)', () => {
+  it('QUEUE_GATE_DETACH is off by default, carried from the run, and an explicit on in `set` wins', () => {
+    expect(cleanEnv({}, {}).QUEUE_GATE_DETACH).toBe('off');
+    expect(cleanEnv({}, { QUEUE_GATE_DETACH: 'off' }).QUEUE_GATE_DETACH).toBe('off');
+    expect(cleanEnv({}).QUEUE_GATE_DETACH).toBe('off');
+    expect(cleanEnv({ QUEUE_GATE_DETACH: 'on' }).QUEUE_GATE_DETACH).toBe('on');
+    expect(cleanEnv({ QUEUE_GATE_DETACH: undefined }).QUEUE_GATE_DETACH).toBeUndefined();
   });
 });

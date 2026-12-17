@@ -555,6 +555,9 @@ export const GUARD_REGISTER_TESTS = [
   'tests/orchestrator/lib/__tests__/sinkRegister.test.ts',
   'tests/orchestrator/lib/__tests__/settingsRegistry.test.ts',
   'tests/orchestrator/lib/__tests__/ownInstructionBudget.test.ts',
+  // TESTRAM-2: a SKILL.md over budget broke main after a green precheck (82bf52722). Not in CONSISTENCY_TESTS, so the
+  // full run still runs it once (in its main suite).
+  'tests/orchestrator/lib/__tests__/skillSize.test.ts',
 ];
 
 /**
@@ -565,7 +568,8 @@ export const GUARD_REGISTER_TESTS = [
 export function guardExtraSteps({ root = ROOT, registers = GUARD_REGISTER_TESTS, changed = [], exists = (f) => fs.existsSync(path.join(root, f)) } = {}) {
   const files = registers.filter(exists);
   const steps = [];
-  if (files.length) steps.push({ name: 'the register tests', args: [path.join(root, 'node_modules', 'vitest', 'vitest.mjs'), 'run', ...files] });
+  // One worker (TESTRAM-2): a handful of small read-only files, and test:guards runs in every quick gate.
+  if (files.length) steps.push({ name: 'the register tests', args: [path.join(root, 'node_modules', 'vitest', 'vitest.mjs'), 'run', '--maxWorkers=1', ...files] });
   steps.push({ name: 'the repo guards (scripts/precheck-guards.mjs)', args: [path.join(root, 'scripts', 'precheck-guards.mjs'), ...changed] });
   return steps;
 }

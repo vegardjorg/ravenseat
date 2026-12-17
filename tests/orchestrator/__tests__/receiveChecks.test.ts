@@ -508,7 +508,8 @@ describe("receive's gate run outlives its caller and runs once per tip (FIXUSER-
 
   it('a stopped caller leaves the run going; a second call follows it, and the evidence is recorded once', async () => {
     const p = project({}, { gates: { quick: [SLOW] } });
-    const env = { ...p.env, QUEUE_GATE_QUEUE_DIR: path.join(p.folder, 'gate-queue') } as NodeJS.ProcessEnv;
+    // vitest.config.mjs turns the detached run off for test runs (TESTRAM-2); this test is about it, so it turns it on.
+    const env = { ...p.env, QUEUE_GATE_QUEUE_DIR: path.join(p.folder, 'gate-queue'), QUEUE_GATE_DETACH: 'on' } as NodeJS.ProcessEnv;
     const argv = [GATES, '--quick', '--evidence', '--cwd', p.worktree, '--track', 'A'];
     const caller = spawn(process.execPath, argv, { cwd: p.worktree, env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
     let out = '';

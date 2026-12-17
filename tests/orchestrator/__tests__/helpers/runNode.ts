@@ -8,7 +8,8 @@
 //
 // - cleanEnv(): process.env without any QUEUE_* or RAVENSEAT_* variable (RAVENSEAT_HIDE_WINDOWS stays: a user setting, not
 //   run state), with QUEUE_GATE_QUEUE=off (a test's gate run never waits for the machine's gate slot a real run holds),
-//   then the test's own values on top (undefined deletes).
+//   QUEUE_GATE_DETACH carried from the test run (default off: no detached gate worker outlives a test), then the test's
+//   own values on top (undefined deletes).
 // - runNode(): spawnSync of process.execPath with `timeout` and SIGKILL. The output goes to temporary files, not pipes: a
 //   grandchild that keeps a pipe open would block spawnSync after the child is killed; with files it returns at once.
 //   On a timeout `timedOut` is true and `out` ends with one TIMEOUT line, so the assertion message says what happened.
@@ -21,7 +22,8 @@ import path from 'node:path';
 /** Variables of the calling run that are kept: user settings, not run state. */
 const KEEP = new Set(['RAVENSEAT_HIDE_WINDOWS']);
 
-/** process.env without the calling run's QUEUE_* and RAVENSEAT_* variables, QUEUE_GATE_QUEUE=off, then `set` on top. */
+/** process.env without the calling run's QUEUE_* and RAVENSEAT_* variables, QUEUE_GATE_QUEUE=off, QUEUE_GATE_DETACH
+ *  carried (default off), then `set` on top. */
 export function cleanEnv(set: Record<string, string | undefined> = {}, from: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {};
   for (const [k, v] of Object.entries(from)) {
@@ -30,6 +32,9 @@ export function cleanEnv(set: Record<string, string | undefined> = {}, from: Nod
     env[k] = v;
   }
   env.QUEUE_GATE_QUEUE = 'off';
+  // TESTRAM-2: no detached gate worker from a test's child either (a killed or timed-out test would leave a live gates
+  // tree). The value of the test run (vitest.config.mjs sets 'off') is carried; a test that sets 'on' in `set` wins.
+  env.QUEUE_GATE_DETACH = from.QUEUE_GATE_DETACH || 'off';
   for (const [k, v] of Object.entries(set)) {
     if (v === undefined) delete env[k];
     else env[k] = v;
