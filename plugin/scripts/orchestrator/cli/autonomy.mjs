@@ -22,7 +22,7 @@ const AL = require('./lib/autonomyLog.js');
 const AU = require('./lib/autonomy.js');
 
 /** A lock older than this is stale (lib/autonomy.js LOCK_STALE_MS). */
-const LOCK_STALE_MS = 60_000;
+const LOCK_STALE_MS = AU.LOCK_STALE_MS;
 
 /** The lock file's holder, or null when there is none. */
 function lockHolder(now) {
