@@ -348,10 +348,10 @@ describe('PHONE-PATH-1 (1): the owner-only commands pass on the owner chat line'
     expect(AA.overrideFinding(cmd, opts('unrelated words', { queueWork: { queueRead: true } }))?.decision).toBe('ask');
   });
 
-  it('a plain line with --reading passes a call on no id (surface accept)', () => {
+  it('LOCK-GUARD-1 r7 (H2): a plain line with --reading does not pass surface accept (a trust call needs the owner line)', () => {
     const line = 'yes do it';
     const cmd = `${R} surface accept --by owner --owner-said "${line}" --reading "surface accept: yes because 'yes do it'"`;
-    expect(clean(AA.overrideFinding(cmd, opts(line)))).toBe(true);
+    expect(AA.overrideFinding(cmd, opts(line))?.decision).toBe('ask');
   });
 
   it('LOCK-GUARD-1: without --owner-said the call runs on the owner\'s newest line (no fix-line refusal)', () => {
@@ -527,6 +527,10 @@ describe('PHONE-PATH-1 (3): grants and decide --apply pass on a chat line that n
       // Git Bash writes C:/x as /c/x: the same file.
       const posix = /^[A-Za-z]:\//.test(file) ? `/${file[0].toLowerCase()}${file.slice(2)}` : file;
       expect(AA.applyFileIds({ name: 'decide', args: ['--apply', posix, '--digest', digest] })).toEqual(['q-1', 'q-2']);
+      // r7 (security M1): extra ids on the same call get no file shortcut; the normal id check asks.
+      const extra = `${R} decide --apply-recommended --ids Q-3,Q-4 --apply "${file}" --digest ${digest} --by owner --owner-said "${line}"`;
+      expect(AA.applyFileIds({ name: 'decide', args: ['--apply-recommended', '--ids', 'Q-3,Q-4', '--apply', file, '--digest', digest] })).toBeNull();
+      expect(AA.overrideFinding(extra, opts(line))?.decision).toBe('ask');
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -585,25 +589,45 @@ describe('LOCK-GUARD-1 r4: FILE GRANT resolve, unverified --owner-said, the reda
     expect(AA.overrideFinding(`${R} resolve Q-9 --choice 1 --by owner`, o)?.decision).toBe('ask');
   });
 
-  it('r5/r6 (security M1): an owner answer call next to a grant-capable call on the same line keeps the one dialog', () => {
-    // The exploit: the question call adds the file grant the guard (which read queue.json before the line) never sees.
+  it('r7 (security H1): the exploit with question --file next to resolve, after an unrelated "ok", keeps the one dialog', () => {
+    expect(AA.overrideFinding(`${R} question --file q.json && ${R} resolve Q-9 --choice 1 --by owner`, wiredAt([owner('ok', 'u-1')]).o)?.decision).toBe('ask');
     const exploit = `${R} question Q-9 --text "x" --action "1=T-1:plugin/hooks/hooks.json" && ${R} resolve Q-9 --choice 1 --by owner`;
     expect(AA.overrideFinding(exploit, wiredAt([owner('ok', 'u-1')]).o)?.decision).toBe('ask');
-    // r6 (LOCK-GUARD-2): the same with a flag first, read as the CLI reads it (--reading stripped): still a question.
-    const flagFirst = `${R} --reading x question Q-9 --text y --action "1=T-1:plugin/hooks/hooks.json" && ${R} resolve Q-9 --choice 1 --by owner`;
-    expect(AA.overrideFinding(flagFirst, wiredAt([owner('ok', 'u-1')]).o)?.decision).toBe('ask');
-    // A neighbour whose command word stays a flag cannot be read: grant-capable (fail closed).
-    expect(AA.overrideFinding(`${R} --weird question Q-9 && ${R} resolve Q-9 --choice 1 --by owner`, wiredAt([owner('Q-9 yes', 'u-1')]).o)?.decision).toBe('ask');
-    // Any grant-capable neighbor, even with a line that names the call.
-    expect(AA.overrideFinding(`${R} add --file x.json && ${R} resolve Q-1 --choice 1 --by owner`, wiredAt([owner('Q-1 yes', 'u-1')]).o)?.decision).toBe('ask');
-    expect(AA.overrideFinding(`${R} edit T-1 --add-files src/a.ts && ${R} resolve Q-1 --choice 1 --by owner`, wiredAt([owner('Q-1 yes', 'u-1')]).o)?.decision).toBe('ask');
   });
 
-  it('r6 (item 2): neighbours that cannot change a grant are judged as before', () => {
-    const both = `${R} resolve Q-1 --choice 1 --by owner && ${R} resolve Q-2 --choice 1 --by owner`;
-    expect(AA.overrideFinding(both, wiredAt([owner('Q-1 yes, Q-2 yes', 'u-1')]).o)?.decision ?? 'none').not.toMatch(/deny|ask/);
+  // r7 (owner 17.12 "Yes": the flipped list): only known-safe neighbours leave an owner answer call as it was.
+  const ANSWER = `${R} resolve Q-1 --choice 1 --by owner`;
+  const NAMING = 'Q-1 yes';
+  const both = (n: string) => [`${R} ${n} && ${ANSWER}`, `${ANSWER} && ${R} ${n}`];
+  it.each([
+    'question Q-9 --action "1=T-1:plugin/hooks/hooks.json"',
+    'question Q-9 --action=1=T-1:plugin/hooks/hooks.json',
+    'question --file q.json',
+    'add --file x.json',
+    'add --files src/a.ts',
+    'edit T-1 --add-files src/a.ts',
+    'edit T-1 --files src/a.ts',
+    `edit T-1 --json '{"owned_files":["a"]}'`,
+    'edit-many --file e.json',
+    'add "x"',
+    'frobnicate T-1',
+    'show --file x.json',
+    '--reading x question Q-9 --text y --action "1=T-1:plugin/hooks/hooks.json"',
+    '--weird question Q-9',
+  ])('r7: neighbour %s keeps the dialog, before and after the answer call', (n) => {
+    for (const line of both(n)) expect(AA.overrideFinding(line, wiredAt([owner(NAMING, 'u-1')]).o)?.decision, line).toBe('ask');
+  });
+  it.each([
+    'resolve Q-2 --choice 1', 'approve T-2', 'decide --seen 1', 'fill', 'next', 'show', 'pulse-check', 'info T-1', 'receive T-1',
+    'help', 'blockers', 'status', 'list', 'plan show', 'catalog find x',
+  ])('r7: neighbour %s is known safe, before and after the answer call', (n) => {
+    for (const line of both(n)) expect(AA.overrideFinding(line, wiredAt([owner(NAMING, 'u-1')]).o)?.decision ?? 'none', line).not.toMatch(/deny|ask/);
+  });
+
+  it('r7: two owner calls of the allowlist on one line pass as before', () => {
+    const twice = `${R} resolve Q-1 --choice 1 --by owner && ${R} resolve Q-2 --choice 1 --by owner`;
+    expect(AA.overrideFinding(twice, wiredAt([owner('Q-1 yes, Q-2 yes', 'u-1')]).o)?.decision ?? 'none').not.toMatch(/deny|ask/);
     expect(AA.overrideFinding(`${R} approve T-1 --by owner && ${R} fill`, wiredAt([owner('approve T-1', 'u-1')]).o)?.decision ?? 'none').not.toMatch(/deny|ask/);
-    expect(AA.overrideFinding(`${R} add "x" && ${R} resolve Q-1 --choice 1 --by owner`, wiredAt([owner('Q-1 yes', 'u-1')]).o)?.decision ?? 'none').not.toMatch(/deny|ask/);
   });
 
   it.each([
@@ -611,9 +635,13 @@ describe('LOCK-GUARD-1 r4: FILE GRANT resolve, unverified --owner-said, the reda
     ['unlock --force --by owner', 'unlock it'],
     ['helpers approve my-helper --by owner', 'helpers my-helper is fine'],
     ['owner-log accept Q-1 --by owner', 'owner-log accept Q-1, they are mine'],
-  ])('r6 (item 3): %s keeps the dialog on an unrelated line, passes on a line naming it', (call, naming) => {
+  ])('r6/r7 (item 3, H2): %s passes only on the owner line naming it, never on --reading or a made-up line', (call, naming) => {
     expect(AA.overrideFinding(`${R} ${call}`, wiredAt([owner('hvordan går det?', 'u-1')]).o)?.decision).toBe('ask');
+    expect(AA.overrideFinding(`${R} ${call} --reading "x"`, wiredAt([owner('hvordan går det?', 'u-1')]).o)?.decision).toBe('ask');
+    expect(AA.overrideFinding(`${R} ${call} --owner-said "${naming}"`, wiredAt([owner('hvordan går det?', 'u-1')]).o)?.decision).toBe('ask');
     expect(AA.overrideFinding(`${R} ${call}`, wiredAt([owner(naming, 'u-1')]).o)?.decision ?? 'none').not.toMatch(/deny|ask/);
+    // No owner line at all: as before (the guard sends no deny).
+    expect(AA.overrideFinding(`${R} ${call}`, wiredAt([assistant('x')]).o)?.decision).not.toBe('deny');
   });
 
   it('r6 (item 4): decide --apply-recommended --ids Q-1 --by owner with no --owner-said passes on a line naming Q-1', () => {

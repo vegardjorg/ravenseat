@@ -372,9 +372,11 @@ describe('PERM-12B: a recorded owner answer passes; decide --apply without one a
     expect(AA.bareOwnerLine(`(${R} limit x 3)`, 1)).toBe(false);
   });
   it('the line passes only its own call: a second override in the same line still asks', () => {
+    // LOCK-GUARD-1 r7: merge is not on the same-line allowlist, so the resolve beside it keeps the dialog too.
     const f = AA.overrideFinding(`${R} resolve Q-1 --answer yes --by owner ${SAID}; ${R} merge Q-1 --allow-guard`, WORK_SAID);
-    expect(f?.rule).toBe('override-flag');
-    expect(f?.reason).not.toContain('resolve');
+    expect(f?.decision).toBe('ask');
+    expect(f?.reason).toContain('merge');
+    expect(f?.reason).toContain('resolve');
   });
   it('with approvals.ask on the dialog stays: the line is a record, not the yes', () => {
     for (const command of [`${R} resolve Q-1 --answer yes --by owner ${SAID}`, `${R} decide --apply a.json --by owner ${SAID}`])
@@ -935,8 +937,8 @@ describe('PERM-12B r2: bulk decide asks, one pass per owner message, and the own
       const one = (id: string) => `${R} resolve ${id} --answer yes --by owner --owner-said "${L}"`;
       expect(AA.overrideFinding(`${one('Q-1')}; ${one('Q-2')}`, wiredFor(dir))).toBeNull();
       runsAgain(() => AA.overrideFinding(`${one('Q-3')}; ${one('Q-3')}`, wiredFor(dir)));
-      // Fix round 2 (A3): two different owner commands on one line both pass.
-      expect(AA.overrideFinding(`${R} approve T-1 --by owner --owner-said "${L}"; ${R} continue T-1 --by owner --owner-said "${L}"`, wiredFor(dir))).toBeNull();
+      // LOCK-GUARD-1 r7: continue is not on the same-line allowlist, so approve; continue on one line keeps the dialog.
+      expect(AA.overrideFinding(`${R} approve T-1 --by owner --owner-said "${L}"; ${R} continue T-1 --by owner --owner-said "${L}"`, wiredFor(dir))?.decision).toBe('ask');
     });
   });
 

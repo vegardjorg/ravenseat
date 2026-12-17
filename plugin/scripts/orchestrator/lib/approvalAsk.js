@@ -424,15 +424,16 @@ const OWNER_ANSWER_COMMANDS = new Set([...LINE_COMMANDS, 'merge', 'receive', 'ed
 const LINE_ONLY = new Set(['limit', 'cancel']);
 
 /**
- * LOCK-GUARD-1 r6 (item 2, owner 17.12 "Yes."; replaces the r5 any-writer rule): the flags with which a queue call can
- * create or change a file grant. Only such a neighbour makes an owner answer call on the same line keep its dialog.
+ * LOCK-GUARD-1 r7 (owner 17.12 "Yes": the flipped list, replaces the r6 grant-capable denylist): the queue calls known
+ * to be safe beside an owner answer call on the same line. Any other queue call keeps the dialog (fail closed).
  */
-const GRANT_CAPABLE = { question: ['--action'], add: ['--file', '--files'], edit: ['--add-files', '--files', '--json'] };
+const SAME_LINE_SAFE = new Set(['resolve', 'approve', 'decide', 'fill', 'next', 'show', 'pulse-check', 'info', 'receive', 'help', 'blockers', 'status', 'list']);
+const SAME_LINE_SAFE_SUBS = { plan: ['show', 'get'], catalog: ['show', 'check', 'find'] };
 
 /**
  * LOCK-GUARD-1 r6 (item 3): the calls that change trust settings (surface accept, owner-log accept, helpers approve,
- * unlock --force). They never take the note branch: an unrelated or unmatched owner line keeps the one dialog; a line
- * (or --reading) that names the call still passes.
+ * unlock --force). They never take the note branch: an unrelated or unmatched owner line keeps the one dialog; only the
+ * owner's own line (it names the call, or a bare assent to the question) passes them, never a --reading (r7, H2).
  */
 function trustCall(call) {
   const name = String(call?.name ?? '');
@@ -443,16 +444,20 @@ function trustCall(call) {
 }
 
 /**
- * Can this queue call create or change a file grant? It is read the way the CLI reads it (cli/context.mjs:
- * ownerSaidSplit strips --owner-said and --reading first, LOCK-GUARD-2), so `ravenseat --reading x question ...` is a
- * question. A call whose command word is still a flag or empty cannot be read: it counts as grant-capable (fail closed).
+ * LOCK-GUARD-1 r7: does this queue call (its words after the CLI name) make an owner answer call beside it keep the
+ * dialog? Read the way the CLI reads it (cli/context.mjs: ownerSaidSplit strips --owner-said and --reading first,
+ * LOCK-GUARD-2). True unless it is on SAME_LINE_SAFE and has no --file input; an empty or flag-first command word that
+ * cannot be read is unsafe (fail closed).
  */
-function grantCapableCall(words) {
+function unsafeNeighbour(words) {
   const argv = splitSaid((words ?? []).map(String)).args.map(String);
   const name = String(argv[0] ?? '').toLowerCase();
   if (!name || name.startsWith('-')) return true;
-  const flags = Object.hasOwn(GRANT_CAPABLE, name) ? GRANT_CAPABLE[name] : [];
-  return argv.slice(1).some((x) => flags.includes(flagName(x)));
+  const rest = argv.slice(1);
+  if (rest.some((x) => flagName(x) === '--file')) return true;
+  if (SAME_LINE_SAFE.has(name)) return false;
+  const sub = rest.find((x) => !x.startsWith('-'));
+  return !(Object.hasOwn(SAME_LINE_SAFE_SUBS, name) && SAME_LINE_SAFE_SUBS[name].includes(sub));
 }
 
 /**
@@ -494,6 +499,8 @@ function applyFileIds(call, { read = null } = {}) {
   try {
     if (String(call?.name ?? '') !== 'decide') return null;
     const args = splitSaid((call?.args ?? []).map(String)).args.map(String);
+    // r7 (security M1): a call that also answers other ids (--apply-recommended, --seen, --ids) gets no file shortcut.
+    if (args.some((x) => ['--apply-recommended', '--seen', '--ids'].includes(flagName(x)))) return null;
     const files = valuesOf(args, '--apply');
     if (files.length !== 1 || !files[0].trim() || files[0].startsWith('-') || SC.isBuiltWord(files[0])) return null;
     const OB = require('./opsBatch.js');
@@ -2231,10 +2238,11 @@ function findingOf(
   let lineOnlyPassed = false;
   let chatAll = true; // PHONE-PATH-1: every asking call has the chat path (chatCall)
   const passedCalls = [];
-  // r5/r6 (security M1): does the line hold a grant-capable queue call beside this one? Judged within each shell reading
-  // that holds the call, so the same command read two ways (OWNER-LINE-LLM-1 r3 P0-4) is no neighbor of itself.
+  // r5-r7 (security M1/H1): does the line hold a queue call beside this one that is not known safe (unsafeNeighbour)?
+  // Judged within each shell reading that holds the call, so the same command read two ways (OWNER-LINE-LLM-1 r3 P0-4)
+  // is no neighbor of itself.
   const readingLists = Array.isArray(read.readings) && read.readings.length ? read.readings : [read.commands];
-  const grantBeside = (entry) =>
+  const unsafeBeside = (entry) =>
     (readingLists.some((r) => r.includes(entry)) ? readingLists.filter((r) => r.includes(entry)) : [read.commands]).some((r) =>
       r.some((x) => {
         if (x === entry) return false;
@@ -2242,7 +2250,7 @@ function findingOf(
         if (!q) return false;
         // The raw words after the CLI name: queueCall reads a leading flag as `help` and drops it (r6, LOCK-GUARD-2).
         const args = (q.args ?? []).length;
-        return grantCapableCall(x.t.slice(Math.max(0, x.t.length - args - 1)));
+        return unsafeNeighbour(x.t.slice(Math.max(0, x.t.length - args - 1)));
       }),
     );
   for (const c of read.commands) {
@@ -2267,10 +2275,11 @@ function findingOf(
       // grants protected files) never take the note branch below: they keep the one dialog.
       const isBulk = String(call.name ?? '') === 'decide' && bulkDecideBlocked((call.args ?? []).map(String));
       const qFiles = grantDialog ? questionGrantFiles(call, protectedPaths, questionOf) : [];
-      // r5/r6 (security M1, one rule for the class): the guard reads queue.json once, before the line runs, so an owner
-      // answer call next to a call that can create or change a file grant (grantCapableCall: question --action, add
-      // --file(s), edit --add-files/--files/--json, or an unreadable call) keeps the one dialog. Other neighbours do not.
-      const mixed = ownerCall && grantBeside(c);
+      // r5-r7 (security M1/H1, one rule for the class): the guard reads queue.json once, before the line runs, so an
+      // owner answer call next to a queue call not known safe (SAME_LINE_SAFE; any --file input, an unknown or unreadable
+      // call) keeps the one dialog.
+      const mixed = ownerCall && unsafeBeside(c);
+      const trusted = trustCall(call);
       const isGrant = protectedGrant(call, protectedPaths) || qFiles.length > 0 || mixed;
       // LOCK-GUARD-1 (owner 17.12 freshness rule): an owner call whose newest owner line is over 30 min old is denied
       // (an old "ok" never approves a later step). A protected-file grant keeps its dialog; a line with no time passes on.
@@ -2294,7 +2303,8 @@ function findingOf(
         if (!recordedOwnerAnswer(c2, o, cand.text, protectedPaths, grantDialog)) continue;
         quotedReal = true;
         const named = lineNamesCall(cand.text, c2);
-        if (!named && !readingCovers(c2)) continue;
+        // r7 (security H2): a trust-setting call passes only on the owner's own line, never on the --reading.
+        if (!named && (trusted || !readingCovers(c2))) continue;
         [line, cur, matches, byLine, byReading] = [cand === newest ? newest : cand, c2, true, named, !named];
         break;
       }
@@ -2322,7 +2332,7 @@ function findingOf(
       const byLoose = loose && matches && !byLine && !byReading && !byAssent && looseAssentNamesCall(line, call);
       // r4 (security M2): a resolve that grants protected files passes only on a line (or reading) naming its id and files.
       const qBlocked = qFiles.length > 0 && !(line && questionGrantMarked(call, qFiles, line.text));
-      const named = !qBlocked && !mixed && (byLine || byReading || byAssent || byLoose);
+      const named = !qBlocked && !mixed && (trusted ? byLine || byAssent : byLine || byReading || byAssent || byLoose);
       const looseKey = () => {
         const c = callIds(call);
         return `${line.key}\u0000assent\u0000${c.name}\u0000${[...c.ids].sort().join(',')}`;
