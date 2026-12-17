@@ -38,7 +38,7 @@ afterAll(() => {
   }
 });
 
-function project(taskExtra: Record<string, unknown> = {}) {
+function project(taskExtra: Record<string, unknown> = {}, configExtra: Record<string, unknown> = {}) {
   // .native: the long form of a Windows 8.3 tmpdir (CI: C:\Users\RUNNER~1\...), as git worktree list prints it.
   const folder = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'queue-receive-checks-')));
   temporary.push(folder);
@@ -79,7 +79,7 @@ function project(taskExtra: Record<string, unknown> = {}) {
     JSON.stringify({ created: task.started, limits: {}, next_migr: 3600, resolved: [], tasks: [task] }),
   );
   const configFile = path.join(folder, 'queue.config.json');
-  fs.writeFileSync(configFile, JSON.stringify({ baseBranch: 'develop', maxFixRounds: 3, gates: { quick: [GATE] } }));
+  fs.writeFileSync(configFile, JSON.stringify({ baseBranch: 'develop', maxFixRounds: 3, gates: { quick: [GATE] }, ...configExtra }));
   fs.mkdirSync(path.join(folder, 'docs'));
   fs.copyFileSync(path.join(ROOT, 'docs', 'mission-template.md'), path.join(folder, 'docs', 'mission-template.md'));
   const env = {
@@ -165,6 +165,39 @@ describe('receive: a delivered branch held by no worktree (FR-29)', () => {
     expect(r.error.trim()).toBe('Branch queue/A does not exist.');
     expect(fs.existsSync(path.join(p.repo, '.claude', 'worktrees'))).toBe(false);
     expect(p.find().status).toBe('running');
+  });
+});
+
+// FIXUSER-5 (FR-114): a quick gate the wide probe defers still runs its register checks (every command but the wide test
+// pick), so a missing register entry is red at receive, not only at merge after the reviewers.
+describe('receive: a deferred wide gate still runs the register checks (FR-114)', () => {
+  const deferred = (registerOk: boolean) => {
+    const p = project({}, { gates: { quick: ['node t.cjs', 'node reg.cjs'] }, receiveChecks: { wideProbe: 'node t.cjs --list' } });
+    // The test pick: the probe calls it wide; the gate itself would fail, so a run of it would show.
+    fs.writeFileSync(path.join(p.worktree, 't.cjs'), "if (process.argv.includes('--list')) console.log('FULL: every test file'); else process.exit(1);\n");
+    fs.writeFileSync(
+      path.join(p.worktree, 'reg.cjs'),
+      registerOk ? "console.log('registers ok');\n" : "console.error('sink register: no entry for lib/A.ts'); process.exit(1);\n",
+    );
+    p.g(['add', 't.cjs', 'reg.cjs'], p.worktree);
+    p.g(['commit', '-q', '-m', 'test: gate scripts'], p.worktree);
+    p.report(`${RES}\n\n# Report A\n`);
+    return { p, r: p.run('receive', 'A') };
+  };
+
+  it('a red register check is a red gate, though the test pick is deferred', () => {
+    const { p, r } = deferred(false);
+    expect(r.out).toMatch(/GATE DEFERRED: A's quick gate would be wide/);
+    expect(r.out).toMatch(/REGISTER CHECK RED: A's `node reg\.cjs` failed \(exit 1\)/);
+    expect(r.code).not.toBe(0);
+    expect(p.find().gate_check).toMatchObject({ ok: false, register_checks: { commands: ['node reg.cjs'], ok: false } });
+  });
+
+  it('green register checks: the deferral stands and says which checks ran', () => {
+    const { p, r } = deferred(true);
+    expect(r.code, r.error + r.out).toBe(0);
+    expect(r.out).toMatch(/REGISTER CHECKS green for A at \w+: `node reg\.cjs`/);
+    expect(p.find().gate_check).toMatchObject({ ok: null, state: 'deferred', register_checks: { commands: ['node reg.cjs'], ok: true } });
   });
 });
 
