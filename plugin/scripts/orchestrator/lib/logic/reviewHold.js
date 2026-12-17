@@ -418,6 +418,7 @@ function setAsideLines(list) {
 }
 
 module.exports = {
+  continueRound,
   OWNER_WAIT_CODES,
   BASE_WAIT_CODES,
   REVIEWERS_RUN_MIN,

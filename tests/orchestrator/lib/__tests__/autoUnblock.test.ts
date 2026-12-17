@@ -974,6 +974,26 @@ describe('AUD-B6-2: idle ignores done and cancelled tasks; every park change set
     expect(AU.idle(queueWith([task('D', { status: 'done', parked: { by: C.AUTO_PARK_BY, at: ago(60), reason: 'x' } })]), [])).toBe(false);
   });
 
+  it('an owner park past its `to` on a cancelled or done task keeps idle() false (step lifts it); a future `to` does not', () => {
+    const inFuture = new Date(NOW + 60 * 60_000).toISOString();
+    for (const status of ['cancelled', 'done']) {
+      expect(AU.idle(queueWith([task('X', { status, parked: ownerPark({ to: ago(5) }) })]), [], NOW)).toBe(false);
+      expect(AU.idle(queueWith([task('X', { status, parked: ownerPark({ to: inFuture }) })]), [], NOW)).toBe(true);
+    }
+    // Through dryStep with `now` in the facts: the expired one runs step on the copy, the future one is skipped.
+    let copies = 0;
+    const clone = (q: any) => {
+      copies += 1;
+      return JSON.parse(JSON.stringify(q));
+    };
+    const expired = queueWith([task('X', { status: 'cancelled', parked: ownerPark({ to: ago(5) }) })]);
+    AU.dryStep(expired, { now: NOW, gone: [], unmerged: noDiff }, { clone });
+    expect(copies).toBe(1);
+    const future = queueWith([task('X', { status: 'cancelled', parked: ownerPark({ to: inFuture }) })]);
+    expect(AU.dryStep(future, { now: NOW, gone: [], unmerged: noDiff }, { clone })).toEqual({ changed: false, lines: [], items: [], rows: [] });
+    expect(copies).toBe(1);
+  });
+
   it('red first: an expired park lift marks the step as changed', () => {
     const q = queueWith([review('E', { parked: ownerPark({ to: ago(5) }) })]);
     const r = stepF(q, { now: NOW, gone: [] });

@@ -218,6 +218,18 @@ describe('AUD-B6-2: a continue round is open, not idle', () => {
     expect(out[0]).not.toMatch(/merge W/);
   });
 
+  it('a legacy entry with no mode and no attempt of its round is open too (the slot-hold rule); with its attempt it is not', () => {
+    const legacy = (extra: object = {}) =>
+      warm(10, { resumed: [{ round: 3, reason: 'fix', time: at(NOW - 10 * MIN) }], ...extra });
+    const display: string[] = [];
+    expect(reviewIdleItems({ tasks: [legacy()] }, { now: NOW, display })).toEqual([]);
+    expect(display).toEqual([`OPEN W: continue round r3 open since ${at(NOW - 10 * MIN)}, no delivery yet.`]);
+    const withAttempt = legacy({ attempts: [{ id: 'a3', round: 3, state: 'ended', outcome: 'abandoned', reserved: at(NOW - 10 * MIN) }] });
+    const shown: string[] = [];
+    reviewIdleItems({ tasks: [withAttempt] }, { now: NOW, display: shown });
+    expect(shown).toEqual([]);
+  });
+
   it('a delivery after the continue round closes it: back to the IDLE line', () => {
     const out = reviewIdleItems({ tasks: [warm(90, { report_received: at(NOW - 80 * MIN) })] }, { now: NOW });
     expect(out).toHaveLength(1);

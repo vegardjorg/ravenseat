@@ -140,12 +140,13 @@ function reviewIdleItems(queue, { now = Date.now(), idleMin = 60, cli = 'ravense
 const msOf = (t) => (typeof t === 'number' ? t : Date.parse(t ?? ''));
 
 /**
- * AUD-B6-2: the last `resumed` entry when it is a continue round (mode continue, no attempt) and no report newer than
+ * AUD-B6-2: the last `resumed` entry when it is a continue round (reviewHold.js continueRound) and no report newer than
  * it has come (report_seen, report_received), so the warm agent still works on it; else null.
  */
 function openContinueRound(o) {
   const r = Array.isArray(o?.resumed) ? o.resumed[o.resumed.length - 1] : null;
-  if (!r || r.mode !== 'continue') return null;
+  // The same rule as the slot hold (reviewHold.js continueRound): a mode-less entry with no attempt of its round counts.
+  if (!r || !RH.continueRound(o)) return null;
   const t = msOf(r.time);
   if (!Number.isFinite(t)) return null;
   const report = Math.max(msOf(o.report_seen) || 0, msOf(o.report_received) || 0);
