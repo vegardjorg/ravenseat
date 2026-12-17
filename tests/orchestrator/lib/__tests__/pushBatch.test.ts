@@ -656,7 +656,7 @@ describe('the push guard hook', { concurrent: true, timeout: 240_000 }, () => {
     expect(fs.existsSync(path.join(p.data, 'push-chat-word.json'))).toBe(false);
     expect(fs.existsSync(path.join(p.data, 'owner-said-spent'))).toBe(false);
   }, 240_000);
-  it('push.chatWord fix round 2 L1 (HOOK-CHATWORD-1): a use that cannot be recorded goes on with one printed line', async () => {
+  it('push.chatWord fix round 2 L1 (HOOK-CHATWORD-1): a use whose read hint cannot be saved goes on with one printed line', async () => {
     const p = project({ minTasks: 0, ownerAsk: true });
     p.queueMerge('A-1');
     const transcript = path.join(p.root, 'session.jsonl');
@@ -672,8 +672,8 @@ describe('the push guard hook', { concurrent: true, timeout: 240_000 }, () => {
     expect(h?.additionalContext).toMatch(/^I pushed on your chat word "push"/);
     expect(h?.additionalContext).toContain(PB.CHAT_WORD_UNRECORDED);
     expect((h?.additionalContext ?? '').split(PB.CHAT_WORD_UNRECORDED)).toHaveLength(2);
-    // Fix round 4: no marker either, so a later re-push after a newer owner line asks.
-    expect(fs.existsSync(path.join(p.data, 'owner-said-spent'))).toBe(false);
+    // KS-S41 (review security L1): the marker alone is written, so the use is recorded and CI green spends the word.
+    expect(fs.readdirSync(path.join(p.data, 'owner-said-spent'))).toHaveLength(1);
   }, 240_000);
   // PUSH-FRICTION-1 fix round 1 (tests M2): the real batch question (no stub), with a batch under push.minTasks.
   it('PUSH-FRICTION-1 (P0-1): a chat push in owner mode under push.minTasks asks no count question; without the word the count asks', async () => {

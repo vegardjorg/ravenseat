@@ -51,6 +51,11 @@ describe('acceptance 1: no push command or push suggestion without the owner\'s 
     expect(PB.nextStep({ verdict: v({}), batch, setup: SETUP })).toBeNull();
     const th = { ...SETUP, mode: 'threshold' };
     expect(PB.nextStep({ verdict: PB.batchVerdict({ batch, setup: th }), batch, setup: th })).toBeNull();
+    // KS-S41 (PUSH-WORD-ONLY-1 review tests L2): push-check passes pushWord true in threshold mode (the real caller), and
+    // then the line says the orchestrator does not push by itself; the owner's word is what overrides minTasks.
+    expect(PB.nextStep({ verdict: PB.batchVerdict({ batch, setup: th }), batch, setup: th, pushWord: true })).toMatch(
+      /^Next: the orchestrator does not push by itself below minTasks .*When the owner has said "push"/,
+    );
     // A step that pushes nothing still prints.
     expect(ci({ fullGate: 'missing', deltaBase: 'd'.repeat(40) })).toContain('ravenseat gates --delta');
     expect(PB.nextStep({ verdict: v({ fullGate: 'missing' }), batch, setup: SETUP, fullGate: 'missing' })).toContain('ravenseat gates --full');
