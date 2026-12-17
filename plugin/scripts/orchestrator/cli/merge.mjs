@@ -378,7 +378,7 @@ function batchFacts(o, tasks, { register, shared = batchShared() }) {
   if (!f.reviewStop && RI.stopOn(CONFIG) && !MG.reviewItemsSoft(fresh, CONFIG) && RI.refusalLines(fresh, { cli: CLI })) f.reviewStop = 'open review items';
   const WI = require('./lib/wiringItems.js');
   if (WI.stopOn(CONFIG) && WI.refusalLines(fresh, { cli: CLI, base: BASE })) {
-    f.wiringOpen = Math.max(1, (fresh.wiring ?? []).filter((x) => x?.status === 'open').length);
+    if (WI.doneStopOn(CONFIG)) f.wiringOpen = Math.max(1, (fresh.wiring ?? []).filter((x) => x?.status === 'open').length);
     // WIRE-BATCH-1: open items that are all exact text go in the batch (made on its merge tree before the gate); a
     // free-text item, a guard change or a protected path keeps the task solo, with the reason (lib/wiringApply.js).
     const WA = require('./lib/wiringApply.js');
