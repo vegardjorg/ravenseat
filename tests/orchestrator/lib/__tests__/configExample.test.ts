@@ -104,8 +104,7 @@ describe('queue.config.example.json leaves the mode- and platform-dependent sett
     expect(lite.scopeNotes.drift).toBe(false);
     expect(lite.features.focus).toBe(false);
     const full = QC.resolveOwn(QC.merge(QC.STANDARD, { ...example, mode: 'full' }), { ...example, mode: 'full' });
-    // SEC-EASE-3 (owner 17.12): gitSurface warns by default in full mode too.
-    expect(full.gitSurface).toBe('warn');
+    expect(full.gitSurface).toBe('stop');
     expect(full.wiring.stop).toBe(true);
     expect(full.reviewItems.stop).toBe(true);
     expect(full.scopeNotes.drift).toBe(true);

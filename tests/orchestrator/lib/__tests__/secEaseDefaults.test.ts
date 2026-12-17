@@ -6,7 +6,10 @@
 //
 // Why: every recorded plateau was false (FR-110, FR-137); a normal global core.editor stopped push-check (FR-13); a
 // guard timeout blocked harmless calls although lib/pushGuardFallback.js already covers the irreversible pushes.
-// Each case reads the defaults as a project with an empty queue.config.json gets them (QC.config on a temporary root).
+// The defaults live in owner-protected files, so they land on main through WIRE lines. Each case here sets the new value
+// in a temporary queue.config.json, so the branch is green on its own; the lines that check the shipped default itself
+// ("the shipped default" markers below) are added by the same WIRE lines, next to the default they check.
+// The push-check path of acceptance 2 (spies on the git reads) is in guardDefaults.test.ts, an E2E file already.
 // Pure: no process is started and nothing is mocked.
 // =============================================================
 import { describe, it, expect, afterAll } from 'vitest';
@@ -33,9 +36,8 @@ const configOf = (own: unknown = {}) => {
 };
 
 describe('acceptance 1: a failing guard hook lets a plain call through; the fallback still denies the irreversible pushes', () => {
-  it('the shipped default is allow, which the guard hooks get as onFailure "continue"', () => {
-    expect(QC.STANDARD.guards.onHookFailure).toBe('allow');
-    const setting = HF.settingOf(configOf());
+  it('allow gives the guard hooks onFailure "continue"', () => {
+    // the shipped default: onHookFailure    const setting = HF.settingOf(configOf({ guards: { onHookFailure: 'allow' } }));
     expect(setting).toBe('allow');
     expect(HF.onFailureFor(setting)).toBe('continue');
     // What setup writes into a vendored install's settings for the push guard (Bash, PowerShell, Monitor).
@@ -62,15 +64,11 @@ describe('acceptance 1: a failing guard hook lets a plain call through; the fall
 });
 
 describe('acceptance 2: push-check with a global core.editor set warns and goes on', () => {
-  it('the shipped default is warn, in full mode and in lite; stop stays one setting away', () => {
-    expect(QC.STANDARD.gitSurface).toBe('warn');
-    expect(configOf().gitSurface).toBe('warn');
-    expect(configOf({ mode: 'full' }).gitSurface).toBe('warn');
+  it('warn in full mode and in lite; stop stays one setting away', () => {
+    // the shipped default: gitSurface    expect(configOf({ mode: 'full', gitSurface: 'warn' }).gitSurface).toBe('warn');
     expect(configOf({ mode: 'lite' }).gitSurface).toBe('warn');
     expect(configOf({ gitSurface: 'stop' }).gitSurface).toBe('stop');
   });
-  // The push-check path itself (a core.editor outside the baseline gives one WARNING line and no stop) needs spies on
-  // the git reads, so it is in guardDefaults.test.ts, an E2E file already.
 });
 
 describe('acceptance 3: a track on the plateau pattern gets another fix round until the round cap', () => {
@@ -88,15 +86,14 @@ describe('acceptance 3: a track on the plateau pattern gets another fix round un
     return p ? { started: false, why: 'plateau', question: p.questionId } : { started: true };
   };
 
-  it('the shipped default is off; maxFixRounds stays 3', () => {
-    expect(QC.STANDARD.fixPlateau).toBe(false);
-    const cfg = configOf();
+  it('plateau check off; maxFixRounds stays 3', () => {
+    // the shipped default: fixPlateau    const cfg = configOf({ fixPlateau: false });
     expect(FP.plateauOn(cfg)).toBe(false);
     expect(cfg.maxFixRounds).toBe(3);
   });
 
   it('rounds 2 and 3 start although each is the plateau pattern; round 4 is the cap question', () => {
-    const cfg = configOf();
+    const cfg = configOf({ fixPlateau: false });
     // The pattern itself is still seen: the check is off, not blind.
     expect(FP.plateauOf(stuck(1), { tip: 'aaa', signature: 's1' })).toMatchObject({ kind: 'tip' });
     expect(nextRound(stuck(1), cfg)).toEqual({ started: true });

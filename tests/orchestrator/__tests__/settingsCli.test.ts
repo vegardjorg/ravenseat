@@ -124,8 +124,7 @@ describe('ravenseat settings (read)', () => {
     expect(one.code, one.err).toBe(0);
     expect(one.out).toContain('Git hooks and config (gitSurface)');
     expect(one.out).toContain('Now: off (set in queue.config.json). Weaker than the default.');
-    // SEC-EASE-3 (owner 17.12): warn in both modes.
-    expect(one.out).toContain('Default: warn.');
+    expect(one.out).toContain('Default: warn in lite, stop in full.');
     expect(one.out).toContain('Protects against: ');
     expect(one.out).toContain('Change it: ravenseat settings set gitSurface <stop|warn|off>');
     // SETTINGS-HIDE-1: an internal row is still shown in full by its key, and says it is not listed.

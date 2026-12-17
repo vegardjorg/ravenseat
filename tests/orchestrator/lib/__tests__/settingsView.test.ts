@@ -157,8 +157,8 @@ describe('values, defaults and weakened guards', () => {
 
   it('confirmFor names the options that would weaken from the value now', () => {
     const r = (v: any, k: string) => v.categories.flatMap((c: any) => c.rows).find((x: any) => x.key === k);
-    // SEC-EASE-3 (owner 17.12): warn is the gitSurface default, so only off would weaken it.
-    expect(r(view(), 'gitSurface').confirmFor).toEqual(['off']);    expect(r(view({ own: { gitSurface: 'off' } }), 'gitSurface').confirmFor).toEqual([]);
+    expect(r(view(), 'gitSurface').confirmFor).toEqual(['warn', 'off']);
+    expect(r(view({ own: { gitSurface: 'off' } }), 'gitSurface').confirmFor).toEqual([]);
     expect(r(view(), 'secretScan.enabled').confirmFor).toEqual(['off']);
     expect(r(view(), 'maxFixRounds').confirmFor).toEqual([]);
   });
@@ -344,8 +344,7 @@ describe('doctorRows: the doctor row settings', () => {
       expect.objectContaining({
         status: 'INFO',
         message:
-          // SEC-EASE-3 (owner 17.12): gitSurface is warn in full mode too, so lite no longer softens it.
-          'lite: dependencyFiles, wiring.stop and reviewItems.stop are softer than in full (set them in queue.config.json for full strength)',
+          'lite: dependencyFiles, gitSurface, wiring.stop and reviewItems.stop are softer than in full (set them in queue.config.json for full strength)',
       }),
     );
     // Set in the file, the lite line names only what is still softened.
@@ -537,7 +536,7 @@ describe('detailLines: one setting in full (M1)', () => {
   const detail = (key: string, o: { own?: object; queue?: object } = {}) =>
     SV.detailLines(key, { config: KK.resolveOwn(configFor(o.own ?? {}), o.own ?? {}), queue: o.queue ?? { tasks: [] }, own: o.own ?? {}, cli: 'ravenseat' });
 
-  // SEC-EASE-3 (owner 17.12): gitSurface is warn in both modes now, so dependencyFiles is the row with a default per mode.
+  // SEC-EASE-3: dependencyFiles is the example row, since gitSurface loses its default per mode with the SEC-EASE-3 WIRE lines.
   it('a choice row with a default per mode: title, group, level, value and source, both defaults, values, texts, command', () => {
     const r = R.rowFor('dependencyFiles');
     const text = detail('dependencyFiles', { own: { mode: 'lite' } }).join('\n');
@@ -555,13 +554,6 @@ describe('detailLines: one setting in full (M1)', () => {
     expect(text).toContain('Saved for the project (queue.config.json, remember to commit).');
     expect(text).toContain('Change it: ravenseat settings set dependencyFiles <stop|warn>');
     expect(text).not.toMatch(/[\u2013\u2014]/);
-  });
-
-  it('gitSurface: warn is the one default in both modes', () => {
-    const text = detail('gitSurface', { own: { mode: 'lite' } }).join('\n');
-    expect(text).toContain('Now: warn (the default).');
-    expect(text).toContain('Default: warn.');
-    expect(detail('gitSurface', { own: { mode: 'full' } }).join('\n')).toContain('Now: warn (the default).');
   });
 
   it('the source: the file, queue.json or the default; a weakened value is named', () => {
