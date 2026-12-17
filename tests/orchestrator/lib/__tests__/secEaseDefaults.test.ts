@@ -22,7 +22,6 @@ const QC = require('../../../../plugin/scripts/orchestrator/lib/queueConfig.js')
 const HF = require('../../../../plugin/scripts/orchestrator/lib/hookFailure.js') as any;
 const FB = require('../../../../plugin/scripts/orchestrator/lib/pushGuardFallback.js') as any;
 const FP = require('../../../../plugin/scripts/orchestrator/lib/fixPlateau.js') as any;
-const DC = require('../../../../plugin/scripts/orchestrator/lib/doneCheck.js') as any;
 
 const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'sec-ease-defaults-'));
 afterAll(() => fs.rmSync(folder, { recursive: true, force: true }));
@@ -37,7 +36,8 @@ const configOf = (own: unknown = {}) => {
 
 describe('acceptance 1: a failing guard hook lets a plain call through; the fallback still denies the irreversible pushes', () => {
   it('allow gives the guard hooks onFailure "continue"', () => {
-    // the shipped default: onHookFailure    const setting = HF.settingOf(configOf({ guards: { onHookFailure: 'allow' } }));
+    // the shipped default: onHookFailure
+    const setting = HF.settingOf(configOf({ guards: { onHookFailure: 'allow' } }));
     expect(setting).toBe('allow');
     expect(HF.onFailureFor(setting)).toBe('continue');
     // What setup writes into a vendored install's settings for the push guard (Bash, PowerShell, Monitor).
@@ -65,43 +65,21 @@ describe('acceptance 1: a failing guard hook lets a plain call through; the fall
 
 describe('acceptance 2: push-check with a global core.editor set warns and goes on', () => {
   it('warn in full mode and in lite; stop stays one setting away', () => {
-    // the shipped default: gitSurface    expect(configOf({ mode: 'full', gitSurface: 'warn' }).gitSurface).toBe('warn');
+    // the shipped default: gitSurface
+    expect(configOf({ mode: 'full', gitSurface: 'warn' }).gitSurface).toBe('warn');
     expect(configOf({ mode: 'lite' }).gitSurface).toBe('warn');
     expect(configOf({ gitSurface: 'stop' }).gitSurface).toBe('stop');
   });
 });
 
+// The real resume path (receive and resume through cli/run.mjs on a temporary queue) is in
+// tests/orchestrator/__tests__/redteam/fixPlateau-cli.test.ts ('SEC-EASE-3: the shipped config on the plateau pattern').
 describe('acceptance 3: a track on the plateau pattern gets another fix round until the round cap', () => {
-  /** A task after `rounds` fix rounds that each ran and committed nothing (the same tip every time). */
-  const stuck = (rounds: number) => ({
-    id: 'A',
-    resumed: Array.from({ length: rounds }, (_, i) => ({ round: i + 1, reason: 'fix', tip: 'aaa', signature: 's1' })),
-    attempts: Array.from({ length: rounds }, (_, i) => ({ round: i + 1, state: 'ended', started: '2026-12-17T10:00:00Z', ended: '2026-12-17T10:30:00Z' })),
-  });
-  /** cli/run.mjs cmdResume's order: the cap first, then the plateau only while plateauOn. */
-  const nextRound = (o: object, cfg: object) => {
-    const cap = DC.fixCap(o, { resolved: [] }, cfg);
-    if (!cap.allowed) return { started: false, why: 'cap', question: cap.questionId };
-    const p = FP.plateauOn(cfg) && !cap.byOwner ? FP.plateauOf(o, { tip: 'aaa', signature: 's1' }) : null;
-    return p ? { started: false, why: 'plateau', question: p.questionId } : { started: true };
-  };
-
-  it('plateau check off; maxFixRounds stays 3', () => {
-    // the shipped default: fixPlateau    const cfg = configOf({ fixPlateau: false });
+  it('plateau check off; maxFixRounds stays 3; true turns it back on', () => {
+    // the shipped default: fixPlateau
+    const cfg = configOf({ fixPlateau: false });
     expect(FP.plateauOn(cfg)).toBe(false);
     expect(cfg.maxFixRounds).toBe(3);
-  });
-
-  it('rounds 2 and 3 start although each is the plateau pattern; round 4 is the cap question', () => {
-    const cfg = configOf({ fixPlateau: false });
-    // The pattern itself is still seen: the check is off, not blind.
-    expect(FP.plateauOf(stuck(1), { tip: 'aaa', signature: 's1' })).toMatchObject({ kind: 'tip' });
-    expect(nextRound(stuck(1), cfg)).toEqual({ started: true });
-    expect(nextRound(stuck(2), cfg)).toEqual({ started: true });
-    expect(nextRound(stuck(3), cfg)).toEqual({ started: false, why: 'cap', question: 'A.fixcap3' });
-  });
-
-  it('"fixPlateau": true brings the plateau question back', () => {
-    expect(nextRound(stuck(1), configOf({ fixPlateau: true }))).toEqual({ started: false, why: 'plateau', question: 'A.plateau1' });
+    expect(FP.plateauOn(configOf({ fixPlateau: true }))).toBe(true);
   });
 });

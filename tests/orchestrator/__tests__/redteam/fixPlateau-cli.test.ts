@@ -185,6 +185,29 @@ describe('the fix-round plateau', () => {
     expect(next.out).toContain('RESUME A-r2 (fix)');
     expect(questions()).toEqual([]);
   }, 240_000);
+
+  // SEC-EASE-3 acceptance 3 (owner 17.12): with the shipped config, a track on the plateau pattern (each round commits
+  // nothing and the gate fails the same way) gets fix rounds through receive and resume until the cap of 3 asks.
+  // SHIPPED is the queue.config.json value: the SEC-EASE-3 WIRE line makes it undefined (no key, the shipped default)
+  // when the default lands; until then it is the value that default will have.
+  const SHIPPED = { fixPlateau: false };
+  it('SEC-EASE-3: the shipped config on the plateau pattern: rounds 2 and 3 start, the cap asks before round 4', () => {
+    const { p, A, fixRound, questions } = setup(SHIPPED);
+    expect(p.run('receive', 'A').out).toContain('RESUME A-r1 (fix)');
+    for (const round of [1, 2]) {
+      fixRound(round, { commit: false });
+      const next = p.run('receive', 'A');
+      expect(next.out, next.out).not.toContain('FIX-ROUND PLATEAU');
+      expect(next.out).toContain(`RESUME A-r${round + 1} (fix)`);
+    }
+    fixRound(3, { commit: false });
+    const capped = p.run('receive', 'A');
+    expect(capped.code, capped.out).toBe(8);
+    expect(capped.out).toContain('FIX-ROUND CAP: A has had 3 fix round(s) (cap 3)');
+    expect(capped.out).not.toContain('FIX-ROUND PLATEAU');
+    expect(questions()).toEqual(['A.fixcap3']);
+    expect(A().resumed).toHaveLength(3);
+  }, 240_000);
 });
 
 const BUDGET = { baseGate: { timeoutSec: 2 } };
