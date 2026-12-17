@@ -118,7 +118,9 @@ describe('merge-track.mjs: a solo merge with commits.trailers and with signing',
     const r = p.mergeTrack();
     expect(r.code, r.out).toBe(0);
     expect(p.g('log', '-1', '--format=%s').trim()).toBe("Merge branch 'queue/X'");
-    expect(p.g('log', '-1', '--format=%(trailers:only)').trim()).toBe('Signed-off-by: Fake Owner <fake-owner@yourdomain.test>');
+    // GITFLOW-1: the Queue-Task trailer joins the same closing trailer block, after the configured one.
+    expect(p.g('log', '-1', '--format=%(trailers:only)').trim()).toBe('Signed-off-by: Fake Owner <fake-owner@yourdomain.test>\nQueue-Task: X');
+    expect(p.g('log', '-1', '--format=%(trailers:key=Queue-Task,valueonly)').trim()).toBe('X');
   }, 120_000);
 
   it('a signing failure in the merge commit stops within seconds with the COMMIT SIGNING line', () => {
