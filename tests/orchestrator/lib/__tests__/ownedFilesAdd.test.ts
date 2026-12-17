@@ -70,6 +70,21 @@ describe('the rules (pure)', () => {
     expect(OFA.addFilesPlan(o, [...secret, 'src/a.ts'], { protectedPaths: PROT, existsAtBase: () => false, owner: true }).add).toEqual([...secret, 'src/a.ts']);
   });
 
+  // ADDFILES-SECRET-NARROW-1 (owner 17.12: no new refusals beyond the irreversible): only the real secret files.
+  it('a track adds source and test files named like secrets; the real secret files stay refused', () => {
+    const o = task('A-1', 'running');
+    const ordinary = ['src/secret.test.ts', 'src/credentials.ts', 'lib/secrets.ts', 'tests/secret.ts', '.env.example', 'docs/keys.md', 'src/key.ts'];
+    const opts = { protectedPaths: PROT, existsAtBase: () => false, autoGrant: () => 'agreed' };
+    const ok = OFA.addFilesPlan(o, ordinary, opts);
+    expect(ok.refused).toEqual([]);
+    expect(ok.add).toEqual(ordinary);
+    const real = ['.env.production', 'a/b.pem', 'c.p12', 'd.PFX', 'id_rsa.pub', 'config/credentials.json', 'x/secrets.json', 'tls/server.key'];
+    const no = OFA.addFilesPlan(o, real, opts);
+    expect(no.add).toEqual([]);
+    expect(no.refused.map((r: { path: string; reason: string }) => r.path)).toEqual(real);
+    expect(no.refused.every((r: { reason: string }) => /secrets, env or key file/.test(r.reason))).toBe(true);
+  });
+
   it('a file another active task owns, a hotspot and a path outside the repo are refused for everyone', () => {
     const o = task('A-1', 'running');
     const tasks = [o, task('B-1', 'running', { owned_files: ['src/b/'] }), task('C-1', 'done', { owned_files: ['src/c.js'] })];
