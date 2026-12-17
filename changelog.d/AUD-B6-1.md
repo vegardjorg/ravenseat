@@ -1,0 +1,1 @@
+Fixed: a review finding shared by two reviewers keeps the highest severity, and a green delta review closes it only when every reviewer that raised it agrees; the delta package now lists open findings instead of "no findings".
