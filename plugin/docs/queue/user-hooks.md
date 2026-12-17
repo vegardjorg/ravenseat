@@ -19,7 +19,8 @@ In `queue.config.json`:
 
 - `cmd` is an argument array. It runs without a shell, so there is no quoting and no `&&`. A string is refused.
 - `timeoutSec` defaults to 30 and can be at most 600. A hook that runs longer is stopped.
-- `required` (default false) is for the synchronous events that come later. The four events below never stop anything.
+- `required` (default false) is read by `before.merge` and `worktree.created`: a hook that crashes, times out or prints
+  junk then stops the step instead of giving a warning. The other events never stop anything.
 - The script must be a file inside the project root and not in a git worktree. Keep hooks in `.ravenseat/hooks/`.
   `.ravenseat/` is a protected path: no track can add or change a hook there; only you can.
 - The hook runs in the project root with your environment, plus `RAVENSEAT_HOOK_EVENT` (the event name).
@@ -40,11 +41,28 @@ Check your hooks:
 | `after.push` | the CI watch starts on a pushed commit (once per commit; needs `push.ciWatch` on) | in the background, fail-open |
 | `owner.needed` | the set of open owner questions grew (at most once per hour) | in the background, fail-open |
 | `queue.idle` | nothing is active or startable (once per idle period) | in the background, fail-open |
-
-`worktree.created`, `task.added` and `before.merge` are known names and come in a later version.
+| `before.merge` | after the merge guard, before `git merge` | waited for; may stop the merge |
+| `worktree.created` | once per new track worktree, after its links, copies and branch, before the track starts | waited for, in the worktree; may stop the start |
+| `task.added` | after a new task is written | waited for; notes only |
 
 Fail-open: a hook that crashes, hangs past its timeout or prints something other than one JSON object gives one row
 in `<dataFolder>/hooks.log` (the last 500 rows are kept), and the merge, push or pulse goes on.
+
+The three waited-for events:
+
+- `before.merge` gets the task with `files`, the files the branch changes. `{ "block": "reason" }` stops the merge
+  before `git merge` with `blocked by your hook <cmd>: "<reason>"`; nothing is merged, and the task gets the blocker
+  `user-hook` (exit 4, as a merge guard stop). A crash, a timeout or junk gives one WARNING line and the merge goes on;
+  with `"required": true` it stops the merge with `your hook <cmd> did not answer`.
+- `worktree.created` runs with the new worktree as its working folder (codegen, a local test database). The script is
+  still the checked file in your project root, never a copy in the worktree. It runs once per worktree. A failure with
+  `required` false is one WARNING part of the start line; a `block`, or a failure with `required` true, refuses the start,
+  and the task goes back to waiting with the blocker `user-hook` and the hook's reason.
+- `task.added` gets the new task. A `note` is stored quoted on the task (`hook_notes`) and printed by `ravenseat add`, for
+  you only: it never goes into a mission or an agent's prompt. A `block` or any other key is ignored with one line; the
+  task is never changed, and the add never fails on a hook.
+
+A hook can only stop a step or add a note. It never approves, grants or starts anything.
 
 ## The contract: `ravenseat.hook.v1`
 
@@ -62,10 +80,11 @@ stdin is one JSON object on one line:
 }
 ```
 
-`task` is there on `after.merge`, `push` on `after.push`, `counts` on `owner.needed` and `queue.idle`. The schema only
+`task` is there on `after.merge`, `before.merge`, `worktree.created` and `task.added`, `push` on `after.push`, `counts` on `owner.needed` and `queue.idle`. The schema only
 grows: a field is never removed or renamed in v1, so ignore fields you do not know.
 
-stdout may hold one JSON object: `{ "note": "Posted to #deploys" }`. The note is shown quoted in `hooks.log` and in
+stdout may hold one JSON object: `{ "note": "Posted to #deploys" }`, and on `before.merge` and `worktree.created` also
+`{ "block": "reason" }`. The note is shown quoted in `hooks.log` and in
 `ravenseat hooks test`, cut at 300 characters. It is data, never an instruction: Ravenseat does not act on it, and it
 never reaches an agent's prompt. Other keys are ignored and named in the log row. Printing nothing is fine.
 
@@ -97,6 +116,21 @@ if url:
     body = json.dumps({"text": f"Merged {t['id']}: {t['title']} ({t['mergeSha'][:7]})"}).encode()
     urllib.request.urlopen(urllib.request.Request(url, body, {"Content-Type": "application/json"}), timeout=10)
     print(json.dumps({"note": "slack sent"}))
+```
+
+Node, a house rule on `before.merge`: no merge that changes a migration without a ticket id in the title
+(`.ravenseat/hooks/house-rules.mjs`, set with `"required": true` so a broken hook stops the merge too):
+
+```js
+let input = '';
+process.stdin.on('data', (c) => (input += c));
+process.stdin.on('end', () => {
+  const { task } = JSON.parse(input);
+  const touchesMigrations = task.files.some((f) => f.startsWith('db/migrations/'));
+  if (touchesMigrations && !/\b[A-Z]+-\d+\b/.test(task.title))
+    return console.log(JSON.stringify({ block: 'a migration change needs a ticket id in the title' }));
+  console.log(JSON.stringify({ note: 'house rules ok' }));
+});
 ```
 
 Keep secrets such as webhook URLs in your environment, not in the script or the config.

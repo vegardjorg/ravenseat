@@ -8,13 +8,13 @@
 const NAMES = require('../productNames.js');
 const SC = require('../shellCommands.js');
 const { TAIL, MERGE, valueOf, idsOf, callAt, overrideOf, OWNER_ANSWER_COMMANDS, singleQuotedLiteral } = require('./calls.js');
-const { OWNER_SAID_FLAG, readingOf } = require('./ownerSaid.js');
+const { OWNER_SAID_FLAG, readingOf, flagOwnerCall } = require('./ownerSaid.js');
 const { groupsOf } = require('./setup.js');
 const { CHAT_PATH_NOTE } = require('./awayBridge.js');
 const { callIds, readingCovers, lineNamesCall, assentNamesCall } = require('./ownerLine.js');
 const { assentMode, ASSENT_KEEP_MS, looseAssentNamesCall, lineMode } = require('./assent.js');
 const { grantText, GRANT_TOKEN, ALWAYS_RULES, QUEUE_WORK_TOKEN, queueWorkNote, coveringGroup, answerGroup, keptRule, trustCall, unsafeNeighbour, bulkDecideBlocked, recommendedOwnerCall, grantDialogOn, GRANT_DIALOG_NOTE } = require('./grants.js');
-const { bareOwnerLine, callKey, variantKey, ownerLineFrom, spendOnce, recordedOwnerAnswer, addOnly, protectedGrant, questionGrantFiles, questionGrantMarked, lineOwnerCall, chatCall, ownerLineSpentDeny, spendWhy, SPENT } = require('./ownerCall.js');
+const { bareOwnerLine, callKey, variantKey, ownerLineFrom, spendOnce, recordedOwnerAnswer, addOnly, protectedGrant, questionGrantFiles, questionGrantMarked, lineOwnerCall, chatCall, ownerLineSpentDeny, ownerFlagLineDeny, spendWhy, SPENT } = require('./ownerCall.js');
 const { ownerLineNote, callShown } = require('./lineNotes.js');
 const { autoSaidRecord, unverifiedSaidRecord, chatApplied } = require('./spend.js');
 
@@ -602,6 +602,7 @@ function findingOf(
 ) {
   const oldCalls = [];
   const spentCalls = []; // OWNER-SPENT-DENY-1
+  const flagDenies = []; // OWNER-GUARD-NODIALOG-1
   let spentLine = null;
   const read = SC.commandList(String(command ?? ''));
   const grantDialog = grantDialogOn(protectedGrantDialog);
@@ -660,6 +661,9 @@ function findingOf(
       // call) keeps the one dialog.
       const mixed = ownerCall && unsafeBeside(c);
       const trusted = trustCall(call);
+      // OWNER-GUARD-NODIALOG-1 (FR-91): a merge --allow-guard / --allow-unreviewed passes on the owner's fresh line,
+      // once per line and call; otherwise it is a deny with a pointer, never the dialog and never a pass on a note.
+      const flagCall = flagOwnerCall(call, o);
       const isGrant = protectedGrant(call, protectedPaths) || qFiles.length > 0 || mixed;
       // LOCK-GUARD-1 (owner 17.12 freshness rule): an owner call whose newest owner line is over 30 min old is denied
       // (an old "ok" never approves a later step). A protected-file grant keeps its dialog; a line with no time passes on.
@@ -668,11 +672,11 @@ function findingOf(
       // SEC-EASE-1 review M3: in log a bulk decide and a trust-setting call on an old line pass on no line (where strict
       // denied them): they keep the one dialog.
       const oldKeep = logMode && mayPass && !!newest && lineIsOld(newest, now) && (isBulk || trusted);
-      if (mayPass && newest && lineIsOld(newest, now) && !isGrant && !logMode) {
+      if (mayPass && newest && lineIsOld(newest, now) && !isGrant && (!logMode || flagCall)) {
         oldCalls.push({ call, at: newest.at });
         continue;
       }
-      if (mayPass && newest && lineIsOld(newest, now) && !isGrant && logMode && !isBulk && !trustCall(call)) {
+      if (mayPass && newest && lineIsOld(newest, now) && !isGrant && logMode && !isBulk && !trustCall(call) && !flagCall) {
         passed += 1;
         passedCalls.push({ key: variantKey(call), t: JSON.stringify(c.t), ck: callKey(call) });
         if (!covering) lineOnlyPassed = true;
@@ -734,7 +738,8 @@ function findingOf(
       const pass = (note) => {
         passed += 1;
         passedCalls.push({ key: variantKey(call), t: JSON.stringify(c.t), ck: callKey(call) });
-        if (!covering) lineOnlyPassed = true;
+        // OWNER-GUARD-NODIALOG-1: a passed merge override is the guard's explicit allow on a bare line (no prompt).
+        if (!covering || flagCall) lineOnlyPassed = true;
         if (autoSaid && line) autoSaidRecord(ownerRecord, call, line);
         if (note) ownerLineNote(note);
       };
@@ -745,7 +750,7 @@ function findingOf(
       }
       // LOCK-GUARD-1 (item 2, owner 17.12 freshness rule): a fresh line has no one-use rule for local reversible queue
       // calls: the same call on the same owner line runs again, silently (git push keeps its own one use in lib/pushGuard.js).
-      if (named && line && !isGrant) {
+      if (named && line && !isGrant && !flagCall) {
         pass(null);
         continue;
       }
@@ -758,6 +763,14 @@ function findingOf(
       if (named && line && spentWhy && modeOf(ownerLineMode) !== 'ask') {
         spentCalls.push({ call, why: spentWhy });
         spentLine = spentLine ?? line;
+        continue;
+      }
+      // OWNER-GUARD-NODIALOG-1: no line passes the merge override (no --owner-said, no owner line, a quote that is none
+      // of the owner's lines, a line that does not name the task): a deny with a pointer. A mixed line keeps its dialog,
+      // and so does approvals.ownerLine ask.
+      if (flagCall && !mixed && modeOf(ownerLineMode) !== 'ask') {
+        const why = !hasSaid ? 'missing' : !line ? 'noline' : !matches && !quotedReal ? 'stale' : 'unnamed';
+        flagDenies.push(ownerFlagLineDeny(call, why));
         continue;
       }
       // OWNER-LINE-3: a line owner call that the line cannot pass (strict, the default); approvals.ownerLine ask keeps
@@ -803,6 +816,7 @@ function findingOf(
   }
   if (oldCalls.length) return ownerLineOldDeny(oldCalls, now);
   if (spentCalls.length) return ownerLineSpentDeny(spentCalls, spentLine);
+  if (flagDenies.length) return flagDenies[0];
   if (!outboundOnly && boardApi(command, boardPort)) {
     rule = rule ?? 'override-board-api';
     chatAll = false;

@@ -24,6 +24,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - Receive gates, auto-batch merges and the stuck sweep no longer open empty console windows on Windows.
 - Background runs on Windows no longer open console windows from their child processes: every detached start passes the hidden-window setting on, and the last unhidden calls hide their window.
 - An owner call that reuses an owner line already spent on a protected grant no longer opens a permission dialog; it is refused with the next step to take (one batched `decide --apply-recommended` for question answers, a new owner line for a file grant).
+- `merge --allow-guard` and `--allow-unreviewed` with the owner's fresh chat line in --owner-said now run without a permission dialog, once per line; a missing or used line is refused with a pointer to ask the owner in chat.
 
 ### Added
 - A read-only Safety options page on the board lists every guard setting, also the hidden ones, with what it guards, its value now, its default and the command that changes it; Settings links to it.
@@ -33,9 +34,11 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - User hooks: your own programs run after a merge, after a push, when the queue needs you and when it goes idle, with versioned JSON on stdin (`ravenseat hooks`, `ravenseat hooks test <event>`, a doctor row per hook).
 - `ravenseat diff <id>` shows what a task changed (its branch, or its merge commit once merged), `status --bar` prints one short line for a shell or editor status bar, and lite `add --mission -` takes the mission from stdin.
 - Kickstart proposes gates from Makefile, justfile and Taskfile targets (test, check, lint), a pnpm-lock.yaml repo is run with pnpm, and `heavy --now` starts targeted pytest, go test, cargo test, jest and dotnet test runs at once.
+- User hooks for before.merge (may stop a merge, with a required flag), worktree.created (setup in a new track worktree) and task.added (a quoted note on the task, for you only).
 
 ### Hardened
 - The state-file guard skips a search only when every flag is a known read-only one, and a commit message with an apostrophe or a Windows path passes again
+- A change to a custom helper's agent file the task does not own stops the merge again, in the solo merge and the batch alike.
 
 ## 0.32.0 (2026-12-17)
 

@@ -97,11 +97,12 @@ describe('the consistency phase uses the one list of CONSIST-QUICK', () => {
 describe('npm run test:guards also runs the register tests and the repo guards (TEST-P0-1)', () => {
   const steps = guardExtraSteps({ root: ROOT, changed: ['scripts/x.mjs'] });
 
-  it('the steps: the four register tests in one vitest run, then precheck-guards on the changed files', () => {
+  it('the steps: the register tests in one vitest run on one worker, then precheck-guards on the changed files', () => {
     expect(steps.map((s) => s.name)).toEqual(['the register tests', 'the repo guards (scripts/precheck-guards.mjs)']);
     const [reg, pre] = steps;
-    expect(reg.args.slice(1, 2)).toEqual(['run']);
-    for (const f of ['storeRegister', 'sinkRegister', 'settingsRegistry', 'ownInstructionBudget'])
+    expect(reg.args.slice(1, 3)).toEqual(['run', '--maxWorkers=1']);
+    // TESTRAM-2: a SKILL.md over budget broke main after a green precheck (82bf52722), so skillSize runs here too.
+    for (const f of ['storeRegister', 'sinkRegister', 'settingsRegistry', 'ownInstructionBudget', 'skillSize'])
       expect(reg.args.some((a) => a.endsWith(`${f}.test.ts`)), f).toBe(true);
     expect(pre.args.slice(1)).toEqual(['scripts/x.mjs']);
     for (const f of GUARD_REGISTER_TESTS) expect(fs.existsSync(path.join(ROOT, f)), f).toBe(true);
@@ -131,6 +132,24 @@ describe('npm run test:guards also runs the register tests and the repo guards (
     expect(SRC).toMatch(/return runPhases\(\{ runPhase: spawnPhase, runGuards, log: logRow \}\)/);
     const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
     expect(pkg.scripts['test:guards']).toBe('node scripts/test-phases.mjs --guards');
+  });
+
+  it('the full run does not run skillSize twice: it is not in the consistency set the full run also runs', () => {
+    expect(Object.keys(CONSISTENCY_TESTS).some((f) => f.endsWith('skillSize.test.ts'))).toBe(false);
+  });
+});
+
+describe('a test run leaves no detached gate worker behind (TESTRAM-2)', () => {
+  it('inside a vitest run QUEUE_GATE_DETACH is off unless the caller set it', () => {
+    // vitest.config.mjs sets the default before any test file loads, so a test that runs receive or merge and fails or
+    // times out never leaves a live detached `gates.mjs --quick --evidence --track` tree. The config drops every QUEUE_*
+    // value the run was started with (TSTL-3), so it is always off here; a test that wants the detached run sets 'on' in
+    // its own child's env (hermeticTestEnv.test.mjs pins the planted value and cleanEnv).
+    expect(process.env.QUEUE_GATE_DETACH).toBe('off');
+    const GQ = createRequire(import.meta.url)('../../plugin/scripts/orchestrator/lib/gateQueue.js');
+    const args = ['--quick', '--evidence', '--track', 'A'];
+    expect(GQ.detachWanted({ args, env: process.env })).toBe(false);
+    expect(GQ.detachWanted({ args, env: { ...process.env, [GQ.DETACH_ENV]: 'on' } })).toBe(true);
   });
 });
 

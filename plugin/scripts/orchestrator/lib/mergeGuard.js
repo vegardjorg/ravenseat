@@ -11,7 +11,7 @@
 //   - STOP: the diff touches a protected path (config().protectedPaths) that is not in the task's owned_files or
 //     shared_patch. `--allow-guard` overrides; merge-track.mjs logs it in the time log (event "guard-overridden").
 //     SEC-EASE-2: only on the stop floor (inStopFloor); any other protected path is a WARNING (mergeGuard.stopAll true
-//     restores the stop on every protected path).
+//     restores the stop on every protected path). A custom helper's agent file (withPaths extra) stops as the floor does.
 //   - WARNING: other files outside owned_files + shared_patch (ownership drift). Migrations in the task's migr_block
 //     count as owned. If the task has no ownership at all, no drift warning: nothing was promised, so nothing drifted.
 //     Those files come back as `unlisted`, so a queue task without owned_files still shows what its merge changes.
@@ -203,16 +203,33 @@ function resolveProtectedPaths(value, defaults = defaultProtected()) {
 /**
  * The protected paths plus extra exact paths (the custom helpers' agent files, queueHelpers.customPaths). `base`
  * undefined = the defaults. The extra paths are protected even when the project emptied or changed the list.
+ * BM-HELPER-RED-1 (owner 17.12: restore the hard stop): the extra paths also STOP the merge like the stop floor, also
+ * outside it (a rewritten helper agent file steers every later review). The list carries them in a non-enumerable
+ * `hardPaths` property, so merge-track.mjs and the batch (cli/merge.mjs), which both build their list here, stop alike.
  * @param {string[]|undefined} base
  * @param {string[]} extra
  */
 function withPaths(base, extra = []) {
   const out = [...(Array.isArray(base) ? base : defaultProtected())];
+  const hard = [];
   for (const p of extra ?? []) {
     const n = norm(p);
-    if (n && !out.map(norm).includes(n)) out.push(n);
+    if (!n) continue;
+    if (!out.map(norm).includes(n)) out.push(n);
+    if (!hard.includes(n)) hard.push(n);
   }
+  Object.defineProperty(out, HARD_PATHS, { value: Object.freeze(hard), enumerable: false });
   return out;
+}
+
+/** The property withPaths sets on its list: the extra exact paths that always stop (BM-HELPER-RED-1). */
+const HARD_PATHS = 'hardPaths';
+
+/** Is `p` one of the list's hard extra paths (withPaths), compared as the guard compares: normalised, without case? */
+function inHardPaths(p, protectedPaths) {
+  const hard = Array.isArray(protectedPaths?.[HARD_PATHS]) ? protectedPaths[HARD_PATHS] : [];
+  const n = norm(p).toLowerCase();
+  return hard.some((h) => norm(h).toLowerCase() === n);
 }
 
 /**
@@ -503,8 +520,10 @@ function assessGuard({
         // SEC-EASE-2: off the stop floor every protected path warns, unless stopAll (mergeGuard.stopAll) or a dependency
         // file under dependencyFiles "stop". Under mode "warn" only the stop floor stops: the agent files and dependency
         // files warn there as they did before SEC-EASE-2 (review L1).
+        // BM-HELPER-RED-1: a custom helper's agent file (withPaths' hard extra paths) stops as the floor does.
         const hard =
           inStopFloor(p) ||
+          inHardPaths(p, protectedPaths) ||
           (mode !== 'warn' &&
             ((inList(p, AGENT_STEER) && isProtected(p, protectedPaths)) || (dependencyFiles !== 'warn' && isDependencyFile(p))));
         const soft = !hard && (mode === 'warn' || !stopAll || inList(p, warnOnly || []));

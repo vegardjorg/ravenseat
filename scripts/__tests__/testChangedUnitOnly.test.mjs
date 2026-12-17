@@ -97,4 +97,46 @@ describe('ENV_WRITE: a direct process env write keeps a scripts/__tests__ file o
   it('a lib test keeps its P2 rule: an env write there does not move it out of the unit pool', () => {
     expect(isUnitFile('tests/orchestrator/lib/__tests__/x.test.ts', `${ENV}.X = 1;`)).toBe(true);
   });
+
+  it('an env write only in a comment or a string keeps a scripts/__tests__ file in the unit pool (TESTRAM-2)', () => {
+    expect(isUnitFile(SCRIPT, `// ${ENV}.X = 1;\nconst t = '${ENV}.X = 1;';\n`)).toBe(true);
+  });
+});
+
+// TESTRAM-2: UNIT_SIGNS counts real use only (TC-0), never a word in a comment or a string. The sign words are built
+// from parts, so that this file's own text names none of them.
+describe('isUnitFile: a sign only in a comment or a string is no sign', () => {
+  const LIBT = 'tests/orchestrator/lib/__tests__/x.test.ts';
+  const SP = ['sp', 'awn'].join('');
+  const CP = ['child', 'process'].join('_');
+  const DOM = ['js', 'dom'].join('');
+  const HELP = ['help', 'ers'].join('');
+  const unit = (text) => isUnitFile(LIBT, `import { it } from 'vitest';\n${text}\n`);
+
+  it.each([
+    `// runs ${SP}('git') in the real CLI`,
+    `/* ${SP}Sync( and node:${CP} */`,
+    `const why = 'the CLI calls ${SP}(';`,
+    `const why = "imports 'node:${CP}'";`,
+    `const t = \`a ${SP}( in a template\`;`,
+    `expect(src).toMatch(/${SP}\\(/);`,
+    `const src = "import { x } from 'node:${CP}'";`,
+  ])('unit: %s', (text) => {
+    expect(unit(text)).toBe(true);
+  });
+
+  it.each([
+    `${SP}(process.execPath, ['-v']);`,
+    `const r = ${SP}Sync('git', ['status']);`,
+    `import { ${SP}Sync } from 'node:${CP}';`,
+    `import cp from "${CP}";`,
+    `const cp = require('node:${CP}');`,
+    `const cp = await import('node:${CP}');`,
+    `import { lab } from '../${HELP}/lab.js';`,
+    `/** @vitest-environment ${DOM} */`,
+    `import { JSDOM } from '${DOM}';`,
+    `const t = \`\${${SP}('x')}\`;`,
+  ])('not unit: %s', (text) => {
+    expect(unit(text)).toBe(false);
+  });
 });

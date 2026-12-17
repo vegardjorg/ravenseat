@@ -255,6 +255,7 @@ const branchText = CONTINUE
       ? ` (existing branch taken over, ${measureCommits} commit(s) ahead of ${BASE} ${baseSha})`
       : ` (base ${BASE} ${baseSha})`;
 
+{ const UHL = require('./lib/lifecycle.js'); const uhw = UHL.worktreeCreated({ worktree: WT, gitDir: own, track: TRACK, branch: BRANCH }); for (const w of uhw.warnings) status.push(w); if (uhw.stop) deny([uhw.stop, ...UHL.worktreeStopToWaiting(uhw.waiting)].join('; ')); }
 // ---------- 6. context pack (CTX-PACK-1, lib/contextPack.js) ----------
 // A short map of the task's owned files in <scratchpad>/<TRACK>/context-pack.md: exports with lines, importers, tests
 // with the run command, the last 5 commits. Best effort on the branch just set: it never denies, and a track works

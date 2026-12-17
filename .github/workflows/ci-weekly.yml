@@ -1,7 +1,7 @@
 # Weekly CI for Ravenseat: the full suite on Windows with node 20, the slowest job (about 30 min), off the push path.
 # `engines` still says node >=20, so it keeps running; once a week and on demand (Actions tab, Run workflow) is enough
-# for an end-of-life node that the push jobs already cover on Ubuntu. One job, unsharded: nobody waits for it, and a
-# single run needs no check that the shards together ran every file.
+# for an end-of-life node that the push jobs already cover on Ubuntu. The suite job is unsharded: nobody waits for it, and
+# a single run needs no check that the shards together ran every file. A second job runs the weekly red-team files.
 # Actions are pinned by commit SHA (the tag in the comment), so a moved tag cannot change what runs here.
 name: CI weekly
 
@@ -42,3 +42,28 @@ jobs:
           git config --global user.email "ravenseat-ci@example.invalid"
       - run: npm ci
       - run: npm test
+
+  # REDTEAM-WEEKLY-1 (owner 17.12): the slow niche red-team files (WEEKLY in scripts/red-team-run.mjs) run here on both
+  # systems instead of on every push; ci.yml's redteam job (npm run redteam:all) runs the rest of the folder.
+  redteam-weekly:
+    name: redteam weekly (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+          cache: npm
+      - name: Git identity for test repos
+        run: |
+          git config --global user.name "ravenseat-ci"
+          git config --global user.email "ravenseat-ci@example.invalid"
+      - run: npm ci --prefer-offline --no-audit --no-fund
+      - run: npm run redteam:weekly

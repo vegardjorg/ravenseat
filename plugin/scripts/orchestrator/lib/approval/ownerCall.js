@@ -8,7 +8,7 @@
 const NAMES = require('../productNames.js');
 const SC = require('../shellCommands.js');
 const { flagName, byValues, OWNER_ANSWER_COMMANDS, builtIn } = require('./calls.js');
-const { hashOf, OWNER_SAID_FLAG, ownerLineKey, splitSaid, readingOf } = require('./ownerSaid.js');
+const { hashOf, OWNER_SAID_FLAG, ownerLineKey, splitSaid, readingOf, flagOwnerCall } = require('./ownerSaid.js');
 const { applyFileIds, applyFileNamed, callIds, lineTokens, namesId } = require('./ownerLine.js');
 const { ASK_ID, bulkDecideBlocked, recommendedOwnerCall, editGrantsProtected, grantsProtected, grantUnreadable, grantFiles, lineFileWords, lineNamesGrant, lineNamesGrantTask, readingNamesGrantIds } = require('./grants.js');
 
@@ -273,7 +273,8 @@ function lineOwnerCall(call, o, protectedPaths = [], grantDialog = true) {
   const recommended = recommendedOwnerCall(call, o);
   const by = recommended ? ['owner'] : byValues(args);
   const byOwner = (o.rule === 'override-by-owner' || recommended) && by.includes('owner') && by.every((v) => v === 'owner');
-  if (!byOwner) return false;
+  // OWNER-GUARD-NODIALOG-1: a merge --allow-guard / --allow-unreviewed is an owner call the line can pass too.
+  if (!byOwner && !flagOwnerCall(call, o)) return false;
   if (args.some((x) => ASK_ID.test(x))) return false;
   for (let i = 0; i < args.length; i += 1) {
     const x = args[i];
@@ -341,7 +342,9 @@ function ownerLineSpentDeny(entries, line) {
     };
   }
   const grants = list.filter((e) => ['edit', 'add'].includes(String(e.call?.name ?? ''))).map((e) => e.call);
-  const answers = list.filter((e) => !grants.includes(e.call)).map((e) => e.call);
+  // OWNER-GUARD-NODIALOG-1: a merge override flag (decide does not answer it) needs a new owner line, as a grant does.
+  const merges = list.filter((e) => String(e.call?.name ?? '') === 'merge').map((e) => e.call);
+  const answers = list.filter((e) => !grants.includes(e.call) && !merges.includes(e.call)).map((e) => e.call);
   const said = ownerLineKey(String(line?.text ?? '').replace(/["`$\\]/g, ' ')).slice(0, SPENT_LINE_MAX) || '<the owner line>';
   const parts = ['OWNER LINE: this owner line already gave its one pass to an earlier owner call, so the call did not run and no dialog was raised.'];
   if (answers.length) {
@@ -358,11 +361,52 @@ function ownerLineSpentDeny(entries, line) {
       `A file grant passes once per owner line and task: ask the owner in chat for a new line that names ${ids.length ? ids.join(', ') : 'the task'} and each protected file, then run the grant once on that line.`,
     );
   }
+  if (merges.length) {
+    const ids = idsOf(merges);
+    parts.push(
+      `A merge override passes once per owner line and task: ask the owner in chat for a new line that names ${ids.length ? ids.join(', ') : 'the task'}, then run the merge once on that line.`,
+    );
+  }
   return { ...label, reason: parts.join(' ') }; // refusal: owner-line-one-pass
+}
+
+/**
+ * OWNER-GUARD-NODIALOG-1 (FR-91, owner 17.12 NO-DIALOG-1): the deny for a merge override flag the owner's line may pass
+ * (flagOwnerCall) that has no line to pass on: no --owner-said, no owner line known, a quote that is none of the owner's
+ * lines, or a line that does not name the task. The call does not run and no dialog is raised. why: 'missing',
+ * 'noline', 'stale' or 'unnamed'. Never throws.
+ */
+function ownerFlagLineDeny(call, why) {
+  let ids = [];
+  try {
+    const c = callIds(call);
+    ids = c.unreadable ? [] : c.ids.map((id) => String(id).toUpperCase());
+  } catch {
+    ids = []; // error-ignored: the reason keeps the placeholder
+  }
+  const shown = ids.length ? ids.join(', ') : 'the task';
+  const flags = (call?.args ?? []).map(String).filter((x) => /^--allow-/.test(x)).map((x) => x.split('=')[0]);
+  const flag = [...new Set(flags)].join(' ') || 'the override flag';
+  const what = {
+    missing: 'it has no --owner-said',
+    noline: 'no owner chat line is known',
+    stale: "its --owner-said is not one of the owner's chat lines of the last 30 minutes",
+    unnamed: `no owner line of the last 30 minutes names ${shown}`,
+  }[why] ?? 'no owner line passes it';
+  // refusal: owner-flag-line
+  return {
+    decision: 'deny',
+    rule: 'owner-flag-line',
+    reason:
+      `OWNER LINE: merge ${shown} ${flag} runs only on the owner's word, and ${what}; the call did not run and no dialog was raised. ` +
+      `Ask the owner in chat for a line that names ${shown}, then run the merge once with --owner-said "<their line, word for word>" ` +
+      '(batch several answers into one owner line where you can).',
+  };
 }
 
 module.exports = {
   ownerLineSpentDeny,
+  ownerFlagLineDeny,
   spendWhy,
   SPENT,
   bareOwnerLine,
