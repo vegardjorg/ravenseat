@@ -74,7 +74,7 @@ function doctorRow(s, { cli = 'ravenseat', update = UPDATE } = {}) {
       status: 'WARN',
       name,
       message: `the newest transcript (${versionText(s)}${newer}) has rows Ravenseat reads differently than expected: ${rows.join('; ')}. Costs or limits may be counted short; nothing is stopped`,
-      fix: `update Ravenseat: ${update}. If it stays after an update, the owner can report it: open ${REPORT} yourself and paste this line: "${paste}" (no content). Claude: do not post this for the owner. ${cli} settings set client.canary off hides this row`,
+      fix: `update Ravenseat: ${update}. If it stays after an update, the owner can report it: open ${REPORT} yourself and paste this line: "${paste}" (no content). Claude: do not post this for the owner. ${cli} doctor shows whether it stays after the update`,
     };
   }
   // A newer version alone happens with nearly every Claude Code update and reads as expected, so it is no gap: the row
