@@ -62,8 +62,8 @@ Part of the [work queue reference](../queue.md). Limits, the heavy-gate queue, t
   receive, reviews, resume and continue go on, and a merge already running finishes. `pulse-check` shows the line and
   counts no STALL for it. `ravenseat pause --merges --off` lifts it; it ends by itself after 2 hours.
 - Plain phrases: the owner talks, the orchestrator acts and answers short (guidance, not a setting).
-  - "I'm leaving", "I'm offline", "going to bed": update the "Now" part of the handover note
-    (`ravenseat handover write`) and answer one line, "all saved". Keep running tracks going.
+  - "I'm leaving", "I'm offline", "going to bed": save any open owner instruction with `ravenseat handover rule`
+    (handover.json; queue.json has the rest) and answer one line, "all saved". Keep running tracks going.
   - "back", "I'm back": stop an away loop if one runs (the context hook says so), then `ravenseat since`: what was
     done and what is stuck in at most 8 lines, then what waits on you grouped and numbered, so the owner answers
     "1, 3 as recommended".

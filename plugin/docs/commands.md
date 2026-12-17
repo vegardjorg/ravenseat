@@ -97,8 +97,9 @@ ravenseat board                     # the board: opens itself in your browser (t
 ravenseat board open                # opens the running board again, in a tab with its key
 ravenseat board open --task <id>    # the same, on that card (--no-open prints the link without the key)
 ravenseat follow                    # follow-up entries
-ravenseat handover now              # the "Now" part of the handover note
-ravenseat handover write --from <file> [--append]  # write the note, or add to its end, through the store
+ravenseat handover show             # the owner's rules and notes (handover.json)
+ravenseat handover rule "<text>"    # an owner instruction to remember after compaction
+ravenseat handover note "<text>" --until <date>  # a short-lived item the queue cannot show
 ravenseat help                      # all commands
 ravenseat --version                 # the plugin's version
 ```

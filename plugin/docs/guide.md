@@ -338,8 +338,8 @@ the branch, and `git branch -D <branch>` drops the commits too. Claude Code's au
 runs them, since they delete things; run them yourself in that case.
 
 **Status line and handover.** `ravenseat setup --settings` adds a status line with context, cost, quota and running
-tracks (run it again after a plugin update). The orchestrator keeps a handover note; after compaction it reads only
-the "Now" part, and a new orchestrator chat can adopt tracks that are still running (`ravenseat deliveries`, `ravenseat resume`).
+tracks (run it again after a plugin update). The owner's rules and short-lived notes live in `handover.json`
+(`ravenseat handover rule|note|show`); after compaction they come back with the last round built from queue.json, and a new orchestrator chat can adopt tracks that are still running (`ravenseat deliveries`, `ravenseat resume`).
 
 **Follow-ups and QA evidence.** `ravenseat follow add` tracks something over a period (board page `/follow`; off by
 default, turn it on with `"features": { "follow": true }`), and tracks write an `EVIDENCE` line that `ravenseat qa auto --run`

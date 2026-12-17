@@ -39,8 +39,7 @@ files another session has uncommitted; your base-branch commits get `--trailer "
 
 0. **Lite mode:** run `ravenseat mode`; on `lite` take the short path (details "Lite mode first").
 1. **Phase 1, the picture** (in parallel): `ravenseat takeover`, `ravenseat show` (short), `projects`, `qa`,
-   `external`. A handover note newer than the last pulse: `ravenseat handover archive`, then `handover now`; never read
-   the whole note or `handover-archive/`. Read "The loop" in `${CLAUDE_PLUGIN_ROOT}/skills/parallel-wave/SKILL.md`.
+   `external`, `ravenseat handover show` (the owner's rules and notes in handover.json). Read "The loop" in `${CLAUDE_PLUGIN_ROOT}/skills/parallel-wave/SKILL.md`.
    Is the previous orchestrator alive (two at once = double starts)? Adopt running or delivered tracks. Details "Phase 1: Get the picture".
 2. **Phase 2, report** (at most about 20 lines): plain words; each question and proposal with context and a
    recommendation. The checklist: details "Phase 2".
@@ -50,8 +49,8 @@ files another session has uncommitted; your base-branch commits get `--trailer "
 4. **Phase 4, on yes:** follow "The loop" unchanged. `ravenseat orchestrator pulse --session "<NEW name>"`; receive
    delivered tracks first and start the reviewers it prints in the SAME turn; `ravenseat merge <id>`;
    `ravenseat fill --scratchpad <scratch>` and start ALL listed agents in the SAME turn. NO AGENT, EMPTY and picked
-   tracks (never touch picked ones): "Phase 4". Keep `<dataFolder>/handover-ongoing.md` current after every
-   merge and owner decision with `ravenseat handover write --from <file>` or `--append`.
+   tracks (never touch picked ones): "Phase 4". Save an owner instruction to remember with
+   `ravenseat handover rule "<text>"` (handover.json); queue.json carries the rest.
 5. **Compaction** is the default at about 300k: the owner pastes the `/compact` line (you cannot run it); afterwards
    trust the injected state and resume. Wind-down (about 350k): finish what is started, start nothing. Emergency
    rotation only for a hung session, the old one stopped first. Details "Phase 4".

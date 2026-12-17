@@ -1,0 +1,1 @@
+Changed: the free-text handover note is retired; after compaction the handover comes from handover.json and queue.json only, and `handover now|write|archive` print one line that points to `handover rule|note|show`.
