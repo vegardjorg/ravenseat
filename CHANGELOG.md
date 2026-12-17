@@ -45,6 +45,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - The gate runner never ends a reused process id on Windows, a stalled or cut-off rerun never counts as green, evidence reads during compaction keep the newest run, and a run leaves no empty lock or beat files behind.
 - A GitHub post with `--by owner` or `--i-understand` still asks, `edit --add-files a b` checks every listed file, and a track can no longer add an env, key or secrets file to its task.
 - `edit --json` from a track worktree can no longer set the owner stamp, fix-round record, review items, wiring, blockers or park state, and a `--json` value that is not an object is refused with a clear line.
+- The push guard now reads a git, deploy or migration command written with capital letters (GIT, Vercel, Supabase) as the same command, and a main session started with --agent gets the usual base push questions.
 
 ## 0.31.0 (2026-12-16)
 

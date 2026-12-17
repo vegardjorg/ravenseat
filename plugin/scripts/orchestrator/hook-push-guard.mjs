@@ -648,9 +648,10 @@ function canHit(raw, k) {
   const command = raw.replace(/["'\\]/g, '');
   // Also without PowerShell backticks and cmd carets (rest5 fix round 2), so `` g`it `` and `g^it` are read too.
   const bare = raw.replace(/["'\\`^]/g, '');
-  if (/\bgit\b/.test(bare)) return true;
+  // Without case (AUD-B3-1): `GIT push -f` runs git.exe on Windows, and lib/pushGuard.js reads it.
+  if (/\bgit\b/i.test(bare)) return true;
   // git glued to an option before it (`env -S"git push"` loses its quotes above): read when the push word is there too.
-  if (/git\b/.test(bare) && /\bpush\b/.test(bare)) return true;
+  if (/git\b/i.test(bare) && /\bpush\b/i.test(bare)) return true;
   // An encoded PowerShell command hides every word, the push words too (MC-3): lib/pushGuard.js asks for it. Any word
   // the reading takes for the encoded flag counts (-e, -ec, -en, --, / and -enc:<b64>; rest5 fix round 1). The program
   // is tested on the raw line (rest5 fix round 2): with the backslashes gone, `…\v1.0\powershell.exe` had no word start.
@@ -660,11 +661,12 @@ function canHit(raw, k) {
   // guards.unreadCommand not off): lib/pushGuard.js decides.
   if (/[$@`(]/.test(command) && (/\bpush\b/.test(command) || unreadMode(k.guards?.unreadCommand) !== 'off')) return true;
   const deploys = Array.isArray(k.deployCommands) ? k.deployCommands : [];
-  if (deploys.some((d) => String(d || '').trim() && command.includes(String(d).trim().split(/\s+/)[0]))) return true;
+  const lower = command.toLowerCase(); // `Vercel --prod`, `Supabase db push` (AUD-B3-1)
+  if (deploys.some((d) => String(d || '').trim() && lower.includes(String(d).trim().split(/\s+/)[0].toLowerCase()))) return true;
   const word = String(k.migrations?.pushCommand || '')
     .split(/\s+/)
     .filter((x) => x && !x.startsWith('-') && !['npx', 'npm', 'pnpm', 'yarn', 'exec'].includes(x));
-  return word.length > 0 && command.includes(word[0]);
+  return word.length > 0 && lower.includes(word[0].toLowerCase());
 }
 
 /**

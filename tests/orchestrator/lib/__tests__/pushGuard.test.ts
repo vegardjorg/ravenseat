@@ -2257,3 +2257,46 @@ describe('HF2-PUSH A1: src:dst refspecs and the CI proof branch', () => {
     expect(decision('git push origin main:refs/heads/batch/2026-12-16-1', { ...proof, agentType: 'track' })).toBe('deny');
   });
 });
+
+// AUD-B3-1: the front door read program names with case, and the push questions keyed on "no agent_type".
+describe('AUD-B3-1: case-changed program names and the --agent main session', () => {
+  const shell = async (command: string, k: object) => {
+    (globalThis as Record<string, unknown>).RAVENSEAT_HOOK_LIBRARY = true;
+    const { decideShell } = await import('../../../../plugin/scripts/orchestrator/hook-push-guard.mjs');
+    delete (globalThis as Record<string, unknown>).RAVENSEAT_HOOK_LIBRARY;
+    const HK = require('../../../../plugin/scripts/orchestrator/lib/clients/index.js').clientFor().hooks;
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'rs-aud-b3-1-'));
+    try {
+      const configFile = path.join(root, 'queue.config.json');
+      fs.writeFileSync(configFile, '{}');
+      const p = HK.read({ tool_name: 'Bash', tool_input: { command }, cwd: root });
+      const r = decideShell(p, {
+        k: { baseBranch: 'main', root, ...k },
+        guardedTypes: () => new Set(),
+        git: (_cwd: string, args: string[]) => (args.includes('--show-toplevel') ? root : 'main'),
+        dataFolder: () => root,
+        configFile: () => configFile,
+        env: { ...process.env, QUEUE_ROOT: root, QUEUE_CONFIG: configFile, QUEUE_FOLDER: root },
+        readEnvironment: () => null,
+        logSecretRead: () => undefined,
+      });
+      return r?.decision ?? null;
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  };
+  it('A1a: GIT and Git reach the push reading in the main session (git.exe on Windows)', async () => {
+    expect(await shell('GIT push -f origin main', {})).toBe('deny');
+    expect(await shell('Git push --delete origin main', {})).toBe('deny');
+  });
+  it('A1c: a deploy or migration command with a capital letter is the same command', async () => {
+    expect(await shell('Vercel --prod', { deployCommands: ['vercel --prod'] })).toBe('ask');
+    expect(decision('Supabase db push', { ...track, knownPackage: () => true })).toBe('deny');
+    expect(decision('PRISMA migrate deploy', { ...track, knownPackage: () => true })).toBe('deny');
+  });
+  it('A7: a main session started with --agent (an agent_type, no agent_id) gets the base push questions', () => {
+    const r = assess('git push origin main', { ...STD, branch: 'main', mainSession: true, agentType: 'custom-main', secretQuestion: () => 'Q?' });
+    expect(r?.rule).toBe('push-questions');
+    expect(decision('git push origin main', { mainSession: false, agentType: 'general-purpose', agentGuard: { enabled: false }, secretQuestion: () => 'Q?' })).toBe('deny');
+  });
+});
