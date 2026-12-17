@@ -32,6 +32,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - Opt-in squash merges (merge.strategy squash: one commit per task for repos that require a linear history) and conventional commit subjects (git.commitStyle conventional, accepted by commitlint's default rules); the defaults are unchanged.
 - User hooks: your own programs run after a merge, after a push, when the queue needs you and when it goes idle, with versioned JSON on stdin (`ravenseat hooks`, `ravenseat hooks test <event>`, a doctor row per hook).
 - `ravenseat diff <id>` shows what a task changed (its branch, or its merge commit once merged), `status --bar` prints one short line for a shell or editor status bar, and lite `add --mission -` takes the mission from stdin.
+- Kickstart proposes gates from Makefile, justfile and Taskfile targets (test, check, lint), a pnpm-lock.yaml repo is run with pnpm, and `heavy --now` starts targeted pytest, go test, cargo test, jest and dotnet test runs at once.
 
 ### Hardened
 - The state-file guard skips a search only when every flag is a known read-only one, and a commit message with an apostrophe or a Windows path passes again
