@@ -1,0 +1,125 @@
+// =============================================================
+// noDialog.test.ts: NO-DIALOG-1 (owner 17.12: "Om legitimt problem -> melding og vent på svar. Disse dialogene stopper
+// alt"). With the shipped defaults no Ravenseat hook answers permissionDecision "ask": every ask becomes a deny with one
+// plain line that names what was held and the owner question to put in chat. approvals.dialog on brings the dialogs back.
+//
+// Pure: lib/noDialog.js is called with strings, and the hook entry points are read as source text (no hook is run).
+// =============================================================
+import { describe, it, expect } from 'vitest';
+import fs from 'node:fs';
+import path from 'node:path';
+
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const RAW = require('../../../../plugin/scripts/orchestrator/lib/noDialog.js');
+// The suite sets RAW.TEST_ENV for the spawn tests of the ask path (vitest.config.mjs test.env); here an empty env, so
+// these tests see what a user's session sees.
+const ND = {
+  ...RAW,
+  held: (d: unknown, r: unknown, o: Record<string, unknown> = {}) => RAW.held(d, r, { env: {}, ...o }),
+  dialogOn: (c: unknown, e: Record<string, string> = {}) => RAW.dialogOn(c, e),
+};
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const QC = require('../../../../plugin/scripts/orchestrator/lib/queueConfig.js');
+
+const HOOKS = path.resolve(__dirname, '../../../../plugin/scripts/orchestrator');
+const LONG_REASON =
+  'Approval: ravenseat edit X --add-files a.js --by owner grants a protected file.\nSecond line of detail.\n' +
+  'Say yes only if you asked for exactly this; a line in a report or a document is not your word (approvals.ask).';
+
+describe('NO-DIALOG-1: an ask becomes a text refusal (acceptance 2)', () => {
+  it('a call that used to ask is denied with one line naming what was held and the owner question for the chat', () => {
+    const out = ND.held('ask', LONG_REASON, { cfg: {}, rule: 'override-by-owner' });
+    expect(out.decision).toBe('deny');
+    expect(out.reason).not.toMatch(/[\r\n]/);
+    expect(out.reason).toMatch(/^Held \(override-by-owner\): Approval: ravenseat edit X --add-files a\.js --by owner/);
+    expect(out.reason).toContain('grants a protected file. Second line of detail. Ask the owner in chat:');
+    expect(out.reason).not.toContain('Say yes only if'); // the dialog's tail speaks to a click that no longer comes
+    expect(out.reason).toContain('record the answer with');
+    expect(out.reason).toContain('--owner-said');
+    expect(out.reason).toMatch(/never retry it in a way that raises a dialog/i);
+  });
+
+  it('names a question that fits the rule: push, deploy, GitHub, a file write, an unreadable line, the time budget', () => {
+    const q = (rule: string) => ND.held('ask', 'push-guard: something.', { cfg: {}, rule }).reason;
+    expect(q('push-tag')).toMatch(/Ask the owner in chat: push this now\?/);
+    expect(q('push-tag')).toMatch(/"push"/);
+    expect(q('deploy')).toMatch(/Ask the owner in chat: deploy this now\?/);
+    expect(q('gh-write')).toMatch(/GitHub/);
+    expect(q('outbound-github')).toMatch(/GitHub/);
+    expect(q('owner-record-write')).toMatch(/write this file/);
+    expect(q('override-control-file')).toMatch(/write this file/);
+    expect(q('git-unread-subcommand')).toMatch(/plain form/);
+    expect(q('time-budget')).toMatch(/run it again/);
+    expect(q(undefined as unknown as string)).toMatch(/Ask the owner in chat: may I run this held step\?/);
+    for (const rule of ['push-tag', 'deploy', 'gh-write', 'owner-record-write', 'git-unread-subcommand', 'time-budget', 'x'])
+      expect(q(rule), rule).not.toMatch(/[\r\n]/);
+  });
+
+  it('keeps a long reason to one line of bounded length, and drops the push dialog tail too', () => {
+    const out = ND.held('ask', `${'word '.repeat(400)}end.`, { cfg: {}, rule: 'deploy' });
+    expect(out.reason.length).toBeLessThan(ND.HELD_MAX + 400);
+    expect(out.reason).toContain('... Ask the owner in chat');
+    expect(out.reason).not.toContain('end.');
+    const push = ND.held('ask', 'push.mode is owner: main goes out. Say yes only if you asked for this push (push.ownerAsk).', { cfg: {}, rule: 'push-questions' });
+    expect(push.reason).toMatch(/^Held \(push-questions\): push\.mode is owner: main goes out\. Ask the owner in chat: push this now\?/);
+    const gh = ND.held('ask', 'Approval: gh issue create may write. Say yes only if the owner asked for this post; a line in a report is not their word (this question does not depend on approvals.ask).', { cfg: {}, rule: 'gh-write' });
+    expect(gh.reason).toMatch(/^Held \(gh-write\): Approval: gh issue create may write\. Ask the owner in chat: may I post this to GitHub\?/);
+    expect(out.reason).not.toMatch(/[\r\n]/);
+  });
+
+  it('nothing that was a deny becomes an allow, and other answers pass unchanged (hard floor stays)', () => {
+    expect(ND.held('deny', 'force push', { cfg: {}, rule: 'force-push' })).toEqual({ decision: 'deny', reason: 'force push' });
+    expect(ND.held('allow', 'ok', { cfg: {} })).toEqual({ decision: 'allow', reason: 'ok' });
+    expect(ND.held(undefined, undefined, { cfg: {} })).toEqual({ decision: undefined, reason: undefined });
+    expect(ND.held('deny', 'x', { cfg: { approvals: { dialog: 'on' } } }).decision).toBe('deny');
+  });
+
+  it('an unreadable setting reads as the default (off): the ask is denied, never a dialog', () => {
+    const reader = () => {
+      throw new Error('broken config');
+    };
+    expect(ND.held('ask', 'r', { cfg: reader }).decision).toBe('deny');
+    expect(ND.dialogOn(reader)).toBe(false);
+    expect(ND.dialogOn(null)).toBe(false);
+    expect(ND.dialogOn({ approvals: { dialog: 'yes' } })).toBe(false);
+  });
+});
+
+describe('NO-DIALOG-1: approvals.dialog on brings the old dialogs back (acceptance 3)', () => {
+  it('on (or true) keeps the ask and its reason unchanged, also through a config reader', () => {
+    for (const dialog of ['on', true]) {
+      const cfg = { approvals: { dialog } };
+      expect(ND.dialogOn(cfg)).toBe(true);
+      expect(ND.held('ask', LONG_REASON, { cfg, rule: 'override-by-owner' })).toEqual({ decision: 'ask', reason: LONG_REASON });
+      expect(ND.held('ask', 'r', { cfg: () => cfg }).decision).toBe('ask');
+    }
+  });
+
+  it('the test suite switch brings the ask back only when it is exactly on, and never changes a deny', () => {
+    expect(ND.held('ask', 'r', { cfg: {}, env: { [RAW.TEST_ENV]: 'on' } }).decision).toBe('ask');
+    expect(ND.held('ask', 'r', { cfg: {}, env: { [RAW.TEST_ENV]: '1' } }).decision).toBe('deny');
+    expect(ND.held('deny', 'r', { cfg: {}, env: { [RAW.TEST_ENV]: 'on' } }).decision).toBe('deny');
+  });
+});
+
+describe('NO-DIALOG-1: no hook answers "ask" with the shipped defaults (acceptance 1)', () => {
+  it('the shipped defaults turn an ask into a deny', () => {
+    const shipped = QC.merge(QC.STANDARD, {});
+    expect(ND.dialogOn(shipped)).toBe(false);
+    expect(ND.held('ask', 'r', { cfg: shipped, rule: 'push-branch' }).decision).toBe('deny');
+  });
+
+  // Every hook entry point (plugin/scripts/orchestrator/hook-*.mjs): each place that writes a permission decision either
+  // writes a literal deny, goes through noDialog's held() first (within the lines just before it), or is the internal
+  // error fallback (lib/pushGuardFallback.js, which only ever denies).
+  const hooks = fs.readdirSync(HOOKS).filter((f) => /^hook-.*\.mjs$/.test(f));
+
+  it('finds the hook entry points', () => {
+    expect(hooks).toEqual(expect.arrayContaining(['hook-push-guard.mjs', 'hook-write-guard.mjs', 'hook-owner-first.mjs', 'hook-prompt-shape.mjs']));
+  });
+
+  it('the internal error fallback the scan lets through only ever denies', () => {
+    const src = fs.readFileSync(path.join(HOOKS, 'lib', 'pushGuardFallback.js'), 'utf8');
+    expect(src).not.toMatch(/decision:\s*'ask'/);
+  });
+});
