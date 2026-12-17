@@ -9,7 +9,7 @@
 // tests/orchestrator/lib/__tests__/mergeFlags.test.ts.
 // =============================================================
 
-/** The merge switches (no value). The solo merge's, the batch merge's (merge.mjs cmdMergeBatch) and --dry. */
+/** The merge switches (no value) of a solo merge (mergeChecks.mjs), --dry included. */
 export const MERGE_SWITCHES = Object.freeze([
   '--resume',
   '--without-migr-push',
@@ -25,18 +25,22 @@ export const MERGE_SWITCHES = Object.freeze([
   '--force-red-base',
   '--force-red-gate',
   '--dry',
-  '--batch',
-  '--plan',
-  '--json',
-  '--auto-batch-run',
 ]);
 
-/** The merge flags that take a value (the next argument, or `--flag=value`). --by and --session are read by shared code. */
-export const MERGE_VALUE_FLAGS = Object.freeze(['--scratchpad', '--done-cwd', '--skip', '--max', '--by', '--session']);
+/**
+ * The flags of the batch merge only (merge.mjs cmdMergeBatch, cmdAutoBatchRun). A solo merge refuses them: cli/merge.mjs
+ * passes `merge T --plan` past the merge hold (--plan only reads in a batch), so a solo merge must never accept it.
+ */
+export const BATCH_ONLY_FLAGS = Object.freeze(['--batch', '--plan', '--json', '--auto-batch-run', '--skip', '--max']);
+
+/** The merge flags that take a value, as the next argument (the code reads `--flag value` only). */
+export const MERGE_VALUE_FLAGS = Object.freeze(['--scratchpad', '--done-cwd', '--by', '--session']);
 
 /**
- * The flags in `args` (the arguments after `merge`) that merge does not know, in order, each once. A flag value (the
- * argument after a value flag) is never read as a flag. `--flag=value` is read by its name.
+ * The flags in `args` (the arguments after `merge`) a solo merge does not take, in order, each once: an unknown flag, a
+ * batch-only flag (BATCH_ONLY_FLAGS) and any `--flag=value` form (the code reads `a.includes('--dry')` and `--flag value`
+ * only, so `--dry=1` would be ignored and merge for real). A flag value (the argument after a value flag) is never read
+ * as a flag.
  * @param {string[]} args
  * @returns {string[]}
  */
@@ -46,12 +50,11 @@ export function unknownFlags(args) {
   for (let i = 0; i < list.length; i++) {
     const x = String(list[i] ?? '');
     if (!x.startsWith('-')) continue;
-    const name = x.includes('=') ? x.slice(0, x.indexOf('=')) : x;
-    if (MERGE_VALUE_FLAGS.includes(name)) {
-      if (!x.includes('=')) i++;
+    if (MERGE_VALUE_FLAGS.includes(x)) {
+      i++;
       continue;
     }
-    if (MERGE_SWITCHES.includes(name)) continue;
+    if (MERGE_SWITCHES.includes(x)) continue;
     if (!out.includes(x)) out.push(x);
   }
   return out;

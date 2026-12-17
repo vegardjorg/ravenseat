@@ -78,7 +78,9 @@ describe('the rules (pure)', () => {
     const ok = OFA.addFilesPlan(o, ordinary, opts);
     expect(ok.refused).toEqual([]);
     expect(ok.add).toEqual(ordinary);
-    const real = ['.env.production', 'a/b.pem', 'c.p12', 'd.PFX', 'id_rsa.pub', 'config/credentials.json', 'x/secrets.json', 'tls/server.key'];
+    const real = ['.env.production', 'a/b.pem', 'c.p12', 'd.PFX', 'id_rsa.pub', 'config/credentials.json', 'x/secrets.json', 'tls/server.key',
+      // fix round 1 (security L2): the names grantDecision's rule covered stay refused
+      'id_ed25519', '.ssh/id_ecdsa.pub', 'id_dsa', 'a/release.jks', 'b.keystore', '.npmrc', '.netrc', '.pypirc', '.envrc', '.pnpmfile.cjs', '.yarnrc.yml'];
     const no = OFA.addFilesPlan(o, real, opts);
     expect(no.add).toEqual([]);
     expect(no.refused.map((r: { path: string; reason: string }) => r.path)).toEqual(real);

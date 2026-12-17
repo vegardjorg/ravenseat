@@ -274,6 +274,13 @@ describe('merge --dry and unknown flags (MERGE-DRY-1)', () => {
     expect(typo.code, typo.out).not.toBe(0);
     expect(typo.out).toContain('does not know --dyr; nothing was done');
     expect(g(['rev-parse', 'main']).trim()).toBe(mainBefore);
+    // Fix round 1 (security M1, M2): --dry=1 and a solo --plan are refused too; nothing merges.
+    for (const bad of ['--dry=1', '--plan']) {
+      const r = run(['merge', 'MD1', '--without-fill', bad]);
+      expect(r.code, r.out).not.toBe(0);
+      expect(r.out).toContain(`does not know ${bad}; nothing was done`);
+      expect(g(['rev-parse', 'main']).trim()).toBe(mainBefore);
+    }
 
     const dry = run(['merge', 'MD1', '--without-fill', '--dry']);
     expect(dry.code, dry.out).toBe(0);

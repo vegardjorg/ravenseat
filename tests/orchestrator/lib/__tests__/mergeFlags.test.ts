@@ -4,7 +4,7 @@
 // =============================================================
 import { describe, expect, it } from 'vitest';
 
-import { dryPlanLines, MERGE_SWITCHES, unknownFlagLine, unknownFlags } from '../../../../plugin/scripts/orchestrator/cli/merge/mergeFlags.mjs';
+import { BATCH_ONLY_FLAGS, dryPlanLines, MERGE_SWITCHES, unknownFlagLine, unknownFlags } from '../../../../plugin/scripts/orchestrator/cli/merge/mergeFlags.mjs';
 
 describe('unknownFlags', () => {
   it('names a flag merge does not know (17.12: --dry merged for real), each once and in order', () => {
@@ -13,15 +13,25 @@ describe('unknownFlags', () => {
     expect(unknownFlags(['X', '-f'])).toEqual(['-f']);
   });
 
-  it('passes every known switch, a value flag with its value, and --flag=value', () => {
+  it('passes every known switch and a value flag with its value', () => {
     expect(unknownFlags(['X', ...MERGE_SWITCHES])).toEqual([]);
     expect(unknownFlags(['X', '--dry', '--without-fill'])).toEqual([]);
     // the value after a value flag is never read as a flag, even when it starts with --
-    expect(unknownFlags(['X', '--scratchpad', '--odd-folder', '--done-cwd', 'C:/w'])).toEqual([]);
-    expect(unknownFlags(['--batch', '--resume', '--skip', 'A', '--max', '3'])).toEqual([]);
-    expect(unknownFlags(['X', '--scratchpad=C:/s', '--by', 'owner'])).toEqual([]);
-    expect(unknownFlags(['X', '--colour=red'])).toEqual(['--colour=red']);
+    expect(unknownFlags(['X', '--scratchpad', '--odd-folder', '--done-cwd', 'C:/w', '--by', 'owner'])).toEqual([]);
     expect(unknownFlags([])).toEqual([]);
+  });
+
+  // Fix round 1 (security M1): the code reads `a.includes('--dry')`, so `--dry=1` would pass the check and merge for real.
+  it('refuses every --flag=value form, --dry=1 included', () => {
+    expect(unknownFlags(['X', '--dry=1'])).toEqual(['--dry=1']);
+    expect(unknownFlags(['X', '--scratchpad=C:/s', '--allow-guard=yes'])).toEqual(['--scratchpad=C:/s', '--allow-guard=yes']);
+    expect(unknownFlags(['X', '--colour=red'])).toEqual(['--colour=red']);
+  });
+
+  // Fix round 1 (security M2): cli/merge.mjs lets --plan past the merge hold, so a solo `merge T --plan` merged for real.
+  it('refuses the batch-only flags on a solo merge', () => {
+    for (const f of BATCH_ONLY_FLAGS) expect(unknownFlags(['T', f])).toEqual([f]);
+    expect(unknownFlags(['T', '--plan', '--json'])).toEqual(['--plan', '--json']);
   });
 
   it('the stop line says nothing was done and names the known flags', () => {
