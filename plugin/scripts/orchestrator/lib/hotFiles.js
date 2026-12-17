@@ -89,7 +89,7 @@ function gitRun(args, cwd) {
 function hotFilesAt(files, { ref, run }) {
   const changed = [...new Set((files ?? []).map(String).filter(Boolean))];
   if (!changed.length || !ref) return [];
-  const counts = commitCounts(run(['log', `--since=${DAYS}.days.ago`, '--name-only', '--no-renames', `--format=tformat:${MARK}`, ref]));
+  const counts = commitCounts(run(['-c', 'core.quotepath=off', 'log', `--since=${DAYS}.days.ago`, '--name-only', '--no-renames', `--format=tformat:${MARK}`, ref]));
   const hot = [];
   for (const p of changed) {
     const commits = counts.get(p) ?? 0;

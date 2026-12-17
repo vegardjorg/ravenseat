@@ -113,6 +113,8 @@ describe('hotFiles: the receive line (acceptance 1)', () => {
     expect(log).toContain('tip9');
     // A bare --format=@@... is "invalid --pretty format" to git; tformat: makes it a literal line per commit.
     expect(log).toContain(`--format=tformat:${HF.MARK}`);
+    // Unquoted paths whatever runner is injected (gate-23): a C-quoted name would never match a changed file.
+    expect(log.slice(0, 2)).toEqual(['-c', 'core.quotepath=off']);
   });
 
   it('never a stop: a git failure, no files or no ref give no line and no throw', () => {
