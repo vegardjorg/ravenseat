@@ -1,0 +1,1 @@
+Fixed: receive now opens the owner question of a track that ended with no commits even after the pulse listed its report, always uses an explicit --result, never deletes a receive claim it cannot read yet, and keeps the last review package when it stops with "Nothing changed".
