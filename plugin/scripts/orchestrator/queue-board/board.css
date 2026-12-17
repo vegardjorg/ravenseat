@@ -4260,6 +4260,7 @@ body.room-plans .status-line {
 }
 
 /* ---- Multi-select, the selection menu, the bulk action dialog and "Undo" ---- */
+@media (hover: hover) { body:not(.with-option-line) .summary[data-markable]:not(:hover):not(:focus-within):not(.marked) .mark-box { opacity: 0; } }
 
 /* The checkbox on the card: on every card that can be selected (on a mouse it fades in on hover or focus, UXD-2 below).
    It is absolutely positioned in the card's left padding with room to the card edge (the box is centered in its target),
