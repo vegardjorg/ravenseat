@@ -1,0 +1,1 @@
+Changed: a waiting owner message no longer stops routine queue steps (receive, merge, fill, pulse-check, track starts); they run with a note to answer first, while approve, resolve, add, cancel, settings and push still wait, and a stop or wait word holds everything.

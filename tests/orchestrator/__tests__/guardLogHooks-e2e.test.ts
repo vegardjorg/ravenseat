@@ -78,7 +78,7 @@ describe('GUARD-LOG-2: the hooks write a guard row', () => {
     expect(rows(dir)).toHaveLength(1);
   });
 
-  it('hook-owner-first: starting a track while the owner waits is denied and logged with the step', () => {
+  it('hook-owner-first: starting a track while the owner says wait is denied and logged with the step', () => {
     const dir = project();
     const tr = path.join(dir, 't.jsonl');
     fs.writeFileSync(
