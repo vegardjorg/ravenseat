@@ -84,6 +84,7 @@ function usageLimitLines() {
 export function handoverCommand() {
   const sub = a[1];
   const note = path.join(FOLDER, 'handover-ongoing.md');
+  if (HO.handoverJsonCommand(a.slice(1), { folder: FOLDER, cli: CLI, withLock, die, config: CONFIG })) return;
   if (sub === 'write') return handoverWrite();
   if (sub !== 'archive' && sub !== 'now') die(`Use: ${CLI} handover <archive [--dry]|now|write --from <file> [--append]>`);
   let text = '';
