@@ -105,7 +105,10 @@ describe('heavy --now accepts targeted runs beyond vitest (acceptance 3)', () =>
   it('pytest with test files or node ids', () => {
     expect(t(['pytest', 'tests/test_a.py'])).toBe(true);
     expect(t(['python', '-m', 'pytest', 'tests/test_a.py::TestX::test_y[1-2]', '-q'])).toBe(true);
-    expect(t(['uv', 'run', 'pytest', '-k', 'a and not b', 'pkg/b_test.py'])).toBe(true);
+    expect(t(['uv', 'run', 'pytest', '-x', 'pkg/b_test.py'])).toBe(true);
+    expect(t(['pytest', '--', 'tests/test_a.py'])).toBe(true);
+    // fix 2: a flag with a value goes to the machine queue
+    expect(t(['pytest', '-k', 'a and not b', 'pkg/b_test.py'])).toBe(false);
     expect(t('pytest')).toBe(false);
     expect(t(['pytest', 'tests'])).toBe(false);
     expect(t(['pytest', '-k', 'slow'])).toBe(false);
@@ -114,7 +117,9 @@ describe('heavy --now accepts targeted runs beyond vitest (acceptance 3)', () =>
 
   it('go test with named packages, never ./...', () => {
     expect(t(['go', 'test', './pkg/a'])).toBe(true);
-    expect(t(['go', 'test', '-run', 'TestA|TestB', './pkg/a/...'])).toBe(true);
+    expect(t(['go', 'test', '-v', '-race', './pkg/a/...'])).toBe(true);
+    expect(t(['go', 'test', '-run', 'TestA', './pkg/a'])).toBe(false);
+    expect(t(['go', 'test', '--v', './pkg/a'])).toBe(false);
     expect(t('go test ./...')).toBe(false);
     expect(t(['go', 'test', 'all'])).toBe(false);
     expect(t(['go', 'test', './pkg/../..'])).toBe(false);
@@ -122,14 +127,17 @@ describe('heavy --now accepts targeted runs beyond vitest (acceptance 3)', () =>
     expect(t(['go', 'test', '-exec', 'x', './pkg/a'])).toBe(false);
   });
 
-  it('cargo test with -p <crate> or --test <name>, a name filter only beside one of them', () => {
+  it('cargo test with -p <crate> or --test <name> only', () => {
     expect(t(['cargo', 'test', '-p', 'core'])).toBe(true);
-    expect(t(['cargo', 'test', '--package=core', 'parses_header', '--', '--nocapture'])).toBe(true);
-    expect(t(['cargo', 'test', '--test', 'integration', '--release'])).toBe(true);
-    // fix 1 (sec M2): a bare name filter substring-matches every crate
+    expect(t(['cargo', 'test', '--package', 'core', '--release'])).toBe(true);
+    expect(t(['cargo', 'test', '--test', 'integration', '--locked'])).toBe(true);
+    // fix 1 and 2 (sec M2): a name filter substring-matches every crate; --lib/--bins/--tests run the whole workspace
     expect(t(['cargo', 'test', 'parses_header'])).toBe(false);
     expect(t(['cargo', 'test', 'e'])).toBe(false);
-    expect(t(['cargo', 'test', '-p', 'core', 'a', 'b'])).toBe(false);
+    expect(t(['cargo', 'test', '-p', 'core', 'a'])).toBe(false);
+    expect(t(['cargo', 'test', '--lib'])).toBe(false);
+    expect(t(['cargo', 'test', '--bins', '--tests'])).toBe(false);
+    expect(t(['cargo', 'test', '-p', 'core', '--', '--nocapture'])).toBe(false);
     expect(t(['cargo', 'test', '-p', 'core', '--', '--test-threads', '2'])).toBe(false);
     expect(t('cargo test')).toBe(false);
     expect(t(['cargo', 'test', '--workspace', '-p', 'core'])).toBe(false);
@@ -138,14 +146,19 @@ describe('heavy --now accepts targeted runs beyond vitest (acceptance 3)', () =>
 
   it('jest with test files', () => {
     expect(t(['npx', 'jest', 'src/a.test.ts', 'src/b.spec.js'])).toBe(true);
-    expect(t(['npx', 'jest', '-t', 'name', 'src/a.test.ts'])).toBe(true);
+    expect(t(['npx', 'jest', '--runInBand', 'src/a.test.ts'])).toBe(true);
+    // fix 2 (sec r2 M1): jest array options take the next words, so a value flag is never targeted
+    expect(t(['npx', 'jest', '-t', 'name', 'src/a.test.ts'])).toBe(false);
+    expect(t(['npx', 'jest', '--selectProjects', 'p', 'src/a.test.ts'])).toBe(false);
+    expect(t(['npx', 'jest', '--silent', 'src/a.test.ts'])).toBe(false);
     expect(t('npx jest')).toBe(false);
     expect(t(['npx', 'jest', 'src'])).toBe(false);
     expect(t(['npx', 'jest', '--watch', 'src/a.test.ts'])).toBe(false);
   });
 
-  it('dotnet test with a test project and a filter', () => {
-    expect(t(['dotnet', 'test', 'tests/A.Tests/A.Tests.csproj', '--filter', 'FullyQualifiedName~A|Name=B'])).toBe(true);
+  it('dotnet test with a test project', () => {
+    expect(t(['dotnet', 'test', 'tests/A.Tests/A.Tests.csproj', '--no-build'])).toBe(true);
+    expect(t(['dotnet', 'test', 'tests/A.Tests/A.Tests.csproj', '--filter', 'Name=B'])).toBe(false);
     expect(t('dotnet test')).toBe(false);
     expect(t(['dotnet', 'test', 'All.sln'])).toBe(false);
     expect(t(['dotnet', 'test', '--filter', 'Name=B'])).toBe(false);
@@ -167,13 +180,18 @@ describe('heavy --now accepts targeted runs beyond vitest (acceptance 3)', () =>
     expect(t(['dotnet', 'test', 'A.Tests.csproj', '--unknown'])).toBe(false);
   });
 
-  it('ordinary flags stay accepted', () => {
+  it('flags on the short no-value lists stay accepted; any other flag or a value is not (fix 2)', () => {
     expect(t(['npx', 'jest', '--runInBand', '--ci', 'src/a.test.ts'])).toBe(true);
-    expect(t(['pytest', '-q', '-x', '-rA', 'tests/test_a.py'])).toBe(true);
-    expect(t(['go', 'test', '-v', '--run=TestA', './pkg/a'])).toBe(true);
+    expect(t(['pytest', '-q', '-x', 'tests/test_a.py'])).toBe(true);
+    expect(t(['pytest', '-rA', 'tests/test_a.py'])).toBe(false);
+    expect(t(['go', 'test', '-v', '-failfast', './pkg/a'])).toBe(true);
+    expect(t(['go', 'test', '-v', '--run=TestA', './pkg/a'])).toBe(false);
     expect(t(['cargo', 'test', '--test', 'api', '--no-fail-fast'])).toBe(true);
-    expect(t(['dotnet', 'test', 'A.Tests.csproj', '--no-build', '--filter=Name=B'])).toBe(true);
-    expect(t(['npx', 'vitest', 'run', 'a.test.ts', '--reporter=dot', '--bail=1', '--silent'])).toBe(true);
+    expect(t(['dotnet', 'test', 'A.Tests.csproj', '--no-build', '--filter=Name=B'])).toBe(false);
+    expect(t(['npx', 'vitest', 'run', 'a.test.ts', '--reporter=dot', '--bail=1', '--run'])).toBe(true);
+    // sec r2 M1: vitest --bail and --silent take a value, so `--bail a.test.ts` would run the whole suite
+    expect(t(['npx', 'vitest', 'run', '--bail', 'a.test.ts'])).toBe(false);
+    expect(t(['npx', 'vitest', 'run', '--silent', 'a.test.ts'])).toBe(false);
   });
 
   it('go ... only as a trailing /... below the repo root (fix 1, sec L1)', () => {
