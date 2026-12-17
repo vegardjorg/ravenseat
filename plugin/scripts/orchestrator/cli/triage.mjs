@@ -158,6 +158,12 @@ export function writeTriageSteps(queue, steps, { scratch, head }) {
     lines.push(`  ${o.id}: ${s.reason}. Prompt ${prompt}`);
   }
   const plans = steps.filter((s) => s.plan).length;
+  if (PR.planOnly(steps)) {
+    return {
+      agents,
+      lines: PR.planOnlyLines(steps.length, lines, { cli: CLI, helper: require('./lib/projectRoot.js').agentRef(T.TRIAGE) }),
+    };
+  }
   return {
     agents,
     lines: [
