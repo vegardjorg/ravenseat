@@ -1163,3 +1163,35 @@ describe('push-check batch status: the gh time limit (alone)', { timeout: 240_00
     expect(Date.now() - started).toBeLessThan(2 * 10_000);
   }, 240_000);
 });
+
+// cicd-RV47 (QUOTEPATH-2 review light L1): the behaviour the GATE-23 source scan (tests/guards/gate-23.test.mjs) stands
+// in for. A path with a non-ASCII letter comes back from a git path list as written through lib/queueGit.js makeGit (the
+// runner readBatch uses, with core.quotepath=off), and C-quoted without it, so no path rule would match it.
+describe('a non-ASCII file name in a git path list (GATE-23)', { timeout: 60_000 }, () => {
+  it('makeGit lists it as written; git with core.quotepath on C-quotes it', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rs-quotepath-'));
+    temporary.push(dir);
+    // No GIT_* variable of the outer run (a hook's GIT_DIR or GIT_INDEX_FILE would point git at another repo).
+    const env: Record<string, string | undefined> = { ...process.env };
+    delete env.GIT_DIR;
+    delete env.GIT_INDEX_FILE;
+    delete env.GIT_WORK_TREE;
+    const git = (...a: string[]) =>
+      execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'commit.gpgsign=false', ...a], { cwd: dir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], env });
+    git('init', '-q', '-b', 'main');
+    fs.mkdirSync(path.join(dir, 'src'));
+    fs.writeFileSync(path.join(dir, 'src', 'a.js'), 'a\n');
+    git('add', '-A');
+    git('commit', '-q', '-m', 'one');
+    const name = 'src/blåbær-ø.js';
+    fs.writeFileSync(path.join(dir, name), 'b\n');
+    git('add', '-A');
+    git('commit', '-q', '-m', 'two');
+    const run = G.makeGit(dir);
+    expect(String(run(['diff', '--name-only', 'HEAD~1', 'HEAD'])).split(/\r?\n/).filter(Boolean)).toEqual([name]);
+    expect(String(run(['ls-files'])).split(/\r?\n/).filter(Boolean)).toContain(name);
+    const quoted = git('-c', 'core.quotepath=on', 'diff', '--name-only', 'HEAD~1', 'HEAD').trim();
+    expect(quoted).not.toBe(name);
+    expect(quoted.startsWith('"')).toBe(true);
+  });
+});
