@@ -67,6 +67,34 @@ const ownSpawn = (mark = null) => {
       : spawnSync(command, { ...argsOrOptions, env });
 };
 
+/**
+ * AUD-B2-1 (audit claim 2): BH.runBaseGate with every `{base}` in the commands filled as gates.mjs fills it (baseCommand ->
+ * lib/deltaClass.js fillBase, the same helper): `base` (40 hex) goes in; without one the `<flag> {base}` pair is dropped
+ * (the whole suite); a `{base}` outside a flag value is red with fillBase's error, never run (the commands before it still
+ * run first). Before, the shell got `--changed {base}` literally and the base went false RED whenever kickstart wrote that
+ * form. The result names the configured command (`failed`), as gates.mjs and the evidence do, so afterFailed, the flaky
+ * rerun and the report still match it. `opts` is runBaseGate's.
+ */
+export function runBaseGateFilled(opts, base = null) {
+  const fill = require('./lib/deltaClass.js').fillBase;
+  const back = new Map();
+  const run = [];
+  let error = null;
+  for (const configured of opts.commands ?? []) {
+    const f = fill(configured, base);
+    if (f.command == null) {
+      error = { command: configured, line: `\`${configured}\`: ${f.error}` };
+      break;
+    }
+    if (!back.has(f.command)) back.set(f.command, configured);
+    run.push(f.command);
+  }
+  const r = run.length ? BH.runBaseGate({ ...opts, commands: run }) : { ok: true, failed: null, exit: 0, timedOut: false, durationSec: 0, tail: [] };
+  if (!r.ok) return { ...r, failed: back.get(r.failed) ?? r.failed };
+  if (error) return { ...r, ok: false, failed: error.command, exit: 1, timedOut: false, tail: [error.line] };
+  return r;
+}
+
 // ---- BASE-SLOT: the base check in the machine's gate queue (lib/gateQueue.js) ----
 //
 // Why (load review 10.12): the base check ran a near-full test pick in the main checkout outside the gate queue, so 2 to
@@ -581,15 +609,18 @@ function runInSlot({ tip, plan, cause, mark }) {
   }
   if (!run)
     run = {
-      ...BH.runBaseGate({
-        commands: BASE_SETUP.commands,
-        cwd: GIT_ROOT,
-        timeoutSec: BASE_SETUP.timeoutSec,
-        tailLines: BASE_SETUP.tailLines,
-        spawn,
-        guard: dbGuard(),
-        processGuard: PROCESS_GUARD,
-      }),
+      ...runBaseGateFilled(
+        {
+          commands: BASE_SETUP.commands,
+          cwd: GIT_ROOT,
+          timeoutSec: BASE_SETUP.timeoutSec,
+          tailLines: BASE_SETUP.tailLines,
+          spawn,
+          guard: dbGuard(),
+          processGuard: PROCESS_GUARD,
+        },
+        plan.base,
+      ),
       ...(plan.base ? { gateBase: plan.base, gateMode: plan.mode === 'merge-parent' ? 'merge-parent' : 'targeted' } : {}),
     };
   // FR-73: a gate command that ended NOT COMPLETED (gates.mjs exit 3: its own wait for a slot or the evidence lock ran
@@ -610,7 +641,7 @@ function runInSlot({ tip, plan, cause, mark }) {
     const rest = BH.afterFailed(BASE_SETUP.commands, run.failed);
     const files = fileRerun({ tip, command: run.failed, tail: run.tail });
     const commands = files ? [files, ...rest.slice(1)] : rest;
-    const again = rerunFailed({ tip, commands, spawn });
+    const again = rerunFailed({ tip, commands, spawn, base: plan.base });
     if (again) {
       // The rerun of the red files stands for the red command: the verdict names the configured command.
       const rerun = files && again.failed === files ? { ...again, failed: run.failed } : again;
@@ -650,11 +681,28 @@ function fileRerun({ tip, command, tail }) {
  * The flaky check's rerun: `commands` once more in the main checkout, only when baseGate.flakyRerun is on and the
  * checkout is still on exactly `tip` (a rerun on another commit would prove nothing). null when it does not run.
  */
-function rerunFailed({ tip, commands, spawn = null }) {
+function rerunFailed({ tip, commands, spawn = null, base = null }) {
   if (!BASE_SETUP.flakyRerun || !commands.length) return null;
   if (git(['rev-parse', 'HEAD']) !== tip) return null;
   console.log(`Base gate red: running the failed command(s) once more on the same sha (${short(tip)}): ${commands.join(' ; ')}`);
-  return BH.runBaseGate({ commands, cwd: GIT_ROOT, timeoutSec: BASE_SETUP.timeoutSec, tailLines: BASE_SETUP.tailLines, spawn: spawn ?? trackCodeSpawn(), guard: dbGuard(), processGuard: PROCESS_GUARD });
+  return runBaseGateFilled(
+    { commands, cwd: GIT_ROOT, timeoutSec: BASE_SETUP.timeoutSec, tailLines: BASE_SETUP.tailLines, spawn: spawn ?? gateBaseSpawn(base), guard: dbGuard(), processGuard: PROCESS_GUARD },
+    base,
+  );
+}
+
+/**
+ * AUD-B2-1 (audit claim 12c): the gate base of the flaky recheck after a merge, the one the base check on `tip` would use
+ * (checkPlanNow: the newest green ancestor, else the merge commit's green first parent), so a targeted command reruns the
+ * reach of the change, not the whole suite. Null (the whole suite, as before) when there is none or the plan cannot be read.
+ */
+export function recheckBase(tip, plan = checkPlanNow) {
+  try {
+    const b = plan(tip)?.base;
+    return typeof b === 'string' && b ? b : null;
+  } catch {
+    return null; // never fatal: the rerun without a base runs the whole command
+  }
 }
 
 /** The lines after a flaky check, and on green the finding and the flakyGate row (fileFlaky). */
@@ -750,7 +798,10 @@ export function flakyRecheck({ tip, causeId = null }) {
   const slotHold = takeGateSlot({ task: causeId });
   let again = null;
   try {
-    if (!slotHold.notCompleted) again = rerunFailed({ tip, commands: failed, spawn: slotHold.mark ? gateBaseSpawn(null, slotHold.mark) : null });
+    if (!slotHold.notCompleted) {
+      const base = recheckBase(tip);
+      again = rerunFailed({ tip, commands: failed, spawn: gateBaseSpawn(base, slotHold.mark ?? null), base });
+    }
   } finally {
     slotHold.release();
   }
