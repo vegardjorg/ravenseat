@@ -21,6 +21,7 @@ const LC = require(`${LIB}/lifecycle.js`);
 const MON = require(`${LIB}/logic/monitor.js`);
 const BASE = require(`${LIB}/logic/base.js`);
 const TF = require(`${LIB}/taskFields.js`);
+const ML = require(`${LIB}/logic/merge.js`);
 
 const temps: string[] = [];
 function tempDir(prefix = 'rs-hooks-sync-') {
@@ -130,6 +131,39 @@ describe('before.merge (HOOKS-2)', () => {
     }
   });
 
+  it('a refused script (missing file) with required true stops the merge without running anything', () => {
+    const { root, folder } = project();
+    const { calls, run } = runner({});
+    const cfg = { baseBranch: 'main', hooks: { 'before.merge': [{ cmd: ['node', '.ravenseat/hooks/missing.mjs'], required: true }] } };
+    const r = LC.beforeMergeStep({ branch: 'queue/A-1', tip: 'f00d' }, { cfg, root, folder, run, files: [], log: () => {}, error: () => {} });
+    expect(r.stop).toMatch(/^your hook node \.ravenseat\/hooks\/missing\.mjs did not answer \(refused: script \.ravenseat\/hooks\/missing\.mjs is not a file inside the project root.*; required is true\)$/);
+    expect(calls).toHaveLength(0);
+  });
+
+  it('afterMerge sees the stop as a user-hook stop in the shape the merge flow gives it (exit 4, step merge, staged copy)', () => {
+    const { root, folder } = project();
+    const { run } = runner({ stdout: '{"block":"no ticket id"}' });
+    const err: string[] = [];
+    LC.beforeMergeStep({ branch: 'queue/A-1', tip: 'f00d' }, { cfg: hookCfg('before.merge'), root, folder, run, files: [], log: () => {}, error: (l: string) => err.push(l) });
+    // merge-track's stdout+stderr as cli/merge/mergeSteps.mjs runStep/stagedIn join them, with the staging copy's line
+    const out = `Guard check ok\n${err.join('\n')}\n\nNOT MERGED: the merge ran in a staging copy, so main was not touched.`;
+    const res = ML.executeMerge({
+      o: { id: 'A-1' },
+      plan: { notes: [], step: ['merge', 'done'] },
+      branch: 'queue/A-1',
+      currentBranch: 'main',
+      base: 'main',
+      run: ({ step }: { step: string }) => (step === 'merge' ? { code: 4, out } : { code: 0, out: '' }),
+    });
+    expect(res.ok).toBe(false);
+    expect(res.stop.step).toBe('merge');
+    // from the excerpt alone (the last 20 lines) and from the full output
+    for (const [o, ex] of [['', res.stop.excerpt], [out, []]] as [string, string[]][]) {
+      const s = LC.mergeHookStop({ ok: res.ok, step: res.stop.step, code: 4, out: o, excerpt: ex, branch: 'queue/A-1' });
+      expect(s?.note).toBe(`blocked by your hook ${CMD}: "no ticket id"`);
+    }
+  });
+
   it('a note or other keys never stop or approve anything; no hook set: the runner is never called', () => {
     const { root, folder } = project();
     const { run } = runner({ stdout: '{"note":"looks fine","approve":true,"merge":"now"}' });
@@ -176,6 +210,32 @@ describe('worktree.created (HOOKS-2)', () => {
     const r2 = LC.worktreeCreated({ worktree: wt, gitDir, track: 'A-1', branch: 'queue/A-1' }, { cfg: hookCfg('worktree.created', { required: true }), root, folder, run: req.run });
     expect(r2.stop).toBe(`your hook ${CMD} did not answer (timeout; required is true)`);
     expect(req.calls).toHaveLength(1);
+  });
+
+  it('a stop carries what puts the task back to waiting with the reason, through set waiting and block user-hook (mission 2)', () => {
+    const { root, folder } = project();
+    const wt = tempDir('rs-hooks-wt-');
+    const gitDir = tempDir('rs-hooks-gitdir-');
+    const blocked = runner({ stdout: '{"block":"no local database"}' });
+    const r = LC.worktreeCreated({ worktree: wt, gitDir, track: 'A-1', branch: 'queue/A-1' }, { cfg: hookCfg('worktree.created'), root, folder, run: blocked.run });
+    expect(r.waiting).toEqual({ id: 'A-1', code: 'user-hook', note: `blocked by your hook ${CMD}: "no local database"` });
+    expect(fs.existsSync(path.join(gitDir, LC.CREATED_MARK))).toBe(false);
+    const cmds: string[][] = [];
+    const lines = LC.worktreeStopToWaiting(r.waiting, { run: (args: string[]) => (cmds.push(args), { status: 0 }) });
+    expect(cmds).toEqual([
+      ['set', 'A-1', 'waiting'],
+      ['block', 'A-1', 'user-hook', '--note', `blocked by your hook ${CMD}: "no local database"`],
+    ]);
+    expect(lines).toEqual(['A-1 is waiting again with blocker user-hook']);
+    expect(LC.worktreeStopToWaiting(r.waiting, { run: () => ({ status: 1 }) })).toEqual([
+      'could not set waiting for A-1 (exit 1)',
+      'could not block user-hook for A-1 (exit 1)',
+    ]);
+    // no stop: nothing to put back
+    const ok = runner({});
+    const fresh = tempDir('rs-hooks-gitdir-');
+    expect(LC.worktreeCreated({ worktree: wt, gitDir: fresh, track: 'A-1', branch: 'queue/A-1' }, { cfg: hookCfg('worktree.created'), root, folder, run: ok.run }).waiting).toBeNull();
+    expect(LC.worktreeStopToWaiting(null)).toEqual([]);
   });
 });
 

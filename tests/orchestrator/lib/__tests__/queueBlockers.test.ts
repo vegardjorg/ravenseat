@@ -262,3 +262,64 @@ describe('queue.mjs block, unblock, blockers and merge (against a temporary repo
     expect(run('blockers', '--days', '0').code).not.toBe(0);
   });
 });
+
+// HOOKS-2: the before.merge step (lib/lifecycle.js beforeMergeStep) with a real git repo and a real hook script run by
+// the real runner. Its { block } answer stops the step with the USER HOOK line afterMerge turns into the user-hook
+// blocker, and the base branch does not move. merge-track.mjs calls the step the same way (the WIRE line before
+// checkBaselinesAtMerge and git merge), so a stop there exits 4 before git touches anything. The pure cases are in
+// userHooksSync.test.ts.
+const USER_HOOK = `let input = '';
+process.stdin.on('data', (c) => (input += c));
+process.stdin.on('end', () => {
+  const { task } = JSON.parse(input);
+  if (task.files.some((f) => f.startsWith('db/')))
+    return console.log(JSON.stringify({ block: 'a db change needs a ticket id; files: ' + task.files.join(',') }));
+  console.log(JSON.stringify({ note: 'ok' }));
+});
+`;
+
+describe('user-hook blocker: before.merge with a real repo and hook (HOOKS-2)', () => {
+  it('a blocking hook stops the step and the base branch does not move', () => {
+    const LC = require('../../../../plugin/scripts/orchestrator/lib/lifecycle.js');
+    const gitEnv: Record<string, string | undefined> = { ...process.env };
+    for (const k of Object.keys(gitEnv)) if (k.startsWith('GIT_')) delete gitEnv[k];
+    const g = (cwd: string, ...args: string[]) => execFileSync('git', [...ID, '-c', 'commit.gpgsign=false', ...args], { cwd, encoding: 'utf8', windowsHide: true, env: gitEnv }).trim();
+    const repo = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'rs-hooks-e2e-')));
+    temporary.push(repo);
+    g(repo, 'init', '-q', '-b', 'main');
+    fs.mkdirSync(path.join(repo, '.ravenseat', 'hooks'), { recursive: true });
+    fs.writeFileSync(path.join(repo, '.ravenseat', 'hooks', 'rules.cjs'), USER_HOOK);
+    fs.writeFileSync(path.join(repo, 'a.txt'), 'a\n');
+    g(repo, 'add', '-A');
+    g(repo, 'commit', '-q', '-m', 'base');
+    g(repo, 'switch', '-q', '-c', 'queue/A-1');
+    fs.mkdirSync(path.join(repo, 'db'));
+    fs.writeFileSync(path.join(repo, 'db', 'm1.sql'), 'select 1;\n');
+    g(repo, 'add', '-A');
+    g(repo, 'commit', '-q', '-m', 'track');
+    const tip = g(repo, 'rev-parse', 'HEAD');
+    g(repo, 'switch', '-q', 'main');
+    const mainBefore = g(repo, 'rev-parse', 'main');
+
+    const folder = path.join(repo, '.queue');
+    const err: string[] = [];
+    const r = LC.beforeMergeStep(
+      { branch: 'queue/A-1', tip, prefix: 'queue/' },
+      {
+        cfg: { baseBranch: 'main', hooks: { 'before.merge': [{ cmd: [process.execPath, '.ravenseat/hooks/rules.cjs'], timeoutSec: 60 }] } },
+        root: repo,
+        folder,
+        gitCwd: repo,
+        log: () => {},
+        error: (l: string) => err.push(l),
+      },
+    );
+    expect(r.stop).toBe(`blocked by your hook ${path.basename(process.execPath)} .ravenseat/hooks/rules.cjs: "a db change needs a ticket id; files: db/m1.sql"`);
+    expect(err.join('\n')).toContain('USER HOOK: blocked by your hook');
+    expect(LC.mergeHookStop({ ok: false, step: 'merge', code: 4, out: err.join('\n'), branch: 'queue/A-1' })?.note).toBe(r.stop);
+    expect(g(repo, 'rev-parse', 'main')).toBe(mainBefore);
+    expect(spawnSync('git', ['merge-base', '--is-ancestor', tip, 'main'], { cwd: repo, windowsHide: true, env: gitEnv }).status).toBe(1);
+    // one hooks.log row for the run
+    expect(fs.readFileSync(path.join(folder, 'hooks.log'), 'utf8').trim().split('\n')).toHaveLength(1);
+  }, 60_000);
+});

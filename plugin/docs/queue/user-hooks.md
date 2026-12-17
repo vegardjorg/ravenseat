@@ -56,8 +56,8 @@ The three waited-for events:
   with `"required": true` it stops the merge with `your hook <cmd> did not answer`.
 - `worktree.created` runs with the new worktree as its working folder (codegen, a local test database). The script is
   still the checked file in your project root, never a copy in the worktree. It runs once per worktree. A failure with
-  `required` false is one WARNING part of the start line; a `block`, or a failure with `required` true, refuses the start
-  with the reason.
+  `required` false is one WARNING part of the start line; a `block`, or a failure with `required` true, refuses the start,
+  and the task goes back to waiting with the blocker `user-hook` and the hook's reason.
 - `task.added` gets the new task. A `note` is stored quoted on the task (`hook_notes`) and printed by `ravenseat add`, for
   you only: it never goes into a mission or an agent's prompt. A `block` or any other key is ignored with one line; the
   task is never changed, and the add never fails on a hook.

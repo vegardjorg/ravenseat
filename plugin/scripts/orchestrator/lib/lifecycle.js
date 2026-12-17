@@ -137,8 +137,12 @@ const HOOK_STOP_MARK = 'USER HOOK:';
 /** The marker in a worktree's own git dir: worktree.created ran there (it runs once per worktree). */
 const CREATED_MARK = 'ravenseat-worktree-created';
 
-/** The hook as the owner set it, for lines: the cmd joined with spaces. */
-const shownCmd = (entry) => (Array.isArray(entry?.cmd) ? entry.cmd.join(' ') : String(entry?.name ?? '?'));
+/**
+ * The hook as the owner set it, for lines: the cmd joined with spaces, an absolute interpreter by its file name only, so
+ * the reason still fits in a blocker note (200 characters) after a long path such as C:\...\node.exe.
+ */
+const shownCmd = (entry) =>
+  Array.isArray(entry?.cmd) ? entry.cmd.map((x, i) => (i === 0 && path.isAbsolute(x) ? path.basename(x) : x)).join(' ') : String(entry?.name ?? '?');
 
 /** Why a run gave no answer, in a few words, or null when it answered. */
 function failWhy(r) {
@@ -266,7 +270,7 @@ function beforeMergeStep({ branch, tip, prefix = 'queue/' }, deps = {}) {
     const { folder } = env({ ...deps, cfg: pre });
     const id = typeof branch === 'string' && branch.startsWith(prefix) ? branch.slice(prefix.length) : null;
     const facts = taskFacts(folder, { id, branch });
-    const task = { ...facts, branch: branch ?? facts.branch, files: deps.files ?? changedFiles(tip) };
+    const task = { ...facts, branch: branch ?? facts.branch, files: deps.files ?? changedFiles(tip, deps.gitCwd ?? process.cwd()) };
     const r = runSync('before.merge', { task }, { ...deps, cfg: pre });
     const log = deps.log ?? console.log;
     const error = deps.error ?? console.error;
@@ -305,10 +309,12 @@ function mergeHookStop({ ok, step, code, out = '', excerpt = [], branch = '' } =
  * worktree.created, in prepare-track.mjs after links, copies and the branch, before the track agent starts: the hooks
  * run with cwd the new worktree, once per worktree (a marker in its own git dir, written when no hook stopped).
  * @param {{ worktree: string, gitDir: string, track: string, branch: string }} w
- * @returns {{ ran: number, stop: string|null, warnings: string[] }} warnings: one short part of the READY line each
+ * @returns {{ ran: number, stop: string|null, warnings: string[], waiting: { id: string, code: string, note: string }|null }}
+ *   warnings: one short part of the READY line each; waiting: on a stop, what puts the task back to waiting with the
+ *   reason (worktreeStopToWaiting)
  */
 function worktreeCreated({ worktree, gitDir, track, branch }, deps = {}) {
-  const none = { ran: 0, stop: null, warnings: [] };
+  const none = { ran: 0, stop: null, warnings: [], waiting: null };
   try {
     const pre = deps.cfg ?? require('./queueConfig.js').config();
     if (!hooksFor(pre, ['worktree.created'])) return none;
@@ -323,10 +329,41 @@ function worktreeCreated({ worktree, gitDir, track, branch }, deps = {}) {
       } catch {
         // error-ignored: at worst the hook runs again on the next start
       }
-    return { ran: r.ran, stop: r.stop, warnings: r.warnings };
+    const waiting = r.stop ? { id: task.id || String(track ?? ''), code: 'user-hook', note: r.stop.slice(0, 200) } : null;
+    return { ran: r.ran, stop: r.stop, warnings: r.warnings, waiting };
   } catch {
     return none;
   }
+}
+
+/**
+ * A worktree.created stop: the task goes back to waiting with the hook's reason as an open user-hook block, through the
+ * queue's own commands (`set <id> waiting`, then `block <id> user-hook --note <reason>`), so the queue's lock, write
+ * and attempt rules apply. Never throws.
+ * @param {{ id: string, code: string, note: string }|null} waiting worktreeCreated's `waiting`
+ * @param {{ run?: (args: string[]) => { status: number|null, stdout?: string, stderr?: string } }} [deps] run: one queue
+ *   command (tests swap it); default node queue.mjs <args>, hidden
+ * @returns {string[]} short parts for the DENIES line
+ */
+function worktreeStopToWaiting(waiting, deps = {}) {
+  if (!waiting || typeof waiting.id !== 'string' || !waiting.id) return [];
+  const run =
+    deps.run ??
+    ((args) =>
+      require('node:child_process').spawnSync(process.execPath, [path.join(__dirname, '..', 'queue.mjs'), ...args], { encoding: 'utf8', windowsHide: true, timeout: 60_000 }));
+  const out = [];
+  for (const [what, args] of [
+    ['set waiting', ['set', waiting.id, 'waiting']],
+    ['block user-hook', ['block', waiting.id, waiting.code || 'user-hook', '--note', waiting.note || 'a worktree.created hook stopped the start']],
+  ]) {
+    try {
+      const r = run(args);
+      if (r?.status !== 0) out.push(`could not ${what} for ${waiting.id} (exit ${r?.status ?? '?'})`);
+    } catch {
+      out.push(`could not ${what} for ${waiting.id}`);
+    }
+  }
+  return out.length ? out : [`${waiting.id} is waiting again with blocker user-hook`];
 }
 
 /**
@@ -380,5 +417,6 @@ module.exports = {
   beforeMergeStep,
   mergeHookStop,
   worktreeCreated,
+  worktreeStopToWaiting,
   taskAdded,
 };
