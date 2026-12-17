@@ -127,6 +127,21 @@ function readTail(file) {
  * @returns {{ reason: string, rule: string } | null}
  */
 export function ownerFirstDeny(p) {
+  const d = ownerFirstDecision(p);
+  // FIXUSER-1 (FR-118): the refused call never runs, so the push guard's decision after this one (same process) must not
+  // spend the owner line for it (lib/approvalAsk.js holdOwnerSpend); the retry after the answer passes on the same line.
+  if (d && p?.transcript) {
+    try {
+      require('./lib/approvalAsk.js').holdOwnerSpend(p.transcript);
+    } catch {
+      // error-ignored: without the hold the line is spent as before; the refusal stands
+    }
+  }
+  return d;
+}
+
+/** ownerFirstDeny's decision itself (see there). */
+function ownerFirstDecision(p) {
   if (!p || !p.tool || !p.agent || p.agent.id || p.agent.type) return null; // a subagent: the owner talks to the main session
   const popup = p.tool.name === 'AskUserQuestion';
   if (!popup && process.env.RAVENSEAT_OWNER_FIRST === 'off') return null;

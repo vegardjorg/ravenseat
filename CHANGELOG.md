@@ -28,6 +28,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - The track start map now reads long missions stored as files, checks every moved reference, shows tests for scripts and default-only modules, and finds multi-line export lists and `.js` imports of TypeScript files.
 - Track agents may run `ravenseat test <id> <files>` as their instructions say, and `draft-result` keeps the threat model, self-review and red-first sections in track-result.md
 - Receive no longer warns CLAUDE SETUP CHANGED when the Claude app syncs its own skills into ~/.claude/skills/synced/; your own skills are still watched.
+- An owner call held back by OWNER FIRST no longer uses up the owner's chat line, so the retry passes without a repeat ask; `plan prioritize-many --set-by owner` passes on the owner's line like the other plan calls.
 
 ### Hardened
 - Add and edit refuse a dependency on a parked task (or a chain to one) unless --reason says why, the fill diagnosis names such waits as blockers, and park lists the tasks that now wait on it.

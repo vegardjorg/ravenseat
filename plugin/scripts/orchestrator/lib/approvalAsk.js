@@ -678,6 +678,7 @@ function callIds(call) {
     const ids = new Set();
     const words = [];
     let unreadable = false;
+    let sawPositional = false;
     for (let i = 0; i < args.length; i += 1) {
       const a = args[i];
       let flag = null;
@@ -697,6 +698,14 @@ function callIds(call) {
         unreadable = true;
         continue;
       }
+      // FIXUSER-1: plan's subcommand (the first positional word, lower case letters only: prioritize-many) is the
+      // command's own word, never an id (plan ids are PL-3, P-1); the line names it as a word.
+      if (!flag && name === 'plan' && !sawPositional && /^[a-z]+(?:-[a-z]+)+$/.test(val)) {
+        sawPositional = true;
+        words.push(val);
+        continue;
+      }
+      if (!flag) sawPositional = true;
       if (flag === '--json') {
         const found = name === 'add' ? jsonIds(val) : [];
         if (found == null) unreadable = true;
@@ -851,7 +860,9 @@ const STALE_WHY = {
   none: 'no newest owner chat line could be read (a newer owner message may still wait in the input queue)',
   stale: "its --owner-said is not the owner's newest chat line",
   unnamed: "the owner's newest chat line does not name what this call acts on",
-  spent: 'the owner line was already used for this same call',
+  spent:
+    'the owner line was already used for this same call (if it never ran, ask the owner in chat for a new chat line ' +
+    'naming it: a new owner message gives one new pass)',
 };
 
 /**
@@ -1896,6 +1907,36 @@ function spendOwnerLine(folder, key) {
   }
 }
 
+/** FIXUSER-1: true when owner message `key` has no spent record yet in the data folder (a check only, nothing written). */
+function ownerLineUnspent(folder, key) {
+  if (typeof folder !== 'string' || !folder || typeof key !== 'string' || !key) return false;
+  try {
+    const p = require('node:path');
+    return !require('node:fs').existsSync(p.join(folder, SPENT_DIR, hashOf(key).slice(0, 40)));
+  } catch {
+    return false; // error-ignored: unknown counts as spent, no pass
+  }
+}
+
+/**
+ * FIXUSER-1 (FR-118): the transcripts whose current tool call another check of this hook process has already refused
+ * (hook-owner-first.mjs ownerFirstDeny runs before the push guard's decision, hook-push-guard.mjs foldedDenies). That
+ * call never runs, so its owner line is only checked, never spent: the retry after the owner's answer passes. Process
+ * memory only (one hook process per tool call); a hold can only keep a record from being written, never pass a call
+ * the refusal does not already deny.
+ */
+const HELD_SPENDS = new Set();
+
+/** FIXUSER-1: the current tool call of this transcript was refused by another check; its owner line stays unspent. */
+function holdOwnerSpend(transcript) {
+  if (typeof transcript === 'string' && transcript) HELD_SPENDS.add(transcript);
+}
+
+/** FIXUSER-1: ends holdOwnerSpend for this transcript. */
+function releaseOwnerSpend(transcript) {
+  HELD_SPENDS.delete(transcript);
+}
+
 /** r2: the push guard's ownerLine and ownerSpend options for overrideFinding (folderOf read only when a pass is due). */
 function ownerAnswerOptions(transcript, folderOf) {
   return {
@@ -1907,6 +1948,8 @@ function ownerAnswerOptions(transcript, folderOf) {
       } catch {
         folder = null; // error-ignored: no record, so no pass
       }
+      // FIXUSER-1: a refused call is judged as if it ran, but writes no record (the refusal stands in the hook).
+      if (HELD_SPENDS.has(transcript)) return ownerLineUnspent(folder, key);
       return spendOwnerLine(folder, key);
     },
   };
@@ -2511,6 +2554,8 @@ module.exports = {
   SPENT_DIR,
   spendOwnerLine,
   ownerAnswerOptions,
+  holdOwnerSpend,
+  releaseOwnerSpend,
   ownerRecordWriteFinding,
   ownerRecordShellFinding,
   ASK_MODES,

@@ -2230,3 +2230,106 @@ describe('OWNER-LINE-3: a stale or spent owner line gives a deny with text, neve
     expect(AA.ownerAnswerOf([owner('ja, T-1', 'u-1'), enq(), fresh].join('\n'), { now: t + QUEUED_MAX_MS + 1 })).toBeNull();
   });
 });
+
+// FIXUSER-1 (FR-118): a call another check of the same hook process refused (OWNER FIRST) never ran, so its owner line
+// is not spent: the retry passes once. And a plan subcommand word is no id the owner line has to name.
+describe('FIXUSER-1: the owner line is spent only by a call that is let through', () => {
+  const R = 'raven' + 'seat';
+  const row = (o: object) => JSON.stringify(o);
+  const owner = (text: string, uuid: string) => row({ type: 'user', uuid, origin: { kind: 'human' }, message: { role: 'user', content: text } });
+  const withDir = (fn: (dir: string) => void) => {
+    const dir = mkdtempSync(join(tmpdir(), 'fixuser-1-'));
+    try {
+      fn(dir);
+    } finally {
+      AA.releaseOwnerSpend(join(dir, 'session.jsonl'));
+      rmSync(dir, { recursive: true, force: true });
+    }
+  };
+  const wired = (dir: string) => ({
+    ask: false,
+    queueWork: true,
+    boardPort: 2000,
+    ...AA.ownerAnswerOptions(join(dir, 'session.jsonl'), () => join(dir, 'data')),
+  });
+  const spentFiles = (dir: string) => {
+    try {
+      return readdirSync(join(dir, 'data', 'owner-said-spent')).length;
+    } catch {
+      return 0;
+    }
+  };
+
+  it('a call held by OWNER FIRST spends nothing; the retry passes once, then the same call is spent', () => {
+    withDir((dir) => {
+      const transcript = join(dir, 'session.jsonl');
+      const L = 'Approve ARCHIVE-GATE-1 and REENTRY-WIRE-TEST-1';
+      writeFileSync(transcript, `${owner(L, 'u-1')}\n`);
+      const call = `${R} approve ARCHIVE-GATE-1 --by owner --owner-said "${L}"`;
+      // OWNER FIRST refused this tool call before the push guard's decision: the guard only checks the line.
+      AA.holdOwnerSpend(transcript);
+      expect(AA.overrideFinding(call, wired(dir))).toBeNull();
+      expect(spentFiles(dir)).toBe(0);
+      AA.releaseOwnerSpend(transcript);
+      // The retry (the call runs now) passes and spends; a third run of the same call is spent.
+      expect(AA.overrideFinding(call, wired(dir))).toBeNull();
+      expect(spentFiles(dir)).toBe(1);
+      expect(AA.overrideFinding(call, wired(dir))?.decision).toBe('deny');
+    });
+  });
+
+  it('a held call whose line is already spent still says spent, and the hold is per transcript', () => {
+    withDir((dir) => {
+      const transcript = join(dir, 'session.jsonl');
+      const L = 'ja, approve T-1';
+      writeFileSync(transcript, `${owner(L, 'u-1')}\n`);
+      const call = `${R} approve T-1 --by owner --owner-said "${L}"`;
+      expect(AA.overrideFinding(call, wired(dir))).toBeNull();
+      AA.holdOwnerSpend(transcript);
+      expect(AA.overrideFinding(call, wired(dir))?.decision).toBe('deny');
+      AA.releaseOwnerSpend(transcript);
+      // A hold on another transcript changes nothing here.
+      AA.holdOwnerSpend(join(dir, 'other.jsonl'));
+      writeFileSync(transcript, `${owner(L, 'u-1')}\n${owner(L, 'u-2')}\n`);
+      expect(AA.overrideFinding(call, wired(dir))).toBeNull();
+      expect(spentFiles(dir)).toBe(2);
+      AA.releaseOwnerSpend(join(dir, 'other.jsonl'));
+    });
+  });
+
+  it('the spent refusal names the way out: a new owner line in chat', () => {
+    withDir((dir) => {
+      const transcript = join(dir, 'session.jsonl');
+      const L = 'ja, approve T-1';
+      writeFileSync(transcript, `${owner(L, 'u-1')}\n`);
+      const call = `${R} approve T-1 --by owner --owner-said "${L}"`;
+      expect(AA.overrideFinding(call, wired(dir))).toBeNull();
+      const f = AA.overrideFinding(call, wired(dir));
+      expect(f?.rule).toBe('owner-line-stale');
+      expect(f?.reason).toMatch(/already used for this same call/);
+      expect(f?.reason).toMatch(/never ran.*new chat line/);
+    });
+  });
+
+  it.each([
+    [`${R} plan prioritize-many --file p.json --set-by owner`, 'ja, kjør plan prioritize-many fra fila'],
+    [`${R} plan prioritize-many --file p.json --set-by owner`, 'ja, oppdater planen: plan'],
+    [`${R} plan accept PL-3 --set-by owner`, 'ja, accept PL-3'],
+  ])('plan --set-by owner passes on the owner line like decide and resolve: %s', (base, L) => {
+    withDir((dir) => {
+      writeFileSync(join(dir, 'session.jsonl'), `${owner(L, 'u-1')}\n`);
+      expect(AA.overrideFinding(base, wired(dir))?.decision).toBe('ask');
+      expect(AA.ownerSaidMissing(base, { ask: false, queueWork: true })).toMatch(/--set-by owner and no readable --owner-said/);
+      expect(AA.overrideFinding(`${base} --owner-said "${L}"`, wired(dir))).toBeNull();
+    });
+  });
+
+  it('a plan id in the subcommand place is still an id the line must name', () => {
+    withDir((dir) => {
+      const L = 'ja, plan';
+      writeFileSync(join(dir, 'session.jsonl'), `${owner(L, 'u-1')}\n`);
+      expect(AA.overrideFinding(`${R} plan accept PL-3 --set-by owner --owner-said "${L}"`, wired(dir))?.decision).toBe('deny');
+      expect(AA.overrideFinding(`${R} plan prioritize P-1 now --reason x --set-by owner --owner-said "${L}"`, wired(dir))?.decision).toBe('deny');
+    });
+  });
+});
