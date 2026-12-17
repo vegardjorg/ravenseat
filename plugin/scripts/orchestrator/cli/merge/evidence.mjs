@@ -394,7 +394,7 @@ const trackGatesMemo = new Map();
 
 /** The config a plan reads, as one string for a memo key: the gate lists, the protected paths, the receive checks, the base. */
 function planConfigKey() {
-  return JSON.stringify([CONFIG.gates ?? null, CONFIG.protectedPaths ?? null, CONFIG.receiveChecks ?? null, BASE ?? null]);
+  return JSON.stringify([CONFIG.gates ?? null, CONFIG.protectedPaths ?? null, CONFIG.migrations ?? null, CONFIG.receiveChecks ?? null, BASE ?? null]);
 }
 
 /**
