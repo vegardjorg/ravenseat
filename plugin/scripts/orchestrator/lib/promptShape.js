@@ -24,7 +24,8 @@ function withoutSingleQuoted(c) {
   for (let i = 0; i < c.length; i++) {
     const ch = c[i];
     if (ch === '\\' && i + 1 < c.length) {
-      out += ch + c[i + 1];
+      // AUD-B3-6 (B20): an escaped $ ` < > | & ; is a literal sign, never substitution or a redirect (`\$(foo)`, `\>`).
+      out += ch + (/[$`<>|&;]/.test(c[i + 1]) ? 'q' : c[i + 1]);
       i++;
       continue;
     }
@@ -59,6 +60,12 @@ function withoutQuoted(u) {
 /** Redirect targets that write no file: the null devices, the terminal and the standard streams. */
 const NO_FILE = /^(\/dev\/(null|stdout|stderr|tty)|\$null|nul)$/i;
 
+/**
+ * AUD-B3-6 (B20): a redirect target that opens no dialog: a null device or stream, or a file in the session's
+ * scratchpad (a path with a `scratchpad` folder in it and no `..`), which Claude Code writes without asking.
+ */
+const noDialogTarget = (t) => NO_FILE.test(t) || (/(?:^|[\\/])scratchpad[\\/]/i.test(t) && !/(?:^|[\\/])\.\.(?:[\\/]|$)/.test(t));
+
 // DIALOG-SHAPE-2: the place a command starts (line start, after ; & | ( or a newline), so a word inside an argument is
 // not read as the command.
 const AT_START = String.raw`(?:^|[;&|(\n])\s*(?:sudo\s+)?`;
@@ -75,12 +82,12 @@ function writesByRedirect(u) {
   let m;
   while ((m = re.exec(t))) {
     const target = m[2];
-    if (target && !NO_FILE.test(target)) return true;
+    if (target && !noDialogTarget(target)) return true;
   }
   const tee = /(?:^|[|;&\n])\s*tee\b((?:\s+-\S+)*)((?:\s+[^\s;&|<>]+)*)/g;
   while ((m = tee.exec(t))) {
     const files = m[2].trim().split(/\s+/).filter(Boolean);
-    if (files.some((f) => !NO_FILE.test(f))) return true;
+    if (files.some((f) => !noDialogTarget(f))) return true;
   }
   return false;
 }
@@ -97,7 +104,8 @@ const SHAPES = [
   },
   {
     kind: 'heredoc',
-    test: (c, u) => /<<-?\s*['"]?[A-Za-z_]/.test(u),
+    // AUD-B3-6 (B20): `<<` inside double quotes is text (`node -e "1 << n"`); a quoted delimiter (<<"EOF") still counts.
+    test: (c, u) => /<<-?\s*['"]?[A-Za-z_]/.test(withoutQuoted(u)),
     fix: 'write the text with the Write tool (a file in the scratchpad), then pass the file path to the command (git commit -F <file>)',
   },
   {
@@ -125,7 +133,8 @@ const SHAPES = [
   {
     // 14.12: a hand `git worktree remove` asked for approval in auto mode and stopped the queue for 3 h 10 min.
     kind: 'hand worktree removal',
-    test: (c, u) => /\bgit\b(\s+-C\s+\S+)?\s+worktree\s+remove\b/.test(u),
+    // AUD-B3-6 (B20): quoted text (`grep "git worktree remove"`) is no removal.
+    test: (c, u) => /\bgit\b(\s+-C\s+\S+)?\s+worktree\s+remove\b/.test(withoutQuoted(u)),
     fix: 'do not remove worktrees by hand: the after-merge sweep and `ravenseat tidy` (or `ravenseat tidy --worktree <path> --execute`) remove them safely',
   },
   {

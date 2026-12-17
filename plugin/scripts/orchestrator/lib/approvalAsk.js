@@ -3416,6 +3416,39 @@ function targetReach(target, kind, { places, cwd, platform }) {
   return null;
 }
 
+/** AUD-B3-6 (B18): sc.exe's verbs that read or start and stop a service (the PowerShell alias sc is Set-Content). */
+const SC_VERB = /^(?:query|queryex|qc|qdescription|qfailure|qfailureflag|qsidtype|qprivs|qtriggerinfo|qpreferrednode|qmanagedaccount|qprotection|quserservice|start|stop|pause|continue|interrogate|getdisplayname|getkeyname|enumdepend|sdshow|showsid)$/i;
+
+/**
+ * AUD-B3-6 (B18): does this tar only list (-t or --list, as a bundled first word too: `tzf`)? Only the short options
+ * t v f z j J a C and a few long ones are allowed with it; any other (a mode that writes, an option that runs a program
+ * or writes a file) keeps it a write.
+ */
+function tarLists(args) {
+  const words = args.map((a) => a.text);
+  const long = words.filter((t) => t.startsWith('--'));
+  if (long.some((t) => !/^--(?:list|file|gzip|gunzip|bzip2|xz|zstd|verbose|wildcards|directory|exclude|null|force-local|ignore-case)(?:=|$)/i.test(t))) return false;
+  const letters = words.filter((t, k) => /^-[A-Za-z]/.test(t) || (k === 0 && /^[A-Za-z]+$/.test(t))).join('').replace(/-/g, '');
+  return (long.some((t) => /^--list$/i.test(t)) || letters.includes('t')) && /^[tvfzjJaC]*$/.test(letters);
+}
+
+/**
+ * AUD-B3-6 (B18): a target that starts with the temp folder variable ($TMP, ${TEMP}, PowerShell $env:TMP) and holds no
+ * other run-time part, read as the temp folder (`tmp`) plus the rest; null when the line sets that variable itself or
+ * the word is anything else (it stays unread; $TMPDIR too, which HF2-OWNER B3a pins as a variable that asks).
+ */
+function tempWord(word, { tmp, line }) {
+  if (!word.unread || !tmp) return null;
+  const m = /^\$(?:\{(TMP|TEMP)\}|(TMP|TEMP)(?![\w}]))(.*)$/.exec(word.text) ?? /^\$env:(TMP|TEMP)()(?!\w)(.*)$/i.exec(word.text);
+  if (!m) return null;
+  const name = m[1] || m[2];
+  const rest = m[3];
+  if (rest && !/^[/\\]/.test(rest)) return null;
+  if (/[$`%]/.test(rest)) return null;
+  if (new RegExp(`(?:^|[^\\w])${name}\\s*=`, 'i').test(String(line ?? ''))) return null;
+  return { text: `${tmp}${rest}`, unread: false };
+}
+
 /** PERM-12B r4: the targets a simple command writes, each `{ word, kind }`, or `{ fed: true }` for xargs. */
 function writeTargets(cmd) {
   const words = cmd.words.slice();
@@ -3437,6 +3470,8 @@ function writeTargets(cmd) {
   const name = words[0].text.replace(/\\/g, '/').split('/').pop().toLowerCase().replace(/\.(?:exe|cmd|bat|com)$/, '');
   const args = words.slice(1);
   let kind = SHELL_REMOVE.has(name) ? 'remove' : SHELL_WRITE.has(name) ? 'write' : null;
+  // AUD-B3-6 (B18): a tar that only lists and sc.exe's service verbs (sc query) write no file.
+  if ((name === 'tar' && tarLists(args)) || (name === 'sc' && SC_VERB.test(args[0]?.text ?? ''))) kind = null;
   let paths = args;
   if (name === 'git') {
     let j = 0;
@@ -3616,7 +3651,8 @@ function shellWriteReach(text, ctx, depth = 0) {
       if (t.fed) return 'from the shell to targets that come from stdin (xargs), which the guard cannot read';
       // HF2-OWNER (B3a): a brace list and an 8.3 short name are read as the paths they can stand for (targetForms), so
       // only a form that can reach a record asks; a variable, a substitution or a leading ~N still asks wherever it is.
-      const forms = targetForms(t.word);
+      // AUD-B3-6 (B18): "$TMP/x" is the temp folder, which the guard knows (tempWord).
+      const forms = targetForms(tempWord(t.word, here) ?? t.word);
       if (!forms) {
         return 'from the shell to a target only known when it runs (a variable, a substitution, a brace list or a ~N short name), which the guard cannot read';
       }
@@ -3637,7 +3673,7 @@ function shellWriteReach(text, ctx, depth = 0) {
  * (shellWriteReach), then a wide text match (a mark named by a redirect, or with a writing command). Limit: a path
  * built at run time is not seen (plugin/docs/redteam.md RT-41).
  */
-function ownerRecordShellFinding(command, { transcript = null, folderOf = null, cwd = null, platform = process.platform } = {}) {
+function ownerRecordShellFinding(command, { transcript = null, folderOf = null, cwd = null, platform = process.platform, tmp = undefined } = {}) {
   const text = String(command ?? '');
   if (!text) return null;
   const path = require('node:path');
@@ -3648,7 +3684,14 @@ function ownerRecordShellFinding(command, { transcript = null, folderOf = null, 
   if (spent) places.push(['s', shellPathForm(spent, platform)]);
   let structural;
   try {
-    structural = shellWriteReach(text, { places, cwd: typeof cwd === 'string' && cwd ? shellPathForm(cwd, platform) : null, platform });
+    const temp = tmp === undefined ? require('node:os').tmpdir() : tmp;
+    structural = shellWriteReach(text, {
+      places,
+      cwd: typeof cwd === 'string' && cwd ? shellPathForm(cwd, platform) : null,
+      platform,
+      tmp: typeof temp === 'string' && temp ? temp : null,
+      line: text,
+    });
   } catch {
     structural = 'from the shell in a form the guard could not read'; // error-ignored: unreadable, so it asks (fail closed)
   }

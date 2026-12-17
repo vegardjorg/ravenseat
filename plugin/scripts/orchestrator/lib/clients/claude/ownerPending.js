@@ -133,9 +133,26 @@ function ownerPending(jsonlText, { now = Date.now() } = {}) {
 // The queue steps the guard holds back: they start or move work, so they wait until the owner has been answered.
 // Reads (show, info, pulse, changelog), owner records (resolve, undo) and gates are not steps.
 // ravenseat.mjs: the vendored install (`node scripts/orchestrator/ravenseat.mjs fill`).
-const STEP = /\b(?:ravenseat(?:\.mjs)?|queue\.mjs)["']?\s+(fill|start|merge|receive|resume|approve|triage|batch\s+pack|wait)\b/;
+// AUD-B3-6 (B19): the name must be the command run (at the line start or after ; & | ( or a newline, after variable
+// assignments, sudo, npx or node and its flags, as a bare word or a path), and quoted text is read as text first
+// (unquoted), so `git commit -m "fix ravenseat merge bug"` and `grep "ravenseat start"` are no steps. A quoted span that
+// is the program path (it ends in the name) or the script of sh -c / pwsh -Command stays.
+const STEP = /(?:^|[;&|(\n])\s*(?:[A-Za-z_]\w*=\S*\s+)*(?:sudo\s+)?(?:npx\s+|node(?:\.exe)?(?:\s+-\S+)*\s+)?(?:["']?[^\s"';&|()]*[\\/])?(?:ravenseat(?:\.mjs|\.cmd)?|queue\.mjs)["']?\s+(fill|start|merge|receive|resume|approve|triage|batch\s+pack|wait)\b/;
+const PROGRAM_END = /(?:^|[\\/])(?:ravenseat(?:\.mjs|\.cmd)?|queue\.mjs)$/;
+function unquotedText(command) {
+  return command.replace(/"(?:[^"\\]|\\.)*"|'[^']*'/g, (span) => {
+    const inner = span.slice(1, -1);
+    return PROGRAM_END.test(inner) ? `"${inner.replace(/\s/g, '_')}"` : 'q';
+  });
+}
 function isQueueStep(command) {
-  const m = STEP.exec(String(command || ''));
+  const text = String(command || '');
+  let m = STEP.exec(unquotedText(text));
+  // sh -c, pwsh -Command or cmd /c "<script>": the quoted script is a command line of its own.
+  for (const s of m ? [] : text.matchAll(/(?:^|\s)(?:-c|-Command|\/c)\s+("(?:[^"\\]|\\.)*"|'[^']*')/gi)) {
+    m = STEP.exec(unquotedText(s[1].slice(1, -1)));
+    if (m) break;
+  }
   return m ? m[1].replace(/\s+/g, ' ') : null;
 }
 

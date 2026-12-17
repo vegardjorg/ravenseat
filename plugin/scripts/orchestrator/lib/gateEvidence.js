@@ -1953,9 +1953,11 @@ function pushProof({ folder, sha, cfg, git = null, gh = null }) {
  * The push guard's reason to deny a queue agent's shell command that could forge evidence, or null: it names the store
  * file, or it passes `--evidence` or `--cwd` to the gate runner (`ravenseat gates`, `gates.mjs`). A track runs its own gates
  * without either flag; only the orchestrator's side records evidence.
+ * AUD-B3-6 (B17): the checks read the command without its text (withoutTextArgs): a search (`grep "gate-evidence"`) and
+ * a message (`git commit -m "fix owner-log"`) name no file they write.
  */
 function tamperReason(command) {
-  const c = String(command ?? '');
+  const c = withoutTextArgs(String(command ?? ''));
   // Read the names as the shell does (review 2026-11-11, S3): lower case (Windows and macOS file names), without quotes
   // and PowerShell backticks (`gate-"evidence".json` is the same word), and with each backslash both dropped (a Bash
   // escape, `gate\-evidence`) and read as a path separator (`scripts\.queue\queue.json`).
@@ -1981,7 +1983,8 @@ function tamperReason(command) {
   if (names('prepush-evidence')) return 'the pre-push record (prepush-evidence.json) is written only by ravenseat prepush; a queue agent may not touch it';
   // The gate runner itself (gates.mjs, `ravenseat gates`, `queue.mjs gates`), not any command that mentions the word.
   const gateRun = /\bgates\.mjs\b/.test(c) || new RegExp(`\\b((?:${CLI_PATTERN})(?:\\.mjs|\\.cmd)?|queue\\.mjs)["']?\\s+gates\\b`).test(c);
-  if (gateRun && /(^|\s)--(evidence|cwd|in)\b/.test(c))
+  // The flags as the shell passes them: a quoted "--evidence" is the flag too.
+  if (gateRun && forms.some((f) => /(^|\s)--(evidence|cwd|in)\b/.test(f)))
     return (
       'a queue agent runs its gates without --evidence, --cwd and --in (the evidence comes from ravenseat receive and ravenseat merge, ' +
       'not from the track); run `ravenseat gates --precheck` in your own worktree'
@@ -1993,6 +1996,139 @@ function tamperReason(command) {
       "shell write (queue.config.json is the owner's). Reading it is fine"
     );
   return null;
+}
+
+/**
+ * AUD-B3-6 (B17, 71 state-file refusals in the time log): a simple command's words, or null when the command is a
+ * search that writes nothing. A search (grep, egrep, fgrep, rg, findstr, Select-String, git grep, git log) is left out
+ * unless it writes (a redirect to a file, rg --pre, git log --output, git grep -O). The value of a text flag becomes q:
+ * git commit, tag, merge and stash -m/--message, vitest and jest -t/--testNamePattern, and the queue CLI's text flags.
+ * A value that holds a redirect or starts with "-" stays (it may be a flag or a write).
+ */
+const SEARCH_WORDS = new Set(['grep', 'egrep', 'fgrep', 'rg', 'findstr', 'select-string', 'sls']);
+const CLI_TEXT_FLAG = /^--(?:detail|text|context|title|if-yes|if-no|recommendation|choice|reason)$/i;
+const unquotedPart = (w) => w.replace(/"(?:[^"\\]|\\.)*"|'[^']*'/g, '');
+const baseName = (w) => String(w ?? '').replace(/\\/g, '/').split('/').pop().toLowerCase().replace(/\.(?:exe|cmd|mjs)$/, '');
+
+/** Do these words write a file: a redirect to a file (not 2>&1 or a null device) or a search option that runs or writes? */
+function wordsWrite(words) {
+  const t = words.map(unquotedPart).join(' ');
+  if (/(?:^|\s)(?:--pre|--output|--open-files-in-pager)(?:=|\s|$)|(?:^|\s)-[A-Za-z]*O/.test(t)) return true;
+  const re = />>?(?!&)\s*(\S*)/g;
+  let m;
+  while ((m = re.exec(t))) if (!/^(?:\/dev\/null|nul|\$null)$/i.test(m[1])) return true;
+  return false;
+}
+
+function textArgsOf(words) {
+  let k = 0;
+  while (k < words.length && /^[A-Za-z_]\w*=/.test(words[k])) k++;
+  const cmd = baseName(words[k]);
+  let sub = null;
+  if (cmd === 'git') {
+    let j = k + 1;
+    while (j < words.length && words[j].startsWith('-')) j += /^-[Cc]$/.test(words[j]) ? 2 : 1;
+    sub = (words[j] ?? '').toLowerCase();
+  }
+  const search = SEARCH_WORDS.has(cmd) || (cmd === 'git' && (sub === 'grep' || sub === 'log'));
+  if (search) return wordsWrite(words) ? words : null;
+  const names = words.map(baseName);
+  const cli = new RegExp(`^(?:${CLI_PATTERN}|queue)$`);
+  const gitMessage = cmd === 'git' && /^(?:commit|tag|merge|stash)$/.test(sub);
+  const flag = gitMessage
+    ? /^(?:-[a-z]*m|--message)$/
+    : names.some((n) => n === 'vitest' || n === 'jest')
+      ? /^(?:-t|--testnamepattern)$/i
+      : names.some((n) => cli.test(n))
+        ? CLI_TEXT_FLAG
+        : null;
+  if (!flag) return words;
+  const safe = (v) => v !== undefined && !/[<>]/.test(unquotedPart(v)) && !v.replace(/["']/g, '').startsWith('-');
+  const out = [];
+  for (let j = 0; j < words.length; j++) {
+    const x = words[j];
+    const eq = x.indexOf('=');
+    if (x.startsWith('-') && eq > 0 && flag.test(x.slice(0, eq)) && safe(x.slice(eq + 1))) out.push(`${x.slice(0, eq)}=q`);
+    else if (gitMessage && /^-m[^=]/.test(x) && safe(x.slice(2))) out.push('-mq');
+    else {
+      out.push(x);
+      if (flag.test(x) && safe(words[j + 1])) {
+        out.push('q');
+        j++;
+      }
+    }
+  }
+  return out;
+}
+
+/**
+ * The command as simple commands (split at ; & | ( ) and newlines outside quotes), each [words], with a word's quotes
+ * kept; null on an unclosed quote. A > or < keeps a following & in its word (2>&1 is one word).
+ */
+function shellSegments(c) {
+  const segs = [];
+  let words = [];
+  let w = null;
+  let q = null;
+  const flush = () => {
+    if (w !== null) words.push(w);
+    w = null;
+  };
+  for (let i = 0; i < c.length; i++) {
+    const ch = c[i];
+    if (q) {
+      w += ch;
+      if (ch === '\\' && q === '"' && i + 1 < c.length) w += c[++i];
+      else if (ch === q) q = null;
+      continue;
+    }
+    if (ch === '\\' && i + 1 < c.length) {
+      w = (w ?? '') + ch + c[++i];
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      q = ch;
+      w = (w ?? '') + ch;
+      continue;
+    }
+    if (ch === '>' || ch === '<') {
+      w = (w ?? '') + ch;
+      if (c[i + 1] === '&') w += c[++i];
+      continue;
+    }
+    if (/[;&|()\n]/.test(ch)) {
+      flush();
+      segs.push(words);
+      words = [];
+      continue;
+    }
+    if (/\s/.test(ch)) {
+      flush();
+      continue;
+    }
+    w = (w ?? '') + ch;
+  }
+  if (q) return null;
+  flush();
+  segs.push(words);
+  return segs;
+}
+
+/**
+ * AUD-B3-6 (B17): the command without the text a name check must not read (textArgsOf), its simple commands joined by
+ * " ; ". Unchanged (fail closed) when it holds a substitution ($(, a backtick, <( or >(), an ANSI-C $'…' quote or an
+ * unclosed quote: their text can run or name anything.
+ */
+function withoutTextArgs(command) {
+  const c = String(command ?? '');
+  if (/\$\(|\$'|`|[<>]\(/.test(c)) return c;
+  const segs = shellSegments(c);
+  if (!segs) return c;
+  return segs
+    .map(textArgsOf)
+    .filter((w) => w && w.length)
+    .map((w) => w.join(' '))
+    .join(' ; ');
 }
 
 /** The command text in the forms tamperReason searches: lower case, no quotes or backticks, backslashes dropped or as "/". */

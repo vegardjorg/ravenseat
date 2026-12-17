@@ -94,6 +94,34 @@ describe('promptShape (DIALOG-1)', () => {
     });
   });
 
+  describe('AUD-B3-6 (B20): quoted and escaped text, and a write into the scratchpad', () => {
+    it.each([
+      'npm test >> C:/Users/u/AppData/Local/Temp/claude/s/1/scratchpad/T-1/run.log',
+      'npm test > /tmp/claude/scratchpad/T-1/run.log 2>&1',
+      'npm run lint 2> C:\\Users\\u\\AppData\\Local\\Temp\\claude\\s\\1\\scratchpad\\T-1\\lint.log',
+      'git diff | tee scratchpad/T-1/out.patch',
+      'git commit -m "handle \\$(foo)" -- a.js',
+      'git commit -m "a \\`b\\` c" -- a.js',
+      'echo a \\> b',
+      'node -e "console.log(1 << n)"',
+      'grep -n "git worktree remove" a.js',
+    ])('lets %j through', (command) => {
+      expect(shapeOf(command), command).toBeNull();
+    });
+    it.each([
+      ['npm test >> run.log', 'file write by redirect'],
+      ['npm test > C:/Users/u/scratchpad/../.claude/settings.json', 'file write by redirect'],
+      ['npm test > C:/Users/u/my-scratchpad.log', 'file write by redirect'],
+      ['git diff | tee scratchpad/x.patch other.patch', 'file write by redirect'],
+      ['echo \\\\$(date)', 'command substitution'],
+      ['git commit -m "fix $(cat m)" -- a.js', 'command substitution'],
+      ['cat <<"EOF" > f\nx\nEOF', 'heredoc'],
+      ['git -C "c:/p q" worktree remove x', 'hand worktree removal'],
+    ])('still denies %j', (command, kind) => {
+      expect(shapeOf(command)?.kind, command).toBe(kind);
+    });
+  });
+
   it('PowerShell reads only the shapes marked for it: a backtick or $( there is no dialog shape', () => {
     expect(shapeOf('echo "$(Get-Date)"', { shell: 'powershell' })).toBeNull();
     expect(shapeOf('Write-Output `n', { shell: 'powershell' })).toBeNull();
