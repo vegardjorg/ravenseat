@@ -137,8 +137,8 @@ names the file, so the owner can add it to the task.
 <!-- /when -->
 
 **Git:** `prepare-track` runs `git checkout -B <BRANCH> <base>`; HEAD must be <HEAD> or newer.
-- Commit only on your own branch with `git commit -- <files>` (new files: `git add` first). One plain command per
-  call: no `&&`, `;`, `cd`, `git -C` or pipe after git (other shapes are denied).
+- Commit only on your own branch with `git commit -- <files>` (new files: `git add` first) after searching for
+  conflict markers. One plain command per call: no `&&`, `;`, `cd`, `git -C` or pipe after git (other shapes are denied).
 <!-- when: fix -->
 - Changelog: only `changelog.d/<ID>.md`, only for a user-visible change; never edit CHANGELOG.md.
 <!-- /when -->
@@ -232,8 +232,8 @@ again):
 - A check you could not run (missing tool, refusal, time-out): `Not run: <check> (<reason>)` in `track-result.md`,
   never as passed: no `gates=TARGETED` without the precheck and the tests.
 - Commit everything before you report; a gate run of your own is never evidence. Never write the gate evidence or the queue files yourself<CLIENT_EVIDENCE_GUARD>.
-<!-- /when -->
 - **Red first:** a red-first claim quotes the failing assertion or error line of that run word for word (`redFirst` in `judgement.json`); a summary is not evidence.
+<!-- /when -->
 <!-- /when -->
 
 <!-- when: fix -->
