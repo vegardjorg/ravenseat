@@ -282,6 +282,42 @@ describe('the CI proof push command (PUSH-PROOF-CMD-1)', { concurrent: true, tim
     expect(assess(command, { ...ctx, agentType: 'track' })?.decision).toBe('deny');
     expect(assess(command, ctx)).toBeNull();
   });
+  it('cicd-RV47: the ls-remote read push-check runs: a refused remote never calls git, a failing call is null, the args are fenced', () => {
+    const calls: unknown[][] = [];
+    const ok = (...a: unknown[]) => (calls.push(a), ls(['batch/2026-12-17-1']));
+    expect(PB.readRemoteHeads('origin', { exec: ok, cwd: 'C:/repo', env: {} })).toBe(ls(['batch/2026-12-17-1']));
+    expect(calls[0][0]).toBe('git');
+    expect(calls[0][1]).toEqual(PB.lsRemoteArgs('origin'));
+    expect(calls[0][2]).toMatchObject({ cwd: 'C:/repo', timeout: 15_000, env: { GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never' } });
+    calls.length = 0;
+    for (const bad of ['--upload-pack=touch x', '-u', '']) expect(PB.readRemoteHeads(bad, { exec: ok })).toBeNull();
+    expect(calls).toEqual([]);
+    // A time-out, no network or a refused login: execFileSync throws; the placeholder name follows.
+    const fail = () => { throw Object.assign(new Error('fatal: could not read from remote'), { code: 'ETIMEDOUT' }); };
+    expect(PB.readRemoteHeads('origin', { exec: fail })).toBeNull();
+    expect(PB.nextBatchName({ heads: PB.parseRemoteHeads(PB.readRemoteHeads('origin', { exec: fail })), day: '2026-12-17' })).toBeNull();
+  });
+  it('cicd-RV47: ciProofDue is the one rule for push-check and proofStep (missing or red, CI proof on, not only the delta missing)', () => {
+    const cases: [object, boolean][] = [
+      [{ fullGate: 'missing', ciProof: true }, true],
+      [{ fullGate: 'red', ciProof: true }, true],
+      [{ fullGate: 'red', ciProof: true, deltaBase: 'abc' }, true],
+      [{ fullGate: 'missing', ciProof: true, deltaBase: 'abc' }, false],
+      [{ fullGate: 'missing', ciProof: false }, false],
+      [{ fullGate: 'green', ciProof: true }, false],
+      [{ fullGate: 'off', ciProof: true }, false],
+    ];
+    for (const [facts, due] of cases) {
+      expect(PB.ciProofDue(facts), JSON.stringify(facts)).toBe(due);
+      expect(/batch\//.test(PB.proofStep({ ...facts, now, tip }) ?? ''), JSON.stringify(facts)).toBe(due);
+    }
+  });
+  it('cicd-RV47 (security#2 L1): a remote or base git could read as an option is never printed in the push command', () => {
+    expect(PB.proofPush({ now, tip, remote: '--receive-pack=x', batchName: 'batch/2026-12-17-1' }).command).toBe(`git push <remote> ${tip}:refs/heads/batch/2026-12-17-1`);
+    expect(PB.proofPush({ now, remote: 'origin', base: '--exec=x', batchName: 'batch/2026-12-17-1' }).command).toBe('git push origin <base>:refs/heads/batch/2026-12-17-1');
+    expect(PB.proofPush({ now, tip, remote: 'up stream', batchName: null }).command).toMatch(/^git push <remote> /);
+    expect(PB.proofPush({ now, remote: 'origin', base: 'main', batchName: 'batch/2026-12-17-1' }).command).toBe('git push origin main:refs/heads/batch/2026-12-17-1');
+  });
 });
 
 describe('the verdict', { concurrent: true, timeout: 240_000 }, () => {
