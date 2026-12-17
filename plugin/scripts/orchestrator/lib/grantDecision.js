@@ -33,6 +33,9 @@
 //           protected path, a hard-list file, a red team test, a *.baseline.json or a guard test (tests/guards/ or
 //           a guard-named test such as a hook-*.mjs script's). Another task's fragment is asked
 //           (rule other-changelog), and a protected *.baseline.json is asked, never granted as plausible (rule baseline).
+//   baseline-guard (FRICTION-SMALL-1): a protected *.baseline.json is granted to agreed work that owns its guard (an
+//           owned <stem>.* next to it) or follows it (an owned source whose test would sit there, followOnSource);
+//           the merge is the check (lib/ratchetMerge.js checkBaselinesAtMerge: a raised count stops for the owner).
 // Callers: lib/autoAgreed.js grantReason (the autoGrant of addFilesPlan, missingProtected and receiveLines, used by
 // `edit --add-files` and receive, which passes the diff), lib/startChecks.js filesNeedingOwner and cli/tasks.mjs
 // registerFilesQuestions (add: grants, and the asked files go on the task as named_protected, no question), and
@@ -81,6 +84,8 @@ const BASELINE = /(^|\/)[^/]+\.baseline\.json$/i;
 const FOLLOW_ON_RULE = 'follow-on';
 const FOLLOW_ON_TEST = 'follow-on-test';
 const OWN_CHANGELOG = 'own-changelog';
+/** FRICTION-SMALL-1: the rule (and reason code) of a ratchet baseline granted to the task that owns its guard. */
+const BASELINE_GUARD = 'baseline-guard';
 /** A reason a follow-on grant gives (ownedFilesAdd.addFilesPlan logs only these for a free path). */
 const FOLLOW_ON_REASON = /^(follow-on-test|own-changelog):/;
 /** A test file name: <stem>.test.<ext> or <stem>.spec.<ext>. */
@@ -442,6 +447,29 @@ function followOnReason(task, s, protectedPaths) {
   return src ? `${FOLLOW_ON_TEST}: the test of the owned file ${src}` : null;
 }
 
+/**
+ * FRICTION-SMALL-1: the owned file whose guard a ratchet baseline `s` (<dir>/<stem>.baseline.json) belongs to, or null:
+ * an owned file <dir>/<stem>.<ext> next to it (the guard test or scan that reads it, such as wallClockBound.test.mjs),
+ * or an owned source file whose test would sit there (followOnSource with <stem>.test.js: the task follows that guard).
+ * @param {object} task
+ * @param {string} s a normalised path
+ */
+function baselineGuard(task, s) {
+  const low = String(s ?? '').toLowerCase();
+  const m = /^(.+)\.baseline\.json$/.exec(low.split('/').pop());
+  if (!m) return null;
+  const stem = m[1];
+  const dir = OFA.dirOf(low);
+  for (const e of task?.owned_files ?? []) {
+    const o = OFA.norm(e);
+    if (!o || o.endsWith('/')) continue;
+    const ol = o.toLowerCase();
+    const name = ol.split('/').pop();
+    if (OFA.dirOf(ol) === dir && name.startsWith(`${stem}.`) && !BASELINE.test(name)) return o;
+  }
+  return followOnSource(task, `${dir}${stem}.test.js`);
+}
+
 /** GRANT-FOLLOW-1: is `s` a changelog fragment of another task (changelog.d/<other id>.md)? */
 function otherFragment(task, s) {
   if (!require('./changelogFrag.js').isFragment(s)) return false;
@@ -511,8 +539,13 @@ function grantDecision(task, path, { tasks = [], protectedPaths, isHotspot = () 
   // a track's own proposal gets no plugin/ file before the owner approves it.
   if (!AA.agreed(task)) return { decision: ASK, reason: 'a proposal, not agreed work yet: the owner adds a protected path', rule: 'not-agreed' };
   // GRANT-FOLLOW-1: a protected ratchet baseline is never granted as plausible (it sits in a test folder): guard work.
-  if (BASELINE.test(s))
+  // FRICTION-SMALL-1: except to the task that owns (or follows) the guard the baseline belongs to; the merge is then the
+  // check (lib/ratchetMerge.js checkBaselinesAtMerge: a lowered count passes, a raised one stops for the owner).
+  if (BASELINE.test(s)) {
+    const guard = baselineGuard(task, s);
+    if (guard) return { decision: GRANT, reason: `${BASELINE_GUARD}: the ratchet baseline of ${guard}; the merge stops a raised count`, rule: BASELINE_GUARD };
     return { decision: ASK, reason: 'a ratchet baseline (*.baseline.json): a loosened one looks like a tightened one; the owner adds it', rule: 'baseline' };
+  }
   const why = plausibleReason(task, s, { diff });
   if (why) return { decision: GRANT, reason: why, rule: 'plausible' };
   return { decision: ASK, reason: 'a protected path the task does not name, test or sit next to: the owner adds it', rule: 'not-plausible' };
@@ -633,6 +666,8 @@ module.exports = {
   OWN_CHANGELOG,
   FOLLOW_ON_REASON,
   followOnSource,
+  baselineGuard,
+  BASELINE_GUARD,
   followOnReason,
   otherFragment,
 };
