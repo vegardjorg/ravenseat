@@ -42,6 +42,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - A reused pid no longer holds a gate lane or keeps leftover gate folders, a busy holder file no longer ends a gate run, and a stopped run is no longer marked stopped while alive nor wakes the session; a waiter whose lock was taken over now ends instead of waking twice.
 - Review findings with a wrong severity field are read from their code, a closed shared finding clears the merge stop, and "0" or "none" no longer counts as an owner question.
 - Receive's gate run now keeps running when receive itself is stopped (a timeout or a closed session), a second receive on the same commit follows it instead of running the gates twice, a track's own queued gate run gives its place to the receive of that track, and the stuck sweep no longer starts a receive beside a live merge of the same task.
+- Away nights no longer open a dialog for a timed-out push guard check or an AskUserQuestion, a busy away.json keeps its last value, and a nightly `--until 08:00` loop runs again on night 2.
 
 ### Hardened
 - Add and edit refuse a dependency on a parked task (or a chain to one) unless --reason says why, the fill diagnosis names such waits as blockers, and park lists the tasks that now wait on it.

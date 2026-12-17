@@ -861,3 +861,46 @@ describe('decideLine and inTrackSession: the decide-list reminder both hooks sha
     }
   });
 });
+
+// AUD-B3-4 (B8): night 2 of a fixed `--until 08:00` loop ended on its first tick: rolledEnd took tonight's end (tomorrow
+// 08:00) for last night's ended loop rolled a day on, so the ended state came back. Pure: no process, no file.
+describe('awayLoopTick: a fixed --until HH:MM loop runs again the next night (B8)', () => {
+  type Tick = { state: Record<string, unknown>; end: string | null };
+  const L = W as unknown as {
+    awayLoopTick: (state: unknown, o: { until: number; maxTicks?: number | null; now?: number }) => Tick;
+    parseUntil: (text: string, now?: number) => number;
+    awayLoopRunning: (state: unknown) => boolean;
+  };
+  const at = (day: number, h: number, m = 0) => new Date(2026, 11, day, h, m).getTime();
+  const tick = (state: unknown, now: number) => L.awayLoopTick(state, { until: L.parseUntil('08:00', now), maxTicks: null, now });
+
+  it('night 1 ends at 08:00, a late tick stays ended, and night 2 starts at tick 1 with the next 08:00', () => {
+    const n1 = tick(null, at(17, 22));
+    expect(n1.end).toBeNull();
+    const mid = tick(n1.state, at(18, 3));
+    expect(mid.end).toBeNull();
+    const done = tick(mid.state, at(18, 8, 5));
+    expect(done.end).toMatch(/08:00 has passed/);
+    // the cron not stopped yet: the next tick still ends (UNTIL-1 kept)
+    const late = tick(done.state, at(18, 8, 30));
+    expect(late.end).toMatch(/08:00 has passed/);
+    // night 2: the same --until 08:00 in the evening is a new loop, not last night's end
+    const n2 = tick(late.state, at(18, 22));
+    expect(n2.end).toBeNull();
+    expect(n2.state.ticks).toBe(1);
+    expect(n2.state.until).toBe(new Date(at(19, 8)).toISOString());
+    expect(L.awayLoopRunning(n2.state)).toBe(true);
+    // and night 2 itself ends by time the next morning
+    expect(tick(tick(n2.state, at(19, 2)).state, at(19, 8, 1)).end).toMatch(/08:00 has passed/);
+  });
+
+  it('a loop ended by the owner coming back runs again the next night', () => {
+    const n1 = tick(null, at(17, 22));
+    const back = { ...n1.state, last_tick: new Date(at(18, 6, 50)).toISOString(), ended: { at: new Date(at(18, 7)).toISOString(), why: 'the owner is back' } };
+    // a tick soon after (before 08:00, the same end) stays ended
+    expect(tick(back, at(18, 7, 10)).end).toBe('the owner is back');
+    const n2 = tick(back, at(18, 22));
+    expect(n2.end).toBeNull();
+    expect(n2.state.ticks).toBe(1);
+  });
+});
