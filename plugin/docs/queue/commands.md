@@ -262,8 +262,8 @@ board's gear has the switch, the rules and the log with an Undo button per row. 
 ### Follow-up entries
 
 A follow-up entry (`F-…`) is something to watch over a period: an internal test, a trial after an owner decision, a
-variable to measure. It lives in `<dataFolder>/follow.json` (under the queue's lock), not in the memory or the
-handover note.
+variable to measure. It lives in `<dataFolder>/follow.json` (under the queue's lock), not in the memory or in
+`handover.json` (`ravenseat handover rule|note`).
 
 Follow-up entries are off by default: turn them on with `"features": { "follow": true }` in `queue.config.json`.
 While off, every `follow` command answers "Follow is off (features.follow in queue.config.json)." with exit 0.
@@ -271,7 +271,7 @@ While off, every `follow` command answers "Follow is off (features.follow in que
 ```json
 { "id": "F-AUTOCOMPACT", "title": "Trial of automatic compaction", "why": "Is anything lost?",
   "start": "2026-10-08", "end": "2026-10-15", "owner": "orchestrator",
-  "goals": [{ "name": "losses", "how": "read the handover note after each compaction", "expected": "0" }],
+  "goals": [{ "name": "losses", "how": "check handover show after each compaction", "expected": "0" }],
   "close_action": "ravenseat compact manual" }
 ```
 

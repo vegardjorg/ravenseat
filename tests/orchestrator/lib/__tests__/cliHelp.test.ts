@@ -55,7 +55,6 @@ describe('intent hints for guessed commands', () => {
 
 const U = require('../../../../plugin/scripts/orchestrator/lib/cliHelp') as {
   gatesUsageHint: (args: string[], r?: string) => string;
-  handoverWriteHint: (rest: string[], r?: string) => string;
 };
 
 describe('TOKEN-7 usage errors name the right form in one line', () => {
@@ -77,18 +76,7 @@ describe('TOKEN-7 usage errors name the right form in one line', () => {
     expect(U.gatesUsageHint(['--log', 'x.log'])).toMatch(/^gates: give one mode/);
   });
 
-  it('handover write with a bare file gives the exact form back', () => {
-    expect(U.handoverWriteHint(['note.md'])).toBe('Use: ravenseat handover write --from note.md (the file goes after --from).');
-    expect(U.handoverWriteHint(['note.md', '--append'], 'rs')).toBe('Use: rs handover write --from note.md --append (the file goes after --from).');
-  });
-
-  it('handover write with --text says the text comes from a file', () => {
-    expect(U.handoverWriteHint(['--text', 'hello'])).toMatch(/^handover write takes a file, not --text/);
-  });
-
-  it('handover write with nothing names the form and what it does', () => {
-    const m = U.handoverWriteHint([]);
-    expect(m).toContain('ravenseat handover write --from <file> [--append]');
-    expect(m.split('\n')).toHaveLength(1);
+  it('the retired handover write hint is gone (HANDOVER-LOG-RETIRE-1: handover write prints one retired line)', () => {
+    expect((U as Record<string, unknown>).handoverWriteHint).toBeUndefined();
   });
 });

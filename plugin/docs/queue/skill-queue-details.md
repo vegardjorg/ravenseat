@@ -135,7 +135,9 @@ Follow `parallel-wave` ("The loop") unchanged. Specific to taking over:
   `ravenseat handover note "<text>" --until <date>`; `handover show` lists them, `handover drop <n>` removes one.
   Active tasks, review packages, open questions and the last merge live in queue.json, so there is nothing else to
   keep. After compaction the rules, the notes and the last round built from queue.json are injected. The free-text
-  note `handover-ongoing.md` is retired: `handover now|write|archive` only print one line that says so.
+  note `handover-ongoing.md` is retired: `handover now|write|archive` only print one line that says so. The one
+  exception is `handover migrate`: run only by hand on the owner's call, it reads an old note once into handover.json
+  and never writes it; no hook, pulse, takeover or other automatic path runs it.
 - **Compaction is the default:** at about 300k context `hook-context.mjs` gives the owner a ready `/compact`
   line to paste (the PreCompact hook adds the focus) (you cannot run `/compact` yourself). Save any new owner rule in handover.json, finish the step you are in, and do not start
   long new operations in the middle. After compaction `hook-after-compact.mjs` injects a resume instruction and the
