@@ -149,7 +149,7 @@ describe('notice and visible', () => {
     expect(n.newVersion.steps.map((s: { command: string }) => s.command)).toEqual([
       'claude plugin update ravenseat@ravenseat',
       '/reload-plugins',
-      'ravenseat setup --settings',
+      'ravenseat setup --upgrade',
     ]);
     expect(n.setup).toBeNull();
   });
@@ -160,7 +160,7 @@ describe('notice and visible', () => {
     expect(commands({ kind: 'scope', key: 'ravenseat@ravenseat', scope: 'project' })).toEqual([
       'claude plugin update ravenseat@ravenseat --scope project',
       '/reload-plugins',
-      'ravenseat setup --settings',
+      'ravenseat setup --upgrade',
     ]);
     expect(commands({ kind: 'scope', key: 'ravenseat@ravenseat', scope: 'local' })[0]).toBe('claude plugin update ravenseat@ravenseat --scope local');
   });
@@ -169,14 +169,14 @@ describe('notice and visible', () => {
     const update = 'claude plugin update ravenseat@ravenseat-my-app --scope local';
     const c = commands({ kind: 'pin-local', refresh, update });
     // B7-UPGRADE-HOOKS (audit 1.3): the local-scope update of Claude Code's cached copy comes before /reload-plugins.
-    expect(c).toEqual(['claude plugin marketplace update ravenseat', refresh, update, '/reload-plugins', 'ravenseat setup --settings']);
+    expect(c).toEqual(['claude plugin marketplace update ravenseat', refresh, update, '/reload-plugins', 'ravenseat setup --upgrade']);
     expect(c.join('\n')).not.toContain('claude plugin update ravenseat@ravenseat ');
     // An older how without `update` still names the step, with a placeholder for the marketplace.
     expect(commands({ kind: 'pin-local', refresh })[2]).toBe('claude plugin update ravenseat@<pinned marketplace> --scope local');
   });
   it('a user install (or nothing known) keeps today\'s steps', () => {
     for (const how of [null, undefined, { kind: 'user' }])
-      expect(commands(how)).toEqual(['claude plugin update ravenseat@ravenseat', '/reload-plugins', 'ravenseat setup --settings']);
+      expect(commands(how)).toEqual(['claude plugin update ravenseat@ravenseat', '/reload-plugins', 'ravenseat setup --upgrade']);
   });
   // IN-21 #2: setup --settings updates the unedited copies itself; edited ones need setup --update, named in the same
   // step (one step, not a new chain) in every plugin mode, and only when there are such copies.
@@ -195,7 +195,7 @@ describe('notice and visible', () => {
   });
   it('the setup-is-behind line names setup --update for edited copies older than the plugin', () => {
     const line = U.setupBehindLine({ mode: 'plugin', installed: '0.4.0', setupVersion: '0.3.0', edited: () => ['docs/queue/queue.md'] });
-    expect(line).toContain('Run: ravenseat setup --settings');
+    expect(line).toContain('Run: ravenseat setup --upgrade');
     expect(line).toContain('ravenseat setup --update');
     expect(line).toContain('docs/queue/queue.md');
     expect(U.setupBehindLine({ mode: 'plugin', installed: '0.4.0', setupVersion: '0.3.0', edited: () => [] })).not.toContain('--update');
@@ -255,7 +255,7 @@ describe('pulseNotice (the pulse line, once per version)', () => {
     const text = first.lines.join('\n');
     expect(text).toContain('claude plugin update ravenseat@ravenseat');
     expect(text).toContain('/reload-plugins');
-    expect(text).toContain('ravenseat setup --settings');
+    expect(text).toContain('ravenseat setup --upgrade');
     expect(U.markPulsed(fs, cacheFile, first.version)).toBe(true);
     expect(U.pulseNotice(base()).lines).toEqual([]);
     expect(U.pulseNotice(base()).lines).toEqual([]);

@@ -256,11 +256,12 @@ describe('setup.mjs mergeSettings', () => {
   const read = () => JSON.parse(readFileSync(settingsFile(), 'utf8'));
   const localFile = () => join(target, '.claude', 'settings.local.json');
   const readLocal = () => JSON.parse(readFileSync(localFile(), 'utf8'));
-  const pluginCommand = `node "${join(PLUGIN_ROOT, 'scripts', 'orchestrator', 'statusline.mjs').split('\\').join('/')}"`;
+  // B7-UPGRADE-SIMPLIFY: the stable command runs <dataFolder>/statusline-run.mjs, so it names no plugin version.
+  const pluginCommand = () => `node "${join(dirname(setupRecordFile(target)), 'statusline-run.mjs').split('\\').join('/')}" scripts/orchestrator/statusline.mjs`;
 
   it('statusLine: a plugin install writes the absolute path to the personal settings, a vendored one the $CLAUDE_PROJECT_DIR form', () => {
     mergeSettings(target, { keys: true });
-    expect(readLocal().statusLine).toMatchObject({ type: 'command', command: pluginCommand, padding: 0 });
+    expect(readLocal().statusLine).toMatchObject({ type: 'command', command: pluginCommand(), padding: 0 });
     // Never in the committed file: the path holds the user name and the version.
     expect(read().statusLine).toBeUndefined();
     expect(readFileSync(settingsFile(), 'utf8')).not.toContain('statusline.mjs');
@@ -289,7 +290,7 @@ describe('setup.mjs mergeSettings', () => {
     // The personal file's other settings stay.
     expect(readLocal()).toMatchObject({
       permissions: { allow: ['Bash(ls)'] },
-      statusLine: { type: 'command', command: pluginCommand, padding: 1 },
+      statusLine: { type: 'command', command: pluginCommand(), padding: 1 },
     });
     // A second run changes nothing and reports nothing about it.
     expect(mergeSettings(target, { keys: true }).join('\n')).not.toContain('statusLine=');
@@ -345,7 +346,7 @@ describe('setup.mjs mergeSettings', () => {
     writeFileSync(localFile(), JSON.stringify({ statusLine: { type: 'command', command: 'node "C:\\old\\ravenseat\\1.0.0\\scripts\\orchestrator\\statusline.mjs"' } }));
     const notes = mergeSettings(target, { keys: true }).join('\n');
     expect(notes).not.toContain('kept your own');
-    expect(readLocal().statusLine.command).toBe(pluginCommand);
+    expect(readLocal().statusLine.command).toBe(pluginCommand());
   });
 
   it('refreshStatusLine (setup --record): a stale queue status line gets this plugin`s command; your own and a current one stay', () => {
@@ -355,7 +356,7 @@ describe('setup.mjs mergeSettings', () => {
     expect(refreshStatusLine(target, { dry: true }).join('\n')).toContain('would be refreshed');
     expect(readLocal().statusLine.command).toContain('/old/');
     expect(refreshStatusLine(target).join('\n')).toContain('statusLine refreshed');
-    expect(readLocal()).toEqual({ permissions: { allow: ['Bash(ls)'] }, statusLine: { type: 'command', command: pluginCommand, padding: 1 } });
+    expect(readLocal()).toEqual({ permissions: { allow: ['Bash(ls)'] }, statusLine: { type: 'command', command: pluginCommand(), padding: 1 } });
     expect(refreshStatusLine(target)).toEqual([]);
     writeFileSync(localFile(), JSON.stringify({ statusLine: { type: 'command', command: 'my-line.sh' } }));
     expect(refreshStatusLine(target)).toEqual([]);
@@ -491,7 +492,7 @@ describe('setup.mjs records the plugin version it set up (for the setup notice o
     expect(JSON.parse(readFileSync(local, 'utf8')).statusLine.command).toBe(old);
     const out = execFileSync(process.execPath, [setupScript, '--record', '--target', target], { encoding: 'utf8', env: cleanEnv() });
     expect(out).toContain('statusLine refreshed');
-    expect(JSON.parse(readFileSync(local, 'utf8')).statusLine.command).toBe(`node "${join(PLUGIN_ROOT, 'scripts', 'orchestrator', 'statusline.mjs').split('\\').join('/')}"`);
+    expect(JSON.parse(readFileSync(local, 'utf8')).statusLine.command).toBe(`node "${join(dirname(recordFile()), 'statusline-run.mjs').split('\\').join('/')}" scripts/orchestrator/statusline.mjs`);
   });
 
   it('--record with another write flag is refused (it records, nothing else)', () => {
