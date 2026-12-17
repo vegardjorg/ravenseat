@@ -789,3 +789,31 @@ describe('PREPUSH-CLEAN-1 (3): small dialog leaks', () => {
     expect(AA.singleQuotedLiteral('$5', `${line} $5`)).toBe(false);
   });
 });
+
+describe('READING-BIND-1 (review H4): a merge override --reading must name the task and quote the owner line', () => {
+  const G = '--allow' + '-guard';
+  const U = '--allow' + '-unreviewed';
+  const merge = (flag: string, line: string, reading: string) =>
+    `${R} merge DX-1 ${flag} --owner-said "${line}" --reading "${reading}"`;
+
+  it.each([G, U])('%s: an unrelated owner line with a reading for another task (or any reading) is refused', (flag) => {
+    const line = 'INSP-61 snooze';
+    for (const reading of ['x', "INSP-61: snooze because 'INSP-61 snooze'", "DX-1: merge because 'go ahead'", 'DX-1: merge']) {
+      const f = AA.overrideFinding(merge(flag, line, reading), opts(line));
+      expect(f?.decision, reading).toBe('deny');
+    }
+  });
+
+  it.each([G, U])("%s: a reading naming the task with the owner's own words passes", (flag) => {
+    const line = 'ok, go ahead with that one';
+    const f = AA.overrideFinding(merge(flag, line, "DX-1: merge past the guard because 'go ahead with that one'"), opts(line));
+    expect(f?.decision).toBe('allow');
+  });
+
+  it('a line naming the task still passes with no reading; a reading never stands in for a missing id on a quote-less line', () => {
+    const line = 'DX-1 merge it';
+    expect(AA.overrideFinding(`${R} merge DX-1 ${G} --owner-said "${line}"`, opts(line))?.decision).toBe('allow');
+    const plain = 'yes';
+    expect(AA.overrideFinding(merge(G, plain, 'DX-1: merge because yes'), opts(plain))?.decision).toBe('deny');
+  });
+});
