@@ -398,6 +398,38 @@ describe('the verdict', { concurrent: true, timeout: 240_000 }, () => {
     const old = fake(2, { oldestAt: new Date(now - 30 * HOUR).toISOString() });
     expect(PB.batchVerdict({ batch: old, setup: { ...SETUP, maxAgeHours: 24 }, now }).verdict).toBe('NOT_YET');
   });
+  it('PPM-1: push.mode per-merge is accepted; owner stays the default and owner and threshold read as before', () => {
+    expect(PB.pushSetup({ push: { mode: 'per-merge' } })).toEqual({ mode: 'per-merge', minTasks: 10, warnTasks: 50, localGate: false });
+    expect(PB.setupProblems({ mode: 'per-merge' })).toEqual([]);
+    expect(PB.setupProblems({ mode: 'auto' })).toEqual(['push.mode is "auto", expected owner, threshold or per-merge']);
+    expect(PB.pushSetup({}).mode).toBe('owner');
+    expect(PB.pushSetup({ push: { mode: 'owner', prepush: 'npm t' } })).toEqual({ mode: 'owner', minTasks: 10, warnTasks: 50 });
+    expect(PB.pushSetup({ push: { mode: 'threshold', prepush: 'npm t' } })).toEqual({ mode: 'threshold', minTasks: 10, warnTasks: 50 });
+    // owner and threshold: a missing full gate still blocks, and minTasks still holds.
+    for (const mode of ['owner', 'threshold']) {
+      const s = PB.pushSetup({ push: { mode } });
+      expect(PB.batchVerdict({ batch: fake(12), setup: s, fullGate: 'missing', now }).verdict, mode).toBe('BLOCKED');
+      expect(PB.batchVerdict({ batch: fake(4), setup: s, now }).verdict, mode).toBe('NOT_YET');
+    }
+  });
+  it('PPM-1: per-merge needs no local full gate (remote CI runs it) unless a pre-push run is required; red still blocks', () => {
+    const pm = PB.pushSetup({ push: { mode: 'per-merge' } });
+    expect(PB.batchVerdict({ batch: fake(1), setup: pm, fullGate: 'missing', now })).toMatchObject({ verdict: 'READY' });
+    expect(PB.batchVerdict({ batch: fake(1), setup: pm, fullGate: 'red', now }).verdict).toBe('BLOCKED');
+    expect(PB.batchVerdict({ batch: fake(1), setup: pm, health: 'red', now }).verdict).toBe('BLOCKED');
+    expect(PB.batchVerdict({ batch: fake(0), setup: pm, now }).verdict).toBe('NOTHING');
+    expect(PB.boardBatch({ batch: fake(2), setup: pm, now })?.text).toBe('2 tasks, READY');
+    const local = PB.pushSetup({ push: { mode: 'per-merge', prepush: 'npm run prepush' } });
+    expect(local.localGate).toBe(true);
+    expect(PB.batchVerdict({ batch: fake(1), setup: local, fullGate: 'missing', now }).verdict).toBe('BLOCKED');
+    expect(PB.pushSetup({ push: { mode: 'per-merge', prepush: 'npm run prepush', prepushRequired: false } }).localGate).toBe(false);
+    // push.prepush must name a command: blank, not a text, or missing is no local gate, also with prepushRequired true.
+    for (const prepush of ['   ', '', 42, ['npm t'], null, undefined])
+      expect(PB.pushSetup({ push: { mode: 'per-merge', prepush, prepushRequired: true } }).localGate, String(prepush)).toBe(false);
+    expect(PB.pushSetup({ push: { mode: 'per-merge', prepushRequired: true } }).localGate).toBe(false);
+    // An external commit still stops it, as in threshold mode (the background push never takes one along unasked).
+    expect(PB.blockedTexts({ external: 1, mode: 'per-merge' })).toHaveLength(1);
+  });
   it('the board text', async () => {
     expect(PB.boardBatch({ batch: fake(4), setup: SETUP, now })?.text).toBe('4 of 10 tasks, NOT YET');
     expect(PB.boardBatch({ batch: fake(0), setup: SETUP, now })?.text).toBe('nothing to push');

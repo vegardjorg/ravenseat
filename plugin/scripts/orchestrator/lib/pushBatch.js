@@ -109,7 +109,8 @@ function withTaskTrailer(message, id) {
 
 /** The defaults for config().push (lib/queueConfig.js STANDARD.push holds the same values). */
 const DEFAULTS = Object.freeze({ mode: 'owner', minTasks: 10, warnTasks: 50 });
-const MODES = ['owner', 'threshold'];
+// PPM-1: per-merge = a background step pushes after each merge (lib/autoPush.js); opt-in, owner stays the default.
+const MODES = ['owner', 'threshold', 'per-merge'];
 
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const count = (v, standard) => (Number.isInteger(v) && v >= 0 ? v : standard);
@@ -118,15 +119,16 @@ const count = (v, standard) => (Number.isInteger(v) && v >= 0 ? v : standard);
  * The push setup from the configuration, with the defaults for missing or invalid values (a wrong value never stops a
  * push; `ravenseat doctor` names it).
  * warnTasks is fixed at 50 since SETTINGS-CUT-B (push.warnTasks and push.maxAgeHours are retired settings).
- * @returns {{ mode: 'owner'|'threshold', minTasks: number, warnTasks: number }}
+ * PPM-1: only in mode per-merge the setup also has localGate (push.prepushRequired not off and push.prepush naming a
+ * command): then a missing local full gate still blocks (batchVerdict); owner and threshold keep their three fields.
+ * @returns {{ mode: 'owner'|'threshold'|'per-merge', minTasks: number, warnTasks: number, localGate?: boolean }}
  */
 function pushSetup(cfg = {}) {
   const own = isObject(cfg?.push) ? cfg.push : {};
-  return {
-    mode: MODES.includes(own.mode) ? own.mode : DEFAULTS.mode,
-    minTasks: count(own.minTasks, DEFAULTS.minTasks),
-    warnTasks: DEFAULTS.warnTasks,
-  };
+  const mode = MODES.includes(own.mode) ? own.mode : DEFAULTS.mode;
+  const setup = { mode, minTasks: count(own.minTasks, DEFAULTS.minTasks), warnTasks: DEFAULTS.warnTasks };
+  if (mode === 'per-merge') setup.localGate = own.prepushRequired !== false && typeof own.prepush === 'string' && own.prepush.trim() !== '';
+  return setup;
 }
 
 /**
@@ -137,7 +139,7 @@ function setupProblems(push) {
   if (push === undefined || push === null) return [];
   if (!isObject(push)) return ['push must be an object'];
   const out = [];
-  if (push.mode !== undefined && !MODES.includes(push.mode)) out.push(`push.mode is "${push.mode}", expected owner or threshold`);
+  if (push.mode !== undefined && !MODES.includes(push.mode)) out.push(`push.mode is "${push.mode}", expected owner, threshold or per-merge`);
   if (push.minTasks !== undefined && !(Number.isInteger(push.minTasks) && push.minTasks >= 0)) out.push('push.minTasks must be a whole number >= 0');
   if (push.ownerAsk !== undefined && typeof push.ownerAsk !== 'boolean') out.push('push.ownerAsk must be true or false');
   return out;
@@ -372,6 +374,7 @@ function ciProofOn(cfg) {
 
 /**
  * The verdict for the batch.
+ * PPM-1, mode per-merge: a missing full gate is not BLOCKED unless setup.localGate, and no minTasks (READY at once).
  * @param {{ batch: ReturnType<typeof summarize>|null, setup: ReturnType<typeof pushSetup>, health?: 'green'|'red'|'unknown',
  *   fullGate?: 'green'|'red'|'missing'|'off', blocked?: string[] }} x  blocked = push-check's own failing
  *   checks, as texts; fullGate = the trusted full-gate verdict for the tip (lib/gateEvidence.js; 'off' = not required);
@@ -382,7 +385,10 @@ function ciProofOn(cfg) {
 function batchVerdict({ batch, setup, health = 'unknown', fullGate = 'off', blocked = [], deltaBase = null, failing = null, ciProof = false }) {
   const n = batch?.taskCount ?? 0;
   if (!batch || batch.firstParent === 0) return { verdict: 'NOTHING', reason: 'nothing to push' };
-  const gateText = fullGateText(fullGate, batch.tip, deltaBase, failing, ciProof);
+  // PPM-1: in mode per-merge remote CI runs the full suite, so a missing local full gate blocks nothing (a red one still
+  // does), unless the setup asks for a local gate (pushSetup localGate: push.prepushRequired with push.prepush set).
+  const perMergeSkip = setup?.mode === 'per-merge' && setup.localGate !== true && fullGate === 'missing';
+  const gateText = perMergeSkip ? null : fullGateText(fullGate, batch.tip, deltaBase, failing, ciProof);
   const why = [
     ...(health === 'red' ? [`base is red at ${String(batch.tip ?? '').slice(0, 7)}`] : []),
     ...(gateText ? [gateText] : []),
@@ -397,6 +403,8 @@ function batchVerdict({ batch, setup, health = 'unknown', fullGate = 'off', bloc
       verdict: 'LARGE',
       reason: `${n} merged tasks unpushed (${large} or more): a large batch makes a red CI harder to bisect`,
     };
+  // PPM-1: per-merge has no batch size; anything unpushed is ready for the background push.
+  if (setup.mode === 'per-merge') return { verdict: 'READY', reason: `${n} merged task(s) unpushed (push mode per-merge)` };
   if (n >= setup.minTasks) return { verdict: 'READY', reason: `${n} of ${setup.minTasks} merged tasks` };
   return { verdict: 'NOT_YET', reason: `${n} of ${setup.minTasks} merged tasks` };
 }
@@ -546,7 +554,7 @@ function ageText(at, now = Date.now()) {
 function boardBatch({ batch, setup, health = 'unknown', fullGate = 'off', blocked = [], now = Date.now(), deltaBase = null }) {
   if (!batch) return null;
   const v = batchVerdict({ batch, setup, health, fullGate, blocked, now, deltaBase });
-  const counts = setup.minTasks > 0 ? `${batch.taskCount} of ${setup.minTasks}` : `${batch.taskCount}`;
+  const counts = setup.minTasks > 0 && setup.mode !== 'per-merge' ? `${batch.taskCount} of ${setup.minTasks}` : `${batch.taskCount}`;
   const text =
     v.verdict === 'NOTHING'
       ? 'nothing to push'
