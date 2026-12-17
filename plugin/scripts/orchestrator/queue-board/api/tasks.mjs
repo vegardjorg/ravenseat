@@ -341,7 +341,7 @@ function getTask(ctx, req, res, url) {
     ...DESC.panelFields(o),
     ...archived,
     // J5: the card's History (lib/taskHistory.js), ids, codes, counts and times only; null = could not be built.
-    history: historyFor(o, queue),
+    history: historyFor(o, QARCH.withArchivedQuestions(queue, ctx.FOLDER)),
     // XR-1: the task's reviews run by hand (lib/xreview.js runs), or null without a pack or import; read-only.
     xreview: xreviewFor(o),
   });

@@ -161,7 +161,7 @@ export function cmdAsk() {
   };
   const [id, ...words] = positional(1, WITH_VALUE);
   if (!id) fail('ask <id> ["<question>"] [--bundle] [--json] [--max-chars <n>] [--out <file>] [--scratchpad <dir>]');
-  const queue = read();
+  const queue = createRequire(new URL('../queue.mjs', import.meta.url))('./lib/queueArchive.js').withArchive(read(), FOLDER);
   const o = (queue.tasks ?? []).find((x) => x.id === id);
   if (!o) fail(`Unknown task ${id}`);
   const question = words.join(' ').trim() || null;

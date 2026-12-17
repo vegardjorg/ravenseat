@@ -323,6 +323,7 @@ export function cmdResolutions() {
   } else {
     const queue = read();
     const onlyUnlogged = a.includes('--unlogged');
+    Object.assign(queue, require('./lib/queueArchive.js').withArchivedQuestions(queue, FOLDER));
     const rows = onlyUnlogged
       ? L.unlogged(queue)
       : Object.entries(queue.resolutions ?? {})
