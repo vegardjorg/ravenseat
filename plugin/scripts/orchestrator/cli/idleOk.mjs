@@ -8,7 +8,8 @@
 // (rotated to .1 past 256 KB, KS-S30).
 // Writes only <dataFolder>/stall-fingerprint.json and that log. Exit codes: 0, 2 on a usage error or no fingerprint yet.
 //
-// Used by: queue.mjs (dispatch). Tested in: tests/orchestrator/lib/__tests__/stallFingerprint.test.ts (markIdle is pure).
+// Used by: queue.mjs (dispatch). Tested in: tests/orchestrator/lib/__tests__/stallFingerprint.test.ts (markIdle is pure)
+// and idleOk.test.ts (appendIdleRow: the row, the rotation, never throws).
 // =============================================================
 
 import fs from 'node:fs';
