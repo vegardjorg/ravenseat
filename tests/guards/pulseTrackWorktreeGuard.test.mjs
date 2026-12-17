@@ -49,7 +49,7 @@ test('missing git answers (not a git tree) are no track worktree', () => {
 
 test('each autonomy step in pulseCheck.mjs asks fromTrackWorktree() before its lock and its spawn', () => {
   const src = fs.readFileSync(path.join(REPO, 'plugin/scripts/orchestrator/cli/pulseCheck.mjs'), 'utf8');
-  for (const name of ['autoReceiveStep', 'autoDeferStep', 'autoFixStep', 'autoHoldStep']) {
+  for (const name of ['autoReceiveStep', 'autoDeferStep', 'autoFixStep', 'autoHoldStep', 'autoReentryStep']) {
     const at = src.indexOf(`function ${name}(`);
     assert.ok(at > 0, `${name} is in pulseCheck.mjs`);
     const next = src.indexOf('\nfunction ', at + 1);
