@@ -8,6 +8,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 ### Changed
 - The queue changelog archive stores list changes as the added and removed items and splits into one file per month (changelog-archive-YYYY-MM.jsonl), so it grows far slower; no row is ever deleted.
 - Approving a file grant for a parked task now prepares its next round in the same answer and the pulse names its start; a declined grant keeps the task parked with the reason.
+- A track's matching test file and its own changelog fragment are granted by rule and logged with the reason (follow-on-test, own-changelog); another task's fragment and a protected ratchet baseline now go to the owner.
 
 ### Added
 - The advanced setting `approvals.protectedGrantDialog` (on by default) lets a protected-file grant pass on your quoted chat yes when off, and the dialog it keeps when on now names that setting.
