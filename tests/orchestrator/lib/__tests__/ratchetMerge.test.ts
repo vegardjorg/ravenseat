@@ -502,4 +502,27 @@ describe('checkBaselinesAtMerge (the merge step, with a fake git)', () => {
     // A tip that is not canonical keeps its stop even when main carries the value.
     expect(RM.raisesOverMain(canon(E2E), onMain, onMain.replace(/\n/g, '\r\n'))).toEqual(['baseline not in canonical form (CRLF line ends)']);
   });
+
+  // GUARD-RESTS-1 fix round 2 (reviewer-tests#2 M1): the fail-closed branches of raisesOverMain, pure.
+  it('RATCHET-MAIN-1: a merge mergeRatchet cannot resolve keeps the branch raise (fails closed)', () => {
+    const base = canon({ about: 'x', max: 361 });
+    // Both sides changed the reason text differently: no three-way value, so main cannot excuse the raise.
+    const main = canon({ about: 'main text', max: 362 });
+    const tip = canon({ about: 'branch text', max: 362 });
+    expect(RM.mergeRatchet(base, main, tip).ok).toBe(false);
+    expect(RM.raisesOverMain(base, main, tip)).toEqual(['max: 361 -> 362']);
+    // Both sides added the same key with different counts: the same.
+    const addMain = canon({ about: 'x', max: 361, extra: 1 });
+    const addTip = canon({ about: 'x', max: 361, extra: 2 });
+    expect(RM.raisesOverMain(base, addMain, addTip)).toEqual(['extra: added (2)']);
+  });
+
+  it('RATCHET-MAIN-1: main carrying one raised key does not excuse a raise of another key', () => {
+    const base = canon({ about: 'x', files: { 'a.ts': 1, 'b.ts': 1 } });
+    const main = canon({ about: 'x', files: { 'a.ts': 2, 'b.ts': 1 } });
+    const tip = canon({ about: 'x', files: { 'a.ts': 2, 'b.ts': 2 } });
+    expect(RM.raisesOverMain(base, main, tip)).toEqual(['files.b.ts: 1 -> 2']);
+    // The control: without the b.ts raise, the a.ts raise main carries is none.
+    expect(RM.raisesOverMain(base, main, main)).toEqual([]);
+  });
 });
