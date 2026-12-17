@@ -8,7 +8,7 @@
 // =============================================================
 import { describe, it, expect } from 'vitest';
 import path, { join } from 'node:path';
-import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -2385,6 +2385,28 @@ describe('AUD-B3-5: owner lines that answer the way the owner writes them', () =
     });
   });
 
+  // Review M2: the push guard's answer step gives the spend back on a deny only, and the hook calls it.
+  it('B9: settleOwnerSpends (the hook answer step) removes the spent file on deny, keeps it on ask or allow', () => {
+    withDir((dir) => {
+      const L = 'ja, approve T-1';
+      transcript(dir, [owner(L, 'u-1')]);
+      const call = `${R} approve T-1 --by owner --owner-said "${L}"`;
+      expect(AA.overrideFinding(call, wired(dir))).toBeNull();
+      expect(spentFiles(dir)).toBe(1);
+      expect(AA.settleOwnerSpends('ask')).toBe(0);
+      expect(AA.settleOwnerSpends('allow')).toBe(0);
+      expect(spentFiles(dir)).toBe(1);
+      expect(AA.settleOwnerSpends('deny')).toBe(1);
+      expect(spentFiles(dir)).toBe(0);
+    });
+    // hook-push-guard.mjs answerWith (every answer the hook writes, the time-budget deny too) settles with its decision.
+    const hook = readFileSync(join(__dirname, '../../../../plugin/scripts/orchestrator/hook-push-guard.mjs'), 'utf8');
+    const start = hook.indexOf('const answerWith = (decision');
+    expect(start).toBeGreaterThan(0);
+    const body = hook.slice(start, hook.indexOf('writeThenExit(JSON.stringify(out));', start));
+    expect(body).toContain("require('./lib/approvalAsk.js').settleOwnerSpends(decision);");
+  });
+
   it('FR-131: a dotted id is one whole id: the line naming PUSH-CHAT-1.fixcap3 passes it, never PUSH-CHAT-1', () => {
     withDir((dir) => {
       const L = 'Approved PUSH-CHAT-1.fixcap3 another fix round. Approved FIXUSER-5 split';
@@ -2437,6 +2459,24 @@ describe('AUD-B3-5: owner lines that answer the way the owner writes them', () =
         expect(AA.overrideFinding(`${R} resolve PUSH-CHAT-1-WINDOW --answer yes --by owner --owner-said "As recommend"`, wired(dir))?.decision).toBe('deny');
         transcript(dir, [assistant('PUSH-CHAT-1-WINDOW: I recommend yes.'), owner('As recommend', 'u-2')]);
         expect(AA.overrideFinding(`${R} resolve PUSH-CHAT-1-WINDOW --answer yes --by owner --owner-said "As recommend"`, wired(dir))).toBeNull();
+      });
+    });
+
+    // Review M1: the line takes what was recommended for the id, never any other command or answer on it.
+    it('binds the call to the recommended command and answer', () => {
+      withDir((dir) => {
+        const L = 'as recommend';
+        transcript(dir, [assistant('X-1: the export. Recommend: yes.'), owner(L, 'u-1')]);
+        expect(AA.overrideFinding(`${R} approve X-1 --by owner --owner-said "${L}"`, wired(dir))?.decision).toBe('deny');
+        expect(AA.overrideFinding(`${R} resolve X-1 --answer no --by owner --owner-said "${L}"`, wired(dir))?.decision).toBe('deny');
+        expect(AA.overrideFinding(`${R} edit X-1 --add-files lib/a.js --by owner --owner-said "${L}"`, wired(dir))?.decision).toBe('deny');
+        expect(AA.overrideFinding(`${R} decide --seen X-1 --by owner --owner-said "${L}"`, wired(dir))?.decision).toBe('deny');
+        expect(AA.overrideFinding(`${R} resolve X-1 --answer yes --by owner --owner-said "${L}"`, wired(dir))).toBeNull();
+        // "Recommend: park" passes park, never edit or approve.
+        transcript(dir, [assistant('X-1: the export. Recommend: park'), owner(L, 'u-2')]);
+        expect(AA.overrideFinding(`${R} edit X-1 --add-files lib/a.js --by owner --owner-said "${L}"`, wired(dir))?.decision).toBe('deny');
+        expect(AA.overrideFinding(`${R} approve X-1 --by owner --owner-said "${L}"`, wired(dir))?.decision).toBe('deny');
+        expect(AA.overrideFinding(`${R} park X-1 --by owner --owner-said "${L}"`, wired(dir))).toBeNull();
       });
     });
 

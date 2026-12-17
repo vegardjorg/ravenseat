@@ -38,7 +38,6 @@ const CP = require('./lib/checkpoint.js');
 const FSRC = require('./lib/findingSources.js');
 // OWN-APPLY: an option's machine-readable action ({ task, addFiles }) that resolve --by owner applies itself.
 const QACT = require('./lib/questionActions.js');
-const { OWNER_BY } = require('./lib/ownerLog.js');
 const HOT = require('./lib/hotspots.js');
 
 /** The values of a repeated flag (`--choice A --choice B`): the argument right after each occurrence. */
@@ -115,8 +114,7 @@ export function cmdResolve() {
     const picked = before && choice != null ? L.pickChoice(before.q, choice).choice : null;
     // AUD-B3-5 (B11): only the files the action granted (added or already owned) count; a full refusal, an error or an
     // answer that applied nothing is no approval, and the task stays parked (grantAnswer).
-    const granted = action?.result && !action.result.error ? [...action.result.add, ...action.result.already] : [];
-    const applied = granted.length > 0;
+    const { granted, applied } = AU.grantResultOf(action?.result);
     const grants = before ? AU.grantAnswer(queue, sp[0], { picked, applied, granted, now }) : [];
     // AUTO-UNBLOCK-1: a task the queue parked while it waited on this answer continues at once, not at the next pulse.
     for (const l of AU.continueLines(AU.continuePlan(queue, { now }), { cli: CLI })) console.log(l);
@@ -213,8 +211,7 @@ function applyChoiceAction(queue, sp, before, choice, now) {
   if (before.answered)
     return { line: `ACTION ${sp}: not applied: the question was answered before, so its action is not taken (by hand: ${manual}).` };
   // AUD-B3-5 (B11): --by Owner is the owner too (the guards read --by in any case, as awayMode isOwnerBy does).
-  const byOwner = [...OWNER_BY].some((w) => w.toLowerCase() === by.toLowerCase());
-  if (!byOwner || queueBranchId())
+  if (!require('./lib/autoUnblock.js').isOwnerAnswerBy(by) || queueBranchId())
     return { line: `ACTION ${sp}: not applied: only an answer --by owner, outside a track, applies "${QACT.actionText(act)}" (by hand: ${manual}).` };
   const hotspots = HOT.hotspotsOf(CONFIG);
   const forQueue = L.cloneJson({ tasks: queue.tasks ?? [], projects: queue.projects ?? {} });

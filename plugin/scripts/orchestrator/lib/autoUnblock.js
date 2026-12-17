@@ -703,6 +703,24 @@ function grantAnswer(queue, sp, { picked = null, applied = false, granted = null
   return out;
 }
 
+/**
+ * AUD-B3-5 (B11, review M3): what a FILE GRANT action result (lib/questionActions.js applyAction) granted, for resolve:
+ * the files added or already owned; applied only when that is at least one file and the action had no error (a full
+ * refusal applies nothing). Pure.
+ * @returns {{ granted: string[], applied: boolean }}
+ */
+function grantResultOf(result) {
+  const ok = result && typeof result === 'object' && !result.error;
+  const granted = ok ? [...(Array.isArray(result.add) ? result.add : []), ...(Array.isArray(result.already) ? result.already : [])] : [];
+  return { granted, applied: granted.length > 0 };
+}
+
+/** AUD-B3-5 (B11): an answer --by owner or theBoard in any case (--by Owner is the owner, as awayMode isOwnerBy reads it). */
+function isOwnerAnswerBy(by) {
+  const v = String(by ?? '').trim().toLowerCase();
+  return [...require('./ownerLog.js').OWNER_BY].some((w) => w.toLowerCase() === v);
+}
+
 /** AUTO-PARK-3: resolve's line for a grant answer (display). */
 function grantAnswerLine(g, { cli = 'ravenseat' } = {}) {
   if (g.notApplied)
@@ -1079,6 +1097,8 @@ module.exports = {
   continueLines,
   grantAnswer,
   grantAnswerLine,
+  grantResultOf,
+  isOwnerAnswerBy,
   grantStartLines,
   parkLine,
   SKIP_MAX_H,

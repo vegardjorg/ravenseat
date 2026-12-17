@@ -921,7 +921,42 @@ function recommendNamesCall(line, call) {
     for (const row of rows) if (lineTokens(row).has(id)) for (const t of lineTokens(row)) near.add(t);
     return words.every((w) => near.has(w));
   });
-  return matching.length === 1 && matching[0] === c.ids[0];
+  if (matching.length !== 1 || matching[0] !== c.ids[0]) return false;
+  // Review M1: the call must be what was recommended for that id, not just any command on it.
+  const rec = recommendedFor(rows, c.ids[0]);
+  return rec != null && callFollows(call, c, rec);
+}
+
+/**
+ * AUD-B3-5 review M1: the words of what the assistant recommended for an id: the text after "recommend"/"anbefal" on
+ * its own rows that name the id ("X-1: ... Recommend: park" gives park), as a word set; null when none says it.
+ */
+function recommendedFor(rows, id) {
+  const out = new Set();
+  for (const row of rows) {
+    if (!lineTokens(row).has(id)) continue;
+    for (const m of row.matchAll(/\b(?:recommend(?:ed|ation|s)?|anbefal(?:t|er|ing)?)\b\s*:?\s*([^\n]*)/gi))
+      for (const t of lineTokens(m[1])) out.add(t);
+  }
+  out.delete(id);
+  return out.size ? out : null;
+}
+
+/**
+ * AUD-B3-5 review M1: true when the call does what the recommendation says. resolve: its --answer (or --choice) words
+ * all stand in the recommendation ("yes" for "Recommend: yes"; "no" never). decide: only --apply-recommended (it records
+ * the recommendation itself). Any other command: its command word stands in the recommendation ("Recommend: approve").
+ */
+function callFollows(call, c, rec) {
+  const args = splitSaid((call.args ?? []).map(String)).args.map(String);
+  if (c.name === 'resolve') {
+    const given = valueOf(args, '--answer') ?? valueOf(args, '--choice');
+    if (given == null || SC.isBuiltWord(given)) return false;
+    const said = [...lineTokens(given)];
+    return said.length > 0 && said.every((w) => rec.has(w));
+  }
+  if (c.name === 'decide') return args.includes('--apply-recommended');
+  return rec.has(c.name);
 }
 
 // ---- OWNER-YES-1 (owner 17.12): the hidden row approvals.assent, loose (the setting's default) or rigid ----------------
@@ -2279,6 +2314,14 @@ function refundOwnerSpends() {
 /** AUD-B3-5 (B9): true when the hook's final answer refuses the call (its owner line spend is given back). */
 const refusesCall = (decision) => decision === 'deny';
 
+/**
+ * AUD-B3-5 (B9, review M2): the push guard's answer step (hook-push-guard.mjs answerWith): a deny gives back the owner
+ * line spends this process made; an ask or allow keeps them. Returns how many were given back. Never throws.
+ */
+function settleOwnerSpends(decision) {
+  return refusesCall(decision) ? refundOwnerSpends() : 0;
+}
+
 /** FIXUSER-1: true when owner message `key` has no spent record yet in the data folder (a check only, nothing written). */
 function ownerLineUnspent(folder, key) {
   if (typeof folder !== 'string' || !folder || typeof key !== 'string' || !key) return false;
@@ -2935,6 +2978,7 @@ module.exports = {
   releaseOwnerSpend,
   refundOwnerSpends,
   refusesCall,
+  settleOwnerSpends,
   ownerRecordWriteFinding,
   ownerRecordShellFinding,
   ASK_MODES,

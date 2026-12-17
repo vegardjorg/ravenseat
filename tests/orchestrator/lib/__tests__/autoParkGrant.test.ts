@@ -142,6 +142,32 @@ describe('AUTO-PARK-3: an approved file grant resumes the parked task with no ha
     expect(h).toEqual([{ id: 'G', sp: 'g1', approved: true, files: ['lib/x.ts'], choice: 'Add the files' }]);
   });
 
+  // Review M3: resolve (cli/owner.mjs) reads the action result and --by through these two, then calls grantAnswer.
+  it('B11: resolve with a full refusal, a partial grant and --by Owner (grantResultOf, isOwnerAnswerBy, grantAnswer)', () => {
+    const task = () => parkedTask({ owned_files: ['lib/G.ts'] });
+    const card = { ...GRANT, actions: { 'Add the files': { task: 'G', addFiles: ['lib/x.ts', 'lib/y.ts'] } } };
+    const run = (result: unknown) => {
+      const q = { ...answered([task()]), question: { g1: card } };
+      const { granted, applied } = AU.grantResultOf(result);
+      return { q, g: AU.grantAnswer(q, 'g1', { picked: 'Add the files', applied, granted, now: iso(NOW) }) };
+    };
+    // Full refusal: nothing granted, the task stays parked through later pulses.
+    const refused = run({ task: 'G', error: null, add: [], already: [], refused: [{ path: 'lib/x.ts', reason: 'protected' }, { path: 'lib/y.ts', reason: 'protected' }] });
+    expect(refused.g[0]).toMatchObject({ approved: false, notApplied: true });
+    AU.continuePlan(refused.q, { now: iso(NOW + 60_000) });
+    expect(byId(refused.q, 'G').parked).toMatchObject({ grant: { answer: 'not-applied' } });
+    // An error result grants nothing either.
+    expect(AU.grantResultOf({ error: 'unknown task G', add: ['lib/x.ts'], already: [] })).toEqual({ granted: [], applied: false });
+    expect(AU.grantResultOf(undefined)).toEqual({ granted: [], applied: false });
+    // Partial grant: only the granted file is listed.
+    const partial = run({ task: 'G', error: null, add: ['lib/x.ts'], already: [], refused: [{ path: 'lib/y.ts', reason: 'protected' }] });
+    expect(partial.g[0]).toMatchObject({ approved: true, files: ['lib/x.ts'] });
+    expect(byId(partial.q, 'G').grant_resume.files).toEqual(['lib/x.ts']);
+    // --by Owner and the board in any case are the owner; anyone else is not.
+    expect(['owner', 'Owner', ' OWNER ', 'theBoard', 'theboard'].map((b) => AU.isOwnerAnswerBy(b))).toEqual([true, true, true, true, true]);
+    expect(['orchestrator', '', null, 'owner2'].map((b) => AU.isOwnerAnswerBy(b))).toEqual([false, false, false, false]);
+  });
+
   it('grantInfoLine names the files, why and the recommendation; null without a grant', () => {
     expect(QA.grantInfoLine(GRANT)).toBe(
       'File grant: lib/x.ts to G; why: G needs lib/x.ts to finish its fix.; recommended: Add the files (your answer applies it; approve resumes the parked task).',
