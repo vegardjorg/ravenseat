@@ -962,7 +962,8 @@ function countTurns(text, last = null) {
     const o = E.parse(l);
     if (o === undefined) continue;
     const e = E.entry(o);
-    if (e.kind !== 'assistant' || !e.usage) continue;
+    // AUD-B5-2: a synthetic API error row (usage 0) is no model turn.
+    if (e.kind !== 'assistant' || !e.usage || e.synthetic || e.apiError) continue;
     const mid = e.messageId ?? null;
     if (mid !== null && mid === id) continue;
     id = mid;
@@ -1072,8 +1073,11 @@ function pauseAdvice({ prompt, n, orchestrator, threshold = PAUSE_THRESHOLD, mod
 const END_REASON =
   'Finish: commit the work and write the RESULT line (or PARTIAL/REFUSE with the reason) before you stop.';
 
-/** An end line: the RESULT line, or PARTIAL / REFUSE (with a reason). */
-const END_LINE = /\bRESULT\s+status=|\bPARTIAL\b|\bREFUSE[DS]?\b/;
+/**
+ * An end line: the RESULT line, or PARTIAL / REFUSE (with a reason), at the start of a line (AUD-B5-2: "the PARTIAL
+ * output so far" mid-sentence is no end line).
+ */
+const END_LINE = /^\s*(?:RESULT\s+status=|PARTIAL\b|REFUSE[DS]?\b)/m;
 
 /**
  * Has the agent written an end line in its last message? Looks at `last_assistant_message` from the hook input and at the

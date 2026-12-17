@@ -65,9 +65,11 @@ function ownCommits(track) {
   const HQ = require('./lib/hookQueueRead.js');
   const queue = HQ.queueOf(dataFolder());
   if (!queue) return null;
-  const o = HQ.taskOf(queue, track);
+  // AUD-B5-2: a fix round's mission names "X-r2"; rounds: true finds X. The round's own start is the current attempt's
+  // base_sha (the branch tip when the round began), so round-1 commits do not count for round 2.
+  const o = HQ.taskOf(queue, track, { rounds: true });
   const branch = o?.branch ?? (o ? `${k.branchPrefix ?? 'queue/'}${o.id}` : null);
-  const start = o?.head_start;
+  const start = require('./lib/logic/attempt.js').current(o)?.base_sha ?? o?.head_start;
   const base = k.baseBranch;
   if (!branch || !SAFE_REF.test(branch)) return null;
   if (!start || !/^[0-9a-f]{7,40}$/i.test(start)) return null;
