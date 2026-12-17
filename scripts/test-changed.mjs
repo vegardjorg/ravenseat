@@ -554,6 +554,21 @@ export function raiseListOf(cfg) {
   return Array.isArray(cfg?.protectedPaths) ? cfg.protectedPaths : undefined;
 }
 
+/**
+ * PROC-GUARD-1: the console line for the red-team files a raise-path change adds, with their cost (the added time: the
+ * measured estimate, else the old rule), or null when the pick added and cut none. Pure apart from poolFor's env read.
+ * @param {{ tests: string[], why: Map<string, string>, redteamCut?: string[] }} pick
+ * @param {Map<string, string|null>} files
+ * @param {Map<string, number>} [measured] each file's measured median in seconds
+ */
+export function raiseAddedLine(pick, files, measured = new Map()) {
+  const raised = pick.tests.filter((t) => String(pick.why.get(t) ?? '').startsWith('red-team (raise path)'));
+  if (!raised.length && !pick.redteamCut?.length) return null;
+  const est = pickEstimates(raised, files, measured);
+  const cut = pick.redteamCut?.length ? `; ${pick.redteamCut.length} more import it (the full gate and CI run them)` : '';
+  return `test:changed: a raise-path change adds ${raised.length} red-team test files (about ${est.measured ?? est.old} s)${cut}`;
+}
+
 /** The project config (queueConfig finds the main checkout's file), or null when it cannot be read. */
 function projectConfig() {
   try {
@@ -3737,12 +3752,8 @@ function main(argv) {
   if (skipLine) console.log(skipLine);
   if (redLine) console.log(redLine);
   // PROC-GUARD-1: the red-team files a raise-path change adds, with their measured cost (the added time).
-  const raised = pick.tests.filter((t) => String(pick.why.get(t) ?? '').startsWith('red-team (raise path)'));
-  if (raised.length || pick.redteamCut?.length) {
-    const est = pickEstimates(raised, files, readFileMedians(fileTimesPath(logRoot())));
-    const cut = pick.redteamCut?.length ? `; ${pick.redteamCut.length} more import it (the full gate and CI run them)` : '';
-    console.log(`test:changed: a raise-path change adds ${raised.length} red-team test files (about ${est.measured ?? est.old} s)${cut}`);
-  }
+  const raiseLine = raiseAddedLine(pick, files, readFileMedians(fileTimesPath(logRoot())));
+  if (raiseLine) console.log(raiseLine);
   // TEST-EFF-2: the estimate before the file lines, so a probe that keeps only the head still sees it.
   const priced = priceLines(pick, files, row, { list, gate });
   if (list) {
