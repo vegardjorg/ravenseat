@@ -163,6 +163,7 @@ export function cmdRunStop(argv, { folder = folderOf(), out = (l) => console.log
     out(`Run ${id} has already ${r.already === 'stopped' ? 'been stopped' : `finished (exit ${r.exit})`}; nothing to stop.`);
     return 0;
   }
+  if (r.survived) { err('ravenseat: run ' + id + ' still runs after the stop (runner pid ' + r.pid + '); it is not marked stopped and its key stays held. Run the stop again, or end pid ' + r.pid + ' by hand.'); return 1; }
   if (r.starting) {
     err(`Run ${id} is still starting (no runner pid yet); run ${cli} run stop ${id} again in a few seconds.`);
     return 1;
