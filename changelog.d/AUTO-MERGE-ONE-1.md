@@ -1,0 +1,1 @@
+Hardened: the automatic merge of one task checks the autonomy setting and its merge guards again when the run starts, so a review item, wiring item or hold that came after the pulse keeps it from merging.
