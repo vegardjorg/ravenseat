@@ -483,6 +483,8 @@ describe('the weakening rows from the design', () => {
     ['mode', 'lite'],
     ['cloud.collect', 'auto'],
     ['tracks.autoMerge', true],
+    // cicd-RV48 (GRANT-DIALOG-OPT-1 gap L2): turning the protected-grant dialog off is itself a guard change (--i-understand).
+    ['approvals.protectedGrantDialog', 'off'],
   ];
 
   it.each(WEAKER)('%s = %j weakens', (key, value) => {
@@ -499,6 +501,8 @@ describe('the weakening rows from the design', () => {
     const more = { ...QC.STANDARD.reviewers, D: ['reviewer', 'reviewer-security'] };
     expect(row('reviewers').weakens?.(more, QC.STANDARD.reviewers)).toBe(false);
     expect(row('push.mode').weakens?.('owner', 'owner')).toBe(false);
+    expect(row('approvals.protectedGrantDialog').weakens?.('on', 'on')).toBe(false);
+    expect(row('approvals.protectedGrantDialog').weakens?.('on', 'off')).toBe(false);
   });
 
   // ASK-OFF (owner decision 10.12, om-ea7fa0959be1): approvals.ask is off by default. Off never weakens against an off

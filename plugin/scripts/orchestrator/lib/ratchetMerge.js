@@ -1,7 +1,8 @@
 // =============================================================
 // lib/ratchetMerge.js: RATCHET-MERGE-1. A conflict in a ratchet baseline file (`*.baseline.json`: allowed counts per
 // file, or a total `max`, that may only shrink) is resolved by a three-way merge of the values, never by hand.
-// Pure logic, no git and no files.
+// Pure logic, no git and no files, except checkBaselinesAtMerge at the end (FRICTION-SMALL-1: the merge's check that a
+// branch's baseline only lowers counts; it reads both versions with git).
 //
 // Why: on the night of 14.12 three tracks each lowered entries in the same baseline (rawQueueSeed.baseline.json); git
 // saw edits on neighbouring lines as a conflict, so each merge stopped (6 conflicts, 2 guard overrides). The values
@@ -16,11 +17,12 @@
 //     resolved by hand ({ ok: false, reason }).
 // The merged count is checked as before: the guard test that reads the baseline runs on the merged tree in the merge's
 // test run, so a value that is too low there is red, never loosened here.
-// Used by: merge-track.mjs resolveOne (WIRE). Tested in tests/orchestrator/lib/__tests__/ratchetMerge.test.ts.
+// Used by: merge-track.mjs resolveOne and the guard step before the merge (WIRE). Tested in tests/orchestrator/lib/__tests__/ratchetMerge.test.ts.
 // =============================================================
 
 /** A ratchet baseline file: `<name>.baseline.json` anywhere in the tree. */
-const RATCHET_FILE = /(^|[\\/])[^\\/]+\.baseline\.json$/;
+// Case-insensitive (FRICTION-SMALL-1 round 2): a case-only rename (X.Baseline.JSON) is still a baseline.
+const RATCHET_FILE = /(^|[\\/])[^\\/]+\.baseline\.json$/i;
 const isRatchetBaseline = (file) => RATCHET_FILE.test(String(file ?? ''));
 
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
@@ -95,4 +97,291 @@ function mergeRatchet(base, ours, theirs) {
   }
 }
 
-module.exports = { isRatchetBaseline, mergeRatchet };
+// ---- FRICTION-SMALL-1: the merge checks that a branch's baseline only tightens -----------------------------------------
+// Why: `edit --add-files` of a *.baseline.json was always asked (grantDecision.js rule baseline), so a track that lowered
+// a count waited on the owner. The grant is now given to the task that owns the baseline's guard, and the merge is the
+// check: a branch whose baseline only lowers counts (or removes entries) passes; one that raises any count stops for the
+// owner (exit 4, --allow-guard overrides and is logged), whoever owns the file.
+// Round 2 (owner design decision 17.12, "As recommend"), so the class is closed rather than each spelling:
+//   1. canonical form: the tip text must equal JSON.stringify(parsed, null, 2) + "\n" (LF, no BOM, keys in the order
+//      written: the repo's baselines are written by hand and by JSON.stringify(x, null, 2), neither sorts keys). Duplicate
+//      keys, a BOM, CRLF, other spacing or trailing text stop ("baseline not in canonical form"); a base that is not
+//      canonical is only noted, the tip decides;
+//   2. no moves: an added, deleted, renamed, copied or type-changed baseline (any case) stops, whatever its content;
+//   3. the count comparison below (provably lower or equal) on top.
+
+/** A byte order mark at the start of a text (a base that has one is parsed without it; the tip may not have one). */
+const BOM_START = new RegExp('^\\ufeff');
+
+/** The canonical text of a baseline value: the repo's writer format (2-space JSON, keys in their order, LF, final newline). */
+const canonicalText = (v) => `${JSON.stringify(v, null, 2)}\n`;
+
+/**
+ * Why a baseline text is not in canonical form, or null when it is. A text that does not parse: null here (ratchetRaises
+ * names that). Pure.
+ * @param {string} s
+ * @returns {string|null}
+ */
+function canonicalProblem(s) {
+  const t = String(s ?? '');
+  if (t.charCodeAt(0) === 0xfeff) return 'baseline not in canonical form (a BOM)';
+  let v;
+  try {
+    v = JSON.parse(t);
+  } catch {
+    return null;
+  }
+  if (t === canonicalText(v)) return null;
+  const detail = /\r/.test(t) ? 'CRLF line ends' : 'not JSON.stringify(value, null, 2) plus a newline (spacing, duplicate keys, a non-finite number or trailing text)';
+  return `baseline not in canonical form (${detail})`;
+}
+
+/** Does a JSON value hold a number anywhere (a counted value)? */
+function hasNumber(v) {
+  if (typeof v === 'number') return true;
+  if (Array.isArray(v)) return v.some(hasNumber);
+  if (isObject(v)) return Object.values(v).some(hasNumber);
+  return false;
+}
+
+/** A short name of a JSON value's kind, for a reason line. */
+const kindOf = (v) => (v === null ? 'null' : Array.isArray(v) ? 'a list' : isObject(v) ? 'an object' : typeof v === 'string' ? 'text' : typeof v);
+
+/** The key field list items are matched by ({ file, n } entries): the first of these every item has, unique, or null. */
+const ITEM_KEYS = ['file', 'path', 'id', 'name'];
+function itemKey(...lists) {
+  for (const k of ITEM_KEYS) {
+    const ok = lists.every((l) => {
+      const seen = new Set();
+      for (const x of l) {
+        if (!isObject(x) || typeof x[k] !== 'string' || seen.has(x[k])) return false;
+        seen.add(x[k]);
+      }
+      return true;
+    });
+    if (ok) return k;
+  }
+  return null;
+}
+
+/**
+ * The walk of ratchetRaises: compares the tip value `t` with the base value `b` at `at`, pushing one line per value it
+ * cannot prove is lower or equal. `counted`: the parent object held a count in the base (a counted map), so a new
+ * entry there must carry a count; a new entry with no number in it cannot be proved lower, so it stops too.
+ */
+function compareCounts(b, t, at, out, counted) {
+  const where = at || '(the file)';
+  if (t === undefined) return; // removed: the tighter value
+  if (b === undefined) {
+    if (hasNumber(t)) out.push(`${where}: added (${JSON.stringify(t).slice(0, 60)})`);
+    else if (counted) out.push(`${where}: a new entry without a count (${kindOf(t)}) in a counted map`);
+    return;
+  }
+  if (typeof b === 'number') {
+    if (typeof t !== 'number' || !Number.isFinite(t)) out.push(`${where}: was the count ${b}, is now ${kindOf(t)}`);
+    else if (t > b) out.push(`${where}: ${b} -> ${t}`);
+    return;
+  }
+  if (Array.isArray(b)) {
+    if (!Array.isArray(t)) {
+      if (hasNumber(b) || hasNumber(t)) out.push(`${where}: was a list with counts, is now ${kindOf(t)}`);
+      return;
+    }
+    if (!hasNumber(b) && !hasNumber(t)) return; // a list of reasons: text, no count
+    if (same(b, t)) return;
+    if (b.every((x) => typeof x === 'number') && t.every((x) => typeof x === 'number')) {
+      t.forEach((x, i) => compareCounts(b[i], x, `${at}[${i}]`, out, true));
+      return;
+    }
+    const k = itemKey(b, t);
+    if (!k) {
+      out.push(`${where}: a list with counts changed and its items cannot be matched by ${ITEM_KEYS.join('/')}`);
+      return;
+    }
+    const before = new Map(b.map((x) => [x[k], x]));
+    for (const x of t) compareCounts(before.get(x[k]), x, `${at}[${k}=${x[k]}]`, out, true);
+    return;
+  }
+  if (isObject(b)) {
+    if (!isObject(t)) {
+      if (hasNumber(b) || hasNumber(t)) out.push(`${where}: was an entry with counts, is now ${kindOf(t)}`);
+      return;
+    }
+    const inner = hasNumber(b);
+    for (const key of Object.keys(t)) compareCounts(has(b, key) ? b[key] : undefined, t[key], at ? `${at}.${key}` : key, out, inner);
+    return;
+  }
+  // The base held text, a boolean or null: a count there now is new.
+  if (hasNumber(t)) out.push(`${where}: was ${kindOf(b)}, is now a count (${JSON.stringify(t).slice(0, 60)})`);
+}
+
+/**
+ * The values a baseline's new version cannot prove lower than its base version, as text lines ("files.a.js: 2 -> 3",
+ * "max: added (4)"). Passes only: a number at the same path that is lower or equal, a removed entry, a text change
+ * outside the counts (a reason is no count). Fails closed (FRICTION-SMALL-1 fix round 1, the class, not the spelling):
+ * a raised number; a new number anywhere (a new entry, a rename: the same count under a new key); a count that became
+ * text, null, an object or a list; a new entry without a count in a counted map; a list with counts whose items cannot
+ * be matched by key (file/path/id/name; a plain number list is compared by position); a version that does not parse.
+ * No base (a new baseline file): nothing to raise from, []. No tip (deleted): [].
+ * @param {string|null} base the file at the fork point (null when the branch adds it)
+ * @param {string|null} tip the file on the branch (null when the branch deletes it: nothing raised)
+ * @returns {string[]}
+ */
+function ratchetRaises(base, tip) {
+  if (base == null || tip == null) return [];
+  // Round 2: the tip must be in canonical form (duplicate keys, a BOM, CRLF or trailing text could hide a raise).
+  const form = canonicalProblem(tip);
+  if (form) return [form];
+  let B, T;
+  try {
+    [B, T] = [base, tip].map((s) => JSON.parse(String(s).replace(BOM_START, '')));
+  } catch (e) {
+    return [`does not parse: ${e.message}`];
+  }
+  const out = [];
+  compareCounts(B, T, '', out, true);
+  return out;
+}
+
+/**
+ * The baselines a branch raises: `entries` = [{ path, base, tip }] (texts, null when absent). Only ratchet baselines
+ * count. Pure. @returns {{ path: string, raises: string[] }[]}
+ */
+function raisedBaselines(entries = []) {
+  const out = [];
+  for (const e of entries ?? []) {
+    if (!e || !isRatchetBaseline(e.path)) continue;
+    const raises = ratchetRaises(e.base, e.tip);
+    if (raises.length) out.push({ path: e.path, raises });
+  }
+  return out;
+}
+
+/** The text of the stop (or the override line) for raised baselines. */
+function raisedBaselinesText(branch, raised, { allowGuard = false } = {}) {
+  const list = raised.map((r) => `  ${r.path}: ${r.raises.slice(0, 10).join('; ')}${r.raises.length > 10 ? `; … ${r.raises.length - 10} more` : ''}`).join('\n');
+  if (allowGuard) return `RATCHET BASELINE RAISED, OVERRIDDEN (--allow-guard) for ${branch}:\n${list}`;
+  return (
+    `\nRATCHET BASELINE: ${branch} raises counts in a ratchet baseline, or they cannot be proved lower (*.baseline.json, counts that may only shrink):\n${list}\n\n` +
+    'A lowered count merges by itself; a raised one is the owner\'s call. Read the diff (git diff HEAD...' +
+    `${branch} -- <path>). Not intended: a fix round that lowers or keeps the count. Intended: merge with --allow-guard ` +
+    '(logged as "guard-overridden"). Nothing was merged.'
+  );
+}
+
+/** git's name-status letters for a baseline that moved (round 2: each one stops). */
+const MOVE_WORD = { A: 'added', D: 'deleted', R: 'renamed', C: 'copied', T: 'type changed' };
+
+/** The spawn options of the merge step's git calls: a time limit, so a hung git stops the merge (fail closed). */
+function gitSpawnOptions(cwd = process.cwd(), timeoutMs = 60_000) {
+  return { cwd, encoding: 'utf8', windowsHide: true, maxBuffer: 64 * 1024 * 1024, timeout: timeoutMs };
+}
+
+/**
+ * The merge step (merge-track.mjs, before the merge; WIRE): reads each changed *.baseline.json at the fork point and at
+ * the tip with git, and stops with exit 4 when one raises a count, unless --allow-guard (then one logged line).
+ * Fails closed (fix round 1): a diff git cannot give (an error or the time limit), a merge base it cannot find, or a
+ * version of a modified baseline it cannot read stops like a raise, with the reason. Round 2: an added, deleted,
+ * renamed, copied or type-changed baseline stops whatever its content, and the tip must be in canonical form.
+ * The override row goes to `logFile` (the queue's time log, through lib/timeLogArchive.js) or to `log` (tests), with
+ * the `track` (the task id from the branch, with `branchPrefix`) and `wave` fields of the other guard rows; a failed
+ * write prints its error.
+ * `git` (tests): (...args) => { status, stdout, error? }, default a git child process in `cwd` with a time limit;
+ * `exit` (tests): default process.exit.
+ * @param {{ branch: string, tip: string, allowGuard?: boolean, cwd?: string, base?: string, branchPrefix?: string,
+ *   logFile?: string, log?: (row: object) => void, timeoutMs?: number,
+ *   git?: (...args: string[]) => { status: number|null, stdout: string, error?: Error }, exit?: (code: number) => void }} o
+ * @returns {{ path: string, raises: string[] }[]} the baselines that stopped (returned with allowGuard, or by a test exit)
+ */
+function checkBaselinesAtMerge({
+  branch,
+  tip,
+  allowGuard = false,
+  cwd = process.cwd(),
+  base = 'HEAD',
+  branchPrefix,
+  logFile = null,
+  log = null,
+  timeoutMs = 60_000,
+  git = null,
+  exit = (c) => process.exit(c),
+}) {
+  if (typeof git !== 'function') {
+    const { spawnSync } = require('child_process');
+    git = (...args) => spawnSync('git', args, gitSpawnOptions(cwd, timeoutMs));
+  }
+  const failed = (r) => !r || r.error || r.status !== 0;
+  const why = (r) => (r?.error ? r.error.message : `exit ${r?.status ?? '?'}`);
+  const stops = [];
+  const names = git('diff', '--name-status', '-z', '--no-renames', `${base}...${tip}`);
+  if (failed(names)) stops.push({ path: '(the branch diff)', raises: [`git diff ${base}...${tip} failed (${why(names)}): the baselines could not be checked`] });
+  else {
+    // -z --name-status: "<status>\0<path>\0" pairs (no renames, so one path each).
+    const parts = String(names.stdout).split('\0');
+    const changed = [];
+    for (let i = 0; i + 1 < parts.length; i += 2) if (parts[i] && isRatchetBaseline(parts[i + 1])) changed.push({ status: parts[i][0], path: parts[i + 1] });
+    if (changed.length) {
+      const fork = git('merge-base', base, tip);
+      if (failed(fork)) stops.push({ path: '(the merge base)', raises: [`git merge-base ${base} ${tip} failed (${why(fork)}): the baselines could not be checked`] });
+      else {
+        const forkSha = String(fork.stdout).trim();
+        const entries = [];
+        for (const c of changed) {
+          // Round 2, no moves: only a modified baseline is compared; an add, delete, rename or copy (D + A with
+          // --no-renames, any case) or a type change stops, whatever its content.
+          if (c.status !== 'M') {
+            stops.push({ path: c.path, raises: [`${MOVE_WORD[c.status] ?? `changed with git status ${c.status}`}: a ratchet baseline is not added, deleted, renamed or copied by a track`] });
+            continue;
+          }
+          const read = (rev) => {
+            const r = git('show', `${rev}:${c.path}`);
+            return failed(r) ? { error: `git show ${rev}:${c.path} failed (${why(r)})` } : { text: String(r.stdout) };
+          };
+          const b = read(forkSha);
+          const t = read(tip);
+          if (b.error || t.error) stops.push({ path: c.path, raises: [`${b.error ?? t.error}: cannot prove the counts are lower`] });
+          else {
+            // A base that is not canonical is noted, never a stop on its own: only the tip decides.
+            const baseForm = canonicalProblem(b.text);
+            if (baseForm) console.log(`NOTE ${c.path}: the base version is ${baseForm.replace(/^baseline /, '')}; the tip decides.`);
+            entries.push({ path: c.path, base: b.text, tip: t.text });
+          }
+        }
+        stops.push(...raisedBaselines(entries));
+      }
+    }
+  }
+  if (!stops.length) return [];
+  if (!allowGuard) {
+    console.error(raisedBaselinesText(branch, stops));
+    exit(4);
+    return stops;
+  }
+  console.log(raisedBaselinesText(branch, stops, { allowGuard: true }));
+  let track = branch;
+  try {
+    track = require('./mergeGuard.js').taskIdFromBranch(branch, branchPrefix) ?? branch;
+  } catch {
+    /* error-ignored: the branch name stands in for the task id in the row */
+  }
+  const row = { time: new Date().toISOString(), wave: track !== branch ? 'queue' : null, track, event: 'guard-overridden', branch, baselines: stops.map((r) => r.path) };
+  try {
+    if (typeof log === 'function') log(row);
+    else if (logFile) require('./timeLogArchive.js').appendText(logFile, `${JSON.stringify(row)}\n`);
+  } catch (e) {
+    console.error(`  (could not log guard-overridden: ${e?.message ?? e})`);
+  }
+  return stops;
+}
+
+module.exports = {
+  isRatchetBaseline,
+  mergeRatchet,
+  canonicalText,
+  canonicalProblem,
+  ratchetRaises,
+  raisedBaselines,
+  raisedBaselinesText,
+  gitSpawnOptions,
+  checkBaselinesAtMerge,
+};

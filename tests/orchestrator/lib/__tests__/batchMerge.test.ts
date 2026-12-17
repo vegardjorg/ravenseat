@@ -1706,6 +1706,26 @@ describe('AUTO-MERGE-ONE-1: the pure rules of the auto merge of one', () => {
     ].map((r) => AL.buildRow(r, { now: Date.parse('2026-12-17T00:00:00Z'), mode: 'safe' }));
     expect(AL.usageCounters(rows).merge).toMatchObject({ eligible: 2, started: 2, completed: 1, failed: 1 });
   });
+
+  // KS-S35 (autonomi-RV2 security L1): the detached run of one re-checks the guards the pulse decided it on.
+  it('the run of one refuses when autonomy went off or the task picked up an open item, wiring, a hold or D+ since the pulse', () => {
+    const memory = { key: BM.autoKey(['A'], BASE), ids: ['A'], one: true, tip: TIP };
+    const run = (task: Record<string, unknown>, x: Record<string, unknown> = {}) =>
+      BM.autoRunRefusal({ ids: ['A'], threshold: 3, known: ['A'], memory, base: BASE, ...BM.autoRunFacts([cand(task)], 'safe'), ...x });
+    expect(run(clean('A'))).toBeNull();
+    expect(BM.autoRunFacts([cand(clean('A'))], 'full')).toMatchObject({ ready: ['A'], mode: 'full' });
+    expect(run(clean('A'), { mode: 'off' })).toMatch(/autonomy\.transitions is off now/);
+    expect(run(clean('A'), { mode: null })).toMatch(/autonomy\.transitions is unknown now/);
+    expect(run(clean('A', { review_items: [{ status: 'open' }] }))).toMatch(/^A no longer passes the auto merge guards: 1 open review item/);
+    expect(run(clean('A', { wiring: [{ status: 'open' }] }))).toMatch(/1 open wiring item/);
+    expect(run(clean('A', { parked: { at: 'x', reason: 'owner' } }))).toMatch(/merge hold/);
+    expect(run(clean('A', { class: 'D+' }))).toMatch(/D\+/);
+    // example-RV34 L2: the branch moved to a new tip after the pulse; the green proof (gate_check.tip) is for the old one.
+    expect(run(clean('A'), { facts: [cand(clean('A'), { tip: 'd'.repeat(40) })] })).toMatch(/^A no longer passes the auto merge guards: no green quick gate proof on its tip/);
+    // No facts for a run of one: fail closed. A batch run (no one-mark) is not asked for them.
+    expect(run(clean('A'), { facts: null })).toMatch(/could not be read again for A/);
+    expect(BM.autoRunRefusal({ ids: ['A'], threshold: 3, known: ['A'], ready: ['A'], memory: { key: memory.key }, base: BASE })).toBeNull();
+  });
 });
 
 describe('AUTO-BATCH: pulse-check starts the batch merge itself (temp repos, the run in-process)', { concurrent: true, timeout: 240_000 }, () => {
@@ -1823,6 +1843,24 @@ describe('AUTO-BATCH: pulse-check starts the batch merge itself (temp repos, the
     expect(o).not.toMatch(/AUTO MERGE|AUTO BATCH/);
     expect(off.ranSteps()).toEqual([]);
     expect(off.find('A').status).toBe('review');
+  });
+
+  // KS-S35 (autonomi-RV2 gap L2): MERGE-HOLD-1, `pause --merges` on the queue: the pulse merges nothing by itself.
+  // What it locks (example-RV34 L1): the pulse's own hold check (cli/pulseCheck.mjs autoBatchStep, L.mergeHoldOf); without
+  // it the pulse would print AUTO MERGE started (merge itself would then exit 15, so the status alone proves nothing).
+  // The run of one's re-check (autoRunRefusal) is locked by the pure test above, not here.
+  it('AUTO-MERGE-ONE-1: under a merge hold (pause --merges) one clean task under autonomy safe is not merged by the pulse', async () => {
+    const held = autoProject(3);
+    const cfgFile = path.join(held.folder, 'queue.config.json');
+    fs.writeFileSync(cfgFile, JSON.stringify({ ...JSON.parse(fs.readFileSync(cfgFile, 'utf8')), autonomy: { transitions: 'safe' } }));
+    held.track('A', { 'a.txt': 'A\n' });
+    const qFile = path.join(held.folder, 'queue.json');
+    const q = JSON.parse(fs.readFileSync(qFile, 'utf8'));
+    fs.writeFileSync(qFile, JSON.stringify({ ...q, merge_hold: { since: new Date().toISOString(), reason: 'push is tested', by: 'test' } }));
+    const h = (await held.run('pulse-check', '--include-owner')).out;
+    expect(h).not.toMatch(/AUTO MERGE|AUTO BATCH/);
+    expect(held.ranSteps()).toEqual([]);
+    expect(held.find('A').status).toBe('review');
   });
 });
 

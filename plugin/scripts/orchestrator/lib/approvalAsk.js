@@ -678,6 +678,7 @@ function callIds(call) {
     const ids = new Set();
     const words = [];
     let unreadable = false;
+    let sawPositional = false;
     for (let i = 0; i < args.length; i += 1) {
       const a = args[i];
       let flag = null;
@@ -697,6 +698,14 @@ function callIds(call) {
         unreadable = true;
         continue;
       }
+      // FIXUSER-1: plan's subcommand (the first positional word, lower case letters only: prioritize-many) is the
+      // command's own word, never an id (plan ids are PL-3, P-1); the line names it as a word.
+      if (!flag && name === 'plan' && !sawPositional && /^[a-z]+(?:-[a-z]+)+$/.test(val)) {
+        sawPositional = true;
+        words.push(val);
+        continue;
+      }
+      if (!flag) sawPositional = true;
       if (flag === '--json') {
         const found = name === 'add' ? jsonIds(val) : [];
         if (found == null) unreadable = true;
@@ -751,7 +760,7 @@ function commandWordsBeforeIds(text) {
  * (case-insensitive); a call with no ids needs its command word or one of its positional words (4+ characters, not a
  * number). False when the ids cannot be read. A quoted line about T-1 never passes a call on Q-9.
  */
-function lineNamesCall(text, call) {
+function lineNamesCall(text, call, { question = false } = {}) {
   const c = callIds(call);
   if (c.unreadable) return false;
   const tokens = lineTokens(text);
@@ -762,7 +771,15 @@ function lineNamesCall(text, call) {
   const answers = c.name === 'resolve' && c.ids.length > 0;
   const verbs = answers ? commandWordsBeforeIds(text) : [...tokens].filter((t) => LINE_VERBS.has(t));
   if (verbs.length && !verbs.includes(c.name)) return false;
-  if (c.ids.length) return c.ids.every((id) => tokens.has(id));
+  if (c.ids.length) {
+    if (!c.ids.every((id) => tokens.has(id))) return false;
+    // cicd-RV48 fix round 2 (owner design 17.12): one command word per line. A line with two or more distinct command
+    // words passes no call on ids ("approve T-1, park T-2" passes neither); with one, every id on the line takes it.
+    // A line that asks a question orders nothing on its ids ("approve T-1. What about T-2?" passes neither); resolve
+    // keeps its answers ("Q-1: yes, why not?" answers Q-1), and `question` (HF-FLOW-C: the text is the question a bare
+    // owner yes answers, "Approve T-12?") is one by its nature.
+    return new Set(verbs).size <= 1 && (answers || question || !String(text ?? '').includes('?'));
+  }
   if (c.name && tokens.has(c.name)) return true;
   return c.words.some((w) => w.length >= 4 && !/^\d+$/.test(w) && tokens.has(w));
 }
@@ -820,7 +837,7 @@ function assentNamesCall(line, call) {
   if (c.unreadable || !c.ids.length) return false;
   const named = askedIds(asked);
   if (named.size !== c.ids.length || !c.ids.every((id) => named.has(id))) return false;
-  return lineNamesCall(asked, call);
+  return lineNamesCall(asked, call, { question: true });
 }
 
 /** OWNER-LINE-3: the hidden row approvals.ownerLine: 'ask' (the dialog, as before) or 'strict' (the default, any other value). */
@@ -843,7 +860,9 @@ const STALE_WHY = {
   none: 'no newest owner chat line could be read (a newer owner message may still wait in the input queue)',
   stale: "its --owner-said is not the owner's newest chat line",
   unnamed: "the owner's newest chat line does not name what this call acts on",
-  spent: 'the owner line was already used for this same call',
+  spent:
+    'the owner line was already used for this same call (if it never ran, ask the owner in chat for a new chat line ' +
+    'naming it: a new owner message gives one new pass)',
 };
 
 /**
@@ -1715,7 +1734,9 @@ function loopPromptForms() {
     const { prompt } = require('./rescuePulse.js').loopLines({ now: 0, hours: 1, cli: NAMES.CLI_NAME, checklist: MARK('C'), scratch: MARK('S') });
     rescue = escapeRe(prompt)
       .replace(escapeRe(` --scratchpad ${MARK('S')}`), '(?: --scratchpad [^`\\n]+)?')
-      .replace(escapeRe(MARK('C')), '[^\\n]+?')
+      // cicd-RV48 (S4-L1): the checklist slot is the checklist path only (it always ends docs/pulse-checklist.md, no
+      // comma, semicolon, ! or ?, no dot before a space), so owner words such as "x. nei, park T-1." never fit in it.
+      .replace(escapeRe(MARK('C')), '(?:[^\\n,;!?.]|\\.(?!\\s))*?docs/pulse-checklist\\.md')
       .replace(escapeRe('1970-01-01T01:00Z'), '\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}Z');
   } catch {
     rescue = null; // error-ignored: the rescue prompt is then not known as a loop prompt (fail closed)
@@ -1886,6 +1907,36 @@ function spendOwnerLine(folder, key) {
   }
 }
 
+/** FIXUSER-1: true when owner message `key` has no spent record yet in the data folder (a check only, nothing written). */
+function ownerLineUnspent(folder, key) {
+  if (typeof folder !== 'string' || !folder || typeof key !== 'string' || !key) return false;
+  try {
+    const p = require('node:path');
+    return !require('node:fs').existsSync(p.join(folder, SPENT_DIR, hashOf(key).slice(0, 40)));
+  } catch {
+    return false; // error-ignored: unknown counts as spent, no pass
+  }
+}
+
+/**
+ * FIXUSER-1 (FR-118): the transcripts whose current tool call another check of this hook process has already refused
+ * (hook-owner-first.mjs ownerFirstDeny runs before the push guard's decision, hook-push-guard.mjs foldedDenies). That
+ * call never runs, so its owner line is only checked, never spent: the retry after the owner's answer passes. Process
+ * memory only (one hook process per tool call); a hold can only keep a record from being written, never pass a call
+ * the refusal does not already deny.
+ */
+const HELD_SPENDS = new Set();
+
+/** FIXUSER-1: the current tool call of this transcript was refused by another check; its owner line stays unspent. */
+function holdOwnerSpend(transcript) {
+  if (typeof transcript === 'string' && transcript) HELD_SPENDS.add(transcript);
+}
+
+/** FIXUSER-1: ends holdOwnerSpend for this transcript. */
+function releaseOwnerSpend(transcript) {
+  HELD_SPENDS.delete(transcript);
+}
+
 /** r2: the push guard's ownerLine and ownerSpend options for overrideFinding (folderOf read only when a pass is due). */
 function ownerAnswerOptions(transcript, folderOf) {
   return {
@@ -1897,6 +1948,8 @@ function ownerAnswerOptions(transcript, folderOf) {
       } catch {
         folder = null; // error-ignored: no record, so no pass
       }
+      // FIXUSER-1: a refused call is judged as if it ran, but writes no record (the refusal stands in the hook).
+      if (HELD_SPENDS.has(transcript)) return ownerLineUnspent(folder, key);
       return spendOwnerLine(folder, key);
     },
   };
@@ -2501,6 +2554,8 @@ module.exports = {
   SPENT_DIR,
   spendOwnerLine,
   ownerAnswerOptions,
+  holdOwnerSpend,
+  releaseOwnerSpend,
   ownerRecordWriteFinding,
   ownerRecordShellFinding,
   ASK_MODES,

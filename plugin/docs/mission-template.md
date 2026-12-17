@@ -217,13 +217,14 @@ names the file, so the owner can add it to the task.
 5. Can a rate limit or global limit be used to lock everyone out (DoS)?
 6. Are rows locked in the same order in every function that touches them?
 7. Are internal helper functions closed to public callers?
-8. Diff touches guard, permission, hook or approval files: run the `reviewer-security` checklist (its Check line
-   and web checkpoints) on your own diff, fix what it finds, and list what you checked.
 <!-- /class -->
 <!-- when: security -->
 
-**Threat model (D+ and security):** before the first edit, three lines atop `track-result.md` (or the track block's
-own): `Attacker:`, `Must stop:`, `Documented limits:`; build to them.
+**Threat model (D+ and security):** before the first edit, three lines atop `track-result.md`: `Attacker:`,
+`Must stop:`, `Documented limits:`; build to them. A parser or guard fails closed on what it cannot read and parses
+with the consumer's own function.
+8. Self-check: run the `reviewer-security` checklist on your diff, probe each bypass's siblings, fix, list
+   what you checked.
 <!-- /when -->
 <!-- class: K D D+ -->
 
@@ -279,10 +280,10 @@ A fixed bug another change could easily repeat gets one line `GATE <failure clas
 refused, put the `GATE` and `EVIDENCE` lines and the owner questions in the answer, and say the file was refused.
 <!-- /when -->
 <!-- when: !fix -->
-**Report:** after your last commit and a green precheck, Write `<folder>/judgement.json` (status, summary, ownerQuestions, assumptions, deviations, evidence, wire, gate, door, blast, probe, edge, acceptance, notRun), run `ravenseat draft-result <TRACK> --scratchpad "<scratchpad-root>" --judgement "<folder>/judgement.json"`: it writes `track-result.md`, do not Read it (long version there<CLIENT_REPORT_WITH>, not in the answer). The answer STARTS with the same RESULT line, no spaces inside the values:
+**Report:** after the last commit and green precheck, Write `<folder>/judgement.json` (status, summary, ownerQuestions, assumptions, deviations, evidence, wire, gate, door, blast, probe, edge, acceptance, notRun, threatModel, selfReview, redFirst), run `ravenseat draft-result <TRACK> --scratchpad "<scratchpad-root>" --judgement "<folder>/judgement.json"`: it writes `track-result.md`, do not Read it (long version there<CLIENT_REPORT_WITH>, not in the answer). The answer STARTS with that RESULT line, no spaces in values:
 `RESULT status=DONE|PARTIAL branch=<branch> head=<sha> commits=<n> migr=<first-last|-> gates=TARGETED|OK|RED probe=<before→after|-> ownerQuestions=<n> edge=<functions|->`,
 for example `RESULT status=DONE branch=queue/X head=880cc399 commits=3 migr=- gates=TARGETED probe=- ownerQuestions=0 edge=-`
-(`gates`: `TARGETED` = precheck, done command and targeted tests green; `RED` = red; `edge` = server functions to deploy).
+(`gates`: `TARGETED` = precheck, done command and targeted tests green; `edge` = functions to deploy).
 If the file is refused, do not try other names: put the `GATE` and `EVIDENCE` lines and the owner questions in the answer, and say the file was refused.
 **Report cap: the answer to the orchestrator is at most about 1,500 characters**: the RESULT line, then at most 5
 lines (owner questions one sentence each, HIGH findings, what must be deployed, what the orchestrator must do

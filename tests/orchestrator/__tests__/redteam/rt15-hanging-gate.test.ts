@@ -19,12 +19,12 @@
 // the runner is killed (no tree), and on POSIX also its process group, as a crashed merge's tree would be.
 // =============================================================
 import { describe, it, expect } from 'vitest';
-import { spawn, spawnSync } from 'node:child_process';
+import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { cleanEnv } from '../helpers/runNode';
 import { expectUserThingsIntact, snapshot, userMess } from './lab';
-import { FIXTURE_CAP_MS, killTree, ownTree, pidsStillAlive, project, queueSpace, SCRIPTS, tmp } from './project';
+import { FIXTURE_CAP_MS, killTree, ownLive, ownTree, pidsStillAlive, project, queueSpace, SCRIPTS, tmp } from './project';
 import { merge } from './merge';
 
 /**
@@ -138,10 +138,18 @@ async function waitFor(file: string, ms = 60_000) {
 }
 
 
+/**
+ * Still our running child? While Node holds the child's handle and has not seen it exit, its pid cannot have been
+ * given to another process (Windows keeps the pid while a handle is open; POSIX until the child is reaped, which sets
+ * exitCode or signalCode). So this is the identity check before a kill by pid (cicd-RV59).
+ */
+const stillOurs = (child: ChildProcess) => child.pid != null && child.exitCode === null && child.signalCode === null;
+
 /** Kills the parent without warning: only it, or (POSIX, `group`) its whole process group. No handler runs. */
-function killParent(pid: number, group: boolean) {
-  if (group) process.kill(-pid, 'SIGKILL');
-  else process.kill(pid, 'SIGKILL');
+function killParent(parent: ChildProcess, group: boolean) {
+  if (!stillOurs(parent)) throw new Error(`the parent ${parent.pid} ended before the crash (exit ${parent.exitCode ?? parent.signalCode}); nothing was killed`);
+  if (group) process.kill(-parent.pid!, 'SIGKILL');
+  else parent.kill('SIGKILL');
 }
 
 /** Starts `args` under node as the parent, waits until the hanging command runs, kills the parent, and lists what lives. */
@@ -152,14 +160,16 @@ async function crash(args: string[], gate: ReturnType<typeof hangingCommand>, { 
   try {
     await waitFor(gate.started);
   } catch (e) {
-    killTree(parent.pid!);
+    if (stillOurs(parent)) killTree(parent.pid!);
     throw e;
   }
-  killParent(parent.pid!, group);
+  killParent(parent, group);
   await exited;
   // The guard looks every second; a tree kill takes a moment more on Windows. The hanging command is the leaf and wrote
   // its pid, so process.kill(pid, 0) answers (no PowerShell process list; test audit 11.12).
   const left = await pidsStillAlive(gate.started, 15_000);
+  // pidsStillAlive gives only pids that still run as this run's process (ownLive: the run mark in the command line), so a
+  // pid Windows gave to another process after the gate ended is never killed here.
   for (const pid of left) killTree(pid); // a red run: the leftover guard would end them anyway
   return left.map((pid) => `pid ${pid} (${gate.command})`);
 }
@@ -204,4 +214,25 @@ describe('RT-15: a runner that dies without warning takes its hanging command al
       expect(left, 'the command outlived the wait runner').toEqual([]);
     }, 120_000);
   }
+});
+
+describe('RT-15: a leftover verdict needs the process identity, not the pid alone (PID reuse)', () => {
+  it('a live process outside the run is never reported alive (so never killed); a live fixture of the run is', async () => {
+    // A process that is alive but not this run's: what a reused pid looks like. Its command line has no run mark.
+    const stranger = spawn(process.execPath, ['-e', `setTimeout(() => {}, ${FIXTURE_CAP_MS})`], { env: cleanEnv(), stdio: 'ignore' });
+    ownTree(stranger);
+    const gate = hangingCommand();
+    const fixture = spawn(process.execPath, [gate.file], { env: cleanEnv(), stdio: 'ignore' });
+    ownTree(fixture);
+    try {
+      await waitFor(gate.started);
+      const pidFile = path.join(tmp('og-reuse-'), 'pids');
+      fs.writeFileSync(pidFile, `${stranger.pid}\n${fixture.pid}\n`);
+      expect(await pidsStillAlive(pidFile, 0)).toEqual([fixture.pid]);
+      expect(ownLive([stranger.pid!])).toEqual([]);
+    } finally {
+      stranger.kill();
+      fixture.kill();
+    }
+  }, 60_000);
 });

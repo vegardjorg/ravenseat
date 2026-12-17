@@ -18,7 +18,11 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
+import { cleanEnvNoGit } from '../helpers/runNode';
 import { project } from './project';
+
+/** git's env for the ancestry probes: no GIT_DIR or GIT_WORK_TREE of a caller (a hook) points it at another repo. */
+const gitEnv = cleanEnvNoGit();
 
 const SCRIPT = path.resolve(__dirname, '..', '..', '..', '..', 'plugin', 'scripts', 'orchestrator', 'merge-track.mjs');
 const made: string[] = [];
@@ -71,7 +75,7 @@ function setup() {
 
 describe('G2: the checked tip is the one merged', () => {
   it('a commit that lands on the branch after the checks is not merged: the merge stops and names it', () => {
-    const { g, run, write, mergeHead } = setup();
+    const { repo, g, run, write, mergeHead } = setup();
     g('switch', '-q', '-c', 'queue/A');
     write('a.txt', 'one\ntwo\nthree\nfour\n');
     g('commit', '-q', '-am', 'track: checked');
@@ -88,7 +92,10 @@ describe('G2: the checked tip is the one merged', () => {
     expect(`${r.stdout}${r.stderr}`).toContain(late.slice(0, 12));
     expect(g('rev-parse', 'HEAD')).toBe(head);
     expect(mergeHead()).toBe(false);
-    expect(spawnSync('git', ['merge-base', '--is-ancestor', late, 'main']).status).not.toBe(0);
+    // In the test repo, and exactly 1 (not an ancestor): without the cwd git ran in the real repo, did not know the sha
+    // (128) and passed whatever the merge did.
+    expect(spawnSync('git', ['merge-base', '--is-ancestor', head, 'main'], { cwd: repo, env: gitEnv }).status, 'the probe itself').toBe(0);
+    expect(spawnSync('git', ['merge-base', '--is-ancestor', late, 'main'], { cwd: repo, env: gitEnv }).status).toBe(1);
   });
 
   it('the merge commit has the checked sha as its second parent and names the branch', () => {

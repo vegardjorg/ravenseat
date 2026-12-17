@@ -510,11 +510,14 @@ function grantStartItems(queue, scratch) {
  * never parked. Fix round 2: `gone` null (the facts could not be read) changes no mark, and the held tasks (left out of
  * the facts) keep theirs; a mark kept on a conflict gives a GONE MARK KEPT line, unread facts a GONE FACTS UNREADABLE
  * line, and a parked task whose agent came back a GONE MARK CLEARED line (from the dry run when nothing changed).
- * Returns { lines, changed }; never throws (an error changes nothing).
+ * Returns { lines, changed }; never throws (an error changes nothing). `deps` ({ lib, busy(), merging() }) replaces
+ * lib/autoUnblock.js and the run readers for a test double (PULSE-WIRING-TEST-1).
  */
-function autoUnblockStep(queue, { heldIds, gone = null, gateWaiting = [], reviewRows: rowsIn = null }) {
+export function autoUnblockStep(queue, { heldIds, gone = null, gateWaiting = [], reviewRows: rowsIn = null, deps = null }) {
   try {
-    const AU = require('./lib/autoUnblock.js');
+    const AU = deps?.lib ?? require('./lib/autoUnblock.js');
+    const busy = deps?.busy ?? busyIds;
+    const merging = deps?.merging ?? mergingIds;
     // PARK-MERGE-1B: the time log rows, so a reviewer of the round that still runs keeps the task from the park.
     let reviewRows = null;
     try {
@@ -523,11 +526,12 @@ function autoUnblockStep(queue, { heldIds, gone = null, gateWaiting = [], review
       reviewRows = null; // error-ignored: no reviewer known to run; a live attempt or round still keeps the task
     }
     // AUTO-PARK-3 (AUTO-PARK-2 review L2): only a merge run keeps an idle task from the park; a receive run does not.
-    const facts = { now: Date.now(), heldIds, busy: busyIds(), merging: mergingIds(), cli: CLI, gone, gateWaiting, unknown: heldIds, unmerged: unmergedFiles, reviewRows };
+    const facts = { now: Date.now(), heldIds, busy: busy(), merging: merging(), cli: CLI, gone, gateWaiting, unknown: heldIds, unmerged: unmergedFiles, reviewRows };
     // A dry run on a copy first: most pulses change nothing, and then the queue is neither locked nor written.
-    const dry = AU.step(L.cloneJson(queue), facts);
+    // PERF-SMALL-1: with nothing in review or parked (AU.idle) there is no copy at all (1.65 MB a pulse).
+    const dry = AU.dryStep(queue, facts, { clone: L.cloneJson });
     if (!dry.changed) return { lines: dry.lines, items: [], changed: false };
-    const r = edit((q) => AU.step(q, { ...facts, busy: busyIds, merging: mergingIds }));
+    const r = edit((q) => AU.step(q, { ...facts, busy, merging }));
     const iso = new Date().toISOString();
     for (const row of r?.rows ?? []) {
       logTime(row.id, row.event, row.remark);
@@ -542,7 +546,7 @@ function autoUnblockStep(queue, { heldIds, gone = null, gateWaiting = [], review
   }
 }
 
-function jammedFor(queue, state, { heldIds, found }) {
+function jammedFor(queue, state, { heldIds, found, reviewRows = null }) {
   try {
     const busy = busyIds();
     return require('./lib/pulseJammed.js').jammedItems(queue, {
@@ -550,7 +554,7 @@ function jammedFor(queue, state, { heldIds, found }) {
       startable: state.startable,
       heldIds,
       busy,
-      unreceived: new Set((found ?? []).map((d) => d.id)),
+      unreceived: new Set((found ?? []).map((d) => d.id)), reviewRows,
       cli: CLI,
       // HF-FLOW-A: a holder whose next step is a merge is a display line while merges are held (no wake for an exit 15).
       mergeHeld: !!L.mergeHoldOf(queue),
@@ -1040,7 +1044,7 @@ function runAutoBatch(ids, { say = (l) => console.log(l) } = {}) {
       ids,
       threshold: autoThreshold(),
       known: (queue.tasks ?? []).map((o) => o.id),
-      ready: autoReady(queue, findDeliveries(queue)),
+      ...BM.autoRunFacts(autoReadyFacts(queue, findDeliveries(queue)), AU.modeOf(CONFIG)),
       memory,
       base,
     });
@@ -1775,20 +1779,26 @@ function autoHoldStep(queue, { heldIds = new Set(), scratch = '<scratchpad>', ro
  * FIX item: start its agent), once per conflict; a round prepared here that no agent took within
  * attempts.reservationTtlMin gets `attempt close <id> --outcome abandoned` (back to waiting). Off, from a track worktree,
  * the lock held or a state file that does not parse: nothing, and the REENTRY CONFLICT line stays. `deps` overrides
- * the real ones for a test double. Returns { items, lines, changed }. Never throws.
+ * the real ones for a test double (PULSE-WIRING-TEST-1 adds mode, folder, fromTrack and logEvent, so a unit test runs
+ * it on a temporary data folder with no process start). Returns { items, lines, changed }. Never throws.
  */
-function autoReentryStep(queue, { heldIds = new Set(), scratch = '<scratchpad>', now = Date.now(), deps = null } = {}) {
+export function autoReentryStep(queue, { heldIds = new Set(), scratch = '<scratchpad>', now = Date.now(), deps = null } = {}) {
   const none = { items: [], lines: [], changed: false };
-  const mode = AU.modeOf(CONFIG);
+  const mode = deps?.mode ?? AU.modeOf(CONFIG);
   if (mode === 'off') return none;
+  const folder = deps?.folder ?? FOLDER;
   const RAR = require('./lib/reentryAutoResume.js');
   const hasConflict = (queue.tasks ?? []).some((o) => o.merge_conflict?.source === 'reentry');
   if (!hasConflict) {
     // A prepared round of ours may still wait for its agent: only then is the state read.
-    const st = AU.readState(FOLDER);
+    const st = AU.readState(folder);
     if (!(st ?? []).some((e) => e?.kind === RAR.KIND && e.status === 'done' && e.attempt)) return none;
   }
-  if (fromTrackWorktree()) return none;
+  // cicd-RV38: a track worktree writes no state. The real check stays written out (tests/guards/
+  // pulseTrackWorktreeGuard.test.mjs reads this step's source for it); a test double may answer in its place.
+  if (typeof deps?.fromTrack === 'function') {
+    if (deps.fromTrack()) return none;
+  } else if (fromTrackWorktree()) return none;
   const entry = path.join(HERE, 'ravenseat.mjs');
   const d = {
     busy: busyIds,
@@ -1799,17 +1809,18 @@ function autoReentryStep(queue, { heldIds = new Set(), scratch = '<scratchpad>',
       const r = spawnSync(process.execPath, [entry, ...args], { cwd: MAIN_TREE, encoding: 'utf8', env: autoEnv(), timeout: AUTO_RESUME_MS, maxBuffer: 16 * 1024 * 1024, windowsHide: true });
       return { code: r.status ?? 1, out: `${r.stdout ?? ''}${r.stderr ?? ''}${r.error ? `\n(${r.error.message})` : ''}`.trimEnd() };
     },
+    logEvent,
     ...(deps ?? {}),
   };
   try {
-    if (!AU.takeLock(FOLDER, { now })) return none;
+    if (!AU.takeLock(folder, { now })) return none;
     try {
-      const memory = AU.readState(FOLDER);
+      const memory = AU.readState(folder);
       if (memory == null) return none; // a state file that does not parse: nothing automatic (fail closed)
       const res = RAR.runStep(queue, {
         mode,
         memory,
-        write: (s) => AU.writeState(FOLDER, s),
+        write: (s) => AU.writeState(folder, s),
         run: d.run,
         attemptOf: d.attemptOf,
         noAgent: d.noAgent,
@@ -1824,10 +1835,10 @@ function autoReentryStep(queue, { heldIds = new Set(), scratch = '<scratchpad>',
       });
       for (const x of res.decisions) note('reentry', x);
       if (res.changed)
-        logEvent([{ schema_v: 1, time: new Date(now).toISOString(), event: 'auto-transition', action: 'done', kind: RAR.KIND, tasks: res.decisions.filter((x) => x.outcome).map((x) => x.task) }]);
+        d.logEvent([{ schema_v: 1, time: new Date(now).toISOString(), event: 'auto-transition', action: 'done', kind: RAR.KIND, tasks: res.decisions.filter((x) => x.outcome).map((x) => x.task) }]);
       return { items: res.items, lines: res.lines, changed: res.changed };
     } finally {
-      AU.releaseLock(FOLDER);
+      AU.releaseLock(folder);
     }
   } catch (e) {
     return { ...none, lines: [`(auto re-entry: ${String(e?.message ?? e).split('\n')[0]}; nothing was prepared)`] };
@@ -2151,15 +2162,9 @@ export function cmdPulseCheck() {
   // AUTONOMY-FINISH-1: a defer that ran may have edited queue.json; every automatic step after it (fix, batch, hold)
   // reads the queue again, once (held tasks left out as above where `seen` was used), and the deliveries from it.
   // null (the read failed): nothing more automatic this pulse.
-  const queueAfterDefer = AU.freshQueue(autoDefer.changed, queue, read);
-  const fresh = !queueAfterDefer
-    ? null
-    : queueAfterDefer === queue
-      ? seen
-      : heldIds.size
-        ? { ...queueAfterDefer, tasks: (queueAfterDefer.tasks ?? []).filter((o) => !heldIds.has(o.id)) }
-        : queueAfterDefer;
-  const freshFound = fresh === seen ? found : fresh ? findDeliveries(fresh) : [];
+  // cicd-RV53: which queue each later step reads is lib/autonomy.js afterDefer (pinned by its unit test).
+  const steps = AU.afterDefer({ changed: autoDefer.changed, queue, seen, found, heldIds, read, deliveries: findDeliveries });
+  const { fresh, found: freshFound } = steps;
   // GATE-AUTO-FIXPREP: fix round 1 that receive prepared, sent by itself only on a red proven the track's own.
   const autoFix = fresh ? autoFixStep(fresh, { entries }) : { items: [], quiet: [] };
   const auto = fresh
@@ -2203,19 +2208,19 @@ export function cmdPulseCheck() {
   // AUTONOMY-FINISH-1 (review H1): both steps read the queue as it is after the auto defer.
   // PARK-MERGE-1B: auto-unblock is the one park engine and runs first (always on); the hold step then only resumes an
   // idle merged partial, on the queue as the unblock step left it.
-  const unblock = autoUnblockStep(queueAfterDefer ?? queue, { heldIds, gone: goneFacts, gateWaiting: waiting.ids, reviewRows: log.rows });
-  const afterUnblock = unblock.changed ? read() : (queueAfterDefer ?? queue);
-  const hold = queueAfterDefer
+  const unblock = autoUnblockStep(steps.unblock, { heldIds, gone: goneFacts, gateWaiting: waiting.ids, reviewRows: log.rows });
+  const afterUnblock = unblock.changed ? read() : steps.unblock;
+  const hold = steps.hold
     ? autoHoldStep(afterUnblock, { heldIds, scratch, rows: log.rows })
     : { items: [], lines: ['(auto hold: queue.json could not be read again after the auto defer; nothing is resumed this pulse)'], quiet: [], changed: false };
   const afterHold = hold.changed ? read() : afterUnblock;
   // REENTRY-AUTO-RESUME-1: a REENTRY CONFLICT's fix round prepared (one START REENTRY FIX item), or a round of it no
   // agent took given back after its TTL; START, JAMMED and the REENTRY CONFLICT lines read the queue after it.
-  const reentryAuto = queueAfterDefer ? autoReentryStep(afterHold, { heldIds, scratch }) : { items: [], lines: [], changed: false };
+  const reentryAuto = steps.hold ? autoReentryStep(afterHold, { heldIds, scratch }) : { items: [], lines: [], changed: false };
   const live = reentryAuto.changed ? read() : afterHold;
   const startState = {};
   const starts = startItems(live, scratch, startState);
-  const jammed = jammedFor(live, startState, { heldIds, found });
+  const jammed = jammedFor(live, startState, { heldIds, found, reviewRows: log.rows });
   // HF-FLOW-A: while merges are held an IDLE line (its next step a merge that exits 15) is a display line, no wake.
   const RI = require('./lib/reviewIdle.js');
   const idleShown = [];

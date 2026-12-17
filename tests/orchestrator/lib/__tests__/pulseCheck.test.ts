@@ -1,0 +1,228 @@
+// =============================================================
+// pulseCheck.test.ts: the pulse's auto-unblock dry run (cli/pulseCheck.mjs autoUnblockStep -> lib/autoUnblock.js
+// dryStep) makes no copy of the queue when nothing is in review or parked (PERF-SMALL-1). Measured 17.12: every pulse
+// deep-copied the whole 1.65 MB queue for a dry run that could change nothing. Pure logic only: no process starts.
+// PULSE-WIRING-TEST-1: the pulse's call sites autoReentryStep and autoUnblockStep with injected doubles and a temporary
+// data folder (autonomy off, a held lock, a state file that does not parse, a prepared round, the dry run's facts).
+// =============================================================
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
+
+/* eslint-disable @typescript-eslint/no-require-imports, @typescript-eslint/no-explicit-any */
+const AU = require('../../../../plugin/scripts/orchestrator/lib/autoUnblock') as any;
+
+const task = (id: string, extra: Record<string, unknown> = {}) => ({ id, title: `Task ${id}`, status: 'waiting', attempts: [], ...extra });
+const facts = (gone: unknown = []) => ({ now: Date.now(), heldIds: [], busy: [], merging: [], cli: 'ravenseat', gone, gateWaiting: [], unknown: [], unmerged: null, reviewRows: null });
+const copy = (q: object) => JSON.parse(JSON.stringify(q));
+
+describe('PERF-SMALL-1: the auto-unblock dry run skips the queue copy when nothing is in review or parked', () => {
+  it('no task in review and none parked: the clone is never called and nothing changes', () => {
+    const queue = { tasks: [task('A'), task('B', { status: 'running' }), task('C', { status: 'done' })] };
+    const clone = vi.fn(copy);
+    const r = AU.dryStep(queue, facts(), { clone });
+    expect(clone).not.toHaveBeenCalled();
+    expect(r).toEqual({ changed: false, lines: [], items: [], rows: [] });
+    // The same answer the full step gives on that queue.
+    const full = AU.step(copy(queue), facts());
+    expect(full.changed).toBe(false);
+    expect(full.lines).toEqual([]);
+    expect(full.items).toEqual([]);
+  });
+
+  it('a task in review, a parked task, a gone mark or GONE facts: the step runs on a copy', () => {
+    const cases = [
+      { tasks: [task('A', { status: 'review' })] },
+      { tasks: [task('A', { parked: { by: 'owner', at: new Date().toISOString() } })] },
+      { tasks: [task('A', { status: 'running', attempts: [{ id: 'a1', gone: { at: new Date().toISOString(), sign: 'gone' } }] })] },
+    ];
+    for (const queue of cases) {
+      const clone = vi.fn(copy);
+      AU.dryStep(queue, facts(), { clone });
+      expect(clone).toHaveBeenCalledTimes(1);
+    }
+    const plain = { tasks: [task('A', { status: 'running' })] };
+    for (const gone of [null, [{ id: 'A', attempt: 'a1' }]]) {
+      const clone = vi.fn(copy);
+      AU.dryStep(plain, facts(gone), { clone });
+      expect(clone).toHaveBeenCalledTimes(1);
+    }
+  });
+
+  it('the dry run never changes the queue it was given', () => {
+    const queue = { tasks: [task('A', { status: 'review' })] };
+    const before = JSON.stringify(queue);
+    AU.dryStep(queue, facts(), { clone: copy });
+    expect(JSON.stringify(queue)).toBe(before);
+  });
+});
+
+// PULSE-WIRING-TEST-1: the pulse's own call sites, with injected doubles and a temporary data folder (no process start:
+// the resume command, the track worktree check, the slot reading and the event log are doubles).
+const { autoReentryStep, autoUnblockStep } = await import('../../../../plugin/scripts/orchestrator/cli/pulseCheck.mjs');
+const AUT = require('../../../../plugin/scripts/orchestrator/lib/autonomy.js') as any;
+
+describe('PULSE-WIRING-TEST-1: autoReentryStep (cli/pulseCheck.mjs) around lib/reentryAutoResume.js runStep', () => {
+  let folder = '';
+  beforeEach(() => {
+    folder = fs.mkdtempSync(path.join(os.tmpdir(), 'ravenseat-reentry-'));
+  });
+  afterEach(() => fs.rmSync(folder, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
+
+  const now = () => Date.now();
+  /** A review task back from a park with a conflict in a file it owns (a REENTRY CONFLICT item). */
+  const conflict = (id: string, t: number) => ({
+    id,
+    status: 'review',
+    branch: `queue/${id}`,
+    owned_files: ['src/a.js'],
+    attempts: [],
+    merge_conflict: { source: 'reentry', at: new Date(t - 60_000).toISOString(), tip_sha: 'abc123', base_sha: 'def456', files: [{ file: 'src/a.js', tasks: ['B'], commits: [] }] },
+  });
+  /** The doubles: a resume that reserves attempt a2, one free slot, no busy task, no track worktree. */
+  const doubles = (queue: any, over: Record<string, unknown> = {}) => {
+    const ran: string[][] = [];
+    const events: unknown[] = [];
+    const slots = vi.fn(() => 1);
+    const deps: any = {
+      mode: 'safe',
+      folder,
+      fromTrack: () => false,
+      busy: () => new Set(),
+      slots,
+      noAgent: () => [],
+      logEvent: (rows: unknown[]) => events.push(...rows),
+      attemptOf: (id: string) => queue.tasks.find((o: any) => o.id === id)?.attempts?.at(-1) ?? null,
+      run: (args: string[]) => {
+        ran.push(args);
+        const o = queue.tasks.find((x: any) => x.id === args[1]);
+        o.attempts = [...(o.attempts ?? []), { id: 'a2', round: 2, state: 'reserved', reserved: new Date().toISOString() }];
+        return { code: 0, out: `RESUME ${o.id}-r2 (fix): prompt C:/s/prompt-${o.id}-r2.md\n` };
+      },
+      ...over,
+    };
+    return { deps, ran, events, slots };
+  };
+  const lockFile = () => path.join(folder, 'auto-transitions.lock');
+  const stateFile = () => path.join(folder, AUT.STATE_FILE);
+
+  it('autonomy off: nothing, no lock taken and no command run', () => {
+    const t = now();
+    const queue = { tasks: [conflict('A', t)] };
+    const { deps, ran } = doubles(queue, { mode: 'off' });
+    expect(autoReentryStep(queue, { now: t, deps })).toEqual({ items: [], lines: [], changed: false });
+    expect(ran).toEqual([]);
+    expect(fs.existsSync(lockFile())).toBe(false);
+  });
+
+  it('no conflict and no prepared round of ours: nothing, and the lock is never taken', () => {
+    const t = now();
+    const queue = { tasks: [{ id: 'A', status: 'review', attempts: [] }] };
+    const { deps, ran } = doubles(queue);
+    expect(autoReentryStep(queue, { now: t, deps })).toEqual({ items: [], lines: [], changed: false });
+    expect(ran).toEqual([]);
+    expect(fs.existsSync(lockFile())).toBe(false);
+  });
+
+  it('from a track worktree: nothing', () => {
+    const t = now();
+    const queue = { tasks: [conflict('A', t)] };
+    const { deps, ran } = doubles(queue, { fromTrack: () => true });
+    expect(autoReentryStep(queue, { now: t, deps }).items).toEqual([]);
+    expect(ran).toEqual([]);
+  });
+
+  it('a lock another pulse holds: nothing, and its lock is left alone', () => {
+    const t = now();
+    const queue = { tasks: [conflict('A', t)] };
+    const held = JSON.stringify({ pid: 1, at: new Date(t).toISOString(), token: 'other' });
+    fs.writeFileSync(lockFile(), held);
+    const { deps, ran } = doubles(queue);
+    expect(autoReentryStep(queue, { now: t, deps })).toEqual({ items: [], lines: [], changed: false });
+    expect(ran).toEqual([]);
+    expect(fs.readFileSync(lockFile(), 'utf8')).toBe(held);
+  });
+
+  it('a state file that does not parse: nothing (fail closed), and the lock is released', () => {
+    const t = now();
+    const queue = { tasks: [conflict('A', t)] };
+    fs.writeFileSync(stateFile(), '{ not json');
+    const { deps, ran } = doubles(queue);
+    expect(autoReentryStep(queue, { now: t, deps })).toEqual({ items: [], lines: [], changed: false });
+    expect(ran).toEqual([]);
+    expect(fs.existsSync(lockFile())).toBe(false);
+    expect(fs.readFileSync(stateFile(), 'utf8')).toBe('{ not json');
+  });
+
+  it('a conflict with a free slot: the round is prepared, its START REENTRY FIX item reaches the pulse, once', () => {
+    const t = now();
+    const queue = { tasks: [conflict('A', t)] };
+    const { deps, ran, events, slots } = doubles(queue);
+    const r = autoReentryStep(queue, { now: t, deps, scratch: 'C:/s' });
+    expect(r.changed).toBe(true);
+    expect(r.items).toHaveLength(1);
+    expect(r.items[0]).toMatch(/^START REENTRY FIX A: .*prompt C:\/s\/prompt-A-r2\.md/);
+    expect(ran).toEqual([['resume', 'A', '--reason', 'fix', '--scratchpad', 'C:/s']]);
+    expect(slots).toHaveBeenCalledWith(queue); // slotsNow is read only with a conflict
+    expect(events).toMatchObject([{ event: 'auto-transition', kind: 'auto-reentry-fix', tasks: ['A'] }]);
+    const memory = AUT.readState(folder);
+    expect(memory).toMatchObject([{ kind: 'auto-reentry-fix', task_id: 'A', status: 'done', attempt: 'a2' }]);
+    expect(fs.existsSync(lockFile())).toBe(false);
+    // The next pulse on the same conflict: prepared once already, nothing runs again.
+    const again = autoReentryStep(queue, { now: t + 1000, deps });
+    expect(again.items).toEqual([]);
+    expect(ran).toHaveLength(1);
+  });
+
+  it('no free slot: nothing prepared, the REENTRY CONFLICT line stays the pulse\'s own', () => {
+    const t = now();
+    const queue = { tasks: [conflict('A', t)] };
+    const { deps, ran } = doubles(queue, { slots: () => 0 });
+    expect(autoReentryStep(queue, { now: t, deps }).items).toEqual([]);
+    expect(ran).toEqual([]);
+  });
+});
+
+describe('PULSE-WIRING-TEST-1: autoUnblockStep (cli/pulseCheck.mjs) hands the pulse\'s facts to lib/autoUnblock.js dryStep', () => {
+  const fakeLib = (dry: Record<string, unknown>) => ({ dryStep: vi.fn(() => dry), step: vi.fn() });
+
+  it('the dry run gets the held ids, GONE facts, gate waiters, review rows and run readers; nothing changed, no edit', () => {
+    const lib = fakeLib({ changed: false, lines: ['GONE MARK CLEARED X: ...'], items: [], rows: [] });
+    const queue = { tasks: [task('A', { status: 'review' })] };
+    const heldIds = new Set(['H']);
+    const gone = [{ id: 'G', attempt: 'a1' }];
+    const rows = [{ event: 'agent-start', task: 'A' }];
+    const r = autoUnblockStep(queue, {
+      heldIds,
+      gone,
+      gateWaiting: ['W'],
+      reviewRows: () => rows,
+      deps: { lib, busy: () => new Set(['B']), merging: () => new Set(['M']) },
+    });
+    expect(r).toEqual({ lines: ['GONE MARK CLEARED X: ...'], items: [], changed: false });
+    expect(lib.dryStep).toHaveBeenCalledTimes(1);
+    const [q, f, o] = lib.dryStep.mock.calls[0] as any[];
+    expect(q).toBe(queue);
+    expect(f).toMatchObject({ heldIds, gone, gateWaiting: ['W'], unknown: heldIds, reviewRows: rows, busy: new Set(['B']), merging: new Set(['M']) });
+    expect(typeof f.cli).toBe('string');
+    expect(typeof f.now).toBe('number');
+    expect(typeof o.clone).toBe('function');
+    expect(lib.step).not.toHaveBeenCalled();
+  });
+
+  it('review rows that cannot be read are null; a failing dry run changes nothing and never throws', () => {
+    const lib = fakeLib({ changed: false, lines: [], items: [] });
+    autoUnblockStep({ tasks: [] }, {
+      heldIds: new Set(),
+      reviewRows: () => {
+        throw new Error('fake-unreadable');
+      },
+      deps: { lib, busy: () => new Set(), merging: () => new Set() },
+    });
+    expect((lib.dryStep.mock.calls[0] as any[])[1].reviewRows).toBeNull();
+    const broken = { dryStep: () => { throw new Error('fake-broken'); }, step: vi.fn() };
+    expect(autoUnblockStep({ tasks: [] }, { heldIds: new Set(), deps: { lib: broken, busy: () => new Set(), merging: () => new Set() } })).toEqual({ lines: [], items: [], changed: false });
+    expect(broken.step).not.toHaveBeenCalled();
+  });
+});

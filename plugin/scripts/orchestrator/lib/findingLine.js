@@ -211,6 +211,22 @@ const deferrableOf = (items) => items.filter((x) => !x.invalid && x.mark === 'de
 const countText = (c) => `H=${c.H} M=${c.M} L=${c.L}`;
 
 /**
+ * JAM-FALSE-1 (FR-125): the H/M/L counts on the rest of a FINDINGS line, read as numbers or null. `H=0 M=1 L=3` and the
+ * short form a reviewer sometimes writes, `L3` (a letter and its number as one word), are the same count; `=` wins when a
+ * line has both. A word like `L3,L4` (the old deferrable= list) or `L3x` is no count. Used by lib/logic/results.js
+ * countsLine.
+ * @param {string} rest the FINDINGS line after the word
+ * @returns {{ H: number|null, M: number|null, L: number|null }}
+ */
+function countsOfLine(rest) {
+  const out = { H: null, M: null, L: null };
+  const s = String(rest ?? '');
+  for (const m of s.matchAll(/(?:^|\s)([HMLhml])(\d{1,6})(?=\s|$)/g)) out[m[1].toUpperCase()] = Number(m[2]);
+  for (const m of s.matchAll(/(?:^|\s)([HMLhml])=(\d{1,6})(?=\s|$)/g)) out[m[1].toUpperCase()] = Number(m[2]);
+  return out;
+}
+
+/**
  * The findings of one report: the items, the counts (from the lines when there are any) and the deferrable codes.
  * With counts over 0 and no FINDING lines, one summary item, so the counts never pass alone.
  * @param {string} text the report
@@ -294,4 +310,4 @@ function contractLines(classes = FC.coreClasses()) {
   ];
 }
 
-module.exports = { contractLines, CATCHABLE_LINE, catchableOn, catchableWarning, MAX_LINES, MAX_TEXT, MARKS, maskText, parsePlace, parseFindingLines, findingsOf, deferrableOf, parseGateLine };
+module.exports = { contractLines, CATCHABLE_LINE, catchableOn, catchableWarning, MAX_LINES, MAX_TEXT, MARKS, maskText, parsePlace, parseFindingLines, findingsOf, deferrableOf, parseGateLine, countsOfLine };

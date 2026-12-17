@@ -24,6 +24,7 @@ type Task = {
   merged_from?: string[];
   owned_files?: string[];
   picked_by?: string;
+  parked?: { by: string; at: string; reason?: string; to?: string };
 };
 type Queue = {
   tasks: Task[];
@@ -454,5 +455,53 @@ describe('the load guard as the limit (finding #34)', () => {
     const free = D.diagnoseLines(D.parallelDiagnose(q(), { now: NOW, load: { freeMemoryPct: 60, cpuPct: null } }));
     expect(free.join('\n')).not.toMatch(/load guard/);
     expect(D.diagnoseLines(D.parallelDiagnose(q(), { now: NOW })).join('\n')).not.toMatch(/load guard/);
+  });
+});
+
+// ---- PARK-DEP-CHECK-1: a wait on a parked task is a mechanical blocker, not "no mechanical errors" --------------------
+describe('depends-on-parked (a task waits on a parked task, directly or through a chain)', () => {
+  const limits = { maxConcurrent: 6 };
+  const parked = { by: 'owner', at: '2026-10-01T00:00:00.000Z', reason: 'scope freeze' };
+  const q = (): Queue => ({
+    tasks: [
+      ...runningOnes(1),
+      up('P-1', { parked }),
+      up('T-1', { depends_on: ['P-1'] }),
+      up('T-2', { depends_on: ['T-1'] }),
+    ],
+    limits,
+  });
+
+  it('names the task, the parked id and the command that clears it, one finding per task', () => {
+    const d = D.parallelDiagnose(q(), { now: NOW });
+    const direct = find(d, 'depends-on-parked', 'T-1');
+    expect(direct?.class).toBe('complex');
+    expect(direct?.text).toBe('waits on the parked task P-1 (parked: scope freeze)');
+    expect(direct?.option?.[0]?.command).toBe('ravenseat continue P-1');
+    expect(direct?.option?.[1]?.command).toBe(`ravenseat edit T-1 --json '{"depends_on":[]}'`);
+    const chain = find(d, 'depends-on-parked', 'T-2');
+    expect(chain?.text).toMatch(/P-1 through T-1 -> P-1/);
+    expect(d.findings.filter((f) => f.type === 'depends-on-parked')).toHaveLength(2);
+    // The parked task itself is no finding.
+    expect(find(d, 'depends-on-parked', 'P-1')).toBeUndefined();
+  });
+
+  it('the fill/pulse paragraph names it instead of "no mechanical errors"', () => {
+    const d = D.parallelDiagnose(q(), { now: NOW }) as Diagnose & { idle: boolean };
+    expect(d.idle).toBe(false);
+    expect(d.low).toBe(true);
+    const lines = D.diagnoseLines(d).join('\n');
+    expect(lines).toMatch(/depends-on-parked T-1 .*waits on the parked task P-1/);
+    expect(lines).toMatch(/ravenseat continue P-1/);
+    expect(lines).not.toMatch(/No mechanical errors/);
+  });
+
+  it('a park whose date has passed is over: no finding', () => {
+    const over = { ...parked, to: '2026-10-05T00:00:00.000Z' };
+    const d = D.parallelDiagnose(
+      { tasks: [...runningOnes(1), up('P-1', { parked: over }), up('T-1', { depends_on: ['P-1'] })], limits },
+      { now: NOW },
+    );
+    expect(d.findings.some((f) => f.type === 'depends-on-parked')).toBe(false);
   });
 });

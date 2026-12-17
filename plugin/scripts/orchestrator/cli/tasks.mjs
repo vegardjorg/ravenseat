@@ -32,7 +32,7 @@ import { configSavedLine, guardWeakening, logWeakened } from './settings.mjs';
 import { linkProblems, linkProblemsJson, printLinkWarning } from './taskLinksCheck.mjs';
 import { notBuildingLines } from './notBuilding.mjs';
 import { issueArg } from './issues.mjs';
-import { expandOwnedGlobs, newPathsThatExist } from './add.mjs';
+import { expandOwnedGlobs, newPathsThatExist, takenIdHints } from './add.mjs';
 
 // Loaded on first use (SPD-6): only `add` needs these, so init, mode and classify skip them. The paths stay static
 // strings, so scripts/test-changed.mjs still follows them; require caches, so a second call costs a lookup.
@@ -45,6 +45,8 @@ const sc = () => require('./lib/startChecks.js');
 const AA_FILES_GRANTED_EVENT = require('./lib/autoAgreed.js').FILES_GRANTED_EVENT;
 // depends_on on another repo's task, `<repo>:<id>` (XREPO-DEP-1, lib/crossRepo.js).
 const xr = () => require('./lib/crossRepo.js');
+// PARK-DEP-CHECK-1: the parked-dependency check (lib/logic/validate.js), lazy like the others.
+const PDC = () => require('./lib/logic/validate.js');
 
 /**
  * Adds the data folder and the agents' worktrees to the repo's .gitignore on a fresh init, so a new user does not have to.
@@ -219,7 +221,7 @@ export function cmdAdd() {
   // Lite: `add "<title>" [--mission ...] [--priority N] [--files a,b] [--depends a,b] [--id X] [--by ...]` builds the task from the flags.
   const quickTitle = val('--title') ?? positional(1, [
     '--file', '--json', '--title', '--mission', '--priority', '--files', '--depends', '--id', '--by', '--plan', '--accept',
-    '--description', '--issue', '--risk-first', '--no-criteria-reason', '--expect-changed',
+    '--description', '--issue', '--risk-first', '--no-criteria-reason', '--expect-changed', '--reason',
   ])[0];
   let source = val('--file') ? fs.readFileSync(val('--file'), 'utf8') : val('--json');
   if (!source && quickTitle != null) {
@@ -374,6 +376,8 @@ export function cmdAdd() {
   let filesQuestions = [];
   // The tasks as they would be stored, for the dry answer.
   const storedOnes = [];
+  // FRICTION-SMALL-1: one WARNING line per new dependency on a parked task (the task is added either way).
+  const parkWarnings = [];
   // --dry reads under the same lock and never writes; otherwise edit (read, change, write).
   const change = dry ? (fn) => withLock(() => fn(read())) : edit;
   const added = change((queue) => {
@@ -438,6 +442,7 @@ export function cmdAdd() {
     for (const n of newOnes)
       if (n?.id != null && queue.archived?.[n.id] !== undefined)
         error.push(`${n.id}: the id belongs to an archived task (${queue.archived[n.id]}; ${CLI} info ${n.id}); choose another id`);
+    error.push(...takenIdHints(newOnes, queue));
     // Every waiting_on id must be a registered question (text and type), from before or in the same file
     // (setQuestion above has added them to queue.question; nothing is written when error is not empty). Free text is rejected.
     if (!sp.error.length)
@@ -461,6 +466,18 @@ export function cmdAdd() {
     for (const n of newOnes) {
       const f = L.cycleError({ status: 'waiting', ...n }, after, { cycles });
       if (f.length) error.push(`${n.id ?? '(without id)'}: ${f.join('; ')}`);
+    }
+    // PARK-DEP-CHECK-1, FRICTION-SMALL-1: a depends_on on a parked task (or a chain to one) cannot start until it is
+    // continued. A warning, never a refusal (an auto park made an ordinary follow-up add fail); --reason "<why>" marks
+    // the wait as deliberate: no warning, and the reason goes into the task's remarks below.
+    const parkReason = String(val('--reason') ?? '').trim() || null;
+    const parkedDeps = new Map();
+    parkWarnings.length = 0;
+    for (const n of newOnes) {
+      const w = PDC().parkedDependencyWarnings({ status: 'waiting', ...n }, after, { cli: CLI });
+      if (!w.length) continue;
+      if (parkReason) parkedDeps.set(n.id, w);
+      else parkWarnings.push(...w);
     }
     for (const n of LITE ? [] : newOnes) {
       const f = L.batchedError({ status: 'waiting', ...n }, after, queue.resolved);
@@ -506,6 +523,12 @@ export function cmdAdd() {
       require('./lib/taskFields.js').normalizeClient(stored);
       // SEAM-1: normalize provider-agnostic per-task model and effort (lib/modelRouting.js).
       require('./lib/modelRouting.js').normalizeModelAndEffort(stored);
+      // PARK-DEP-CHECK-1: a wait on a parked task let through with --reason is recorded, with the reason.
+      if (parkedDeps.has(n.id))
+        stored.remarks = [
+          ...(Array.isArray(stored.remarks) ? stored.remarks : []),
+          `${new Date().toISOString()} waits on a parked task on purpose (--reason): ${parkReason}`,
+        ];
       // A mission longer than queue.missionInlineMax goes to <dataFolder>/mission/<id>.md now that every check has
       // passed (cli/context.mjs moveLongMission), so queue.json stays small; the agent reads the file as before. Only
       // the stored copy gets the path: `n` keeps the text, so the warnings after the write (a protected path the
@@ -612,6 +635,7 @@ export function cmdAdd() {
         ...(largeBatch ? { largeBatch } : {}),
         ...(zoneNotes.length ? { zones: zoneNotes } : {}),
         ...(addLines.length ? { addChecks: addLines } : {}),
+        ...(parkWarnings.length ? { parkedDependency: parkWarnings } : {}),
         ...(ownedGlobs.notes.length ? { ownedGlobs: ownedGlobs.notes } : {}),
         ...(filesQuestions.length
           ? {
@@ -636,6 +660,7 @@ export function cmdAdd() {
   if (waiting.length) console.log(`Added: ${waiting.join(', ')}`);
   for (const m of missionMoved) console.log(missionMovedLine(m));
   for (const x of liteNotes) console.log(`Note: ${x}`);
+  for (const x of parkWarnings) console.log(x);
   for (const x of ownedGlobs.notes) console.log(`Note: ${x}`);
   for (const x of added.autoAccepted)
     console.log(`Auto-accepted ${x.id} by the owner's rules (${x.reason}); undo: ${CLI} proposals undo ${x.id}`);
@@ -709,6 +734,7 @@ export function cmdAdd() {
         if (!(noFiles && l.startsWith(`WARNING: ${n.id}: class `) && l.includes('with no owned_files'))) console.log(l);
     // FEEDBACK #77: invisible or control characters in the mission (a bidi override the author meant as escape text),
     // one line naming the code points (lib/helperScan.js hiddenCharWarning). The mission file is read when it is one.
+    { const mn = require('./missionText.js').mustNeverWarning(n, { gates: CONFIG.gates, protectedPaths }); if (mn) console.log(mn); }
     const hidden = require('./lib/helperScan.js').hiddenCharWarning(n.id, readMission(n).text, 'mission');
     if (hidden) console.log(hidden);
   }

@@ -304,9 +304,13 @@ describe('HEAVY-EXIT: a command that never ran never ends green (real processes)
     expect(notStarted({})).toBe(null);
   });
 
-  // OUT-TRIM-1: on once cli/heavy.mjs has the outputTrim wiring (WIRE lines of the track), so it never runs red before.
+  // OUT-TRIM-1: the outputTrim wiring of cli/heavy.mjs is in main (0.31.0). A hard check, not a skip: a lost wiring goes
+  // red here instead of skipping the test below in silence (TEST-P0-1).
   const trimWired = fs.readFileSync(path.resolve(__dirname, '..', '..', '..', '..', 'plugin', 'scripts', 'orchestrator', 'cli', 'heavy.mjs'), 'utf8').includes('outputTrim.js');
-  it.skipIf(!trimWired)('OUT-TRIM-1: the default output is short (log by path); --verbose passes it all through', () => {
+  it('OUT-TRIM-1: cli/heavy.mjs is wired to lib/outputTrim.js', () => {
+    expect(trimWired, 'cli/heavy.mjs no longer requires outputTrim.js').toBe(true);
+  });
+  it('OUT-TRIM-1: the default output is short (log by path); --verbose passes it all through', () => {
     const p = project();
     const script =
       "process.stdout.write('\\u001b[32m \\u2713\\u001b[39m a.test.ts (2 tests) 3ms\\n\\n FAIL  b.test.ts > x > y\\nAssertionError: expected 1 to be 2\\n\\n Test Files  1 failed (1)\\n      Tests  1 failed | 2 passed (3)\\n');process.exit(1)";

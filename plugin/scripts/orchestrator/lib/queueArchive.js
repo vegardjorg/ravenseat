@@ -10,9 +10,9 @@
 // task such as a QA close, and every changelog entry or undo that names the task, so a task whose last change can still
 // be undone stays), and none of these:
 //   - an open task (not done, not cancelled) names it in depends_on, fixes or qa_original;
-//   - its QA is not settled (qa_status waiting or deviation);
-//   - it is a gate or kickstart task (labels gate or kickstart): knownBugGate and kickstart read those by class or key
-//     to know what the owner declined, so they stay where those readers look.
+//   - its QA is not settled (qa_status waiting or deviation).
+// Gate and kickstart tasks move like any other (ARCHIVE-GATE-1): their readers (cli/gate.mjs, cli/kickstart.mjs,
+// cli/catalog.mjs, cli/checks.mjs, cli/inspection.mjs) read the queue with its archive, so a declined one stays declined.
 // A task without any readable time is never a candidate.
 //
 // SEEN SINCE: not every status change leaves a time on the task (a cancel does not), so the pass keeps
@@ -41,6 +41,26 @@
 //
 // NEXT PASS: nextPass(queue, { days }) says when the next pass moves something (doctor, `ravenseat archive`).
 //
+// RESOLVED QUESTIONS (ARCHIVE-RUN-1): queue.question and queue.resolutions only grew (187 resolved questions, about
+// 240 KB of a 1.7 MB queue.json on 17.12, none open). The same pass moves a question's text and its resolution to the
+// archive's `questions` map ({ <id>: { question?, resolution?, archived_at } }) when all of these hold:
+//   - its id is in queue.resolved (an open question never moves);
+//   - no open task (not done, not cancelled) names it in waiting_on, merge_waiting_on or a block's `registered` list;
+//   - its last time (the resolution's time, the question's added_at) is more than N days ago. No time: it stays.
+// A resolution with an answer not yet entered in the decision log (logged is not true) stays in the queue, since
+// `resolutions --unlogged` and `--mark-logged` work on the queue's copy; only the question's text moves then, and the
+// resolution follows on a pass after it is logged. The id stays in queue.resolved (the blockers read that list), and queue.archived_questions lists the moved ids. An
+// archived question an open task names again comes back on the next write (the archive keeps its copy). Readers:
+// withArchive and withArchivedQuestions put them back read-only (the queue's own copy wins).
+// Readers of queue.resolutions that see only the queue's copy (KS-S35, cicd-RV57 gap L1): cli/catalog.mjs (a question's
+// answer), lib/eventStatistics.js and lib/queueStatistics.js (owner actions and the question-to-answer median),
+// lib/taskHistory.js through cli/view.mjs (the board's history wraps it), lib/awaySummary.js (only answers since the
+// last session, newer than N days, so it loses nothing). An archived answer drops out of the first four until their
+// callers read withArchivedQuestions; that follow-up is proposed as its own task.
+//
+// THE CHANGELOG: lib/logic/edit.js already keeps only the last CHANGELOG_MAX (20) entries, which is the undo window, and
+// moves the rest to changelog-archive.jsonl; this pass does not touch it.
+//
 // Tested in lib/__tests__/queueArchive.test.ts, __tests__/historyFlow.test.ts and __tests__/archiveCommand.test.ts.
 // =============================================================
 'use strict';
@@ -51,8 +71,6 @@ const path = require('node:path');
 const FILE_NAME = 'queue-archive.json';
 const DAY_MS = 86_400_000;
 const TERMINAL = new Set(['done', 'cancelled']);
-/** Labels whose tasks stay in the queue (their readers look up the owner's decisions there). */
-const KEEP_LABELS = ['gate', 'kickstart'];
 const TIME_FIELDS = ['done', 'delivered', 'started', 'picked_at', 'added_at', 't_merge'];
 
 const isObject = (x) => !!x && typeof x === 'object' && !Array.isArray(x);
@@ -132,7 +150,6 @@ function dueTimes(queue, { days, now = Date.now() }) {
     const id = String(o.id);
     if (held.has(id)) continue;
     if (o.qa_status === 'waiting' || o.qa_status === 'deviation') continue;
-    if (Array.isArray(o.labels) && o.labels.some((l) => KEEP_LABELS.includes(l))) continue;
     const stamped = Date.parse(since[id] ?? '');
     const seen = Number.isFinite(stamped) ? stamped : now;
     const times = TIME_FIELDS.map((f) => Date.parse(o[f] ?? '')).filter(Number.isFinite);
@@ -141,6 +158,49 @@ function dueTimes(queue, { days, now = Date.now() }) {
     const known = times.filter(Number.isFinite);
     if (!known.length) continue;
     out.push({ task: o, due: Math.max(seen, ...known) + days * DAY_MS });
+  }
+  return out;
+}
+
+/** The question ids an open task (not done, not cancelled) names: waiting_on, merge_waiting_on and its blocks' `registered`. */
+function namedQuestions(queue) {
+  const out = new Set();
+  for (const o of Array.isArray(queue?.tasks) ? queue.tasks : []) {
+    if (!isObject(o) || TERMINAL.has(o.status)) continue;
+    for (const id of [...listOf(o.waiting_on), ...listOf(o.merge_waiting_on)]) out.add(id);
+    for (const b of Array.isArray(o.blocks) ? o.blocks : []) if (isObject(b)) for (const id of listOf(b.registered)) out.add(id);
+  }
+  return out;
+}
+
+/** A resolution moves with its question unless it has an answer not yet entered in the decision log (logged: true). */
+const resolutionMoves = (r) => !(isObject(r) && r.answer != null && r.logged !== true);
+
+/** The question ids queue.json keeps for its archived questions. */
+function archivedQuestionIds(queue) {
+  return Array.isArray(queue?.archived_questions) ? queue.archived_questions.map(String) : [];
+}
+
+/**
+ * The resolved questions that move now (see RESOLVED QUESTIONS in the header), as ids. Pure.
+ * @param {{ tasks?: object[], question?: object, resolutions?: object, resolved?: string[] }} queue
+ * @param {{ days: number|null, now?: number }} o
+ */
+function questionCandidates(queue, { days, now = Date.now() }) {
+  if (!Number.isInteger(days) || days < 0) return [];
+  const q = isObject(queue?.question) ? queue.question : {};
+  const res = isObject(queue?.resolutions) ? queue.resolutions : {};
+  const resolved = new Set(listOf(queue?.resolved));
+  const named = namedQuestions(queue);
+  const out = [];
+  for (const id of new Set([...Object.keys(q), ...Object.keys(res)])) {
+    if (!resolved.has(id) || named.has(id)) continue;
+    const r = res[id];
+    // An unlogged answer stays in the queue; only the question's text can move then.
+    if (!(id in q) && !resolutionMoves(r)) continue;
+    const known = [Date.parse(isObject(r) ? (r.time ?? '') : ''), Date.parse(isObject(q[id]) ? (q[id].added_at ?? '') : '')].filter(Number.isFinite);
+    if (!known.length) continue;
+    if (Math.max(...known) + days * DAY_MS < now) out.push(id);
   }
   return out;
 }
@@ -194,33 +254,67 @@ function stamp(queue, now = Date.now()) {
   return changed;
 }
 
-/** The archive: { state: 'missing' | 'ok' | 'broken', tasks, error? }. */
+/** The archive: { state: 'missing' | 'ok' | 'broken', tasks, questions, error? }. */
 function load(folder) {
   let text;
   try {
     text = fs.readFileSync(archiveFile(folder), 'utf8');
   } catch (e) {
-    if (e?.code === 'ENOENT') return { state: 'missing', tasks: [] };
-    return { state: 'broken', tasks: [], error: `${archiveFile(folder)} cannot be read (${e?.code ?? e?.message ?? e})` };
+    if (e?.code === 'ENOENT') return { state: 'missing', tasks: [], questions: {} };
+    return { state: 'broken', tasks: [], questions: {}, error: `${archiveFile(folder)} cannot be read (${e?.code ?? e?.message ?? e})` };
   }
   try {
     const s = JSON.parse(text);
-    if (isObject(s) && Array.isArray(s.tasks)) return { state: 'ok', tasks: s.tasks.filter((o) => isObject(o) && o.id != null) };
+    if (isObject(s) && Array.isArray(s.tasks))
+      return { state: 'ok', tasks: s.tasks.filter((o) => isObject(o) && o.id != null), questions: isObject(s.questions) ? s.questions : {} };
   } catch {
     /* below */
   }
-  return { state: 'broken', tasks: [], error: `${archiveFile(folder)} does not parse; nothing was archived (fix it or move it away)` };
+  return { state: 'broken', tasks: [], questions: {}, error: `${archiveFile(folder)} does not parse; nothing was archived (fix it or move it away)` };
 }
 
 /** Writes the archive atomically, with a .prev copy of the one before (lib/stateFile.js). */
-function save(folder, tasks) {
+function save(folder, content) {
   fs.mkdirSync(folder, { recursive: true });
-  require('./stateFile.js').writeState(archiveFile(folder), archiveText(tasks));
+  require('./stateFile.js').writeState(archiveFile(folder), archiveText(content));
 }
 
-/** The archive file's text for these tasks (cli/context.mjs write stages it in its store transaction). */
+/**
+ * The archive file's text (cli/context.mjs write stages it in its store transaction): a task list, or
+ * { tasks, questions } (the questions map is left out while it is empty, so an archive without questions reads as before).
+ */
 // PERF (11.12): compact, like queue.json (indentation was about a third of the bytes).
-const archiveText = (tasks) => `${JSON.stringify({ version: 1, tasks })}\n`;
+const archiveText = (content) => {
+  const tasks = Array.isArray(content) ? content : Array.isArray(content?.tasks) ? content.tasks : [];
+  const questions = !Array.isArray(content) && isObject(content?.questions) && Object.keys(content.questions).length ? content.questions : null;
+  return `${JSON.stringify(questions ? { version: 1, tasks, questions } : { version: 1, tasks })}\n`;
+};
+
+/**
+ * A read-only view (withArchive marks its archived questions archived: true) written back into queue.json: those copies
+ * leave the queue again (`queue` is changed in place); the archive has them. An open task that names one brings it back.
+ */
+function dropViewCopies(queue) {
+  for (const key of ['question', 'resolutions']) {
+    const m = queue?.[key];
+    if (!isObject(m) || !Object.values(m).some((x) => isObject(x) && x.archived === true)) continue;
+    queue[key] = Object.fromEntries(Object.entries(m).filter(([, x]) => !(isObject(x) && x.archived === true)));
+  }
+}
+
+/** Puts archived questions back in `queue` (changed in place; the archive keeps its copy). Returns the ids that came back. */
+function restoreQuestions(queue, archived, ids) {
+  const back = [];
+  for (const id of ids) {
+    const x = archived[id];
+    if (!isObject(x)) continue;
+    if (isObject(x.question) && !queue.question?.[id]) queue.question = { ...(isObject(queue.question) ? queue.question : {}), [id]: x.question };
+    if (isObject(x.resolution) && !queue.resolutions?.[id]) queue.resolutions = { ...(isObject(queue.resolutions) ? queue.resolutions : {}), [id]: x.resolution };
+    back.push(id);
+  }
+  if (back.length) queue.archived_questions = archivedQuestionIds(queue).filter((id) => !back.includes(id));
+  return back;
+}
 
 /**
  * Moves the candidates from `queue` (changed in place) to the archive (see THE ORDER in the header). Never throws.
@@ -228,16 +322,25 @@ const archiveText = (tasks) => `${JSON.stringify({ version: 1, tasks })}\n`;
  * @param {{ folder: string, days: number|null, now?: number, save?: (tasks: object[]) => void }} o
  *   save: where the new archive goes instead of the file (cli/context.mjs write stages it in the same store transaction
  *   as queue.json, step 7: the two files then change together or not at all)
- * @returns {{ moved: string[], error?: string }}
+ *   save receives { tasks, questions } (archiveText takes it as it is)
+ * @returns {{ moved: string[], questions: string[], restoredQuestions?: string[], error?: string }}
+ *   questions: the resolved questions moved (see RESOLVED QUESTIONS in the header)
  */
 function archiveDone(queue, { folder, days, now = Date.now(), save: saveTo = null }) {
   try {
-    if (!Number.isInteger(days) || days < 0) return { moved: [] };
+    if (!Number.isInteger(days) || days < 0) return { moved: [], questions: [] };
     stamp(queue, now);
+    dropViewCopies(queue);
     const list = candidates(queue, { days, now });
-    if (!list.length || !folder) return { moved: [] };
+    const named = namedQuestions(queue);
+    const back = archivedQuestionIds(queue).filter((id) => named.has(id));
+    const qids = questionCandidates(queue, { days, now });
+    if ((!list.length && !qids.length && !back.length) || !folder) return { moved: [], questions: [] };
     const cur = load(folder);
-    if (cur.state === 'broken') return { moved: [], error: cur.error };
+    if (cur.state === 'broken') return { moved: [], questions: [], error: cur.error };
+    // An archived question an open task names again comes back first (the archive keeps its copy).
+    const restoredQuestions = back.length ? restoreQuestions(queue, cur.questions, back) : [];
+    if (!list.length && !qids.length) return { moved: [], questions: [], restoredQuestions };
     const at = new Date(now).toISOString();
     const ids = new Set(list.map((o) => String(o.id)));
     // By id: a task already there (a crash between the two writes, or an id restored and archived again) is replaced.
@@ -245,18 +348,42 @@ function archiveDone(queue, { folder, days, now = Date.now(), save: saveTo = nul
     // PERF (11.12): the start fingerprints are hashes for receive only, no use in the archive.
     const lean = ({ claude_fp, control_fp, ...rest }) => rest;
     const next = [...kept, ...list.map((o) => ({ ...lean(o), archived_at: at }))];
-    if (typeof saveTo === 'function') saveTo(next);
-    else save(folder, next);
-    // Only now does the queue let go of them.
-    queue.tasks = queue.tasks.filter((o) => !(isObject(o) && ids.has(String(o.id))));
-    queue.archived = { ...(isObject(queue.archived) ? queue.archived : {}) };
-    for (const o of list) {
-      queue.archived[String(o.id)] = o.status;
-      delete queue.terminal_since[String(o.id)];
+    // By id too: a question already there is replaced by the queue's copy.
+    // An entry already there keeps the part the queue no longer has (a question whose answer was logged later).
+    const questions = { ...cur.questions };
+    const resGone = new Set();
+    for (const id of qids) {
+      const x = { ...(isObject(questions[id]) ? questions[id] : {}), archived_at: at };
+      if (queue.question?.[id] !== undefined) x.question = queue.question[id];
+      const r = queue.resolutions?.[id];
+      if (r !== undefined && resolutionMoves(r)) {
+        x.resolution = r;
+        resGone.add(id);
+      }
+      questions[id] = x;
     }
-    return { moved: [...ids] };
+    const content = { tasks: next, questions };
+    if (typeof saveTo === 'function') saveTo(content);
+    else save(folder, content);
+    // Only now does the queue let go of them.
+    if (ids.size) {
+      queue.tasks = queue.tasks.filter((o) => !(isObject(o) && ids.has(String(o.id))));
+      queue.archived = { ...(isObject(queue.archived) ? queue.archived : {}) };
+      for (const o of list) {
+        queue.archived[String(o.id)] = o.status;
+        delete queue.terminal_since[String(o.id)];
+      }
+    }
+    if (qids.length) {
+      const gone = new Set(qids);
+      const without = (m, out) => Object.fromEntries(Object.entries(m).filter(([id]) => !out.has(id)));
+      if (isObject(queue.question)) queue.question = without(queue.question, gone);
+      if (isObject(queue.resolutions)) queue.resolutions = without(queue.resolutions, resGone);
+      queue.archived_questions = [...new Set([...archivedQuestionIds(queue), ...qids])];
+    }
+    return { moved: [...ids], questions: qids, restoredQuestions };
   } catch (e) {
-    return { moved: [], error: `the archive could not be written (${e?.code ?? e?.message ?? e}); nothing was archived` };
+    return { moved: [], questions: [], error: `the archive could not be written (${e?.code ?? e?.message ?? e}); nothing was archived` };
   }
 }
 
@@ -280,9 +407,37 @@ function withArchive(queue, folder) {
     process.stderr.write(`WARNING: ${got.error}\n`);
   }
   const extra = got.tasks;
-  if (!extra.length) return queue;
+  const withQ = mergeQuestions(queue, got.questions);
+  if (!extra.length) return withQ;
   const have = new Set(tasks.map((o) => String(o?.id)));
-  return { ...queue, tasks: [...tasks, ...extra.filter((o) => !have.has(String(o.id))).map((o) => ({ ...o, archived: true }))] };
+  return { ...withQ, tasks: [...tasks, ...extra.filter((o) => !have.has(String(o.id))).map((o) => ({ ...o, archived: true }))] };
+}
+
+/** The queue with archived questions and resolutions added under queue.question and queue.resolutions (the queue's wins). */
+function mergeQuestions(queue, archived) {
+  const ids = isObject(archived) ? Object.keys(archived) : [];
+  if (!ids.length) return queue;
+  const question = {};
+  const resolutions = {};
+  for (const id of ids) {
+    const x = archived[id];
+    if (!isObject(x)) continue;
+    if (isObject(x.question)) question[id] = { ...x.question, archived: true };
+    if (isObject(x.resolution)) resolutions[id] = { ...x.resolution, archived: true };
+  }
+  return {
+    ...queue,
+    question: { ...question, ...(isObject(queue?.question) ? queue.question : {}) },
+    resolutions: { ...resolutions, ...(isObject(queue?.resolutions) ? queue.resolutions : {}) },
+  };
+}
+
+/**
+ * The queue with only the archived questions and resolutions added (a new object; `ravenseat resolutions` and the
+ * board's task history), each marked archived: true. The queue's own copy wins.
+ */
+function withArchivedQuestions(queue, folder) {
+  return folder ? mergeQuestions(queue, load(folder).questions) : queue;
 }
 
 /**
@@ -325,11 +480,14 @@ function stats(folder) {
 
 module.exports = {
   FILE_NAME,
-  KEEP_LABELS,
   archiveFile,
   daysOf,
   archivedIds,
   candidates,
+  questionCandidates,
+  namedQuestions,
+  archivedQuestionIds,
+  withArchivedQuestions,
   dueTimes,
   nextPass,
   nextPassText,

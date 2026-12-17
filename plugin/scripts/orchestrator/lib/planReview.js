@@ -142,16 +142,69 @@ function reviewTime(o) {
   return Math.max(...[ms(r.at), ms(r.kept_at)].filter(Number.isFinite), -Infinity);
 }
 
+/** The ownership fields a grant changes (as lib/queueTriage.js FILE_FIELDS); owner_db is one, but never a plain grant. */
+const GRANT_FIELDS = Object.freeze(['owned_files', 'shared_patch']);
+const FILE_FIELDS = new Set([...GRANT_FIELDS, 'owner_db']);
+
+/**
+ * PLANREVIEW-GRANT-1 (17.12): do the edits since the review only grant files that add no risk, so the review holds?
+ * FILL-MSG-1B kept the triage verdict over a grant (`edit --files/--add-files`); the plan review still counted it, so a
+ * grant after the review made fill ask again. Kept only when all of these hold (fail safe: any doubt asks again):
+ *   - no content edit since the review (lastEdit with files false is not newer than the review);
+ *   - the changelog holds every ownership change since the review, with its `before` (the files the review saw), and
+ *     none of them changes owner_db (a database grant is the data model, point 1 of the checklist);
+ *   - no newly granted file (owned_files or shared_patch, not in the review's set) is protected (lib/mergeGuard.js
+ *     isProtected) or is the file a zone hit names (a zone the review had not seen through that file).
+ * Reads (`reads`) are no ownership field, so a reads grant never voided the review.
+ */
+function grantKeepsReview(o, queue, reviewed, { missionMtimeMs = null, zones = [], protectedPaths = undefined } = {}) {
+  const T = require('./queueTriage.js');
+  const content = T.lastEdit(o, queue, { missionMtimeMs, files: false });
+  if (!Number.isFinite(content) || content > reviewed) return false;
+  const seen = {};
+  let grants = 0;
+  for (const e of Array.isArray(queue?.changelog) ? queue.changelog : []) {
+    if (e?.undone || !(ms(e?.at) > reviewed)) continue;
+    for (const c of e?.changes ?? []) {
+      if (c?.id !== o?.id || !FILE_FIELDS.has(c.field)) continue;
+      if (c.field === 'owner_db') return false;
+      grants += 1;
+      if (c.before != null && !Array.isArray(c.before)) return false;
+      // The earliest change of a field after the review carries what the review saw.
+      if (!Object.hasOwn(seen, c.field) || ms(e.at) < seen[c.field].at) seen[c.field] = { at: ms(e.at), files: c.before ?? [] };
+    }
+  }
+  // An ownership edit the changelog no longer holds (or holds without a time): the review's set is unknown.
+  if (!grants) return false;
+  const X = require('./catalogExcerpt.js');
+  const norm = (p) => String(X.normPath(p) ?? '').toLowerCase();
+  const before = new Set();
+  const now = [];
+  for (const f of GRANT_FIELDS) {
+    const cur = Array.isArray(o?.[f]) ? o[f] : [];
+    for (const p of Object.hasOwn(seen, f) ? seen[f].files : cur) if (typeof p === 'string') before.add(norm(p));
+    for (const p of cur) if (typeof p === 'string') now.push(p);
+  }
+  const added = now.filter((p) => norm(p) && !before.has(norm(p)));
+  if (!added.length) return true;
+  const MG = require('./mergeGuard.js');
+  if (added.some((p) => MG.isProtected(p, protectedPaths))) return false;
+  const addedSet = new Set(added.map(norm));
+  return !(Array.isArray(zones) ? zones : []).some((z) => z?.why === 'files' && addedSet.has(norm(z.detail)));
+}
+
 /**
  * THE rule: does this task need a plan review before it starts? A waiting, risky task that is no fix task or
  * continuation, with no review newer than its last edit (lib/queueTriage.js lastEdit).
  * @param {object} o the task
  * @param {object} queue
- * @param {{ setup: object, zones?: object[], missionMtimeMs?: number|null }} c setup = setupOf(config); zones = the
- *   accepted zones the task meets (lib/catalogZones.js zonesFor)
+ * PLANREVIEW-GRANT-1: an edit after the review that only grants files keeps the review (grantKeepsReview).
+ * @param {{ setup: object, zones?: object[], missionMtimeMs?: number|null, protectedPaths?: string[] }} c setup =
+ *   setupOf(config); zones = the accepted zones the task meets (lib/catalogZones.js zonesFor); protectedPaths = the
+ *   project's resolved list (lib/mergeGuard.js resolveProtectedPaths; default STANDARD, the floor always counts)
  * @returns {{ need: boolean, reason: string|null }}
  */
-function needsPlanReview(o, queue, { setup, zones = [], missionMtimeMs = null } = {}) {
+function needsPlanReview(o, queue, { setup, zones = [], missionMtimeMs = null, protectedPaths = undefined } = {}) {
   const no = { need: false, reason: null };
   if (!setup?.on || o?.status !== 'waiting') return no;
   const T = require('./queueTriage.js');
@@ -162,6 +215,8 @@ function needsPlanReview(o, queue, { setup, zones = [], missionMtimeMs = null } 
   if (Number.isFinite(reviewed)) {
     const edited = T.lastEdit(o, queue, { missionMtimeMs });
     if (!(Number.isFinite(edited) && edited > reviewed)) return no;
+    // PLANREVIEW-GRANT-1: a pure file grant after the review keeps it, unless a granted file adds a risk.
+    if (grantKeepsReview(o, queue, reviewed, { missionMtimeMs, zones, protectedPaths })) return no;
   }
   const again = needsClarification(o) ? ' (the last ask named no file: clarify)' : '';
   return { need: true, reason: `plan review: ${why.join(', ')}${again}` };
@@ -229,6 +284,32 @@ function promptLines({ zones = [] } = {}) {
 /** The record line for the orchestrator: the flags of `ravenseat triage` for the plan review. */
 function recordHint(cli, id) {
   return `\`${cli} triage ${id} --verdict <...> --plan <ok|notes|ask> --plan-note "<its notes>" --plan-files "<its FILES line>"\``;
+}
+
+/**
+ * PLANREVIEW-GRANT-1: do the steps ask only for the plan review (every one has `plan` and no `triage`, as
+ * lib/queueTriage.js triageCandidates marks them with a plan setup)? Then fill names the step plan review, not triage.
+ */
+function planOnly(steps) {
+  const list = Array.isArray(steps) ? steps : [];
+  return list.length > 0 && list.every((s) => s?.plan === true && s?.triage === false);
+}
+
+/**
+ * PLANREVIEW-GRANT-1: fill's lines for steps that ask only for the plan review (cli/triage.mjs writeTriageSteps uses
+ * them when planOnly): the head names the plan review, the task lines as given, and the record line without --verdict
+ * (cli/triage.mjs records --plan alone).
+ * @param {number} count the steps
+ * @param {string[]} lines the task lines ("  <id>: <reason>. Prompt <file>")
+ * @param {{ cli: string, helper: string }} c the CLI name and the helper's agent reference
+ */
+function planOnlyLines(count, lines, { cli, helper }) {
+  return [
+    `PLAN REVIEW ${count} task(s) first (they do not start until they have a plan review; read-only helper ${helper}, small budget):`,
+    ...(Array.isArray(lines) ? lines : []),
+    `  When each answers: ${cli} triage <id> --plan <${RESULTS.join('|')}> --plan-note "<its notes>" --plan-files "<its FILES line>" ` +
+      '(the PLANREVIEW line; no --verdict: only the plan review is asked).',
+  ];
 }
 
 /** The owner question id for an ask in block mode: planreview-<id>, then planreview-<id>-2 ... */
@@ -384,6 +465,9 @@ module.exports = {
   setupOf,
   riskReasons,
   needsPlanReview,
+  grantKeepsReview,
+  planOnly,
+  planOnlyLines,
   needsClarification,
   clarifyLines,
   promptLines,

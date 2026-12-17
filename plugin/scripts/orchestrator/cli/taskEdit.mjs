@@ -328,8 +328,9 @@ export function cmdEdit() {
   const accepts = values('--accept');
   if (accepts.length) field.acceptance = accepts;
   // --files a,b replaces the files the task owns (--files "" empties the list). Locked after the start like --json.
+  // EDIT-FILES-MULTI-1 (FR-60): the space form `--files a b c` takes every argument up to the next flag; it kept only a.
   if (a.includes('--files'))
-    field.owned_files = String(val('--files') ?? '').split(',').map((s) => s.trim().replace(/\\/g, '/')).filter(Boolean);
+    field.owned_files = values('--files').join(',').split(',').map((s) => s.trim().replace(/\\/g, '/')).filter(Boolean);
   // --description "<text>" sets or replaces the short human summary; --description "" removes it (as null or "" in
   // --json does). Stored trimmed (lib/taskDescription.js); a value that is not text is refused by validate below.
   if (a.includes('--description')) field.description = val('--description') ?? '';
@@ -387,7 +388,7 @@ export function cmdEdit() {
     delete field[f];
   // An edit with nothing to write (a mistyped flag, or only fields with their own commands) must not look like it worked.
   const unknownFlags = a.filter(
-    (x) => x.startsWith('--') && !['--json', '--files', '--accept', '--bonus', '--description', '--issue', '--risk-first', '--no-criteria-reason', '--unhold', '--by'].includes(x),
+    (x) => x.startsWith('--') && !['--json', '--files', '--accept', '--bonus', '--description', '--issue', '--risk-first', '--no-criteria-reason', '--unhold', '--by', '--reason'].includes(x),
   );
   if (!Object.keys(field).length && bonus == null && !read().tasks.some((x) => x.id === id)) die(`Unknown task ${id}`);
   if (!Object.keys(field).length && bonus == null)
@@ -400,6 +401,8 @@ export function cmdEdit() {
   // The mission this edit moved out of queue.json (moveLongMission), for the NOTE line and --answer-json.
   const missionMoved = [];
   let ownerNotNeeded = false;
+  // FRICTION-SMALL-1: the WARNING lines for a new dependency on a parked task (the change is saved either way).
+  let parkWarnings = [];
   editLogged('edit', (queue) => {
     const o = queue.tasks.find((x) => x.id === id);
     if (!o) die(`Unknown task ${id}`);
@@ -461,11 +464,30 @@ export function cmdEdit() {
     // depends_on or status, so a cycle made before this check existed never blocks an unrelated edit (doctor reports it).
     if ('depends_on' in field || 'status' in field)
       f.push(...L.cycleError(fresh, queue.tasks.map((x) => (x.id === id ? fresh : x))));
+    // PARK-DEP-CHECK-1, FRICTION-SMALL-1: a new depends_on on a parked task (or a chain to one) cannot start until it is
+    // continued: a WARNING line, never a refusal; the entries the task already had are left alone. --reason "<why>"
+    // marks the wait as deliberate: no warning, and the reason goes into the remarks below.
+    const parkReason = String(val('--reason') ?? '').trim() || null;
+    let parkedDepsAllowed = false;
+    parkWarnings = [];
+    if ('depends_on' in field) {
+      const pd = require('./lib/logic/validate.js').parkedDependencyWarnings(fresh, queue.tasks.map((x) => (x.id === id ? fresh : x)), {
+        earlier: o.depends_on ?? [],
+        cli: CLI,
+      });
+      if (pd.length && parkReason) parkedDepsAllowed = true;
+      else parkWarnings = pd;
+    }
     // `fixes` must name tasks in the queue, never the task itself (lib/fixLinks.js; validate has checked the shape).
     if ('fixes' in field && !FX.fixesShapeError(fresh).length)
       f.push(...FX.fixesError(fresh, queue.tasks.map((x) => x.id)));
     if (f.length) die(`Invalid change: ${f.join('; ')}`);
     Object.assign(o, field);
+    if (parkedDepsAllowed)
+      o.remarks = [
+        ...(Array.isArray(o.remarks) ? o.remarks : []),
+        `${new Date().toISOString()} waits on a parked task on purpose (--reason): ${parkReason}`,
+      ];
     // Stored as a list; null or [] removes the link.
     if ('fixes' in field) {
       const list = FX.fixesList(field.fixes);
@@ -534,10 +556,12 @@ export function cmdEdit() {
         ...(descriptionLine ? { descriptionWarning: [descriptionLine] } : {}),
         ...(ownedGlobs.notes.length ? { ownedGlobs: ownedGlobs.notes } : {}),
         ...(ownerNotNeeded ? { ownerNotNeeded: true } : {}),
+        ...(parkWarnings.length ? { parkedDependency: parkWarnings } : {}),
       }),
     );
   else {
     console.log(`${id} changed: ${changedField.join(', ')}`);
+    for (const x of parkWarnings) console.log(x);
     if (ownerNotNeeded) console.log(OWNER_NOT_NEEDED);
     for (const x of ownedGlobs.notes) console.log(`Note: ${x}`);
     for (const m of missionMoved) console.log(missionMovedLine(m));
@@ -600,7 +624,8 @@ function addFilesEdit(id) {
   const OFA = require('./lib/ownedFilesAdd.js');
   const other = a.filter((x) => x.startsWith('--') && !['--add-files', '--by', '--answer-json'].includes(x));
   if (other.length) die(`Not changed: --add-files goes alone (not with ${other.join(', ')}). ${CLI} edit ${id} --add-files a,b`);
-  const files = OFA.splitFiles(val('--add-files'));
+  // EDIT-FILES-MULTI-1: every argument up to the next flag (`--add-files a b` or `a,b`); a track's guard shape stays a,b.
+  const files = OFA.splitFiles(values('--add-files').join(','));
   // REVIEW-PILE 11.12: a typo in a path (PERM-1B got queue-board/... for plugin/scripts/orchestrator/queue-board/...)
   // was only caught by the merge guard hours later. Refused now: a path whose folder is not in the repo while a tracked
   // file of the same name is (the likely meaning). A new file, also in a new folder, with a new name is fine.

@@ -26,6 +26,8 @@ const RC = require('../../../../plugin/scripts/orchestrator/lib/roundCause.js') 
 const CAT = require('../../../../plugin/scripts/orchestrator/lib/catalog.js') as any;
 const RPR = require('../../../../plugin/scripts/orchestrator/lib/recipePrecision.js') as any;
 const INSP = require('../../../../plugin/scripts/orchestrator/lib/inspection.js') as any;
+const KBG = require('../../../../plugin/scripts/orchestrator/lib/knownBugGate.js') as any;
+const KS = require('../../../../plugin/scripts/orchestrator/lib/kickstart.js') as any;
 /* eslint-enable @typescript-eslint/no-require-imports, @typescript-eslint/no-explicit-any */
 const ORCH = path.resolve(__dirname, '..', '..', '..', '..', 'plugin', 'scripts', 'orchestrator');
 
@@ -83,13 +85,16 @@ describe('candidates', () => {
     expect(QA.candidates(closed, { days: 1, now: NOW }).map((t: any) => t.id).sort()).toEqual(['HOST', 'PART']);
   });
 
-  it('gate and kickstart tasks stay (their readers look up what the owner declined), and a task without a time too', () => {
+  it('a task without a time stays', () => {
+    expect(QA.candidates(queueOf([{ id: 'NOTIME', status: 'done' }]), { days: 30, now: NOW })).toEqual([]);
+  });
+
+  it('ARCHIVE-GATE-1: gate and kickstart tasks move like any other (their readers read the archive)', () => {
     const q = queueOf([
       task('GATE-1', { status: 'cancelled', labels: ['gate'] }),
       task('KICK', { status: 'cancelled', labels: ['kickstart'] }),
-      { id: 'NOTIME', status: 'done' },
     ]);
-    expect(QA.candidates(q, { days: 30, now: NOW })).toEqual([]);
+    expect(QA.candidates(q, { days: 30, now: NOW }).map((t: any) => t.id)).toEqual(['GATE-1', 'KICK']);
   });
 
   it('a changelog entry (or an undo) that touched the task recently keeps it: it can still be undone', () => {
@@ -168,6 +173,242 @@ describe('archiveDone', () => {
     const q = queueOf([task('OLD')]);
     expect(QA.archiveDone(q, { folder, days: null, now: NOW }).moved).toEqual([]);
     expect(ids(q)).toEqual(['OLD']);
+  });
+});
+
+describe('ARCHIVE-RUN-1: with archiveDoneAfterDays 1, old finished work leaves queue.json', () => {
+  it('a task done more than a day ago leaves; one an active task depends on, fixes or names as QA original stays', () => {
+    const q = queueOf([
+      task('OLD', { done: ago(3) }),
+      task('RECENT', { done: ago(0.5) }),
+      task('DEP', { done: ago(3) }),
+      task('FIXED', { status: 'cancelled', done: ago(3) }),
+      task('ACTIVE', { status: 'running', done: undefined, depends_on: ['DEP'], fixes: ['FIXED'] }),
+    ]);
+    const r = QA.archiveDone(q, { folder, days: 1, now: NOW });
+    expect(r.moved).toEqual(['OLD']);
+    expect(ids(q)).toEqual(['RECENT', 'DEP', 'FIXED', 'ACTIVE']);
+    expect(QA.lookup(folder, 'OLD').id).toBe('OLD');
+  });
+});
+
+describe('ARCHIVE-GATE-1: finished gate tasks leave queue.json, and the gate reader still finds them in the archive', () => {
+  it('a gate task done more than archiveDoneAfterDays ago leaves queue.json; an open one stays', () => {
+    const q = queueOf([
+      task('GATE-1', { title: 'Unchecked error', labels: ['gate'], done: ago(3) }),
+      task('GATE-2', { title: 'Wrong lock', labels: ['gate'], status: 'waiting', done: undefined }),
+    ]);
+    expect(QA.archiveDone(q, { folder, days: 1, now: NOW }).moved).toEqual(['GATE-1']);
+    expect(ids(q)).toEqual(['GATE-2']);
+    expect(QA.lookup(folder, 'GATE-1').labels).toEqual(['gate']);
+  });
+
+  it('a cancelled gate task in the archive still makes decide answer declined (cli/gate.mjs reads withArchive)', () => {
+    const q = queueOf([task('GATE-3', { title: 'Missing timeout', labels: ['gate'], status: 'cancelled', done: ago(3) })]);
+    QA.archiveDone(q, { folder, days: 1, now: NOW });
+    expect(ids(q)).toEqual([]);
+    expect(KBG.decide({ title: 'Missing timeout', tasks: q.tasks, mode: 'propose' }).action).toBe('add'); // queue.json alone forgets
+    const d = KBG.decide({ title: 'Missing timeout', tasks: QA.withArchive(q, folder).tasks, mode: 'propose' });
+    expect(d.action).toBe('declined');
+    expect(d.task.id).toBe('GATE-3');
+  });
+
+  it('an archived done gate task still counts in summary.done (kickstart and checks show "Gates from known bugs")', () => {
+    const q = queueOf([task('GATE-4', { title: 'Lost write', labels: ['gate'], done: ago(3) })]);
+    QA.archiveDone(q, { folder, days: 1, now: NOW });
+    expect(KBG.summary(q.tasks, 'propose').done).toBe(0); // queue.json alone forgets
+    expect(KBG.summary(QA.withArchive(q, folder).tasks, 'propose')).toEqual({ mode: 'propose', proposed: 0, open: 0, done: 1 });
+  });
+
+  it('a cancelled kickstart task in the archive keeps its step declined (lib/kickstart.js steps over withArchive)', () => {
+    const facts = { git: true, remote: 'github', stacks: ['Node'], checks: [], hasGates: true, ciHosts: [], secretsOk: true };
+    const ci = (tasks: any[]) => KS.steps({ facts, tasks }).find((s: any) => s.key === 'ci').state;
+    const q = queueOf([task('KS-CI', { labels: ['kickstart'], status: 'cancelled', done: ago(3) })]);
+    QA.archiveDone(q, { folder, days: 1, now: NOW });
+    expect(ids(q)).toEqual([]);
+    expect(ci(q.tasks)).toBe('next'); // queue.json alone would ask again
+    expect(ci(QA.withArchive(q, folder).tasks)).toBe('declined');
+  });
+});
+
+describe('ARCHIVE-RUN-1: resolved questions and their resolutions move to the archive', () => {
+  const qn = (added: string) => ({ type: 'question', text: 'Ship it?', added_at: added });
+  const answered = (time: string, logged = true) => ({ time, answer: 'yes', by: 'owner', logged });
+  const qQueue = (tasks: any[], extra: Record<string, unknown> = {}) =>
+    queueOf(tasks, {
+      question: { OLDQ: qn(ago(10)), OPENQ: qn(ago(10)), WAITQ: qn(ago(10)), UNLOG: qn(ago(10)), NEWQ: qn(ago(0.5)) },
+      resolutions: { OLDQ: answered(ago(9)), WAITQ: answered(ago(9)), UNLOG: answered(ago(9), false), NEWQ: answered(ago(0.2)) },
+      resolved: ['OLDQ', 'WAITQ', 'UNLOG', 'NEWQ'],
+      ...extra,
+    });
+
+  it('an old resolved question no open task waits on moves; open, waited on and recent ones stay', () => {
+    const q: any = qQueue([task('W', { status: 'waiting', done: undefined, waiting_on: ['WAITQ'] })]);
+    const r = QA.archiveDone(q, { folder, days: 1, now: NOW });
+    expect(r.questions).toEqual(['OLDQ', 'UNLOG']);
+    expect(Object.keys(q.question).sort()).toEqual(['NEWQ', 'OPENQ', 'WAITQ']);
+    expect(q.resolved).toContain('OLDQ'); // the blockers still read it as resolved
+    expect(q.archived_questions).toEqual(['OLDQ', 'UNLOG']);
+    const file = JSON.parse(fs.readFileSync(QA.archiveFile(folder), 'utf8'));
+    expect(file.questions.OLDQ.question.text).toBe('Ship it?');
+    expect(file.questions.OLDQ.resolution.answer).toBe('yes');
+  });
+
+  it('an answer not yet in the decision log stays in the queue (only its text moves), and follows once logged', () => {
+    const q: any = qQueue([]);
+    QA.archiveDone(q, { folder, days: 1, now: NOW });
+    expect(Object.keys(q.resolutions).sort()).toEqual(['NEWQ', 'UNLOG']);
+    expect(QA.load(folder).questions.UNLOG.resolution).toBeUndefined();
+    expect(QA.withArchivedQuestions(q, folder).question.UNLOG.text).toBe('Ship it?'); // resolutions --unlogged shows it
+    q.resolutions.UNLOG = { ...q.resolutions.UNLOG, logged: true };
+    expect(QA.archiveDone(q, { folder, days: 1, now: NOW + 1000 }).questions).toEqual(['UNLOG']);
+    expect(q.resolutions.UNLOG).toBeUndefined();
+    const kept = QA.load(folder).questions.UNLOG;
+    expect(kept.question.text).toBe('Ship it?');
+    expect(kept.resolution.logged).toBe(true);
+  });
+
+  it('the readers still find it: withArchivedQuestions (ravenseat resolutions, board history) and withArchive', () => {
+    const q: any = qQueue([]);
+    QA.archiveDone(q, { folder, days: 1, now: NOW });
+    const view = QA.withArchivedQuestions(q, folder);
+    expect(view.resolutions.OLDQ.answer).toBe('yes');
+    expect(view.resolutions.OLDQ.archived).toBe(true);
+    expect(view.question.OLDQ.text).toBe('Ship it?');
+    const rows = Object.entries(view.resolutions).map(([sp]) => sp);
+    expect(rows).toContain('OLDQ');
+    expect(QA.withArchive(q, folder).resolutions.OLDQ.answer).toBe('yes');
+    expect(q.resolutions.OLDQ).toBeUndefined(); // the view is a new object
+  });
+
+  it('merge_waiting_on and a block\'s registered list hold a question too; a done task does not', () => {
+    const q: any = qQueue([
+      task('M', { status: 'review', done: undefined, merge_waiting_on: ['OLDQ'] }),
+      task('B', { status: 'running', done: undefined, blocks: [{ code: 'owner-question', registered: ['WAITQ'] }] }),
+    ]);
+    expect(QA.questionCandidates(q, { days: 1, now: NOW })).toEqual(['UNLOG']);
+    const done: any = qQueue([task('D', { waiting_on: ['OLDQ'] })]);
+    expect(QA.questionCandidates(done, { days: 1, now: NOW })).toEqual(['OLDQ', 'WAITQ', 'UNLOG']);
+  });
+
+  it('a later pass that moves only tasks keeps the archived questions; an open task naming one brings it back', () => {
+    const q: any = qQueue([task('OLD', { done: ago(3) })]);
+    QA.archiveDone(q, { folder, days: 1, now: NOW });
+    q.tasks.push(task('OLD2', { done: ago(3) }));
+    q.terminal_since.OLD2 = ago(3);
+    QA.archiveDone(q, { folder, days: 1, now: NOW + 1000 });
+    expect(QA.load(folder).questions.OLDQ.resolution.answer).toBe('yes');
+    q.tasks.push(task('NEWW', { status: 'waiting', done: undefined, waiting_on: ['OLDQ'] }));
+    const r = QA.archiveDone(q, { folder, days: 1, now: NOW + 2000 });
+    expect(r.restoredQuestions).toEqual(['OLDQ']);
+    expect(q.question.OLDQ.text).toBe('Ship it?');
+    expect(q.resolutions.OLDQ.answer).toBe('yes');
+    expect(q.archived_questions).toEqual(['WAITQ', 'UNLOG']); // no open task waits on these in this queue
+  });
+
+  it('a read-only view written back loses the archived copies again; nothing moves without days', () => {
+    const q: any = qQueue([]);
+    QA.archiveDone(q, { folder, days: 1, now: NOW });
+    const back: any = QA.withArchivedQuestions(q, folder);
+    QA.archiveDone(back, { folder, days: 1, now: NOW + 1000 });
+    expect(back.question.OLDQ).toBeUndefined();
+    expect(back.resolutions.OLDQ).toBeUndefined();
+    const off: any = qQueue([]);
+    expect(QA.archiveDone(off, { folder, days: null, now: NOW }).questions).toEqual([]);
+    expect(off.question.OLDQ).toBeDefined();
+  });
+
+  // KS-S35 (cicd-RV57 gap L2): the two helpers on their own, not only through questionCandidates and archiveDone.
+  it('namedQuestions: waiting_on, merge_waiting_on and a block\'s registered of open tasks only; junk is skipped', () => {
+    const q: any = { tasks: [
+      task('W', { status: 'waiting', done: undefined, waiting_on: ['Q1'], merge_waiting_on: ['Q2'] }),
+      task('R', { status: 'running', done: undefined, blocks: [{ code: 'owner-question', registered: ['Q3'] }, null, 'x', { code: 'hung' }] }),
+      task('D', { waiting_on: ['QD'], blocks: [{ registered: ['QD2'] }] }),
+      task('C', { status: 'cancelled', merge_waiting_on: ['QC'] }),
+      null,
+      task('N', { status: 'review', done: undefined, waiting_on: 'Q4' }), // a single id, not in a list, counts too
+    ] };
+    expect([...QA.namedQuestions(q)].sort()).toEqual(['Q1', 'Q2', 'Q3', 'Q4']);
+    expect([...QA.namedQuestions({})]).toEqual([]);
+    expect([...QA.namedQuestions(null)]).toEqual([]);
+  });
+
+  it('archivedQuestionIds: the ids as strings, [] when the list is missing or not a list', () => {
+    expect(QA.archivedQuestionIds({ archived_questions: ['A', 7] })).toEqual(['A', '7']);
+    expect(QA.archivedQuestionIds({ archived_questions: 'A' })).toEqual([]);
+    expect(QA.archivedQuestionIds({})).toEqual([]);
+    expect(QA.archivedQuestionIds(null)).toEqual([]);
+  });
+
+  it('an archive written as a plain task list (older files) still reads, with no questions', () => {
+    fs.writeFileSync(QA.archiveFile(folder), QA.archiveText([task('X')]));
+    expect(QA.load(folder).questions).toEqual({});
+    expect(JSON.parse(QA.archiveText({ tasks: [], questions: {} }))).toEqual({ version: 1, tasks: [] });
+  });
+});
+
+// ARCHIVE-READERS-1: every reader of queue.resolutions, through the queue its caller hands it (withArchive or
+// withArchivedQuestions), gives the same answer after the pass that moved the answered question as before it.
+describe('ARCHIVE-READERS-1: readers of queue.resolutions still see an archived answer', () => {
+  const answered = (time: string) => ({ time, answer: 'Keep the lock in lib/', by: 'owner', logged: true });
+  /** A done task D that waited on OLDQ (answered 9 days ago) and the fix-round cap question of D; nothing open. */
+  const live = () =>
+    queueOf([task('D', { waiting_on: ['OLDQ'], started: ago(12), done: ago(8) })], {
+      question: { OLDQ: { type: 'question', text: 'Where does the lock live?', added_at: ago(10) }, 'D.fixcap2': { type: 'question', text: 'One more round?', added_at: ago(11) } },
+      resolutions: { OLDQ: answered(ago(9)), 'D.fixcap2': answered(ago(10.5)) },
+      resolved: ['OLDQ', 'D.fixcap2'],
+    });
+  /** The same queue after the archive pass (both questions and D moved). */
+  const archived = () => {
+    const q: any = live();
+    const r = QA.archiveDone(q, { folder, days: 1, now: NOW });
+    expect(r.questions.sort()).toEqual(['D.fixcap2', 'OLDQ']);
+    expect(q.resolutions).toEqual({}); // queue.json alone forgets the answers
+    return q;
+  };
+  /* eslint-disable @typescript-eslint/no-require-imports, @typescript-eslint/no-explicit-any */
+  const ES = require('../../../../plugin/scripts/orchestrator/lib/eventStatistics.js') as any;
+  const HIST = require('../../../../plugin/scripts/orchestrator/lib/taskHistory.js') as any;
+  /* eslint-enable @typescript-eslint/no-require-imports, @typescript-eslint/no-explicit-any */
+
+  it('queueStatistics responseTimesOf (statistics, schedule): the same answer times over withArchive', () => {
+    const before = S.responseTimesOf(live());
+    expect(before).toHaveLength(2);
+    const q = archived();
+    expect(S.responseTimesOf(q)).toEqual([]);
+    expect(S.responseTimesOf(QA.withArchive(q, folder))).toEqual(before);
+    // withArchivedQuestions alone is not enough here: the wait counts from the first task waiting on the question, and
+    // D moved too (so a statistics caller reads withArchive, as queue-board/data/statistics.mjs does).
+    expect(S.responseTimesOf(QA.withArchivedQuestions(q, folder))).not.toEqual(before);
+  });
+
+  it('eventStatistics ownerActionTimes and ownerTouched (the autonomy figures): the same over withArchive', () => {
+    const before = ES.ownerActionTimes(live());
+    expect(before).toHaveLength(2);
+    const q = archived();
+    expect(ES.ownerActionTimes(q)).toEqual([]);
+    const view = QA.withArchive(q, folder);
+    expect(ES.ownerActionTimes(view)).toEqual(before);
+    const d = view.tasks.find((o: any) => o.id === 'D');
+    expect(ES.ownerTouched(task('D', { waiting_on: ['OLDQ'], started: ago(12), done: ago(8) }), live())).toBe(true);
+    expect(ES.ownerTouched(d, view)).toBe(true);
+  });
+
+  it('taskHistory (info --history, the board card): the answered step is still there over withArchive', () => {
+    const steps = (q: any) => HIST.taskHistory({ task: q.tasks.find((o: any) => o.id === 'D'), queue: q, now: NOW }).steps.filter((s: any) => s.kind === 'answered' || s.kind === 'question');
+    const before = steps(live());
+    expect(before.map((s: any) => s.kind).sort()).toEqual(['answered', 'answered', 'question', 'question']);
+    expect(steps(QA.withArchive(archived(), folder))).toEqual(before);
+  });
+
+  it('catalog propose --from-answer (cli/catalog.mjs draftFromAnswer): the archived answer is still the draft', async () => {
+    const { draftFromAnswer } = await import('../../../../plugin/scripts/orchestrator/cli/catalog.mjs');
+    const before = draftFromAnswer(live(), 'OLDQ', {}, { folder });
+    expect(JSON.stringify(before)).toContain('Keep the lock in lib/');
+    const q = archived();
+    expect(draftFromAnswer(q, 'OLDQ', {}, { folder })).toEqual(before);
+    // Without the archive folder the answer is gone, as it was before this change.
+    expect(() => draftFromAnswer(q, 'OLDQ', {}, { folder: null })).toThrow(/has no stored answer/);
   });
 });
 

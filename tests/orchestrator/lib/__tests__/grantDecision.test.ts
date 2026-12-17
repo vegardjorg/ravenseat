@@ -323,6 +323,42 @@ describe('GRANT-FOLLOW-1: the matching test of an owned source file and the own 
     expect(r.add).toEqual([]);
     expect(r.refused[0].reason).toMatch(/active task B-1/);
   });
+
+  // FRICTION-SMALL-1: a tightened ratchet baseline no longer waits on the owner when the task owns its guard; the merge
+  // checks the counts (ratchetMerge.test.ts checkBaselinesAtMerge: a lowered count passes, a raised one stops).
+  const BL = 'plugin/scripts/orchestrator/__tests__/rawQueueSeed.baseline.json';
+  it('edit --add-files of a baseline the task\'s guard owns is granted (rule baseline-guard), logged as an automatic grant', () => {
+    const owner = F({ owned_files: ['plugin/scripts/orchestrator/__tests__/rawQueueSeed.test.ts'] });
+    const d = GD.grantDecision(owner, BL, ctx);
+    expect(d).toMatchObject({ decision: 'grant', rule: 'baseline-guard' });
+    expect(d.reason).toMatch(/ratchet baseline of plugin\/scripts\/orchestrator\/__tests__\/rawQueueSeed\.test\.ts; the merge stops a raised count/);
+    expect(GD.isAutoGrant(d)).toBe(true);
+    const r = plan(owner, [BL]);
+    expect(r.add).toEqual([BL]);
+    expect(r.granted).toEqual([{ path: BL, reason: d.reason }]);
+  });
+
+  it('a baseline whose guard follows an owned source (its test would sit next to it) is granted too', () => {
+    const follower = F({ owned_files: ['plugin/scripts/orchestrator/rawQueueSeed.js'] });
+    expect(GD.baselineGuard(follower, BL)).toBe('plugin/scripts/orchestrator/rawQueueSeed.js');
+    expect(GD.grantDecision(follower, BL, ctx)).toMatchObject({ decision: 'grant', rule: 'baseline-guard' });
+  });
+
+  it('a baseline is still asked without its guard, for a proposal, with merge.autoAgreed off, or on the hard list', () => {
+    expect(GD.baselineGuard(F(), BL)).toBeNull();
+    expect(GD.grantDecision(F(), BL, ctx)).toMatchObject({ decision: 'ask', rule: 'baseline' });
+    // Another stem, or the same stem in another folder, is not its guard.
+    expect(GD.grantDecision(F({ owned_files: ['plugin/scripts/orchestrator/__tests__/hermeticEnv.test.ts'] }), BL, ctx).rule).toBe('baseline');
+    expect(GD.grantDecision(F({ owned_files: ['plugin/scripts/orchestrator/lib/rawQueueSeed.test.ts'] }), BL, ctx).rule).toBe('baseline');
+    const owner = F({ owned_files: ['plugin/scripts/orchestrator/__tests__/rawQueueSeed.test.ts'] });
+    expect(GD.grantDecision({ ...owner, status: 'proposed' }, BL, ctx).rule).toBe('not-agreed');
+    expect(GD.grantDecision(owner, BL, { ...ctx, config: { merge: { autoAgreed: false } } }).rule).toBe('setting-off');
+    expect(plan(owner, [BL], { merge: { autoAgreed: false } }).add).toEqual([]);
+    // A red team folder that is protected stays on the hard list, guard or not.
+    const rt = 'tests/redteam/rawQueueSeed.baseline.json';
+    const rtOwner = F({ owned_files: ['tests/redteam/rawQueueSeed.test.ts'] });
+    expect(GD.grantDecision(rtOwner, rt, { protectedPaths: [...STANDARD, 'tests/'] })).toMatchObject({ decision: 'ask', rule: 'hard' });
+  });
 });
 
 describe('call site: the start and fill question (startChecks)', () => {

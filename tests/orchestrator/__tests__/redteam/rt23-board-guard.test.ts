@@ -25,7 +25,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import net from 'node:net';
 import path from 'node:path';
-import { project, SCRIPTS, task, tmp } from './project';
+import { ownTree, project, SCRIPTS, task, tmp } from './project';
 import { boardOpen, keyFileArgs } from '../../lib/__tests__/boardKey';
 
 /** A free port on 127.0.0.1: the OS picks one, we close it again and hand the number to the board. */
@@ -113,6 +113,8 @@ describe('RT-23: a web page I visit cannot read or change my board through its H
       // No update check against GitHub from a test.
       env: { ...p.env, DISABLE_UPDATES: '1', CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1' },
     });
+    // Ended with its tree after the file also when a test or the start fails before afterAll's kill (the leftover guard).
+    ownTree(board);
     let err = '';
     board.stderr!.on('data', (d: Buffer) => (err += String(d)));
     key = await new Promise<string>((done, fail) => {

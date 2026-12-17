@@ -16,7 +16,7 @@ import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
-import { a, CONFIG, CLI, die, FILE, GIT_ROOT, KK, LM, MAIN_TREE, read, require } from './context.mjs';
+import { a, CONFIG, CLI, die, FILE, GIT_ROOT, KK, LM, MAIN_TREE, read, readQueueForPlan, require } from './context.mjs';
 import { checkSecrets } from './doctorBaseline.mjs';
 
 const K = require('./lib/kickstart.js');
@@ -81,7 +81,7 @@ export function readFacts() {
   };
 }
 
-const queueTasks = () => (!NO_PROJECT_ROOT && fs.existsSync(FILE) ? read().tasks : []);
+const queueTasks = () => (!NO_PROJECT_ROOT && fs.existsSync(FILE) ? (readQueueForPlan().tasks ?? []) : []); // with the archive (ARCHIVE-GATE-1): a declined kickstart task stays declined
 
 const LABEL = { done: 'OK', next: 'NEXT', queued: 'QUEUED', declined: 'DECLINED', later: 'LATER' };
 

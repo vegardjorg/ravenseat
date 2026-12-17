@@ -307,7 +307,8 @@ function makeReport(queue) {
     catalog,
     tasks: queue?.tasks ?? [],
     dismissed: queue?.checksPanel?.dismissed ?? [],
-    knownBugs: queue ? KNOWN.summary(queue.tasks, KNOWN.modeOf(CONFIG)) : null,
+    // With the archive (ARCHIVE-GATE-1): done gate tasks move there, and the card still counts them.
+    knownBugs: queue ? KNOWN.summary(require('./lib/queueArchive.js').withArchive(queue, FOLDER).tasks ?? [], KNOWN.modeOf(CONFIG)) : null,
     now: new Date().toISOString(),
   });
   report.marker = queue?.checksPanel?.marker !== false;

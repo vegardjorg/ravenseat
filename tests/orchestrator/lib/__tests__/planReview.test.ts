@@ -83,6 +83,57 @@ describe('which tasks need a plan review (needsPlanReview)', () => {
     };
     expect(PR.needsPlanReview(o, log, { setup: planSetup() }).need).toBe(false);
   });
+
+  describe('PLANREVIEW-GRANT-1: a file grant after the review', () => {
+    // `ravenseat edit DB1 --add-files <f>` after the triage and the plan review: one changelog row with the files before.
+    const OLD = ['src/api/users.ts'];
+    const granted = (files: string[], extra: Record<string, unknown> = {}, change: Record<string, unknown> = {}) => {
+      const o = {
+        ...risky(),
+        added_at: ago(5),
+        owned_files: [...OLD, ...files],
+        edited_at: ago(0.1),
+        triage: { verdict: 'ready', at: ago(0.3) },
+        plan_review: { result: 'ok', at: ago(0.3) },
+        ...extra,
+      };
+      const changes = [{ id: 'DB1', field: 'owned_files', before: [...OLD], after: o.owned_files, ...change }];
+      return { o, q: { tasks: [o], changelog: [{ nr: 1, at: ago(0.1), by: 'x', action: 'edit', changes }] } };
+    };
+    const need = (g: { o: any; q: any }, c: Record<string, unknown> = {}) => PR.needsPlanReview(g.o, g.q, { setup: planSetup(), ...c }).need;
+
+    it('a grant of a plain file keeps the review, and fill asks for neither triage nor plan review', () => {
+      const g = granted(['plugin/lib/ciWatch.js']);
+      expect(need(g)).toBe(false);
+      expect(PR.grantKeepsReview(g.o, g.q, Date.parse(ago(0.3)))).toBe(true);
+      const list = T.triageCandidates(g.q, { now: NOW, setup: T.triageSetup(conf(), g.q), planSetup: planSetup() });
+      expect(list).toEqual([]);
+      // A zone the review already saw through an old file stays seen.
+      const z = { ...zone, detail: 'src/api/users.ts' };
+      expect(need(g, { zones: [z] })).toBe(false);
+    });
+
+    it('a grant that adds a protected path or the file of a zone hit asks again', () => {
+      expect(need(granted(['.claude/settings.json']))).toBe(true);
+      expect(need(granted(['src/x.ts']), { protectedPaths: ['src/x.ts'] })).toBe(true);
+      expect(need(granted(['src/auth/a.ts']), { zones: [zone] })).toBe(true);
+      expect(PR.needsPlanReview(granted(['src/auth/a.ts']).o, granted(['src/auth/a.ts']).q, { setup: planSetup(), zones: [zone] }).reason).toMatch(
+        /^plan review: class D\+, zone D-0001/,
+      );
+    });
+
+    it('fail safe: a content edit, a database grant or a grant the changelog no longer holds asks again', () => {
+      const content = granted(['src/y.ts']);
+      content.q.changelog.push({ nr: 2, at: ago(0.05), by: 'x', action: 'edit', changes: [{ id: 'DB1', field: 'mission' }] } as any);
+      expect(need(content)).toBe(true);
+      expect(need(granted([], {}, { field: 'owner_db', before: null, after: 'main' }))).toBe(true);
+      const gone = granted(['src/y.ts']);
+      gone.q.changelog = [];
+      expect(need(gone)).toBe(true);
+      // A before that is no list is no set the review saw.
+      expect(need(granted(['src/y.ts'], {}, { before: 'src/api/users.ts' }))).toBe(true);
+    });
+  });
 });
 
 describe('one step with the triage', () => {
@@ -101,6 +152,22 @@ describe('one step with the triage', () => {
     expect(list.map((x: any) => [x.id, x.plan, x.triage])).toEqual([['DB1', true, false]]);
     // Without a plan setup the triage behaves exactly as before.
     expect(T.triageCandidates(q, { now: NOW, setup: off })).toEqual([]);
+  });
+
+  it('PLANREVIEW-GRANT-1: when only the plan review is needed, fill names it plan review, not triage', () => {
+    const q = { tasks: [risky()] };
+    const off = T.triageSetup(conf({ helpers: { triage: { enabled: false } } }), q);
+    const only = T.triageCandidates(q, { now: NOW, setup: off, planSetup: planSetup() });
+    expect(PR.planOnly(only)).toBe(true);
+    const lines = PR.planOnlyLines(only.length, ['  DB1: plan review: class D+. Prompt p.md'], { cli: 'ravenseat', helper: 'triage' });
+    expect(lines[0]).toMatch(/^PLAN REVIEW 1 task\(s\) first \(they do not start until they have a plan review; read-only helper triage/);
+    expect(lines.join('\n')).not.toMatch(/TRIAGE|--verdict </);
+    expect(lines[2]).toMatch(/ravenseat triage <id> --plan <ok\|notes\|ask> --plan-note/);
+    // A step that needs the triage too (or a list without a plan setup) stays a triage step.
+    const both = T.triageCandidates({ tasks: [{ ...risky(), added_at: ago(4) }] }, { now: NOW, setup: T.triageSetup(conf(), q), planSetup: planSetup() });
+    expect(PR.planOnly(both)).toBe(false);
+    expect(PR.planOnly([{ id: 'K1', reason: 'x', asked: false }])).toBe(false);
+    expect(PR.planOnly([])).toBe(false);
   });
 
   it('the prompt carries the fixed checklist and the PLANREVIEW answer', () => {

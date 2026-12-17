@@ -19,7 +19,7 @@ const PE = require('../../../../plugin/scripts/orchestrator/lib/prepushEvidence.
 const TIP = 'a'.repeat(40);
 const OTHER = 'b'.repeat(40);
 const cfg = { push: { ciProof: true, prepush: 'npm run prepush' } };
-const rec = (o: object = {}) => ({ v: 1, sha: TIP, ok: true, exit: 0, timedOut: false, sec: 90, ...o });
+const rec = (o: object = {}) => ({ v: 1, sha: TIP, ok: true, exit: 0, timedOut: false, command: 'npm run prepush', sec: 90, ...o });
 
 describe('verdict: ciProof on and push.prepush set', () => {
   it('a missing record blocks, with the fix line', () => {
@@ -48,6 +48,18 @@ describe('verdict: ciProof on and push.prepush set', () => {
 
   it('a green record of exactly the tip passes', () => {
     expect(PE.verdict({ cfg, evidence: rec(), sha: TIP })).toMatchObject({ state: 'green', blocked: false });
+  });
+
+  it('AUD-B2-1 (7a): a green record of the tip made with another push.prepush command, or with none, blocks', () => {
+    const old = PE.verdict({ cfg, evidence: rec({ command: 'npm run old-prepush' }), sha: TIP });
+    expect(old).toMatchObject({ state: 'stale', blocked: true });
+    expect(old.text).toMatch(/npm run old-prepush.*run ravenseat prepush/);
+    // a red run of another command is stale too (the run to fix is the configured one)
+    expect(PE.verdict({ cfg, evidence: rec({ command: 'npm run old-prepush', ok: false, exit: 1 }), sha: TIP })).toMatchObject({ state: 'stale', blocked: true });
+    for (const command of [null, undefined, ''])
+      expect(PE.verdict({ cfg, evidence: rec({ command }), sha: TIP })).toMatchObject({ state: 'stale', blocked: true });
+    // the configured command is compared trimmed, as commandOf reads it
+    expect(PE.verdict({ cfg: { push: { ...cfg.push, prepush: '  npm run prepush ' } }, evidence: rec(), sha: TIP }).state).toBe('green');
   });
 });
 
@@ -147,6 +159,12 @@ describe('dirty tree (git status --porcelain --untracked-files=all)', () => {
     const skipped = ['notes.md', '.codex-attachments/a.png', 'package-notes.md', 'eslint-report.json', '.envrc'];
     const out = [...counted, ...skipped].map((f) => `?? ${f}`).join('\n');
     expect(PE.dirtyPaths(out)).toEqual(counted);
+  });
+
+  it('AUD-B2-1 (7b): a change to a 1-character root file counts (porcelain read by position, not trimmed length)', () => {
+    expect(PE.dirtyPaths(' M a\n')).toEqual(['a']);
+    expect(PE.dirtyPaths('M  b\r\n D c\n?? d\n')).toEqual(['b', 'c']);
+    expect(PE.dirtyPaths('   \n\n')).toEqual([]);
   });
 
   it('the line names at most five files and the way out', () => {

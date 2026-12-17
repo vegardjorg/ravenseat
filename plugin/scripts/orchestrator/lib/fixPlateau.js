@@ -45,12 +45,50 @@ function hashOf(parts) {
 function failureSignature({ doneCheck = null, gateCheck = null, findingsText = null } = {}) {
   if (doneCheck) {
     const kind = doneCheck.timedOut ? 'done-timeout' : 'done';
-    return `${kind}:${doneCheck.exit ?? '-'}:${hashOf((doneCheck.tail ?? []).map(normalizeLine))}`;
+    return `${kind}:${doneCheck.exit ?? '-'}:${hashOf((doneCheck.tail ?? []).map(normalizeLine))}${filesPart(doneCheck.tail)}`;
   }
-  if (gateCheck) return `gate:${gateCheck.exit ?? '-'}:${hashOf((gateCheck.tail ?? []).map(normalizeLine))}`;
+  if (gateCheck) return `gate:${gateCheck.exit ?? '-'}:${hashOf((gateCheck.tail ?? []).map(normalizeLine))}${filesPart(gateCheck.tail)}`;
   const f = typeof findingsText === 'string' ? findingsText.trim() : '';
   if (f) return `findings:${hashOf(f.split(/\r?\n/).map(normalizeLine))}`;
   return null;
+}
+
+/** The most failing test files a signature carries; more and it carries none (no load verdict on it). */
+const SIGNATURE_MAX_FILES = 10;
+const FILES_MARK = '|files=';
+/** A file name the signature may carry: plain path characters, so the list splits back on commas. */
+const PLAIN_FILE = /^[\w@+./-]+$/;
+
+/**
+ * FIXUSER-5 (FR-112): the failing test files the output tail names (lib/deltaClass.js failingTestFiles: only when the
+ * output accounts for every failure), as the signature's last part `|files=a,b`; '' when not known. Stored on the
+ * round's `resumed` entry with the signature, so the next round can tell a load red (other files on the same commit)
+ * from a code red without a new field.
+ */
+function filesPart(tail) {
+  const files = require('./deltaClass.js').failingTestFiles((tail ?? []).join('\n'));
+  if (!Array.isArray(files) || !files.length || files.length > SIGNATURE_MAX_FILES || !files.every((f) => PLAIN_FILE.test(f))) return '';
+  return `${FILES_MARK}${[...files].sort().join(',')}`;
+}
+
+/** The failing test files a signature carries (filesPart), or null. */
+function signatureFiles(signature) {
+  const s = typeof signature === 'string' ? signature : '';
+  const i = s.indexOf(FILES_MARK);
+  if (i < 0) return null;
+  const files = s.slice(i + FILES_MARK.length).split(',').filter(Boolean);
+  return files.length ? files : null;
+}
+
+/**
+ * Was the red that starts this round a load red (lib/trackFlaky.js loadRedVerdict): the same commit as the previous
+ * round's, failing on other test files only? Then it is no sign of being stuck (FR-112).
+ */
+function loadRound(prev, { tip = null, signature = null } = {}) {
+  return require('./trackFlaky.js').loadRedVerdict({
+    before: { sha: prev?.tip ?? null, files: signatureFiles(prev?.signature) },
+    now: { sha: tip, files: signatureFiles(signature) },
+  }).load;
 }
 
 /** The owner question id, within the 40-character id rule (like capQuestionId in doneCheck.js). */
@@ -166,6 +204,8 @@ function plateauOf(o, { tip = null, signature = null, attempts = undefined } = {
   const known = attempts ?? o?.attempts;
   const prev = [...fixes].reverse().find((r) => (r.tip || r.signature) && roundRan(r.round, known, o?.id ?? null, r));
   if (!prev) return null;
+  // FIXUSER-5 (FR-112): the same commit red on other test files is load, not a stuck track: never a plateau.
+  if (loadRound(prev, { tip, signature })) return null;
   const questionId = plateauQuestionId(o.id, fixes.length);
   if (tip && prev.tip && tip === prev.tip) return { kind: 'tip', previous: prev.round, questionId };
   if (signature && prev.signature && signature === prev.signature) return { kind: 'failure', previous: prev.round, questionId };
@@ -206,6 +246,8 @@ function plateauOn(cfg = {}) {
 module.exports = {
   normalizeLine,
   failureSignature,
+  signatureFiles,
+  loadRound,
   plateauQuestionId,
   roundRan,
   neverRanRound,

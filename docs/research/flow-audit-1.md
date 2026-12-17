@@ -37,10 +37,11 @@ task, because 4 of the 6 KS tasks also had one.
    `receive`, then `receive --wait` in the background, then greps the background output. This is 28 % of the calls in
    the sample and 19 % after the switch. The auto-receive ran 5 times for 47 eligible deliveries.
 2. **Merge and wiring are done by hand.** `merge`, WIRE apply and close, wiring commits, park and continue around the
-   merge lock, and merge lock collisions: 14 % of the calls in the sample, 9 % after the switch. Over the whole window
+   merge lock, and merge lock collisions: 14 % of the calls in the sample (13 % without the 11 failed merges and lock
+   collisions, which the Method classes as workflow errors), 9 % after the switch. Over the whole window
    that is 2.5 `merge` calls per merged task.
 3. **Review bookkeeping takes one call per finding.** Closing or deferring each finding with its own `review-item`
-   call, and copying triage verdicts: 10 % of the calls in the sample, 7 % after the switch. Reviewer spawns are not
+   call, and copying triage verdicts: 9 to 10 % of the calls in the sample, 7 % after the switch. Reviewer spawns are not
    counted here: the Method classes them as needed client operation. This is a narrow third place. After the switch
    it is level with all workflow errors together (97 against 91 calls), but those have many separate causes.
 
@@ -81,6 +82,9 @@ was 6.6 minutes before the next pulse would have taken them. See "Manual before 
 - **Hand check:** 26 calls spread evenly over the sample, read one by one. The class was right in 25. One `review-item
   … --batch` (a LOW finding moved one at a time) could also count as "automation not used". Two pulse turns were
   counted for a task only because the pulse output named it. That is why the fractional figures are given too.
+  26 of 797 sample calls is a small check, and the whole-window figures (12,570 calls) were not checked by hand at
+  all: they use the same rules unchecked. A second run should check a larger sample by hand (about 100 calls) and a
+  few whole-window rows before the class shares are used for a decision.
 - **Tokens:** the input, cache-read and cache-creation tokens of each API request, split equally over the tool calls
   of the turn.
 
@@ -173,7 +177,10 @@ follow-up 2 removes them. Without them the sample total is about 100 calls (13 %
 | `review-item <id> <finding> --reject/--task/--batch …` (one call per finding) | 73 | 81 | 522 |
 | Triage verdicts copied by hand | 1 | 16 | (in the row above) |
 | LOW findings deferred by hand after the auto-defer was on | 4 | (in the 71 "automation not used") | |
-| **Total** | **≈ 78 (10 %)** | **≈ 97 (7 %)** | **≈ 522 (4 %)** |
+| **Total** | **≈ 74 to 78 (9 to 10 %)** | **≈ 97 (7 %)** | **≈ 522 (4 %)** |
+
+The 4 hand deferrals in the sample were `review-item … --batch` calls, so they may be counted in the 73 of the first
+row as well: the sample total is 74 when they are, 78 when they are not. Either way the driver stays third.
 
 Reviewer spawns (`Agent` with a review package: 57 in the sample, 66 after the switch, 477 in the whole window) are not
 in this total. The Method classes every `Agent` call as needed client operation, and follow-up 3 does not remove them.

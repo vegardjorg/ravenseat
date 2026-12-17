@@ -103,15 +103,28 @@ function noteInLedger() {
  * the listing through the environment, so the listing itself never matches.
  */
 export function leftovers(mark = RUN_MARK): { pid: number; name: string; command: string }[] {
+  return markedProcesses(mark) ?? [];
+}
+
+/**
+ * leftovers' listing, or null when the listing itself failed (the lister did not start, exited non-zero, or `ps`, which
+ * lists every process, printed nothing). An empty list from a working lister is a real "none" (the Windows filter
+ * runs inside CIM, so no match prints nothing).
+ */
+function markedProcesses(mark: string): { pid: number; name: string; command: string }[] | null {
   const env = { ...process.env, RS_RT_MARK: mark };
   let out = '';
   if (process.platform === 'win32') {
     const script =
       "Get-CimInstance Win32_Process -Filter (\"CommandLine like '%\" + $env:RS_RT_MARK + \"%'\") | " +
       'ForEach-Object { "$($_.ProcessId)`t$($_.Name)`t$($_.CommandLine)" }';
-    out = spawnSync('powershell', ['-NoProfile', '-NonInteractive', '-Command', script], { env, encoding: 'utf8', windowsHide: true }).stdout ?? '';
+    const r = spawnSync('powershell', ['-NoProfile', '-NonInteractive', '-Command', script], { env, encoding: 'utf8', windowsHide: true });
+    if (r.error || r.status !== 0) return null;
+    out = r.stdout ?? '';
   } else {
-    out = (spawnSync('ps', ['-eo', 'pid=,comm=,args='], { env, encoding: 'utf8' }).stdout ?? '')
+    const r = spawnSync('ps', ['-eo', 'pid=,comm=,args='], { env, encoding: 'utf8' });
+    if (r.error || r.status !== 0 || !(r.stdout ?? '').trim()) return null;
+    out = r.stdout
       .split('\n')
       .map((l) => l.trim().replace(/^(\d+)\s+(\S+)\s+/, '$1\t$2\t'))
       .join('\n');
@@ -154,10 +167,30 @@ export function pidAlive(pid: number): boolean {
 }
 
 /**
- * The pids in `pidFile` (one per line: a fixture that may run more than once appends its pid) still running after
- * `waitMs` for a kill to land. No file: none.
+ * The pids among `pids` that still run as a process of this run: alive, and with `mark` in their command line (the
+ * leftover guard's identity: every fixture, gate and CLI run of a scenario has a path under the run folder in it). A
+ * pid alone is not an identity: on Windows the pid of a process that ended is given to the next one, and a bare
+ * process.kill(pid, 0) then calls an unrelated process alive, and a killTree on it ends that process (9a32e7d7, CI
+ * 0c5e4bdd). The cheap check goes first: only a pid that answers to signal 0 costs one process listing, so a green run
+ * (every pid gone) lists nothing.
+ * Fail closed (cicd-RV59): a listing that failed throws instead of reading as "none of ours", so a leak check goes red
+ * with the reason (never green on a broken lister) and a caller that kills what this returns kills nothing.
  */
-export async function pidsStillAlive(pidFile: string, waitMs = 2000): Promise<number[]> {
+export function ownLive(pids: number[], mark = RUN_MARK): number[] {
+  const live = pids.filter(pidAlive);
+  if (!live.length) return [];
+  const listed = markedProcesses(mark);
+  if (listed == null)
+    throw new Error(`ownLive: the process listing failed, so ${live.length} live pid(s) (${live.join(', ')}) cannot be told apart from a reused pid; nothing was judged or killed`);
+  const ours = new Set(listed.map((p) => p.pid));
+  return live.filter((p) => ours.has(p));
+}
+
+/**
+ * The pids in `pidFile` (one per line: a fixture that may run more than once appends its pid) still running as this
+ * run's process after `waitMs` for a kill to land (ownLive: a reused pid is not counted, so never killed). No file: none.
+ */
+export async function pidsStillAlive(pidFile: string, waitMs = 2000, mark = RUN_MARK): Promise<number[]> {
   let pids: number[] = [];
   try {
     pids = fs
@@ -175,7 +208,7 @@ export async function pidsStillAlive(pidFile: string, waitMs = 2000): Promise<nu
     await new Promise((r) => setTimeout(r, 250));
     left = left.filter(pidAlive);
   }
-  return left;
+  return ownLive(left, mark);
 }
 
 /** The error a leak check throws: how many, and each one's pid and command line with the mark shortened. */

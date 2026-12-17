@@ -7,7 +7,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { CONSISTENCY_TESTS } from '../test-changed.mjs';
-import { CONSISTENCY_LABEL, consistencyFiles, longestFirst, measuredTime, phaseCounts, phaseOutput, redCauseText, redteamScriptFiles, runPhases, slowTimes, verdictLine } from '../test-phases.mjs';
+import { CONSISTENCY_LABEL, consistencyFiles, GUARD_REGISTER_TESTS, guardExtraSteps, longestFirst, measuredTime, phaseCounts, phaseOutput, redCauseText, redteamScriptFiles, runPhases, runSteps, slowTimes, verdictLine } from '../test-phases.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const SRC = fs.readFileSync(path.join(ROOT, 'scripts', 'test-phases.mjs'), 'utf8');
@@ -91,6 +91,46 @@ describe('the consistency phase uses the one list of CONSIST-QUICK', () => {
   it('npm test runs this script', () => {
     const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
     expect(pkg.scripts.test).toBe('node scripts/test-phases.mjs');
+  });
+});
+
+describe('npm run test:guards also runs the register tests and the repo guards (TEST-P0-1)', () => {
+  const steps = guardExtraSteps({ root: ROOT, changed: ['scripts/x.mjs'] });
+
+  it('the steps: the four register tests in one vitest run, then precheck-guards on the changed files', () => {
+    expect(steps.map((s) => s.name)).toEqual(['the register tests', 'the repo guards (scripts/precheck-guards.mjs)']);
+    const [reg, pre] = steps;
+    expect(reg.args.slice(1, 2)).toEqual(['run']);
+    for (const f of ['storeRegister', 'sinkRegister', 'settingsRegistry', 'ownInstructionBudget'])
+      expect(reg.args.some((a) => a.endsWith(`${f}.test.ts`)), f).toBe(true);
+    expect(pre.args.slice(1)).toEqual(['scripts/x.mjs']);
+    for (const f of GUARD_REGISTER_TESTS) expect(fs.existsSync(path.join(ROOT, f)), f).toBe(true);
+    // A missing register file is left out, never a vitest "no test files" red.
+    expect(guardExtraSteps({ root: ROOT, exists: () => false }).map((s) => s.name)).toEqual(['the repo guards (scripts/precheck-guards.mjs)']);
+  });
+
+  it('a register drift (storeRegister or sinkRegister red) makes test:guards red, and each step says its time', () => {
+    const lines = [];
+    let t = 0;
+    const ran = [];
+    const code = runSteps(steps, {
+      run: (s) => (ran.push(s.name), s.name === 'the register tests' ? 1 : 0),
+      now: () => (t += 2500),
+      say: (l) => lines.push(l),
+    });
+    expect(code).toBe(1);
+    expect(ran).toEqual(['the register tests']);
+    expect(lines).toEqual(['test:guards: the register tests RED in 2.5 s']);
+    lines.length = 0;
+    expect(runSteps(steps, { run: () => 0, now: () => (t += 1000), say: (l) => lines.push(l) })).toBe(0);
+    expect(lines).toEqual(['test:guards: the register tests green in 1.0 s', 'test:guards: the repo guards (scripts/precheck-guards.mjs) green in 1.0 s']);
+  });
+
+  it('--guards runs them after the node --test guard tests; the full run keeps runGuards alone (no double run)', () => {
+    expect(SRC).toMatch(/argv\[0\] === '--guards'\) \{\s*const g = runGuards\(\);\s*if \(g !== 0\) return g;\s*return runSteps\(guardExtraSteps\(/);
+    expect(SRC).toMatch(/return runPhases\(\{ runPhase: spawnPhase, runGuards, log: logRow \}\)/);
+    const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
+    expect(pkg.scripts['test:guards']).toBe('node scripts/test-phases.mjs --guards');
   });
 });
 

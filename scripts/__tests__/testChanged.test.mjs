@@ -32,6 +32,7 @@ import {
   fullLine,
   gateContext,
   globToRegex,
+  graphRun,
   heavySplit,
   HUB_SHARE,
   hubLine,
@@ -45,7 +46,13 @@ import {
   parseNameStatus,
   pathValue,
   provenBase,
+  pickEstimates,
+  raiseAddedLine,
+  raiseListOf,
+  raiseRedteam,
   readConfig,
+  REDTEAM_PICK_MAX,
+  unitOnlyPick,
   readSlow,
   runWords,
   scanCode,
@@ -1432,6 +1439,38 @@ describe('the scan cache (TC-CACHE-1)', () => {
       fs.rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  // PERF-SMALL-1: a clean `--gate --list` read and parsed the whole cache to print 3 lines (5.2 s measured 17.12).
+  it('no changed file: the same pick, and the cache is never found, read, written or pruned', () => {
+    const files = repo();
+    const calls = [];
+    const io = {
+      file: () => (calls.push('file'), '/fake/cache.json'),
+      load: () => (calls.push('load'), scanCache(null, 'salt')),
+      save: () => calls.push('save'),
+      prune: () => calls.push('prune'),
+    };
+    for (const gate of [true, false]) {
+      calls.length = 0;
+      const before = () => {
+        calls.push('before');
+        return new Map();
+      };
+      const r = graphRun({ changed: [], files, before, gate, io });
+      expect(calls).toEqual([]);
+      expect(r.scanCounts).toBeNull();
+      // the pick the run made before the early exit: selectTests with the cache over the same empty change
+      const cached = pick([], files, { maxShare: gate ? 1 : undefined, gate, cache: scanCache(null, 'salt') });
+      same(r.pick, cached);
+      expect(r.pick.reason).toBe(cached.reason);
+      expect(r.pick.total).toBe(cached.total);
+    }
+    // a change still uses the cache, once each
+    calls.length = 0;
+    const r = graphRun({ changed: [{ path: `${O}/lib/util.js`, status: 'M' }], files, gate: true, io });
+    expect(calls).toEqual(['file', 'load', 'save', 'prune']);
+    expect(r.scanCounts?.misses).toBeGreaterThan(0);
+  });
 });
 
 // PICK-TRIM-1: the costly false links the logged picks (PICK-PRICE-1) showed, each cut with a control that a real link
@@ -1462,6 +1501,18 @@ describe('PICK-TRIM-1: the costly false links are cut, the real ones stay', () =
     const got = pickAdded({ [`${O}/__tests__/childScript.test.ts`]: child, [`${O}/__tests__/realList.test.ts`]: child + repoList });
     expect(got).not.toContain('childScript.test.ts');
     expect(got).toContain('realList.test.ts');
+  });
+
+  // cicd-RV52 (review PICK-TRIM-1, cut 5): X.f(arg) of an imported module has the kind of its argument, on its own
+  // (not only inside a child script): a temp argument cuts the link, a repo argument keeps it.
+  it("an imported module's call over a temp folder is temp; over the repo it keeps the link", () => {
+    const own = "const GE = require('../lib/gateEvidence.js');\n";
+    const temp = HERE + own + 'const dir = fs.mkdtempSync(path.join(os.tmpdir(), "t"));\nconst file = GE.storeFile(dir);\nexpect(fs.readdirSync(GE.runDir(file))).toEqual([]);\n';
+    const repoArg = HERE + own + "expect(fs.readdirSync(GE.runDir(path.join(__dirname, '..')))).toEqual([]);\n";
+    expect(listsRepoFolders(temp)).toBe(false);
+    const got = pickAdded({ [`${O}/__tests__/tempCall.test.ts`]: temp, [`${O}/__tests__/repoCall.test.ts`]: repoArg });
+    expect(got).not.toContain('tempCall.test.ts');
+    expect(got).toContain('repoCall.test.ts');
   });
 
   it('the parts of a fixture destructured from a call are temp; a call handed __dirname is not', () => {
@@ -1522,5 +1573,79 @@ describe('PICK-TRIM-1: the costly false links are cut, the real ones stay', () =
     expect(prep).not.toMatch(/'test-changed\.mjs'/);
     const head = fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'codeScanner.mjs'), 'utf8');
     expect(head).toMatch(/scripts\/codeScanner\.mjs: the code scanner of the Ravenseat test pick/);
+  });
+});
+
+describe('PROC-GUARD-1: a raise-path change also picks the red-team files that import it, and the consistency tests', () => {
+  const RT = 'tests/orchestrator/__tests__/redteam';
+  const UP = '../../../../plugin/scripts/orchestrator';
+  const GUARD = `${O}/lib/approvalAsk.js`;
+  const RAISE = [`${O}/lib/approvalAsk.js`, `${O}/hook-*.mjs`];
+  const CONS = { [`${O}/__tests__/readme.test.ts`]: 'the readme check' };
+  const files = () =>
+    repo({
+      [GUARD]: "'use strict';\nconst U = require('./util.js');",
+      [`${RT}/project.ts`]: 'export const project = () => {};',
+      [`${RT}/a-heavy.test.ts`]: `import { project } from './project';\nconst A = require('${UP}/lib/approvalAsk.js');`,
+      [`${RT}/b-light.test.ts`]: `const A = require('${UP}/lib/approvalAsk.js');`,
+      [`${RT}/c-light.test.ts`]: `const A = require('${UP}/lib/approvalAsk.js');`,
+      [`${RT}/d-util.test.ts`]: `const U = require('${UP}/lib/util.js');`,
+      [`${RT}/e-light.test.ts`]: `const A = require('${UP}/lib/approvalAsk.js');`,
+      [`${RT}/f-none.test.ts`]: `const O = require('${UP}/lib/other.js');`,
+    });
+  const changed = (...p) => p.map((x) => ({ path: x, status: 'M' }));
+
+  it('a guard change picks the importing red-team files (guard importers first, light first, at most 3) and the consistency tests', () => {
+    const r = unitOnlyPick({ changed: changed(GUARD, `${O}/lib/util.js`), files: files(), list: CONS, raise: RAISE });
+    expect(REDTEAM_PICK_MAX).toBe(3);
+    const red = r.tests.filter((t) => t.startsWith(RT));
+    expect(red).toEqual([`${RT}/b-light.test.ts`, `${RT}/c-light.test.ts`, `${RT}/e-light.test.ts`]);
+    expect(r.redteamCut).toEqual([`${RT}/a-heavy.test.ts`, `${RT}/d-util.test.ts`]);
+    expect(r.why.get(`${RT}/b-light.test.ts`)).toBe(`red-team (raise path): imports ${GUARD}`);
+    expect(r.tests).toContain(`${O}/__tests__/readme.test.ts`);
+    expect(r.reason).toContain(`3 red-team (raise path ${GUARD})`);
+  });
+
+  it('a change off the raise list, or with the raise list off (null, the default), adds no red-team file', () => {
+    const off = unitOnlyPick({ changed: changed(`${O}/lib/util.js`), files: files(), list: CONS, raise: RAISE });
+    expect(off.tests.filter((t) => t.startsWith(RT))).toEqual([]);
+    expect(off.redteamCut).toBeUndefined();
+    const none = unitOnlyPick({ changed: changed(GUARD), files: files(), list: CONS });
+    expect(none.tests.filter((t) => t.startsWith(RT))).toEqual([]);
+    expect(none.reason).not.toContain('red-team');
+  });
+
+  it('a red-team file the change touched is the track own test, not one of the 3; a deleted guard file hits nothing', () => {
+    const r = raiseRedteam({ changed: changed(GUARD, `${RT}/b-light.test.ts`), files: files(), raise: RAISE, isHeavy: (f) => f.includes('heavy') });
+    // b-light changed itself: the 3 are the other guard importers (the heavy one last in the order, still within the cap)
+    expect(r.tests).toEqual([`${RT}/a-heavy.test.ts`, `${RT}/c-light.test.ts`, `${RT}/e-light.test.ts`]);
+    expect(r.cut).toEqual([]);
+    expect(raiseRedteam({ changed: [{ path: GUARD, status: 'D' }], files: files(), raise: RAISE }).hits).toEqual([]);
+  });
+
+  it('the raise list is gates.raisePaths when a list, else protectedPaths, else the defaults (undefined)', () => {
+    expect(raiseListOf({ gates: { raisePaths: ['a/'] }, protectedPaths: ['b/'] })).toEqual(['a/']);
+    expect(raiseListOf({ gates: { raisePaths: null }, protectedPaths: ['b/'] })).toEqual(['b/']);
+    expect(raiseListOf(null)).toBeUndefined();
+    // the defaults cover the orchestrator folder, so a guard change hits with no config at all
+    expect(raiseRedteam({ changed: changed(GUARD), files: files(), raise: undefined }).hits).toEqual([GUARD]);
+  });
+
+  it('reports the added time: the count, the measured estimate of the raised files, and the cut ones; nothing when none', () => {
+    const f = files();
+    const r = unitOnlyPick({ changed: changed(GUARD, `${O}/lib/util.js`), files: f, list: CONS, raise: RAISE });
+    const raised = r.tests.filter((t) => t.startsWith(RT));
+    const measured = new Map(raised.map((t) => [t, 7]));
+    const line = raiseAddedLine(r, f, measured);
+    expect(line).toBe(
+      `test:changed: a raise-path change adds 3 red-team test files (about ${pickEstimates(raised, f, measured).measured} s); 2 more import it (the full gate and CI run them)`,
+    );
+    // no measured sample: the old rule prices them, and the line still names a number of seconds
+    expect(raiseAddedLine(r, f)).toMatch(/^test:changed: a raise-path change adds 3 red-team test files \(about \d+(\.\d+)? s\); 2 more/);
+    // within the cap: no cut clause
+    const own = { tests: [`${RT}/b-light.test.ts`], why: new Map([[`${RT}/b-light.test.ts`, `red-team (raise path): imports ${GUARD}`]]) };
+    expect(raiseAddedLine(own, f)).toMatch(/adds 1 red-team test files \(about [\d.]+ s\)$/);
+    // a change off the raise list adds nothing: no line
+    expect(raiseAddedLine(unitOnlyPick({ changed: changed(`${O}/lib/util.js`), files: f, list: CONS, raise: RAISE }), f)).toBe(null);
   });
 });

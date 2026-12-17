@@ -11,14 +11,32 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - A track's matching test file and its own changelog fragment are granted by rule and logged with the reason (follow-on-test, own-changelog); another task's fragment and a protected ratchet baseline now go to the owner.
 - Intake triage gives a young task a ready verdict from code, with no triage agent, when none of its owned files changed on the base branch since it was added (`triage.skipMaxAgeHours`, default 48).
 - The owner-first refusal now names the owner message that waits (its time and first 80 characters, secrets redacted) and says to answer it in text before rerunning the step.
+- The archive pass also moves old resolved owner questions and their logged answers out of queue.json, so every command reads a smaller file; `resolutions`, `ask` and the board's task history still find them.
+- A depends_on on a parked task now adds the task with one warning line naming `ravenseat continue`, and a ratchet baseline is granted to the task that owns its guard, with the merge stopping a raised count for the owner.
 
 ### Added
 - The advanced setting `approvals.protectedGrantDialog` (on by default) lets a protected-file grant pass on your quoted chat yes when off, and the dialog it keeps when on now names that setting.
 - Under autonomy safe or full, the pulse merges one clean ready-to-merge task by itself (green proof on its tip, no open review or wiring item, no merge hold) instead of waking you to type the merge; `ravenseat autonomy` counts these merges.
 - Under autonomy safe or full, the pulse prepares the fix round of a task back from a park with a conflict (budget left, a free slot, no hard conflict) and wakes the session once with a START REENTRY FIX line; a prepared round no agent takes goes back to waiting after its reservation time.
+- `ravenseat tidy --scratch` lists the scratch folders of tasks done or cancelled over 7 days ago with sizes and removes them with `--apply`; `ravenseat tidy --idle-agents` does the same for clean agent worktrees idle for 48 h.
 
 ### Fixed
 - `resolve --by owner --owner-said "..."` keeps the owner's line on the answer, and an unquoted word that is no question id is refused with the flag it belonged to.
+- Granting a plain file to a task after its plan review no longer makes fill ask for the review again; a protected file, a database grant or a file in a sensitive zone still asks.
+- `ravenseat xreview pack --scratchpad <dir> <id>` reads the task id, no longer the folder, when the flag comes first.
+- `catalog propose --from-answer` finds an owner answer that the archive pass moved to queue-archive.json.
+- The track start map now reads long missions stored as files, checks every moved reference, shows tests for scripts and default-only modules, and finds multi-line export lists and `.js` imports of TypeScript files.
+- Track agents may run `ravenseat test <id> <files>` as their instructions say, and `draft-result` keeps the threat model, self-review and red-first sections in track-result.md
+- Receive no longer warns CLAUDE SETUP CHANGED when the Claude app syncs its own skills into ~/.claude/skills/synced/; your own skills are still watched.
+- An owner call held back by OWNER FIRST no longer uses up the owner's chat line, so the retry passes without a repeat ask; `plan prioritize-many --set-by owner` passes on the owner's line like the other plan calls.
+- Pulse-check no longer says JAMMED for a task parked in review, a live fix round or reviewers still at work, and a FINDINGS line with `L3` counts three LOW findings.
+- `add` refuses a path marked "(new)" in backticks, as "(new file)" or in short form when the file already exists, naming the existing path, and a taken id now comes with the next free id of the same prefix.
+- A gate that fails on different test files in two runs of the same commit, each passing alone, now counts as load: no fix round and no stuck-track question; a deferred wide gate still runs the cheap register checks at receive.
+
+### Hardened
+- Add and edit refuse a dependency on a parked task (or a chain to one) unless --reason says why, the fill diagnosis names such waits as blockers, and park lists the tasks that now wait on it.
+- Tasks that own guard files get the threat model and security self-check in their mission, add warns when such a task has no "must never" criterion, and their targeted pick includes the red-team tests that import the changed guard.
+- Queue agents can no longer write the owner mark key, the test quarantine list, the secret scan ignores or the gate budget history with the file tools, and every state file in the data folder now states who may write it.
 
 ## 0.31.0 (2026-12-16)
 

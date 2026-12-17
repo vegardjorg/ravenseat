@@ -1684,6 +1684,12 @@ describe('FR-7: queue agents may run the read-only queue commands', () => {
     for (const c of [`${R} plan new P-9 --title x`, `${R} plan edit P-1 --status done`, `${R} plan accept P-1`, `${R} plan undo`])
       expect(answer(c), c).toBe('deny queue-command');
   });
+  it('AUD-B1-1: a track runs `test <id> <files>` (agents/track.md names it); the deny list names it too', () => {
+    for (const c of [`${R} test T-1 tests/a.test.ts`, `${R} test T-1 tests/a.test.ts tests/b.test.ts`, `${R} help`, R])
+      for (const ctx of [TRACK, RELAXED]) expect(answer(c, ctx), c).toBeNull();
+    const denied = assess(`${R} merge T-1`, { ...STD, ...TRACK });
+    expect(denied?.reason).toMatch(/\btest <id> <files>/);
+  });
   it('OWNER-SAID: a queue agent never records the owner\'s word, also on an allowed command or relaxed', () => {
     for (const c of [`${R} question T-1 --text x --owner-said "yes"`, `${R} deliver T-1 --owner-said=ok`, `${R} show --owner-said yes`])
       for (const ctx of [TRACK, RELAXED]) expect(answer(c, ctx), c).toBe('deny queue-command');
@@ -2156,7 +2162,10 @@ describe('GUARD-MSG-1: every agent deny of the queue rules ends with one Next: l
   it('the samples hit the four rules', () => {
     for (const [c, rule] of SAMPLES) expect(`${assess(c, { ...STD, ...TRACK })?.decision} ${assess(c, { ...STD, ...TRACK })?.rule}`, c).toBe(`deny ${rule}`);
   });
-  it.skipIf(!wired)('each reason ends with exactly one Next: line naming a command or track-result.md', () => {
+  it('lib/pushGuard.js gives its reasons a Next: line (a hard check: a lost wiring goes red, never skips)', () => {
+    expect(wired, 'lib/pushGuard.js has no "\\nNext: " line any more').toBe(true);
+  });
+  it('each reason ends with exactly one Next: line naming a command or track-result.md', () => {
     for (const [c] of SAMPLES) {
       const reason = assess(c, { ...STD, ...TRACK })?.reason ?? '';
       const last = reason.split('\n').at(-1) ?? '';

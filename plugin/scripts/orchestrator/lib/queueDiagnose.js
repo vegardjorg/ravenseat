@@ -41,6 +41,7 @@ const BOTTLENECK_MAX = 3;
 const TYPE_ORDER = [
   'depends-on-cancelled',
   'depends-on-unknown',
+  'depends-on-parked',
   'dragged-with-paused',
   'lose-waiting',
   'waiting-on-resolved',
@@ -70,7 +71,7 @@ const CAPACITY = [
  * The findings that a fix would release (an error in a dependency or a wait). Without a startable task and without
  * one of these, nothing could run: few tracks is then expected, not LOW PARALLELISM.
  */
-const RELEASING = new Set(['depends-on-cancelled', 'depends-on-unknown', 'dragged-with-paused', 'lose-waiting']);
+const RELEASING = new Set(['depends-on-cancelled', 'depends-on-unknown', 'depends-on-parked', 'dragged-with-paused', 'lose-waiting']);
 
 /** Cleanup: findings that do not block anything (an answered question that is still in waiting_on). */
 const isCleanup = (f) => f?.type === 'waiting-on-resolved';
@@ -353,6 +354,38 @@ function parallelDiagnose(queue, { now = Date.now(), load = null } = {}) {
           });
         }
       }
+    }
+  }
+
+  // 2b (PARK-DEP-CHECK-1): waits on a parked task, directly or through a chain. It can never start while that task is
+  // parked, so it is a mechanical blocker, not "no errors". One finding per task (the first parked dependency); a task
+  // that is parked itself is left out (it does not start anyway).
+  const { parkedVia } = require('./logic/validate.js');
+  for (const o of opened) {
+    if (L.parkedNow(o, now)) continue;
+    for (const dep of o.depends_on ?? []) {
+      if (typeof dep !== 'string' || require('./crossRepo.js').isRepoDep(dep)) continue;
+      const hit = parkedVia(dep, all.filter((x) => x.id !== o.id), { now });
+      if (!hit) continue;
+      const p = hit.parked;
+      const chain = hit.path.length > 1 ? ` through ${hit.path.join(' -> ')}` : '';
+      const why = p.parked?.reason ? `: ${p.parked.reason}` : '';
+      const drop = editDependsOn(o.id, swapDependency(o.depends_on, dep, null));
+      findings.push({
+        type: 'depends-on-parked',
+        id: o.id,
+        dep,
+        parked: p.id,
+        back: back(o.id),
+        class: 'complex',
+        text: `waits on the parked task ${p.id}${chain} (parked${why})`,
+        option: [
+          { text: `take ${p.id} off hold`, command: `${QUEUE} continue ${p.id}` },
+          { text: `drop the dependency on ${dep}`, command: drop },
+        ],
+        recommendation: `${QUEUE} continue ${p.id} if the work is wanted now; otherwise drop the dependency (${drop})`,
+      });
+      break;
     }
   }
 

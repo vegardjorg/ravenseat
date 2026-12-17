@@ -182,7 +182,7 @@ function receiveWaived(o, tip, entries, { commands = [], setupHash = null } = {}
   const GE = require('./gateEvidence.js');
   const known = GE.latest(entries ?? [], { sha: tip, kinds: ['quick', 'full'], commands, setupHash, legacy: false });
   if (known?.ok === true) return null;
-  if (known && !require('./baseHealth.js').timeoutOnly({ entry: known }).only) return null;
+  if (known && !require('./baseHealth.js').timeoutOnly({ entry: known }).only && standingDeferral(o, tip, entries, { commands, setupHash })?.supersedes !== known.id) return null;
   if (standingDeferral(o, tip, entries, { commands, setupHash })) return 'deferred';
   if (known) return 'timeout';
   return standingWaitGaveUp(o, tip, entries, { commands, setupHash }) ? 'timeout' : null;
@@ -1385,10 +1385,14 @@ function autoRunIds(value) {
 /**
  * Why a run (merge --auto-batch-run) must not merge, or null. It merges only what the pulse decided: merge.autoBatch is
  * on, every id is a known task, the set is exactly the one the pulse started (the memory key, on the current base head),
- * and every task is still ready to merge (mergeReady, read again now). Pure.
- * @param {{ ids: string[], threshold: number, known: string[], ready: string[], memory?: { key?: string }|null, base?: string|null }} x
+ * and every task is still ready to merge (mergeReady, read again now). A merge of one (the memory's `one`, autoOneStep)
+ * also re-checks what the pulse decided it on (KS-S35, autonomi-RV2 security L1): autonomy.transitions is still safe or
+ * full and each task still passes autoOneRefusal (open review or wiring items, a merge hold, D+, PARTIAL, the proof on
+ * its tip) on the facts read now. No facts for a run of one refuses (fail closed). Pure.
+ * @param {{ ids: string[], threshold: number, known: string[], ready: string[], memory?: { key?: string, one?: boolean }|null,
+ *   base?: string|null, mode?: string|null, facts?: { id: string, task: object, tip: string|null, gate?: string|null, blockCode?: string|null }[]|null }} x
  */
-function autoRunRefusal({ ids, threshold, known = [], ready = [], memory = null, base = null }) {
+function autoRunRefusal({ ids, threshold, known = [], ready = [], memory = null, base = null, mode = null, facts = null }) {
   if (!Array.isArray(ids) || !ids.length || ids.some((id) => !TASK_ID.test(String(id)))) return 'the ids are not task ids';
   if (!(threshold > 0)) return 'merge.autoBatch is 0 (off)';
   const unknown = ids.filter((id) => !known.includes(id));
@@ -1397,7 +1401,27 @@ function autoRunRefusal({ ids, threshold, known = [], ready = [], memory = null,
     return 'these ids on this base head are not the set the pulse started (auto-batch.json)';
   const waiting = ids.filter((id) => !ready.includes(id));
   if (waiting.length) return `not ready to merge any more: ${waiting.join(', ')}`;
+  if (memory.one === true) {
+    if (mode !== 'safe' && mode !== 'full') return `autonomy.transitions is ${mode ?? 'unknown'} now; a merge of one needs safe or full`;
+    for (const id of ids) {
+      const c = (Array.isArray(facts) ? facts : []).find((x) => x?.id === id);
+      if (!c) return `the auto merge guards could not be read again for ${id}`;
+      const reason = autoOneRefusal(c.task, c);
+      if (reason) return `${id} no longer passes the auto merge guards: ${reason}`;
+    }
+  }
   return null;
+}
+
+/**
+ * What runAutoBatch hands autoRunRefusal from the pulse's facts (cli/pulseCheck.mjs autoReadyFacts): the ready ids, the
+ * facts themselves (for a merge of one) and the autonomy mode now. Pure.
+ * @param {{ id: string }[]} facts
+ * @param {string|null} mode lib/autonomy.js modeOf
+ */
+function autoRunFacts(facts, mode) {
+  const list = Array.isArray(facts) ? facts : [];
+  return { ready: list.map((c) => c?.id).filter(Boolean), facts: list, mode: mode ?? null };
 }
 
 /**
@@ -1867,6 +1891,7 @@ module.exports = {
   autoSteps,
   autoRunIds,
   autoRunRefusal,
+  autoRunFacts,
   autoInline,
   // BM-AUDIT-2: one read per pulse, the plan as JSON, the added files from name-status, the red-files run's environment
   readOnce,

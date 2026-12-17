@@ -3,7 +3,8 @@
 //
 // Locks: (1) a known bug is proposed by default and never starts by itself; (2) the setting auto approves it and off does
 // nothing; (3) the same class again does not add a second task, and a cancelled one is not proposed again; (4) full mode
-// works too; (5) init does not write into the plugin's own folder outside git.
+// works too; (5) init does not write into the plugin's own folder outside git; (6) gate tasks moved to the archive still
+// count (cli/gate.mjs reads the queue with its archive, ARCHIVE-GATE-1).
 // =============================================================
 import { afterAll, describe, expect, it } from 'vitest';
 import { execFileSync, spawnSync } from 'node:child_process';
@@ -53,7 +54,18 @@ function project(config: object = { mode: 'lite' }) {
     return { code: r.status, all: `${r.stdout ?? ''}${r.stderr ?? ''}` };
   };
   const tasks = () => JSON.parse(fs.readFileSync(path.join(folder, 'queue.json'), 'utf8')).tasks as { id: string; status: string; mission: string; project?: string; labels: string[] }[];
-  return { run, tasks };
+  // Moves tasks to <data folder>/queue-archive.json the way lib/queueArchive.js archiveDone leaves the two files
+  // (queue.archived keeps id and status), with the given final status.
+  const archive = (status: Record<string, string>) => {
+    const file = path.join(folder, 'queue.json');
+    const q = JSON.parse(fs.readFileSync(file, 'utf8'));
+    const moved = q.tasks.filter((o: { id: string }) => o.id in status).map((o: { id: string }) => ({ ...o, status: status[o.id], archived_at: new Date().toISOString() }));
+    q.tasks = q.tasks.filter((o: { id: string }) => !(o.id in status));
+    q.archived = { ...(q.archived ?? {}), ...status };
+    fs.writeFileSync(file, JSON.stringify(q, null, 2));
+    fs.writeFileSync(path.join(folder, 'queue-archive.json'), JSON.stringify({ version: 1, tasks: moved }, null, 2));
+  };
+  return { run, tasks, archive };
 }
 
 describe('ravenseat gate', () => {
@@ -88,6 +100,27 @@ describe('ravenseat gate', () => {
     expect(p.run('gate', 'a missing check').all).toContain('was cancelled');
     expect(p.tasks()).toHaveLength(1);
   });
+  it('ARCHIVE-GATE-1: a cancelled gate task in the archive is still declined, and gate list shows it', () => {
+    const p = project();
+    p.run('gate', 'a missing check');
+    p.archive({ 'GATE-1': 'cancelled' });
+    expect(p.tasks()).toEqual([]);
+    expect(p.run('gate', 'a missing check').all).toContain('GATE-1 for "a missing check" was cancelled, so it is not proposed again');
+    expect(p.tasks()).toEqual([]);
+    expect(p.run('gate', 'list').all).toMatch(/GATE-1\s+cancelled/);
+  });
+  it('ARCHIVE-GATE-1: a done gate task in the archive still covers its class, and a new one after GATE-1..3 is GATE-4', () => {
+    const p = project();
+    for (const x of ['a', 'b', 'c']) p.run('gate', x);
+    p.archive({ 'GATE-1': 'done', 'GATE-2': 'cancelled', 'GATE-3': 'cancelled' });
+    expect(p.run('gate', 'a').all).toContain('GATE-1 already covers "a"');
+    // The GATE-4 id is a guard against id reuse, not a check of ARCHIVE-GATE-1: nextId already read the keys of
+    // queue.archived before it (cicd-RV58). The "already covers" line above and the cancelled test are the ones that
+    // fail with cli/gate.mjs back on queue.tasks alone.
+    const r = p.run('gate', 'd');
+    expect(r.all).toContain('GATE-4 proposed');
+    expect(p.tasks().map((o) => o.id)).toEqual(['GATE-4']);
+  });
   it('stops at three open gate tasks and says what to do', () => {
     const p = project();
     for (const x of ['a', 'b', 'c']) p.run('gate', x);
@@ -106,6 +139,17 @@ describe('ravenseat gate', () => {
     const p = project();
     p.run('gate', 'a missing check');
     expect(JSON.parse(p.run('kickstart', '--json').all).knownBugs).toMatchObject({ mode: 'propose', proposed: 1, open: 1 });
+  });
+  // ARCHIVE-GATE-1 review r3 M1: checks.mjs makeReport reads the gate tasks with the archive; with queue.tasks alone
+  // the archived done task would drop out and knownBugs.done would be 0.
+  it('ARCHIVE-GATE-1: checks --json still counts a done gate task that moved to the archive', () => {
+    const p = project();
+    p.run('gate', 'a missing check');
+    p.archive({ 'GATE-1': 'done' });
+    expect(p.tasks()).toEqual([]);
+    const r = p.run('checks', '--json');
+    expect(r.code, r.all).toBe(0);
+    expect(JSON.parse(r.all).knownBugs).toMatchObject({ mode: 'propose', done: 1 });
   });
 });
 
