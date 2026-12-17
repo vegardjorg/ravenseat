@@ -525,8 +525,27 @@ describe('the push guard hook', { concurrent: true, timeout: 240_000 }, () => {
     const h = await p.hook('git push origin main', { transcript_path: transcript });
     expect(h?.permissionDecision).toBe('ask');
     expect(h?.permissionDecisionReason).toMatch(/BLOCKED/);
+    // Fix round 2 tests M1: the chat word did skip the owner question (it is not in the list, not even as "did not
+    // count"); BLOCKED is the only question left, and still nothing is recorded.
+    expect(h?.permissionDecisionReason).not.toMatch(/did not count/);
+    expect(h?.permissionDecisionReason).not.toMatch(/push\.mode is owner/);
+    expect(h?.permissionDecisionReason).not.toMatch(/ Also: /);
     expect(h?.additionalContext ?? '').not.toMatch(/chat word/);
     expect(fs.existsSync(path.join(p.data, 'push-chat-word.json'))).toBe(false);
+    expect(fs.existsSync(path.join(p.data, 'owner-said-spent'))).toBe(false);
+  }, 240_000);
+  it('push.chatWord fix round 2 L1: a use that cannot be recorded asks the owner question after all', async () => {
+    const p = project({ minTasks: 0, ownerAsk: true });
+    p.queueMerge('A-1');
+    const transcript = path.join(p.root, 'session.jsonl');
+    const row = { type: 'user', origin: { kind: 'human' }, uuid: 'u-push', timestamp: new Date(Date.now() - 5 * 60_000).toISOString(), message: { role: 'user', content: 'push' } };
+    fs.writeFileSync(transcript, `${JSON.stringify(row)}\n`);
+    // The read hint's place is a folder, so the write of the use fails.
+    fs.mkdirSync(path.join(p.data, 'push-chat-word.json'), { recursive: true });
+    const h = await p.hook('git push origin main', { transcript_path: transcript });
+    expect(h?.permissionDecision).toBe('ask');
+    expect(h?.permissionDecisionReason).toMatch(/push\.mode is owner: .*Your chat "push" did not count: its use could not be recorded/);
+    expect(h?.additionalContext ?? '').not.toMatch(/I pushed on your chat word/);
   }, 240_000);
   it('asks on a red base at the tip even above the threshold and with minTasks 0', async () => {
     const p = project({ minTasks: 0 }, { red: true });

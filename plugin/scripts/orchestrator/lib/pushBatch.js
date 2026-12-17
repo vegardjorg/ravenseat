@@ -509,23 +509,32 @@ function heldLine({ commits, base, cfg = {} }) {
 // Why (owner 16.12, "Push in chat, yes"): 21 of 55 dialogs from 10.12 to 16.12 were the owner-mode push question
 // (ownerQuestion) asked right after the owner had written "push" in the chat. With push.chatWord on (the default, a
 // hidden row) ownerQuestion is skipped, and only it, when ALL of these hold; anything else asks as before (fail closed):
-//   - the owner's latest push word in the main session's transcript is a command: a line that is "push" or starts with
-//     "push " / "push." / "push!" (never "push?", "push-check", "push.ciProof"), in a message with no negation ("no
-//     push", "don't push", "ikke push"), no stop or wait word, no condition or delay word ("when", "after", "later",
-//     "if", "når", "etter", "senere", "i morgen") and no question at its end;
-//   - no LATER owner message revokes it: a negation, stop, stopp, wait, vent, hold or pause, a "push?" line, a row the
-//     reader cannot tell from a hand-back (BLIND), or one still waiting in the input queue with any of those;
+//   - the owner's latest push word in the main session's transcript is a command: a line with "push" and only words of
+//     PUSH_LINE_WORDS or the base branch's name ("push", "push now", "yes push", "push nå"; never "push?", "push-check",
+//     "push soon", "push etterpå"), in a message with no negation ("no push", "don't push", "ikke push"), no stop or wait
+//     word, no condition or delay word ("when", "after", "later", "if", "når", "etter", "senere", "i morgen") and no
+//     question at its end;
+//   - no LATER owner message revokes it: a negation, stop, stopp, wait, vent, hold or pause, a line that opens with
+//     "push" and is no plain push line, a row the reader cannot tell from a hand-back (BLIND), or one still waiting in
+//     the input queue with any of those;
 //   - it is under 24 hours old (a safety net only: owner 16.12, no short window, it stays valid across long test runs);
 //   - it is not spent: from its first push it also covers the re-pushes (the CI fixes) while CI on a tip it pushed is
 //     red or pending (lib/ciWatch.js chatWordCi), and it is spent once CI is green on such a tip.
 // The owner rows are read as lib/approvalAsk.js ownerAnswerOf reads them (origin human, no sidechain, no compaction
 // summary, no meta, task notification or scheduled turn; whole system reminder and system blocks are Claude Code's).
-// The state (the active word, its pushed tips, the spent keys) is CHAT_WORD_FILE in the data folder. The word itself is
-// always read from the transcript, never taken from that file. Every other push
-// check (other branches, a forced push, minTasks, BLOCKED, the secret scan, the CI proof, deploys) is untouched.
+// The word itself is always read from the transcript, never taken from a file. Whether a word was used (its pushed
+// tips) or spent is one marker file per word in the data folder's owner-said-spent/ (fix round 2: the folder the
+// owner-record write guard already keeps the session from writing, lib/approvalAsk.js ownerRecordPlaces). CHAT_WORD_FILE
+// only points at the active word's row for a re-push read; losing or editing it never makes a used word fresh again.
+// Every other push check (other branches, a forced push, minTasks, BLOCKED, the secret scan, the CI proof, deploys) is
+// untouched.
 
-/** The data folder file with the active chat word and the spent ones. */
+/** The data folder file that points at the active chat word's row (a read hint only, never trusted). */
 const CHAT_WORD_FILE = 'push-chat-word.json';
+/** The guarded folder in the data folder for the per-word markers (lib/approvalAsk.js SPENT_DIR). */
+const CHAT_WORD_MARK_DIR = 'owner-said-spent';
+/** A word's marker file name in CHAT_WORD_MARK_DIR. */
+const chatWordMarkName = (key) => `push-chat-${require('node:crypto').createHash('sha256').update(String(key)).digest('hex').slice(0, 40)}.json`;
 /** The safety net: a word older than this asks. */
 const CHAT_WORD_MAX_MS = 24 * 3_600_000;
 /** The transcript tail read for a word (as lib/approvalAsk.js OWNER_LINE_TAIL). */
@@ -542,25 +551,40 @@ function chatWordOn(cfg = {}) {
   return !(v === false || v === 0 || /^(?:off|false|no|0)$/i.test(String(v)));
 }
 
-const PUSH_LINE = /^push(?:[.!]+)?(?:\s|$)/i;
 const NEGATED_PUSH = /\b(?:no|not|don['’]?t|do\s+not|never|ikke|ikkje|aldri)\s+push/i;
 const STOP_WORD = /\b(?:stop|stopp|wait|vent|hold|pause)\b/i;
 // Fix round 1 M1: a condition or a delay ("push when CI is green", "push after I review", "push later", "push i morgen")
 // is no approval to push now. Anywhere in the message, so a condition on the next line also asks (fail closed).
 const CONDITION_WORD = /\b(?:when|after|later|once|if|first|tomorrow|before|until|unless|før|etter|når|senere|hvis|først|morgen)(?![\wæøå])/i;
 const linesOf = (text) => String(text ?? '').split(/\r?\n/).map((l) => l.trim());
+// Fix round 2 L2: a push line holds only these words besides "push" (and the branch names), so a delay this list does
+// not know ("push etterpå", "push snart", "push i kveld", "push tonight", "push soon") asks instead of counting.
+const PUSH_LINE_WORDS = new Set(['push', 'now', 'it', 'nå', 'thanks', 'thank', 'you', 'takk', 'ok', 'okay', 'yes', 'ja', 'go', 'please', 'origin', 'main', 'master']);
+const lineWords = (line) => line.toLowerCase().split(/[\s.,!:;]+/).filter(Boolean);
 
-/** Is this owner message a push command (now, with no condition)? Pure. */
-function isPushWord(text) {
-  const s = String(text ?? '');
-  if (NEGATED_PUSH.test(s) || STOP_WORD.test(s) || CONDITION_WORD.test(s) || /\?$/.test(s.trim())) return false;
-  return linesOf(s).some((l) => PUSH_LINE.test(l) && !l.includes('?'));
+/** Is this one line a push command: "push" and only allowed words (`branches` adds the base branch's name)? Pure. */
+function isPushLine(line, branches = []) {
+  const l = String(line ?? '').trim();
+  if (!l || l.includes('?')) return false;
+  const words = lineWords(l);
+  const extra = new Set((Array.isArray(branches) ? branches : []).map((b) => String(b).toLowerCase()));
+  return words.includes('push') && words.every((w) => PUSH_LINE_WORDS.has(w) || extra.has(w));
 }
 
-/** Does a later owner message take a push word back (a negation, a stop or wait word, a "push?" or conditional push line)? Pure. */
-function revokesPush(text) {
+/** Is this owner message a push command (now, with no condition)? Pure. */
+function isPushWord(text, branches = []) {
   const s = String(text ?? '');
-  return NEGATED_PUSH.test(s) || STOP_WORD.test(s) || linesOf(s).some((l) => /^push\b/i.test(l) && (l.includes('?') || CONDITION_WORD.test(l)));
+  if (NEGATED_PUSH.test(s) || STOP_WORD.test(s) || CONDITION_WORD.test(s) || /\?$/.test(s.trim())) return false;
+  return linesOf(s).some((l) => isPushLine(l, branches));
+}
+
+/**
+ * Does a later owner message take a push word back: a negation, a stop or wait word, or a line that opens with "push"
+ * and is no plain push line ("push?", "push later", "push etterpå")? Pure.
+ */
+function revokesPush(text, branches = []) {
+  const s = String(text ?? '');
+  return NEGATED_PUSH.test(s) || STOP_WORD.test(s) || linesOf(s).some((l) => /^push\b/i.test(l) && (CONDITION_WORD.test(l) || !isPushLine(l, branches)));
 }
 
 const BLIND = Symbol('blind');
@@ -594,18 +618,18 @@ function chatRowWords(content) {
  * the text starts at a row). Pure.
  * @returns {{ word: { key: string, at: string, line: string, pos: number }|null, revoked: boolean }}
  */
-function chatWordScan(jsonlText) {
+function chatWordScan(jsonlText, branches = []) {
   let word = null;
   let revoked = false;
   let pos = 0;
   const hash = (line) => require('node:crypto').createHash('sha256').update(line).digest('hex').slice(0, 32);
   const take = (e, line, words, at, start) => {
     if (words === null) return;
-    if (words !== BLIND && isPushWord(words)) {
-      const pushLine = linesOf(words).find((l) => PUSH_LINE.test(l)) ?? 'push';
+    if (words !== BLIND && isPushWord(words, branches)) {
+      const pushLine = linesOf(words).find((l) => isPushLine(l, branches)) ?? 'push';
       word = { key: typeof e.uuid === 'string' && e.uuid ? `uuid:${e.uuid}` : `row:${hash(line)}`, at: String(at ?? ''), line: pushLine.slice(0, 60), pos: start };
       revoked = false;
-    } else if (words === BLIND || revokesPush(words)) revoked = true;
+    } else if (words === BLIND || revokesPush(words, branches)) revoked = true;
   };
   for (const line of String(jsonlText ?? '').split('\n')) {
     const start = pos;
@@ -621,7 +645,7 @@ function chatWordScan(jsonlText) {
     if (e.type === 'queue-operation') {
       if (e.operation !== 'enqueue') continue;
       const words = typeof e.content === 'string' ? chatRowWords(e.content) : BLIND;
-      if (words === BLIND || (words !== null && revokesPush(words))) revoked = true;
+      if (words === BLIND || (words !== null && revokesPush(words, branches))) revoked = true;
       continue;
     }
     const meta = (x) => x.isMeta === true || x.turnOrigin === 'task_notification' || x.turnOrigin === 'scheduled';
@@ -640,27 +664,43 @@ function chatWordScan(jsonlText) {
 
 /**
  * The decision on one plain push of the base. `scan` is chatWordScan over the transcript (the tail, or from the active
- * word's own row on). The word always comes from the transcript, never from the state file (fix round 1 H1: a forged
- * file must not stand in for the owner's row); the file only says whether that word was used or spent. `ci` gives
- * chatWordCi for the active word (called only for a re-push). Pure.
+ * word's own row on). The word always comes from the transcript, never from a file (fix round 1 H1: a forged file must
+ * not stand in for the owner's row). `mark` is the word's marker in the guarded owner-said-spent/ folder (fix round 2
+ * M1): null when the word was never used, CHAT_WORD_BAD_MARK when it cannot be read (asks), else { tips, lastPushAt,
+ * spent }. `state` (CHAT_WORD_FILE) can only add spent keys, never take one away. `ci` gives chatWordCi for the
+ * marker (called only for a re-push). Pure.
  * @returns {{ skip: true, word: object, repush: boolean } | { skip: false, why: string, spend?: string }}
  */
-function chatWordDecision({ scan, state = null, now = Date.now(), ci = () => 'unknown' }) {
-  const active = isObject(state?.active) ? state.active : null;
+function chatWordDecision({ scan, state = null, mark = null, now = Date.now(), ci = () => 'unknown' }) {
   const spent = new Set(Array.isArray(state?.spent) ? state.spent : []);
   if (scan?.revoked) return { skip: false, why: 'a later message of yours takes it back (no push, stop, wait, a condition or a question)' };
   const word = scan?.word ?? null;
   if (!word || typeof word.key !== 'string') return { skip: false, why: 'no "push" from you found in the chat' };
   const at = Date.parse(word.at ?? '');
   if (!Number.isFinite(at) || now - at > CHAT_WORD_MAX_MS) return { skip: false, why: 'your "push" is over 24 h old or has no readable time' };
-  if (spent.has(word.key)) return { skip: false, why: 'your "push" is spent (CI went green on a tip it pushed)' };
-  if (active && active.key === word.key) {
-    const c = ci(active);
+  if (mark === CHAT_WORD_BAD_MARK || (mark !== null && !isObject(mark))) return { skip: false, why: 'the record of your "push" cannot be read' };
+  if (spent.has(word.key) || mark?.spent === true) return { skip: false, why: 'your "push" is spent (CI went green on a tip it pushed)' };
+  if (mark) {
+    const c = ci(mark);
     if (c === 'green') return { skip: false, spend: word.key, why: 'your "push" is spent: CI is green on a tip it pushed' };
     if (c === 'red' || c === 'pending') return { skip: true, word, repush: true };
     return { skip: false, why: 'your "push" was used once, and CI on its tip is not known to be red or pending' };
   }
   return { skip: true, word, repush: false };
+}
+
+/** The marker that cannot be read: chatWordDecision asks. */
+const CHAT_WORD_BAD_MARK = Symbol('bad-mark');
+
+/** A word's marker after a decision: spent (spend), a re-push tip added, or the first use. Null: nothing to write. Pure. */
+function chatWordMark({ mark = null, decision, tip, now = Date.now() }) {
+  const old = isObject(mark) ? mark : null;
+  const iso = new Date(now).toISOString();
+  if (decision?.spend) return { ...(old ?? {}), key: decision.spend, spent: true, spentAt: iso };
+  if (!decision?.skip) return null;
+  const sha = typeof tip === 'string' && tip ? [tip] : [];
+  if (decision.repush && old) return { ...old, tips: [...new Set([...(Array.isArray(old.tips) ? old.tips : []), ...sha])].slice(-20), lastPushAt: iso };
+  return { key: decision.word.key, at: decision.word.at, tips: sha, firstPushAt: iso, lastPushAt: iso, spent: false };
 }
 
 /** The line printed when the question is skipped. */
@@ -729,24 +769,24 @@ const CHAT_WORD_ROW_MAX = 512 * 1024;
  * Fix round 1 H1: is the row at `offset` in `file` the owner's own push word `active` names (the same key, so the same
  * uuid or row text, and the same push line)? Read from the transcript, so a forged state file only says where to look.
  */
-function wordRowAt(fs, file, offset, size, active) {
+function wordRowAt(fs, file, offset, size, active, branches = []) {
   if (!Number.isInteger(offset) || offset < 0 || offset >= size) return null;
   if (offset > 0 && readBytes(fs, file, offset - 1, offset)[0] !== 0x0a) return null; // not the start of a row
   const buf = readBytes(fs, file, offset, Math.min(size, offset + CHAT_WORD_ROW_MAX));
   const nl = buf.indexOf(0x0a);
   if (nl < 0) return null;
-  const word = chatWordScan(buf.subarray(0, nl).toString('utf8')).word;
+  const word = chatWordScan(buf.subarray(0, nl).toString('utf8'), branches).word;
   return word && word.key === active.key && word.line === active.line ? word : null;
 }
 
 /**
  * PUSH-CHAT-1: may the owner-mode question for this push be skipped on the owner's chat word? Reads the transcript, the
- * state file in `folder`, and (for a re-push only) the CI file and the time log's tail; writes the state. Never throws:
- * any error, a missing transcript or folder asks (fail closed).
+ * word's marker in `folder`/owner-said-spent/, the read hint file in `folder`, and (for a re-push only) the CI file and
+ * the time log's tail. Never throws: any error, a missing transcript or folder asks (fail closed).
  * @param {{ cfg: object, transcript?: string|null, folder?: string|null, tip?: string|null, timeLog?: string|null,
  *   now?: number, cli?: string }} x
- * @returns {{ skip: true, line: string, commit: () => void } | { skip: false, why: string }} `commit` records the use;
- *   call it only when the push goes on.
+ * @returns {{ skip: true, line: string, commit: () => boolean } | { skip: false, why: string }} `commit` records the
+ *   use (call it only when the push goes on) and says whether that worked; when not, the question must be asked.
  */
 function chatWordCheck({ cfg, transcript = null, folder = null, tip = null, timeLog = null, now = Date.now(), cli = 'ravenseat' }) {
   if (!chatWordOn(cfg)) return { skip: false, why: 'push.chatWord is off' };
@@ -755,22 +795,36 @@ function chatWordCheck({ cfg, transcript = null, folder = null, tip = null, time
     const fs = require('node:fs');
     const path = require('node:path');
     const file = path.join(folder, CHAT_WORD_FILE);
+    // The read hint only (fix round 2): a missing or broken one means the tail is read, and the marker still decides.
     let state = null;
     try {
       state = JSON.parse(fs.readFileSync(file, 'utf8'));
-    } catch (e) {
-      if (e?.code !== 'ENOENT') return { skip: false, why: 'the chat word state cannot be read' };
+    } catch {
+      state = null; // error-ignored: no hint; the marker in owner-said-spent/ decides used or spent
     }
     const own = path.resolve(transcript);
     const size = fs.statSync(own).size;
     const active = isObject(state?.active) ? state.active : null;
+    const branches = typeof cfg?.baseBranch === 'string' && cfg.baseBranch ? [cfg.baseBranch] : [];
     // The tail, or (a re-push of a word now out of the tail) from the word's own row on, once that row is read back from
     // the transcript and found to be the owner's word the file names. The word itself is always the scan's.
     let from = Math.max(0, size - CHAT_WORD_TAIL);
     const at = active?.wordOffset;
-    if (active && active.transcript === own && Number.isInteger(at) && at < from && size - at <= CHAT_WORD_REGION_MAX && wordRowAt(fs, own, at, size, active)) from = at;
+    if (active && active.transcript === own && Number.isInteger(at) && at < from && size - at <= CHAT_WORD_REGION_MAX && wordRowAt(fs, own, at, size, active, branches)) from = at;
     const rows = rowsFrom(fs, own, from, size);
-    const scan = chatWordScan(rows.text);
+    const scan = chatWordScan(rows.text, branches);
+    // Fix round 2 M1: whether the word was used or spent is its marker in the guarded owner-said-spent/ folder.
+    const markDir = path.join(folder, CHAT_WORD_MARK_DIR);
+    const markFile = scan.word ? path.join(markDir, chatWordMarkName(scan.word.key)) : null;
+    let mark = null;
+    if (markFile) {
+      try {
+        const m = JSON.parse(fs.readFileSync(markFile, 'utf8'));
+        mark = isObject(m) && m.key === scan.word.key ? m : CHAT_WORD_BAD_MARK;
+      } catch (e) {
+        mark = e?.code === 'ENOENT' ? null : CHAT_WORD_BAD_MARK;
+      }
+    }
     const ci = (a) => {
       const ciState = require('./baseHealth.js').readCiState(folder);
       let rows = [];
@@ -791,8 +845,11 @@ function chatWordCheck({ cfg, transcript = null, folder = null, tip = null, time
       }
       return require('./ciWatch.js').chatWordCi({ tips: a.tips, ciState, ciRows: rows, cfg, lastPushAt: a.lastPushAt, now });
     };
-    const decision = chatWordDecision({ scan, state, now, ci });
+    const decision = chatWordDecision({ scan, state, mark, now, ci });
+    // The marker first (what the decision trusts), then the read hint.
     const write = () => {
+      fs.mkdirSync(markDir, { recursive: true });
+      fs.writeFileSync(markFile, `${JSON.stringify(chatWordMark({ mark, decision, tip, now }), null, 2)}\n`);
       const next = chatWordNext({ state, decision, tip, now, transcript: own, wordOffset: rows.start + (decision.word?.pos ?? 0) });
       fs.writeFileSync(file, `${JSON.stringify(next, null, 2)}\n`);
     };
@@ -800,11 +857,13 @@ function chatWordCheck({ cfg, transcript = null, folder = null, tip = null, time
     // hook calls only when the push goes on with no other question or deny, so an asked or refused push uses nothing.
     if (decision.spend) write();
     if (!decision.skip) return { skip: false, why: decision.why };
+    // Fix round 2 L1: true only when the use is recorded; the hook asks the owner question when it is not.
     const commit = () => {
       try {
         write();
+        return true;
       } catch {
-        // error-ignored: an unwritten use only means the next push of this word counts as its first again
+        return false; // error-ignored: reported to the caller, which then asks
       }
     };
     return { skip: true, line: chatWordLine(decision.word, cli), commit };
@@ -845,7 +904,12 @@ module.exports = {
   triggerBlock,
   workflowCost,
   CHAT_WORD_FILE,
+  CHAT_WORD_MARK_DIR,
+  CHAT_WORD_BAD_MARK,
+  chatWordMarkName,
+  chatWordMark,
   chatWordOn,
+  isPushLine,
   isPushWord,
   revokesPush,
   chatWordScan,

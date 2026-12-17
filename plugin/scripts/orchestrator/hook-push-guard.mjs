@@ -447,7 +447,7 @@ function ownerPushQuestion(cwd, k, chat = {}) {
   const cli = require('./lib/projectRoot.js').cliCommand();
   const word = PB.chatWordCheck({ cfg: k, transcript: chat.transcript ?? null, folder, tip, timeLog, cli });
   if (!word.skip) return `${question} (Your chat "push" did not count: ${word.why}.)`;
-  if (typeof chat.said === 'function') chat.said(word.line, word.commit);
+  if (typeof chat.said === 'function') chat.said(word.line, word.commit, `${question} (Your chat "push" did not count: its use could not be recorded.)`);
   return null;
 }
 
@@ -901,7 +901,8 @@ export function decideShell(p, ctx = {}) {
   const Q = c.questions;
   let chatLine = null;
   let chatCommit = null;
-  const answer = assess(command, {
+  let chatQuestion = null;
+  let answer = assess(command, {
     branch: branch === 'HEAD' ? null : branch,
     environment,
     baseBranch: k.baseBranch,
@@ -967,7 +968,7 @@ export function decideShell(p, ctx = {}) {
         : null,
     // PUSH-CHAT-1: the owner's chat word may stand in for the owner-mode question; its line goes out with the answer.
     ownerPushQuestion: mainSession
-      ? () => Q.ownerPushQuestion(cwd, k, { transcript: p.transcript, folderOf: () => c.dataFolder(), said: (line, commit) => ((chatLine = line), (chatCommit = commit)) })
+      ? () => Q.ownerPushQuestion(cwd, k, { transcript: p.transcript, folderOf: () => c.dataFolder(), said: (line, commit, question) => ((chatLine = line), (chatCommit = commit), (chatQuestion = question)) })
       : undefined,
     // Off switches (owner request 02.12): lib/pushGuard.js reads each value and falls back to the default when malformed.
     irreversible: k.push?.irreversible,
@@ -979,10 +980,11 @@ export function decideShell(p, ctx = {}) {
     },
   });
   // PUSH-CHAT-1: the chat word line, and its use recorded, only when the push goes on without a dialog (no other
-  // question, no deny): an asked or refused push leaves the word as it was (fix round 1 M2).
+  // question, no deny): an asked or refused push leaves the word as it was (fix round 1 M2). A use that cannot be
+  // recorded asks the owner question after all (fix round 2 L1, fail closed).
   if (chatLine && (!answer || answer.decision === 'allow')) {
-    if (typeof chatCommit === 'function') chatCommit();
-    note = note ? `${note} ${chatLine}` : chatLine;
+    if (typeof chatCommit === 'function' && chatCommit() === true) note = note ? `${note} ${chatLine}` : chatLine;
+    else answer = { decision: 'ask', rule: 'push-questions', reason: chatQuestion ?? 'push.mode is owner: push?', approval: true };
   }
   if (!answer) return quiet();
   // An approval ask (lib/approvalAsk.js) is a deny in dontAsk and bypassPermissions, where no one sees the dialog.
