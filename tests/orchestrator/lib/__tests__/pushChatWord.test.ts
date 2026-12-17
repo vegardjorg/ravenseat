@@ -37,16 +37,20 @@ describe('the push word (isPushWord, revokesPush)', () => {
   it.each(['push', 'Push', 'push.', 'push!', 'push it', 'push now, thanks', 'ok\npush'])('"%s" is a push word', (t) => {
     expect(PB.isPushWord(t)).toBe(true);
   });
-  it.each(['push?', 'no push', "don't push", 'ikke push', 'push, but wait for CI', 'push\nstop', 'push-check', 'push.ciProof: true', 'should we push', 'push\nand then what?', 'pushed it'])(
+  it.each(['push?', 'no push', "don't push", 'ikke push', 'push, but wait for CI', 'push\nstop', 'push-check', 'push.ciProof: true', 'should we push', 'push\nand then what?', 'pushed it',
+    // Fix round 1 M1: a condition or a delay is no approval to push now; a push word only opens a line.
+    'push when CI is green', 'push after I review', 'push later', 'push once the gate is done', 'push if it is green', 'push first thing tomorrow',
+    'push i morgen', 'push når CI er grønn', 'push etter review', 'push hvis testene går', 'push senere', 'push før lunsj', 'push\nbut only after the review',
+    'ok push', 'yes, push'])(
     '"%s" is not a push word',
     (t) => {
       expect(PB.isPushWord(t)).toBe(false);
     },
   );
-  it.each(['no push', 'stop', 'Wait', 'vent litt', 'ikke push', 'stopp', 'push?'])('"%s" takes a word back', (t) => {
+  it.each(['no push', 'stop', 'Wait', 'vent litt', 'ikke push', 'stopp', 'push?', 'push later', 'push når CI er grønn'])('"%s" takes a word back', (t) => {
     expect(PB.revokesPush(t)).toBe(true);
   });
-  it.each(['how is it going', 'thanks', 'show me the board'])('"%s" does not take it back', (t) => {
+  it.each(['how is it going', 'thanks', 'show me the board', 'første oppgave ser bra ut'])('"%s" does not take it back', (t) => {
     expect(PB.revokesPush(t)).toBe(false);
   });
 });
@@ -137,17 +141,16 @@ describe('chatWordDecision', () => {
     expect(PB.chatWordDecision({ scan, state, now: NOW, ci: () => 'green' })).toMatchObject({ skip: false, spend: 'uuid:w1' });
     expect(PB.chatWordDecision({ scan, state, now: NOW, ci: () => 'unknown' }).skip).toBe(false);
   });
-  it('read from the first push on (region), no new word means the active word', () => {
-    const state = { active: { ...word, tips: [TIP1] } };
-    expect(PB.chatWordDecision({ scan: { word: null, revoked: false }, region: true, state, now: NOW, ci: () => 'red' })).toMatchObject({ skip: true, repush: true });
-    expect(PB.chatWordDecision({ scan: { word: null, revoked: true }, region: true, state, now: NOW, ci: () => 'red' }).skip).toBe(false);
+  it('fix round 1 H1: the state file alone never gives a word, whatever it says', () => {
+    const state = { active: { ...word, tips: [TIP1], lastPushAt: iso(NOW - MIN) }, spent: [] };
+    expect(PB.chatWordDecision({ scan: { word: null, revoked: false }, state, now: NOW, ci: () => 'red' })).toMatchObject({ skip: false, why: expect.stringMatching(/no "push"/) });
   });
-  it('chatWordNext records the tip, adds re-push tips and spends', () => {
-    const fresh = PB.chatWordNext({ state: null, decision: { skip: true, word, repush: false }, tip: TIP1, now: NOW, transcript: 't', offset: 9 });
-    expect(fresh.active).toMatchObject({ key: 'uuid:w1', tips: [TIP1], offset: 9, transcript: 't' });
+  it('chatWordNext records the tip and the word row offset, adds re-push tips and spends', () => {
+    const fresh = PB.chatWordNext({ state: null, decision: { skip: true, word, repush: false }, tip: TIP1, now: NOW, transcript: 't', wordOffset: 9 });
+    expect(fresh.active).toMatchObject({ key: 'uuid:w1', tips: [TIP1], wordOffset: 9, transcript: 't' });
     const again = PB.chatWordNext({ state: fresh, decision: { skip: true, word, repush: true }, tip: TIP2, now: NOW });
     expect(again.active.tips).toEqual([TIP1, TIP2]);
-    expect(again.active.offset).toBe(9);
+    expect(again.active.wordOffset).toBe(9);
     expect(PB.chatWordNext({ state: again, decision: { skip: false, spend: 'uuid:w1', why: 'x' } })).toEqual({ active: null, spent: ['uuid:w1'] });
     // A newer word replaces the active one, which is spent with it.
     const other = PB.chatWordNext({ state: fresh, decision: { skip: true, word: { ...word, key: 'uuid:w2' }, repush: false }, tip: TIP2, now: NOW });
@@ -172,17 +175,70 @@ describe('chatWordCheck (the transcript and state files)', () => {
     fs.mkdirSync(folder);
     const transcript = path.join(dir, 'session.jsonl');
     fs.writeFileSync(transcript, jsonl(...rows));
-    const check = (tip: string, now = NOW) => PB.chatWordCheck({ cfg, transcript, folder, tip, timeLog: path.join(folder, 'times.jsonl'), now });
+    // The hook commits the use once the push goes on (no other question); `commit: false` is a push that was asked.
+    const check = (tip: string, now = NOW, commit = true) => {
+      const r = PB.chatWordCheck({ cfg, transcript, folder, tip, timeLog: path.join(folder, 'times.jsonl'), now });
+      if (commit && r.skip) r.commit();
+      return r;
+    };
     const add = (...more: string[]) => fs.appendFileSync(transcript, jsonl(...more));
-    const state = () => JSON.parse(fs.readFileSync(path.join(folder, PB.CHAT_WORD_FILE), 'utf8'));
-    return { folder, transcript, check, add, state };
+    const stateFile = path.join(folder, PB.CHAT_WORD_FILE);
+    const state = () => JSON.parse(fs.readFileSync(stateFile, 'utf8'));
+    const forge = (active: object) => fs.writeFileSync(stateFile, JSON.stringify({ active: { line: 'push', at: iso(NOW - MIN), tips: [TIP1], lastPushAt: iso(NOW - MIN), transcript: path.resolve(transcript), ...active }, spent: [] }));
+    return { folder, transcript, check, add, state, stateFile, forge };
   };
 
   it('acceptance 1: an unused word stays valid across later chat messages and a long test run (over 256 KB)', () => {
     const t = setup([owner('push', NOW - 40 * MIN), said('Running the full suite first.'), toolOutput(600 * 1024), owner('looks good so far', NOW - 2 * MIN)]);
     const r = t.check(TIP1);
-    expect(r).toEqual({ skip: true, line: expect.stringContaining('I pushed on your chat word "push"') });
-    expect(t.state().active).toMatchObject({ tips: [TIP1], line: 'push' });
+    expect(r).toMatchObject({ skip: true, line: expect.stringContaining('I pushed on your chat word "push"') });
+    expect(t.state().active).toMatchObject({ tips: [TIP1], line: 'push', wordOffset: 0 });
+  });
+
+  it('fix round 1 M2: a skip writes nothing until the push goes on (commit)', () => {
+    const t = setup([owner('push')]);
+    expect(t.check(TIP1, NOW, false).skip).toBe(true);
+    expect(fs.existsSync(t.stateFile)).toBe(false);
+    // The asked push used nothing: the next push is still the word's first.
+    expect(t.check(TIP1).skip).toBe(true);
+    expect(t.state().active.tips).toEqual([TIP1]);
+  });
+
+  it('fix round 1 H1: a forged state file never stands in for the owner\'s row', () => {
+    // No owner push at all, a forged active word the CI keeps "pending": asks.
+    const none = setup([toolOutput(2 * 1024 * 1024), owner('how is it going', NOW - MIN)]);
+    none.forge({ key: 'uuid:forged', wordOffset: 0 });
+    expect(none.check(TIP2, NOW + MIN).skip).toBe(false);
+    // The offset points at a row that is not the owner's (an assistant line saying push).
+    const other = setup([said('push', NOW - 5 * MIN), toolOutput(2 * 1024 * 1024)]);
+    other.forge({ key: 'row:abc', wordOffset: 0 });
+    expect(other.check(TIP2, NOW + MIN).skip).toBe(false);
+    // The offset points at the owner's real row, but the file names other words for it, or another uuid.
+    for (const lie of [{ key: 'uuid:w-real', line: 'push now' }, { key: 'uuid:w-other', line: 'push' }]) {
+      const t = setup([owner('push', NOW - 5 * MIN, { uuid: 'w-real' }), toolOutput(2 * 1024 * 1024)]);
+      t.forge({ ...lie, wordOffset: 0 });
+      expect(t.check(TIP2, NOW + MIN).skip, JSON.stringify(lie)).toBe(false);
+    }
+    // An offset inside a row (not a row start) is not read from.
+    const mid = setup([toolOutput(10), owner('push', NOW - 5 * MIN, { uuid: 'w-real' }), toolOutput(2 * 1024 * 1024)]);
+    mid.forge({ key: 'uuid:w-real', wordOffset: 3 });
+    expect(mid.check(TIP2, NOW + MIN).skip).toBe(false);
+    // The word's age comes from its row, not from the file: a real row 25 h old asks even when the file says 1 min.
+    const old = setup([owner('push', NOW - 25 * HOUR, { uuid: 'w-real' }), toolOutput(2 * 1024 * 1024)]);
+    old.forge({ key: 'uuid:w-real', wordOffset: 0 });
+    expect(old.check(TIP2, NOW + MIN)).toMatchObject({ skip: false, why: expect.stringMatching(/24 h/) });
+    // The real record of the real word, out of the tail: still re-pushes while CI is pending.
+    const real = setup([owner('push', NOW - 5 * MIN, { uuid: 'w-real' }), toolOutput(2 * 1024 * 1024)]);
+    real.forge({ key: 'uuid:w-real', wordOffset: 0 });
+    expect(real.check(TIP2, NOW + MIN)).toMatchObject({ skip: true });
+  });
+
+  it('the recorded word offset is the byte offset of its row, also after multi-byte text', () => {
+    const t = setup([owner('blåbær og æøå'), toolOutput(1234), owner('push', NOW - 4 * MIN, { uuid: 'w-real' })]);
+    t.check(TIP1);
+    const at = t.state().active.wordOffset;
+    const text = fs.readFileSync(t.transcript);
+    expect(JSON.parse(text.subarray(at, text.indexOf(0x0a, at)).toString('utf8')).uuid).toBe('w-real');
   });
 
   it('acceptance 2: re-pushes while CI on its tip is red or pending, spent once CI is green there', () => {

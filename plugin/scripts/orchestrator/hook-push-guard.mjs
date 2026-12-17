@@ -416,7 +416,8 @@ function batchQuestion(cwd, k) {
  * mode the question is the rule.
  * PUSH-CHAT-1 (push.chatWord, on by default): the question is skipped when the owner's own "push" in the chat
  * (`chat.transcript`) still counts (lib/pushBatch.js chatWordCheck: not taken back, under 24 h, not spent by a green
- * CI); `chat.said` then gets the one line to show. Anything it cannot read asks as before, with the reason appended.
+ * CI); `chat.said` then gets the one line to show and the `commit` that records the use, which the caller runs only
+ * when the push goes on (no other question or deny). Anything it cannot read asks as before, with the reason appended.
  */
 function ownerPushQuestion(cwd, k, chat = {}) {
   const PB = require('./lib/pushBatch.js');
@@ -446,7 +447,7 @@ function ownerPushQuestion(cwd, k, chat = {}) {
   const cli = require('./lib/projectRoot.js').cliCommand();
   const word = PB.chatWordCheck({ cfg: k, transcript: chat.transcript ?? null, folder, tip, timeLog, cli });
   if (!word.skip) return `${question} (Your chat "push" did not count: ${word.why}.)`;
-  if (typeof chat.said === 'function') chat.said(word.line);
+  if (typeof chat.said === 'function') chat.said(word.line, word.commit);
   return null;
 }
 
@@ -899,6 +900,7 @@ export function decideShell(p, ctx = {}) {
   const environment = gitContext ? c.readEnvironment([top, top && mainTree(top), k.root], k.migrations?.environmentFile) : null;
   const Q = c.questions;
   let chatLine = null;
+  let chatCommit = null;
   const answer = assess(command, {
     branch: branch === 'HEAD' ? null : branch,
     environment,
@@ -965,7 +967,7 @@ export function decideShell(p, ctx = {}) {
         : null,
     // PUSH-CHAT-1: the owner's chat word may stand in for the owner-mode question; its line goes out with the answer.
     ownerPushQuestion: mainSession
-      ? () => Q.ownerPushQuestion(cwd, k, { transcript: p.transcript, folderOf: () => c.dataFolder(), said: (line) => (chatLine = line) })
+      ? () => Q.ownerPushQuestion(cwd, k, { transcript: p.transcript, folderOf: () => c.dataFolder(), said: (line, commit) => ((chatLine = line), (chatCommit = commit)) })
       : undefined,
     // Off switches (owner request 02.12): lib/pushGuard.js reads each value and falls back to the default when malformed.
     irreversible: k.push?.irreversible,
@@ -976,8 +978,12 @@ export function decideShell(p, ctx = {}) {
       note = note ? `${note} ${text}` : text;
     },
   });
-  // PUSH-CHAT-1: the chat word line only when the push goes on without a dialog (no other question, no deny).
-  if (chatLine && (!answer || answer.decision === 'allow')) note = note ? `${note} ${chatLine}` : chatLine;
+  // PUSH-CHAT-1: the chat word line, and its use recorded, only when the push goes on without a dialog (no other
+  // question, no deny): an asked or refused push leaves the word as it was (fix round 1 M2).
+  if (chatLine && (!answer || answer.decision === 'allow')) {
+    if (typeof chatCommit === 'function') chatCommit();
+    note = note ? `${note} ${chatLine}` : chatLine;
+  }
   if (!answer) return quiet();
   // An approval ask (lib/approvalAsk.js) is a deny in dontAsk and bypassPermissions, where no one sees the dialog.
   // Away mode (AUTO-2, lib/awayMode.js): while the owner is away a main-session ask of any kind is a deny, and the

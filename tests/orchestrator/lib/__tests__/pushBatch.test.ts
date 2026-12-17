@@ -501,6 +501,7 @@ describe('the push guard hook', { concurrent: true, timeout: 240_000 }, () => {
     const h = await p.hook('git push origin main', withWord);
     expect(h?.permissionDecision).toBeUndefined();
     expect(h?.additionalContext).toMatch(/^I pushed on your chat word "push" \(.+ UTC\) by default \(push\.chatWord on\)\. To change it: .*settings set push\.chatWord off \(every push asks again\)\.$/);
+    expect(JSON.parse(fs.readFileSync(path.join(p.data, 'push-chat-word.json'), 'utf8')).active).toMatchObject({ key: 'uuid:u-push', wordOffset: 0 });
     // No transcript: the owner question as before.
     expect((await p.hook('git push origin main'))?.permissionDecisionReason).toMatch(/push\.mode is owner: .*Your chat "push" did not count: no chat transcript/);
     // A question in the chat: asked.
@@ -513,6 +514,19 @@ describe('the push guard hook', { concurrent: true, timeout: 240_000 }, () => {
     off.queueMerge('A-1');
     fs.writeFileSync(transcript, `${ownerRow('push')}\n`);
     expect((await off.hook('git push origin main', withWord))?.permissionDecisionReason).toMatch(/^push-guard: push\.mode is owner: .*\(push\.ownerAsk\)\.$/);
+  }, 240_000);
+  it('push.chatWord fix round 1 M2: with another push question still asking, the word is not marked used', async () => {
+    const p = project({ minTasks: 0, ownerAsk: true }, { red: true });
+    p.queueMerge('A-1');
+    p.markHealth();
+    const transcript = path.join(p.root, 'session.jsonl');
+    const row = { type: 'user', origin: { kind: 'human' }, uuid: 'u-push', timestamp: new Date(Date.now() - 5 * 60_000).toISOString(), message: { role: 'user', content: 'push' } };
+    fs.writeFileSync(transcript, `${JSON.stringify(row)}\n`);
+    const h = await p.hook('git push origin main', { transcript_path: transcript });
+    expect(h?.permissionDecision).toBe('ask');
+    expect(h?.permissionDecisionReason).toMatch(/BLOCKED/);
+    expect(h?.additionalContext ?? '').not.toMatch(/chat word/);
+    expect(fs.existsSync(path.join(p.data, 'push-chat-word.json'))).toBe(false);
   }, 240_000);
   it('asks on a red base at the tip even above the threshold and with minTasks 0', async () => {
     const p = project({ minTasks: 0 }, { red: true });
