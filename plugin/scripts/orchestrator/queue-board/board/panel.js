@@ -781,7 +781,7 @@ function holdBlockActions(k) {
         type: 'button',
         class: 'button button-muted',
         text: 'Clear block',
-        title: 'Closes the open block (ravenseat unblock).',
+        title: `Closes the open block ${k.open_block} (ravenseat unblock).`,
         onclick: () => action({ type: 'unblock', id: k.id }, `${k.id}: ${k.open_block} closed`),
       }),
     );
@@ -954,7 +954,7 @@ function actionsFor(k, col) {
   if (edit) box.append(...[].concat(edit));
   // Select and act (same dialog with preview as the selection menu).
   const mark = markButtons(k, col);
-  if (mark) box.append(mark);
+  if (mark) box.append(...mark); // the select group and, for a review card, the review hold group
   if (!box.children.length)
     box.append(el('p', { class: 'none', text: 'No actions for this status.' }));
   return box;

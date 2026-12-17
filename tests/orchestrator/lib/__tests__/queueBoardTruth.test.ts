@@ -148,12 +148,17 @@ describe('Holds, blocks and the chain dimming', () => {
   it('a review card gets Put on hold, a held review card Take off hold with its reason', () => {
     const body = fn(edit, 'reviewHoldButtons');
     expect(body).toMatch(/k\.status !== 'review'/);
-    expect(body).toMatch(/text: 'Take off hold'/);
+    // Own labels, so they are not mistaken for the queue's hold buttons that open the preview first.
+    expect(body).toMatch(/text: 'Take off hold \(review\)'/);
     expect(body).toMatch(/type: 'review-continue'/);
-    expect(body).toMatch(/text: 'Put on hold'/);
+    expect(body).toMatch(/text: 'Put on hold \(review\)'/);
     expect(body).toMatch(/type: 'review-hold'/);
-    expect(body).toMatch(/k\.parked\.reason/);
-    expect(fn(edit, 'markButtons')).toMatch(/reviewHoldButtons\(k\)/);
+    const mark = fn(edit, 'markButtons');
+    expect(mark).toMatch(/reviewHoldButtons\(k\)/);
+    expect(mark).toMatch(/'aria-label': 'Review hold'/);
+    // The hold reason is the panel's On hold fact (waitText names k.parked.reason).
+    expect(panel).toMatch(/facts\('On hold', k\.parked \? waitText\(k\.parked\) : null\)/);
+    expect(fn(panel, 'actionsFor')).toMatch(/box\.append\(\.\.\.mark\)/);
   });
 
   it('a held card shows Unhold and a blocked card Clear block, only when the field exists', () => {
@@ -163,6 +168,7 @@ describe('Holds, blocks and the chain dimming', () => {
     expect(body).toMatch(/type: 'unhold'/);
     expect(body).toMatch(/if \(k\.open_block && k\.open_block !== 'secret-found'\)/);
     expect(body).toMatch(/text: 'Clear block'/);
+    expect(body).toMatch(/Closes the open block \$\{k\.open_block\}/);
     expect(body).toMatch(/type: 'unblock'/);
     expect(fn(panel, 'actionsFor')).toMatch(/holdBlockActions\(k\)/);
   });
@@ -178,6 +184,7 @@ describe('Holds, blocks and the chain dimming', () => {
     expect(body).toMatch(/held/);
     expect(body).toMatch(/Merges held until/);
     expect(body).toMatch(/text: 'Lift'/);
+    expect(body).toMatch(/'aria-label': 'Lift merge hold'/);
     expect(body).toMatch(/type: 'merges-lift'/);
     expect(fn(draw, 'columnHeader')).toMatch(/col === 'review'/);
   });
@@ -186,5 +193,6 @@ describe('Holds, blocks and the chain dimming', () => {
     const body = fn(draw, 'drawStripe');
     expect(body).toMatch(/n\.stop === 'drain'/);
     expect(body).toMatch(/type: 'queue-resume'/);
+    expect(body).toMatch(/'aria-label': 'Resume queue'/);
   });
 });

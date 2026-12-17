@@ -365,36 +365,40 @@ function markButtons(k, col) {
           }),
     );
   }
-  // G-3: a review card is held and continued with the same commands (park / continue), one card at a time.
+  const groups = [];
+  if (parts.length) groups.push(el('div', { class: 'mark-actions', 'aria-label': 'Select and combine' }, parts));
+  // G-3: a review card is held and continued at once (park / continue), in its own group with its own labels, so it
+  // is not mistaken for the queue's hold buttons above, which open the preview first.
   const review = reviewHoldButtons(k);
-  if (review) parts.push(...review);
-  if (!parts.length) return null;
-  return el('div', { class: 'mark-actions', 'aria-label': 'Select and combine' }, parts);
+  if (review) groups.push(el('div', { class: 'mark-actions', 'aria-label': 'Review hold' }, review));
+  return groups.length ? groups : null;
 }
 
 /**
- * G-3: Put on hold for a card in review (`ravenseat park`: it no longer counts against maxReview and merges skip it), and
- * for a held one its reason with Take off hold (`ravenseat continue`). Null for every other status.
+ * G-3: Put on hold (review) for a card in review (`ravenseat park`: it no longer counts against maxReview and merges
+ * skip it), and Take off hold (review) for a held one (`ravenseat continue`). The hold reason is the panel's "On hold"
+ * fact (panel.js facts, waitText of k.parked.reason), so it is not repeated here. Null for every other status.
  */
 function reviewHoldButtons(k) {
   if (k.status !== 'review') return null;
   if (k.parked)
     return [
-      k.parked.reason ? el('p', { class: 'none', text: `On hold: ${k.parked.reason}` }) : null,
       el('button', {
         type: 'button',
         class: 'button button-muted',
-        text: 'Take off hold',
-        title: 'The task counts against the review limit again and can be merged.',
+        text: 'Take off hold (review)',
+        title: 'Acts at once: the task counts against the review limit again and can be merged.',
         onclick: () => action({ type: 'review-continue', id: k.id }, `${k.id} is off hold`),
       }),
-    ].filter(Boolean);
+    ];
   return [
     el('button', {
       type: 'button',
       class: 'button button-muted',
-      text: 'Put on hold',
-      title: 'The task stays in review, but no longer counts against the review limit, and merges skip it until you take it off hold.',
+      text: 'Put on hold (review)',
+      title:
+        'Acts at once: the task stays in review, but no longer counts against the review limit, and merges skip it ' +
+        'until you take it off hold.',
       onclick: () => action({ type: 'review-hold', id: k.id }, `${k.id} is on hold in review`),
     }),
   ];

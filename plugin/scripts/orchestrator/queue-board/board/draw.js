@@ -478,6 +478,7 @@ function reviewHeaderParts() {
         type: 'button',
         class: 'button button-outline button-small',
         text: 'Lift',
+        'aria-label': 'Lift merge hold',
         title: 'Lifts the merge hold: merges go again (ravenseat pause --merges --off).',
         onclick: () => action({ type: 'merges-lift' }, 'The merge hold is lifted'),
       }),
@@ -969,6 +970,7 @@ function drawStripe() {
             type: 'button',
             class: 'button button-outline button-small',
             text: 'Resume',
+            'aria-label': 'Resume queue',
             title: 'Lifts the drain: new tracks start again (ravenseat resume).',
             onclick: () => action({ type: 'queue-resume' }, 'The drain is lifted'),
           })
