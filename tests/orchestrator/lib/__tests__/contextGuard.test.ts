@@ -910,7 +910,31 @@ describe('hook-context.mjs and queue.mjs: the wind-down step end to end', () => 
     expect(existsSync(join(folder, 'orchestrator.json'))).toBe(false);
   });
 
-  it('orchestrator: 360k sets wind-down, start/next/fill give a NOTE (not exit 6), 560k is the hard stop, a new session resets', () => {
+  // PHONE-PATH-WINDDOWN-1 (review M1): start in the wind-down gives the NOTE and starts; start --force prints no note.
+  it('start in the wind-down: NOTE line and exit 0; start --force: no NOTE', () => {
+    writeFileSync(
+      join(folder, 'queue.json'),
+      JSON.stringify({
+        tasks: [
+          { id: 'A', title: 'A', domain: 'client', class: 'K', status: 'waiting', mission: 'x' },
+          { id: 'B', title: 'B', domain: 'client', class: 'K', status: 'waiting', mission: 'y' },
+        ],
+        limits: { maxConcurrent: 5, maxDPlus: 2, maxPerDomain: 7, maxDb: 5 },
+        next_migr: 100,
+      }),
+    );
+    expect(run('queue.mjs', ['orchestrator', 'pulse', '--session', 'queue A']).code).toBe(0);
+    hook('s1', 360_000, 'hello');
+    expect(readCursor().windDown).toBeDefined();
+    const start = run('queue.mjs', ['start', 'A']);
+    expect(start.code, start.out + start.error).toBe(0);
+    expect(start.out).toMatch(/NOTE: WIND_DOWN/);
+    const forced = run('queue.mjs', ['start', 'B', '--force']);
+    expect(forced.code, forced.out + forced.error).toBe(0);
+    expect(forced.out).not.toMatch(/NOTE: WIND_DOWN/);
+  });
+
+  it('orchestrator: 360k sets wind-down, next/fill give a NOTE (not exit 6), 560k is the hard stop, a new session resets', () => {
     expect(run('queue.mjs', ['orchestrator', 'pulse', '--session', 'queue A']).code).toBe(0);
     // Below the limit: no output, but the cursor is bound to the session.
     expect(hook('s1', 100_000, 'hello')).toBeNull();
@@ -941,7 +965,7 @@ describe('hook-context.mjs and queue.mjs: the wind-down step end to end', () => 
   });
 
   // contextGuard.windDownK 0 (off switch, owner request 02.12): no wind-down at 360k, and a wind-down set before the
-  // switch was turned off no longer refuses start, next or fill.
+  // switch was turned off no longer gives the NOTE line on next (PHONE-PATH-WINDDOWN-1: a note, never exit 6).
   it('contextGuard.windDownK 0: no wind-down, and an old one no longer gives the note', () => {
     expect(run('queue.mjs', ['orchestrator', 'pulse', '--session', 'queue A']).code).toBe(0);
     hook('s1', 360_000, 'hello');
@@ -950,8 +974,11 @@ describe('hook-context.mjs and queue.mjs: the wind-down step end to end', () => 
     const configFile = join(folder, 'queue.config.json');
     writeFileSync(configFile, JSON.stringify({ contextGuard: { windDownK: 0 } }));
     extraEnv = { QUEUE_ROOT: folder, QUEUE_CONFIG: configFile };
-    expect(run('queue.mjs', ['next']).code).toBe(0);
+    const off = run('queue.mjs', ['next']);
+    expect(off.code).toBe(0);
+    expect(off.out).not.toMatch(/NOTE: WIND_DOWN/);
     expect(run('queue.mjs', ['orchestrator', 'pulse', '--session', 'queue B']).code).toBe(0);
+    expect(run('queue.mjs', ['next']).out).not.toMatch(/NOTE: WIND_DOWN/);
     const out = hook('s2', 400_000, 'hello');
     expect(JSON.stringify(out ?? {})).not.toMatch(/WIND_DOWN/);
     expect(readCursor().windDown).toBeUndefined();

@@ -401,6 +401,8 @@ describe('queue.mjs merge with the base gate', { concurrent: true, timeout: 240_
     expect(f.code, f.out + f.error).not.toBe(6);
     expect(f.out).toContain('NOTE: WIND_DOWN');
     expect(p.find(fix)?.status).toBe('running');
+    // The wind-down no longer holds other work back, and the red base does not either: N starts beside the fix task.
+    expect(p.find('N')?.status).toBe('running');
   }, 240_000);
 
   it('the skip rule trusts only ravenseat receive\'s gate run, never the track\'s own run or a time log row', async () => {
