@@ -3704,6 +3704,10 @@ body.room-plans .status-line {
   margin: 0;
 }
 
+.graph-sweep { flex-basis: 100%; margin: 0; padding: var(--distance-xs) var(--distance-md); border-radius: var(--radius); background: var(--color-error-container); color: var(--color-on-error-container); font-size: var(--text-sm); font-weight: 600; }
+.graph-surface { position: relative; } .graph-chain-pill { position: absolute; z-index: 2; top: var(--distance-sm); left: 50%; transform: translateX(-50%); width: auto; max-width: calc(100% - 2 * var(--distance-lg)); height: auto; padding: var(--distance-xs) var(--distance-md); border: 1px solid var(--color-outline-variant); border-radius: var(--radius-lg); background: var(--color-surface); box-shadow: 0 2px 8px rgb(0 0 0 / 0.16); cursor: auto; }
+.graph-question { position: absolute; z-index: 3; top: var(--distance-lg); right: var(--distance-lg); max-width: min(90%, 30rem); padding: var(--distance-md); border: 1px solid var(--color-outline-variant); border-radius: var(--radius-lg); background: var(--color-surface); box-shadow: 0 4px 12px rgb(0 0 0 / 0.2); cursor: auto; } .graph-question-text { margin: 0 0 var(--distance-xs); font-weight: 600; } .graph-question-meta { margin: 0 0 var(--distance-sm); font-size: var(--text-sm); color: var(--color-on-surface-variant); } .graph-question-actions { display: flex; gap: var(--distance-sm); }
+.graph-fold { position: relative; } .graph-fold > summary { list-style: none; } .graph-fold-body { display: flex; flex-direction: column; } .graph-fold[open] > .graph-draw, .graph-fold[open] > .graph-fold-body { position: absolute; z-index: 4; top: calc(100% + var(--distance-xs)); right: 0; width: max-content; max-width: min(90vw, 30rem); flex-direction: column; padding: var(--distance-sm) var(--distance-md); border: 1px solid var(--color-outline-variant); border-radius: var(--radius-lg); background: var(--color-surface); box-shadow: 0 4px 12px rgb(0 0 0 / 0.2); }
 .graph-option {
   display: flex;
   flex-wrap: wrap;

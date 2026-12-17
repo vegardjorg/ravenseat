@@ -659,6 +659,7 @@ export function stateData(ctx) {
       limitHint,
       // JAM-9c: the stuck sweep's pulse watchdog (null = the pulse runs, or no full sweep has run yet); the status line.
       stuckPulse,
+      sweep: require('../../lib/queueSweep.js').sweepFindings(queue, { blockerParts: () => [] }).filter((f) => f.kind === 'dependency-cycle' || f.kind === 'dead-dependency'),
       // The push batch (lib/pushBatch.js boardBatch): "4 of 10 tasks, NOT YET"; null without a remote ref.
       pushBatch,
       // The checks overview: the steps of `ravenseat kickstart`; null until the first answer is in.
