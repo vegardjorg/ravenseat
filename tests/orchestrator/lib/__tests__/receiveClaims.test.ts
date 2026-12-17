@@ -194,6 +194,35 @@ describe('claimFile: the receive claim (AUD-B6-5)', () => {
     });
     expect(out).toBe('unclaimed');
     expect(fs.readFileSync(late, 'utf8')).toBe(held);
+    // autonomi-RV8: the takeover moves the claim aside before it compares, and leaves no aside file behind.
+    expect(fs.readdirSync(path.dirname(late))).toEqual([path.basename(late)]);
+  });
+
+  it('a fresh claim written after the stale one was read is never deleted by a second taker (autonomi-RV8)', async () => {
+    const RC2 = await load();
+    const file = claimPath();
+    fs.writeFileSync(file, '');
+    const fresh = JSON.stringify({ pid: 999998, id: 'A', at: 'fresh' });
+    let n = 0;
+    // Another taker removes the stale claim and writes its own right after our takeover check read the stale one: a
+    // read-then-delete would delete that fresh claim here.
+    const out = RC2.claimFile(file, mine, {
+      alive: () => true,
+      onLive: () => false,
+      age: () => RC2.UNREADABLE_STALE_MS + 1,
+      read: (f: string) => {
+        const t = fs.readFileSync(f, 'utf8');
+        if (n++ === 1) {
+          fs.rmSync(file, { force: true });
+          fs.writeFileSync(file, fresh);
+        }
+        return t;
+      },
+      wait: () => {},
+    });
+    expect(out).toBe('unclaimed');
+    expect(fs.readFileSync(file, 'utf8')).toBe(fresh);
+    expect(fs.readdirSync(path.dirname(file))).toEqual([path.basename(file)]);
   });
 
   it('a claim that becomes readable on a retry is judged then: its live holder refuses, a dead one is taken over', async () => {
