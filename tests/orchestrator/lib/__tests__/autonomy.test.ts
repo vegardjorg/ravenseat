@@ -520,8 +520,7 @@ describe('AUTONOMY-FINISH-1 (b): an automatic receive ends in a clear state', ()
       finish({ done: true, exit: 0 }, { task: review({ result: { status: 'DONE' } }) }),
       // Fix round 1 (L2): a head under 7 hex characters never matches by its prefix.
       finish({ done: true, exit: 0 }, { task: review({ result: { status: 'DONE', head: TIP.slice(0, 1) } }) }),
-      finish({ done: true, exit: 0 }, { task: review({ result: { status: 'DONE', head: TIP.slice(0, 6) } }) }),
-      finish({ done: true, exit: 0 }, { task: review({ review_sha: moved }) }),
+      finish({ done: true, exit: 0 }, { task: review({ result: { status: 'DONE', head: TIP.slice(0, 6) } }) }),      finish({ done: true, exit: 0 }, { task: review({ review_sha: moved }) }),
       finish({ done: true, exit: 0 }, { task: review({ review_sha: undefined }) }),
     ];
     for (const f of cases) {
@@ -531,6 +530,8 @@ describe('AUTONOMY-FINISH-1 (b): an automatic receive ends in a clear state', ()
     // READY TO MERGE needs no review_sha (no reviewer ran), only the delivery head.
     const text = 'Class K: no review (x).\nMerge (from Bash): ravenseat merge T-1';
     expect(finish({ done: true, exit: 0 }, { text, task: review({ review_sha: undefined }) }).line).toMatch(/^READY TO MERGE T-1/);
+    // Fix round 2 (L2): a 7-character head (SHORT_SHA) is enough.
+    expect(finish({ done: true, exit: 0 }, { text, task: review({ result: { status: 'DONE', head: TIP.slice(0, 7) } }) }).line).toMatch(/^READY TO MERGE T-1/);
     expect(finish({ done: true, exit: 0 }, { text, task: review({ result: { status: 'DONE', head: moved.slice(0, 12) } }) }).show).toBe(false);
   });
   it('cicd-RV53: Antigravity intents are lifted only in the client\'s own form', () => {

@@ -746,86 +746,12 @@ function commandWordsBeforeIds(text) {
   return out;
 }
 
-/** cicd-RV48 r1: the words that join a list of ids or of command words ("merge T-1, T-2", "edit og park"). */
-const LIST_SEPARATORS = new Set([',', '&', 'og', 'and']);
-
-/**
- * cicd-RV48 (S3-L1, fix round 1 M1/L1): true when every id is named at least once on the line where `name` provably
- * governs it; any doubt is false (fail closed: the owner can write a clearer line). The command words of one place:
- *   1. "<id> <verb>": a command word right after the id ("T-1 approve, T-2 park"), with the words listed after it
- *      ("T-1 approve og park"); those words belong to that id only. A command word also before it, with only ids and
- *      separators between ("approve T-1 park"), is a doubt.
- *   2. else the nearest command word before it, across other ids and list separators ("merge T-1, T-2, drop T-3":
- *      merge governs T-1 and T-2, drop T-3), with the words listed right before it ("approve og park T-1"). A word
- *      step 1 gave to another id ("T-1 approve, T-2") is a doubt.
- *   3. else, with no command word before it on the line, the first one after it (across the ids listed after it) and
- *      the words listed after that ("Q-1: edit, add", "gi T-3 filen: edit og park", "for Q-1 Q-2: approve, edit"); one
- *      that stands right before a later id, or that step 1 gave to one, is that id's: a doubt.
- * `beforeIdsOnly` (resolve's answers): only a word right before an id is a command word, and only step 2 applies.
- * Pure.
- */
-function idsUnderVerb(text, ids, name, beforeIdsOnly = false) {
-  const toks = (String(text ?? '').match(/[A-Za-z0-9_-]+|[^\sA-Za-z0-9_-]/g) ?? [])
-    .map((t) => (/^[A-Za-z0-9_-]+$/.test(t) ? t.replace(/^-+|-+$/g, '') : t))
-    .filter(Boolean);
-  const n = toks.length;
-  const isId = toks.map((t) => ID_TOKEN.test(t));
-  const isSep = toks.map((t) => LIST_SEPARATORS.has(t.toLowerCase()));
-  const verbAt = toks.map((t, i) => {
-    const l = t.toLowerCase();
-    return LINE_VERBS.has(l) && (!beforeIdsOnly || (i + 1 < n && isId[i + 1])) ? l : null;
-  });
-  const owned = new Map(); // id position → its own command words (step 1)
-  const taken = new Set(); // positions of command words step 1 gave to an id
-  // A run of command words joined by separators, from `j` in direction `d`: [words, positions].
-  const run = (j, d) => {
-    const words = [];
-    const at = [];
-    for (let k = j; k >= 0 && k < n; k += d) {
-      if (verbAt[k] && !taken.has(k)) {
-        words.push(verbAt[k]);
-        at.push(k);
-      } else if (!isSep[k]) break;
-    }
-    return [words, at];
-  };
-  // The first token before `i` that is no id and no separator, or -1.
-  const backFrom = (i) => {
-    let j = i - 1;
-    while (j >= 0 && (isId[j] || isSep[j])) j -= 1;
-    return j;
-  };
-  if (!beforeIdsOnly)
-    for (let i = 0; i < n; i += 1) {
-      if (!isId[i] || !(i + 1 < n && verbAt[i + 1])) continue;
-      const [words, at] = run(i + 1, 1);
-      const b = backFrom(i);
-      owned.set(i, b >= 0 && verbAt[b] && !taken.has(b) ? null : words); // null: a command word on both sides
-      for (const k of at) taken.add(k);
-    }
-  const governing = (i) => {
-    if (owned.has(i)) return owned.get(i) ?? [];
-    let b = i - 1;
-    while (b >= 0 && !verbAt[b]) b -= 1;
-    if (b >= 0) return taken.has(b) ? [] : run(b, -1)[0];
-    if (beforeIdsOnly) return [];
-    // Across the ids listed after it ("for Q-1 Q-2 P-1: resolve, approve"); a word taken by one of them is a doubt.
-    let a = i + 1;
-    while (a < n && !verbAt[a]) a += 1;
-    if (a >= n || taken.has(a)) return [];
-    const [words, at] = run(a, 1);
-    const last = at[at.length - 1];
-    return last + 1 < n && isId[last + 1] ? [] : words;
-  };
-  return ids.every((id) => toks.some((t, i) => isId[i] && t.toLowerCase() === id && governing(i).includes(name)));
-}
-
 /**
  * OWNER-LINE-3 r1 (S-M1): true when the owner line names what the call acts on: every id of the call as a whole word
  * (case-insensitive); a call with no ids needs its command word or one of its positional words (4+ characters, not a
  * number). False when the ids cannot be read. A quoted line about T-1 never passes a call on Q-9.
  */
-function lineNamesCall(text, call) {
+function lineNamesCall(text, call, { question = false } = {}) {
   const c = callIds(call);
   if (c.unreadable) return false;
   const tokens = lineTokens(text);
@@ -838,9 +764,12 @@ function lineNamesCall(text, call) {
   if (verbs.length && !verbs.includes(c.name)) return false;
   if (c.ids.length) {
     if (!c.ids.every((id) => tokens.has(id))) return false;
-    // cicd-RV48 (S3-L1): with command words on the line, each id is paired with the words that govern it
-    // (idsUnderVerb), so "approve T-1, park T-2" never passes park T-1.
-    return !verbs.length || idsUnderVerb(text, c.ids, c.name, answers);
+    // cicd-RV48 fix round 2 (owner design 17.12): one command word per line. A line with two or more distinct command
+    // words passes no call on ids ("approve T-1, park T-2" passes neither); with one, every id on the line takes it.
+    // A line that asks a question orders nothing on its ids ("approve T-1. What about T-2?" passes neither); resolve
+    // keeps its answers ("Q-1: yes, why not?" answers Q-1), and `question` (HF-FLOW-C: the text is the question a bare
+    // owner yes answers, "Approve T-12?") is one by its nature.
+    return new Set(verbs).size <= 1 && (answers || question || !String(text ?? '').includes('?'));
   }
   if (c.name && tokens.has(c.name)) return true;
   return c.words.some((w) => w.length >= 4 && !/^\d+$/.test(w) && tokens.has(w));
@@ -899,7 +828,7 @@ function assentNamesCall(line, call) {
   if (c.unreadable || !c.ids.length) return false;
   const named = askedIds(asked);
   if (named.size !== c.ids.length || !c.ids.every((id) => named.has(id))) return false;
-  return lineNamesCall(asked, call);
+  return lineNamesCall(asked, call, { question: true });
 }
 
 /** OWNER-LINE-3: the hidden row approvals.ownerLine: 'ask' (the dialog, as before) or 'strict' (the default, any other value). */
@@ -2568,7 +2497,6 @@ module.exports = {
   callKey,
   editGrantsProtected,
   grantDialogOn,
-  idsUnderVerb,
   GRANT_DIALOG_NOTE,
   OWNER_SAID_FLAG,
   OWNER_SAID_ENV,

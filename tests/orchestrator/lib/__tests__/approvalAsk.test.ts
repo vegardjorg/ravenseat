@@ -287,10 +287,16 @@ describe('PERM-12B: a recorded owner answer passes; decide --apply without one a
       `${R} decide --apply-recommended --ids Q-1 --by owner ${SAID}`,
       `${R} decide --apply-recommended --ids=Q-1,Q-2 --by owner ${SAID}`,
     ]) {
-      expect(AA.overrideFinding(command, WORK_SAID), command).toBeNull();
+      // cicd-RV48 fix round 2: one command word per line, so a call on ids needs a line with its own word only; LINE
+      // (seven command words) passes none of them.
+      expect(AA.overrideFinding(command, WORK_SAID)?.decision, command).toBe('deny');
+      const one = `ja, ta anbefalingen for Q-1 Q-2 P-1: ${command.split(' ')[1]}`;
+      const own = command.replace(SAID, `--owner-said "${one}"`);
+      const OWN = { ...WORK_SAID, ownerLine: () => one };
+      expect(AA.overrideFinding(own, OWN), own).toBeNull();
       // Without the line it asks; with another line it is denied with the fix (OWNER-LINE-3, approvals.ownerLine strict).
-      expect(AA.overrideFinding(command.replace(` ${SAID}`, ''), WORK_SAID)?.decision, command).toBe('ask');
-      expect(AA.overrideFinding(command, { ...WORK_SAID, ownerLine: () => 'nei' })?.decision, command).toBe('deny');
+      expect(AA.overrideFinding(own.replace(` --owner-said "${one}"`, ''), OWN)?.decision, own).toBe('ask');
+      expect(AA.overrideFinding(own, { ...OWN, ownerLine: () => 'nei' })?.decision, own).toBe('deny');
     }
     // A run-time --ids names nothing the owner line can be checked against: never passed (the call keeps its question).
     expect(AA.overrideFinding(`${R} decide --apply-recommended --ids $IDS --by owner ${SAID}`, WORK_SAID)?.decision).toBe('ask');
@@ -352,7 +358,8 @@ describe('PERM-12B: a recorded owner answer passes; decide --apply without one a
 // owner's chat line; on (the default) keeps the dialog, and that dialog names the setting in one line.
 describe('GRANT-DIALOG-OPT-1: approvals.protectedGrantDialog', () => {
   const R = 'raven' + 'seat';
-  const LINE = 'ja, gi Q-1 filen: edit, add, decide og merge';
+  // cicd-RV48 fix round 2: no command word, so the line covers both edit and add calls (one command word per line).
+  const LINE = 'ja, gi Q-1 filen';
   const SAID = `--owner-said "${LINE}"`;
   const BASE = { ask: false, queueWork: true, boardPort: 2000, ownerLine: () => LINE, ownerSpend: () => true };
   const OFF = { ...BASE, protectedGrantDialog: 'off' };
@@ -1975,7 +1982,8 @@ describe('OWNER-LINE-3: a stale or spent owner line gives a deny with text, neve
   });
 
   describe('FR-102: hand-backs, task notifications and system reminders are never the newest owner line', () => {
-    const LINE = 'approve GATE-22 og resolve APPLY-DIGEST-1';
+    // cicd-RV48 fix round 2: no command word (one per line), so it covers the approve and the resolve call below.
+    const LINE = 'ja, GATE-22 og APPLY-DIGEST-1';
     const HANDBACK = '<agent-message from="a1b2c3">\n[Subagent hand-back] RESULT status=DONE\n</agent-message>';
     const late = [
       ['a hand-back as a human-shaped turn', owner(HANDBACK, 'u-2')],
@@ -2126,60 +2134,42 @@ describe('OWNER-LINE-3: a stale or spent owner line gives a deny with text, neve
     });
   });
 
-  it('cicd-RV48 S3-L1: each id is paired with the command word that governs it on the line', () => {
+  // cicd-RV48 fix round 2 (owner design 17.12): one command word per line. Two or more distinct command words on the
+  // line pass no call on ids; with one, every id on the line takes it. A line with a question orders nothing.
+  it('cicd-RV48 S3-L1 r2: a line with two command words, or a question, passes no call on its ids', () => {
     withDir((dir) => {
-      const two = 'approve T-1, park T-2';
+      const refused = [
+        'T-1: approve, T-2: park',
+        'approve T-1, park T-2',
+        'approve T-1. What about T-2?',
+        'merge T-1, T-2, drop T-3',
+        'T-1 approve, T-2 park',
+        'approve T-1, T-2, park T-3',
+        'ja, gi T-3 filen: edit og park',
+      ];
+      refused.forEach((line, n) => {
+        transcript(dir, [owner(line, `r-${n}`)]);
+        for (const verb of ['approve', 'park'])
+          for (const id of ['T-1', 'T-2', 'T-3'])
+            expect(AA.overrideFinding(`${R} ${verb} ${id} --by owner --owner-said "${line}"`, wired(dir))?.decision, `${line}: ${verb} ${id}`).toBe('deny');
+      });
+      // resolve (its own answer path): two command words before ids refuse every resolve too.
+      const two = 'resolve Q-1, park Q-2';
       transcript(dir, [owner(two, 'u-1')]);
-      expect(AA.overrideFinding(`${R} park T-1 --by owner --owner-said "${two}"`, wired(dir))?.decision).toBe('deny');
-      expect(AA.overrideFinding(`${R} approve T-2 --by owner --owner-said "${two}"`, wired(dir))?.decision).toBe('deny');
-      expect(AA.overrideFinding(`${R} approve T-1 --by owner --owner-said "${two}"`, wired(dir))).toBeNull();
-      expect(AA.overrideFinding(`${R} park T-2 --by owner --owner-said "${two}"`, wired(dir))).toBeNull();
-      // One verb for a list of ids, and verbs after the id, still pass.
-      const list = 'approve T-1 and T-2';
-      transcript(dir, [owner(list, 'u-2')]);
-      expect(AA.overrideFinding(`${R} approve T-2 --by owner --owner-said "${list}"`, wired(dir))).toBeNull();
-      const after = 'ja, gi T-3 filen: edit og park';
-      transcript(dir, [owner(after, 'u-3')]);
-      expect(AA.overrideFinding(`${R} park T-3 --by owner --owner-said "${after}"`, wired(dir))).toBeNull();
-      // Fix round 1 (M1): a list id takes the verb before the list, never the next id's verb.
-      // (merge and drop are no owner calls, so the hook level uses approve and park; idsUnderVerb's own test has merge.)
-      const list3 = 'approve T-1, T-2, park T-3';
-      transcript(dir, [owner(list3, 'u-4')]);
-      expect(AA.overrideFinding(`${R} park T-2 --by owner --owner-said "${list3}"`, wired(dir))?.decision).toBe('deny');
-      expect(AA.overrideFinding(`${R} park T-3 --by owner --owner-said "${list3}"`, wired(dir))).toBeNull();
-      expect(AA.overrideFinding(`${R} approve T-2 --by owner --owner-said "${list3}"`, wired(dir))).toBeNull();
-      // Fix round 1 (L1): "<id> <verb>" takes that verb.
-      const trailing = 'T-1 approve, T-2 park';
-      transcript(dir, [owner(trailing, 'u-5')]);
-      expect(AA.overrideFinding(`${R} approve T-2 --by owner --owner-said "${trailing}"`, wired(dir))?.decision).toBe('deny');
-      expect(AA.overrideFinding(`${R} park T-1 --by owner --owner-said "${trailing}"`, wired(dir))?.decision).toBe('deny');
-      expect(AA.overrideFinding(`${R} approve T-1 --by owner --owner-said "${trailing}"`, wired(dir))).toBeNull();
-      expect(AA.overrideFinding(`${R} park T-2 --by owner --owner-said "${trailing}"`, wired(dir))).toBeNull();
+      for (const id of ['Q-1', 'Q-2'])
+        expect(AA.overrideFinding(`${R} resolve ${id} --answer yes --by owner --owner-said "${two}"`, wired(dir))?.decision, id).toBe('deny');
+      // One command word, once or repeated, covers every id on the line.
+      for (const line of ['Approve T-1 and T-2', 'approve T-1, approve T-2']) {
+        transcript(dir, [owner(line, `p-${line.length}`)]);
+        for (const id of ['T-1', 'T-2'])
+          expect(AA.overrideFinding(`${R} approve ${id} --by owner --owner-said "${line}"`, wired(dir)), `${line}: ${id}`).toBeNull();
+        expect(AA.overrideFinding(`${R} park T-1 --by owner --owner-said "${line}"`, wired(dir))?.decision).toBe('deny');
+      }
+      const ids = 'for Q-1 Q-2: resolve';
+      transcript(dir, [owner(ids, 'u-2')]);
+      for (const id of ['Q-1', 'Q-2'])
+        expect(AA.overrideFinding(`${R} resolve ${id} --answer yes --by owner --owner-said "${ids}"`, wired(dir)), id).toBeNull();
     });
-  });
-
-  it('cicd-RV48 fix round 1: idsUnderVerb pairs ids and verbs, and refuses when the pairing is a doubt', () => {
-    const V = (text: string, id: string, verb: string, before = false) => AA.idsUnderVerb(text, [id], verb, before);
-    // The resolve path (only a word right before an id is a command word).
-    expect(V('resolve Q-1, park Q-2', 'q-2', 'resolve', true)).toBe(false);
-    expect(V('resolve Q-1, park Q-2', 'q-1', 'resolve', true)).toBe(true);
-    expect(V('resolve Q-1, park Q-2', 'q-2', 'park', true)).toBe(true);
-    expect(V('Q-1, resolve it', 'q-1', 'resolve', true)).toBe(false);
-    // Lists across ids and separators.
-    expect(V('merge T-1, T-2, drop T-3', 't-2', 'drop')).toBe(false);
-    expect(V('merge T-1, T-2, drop T-3', 't-2', 'merge')).toBe(true);
-    expect(V('approve og park T-1', 't-1', 'approve')).toBe(true);
-    expect(V('approve og park T-1', 't-1', 'park')).toBe(true);
-    // "<id> <verb>".
-    expect(V('T-1 approve, T-2 park', 't-2', 'approve')).toBe(false);
-    expect(V('T-1 approve og park', 't-1', 'park')).toBe(true);
-    // Doubts: a verb on both sides, a verb another id took, a verb after that stands before a later id.
-    expect(V('approve T-1 park', 't-1', 'approve')).toBe(false);
-    expect(V('approve T-1 park', 't-1', 'park')).toBe(false);
-    expect(V('T-1 approve, T-2', 't-2', 'approve')).toBe(false);
-    expect(V('T-1, merge T-2', 't-1', 'merge')).toBe(false);
-    // After the id only when nothing comes before it.
-    expect(V('Q-1: edit, add', 'q-1', 'add')).toBe(true);
   });
 
   // HF2-OWNER (B3b): everyday words in an answer are no command words for resolve; only a word right before an id is.
