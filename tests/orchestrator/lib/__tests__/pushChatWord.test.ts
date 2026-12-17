@@ -51,9 +51,6 @@ describe('the push word (isPushWord)', () => {
   it.each(['pushed it', 'pushes', 'pushe', 'pusher', 'thanks', '', 'show me the board'])('"%s" does not', (t) => {
     expect(PB.isPushWord(t)).toBe(false);
   });
-  it('the word-list helpers are gone', () => {
-    for (const name of ['PUSH_FORMS', 'isPushLine', 'revokesPush']) expect((PB as unknown as Record<string, unknown>)[name], name).toBeUndefined();
-  });
 });
 
 describe('chatWordScan (the transcript)', () => {

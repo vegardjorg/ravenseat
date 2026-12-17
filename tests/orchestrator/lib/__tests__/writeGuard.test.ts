@@ -109,7 +109,7 @@ describe('writeGuard (pure)', () => {
   // now ends with one line that names the next step, so the agent's next call is the right one.
   it('every state-file reason ends with one line: the exact next step', () => {
     const P = (WG as unknown as { PROTECTED: { re: RegExp }[] }).PROTECTED;
-    const names = ['gate-evidence.json', 'queue.json', 'base-health.json', 'ci-health.json', 'git-surface.json', 'owner-log.json', 'catalog-accepted.json', 'catalog-index.json', 'claim-cache.json', 'permissions-managed.json', 'permissions-deny-managed.json', 'prepush-evidence.json', 'owner-mark.key', 'gate-budget-runs.jsonl', 'quarantine.json', 'secret-scan-ignore.json'];
+    const names = ['gate-evidence.json', 'queue.json', 'base-health.json', 'ci-health.json', 'git-surface.json', 'owner-log.json', 'catalog-accepted.json', 'catalog-index.json', 'claim-cache.json', 'permissions-managed.json', 'permissions-deny-managed.json', 'prepush-evidence.json', 'owner-mark.key', 'gate-budget-runs.jsonl', 'quarantine.json', 'secret-scan-ignore.json', 'push-chat-word.json'];
     expect(names.length).toBe(P.length);
     for (const name of names) {
       const reason = WG.assessWrite({ agentType: 'track', filePath: path.join(FOLDER, name), folder: FOLDER, guardedTypes: types })?.reason ?? '';
@@ -118,6 +118,15 @@ describe('writeGuard (pure)', () => {
       expect(lines[1], name).toMatch(/^Next: \S/);
       expect(lines[1], name).toMatch(/ravenseat |track-result\.md/);
     }
+  });
+
+  // cicd-RV55 (PUSH-CHAT-1 review tests#5 L2): the chat push word hint and its temp file, directly.
+  it('a track may not write push-chat-word.json or its temp file in the data folder; the main session may; elsewhere is free', () => {
+    for (const n of ['push-chat-word.json', 'push-chat-word.json.123.tmp']) {
+      expect(WG.assessWrite({ agentType: 'track', filePath: path.join(FOLDER, n), folder: FOLDER, guardedTypes: types }), n).not.toBeNull();
+      expect(WG.assessWrite({ agentType: null, filePath: path.join(FOLDER, n), folder: FOLDER, guardedTypes: types }), n).toBeNull();
+    }
+    expect(WG.assessWrite({ agentType: 'track', filePath: path.join(FOLDER, '..', 'src', 'push-chat-word.json'), folder: FOLDER, guardedTypes: types })).toBeNull();
   });
 });
 

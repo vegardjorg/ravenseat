@@ -121,6 +121,7 @@ const LIST = [
   { name: 'run-once', trust: 'public', dir: 'run-once', kind: 'cache', share: 'never', note: 'the default scratch of ravenseat run --once (cli/runOnce.mjs)' },
   { name: 'collect', trust: 'public', dir: 'collect', kind: 'blob', backend: 'file-only', note: 'cloud track results, per task' },
   { name: 'clean-gate', trust: 'public', dir: 'clean-gate', kind: 'cache', note: 'clean copies for the gate (lib/gateClean.js)' },
+  { name: 'gate-logs', trust: 'public', dir: 'gate-logs', kind: 'collection', share: 'never', note: 'gate command logs <run>-<n>.log (gates.mjs, keep rule lib/gateLogKeep.js) and the batch gate logs merge-batch-gates-<n>[.stdout].log, rewritten per batch (lib/batchMerge.js batchGateLogs, GATE-LOGS-TIDY-1)' },
   { name: 'base-health', trust: 'track-denied', file: 'base-health.json', kind: 'cache', note: 'the base branch health (lib/baseHealth.js)' },
   { name: 'base-health-reports', trust: 'public', kind: 'cache', match: [/^base-health-.+\.md$/], note: 'the base gate output next to the base health, base-health-<x>.md (lib/baseHealth.js)' },
   { name: 'ci-health', trust: 'track-denied', file: 'ci-health.json', kind: 'cache', note: 'the CI verdict after a push (lib/baseHealth.js CI_FILE, JAM-2)' },
