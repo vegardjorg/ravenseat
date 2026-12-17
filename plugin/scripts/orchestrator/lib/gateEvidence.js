@@ -2007,22 +2007,127 @@ function tamperReason(command) {
 /**
  * AUD-B3-6 (B17, 71 state-file refusals in the time log): a simple command's words, or null when the command is a
  * search that writes nothing. A search (grep, egrep, fgrep, rg, findstr, Select-String, git grep, git log) is left out
- * unless it writes (a redirect to a file, rg --pre, git log --output, git grep -O). The value of a text flag becomes q:
+ * only when searchOnly reads every flag as read-only (an allow-list, AUD-B3-6F). The value of a text flag becomes q:
  * git commit, tag, merge and stash -m/--message, vitest and jest -t/--testNamePattern, and the queue CLI's text flags.
  * A value that holds a redirect or starts with "-" stays (it may be a flag or a write).
  */
-const SEARCH_WORDS = new Set(['grep', 'egrep', 'fgrep', 'rg', 'findstr', 'select-string', 'sls']);
 const CLI_TEXT_FLAG = /^--(?:detail|text|context|title|if-yes|if-no|recommendation|choice|reason)$/i;
 const unquotedPart = (w) => w.replace(/"(?:[^"\\]|\\.)*"|'[^']*'/g, '');
 const baseName = (w) => String(w ?? '').replace(/\\/g, '/').split('/').pop().toLowerCase().replace(/\.(?:exe|cmd|mjs)$/, '');
 
-/** Do these words write a file: a redirect to a file (not 2>&1 or a null device) or a search option that runs or writes? */
-function wordsWrite(words) {
+/**
+ * AUD-B3-6F (sec M1 round 3: the skip trusted a deny-list of writing flags): an ALLOW-list per search program. Only the
+ * flags listed here (they read and print, none writes a file or runs a program of the caller's choosing) keep a search
+ * skippable; any other flag (rg --pre and --hostname-bin, git log --output, --ext-diff, --textconv and --show-signature,
+ * git grep -O, a flag no list knows) keeps the words, which are then checked. A flag's value after = is not read here.
+ */
+const longFlags = (names) => new RegExp(`^--(?:${names})(?:=|$)`);
+const GREP_LONG = longFlags(
+  'extended-regexp|fixed-strings|basic-regexp|perl-regexp|regexp|file|ignore-case|no-ignore-case|word-regexp|line-regexp|null-data|' +
+    'no-messages|invert-match|max-count|byte-offset|line-number|no-line-number|line-buffered|with-filename|no-filename|label|only-matching|' +
+    'quiet|silent|binary-files|text|directories|devices|recursive|dereference-recursive|include|exclude|exclude-from|exclude-dir|' +
+    'files-without-match|files-with-matches|count|initial-tab|null|before-context|after-context|context|colou?r|no-group-separator|' +
+    'group-separator|help|version',
+);
+const RG_LONG = longFlags(
+  'regexp|file|after-context|before-context|context|case-sensitive|ignore-case|smart-case|count|count-matches|colou?r|colors|column|' +
+    'no-column|heading|no-heading|with-filename|no-filename|line-number|no-line-number|files|files-with-matches|files-without-match|' +
+    'fixed-strings|no-fixed-strings|glob|iglob|glob-case-insensitive|hidden|no-hidden|no-ignore|no-ignore-vcs|no-ignore-dot|' +
+    'no-ignore-parent|no-ignore-global|no-ignore-exclude|no-ignore-files|ignore-file|ignore-file-case-insensitive|follow|invert-match|' +
+    'json|max-count|max-depth|max-columns|max-columns-preview|max-filesize|multiline|multiline-dotall|only-matching|passthru|pcre2|' +
+    'engine|quiet|replace|sort|sortr|stats|text|binary|threads|type|type-not|type-list|type-add|unrestricted|vimgrep|word-regexp|' +
+    'line-regexp|trim|null|null-data|no-messages|byte-offset|no-config|encoding|crlf|one-file-system|pretty|path-separator|' +
+    'field-match-separator|field-context-separator|context-separator|no-context-separator|search-zip|include-zero|no-require-git|' +
+    'block-buffered|line-buffered|mmap|no-mmap|no-unicode|help|version',
+);
+const GIT_GREP_LONG = longFlags(
+  'cached|no-index|untracked|no-exclude-standard|exclude-standard|recurse-submodules|text|no-textconv|ignore-case|max-depth|recursive|' +
+    'no-recursive|word-regexp|invert-match|full-name|extended-regexp|basic-regexp|perl-regexp|fixed-strings|line-number|column|' +
+    'files-with-matches|name-only|files-without-match|null|only-matching|count|colou?r|no-colou?r|break|heading|show-function|' +
+    'function-context|threads|and|or|not|all-match|quiet|after-context|before-context|context|max-count',
+);
+const GIT_LOG_LONG = longFlags(
+  'oneline|format|pretty|abbrev-commit|no-abbrev-commit|abbrev|no-abbrev|stat|shortstat|numstat|name-only|name-status|patch|no-patch|' +
+    'graph|decorate|no-decorate|decorate-refs|decorate-refs-exclude|all|branches|tags|remotes|since|after|until|before|author|committer|' +
+    'grep|all-match|invert-grep|regexp-ignore-case|extended-regexp|basic-regexp|fixed-strings|perl-regexp|max-count|skip|merges|' +
+    'no-merges|min-parents|max-parents|first-parent|reverse|date|follow|diff-filter|colou?r|no-colou?r|no-ext-diff|no-textconv|' +
+    'full-history|simplify-merges|simplify-by-decoration|ancestry-path|topo-order|date-order|author-date-order|left-right|left-only|' +
+    'right-only|cherry|cherry-pick|cherry-mark|boundary|relative-date|parents|children|source|word-diff|word-diff-regex|color-words|' +
+    'unified|ignore-all-space|ignore-space-change|ignore-space-at-eol|ignore-blank-lines|function-context|find-renames|find-copies|' +
+    'find-copies-harder|no-renames|raw|summary|compact-summary|dirstat|full-index|no-walk|walk-reflogs|encoding|notes|no-notes|' +
+    'show-notes|log-size|pickaxe-all|pickaxe-regex|minimal|patience|histogram|diff-algorithm|src-prefix|dst-prefix|no-prefix|relative|' +
+    'text|exit-code|stat-width|stat-count|mailmap|use-mailmap|no-mailmap|single-worktree|reflog|exclude|glob|not',
+);
+/** Select-String's read-only parameters (PowerShell lets a parameter be cut short, and -Name:value is one word). */
+const SLS_PARAMS = [
+  'pattern', 'path', 'literalpath', 'simplematch', 'casesensitive', 'context', 'notmatch', 'allmatches', 'list', 'quiet', 'raw',
+  'encoding', 'include', 'exclude', 'noemphasis', 'culture', 'inputobject', 'erroraction', 'warningaction', 'verbose', 'debug',
+];
+const slsParam = (w) => {
+  const name = w.slice(1).split(':')[0].toLowerCase();
+  return name.length > 0 && SLS_PARAMS.some((p) => p.startsWith(name));
+};
+/** Per search program: is this flag word on the allow-list (a short cluster by its letters, a long flag by its name)? */
+const SEARCH_FLAG = {
+  grep: (w) => (w.startsWith('--') ? GREP_LONG.test(w) : /^-[A-Za-z0-9]/.test(w)),
+  rg: (w) => (w.startsWith('--') ? RG_LONG.test(w) : /^-[A-Za-z0-9]/.test(w)),
+  // git grep -O (--open-files-in-pager) runs a program: a short cluster that holds O keeps the words.
+  'git grep': (w) => (w.startsWith('--') ? GIT_GREP_LONG.test(w) : /^-[A-Za-z0-9]/.test(w) && !/O/.test(w)),
+  // git log -O<file> only reads, but the cluster rule stays as git grep's: one rule for both git searches.
+  'git log': (w) => (w.startsWith('--') ? GIT_LOG_LONG.test(w) : /^-[A-Za-z0-9]/.test(w) && !/O/.test(w)),
+  // findstr's options are /X words and none writes; a "-x" word is its search text.
+  findstr: () => true,
+  'select-string': slsParam,
+};
+const SEARCH_PROGRAM = new Map([
+  ['grep', 'grep'],
+  ['egrep', 'grep'],
+  ['fgrep', 'grep'],
+  ['rg', 'rg'],
+  ['findstr', 'findstr'],
+  ['select-string', 'select-string'],
+  ['sls', 'select-string'],
+]);
+/** git's global options a skippable search may carry (-C <dir> takes the next word); -c, --exec-path, --git-dir and the rest keep it. */
+const GIT_GLOBAL_OK = /^(?:-C|--no-pager|-P|--no-optional-locks|--literal-pathspecs|--glob-pathspecs|--noglob-pathspecs|--icase-pathspecs|--no-replace-objects)$/;
+
+/** Is there a redirect other than 2>&1 or one to the null device? Fail closed: any other > form (>&f, &>, >|, 2>f) is one. */
+function wordsRedirect(words) {
   const t = words.map(unquotedPart).join(' ');
-  if (/(?:^|\s)(?:--pre|--output|--open-files-in-pager|--ext-diff|--textconv)(?:=|\s|$)|(?:^|\s)-[A-Za-z]*O/.test(t)) return true;
-  // Fix round 2 (sec M1): one fail-closed rule. Only 2>&1 and a redirect to the null device are no write; any other
-  // redirect form (>&file, &>, >|, 2>file, a > left over) keeps the words.
   return />/.test(t.replace(/(?:^|\s)\d?>>?\s*(?:\/dev\/null|nul|\$null)(?=\s|$)|(?:^|\s)2>&1(?=\s|$)/gi, ' '));
+}
+
+/**
+ * AUD-B3-6F: may this simple command be skipped as a search that writes nothing? Only a search program run directly
+ * (no NAME= prefix: an env value can name a program, as GIT_EXTERNAL_DIFF or GIT_PAGER), git with allowed global
+ * options only, every flag before `--` on the program's allow-list, and no redirect but 2>&1 or the null device.
+ * Anything it cannot read this way is not skipped (it is checked).
+ */
+function searchOnly(words) {
+  const first = baseName(words[0]);
+  let program = SEARCH_PROGRAM.get(first);
+  let from = 1;
+  if (first === 'git') {
+    let j = 1;
+    while (j < words.length && words[j].replace(/["'\\]/g, '').startsWith('-')) {
+      if (!GIT_GLOBAL_OK.test(words[j])) return false;
+      j += words[j] === '-C' ? 2 : 1;
+    }
+    const sub = (words[j] ?? '').toLowerCase();
+    program = sub === 'grep' || sub === 'log' ? `git ${sub}` : undefined;
+    from = j + 1;
+  }
+  if (!program || wordsRedirect(words)) return false;
+  const flagOk = SEARCH_FLAG[program];
+  for (let j = from; j < words.length; j++) {
+    // The word as the shell passes it: "--pre" and \-\-pre are the flag too.
+    const w = words[j].replace(/["'\\]/g, '');
+    if (w === '--') break;
+    // A word that starts with a variable ("$OPT") can be any flag once expanded: it is not read, so not skipped.
+    if (/^\$/.test(w)) return false;
+    if (w.startsWith('-') && w !== '-' && !flagOk(w)) return false;
+  }
+  return true;
 }
 
 function textArgsOf(words) {
@@ -2030,18 +2135,15 @@ function textArgsOf(words) {
   while (k < words.length && /^[A-Za-z_]\w*=/.test(words[k])) k++;
   const cmd = baseName(words[k]);
   let sub = null;
-  let gitConfig = false;
   if (cmd === 'git') {
     let j = k + 1;
-    while (j < words.length && words[j].startsWith('-')) {
-      if (/^(?:-c|--config-env)(?:=|$)/.test(words[j])) gitConfig = true;
-      j += /^-[Cc]$/.test(words[j]) ? 2 : 1;
-    }
+    while (j < words.length && words[j].startsWith('-')) j += /^-[Cc]$/.test(words[j]) ? 2 : 1;
     sub = (words[j] ?? '').toLowerCase();
   }
-  const search = SEARCH_WORDS.has(cmd) || (cmd === 'git' && (sub === 'grep' || sub === 'log'));
-  // Fix round 2 (sec M1): a search is skipped only without an env prefix (NAME=) or git -c, which can run a program.
-  if (search) return k > 0 || gitConfig || wordsWrite(words) ? words : null;
+  // AUD-B3-6F (sec M1): a search is skipped only when searchOnly reads all of it as read-only; an env prefix (NAME=)
+  // is never skipped (k > 0), since its value can name a program the search runs.
+  const search = SEARCH_PROGRAM.has(cmd) || (cmd === 'git' && (sub === 'grep' || sub === 'log'));
+  if (search) return k === 0 && searchOnly(words) ? null : words;
   const names = words.map(baseName);
   const cli = new RegExp(`^(?:${CLI_PATTERN}|queue)$`);
   const gitMessage = cmd === 'git' && /^(?:commit|tag|merge|stash)$/.test(sub);
@@ -2053,10 +2155,13 @@ function textArgsOf(words) {
         ? CLI_TEXT_FLAG
         : null;
   if (!flag) return words;
-  // Fix round 2 (sec M2): a value is hidden only when it is one plain word or one quoted span with no backslash and no
-  // quote inside; anything else stays and is checked.
-  const safe = (v) =>
-    v !== undefined && /^(?:"[^"\\']*"|'[^'"\\]*'|[^"'\\]*)$/.test(v) && !/[<>]/.test(unquotedPart(v)) && !v.replace(/["']/g, '').startsWith('-');
+  // Fix round 2 (sec M2), AUD-B3-6F (tests L3): a value is hidden only when every shell reads it as the same one word:
+  // a plain word, a "…" span or a '…' span. An apostrophe inside "…" and a backslash (a Windows path) are fine; what
+  // is not hidden is a \" (bash reads it as a quote inside, PowerShell and cmd.exe as the end of the span), a quote of
+  // the other kind inside '…', a backslash before anything but a letter, digit, _ . or - in a plain word, a < or >
+  // outside quotes, and a value that starts with "-" (it may be a flag). Anything else stays and is checked.
+  const SAFE_VALUE = /^(?:"(?:[^"\\]|\\\\|\\(?!["\\]))*"|'[^'"]*'|(?:[^"'\\]|\\[\w.-])*)$/;
+  const safe = (v) => v !== undefined && SAFE_VALUE.test(v) && !/[<>]/.test(unquotedPart(v)) && !v.replace(/["']/g, '').startsWith('-');
   const out = [];
   for (let j = 0; j < words.length; j++) {
     const x = words[j];

@@ -2880,6 +2880,80 @@ body.with-option-line .toaster {
   display: none;
 }
 
+/* UX-1: the focus line and the strip share one status line: the focus on the left (it gives way, the steps that do not
+   fit go into "+N more"), Next up on the right. Shown only on Flat, Project lanes and Dependencies (board/views.js
+   drawStatusLine). The two keep their own surface and padding; the line owns the one border under them. */
+.status-line {
+  flex: none;
+  display: flex;
+  align-items: stretch;
+  min-width: 0;
+  background: var(--color-surface-container-lowest);
+  border-bottom: 1px solid var(--color-outline-variant);
+}
+
+.status-line[hidden] {
+  display: none;
+}
+
+.status-line > .focusLine {
+  flex: 0 1 auto;
+  min-width: 0;
+  min-height: 0;
+  justify-content: center;
+  border-bottom: none;
+}
+
+.status-line > .stripe {
+  flex: 1 1 auto;
+  min-width: 0;
+  justify-content: center;
+  border-bottom: none;
+}
+
+/* With no focus set the focus part is only the small "Set focus" pill. */
+.focus-pill {
+  border-radius: var(--radius-lg);
+  white-space: nowrap;
+}
+
+body.room-plans .status-line {
+  display: none;
+}
+
+/* The command palette's button in row 1: the shortcut as a small key cap after the words. */
+.palette-open {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--distance-xs);
+  white-space: nowrap;
+}
+
+.palette-open kbd {
+  font: inherit;
+  font-size: var(--text-xs);
+  padding: 0 var(--distance-xs);
+  border: 1px solid var(--color-outline-variant);
+  border-radius: var(--radius);
+  color: var(--color-on-surface-variant);
+}
+
+.top-row2[hidden] {
+  display: none;
+}
+
+/* On a phone the status line may wrap (focus above Next up), and the palette button drops its key cap. */
+@media (max-width: 720px) {
+  .status-line {
+    flex-wrap: wrap;
+  }
+
+  .palette-open kbd {
+    display: none;
+  }
+}
+
 /* One row of fixed height (B27): "Next up" on the left and, while a card is chosen, the chain line on the right of the
    same row. Opening a card used to add a second row and push the whole board 38 px down. The "Next up" chips give
    way (they shrink and clip); the chain line keeps its text. */
@@ -3324,8 +3398,7 @@ body.with-option-line .toaster {
   .graphs {
     grid-template-columns: 1fr;
   }
-  .stripe,
-  .next-step {
+  .stripe {
     padding-left: var(--distance-md);
     padding-right: var(--distance-md);
   }
@@ -5657,58 +5730,6 @@ body.with-option-line .board {
     min-width: 0;
     width: auto;
   }
-}
-
-/* ---- The "Next step" bar (GitHub #3, board/decide.js drawNextStep) ----
-   One row right under the top bar on every tab but Decisions. The primary container pair the update banner uses, so it
-   reads in light and dark mode at AA contrast (the theme's container/on-container pair); the button keeps its own
-   outline colors (on-surface on the lowest surface). Long titles are cut with an ellipsis, the full words stay in the
-   text for a screen reader. */
-.next-step {
-  flex: none;
-  display: flex;
-  align-items: center;
-  gap: var(--distance-md);
-  padding: var(--distance-xs) var(--distance-lg);
-  background: var(--color-primary-container);
-  color: var(--color-on-primary-container);
-  border-bottom: 1px solid var(--color-outline-variant);
-  font-size: var(--text-sm);
-}
-
-.next-step[hidden] {
-  display: none;
-}
-
-/* Only the title shrinks (with an ellipsis); "Recommended: X" keeps its words. The line's title has the full text. */
-.next-step-line {
-  flex: 1 1 auto;
-  display: flex;
-  align-items: baseline;
-  gap: var(--distance-xs);
-  min-width: 0;
-  margin: 0;
-  white-space: nowrap;
-}
-
-.next-step-text {
-  flex: 0 1 auto;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  font-weight: 600;
-}
-
-.next-step-note {
-  flex: none;
-}
-
-.next-step-note::before {
-  content: '· ';
-}
-
-.next-step-button {
-  flex: none;
 }
 
 /* ---- The update banner (a newer ravenseat version, or setup not run after an update; lib/queueUpdate.js) ---- */

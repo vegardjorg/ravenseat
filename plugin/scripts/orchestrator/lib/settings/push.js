@@ -48,18 +48,54 @@ function workflowListChanges(v, ref) {
 /** wiring.stop as one of its three row values: the words "stop" and "off" (lib/wiringItems.js reads both) are true and false. */
 const wiringStopValue = (v) => (v === 'stop' ? true : v === 'off' ? false : v);
 
+// ---- push.mode: the weaken warning (PPM-1) ----
+
+/** push.mode from safest to loosest (rankWeakens): threshold and per-merge both weaken owner, per-merge also threshold. */
+const PUSH_MODE_RANK = Object.freeze(['owner', 'threshold', 'per-merge']);
+
+/** The row's own "What changes" text (static; the warning for one config is pushModeChanges). */
+const MODE_CHANGES =
+  'threshold: the orchestrator pushes by itself when the batch is ready. per-merge: every merge is pushed at once in ' +
+  'the background, without a local full gate. Never when blocked. Doctor will report it.';
+
+/** The extra line when the production branch is the base branch. */
+const PRODUCTION_LINE = 'Your production branch is the base branch: every merge then goes straight to production.';
+
+/**
+ * The "What changes" text of the push.mode warning for this configuration: the row's text, plus PRODUCTION_LINE when
+ * productionBranch is set and equals baseBranch (default main). Pure. Display only: whether it warns is the row's
+ * weakens (rankWeakens over PUSH_MODE_RANK), unchanged by this text.
+ * @param {{ productionBranch?: string|null, baseBranch?: string }} [config]
+ */
+function pushModeChanges(config = {}) {
+  const prod = typeof config?.productionBranch === 'string' ? config.productionBranch.trim() : '';
+  const base = typeof config?.baseBranch === 'string' && config.baseBranch.trim() ? config.baseBranch.trim() : 'main';
+  return prod && prod === base ? `${MODE_CHANGES} ${PRODUCTION_LINE}` : MODE_CHANGES;
+}
+
+/**
+ * The warning text "What changes" for a row in this configuration: push.mode gets pushModeChanges, every other row its
+ * own text. For lib/settingsView.js and the board's 422 answer (WIRE lines in PPM-1's report).
+ */
+function changesFor(r, config) {
+  return r?.key === 'push.mode' ? pushModeChanges(config) : r?.changes ?? null;
+}
+
 /** The rows of this area, in the order they are shown. */
 const ROWS = Object.freeze([
   // ---- 8. Merge and push ----
+  // PPM-1: per-merge (opt-in) pushes the base after each merge from a background step (lib/autoPush.js); remote CI runs
+  // the full suite. It ranks above threshold: the same confirmation, and pushModeChanges adds the production line.
   row('push.mode', 'push', 'choice', 'Who pushes',
-    'owner: only on your word. threshold: the orchestrator may push when the batch is ready.', {
+    'owner: only on your word. threshold: the orchestrator may push when the batch is ready. per-merge: the base is ' +
+    'pushed in the background after each merge (never when blocked); remote CI runs the full suite.', {
       ...BASIC,
-      choices: ['owner', 'threshold'],
-      choiceLabels: { owner: 'Only when I say push', threshold: 'Automatically when a batch is ready' },
-      weakens: rankWeakens(['owner', 'threshold']),
+      choices: ['owner', 'threshold', 'per-merge'],
+      choiceLabels: { owner: 'Only when I say push', threshold: 'Automatically when a batch is ready', 'per-merge': 'Automatically after each merge' },
+      weakens: rankWeakens(PUSH_MODE_RANK),
       protects: 'Pushes, and the CI runs and deploys they start, that you did not ask for.',
       whyNot: 'Every push of the base branch runs the whole CI and may deploy; the orchestrator then decides when.',
-      changes: 'The orchestrator pushes by itself when the batch is ready (never when blocked). Doctor will report it.',
+      changes: MODE_CHANGES,
     }),
   row('push.minTasks', 'push', 'integer', 'Batch ready at (tasks)',
     'The batch is ready at this many merged tasks. A push below it asks first. 0 = no lower limit.'),
@@ -350,4 +386,4 @@ const ROWS = Object.freeze([
     }),
 ]);
 
-module.exports = { ROWS };
+module.exports = { ROWS, PUSH_MODE_RANK, PRODUCTION_LINE, pushModeChanges, changesFor };

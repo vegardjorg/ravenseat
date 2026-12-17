@@ -65,6 +65,23 @@ function bulkMissing(m) {
   return null;
 }
 
+/**
+ * UX-1: the preview starts by itself this long after the last change in a field, so the main button is not locked
+ * behind "Show the changes" (which stays, for an at-once preview, as does Enter in a text field).
+ */
+const BULK_PREVIEW_DEBOUNCE_MS = 300;
+
+/** Starts the preview BULK_PREVIEW_DEBOUNCE_MS after the last call for the same dialog (each call restarts the wait). */
+function previewSoon(m) {
+  clearTimeout(m.timer);
+  m.timer = setTimeout(() => {
+    m.timer = null;
+    // Only while the dialog is still this one, and only when the fields are complete: an unfinished field shows its
+    // hint when the owner asks ("Show the changes" or Enter), not while typing.
+    if (t.bulk === m && !bulkMissing(m)) previewBulk();
+  }, BULK_PREVIEW_DEBOUNCE_MS);
+}
+
 /** The fields for the action (null when it has none). If a field changes, the preview must be worked out again. */
 function bulkField(type) {
   const set = (field, val) => {
@@ -72,7 +89,10 @@ function bulkField(type) {
     t.bulk.val[field] = val;
     t.bulk.preview = null;
     t.bulk.error = null;
+    // A preview that is on its way now answers for the old values: previewBulk throws it away and starts again.
+    t.bulk.rev = (t.bulk.rev ?? 0) + 1;
     drawPreview();
+    previewSoon(t.bulk);
   };
   const enter = (e) => {
     if (e.key === 'Enter') {
@@ -316,7 +336,8 @@ function buildDialog(info, field, count) {
         class: 'button button-muted',
         text: 'Show the changes',
         title:
-          'Works out what changes, without saving anything (Enter in a text field does the same).',
+          'Works out what changes now, without saving anything (Enter in a text field does the same). It also comes by ' +
+          'itself a moment after you change a field.',
         onclick: previewBulk,
       })
     : null;
@@ -339,6 +360,7 @@ function buildDialog(info, field, count) {
 }
 
 function closeBulk() {
+  clearTimeout(t.bulk?.timer);
   const from = t.bulk?.from;
   t.bulk = null;
   bulkBackground.hidden = true;
@@ -362,7 +384,17 @@ bulkBackground.addEventListener('click', (e) => {
 /** The preview: what changes, the guard rules and the warnings. Writes nothing. */
 async function previewBulk() {
   const m = t.bulk;
-  if (!m || m.loading) return;
+  if (!m) return;
+  // An asked-for preview replaces a waiting one (UX-1 debounce), so one change never fetches twice.
+  clearTimeout(m.timer);
+  m.timer = null;
+  if (m.loading) {
+    // One is on its way: it starts again when it answers, with the values as they are then.
+    m.again = true;
+    return;
+  }
+  const rev = m.rev ?? 0;
+  m.again = false;
   const missing = m.type === 'undo' ? null : bulkMissing(m);
   if (missing) {
     m.preview = null;
@@ -390,6 +422,12 @@ async function previewBulk() {
     m.error = e.message;
   }
   m.loading = false;
+  // A field changed while the preview was on its way: its answer is for the old values, so work it out again.
+  if (m.again || (m.rev ?? 0) !== rev) {
+    m.preview = null;
+    m.error = null;
+    return previewBulk();
+  }
   drawPreview();
 }
 

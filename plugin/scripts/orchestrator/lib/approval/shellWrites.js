@@ -310,6 +310,9 @@ function tempWord(word, { tmp, line, env = process.env }) {
   if (new RegExp(`(?:^|[^\\w])${name}\\s*=`, 'i').test(text)) return null;
   const bare = text.replace(new RegExp(`\\$(?:\\{${name}\\}|env:${name}|${name})(?!\\w)`, 'gi'), '');
   if (new RegExp(`(?:^|[^\\w.$])${name}(?![\\w.])`).test(bare)) return null;
+  // AUD-B3-6F: PowerShell's env: names ignore case (Set-Item env:tmp, Remove-Item Env:Tmp), and .NET sets one by a
+  // string ([Environment]::SetEnvironmentVariable('tmp', …)).
+  if (new RegExp(`env:${name}(?!\\w)`, 'i').test(bare) || /SetEnvironmentVariable/i.test(bare)) return null;
   return { text: `${tmp}${rest}`, unread: false };
 }
 

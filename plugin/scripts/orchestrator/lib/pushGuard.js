@@ -2364,6 +2364,8 @@ module.exports = {
   npxDir,
   // The pattern match of push.allowBranches, for cli/ghWrite.mjs (`ravenseat pr` checks its batch branch the same way).
   allowedBranch,
+  // PPM-1: the push argv parser, so lib/autoPush.js verifyPushArgs judges the background push with these same rules.
+  pushTemplate,
   pushVerdictReason,
   AGENT_PUSH_REASON,
   AGENT_QUEUE_COMMANDS,
