@@ -81,10 +81,101 @@ describe('windowStart (COST-BIGFILE-1)', () => {
     expect(rows.length).toBe(50);
   });
 
+  it('a last row without a trailing newline is read and can mark the window start', () => {
+    const f = path.join(dir, 'nonl.jsonl');
+    const rows = [0, 1, 2].map((i) => JSON.stringify({ i, timestamp: new Date(T0 + i * 1000).toISOString(), pad: 'z'.repeat(200) }));
+    fs.writeFileSync(f, rows.join('\n'));
+    const w = TW.windowStart(f, T0 + 5000, { stepBytes: 100, probeBytes: 16, probeMax: 4096 });
+    expect(w.complete).toBe(true);
+    expect(rowsFrom(f, w.start).map((r: { i: number }) => r.i)).toEqual([2]);
+  });
+
   it('a missing file throws, so the caller counts it as unreadable', () => {
     expect(() => TW.windowStart(path.join(dir, 'gone.jsonl'), T0, small)).toThrow();
   });
 
+  it('readPart: within the limit read whole; over it from the window; no budget left or a read error gives null', () => {
+    const f = transcript('part.jsonl', 1000);
+    const size = fs.statSync(f).size;
+    expect(TW.readPart({ file: f, size }, T0, 0, { maxFile: size })).toEqual({ start: 0, bytes: size, partial: false });
+    const maxFile = 2000;
+    const p = TW.readPart({ file: f, size }, T0 + 990 * 1000, 10_000, { maxFile });
+    expect(p.partial).toBe(true);
+    expect(p.bytes).toBeGreaterThan(0);
+    expect(p.bytes).toBeLessThanOrEqual(maxFile);
+    expect(p.start + p.bytes).toBe(size);
+    expect(TW.readPart({ file: f, size }, T0, 0, { maxFile })).toBeNull();
+    expect(TW.readPart({ file: f, size }, T0, -5, { maxFile })).toBeNull();
+    expect(TW.readPart({ file: path.join(dir, 'gone.jsonl'), size: 5000 }, T0, 10_000, { maxFile })).toBeNull();
+    const cap = TW.readPart({ file: f, size }, T0, 700, { maxFile });
+    expect(cap.bytes).toBeLessThanOrEqual(700);
+  });
+});
+
+describe('readEach and the cost glue (COST-BIGFILE-1)', () => {
+  const lineCount = (f: { file: string }, start: number) => [...TR.readLines(f.file, { strict: true, start })].filter(Boolean).length;
+
+  it('reads a small file whole and a large one in part, counts both, and lists only the large one as partial', () => {
+    const small1 = transcript('ge-small.jsonl', 10);
+    const big = transcript('ge-big.jsonl', 1000);
+    const files = [small1, big].map((file) => ({ file, size: fs.statSync(file).size, main: true }));
+    const maxFile = files[0].size + 1;
+    const scan = { files: 0, bytes: 0, skipped: 0 };
+    const partial: { file: string; bytes: number; size: number }[] = [];
+    const out = [...TW.readEach(files, { from: T0 + 995 * 1000, maxFile, budget: 1e9, scan, partial, analyze: lineCount })];
+    expect(out.map((x: { out: number }) => x.out)[0]).toBe(10);
+    expect(out[1].out).toBeGreaterThanOrEqual(5);
+    expect(out[1].out).toBeLessThan(1000);
+    expect(scan.files).toBe(2);
+    expect(scan.skipped).toBe(0);
+    expect(partial).toEqual([{ file: big, bytes: scan.bytes - files[0].size, size: files[1].size }]);
+    // The "Skipped for size" list leaves out the file read in part; one never read stays in it.
+    const never = { file: path.join(dir, 'never.jsonl'), size: 10 ** 9, main: true };
+    expect(TW.unreadOversized([...files, never], partial).map((x: { file: string }) => x.file)).toEqual([small1, never.file]);
+    const lines = TW.partialReadLines(partial, maxFile);
+    expect(lines[0]).toMatch(/^Read in part .*: 1 transcript\(s\)$/);
+    expect(lines[1]).toMatch(/ge-big\.jsonl: \d+\.\d MiB of \d+\.\d MiB read/);
+    expect(TW.partialReadLines([], maxFile)).toEqual([]);
+  });
+
+  it('the budget is shared (used) and a file past it, or one that throws in analyze, is skipped', () => {
+    const a1 = transcript('ge-a.jsonl', 10);
+    const a2 = transcript('ge-b.jsonl', 10);
+    const files = [a1, a2].map((file) => ({ file, size: fs.statSync(file).size }));
+    const scan = { files: 0, bytes: 0, skipped: 0 };
+    const other = { bytes: 0 };
+    // Room for one file only once the other scan's bytes count.
+    other.bytes = 1;
+    const budget = files[0].size + 1;
+    const out = [...TW.readEach(files, { from: T0, maxFile: 1e9, budget, scan, used: () => scan.bytes + other.bytes, analyze: lineCount })];
+    expect(out).toHaveLength(1);
+    expect(scan).toEqual({ files: 1, bytes: files[0].size, skipped: 1 });
+    const s2 = { files: 0, bytes: 0, skipped: 0 };
+    const bad = () => {
+      throw new Error('partial read');
+    };
+    expect([...TW.readEach(files, { from: T0, maxFile: 1e9, budget: 1e9, scan: s2, analyze: bad })]).toEqual([]);
+    expect(s2).toEqual({ files: 0, bytes: 0, skipped: 2 });
+  });
+
+  it('wasteFiles gives a large main transcript the size and start of its part; others and an uncut one stay as they are', () => {
+    const big = transcript('w-big.jsonl', 1000);
+    const size = fs.statSync(big).size;
+    const sub = { file: big, size, main: false };
+    const main = { file: big, size, main: true, session: 's1' };
+    const gone = { file: path.join(dir, 'w-gone.jsonl'), size, main: true };
+    const small2 = { file: big, size: 10, main: true };
+    const [a, b, c, d] = TW.wasteFiles([sub, main, gone, small2], T0 + 990 * 1000, { maxFile: 4000, budget: 1e9 });
+    expect(a).toBe(sub);
+    expect(b.session).toBe('s1');
+    expect(b.size).toBeLessThanOrEqual(4000);
+    expect(b.start + b.size).toBe(size);
+    expect(c).toBe(gone);
+    expect(d).toBe(small2);
+  });
+});
+
+describe('rowTime', () => {
   it('rowTime reads the timestamp of a row and gives null for anything else', () => {
     expect(TW.rowTime(JSON.stringify({ timestamp: '2026-12-01T00:00:00Z' }))).toBe(T0);
     expect(TW.rowTime('{"type":"summary"}')).toBeNull();

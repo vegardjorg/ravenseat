@@ -375,7 +375,7 @@ export function cmdCost() {
     for (const l of CM.turnCheckLines(turns)) console.log(cut(l, WIDTH));
     for (const l of CM.effectLines(measures)) console.log(cut(l, WIDTH));
     for (const l of TT.turnsToolsLines(turnsTools, label)) console.log(cut(l, WIDTH));
-    for (const l of partialReadLines(turnsTools.partial)) console.log(l);
+    for (const l of TW.partialReadLines(turnsTools.partial, TURN_MAX_FILE)) console.log(l);
     for (const l of CM.skippedForSizeLines(turnsTools.oversized, TURN_MAX_FILE)) console.log(l);
     for (const l of ES.flowLines(flow, label)) console.log(cut(l, WIDTH));
     for (const l of SX.efficiencyLines(efficiency, label)) console.log(cut(l, WIDTH));
@@ -483,32 +483,8 @@ const TURN_READ_BUDGET = 256 * 1024 ** 2;
  */
 const TURN_MAX_FILE = 300 * 1024 * 1024;
 
-/**
- * COST-BIGFILE-1: what to read of transcript `f` for the window from `from` (epoch ms) with `left` budget bytes left:
- * `{ start, bytes, partial }`, or null to skip it. A file up to TURN_MAX_FILE is read whole (start 0, its size); a larger
- * one from where the window starts (lib/transcriptWindow.js windowStart, capped by TURN_MAX_FILE and `left`). A read
- * error, or nothing left to read, gives null (the caller counts it as skipped).
- */
-function readPart(f, from, left) {
-  if (f.size <= TURN_MAX_FILE) return { start: 0, bytes: f.size, partial: false };
-  if (!(left > 0)) return null;
-  try {
-    const w = require('./lib/transcriptWindow.js').windowStart(f.file, from, { size: f.size, maxBytes: Math.min(left, TURN_MAX_FILE) });
-    return w.bytes > 0 ? { start: w.start, bytes: w.bytes, partial: true } : null;
-  } catch {
-    return null; // error-ignored: an unreadable transcript is counted as skipped by the caller
-  }
-}
-
-/** One line per transcript read in part (COST-BIGFILE-1): its name and the bytes read; none when no file was cut. */
-function partialReadLines(list) {
-  if (!list?.length) return [];
-  const mib = (n) => `${(n / 1024 ** 2).toFixed(1)} MiB`;
-  return [
-    `Read in part (over ${Math.round(TURN_MAX_FILE / 1024 ** 2)} MiB, from the window start on): ${list.length} transcript(s)`,
-    ...list.map((x) => `  ${path.basename(x.file)}: ${mib(x.bytes)} of ${mib(x.size)} read`),
-  ];
-}
+/** COST-BIGFILE-1: the window reads of a large transcript (readEach, wasteFiles, ...; unit tested in transcriptWindow.test.ts). */
+const TW = require('./lib/transcriptWindow.js');
 
 /** The context threshold (cost.contextThresholdK, a positive number; anything else = the default). */
 function contextThresholdK() {
@@ -569,24 +545,10 @@ function turnsAndToolsFor({ rows, from, to }) {
   const partial = [];
   // One transcript at a time (a generator), so only one is held in memory while the report adds it up.
   function* transcripts() {
-    for (const f of files) {
-      // COST-BIGFILE-1: a file over TURN_MAX_FILE is read from the window start on (readPart), not skipped.
-      const part = readPart(f, from, TURN_READ_BUDGET - scan.bytes);
-      if (!part || scan.bytes + part.bytes > TURN_READ_BUDGET) {
-        scan.skipped++;
-        continue;
-      }
-      let detail;
-      try {
-        // OPT-11: strict, so a read error part way is skipped as unreadable, never counted as the whole transcript.
-        detail = TK.analyzeTranscript(TR.readLines(f.file, { strict: true, start: part.start }), { detail: true }).detail;
-      } catch {
-        scan.skipped++;
-        continue; // error-ignored: an unreadable transcript is counted as skipped
-      }
-      scan.files++;
-      scan.bytes += part.bytes;
-      if (part.partial) partial.push({ file: f.file, bytes: part.bytes, size: f.size });
+    // COST-BIGFILE-1: a file over TURN_MAX_FILE is read from the window start on (TW.readEach), not skipped.
+    // OPT-11: strict, so a read error part way is skipped as unreadable, never counted as the whole transcript.
+    const analyze = (f, start) => TK.analyzeTranscript(TR.readLines(f.file, { strict: true, start }), { detail: true }).detail;
+    for (const { f, out: detail } of TW.readEach(files, { from, maxFile: TURN_MAX_FILE, budget: TURN_READ_BUDGET, scan, partial, analyze })) {
       const group = f.main
         ? orchestrators.has(f.session) ? 'orchestrator' : 'main session'
         : (bare(typeOf.get(f.agent) ?? metaType(f)) ?? 'unknown');
@@ -606,8 +568,7 @@ function turnsAndToolsFor({ rows, from, to }) {
   });
   // COST-BIGFILE-1: a transcript over TURN_MAX_FILE read in part is named with its bytes (`partial`); one that could not
   // be read at all (no budget left, a read error) is still named as skipped for size, never dropped silently.
-  const read = new Set(partial.map((x) => x.file));
-  return { ...result, partial, oversized: CM.skippedForSize(files.filter((f) => !read.has(f.file)), TURN_MAX_FILE) };
+  return { ...result, partial, oversized: CM.skippedForSize(TW.unreadOversized(files, partial), TURN_MAX_FILE) };
 }
 
 /**
@@ -622,11 +583,7 @@ function wasteFor({ rows, from, to }) {
     to,
     // COST-BIGFILE-1: a main transcript over TURN_MAX_FILE counts with the part it reads (from the window start on), so
     // the size and budget checks in CM see the bytes read; one that cannot be cut keeps its size and stays skipped.
-    files: windowTranscripts(from).map((f) => {
-      if (!f.main || f.size <= TURN_MAX_FILE) return f;
-      const part = readPart(f, from, TURN_READ_BUDGET);
-      return part ? { ...f, size: part.bytes, start: part.start } : f;
-    }),
+    files: TW.wasteFiles(windowTranscripts(from), from, { maxFile: TURN_MAX_FILE, budget: TURN_READ_BUDGET }),
     readLines: (f) => TR.readLines(f.file, { strict: true, start: f.start ?? 0 }),
     maxFile: TURN_MAX_FILE,
     budget: TURN_READ_BUDGET,
@@ -712,33 +669,21 @@ function cmdCostPolls() {
   const parts = [];
   // Subagents first, so the read budget goes to agent polling; one transcript at a time.
   for (const main of [false, true]) {
-    const s = main ? mainScan : scan;
-    for (const f of files) {
-      if (Boolean(f.main) !== main) continue;
-      // COST-BIGFILE-1: a file over TURN_MAX_FILE is read from the window start on (readPart), not skipped.
-      const part = readPart(f, from, TURN_READ_BUDGET - scan.bytes - mainScan.bytes);
-      if (!part || scan.bytes + mainScan.bytes + part.bytes > TURN_READ_BUDGET) {
-        s.skipped++;
-        continue;
-      }
-      try {
-        parts.push(
-          PG.analyzePolls(TR.readLines(f.file, { strict: true, start: part.start }), {
-            session: f.session,
-            agent: f.agent ?? null,
-            main,
-            since: from,
-            type: main ? 'orchestrator' : (bare(typeOf.get(f.agent) ?? metaType(f)) ?? 'unknown'),
-            track: main ? null : (trackOf.get(f.agent) ?? null),
-          }),
-        );
-      } catch {
-        s.skipped++;
-        continue; // error-ignored: an unreadable transcript is counted as skipped
-      }
-      s.files++;
-      s.bytes += part.bytes;
-    }
+    // COST-BIGFILE-1: a file over TURN_MAX_FILE is read from the window start on (TW.readEach), not skipped; both scans
+    // share one budget (used).
+    const analyze = (f, start) =>
+      PG.analyzePolls(TR.readLines(f.file, { strict: true, start }), {
+        session: f.session,
+        agent: f.agent ?? null,
+        main,
+        since: from,
+        type: main ? 'orchestrator' : (bare(typeOf.get(f.agent) ?? metaType(f)) ?? 'unknown'),
+        track: main ? null : (trackOf.get(f.agent) ?? null),
+      });
+    const mine = files.filter((f) => Boolean(f.main) === main);
+    const used = () => scan.bytes + mainScan.bytes;
+    for (const { out } of TW.readEach(mine, { from, maxFile: TURN_MAX_FILE, budget: TURN_READ_BUDGET, scan: main ? mainScan : scan, used, analyze }))
+      parts.push(out);
   }
   const rep = PG.sumPolls(parts, { scan, mainScan });
   if (a.includes('--json')) {

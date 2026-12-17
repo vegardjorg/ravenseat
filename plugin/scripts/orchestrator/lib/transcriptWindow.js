@@ -96,4 +96,84 @@ function windowStart(filePath, from, { size, maxBytes = Infinity, stepBytes = ST
   }
 }
 
-module.exports = { STEP_BYTES, rowTime, windowStart };
+/**
+ * What to read of transcript `f` ({ file, size }) for the window from `from` with `left` budget bytes left:
+ * `{ start, bytes, partial }`, or null to skip it. A file up to `maxFile` is read whole (start 0, its size); a larger one
+ * from where the window starts (windowStart, capped by `maxFile` and `left`). A read error, no budget left, or nothing to
+ * read gives null (the caller counts the file as skipped).
+ * @param {{ file: string, size: number }} f
+ * @param {number} from
+ * @param {number} left
+ * @param {{ maxFile: number, find?: typeof windowStart }} o  find: the window finder (tests)
+ */
+function readPart(f, from, left, { maxFile, find = windowStart }) {
+  if (f.size <= maxFile) return { start: 0, bytes: f.size, partial: false };
+  if (!(left > 0)) return null;
+  try {
+    const w = find(f.file, from, { size: f.size, maxBytes: Math.min(left, maxFile) });
+    return w.bytes > 0 ? { start: w.start, bytes: w.bytes, partial: true } : null;
+  } catch {
+    return null; // error-ignored: an unreadable transcript is counted as skipped by the caller
+  }
+}
+
+/**
+ * The transcripts `files` read one at a time within `budget` (a generator): each through `analyze(f, start)`, which reads
+ * from byte `start` and throws on a read error. `scan` ({ files, bytes, skipped }) counts what was read and skipped;
+ * `used()` is the budget already spent (more than one scan can share one budget, as cost --polls does); a file read in
+ * part is added to `partial` ({ file, bytes, size }). Yields `{ f, out }` per file read.
+ * @param {object[]} files
+ * @param {{ from: number, maxFile: number, budget: number, scan: object, partial?: object[], used?: () => number,
+ *   analyze: (f: object, start: number) => any, find?: typeof windowStart }} o
+ */
+function* readEach(files, { from, maxFile, budget, scan, partial = [], used = () => scan.bytes, analyze, find = windowStart }) {
+  for (const f of files ?? []) {
+    const part = readPart(f, from, budget - used(), { maxFile, find });
+    if (!part || used() + part.bytes > budget) {
+      scan.skipped++;
+      continue;
+    }
+    let out;
+    try {
+      out = analyze(f, part.start);
+    } catch {
+      scan.skipped++;
+      continue; // error-ignored: an unreadable transcript is counted as skipped
+    }
+    scan.files++;
+    scan.bytes += part.bytes;
+    if (part.partial) partial.push({ file: f.file, bytes: part.bytes, size: f.size });
+    yield { f, out };
+  }
+}
+
+/** The files over `maxFile` that were not read in part (the "skipped for size" list): `files` minus those in `partial`. */
+function unreadOversized(files, partial) {
+  const read = new Set((partial ?? []).map((x) => x.file));
+  return (files ?? []).filter((f) => !read.has(f.file));
+}
+
+/**
+ * The Waste section's files: a main transcript over `maxFile` gets the part it reads (`size` = the bytes read, `start`),
+ * so a size and budget check on `size` sees what is read; one that cannot be cut keeps its size (and stays skipped).
+ * Other files are passed as they are.
+ */
+function wasteFiles(files, from, { maxFile, budget, find = windowStart }) {
+  return (files ?? []).map((f) => {
+    if (!f.main || f.size <= maxFile) return f;
+    const part = readPart(f, from, budget, { maxFile, find });
+    return part ? { ...f, size: part.bytes, start: part.start } : f;
+  });
+}
+
+/** One line per transcript read in part: its name and the bytes read; none when no file was cut. */
+function partialReadLines(list, maxFile) {
+  if (!list?.length) return [];
+  const mib = (n) => `${(n / 1024 ** 2).toFixed(1)} MiB`;
+  return [
+    `Read in part (over ${Math.round(maxFile / 1024 ** 2)} MiB, from the window start on): ${list.length} transcript(s)`,
+    ...list.map((x) => `  ${require('node:path').basename(x.file)}: ${mib(x.bytes)} of ${mib(x.size)} read`),
+  ];
+}
+
+module.exports = { STEP_BYTES, rowTime, windowStart, readPart, readEach, unreadOversized, wasteFiles, partialReadLines };
