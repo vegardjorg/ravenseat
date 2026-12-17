@@ -433,6 +433,54 @@ describe('ravenseat tidy: listing, demo folders and the doctor text', () => {
     fs.rmSync(r.leftover, { recursive: true, force: true });
   });
 
+  it('B7-TIDY-SWEEP-SAFE: a refusal after the move aside moves the folder back; when that move fails too, the reason names the leftover', () => {
+    const p = project();
+    // The move aside works, and a link appears inside while it is aside (the check after the links are gone refuses).
+    const plantingRename = (failBack: boolean) => {
+      let calls = 0;
+      return (from: string, to: string) => {
+        calls += 1;
+        if (calls === 1) {
+          fs.renameSync(from, to);
+          link(path.join(to, 'pkg'), p.shared);
+          return;
+        }
+        if (failBack) throw Object.assign(new Error('EBUSY: resource busy or locked'), { code: 'EBUSY' });
+        fs.renameSync(from, to);
+      };
+    };
+    const find = (wt: string) => T.scan(p.opts()).worktrees.find((x: { path: string }) => x.path.toLowerCase() === wt.toLowerCase());
+    const wt = p.worktree('back-1');
+    const r = T.removeWorktreeFolder(find(wt), p.opts({ renameImpl: plantingRename(false) }));
+    expect(r.status).toBe('skipped');
+    expect(r.reason).toMatch(/has another link inside: pkg/);
+    expect(r.leftover).toBeUndefined();
+    expect(fs.readFileSync(path.join(wt, 'back-1.txt'), 'utf8')).toBe('back-1\n');
+    expect(fs.readFileSync(path.join(wt, '.git'), 'utf8')).toMatch(/^gitdir:/);
+    const wt2 = p.worktree('back-2');
+    const r2 = T.removeWorktreeFolder(find(wt2), p.opts({ renameImpl: plantingRename(true) }));
+    expect(r2.status).toBe('skipped');
+    expect(r2.reason).toMatch(/could not be moved back \(EBUSY\) and is at /);
+    expect(fs.existsSync(path.join(r2.leftover, 'back-2.txt'))).toBe(true);
+    expect(fs.existsSync(wt2)).toBe(false);
+    expect(fs.readFileSync(path.join(p.shared, 'sentinel.txt'), 'utf8')).toBe('keep me\n');
+  });
+
+  it('B7-TIDY-SWEEP-SAFE: execute prunes the record and deletes the merged branch when a delete leaves a part behind', () => {
+    const p = project();
+    const wt = p.worktree('queue-LEFT-1');
+    const halfDelete = (dir: string) => {
+      fs.rmSync(path.join(dir, '.git'), { force: true });
+      throw Object.assign(new Error('EBUSY: resource busy or locked'), { code: 'EBUSY' });
+    };
+    const r = T.execute(p.opts({ removeImpl: halfDelete }));
+    expect(r.removed).toEqual(expect.arrayContaining([{ kind: 'worktree', name: expect.stringMatching(/LEFT-1$/i) }, { kind: 'branch', name: 'queue-LEFT-1' }]));
+    expect(fs.existsSync(wt)).toBe(false);
+    expect(p.g('worktree', 'list', '--porcelain').toLowerCase()).not.toContain('left-1');
+    expect(p.branches()).not.toContain('queue-LEFT-1');
+    expect(fs.readFileSync(path.join(p.shared, 'sentinel.txt'), 'utf8')).toBe('keep me\n');
+  });
+
   it('the doctor text is null with nothing to remove, and names the command otherwise', () => {
     expect(T.doctorText({ worktrees: 0, branches: 0 })).toBeNull();
     const d = T.doctorText({ worktrees: 2, worktreeBytes: 3 * 1024 * 1024, branches: 1 });
