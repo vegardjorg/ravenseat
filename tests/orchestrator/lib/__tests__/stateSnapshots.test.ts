@@ -120,6 +120,16 @@ describe('a state file saved with a byte order mark (Notepad, PowerShell Out-Fil
     expect(SS.list(file, SS.tiersFrom({ tiers: ['1h', '5h'] })).map((x: { tasks: number }) => x.tasks)).toEqual([3]);
   });
 
+  it('parses() accepts it and keepPrevious copies it to .prev', () => {
+    const { file } = folder();
+    fs.writeFileSync(file, bom(state(2)));
+    FB.clearCache();
+    expect(SF.parses(file)).toBe(true);
+    expect(SF.keepPrevious(file)).toBe(true);
+    expect(fs.existsSync(SF.prevPath(file))).toBe(true);
+    expect(SF.parses(SF.prevPath(file))).toBe(true);
+  });
+
   it('the board read, the recovery hint and the restorePrev read all parse it', () => {
     const { file } = folder();
     fs.writeFileSync(file, bom(state(2)));
