@@ -1,0 +1,1 @@
+Changed: calmer defaults: the fix-round plateau question is off (the fix-round cap stays), a git hooks or config difference warns instead of stopping receive, merge and push-check (gitSurface warn), and a guard hook that itself fails lets the call through in a vendored install (guards.onHookFailure allow; forced pushes, branch deletes and --mirror stay denied)

@@ -68,7 +68,8 @@ describe('setup.mjs mergeSettings', () => {
   // the project's setting, on a new install and on an older one whose guard hooks have none. HOOK-FAILCLOSED-1 (c): the
   // read guard too, and an older read guard's 10 s timeout goes to 30 s.
   it.each([
-    [undefined, 'block'],
+    // SEC-EASE-3 (owner 17.12): no setting is allow, so the guards continue when they fail.
+    [undefined, 'continue'],
     ['block', 'block'],
     ['allow', 'continue'],
   ])('guards.onHookFailure %s writes onFailure "%s" on the three guards', (setting, want) => {

@@ -34,7 +34,8 @@ function hermeticEnv(set: Record<string, string>): NodeJS.ProcessEnv {
  * the hook's own folder with a `../` prefix) by its text. `config` is the project's queue.config.json. Returns a runner
  * that feeds the hook a raw stdin string.
  */
-function hookCopy(hook: string, files: Record<string, string> = {}, config: object = { baseBranch: 'main' }) {
+// SEC-EASE-3 (owner 17.12): the shipped default is allow, so the fail-closed cases pin block.
+function hookCopy(hook: string, files: Record<string, string> = {}, config: object = { baseBranch: 'main', guards: { onHookFailure: 'block' } }) {
   const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'guard-failclosed-'));
   temporary.push(folder);
   const scripts = path.join(folder, 'scripts');
@@ -165,7 +166,7 @@ describe('read guard: an internal error before the privatePaths decision is a de
     fs.mkdirSync(data);
     seedQueue(data, { projects: {} });
     const configFile = path.join(root, 'queue.config.json');
-    fs.writeFileSync(configFile, JSON.stringify({ baseBranch: 'main' }));
+    fs.writeFileSync(configFile, JSON.stringify({ baseBranch: 'main', guards: { onHookFailure: 'block' } }));
     const env = hermeticEnv({ QUEUE_FOLDER: data, QUEUE_CONFIG: configFile, QUEUE_ROOT: root, QUEUE_GIT: root, READ_GUARD_BUDGET_MS: '300' });
     const { spawn } = await import('node:child_process');
     const out = await new Promise<string>((resolve) => {

@@ -32,7 +32,9 @@ const guard = (dependencyFiles: string | undefined, ...paths: string[]) =>
 describe('the defaults that follow the mode', () => {
   it('lite warns, full stops, and a value in the file wins in both', () => {
     expect(configOf({ mode: 'lite' })).toMatchObject({ gitSurface: 'warn', dependencyFiles: 'warn' });
-    expect(configOf({})).toMatchObject({ gitSurface: 'stop', dependencyFiles: 'stop' });
+    // SEC-EASE-3 (owner 17.12): gitSurface warns by default in full mode too; dependencyFiles still stops there.
+    expect(configOf({})).toMatchObject({ gitSurface: 'warn', dependencyFiles: 'stop' });
+    expect(configOf({ gitSurface: 'stop' }).gitSurface).toBe('stop');
     expect(configOf({ mode: 'lite', gitSurface: 'stop', dependencyFiles: 'stop' })).toMatchObject({
       gitSurface: 'stop',
       dependencyFiles: 'stop',

@@ -124,7 +124,8 @@ describe('ravenseat settings (read)', () => {
     expect(one.code, one.err).toBe(0);
     expect(one.out).toContain('Git hooks and config (gitSurface)');
     expect(one.out).toContain('Now: off (set in queue.config.json). Weaker than the default.');
-    expect(one.out).toContain('Default: warn in lite, stop in full.');
+    // SEC-EASE-3 (owner 17.12): warn in both modes.
+    expect(one.out).toContain('Default: warn.');
     expect(one.out).toContain('Protects against: ');
     expect(one.out).toContain('Change it: ravenseat settings set gitSurface <stop|warn|off>');
     // SETTINGS-HIDE-1: an internal row is still shown in full by its key, and says it is not listed.
@@ -216,14 +217,15 @@ describe('ravenseat settings set: the weakening pattern', () => {
 
   // SEC-EASE-1 (owner 17.12): with approvals.ask off (the default) a weakening is written with one WARNING line.
   it('(b0) a weakening value with approvals.ask off needs no --i-understand: written, one warning line, logged', async () => {
-    const r = await ravenseat(['settings', 'set', 'gitSurface', 'warn']);
+    // SEC-EASE-3 (owner 17.12): warn is the gitSurface default now, so off is the weaker value here.
+    const r = await ravenseat(['settings', 'set', 'gitSurface', 'off']);
     expect(r.code, r.err).toBe(0);
     const warnings = (r.out + r.err).split('\n').filter((l) => l.startsWith('WARNING: this weakens a guard'));
-    expect(warnings).toEqual([expect.stringContaining('(gitSurface warn)')]);
+    expect(warnings).toEqual([expect.stringContaining('(gitSurface off)')]);
     expect(r.out + r.err).not.toContain('STOP:');
-    expect(JSON.parse(fs.readFileSync(configFile(), 'utf8')).gitSurface).toBe('warn');
+    expect(JSON.parse(fs.readFileSync(configFile(), 'utf8')).gitSurface).toBe('off');
     expect(logRows().filter((x) => x.event === 'setting-weakened')).toEqual([
-      expect.objectContaining({ key: 'gitSurface', to: 'warn', store: 'config' }),
+      expect.objectContaining({ key: 'gitSurface', to: 'off', store: 'config' }),
     ]);
   });
 
@@ -232,15 +234,15 @@ describe('ravenseat settings set: the weakening pattern', () => {
     fs.writeFileSync(configFile(), `${JSON.stringify({ ...cfg, approvals: { ask: true } }, null, 2)}\n`);
     const before = fs.readFileSync(configFile(), 'utf8');
     for (const extra of [[], ['--i-understand'], ['--by', 'owner'], ['--i-understand', '--by', 'agent']]) {
-      const r = await ravenseat(['settings', 'set', 'gitSurface', 'warn', ...extra]);
+      const r = await ravenseat(['settings', 'set', 'gitSurface', 'off', ...extra]);
       expect(r.code, extra.join(' ')).toBe(1);
       const text = r.out + r.err;
-      expect(text).toContain('STOP: this weakens a guard (gitSurface warn).');
+      expect(text).toContain('STOP: this weakens a guard (gitSurface off).');
       expect(text).toContain('Protects against: A git hook or git setting added while a track ran');
       expect(text).toContain('Why not: Hooks and settings like core.hooksPath run code');
       expect(text).toContain('What changes: A changed hook or setting no longer stops receive');
       expect(text).toContain('Saved for the project (queue.config.json, remember to commit).');
-      expect(text).toContain('settings set gitSurface warn --i-understand --by owner');
+      expect(text).toContain('settings set gitSurface off --i-understand --by owner');
     }
     expect(fs.readFileSync(configFile(), 'utf8')).toBe(before);
     expect(logRows().filter((x) => x.event === 'setting-weakened')).toEqual([]);

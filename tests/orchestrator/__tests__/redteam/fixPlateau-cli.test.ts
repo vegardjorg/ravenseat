@@ -76,7 +76,8 @@ type Task = {
 };
 
 function setup(config: Record<string, unknown> = {}, gates: string[] = [redForA()], taskExtra: Record<string, unknown> = {}) {
-  const p = project({ gates, config, tasks: [task('A', taskExtra)] });
+  // SEC-EASE-3 (owner 17.12): the shipped default is off, so these cases pin the plateau on (a test's own value wins).
+  const p = project({ gates, config: { fixPlateau: true, ...config }, tasks: [task('A', taskExtra)] });
   const queue = () => JSON.parse(fs.readFileSync(path.join(p.folder, 'queue.json'), 'utf8'));
   const A = () => p.taskOf('A') as Task;
   const scratch = p.localDelivers('A');

@@ -67,7 +67,8 @@ function project(config: Record<string, unknown>, files: Record<string, string> 
     g(['add', '--', name], worktree);
   }
   if (Object.keys(files).length) g(['commit', '-q', '-m', 'the track'], worktree);
-  fs.writeFileSync(env.QUEUE_CONFIG as string, JSON.stringify({ baseBranch: 'develop', ...config }));
+  // SEC-EASE-3 (owner 17.12): the shipped gitSurface default is warn, so these tamper cases pin stop.
+  fs.writeFileSync(env.QUEUE_CONFIG as string, JSON.stringify({ baseBranch: 'develop', gitSurface: 'stop', ...config }));
   /** gates.mjs as ravenseat receive runs it: --evidence in the track's worktree. */
   const gates = () => {
     const r = spawnSync(process.execPath, [GATES, '--quick', '--evidence', '--cwd', worktree, '--track', 'A'], {
@@ -142,7 +143,7 @@ describe('a gate command and the shared .git', () => {
     expect(q.evidence().at(-1)).toMatchObject({ ok: true });
     expect(q.evidence().at(-1)).not.toHaveProperty('tampered');
     expect(q.evidence().at(-1)).not.toHaveProperty('tamper_reason');
-    fs.writeFileSync(path.join(q.folder, 'queue.config.json'), JSON.stringify({ baseBranch: 'develop', gates: { quick: ['git config core.hooksPath elsewhere'] } }));
+    fs.writeFileSync(path.join(q.folder, 'queue.config.json'), JSON.stringify({ baseBranch: 'develop', gitSurface: 'stop', gates: { quick: ['git config core.hooksPath elsewhere'] } }));
     const moved = q.gates();
     expect(moved.code).toBe(1);
     expect(moved.out).toContain('the effective hooks folder moved');
