@@ -64,7 +64,9 @@ describe('receivePin', () => {
 
 // AUD-B6-5 (verify-B 3.5): grantByRule's write (cli/merge/receive.mjs ruleGrantEdit) checks the pin under the lock before
 // its first field, as receive's other writes do. `stop` stands in for stopOnMovedPin (which exits the process): here it
-// throws the same SUPERSEDED line when the branch tip moved since the pin.
+// throws the same SUPERSEDED line when the branch tip moved since the pin. The real wiring is the one call in grantByRule,
+// `stop: (o) => stopOnMovedPin(o0.id, pin, { task: o })`; the stub checks that it gets the locked task, as that call
+// passes it on. Running stopOnMovedPin itself needs a process (it exits), so it stays out of this unit file.
 describe('the pin under the lock of the text-edit grant (ruleGrantEdit, AUD-B6-5)', () => {
   const grant = { path: 'CLAUDE.md', reason: 'text-edit: one pointer line', lines: 1 };
   const setup = () => {
@@ -98,5 +100,27 @@ describe('the pin under the lock of the text-edit grant (ruleGrantEdit, AUD-B6-5
     expect(queue.tasks[0].remarks).toHaveLength(2);
     expect(o0.owned_files).toEqual(['lib/x.js', 'CLAUDE.md']);
     expect(R.ruleGrantEdit({ tasks: [] }, o0, { pending, stop: stopAt(B) })).toBeNull();
+  });
+});
+
+// AUD-B6-5 (verify-A 1.4): dealtWith, the time up to which a task's reports were dealt with (cli/merge/receive.mjs).
+describe('dealtWith (AUD-B6-5)', () => {
+  const load = () => import('../../../../plugin/scripts/orchestrator/cli/merge/receive.mjs');
+
+  it('is the later of report_received and the last resume, and 0 with neither', async () => {
+    const R = await load();
+    expect(R.dealtWith({})).toBe(0);
+    expect(R.dealtWith(null)).toBe(0);
+    expect(R.dealtWith({ report_received: 5000 })).toBe(5000);
+    const t = '2026-12-17T08:00:00.000Z';
+    expect(R.dealtWith({ report_received: 5000, resumed: [{ time: t }] })).toBe(Date.parse(t));
+    expect(R.dealtWith({ report_received: Date.parse(t) + 1, resumed: [{ time: t }] })).toBe(Date.parse(t) + 1);
+  });
+
+  it('leaves report_seen out, and an unreadable resume time or report_received counts as 0', async () => {
+    const R = await load();
+    expect(R.dealtWith({ report_seen: 9000 })).toBe(0);
+    expect(R.dealtWith({ report_received: 'x', resumed: [{ time: 'not a date' }, null, {}] })).toBe(0);
+    expect(R.dealtWith({ resumed: 'not a list' })).toBe(0);
   });
 });

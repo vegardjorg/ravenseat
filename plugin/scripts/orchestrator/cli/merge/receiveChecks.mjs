@@ -646,18 +646,22 @@ export function claimReceive(id) {
 
 /** The number of times claimFile tries to take a claim before the receive goes on unclaimed. */
 export const CLAIM_TRIES = 3;
+/** An unreadable claim older than this (ms) was left by a receive that died before it wrote it: it is taken over. */
+export const UNREADABLE_STALE_MS = 30_000;
 
 /**
  * The claim loop of claimReceive (AUD-B6-5, verify-B 3.4), with its effects passed in so it is tested without a
  * process. Up to CLAIM_TRIES times: create `file` exclusively with `body` (claimed: onClaimed, 'claimed'); else read the
  * claim there. A live holder of another pid: onLive(held), which refuses the receive (die), or returns true once it
  * stopped a stale run and the holder is gone (its claim is then taken over as a dead one's). A dead holder: the claim is removed, only while the file is still the one read (another
- * taker may have won), and taken on the next try. An unreadable claim (empty, half written, not JSON, no pid) is never
- * removed: a receive that has just created its claim may not have written it yet, so deleting it let two receives run.
- * It is read again after a short wait (`wait(ms)`). After the last try the receive goes on unclaimed, as before.
+ * taker may have won), and taken on the next try. An unreadable claim (empty, half written, not JSON, no pid) younger
+ * than UNREADABLE_STALE_MS is never removed: a receive that has just created its claim may not have written it yet, so
+ * deleting it let two receives run. It is read again after a short wait (`wait(ms)`). An older one (`age(file)` in ms)
+ * was left by a receive killed before its write: it is removed and taken over like a dead holder's. After the last try
+ * the receive goes on unclaimed, as before.
  * @returns {'claimed'|'unclaimed'}
  */
-export function claimFile(file, body, { alive, onClaimed = () => {}, onLive = () => false, read = (f) => fs.readFileSync(f, 'utf8'), wait = sleepSync, tries = CLAIM_TRIES } = {}) {
+export function claimFile(file, body, { alive, onClaimed = () => {}, onLive = () => false, read = (f) => fs.readFileSync(f, 'utf8'), wait = sleepSync, tries = CLAIM_TRIES, age = (f) => Date.now() - fs.statSync(f).mtimeMs } = {}) {
   for (let i = 0; i < tries; i++) {
     try {
       fs.writeFileSync(file, body, { flag: 'wx' });
@@ -677,7 +681,24 @@ export function claimFile(file, body, { alive, onClaimed = () => {}, onLive = ()
       held = null;
     }
     if (!held || typeof held !== 'object' || !Number.isInteger(held.pid)) {
-      // Unreadable: retried, never deleted.
+      // Unreadable and older than UNREADABLE_STALE_MS (autonomi-RV6, review security L2): a receive killed between the
+      // exclusive open and the write left it, and nothing else removes it, so it would turn the one-receive rule off for
+      // this id for good. A live receive writes its claim in the same call that creates it, so it is never this old. It
+      // is removed only while it is still the one read, and taken on the next try. A younger one: retried, never deleted.
+      let old = false;
+      try {
+        old = age(file) > UNREADABLE_STALE_MS;
+      } catch {
+        old = false; // error-ignored: gone or unreadable stat; the next try decides
+      }
+      if (old) {
+        try {
+          if (read(file) === raw) fs.rmSync(file, { force: true });
+        } catch {
+          // error-ignored: gone already; the next exclusive write decides
+        }
+        continue;
+      }
       if (i < tries - 1) wait(25 * (i + 1));
       continue;
     }
