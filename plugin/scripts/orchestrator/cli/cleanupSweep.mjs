@@ -377,7 +377,11 @@ function gateLogRule(ctx, { execute, now }) {
   return out;
 }
 
-/** The newest mtime of a file, or of a folder and everything in it (links are not followed). NaN when it is gone. */
+/**
+ * The newest mtime of a file, or of a folder and everything in it (links are not followed). NaN when it is gone.
+ * Not lib/trackActivity.js newestMtime: that one follows links (statSync), skips SKIP_DIRS and stops at maxEntries with
+ * the newest seen so far, so a large or linked run folder could look older than it is; a delete decision needs all.
+ */
 function newestMtime(p, depth = 0) {
   const st = lstat(p);
   if (!st) return NaN;
@@ -396,13 +400,14 @@ function leftoverActive(dir, stem, full, st, alive) {
   const pidFile = path.join(dir, `${stem}.pid`);
   const pst = lstat(pidFile);
   if (pst?.isFile()) {
+    // An unreadable pid file, or one without a positive whole number (0, NaN, text), names no process: not live.
     let pid = 0;
     try {
       pid = Number(fs.readFileSync(pidFile, 'utf8').trim());
     } catch {
-      return 'its pid file cannot be read';
+      pid = 0;
     }
-    if (pid > 0 && alive({ pid, started: pst.mtimeMs })) return 'its run is still running';
+    if (Number.isInteger(pid) && pid > 0 && alive({ pid, started: pst.mtimeMs })) return 'its run is still running';
   }
   if (st.isDirectory() && list(full).some((n) => n.endsWith('.lockState'))) return 'its run holds a lock';
   return null;

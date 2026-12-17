@@ -80,6 +80,50 @@ describe('run leftovers in runs/ (24 h, never an active run)', () => {
     for (const f of [livePid, liveOut, lock, lockedOut, meta, metaOut, key, marker, lockedDir]) expect(fs.existsSync(f), f).toBe(true);
   });
 
+  it('age is the newest file of the stem: a 30 h .out beside a 1 h .err keeps both; all over 24 h goes', () => {
+    const folder = dataFolder();
+    const runs = path.join(folder, 'runs');
+    const mixedOut = put(runs, 'receive-mixed1.out', 30 * HOUR);
+    const mixedErr = put(runs, 'receive-mixed1.err', HOUR);
+    const oldOut = put(runs, 'receive-old1.out', 30 * HOUR);
+    const oldErr = put(runs, 'receive-old1.err', 26 * HOUR);
+    const k = kind(sweep({ folder, now: NOW }, { execute: true, force: true, now: NOW, rules: only('run-leftovers') }), 'run-leftovers');
+    for (const f of [mixedOut, mixedErr]) expect(fs.existsSync(f), f).toBe(true);
+    for (const f of [oldOut, oldErr]) expect(fs.existsSync(f), f).toBe(false);
+    expect(k.removed).toHaveLength(2);
+  });
+
+  it('only a live pid keeps a run: a dead pid, junk in the pid file (0, NaN, a fraction) and an unreadable one do not', () => {
+    const folder = dataFolder();
+    const runs = path.join(folder, 'runs');
+    const asked: number[] = [];
+    const alive = ({ pid }: { pid: number }) => {
+      asked.push(pid);
+      return pid !== 999; // every pid but 999 answers live, so junk must never reach this stub as a pid
+    };
+    const live = [put(runs, 'merge-live2.pid', 30 * HOUR, '4242'), put(runs, 'merge-live2.out', 30 * HOUR)];
+    const gone = [
+      put(runs, 'merge-dead1.pid', 30 * HOUR, '999'),
+      put(runs, 'merge-dead1.out', 30 * HOUR),
+      put(runs, 'merge-zero1.pid', 30 * HOUR, '0'),
+      put(runs, 'merge-zero1.out', 30 * HOUR),
+      put(runs, 'merge-text1.pid', 30 * HOUR, 'not a pid'),
+      put(runs, 'merge-text1.out', 30 * HOUR),
+      put(runs, 'merge-frac1.pid', 30 * HOUR, '12.5'),
+      put(runs, 'merge-frac1.out', 30 * HOUR),
+      put(runs, 'merge-unread1.out', 30 * HOUR),
+    ];
+    // a pid "file" that cannot be read as a file (a folder by that name): it names no process
+    const unreadable = path.join(runs, 'merge-unread1.pid');
+    fs.mkdirSync(unreadable);
+    fs.utimesSync(unreadable, (NOW - 30 * HOUR) / 1000, (NOW - 30 * HOUR) / 1000);
+    gone.push(unreadable);
+    sweep({ folder, now: NOW, pidAlive: alive }, { execute: true, force: true, now: NOW, rules: only('run-leftovers') });
+    for (const f of live) expect(fs.existsSync(f), f).toBe(true);
+    for (const f of gone) expect(fs.existsSync(f), f).toBe(false);
+    expect([...new Set(asked)].sort()).toEqual([4242, 999]);
+  });
+
   it('a dry run lists what it would remove and removes nothing', () => {
     const folder = dataFolder();
     const oldLog = put(path.join(folder, 'runs'), 'stuck-push-check-1797191192935.log', 5 * DAY);
@@ -100,6 +144,27 @@ describe('changelog-archive month files (90 days, size cap, never the newest)', 
     expect(v.map((x: { keep: boolean }) => x.keep)).toEqual([false, false, true, true]);
     expect(v[0].reason).toBe('older than 90 days');
     expect(v[1].reason).toBe('over the size cap (oldest first)');
+  });
+
+  it('a month that ended exactly 90 days ago stays; one a millisecond older goes', () => {
+    const list = [month('2026-08', NOW - 90 * DAY - 1, 1), month('2026-09', NOW - 90 * DAY, 1), month('2026-12', NOW, 1)];
+    const v = CA.pruneVerdicts(list, { now: NOW, currentSize: 0, capBytes: 1000 });
+    expect(v.map((x: { keep: boolean }) => x.keep)).toEqual([false, true, true]);
+  });
+
+  it('archiveMonths lists the month files oldest first with their sizes, and the current file size (0 when missing)', () => {
+    const folder = dataFolder();
+    expect(CA.archiveMonths(folder)).toEqual({ months: [], currentSize: 0 });
+    put(folder, 'changelog-archive-2026-11.jsonl', 20 * DAY, '{"nr":2}\n');
+    put(folder, 'changelog-archive-2026-10.jsonl', 50 * DAY, '{"nr":1}\n');
+    put(folder, 'notes.jsonl', DAY, 'x');
+    put(folder, CA.FILE, HOUR, '12345');
+    const r = CA.archiveMonths(folder);
+    expect(r.currentSize).toBe(5);
+    expect(r.months.map((m: { month: string; size: number }) => [m.month, m.size])).toEqual([
+      ['2026-10', 9],
+      ['2026-11', 9],
+    ]);
   });
 
   it('the newest month stays even when it is old and alone over the cap', () => {
