@@ -1612,10 +1612,7 @@ function readRun(file) {
 /** Writes the run mark (whole file, through a temp name, so a reader never sees half of it). Returns false on an error. */
 function writeRun(file, mark) {
   try {
-    fs.mkdirSync(path.dirname(file), { recursive: true });
-    const tmp = `${file}.${process.pid}.tmp`;
-    fs.writeFileSync(tmp, `${JSON.stringify(mark)}\n`);
-    fs.renameSync(tmp, file);
+    require('./store/fileBackend.js').writeJson(file, mark);
     return true;
   } catch {
     return false;
