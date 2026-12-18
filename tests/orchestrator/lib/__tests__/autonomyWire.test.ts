@@ -62,11 +62,13 @@ describe('decideWire', () => {
 
   it('AUD-B6-6: a .ravenseat/guards.json item is never auto-wired (it waits for the owner\'s yes)', () => {
     const guard = `WIRE .ravenseat/guards.json | after \`"allow": [\`: \`"x",\``;
-    expect(AU.wireDoubt({ status: 'open', file: '.ravenseat/guards.json', text: 'x' }, [])).toMatch(/guard change/);
+    // HOOKS-1 (af86b1dc1) put .ravenseat/ on the protected floor, so the protected-path reason now comes first; either
+    // reason keeps the item manual.
+    expect(AU.wireDoubt({ status: 'open', file: '.ravenseat/guards.json', text: 'x' }, [])).toMatch(/protected path|guard change/);
     const a = AU.decideWire(task(`${REPORT.split('\n')[0]}\n${guard}`), { mode: 'full', tip: TIP, protectedPaths: [] });
     expect(a.kind).toBe('wire');
     expect(a.items.map((x: { file: string }) => x.file)).toEqual([SAFE]);
-    expect(a.manual).toEqual([{ id: 'W2', reason: expect.stringContaining('guard change') }]);
+    expect(a.manual).toEqual([{ id: 'W2', reason: expect.stringMatching(/protected path|guard change/) }]);
     const only = AU.decideWire(task(guard), { mode: 'full', tip: TIP, protectedPaths: [] });
     expect(only.kind).toBe('skip');
   });

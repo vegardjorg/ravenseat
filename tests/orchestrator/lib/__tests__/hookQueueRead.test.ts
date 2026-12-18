@@ -154,7 +154,9 @@ describe('hook-write-guard.mjs reads the task through the helper', () => {
 
   it('a readable queue: the task is found (the protected path warning names it)', () => {
     const p = project(QUEUE);
-    expect(p.run('vitest.config.ts').hookSpecificOutput.additionalContext).toContain('task A-1');
+    // SEC-EASE-2 (b210c87aa): a protected path outside the merge stop floor (vitest.config.ts) is only a merge warning
+    // now, so the write warning comes from a path on the floor (package.json).
+    expect(p.run('package.json').hookSpecificOutput.additionalContext).toContain('task A-1');
   });
 
   for (const [name, text] of [['missing', null], ['corrupt', '{"tasks": [ broken']] as const) {
@@ -163,7 +165,7 @@ describe('hook-write-guard.mjs reads the task through the helper', () => {
       expect(p.run('gate-evidence.json').hookSpecificOutput.permissionDecision).toBe('deny');
       expect(p.run(path.join(p.data, 'queue.json')).hookSpecificOutput.permissionDecision).toBe('deny');
       // No task: no protected path warning, as when the inline parse threw before.
-      expect(p.run('vitest.config.ts')).toBeNull();
+      expect(p.run('package.json')).toBeNull();
       // The skip marker is built from parts, so this file itself carries no marker.
       const marker = p.run('src/b.test.ts', ['it', 'skip'].join('.') + "('b', () => { expect(2).toBe(2); });\n");
       expect(marker.hookSpecificOutput.permissionDecision).toBeUndefined();
