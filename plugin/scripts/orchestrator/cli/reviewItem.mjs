@@ -223,15 +223,69 @@ function factsOf(o, sha) {
  */
 function checkCommit(o, x, sha, elsewhere = null) {
   const facts = factsOf(o, String(sha ?? ''));
-  const c = RI.commitCheck(x, { ...facts, elsewhere });
-  // FIXBRIEF-EMPTY-1 (FR-145): a reviewer-tests finding ("no test for X") is fixed by a commit that adds or changes a
-  // test file of X, which the file rule cannot see (the commit does not change X itself). Only for a commit the check
-  // accepted as a commit (resolved, on the base or the branch): its refusal of the sha and the place stands.
-  if (c.error && facts.full && (facts.inBase || facts.inBranch)) {
-    const test = testForFinding(x, facts.touched, CONFIG?.testWeakening?.testPaths ?? [], { files: repoFiles(facts.full) });
-    if (test) return { full: facts.full, note: `fixed by a test of ${x.file}: ${test}` };
-  }
+  const testPaths = CONFIG?.testWeakening?.testPaths ?? [];
+  const TW = require('./lib/testWeakening.js');
+  const c = closeEvidence(x, RI.commitCheck(x, { ...facts, elsewhere }), {
+    message: facts.message,
+    elsewhere,
+    commit: String(facts.full ?? sha ?? '').slice(0, 12),
+    // FIXBRIEF-EMPTY-1 (FR-145): a reviewer-tests finding ("no test for X") is fixed by a commit that adds or changes a
+    // test file of X, which the file rule cannot see (the commit does not change X itself). Only for a commit the check
+    // accepts as a commit (resolved, on the base or the branch): its refusal of the sha and the place stands.
+    test: () =>
+      facts.full && (facts.inBase || facts.inBranch)
+        ? testForFinding(x, facts.touched, testPaths, { files: repoFiles(facts.full) })
+        : null,
+    isTest: (p) => TW.isTestFile(String(p ?? '').replace(/\\/g, '/'), testPaths),
+    // The docs rule alone (lib/reviewItems.js commitCheck): the item's own file and the message left out of it.
+    docs: () => RI.commitCheck({ ...x, file: NO_FILE }, { ...facts, message: '', elsewhere: null }).evidence === 'docs',
+  });
+  if (c.test) return { full: facts.full, note: `fixed by a test of ${x.file}: ${c.test}` };
   return c.error ? { full: facts.full, error: c.error } : { full: facts.full, note: RI.evidenceNote(c, elsewhere) };
+}
+
+/** A path no commit changes, so the docs rule of commitCheck runs without the item's own file. */
+const NO_FILE = '\0no-file';
+/** The evidence lib/reviewItems.js commitCheck gives for a changed file alone (the item's own, or one its text names). */
+const TOUCH = new Set(['file', 'named-file']);
+
+/**
+ * REVIEW-ITEM-TOUCH-1 (FR-148): the evidence that closes an item as fixed, from commitCheck's answer `c`. A changed file
+ * alone (the item's own file, a file its text names, or no file at all) closes only a reviewer-tests finding, through
+ * its test (the test file it names, changed, or FR-145's test of X); every other item needs its key (or a joined key) in
+ * the commit message, a docs change for a docs finding, or --fixed-elsewhere. Why: one --round --commit closed all 7
+ * items of a review as fixed, a MEDIUM meant for a follow-up and two LOWs the fix round left alone included, because
+ * the commit changed the files they name; that wrote a false 'fixed' in the finding log. Friction: a commit that fixes
+ * a finding names its key (or one --fixed-elsewhere line); the item that stays open says why. No setting: it narrows
+ * what closes, never what stops. Pure: the callers give the git facts as functions, asked only when needed.
+ * @param {object} x the item
+ * @param {{ error?: string, evidence?: string }} c commitCheck's answer
+ * @param {{ message?: string, elsewhere?: string|null, commit?: string, test?: () => string|null,
+ *   isTest?: (p: string) => boolean, docs?: () => boolean }} [o]
+ * @returns {{ error: string } | { evidence: string, test?: string }}
+ */
+export function closeEvidence(x, c, { message = '', elsewhere = null, commit = '', test = () => null, isTest = () => false, docs = () => false } = {}) {
+  const byTest = () => {
+    const p = test();
+    return p ? { evidence: 'test', test: p } : null;
+  };
+  if (c?.error) return byTest() ?? c;
+  if (!TOUCH.has(c?.evidence)) return c;
+  const msg = String(message ?? '').toLowerCase();
+  if ([x?.key, ...(x?.also ?? [])].some((k) => k && msg.includes(String(k).toLowerCase()))) return c;
+  if (String(elsewhere ?? '').trim()) return { evidence: 'elsewhere' };
+  if (testsFinding(x)) {
+    if (x.file && c.evidence === 'file' && isTest(x.file)) return c;
+    const hit = byTest();
+    if (hit) return hit;
+  }
+  if (docs()) return { evidence: 'docs' };
+  return {
+    error:
+      `not named in the commit message: ${commit || 'the commit'} ${x?.file ? `changes ${x.file}` : 'is there'}, but a ` +
+      `changed file alone closes only a reviewer-tests finding about a missing test; name ${x?.key ?? 'the key'} in the ` +
+      'commit message, or add --fixed-elsewhere "<one line why>"',
+  };
 }
 
 /**
@@ -386,9 +440,12 @@ function toBatch(id, keys) {
       // IN-10b #46: the title and source name this track too, so the task does not read as the first track's alone.
       // IN-10c #5: the findings go into its mission and the title's count; a mission kept in a file gets the bonus line.
       const items = keys.map((k) => RI.findItem(o, k).item);
+      // FR-150: the rest task may have been packed (cancelled) or started since it was picked; never defer into it then.
       const err = !t
         ? 'gone'
-        : RI.addRestSource(t, id, items).inMission
+        : !['waiting', 'proposed'].includes(t.status)
+          ? `it is ${t.status} now; run the step again for a new rest task`
+          : RI.addRestSource(t, id, items).inMission
           ? null
           : L.addToBonus(t, RI.bonusText(id, items), new Date().toISOString(), bonusFacts(items));
       if (err) die(`Not closed: could not add to ${target} (${err}).`);
@@ -489,6 +546,27 @@ function after(id) {
  */
 const OUTSIDE_GIT = 'outside-git';
 
+/**
+ * FR-149: every part a --reject still lacks, in one phrase (null when none): the reason word (one of
+ * RI.REJECT_REASONS) and the one sentence (--note). Why: the CLI named them one error at a time, so closing an unparsed
+ * finding took four calls instead of one. Pure.
+ * @param {unknown} reason the --reject value
+ * @param {unknown} note the --note value
+ * @returns {string|null}
+ */
+export function rejectMissing(reason, note) {
+  const r = String(reason ?? '').trim();
+  const n = String(note ?? '').trim();
+  const parts = [
+    ...(RI.REJECT_REASONS.includes(r) ? [] : [`a reason word (${RI.REJECT_REASONS.join(', ')}${r ? `; not "${r.slice(0, 40)}"` : ''})`]),
+    ...(n && !n.startsWith('--') ? [] : ['one sentence why (--note "<why>")']),
+  ];
+  return parts.length ? parts.join(' and ') : null;
+}
+
+/** The whole --reject command for one item, so a refusal names every part at once (FR-149). */
+const rejectLine = (id, x) => `${CLI} review-item ${id} ${x.key} --reject <${RI.REJECT_REASONS.join('|')}> --note "<one sentence>"`;
+
 /** `ravenseat review-item <task> <item> --commit|--done|--task|--batch|--reject`. */
 function close(id, ref) {
   const ways = ['--commit', '--done', '--task', '--batch', '--reject'].filter((f) => a.includes(f));
@@ -507,7 +585,11 @@ function close(id, ref) {
     '--reject': 'rejected',
   }[ways[0]];
   if (!RI.allowedKinds(x0).includes(kind))
-    die(`Not closed: ${RI.closeItem({ ...o0, review_items: [{ ...x0 }] }, x0.key, { kind, ref: '-' }).error}.`);
+    die(`Not closed: ${RI.closeItem({ ...o0, review_items: [{ ...x0 }] }, x0.key, { kind, ref: '-' }).error}.${x0.invalid ? ` ${rejectLine(id, x0)}` : ''}`);
+  if (kind === 'rejected') {
+    const missing = rejectMissing(val('--reject'), val('--note'));
+    if (missing) die(`Not closed: --reject needs ${missing}: ${rejectLine(id, x0)}`);
+  }
   if (kind === 'batch') {
     const r = toBatch(id, [x0.key]);
     logClosed(o0, r.closed);
