@@ -54,3 +54,45 @@ describe('BM-RV12-RED-1: the batch plan stops on an eased protected path', () =>
     expect(BM.guardStopText(null)).toBeNull();
   });
 });
+
+// TEST-CONSOLIDATE-2 (merged in, the soft-listed cases): cicd-RV95 (BM-RV12-RED-1 security L1). A protected path the
+// CONFIG softens to a warning (a widened mergeGuard.warnOnly pattern, or a dependency file under dependencyFiles "warn")
+// lands in assessGuard's `eased` list, so the batch plan (batchMerge.guardStopText) sends the task solo. The default
+// test folders stay in the batch.
+describe('cicd-RV95: config-softened protected paths go solo', () => {
+  const soft = (paths: string[], extra: Record<string, unknown> = {}) =>
+    guard(paths, { protectedPaths: ['guarded/**', 'plugin/', 'package.json'], ...extra });
+
+  it('a broad warnOnly pattern softens the path, but it is eased and named, even under stopAll', () => {
+    for (const stopAll of [false, true]) {
+      const r = soft(['guarded/g.txt'], { warnOnly: ['**/__tests__/', 'guarded/**'], stopAll });
+      expect(r.stop).toBe(false);
+      expect(r.guardWarned.map((x: { path: string }) => x.path)).toEqual(['guarded/g.txt']);
+      expect(r.eased).toEqual(['guarded/g.txt']);
+      expect(BM.guardStopText(r)).toBe('guarded/g.txt');
+    }
+  });
+
+  it('a default test folder warning stays in the batch, also with a widened warnOnly list', () => {
+    const r = soft(['plugin/x/__tests__/a.test.ts'], { warnOnly: ['**/__tests__/', 'guarded/**'] });
+    expect(r.guardWarned.length).toBe(1);
+    expect(r.eased).toEqual([]);
+    expect(BM.guardStopText(r)).toBeNull();
+  });
+
+  it('a dependency file under dependencyFiles "warn" warns and is eased; under "stop" it stops', () => {
+    const warn = soft(['package.json'], { dependencyFiles: 'warn' });
+    expect(warn.stop).toBe(false);
+    expect(warn.warned).toEqual(['package.json']);
+    expect(warn.eased).toEqual(['package.json']);
+    expect(BM.guardStopText(warn)).toBe('package.json');
+    const stop = soft(['package.json']);
+    expect(stop.stop).toBe(true);
+    expect(stop.eased).toEqual([]);
+  });
+
+  it('mode "warn" eases nothing (the batch plan always passes mode "stop")', () => {
+    const r = soft(['guarded/g.txt', 'package.json'], { mode: 'warn', dependencyFiles: 'warn', warnOnly: ['guarded/**'] });
+    expect(r.eased).toEqual([]);
+  });
+});

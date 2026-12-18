@@ -330,7 +330,7 @@ describe('ST-DATA-1 / ST-B: the 5-hour window in the quota tile', () => {
 
 // =============================================================
 // ST-C: the Statistics tab's layers 2 and 3 in the DOM (here, not in a file of its own, so the E2E file count holds;
-// the pure parts are in the unit file queueBoardStatsTabs.test.ts):
+// the pure parts are in the unit file queueBoardStatsUnit.test.ts):
 //   - below the tiles four sub-tabs form a keyboard-usable tablist, Cost and tokens first; the chosen tab survives a
 //     redraw (it is kept in the store), and a Needs attention link opens its tab,
 //   - every deep-dive block is a closed fold, and no figure name shows twice on the page,

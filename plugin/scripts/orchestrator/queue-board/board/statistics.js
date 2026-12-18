@@ -799,7 +799,7 @@ const figureValue = (x, unit = '') => (x == null ? '-' : `${counts(x, Number.isI
 /**
  * ST-C: the rows a figure table shows. A row is { name, value, detail, tip, of, rate }: `of` is the count the figure
  * rests on. A row whose `of` is 0 is left out (a zero denominator says nothing), and a rate (`rate`) over fewer than
- * `min` says "too few" instead of a number. Self-contained on purpose: queueBoardStatsTabs.test.ts runs it alone.
+ * `min` says "too few" instead of a number. Self-contained on purpose: queueBoardStatsUnit.test.ts runs it alone.
  */
 function figureRowsShown(rows, min = 5) {
   const out = [];

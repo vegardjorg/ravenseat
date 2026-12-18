@@ -12,7 +12,7 @@
 //
 // Used by: queue-board.mjs (builds ctx; the server start calls refreshLatest), queue-board/api/settings.mjs and
 // queue-board/data/state.mjs (updateNotice).
-// Tested in: lib/__tests__/queueUpdate.test.ts, queueBoardSetupHealth.test.ts, queueBoardSettingsGroups.test.ts, helperCustom.test.ts and the other
+// Tested in: lib/__tests__/queueUpdate.test.ts, queueBoardSetup.test.ts, queueBoardSettingsGroups.test.ts, helperCustom.test.ts and the other
 // tests that start the board server.
 // =============================================================
 import fs from 'node:fs';

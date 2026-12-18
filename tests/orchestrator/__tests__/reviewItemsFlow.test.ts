@@ -346,9 +346,9 @@ describe('the merge gate and the review items', () => {
       /track worktree/,
     );
 
-    const c1 = p.run(['review-item', 'A', 'reviewer#1:M1', '--commit', fixSha]);
+    const c1 = p.run(['review-item', 'A', 'reviewer#1:M1', '--commit', fixSha, '--fixed-elsewhere', 'the track commit fixes it, its message names no key']);
     expect(c1.code, c1.all).toBe(0);
-    const c0 = p.run(['review-item', 'A', 'reviewer#1:H1', '--commit', fixSha]);
+    const c0 = p.run(['review-item', 'A', 'reviewer#1:H1', '--commit', fixSha, '--fixed-elsewhere', 'the track commit fixes it, its message names no key']);
     expect(c0.code, c0.all).toBe(0);
     const c3 = p.run(['review-item', 'A', '--defer-all-L']);
     expect(c3.code, c3.all).toBe(0);
@@ -697,7 +697,7 @@ describe('items closed with commits: a round, a fix in another file, a map (IN-1
     // A commit that changes another file: only the item without a file closes; the two on lib/A.ts are named.
     fs.writeFileSync(path.join(p.worktree, 'lib', 'other.ts'), 'export const o = 1;\n');
     p.g(['add', '--', 'lib/other.ts'], p.worktree);
-    p.g(['commit', '-q', '-m', 'chore: other'], p.worktree);
+    p.g(['commit', '-q', '-m', 'chore: other, reviewer#1:L2'], p.worktree);
     const other = p.g(['rev-parse', 'queue/A']);
     const r1 = p.run(['review-item', 'A', '--round', '1', '--commit', other]);
     expect(r1.code, r1.all).toBe(0);
@@ -709,7 +709,8 @@ describe('items closed with commits: a round, a fix in another file, a map (IN-1
     fs.writeFileSync(path.join(p.worktree, 'lib', 'A.ts'), 'export const a = Number(1);\n');
     p.g(['commit', '-q', '-am', 'fix: A'], p.worktree);
     const fix = p.g(['rev-parse', 'queue/A']);
-    const r2 = p.run(['review-item', 'A', '--round', '1', '--commit', fix]);
+    p.g(['commit', '-q', '--amend', '-m', 'fix: A (reviewer#1:M1, reviewer#1:L1)'], p.worktree);
+    const r2 = p.run(['review-item', 'A', '--round', '1', '--commit', p.g(['rev-parse', 'queue/A'])]);
     expect(r2.code, r2.all).toBe(0);
     expect(r2.all).toMatch(/A reviewer#1:M1 closed: fixed/);
     expect(r2.all).toMatch(/A reviewer#1:L1 closed: fixed/);
@@ -766,7 +767,7 @@ describe('items closed with commits: a round, a fix in another file, a map (IN-1
     q.tasks.push({ ...a, id: 'T', title: 'Task T', status: 'waiting', branch: undefined, started: undefined, owned_files: ['lib/t.ts'], review_items: [] });
     fs.writeFileSync(file, JSON.stringify(q));
     fs.writeFileSync(path.join(p.worktree, 'lib', 'A.ts'), 'export const a = Number(3);\n');
-    p.g(['commit', '-q', '-am', 'fix: A again'], p.worktree);
+    p.g(['commit', '-q', '-am', 'fix: A again (reviewer#1:M3, reviewer#1:L6)'], p.worktree);
     const fix = p.g(['rev-parse', 'queue/A']);
     const rowsBefore = p.findingRows().length;
     // The registration each call makes rewrites the file in the queue's own form: compare the tasks from here on.
