@@ -69,6 +69,7 @@
 //
 // MORNING BRIEF (BRIEF-1): the first owner message in the main session after 4 hours without one gets the morning brief (lib/morningBrief.js, the `ravenseat since --brief` lines) as context, once, with
 // "show this brief to the owner as it is, first"; the seen mark moves to now. Never in a track. See morningBriefAdvice.
+// With issues.poll on, the brief carries the "You have N new issues on GitHub" line from the timer's poll file (ISSUES-POLL-2).
 //
 // Fails OPEN: any internal error gives no output and exit 0, so the hook never blocks normal work.
 // =============================================================
@@ -335,7 +336,10 @@ function morningBriefAdvice(input, queueJson) {
       const w = AWAY.resolveWindow({ from, now });
       const groups = MB.waitingGroups(live, now);
       const summary = AWAY.awaySummary({ queue, rows, from: w.from, to: w.to, waiting: null, max: 0 });
-      return MB.morningBrief({ queue, rows, summary, from: w.from, to: w.to, groups }, { cli: require('./lib/projectRoot.js').cliCommand() });
+      const cli = require('./lib/projectRoot.js').cliCommand();
+      // ISSUES-POLL-2: the new GitHub issues line from the timer's poll file (issues.poll off: no read, no line; no gh).
+      const issues = MB.issuesLine({ config: config(), folder: QUEUE_FOLDER, cli });
+      return MB.morningBrief({ queue, rows, summary, from: w.from, to: w.to, groups, issues }, { cli });
     };
     const text = MB.autoBriefStep({ folder: QUEUE_FOLDER, owner, build });
     return text ? { additionalContext: text } : null;

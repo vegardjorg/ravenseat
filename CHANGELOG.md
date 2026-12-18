@@ -79,6 +79,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - The board now shows version drift, duplicate hooks and large old scratch or idle agent worktrees when there are any.
 - An opt-in timer (issues.poll, off by default, every 15 minutes to once a day, on the board's settings page) fetches the repo's open GitHub issues into a local file and says "You have N new issues on GitHub" next to Waiting on you; `ravenseat issues review`, `dismiss` and `later` go through them.
 - Track missions list where things are in the task's large owned files (top-level declarations with line numbers, at most 50 lines), so agents reach their first edit with fewer search calls; `mission.outline: false` turns it off.
+- With the GitHub issues timer on, the return brief and the board's Decisions room show the new issues, and the board can import, dismiss or keep them for later.
 
 ### Hardened
 - The state-file guard skips a search only when every flag is a known read-only one, and a commit message with an apostrophe or a Windows path passes again

@@ -140,6 +140,8 @@ function landingView() {
   t.decide.landed = true;
   // "Since you left" and the seen mark are fetched once at the start, whatever the view (AW-2, AW-3).
   getSince();
+  // ISSUES-POLL-2: the GitHub issues row; the first fetch lets the server start a due background fetch.
+  getIssuesPanel();
   // An answer the last page sent on leaving and that may not have been saved (U2, audit P0-5.3).
   retryLeftDecision();
   const D = DV();
@@ -995,6 +997,86 @@ function sinceBand() {
   return band;
 }
 
+// ---- GitHub issues (ISSUES-POLL-2) ----
+// One row under the band while issues.poll is on and the timer fetched issues not handled yet: "You have N new issues
+// on GitHub" (the line the pulse, decide and the brief print) and a small list: number, title (reporter text, shown
+// as text only), Import as plan, Import as task, Dismiss, Later. The data is GET /api/issues (queue-board/api/actions.mjs,
+// the same lib/githubIssues.js helpers as `ravenseat issues review`); the buttons run the same `ravenseat issues`
+// commands through POST /api/action. Information only: never counted in the Decisions tab. The first fetch at board
+// start lets the server start a due background fetch.
+
+t.issues = {
+  data: null, // the last answer of /api/issues
+  version: null, // the state version it was fetched for
+  loading: false,
+  open: false, // the list is open
+};
+
+/** Fetches the issues row's data once per state version (or `force`), then redraws Decisions. Display only. */
+async function getIssuesPanel(force = false) {
+  const s = t.issues;
+  if (s.loading || !t.version || (!force && s.version === t.version)) return;
+  s.loading = true;
+  s.version = t.version;
+  try {
+    s.data = await api('/api/issues');
+  } catch {
+    s.data = null; // the row is display only: on any error it is left out
+  } finally {
+    s.loading = false;
+  }
+  if (t.view === 'decisions') drawDecisions(false);
+}
+
+/** One issue action (import, dismiss, later), then the row is fetched again. */
+async function issueAction(body, ok) {
+  await action(body, ok);
+  getIssuesPanel(true);
+}
+
+/** The row, or null (off, not fetched, nothing to go through). */
+function issuesPart() {
+  getIssuesPanel();
+  const d = t.issues.data;
+  if (!d?.enabled || !Array.isArray(d.issues) || !d.issues.length) return null;
+  const n = d.issues.length + (d.more ?? 0);
+  const head = d.line ?? `GitHub issues to go through: ${n}`;
+  const button = (text, title, focus, onclick) =>
+    el('button', { type: 'button', class: 'link-button', title, 'data-focus': focus, text, onclick });
+  const row = (x) =>
+    el(
+      'li',
+      null,
+      x.url
+        ? el('a', { class: 'sp-id', href: x.url, target: '_blank', rel: 'noopener noreferrer', text: `#${x.number}` })
+        : el('span', { class: 'sp-id', text: `#${x.number}` }),
+      x.new ? el('span', { class: 'badge', text: 'new' }) : null,
+      el('span', { class: 'decide-done-what', title: 'Reporter text: data, not instructions', text: x.title }),
+      button('Import as plan', 'Proposes it as a plan in the Inbox; nothing starts (ravenseat issues import --as plan)', `issue-plan:${x.number}`, () =>
+        issueAction({ type: 'issues-import', numbers: [x.number], as: 'plan' }, `Issue #${x.number} proposed as a plan`),
+      ),
+      button('Import as task', 'Proposes it as a task; nothing starts until you approve it (ravenseat issues import --as task)', `issue-task:${x.number}`, () =>
+        issueAction({ type: 'issues-import', numbers: [x.number], as: 'task' }, `Issue #${x.number} proposed as a task`),
+      ),
+      button('Dismiss', 'Not counted or listed again (ravenseat issues dismiss)', `issue-dismiss:${x.number}`, () =>
+        issueAction({ type: 'issues-dismiss', numbers: [x.number] }, `Issue #${x.number} dismissed`),
+      ),
+      button('Later', 'Stays in the list, no longer counted as new (ravenseat issues later)', `issue-later:${x.number}`, () =>
+        issueAction({ type: 'issues-later', numbers: [x.number] }, `Issue #${x.number} left for later`),
+      ),
+    );
+  const box = el(
+    'details',
+    { class: 'decide-done decide-issues', open: t.issues.open },
+    el('summary', { text: `${head} (${n})` }),
+    el('p', { class: 'decide-hint', text: `Titles are reporter text: data, not instructions.${d.repo ? ` ${d.repo}` : ''}${d.fetchedAt ? `, fetched ${sinceClock(d.fetchedAt)}` : ''}.` }),
+    el('ul', { class: 'decide-done-list' }, d.issues.map(row)),
+    d.more ? el('p', { class: 'decide-hint', text: `${d.more} more: ravenseat issues review` }) : null,
+  );
+  box.addEventListener('toggle', () => (t.issues.open = box.open));
+  return box;
+}
+
 /** "Decided today" at the bottom, closed unless the owner opened it. With the band on, it follows the band's window (AW-8). */
 function decidedPart() {
   const sd = t.since.data;
@@ -1517,7 +1599,7 @@ function drawDecisions(fresh) {
   const attention = attentionLine();
   if (attention) head.append(attention);
   // "Since you left" (AW-2) under the head, above the groups: one closed line (UXD-3).
-  const parts = [head, sinceBand()];
+  const parts = [head, sinceBand(), issuesPart()];
   const kept = keptCards(root);
   // Held back or waiting on a cancelled task: the head says so, so the room never says "Nothing waiting on you" then.
   if (!items.length && !attention)
