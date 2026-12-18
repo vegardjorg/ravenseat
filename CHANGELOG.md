@@ -91,6 +91,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - Statistics, Cost and tokens: a Roles and models card shows runs, cost and fix rate per agent role, model or effort, and the tokens card says whether the 1h cache pays off, with the thinking share of output in its "?".
 - Statistics, Quality and autonomy: Automatic steps shows per step how many runs completed, failed or were done by hand first, and Agreement with recommendations shows per question category how often you followed the recommendation and your median answer time.
 - `ravenseat add` and `edit` warn when a done command checks nothing (`true`, `echo ok`) or fails without saying why (`grep -q`, `test`, `cmp -s`), with a form that prints the reason; Statistics shows fix rounds per task by brief set, and this repo ships G, V and S briefs.
+- /ravenseat:tune offers to keep Claude Code transcripts for 365 days and give subagents a 1-hour prompt cache (each once, skip by default), and advises heavy gate slots from the free memory, CPU load and gate times measured now.
 
 ### Hardened
 - The state-file guard skips a search only when every flag is a known read-only one, and a commit message with an apostrophe or a Windows path passes again
