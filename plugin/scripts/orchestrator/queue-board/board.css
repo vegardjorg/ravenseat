@@ -5248,6 +5248,72 @@ body.with-option-line .board {
   text-decoration: underline;
 }
 
+/* ST-C: the four sub-tabs under the tiles (the Checks tab's underlined tablist) and their panels, one shown. */
+.toggles.stat-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  margin-top: var(--distance-lg);
+  border-bottom: 1px solid var(--color-outline-variant);
+}
+.stat-tabs .toggles-button {
+  min-height: 36px;
+}
+.stat-panel {
+  margin-top: var(--distance-md);
+  border-radius: var(--radius-md);
+}
+.stat-panel[hidden] {
+  display: none;
+}
+.stat-panel:focus-visible {
+  outline: var(--focus);
+  outline-offset: 2px;
+}
+/* A row of two or three compact cards; a card in a row needs no top margin of its own. */
+.graphs.stat-row + .graphs.stat-row,
+.stat-panel > .stat-ok {
+  margin-top: var(--distance-md);
+}
+.stat-row > .stat-card,
+.stat-row > .blocker-stat,
+.stat-row > .stat-ok {
+  margin-top: 0;
+}
+/* Nothing to worry about (no prompts, no night waits): one quiet green line. */
+.stat-ok {
+  margin: 0;
+  padding: var(--distance-sm) var(--distance-md);
+  border-radius: var(--radius-lg);
+  background: var(--color-tone-ok);
+  color: var(--color-on-tone-ok);
+}
+/* A figure's name whose definition is its tip: a dotted underline says there is one. */
+.stat-term {
+  text-decoration: underline dotted;
+  text-underline-offset: 3px;
+  cursor: help;
+}
+.stat-term:focus-visible {
+  outline: var(--focus);
+  outline-offset: 2px;
+}
+/* The deep-dive folds at the bottom of a tab: closed when the page loads. */
+.stat-deep > summary {
+  display: flex;
+  align-items: center;
+  gap: var(--distance-sm);
+  font-weight: 600;
+  color: var(--color-on-surface);
+}
+.stat-deep > summary:focus-visible {
+  outline: var(--focus);
+  outline-offset: 2px;
+  border-radius: var(--radius-md);
+}
+.stat-deep[open] > summary {
+  margin-bottom: var(--distance-sm);
+}
+
 /* The Open questions tile's way to Decisions. */
 .tile-link {
   margin-top: var(--distance-xs);

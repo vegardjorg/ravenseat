@@ -28,6 +28,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - `ravenseat audit init` leaves style sheets, images, fonts,.md,.lock and.map files out of the audit units and takes a repeatable `--exclude <glob>`; run.json lists what was left out, so one large style sheet no longer makes parts oversized or the token estimate useless.
 - Statistics opens on one 7d, 14d or 28d window for the whole page, a Needs attention strip that shows only when something needs you, and five top tiles whose figures no longer repeat lower down.
 - An owner call the guard cannot confirm on the owner's chat line now says first what is missing (the id, a --reading, a fresh line, or to run it alone), and review-item may share a line with an owner answer
+- Statistics shows four sub-tabs below the tiles (Cost and tokens, Flow and speed, Quality and autonomy, Machine and health) with closed folds for the detail, plain words and no figure twice.
 
 ### Fixed
 - The guards no longer refuse harmless commands that only mention a guarded name: a grep pattern, a commit message or a test name filter, an escaped `\$(`, a redirect into the scratchpad, `rm "$TMP/x"`, `tar -tzf` and `sc query`; a real write to the guarded file is still refused.

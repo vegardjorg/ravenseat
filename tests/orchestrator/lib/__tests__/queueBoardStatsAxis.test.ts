@@ -99,9 +99,9 @@ describe('chartCrossed: the advice threshold of each chart', () => {
     expect(chartCrossed('nearCap', { near: 0, total: 0 })).toBeNull();
   });
 
-  it('gate wait: the slow wait longer than a gate', () => {
+  it('gate wait: the slow wait longer than a typical check (ST-C: plain words, no p50/p95)', () => {
     expect(chartCrossed('gateWait', { waitP95: 40, gateP50: 48 })).toBeNull();
-    expect(chartCrossed('gateWait', { waitP95: 50, gateP50: 48 })).toMatch(/p95 50 s.*p50 48 s/);
+    expect(chartCrossed('gateWait', { waitP95: 50, gateP50: 48 })).toBe('The slow wait (50 s) is longer than a typical check (48 s).');
     expect(chartCrossed('gateWait', { waitP95: 50, gateP50: null })).toBeNull();
   });
 

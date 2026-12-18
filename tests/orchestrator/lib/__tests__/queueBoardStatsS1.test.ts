@@ -12,7 +12,7 @@
 //   - the money axes say "$".
 // The board's scripts are not mounted: helptexts.js, tips.js, core.js's el() and statistics.js run alone in jsdom.
 // =============================================================
-import { describe, it, expect, beforeAll } from 'vitest';
+import { describe, it, expect, beforeAll, beforeEach } from 'vitest';
 import { readFileSync } from 'fs';
 import { join } from 'path';
 import { createRequire } from 'module';
@@ -45,6 +45,8 @@ beforeAll(() => {
     elSource,
     // core.js's store, as the board has it (no saved folds): statSection reads it.
     'const store = { getItem: () => null, setItem: () => {} };',
+    // core.js's board state: the document toggle listener reads its view (ST-C's folds fire toggle events here).
+    "const t = { view: 'board' };",
     statSource,
   ].join('\n');
   // A strict indirect eval keeps its top-level names to itself, so the trailer hands them out.
@@ -147,8 +149,9 @@ describe('graph(): one "?" per card, advice only when crossed', () => {
 
 describe('the registry holds every chart card', () => {
   it('every help key in statistics.js exists, with a tip and a "what to do" text', () => {
+    // ST-C: the cache expiry chart became an inline line of the token card, so ten charts are left.
     const keys = [...statSource.matchAll(/help: '(stat\.[A-Za-z.]+)'/g)].map((m) => m[1]);
-    expect(keys.length).toBeGreaterThanOrEqual(11);
+    expect(keys.length).toBeGreaterThanOrEqual(10);
     for (const key of keys) {
       expect(S.HELP_TEXTS, key).toHaveProperty([key]);
       expect(S.HELP_TEXTS[key].more?.text, key).toBeTruthy();
@@ -285,6 +288,390 @@ describe('ST-DATA-1 / ST-B: the 5-hour window in the quota tile', () => {
     const t = quotaTile(tiles({ quota: null, fiveHour: { state: 'empty', line: null } }));
     expect(t).toContain('done by');
     expect(t).not.toContain('5h');
+  });
+});
+
+// =============================================================
+// ST-C: the Statistics tab's layers 2 and 3 in the DOM (here, not in a file of its own, so the E2E file count holds;
+// the pure parts are in the unit file queueBoardStatsTabs.test.ts):
+//   - below the tiles four sub-tabs form a keyboard-usable tablist, Cost and tokens first; the chosen tab survives a
+//     redraw (it is kept in the store), and a Needs attention link opens its tab,
+//   - every deep-dive block is a closed fold, and no figure name shows twice on the page,
+//   - a zero-denominator row is hidden and a rate over fewer than 5 says too few,
+//   - the empty and error states.
+// Its own evaluation: a store that keeps values, the board state t, and a11y.js as window.QueueA11y.
+// =============================================================
+describe('ST-C: the four sub-tabs, their folds and figures', () => {
+  const saved = new Map<string, string>();
+  let T: Record<string, any>;
+
+  beforeAll(() => {
+    (window as any).QueueA11y = createRequire(import.meta.url)('../../../../plugin/scripts/orchestrator/queue-board/a11y.js');
+    (globalThis as any).__stcStore = { getItem: (k: string) => saved.get(k) ?? null, setItem: (k: string, v: string) => saved.set(k, v) };
+    const src = [
+      readFileSync(join(CLIENT, 'board', 'helptexts.js'), 'utf8'),
+      readFileSync(join(CLIENT, 'board', 'tips.js'), 'utf8'),
+      elSource,
+      'const store = globalThis.__stcStore;',
+      "const t = { view: 'statistics', stat: { data: null, version: 'v1', error: null } };",
+      statSource,
+    ].join('\n');
+    (0, eval)(
+      `${src}\n;globalThis.__stcTabs = { HELP_TEXTS, statTabList, lowerSections, topRow, openStatTab, chooseStatTab, refocusTab, qualitySectionOf, machineSectionOf, efficiencySectionOf, waitsBlock, deliveryCard };`,
+    );
+    T = (globalThis as any).__stcTabs;
+  });
+
+  beforeEach(() => {
+    saved.clear();
+    document.body.innerHTML = '';
+  });
+
+  const items = ['costAllIn', 'costDirect', 'firstPass', 'rightFirstTime', 'leadTime', 'overhead', 'interventions', 'reviewerHit', 'split', 'unlinked'];
+  const LABELS: Record<string, string> = {
+    costAllIn: 'Cost per accepted task, all in',
+    costDirect: 'Cost per accepted task, direct (median)',
+    firstPass: 'First-pass acceptance',
+    rightFirstTime: 'Right first time',
+    leadTime: 'Lead time',
+    overhead: 'Orchestration overhead',
+    interventions: 'Owner interventions per task',
+    reviewerHit: 'Reviewer hit rate',
+    split: 'Build / review / fix',
+    unlinked: 'Unlinked cost',
+  };
+
+  /** A full data set: every tab has its cards and every fold has something in it. */
+  const data = (over: Record<string, any> = {}): any => ({
+    windowDays: 14,
+    nightWindow: '23-06',
+    keyFigures: {
+      dailyBudget: null,
+      inOut: { in: 1.5, out: 2, net: -0.5 },
+      cycleMedian: 17,
+      cycleCount: 12,
+      accuracy: 0.92,
+      costPerMerged: { source: 'time-log', parts: { merged: 10, cancelled: 1, open: 2, unattributed: 3 } },
+    },
+    costPerDay: [
+      { day: '2026-12-01', usd: 3, night: 1, orchestrator: 1 },
+      { day: '2026-12-02', usd: 2, night: 0, orchestrator: null },
+    ],
+    orchestratorDays: { state: 'ok', days: 2, note: null },
+    donePerDay: [
+      { day: '2026-12-01', K: 1, D: 0, 'D+': 0, U: 0, sum: 1 },
+      { day: '2026-12-02', K: 0, D: 1, 'D+': 0, U: 0, sum: 1 },
+    ],
+    inOutPerDay: [{ in: 1 }, { in: 2 }],
+    perClass: [{ class: 'K', count: 3, work: { median: 10 }, review: { median: 5 }, estimateAverage: 20 }],
+    excluded: { class: 0 },
+    blockers: [{ code: 'WAIT', count: 2, open: 1, ms: 600_000 }],
+    guards: { byTrack: [{ track: 'A', deny: 1, ask: 0, rules: ['r1'] }], overrides: [] },
+    prompts: { days: 14, prompts: 0, work_hours: 3 },
+    dialogNights: { perNight: [{ night: '2026-12-01', minutes: 0, waits: 0, alerted: 0 }], waits: 0, minutes: 0, alerted: 0, nightWindow: '23-06' },
+    metrics: {
+      agents: 3,
+      perModel: [{ model: 'claude-new', family: 'opus-5-5', known: false, usd: 4, turns: 10, share: 100 }],
+      tools: [{ name: 'Bash', calls: 10, errors: 2, errorRate: 20 }],
+      apiErrors: { rate_limit: 1, overloaded: 0, other: 0 },
+      killed: 1,
+      time: { rowsWithActive: 0 },
+    },
+    stuckWeeks: { '2026-W49': { delivered: 2 } },
+    flow: {
+      rightFirstTime: { rate_pct: 80, right: 8, merged: 10, defects_per_10: 1, defects: 1, interventions_per_10: 2, interventions: 2, interventions_known: 10 },
+      firstPass: { rate_pct: 70, first_pass: 7, merged: 10 },
+      fixRounds: { per_task: 0.3, started: 3, continuations: 0 },
+      mergeConflicts: { per_week: 1, count: 1, files: 2 },
+      baseGate: { red: 1, verdicts: 6, red_tips: 1 },
+      triage: {},
+      pushes: { per_week: 1, count: 2, tasks_per_push: 5 },
+      autonomy: {
+        verified: 8,
+        verified_per_intervention: 4,
+        longest_stretch_h: 6,
+        corrected: { without_owner: 3, total: 4, fix_rounds: { without_owner: 2, total: 3 }, done_when: { without_owner: 1, total: 1 }, base_fix: { without_owner: 0, total: 0 } },
+      },
+      reviewers: { rows: [{ type: 'security', runs: 6, with_findings: 2, fixes: 1, dismissed: 0 }, { type: 'idle', runs: 0, with_findings: 0, fixes: 0, dismissed: 0 }], attributed: 1, fix_rounds: 3, hints: [] },
+      gatesTwice: { merges: 4, ran_again: 1, text: 'One merge ran its gates again.', meaning: '' },
+    },
+    forecast: null,
+    sections: {
+      top: {
+        costAllIn: { merged: 10, usd: 11.82, total_usd: 118.2, direct_median: 7.5, share_pct: 20, warn: false, warn_pct: 35, previous: 13 },
+        waiting: { open: 2, oldest_min: 90, median: 30, warn: false, oldest_warn: false, oldest_warn_min: 1440 },
+        quota: { used_pct: 30, elapsed_pct: 40, pace_pct: 75, warn: false },
+        fiveHour: { state: 'ok', used_pct: 42 },
+        growing: false,
+      },
+      cost: {
+        phases: [{ class: 'K', tasks: 2, build: 1, review: 0.5, fix: 0.2 }],
+        fixShare: 12,
+        tokenMix: [{ day: '2026-12-01', input: 1, output: 1, cache_read: 0.2, cache_write: 0.3 }],
+        cacheWriteShare: 12,
+        cacheExpiry: [{ day: '2026-12-01', count: 2, usd: 0.5 }],
+        context: { points: [{ track: 'A', end: 100_000 }], cap: 300_000, near: 0, source: 'default', compactions: 1 },
+        expensive: ['T1', 'T2', 'T3', 'T4', 'T5', 'T6'].map((id, i) => ({ id, class: 'K', usd: 10 - i, fix_rounds: 0, context_max: 0 })),
+      },
+      quality: {
+        findings: { sources: [{ source: 'review', H: 1, M: 0, L: 2 }], deferred: 2, deferredFixed: 1 },
+        gates: {
+          runs: 9,
+          commands: [
+            { command: 'npm test', runs: 6, red: 1, flaky: 0, p50: 10, p95: 20 },
+            { command: 'npm run lint', runs: 3, red: 0, flaky: 0, p50: 4, p95: 5 },
+            { command: 'npm run never', runs: 0, red: 0, flaky: 0, p50: null, p95: null },
+          ],
+          neverRed: [],
+          minRuns: 10,
+        },
+      },
+      machine: {
+        load: [{ day: '2026-12-01', rows: 2, limited: 1, stopped: 0, min_free: 30 }],
+        gateWait: [{ day: '2026-12-01', p50: 1, p95: 3, n: 4 }],
+        waitAll: { p50: 1, p95: 3, n: 4 },
+        gateAll: { p50: 30 },
+        byConcurrency: [
+          { tracks: '1', n: 3, p50: 20 },
+          { tracks: '2', n: 6, p50: 30 },
+        ],
+        lowestGateFree: 25,
+      },
+      settings: {},
+      efficiency: { days: 28, items: items.map((k) => ({ key: k, label: LABELS[k], text: `p50 ${k}`, help: 'how' })) },
+      plans: {
+        rows: [{ id: 'P1', size: 'M', estimate_tasks: 2, tasks: 2, fix_rounds: 0, estimate_min: 60, measured_min: 50, usd: 3, question: false }],
+        accuracy: [],
+        total: 1,
+      },
+    },
+    ...over,
+  });
+
+  /** The page as drawStatistics puts it together: tiles, the tablist, the four panels. */
+  const page = (d = data()) => {
+    const root = document.createElement('main');
+    root.append(T.topRow(d), T.statTabList(), ...T.lowerSections(d));
+    document.body.append(root);
+    return root;
+  };
+  const tabs = (root: Element) => [...root.querySelectorAll('[role="tab"]')] as HTMLButtonElement[];
+  const panels = (root: Element) => [...root.querySelectorAll('[role="tabpanel"]')] as HTMLElement[];
+  const shown = (root: Element) => panels(root).filter((p) => !p.hidden).map((p) => p.getAttribute('data-tab'));
+  const key = (target: Element, k: string) => target.dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true }));
+
+  describe('the tablist below the tiles', () => {
+    it('right after the tiles, Cost and tokens first and chosen, each tab controlling its panel', () => {
+      const root = page();
+      const list = root.querySelector('[role="tablist"]')!;
+      expect(list.previousElementSibling!.classList.contains('keyFigures')).toBe(true);
+      expect(tabs(root).map((b) => b.textContent)).toEqual(['Cost and tokens', 'Flow and speed', 'Quality and autonomy', 'Machine and health']);
+      expect(tabs(root).map((b) => b.getAttribute('aria-selected'))).toEqual(['true', 'false', 'false', 'false']);
+      expect(tabs(root).map((b) => b.getAttribute('tabindex'))).toEqual(['0', '-1', '-1', '-1']);
+      for (const b of tabs(root)) {
+        const p = document.getElementById(b.getAttribute('aria-controls')!)!;
+        expect(p.getAttribute('role')).toBe('tabpanel');
+        expect(p.getAttribute('aria-labelledby')).toBe(b.id);
+      }
+      expect(shown(root)).toEqual(['cost']);
+    });
+
+    it('Left/Right (wrapping), Home and End move the focus; they do not select', () => {
+      const root = page();
+      const [cost, flow, quality, machine] = tabs(root);
+      cost.focus();
+      key(cost, 'ArrowRight');
+      expect(document.activeElement).toBe(flow);
+      key(flow, 'End');
+      expect(document.activeElement).toBe(machine);
+      key(machine, 'ArrowRight');
+      expect(document.activeElement).toBe(cost);
+      key(cost, 'ArrowLeft');
+      expect(document.activeElement).toBe(machine);
+      key(machine, 'Home');
+      expect(document.activeElement).toBe(cost);
+      key(cost, 'ArrowRight');
+      key(flow, 'ArrowRight');
+      expect(document.activeElement).toBe(quality);
+      expect(shown(root)).toEqual(['cost']);
+    });
+
+    it('Enter or Space (the button click) selects: the panel shows, the tab is selected and focused, the choice is saved', () => {
+      const root = page();
+      tabs(root)[2].click();
+      expect(shown(root)).toEqual(['quality']);
+      expect(tabs(root).map((b) => b.getAttribute('aria-selected'))).toEqual(['false', 'false', 'true', 'false']);
+      expect(tabs(root).map((b) => b.getAttribute('tabindex'))).toEqual(['-1', '-1', '0', '-1']);
+      expect(document.activeElement).toBe(tabs(root)[2]);
+      expect(saved.get('queue-board-stat-tab')).toBe('quality');
+    });
+
+    it('the chosen tab survives a refresh (the page is built again); a bad saved value falls back to Cost and tokens', () => {
+      page();
+      T.chooseStatTab('machine', document.querySelector('.stat-tabs'));
+      document.body.innerHTML = '';
+      const again = page();
+      expect(shown(again)).toEqual(['machine']);
+      expect(tabs(again)[3].getAttribute('aria-selected')).toBe('true');
+      saved.set('queue-board-stat-tab', 'efficiency');
+      document.body.innerHTML = '';
+      expect(shown(page())).toEqual(['cost']);
+    });
+  });
+
+  describe('closed deep-dive folds, no figure twice', () => {
+    it('each tab ends in its closed folds; every fold on the page is closed when it loads', () => {
+      const root = page();
+      const folds = (tab: string) =>
+        [...root.querySelectorAll(`[data-tab="${tab}"].stat-panel > details.stat-deep`)].map((f) => f.querySelector('summary')!.textContent);
+      expect(folds('cost')).toEqual(['Most expensive tasks', 'Context cap and compactions', 'Cost detail 28d']);
+      expect(folds('flow')).toEqual(['Did the plans hold?']);
+      expect(folds('quality')).toEqual([]);
+      expect(folds('machine')).toEqual(['Tool errors, API errors and the per-turn watchdog', 'Stuck sweep fixes per week, last 8 weeks']);
+      const all = [...root.querySelectorAll('details')] as HTMLDetailsElement[];
+      expect(all.length).toBeGreaterThan(6);
+      expect(all.filter((f) => f.open)).toEqual([]);
+      // The top 5 only.
+      expect(root.querySelectorAll('#stat-section-expensive tbody tr')).toHaveLength(5);
+    });
+
+    it('no card, fold, tile or figure name shows twice across the four tabs', () => {
+      const root = page();
+      const first = (n: Element) => (n.firstChild?.textContent ?? '').trim();
+      const names = [
+        ...[...root.querySelectorAll('.tile-name, .graph-title')].map((n) => n.textContent!.trim()),
+        ...[...root.querySelectorAll('.stat-card-title, details.stat-deep > summary')].map(first),
+        ...[...root.querySelectorAll('table.stat-figures tbody th, .eff-row th')].map(first),
+      ].filter(Boolean);
+      expect(names.length).toBeGreaterThan(25);
+      expect(names.filter((n, i) => names.indexOf(n) !== i)).toEqual([]);
+      const text = root.textContent ?? '';
+      // A tile's figure is never a row lower down; the build/review/fix split, your edits and the reviewer hit rate are
+      // cards, so Cost detail keeps lead time, overhead and the unlinked cost only.
+      for (const gone of ['First pass', 'First-pass acceptance', 'Cost per accepted task', 'Owner interventions per task', 'Reviewer hit rate', 'Build / review / fix', 'Inflow', 'batch queue'])
+        expect(text, gone).not.toContain(gone);
+      expect(text.split('Right first time')).toHaveLength(2);
+      // Unlinked cost: one figure row (Cost detail); its advice line names it once more, which is no figure.
+      expect(text.split('Unlinked cost')).toHaveLength(3);
+      expect(root.querySelectorAll('.eff-unlinked')).toHaveLength(1);
+      expect(text.split('Guard decisions last 7 days')).toHaveLength(2);
+      expect(text.split('2 cache expiries')).toHaveLength(2);
+      expect([...root.querySelectorAll('.eff-row')].map((r) => r.getAttribute('data-key'))).toEqual(['leadTime', 'overhead', 'unlinked']);
+    });
+
+    it('plain words: no "(s)", no p50 or p95 in the tables and lines, the model is priced as the data says', () => {
+      const text = page().textContent ?? '';
+      expect(text).not.toMatch(/\(s\)|\(es\)/);
+      expect(text).not.toMatch(/\bp(50|95)\b/);
+      expect(text).toContain('Median 17 min over 12 tasks · 8 % under estimate');
+      expect(text).toContain('claude-new (priced as opus-5-5)');
+      expect(text).toContain('The per-turn watchdog stopped 1 agent.');
+    });
+  });
+
+  describe('zero rows hidden, too few under 5', () => {
+    it('a figure with a zero denominator is left out; a rate over fewer than 5 says too few', () => {
+      const f = data().flow;
+      const card = T.deliveryCard({ ...f, firstPass: { ...f.firstPass, merged: 3 }, baseGate: { red: 0, verdicts: 0, red_tips: 0 } });
+      const rows = [...card.querySelectorAll('tbody tr')].map((r: Element) => [...r.children].map((c) => c.textContent));
+      expect(rows.map((r) => r[0])).not.toContain('Main broken after merge');
+      expect(rows.find((r) => r[0] === 'Fix rounds per task')![1]).toBe('too few');
+      expect(rows.find((r) => r[0] === 'Fix rounds per task')![2]).toBe('3 so far, a rate needs 5');
+    });
+
+    it('a check command under 5 runs, a reviewer and a command with no run, and a track count under 5 runs', () => {
+      const root = page();
+      const gate = [...root.querySelectorAll('[aria-labelledby="gates-stat-title"] tbody tr')].map((r) => [...r.children].map((c) => c.textContent));
+      expect(gate).toEqual([
+        ['npm test', '6', '1', '0', '10 s', '20 s'],
+        ['npm run lint', '3', '0', '0', 'too few', 'too few'],
+      ]);
+      expect(root.querySelector('[aria-labelledby="findings-stat-title"]')!.textContent).not.toContain('idle');
+      expect(root.querySelector('[data-help="stat.chart.concurrency"]')!.textContent).toContain('too few');
+    });
+  });
+
+  describe('empty and error states', () => {
+    it('both waits zero: one green line; a prompt or a night wait: its card', () => {
+      expect(T.waitsBlock(data()).textContent).toBe('No permission prompts in the main session and no dialog waits at night in the last 14 days.');
+      const busy = T.waitsBlock(data({ prompts: { days: 14, prompts: 4, work_hours: 2, per_hour: 2 } }));
+      expect(busy.querySelector('.prompt-stat')).not.toBeNull();
+      expect(busy.querySelector('.stat-ok')!.textContent).toContain('No dialog waited');
+    });
+
+    it('no figures: the quality and machine tabs say so; the cost detail says why it is missing', () => {
+      const bare = { windowDays: 14 };
+      expect(T.qualitySectionOf(bare).textContent).toContain('No flow figures, findings or gate runs yet.');
+      expect(T.machineSectionOf(bare).textContent).toContain('No machine readings in the window yet.');
+      expect(T.efficiencySectionOf(null, 'boom').textContent).toContain('Could not build the cost detail: boom');
+      expect(T.efficiencySectionOf({ sections: { efficiency: { error: 'x' } } }).textContent).toContain('Could not build the cost detail: x');
+      expect(T.efficiencySectionOf({ sections: { efficiency: { empty: true, days: 28 } } }).textContent).toContain('No task accepted');
+    });
+
+    it('every card "?" names a help text that exists', () => {
+      const keys = [...statSource.matchAll(/'(stat\.card\.[A-Za-z]+)'/g)].map((m) => m[1]);
+      expect(new Set(keys).size).toBe(5);
+      for (const k of keys) expect(T.HELP_TEXTS, k).toHaveProperty([k]);
+    });
+  });
+
+  // Review fix round 1 (M1, M2): the state that lives through the poll redraw (the page is built again every refresh).
+  describe('through a redraw', () => {
+    it('a focused tab gets the focus back after the rebuild (refocusTab)', () => {
+      const root = page();
+      tabs(root)[1].focus();
+      expect(document.activeElement).toBe(tabs(root)[1]);
+      document.body.innerHTML = '';
+      expect(document.activeElement).toBe(document.body);
+      const again = page();
+      T.refocusTab(again);
+      expect(document.activeElement).toBe(tabs(again)[1]);
+    });
+
+    it('focus moved on to something else (a blur with a relatedTarget) is not pulled back to the tab', () => {
+      const root = page();
+      const other = document.createElement('button');
+      document.body.append(other);
+      tabs(root)[2].focus();
+      other.focus();
+      expect(document.activeElement).toBe(other);
+      document.body.innerHTML = '';
+      const again = page();
+      T.refocusTab(again);
+      expect(document.activeElement).toBe(document.body);
+    });
+
+    it('a fold opened by hand stays open over a redraw; closed again, it is closed after the next one', () => {
+      const fold = () => document.getElementById('stat-section-context') as HTMLDetailsElement;
+      page();
+      expect(fold().open).toBe(false);
+      fold().open = true;
+      fold().dispatchEvent(new Event('toggle'));
+      document.body.innerHTML = '';
+      page();
+      expect(fold().open).toBe(true);
+      fold().open = false;
+      fold().dispatchEvent(new Event('toggle'));
+      document.body.innerHTML = '';
+      page();
+      expect(fold().open).toBe(false);
+    });
+  });
+
+  // Last: a fold opened stays open for the rest of the session (on purpose), so this runs after the closed-fold checks.
+  describe('a Needs attention link', () => {
+    it('opens its tab; a fold id opens the fold in its tab, and it stays open over a redraw', () => {
+      const root = page();
+      T.openStatTab('flow');
+      expect(shown(root)).toEqual(['flow']);
+      expect(document.activeElement).toBe(tabs(root)[1]);
+      T.openStatTab('efficiency');
+      expect(shown(root)).toEqual(['cost']);
+      expect((document.getElementById('stat-section-efficiency') as HTMLDetailsElement).open).toBe(true);
+      document.body.innerHTML = '';
+      page();
+      expect((document.getElementById('stat-section-efficiency') as HTMLDetailsElement).open).toBe(true);
+    });
   });
 });
 /* eslint-enable @typescript-eslint/no-explicit-any */
