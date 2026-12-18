@@ -9,7 +9,7 @@ const NAMES = require('../productNames.js');
 const SC = require('../shellCommands.js');
 const { flagName, byValues, OWNER_ANSWER_COMMANDS, builtIn } = require('./calls.js');
 const { hashOf, OWNER_SAID_FLAG, ownerLineKey, splitSaid, readingOf, flagOwnerCall } = require('./ownerSaid.js');
-const { applyFileIds, applyFileNamed, callIds, lineTokens, namesId } = require('./ownerLine.js');
+const { applyFileIds, applyFileNamed, callIds, lineTokens, namesId, ownWords } = require('./ownerLine.js');
 const { ASK_ID, bulkDecideBlocked, recommendedOwnerCall, editGrantsProtected, grantsProtected, grantUnreadable, grantFiles, lineFileWords, lineNamesGrant, lineNamesGrantTask, readingNamesGrantIds } = require('./grants.js');
 
 /**
@@ -347,11 +347,15 @@ function questionTaskIds(id, q) {
 /**
  * OWNER-LATE-Q-1: true when the owner line's own words, or the orchestrator's question it answers (line.asked), name
  * the question id or one of its task ids as a whole word (lineTokens: "T-1" never names T-10). Never throws.
+ * Review 18.12 H2: the asked text counts only as a question to the owner, read as assentNamesCall (ownerLine.js) reads
+ * it: its own words (ownWords: code, quotes and quoted lines dropped) and a "?" in them. A status line that only
+ * mentions an id ("T-7 merged; Q-3 next.") or an id shown in quotes or code no longer exempts a later question.
  */
 function lateNamed(line, id, q) {
   try {
     const tokens = new Set();
-    for (const text of [line?.text, line?.asked]) if (typeof text === 'string') for (const t of lineTokens(text)) tokens.add(t);
+    const asked = typeof line?.asked === 'string' ? ownWords(line.asked) : '';
+    for (const text of [line?.text, asked.includes('?') ? asked : null]) if (typeof text === 'string') for (const t of lineTokens(text)) tokens.add(t);
     const lid = String(id ?? '').toLowerCase();
     if (lid && namesId(tokens, lid)) return true;
     return questionTaskIds(lid, q).some((t) => tokens.has(t));
