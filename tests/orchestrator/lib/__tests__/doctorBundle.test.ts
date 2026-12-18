@@ -78,6 +78,14 @@ describe('doctor --bundle masks the config (acceptance 1)', () => {
     expect(nix('\\var\\LIB\\me\\proj')).toBe('<home>\\proj');
     expect(nix('"/var/lib/me"')).toBe('"<home>"');
     expect(nix('/var/lib/meow')).toBe('/var/lib/meow');
+    expect(nix('/var/lib/me-2/x')).toBe('/var/lib/me-2/x');
+    // punctuation right after the home still masks (KS-S44 r2), in both slash styles
+    for (const end of [';', ':', '.', ')', ',']) {
+      expect(nix(`cannot read /var/lib/me${end}`)).toBe(`cannot read <home>${end}`);
+      expect(nix(`(\\var\\lib\\me${end}`)).toBe(`(<home>${end}`);
+      expect(win(`at D:\\dev\\me${end}`)).toBe(`at <home>${end}`);
+      expect(win(`at d:/dev/me${end}`)).toBe(`at <home>${end}`);
+    }
     const i = input();
     i.home = 'D:\\dev\\me';
     i.config.tracks.scratchpad = 'd:/dev/ME/scratch';

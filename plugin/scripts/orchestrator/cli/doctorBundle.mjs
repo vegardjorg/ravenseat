@@ -45,8 +45,9 @@ function homePattern(home) {
   if (!home || home.length < 3) return null;
   const parts = String(home).split(/[\\/]+/).filter(Boolean).map(escapeRe);
   const lead = /^[\\/]/.test(home) ? '[\\\\/]+' : '';
-  // ends at a slash, a quote, a space or the end, so /home/me never eats the start of /home/meow
-  return new RegExp(`${lead}${parts.join('[\\\\/]+')}(?![^\\\\/\\s"'\`])`, 'gi');
+  // ends where the name ends (no word character or - after it), so /home/me never eats the start of /home/meow, while
+  // punctuation after it (. , : ; ) or a quote) still masks
+  return new RegExp(`${lead}${parts.join('[\\\\/]+')}(?![\\w-])`, 'gi');
 }
 
 /**
