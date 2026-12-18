@@ -228,19 +228,27 @@ function checkCommit(o, x, sha, elsewhere = null) {
   // test file of X, which the file rule cannot see (the commit does not change X itself). Only for a commit the check
   // accepted as a commit (resolved, on the base or the branch): its refusal of the sha and the place stands.
   if (c.error && facts.full && (facts.inBase || facts.inBranch)) {
-    const test = testForFinding(x, facts.touched, CONFIG?.testWeakening?.testPaths ?? [], { files: repoFiles() });
+    const test = testForFinding(x, facts.touched, CONFIG?.testWeakening?.testPaths ?? [], { files: repoFiles(facts.full) });
     if (test) return { full: facts.full, note: `fixed by a test of ${x.file}: ${test}` };
   }
   return c.error ? { full: facts.full, error: c.error } : { full: facts.full, note: RI.evidenceNote(c, elsewhere) };
 }
 
-/** The repo's tracked files (git ls-files), read once per run; null when git gives no answer. */
-let repoFilesCache;
-function repoFiles() {
-  if (repoFilesCache !== undefined) return repoFilesCache;
-  const out = git(['ls-files', '-z']);
-  repoFilesCache = out == null ? null : String(out).split('\0').filter(Boolean);
-  return repoFilesCache;
+/**
+ * The repo's tracked files (git ls-files) joined with the files of the commit's own tree (git ls-tree at `sha`), read
+ * once per commit; null when git gives no answer for either. cicd-RV115 (KS-S61 reviewer-tests#4:L1): the main tree's
+ * index alone missed a same-stem file added only on the branch, so an ambiguous stem could count as unique.
+ */
+const repoFilesCache = new Map();
+function repoFiles(sha = '') {
+  const key = String(sha ?? '');
+  if (repoFilesCache.has(key)) return repoFilesCache.get(key);
+  const index = git(['ls-files', '-z']);
+  const tree = /^[0-9a-f]{7,64}$/i.test(key) ? git(['ls-tree', '-r', '--name-only', '-z', key]) : null;
+  const list = (out) => (out == null ? [] : String(out).split('\0').filter(Boolean));
+  const files = index == null ? null : [...new Set([...list(index), ...list(tree)])];
+  repoFilesCache.set(key, files);
+  return files;
 }
 
 /** Is the item a reviewer-tests finding (its reviewer, or its key `reviewer-tests#<n>:<code>`)? */

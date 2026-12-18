@@ -62,6 +62,14 @@ describe('the receive summary block (RECEIVE-SUMMARY-1)', () => {
     ]);
   });
 
+  it('cicd-RV115: the Antigravity client\'s start line is copied as the subagent_type form is (lib/autonomy.js AGENT_LINE)', async () => {
+    const R = await load();
+    const line = 'Antigravity dispatch intent {"subagent_type":"ravenseat:reviewer","prompt":"Read C:/s/rev-X/reviewer-reviewer.md"}';
+    expect(R.summaryKeeps(line)).toBe(true);
+    expect(R.summaryKeeps(`  ${line}`)).toBe(true);
+    expect(R.summaryKeeps('Antigravity said hello')).toBe(false);
+  });
+
   it('never: a line in the block is missing from the full output above it (red gate, NOT DONE, a fix track)', async () => {
     const R = await load();
     const out = fakeOut();

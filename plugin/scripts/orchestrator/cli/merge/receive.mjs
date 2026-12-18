@@ -47,6 +47,8 @@ const SUMMARY_KEEP = [
   /\bRESULT status=\S/,
   /^WIRING: \d+ open item/,
   /^\s*subagent_type=\S/,
+  // cicd-RV115 (KS-S61 reviewer-gap#2:L1): the Antigravity client's start line (lib/autonomy.js AGENT_LINE).
+  /^\s*Antigravity dispatch intent \{/,
   // FOLD-2b: the folded parts, which receive printed last before the summary (the UNFOLDED part is a waiting task again).
   /^Parts of \S+ done: /,
   /^UNFOLDED: part /,
