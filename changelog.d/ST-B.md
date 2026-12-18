@@ -1,0 +1,1 @@
+Changed: Statistics opens on one 7d, 14d or 28d window for the whole page, a Needs attention strip that shows only when something needs you, and five top tiles whose figures no longer repeat lower down.

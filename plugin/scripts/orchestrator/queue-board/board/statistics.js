@@ -42,11 +42,19 @@ const usd = (x) => {
 };
 const date = (day) => `${day.slice(8, 10)}.${day.slice(5, 7)}`;
 const thousand = (x) => `${counts(Number(x ?? 0) / 1000)}k`;
-/** "25 min", "1 h 38 min". */
+/** "25 min", "1 h 38 min" (the board's other rooms; Statistics reads statDuration). */
 function duration(min) {
   if (min == null) return 'no data';
   const m = Math.round(min);
   return m < 60 ? `${m} min` : `${Math.floor(m / 60)} h ${m % 60} min`;
+}
+/** ST-B: the one duration form of the Statistics tab: under 60 min "38 min", under 48 h "1.6 h", else "2.1 d". */
+function statDuration(min) {
+  if (min == null || !Number.isFinite(Number(min))) return 'no data';
+  const m = Number(min);
+  if (Math.round(m) < 60) return `${Math.round(m)} min`;
+  if (m < 48 * 60) return `${counts(m / 60, 1)} h`;
+  return `${counts(m / 1440, 1)} d`;
 }
 /** A nice cap for the axis: 1, 2, 2.5 or 5 × 10^n, at least x. */
 function roundUp(x) {
@@ -385,9 +393,8 @@ function lineGraphAt({ rows, series, tipsFor, format, summary, empty }) {
   return svg;
 }
 
-/** "3 d" for long times (response time on owner questions), otherwise as duration. */
-const length = (min) =>
-  min == null ? 'no data' : min >= 48 * 60 ? `${counts(min / 1440, 1)} d` : duration(min);
+/** The response time on owner questions: the tab's one duration form (statDuration). */
+const length = (min) => statDuration(min);
 
 /**
  * Whether a chart's advice threshold is crossed (ST-A, review P4 and M5): the reason in words when it is, else null. The
@@ -522,28 +529,133 @@ function tile(name, val, under, detail, tone) {
   );
 }
 
+/** ST-B: a percentage with one decimal only when it has one ("42 %", "12.5 %"). */
+const pctText = (x) => `${counts(x, Number.isInteger(Number(x)) ? 0 : 1)} %`;
+/** ST-B: "Tue 4 Nov" for YYYY-MM-DD (the forecast's dates, read as UTC noon so no zone moves the day). */
+function dayShort(day) {
+  const d = new Date(`${day}T12:00:00Z`);
+  if (!Number.isFinite(d.getTime())) return String(day ?? '');
+  const wd = d.toLocaleDateString('en-GB', { weekday: 'short', timeZone: 'UTC' });
+  const dm = d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', timeZone: 'UTC' });
+  return `${wd} ${dm}`;
+}
+
 /**
- * "Cost per merged change" (keyFigures.costPerMerged from lib/costEstimate.js): the value, the total over the merged
- * count, and a detail line with the week over week trend (S2) and the secondary, estimate-based per content minute
- * figure. Where the cost went (merged, cancelled, open, no task) is in the Cost and tokens section.
+ * ST-B tile 1: cost per merged task, all in (sections.top.costAllIn: the subagents and the orchestrator's own cost over
+ * the tasks merged in the window). Subline: the direct median and the orchestrator share; detail: the trend against the
+ * window before (an arrow and the figure, never only a color). An older server without costAllIn: keyFigures.costPerMerged.
  */
-function costTile(p, windowDays, trend = null) {
-  if (!p.merged)
-    return tile(
-      'Cost per merged change',
-      'no data',
-      `no task merged in the last ${windowDays} days (${usd(p.total_usd)} measured)`,
-    );
+function costAllInTile(d) {
+  const name = 'Cost per merged task';
+  const w = d.windowDays;
+  const c = d.sections?.top?.costAllIn;
+  if (!c) {
+    const p = d.keyFigures?.costPerMerged;
+    if (!p?.merged) return tile(name, 'no data', `no task merged in the last ${w} days`);
+    return tile(name, usd(p.usd_per_merged), `${usd(p.total_usd)} / ${counts(p.merged)} merged (subagents only)`);
+  }
+  if (!c.merged) return tile(name, 'no data', `no task merged in the last ${w} days (${usd(c.total_usd)} measured)`);
+  const under =
+    [
+      c.direct_median != null ? `direct median ${usd(c.direct_median)}` : null,
+      c.share_pct != null ? `orchestrator ${pctText(c.share_pct)}` : null,
+    ]
+      .filter(Boolean)
+      .join(' · ') || `${usd(c.total_usd)} / ${counts(c.merged)} merged`;
+  const trend =
+    c.previous != null
+      ? `${c.usd > c.previous ? '↑' : c.usd < c.previous ? '↓' : '→'} ${usd(c.previous)} the ${w} days before`
+      : null;
+  return tile(name, usd(c.usd), `all in · ${under}`, trend);
+}
+
+/** ST-B tile 2: done against added per day over the window, with the direction in words and an arrow. */
+function doneAddedTile(d) {
+  const io = d.keyFigures?.inOut;
+  const growing = Boolean(d.sections?.top?.growing);
+  if (!io) return tile('Done vs added per day', 'no data', `last ${d.windowDays} days`);
+  const way =
+    io.net > 0
+      ? `↑ growing by ${counts(io.net, 1)} a day`
+      : io.net < 0
+        ? `↓ shrinking by ${counts(-io.net, 1)} a day`
+        : '→ as many done as added';
   return tile(
-    'Cost per merged change',
-    usd(p.usd_per_merged),
-    `${usd(p.total_usd)} all measured cost / ${counts(p.merged)} merged, last ${windowDays} days` +
-      (p.source === 'task-cost' ? ' (task cost only, no usage in the time log)' : ''),
-    (trend ? `${trend}. ` : '') +
-      (p.usd_per_content_min != null
-        ? `Estimate-based, secondary: ${usd(p.usd_per_content_min)} per content minute.`
-        : ''),
+    'Done vs added per day',
+    `${counts(io.out, 1)} / ${counts(io.in, 1)}`,
+    `done / added · ${way}`,
+    growing ? 'More added than done two weeks running.' : null,
+    growing ? 'warn' : null,
   );
+}
+
+/** Fewer merged tasks than this and Right first time says "too few" instead of a rate. */
+const RIGHT_MIN = 5;
+/** ST-B tile 3: right first time (the flow figures over the window); under RIGHT_MIN merged it says too few. */
+function rightFirstTile(d) {
+  const r = d.flow?.rightFirstTime;
+  if (!r || !r.merged) return tile('Right first time', 'no data', 'no merged task in the window');
+  if (r.merged < RIGHT_MIN || r.rate_pct == null)
+    return tile('Right first time', 'too few', `${r.right} of ${r.merged} merged (a rate needs ${RIGHT_MIN})`);
+  return tile('Right first time', pctText(r.rate_pct), `${r.right} of ${r.merged} merged: no fix round, QA deviation, reopen or defect`);
+}
+
+/** ST-B tile 4: the open owner questions now, the oldest wait and the median answer time; a button opens Decisions. */
+function openQuestionsTile(d) {
+  const w = d.sections?.top?.waiting;
+  if (!w) return tile('Open questions', 'no data', 'the question figures could not be built');
+  const box = tile(
+    'Open questions',
+    counts(w.open),
+    [w.oldest_min != null ? `oldest waits ${statDuration(w.oldest_min)}` : 'none waiting', w.median != null ? `median answer ${statDuration(w.median)}` : null]
+      .filter(Boolean)
+      .join(' · '),
+    null,
+    w.warn ? 'warn' : null,
+  );
+  if (typeof openDecisions === 'function')
+    box.append(el('button', { type: 'button', class: 'link-button tile-link', text: 'Open Decisions', onclick: () => openDecisions() }));
+  return box;
+}
+
+/**
+ * ST-B: the forecast in one short form: { day, safe, tasks, cost, scope } from lib/queueForecast.js (null when there is
+ * no forecast or not enough data for one).
+ */
+function focusDone(f) {
+  if (!f?.enough || !f.p50?.date) return null;
+  return {
+    scope: f.focus ? 'Focus' : 'Queue',
+    day: dayShort(f.p50.date),
+    safe: f.p85?.date ? dayShort(f.p85.date) : null,
+    tasks: f.remaining ?? 0,
+    cost: f.expectedCost ?? null,
+  };
+}
+/** "~Tue 4 Nov (likely; safe by Thu 6 Nov · 14 tasks · ~$42.00)". */
+function focusDoneText(x) {
+  const parts = [x.safe ? `safe by ${x.safe}` : null, `${counts(x.tasks)} task${x.tasks === 1 ? '' : 's'}`, x.cost != null ? `~${usd(x.cost)}` : null];
+  return `~${x.day} (likely; ${parts.filter(Boolean).join(' · ')})`;
+}
+
+/**
+ * ST-B tile 5: the quota, the 5-hour and the 7-day percentage with the week's pace. With no reading at all the tile
+ * becomes "Focus done by" (the forecast), and the line under the row is then left out (no figure twice).
+ */
+function quotaTile(d) {
+  const q = d.sections?.top?.quota;
+  const five = d.sections?.top?.fiveHour;
+  const fiveOk = five?.state === 'ok' && five.used_pct != null;
+  if (q || fiveOk) {
+    const value = [fiveOk ? `${pctText(five.used_pct)} 5h` : null, q ? `${pctText(q.used_pct)} 7d` : null].filter(Boolean).join(' · ');
+    const under = q
+      ? `${pctText(q.elapsed_pct)} of the week gone` + (q.pace_pct != null ? ` · pace ${pctText(q.pace_pct)}` : '')
+      : 'no 7-day reading yet';
+    return tile('Quota', value, under, q?.warn ? 'At this pace the quota runs out before it resets.' : null, q?.warn ? 'warn' : null);
+  }
+  const fd = focusDone(d.forecast);
+  if (fd) return tile(`${fd.scope} done by`, `~${fd.day}`, focusDoneText(fd).replace(`~${fd.day} `, ''));
+  return tile('Focus done by', 'no forecast', d.forecast?.reason ?? 'no quota reading and no forecast yet');
 }
 
 /** "Blockers last 7 days": a plain table (code, count, time) from queueLogic.blockerSummary, top first. */
@@ -577,7 +689,7 @@ function blockerTable(rows) {
                 null,
                 el('th', { scope: 'row', text: r.code }),
                 el('td', { text: `${counts(r.count)}${r.open ? ` (${r.open} open)` : ''}` }),
-                el('td', { text: duration(Math.round(r.ms / 60_000)) }),
+                el('td', { text: statDuration(Math.round(r.ms / 60_000)) }),
               ),
             ),
           ),
@@ -760,7 +872,8 @@ function flowTable(f, part = 'quality') {
       el(
         'tbody',
         null,
-        (auto ? own : rows).map(([name, val, detail]) =>
+        // ST-B: First pass and Right first time are a top tile, so their rows are left out here.
+        (auto ? own : rows.filter(([name]) => !TOP_FIGURES.flow.includes(name))).map(([name, val, detail]) =>
           el('tr', null, el('th', { scope: 'row', text: name }), el('td', { text: val }), el('td', { text: detail })),
         ),
       ),
@@ -811,7 +924,7 @@ function transcriptMetricsSection(m, windowDays) {
   const e = m.apiErrors ?? {};
   const facts = [
     m.time?.rowsWithActive
-      ? `Active time ${duration(m.time.active_s / 60)} of ${duration(m.time.duration_s / 60)} wall time ` +
+      ? `Active time ${statDuration(m.time.active_s / 60)} of ${statDuration(m.time.duration_s / 60)} wall time ` +
         `(${counts(m.time.idle_gaps)} idle gaps left out).`
       : null,
     e.rate_limit || e.overloaded || e.other
@@ -974,87 +1087,157 @@ function statSection(id, title, ...content) {
   return fold;
 }
 
-/** The five numbers on top (S2): cost per merged change, finished against new, right first time, waiting on you, quota. */
+/**
+ * ST-B: the five tiles on top, always five and in this order: cost per merged task all in, done against added per day,
+ * right first time, open questions, quota (or Focus done by without a reading). None of their figures shows again lower
+ * on the page (TOP_FIGURES lists the lower rows left out).
+ */
 function topRow(d) {
-  const n = d.keyFigures;
-  const top = d.sections?.top ?? {};
-  const out = [];
-  // 1. Cost per merged change, with the week over week trend as text (an arrow, never only a color).
-  const ct = top.costTrend;
-  const trend =
-    ct?.this != null && ct?.last != null
-      ? `${ct.this > ct.last ? '↑' : ct.this < ct.last ? '↓' : '→'} this week ${usd(ct.this)}, the week before ${usd(ct.last)}`
-      : null;
-  if (n.costPerMerged) out.push(costTile(n.costPerMerged, d.windowDays, trend));
-  // 2. Finished against new per day, warn only when the queue grew in both of the last two weeks.
-  if (n.inOut)
-    out.push(
-      tile(
-        'Finished against new',
-        `${counts(n.inOut.out, 1)} out / ${counts(n.inOut.in, 1)} in`,
-        `per day, last ${d.doneDays} days · ` +
-          (n.inOut.net > 0
-            ? `↑ the queue grows by ${counts(n.inOut.net, 1)} a day`
-            : n.inOut.net < 0
-              ? `↓ the queue shrinks by ${counts(-n.inOut.net, 1)} a day`
-              : '→ as many in as out'),
-        top.growing ? 'The queue grew in both of the last two weeks.' : null,
-        top.growing ? 'warn' : null,
-      ),
-    );
-  // 3. Right first time (the flow figures).
-  const r = d.flow?.rightFirstTime;
-  out.push(
-    tile(
-      'Right first time',
-      r?.rate_pct == null ? 'no data' : `${counts(r.rate_pct, Number.isInteger(r.rate_pct) ? 0 : 1)} %`,
-      r ? `${r.right} of ${r.merged} merged, last 14 days: no fix round, QA deviation, reopen or defect` : 'no merged task yet',
-    ),
-  );
-  // 4. Waiting on you: shown also with too few answers (says so instead of hiding the tile).
-  const w = top.waiting;
-  if (w)
-    out.push(
-      tile(
-        'Waiting on you',
-        w.median != null ? length(w.median) : 'too few answers yet',
-        w.median != null
-          ? `median from question to answer, ${w.answered} answers`
-          : `${w.answered} of ${d.responseMin ?? 5} answers with a time needed for a median`,
-        `${counts(w.open)} open question${w.open === 1 ? '' : 's'} now` +
-          (w.oldest_min != null ? `, the oldest waiting ${length(w.oldest_min)}` : ''),
-        w.warn ? 'warn' : null,
-      ),
-    );
-  // 5. The quota: the week's when the status line saved one, else the daily quota, else what is missing.
-  const q = top.quota;
-  // ST-DATA-1: one line on the 5-hour window (lib/statisticsSections.js fiveHourQuota); no reading, no line.
-  const fiveHour = top.fiveHour?.line ?? null;
-  const withFive = (detail) => [detail, fiveHour].filter(Boolean).join(' ') || null;
-  if (q)
-    out.push(
-      tile(
-        'Weekly quota',
-        `${counts(q.used_pct)} % used`,
-        `${counts(q.elapsed_pct)} % of the quota week gone` +
-          (q.pace_pct != null ? `; at this pace the week ends at about ${counts(q.pace_pct)} %` : ''),
-        withFive(q.warn ? 'At this pace the quota runs out before it resets.' : null),
-        q.warn ? 'warn' : null,
-      ),
-    );
-  else if (n.dailyBudget)
-    out.push(
-      tile(
-        'Usage today',
-        usd(n.usageToday),
-        `of ${usd(n.dailyBudget)} daily quota (${Math.round((n.usageToday / n.dailyBudget) * 100)} %)`,
-        withFive(null),
-        n.usageToday > n.dailyBudget ? 'warn' : null,
-      ),
-    );
-  else out.push(tile('Weekly quota', 'no reading', 'the status line has saved no quota reading yet (Pro or Max only)', withFive(null)));
+  const out = [costAllInTile(d), doneAddedTile(d), rightFirstTile(d), openQuestionsTile(d), quotaTile(d)];
   return el('section', { class: 'keyFigures', 'aria-label': 'Key figures' }, out);
 }
+
+/**
+ * ST-B: the line under the tiles, "Focus done by: ~Tue 4 Nov (likely; safe by …)", from the forecast. Null when there is
+ * none, or when the quota tile already became "Focus done by" (no reading), so the figure never shows twice.
+ */
+function focusLine(d) {
+  const fd = focusDone(d.forecast);
+  if (!fd) return null;
+  const top = d.sections?.top;
+  if (!top?.quota && !(top?.fiveHour?.state === 'ok' && top.fiveHour.used_pct != null)) return null;
+  return el('p', { class: 'stat-forecast', text: `${fd.scope} done by: ${focusDoneText(fd)}` });
+}
+
+/**
+ * ST-B: the Needs attention items. Each function returns null (nothing to say) or { text, tab }: the line and the sub-tab
+ * its link opens (a Statistics section id, or 'decisions' for the Decisions room). Later tasks add items at the END.
+ */
+const ATTENTION_ITEMS = [
+  // The 7-day quota runs out before it resets at this pace (weekQuota.warn: pace over 100 % after the first hours).
+  (d) => {
+    const q = d.sections?.top?.quota;
+    return q?.warn ? { text: `Quota pace ${pctText(q.pace_pct)}: at this rate the weekly quota runs out before it resets.`, tab: 'cost' } : null;
+  },
+  // More added than done in each of the last two weeks.
+  (d) => (d.sections?.top?.growing ? { text: 'More tasks added than done two weeks running: the queue grows.', tab: 'flow' } : null),
+  // An open owner question older than the open-question warning.
+  (d) => {
+    const w = d.sections?.top?.waiting;
+    return w?.oldest_warn
+      ? { text: `An owner question has waited ${statDuration(w.oldest_min)} (the warning is at ${statDuration(w.oldest_warn_min)}).`, tab: 'decisions' }
+      : null;
+  },
+  // The orchestrator's share of all measured cost over orchestratorSplit's warn_pct.
+  (d) => {
+    const c = d.sections?.top?.costAllIn;
+    return c?.warn ? { text: `The orchestrator is ${pctText(c.share_pct)} of all measured cost (the warning is at ${pctText(c.warn_pct)}).`, tab: 'cost' } : null;
+  },
+];
+/** The items that fire now (an item that throws counts as quiet). */
+function attentionItems(d) {
+  return ATTENTION_ITEMS.map((f) => {
+    try {
+      return f(d);
+    } catch {
+      return null; // error-ignored: one broken item never hides the others
+    }
+  }).filter((x) => x && x.text);
+}
+/** The names the strip's links say. */
+const STAT_TAB_NAMES = Object.freeze({ cost: 'Cost and tokens', flow: 'Flow', quality: 'Quality', machine: 'Machine', efficiency: 'Efficiency', decisions: 'Decisions' });
+/** Opens a sub-tab: Decisions, or a Statistics section (opened, scrolled to and focused). */
+function openStatTab(tab) {
+  if (tab === 'decisions') {
+    if (typeof openDecisions === 'function') openDecisions();
+    return;
+  }
+  const fold = document.getElementById(`stat-section-${tab}`);
+  if (!fold) return;
+  fold.open = true;
+  fold.scrollIntoView?.({ block: 'start' });
+  fold.querySelector('summary')?.focus();
+}
+/** The Needs attention strip: null (nothing drawn, 0 px) when no item fires, else one line per item with its link. */
+function attentionStrip(d) {
+  const items = attentionItems(d);
+  if (!items.length) return null;
+  return el(
+    'section',
+    { class: 'stat-attention', 'aria-labelledby': 'stat-attention-title' },
+    el('h3', { id: 'stat-attention-title', class: 'stat-attention-title', text: 'Needs attention' }),
+    el(
+      'ul',
+      { class: 'stat-attention-list' },
+      items.map((x) =>
+        el(
+          'li',
+          null,
+          el('span', { text: x.text }),
+          ' ',
+          el('button', { type: 'button', class: 'link-button', text: `Open ${STAT_TAB_NAMES[x.tab] ?? x.tab}`, onclick: () => openStatTab(x.tab) }),
+        ),
+      ),
+    ),
+  );
+}
+
+/** ST-B: the windows the header offers and the key the choice is kept under (this browser only). */
+const STAT_WINDOWS = Object.freeze([7, 14, 28]);
+const STAT_DAYS_KEY = 'queue-board-stat-days';
+/** The window the page shows: the saved choice when it is 7, 14 or 28, else 14. */
+function statDays() {
+  let v = null;
+  try {
+    v = Number(store.getItem(STAT_DAYS_KEY));
+  } catch {
+    v = null; // error-ignored: no storage, the default
+  }
+  return STAT_WINDOWS.includes(v) ? v : 14;
+}
+/** Picks a window: saved, the old figures dropped (they are another window's) and fetched again. */
+function setStatDays(n) {
+  if (!STAT_WINDOWS.includes(n) || n === statDays()) return;
+  store.setItem(STAT_DAYS_KEY, String(n));
+  t.stat.data = null;
+  t.stat.version = null;
+  if (typeof draw === 'function') draw();
+  if (typeof getStatistics === 'function') getStatistics();
+}
+/** The 7d | 14d | 28d segmented control (role group, aria-pressed), the same .toggles as the other switches. */
+function windowPicker() {
+  const now = statDays();
+  return el(
+    'div',
+    { class: 'toggles stat-window', role: 'group', 'aria-label': 'Statistics window' },
+    STAT_WINDOWS.map((n) =>
+      el('button', {
+        type: 'button',
+        class: 'toggles-button',
+        'aria-pressed': n === now ? 'true' : 'false',
+        'data-days': String(n),
+        text: `${n}d`,
+        onclick: () => setStatDays(n),
+      }),
+    ),
+  );
+}
+/** The header: Statistics with its "?", the window choice and the short price note with its own "?". */
+function statHead() {
+  return el(
+    'div',
+    { class: 'stat-head' },
+    el('h2', { class: 'decide-heading', text: 'Statistics' }),
+    toggletip('stat.window', { label: 'Statistics' }),
+    windowPicker(),
+    el('span', { class: 'stat-price', text: 'API list price, not your bill' }),
+    toggletip('stat.price', { label: 'API list price' }),
+  );
+}
+/** A visible chip for a card whose window does not follow the header (Efficiency: 28 days, as ravenseat cost). */
+const windowChip = (days) => el('span', { class: 'stat-chip', text: `${days}d` });
+/** ST-B: the lower rows that repeat a top tile's figure; the board leaves them out (the CLI keeps them). */
+const TOP_FIGURES = Object.freeze({ efficiency: ['costAllIn', 'costDirect', 'firstPass', 'rightFirstTime'], flow: ['First pass', 'Right first time'] });
 
 /** Section A: what the days cost, where the money goes, the token mix, cache expiry, context and the top tasks. */
 function costSectionOf(d) {
@@ -1249,7 +1432,7 @@ function costSectionOf(d) {
  */
 function plansFollowUp(p) {
   if (!p?.rows?.length) return null;
-  const hours = (m) => (m == null ? '-' : duration(m));
+  const hours = (m) => (m == null ? '-' : statDuration(m));
   const success = (r) => (r.question ? r.success ?? 'not answered' : '-');
   return el(
     'section',
@@ -1369,20 +1552,20 @@ function flowSectionOf(d) {
                   { val: k.work.median ?? 0, css: 's-work' },
                   { val: k.review.median ?? 0, css: 's-review' },
                 ],
-                text: duration(sum(k)),
-                tips: `${k.class}, median of ${k.count}: work ${duration(k.work.median)} + review and merge ${duration(k.review.median)}`,
+                text: statDuration(sum(k)),
+                tips: `${k.class}, median of ${k.count}: work ${statDuration(k.work.median)} + review and merge ${statDuration(k.review.median)}`,
               },
             ],
             strokes:
               k.estimateAverage != null
-                ? [{ val: k.estimateAverage, css: 'line-estimate', tips: `${k.class}: estimated average ${duration(k.estimateAverage)}` }]
+                ? [{ val: k.estimateAverage, css: 'line-estimate', tips: `${k.class}: estimated average ${statDuration(k.estimateAverage)}` }]
                 : [],
           })),
           max: Math.max(1, ...classes.flatMap((k) => [sum(k), k.estimateAverage ?? 0])),
-          format: (v) => duration(v),
+          format: (v) => statDuration(v),
           summary:
             'Median time from start to done per class: ' +
-            classes.map((k) => `${k.class} ${duration(sum(k))}`).join(', ') +
+            classes.map((k) => `${k.class} ${statDuration(sum(k))}`).join(', ') +
             '. The line is the estimated average.',
           empty: 'No finished tasks with all the times yet.',
         })
@@ -1391,7 +1574,7 @@ function flowSectionOf(d) {
     {
       help: 'stat.chart.taskTime',
       inline:
-        `Median ${duration(n.cycleMedian)} over ${n.cycleCount} tasks` +
+        `Median ${statDuration(n.cycleMedian)} over ${n.cycleCount} tasks` +
         (n.accuracy == null ? '' : `; actual over estimate ${counts(n.accuracy, 2)} ×`) +
         (d.excluded.class ? `; ${d.excluded.class} without all times left out.` : '.'),
     },
@@ -1579,7 +1762,8 @@ function efficiencySectionOf(d, error = null) {
   if (e.empty)
     return statSection('efficiency', 'Efficiency', body(`No task accepted and no cost measured in the last ${e.days} days yet.`));
   const rows = [];
-  for (const x of e.items) {
+  // ST-B: the cost per task, first pass and right first time rows repeat a top tile, so they are left out here.
+  for (const x of e.items.filter((i) => !TOP_FIGURES.efficiency.includes(i.key))) {
     const helpId = `eff-help-${x.key}`;
     const help = el(
       'tr',
@@ -1617,7 +1801,7 @@ function efficiencySectionOf(d, error = null) {
     el(
       'section',
       { class: 'stat-card', 'aria-labelledby': 'efficiency-stat-title' },
-      el('h4', { id: 'efficiency-stat-title', class: 'stat-card-title', text: `Is the work worth what it costs? Last ${e.days} days` }),
+      el('h4', { id: 'efficiency-stat-title', class: 'stat-card-title' }, `Is the work worth what it costs? Last ${e.days} days `, windowChip(e.days)),
       scrollBox(
         el(
           'table',
@@ -1642,10 +1826,8 @@ function efficiencySectionOf(d, error = null) {
 function drawStatistics() {
   const d = t.stat.data;
   GW = graphWidth();
-  // B30: a one-line header with the "?", drawn while the figures load too.
-  main.append(
-    el('div', { class: 'stat-head' }, el('h2', { class: 'decide-heading', text: 'Statistics' }), toggletip('stat.window', { label: 'Statistics' })),
-  );
+  // B30: a one-line header with the "?", drawn while the figures load too. ST-B: with the window choice and price note.
+  main.append(statHead());
   if (!d) {
     main.append(
       el('p', {
@@ -1658,9 +1840,8 @@ function drawStatistics() {
     return;
   }
   main.append(
-    topRow(d),
-    // The forecast (lib/queueForecast.js, the same as `ravenseat forecast` and the box in Focus).
-    ...(d.forecast?.text ? [el('p', { class: 'stat-forecast', text: `Forecast: ${d.forecast.text}` })] : []),
+    // ST-B: append() turns null into "null", so the strip (null when nothing fires) and the Focus line are filtered.
+    ...[attentionStrip(d), topRow(d), focusLine(d)].filter(Boolean),
     efficiencySectionOf(d),
     costSectionOf(d),
     flowSectionOf(d),

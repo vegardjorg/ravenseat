@@ -26,6 +26,10 @@ const CE = require('./costEstimate.js');
 /** The charts show the last 14 days; "finished" in the key figures the last 7. */
 const WINDOW_DAYS = 14;
 const DONE_DAYS = 7;
+/** ST-B: the windows the Statistics page offers (7d | 14d | 28d); anything else falls back to WINDOW_DAYS. */
+const WINDOWS = Object.freeze([7, 14, 28]);
+/** The window in days for a request value ("7", 28, null …): one of WINDOWS, else WINDOW_DAYS. */
+const windowOf = (x) => (x != null && x !== '' && WINDOWS.includes(Number(x)) ? Number(x) : WINDOW_DAYS);
 /** The context cap for a track when no Claude Code settings file sets autoCompactWindow (setup --settings writes 300k). */
 const CONTEXT_CAP = 300_000;
 /** The classes in fixed order (the charts are stacked in this order). */
@@ -213,9 +217,10 @@ function orchestratorNote(orch) {
  *   costQueue: the queue for the cost figure (lib/costMeasures.js measuredQueue: without the tasks of a client that
  *   reports no usage); `queue` without it
  */
-function statistics(queue, rows, { now = Date.now(), tz = TK.TZ, cap = CONTEXT_CAP, sessionRows = null, costQueue = null } = {}) {
+function statistics(queue, rows, { now = Date.now(), tz = TK.TZ, cap = CONTEXT_CAP, sessionRows = null, costQueue = null, windowDays = WINDOW_DAYS } = {}) {
   const g = { ...L.DEFAULT_LIMITS, ...(queue?.limits ?? {}) };
-  const days = daysBackward(now, WINDOW_DAYS, tz);
+  const win = windowOf(windowDays);
+  const days = daysBackward(now, win, tz);
   const inWindow = new Set(days);
   const last7 = new Set(days.slice(-DONE_DAYS));
   const today = days[days.length - 1];
@@ -237,9 +242,10 @@ function statistics(queue, rows, { now = Date.now(), tz = TK.TZ, cap = CONTEXT_C
     if (addedAt.has(d)) addedAt.set(d, addedAt.get(d) + 1);
   }
   const inOutPerDay = days.map((d) => ({ day: d, in: addedAt.get(d), out: perDay.get(d).sum }));
-  const last = inOutPerDay.slice(-DONE_DAYS);
-  const inSum = last.reduce((s, r) => s + r.in, 0);
-  const outSum = last.reduce((s, r) => s + r.out, 0);
+  // ST-B: the average per day over the whole window the page picked (7, 14 or 28 days).
+  const inSum = inOutPerDay.reduce((s, r) => s + r.in, 0);
+  const outSum = inOutPerDay.reduce((s, r) => s + r.out, 0);
+  const growing = growingTwoWeeks(queue, now, tz);
 
   // ---- Time from question to answer (responseTimes). Shown only with enough resolutions with a time. ----
   const responseTimes = responseTimesOf(queue);
@@ -307,14 +313,14 @@ function statistics(queue, rows, { now = Date.now(), tz = TK.TZ, cap = CONTEXT_C
   const costPerMerged = CE.perMergedChange({
     queue: costQueue ?? queue,
     events: TK.usageEvents(rows ?? [], tz),
-    from: now - WINDOW_DAYS * 86_400_000,
+    from: now - win * 86_400_000,
     to: now + 1,
   });
 
   const dailyBudget = Number(g.dailyBudget);
   return {
-    windowDays: WINDOW_DAYS,
-    doneDays: DONE_DAYS,
+    windowDays: win,
+    doneDays: win,
     nightWindow: g.nightWindow,
     keyFigures: {
       finished: finished.filter((o) => last7.has(TK.dayFor(o.done, tz))).length,
@@ -329,12 +335,14 @@ function statistics(queue, rows, { now = Date.now(), tz = TK.TZ, cap = CONTEXT_C
         g.dailyBudget != null && Number.isFinite(dailyBudget) && dailyBudget > 0
           ? dailyBudget
           : null,
-      // Per day on average over the last 7 days; net > 0 means the queue is growing.
+      // Per day on average over the window; net > 0 means the queue is growing.
       inOut: {
-        in: round(inSum / DONE_DAYS, 1),
-        out: round(outSum / DONE_DAYS, 1),
-        net: round((inSum - outSum) / DONE_DAYS, 1),
+        in: round(inSum / win, 1),
+        out: round(outSum / win, 1),
+        net: round((inSum - outSum) / win, 1),
       },
+      // ST-B: more added than done in both of the last two weeks (always 14 days, whatever the window).
+      growing,
       // The batch queue is counted separately (waiting to be packed, not to be started).
       batchQueue: batchQueueNumber(queue),
       responseTime:
@@ -378,8 +386,33 @@ function statistics(queue, rows, { now = Date.now(), tz = TK.TZ, cap = CONTEXT_C
     models: [...models.entries()]
       .map(([model, count]) => ({ model, count }))
       .sort((a, b) => b.count - a.count),
-    metrics: transcriptMetrics(rows, now),
+    metrics: transcriptMetrics(rows, now, win),
   };
+}
+
+/**
+ * ST-B: true when more tasks were added than finished in each of the last two weeks (days 14 to 8 back and the last 7),
+ * entries outside the queue left out. Independent of the page's window, so a 7-day page still sees two weeks.
+ */
+function growingTwoWeeks(queue, now = Date.now(), tz = TK.TZ) {
+  const days = daysBackward(now, 14, tz);
+  const first = new Set(days.slice(0, 7));
+  const second = new Set(days.slice(7));
+  const net = [0, 0];
+  for (const o of queue?.tasks ?? []) {
+    if (!o || L.isExternalRow(o)) continue;
+    if (o.added_at) {
+      const d = TK.dayFor(o.added_at, tz);
+      if (first.has(d)) net[0] += 1;
+      else if (second.has(d)) net[1] += 1;
+    }
+  }
+  for (const o of doneInWindow(queue, days, tz)) {
+    const d = TK.dayFor(o.done, tz);
+    if (first.has(d)) net[0] -= 1;
+    else if (second.has(d)) net[1] -= 1;
+  }
+  return net[0] > 0 && net[1] > 0;
 }
 
 /** The number of tools the Statistics tab lists (top by calls). */
@@ -389,9 +422,9 @@ const METRICS_TOOLS = 10;
  * error rate, the API errors, the active time and the killed agents, the last WINDOW_DAYS days. Kept apart from
  * `statistics` to keep merges simple.
  */
-function transcriptMetrics(rows, now = Date.now()) {
+function transcriptMetrics(rows, now = Date.now(), windowDays = WINDOW_DAYS) {
   const m = require('./transcriptMetrics.js').metricsSummary(rows ?? [], {
-    from: now - WINDOW_DAYS * 86_400_000,
+    from: now - windowOf(windowDays) * 86_400_000,
     to: now + 1,
   });
   return { ...m, tools: m.tools.slice(0, METRICS_TOOLS) };
@@ -400,6 +433,9 @@ function transcriptMetrics(rows, now = Date.now()) {
 module.exports = {
   WINDOW_DAYS,
   DONE_DAYS,
+  WINDOWS,
+  windowOf,
+  growingTwoWeeks,
   CONTEXT_CAP,
   CLASSES,
   AGE_PERCENTILE,

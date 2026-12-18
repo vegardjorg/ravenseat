@@ -91,10 +91,51 @@ describe('per-day chart values reachable without hover', () => {
     expect(fnOf('graph')).toMatch(/empty \? null : dayValuesFold\(content\)/);
   });
 
+  it('ST-B: a 28-day window gives one table row per day', () => {
+    const many = Array.from({ length: 28 }, (_, i) => ({ day: `2026-12-${String(i + 1).padStart(2, '0')}`, usd: i, night: 0 }));
+    expect(lib.dayValueRows(many, tipsFor)).toHaveLength(28);
+  });
+
   it('money reads like the axes: "$11.82", "$250", "-$3.00"', () => {
     expect(lib.usd(11.82)).toBe('$11.82');
     expect(lib.usd(250)).toBe('$250');
     expect(lib.usd(-3)).toBe('-$3.00');
     expect(lib.usd(undefined as unknown as number)).toBe('$0.00');
+  });
+});
+
+// ST-B: GET /api/statistics?days= picks the window (7, 14 or 28); anything else falls back to 14. The route reads the
+// query and hands the window to the statistics builder, which keeps one cached result per window.
+describe('the statistics API answers per window', () => {
+  const route = async (query: string) => {
+    const views = await import('../../../../plugin/scripts/orchestrator/queue-board/api/views.mjs');
+    const asked: number[] = [];
+    let answer: { status: number; body: any } | null = null;
+    const ctx = {
+      json: (_res: unknown, status: number, body: unknown) => (answer = { status, body }),
+      statistics: (days: number) => {
+        asked.push(days);
+        return { version: `v${days}`, data: { windowDays: days } };
+      },
+    };
+    views.viewRoutes(ctx).getStatistics({}, {}, new URL(`http://x/api/statistics${query}`));
+    return { asked, answer: answer! };
+  };
+
+  it('?days=7 and ?days=28 build that window; the version is per window', async () => {
+    for (const d of [7, 28]) {
+      const r = await route(`?days=${d}`);
+      expect(r.asked).toEqual([d]);
+      expect(r.answer.body).toEqual({ version: `v${d}`, data: { windowDays: d } });
+    }
+  });
+
+  it('no days, or a value that is not 7, 14 or 28, is 14', async () => {
+    for (const q of ['', '?days=30', '?days=abc', '?days=', '?days=14']) expect((await route(q)).asked, q).toEqual([14]);
+  });
+
+  it('"unchanged" only for the same window\'s version', async () => {
+    expect((await route('?days=7&version=v7')).answer.body).toEqual({ version: 'v7', unchanged: true });
+    expect((await route('?days=28&version=v7')).answer.body.unchanged).toBeUndefined();
   });
 });
