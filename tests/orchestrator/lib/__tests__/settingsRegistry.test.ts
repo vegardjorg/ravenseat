@@ -1137,6 +1137,22 @@ describe('the read trim and session log settings (READ-TRIM-SETTINGS-1)', () => 
       expect(row!.title.length, k).toBeGreaterThan(0);
       expect(row!.explanation.length, k).toBeGreaterThan(20);
     }
+    // KS-S58 (review tests#2 L1): the type and the group of each row, so a wrong one (trimLines as text) is caught.
+    const shape = (k: string) => {
+      const row = (R.SETTINGS as Row[]).find((r) => r.key === k)!;
+      return [row.type, row.category];
+    };
+    expect(shape('readGuard.trim')).toEqual(['onoff', 'files']);
+    expect(shape('readGuard.trimLines')).toEqual(['integer', 'files']);
+    expect(shape('readGuard.trimPatterns')).toEqual(['list', 'files']);
+    expect(shape('sessionLog.warnMb')).toEqual(['number', 'project']);
+  });
+
+  it('sessionLog.warnMb 0 turns the warning off, as a number or as the text a settings edit stores', () => {
+    expect(SL.thresholdBytes({ sessionLog: { warnMb: 0 } })).toBe(0);
+    expect(SL.thresholdBytes({ sessionLog: { warnMb: '0' } })).toBe(0);
+    expect(SL.thresholdBytes({ sessionLog: { warnMb: 50 } })).toBe(50 * 1024 * 1024);
+    expect(SL.thresholdBytes({ sessionLog: { warnMb: -1 } })).toBe(SL.thresholdBytes({}));
   });
 
   it('the STANDARD defaults are the ones readTrim.js and sessionLogSize.js use built in', () => {
