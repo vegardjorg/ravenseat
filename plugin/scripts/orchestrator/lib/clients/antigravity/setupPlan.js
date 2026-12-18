@@ -23,7 +23,10 @@ const path = require('node:path');
 const { PLUGIN_LAYOUT } = require('./facts.js');
 const { isPolicyHost } = require('../trust.cjs');
 
-/** The skills and agents the plugin would carry (the queue's own, renamed to Antigravity's tools in B2). */
+/**
+ * The skills and agents the plugin would carry (the queue's own). ./packageBuild.js ports every one on disk and writes a
+ * PORT-NOTES line for a name missing here (tune, as of 18.12) or missing on disk (AG-HOST-SETUP-1).
+ */
 const SKILLS = Object.freeze([
   'setup', 'queue', 'parallel-wave', 'add-to-queue', 'decide', 'pick',
   'review', 'ask', 'board', 'plans', 'add-helper', 'kickstart', 'start',
