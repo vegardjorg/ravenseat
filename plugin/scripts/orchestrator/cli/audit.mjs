@@ -973,14 +973,22 @@ export async function cmdAudit() {
     if (sub === 'init') {
       const args = positional(2, withValue);
       const hasLens = args.length && LENS_NAME_RE.test(args[0]) && fs.existsSync(path.join(SHIPPED, `${args[0]}.json`));
+      // Only the value right after each --exclude: a scope path after it stays a scope path. A trailing --exclude or
+      // one followed by another flag is a usage error, never dropped silently.
+      const exclude = [];
+      a.forEach((x, i) => {
+        if (x !== '--exclude') return;
+        const v = a[i + 1];
+        if (v === undefined || String(v).startsWith('--')) die('audit init: --exclude needs a glob, e.g. --exclude "*.css" or --exclude "docs/**"', 1);
+        exclude.push(v);
+      });
       const r = auditInit({
         ...base,
         lens: hasLens ? args[0] : lens,
         paths: hasLens ? args.slice(1) : args,
         maxFiles: num('--max-files'),
         maxLines: num('--max-lines'),
-        // Only the value right after each --exclude: a scope path after it stays a scope path.
-        exclude: a.flatMap((x, i) => (x === '--exclude' && a[i + 1] !== undefined && !String(a[i + 1]).startsWith('--') ? [a[i + 1]] : [])),
+        exclude,
       });
       print(
         { run: r.run.id, units: r.units.length, carried: r.carried, parts: Object.keys(r.run.parts).length, oversized: r.oversized, excluded: r.excluded, dir: r.dir },

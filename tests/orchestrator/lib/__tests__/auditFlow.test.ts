@@ -6,7 +6,7 @@
 // report and SARIF are derived. Also the shipped checklist: every item has an id, CWE, ASVS ref and a version.
 // =============================================================
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -204,6 +204,46 @@ describe('queue.mjs audit (spawned in a fixture repo): flags, and the bridge lan
     expect(rec.bridged).toHaveLength(1);
     const rows = FL.read(repo).rows.filter((x: { caught_by: string }) => x.caught_by === 'review:audit');
     expect(rows.map((x: { id: string; stage: string }) => [x.id, x.stage])).toEqual([[rec.bridged[0], 'audit']]);
+  });
+
+  it('init --exclude <glob> reaches auditInit (a positive excluded count, fewer units); a missing glob is a usage error', () => {
+    const own = fs.mkdtempSync(path.join(os.tmpdir(), 'audit-cli-excl-'));
+    try {
+      const g = (...args: string[]) => execFileSync('git', args, { cwd: own, stdio: 'ignore', env: cleanEnvNoGit() });
+      g('init', '-q');
+      g('config', 'user.email', 'audit@example.invalid');
+      g('config', 'user.name', 'Audit Test');
+      g('config', 'core.autocrlf', 'false');
+      for (const [rel, text] of [['src/server.ts', 'export const a = 1;\n'], ['web/a.js', 'x();\n'], ['web/b.js', 'y();\n']]) {
+        fs.mkdirSync(path.dirname(path.join(own, rel)), { recursive: true });
+        fs.writeFileSync(path.join(own, rel), text);
+      }
+      g('add', '-A');
+      g('commit', '-q', '-m', 'fixture');
+      const run = (...args: string[]) =>
+        spawnSync(process.execPath, [QUEUE, 'audit', 'init', ...args], { cwd: own, env: env(), encoding: 'utf8' });
+      const json = (...args: string[]) => {
+        const r = run(...args, '--json');
+        expect(r.status, r.stderr).toBe(0);
+        return JSON.parse(r.stdout);
+      };
+      // Three files over a cap of two: the parts src and web, 2 x 8 units.
+      const all = json('--max-files', '2');
+      expect(all.excluded).toBe(0);
+      expect(all.units).toBe(16);
+      // Without the two .js files the tree fits the cap: one part, 8 units.
+      const some = json('--max-files', '2', '--exclude', '*.js');
+      expect(some.excluded).toBe(2);
+      expect(some.units).toBeLessThan(all.units);
+      expect(some.units).toBe(8);
+      for (const bad of [['--exclude'], ['--exclude', '--json'], ['src', '--exclude', '--max-files', '2']]) {
+        const r = run(...bad);
+        expect(r.status).toBe(1);
+        expect(r.stderr).toMatch(/--exclude needs a glob/);
+      }
+    } finally {
+      fs.rmSync(own, { recursive: true, force: true });
+    }
   });
 });
 
