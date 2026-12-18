@@ -232,18 +232,18 @@ function stripComments(text: string): string {
     .join('\n');
 }
 
-/** True when the paren that opens `s` is not closed within `s` (parens counted). */
-function stillOpen(s: string): boolean {
-  let depth = 0;
-  for (const c of s) {
-    if (c === '(') depth++;
-    else if (c === ')' && --depth === 0) return false;
-  }
-  return depth > 0;
-}
-
 /** The detached starts in one file that bypass the hide: one line each (file:line and the reason). */
 function detachedBypasses(rel: string, raw: string): string[] {
+  // Inside the scan, not a top-level helper: tests/guards/gate-31.test.mjs rebuilds this function from its own source
+  // (plus stripComments). True when the paren that opens `s` is not closed within `s` (parens counted).
+  const stillOpen = (s: string) => {
+    let depth = 0;
+    for (const c of s) {
+      if (c === '(') depth++;
+      else if (c === ')' && --depth === 0) return false;
+    }
+    return depth > 0;
+  };
   if (!/detached:\s*true/.test(raw)) return [];
   const text = stripComments(raw);
   // The stripped text: a comment that only mentions installHideDefault() exempts nothing (cicd-RV83, WINHIDE-3 review).
