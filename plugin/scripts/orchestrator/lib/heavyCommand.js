@@ -209,8 +209,9 @@ function nowPlan({ now, targeted, max = TARGETED_MAX }) {
     refused: {
       code: 2,
       line:
-        `ravenseat heavy --now: only a targeted vitest run (vitest run with 1 to ${max} test files, no pipe, chain or ` +
-        'redirect) starts without a slot; this line is not one, so nothing ran. Drop --now to run it in the machine queue.',
+        // cicd-RV94 L2: the same runners isTargetedRun accepts, not vitest alone.
+        `ravenseat heavy --now: only a targeted vitest run (or jest, pytest, go test, cargo test or dotnet test) with 1 to ${max} ` +
+        'test files, no pipe, chain or redirect, starts without a slot; this line is not one, so nothing ran. Drop --now to run it in the machine queue.',
     },
   };
 }

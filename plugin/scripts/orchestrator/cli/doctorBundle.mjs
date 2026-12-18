@@ -17,7 +17,7 @@
 // the write, the secret patterns (lib/secretScan.js matchLine): a hit masks the value and names the field in one line.
 //
 // buildBundle and writeBundle are pure apart from the one write; cmdDoctorBundle gathers the inputs. Called from
-// cli/doctor.mjs cmdDoctor after the rows are made (a WIRE line). Tested in: lib/__tests__/doctorBundle.test.ts.
+// cli/doctor.mjs cmdDoctor after the rows are made (`--bundle`). Tested in: tests/orchestrator/lib/__tests__/doctorBundle.test.ts.
 // =============================================================
 
 import fs from 'node:fs';
