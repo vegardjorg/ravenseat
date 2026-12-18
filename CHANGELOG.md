@@ -115,6 +115,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - Owner lines and "push" words used before the spent log existed stay used when their old marker file is deleted later.
 - After a push, only the session that holds the orchestrator role resumes the queue on /clear; a /clear in a second session shows who holds the role and how to take it over, and changes nothing.
 - The approval guards see a queue call behind an unknown node option with more flags after it, ask before a shell line writes or removes the spent owner record's witness file, read `\printf` and PowerShell's escaped cmdlet names as the commands they are, and no longer treat `.ravenseat/data/` as a control folder.
+- The board's Hooks panel shows your own hooks' commands redacted, with URLs cut to their host, and its console line names only known samples.
 
 ## 0.32.0 (2026-12-17)
 

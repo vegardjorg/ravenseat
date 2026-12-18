@@ -336,8 +336,12 @@ function bomFindings(b, text, push) {
   }
 }
 
-/** The assignment target right before an `=`: a name or a dotted path (`this.t`, `o.at`). */
-const TARGET = /(?:\b(?:const|let|var)\s+|[\n;{}(,]\s*)((?:[A-Za-z_$][\w$]*)(?:\s*\.\s*[A-Za-z_$][\w$]*)*)\s*$/;
+/**
+ * The assignment target right before an `=`: a name or a dotted path (`this.t`, `o.at`). cicd-RV100: also after a
+ * brace-less `if (c)` or `else`, so a guarded `if (c) t = Date.parse(s);` is read. A computed target (`o[k] =`) is not
+ * read and stays flagged (the safe side).
+ */
+const TARGET = /(?:\b(?:const|let|var)\s+|\belse\s+|[\n;{}(,)]\s*)((?:[A-Za-z_$][\w$]*)(?:\s*\.\s*[A-Za-z_$][\w$]*)*)\s*$/;
 
 /**
  * LINT-NODE-2 (H3, r1 H1/M1): the target the value at `pos` is assigned to, or null. Walks back over the same

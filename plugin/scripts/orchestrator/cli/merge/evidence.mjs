@@ -428,7 +428,8 @@ const trackChangedMemo = new Map();
  * failed, an empty diff, or the project root is not at the top of its checkout (the config's paths are relative to the
  * root, git's names to the top; lib/gatePaths.js sameRoot, as gates.mjs). null makes every skipped row uncovered, so the
  * gate runs (fail closed). `io.base`: another base commit (the one a run's own skip read, trackPlan's base);
- * `io.git(args)` and `io.prefix(dir)` can be handed in (unit tests).
+ * `io.git(args)`, `io.prefix(dir)`, `io.top(dir)` and `io.gitRoot` can be handed in (unit tests). When root and GIT_ROOT differ,
+ * both must share one --show-toplevel, or null (cicd-RV100).
  * @returns {string[]|null}
  */
 export function trackChanged(tip, io = {}) {
@@ -445,9 +446,26 @@ export function trackChanged(tip, io = {}) {
     const out = run(dir, ['rev-parse', '--show-prefix']);
     return out == null ? null : out.trim();
   });
-  const gitAt = io.git ?? ((args) => run(GIT_ROOT, args));
+  const gitRoot = io.gitRoot ?? GIT_ROOT;
+  const gitAt = io.git ?? ((args) => run(gitRoot, args));
+  // cicd-RV100 (reviewer-security#1:L1): the diff runs in GIT_ROOT, the prefix check reads root; when they are not the
+  // same folder, both must sit in one checkout (one --show-toplevel), or git's names may not be relative to root.
+  const topOf = io.top ?? ((dir) => {
+    const out = run(dir, ['rev-parse', '--show-toplevel']);
+    return out == null ? null : out.trim();
+  });
+  const norm = (p) => {
+    const r = path.resolve(p);
+    return process.platform === 'win32' ? r.toLowerCase() : r;
+  };
+  const oneCheckout = () => {
+    if (norm(root) === norm(gitRoot)) return true;
+    const a = topOf(root);
+    const b = topOf(gitRoot);
+    return Boolean(a && b && norm(a) === norm(b));
+  };
   let files = null;
-  if (require('./lib/gatePaths.js').sameRoot(prefixOf(root), '')) {
+  if (require('./lib/gatePaths.js').sameRoot(prefixOf(root), '') && oneCheckout()) {
     const out = gitAt(['diff', '--name-only', '-z', '--no-renames', `${from}...${tip}`]);
     const list = out == null ? [] : String(out).split('\0').filter(Boolean);
     files = list.length ? list : null;
@@ -460,16 +478,16 @@ export function trackChanged(tip, io = {}) {
  * The evidence query for one track's quick gates at `tip`: the pick's rows ({ cmd, paths }, so a path-skipped row can
  * count) and the track's changed files (trackChanged; null when unknown). Spread into GE.latest's query.
  */
-export function trackEvidenceQuery(pick, tip, { base = null } = {}) {
-  return evidenceQuery(pick?.rows ?? pick?.commands ?? [], tip, { base });
+export function trackEvidenceQuery(pick, tip, { base = null, io = {} } = {}) {
+  return evidenceQuery(pick?.rows ?? pick?.commands ?? [], tip, { base, io });
 }
 
-/** As trackEvidenceQuery for a row list: git is asked only when some row carries a paths list. */
-function evidenceQuery(rows, sha, { base = null } = {}) {
+/** As trackEvidenceQuery for a row list: git is asked only when some row carries a paths list. `io`: trackChanged's. */
+function evidenceQuery(rows, sha, { base = null, io = {} } = {}) {
   const GP = require('./lib/gatePaths.js');
   const list = Array.isArray(rows) ? rows : [];
   const withPaths = GP.hasPaths(list.filter((r) => r && typeof r === 'object'));
-  return { commands: list, changed: withPaths ? trackChanged(sha, { base }) : null };
+  return { commands: list, changed: withPaths ? trackChanged(sha, { ...io, base }) : null };
 }
 
 /**

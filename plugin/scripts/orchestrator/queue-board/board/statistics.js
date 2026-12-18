@@ -772,11 +772,14 @@ function promptCard(p, windowDays) {
   );
 }
 
-/** A plain table (the blocker table's style): the header cells and the rows (first cell is the row header). */
-function metricsTableOf(head, rows) {
+/**
+ * A plain table (the blocker table's style): the header cells and the rows (first cell is the row header).
+ * `labelledBy`: the id of the heading that names the table (aria-labelledby), so table navigation announces it.
+ */
+function metricsTableOf(head, rows, { labelledBy = null } = {}) {
   return el(
     'table',
-    { class: 'blocker-table metrics-table' },
+    { class: 'blocker-table metrics-table', ...(labelledBy ? { 'aria-labelledby': labelledBy } : {}) },
     el('thead', null, el('tr', null, head.map((h) => el('th', { scope: 'col', text: h })))),
     el(
       'tbody',
@@ -843,7 +846,8 @@ function figureCard(id, title, help, rows, ...after) {
             ),
           ),
         )
-      : el('p', { class: 'empty', text: 'Nothing measured in the window yet.' }),
+      : // cicd-RV108: with tables under it, the empty line speaks only for the figures, not the whole card.
+        el('p', { class: 'empty', text: after.some(Boolean) ? 'No figures measured in the window yet.' : 'Nothing measured in the window yet.' }),
     ...after,
   );
 }
@@ -997,6 +1001,7 @@ function autonomyTables(a, days) {
           metricsTableOf(
             ['Step', 'Completed', 'Failed', 'By hand first'],
             s.rows.map((r) => [stepName(r.step), counts(r.completed ?? 0), counts(r.failed ?? 0), counts(r.manualFirst ?? 0)]),
+            { labelledBy: 'autonomy-steps-title' },
           ),
         ),
       );
@@ -1018,6 +1023,7 @@ function autonomyTables(a, days) {
               counts(r.answered ?? 0),
               answerTime(r.median_answer_min),
             ]),
+            { labelledBy: 'autonomy-agreement-title' },
           ),
         ),
       );
@@ -1313,17 +1319,14 @@ function gateLoadLines(g) {
   const l = g?.load;
   const word = { slower: 'the check itself got slower', busy: 'a busy machine, not a slower check', ok: 'as usual' };
   if (l?.state === 'error') out.push({ text: 'Could not build the check load; reload the board.' });
-  else if (l?.state === 'ok' && l.rows?.length)
-    out.push({
-      text:
-        'Load, the latest green time against the best (calm: enough free memory): ' +
-        l.rows
-          .map((r) => `${r.command} x${oneDecimal(r.loadNow)} now, ${r.loadCalm == null ? 'no calm run yet' : `x${oneDecimal(r.loadCalm)} calm`}: ${word[r.reading] ?? r.reading}`)
-          .join('; ') +
-        '.',
-      help: 'stat.health.load',
-      label: 'Load',
-    });
+  else if (l?.state === 'ok' && l.rows?.length) {
+    // cicd-RV108: one line per command, so many commands stay easy to scan.
+    out.push({ text: 'Load, the latest green time against the best (calm: enough free memory):', help: 'stat.health.load', label: 'Load' });
+    for (const r of l.rows)
+      out.push({
+        text: `${r.command}: x ${oneDecimal(r.loadNow)} now, ${r.loadCalm == null ? 'no calm run yet' : `x ${oneDecimal(r.loadCalm)} calm`}; ${word[r.reading] ?? r.reading}.`,
+      });
+  }
   const top = Array.isArray(g?.flakyFiles?.top) ? g.flakyFiles.top.slice(0, 5) : [];
   if (top.length)
     out.push({
@@ -1979,7 +1982,8 @@ function costSectionOf(d) {
     folds.push(
       deepFold(
         'expensive',
-        'Most expensive tasks',
+        // cicd-RV108: with no expensive task the fold holds only the cost with no task, and says so.
+        c?.expensive?.length ? 'Most expensive tasks' : 'Cost with no task',
         c?.expensive?.length
           ? scrollBox(
               metricsTableOf(
