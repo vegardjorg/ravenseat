@@ -173,7 +173,95 @@ function continueMessage({ id, round, briefFile }) {
   );
 }
 
+// ---- FIXCAUSE-1: the root cause of a fix round (what the first delivery missed), a short key chosen at resume.
+// Kept apart from roundCause.js CAUSES (RES-CAUSE-1: what started the round, e.g. review-H or gate-red) and from the
+// error routing (ERR-ROUTE-1: code vs architecture). Saved as `resumed[].rootCause` (an array of keys).
+
+/** The root cause keys, in display order, with what each means. */
+const ROOT_CAUSES = Object.freeze({
+  ownership: 'a file the task did not own',
+  'failure-path': 'an error or edge path not handled',
+  'mirror-file': 'a parallel copy not changed',
+  'caller-wiring': 'a caller or entry point not wired',
+  'guard-bypass': 'a security check a shape got around',
+  'test-gap': 'tests did not prove the behaviour',
+  'mission-gap': 'the mission left it out',
+  'ci-only': 'red only in CI',
+  other: 'none of the above',
+});
+const ROOT_CAUSE_KEYS = Object.freeze(Object.keys(ROOT_CAUSES));
+
+/**
+ * The root cause flag's value: `<key>[,<key>]`, deduplicated, in the given order. An unknown or empty key is refused
+ * with the list of keys. A missing value (null or undefined) is no cause: `{ ok: true, keys: [] }`.
+ * @returns {{ ok: true, keys: string[] } | { ok: false, error: string }}
+ */
+function parseRootCause(value) {
+  if (value == null) return { ok: true, keys: [] };
+  const parts = String(value).split(',').map((x) => x.trim());
+  const bad = parts.filter((x) => !ROOT_CAUSE_KEYS.includes(x));
+  if (bad.length || !parts.length)
+    return {
+      ok: false,
+      error: `unknown root cause ${bad.map((x) => (x ? `"${x}"` : '(empty)')).join(', ')}; use one or more of: ${ROOT_CAUSE_KEYS.join(', ')}`,
+    };
+  return { ok: true, keys: [...new Set(parts)] };
+}
+
+/** The one line resume prints when no root cause was given (no refusal, no prompt). */
+function rootCauseHint(flag = '--root-cause') {
+  return `No root cause recorded. Next time add ${flag} <key>[,<key>]: ${ROOT_CAUSE_KEYS.join(', ')}.`;
+}
+
+/**
+ * Fix rounds counted per root cause over a window: a round with two keys counts once under each; a fix round without
+ * the field counts as `unrecorded`. Only rounds with reason fix (or no reason) and a time inside [from, to) count; a
+ * window bound that is null is open.
+ * @param {{ id: string, resumed?: object[] }[]} tasks
+ * @returns {{ total: number, per: { cause: string, rounds: number, tasks: number }[] }}
+ */
+function rootCauseSummary(tasks, { from = null, to = null } = {}) {
+  const per = new Map();
+  let total = 0;
+  for (const t of Array.isArray(tasks) ? tasks : []) {
+    for (const r of Array.isArray(t?.resumed) ? t.resumed : []) {
+      if (!r || (r.reason != null && r.reason !== 'fix')) continue;
+      const ms = Date.parse(r.time ?? '');
+      if ((from != null || to != null) && !Number.isFinite(ms)) continue;
+      if (from != null && ms < from) continue;
+      if (to != null && ms >= to) continue;
+      total += 1;
+      const keys = (Array.isArray(r.rootCause) ? r.rootCause : [r.rootCause]).filter((k) => ROOT_CAUSE_KEYS.includes(k));
+      for (const k of keys.length ? [...new Set(keys)] : ['unrecorded']) {
+        const p = per.get(k) ?? { cause: k, rounds: 0, tasks: new Set() };
+        p.rounds += 1;
+        p.tasks.add(t.id);
+        per.set(k, p);
+      }
+    }
+  }
+  const order = [...ROOT_CAUSE_KEYS, 'unrecorded'];
+  return {
+    total,
+    per: order.filter((k) => per.has(k)).map((k) => ({ ...per.get(k), tasks: per.get(k).tasks.size })),
+  };
+}
+
+/** The summary as lines (for ravenseat stats rounds). */
+function rootCauseLines(summary, label = 'all time') {
+  if (!summary?.total) return [`Fix rounds by root cause (${label}): none recorded.`];
+  const out = [`Fix rounds by root cause (${label}, ${summary.total} round(s); a round with two causes counts under each):`];
+  for (const x of summary.per) out.push(`  ${x.cause.padEnd(13)} ${String(x.rounds).padStart(3)} round(s) in ${x.tasks} task(s)`);
+  return out;
+}
+
 module.exports = {
+  ROOT_CAUSES,
+  ROOT_CAUSE_KEYS,
+  parseRootCause,
+  rootCauseHint,
+  rootCauseSummary,
+  rootCauseLines,
   DEFAULTS,
   fixRoundSetup,
   lastTrackAgent,

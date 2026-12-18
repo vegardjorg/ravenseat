@@ -1283,15 +1283,24 @@ export function cmdResume() {
   // The same template as fill (make-queue-common + make-mission), with the track block from queueLogic.resumeBlock and
   // --continue in the setup. The track id is <id>-r<N>, so the agent's report lands in <scratchpad>/<id>-r<N>/ (receive
   // finds it).
-  const id = positional(1, ['--reason', '--round', '--scratchpad', '--findings-file', '--from', '--answer', '--by', '--cause', '--test-level'])[0];
+  const id = positional(1, ['--reason', '--round', '--scratchpad', '--findings-file', '--from', '--answer', '--by', '--cause', '--root-cause', '--test-level'])[0];
   const reason = val('--reason') ?? 'fix';
   const RC = require('./lib/roundCause.js');
   const use =
-    'resume <id> [--reason fix|context] [--cause <cause>] [--round N] [--findings-file <file>] [--from <reviewer,...>] [--answer "<text>" [--by owner]] [--new-agent] [--test-level default|lint] [--scratchpad <folder>]';
+    'resume <id> [--reason fix|context] [--cause <cause>] [--root-cause <key>[,<key>]] [--round N] [--findings-file <file>] [--from <reviewer,...>] [--answer "<text>" [--by owner]] [--new-agent] [--test-level default|lint] [--scratchpad <folder>]';
   if (!id || !L.RESUME_REASONS.includes(reason)) die(use);
   // RES-CAUSE-1: --cause names why this round is needed (lib/roundCause.js); without it the cause is read from the round.
   const causeFlag = a.includes('--cause') ? String(val('--cause') ?? '').trim() : null;
   if (causeFlag != null && !RC.CAUSES.includes(causeFlag)) die(`${use}\n--cause takes one of: ${RC.CAUSES.join(', ')}.`);
+  // FIXCAUSE-1: --root-cause names why the code was wrong (lib/fixRound.js ROOT_CAUSES), apart from --cause (what
+  // started the round). Optional; saved as resumed[].rootCause and on the fixRound row. An unknown key is refused.
+  const rootParsed = require('./lib/fixRound.js').parseRootCause(a.includes('--root-cause') ? (val('--root-cause') ?? '') : null);
+  if (!rootParsed.ok) die(`${use}\n--root-cause: ${rootParsed.error}.`);
+  const rootKeys = rootParsed.keys;
+  const rootFields = rootKeys.length ? { rootCause: rootKeys } : {};
+  const rootHint = () => {
+    if (reason === 'fix' && !rootKeys.length) console.log(require('./lib/fixRound.js').rootCauseHint());
+  };
   // HOTFIX-LEVEL-1: --test-level lint makes the round's mission lint plus the track's own new tests only.
   const testLevel = a.includes('--test-level') ? String(val('--test-level') ?? '').trim() : 'default';
   if (!['default', 'lint'].includes(testLevel)) die(`${use}\n--test-level takes default or lint.`);
@@ -1676,6 +1685,7 @@ export function cmdResume() {
         agent: mode.agent,
         time: new Date().toISOString(),
         ...causeFields,
+        ...rootFields,
         ...(fromList.length ? { from: fromList } : {}),
         ...(roundFindings ? { findings: roundFindings } : {}),
         ...plateauFields,
@@ -1684,7 +1694,8 @@ export function cmdResume() {
       x.resumed = AT.continueRound(x.resumed, entry, { again, update: { mode: 'continue', agent: mode.agent, ...answerFields } });
     });
     if (!again) console.log(causeLine(cause, causeFlag ? 'set with --cause' : inferred.why, reason));
-    if (!again) logEvent(ER.fixRoundRow({ task: id, reason, round, from: fromList }));
+    if (!again) rootHint();
+    if (!again) logEvent(ER.fixRoundRow({ task: id, reason, round, from: fromList, rootCause: rootKeys }));
     const unknown = fromList.filter((x) => x !== 'done_when' && !L.REVIEWER_TYPES.includes(x));
     if (unknown.length)
       console.log(`WARNING: --from ${unknown.join(', ')} is not a reviewer type here (${L.REVIEWER_TYPES.join(', ')}); saved as given.`);
@@ -1803,6 +1814,7 @@ export function cmdResume() {
         ...(reason === 'fix' ? { mode: 'new' } : {}),
         time: new Date().toISOString(),
         ...causeFields,
+        ...rootFields,
         ...(fromList.length ? { from: fromList } : {}),
         ...(reason === 'fix' && roundFindings ? { findings: roundFindings } : {}),
         ...plateauFields,
@@ -1818,9 +1830,10 @@ export function cmdResume() {
         'ended it (interrupted), so the new agent can start.',
     );
   // The fixRound row (lib/eventRows.js): the same round as `resumed`, countable per week (fail open).
-  if (!again) logEvent(ER.fixRoundRow({ task: id, reason, round, from: fromList }));
+  if (!again) logEvent(ER.fixRoundRow({ task: id, reason, round, from: fromList, rootCause: rootKeys }));
   else console.log(`Round ${round} was made but never started, so this is the same round (it counts once).`);
   if (!again) console.log(causeLine(cause, causeFlag ? 'set with --cause' : inferred.why, reason));
+  if (!again) rootHint();
   // done_when is what ravenseat receive and ravenseat merge pass for a red done command (not a reviewer, but a known cause).
   const unknownFrom = fromList.filter((x) => x !== 'done_when' && !L.REVIEWER_TYPES.includes(x));
   if (unknownFrom.length)

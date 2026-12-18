@@ -8,7 +8,8 @@
 // that countable. The rows (all with `time` and `event`):
 //   fixRound      { task, reason, round, from? }            ravenseat resume (cli/run.mjs), also when receive or merge
 //                                                            resumes by itself; reason fix or context; from = the
-//                                                            reviewer types that caused it (ravenseat resume --from)
+//                                                            reviewer types that caused it (ravenseat resume --from);
+//                                                            rootCause? = lib/fixRound.js ROOT_CAUSES keys (--root-cause)
 //   mergeConflict { task, files, branch, guard? }           ravenseat merge stopped in the merge step (cli/merge.mjs);
 //                                                            files = "Conflicts in N files." from merge-track.mjs (null
 //                                                            when not printed); guard: true when the merge guard stopped
@@ -76,9 +77,10 @@ const round2 = (x) => Math.round(x * 100) / 100;
 
 // ---- Flow rows --------------------------------------------------------------------------------------------------
 
-function fixRoundRow({ time, task, reason, round, from = [] }) {
+function fixRoundRow({ time, task, reason, round, from = [], rootCause = [] }) {
   const row = { schema_v: EVENT_SCHEMA_VERSION, time: iso(time), event: 'fixRound', task, reason: reason ?? null, round: Number.isInteger(round) ? round : null };
   if (Array.isArray(from) && from.length) row.from = [...from];
+  if (Array.isArray(rootCause) && rootCause.length) row.rootCause = [...rootCause];
   return row;
 }
 
