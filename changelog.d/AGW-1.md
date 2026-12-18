@@ -1,0 +1,1 @@
+Changed: `ravenseat pick` and `resume` print a readable hand-run instruction for Antigravity tasks instead of raw JSON, and `add`/`edit` warn when an Antigravity task is writing work, since it runs read-only until its hooks are verified.

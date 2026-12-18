@@ -1,6 +1,7 @@
 // =============================================================
 // clients/index.js: the registry of client adapters (Claude Code, the default and the orchestrator; Codex, run by hand
-// with a printed command; Antigravity is planned).
+// with a printed command; Antigravity, run by hand with a printed invoke_subagent instruction). Codex and Antigravity
+// are read-only here (readOnlyOnly) until their hooks are verified (build plan B6).
 //
 // adapters, clientIds, clientFor, sameTurnLines and runsAsAgent. B1 (build plans of 2026-12-07) names the three roles
 // apart: host() drives the orchestrator, worker(id) runs a track or reviewer, source(row) is the client a stored row or
@@ -179,7 +180,7 @@ function runsAsAgent(id, hostId) {
 
 /**
  * Does this client only run read-only here (no file changes, no commits)? An adapter says so with `readOnlyOnly: true`
- * (Codex: CX-0b prints the read-only form only). A missing id is the default; an unknown one is false (its error comes
+ * (Codex: CX-0b prints the read-only form only; Antigravity, AGW-1: until build plan B6 verifies its hooks). A missing id is the default; an unknown one is false (its error comes
  * from validate). Used for the add/edit warning on writing work (fix round 1, L4).
  * @param {string|null|undefined} [id]
  */
