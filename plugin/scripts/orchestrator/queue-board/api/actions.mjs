@@ -316,7 +316,7 @@ export function issuesPanel(store, setup, cli = 'ravenseat') {
     title: String(x.title ?? ''),
     labels: Array.isArray(x.labels) ? x.labels.map(String) : [],
     author: x.author ?? null,
-    url: typeof x.url === 'string' && /^https:\/\/github\.com\//.test(x.url) ? x.url : null,
+    url: typeof x.url === 'string' && /^https:\/\/github\.com\/[A-Za-z0-9][A-Za-z0-9_.-]*\/[A-Za-z0-9_.][A-Za-z0-9_.-]*\/issues\/\d+$/.test(x.url) ? x.url : null,
     new: fresh.has(x.number),
   }));
   return {
