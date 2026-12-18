@@ -32,7 +32,7 @@ import { configSavedLine, guardWeakening, logWeakened } from './settings.mjs';
 import { linkProblems, linkProblemsJson, printLinkWarning } from './taskLinksCheck.mjs';
 import { notBuildingLines } from './notBuilding.mjs';
 import { issueArg } from './issues.mjs';
-import { expandOwnedGlobs, newPathsThatExist, takenIdHints } from './add.mjs';
+import { callerHints, expandOwnedGlobs, newPathsThatExist, takenIdHints } from './add.mjs';
 
 // Loaded on first use (SPD-6): only `add` needs these, so init, mode and classify skip them. The paths stay static
 // strings, so scripts/test-changed.mjs still follows them; require caches, so a second call costs a lookup.
@@ -648,7 +648,7 @@ export function cmdAdd() {
   // PLAN-1: the add checks' lines (lib/startChecks.js addCheckLines): a missing owned file that may be new, a new_files
   // entry that exists, the test file of an owned source file, files shared with another task without a depends_on path,
   // a temporary path, an efficiency task without its measurement. Not for a track's proposal (as the start checks).
-  const addLines = track ? [] : addCheckAfter(newOnes, baseFiles);
+  const addLines = track ? [] : [...addCheckAfter(newOnes, baseFiles), ...callerHints(newOnes.map(withMissionText), { ravenseat: CLI })];
   for (const l of require('./lib/lifecycle.js').taskAdded(newOnes.filter((n) => added.result.some((r) => r.id === n.id)), { edit })) (a.includes('--answer-json') ? console.error : console.log)(l);
   // --answer-json (the board and scripts): one JSON line instead of the text, with the link problems in it.
   if (a.includes('--answer-json')) {
