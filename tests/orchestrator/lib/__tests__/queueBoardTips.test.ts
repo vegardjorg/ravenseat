@@ -370,7 +370,7 @@ describe('UX-3: a toggletip on every board page', () => {
 
 // UXD-4: the Focus view (plan.js) and the Dependencies graph (graph.js) in jsdom, each drawn with a small hand-made
 // context instead of the whole board. The pure parts (the sweep stripe's words, the stored default) are in the unit file
-// queueBoardFocusGraph.test.ts; these cases need the DOM, so they live in this E2E file (the e2eFiles baseline).
+// queueBoardViewsUnit.test.ts; these cases need the DOM, so they live in this E2E file (the e2eFiles baseline).
 describe('UXD-4: Focus and Dependencies without clutter', () => {
   const w = window as any;
   const load = (f: string) => (0, eval)(readFileSync(join(CLIENT, f), 'utf8'));
