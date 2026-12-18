@@ -3,6 +3,11 @@
 All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queue before that). The version is in
 `plugin/.claude-plugin/plugin.json` and `package.json`.
 
+## Unreleased
+
+### Fixed
+- A vendored install now runs the /clear window hook at session end too, and doctor checks the after-compact hook under every event it runs on.
+
 ## 0.33.0 (2026-12-18)
 
 ### Changed

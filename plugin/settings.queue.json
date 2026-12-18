@@ -80,6 +80,7 @@
       { "hooks": [{ "type": "command", "command": "node", "args": ["${CLAUDE_PROJECT_DIR}/scripts/orchestrator/hook-usage-limit.mjs"], "timeout": 10 }] }
     ],
     "SessionEnd": [
+      { "hooks": [{ "type": "command", "command": "node", "args": ["${CLAUDE_PROJECT_DIR}/scripts/orchestrator/hook-after-compact.mjs"], "timeout": 10 }] },
       { "hooks": [{ "type": "command", "command": "node", "args": ["${CLAUDE_PROJECT_DIR}/scripts/orchestrator/hook-dialog-alert.mjs"], "timeout": 10 }] },
       { "hooks": [{ "type": "command", "command": "node", "args": ["${CLAUDE_PROJECT_DIR}/scripts/orchestrator/hook-session-end.mjs"], "timeout": 10 }] }
     ],
