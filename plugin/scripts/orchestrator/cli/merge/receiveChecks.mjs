@@ -242,7 +242,7 @@ function greenKnown(branch, commands, pinned = null) {
 function budgetStop(id, gateCheck) {
   // gateEvidence.mode off: merge reads only gate_check (mergeStop stops on ok === false) and runs no gate of its own, so
   // a record with ok null would merge with no gate verdict at all. There the old rule stays: a budget stop is red.
-  if (gateCheck.tampered || GE_MODE === 'off') return null;
+  if (!budgetStopApplies({ tampered: gateCheck.tampered, mode: GE_MODE })) return null;
   const BH = require('./lib/baseHealth.js');
   const rec = gateCheck.record ?? {};
   const log = String(gateCheck.log ?? '');
@@ -269,6 +269,23 @@ function budgetStop(id, gateCheck) {
         `so no new verdict was recorded. Run ${CLI} receive ${id} --rerun-gates again when the machine is quieter.`,
     );
   return { ...gateCheck, status: 'timeout', record: { ...rec, ok: null, timed_out: true, state: 'timeout', reason: why } };
+}
+
+/**
+ * May budgetStop turn a red run into the state `timeout` at all? Not for a run that changed what runs (tampered), and
+ * not with gateEvidence.mode off: merge reads only gate_check there, so a budget stop stays red (RCV-UNIT-1: the pure
+ * core of the mode-off rule, unit tested).
+ */
+export function budgetStopApplies({ tampered = null, mode = null } = {}) {
+  return !tampered && mode !== 'off';
+}
+
+/**
+ * May wideGateDeferred defer at all? Only with a wideProbe command, outside gateEvidence.mode off (no batch gate or merge
+ * run would decide there) and without --rerun-gates (RCV-UNIT-1: the pure core, unit tested).
+ */
+export function wideDeferAllowed({ wide = '', mode = null, rerun = false } = {}) {
+  return !!wide && mode !== 'off' && !rerun;
 }
 
 /**
@@ -304,7 +321,7 @@ const WIDE_PROBE_LINES = 20_000;
  * or above `share` (receiveChecks.wideShare, a number over 0 and at most 1; otherwise WIDE_SHARE). The first such line
  * counts; a narrow pick line, or no line at all, is not wide.
  */
-function wideLine(lines, share) {
+export function wideLine(lines, share) {
   const min = typeof share === 'number' && share > 0 && share <= 1 ? share : WIDE_SHARE;
   for (const raw of lines ?? []) {
     const l = String(raw).trim();
@@ -334,7 +351,7 @@ function wideGateDeferred(o, { branch, tip: pinned = null, scratch = null }) {
   const wide = typeof CONFIG.receiveChecks?.wideProbe === 'string' ? CONFIG.receiveChecks.wideProbe.trim() : '';
   // gateEvidence.mode off: no batch gate or merge run would decide (merge reads only gate_check), so the gate runs here.
   // LOG-10: --rerun-gates asks for a run now, so nothing is deferred.
-  if (!wide || GE_MODE === 'off' || rerunGates()) return null;
+  if (!wideDeferAllowed({ wide, mode: GE_MODE, rerun: rerunGates() })) return null;
   const tip = tipFor(branch, pinned);
   const commands = quickCommands(o, branch, tip);
   if (!commands.length || greenKnown(branch, commands, tip)) return null;
@@ -525,8 +542,12 @@ function deferredSetup(commands) {
  * entry has no `setup_hash` (the setup is in `gate_setup`) and no `track`, so latest, verdict, trusted readers and the
  * tamper check never see it, as with a done entry. Not written: merge finds no record and runs the gate (safe side).
  */
-function recordDeferral(o, record) {
+export function recordDeferral(o, record, io = {}) {
   const GE = require('./lib/gateEvidence.js');
+  // RCV-UNIT-1: the store write and the time log row can be handed in, so a unit test drives both outcomes.
+  const append = io.append ?? ((entry) => GE.append(GE.storeFile(FOLDER), entry, { waitMs: GE.lockWaitMs(CONFIG) }));
+  const logRow = io.logRow ?? ((row) => require('./lib/timeLogRows.js').logLayer(TIME_LOG, row));
+  const say = io.say ?? console.log;
   const e = {
     id: `def-${Date.now().toString(36)}-${Math.random().toString(16).slice(2, 10)}`,
     time: record.at, by: 'receive', writer: GE.WRITER, sha: record.tip, kind: 'deferred', state: 'deferred', ok: null,
@@ -536,15 +557,16 @@ function recordDeferral(o, record) {
     // and solo merge can let it stand over exactly that red and no other (lib/batchMerge.js receiveWaived, WIRE).
     ...(record.supersedes ? { supersedes: String(record.supersedes), load_files: [...(record.load_files ?? [])] } : {}),
   };
-  if (!GE.append(GE.storeFile(FOLDER), e, { waitMs: GE.lockWaitMs(CONFIG) })) {
-    console.log(`NOTE: the deferral of ${o.id}'s quick gate could not be recorded in the evidence store; merge will run the gate.`);
-    return;
+  if (!append(e)) {
+    say(`NOTE: the deferral of ${o.id}'s quick gate could not be recorded in the evidence store; merge will run the gate.`);
+    return false;
   }
   // GATE-COUNT-2: the deferral layer acted with no gates.mjs run, so it gets its own time log row (measurement only).
   // Only once the store holds the deferral (review L1): a failed append means merge runs the gate, so nothing was deferred.
-  require('./lib/timeLogRows.js').logLayer(TIME_LOG, {
+  logRow({
     layer: 'deferral', source: 'receive', track: String(o.id), sha: record.tip, reason: `deferred to ${record.deferred}`,
   });
+  return true;
 }
 
 /** The longest recordWaitGaveUp waits for the evidence lock (GATE-WAIT-1 light review L1). */
@@ -558,10 +580,10 @@ const WAIT_GAVE_UP_APPEND_MS = 5_000;
  * (this task, tip, gate setup and command list, while no newer trusted run on the tip decides). Not written (no tip, no
  * commands, the store locked): the batch finds no waiver and the task merges solo, where the gate runs (safe side).
  */
-function recordWaitGaveUp(id, gateCheck, why) {
+export function recordWaitGaveUp(id, gateCheck, why, io = {}) {
   const tip = gateCheck?.record?.tip;
   const commands = Array.isArray(gateCheck?.commands) ? gateCheck.commands : [];
-  if (!tip || !commands.length) return;
+  if (!tip || !commands.length) return null;
   const GE = require('./lib/gateEvidence.js');
   const BM = require('./lib/batchMerge.js');
   const e = {
@@ -572,8 +594,13 @@ function recordWaitGaveUp(id, gateCheck, why) {
   // GATE-WAIT-1 light review L1: the wait that gave up may have been for this same evidence lock, so a second full
   // lockWaitMs would stall receive again for a write that likely fails too. A short wait; missing, merge runs the gate.
   const waitMs = Math.min(GE.lockWaitMs(CONFIG), WAIT_GAVE_UP_APPEND_MS);
-  if (!GE.append(GE.storeFile(FOLDER), e, { waitMs }))
-    console.log(`NOTE: ${id}'s gate wait that gave up could not be recorded in the evidence store; merge will run the gate.`);
+  // RCV-UNIT-1: the store write can be handed in (a unit test reads the entry and drives a refused write).
+  const append = io.append ?? ((entry, opts) => GE.append(GE.storeFile(FOLDER), entry, opts));
+  if (!append(e, { waitMs })) {
+    (io.say ?? console.log)(`NOTE: ${id}'s gate wait that gave up could not be recorded in the evidence store; merge will run the gate.`);
+    return null;
+  }
+  return e;
 }
 
 /** The receive lane: a folder of its own in the gate queue's root, so it never meets the slots gates.mjs takes. */

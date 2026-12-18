@@ -272,6 +272,7 @@ export function receiveRecord({
   // The report cap (about 1,500 chars); the long part belongs in track-result.md.
   const capWarning = L.reportCapWarning(trackReply);
   if (capWarning) console.log(capWarning);
+  { const routeLine = require('./lib/findingLine.js').deliveryRouteLine(r, { cfg: CONFIG, cli: CLI }); if (routeLine) console.log(routeLine); }
   if (evidenceRead?.evidence) console.log(`QA evidence: ${L.evidenceText(evidenceRead.evidence)}`);
   if (evidenceWarn) console.log(evidenceWarn);
   // A known bug the track says can happen again (`GATE <failure class>` in track-result.md). Never stops the delivery.

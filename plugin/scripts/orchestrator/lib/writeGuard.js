@@ -44,6 +44,7 @@ const PROTECTED = Object.freeze([
     next: 'ravenseat gates --precheck (it records the run; ravenseat receive reruns the quick gate on your delivered tip)',
   },
   { re: /^prepush-evidence\.json(?:\..*\.tmp)?$/i, anywhere: true, what: 'the pre-push record', how: 'only ravenseat prepush writes it', next: 'put a missing or red pre-push run in track-result.md; the orchestrator runs ravenseat prepush' },
+  { re: /^git-surface-watched\.json(?:\..*\.tmp)?$/i, anywhere: false, what: 'the watched git names', how: 'only gate and merge runs write it (lib/gitSurfaceBaseline.js watch)', next: 'put the git change in track-result.md' },
   {
     re: /^queue\.json(?:\..*\.tmp)?$/i, anywhere: false, what: 'the queue', how: 'change it with the ravenseat commands (ravenseat report, ravenseat status ...)',
     next: 'read a task with ravenseat show <id>; put what should change in track-result.md, or ask with ravenseat question',

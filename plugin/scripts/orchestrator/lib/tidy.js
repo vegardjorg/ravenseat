@@ -21,7 +21,11 @@
 //     `cmd /c rmdir <junction>` without a shell, so a path with `&` cannot be split into a second command. Neither
 //     follows the link. The links' targets are counted before and after; a changed count stops everything.
 //   * Branches: the ones with the queue's branch prefix that are merged, have no worktree and belong to no active
-//     task, deleted with `git branch -d` (a squash-merged one with -D, as above). Never the base branch, the production branch or excludeBranches.
+//     task, deleted with `git branch -d` (a squash-merged one with -D, as above). Never the base branch, the production
+//     branch or excludeBranches.
+//     CANCEL-BRANCH-1 (scan option finished, `ravenseat tidy`): a done or cancelled task's branch with no worktree
+//     whose every commit is on the base as a patch (git cherry) goes too, with `git branch -D` (-d refuses a
+//     cherry-picked branch); one with a commit the base lacks stays, listed with the count (finishedKept).
 //   * Demo folders (names ending in -demo or -shots next to the worktrees' parent folders) are not worktrees: a list
 //     of their own, removed only with --demo --execute, by the same link rules.
 //   * Clean-gate copies (GOS-1, <dataFolder>/clean-gate): tidy only counts what is there and never deletes it
@@ -48,6 +52,7 @@ const { spawnSync } = require('node:child_process');
 const fs = require('node:fs');
 const path = require('node:path');
 const GF = require('./gitFacts.js');
+const { escapeRe } = require('./escapeRe.js');
 
 const WIN = process.platform === 'win32';
 /** The statuses in which a task owns its branch and worktree (lib/logic/base.js ACTIVE, copied so this file loads no config). */
@@ -408,7 +413,7 @@ function keepReason(f) {
   if (f.activeTask) return `used by the active task ${f.activeTask}`;
   if (!f.merged) return 'not merged';
   if (typeof f.dirty !== 'number' || f.dirty < 0) return 'unknown state (git status failed)';
-  if (f.dirty > 0) return `uncommitted changes (${f.dirty})`;
+  if (f.dirty > 0) return `uncommitted changes (${f.dirty})${f.dataOnly ? ', only data or log files' : ''}`;
   if (f.recent) return 'changed recently (below tidy.minAgeHours)';
   return null;
 }
@@ -443,6 +448,9 @@ function scan(o) {
   // TIDY-FAST-1: untracked files that never block removal of a merged worktree (a track's own report).
   const ignoreUntracked = new Set((o.ignoreUntracked ?? IGNORE_UNTRACKED).map((x) => String(x).replace(/\\/g, '/')));
   const mainPath = all[0]?.path ?? main;
+  // CANCEL-BRANCH-1: the data folder as a path inside a checkout (null when it lives outside the repo).
+  const dataRelRaw = o.dataFolder ? path.relative(canonical(mainPath), canonical(o.dataFolder)).replace(/\\/g, '/') : '';
+  const dataRel = dataRelRaw && !dataRelRaw.startsWith('..') && !path.isAbsolute(dataRelRaw) ? dataRelRaw : null;
   const mainBranch = all[0]?.branch ?? null;
   const keep = protectedBranches({ base, production: o.production, exclude: o.exclude, mainBranch });
   const isAncestor = (rev) => !!rev && git(['merge-base', '--is-ancestor', rev, base]).ok;
@@ -523,7 +531,10 @@ function scan(o) {
       // Only an untracked line (`?? <path>`) on the allowlist is left out, and only on a merged worktree; a tracked
       // change or any other untracked file still counts.
       const harmless = (l) => f.merged && l.startsWith('?? ') && ignoreUntracked.has(l.slice(3).trim().replace(/^"|"$/g, ''));
-      f.dirty = s.ok ? s.out.split('\n').filter(Boolean).filter((l) => !harmless(l)).length : -1;
+      const changed = s.ok ? s.out.split('\n').filter(Boolean).filter((l) => !harmless(l)) : null;
+      f.dirty = changed ? changed.length : -1;
+      // CANCEL-BRANCH-1: a merged worktree whose only changes are data or log files is named as such (still kept).
+      f.dataOnly = !!changed && changed.length > 0 && f.merged === true && changed.every((l) => isDataOrLogPath(statusPath(l), dataRel));
       // TIDY-STALE-1: the age walk only for a worktree every other rule lets go (recent is the last reason in keepReason,
       // so the reason is the same), and it stops at the first file inside the age window.
       if (minAgeHours > 0 && keepReason({ ...f, recent: false }) === null) {
@@ -556,6 +567,28 @@ function scan(o) {
       const [name, tip] = line.trim().split('|');
       if (!name || !tip || checkedOut.has(name) || keep.has(name) || activeTaskFor({ branch: name }, o.tasks, prefix)) continue;
       if (squashed(tip)) branches.push({ name, squashTip: tip });
+    }
+  }
+
+  // CANCEL-BRANCH-1 (o.finished, `ravenseat tidy`): the branches of done and cancelled tasks that still exist and are not
+  // in the merged list. Every commit on the base as a patch: removable (force, git branch -D); else kept and listed.
+  const finishedKept = [];
+  if (o.finished) {
+    const run = (args) => {
+      const r = git(args);
+      return r.ok ? r.out : null;
+    };
+    const existing = git(['branch', '--format=%(refname:short)', '--list', `${prefix}*`]);
+    const exists = new Set(existing.ok ? existing.out.split('\n').map((s) => s.trim()).filter(Boolean) : []);
+    const listed = new Set(branches.map((b) => b.name));
+    for (const t of o.stateTasks ?? o.tasks ?? []) {
+      if (!t || !FINISHED.has(t.status)) continue;
+      const name = typeof t.branch === 'string' && t.branch ? t.branch : t.id ? `${prefix}${t.id}` : null;
+      if (!name || !exists.has(name) || listed.has(name) || keep.has(name) || activeTaskFor({ branch: name }, o.tasks, prefix)) continue;
+      listed.add(name);
+      const v = finishedBranchVerdict({ branch: name, base, run, inWorktree: checkedOut.has(name) });
+      if (v.action === 'delete') branches.push({ name, force: v.flag === '-D', why: `${t.status} task ${t.id}: ${v.why}` });
+      else if (v.action === 'keep' && v.unique > 0) finishedKept.push({ name, task: t.id ?? null, status: t.status, unique: v.unique });
     }
   }
 
@@ -596,7 +629,7 @@ function scan(o) {
     demoBytes: demos.reduce((n, d) => n + d.bytes, 0),
     stateFiles: stateFiles.length,
   };
-  return { worktrees, branches, demos, cleanCopies, stateFiles, totals };
+  return { worktrees, branches, finishedKept, demos, cleanCopies, stateFiles, totals };
 }
 
 /** TIDY-STALE-1: the task statuses whose merge state is over (nothing is left to resume). */
@@ -991,6 +1024,71 @@ function madeByQueue(mainPath, prefix) {
     (agentsHome != null && within(w.path, agentsHome) && !same(w.path, agentsHome));
 }
 
+// ---- CANCEL-BRANCH-1: the branch of a done or cancelled task ---------------------------------------------------------
+// A cancelled task's queue branch with nothing on it the base lacks only piles up: `set <id> cancelled` deletes it
+// (dropCancelledBranch) and `tidy --execute` does the same for every done or cancelled task whose branch still exists
+// (scan's `finished` option). Only a branch no worktree uses, and either an ancestor of the base (git branch -d) or one
+// whose every commit is on the base as a patch (`git cherry <base> <branch>` shows only "-" lines: git branch -D, since
+// -d refuses a cherry-picked branch). A branch with a commit the base lacks stays, listed with the count.
+
+/** `git cherry <base> <branch>` output as counts: the commits ahead, and those whose patch the base lacks ("+"). Pure. */
+function cherryCounts(text) {
+  const lines = String(text ?? '')
+    .split('\n')
+    .map((l) => l.trim())
+    .filter(Boolean);
+  return { ahead: lines.length, unique: lines.filter((l) => !l.startsWith('-')).length };
+}
+
+/**
+ * What to do with a finished task's branch. run(args) is git giving stdout, or null when the command failed.
+ * inWorktree: true when a worktree has the branch checked out, null when that could not be read (both keep it).
+ * @returns {{ action: 'none'|'keep'|'delete', flag?: '-d'|'-D', unique?: number, why: string }}
+ */
+function finishedBranchVerdict({ branch, base, run, inWorktree }) {
+  if (!branch || !base || branch === base || run(['rev-parse', '-q', '--verify', `refs/heads/${branch}`]) == null)
+    return { action: 'none', why: 'no such branch' };
+  if (inWorktree !== false) return { action: 'keep', why: inWorktree ? 'a worktree uses it' : 'its worktrees could not be read' };
+  if (run(['merge-base', '--is-ancestor', branch, base]) != null) return { action: 'delete', flag: '-d', unique: 0, why: `no commits ahead of ${base}` };
+  const cherry = run(['cherry', base, branch]);
+  if (cherry == null) return { action: 'keep', why: 'git cherry failed' };
+  const c = cherryCounts(cherry);
+  if (c.ahead > 0 && c.unique === 0) return { action: 'delete', flag: '-D', unique: 0, why: `every commit is already on ${base} as a patch` };
+  return { action: 'keep', unique: c.unique, why: `unmerged commits: ${c.unique}` };
+}
+
+/**
+ * `set <id> cancelled`: deletes the task's branch when finishedBranchVerdict allows it, and says so in one line through
+ * log. Returns { dropped, verdict, line? }; when nothing is deleted the caller prints its "Left behind" line as before.
+ * run(args): git giving stdout or null (cli/context.mjs git).
+ */
+function dropCancelledBranch({ branch, base, run, log = () => {} }) {
+  // core.quotepath=off: a worktree path with non-ASCII letters stays readable (gate-23), whatever runner run is.
+  const list = run(['-c', 'core.quotepath=off', 'worktree', 'list', '--porcelain']);
+  const inWorktree = list == null ? null : parseWorktrees(list).some((w) => w.branch === branch);
+  const verdict = finishedBranchVerdict({ branch, base, run, inWorktree });
+  if (verdict.action !== 'delete' || run(['branch', verdict.flag, branch]) == null) return { dropped: false, verdict };
+  const line = `Deleted branch ${branch} (${verdict.why}; git branch ${verdict.flag}).`;
+  log(line);
+  return { dropped: true, verdict, line };
+}
+
+/** CANCEL-BRANCH-1: a path a worktree's status names that is data or a log (the data folder, *.log, *.jsonl, logs/). Pure. */
+function isDataOrLogPath(p, dataRel = null) {
+  const s = String(p ?? '').replace(/\\/g, '/').replace(/^"|"$/g, '');
+  if (!s) return false;
+  if (/\.(log|jsonl)$/i.test(s) || /(^|\/)logs?(\/|$)/i.test(s)) return true;
+  return !!dataRel && (s === dataRel || s.startsWith(`${dataRel}/`));
+}
+
+/** The path of one `git status --porcelain` line (the new name of a rename). Pure. */
+function statusPath(line) {
+  const m = /^[ MADRCUT?!]{1,2} (.*)$/.exec(String(line ?? ''));
+  const rest = m ? m[1] : '';
+  const arrow = rest.indexOf(' -> ');
+  return arrow >= 0 ? rest.slice(arrow + 4) : rest;
+}
+
 /**
  * Removes the removable worktrees and branches of a scan (scan() is run again first, so the facts are fresh). Each
  * worktree: links, check for other links, folder, git worktree prune, git branch -d. Then the merged branches with no
@@ -1048,9 +1146,12 @@ function execute(o) {
   }
   if (!stopped)
     for (const b of picture.branches) {
-      const d = deleteBranch(git, b.name, b.squashTip);
+      // CANCEL-BRANCH-1: -D only for a finished task's branch whose every commit scan found on the base as a patch.
+      // GITFLOW-2B: -D for a squash-merged branch only while it is still at the squashed tip (deleteBranch).
+      const flag = b.force || b.squashTip ? '-D' : '-d';
+      const d = b.squashTip ? deleteBranch(git, b.name, b.squashTip) : git(['branch', flag, b.name]);
       if (d.ok) removed.push({ kind: 'branch', name: b.name });
-      else skipped.push({ kind: 'branch', name: b.name, reason: `git branch -d refused: ${d.error.split('\n')[0]}` });
+      else skipped.push({ kind: 'branch', name: b.name, reason: `git branch ${flag} refused: ${d.error.split('\n')[0]}` });
     }
   // TIDY-STALE-1: the merge-state files of finished tasks and the empty lock folders (data folder files, no links).
   const s = removeStaleStateFiles(picture.stateFiles);
@@ -1254,7 +1355,6 @@ function tidyWorktree(target, o) {
 const SCRATCH_MIN_AGE_DAYS = 7;
 const DAY_MS = 24 * 3600e3;
 const SAFE_ID = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
-const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 /** The entries one task id owns in its scratchpad root: [pattern, 'folder' | 'file']. */
 function scratchPatterns(id) {
@@ -1527,4 +1627,9 @@ module.exports = {
   AGENT_IDLE_HOURS,
   idleAgentWorktrees,
   removeIdleAgentWorktrees,
+  cherryCounts,
+  finishedBranchVerdict,
+  dropCancelledBranch,
+  isDataOrLogPath,
+  statusPath,
 };

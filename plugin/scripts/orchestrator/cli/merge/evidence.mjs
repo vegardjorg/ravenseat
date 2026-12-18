@@ -424,13 +424,18 @@ export function trackGates(o, { tip }) {
  * current gate setup for `commands`, is not the tip, and is an ancestor of the tip (git in `cwd`). A round that fixes a
  * red gate runs the whole pick again. Returns the sha or null.
  */
-export function reviewedBase(o, { tip, commands, cwd = GIT_ROOT }) {
+export function reviewedBase(o, { tip, commands, cwd = GIT_ROOT }, io = {}) {
   if (typeof o?.review_sha !== 'string' || !o.review_sha || o.review_sha === tip || !tip) return null;
-  const GE = require('./lib/gateEvidence.js');
-  const trust = { setupHash: GE.setupHash(CONFIG.gates), legacy: false };
-  const green = GE.latest(GE.readStore(GE.storeFile(FOLDER)).entries, { sha: o.review_sha, kinds: ['quick', 'full'], commands, ...trust })?.ok === true;
-  if (!green) return null;
-  return spawnSync('git', ['-C', cwd, 'merge-base', '--is-ancestor', o.review_sha, tip], { encoding: 'utf8', windowsHide: true, timeout: 15000 }).status === 0 ? o.review_sha : null;
+  // RCV-UNIT-1: the store's green read and git's ancestor check can be handed in, so a unit test drives each rule.
+  const greenOn = io.green ?? ((sha) => {
+    const GE = require('./lib/gateEvidence.js');
+    const trust = { setupHash: GE.setupHash(CONFIG.gates), legacy: false };
+    return GE.latest(GE.readStore(GE.storeFile(FOLDER)).entries, { sha, kinds: ['quick', 'full'], commands, ...trust })?.ok === true;
+  });
+  const isAncestor = io.isAncestor ?? ((sha) =>
+    spawnSync('git', ['-C', cwd, 'merge-base', '--is-ancestor', sha, tip], { encoding: 'utf8', windowsHide: true, timeout: 15000 }).status === 0);
+  if (greenOn(o.review_sha) !== true) return null;
+  return isAncestor(o.review_sha) === true ? o.review_sha : null;
 }
 
 /**

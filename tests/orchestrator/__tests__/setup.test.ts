@@ -762,6 +762,29 @@ describe('setup.mjs command line --root', () => {
     expect(r.status).toBe(0);
     rmSync(target, { recursive: true, force: true });
   });
+
+  // KS-S56 (RV97, KS-S52 reviewer-tests#2 L1): the isMain glue of --preset, run once for real: a usage error is exit 2
+  // with presetArgs' text, and a dry run reaches presetRun with the target and exits by presetExit, writing nothing.
+  it('--preset: a usage error exits 2; --dry --target prints the plan, exits 0 and writes nothing', () => {
+    const target = mkdtempSync(join(tmpdir(), 'queue-setup-presetcli-'));
+    try {
+      const setupScript = join(PLUGIN_ROOT, 'scripts', 'orchestrator', 'setup.mjs');
+      const bad = spawnSync(process.execPath, [setupScript, '--preset'], { encoding: 'utf8', env: cleanEnv() });
+      expect(bad.status).toBe(2);
+      expect(bad.stderr).toMatch(/^setup: use ravenseat setup --preset <solo\|team\|unattended>/);
+      writeFileSync(join(target, 'queue.config.json'), '{ "dataFolder": "data" }\n');
+      mkdirSync(join(target, 'data'));
+      writeFileSync(join(target, 'data', 'queue.json'), '{ "tasks": [] }\n');
+      const before = readFileSync(join(target, 'queue.config.json'), 'utf8');
+      const dry = spawnSync(process.execPath, [setupScript, '--preset', 'team', '--dry', '--target', target], { encoding: 'utf8', env: cleanEnv() });
+      expect(dry.status, dry.stderr).toBe(0);
+      expect(dry.stdout).toMatch(/^\[DRY\] Preset team/);
+      expect(dry.stdout).toContain('(would write)');
+      expect(readFileSync(join(target, 'queue.config.json'), 'utf8')).toBe(before);
+    } finally {
+      rmSync(target, { recursive: true, force: true });
+    }
+  });
 });
 
 describe('kickstart missingScripts', () => {
@@ -1383,6 +1406,13 @@ describe('real paths: $schema, a second upgrade, and copied files with real git'
     // The real copy, with git's own answers (ignored and untracked).
     expect(WS.copyFiles({ main: target, worktree: wt, list }).copied).toEqual(['.env.local']);
     expect(readFileSync(join(wt, '.env.local'), 'utf8')).toContain(secret);
+    // KS-S56 (RV97 L2): copyFiles' own refusal, not only .gitignore plus `git add -A`: a listed file git does not
+    // ignore is never copied, so a later `git add -A` could not pick it up.
+    writeFileSync(join(target, 'notes.local'), `${secret}\n`);
+    const plain = WS.copyFiles({ main: target, worktree: wt, list: ['notes.local'] });
+    expect(plain.copied).toEqual([]);
+    expect(plain.refused).toEqual([{ path: 'notes.local', reason: 'git does not ignore it in the worktree' }]);
+    expect(existsSync(join(wt, 'notes.local'))).toBe(false);
     writeFileSync(join(wt, 'feature.txt'), 'work\n');
     git(wt, 'add', '-A');
     git(wt, 'commit', '-q', '-m', 'work');

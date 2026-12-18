@@ -63,6 +63,9 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - Away loops can stop on a count or a spend: `pulse-check --until <time> --max-merged <n>` or `--max-spend <usd>` drains the queue once that many tasks are merged or that much is spent since the loop started.
 - `ravenseat setup --preset solo|team|unattended [--dry]` fills existing settings for your project's shape in one answer, shows each key's old and new value, and skips a value that weakens a guard unless the owner confirms it.
 - `ravenseat resume --root-cause <key>[,<key>]` records why a fix round was needed (mirror-file, caller-wiring, test-gap and more), and `ravenseat stats rounds` counts fix rounds per root cause.
+- The board's Setup section names your own hooks that may approve a merge, with their event and powers.
+- With git.commitStyle set to conventional, track missions name the commit subject form (type(area): summary), so a commitlint hook no longer refuses a track's own commits.
+- A board card shows the gate that runs or waits for its task now ("quick gate · 1m 40s", "waits for a quick gate slot").
 
 ### Hardened
 - The state-file guard skips a search only when every flag is a known read-only one, and a commit message with an apostrophe or a Windows path passes again

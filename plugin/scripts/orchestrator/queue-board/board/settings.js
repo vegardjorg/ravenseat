@@ -2097,5 +2097,7 @@ function setupFacts(o) {
     ...facts('Queue system hooks', hooks),
     ...facts('Queue system skills', skills),
   );
+  // HOOKS-3B: the project's own hooks that may approve (data/setup.mjs userHookPowers); no row when none may.
+  if (o.userHookPowers) rows.push(...facts('Your hooks that can approve', o.userHookPowers));
   return rows;
 }

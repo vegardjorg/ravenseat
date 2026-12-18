@@ -26,7 +26,8 @@
 //                                      removed only with --apply
 //   ravenseat tidy --auto-sweep      the detached sweep a merge starts at most every 6 h (<dataFolder>/tidy-auto.json)
 //
-// Never touches the main checkout or the worktree it runs in, never `git worktree remove`, never `git branch -D`.
+// Never touches the main checkout or the worktree it runs in, never `git worktree remove`. `git branch -D` only for a
+// done or cancelled task's branch whose every commit is on the base as a patch (CANCEL-BRANCH-1, lib/tidy.js).
 // The push guard denies the command to queue agents (it is not in lib/pushGuard.js AGENT_QUEUE_COMMANDS): deleting is
 // the owner's call.
 //
@@ -101,7 +102,13 @@ function printPicture(p, { demo, sizes = true }) {
   const t = p.totals;
   console.log(`\nWorktrees that can be removed: ${t.worktrees} (${st(t.worktreeBytes, t.capped)})`);
   console.log(`Merged branches with no worktree (${PREFIX}*): ${t.branches}`);
-  for (const b of p.branches) console.log(`  ${b.name}`);
+  for (const b of p.branches) console.log(`  ${b.name}${b.why ? ` (${b.why}; git branch -D)` : ''}`);
+  // CANCEL-BRANCH-1: a done or cancelled task's branch with commits the base lacks stays; the owner decides.
+  const kept = p.finishedKept ?? [];
+  if (kept.length) {
+    console.log(`Branches of done or cancelled tasks with commits ${BASE} lacks (kept, the owner decides): ${kept.length}`);
+    for (const b of kept) console.log(`  ${b.name}: ${b.status}, unmerged commits: ${b.unique}`);
+  }
   console.log(`Demo folders: ${t.demos} (${st(t.demoBytes)}), not worktrees; removed only with --demo --execute`);
   if (demo) for (const d of p.demos) console.log(`  ${d.path} (${st(d.bytes, d.capped)})`);
   // TIDY-STALE-1: leftovers in the data folder (merge state of a finished task, an empty lock folder).
@@ -229,7 +236,8 @@ export async function cmdTidy() {
   const demo = a.includes('--demo');
   const yes = a.includes('--yes');
   // TIDY-FAST-1: no folder sizes by default (a walk of up to 400k files per worktree); --sizes asks for them.
-  const picture = T.scan(tidyOptions({ sizes: a.includes('--sizes'), unlockAgentLocked, stateTasks: stateTasks() }));
+  // CANCEL-BRANCH-1: finished also looks at the branches of done and cancelled tasks.
+  const picture = T.scan(tidyOptions({ sizes: a.includes('--sizes'), unlockAgentLocked, stateTasks: stateTasks(), finished: true }));
   if (a.includes('--json')) {
     console.log(JSON.stringify(picture, null, 2));
     return;
@@ -246,7 +254,7 @@ export async function cmdTidy() {
   }
   const what = demo
     ? `${picture.totals.demos} demo folder(s)`
-    : `${picture.totals.worktrees} worktree(s) and ${picture.totals.branches} branch(es) with no worktree, plus the branches of the removed worktrees (git branch -d)` +
+    : `${picture.totals.worktrees} worktree(s) and ${picture.totals.branches} branch(es) with no worktree, plus the branches of the removed worktrees (git branch -d; -D only for a done or cancelled task's branch whose commits are all on ${BASE})` +
       `${picture.totals.stateFiles ? `, and ${picture.totals.stateFiles} leftover state file(s) or empty lock folder(s)` : ''}`;
   if (!yes) {
     if (!process.stdin.isTTY) {
@@ -258,7 +266,7 @@ export async function cmdTidy() {
       return;
     }
   }
-  const r = T.execute(tidyOptions({ demo, unlockAgentLocked, stateTasks: stateTasks() }));
+  const r = T.execute(tidyOptions({ demo, unlockAgentLocked, stateTasks: stateTasks(), finished: true }));
   console.log(`\nRemoved: ${r.removed.length}`);
   for (const x of r.removed) console.log(`  ${x.kind}: ${x.name}`);
   console.log(`Kept: ${r.skipped.length}`);

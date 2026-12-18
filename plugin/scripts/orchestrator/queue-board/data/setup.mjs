@@ -23,6 +23,21 @@ const T = require('../../lib/queueBoard.js');
 const L = require('../../lib/queueLogic.js');
 const U = require('../../lib/queueUpdate.js');
 
+/**
+ * HOOKS-3B: the Setup row naming the project's own hooks (config.hooks) that may approve, from lib/userHookPowers.js
+ * setupLine; null when none may (the row is left out) or when the hooks cannot be read. Pure.
+ * @param {object} config the queue configuration
+ * @returns {string|null}
+ */
+export function userHookPowers(config) {
+  try {
+    const { hooks } = require('../../lib/userHooks.js').readHooks(config);
+    return require('../../lib/userHookPowers.js').setupLine(hooks);
+  } catch {
+    return null; // error-ignored: no row
+  }
+}
+
 /** setupData(ctx): the builders bound to the server's context, with their caches in this closure. */
 export function setupData(ctx) {
   const { CONFIG, MAIN_TREE, BASE, HERE, REAL } = ctx;
@@ -160,6 +175,7 @@ export function setupData(ctx) {
         version: manifest?.version ?? null,
       },
       hooks: settings ? T.hooksCoverage(settings) : null,
+      userHookPowers: userHookPowers(CONFIG),
       skills: T.skillsCoverage((name) =>
         fs.existsSync(path.join(src.skillsFolder, name, 'SKILL.md')),
       ),

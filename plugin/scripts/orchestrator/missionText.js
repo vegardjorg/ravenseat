@@ -8,6 +8,7 @@
 //   makeQueueCommon(template, scratch, k, addendum) the shared part of the mission template (docs/queue/mission-template.md), filled for queue and
 //                                project (k = config(): projectName, baseBranch, gates, architectureRules) and for the
 //                                client (addendum = its missionAddendum function; Claude Code when it is left out)
+//   commitStyleSections(text, on)  keeps or drops the <!-- when: conventional --> sections (git.commitStyle, GITFLOW-2C)
 //   toolCatalog({ pkg, bin, cli })  the "Tools here" block (tc1, mission.toolCatalog), from package.json and .bin names
 //   fillClient(text, pieces, eol) fills the <CLIENT_*> placeholders from addendum.template
 //   filterClass(text, k, flags)  keeps only the <!-- class: … --> … <!-- /class --> sections that apply to class k, and
@@ -93,6 +94,8 @@ function makeQueueCommon(template, scratch, k = {}, missionAddendum = defaultAdd
   let s = template.slice(start).replace(/\r\n/g, '\n');
   // Client pieces first: they sit in the template text.
   s = fillClient(s, addendum.template, '\n');
+  // GITFLOW-2C: the commit-subject line only under git.commitStyle conventional (resolved here: a project setting).
+  s = commitStyleSections(s, k?.git?.commitStyle === 'conventional');
   // Saver mode: the track reads only its own part of the source, in excerpts.
   s = swap(
     s,
@@ -164,6 +167,20 @@ function makeQueueCommon(template, scratch, k = {}, missionAddendum = defaultAdd
     '',
   ].join('\n');
   return header + s.replace(/^## Common protocol[^\n]*\n/, '');
+}
+
+// GITFLOW-2C: a `<!-- when: conventional -->` … `<!-- /when -->` section (no nesting inside). It is a project setting,
+// not a task flag, so makeQueueCommon resolves it before the per-track filter: whenHolds counts an unknown name as on,
+// and a left-in marker would give every default project the line.
+const CONVENTIONAL_SECTION = /^[ \t]*<!--\s*when:\s*conventional\s*-->[ \t]*\n([\s\S]*?)^[ \t]*<!--\s*\/when\s*-->[ \t]*(?:\n|$)/gm;
+
+/**
+ * Keeps the inner lines of every conventional section (markers removed) when `on`, else drops the whole section. Pure.
+ * @param {string} text LF text
+ * @param {boolean} on config().git.commitStyle === 'conventional'
+ */
+function commitStyleSections(text, on) {
+  return String(text).replace(CONVENTIONAL_SECTION, (_all, inner) => (on ? inner : ''));
 }
 
 // The "Tools here" lines that only list package names (toolCatalog): a fix round leaves them out.
@@ -1172,6 +1189,7 @@ module.exports = {
   repoFileRoot,
   gateText,
   makeQueueCommon,
+  commitStyleSections,
   fillClient,
   filterClass,
   splitProtocol,
