@@ -147,15 +147,17 @@ const HELP_TEXTS = Object.freeze({
   },
   // ---- ST-INSIGHT-ROLES: the Roles & models card and the 1 h cache line ----
   'stat.roles.card': {
-    tip: 'Runs, cost and fix rate per agent role, model or effort in the window. Fix rate is fix rounds per task: 40 % is 4 rounds in 10 tasks.',
+    tip: 'Agents per role, or tasks per model or effort, with cost and fix rate in the window. Fix rate is fix rounds per task: 40 % is 4 rounds in 10 tasks.',
     more: {
-      text: 'A cheaper model or effort with a much higher fix rate can cost more than it saves. Under 5 runs shows too few.',
+      text: 'A cheaper model or effort with a much higher fix rate can cost more than it saves. Under 5 shows too few.',
     },
   },
   'stat.roles.cache1h': {
     tip: 'Subagents write their cache for 1 hour at twice the 5 min price. It pays off only when reads come after a gap of more than 5 min.',
+    more: { text: 'Under 10 % of reads after 5 min: the 5 min cache is likely cheaper for these agents.' },
   },
   'stat.roles.thinking': {
     tip: "Thinking share of output: the part of each role's output tokens spent thinking, not on text or tool calls. An estimate.",
+    more: { text: 'A role that mostly thinks may do as well at a lower effort; check its fix rate in Roles and models first.' },
   },
 });

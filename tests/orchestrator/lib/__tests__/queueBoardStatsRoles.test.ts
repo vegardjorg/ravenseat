@@ -39,30 +39,54 @@ const metricsTableOf = (head: string[], rows: string[][]) => stubEl('table', { h
 const scrollBox = (x: unknown) => stubEl('div', { class: 'scroll' }, x);
 const cardTitle = (id: string, text: string, help: string) => stubEl('h4', { id, help }, text);
 
+// The "?" a remark line carries, recorded with its key (tips.js shows and announces the key's tip).
+const toggletip = (id: string, o: { label?: string } = {}) => stubEl('button', { 'data-toggletip-id': id, label: o.label });
+const NAMES = ['rolesRowCells', 'rolesModelsCard', 'cache1hText', 'thinkingText', 'tokenCardLines', 'remarkLine', 'cache1hAttention', 'graph', 'costSectionOf'];
+
 let B: {
   rolesRowCells: (r: unknown, min?: number) => string[];
   rolesModelsCard: (c: unknown, days?: number, view?: string) => Node | null;
   cache1hText: (x: unknown) => string | null;
-  thinkingTipExtra: (roles: unknown) => Node[];
+  thinkingText: (roles: unknown) => string | null;
+  tokenCardLines: (roles: unknown) => { text: string; help: string }[];
+  remarkLine: (x: unknown) => Node;
   cache1hAttention: (x: unknown) => { text: string; tab: string } | null;
+  graph: (title: string, content: unknown, explanation: unknown[], o?: Record<string, unknown>) => Node;
+  costSectionOf: (d: unknown) => Node;
 };
+let modelsCardCalls = 0;
 let D: Record<string, any>;
 
 beforeAll(async () => {
+  // The named functions run as written; every other board name they reach (the chart builders, folds, the cost detail)
+  // is a stub node, so costSectionOf runs whole without a DOM. Built-ins (Math, Number, ...) stay the real ones.
+  const own: Record<string, unknown> = {
+    el: stubEl,
+    counts,
+    usd,
+    thousand,
+    metricsTableOf,
+    scrollBox,
+    cardTitle,
+    toggletip,
+    HELP_TEXTS,
+    helpText: (id: string) => HELP_TEXTS[id] ?? null,
+    plural: (n: number, w: string) => `${n} ${w}`,
+    chartCrossed: () => null,
+    dayValuesFold: () => null,
+    modelsCard: () => {
+      modelsCardCalls += 1;
+      return stubEl('section', { 'data-card': 'models-fallback' });
+    },
+    rolesView: 'role',
+  };
+  const env = new Proxy(own, {
+    has: (o, k) => typeof k === 'string' && (k in o || !(k in globalThis)),
+    get: (o, k) => (k in o ? o[k as string] : k === Symbol.unscopables ? undefined : (...a: unknown[]) => stubEl(`stub:${String(k)}`, null, ...a.filter((x) => (x as Node)?.kids))),
+    set: (o, k, v) => ((o[k as string] = v), true),
+  });
   // eslint-disable-next-line no-new-func
-  B = new Function(
-    'el',
-    'counts',
-    'usd',
-    'thousand',
-    'metricsTableOf',
-    'scrollBox',
-    'cardTitle',
-    'HELP_TEXTS',
-    `let rolesView = 'role'; ${['rolesRowCells', 'rolesModelsCard', 'cache1hText', 'thinkingTipExtra', 'cache1hAttention']
-      .map(fnNamed)
-      .join('\n')}; return { rolesRowCells, rolesModelsCard, cache1hText, thinkingTipExtra, cache1hAttention };`,
-  )(stubEl, counts, usd, thousand, metricsTableOf, scrollBox, cardTitle, HELP_TEXTS);
+  B = new Function('env', `with (env) { ${NAMES.map(fnNamed).join('\n')}; return { ${NAMES.join(', ')} }; }`)(env);
   D = await import(join(root, 'data', 'statistics.mjs'));
 });
 
@@ -188,13 +212,17 @@ describe('the Roles and models card', () => {
   });
   const table = (n: Node | null) => find(n, (x) => x.tag === 'table')[0]?.attrs as { head: string[]; rows: string[][] } | undefined;
 
-  it('table rows per role, the orchestrator as its own row; a fix rate under 5 runs says too few', () => {
-    const t = table(B.rolesModelsCard(c(), 14, 'role'))!;
-    expect(t.head).toEqual(['Role', 'Runs', 'Cost', 'Fix rate']);
+  it('table rows per role, the orchestrator as its own row with a dash; a fix rate under 5 runs says too few', () => {
+    const card = B.rolesModelsCard(c(), 14, 'role')!;
+    const t = table(card)!;
+    expect(t.head).toEqual(['Role', 'Agents', 'Cost', 'Fix rate']);
     expect(t.rows).toEqual([
       ['track', '6', '$12.00', '40 %'],
-      ['Orchestrator', '3', '$4.00', 'too few'],
+      ['Orchestrator', '3', '$4.00', '-'],
     ]);
+    // The orchestrator under 5 sessions is no reason for the too-few line.
+    expect(textOf(card)).not.toContain('too few for a fix rate');
+    expect(B.rolesRowCells({ name: 'orchestrator', runs: 9, usd: 1, fix_rate: 0.5 })[3]).toBe('-');
     expect(B.rolesRowCells({ name: 'x', runs: 5, usd: 1, fix_rate: null })[3]).toBe('-');
     expect(B.rolesRowCells({ name: 'x', runs: 4, usd: 1, fix_rate: 0.1 })[3]).toBe('too few');
     expect(B.rolesRowCells({ name: 'x', runs: 5, usd: 1, fix_rate: 0.1 })[3]).toBe('10 %');
@@ -202,7 +230,7 @@ describe('the Roles and models card', () => {
 
   it('the model and effort views, and three view buttons with the current one pressed', () => {
     const card = B.rolesModelsCard(c(), 14, 'model')!;
-    expect(table(card)!.head[0]).toBe('Model');
+    expect(table(card)!.head).toEqual(['Model', 'Tasks', 'Cost', 'Fix rate']);
     expect(table(card)!.rows).toEqual([['opus', '8', '$9.00', '25 %']]);
     const buttons = find(card, (x) => x.tag === 'button');
     expect(buttons.map((b) => [b.attrs!.text, b.attrs!['aria-pressed']])).toEqual([
@@ -212,7 +240,7 @@ describe('the Roles and models card', () => {
     ]);
     const effort = B.rolesModelsCard(c(), 14, 'effort')!;
     expect(table(effort)!.rows).toEqual([['high', '2', '$1.00', 'too few']]);
-    expect(textOf(effort)).toContain('Under 5 runs: too few for a fix rate.');
+    expect(textOf(effort)).toContain('Under 5 tasks: too few for a fix rate.');
     expect(find(card, (x) => x.tag === 'h4')[0].attrs!.help).toBe('stat.roles.card');
   });
 
@@ -222,7 +250,8 @@ describe('the Roles and models card', () => {
     expect(textOf(empty)).toContain('No agent runs in the last 7 days.');
     const error = B.rolesModelsCard(c({ models: { state: 'error', error: 'boom' } }), 14, 'model')!;
     expect(table(error)).toBeUndefined();
-    expect(textOf(error)).toContain('Could not build this view: boom.');
+    expect(textOf(error)).toContain('Could not build this view; reload the board.');
+    expect(textOf(error)).not.toContain('boom');
     expect(B.rolesModelsCard({ phases: [] }, 14, 'role')).toBeNull();
     expect(B.rolesModelsCard(null, 14, 'role')).toBeNull();
   });
@@ -237,18 +266,35 @@ describe('the tokens card: the 1 h cache line, the thinking share and the attent
     expect(B.cache1hText(undefined)).toBeNull();
   });
 
-  it('the thinking share per role sits in the "?" extras, not inline', () => {
-    const extra = B.thinkingTipExtra({
+  it('the thinking share per role is visible text with its own "?" (its tip is the registry text tips.js announces)', () => {
+    const roles = {
       state: 'ok',
       rows: [
         { name: 'track', thinking_pct: 40 },
         { name: 'security', thinking_pct: null },
       ],
-      cache1h: { written: 0 },
-    });
-    expect(extra.map((n) => n.attrs!.text)).toEqual([HELP_TEXTS['stat.roles.thinking'].tip, 'track 40 %.']);
-    expect(extra.every((n) => n.attrs!.class === 'toggletip-text')).toBe(true);
-    expect(B.thinkingTipExtra({ state: 'error' })).toEqual([]);
+      cache1h: { written: 2e6, read_after_5m_pct: 5, verdict: '5m' },
+    };
+    const lines = B.tokenCardLines(roles);
+    expect(lines.map((x) => [x.text, x.help])).toEqual([
+      ['1h cache: 2.0M tokens written, 5 % read after 5 min: 5m likely cheaper.', 'stat.roles.cache1h'],
+      ['Thinking share of output: track 40 %.', 'stat.roles.thinking'],
+    ]);
+    const line = B.remarkLine(lines[1]);
+    expect(line.attrs!.class).toBe('graph-remark');
+    expect(line.kids[0]).toBe('Thinking share of output: track 40 %.');
+    expect(find(line, (x) => x.tag === 'button')[0].attrs!['data-toggletip-id']).toBe('stat.roles.thinking');
+    expect(B.thinkingText({ state: 'error' })).toBeNull();
+    expect(B.tokenCardLines({ state: 'ok', rows: [{ name: 'x', thinking_pct: null }] })).toEqual([]);
+  });
+
+  it('graph() draws the lines as visible remarks, none on an empty chart', () => {
+    const lines = [{ text: 'Thinking share of output: track 40 %.', help: 'stat.roles.thinking', label: 'Thinking share' }];
+    const card = B.graph('Tokens', stubEl('svg', null), [], { help: 'stat.chart.tokens', lines });
+    const remarks = find(card, (x) => x.attrs?.class === 'graph-remark');
+    expect(remarks.map((r) => r.kids[0])).toEqual(['Thinking share of output: track 40 %.']);
+    const empty = { tag: 'p', attrs: null, kids: [], classList: { contains: (k: string) => k === 'empty' } };
+    expect(find(B.graph('Tokens', empty, [], { help: 'stat.chart.tokens', lines }), (x) => x.attrs?.class === 'graph-remark')).toEqual([]);
   });
 
   it('the attention item only when the data flags it (under 10 % and at least 1M written)', () => {
@@ -259,6 +305,48 @@ describe('the tokens card: the 1 h cache line, the thinking share and the attent
     expect(B.cache1hAttention({ attention: false, read_after_5m_pct: 4 })).toBeNull();
     expect(B.cache1hAttention(null)).toBeNull();
     expect(source).toContain('(d) => cache1hAttention(d.sections?.cost?.roles?.cache1h),');
+  });
+
+  it('costSectionOf: the Cost tab carries the Roles and models card and the token lines; older data falls back to the model card', () => {
+    const d = (cost: Record<string, unknown>) => ({
+      windowDays: 14,
+      nightWindow: '23-06',
+      keyFigures: { dailyBudget: null },
+      costPerDay: [{ day: '2026-12-01', usd: 2, night: 1, orchestrator: 1 }],
+      orchestratorDays: { state: 'ok' },
+      metrics: { agents: 1, perModel: [{ model: 'opus', known: true, usd: 1, turns: 1, share: 100 }] },
+      sections: {
+        cost: {
+          phases: [],
+          fixShare: null,
+          tokenMix: [],
+          cacheWriteShare: null,
+          cacheExpiry: [],
+          context: { points: [], cap: 300_000, near: 0, source: 'default', compactions: 0 },
+          ...cost,
+        },
+      },
+    });
+    const roles = {
+      state: 'ok',
+      rows: [{ name: 'track', runs: 6, usd: 12, fix_rate: 0.4, thinking_pct: 40 }],
+      cache1h: { written: 2e6, read_after_5m_pct: 5, verdict: '5m', attention: true },
+    };
+    const before = modelsCardCalls;
+    const tab = B.costSectionOf(d({ roles, models: { state: 'ok', model: [], effort: [] } }));
+    expect(find(tab, (x) => x.attrs?.['data-card'] === 'roles-models')).toHaveLength(1);
+    expect(modelsCardCalls).toBe(before);
+    const tokens = find(tab, (x) => x.tag === 'figure' && x.attrs?.['data-help'] === 'stat.chart.tokens');
+    expect(tokens).toHaveLength(1);
+    // The token chart is a stub node (no .empty), so both lines are drawn under it.
+    expect(find(tokens[0], (x) => x.attrs?.class === 'graph-remark').map((r) => r.kids[0])).toEqual([
+      '1h cache: 2.0M tokens written, 5 % read after 5 min: 5m likely cheaper.',
+      'Thinking share of output: track 40 %.',
+    ]);
+    const old = B.costSectionOf(d({}));
+    expect(find(old, (x) => x.attrs?.['data-card'] === 'roles-models')).toHaveLength(0);
+    expect(find(old, (x) => x.attrs?.['data-card'] === 'models-fallback')).toHaveLength(1);
+    expect(modelsCardCalls).toBe(before + 1);
   });
 
   it('the help texts are plain and under 200 characters', () => {

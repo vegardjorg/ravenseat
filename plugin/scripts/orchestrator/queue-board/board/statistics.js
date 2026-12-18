@@ -456,7 +456,7 @@ function graph(title, content, explanation, o = {}) {
       'figcaption',
       null,
       el('span', { class: 'graph-title', text: title }),
-      entry ? toggletip(o.help, { label: title, extra: o.tipExtra ?? [] }) : null,
+      entry ? toggletip(o.help, { label: title }) : null,
     ),
     content,
     empty ? null : dayValuesFold(content),
@@ -478,7 +478,8 @@ function graph(title, content, explanation, o = {}) {
         )
       : null,
     !empty && o.inline ? el('p', { class: 'graph-remark', text: o.inline }) : null,
-    !empty && o.inline2 ? el('p', { class: 'graph-remark', text: o.inline2 }) : null,
+    // ST-INSIGHT-ROLES: more visible figure lines, each with its own "?" (`help`, a HELP_TEXTS key) read as the tip.
+    ...(empty ? [] : (o.lines ?? []).filter((x) => x?.text).map((x) => remarkLine(x))),
     !empty && o.crossed && entry?.more?.text ? crossedLine(o.crossed, entry.more) : null,
   );
 }
@@ -1010,11 +1011,12 @@ function modelsCard(m) {
 
 /**
  * ST-INSIGHT-ROLES: one row of the Roles and models table: name, runs, cost and fix rate. Under `min` runs the fix rate
- * says too few, never a percent; without one (the orchestrator, no task) it is a dash.
+ * says too few, never a percent; the orchestrator (it has no fix rate) and a row without one always show a dash.
  */
 function rolesRowCells(r, min = 5) {
   const runs = Number(r?.runs) || 0;
-  const rate = runs < min ? 'too few' : r?.fix_rate == null ? '-' : `${Math.round(Number(r.fix_rate) * 100)} %`;
+  const rate =
+    r?.name === 'orchestrator' || (r?.fix_rate == null && runs >= min) ? '-' : runs < min ? 'too few' : `${Math.round(Number(r.fix_rate) * 100)} %`;
   return [r?.name === 'orchestrator' ? 'Orchestrator' : String(r?.name ?? '-'), counts(runs), usd(Number(r?.usd) || 0), rate];
 }
 
@@ -1036,13 +1038,17 @@ function rolesModelsCard(c, days, view = rolesView) {
   const part = view === 'role' ? c.roles : c.models;
   const rows = view === 'role' ? part?.rows : part?.[view];
   let body;
-  if (!part || part.state === 'error') body = el('p', { class: 'graph-remark', text: `Could not build this view: ${part?.error ?? 'no data'}.` });
+  // The error text stays in the data (and the server log): the card says what to do, never the internals.
+  if (!part || part.state === 'error') body = el('p', { class: 'graph-remark', text: 'Could not build this view; reload the board.' });
   else if (!rows?.length) body = el('p', { class: 'graph-remark', text: `No agent runs in the last ${days ?? 14} days.` });
   else {
     const label = VIEWS.find((v) => v[0] === view)?.[1] ?? 'Role';
+    // The Role view counts agents (sessions for the orchestrator); Model and Effort count tasks (costMeasures.splitBy).
+    const unit = view === 'role' ? 'Agents' : 'Tasks';
+    const few = rows.some((r) => r?.name !== 'orchestrator' && (Number(r?.runs) || 0) < 5);
     body = [
-      scrollBox(metricsTableOf([label, 'Runs', 'Cost', 'Fix rate'], rows.map((r) => rolesRowCells(r)))),
-      rows.some((r) => (Number(r?.runs) || 0) < 5) ? el('p', { class: 'graph-remark', text: 'Under 5 runs: too few for a fix rate.' }) : null,
+      scrollBox(metricsTableOf([label, unit, 'Cost', 'Fix rate'], rows.map((r) => rolesRowCells(r)))),
+      few ? el('p', { class: 'graph-remark', text: `Under 5 ${unit.toLowerCase()}: too few for a fix rate.` }) : null,
     ];
   }
   const card = el(
@@ -1087,24 +1093,30 @@ function cache1hText(x) {
 }
 
 /**
- * ST-INSIGHT-ROLES: the tokens card's toggletip extras: the 1 h cache note and the thinking share of output per role
- * (an estimate; only roles that record it). [] when there is nothing to add.
+ * ST-INSIGHT-ROLES: the thinking share of output per role (an estimate; only the roles that record it), one visible
+ * line. Null when no role records it.
  */
-function thinkingTipExtra(roles) {
-  if (roles?.state !== 'ok') return [];
-  const out = [];
-  if ((Number(roles.cache1h?.written) || 0) > 0) out.push(el('p', { class: 'toggletip-text', text: HELP_TEXTS['stat.roles.cache1h'].tip }));
+function thinkingText(roles) {
+  if (roles?.state !== 'ok') return null;
   const known = (roles.rows ?? []).filter((r) => r?.thinking_pct != null);
-  if (known.length) {
-    out.push(el('p', { class: 'toggletip-text', text: HELP_TEXTS['stat.roles.thinking'].tip }));
-    out.push(
-      el('p', {
-        class: 'toggletip-text',
-        text: known.map((r) => `${r.name === 'orchestrator' ? 'Orchestrator' : r.name} ${counts(r.thinking_pct)} %`).join(', ') + '.',
-      }),
-    );
-  }
-  return out;
+  if (!known.length) return null;
+  return `Thinking share of output: ${known.map((r) => `${r.name === 'orchestrator' ? 'Orchestrator' : r.name} ${counts(r.thinking_pct)} %`).join(', ')}.`;
+}
+
+/**
+ * ST-INSIGHT-ROLES: the tokens card's extra lines, visible text each with its own "?" (the tip is the HELP_TEXTS entry,
+ * so the toggletip shows and announces it): the 1 h cache line and the thinking share. Lines without text are left out.
+ */
+function tokenCardLines(roles) {
+  return [
+    { text: cache1hText(roles?.cache1h), help: 'stat.roles.cache1h', label: '1h cache' },
+    { text: thinkingText(roles), help: 'stat.roles.thinking', label: 'Thinking share' },
+  ].filter((x) => x.text);
+}
+
+/** A remark line under a chart: the text, then its "?" when `help` is a HELP_TEXTS key. */
+function remarkLine(x) {
+  return el('p', { class: 'graph-remark' }, x.text, x.help ? ' ' : null, x.help ? toggletip(x.help, { label: x.label ?? x.text }) : null);
 }
 
 /** ST-INSIGHT-ROLES: the Needs attention item of the 1 h cache (the data sets `attention`: under 10 % read after 5 min, at least 1M written). */
@@ -1709,9 +1721,8 @@ function costSectionOf(d) {
             ]
               .filter(Boolean)
               .join(' ') || null,
-          // ST-INSIGHT-ROLES: the 1 h vs 5 min cache line, and the thinking share per role in the "?" toggletip.
-          inline2: cache1hText(c.roles?.cache1h),
-          tipExtra: thinkingTipExtra(c.roles),
+          // ST-INSIGHT-ROLES: the 1 h vs 5 min cache line and the thinking share per role, each with its own "?".
+          lines: tokenCardLines(c.roles),
           crossed: chartCrossed('cacheWrite', { share: c.cacheWriteShare }),
         },
       ),
