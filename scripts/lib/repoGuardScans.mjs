@@ -454,3 +454,51 @@ export function scanPathLists(text, file, readModule = () => '') {
   }
   return out;
 }
+
+// ---------- registers with no import edge (INSP-66, INSP-68; PRECHECK-REGISTERS-1) ----------
+// settingsRegistry.test.ts (a registry key with no configuration.md row) and sinkRegister.test.ts (a module that writes
+// files and reads agent text with no lib/sinkRegister.js row) read a doc table or the whole tree, so no import edge
+// brings them into a track's targeted run. These are the scans pinned in tests/guards/insp-66.test.mjs and
+// insp-68.test.mjs, pure over text and the registers' own data (no second list); the precheck runs them on changed files.
+
+/** The settings doc whose tables must name every registry key. */
+export const SETTINGS_DOC = 'plugin/docs/queue/configuration.md';
+/** The orchestrator source root; sink register rows are relative to it. */
+export const ORCH_DIR = 'plugin/scripts/orchestrator';
+/** Folders under ORCH_DIR the sink register test does not walk. */
+export const SINK_SKIP_DIRS = Object.freeze(['__tests__', 'node_modules', 'vendor', 'review-packs', 'checks-catalog']);
+
+/** The keys named in the first cell of a doc table row (`| \`key\` ... |`), the way settingsRegistry.test.ts reads them. */
+export function docKeys(text) {
+  const keys = new Set();
+  for (const line of String(text).replace(/\r\n/g, '\n').split('\n')) {
+    if (!line.startsWith('| `')) continue;
+    const first = line.split(/(?<!\\)\|/)[1] ?? '';
+    for (const m of first.matchAll(/`([^`]+)`/g)) keys.add(m[1]);
+  }
+  return keys;
+}
+
+/**
+ * The registry keys with no row in the doc, each as one line that names the fix. Pure.
+ * @param {string} docText the text of SETTINGS_DOC
+ * @param {{ key: string }[]} rows the registry rows (settingsRegistry.SETTINGS)
+ * @returns {string[]}
+ */
+export function missingDocRows(docText, rows) {
+  const have = docKeys(docText);
+  return rows.filter((r) => !have.has(r.key)).map((r) => `${r.key}: no row in ${SETTINGS_DOC}`);
+}
+
+/**
+ * The modules that write files and read agent text but have no sink register row. Pure.
+ * @param {{ file: string, text: string }[]} modules file is relative to ORCH_DIR (forward slashes)
+ * @param {{ WRITES: RegExp, AGENT_TEXT: RegExp, SINKS: { file: string }[] }} register lib/sinkRegister.js
+ * @returns {string[]}
+ */
+export function unlistedSinks(modules, register) {
+  const listed = new Set(register.SINKS.map((s) => s.file));
+  return modules
+    .filter(({ file, text }) => register.WRITES.test(text) && register.AGENT_TEXT.test(text) && !listed.has(file) && file !== 'lib/sinkRegister.js')
+    .map(({ file }) => `${file}: writes files and reads agent text, but has no row in lib/sinkRegister.js`);
+}
