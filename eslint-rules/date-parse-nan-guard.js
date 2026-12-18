@@ -7,7 +7,9 @@
 // Not reported: the result kept in a name, or Number.isFinite(Date.parse(x)) itself.
 //
 // LINT-GUARD-2, the ratchet: with the option `baseline` ({ '<repo/relative/file>': count }) a file may keep up to its
-// count of reported sites (the existing ones), and one above it gets every site reported; a file not listed has 0.
+// count of reported sites (the existing ones), and one above it gets every site reported; a file not listed has 0. A
+// file under its count gets one report (staleBaseline) until the entry is lowered, so the baseline only goes down. An
+// entry for a file that no longer exists is not seen by the rule (nothing lints it).
 // Without the option every site is reported.
 'use strict';
 
@@ -51,6 +53,8 @@ module.exports = {
         'Date.parse(...) compared without a NaN guard: a missing or broken time makes the comparison false. Keep it in a name and check Number.isFinite first.',
       overBaseline:
         'Date.parse(...) compared without a NaN guard ({{count}} in this file, baseline {{allowed}}): a missing or broken time makes the comparison false. Keep it in a name and check Number.isFinite first, and do not raise the baseline.',
+      staleBaseline:
+        'This file has {{count}} unguarded Date.parse compare(s), under its baseline of {{allowed}}: lower its date-parse baseline entry to {{count}} (eslint.config.js DATE_PARSE_BASELINE, \'{{file}}\'), so the count can only go down.',
     },
   },
   create(context) {
@@ -66,8 +70,13 @@ module.exports = {
         else context.report({ node, messageId: 'compare' });
       },
       'Program:exit'() {
-        if (!counts || hits.length === 0) return;
+        if (!counts) return;
         const allowed = counts[repoPath(context)] ?? 0;
+        // The baseline only goes down: a file under its count gets one report on line 1 until the count is lowered.
+        if (hits.length < allowed) {
+          context.report({ loc: { line: 1, column: 0 }, messageId: 'staleBaseline', data: { count: hits.length, allowed, file: repoPath(context) } });
+          return;
+        }
         if (hits.length <= allowed) return;
         for (const node of hits) context.report({ node, messageId: 'overBaseline', data: { count: hits.length, allowed } });
       },

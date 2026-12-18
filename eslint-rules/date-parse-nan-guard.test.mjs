@@ -2,6 +2,7 @@
 // (lib/clients/claude/ownerPending.js before 50f85472); the first valid case is its fix.
 import { describe, it } from 'vitest';
 import { RuleTester } from 'eslint';
+import path from 'node:path';
 import rule from './date-parse-nan-guard.js';
 
 RuleTester.describe = describe;
@@ -48,13 +49,35 @@ tester.run('date-parse-nan-guard', rule, {
 // every site listed, and a file with no baseline entry has 0.
 const TWO = `if (Date.parse(a) < b) go();\nif (Date.parse(c) > d) go();`;
 const baseline = (counts) => [{ baseline: counts }];
+const ABS = (...parts) => path.join(process.cwd(), ...parts);
 tester.run('date-parse-nan-guard (baseline)', rule, {
   valid: [
     { code: TWO, filename: 'src/old.js', options: baseline({ 'src/old.js': 2 }) },
-    { code: `if (Date.parse(a) < b) go();`, filename: 'src/old.js', options: baseline({ 'src/old.js': 2 }) },
     { code: `const t = Date.parse(a);`, filename: 'src/new.js', options: baseline({ 'src/old.js': 2 }) },
+    // ESLint passes absolute paths (backslashes on Windows): the key is the path relative to cwd with forward slashes.
+    { code: TWO, filename: ABS('src', 'deep', 'old.js'), options: baseline({ 'src/deep/old.js': 2 }) },
+    { code: TWO, filename: './src/old.js', options: baseline({ 'src/old.js': 2 }) },
   ],
   invalid: [
+    {
+      code: `${TWO}\nif (Date.parse(e) <= f) go();`,
+      filename: ABS('src', 'deep', 'old.js'),
+      options: baseline({ 'src/deep/old.js': 2 }),
+      errors: [{ messageId: 'overBaseline' }, { messageId: 'overBaseline' }, { messageId: 'overBaseline' }],
+    },
+    // The baseline only goes down: a file under its count is flagged until the entry is lowered.
+    {
+      code: `if (Date.parse(a) < b) go();`,
+      filename: ABS('src', 'deep', 'old.js'),
+      options: baseline({ 'src/deep/old.js': 2 }),
+      errors: [{ messageId: 'staleBaseline', data: { count: 1, allowed: 2, file: 'src/deep/old.js' }, line: 1 }],
+    },
+    {
+      code: `const t = Date.parse(a);`,
+      filename: 'src/old.js',
+      options: baseline({ 'src/old.js': 1 }),
+      errors: [{ messageId: 'staleBaseline', data: { count: 0, allowed: 1, file: 'src/old.js' } }],
+    },
     {
       code: `${TWO}\nif (Date.parse(e) <= f) go();`,
       filename: 'src/old.js',
