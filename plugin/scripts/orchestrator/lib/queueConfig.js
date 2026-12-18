@@ -965,6 +965,9 @@ const STANDARD = Object.freeze({
     autoCommand: null,
     // Labels that require evidence: receive warns when such a task delivers without an EVIDENCE line. [] = never warn.
     evidenceLabels: ['visual'],
+    // QA-OFFER-1 (lib/logic/evidence.js QA_STANDARD.auto): what a merge and the pulse do with waiting auto entries.
+    // 'offer' prints one line with the command, 'auto' runs them after a merge (one at a time), 'off' stays silent.
+    auto: 'offer',
   },
   // Branches never counted as queue branches (in addition to baseBranch).
   excludeBranches: ['main', 'master'],
