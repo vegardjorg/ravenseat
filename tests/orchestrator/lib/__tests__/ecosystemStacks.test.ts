@@ -101,6 +101,8 @@ describe('kickstart reads Makefile, justfile and Taskfile targets (acceptance 2)
 
 describe('heavy --now accepts targeted runs beyond vitest (acceptance 3)', () => {
   const t = (w: string | string[]) => GQ.isTargetedRun(Array.isArray(w) ? w : [w], 5);
+  /** A jest run with --runTestsByPath, so a false result comes from the rule under test, not the missing flag. */
+  const J = (...w: string[]) => ['npx', 'jest', '--runTestsByPath', ...w];
 
   it('pytest with test files or node ids', () => {
     expect(t(['pytest', 'tests/test_a.py'])).toBe(true);
@@ -151,12 +153,13 @@ describe('heavy --now accepts targeted runs beyond vitest (acceptance 3)', () =>
     expect(t(['npx', 'jest', '--runTestsByPath', 'src/a.test.ts', 'src/b.spec.js'])).toBe(true);
     expect(t(['npx', 'jest', '--runInBand', '--runTestsByPath', 'src/a.test.ts'])).toBe(true);
     // fix 2 (sec r2 M1): jest array options take the next words, so a value flag is never targeted
-    expect(t(['npx', 'jest', '-t', 'name', 'src/a.test.ts'])).toBe(false);
-    expect(t(['npx', 'jest', '--selectProjects', 'p', 'src/a.test.ts'])).toBe(false);
-    expect(t(['npx', 'jest', '--silent', 'src/a.test.ts'])).toBe(false);
-    expect(t('npx jest')).toBe(false);
-    expect(t(['npx', 'jest', 'src'])).toBe(false);
-    expect(t(['npx', 'jest', '--watch', 'src/a.test.ts'])).toBe(false);
+    // each negative case carries --runTestsByPath, so only the rule under test makes it false (KS-S44 r1)
+    expect(t(J('-t', 'name', 'src/a.test.ts'))).toBe(false);
+    expect(t(J('--selectProjects', 'p', 'src/a.test.ts'))).toBe(false);
+    expect(t(J('--silent', 'src/a.test.ts'))).toBe(false);
+    expect(t('npx jest --runTestsByPath')).toBe(false);
+    expect(t(J('src'))).toBe(false);
+    expect(t(J('--watch', 'src/a.test.ts'))).toBe(false);
   });
 
   it('dotnet test with a test project', () => {
@@ -169,9 +172,9 @@ describe('heavy --now accepts targeted runs beyond vitest (acceptance 3)', () =>
   });
 
   it('a flag off the runner allow list makes no targeted run (fix 1, sec M1)', () => {
-    expect(t(['npx', 'jest', '--testPathPattern=.', 'src/a.test.ts'])).toBe(false);
-    expect(t(['npx', 'jest', '--testPathPattern', '.', 'src/a.test.ts'])).toBe(false);
-    expect(t(['npx', 'jest', '--findRelatedTests', 'src/a.test.ts'])).toBe(false);
+    expect(t(J('--testPathPattern=.', 'src/a.test.ts'))).toBe(false);
+    expect(t(J('--testPathPattern', '.', 'src/a.test.ts'))).toBe(false);
+    expect(t(J('--findRelatedTests', 'src/a.test.ts'))).toBe(false);
     expect(t(['go', 'test', '--exec=./x', './pkg/a'])).toBe(false);
     expect(t(['go', 'test', '-exec', './x', './pkg/a'])).toBe(false);
     expect(t(['go', 'test', '--toolexec=./x', './pkg/a'])).toBe(false);
@@ -214,10 +217,10 @@ describe('heavy --now accepts targeted runs beyond vitest (acceptance 3)', () =>
   });
 
   it('fails closed on a `--` after the runner and on glob or regex characters in a target (fix 3, sec r3)', () => {
-    expect(t(['npx', 'jest', 'a*.test.ts'])).toBe(false);
-    expect(t(['npx', 'jest', 'src/a.test.ts?'])).toBe(false);
-    expect(t(['npx', 'jest', 'src/(a|b).test.ts'])).toBe(false);
-    expect(t('npx jest src/*.test.ts')).toBe(false);
+    expect(t(J('a*.test.ts'))).toBe(false);
+    expect(t(J('src/a.test.ts?'))).toBe(false);
+    expect(t(J('src/(a|b).test.ts'))).toBe(false);
+    expect(t('npx jest --runTestsByPath src/*.test.ts')).toBe(false);
     expect(t(['npx', 'vitest', 'run', 'src/[ab].test.ts'])).toBe(false);
     expect(t(['npx', 'vitest', 'run', 'src/{a,b}.test.ts'])).toBe(false);
     expect(t(['npx', 'vitest', 'run', '--', 'a.test.ts'])).toBe(false);
@@ -227,10 +230,10 @@ describe('heavy --now accepts targeted runs beyond vitest (acceptance 3)', () =>
   });
 
   it('a backslash in a jest target is a regex escape, so it is not targeted (fix 4, sec r4 M1)', () => {
-    expect(t(['npx', 'jest', '\\S.test.ts'])).toBe(false);
-    expect(t(['npx', 'jest', '\\w.test.ts'])).toBe(false);
-    expect(t(['npx', 'jest', '\\b.test.ts'])).toBe(false);
-    expect(t(['npx', 'jest', 'src\\a.test.ts'])).toBe(false);
+    expect(t(J('\\S.test.ts'))).toBe(false);
+    expect(t(J('\\w.test.ts'))).toBe(false);
+    expect(t(J('\\b.test.ts'))).toBe(false);
+    expect(t(J('src\\a.test.ts'))).toBe(false);
     expect(t(['npx', 'jest', '--runTestsByPath', 'src/a.test.ts'])).toBe(true);
     expect(t(['npx', 'vitest', 'run', 'C:\\p\\tests\\a.test.ts'])).toBe(true);
   });

@@ -67,6 +67,23 @@ describe('doctor --bundle masks the config (acceptance 1)', () => {
     expect(bundle.config.gates.quick).toEqual(['npm run lint']);
   });
 
+  it('masks a home folder outside the usual places (only the real home rule can), in either slash style and any case', () => {
+    const win = DB.scrubber({ home: 'D:\\dev\\me' });
+    expect(win('D:\\dev\\me\\proj')).toBe('<home>\\proj');
+    expect(win('d:/DEV/me/proj')).toBe('<home>/proj');
+    expect(win('at D:\\dev\\me')).toBe('at <home>');
+    expect(win('D:\\dev\\meow\\x')).toBe('D:\\dev\\meow\\x');
+    const nix = DB.scrubber({ home: '/var/lib/me' });
+    expect(nix('/var/lib/me/proj')).toBe('<home>/proj');
+    expect(nix('\\var\\LIB\\me\\proj')).toBe('<home>\\proj');
+    expect(nix('"/var/lib/me"')).toBe('"<home>"');
+    expect(nix('/var/lib/meow')).toBe('/var/lib/meow');
+    const i = input();
+    i.home = 'D:\\dev\\me';
+    i.config.tracks.scratchpad = 'd:/dev/ME/scratch';
+    expect(DB.buildBundle(i).bundle.config.tracks.scratchpad).toBe('<home>/scratch');
+  });
+
   it('the secret pass names each masked field in one line, never the value', () => {
     const { lines } = DB.buildBundle(input());
     expect(lines.some((l: string) => /config\.deploy\.token/.test(l))).toBe(true);
