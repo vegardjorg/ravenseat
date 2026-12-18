@@ -27,6 +27,7 @@ import { logTime } from './tracks.mjs';
 
 const CF = require('./lib/cloudFire.js');
 const CS = require('./lib/cloudSetup.js');
+const GS = require('./lib/gitSync.js');
 
 /** How often the pulse reads the remote for cloud tracks. */
 const CHECK_EVERY_MS = 5 * 60 * 1000;
@@ -84,14 +85,15 @@ export function cloudParts(queue, ids, usage) {
 // ---- Noticing that a cloud track has finished ------------------------------------------------------------------------
 /**
  * git against the remote, with a time limit (default REMOTE_TIMEOUT_MS) and never a prompt for a password. null when it
- * fails or runs out of time.
+ * fails or runs out of time. `spawn` is node's spawnSync (a test passes its own to read the env).
  */
-export function gitRemote(args, { timeoutMs = REMOTE_TIMEOUT_MS } = {}) {
-  const r = spawnSync('git', args, {
+export function gitRemote(args, { timeoutMs = REMOTE_TIMEOUT_MS, spawn = spawnSync } = {}) {
+  const r = spawn('git', args, {
     cwd: GIT_ROOT,
     encoding: 'utf8',
     timeout: timeoutMs,
-    env: { ...process.env, GIT_TERMINAL_PROMPT: '0' },
+    // FIX-GCM-PROMPT-1: no terminal prompt and no Git Credential Manager window (GCM_INTERACTIVE=never).
+    env: GS.quietGitEnv(process.env),
     stdio: ['ignore', 'pipe', 'ignore'],
   });
   return r.status === 0 ? r.stdout.trim() : null;
