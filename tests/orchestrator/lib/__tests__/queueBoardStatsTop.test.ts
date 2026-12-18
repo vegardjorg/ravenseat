@@ -1,7 +1,3 @@
-/* e2e-ok: builds the Statistics header, tiles and strip in jsdom (statistics.js, tips.js and the registry evaluated together) */
-/**
- * @vitest-environment jsdom
- */
 // =============================================================
 // queueBoardStatsTop.test.ts: layer 1 of the Statistics tab (ST-B, queue-board/board/statistics.js).
 //   - the header has one 7d | 14d | 28d window choice (14d by default, kept in the store) and the price note,
@@ -9,54 +5,58 @@
 //   - the Needs attention strip draws nothing when no item fires, one line per item otherwise,
 //   - the quota tile without a reading becomes "Focus done by", and the line under the row is then left out,
 //   - the tab's one duration form (statDuration).
-// The board's scripts are not mounted: helptexts.js, tips.js, core.js's el() and statistics.js run alone in jsdom.
+// A unit test: statistics.js runs alone with a plain-object stand-in for the board's el() (no DOM, no jsdom), and small
+// stand-ins for the store, the state, toggletip, the Decisions opener and the fetch.
 // =============================================================
-import { describe, it, expect, beforeAll, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach } from 'vitest';
 import { readFileSync } from 'fs';
 import { join } from 'path';
-import { CLIENT } from './boardClient';
 
-const statSource = readFileSync(join(CLIENT, 'board', 'statistics.js'), 'utf8');
-const core = readFileSync(join(CLIENT, 'board', 'core.js'), 'utf8');
-const elSource = /\r?\nfunction el\([\s\S]*?\r?\n}\r?\n/.exec(core)?.[0];
+const source = readFileSync(join(__dirname, '..', '..', '..', '..', 'plugin', 'scripts', 'orchestrator', 'queue-board', 'board', 'statistics.js'), 'utf8');
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
-type Stats = {
-  topRow: (d: any) => HTMLElement;
-  focusLine: (d: any) => HTMLElement | null;
-  attentionStrip: (d: any) => HTMLElement | null;
-  attentionItems: (d: any) => { text: string; tab: string }[];
-  statHead: () => HTMLElement;
-  statDays: () => number;
-  setStatDays: (n: number) => void;
-  efficiencySectionOf: (d: any) => HTMLElement;
-  qualitySectionOf: (d: any) => HTMLElement;
-  statDuration: (min: number | null) => string;
-  ATTENTION_ITEMS: unknown[];
+type Node = { tag: string; attr: Record<string, any>; children: (Node | string)[]; append: (...c: unknown[]) => void; addEventListener: () => void };
+const flat = (children: unknown[]) => (children.flat(Infinity) as (Node | string)[]).filter((c) => c != null && (c as unknown) !== false);
+// The board's el() builds DOM elements; this one builds plain objects with the same tag, attributes and children.
+const el = (tag: string, attr: Record<string, any> | null, ...children: unknown[]): Node => {
+  const n: Node = {
+    tag,
+    attr: attr ?? {},
+    children: flat(children),
+    append: (...c: unknown[]) => n.children.push(...flat(c)),
+    addEventListener: () => {},
+  };
+  return n;
 };
-let S: Stats;
+const text = (n: Node | string): string => (typeof n === 'string' ? n : String(n.attr.text ?? '') + n.children.map(text).join(''));
+const all = (n: Node | string, ok: (x: Node) => boolean): Node[] =>
+  typeof n === 'string' ? [] : [...(ok(n) ? [n] : []), ...n.children.flatMap((c) => all(c, ok))];
+const byClass = (n: Node, cls: string) => all(n, (x) => String(x.attr.class ?? '').split(' ').includes(cls));
+const click = (n: Node) => n.attr.onclick();
+
 const saved = new Map<string, string>();
 const calls: string[] = [];
-
-beforeAll(() => {
-  const src = [
-    readFileSync(join(CLIENT, 'board', 'helptexts.js'), 'utf8'),
-    readFileSync(join(CLIENT, 'board', 'tips.js'), 'utf8'),
-    elSource,
-    // core.js's store and state, the Decisions opener and the fetch, as small stand-ins.
-    'const store = { getItem: (k) => globalThis.__saved.get(k) ?? null, setItem: (k, v) => globalThis.__saved.set(k, v) };',
-    'const t = { stat: { data: { x: 1 }, version: "v1", error: null } };',
-    'function openDecisions() { globalThis.__calls.push("decisions"); }',
-    'function getStatistics() { globalThis.__calls.push("fetch"); }',
-    statSource,
-  ].join('\n');
-  (globalThis as any).__saved = saved;
-  (globalThis as any).__calls = calls;
-  (0, eval)(
-    `${src}\n;globalThis.__top = { topRow, focusLine, attentionStrip, attentionItems, statHead, statDays, setStatDays, efficiencySectionOf, qualitySectionOf, statDuration, ATTENTION_ITEMS, t };`,
-  );
-  S = (globalThis as any).__top;
-});
+const t = { stat: { data: { x: 1 } as unknown, version: 'v1' as string | null, error: null } };
+const S = new Function(
+  'el',
+  'toggletip',
+  'store',
+  't',
+  'openDecisions',
+  'getStatistics',
+  'window',
+  'document',
+  `${source}\nreturn { topRow, focusLine, attentionStrip, attentionItems, statHead, statDays, setStatDays, efficiencySectionOf, qualitySectionOf, statDuration, ATTENTION_ITEMS };`,
+)(
+  el,
+  (id: string) => el('button', { class: 'room-help', 'data-toggletip-id': id }),
+  { getItem: (k: string) => saved.get(k) ?? null, setItem: (k: string, v: string) => saved.set(k, v) },
+  t,
+  () => calls.push('decisions'),
+  () => calls.push('fetch'),
+  { addEventListener: () => {} },
+  { addEventListener: () => {} },
+) as Record<string, any>;
 
 beforeEach(() => {
   saved.clear();
@@ -100,30 +100,30 @@ const data = (over: Record<string, any> = {}) => ({
   },
   ...over,
 });
-const tileNames = (d: any) => [...S.topRow(d).querySelectorAll('.tile .tile-name')].map((p) => p.textContent);
-const tileText = (d: any, i: number) => (S.topRow(d).querySelectorAll('.tile')[i] as HTMLElement).textContent ?? '';
+const tiles = (d: any) => byClass(S.topRow(d), 'tile');
+const tileNames = (d: any) => tiles(d).map((x) => text(byClass(x, 'tile-name')[0]));
+const tileText = (d: any, i: number) => text(tiles(d)[i]);
+const withTop = (top: Record<string, any>) => data({ sections: { top: { ...data().sections.top, ...top } } });
 
 describe('the header: one 7d | 14d | 28d window choice', () => {
   it('three buttons, 14d pressed by default, and the price note with its own "?"', () => {
     const head = S.statHead();
-    const buttons = [...head.querySelectorAll('.stat-window button')];
-    expect(buttons.map((b) => b.textContent)).toEqual(['7d', '14d', '28d']);
-    expect(buttons.map((b) => b.getAttribute('aria-pressed'))).toEqual(['false', 'true', 'false']);
-    expect(head.querySelector('.stat-window')!.getAttribute('role')).toBe('group');
-    expect(head.querySelector('.stat-price')!.textContent).toBe('API list price, not your bill');
-    expect([...head.querySelectorAll('button[data-toggletip-id]')].map((b) => b.getAttribute('data-toggletip-id'))).toEqual([
-      'stat.window',
-      'stat.price',
-    ]);
+    const group = byClass(head, 'stat-window')[0];
+    expect(group.attr.role).toBe('group');
+    const buttons = all(group, (x) => x.tag === 'button');
+    expect(buttons.map(text)).toEqual(['7d', '14d', '28d']);
+    expect(buttons.map((b) => b.attr['aria-pressed'])).toEqual(['false', 'true', 'false']);
+    expect(text(byClass(head, 'stat-price')[0])).toBe('API list price, not your bill');
+    expect(all(head, (x) => x.attr['data-toggletip-id'] != null).map((b) => b.attr['data-toggletip-id'])).toEqual(['stat.window', 'stat.price']);
   });
 
-  it('a pick is kept in the store, drops the other window\'s figures and fetches again; a bad saved value is 14', () => {
-    S.statHead().querySelector<HTMLButtonElement>('button[data-days="7"]')!.click();
+  it("a pick is kept in the store, drops the other window's figures and fetches again; a bad saved value is 14", () => {
+    click(all(S.statHead(), (x) => x.attr['data-days'] === '7')[0]);
     expect(saved.get('queue-board-stat-days')).toBe('7');
     expect(S.statDays()).toBe(7);
-    expect((globalThis as any).__top.t.stat).toMatchObject({ data: null, version: null });
-    expect(calls).toContain('fetch');
-    expect(S.statHead().querySelector('button[aria-pressed="true"]')!.textContent).toBe('7d');
+    expect(t.stat).toMatchObject({ data: null, version: null });
+    expect(calls).toEqual(['fetch']);
+    expect(text(all(S.statHead(), (x) => x.attr['aria-pressed'] === 'true')[0])).toBe('7d');
     saved.set('queue-board-stat-days', '30');
     expect(S.statDays()).toBe(14);
   });
@@ -139,11 +139,11 @@ describe('five top tiles, no figure twice', () => {
   });
 
   it('cost all in with the direct median, the orchestrator share and the trend against the window before', () => {
-    const t = tileText(data(), 0);
-    expect(t).toContain('$11.82');
-    expect(t).toContain('direct median $7.50');
-    expect(t).toContain('orchestrator 20 %');
-    expect(t).toContain('↓ $13.00 the 14 days before');
+    const x = tileText(data(), 0);
+    expect(x).toContain('$11.82');
+    expect(x).toContain('direct median $7.50');
+    expect(x).toContain('orchestrator 20 %');
+    expect(x).toContain('↓ $13.00 the 14 days before');
   });
 
   it('done vs added with the arrow; right first time says too few under 5 merged', () => {
@@ -154,23 +154,23 @@ describe('five top tiles, no figure twice', () => {
   });
 
   it('open questions: count, oldest wait, median answer, and a button to Decisions', () => {
-    const tile = S.topRow(data()).querySelectorAll('.tile')[3] as HTMLElement;
-    expect(tile.textContent).toContain('oldest waits 1.5 h');
-    expect(tile.textContent).toContain('median answer 30 min');
-    tile.querySelector<HTMLButtonElement>('.tile-link')!.click();
+    const tile = tiles(data())[3];
+    expect(text(tile)).toContain('oldest waits 1.5 h');
+    expect(text(tile)).toContain('median answer 30 min');
+    click(byClass(tile, 'tile-link')[0]);
     expect(calls).toEqual(['decisions']);
   });
 
   it('the lower sections leave out the rows a tile shows (cost per task, first pass, right first time)', () => {
     const d = data();
-    const lower = [S.efficiencySectionOf(d), S.qualitySectionOf(d)].map((x) => x.textContent ?? '').join('\n');
+    const lower = [S.efficiencySectionOf(d), S.qualitySectionOf(d)].map(text).join('\n');
     for (const gone of ['Label costAllIn', 'Label costDirect', 'Label firstPass', 'Label rightFirstTime', 'First pass', 'Right first time'])
       expect(lower, gone).not.toContain(gone);
     // The rows that are not a tile stay.
     expect(lower).toContain('Label leadTime');
     expect(lower).toContain('Fix rounds per task');
     // Efficiency keeps its own window, as a visible chip.
-    expect(S.efficiencySectionOf(d).querySelector('.stat-chip')!.textContent).toBe('28d');
+    expect(text(byClass(S.efficiencySectionOf(d), 'stat-chip')[0])).toBe('28d');
   });
 });
 
@@ -182,43 +182,36 @@ describe('the Needs attention strip', () => {
 
   it('one line per item that fires, each with a link to its sub-tab', () => {
     const top = data().sections.top;
-    const d = data({
-      sections: {
-        top: {
-          ...top,
-          quota: { ...top.quota, pace_pct: 130, warn: true },
-          growing: true,
-          waiting: { ...top.waiting, oldest_min: 3000, oldest_warn: true },
-          costAllIn: { ...top.costAllIn, share_pct: 40, warn: true },
-        },
-      },
+    const d = withTop({
+      quota: { ...top.quota, pace_pct: 130, warn: true },
+      growing: true,
+      waiting: { ...top.waiting, oldest_min: 3000, oldest_warn: true },
+      costAllIn: { ...top.costAllIn, share_pct: 40, warn: true },
     });
-    const strip = S.attentionStrip(d)!;
-    const lines = [...strip.querySelectorAll('li')];
+    const lines = all(S.attentionStrip(d), (x) => x.tag === 'li');
     expect(lines).toHaveLength(4);
     expect(S.ATTENTION_ITEMS).toHaveLength(4);
-    expect(lines[0].textContent).toContain('Quota pace 130 %');
-    expect(lines[1].textContent).toContain('two weeks running');
-    expect(lines[2].textContent).toContain('2.1 d');
-    expect(lines[3].textContent).toContain('40 %');
-    expect(S.attentionItems(d).map((x) => x.tab)).toEqual(['cost', 'flow', 'decisions', 'cost']);
-    lines[2].querySelector('button')!.click();
+    expect(text(lines[0])).toContain('Quota pace 130 %');
+    expect(text(lines[1])).toContain('two weeks running');
+    expect(text(lines[2])).toContain('2.1 d');
+    expect(text(lines[3])).toContain('40 %');
+    expect(S.attentionItems(d).map((x: { tab: string }) => x.tab)).toEqual(['cost', 'flow', 'decisions', 'cost']);
+    click(all(lines[2], (x) => x.tag === 'button')[0]);
     expect(calls).toEqual(['decisions']);
   });
 
   it('only the item that fires', () => {
-    const d = data({ sections: { top: { ...data().sections.top, growing: true } } });
-    expect(S.attentionStrip(d)!.querySelectorAll('li')).toHaveLength(1);
+    expect(all(S.attentionStrip(withTop({ growing: true })), (x) => x.tag === 'li')).toHaveLength(1);
   });
 });
 
 describe('the quota tile without a reading, and the Focus line', () => {
   it('with a reading: the Focus line sits under the row', () => {
-    expect(S.focusLine(data())!.textContent).toBe('Focus done by: ~Tue 22 Dec (likely; safe by Thu 24 Dec · 14 tasks · ~$42.00)');
+    expect(text(S.focusLine(data()))).toBe('Focus done by: ~Tue 22 Dec (likely; safe by Thu 24 Dec · 14 tasks · ~$42.00)');
   });
 
   it('no reading: the fifth tile is Focus done by, and the line is left out (no figure twice)', () => {
-    const d = data({ sections: { top: { ...data().sections.top, quota: null, fiveHour: { state: 'empty', line: null } } } });
+    const d = withTop({ quota: null, fiveHour: { state: 'empty', line: null } });
     expect(tileNames(d)[4]).toBe('Focus done by');
     expect(tileText(d, 4)).toContain('~Tue 22 Dec');
     expect(S.focusLine(d)).toBeNull();
