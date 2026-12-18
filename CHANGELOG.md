@@ -31,6 +31,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - Statistics shows four sub-tabs below the tiles (Cost and tokens, Flow and speed, Quality and autonomy, Machine and health) with closed folds for the detail, plain words and no figure twice.
 - Agents that read a lockfile, log,.jsonl or queue file whole, or any file over the read stop limit, now get the first 400 lines (the last 400 for logs) with a note and outline instead of a denial, saving a round trip.
 - The Statistics cost per day chart says in one line when tasks from a client that reports no token use are left out, and shows the orchestrator part in its own colour.
+- The board's Statistics view draws its header, tabs and placeholders at once and fills each tab as its figures arrive; after a queue change it shows the last figures at once, marked "Updating", while fresh ones are built in the background.
 
 ### Fixed
 - The guards no longer refuse harmless commands that only mention a guarded name: a grep pattern, a commit message or a test name filter, an escaped `\$(`, a redirect into the scratchpad, `rm "$TMP/x"`, `tar -tzf` and `sc query`; a real write to the guarded file is still refused.

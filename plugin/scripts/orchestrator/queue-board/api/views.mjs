@@ -91,9 +91,33 @@ const statDays = (url) => {
   return STAT_WINDOWS.includes(v) ? v : 14;
 };
 
-/** GET /api/statistics[?days=7|14|28]: one result per window (data/statistics.mjs caches each). */
-function getStatistics(ctx, req, res, url) {
+/** STATS-INSTANT-1: the parts of ?part= (data/statistics.mjs STAT_PARTS: the tiles first, then one per tab). */
+const STAT_PARTS = ['summary', 'cost', 'flow', 'quality', 'machine'];
+
+/**
+ * GET /api/statistics[?days=7|14|28][&part=summary|cost|flow|quality|machine]: one result per window (data/statistics.mjs
+ * caches each). With a part (STATS-INSTANT-1) only that part, answered from the last result at once while a fresh one is
+ * built ("updating": true), its own version for "unchanged". Without one the whole answer, as before.
+ */
+async function getStatistics(ctx, req, res, url) {
   const { json, statistics } = ctx;
+  const part = url.searchParams.get('part');
+  if (part != null) {
+    if (!STAT_PARTS.includes(part)) return json(res, 400, { ok: false, message: `No statistics part "${part}".` });
+    try {
+      const s = await ctx.statisticsPart(statDays(url), part);
+      const head = { part, version: s.version, updating: Boolean(s.updating) };
+      // The refresh failed: the last answer, with the reason and its time (in "unchanged" too, so the page shows it).
+      if (s.stale) head.stale = s.stale;
+      if (url.searchParams.get('version') === s.version) return json(res, 200, { ...head, unchanged: true });
+      return json(res, 200, { ...head, data: s.data });
+    } catch (e) {
+      return json(res, 503, {
+        ok: false,
+        message: `Could not build the statistics (${e?.code ?? e?.message ?? 'unknown error'}).`,
+      });
+    }
+  }
   try {
     const s = statistics(statDays(url));
     if (url.searchParams.get('version') === s.version)
@@ -238,4 +262,4 @@ export function viewRoutes(ctx) {
   };
 }
 
-export { FOLLOW_PAGE, statDays };
+export { FOLLOW_PAGE, STAT_PARTS, statDays };
