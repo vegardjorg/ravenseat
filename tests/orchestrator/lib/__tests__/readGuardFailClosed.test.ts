@@ -65,6 +65,18 @@ describe('guards.onHookFailure allow (acceptance 1 and 2)', () => {
     expect(line.message).not.toContain('hook-push-guard.mjs');
   });
 
+  // KS-S56 (RV92 L2): wantFor directly, for every guard and both settings (applyOnFailure and mismatches use it).
+  it('wantFor: the read guard wants "block" under both settings; push and write follow the setting', () => {
+    expect(HF.wantFor('hook-read-guard.mjs', 'allow')).toBe('block');
+    expect(HF.wantFor('hook-read-guard.mjs', 'block')).toBe('block');
+    for (const s of ['hook-push-guard.mjs', 'hook-write-guard.mjs']) {
+      expect(HF.wantFor(s, 'allow'), s).toBe('continue');
+      expect(HF.wantFor(s, 'block'), s).toBe('block');
+      expect(HF.wantFor(s, 'nonsense'), s).toBe('block');
+      expect(HF.wantFor(s, undefined), s).toBe('block');
+    }
+  });
+
   it("the read guard's failure text does not point at the setting as the way past", () => {
     const t = HF.failureText({ script: 'hook-read-guard.mjs', cause: 'boom', mode: 'vendored' });
     expect(t).not.toMatch(/onHookFailure to "allow"/);
@@ -74,8 +86,8 @@ describe('guards.onHookFailure allow (acceptance 1 and 2)', () => {
 
 // The read guard's own deny paths (the budget timer and decideFailed) read the setting themselves. The 4 WIRE lines of
 // KS-S51 make each "allow" early exit check FAIL_CLOSED, so they deny under allow too. This reads the guard's source (no
-// spawn): it is red on the track branch until the orchestrator applies those WIRE lines at merge, and the merge's full
-// gate then proves them.
+// spawn) and pins the line shape; the behaviour under allow is run for real (timer and decideFailed, spawned) in
+// tests/orchestrator/__tests__/writeGuardFailClosed.test.ts (KS-S56).
 describe("the read guard's own deny paths under allow (WIRE lines of KS-S51)", () => {
   const fs = require('node:fs');
   const path = require('node:path');

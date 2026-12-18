@@ -217,7 +217,8 @@ const ROWS = Object.freeze([
     'What Claude Code does when the push guard or the write guard process fails (cannot start, crashes, times out, ' +
     'prints invalid output): block refuses the call ("onFailure": "block" on those two hooks), allow lets it run. ' +
     'The guards\' own decisions are unchanged. A vendored install gets the value from setup; the plugin\'s ' +
-    'hooks/hooks.json always blocks. The read guard and the measurement hooks never block on failure.', {
+    'hooks/hooks.json always blocks. The read guard always blocks when it fails, whatever this says (a private file must ' +
+    'not reach an agent); the measurement hooks never block on failure.', {
       level: 'advanced',
       choices: ['block', 'allow'],
       choiceLabels: { block: 'Refuse the call', allow: 'Let the call run unchecked' },
