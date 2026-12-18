@@ -887,7 +887,7 @@ const { bulk, undo, taskEdit, move, lane, getTask, getArchive } = taskRoutes(ctx
 const { focus, area } = focusRoutes(ctx);
 const { planPrioritize, planNew, planSource, getPlans, getPlanSearch, getDoc, getPlanCheck, getPlanCleanup, planKeep } = planRoutes(ctx);
 const { planCapture, planProposal, planBulk, planUndo, lawyerPackageWrite, planToTask } = planEditRoutes(ctx);
-const { action, getCloudPackage, getCloudBundles } = actionRoutes(ctx);
+const { action, getCloudPackage, getCloudBundles, getIssues } = actionRoutes(ctx);
 const { updateDismiss, setupRecord, limit, setting, guidance, checks, helper, proposals, proposalsUndo, helperAdd, getChecks, getSettings } =
   settingRoutes(ctx);
 
@@ -1028,6 +1028,7 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'GET' && filePath === '/api/archive') return await getArchive(req, res, url);
     if (req.method === 'GET' && filePath === '/api/cloudPackage') return await getCloudPackage(req, res, url);
     if (req.method === 'GET' && filePath === '/api/cloud-bundles') return await getCloudBundles(req, res, url);
+    if (req.method === 'GET' && filePath === '/api/issues') return await getIssues(req, res, url);
     // ECO-6: board.editor (off, vscode, cursor or zed) and the project root, for the file links (board/editorlink.js).
     if (req.method === 'GET' && filePath === '/api/editor')
       return json(res, 200, {
