@@ -782,6 +782,19 @@ function ownerRecordWriteFinding({ filePath, transcript = null, folderOf = null,
   const o = { platform };
   const ask = (what) => ({ decision: 'ask', rule: 'owner-record-write', approval: true, reason: recordReason(what) });
   if (spent && PK.inside(filePath, spent, o)) return ask("the guard's record of spent owner messages");
+  // FIX-APPROVAL-IDS-1 (M6, W1): the store's witness (spentWitnessFile, beside the main checkout's .git) is a record too:
+  // a Write or Edit of it could hide a loss. Only that file; other .witness files stay free. Unplaced: ask (fail closed).
+  if (spent) {
+    let witness = null;
+    try {
+      witness = spentWitnessFile(require('node:path').dirname(spent));
+    } catch {
+      witness = null; // error-ignored: handled below, a .witness write asks
+    }
+    if (typeof witness !== 'string' || !witness) {
+      if (/\.witness$/i.test(filePath)) return ask("a .witness file while the spent record's witness could not be placed");
+    } else if (PK.inside(filePath, witness, o)) return ask("the witness of the guard's record of spent owner messages");
+  }
   if (dir) {
     const forms = PK.rels(filePath, dir, o);
     if (forms.some((r) => !r.startsWith(`${MEMORY_DIR}/`))) return ask(`${PK.shown(filePath, dir, o)} in the session transcript folder`);
