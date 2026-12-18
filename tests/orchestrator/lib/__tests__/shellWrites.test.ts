@@ -51,6 +51,14 @@ describe('SHELLWRITES-QUOTE-FP-1: single quotes are literal text', () => {
     "echo \\\" ; $c ; echo \"if ($c) {\"",
     "echo $'\\'' ; $c ; echo 'if ($c) {'",
     'if ($c > ' + "'" + data + "/owner-said-spent/x') { x }",
+    // AUDIT-1812E-HOTFIX-1 (a) bash's $'…' ends at an unescaped quote, (b) PowerShell's curly quotes, (c) a $( body's
+    // end never flips the double quote state, (d) a condition in a # comment exempts nothing.
+    "echo $'\\'' $(eval x) ''",
+    "echo \\$'\\' $(eval x) ''",
+    'echo “ \'$(eval x)\' ”',
+    'echo „ \'$(eval x)\' ”',
+    "echo $(echo '(') \" ) ' $(eval x) ' \"",
+    'c=rm; $c -rf /x # <( if ($c) { )',
   ])('a substitution or a run-time command word outside single quotes still asks: %s', (command) => {
     expect(finding(command)?.decision, command).toBe('ask');
   });
