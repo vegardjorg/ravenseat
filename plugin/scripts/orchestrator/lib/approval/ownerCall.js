@@ -274,18 +274,64 @@ function answerIds(call, decideList = null) {
   }
 }
 
+/** OWNER-LATE-Q-1: an ownership question's id (lib/startChecks.js filesQuestionId: `Q-<task>-FILES`), lower case. */
+const FILES_QUESTION = /^q-(.+)-files$/;
+
+/**
+ * OWNER-LATE-Q-1: the task ids (lower case) a question belongs to, read only from what names them literally: the task
+ * of its options' actions (questionActions: { task }), a `task` field, and the task part of a `Q-<task>-FILES` id. A
+ * dotted id (`<task>.fixcap2`, `<task>.plateau1`) is covered by namesId. Never throws.
+ */
+function questionTaskIds(id, q) {
+  const out = new Set();
+  const add = (v) => {
+    if (typeof v === 'string' && v.trim()) out.add(v.trim().toLowerCase());
+  };
+  try {
+    if (q && typeof q === 'object') {
+      add(q.task);
+      if (q.actions && typeof q.actions === 'object') for (const a of Object.values(q.actions)) add(a?.task);
+    }
+    const m = FILES_QUESTION.exec(String(id ?? '').toLowerCase());
+    if (m) add(m[1]);
+  } catch {
+    // error-ignored: no task id read, so only the question id itself can name it (fails closed)
+  }
+  return [...out];
+}
+
+/**
+ * OWNER-LATE-Q-1: true when the owner line's own words, or the orchestrator's question it answers (line.asked), name
+ * the question id or one of its task ids as a whole word (lineTokens: "T-1" never names T-10). Never throws.
+ */
+function lateNamed(line, id, q) {
+  try {
+    const tokens = new Set();
+    for (const text of [line?.text, line?.asked]) if (typeof text === 'string') for (const t of lineTokens(text)) tokens.add(t);
+    const lid = String(id ?? '').toLowerCase();
+    if (lid && namesId(tokens, lid)) return true;
+    return questionTaskIds(lid, q).some((t) => tokens.has(t));
+  } catch {
+    return false; // error-ignored: not named, so the question stays late (fails closed)
+  }
+}
+
 /**
  * OWNER-SPENT-DECIDE-1 (owner rule via the orchestrator 18.12): the ids of the questions this answer call answers that
  * were registered after the owner line (question added_at later than line.at): one line answers only what was asked
  * before it. [] when the line or a question has no time. Never throws.
+ * OWNER-LATE-Q-1 (FR-116 class): a question registered after the line is still answered by it when the line, or the
+ * orchestrator's question it answers (line.asked), names the question id or its task id literally (lateNamed); a later
+ * question nobody named stays late (fails closed).
  */
 function lateQuestions(call, line, questionOf = null, decideList = null) {
   try {
     if (!line || !Number.isFinite(line.at) || typeof questionOf !== 'function') return [];
     const late = [];
     for (const id of answerIds(call, decideList)) {
-      const at = Date.parse(String(questionOf(id)?.added_at ?? ''));
-      if (Number.isFinite(at) && at > line.at) late.push(id.toUpperCase());
+      const q = questionOf(id);
+      const at = Date.parse(String(q?.added_at ?? ''));
+      if (Number.isFinite(at) && at > line.at && !lateNamed(line, id, q)) late.push(id.toUpperCase());
     }
     return late;
   } catch {
@@ -357,7 +403,7 @@ function ownerLineLateDeny(entries) {
     decision: 'deny',
     rule: 'owner-line-one-pass',
     reason:
-      `OWNER LINE: ${shown} was asked after this owner line, so the line cannot answer it; the call did not run and no dialog was raised. ` +
+      `OWNER LINE: ${shown} was asked after this owner line, and neither the line nor the question it answers names it or its task, so the line cannot answer it; the call did not run and no dialog was raised. ` +
       `Ask the owner in chat about ${shown}, then run its answer once on their new line. Answers to questions asked before the line still run on it.`,
   };
 }
@@ -576,6 +622,8 @@ module.exports = {
   ownerFlagLineDeny,
   answerIds,
   lateQuestions,
+  lateNamed,
+  questionTaskIds,
   spendKeys,
   spendAll,
   keysSpentWhy,
