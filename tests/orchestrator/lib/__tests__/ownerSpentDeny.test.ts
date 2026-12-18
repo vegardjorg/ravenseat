@@ -216,6 +216,101 @@ describe('OWNER-SPENT-DENY-1 r1 (gap M1): the FR-90 shape through the guard', ()
     expect(r?.decision ?? null).not.toBe('deny');
   });
 
+  // OWNER-SPENT-DECIDE-1 (acceptance 1): resolve and decide share one spent-line check, per question id.
+  it('a line spent by resolve on Q-8 never answers Q-8 again through a decide that adds a new id', () => {
+    const o = wiredFr90();
+    expect(AA.overrideFinding(resolve('Q-8'), o)).toBeNull();
+    const f = AA.overrideFinding(decide('Q-8,Q-9', "Q-8 and Q-9: recommended, adds plugin/hooks/hooks.json, because 'As recommend'"), o);
+    expect(f?.decision).toBe('deny');
+    expect(f.rule).toBe('owner-line-one-pass');
+    expect(f.reason).toMatch(/new line that names Q-8, Q-9 and each protected file/);
+  });
+
+  it('a line spent by decide on Q-8 and Q-9 never answers Q-9 again through a second decide', () => {
+    const o = wiredFr90();
+    expect(AA.overrideFinding(decide('Q-8,Q-9', "Q-8 and Q-9: recommended, adds plugin/hooks/hooks.json, because 'As recommend'"), o)).toBeNull();
+    const f = AA.overrideFinding(decide('Q-9', "Q-9: recommended, adds plugin/hooks/hooks.json, because 'As recommend'"), o);
+    expect(f?.decision).toBe('deny');
+    expect(f.rule).toBe('owner-line-one-pass');
+  });
+
+  it('one owner line answers Q-8 and Q-9 through two separate decide calls (once per id)', () => {
+    const o = wiredFr90();
+    expect(AA.overrideFinding(decide('Q-8', "Q-8: recommended, adds plugin/hooks/hooks.json, because 'As recommend'"), o)).toBeNull();
+    expect(AA.overrideFinding(decide('Q-9', "Q-9: recommended, adds plugin/hooks/hooks.json, because 'As recommend'"), o)).toBeNull();
+  });
+
+  it('H4W: decide --ids "all" maps through the list decide printed last: a FILE GRANT reading must name the ids and file', () => {
+    const o = wiredFr90();
+    o.decideList = () => ({ ids: ['Q-8', 'Q-9'] });
+    // No new dialog (owner's H4W choice): a word-id grant the reading does not name is a deny that names what to add.
+    const bare = AA.overrideFinding(decide('all', "all: recommended, because 'As recommend'"), o);
+    expect(bare?.decision).toBe('deny');
+    expect(bare.reason).toMatch(/Q-8, Q-9/);
+    expect(bare.reason).toMatch(/plugin\/hooks\/hooks\.json/);
+    const named = decide('all', "Q-8 and Q-9: recommended, adds plugin/hooks/hooks.json, because 'As recommend'");
+    expect(AA.overrideFinding(named, o)).toBeNull();
+    // The same ids through a literal list on the same line are spent.
+    const again = AA.overrideFinding(decide('Q-9', "Q-9: recommended, adds plugin/hooks/hooks.json, because 'As recommend'"), o);
+    expect(again?.decision).toBe('deny');
+    expect(again.reason).toMatch(/new line that names Q-9 and each protected file/);
+  });
+
+  it('H4W: answerIds maps all, positions, ranges and "all except", and nothing for explain or without a list', () => {
+    const list = () => ({ ids: ['Q-1', 'Q-2', 'Q-3', 'Q-4'] });
+    const d = (ids: string) => ({ name: 'decide', args: ['--apply-recommended', '--ids', ids] });
+    expect(OC.answerIds(d('all'), list).sort()).toEqual(['q-1', 'q-2', 'q-3', 'q-4']);
+    expect(OC.answerIds(d('1-2,4'), list).sort()).toEqual(['q-1', 'q-2', 'q-4']);
+    expect(OC.answerIds(d('all except 2'), list).sort()).toEqual(['q-1', 'q-2', 'q-3', 'q-4']); // fail closed: never fewer
+    expect(OC.answerIds(d('9'), list)).toEqual([]);
+    expect(OC.answerIds(d('explain 2'), list)).toEqual([]);
+    expect(OC.answerIds(d('all'), null)).toEqual([]);
+    expect(OC.answerIds({ name: 'decide', args: ['--ids', 'Q-1'] }, list)).toEqual([]);
+    expect(OC.answerIds({ name: 'resolve', args: ['Q-1', '--choice', '1'] }, list)).toEqual(['q-1']);
+  });
+
+  it('H4W: decideListAt reads the list file in the data folder, null when there is none', () => {
+    const dir = tempDir('list');
+    expect(OC.decideListAt(() => dir)).toBeNull();
+    writeFileSync(join(dir, 'decide-last-list.json'), JSON.stringify({ at: 'x', from: 'decide', ids: ['Q-8', 'Q-9'] }));
+    expect(OC.decideListAt(() => dir)).toEqual({ ids: ['Q-8', 'Q-9'] });
+    expect(OC.decideListAt(() => { throw new Error('x'); })).toBeNull();
+  });
+
+  // OWNER-SPENT-DECIDE-1 (orchestrator 18.12, the owner's one-line answers): a line answers each id asked before it,
+  // across several calls, and never a question asked after it.
+  it('one line answers A and B through two separate decide calls, and is refused for a later question C', () => {
+    const o = wiredFr90();
+    const before = ago(3);
+    const after = new Date(Date.now() + 1000).toISOString();
+    const recs: Record<string, unknown> = {
+      'Q-8': { choices: ['Yes', 'No'], added_at: before },
+      'Q-9': { choices: ['Yes', 'No'], added_at: before },
+      'Q-10': { choices: ['Yes', 'No'], added_at: after },
+    };
+    o.questionOf = (id: string) => recs[id.toUpperCase()] ?? null;
+    expect(AA.overrideFinding(decide('Q-8', "Q-8: recommended, because 'As recommend'"), o)?.decision ?? null).toBeNull();
+    expect(AA.overrideFinding(decide('Q-9', "Q-9: recommended, because 'As recommend'"), o)?.decision ?? null).toBeNull();
+    const c = AA.overrideFinding(decide('Q-10', "Q-10: recommended, because 'As recommend'"), o);
+    expect(c?.decision).toBe('deny');
+    expect(c.rule).toBe('owner-line-one-pass');
+    expect(c.reason).toMatch(/Q-10 was asked after this owner line/);
+    expect(ND.held(c.decision, c.reason, { cfg: { approvals: { dialog: 'on' } }, env: {} }).decision).toBe('deny');
+    // The same for a resolve, and for a FILE GRANT question.
+    expect(AA.overrideFinding(resolve('Q-10'), o)?.decision).toBe('deny');
+    recs['Q-10'] = { ...QUESTIONS['Q-8'] as object, added_at: after };
+    expect(AA.overrideFinding(decide('Q-10', "Q-10: recommended, adds plugin/hooks/hooks.json, because 'As recommend'"), o)?.decision).toBe('deny');
+  });
+
+  it('lateQuestions: only ids registered after the line, nothing without a time', () => {
+    const line = { text: 'ok', key: 'k', at: Date.parse('2026-12-18T10:00:00Z') };
+    const qOf = (id: string) => ({ 'Q-1': { added_at: '2026-12-18T09:59:00Z' }, 'Q-2': { added_at: '2026-12-18T10:01:00Z' }, 'Q-3': {} } as Record<string, unknown>)[id.toUpperCase()] ?? null;
+    const d = { name: 'decide', args: ['--apply-recommended', '--ids', 'Q-1,Q-2,Q-3'] };
+    expect(OC.lateQuestions(d, line, qOf)).toEqual(['Q-2']);
+    expect(OC.lateQuestions(d, { text: 'ok', key: 'k' }, qOf)).toEqual([]);
+    expect(OC.lateQuestions(d, line, null)).toEqual([]);
+  });
+
   it('H4: questionGrantFiles reads the literal --ids of decide --apply-recommended, and nothing for a plain decide', () => {
     const qOf = (id: string) => (QUESTIONS as Record<string, unknown>)[id.toUpperCase()] ?? null;
     const P = ['plugin/hooks/**'];

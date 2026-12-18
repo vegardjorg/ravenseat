@@ -80,6 +80,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - When another program holds the queue file open on Windows, the error and doctor now name that program, a stopped write waits longer before giving up, and agents are steered from raw reads of the data folder to ravenseat info.
 - A merge stops when queue.json or the custom helper list cannot be read, and the merge preview checks custom helper agent files too.
 - `add` refuses an orchestrator-written task with no checkable acceptance, an unowned test file, a new file outside new_files or a guard without a "never" criterion, each with a one-line fix, and names unowned callers of a changed export as an `--add-files` hint.
+- One owner chat line answers each question it was the answer to once, through resolve or decide alike, never a question asked after it; decide's list words (all, 1-5) now count for file grant questions, with no new dialog.
 
 ## 0.32.0 (2026-12-17)
 
