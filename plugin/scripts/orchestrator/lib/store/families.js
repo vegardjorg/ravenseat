@@ -181,7 +181,11 @@ const LIST = [
   { name: 'release-notes', trust: 'public', dir:'release-notes', kind: 'blob', backend: 'file-only', note: 'release notes drafts' },
   { name: 'ask', trust: 'public', dir: 'ask', kind: 'blob', backend: 'file-only', note: 'ask bundles per task' },
   { name: 'xreview', trust: 'public', dir: 'xreview', kind: 'blob', backend: 'file-only', writers: ['main'], share: 'never', note: 'change packages for a review run by hand, <id>-<sha12>.md (cli/xreview.mjs)' },
-  { name: 'issues', trust: 'public', dir: 'issues', kind: 'blob', backend: 'file-only', note: 'issue bodies (cli/issues.mjs)' },
+  // FIX-ISSUES-POLL-1 H3: written by the main session only (cli/issues.mjs refuses on a queue branch) and never shared.
+  // The poll file is read as data (lib/githubIssues.js parseStore rebuilds every field, failureLine words a failure from
+  // a fixed table, the link is built from the repo and the number). track-denied waits for a writeGuard.js entry that
+  // can deny a folder under the data folder (proposed as its own task; storeRegister.test.ts keeps the two lists equal).
+  { name: 'issues', trust: 'public', dir: 'issues', kind: 'blob', backend: 'file-only', writers: ['main'], share: 'never', note: 'issue bodies (issues import --with-body) and the timer poll file poll.json (cli/issues.mjs)' },
   { name: 'suggestions', trust: 'public', dir: 'suggestions', kind: 'collection', note: 'suggestions' },
   { name: 'setup-base', trust: 'public', dir: 'setup-base', kind: 'blob', backend: 'file-only', share: 'never', owner: 'lib/setupMerge.js', note: 'the plugin text setup last wrote per copy, the base of the three-way merge of setup --update (lib/setupMerge.js)' },
   { name: 'setup-merge', trust: 'public', dir: 'setup-merge', kind: 'blob', backend: 'file-only', share: 'never', owner: 'lib/setupMerge.js', note: 'merges with conflict markers saved for the owner by setup --update (lib/setupMerge.js)' },

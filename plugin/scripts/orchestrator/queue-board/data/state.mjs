@@ -73,6 +73,25 @@ export function gateLanesKey(gl) {
   );
 }
 
+/**
+ * FIX-ISSUES-POLL-1 M17: the part of the GitHub issues timer the board cache keys on: issues.poll.enabled and the poll
+ * file's stamp (issues/poll.json under the data folder; time and size). Off or demo mode: '' (no file is read).
+ * @param {{ FOLDER: string, demoOn?: boolean }} ctx
+ * @param {object} cfg the config read fresh
+ */
+export function issuesKeyOf(ctx, cfg) {
+  if (ctx?.demoOn) return '';
+  const GI = require('../../lib/githubIssues.js');
+  let on = false;
+  try {
+    on = GI.pollSetup(cfg).enabled;
+  } catch {
+    on = false; // error-ignored: a broken setting reads as off, as the panel does
+  }
+  if (!on) return '';
+  return JSON.stringify([true, stampOf(path.join(ctx.FOLDER, GI.BODY_DIR, GI.POLL_FILE))]);
+}
+
 /** How far back the auto-merges and auto-defers go to the board (the board shows today's, or the band's window). */
 const AUTO_DAYS_MS = 7 * 86_400_000;
 
@@ -571,6 +590,10 @@ export function stateData(ctx) {
     const awayNow = ctx.demoOn ? { on: false, why: null } : AW.awayFor(fresh, ctx.FOLDER);
     const awayKey = JSON.stringify([awayNow.on, awayNow.why, ctx.demoOn ? 0 : stampOf(path.join(ctx.FOLDER, AW.ASKS_FILE))]);
     const autoStamp = ctx.demoOn ? 0 : stampOf(path.join(ctx.FOLDER, ALOG.LOG_FILE));
+    // FIX-ISSUES-POLL-1 M17: issues.poll.enabled and the poll file's time (issues/poll.json) are in the key and in the
+    // data, so a finished background fetch, an import, a Dismiss or a Later gives a new state version and the board's
+    // GitHub issues row fetches /api/issues again on the next poll (board/decide.js getIssuesPanel, once per version).
+    const issuesKey = issuesKeyOf(ctx, fresh);
     // AUD-B4-4: the key holds what git status found, never when it was read (tracks.mjs stamps a new time on every
     // 60 s read even when nothing changed, so an idle board rebuilt everything each minute). The live lists the cards
     // show (silent, spinning, no agent, permission waits, tool trouble; each cached or one small file) and the night
@@ -592,6 +615,7 @@ export function stateData(ctx) {
       quick.seenStamp === seenStamp &&
       quick.awayKey === awayKey &&
       quick.autoStamp === autoStamp &&
+      quick.issuesKey === issuesKey &&
       quick.notBuildingKey === notBuilding.key &&
       quick.doorOn === doorOn &&
       quick.listening === listening &&
@@ -741,6 +765,8 @@ export function stateData(ctx) {
           return { ...t, ...extra, title: `${t.title} (done)`, label: `${t.label ?? t.title} (done)` };
         return { ...t, ...extra };
       });
+    // M17: in the data before the version is taken, so the version moves with the poll file.
+    data.issuesKey = issuesKey;
     const version = crypto.createHash('sha1').update(JSON.stringify(data)).digest('hex').slice(0, 16);
     // The "Not building" entries for Decisions (board/decide.js notBuildingPart): drafts first, then decided ones.
     data.notBuilding = notBuilding.list;
@@ -750,6 +776,7 @@ export function stateData(ctx) {
       seenStamp,
       awayKey,
       autoStamp,
+      issuesKey,
       mtime,
       gitKey,
       liveKey,
