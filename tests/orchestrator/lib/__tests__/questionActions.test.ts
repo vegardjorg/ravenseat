@@ -8,10 +8,10 @@
 // =============================================================
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { execFileSync } from 'child_process';
-import { mkdtempSync, rmSync, readFileSync } from 'fs';
+import { mkdtempSync, rmSync, readFileSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
-import { cleanEnvNoGit } from '../../__tests__/helpers/runNode';
+import { cleanEnvNoGit, runNode } from '../../__tests__/helpers/runNode';
 import { seedQueue } from '../../__tests__/helpers/seedQueue';
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -226,5 +226,72 @@ describe('queue.mjs: resolve applies the picked option\'s action', () => {
     const late = run(['question', 'Q-OF1-FILES', '--action', '1=OF-1:src/e.js']);
     expect(late.code).toBe(1);
     expect(late.error).toMatch(/already answered/);
+  });
+});
+
+// AUD-B3-5 (B11) through the real CLI: cmdResolve (cli/owner.mjs) reads the FILE GRANT action result with grantResultOf
+// and passes it into grantAnswer (the pure rules are in autoParkGrant.test.ts). A parked task waiting on a grant card
+// whose every file is refused stays parked (GRANT NOT APPLIED); a partial grant lists only the granted file.
+describe('queue.mjs resolve: a FILE GRANT answer reads what the action granted', () => {
+  const QUEUE_MJS = join(__dirname, '..', '..', '..', '..', 'plugin', 'scripts', 'orchestrator', 'queue.mjs');
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const AUTO_BY = (require('../../../../plugin/scripts/orchestrator/lib/logic/conflicts.js') as { AUTO_PARK_BY: string }).AUTO_PARK_BY;
+  const ago = (min: number) => new Date(Date.now() - min * 60_000).toISOString();
+  let folder: string;
+
+  const run = (args: string[]) =>
+    runNode(QUEUE_MJS, args, {
+      cwd: folder,
+      env: cleanEnvNoGit({ QUEUE_FOLDER: folder, QUEUE_GIT: folder, QUEUE_TIME_LOG: join(folder, 'times.jsonl') }),
+    });
+  const task = (id: string) =>
+    (JSON.parse(readFileSync(join(folder, 'queue.json'), 'utf8')).tasks as (Task & { parked?: unknown; grant_resume?: { files: string[] } })[]).find(
+      (o) => o.id === id,
+    );
+  // G: in review, waits on the grant card g1. OTHER: running, owns the files the grant must refuse.
+  const seed = (files: string[], otherOwns: string[]) => {
+    const grant = card({
+      text: `Add ${files.join(', ')} to G?`,
+      recommendation: 'Add the files',
+      choices: ['Add the files', 'Leave them out'],
+      actions: { 'Add the files': { task: 'G', addFiles: files } },
+    });
+    const { file, queue } = seedQueue(folder, {
+      tasks: [
+        { id: 'G', title: 'Task G', domain: 'd-G', class: 'K', status: 'review', mission: 'm', owned_files: ['lib/G.ts'], branch: 'queue/G', waiting_on: ['g1'] },
+        { id: 'OTHER', title: 'Task OTHER', domain: 'd-O', class: 'K', status: 'running', mission: 'm', owned_files: otherOwns },
+      ],
+      extra: { question: { g1: grant } },
+    });
+    // add refuses the queue's own park name, so the auto park goes on G after the seed (as the pulse would set it).
+    queue.tasks.find((o: { id: string }) => o.id === 'G').parked ={ by: AUTO_BY, at: ago(15), reason: 'waits on the owner', wait_on: ['g1'], wait_kind: 'owner' };
+    writeFileSync(file, `${JSON.stringify(queue, null, 2)}\n`);
+  };
+
+  beforeEach(() => {
+    folder = mkdtempSync(join(tmpdir(), 'queue-resolve-grant-'));
+  });
+  afterEach(() => rmSync(folder, { recursive: true, force: true }));
+
+  it('every file refused: GRANT NOT APPLIED, the task stays parked with no grant_resume', () => {
+    seed(['lib/x.ts', 'lib/y.ts'], ['lib/x.ts', 'lib/y.ts']);
+    const r = run(['resolve', 'g1', '--choice', 'Add the files', '--by', 'owner']);
+    expect(r.code, r.out).toBe(0);
+    expect(r.out).toMatch(/GRANT NOT APPLIED G: g1 \(Add the files\) granted no file/);
+    expect(r.out).not.toMatch(/GRANT APPROVED/);
+    const g = task('G');
+    expect(g?.owned_files).toEqual(['lib/G.ts']);
+    expect(g?.parked).toMatchObject({ by: AUTO_BY, grant: { sp: 'g1', answer: 'not-applied' } });
+    expect(g?.grant_resume).toBeUndefined();
+  });
+
+  it('a partial grant: GRANT APPROVED lists only the granted file', () => {
+    seed(['lib/x.ts', 'lib/y.ts'], ['lib/y.ts']);
+    const r = run(['resolve', 'g1', '--choice', 'Add the files', '--by', 'owner']);
+    expect(r.code, r.out).toBe(0);
+    expect(r.out).toMatch(/GRANT APPROVED G: g1 adds lib\/x\.ts;/);
+    const g = task('G');
+    expect(g?.owned_files).toEqual(['lib/G.ts', 'lib/x.ts']);
+    expect(g?.grant_resume?.files).toEqual(['lib/x.ts']);
   });
 });
