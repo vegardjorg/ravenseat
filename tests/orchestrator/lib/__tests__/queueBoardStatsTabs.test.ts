@@ -54,6 +54,67 @@ describe('estimateWords: actual against estimate in plain words', () => {
   });
 });
 
+// ST-C-WINDOW-1: blockerTable and guardTable with a stub `el` (a plain tree), so their titles are read without a DOM.
+type Node = { tag: string; attrs: Record<string, unknown> | null; kids: unknown[] };
+const stubEl = (tag: string, attrs: Record<string, unknown> | null, ...kids: unknown[]): Node => ({ tag, attrs, kids: kids.flat() });
+const textOf = (n: unknown): string =>
+  n && typeof n === 'object' ? [String((n as Node).attrs?.text ?? ''), ...(n as Node).kids.map(textOf)].join(' ') : '';
+const titleOf = (n: Node) => textOf((n.kids as Node[]).find((k) => k?.tag === 'h4')).trim();
+// eslint-disable-next-line no-new-func
+const tables = new Function(
+  'el',
+  'counts',
+  'statDuration',
+  'metricsTableOf',
+  `${fnNamed('windowDaysOf')}; ${fnNamed('blockerTable')}; ${fnNamed('guardTable')}; return { blockerTable, guardTable };`,
+)(stubEl, String, String, () => stubEl('table', null)) as {
+  blockerTable: (rows: unknown, days?: unknown) => Node;
+  guardTable: (g: unknown, days?: unknown) => Node;
+};
+
+describe('Blockers and Guard decisions follow the page window (ST-C-WINDOW-1)', () => {
+  const DAY = 86_400_000;
+  const now = Date.parse('2026-12-18T12:00:00Z');
+  const ago = (d: number) => new Date(now - d * DAY).toISOString();
+  const queue = {
+    tasks: [
+      { id: 'A', status: 'running', blocks: [{ code: 'owner', from: ago(2), to: ago(1) }] },
+      { id: 'B', status: 'running', blocks: [{ code: 'owner', from: ago(20), to: ago(19) }] },
+    ],
+  };
+  const guardRows = [
+    { time: ago(1), event: 'guard-deny', track: 'T1', rule: 'r1' },
+    { time: ago(20), event: 'guard-ask', track: 'T1', rule: 'r2' },
+  ];
+
+  it('the data side counts over the window it is given: 30 days counts more than 7 on the same data', async () => {
+    const { windowedBlockersAndGuards } = await import(
+      join(__dirname, '..', '..', '..', '..', 'plugin', 'scripts', 'orchestrator', 'queue-board', 'data', 'statistics.mjs')
+    );
+    const week = windowedBlockersAndGuards(queue, guardRows, { now, windowDays: 7 });
+    const month = windowedBlockersAndGuards(queue, guardRows, { now, windowDays: 30 });
+    expect(week.blockers.map((r: { code: string; count: number }) => `${r.code}=${r.count}`)).toEqual(['owner=1']);
+    expect(month.blockers.map((r: { code: string; count: number }) => `${r.code}=${r.count}`)).toEqual(['owner=2']);
+    expect(week.guards.total).toEqual({ deny: 1, ask: 0 });
+    expect(month.guards.total).toEqual({ deny: 1, ask: 1 });
+    // The shapes the board reads are unchanged.
+    expect(Array.isArray(month.guards.byTrack)).toBe(true);
+    expect(Array.isArray(month.guards.overrides)).toBe(true);
+  });
+
+  it('both card titles and empty lines name the chosen window, never a fixed 7 days', () => {
+    for (const days of [14, 28, 30]) {
+      const b = tables.blockerTable([], days);
+      const g = tables.guardTable({ byTrack: [], overrides: [] }, days);
+      expect(titleOf(b)).toBe(`Blockers last ${days} days`);
+      expect(titleOf(g)).toBe(`Guard decisions last ${days} days`);
+      expect(textOf(b) + textOf(g)).not.toContain('7 days');
+    }
+    expect(titleOf(tables.blockerTable([{ code: 'owner', count: 1, ms: 60_000, open: 0 }], 7))).toBe('Blockers last 7 days');
+    expect(titleOf(tables.guardTable(null, undefined))).toBe('Guard decisions last 14 days');
+  });
+});
+
 describe('the four tabs and their help', () => {
   it('Cost and tokens first, then Flow, Quality, Machine; the choice is saved under one store key', () => {
     const block = /const STAT_TABS = Object\.freeze\(\[([\s\S]*?)\]\);/.exec(source)?.[1] ?? '';

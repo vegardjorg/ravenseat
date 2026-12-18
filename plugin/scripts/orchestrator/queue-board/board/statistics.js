@@ -658,13 +658,20 @@ function quotaTile(d) {
   return tile('Focus done by', 'no forecast', d.forecast?.reason ?? 'no quota reading and no forecast yet');
 }
 
-/** "Blockers last 7 days": a plain table (code, count, time) from queueLogic.blockerSummary, top first. */
-function blockerTable(rows) {
+/** The page window as a whole number of days for a card title (ST-C-WINDOW-1); 14 when the answer has none. */
+function windowDaysOf(days) {
+  const n = Math.round(Number(days));
+  return Number.isFinite(n) && n > 0 ? n : 14;
+}
+
+/** "Blockers last N days" (the page window): a plain table (code, count, time) from queueLogic.blockerSummary, top first. */
+function blockerTable(rows, windowDays) {
   const list = Array.isArray(rows) ? rows : [];
+  const days = windowDaysOf(windowDays);
   return el(
     'section',
     { class: 'blocker-stat', 'aria-labelledby': 'blocker-stat-title' },
-    el('h4', { id: 'blocker-stat-title', class: 'stat-card-title', text: 'Blockers last 7 days' }),
+    el('h4', { id: 'blocker-stat-title', class: 'stat-card-title', text: `Blockers last ${days} days` }),
     list.length
       ? el(
           'table',
@@ -694,27 +701,29 @@ function blockerTable(rows) {
             ),
           ),
         )
-      : el('p', { class: 'empty', text: 'No blockers recorded in the last 7 days (ravenseat block <id> <code>).' }),
+      : el('p', { class: 'empty', text: `No blockers recorded in the last ${days} days (ravenseat block <id> <code>).` }),
   );
 }
 
 /**
- * "Guard decisions last 7 days": deny and ask per track from lib/guardLog.js counts (the doctor's decisions row), the
- * rules seen, and the override events in the same window. Never the command or the path: the log holds neither.
+ * "Guard decisions last N days" (the page window): deny and ask per track from lib/guardLog.js counts (the doctor's
+ * decisions row), the rules seen, and the override events in the same window. Never the command or the path: the log
+ * holds neither.
  */
-function guardTable(g) {
+function guardTable(g, windowDays) {
   const list = Array.isArray(g?.byTrack) ? g.byTrack : [];
   const over = Array.isArray(g?.overrides) ? g.overrides : [];
+  const days = windowDaysOf(windowDays);
   return el(
     'section',
     { class: 'blocker-stat guard-stat', 'aria-labelledby': 'guard-stat-title' },
-    el('h4', { id: 'guard-stat-title', class: 'stat-card-title', text: 'Guard decisions last 7 days' }),
+    el('h4', { id: 'guard-stat-title', class: 'stat-card-title', text: `Guard decisions last ${days} days` }),
     list.length
       ? metricsTableOf(
           ['Track', 'Denied', 'Asked', 'Rules'],
           list.map((x) => [x.track, counts(x.deny), counts(x.ask), (x.rules ?? []).join(', ') || '-']),
         )
-      : el('p', { class: 'empty', text: 'No guard decisions logged in the last 7 days (guardLog.enabled).' }),
+      : el('p', { class: 'empty', text: `No guard decisions logged in the last ${days} days (guardLog.enabled).` }),
     ...(over.length
       ? [el('p', { class: 'graph-remark', text: `Overrides: ${over.map((x) => `${x.event} ${x.count}`).join(', ')}` })]
       : []),
@@ -1835,7 +1844,7 @@ function flowSectionOf(d) {
     'flow',
     'Flow and speed',
     el('div', { class: 'graphs stat-row' }, shrink, time),
-    el('div', { class: 'graphs stat-row' }, blockerTable(d.blockers), guardTable(d.guards)),
+    el('div', { class: 'graphs stat-row' }, blockerTable(d.blockers, d.windowDays), guardTable(d.guards, d.windowDays)),
     waitsBlock(d),
     plans ? deepFold('plans', 'Did the plans hold?', plans) : null,
   );

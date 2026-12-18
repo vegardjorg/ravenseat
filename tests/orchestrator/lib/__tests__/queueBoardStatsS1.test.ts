@@ -554,9 +554,19 @@ describe('ST-C: the four sub-tabs, their folds and figures', () => {
       // Unlinked cost: one figure row (Cost detail); its advice line names it once more, which is no figure.
       expect(text.split('Unlinked cost')).toHaveLength(3);
       expect(root.querySelectorAll('.eff-unlinked')).toHaveLength(1);
-      expect(text.split('Guard decisions last 7 days')).toHaveLength(2);
+      // The page window (14 days here) titles the card, never a fixed 7 days (ST-C-WINDOW-1).
+      expect(text.split('Guard decisions last 14 days')).toHaveLength(2);
+      expect(text).not.toContain('Guard decisions last 7 days');
       expect(text.split('2 cache expiries')).toHaveLength(2);
       expect([...root.querySelectorAll('.eff-row')].map((r) => r.getAttribute('data-key'))).toEqual(['leadTime', 'overhead', 'unlinked']);
+    });
+
+    it('ST-C-WINDOW-1: a 28-day page titles Blockers and Guard decisions in the Flow tab with 28 days', () => {
+      const flow = page(data({ windowDays: 28 })).querySelector('[data-tab="flow"].stat-panel')!.textContent ?? '';
+      expect(flow).toContain('Blockers last 28 days');
+      expect(flow).toContain('Guard decisions last 28 days');
+      expect(flow).not.toContain('Blockers last 14 days');
+      expect(flow).not.toContain('Guard decisions last 14 days');
     });
 
     it('plain words: no "(s)", no p50 or p95 in the tables and lines, the model is priced as the data says', () => {
