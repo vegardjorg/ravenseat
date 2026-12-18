@@ -136,6 +136,21 @@ describe('env shown as set or not set, never the value', () => {
 });
 
 describe('own hook commands shown redacted', () => {
+  // KS-S62 (review KS-S57 tests L2): fail closed. A redaction that fails gives storeText's WITHHELD text, and the page
+  // shows that, never the raw command. The shared module's storeText is swapped by hand and put back.
+  it('a failed redaction shows the WITHHELD text, never the raw command', () => {
+    const ST = require(path.join(ORCH, 'lib', 'storeText.js'));
+    const saved = ST.storeText;
+    ST.storeText = () => ST.WITHHELD;
+    try {
+      const out = shownCmd(['node', 'n.mjs', 'https://hooks.example/fake-secret-path']);
+      expect(out).toBe(ST.WITHHELD);
+      expect(out).not.toContain('fake-secret-path');
+    } finally {
+      ST.storeText = saved;
+    }
+  });
+
   it('cuts URLs to scheme and host, redacts name=value secrets and control characters, and never sends the raw value', () => {
     const hookPath = ['T000', 'B000', 'fakewebhookpath0000000000'].join('/');
     const token = 'fake-tok3n-0123456789abcdef';
@@ -143,6 +158,11 @@ describe('own hook commands shown redacted', () => {
     expect(shownCmd(['curl', 'https://user:pw@host.example:8443'])).toBe('curl https://host.example:8443/…');
     expect(shownCmd(['node', 'a.mjs', 'https://plain.example'])).toBe('node a.mjs https://plain.example');
     expect(shownCmd(['node', 'x'.repeat(400)])).toHaveLength(300);
+    // KS-S62 (review KS-S57 tests L2): a URL straddling the 4000-character slice still loses its path, and an upper
+    // case scheme is cut the same way.
+    const straddle = shownCmd(['x'.repeat(3980), `https://hooks.example/${hookPath}`]);
+    expect(straddle).not.toContain('T000');
+    expect(shownCmd(['node', `HTTPS://Hooks.Example/${hookPath}`])).toBe('node HTTPS://Hooks.Example/…');
     const p = project({ hooks: { 'after.merge': [{ cmd: ['node', 'scripts/notify.mjs', `https://hooks.example/${hookPath}`], required: false }] } });
     const r = hooksList({ ...p, env: {} });
     expect(r.own[0].cmd).toBe('node scripts/notify.mjs https://hooks.example/…');
