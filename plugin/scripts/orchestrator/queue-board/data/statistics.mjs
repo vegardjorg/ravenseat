@@ -49,6 +49,8 @@ const SCHED = require('../../lib/queueSchedule.js');
 const UNC = require('../../lib/scheduleUncertainty.js');
 const LOADS = require('../../lib/loadSlots.js');
 const DN = require('../../lib/dialogNights.js');
+const AL = require('../../lib/autonomyLog.js');
+const DR = require('../../lib/decisionRows.js');
 
 /** statisticsData(ctx): the builders bound to the server's context, with their caches in this closure. */
 /** A permission-prompt row in the board's slim form: the time and the counted fields only. */
@@ -285,6 +287,39 @@ export function rolesAndModels({ events, rows, queue, orchestrator = null, from,
     models = { state: 'error', error: String(e?.message ?? e) };
   }
   return { roles, models };
+}
+
+/**
+ * ST-INSIGHT-AUTONOMY: the Quality and autonomy tab's two tables over [from, to).
+ *   steps      per automatic step (receive, defer, fix, ...) completed, failed and done by hand first, from the rows of
+ *              auto-transitions.log.jsonl (lib/autonomyLog.js usageCounters); only steps with any of the three
+ *   agreement  per decision category the share of followed answers and the median answer time (decisionRows.agreement)
+ * Each part has a `state`: 'ok', 'empty' or 'error' (with `error`); a read error stops only its own part.
+ * @param {{ readSteps: () => object[], decisions: object[]|null, decisionsError?: string|null, from: number, to: number }} input
+ *   `readSteps` reads the autonomy log (throws on a read error), `decisions` the time log's decision rows (slim form),
+ *   `decisionsError` the time log's read error (a missing log is no error: it is empty)
+ */
+export function autonomySection({ readSteps, decisions, decisionsError = null, from, to }) {
+  let steps;
+  try {
+    const inWin = AL.selectRows(readSteps(), { since: from }).filter((r) => Date.parse(r.time) < to);
+    const rows = Object.entries(AL.usageCounters(inWin))
+      .map(([step, c]) => ({ step, completed: c.completed, failed: c.failed, manualFirst: c.manualFirst }))
+      .filter((r) => r.completed + r.failed + r.manualFirst > 0)
+      .sort((a, b) => (a.step < b.step ? -1 : a.step > b.step ? 1 : 0));
+    steps = { state: rows.length ? 'ok' : 'empty', rows };
+  } catch (e) {
+    steps = { state: 'error', error: String(e?.code ?? e?.message ?? e) };
+  }
+  let agreement;
+  try {
+    if (decisionsError) throw new Error(String(decisionsError));
+    const rows = DR.agreement(decisions ?? [], { from, to });
+    agreement = { state: rows.length ? 'ok' : 'empty', rows, min: DR.AGREEMENT_MIN };
+  } catch (e) {
+    agreement = { state: 'error', error: String(e?.message ?? e) };
+  }
+  return { steps, agreement };
 }
 
 export function statisticsData(ctx) {
@@ -580,6 +615,14 @@ export function statisticsData(ctx) {
           isReviewer: (t) => L.REVIEWER_TYPES.includes(t),
         }),
       );
+      // ST-INSIGHT-AUTONOMY: the automatic steps' outcomes and the owner's agreement with the recommendations.
+      out.autonomy = autonomySection({
+        readSteps: () => AL.readRows(ctx.FOLDER),
+        decisions: log.decisions ?? [],
+        decisionsError: log.error && log.error !== 'ENOENT' ? log.error : null,
+        from,
+        to: Date.now() + 1,
+      });
       // Which settings are on now, for the "Does this look bad?" lines (no figure, only the advice text).
       out.settings = { machineSampleMin: require('../../lib/machineSample.js').minutesFrom(fresh) };
       return out;
@@ -626,7 +669,9 @@ export function statisticsData(ctx) {
     // plans.json is in the key too: a new finding with --cause changes the right-first-time figure. So are the quota
     // reading, the finding log and the settings files that set the context cap. ST-DATA-1: and queue.config.json, the
     // finding log's month files and the changelog archive.
-    const extra = [ctx.PLAN_FILE, RATE_FILE, FINDINGS_FILE, CONFIG_FILE, ...COMPACT_FILES.map((f) => f[1])].map(mtimeOf).join('|');
+    // ST-INSIGHT-AUTONOMY: and the autonomy log (the Automatic steps table).
+    const autoLog = path.join(ctx.FOLDER, AL.LOG_FILE);
+    const extra = [ctx.PLAN_FILE, RATE_FILE, FINDINGS_FILE, CONFIG_FILE, autoLog, ...COMPACT_FILES.map((f) => f[1])].map(mtimeOf).join('|');
     const key = `${log.key}|${SF.mtimeOrZero(ctx.FILE)}|${archiveMtime()}|${extra}|${findingArchives()}|${TA.signature(CA.archiveFile(ctx.FOLDER))}|${TK.dayFor(new Date().toISOString())}|w${win}`;
     const cached = statCache.get(win);
     if (cached?.key === key) return cached;

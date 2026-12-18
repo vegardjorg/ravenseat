@@ -97,6 +97,58 @@ describe('the rows', () => {
   });
 });
 
+describe('agreement (ST-INSIGHT-AUTONOMY): followed share and median answer time per category', () => {
+  const H = 3_600_000;
+  const at = (min: number) => new Date(Date.parse(NOW) + min * 60_000).toISOString();
+  const row = (category: string, followed: boolean | null, waitMin: number, o: Record<string, unknown> = {}) => ({
+    time: at(0),
+    event: 'decision',
+    category,
+    followed,
+    asked_at: at(-waitMin),
+    answered_at: at(0),
+    ...o,
+  });
+
+  it('counts only followed true or false; pct and the median per category', () => {
+    const rows = [
+      ...[10, 20, 30, 40].map((w) => row('dependency', true, w)),
+      row('dependency', false, 50),
+      row('dependency', null, 1), // a machine card or bulk: not counted
+      row('product', true, 4),
+      row('product', false, 6),
+    ];
+    expect(R.agreement(rows)).toEqual([
+      { category: 'dependency', title: expect.any(String), answered: 5, followed: 4, pct: 80, median_answer_min: 30 },
+      { category: 'product', title: expect.any(String), answered: 2, followed: 1, pct: null, median_answer_min: 5 },
+    ]);
+  });
+
+  it('under 5 answers the share is null (too few); 5 gives a share', () => {
+    const four = [1, 2, 3, 4].map((w) => row('ui', true, w));
+    expect(R.agreement(four)[0]).toMatchObject({ answered: 4, pct: null });
+    expect(R.agreement([...four, row('ui', true, 5)])[0]).toMatchObject({ answered: 5, pct: 100 });
+    expect(R.AGREEMENT_MIN).toBe(5);
+  });
+
+  it('the window by answered_at; other events, a missing asked_at and a missing category are handled', () => {
+    const rows = [
+      row('ui', true, 5, { answered_at: at(-48 * 60), time: at(-48 * 60) }), // before the window
+      row('ui', false, 5),
+      { event: 'done', category: 'ui', followed: true, answered_at: at(0) },
+      row('', true, 5, { asked_at: null }),
+    ];
+    const out = R.agreement(rows, { from: Date.parse(NOW) - 24 * H, to: Date.parse(NOW) + 1 });
+    expect(out).toEqual([
+      { category: 'ui', title: expect.any(String), answered: 1, followed: 0, pct: null, median_answer_min: 5 },
+      { category: 'uncategorized', title: 'Uncategorized', answered: 1, followed: 1, pct: null, median_answer_min: null },
+    ]);
+    expect(R.agreement(null)).toEqual([]);
+    expect(R.median([3, 1, 2, 10])).toBe(2.5);
+    expect(R.median([])).toBeNull();
+  });
+});
+
 // ---- the CLI commands write them ----------------------------------------------------------------------------------
 
 const QUEUE = resolve(__dirname, '..', '..', '..', '..', 'plugin', 'scripts', 'orchestrator', 'queue.mjs');

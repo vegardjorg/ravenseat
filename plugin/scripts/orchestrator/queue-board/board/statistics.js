@@ -897,10 +897,13 @@ function deliveryCard(f) {
   return figureCard('quality-stat-title', 'Delivery quality', 'stat.card.delivery', rows);
 }
 
-/** ST-C: Autonomy and your time: your edits during a task, the longest run without you, what got fixed without you. */
-function autonomyCard(f) {
-  const r = f.rightFirstTime;
-  const au = f.autonomy;
+/**
+ * ST-C: Autonomy and your time: your edits during a task, the longest run without you, what got fixed without you.
+ * ST-INSIGHT-AUTONOMY: `a` (sections.autonomy) adds the Automatic steps and Agreement tables under the figures.
+ */
+function autonomyCard(f, a = null, days = null) {
+  const r = f?.rightFirstTime;
+  const au = f?.autonomy;
   const rows = [];
   if (r)
     rows.push({
@@ -942,14 +945,82 @@ function autonomyCard(f) {
         : []),
     );
   }
-  if (f.pushes)
+  if (f?.pushes)
     rows.push({
       name: 'Pushes per week',
       value: figureValue(f.pushes.per_week),
       detail: f.pushes.count ? `${plural(f.pushes.count, 'push', 'pushes')}, ${figureValue(f.pushes.tasks_per_push)} tasks each` : 'no push in the window',
       tip: 'Pushes per week of the window, and the tasks each one carried.',
     });
-  return figureCard('autonomy-stat-title', 'Autonomy and your time', 'stat.card.autonomy', rows);
+  return figureCard('autonomy-stat-title', 'Autonomy and your time', 'stat.card.autonomy', rows, ...autonomyTables(a, days));
+}
+
+/** ST-INSIGHT-AUTONOMY: minutes in words for a median answer time: '-', "12 min", "3.5 h" or "2.0 days". */
+function answerTime(min) {
+  if (min == null || !Number.isFinite(Number(min))) return '-';
+  const m = Number(min);
+  if (m < 60) return `${counts(Math.round(m))} min`;
+  if (m < 48 * 60) return `${counts(m / 60, 1)} h`;
+  return `${counts(m / 1440, 1)} days`;
+}
+
+/** ST-INSIGHT-AUTONOMY: the step's name as a word ("receive" → "Receive"). */
+function stepName(s) {
+  const t = String(s ?? '-');
+  return t.charAt(0).toUpperCase() + t.slice(1);
+}
+
+/**
+ * ST-INSIGHT-AUTONOMY: the two tables under Autonomy and your time (data/statistics.mjs autonomySection): Automatic
+ * steps (per step completed, failed and done by hand first) and Agreement with recommendations (per category the share
+ * of followed answers, the answers and the median answer time; under `min` answers the share says too few). Each part
+ * shows its empty or error line in place of its table; a part the data lacks (an older server) is left out.
+ */
+function autonomyTables(a, days) {
+  if (!a) return [];
+  const inDays = `in the last ${days ?? 14} days`;
+  const sub = (id, text, help) => el('h5', { id, class: 'stat-card-title' }, text, ' ', toggletip(help, { label: text }));
+  const out = [];
+  const s = a.steps;
+  if (s) {
+    out.push(sub('autonomy-steps-title', 'Automatic steps', 'stat.autonomy.steps'));
+    if (s.state === 'error') out.push(el('p', { class: 'graph-remark', text: 'Could not read the automatic steps log; reload the board.' }));
+    else if (!s.rows?.length) out.push(el('p', { class: 'graph-remark', text: `No automatic step completed, failed or was done by hand first ${inDays}.` }));
+    else
+      out.push(
+        scrollBox(
+          metricsTableOf(
+            ['Step', 'Completed', 'Failed', 'By hand first'],
+            s.rows.map((r) => [stepName(r.step), counts(r.completed ?? 0), counts(r.failed ?? 0), counts(r.manualFirst ?? 0)]),
+          ),
+        ),
+      );
+  }
+  const g = a.agreement;
+  if (g) {
+    const min = g.min ?? 5;
+    out.push(sub('autonomy-agreement-title', 'Agreement with recommendations', 'stat.autonomy.agreement'));
+    if (g.state === 'error') out.push(el('p', { class: 'graph-remark', text: 'Could not read the time log; reload the board.' }));
+    else if (!g.rows?.length) out.push(el('p', { class: 'graph-remark', text: `No answered question with a recommendation ${inDays}.` }));
+    else {
+      out.push(
+        scrollBox(
+          metricsTableOf(
+            ['Category', 'Followed', 'Answers', 'Median answer time'],
+            g.rows.map((r) => [
+              String(r.title ?? r.category ?? '-'),
+              r.pct == null ? 'too few' : `${counts(r.pct)} %`,
+              counts(r.answered ?? 0),
+              answerTime(r.median_answer_min),
+            ]),
+          ),
+        ),
+      );
+      if (g.rows.some((r) => r.pct == null))
+        out.push(el('p', { class: 'graph-remark', text: `Under ${min} answers in a category: too few for a share.` }));
+    }
+  }
+  return out;
 }
 
 /**
@@ -2046,7 +2117,9 @@ function briefFold(b) {
 function qualitySectionOf(d) {
   const q = d.sections?.quality;
   const list = [];
-  if (d.flow) list.push(el('div', { class: 'graphs stat-row' }, deliveryCard(d.flow), autonomyCard(d.flow)));
+  const a = d.sections?.autonomy ?? null;
+  if (d.flow) list.push(el('div', { class: 'graphs stat-row' }, deliveryCard(d.flow), autonomyCard(d.flow, a, d.windowDays)));
+  else if (a) list.push(el('div', { class: 'graphs stat-row' }, autonomyCard({}, a, d.windowDays)));
   const lower = [reviewersCard(q, d.flow), gateHealthCard(q, d.flow)].filter(Boolean);
   if (lower.length) list.push(el('div', { class: 'graphs stat-row' }, lower));
   if (!list.length) list.push(el('p', { class: 'empty', text: 'No flow figures, findings or gate runs yet.' }));

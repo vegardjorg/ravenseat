@@ -1,0 +1,1 @@
+Added: Statistics, Quality and autonomy: Automatic steps shows per step how many runs completed, failed or were done by hand first, and Agreement with recommendations shows per question category how often you followed the recommendation and your median answer time.
