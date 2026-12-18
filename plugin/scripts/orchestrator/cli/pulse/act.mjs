@@ -212,7 +212,10 @@ export function sweepDeps() {
       fs.mkdirSync(folder, { recursive: true });
       const log = fs.openSync(path.join(folder, `stuck-${args[0]}-${Date.now()}.log`), 'a');
       try {
-        spawn(process.execPath, [entry, ...args], HW.hiddenStart({ cwd: MAIN_TREE, detached: true, stdio: ['ignore', log, log], env, windowsHide: true })).unref();
+        // FIX-DETACHED-ERROR-1: a failed start (ENOENT) is no uncaught throw in the pulse; the stuck action is retried next pulse.
+        spawn(process.execPath, [entry, ...args], HW.hiddenStart({ cwd: MAIN_TREE, detached: true, stdio: ['ignore', log, log], env, windowsHide: true }))
+          .on('error', () => {})
+          .unref();
       } finally {
         fs.closeSync(log);
       }

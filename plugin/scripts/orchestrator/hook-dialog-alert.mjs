@@ -204,6 +204,8 @@ async function hook() {
     windowsHide: true,
     cwd: process.cwd(),
   }));
+  // FIX-DETACHED-ERROR-1: a failed start (ENOENT) must not throw in the hook; the alert then just has no waiter.
+  child.on('error', () => {});
   child.unref();
 }
 

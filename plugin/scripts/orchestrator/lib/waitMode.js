@@ -626,6 +626,15 @@ function startRun({ folder, command, args, key, what, childArgv, cwd, hardSec, e
       // WAIT_CREDIT_ENV (MERGE-REUSE-1): the gate queue credits its waits to this run, so the runner's cap counts gate time.
       env: hiddenWindowsEnv({ ...env, QUEUE_WAIT: 'off', [RUN_ENV]: id, [require('./gateQueue.js').WAIT_CREDIT_ENV]: f.wait }),
     });
+    // FIX-DETACHED-ERROR-1: a failed start (ENOENT) is no uncaught throw; the run ends red with the reason in its err file.
+    runner.on('error', (e) => {
+      try {
+        fs.appendFileSync(f.err, `ravenseat: the run could not start: ${e.message}\n`);
+        writeJson(f.done, { exit: 1, endedAt: new Date().toISOString() });
+      } catch {
+        // error-ignored: the waiter then counts the run as lost (no pid file)
+      }
+    });
     runner.unref();
   } finally {
     fs.closeSync(out);
