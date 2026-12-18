@@ -5,6 +5,9 @@
 // hold and open merge holds. Anything else gets a note and no approval: the task waits for you as before.
 // The rules fail closed: a file the allow list does not name, a protected path, a guard or hook file, a folder or
 // file whose name starts with a dot, a protectedPaths entry it cannot read, or an unknown size all mean no approval.
+// A TEST FILE IS CODE: TEST_NAME approves any *.test.* or *.spec.* file in any folder (src/x.test.mjs, a.test.sh), and
+// your test gate and CI run that code, often with their secrets. Narrow TEST_NAME (for example to your tests/ folder and
+// your test extensions) unless an agent's test file may run there unreviewed.
 //
 // IT ONLY WORKS WHERE YOU GRANTED THE POWER. `ravenseat hooks enable auto-approve-rules` wires it without one; add
 // "may": ["approve"] to its entry under hooks.before.merge in queue.config.json yourself, for example
