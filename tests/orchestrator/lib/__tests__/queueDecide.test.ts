@@ -8,8 +8,8 @@
 // =============================================================
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync, readFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync, readFileSync } from 'node:fs';
+import { hostname, tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { seedQueue } from '../../__tests__/helpers/seedQueue';
 
@@ -646,5 +646,164 @@ describe('add --file with several tasks and one --by owner (PERM-10)', () => {
     expect(out).toMatch(/N-1/);
     const ids = queue().tasks.map((o: any) => o.id);
     expect(ids).toEqual(expect.arrayContaining(['N-1', 'N-2']));
+  });
+});
+
+// DECIDE-ZERO-REFUND-2 (review tests H1/M1, gap M2): the real decide process settles the owner line's spend on every
+// exit. The spend is made the way the hook makes it (spend.js spendOwnerLinesWhy with the receipt its own shell parser,
+// lineCallKeys, reads from the same command line), never with a key built by hand here.
+describe('ravenseat decide: an owner line spent on a decide that applies nothing comes back (DECIDE-ZERO-REFUND-2)', () => {
+  const SP = require('../../../../plugin/scripts/orchestrator/lib/approval/spend.js') as any;
+  const { hashOf } = require('../../../../plugin/scripts/orchestrator/lib/approval/ownerSaid.js') as any;
+  const R = 'raven' + 'seat';
+  const KEY = 'uuid:u-77\u0000grant\u0000Q-1';
+  const quote = (x: string) => (/^[\w.,-]+$/.test(x) ? x : `"${x}"`);
+  /** The hook's spend for this command line: the line's key, plus the call's one-use receipt. */
+  const spendFor = (args: string[]) => {
+    const keys = SP.lineCallKeys(`${R} ${args.map(quote).join(' ')}`);
+    expect(keys).toHaveLength(1);
+    expect(SP.spendOwnerLinesWhy(folder, [KEY], { receipt: keys[0] })).toBe(true);
+    SP.settleOwnerSpends('allow');
+  };
+  const runWith = (extra: Record<string, string>, args: string[]) => {
+    try {
+      return { code: 0, out: execFileSync(process.execPath, [QUEUE, ...args], { env: { ...env(), ...extra }, encoding: 'utf8' }) };
+    } catch (e: any) {
+      return { code: e.status as number, out: `${e.stdout ?? ''}${e.stderr ?? ''}` };
+    }
+  };
+  /** Spends as the hook does, runs the decide, and answers whether the line came back (and the receipt is gone). */
+  const decideAfterSpend = (args: string[], extra: Record<string, string> = {}) => {
+    spendFor(args);
+    expect(existsSync(join(folder, 'owner-said-spent', hashOf(KEY).slice(0, 40)))).toBe(true);
+    const r = runWith(extra, args);
+    const receipts = join(folder, 'owner-said-spent', 'receipts');
+    expect(existsSync(receipts) ? readdirSync(receipts) : [], r.out).toEqual([]);
+    return { ...r, back: SP.ownerLineUnspentWhy(folder, KEY) === true };
+  };
+  /** A live holder of the queue lock (this test process), so a child decide runs cannot get it. */
+  const holdLock = () => {
+    const dir = join(folder, '.lockState');
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, 'owner-1.json'), JSON.stringify({ generation: 1, pid: process.pid, nonce: 'test', hostname: hostname(), started: new Date().toISOString() }));
+  };
+  const staleList = () => {
+    run('decide');
+    seedWith({ id: 'T-30', title: 'New one', status: 'proposed', class: 'K', value: 3 });
+  };
+  const approved = (id: string) => queue().tasks.find((o: any) => o.id === id).approved_by ?? null;
+
+  it('a stale list: nothing applied, the line comes back and answers once more', () => {
+    staleList();
+    const args = ['decide', '--apply-recommended', '--ids', '1', '--by', 'owner'];
+    const r = decideAfterSpend(args);
+    expect(r.code, r.out).toBe(1);
+    expect(r.out).toMatch(/list changed/);
+    expect(r.back, r.out).toBe(true);
+    // The same line answers once more: the hook's spend passes again.
+    expect(SP.spendOwnerLinesWhy(folder, [KEY])).toBe(true);
+    SP.settleOwnerSpends('allow');
+  });
+
+  it('every picked item refused without --partial: the line comes back', () => {
+    const r = decideAfterSpend(['decide', '--apply-recommended', '--ids', 'T-404', '--by', 'owner']);
+    expect(r.code, r.out).toBe(1);
+    expect(r.out).toMatch(/Nothing applied/);
+    expect(r.back, r.out).toBe(true);
+  });
+
+  it('a decide that applies an answer: the receipt is deleted and the line stays spent', () => {
+    const r = decideAfterSpend(['decide', '--apply-recommended', '--ids', 'T-5', '--by', 'owner']);
+    expect(r.code, r.out).toBe(0);
+    expect(approved('T-5')).toBe('owner');
+    expect(r.back).toBe(false);
+  });
+
+  it('--partial that applies some items keeps the line spent', () => {
+    // Q-1 without a recommendation: refused, so --partial applies T-5 only.
+    seedQueue(folder, { tasks: START_TASKS.map((t) => ({ domain: 'client', mission: 'x', ...t })), extra: { question: { 'Q-1': { type: 'question', text: 'Which vendor?' } } } });
+    const r = decideAfterSpend(['decide', '--apply-recommended', '--ids', 'Q-1,T-5', '--partial', '--by', 'owner']);
+    expect(approved('T-5'), r.out).toBe('owner');
+    expect(r.back).toBe(false);
+  });
+
+  it('every child failing (not at its time cap) applied nothing: the line comes back', () => {
+    holdLock();
+    const r = decideAfterSpend(['decide', '--apply-recommended', '--ids', 'T-5', '--by', 'owner'], { QUEUE_LOCK_WAIT_MS: '0' });
+    expect(r.code, r.out).toBe(1);
+    expect(r.out).toMatch(/Failed T-5/);
+    expect(r.out).not.toMatch(/time cap/);
+    expect(r.back, r.out).toBe(true);
+  });
+
+  it('a child stopped at its time cap may have applied: the line stays spent', () => {
+    holdLock();
+    const r = decideAfterSpend(['decide', '--apply-recommended', '--ids', 'T-5', '--by', 'owner'], { QUEUE_DECIDE_CHILD_TIMEOUT_MS: '1500' });
+    expect(r.code, r.out).toBe(1);
+    expect(r.out).toMatch(/time cap/);
+    expect(r.back).toBe(false);
+  });
+
+  it('--apply <file> with a stale list number: nothing applied, the line comes back', () => {
+    staleList();
+    const f = join(folder, 'answers.json');
+    writeFileSync(f, JSON.stringify([{ id: '1', answer: 'recommended' }]));
+    const r = decideAfterSpend(['decide', '--apply', f, '--by', 'owner']);
+    expect(r.code, r.out).toBe(1);
+    expect(r.out).toMatch(/Nothing applied/);
+    expect(r.back, r.out).toBe(true);
+  });
+
+  // reviewer-tests#2:M1: the stays-spent paths, each counted where it is written (a dropped count would refund a line
+  // whose answer was carried out, so one line could answer twice).
+  it('--seen on a fresh list number records Seen: the line stays spent', () => {
+    seedWith(guarded(new Date().toISOString(), 'protected paths'));
+    const n = JSON.parse(run('decide', '--json')).items.findIndex((x: any) => x.id === 'T-20') + 1;
+    expect(n).toBeGreaterThan(0);
+    const r = decideAfterSpend(['decide', '--seen', String(n), '--by', 'owner']);
+    expect(r.code, r.out).toBe(0);
+    expect(r.out).toContain('Seen T-20');
+    expect(r.back).toBe(false);
+  });
+
+  it('--apply <file> whose child applies the answer: the line stays spent', () => {
+    const f = join(folder, 'answers.json');
+    writeFileSync(f, JSON.stringify([{ id: 'T-5', answer: 'recommended' }]));
+    const r = decideAfterSpend(['decide', '--apply', f, '--by', 'owner']);
+    expect(r.code, r.out).toBe(0);
+    expect(approved('T-5')).toBe('owner');
+    expect(r.back).toBe(false);
+  });
+
+  it('--apply <file> with one leave-as-is answer: the owner answer is carried out, so the line stays spent', () => {
+    const old = new Date(Date.now() - 5 * 24 * 3600_000).toISOString();
+    seedWith({ id: 'T-40', title: 'Old pick', status: 'picked', class: 'K', value: 3, picked_by: 'someone', picked_at: old });
+    const f = join(folder, 'answers.json');
+    writeFileSync(f, JSON.stringify([{ id: 'T-40', answer: 'Keep it picked' }]));
+    const r = decideAfterSpend(['decide', '--apply', f, '--by', 'owner']);
+    expect(r.code, r.out).toBe(0);
+    expect(r.out).toContain('Left T-40 as is');
+    expect(r.back).toBe(false);
+  });
+
+  it('a Seen mark made through --apply-recommended: the line stays spent', () => {
+    seedWith(guarded(new Date().toISOString(), 'protected paths'));
+    const r = decideAfterSpend(['decide', '--apply-recommended', '--ids', 'T-20', '--by', 'owner']);
+    expect(r.code, r.out).toBe(0);
+    expect(r.out).toContain('Seen T-20');
+    expect(r.back).toBe(false);
+  });
+
+  it('reviewer-tests#2:L1: --apply-recommended with no --ids (usage, exit 2): the line comes back', () => {
+    const r = decideAfterSpend(['decide', '--apply-recommended', '--by', 'owner']);
+    expect(r.code, r.out).toBe(2);
+    expect(r.back, r.out).toBe(true);
+  });
+
+  it('--seen with a stale list number: nothing recorded, the line comes back', () => {
+    staleList();
+    const r = decideAfterSpend(['decide', '--seen', '1', '--by', 'owner']);
+    expect(r.code, r.out).toBe(1);
+    expect(r.back, r.out).toBe(true);
   });
 });

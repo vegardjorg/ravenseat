@@ -65,6 +65,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - An imported GitHub issue stops showing as new at once, the board's issues row refreshes after a background fetch, and the poll file is read as data only.
 - Statistics: a 7d/14d/28d pick while the figures refresh now lands on the chosen window, the red error line goes once fetching works again, night dialog waits follow the window, a few check runs show as too few with their counts, and window and tab choices work with blocked browser storage.
 - The Board's Statistics tab loads again; its focus line helper clashed with a name in another board script and stopped the whole script.
+- A bulk decide that applies nothing (the list changed, or every picked item was refused) no longer uses up the owner's chat line; the same line can answer once more.
 
 ### Added
 - A read-only Safety options page on the board lists every guard setting, also the hidden ones, with what it guards, its value now, its default and the command that changes it; Settings links to it.
