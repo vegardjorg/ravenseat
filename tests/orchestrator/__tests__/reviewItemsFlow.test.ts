@@ -1165,6 +1165,32 @@ describe('review-item: a test commit for a reviewer-tests finding, and a before-
     expect(byKey('reviewer#1:M3')?.status).toBe('open');
   });
 
+  it('a unique stem: a test in another folder (tests/orchestrator/lib/__tests__/testRun.test.ts) closes a finding on cli/testRun.mjs through git ls-files (FR-145, KS-S61 review tests#4:M1)', () => {
+    const p = project();
+    // The named file is tracked on the base (git ls-files in the repo lists it); the fix commit adds only the test, in a
+    // folder that is not the named file's, so only the unique-stem rule (checkCommit -> repoFiles) can close the item.
+    fs.mkdirSync(path.join(p.repo, 'cli'), { recursive: true });
+    fs.writeFileSync(path.join(p.repo, 'cli', 'testRun.mjs'), 'export const run = 1;\n');
+    p.g(['add', '--', 'cli/testRun.mjs']);
+    p.g(['commit', '-q', '-m', 'feat: testRun']);
+    withItems(p, [item('reviewer-tests#1:M1', { file: 'cli/testRun.mjs', text: 'testRun has no test' })]);
+    const dir = path.join(p.worktree, 'tests', 'orchestrator', 'lib', '__tests__');
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'testRun.test.ts'), "import { run } from '../../../../cli/testRun.mjs';\n");
+    p.g(['add', '--', 'tests/orchestrator/lib/__tests__/testRun.test.ts'], p.worktree);
+    p.g(['commit', '-q', '-m', 'test: testRun'], p.worktree);
+    const sha = p.g(['rev-parse', 'queue/A']);
+    const r = p.run(['review-item', 'A', '--round', '1', '--commit', sha]);
+    expect(r.code, r.all).toBe(0);
+    expect(r.all).toMatch(
+      /A reviewer-tests#1:M1 closed: fixed .*fixed by a test of cli\/testRun\.mjs: tests\/orchestrator\/lib\/__tests__\/testRun\.test\.ts/,
+    );
+    expect(p.find().review_items?.find((x) => x.key === 'reviewer-tests#1:M1')?.disposition).toMatchObject({
+      kind: 'fixed',
+      ref: sha,
+    });
+  });
+
   it('--map moves a before-merge LOW to a task with --note, as kind task; without --note the map changes nothing (FR-147)', () => {
     const p = project();
     const file = path.join(p.folder, 'queue.json');
