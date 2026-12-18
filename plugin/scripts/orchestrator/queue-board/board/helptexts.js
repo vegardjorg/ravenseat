@@ -42,14 +42,11 @@ const HELP_TEXTS = Object.freeze({
     },
   },
   'stat.chart.tokens': {
-    tip: 'Cost per token kind per day. Cache read is cheap; cache write is context sent again after a pause or a new agent.',
+    tip: 'Cost per token kind per day. Cache write is context sent again after a pause or a new agent; a cache expiry is a pause longer than the cache lasts.',
     more: {
-      text: 'Cache write over 30 % of the cost: the context is written again. Smaller tasks or fewer pauses help.',
+      text: 'Cache write over 30 % of the cost: the context is written again. Smaller tasks or fewer pauses (on a check slot or on you) help.',
+      settings: ['gateQueue.slots'],
     },
-  },
-  'stat.chart.cacheExpiry': {
-    tip: 'Cache expiries per day. A pause longer than the cache lifetime writes the whole context again, at the cache write price.',
-    more: { text: 'Many expiries: agents wait, on a gate slot or on an answer from you.', settings: ['gateQueue.slots'] },
   },
   'stat.chart.context': {
     tip: "Each dot is one track's context at its end. The cap is autoCompactWindow (settings.json) or the 300k default; near is over 80 % of it.",
@@ -81,12 +78,12 @@ const HELP_TEXTS = Object.freeze({
     },
   },
   'stat.chart.gateWait': {
-    tip: 'How long a gate run waited for a free gate slot, per day. p50 is the typical wait; p95 is the slowest 1 in 20.',
-    more: { text: 'Wait p95 longer than the gate itself: more gate slots, if the machine has the memory.', settings: ['gateQueue.slots'] },
+    tip: 'How long a check run waited for a free check slot, per day. Typical is the middle wait (p50); slow is the slowest 1 in 20 (p95).',
+    more: { text: 'The slow wait longer than a typical check: more check slots, if the machine has the memory.', settings: ['gateQueue.slots'] },
   },
   'stat.chart.concurrency': {
-    tip: 'The typical (p50) gate time by the number of tracks running when the gate started (from the queue: started to delivered).',
-    more: { text: 'The gate time more than doubles from 2 to 4 tracks: lower the most at a time.', settings: ['limits.maxConcurrent'] },
+    tip: 'The typical check time by the number of tracks running when the check started. Under 5 runs it says too few.',
+    more: { text: 'The check time more than doubles from 2 to 4 tracks: lower the most at a time.', settings: ['limits.maxConcurrent'] },
   },
   // ---- UX-3: one "?" toggletip in the header of every board page (the TIP-1 rollout) ----
   'board.columns': {
@@ -126,5 +123,26 @@ const HELP_TEXTS = Object.freeze({
   'stat.price': {
     tip: 'Every $ here is the API list price of the measured tokens, not what your plan bills. On Pro or Max the quota is the real limit.',
     help: 'statistics',
+  },
+  // ---- ST-C: the "?" on the figure cards of the Statistics sub-tabs (each figure's own definition is its tip) ----
+  'stat.card.delivery': {
+    tip: 'How often merged work needs another round: fix rounds, a red main branch, merge conflicts and defects found after merge. A rate over fewer than 5 tasks says too few.',
+    more: { text: 'Many fix rounds or defects after merge: smaller tasks and a clearer done command help most.' },
+  },
+  'stat.card.autonomy': {
+    tip: 'How much runs without you: your edits while a task ran, the longest stretch with no action from you, and what got fixed without you.',
+    more: { text: 'Many edits during tasks: write the mission sharper before the start, so the track does not need you.' },
+  },
+  'stat.card.reviewers': {
+    tip: 'What the reviewers and other controls caught, by level, and how often a reviewer run led to a fix round.',
+    more: { text: 'An optional reviewer that finds nothing for 20 runs costs time and tokens: turn it off.', settings: ['helpers'] },
+  },
+  'stat.card.gates': {
+    tip: 'Per check command: runs, red and flaky ones, the typical and the slow time (1 in 20). Under 5 runs a time says too few.',
+    more: { text: 'Never red and slow: move it from the quick gate to the full gate.', settings: ['gates.quick', 'gates.full'] },
+  },
+  'stat.card.models': {
+    tip: 'The measured cost per model over the window. A model without its own price is priced as the named one.',
+    more: { text: 'A large share on the strongest model for small tasks: a lighter model for those roles saves cost.' },
   },
 });
