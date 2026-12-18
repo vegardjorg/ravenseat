@@ -121,16 +121,16 @@
     return `${ASK_PREFIX}${rest || 'PLAN'}`.slice(0, TASK_ID_MAX - suffix.length).replace(/-+$/, '') + suffix;
   }
 
-  const escapeRe = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   /**
    * Did the dry add refuse this id because it is taken? `add` says "id <id> already exists" for a task in the queue
    * (logic/validate.js) and "<id>: the id belongs to an archived task" for an archived one (cli/tasks.mjs).
+   * Plain substring checks: the words are literal, so no regex (and no escape helper) is needed here.
    */
   function idTaken(answer, id) {
     if (answer?.can !== false) return false;
-    const e = escapeRe(id);
-    const re = new RegExp(`id ${e} already exists|${e}: the id belongs to an archived task`);
-    return (Array.isArray(answer?.error) ? answer.error : []).some((x) => re.test(String(x)));
+    const queued = `id ${id} already exists`;
+    const archived = `${id}: the id belongs to an archived task`;
+    return (Array.isArray(answer?.error) ? answer.error : []).some((x) => String(x).includes(queued) || String(x).includes(archived));
   }
 
   /**

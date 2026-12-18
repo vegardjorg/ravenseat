@@ -47,6 +47,7 @@ const { spawnSync } = require('node:child_process');
 const fs = require('node:fs');
 const path = require('node:path');
 const GF = require('./gitFacts.js');
+const { escapeRe } = require('./escapeRe.js');
 
 const WIN = process.platform === 'win32';
 /** The statuses in which a task owns its branch and worktree (lib/logic/base.js ACTIVE, copied so this file loads no config). */
@@ -1170,7 +1171,6 @@ function tidyWorktree(target, o) {
 const SCRATCH_MIN_AGE_DAYS = 7;
 const DAY_MS = 24 * 3600e3;
 const SAFE_ID = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
-const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 /** The entries one task id owns in its scratchpad root: [pattern, 'folder' | 'file']. */
 function scratchPatterns(id) {
