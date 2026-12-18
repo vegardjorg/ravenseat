@@ -60,7 +60,7 @@ const S = new Function(
   'getStatistics',
   'window',
   'document',
-  `${source}\nreturn { topRow, focusLine: statFocusLine,attentionStrip, attentionItems, statHead, statDays, setStatDays, refocusWindow, efficiencySectionOf, qualitySectionOf, statDuration, ATTENTION_ITEMS, sectionTargets, statSectionId, statSectionTab, openStatTab, statState, statUpdating, statTabList, refocusTab, concurrencyTooFew };`,
+  `${source}\nreturn { topRow, statFocusLine, attentionStrip, attentionItems, statHead, statDays, setStatDays, refocusWindow, efficiencySectionOf, qualitySectionOf, statDuration, ATTENTION_ITEMS, sectionTargets, statSectionId, statSectionTab, openStatTab, statState, statUpdating, statTabList, refocusTab, concurrencyTooFew };`,
 )(
   el,
   (id: string) => el('button', { class: 'room-help', 'data-toggletip-id': id }),
@@ -343,14 +343,14 @@ describe('the state line: updating after a pick, and a failed fetch over old fig
 
 describe('the quota tile without a reading, and the Focus line', () => {
   it('with a reading: the Focus line sits under the row', () => {
-    expect(text(S.focusLine(data()))).toBe('Focus done by: ~Tue 22 Dec (likely; safe by Thu 24 Dec · 14 tasks · ~$42.00)');
+    expect(text(S.statFocusLine(data()))).toBe('Focus done by: ~Tue 22 Dec (likely; safe by Thu 24 Dec · 14 tasks · ~$42.00)');
   });
 
   it('no reading: the fifth tile is Focus done by, and the line is left out (no figure twice)', () => {
     const d = withTop({ quota: null, fiveHour: { state: 'empty', line: null } });
     expect(tileNames(d)[4]).toBe('Focus done by');
     expect(tileText(d, 4)).toContain('~Tue 22 Dec');
-    expect(S.focusLine(d)).toBeNull();
+    expect(S.statFocusLine(d)).toBeNull();
   });
 });
 
