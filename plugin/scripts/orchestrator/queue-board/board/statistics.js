@@ -1657,7 +1657,7 @@ function topRow(d) {
  * ST-B: the line under the tiles, "Focus done by: ~Tue 4 Nov (likely; safe by …)", from the forecast. Null when there is
  * none, or when the quota tile already became "Focus done by" (no reading), so the figure never shows twice.
  */
-function focusLine(d) {
+function statFocusLine(d) {
   const fd = focusDone(d.forecast);
   if (!fd) return null;
   const top = d.sections?.top;
@@ -2599,7 +2599,7 @@ function drawStatistics() {
   main.append(
     // ST-B: append() turns null into "null", so the state line, the strip (null when nothing fires) and the Focus
     // line are filtered.
-    ...[statState(d), attentionStrip(d, targets), topRow(d), focusLine(d)].filter(Boolean),
+    ...[statState(d), attentionStrip(d, targets), topRow(d), statFocusLine(d)].filter(Boolean),
     // ST-C: the four sub-tabs under the tiles, then their panels (one shown).
     statTabList(),
     ...lower,
