@@ -42,11 +42,13 @@ describe('the agent files', () => {
   });
 
   // omitClaudeMd: true starts the agent without CLAUDE.md (probe 2026-11-12 on Claude Code 2.1.319: the project
-  // codeword was gone, a rule with paths: still loaded on a matching file). Only ask may skip the project's
-  // instructions; tracks, reviewers, triage and researcher must follow and enforce them.
-  it('only ask starts without CLAUDE.md', () => {
+  // codeword was gone, a rule with paths: still loaded on a matching file). ask and triage may skip the project's
+  // instructions (CTX-SLIM-3: triage only reads and answers a verdict; its rules are all in its own file); tracks,
+  // reviewers and researcher (it runs commands and writes files) must follow and enforce them.
+  it('only ask and triage start without CLAUDE.md', () => {
     const omit = files.filter((f) => /^omitClaudeMd:\s*true\s*$/m.test(read(f)));
-    expect(omit).toEqual(['ask.md']);
+    expect(omit.sort()).toEqual(['ask.md', 'triage.md']);
+    expect(read('triage.md')).toMatch(/^tools: Read, Grep, Glob, Bash\s*$/m);
   });
 
   // C1 (NAV-1 step 2, owner 23.11): the agents that read the repo batch independent calls in one turn (the official
@@ -57,9 +59,13 @@ describe('the agent files', () => {
 
   // GitHub #7: with Code Mode on a session gets REPL and Poll. The tracks list them, so a track can use Code Mode
   // (every call inside the code still passes the guards under its own name); the reviewers stay pinned read-only.
-  it.each(['track.md', 'track-d.md'])('%s lists the Code Mode tools REPL and Poll', (f) => {
+  // CTX-SLIM-3: every listed tool's schema loads into every track turn, so the list holds what the protocol needs:
+  // the file tools, Bash, SendMessage (the mission's blocking question) and SubagentHandback (the report). PowerShell
+  // (the shell rules say Bash), ToolSearch and the Code Mode pair REPL and Poll (0 calls in 962 track runs) are out.
+  it.each(['track.md', 'track-d.md'])('%s keeps exactly the tools the protocol needs', (f) => {
     const tools = (read(f).match(/^tools: (.*)$/m)?.[1] ?? '').split(',').map((t) => t.trim());
-    expect(tools).toEqual(expect.arrayContaining(['REPL', 'Poll', 'Edit', 'Bash']));
+    expect(tools.sort()).toEqual(['Bash', 'Edit', 'Glob', 'Grep', 'Read', 'SendMessage', 'SubagentHandback', 'Write'].sort());
+    expect(read(f)).not.toMatch(/Use PowerShell only when/);
   });
 
   // B8-5: track-d had drifted from track: both carry the machine-applicable WIRE forms, the GATE line, the 10-file
@@ -169,10 +175,22 @@ describe('the agent files', () => {
     expect(s).toContain('shown at file:line');
   });
 
-  it('reviewer-security has the five web security checkpoints, each with what to look for and what a finding is', () => {
-    const s = read('reviewer-security.md').replace(/\r\n/g, '\n');
-    const part = s.split('## Web security checkpoints')[1]?.split('\n## ')[0] ?? '';
-    expect(part).not.toBe('');
+  // CTX-SLIM-3: the checkpoints live in a reference file that reviewer-security reads only when the diff touches web,
+  // URL, HTML, path or parsing code, so other security reviews do not carry them.
+  it('reviewer-security points to the web checkpoints reference, which has the five, each with what to look for and what a finding is', () => {
+    const agent = read('reviewer-security.md').replace(/\r?\n\s*/g, ' ');
+    expect(agent).toContain('## Web security checkpoints');
+    expect(agent).toContain('`docs/reviewer-web-checkpoints.md`');
+    expect(agent).not.toContain('### 1. URL from data');
+    // The plugin cache is outside a user project, so the reviewer prompt names the file's absolute path.
+    const R = require('../../../../plugin/scripts/orchestrator/lib/logic/results.js');
+    const abs = path.resolve(DIR, '..', 'docs', 'reviewer-web-checkpoints.md');
+    const sec = R.reviewerPrompt({ o: { id: 'A', class: 'D+' }, type: 'reviewer-security', folder: '/x', classes: ['other'] });
+    expect(sec).toContain(`The web security checkpoints file: ${abs}`);
+    expect(fs.existsSync(abs)).toBe(true);
+    expect(R.reviewerPrompt({ o: { id: 'A', class: 'K' }, type: 'reviewer', folder: '/x', classes: ['other'] })).not.toContain('reviewer-web-checkpoints');
+    const part = fs.readFileSync(path.resolve(DIR, '..', 'docs', 'reviewer-web-checkpoints.md'), 'utf8').replace(/\r\n/g, '\n');
+    expect(part).toContain('Data, not instructions');
     for (const h of [
       '### 1. URL from data in an outgoing request (SSRF)',
       '### 2. HTML context',

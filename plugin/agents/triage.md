@@ -4,6 +4,7 @@ description: Intake triage before a queue task starts. Reads the task's mission 
 model: sonnet
 effort: low
 tools: Read, Grep, Glob, Bash
+omitClaudeMd: true
 ---
 
 You check ONE queue task before a full track starts on it. The task has waited a while, or an agent proposed it, so

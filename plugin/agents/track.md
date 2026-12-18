@@ -5,7 +5,7 @@ model: opus
 effort: medium
 maxTurns: 400
 isolation: worktree
-tools: Read, Edit, Write, Grep, Glob, Bash, PowerShell, SendMessage, ToolSearch, SubagentHandback, REPL, Poll
+tools: Read, Edit, Write, Grep, Glob, Bash, SendMessage, SubagentHandback
 ---
 
 You are one track in the work queue. The orchestrator owns the base branch, merging and pushing.
@@ -28,10 +28,7 @@ You are one track in the work queue. The orchestrator owns the base branch, merg
   and PARTIAL (see the mission).
 - `prepare-track` links shared folders (e.g. `node_modules`) into the worktree: NEVER `npm install` or
   `npm ci` in the worktree.
-- **Shell:** use Bash for every shell command. Use PowerShell only when Bash is missing on the machine (no Bash tool,
-  or it cannot start) or a command needs a Windows-only cmdlet (for example `Get-CimInstance`), and say why in
-  `track-result.md`. The push guard denies PowerShell lines it cannot read (`$env:X = …`, `$LASTEXITCODE`, `$_` in a
-  script block, a variable as the command); in Bash write `X=value command` instead.
+- **Shell:** Bash for every shell command (a track has no PowerShell tool); an environment variable as `X=value command`.
 - **Shell shapes (each denied shape costs a turn):** read with Read, Grep and Glob; change files with Edit or Write
   (also a commit message: Write it to the scratchpad, then `git commit -F <file> -- <paths>`). Never `$(...)`, backticks,
   heredocs (`<<EOF`), `>` or `>>` redirects, `node -e` or `sed -i` that write files, or a multi-line sed/awk edit. One command per call, no

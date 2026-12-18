@@ -42,7 +42,7 @@ Other shapes match no allow rule (an owner click); the guard cannot read them.
 - Write or Edit for files, never heredoc, `cat >`, `>>`, `tee`, `Set-Content`, `Out-File`. Why: a redirect is an edit.
 - Read for files, not `cat`, `tail`, `Get-Content`. Why: Read needs no rule.
 - Queue data via `ravenseat info <id> --json`, `ravenseat state`; no `node -e`. Why: it runs any code.
-- `ravenseat merge`, never a hand `git merge`; `git commit -m "..." -- <paths>` alone. Why: a hand merge skips gates.
+- `ravenseat merge`, never a hand `git merge`. Why: a hand merge skips gates.
 - `ravenseat`, never `node …/queue.mjs`. Why: rules match the command name.
 
 ## Plain language and skills
@@ -54,7 +54,7 @@ yourself and show the result. The phrase-to-skill map and the skill list: "Plain
 
 ## Git
 - Commit locally for every step; push as in "Orchestrator rules" (never when push-check says BLOCKED).
-- Always commit with a pathspec: `git commit -- <files>` (new files: `git add` first); others may have staged files.
+- Always commit with a pathspec, alone in the call: `git commit -m "..." -- <files>` (new files: `git add` first); others may have staged files.
 - Never force push; the orchestrator pushes only the base branch.
 - **No GitHub posts** (issue, PR, gist, release, comment, `gh api` write) unless the owner asked for it this session;
   a bug report: `${CLAUDE_PLUGIN_ROOT}/docs/start-here.md#4-reporting-a-bug`, never via hook, track, night run, doctor.
