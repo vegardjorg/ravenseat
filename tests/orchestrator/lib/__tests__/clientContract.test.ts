@@ -10,6 +10,8 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { seedQueue } from '../../__tests__/helpers/seedQueue';
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const CL = require('../../../../plugin/scripts/orchestrator/lib/clients/index.js');
@@ -279,6 +281,82 @@ describe('currentHost and the takeover host (HN-1)', () => {
     expect(CL.sameTurnLines([d], [helper])).toEqual(adapters[0].sameTurnBlock([adapters[0].dispatch(d), helper]));
     expect(CL.runsAsAgent(undefined)).toBe(true);
     expect(CL.runsAsAgent('codex')).toBe(false);
+  });
+});
+
+// HN-1 fix round 1: the takeover itself, `orchestrator pulse` run as a process against a temporary data folder (never
+// the real one), as awayLoop.test.ts does. The only spawn in this file, kept here because the E2E file limit is full.
+describe('orchestrator pulse writes the host into orchestrator.json (HN-1, process)', () => {
+  const ORCHESTRATOR = path.resolve(__dirname, '..', '..', '..', '..', 'plugin', 'scripts', 'orchestrator');
+  let folder = '';
+  const cursorFile = () => path.join(folder, 'orchestrator.json');
+  const cursor = () => JSON.parse(fs.readFileSync(cursorFile(), 'utf8'));
+  const env = (extra: Record<string, string> = {}) => {
+    const configFile = path.join(folder, 'queue.config.json');
+    fs.writeFileSync(configFile, '{}');
+    const base: Record<string, string | undefined> = { ...process.env };
+    delete base.RAVENSEAT_HOST;
+    delete base.QUEUE_SESSION;
+    delete base.QUEUE_TICK;
+    return {
+      ...base,
+      RAVENSEAT_CLAUDE_DIR: path.join(folder, 'claude'),
+      RAVENSEAT_MANAGED_CLAUDE_MD: '',
+      RAVENSEAT_INSTRUCTIONS_TOP: folder,
+      QUEUE_FOLDER: folder,
+      QUEUE_ROOT: folder,
+      QUEUE_CONFIG: configFile,
+      QUEUE_GIT: folder,
+      QUEUE_TIME_LOG: path.join(folder, 'times.jsonl'),
+      ...extra,
+    };
+  };
+  const pulse = (args: string[], extra: Record<string, string> = {}) =>
+    spawnSync(process.execPath, [path.join(ORCHESTRATOR, 'queue.mjs'), 'orchestrator', 'pulse', ...args], {
+      env: env(extra),
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+
+  beforeEach(() => {
+    folder = fs.mkdtempSync(path.join(os.tmpdir(), 'hn1-pulse-'));
+    seedQueue(folder, { extra: { next_migr: 100 } });
+  });
+  afterEach(() => fs.rmSync(folder, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }));
+
+  it('--host records the host; a non-host from RAVENSEAT_HOST or --host exits non-zero and leaves the file unchanged', () => {
+    const ok = pulse(['--session', 'hn1 A', '--host', 'Claude']);
+    expect(ok.status).toBe(0);
+    expect(ok.stdout).toContain('host claude');
+    expect(cursor()).toMatchObject({ session: 'hn1 A', host: 'claude' });
+    const before = fs.readFileSync(cursorFile(), 'utf8');
+    for (const id of adapters.filter((a) => !CL.execution(a.id).host).map((a) => a.id)) {
+      for (const run of [() => pulse(['--session', 'hn1 A'], { RAVENSEAT_HOST: id }), () => pulse(['--session', 'hn1 A', '--host', id])]) {
+        const r = run();
+        expect(r.status).not.toBe(0);
+        expect(r.stderr).toContain(`Client "${id}" cannot host the orchestrator here`);
+        expect(fs.readFileSync(cursorFile(), 'utf8')).toBe(before);
+      }
+    }
+  });
+
+  it('the same session carries the recorded host; a new session takes the default again', () => {
+    expect(pulse(['--session', 'hn1 B']).status).toBe(0);
+    expect(cursor().host).toBe(adapters[0].id);
+    // A recorded host that cannot host (a hand edit): the same session carries it, so its pulse is refused and the
+    // file stays as it was ...
+    const nonHost = adapters.find((a) => !CL.execution(a.id).host)!.id;
+    fs.writeFileSync(cursorFile(), JSON.stringify({ ...cursor(), host: nonHost }, null, 2) + '\n');
+    const edited = fs.readFileSync(cursorFile(), 'utf8');
+    const same = pulse(['--session', 'hn1 B']);
+    expect(same.status).not.toBe(0);
+    expect(fs.readFileSync(cursorFile(), 'utf8')).toBe(edited);
+    // ... while a new session does not inherit it: it records the default host.
+    expect(pulse(['--session', 'hn1 C']).status).toBe(0);
+    expect(cursor()).toMatchObject({ session: 'hn1 C', host: adapters[0].id });
+    // And the same session keeps a valid recorded host on a pulse without --host.
+    expect(pulse(['--session', 'hn1 C']).status).toBe(0);
+    expect(cursor()).toMatchObject({ session: 'hn1 C', host: adapters[0].id });
   });
 });
 
