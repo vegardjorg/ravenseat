@@ -58,6 +58,8 @@ const NAMES = [
   'remarkLine',
   'sectionTargets',
   'attentionTargetOk',
+  'expensiveFoldShown',
+  'costSectionOf',
 ];
 
 let B: Record<string, (...a: any[]) => any>;
@@ -77,6 +79,10 @@ beforeAll(async () => {
     toggletip: (id: string, o: { label?: string } = {}) => stubEl('button', { 'data-toggletip-id': id, label: o.label }),
     adviceLine: (text: string) => stubEl('p', { class: 'graph-advice', text }),
     HELP_TEXTS,
+    // A fold as a plain node with its id, so costSectionOf's folds are found by id.
+    deepFold: (id: string, title: unknown, ...content: unknown[]) => stubEl('details', { id }, title, ...content),
+    statSection: (id: string, title: string, ...content: unknown[]) => stubEl('section', { id, title }, ...content),
+    chartCrossed: () => null,
     statSectionTab: (fold: { id?: string }) => /^stat-section-(.+)$/.exec(fold?.id ?? '')?.[1] ?? null,
   };
   const env = new Proxy(own, {
@@ -282,6 +288,28 @@ describe('compactions apart and the cost with no task by reason (acceptance 3)',
     expect(u.reasons[0].types).toEqual([{ type: 'track', usd: 3, agents: 2 }]);
     expect(D.unlinkedReasons([ev('t1', 'track', 9, 'T1')], { from: 0, exists: () => true }).state).toBe('empty');
     expect(D.unlinkedReasons(events, { from: 0, exists: () => { throw new Error('boom'); } })).toEqual({ state: 'error', error: 'boom' });
+  });
+
+  it('costSectionOf draws the fold for reasons or an error with no expensive task, and none for an empty split', () => {
+    const d = (cost: Record<string, unknown>) => ({
+      windowDays: 14,
+      nightWindow: '23-06',
+      keyFigures: { dailyBudget: null },
+      costPerDay: [],
+      orchestratorDays: { state: 'ok' },
+      metrics: { agents: 0, perModel: [] },
+      sections: { cost: { phases: [], tokenMix: [], cacheExpiry: [], context: { points: [], cap: 300_000, near: 0, source: 'default', compactions: 0 }, expensive: [], ...cost } },
+    });
+    const fold = (tab: Node) => find(tab, (x) => x.tag === 'details' && x.attrs?.id === 'expensive')[0];
+    const error = fold(B.costSectionOf(d({ unlinked: { state: 'error', error: 'boom' } })));
+    expect(textOf(error)).toContain('Could not split the cost with no task');
+    expect(fold(B.costSectionOf(d({ unlinked: { state: 'empty', reasons: [] } })))).toBeUndefined();
+    const ok = fold(B.costSectionOf(d({ unlinked: { state: 'ok', usd: 1, agents: 1, reasons: [{ reason: 'no-task-id', text: 'no task id', usd: 1, agents: 1, types: [] }] } })));
+    expect(table(ok)!.rows).toEqual([['no task id', '$1.00', '1', '-']]);
+    const withTasks = fold(B.costSectionOf(d({ expensive: [{ id: 'T1', class: 'K', usd: 3, fix_rounds: 0, context_max: 0 }], unlinked: { state: 'empty', reasons: [] } })));
+    expect(textOf(withTasks)).toContain('No cost without a task in the last 14 days.');
+    expect(B.expensiveFoldShown({ unlinked: { state: 'empty' } })).toBe(false);
+    expect(B.expensiveFoldShown(undefined)).toBe(false);
   });
 
   it('the fold lists the reasons; empty and error states', () => {

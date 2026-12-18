@@ -1363,6 +1363,14 @@ function compactionLine(s) {
   };
 }
 
+/**
+ * Whether the Most expensive tasks fold is drawn: with an expensive task, or for the cost with no task when it has
+ * reasons or failed (its error line must show); an empty split with no expensive task draws no fold.
+ */
+function expensiveFoldShown(c) {
+  return Boolean(c?.expensive?.length) || c?.unlinked?.state === 'ok' || c?.unlinked?.state === 'error';
+}
+
 /** The cost with no task by reason (in the Most expensive tasks fold): the line and a table; null without data. */
 function unlinkedBody(u, days) {
   if (!u) return null;
@@ -1961,8 +1969,7 @@ function costSectionOf(d) {
   const folds = [];
   // ST-INSIGHT-HEALTH: the cost with no task by reason sits in the same fold, so it shows even without an expensive task.
   const unlinked = unlinkedBody(c?.unlinked, d.windowDays);
-  // Opened for the reasons alone only when there are some; with expensive tasks the empty or error line shows inside.
-  if (c?.expensive?.length || c?.unlinked?.state === 'ok')
+  if (expensiveFoldShown(c))
     folds.push(
       deepFold(
         'expensive',
