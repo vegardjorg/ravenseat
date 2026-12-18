@@ -7,11 +7,12 @@
 // exit 3, no evidence) is neither green nor red, so receive writes no fix round for it. A run that lost its slot AFTER a
 // failed test stays red. The receive end to end of a time-out is redteam/rt15-hanging-gate.test.ts.
 // =============================================================
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi, afterEach } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
 
 const load = () => import('../../../../plugin/scripts/orchestrator/cli/merge/receiveChecks.mjs');
+const loadEvidence = () => import('../../../../plugin/scripts/orchestrator/cli/merge/evidence.mjs');
 
 const NOT_COMPLETED = 'NOT COMPLETED: the wait for a gate queue slot ran out after 2 s; nothing ran.';
 
@@ -48,5 +49,147 @@ describe('the wide probe reads the pick line scripts/test-changed.mjs prints', (
     // TC-CONFIG-1 put the old texts (`before`) into the call, cicd-RV7 the explicit gate flag, PERF-SMALL-1 (1bcd63aa1)
     // moved the call into graphRun (maxShare and gate computed there); the pick line above is unchanged.
     expect(src).toMatch(/selectTests\(\{ changed, files, (before: beforeTexts\(ref, changed\), )?maxShare: gate \? 1 : FULL_SHARE(, gate: !!gate)?(, cache)? \}\)|selectTests\(\{ changed, files, before: before\(\), maxShare, gate, cache \}\)/);
+  });
+});
+
+// RCV-UNIT-1: the receive rules redteam/fixPlateau-cli.test.ts and receivePlan-cli.test.ts covered end to end before
+// REDTEAM-SLIM-1, now on their pure cores (no spawned CLI, no git, no evidence store on disk).
+describe('wideLine: when the probe answer is wide (fixPlateau-cli "a pick of most of the suite", "wideShare sets the share")', () => {
+  const realList = [
+    'test:changed: base 0123456789ab, the newest commit with a green full gate run, 2 commit(s) back (instead of origin/main)',
+    'test:changed: 412 of 431 test files (3 changed files against 0123456789ab; imports; 1.2 s)',
+    ...Array.from({ length: 412 }, (_, i) => `tests/orchestrator/__tests__/t${i}.test.ts  (imports lib/A.ts)`),
+  ];
+
+  it('a pick of most of the suite in the real --gate --list format (412 of 431, no FULL line) is wide', async () => {
+    const RC = await load();
+    expect(RC.wideLine(realList, undefined)).toBe('test:changed: 412 of 431 test files (3 changed files against 0123456789ab; imports; 1.2 s)');
+  });
+
+  it('a FULL line is wide, a narrow pick or no line is not', async () => {
+    const RC = await load();
+    expect(RC.wideLine(['test:changed: FULL: lib/A.ts reaches a core file (0.1 s)'], undefined)).toMatch(/^test:changed: FULL:/);
+    expect(RC.wideLine(['test:changed: 2 of 90 test files (1 changed files against abc; imports; 0.1 s)'], undefined)).toBeNull();
+    expect(RC.wideLine([], undefined)).toBeNull();
+    expect(RC.wideLine(null, undefined)).toBeNull();
+    expect(RC.wideLine(['test:changed: 0 of 0 test files'], undefined)).toBeNull();
+  });
+
+  it('receiveChecks.wideShare sets the share: a pick under it is not wide, at or over it is', async () => {
+    const RC = await load();
+    const line = ['test:changed: 80 of 90 test files (1 changed files against abc; imports; 0.1 s)'];
+    expect(RC.wideLine(line, 0.95)).toBeNull();
+    expect(RC.wideLine(line, 0.8)).toBe(line[0]);
+    // The default share (0.6): 54 of 90 is at it, 53 of 90 under it.
+    expect(RC.wideLine(['54 of 90 test files'], undefined)).toBe('54 of 90 test files');
+    expect(RC.wideLine(['53 of 90 test files'], undefined)).toBeNull();
+    // A share that is no number in (0, 1] falls back to the default.
+    expect(RC.wideLine(line, 0)).toBe(line[0]);
+    expect(RC.wideLine(line, 2)).toBe(line[0]);
+    expect(RC.wideLine(['53 of 90 test files'], 'x' as unknown as number)).toBeNull();
+  });
+});
+
+describe('gateEvidence.mode off: nothing is deferred and a budget stop stays red (fixPlateau-cli "gateEvidence.mode off")', () => {
+  it('budgetStopApplies: never in mode off or for a tampered run; otherwise yes', async () => {
+    const RC = await load();
+    expect(RC.budgetStopApplies({ mode: 'off' })).toBe(false);
+    expect(RC.budgetStopApplies({ mode: 'own', tampered: 'the hook changed' })).toBe(false);
+    expect(RC.budgetStopApplies({ mode: 'own' })).toBe(true);
+    expect(RC.budgetStopApplies({ mode: null })).toBe(true);
+  });
+
+  it('wideDeferAllowed: never in mode off, with --rerun-gates or without a wideProbe command', async () => {
+    const RC = await load();
+    const wide = 'node probe.cjs --gate --list';
+    expect(RC.wideDeferAllowed({ wide, mode: 'off' })).toBe(false);
+    expect(RC.wideDeferAllowed({ wide, mode: 'own', rerun: true })).toBe(false);
+    expect(RC.wideDeferAllowed({ wide: '', mode: 'own' })).toBe(false);
+    expect(RC.wideDeferAllowed({ wide, mode: 'own' })).toBe(true);
+  });
+});
+
+describe('recordDeferral and recordWaitGaveUp: what reaches the evidence store (fixPlateau-cli "a deferral the evidence store cannot take")', () => {
+  afterEach(() => vi.restoreAllMocks());
+  const record = { tip: 'a'.repeat(40), at: '2026-12-18T00:00:00.000Z', setup_hash: 'h1', commands: ['npm run lint'], deferred: 'batch gate', reason: 'test:changed: FULL: x' };
+
+  it('a deferral the store refuses: the NOTE line, and no deferral time-log row', async () => {
+    const RC = await load();
+    const say = vi.spyOn(console, 'log').mockImplementation(() => {});
+    const rows: unknown[] = [];
+    const ok = RC.recordDeferral({ id: 'A' }, record, { append: () => false, logRow: (r: unknown) => rows.push(r) });
+    expect(ok).toBe(false);
+    expect(rows).toEqual([]);
+    expect(say).toHaveBeenCalledWith("NOTE: the deferral of A's quick gate could not be recorded in the evidence store; merge will run the gate.");
+  });
+
+  it('a deferral the store takes: one deferred entry for the task and tip, and one deferral row', async () => {
+    const RC = await load();
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+    const entries: Record<string, unknown>[] = [];
+    const rows: Record<string, unknown>[] = [];
+    const ok = RC.recordDeferral({ id: 'A' }, record, { append: (e: Record<string, unknown>) => (entries.push(e), true), logRow: (r: Record<string, unknown>) => rows.push(r) });
+    expect(ok).toBe(true);
+    expect(entries).toHaveLength(1);
+    expect(entries[0]).toMatchObject({ kind: 'deferred', state: 'deferred', ok: null, ran: false, task: 'A', sha: record.tip, writer: 'orchestrator', gate_setup: 'h1' });
+    expect(entries[0]).not.toHaveProperty('setup_hash');
+    expect(entries[0]).not.toHaveProperty('track');
+    expect(rows).toEqual([{ layer: 'deferral', source: 'receive', track: 'A', sha: record.tip, reason: 'deferred to batch gate' }]);
+  });
+
+  it('a written wait-gave-up entry: task, tip, state timeout, ok null, ran false, writer orchestrator', async () => {
+    const RC = await load();
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+    const seen: { e: Record<string, unknown>; opts: { waitMs: number } }[] = [];
+    const gateCheck = { record: { tip: record.tip, exit: 3 }, commands: ['npm run lint'] };
+    const e = RC.recordWaitGaveUp('A', gateCheck, 'the run did not complete', { append: (entry: Record<string, unknown>, opts: { waitMs: number }) => (seen.push({ e: entry, opts }), true) });
+    expect(seen).toHaveLength(1);
+    expect(e).toBe(seen[0].e);
+    expect(e).toMatchObject({ task: 'A', sha: record.tip, kind: 'wait-gave-up', state: 'timeout', ok: null, ran: false, writer: 'orchestrator', commands: ['npm run lint'], reason: 'the run did not complete' });
+    expect(e).not.toHaveProperty('setup_hash');
+    expect(e).not.toHaveProperty('track');
+    // A short wait for the lock: at most 5 s, so a wait that gave up on this same lock does not stall receive again.
+    expect(seen[0].opts.waitMs).toBeLessThanOrEqual(5000);
+  });
+
+  it('a wait-gave-up the store refuses: the NOTE line; no tip or no commands: nothing is written', async () => {
+    const RC = await load();
+    const say = vi.spyOn(console, 'log').mockImplementation(() => {});
+    const gateCheck = { record: { tip: record.tip }, commands: ['npm run lint'] };
+    expect(RC.recordWaitGaveUp('A', gateCheck, 'why', { append: () => false })).toBeNull();
+    expect(say).toHaveBeenCalledWith("NOTE: A's gate wait that gave up could not be recorded in the evidence store; merge will run the gate.");
+    const append = vi.fn(() => true);
+    expect(RC.recordWaitGaveUp('A', { record: {}, commands: ['npm run lint'] }, 'why', { append })).toBeNull();
+    expect(RC.recordWaitGaveUp('A', { record: { tip: record.tip }, commands: [] }, 'why', { append })).toBeNull();
+    expect(append).not.toHaveBeenCalled();
+  });
+});
+
+describe('reviewedBase: the fix round gate base (receivePlan-cli "in a fix round the probe and the gate both get the green review_sha as base")', () => {
+  const tip = 'b'.repeat(40);
+  const reviewed = 'c'.repeat(40);
+  const yes = () => true;
+
+  it('a green trusted run on review_sha that is an ancestor of the tip: review_sha is the base', async () => {
+    const EV = await loadEvidence();
+    expect(EV.reviewedBase({ review_sha: reviewed }, { tip, commands: ['npm run lint'] }, { green: yes, isAncestor: yes })).toBe(reviewed);
+  });
+
+  it('no green run on review_sha, or not an ancestor of the tip: no base', async () => {
+    const EV = await loadEvidence();
+    const asked: string[] = [];
+    expect(EV.reviewedBase({ review_sha: reviewed }, { tip, commands: [] }, { green: (s: string) => (asked.push(s), false), isAncestor: yes })).toBeNull();
+    expect(asked).toEqual([reviewed]);
+    expect(EV.reviewedBase({ review_sha: reviewed }, { tip, commands: [] }, { green: yes, isAncestor: () => false })).toBeNull();
+  });
+
+  it('no review_sha, review_sha is the tip, or no tip: no base, and nothing is read', async () => {
+    const EV = await loadEvidence();
+    const green = vi.fn(() => true);
+    const io = { green, isAncestor: yes };
+    expect(EV.reviewedBase({}, { tip, commands: [] }, io)).toBeNull();
+    expect(EV.reviewedBase({ review_sha: tip }, { tip, commands: [] }, io)).toBeNull();
+    expect(EV.reviewedBase({ review_sha: reviewed }, { tip: null, commands: [] }, io)).toBeNull();
+    expect(green).not.toHaveBeenCalled();
   });
 });
