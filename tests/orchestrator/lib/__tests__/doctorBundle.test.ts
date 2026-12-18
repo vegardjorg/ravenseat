@@ -185,6 +185,25 @@ describe('doctor --bundle edge paths', () => {
     expect(scrub('a Abcdefg-only line')).toBe('a Abcdefg-only line');
   });
 
+  // BOARD-GATE-LANES-2 (review 18.12 #2): a leaf in an array was judged under the key `apiKeys[0]`, which the generic
+  // name rule does not read, so a secret in a list of keys went out unmasked. The index is stripped before the rule.
+  it('a secret inside an array (also nested) is masked and named by its field', () => {
+    const i = input();
+    const inArray = 'fake-abcdefghijklmnopqrstuvwxyz0123';
+    const nested = 'fake-zyxwvutsrqponmlkjihgfedcba9876';
+    i.config = { apiKeys: [inArray], deploy: { tokens: [['ok', nested]] }, gates: { quick: ['npm run lint'] } } as Record<string, unknown> as typeof i.config;
+    const { bundle, lines } = DB.buildBundle(i);
+    const text = JSON.stringify(bundle);
+    expect(text).not.toContain(inArray);
+    expect(text).not.toContain(nested);
+    const cfg = bundle.config as { apiKeys: string[]; deploy: { tokens: string[][] }; gates: { quick: string[] } };
+    expect(cfg.apiKeys[0]).toMatch(/^<masked/);
+    expect(cfg.deploy.tokens[0][1]).toMatch(/^<masked/);
+    expect(cfg.deploy.tokens[0][0]).toBe('ok');
+    expect(cfg.gates.quick).toEqual(['npm run lint']);
+    expect(lines.some((l: string) => l.includes('config.apiKeys[0]'))).toBe(true);
+  });
+
   it('the secret pass leaves ordinary values alone, also under key names that hold token or key', () => {
     const i = input();
     i.config = {
