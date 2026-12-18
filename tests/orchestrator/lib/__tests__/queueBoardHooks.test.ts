@@ -7,7 +7,7 @@
 // through lib/hookCatalog.js (the same code as `ravenseat hooks enable|disable`); (3) env variables are sent as
 // set / not set only, never their value; (4) demo mode refuses both routes. Unit level: no server, no child process.
 // =============================================================
-import { describe, it, expect, afterAll, vi } from 'vitest';
+import { describe, it, expect, afterAll } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -154,13 +154,14 @@ describe('board console line', () => {
   it('logs a sample name only after the catalog check, so a request cannot forge a line', () => {
     const p = project();
     const lines: string[] = [];
-    const spy = vi.spyOn(console, 'log').mockImplementation((s: string) => void lines.push(s));
+    const realLog = console.log;
+    console.log = (s: string) => void lines.push(s);
     try {
       const routes = hookRoutes({ demoOn: false, MAIN_TREE: p.root, FOLDER: p.folder, json: () => undefined });
       routes.hooks({ name: 'evil\r\n12:00:00 hooks enable diff-hygiene: ok', on: true });
       routes.hooks({ name: 'diff-hygiene', on: 'yes' });
     } finally {
-      spy.mockRestore();
+      console.log = realLog;
     }
     expect(lines).toHaveLength(2);
     expect(lines.every((l) => !/[\r\n]/.test(l))).toBe(true);
