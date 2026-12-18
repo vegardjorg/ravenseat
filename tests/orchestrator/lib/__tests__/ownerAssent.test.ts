@@ -196,8 +196,11 @@ describe('HF-FLOW-C: a bare assent answers the question right before it', () => 
       expect(grant?.decision).toBe('ask');
       transcript(dir, [assistant('Apply the recommendations for Q-1?'), owner('yes', 'u-2')]);
       // OWNER-LINE-LLM-1 (H1): --ids all is decide's own word, no bulk decide. LOCK-GUARD-1: without --reading it runs
-      // with a note that names --reading, never a deny; nothing is spent.
-      noted(() => AA.overrideFinding(`${R} decide --apply-recommended --ids all --by owner --owner-said "yes"`, wired(dir)));
+      // with a note that names --reading, never a deny; nothing is spent. FIX-APPROVAL-IDS-1: "all" maps through the
+      // list decide printed last; with no list the guard cannot read its ids, so that is a deny (still nothing spent).
+      const all = `${R} decide --apply-recommended --ids all --by owner --owner-said "yes"`;
+      expect(AA.overrideFinding(all, wired(dir))?.decision).toBe('deny');
+      noted(() => AA.overrideFinding(all, { ...wired(dir), decideList: () => ({ ids: ['Q-1'] }) }));
       // Nothing was spent by those: the same yes still passes the one line owner call it answers.
       transcript(dir, [assistant('Approve T-12?'), owner('yes', 'u-3')]);
       expect(AA.overrideFinding(approve('T-12'), wired(dir))).toBeNull();

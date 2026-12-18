@@ -253,7 +253,9 @@ function ownerAnswerOf(jsonlText, { now = Date.now() } = {}) {
   for (let i = lines.length - 2; i >= 0; i -= 1) {
     const l = lines[i];
     if (!Number.isFinite(l.at) || !Number.isFinite(now) || now - l.at > ASSENT_KEEP_MS || l.at > now) break;
-    earlier.push({ text: l.text, key: l.key, ...(l.asked ? { asked: l.asked } : {}), looseAsked: l.looseAsked });
+    // FIX-APPROVAL-IDS-1 (M5): each older line keeps its own time (the loop above only keeps lines with one), so a
+    // question registered after it is late for it (ownerCall.js lateQuestions), and spend.js spendKeyAt reads it.
+    earlier.push({ text: l.text, key: l.key, ...(l.asked ? { asked: l.asked } : {}), looseAsked: l.looseAsked, at: l.at });
   }
   const looseAsked = newest && newest.key === key ? newest.looseAsked : null;
   if (looseAsked || earlier.length) out.loose = { asked: looseAsked, earlier };

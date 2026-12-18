@@ -1,0 +1,1 @@
+Hardened: an owner chat line no longer passes a decide whose question ids the guard cannot read (an "explain" after an id, a digest-bound --apply file, a list word with no list), excluded ids are no longer answered or spent, and older owner lines keep their time.

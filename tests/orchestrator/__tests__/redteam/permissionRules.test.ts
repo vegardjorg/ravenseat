@@ -277,7 +277,7 @@ describe('PERM-12D: one owner chat line is enough for a routine round, critical 
   };
 
   it('approve, continue, edit, limit and decide --apply-recommended --ids pass on one message, and the same call again passes too (LOCK-GUARD-1)', () => {
-    const { run } = fresh();
+    const { q, run } = fresh();
     const calls = [
       `ravenseat approve Q-1 --by owner ${said}`,
       `ravenseat continue Q-2 --by owner ${said}`,
@@ -295,7 +295,10 @@ describe('PERM-12D: one owner chat line is enough for a routine round, critical 
     // LOCK-GUARD-1 (owner 17.12 freshness rule): the same call again on the fresh line runs again (no one-use rule).
     for (const c of calls) expect(run(c).decision, c).toBeNull();
     // OWNER-LINE-LLM-1 (H1): --ids words decide reads itself (a range) are no dialog; LOCK-GUARD-1: without --reading it
-    // runs with a note that asks for one, with --reading the fresh line passes.
+    // runs with a note that asks for one, with --reading the fresh line passes. FIX-APPROVAL-IDS-1: a range maps through
+    // the list decide printed last; with no list the guard cannot read its ids, so it is a deny.
+    expect(run(`ravenseat decide --apply-recommended --ids 1-3 --by owner ${said}`).decision).toBe('deny');
+    fs.writeFileSync(path.join(q.folder, 'decide-last-list.json'), JSON.stringify({ at: 'x', from: 'decide', ids: ['Q-1', 'Q-2', 'Q-3'] }));
     expect(run(`ravenseat decide --apply-recommended --ids 1-3 --by owner ${said}`).decision).toBeNull();
     expect(run(`ravenseat decide --apply-recommended --ids 1-3 --by owner ${said} --reading "1-3: as recommended"`).decision).toBeNull();
   });
