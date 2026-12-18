@@ -205,6 +205,9 @@ export function receiveIntake() {
   // CLW-2 (LOG-8, build plan B5.4): a class U task's delivery is its report, not commits. Set below when this round's
   // report is there with a finished RESULT line; the gates, the record and the closing lines read it.
   let reportOnly = false;
+  // CLW-2 fix round 1 (reviewer-security M1): what the report route decided on (the report found, its text read once,
+  // the verdict and its source), so the rest of receive pins and records that same report, never a second read.
+  let reportRead = null;
   if (gi.commits === 0) {
     // No commits is no delivery, but the track may have said why: a mission it could not do without the owner's answer.
     // What it said is read first, so the answer does not stay in a file while the task looks like it is running.
@@ -223,10 +226,16 @@ export function receiveIntake() {
     const freshReply = fresh ? reply : null;
     if (fresh || explicit) stopOnForeignAttempt(o0, { reply: freshReply, reportText, reportPath: file });
     // CLW-2: a report delivery (class U, this round's report, RESULT status=DONE) is taken without --force; the rest
-    // of receive runs as for any delivery (no gate: there is no code), and it ends without a merge.
-    const kind = reportDelivery({ cls: o0.class, commits: gi.commits, hasReport: !!file, fresh, result: said });
+    // of receive runs as for any delivery (no gate: there is no code), and it ends without a merge. Fix round 1 (M1):
+    // the verdict is the report's own RESULT line, never the track's reply (a reply saying DONE over a PARTIAL or
+    // RESULT-less report took it); an explicit --result stays the orchestrator's override.
+    const verdict = reportVerdict({ explicit, reportText });
+    const kind = reportDelivery({ cls: o0.class, commits: gi.commits, hasReport: !!file, fresh, result: verdict.result });
     reportOnly = kind?.take === true;
-    if (reportOnly) console.log(reportTakenLine(id, said));
+    if (reportOnly) {
+      reportRead = { found, file, text: reportText, result: verdict.result };
+      console.log(reportTakenLine(id, verdict.result, { source: verdict.source }));
+    }
     else if (!a.includes('--force'))
       noDelivery({ id, o0, branch, kind, file, said, reportText, freshReply, printQuestion, ownerQuestionNote, openQuestion });
   }
@@ -241,13 +250,14 @@ export function receiveIntake() {
   const attemptLog = attemptRows([o0]);
   const trackReply = lastTrackReply(agents);
   // Adoption: the newest report in the orchestrator's and the task's scratchpad, also from a fix round (<id>-r<N>/).
-  const trackFound = trackReport(o0, [scratch, o0.scratchpad ?? null]);
-  const reportPath = trackFound.report?.path && fs.existsSync(trackFound.report.path) ? trackFound.report.path : null;
-  const reportText = reportPath ? fs.readFileSync(reportPath, 'utf8') : null;
+  // CLW-2 fix round 1 (M1): a report delivery keeps the report its route was decided on (found, read and timed once).
+  const trackFound = reportRead?.found ?? trackReport(o0, [scratch, o0.scratchpad ?? null]);
+  const reportPath = reportRead ? reportRead.file : trackFound.report?.path && fs.existsSync(trackFound.report.path) ? trackFound.report.path : null;
+  const reportText = reportRead ? reportRead.text : reportPath ? fs.readFileSync(reportPath, 'utf8') : null;
   // The rest of the pin: the task's active attempt as the queue has it now and the report just read (its time).
-  let reportMtime = null;
+  let reportMtime = reportRead ? (reportRead.found.report?.mtimeMs ?? null) : null;
   try {
-    reportMtime = reportPath ? fs.statSync(reportPath).mtimeMs : null;
+    if (!reportRead) reportMtime = reportPath ? fs.statSync(reportPath).mtimeMs : null;
   } catch {
     reportMtime = null; // error-ignored: gone since the read, so the pin has no report and the check skips it
   }
@@ -265,7 +275,9 @@ export function receiveIntake() {
           }
         : null,
   });
+  // A report delivery records the verdict its route was taken on (--result, else the report's RESULT line).
   const result =
+    reportRead?.result ??
     L.parseResult(val('--result')) ??
     L.parseResult(trackReply) ??
     L.parseResult(reportText);
@@ -408,10 +420,23 @@ export function reportDelivery({ cls = null, commits, hasReport = false, fresh =
   return { take: true };
 }
 
-/** The intake line of a report delivery receive takes. Pure. */
-export function reportTakenLine(id, result) {
+/**
+ * CLW-2 fix round 1 (reviewer-security M1): the verdict the report route reads. An explicit --result is the orchestrator's
+ * override; otherwise only the report's own RESULT line counts, never the track's reply (a reply saying DONE must not
+ * carry a PARTIAL or RESULT-less report). Pure.
+ * @param {{ explicit?: object|null, reportText?: string|null }} v explicit: the parsed --result (or null)
+ * @returns {{ result: object|null, source: '--result'|'track-result.md' }}
+ */
+export function reportVerdict({ explicit = null, reportText = null } = {}) {
+  if (explicit) return { result: explicit, source: '--result' };
+  return { result: L.parseResult(reportText) ?? null, source: 'track-result.md' };
+}
+
+/** The intake line of a report delivery receive takes; `source` says where the verdict came from. Pure. */
+export function reportTakenLine(id, result, { source = 'track-result.md' } = {}) {
+  const where = source === '--result' ? "the orchestrator's --result" : "this round's track-result.md";
   return (
-    `Report delivery: ${id} is class U (it only reads), its branch has no commits, and this round's track-result.md ` +
+    `Report delivery: ${id} is class U (it only reads), its branch has no commits, and ${where} ` +
     `says ${result?.line ?? 'RESULT status=DONE'}. Taken as the delivery without --force: no quick gate (there is no code), ` +
     'and no merge at the end.'
   );

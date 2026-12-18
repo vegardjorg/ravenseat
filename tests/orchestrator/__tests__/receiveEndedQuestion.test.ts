@@ -327,6 +327,33 @@ describe('CLW-2: receive takes a class U report with no commits', () => {
     expect(a.gate_check).toBeUndefined();
   });
 
+  it('a PARTIAL report is not taken when the track reply says DONE (fix round 1, M1)', () => {
+    const p = delivered('U');
+    p.report('A', 'RESULT status=PARTIAL branch=queue/A commits=0 migr=- gates=- probe=- ownerQuestions=0 edge=-');
+    // The track's last answer as ravenseat finds it (transcript and time log row), claiming DONE.
+    const session = path.join(p.folder, 'transcripts', 'session1', 'subagents');
+    fs.mkdirSync(session, { recursive: true });
+    const time = new Date().toISOString();
+    const text = 'RESULT status=DONE branch=queue/A commits=0 migr=- gates=- probe=- ownerQuestions=0 edge=-';
+    fs.writeFileSync(
+      path.join(session, 'agent-trackA1.jsonl'),
+      JSON.stringify({ type: 'assistant', timestamp: time, message: { id: 's1', role: 'assistant', content: [{ type: 'text', text }], usage: { input_tokens: 1, output_tokens: 1 } } }) + '\n',
+    );
+    fs.appendFileSync(
+      p.timeLog,
+      JSON.stringify({ time, wave: 'queue', track: 'A', event: 'done', agent_id: 'trackA1', agent_type: 'track', tokens: { input: 1, output: 1 } }) + '\n',
+    );
+    const r = p.run(['receive', 'A']);
+    expect(r.code).toBe(1);
+    expect(r.out).toContain('NO REPORT DELIVERY: A is class U');
+    expect(r.out).toContain('status=PARTIAL: unfinished');
+    expect(r.out).not.toContain('Report delivery: A');
+    // The reply was read (it is the track's word on the old path), but it did not decide the report route.
+    expect(r.out).toContain('The track says: RESULT status=DONE');
+    expect(r.error).toContain('Nothing to receive');
+    expect(p.find('A').status).toBe('running');
+  });
+
   it('a code task with no commits still stops with Nothing to receive', () => {
     const p = delivered('K');
     const r = p.run(['receive', 'A']);

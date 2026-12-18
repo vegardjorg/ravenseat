@@ -39,10 +39,25 @@ describe('reportDelivery: what a delivery with no commits is (CLW-2)', () => {
   });
 });
 
+describe('reportVerdict: the report route reads the report, not the reply (CLW-2 fix round 1, M1)', () => {
+  it("takes the report's own RESULT line, or the explicit --result as the override", async () => {
+    const { reportVerdict } = await receive();
+    const partial = 'RESULT status=PARTIAL branch=queue/U1 commits=0 migr=- gates=- probe=- ownerQuestions=0 edge=-';
+    expect(reportVerdict({ reportText: partial }).result?.status).toBe('PARTIAL');
+    expect(reportVerdict({ reportText: partial }).source).toBe('track-result.md');
+    // No RESULT line in the report: no verdict, whatever the track said elsewhere.
+    expect(reportVerdict({ reportText: '# notes only' })).toEqual({ result: null, source: 'track-result.md' });
+    expect(reportVerdict({ reportText: null })).toEqual({ result: null, source: 'track-result.md' });
+    expect(reportVerdict({ explicit: DONE, reportText: partial })).toEqual({ result: DONE, source: '--result' });
+  });
+});
+
 describe('the report delivery lines (CLW-2)', () => {
-  it('the intake line names the RESULT line and says there is no gate and no merge', async () => {
+  it('the intake line names the RESULT line, its source, and says there is no gate and no merge', async () => {
     const { reportTakenLine } = await receive();
     const l = reportTakenLine('U1', DONE);
+    expect(l).toContain("this round's track-result.md says");
+    expect(reportTakenLine('U1', DONE, { source: '--result' })).toContain("the orchestrator's --result says");
     expect(l).toContain('U1 is class U');
     expect(l).toContain(DONE.line);
     expect(l).toContain('without --force');
