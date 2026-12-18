@@ -2420,6 +2420,11 @@ const ENTER = /(?:^|[\s;&|(])(?:cd|pushd|chdir|set-location|push-location|sl)[\s
  * Fix round 2: fail closed on a path part right after the data folder that is no plain name (a glob or brace: * ? [ ] { },
  * or a name that ends in a dot or, before a separator, a space: Windows drops those), and every cd target is joined onto
  * the folder entered before it (cd .queue/runs; cd ../issues), with the relative words read from there.
+ * Fix round 3: one plain rule instead of a list of odd characters. In a written path (a redirect target, or a word next
+ * to a writing command), in a path rebased after a cd and in the cd target itself, every part after the data folder must
+ * be a plain name ([a-z0-9._-], not ending in a dot); any other part, a .. left after normalPaths included, fails closed.
+ * While the folder entered lies in the data folder, a relative word naming the folder after = : ( or a space
+ * (dd of=issues/x, -Path:issues/x, writeFileSync('issues/x')) counts too, as in fix round 1.
  * @returns {{ dir: string } | { unread: string } | null}
  */
 function dirWrite(forms, dirs, folder) {
@@ -2429,28 +2434,30 @@ function dirWrite(forms, dirs, folder) {
   const DIR = `(${dirs.map(escRe).join('|')})`;
   const END = '(?=/|\\s|$|[;|&)>,])';
   // A tail after <data>/ as a word of its own (index 0, with a writing command) and as a redirect target (index 1).
-  const at = (tail) => [
-    new RegExp(`(?:^|[\\s/=:(,;|&<>])${SEG}/${tail}`),
-    new RegExp(`(?:^|[^=>-])(?:&|\\*)?>>?\\|?\\s*(?:\\S*[/=:(])?${SEG}/${tail}`),
+  const at = (tail, flags = '') => [
+    new RegExp(`(?:^|[\\s/=:(,;|&<>])${SEG}/${tail}`, flags),
+    new RegExp(`(?:^|[^=>-])(?:&|\\*)?>>?\\|?\\s*(?:\\S*[/=:(])?${SEG}/${tail}`, flags),
   ];
   const named = at(`${DIR}${END}`);
-  const unread = [at('([^/\\s]*[*?[\\]{}][^/\\s]*)'), at('([^/\\s]*[^/\\s.]\\.+)(?=/|\\s|$)'), at(`((?:${DIR.slice(1, -1)})\\s+)(?=/)`)];
+  const written = at('([^\\s;|&<>(),]*)', 'g');
   // process.env.QUEUE_FOLDER reads as env.queue_folder: the bare variable name counts as the folder here. A PowerShell
   // parameter name between the two (Join-Path -Path .queue -ChildPath issues, -ChildPath:issues) is read past.
   const joined = new RegExp(`(?:^|[\\s/=:(,;|&<>.])(?:${SEG}|queue_folder)\\)?\\s*[,\\s]\\s*(?:-[a-z]+(?::|\\s+))?${DIR}(?=[\\s,/)]|$)`);
+  const relWord = new RegExp(`(?:^|[\\s=:(,;|&<>])${DIR}${END}`);
+  const relRedirect = new RegExp(`(?:^|[^=>-])(?:&|\\*)?>>?\\|?\\s*${DIR}${END}`);
   const inData = new RegExp(`(?:^|/)${SEG}(?:/|$)`);
   const inDir = new RegExp(`(?:^|/)${SEG}/${DIR}(?:/|$)`);
-  // `plainOnly`: a rebased form (every word read from the folder entered) is checked for the named folder only, since
-  // its words are not all paths ({} or a search text would read as a glob part).
-  const check = (f, plainOnly = false) => {
+  const afterData = new RegExp(`(?:^|/)${SEG}/(.*)$`);
+  const check = (f) => {
     const writes = WRITES.test(f);
     const hit = (pair) => pair[1].exec(f) ?? (writes ? pair[0].exec(f) : null);
     const n = hit(named) ?? (writes ? joined.exec(f) : null);
     if (n) return { dir: n[1] };
-    if (plainOnly) return null;
-    for (const pair of unread) {
-      const u = hit(pair);
-      if (u) return { unread: u[1].trim() };
+    for (const re of writes ? written : written.slice(1)) {
+      for (const m of f.matchAll(re)) {
+        const u = oddPart(m[1]);
+        if (u) return { unread: u };
+      }
     }
     return null;
   };
@@ -2466,11 +2473,20 @@ function dirWrite(forms, dirs, folder) {
       const d = inDir.exec(cwd);
       if (d && writes) return { dir: d[1] };
       if (!inData.test(cwd)) continue;
-      const rel = check(rebased(f, cwd), true);
-      if (rel) return rel;
+      const odd = writes ? oddPart(afterData.exec(cwd)?.[1] ?? '') : null;
+      if (odd) return { unread: odd };
+      const rel = relRedirect.exec(f) ?? (WRITES.test(f) ? relWord.exec(f) : null);
+      if (rel) return { dir: rel[1] };
+      const r = check(rebased(f, cwd));
+      if (r) return r;
     }
   }
   return null;
+}
+
+/** The first part of a path tail (a/b/c) that is no plain name ([a-z0-9._-], not ending in a dot), or null. Pure. */
+function oddPart(tail) {
+  return String(tail).split('/').find((p) => p !== '' && (!/^[a-z0-9._-]+$/i.test(p) || p.endsWith('.'))) ?? null;
 }
 
 /** A path word that does not depend on the current folder: /x, C:/x, a variable ($X, %X%) or the home folder (~). */
@@ -2482,8 +2498,8 @@ function rebased(f, cwd) {
     .split(/(\s+)/)
     .map((tok) => {
       const [, op = '', p] = /^((?:\d|&|\*)?>>?\|?)?(.*)$/s.exec(tok);
-      // A flag, an fd target (2>&1) or a separator is no path.
-      if (!p || /^\s/.test(tok) || ABSOLUTE.test(p) || /^[-&]/.test(p) || /^[;|()]+$/.test(p)) return tok;
+      // A flag, an fd target (2>&1), a separator or a bare {} (echo {} > x) is no path.
+      if (!p || /^\s/.test(tok) || ABSOLUTE.test(p) || /^[-&]/.test(p) || /^[;|()]+$/.test(p) || p === '{}') return tok;
       return op + normalPaths(`${cwd}/${p}`);
     })
     .join('');

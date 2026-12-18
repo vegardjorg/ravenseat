@@ -415,6 +415,27 @@ describe('tamperReason: a track-denied folder of the data folder (issues/)', () 
       expect(GE.tamperReason(ok), ok).toBeNull();
   });
 
+  it('fix round 3: a relative path after = : ( in the data folder, and one plain-name rule for every part', () => {
+    const REFUSED = /path part the guard cannot read|the issues\/ folder/;
+    // A relative word after = : ( while the cd lies in the data folder (round-2 regression).
+    expect(GE.tamperReason('cd .queue; Set-Content -Path:issues/poll.json x')).toMatch(DENIED);
+    expect(GE.tamperReason('cd .queue && dd if=x of=issues/poll.json')).toMatch(DENIED);
+    expect(GE.tamperReason("cd .queue && node -e \"require('fs').writeFileSync('issues/poll.json','{}')\"")).toMatch(DENIED);
+    // A part after the data folder that is no plain name: direct, rebased after a cd, and the cd target itself.
+    expect(GE.tamperReason('echo {} > .queue/$d/poll.json')).toMatch(REFUSED);
+    expect(GE.tamperReason('echo {} > .queue/%d%/poll.json')).toMatch(REFUSED);
+    expect(GE.tamperReason('cp a.json .queue/iss*/poll.json')).toMatch(REFUSED);
+    expect(GE.tamperReason('Set-Content .queue/issues./poll.json x')).toMatch(REFUSED);
+    expect(GE.tamperReason('cd .queue/iss* && echo {} > poll.json')).toMatch(REFUSED);
+    expect(GE.tamperReason('cd .queue && cp x iss*/poll.json')).toMatch(REFUSED);
+    // A .. left after normalising fails closed.
+    expect(GE.tamperReason('Set-Content .queue\\a=b\\..\\issues\\poll.json x')).toMatch(REFUSED);
+    expect(GE.tamperReason('cd .queue/runs && dd if=x of=../issues/poll.json')).toMatch(REFUSED);
+    // Plain names and a bare {} stay free.
+    expect(GE.tamperReason('echo {} > .queue/runs/a-1.json')).toBeNull();
+    expect(GE.tamperReason('cd .queue && echo {} | tee /tmp/x.json')).toBeNull();
+  });
+
   it('the configured data folder counts too, by its setting or its last two folders', () => {
     expect(GE.tamperReason('echo {} > .ravenseat/issues/poll.json', { dataFolder: '.ravenseat' })).toMatch(DENIED);
     expect(GE.tamperReason('echo {} > D:/w/proj/data/rs/issues/12.md', { dataFolder: 'D:\\w\\proj\\data\\rs' })).toMatch(DENIED);
