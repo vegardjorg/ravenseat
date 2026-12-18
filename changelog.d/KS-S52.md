@@ -1,0 +1,1 @@
+Added: `ravenseat setup --preset solo|team|unattended [--dry]` fills existing settings for your project's shape in one answer, shows each key's old and new value, and skips a value that weakens a guard unless the owner confirms it.
