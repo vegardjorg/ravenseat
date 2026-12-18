@@ -1602,6 +1602,26 @@
         "caughtSince": null,
         "lastRed": null
       }
+    },
+    {
+      "id": "G-51",
+      "title": "Data folder file needs a trust-marked family (covered)",
+      "explain": "Already gated: storeRegister.test.ts in npm run test:guards caught SESSION-SIZE-WARN-1 before merge, and insp-56 pins the class; a second check would only duplicate it.",
+      "kind": "none",
+      "against": {
+        "signature": null,
+        "lesson": "a new data folder state file must be added to the register with a trust mark"
+      },
+      "command": null,
+      "task": "GATE-30",
+      "built": "2026-12-18",
+      "status": "active",
+      "measures": {
+        "runs": null,
+        "redRuns": null,
+        "caughtSince": null,
+        "lastRed": null
+      }
     }
   ]
 }
