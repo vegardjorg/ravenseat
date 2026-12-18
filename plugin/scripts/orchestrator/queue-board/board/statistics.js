@@ -478,6 +478,8 @@ function graph(title, content, explanation, o = {}) {
         )
       : null,
     !empty && o.inline ? el('p', { class: 'graph-remark', text: o.inline }) : null,
+    // ST-INSIGHT-ROLES: more visible figure lines, each with its own "?" (`help`, a HELP_TEXTS key) read as the tip.
+    ...(empty ? [] : (o.lines ?? []).filter((x) => x?.text).map((x) => remarkLine(x))),
     !empty && o.crossed && entry?.more?.text ? crossedLine(o.crossed, entry.more) : null,
   );
 }
@@ -1008,6 +1010,125 @@ function modelsCard(m) {
 }
 
 /**
+ * ST-INSIGHT-ROLES: one row of the Roles and models table: name, runs, cost and fix rate. Under `min` runs the fix rate
+ * says too few, never a percent; the orchestrator (it has no fix rate) and a row without one always show a dash.
+ */
+function rolesRowCells(r, min = 5) {
+  const runs = Number(r?.runs) || 0;
+  const rate =
+    r?.name === 'orchestrator' || (r?.fix_rate == null && runs >= min) ? '-' : runs < min ? 'too few' : `${Math.round(Number(r.fix_rate) * 100)} %`;
+  return [r?.name === 'orchestrator' ? 'Orchestrator' : String(r?.name ?? '-'), counts(runs), usd(Number(r?.usd) || 0), rate];
+}
+
+/** ST-INSIGHT-ROLES: the view the Roles and models card shows ('role', 'model' or 'effort'); kept while the page is open. */
+let rolesView = 'role';
+
+/**
+ * ST-INSIGHT-ROLES: the Roles and models card (data/statistics.mjs rolesAndModels): per agent role, model or effort the
+ * runs, cost and fix rate, the orchestrator as its own role row. Three small buttons switch the view. Each view shows
+ * its error or empty line in place of the table. Null when the data has neither part (an older server).
+ */
+function rolesModelsCard(c, days, view = rolesView) {
+  if (!c?.roles && !c?.models) return null;
+  const VIEWS = [
+    ['role', 'Role'],
+    ['model', 'Model'],
+    ['effort', 'Effort'],
+  ];
+  const part = view === 'role' ? c.roles : c.models;
+  const rows = view === 'role' ? part?.rows : part?.[view];
+  let body;
+  // The error text stays in the data (and the server log): the card says what to do, never the internals.
+  if (!part || part.state === 'error') body = el('p', { class: 'graph-remark', text: 'Could not build this view; reload the board.' });
+  else if (!rows?.length) body = el('p', { class: 'graph-remark', text: `No agent runs in the last ${days ?? 14} days.` });
+  else {
+    const label = VIEWS.find((v) => v[0] === view)?.[1] ?? 'Role';
+    // The Role view counts agents (sessions for the orchestrator); Model and Effort count tasks (costMeasures.splitBy).
+    const unit = view === 'role' ? 'Agents' : 'Tasks';
+    const few = rows.some((r) => r?.name !== 'orchestrator' && (Number(r?.runs) || 0) < 5);
+    body = [
+      scrollBox(metricsTableOf([label, unit, 'Cost', 'Fix rate'], rows.map((r) => rolesRowCells(r)))),
+      few ? el('p', { class: 'graph-remark', text: `Under 5 ${unit.toLowerCase()}: too few for a fix rate.` }) : null,
+    ];
+  }
+  const card = el(
+    'section',
+    { class: 'stat-card', 'aria-labelledby': 'roles-stat-title', 'data-card': 'roles-models', 'data-view': view },
+    cardTitle('roles-stat-title', 'Roles and models', 'stat.roles.card'),
+    el(
+      'div',
+      { class: 'toggles', role: 'group', 'aria-label': 'Roles and models view' },
+      VIEWS.map(([key, text]) =>
+        el('button', {
+          type: 'button',
+          class: 'toggles-button',
+          'aria-pressed': key === view ? 'true' : 'false',
+          'data-view': key,
+          text,
+          onclick: () => {
+            rolesView = key;
+            const next = rolesModelsCard(c, days, key);
+            card.replaceWith(next);
+            next.querySelector?.(`[data-view="${key}"]`)?.focus?.();
+          },
+        }),
+      ),
+    ),
+    body,
+  );
+  return card;
+}
+
+/**
+ * ST-INSIGHT-ROLES: the 1 h cache line under the tokens card: tokens written at 1 h, the share of reads after a 5 min
+ * gap and the verdict. Null when nothing was written at 1 h.
+ */
+function cache1hText(x) {
+  const written = Number(x?.written) || 0;
+  if (written <= 0) return null;
+  const tokens = written >= 1e6 ? `${counts(written / 1e6, 1)}M` : thousand(written);
+  if (x.read_after_5m_pct == null) return `1h cache: ${tokens} tokens written, reads after 5 min not recorded yet.`;
+  const verdict = x.verdict === '5m' ? '5m likely cheaper' : '1h pays off';
+  return `1h cache: ${tokens} tokens written, ${counts(x.read_after_5m_pct, Number.isInteger(Number(x.read_after_5m_pct)) ? 0 : 1)} % read after 5 min: ${verdict}.`;
+}
+
+/**
+ * ST-INSIGHT-ROLES: the thinking share of output per role (an estimate; only the roles that record it), one visible
+ * line. Null when no role records it.
+ */
+function thinkingText(roles) {
+  if (roles?.state !== 'ok') return null;
+  const known = (roles.rows ?? []).filter((r) => r?.thinking_pct != null);
+  if (!known.length) return null;
+  return `Thinking share of output: ${known.map((r) => `${r.name === 'orchestrator' ? 'Orchestrator' : r.name} ${counts(r.thinking_pct)} %`).join(', ')}.`;
+}
+
+/**
+ * ST-INSIGHT-ROLES: the tokens card's extra lines, visible text each with its own "?" (the tip is the HELP_TEXTS entry,
+ * so the toggletip shows and announces it): the 1 h cache line and the thinking share. Lines without text are left out.
+ */
+function tokenCardLines(roles) {
+  return [
+    { text: cache1hText(roles?.cache1h), help: 'stat.roles.cache1h', label: '1h cache' },
+    { text: thinkingText(roles), help: 'stat.roles.thinking', label: 'Thinking share' },
+  ].filter((x) => x.text);
+}
+
+/** A remark line under a chart: the text, then its "?" when `help` is a HELP_TEXTS key. */
+function remarkLine(x) {
+  return el('p', { class: 'graph-remark' }, x.text, x.help ? ' ' : null, x.help ? toggletip(x.help, { label: x.label ?? x.text }) : null);
+}
+
+/** ST-INSIGHT-ROLES: the Needs attention item of the 1 h cache (the data sets `attention`: under 10 % read after 5 min, at least 1M written). */
+function cache1hAttention(x) {
+  if (!x?.attention) return null;
+  return {
+    text: `The 1h cache: only ${counts(x.read_after_5m_pct, Number.isInteger(Number(x.read_after_5m_pct)) ? 0 : 1)} % of reads come after 5 min, so the 5m cache is likely cheaper.`,
+    tab: 'cost',
+  };
+}
+
+/**
  * ST-C: the Tool errors fold's body: the tools that fail more than 5 % of their calls, the API errors, the agents the
  * per-turn watchdog stopped and the active time. Null when the time log has no done rows in the window.
  */
@@ -1310,6 +1431,8 @@ const ATTENTION_ITEMS = [
     const c = d.sections?.top?.costAllIn;
     return c?.warn ? { text: `The orchestrator is ${pctText(c.share_pct)} of all measured cost (the warning is at ${pctText(c.warn_pct)}).`, tab: 'cost' } : null;
   },
+  // ST-INSIGHT-ROLES: the 1 h cache is written at twice the price, but few reads come after 5 min.
+  (d) => cache1hAttention(d.sections?.cost?.roles?.cache1h),
 ];
 /** The items that fire now (an item that throws counts as quiet). */
 function attentionItems(d) {
@@ -1598,12 +1721,15 @@ function costSectionOf(d) {
             ]
               .filter(Boolean)
               .join(' ') || null,
+          // ST-INSIGHT-ROLES: the 1 h vs 5 min cache line and the thinking share per role, each with its own "?".
+          lines: tokenCardLines(c.roles),
           crossed: chartCrossed('cacheWrite', { share: c.cacheWriteShare }),
         },
       ),
     );
   }
-  const models = modelsCard(d.metrics);
+  // ST-INSIGHT-ROLES: role, model and effort with the fix rate; the older per-model card only without that data.
+  const models = rolesModelsCard(c, d.windowDays) ?? modelsCard(d.metrics);
   if (models) cards.push(models);
   const folds = [];
   if (c?.expensive?.length)
