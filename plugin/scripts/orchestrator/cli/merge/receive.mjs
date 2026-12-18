@@ -60,6 +60,21 @@ const SUMMARY_KEEP = [
 /** At most this many copied lines (a long dispatch list stays readable; the frame says how many were left out). */
 const SUMMARY_MAX = 40;
 
+// The test files scripts/e2e-growth.mjs checks (its TEST_FILE): a delivery with none of them has nothing to check.
+const E2E_TEST_FILE = /\.(?:test|spec)\.[cm]?[jt]sx?$/;
+
+/**
+ * AUDIT-1812C-CORE-1 (M2): the E2E-GROWTH-GUARD-1 run receive starts, or null when it starts none. Only when the
+ * delivery's changed names include a test file, and from the main tree (`root`: MAIN_TREE, as the other receive
+ * scripts), never from the tree receive happens to run in. `exists` can be handed in (unit tests). Pure apart from it.
+ * @returns {{ script: string, cwd: string } | null}
+ */
+export function e2eGrowthRun(changedNames, { root, exists = fs.existsSync } = {}) {
+  if (!root || !(changedNames ?? []).some((p) => E2E_TEST_FILE.test(String(p ?? '')))) return null;
+  const script = path.join(root, 'scripts', 'e2e-growth.mjs');
+  return exists(script) ? { script, cwd: root } : null;
+}
+
 /** Is this printed line one the summary copies? Pure. */
 export function summaryKeeps(line) {
   const l = String(line ?? '');
@@ -1049,8 +1064,10 @@ export function receivePackage({
   // A changed file that is large and changes often (lib/hotFiles.js, HOT-GROW-1): one warning line, never a stop.
   for (const l of require('./lib/hotFiles.js').receiveLines(id, changedNames, { ref: pin?.tip ?? null, run: (args) => git(args) })) console.log(l);
   // E2E-GROWTH-GUARD-1: a finding, never a stop; output only from a clean run (status 0).
-  if (fs.existsSync(path.join(ROOT, 'scripts', 'e2e-growth.mjs'))) {
-    const growth = spawnSync(process.execPath, [path.join(ROOT, 'scripts', 'e2e-growth.mjs'), '--base', scope.split('...')[0], '--head', tipRev], { cwd: ROOT, encoding: 'utf8', windowsHide: true, timeout: 60000 });
+  // AUDIT-1812C-CORE-1 (M2): only with a test file in the delivery, and from the main tree (e2eGrowthRun).
+  const growthRun = e2eGrowthRun(changedNames, { root: MAIN_TREE });
+  if (growthRun) {
+    const growth = spawnSync(process.execPath, [growthRun.script, '--base', scope.split('...')[0], '--head', tipRev], { cwd: growthRun.cwd, encoding: 'utf8', windowsHide: true, timeout: 60000 });
     if (growth.status === 0) for (const l of String(growth.stdout ?? '').split(/\r?\n/).filter((x) => x.startsWith('E2E-GROWTH: '))) console.log(l);
   }
   if (hotChanged.length)

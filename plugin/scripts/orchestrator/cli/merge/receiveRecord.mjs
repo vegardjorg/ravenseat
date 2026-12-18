@@ -21,7 +21,7 @@ import { logEvent } from '../events.mjs';
 import { coveredLine, proposeGate } from '../gate.mjs';
 import { proposeRuleGates } from '../catalog.mjs';
 import { secretWhere } from './receiveChecks.mjs';
-import { stopOnMovedPin, trackGates } from './evidence.mjs';
+import { stopOnMovedPin, trackEvidenceQuery, trackGates } from './evidence.mjs';
 import { batchSlotLine } from './batchSlotLine.mjs';
 
 const GUIDANCE = require('./lib/guidance.js');
@@ -328,8 +328,9 @@ export function receiveRecord({
     let joinsBatch = false;
     try {
       const GE = require('./lib/gateEvidence.js');
-      const commands = trackGates(r, { tip }).commands;
-      joinsBatch = Boolean(tip && BM.receiveWaived(r, tip, GE.readStore(GE.storeFile(FOLDER)).entries, { commands, setupHash: GE.setupHash(CONFIG.gates) }));
+      // AUDIT-1812C-CORE-1 (H1): the query batch merge asks (trackEvidenceQuery: rows and changed), so this line and the batch agree.
+      const query = trackEvidenceQuery(trackGates(r, { tip }), tip);
+      joinsBatch = Boolean(tip && BM.receiveWaived(r, tip, GE.readStore(GE.storeFile(FOLDER)).entries, { ...query, setupHash: GE.setupHash(CONFIG.gates) }));
     } catch {
       joinsBatch = false; // the store cannot be read: merge runs the gate, so the solo line is the true one
     }
