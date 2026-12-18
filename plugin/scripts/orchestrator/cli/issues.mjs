@@ -346,13 +346,9 @@ function readStore() {
   }
 }
 
-/** Writes the store through a temporary file and a rename, so a reader never sees half a file. */
+/** Writes the store through a temporary file and a rename (lib/store/fileBackend.js), so a reader never sees half a file. */
 function writeStore(store) {
-  const file = pollFile();
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  const tmp = `${file}.${process.pid}.tmp`;
-  fs.writeFileSync(tmp, `${JSON.stringify(store, null, 2)}\n`);
-  fs.renameSync(tmp, file);
+  require('./lib/store/fileBackend.js').writeJson(pollFile(), store);
 }
 
 /** A kicked background fetch counts as running this long, so two pulses close together start one fetch. */
