@@ -1,6 +1,12 @@
 // PPM-1: the rules of push.mode per-merge (lib/autoPush.js), its storage families and the Settings warning. Pure: no
-// process, no git, no file.
-import { describe, expect, it } from 'vitest';
+// process, no git. AUTOPUSH-SAFE-1: the worker (cli/autoPush.mjs runAutoPush) with its git, surface check and commit
+// reading handed in, so the order of fetch and push is checked without git; it writes only push-async.json and its
+// locks in a temporary data folder.
+import { afterEach, describe, expect, it } from 'vitest';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { pulseAutoPush, readStatus, runAutoPush, surfaceStop } from '../../../../plugin/scripts/orchestrator/cli/autoPush.mjs';
 
 const AP = require('../../../../plugin/scripts/orchestrator/lib/autoPush.js');
 const F = require('../../../../plugin/scripts/orchestrator/lib/store/families.js');
@@ -8,7 +14,7 @@ const SP = require('../../../../plugin/scripts/orchestrator/lib/settings/push.js
 const SV = require('../../../../plugin/scripts/orchestrator/lib/settingsView.js');
 const R = require('../../../../plugin/scripts/orchestrator/lib/settingsRegistry.js');
 
-const READY = { mode: 'per-merge', mergeHold: false, baseHealth: 'green', secretHits: 0, behind: 0, ahead: 2, productionIsBase: false };
+const READY = { mode: 'per-merge', mergeHold: false, baseHealth: 'green', secretHits: 0, behind: 0, ahead: 2, external: 0, productionIsBase: false };
 
 describe('shouldAutoPush', () => {
   it('pushes when every check passes, and says when the base is the production branch', () => {
@@ -45,6 +51,19 @@ describe('shouldAutoPush', () => {
     expect(AP.shouldAutoPush({ ...READY, behind: 1.5 }).reason).toBe('remote-unknown');
     expect(AP.shouldAutoPush({ ...READY, ahead: null }).reason).toBe('nothing-to-push');
     expect(AP.shouldAutoPush().reason).toBe('not-per-merge');
+    // AUTOPUSH-SAFE-1 (H5): commits the queue did not merge that could not be counted hold the push.
+    for (const external of [null, undefined, -1, 1.5, 'x'])
+      expect(AP.shouldAutoPush({ ...READY, external }), String(external)).toMatchObject({ push: false, reason: 'external-unknown' });
+  });
+  it('AUTOPUSH-SAFE-1 (H5): one commit the queue did not merge holds the push with the one held line', () => {
+    expect(AP.shouldAutoPush({ ...READY, external: 1 })).toEqual({ push: false, reason: 'external-commits', text: '1 commit not from the queue: push by hand' });
+    expect(AP.shouldAutoPush({ ...READY, external: 3 }).text).toBe('3 commits not from the queue: push by hand');
+    // Nothing ahead is nothing to push, whatever the count says; a remote ahead is still said first.
+    expect(AP.shouldAutoPush({ ...READY, ahead: 0, external: 3 }).reason).toBe('nothing-to-push');
+    expect(AP.shouldAutoPush({ ...READY, behind: 1, external: 3 }).reason).toBe('remote-ahead');
+    expect(AP.statusLine({ status: 'blocked', reason: 'external-commits', error: '2 commits not from the queue: push by hand' })).toBe('Push: held: 2 commits not from the queue: push by hand');
+    expect(AP.statusLine({ status: 'blocked', reason: 'external-unknown' })).toBe(`Push: held: ${AP.TEXTS['external-unknown']}`);
+    expect(AP.statusLine({ status: 'blocked', reason: 'git-surface' })).toMatch(/^Push: blocked: the git hooks or config differ/);
   });
   it('checks in a fixed order: the hold before a red base before the secret scan before the remote', () => {
     expect(AP.shouldAutoPush({ ...READY, mergeHold: true, baseHealth: 'red', secretHits: 2, behind: 1, ahead: 0 }).reason).toBe('merge-hold');
@@ -134,6 +153,150 @@ describe('the push argv', () => {
     expect(AP.verifyPushArgs(argv, { base: 'main', template: read({ template: ['prod'] }) }).reason).toBe('a branch other than the base');
     expect(AP.verifyPushArgs(argv, { base: 'main', template: read({ sources: ['feat'] }) }).reason).toBe('another source than the base');
     expect(AP.verifyPushArgs(['fetch'], { base: 'main', template: read({}) }).reason).toBe('not a git push');
+  });
+});
+
+describe('AUTOPUSH-SAFE-1: the worker checks the git surface and the commits before the network', () => {
+  const HEAD = 'a'.repeat(40);
+  const REMOTE = 'b'.repeat(40);
+  const CFG = { baseBranch: 'main', remote: 'origin', push: { mode: 'per-merge' } };
+  const dirs: string[] = [];
+  afterEach(() => {
+    for (const d of dirs.splice(0)) fs.rmSync(d, { recursive: true, force: true });
+  });
+  const folderOf = () => {
+    const d = fs.mkdtempSync(path.join(os.tmpdir(), 'autopush-safe-'));
+    dirs.push(d);
+    return d;
+  };
+  /** A git that answers like a main checkout with one commit ahead and records every call; heads(n) = the nth base read. */
+  function fakeGit({ heads = (_n: number) => HEAD }: { heads?: (n: number) => string } = {}) {
+    const calls: string[][] = [];
+    let reads = 0;
+    const ok = (out: string) => ({ ok: true, out, err: '', timedOut: false });
+    const git = (_root: string, args: string[]) => {
+      calls.push(args);
+      if (args[0] === 'rev-parse' && args[1] === '--git-dir') return ok('.git\n.git');
+      if (args[0] === 'rev-parse' && args.includes('refs/heads/main^{commit}')) return ok(heads(++reads));
+      if (args[0] === 'rev-parse') return ok(REMOTE);
+      if (args[0] === 'rev-list') return ok(String(args[2]).startsWith('refs/') ? '1' : '0');
+      return ok('');
+    };
+    return { git, ran: (verb: string) => calls.some((c) => c[0] === verb), calls };
+  }
+  const open = () => ({ pre: { mode: 'per-merge', mergeHold: false, baseHealth: 'green' }, stop: null });
+  const run = (io: Record<string, unknown>) =>
+    runAutoPush({ root: '/repo', folder: folderOf(), cfg: CFG, scan: () => ({ hits: [] }), ciWatch: () => false, io: { stops: open, external: () => 0, surface: () => null, ...io } });
+
+  it('all clear: fetch, then exactly git push origin main', () => {
+    const g = fakeGit();
+    const r = run({ git: g.git });
+    expect(r.last).toMatchObject({ status: 'ok', sha: HEAD });
+    expect(g.ran('fetch')).toBe(true);
+    expect(g.calls.filter((c) => c[0] === 'push')).toEqual([['push', 'origin', 'main']]);
+  });
+
+  it('acceptance 2: a git surface stop before the fetch runs no fetch and no push', () => {
+    const g = fakeGit();
+    const folder = folderOf();
+    const r = runAutoPush({
+      root: '/repo', folder, cfg: CFG, scan: () => ({ hits: [] }), ciWatch: () => false,
+      io: { git: g.git, stops: open, external: () => 0, surface: () => ({ reason: 'hook added: pre-push' }) },
+    });
+    expect(g.ran('fetch')).toBe(false);
+    expect(g.ran('push')).toBe(false);
+    expect(r.last).toMatchObject({ status: 'blocked', reason: 'git-surface' });
+    expect(readStatus(folder)?.error).toMatch(/hook added: pre-push/);
+  });
+
+  it('acceptance 2: a surface that changes during the fetch and the scan stops right before the push', () => {
+    const g = fakeGit();
+    let checks = 0;
+    const r = run({ git: g.git, surface: () => (++checks > 1 ? { reason: 'config key added: core.sshCommand' } : null) });
+    expect(checks).toBe(2);
+    expect(g.ran('fetch')).toBe(true);
+    expect(g.ran('push')).toBe(false);
+    expect(r.last).toMatchObject({ status: 'blocked', reason: 'git-surface' });
+  });
+
+  it('a surface check that throws stops too (fail closed)', () => {
+    const g = fakeGit();
+    const r = run({ git: g.git, surface: () => { throw new Error('git config unreadable'); } });
+    expect(g.ran('fetch')).toBe(false);
+    expect(g.ran('push')).toBe(false);
+    expect(r.last.error).toMatch(/surface check failed \(git config unreadable\)/);
+    expect(surfaceStop({ folder: '/x', root: '/y', check: () => null })).toBeNull();
+  });
+
+  it('acceptance 1: a commit the queue did not merge is never pushed: held with the one line, never a throw', () => {
+    const g = fakeGit();
+    const seen: unknown[] = [];
+    const folder = folderOf();
+    const r = runAutoPush({
+      root: '/repo', folder, cfg: CFG, scan: () => ({ hits: [] }), ciWatch: () => false,
+      io: { git: g.git, stops: open, surface: () => null, external: (x: unknown) => { seen.push(x); return 2; } },
+    });
+    expect(seen).toEqual([{ root: '/repo', from: REMOTE, to: HEAD }]);
+    expect(g.ran('push')).toBe(false);
+    expect(r).toMatchObject({ action: 'done', last: { status: 'blocked', reason: 'external-commits' } });
+    expect(AP.statusLine(readStatus(folder))).toBe('Push: held: 2 commits not from the queue: push by hand');
+  });
+
+  it('acceptance 1: commits that could not be read, or a reader that throws, hold the push', () => {
+    for (const external of [() => null, () => { throw new Error('bad range'); }]) {
+      const g = fakeGit();
+      const r = run({ git: g.git, external });
+      expect(g.ran('push')).toBe(false);
+      expect(r.last).toMatchObject({ status: 'blocked', reason: 'external-unknown' });
+    }
+  });
+
+  it('acceptance 1: a base that moved after the checks is read again, never pushed unchecked', () => {
+    const NEW = 'c'.repeat(40);
+    // Reads: round start, the check before the push (moved), the second start, its check (same), the coalesce reads.
+    const g = fakeGit({ heads: (n) => (n === 1 ? HEAD : NEW) });
+    const ext: unknown[] = [];
+    const r = run({ git: g.git, external: (x: { to: string }) => { ext.push(x.to); return 0; } });
+    expect(ext).toEqual([HEAD, NEW]);
+    expect(r.last).toMatchObject({ status: 'ok', sha: NEW });
+    expect(g.calls.filter((c) => c[0] === 'push')).toHaveLength(1);
+    // A base that never holds still: no push at all.
+    let n = 0;
+    const busy = fakeGit({ heads: () => `${(++n % 10)}`.repeat(40) });
+    const b = run({ git: busy.git });
+    expect(busy.ran('push')).toBe(false);
+    expect(b.last).toMatchObject({ status: 'failed', reason: 'base-moved' });
+  });
+
+  it('review 18.12 M1: push-async.json is written only under the store lock (a held .storeLock leaves it unwritten)', () => {
+    const QL = require('../../../../plugin/scripts/orchestrator/lib/queueLock.js');
+    const folder = folderOf();
+    const lockDir = path.join(folder, '.storeLock');
+    const held = QL.acquire(lockDir, { waitMs: 0, meta: { command: 'test' } });
+    expect(held.ok).toBe(true);
+    const was = process.env.QUEUE_LOCK_WAIT_MS;
+    process.env.QUEUE_LOCK_WAIT_MS = '0';
+    try {
+      const g = fakeGit();
+      runAutoPush({ root: '/repo', folder, cfg: CFG, scan: () => ({ hits: [] }), ciWatch: () => false, io: { git: g.git, stops: open, external: () => 0, surface: () => null } });
+      // A write without the lock would have left a state; under the lock it waits (0 ms here) and writes nothing.
+      expect(fs.existsSync(path.join(folder, AP.STATUS_FILE))).toBe(false);
+    } finally {
+      if (was === undefined) delete process.env.QUEUE_LOCK_WAIT_MS;
+      else process.env.QUEUE_LOCK_WAIT_MS = was;
+      QL.release(lockDir, held.me);
+    }
+    // The lock free again: the same run writes its state.
+    runAutoPush({ root: '/repo', folder, cfg: CFG, scan: () => ({ hits: [] }), ciWatch: () => false, io: { git: fakeGit().git, stops: open, external: () => 0, surface: () => null } });
+    expect(readStatus(folder)).toMatchObject({ status: 'ok', sha: HEAD });
+  });
+
+  it('the pulse never retries a held or surface block on its own, even when localStops reads clear (lifted)', () => {
+    for (const reason of ['external-commits', 'external-unknown', 'git-surface']) {
+      const d = pulseAutoPush({ mode: 'per-merge', state: { status: 'blocked', reason, sha: 'a', error: 'x' }, lifted: true });
+      expect(d.retry, reason).toBe(false);
+      expect(d.line, reason).toBeTruthy();
+    }
   });
 });
 

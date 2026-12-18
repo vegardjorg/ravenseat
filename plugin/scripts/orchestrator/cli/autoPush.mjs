@@ -10,7 +10,9 @@
 //                    push-async.json for the running push; else one detached, hidden worker. Never throws.
 //   runAutoPush      the worker: take .pushLock, read the real inputs (fetch, behind/ahead, secret scan of
 //                    <remote>/<base>..<base>, base health, merge holds, and push-check's own verdict through
-//                    localStops: JAM-2 CI red, the full gate, the pre-push run), run exactly `git push <remote> <base>` (60 s cap),
+//                    localStops: JAM-2 CI red, the full gate, the pre-push run), the git surface check before the fetch
+//                    and again before the push, only commits the queue merged (any other one holds the push for a push
+//                    by hand; AUTOPUSH-SAFE-1), run exactly `git push <remote> <base>` (60 s cap),
 //                    write push-async.json, one more round while the base moved (at most MAX_ROUNDS), release the lock,
 //                    and with push.ciWatch github start the existing CI watch.
 //   pulseAutoPush    the pulse's decision (pure): retry a failed push once its backoff is due, a 'pushing' left by a
@@ -60,10 +62,15 @@ export function readStatus(folder) {
   }
 }
 
-/** Merges `patch` into the state and writes it atomically; false when it could not be written. */
+/**
+ * Merges `patch` into the state and writes it atomically, the read and the write under the store lock (lib/store
+ * update): a trigger that leaves a pending tip while the worker records its round never loses either field (review
+ * 18.12 M1). False when it could not be written.
+ */
 function writeStatus(folder, patch) {
   try {
-    FB.writeJson(statusFile(folder), { ...(readStatus(folder) ?? {}), ...patch });
+    const obj = (v) => (v && typeof v === 'object' && !Array.isArray(v) ? v : {});
+    require('../lib/store/index.js').openStore({ folder }).update('push-async', (prev) => ({ ...obj(prev), ...patch }));
     return true;
   } catch {
     return false; // error-ignored: display only; every push decision is read again
@@ -94,18 +101,18 @@ function gitIn(root, args, timeout = LOCAL_TIMEOUT_MS) {
   };
 }
 
-const shaOf = (root, ref) => {
-  const r = gitIn(root, ['rev-parse', '-q', '--verify', `${ref}^{commit}`]);
+const shaOf = (root, ref, git = gitIn) => {
+  const r = git(root, ['rev-parse', '-q', '--verify', `${ref}^{commit}`]);
   return r.ok && /^[0-9a-f]{40,64}$/.test(r.out) ? r.out : null;
 };
-const countOf = (root, range) => {
-  const r = gitIn(root, ['rev-list', '--count', range]);
+const countOf = (root, range, git = gitIn) => {
+  const r = git(root, ['rev-list', '--count', range]);
   return r.ok && /^\d+$/.test(r.out) ? Number(r.out) : null;
 };
 
 /** True only for the main checkout: its git dir is the common one (a linked worktree, a track's, has its own). */
-export function isMainTree(root) {
-  const r = gitIn(root, ['rev-parse', '--git-dir', '--git-common-dir']);
+export function isMainTree(root, git = gitIn) {
+  const r = git(root, ['rev-parse', '--git-dir', '--git-common-dir']);
   if (!r.ok) return false;
   const [dir, common] = r.out.split(/\r?\n/).map((p) => path.resolve(root, p.trim()));
   return !!dir && !!common && path.relative(dir, common) === '';
@@ -191,11 +198,12 @@ export function pushCheckBlocks({ cfg, folder, sha, proof = null, prepush: given
  * @returns {{ pre: object, stop: { push: false, reason: string, text: string }|null }}
  */
 export function localStops({ cfg, folder, head, root }) {
-  const fs = require('node:fs');
   const PB = require('../lib/pushBatch.js');
   let mergeHold = true; // an unreadable queue fails closed
   try {
-    const q = JSON.parse(fs.readFileSync(path.join(folder, 'queue.json'), 'utf8'));
+    // The shared reader: a leading BOM (an editor's save) is no parse error (review 18.12 M3); a missing queue holds.
+    const q = FB.readJson(path.join(folder, 'queue.json'), { onCorrupt: 'fail', fallback: null });
+    if (!q || typeof q !== 'object') throw new Error('no queue');
     const holds = PB.openMergeHolds(q);
     const paused = require('../lib/queueLogic.js').mergeHoldOf?.(q);
     mergeHold = paused ? [...holds, 'merge_hold'] : holds;
@@ -207,7 +215,7 @@ export function localStops({ cfg, folder, head, root }) {
   // A red base recorded at any tip counts (fail closed); else the verdict for exactly this tip.
   const baseHealth = health?.current?.status === 'red' ? 'red' : BH.verdict(health, head);
   const pre = { mode: AP.MODE, mergeHold, baseHealth };
-  const early = AP.shouldAutoPush({ ...pre, secretHits: 0, behind: 0, ahead: 1 });
+  const early = AP.shouldAutoPush({ ...pre, secretHits: 0, behind: 0, ahead: 1, external: 0 });
   if (!early.push) return { pre, stop: early };
   // No gh here: the background push never asks GitHub (a CI proof counts once push-check has read it).
   const proof = require('../lib/gateEvidence.js').pushProof({ folder, sha: head, cfg, git: gitReader(root) });
@@ -233,17 +241,70 @@ export function statusLineOf(state) {
   return AP.statusLine(state);
 }
 
+/**
+ * The git surface check (lib/gitSurfaceBaseline.js stopDetail, as push-check, receive, merge, sync and undo run it): a
+ * planted hook or config key runs code at the next fetch or push, so a difference from the accepted baseline stops
+ * before either (review 18.12 H4). A first use records the baseline (ensure) and has nothing to compare. Returns the
+ * stop detail or null.
+ */
+function surfaceDetail(folder, root) {
+  const GB = require('../lib/gitSurfaceBaseline.js');
+  if (GB.ensure(folder, root)) return null;
+  return GB.stopDetail(folder, root, { ravenseat: 'ravenseat' });
+}
+
+/** The surface check as a stop ({ push: false, reason: 'git-surface', text }) or null; a check that throws stops (fail closed). */
+export function surfaceStop({ folder, root, check = surfaceDetail }) {
+  let detail;
+  try {
+    detail = check(folder, root);
+  } catch (e) {
+    detail = { reason: `the git surface check failed (${String(e?.message ?? e).slice(0, 200)})` };
+  }
+  if (!detail) return null;
+  const why = typeof detail.reason === 'string' && detail.reason ? `: ${detail.reason}` : '';
+  return { push: false, reason: 'git-surface', text: `${AP.TEXTS['git-surface']}${why}` };
+}
+
+/**
+ * How many commits in <tracking>..<head> the queue did not merge (lib/queueGit.js classify, the reading push-check
+ * uses: a queue merge and an orchestrator commit are the queue's, everything else, also a merge that brings one in,
+ * is external). null when git could not read the range (the caller holds the push).
+ */
+export function externalAhead({ root, from, to, git = null }) {
+  const QG = require('../lib/queueGit.js');
+  const run = git ?? QG.makeGit(root);
+  const raw = QG.readFirstParents(run, { from, to });
+  if (raw == null) return null;
+  return QG.classify(run, raw, { from }).filter((c) => c.source === 'external').length;
+}
+
+/** The I/O of a push round; tests hand in their own (no git, no network). */
+const IO = Object.freeze({ git: gitIn, surface: surfaceDetail, external: externalAhead, stops: localStops });
+const ioOf = (io) => ({ ...IO, ...(io ?? {}) });
+
 /** The facts shouldAutoPush reads, from git, the data folder and the scan. */
-function readInputs({ root, folder, cfg, base, remote, head, scan }) {
-  const { pre, stop } = localStops({ cfg, folder, head, root });
+function readInputs({ root, folder, cfg, base, remote, head, scan, io }) {
+  const { pre, stop } = io.stops({ cfg, folder, head, root });
   if (stop) return { ...pre, early: stop };
-  const fetch = gitIn(root, ['fetch', '--quiet', '--no-tags', remote, base], PUSH_TIMEOUT_MS);
+  const surface = surfaceStop({ folder, root, check: io.surface });
+  if (surface) return { ...pre, early: surface };
+  const fetch = io.git(root, ['fetch', '--quiet', '--no-tags', remote, base], PUSH_TIMEOUT_MS);
   if (!fetch.ok) return { ...pre, fetchError: cleanError(fetch.timedOut ? `git fetch took over ${PUSH_TIMEOUT_MS / 1000} s` : fetch.err) };
   const tracking = `refs/remotes/${remote}/${base}`;
-  const remoteSha = shaOf(root, tracking);
+  const remoteSha = shaOf(root, tracking, io.git);
   // No remote branch yet: unknown (the first push is the owner's).
-  const behind = remoteSha ? countOf(root, `${head}..${tracking}`) : null;
-  const ahead = remoteSha ? countOf(root, `${tracking}..${head}`) : null;
+  const behind = remoteSha ? countOf(root, `${head}..${tracking}`, io.git) : null;
+  const ahead = remoteSha ? countOf(root, `${tracking}..${head}`, io.git) : null;
+  // Only the queue's own commits go out (H5): one the queue did not merge holds the push for a push by hand.
+  let external = null;
+  if (remoteSha && ahead > 0) {
+    try {
+      external = io.external({ root, from: remoteSha, to: head });
+    } catch {
+      external = null; // error-ignored: an unread range holds the push (external-unknown)
+    }
+  }
   let secretHits = 0;
   if (cfg.secretScan?.enabled !== false && remoteSha) {
     let r;
@@ -255,7 +316,7 @@ function readInputs({ root, folder, cfg, base, remote, head, scan }) {
     }
     secretHits = r?.incomplete ? null : (r?.hits ?? null);
   }
-  return { ...pre, behind, ahead, secretHits, remoteSha };
+  return { ...pre, behind, ahead, external, secretHits, remoteSha };
 }
 
 const defaultScan = (o) => require('../lib/secretScan.js').scanPush(o);
@@ -264,8 +325,8 @@ const defaultScan = (o) => require('../lib/secretScan.js').scanPush(o);
  * One push round under the lock: read, decide, push, record. Returns the state written.
  * @returns {{ status: 'ok'|'failed'|'blocked', sha: string|null, reason?: string }}
  */
-function pushRound({ root, folder, cfg, base, remote, scan, now }) {
-  const head = shaOf(root, `refs/heads/${base}`);
+function pushRound({ root, folder, cfg, base, remote, scan, now, io, tries = 1 }) {
+  const head = shaOf(root, `refs/heads/${base}`, io.git);
   const prev = readStatus(folder) ?? {};
   const at = new Date(now()).toISOString();
   if (!head) {
@@ -274,8 +335,8 @@ function pushRound({ root, folder, cfg, base, remote, scan, now }) {
     return s;
   }
   writeStatus(folder, { status: 'pushing', sha: head, at });
-  const x = readInputs({ root, folder, cfg, base, remote, head, scan });
-  const remoteSha = () => shaOf(root, `refs/remotes/${remote}/${base}`);
+  const x = readInputs({ root, folder, cfg, base, remote, head, scan, io });
+  const remoteSha = () => shaOf(root, `refs/remotes/${remote}/${base}`, io.git);
   if (x.fetchError || x.scanError) {
     const s = { status: 'failed', sha: head, at, reason: x.fetchError ? 'fetch' : 'scan', error: x.fetchError ?? x.scanError, attempts: (prev.attempts ?? 0) + 1, remote_sha: remoteSha() };
     writeStatus(folder, s);
@@ -297,7 +358,22 @@ function pushRound({ root, folder, cfg, base, remote, scan, now }) {
     writeStatus(folder, s);
     return s;
   }
-  const r = gitIn(root, argv, PUSH_TIMEOUT_MS);
+  // The surface again right before the push (the fetch and the scan took time), and the base must still be the tip
+  // that was checked: `git push <remote> <base>` sends the branch as it is now, so a commit that landed since would
+  // go out unchecked. A moved base reads everything again (at most MAX_ROUNDS times).
+  const late = surfaceStop({ folder, root, check: io.surface });
+  if (late) {
+    const s = { status: 'blocked', sha: head, at, reason: late.reason, error: late.text, remote_sha: remoteSha() };
+    writeStatus(folder, s);
+    return s;
+  }
+  if (shaOf(root, `refs/heads/${base}`, io.git) !== head) {
+    if (tries < AP.MAX_ROUNDS) return pushRound({ root, folder, cfg, base, remote, scan, now, io, tries: tries + 1 });
+    const s = { status: 'failed', sha: head, at, reason: 'base-moved', error: `${base} kept moving during the checks; nothing was pushed`, attempts: (prev.attempts ?? 0) + 1, remote_sha: remoteSha() };
+    writeStatus(folder, s);
+    return s;
+  }
+  const r = io.git(root, argv, PUSH_TIMEOUT_MS);
   if (!r.ok) {
     const s = {
       status: 'failed', sha: head, at, reason: 'push',
@@ -316,14 +392,16 @@ function pushRound({ root, folder, cfg, base, remote, scan, now }) {
  * The worker. Takes the push lock (busy: the tip is left pending and the running push takes it along), runs rounds
  * while the base moved during a push (lib/autoPush.js coalescePlan, at most MAX_ROUNDS), releases the lock, then starts
  * the CI watch for the last pushed tip when push.ciWatch is github. Never throws.
- * @param {{ root: string, folder: string, cfg: object, scan?: Function, now?: Function, ciWatch?: Function }} x
+ * `io` replaces parts of IO (git, surface, external, stops) in the unit tests; the worker uses the real ones.
+ * @param {{ root: string, folder: string, cfg: object, scan?: Function, now?: Function, ciWatch?: Function, io?: object }} x
  * @returns {{ action: string, rounds: number, last: object|null }}
  */
-export function runAutoPush({ root, folder, cfg, scan = defaultScan, now = Date.now, ciWatch = startCiWatch }) {
+export function runAutoPush({ root, folder, cfg, scan = defaultScan, now = Date.now, ciWatch = startCiWatch, io: given = null }) {
   if (modeOf(cfg) !== AP.MODE) return { action: 'not-per-merge', rounds: 0, last: null };
+  const io = ioOf(given);
   const base = cfg.baseBranch;
   const remote = cfg.remote || 'origin';
-  if (!isMainTree(root)) {
+  if (!isMainTree(root, io.git)) {
     const last = { status: 'blocked', sha: null, at: new Date(now()).toISOString(), reason: 'not-main-tree', error: 'the background push runs only in the main checkout' };
     writeStatus(folder, last);
     return { action: 'refused', rounds: 0, last };
@@ -335,14 +413,14 @@ export function runAutoPush({ root, folder, cfg, scan = defaultScan, now = Date.
   for (;;) {
     const got = QL.acquire(lockDir(folder), { waitMs: 0, meta: { command: 'auto-push' } });
     if (!got.ok) {
-      const plan = AP.coalescePlan({ lockBusy: true, pendingTip: shaOf(root, `refs/heads/${base}`) });
+      const plan = AP.coalescePlan({ lockBusy: true, pendingTip: shaOf(root, `refs/heads/${base}`, io.git) });
       writeStatus(folder, { pending_tip: plan.tip, pending_at: new Date(now()).toISOString() });
       return { action: plan.action, rounds, last };
     }
     try {
       for (;;) {
         try {
-          last = pushRound({ root, folder, cfg, base, remote, scan, now });
+          last = pushRound({ root, folder, cfg, base, remote, scan, now, io });
         } catch (e) {
           // Never a 'pushing' left behind: an unexpected error is a failed round the pulse retries after its backoff.
           const prev = readStatus(folder) ?? {};
@@ -351,7 +429,7 @@ export function runAutoPush({ root, folder, cfg, scan = defaultScan, now = Date.
         }
         rounds += 1;
         if (last.status !== 'ok') break;
-        const plan = AP.coalescePlan({ pendingTip: shaOf(root, `refs/heads/${base}`), pushedSha: last.sha, rounds });
+        const plan = AP.coalescePlan({ pendingTip: shaOf(root, `refs/heads/${base}`, io.git), pushedSha: last.sha, rounds });
         if (plan.action === 'run-again') continue;
         if (plan.action === 'stop') writeStatus(folder, { pending_tip: plan.tip, pending_at: new Date(now()).toISOString() });
         break;
@@ -359,7 +437,7 @@ export function runAutoPush({ root, folder, cfg, scan = defaultScan, now = Date.
     } finally {
       QL.release(lockDir(folder), got.me);
     }
-    const moved = last?.status === 'ok' && shaOf(root, `refs/heads/${base}`) !== last.sha;
+    const moved = last?.status === 'ok' && shaOf(root, `refs/heads/${base}`, io.git) !== last.sha;
     if (!moved || rounds >= AP.MAX_ROUNDS) break;
   }
   if (last?.status === 'ok' && last.reason !== 'nothing-to-push') {

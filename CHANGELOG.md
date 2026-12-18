@@ -100,6 +100,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - One owner chat line answers each question it was the answer to once, through resolve or decide alike, never a question asked after it; decide's list words (all, 1-5) now count for file grant questions, with no new dialog.
 - Cancelling a task or running tidy keeps a branch outside the queue prefix, a protected branch or a branch another open task uses, with one line saying so; edit hints now check owned paths against the base branch.
 - A deleted, cut or changed record of used owner lines or used "push" words no longer lets an old one pass again; owner lines said after the loss keep working at once.
+- Push mode per-merge sends only commits the queue merged (any other commit holds the push with one line: push by hand), and checks the git hooks and config before it fetches or pushes.
 
 ## 0.32.0 (2026-12-17)
 
