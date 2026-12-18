@@ -315,13 +315,15 @@ export function cmdSync() {
   refuseUnsafe({ dryRun });
   // SYNC-BATCH-LOCK-1: a batch gates without the merge lock, so a sync that changes the base waits for it, before the
   // lock and once more under it (a batch that started in between: the lock goes back and the wait starts again).
-  if (!dryRun) waitForBatch();
-  let release = takeLock();
-  while (!dryRun && mergeFamilyBusy({ batchOnly: true })) {
-    release();
-    waitForBatch();
-    release = takeLock();
-  }
+  // M13 (review 18.12): then the checkout is checked again under the lock (HEAD on the base, no git operation in
+  // progress, the git surface): the wait may have been long, and the fast-forward moves whatever HEAD is.
+  const release = BM.lockOutsideBatch({
+    dryRun,
+    waitForBatch,
+    takeLock,
+    batchBusy: () => mergeFamilyBusy({ batchOnly: true }),
+    recheck: () => refuseUnsafe({ dryRun }),
+  });
   const remoteRef = `${REMOTE}/${BASE}`;
   const fetchedBefore = tipOf(`refs/remotes/${remoteRef}`);
   fetchRemote(remoteRef);

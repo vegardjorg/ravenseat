@@ -95,6 +95,17 @@ describe('object gate rows and path-skipped rows', () => {
     // A row the entry did not skip (and did not run) is never covered, whatever changed.
     expect(GE.verdict([e()], { sha: A, commands: ['npm test', WEB], changed: ['README.md'] } as never)).toBe('missing');
   });
+  // H6 (review 18.12): covers() read path_skipped on every kind. entry() writes it only for quick, but a stored full or
+  // delta entry that carries it must never count a row it did not run. Red first: before the fix these were green.
+  it('H6: path_skipped counts only on a quick entry, never on a full or delta one', () => {
+    const changed = ['README.md'];
+    for (const kind of ['full', 'delta']) {
+      const forged = { ...e({ kind: 'full', gates: ['npm test'] }), kind, path_skipped: [WEB.cmd] };
+      expect(GE.verdict([forged], { sha: A, kinds: [kind], commands: ['npm test', WEB], changed } as never)).toBe('missing');
+    }
+    const quick = { ...e({ gates: ['npm test'] }), path_skipped: [WEB.cmd] };
+    expect(GE.verdict([quick], { sha: A, commands: ['npm test', WEB], changed } as never)).toBe('green');
+  });
 });
 
 describe('the store', () => {

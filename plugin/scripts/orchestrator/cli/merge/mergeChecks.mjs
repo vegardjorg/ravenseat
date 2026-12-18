@@ -28,7 +28,7 @@ import { BASE_SETUP, fileAwayStop, gateRowsNow, guardBeforeMerge, HEALTH_FILE } 
 import { registerQuietly, registerReviewerDanger, registerReviewItems, reviewReports } from '../reviewItem.mjs';
 import { doneCommandRed, GE_MODE, receiveGates, runDoneCommand, stopOnDrift, stopOnOwnerRows, trackGates } from './evidence.mjs';
 import { catalogRulesFor, secretWhere, waitGaveUp } from './receiveChecks.mjs';
-import { containsCommit, gitPathOf, mergeCommitFor, ML, takeMergeLock } from './lock.mjs';
+import { containsCommit, gitPathOf, ML, takeMergeLock } from './lock.mjs';
 import { tidyAfterMerge } from './afterMerge.mjs';
 import { dryPlanLines, unknownFlagLine, unknownFlags } from './mergeFlags.mjs';
 
@@ -642,14 +642,12 @@ export async function mergeChecks() {
   const scratch = scratchpadFor(o.scratchpad ?? null);
   if (!scratch && !withoutFill)
     die('merge needs --scratchpad <folder> (or QUEUE_SCRATCHPAD) for fill, or --without-fill.');
-  // The merge commit when resuming: the one recorded (still in base and holding the tip), otherwise the one found.
+  // The merge commit when resuming: the one the fast-forward retry just landed, else the one recorded (still in base and
+  // holding the tip), otherwise the one found (H5, review 18.12: a squash commit, never the unmerged tip).
   const recorded = state0?.merge_commit ?? o.merge_commit ?? null;
   let resumeCommit = null;
   if (resume)
-    resumeCommit =
-      recorded && containsCommit(recorded, `refs/heads/${BASE}`) && containsCommit(trackTip, recorded)
-        ? recorded
-        : mergeCommitFor(trackTip, BASE);
+    resumeCommit = require('./lib/batchMerge.js').resumeMergeCommit({ read: git, landed: resumedGate?.sha ?? null, recorded, tip: trackTip, base: BASE });
   // The first parent of the merge commit: the base as it was before the merge (for the plan's diff when resuming).
   const beforeMerge = resumeCommit ? (git(['rev-parse', '-q', '--verify', `${resumeCommit}^1`]) ?? null) : null;
   // What receive found (lib/gateEvidence.js mergeStop): a red quick gate is a fix round, never a merge. The merge's own

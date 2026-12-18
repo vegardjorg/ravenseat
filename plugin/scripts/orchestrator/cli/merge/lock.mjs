@@ -39,14 +39,11 @@ export const gitPathOf = (name) => gitPaths(MARKERS.includes(name) ? MARKERS : [
 
 /**
  * The merge commit that brought `tip` into `base`: the first commit on base's first-parent line that descends from
- * the tip (a merge done by ravenseat merge, by hand or a fast-forward). null when the tip is not in base.
+ * the tip (a merge done by ravenseat merge, by hand or a fast-forward), or the squash commit that holds it (H5, review
+ * 18.12: lib/batchMerge.js mergeCommitOf). null when the tip is not in base.
  */
 export function mergeCommitFor(tip, base) {
-  if (!containsCommit(tip, `refs/heads/${base}`)) return null;
-  const list = git(['rev-list', '--first-parent', '--ancestry-path', '--reverse', `${tip}..refs/heads/${base}`]);
-  const first = (list ?? '').split(/\r?\n/).filter(Boolean)[0];
-  // Nothing on the line after the tip: base IS the tip (a fast-forward, or the branch was reset onto base).
-  return first ?? tip;
+  return require('./lib/batchMerge.js').mergeCommitOf(git, tip, base);
 }
 
 /**

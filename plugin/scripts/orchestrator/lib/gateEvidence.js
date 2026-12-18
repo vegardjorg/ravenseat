@@ -1516,7 +1516,8 @@ function coverageLine(e) {
  */
 function covers(e, commands, { changed = null } = {}) {
   const ran = new Set(commandList(e?.gates));
-  const skipped = new Set(commandList(e?.path_skipped));
+  // H6 (review 18.12): only a --quick run skips rows for their paths; a full or delta entry's path_skipped is never read.
+  const skipped = new Set(e?.kind === 'quick' ? commandList(e?.path_skipped) : []);
   const files = Array.isArray(changed) ? changed.filter((f) => typeof f === 'string') : null;
   const untouched = (paths) => {
     if (!files || !files.length || files.length !== changed.length) return false;

@@ -2179,6 +2179,33 @@ describe('GITFLOW-2: squash merges and conventional subjects (temp repos)', { co
     expect(PB.taskIdFromCommit({ subject: 'x', body: p.g(['log', '-1', '--format=%B', 'develop']), parents: parentsOf(p, 'develop') })).toBe('EX2');
   });
 
+  // H5 (review 18.12): a resumed squash merge resolved its merge commit to the unmerged track tip (git's ancestry path
+  // is empty for a squash, so mergeCommitFor fell back to the tip): the plan diff, merge_commit and the base-health sha
+  // were all the tip's. Red first: before the fix mergeCommitFor gave the tip and the landed commit was not preferred.
+  it('H5: the resume finds the squash commit, never the unmerged tip, and prefers the commit the retry landed', async () => {
+    const SQUASH = { merge: { strategy: 'squash' } };
+    const p = project(SQUASH);
+    const tip = p.track('EX5', { 'a.txt': 'A\n' });
+    const r = await mergeTrack(p, 'EX5');
+    expect(r.code, r.out).toBe(0);
+    const squash = p.g(['rev-parse', 'develop']);
+    expect(squash).not.toBe(tip);
+    // A later commit on the base, so the squash commit is no longer its tip.
+    p.g(['commit', '--allow-empty', '-q', '-m', 'later work']);
+    const later = p.g(['rev-parse', 'develop']);
+    expect(later).not.toBe(squash);
+    expect(BM.mergeCommitOf(read(p), tip, 'develop', SQUASH)).toBe(squash);
+    // Under the default strategy the trailer proves nothing: the tip is not in the base.
+    expect(BM.mergeCommitOf(read(p), tip, 'develop', {})).toBe(null);
+    // A normal ancestor still gives base's first-parent commit after it (here: later work after the squash).
+    expect(BM.mergeCommitOf(read(p), squash, 'develop', SQUASH)).toBe(later);
+    const resume = (o: Record<string, unknown>) => BM.resumeMergeCommit({ read: read(p), tip, base: 'develop', cfg: SQUASH, ...o });
+    expect(resume({})).toBe(squash);
+    expect(resume({ recorded: tip })).toBe(squash);
+    expect(resume({ recorded: squash })).toBe(squash);
+    expect(resume({ landed: later, recorded: squash })).toBe(later);
+  });
+
   it('A2: conventional with the merge strategy: a fix subject from the Fixed fragment, the hook accepts the merge commit', async () => {
     const p = project({ git: { commitStyle: 'conventional' } });
     const tip = p.track('EX3', { 'a.txt': 'A\n', 'changelog.d/EX3.md': 'Fixed: The lock holds.\n' });
@@ -2322,14 +2349,103 @@ describe('H2: mergeOfTip accepts a merge commit or a squash commit of exactly th
     expect(BM.mergeOfTip(fakeGit(TIP, null), SHA, TIP)).toBe(true);
     expect(BM.mergeOfTip(fakeGit(OTHER, squashLog(TIP)), SHA, TIP)).toBe(false);
   });
+  const SQUASH = { merge: { strategy: 'squash' } };
   it('a squash commit counts with one parent and Queue-Tip = the tip', () => {
-    expect(BM.mergeOfTip(fakeGit(null, squashLog(TIP)), SHA, TIP)).toBe(true);
-    expect(BM.mergeOfTip(fakeGit(null, squashLog(OTHER)), SHA, TIP)).toBe(false);
-    expect(BM.mergeOfTip(fakeGit(null, `${SHA}\0${BASE}\0plain commit\n`), SHA, TIP)).toBe(false);
+    expect(BM.mergeOfTip(fakeGit(null, squashLog(TIP)), SHA, TIP, SQUASH)).toBe(true);
+    expect(BM.mergeOfTip(fakeGit(null, squashLog(OTHER)), SHA, TIP, SQUASH)).toBe(false);
+    expect(BM.mergeOfTip(fakeGit(null, `${SHA}\0${BASE}\0plain commit\n`), SHA, TIP, SQUASH)).toBe(false);
+  });
+  // M12 (review 18.12): under merge.strategy merge a one-parent commit with a Queue-Tip trailer let main fast-forward to
+  // a commit done's ancestry check then refused. Red first: before the fix these were true.
+  it('M12: the squash form needs merge.strategy squash (the default and a typo do not trust the trailer)', () => {
+    expect(BM.mergeOfTip(fakeGit(null, squashLog(TIP)), SHA, TIP, {})).toBe(false);
+    expect(BM.mergeOfTip(fakeGit(null, squashLog(TIP)), SHA, TIP, { merge: { strategy: 'merge' } })).toBe(false);
+    expect(BM.mergeOfTip(fakeGit(null, squashLog(TIP)), SHA, TIP, { merge: { strategy: 'Squash' } })).toBe(false);
+    // A real merge commit is unchanged by the strategy.
+    expect(BM.mergeOfTip(fakeGit(TIP, null), SHA, TIP, {})).toBe(true);
   });
   it('fails closed on no commit, no tip or nothing readable', () => {
+    expect(BM.mergeOfTip(fakeGit(null, null), SHA, TIP, SQUASH)).toBe(false);
     expect(BM.mergeOfTip(fakeGit(null, null), SHA, TIP)).toBe(false);
     expect(BM.mergeOfTip(fakeGit(TIP, null), null, TIP)).toBe(false);
     expect(BM.mergeOfTip(fakeGit(TIP, null), SHA, null)).toBe(false);
+  });
+});
+
+// M13 (review 18.12): a manual sync checked HEAD, a git operation in progress and the git surface only BEFORE it waited
+// for a batch and took the merge lock, so a branch switch during the wait got the fast-forward. Red first: before the
+// fix there was no check under the lock (no lockOutsideBatch, and cmdSync did not call one).
+describe('M13: sync checks the checkout again under the merge lock, after the batch wait', () => {
+  const run = ({ dryRun = false, busy = [] as boolean[], refuse = false } = {}) => {
+    const calls: string[] = [];
+    let n = 0;
+    const r = (() => {
+      try {
+        return BM.lockOutsideBatch({
+          dryRun,
+          waitForBatch: () => calls.push('wait'),
+          takeLock: () => {
+            const k = ++n;
+            calls.push(`lock${k}`);
+            return () => calls.push(`release${k}`);
+          },
+          batchBusy: () => busy.shift() ?? false,
+          recheck: () => {
+            calls.push('recheck');
+            if (refuse) throw new Error('on another branch');
+          },
+        });
+      } catch (e) {
+        return e as Error;
+      }
+    })();
+    return { calls, r };
+  };
+  it('the recheck runs after the lock is taken, also after a batch that started in between', () => {
+    expect(run().calls).toEqual(['wait', 'lock1', 'recheck']);
+    expect(run({ busy: [true, false] }).calls).toEqual(['wait', 'lock1', 'release1', 'wait', 'lock2', 'recheck']);
+  });
+  it('a refusal under the lock stops before anything else; a dry run does not wait but still checks', () => {
+    const refused = run({ refuse: true });
+    expect(refused.r).toBeInstanceOf(Error);
+    expect(refused.calls.at(-1)).toBe('recheck');
+    expect(run({ dryRun: true, busy: [true] }).calls).toEqual(['lock1', 'recheck']);
+  });
+  it('cmdSync wires it with refuseUnsafe as the recheck', () => {
+    const src = fs.readFileSync(path.resolve(__dirname, '../../../../plugin/scripts/orchestrator/cli/sync.mjs'), 'utf8');
+    const body = src.slice(src.indexOf('export function cmdSync'));
+    expect(body).toMatch(/BM\.lockOutsideBatch\(\{[\s\S]*?recheck: \(\) => refuseUnsafe\(\{ dryRun \}\)/);
+    expect(body.indexOf('BM.lockOutsideBatch(')).toBeLessThan(body.indexOf('fetchRemote(remoteRef)'));
+  });
+});
+
+// H5 (review 18.12) fix round 1: the resume's merge commit comes from resumeMergeCommit in mergeChecks.mjs (with the
+// commit the fast-forward retry landed first) and mergeCommitFor in lock.mjs delegates to mergeCommitOf. Restoring the
+// old inline logic in either file must go red here.
+describe('H5: merge --resume is wired to resumeMergeCommit and mergeCommitOf', () => {
+  const ORCH = path.resolve(__dirname, '../../../../plugin/scripts/orchestrator/cli/merge');
+  const src = (f: string) => fs.readFileSync(path.join(ORCH, f), 'utf8').replace(/\r\n/g, '\n');
+  it('mergeChecks.mjs sets resumeCommit from resumeMergeCommit with the landed sha, the recorded commit, the tip and the base', () => {
+    const s = src('mergeChecks.mjs');
+    const at = s.indexOf('if (resume)\n    resumeCommit =');
+    expect(at).toBeGreaterThan(-1);
+    const stmt = s.slice(at, s.indexOf(';', at));
+    expect(stmt).toMatch(/\.resumeMergeCommit\(\{/);
+    expect(stmt).toMatch(/landed: resumedGate\?\.sha \?\? null/);
+    expect(stmt).toMatch(/recorded[,\s]/);
+    expect(stmt).toMatch(/tip: trackTip/);
+    expect(stmt).toMatch(/base: BASE/);
+    // The old fallback to mergeCommitFor (which gave the unmerged tip for a squash) is gone from the resume.
+    expect(stmt).not.toMatch(/mergeCommitFor/);
+    // The retry's landed commit is set before the resume commit is chosen.
+    expect(s.indexOf("resumedGate = { kind: 'green', sha: ff.sha }")).toBeGreaterThan(-1);
+    expect(s.indexOf("resumedGate = { kind: 'green', sha: ff.sha }")).toBeLessThan(at);
+  });
+  it('lock.mjs mergeCommitFor delegates to batchMerge mergeCommitOf (the squash lookup)', () => {
+    const s = src('lock.mjs');
+    const body = s.slice(s.indexOf('export function mergeCommitFor'));
+    const fn = body.slice(0, body.indexOf('\n}') + 2);
+    expect(fn).toMatch(/require\('\.\/lib\/batchMerge\.js'\)\.mergeCommitOf\(git, tip, base\)/);
+    expect(fn).not.toMatch(/return first \?\? tip/);
   });
 });

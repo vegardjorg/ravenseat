@@ -59,6 +59,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - After the owner-line spend record was lost or reset, new owner lines were refused as already used; they now pass once again, the record's lock waits long enough on Windows and never writes without it, and a call refused on one answer no longer uses up the others.
 - An owner answer in chat now also answers the queue question registered right after it when the answer, or the question it replies to, names that question or its task, so the owner is not asked twice.
 - The 200 MB session log advice after a compaction now shows to you; the review package lists project briefs; a brief link outside the briefs folder is never read; track restores keep `$` paths and stay under the context limit; cancel keeps a branch a detached worktree still holds.
+- A branch that only deletes a guard file now runs the guard tests in the precheck, a resumed squash merge records the squash commit, the merge retry trusts a squash commit only under the squash strategy, full gate runs no longer count skipped path rows, and sync checks the checkout again under the merge lock.
 
 ### Added
 - A read-only Safety options page on the board lists every guard setting, also the hidden ones, with what it guards, its value now, its default and the command that changes it; Settings links to it.
