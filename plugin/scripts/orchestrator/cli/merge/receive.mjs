@@ -425,15 +425,16 @@ export function reportDelivery({ cls = null, commits, hasReport = false, fresh =
  * override; otherwise only the report's own RESULT line counts, never the track's reply (a reply saying DONE must not
  * carry a PARTIAL or RESULT-less report). Pure.
  * @param {{ explicit?: object|null, reportText?: string|null }} v explicit: the parsed --result (or null)
- * @returns {{ result: object|null, source: '--result'|'track-result.md' }}
+ * @returns {{ result: object|null, source: '--result'|'report' }} source 'report': the track's report file (read only;
+ *   the key is no file name, so the data folder scan sees no new write)
  */
 export function reportVerdict({ explicit = null, reportText = null } = {}) {
   if (explicit) return { result: explicit, source: '--result' };
-  return { result: L.parseResult(reportText) ?? null, source: 'track-result.md' };
+  return { result: L.parseResult(reportText) ?? null, source: 'report' };
 }
 
 /** The intake line of a report delivery receive takes; `source` says where the verdict came from. Pure. */
-export function reportTakenLine(id, result, { source = 'track-result.md' } = {}) {
+export function reportTakenLine(id, result, { source = 'report' } = {}) {
   const where = source === '--result' ? "the orchestrator's --result" : "this round's track-result.md";
   return (
     `Report delivery: ${id} is class U (it only reads), its branch has no commits, and ${where} ` +

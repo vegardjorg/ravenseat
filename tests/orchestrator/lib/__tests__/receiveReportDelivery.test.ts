@@ -44,10 +44,10 @@ describe('reportVerdict: the report route reads the report, not the reply (CLW-2
     const { reportVerdict } = await receive();
     const partial = 'RESULT status=PARTIAL branch=queue/U1 commits=0 migr=- gates=- probe=- ownerQuestions=0 edge=-';
     expect(reportVerdict({ reportText: partial }).result?.status).toBe('PARTIAL');
-    expect(reportVerdict({ reportText: partial }).source).toBe('track-result.md');
+    expect(reportVerdict({ reportText: partial }).source).toBe('report');
     // No RESULT line in the report: no verdict, whatever the track said elsewhere.
-    expect(reportVerdict({ reportText: '# notes only' })).toEqual({ result: null, source: 'track-result.md' });
-    expect(reportVerdict({ reportText: null })).toEqual({ result: null, source: 'track-result.md' });
+    expect(reportVerdict({ reportText: '# notes only' })).toEqual({ result: null, source: 'report' });
+    expect(reportVerdict({ reportText: null })).toEqual({ result: null, source: 'report' });
     expect(reportVerdict({ explicit: DONE, reportText: partial })).toEqual({ result: DONE, source: '--result' });
   });
 });
