@@ -126,6 +126,18 @@ describe('the review package and the shipped briefs', () => {
     expect(B.packageText(task(), { root: tree({}) })).toBe('');
   });
 
+  // M1 (review 18.12): receive passes the queue, so a brief chosen by a project the task gets through its id prefix is
+  // listed in the package as it was in the mission.
+  it('packageText takes the projects register from the queue, as the mission does', () => {
+    const r = tree({ 'W-web.md': brief('title: web\napplies: {"project": ["web"]}') });
+    const queue = { tasks: [], projects: { web: { prefixes: ['WEB-'] } } };
+    const t = task({ id: 'WEB-1' });
+    expect(B.forTask(t, { root: r, register: queue.projects }).ids).toEqual(['W']);
+    expect(B.packageText(t, { root: r, queue })).toContain('- W: web (');
+    expect(B.packageText(t, { root: r })).toBe('');
+    expect(B.packageText(t, { root: r, queue, register: null })).toBe('');
+  });
+
   it('R and P in this repo parse, are always on, and fit the cap together', () => {
     const s = B.forTask(task(), { root: REPO });
     expect(s.ids.sort()).toEqual(['P', 'R']);
@@ -177,6 +189,62 @@ describe('stamp', () => {
     const root = tree({});
     const broken = { ...fs, readdirSync: () => ['R-x.md'], readFileSync: () => { throw new Error('locked'); } };
     expect(B.stamp(task(), { root, fsLike: broken })).toEqual([]);
+  });
+});
+
+// M2 (review 18.12): only regular files inside the briefs folder are read; a link out of it never leaks a line.
+describe('readBriefs stays in its folder', () => {
+  /** A symlink (a junction for a folder on Windows); false when the system does not allow one (no rights). */
+  function link(target: string, at: string, type: 'file' | 'junction' = 'file'): boolean {
+    try {
+      fs.symlinkSync(target, at, type);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  it('a symlink in the briefs folder never reads a file outside it', () => {
+    const r = tree({ 'R-ready.md': brief('title: ready\nalways: true') });
+    const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'briefs-outside-'));
+    temps.push(outside);
+    const secret = path.join(outside, 'S-secret.md');
+    fs.writeFileSync(secret, brief('title: secret\nalways: true', 'fake-secret-line'));
+    const dir = B.dirIn(r);
+    const made = link(secret, path.join(dir, 'S-secret.md'));
+    // A fake fs where the link exists whatever the system allows: lstat says link, realpath points outside.
+    const fake = {
+      ...fs,
+      readdirSync: () => ['R-ready.md', 'S-secret.md'],
+      lstatSync: (p: string) => (p.endsWith('S-secret.md') ? { isSymbolicLink: () => true, isFile: () => false, size: 10 } : fs.lstatSync(p)),
+      realpathSync: (p: string) => (p.endsWith('S-secret.md') ? secret : fs.realpathSync(p)),
+      readFileSync: (p: string, e: BufferEncoding) => fs.readFileSync(p.endsWith('S-secret.md') ? secret : p, e),
+    };
+    for (const fsLike of made ? [fs, fake] : [fake]) {
+      const got = B.readBriefs(dir, fsLike);
+      expect(got.map((b: { id: string }) => b.id)).toEqual(['R']);
+      expect(JSON.stringify(got)).not.toContain('fake-secret-line');
+    }
+  });
+
+  it('a file whose real path is outside, a folder by the brief name, or a file over 64 KB is left out', () => {
+    const r = tree({ 'R-ready.md': brief('title: ready\nalways: true'), 'B-big.md': brief('always: true', `1. ${'x'.repeat(70 * 1024)}`) });
+    const dir = B.dirIn(r);
+    fs.mkdirSync(path.join(dir, 'D-dir.md'));
+    const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'briefs-outside-'));
+    temps.push(outside);
+    fs.writeFileSync(path.join(outside, 'H-hard.md'), brief('always: true', 'fake-outside-line'));
+    // Not a link by lstat, but realpath resolves outside (a link higher up, or a junction): left out.
+    const fake = {
+      ...fs,
+      realpathSync: (p: string) => (p.endsWith('H-hard.md') ? path.join(outside, 'H-hard.md') : fs.realpathSync(p)),
+      readdirSync: () => ['B-big.md', 'D-dir.md', 'H-hard.md', 'R-ready.md'],
+      lstatSync: (p: string) => (p.endsWith('H-hard.md') ? fs.lstatSync(path.join(dir, 'R-ready.md')) : fs.lstatSync(p)),
+    };
+    const got = B.readBriefs(dir, fake);
+    expect(got.map((b: { id: string }) => b.id)).toEqual(['R']);
+    expect(JSON.stringify(got)).not.toContain('fake-outside-line');
+    expect(B.readBriefs(dir).map((b: { id: string }) => b.id)).toEqual(['R']);
   });
 });
 

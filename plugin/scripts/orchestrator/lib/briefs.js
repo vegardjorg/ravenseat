@@ -70,10 +70,39 @@ function parseBrief(name, source) {
   };
 }
 
-/** Every brief in a folder, by file name (README.md and files that do not parse are left out); [] when it is missing. */
+/** A brief file over this size is left out (a brief is a dozen short lines; M2 review 18.12). */
+const MAX_FILE_BYTES = 64 * 1024;
+
+/** Is `child` (a real path) inside `parent` (a real path)? Case-folded on Windows. */
+function within(parent, child) {
+  const rel = path.relative(parent, child);
+  return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel);
+}
+
+/**
+ * The text of one brief file, or null when it may not be read (M2 review 18.12): a link (symlink or junction), a path
+ * whose real place is outside the briefs folder, not a regular file, or over MAX_FILE_BYTES. Fails closed (null) on
+ * anything it cannot check. `realDir` is the folder's own real path.
+ */
+function briefText(dir, realDir, name, fsLike = fs) {
+  const p = path.join(dir, name);
+  const st = fsLike.lstatSync(p);
+  if (st.isSymbolicLink() || !st.isFile() || st.size > MAX_FILE_BYTES) return null;
+  const real = fsLike.realpathSync(p);
+  if (!within(realDir, real)) return null;
+  const text = fsLike.readFileSync(real, 'utf8');
+  return Buffer.byteLength(text, 'utf8') > MAX_FILE_BYTES ? null : text;
+}
+
+/**
+ * Every brief in a folder, by file name (README.md and files that do not parse are left out); [] when it is missing.
+ * Only regular files inside the folder are read (briefText): a link out of it is left out (M2).
+ */
 function readBriefs(dir, fsLike = fs) {
   let names = [];
+  let realDir = null;
   try {
+    realDir = fsLike.realpathSync(dir);
     names = fsLike.readdirSync(dir).filter((n) => /\.md$/i.test(n) && n.toLowerCase() !== 'readme.md').sort();
   } catch {
     return [];
@@ -83,7 +112,8 @@ function readBriefs(dir, fsLike = fs) {
   for (const n of names) {
     let b = null;
     try {
-      b = parseBrief(n, fsLike.readFileSync(path.join(dir, n), 'utf8'));
+      const text = briefText(dir, realDir, n, fsLike);
+      if (text != null) b = parseBrief(n, text);
     } catch {
       // error-ignored: an unreadable brief is left out, the others still come
     }
@@ -204,10 +234,14 @@ function stamp(task, { root, register = null, fsLike = fs } = {}) {
 
 /**
  * The review package section (00-package.md): the brief ids the track's mission had, so the reviewer can cite
- * "brief R item 2". '' when there were none (the package stays byte for byte).
+ * "brief R item 2". '' when there were none (the package stays byte for byte). `queue` (the queue.json object) gives
+ * the projects register when no `register` is passed, so a brief chosen by a project the task gets through its prefix
+ * is listed here as it was in the mission (M1 review 18.12; the mission passes queue.projects the same way).
+ * @param {object} task
+ * @param {{ root?: string, register?: object|null, queue?: object|null, fsLike?: typeof fs }} [o]
  */
-function packageText(task, o = {}) {
-  const s = forTask(task, o);
+function packageText(task, { queue = null, register, ...o } = {}) {
+  const s = forTask(task, { ...o, register: register !== undefined ? register : (queue?.projects ?? null) });
   if (!s) return '';
   const out = ['', '## Briefs the track got', ''];
   for (const p of s.picked) out.push(`- ${p.id}: ${p.title} (${p.why})`);
