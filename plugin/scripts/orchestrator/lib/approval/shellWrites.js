@@ -45,8 +45,13 @@ function shellCommands(text) {
     into = 'words';
     w = null;
   };
+  // SHELLWRITES-QUOTE-FP-1: the text line (split at \n) the command ends on, counted up to where the lexer stands.
+  let row = 0;
+  let seen = 0;
   const end = () => {
     flush();
+    for (; seen < Math.min(i, n); seen++) if (text[seen] === '\n') row++;
+    cur.row = row;
     if (cur.words.length || cur.targets.length) cmds.push(cur);
     cur = { words: [], targets: [] };
     into = 'words';
@@ -362,14 +367,46 @@ const builtAtRunTime = (w) => !!w && (w.unread ? /[$%`]/.test(w.text) : w.text.i
 /**
  * SHELLWRITES-ESC-CLASS-1: the bodies of the command substitutions on a raw line ($(…), <(…), >(…) and `…`), read as
  * bash runs them: a backtick pair may span ; | & and new lines here, a backtick after an odd run of \ is literal.
- * Quotes are not honoured (a '$(…)' in single quotes is read too: fail closed, it only reads more). Pure.
+ * SHELLWRITES-QUOTE-FP-1 (outside audit 18.12): text in single quotes is literal in bash and PowerShell, so a '`…`' or
+ * '$(…)' there is no body. The quotes are read the bash way (\ escapes) and the PowerShell way (a backtick escapes):
+ * a body either reading finds is read (fail closed). Double quotes keep their bodies. Pure.
  */
 function substitutionBodies(text) {
+  const out = new Set();
+  for (const mode of ['bash', 'ps']) for (const b of substitutionScan(text, mode)) out.add(b);
+  return [...out];
+}
+
+function substitutionScan(text, mode) {
   const out = [];
   const n = text.length;
   let open = -1;
+  let inDouble = false;
   for (let i = 0; i < n; i++) {
     const ch = text[i];
+    if (open < 0) {
+      // The escape of each reading: bash's \ before a quote or \, PowerShell's backtick before a quote.
+      if (mode === 'bash' && ch === '\\' && /['"\\]/.test(text[i + 1] ?? '')) {
+        i++;
+        continue;
+      }
+      if (mode === 'ps' && ch === '`' && /['"]/.test(text[i + 1] ?? '')) {
+        i++;
+        continue;
+      }
+      if (ch === '"') {
+        inDouble = !inDouble;
+        continue;
+      }
+      if (ch === "'" && !inDouble) {
+        const q = text.indexOf("'", i + 1);
+        // An unclosed quote: the shell refuses the line; read on (fail closed).
+        if (q >= 0) {
+          i = q;
+          continue;
+        }
+      }
+    }
     if (ch === '`') {
       let k = i - 1;
       while (k >= 0 && text[k] === '\\') k--;
@@ -817,14 +854,63 @@ function shellWriteReach(text, ctx, depth = 0, subs = 0) {
   return readLine(joined, { ...ctx, line: joined }, depth, subs) ?? readLine(text, ctx, depth, subs);
 }
 
+/**
+ * SHELLWRITES-QUOTE-FP-1 (outside audit 18.12): the variables a line tests in a PowerShell condition block, `if ($a) {`,
+ * `elseif (!$a -eq 1) {`, `while ($a) {`, `switch ($a) {`, `foreach ($a in $b) {`, read with the quoted text taken out,
+ * by line, each name as often as it stands there. Bash refuses such a line whole (a `{` after a `( … )` group is a
+ * syntax error), and PowerShell reads `$a` in it as a value, never as a command (that needs `&`), so a `$a` command the
+ * lexer cuts out of the parentheses runs in neither shell. A line that holds more `$a` commands than conditions (`if
+ * ($c) { & $c }`) keeps them all asking. A line whose quotes the two shells may read apart (a \ or a backtick outside
+ * single quotes, $'…', $"…", $( or an unclosed quote) gets none (fail closed). Pure.
+ */
+function psConditionVars(text) {
+  return String(text).split('\n').map((line) => {
+    const bare = plainQuotesOut(line);
+    const count = new Map();
+    if (bare === null) return count;
+    for (const m of bare.matchAll(/(?:^|[\s;{}])(?:if|elseif|while|switch|foreach)\s*\(\s*!?(\$[A-Za-z_][\w:]*)(?![\w:])[^()]*\)\s*\{/gi)) {
+      const key = m[1].toLowerCase();
+      count.set(key, (count.get(key) ?? 0) + 1);
+    }
+    return count;
+  });
+}
+
+/** SHELLWRITES-QUOTE-FP-1: one line with each quoted string as `q`, or null when bash and PowerShell may read its quotes apart. */
+function plainQuotesOut(line) {
+  let out = '';
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (ch === '\\' || ch === '`' || (ch === '$' && /['"(]/.test(line[i + 1] ?? ''))) return null;
+    if (ch === "'" || ch === '"') {
+      const q = line.indexOf(ch, i + 1);
+      if (q < 0) return null;
+      if (ch === '"' && /[\\`]|\$\(/.test(line.slice(i + 1, q))) return null;
+      out += 'q';
+      i = q;
+      continue;
+    }
+    out += ch;
+  }
+  return out;
+}
+
 function readLine(text, ctx, depth, subs) {
   let here = ctx;
   let lost = !!ctx.lost;
   let moved = false;
+  let conds = null;
   for (const cmd of shellCommands(text)) {
     // Fix round 1 (owner design 18.12): a command word that is not a plain literal name, or code built from text, asks.
     const words = commandHead(cmd, here).words;
-    if (words.length && notPlainCommand(words[0])) return BUILT_COMMAND;
+    if (words.length && notPlainCommand(words[0])) {
+      // SHELLWRITES-QUOTE-FP-1: a PowerShell condition's variable (psConditionVars) is no command; each one used once.
+      conds ??= psConditionVars(text);
+      const left = conds[cmd.row];
+      const key = words[0].text.replace(/^!/, '').toLowerCase();
+      if (!words[0].unread || !/^\$[a-z_][\w:]*$/.test(key) || !left?.get(key)) return BUILT_COMMAND;
+      left.set(key, left.get(key) - 1);
+    }
     const run = codeFromText(words, depth);
     if (run.code) return BUILT_CODE;
     const move = cdMove(cmd, lost ? null : here.cwd, here.platform);
