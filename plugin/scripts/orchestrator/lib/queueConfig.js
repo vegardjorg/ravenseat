@@ -1051,6 +1051,7 @@ const STANDARD = Object.freeze({
   },
   // The modules that can be switched off (FEATURES above): { "cloud": true } turns one on. Unknown keys are ignored.
   hooks: {}, // HOOKS-1 user hooks: { "<event>": [{ "cmd": [...], "timeoutSec": 30 }] } (lib/userHooks.js, plugin/docs/queue/user-hooks.md)
+  worktree: { copyFiles: [] }, // ECO-3: gitignored local files copied into each new agent worktree (lib/worktreeSetup.js); a setup step is the worktree.created hook
   features: FEATURES,
 });
 

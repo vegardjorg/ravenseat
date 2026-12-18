@@ -670,7 +670,7 @@ export function receivePackage({
       )
     : { copy, skipped };
   const packageStat = delta ? (gitLarge(['diff', '--stat', range]) ?? '') : stat;
-  const packageDiff = delta ? (gitLarge(['diff', range]) ?? '') : diff;
+  const packageDiff = require('./lib/worktreeSetup.js').stripCopiedFromDiff(delta ? (gitLarge(['diff', range]) ?? '') : diff); // ECO-3: copied local files never in the package
   fs.writeFileSync(path.join(folder, 'diff.patch'), packageDiff);
   // REVIEW-INDEX: the same diff split per file (diffs/) with diff-index.md (file, lines changed, risk hint), so a
   // reviewer reads the index first and opens only the files it needs. diff.patch stays whole beside it.
@@ -685,7 +685,7 @@ export function receivePackage({
     console.log(`WARN ${id}: diff index not written (${String(err?.message ?? err).slice(0, 200)}); reviewers read diff.patch.`);
   }
   if (delta) {
-    fs.writeFileSync(path.join(folder, 'diff-full.patch'), diff);
+    fs.writeFileSync(path.join(folder, 'diff-full.patch'), require('./lib/worktreeSetup.js').stripCopiedFromDiff(diff));
     // TOKEN-19: the last review's findings (deltaScope never gives a gate brief here); none gives a one-line file, and
     // findings null so the reviewer prompt does not ask to check it. The gate brief of a gate-red round: previous-gate.md.
     if (!delta.stale) {
@@ -723,7 +723,7 @@ export function receivePackage({
     if (e?.name !== 'GitReadError') throw e;
     if (readErrors.length < 20) readErrors.push(e);
   };
-  for (const filePath of shown.copy) {
+  for (const filePath of require('./lib/worktreeSetup.js').withoutCopiedFiles(shown.copy)) {
     let content = null;
     try {
       content = gitShowAt(tipRev, filePath, { buffer: true });

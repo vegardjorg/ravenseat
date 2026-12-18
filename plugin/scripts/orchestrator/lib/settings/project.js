@@ -135,6 +135,7 @@ const ROWS = Object.freeze([
     'Folders linked into each agent worktree instead of being installed again (node_modules by default).'),
   row('excludeBranches', 'project', 'list', 'Branches outside the queue',
     'Branches never counted as queue branches, in addition to the base branch.'),
+  ...require('../worktreeSetup.js').PENDING_ROWS, // ECO-3: worktree.copyFiles (the row lives with its code)
   // Friction: a task that owns a file uncommitted in the main tree is skipped by next and fill and refused by start
   // (cli/run.mjs; only --force). On by default: another session is working in that file. Not a guard (no weakens): it
   // protects unsaved work in the main tree, which the merge would meet as a conflict, not a security risk.

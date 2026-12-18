@@ -509,6 +509,7 @@ function assessGuard({
       if (e.status === 'C' && i === 0) return;
       if (seen.has(p)) return;
       seen.add(p);
+      if (require('./worktreeSetup.js').isCopiedFile(p)) { violations.push({ path: p, reason: 'a worktree.copyFiles file (a local secret copy); it is never committed' }); return; }
       if (isOwned(p)) return;
       if (dependencyFiles === 'warn' && isProtected(p, protectedPaths) && isDependencyFile(p)) warned.push(p);
       else if (isProtected(p, protectedPaths) || inStopFloor(p)) {
