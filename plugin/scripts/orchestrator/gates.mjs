@@ -2356,6 +2356,7 @@ if (mode === 'quick' && failedCount && !surfaceChange && !recorded.tampered) {
     if (logFile) fs.appendFileSync(logFile, `\n${t}\n`);
   }
 }
+require('./lib/ciAnnotations.js').emit({ failed: failedCount ? failedGates : [], outputOf: (c) => outputByCommand.get(c), roots: [runCwd, cwd, K.root] });
 process.exit(exitCode);
 
 /** The closing line of a run that is not green (GT-1, cli/gates/output.mjs closingText). */

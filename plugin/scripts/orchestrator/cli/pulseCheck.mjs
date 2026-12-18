@@ -167,6 +167,7 @@ import { conflictPulseItems } from './conflicts.mjs';
 import { a, CLI, CONFIG, edit, FOLDER, HERE, L, MAIN_TREE, pulseCursor, read, readCursor, require } from './context.mjs';
 import { evidenceReader } from './merge.mjs';
 import { pulseRetry } from './autoPush.mjs';
+import { pulseAutoSync } from './sync.mjs';
 import { findDeliveries, findGone, findSilent, readTimeLog } from './tracks.mjs';
 import {
   batchItems, beginPulseRound, busyIds, deliveryItems, endPulseRound, refreshPulseRound, endedItems, fixRouteItems, gateQueueLine, gateSnapshot, gateWaiting,
@@ -460,6 +461,7 @@ function pulseRound(args, ciRecheckLine) {
   // along); one display line only on a failure or a pause, never an item or the exit code.
   const autoPushLine = pulseRetry({ cfg: CONFIG, folder: FOLDER, root: process.env.QUEUE_GIT ?? MAIN_TREE });
   if (autoPushLine) lines.push(autoPushLine);
+  const autoSyncLine = pulseAutoSync(); if (autoSyncLine) lines.push(autoSyncLine);
   // JAM-9: what the sweep fixed, and the stuck states that wait on the owner (display, never the exit code).
   // FR-58: first the tracks waiting in the gate queue, whose WAITING line replaced their GONE or SILENT line.
   lines.push(...inflight.receiving.map((x) => x.line), ...recvEnd.lines, ...autoRecv.lines, ...autoDefer.lines, ...waiting.lines, ...sweep.lines.filter((l) => !said.hidden.has(l)), ...auto.lines);
