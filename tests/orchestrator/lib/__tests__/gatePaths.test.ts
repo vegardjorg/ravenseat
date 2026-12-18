@@ -116,3 +116,37 @@ describe('the full gate and the pre-push proof', () => {
     expect(p.lines).toEqual([]);
   });
 });
+
+describe('KS-S46 review: entries in a non-standard form, hasPaths and skipLine', () => {
+  it.each(['apps//web', 'apps/./web', 'apps/web/.', './apps/web/', 'apps\\web', '/apps/web', 'apps/./web/**', 'apps//web/*.ts'])(
+    'the entry %s matches a file under apps/web, so its row runs',
+    (entry) => {
+      expect(GP.fileMatches([entry], 'apps/web/a.ts')).toBe(true);
+      const p = GP.planRows(GP.rowsOf([{ cmd: 'web', paths: [entry] }]).rows, { mode: 'quick', files: ['apps/web/a.ts'] });
+      expect(p.run).toEqual(['web']);
+    },
+  );
+
+  it('the normal form still tells folders apart, and ".." is not folded away', () => {
+    expect(GP.fileMatches(['apps//web'], 'apps/webby/a.ts')).toBe(false);
+    expect(GP.fileMatches(['apps/./web'], 'apps/api/a.ts')).toBe(false);
+    expect(GP.fileMatches(['apps/../web'], 'web/a.ts')).toBe(false);
+  });
+
+  it('a changed file in a non-standard form matches too', () => {
+    expect(GP.fileMatches(['apps/web/'], './apps//web/./a.ts')).toBe(true);
+  });
+
+  it('hasPaths: true only when some row carries a paths list', () => {
+    expect(GP.hasPaths([{ cmd: 'a', paths: null }, { cmd: 'b', paths: ['x/'] }])).toBe(true);
+    expect(GP.hasPaths([{ cmd: 'a', paths: null }])).toBe(false);
+    expect(GP.hasPaths([])).toBe(false);
+    expect(GP.hasPaths(undefined)).toBe(false);
+  });
+
+  it('skipLine names the command and its paths', () => {
+    expect(GP.skipLine({ cmd: 'npm --prefix apps/web test', paths: ['apps/web/', 'packages/ui/'] })).toBe(
+      'GATE SKIPPED npm --prefix apps/web test: skipped: no change under apps/web/, packages/ui/',
+    );
+  });
+});

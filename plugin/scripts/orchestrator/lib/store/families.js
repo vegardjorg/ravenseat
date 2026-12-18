@@ -223,6 +223,8 @@ const LIST = [
   { name: 'push-chat-word', trust: 'track-denied', file: 'push-chat-word.json', writers: ['hook'], onCorrupt: 'skip', share: 'never', owner: 'lib/pushBatch.js', note: "where the owner's active chat push word sits in the transcript, and the spent keys; a read hint, the word is always read back (lib/pushBatch.js CHAT_WORD_FILE)" },
   // ---- PPM-1 ----------------------------------------------------------------------------------------------------------
   { name: 'push-async', trust: 'public', file: 'push-async.json', kind: 'cache', onCorrupt: 'skip', share: 'never', owner: 'lib/autoPush.js', note: 'the background push of push mode per-merge: status (pushing, ok, failed, blocked), sha, attempts, the pending tip; display only, every push decision is read again (lib/autoPush.js STATUS_FILE)' },
+  // ---- GITFLOW-3 ------------------------------------------------------------------------------------------------------
+  { name: 'git-sync-auto', trust: 'public', file: 'git-sync-auto.json', kind: 'cache', writers: ['main'], onCorrupt: 'skip', share: 'never', owner: 'cli/sync.mjs', note: "the pulse's fetch throttle for the automatic fast-forward sync: the last fetch time and its state; a throttle only, every sync decision reads git again (cli/sync.mjs AUTO_STATE, GITFLOW-3)" },
 ];
 
 const FAMILIES = LIST.map((f) => Object.freeze({ ...BASE, ...f, writers: Object.freeze([...(f.writers ?? BASE.writers)]), match: Object.freeze([...(f.match ?? [])]) }));
