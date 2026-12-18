@@ -124,6 +124,25 @@ describe('MERGE-ONCE-1: one gate run per merge, on the merged tree, before the b
     expect(added[0]).toMatchObject({ sha: after, kind: 'quick', ok: true });
   }, 180_000);
 
+  // H2 (review 17.12 21:38): with merge.strategy squash the staging copy holds a squash commit (one parent, Queue-Tip),
+  // which the staged merge refused as NOT MERGED every time (it asked for HEAD^2 only).
+  it('H2: a squash merge in the staging copy lands: one parent, Queue-Tip = the tip, gated once on that commit', () => {
+    const p = stagedProject({ gates: { quick: [GATE] }, merge: { strategy: 'squash' } });
+    p.commitOk();
+    p.baseCommit('README.md', 'start\nbase moved\n');
+    p.toReview();
+    const before = p.head();
+    const tip = p.tip();
+    const m = p.run('merge', 'A', '--without-fill');
+    expect(m.code, m.out + m.error).toBe(0);
+    expect(m.out + m.error).not.toContain('NOT MERGED');
+    const after = p.head();
+    expect(after).not.toBe(before);
+    expect(p.g(['rev-list', '--parents', '-n', '1', after]).split(' ').slice(1)).toEqual([before]);
+    expect(p.g(['log', '-1', '--format=%B', after])).toContain(`Queue-Tip: ${tip}`);
+    expect(p.entries().some((e) => e.sha === after && e.kind === 'quick' && e.ok === true)).toBe(true);
+  }, 180_000);
+
   it('A2: a red merged-tree run leaves the base where it was, opens a gate-red block and starts no done', () => {
     const p = stagedProject();
     // No lib/OK.ts on the tip: GATE is red on the merged tree.

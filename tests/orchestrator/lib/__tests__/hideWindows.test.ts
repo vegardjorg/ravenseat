@@ -7,6 +7,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import util from 'node:util';
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const HW = require('../../../../plugin/scripts/orchestrator/lib/hideWindows.cjs');
@@ -62,6 +63,26 @@ describe('hideWindows: windowsHide is the default for every process call', () =>
     (cp.spawnSync as Function)('git', [], { windowsHide: false });
     expect(calls.spawnSync[0]).toEqual(['git', [], { windowsHide: false }]);
     expect(calls.spawnSync).toHaveLength(1);
+  });
+
+  // H1 (review 17.12 21:38): exec and execFile carry util.promisify.custom (it resolves { stdout, stderr }). The wrapper
+  // must keep it, and the promisified form must get windowsHide too; without it promisify(exec) resolved a bare string.
+  it('keeps util.promisify.custom on exec and execFile, and the promisified call gets windowsHide too', async () => {
+    const { cp } = fakeCp();
+    const got: unknown[][] = [];
+    for (const n of ['exec', 'execFile'])
+      (cp[n] as Record<symbol, unknown>)[util.promisify.custom] = (...a: unknown[]) => (got.push([n, ...a]), Promise.resolve({ stdout: 'o', stderr: '' }));
+    HW.installHideDefault(cp);
+    const opts = { cwd: '.' };
+    expect(await util.promisify(cp.exec as Function)('git status', opts)).toEqual({ stdout: 'o', stderr: '' });
+    await util.promisify(cp.execFile as Function)('git', ['status']);
+    expect(got).toEqual([
+      ['exec', 'git status', { cwd: '.', windowsHide: true }],
+      ['execFile', 'git', ['status'], { windowsHide: true }],
+    ]);
+    expect(opts).toEqual({ cwd: '.' });
+    // A function with no custom form gets none (promisify keeps its plain callback reading).
+    expect(util.promisify.custom in (cp.spawn as object)).toBe(false);
   });
 
   it('hiddenWindowsEnv adds the preload once, keeps NODE_OPTIONS already set, and leaves other platforms alone', () => {
@@ -198,6 +219,9 @@ function detachedBypasses(rel: string, raw: string): string[] {
     // An injected starter (spawnImpl, start) is named by no fixed word; the option inside hiddenStart( in the same
     // statement is hidden whatever calls it.
     if (before.slice(before.lastIndexOf(';') + 1).includes('hiddenStart(')) continue;
+    // The option written inside hiddenStart({ ... detached: true }) itself is hidden, whatever the start is named.
+    const hs = before.lastIndexOf('hiddenStart(');
+    if (hs >= 0 && !before.slice(hs).includes(';') && !before.slice(hs).includes(')')) continue;
     const call = [...before.matchAll(/(?:\bspawn|\bspawnAsync|\bfork)\(/g)].pop();
     if (!call || before.slice(call.index ?? 0).includes(';')) {
       out.push(`${rel}:${line} no start call right before the option`);
@@ -238,6 +262,8 @@ describe('WINHIDE-3: no detached start in plugin/scripts bypasses the hide', () 
     expect(detachedBypasses('x.js', 'const o = { detached: true };\nspawn(cmd, [], o);')).toHaveLength(1);
     expect(detachedBypasses('x.js', "const c = require('node:child_process').spawn('node', [], {\n  detached: true,\n});")).toHaveLength(1);
     expect(detachedBypasses('x.js', "const c = spawn('node', ['a'], hiddenStart({ detached: true }));")).toEqual([]);
+    expect(detachedBypasses('x.js', "const c = start(process.execPath, [f], H.hiddenStart({ cwd: r, detached: true }));")).toEqual([]);
+    expect(detachedBypasses('x.js', "const c = start(process.execPath, [f], { env: hiddenStart(o).env, detached: true });")).toHaveLength(1);
     expect(detachedBypasses('x.js', "spawn('node', [], { detached: true, windowsHide: true, env: hiddenWindowsEnv(e) });")).toEqual([]);
     expect(detachedBypasses('x.mjs', "import { spawn } from 'node:child_process';\ninstallHideDefault();\nspawn('node', [], { detached: true });")).toEqual([]);
     expect(detachedBypasses('x.js', "const { spawn } = require('node:child_process');\ninstallHideDefault();\nspawn('node', [], { detached: true });")).toHaveLength(1);

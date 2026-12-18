@@ -76,11 +76,12 @@ export function shellWord(w, platform = process.platform) {
   const s = String(w);
   const win = platform === 'win32';
   // A backslash is plain only for cmd.exe; sh reads it as an escape. autonomi-RV12 (sec M2): a % is never plain for
-  // cmd.exe, and has no safe form there either: cmd.exe expands %VAR% before it reads & and >, inside "…" too.
+  // cmd.exe, and has no safe form there either.
   if (win ? /^[\w@+=:,./\\-]+$/.test(s) : /^[\w@%+=:,./-]+$/.test(s)) return s;
   if (!win) return `'${s.replace(/'/g, "'\\''")}'`;
-  // cmd.exe ends the line at a line break, even inside "…".
-  if (/["\r\n%]/.test(s)) return null;
+  // cmd.exe ends the line at a line break, even inside "…". H5 (review 17.12 21:38): it expands %VAR% and %VAR:~m,n%
+  // before it reads quotes, bare or in "…", so a cut of a value that holds a " (NODE_OPTIONS) closed the span: no safe form.
+  if (/["%\r\n]/.test(s)) return null;
   return `"${s.replace(/(\\+)$/, '$1$1')}"`;
 }
 
@@ -250,7 +251,7 @@ export async function cmdHeavy() {
   if ('unsafe' in joined) {
     console.error(
       `ravenseat heavy: the word ${JSON.stringify(joined.unsafe.slice(0, 60))} holds a double quote, a % or a line break, which cmd.exe ` +
-        'cannot be given as one word, so nothing ran. Fix: drop that character from the value, or pass the whole command as one quoted word.',
+        'cannot be given as one word, so nothing ran. Fix: drop the quote or % from the value, or pass the whole command as one quoted word.',
     );
     process.exit(2);
   }

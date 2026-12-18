@@ -52,6 +52,16 @@ describe('AUD-B3-6F (sec M2): heavy joins the words back as the same words', () 
     // plan.shell false (a node argv start): no refusal, the word JSON-quoted for the slot and the length check.
     expect(heavyLine(['node', 'x.mjs', 'a"b'], { shell: false, platform: 'win32' })).toEqual({ line: 'node x.mjs "a\\"b"' });
   });
+
+  // H5 (review 17.12 21:38): cmd.exe expands %VAR% (and %VAR:~m,n%) before it reads quotes, so a cut of NODE_OPTIONS
+  // (which holds a ") closed the quoted span and the & after it ran. A % has no safe cmd.exe form: null, bare or quoted.
+  it('cmd.exe: a word with a % has no safe form (null); sh keeps it as text', async () => {
+    const { shellWord } = await import('../../../../plugin/scripts/orchestrator/cli/heavy.mjs');
+    expect(shellWord('x %NODE_OPTIONS:~0,11% & echo INJECTED', 'win32')).toBeNull();
+    expect(shellWord('%NODE_OPTIONS:~0,11%', 'win32')).toBeNull();
+    expect(shellWord('100%', 'win32')).toBeNull();
+    expect(shellWord('%PATH%', 'linux')).toBe('%PATH%');
+  });
 });
 
 describe('AUD-B3-6F (sec L1, tests M1): a queue step behind a launcher and its flags', () => {

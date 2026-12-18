@@ -163,19 +163,23 @@ describe('OWNER-SPENT-DENY-1 r1 (gap M1): the FR-90 shape through the guard', ()
   }
   const resolve = (id: string) =>
     `${R} resolve ${id} --choice 1 --by owner --owner-said "As recommend" --reading "${id}: choice 1, adds plugin/hooks/hooks.json, because 'As recommend'"`;
+  const decide = (ids: string, reading: string) =>
+    `${R} decide --apply-recommended --ids "${ids}" --by owner --owner-said "As recommend" --reading "${reading}"`;
 
-  it('a second resolve of the same FILE GRANT question on the spent line is denied without a dialog and points to one decide', () => {
+  // HIGH-2138-1 H4 (owner 18.12 "Guard decide like resolve"): a FILE GRANT answer spends the line per ids, resolve and
+  // decide alike, so the spent deny points to a new owner line, never to a decide that would be spent as well.
+  it('a second resolve of the same FILE GRANT question on the spent line is denied without a dialog and points to a new owner line', () => {
     const o = wiredFr90();
     expect(AA.overrideFinding(resolve('Q-8'), o)).toBeNull();
     const f = AA.overrideFinding(resolve('Q-8'), o);
     expect(f?.decision).toBe('deny');
     expect(f.rule).toBe('owner-line-one-pass');
-    const cmd = quoted(f.reason);
-    expect(cmd).toBe(`${R} decide --apply-recommended --ids "Q-8" --by owner --owner-said "As recommend"`);
-    // Round trip: the pointed call itself runs on the same spent line (no deny, no dialog).
-    const back = AA.overrideFinding(cmd, o);
-    expect(back?.decision ?? null).not.toBe('deny');
-    expect(back?.decision ?? null).not.toBe('ask');
+    expect(f.reason).not.toMatch(/decide --apply-recommended/);
+    expect(f.reason).toMatch(/new line that names Q-8 and each protected file/);
+    // The decide over the same question on the same spent line is spent too (one pass per line and ids).
+    const again = AA.overrideFinding(decide('Q-8', "Q-8: choice 1, adds plugin/hooks/hooks.json, because 'As recommend'"), o);
+    expect(again?.decision).toBe('deny');
+    expect(again.rule).toBe('owner-line-one-pass');
   });
 
   it('r1 (gap M2): two resolves on one spend key inside one command: the second is the same deny, not the old dialog', () => {
@@ -183,14 +187,40 @@ describe('OWNER-SPENT-DENY-1 r1 (gap M1): the FR-90 shape through the guard', ()
     const f = AA.overrideFinding(`${resolve('Q-8')} && ${resolve('Q-8')}`, o);
     expect(f?.decision).toBe('deny');
     expect(f.rule).toBe('owner-line-one-pass');
-    expect(quoted(f.reason)).toBe(`${R} decide --apply-recommended --ids "Q-8" --by owner --owner-said "As recommend"`);
+    expect(f.reason).toMatch(/new line that names Q-8 and each protected file/);
   });
 
-  it('the batched decide for both questions runs on the spent line', () => {
+  it('H4: a decide over FILE GRANT questions with no line or reading naming the ids and files is no pass', () => {
     const o = wiredFr90();
-    expect(AA.overrideFinding(resolve('Q-8'), o)).toBeNull();
-    const both = AA.overrideFinding(`${R} decide --apply-recommended --ids "Q-8,Q-9" --by owner --owner-said "As recommend"`, o);
-    expect(both?.decision ?? null).not.toBe('deny');
-    expect(both?.decision ?? null).not.toBe('ask');
+    const bare = AA.overrideFinding(`${R} decide --apply-recommended --ids "Q-8,Q-9" --by owner --owner-said "As recommend"`, o);
+    expect(bare?.decision).toBe('ask');
+    // A reading that names the ids but not the protected file is no pass either.
+    expect(AA.overrideFinding(decide('Q-8,Q-9', "Q-8 and Q-9: recommended, because 'As recommend'"), o)?.decision).toBe('ask');
+  });
+
+  it('H4: a decide whose reading names the ids and each protected file passes once per line and ids', () => {
+    const o = wiredFr90();
+    const cmd = decide('Q-8,Q-9', "Q-8 and Q-9: recommended, adds plugin/hooks/hooks.json, because 'As recommend'");
+    expect(AA.overrideFinding(cmd, o)).toBeNull();
+    const second = AA.overrideFinding(cmd, o);
+    expect(second?.decision).toBe('deny');
+    expect(second.rule).toBe('owner-line-one-pass');
+    expect(second.reason).toMatch(/new line that names Q-8, Q-9 and each protected file/);
+  });
+
+  it('H4: a decide over questions with no protected grant is unchanged (no grant guard)', () => {
+    const o = wiredFr90();
+    o.questionOf = () => ({ choices: ['Yes', 'No'] });
+    const r = AA.overrideFinding(`${R} decide --apply-recommended --ids "Q-8,Q-9" --by owner --owner-said "As recommend"`, o);
+    expect(r?.decision ?? null).not.toBe('ask');
+    expect(r?.decision ?? null).not.toBe('deny');
+  });
+
+  it('H4: questionGrantFiles reads the literal --ids of decide --apply-recommended, and nothing for a plain decide', () => {
+    const qOf = (id: string) => (QUESTIONS as Record<string, unknown>)[id.toUpperCase()] ?? null;
+    const P = ['plugin/hooks/**'];
+    expect(OC.questionGrantFiles({ name: 'decide', args: ['--apply-recommended', '--ids', 'Q-8,Q-9'] }, P, qOf)).toEqual(['plugin/hooks/hooks.json']);
+    expect(OC.questionGrantFiles({ name: 'decide', args: ['--ids', 'Q-8'] }, P, qOf)).toEqual([]);
+    expect(OC.questionGrantFiles({ name: 'decide', args: ['--apply-recommended', '--ids', 'Q-8'] }, P, null)).toEqual([]);
   });
 });
