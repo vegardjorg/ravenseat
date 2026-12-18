@@ -502,13 +502,14 @@ function trackBase(task) {
 function editedFiles(cwd, base) {
   if (!base) return null;
   try {
-    const out = execFileSync('git', ['-C', cwd, 'diff', '--name-only', base, '--'], {
+    const out = execFileSync('git', ['-C', cwd, 'diff', '--name-only', '-z', base, '--'], {
       encoding: 'utf8',
       timeout: 5_000,
       stdio: ['ignore', 'pipe', 'ignore'],
       windowsHide: true,
     });
-    return out.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+    // -z: NUL-separated and unquoted, so a path with a space or a non-ASCII letter keeps its real name (HF-6).
+    return out.split('\0').filter(Boolean);
   } catch {
     return null;
   }

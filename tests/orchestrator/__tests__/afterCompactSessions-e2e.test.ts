@@ -17,7 +17,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { cleanEnv } from './helpers/runNode';
+import { cleanEnv, cleanEnvNoGit } from './helpers/runNode';
 
 const ORCH = path.resolve(__dirname, '../../../plugin/scripts/orchestrator');
 const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'token17-sessions-'));
@@ -230,6 +230,7 @@ describe('the track injection after a compaction (COMPACT-INJECT-1)', () => {
   });
   const git = (...args: string[]) =>
     execFileSync('git', ['-C', repo, '-c', 'user.email=t@example.invalid', '-c', 'user.name=t', '-c', 'commit.gpgsign=false', ...args], {
+      env: cleanEnvNoGit(),
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'pipe'],
     }).trim();
