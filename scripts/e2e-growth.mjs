@@ -19,6 +19,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { codeMask } from '../eslint-rules/no-spawn-in-unit-tests.mjs';
 import { fileTimesPath, readRuns } from './test-runs.mjs';
 
 /** A test file measured over this many seconds is a slow E2E file. */
@@ -29,7 +30,9 @@ export const PREFIX = 'E2E-GROWTH:';
 const TEST_FILE = /\.(?:test|spec)\.[cm]?[jt]sx?$/;
 // it( / test( at the start of a line, with modifiers such as .only, .skip, .concurrent, .each([...]) or .runIf(x).
 const TEST_START = /^\s*(?:it|test)(?:\s*\.\s*[A-Za-z]+(?:\([^)]*\))?)*\s*\(\s*(?:(['"`])((?:\\.|(?!\1).)*)\1)?/;
-const OK_COMMENT = /^\s*\/\/\s*e2e-ok:\s*\S/;
+// The same start read on the masked line (the name's string is blank there).
+const TEST_CALL = /^\s*(?:it|test)(?:\s*\.\s*[A-Za-z]+(?:\([^)]*\))?)*\s*\(/;
+const OK_COMMENT =/^\s*\/\/\s*e2e-ok:\s*\S/;
 
 /** Is this path a test file? Pure. */
 export function isTestFile(file) {
@@ -44,7 +47,33 @@ export function addedLines(diffText) {
   const out = new Map();
   let file = null;
   let line = 0;
+  // The old and new lines the current hunk still has: while either is left, a line is the hunk's body, so an added
+  // line '++ x' (shown as '+++ x') or a removed '-- x' (shown as '--- x') is never read as a file header.
+  let oldLeft = 0;
+  let newLeft = 0;
   for (const raw of String(diffText ?? '').split(/\r?\n/)) {
+    if (oldLeft > 0 || newLeft > 0) {
+      const c = raw[0];
+      if (c === '+' && newLeft > 0) {
+        if (file && line) out.get(file).add(line);
+        line++;
+        newLeft--;
+        continue;
+      }
+      if (c === '-' && oldLeft > 0) {
+        oldLeft--;
+        continue;
+      }
+      if (c === ' ' && oldLeft > 0 && newLeft > 0) {
+        line++;
+        oldLeft--;
+        newLeft--;
+        continue;
+      }
+      if (c === '\\') continue; // '\ No newline at end of file'
+      oldLeft = 0; // a line the counts do not allow: the hunk ended early, read it as a header line
+      newLeft = 0;
+    }
     if (raw.startsWith('diff --git ')) {
       file = null;
       continue;
@@ -56,17 +85,13 @@ export function addedLines(diffText) {
       continue;
     }
     if (raw.startsWith('--- ')) continue;
-    const hunk = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(raw);
+    const hunk = /^@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/.exec(raw);
     if (hunk) {
-      line = Number(hunk[1]);
-      continue;
+      oldLeft = hunk[1] === undefined ? 1 : Number(hunk[1]);
+      line = Number(hunk[2]);
+      newLeft = hunk[3] === undefined ? 1 : Number(hunk[3]);
     }
-    if (!file || !line) continue;
-    if (raw.startsWith('+')) {
-      out.get(file).add(line);
-      line++;
-    } else if (raw.startsWith(' ')) line++;
-    // '-' lines and '\ No newline' do not move the new file's line count
+    // anything else outside a hunk body (index, mode, '\ No newline') is skipped
   }
   return out;
 }
@@ -86,9 +111,14 @@ export function okReason(lines, index) {
  * Gives [{ line, name, reason }] (reason null when there is no e2e-ok comment). Pure.
  */
 export function addedTests(fileText, added) {
-  const lines = String(fileText ?? '').split(/\r?\n/);
+  const text = String(fileText ?? '');
+  const lines = text.split(/\r?\n/);
+  // The same lines with comments, strings and template text blanked (positions kept): a line inside a template string or
+  // a block comment that reads like it( is no test start.
+  const code = codeMask(text).split(/\r?\n/);
   const out = [];
   for (const n of [...(added ?? [])].sort((a, b) => a - b)) {
+    if (!TEST_CALL.test(code[n - 1] ?? '')) continue;
     const m = TEST_START.exec(lines[n - 1] ?? '');
     if (!m) continue;
     out.push({ line: n, name: m[2] ?? '', reason: okReason(lines, n - 1) });
@@ -104,9 +134,16 @@ export function addedTests(fileText, added) {
 export function latestTimes(rows, slowList = null) {
   const out = new Map();
   const ordered = [...(rows ?? [])].filter((r) => r && r.files && typeof r.files === 'object').sort((a, b) => String(a.time).localeCompare(String(b.time)));
-  for (const r of ordered) for (const [f, s] of Object.entries(r.files)) if (Number.isFinite(Number(s))) out.set(f, Number(s));
-  for (const f of slowList?.files ?? []) if (f?.file && !out.has(f.file) && Number.isFinite(Number(f.medianSec))) out.set(f.file, Number(f.medianSec));
+  for (const r of ordered) for (const [f, s] of Object.entries(r.files)) if (seconds(s) != null) out.set(f, seconds(s));
+  for (const f of slowList?.files ?? []) if (f?.file && !out.has(f.file) && seconds(f.medianSec) != null) out.set(f.file, seconds(f.medianSec));
   return out;
+}
+
+/** A time in seconds: a finite number or a numeric string, else null (Number(null), Number('') and Number(false) are 0). Pure. */
+function seconds(v) {
+  if (typeof v !== 'number' && !(typeof v === 'string' && v.trim() !== '')) return null;
+  const n = Number(v);
+  return Number.isFinite(n) ? n : null;
 }
 
 /**
@@ -146,7 +183,8 @@ export function parseArgs(argv) {
   return { base: val('--base'), head: val('--head') ?? 'HEAD', root: val('--root'), json: a.includes('--json') };
 }
 
-const REF = /^[\w./@^~{}-]+$/;
+// A leading '-' would read as an option to git.
+const REF = /^(?!-)[\w./@^~{}-]+$/;
 
 /**
  * The whole check. `deps`: git(args) -> stdout (throws on failure), readText(path) -> text or null, rows(root) -> the
@@ -158,7 +196,8 @@ export function run(argv, deps) {
   try {
     if (!o.base) return skipped('no --base <ref> given');
     if (!REF.test(o.base) || !REF.test(o.head)) return skipped('a ref with characters a git ref does not use');
-    const diff = deps.git(['diff', '-U0', '--no-renames', '--no-color', '--diff-filter=AM', `${o.base}...${o.head}`]);
+    // core.quotepath=off: a path with non-ASCII characters comes as written, not quoted and octal-escaped.
+    const diff = deps.git(['-c', 'core.quotepath=off', 'diff', '-U0', '--no-renames', '--no-color', '--diff-filter=AM', `${o.base}...${o.head}`]);
     const added = addedLines(diff);
     const root = o.root ?? deps.mainTree();
     let slow = null;
