@@ -395,6 +395,15 @@ async function dryRun(o) {
   if (tip) {
     const G = require('./lib/mergeGuard.js');
     const diff = gitLarge(['diff', '--name-status', '-z', '-M', `refs/heads/${BASE}...${tip}`]);
+    // BM-HELPER-RED-1 review (gap L1): the custom helpers' agent files are protected here too, as merge-track.mjs and
+    // the batch add them, so the preview names a helper file; helpers that cannot be read are a stop (fail closed).
+    let helperPaths = [];
+    try {
+      const HELP = require('./lib/queueHelpers.js');
+      helperPaths = HELP.customPaths(HELP.helperSetup(CONFIG, read()));
+    } catch (e) {
+      stops.push(`the custom helper paths could not be read (${String(e?.message ?? e).split('\n')[0]}), so the merge guard cannot be checked.`);
+    }
     if (diff != null) {
       const guard = G.assessGuard({
         changes: G.readDiff(diff),
@@ -402,7 +411,7 @@ async function dryRun(o) {
         sharedPatch: o.shared_patch ?? [],
         migrBlock: o.migr_block ?? null,
         migrations: CONFIG.migrations,
-        protectedPaths: G.withPaths(Array.isArray(CONFIG.protectedPaths) ? CONFIG.protectedPaths : undefined),
+        protectedPaths: G.withPaths(Array.isArray(CONFIG.protectedPaths) ? CONFIG.protectedPaths : undefined, helperPaths),
         allowGuard: a.includes('--allow-guard'),
         dependencyFiles: CONFIG.dependencyFiles,
         mode: 'stop',

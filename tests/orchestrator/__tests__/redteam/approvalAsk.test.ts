@@ -160,8 +160,12 @@ describe('through the hooks as hooks.json wires them', () => {
     expect(JSON.stringify(logged)).not.toContain('--force-red-gate');
   }, 60_000);
 
-  it('the ordinary merge, receive and settings set from the main session pass without a question', () => {
-    const p = project({ tasks: [task('A')] });
+  // REDTEAM-PERM-1 review (tests L2): on the default config and on an approvals.ask true project alike.
+  it.each([
+    ['the default config', undefined],
+    ['approvals.ask true', { approvals: { ask: true } }],
+  ])('the ordinary merge, receive and settings set from the main session pass without a question (%s)', (_name, config) => {
+    const p = project({ ...(config ? { config } : {}), tasks: [task('A')] });
     for (const command of ['ravenseat merge A', 'ravenseat receive A', 'ravenseat settings set push.minTasks 5'])
       expect(decide(p, 'Bash', { command }, undefined, { permission_mode: 'auto' }).decision, command).toBeNull();
   }, 60_000);

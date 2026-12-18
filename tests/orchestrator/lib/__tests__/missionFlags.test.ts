@@ -142,6 +142,26 @@ describe('the real template (TOKEN-15)', () => {
     }
   });
 
+  // B8-5 review (tests L3): the first-round Report text is pinned too, not only the fix round's.
+  it('the first-round report goes through draft-result with no --force and names the judgement fields', () => {
+    for (const cls of ['K', 'D', 'D+', 'U']) {
+      const first = MT.filterClass(COMMON, cls, PLAIN);
+      expect(first).toContain('ravenseat draft-result');
+      expect(first).toContain('--judgement "<folder>/judgement.json"');
+      expect(first).toContain('(no `--force`)');
+      expect(first).toContain('(status, summary, ownerQuestions, assumptions, deviations, evidence, wire, gate, door, blast, probe, edge, acceptance, notRun, threatModel, selfReview, redFirst)');
+      // The field mapping: append, door, blast, acceptance and gate each say what goes in them.
+      expect(first).toContain('`append` (append-only files');
+      expect(first).toContain('`door` (`one-way`: hard to undo, or `two-way`)');
+      expect(first).toContain('`blast` (one word: what breaks if wrong)');
+      expect(first).toContain('`acceptance` says for each one, in order, how');
+      expect(first).toContain('gets a `gate` entry `GATE <failure class> @ <file:line>`');
+      expect(first).not.toMatch(/<!--|<CLIENT_|<[A-Z_]{4,}>/);
+    }
+    // A D+ security task's threat model goes in threatModel.
+    expect(MT.filterClass(COMMON, 'D+', { ...PLAIN, security: true })).toContain('they go in `threatModel` in `judgement.json`');
+  });
+
   it('a fix-round mission is at least 40 % shorter; the chars before and after are printed', () => {
     const o = { id: 'X-1', title: 'A change', class: 'K', owned_files: ['src/a.js', 'tests/a.test.ts'] };
     // Like the measured receive tails (PERM-10-r2, CLEANUP-1-r3: about 4,000 chars of passing lines each), shorter.
