@@ -304,7 +304,9 @@ The short why; the full guide (naming, indexes, how to test a migration) is in P
 ```
 
 The task's mission then shows it as `D-0012 (domain db): A schema change ships as a new migration file ...`. A UI
-task in the same project never sees it.
+task in the same project never sees it. Written this way (by `catalog propose`) the entry is still a proposed choice:
+a db task sees it under the proposed choices, and it binds nothing. It binds only after `catalog accept D-0012 --by
+owner`, which writes `status: accepted` with the owner's record; then it stands under "Design choices that hold".
 
 **The cap and the measurement.** The excerpt stays within 1500 tokens (a token counted as four characters). Items go in in the order binding choices, prefer lines, proposed choices, reuse rows, dependency rows
 while the whole text still fits, so the dependency rows are cut before the reuse rows (only the index's tagged
