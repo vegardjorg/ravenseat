@@ -1368,7 +1368,7 @@ export function presetRun(target, { name, dry = false, confirmed = false, write 
   const folder = env.QUEUE_FOLDER || path.join(target, config.dataFolder ?? 'scripts/.queue');
   let queue = {};
   try {
-    queue = JSON.parse(fs.readFileSync(path.join(folder, 'queue.json'), 'utf8').replace(/^﻿/, '')) ?? {};
+    queue = JSON.parse(fs.readFileSync(path.join(folder, 'queue.json'), 'utf8').replace(new RegExp('^\\uFEFF'), '')) ?? {};
   } catch {
     queue = {}; // error-ignored: no queue.json yet (a new project) holds no own values; every row reads its default
   }
