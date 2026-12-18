@@ -43,3 +43,29 @@ tester.run('date-parse-nan-guard', rule, {
     },
   ],
 });
+
+// LINT-GUARD-2: the per-file ratchet. A file may keep its baseline count of unguarded sites; one above it fails with
+// every site listed, and a file with no baseline entry has 0.
+const TWO = `if (Date.parse(a) < b) go();\nif (Date.parse(c) > d) go();`;
+const baseline = (counts) => [{ baseline: counts }];
+tester.run('date-parse-nan-guard (baseline)', rule, {
+  valid: [
+    { code: TWO, filename: 'src/old.js', options: baseline({ 'src/old.js': 2 }) },
+    { code: `if (Date.parse(a) < b) go();`, filename: 'src/old.js', options: baseline({ 'src/old.js': 2 }) },
+    { code: `const t = Date.parse(a);`, filename: 'src/new.js', options: baseline({ 'src/old.js': 2 }) },
+  ],
+  invalid: [
+    {
+      code: `${TWO}\nif (Date.parse(e) <= f) go();`,
+      filename: 'src/old.js',
+      options: baseline({ 'src/old.js': 2 }),
+      errors: [{ messageId: 'overBaseline' }, { messageId: 'overBaseline' }, { messageId: 'overBaseline' }],
+    },
+    {
+      code: `if (Date.parse(a) < b) go();`,
+      filename: 'src/new.js',
+      options: baseline({ 'src/old.js': 2 }),
+      errors: [{ messageId: 'overBaseline', data: { count: 1, allowed: 0 } }],
+    },
+  ],
+});
