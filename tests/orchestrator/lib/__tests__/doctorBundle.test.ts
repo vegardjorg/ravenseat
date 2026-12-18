@@ -153,6 +153,55 @@ describe('the bundle holds no task text (acceptance 2)', () => {
   });
 });
 
+// cicd-RV94 (KS-S44 review rest): the paths the first tests left out.
+describe('doctor --bundle edge paths', () => {
+  it('an empty input still makes a bundle: no config, no tasks, no time log, no hooks', () => {
+    const { bundle, lines } = DB.buildBundle({ home: HOME, now: new Date('2026-12-18T12:00:00Z') });
+    expect(bundle.kind).toBe('ravenseat-diagnostics');
+    expect(bundle.config).toEqual({ error: 'no queue.config.json' });
+    expect(bundle.tasks).toEqual({ total: 0, byStatus: {} });
+    expect(bundle.timeLog).toEqual({ total: 0, rows: [] });
+    expect(bundle.hooks).toBeNull();
+    expect(bundle.doctor).toEqual([]);
+    expect(bundle.versions).toEqual({ claudeCode: null });
+    expect(bundle.masked).toEqual([]);
+    expect(lines).toEqual([]);
+  });
+
+  it('a config that does not parse is named by its error, not left out', () => {
+    const { bundle } = DB.buildBundle({ home: HOME, config: null, configError: 'queue.config.json does not parse' });
+    expect(bundle.config).toEqual({ error: 'queue.config.json does not parse' });
+  });
+
+  it('a killed agent row shows exit killed', () => {
+    const { bundle } = DB.buildBundle({ home: HOME, timeRows: [{ event: 'done', agent_type: 'track', killed: true, duration_s: 5 }] });
+    expect(bundle.timeLog.rows[0]).toMatchObject({ kind: 'track', event: 'done', exit: 'killed', duration_s: 5 });
+  });
+
+  it('task texts of 8 characters or more are cut out; shorter ones stay (they would cut ordinary words)', () => {
+    const scrub = DB.scrubber({ texts: ['Abcdefg', 'Abcdefgh'] });
+    expect(scrub('x Abcdefgh y')).toBe('x <task text> y');
+    expect(scrub('x Abcdefg y')).toBe('x Abcdefg y');
+    expect(scrub('a Abcdefg-only line')).toBe('a Abcdefg-only line');
+  });
+
+  it('the secret pass leaves ordinary values alone, also under key names that hold token or key', () => {
+    const i = input();
+    i.config = {
+      tokenBudget: 'high',
+      tokens: { maxPerTrack: 300000, warnAt: '250k' },
+      keyFile: 'board.key',
+      apiKeyEnv: 'ANTHROPIC_API_KEY',
+      secretScan: { testPrefix: 'fake-' },
+      gates: { quick: ['npm run lint'] },
+    } as Record<string, unknown> as typeof i.config;
+    const { bundle, lines } = DB.buildBundle(i);
+    expect(bundle.config).toEqual(i.config);
+    expect(lines).toEqual([]);
+    expect(bundle.masked).toEqual([]);
+  });
+});
+
 const tmp: string[] = [];
 afterEach(() => {
   for (const d of tmp.splice(0)) fs.rmSync(d, { recursive: true, force: true });

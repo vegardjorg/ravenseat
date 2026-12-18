@@ -46,6 +46,18 @@
     return error;
   }
 
+  /** The id of the form's error list (the fields' aria-describedby while one is invalid). */
+  const ERROR_ID = 'add-task-error';
+
+  /**
+   * Which fields the error lines are about (pure): a line that starts with "Title" marks the title, "Project" the
+   * project. A server line about neither marks no field (it still shows in the list).
+   */
+  function invalidFields(errors) {
+    const lines = (Array.isArray(errors) ? errors : []).map(String);
+    return { title: lines.some((x) => /^title\b/i.test(x)), project: lines.some((x) => /^project\b/i.test(x)) };
+  }
+
   /**
    * The body for POST /api/plan-to-task without a plan (the dry run adds dry: true, the save adds expect). The
    * description is the mission; without one the title is. The project is also the domain (general without one).
@@ -98,7 +110,7 @@
     const listId = 'add-task-projects';
     const project = mk(doc, 'input', { id: 'add-task-project', type: 'text', list: listId, autocomplete: 'off', 'aria-describedby': 'add-task-project-help' });
     const list = mk(doc, 'datalist', { id: listId });
-    const errorBox = mk(doc, 'ul', { class: 'guard-list bulk-stop add-task-error', role: 'alert', hidden: true });
+    const errorBox = mk(doc, 'ul', { id: ERROR_ID, class: 'guard-list bulk-stop add-task-error', role: 'alert', hidden: true });
     const hint = mk(doc, 'p', { class: 'field-help add-task-hint', 'aria-live': 'polite', tabindex: '-1' });
     const add = mk(doc, 'button', { type: 'submit', class: 'button button-filled add-task-save' });
     const cancel = mk(doc, 'button', { type: 'button', class: 'button button-outline add-task-cancel', text: 'Cancel', onclick: () => o.cancel?.() });
@@ -145,6 +157,16 @@
       hint.textContent = v.hint;
       errorBox.replaceChildren(...v.error.map((x) => mk(doc, 'li', { text: x })));
       errorBox.hidden = !v.error.length;
+      // cicd-RV91 L2: the field an error is about is marked invalid and points at the error list, so a screen reader
+      // names the field with the error.
+      const bad = invalidFields(v.error);
+      for (const [name, control, help] of [['title', title, null], ['project', project, 'add-task-project-help']]) {
+        if (bad[name]) control.setAttribute('aria-invalid', 'true');
+        else control.removeAttribute?.('aria-invalid');
+        const describedBy = [help, bad[name] ? ERROR_ID : null].filter(Boolean).join(' ');
+        if (describedBy) control.setAttribute('aria-describedby', describedBy);
+        else control.removeAttribute?.('aria-describedby');
+      }
       // The fields are disabled while saving, which drops the focus out of the dialog (Esc and the focus trap would
       // stop working): the hint line holds it while saving, and the title gets it back after a failed save.
       const to = focusAfter(was, shown);
@@ -339,6 +361,6 @@
     return button;
   }
 
-  root.QueueAddTask = Object.freeze({ suggestId, localErrors, body, view, focusAfter, flow, projectList, create, open, close, mount });
+  root.QueueAddTask = Object.freeze({ suggestId, localErrors, invalidFields, body, view, focusAfter, flow, projectList, create, open, close, mount });
   mount();
 })(typeof window !== 'undefined' ? window : null);

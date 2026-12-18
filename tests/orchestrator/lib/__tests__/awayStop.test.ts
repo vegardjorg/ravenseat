@@ -121,6 +121,22 @@ describe('pulseStep: the pulse sets the drain once when a limit is reached', () 
     ]);
     expect(printed({ until: T0, maxMerged: null, maxSpend: null }, harness().deps)).toEqual([]);
   });
+  // cicd-RV96 (KS-S43 gap#2 L1): the WIRE lines are applied now, so the real pulseCheck.mjs is pinned, not a rebuilt
+  // copy: it parses the flags, sets args.awayStop from pulseStep, and prints its line after the drain line. A
+  // pulse-level run would be a spawned CLI (an end-to-end test), so the source is read here instead.
+  it('pulseCheck.mjs parses the flags, stores pulseStep on args.awayStop and prints its line after the drain line', () => {
+    const fs = require('node:fs');
+    const path = require('node:path');
+    const src: string = fs.readFileSync(path.join(__dirname, '../../../../plugin/scripts/orchestrator/cli/pulseCheck.mjs'), 'utf8');
+    expect(src).toMatch(/require\('\.\/lib\/awayStop\.js'\)\.limitArgs\(out\)/);
+    expect(src).toMatch(/args\.awayStop = require\('\.\/lib\/awayStop\.js'\)\.pulseStep\(args, \{[^}]*read[^}]*edit[^}]*rows:/);
+    const drainAt = src.indexOf('if (drain) lines.push(drain);');
+    const awayAt = src.indexOf('if (args.awayStop?.line) lines.push(args.awayStop.line);');
+    expect(drainAt).toBeGreaterThan(0);
+    expect(awayAt).toBeGreaterThan(drainAt);
+    // The display line goes in `lines` only, never in the items (so never in the exit code).
+    expect(src).not.toMatch(/items\.push\(args\.awayStop/);
+  });
   it('acceptance 2: under the limit nothing changes', () => {
     const { state, deps } = harness({ events: [{ time: at(-10), usd: 50 }, { time: at(5), usd: 6 }] });
     expect(AS.pulseStep({ until: T0, maxMerged: null, maxSpend: 10 }, deps)).toBeNull();
