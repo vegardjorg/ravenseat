@@ -1256,7 +1256,8 @@ function turnSpikeAttention(t) {
       (x.version ? ` on Claude Code ${x.version}` : '') +
       (w.length > 1 ? ` (and ${plural(w.length - 1, 'more warning')})` : '') +
       ': a model or Claude Code update may have changed it.',
-    tab: 'cost',
+    // The per-type table sits in the Machine tab's Tool errors fold; openStatTab opens and scrolls to it.
+    tab: 'errors',
   };
 }
 
@@ -1674,6 +1675,7 @@ const STAT_TAB_NAMES = Object.freeze({
   ...Object.fromEntries(STAT_TABS.map((x) => [x.key, x.label])),
   efficiency: 'Cost detail',
   decisions: 'Decisions',
+  errors: 'per-turn table',
 });
 /**
  * Opens a sub-tab: Decisions, or a Statistics tab (selected, its tab focused). A deep-dive fold's id opens the fold and
@@ -1959,7 +1961,8 @@ function costSectionOf(d) {
   const folds = [];
   // ST-INSIGHT-HEALTH: the cost with no task by reason sits in the same fold, so it shows even without an expensive task.
   const unlinked = unlinkedBody(c?.unlinked, d.windowDays);
-  if (c?.expensive?.length || unlinked)
+  // Opened for the reasons alone only when there are some; with expensive tasks the empty or error line shows inside.
+  if (c?.expensive?.length || c?.unlinked?.state === 'ok')
     folds.push(
       deepFold(
         'expensive',
@@ -2484,7 +2487,18 @@ function lowerSections(d) {
 }
 /** The Set of section ids (tabs) drawn: the targets the Needs attention links may open. */
 function sectionTargets(lower) {
-  return new Set(lower.map(statSectionTab).filter(Boolean));
+  const out = new Set();
+  for (const p of lower) {
+    const tab = statSectionTab(p);
+    if (tab) out.add(tab);
+    // ST-INSIGHT-HEALTH: the deep-dive folds drawn inside a panel are targets too (an item may open one, as 'errors').
+    const folds = typeof p?.querySelectorAll === 'function' ? p.querySelectorAll('details.stat-deep') : [];
+    for (const f of folds) {
+      const id = statSectionTab(f);
+      if (id) out.add(id);
+    }
+  }
+  return out;
 }
 /**
  * ST-B: the line under the header while the figures on the page are not the latest. A failed fetch says so even with

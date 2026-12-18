@@ -56,6 +56,8 @@ const NAMES = [
   'compactionLine',
   'unlinkedBody',
   'remarkLine',
+  'sectionTargets',
+  'attentionTargetOk',
 ];
 
 let B: Record<string, (...a: any[]) => any>;
@@ -75,6 +77,7 @@ beforeAll(async () => {
     toggletip: (id: string, o: { label?: string } = {}) => stubEl('button', { 'data-toggletip-id': id, label: o.label }),
     adviceLine: (text: string) => stubEl('p', { class: 'graph-advice', text }),
     HELP_TEXTS,
+    statSectionTab: (fold: { id?: string }) => /^stat-section-(.+)$/.exec(fold?.id ?? '')?.[1] ?? null,
   };
   const env = new Proxy(own, {
     has: (o, k) => typeof k === 'string' && (k in o || !(k in globalThis)),
@@ -115,7 +118,7 @@ describe('the per-turn token check (acceptance 1)', () => {
     const t = D.turnSpikes(doneRows(300), { now });
     expect(B.turnSpikeAttention(t)).toEqual({
       text: 'track output per turn is 3x its 14-day median on Claude Code 2.2.0: a model or Claude Code update may have changed it.',
-      tab: 'cost',
+      tab: 'errors',
     });
     const two = { ...t, warnings: [...t.warnings, { ...t.warnings[0], metric: 'thinking', ratio: 2.4 }] };
     expect(B.turnSpikeAttention(two).text).toContain('(and 1 more warning)');
@@ -123,6 +126,19 @@ describe('the per-turn token check (acceptance 1)', () => {
     expect(B.turnSpikeAttention({ state: 'error' })).toBeNull();
     expect(B.turnSpikeAttention(undefined)).toBeNull();
     expect(source).toContain('(d) => turnSpikeAttention(d.sections?.machine?.turnCheck),');
+  });
+
+  it('the item links to the Tool errors fold that holds the per-turn table, and that fold is a link target', () => {
+    expect(B.turnSpikeAttention(D.turnSpikes(doneRows(300), { now })).tab).toBe('errors');
+    // The fold the table is drawn in carries that id (deepFold('errors', ...) gives stat-section-errors).
+    expect(source).toContain("deepFold('errors', 'Tool errors, API errors and the per-turn watchdog', [...(errors ?? []), ...(turns ?? [])])");
+    expect(source).toContain("errors: 'per-turn table',");
+    // A drawn panel's deep-dive folds count as targets, so the strip keeps the link.
+    const machine = { id: 'stat-section-machine', querySelectorAll: (sel: string) => (sel === 'details.stat-deep' ? [{ id: 'stat-section-errors' }, { id: 'x' }] : []) };
+    const targets = B.sectionTargets([{ id: 'stat-section-cost' }, machine]);
+    expect([...targets]).toEqual(['cost', 'machine', 'errors']);
+    expect(B.attentionTargetOk('errors', targets)).toBe(true);
+    expect(B.attentionTargetOk('errors', B.sectionTargets([{ id: 'stat-section-machine' }]))).toBe(false);
   });
 
   it('the per-turn table in the Tool errors fold; a baseline under 5 agents says too few; empty and error lines', () => {
