@@ -1,0 +1,192 @@
+// =============================================================
+// clientLaunch.test.ts: per-client launch (CLIENT-LAUNCH-1). Unit only: an injected registry and adapter, no codex
+// or agy run, no child process.
+// =============================================================
+import { describe, expect, it, vi } from 'vitest';
+
+/* eslint-disable @typescript-eslint/no-require-imports */
+const CLN = require('../../../../plugin/scripts/orchestrator/lib/clientLaunch.js');
+const TL = require('../../../../plugin/scripts/orchestrator/lib/trackLauncher.js');
+const MD = require('../../../../plugin/scripts/orchestrator/lib/logic/missionDescriptor.js');
+const CL = require('../../../../plugin/scripts/orchestrator/lib/clients/index.js');
+/* eslint-enable @typescript-eslint/no-require-imports */
+
+type Res = { ok: boolean; error?: string | null; pid?: number | null; externalId?: string | null };
+
+/** A registry like lib/clients/index.js with injected adapters; launchThroughClient routes as index.js:280 does. */
+function fakeRegistry(adapters: Array<Record<string, unknown>>) {
+  const clientFor = (id: string | null | undefined) => {
+    const want = id == null || id === '' ? 'claude' : String(id).toLowerCase();
+    const a = adapters.find((x) => x.id === want);
+    if (!a) throw new Error(`Unknown client "${id}"`);
+    return a;
+  };
+  return {
+    clientFor,
+    runsAsAgent: (id: string) => id === 'claude',
+    launchThroughClient: (payload: { client?: string }, cfg: object, opts: object) => {
+      const a = clientFor(payload.client) as { launch?: (p: object, c: object, o: object) => Res };
+      if (typeof a.launch === 'function') return a.launch(payload, cfg, opts);
+      return { ok: false, error: 'tracks.launch is not configured' };
+    },
+  };
+}
+
+const claude = { id: 'claude' };
+const codexAdapter = (launch: (p: object, c: object, o: object) => Res, extra: Record<string, unknown> = {}) => ({
+  id: 'codex',
+  readOnlyOnly: true,
+  launch: vi.fn(launch),
+  ...extra,
+});
+
+const descriptorOf = (task: { id: string; class: string; client?: string }, attemptId = 'a1') =>
+  MD.missionDescriptor(task, { client: task.client ?? 'claude', promptFile: `/s/prompt-${task.id}.md`, baseSha: 'abc1234', attemptId });
+
+const ON = { clients: { codex: { autoLaunch: true } } };
+
+describe('lib/clientLaunch.js (CLIENT-LAUNCH-1)', () => {
+  it('AC1: with clients.codex.autoLaunch on, a ready Codex U task launches through the adapter and the Claude task in the same fill keeps its Agent line', () => {
+    const codex = codexAdapter(() => ({ ok: true, pid: 4242, externalId: 'cx-1' }));
+    const reg = fakeRegistry([claude, codex]);
+    const dCodex = descriptorOf({ id: 'CX-U', class: 'U', client: 'codex' });
+    const dClaude = descriptorOf({ id: 'CL-K', class: 'K' });
+
+    const p = CLN.plan([dClaude, dCodex], ON, { clients: reg });
+    expect(p.launch.map((x: { d: { task_id: string } }) => x.d.task_id)).toEqual(['CX-U']);
+    expect(p.agent.map((x: { task_id: string }) => x.task_id)).toEqual(['CL-K']);
+
+    // The same descriptor as tracks.launch (trackLauncher.buildLaunchPayload), through the registry's launch route.
+    const entry = p.launch[0];
+    const payload = TL.buildLaunchPayload(entry.d, { root: '/r', scratchpad: '/s', worktree: '/r/wt', reason: 'fill' });
+    const res = reg.launchThroughClient(payload, entry.cfg, { root: '/r', launchDir: '/s' });
+    expect(res.ok).toBe(true);
+    expect(codex.launch).toHaveBeenCalledTimes(1);
+    expect(codex.launch.mock.calls[0][0]).toMatchObject({ schema: 'ravenseat.launch.v1', task_id: 'CX-U', client: 'codex', class: 'U', attempt_id: 'a1' });
+
+    // The rest get the built-in same-turn Agent lines (the real registry): the Claude task only.
+    const lines = CL.sameTurnLines(p.agent, []).join('\n');
+    expect(lines).toContain('Start these in the SAME turn:');
+    expect(lines).toContain('CL-K');
+    expect(lines).not.toContain('CX-U');
+  });
+
+  it('AC2: a failed adapter launch puts the task back to waiting with the attempt closed as launch-failed', () => {
+    const codex = codexAdapter(() => ({ ok: false, error: 'codex exited 1' }));
+    const reg = fakeRegistry([claude, codex]);
+    const task = {
+      id: 'CX-U',
+      class: 'U',
+      client: 'codex',
+      status: 'running',
+      started: '2026-12-18T10:00:00.000Z',
+      attempts: [{ id: 'a1', state: 'reserved', round: 0, reserved: '2026-12-18T10:00:00.000Z' }],
+    };
+    const p = CLN.plan([descriptorOf(task)], ON, { clients: reg });
+    const entry = p.launch[0];
+    const res = reg.launchThroughClient(TL.buildLaunchPayload(entry.d, { root: '/r', scratchpad: '/s' }), entry.cfg, {});
+    expect(res.ok).toBe(false);
+
+    CLN.applyLaunchFailed(task, { attemptId: entry.d.attempt_id, now: '2026-12-18T10:01:00.000Z', rollback: entry.d.new !== false });
+    expect(task.status).toBe('waiting');
+    expect('started' in task).toBe(false);
+    expect(task.attempts[0]).toMatchObject({ id: 'a1', state: 'ended', outcome: 'launch-failed', ended: '2026-12-18T10:01:00.000Z' });
+  });
+
+  it('a failed fix-round launch (rollback off) closes the attempt but keeps the task running', () => {
+    const task = { id: 'T', status: 'running', started: 'x', attempts: [{ id: 'a2', state: 'reserved' }] };
+    CLN.applyLaunchFailed(task, { attemptId: 'a2', now: 'n', rollback: false });
+    expect(task.status).toBe('running');
+    expect(task.started).toBe('x');
+    expect(task.attempts[0]).toMatchObject({ state: 'ended', outcome: 'launch-failed' });
+  });
+
+  describe('AC3: never launched', () => {
+    const launch = () => ({ ok: true });
+    const cases: Array<[string, { class: string; client: string }, object, Record<string, unknown>]> = [
+      ['autoLaunch off (default)', { class: 'U', client: 'codex' }, {}, {}],
+      ['autoLaunch not exactly true', { class: 'U', client: 'codex' }, { clients: { codex: { autoLaunch: 'true' } } }, {}],
+      ['a write class (K) on read-only Codex', { class: 'K', client: 'codex' }, ON, {}],
+      ['a write class (D) on read-only Codex', { class: 'D', client: 'codex' }, ON, {}],
+      ['a write class (D+) on read-only Codex', { class: 'D+', client: 'codex' }, ON, {}],
+      ['no class at all', { class: undefined as unknown as string, client: 'codex' }, ON, {}],
+      ['readiness unknown (adapter does not say readOnlyOnly)', { class: 'U', client: 'codex' }, ON, { readOnlyOnly: undefined }],
+      ['autoLaunch on for another client only', { class: 'U', client: 'codex' }, { clients: { antigravity: { autoLaunch: true } } }, {}],
+    ];
+    for (const [name, task, cfg, extra] of cases) {
+      it(name, () => {
+        const codex = codexAdapter(launch, extra);
+        const reg = fakeRegistry([claude, codex]);
+        const d = descriptorOf({ id: 'CX', ...task });
+        expect(CLN.launchable(d, cfg, { clients: reg }).ok).toBe(false);
+        const p = CLN.plan([d], cfg, { clients: reg });
+        expect(p.launch).toEqual([]);
+        expect(p.agent).toEqual([d]);
+        expect(codex.launch).not.toHaveBeenCalled();
+      });
+    }
+
+    it('an unknown client, and --no-launch', () => {
+      const reg = fakeRegistry([claude, codexAdapter(launch)]);
+      expect(CLN.launchable({ client: 'nope', class: 'U' }, ON, { clients: reg })).toMatchObject({ ok: false, why: 'unknown client' });
+      const d = descriptorOf({ id: 'CX', class: 'U', client: 'codex' });
+      expect(CLN.plan([d], ON, { clients: reg, noLaunch: true })).toEqual({ launch: [], agent: [d] });
+    });
+
+    it('no launcher: the adapter has no launch() and neither clients.<id>.launch nor tracks.launch is set', () => {
+      const codex = { id: 'codex', readOnlyOnly: true };
+      const reg = fakeRegistry([claude, codex]);
+      const r = CLN.launchable({ client: 'codex', class: 'U' }, ON, { clients: reg });
+      expect(r).toMatchObject({ ok: false });
+      expect(r.why).toContain('no launcher');
+    });
+
+    it('the real registry: Codex and Antigravity U tasks wait with autoLaunch off; Claude is never a client launch', () => {
+      expect(CLN.launchable({ client: 'codex', class: 'U' }, {}, { hostId: 'claude' }).ok).toBe(false);
+      expect(CLN.launchable({ client: 'antigravity', class: 'U' }, {}, { hostId: 'claude' }).ok).toBe(false);
+      expect(CLN.launchable({ class: 'U' }, ON, { hostId: 'claude' })).toMatchObject({ ok: false, agent: true });
+      // Codex is read-only in the real registry: a K task never launches, even with autoLaunch and a launcher.
+      const cfg = { clients: { codex: { autoLaunch: true, launch: ['node', 'x.mjs'] } } };
+      expect(CLN.launchable({ client: 'codex', class: 'K' }, cfg, { hostId: 'claude' }).ok).toBe(false);
+    });
+  });
+
+  it('the real registry: a Codex U task with its own clients.codex.launch argv launches with that argv as tracks.launch; Claude keeps the Agent path', () => {
+    const cfg = { clients: { codex: { autoLaunch: true, launch: ['node', 'codex-launch.mjs'] } } };
+    const r = CLN.launchable({ client: 'codex', class: 'U' }, cfg, { hostId: 'claude' });
+    expect(r).toMatchObject({ ok: true, client: 'codex' });
+    expect(r.cfg.tracks.launch).toEqual(['node', 'codex-launch.mjs']);
+    expect(cfg).not.toHaveProperty('tracks'); // the queue config is not changed
+    const p = CLN.plan([descriptorOf({ id: 'CL', class: 'K' }), descriptorOf({ id: 'CX', class: 'U', client: 'codex' })], cfg, { hostId: 'claude' });
+    expect(p.launch.map((x: { d: { task_id: string } }) => x.d.task_id)).toEqual(['CX']);
+    expect(p.agent.map((x: { task_id: string }) => x.task_id)).toEqual(['CL']);
+  });
+
+  it('tracks.launch on keeps launching every descriptor (the whole-queue launcher, as before)', () => {
+    const reg = fakeRegistry([claude, codexAdapter(() => ({ ok: true }))]);
+    const cfg = { tracks: { launch: ['node', 'all.mjs'] } };
+    const d = descriptorOf({ id: 'CL', class: 'K' });
+    const p = CLN.plan([d], cfg, { clients: reg });
+    expect(p.launch).toEqual([{ d, cfg, client: 'claude' }]);
+    expect(p.agent).toEqual([]);
+  });
+
+  it('a shell-string clients.<id>.launch is refused, never launched, and setupProblems names it', () => {
+    const cfg = { clients: { codex: { autoLaunch: true, launch: 'codex exec' } } };
+    const r = CLN.launchable({ client: 'codex', class: 'U' }, cfg, { hostId: 'claude' });
+    expect(r.ok).toBe(false);
+    expect(r.why).toContain('argv list');
+    expect(CLN.setupProblems(cfg.clients)).toEqual([expect.stringContaining('clients.codex.launch')]);
+    expect(CLN.setupProblems({ codex: { autoLaunch: 'yes' } })).toEqual(['clients.codex.autoLaunch must be true or false']);
+    expect(CLN.setupProblems({ codex: { autoLaunch: false, launch: null } })).toEqual([]);
+    expect(CLN.setupProblems(null)).toEqual([]);
+    expect(CLN.setupProblems([])).toEqual(['clients must be an object']);
+  });
+
+  it('readyFor: read-only takes U only; unknown readiness is refused', () => {
+    expect(CLN.readyFor({ id: 'codex', readOnlyOnly: true }, 'U')).toEqual({ ok: true, why: null });
+    expect(CLN.readyFor({ id: 'codex', readOnlyOnly: true }, 'K').ok).toBe(false);
+    expect(CLN.readyFor({ id: 'x' }, 'U').ok).toBe(false);
+    expect(CLN.readyFor(null, 'U').ok).toBe(false);
+  });
+});
