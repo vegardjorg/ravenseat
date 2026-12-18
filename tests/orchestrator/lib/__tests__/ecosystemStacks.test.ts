@@ -148,8 +148,8 @@ describe('heavy --now accepts targeted runs beyond vitest (acceptance 3)', () =>
   });
 
   it('jest with test files', () => {
-    expect(t(['npx', 'jest', 'src/a.test.ts', 'src/b.spec.js'])).toBe(true);
-    expect(t(['npx', 'jest', '--runInBand', 'src/a.test.ts'])).toBe(true);
+    expect(t(['npx', 'jest', '--runTestsByPath', 'src/a.test.ts', 'src/b.spec.js'])).toBe(true);
+    expect(t(['npx', 'jest', '--runInBand', '--runTestsByPath', 'src/a.test.ts'])).toBe(true);
     // fix 2 (sec r2 M1): jest array options take the next words, so a value flag is never targeted
     expect(t(['npx', 'jest', '-t', 'name', 'src/a.test.ts'])).toBe(false);
     expect(t(['npx', 'jest', '--selectProjects', 'p', 'src/a.test.ts'])).toBe(false);
@@ -184,7 +184,7 @@ describe('heavy --now accepts targeted runs beyond vitest (acceptance 3)', () =>
   });
 
   it('flags on the short no-value lists stay accepted; any other flag or a value is not (fix 2)', () => {
-    expect(t(['npx', 'jest', '--runInBand', '--ci', 'src/a.test.ts'])).toBe(true);
+    expect(t(['npx', 'jest', '--runInBand', '--ci', '--runTestsByPath', 'src/a.test.ts'])).toBe(true);
     expect(t(['pytest', '-q', '-x', 'tests/test_a.py'])).toBe(true);
     expect(t(['pytest', '-rA', 'tests/test_a.py'])).toBe(false);
     expect(t(['go', 'test', '-v', '-failfast', './pkg/a'])).toBe(true);
@@ -231,8 +231,19 @@ describe('heavy --now accepts targeted runs beyond vitest (acceptance 3)', () =>
     expect(t(['npx', 'jest', '\\w.test.ts'])).toBe(false);
     expect(t(['npx', 'jest', '\\b.test.ts'])).toBe(false);
     expect(t(['npx', 'jest', 'src\\a.test.ts'])).toBe(false);
-    expect(t(['npx', 'jest', 'src/a.test.ts'])).toBe(true);
+    expect(t(['npx', 'jest', '--runTestsByPath', 'src/a.test.ts'])).toBe(true);
     expect(t(['npx', 'vitest', 'run', 'C:\\p\\tests\\a.test.ts'])).toBe(true);
+  });
+
+  it('jest is targeted only with --runTestsByPath, so a word is an exact path, never an unanchored regex (cicd-RV85)', () => {
+    // without it jest reads `e.test.ts` as a regex that matches every file ending in e.test.ts (and . is any character)
+    expect(t(['npx', 'jest', 'e.test.ts'])).toBe(false);
+    expect(t(['npx', 'jest', 'src/a.test.ts'])).toBe(false);
+    expect(t(['npx', 'jest', '--ci', 'a/e.test.ts'])).toBe(false);
+    expect(t(['npx', 'jest', '--runTestsByPath', 'e.test.ts'])).toBe(true);
+    expect(t(['npx', 'jest', 'src/a.test.ts', '--runTestsByPath'])).toBe(true);
+    expect(t(['npx', 'jest', '--runTestsByPath'])).toBe(false);
+    expect(t(['npx', 'jest', '--runTestsByPath=false', 'src/a.test.ts'])).toBe(false);
   });
 
   it('a vitest run keeps its rule', () => {
