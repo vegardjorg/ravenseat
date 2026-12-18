@@ -1,15 +1,29 @@
 // =============================================================
-// boardScriptNames.test.ts: the board's classic scripts (queue-board/board/*.js) share one page scope, so two of them
-// must never declare the same top-level name. A `const x` in one and a `function x` in another throws
+// boardScriptNames.test.ts: every classic script the board page loads (the <script src> entries in
+// queue-board/index.html: board/*.js, plans/*.js, a11y.js, graph.js, the shared lib/ rules ...) shares one page scope,
+// so two of them must never declare the same top-level name. A `const x` in one and a `function x` in another throws
 // "Identifier 'x' has already been declared" in the browser and the second script never loads (STATS-FOCUSLINE-1:
 // statistics.js's focusLine against views.js's const focusLine); two functions with one name silently replace each
-// other. Both are caught here by parsing each script's top-level declarations, without running anything.
+// other. Both are caught here by parsing each script's top-level declarations with espree (ESLint's parser), without
+// running anything.
 // =============================================================
 import { describe, it, expect } from 'vitest';
-import { readFileSync, readdirSync } from 'fs';
+import { existsSync, readFileSync } from 'fs';
 import { join } from 'path';
-import { parse } from 'acorn';
+// espree is ESLint's own parser (a direct dependency of the eslint devDependency); it ships no types.
+import { parse } from 'espree';
 import { CLIENT } from './boardClient';
+
+/**
+ * The classic scripts index.html loads, in page order, as files: '/x.js' is queue-board/x.js, or lib/x.js for the shared
+ * rules the server hands out under the same name (/queueGraph.js, /queuePlanView.js ...). Null for a src with no file.
+ */
+export function pageScripts(html: string): { src: string; file: string | null }[] {
+  return [...html.matchAll(/<script\b[^>]*\bsrc="\/([^"]+\.js)"/g)].map(([, src]) => {
+    const file = [join(CLIENT, src), join(CLIENT, '..', 'lib', src)].find((f) => existsSync(f)) ?? null;
+    return { src, file };
+  });
+}
 
 type Node = { type: string; [k: string]: any };
 
@@ -34,7 +48,7 @@ function patternNames(p: Node | null): string[] {
 
 /** The top-level names one classic script declares (var, let, const, function, class). */
 export function topLevelNames(source: string): string[] {
-  const ast = parse(source, { ecmaVersion: 'latest', sourceType: 'script', allowHashBang: true }) as unknown as Node;
+  const ast = parse(source, { ecmaVersion: 'latest', sourceType: 'script' }) as unknown as Node;
   const names: string[] = [];
   for (const s of ast.body as Node[]) {
     if (s.type === 'VariableDeclaration') for (const d of s.declarations) names.push(...patternNames(d.id));
@@ -75,11 +89,19 @@ describe('the board scripts share one page scope: no top-level name twice', () =
     expect(duplicateNames([{ file: 'a.js', source: 'const a = 1;' }, { file: 'b.js', source: 'function b() {}' }])).toEqual([]);
   });
 
-  it('no two board/*.js scripts declare the same top-level name', () => {
-    const dir = join(CLIENT, 'board');
-    const files = readdirSync(dir).filter((f) => f.endsWith('.js'));
-    expect(files.length).toBeGreaterThan(10);
-    const scripts = files.map((f) => ({ file: f, source: readFileSync(join(dir, f), 'utf8') }));
+  it('reads every <script src> of the page, the lib/ rules included', () => {
+    const list = pageScripts('<script src="/a11y.js" defer></script><script src="/queueGraph.js" defer></script>');
+    expect(list.map((s) => s.src)).toEqual(['a11y.js', 'queueGraph.js']);
+    expect(list[1].file).toBe(join(CLIENT, '..', 'lib', 'queueGraph.js'));
+  });
+
+  it('no two classic scripts on the board page declare the same top-level name', () => {
+    const list = pageScripts(readFileSync(join(CLIENT, 'index.html'), 'utf8'));
+    // Every src resolves to a file (a missing one would be left out of the check without notice).
+    expect(list.filter((s) => !s.file).map((s) => s.src)).toEqual([]);
+    expect(list.filter((s) => s.src.startsWith('board/')).length).toBeGreaterThan(10);
+    expect(list.filter((s) => !s.src.startsWith('board/')).length).toBeGreaterThan(10);
+    const scripts = list.map((s) => ({ file: s.src, source: readFileSync(s.file!, 'utf8') }));
     expect(duplicateNames(scripts)).toEqual([]);
   });
 });
