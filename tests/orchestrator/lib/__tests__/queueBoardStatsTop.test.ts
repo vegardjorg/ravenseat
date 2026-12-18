@@ -345,27 +345,52 @@ describe('one duration form', () => {
 const topSource = readFileSync(join(__dirname, '..', '..', '..', '..', 'plugin', 'scripts', 'orchestrator', 'queue-board', 'board', 'top.js'), 'utf8');
 const fetchBlock = /let fetchingStat = false;[\s\S]*?\r?\nasync function getStatistics\(\) \{[\s\S]*?\r?\n\}/.exec(topSource)?.[0] ?? '';
 const flush = () => new Promise((r) => setTimeout(r, 0));
-function fetcher(days = 14) {
-  const st = { key: 'k', view: 'statistics', stat: { data: null as any, version: null as string | null, error: null as string | null } };
+// STATS-INSTANT-1: the fetch is in parts (?part=), so each request is answered by its URL: `answer('summary', …)`
+// releases the open request for that part.
+function fetcher(days = 14, tab = 'cost') {
+  const st = { key: 'k', view: 'statistics', stat: { data: null as any, version: null as string | null, error: null as string | null, parts: undefined as any } };
   let now = days;
   let draws = 0;
   const asked: string[] = [];
-  const answers: { resolve: (v: unknown) => void; reject: (e: unknown) => void }[] = [];
+  const open: { url: string; resolve: (v: unknown) => void; reject: (e: unknown) => void }[] = [];
   const api = (url: string) => {
     asked.push(url);
-    return new Promise((resolve, reject) => answers.push({ resolve, reject }));
+    return new Promise((resolve, reject) => open.push({ url, resolve, reject }));
   };
   // eslint-disable-next-line no-new-func
-  const get = new Function('t', 'api', 'statDays', 'draw', `${fetchBlock}\nreturn getStatistics;`)(st, api, () => now, () => {
-    draws++;
-  }) as () => Promise<void>;
+  const get = new Function('t', 'api', 'statDays', 'draw', 'statTabNow', `${fetchBlock}\nreturn getStatistics;`)(
+    st,
+    api,
+    () => now,
+    () => {
+      draws++;
+    },
+    () => tab,
+  ) as () => Promise<void>;
   // As setStatDays: the window saved, the version dropped, a fetch asked for.
   const pick = (n: number) => {
     now = n;
     st.stat.version = null;
     get();
   };
-  return { st, get, pick, asked, answers, draws: () => draws };
+  /** Releases the open request for `part` (the first one asked), with an answer or (an Error) a failure. */
+  const answer = async (part: string, value: unknown) => {
+    const i = open.findIndex((o) => o.url.includes(`&part=${part}`));
+    if (i < 0) throw new Error(`no open request for ${part}: ${open.map((o) => o.url).join(', ')}`);
+    const [o] = open.splice(i, 1);
+    if (value instanceof Error) o.reject(value);
+    else o.resolve(value);
+    await flush();
+  };
+  /** Answers every open request with its part's figures for `win` (or "unchanged"). */
+  const answerAll = async (win: number, unchanged = false) => {
+    while (open.length) {
+      const part = /&part=(\w+)/.exec(open[0].url)![1];
+      await answer(part, unchanged ? { unchanged: true } : { part, data: { windowDays: win, part }, version: `${part}-${win}` });
+    }
+  };
+  const parts = (s: string) => s.split(',').map((p) => `/api/statistics?days=${now}&part=${p}`);
+  return { st, get, pick, asked, open, answer, answerAll, parts, draws: () => draws };
 }
 
 describe('H7: a window pick during a running fetch', () => {
@@ -373,50 +398,98 @@ describe('H7: a window pick during a running fetch', () => {
     expect(fetchBlock).toContain('statRefetch');
   });
 
+  // STATS-INSTANT-1 (acceptance 3): the chosen tab's part first, the others after, each drawn as it arrives.
+  it('the summary and the chosen tab are asked first; the other tabs after them, without a reload', async () => {
+    const f = fetcher(14, 'machine');
+    f.get();
+    expect(f.asked).toEqual(f.parts('summary,machine'));
+    await f.answer('machine', { data: { windowDays: 14, part: 'machine' }, version: 'm1' });
+    // The chosen tab fills at once (a draw), before the summary is in and before any other tab is asked.
+    expect(f.draws()).toBe(1);
+    expect(f.st.stat.parts.machine).toMatchObject({ days: 14, version: 'm1', data: { part: 'machine' } });
+    expect(f.asked).toHaveLength(2);
+    await f.answer('summary', { data: { windowDays: 14, part: 'summary' }, version: 's1' });
+    expect(f.st.stat).toMatchObject({ data: { part: 'summary' }, version: 's1' });
+    expect(f.asked.slice(2)).toEqual(f.parts('cost,flow,quality'));
+    await f.answerAll(14);
+    // One draw per part, each kept with its own version; nothing asked twice.
+    expect(f.draws()).toBe(5);
+    expect(Object.keys(f.st.stat.parts).sort()).toEqual(['cost', 'flow', 'machine', 'quality', 'summary']);
+    expect(f.asked).toHaveLength(5);
+  });
+
+  it('a poll sends each part\'s version, and an "updating" mark that changes redraws once', async () => {
+    const f = fetcher(14);
+    f.get();
+    await f.answerAll(14);
+    const drawn = f.draws();
+    f.get();
+    expect(f.asked.slice(5, 7)).toEqual([
+      '/api/statistics?days=14&part=summary&version=summary-14',
+      '/api/statistics?days=14&part=cost&version=cost-14',
+    ]);
+    await f.answer('summary', { unchanged: true, updating: true });
+    expect(f.st.stat.parts.summary.updating).toBe(true);
+    expect(f.draws()).toBe(drawn + 1);
+    await f.answerAll(14, true);
+    expect(f.draws()).toBe(drawn + 1);
+  });
+
   it('a pick while a fetch runs is kept, the old window\'s answer is dropped, and the page ends on the chosen window', async () => {
     const f = fetcher(14);
     f.get();
     f.pick(28);
-    // No second request while the first runs.
-    expect(f.asked).toEqual(['/api/statistics?days=14']);
-    f.answers[0].resolve({ data: { windowDays: 14 }, version: 'v14' });
-    await flush();
-    // The 14-day answer never reaches the page; the fetch runs again for 28.
+    // No new request while the first wave runs.
+    expect(f.asked).toEqual(['/api/statistics?days=14&part=summary', '/api/statistics?days=14&part=cost']);
+    await f.answer('summary', { data: { windowDays: 14 }, version: 's14' });
+    await f.answer('cost', { data: { windowDays: 14 }, version: 'c14' });
+    // The 14-day answers never reach the page, the rest of the 14-day parts is never asked; the fetch runs for 28.
     expect(f.st.stat).toMatchObject({ data: null, version: null });
+    expect(f.st.stat.parts).toEqual({});
     expect(f.draws()).toBe(0);
-    expect(f.asked).toEqual(['/api/statistics?days=14', '/api/statistics?days=28']);
-    f.answers[1].resolve({ data: { windowDays: 28 }, version: 'v28' });
-    await flush();
-    expect(f.st.stat).toMatchObject({ data: { windowDays: 28 }, version: 'v28', error: null });
-    expect(f.draws()).toBe(1);
-    expect(f.asked).toHaveLength(2);
+    expect(f.asked.slice(2)).toEqual(f.parts('summary,cost'));
+    await f.answerAll(28);
+    expect(f.st.stat).toMatchObject({ data: { windowDays: 28, part: 'summary' }, version: 'summary-28', error: null });
+    expect(f.draws()).toBe(5);
+    expect(f.asked).toHaveLength(7);
   });
 
   it('never: an older answer overwrites a newer pick, also with two picks in a row (7 then 28 while 14 runs)', async () => {
     const f = fetcher(14);
-    f.st.stat = { data: { windowDays: 14 }, version: 'v14', error: null };
+    f.st.stat = { data: { windowDays: 14 }, version: 'v14', error: null, parts: undefined };
     f.get();
     f.pick(7);
     f.pick(28);
-    f.answers[0].resolve({ data: { windowDays: 14 }, version: 'v14b' });
-    await flush();
+    await f.answer('summary', { data: { windowDays: 14 }, version: 'v14b' });
+    await f.answer('cost', { data: { windowDays: 14 }, version: 'c14b' });
     expect(f.st.stat.data).toEqual({ windowDays: 14 });
     expect(f.st.stat.version).toBeNull();
-    expect(f.asked[1]).toBe('/api/statistics?days=28');
-    f.answers[1].resolve({ data: { windowDays: 28 }, version: 'v28' });
-    await flush();
-    expect(f.st.stat.data).toEqual({ windowDays: 28 });
-    expect(f.asked).toHaveLength(2);
+    expect(f.asked.slice(2)).toEqual(f.parts('summary,cost'));
+    await f.answerAll(28);
+    expect(f.st.stat.data).toEqual({ windowDays: 28, part: 'summary' });
+    expect(Object.values(f.st.stat.parts).map((p: any) => p.days)).toEqual([28, 28, 28, 28, 28]);
+    expect(f.asked).toHaveLength(7);
   });
 
   it('an old window\'s failure is dropped too: no red banner for a window no longer shown', async () => {
     const f = fetcher(14);
     f.get();
     f.pick(7);
-    f.answers[0].reject(new Error('HTTP 500'));
-    await flush();
+    await f.answer('summary', new Error('HTTP 500'));
+    await f.answer('cost', new Error('HTTP 500'));
     expect(f.st.stat.error).toBeNull();
-    expect(f.asked[1]).toBe('/api/statistics?days=7');
+    expect(f.asked[2]).toBe('/api/statistics?days=7&part=summary');
+  });
+
+  it('a failed part shows the error once the round is over; the parts that came are kept', async () => {
+    const f = fetcher(14);
+    f.get();
+    await f.answer('summary', { data: { windowDays: 14 }, version: 's' });
+    await f.answer('cost', new Error('HTTP 503'));
+    await f.answerAll(14);
+    expect(f.st.stat.error).toBe('HTTP 503');
+    expect(f.st.stat.parts.cost).toBeUndefined();
+    expect(f.st.stat.parts.machine.version).toBe('machine-14');
   });
 
   it('a poll while a fetch runs is kept and runs after it', async () => {
@@ -424,27 +497,24 @@ describe('H7: a window pick during a running fetch', () => {
     f.st.stat.version = 'v1';
     f.get();
     f.get();
-    expect(f.asked).toHaveLength(1);
-    f.answers[0].resolve({ unchanged: true });
-    await flush();
     expect(f.asked).toHaveLength(2);
-    f.answers[1].resolve({ unchanged: true });
-    await flush();
-    expect(f.asked).toHaveLength(2);
+    // The first round's five parts, then the kept poll's five, and nothing more.
+    await f.answerAll(14, true);
+    expect(f.asked).toHaveLength(10);
+    expect(f.asked.slice(5, 7)).toEqual(f.asked.slice(0, 2));
+    expect(f.open).toHaveLength(0);
   });
 
   it('recovery: an "unchanged" answer after a failure clears the error and redraws, so the red banner goes', async () => {
     const f = fetcher(14);
-    f.st.stat = { data: { windowDays: 14 }, version: 'v1', error: 'HTTP 500' };
+    f.st.stat = { data: { windowDays: 14 }, version: 'v1', error: 'HTTP 500', parts: undefined };
     f.get();
-    f.answers[0].resolve({ unchanged: true });
-    await flush();
+    await f.answerAll(14, true);
     expect(f.st.stat.error).toBeNull();
     expect(f.draws()).toBe(1);
     // Unchanged without an earlier failure: no redraw.
     f.get();
-    f.answers[1].resolve({ unchanged: true });
-    await flush();
+    await f.answerAll(14, true);
     expect(f.draws()).toBe(1);
   });
 });

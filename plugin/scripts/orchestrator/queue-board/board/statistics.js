@@ -2578,33 +2578,79 @@ function statState(d) {
   });
 }
 
+// ---- STATS-INSTANT-1: the frame first, each part as it arrives ---------------------------------------------------
+/** The tab panel builders, by tab (each reads only its own part: data/statistics.mjs statPart). */
+const STAT_SECTION_OF = Object.freeze({ cost: costSectionOf, flow: flowSectionOf, quality: qualitySectionOf, machine: machineSectionOf });
+/** A placeholder block (the Checks view's skeleton classes: the board's tokens, still for reduced motion). */
+function statSkeleton(rows = 4) {
+  const row = (wide) => el('span', { class: `checks-skeleton-row${wide ? ' checks-skeleton-mid' : ''}` });
+  return el(
+    'div',
+    { class: 'checks-skeleton', 'aria-hidden': 'true' },
+    el('span', { class: 'checks-skeleton-bar checks-skeleton-heading' }),
+    el('div', { class: 'checks-skeleton-table' }, ...Array.from({ length: rows }, (_, i) => row(i % 2 === 1))),
+  );
+}
+/** The five tiles' frame while the summary is on its way: their names, "…" for the value. */
+function topRowSkeleton() {
+  const names = ['Cost per merged task', 'Done vs added per day', 'Right first time', 'Open questions', 'Quota'];
+  return el('section', { class: 'keyFigures', 'aria-label': 'Key figures', 'aria-busy': 'true' }, names.map((n) => tile(n, '…', 'fetching')));
+}
+/** A tab's panel while its part is on its way: the same panel (id, role, label), busy, with a status line and placeholders. */
+function sectionSkeleton(tab) {
+  const label = STAT_TABS.find((x) => x.key === tab)?.label ?? tab;
+  const panel = statSection(tab, label, el('p', { class: 'empty', role: 'status', text: `Fetching ${label} …` }), statSkeleton());
+  panel.setAttribute('aria-busy', 'true');
+  return panel;
+}
+/** The data of one part for the shown window's page: the part the server sent, else null (its skeleton is drawn). */
+function statPartData(name) {
+  const p = t.stat.parts?.[name];
+  if (p?.data) return p.data;
+  // The whole answer (an older server, or a test that sets t.stat.data alone) holds every part.
+  return name === 'summary' || !t.stat.parts ? (t.stat.data ?? null) : null;
+}
+/** The four tab panels: each from its own part, or its skeleton while the part is on its way. */
+function partSections() {
+  return STAT_TABS.map((x) => {
+    const d = statPartData(x.key);
+    return d ? STAT_SECTION_OF[x.key](d) : sectionSkeleton(x.key);
+  });
+}
+/** "Updating …" while the server builds fresh figures and the page shows its last ones (role status, no alert). */
+function statUpdating() {
+  const parts = Object.values(t.stat.parts ?? {});
+  if (t.stat.error || !parts.some((p) => p?.updating)) return null;
+  return el('p', { class: 'stat-state', role: 'status', text: 'Updating … the figures below are the last ones until the new ones are in.' });
+}
+
 function drawStatistics() {
-  const d = t.stat.data;
+  const d = statPartData('summary');
   GW = graphWidth();
   // B30: a one-line header with the "?", drawn while the figures load too. ST-B: with the window choice and price note.
   main.append(statHead());
   refocusWindow(main);
-  if (!d) {
-    main.append(
-      el('p', {
-        class: 'empty',
-        text: t.stat.error ? `Could not build the statistics: ${t.stat.error}` : 'Fetching the statistics …',
-      }),
-    );
+  const anyPart = d || STAT_TABS.some((x) => statPartData(x.key));
+  if (!anyPart && t.stat.error) {
+    main.append(el('p', { class: 'empty', role: 'alert', text: `Could not build the statistics: ${t.stat.error}` }));
     return;
   }
+  // STATS-INSTANT-1: the frame at once (tiles, tabs and a skeleton per panel), each part filled in as it arrives.
   // ST-B: the sections first, so the strip links only to the ones on the page.
-  const lower = lowerSections(d);
+  const lower = partSections();
   const targets = sectionTargets(lower);
   main.append(
     // ST-B: append() turns null into "null", so the state line, the strip (null when nothing fires) and the Focus
     // line are filtered.
-    ...[statState(d), attentionStrip(d, targets), topRow(d), statFocusLine(d)].filter(Boolean),
+    ...(d
+      ? [statState(d) ?? statUpdating(), attentionStrip(d, targets), topRow(d), statFocusLine(d)]
+      : [el('p', { class: 'empty', role: 'status', text: 'Fetching the statistics …' }), topRowSkeleton()]
+    ).filter(Boolean),
     // ST-C: the four sub-tabs under the tiles, then their panels (one shown).
     statTabList(),
     ...lower,
     // append() turns null into the text "null", so the remark is only added when it exists.
-    ...(d.timeLogError
+    ...(d?.timeLogError
       ? [el('p', { class: 'graph-remark', text: `Could not find the time log (${d.timeLogError}); cost and context missing.` })]
       : []),
   );
