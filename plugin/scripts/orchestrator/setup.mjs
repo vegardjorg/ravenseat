@@ -1416,6 +1416,7 @@ if (isMain) {
   const args = process.argv.slice(2);
   const flags = new Set(args.filter((a) => a.startsWith('--')));
   const i = args.indexOf('--target');
+  if (args.includes('--client')) process.exit(require('./lib/clients/antigravity/packageBuild.js').cli({ args, pluginRoot: PLUGIN_ROOT, projectRoot: require('./lib/projectRoot.js').roots().main, dataFolder: require('./lib/queueConfig.js').dataFolder(), git: (a) => require('node:child_process').execFileSync('git', a, { encoding: 'utf8' }) }));
   const known = ['--dry', '--overwrite', '--update', '--claude-md', '--settings', '--adopt-permissions', '--ci', '--target', '--data-folder', '--root', '--record', '--upgrade', '--preset', '--i-understand', '--by'];
   const unknown = [...flags].filter((f) => !known.includes(f));
   if (unknown.length) {
