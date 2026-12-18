@@ -37,6 +37,7 @@ describe('controlKind: what is a control file of the main tree', () => {
     [m('.ravenseat', 'hooks', 'after-merge.mjs'), '.ravenseat/'],
     [m('.ravenseat', 'guards.json'), '.ravenseat/'],
     [m('.ravenseat', 'plugin', 'x.mjs'), '.ravenseat/'],
+    [m('.ravenseat', 'database', 'x.json'), '.ravenseat/'], // only data/ itself is free, not a name that starts with it
   ])('%s is %s', (file, kind) => {
     expect(CF.controlKind(file, where)).toBe(kind);
   });
@@ -52,6 +53,9 @@ describe('controlKind: what is a control file of the main tree', () => {
     [path.join(WT, 'CLAUDE.md')],
     [path.join(WT, '.ravenseat', 'hooks', 'x.mjs')],
     [m('.ravenseat', 'queue', 'catalog', 'x.md')], // the folder layout's docs folder, as docs/queue/ in the root layout
+    // M7 (review 18.12): the data folder of `setup --root .ravenseat` (mission/, queue.json) is the queue's own data.
+    [m('.ravenseat', 'data', 'mission', 'T-1.md')],
+    [m('.ravenseat', 'data')],
   ])('%s is not', (file) => {
     expect(CF.controlKind(file, where)).toBeNull();
   });

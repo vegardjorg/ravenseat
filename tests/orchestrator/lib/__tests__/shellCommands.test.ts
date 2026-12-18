@@ -465,6 +465,17 @@ describe('H6: queueCall reads node value options as node does', () => {
   it('an option the list does not know, with a value word, still finds the script after it (fails closed)', () => {
     expect(nameOf('node --some-new-option v plugin/scripts/orchestrator/queue.mjs set T-1 done')).toBe('set');
   });
+  // H11 (review 18.12): one word of lookahead lost the call when another flag followed the unknown option's value.
+  it('H11: an unknown option with a value, then more flags, still finds the script (fails closed)', () => {
+    expect(nameOf('node --report-filename x --no-warnings plugin/scripts/orchestrator/queue.mjs merge T-1 --allow-guard')).toBe('merge');
+    expect(nameOf('node --cpu-prof-name a --dns-result-order b plugin/scripts/orchestrator/queue.mjs set T-1 done')).toBe('set');
+    expect(nameOf('node --report-filename x --title y --no-warnings plugin/scripts/orchestrator/queue.mjs approve T-1')).toBe('approve');
+    // an unknown boolean flag right before the script stays a call; a known value option's value is skipped as before
+    expect(nameOf('node --no-deprecation plugin/scripts/orchestrator/queue.mjs show')).toBe('show');
+    // a plain script with no queue script after it stays no call
+    expect(nameOf('node --report-filename x --no-warnings app.js --flag')).toBeNull();
+    expect(nameOf('node --no-warnings app.js plain words')).toBeNull();
+  });
   it('a real syntax check stays no call', () => {
     expect(nameOf('node --check plugin/scripts/orchestrator/queue.mjs')).toBeNull();
     expect(nameOf('node -c plugin/scripts/orchestrator/queue-board.mjs')).toBeNull();
