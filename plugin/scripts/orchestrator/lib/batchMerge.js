@@ -132,7 +132,13 @@ const mergeStrategyOf = (cfg) => (cfg?.merge?.strategy === 'squash' ? 'squash' :
 /** git.commitStyle: 'conventional' only when set so; anything else is the default 'plain'. Pure. */
 const commitStyleOf = (cfg) => (cfg?.git?.commitStyle === 'conventional' ? 'conventional' : 'plain');
 
-/** A documentation-only path: Markdown, reStructuredText or AsciiDoc, or anything under docs/. Pure. */
+/**
+ * A documentation-only path for the conventional type "chore": Markdown, reStructuredText or AsciiDoc anywhere, or
+ * anything under a top-level docs/. Pure. Not lib/reviewItems.js isDocPath on purpose (cicd-RV77): that one asks "did
+ * the task touch the docs the review asked for" (a README* or any docs/ folder, at any depth) and must not count a
+ * notes.md beside the code; this one asks "is every changed file documentation", where a notes.md is. The difference
+ * is pinned in mergeStrategy.test.ts.
+ */
 const isDocPath = (p) => {
   const n = norm(p);
   return /^docs\//i.test(n) || /\.(md|mdx|markdown|rst|adoc)$/i.test(n);
@@ -2120,6 +2126,7 @@ module.exports = {
   mergeStrategyOf,
   commitStyleOf,
   conventionalType,
+  isDocPath,
   conventionalArea,
   conventionalSubject,
   squashSubject,

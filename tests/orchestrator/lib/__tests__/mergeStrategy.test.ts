@@ -127,6 +127,70 @@ describe('GITFLOW-2: the conventional subject', () => {
   });
 });
 
+describe('cicd-RV77: isDocPath is the "every file is documentation" rule, not reviewItems.js "the docs were touched"', () => {
+  it('Markdown, reStructuredText and AsciiDoc anywhere, and a top-level docs/ folder, count', () => {
+    for (const p of ['README.md', 'notes.md', 'src/lib/notes.md', 'guide.rst', 'a.adoc', 'b.mdx', 'docs/x.js', 'docs\\img.png', './docs/a.txt'])
+      expect(BM.isDocPath(p), p).toBe(true);
+  });
+  it('the cases where it differs from lib/reviewItems.js isDocPath on purpose: a README without an extension, a nested docs/', () => {
+    // reviewItems.js counts both as "the docs were touched"; a changed README file or code under pkg/docs/ is not
+    // documentation-only for the conventional type, so such a task stays feat.
+    expect(BM.isDocPath('README')).toBe(false);
+    expect(BM.isDocPath('pkg/docs/build.js')).toBe(false);
+    expect(BM.isDocPath('src/a.js')).toBe(false);
+    expect(BM.conventionalType({ title: 'Docs', files: ['README', 'docs/a.md'] })).toBe('feat');
+  });
+});
+
+describe('cicd-RV77: runBatch passes merge.strategy and the message to the packing', () => {
+  const BASE = 'b'.repeat(40);
+  const TREE = 'e'.repeat(40);
+  /** A git that merges cleanly, has no changelog fragment, and records each commit-tree call. Pure: no process. */
+  function fakeGit() {
+    const commits: { parents: string[]; text: string }[] = [];
+    const git = (args: string[], o: { input?: string } = {}) => {
+      if (args[0] === 'merge-tree') return { code: 0, out: `${TREE}\0`, err: '' };
+      if (args[0] === 'commit-tree') {
+        const parents = args.filter((_, i) => args[i - 1] === '-p');
+        commits.push({ parents, text: String(o.input ?? '') });
+        return { code: 0, out: `${String(commits.length).repeat(40).slice(0, 40)}\n`, err: '' };
+      }
+      return { code: 1, out: '', err: 'not here' }; // ls-tree, show: no fragment
+    };
+    return { git, commits };
+  }
+  const candidates = [
+    { id: 'EX-1', branch: 'queue/EX-1', tip: TIP, title: 'Add a thing', feature: 'Push' },
+    { id: 'EX-2', branch: 'queue/EX-2', tip: 'f'.repeat(40), title: 'Fix the lock', feature: 'Locks' },
+  ];
+  const gate = () => ({ ok: true });
+
+  it('squash with a conventional message: one parent each (the chain), the conventional subject and Queue-Tip', () => {
+    const { git, commits } = fakeGit();
+    const config = { ...SQUASH, ...CONV };
+    const r = BM.runBatch({ git, base: BASE, candidates, gate, strategy: 'squash', message: (c: any) => BM.messageFor(c, { into: 'main', config }) });
+    expect(r.landed.map((c: any) => c.id)).toEqual(['EX-1', 'EX-2']);
+    expect(commits.map((c) => c.parents)).toEqual([[BASE], [r.landed[0].commit]]);
+    expect(commits[0].text).toBe(`feat(push): add a thing (EX-1)\n\nQueue-Task: EX-1\nQueue-Tip: ${TIP}\n`);
+    expect(commits[1].text.split('\n')[0]).toBe('fix(locks): fix the lock (EX-2)');
+    expect(BM.squashTipOf(commits[1].text)).toBe('f'.repeat(40));
+  });
+
+  it('squash without a message callback: the titled squash subject and Queue-Tip', () => {
+    const { git, commits } = fakeGit();
+    BM.runBatch({ git, base: BASE, candidates: [candidates[0]], gate, strategy: 'squash' });
+    expect(commits[0].parents).toEqual([BASE]);
+    expect(commits[0].text).toBe(`Add a thing (EX-1)\n\nQueue-Task: EX-1\nQueue-Tip: ${TIP}\n`);
+  });
+
+  it('the default strategy keeps the two-parent merge commit and the plain subject', () => {
+    const { git, commits } = fakeGit();
+    BM.runBatch({ git, base: BASE, candidates: [candidates[0]], gate });
+    expect(commits[0].parents).toEqual([BASE, TIP]);
+    expect(commits[0].text).toBe("Merge branch 'queue/EX-1'\n");
+  });
+});
+
 describe('GITFLOW-2: squashSubject and conventionalArea limits', () => {
   it('squashSubject cuts the title so the subject is at most 72 characters and keeps the id', () => {
     const long = `Add ${'word '.repeat(30)}end`;
