@@ -144,10 +144,11 @@ describe('GITFLOW-3: every other case changes nothing and gives one line naming 
     expect(x.locks).toEqual({ taken: 1, released: 1 });
   });
 
-  it('a merge running: the merge lock is held', () => {
+  it('a merge took the lock after the first look: skips quietly (owner 18.12: no line, the next pulse tries again)', () => {
     const x = run(moved(), { takeLock: () => ({ ok: false }) });
-    unchanged(x);
-    expect(x.r.line).toMatch(/a merge is running \(the merge lock is held\)/);
+    expect(x.repo.base).toBe(OLD);
+    expect(x.r).toMatchObject({ state: 'merge-busy', changed: false, line: null });
+    expect(x.calls.some((c) => c[0] === 'merge')).toBe(false);
   });
 
   it('a git operation in progress, or another branch checked out', () => {
@@ -163,6 +164,9 @@ describe('GITFLOW-3: every other case changes nothing and gives one line naming 
     const x = run(moved(), { surfaceOk: () => false });
     unchanged(x);
     expect(x.r.line).toMatch(/git hooks or config/);
+    // H6: checked before the fetch; the round still counts for the throttle (one line per interval, not per pulse).
+    expect(x.calls).toEqual([]);
+    expect(x.r).toMatchObject({ fetched: false, spent: true });
   });
 
   it('a rewritten remote: git refuses the fetch without "+", nothing is followed', () => {
@@ -216,5 +220,92 @@ describe('GITFLOW-3: at most one fetch per 10 minutes, none without a remote', (
     const { r, calls } = run(moved(), { remote: '-x' });
     expect(r.line).toBe(null);
     expect(calls).toEqual([]);
+  });
+});
+
+describe('SYNC-BATCH-LOCK-1: never a fast-forward while a merge of any kind runs (review 18.12 H7)', () => {
+  it('a batch gating (batch-run.lock) at the first look: no fetch, no lock, no line, no throttle time; the next pulse tries again', () => {
+    const asked: any[] = [];
+    const x = run(moved(), { mergeBusy: (o: any) => (asked.push(o), 'a batch merge is running (batch-run.lock)') });
+    expect(x.repo.base).toBe(OLD);
+    expect(x.r).toEqual({ state: 'merge-busy', fetched: false, changed: false, line: null });
+    expect(x.calls).toEqual([]);
+    expect(x.locks.taken).toBe(0);
+    expect(asked).toEqual([{ ownLock: false }]);
+  });
+
+  it('a batch that starts between the first look and the lock: no fast-forward, the lock is released, no line', () => {
+    let n = 0;
+    const x = run(moved(), { mergeBusy: () => (n++ === 0 ? null : 'a batch merge is running (batch-run.lock)') });
+    expect(n).toBe(2);
+    expect(x.repo.base).toBe(OLD);
+    expect(x.r).toMatchObject({ state: 'merge-busy', changed: false, line: null, fetched: true });
+    expect(x.calls.some((c) => c[0] === 'merge')).toBe(false);
+    expect(x.locks).toEqual({ taken: 1, released: 1 });
+  });
+
+  it('the control: nothing busy at either look syncs', () => {
+    const x = run(moved(), { mergeBusy: () => null });
+    expect(x.r.state).toBe('synced');
+    expect(x.repo.base).toBe(NEW);
+  });
+
+  it('mergeBusyReason reads every member of the merge family from one place', () => {
+    const R = GS.mergeBusyReason;
+    expect(R({})).toBe(null);
+    expect(R()).toBe(null);
+    expect(R({ batchRun: { pid: 7, at: 'x' } })).toMatch(/batch merge is running \(batch-run\.lock\)/);
+    expect(R({ autoBatch: { pid: 7, at: 'x' } })).toMatch(/auto-batch\.lock/);
+    expect(R({ mergeLock: { pid: 9, command: 'merge', task: 'T-1' } })).toBe('a merge is running (the merge lock is held by merge T-1)');
+    expect(R({ states: ['queue.json', 'merge-state---batch.json'] })).toMatch(/cut off .*merge-state---batch\.json/);
+    expect(R({ states: ['merge-state-T-2.json'] })).toMatch(/merge-state-T-2\.json/);
+    expect(R({ states: ['queue.json', 'merge-state.json.bak'] })).toBe(null);
+  });
+
+  it('the merge lock this process holds itself is not a merge in the way; a batch is, even then', () => {
+    const R = GS.mergeBusyReason;
+    expect(R({ mergeLock: { pid: 42, command: 'sync --auto' }, selfPid: 42 })).toBe(null);
+    expect(R({ mergeLock: { pid: 43, command: 'merge' }, selfPid: 42 })).toMatch(/merge lock is held/);
+    expect(R({ mergeLock: { pid: 42 }, selfPid: 42, batchRun: { pid: 1 } })).toMatch(/batch-run\.lock/);
+  });
+});
+
+describe('SYNC-BATCH-LOCK-1: the checkout is checked again under the lock (review 18.12 M5)', () => {
+  it('another branch checked out between the first look and the lock: no fast-forward', () => {
+    let n = 0;
+    const x = run(moved(), { checkout: () => ({ head: n++ === 0 ? 'main' : 'feature', busy: [] }) });
+    expect(n).toBe(2);
+    expect(x.repo.base).toBe(OLD);
+    expect(x.r.line).toMatch(/the main checkout is on feature, not main/);
+    expect(x.calls.some((c) => c[0] === 'merge')).toBe(false);
+    expect(x.locks).toEqual({ taken: 1, released: 1 });
+  });
+
+  it('a git operation started between the first look and the lock: no fast-forward', () => {
+    let n = 0;
+    const x = run(moved(), { checkout: () => ({ head: 'main', busy: n++ === 0 ? [] : [{ kind: 'rebase' }] }) });
+    expect(x.repo.base).toBe(OLD);
+    expect(x.r.line).toMatch(/a git rebase is in progress/);
+    expect(x.calls.some((c) => c[0] === 'merge')).toBe(false);
+  });
+});
+
+describe('SYNC-BATCH-LOCK-1: background git never prompts (review 18.12 M4)', () => {
+  it('quietGitEnv sets GIT_TERMINAL_PROMPT=0 and GCM_INTERACTIVE=never over whatever the environment says', () => {
+    const env = GS.quietGitEnv({ PATH: '/bin', GIT_TERMINAL_PROMPT: '1', GCM_INTERACTIVE: 'always' });
+    expect(env).toEqual({ PATH: '/bin', GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never' });
+    expect(GS.GIT_NO_PROMPT_ENV).toEqual({ GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never' });
+  });
+
+  it('cli/sync.mjs runs its git calls (fetch, fast-forward, the automatic sync) with that environment', () => {
+    const fs = require('node:fs');
+    const path = require('node:path');
+    const src: string = fs.readFileSync(path.resolve(__dirname, '../../../../plugin/scripts/orchestrator/cli/sync.mjs'), 'utf8');
+    const body = src.slice(src.indexOf('function gitTimed('), src.indexOf('\n}\n', src.indexOf('function gitTimed(')));
+    expect(body).toMatch(/env: GS\.quietGitEnv\(process\.env\)/);
+    expect(src).not.toMatch(/GIT_TERMINAL_PROMPT: '0'/); // one source of the env, never a second copy
+    expect(src).toMatch(/git: \(args\) => gitTimed\(args, AUTO_GIT_TIMEOUT_MS\)/);
+    expect(src).toMatch(/gitRemote: \(args\) => gitTimed\(args, AUTO_GIT_TIMEOUT_MS\)/);
+    expect(src).toMatch(/mergeBusy: \(\) => mergeFamilyBusy\(\)/);
   });
 });
