@@ -1801,6 +1801,11 @@
     "mission": {
       "type": "object",
       "properties": {
+        "outline": {
+          "description": "Outline of owned files in the mission. The mission lists the headings and top-level declarations, with line numbers, of the task's owned files over 150 lines (at most 50 lines in all), so the track can read with offset and limit straight away. Off: no such section.",
+          "default": true,
+          "type": "boolean"
+        },
         "riskFirst": {
           "description": "Retired: ignored, now always on (the block shows only for a risk_first value or a zone). ravenseat settings prune removes it.",
           "deprecationMessage": "Retired: ignored, now always on (the block shows only for a risk_first value or a zone). ravenseat settings prune removes it."
