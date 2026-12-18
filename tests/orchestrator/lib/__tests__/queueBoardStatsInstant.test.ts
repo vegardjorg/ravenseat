@@ -8,12 +8,13 @@
 //   - a reset (demo mode) drops a build that still runs,
 //   - a part is published as soon as its steps have run, before the last step,
 //   - a build that fails (a corrupt queue.json) is named: a stale part with the reason, no endless rebuild,
-//   - the route answers a part with its own version and "unchanged".
+//   - the route answers a part with its own version and "unchanged",
+//   - STATS-INSTANT-2: the build runs in a worker thread with the same answer, and statisticsLast never waits.
 // The real builder on a temporary data folder; no server and no process is started.
 // =============================================================
 import { describe, it, expect, afterAll } from 'vitest';
 import { mkdtempSync, writeFileSync, rmSync, appendFileSync, utimesSync } from 'fs';
-import { join } from 'path';
+import { dirname, join } from 'path';
 import { tmpdir } from 'os';
 import {
   contentStamp,
@@ -37,7 +38,13 @@ function build(gap = 0) {
   const ago = (d: number) => new Date(Date.now() - d * 86_400_000).toISOString();
   writeFileSync(file, JSON.stringify({ tasks: [{ id: 'A-1', status: 'done', class: 'K', added_at: ago(3), started: ago(2), done: ago(1) }] }));
   writeFileSync(join(dir, 'times.jsonl'), '');
-  const ctx = {
+  return { st: statisticsData({ ...ctxOf(file), STAT_REFRESH_GAP_MS: gap }), file };
+}
+
+/** The builder's context on the data folder of `file` (queue.json there, an empty time log next to it). */
+function ctxOf(file: string) {
+  const dir = dirname(file);
+  return {
     ROOT: dir,
     MAIN_TREE: dir,
     FOLDER: dir,
@@ -46,9 +53,8 @@ function build(gap = 0) {
     PLAN_FILE: join(dir, 'plans.json'),
     TIME_LOG: join(dir, 'times.jsonl'),
     revertedNow: () => new Set(),
-    STAT_REFRESH_GAP_MS: gap,
+    STAT_REFRESH_GAP_MS: 0,
   };
-  return { st: statisticsData(ctx), file };
 }
 
 /** A whole answer with a marker in every field a panel reads. */
@@ -270,6 +276,41 @@ describe('statisticsPart: the last result at once, a fresh one in the background
     const p = await st.statisticsPart(14, 'flow');
     expect(p.updating).toBe(false);
     expect(p.data.windowDays).toBe(14);
+  });
+});
+
+// STATS-INSTANT-2: the build runs in a worker thread; the state poll's daily budget reads the last answer.
+describe('the worker build and statisticsLast', () => {
+  it('the worker build gives the same answer as the steps run on this thread (STAT_WORKER false)', async () => {
+    const { st, file } = build();
+    const viaWorker = await st.statisticsPart(14, 'machine');
+    const here = statisticsData({ ...ctxOf(file), STAT_WORKER: false });
+    const viaThread = await here.statisticsPart(14, 'machine');
+    expect(viaWorker.data).toEqual(viaThread.data);
+    expect(st.buildWindow(14).windowDays).toBe(14);
+  });
+
+  it('statisticsLast never waits: null before the first build, then the last answer while a fresh one is built', async () => {
+    const { st, file } = build();
+    // Nothing built yet: null at once (never a promise), and a build has started in the background.
+    expect(st.statisticsLast(14)).toBeNull();
+    await st.statisticsSettled();
+    const first = st.statisticsLast(14);
+    expect(first).toMatchObject({ updating: false });
+    expect(first.data.keyFigures).toHaveProperty('usageToday');
+    // The inputs change: the last answer at once, marked updating, and the fresh one after the build.
+    writeFileSync(file, JSON.stringify({ tasks: [] }));
+    expect(st.statisticsLast(14)).toMatchObject({ version: first.version, updating: true });
+    await st.statisticsSettled();
+    expect(st.statisticsLast(14)).toMatchObject({ updating: false });
+  });
+
+  it('statisticsLast on inputs that fail before any build: null without a throw, and no rejection left unhandled', async () => {
+    const { st, file } = build();
+    writeFileSync(file, '{ not json');
+    expect(st.statisticsLast(14)).toBeNull();
+    await st.statisticsSettled();
+    expect(st.statisticsLast(14)).toBeNull();
   });
 });
 
