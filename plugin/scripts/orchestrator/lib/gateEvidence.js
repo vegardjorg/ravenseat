@@ -2360,6 +2360,8 @@ const WRITE_WORDS = [
   'set-content', 'add-content', 'out-file', 'clear-content', 'remove-item', 'move-item', 'copy-item', 'new-item',
   'rename-item', 'writefile(?:sync)?', 'appendfile(?:sync)?', 'writealltext', 'rmsync', 'unlink(?:sync)?', 'renamesync',
   'copyfile(?:sync)?',
+  // SHELLWRITES-PREFIX-1 (outside audit 18.12): PowerShell's write aliases and cmd's folder removal.
+  'ri', 'rd', 'rmdir', 'sc', 'ac', 'ni', 'mi', 'cpi', 'rni', 'clc',
 ];
 const WRITES = new RegExp(
   `\\b(?:${WRITE_WORDS.join('|')})\\b|\\bsed\\s+(?:-[a-z]*i|--in-place)|\\bperl\\s+-[a-z]*i|\\bgit\\s+(?:checkout|restore|rm|mv)\\b`,
@@ -2407,8 +2409,12 @@ function dataFolderForms(folder) {
 
 /** Writes in a command: a redirect to a file (not to the null device, not >&2), or a writing command or call. */
 const ANY_REDIRECT = /(?:^|[^=>-])(?:&|\*)?>>?\|?\s*(?!\/dev\/null(?:\s|$)|nul(?:\s|$)|\$null(?:\s|$)|&)\S/;
-/** A folder of the data folder entered by cd, pushd, Set-Location, chdir() and the like: the target, or each one. */
-const ENTER = /(?:^|[\s;&|(])(?:cd|pushd|chdir|set-location|push-location|sl)[\s(]+(?:-\S+\s+)*(\S+)/g;
+/**
+ * A folder of the data folder entered by cd, pushd, Set-Location, chdir() and the like: the target, or each one.
+ * SHELLWRITES-PREFIX-1: options before it are skipped (-L, -LiteralPath, cmd's /d), and a PowerShell value joined to its
+ * parameter by a colon (-Path:.queue) is read as the target.
+ */
+const ENTER = /(?:^|[\s;&|(])(?:cd|pushd|chdir|set-location|push-location|sl)[\s(]+(?:(?:-[^\s:]+|\/d)\s+)*(?:-[^\s:]+:)?(\S+)/gi;
 
 /**
  * SHELL-DENY-FAMILIES-1: the track-denied folder (a dir family of the register) a shell command writes in, or null. A

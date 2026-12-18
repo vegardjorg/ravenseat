@@ -139,6 +139,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - The write guard now keeps queue agents off the issues poll file and the imported issue bodies in the data folder; a project's own issues/ folder stays free.
 - The push guard now refuses a queue agent's shell write to every protected state file and folder in the data folder, including the issues/ folder, as the file tools already did; the list comes from the store register, so a new protected file is covered at once.
 - `set <id> done` now runs the same review gate as merge, a green delta review in a file closes items only with its review binding, and an unreadable host never lets a Claude reviewer answer in a file.
+- The shell write guards read past a lead word's options (env -i, sudo -u, timeout 5), short shell flag forms (bash -ce, pwsh -com, pwsh -encoded), PowerShell's write aliases and cd /d.
 
 ## 0.32.0 (2026-12-17)
 
