@@ -12,7 +12,10 @@ import path from 'node:path';
 
 const PLUGIN = path.resolve(__dirname, '..', '..', '..', '..', 'plugin');
 // A Windows checkout may have CRLF line endings (core.autocrlf), so the text is read with LF.
-const SKILL = fs.readFileSync(path.join(PLUGIN, 'skills', 'setup', 'SKILL.md'), 'utf8').replace(/\r\n/g, '\n');
+// COMPACT-SLIM-1: the skill is its short core plus the reference beside it, which the core tells the agent to Read
+// first; the steps are in the reference.
+const read = (name: string) => fs.readFileSync(path.join(PLUGIN, 'skills', 'setup', name), 'utf8').replace(/\r\n/g, '\n');
+const SKILL = `${read('SKILL.md')}\n${read('reference.md')}`;
 
 /** The text of the section that starts with this heading, up to the next heading of level 2 or 3. */
 function section(heading: string): string {
