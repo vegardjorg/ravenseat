@@ -42,12 +42,44 @@ describe('testForFinding (FR-145)', () => {
     expect(R.testForFinding(finding(), undefined)).toBeNull();
   });
 
-  // KS-S61 review (tests#2:L3): the same stem in an unrelated folder is another file's test.
-  it('null: a same-stem test in a folder the named file is not in', async () => {
+  // KS-S61 review (tests#2:L3, reviewer-tests#3:M1): an unambiguous stem (one non-test file in the repo has it) counts
+  // wherever the test tree keeps the test; an ambiguous one needs the folders to match.
+  const REPO = [
+    'plugin/scripts/orchestrator/cli/testRun.mjs',
+    'plugin/scripts/setup.mjs',
+    'scripts/precheck-guards.mjs',
+    'plugin/scripts/orchestrator/lib/questionActions.js',
+    'lib/a/index.js',
+    'lib/b/index.js',
+    'src/one/x.js',
+    'src/two/x.js',
+    'tests/orchestrator/lib/__tests__/testRun.test.ts',
+  ];
+  it('an unambiguous stem: the repo layouts close the finding (testRun, setup, tests/guards, questionActions)', async () => {
+    const R = await load();
+    for (const [file, t] of [
+      ['plugin/scripts/orchestrator/cli/testRun.mjs', 'tests/orchestrator/lib/__tests__/testRun.test.ts'],
+      ['plugin/scripts/setup.mjs', 'tests/orchestrator/__tests__/setup.test.ts'],
+      ['scripts/precheck-guards.mjs', 'tests/guards/precheck-guards.test.mjs'],
+      ['plugin/scripts/orchestrator/lib/questionActions.js', 'tests/guards/questionActions.spec.mjs'],
+    ])
+      expect(R.testForFinding(finding({ file }), [t], [], { files: REPO }), file).toBe(t);
+  });
+
+  it('an ambiguous stem (index in two folders, two x.js) needs the folders to match; null in an unrelated folder', async () => {
+    const R = await load();
+    const idx = finding({ file: 'lib/a/index.js' });
+    expect(R.testForFinding(idx, ['tests/b/index.test.ts'], [], { files: REPO })).toBeNull();
+    expect(R.testForFinding(idx, ['lib/a/__tests__/index.test.ts'], [], { files: REPO })).toBe('lib/a/__tests__/index.test.ts');
+    expect(R.testForFinding(idx, ['tests/lib/a/index.test.ts'], [], { files: REPO })).toBe('tests/lib/a/index.test.ts');
+    const x = finding({ file: 'src/one/x.js' });
+    expect(R.testForFinding(x, ['tests/two/x.test.ts'], [], { files: REPO })).toBeNull();
+    expect(R.testForFinding(x, ['tests/one/x.test.ts'], [], { files: REPO })).toBe('tests/one/x.test.ts');
+  });
+
+  it('the repo files unknown: the folder rule holds (fail closed)', async () => {
     const R = await load();
     expect(R.testForFinding(finding({ file: 'lib/a/index.js' }), ['tests/b/index.test.ts'])).toBeNull();
-    expect(R.testForFinding(finding(), ['tests/guards/questionActions.spec.mjs'])).toBeNull();
-    expect(R.testForFinding(finding({ file: 'lib/a/index.js' }), ['lib/a/__tests__/index.test.ts'])).toBe('lib/a/__tests__/index.test.ts');
-    expect(R.testForFinding(finding({ file: 'lib/a/index.js' }), ['tests/lib/a/index.test.ts'])).toBe('tests/lib/a/index.test.ts');
+    expect(R.testForFinding(finding(), ['tests/guards/questionActions.spec.mjs'], [], { files: null })).toBeNull();
   });
 });
