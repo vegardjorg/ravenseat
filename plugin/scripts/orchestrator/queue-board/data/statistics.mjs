@@ -322,6 +322,124 @@ export function autonomySection({ readSteps, decisions, decisionsError = null, f
   return { steps, agreement };
 }
 
+// ---- ST-INSIGHT-HEALTH: the health signals (plans/statistics-ui-ux-og-data-gjennomgang-2026-12-17.md § 2, 6 to 8) ----
+// Numbers only, each with a `state` ('ok', 'empty' or 'error' with `error`), so one broken signal never hides the rest.
+
+/**
+ * The per-turn token check (lib/costMeasures.js turnCheck over the time log's done rows): per agent type the recent
+ * median output and thinking per turn against the baseline days before, and the warnings over 2x. A warning without its
+ * own Claude Code version gets the version most recent agents ended on (turnCheck's `versions`, most agents first).
+ */
+export function turnSpikes(rows, { now = Date.now() } = {}) {
+  try {
+    const CM = require('../../lib/costMeasures.js');
+    const c = CM.turnCheck(rows ?? [], { now });
+    const top = c.versions?.[0]?.version ?? null;
+    return {
+      state: c.perType.length ? 'ok' : 'empty',
+      recent_hours: c.recent_hours,
+      days: c.days,
+      perType: c.perType,
+      warnings: c.warnings.map((w) => ({ type: w.type, metric: w.metric, value: w.value, median: w.median, n: w.n, ratio: w.ratio, version: w.version ?? top })),
+      versions: c.versions,
+    };
+  } catch (e) {
+    return { state: 'error', error: String(e?.message ?? e) };
+  }
+}
+
+/** The ciWatch verdicts that mean a red CI on code (cli/ciWatch.mjs logs a code failure as 'check'). */
+const CI_RED = new Set(['check', 'red']);
+
+/**
+ * The CI pass rate after a push over [from, to): green / (green + red) over the ciWatch rows (slim form: the verdict
+ * only). No run, a time-out and an infrastructure failure are counted apart and left out of the rate.
+ */
+export function ciPassRate(events, { from, to = Infinity } = {}) {
+  try {
+    const c = { green: 0, red: 0, none: 0, timeout: 0, infra: 0, other: 0 };
+    for (const r of events ?? []) {
+      if (r?.event !== 'ciWatch') continue;
+      const t = Date.parse(r.time ?? '');
+      if (!(t >= from && t < to)) continue;
+      if (r.verdict === 'green') c.green++;
+      else if (CI_RED.has(r.verdict)) c.red++;
+      else if (r.verdict === 'none' || r.verdict === 'timeout' || r.verdict === 'infra') c[r.verdict]++;
+      else c.other++;
+    }
+    const judged = c.green + c.red;
+    const all = judged + c.none + c.timeout + c.infra + c.other;
+    return { state: all ? 'ok' : 'empty', ...c, judged, rate_pct: judged ? Math.round((c.green / judged) * 100) : null };
+  } catch (e) {
+    return { state: 'error', error: String(e?.message ?? e) };
+  }
+}
+
+/** A calm-machine load from here: the check itself became slower; a load now from here (calm low): a busy machine (as lib/gateHealth.js). */
+export const GATE_SLOWER = 1.5;
+export const GATE_BUSY = 2;
+
+/**
+ * Per check command its load (lib/gateHealth.js loadFactor over the window's gate rows): `loadNow` the latest green time
+ * against the best, `loadCalm` the calm-machine median against the best, and the reading: 'slower' (loadCalm >=
+ * GATE_SLOWER), 'busy' (loadNow >= GATE_BUSY with a low calm one) or 'ok'. Only commands with enough green timed runs.
+ */
+export function gateLoad(gateRows, { from = -Infinity } = {}) {
+  try {
+    const GH = require('../../lib/gateHealth.js');
+    const inWin = (gateRows ?? []).filter((r) => Date.parse(r?.time ?? '') >= from);
+    const rows = GH.gateHealth(inWin)
+      .commands.filter((c) => c.loadNow != null)
+      .map((c) => ({
+        command: c.command,
+        loadNow: c.loadNow,
+        loadCalm: c.loadCalm,
+        reading: c.loadCalm != null && c.loadCalm >= GATE_SLOWER ? 'slower' : c.loadNow >= GATE_BUSY ? 'busy' : 'ok',
+      }));
+    return { state: rows.length ? 'ok' : 'empty', rows };
+  } catch (e) {
+    return { state: 'error', error: String(e?.message ?? e) };
+  }
+}
+
+/** The compactions since `from`: the tracks' and the main sessions' apart, the orchestrator's among the main sessions. */
+export function compactionCounts(compacts, { from = -Infinity } = {}) {
+  try {
+    let tracks = 0;
+    let session = 0;
+    let orchestrator = 0;
+    for (const c of compacts ?? []) {
+      if (!(Date.parse(c?.time ?? '') >= from)) continue;
+      if (c.scope === 'session') {
+        session++;
+        if (c.orchestrator) orchestrator++;
+      } else tracks++;
+    }
+    return { state: tracks + session ? 'ok' : 'empty', tracks, session, orchestrator };
+  } catch (e) {
+    return { state: 'error', error: String(e?.message ?? e) };
+  }
+}
+
+/**
+ * The cost with no task over [from, to) split by reason (lib/costMeasures.js unknownSources): per reason its text, USD,
+ * agents and the top 4 agent types. `exists` says whether an id is a queue task (archive included).
+ */
+export function unlinkedReasons(events, { from, to = Infinity, exists }) {
+  try {
+    const CM = require('../../lib/costMeasures.js');
+    const inWin = (events ?? []).filter((h) => {
+      const t = Date.parse(h?.time ?? '');
+      return t >= from && t < to;
+    });
+    const u = CM.unknownSources(inWin, { exists });
+    const reasons = u.reasons.map((r) => ({ reason: r.reason, text: r.text ?? r.reason, usd: r.usd, agents: r.agents, types: r.types.slice(0, 4) }));
+    return { state: reasons.length ? 'ok' : 'empty', usd: u.usd, agents: u.agents, reasons };
+  } catch (e) {
+    return { state: 'error', error: String(e?.message ?? e) };
+  }
+}
+
 export function statisticsData(ctx) {
   const { ROOT, REAL } = ctx;
 
@@ -623,6 +741,14 @@ export function statisticsData(ctx) {
         from,
         to: Date.now() + 1,
       });
+      // ST-INSIGHT-HEALTH: the per-turn token check, the CI pass rate, the gate load, the compactions apart and the cost
+      // with no task by reason.
+      out.machine.turnCheck = turnSpikes(log.rows, { now: Date.now() });
+      out.quality.ci = ciPassRate(log.events ?? [], { from, to: Date.now() + 1 });
+      if (out.quality.gates) out.quality.gates.load = gateLoad(log.gates ?? [], { from });
+      out.cost.context.compactionSplit = compactionCounts(log.compacts ?? [], { from });
+      const ids = new Set([...(queue?.tasks ?? []), ...(costQueue?.tasks ?? [])].map((o) => o?.id));
+      out.cost.unlinked = unlinkedReasons(usage(), { from, to: Date.now() + 1, exists: (id) => ids.has(id) });
       // Which settings are on now, for the "Does this look bad?" lines (no figure, only the advice text).
       out.settings = { machineSampleMin: require('../../lib/machineSample.js').minutesFrom(fresh) };
       return out;

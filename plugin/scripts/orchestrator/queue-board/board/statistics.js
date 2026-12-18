@@ -729,6 +729,8 @@ function guardTable(g, windowDays) {
     ...(over.length
       ? [el('p', { class: 'graph-remark', text: `Overrides: ${over.map((x) => `${x.event} ${x.count}`).join(', ')}` })]
       : []),
+    // ST-INSIGHT-HEALTH: the slow guard runs (guard-slow rows, and deny or ask rows that took as long).
+    ...(g?.slow?.count ? [remarkLine({ text: slowGuardText(g.slow), help: 'stat.health.slowGuards', label: 'Slow guard runs' })] : []),
   );
 }
 
@@ -851,8 +853,10 @@ function figureCard(id, title, help, rows, ...after) {
  * main broken after a merge, merge conflicts per week and defects after merge. First pass and right first time are a
  * top tile, so they are not here.
  */
-function deliveryCard(f) {
+function deliveryCard(f, ci = null) {
   const r = f.rightFirstTime;
+  // ST-INSIGHT-HEALTH: the CI pass rate after a push (the ciWatch rows), last.
+  const ciRowShown = ciPassRow(ci);
   const merged = f.firstPass?.merged ?? r?.merged ?? null;
   const triage = Object.entries(f.triage ?? {})
     .filter(([, n]) => n)
@@ -893,6 +897,7 @@ function deliveryCard(f) {
         ]
       : []),
     ...(triage ? [{ name: 'Triage verdicts', value: triage, detail: '', tip: 'The verdicts ravenseat triage gave in the window.' }] : []),
+    ...(ciRowShown ? [ciRowShown] : []),
   ];
   return figureCard('quality-stat-title', 'Delivery quality', 'stat.card.delivery', rows);
 }
@@ -1230,6 +1235,162 @@ function toolErrorsBody(m) {
   ];
 }
 
+// ---- ST-INSIGHT-HEALTH: the health signals (the per-turn token check, the CI pass rate, the check load and flaky files,
+// slow guard runs, the compactions apart and the cost with no task by reason). Each reads its part of the data with its
+// `state` ('ok', 'empty', 'error'); tested in queueBoardStatsHealth.test.ts. ----
+
+/** One decimal only when the number has one ("2", "2.4"). */
+const oneDecimal = (x) => counts(x, Number.isInteger(Number(x)) ? 0 : 1);
+
+/**
+ * The per-turn check's Needs attention item: one line for all its warnings (the first one's agent type, metric, factor
+ * and Claude Code version, then how many more), null when none fires.
+ */
+function turnSpikeAttention(t) {
+  const w = t?.state === 'ok' && Array.isArray(t.warnings) ? t.warnings : [];
+  if (!w.length) return null;
+  const x = w[0];
+  return {
+    text:
+      `${x.type} ${x.metric} per turn is ${oneDecimal(x.ratio)}x its ${t.days}-day median` +
+      (x.version ? ` on Claude Code ${x.version}` : '') +
+      (w.length > 1 ? ` (and ${plural(w.length - 1, 'more warning')})` : '') +
+      ': a model or Claude Code update may have changed it.',
+    // The per-type table sits in the Machine tab's Tool errors fold; openStatTab opens and scrolls to it.
+    tab: 'errors',
+  };
+}
+
+/** The per-turn table for the Tool errors fold: per agent type the recent median against the baseline; null without data. */
+function turnCheckBody(t) {
+  if (!t) return null;
+  if (t.state === 'error') return [el('p', { class: 'empty', text: 'Could not build the per-turn check; reload the board.' })];
+  if (t.state !== 'ok') return [el('p', { class: 'empty', text: `Per turn: no agent finished in the last ${t.recent_hours ?? 24} h.` })];
+  const v = (x) => (x == null ? '-' : counts(x));
+  const before = (b) => (b?.median == null ? `too few (${counts(b?.n ?? 0)})` : `${counts(b.median)} (${counts(b.n)})`);
+  return [
+    remarkLine({
+      text: `Tokens per turn, the last ${t.recent_hours} h against the ${t.days} days before (median; agents in brackets):`,
+      help: 'stat.health.turnCheck',
+      label: 'Tokens per turn',
+    }),
+    scrollBox(
+      metricsTableOf(
+        ['Agent type', 'Agents', 'Output', 'Output before', 'Thinking', 'Thinking before'],
+        (t.perType ?? []).map((p) => [p.type, counts(p.recent?.n), v(p.recent?.output), before(p.baseline?.output), v(p.recent?.thinking), before(p.baseline?.thinking)]),
+      ),
+    ),
+    ...(t.versions?.length
+      ? [el('p', { class: 'graph-remark', text: `Claude Code in the last ${t.recent_hours} h: ${t.versions.map((x) => `${x.version} (${plural(x.agents, 'agent')})`).join(', ')}.` })]
+      : []),
+  ];
+}
+
+/** Delivery quality's CI row: green / (green + red) after a push; no run, time-out and infrastructure apart. Null without data. */
+function ciPassRow(ci) {
+  if (!ci) return null;
+  const name = 'CI pass rate after push';
+  const tip = HELP_TEXTS['stat.health.ci']?.tip ?? null;
+  if (ci.state === 'error') return { name, value: '-', detail: 'could not read the CI rows', tip };
+  const apart = [
+    ci.none ? `${counts(ci.none)} with no run` : null,
+    ci.timeout ? `${counts(ci.timeout)} timed out` : null,
+    ci.infra ? `${counts(ci.infra)} infrastructure` : null,
+  ].filter(Boolean);
+  return {
+    name,
+    value: ci.rate_pct == null ? '-' : `${counts(ci.rate_pct)} %`,
+    detail: `${counts(ci.green)} green of ${plural(ci.judged ?? 0, 'push', 'pushes')}` + (apart.length ? `; apart: ${apart.join(', ')}` : ''),
+    of: ci.judged ?? 0,
+    rate: true,
+    tip,
+  };
+}
+
+/** Gate health's load and flaky file lines ({ text, help } for remarkLine); none without data. */
+function gateLoadLines(g) {
+  const out = [];
+  const l = g?.load;
+  const word = { slower: 'the check itself got slower', busy: 'a busy machine, not a slower check', ok: 'as usual' };
+  if (l?.state === 'error') out.push({ text: 'Could not build the check load; reload the board.' });
+  else if (l?.state === 'ok' && l.rows?.length)
+    out.push({
+      text:
+        'Load, the latest green time against the best (calm: enough free memory): ' +
+        l.rows
+          .map((r) => `${r.command} x${oneDecimal(r.loadNow)} now, ${r.loadCalm == null ? 'no calm run yet' : `x${oneDecimal(r.loadCalm)} calm`}: ${word[r.reading] ?? r.reading}`)
+          .join('; ') +
+        '.',
+      help: 'stat.health.load',
+      label: 'Load',
+    });
+  const top = Array.isArray(g?.flakyFiles?.top) ? g.flakyFiles.top.slice(0, 5) : [];
+  if (top.length)
+    out.push({
+      text: `Flaky files (green on a file rerun while the run stayed red), most often: ${top.map((f) => `${f.file} (${counts(f.count)})`).join(', ')}.`,
+      help: 'stat.health.flakyFiles',
+      label: 'Flaky files',
+    });
+  return out;
+}
+
+/** Guard decisions' slow line (lib/guardLog.js counts().slow): how many, from what time, per guard and the slowest; null when none. */
+function slowGuardText(s) {
+  if (!s?.count) return null;
+  const by = Object.entries(s.byGuard ?? {})
+    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+    .map(([k, n]) => `${k} ${counts(n)}`)
+    .join(', ');
+  return (
+    `Slow guard runs: ${counts(s.count)} took ${oneDecimal((s.thresholdMs ?? 0) / 1000)} s or more` +
+    (by ? ` (${by})` : '') +
+    `, the slowest ${counts((s.maxMs ?? 0) / 1000, 1)} s.`
+  );
+}
+
+/** The context fold's compaction line: the tracks' and the main sessions' apart (the orchestrator's among them); null without data. */
+function compactionLine(s) {
+  if (!s) return null;
+  if (s.state === 'error') return { text: 'Could not count the compactions; reload the board.' };
+  if (s.state !== 'ok') return { text: 'No compactions in the window.', help: 'stat.health.compactions', label: 'Compactions' };
+  return {
+    text:
+      `Compactions: ${plural(s.tracks, 'track compaction')}, ${plural(s.session, 'main-session compaction')}` +
+      (s.session ? ` (${counts(s.orchestrator)} orchestrator, ${counts(s.session - s.orchestrator)} other)` : '') +
+      '.',
+    help: 'stat.health.compactions',
+    label: 'Compactions',
+  };
+}
+
+/**
+ * Whether the Most expensive tasks fold is drawn: with an expensive task, or for the cost with no task when it has
+ * reasons or failed (its error line must show); an empty split with no expensive task draws no fold.
+ */
+function expensiveFoldShown(c) {
+  return Boolean(c?.expensive?.length) || c?.unlinked?.state === 'ok' || c?.unlinked?.state === 'error';
+}
+
+/** The cost with no task by reason (in the Most expensive tasks fold): the line and a table; null without data. */
+function unlinkedBody(u, days) {
+  if (!u) return null;
+  if (u.state === 'error') return [el('p', { class: 'empty', text: 'Could not split the cost with no task; reload the board.' })];
+  if (u.state !== 'ok') return [el('p', { class: 'empty', text: `No cost without a task in the last ${days} days.` })];
+  return [
+    remarkLine({
+      text: `Cost with no task in the last ${days} days: ${usd(u.usd)} over ${plural(u.agents, 'agent')}, by reason:`,
+      help: 'stat.health.unlinked',
+      label: 'Cost with no task',
+    }),
+    scrollBox(
+      metricsTableOf(
+        ['Reason', 'Cost', 'Agents', 'Agent types'],
+        (u.reasons ?? []).map((r) => [String(r.text ?? r.reason), usd(r.usd), counts(r.agents), (r.types ?? []).map((x) => `${x.type} ${usd(x.usd)}`).join(', ') || '-']),
+      ),
+    ),
+  ];
+}
+
 // ---- The reworked tab (plans/stats-vurdering-2026-11-18.md S2 to S7): a top row of five numbers, then the sections
 // Cost and tokens, Flow, Quality and Machine. Every chart has one question as its title and one "?" whose setting
 // buttons open the gear on the setting to change (openSettings, then focusSetting on the row); its advice shows inline
@@ -1504,6 +1665,8 @@ const ATTENTION_ITEMS = [
   },
   // ST-INSIGHT-ROLES: the 1 h cache is written at twice the price, but few reads come after 5 min.
   (d) => cache1hAttention(d.sections?.cost?.roles?.cache1h),
+  // ST-INSIGHT-HEALTH: output or thinking per turn over 2x its baseline (a model or Claude Code update).
+  (d) => turnSpikeAttention(d.sections?.machine?.turnCheck),
 ];
 /** The items that fire now (an item that throws counts as quiet). */
 function attentionItems(d) {
@@ -1520,6 +1683,7 @@ const STAT_TAB_NAMES = Object.freeze({
   ...Object.fromEntries(STAT_TABS.map((x) => [x.key, x.label])),
   efficiency: 'Cost detail',
   decisions: 'Decisions',
+  errors: 'per-turn table',
 });
 /**
  * Opens a sub-tab: Decisions, or a Statistics tab (selected, its tab focused). A deep-dive fold's id opens the fold and
@@ -1803,17 +1967,22 @@ function costSectionOf(d) {
   const models = rolesModelsCard(c, d.windowDays) ?? modelsCard(d.metrics);
   if (models) cards.push(models);
   const folds = [];
-  if (c?.expensive?.length)
+  // ST-INSIGHT-HEALTH: the cost with no task by reason sits in the same fold, so it shows even without an expensive task.
+  const unlinked = unlinkedBody(c?.unlinked, d.windowDays);
+  if (expensiveFoldShown(c))
     folds.push(
       deepFold(
         'expensive',
         'Most expensive tasks',
-        scrollBox(
-          metricsTableOf(
-            ['Task', 'Class', 'Cost', 'Fix rounds', 'Context max'],
-            c.expensive.slice(0, 5).map((x) => [x.id, x.class ?? '-', usd(x.usd), counts(x.fix_rounds), x.context_max ? thousand(x.context_max) : '-']),
-          ),
-        ),
+        c?.expensive?.length
+          ? scrollBox(
+              metricsTableOf(
+                ['Task', 'Class', 'Cost', 'Fix rounds', 'Context max'],
+                c.expensive.slice(0, 5).map((x) => [x.id, x.class ?? '-', usd(x.usd), counts(x.fix_rounds), x.context_max ? thousand(x.context_max) : '-']),
+              ),
+            )
+          : null,
+        unlinked,
         // The unlinked cost is a row of Cost detail (no figure twice): this line splits the rest.
         n.costPerMerged?.source === 'time-log'
           ? el('p', {
@@ -1845,10 +2014,12 @@ function costSectionOf(d) {
           inline:
             `${c.context.near} of ${c.context.points.length} near the cap` +
             (c.context.source === 'default' ? ' (the 300k default)' : ` (autoCompactWindow in ${c.context.source})`) +
-            (c.context.compactions ? `, ${plural(c.context.compactions, 'compaction')}.` : '.'),
+            // ST-INSIGHT-HEALTH: with the split, the compactions are a line of their own below (also on an empty chart).
+            (!c.context.compactionSplit && c.context.compactions ? `, ${plural(c.context.compactions, 'compaction')}.` : '.'),
           crossed: chartCrossed('nearCap', { near: c.context.near, total: c.context.points.length }),
         },
         ),
+        compactionLine(c.context.compactionSplit) ? remarkLine(compactionLine(c.context.compactionSplit)) : null,
       ),
     );
   folds.push(efficiencySectionOf(d));
@@ -2103,6 +2274,8 @@ function gateHealthCard(q, f) {
     }),
     // CI-1: the skip rule's hits against the gates that ran again after a merge (the sentence comes from the server).
     twice?.merges ? el('p', { class: 'graph-remark', text: `Checks run twice: ${counts(twice.ran_again)} of ${plural(twice.merges, 'merge')}. ${twice.text}` }) : null,
+    // ST-INSIGHT-HEALTH: the load (slower check or busy machine) and the top flaky files.
+    ...gateLoadLines(g).map(remarkLine),
     adviceLine('Flaky: rerun them once before red counts. Never red and slow: consider moving it from the quick gate to the full gate.', ['gates.quick', 'gates.full']),
   );
 }
@@ -2118,7 +2291,7 @@ function qualitySectionOf(d) {
   const q = d.sections?.quality;
   const list = [];
   const a = d.sections?.autonomy ?? null;
-  if (d.flow) list.push(el('div', { class: 'graphs stat-row' }, deliveryCard(d.flow), autonomyCard(d.flow, a, d.windowDays)));
+  if (d.flow) list.push(el('div', { class: 'graphs stat-row' }, deliveryCard(d.flow, q?.ci), autonomyCard(d.flow, a, d.windowDays)));
   else if (a) list.push(el('div', { class: 'graphs stat-row' }, autonomyCard({}, a, d.windowDays)));
   const lower = [reviewersCard(q, d.flow), gateHealthCard(q, d.flow)].filter(Boolean);
   if (lower.length) list.push(el('div', { class: 'graphs stat-row' }, lower));
@@ -2218,7 +2391,9 @@ function machineSectionOf(d) {
     );
   } else list.push(el('p', { class: 'empty', text: 'No machine readings in the window yet.' }));
   const errors = toolErrorsBody(d.metrics);
-  if (errors) list.push(deepFold('errors', 'Tool errors, API errors and the per-turn watchdog', errors));
+  // ST-INSIGHT-HEALTH: the per-turn token table in the same fold.
+  const turns = turnCheckBody(m?.turnCheck);
+  if (errors || turns) list.push(deepFold('errors', 'Tool errors, API errors and the per-turn watchdog', [...(errors ?? []), ...(turns ?? [])]));
   const weeks = Object.entries(d.stuckWeeks ?? {})
     .sort(([a], [b]) => (a < b ? 1 : -1))
     .slice(0, 8);
@@ -2319,7 +2494,18 @@ function lowerSections(d) {
 }
 /** The Set of section ids (tabs) drawn: the targets the Needs attention links may open. */
 function sectionTargets(lower) {
-  return new Set(lower.map(statSectionTab).filter(Boolean));
+  const out = new Set();
+  for (const p of lower) {
+    const tab = statSectionTab(p);
+    if (tab) out.add(tab);
+    // ST-INSIGHT-HEALTH: the deep-dive folds drawn inside a panel are targets too (an item may open one, as 'errors').
+    const folds = typeof p?.querySelectorAll === 'function' ? p.querySelectorAll('details.stat-deep') : [];
+    for (const f of folds) {
+      const id = statSectionTab(f);
+      if (id) out.add(id);
+    }
+  }
+  return out;
 }
 /**
  * ST-B: the line under the header while the figures on the page are not the latest. A failed fetch says so even with

@@ -171,4 +171,33 @@ const HELP_TEXTS = Object.freeze({
       text: 'Over 90 % followed: the category is a candidate for more autonomy. Approve, QA and bulk answers do not count.',
     },
   },
+  // ---- ST-INSIGHT-HEALTH: the health signals (tokens per turn, CI after push, check load, slow guards, compactions) ----
+  'stat.health.turnCheck': {
+    tip: 'Median output and thinking tokens per turn per agent type, the last hours against the days before. Over 2x warns: often a model or Claude Code update.',
+    more: { text: 'The same jump for several agent types at once points outside the work. ravenseat cost shows the same check.' },
+  },
+  'stat.health.ci': {
+    tip: 'Green CI runs over green and red ones after a push, from the CI watch. No run, a time-out and an infrastructure failure are counted apart.',
+    more: { text: 'Green local checks but red CI: the local gates miss something CI checks; compare the two.' },
+  },
+  'stat.health.load': {
+    tip: 'Latest green check time against its best. Calm is the median on a machine with enough free memory. Calm over 1.5x: the check got slower.',
+    more: { text: 'High now but low calm: the machine was busy. High calm: look at what made the check slower.' },
+  },
+  'stat.health.flakyFiles': {
+    tip: 'Test files that went green on a file rerun while the run stayed red, the 5 seen most often in the window.',
+    more: { text: 'A file that shows up often: fix its timing or shared state before it hides a real red.' },
+  },
+  'stat.health.slowGuards': {
+    tip: 'Guard runs that took 5 s or more (the hook limit is 30 s). A slow guard holds up every tool call it checks.',
+    more: { text: 'Many slow runs: the machine is loaded, or a guard reads too much; ravenseat doctor lists them too.' },
+  },
+  'stat.health.compactions': {
+    tip: 'Context compactions in the window: tracks and main sessions apart, the orchestrator among the main sessions. Each loses detail and writes the cache again.',
+    more: { text: 'Many main-session compactions: shorter sessions or a smaller brief keep the context.' },
+  },
+  'stat.health.unlinked': {
+    tip: 'Agent cost whose label names no queue task, split by why: no agent type, no task id in the mission, or a label that is no task.',
+    more: { text: 'Give every agent a task id in its mission, so its cost lands on the task.' },
+  },
 });
