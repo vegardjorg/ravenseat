@@ -227,7 +227,6 @@ const STANDARD = Object.freeze({
   // The branch that goes live (production). null = unknown. `ravenseat doctor` warns when it is the same as baseBranch: every
   // batch push would then go straight to production. Nothing else reads it yet.
   productionBranch: null,
-  sessionLog: { warnMb: 200 },
   // Commands that deploy (e.g. "vercel --prod", "fly deploy"). The push guard ASKS before any command that starts with
   // one of them, from an agent or the main session (a simple prefix match after env prefixes; never complete, so keep
   // production credentials out of the shell too). Empty = off.
