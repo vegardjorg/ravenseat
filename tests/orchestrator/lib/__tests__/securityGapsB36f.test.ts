@@ -184,6 +184,12 @@ describe('AUD-B3-6F: a PowerShell env: name in any case changes the temp folder 
     ': ${!n:=/x}; rm -rf "$TMP/projects"',
     '(( $n = 1 )); rm -rf "$TMP/projects"',
     'source ./env.sh; rm -rf "$TMP/projects"',
+    // BATCH-S26 r3 (tests M1): . and source at command position after an opener, a prefix or an assignment.
+    '. ./env.sh && rm -rf "$TMP/projects"',
+    'true && . ./env.sh; rm -rf "$TMP/projects"',
+    '{ . ./env.sh; }; rm -rf "$TMP/projects"',
+    'A=1 builtin source ./env.sh; rm -rf "$TMP/projects"',
+    'echo $(. ./env.sh); rm -rf "$TMP/projects"',
     'Set-Variable -Name:$n -Value x; Remove-Item -Recurse "$env:TMP\\projects"',
     'Remove-Item ("env:T"+"MP"); Remove-Item -Recurse "$env:TMP\\projects"',
     'Set-Item @p; Remove-Item -Recurse "$env:TMP\\projects"',
@@ -204,6 +210,10 @@ describe('AUD-B3-6F: a PowerShell env: name in any case changes the temp folder 
     'printf "%s" x > "$TMP/x.log"',
     'New-Item -ItemType File -Path "$env:TMP\\x.log"',
     'for f in a b; do rm -f "$TMP/x.log"; done',
+    // BATCH-S26 r3 (tests M1): a . or source word as an argument is a path, not a sourced file.
+    'cp -r . "$TMP/x"',
+    'tar -C "$TMP" -xf a.tar .',
+    'grep -rn source . > "$TMP/x.log"',
   ])('a plain read passes: %s', (command) => {
     expect(decision(command), command).toBeNull();
   });
@@ -222,5 +232,12 @@ describe('AUD-B3-6F: a PowerShell env: name in any case changes the temp folder 
     expect(hit('(printf -v$n x)')).toBe(true);
     expect(hit('Set-Variable -Name ($a+$b) -Value 1')).toBe(true);
     expect(hit('T+MP=1')).toBe(true);
+    // BATCH-S26 r3 (tests M1): . and source only at command position.
+    expect(hit('cp -r . x')).toBe(false);
+    expect(hit('tar -C d -xf a.tar .')).toBe(false);
+    expect(hit('. ./env.sh')).toBe(true);
+    expect(hit('timeout 10 source x')).toBe(true);
+    expect(hit('(source x)')).toBe(true);
+    expect(hit('`. x`')).toBe(true);
   });
 });

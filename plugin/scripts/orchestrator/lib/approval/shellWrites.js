@@ -305,6 +305,9 @@ const PS_VALUE_OPT = /^-(?:value|itemtype|type|encoding|scope|option|description
 /** PowerShell options whose next word is the name or path. */
 const PS_NAME_OPT = /^-(?:name|n|path|p|literalpath|lp|pspath|destination|newname)$/i;
 
+/** Words after which the next word is still at command position (a prefix or a keyword that starts a command). */
+const COMMAND_PREFIX = /^(?:env|sudo|doas|builtin|command|exec|nohup|time|nice|stdbuf|timeout|xargs|then|do|else|elif|if|while|until)$/i;
+
 /** A word read as a command word: the grouping and negation in front of it taken off. */
 const commandWord = (w) => w.replace(/^[({!`]+/, '');
 
@@ -340,10 +343,16 @@ function nameBuiltAtRunTime(text) {
   if (/\(\([^)]*[$`]/.test(text)) return true;
   for (const seg of text.split(/[;&|\n]+/)) {
     const words = seg.trim().split(/\s+/).filter(Boolean);
+    let cmdPos = true;
     for (let k = 0; k < words.length; k++) {
       const cmd = commandWord(words[k]);
       const args = words.slice(k + 1);
-      if (/^(?:source|\.)$/.test(cmd)) return true;
+      // BATCH-S26 r3 (tests M1): source and . count only at command position (segment start, after an opener such as
+      // { ( ! ` $(, or after a prefix, its options and A=1 words), so `cp -r . "$TMP/x"` and `tar … .` pass.
+      const atCmd = cmdPos || /^(?:[({!`]|\$\()/.test(words[k]);
+      const head = cmd.replace(/^\$\(/, '');
+      if (atCmd && /^(?:source|\.)$/.test(head)) return true;
+      cmdPos = atCmd && (head === '' || COMMAND_PREFIX.test(head) || head.startsWith('-') || /^\d+[smhd]?$/.test(head) || /^[A-Za-z_]\w*\+?=/.test(head));
       if (/^(?:for|select)$/i.test(cmd) && args.length && RUNTIME.test(args[0])) return true;
       if (NAME_ARGS.test(cmd)) {
         if (args.some((a) => RUNTIME.test(a.split('=')[0].replace(/\+$/, '')))) return true;
