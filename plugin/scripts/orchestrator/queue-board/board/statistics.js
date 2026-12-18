@@ -456,7 +456,7 @@ function graph(title, content, explanation, o = {}) {
       'figcaption',
       null,
       el('span', { class: 'graph-title', text: title }),
-      entry ? toggletip(o.help, { label: title }) : null,
+      entry ? toggletip(o.help, { label: title, extra: o.tipExtra ?? [] }) : null,
     ),
     content,
     empty ? null : dayValuesFold(content),
@@ -478,6 +478,7 @@ function graph(title, content, explanation, o = {}) {
         )
       : null,
     !empty && o.inline ? el('p', { class: 'graph-remark', text: o.inline }) : null,
+    !empty && o.inline2 ? el('p', { class: 'graph-remark', text: o.inline2 }) : null,
     !empty && o.crossed && entry?.more?.text ? crossedLine(o.crossed, entry.more) : null,
   );
 }
@@ -1598,6 +1599,9 @@ function costSectionOf(d) {
             ]
               .filter(Boolean)
               .join(' ') || null,
+          // ST-INSIGHT-ROLES: the 1 h vs 5 min cache line, and the thinking share per role in the "?" toggletip.
+          inline2: cache1hText(c.roles?.cache1h),
+          tipExtra: thinkingTipExtra(c.roles),
           crossed: chartCrossed('cacheWrite', { share: c.cacheWriteShare }),
         },
       ),

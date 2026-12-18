@@ -175,6 +175,118 @@ export function statisticsQueues(queue, { folder, now = Date.now(), windowDays =
   return { queue: joined.queue, costQueue, notMeasured, notMeasuredLine: CM.notMeasuredLine(notMeasured, { since }), archive: joined.archive };
 }
 
+/** ST-INSIGHT-ROLES: a 1 h cache read after a 5 min gap under this share: the 5 min cache is likely cheaper. */
+export const CACHE_1H_MIN_PCT = 10;
+/** ST-INSIGHT-ROLES: the Needs attention item needs at least this many tokens written at 1 h in the window. */
+export const CACHE_1H_ATTENTION_TOKENS = 1_000_000;
+
+/** A task's fix rounds as lib/costMeasures.js splitBy counts them (the resumed fix rounds, else cost.phases.fix_rounds). */
+function fixRoundsOf(o) {
+  const resumed = (Array.isArray(o?.resumed) ? o.resumed : []).filter((r) => r?.reason === 'fix').length;
+  return resumed || Number(o?.cost?.phases?.fix_rounds) || 0;
+}
+
+/** Fix rounds per task (0.4 = 4 rounds in 10 tasks), null without tasks. */
+const fixRate = (rounds, tasks) => (tasks > 0 ? Math.round((rounds / tasks) * 100) / 100 : null);
+
+/** splitBy's groups (per value and class) joined per value: tasks, USD and fix rounds per task, most tasks first. */
+export function valueRows(split) {
+  const per = new Map();
+  for (const g of split?.groups ?? []) {
+    const p = per.get(g.value) ?? { name: g.value, runs: 0, usd: 0, fix_rounds: 0 };
+    p.runs += Number(g.tasks) || 0;
+    p.usd += Number(g.usd) || 0;
+    p.fix_rounds += Number(g.fix_rounds) || 0;
+    per.set(g.value, p);
+  }
+  return [...per.values()]
+    .map((p) => ({ ...p, usd: Math.round(p.usd * 100) / 100, fix_rate: fixRate(p.fix_rounds, p.runs) }))
+    .sort((a, b) => b.runs - a.runs || a.name.localeCompare(b.name));
+}
+
+/**
+ * The 1 h cache line: tokens written at 1 h and the share of cache reads made after a 5 min gap (the reads only a 1 h
+ * cache keeps), summed over the roles that record it. `verdict` '5m' (likely cheaper) under CACHE_1H_MIN_PCT, '1h'
+ * (pays off) otherwise, null when nothing was written at 1 h or no read gap was recorded. `attention` when the verdict
+ * is '5m' and at least CACHE_1H_ATTENTION_TOKENS were written at 1 h.
+ */
+export function cache1hLine(roles) {
+  let written = 0;
+  let read = 0;
+  let after = 0;
+  let recorded = false;
+  for (const r of roles ?? []) {
+    const t = r?.tokens ?? {};
+    written += Number(t.cache_written_1h) || 0;
+    if (t.cache_read_after_5m != null) {
+      recorded = true;
+      after += Number(t.cache_read_after_5m) || 0;
+      read += Number(t.cache_read) || 0;
+    }
+  }
+  const pct = recorded && read > 0 ? Math.round((after / read) * 1000) / 10 : null;
+  const verdict = written > 0 && pct != null ? (pct < CACHE_1H_MIN_PCT ? '5m' : '1h') : null;
+  return { written, read_after_5m_pct: pct, verdict, attention: verdict === '5m' && written >= CACHE_1H_ATTENTION_TOKENS };
+}
+
+/**
+ * ST-INSIGHT-ROLES: the Roles & models card's numbers over [from, to). `roles`: lib/costMeasures.js agentTypeCost per
+ * agent type (the orchestrator as its own row when `orchestrator`, orchestratorSplit's answer, has sessions), each with
+ * runs (agents, the orchestrator's sessions), USD, the fix rounds per task of the tasks the type worked on (null for the
+ * orchestrator) and the thinking share of its output (null when not recorded); `models`: splitBy by `model` and by
+ * `effort` joined per value; `cache1h`: cache1hLine. Numbers only. Each part has a `state`: 'ok', 'empty' or 'error'.
+ * @param {{ events: object[], rows: object[], queue: object, orchestrator?: object|null, from: number, to: number,
+ *   isReviewer: (type: string) => boolean }} input  `events` timeCost.usageEvents, `rows` the time log's done rows,
+ *   `queue` the measured queue (costMeasures.measuredQueue)
+ */
+export function rolesAndModels({ events, rows, queue, orchestrator = null, from, to, isReviewer }) {
+  const CM = require('../../lib/costMeasures.js');
+  let roles;
+  try {
+    const orch = orchestrator?.state === 'ok' ? orchestrator : null;
+    const list = CM.agentTypeCost(events ?? [], { from, to, orchestrator: orch });
+    // The fix rounds of the tasks each type worked on (by start date, as splitBy reads the window).
+    const fix = new Map();
+    for (const o of queue?.tasks ?? []) {
+      const agents = Array.isArray(o?.cost?.agents) ? o.cost.agents.filter(Boolean) : [];
+      if (!agents.length || !['done', 'cancelled'].includes(o.status)) continue;
+      if (!(Date.parse(o.started ?? o.done ?? '') >= from)) continue;
+      const n = fixRoundsOf(o);
+      for (const type of new Set(agents.map((x) => x.type ?? 'unknown'))) {
+        const f = fix.get(type) ?? { tasks: 0, rounds: 0 };
+        f.tasks += 1;
+        f.rounds += n;
+        fix.set(type, f);
+      }
+    }
+    const rowsOut = list.map((p) => {
+      const f = p.type === 'orchestrator' ? null : fix.get(p.type);
+      const s = p.split;
+      return {
+        name: p.type,
+        runs: p.agents,
+        usd: p.usd,
+        fix_rate: f ? fixRate(f.rounds, f.tasks) : null,
+        thinking_pct: s?.tokens > 0 ? Math.round((s.thinking / s.tokens) * 100) : null,
+        tokens: p.tokens,
+      };
+    });
+    roles = { state: rowsOut.length ? 'ok' : 'empty', rows: rowsOut.map(({ tokens, ...r }) => r), cache1h: cache1hLine(rowsOut) };
+  } catch (e) {
+    roles = { state: 'error', error: String(e?.message ?? e) };
+  }
+  let models;
+  try {
+    const split = (key) => valueRows(CM.splitBy({ queue, rows: rows ?? [], isReviewer, key, from }));
+    const model = split('model');
+    const effort = split('effort');
+    models = { state: model.length || effort.length ? 'ok' : 'empty', model, effort };
+  } catch (e) {
+    models = { state: 'error', error: String(e?.message ?? e) };
+  }
+  return { roles, models };
+}
+
 export function statisticsData(ctx) {
   const { ROOT, REAL } = ctx;
 
@@ -455,6 +567,19 @@ export function statisticsData(ctx) {
       out.cost.context.compactions = inWin.filter((c) => c.scope !== 'session').length;
       const sessionCompacts = inWin.filter((c) => c.scope === 'session');
       out.cost.context.sessionCompactions = { count: sessionCompacts.length, orchestrator: sessionCompacts.filter((c) => c.orchestrator).length };
+      // ST-INSIGHT-ROLES: cost per agent role, per model and per effort with the fix rounds, and the 1 h cache line.
+      Object.assign(
+        out.cost,
+        rolesAndModels({
+          events: usage(),
+          rows: log.rows,
+          queue: costQueue ?? queue,
+          orchestrator: out.cost.orchestrator,
+          from,
+          to: Date.now() + 1,
+          isReviewer: (t) => L.REVIEWER_TYPES.includes(t),
+        }),
+      );
       // Which settings are on now, for the "Does this look bad?" lines (no figure, only the advice text).
       out.settings = { machineSampleMin: require('../../lib/machineSample.js').minutesFrom(fresh) };
       return out;
