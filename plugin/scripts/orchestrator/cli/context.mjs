@@ -304,12 +304,27 @@ export function readCursor() {
     return null;
   }
 }
-/** Updates the cursor (session name: --session, otherwise QUEUE_SESSION, otherwise the previous). An error never stops the queue. */
-export function pulseCursor(event) {
+/**
+ * Updates the cursor (session name: --session, otherwise QUEUE_SESSION, otherwise the previous). An error never stops the
+ * queue. HN-1 (owner 18.12): it also records the host client (`host`: --host, otherwise RAVENSEAT_HOST, otherwise the
+ * previous while the same session keeps the cursor, otherwise the default; lib/clients/index.js cursorHost), which
+ * currentHost() reads. A client that cannot host is refused: the cursor is not written (null), and with `strict` the
+ * error is thrown, so `orchestrator pulse` names it.
+ */
+export function pulseCursor(event, { strict = false } = {}) {
   if (process.env.QUEUE_TICK === 'run-once') return null; // STALL-1: a run --once tick's steps are not the orchestrator's pulse
+  const previous = readCursor();
+  let m;
+  try {
+    m = L.newCursor(previous, { session: val('--session') ?? process.env.QUEUE_SESSION, event });
+    const sameSession = previous != null && L.orchestratorStatus(previous).active && previous.session === m.session;
+    m.host = require('./lib/clients/index.js').cursorHost({ flag: val('--host'), previous, sameSession });
+  } catch (e) {
+    if (strict) throw e;
+    return null;
+  }
   try {
     fs.mkdirSync(FOLDER, { recursive: true });
-    const m = L.newCursor(readCursor(), { session: val('--session') ?? process.env.QUEUE_SESSION, event });
     require('./lib/store/fileBackend.js').writeText(CURSOR, JSON.stringify(m, null, 2) + '\n', { mkdir: false });
     return m;
   } catch {
