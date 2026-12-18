@@ -263,7 +263,24 @@ export function testForFinding(x, touched, testPaths = []) {
   if (TW.isTestFile(String(x.file).replace(/\\/g, '/'), testPaths)) return null;
   const stem = stemOf(x.file);
   if (!stem) return null;
-  return (touched ?? []).find((p) => TW.isTestFile(String(p).replace(/\\/g, '/'), testPaths) && stemOf(p) === stem) ?? null;
+  return (
+    (touched ?? []).find(
+      (p) => TW.isTestFile(String(p).replace(/\\/g, '/'), testPaths) && stemOf(p) === stem && sameFolder(x.file, p),
+    ) ?? null
+  );
+}
+
+/**
+ * KS-S61 (review, tests#2:L3): the test is of the named file's place, not a same-named file elsewhere: every folder of
+ * the test path that is not a test folder (tests, test, __tests__, spec, specs) is also a folder of the named file
+ * (lib/a/index.js: lib/a/__tests__/index.test.ts, tests/lib/a/index.test.ts, tests/index.test.ts; not
+ * tests/b/index.test.ts). Lower case, either slash.
+ */
+const TEST_DIRS = new Set(['tests', 'test', '__tests__', 'spec', 'specs']);
+function sameFolder(file, test) {
+  const dirs = (p) => String(p ?? '').replace(/\\/g, '/').toLowerCase().split('/').slice(0, -1).filter((d) => d && d !== '.');
+  const own = new Set(dirs(file));
+  return dirs(test).every((d) => TEST_DIRS.has(d) || own.has(d));
 }
 
 /** The commit for --commit, checked against the item; dies with the reason. */

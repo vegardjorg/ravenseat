@@ -75,4 +75,19 @@ describe('emptyBriefRefusal (FR-144)', () => {
     expect(R.emptyBriefRefusal({ ...nothing, reviewed: false })).toBeNull();
     expect(R.emptyBriefRefusal({ id: 'A' })).toBeNull();
   });
+
+  // KS-S61 review (reviewer-tests#2:M1): the re-entry check runs later in resume and may find the round's conflict.
+  it('a task back from a park or a release (reentry) is never refused, even with every item closed', async () => {
+    const R = await load();
+    expect(R.emptyBriefRefusal({ ...nothing, reentry: true })).toBeNull();
+    expect(R.emptyBriefRefusal({ ...nothing, reentry: false })).toMatch(/^NO FIX ROUND/);
+  });
+});
+
+describe('lowOnlyWhy (KS-S61 review, tests#2:L1)', () => {
+  it('names the LOW-only items instead of "no findings with a severity"', async () => {
+    const R = await load();
+    expect(R.lowOnlyWhy([item('r#1:L1', 'L'), item('r#1:L2', 'L')])).toBe('2 open LOW review item(s) only: r#1:L1, r#1:L2');
+    expect(R.lowOnlyWhy([item('r#1:L1', 'L'), item('r#1:X1', '?')])).toBe('2 open review item(s), none HIGH or MEDIUM: r#1:L1, r#1:X1');
+  });
 });

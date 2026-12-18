@@ -1077,6 +1077,43 @@ describe('resume --reason fix with open review items and no findings file', () =
     expect(p.find().resumed ?? []).toEqual([]);
     expect(fs.existsSync(path.join(p.folder, 'scratch', 'prompt-A-r1.md'))).toBe(false);
   });
+
+  const closedOnly = (q: { tasks: Record<string, unknown>[] }) => {
+    q.tasks[0].review_items = [
+      { key: 'reviewer#1:M1', code: 'M1', status: 'closed', severity: 'M', mark: 'mechanical', file: 'lib/A.ts', line: 1, text: 'placed', reviewer: 'reviewer', round: 1, disposition: { kind: 'batch', ref: 'batch' } },
+    ];
+  };
+
+  // KS-S61 review (reviewer-tests#2:M1): a task back from a park may have its conflict found by the re-entry check, which
+  // runs after the refusal point, so a re-entry is never refused.
+  it('a reviewed task with every item closed but back from a park (reentry) is not refused', () => {
+    const p = project();
+    const file = path.join(p.folder, 'queue.json');
+    const q = JSON.parse(fs.readFileSync(file, 'utf8'));
+    closedOnly(q);
+    q.tasks[0].reentry = { at: new Date().toISOString(), by: 'continue' };
+    fs.writeFileSync(file, JSON.stringify(q));
+    const r = p.run(['resume', 'A', '--reason', 'fix']);
+    expect(r.all).not.toMatch(/NO FIX ROUND/);
+    expect(r.code, r.all).toBe(0);
+    expect(fs.existsSync(path.join(p.folder, 'scratch', 'prompt-A-r1.md'))).toBe(true);
+  });
+
+  // KS-S61 review (tests#2:L1): open LOW items only: the brief lists them and the cause line names them.
+  it('open LOW items only: the brief lists them and the cause line names them, not "no findings with a severity"', () => {
+    const p = project();
+    const file = path.join(p.folder, 'queue.json');
+    const q = JSON.parse(fs.readFileSync(file, 'utf8'));
+    q.tasks[0].review_items = [
+      { key: 'reviewer#1:L1', code: 'L1', status: 'open', severity: 'L', mark: 'fix-round', class: 'correctness', file: 'lib/A.ts', line: 4, text: 'a low one the round fixes', reviewer: 'reviewer', round: 1, disposition: null },
+    ];
+    fs.writeFileSync(file, JSON.stringify(q));
+    const r = p.run(['resume', 'A', '--reason', 'fix']);
+    expect(r.code, r.all).toBe(0);
+    expect(r.all).toMatch(/Round cause: unclear \(1 open LOW review item\(s\) only: reviewer#1:L1\)/);
+    expect(r.all).not.toMatch(/no findings with a severity/);
+    expect(fs.readFileSync(path.join(p.folder, 'scratch', 'prompt-A-r1.md'), 'utf8')).toContain('- reviewer#1:L1 L fix-round lib/A.ts:4: a low one the round fixes');
+  });
 });
 
 // FIXBRIEF-EMPTY-1 (FR-145, FR-147): review-item closes a reviewer-tests finding with the commit that adds its test, and

@@ -1141,6 +1141,17 @@ function saveUncommitted(where, id) {
   return { files: list.length, sha: String(run(['rev-parse', 'HEAD']).stdout).trim() };
 }
 
+/**
+ * KS-S61 (review, tests#2:L1): the cause reason for a fix round whose open review items have no HIGH or MEDIUM (LOW or
+ * no severity), e.g. "2 open LOW review item(s) only: reviewer#1:L1, reviewer#1:L2". Pure.
+ */
+export function lowOnlyWhy(items) {
+  const keys = items.map((x) => x?.key).filter(Boolean);
+  const low = items.filter((x) => x?.severity === 'L').length;
+  const what = low === items.length ? `${low} open LOW review item(s) only` : `${items.length} open review item(s), none HIGH or MEDIUM`;
+  return `${what}: ${keys.join(', ')}`;
+}
+
 /** RES-CAUSE-1: the round's recorded cause, and a note when a context continuation had another cause. */
 function causeLine(cause, why, reason) {
   const note =
@@ -1174,14 +1185,16 @@ export function openFixItems(o) {
  * gate, no answer, no reviewer report in the review package and no merge conflict: the brief would be empty ("Round
  * cause: unclear") and the agent would run a no-op round. A restart of a round (--new-agent, or the same round written
  * again) and a task with no review record yet are never refused here: the round they continue may have its work in the
- * agent's own report, so the brief is as before. Pure.
- * @param {{ id: string, reviewed?: boolean, restart?: boolean, findingsFile?: string|null, items?: object[],
+ * agent's own report, so the brief is as before. A task that comes back from a park or a release (`reentry`:
+ * lib/parkReentry.js needsReentry) is never refused either: the re-entry check runs later in resume and may find the
+ * conflict that is the round's work (KS-S61 review, reviewer-tests#2:M1). Pure.
+ * @param {{ id: string, reviewed?: boolean, restart?: boolean, reentry?: boolean, findingsFile?: string|null, items?: object[],
  *   doneCheck?: object|null, gateCheck?: object|null, answer?: string|null, reviewFiles?: string[], conflict?: unknown,
  *   cli?: string }} x
  * @returns {string|null}
  */
-export function emptyBriefRefusal({ id, reviewed = false, restart = false, findingsFile = null, items = [], doneCheck = null, gateCheck = null, answer = null, reviewFiles = [], conflict = null, cli = 'ravenseat' }) {
-  if (!reviewed || restart) return null;
+export function emptyBriefRefusal({ id, reviewed = false, restart = false, reentry = false, findingsFile = null, items = [], doneCheck = null, gateCheck = null, answer = null, reviewFiles = [], conflict = null, cli = 'ravenseat' }) {
+  if (!reviewed || restart || reentry) return null;
   if (findingsFile || (items ?? []).length || doneCheck || gateCheck || answer || (reviewFiles ?? []).length || conflict) return null;
   return (
     `NO FIX ROUND: ${id} has no open review item, no findings file, no red gate or done command and no reviewer report, ` +
@@ -1554,7 +1567,7 @@ export function cmdResume() {
   const fixItems = reason === 'fix' ? openFixItems(fixTask) : [];
   if (reason === 'fix') {
     const reviewed = Array.isArray(fixTask.review_items) && fixTask.review_items.length > 0;
-    const empty = emptyBriefRefusal({ id, reviewed, restart: again || a.includes('--new-agent'), findingsFile, items: fixItems, doneCheck, gateCheck, answer: briefAnswer, reviewFiles, conflict: o.merge_conflict ?? null, cli: CLI });
+    const empty = emptyBriefRefusal({ id, reviewed, restart: again || a.includes('--new-agent'), reentry: PR.needsReentry(fixTask), findingsFile, items: fixItems, doneCheck, gateCheck, answer: briefAnswer, reviewFiles, conflict: o.merge_conflict ?? null, cli: CLI });
     if (empty) die(empty);
   }
   // The fix-round plateau (lib/fixPlateau.js): the previous fix round committed nothing (same branch tip), or the check
@@ -1639,10 +1652,14 @@ export function cmdResume() {
     handoverText: reason === 'context' ? readText(found.handover?.path) : null,
     answer: briefAnswer,
   });
+  // KS-S61 (review, tests#2:L1): open LOW items only. lib/roundCause.js has no LOW cause (CAUSES), so the cause stays
+  // unclear, but the reason in the line names the items instead of "no findings with a severity".
   const inferred =
     fromItems && /^review-[HM]$/.test(inferred0.cause)
       ? { ...inferred0, why: `${inferred0.why} in the open review items: ${fixItems.map((x) => x.key).join(', ')}` }
-      : inferred0;
+      : fromItems && inferred0.cause === 'unclear' && !doneCheck && !gateCheck
+        ? { ...inferred0, why: lowOnlyWhy(fixItems) }
+        : inferred0;
   const cause = causeFlag ?? inferred.cause;
   const causeFields = { cause, ...(severity ? { severity } : {}) };
   const roundRows = readTimeLog({ from: Date.parse(o.started ?? '') || null });
