@@ -38,6 +38,29 @@ describe('preset keys', () => {
     for (const name of SP.NAMES) for (const r of SP.planPreset(name, {}).rows) expect(r.action, `${name} ${r.key}`).not.toBe('error');
   });
 
+  // KS-S56 (RV97 L1): the shipped presets write without the owner confirm. A weakening value added to team or
+  // unattended later would be skipped silently in setup's one-answer flow, so it fails here first.
+  it('team and unattended write every key without a confirm (no weakens, no error) from the defaults', () => {
+    for (const name of ['team', 'unattended']) {
+      const rows = SP.planPreset(name, {}).rows;
+      expect(rows.length, name).toBeGreaterThan(0);
+      for (const r of rows) {
+        expect(r.action, `${name} ${r.key}`).toBe('write');
+        expect(r.weak, `${name} ${r.key}`).toBe(false);
+      }
+    }
+  });
+
+  it('team: one line per key and its two next commands, with nothing run', () => {
+    const lines = SP.presetLines(SP.planPreset('team', {}));
+    expect(lines[0]).toMatch(/^Preset team: a team sharing the repo/);
+    expect(lines.filter((l: string) => /^ {2}push\.ciWatch: .* -> github$/.test(l))).toHaveLength(1);
+    expect(lines.filter((l: string) => /^ {2}push\.pr: .* -> draft$/.test(l))).toHaveLength(1);
+    const at = lines.indexOf('  Next (not run; each asks first):');
+    expect(at).toBeGreaterThan(0);
+    expect(lines.slice(at + 1).map((l: string) => l.trim().split(/\s{2,}/)[0])).toEqual(['ravenseat setup --ci', 'ravenseat share on']);
+  });
+
   it('an unknown preset is an error with the names', () => {
     expect(SP.planPreset('nope', {}).error).toContain('solo, team, unattended');
   });
