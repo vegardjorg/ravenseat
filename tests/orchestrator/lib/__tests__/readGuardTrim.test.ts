@@ -246,3 +246,148 @@ describe('readTrim: untouched calls', () => {
     expect(T.trimSettings(undefined).trimLines).toBe(T.TRIM_LINES);
   });
 });
+
+describe('FIX-READ-TRIM-1: trim never allows past a Read deny or ask rule (review H8, H9)', () => {
+  const tmp = (tag: string) => fs.mkdtempSync(path.join(os.tmpdir(), tag));
+  const fwd = (p: string) => p.replace(/\\/g, '/');
+
+  it('H9: Read(C:/...) forward-slash drive rules match on Windows, in any case', () => {
+    const w = { bases: ['D:\\w'], home: 'C:\\H', platform: 'win32' };
+    expect(T.ruleMatches('C:/R/ops/**', ['c:\\r\\ops\\x.log'], w)).toBe(true);
+    expect(T.ruleMatches('c:/r/ops/x.log', ['C:\\R\\OPS\\X.LOG'], w)).toBe(true);
+    expect(T.ruleMatches('C:/r/ops', ['C:\\r\\ops\\a\\b.log'], w)).toBe(true);
+    expect(T.ruleMatches('C:', ['C:\\r\\x.log'], w)).toBe(true);
+    expect(T.ruleMatches('C:/other/**', ['C:\\r\\ops\\x.log'], w)).toBe(false);
+    // Drive-relative "C:x" can not be read here: a match.
+    expect(T.ruleMatches('C:ops', ['C:\\r\\x.log'], w)).toBe(true);
+  });
+
+  it('H9: bare ~, ~/x without a known home and ~user count as a match; ~ with home covers the home folder', () => {
+    const o = { bases: ['/r'], home: '/h', platform: 'linux' };
+    expect(T.ruleMatches('~', ['/h/a/b.log'], o)).toBe(true);
+    for (const home of [null, undefined, ''])
+      for (const body of ['~', '~/ops/**', '~/x'])
+        expect(T.ruleMatches(body, ['/r/ops/a.log'], { ...o, home }), `${body} home=${home}`).toBe(true);
+    expect(T.ruleMatches('~other/x', ['/r/x'], o)).toBe(true);
+    // A home list (as given and real) matches either.
+    expect(T.ruleMatches('~/ops/**', ['/real/h/ops/a.log'], { ...o, home: ['/h', '/real/h'] })).toBe(true);
+  });
+
+  it('H9: case folds on darwin as on win32, not on linux', () => {
+    const t = ['/r/secrets/a.log'];
+    expect(T.ruleMatches('/Secrets/**', t, { bases: ['/r'], platform: 'darwin' })).toBe(true);
+    expect(T.ruleMatches('//R/SECRETS/a.log', t, { bases: ['/x'], platform: 'darwin' })).toBe(true);
+    expect(T.ruleMatches('~/Secrets', ['/h/secrets/a'], { bases: ['/r'], home: '/H', platform: 'darwin' })).toBe(true);
+    expect(T.ruleMatches('/Secrets/**', t, { bases: ['/r'], platform: 'linux' })).toBe(false);
+  });
+
+  it('a "." or ".." segment in a rule counts as a match', () => {
+    const o = { bases: ['/r/w'], home: '/h', platform: 'linux' };
+    for (const body of ['../ops/**', './a/../ops', '//r/w/../ops/**', '/x/./y'])
+      expect(T.ruleMatches(body, ['/r/ops/a.log'], o), body).toBe(true);
+  });
+
+  it('H8: a base, home or rule path through a link or junction still blocks the real path (and the reverse)', () => {
+    const base = tmp('trim-canon-');
+    try {
+      const real = path.join(base, 'real');
+      const alias = path.join(base, 'alias');
+      const target = path.join(real, 'ops', 'rows.jsonl');
+      fs.mkdirSync(path.dirname(target), { recursive: true });
+      fs.writeFileSync(target, 'x\n');
+      try {
+        fs.symlinkSync(real, alias, 'junction');
+      } catch {
+        return; // the OS will not create a link here: the case is skipped
+      }
+      const s = path.join(base, 'settings.json');
+      const viaAlias = path.join(alias, 'ops', 'rows.jsonl');
+      const scope = (extra: object = {}) => ({ root: alias, cwd: alias, fs, home: alias, files: [{ file: s, base: alias }], ...extra });
+      const absRule = process.platform === 'win32' ? `${fwd(alias)}/ops/**` : `/${alias}/ops/**`;
+      for (const rule of ['Read(/ops/**)', 'Read(ops/rows.jsonl)', 'Read(~/ops/**)', `Read(${absRule})`]) {
+        fs.writeFileSync(s, JSON.stringify({ permissions: { deny: [rule] } }));
+        expect(T.readRuleBlocks(target, scope()), `real path, ${rule}`).toBe(true);
+        expect(T.mayAllow(target, scope()), `real path, ${rule}`).toBe(false);
+        // The reverse: bases and home spelled real, the Read through the link.
+        expect(T.readRuleBlocks(viaAlias, scope({ root: real, cwd: real, home: real, files: [{ file: s, base: real }] })), `alias, ${rule}`).toBe(
+          true,
+        );
+      }
+      // A rule on another folder still lets the trim through (no over-blocking from the canonical forms).
+      fs.writeFileSync(s, JSON.stringify({ permissions: { deny: ['Read(/secrets/**)', 'Read(~/secrets/**)'] } }));
+      expect(T.mayAllow(target, scope())).toBe(true);
+    } finally {
+      fs.rmSync(base, { recursive: true, force: true });
+    }
+  });
+
+  it('H8: the temp folder as given and as its real path (macOS /tmp, Windows 8.3 short names) both block', () => {
+    const base = tmp('trim-tmp-');
+    try {
+      const realBase = fs.realpathSync.native(base);
+      const target = path.join(realBase, 'logs', 'a.log');
+      fs.mkdirSync(path.dirname(target), { recursive: true });
+      fs.writeFileSync(target, 'x\n');
+      const s = path.join(realBase, 'settings.json');
+      fs.writeFileSync(s, JSON.stringify({ permissions: { ask: ['Read(/logs/**)'] } }));
+      // The settings folder and root as os.tmpdir() spells them, the Read as the real path, and the reverse.
+      expect(T.mayAllow(target, { root: base, fs, files: [{ file: s, base }] })).toBe(false);
+      expect(T.mayAllow(path.join(base, 'logs', 'a.log'), { root: realBase, fs, files: [{ file: s, base: realBase }] })).toBe(false);
+    } finally {
+      fs.rmSync(base, { recursive: true, force: true });
+    }
+  });
+
+  it('never: an unreadable rule makes trim answer allow', () => {
+    const base = tmp('trim-unread-');
+    try {
+      const target = path.join(base, 'ops', 'rows.jsonl');
+      fs.mkdirSync(path.dirname(target), { recursive: true });
+      fs.writeFileSync(target, 'x\n');
+      const s = path.join(base, 'settings.json');
+      const o = { root: base, fs, files: [{ file: s, base }] };
+      fs.rmSync(s, { force: true });
+      expect(T.mayAllow(target, o)).toBe(true);
+      const unreadable = ['Read(./ops/**', 'read(./ops/**)', 'Read:ops', 'Read(../x/**)', 'Read(~nobody/x)', 'Read(**/*.[jJ]sonl)', 'Read(ops\\**)'];
+      if (process.platform === 'win32') unreadable.push('Read(C:ops)');
+      for (const rule of unreadable)
+        for (const key of ['deny', 'ask']) {
+          fs.writeFileSync(s, JSON.stringify({ permissions: { [key]: [rule] } }));
+          expect(T.mayAllow(target, o), `${key} ${rule}`).toBe(false);
+        }
+      // Without a home, a ~ rule can not be checked: no allow.
+      for (const rule of ['Read(~)', 'Read(~/x/**)']) {
+        fs.writeFileSync(s, JSON.stringify({ permissions: { deny: [rule] } }));
+        expect(T.mayAllow(target, { ...o, home: null }), rule).toBe(false);
+      }
+      // A rule for another tool still does not block.
+      fs.writeFileSync(s, JSON.stringify({ permissions: { deny: ['ReadMcpResource(x)', 'Edit(./ops/**)'] } }));
+      expect(T.mayAllow(target, o)).toBe(true);
+    } finally {
+      fs.rmSync(base, { recursive: true, force: true });
+    }
+  });
+
+  it('L1: privatePaths read:false wins over trim for a private file over 400 lines', () => {
+    const P = require('../../../../plugin/scripts/orchestrator/lib/privatePaths.js');
+    const base = tmp('trim-private-');
+    try {
+      const target = path.join(base, 'private', 'big.log');
+      fs.mkdirSync(path.dirname(target), { recursive: true });
+      fs.writeFileSync(target, 'x\n'.repeat(900));
+      // The trim alone would allow it: a 900-line log inside the root, no Read rule.
+      expect(T.planTrim({ filePath: target, countLines: 900, blockLines: 2000, settings: S })).toMatchObject({ kind: 'noise', limit: 400 });
+      expect(T.mayAllow(target, { root: base, fs, files: [] })).toBe(true);
+      // The private path closes it, and the hook decides that before any trim.
+      const cfg = { privatePaths: [{ path: 'private', read: false }] };
+      expect(P.readDenied(target, { root: base, cfg })).toBeTruthy();
+      const hook = fs.readFileSync(new URL('../../../../plugin/scripts/orchestrator/hook-read-guard.mjs', import.meta.url), 'utf8');
+      const deny = hook.indexOf('readDenied(abs');
+      expect(deny).toBeGreaterThan(0);
+      expect(hook.indexOf('T.mayAllow(')).toBeGreaterThan(deny);
+      expect(hook.indexOf('T.planTrim(')).toBeGreaterThan(deny);
+    } finally {
+      fs.rmSync(base, { recursive: true, force: true });
+    }
+  });
+});
