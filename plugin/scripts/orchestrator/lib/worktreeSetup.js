@@ -69,7 +69,8 @@ function normEntry(entry) {
  * already refused wildcards and a leading ":"). */
 function gitIn(dir, args) {
   const literal = args[0] === 'ls-files' ? ['--literal-pathspecs'] : [];
-  const r = spawnSync('git', [...literal, ...args], { cwd: dir, encoding: 'utf8', windowsHide: true, timeout: 30000 });
+  // core.quotepath=off: a non-ASCII name is never C-quoted (gate-23); only exit codes are read here anyway.
+  const r = spawnSync('git', ['-c', 'core.quotepath=off', ...literal, ...args], { cwd: dir, encoding: 'utf8', windowsHide: true, timeout: 30000 });
   return { status: r.status, error: r.error };
 }
 
