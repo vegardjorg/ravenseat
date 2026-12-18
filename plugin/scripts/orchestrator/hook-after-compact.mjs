@@ -367,7 +367,7 @@ async function main() {
     restore: clear ? clearRestore(input) : orchestratorRestore(from),
     clear,
   });
-  process.stdout.write(JSON.stringify(HK.context('SessionStart', text)));
+  process.stdout.write(JSON.stringify(HK.context('SessionStart', require('./lib/sessionLogSize.js').withWarning(text, { transcript: input.transcript, config: K, folder: QUEUE_FOLDER }))));
   // TOKEN-17: the reminder counts as given only when it fitted; then the next unchanged turn in hook-context.mjs, which
   // uses the same session key (ownerWait.hookQuietSession), does not repeat it. Reminder "full" gives it every turn.
   if (decide && text.includes(decide)) {

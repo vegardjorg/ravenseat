@@ -307,6 +307,7 @@ export function cmdOrchestrator() {
     // the memory limit cuts slots, every slot taken while a ready task waits, and the over-time hint. One load row
     // (command "pulse") per round, so the over-time hint counts pulse rounds as well as fill rounds.
     for (const l of pulseLimitLines()) console.log(l);
+    for (const l of require('./lib/sessionLogSize.js').pulseLines({ config: CONFIG, folder: FOLDER, session: m.session_id ?? null, mainTree: require('./lib/projectRoot.js').roots().main })) console.log(l);
     // IN-9 #61: the open owner questions in one line the orchestrator repeats in the chat (never a blocking dialog).
     const waiting = require('./lib/ownerWait.js').waitingOnYouLine(read(), { reminder: CONFIG.ownerQuestions?.reminder, quiet: { folder: FOLDER } });
     if (waiting) console.log(waiting);
