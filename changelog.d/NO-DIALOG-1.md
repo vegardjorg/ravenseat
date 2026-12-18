@@ -1,1 +1,0 @@
-Changed: the guards no longer open permission dialogs by default; a step that needs your yes is refused with one line naming the question, and the orchestrator asks you in chat and waits (approvals.dialog on brings the dialogs back).

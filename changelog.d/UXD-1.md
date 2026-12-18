@@ -1,1 +1,0 @@
-Fixed: the board's Push: line now says BLOCKED for a red CI, a missing pre-push run or an open merge hold, with push-check's reason and next command; Auto-accept off and Night run save at once; review, hold and block cards get their buttons; closing the panel clears the chain dimming.

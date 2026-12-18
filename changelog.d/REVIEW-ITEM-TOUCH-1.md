@@ -1,1 +1,0 @@
-Fixed: review-item --commit no longer closes a finding only because the commit changed its file; the commit message names the key, or --fixed-elsewhere says why, and a --reject refusal names every missing part at once.

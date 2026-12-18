@@ -1,1 +1,0 @@
-Fixed: Statistics no longer advises switching to the 5 min cache because of the main session's reads, the fix rate says too few from finished tasks instead of agents, and a window where every CI run timed out shows a "none judged" row instead of no row.

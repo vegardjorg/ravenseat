@@ -3,9 +3,12 @@
 All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queue before that). The version is in
 `plugin/.claude-plugin/plugin.json` and `package.json`.
 
-## Unreleased
+## 0.33.0 (2026-12-18)
 
 ### Changed
+- The guards no longer open permission dialogs by default; a step that needs your yes is refused with one line naming the question, and the orchestrator asks you in chat and waits (approvals.dialog on brings the dialogs back).
+- In push mode owner, push-check and the held-commits line no longer print a push command or suggest a push; the CI-proof steps appear only after you say "push".
+- Settings has four tabs (Run & Cost, Quality & Safety, Git & Push, Board & Interface) with read-only rows in one closed Diagnostics & config file fold and no links to hidden settings; Checks says in one line what it is, shows one tab row with status dots and five status words; Cloud has a heading, Refresh and clickable task ids.
 - Fewer stops on owner calls: add --by owner and decide --apply-recommended with a literal --ids list no longer ask, a protected-file grant on your chat line runs without a dialog (approvals.protectedGrantDialog off by default), an old owner line runs with a note (approvals.ownerLine log by default), settings set writes a weakened guard with one warning line, and resolve --choice 1 on a question with no choices records its recommendation.
 - Owner answers and stop words are read in English only; a yes in another language goes through the orchestrator's stated reading, any newer owner message ends reuse of an older short yes, and the owner-first note asks the model to read a stop or wait in any language.
 - Merge now stops only for the safety floor (.claude/, CLAUDE.md, git hooks,.github/workflows/,.npmrc and other agents' instruction files) and warns for other protected paths; protected paths no longer block parallel starts or raise a task to the D+ gate, a missing review report or open medium and low review items warn instead of stopping, and done no longer waits for wiring items (each old stop has a setting to bring it back).
@@ -37,6 +40,10 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - `ravenseat pick` and `resume` print a readable hand-run instruction for Antigravity tasks instead of raw JSON, and `add`/`edit` warn when an Antigravity task is writing work, since it runs read-only until its hooks are verified.
 
 ### Fixed
+- Statistics no longer advises switching to the 5 min cache because of the main session's reads, the fix rate says too few from finished tasks instead of agents, and a window where every CI run timed out shows a "none judged" row instead of no row.
+- review-item --commit no longer closes a finding only because the commit changed its file; the commit message names the key, or --fixed-elsewhere says why, and a --reject refusal names every missing part at once.
+- The board's Push: line now says BLOCKED for a red CI, a missing pre-push run or an open merge hold, with push-check's reason and next command; Auto-accept off and Night run save at once; review, hold and block cards get their buttons; closing the panel clears the chain dimming.
+- PowerShell's short write aliases (ri, sc, mi and the rest) count as a write only where a command starts, so a script variable with the same name no longer refuses a read of a queue file.
 - The guards no longer refuse harmless commands that only mention a guarded name: a grep pattern, a commit message or a test name filter, an escaped `\$(`, a redirect into the scratchpad, `rm "$TMP/x"`, `tar -tzf` and `sc query`; a real write to the guarded file is still refused.
 - The owner-first hold no longer counts an API error as an answer or older model text as the reply to a message that arrived mid-turn, and it also holds `ravenseat queue <step>`.
 - `ravenseat cost` now reads a transcript over 300 MiB from the start of the time window instead of skipping it, so the orchestrator's long main session counts in Turns and tools, Waste and `--polls`, with one line naming each file read in part and the bytes read.
@@ -78,6 +85,11 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - A PowerShell line that sets a variable to a constant (`$id=$null`) or prints a foreach loop variable in its block no longer asks the owner; a call through a variable still asks.
 
 ### Added
+- queue.config.json has a JSON Schema, so VS Code, Cursor and JetBrains autocomplete and check it; setup adds "$schema" to a new config (or with --settings when it is missing) and never replaces one you set.
+- worktree.copyFiles copies listed gitignored local files (an .env.test) into each new agent worktree, only ignored and untracked files inside the repo, no symlinks, at most 1 MB, contents never printed; a setup step such as prisma generate goes in the worktree.created hook.
+- Receive warns with one line when a change touches a large, often-changed file, suggesting a split.
+- In GitHub Actions a red gate prints ::error lines with file and line for vitest, jest, tsc and eslint failures, so they show inline on the PR and the commit; the pulse keeps the base branch current by itself when the remote moved and nothing is unpushed (a fast-forward only, at most one fetch per 10 minutes), and otherwise says once that ravenseat sync brings the commits in (also ravenseat sync --auto).
+- Statistics shows health signals: a Needs attention line when tokens per turn jump over 2x (with the Claude Code version), the CI pass rate after push, check load against a calm machine with the top flaky files, slow guard runs, track and main-session compactions apart, and the cost with no task by reason.
 - A read-only Safety options page on the board lists every guard setting, also the hidden ones, with what it guards, its value now, its default and the command that changes it; Settings links to it.
 - `ravenseat setup --upgrade` brings settings, permissions and project copies up to date in one idempotent run and stops in a session still on the old version; the status line no longer names a plugin version, `ravenseat update` prints the two exact steps, and the setup skill asks one question.
 - Push.mode per-merge (opt-in, "Automatically after each merge"): the rules for pushing the base after each merge, with the weaken warning in Settings and an extra line when the base branch is the production branch.
