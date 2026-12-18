@@ -48,8 +48,9 @@
 //                           rule 10.12). (f) AC-1: the acceptance-criteria lint AC1-AC6 (lib/criteriaLint.js), one
 //                           WARNING line per task, fixed (no setting). (g) TASKQ-ADD-1: for an orchestrator-written
 //                           task (added_by) in full mode, strictAddErrors refuses no acceptance, a criterion naming no
-//                           check, an unowned test file the mission names, a new file not in new_files and a guard
-//                           task without a "never / must not / fails closed" criterion; callerHintLine (cli/add.mjs
+//                           check, an unowned test file the mission names and a new file not in new_files; a guard
+//                           task without a "never / must not / fails closed" criterion only warns (guardWordLine,
+//                           TASKQ-HINTS-1, with splitLine and the mirror hint of lib/ownershipHints.js); callerHintLine (cli/add.mjs
 //                           callerHints) names the unowned importers of an owned export the mission names. Friction: FR-67, two tasks with non-existent paths cost a track; 32 of 52 track
 //                           question stops on 13.12 were a missing or wrong owned path.
 //
@@ -1070,8 +1071,8 @@ function efficiencyLine(task) {
 // section 4 (criteria required for orchestrator-written tasks, refuse on AC2) are what a machine can check at add.
 // A task the orchestrator writes (added_by names an orchestrator session, "orchestrator-1512") turns these warnings
 // into refusals: (a) no acceptance, (b) a criterion naming no check, (c) a test file the mission names and the task
-// does not own, (d) a new file not in new_files, (e) a guard task without a "never / must not / fails closed"
-// criterion. An owner-written add, a track's proposal and every lite-mode add keep the warnings: an owner's own words
+// does not own, (d) a new file not in new_files. (e) a guard task without a "never / must not / fails closed"
+// criterion is a warning since TASKQ-HINTS-1 (guardWordLine; the report's C6). An owner-written add, a track's proposal and every lite-mode add keep the warnings: an owner's own words
 // are never refused by the queue's style rules, and lite has no ownership. Each refusal names its fix in one line.
 
 /** added_by of a task the orchestrator writes ("orchestrator", "orchestrator-1512", "the orchestrator"). */
@@ -1084,9 +1085,13 @@ const MUST_NOT = /\bnever\b|\bmust not\b|\bfails?[\s-]+closed\b|\bfail-closed\b/
 /** (b) The fix text for a criterion that names no check. */
 const CHECK_FORMS = '(test), (test: <file>), (cmd: <command>) or (review: <what is read>)';
 
-/** Is the add strict for this task (orchestrator-written, full mode)? Pure. */
-function strictAdd(task, { lite = false } = {}) {
-  if (lite) return false;
+/**
+ * Is the add strict for this task (orchestrator-written, full mode)? Pure. Never for a track's proposal. A mechanical
+ * add (lib/ownershipHints.js MECHANICAL_BY: base gate, ci watch, review-item ...) is not strict because none of those
+ * names holds the word "orchestrator" (startChecks.test.ts locks that for every MECHANICAL_BY name).
+ */
+function strictAdd(task, { lite = false, proposal = false } = {}) {
+  if (lite || proposal) return false;
   return STRICT_BY.test(String(task?.added_by ?? ''));
 }
 
@@ -1135,8 +1140,8 @@ function newWithoutField(task, baseFiles, findings) {
  * @param {object} task the mission as text
  * @param {{ baseFiles?: string[] | null, evidenceTypes?: string[], findings?: object, lite?: boolean }} o
  */
-function strictAddErrors(task, { baseFiles = null, evidenceTypes, findings, lite = false } = {}) {
-  if (!strictAdd(task, { lite })) return [];
+function strictAddErrors(task, { baseFiles = null, evidenceTypes, findings, lite = false, proposal = false } = {}) {
+  if (!strictAdd(task, { lite, proposal })) return [];
   const CL = require('./criteriaLint.js');
   const out = [];
   const crit = strings(task?.acceptance).map((x) => x.trim()).filter(Boolean);
@@ -1171,13 +1176,62 @@ function strictAddErrors(task, { baseFiles = null, evidenceTypes, findings, lite
       `${who}: new file(s) not in new_files: ${fresh.join(', ')}. Fix: add "new_files": ${JSON.stringify(fresh)} ` +
         '(and keep them in "owned_files"), or fix the path',
     );
-  const guard = guardReason(task);
-  if (guard && !crit.some((c) => MUST_NOT.test(c)))
-    out.push(
-      `${who}: a guard task (${guard}) with no criterion on what must never happen. Fix: add one with "never", ` +
-        '"must not" or "fails closed", e.g. "An unlisted command is never allowed (test)"',
-    );
+  // (e) is a warning since TASKQ-HINTS-1 (guardWordLine below): the report's C6 measured no effect of the words alone.
   return out;
+}
+
+/**
+ * TASKQ-HINTS-1 (4): rule (e) as a warning, never a refusal. An orchestrator-written guard task (guardReason: class D+, a
+ * guard or security label, a guard word in the title) with no "never / must not / fails closed" criterion and no
+ * `invariant` gets the same WARNING text as missionText.js mustNeverWarning, so add prints one of the two, not both.
+ * @returns {string|null}
+ */
+function guardWordLine(task, { lite = false, proposal = false } = {}) {
+  if (!task?.id || !strictAdd(task, { lite, proposal })) return null;
+  const guard = guardReason(task);
+  if (!guard) return null;
+  const inv = typeof task.invariant === 'string' ? task.invariant.trim() : strings(task.invariant).join(' ').trim();
+  if (inv || strings(task.acceptance).some((c) => MUST_NOT.test(c))) return null;
+  return (
+    `WARNING: ${task.id}: a guard task (${guard}) has no acceptance criterion that says what must never happen. ` +
+    'Add one with never, must not or fails closed (for example "a command it cannot read fails closed"), or an "invariant" field. Added anyway.'
+  );
+}
+
+/** TASKQ-HINTS-1 (3): a K mission over these limits gets the split WARNING. */
+const SPLIT_MAX_POINTS = 5;
+const SPLIT_MAX_FILES = 8;
+const CONTENT_HEADING = /^\s*#{1,6}\s+content\b/i;
+
+/** The numbered points of the mission's "## Content" section (the whole mission without one), top level only. Pure. */
+function contentPoints(text) {
+  const lines = String(text ?? '').split(/\r?\n/);
+  const at = lines.findIndex((l) => CONTENT_HEADING.test(l));
+  let part = lines;
+  if (at >= 0) {
+    const level = lines[at].trim().match(/^#+/)[0].length;
+    const end = lines.findIndex((l, i) => i > at && /^\s*#{1,6}\s/.test(l) && l.trim().match(/^#+/)[0].length <= level);
+    part = lines.slice(at + 1, end < 0 ? lines.length : end);
+  }
+  return part.filter((l) => /^ ?\d{1,2}[.)]\s+\S/.test(l)).length;
+}
+
+/**
+ * TASKQ-HINTS-1 (3): one WARNING when a K task has more than 5 numbered content points or more than 8 owned files, or
+ * null. A warning only, never a refusal; not for a mechanical add. Pure.
+ */
+function splitLine(task) {
+  if (!task?.id || task.class !== 'K' || require('./ownershipHints.js').mechanicalAdd(task)) return null;
+  const points = contentPoints(typeof task.mission === 'string' ? task.mission : '');
+  const files = strings(task.owned_files).length;
+  const over = [];
+  if (points > SPLIT_MAX_POINTS) over.push(`${points} numbered content points (over ${SPLIT_MAX_POINTS})`);
+  if (files > SPLIT_MAX_FILES) over.push(`${files} owned files (over ${SPLIT_MAX_FILES})`);
+  if (!over.length) return null;
+  return (
+    `WARNING: ${task.id}: a K task with ${over.join(' and ')}: large tasks take more fix rounds. ` +
+    'Consider splitting it into two tasks with a depends_on. Added anyway.'
+  );
 }
 
 const SOURCE_FILE = /\.[cm]?[jt]sx?$/i;
@@ -1223,7 +1277,28 @@ function importsStem(text, stem) {
  *   readText: a repo file's text (null when unreadable); filesWith: the repo files that contain the word
  */
 function callerHintLine(task, { readText, filesWith, ravenseat = 'ravenseat' } = {}) {
-  if (!task?.id || typeof readText !== 'function' || typeof filesWith !== 'function') return null;
+  const { callers, names } = callerHintFiles(task, { readText, filesWith });
+  if (!callers.length) return null;
+  const shown = callers.slice(0, MAX_CALLERS);
+  const more = callers.length > shown.length ? ` and ${callers.length - shown.length} more` : '';
+  return (
+    `NOTE: ${task.id}: files that import ${names.join(', ')} (named in the mission) and the task does not own, read or ` +
+    `share: ${shown.join(', ')}${more}. If the track must change a caller: ${ravenseat} edit ${task.id} --add-files ${shown.join(',')}`
+  );
+}
+
+/**
+ * TASKQ-HINTS-1: the files callerHintLine prints for a task (at most MAX_CALLERS), so the direct test importer NOTE
+ * (lib/ownershipHints.js testImporterLine) leaves them out: one line per file. Pure, same readers.
+ * @returns {string[]}
+ */
+function callerHintPrinted(task, readers = {}) {
+  return callerHintFiles(task, readers).callers.slice(0, MAX_CALLERS);
+}
+
+/** The callers and the mission-named exports behind callerHintLine (all of them, in the order found). Pure. */
+function callerHintFiles(task, { readText, filesWith } = {}) {
+  if (!task?.id || typeof readText !== 'function' || typeof filesWith !== 'function') return { callers: [], names: [] };
   const OFA = require('./ownedFilesAdd.js');
   const mission = `${task?.title ?? ''}\n${typeof task?.mission === 'string' ? task.mission : ''}`;
   const owned = strings(task?.owned_files).map((x) => OFA.norm(x)).filter((p) => SOURCE_FILE.test(p) && !IS_GLOB.test(p));
@@ -1250,13 +1325,16 @@ function callerHintLine(task, { readText, filesWith, ravenseat = 'ravenseat' } =
       if (found && !names.includes(n)) names.push(n);
     }
   }
-  if (!callers.length) return null;
-  const shown = callers.slice(0, MAX_CALLERS);
-  const more = callers.length > shown.length ? ` and ${callers.length - shown.length} more` : '';
-  return (
-    `NOTE: ${task.id}: files that import ${names.join(', ')} (named in the mission) and the task does not own, read or ` +
-    `share: ${shown.join(', ')}${more}. If the track must change a caller: ${ravenseat} edit ${task.id} --add-files ${shown.join(',')}`
-  );
+  return { callers, names };
+}
+
+/**
+ * TASKQ-HINTS-1: does add run the "Failure paths" check (missionText.js failurePathsCheck) for this task? Not in lite
+ * mode (no ownership, the core loop only) and not for a mechanical add (lib/ownershipHints.js mechanicalAdd: base gate,
+ * ci watch, review-item and the other machine writers): their missions are generated, so the WARNING was noise. Pure.
+ */
+function failurePathsWanted(task, { lite = false } = {}) {
+  return !lite && !require('./ownershipHints.js').mechanicalAdd(task);
 }
 
 /**
@@ -1270,7 +1348,7 @@ function callerHintLine(task, { readText, filesWith, ravenseat = 'ravenseat' } =
  */
 function addCheckLines(
   task,
-  { config = {}, baseFiles = null, tasks = [], rank, ravenseat = 'ravenseat', lite = false, criteriaMode = 'warn' } = {},
+  { config = {}, baseFiles = null, tasks = [], rank, ravenseat = 'ravenseat', lite = false, criteriaMode = 'warn', proposal = false } = {},
 ) {
   if (lite || !setup(config).addChecks) return { errors: [], lines: [] };
   const f = ownedPathFindings(task, baseFiles);
@@ -1280,7 +1358,7 @@ function addCheckLines(
     ravenseat,
   });
   // TASKQ-ADD-1: an orchestrator-written task is refused on (a)-(e); every other add only gets the warnings below.
-  const strict = strictAddErrors(task, { baseFiles, evidenceTypes: config?.qa?.evidenceTypes, findings: f, lite });
+  const strict = strictAddErrors(task, { baseFiles, evidenceTypes: config?.qa?.evidenceTypes, findings: f, lite, proposal });
   const errors = [...newFilesErrors(task), ...ownedPathErrors(task, f), ...crit.errors, ...strict];
   const lines = [
     ...ownedPathLines(task, f, { ravenseat }),
@@ -1289,8 +1367,24 @@ function addCheckLines(
     tempPathLine(task),
     efficiencyLine(task),
     ...crit.lines,
+    // TASKQ-HINTS-1: rule (e) as a warning, the split warning and the mirror-file hint (none for a mechanical add).
+    guardWordLine(task, { lite, proposal }),
+    splitLine(task),
+    require('./ownershipHints.js').mirrorHintLine(task, { ravenseat }),
   ].filter(Boolean);
   return { errors, lines };
+}
+
+/**
+ * TASKQ-HINTS-1 (5): the add checks for `edit --json '{"mission": ...}'` and `edit --bonus`, warnings only: addCheckLines'
+ * lines, and its errors said as WARNING lines (an edit is never refused by them). Pure.
+ * @param {object} task the task after the edit, with the mission as text (a bonus appended)
+ * @param {Parameters<typeof addCheckLines>[1]} o
+ * @returns {string[]}
+ */
+function editCheckLines(task, o = {}) {
+  const r = addCheckLines(task, o);
+  return [...r.errors.map((e) => `WARNING: ${task?.id ?? '?'}: ${e} (an edit is not refused on it)`), ...r.lines];
 }
 
 /**
@@ -1368,7 +1462,13 @@ module.exports = {
   strictAdd,
   guardReason,
   strictAddErrors,
+  guardWordLine,
+  contentPoints,
+  splitLine,
+  editCheckLines,
   exportedNames,
   importsStem,
   callerHintLine,
+  callerHintPrinted,
+  failurePathsWanted,
 };

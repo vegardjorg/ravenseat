@@ -584,6 +584,9 @@ export function cmdEdit() {
   const links = touchesLinks ? linkProblems(read().tasks.filter((x) => x.id === id)) : [];
   // A description this edit set over the soft limit (lib/taskDescription.js): one WARNING line; it is saved anyway.
   const descriptionLine = 'description' in field ? DESC.descriptionWarning(id, field.description) : null;
+  // TASKQ-HINTS-1 (5): an edit of the mission or a --bonus gets add's light check lines, warnings only (the report's 28
+  // gaps that came in through an edit after add). Never from a track worktree, as add skips a track's proposal.
+  const editChecks = 'mission' in field || bonus != null ? editCheckWarnings(id, bonus) : [];
   // --answer-json (the board): one JSON line with the changelog no., so "Undo" rolls back exactly this edit.
   if (a.includes('--answer-json'))
     console.log(
@@ -600,10 +603,12 @@ export function cmdEdit() {
         ...(ownedGlobs.notes.length ? { ownedGlobs: ownedGlobs.notes } : {}),
         ...(ownerNotNeeded ? { ownerNotNeeded: true } : {}),
         ...(parkWarnings.length ? { parkedDependency: parkWarnings } : {}),
+        ...(editChecks.length ? { addChecks: editChecks } : {}),
       }),
     );
   else {
     console.log(`${id} changed: ${changedField.join(', ')}`);
+    for (const x of editChecks) console.log(x);
     for (const x of parkWarnings) console.log(x);
     if (ownerNotNeeded) console.log(OWNER_NOT_NEEDED);
     for (const x of ownedGlobs.notes) console.log(`Note: ${x}`);
@@ -627,6 +632,38 @@ export function cmdEdit() {
         'The addition is in the track block from now on (ravenseat trackFile / fill --ids). If the track is already running: send it with SendMessage.',
       );
     if (undoHint()) console.log(undoHint());
+  }
+}
+
+/**
+ * TASKQ-HINTS-1 (5): the add-check WARNING lines for a task after `edit` set its mission or added a bonus (the bonus text
+ * joins the mission for the check): lib/startChecks.js editCheckLines, missionText.js mustNeverWarning and the failure
+ * paths check. Warnings only; a failure costs the lines, never the edit (it is already saved). None from a track
+ * worktree or in lite mode.
+ * @param {string} id
+ * @param {string | null} bonus
+ * @returns {string[]}
+ */
+function editCheckWarnings(id, bonus) {
+  try {
+    if (trackBranchHere()) return [];
+    const LM = require('./lib/liteMode.js');
+    if (LM.isLite(CONFIG)) return [];
+    const queue = read();
+    const t = (queue.tasks ?? []).find((x) => x.id === id);
+    if (!t) return [];
+    const text = [t.mission == null ? '' : (readMission(t).text ?? ''), bonus ?? ''].filter(Boolean).join('\n\n');
+    const task = { ...t, mission: text };
+    const MT = require('./missionText.js');
+    const SC = require('./lib/startChecks.js');
+    const fp = SC.failurePathsWanted(task) ? MT.failurePathsCheck(task, text) : { errors: [], lines: [] };
+    const mn = MT.mustNeverWarning(task, { gates: CONFIG.gates, protectedPaths: autoAcceptContext(queue).protectedPaths });
+    const lines = SC.editCheckLines(task, { config: CONFIG, tasks: queue.tasks ?? [], ravenseat: CLI });
+    const out = [...lines, ...fp.lines, ...fp.errors.map((e) => `WARNING: ${id}: ${e}`)];
+    if (mn && !out.some((l) => l.startsWith(`WARNING: ${id}: a guard task (`))) out.push(mn);
+    return [...new Set(out)];
+  } catch {
+    return []; // error-ignored: advice lines; the edit is already saved
   }
 }
 

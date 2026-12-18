@@ -385,7 +385,8 @@ export function cmdAdd() {
   const addErrors = [];
   for (const n of newOnes) {
     if (!n || typeof n !== 'object') continue;
-    const { errors } = sc().addCheckLines(withMissionText(n), { config: CONFIG, baseFiles, lite: LITE, ravenseat: CLI });
+    // TASKQ-HINTS-1: a track's proposal is never strict (the owner decides the rest on approval).
+    const { errors } = sc().addCheckLines(withMissionText(n), { config: CONFIG, baseFiles, lite: LITE, ravenseat: CLI, proposal: Boolean(track) });
     for (const e of errors) addErrors.push(`${n.id ?? '(without id)'}: ${e}`);
   }
   if (addErrors.length) refuse(`Nothing added${newOnes.length > 1 ? ` (${newOnes.length} tasks checked together, none written)` : ''}:\n  ${addErrors.join('\n  ')}`, read().projects);
@@ -648,7 +649,14 @@ export function cmdAdd() {
   // PLAN-1: the add checks' lines (lib/startChecks.js addCheckLines): a missing owned file that may be new, a new_files
   // entry that exists, the test file of an owned source file, files shared with another task without a depends_on path,
   // a temporary path, an efficiency task without its measurement. Not for a track's proposal (as the start checks).
-  const addLines = track ? [] : [...addCheckAfter(newOnes, baseFiles), ...callerHints(newOnes.map(withMissionText), { ravenseat: CLI })];
+  // TASKQ-HINTS-1: and the test files that import an owned source file directly (lib/ownershipHints.js testImporterHints).
+  const addLines = track
+    ? []
+    : [
+        ...addCheckAfter(newOnes, baseFiles),
+        ...callerHints(newOnes.map(withMissionText), { ravenseat: CLI }),
+        ...(LITE ? [] : require('./lib/ownershipHints.js').testImporterHints(newOnes.map(withMissionText), { root: GIT_ROOT, ravenseat: CLI })),
+      ];
   for (const l of require('./lib/lifecycle.js').taskAdded(newOnes.filter((n) => added.result.some((r) => r.id === n.id)), { edit })) (a.includes('--answer-json') ? console.error : console.log)(l);
   // --answer-json (the board and scripts): one JSON line instead of the text, with the link problems in it.
   if (a.includes('--answer-json')) {
@@ -765,8 +773,14 @@ export function cmdAdd() {
         if (!(noFiles && l.startsWith(`WARNING: ${n.id}: class `) && l.includes('with no owned_files'))) console.log(l);
     // FEEDBACK #77: invisible or control characters in the mission (a bidi override the author meant as escape text),
     // one line naming the code points (lib/helperScan.js hiddenCharWarning). The mission file is read when it is one.
-    { const mn = require('./missionText.js').mustNeverWarning(n, { gates: CONFIG.gates, protectedPaths }); if (mn) console.log(mn); }
-    if (!track) for (const l of require('./missionText.js').failurePathsCheck(n, readMission(n).text).lines) console.log(l);
+    // TASKQ-HINTS-1: an orchestrator-written guard task already got the same WARNING from addCheckLines (guardWordLine).
+    {
+      const mn = require('./missionText.js').mustNeverWarning(n, { gates: CONFIG.gates, protectedPaths });
+      if (mn && !addLines.some((l) => l.startsWith(`WARNING: ${n.id}: a guard task (`))) console.log(mn);
+    }
+    // TASKQ-HINTS-1: not in lite mode, and not for a mechanical add (lib/startChecks.js failurePathsWanted).
+    if (!track && sc().failurePathsWanted(n, { lite: LITE }))
+      for (const l of require('./missionText.js').failurePathsCheck(n, readMission(n).text).lines) console.log(l);
     const hidden = require('./lib/helperScan.js').hiddenCharWarning(n.id, readMission(n).text, 'mission');
     if (hidden) console.log(hidden);
   }
