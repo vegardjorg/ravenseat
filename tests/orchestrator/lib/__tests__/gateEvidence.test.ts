@@ -393,8 +393,26 @@ describe('tamperReason: a track-denied folder of the data folder (issues/)', () 
       // Fix round 1 (L1): cd after cd.
       'cd .queue && cd issues && echo {} > poll.json',
       'cd scripts/.queue; cd ./issues; Set-Content poll.json x',
+      // Fix round 2 (M1): no cap on the x/.. passes; (M2) a cd target joined onto the folder entered before it.
+      `echo {} > .queue/${'x/../'.repeat(33)}issues/poll.json`,
+      'cd .queue/runs && echo {} > ../issues/poll.json',
+      'cd .queue/runs; cd ../issues; Set-Content poll.json x',
     ])
       expect(GE.tamperReason(bad), bad).toMatch(DENIED);
+  });
+
+  it('fix round 2: a path part right after the data folder that is no plain name fails closed', () => {
+    for (const bad of [
+      'echo {} > .queue/iss*/poll.json',
+      'tee .queue/{issues,tmp}/poll.json',
+      'Set-Content .queue\\issues.\\poll.json x',
+      'cp a.md "scripts/.queue/issues /12.md"',
+      'echo {} > .queue/[i]ssues/poll.json',
+    ])
+      expect(GE.tamperReason(bad), bad).toMatch(/path part the guard cannot read .* track-denied folder \(.*issues\/|the issues\/ folder/);
+    // A glob outside the data folder, and a read through one, stay free.
+    for (const ok of ['echo x > docs/*.md', 'cat .queue/iss*/poll.json', 'ls .queue/{issues,snapshots}', 'cd .queue && echo {} | tee /tmp/x.json'])
+      expect(GE.tamperReason(ok), ok).toBeNull();
   });
 
   it('the configured data folder counts too, by its setting or its last two folders', () => {

@@ -2042,10 +2042,16 @@ function tamperReason(command, o = {}) {
       "shell write (queue.config.json is the owner's). Reading it is fine"
     );
   const dir = dirWrite(forms, denied.dirs, o.dataFolder === undefined ? dataFolderSetting() : o.dataFolder);
-  if (dir)
+  if (dir?.dir)
     return (
-      `the ${dir}/ folder of the data folder is the queue's trusted state; a queue agent changes it only through the ravenseat ` +
+      `the ${dir.dir}/ folder of the data folder is the queue's trusted state; a queue agent changes it only through the ravenseat ` +
       'commands, never with a shell write. Reading it is fine'
+    );
+  if (dir?.unread)
+    return (
+      `a shell write under the data folder through a path part the guard cannot read (${dir.unread}) may reach a track-denied ` +
+      `folder (${denied.dirs.map((d) => `${d}/`).join(', ')}); a queue agent changes them only through the ravenseat commands. ` +
+      'Name the path plainly, or write outside the data folder'
     );
   return null;
 }
@@ -2411,6 +2417,10 @@ const ENTER = /(?:^|[\s;&|(])(?:cd|pushd|chdir|set-location|push-location|sl)[\s
  * also as joined words (path.join(QUEUE_FOLDER, 'issues', ...), Join-Path $env:QUEUE_FOLDER issues). A command that
  * enters the data folder (cd) is read with the folder relative to it, and one that enters the folder itself counts any
  * write. A folder of the same name elsewhere (a project's own issues/) stays free. Text only, as stateWrite.
+ * Fix round 2: fail closed on a path part right after the data folder that is no plain name (a glob or brace: * ? [ ] { },
+ * or a name that ends in a dot or, before a separator, a space: Windows drops those), and every cd target is joined onto
+ * the folder entered before it (cd .queue/runs; cd ../issues), with the relative words read from there.
+ * @returns {{ dir: string } | { unread: string } | null}
  */
 function dirWrite(forms, dirs, folder) {
   if (!dirs?.length) return null;
@@ -2418,48 +2428,78 @@ function dirWrite(forms, dirs, folder) {
   const SEG = `(?:${segs.join('|')})`;
   const DIR = `(${dirs.map(escRe).join('|')})`;
   const END = '(?=/|\\s|$|[;|&)>,])';
-  const word = new RegExp(`(?:^|[\\s/=:(,;|&<>])${SEG}/${DIR}${END}`);
-  const redirect = new RegExp(`(?:^|[^=>-])(?:&|\\*)?>>?\\|?\\s*(?:\\S*[/=:(])?${SEG}/${DIR}${END}`);
+  // A tail after <data>/ as a word of its own (index 0, with a writing command) and as a redirect target (index 1).
+  const at = (tail) => [
+    new RegExp(`(?:^|[\\s/=:(,;|&<>])${SEG}/${tail}`),
+    new RegExp(`(?:^|[^=>-])(?:&|\\*)?>>?\\|?\\s*(?:\\S*[/=:(])?${SEG}/${tail}`),
+  ];
+  const named = at(`${DIR}${END}`);
+  const unread = [at('([^/\\s]*[*?[\\]{}][^/\\s]*)'), at('([^/\\s]*[^/\\s.]\\.+)(?=/|\\s|$)'), at(`((?:${DIR.slice(1, -1)})\\s+)(?=/)`)];
   // process.env.QUEUE_FOLDER reads as env.queue_folder: the bare variable name counts as the folder here. A PowerShell
   // parameter name between the two (Join-Path -Path .queue -ChildPath issues, -ChildPath:issues) is read past.
   const joined = new RegExp(`(?:^|[\\s/=:(,;|&<>.])(?:${SEG}|queue_folder)\\)?\\s*[,\\s]\\s*(?:-[a-z]+(?::|\\s+))?${DIR}(?=[\\s,/)]|$)`);
-  const relWord = new RegExp(`(?:^|[\\s=:(,;|&<>])${DIR}${END}`);
-  const relRedirect = new RegExp(`(?:^|[^=>-])(?:&|\\*)?>>?\\|?\\s*${DIR}${END}`);
   const inData = new RegExp(`(?:^|/)${SEG}(?:/|$)`);
   const inDir = new RegExp(`(?:^|/)${SEG}/${DIR}(?:/|$)`);
-  const relDir = new RegExp(`^${DIR}(?:/|$)`);
-  for (const f of forms.map(normalPaths)) {
-    const r = redirect.exec(f);
-    if (r) return r[1];
+  // `plainOnly`: a rebased form (every word read from the folder entered) is checked for the named folder only, since
+  // its words are not all paths ({} or a search text would read as a glob part).
+  const check = (f, plainOnly = false) => {
     const writes = WRITES.test(f);
-    const w = writes && (word.exec(f) ?? joined.exec(f));
-    if (w) return w[1];
-    // Fix round 1 (L1): cd after cd. Once a target lies in the data folder, a later relative target naming the folder
-    // (cd .queue && cd issues) is in the folder too.
-    let entered = false;
+    const hit = (pair) => pair[1].exec(f) ?? (writes ? pair[0].exec(f) : null);
+    const n = hit(named) ?? (writes ? joined.exec(f) : null);
+    if (n) return { dir: n[1] };
+    if (plainOnly) return null;
+    for (const pair of unread) {
+      const u = hit(pair);
+      if (u) return { unread: u[1].trim() };
+    }
+    return null;
+  };
+  for (const f of forms.map(normalPaths)) {
+    const found = check(f);
+    if (found) return found;
+    const writes = WRITES.test(f) || ANY_REDIRECT.test(f);
+    // Each cd target joined onto the folder entered before it, then read as the file system would (normalPaths).
+    let cwd = '';
     for (const m of f.matchAll(ENTER)) {
       const target = m[1].replace(/[);,]+$/, '');
-      const d = inDir.exec(target) ?? (entered ? relDir.exec(target) : null);
-      if (d && (writes || ANY_REDIRECT.test(f))) return d[1];
-      if (!inData.test(target)) continue;
-      entered = true;
-      const rel = relRedirect.exec(f) ?? (writes ? relWord.exec(f) : null);
-      if (rel) return rel[1];
+      cwd = normalPaths(ABSOLUTE.test(target) || !cwd ? target : `${cwd}/${target}`).replace(/\/+$/, '');
+      const d = inDir.exec(cwd);
+      if (d && writes) return { dir: d[1] };
+      if (!inData.test(cwd)) continue;
+      const rel = check(rebased(f, cwd), true);
+      if (rel) return rel;
     }
   }
   return null;
 }
 
+/** A path word that does not depend on the current folder: /x, C:/x, a variable ($X, %X%) or the home folder (~). */
+const ABSOLUTE = /^(?:\/|[a-z]:|\$|%|~)/;
+
+/** The command form with every relative word read from the folder `cwd` (a redirect's > kept in front). Pure. */
+function rebased(f, cwd) {
+  return f
+    .split(/(\s+)/)
+    .map((tok) => {
+      const [, op = '', p] = /^((?:\d|&|\*)?>>?\|?)?(.*)$/s.exec(tok);
+      // A flag, an fd target (2>&1) or a separator is no path.
+      if (!p || /^\s/.test(tok) || ABSOLUTE.test(p) || /^[-&]/.test(p) || /^[;|()]+$/.test(p)) return tok;
+      return op + normalPaths(`${cwd}/${p}`);
+    })
+    .join('');
+}
+
 /**
  * Fix round 1 (review M1): the path words of a command form as the file system reads them, so a path the folder check
  * must see is not hidden by its spelling: repeated separators collapsed (.queue//issues, .queue\\issues), ./ parts
- * dropped (.queue/./issues, ./issues), and name/.. resolved (.queue/x/../issues). Only ever adds matches (fail closed).
+ * dropped (.queue/./issues, ./issues), and name/.. resolved (.queue/x/../issues) until the text stops changing (fix
+ * round 2: no cap on the passes; each pass makes the text shorter, so it ends). Only ever adds matches (fail closed).
  * Pure.
  */
 function normalPaths(f) {
   let t = String(f).replace(/\/{2,}/g, '/').replace(/(^|[\s/=:(,;|&<>])(?:\.\/)+/g, '$1');
-  const up = /(^|[\s/=:(,;|&<>])(?!\.\.(?:\/|\s|$))[^/\s=:(,;|&<>]+\/\.\.(?:\/|(?=\s|$))/;
-  for (let i = 0; i < 32 && up.test(t); i++) t = t.replace(up, '$1');
+  const up = /(^|[\s/=:(,;|&<>])(?!\.\.(?:\/|\s|$))[^/\s=:(,;|&<>]+\/\.\.(?:\/|(?=\s|$))/g;
+  for (let next = t.replace(up, '$1'); next !== t; next = t.replace(up, '$1')) t = next;
   return t;
 }
 
