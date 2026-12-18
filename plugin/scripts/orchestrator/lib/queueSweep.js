@@ -36,12 +36,14 @@ function parkedNow(o, now) {
 
 /**
  * A task the queue never runs by itself: picked by a person, an external record, or a client the host does not start as
- * its own agent (lib/clients/index.js runsAsAgent: Codex runs by hand, CX-0b).
+ * its own agent (lib/clients/index.js runsAsAgent: Codex runs by hand, CX-0b). The host is the running one,
+ * currentHost() (HN-1), so a sweep under another host judges by that host's agentOf.
  */
 function handRun(o) {
   if (!o) return false;
   if (o.status === 'picked' || o.status === 'external' || o.external === true) return true;
-  return !require('./clients/index.js').runsAsAgent(o.client);
+  const CL = require('./clients/index.js');
+  return !CL.runsAsAgent(o.client, CL.currentHost());
 }
 
 /** Status of an archived task (`queue.archived`: id -> status or { status }), or null. */
