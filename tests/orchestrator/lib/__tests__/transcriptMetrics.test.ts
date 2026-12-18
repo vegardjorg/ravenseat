@@ -585,7 +585,8 @@ function unsafeTranscriptReads(src: string): string[] {
       else if (src[k] === ')') depth--;
     }
     const args = depth === 0 ? src.slice(from, k - 1) : null;
-    if (args == null || !/,\s*\{\s*strict:\s*true\s*\}\s*$/.test(args)) bad.push(src.slice(m.index, k));
+    // COST-BIGFILE-1: the options object may hold more keys (a `start` offset), as long as it holds strict: true.
+    if (args == null || !/,\s*\{[^{}]*\bstrict:\s*true\b[^{}]*\}\s*$/.test(args)) bad.push(src.slice(m.index, k));
   }
   for (const m of src.matchAll(/fs\.(?:readFileSync|createReadStream|openSync|readSync)\(\s*(?:f\.)?file\b(?!\.replace\()[^)]*\)/g)) {
     bad.push(m[0]);
@@ -668,6 +669,8 @@ describe('TM-1: transcripts are streamed, never read whole', () => {
     expect(unsafeTranscriptReads('a(TR.readLines(f.file));')).toHaveLength(1);
     expect(unsafeTranscriptReads('a(TR.readLines(file, { start: 0 }));')).toHaveLength(1);
     expect(unsafeTranscriptReads('a(TR.readLines(f.file, { strict: false }));')).toHaveLength(1);
+    expect(unsafeTranscriptReads('a(TR.readLines(f.file, { start, strict: false }));')).toHaveLength(1);
+    expect(unsafeTranscriptReads('a(TR.readLines(f.file, { strict: true, start: f.start ?? 0 }));')).toEqual([]);
     // cicd-RV52: an argument with parentheses was skipped by the old pattern; it is checked like any other call
     expect(unsafeTranscriptReads('a(TR.readLines(path.join(d, name(x))));')).toHaveLength(1);
     expect(unsafeTranscriptReads('a(TR.readLines(path.join(d, name(x)), { strict: true }));')).toEqual([]);
