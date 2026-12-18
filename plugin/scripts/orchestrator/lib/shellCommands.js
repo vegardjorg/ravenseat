@@ -1542,18 +1542,28 @@ function queueCall(t, i0) {
     // H6 (review 17.12 21:38): only an option word itself is a syntax check, never the value of a value option
     // (`node --env-file -c queue.mjs set …` runs queue.mjs with -c as the env file).
     let check = false;
-    while (j < t.length && (t[j].startsWith('-') || t[j] === 'run')) {
-      if (t[j] === '--check' || t[j] === '-c') check = true;
-      j += NODE_VALUE_OPTS.has(t[j]) ? 2 : 1;
+    // H6/H11 (review 18.12), fails closed: an option this list does not know may take the next word as its value
+    // (`--new-opt v queue.mjs`, `--report-filename x --no-warnings queue.mjs`), so a word after such an option that is
+    // no script of ours is read as its value and the options go on after it.
+    let unknown = false;
+    for (;;) {
+      if (j >= t.length) break;
+      if (t[j].startsWith('-') || t[j] === 'run') {
+        if (t[j] === '--check' || t[j] === '-c') check = true;
+        unknown = !NODE_VALUE_OPTS.has(t[j]) && /^--?[^=]+$/.test(t[j]);
+        j += NODE_VALUE_OPTS.has(t[j]) ? 2 : 1;
+        continue;
+      }
+      if (unknown && !scriptOf(t[j])) {
+        unknown = false;
+        j += 1;
+        continue;
+      }
+      break;
     }
     // `node --check` / `node -c` only parses the file, it never runs it: no call (owner 11.12, SLEEPS-1 was stopped
     // syntax-checking queue-board.mjs).
     if (w === 'node' && check) return null;
-    script = scriptOf(t[j]);
-    // H6, fails closed: an option this list does not know may take the next word as its value (`--new-opt v queue.mjs`),
-    // so a script right after that word is still read as the call.
-    const prev = t[j - 1] ?? '';
-    if (!script && j > i0 + 1 && /^--?[^=]+$/.test(prev) && !NODE_VALUE_OPTS.has(prev) && scriptOf(t[j + 1])) j += 1;
     script = scriptOf(t[j]);
     rest = t.slice(j + 1);
   } else {

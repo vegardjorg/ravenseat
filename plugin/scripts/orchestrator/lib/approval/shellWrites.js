@@ -5,7 +5,7 @@
 // =============================================================
 'use strict';
 
-const { SPENT_DIR, ownerRecordPlaces, recordReason, RECORD_REDIRECT, RECORD_WRITES } = require('./spend.js');
+const { SPENT_DIR, ownerRecordPlaces, recordReason, RECORD_REDIRECT, RECORD_WRITES, spentWitnessFile } = require('./spend.js');
 
 // ---- PERM-12B r4: the targets of a shell write, read word by word ---------------------------------------------------
 
@@ -112,6 +112,13 @@ function shellCommands(text) {
     if (ch === '`') {
       const q = text.indexOf('`', i + 1);
       word().unread = true;
+      if (q < 0) {
+        // M8 (review 18.12): a lone backtick is no substitution (bash refuses the line), so the line runs as PowerShell,
+        // where it escapes the next character (Set-`Item): the rest of the line stays commands, never one hidden word.
+        word().text += text[i + 1] ?? '';
+        i += 2;
+        continue;
+      }
       word().text += text.slice(i, q < 0 ? n : q + 1);
       i = q < 0 ? n : q + 1;
       continue;
@@ -308,8 +315,11 @@ const PS_NAME_OPT = /^-(?:name|n|path|p|literalpath|lp|pspath|destination|newnam
 /** Words after which the next word is still at command position (a prefix or a keyword that starts a command). */
 const COMMAND_PREFIX = /^(?:env|sudo|doas|builtin|command|exec|nohup|time|nice|stdbuf|timeout|xargs|then|do|else|elif|if|while|until)$/i;
 
-/** A word read as a command word: the grouping and negation in front of it taken off. */
-const commandWord = (w) => w.replace(/^[({!`]+/, '');
+/**
+ * A word read as a command word: the grouping and negation in front of it taken off, then every \ and backtick in it
+ * (M8, review 18.12: bash runs `\printf` and `pr\intf` as printf, PowerShell runs Set-`Item as Set-Item).
+ */
+const commandWord = (w) => w.replace(/^[({!`]+/, '').replace(/[\\`]/g, '');
 
 /**
  * A name or path argument of a variable-setting command is readable: no run-time part, or a temp folder path ($TMP/…,
@@ -413,8 +423,9 @@ function tempWord(word, { tmp, line, env = process.env }) {
   const text = String(line ?? '').replace(/["'`\\]/g, '');
   if (/(?:^|[^\w-])(?:eval|iex|invoke-expression)(?![\w-])/i.test(text)) return null;
   // BATCH-S26 r2: the run-time name check keeps backticks (a command substitution, or PowerShell's escape: either way
-  // the name is not plainly literal) and reads a backslash as a path separator (PowerShell's $env:TMP\x).
-  if (nameBuiltAtRunTime(String(line ?? '').replace(/["']/g, '').replace(/\\/g, '/'))) return null;
+  // the name is not plainly literal). M8 (review 18.12): the backslash stays as written, so `\printf` is not `/printf`;
+  // the command word drops it (commandWord) and literalName reads $env:TMP\x as the temp folder.
+  if (nameBuiltAtRunTime(String(line ?? '').replace(/["']/g, ''))) return null;
   if (new RegExp(`(?:^|[^\\w])${name}\\s*=`, 'i').test(text)) return null;
   const bare = text.replace(new RegExp(`\\$(?:\\{${name}\\}|env:${name}|${name})(?!\\w)`, 'gi'), '');
   if (new RegExp(`(?:^|[^\\w.$])${name}(?![\\w.])`).test(bare)) return null;
@@ -636,7 +647,11 @@ function shellWriteReach(text, ctx, depth = 0) {
           return 'from the shell to a relative target after a cd the guard cannot read (a glob, a variable, popd or cd -)';
         }
         const reach = targetReach(s, t.kind, here);
-        if (reach) return reach === 't' ? 'the session transcript folder from the shell' : 'the spent owner record, or a folder that holds it, from the shell';
+        if (reach) {
+          if (reach === 't') return 'the session transcript folder from the shell';
+          if (reach === 'w') return "the spent owner record's witness, or a folder that holds it, from the shell";
+          return 'the spent owner record, or a folder that holds it, from the shell';
+        }
       }
     }
   }
@@ -660,6 +675,18 @@ function ownerRecordShellFinding(command, { transcript = null, folderOf = null, 
   const places = [];
   if (dir) places.push(['t', shellPathForm(dir, platform)]);
   if (spent) places.push(['s', shellPathForm(spent, platform)]);
+  // M6 (review 18.12): the store's witness (spend.js spentWitnessFile, in the main checkout's .git folder) is a record
+  // too: a write, a remove or a glob remove of it (`rm .git/*.witness`) asks. Unreadable: the line asks (fail closed).
+  if (spent) {
+    let witness = null;
+    try {
+      witness = spentWitnessFile(path.dirname(spent));
+    } catch {
+      witness = null; // error-ignored: handled below, the line asks
+    }
+    if (typeof witness !== 'string' || !witness) return ask('the spent owner record from the shell, whose witness the guard could not place');
+    places.push(['w', shellPathForm(witness, platform)]);
+  }
   let structural;
   try {
     const temp = tmp === undefined ? require('node:os').tmpdir() : tmp;

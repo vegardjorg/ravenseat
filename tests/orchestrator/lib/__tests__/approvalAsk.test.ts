@@ -6,9 +6,9 @@
 // the hooks end to end; this file holds the settings, the control file set for the main session, the doctor reading of
 // a PermissionRequest hook and the pushBatch question.
 // =============================================================
-import { describe, it, expect } from 'vitest';
+import { afterAll, describe, it, expect } from 'vitest';
 import path, { join } from 'node:path';
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -3069,5 +3069,67 @@ describe('PUSH-FRICTION-1: the last owner-line dialogs (cancel, decide --apply-r
     expect(AA.singleQuotedLiteral('%PATH%', `x '%PATH%'`)).toBe(false);
     expect(AA.singleQuotedLiteral("a'$b", `x 'a'"'"'$b'`)).toBe(false);
     expect(AA.singleQuotedLiteral('', `x ''`)).toBe(false);
+  });
+});
+
+// M6 (review 18.12): the spent store's witness (.git/ravenseat-owner-said-spent-<tag>.witness) is an owner record too:
+// a shell write, a remove or a glob remove of it asks, as the log beside the data folder does.
+describe('M6: a shell write to the spent witness asks', () => {
+  const base = mkdtempSync(join(tmpdir(), 'aa-witness-'));
+  const repo = join(base, 'repo');
+  const data = join(repo, 'scripts', '.queue');
+  mkdirSync(join(repo, '.git'), { recursive: true });
+  mkdirSync(data, { recursive: true });
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const witness = require('../../../../plugin/scripts/orchestrator/lib/approval/spend.js').spentWitnessFile(data);
+  const fwd = (p: string) => p.replace(/\\/g, '/');
+  const where = { folderOf: () => data, cwd: repo };
+  const decision = (command: string, x: object = where) => AA.ownerRecordShellFinding(command, x)?.decision ?? null;
+  afterAll(() => rmSync(base, { recursive: true, force: true }));
+
+  it('the witness sits in the main checkout .git folder', () => {
+    expect(fwd(witness)).toMatch(/\/repo\/\.git\/ravenseat-owner-said-spent-[0-9a-f]{12}\.witness$/);
+  });
+  it.each([
+    ['a glob remove, relative', 'rm .git/*.witness'],
+    ['a glob remove, absolute', `rm -f ${fwd(repo)}/.git/*.witness`],
+    ['a remove by its full path', `rm -f ${fwd(witness)}`],
+    ['a redirect over it', `echo '{}' > ${fwd(witness)}`],
+    ['a copy over it', `cp old.witness .git/${path.basename(witness)}`],
+    ['a PowerShell remove', `Remove-Item ${witness}`],
+    ['a glob remove with no cwd', 'rm .git/*.witness'],
+  ])('%s asks', (_n, command) => {
+    const x = _n.endsWith('no cwd') ? { folderOf: () => data } : where;
+    const f = AA.ownerRecordShellFinding(command, x);
+    expect(f?.decision, command).toBe('ask');
+    expect(f?.rule).toBe('owner-record-write');
+  });
+  it('ordinary work in .git and other .witness files stays free', () => {
+    expect(decision('rm -f .git/index.lock')).toBeNull();
+    expect(decision('echo x > notes.witness')).toBeNull();
+    expect(decision('cp a.txt .git/info/exclude')).toBeNull();
+  });
+});
+
+// M8 (review 18.12): tempWord read the line with \ turned into /, so `\printf -v` and PowerShell's Set-`Item were no
+// longer the commands they are, and a temp folder variable they set by a run-time name was trusted as the temp folder.
+describe('M8: an escaped command word that sets a variable by a run-time name keeps $TMP unread', () => {
+  const repo = path.resolve('/work/repo');
+  const data = join(repo, 'scripts', '.queue');
+  const tmp = path.resolve('/tmp/fake-tmp');
+  const where = { folderOf: () => data, cwd: repo, tmp, env: { TMP: tmp, TEMP: tmp } };
+  const decision = (command: string) => AA.ownerRecordShellFinding(command, where)?.decision ?? null;
+
+  it.each([
+    ['bash \\printf -v', 'n=T; \\printf -v ${n}MP %s /work/repo/scripts; rm -rf "$TMP/x"'],
+    ['bash pr\\intf -v', 'n=T; pr\\intf -v ${n}MP %s /work/repo/scripts; rm -rf "$TMP/x"'],
+    ['PowerShell Set-`Item', 'Set-`Item -Path (Get-Content n.txt) -Value C:/work/repo; Remove-Item -Recurse $env:TMP/x'],
+  ])('%s asks', (_n, command) => {
+    expect(decision(command), command).toBe('ask');
+  });
+  it('the plain temp folder forms stay free', () => {
+    expect(decision('rm -f "$TMP/x.log"')).toBeNull();
+    expect(decision('Remove-Item "$env:TMP\\x.log"')).toBeNull();
+    expect(decision('printf "%s" x > "$TMP/a.txt"')).toBeNull();
   });
 });

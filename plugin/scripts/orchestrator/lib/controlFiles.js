@@ -94,7 +94,8 @@ function relKind(rel) {
   if (/^\.claude\//i.test(rel)) return KIND.claude;
   // H3 (review 17.12 21:38, HOOKS-1): .ravenseat/hooks/ runs as the owner at the next hook event, guards.json steers the
   // guards. Its queue/ folder is the docs folder of the folder layout (docs/queue/ in the root layout): not control.
-  if (/^\.ravenseat\/queue(\/|$)/i.test(rel)) return null;
+  // M7 (review 18.12): its data/ folder holds the queue's data (mission/ …) under `setup --root .ravenseat`: not control.
+  if (/^\.ravenseat\/(queue|data)(\/|$)/i.test(rel)) return null;
   if (/^\.ravenseat\//i.test(rel)) return KIND.ravenseat;
   if (/^\.git\/config$/i.test(rel)) return KIND.gitConfig;
   if (/^\.git\/hooks\//i.test(rel)) return KIND.hooks;
