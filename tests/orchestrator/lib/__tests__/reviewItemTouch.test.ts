@@ -30,8 +30,8 @@ describe('closeEvidence (FR-148)', () => {
     const R = await load();
     expect(R.closeEvidence(item(), FILE, { message: 'fix REVIEWER-GAP#1:m1 block' })).toEqual(FILE);
     expect(R.closeEvidence(item({ also: ['reviewer#2:M3'] }), NAMED, { message: 'closes reviewer#2:M3' })).toEqual(NAMED);
-    // commitCheck's own message evidence is left alone
-    expect(R.closeEvidence(item(), { evidence: 'message' })).toEqual({ evidence: 'message' });
+    // commitCheck's own message evidence stands when the message names the whole key
+    expect(R.closeEvidence(item(), { evidence: 'message' }, { message: 'fix: reviewer-gap#1:M1' })).toEqual({ evidence: 'message' });
   });
 
   it('--fixed-elsewhere and a docs change for a docs finding still close', async () => {
@@ -86,6 +86,45 @@ describe('rejectMissing (FR-149)', () => {
     expect(R.rejectMissing('false-positive', '')).toBe('one sentence why (--note "<why>")');
     expect(R.rejectMissing('typo', 'it is fine')).toMatch(/^a reason word .*not "typo"\)$/);
     expect(R.rejectMissing('wont-fix', 'out of scope')).toBeNull();
+  });
+});
+
+// KS-S65 fix round (L1): a key is named only as a whole key; commitCheck's substring 'message' evidence is checked again.
+describe('keyNamed: the whole key, never a longer one', () => {
+  it("'reviewer#1:M10' does not name 'reviewer#1:M1'; the key itself, in any case and in brackets, does", async () => {
+    const R = await load();
+    expect(R.keyNamed('fix: reviewer#1:M10', 'reviewer#1:M1')).toBe(false);
+    expect(R.keyNamed('fix: xreviewer#1:M1', 'reviewer#1:M1')).toBe(false);
+    expect(R.keyNamed('fix: REVIEWER#1:m1, more', 'reviewer#1:M1')).toBe(true);
+    expect(R.keyNamed('fix (reviewer#1:M1)', 'reviewer#1:M1')).toBe(true);
+    expect(R.keyNamed('fix', '')).toBe(false);
+  });
+
+  it("commitCheck's 'message' evidence from a longer key stays open; the whole key closes", async () => {
+    const R = await load();
+    const x = item({ key: 'reviewer#1:M1' });
+    const MSG = { evidence: 'message' };
+    expect(R.closeEvidence(x, MSG, { message: 'fix: reviewer#1:M10', commit: 'abc' })).toHaveProperty('error');
+    expect(R.closeEvidence(x, MSG, { message: 'fix: reviewer#1:M10', elsewhere: 'fixed by the batch' })).toEqual({ evidence: 'elsewhere' });
+    expect(R.closeEvidence(x, MSG, { message: 'fix: reviewer#1:M1' })).toEqual(MSG);
+    expect(R.closeEvidence(x, FILE, { message: 'fix: reviewer#1:M10' })).toHaveProperty('error');
+  });
+});
+
+// FR-150: a deferred item goes only into a rest task still waiting or proposed.
+describe('restTaskRefusal (FR-150 defer guard)', () => {
+  it('a packed (cancelled), started or done rest task is refused with its status; a gone one too', async () => {
+    const R = await load();
+    for (const status of ['cancelled', 'running', 'review', 'done']) {
+      expect(R.restTaskRefusal({ status })).toBe(`it is ${status} now; run the step again for a new rest task`);
+    }
+    expect(R.restTaskRefusal(null)).toBe('gone');
+  });
+
+  it('a waiting or proposed rest task takes the items', async () => {
+    const R = await load();
+    expect(R.restTaskRefusal({ status: 'waiting' })).toBeNull();
+    expect(R.restTaskRefusal({ status: 'proposed' })).toBeNull();
   });
 });
 

@@ -244,6 +244,18 @@ function checkCommit(o, x, sha, elsewhere = null) {
   return c.error ? { full: facts.full, error: c.error } : { full: facts.full, note: RI.evidenceNote(c, elsewhere) };
 }
 
+/**
+ * Does the message name the key, in any case, as a whole key: 'reviewer#1:M10' never names 'reviewer#1:M1' (no digit
+ * or letter right after it, none right before it). Pure.
+ * @param {string|null|undefined} message @param {string|null|undefined} key @returns {boolean}
+ */
+export function keyNamed(message, key) {
+  const k = String(key ?? '');
+  if (!k) return false;
+  const esc = k.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return new RegExp(`(?<![A-Za-z0-9])${esc}(?![A-Za-z0-9])`, 'i').test(String(message ?? ''));
+}
+
 /** A path no commit changes, so the docs rule of commitCheck runs without the item's own file. */
 const NO_FILE = '\0no-file';
 /** The evidence lib/reviewItems.js commitCheck gives for a changed file alone (the item's own, or one its text names). */
@@ -270,9 +282,12 @@ export function closeEvidence(x, c, { message = '', elsewhere = null, commit = '
     return p ? { evidence: 'test', test: p } : null;
   };
   if (c?.error) return byTest() ?? c;
+  const named = [x?.key, ...(x?.also ?? [])].some((k) => keyNamed(message, k));
+  // KS-S65 fix round (L1): lib/reviewItems.js commitCheck matches the key as a plain substring, so 'reviewer#1:M10' in
+  // the message gave 'message' evidence for 'reviewer#1:M1'. Its 'message' stands only when the whole key is named.
+  if (c?.evidence === 'message' && !named) return closeEvidence({ ...x, file: null }, { evidence: 'named-file' }, { message: '', elsewhere, commit, test, isTest, docs });
   if (!TOUCH.has(c?.evidence)) return c;
-  const msg = String(message ?? '').toLowerCase();
-  if ([x?.key, ...(x?.also ?? [])].some((k) => k && msg.includes(String(k).toLowerCase()))) return c;
+  if (named) return c;
   if (String(elsewhere ?? '').trim()) return { evidence: 'elsewhere' };
   if (testsFinding(x)) {
     if (x.file && c.evidence === 'file' && isTest(x.file)) return c;
@@ -454,13 +469,11 @@ function toBatch(id, keys) {
       // IN-10c #5: the findings go into its mission and the title's count; a mission kept in a file gets the bonus line.
       const items = keys.map((k) => RI.findItem(o, k).item);
       // FR-150: the rest task may have been packed (cancelled) or started since it was picked; never defer into it then.
-      const err = !t
-        ? 'gone'
-        : !['waiting', 'proposed'].includes(t.status)
-          ? `it is ${t.status} now; run the step again for a new rest task`
-          : RI.addRestSource(t, id, items).inMission
+      const err =
+        restTaskRefusal(t) ??
+        (RI.addRestSource(t, id, items).inMission
           ? null
-          : L.addToBonus(t, RI.bonusText(id, items), new Date().toISOString(), bonusFacts(items));
+          : L.addToBonus(t, RI.bonusText(id, items), new Date().toISOString(), bonusFacts(items)));
       if (err) die(`Not closed: could not add to ${target} (${err}).`);
     }
     return keys.map((k) => {
@@ -476,6 +489,17 @@ function toBatch(id, keys) {
   });
   for (const w of warnings) console.log(w);
   return { closed, target, made: !existing };
+}
+
+/**
+ * FR-150: why a picked rest task can no longer take deferred items, or null when it can. Only a rest task still waiting
+ * or proposed takes them; one packed, cancelled, started or done since it was picked is refused, so its items are never
+ * lost in a batch that already ran or never runs. Pure.
+ * @param {{ status?: string }|null|undefined} t @returns {string|null}
+ */
+export function restTaskRefusal(t) {
+  if (!t) return 'gone';
+  return ['waiting', 'proposed'].includes(t.status) ? null : `it is ${t.status} now; run the step again for a new rest task`;
 }
 
 /**
