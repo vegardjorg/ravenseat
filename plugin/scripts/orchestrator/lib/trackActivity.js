@@ -227,8 +227,9 @@ function launchedLife(launched, { alive = null, readBeat = heartbeatMs } = {}) {
  * `launched` { at, pid, heartbeat_file, mode }) is checked too, also without a session id: its pid through
  * lib/pidIdentity.js holderAlive (pid reuse: started = launched.at; not for mode cloud, whose pid is not on this machine)
  * and its heartbeat file (launchedLife). Read only; a source that cannot be read gives nothing, so nothing is said.
- * HN-2: the transcript is read through the attempt's own client (transcriptsOf(attempt), lib/clients/index.js); an
- * attempt whose client keeps no transcript is `unknown` (goneReading), never gone, whatever its pid or heartbeat says.
+ * HN-2: the transcript is read through the attempt's own client (transcriptsOf(attempt), lib/clients/index.js). For a
+ * client that keeps no transcript only the launch sign can say gone; the missing transcript never does, and without a
+ * launch sign the attempt is `unknown` (goneReading).
  * @param {{ tasks: object[], rows: object[], cursor?: object|null,
  *   find: (agentId: string, attempt: object, tr: object) => string|null, sessionOf?: (p: string, tr: object) => string|null,
  *   transcriptsOf?: (attempt: object) => object|null, now?: number, quietMin: number,
@@ -241,8 +242,8 @@ function goneAttempts(x) {
 
 /**
  * goneAttempts with the attempts it could not judge (HN-2): `unknown` lists the running attempts whose client keeps no
- * transcript (transcriptsOf null), { id, attempt, agent, client, why: 'no-transcript' }, so a reader says "unknown"
- * for them instead of "gone" or nothing.
+ * transcript (transcriptsOf null) and that no launch sign showed gone, { id, attempt, agent, client, why: 'no-transcript' },
+ * so a reader says "unknown" for them instead of nothing.
  * @returns {{ gone: ReturnType<typeof goneAttempts>, unknown: { id: string, attempt: string, agent: string|null,
  *   client: string|null, why: string }[] }}
  */
@@ -269,14 +270,12 @@ function goneReading({
     if (x?.state !== 'running') continue;
     const launch = launchedLife(x.launched, { alive, readBeat });
     if (!x.session_id && !launch) continue;
+    // A client without transcripts (fix round 1, M1): only the transcript signs drop (transcript null); the launch sign
+    // (dead pid, stale heartbeat) still counts, so a launched Codex track can be gone. Unknown only when nothing is said.
     const tr = transcriptsOf(x);
-    if (!tr) {
-      unknown.push({ id: o.id, attempt: x.id, agent: x.session_id ?? null, client: x.client ?? null, why: 'no-transcript' });
-      continue;
-    }
     let transcript = null;
     try {
-      const p = x.session_id ? find(x.session_id, x, tr) : null;
+      const p = tr && x.session_id ? find(x.session_id, x, tr) : null;
       if (p) transcript = { session: sessionOf(p, tr), mtimeMs: fs.statSync(p).mtimeMs };
     } catch {
       transcript = null; // error-ignored: no transcript known, nothing is said
@@ -288,6 +287,7 @@ function goneReading({
       : null;
     const gone = AT.goneAgent({ attempt: x, transcript, lastRowMs, ended, cursor, now, quietMin, launch });
     if (gone) out.push({ id: o.id, attempt: x.id, ...gone });
+    else if (!tr) unknown.push({ id: o.id, attempt: x.id, agent: x.session_id ?? null, client: x.client ?? null, why: 'no-transcript' });
   }
   return { gone: out, unknown };
 }

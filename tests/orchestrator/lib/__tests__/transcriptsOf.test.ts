@@ -156,18 +156,36 @@ describe('gone reader: goneReading per attempt client', () => {
   const ended = [{ event: 'session', trigger: 'end', session_id: 'claude-session', time: OLD }];
   const base = { rows: ended, now: NOW, quietMin: 20, readBeat: () => null, alive: () => false };
 
-  it('acceptance 2: a codex attempt is unknown, never gone, even with a dead launched pid and an ended session', () => {
+  it('acceptance 2: a codex attempt without a launch sign is unknown, never gone, even with an ended session', () => {
     const calls: unknown[] = [];
     const find = (...a: unknown[]) => {
       calls.push(a);
       return staleFile();
     };
-    const tasks = [task({ client: 'codex', launched: { at: OLD, pid: 4242, mode: 'local' } })];
+    const tasks = [task({ client: 'codex' })];
     const r = TA.goneReading({ ...base, tasks, find });
     expect(r.gone).toEqual([]);
     expect(r.unknown).toEqual([{ id: 'T', attempt: 'a1', agent: 'agent-a1', client: 'codex', why: 'no-transcript' }]);
     expect(calls).toEqual([]);
     expect(TA.goneAttempts({ ...base, tasks, find })).toEqual([]);
+  });
+
+  it('a launched codex attempt whose pid died is gone through the launch sign (no transcript needed), not unknown', () => {
+    const calls: unknown[] = [];
+    const find = (...a: unknown[]) => {
+      calls.push(a);
+      return null;
+    };
+    const tasks = [task({ client: 'codex', launched: { at: OLD, pid: 4242, mode: 'local' } })];
+    const r = TA.goneReading({ ...base, tasks, find });
+    expect(r.unknown).toEqual([]);
+    expect(r.gone).toHaveLength(1);
+    expect(r.gone[0]).toMatchObject({ id: 'T', attempt: 'a1', sign: 'launched-dead', by: 'pid', pid: 4242 });
+    expect(calls).toEqual([]);
+    // A live pid: nothing to say from the launch, no transcript to read: unknown.
+    const live = TA.goneReading({ ...base, tasks, find, alive: () => true });
+    expect(live.gone).toEqual([]);
+    expect(live.unknown).toMatchObject([{ id: 'T', client: 'codex', why: 'no-transcript' }]);
   });
 
   it('a claude attempt reads its transcript through the claude reader and is gone when its session ended', () => {
