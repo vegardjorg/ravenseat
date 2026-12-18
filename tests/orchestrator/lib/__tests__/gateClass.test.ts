@@ -86,6 +86,30 @@ describe('gatesForTask', () => {
   });
 });
 
+// GATE-PATHS-OBJ-1 (review 18.12 H2): an ECO-4 object row { cmd, paths } is a gate like a string, never dropped.
+describe('object gate rows (gateRows, commandsOf)', () => {
+  const WEB = { cmd: 'npm --prefix apps/web test', paths: ['apps/web/**'] };
+  it('commandsOf keeps the cmd of an object row, and gateRows keeps its paths', () => {
+    expect(GC.commandsOf(['npm run lint', WEB, { cmd: ' npm run e2e ' }])).toEqual(['npm run lint', 'npm --prefix apps/web test', 'npm run e2e']);
+    expect(GC.gateRows(['npm run lint', WEB])).toEqual([
+      { cmd: 'npm run lint', paths: null },
+      { cmd: 'npm --prefix apps/web test', paths: ['apps/web/**'] },
+    ]);
+  });
+  it('an unreadable paths list makes the row always required; a row without a command is left out', () => {
+    expect(GC.gateRows([{ cmd: 'a', paths: [] }, { cmd: 'b', paths: ['x', 3] }, { cmd: 'c', paths: 'x' }]).map((r: any) => r.paths)).toEqual([null, null, null]);
+    expect(GC.gateRows([{ paths: ['x'] }, { cmd: '  ' }, null, 7, ['a'], ''])).toEqual([]);
+  });
+  it('gatesForTask keeps object rows in the class list and in gates.quick, with rows for the evidence match', () => {
+    const g = { quick: ['npm run lint', WEB], byClass: { K: [WEB] } };
+    const k = GC.gatesForTask({ class: 'K' }, ['src/a.ts'], { gates: g });
+    expect(k).toMatchObject({ cls: 'K', commands: [WEB.cmd], rows: [{ cmd: WEB.cmd, paths: WEB.paths }], from: 'gates.byClass.K' });
+    const plain = GC.gatesForTask({ class: 'K' }, ['src/a.ts'], { gates: { quick: g.quick } });
+    expect(plain).toMatchObject({ commands: ['npm run lint', WEB.cmd], from: 'gates.quick', rule: null });
+    expect(plain.rows[1].paths).toEqual(WEB.paths);
+  });
+});
+
 // TEST-EFF-2 (Codex review 12.12): receive's probe is the class's own test command, and its estimate has a budget.
 describe('probeFor, planBudget, planEstimate and overBudget (TEST-EFF-2)', () => {
   const WIDE = 'node scripts/test-changed.mjs --gate --list';

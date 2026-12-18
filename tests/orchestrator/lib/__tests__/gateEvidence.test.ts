@@ -63,6 +63,38 @@ describe('latest and verdict', () => {
   });
 });
 
+// GATE-PATHS-OBJ-1 (review 18.12 H2, H3): { cmd, paths } gate rows in evidence.
+describe('object gate rows and path-skipped rows', () => {
+  const WEB = { cmd: 'npm --prefix apps/web test', paths: ['apps/web/'] };
+  it('an object row is never dropped: it is required, counted in the full verdict and in the setup hash', () => {
+    expect(GE.verdict([e()], { sha: A, commands: [WEB] } as never)).toBe('missing');
+    expect(GE.verdict([e({ gates: ['npm test', WEB.cmd] })], { sha: A, commands: ['npm test', WEB] } as never)).toBe('green');
+    const cfg = { gates: { full: [{ cmd: 'npm run all' }] } };
+    expect(GE.verdictFor([], { sha: A, cfg } as never)).toBe('missing');
+    expect(GE.verdictFor([e({ kind: 'full', gates: ['npm run all'] })], { sha: A, cfg } as never)).toBe('green');
+    expect(GE.setupHash({ quick: ['npm test', WEB] })).not.toBe(GE.setupHash({ quick: ['npm test'] }));
+    expect(GE.setupHash({ quick: [WEB] })).not.toBe(GE.setupHash({ quick: [{ ...WEB, paths: ['apps/api/'] }] }));
+    // A string-only setup keeps the hash it had (old entries still match).
+    expect(GE.setupHash({ quick: [{ cmd: 'npm test' }] })).toBe(GE.setupHash({ quick: ['npm test'] }));
+  });
+  it('a path-skipped row counts only when none of its paths changed', () => {
+    const skipped = [e({ gates: ['npm test'], pathSkipped: [WEB.cmd] })];
+    expect(skipped[0]).toMatchObject({ path_skipped: [WEB.cmd] });
+    const q = (changed: unknown) => GE.verdict(skipped, { sha: A, commands: ['npm test', WEB], changed } as never);
+    expect(q(['apps/api/x.ts', 'README.md'])).toBe('green');
+    expect(q(['apps/api/x.ts', 'apps/web/src/a.ts'])).toBe('missing');
+    expect(q(['APPS/WEB/a.ts'])).toBe('missing');
+    // Unknown changed files, or a list with a non-string: not covered (fail closed).
+    expect(q(null)).toBe('missing');
+    expect(q(undefined)).toBe('missing');
+    expect(q(['README.md', 7])).toBe('missing');
+    // The row given as a plain string has no paths to check: a skip never covers it.
+    expect(GE.verdict(skipped, { sha: A, commands: ['npm test', WEB.cmd], changed: ['README.md'] } as never)).toBe('missing');
+    // A row the entry did not skip (and did not run) is never covered, whatever changed.
+    expect(GE.verdict([e()], { sha: A, commands: ['npm test', WEB], changed: ['README.md'] } as never)).toBe('missing');
+  });
+});
+
 describe('the store', () => {
   it('reads missing and broken files as empty, appends atomically and keeps the newest MAX_ENTRIES', () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ravenseat-gate-evidence-'));
