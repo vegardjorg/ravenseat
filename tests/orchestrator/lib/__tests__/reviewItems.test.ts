@@ -836,6 +836,38 @@ describe('an unparsed item and --fixed-elsewhere (FR-149)', () => {
     expect(R.openItems(o)).toEqual([]);
   });
 
+  it('an X item also closes with --done "<what>", and with a commit whose message names its key', async () => {
+    const o = unparsed();
+    const x = o.review_items[0];
+    // --done: kind fixed, ref outside-git (cli/reviewItem.mjs close), the what as the note.
+    const done = R.closeItem(o, x.key, { kind: 'fixed', ref: 'outside-git', note: 'fixed in the CI settings', now: NOW, by: 'test' });
+    expect(done.error).toBeUndefined();
+    expect(done.item.disposition).toMatchObject({ kind: 'fixed', ref: 'outside-git', note: 'fixed in the CI settings' });
+    // The key in the commit message: no --fixed-elsewhere needed.
+    const o2 = unparsed();
+    const x2 = o2.review_items[0];
+    const CLI = await import('../../../../plugin/scripts/orchestrator/cli/reviewItem.mjs');
+    const named = { ...FACTS, message: `fix ${x2.key}: the missing check` };
+    const c = CLI.closeEvidence(x2, R.commitCheck(x2, named), named);
+    expect(c.error).toBeUndefined();
+    expect(R.closeItem(o2, x2.key, { kind: 'fixed', ref: FACTS.full, note: R.evidenceNote(c), now: NOW }).item.status).toBe('closed');
+  });
+
+  it('--round <n> --commit refuses an X item (close it alone) and still closes a parseable one (roundSplit)', async () => {
+    const CLI = await import('../../../../plugin/scripts/orchestrator/cli/reviewItem.mjs');
+    const x = unparsed().review_items[0];
+    const ok = { key: 'reviewer-gap#2:M2', severity: 'M', mark: 'mechanical', file: 'a.ts', status: 'open' };
+    const checked: string[] = [];
+    const r = CLI.roundSplit([x, ok], (y: { key: string }) => (checked.push(y.key), { full: FACTS.full, note: null }), { id: 'A', cli: 'rs' });
+    expect(r.plan).toEqual([{ key: ok.key, full: FACTS.full, note: null }]);
+    expect(r.refused).toHaveLength(1);
+    expect(r.refused[0].x.key).toBe(x.key);
+    expect(r.refused[0].why).toContain(`close it alone: rs review-item A ${x.key} --commit <sha> --fixed-elsewhere`);
+    // The commit is never even checked against the X item, and the item itself is untouched (still open).
+    expect(checked).toEqual([ok.key]);
+    expect(x.status).toBe('open');
+  });
+
   it('the refusal and the done stop name the --fixed-elsewhere form; a task or the batch still never takes it', () => {
     const o = unparsed();
     const x = o.review_items[0];
@@ -922,6 +954,14 @@ describe('batch pack and deferred review items (FR-150)', () => {
     for (const t of open.tasks)
       for (const x of (t as { review_items?: { disposition: { ref: string } }[] }).review_items ?? [])
         expect(['waiting', 'proposed', 'running', 'review']).toContain(byId.get(x.disposition.ref)?.status);
+  });
+
+  it('a source no longer in queue.tasks (archived) holds nothing: the rest task packs', () => {
+    const queue = queueWith('review');
+    queue.tasks = queue.tasks.filter((t) => t.id !== 'SRC-1');
+    const r = B.batchPack(queue, ['P-RV1', 'P-2'], { newId: 'P-S1', mission: 'x.md', now: NOW });
+    expect(r.error).toEqual([]);
+    expect(r.new).toMatchObject({ id: 'P-S1', merged_from: ['P-RV1', 'P-2'] });
   });
 
   it('a --task placement counts too, and a source with no review items does not hold anything', () => {
