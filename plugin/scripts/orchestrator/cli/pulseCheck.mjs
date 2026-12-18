@@ -164,10 +164,10 @@ import { sweepPulseLines } from './sweep.mjs';
 import { cloudPulseItems } from './cloudParts.mjs';
 import { logQueueSession } from './events.mjs';
 import { conflictPulseItems } from './conflicts.mjs';
-import { a, CLI, CONFIG, FOLDER, HERE, L, MAIN_TREE, pulseCursor, read, readCursor, require } from './context.mjs';
+import { a, CLI, CONFIG, edit, FOLDER, HERE, L, MAIN_TREE, pulseCursor, read, readCursor, require } from './context.mjs';
 import { evidenceReader } from './merge.mjs';
 import { pulseRetry } from './autoPush.mjs';
-import { findDeliveries, findGone, findSilent } from './tracks.mjs';
+import { findDeliveries, findGone, findSilent, readTimeLog } from './tracks.mjs';
 import {
   batchItems, beginPulseRound, busyIds, deliveryItems, endPulseRound, refreshPulseRound, endedItems, fixRouteItems, gateQueueLine, gateSnapshot, gateWaiting,
   grantStartItems, hungItems, inspectionItems, jammedFor, notDeliveredReports, autoAcceptItems, pulseLog, quotaLine, scratchText,
@@ -191,13 +191,14 @@ export { LABEL_HEAD_BYTES, labelFromHead, pulseLog, timeLogRowsFrom } from './pu
 const OW = require('./lib/ownerWait.js');
 
 const USE =
-  'Use: ravenseat pulse-check [--session "<name>"] [--scratchpad <dir>] [--include-owner] [--agent] [--full] [--until <HH:MM|ISO> [--max-ticks <n>]]' +
+  'Use: ravenseat pulse-check [--session "<name>"] [--scratchpad <dir>] [--include-owner] [--agent] [--full] [--until <HH:MM|ISO> [--max-ticks <n>] [--max-merged <n>] [--max-spend <usd>]]' +
   ' | pulse-check --hold <id> --reason "<why>" | pulse-check --unhold <id>';
 const WITH_VALUE = {
   '--session': 'session',
   '--scratchpad': 'scratchpad',
   '--until': 'until',
   '--max-ticks': 'maxTicks',
+  '--max-merged': 'maxMerged', '--max-spend': 'maxSpend',
   '--hold': 'hold',
   '--unhold': 'unhold',
   '--reason': 'reason',
@@ -230,6 +231,7 @@ export function parseArgs(args) {
     if (!/^[1-9]\d*$/.test(out.maxTicks)) return { error: '--max-ticks is a whole number from 1' };
     out.maxTicks = Number(out.maxTicks);
   }
+  Object.assign(out, require('./lib/awayStop.js').limitArgs(out)); // DX-3: --max-merged, --max-spend (need --until)
   // PULSE-HOLD-1: --hold needs a reason; --hold and --unhold stand alone.
   if (out.hold != null && out.unhold != null) return { error: '--hold and --unhold are two commands: give one' };
   if (out.hold != null && !String(out.reason ?? '').trim()) return { error: '--hold needs --reason "<why the owner holds it>"' };
@@ -258,6 +260,7 @@ export function cmdPulseCheck() {
     process.exitCode = 0;
     return;
   }
+  args.awayStop = require('./lib/awayStop.js').pulseStep(args, { folder: FOLDER, read, edit, rows: readTimeLog }); // DX-3: the away run's count and spend limits set the drain once
   // The CI recheck runs after the away-loop end (whose contract is one line and nothing else) and its output is
   // piped: it printed straight into the pulse before (audit 11.12). Its last line is carried as a pulse line.
   let ciRecheckLine = null;
@@ -446,6 +449,7 @@ function pulseRound(args, ciRecheckLine) {
   // pulse after a compaction still knows not to start new tracks. A plain SILENT is two lines only while drained.
   const drain = L.drainLine(queue, CLI);
   if (drain) lines.push(drain);
+  if (args.awayStop?.line) lines.push(args.awayStop.line); // DX-3: AWAY RUN LIMIT, a display line on the tick that set the drain
   // MERGE-HOLD-1: one HOLD line while merges wait for a push proof (display only, never an item or the exit code).
   const mergeHold = L.mergeHoldLine(queue, CLI);
   if (mergeHold) lines.push(mergeHold);
