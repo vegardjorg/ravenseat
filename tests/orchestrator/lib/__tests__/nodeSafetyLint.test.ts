@@ -124,6 +124,11 @@ describe('lintText: each rule', () => {
     expect(rules(`const t = has(o, { key: 'at' }) ? Date.parse(o.at) : 0;${guard}`)).toEqual([]);
     expect(rules(`const t = a ? 0 : b ? Date.parse(s) : 1;${guard}`)).toEqual([]);
     expect(rules(`const t = a ? (b ? Date.parse(s) : 1) : 0;${guard}`)).toEqual([]);
+    // r2 M1: a comparison in the condition (===, <=, !=) is passed, the declaration still gives the target
+    expect(rules(`const t = a === b ? Date.parse(s) : 0;${guard}`)).toEqual([]);
+    expect(rules(`const t = a <= b ? Date.parse(s) : 0;${guard}`)).toEqual([]);
+    expect(rules(`const t = a != b ? Date.parse(s) : 0;${guard}`)).toEqual([]);
+    expect(rules('const t = a === b ? Date.parse(s) : 0;\nuse(t);\n')).toEqual(['1:date-parse-nan']);
     // the same shapes unguarded, or the value handed to a call or an arrow: still flagged
     expect(rules('const t = o?.at ? Date.parse(o.at) : 0;\nuse(t);\n')).toEqual(['1:date-parse-nan']);
     expect(rules('use(o?.at ? Date.parse(o.at) : 0);\nif (!Number.isFinite(use)) return;\n')).toEqual(['1:date-parse-nan']);
