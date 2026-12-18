@@ -26,7 +26,7 @@ import { a, BASE, branchFor, branchInfo, CLI, CONFIG, die, edit, FOLDER, git, GI
 import { gitLarge, logTime, scratchpadFor } from '../tracks.mjs';
 import { BASE_SETUP, fileAwayStop, gateRowsNow, guardBeforeMerge, HEALTH_FILE } from '../baseHealth.mjs';
 import { registerQuietly, registerReviewerDanger, registerReviewItems, reviewReports } from '../reviewItem.mjs';
-import { doneCommandRed, GE_MODE, receiveGates, runDoneCommand, stopOnDrift, stopOnOwnerRows, trackGates } from './evidence.mjs';
+import { doneCommandRed, GE_MODE, receiveGates, runDoneCommand, stopOnDrift, stopOnOwnerRows, trackEvidenceQuery, trackGates } from './evidence.mjs';
 import { catalogRulesFor, secretWhere, waitGaveUp } from './receiveChecks.mjs';
 import { containsCommit, gitPathOf, ML, takeMergeLock } from './lock.mjs';
 import { tidyAfterMerge } from './afterMerge.mjs';
@@ -47,6 +47,18 @@ let tipGreen = false;
 let deferred = null;
 
 /**
+ * GATE-PATHS-WIRE-1 (review 18.12 H3): the newest trusted quick/full entry on `tip` for the track's quick gates, asked
+ * with receive's own query (evidence.mjs trackEvidenceQuery: the pick's { cmd, paths } rows and the track's changed
+ * files), so a row a --quick run skipped for its paths is reused at merge when the track touched none of them, and runs
+ * again when it did or the changed files are not known. Before, merge asked with the plain command names, so such a
+ * receive green was never found and the gate ran a second time. `io` is trackChanged's (unit tests). null: none.
+ */
+export function mergeGateEntry(pick, tip, { entries, setupHash, io = {} }) {
+  const GE = require('./lib/gateEvidence.js');
+  return GE.latest(entries ?? [], { sha: tip, kinds: ['quick', 'full'], ...trackEvidenceQuery(pick, tip, { io }), setupHash, legacy: false });
+}
+
+/**
  * merge in mode own or external, before the merge: the quick gates on the track tip come from ravenseat's own evidence
  * (lib/gateEvidence.js), never from the task's gate_check in queue.json (a file a track can write). A green entry for
  * this tip and setup (the one receive recorded) is used as it is, so nothing runs twice; a red one stops. Returns
@@ -56,11 +68,9 @@ let deferred = null;
 function mergeGateKnown(o, tip) {
   const GE = require('./lib/gateEvidence.js');
   // GL-6: the same list receive ran for this track (gates.byClass by class and protected paths; else gates.quick).
-  const commands = trackGates(o, { tip }).commands;
-  if (!commands.length) return { stop: null, run: false };
-  const known = GE.latest(GE.readStore(GE.storeFile(FOLDER)).entries, {
-    sha: tip, kinds: ['quick', 'full'], commands, setupHash: GE.setupHash(CONFIG.gates), legacy: false,
-  });
+  const pick = trackGates(o, { tip });
+  if (!pick.commands.length) return { stop: null, run: false };
+  const known = mergeGateEntry(pick, tip, { entries: GE.readStore(GE.storeFile(FOLDER)).entries, setupHash: GE.setupHash(CONFIG.gates) });
   if (!known) return { stop: null, run: true };
   // JAM-1: red only because the time budget stopped it (no red command before it): no evidence either way, so merge runs
   // the gates once itself (mergeGateRun), and that run decides. Not a stop, and no owner's word needed.
@@ -95,7 +105,7 @@ function mergeGateKnown(o, tip) {
 function mergeDeferred(o, tip) {
   const GE = require('./lib/gateEvidence.js');
   return require('./lib/batchMerge.js').standingDeferral(o, tip, GE.readStore(GE.storeFile(FOLDER)).entries, {
-    commands: trackGates(o, { tip }).commands, setupHash: GE.setupHash(CONFIG.gates),
+    ...trackEvidenceQuery(trackGates(o, { tip }), tip), setupHash: GE.setupHash(CONFIG.gates),
   });
 }
 
@@ -426,13 +436,12 @@ async function dryRun(o) {
   let gate = null;
   if (tip && !resume) {
     const GE = require('./lib/gateEvidence.js');
-    const commands = trackGates(o, { tip }).commands;
+    const pick = trackGates(o, { tip });
     if (GE_MODE === 'off') gate = "gateEvidence.mode off: the record in queue.json decides (only a recorded red stops)";
-    else if (!commands.length) gate = 'no quick gates set up: nothing runs';
+    else if (!pick.commands.length) gate = 'no quick gates set up: nothing runs';
     else {
-      const k = GE.latest(GE.readStore(GE.storeFile(FOLDER)).entries, {
-        sha: tip, kinds: ['quick', 'full'], commands, setupHash: GE.setupHash(CONFIG.gates), legacy: false,
-      });
+      // GATE-PATHS-WIRE-1: receive's query (trackEvidenceQuery), as mergeGateKnown asks it.
+      const k = mergeGateEntry(pick, tip, { entries: GE.readStore(GE.storeFile(FOLDER)).entries, setupHash: GE.setupHash(CONFIG.gates) });
       const timeOnly = !!k && k.ok !== true && BH.timeoutOnly({ entry: k }).only;
       const def = !k || timeOnly || k.ok !== true ? mergeDeferred(o, tip) : null;
       if (k?.ok === true) gate = `green at ${short(tip)} (${k.kind}, ravenseat's own run at ${k.time}): reused, not run again`;
