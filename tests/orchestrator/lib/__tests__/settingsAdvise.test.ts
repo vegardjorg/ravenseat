@@ -33,11 +33,12 @@ const advise = (key: string, facts: object, now: unknown, cfg = config()) => {
   return row.advise(facts, { now, config: cfg });
 };
 
-describe('the ten rows with advise()', () => {
-  it('names exactly the ten rows of the mission', () => {
+describe('the eleven rows with advise()', () => {
+  it('names exactly the eleven rows (ST-1 ten, TUNE-OFFER gateQueue.slots)', () => {
     expect([...A.ADVISED_KEYS].sort()).toEqual(
       [
         'gateQueue.enabled',
+        'gateQueue.slots',
         'gates.timeoutSec',
         'limits.dailyBudget',
         'limits.maxConcurrent',
@@ -169,6 +170,98 @@ describe('the ten rows with advise()', () => {
     expect(r.because).toMatch(/10\.20 USD/);
     expect(advise('limits.dailyBudget', base({ dailyUsd: [4, 10] }), null)).toBeNull();
     expect(advise('limits.dailyBudget', base({ dailyUsd: [4, 10, 6] }), 20)).toBeNull();
+  });
+
+  // TUNE-OFFER (owner 10.12): slots from the measured load and recent gate times, naming what else ran.
+  it('gateQueue.slots: from free memory, idle cores and gate times; never from the core count alone', () => {
+    const live = { freeMemGb: 20, cpuBusyPct: 0, otherProcesses: [{ name: 'chrome', gb: 3.1 }], gateSec: { quick: 300, full: null } };
+    const idle = advise('gateQueue.slots', base(live), 1);
+    expect(idle.suggest).toBe(2); // 8 idle cores / 4 per heavy gate
+    expect(idle.because).toMatch(/20 of 32 GB is free/);
+    expect(idle.because).toMatch(/0 % busy/);
+    expect(idle.because).toMatch(/also running: chrome 3\.1 GB/);
+    expect(idle.because).toMatch(/median of 300 s/);
+    // The same 8 cores, but busy with other work: one slot.
+    expect(advise('gateQueue.slots', base({ ...live, cpuBusyPct: 60 }), 2).suggest).toBe(1);
+    // The same 8 cores, but little free memory: one slot.
+    expect(advise('gateQueue.slots', base({ ...live, freeMemGb: 5 }), 2).suggest).toBe(1);
+    // A larger idle machine with room: more slots, no fixed cap.
+    expect(advise('gateQueue.slots', base({ ...live, cores: 32, memGb: 128, freeMemGb: 100 }), 1).suggest).toBe(8);
+    // No gate times yet: the machine alone, said so.
+    expect(advise('gateQueue.slots', base({ ...live, gateSec: { quick: null, full: null } }), 1).because).toMatch(/no gate times/);
+    // No opinion: light gates, no live reading, or the gate queue off.
+    expect(advise('gateQueue.slots', base({ ...live, gateSec: { quick: 30, full: 60 } }), 1)).toBeNull();
+    expect(advise('gateQueue.slots', base(), 1)).toBeNull();
+    const off = config({ gateQueue: { ...KK.STANDARD.gateQueue, enabled: false } });
+    expect(advise('gateQueue.slots', base(live), 1, off)).toBeNull();
+  });
+});
+
+describe('live load readings (pure parts)', () => {
+  it('cpuBusyPct: the busy share between two samples', () => {
+    const t = (user: number, idle: number) => ({ times: { user, nice: 0, sys: 0, idle, irq: 0 } });
+    expect(A.cpuBusyPct([t(100, 100), t(100, 100)], [t(175, 125), t(175, 125)])).toBe(75);
+    expect(A.cpuBusyPct([t(1, 1)], [t(1, 1)])).toBeNull();
+    expect(A.cpuBusyPct([t(1, 1)], [])).toBeNull();
+  });
+
+  it('parseProcessList and topProcesses: the three largest programs, one per name', () => {
+    const win = [
+      '"chrome.exe","1","Console","1","1 048 576 K"',
+      '"chrome.exe","2","Console","1","524,288 K"',
+      '"Code.exe","3","Console","1","2,097,152 K"',
+      '"node.exe","4","Console","1","102,400 K"',
+      '"tiny.exe","5","Console","1","1,024 K"',
+      'garbage',
+    ].join('\r\n');
+    expect(A.topProcesses(A.parseProcessList(win, 'win32'))).toEqual([
+      { name: 'code', gb: 2 },
+      { name: 'chrome', gb: 1.5 },
+      { name: 'node', gb: 0.1 },
+    ]);
+    const ps = ['  2097152 /usr/bin/firefox', ' 1024 bash', ''].join('\n');
+    expect(A.topProcesses(A.parseProcessList(ps, 'linux'), 1)).toEqual([{ name: 'firefox', gb: 2 }]);
+  });
+});
+
+describe('offers: Claude Code settings, accept-only (TUNE-OFFER)', () => {
+  const settings = (files: { name: string; text: string | null }[]) => ({
+    ...A.claudeSettingsFrom(files),
+    userFile: '~/.claude/settings.json',
+  });
+
+  it('claudeSettingsFrom: the first file that sets a key wins; broken files set nothing', () => {
+    const cs = A.claudeSettingsFrom([
+      { name: '.claude/settings.local.json', text: '{ not json' },
+      { name: '.claude/settings.json', text: '{"subagentPromptCacheTtl":"5m"}' },
+      { name: 'user settings', text: '{"subagentPromptCacheTtl":"1h","cleanupPeriodDays":90}' },
+    ]);
+    expect(cs.values).toEqual({ subagentPromptCacheTtl: '5m', cleanupPeriodDays: 90 });
+    expect(cs.from.subagentPromptCacheTtl).toBe('.claude/settings.json');
+  });
+
+  it('offers each unset key once, with the why and the exact edit; nothing when set', () => {
+    const none = A.offers({ claudeSettings: settings([{ name: 'user settings', text: null }]) });
+    expect(none.map((o: { key: string }) => o.key)).toEqual(['cleanupPeriodDays', 'subagentPromptCacheTtl']);
+    expect(none[0].suggest).toBe(365);
+    expect(none[0].because).toMatch(/30 days/);
+    expect(none[0].edit).toBe('add "cleanupPeriodDays": 365 to ~/.claude/settings.json (top level; keep every other key)');
+    expect(none[1].suggest).toBe('1h');
+    expect(none[1].because).toMatch(/5 minutes/);
+    expect(none[1].line).toMatch(/^Offer: "subagentPromptCacheTtl": "1h" in ~\/\.claude\/settings\.json, because /);
+    // A value the owner set, also a different one, is their choice: no offer.
+    const set = A.offers({ claudeSettings: settings([{ name: 'user settings', text: '{"cleanupPeriodDays":30,"subagentPromptCacheTtl":"5m"}' }]) });
+    expect(set).toEqual([]);
+    expect(A.offers({})).toEqual([]);
+  });
+
+  it('adviseLines shows the offers after the differences, also when nothing differs', () => {
+    const o = A.offers({ claudeSettings: settings([]) });
+    const text = A.adviseLines([], { cli: 'ravenseat', offers: o }).join('\n');
+    expect(text).toMatch(/fit/i);
+    expect(text).toContain('2 Claude Code setting(s) to offer (accept-only; skip is fine)');
+    expect(text).toContain('Offer: "cleanupPeriodDays": 365');
+    expect(A.adviseLines([], { cli: 'ravenseat' })).toHaveLength(1);
   });
 });
 

@@ -1,0 +1,1 @@
+Added: /ravenseat:tune offers to keep Claude Code transcripts for 365 days and give subagents a 1-hour prompt cache (each once, skip by default), and advises heavy gate slots from the free memory, CPU load and gate times measured now.

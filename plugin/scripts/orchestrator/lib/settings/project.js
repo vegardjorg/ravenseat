@@ -16,7 +16,8 @@ const { row, BASIC, QUEUE, offWeakens, onWeakens, rankWeakens, WHY_ONE_TYPE, WHY
 
 // ---- advise(facts, { now, config }) for `ravenseat settings advise` (ST-1, lib/settingsAdvise.js) ----
 // Each gives { suggest, because } or null (no opinion). The facts are read by settingsAdvise.readFacts: memGb, cores,
-// platform, gateSec { quick, full } (medians from the time log), migrationsDir, ciHosts, branches, packs, dailyUsd.
+// platform, gateSec { quick, full } (medians from the time log), migrationsDir, ciHosts, branches, packs, dailyUsd,
+// and the live load: freeMemGb, cpuBusyPct, otherProcesses.
 const known = (n) => Number.isFinite(n) && n > 0;
 
 /** The fixed estimate from RAM and CPU (lib/machineAdvice.js), as `ravenseat machine` gives it. */
@@ -80,6 +81,41 @@ function adviseGateQueue(f, { config } = {}) {
       ? `your gate runs take a median of ${Math.round(slowest)} s, heavy by gateQueue.heavyAfterSec (${heavy} s); side by ` +
         'side they slow each other into timeouts and false reds'
       : 'on a machine under 16 cores and 64 GB, heavy test runs side by side slow each other into timeouts and false reds',
+  };
+}
+
+// What one heavy gate run takes (lib/machineAdvice.js HEAVY_GB and MARGIN_GB for memory; a test run with workers keeps
+// about four cores busy), for the gate slot advice below.
+const SLOT_GB = 2;
+const SLOT_MARGIN_GB = 3;
+const SLOT_CORES = 4;
+
+/**
+ * gateQueue.slots from the load measured now (TUNE-OFFER, owner 10.12: from free RAM, CPU and recent gate times, and
+ * what else was running; never a flat rule from the core count): the heavy gates that fit in the free memory (less a
+ * margin) and the idle cores, at least 1. No opinion without a live reading, with the gate queue off, or when the
+ * recent gates are all lighter than gateQueue.heavyAfterSec (no gate then waits for a slot).
+ */
+function adviseGateSlots(f, { config } = {}) {
+  if (config?.gateQueue?.enabled === false) return null;
+  if (!known(f.cores) || !known(f.memGb) || !Number.isFinite(f.freeMemGb) || !Number.isFinite(f.cpuBusyPct)) return null;
+  const heavy = config?.gateQueue?.heavyAfterSec ?? 120;
+  const times = [f.gateSec?.quick, f.gateSec?.full].filter(known);
+  const slowest = times.length ? Math.max(...times) : null;
+  if (slowest != null && slowest < heavy) return null;
+  const byMem = Math.floor((f.freeMemGb - SLOT_MARGIN_GB) / SLOT_GB);
+  const idleCores = f.cores * (1 - Math.min(100, Math.max(0, f.cpuBusyPct)) / 100);
+  const byCpu = Math.floor(idleCores / SLOT_CORES);
+  const n = Math.max(1, Math.min(byMem, byCpu));
+  const others = (f.otherProcesses ?? []).filter((p) => p?.name).map((p) => `${p.name} ${p.gb} GB`);
+  return {
+    suggest: n,
+    because:
+      `measured now, ${f.freeMemGb} of ${f.memGb} GB is free and the CPU is ${f.cpuBusyPct} % busy` +
+      (others.length ? ` (also running: ${others.join(', ')})` : '') +
+      `; a heavy gate takes about ${SLOT_GB} GB and ${SLOT_CORES} cores, so ${n} fit side by side` +
+      (slowest != null ? `, and your gates take a median of ${Math.round(slowest)} s` : ', with no gate times in the time log yet') +
+      '; a reading of one moment, so run the fit check again when the machine is quieter or busier',
   };
 }
 
@@ -326,7 +362,8 @@ const ROWS = Object.freeze([
     { advise: adviseGateQueue }),
   row('gateQueue.slots', 'load', 'integer', 'Heavy gate slots',
     'How many heavy gate runs the whole machine runs at once (1 by default), so parallel tracks do not slow each other ' +
-    'down. Raise it when the machine has room.'),
+    'down. Raise it when the machine has room.',
+    { advise: adviseGateSlots }),
   row('gateQueue.heavyAfterSec', 'load', 'integer', 'Heavy after (seconds)',
     'A gate counts as heavy when the longest of its last 8 complete runs of the same kind took at least this long.'),
   row('gateQueue.agingMin', 'load', 'integer', 'Longest wait in the gate queue (minutes)',
