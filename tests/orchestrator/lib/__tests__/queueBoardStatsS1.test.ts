@@ -317,7 +317,7 @@ describe('ST-C: the four sub-tabs, their folds and figures', () => {
       statSource,
     ].join('\n');
     (0, eval)(
-      `${src}\n;globalThis.__stcTabs = { HELP_TEXTS, statTabList, lowerSections, topRow, openStatTab, chooseStatTab, refocusTab, qualitySectionOf, machineSectionOf, efficiencySectionOf, waitsBlock, deliveryCard };`,
+      `${src}\n;globalThis.__stcTabs = { HELP_TEXTS, statTabList, lowerSections, topRow, openStatTab, chooseStatTab, refocusTab, qualitySectionOf, machineSectionOf, efficiencySectionOf, waitsBlock, deliveryCard, autonomyTables };`,
     );
     T = (globalThis as any).__stcTabs;
   });
@@ -622,6 +622,32 @@ describe('ST-C: the four sub-tabs, their folds and figures', () => {
       const keys = [...statSource.matchAll(/'(stat\.card\.[A-Za-z]+)'/g)].map((m) => m[1]);
       expect(new Set(keys).size).toBe(5);
       for (const k of keys) expect(T.HELP_TEXTS, k).toHaveProperty([k]);
+    });
+  });
+
+  // ST-INSIGHT-AUTONOMY: the two tables through the real metricsTableOf and el() (queueBoardStatsAutonomy.test.ts
+  // checks the content with a stub el), so aria-labelledby is read on the DOM and names the h5 above the table.
+  describe('autonomy tables', () => {
+    it('each table carries aria-labelledby, and the id names the h5 heading with the table title', () => {
+      const box = document.createElement('div');
+      document.body.append(box);
+      box.append(
+        ...T.autonomyTables(
+          {
+            steps: { state: 'ok', rows: [{ step: 'receive', completed: 2, failed: 1, manualFirst: 1 }] },
+            agreement: { state: 'ok', min: 5, rows: [{ category: 'dependency', title: 'New libraries', answered: 5, followed: 4, pct: 80, median_answer_min: 30 }] },
+          },
+          14,
+        ),
+      );
+      const tables = [...box.querySelectorAll('table')];
+      expect(tables.map((x) => x.getAttribute('aria-labelledby'))).toEqual(['autonomy-steps-title', 'autonomy-agreement-title']);
+      const titles = ['Automatic steps', 'Agreement with recommendations'];
+      tables.forEach((x, i) => {
+        const h = document.getElementById(x.getAttribute('aria-labelledby')!);
+        expect(h?.tagName).toBe('H5');
+        expect(h!.textContent).toContain(titles[i]);
+      });
     });
   });
 
