@@ -1306,7 +1306,8 @@ describe('ravenseat tidy: branches of done and cancelled tasks (CANCEL-BRANCH-1)
       p.g('checkout', '-q', 'main');
     };
     onBranch('queue/C-1', 'picked.txt');
-    p.g('cherry-pick', 'queue/C-1');
+    // -x: a new message, so the copy never gets the same hash as the original (same second, same parent).
+    p.g('cherry-pick', '-x', 'queue/C-1');
     onBranch('queue/C-2', 'unique.txt');
     // A merged queue worktree whose only change is a log file.
     const logOnly = p.worktree('queue-D-1');
