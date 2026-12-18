@@ -1,0 +1,1 @@
+Fixed: an owner answer in chat now also answers the queue question registered right after it when the answer, or the question it replies to, names that question or its task, so the owner is not asked twice.
