@@ -755,6 +755,33 @@ function changedFunctions(patch, { max = 20 } = {}) {
 const PLUGIN_DIR = require('node:path').resolve(__dirname, '..', '..', '..', '..');
 const WEB_CHECKPOINTS = require('node:path').join(PLUGIN_DIR, 'docs', 'reviewer-web-checkpoints.md');
 
+/**
+ * CTX-SLIM-5: the finding contract (lib/findingLine.js contractLines) a reviewer start carries once. The plugin's own
+ * reviewer agent files carry the contract with the core classes (agentFiles.test.ts holds them to it), so their prompt
+ * leaves it out; a reviewer type without such a file (a custom helper in the project's .claude/agents/) still gets the
+ * whole contract in its prompt. When the project's class list differs from the core one, the plugin reviewers get only
+ * the class line, marked as replacing the list in their agent file.
+ * @param {string} type the reviewer agent type
+ * @param {object[]} classes the classes for the prompt (promptClasses)
+ * @returns {string[]}
+ */
+function contractPromptLines(type, classes) {
+  const FL = require('../findingLine.js');
+  const FC = require('../failureClasses.js');
+  const core = FL.contractLines();
+  let agentText = '';
+  try {
+    const file = require('node:path').join(PLUGIN_DIR, 'agents', `${String(type).replace(/[^\w-]/g, '')}.md`);
+    agentText = require('node:fs').readFileSync(file, 'utf8').replace(/\r?\n\s*/g, ' ');
+  } catch {
+    // error-ignored: no plugin agent file for this type, so the prompt carries the whole contract below
+  }
+  if (!agentText || !core.every((l) => agentText.includes(l))) return FL.contractLines(classes);
+  const line = FC.promptLine(classes);
+  if (line === FC.promptLine()) return [];
+  return [`This project's failure classes replace the Classes list in your agent file: ${line.replace(/^Classes: /, '')}`];
+}
+
 /** The delta prompt line that names the changed functions (changedFunctions); null when there are none. */
 function changedFunctionsLine(list) {
   if (!Array.isArray(list) || !list.length) return null;
@@ -781,8 +808,9 @@ function reviewerPrompt({ o, type, folder, delta = null, classes = null, door = 
     "branch), and the track's answer and report when they are there. Look things up in the rest of the repo only for a concrete",
     `question, with grep -n and excerpts. At most approx. ${type === 'reviewer-light' ? 15 : 40} turns; rather leave the question open in the report.`,
     `Your answer is at most approx. ${budget.toLocaleString('en-US')} characters. Do not repeat the package.`,
-    // The finding format (lib/findingLine.js): the counts line, then one FINDING line per finding with a class id.
-    ...require('../findingLine.js').contractLines(promptClasses(classes)),
+    // The finding format (lib/findingLine.js): the counts line, then one FINDING line per finding with a class id. Once
+    // per reviewer start (CTX-SLIM-5): the plugin's reviewer agent files carry it, so only other types get it here.
+    ...contractPromptLines(type, promptClasses(classes)),
     // GF-3, review.catchableBy (off by default): one neutral line asking what could have caught each H and M finding.
     // Off: nothing is added, so the prompt is the one from before byte for byte.
     ...(catchable ? [require('../findingLine.js').CATCHABLE_LINE] : []),
