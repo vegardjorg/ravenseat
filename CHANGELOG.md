@@ -86,6 +86,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - With the GitHub issues timer on, the return brief and the board's Decisions room show the new issues, and the board can import, dismiss or keep them for later.
 - The orchestrator pulse and the after-compact brief advise a restart with continue, once a day, when the session log passes 200 MB (setting sessionLog.warnMb, 0 turns it off).
 - Missions get short category briefs from docs/queue/briefs/, chosen from the task's fields (at most 3 briefs and 600 tokens); the review package lists which ones the track got.
+- A Hooks page on the board (linked from Settings) lists the sample hooks and your own, switches a sample on or off, shows whether its env variables are set and its last run.
 
 ### Hardened
 - The state-file guard skips a search only when every flag is a known read-only one, and a commit message with an apostrophe or a Windows path passes again
