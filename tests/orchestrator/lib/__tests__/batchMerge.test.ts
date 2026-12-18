@@ -2008,7 +2008,8 @@ describe('AUD-B6-3: the baseline check, the lock identity, the release on exit a
     const git = (tipText: string) => (...args: string[]) => {
       if (args[0] === 'diff') return { status: 0, stdout: `M\0${BL}\0` };
       if (args[0] === 'merge-base') return { status: 0, stdout: 'fork\n' };
-      if (args[0] === 'show') return { status: 0, stdout: args[1].startsWith('fork:') ? body(5) : tipText };
+      // The fork and the current base (RATCHET-MAIN-1 reads it again) hold the old count; only the tip changes it.
+      if (args[0] === 'show') return { status: 0, stdout: args[1].startsWith('fork:') || args[1].startsWith('refs/heads/main:') ? body(5) : tipText };
       return { status: 1, stdout: '' };
     };
     const o = { id: 'X', status: 'review', class: 'K' };
