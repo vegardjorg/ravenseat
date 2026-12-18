@@ -84,7 +84,7 @@ describe('before.merge payload on a rename out of a protected path (HOOKS-RENAME
       inputs.push(o.input);
       return { ok: true, exit: 0, timedOut: false, durationSec: 0.1, tail: [], stdout: '' };
     };
-    const r = LC.beforeMergeStep({ branch: 'queue/A-1', tip: 'queue/A-1' }, { cfg, root, folder, run, gitCwd: root, spawn: renameGit, log: () => {}, error: () => {} });
+    const r = LC.beforeMergeStep({ branch: 'queue/A-1', tip: 'queue/A-1' }, { cfg, root, folder, run, gitCwd: root, gitSpawn: renameGit, log: () => {}, error: () => {} });
     expect(r.stop).toBeNull();
     expect(inputs).toHaveLength(1);
     const files: string[] = JSON.parse(inputs[0]).task.files;
@@ -99,7 +99,7 @@ describe('before.merge payload on a rename out of a protected path (HOOKS-RENAME
       const hit = files.some((f) => f.startsWith('protected/'));
       return { ok: true, exit: 0, timedOut: false, durationSec: 0.1, tail: [], stdout: hit ? JSON.stringify({ block: 'protected path' }) : '' };
     };
-    const r = LC.beforeMergeStep({ branch: 'queue/A-1', tip: 'queue/A-1' }, { cfg, root, folder, run, gitCwd: root, spawn: renameGit, log: () => {}, error: () => {} });
+    const r = LC.beforeMergeStep({ branch: 'queue/A-1', tip: 'queue/A-1' }, { cfg, root, folder, run, gitCwd: root, gitSpawn: renameGit, log: () => {}, error: () => {} });
     expect(r.stop).toBe('blocked by your hook node .ravenseat/hooks/x.mjs: "protected path"');
   });
 });

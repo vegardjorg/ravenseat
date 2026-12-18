@@ -291,7 +291,7 @@ function changedFiles(tip, cwd = process.cwd(), spawn = undefined) {
  * prints "USER HOOK: <reason>" and what to do on stderr, and the caller exits 4 (as the merge guard: nothing merged).
  * Cost with no before.merge hook: one look at config().hooks.
  * @param {{ branch: string, tip: string, prefix?: string }} m
- * @param {{ cfg?: object, root?: string, folder?: string, run?: Function, files?: string[], spawn?: Function, log?: Function, error?: Function }} [deps]
+ * @param {{ cfg?: object, root?: string, folder?: string, run?: Function, files?: string[], gitSpawn?: Function, log?: Function, error?: Function }} [deps]
  * @returns {{ stop: string|null, warnings: string[] }}
  */
 function beforeMergeStep({ branch, tip, prefix = 'queue/', id: known = null }, deps = {}) {
@@ -302,7 +302,7 @@ function beforeMergeStep({ branch, tip, prefix = 'queue/', id: known = null }, d
     const { folder } = env({ ...deps, cfg: pre });
     const id = typeof known === 'string' && known ? known : typeof branch === 'string' && branch.startsWith(prefix) ? branch.slice(prefix.length) : null;
     const facts = taskFacts(folder, { id, branch });
-    const task = { ...facts, branch: branch ?? facts.branch, files: deps.files ?? changedFiles(tip, deps.gitCwd ?? process.cwd(), deps.spawn) };
+    const task = { ...facts, branch: branch ?? facts.branch, files: deps.files ?? changedFiles(tip, deps.gitCwd ?? process.cwd(), deps.gitSpawn) };
     const r = runSync('before.merge', { task }, { ...deps, cfg: pre });
     const log = deps.log ?? console.log;
     const error = deps.error ?? console.error;
@@ -373,7 +373,7 @@ function beforeMergeApprove(task, deps = {}) {
     if (!hooks || !hooks['before.merge'].some(powered)) return task;
     const { folder, root } = env({ ...deps, cfg: pre });
     const facts = taskFacts(folder, { id: task.id, branch: task.branch ?? null });
-    const files = deps.files ?? (task.branch ? changedFiles(task.branch, deps.gitCwd ?? root, deps.spawn) : facts.files);
+    const files = deps.files ?? (task.branch ? changedFiles(task.branch, deps.gitCwd ?? root, deps.gitSpawn) : facts.files);
     const r = runSync('before.merge', { task: { ...facts, files } }, { ...deps, cfg: pre, only: powered });
     // HOOKS-5: a powered hook that blocked or (required) did not answer stops the merge in merge-track: no approve and
     // no grant of any hook changes the queue first.
