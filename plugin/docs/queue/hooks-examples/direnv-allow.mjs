@@ -3,8 +3,9 @@
 // Runs in the new worktree (its working folder). When the worktree has an .envrc and direnv is installed, it runs
 // `direnv allow .`, so the track's shell loads the same environment as your main checkout without a prompt.
 // Read this first: `direnv allow` trusts the .envrc as it is, and direnv then runs it in every shell that enters the
-// folder. A new worktree starts from the base branch, so this is the .envrc you already have there; enable the hook only
-// when you trust that file. Without an .envrc or without direnv it runs nothing and exits 0 with one line. A failed
+// folder. So it allows only an .envrc that is byte for byte the one in your main checkout (the payload's projectRoot);
+// any other waits for your own `direnv allow`. Enable the hook only when you trust that file. Without an .envrc, with
+// a different one or without direnv it runs nothing and exits 0 with one line. A failed
 // `direnv allow` gives exit 1: with "required": false that is one warning on the start line.
 // Plain Node, no imports from Ravenseat: edit it freely.
 import { spawnSync } from 'node:child_process';
@@ -19,15 +20,37 @@ function direnv(args, cwd) {
   return r.status ?? 1;
 }
 
+/** The file's bytes, or null. */
+const bytes = (f) => {
+  try {
+    return fs.readFileSync(f);
+  } catch {
+    return null;
+  }
+};
+
 /**
- * The hook: checks for .envrc and direnv, runs `direnv allow .`, prints one JSON line.
- * @param {{ cwd?: string, run?: (args: string[], cwd: string) => number|null, out?: (line: string) => void }} o
+ * The hook: checks for .envrc (byte for byte the main checkout's) and direnv, runs `direnv allow .`, prints one JSON line.
+ * @param {{ input?: string, cwd?: string, run?: (args: string[], cwd: string) => number|null, out?: (line: string) => void }} o
  * @returns {number} the exit code
  */
-export function main({ cwd = process.cwd(), run = direnv, out = (l) => process.stdout.write(`${l}\n`) } = {}) {
+export function main({ input = '', cwd = process.cwd(), run = direnv, out = (l) => process.stdout.write(`${l}\n`) } = {}) {
   const note = (text) => out(JSON.stringify({ note: text }));
-  if (!fs.existsSync(path.join(cwd, '.envrc'))) {
+  const here = bytes(path.join(cwd, '.envrc'));
+  if (!here) {
     note('direnv-allow: no .envrc in the new worktree; nothing run');
+    return 0;
+  }
+  let root = null;
+  try {
+    root = JSON.parse(input)?.projectRoot ?? null;
+  } catch {
+    root = null;
+  }
+  // Only the .envrc you already run in your main checkout is allowed: one that differs waits for your own `direnv allow`.
+  const theirs = typeof root === 'string' && root ? bytes(path.join(root, '.envrc')) : null;
+  if (!theirs || !here.equals(theirs)) {
+    note('direnv-allow: the .envrc differs from the main checkout (or that has none); nothing run');
     return 0;
   }
   if (run(['version'], cwd) === null) {
@@ -43,4 +66,8 @@ export function main({ cwd = process.cwd(), run = direnv, out = (l) => process.s
   return 1;
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) process.exitCode = main();
+if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
+  let input = '';
+  process.stdin.on('data', (c) => (input += c));
+  process.stdin.on('end', () => (process.exitCode = main({ input })));
+}

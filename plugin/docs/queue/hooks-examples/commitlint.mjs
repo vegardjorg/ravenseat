@@ -24,39 +24,45 @@ export function badSubjects(subjects) {
 export function answerFor(subjects, { block = false } = {}) {
   const bad = badSubjects(subjects);
   if (!bad.length) return { note: `commitlint: all ${subjects.length} commit subject(s) follow Conventional Commits` };
-  const shown = bad.slice(0, SHOWN).map((s) => `"${s.slice(0, 72)}"`);
+  const head = `commitlint: ${bad.length} subject(s) do not follow Conventional Commits (${TYPES.join(', ')})`;
+  // The block reason holds the count only: a subject is the branch author's text, and a block reason is shown as ours.
+  if (block) return { block: `${head}; see git log on the branch` };
+  const shown = bad.slice(0, SHOWN).map((s) => JSON.stringify(s.slice(0, 72)));
   const more = bad.length > SHOWN ? `, and ${bad.length - SHOWN} more` : '';
-  const text = `commitlint: ${bad.length} subject(s) do not follow Conventional Commits (${TYPES.join(', ')}): ${shown.join(', ')}${more}`;
-  return block ? { block: text } : { note: text };
+  return { note: `${head}: ${shown.join(', ')}${more}` };
 }
 
-function main() {
-  const block = process.argv.includes('--block');
+/** The default git call: stdout text. */
+function gitText(args, cwd) {
+  return execFileSync('git', args, { cwd, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024, windowsHide: true });
+}
+
+/**
+ * The hook on one payload text: the answer object. Never throws.
+ * @param {{ input: string, block?: boolean, git?: (args: string[], cwd: string) => string, cwd?: string }} o
+ */
+export function run({ input, block = false, git = gitText, cwd = process.cwd() }) {
+  let e;
+  try {
+    e = JSON.parse(input);
+  } catch {
+    return { note: 'commitlint: stdin was not one JSON object' };
+  }
+  const branch = e?.task?.branch;
+  const base = e?.baseBranch;
+  const ref = (v) => typeof v === 'string' && v !== '' && !v.startsWith('-');
+  if (!ref(branch) || !ref(base)) return { note: 'commitlint: no usable branch in the payload' };
+  let log;
+  try {
+    log = git(['log', '--no-color', '--format=%s', `${base}..${branch}`], e.projectRoot || cwd);
+  } catch {
+    return { note: 'commitlint: could not read the log' };
+  }
+  return answerFor(String(log).split(/\r?\n/).filter(Boolean), { block });
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
   let input = '';
   process.stdin.on('data', (c) => (input += c));
-  process.stdin.on('end', () => {
-    const say = (a) => process.stdout.write(`${JSON.stringify(a)}\n`);
-    let e;
-    try {
-      e = JSON.parse(input);
-    } catch {
-      return say({ note: 'commitlint: stdin was not one JSON object' });
-    }
-    const branch = e.task?.branch;
-    if (!branch || !e.baseBranch) return say({ note: 'commitlint: no branch in the payload' });
-    let log;
-    try {
-      log = execFileSync('git', ['log', '--no-color', '--format=%s', `${e.baseBranch}..${branch}`], {
-        cwd: e.projectRoot || process.cwd(),
-        encoding: 'utf8',
-        maxBuffer: 16 * 1024 * 1024,
-        windowsHide: true,
-      });
-    } catch (err) {
-      return say({ note: `commitlint: could not read the log (${String(err.message).split('\n')[0]})` });
-    }
-    say(answerFor(log.split(/\r?\n/).filter(Boolean), { block }));
-  });
+  process.stdin.on('end', () => process.stdout.write(`${JSON.stringify(run({ input, block: process.argv.includes('--block') }))}\n`));
 }
-
-if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) main();

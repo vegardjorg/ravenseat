@@ -48,42 +48,49 @@ export function answerFor(s, { before, after }, { block = false } = {}) {
   return block ? { block: text } : { note: text };
 }
 
-/** The committed size of path at rev, or null. */
-function gitSize(rev, file, cwd) {
-  try {
-    const out = execFileSync('git', ['cat-file', '-s', `${rev}:${file}`], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true });
-    return Number(out.trim());
-  } catch {
-    return null;
-  }
+/** The default git call: stdout text. */
+function gitText(args, cwd) {
+  return execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true });
 }
 
-function main() {
-  const block = process.argv.includes('--block');
+/**
+ * The hook on one payload text: the answer object. Never throws.
+ * @param {{ input: string, block?: boolean, env?: object, git?: (args: string[], cwd: string) => string, cwd?: string }} o
+ */
+export function run({ input, block = false, env = process.env, git = gitText, cwd = process.cwd() }) {
+  let e;
+  try {
+    e = JSON.parse(input);
+  } catch {
+    return { note: 'bundle-size: stdin was not one JSON object' };
+  }
+  const branch = e?.task?.branch;
+  const base = e?.baseBranch;
+  const ref = (v) => typeof v === 'string' && v !== '' && !v.startsWith('-');
+  if (!ref(branch) || !ref(base)) return { note: 'bundle-size: no usable branch in the payload' };
+  const root = e.projectRoot || cwd;
+  const s = settingsFrom(env);
+  const size = (rev) => {
+    try {
+      const n = Number(String(git(['cat-file', '-s', `${rev}:${s.path}`], root)).trim());
+      return Number.isFinite(n) ? n : null;
+    } catch {
+      return null; // not committed at rev
+    }
+  };
+  let after = size(branch);
+  if (after == null) {
+    try {
+      after = fs.statSync(path.resolve(root, s.path)).size;
+    } catch {
+      after = null;
+    }
+  }
+  return answerFor(s, { before: size(base), after }, { block });
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
   let input = '';
   process.stdin.on('data', (c) => (input += c));
-  process.stdin.on('end', () => {
-    const say = (a) => process.stdout.write(`${JSON.stringify(a)}\n`);
-    let e;
-    try {
-      e = JSON.parse(input);
-    } catch {
-      return say({ note: 'bundle-size: stdin was not one JSON object' });
-    }
-    const branch = e.task?.branch;
-    if (!branch || !e.baseBranch) return say({ note: 'bundle-size: no branch in the payload' });
-    const root = e.projectRoot || process.cwd();
-    const s = settingsFrom(process.env);
-    let after = gitSize(branch, s.path, root);
-    if (after == null) {
-      try {
-        after = fs.statSync(path.resolve(root, s.path)).size;
-      } catch {
-        after = null;
-      }
-    }
-    say(answerFor(s, { before: gitSize(e.baseBranch, s.path, root), after }, { block }));
-  });
+  process.stdin.on('end', () => process.stdout.write(`${JSON.stringify(run({ input, block: process.argv.includes('--block') }))}\n`));
 }
-
-if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) main();

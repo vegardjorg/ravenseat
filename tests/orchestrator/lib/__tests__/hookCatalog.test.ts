@@ -33,7 +33,7 @@ afterAll(() => {
 const readConfig = (f: string) => JSON.parse(fs.readFileSync(f, 'utf8'));
 
 describe('the catalog', () => {
-  it('names the three samples and the two notify samples, each with an event and a purpose', () => {
+  it('starts with the five wave 1 samples (three checks, two notify), each with an event and a purpose', () => {
     const names = HC.SAMPLES.map((s: { name: string }) => s.name);
     expect(names.slice(0, 5)).toEqual(['diff-hygiene', 'migration-safety', 'bootstrap-codegen', 'ntfy-owner-needed', 'slack-queue-idle']);
     expect(HC.sampleFor('diff-hygiene').event).toBe('before.merge');
@@ -306,40 +306,104 @@ describe('bootstrap-codegen sample', () => {
 
 describe('auto-approve-rules sample (HOOKS-3 approve power)', () => {
   const task = (files: string[], cls = 'K') => ({ id: 'A-1', class: cls, files });
-  it('approves a small class K task that changes only docs and tests', async () => {
+  it('approves the allow-list forms: docs/ text files, a top-level README or CHANGELOG, *.test.* and *.spec.* files; 10 files and 200 lines are still in', async () => {
     const AA = await import(`${EX}/auto-approve-rules.mjs`);
-    const ok = AA.answerFor(task(['docs/guide.md', 'tests/a.test.ts', 'README.md']), { lines: 40 });
+    const good = ['docs/guide.md', 'docs/api/intro.mdx', 'docs/notes.txt', 'docs/x.rst', 'README.md', 'README', 'CHANGELOG.md', 'src/a.test.ts', 'tests/b.spec.js', 'pkg/c.test.py'];
+    const ok = AA.answerFor(task(good), { lines: 200 });
     expect(ok.approve).toBe(true);
-    expect(ok.note).toMatch(/approved/);
+    expect(ok.note).toMatch(/approved, 10 /);
+    for (const f of good) expect(AA.allowed(f), f).toBe(true);
   });
 
-  it('refuses a protected path or guard file, even a docs file, and never answers approve then', async () => {
+  it('fails closed on agent-instruction files, code in docs or tests, dot folders and anything not on the allow list', async () => {
     const AA = await import(`${EX}/auto-approve-rules.mjs`);
-    for (const f of ['CLAUDE.md', 'sub/CLAUDE.md', '.github/notes.md', 'docs/.claude/rules.md', 'AGENTS.md', 'tests/hooks/a.test.ts', 'docs/push-guard.md']) {
-      const a = AA.answerFor(task(['docs/a.md', f]), { lines: 5 });
-      expect(a).not.toHaveProperty('approve');
-      expect(a.note).toMatch(/protected path or guard file/);
+    const bad = [
+      '.windsurf/rules/a.md', '.clinerules/a.md', '.kiro/steering/a.md', 'skills/x/SKILL.md', 'agents/x.md', 'plugin/agents/x.md',
+      'docs/conf.py', 'docs/.vitepress/config.mts', 'tests/setup.ts', 'docs/build.js', 'notes.md', 'sub/README.md',
+      'docs/a.md.js', 'tests/node_modules/x.test.js', 'src/a.js',
+    ];
+    for (const f of bad) {
+      expect(AA.answerFor(task(['docs/a.md', f]), { lines: 5 }), f).not.toHaveProperty('approve');
+      expect(AA.allowed(f) && !AA.isProtected(f), f).toBe(false);
     }
-    const own = AA.answerFor(task(['docs/secret/a.md']), { lines: 5, protectedPaths: ['docs/secret/'] });
-    expect(own).not.toHaveProperty('approve');
-    expect(AA.isProtected('x/.claude/settings.json')).toBe(true);
-    expect(AA.isProtected('docs/claude.md')).toBe(false);
   });
 
-  it('refuses another class, a code file, too many lines or files, and an unknown size', async () => {
+  it('refuses a protected path or guard file with the merge guard rules (lower case, globs), even a docs file', async () => {
+    const AA = await import(`${EX}/auto-approve-rules.mjs`);
+    const prot = [
+      'CLAUDE.md', 'sub/CLAUDE.md', 'docs/claude.MD', '.github/notes.md', '.GitHub/instructions/a.instructions.md', 'docs/.claude/rules.md',
+      'AGENTS.md', 'tests/hooks/a.test.ts', 'docs/push-guard.md', 'docs/requirements-dev.txt', 'docs/queue/catalog/a.md', 'eslint-rules/a.test.js',
+      'plugin/skills/x/a.test.js',
+    ];
+    for (const f of prot) {
+      const a = AA.answerFor(task(['docs/a.md', f]), { lines: 5 });
+      expect(a, f).not.toHaveProperty('approve');
+      expect(a.note, f).toMatch(/protected path or guard file/);
+    }
+    expect(AA.isProtected('x/.claude/settings.json')).toBe(true);
+    expect(AA.isProtected('Docs/Queue/Briefs/a.md')).toBe(true);
+    expect(AA.answerFor(task(['docs/secret/a.md']), { lines: 5, protectedPaths: ['docs/secret/'] })).not.toHaveProperty('approve');
+    expect(AA.answerFor(task(['docs/x/a.md']), { lines: 5, protectedPaths: ['docs/*/a.md'] })).not.toHaveProperty('approve');
+    expect(AA.answerFor(task(['docs/a.md']), { lines: 5, protectedPaths: [42] })).not.toHaveProperty('approve');
+    expect(AA.answerFor(task(['docs/a.md']), { lines: 5, protectedPaths: null })).not.toHaveProperty('approve');
+  });
+
+  it('its built-in protected list is exactly the default protectedPaths plus the stop floor', async () => {
+    const src = fs.readFileSync(path.join(HC.SAMPLE_DIR, 'auto-approve-rules.mjs'), 'utf8');
+    const block = /const PROTECTED = \[([\s\S]*?)\];/.exec(src)![1];
+    const listed = [...block.matchAll(/'([^']+)'/g)].map((m) => m[1]);
+    const QC = require(`${LIB}/queueConfig.js`);
+    const MG = require(`${LIB}/mergeGuard.js`);
+    expect(new Set(listed)).toEqual(new Set([...MG.CORE_PROTECTED, ...QC.STANDARD.protectedPaths]));
+  });
+
+  it('refuses another class, too many lines or files, and an unknown size', async () => {
     const AA = await import(`${EX}/auto-approve-rules.mjs`);
     const refused = [
       AA.answerFor(task(['docs/a.md'], 'U'), { lines: 1 }),
-      AA.answerFor(task(['docs/a.md', 'src/a.js']), { lines: 1 }),
       AA.answerFor(task(['docs/a.md']), { lines: 201 }),
       AA.answerFor(task(Array.from({ length: 11 }, (_, i) => `docs/${i}.md`)), { lines: 1 }),
       AA.answerFor(task(['docs/a.md']), { lines: null }),
       AA.answerFor(task([]), { lines: 1 }),
+      AA.answerFor({ class: 'K', files: ['docs/a.md', 7] }, { lines: 1 }),
       AA.answerFor(null, { lines: 1 }),
     ];
     for (const a of refused) expect(a).not.toHaveProperty('approve');
     expect(AA.linesOf('3\t1\tdocs/a.md\n10\t0\ttests/b.ts\n')).toBe(14);
     expect(AA.linesOf('-\t-\tdocs/img.png\n')).toBeNull();
+  });
+
+  it('projectProtected reads the list and the { add } form, and an unreadable config refuses approval', async () => {
+    const AA = await import(`${EX}/auto-approve-rules.mjs`);
+    expect(AA.projectProtected(project(JSON.stringify({ protectedPaths: ['docs/secret/'] })).root)).toEqual(['docs/secret/']);
+    expect(AA.projectProtected(project(JSON.stringify({ protectedPaths: { add: ['x/'], remove: ['.github/'] } })).root)).toEqual(['x/']);
+    expect(AA.projectProtected(project('{}').root)).toEqual([]);
+    expect(AA.projectProtected(project('{ not json').root)).toBeNull();
+    expect(AA.projectProtected(project(JSON.stringify({ protectedPaths: 'docs/' })).root)).toBeNull();
+    const none = fs.mkdtempSync(path.join(os.tmpdir(), 'rs-hookcat-none-'));
+    temps.push(none);
+    expect(AA.projectProtected(none)).toEqual([]);
+  });
+
+  it('run: payload to git diff --numstat base...branch to the answer; a "-" ref or a git error never approves', async () => {
+    const AA = await import(`${EX}/auto-approve-rules.mjs`);
+    const { root } = project(JSON.stringify({ protectedPaths: ['docs/secret/'] }));
+    const calls: [string[], string][] = [];
+    const git = (args: string[], cwd: string) => (calls.push([args, cwd]), '3\t1\tdocs/a.md\n');
+    const payload = (files: string[], branch = 'queue/A-1', base = 'main') =>
+      JSON.stringify({ projectRoot: root, baseBranch: base, task: { id: 'A-1', class: 'K', branch, files } });
+    expect(AA.run({ input: payload(['docs/a.md']), git }).approve).toBe(true);
+    expect(calls[0]).toEqual([['diff', '--numstat', '--no-color', 'main...queue/A-1'], root]);
+    expect(AA.run({ input: payload(['docs/secret/a.md']), git })).not.toHaveProperty('approve');
+    calls.length = 0;
+    expect(AA.run({ input: payload(['docs/a.md'], '--output=x'), git })).not.toHaveProperty('approve');
+    expect(AA.run({ input: payload(['docs/a.md'], 'b', '-main'), git })).not.toHaveProperty('approve');
+    expect(calls).toEqual([]);
+    const boom = () => {
+      throw new Error('no git');
+    };
+    expect(AA.run({ input: payload(['docs/a.md']), git: boom })).not.toHaveProperty('approve');
+    expect(AA.run({ input: 'nope', git })).not.toHaveProperty('approve');
   });
 });
 
@@ -401,17 +465,26 @@ describe('direnv-allow, sqlite-test-clone, commitlint and bundle-size samples', 
   it('direnv-allow runs nothing without .envrc or direnv, and allows when both are there', async () => {
     const DA = await import(`${EX}/direnv-allow.mjs`);
     const { root } = project();
+    const main = project().root;
+    const input = JSON.stringify({ projectRoot: main });
     const ran: string[][] = [];
     const out = () => {};
-    expect(DA.main({ cwd: root, run: (a: string[]) => (ran.push(a), 0), out })).toBe(0);
+    expect(DA.main({ input, cwd: root, run: (a: string[]) => (ran.push(a), 0), out })).toBe(0);
     expect(ran).toEqual([]);
     fs.writeFileSync(path.join(root, '.envrc'), 'export A=1\n');
-    expect(DA.main({ cwd: root, run: (a: string[]) => (ran.push(a), null), out })).toBe(0);
+    // the main checkout has none, then a different one: nothing allowed
+    expect(DA.main({ input, cwd: root, run: (a: string[]) => (ran.push(a), 0), out })).toBe(0);
+    fs.writeFileSync(path.join(main, '.envrc'), 'export A=2\n');
+    expect(DA.main({ input, cwd: root, run: (a: string[]) => (ran.push(a), 0), out })).toBe(0);
+    expect(DA.main({ input: 'x', cwd: root, run: (a: string[]) => (ran.push(a), 0), out })).toBe(0);
+    expect(ran).toEqual([]);
+    fs.writeFileSync(path.join(main, '.envrc'), 'export A=1\n');
+    expect(DA.main({ input, cwd: root, run: (a: string[]) => (ran.push(a), null), out })).toBe(0);
     expect(ran).toEqual([['version']]);
     ran.length = 0;
-    expect(DA.main({ cwd: root, run: (a: string[]) => (ran.push(a), 0), out })).toBe(0);
+    expect(DA.main({ input, cwd: root, run: (a: string[]) => (ran.push(a), 0), out })).toBe(0);
     expect(ran).toEqual([['version'], ['allow', '.']]);
-    expect(DA.main({ cwd: root, run: (a: string[]) => (a[0] === 'allow' ? 1 : 0), out })).toBe(1);
+    expect(DA.main({ input, cwd: root, run: (a: string[]) => (a[0] === 'allow' ? 1 : 0), out })).toBe(1);
   });
 
   it('sqlite-test-clone copies the database and its -wal into the worktree once, never outside it', async () => {
@@ -443,8 +516,27 @@ describe('direnv-allow, sqlite-test-clone, commitlint and bundle-size samples', 
     const note = CL.answerFor(subjects, { block: false });
     expect(Object.keys(note)).toEqual(['note']);
     expect(note.note).toContain('"Update stuff"');
-    expect(Object.keys(CL.answerFor(subjects, { block: true }))).toEqual(['block']);
+    const block = CL.answerFor(subjects, { block: true });
+    expect(Object.keys(block)).toEqual(['block']);
+    expect(block.block).toMatch(/^commitlint: 2 subject/);
+    expect(block.block).not.toContain('Update stuff');
     expect(CL.answerFor(['docs: x'], { block: true })).toEqual({ note: expect.stringMatching(/follow Conventional Commits/) });
+  });
+
+  it('commitlint run: payload to git log base..branch; a "-" ref or a git error is a note, never a block', async () => {
+    const CL = await import(`${EX}/commitlint.mjs`);
+    const calls: [string[], string][] = [];
+    const git = (args: string[], cwd: string) => (calls.push([args, cwd]), 'Update stuff\nfeat: ok\n');
+    const payload = (branch: string, base = 'main') => JSON.stringify({ projectRoot: '/p', baseBranch: base, task: { branch } });
+    expect(Object.keys(CL.run({ input: payload('queue/A-1'), block: true, git }))).toEqual(['block']);
+    expect(calls).toEqual([[['log', '--no-color', '--format=%s', 'main..queue/A-1'], '/p']]);
+    expect(CL.run({ input: payload('--all'), block: true, git })).toEqual({ note: expect.stringMatching(/no usable branch/) });
+    expect(CL.run({ input: payload('b', '-x'), block: true, git })).toHaveProperty('note');
+    expect(calls).toHaveLength(1);
+    const boom = () => {
+      throw new Error('bad');
+    };
+    expect(CL.run({ input: payload('b'), block: true, git: boom })).toEqual({ note: 'commitlint: could not read the log' });
   });
 
   it('bundle-size reads its limits from env and notes a bundle over the limit or grown past the growth limit', async () => {
@@ -458,5 +550,27 @@ describe('direnv-allow, sqlite-test-clone, commitlint and bundle-size samples', 
     const over = BS.answerFor(s, { before: null, after: 101 * 1024 }, { block: true });
     expect(over.block).toMatch(/over the limit of 100 KB/);
     expect(BS.answerFor(s, { before: null, after: null }, { block: true })).toEqual({ note: expect.stringMatching(/nothing checked/) });
+  });
+
+  it('bundle-size run: committed sizes from git cat-file on branch and base, the file on disk as fallback, "-" refs refused', async () => {
+    const BS = await import(`${EX}/bundle-size.mjs`);
+    const { root } = project();
+    const env = { BUNDLE_PATH: 'dist/app.js', BUNDLE_MAX_KB: '100', BUNDLE_MAX_GROWTH_PCT: '10' };
+    const calls: string[][] = [];
+    const sizes: Record<string, string> = { 'queue/A-1:dist/app.js': '61440\n', 'main:dist/app.js': '51200\n' };
+    const git = (args: string[]) => {
+      calls.push(args);
+      if (!(args[2] in sizes)) throw new Error('missing');
+      return sizes[args[2]];
+    };
+    const payload = (branch: string, base = 'main') => JSON.stringify({ projectRoot: root, baseBranch: base, task: { branch } });
+    expect(BS.run({ input: payload('queue/A-1'), block: true, env, git }).block).toMatch(/grew 20.0%/);
+    expect(calls).toEqual([['cat-file', '-s', 'queue/A-1:dist/app.js'], ['cat-file', '-s', 'main:dist/app.js']]);
+    fs.mkdirSync(path.join(root, 'dist'));
+    fs.writeFileSync(path.join(root, 'dist', 'app.js'), 'x'.repeat(1024));
+    expect(BS.run({ input: payload('other'), block: true, env, git }).note).toMatch(/within the limits/);
+    calls.length = 0;
+    expect(BS.run({ input: payload('-b'), block: true, env, git })).toEqual({ note: expect.stringMatching(/no usable branch/) });
+    expect(calls).toEqual([]);
   });
 });
