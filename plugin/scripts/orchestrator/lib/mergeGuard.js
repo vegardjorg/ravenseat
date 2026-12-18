@@ -474,7 +474,8 @@ function autoOwnsNewTest(p, ownedFiles, newTestFiles = NEW_TEST_FILES) {
  * @returns {{ violations: { path: string, reason: string }[], drift: string[], unlisted: string[], warned: string[],
  *   guardWarned: { path: string, reason: string }[], eased: string[], autoOwned: string[], stop: boolean, overridden: boolean }}
  *   eased: the guardWarned paths that warn only because of SEC-EASE-2 (stopAll true would stop them; not warnOnly, not
- *   mode "warn"). The batch plan (lib/batchMerge.js guardStopText) sends such a task solo (SAFETY-ALWAYS-ON-1).
+ *   mode "warn"), plus (cicd-RV95) a dependency file under dependencyFiles "warn" and a path only a config-widened
+ *   warnOnly pattern softens (the default WARN_ONLY test folders stay out). The batch plan (lib/batchMerge.js guardStopText) sends such a task solo (SAFETY-ALWAYS-ON-1).
  */
 function assessGuard({
   changes,
@@ -514,8 +515,11 @@ function assessGuard({
       seen.add(p);
       if (require('./worktreeSetup.js').isCopiedFile(p)) { violations.push({ path: p, reason: 'a worktree.copyFiles file (a local secret copy); it is never committed' }); return; }
       if (isOwned(p)) return;
-      if (dependencyFiles === 'warn' && isProtected(p, protectedPaths) && isDependencyFile(p)) warned.push(p);
-      else if (isProtected(p, protectedPaths) || inStopFloor(p)) {
+      if (dependencyFiles === 'warn' && isProtected(p, protectedPaths) && isDependencyFile(p)) {
+        warned.push(p);
+        // cicd-RV95 (BM-RV12-RED-1 security L1): a dependency file the config eases to a warning goes solo as well.
+        if (mode !== 'warn') eased.push(p);
+      } else if (isProtected(p, protectedPaths) || inStopFloor(p)) {
         let reason = "protected path, not in the task's owned_files/shared_patch";
         if (move && e.status === 'R')
           reason += i === 1 ? ` (renamed from ${e.paths[0]})` : ` (renamed to ${e.paths[1]})`;
@@ -534,6 +538,10 @@ function assessGuard({
         if (soft && !stopAll && mode !== 'warn' && !inList(p, warnOnly || [])) {
           reason += ', outside the merge stop floor: a warning (mergeGuard.stopAll true makes it a stop)';
           // BM-RV12-RED-1: a warning only SEC-EASE-2 made (stopAll would stop it). The batch plan sends such a task solo.
+          eased.push(p);
+        } else if (soft && mode !== 'warn' && inList(p, warnOnly || []) && !inList(p, WARN_ONLY)) {
+          // cicd-RV95 (BM-RV12-RED-1 security L1): a path only a config-widened mergeGuard.warnOnly pattern softens (not
+          // the default test folders) is eased too, so a broad pattern cannot carry protected paths into a batch.
           eased.push(p);
         }
         (soft ? guardWarned : violations).push({ path: p, reason });

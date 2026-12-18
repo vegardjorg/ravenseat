@@ -155,6 +155,22 @@ export function receiveLockHeld(folder, { now = Date.now(), staleMs = require('.
   }
 }
 
+/**
+ * The detached child's arguments after node (cicd-RV95 L3): this script, --auto-receive <id> and, when known,
+ * --scratchpad <root>. Pure; autoReceiveIdOf reads them back.
+ */
+export function autoReceiveArgs({ id, scratchpad = null, script = fileURLToPath(import.meta.url) } = {}) {
+  return [script, '--auto-receive', String(id), ...(scratchpad ? ['--scratchpad', scratchpad] : [])];
+}
+
+/** The task id the child runs for (the word after --auto-receive), or null when the argument is absent. Pure. */
+export function autoReceiveIdOf(argv = process.argv) {
+  const i = argv.indexOf('--auto-receive');
+  if (i < 0) return null;
+  const id = argv[i + 1];
+  return typeof id === 'string' && id && !id.startsWith('--') ? id : '';
+}
+
 /** The real facts and the detached start; a test passes its own. */
 function stopReceiveDeps() {
   return {
@@ -170,7 +186,7 @@ function stopReceiveDeps() {
       fs.mkdirSync(runs, { recursive: true });
       const log = fs.openSync(path.join(runs, `stop-receive-${id}-${Date.now()}.log`), 'a');
       try {
-        const args = [fileURLToPath(import.meta.url), '--auto-receive', id, ...(scratchpad ? ['--scratchpad', scratchpad] : [])];
+        const args = autoReceiveArgs({ id, scratchpad });
         const HW = require('./lib/hideWindows.cjs');
         spawn(process.execPath, args, HW.hiddenStart({ cwd, detached: true, stdio: ['ignore', log, log], env: process.env, windowsHide: true })).unref();
       } finally {
@@ -235,9 +251,10 @@ async function autoReceiveChild(id) {
 }
 
 async function main() {
-  const ar = process.argv.indexOf('--auto-receive');
-  if (ar >= 0) {
-    await autoReceiveChild(String(process.argv[ar + 1] ?? ''));
+  const childId = autoReceiveIdOf(process.argv);
+  if (childId !== null) {
+    // An --auto-receive with no id receives nothing (an empty id matches no task).
+    if (childId) await autoReceiveChild(childId);
     return;
   }
   // Manual analysis of a transcript (for checking): node hook-time.mjs --analyser <file>. It prints analyzeTranscript's

@@ -5,7 +5,7 @@ import { describe, it, expect, afterEach } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { autoReceiveFromStop, receiveLockHeld, stopReceiveDecision, RECEIVE_SOURCE } from '../../../../plugin/scripts/orchestrator/hook-time.mjs';
+import { autoReceiveArgs, autoReceiveFromStop, autoReceiveIdOf, receiveLockHeld, stopReceiveDecision, RECEIVE_SOURCE } from '../../../../plugin/scripts/orchestrator/hook-time.mjs';
 
 const DONE = 'RESULT status=DONE branch=queue/T1 head=abc1234 commits=1 migr=- gates=TARGETED probe=- ownerQuestions=0 edge=-';
 
@@ -111,6 +111,27 @@ describe('stopReceiveDecision', () => {
     expect(stopReceiveDecision(base)).toEqual({ start: true, reason: null });
     expect(stopReceiveDecision({ ...base, mode: 'unknown' }).start).toBe(false);
     expect(stopReceiveDecision({ ...base, lockHeld: true }).start).toBe(false);
+  });
+});
+
+describe('the detached child arguments (cicd-RV95 L3)', () => {
+  it('the start arguments read back to the same task id, with and without a scratchpad', () => {
+    const a = autoReceiveArgs({ id: 'T1', scratchpad: '/s', script: '/p/hook-time.mjs' });
+    expect(a).toEqual(['/p/hook-time.mjs', '--auto-receive', 'T1', '--scratchpad', '/s']);
+    expect(autoReceiveIdOf(['node', ...a])).toBe('T1');
+    const b = autoReceiveArgs({ id: 'T2', script: '/p/hook-time.mjs' });
+    expect(b).toEqual(['/p/hook-time.mjs', '--auto-receive', 'T2']);
+    expect(autoReceiveIdOf(['node', ...b])).toBe('T2');
+  });
+
+  it('the default script is hook-time.mjs itself, so the child runs this entry', () => {
+    expect(path.basename(autoReceiveArgs({ id: 'T1' })[0])).toBe('hook-time.mjs');
+  });
+
+  it('no --auto-receive is the hook run (null); a missing or flag-like id gives an empty id', () => {
+    expect(autoReceiveIdOf(['node', 'hook-time.mjs'])).toBeNull();
+    expect(autoReceiveIdOf(['node', 'hook-time.mjs', '--auto-receive'])).toBe('');
+    expect(autoReceiveIdOf(['node', 'hook-time.mjs', '--auto-receive', '--scratchpad', '/s'])).toBe('');
   });
 });
 

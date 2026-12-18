@@ -349,7 +349,12 @@ function batchFacts(o, tasks, { register, shared = batchShared() }) {
   if (nameStatus.code !== 0) f.guardStop = 'its diff could not be read';
   else if (shared.helperError) f.guardStop = shared.helperError;
   // BM-RV12-RED-1: a protected path SEC-EASE-2 eased to a warning also sends the task solo (BM.guardStopText).
-  else if (BM.guardStopText(guard)) f.guardStop = BM.guardStopText(guard);
+  else if (BM.guardStopText(guard)) {
+    // cicd-RV95 (security L2): an eased path is no stop in merge-track.mjs (it warns and merges), so the text says so and
+    // f.guardEased lets the batch reason tell the two apart.
+    f.guardEased = !guard.stop;
+    f.guardStop = guard.stop ? BM.guardStopText(guard) : `${BM.guardStopText(guard)} (a protected path eased to a warning; the solo merge warns and merges it)`;
+  }
   else {
     // AUD-B6-3 (audit bolk 6, 2.2): the solo merge's ratchet check (merge-track.mjs checkBaselinesAtMerge) in its
     // non-exiting form. A granted baseline is owned, so the guard above passes it; a raise sends the task solo, where the
