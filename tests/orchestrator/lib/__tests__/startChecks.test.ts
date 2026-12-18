@@ -597,13 +597,29 @@ describe('TASKQ-ADD-1: strict add for orchestrator-written tasks', () => {
     }
   });
   it('TASKQ-HINTS-1: a mechanical add (base gate, ci watch, review-item) or a track proposal gets no strict refusal and no new lines', () => {
-    const bad = clean({ acceptance: [], owned_files: ['lib/a.js', 'lib/fresh.js'], title: 'Guard x', class: 'K' });
+    // Six content points and one side of a mirror pair: the split WARNING and the MIRROR HINT fire for a non-mechanical add.
+    const mission = Array.from({ length: 6 }, (_, i) => `${i + 1}. Point ${i + 1}.`).join('\n');
+    const bad = clean({
+      acceptance: [],
+      mission,
+      owned_files: ['lib/a.js', 'lib/fresh.js', 'plugin/scripts/orchestrator/cli/tasks.mjs'],
+      title: 'Guard x',
+      class: 'K',
+    });
     expect(strictOf(bad).length).toBeGreaterThanOrEqual(2);
-    for (const by of ['base gate', 'ci watch', 'ravenseat review-item', 'gate agent', 'checks agent']) {
-      const t = { ...bad, added_by: by, owned_files: [...bad.owned_files, 'plugin/scripts/orchestrator/cli/tasks.mjs'] };
+    const control = SC.addCheckLines({ ...bad, added_by: 'owner' }, { baseFiles: base, ravenseat: 'rs' }).lines;
+    expect(control.filter((l: string) => /^MIRROR HINT|a K task with/.test(l))).toHaveLength(2);
+    // Every MECHANICAL_BY name, read from the regex itself, so a new machine writer is covered too.
+    const OH = require('../../../../plugin/scripts/orchestrator/lib/ownershipHints.js');
+    const names = String(OH.MECHANICAL_BY.source).replace(/^\^\(\?:/, '').replace(/\)\$$/, '').split('|');
+    expect(names).toContain('base gate');
+    expect(names.length).toBeGreaterThanOrEqual(7);
+    for (const by of names) {
+      const t = { ...bad, added_by: by };
+      expect(OH.mechanicalAdd(t)).toBe(true);
       expect(SC.strictAdd(t)).toBe(false);
       const r = SC.addCheckLines(t, { baseFiles: base, ravenseat: 'rs' });
-      expect(r.errors.filter((e: string) => e.startsWith('strict add'))).toEqual([]);
+      expect(r.errors).toEqual([]);
       expect(r.lines.filter((l: string) => /^MIRROR HINT|a guard task \(|a K task with/.test(l))).toEqual([]);
     }
     expect(SC.strictAddErrors(bad, { baseFiles: base, proposal: true })).toEqual([]);

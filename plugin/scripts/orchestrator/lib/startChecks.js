@@ -1086,12 +1086,12 @@ const MUST_NOT = /\bnever\b|\bmust not\b|\bfails?[\s-]+closed\b|\bfail-closed\b/
 const CHECK_FORMS = '(test), (test: <file>), (cmd: <command>) or (review: <what is read>)';
 
 /**
- * Is the add strict for this task (orchestrator-written, full mode)? Pure. TASKQ-HINTS-1: never for a mechanical add
- * (lib/ownershipHints.js mechanicalAdd: base gate, ci watch, review-item ...) or a track's proposal.
+ * Is the add strict for this task (orchestrator-written, full mode)? Pure. Never for a track's proposal. A mechanical
+ * add (lib/ownershipHints.js MECHANICAL_BY: base gate, ci watch, review-item ...) is not strict because none of those
+ * names holds the word "orchestrator" (startChecks.test.ts locks that for every MECHANICAL_BY name).
  */
 function strictAdd(task, { lite = false, proposal = false } = {}) {
   if (lite || proposal) return false;
-  if (require('./ownershipHints.js').mechanicalAdd(task)) return false;
   return STRICT_BY.test(String(task?.added_by ?? ''));
 }
 

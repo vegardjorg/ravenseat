@@ -271,6 +271,8 @@ function testImporterHints(tasks, { root, ravenseat = 'ravenseat' } = {}) {
         encoding: 'utf8',
         maxBuffer: 64 * 1024 * 1024,
         windowsHide: true,
+        // A slow or stuck grep costs the hint, never the add: a timeout leaves status null, so no files.
+        timeout: 10_000,
       });
       const out = r.status === 0 && typeof r.stdout === 'string' ? r.stdout.split(/\r?\n/).filter(Boolean) : [];
       cache.set(word, out);

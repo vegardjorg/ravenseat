@@ -424,4 +424,52 @@ describe('TASKQ-HINTS-1: add and edit print the mirror hint and the guard warnin
     expect(r.out).toContain('MIRROR HINT R1: ');
     expect(r.out).toMatch(/WARNING: R1: strict add .*no acceptance.*\(an edit is not refused on it\)/);
   }, 60_000);
+
+  // The rule text is the same in startChecks guardWordLine and missionText mustNeverWarning, so a D+ task from the
+  // orchestrator meets both: cli/tasks.mjs and cli/taskEdit.mjs print one of the two, not both.
+  it('a D+ guard task from the orchestrator gets exactly one guard WARNING, through add and through edit', () => {
+    const p = project();
+    const file = path.join(p.folder, 'add-d1.json');
+    const d1 = {
+      ...p.task('D1', 'Tighten the check.'),
+      class: 'D+',
+      added_by: 'orchestrator-1812',
+      owned_files: ['lib/check.js'],
+      acceptance: ['A bad line is refused (test)'],
+    };
+    fs.writeFileSync(file, JSON.stringify([d1]));
+    const add = inFolder(p)('add', '--file', file);
+    expect(add.code, add.err).toBe(0);
+    expect(p.tasks().map((t) => t.id)).toEqual(['D1']);
+    const guardLines = (out: string) => out.split(/\r?\n/).filter((l) => l.startsWith('WARNING: D1: a guard task (class D+)'));
+    expect(guardLines(add.out)).toHaveLength(1);
+    const edit = inFolder(p)('edit', 'D1', '--json', JSON.stringify({ mission: 'Tighten the check, second take.' }));
+    expect(edit.code, edit.err).toBe(0);
+    expect(p.get('D1').mission).toBe('Tighten the check, second take.');
+    expect(guardLines(edit.out)).toHaveLength(1);
+  }, 60_000);
+
+  // lib/ownershipHints.js testImporterHints with its real readers: fs and `git grep -l -w -F` in a temporary git repo.
+  it('add names the tracked test file that imports an owned source file, and leaves out <stem>.test and an unrelated test', () => {
+    const p = project();
+    const repo = path.join(p.folder, 'repo');
+    const write = (rel: string, text: string) => {
+      fs.mkdirSync(path.dirname(path.join(repo, rel)), { recursive: true });
+      fs.writeFileSync(path.join(repo, rel), text);
+    };
+    write('lib/widgetCore.js', 'module.exports = { size: () => 1 };\n');
+    write('tests/panel.test.ts', "import w from '../lib/widgetCore.js';\nit('x', () => w);\n");
+    write('tests/widgetCore.test.ts', "import w from '../lib/widgetCore.js';\nit('y', () => w);\n");
+    write('tests/other.test.ts', "// widgetCore is only named here\nimport o from '../lib/other.js';\n");
+    execFileSync('git', ['-C', repo, 'add', '-A'], { stdio: 'ignore' });
+    const file = path.join(p.folder, 'add-w1.json');
+    fs.writeFileSync(file, JSON.stringify([{ ...p.task('W1', 'Change the widget size.'), owned_files: ['lib/widgetCore.js'] }]));
+    const r = inFolder(p)('add', '--file', file);
+    expect(r.code, r.err).toBe(0);
+    const notes = r.out.split(/\r?\n/).filter((l) => l.startsWith('NOTE: W1: test files that import'));
+    expect(notes).toEqual([
+      'NOTE: W1: test files that import its owned source files directly and the task does not own: tests/panel.test.ts. ' +
+        'If the change breaks what they test: ravenseat edit W1 --add-files tests/panel.test.ts',
+    ]);
+  }, 60_000);
 });
