@@ -530,23 +530,37 @@ $('tabs').addEventListener('focusout', (e) => {
 });
 
 // The statistics are fetched when the view is open (the server caches; "unchanged" when nothing is new).
+// FIX-STATS-RACE-1 (H7): a call while a fetch runs (a window pick, a poll) is kept in statRefetch, not dropped; the
+// answer of a window that is no longer the chosen one is dropped, and the fetch runs again for the chosen window.
 let fetchingStat = false;
+let statRefetch = false;
 async function getStatistics() {
-  if (fetchingStat || !t.key) return;
+  if (!t.key) return;
+  if (fetchingStat) {
+    statRefetch = true;
+    return;
+  }
   fetchingStat = true;
+  statRefetch = false;
+  const reqDays = statDays();
+  const hadError = t.stat.error != null;
   try {
-    const q = `?days=${statDays()}` + (t.stat.version ? `&version=${encodeURIComponent(t.stat.version)}` : '');
+    const q = `?days=${reqDays}` + (t.stat.version ? `&version=${encodeURIComponent(t.stat.version)}` : '');
     const answer = await api(`/api/statistics${q}`);
+    // The window changed while this fetch ran: the answer is the old window's, never drawn (the finally fetches again).
+    if (reqDays !== statDays()) return;
     t.stat.error = null;
     if (!answer.unchanged) {
       t.stat.data = answer.data;
       t.stat.version = answer.version;
       if (t.view === 'statistics') draw();
-    }
+    } else if (hadError && t.view === 'statistics') draw(); // recovery: the red banner goes
   } catch (e) {
+    if (reqDays !== statDays()) return;
     t.stat.error = e.message;
     if (t.view === 'statistics') draw();
   } finally {
     fetchingStat = false;
+    if (statRefetch || reqDays !== statDays()) getStatistics();
   }
 }

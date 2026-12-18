@@ -1,0 +1,1 @@
+Fixed: Statistics: a 7d/14d/28d pick while the figures refresh now lands on the chosen window, the red error line goes once fetching works again, night dialog waits follow the window, a few check runs show as too few with their counts, and window and tab choices work with blocked browser storage.

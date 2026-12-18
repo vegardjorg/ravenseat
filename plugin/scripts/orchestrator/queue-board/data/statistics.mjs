@@ -762,9 +762,9 @@ export function statisticsData(ctx) {
   }
 
   /** Dialog minutes per night (lib/dialogNights.js), or null when it fails (the card is then left out). */
-  function boardDialogNights(queue, dialogs) {
+  function boardDialogNights(queue, dialogs, nights = S.WINDOW_DAYS) {
     try {
-      return DN.dialogNights(dialogs ?? [], { nightWindow: queue?.limits?.nightWindow });
+      return DN.dialogNights(dialogs ?? [], { nightWindow: queue?.limits?.nightWindow, nights });
     } catch (e) {
       console.error(`the dialog nights failed: ${e?.message ?? e}`);
       return null;
@@ -825,7 +825,7 @@ export function statisticsData(ctx) {
       ...windowedBlockersAndGuards(queue, log.guards, { windowDays: win }),
       stuckWeeks: require('../../lib/stuckSweep.js').weeklyCounts(log.stuck ?? []), // JAM-9c: { "2026-W49": { delivered: 2 } }
       // AUTO-3b: dialog minutes per night of limits.nightWindow (lib/dialogNights.js); an error leaves the card out.
-      dialogNights: boardDialogNights(queue, log.dialogs),
+      dialogNights: boardDialogNights(queue, log.dialogs, win), // M19: one bar per night of the chosen window
       timeLogError: log.error,
       forecast: boardForecast(queue),
       // The slim gate rows too: "Gates run twice" (CI-1) reads their wait_sec and sha. Only event "gate": the flakyGate

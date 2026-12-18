@@ -60,7 +60,7 @@ const S = new Function(
   'getStatistics',
   'window',
   'document',
-  `${source}\nreturn { topRow, focusLine, attentionStrip, attentionItems, statHead, statDays, setStatDays, refocusWindow, efficiencySectionOf, qualitySectionOf, statDuration, ATTENTION_ITEMS, sectionTargets, statSectionId, statSectionTab, openStatTab, statState };`,
+  `${source}\nreturn { topRow, focusLine, attentionStrip, attentionItems, statHead, statDays, setStatDays, refocusWindow, efficiencySectionOf, qualitySectionOf, statDuration, ATTENTION_ITEMS, sectionTargets, statSectionId, statSectionTab, openStatTab, statState, statTabList, refocusTab, concurrencyTooFew };`,
 )(
   el,
   (id: string) => el('button', { class: 'room-help', 'data-toggletip-id': id }),
@@ -337,6 +337,196 @@ describe('one duration form', () => {
     expect(S.statDuration(96)).toBe('1.6 h');
     expect(S.statDuration(3024)).toBe('2.1 d');
     expect(S.statDuration(null)).toBe('no data');
+  });
+});
+
+// FIX-STATS-RACE-1 (H7): getStatistics (board/top.js) runs alone with a stand-in api() whose answers the test releases
+// one by one, so a window pick and a poll can land while a fetch runs.
+const topSource = readFileSync(join(__dirname, '..', '..', '..', '..', 'plugin', 'scripts', 'orchestrator', 'queue-board', 'board', 'top.js'), 'utf8');
+const fetchBlock = /let fetchingStat = false;[\s\S]*?\r?\nasync function getStatistics\(\) \{[\s\S]*?\r?\n\}/.exec(topSource)?.[0] ?? '';
+const flush = () => new Promise((r) => setTimeout(r, 0));
+function fetcher(days = 14) {
+  const st = { key: 'k', view: 'statistics', stat: { data: null as any, version: null as string | null, error: null as string | null } };
+  let now = days;
+  let draws = 0;
+  const asked: string[] = [];
+  const answers: { resolve: (v: unknown) => void; reject: (e: unknown) => void }[] = [];
+  const api = (url: string) => {
+    asked.push(url);
+    return new Promise((resolve, reject) => answers.push({ resolve, reject }));
+  };
+  // eslint-disable-next-line no-new-func
+  const get = new Function('t', 'api', 'statDays', 'draw', `${fetchBlock}\nreturn getStatistics;`)(st, api, () => now, () => {
+    draws++;
+  }) as () => Promise<void>;
+  // As setStatDays: the window saved, the version dropped, a fetch asked for.
+  const pick = (n: number) => {
+    now = n;
+    st.stat.version = null;
+    get();
+  };
+  return { st, get, pick, asked, answers, draws: () => draws };
+}
+
+describe('H7: a window pick during a running fetch', () => {
+  it('the function is found in top.js', () => {
+    expect(fetchBlock).toContain('statRefetch');
+  });
+
+  it('a pick while a fetch runs is kept, the old window\'s answer is dropped, and the page ends on the chosen window', async () => {
+    const f = fetcher(14);
+    f.get();
+    f.pick(28);
+    // No second request while the first runs.
+    expect(f.asked).toEqual(['/api/statistics?days=14']);
+    f.answers[0].resolve({ data: { windowDays: 14 }, version: 'v14' });
+    await flush();
+    // The 14-day answer never reaches the page; the fetch runs again for 28.
+    expect(f.st.stat).toMatchObject({ data: null, version: null });
+    expect(f.draws()).toBe(0);
+    expect(f.asked).toEqual(['/api/statistics?days=14', '/api/statistics?days=28']);
+    f.answers[1].resolve({ data: { windowDays: 28 }, version: 'v28' });
+    await flush();
+    expect(f.st.stat).toMatchObject({ data: { windowDays: 28 }, version: 'v28', error: null });
+    expect(f.draws()).toBe(1);
+    expect(f.asked).toHaveLength(2);
+  });
+
+  it('never: an older answer overwrites a newer pick, also with two picks in a row (7 then 28 while 14 runs)', async () => {
+    const f = fetcher(14);
+    f.st.stat = { data: { windowDays: 14 }, version: 'v14', error: null };
+    f.get();
+    f.pick(7);
+    f.pick(28);
+    f.answers[0].resolve({ data: { windowDays: 14 }, version: 'v14b' });
+    await flush();
+    expect(f.st.stat.data).toEqual({ windowDays: 14 });
+    expect(f.st.stat.version).toBeNull();
+    expect(f.asked[1]).toBe('/api/statistics?days=28');
+    f.answers[1].resolve({ data: { windowDays: 28 }, version: 'v28' });
+    await flush();
+    expect(f.st.stat.data).toEqual({ windowDays: 28 });
+    expect(f.asked).toHaveLength(2);
+  });
+
+  it('an old window\'s failure is dropped too: no red banner for a window no longer shown', async () => {
+    const f = fetcher(14);
+    f.get();
+    f.pick(7);
+    f.answers[0].reject(new Error('HTTP 500'));
+    await flush();
+    expect(f.st.stat.error).toBeNull();
+    expect(f.asked[1]).toBe('/api/statistics?days=7');
+  });
+
+  it('a poll while a fetch runs is kept and runs after it', async () => {
+    const f = fetcher(14);
+    f.st.stat.version = 'v1';
+    f.get();
+    f.get();
+    expect(f.asked).toHaveLength(1);
+    f.answers[0].resolve({ unchanged: true });
+    await flush();
+    expect(f.asked).toHaveLength(2);
+    f.answers[1].resolve({ unchanged: true });
+    await flush();
+    expect(f.asked).toHaveLength(2);
+  });
+
+  it('recovery: an "unchanged" answer after a failure clears the error and redraws, so the red banner goes', async () => {
+    const f = fetcher(14);
+    f.st.stat = { data: { windowDays: 14 }, version: 'v1', error: 'HTTP 500' };
+    f.get();
+    f.answers[0].resolve({ unchanged: true });
+    await flush();
+    expect(f.st.stat.error).toBeNull();
+    expect(f.draws()).toBe(1);
+    // Unchanged without an earlier failure: no redraw.
+    f.get();
+    f.answers[1].resolve({ unchanged: true });
+    await flush();
+    expect(f.draws()).toBe(1);
+  });
+});
+
+describe('M20: check time by parallel tracks with only a few runs', () => {
+  it('buckets under five runs are named with their counts, not "No timed check runs"', () => {
+    expect(S.concurrencyTooFew([{ tracks: '1', n: 3 }, { tracks: '2', n: 0 }, { tracks: '3', n: 1 }])).toBe(
+      'Too few timed check runs for a typical time (it needs 5 per row): 1 track: 3 runs, 3 tracks: 1 run.',
+    );
+    expect(S.concurrencyTooFew([{ tracks: '1', n: 0 }])).toBe('No timed check runs in the window yet.');
+    expect(S.concurrencyTooFew(undefined)).toBe('No timed check runs in the window yet.');
+  });
+});
+
+describe('M21: a focused stat tab is pulled back after a redraw only when the redraw took the focus', () => {
+  const tabButton = (key: string) => all(S.statTabList('cost'), (x) => x.attr['data-tab'] === key && x.tag === 'button')[0];
+  const focused: string[] = [];
+  const root = { querySelector: (sel: string) => ({ focus: () => focused.push(sel) }) };
+
+  it('a click on a spot that takes no focus (blur without relatedTarget, the tab still on the page) lets go', async () => {
+    focused.length = 0;
+    const tab = { isConnected: true };
+    tabButton('flow').attr.onfocus();
+    tabButton('flow').attr.onblur({ relatedTarget: null, currentTarget: tab });
+    doc.activeElement = body;
+    await Promise.resolve();
+    S.refocusTab(root);
+    expect(focused).toEqual([]);
+  });
+
+  it('a blur from the redraw removing the tab keeps it: the new tab gets the focus', async () => {
+    focused.length = 0;
+    tabButton('quality').attr.onfocus();
+    tabButton('quality').attr.onblur({ relatedTarget: null, currentTarget: { isConnected: false } });
+    doc.activeElement = body;
+    await Promise.resolve();
+    S.refocusTab(root);
+    expect(focused).toEqual(['.stat-tabs [data-tab="quality"]']);
+  });
+
+  it('the browser window losing focus (the tab stays the active element) keeps it', async () => {
+    focused.length = 0;
+    const tab = { isConnected: true };
+    tabButton('machine').attr.onfocus();
+    doc.activeElement = tab;
+    tabButton('machine').attr.onblur({ relatedTarget: null, currentTarget: tab });
+    await Promise.resolve();
+    doc.activeElement = body;
+    S.refocusTab(root);
+    expect(focused).toEqual(['.stat-tabs [data-tab="machine"]']);
+  });
+});
+
+describe('M22: the window and tab choice work when the browser blocks storage', () => {
+  // The board's store wrapper with blocked storage: reads give null, writes are lost.
+  const blockedDoc = { ...doc, querySelectorAll: () => [], querySelector: () => null };
+  const fetches: string[] = [];
+  // eslint-disable-next-line no-new-func
+  const B = new Function('el', 'toggletip', 'store', 't', 'openDecisions', 'getStatistics', 'window', 'document', `${source}\nreturn { statDays, setStatDays, statTabNow, chooseStatTab };`)(
+    el,
+    () => null,
+    { getItem: () => null, setItem: () => {} },
+    { stat: { data: null, version: 'v1', error: null } },
+    () => {},
+    () => fetches.push('fetch'),
+    { addEventListener: () => {} },
+    blockedDoc,
+  ) as Record<string, any>;
+
+  it('a window pick holds while the page is open, and fetches', () => {
+    expect(B.statDays()).toBe(14);
+    B.setStatDays(28);
+    expect(B.statDays()).toBe(28);
+    expect(fetches).toEqual(['fetch']);
+    B.setStatDays(7);
+    expect(B.statDays()).toBe(7);
+  });
+
+  it('a tab choice holds through a redraw', () => {
+    expect(B.statTabNow()).toBe('cost');
+    B.chooseStatTab('machine');
+    expect(B.statTabNow()).toBe('machine');
   });
 });
 /* eslint-enable @typescript-eslint/no-explicit-any */

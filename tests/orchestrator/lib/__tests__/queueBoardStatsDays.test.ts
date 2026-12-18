@@ -196,4 +196,13 @@ describe('the statistics builder keeps one cached result per window', () => {
     expect(st.statistics(7).data.blockers).toEqual([]);
     expect(st.statistics(28).data.blockers.map((r: { code: string; count: number }) => `${r.code}=${r.count}`)).toEqual(['owner=1']);
   });
+
+  // FIX-STATS-RACE-1 (M19): the night dialog waits had a fixed 14 nights, so a 28-day window gave a green line for
+  // half its nights. Each window now has one night per day.
+  it('Dialog waits at night follow the window: 7, 14 or 28 nights', async () => {
+    const st = await build();
+    expect(st.statistics(7).data.dialogNights.perNight).toHaveLength(7);
+    expect(st.statistics(14).data.dialogNights.perNight).toHaveLength(14);
+    expect(st.statistics(28).data.dialogNights.perNight).toHaveLength(28);
+  });
 });
