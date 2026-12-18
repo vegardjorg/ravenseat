@@ -139,6 +139,44 @@ describe('a copied file never reaches a commit, the review package or a report',
     expect(WS.withoutCopiedFiles(['feature.txt', '.env.local'], list)).toEqual(['feature.txt']);
   });
 
+  it('the review package builder (writeReviewIndex) gets a diff without the copied file, even one force-added', () => {
+    const RI = require(path.resolve(__dirname, '../../../../plugin/scripts/orchestrator/lib/reviewIndex.js'));
+    const list = ['.env.local', 'config/local.json'];
+    const diff = [
+      'diff --git a/feature.txt b/feature.txt',
+      'new file mode 100644',
+      'index 0000000..1111111',
+      '--- /dev/null',
+      '+++ b/feature.txt',
+      '@@ -0,0 +1 @@',
+      '+work',
+      'diff --git a/.env.local b/.env.local',
+      'new file mode 100644',
+      'index 0000000..2222222',
+      '--- /dev/null',
+      '+++ b/.env.local',
+      '@@ -0,0 +1 @@',
+      `+${SECRET}`,
+      'diff --git a/old.txt b/config/local.json',
+      'similarity index 90%',
+      'rename from old.txt',
+      'rename to config/local.json',
+      '',
+    ].join('\n');
+    const stripped = WS.stripCopiedFromDiff(diff, list);
+    expect(stripped).not.toContain('fake-pass');
+    expect(stripped).not.toContain('config/local.json');
+    expect(stripped).toContain('+work');
+    expect(WS.stripCopiedFromDiff(diff, [])).toBe(diff);
+    // The real package writer, on an in-memory fs: no patch and no index row for the copied files.
+    const written = new Map<string, string>();
+    const memFs = { mkdirSync: () => undefined, writeFileSync: (f: string, t: string) => void written.set(f, t) };
+    const { entries } = RI.writeReviewIndex({ folder: path.join(tmp, 'pkg'), diff: stripped, fs: memFs });
+    expect(entries.map((e: { file: string }) => e.file)).toEqual(['feature.txt']);
+    expect([...written.values()].join('\n')).not.toContain('fake-pass');
+    expect([...written.values()].join('\n')).not.toContain('.env.local');
+  });
+
   it('the configured list is read from the config, cleaned, and empty when unset', () => {
     expect(WS.configuredList({ worktree: { copyFiles: ['.env.local', '../x', 'a\\b.env'] } })).toEqual(['.env.local', 'a/b.env']);
     expect(WS.configuredList({})).toEqual([]);

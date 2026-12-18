@@ -233,7 +233,35 @@ function withoutCopiedFiles(paths, list = configuredList()) {
   return (paths || []).filter((p) => !isCopiedFile(p, list));
 }
 
+/** The a-side and b-side paths of a `diff --git` header line, unquoted; [] when it cannot be read. */
+function headerFiles(line) {
+  const q = /^diff --git "?a\/(.*?)"? "?b\/(.*?)"?$/.exec(line);
+  if (!q) return [];
+  const unq = (s) => s.replace(/\\([\\"])/g, '$1');
+  return [unq(q[1]), unq(q[2])];
+}
+
+/**
+ * The diff text without the sections of copied files: for the review package (diff.patch, diffs/, diff-full.patch).
+ * The whole diff stays as it is for the secret scan and the merge guard, which must see such a file.
+ * @param {string} diff  `git diff` output
+ * @param {string[]} [list]
+ */
+function stripCopiedFromDiff(diff, list = configuredList()) {
+  const text = String(diff ?? '');
+  if (!list.length || !text) return text;
+  const parts = text.split(/(?=^diff --git )/m);
+  return parts
+    .filter((part) => {
+      if (!part.startsWith('diff --git ')) return true;
+      // A section whose header cannot be read is kept (the reviewers see it); a copied path on either side drops it.
+      return !headerFiles(part.split(/\r?\n/, 1)[0]).some((f) => isCopiedFile(f, list));
+    })
+    .join('');
+}
+
 module.exports = {
+  stripCopiedFromDiff,
   MAX_BYTES,
   DEFAULTS,
   PENDING_ROWS,
