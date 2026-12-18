@@ -74,6 +74,11 @@
 // CLEAR-WINDOW-2: the hooks.json filter is `git *`, so `git -C <path> push` and other option forms reach the push parser
 // (clearWindow.isBasePush); the offer is a systemMessage the owner sees; a clear of the bound orchestrator re-binds
 // orchestrator.json to the fresh session; the clear gets its own text and the git state taken now.
+// CLEAR-WINDOW-3 (lib/clearHolder.js): only the session that holds the role continues after /clear. The same file runs on
+// SessionEnd (reason `clear` only) and records the OLD session id; SessionStart(clear) continues only when that record
+// names the cursor's session. A /clear in a second main session inside the window gets one hint line (systemMessage
+// and context) and changes nothing. The push match is done here (`\bpush\b`, then isBasePush), so an env-prefixed or
+// path-qualified git works once the hooks.json filter lets the shell call through.
 //
 // Fails OPEN: any internal error gives no output and exit 0.
 // =============================================================
@@ -87,7 +92,11 @@ const require = createRequire(import.meta.url);
 // CLEAR-WINDOW-1: stdin first, so a shell call without "push" (PostToolUse runs after every Bash and PowerShell call
 // whose hook `if` filter lets it through) returns before any config or client module loads. Unreadable input: {}.
 const RAW = await readIn().catch(() => ({}));
+// CLEAR-WINDOW-3: the push match lives here, not only in the hooks.json `if` filter, so `GIT_DIR=x git push` and
+// `/usr/bin/git push` reach the push parser (clearWindow.isBasePush) once the filter lets every shell call through.
 if (RAW?.hook_event_name === 'PostToolUse' && !/\bpush\b/.test(String(RAW?.tool_input?.command ?? ''))) process.exit(0);
+// CLEAR-WINDOW-3: SessionEnd matters only for a /clear (the record of which session cleared); every other end returns.
+if (RAW?.hook_event_name === 'SessionEnd' && RAW?.reason !== 'clear') process.exit(0);
 // Not a queue project (no queue.config.json): do nothing. A plugin's hooks run in every project the user opens.
 if (!require('./lib/projectRoot.js').queueActive()) process.exit(0);
 const { config, dataFolder, timeLog } = require('./lib/queueConfig.js');
@@ -215,6 +224,8 @@ async function main() {
   const sessionId = input.session ?? null;
   // CLEAR-WINDOW-1: after a shell call, the clear window offer when it pushed the base branch. Nothing else runs here.
   if (input.event === 'PostToolUse') return afterPush(input);
+  // CLEAR-WINDOW-3: SessionEnd(clear) names the OLD session id (the one that typed /clear); SessionStart(clear) checks it.
+  if (input.event === 'SessionEnd') return afterClearEnd(input);
   KV = require('./lib/contextGuard.js');
   if (input.event === 'PreCompact') {
     // The fixed focus for the summary, for every session (always on: compact.focus is retired since SETTINGS-CUT-A2).
@@ -257,6 +268,21 @@ async function main() {
       transcript: input.transcript ?? null,
     });
     if (!resume) return;
+    // CLEAR-WINDOW-3: only the session that holds the role continues. The new session id is always new after a clear,
+    // so the check uses the SessionEnd(clear) record of the old one (lib/clearHolder.js). Another session gets one hint
+    // line and changes nothing: no window marked used, no orchestrator.json write.
+    const CH = require('./lib/clearHolder.js');
+    const holder = CH.clearHolder({ cursor, ended: CH.readClearEnd(QUEUE_FOLDER), now: Date.now(), cwd: input.cwd ?? null });
+    if (!holder.allow) {
+      const hint = CH.holderHint({ holder: holder.holder, cli: require('./lib/projectRoot.js').cliCommand() });
+      process.stdout.write(JSON.stringify({ ...HK.context('SessionStart', hint), ...HK.message(hint) }));
+      return;
+    }
+    try {
+      CH.consumeClearEnd(QUEUE_FOLDER);
+    } catch {
+      return; // error-ignored: a record that cannot be removed could let a later clear continue, so this one does not
+    }
     try {
       CW.markUsed(QUEUE_FOLDER);
     } catch {
@@ -416,6 +442,20 @@ function afterPush(input) {
     if (answer) process.stdout.write(JSON.stringify(answer));
   } catch {
     // error-ignored: an offer only, the hook fails open
+  }
+}
+
+/**
+ * CLEAR-WINDOW-3 (lib/clearHolder.js), SessionEnd with reason `clear`: record which session typed /clear (the old id),
+ * so the SessionStart(clear) right after can tell the holder's own clear from a clear in a second main session. A
+ * subagent or a track never records. Fails open (no record: the clear then gets the hint, never the role).
+ */
+function afterClearEnd(input) {
+  try {
+    if (input.reason !== 'clear' || input.agent?.id || process.env.RAVENSEAT_TASK_ID) return;
+    require('./lib/clearHolder.js').recordClearEnd(QUEUE_FOLDER, { session: input.session ?? null, cwd: input.cwd ?? null });
+  } catch {
+    // error-ignored: without the record the next clear is treated as another session's (the safe side)
   }
 }
 

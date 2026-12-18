@@ -107,6 +107,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - A deleted, cut or changed record of used owner lines or used "push" words no longer lets an old one pass again; owner lines said after the loss keep working at once.
 - Push mode per-merge sends only commits the queue merged (any other commit holds the push with one line: push by hand), and checks the git hooks and config before it fetches or pushes.
 - Owner lines and "push" words used before the spent log existed stay used when their old marker file is deleted later.
+- After a push, only the session that holds the orchestrator role resumes the queue on /clear; a /clear in a second session shows who holds the role and how to take it over, and changes nothing.
 
 ## 0.32.0 (2026-12-17)
 

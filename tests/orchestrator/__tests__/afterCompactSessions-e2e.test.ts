@@ -151,6 +151,12 @@ describe('the clear window after a push (CLEAR-WINDOW-1)', () => {
     fs.rmSync(STATE, { force: true });
     expect(shell('s1', transcript(true), `git -C "${dir}" push origin main`, 'To example:o/r.git\n   1a2b3c4..5d6e7f8  main -> main\n')).toBe('');
     expect(JSON.parse(fs.readFileSync(STATE, 'utf8'))).toMatchObject({ session: 's1', offeredAt: null, usedAt: null });
+    // CLEAR-WINDOW-3 (L2): an env-prefixed and a path-qualified git push record the window too (the match is in the hook).
+    for (const command of ['GIT_DIR=.git git push origin main', '/usr/bin/git push origin main']) {
+      fs.rmSync(STATE, { force: true });
+      expect(shell('s1', transcript(true), command, 'To example:o/r.git\n   1a2b3c4..5d6e7f8  main -> main\n')).toBe('');
+      expect(JSON.parse(fs.readFileSync(STATE, 'utf8'))).toMatchObject({ session: 's1', usedAt: null });
+    }
 
     const OFFER =
       'Clear window: the session log is 151 MB and the queue is empty; type /clear now if you want a fresh context. The queue resumes from handover.json.';
@@ -171,6 +177,24 @@ describe('the clear window after a push (CLEAR-WINDOW-1)', () => {
     expect(start('st', 'clear', transcript(false), {}, { RAVENSEAT_TASK_ID: 'T1' })).toBe('');
     expect(JSON.parse(fs.readFileSync(STATE, 'utf8')).usedAt).toBeNull();
 
+    // CLEAR-WINDOW-3: a /clear in a second main session (its SessionEnd names s9, not the holder s1) inside the window
+    // prints the hint and changes nothing: orchestrator.json and the window stay as they were.
+    const CURSOR = path.join(dir, 'orchestrator.json');
+    const cursorBefore = fs.readFileSync(CURSOR, 'utf8');
+    const end = (session: string, reason = 'clear') => hook({ hook_event_name: 'SessionEnd', session_id: session, reason, transcript_path: transcript(false) });
+    expect(end('s9')).toBe('');
+    const hintRaw = run('hook-after-compact.mjs', [], JSON.stringify({ cwd: dir, hook_event_name: 'SessionStart', session_id: 's9b', source: 'clear', transcript_path: transcript(false) }), dir);
+    expect(JSON.parse(hintRaw).systemMessage).toMatch(/orchestrator role is held by session s1, .*nothing was changed.*orchestrator pulse/);
+    expect(ctx(hintRaw)).not.toContain('RESUME NOW');
+    expect(fs.readFileSync(CURSOR, 'utf8')).toBe(cursorBefore);
+    expect(JSON.parse(fs.readFileSync(STATE, 'utf8')).usedAt).toBeNull();
+    // A logout (SessionEnd without reason clear) of the holder records nothing, so a clear after it still gets the hint.
+    end('s1', 'logout');
+    expect(start('s9c', 'clear', transcript(false))).toMatch(/held by session s1/);
+    expect(fs.readFileSync(CURSOR, 'utf8')).toBe(cursorBefore);
+
+    // The holder's own /clear: SessionEnd(clear) names s1, then the fresh session continues as before.
+    expect(end('s1')).toBe('');
     // The fresh session after /clear (a new id, an empty log) gets the clear-specific resume text, and the cursor
     // (orchestrator.json) names it at once (CLEAR-WINDOW-2).
     const cleared = start('s2', 'clear', transcript(false));
