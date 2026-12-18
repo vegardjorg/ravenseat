@@ -1191,6 +1191,28 @@ describe('review-item: a test commit for a reviewer-tests finding, and a before-
     });
   });
 
+  it('cicd-RV115: a same-stem file added only on the branch makes the stem ambiguous, so a test in another folder does not close it (KS-S61 tests#4:L1)', () => {
+    const p = project();
+    fs.mkdirSync(path.join(p.repo, 'cli'), { recursive: true });
+    fs.writeFileSync(path.join(p.repo, 'cli', 'testRun.mjs'), 'export const run = 1;\n');
+    p.g(['add', '--', 'cli/testRun.mjs']);
+    p.g(['commit', '-q', '-m', 'feat: testRun']);
+    withItems(p, [item('reviewer-tests#1:M1', { file: 'cli/testRun.mjs', text: 'testRun has no test' })]);
+    // The branch adds a second non-test testRun (only in its own tree, never in the main tree's index) and the test.
+    fs.mkdirSync(path.join(p.worktree, 'lib'), { recursive: true });
+    fs.writeFileSync(path.join(p.worktree, 'lib', 'testRun.js'), 'module.exports = 2;\n');
+    const dir = path.join(p.worktree, 'tests', 'orchestrator', 'lib', '__tests__');
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'testRun.test.ts'), "import { run } from '../../../../cli/testRun.mjs';\n");
+    p.g(['add', '--', 'lib/testRun.js', 'tests/orchestrator/lib/__tests__/testRun.test.ts'], p.worktree);
+    p.g(['commit', '-q', '-m', 'test: testRun'], p.worktree);
+    const sha = p.g(['rev-parse', 'queue/A']);
+    const r = p.run(['review-item', 'A', '--round', '1', '--commit', sha]);
+    // Red before: the main tree's index alone saw one testRun, so the unique-stem rule closed the item.
+    expect(r.all).not.toMatch(/reviewer-tests#1:M1 closed/);
+    expect(p.find().review_items?.find((x) => x.key === 'reviewer-tests#1:M1')?.status).toBe('open');
+  });
+
   it('--map moves a before-merge LOW to a task with --note, as kind task; without --note the map changes nothing (FR-147)', () => {
     const p = project();
     const file = path.join(p.folder, 'queue.json');

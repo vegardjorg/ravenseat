@@ -26,12 +26,12 @@ const FOLDER = path.resolve(path.sep, 'tmp', 'ravenseat-insp56', '.queue');
  * The DATA-GUARD-1 check for one data folder file name (storeRegister.test.ts trustProblems, one name): the register
  * knows it, its family has a trust mark, and a track-denied file is denied to a track by the write guard.
  */
-function problemsOf(name) {
+function problemsOf(name, guard = WG) {
   const f = FAM.classify(name, false) ?? FAM.classify(name, true);
   if (!f) return [`${name}: written in the data folder but not in the register`];
   if (!FAM.TRUST.includes(f.trust)) return [`${name}: its family ${f.name} has no trust mark`];
   if (f.trust !== 'track-denied') return [];
-  const denied = WG.PROTECTED.some((g) => g.re.test(name)) && WG.assessWrite({ agentType: 'track', filePath: path.join(FOLDER, name), folder: FOLDER }) != null;
+  const denied = guard.PROTECTED.some((g) => g.re.test(name)) && guard.assessWrite({ agentType: 'track', filePath: path.join(FOLDER, name), folder: FOLDER }) != null;
   return denied ? [] : [`${name} (${f.name}): track-denied but lib/writeGuard.js PROTECTED does not deny it`];
 }
 
@@ -49,6 +49,19 @@ test('green: the three names as they were fixed pass, each with a trust mark', (
     assert.ok(FAM.TRUST.includes((FAM.classify(name, false) ?? {}).trust), `${name}: no trust mark`);
   }
   assert.equal(FAM.classify('push-chat-word.json', false).trust, 'track-denied');
+});
+
+// cicd-RV115 (TEST-SPEED-CLEAN-1 reviewer-tests#2:L1): the deny branch goes red when the write guard does not deny a
+// track-denied name: a guard without its PROTECTED entry, or one whose assessWrite lets a track write it, is a problem.
+// The same names pass against the real WG.
+test('red: a track-denied name the write guard does not deny fails the check', () => {
+  const name = 'push-chat-word.json';
+  const line = [`${name} (${FAM.classify(name, false).name}): track-denied but lib/writeGuard.js PROTECTED does not deny it`];
+  const noEntry = { PROTECTED: WG.PROTECTED.filter((g) => !g.re.test(name)), assessWrite: WG.assessWrite };
+  assert.deepEqual(problemsOf(name, noEntry), line);
+  assert.deepEqual(problemsOf(name, { PROTECTED: WG.PROTECTED, assessWrite: () => null }), line);
+  assert.deepEqual(problemsOf(name), []);
+  assert.ok(WG.assessWrite({ agentType: 'track', filePath: path.join(FOLDER, name), folder: FOLDER }) != null, 'the real write guard lets a track write it');
 });
 
 // cicd-RV90 (KS-S49 reviewer-gap L2): the one-name check above is a reproduction, not the gate. The two tests below tie

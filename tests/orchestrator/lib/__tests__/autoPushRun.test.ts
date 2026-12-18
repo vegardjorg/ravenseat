@@ -89,6 +89,18 @@ function setup(push: Cfg = { mode: 'per-merge' }) {
   return { dir, repo, bare, folder, cfg, commit, ownCommit, remoteHead, head };
 }
 
+/**
+ * cicd-RV115 (TEST-SPEED-CLEAN-1 rest): a test whose trigger never reaches git (a stubbed spawn, no lock, no failure
+ * state) needs no repo copy or git set-url: a data folder and a repo path that is only handed to the spawn.
+ */
+function light() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ppm2-light-'));
+  temporary.push(dir);
+  const folder = path.join(dir, 'data');
+  fs.mkdirSync(folder);
+  return { repo: path.join(dir, 'repo'), folder, cfg: { baseBranch: 'develop', remote: 'origin', push: { mode: 'per-merge' } } as Cfg };
+}
+
 describe('PPM-2: the background push worker (runAutoPush)', () => {
   it('pushes the base, and a tip merged during the checks is read again before the push: the newest HEAD ends on the remote', () => {
     const p = setup();
@@ -327,7 +339,7 @@ describe('PPM-2: the background push worker (runAutoPush)', () => {
   }, 60_000);
 
   it('per-merge: the trigger starts one detached, hidden worker in the main tree', () => {
-    const p = setup();
+    const p = light();
     const child = { pid: 4242, on: vi.fn(), unref: vi.fn() };
     const spawnImpl = vi.fn(() => child);
     const t = triggerAutoPush({ cfg: p.cfg, folder: p.folder, root: p.repo, spawnImpl });
@@ -342,7 +354,7 @@ describe('PPM-2: the background push worker (runAutoPush)', () => {
   });
 
   it('a spawn that throws never reaches the merge: a line, no throw', () => {
-    const p = setup();
+    const p = light();
     const t = triggerAutoPush({ cfg: p.cfg, folder: p.folder, root: p.repo, spawnImpl: () => { throw new Error('EAGAIN'); } });
     expect(t.spawned).toBe(false);
     expect(t.line).toContain('the merge stands');

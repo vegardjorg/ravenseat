@@ -664,7 +664,7 @@ describe('ST-C: the four sub-tabs, their folds and figures', () => {
     });
   });
 
-  // ST-INSIGHT-AUTONOMY: the two tables through the real metricsTableOf and el() (queueBoardStatsAutonomy.test.ts
+  // ST-INSIGHT-AUTONOMY: the two tables through the real metricsTableOf and el() (queueBoardStatsUnit.test.ts
   // checks the content with a stub el), so aria-labelledby is read on the DOM and names the h5 above the table.
   describe('autonomy tables', () => {
     it('each table carries aria-labelledby, and the id names the h5 heading with the table title', () => {
@@ -833,6 +833,114 @@ describe('ST-C: the four sub-tabs, their folds and figures', () => {
       page();
       expect((document.getElementById('stat-section-efficiency') as HTMLDetailsElement).open).toBe(true);
     });
+  });
+});
+
+// =============================================================
+// FIX-STATS-INSIGHTS-2 (external review 18.12, plans/ext-review-1812-verify.md H1, M12, M13):
+//   - the 1 h cache verdict counts only subagent roles that wrote at 1 h, never the orchestrator row,
+//   - a role's fix rate says too few from its finished tasks, not its agents,
+//   - a window where every CI run timed out (none judged) shows the CI row as its own state, not no row.
+// =============================================================
+describe('FIX-STATS-INSIGHTS-2: the 1 h cache verdict, the fix rate basis and the all-timeout CI row', () => {
+  let B: Record<string, any>;
+  let D: Record<string, any>;
+  const DAY = 86_400_000;
+  const now = Date.now();
+  const ago = (d: number) => new Date(now - d * DAY).toISOString();
+
+  beforeAll(async () => {
+    const src = [
+      readFileSync(join(CLIENT, 'board', 'helptexts.js'), 'utf8'),
+      readFileSync(join(CLIENT, 'board', 'tips.js'), 'utf8'),
+      elSource,
+      'const store = { getItem: () => null, setItem: () => {} };',
+      "const t = { view: 'board' };",
+      statSource,
+    ].join('\n');
+    (0, eval)(`${src}\n;globalThis.__insights2 = { ciPassRow, deliveryCard, rolesModelsCard, rolesRowCells, cache1hAttention };`);
+    B = (globalThis as any).__insights2;
+    D = await import('../../../../plugin/scripts/orchestrator/queue-board/data/statistics.mjs');
+  });
+
+  // Six track agents over three finished tasks; each agent wrote 300k at 1 h and read half its cache after 5 min.
+  const events = [1, 2, 3, 4, 5, 6].map((i) => ({
+    time: ago(1),
+    type: 'track',
+    agent: `a${i}`,
+    usd: 2,
+    tokens: { output: 1000, cache_read: 10_000, cache_written_1h: 300_000 },
+    cache_read_after_5m: 5_000,
+  }));
+  // The main session: a large cache read, none after 5 min (it is never governed by subagentPromptCacheTtl).
+  const orchestrator = {
+    state: 'ok',
+    sessions: 3,
+    usd: 4,
+    by_kind: { input: 1, cache_read: 1, cache_write: 1, cache_expiry: 0, output: 1 },
+    tokens: { input: 1, output: 1, cache_read: 50_000_000, cache_written_5m: 0, cache_written_1h: 2_000_000, cache_read_after_5m: 0 },
+  };
+  const task = (id: string) => ({
+    id,
+    status: 'done',
+    class: 'K',
+    started: ago(1),
+    cost: { usd: 3, agents: [{ agent: `${id}-a`, type: 'track', usd: 3 }], phases: { fix_rounds: 1 } },
+  });
+  const input = () => ({
+    events,
+    rows: [],
+    queue: { tasks: [task('A'), task('B'), task('C')] },
+    orchestrator,
+    from: now - 14 * DAY,
+    to: now + 1,
+    isReviewer: () => false,
+  });
+
+  it('H1: an orchestrator row with no read after 5 min never turns the subagents\' 1 h verdict into a 5m advice', () => {
+    const { roles } = D.rolesAndModels(input());
+    expect(roles.cache1h).toMatchObject({ written: 1_800_000, read_after_5m_pct: 50, verdict: '1h', attention: false });
+    expect(B.cache1hAttention(roles.cache1h)).toBeNull();
+    // A role that wrote nothing at 1 h ran with the 5 min cache: its reads do not count either.
+    const five = { name: 'security', tokens: { cache_written_1h: 0, cache_read: 1_000_000, cache_read_after_5m: 0 } };
+    const sub = { name: 'track', tokens: { cache_written_1h: 2e6, cache_read: 1000, cache_read_after_5m: 500 } };
+    expect(D.cache1hLine([sub, five])).toMatchObject({ read_after_5m_pct: 50, verdict: '1h', attention: false });
+    // The subagents themselves under 10 % still give the advice.
+    const low = { name: 'track', tokens: { cache_written_1h: 2e6, cache_read: 1000, cache_read_after_5m: 50 } };
+    expect(D.cache1hLine([low, { name: 'orchestrator', tokens: orchestrator.tokens }])).toMatchObject({ written: 2e6, verdict: '5m', attention: true });
+  });
+
+  it('M13: the role row carries its finished tasks, and too few is read from them, not from the agents', () => {
+    const { roles } = D.rolesAndModels(input());
+    const track = roles.rows.find((r: any) => r.name === 'track');
+    expect(track).toMatchObject({ runs: 6, tasks: 3, fix_rate: 1 });
+    expect(roles.rows.find((r: any) => r.name === 'orchestrator').tasks).toBeNull();
+    // Six agents, three tasks: too few, never a percent from three tasks.
+    expect(B.rolesRowCells(track)).toEqual(['track', '6', '$12.00', 'too few']);
+    expect(B.rolesRowCells({ name: 'x', runs: 2, tasks: 5, usd: 1, fix_rate: 0.2 })[3]).toBe('20 %');
+    // A Model or Effort row (no tasks field: its runs are tasks) keeps its runs as the basis.
+    expect(B.rolesRowCells({ name: 'opus', runs: 5, usd: 1, fix_rate: 0.2 })[3]).toBe('20 %');
+    const card = B.rolesModelsCard({ roles }, 14, 'role');
+    expect(card.textContent).toContain('Under 5 finished tasks: too few for a fix rate.');
+    // Never: a figure goes missing; the Agents column still shows the agents.
+    const cells = [...card.querySelectorAll('tbody tr')].map((r: Element) => [...r.children].map((c) => c.textContent));
+    expect(cells.find((r) => r[0] === 'track')).toEqual(['track', '6', '$12.00', 'too few']);
+    expect(cells.find((r) => r[0] === 'Orchestrator')![1]).toBe('3');
+  });
+
+  it('M12: a window where every CI run timed out shows the CI row as none judged, not as no row', () => {
+    const allOut = D.ciPassRate(
+      ['timeout', 'timeout', 'timeout', 'infra'].map((verdict) => ({ time: ago(1), event: 'ciWatch', verdict })),
+      { from: now - 14 * DAY, to: now + 1 },
+    );
+    expect(allOut).toMatchObject({ state: 'ok', judged: 0, timeout: 3, infra: 1, rate_pct: null });
+    expect(B.ciPassRow(allOut)).toMatchObject({ value: 'none judged', detail: 'no run ended green or red; 3 timed out, 1 infrastructure', of: null });
+    const flow = { fixRounds: { per_task: null, started: 0 }, firstPass: { merged: 0 }, baseGate: { verdicts: 0 }, mergeConflicts: { per_week: 0, count: 0, files: 0 } };
+    const rows = [...B.deliveryCard(flow, allOut).querySelectorAll('tbody tr')].map((r: Element) => [...r.children].map((c) => c.textContent));
+    expect(rows.find((r) => r[0] === 'CI pass rate after push')).toEqual(['CI pass rate after push', 'none judged', 'no run ended green or red; 3 timed out, 1 infrastructure']);
+    // A window with judged pushes keeps its rate; one with nothing at all keeps no row.
+    expect(B.ciPassRow({ state: 'ok', green: 4, red: 1, timeout: 2, judged: 5, rate_pct: 80 })).toMatchObject({ value: '80 %', of: 5 });
+    expect(B.ciPassRow({ state: 'empty', green: 0, red: 0, none: 0, timeout: 0, infra: 0, judged: 0, rate_pct: null }).of).toBe(0);
   });
 });
 /* eslint-enable @typescript-eslint/no-explicit-any */

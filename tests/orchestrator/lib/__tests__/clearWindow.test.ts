@@ -264,6 +264,21 @@ describe('the hook registration (nothing runs /clear by itself)', () => {
     const word = new RegExp(m![1].slice(1, -1));
     for (const c of ['npm test', 'git status', 'ls -la', 'git pushd', 'Get-ChildItem']) expect(word.test(c), c).toBe(false);
     for (const c of [...PUSHES, ...WIDE_PUSHES]) expect(word.test(c), c).toBe(true);
+    // cicd-RV115 (reviewer-tests#1:L2): the line itself runs in-process (no hook process): it exits for a PostToolUse
+    // call with no push, and never for a push, another event or a call without the event name.
+    // eslint-disable-next-line no-new-func
+    const run = new Function('RAW', 'process', line);
+    const exits = (raw: unknown) => {
+      let code: number | null = null;
+      run(raw, { exit: (c: number) => { code = c; } });
+      return code;
+    };
+    for (const c of ['npm test', 'git status', 'git pushd', '']) expect(exits({ hook_event_name: 'PostToolUse', tool_input: { command: c } }), c).toBe(0);
+    expect(exits({ hook_event_name: 'PostToolUse', tool_input: {} })).toBe(0);
+    for (const c of [...PUSHES, ...WIDE_PUSHES]) expect(exits({ hook_event_name: 'PostToolUse', tool_input: { command: c } }), c).toBeNull();
+    expect(exits({ hook_event_name: 'SessionStart', tool_input: { command: 'npm test' } })).toBeNull();
+    expect(exits({ hook_event_name: 'PreCompact' })).toBeNull();
+    expect(exits({})).toBeNull();
   });
 
   it('the plugin only offers: no hook or the module sends /clear', () => {

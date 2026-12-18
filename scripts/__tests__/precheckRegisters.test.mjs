@@ -246,6 +246,16 @@ describe('sink register row (INSP-68)', () => {
     expect(() => canonRels(repo, `${LIB}/replyTailLog.js`, io)).toThrow(`precheck: cannot resolve ${LIB}/replyTailLog.js: ENOCANON`);
     expect(checkFiles([`${LIB}/replyTailLog.js`], repo, io)).toContain(`precheck: cannot resolve ${LIB}/replyTailLog.js: ENOCANON`);
   });
+  it('a name on disk in another Unicode normal form (NFD) than the argv path (NFC) is found, not ENOCANON (cicd-RV115)', () => {
+    const nfc = 'réply.js';
+    const nfd = nfc.normalize('NFD');
+    put(`${LIB}/${nfc}`, WRITER);
+    // The directory read gives the decomposed spelling for that file, as macOS or a copied tree can; every other folder as it is.
+    const io = { readdir: (p) => fs.readdirSync(p).map((n) => (n.normalize('NFC') === nfc ? nfd : n)) };
+    // Red before: no exact or case match, so ENOCANON. Now the own place carries the spelling on disk (the real path may
+    // add the other spelling as its target place).
+    expect(canonRels(repo, `${LIB}/${nfc}`, io)).toContain(`${LIB}/${nfd}`);
+  });
   it('fails closed on a register without its patterns', () => {
     put(`${LIB}/sinkRegister.js`, 'module.exports = {};\n');
     put(`${LIB}/replyTailLog.js`, WRITER);
