@@ -1,0 +1,1 @@
+Hardened: cancelling a task or running tidy keeps a branch outside the queue prefix, a protected branch or a branch another open task uses, with one line saying so; edit hints now check owned paths against the base branch.

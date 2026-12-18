@@ -1282,6 +1282,66 @@ describe('set <id> cancelled: the task branch (CANCEL-BRANCH-1)', () => {
     expect(T.dropCancelledBranch({ branch: 'queue/C-6', base: 'main', run: fakeGit({ cherry: null }).run }).verdict.why).toBe('git cherry failed');
   });
 
+  // TIDY-CANCEL-SAFE-1 (review 18.12 #2 H1): cancel keeps, in one line, a branch tidy may not delete; it never refuses.
+  it('a branch outside the prefix, a protected one, the main checkout one or one another open task names is kept', () => {
+    const outside = fakeGit({ ancestor: true });
+    const lines: string[] = [];
+    const r = T.dropCancelledBranch({ branch: 'feature/login', base: 'main', run: outside.run, log: (l: string) => lines.push(l) });
+    expect(r).toMatchObject({ dropped: false, kept: 'outside the queue prefix queue/' });
+    expect(lines).toEqual(['Kept branch feature/login: outside the queue prefix queue/, so cancel does not delete it.']);
+    expect(outside.deleted()).toEqual([]);
+
+    const prot = fakeGit({ ancestor: true });
+    expect(T.dropCancelledBranch({ branch: 'queue/release', base: 'main', run: prot.run, exclude: ['queue/release'] }).kept).toBe('a protected branch');
+    expect(T.dropCancelledBranch({ branch: 'queue/prod', base: 'main', run: prot.run, production: 'queue/prod' }).kept).toBe('a protected branch');
+    expect(prot.deleted()).toEqual([]);
+
+    const mainCo = fakeGit({ ancestor: true, worktrees: 'worktree /repo\nHEAD abc\nbranch refs/heads/queue/C-8\n' });
+    expect(T.dropCancelledBranch({ branch: 'queue/C-8', base: 'main', run: mainCo.run }).kept).toBe('a protected branch');
+    expect(mainCo.deleted()).toEqual([]);
+
+    const shared = fakeGit({ ancestor: true });
+    const tasks = [
+      { id: 'C-7', status: 'cancelled', branch: 'queue/C-7' },
+      { id: 'W-1', status: 'waiting', branch: 'queue/C-7' },
+    ];
+    expect(T.dropCancelledBranch({ branch: 'queue/C-7', base: 'main', run: shared.run, tasks, selfId: 'C-7' }).kept).toBe('task W-1 (waiting) uses it');
+    expect(shared.deleted()).toEqual([]);
+    // A done task that names it does not keep it; the task itself does not either.
+    const free = fakeGit({ ancestor: true });
+    const doneOnly = [{ id: 'C-7', status: 'cancelled' }, { id: 'D-1', status: 'done', branch: 'queue/C-7' }];
+    expect(T.dropCancelledBranch({ branch: 'queue/C-7', base: 'main', run: free.run, tasks: doneOnly, selfId: 'C-7' }).dropped).toBe(true);
+  });
+
+  it('M3: -D only while the branch is at the tip the verdict judged', () => {
+    const g = fakeGit({ ancestor: false, cherry: '- 1111\n' });
+    let n = 0;
+    const moving = (args: string[]) => (args[0] === 'rev-parse' ? `tip${(n += 1)}\n` : g.run(args));
+    const r = T.dropCancelledBranch({ branch: 'queue/C-9', base: 'main', run: moving });
+    expect(r.dropped).toBe(false);
+    expect(r.verdict.why).toBe('the branch moved during the check');
+    expect(g.deleted()).toEqual([]);
+  });
+
+  it('branchKeepReason and forceDeleteAtTip', () => {
+    const keep = new Set(['main']);
+    expect(T.branchKeepReason('queue/A-1', { keep })).toBeNull();
+    expect(T.branchKeepReason('queue/', { keep })).toBe('outside the queue prefix queue/');
+    expect(T.branchKeepReason('main', { keep })).toBe('a protected branch');
+    expect(T.branchKeepReason('hand', { keep, anyPrefix: true })).toBeNull();
+    expect(T.branchKeepReason('queue/A-1', { checkedOut: new Set(['queue/A-1']) })).toBe('a worktree has it checked out');
+    expect(T.branchKeepReason('queue/A-1', { tasks: [{ id: 'A-1', status: 'review' }] })).toBe('task A-1 (review) uses it');
+    expect(T.branchKeepReason('queue/A-1', { tasks: [{ id: 'A-1', status: 'review' }], selfId: 'A-1' })).toBeNull();
+    expect(T.branchKeepReason('queue/x', { tasks: [{ id: 'B', status: 'running', cloud: { branch: 'queue/x' } }] })).toBe('task B (running) uses it');
+    const calls: string[][] = [];
+    const git = (args: string[]) => (calls.push(args), args[0] === 'rev-parse' ? { ok: true, out: 'new', error: '' } : { ok: true, out: '', error: '' });
+    expect(T.forceDeleteAtTip(git, 'queue/A', 'old')).toMatchObject({ ok: false, error: 'the branch moved after the scan' });
+    expect(T.forceDeleteAtTip(git, 'queue/A', null).ok).toBe(false);
+    expect(calls.filter((c) => c[0] === 'branch')).toEqual([]);
+    expect(T.forceDeleteAtTip(git, 'queue/A', 'new').ok).toBe(true);
+    expect(calls.filter((c) => c[0] === 'branch')).toEqual([['branch', '-D', 'queue/A']]);
+  });
+
   it('cherryCounts, statusPath and isDataOrLogPath', () => {
     expect(T.cherryCounts('- a\n+ b\n\n')).toEqual({ ahead: 2, unique: 1 });
     expect(T.cherryCounts('')).toEqual({ ahead: 0, unique: 0 });
@@ -1329,5 +1389,18 @@ describe('ravenseat tidy: branches of done and cancelled tasks (CANCEL-BRANCH-1)
     expect(r.removed).toContainEqual({ kind: 'branch', name: 'queue/C-1' });
     expect(p.branches()).not.toContain('queue/C-1');
     expect(p.branches()).toContain('queue/C-2');
+  });
+
+  it('TIDY-CANCEL-SAFE-1: a finished branch another open task names, or a protected one, stays', () => {
+    const p = project();
+    for (const name of ['queue/C-3', 'queue/C-4']) p.g('branch', name, 'main');
+    const stateTasks = [
+      { id: 'C-3', status: 'cancelled', branch: 'queue/C-3' },
+      { id: 'C-4', status: 'cancelled', branch: 'queue/C-4' },
+    ];
+    const tasks = [{ id: 'W-1', status: 'waiting', branch: 'queue/C-3' }];
+    const r = T.execute(p.opts({ stateTasks, tasks, finished: true, exclude: ['queue/C-4'] }));
+    expect(r.removed.filter((x: { kind: string }) => x.kind === 'branch')).toEqual([]);
+    expect(p.branches()).toEqual(expect.arrayContaining(['queue/C-3', 'queue/C-4']));
   });
 });
