@@ -1,0 +1,1 @@
+Added: `ravenseat setup --client antigravity` builds an Antigravity plugin package from Ravenseat's skills and agents (with PORT-NOTES for what could not be ported), lists what an install would write, and installs only with `--apply`, keeping a backup that `--undo <id> --apply` restores (format unverified until a real Antigravity run).
