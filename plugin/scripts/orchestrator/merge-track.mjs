@@ -916,7 +916,7 @@ for (const f of checked) {
   if (/^(<<<<<<<|>>>>>>>) /m.test(t) || /^=======$/m.test(t)) error.push(`${f}: conflict markers`);
   if (f.endsWith('.json')) {
     try {
-      JSON.parse(t);
+      JSON.parse(t.replace(/^﻿/, '')); // a BOM is no parse error: the readers strip it too
     } catch (e) {
       error.push(`${f}: JSON does not parse (${e.message})`);
     }
