@@ -472,7 +472,9 @@ function autoOwnsNewTest(p, ownedFiles, newTestFiles = NEW_TEST_FILES) {
  *   newTestFiles: the OWN-2 patterns (default NEW_TEST_FILES; the parameter is for tests). An added file (status A) that matches, is off the floor and would otherwise drift goes in autoOwned when the
  *   task's owned_files hold at least one non-test entry (isTestEntry). A task that owns only tests gets no allowance.
  * @returns {{ violations: { path: string, reason: string }[], drift: string[], unlisted: string[], warned: string[],
- *   guardWarned: { path: string, reason: string }[], autoOwned: string[], stop: boolean, overridden: boolean }}
+ *   guardWarned: { path: string, reason: string }[], eased: string[], autoOwned: string[], stop: boolean, overridden: boolean }}
+ *   eased: the guardWarned paths that warn only because of SEC-EASE-2 (stopAll true would stop them; not warnOnly, not
+ *   mode "warn"). The batch plan (lib/batchMerge.js guardStopText) sends such a task solo (SAFETY-ALWAYS-ON-1).
  */
 function assessGuard({
   changes,
@@ -499,6 +501,7 @@ function assessGuard({
   const unlisted = [];
   const warned = [];
   const guardWarned = [];
+  const eased = [];
   const autoOwned = [];
   const seen = new Set();
   for (const e of changes || []) {
@@ -528,8 +531,11 @@ function assessGuard({
           (mode !== 'warn' &&
             ((inList(p, AGENT_STEER) && isProtected(p, protectedPaths)) || (dependencyFiles !== 'warn' && isDependencyFile(p))));
         const soft = !hard && (mode === 'warn' || !stopAll || inList(p, warnOnly || []));
-        if (soft && !stopAll && mode !== 'warn' && !inList(p, warnOnly || []))
+        if (soft && !stopAll && mode !== 'warn' && !inList(p, warnOnly || [])) {
           reason += ', outside the merge stop floor: a warning (mergeGuard.stopAll true makes it a stop)';
+          // BM-RV12-RED-1: a warning only SEC-EASE-2 made (stopAll would stop it). The batch plan sends such a task solo.
+          eased.push(p);
+        }
         (soft ? guardWarned : violations).push({ path: p, reason });
       } else if (!migrBlock && (protectedPaths || []).length > 0 && isMigrationPath(p, migrations)) {
         // A migration changes a database, so it never goes in with an ordinary task. An empty list turns the guard off.
@@ -544,6 +550,7 @@ function assessGuard({
     unlisted,
     warned,
     guardWarned,
+    eased,
     autoOwned,
     stop: violations.length > 0 && !allowGuard,
     overridden: violations.length > 0 && Boolean(allowGuard),
