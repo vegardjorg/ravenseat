@@ -50,7 +50,7 @@ const issue = (n: number, over: Record<string, unknown> = {}) => ({
   ...over,
 });
 
-type GhState = { issues?: Record<string, unknown>[]; mode?: 'ok' | 'missing' | 'auth' };
+type GhState = { issues?: Record<string, unknown>[]; mode?: 'ok' | 'missing' | 'auth' | 'timeout' | 'garbage' };
 
 function project(config: Record<string, unknown> = {}, { lite = false } = {}) {
   const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'queue-issues-'));
@@ -71,6 +71,7 @@ function project(config: Record<string, unknown> = {}, { lite = false } = {}) {
   fs.writeFileSync(configFile, JSON.stringify({ baseBranch: 'main', ...(lite ? { mode: 'lite' } : {}), ...config }));
   const state = path.join(folder, 'gh-state.json');
   const calls = path.join(folder, 'gh-calls.log');
+  const envLog = path.join(folder, 'gh-env.log');
   const gh = path.join(folder, 'gh.mjs');
   fs.writeFileSync(
     gh,
@@ -78,8 +79,12 @@ function project(config: Record<string, unknown> = {}, { lite = false } = {}) {
       "import fs from 'node:fs';",
       'export default (args, o = {}) => {',
       `  fs.appendFileSync(${JSON.stringify(calls)}, args.join(' ') + '\\n');`,
+      // The environment and time limit each call got (the poll's gh runs with prompts off).
+      `  fs.appendFileSync(${JSON.stringify(envLog)}, JSON.stringify({ args: args.slice(0, 2), prompt: (o.env || {}).GH_PROMPT_DISABLED ?? null, timeoutMs: o.timeoutMs ?? null }) + '\\n');`,
       `  const s = JSON.parse(fs.readFileSync(${JSON.stringify(state)}, 'utf8'));`,
       "  if (s.mode === 'missing') return { missing: true, code: null, out: '', err: '' };",
+      "  if (s.mode === 'timeout') return { code: null, out: '', err: '', timedOut: true };",
+      "  if (s.mode === 'garbage' && args[0] === 'issue') return { code: 0, out: 'this is not json', err: '' };",
       "  if (args[0] === '--version') return { code: 0, out: 'gh version 2.60.0', err: '' };",
       "  if (s.mode === 'auth') return { code: 4, out: '', err: 'To get started with GitHub CLI, please run:  gh auth login' };",
       "  if (args[0] === 'auth') {",
@@ -128,7 +133,18 @@ function project(config: Record<string, unknown> = {}, { lite = false } = {}) {
       return [];
     }
   };
-  return { folder, repo, rs, setGh, queue, plansText, ghCalls, configFile };
+  const ghEnv = () => {
+    try {
+      return fs
+        .readFileSync(envLog, 'utf8')
+        .split('\n')
+        .filter(Boolean)
+        .map((l) => JSON.parse(l) as { args: string[]; prompt: string | null; timeoutMs: number | null });
+    } catch {
+      return [];
+    }
+  };
+  return { folder, repo, rs, setGh, queue, plansText, ghCalls, ghEnv, configFile, git: g };
 }
 
 // ISSUES-POLL-1: the timer's command and its line next to Waiting on you (smoke tests; the pure parts are in
@@ -184,6 +200,52 @@ describe('ravenseat issues poll / review (issues.poll)', () => {
     expect(first.out).not.toContain('gh auth login  ');
     expect(p.rs(['decide']).out).not.toMatch(/GitHub issues not fetched/);
   });
+
+  // Review M2: each failure kind is recorded with its own line, exit 0, and counts as a try (not due again at once).
+  it.each([
+    ['no-repo', /not fetched: the origin remote is not a GitHub repo/, 0],
+    ['timeout', /not fetched: gh did not answer in time/, 1],
+    ['garbage', /not fetched: gh answered something that is not an issue list/, 1],
+  ] as const)('a %s failure: exit 0, one clear line, recorded, and a second --if-due is not due yet', (kind, line, listCalls) => {
+    const p = project({ issues: { poll: { enabled: true, interval: '15m' } } });
+    if (kind === 'no-repo') p.git(['remote', 'set-url', 'origin', 'https://gitlab.example/acme/tool.git']);
+    else p.setGh({ mode: kind, issues: [issue(12)] });
+    const r = p.rs(['issues', 'poll', '--if-due']);
+    expect(r.code, r.out).toBe(0);
+    expect(r.out).toMatch(line);
+    const store = JSON.parse(fs.readFileSync(pollFile(p.folder), 'utf8'));
+    expect(store.lastError.kind).toBe(kind === 'no-repo' ? 'no-repo' : kind === 'timeout' ? 'network' : 'other');
+    expect(Object.keys(store.issues ?? {})).toEqual([]);
+    expect(p.rs(['issues', 'poll', '--if-due']).out).toMatch(/not due yet/);
+    expect(p.ghCalls().filter((l) => l.startsWith('issue list'))).toHaveLength(listCalls);
+  });
+
+  // Review M1: the pulse itself (cli/orchestrator.mjs) starts the background fetch once, with gh prompts off.
+  it('the pulse with issues.poll on: kicks one background fetch, a second pulse starts none', async () => {
+    const p = project({ issues: { poll: { enabled: true, interval: '15m' } } });
+    p.setGh({ issues: [issue(12), issue(13)] });
+    expect(p.rs(['orchestrator', 'pulse']).code).not.toBeNull();
+    const first = JSON.parse(fs.readFileSync(pollFile(p.folder), 'utf8'));
+    expect(Number.isFinite(Date.parse(first.kickedAt))).toBe(true);
+    p.rs(['orchestrator', 'pulse']);
+    // The kicked child runs detached; wait (bounded) for its fetch to land in the file.
+    const fetched = () => {
+      try {
+        return Boolean(JSON.parse(fs.readFileSync(pollFile(p.folder), 'utf8')).fetchedAt);
+      } catch {
+        return false;
+      }
+    };
+    for (let i = 0; i < 150 && !fetched(); i++) await new Promise((res) => setTimeout(res, 200));
+    expect(fetched()).toBe(true);
+    const store = JSON.parse(fs.readFileSync(pollFile(p.folder), 'utf8'));
+    expect(Object.keys(store.issues).sort()).toEqual(['12', '13']);
+    expect(p.ghCalls().filter((l) => l.startsWith('issue list'))).toHaveLength(1);
+    expect(p.ghEnv().filter((c) => c.args[0] === 'issue')).toEqual([expect.objectContaining({ prompt: '1' })]);
+    // The next pulse shows the count next to Waiting on you and starts no second fetch.
+    expect(p.rs(['orchestrator', 'pulse']).out).toMatch(/You have 2 new issues on GitHub/);
+    expect(p.ghCalls().filter((l) => l.startsWith('issue list'))).toHaveLength(1);
+  }, 90_000);
 });
 
 describe('ravenseat issues list', () => {
