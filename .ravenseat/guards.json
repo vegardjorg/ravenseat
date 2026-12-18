@@ -1722,6 +1722,66 @@
         "caughtSince": null,
         "lastRed": null
       }
+    },
+    {
+      "id": "G-57",
+      "title": "CLI test in a unit-pool lib file",
+      "explain": "A child_process or runNode case in a lib test file moves it to the E2E pool; put the case in the command's existing E2E file (BASELINE) instead.",
+      "kind": "gate",
+      "against": {
+        "signature": "cb790b50de59",
+        "lesson": "a CLI test case put in a unit-pool lib test file"
+      },
+      "command": "node --test tests/guards/insp-69.test.mjs",
+      "task": "INSP-69",
+      "built": "2026-12-18",
+      "status": "active",
+      "measures": {
+        "runs": null,
+        "redRuns": null,
+        "caughtSince": null,
+        "lastRed": null
+      }
+    },
+    {
+      "id": "G-58",
+      "title": "STANDARD key without a settings row",
+      "explain": "A new STANDARD default lands with its settings registry row or INTERNAL entry in the same change, also when it comes as a WIRE line.",
+      "kind": "gate",
+      "against": {
+        "signature": "5415ec37f1bf",
+        "lesson": "a STANDARD default landed without its settings row"
+      },
+      "command": "node --test tests/guards/insp-70.test.mjs",
+      "task": "INSP-70",
+      "built": "2026-12-18",
+      "status": "active",
+      "measures": {
+        "runs": null,
+        "redRuns": null,
+        "caughtSince": null,
+        "lastRed": null
+      }
+    },
+    {
+      "id": "G-59",
+      "title": "Claude folder built from the home folder",
+      "explain": "Claude Code's folder comes from claudeDir() in lib/clients/claude/folder.js, never homedir joined with .claude.",
+      "kind": "gate",
+      "against": {
+        "signature": "f505e91cda48",
+        "lesson": "a module built the Claude folder from the home folder"
+      },
+      "command": "node --test tests/guards/insp-71.test.mjs",
+      "task": "INSP-71",
+      "built": "2026-12-18",
+      "status": "active",
+      "measures": {
+        "runs": null,
+        "redRuns": null,
+        "caughtSince": null,
+        "lastRed": null
+      }
     }
   ]
 }
