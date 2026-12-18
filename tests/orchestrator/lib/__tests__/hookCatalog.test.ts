@@ -748,6 +748,17 @@ describe('team samples: linear-sync', () => {
 });
 
 describe('team samples: jira-sync', () => {
+  // KS-S62 (review HOOKS-TEAMS-1 tests#1 L1, L2): only the bracket form links; a bare queue id in a title is plain text.
+  it('linkedKey reads "[KEY-n]" only, never a bare queue id; configFrom refuses a bad project key', async () => {
+    const JS = await import(`${EX}/jira-sync.mjs`);
+    expect(JS.linkedKey('Fix login [ENG-12]')).toBe('ENG-12');
+    expect(JS.linkedKey('HOOKS-TEAMS-1: team samples')).toBeNull();
+    expect(JS.linkedKey('see ENG-12 and [eng-12]')).toBeNull();
+    expect(JS.linkedKey(null)).toBeNull();
+    const env = { JIRA_BASE_URL: 'https://x.atlassian.net', JIRA_EMAIL: 'a@example.invalid', JIRA_API_TOKEN: 'fake-token', JIRA_PROJECT: 'eng' };
+    expect(JS.configFrom(env).skip).toMatch(/JIRA_PROJECT is not a project key/);
+  });
+
   it('without the four settings: one note naming the missing ones, no network call, nothing written', async () => {
     const JS = await import(`${EX}/jira-sync.mjs`);
     const { root } = project();
