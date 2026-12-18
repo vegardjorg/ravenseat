@@ -20,6 +20,7 @@ import path from 'node:path';
 import { baseRedLine } from './baseHealth.mjs';
 import { a, branchFor, branchInfo, CLI, CONFIG, cut, FOLDER, HERE, L, PREFIX, read, require, S, uncommittedPaths, val, WIDTH } from './context.mjs';
 import { findSilent, findSpinning, findWithoutAgent } from './tracks.mjs';
+import { issuesPulseLines } from './issues.mjs';
 
 const T = require('./lib/queueBoard.js');
 const DEC = require('./lib/queueDecisions.js');
@@ -701,6 +702,9 @@ export function cmdDecide() {
   }
   const max = Number(val('--max'));
   console.log(decisionLines(j, { max: Number.isInteger(max) && max > 0 ? max : Infinity, grouped: !a.includes('--full') }).join('\n'));
+  // ISSUES-POLL-1: the new GitHub issues next to Waiting on you (information, not counted as a decision; never fetches).
+  const issueLines = issuesPulseLines();
+  if (issueLines.length) console.log(['', ...issueLines].join('\n'));
   // AUTO-2 (lib/awayMode.js): the lines queued while the owner was away, and the one command that runs the approved ones.
   try {
     const s = require('./lib/awayMode.js').summary(CONFIG, FOLDER);

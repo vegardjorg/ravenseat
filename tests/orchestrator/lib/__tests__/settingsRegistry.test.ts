@@ -817,7 +817,7 @@ describe('loadGuard.minFreeDiskGb (FR-22)', () => {
 // (read, never listed). The ratchet: the public count may only go down. A cut that removes a public row lowers the
 // number here in the same commit; raising it needs the owner's yes.
 // GUARD-RETIRE-B5b (owner answer GUARD-REGISTRY-2-COST, 14.12): the retired cost guard's public row left: 47 -> 46.
-const PUBLIC_MAX = 46; // +1 owner 15.12: push.prepushRequired, the on/off switch for the pre-push block
+const PUBLIC_MAX = 48; // +2 ISSUES-POLL-1 (owner 18.12, "a setting, open and reachable on the board"): issues.poll.enabled and .interval // +1 owner 15.12: push.prepushRequired, the on/off switch for the pre-push block
 // PARTIAL-SPLIT-1 (owner yes 15.12): 414 -> 415 for the internal row merge.partialSplit.
 // GATE-AUTO-RECV (PL-AUTONOMY-1 step 2): 416 -> 417 for the internal row autonomy.transitions, the one key its mission names.
 // SETTINGS-CUT-B1R (bundle B1, the rest): metrics.idleGapMin, queue.missionInlineMax and awayLoop.maxHours: 417 -> 414.
@@ -830,7 +830,7 @@ const PUBLIC_MAX = 46; // +1 owner 15.12: push.prepushRequired, the on/off switc
 // PUSH-CHAT-1 (owner 16.12, "Push in chat, yes"; mission mark om-24ce1462777d): +1 for the internal row push.chatWord.
 // OWNER-YES-1 (owner 17.12, "Make a hidden setting ... Default loose"; mission mark om-dcee76a67f4e): +1 for the
 // internal row approvals.assent (added by its wiring at merge).
-const ROWS_MAX = 395; // +1 owner 18.12 ("As recommend 1-4"): worktree.copyFiles (KS-S45) // +1 owner 18.12 ("Yes, raise setting ratchet"): board.editor (ECO-6) // +2 GITFLOW-2: merge.strategy, git.commitStyle // +1 owner 17.12: approvals.dialog (NO-DIALOG-1);+1 owner 15.12: push.prepushRequired; +1 owner 16.12: locks (LOCK-SOFT-2); +1 owner 16.12: guards.promptShape (DIALOG-SHAPE-2); +1 owner 16.12: approvals.ownerLine (OWNER-LINE-3); +1 owner 16.12: approvals.protectedGrantDialog (GRANT-DIALOG-OPT-1); +1 owner 16.12: push.chatWord (PUSH-CHAT-1); +1 owner 17.12: approvals.assent (OWNER-YES-1)
+const ROWS_MAX = 397; // +2 ISSUES-POLL-1 (owner 18.12): issues.poll.enabled and .interval, public on the board // +1 owner 18.12 ("As recommend 1-4"): worktree.copyFiles (KS-S45) // +1 owner 18.12 ("Yes, raise setting ratchet"): board.editor (ECO-6) // +2 GITFLOW-2: merge.strategy, git.commitStyle // +1 owner 17.12: approvals.dialog (NO-DIALOG-1);+1 owner 15.12: push.prepushRequired; +1 owner 16.12: locks (LOCK-SOFT-2); +1 owner 16.12: guards.promptShape (DIALOG-SHAPE-2); +1 owner 16.12: approvals.ownerLine (OWNER-LINE-3); +1 owner 16.12: approvals.protectedGrantDialog (GRANT-DIALOG-OPT-1); +1 owner 16.12: push.chatWord (PUSH-CHAT-1); +1 owner 17.12: approvals.assent (OWNER-YES-1)
 
 describe('public settings: the CORE list and the ratchet (SETTINGS-HIDE-1)', () => {
   it(`the ratchet: at most ${PUBLIC_MAX} public settings`, () => {
@@ -898,6 +898,36 @@ describe('public settings: the CORE list and the ratchet (SETTINGS-HIDE-1)', () 
       expect(R.rowFor(k), k).toBeTruthy();
       expect(R.isPublic(k), k).toBe(false);
     }
+  });
+});
+
+// ISSUES-POLL-1 (owner 18.12): the issue timer is on the board's settings page as an on/off toggle and an interval
+// select (15m to 24h), and a value from either saves through the shared writer.
+describe('issues.poll on the board (ISSUES-POLL-1)', () => {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const SV = require('../../../../plugin/scripts/orchestrator/lib/settingsView.js') as any;
+  it('the board lists an on/off toggle (off) and an interval select (1h), both public Board and advice rows', () => {
+    const on = ROWS.find((x) => x.key === 'issues.poll.enabled') as Row;
+    const every = ROWS.find((x) => x.key === 'issues.poll.interval') as Row;
+    expect(on).toMatchObject({ category: 'board', type: 'onoff', store: 'config' });
+    expect(every).toMatchObject({ category: 'board', type: 'choice', store: 'config' });
+    expect(every.choices).toEqual(['15m', '30m', '1h', '3h', '6h', '12h', '24h']);
+    expect(standardOf(on)).toBe(false);
+    expect(standardOf(every)).toBe('1h');
+    expect(R.isPublic('issues.poll.enabled') && R.isPublic('issues.poll.interval')).toBe(true);
+    expect(SV.optionsOf(on)).toEqual(['on', 'off']);
+  });
+  it('a value saves: on and 3h parse and land in queue.config.json under issues.poll; a bad interval is refused', () => {
+    const on = ROWS.find((x) => x.key === 'issues.poll.enabled') as Row;
+    const every = ROWS.find((x) => x.key === 'issues.poll.interval') as Row;
+    const v1 = SV.parseValue(on, 'on');
+    const v2 = SV.parseValue(every, '3h');
+    expect(v1.error).toBeUndefined();
+    expect(v2.error).toBeUndefined();
+    expect(SV.parseValue(every, '5m').error).toBeTruthy();
+    let text = SV.setJsonText('{"baseBranch":"main"}\n', ['issues', 'poll', 'enabled'], v1.value);
+    text = SV.setJsonText(text, ['issues', 'poll', 'interval'], v2.value);
+    expect(JSON.parse(text)).toEqual({ baseBranch: 'main', issues: { poll: { enabled: true, interval: '3h' } } });
   });
 });
 

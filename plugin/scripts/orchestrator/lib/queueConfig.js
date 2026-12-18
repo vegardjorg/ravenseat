@@ -831,9 +831,12 @@ const STANDARD = Object.freeze({
   // onPush (GH-3, cli/ghWrite.mjs): what `ravenseat issues report --post` does to a linked issue after a push: "off"
   // (nothing; the command refuses), "comment" or "close", with a fixed template, after a preview and the owner's y/N.
   // Off by default: it sends data out, often to a public repo.
+  // poll (ISSUES-POLL-1): an opt-in timer for the open-issue list (lib/githubIssues.js "The timer"); off by default,
+  // interval one of 15m, 30m, 1h, 3h, 6h, 12h, 24h.
   issues: {
     labelMap: {},
     onPush: 'off',
+    poll: { enabled: false, interval: '1h' },
   },
   repos: {}, // XREPO-DEP-1 (lib/crossRepo.js): short name -> other repo folder, relative to the main tree; depends_on "<repo>:<id>" waits until that task is done there (read-only)
   // Load guard (queueLogic.loadGuard): `next`, `start` and `fill` refuse new starts (exit 7) while free memory
