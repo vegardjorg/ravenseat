@@ -2313,7 +2313,7 @@ function shellForms(command) {
  * family marked track-denied is refused to a shell write the day it is added; reading it stays fine. Among them: queue.json,
  * base-health.json, permissions-managed.json (PLF-28), owner-mark.key, gate-budget-runs.jsonl and the issues/ folder.
  */
-const escRe = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const { escapeRe: escRe } = require('./escapeRe.js');
 const SHELL_ONLY_NAMES = ['queue.config.json'];
 
 /**
@@ -2420,28 +2420,47 @@ function dirWrite(forms, dirs, folder) {
   const END = '(?=/|\\s|$|[;|&)>,])';
   const word = new RegExp(`(?:^|[\\s/=:(,;|&<>])${SEG}/${DIR}${END}`);
   const redirect = new RegExp(`(?:^|[^=>-])(?:&|\\*)?>>?\\|?\\s*(?:\\S*[/=:(])?${SEG}/${DIR}${END}`);
-  // process.env.QUEUE_FOLDER reads as env.queue_folder: the bare variable name counts as the folder here.
-  const joined = new RegExp(`(?:^|[\\s/=:(,;|&<>.])(?:${SEG}|queue_folder)\\)?\\s*[,\\s]\\s*${DIR}(?=[\\s,/)]|$)`);
-  const relWord = new RegExp(`(?:^|[\\s=:(,;|&<>])(?:\\./)?${DIR}${END}`);
-  const relRedirect = new RegExp(`(?:^|[^=>-])(?:&|\\*)?>>?\\|?\\s*(?:\\./)?${DIR}${END}`);
+  // process.env.QUEUE_FOLDER reads as env.queue_folder: the bare variable name counts as the folder here. A PowerShell
+  // parameter name between the two (Join-Path -Path .queue -ChildPath issues, -ChildPath:issues) is read past.
+  const joined = new RegExp(`(?:^|[\\s/=:(,;|&<>.])(?:${SEG}|queue_folder)\\)?\\s*[,\\s]\\s*(?:-[a-z]+(?::|\\s+))?${DIR}(?=[\\s,/)]|$)`);
+  const relWord = new RegExp(`(?:^|[\\s=:(,;|&<>])${DIR}${END}`);
+  const relRedirect = new RegExp(`(?:^|[^=>-])(?:&|\\*)?>>?\\|?\\s*${DIR}${END}`);
   const inData = new RegExp(`(?:^|/)${SEG}(?:/|$)`);
   const inDir = new RegExp(`(?:^|/)${SEG}/${DIR}(?:/|$)`);
-  for (const f of forms) {
+  const relDir = new RegExp(`^${DIR}(?:/|$)`);
+  for (const f of forms.map(normalPaths)) {
     const r = redirect.exec(f);
     if (r) return r[1];
     const writes = WRITES.test(f);
     const w = writes && (word.exec(f) ?? joined.exec(f));
     if (w) return w[1];
+    // Fix round 1 (L1): cd after cd. Once a target lies in the data folder, a later relative target naming the folder
+    // (cd .queue && cd issues) is in the folder too.
+    let entered = false;
     for (const m of f.matchAll(ENTER)) {
       const target = m[1].replace(/[);,]+$/, '');
-      const d = inDir.exec(target);
+      const d = inDir.exec(target) ?? (entered ? relDir.exec(target) : null);
       if (d && (writes || ANY_REDIRECT.test(f))) return d[1];
       if (!inData.test(target)) continue;
+      entered = true;
       const rel = relRedirect.exec(f) ?? (writes ? relWord.exec(f) : null);
       if (rel) return rel[1];
     }
   }
   return null;
+}
+
+/**
+ * Fix round 1 (review M1): the path words of a command form as the file system reads them, so a path the folder check
+ * must see is not hidden by its spelling: repeated separators collapsed (.queue//issues, .queue\\issues), ./ parts
+ * dropped (.queue/./issues, ./issues), and name/.. resolved (.queue/x/../issues). Only ever adds matches (fail closed).
+ * Pure.
+ */
+function normalPaths(f) {
+  let t = String(f).replace(/\/{2,}/g, '/').replace(/(^|[\s/=:(,;|&<>])(?:\.\/)+/g, '$1');
+  const up = /(^|[\s/=:(,;|&<>])(?!\.\.(?:\/|\s|$))[^/\s=:(,;|&<>]+\/\.\.(?:\/|(?=\s|$))/;
+  for (let i = 0; i < 32 && up.test(t); i++) t = t.replace(up, '$1');
+  return t;
 }
 
 /**

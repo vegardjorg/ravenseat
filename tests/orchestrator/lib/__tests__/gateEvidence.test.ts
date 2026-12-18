@@ -381,6 +381,18 @@ describe('tamperReason: a track-denied folder of the data folder (issues/)', () 
       'Set-Location C:\\p\\scripts\\.queue\\issues; Set-Content poll.json x',
       'echo {} > scripts/.queue/issues/sub/deep/x.json',
       'touch scripts/.queue/issues/99.md',
+      // Fix round 1 (M1): a path spelled with repeated separators, ./ or x/.. parts, and Join-Path's parameter names.
+      'echo {} > .queue//issues/poll.json',
+      'echo {} > scripts/.queue//issues/poll.json',
+      'cp a.md .queue/./issues/12.md',
+      'Set-Content .queue\\\\issues\\\\x.md',
+      'echo {} > scripts/.queue/x/../issues/poll.json',
+      'cp a.md scripts/../scripts/.queue/././/issues/12.md',
+      'Set-Content (Join-Path -Path .queue -ChildPath issues) x',
+      'Set-Content (Join-Path -Path:.queue -ChildPath:issues) x',
+      // Fix round 1 (L1): cd after cd.
+      'cd .queue && cd issues && echo {} > poll.json',
+      'cd scripts/.queue; cd ./issues; Set-Content poll.json x',
     ])
       expect(GE.tamperReason(bad), bad).toMatch(DENIED);
   });
@@ -405,6 +417,11 @@ describe('tamperReason: a track-denied folder of the data folder (issues/)', () 
       'echo x > .queue/issues.md',
       'cp a.md .queue-old/issues/12.md',
       'cd docs && echo x > issues/12.md',
+      'cd docs && cd issues && echo x > 12.md',
+      'echo x > docs//issues/12.md',
+      'echo x > .queue/../issues/12.md',
+      'cp a.md ./issues/12.md',
+      'Set-Content (Join-Path -Path docs -ChildPath issues) x',
       'cd scripts/.queue/issues && cat poll.json 2>&1',
       'git commit -m "write .queue/issues/poll.json in the CLI" -- a.js',
     ])
