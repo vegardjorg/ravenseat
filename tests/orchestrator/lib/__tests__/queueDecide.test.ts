@@ -754,6 +754,52 @@ describe('ravenseat decide: an owner line spent on a decide that applies nothing
     expect(r.back, r.out).toBe(true);
   });
 
+  // reviewer-tests#2:M1: the stays-spent paths, each counted where it is written (a dropped count would refund a line
+  // whose answer was carried out, so one line could answer twice).
+  it('--seen on a fresh list number records Seen: the line stays spent', () => {
+    seedWith(guarded(new Date().toISOString(), 'protected paths'));
+    const n = JSON.parse(run('decide', '--json')).items.findIndex((x: any) => x.id === 'T-20') + 1;
+    expect(n).toBeGreaterThan(0);
+    const r = decideAfterSpend(['decide', '--seen', String(n), '--by', 'owner']);
+    expect(r.code, r.out).toBe(0);
+    expect(r.out).toContain('Seen T-20');
+    expect(r.back).toBe(false);
+  });
+
+  it('--apply <file> whose child applies the answer: the line stays spent', () => {
+    const f = join(folder, 'answers.json');
+    writeFileSync(f, JSON.stringify([{ id: 'T-5', answer: 'recommended' }]));
+    const r = decideAfterSpend(['decide', '--apply', f, '--by', 'owner']);
+    expect(r.code, r.out).toBe(0);
+    expect(approved('T-5')).toBe('owner');
+    expect(r.back).toBe(false);
+  });
+
+  it('--apply <file> with one leave-as-is answer: the owner answer is carried out, so the line stays spent', () => {
+    const old = new Date(Date.now() - 5 * 24 * 3600_000).toISOString();
+    seedWith({ id: 'T-40', title: 'Old pick', status: 'picked', class: 'K', value: 3, picked_by: 'someone', picked_at: old });
+    const f = join(folder, 'answers.json');
+    writeFileSync(f, JSON.stringify([{ id: 'T-40', answer: 'Keep it picked' }]));
+    const r = decideAfterSpend(['decide', '--apply', f, '--by', 'owner']);
+    expect(r.code, r.out).toBe(0);
+    expect(r.out).toContain('Left T-40 as is');
+    expect(r.back).toBe(false);
+  });
+
+  it('a Seen mark made through --apply-recommended: the line stays spent', () => {
+    seedWith(guarded(new Date().toISOString(), 'protected paths'));
+    const r = decideAfterSpend(['decide', '--apply-recommended', '--ids', 'T-20', '--by', 'owner']);
+    expect(r.code, r.out).toBe(0);
+    expect(r.out).toContain('Seen T-20');
+    expect(r.back).toBe(false);
+  });
+
+  it('reviewer-tests#2:L1: --apply-recommended with no --ids (usage, exit 2): the line comes back', () => {
+    const r = decideAfterSpend(['decide', '--apply-recommended', '--by', 'owner']);
+    expect(r.code, r.out).toBe(2);
+    expect(r.back, r.out).toBe(true);
+  });
+
   it('--seen with a stale list number: nothing recorded, the line comes back', () => {
     staleList();
     const r = decideAfterSpend(['decide', '--seen', '1', '--by', 'owner']);
