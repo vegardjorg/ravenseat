@@ -1,0 +1,1 @@
+Changed: `add` now hints at mirror files and direct test importers a task does not own, warns when a K task looks too large, and only warns (no longer refuses) an orchestrator guard task without a "must never" criterion; `edit` of a mission or bonus prints the same warnings.

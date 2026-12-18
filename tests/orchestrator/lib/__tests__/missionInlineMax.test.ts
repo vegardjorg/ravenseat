@@ -15,6 +15,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { seedQueue } from '../../__tests__/helpers/seedQueue';
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const MI = require('../../../../plugin/scripts/orchestrator/lib/missionInline.js') as {
@@ -366,5 +367,61 @@ describe('the parkedDependency key in the add and edit --answer-json answers', (
     const edit = p.run('edit', 'NEW-2', '--json', JSON.stringify({ depends_on: ['PARK-1'] }), '--answer-json');
     expect(edit.code, edit.err).toBe(0);
     expect(lastJson(edit.out).parkedDependency).toEqual([expect.stringContaining('PARK-1')]);
+  }, 60_000);
+});
+
+// TASKQ-HINTS-1: the add-time hints through queue.mjs (the rules are unit-tested in ownershipHints.test.ts and
+// startChecks.test.ts): an orchestrator-written guard task without must-never words is added with one WARNING, a task that
+// owns one side of a mirror pair gets the MIRROR HINT with a ready --files fix, and an edit of a running task's mission
+// says the add checks as warnings while the edit lands. Run from the temporary folder, so no track branch is seen.
+describe('TASKQ-HINTS-1: add and edit print the mirror hint and the guard warning, never refuse on them', () => {
+  const O = 'plugin/scripts/orchestrator/';
+  const inFolder = (p: ReturnType<typeof project>) => {
+    const env: Record<string, string | undefined> = { ...p.env };
+    for (const k of Object.keys(env)) if (k.startsWith('GIT_')) delete env[k];
+    return (...args: string[]) => {
+      const r = spawnSync(process.execPath, [QUEUE, ...args], { encoding: 'utf8', env, cwd: p.folder });
+      return { code: r.status, out: r.stdout ?? '', err: r.stderr ?? '' };
+    };
+  };
+
+  it('add --file: a guard task from the orchestrator is added with one warning, and the mirror hint is printed', () => {
+    const p = project();
+    const file = path.join(p.folder, 'add-g1.json');
+    const g1 = {
+      ...p.task('G1', 'Change the add path.'),
+      title: 'Push guard for chat lines',
+      added_by: 'orchestrator-1812',
+      owned_files: [`${O}cli/tasks.mjs`],
+      acceptance: ['A push line is refused (test)'],
+    };
+    fs.writeFileSync(file, JSON.stringify([g1]));
+    const r = inFolder(p)('add', '--file', file);
+    expect(r.code, r.err).toBe(0);
+    expect(p.tasks().map((t) => t.id)).toEqual(['G1']);
+    const lines = r.out.split(/\r?\n/);
+    expect(lines.filter((l) => l.startsWith('WARNING: G1: a guard task ('))).toHaveLength(1);
+    const mirror = lines.filter((l) => l.startsWith('MIRROR HINT G1: '));
+    expect(mirror).toHaveLength(1);
+    expect(mirror[0]).toContain(`edit G1 --files ${O}cli/tasks.mjs,${O}cli/taskEdit.mjs`);
+  }, 60_000);
+
+  it('edit --json mission on a running task: warnings only, and the edit lands', () => {
+    const p = project();
+    const running = {
+      ...p.task('R1', 'Old mission.'),
+      status: 'running',
+      started: '2026-12-18T00:00:00.000Z',
+      added_by: 'orchestrator',
+      owned_files: [`${O}merge-track.mjs`],
+    };
+    seedQueue(p.folder, { projects: {}, tasks: [running], extra: { limits: {} } });
+    const mission = 'New mission for the merge.\n\n## Content\n1. a\n2. b\n3. c\n4. d\n5. e\n6. f\n';
+    const r = inFolder(p)('edit', 'R1', '--json', JSON.stringify({ mission }));
+    expect(r.code, r.err).toBe(0);
+    expect(p.get('R1').mission).toBe(mission);
+    expect(r.out).toContain('WARNING: R1: a K task with 6 numbered content points (over 5)');
+    expect(r.out).toContain('MIRROR HINT R1: ');
+    expect(r.out).toMatch(/WARNING: R1: strict add .*no acceptance.*\(an edit is not refused on it\)/);
   }, 60_000);
 });

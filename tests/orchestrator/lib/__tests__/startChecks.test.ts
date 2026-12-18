@@ -567,30 +567,91 @@ describe('TASKQ-ADD-1: strict add for orchestrator-written tasks', () => {
     const marked = clean({ mission: 'Change lib/a.js and write lib/other.js (new).' });
     expect(strictOf(marked)[0]).toMatch(/new file\(s\) not in new_files: lib\/other\.js/);
   });
-  it('(e) a guard task without a never / must not / fails closed criterion is refused', () => {
+  it('(e) TASKQ-HINTS-1: a guard task without a never / must not / fails closed criterion is added with a warning, never refused', () => {
     const g = clean({ title: 'Push guard for chat lines', acceptance: ['A push line is refused (test)'] });
-    const e = strictOf(g);
-    expect(e).toHaveLength(1);
-    expect(e[0]).toMatch(/a guard task \("guard" in the title\) with no criterion on what must never happen\. Fix: add one with "never"/);
-    expect(strictOf({ ...g, acceptance: ['An unknown line is never allowed (test)'] })).toEqual([]);
-    expect(strictOf({ ...g, acceptance: ['The guard fails closed on a parse error (test)'] })).toEqual([]);
+    const r = SC.addCheckLines(g, { baseFiles: base, ravenseat: 'rs' });
+    expect(r.errors).toEqual([]);
+    const w = r.lines.filter((l: string) => l.startsWith('WARNING: T1: a guard task ('));
+    expect(w).toEqual([
+      'WARNING: T1: a guard task ("guard" in the title) has no acceptance criterion that says what must never happen. ' +
+        'Add one with never, must not or fails closed (for example "a command it cannot read fails closed"), or an "invariant" field. Added anyway.',
+    ]);
+    expect(SC.guardWordLine({ ...g, acceptance: ['An unknown line is never allowed (test)'] })).toBeNull();
+    expect(SC.guardWordLine({ ...g, acceptance: ['The guard fails closed on a parse error (test)'] })).toBeNull();
+    expect(SC.guardWordLine({ ...g, invariant: 'no push without the owner' })).toBeNull();
+    // Only for the strict (orchestrator-written) add; missionText.js mustNeverWarning covers the rest.
+    expect(SC.guardWordLine({ ...g, added_by: 'owner' })).toBeNull();
+    expect(SC.guardWordLine(g, { proposal: true })).toBeNull();
     expect(SC.guardReason(task({ class: 'D+' }))).toBe('class D+');
     expect(SC.guardReason(task({ labels: ['security'] }))).toBe('label security');
     expect(SC.guardReason(task())).toBeNull();
   });
   it('failure path: the same task written by the owner, or without added_by, only warns', () => {
     const bad = clean({ acceptance: ['Works on Windows'], owned_files: ['lib/a.js', 'lib/fresh.js'], title: 'Guard x' });
-    expect(strictOf(bad).length).toBeGreaterThanOrEqual(3);
+    // (b) and (d); (e) is a warning since TASKQ-HINTS-1.
+    expect(strictOf(bad).length).toBeGreaterThanOrEqual(2);
     for (const by of ['owner', undefined, 'TASKQ-ADD-1']) {
       const r = SC.addCheckLines({ ...bad, added_by: by }, { baseFiles: base, ravenseat: 'rs' });
       expect(r.errors).toEqual([]);
       expect(r.lines.some((l: string) => l.includes('fail AC2') || l.includes('fails AC2'))).toBe(true);
     }
   });
+  it('TASKQ-HINTS-1: a mechanical add (base gate, ci watch, review-item) or a track proposal gets no strict refusal and no new lines', () => {
+    const bad = clean({ acceptance: [], owned_files: ['lib/a.js', 'lib/fresh.js'], title: 'Guard x', class: 'K' });
+    expect(strictOf(bad).length).toBeGreaterThanOrEqual(2);
+    for (const by of ['base gate', 'ci watch', 'ravenseat review-item', 'gate agent', 'checks agent']) {
+      const t = { ...bad, added_by: by, owned_files: [...bad.owned_files, 'plugin/scripts/orchestrator/cli/tasks.mjs'] };
+      expect(SC.strictAdd(t)).toBe(false);
+      const r = SC.addCheckLines(t, { baseFiles: base, ravenseat: 'rs' });
+      expect(r.errors.filter((e: string) => e.startsWith('strict add'))).toEqual([]);
+      expect(r.lines.filter((l: string) => /^MIRROR HINT|a guard task \(|a K task with/.test(l))).toEqual([]);
+    }
+    expect(SC.strictAddErrors(bad, { baseFiles: base, proposal: true })).toEqual([]);
+  });
   it('must not: a strict refusal never fires for a lite-mode add', () => {
     const bad = clean({ acceptance: [], owned_files: ['lib/a.js', 'lib/fresh.js'], title: 'Guard x' });
     expect(SC.addCheckLines(bad, { baseFiles: base, lite: true })).toEqual({ errors: [], lines: [] });
     expect(SC.strictAddErrors(bad, { baseFiles: base, lite: true })).toEqual([]);
+  });
+});
+
+describe('TASKQ-HINTS-1: the split warning and the edit checks', () => {
+  const points = (n: number) => Array.from({ length: n }, (_, i) => `${i + 1}. Point ${i + 1}.`).join('\n');
+  it('warns once for a K task over 5 numbered content points or 8 owned files, never refuses', () => {
+    const mission = `# X\n\n## Content\n${points(6)}\n   1. a sub point\n\n## Tests\n1. one\n2. two`;
+    expect(SC.contentPoints(mission)).toBe(6);
+    expect(SC.contentPoints(points(4))).toBe(4);
+    const t = task({ id: 'S1', mission, owned_files: Array.from({ length: 9 }, (_, i) => `lib/f${i}.js`) });
+    expect(SC.splitLine(t)).toBe(
+      'WARNING: S1: a K task with 6 numbered content points (over 5) and 9 owned files (over 8): large tasks take more fix ' +
+        'rounds. Consider splitting it into two tasks with a depends_on. Added anyway.',
+    );
+    const r = SC.addCheckLines(t, { ravenseat: 'rs' });
+    expect(r.errors).toEqual([]);
+    expect(r.lines.filter((l: string) => l.includes('a K task with'))).toHaveLength(1);
+  });
+  it('stays quiet at the limits, for another class and for a mechanical add', () => {
+    expect(SC.splitLine(task({ mission: points(5), owned_files: Array.from({ length: 8 }, (_, i) => `f${i}.js`) }))).toBeNull();
+    expect(SC.splitLine(task({ class: 'D', mission: points(9) }))).toBeNull();
+    expect(SC.splitLine(task({ mission: points(9), added_by: 'base gate' }))).toBeNull();
+  });
+  it('failurePathsWanted: add skips the "Failure paths" check in lite mode', () => {
+    expect(SC.failurePathsWanted(task())).toBe(true);
+    expect(SC.failurePathsWanted(task({ added_by: 'orchestrator' }))).toBe(true);
+    expect(SC.failurePathsWanted(task(), { lite: true })).toBe(false);
+  });
+  it('failurePathsWanted: add skips the "Failure paths" check for a mechanical add', () => {
+    for (const by of ['base gate', 'ci watch', 'ravenseat review-item', 'gate agent', 'checks agent', 'inspection agent', 'kickstart agent'])
+      expect(SC.failurePathsWanted(task({ added_by: by }))).toBe(false);
+    expect(SC.failurePathsWanted(task({ added_by: 'owner' }))).toBe(true);
+  });
+  it('editCheckLines says the strict refusals as warnings, so an edit is never refused', () => {
+    const t = task({ id: 'E1', added_by: 'orchestrator', acceptance: [], title: 'Guard x', owned_files: ['lib/a.js'] });
+    expect(SC.addCheckLines(t, { ravenseat: 'rs' }).errors.length).toBeGreaterThan(0);
+    const lines = SC.editCheckLines(t, { ravenseat: 'rs' });
+    expect(lines.some((l: string) => /^WARNING: E1: strict add .*no acceptance.*\(an edit is not refused on it\)$/.test(l))).toBe(true);
+    expect(lines.some((l: string) => l.startsWith('WARNING: E1: a guard task ('))).toBe(true);
+    expect(lines.every((l: string) => /^(WARNING|NOTE|MIRROR HINT)/.test(l))).toBe(true);
   });
 });
 
