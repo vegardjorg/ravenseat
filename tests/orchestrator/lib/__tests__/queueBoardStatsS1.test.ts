@@ -318,7 +318,8 @@ describe('ST-DATA-1 / ST-B: the 5-hour window in the quota tile', () => {
   // with no 5-hour reading (null, or a failed one) shows the 7-day figure alone, with no 5h part.
   it('a 7-day reading with fiveHour null or failed: the weekly figure alone, no 5h part', () => {
     const quota = { used_pct: 30, elapsed_pct: 40, pace_pct: 75, warn: false };
-    for (const fiveHour of [null, { state: 'error', used_pct: null, line: null }]) {
+    // A failed reading that still carries a number (review KS-S53 tests#3 L1): only state 'ok' shows the 5h part.
+    for (const fiveHour of [null, { state: 'error', used_pct: null, line: null }, { state: 'error', used_pct: 42, line: null }]) {
       const t = quotaTile(tiles({ quota, fiveHour }));
       expect(t.startsWith('Quota')).toBe(true);
       expect(t).toContain('30 % 7d');
