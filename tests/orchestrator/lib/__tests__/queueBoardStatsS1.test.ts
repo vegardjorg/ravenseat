@@ -664,7 +664,7 @@ describe('ST-C: the four sub-tabs, their folds and figures', () => {
     });
   });
 
-  // ST-INSIGHT-AUTONOMY: the two tables through the real metricsTableOf and el() (queueBoardStatsAutonomy.test.ts
+  // ST-INSIGHT-AUTONOMY: the two tables through the real metricsTableOf and el() (queueBoardStatsUnit.test.ts
   // checks the content with a stub el), so aria-labelledby is read on the DOM and names the h5 above the table.
   describe('autonomy tables', () => {
     it('each table carries aria-labelledby, and the id names the h5 heading with the table title', () => {

@@ -639,19 +639,6 @@ export function prepushPick({ pick, files, slow, redteamScript = [], isHeavyRed 
   return { e2e: e2e.sort(), red: red.sort(), why };
 }
 
-/**
- * GL-6 `--unit-only` (the K class's quick gate, gates.byClass.K): no graph walk and no e2e fan-out. The pick is
- *   - every changed test file that still exists, in any pool (an e2e test the track changed runs too);
- *   - its direct unit-pool neighbors: the unit-pool test files (scripts/test-pools.mjs isUnitFile, the set
- *     vitest.config.mjs runs as project "unit") that import a changed file directly (one edge, no further; a deleted
- *     file by its old path);
- *   - the repo-wide consistency tests (CONSISTENCY_TESTS, about 5 s);
- *   - PROC-GUARD-1: when a changed file hits the raise list (`raise`, null = off), up to REDTEAM_PICK_MAX red-team
- *     files that import a changed module (raiseRedteam); `redteamCut` names the importing ones over the cap.
- * Never FULL: what the change reaches beyond that is the full suite's before push. Pure.
- * @param {{ changed: { path: string, status: string }[], files: Map<string, string|null>, list?: Record<string,string>,
- *   raise?: string[]|null, isHeavy?: (file: string) => boolean }} o
- */
 /** The board's browser scripts: tests load them as text (readFileSync + new Function), never with an import. */
 export const BOARD_SCRIPT = /^plugin\/scripts\/orchestrator\/queue-board\/board\/([^/]+\.js)$/;
 
@@ -681,6 +668,19 @@ export function boardReaders(changed, files) {
   return out;
 }
 
+/**
+ * GL-6 `--unit-only` (the K class's quick gate, gates.byClass.K): no graph walk and no e2e fan-out. The pick is
+ *   - every changed test file that still exists, in any pool (an e2e test the track changed runs too);
+ *   - its direct unit-pool neighbors: the unit-pool test files (scripts/test-pools.mjs isUnitFile, the set
+ *     vitest.config.mjs runs as project "unit") that import a changed file directly (one edge, no further; a deleted
+ *     file by its old path);
+ *   - the repo-wide consistency tests (CONSISTENCY_TESTS, about 5 s);
+ *   - PROC-GUARD-1: when a changed file hits the raise list (`raise`, null = off), up to REDTEAM_PICK_MAX red-team
+ *     files that import a changed module (raiseRedteam); `redteamCut` names the importing ones over the cap.
+ * Never FULL: what the change reaches beyond that is the full suite's before push. Pure.
+ * @param {{ changed: { path: string, status: string }[], files: Map<string, string|null>, list?: Record<string,string>,
+ *   raise?: string[]|null, isHeavy?: (file: string) => boolean }} o
+ */
 export function unitOnlyPick({ changed, files, list = CONSISTENCY_TESTS, raise = null, isHeavy }) {
   const why = new Map();
   const live = changed.filter((c) => c.status !== 'D' && files.has(c.path));

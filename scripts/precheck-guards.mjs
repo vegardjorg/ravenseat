@@ -89,13 +89,20 @@ export function checkPathLists(files, repo = REPO, io = {}) {
 /** True when a path.relative result stays inside its base (not empty, no `..` step out, not another drive). */
 const staysInside = (rel) => Boolean(rel) && rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel);
 
-/** The repo-relative segments with each name's case as it is on disk (exact name first), or null when one is missing. */
+/**
+ * The repo-relative segments with each name's case as it is on disk (exact name first), or null when one is missing.
+ * cicd-RV115 (PRECHECK-CANON-2 security L1): then the same name in another Unicode normal form (NFC from git, NFD on
+ * disk), then ignoring case in either form, so a real file is found instead of blocking the precheck with ENOCANON.
+ */
 function caseOnDisk(root, segs, readdir = fs.readdirSync) {
   const out = [];
   let cur = root;
+  const nfc = (s) => s.normalize('NFC');
   for (const seg of segs) {
     const names = readdir(cur);
-    const pick = names.includes(seg) ? seg : names.find((n) => n.toLowerCase() === seg.toLowerCase());
+    const pick = names.includes(seg)
+      ? seg
+      : (names.find((n) => nfc(n) === nfc(seg)) ?? names.find((n) => nfc(n).toLowerCase() === nfc(seg).toLowerCase()));
     if (!pick) return null;
     out.push(pick);
     cur = path.join(cur, pick);
