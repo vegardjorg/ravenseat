@@ -1005,6 +1005,8 @@ describe('PERM-12B r2: bulk decide asks, one pass per owner message, and the own
       expect(AA.spendOwnerLine(data, 'uuid:u-1')).toBe(false);
       expect(AA.spendOwnerLine(data, 'uuid:u-2')).toBe(true);
       expect(readdirSync(join(data, AA.SPENT_DIR)).filter((n) => /^[0-9a-f]{40}$/.test(n))).toHaveLength(2);
+      // OWNER-RECORD-PROTECT-1: the store's log holds one row per spend, beside the markers.
+      expect(readFileSync(join(data, AA.SPENT_DIR, 'ledger'), 'utf8').trim().split('\n')).toHaveLength(2);
       expect(AA.spendOwnerLine(null, 'uuid:u-3')).toBe(false);
       expect(AA.spendOwnerLine(data, '')).toBe(false);
       // A data folder that cannot be made (a file in its place): no pass.
