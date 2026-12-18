@@ -15,6 +15,15 @@
 //     The denial tells the agent what to do instead (Grep, then offset and limit). For those two rules it also carries
 //     the file's outline (Markdown headings, JS/TS top-level declarations and exports, SQL create statements, with line
 //     numbers, at most 60; lib/readOutline.js). readGuard.outline false gives the text without it; it fails open.
+//   - CTX-READ-LIMIT-1: instead of that denial, a whole-file Read (no offset, no limit) of a noise file (lockfiles, *.log,
+//     *.jsonl, queue.json, queue-archive.json, tool-results/*.txt, readGuard.trimPatterns) over readGuard.trimLines (400),
+//     or of any text file over blockLines, runs trimmed: allow + updatedInput with limit (the tail of a log or .jsonl) +
+//     a note "trimmed to lines A-B of M" (with the outline for a long file). lib/readTrim.js; readGuard.trim false
+//     turns it off; it fails open. An ordinary code file under blockLines keeps the denial (never cut silently).
+//     The allow is only given when the file's real path is inside the project root or the agent's own session
+//     tool-results folder (trimAllowed) and no Read deny or ask rule in the settings files covers it (readRuleBlocks;
+//     an unreadable settings file counts as a match): otherwise the Read gets today's answer and Claude Code's own
+//     checks run. Both go through the one gate lib/readTrim.js mayAllow.
 //   - For track and track-d a Read that is let through gives a SOFT read hint (additionalContext, never block) when a file
 //     over about 300 lines is read whole (READ_HINT_MAX_LINES), or the same file is read whole a second time. The logic lives
 //     in readHint.js; the state in <Temp>/queue-read-hint/<agent_id>.json (READ_HINT_STATE overrides).
@@ -244,6 +253,11 @@ async function main() {
     maxLines: MAX,
     rules,
   });
+  // CTX-READ-LIMIT-1: a noise file or a file over blockLines read whole is trimmed instead (allow + limit + a note),
+  // never an auto-loaded denial; an ordinary code file under blockLines keeps its denial. Fails open to the rules above.
+  if (!answer || answer.rule === 'large-file' || answer.rule === 'long-file') {
+    if (trimRead(input, abs, ti, countLines, rules, cfg)) return;
+  }
   if (!answer) {
     logToolOutputRead(input, abs, ti);
     readHint(input, agentType, abs, ti, countLines);
@@ -265,6 +279,54 @@ function denyText(answer, abs, cfg) {
   } catch {
     return answer.reason; // error-ignored: the outline only adds text and must never change a denial
   }
+}
+
+/**
+ * CTX-READ-LIMIT-1: let a whole-file Read of a noise file (lockfile, log, .jsonl, queue.json, a saved tool output,
+ * readGuard.trimPatterns) or of any text file over blockLines run trimmed (lib/readTrim.js): allow + updatedInput with
+ * limit (and offset for the tail of a log) + a note "trimmed to lines A-B of M", with the outline for a long file.
+ * Returns true when it answered. Fails open: any error answers nothing and the guard goes on as before.
+ */
+function trimRead(input, abs, ti, countLines, rules, cfg) {
+  let text;
+  let plan;
+  try {
+    const T = require('./lib/readTrim.js');
+    plan = T.planTrim({
+      filePath: abs,
+      offset: ti.offset,
+      limit: ti.limit,
+      countLines,
+      blockLines: rules.blockLines,
+      settings: T.trimSettings(cfg?.readGuard),
+    });
+    if (!plan) return false;
+    // Security review H1 and r2 M1: "allow" skips Claude Code's own permission checks, so only inside the root (real
+    // path) or the agent's own tool-results, and only when no Read deny or ask rule in the settings files matches (an
+    // unreadable rule file counts as a match); anything else gets today's answer.
+    const configDir = require('./lib/clients/claude/folder.js').claudeDir();
+    const scope = { root: cfg?.root, cwd: input.cwd, session: input.session, configDir, home: os.homedir(), fs };
+    if (!T.mayAllow(abs, scope)) return false;
+    let note = T.trimNote(plan, abs);
+    if (plan.kind === 'long') {
+      try {
+        note = require('./lib/readOutline.js').withOutline(note, abs, { enabled: cfg?.readGuard?.outline !== false });
+      } catch {
+        // error-ignored: the outline only adds text
+      }
+    }
+    text = JSON.stringify(T.trimAnswer(ti, plan, note));
+  } catch {
+    return false; // error-ignored: fail open to today's rules
+  }
+  process.stdout.write(text);
+  logToolOutputRead(input, abs, ti);
+  try {
+    require('./lib/guardLog.js').recordHook({ guard: 'read', rule: `trim-${plan.kind}`, decision: 'log', input });
+  } catch {
+    // error-ignored: measurement only
+  }
+  return true;
 }
 
 /** A saved large tool output in Claude Code's session layout: projects/<project>/<session>/tool-results/<id>.txt. */
