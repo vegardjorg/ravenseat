@@ -179,6 +179,8 @@ describe('antigravity package: dry run and --apply (acceptance 2, 4a)', () => {
       const r = cliIn(tmp, args);
       expect(r.code).toBe(0);
       expect(r.lines.join('\n')).toContain('[DRY] install to');
+      // The dry run names each file it would write.
+      for (const f of ['plugin.json', 'hooks.json', 'PORT-NOTES.md', 'skills/queue/SKILL.md', 'agents/track.md']) expect(r.lines).toContain(`  ${f}`);
     }
     const build = path.relative(tmp, buildDirIn(tmp)).split(path.sep).join('/');
     // The build folder and the folders above it are the only change.
@@ -244,6 +246,27 @@ describe('antigravity package: install, backup and undo (acceptance 3)', () => {
     expect(snapshot(target)).toEqual(before);
     // A second undo of the same install is refused.
     expect(cliIn(tmp, ['--client', 'antigravity', '--undo', ID, '--apply']).code).toBe(1);
+  });
+
+  it('undo refuses a record for another plugin name and a link in the backup copy, and changes nothing', () => {
+    fixturePlugin(tmp);
+    const target = workspaceTarget(tmp);
+    write(path.join(target, 'old.txt'), 'old');
+    expect(cliIn(tmp, ['--client', 'antigravity', '--apply']).code).toBe(0);
+    const backup = path.join(tmp, 'project', '.ravenseat', 'data', 'antigravity', 'backups', ID);
+    const record = path.join(backup, 'install.json');
+    const good = fs.readFileSync(record, 'utf8');
+    const installed = snapshot(target);
+    fs.writeFileSync(record, JSON.stringify({ ...JSON.parse(good), pluginName: 'other' }));
+    expect(cliIn(tmp, ['--client', 'antigravity', '--undo', ID, '--apply']).code).toBe(1);
+    fs.writeFileSync(record, good);
+    const real = path.join(tmp, 'outside');
+    fs.mkdirSync(real);
+    fs.symlinkSync(real, path.join(backup, 'previous', 'inner'), 'junction');
+    const r = cliIn(tmp, ['--client', 'antigravity', '--undo', ID, '--apply']);
+    expect(r.code).toBe(1);
+    expect(r.lines.join('\n')).toMatch(/link/);
+    expect(snapshot(target)).toEqual(installed);
   });
 
   it('an install into a missing folder is undone by removing it; a folder changed since is refused', () => {

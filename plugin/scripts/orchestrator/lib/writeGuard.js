@@ -136,6 +136,13 @@ const PROTECTED = Object.freeze([
     re: /(?!)/, dir: /^issues$/i, anywhere: false, what: 'part of the GitHub issues store (the poll file and the issue bodies)', how: 'only ravenseat issues writes it, in the main session (cli/issues.mjs)',
     next: 'put the issue finding in track-result.md; the orchestrator runs ravenseat issues',
   },
+  // AG-HOST-SETUP-1 r2: the Antigravity package folder directly under the data folder (the build and the install backups
+  // that undo copies back into the Antigravity folder, lib/clients/antigravity/packageBuild.js); the two names of the
+  // register family are matched as well, directly under the data folder only.
+  {
+    re: /^(?:PORT-NOTES\.md|install\.json)$/i, dir: /^antigravity$/i, anywhere: false, what: 'part of the Antigravity package (its build or an install backup)', how: 'only ravenseat setup --client antigravity writes it, in the main session (lib/clients/antigravity/packageBuild.js)',
+    next: 'put the change you propose to the Antigravity package in track-result.md; the orchestrator runs ravenseat setup --client antigravity',
+  },
 ]);
 
 /** Always guarded, whatever the config says. */

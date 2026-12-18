@@ -340,7 +340,7 @@ function installPackage({ buildDir, target, backupRoot, bases, pluginName, apply
  * Puts back what the install with this id replaced (removes the folder it made when there was none). Without apply only
  * says what it would do. The target is checked again (fail closed).
  */
-function undoInstall({ backupRoot, id, bases, apply = false, platform = process.platform }) {
+function undoInstall({ backupRoot, id, bases, pluginName = 'ravenseat', apply = false, platform = process.platform }) {
   if (typeof id !== 'string' || !/^[0-9TZ-]+$/.test(id)) throw new Error('An install id (the backup folder name) is required');
   const backupDir = path.join(backupRoot, id);
   let manifest;
@@ -350,10 +350,14 @@ function undoInstall({ backupRoot, id, bases, apply = false, platform = process.
     throw new Error(`No install record for ${id}`);
   }
   if (manifest.undone) throw new Error(`The install ${id} is undone already`);
-  const { target, pluginName, hadPrevious } = manifest;
+  const { target, hadPrevious } = manifest;
+  // The plugin name is the caller's (pinned), never the record's: a changed record cannot widen the folders undo touches.
+  if (manifest.pluginName !== pluginName) throw new Error(`The install record is for another plugin than ${pluginName}`);
   checkTarget(target, { pluginName, bases, platform });
   const previous = path.join(backupDir, 'previous');
   if (hadPrevious && !isDir(previous)) throw new Error('The backup copy is missing: nothing was changed');
+  // A link in the backup copy throws here (listFiles), before anything is removed or copied (fail closed).
+  if (hadPrevious) listFiles(previous);
   // Fail closed on a folder changed since the install (files added or removed): undo would throw that work away.
   const now = fs.existsSync(target) ? listFiles(target) : [];
   if ([...now].sort().join('\n') !== [...(manifest.files ?? [])].sort().join('\n')) throw new Error('The install folder changed since the install: undo it by hand from the backup');
@@ -429,6 +433,7 @@ function cli({ args, pluginRoot, projectRoot, dataFolder, home = os.homedir(), p
     const r = installPackage({ buildDir, target, backupRoot, bases, pluginName, apply, now, platform });
     if (!r.applied) {
       out(`[DRY] install to ${target}: ${r.files.length} files${r.replaces ? `, the folder there is backed up to ${r.backup} first` : ''}.`);
+      for (const f of r.files) out(`  ${f}`);
       out('Nothing written there. Add --apply to install.');
       return 0;
     }
