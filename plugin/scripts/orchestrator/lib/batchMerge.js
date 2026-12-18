@@ -492,7 +492,7 @@ function eligibility(o, f = {}) {
   // does 'stale' (tipGate: green on exactly this tip under an older setup hash), capped per batch by staleCap.
   if (f.done === 'red') return no('the done command was red on its tip');
   if (f.done === 'missing') return no('the done command has not run green on its tip');
-  if (f.guardStop) return no(`the merge guard stops its own diff: ${f.guardStop}`);
+  if (f.guardStop) return no(f.guardEased ? `the merge guard warns on a protected path, so it merges solo: ${f.guardStop}` : `the merge guard stops its own diff: ${f.guardStop}`);
   if (f.foreign?.length) return no(`it changes file(s) another active task owns: ${f.foreign.slice(0, 3).join(', ')}`);
   if (f.hotspots?.length) return no(`it changes hotspot(s) not agreed in its hotspot_patch: ${f.hotspots.slice(0, 3).join(', ')}`);
   if (f.shareStop) return no(f.shareStop);
