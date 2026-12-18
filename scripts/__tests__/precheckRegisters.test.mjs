@@ -211,6 +211,41 @@ describe('sink register row (INSP-68)', () => {
     // A path that does not exist is still a plain skip (a deleted file in the change list), not a problem.
     expect(checkFiles(['scripts/gone.mjs'], repo)).toEqual([]);
   });
+  it('fails closed: a stat error other than ENOENT (EACCES, ELOOP) is a named line, not a skip as if deleted (fix round 1 security L1)', () => {
+    put('scripts/r.mjs', RENAME);
+    put(`${LIB}/replyTailLog.js`, WRITER);
+    for (const code of ['EACCES', 'ELOOP']) {
+      const io = {
+        stat: () => {
+          throw Object.assign(new Error('fake-stat'), { code });
+        },
+      };
+      // Red with fs.existsSync: it swallows the error, so the path is skipped and the list is empty.
+      expect(() => canonRels(repo, 'scripts/r.mjs', io)).toThrow(`precheck: cannot resolve scripts/r.mjs: ${code}`);
+      expect(checkRegisters([`${LIB}/replyTailLog.js`], repo, io)).toEqual([`precheck: cannot resolve ${LIB}/replyTailLog.js: ${code}`]);
+    }
+    // ENOENT with no link at the place: really absent, a plain skip.
+    expect(canonRels(repo, 'scripts/gone.mjs')).toEqual([]);
+  });
+  it('fails closed: a dangling link in the repo is a named line (fix round 1 security L1)', (ctx) => {
+    const out = fs.mkdtempSync(path.join(os.tmpdir(), 'pr-out-'));
+    try {
+      linkDir(out, path.join(repo, 'scripts', 'dead'), ctx);
+      fs.rmSync(out, { recursive: true, force: true });
+      expect(() => canonRels(repo, 'scripts/dead')).toThrow('precheck: cannot resolve scripts/dead: EDANGLING');
+    } finally {
+      fs.rmSync(path.join(repo, 'scripts', 'dead'), { recursive: true, force: true });
+      fs.rmSync(out, { recursive: true, force: true });
+    }
+  });
+  it('fails closed: a path inside the repo with no spelling on disk (8.3, NFC/NFD) is a named line (fix round 1 security L2)', () => {
+    put(`${LIB}/replyTailLog.js`, WRITER);
+    // A directory read that never lists the name, as a short name or another Unicode form would give.
+    const io = { readdir: () => [] };
+    // Red without the throw: caseOnDisk gives null and the own place is dropped without a word ([] when the target is outside).
+    expect(() => canonRels(repo, `${LIB}/replyTailLog.js`, io)).toThrow(`precheck: cannot resolve ${LIB}/replyTailLog.js: ENOCANON`);
+    expect(checkFiles([`${LIB}/replyTailLog.js`], repo, io)).toContain(`precheck: cannot resolve ${LIB}/replyTailLog.js: ENOCANON`);
+  });
   it('fails closed on a register without its patterns', () => {
     put(`${LIB}/sinkRegister.js`, 'module.exports = {};\n');
     put(`${LIB}/replyTailLog.js`, WRITER);
