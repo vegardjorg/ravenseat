@@ -1,7 +1,7 @@
 // =============================================================
 // lib/clientCanary.js: the client format canary in the core (roadmap 0w W4): one doctor row and the facts for one card
-// on the Checks tab. The reading itself is the adapter's (clientFor().canary and
-// clientFor().transcripts); this file only words it and decides where it shows.
+// on the Checks tab. The reading itself is the host session's adapter's (its canary and transcripts, through
+// lib/hostSession.js, HN-3b); this file only words it and decides where it shows.
 //
 //   setupOf()                  { on: true } (client.canary and client.shapeLog retired, SETTINGS-CUT-B)
 //   readLatest(mainTree, o)    the canary summary of the newest transcript of the project (a tail only), or null
@@ -28,17 +28,26 @@ const UPDATE = 'claude plugin update ravenseat@ravenseat, then /reload-plugins';
 // The owner opens it themselves; Claude does not post there for them (GitHub #4).
 const REPORT = 'https://github.com/vegardjorg/ravenseat/issues';
 
-const adapter = () => require('./clients/index.js').clientFor();
+/**
+ * The host session's adapter (lib/hostSession.js, HN-3b), or the one the caller passes. The canary is the host's own
+ * transcript format: a host without `canary` or `transcripts` (Codex, Antigravity today) has no canary row, never a
+ * Claude row about another client's session.
+ */
+const adapter = (env = process.env) => require('./hostSession.js').hostClient({ env });
 
 /** The canary settings. SETTINGS-CUT-B: client.canary and client.shapeLog are retired; the canary is always on. */
 function setupOf() {
   return { on: true };
 }
 
-/** The summary of the newest transcript's tail, or null (no folder, no file, unreadable). Never throws. */
-function readLatest(mainTree, { env = process.env, home } = {}) {
+/**
+ * The summary of the newest transcript's tail, or null (no folder, no file, unreadable, or a host without a canary).
+ * Never throws. `client` replaces the host adapter (a bridge or a test).
+ */
+function readLatest(mainTree, { env = process.env, home, client } = {}) {
   try {
-    const C = adapter();
+    const C = client ?? adapter(env);
+    if (!C?.canary || !C.transcripts) return null;
     const dir = C.transcripts.transcriptsDir(mainTree, home ? { env, home } : { env });
     const file = C.transcripts.newestTranscript(dir);
     return file ? C.canary.readFile(file) : null;
@@ -54,9 +63,10 @@ const versionText = (s) => (s.newest ? `Claude Code ${s.newest}` : 'Claude Code 
  * The doctor row, or null without a summary. `update` is how to update the copy that runs here (lib/pluginInstall.js
  * updateCommand, IN-2): a pinned copy must not be told to update the global install.
  */
-function doctorRow(s, { cli = 'ravenseat', update = UPDATE } = {}) {
+function doctorRow(s, { cli = 'ravenseat', update = UPDATE, client } = {}) {
   if (!s) return null;
-  const C = adapter().canary;
+  const C = (client ?? adapter())?.canary;
+  if (!C) return null;
   const name = 'canary';
   // Only row types that carry no cost (session metadata): INFO, nothing is counted short (IN-2).
   if (C.costFreeOnly(s))
@@ -91,10 +101,11 @@ function doctorRow(s, { cli = 'ravenseat', update = UPDATE } = {}) {
   return { status: 'OK', name, message: `${versionText(s)}: the last ${s.rows} row(s) of the newest transcript read as expected`, fix: null };
 }
 
-/** The facts the Checks card reads. signal false without a summary. */
-function facts(s) {
+/** The facts the Checks card reads. signal false without a summary (or a host without a canary). */
+function facts(s, { client } = {}) {
   if (!s) return { signal: false };
-  const C = adapter().canary;
+  const C = (client ?? adapter())?.canary;
+  if (!C) return { signal: false };
   return { signal: C.hasSignal(s) && !C.costFreeOnly(s), version: s.newest, newer: s.newer, covered: s.covered, lines: C.news(s) };
 }
 

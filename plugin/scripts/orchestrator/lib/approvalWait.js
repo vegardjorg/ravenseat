@@ -25,8 +25,12 @@ const fs = require('node:fs');
 const FB = require('./store/fileBackend.js');
 const path = require('node:path');
 
-/** The client adapter (0w W2b1): the transcript rows and the subagent file names are its format, read on first use. */
-const client = () => require('./clients/index.js').clientFor();
+/**
+ * The client adapter (0w W2b1): the transcript rows and the subagent file names are its format, read on first use.
+ * HN-3b (form P, plans/host-neutral-2026-12.md): the readers also take it as a `client` option, so a Codex or
+ * Antigravity bridge passes its own; the Claude hooks pass none and get this default.
+ */
+const defaultClient = () => require('./clients/index.js').clientFor();
 
 const FILE = 'approval-waits.json';
 /** How much of the end of a transcript is read: the last tool call and its result are always near the end. */
@@ -96,19 +100,23 @@ function missionTask(head, ids, { trackFromText, taskIdFor }) {
 /**
  * The tool call at the end of a transcript that has no result yet, or null. Reads the JSONL lines (a first line cut by
  * the tail is skipped) and pairs `tool_use` ids with `tool_result.tool_use_id`.
+ * @param {string} text @param {{ client?: object }} [o] the adapter (default: the default client)
  * @returns {{ tool: string, id: string } | null}
  */
-function pendingToolUse(text) {
-  const c = pendingCall(text);
+function pendingToolUse(text, { client } = {}) {
+  const c = pendingCall(text, { client });
   return c ? { id: c.id, tool: c.tool } : null;
 }
 
 /**
  * pendingToolUse with the call's input too (the main-session prompt row reads its command; only the first word is kept).
+ * @param {string} text @param {{ client?: object }} [o] the adapter (default: the default client); one without entries
+ *   sees no call
  * @returns {{ tool: string, id: string, input: unknown } | null}
  */
-function pendingCall(text) {
-  const E = client().entries;
+function pendingCall(text, { client = defaultClient() } = {}) {
+  const E = client.entries;
+  if (!E) return null;
   const open = new Map();
   const openMsgs = new Set();
   for (const line of String(text ?? '').split(/\r?\n/)) {
@@ -204,9 +212,9 @@ function promptRow({ tool, input, mode, time }) {
  * (or the transcript cannot be read). An open Agent/Task call is left out, as in mainSessionPending: the prompt then
  * belongs to the subagent, not to the main session.
  */
-function mainPromptRow(transcriptPath, mode, { readTail: tail = readTail, now = Date.now() } = {}) {
+function mainPromptRow(transcriptPath, mode, { readTail: tail = readTail, now = Date.now(), client } = {}) {
   if (typeof transcriptPath !== 'string' || !transcriptPath) return null;
-  const c = pendingCall(tail(transcriptPath));
+  const c = pendingCall(tail(transcriptPath), { client });
   if (!c || AGENT_TOOLS.has(c.tool)) return null;
   return promptRow({ tool: c.tool, input: c.input, mode, time: new Date(now).toISOString() });
 }
@@ -227,7 +235,7 @@ const AGENT_TOOLS = new Set(['Agent', 'Task']);
  * a foreground subagent runs then, and a prompt that fires belongs to that subagent, not to the main session.
  * @returns {{ tool: string, id: string, ms: number } | null}
  */
-function mainSessionPending(transcriptPath, { now = Date.now(), maxIdleMs = MAIN_WAIT_MS, readTail: tail = readTail } = {}) {
+function mainSessionPending(transcriptPath, { now = Date.now(), maxIdleMs = MAIN_WAIT_MS, readTail: tail = readTail, client } = {}) {
   if (!transcriptPath) return null;
   let ms;
   try {
@@ -236,7 +244,7 @@ function mainSessionPending(transcriptPath, { now = Date.now(), maxIdleMs = MAIN
     return null;
   }
   if (maxIdleMs > 0 && now - ms > maxIdleMs) return null;
-  const p = pendingToolUse(tail(transcriptPath));
+  const p = pendingToolUse(tail(transcriptPath), { client });
   return p && !AGENT_TOOLS.has(p.tool) ? { ...p, ms } : null;
 }
 
@@ -277,18 +285,22 @@ function recentMainGuardAsk(timeLogFile, { now = Date.now(), windowMs = GUARD_AS
   return false;
 }
 
-/** The session's subagent transcript folder from the main transcript path (<root>/<session>.jsonl → <root>/<session>/subagents). */
-function subagentDir(transcriptPath) {
-  if (!transcriptPath) return null;
-  return client().transcripts.subagentsDirOf(transcriptPath);
+/**
+ * The session's subagent transcript folder from the main transcript path (<root>/<session>.jsonl → <root>/<session>/subagents).
+ * `client` is the adapter (default: the default client); one without transcripts gives null.
+ */
+function subagentDir(transcriptPath, { client = defaultClient() } = {}) {
+  if (!transcriptPath || !client.transcripts) return null;
+  return client.transcripts.subagentsDirOf(transcriptPath);
 }
 
 /** An agent id as the board keeps it: letters, digits, _ and - only (another file name is not an agent of ours). */
 const AGENT_ID = /^[A-Za-z0-9_-]+$/;
 
-/** The agent id of a file in the subagents folder, or null. */
-function agentOfFile(name) {
-  const id = client().transcripts.agentOfFile(name);
+/** The agent id of a file in the subagents folder, or null (also for an adapter without transcripts). */
+function agentOfFile(name, client = defaultClient()) {
+  if (!client.transcripts) return null;
+  const id = client.transcripts.agentOfFile(name);
   return id !== null && AGENT_ID.test(id) ? id : null;
 }
 
@@ -296,10 +308,10 @@ function agentOfFile(name) {
  * The agents in a session that wait on a tool call: newest transcript first, at most MAX_AGENTS looked at.
  * @returns {{ agent_id: string, tool: string }[]}
  */
-function waitingAgents(dir, { readTail: tail = readTail, now = Date.now(), maxIdleMs = MAX_IDLE_MS } = {}) {
+function waitingAgents(dir, { readTail: tail = readTail, now = Date.now(), maxIdleMs = MAX_IDLE_MS, client = defaultClient() } = {}) {
   let names;
   try {
-    names = fs.readdirSync(dir).filter((n) => agentOfFile(n) !== null);
+    names = fs.readdirSync(dir).filter((n) => agentOfFile(n, client) !== null);
   } catch {
     return [];
   }
@@ -316,8 +328,8 @@ function waitingAgents(dir, { readTail: tail = readTail, now = Date.now(), maxId
     .slice(0, MAX_AGENTS);
   const out = [];
   for (const { n, ms } of withTime) {
-    const p = pendingToolUse(tail(path.join(dir, n)));
-    if (p) out.push({ agent_id: agentOfFile(n), tool: p.tool, call: p.id, ms });
+    const p = pendingToolUse(tail(path.join(dir, n)), { client });
+    if (p) out.push({ agent_id: agentOfFile(n, client), tool: p.tool, call: p.id, ms });
   }
   return out;
 }
