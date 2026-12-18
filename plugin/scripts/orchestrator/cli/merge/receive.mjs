@@ -32,6 +32,101 @@ const GUIDANCE = require('./lib/guidance.js');
 // The wiring spec as open items that stop done (receive records them, merge's done step checks them).
 const WI = require('./lib/wiringItems.js');
 
+// ---- RECEIVE-SUMMARY-1 (FR-143): the summary block at the end of every receive run ----------------------------------
+// The orchestrator reads only the tail of a long (background) receive output, never a shell grep on it (a grep -E with |
+// on a Temp path raised a permission dialog). So receive ends with one block of COPIES of its key lines: the gates
+// verdict, the done command verdict, NOT DONE, the RESULT line, the WIRING line and the reviewer (or fix track) start
+// lines. Every line between the frame lines is a line printed above, byte for byte; the frame carries the WIRE count.
+
+/** The key lines the summary copies (each one a line receive or a step it runs prints above). */
+const SUMMARY_KEEP = [
+  /^Gates (?:GREEN|RED|green) at /,
+  /^(?:BATCH|MERGE) GATE DECIDES: /,
+  /^Done command (?:GREEN|RED) /,
+  /^NOT DONE: /,
+  /\bRESULT status=\S/,
+  /^WIRING: \d+ open item/,
+  /^\s*subagent_type=\S/,
+];
+
+/** At most this many copied lines (a long dispatch list stays readable; the frame says how many were left out). */
+const SUMMARY_MAX = 40;
+
+/** Is this printed line one the summary copies? Pure. */
+export function summaryKeeps(line) {
+  const l = String(line ?? '');
+  return l.length > 0 && l.length <= 4000 && SUMMARY_KEEP.some((re) => re.test(l));
+}
+
+/**
+ * The summary block for the key lines of one receive run, in the order they were printed (a repeated line once). The
+ * first and last line are the frame; every line between them is one of `kept`, unchanged. Pure.
+ * @param {string} id
+ * @param {string[]} kept the printed lines summaryKeeps chose, in order
+ * @param {{ wire?: number|null }} [o] the WIRE lines in the track's report (null: not read in this run)
+ * @returns {string[]}
+ */
+export function summaryBlock(id, kept, { wire = null } = {}) {
+  const lines = [...new Set((kept ?? []).filter((l) => summaryKeeps(l)))];
+  const shown = lines.slice(-SUMMARY_MAX);
+  const cut = lines.length - shown.length;
+  const wirePart = wire == null ? 'WIRE lines: not read' : `WIRE lines: ${Number(wire) || 0}`;
+  const parts = [wirePart, `${shown.length} key line(s) copied from above${cut ? `, the first ${cut} left out` : ''}`];
+  return [`SUMMARY ${id} (${parts.join('; ')}):`, ...shown, `END SUMMARY ${id}`];
+}
+
+/**
+ * The tap behind the summary: what receive (and every step it runs) writes to stdout passes through it unchanged, and
+ * the key lines are kept; when the process ends (a normal end, a die, a red gate's exit) the block is written last. One
+ * per process (the CLI runs one receive); module state on purpose, since the steps end the process in many places.
+ */
+let summaryTap = null;
+
+/**
+ * Starts the tap (once per process). `out` and `proc` are for tests; the CLI passes nothing.
+ * @returns {{ setWire: (n: number|null) => void, flush: () => string[] }}
+ */
+export function startSummary(id, { out = process.stdout, proc = process } = {}) {
+  if (summaryTap) return summaryTap;
+  const kept = [];
+  let wire = null;
+  let rest = '';
+  let done = false;
+  const orig = out.write;
+  const take = (text) => {
+    const parts = (rest + text).split(/\r?\n/);
+    rest = parts.pop() ?? '';
+    if (rest.length > 8000) rest = ''; // one huge line without an end is no key line
+    for (const l of parts) if (summaryKeeps(l)) kept.push(l);
+  };
+  out.write = function summaryWrite(chunk, ...more) {
+    try {
+      if (!done) take(typeof chunk === 'string' ? chunk : Buffer.isBuffer(chunk) || chunk instanceof Uint8Array ? Buffer.from(chunk).toString('utf8') : '');
+    } catch {
+      // error-ignored: the summary is a reading aid; the output itself goes on unchanged
+    }
+    return orig.call(this, chunk, ...more);
+  };
+  const flush = () => {
+    if (done) return [];
+    if (rest && summaryKeeps(rest)) kept.push(rest);
+    done = true;
+    out.write = orig;
+    const block = summaryBlock(id, kept, { wire });
+    // A line printed without its newline ends first, so the frame starts on a line of its own.
+    orig.call(out, `${rest ? '\n' : ''}${block.join('\n')}\n`);
+    return block;
+  };
+  proc.once('exit', flush);
+  summaryTap = { setWire: (n) => { wire = n == null ? null : Number(n) || 0; }, flush };
+  return summaryTap;
+}
+
+/** For tests: forget the tap of this process (the CLI never calls it). */
+export function resetSummary() {
+  summaryTap = null;
+}
+
 /**
  * The first step of `ravenseat receive` (the usage is at the top of queue.mjs): the task, the stops, and the delivery as
  * the track left it. Returns what the later steps read.
@@ -68,6 +163,8 @@ export function receiveIntake() {
   // LOG-6 (RCV-DEDUP-1): one receive per track, claimed before the first write (the queue, the package folder rev-<id>
   // below), so a second receive of the same id is refused with ALREADY RECEIVING and leaves the live one's package alone.
   claimReceive(id);
+  // RECEIVE-SUMMARY-1: from here every line receive prints passes the tap, and the run ends with the summary block.
+  startSummary(id);
   /** Prints the track's owner questions. They would otherwise stay in a file nobody opens. */
   const printQuestion = (asked) => {
     console.log(`Owner question(s) from the track (${asked.count}), also in ${CLI} decide:`);
@@ -938,6 +1035,7 @@ export function receivePackage({
     const fromReport = WI.parseWiring(reportText);
     return fromReport.lines ? { ...fromReport, source: 'report' } : { ...WI.parseWiring(trackReply), source: 'reply' };
   })();
+  summaryTap?.setWire(wiringRead.lines ?? 0); // RECEIVE-SUMMARY-1: the WIRE count in the summary's frame
   // review.catchableBy (GF-3, off by default): one more line in each reviewer prompt asking for catchable_by.
   const catchable = require('./lib/findingLine.js').catchableOn(CONFIG);
   // REVIEW-SHA-1: the commit and review round this package covers, as one line in each prompt (RI.bindingLine). The
