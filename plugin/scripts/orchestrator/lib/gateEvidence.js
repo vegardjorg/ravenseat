@@ -153,6 +153,13 @@ const MODES = ['own', 'external', 'off'];
 
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const commandList = (v) => (Array.isArray(v) ? v.filter((g) => typeof g === 'string' && g.trim()).map((g) => g.trim()) : []);
+/**
+ * GATE-PATHS-OBJ-1 (review 18.12 H2): a configured gate list (gates.quick, gates.full, a class list) as { cmd, paths }
+ * rows, through the one normaliser lib/gateClass.js shares (gateRows), so an ECO-4 object row { cmd, paths } is never
+ * dropped. commandList stays for the lists an entry stores (always strings).
+ */
+const gateRowList = (v) => require('./gateClass.js').gateRows(v);
+const gateCommands = (v) => gateRowList(v).map((r) => r.cmd);
 /** The zero-test hits of a run as stored in an entry (lib/zeroTests.js): { command, runner, signal }, short strings. */
 const zeroTestsList = (v) =>
   (Array.isArray(v) ? v : [])
@@ -172,8 +179,11 @@ const zeroTestsList = (v) =>
  */
 function setupHash(gates) {
   const sha = (x) => crypto.createHash('sha256').update(JSON.stringify(x)).digest('hex');
-  const quick = commandList(gates?.quick);
-  const full = commandList(gates?.full);
+  // GATE-PATHS-OBJ-1: a string row hashes as before (so a string-only setup keeps its hash); an object row with paths
+  // hashes with them, so a changed paths list is another setup.
+  const hashRows = (list) => gateRowList(list).map((r) => (r.paths ? { cmd: r.cmd, paths: r.paths } : r.cmd));
+  const quick = hashRows(gates?.quick);
+  const full = hashRows(gates?.full);
   const v1 = sha({ v: 1, quick, full });
   return `${v1}.q${sha({ v: 2, quick }).slice(0, 32)}.f${sha({ v: 2, full }).slice(0, 32)}`;
 }
@@ -1408,7 +1418,7 @@ function externalEntry({ sha, setupHash: hash, gates, checks, branch = null }) {
     ok: true,
     exit: 0,
     clean: true,
-    gates: commandList(gates),
+    gates: gateCommands(gates),
     failed: [],
     main_tree: true,
     runner: RUNNER_EXTERNAL,
@@ -1489,10 +1499,27 @@ function coverageLine(e) {
   return parts.join(', ');
 }
 
-/** Did the entry run every one of `commands`? */
-function covers(e, commands) {
+/**
+ * Did the entry run every one of `commands`? `commands` holds strings or { cmd, paths } rows (gateClass gateRows); an
+ * object row is never dropped (GATE-PATHS-OBJ-1, review 18.12 H2).
+ * H3: a row a --quick run skipped for its paths (the entry's path_skipped) counts as covered only when the row itself
+ * carries its paths, the caller passes the changed files of the commit (`changed`, the real git diff against the base)
+ * and none of them matches those paths (lib/gatePaths.js fileMatches, the rule the skip itself used). A plain string,
+ * an unknown changed list (null) or a changed file under the paths: not covered, so the gate runs. Pure.
+ * @param {object} e
+ * @param {unknown[]} commands
+ * @param {{ changed?: string[]|null }} [o]
+ */
+function covers(e, commands, { changed = null } = {}) {
   const ran = new Set(commandList(e?.gates));
-  return commandList(commands).every((c) => ran.has(c));
+  const skipped = new Set(commandList(e?.path_skipped));
+  const files = Array.isArray(changed) ? changed.filter((f) => typeof f === 'string') : null;
+  const untouched = (paths) => {
+    if (!files || files.length !== changed.length) return false;
+    const GP = require('./gatePaths.js');
+    return !files.some((f) => GP.fileMatches(paths, f));
+  };
+  return gateRowList(commands).every((r) => ran.has(r.cmd) || (Array.isArray(r.paths) && skipped.has(r.cmd) && untouched(r.paths)));
 }
 
 /**
@@ -1500,9 +1527,10 @@ function covers(e, commands) {
  * it is trusted for the caller's setup (trusted: the writer, `setupHash`, `legacy`). Green or red: the newest decides.
  * null when there is none.
  * @param {object[]} entries
- * @param {{ sha: string|null, kinds?: string[], commands?: string[], setupHash?: string|null, legacy?: boolean }} q
+ * `commands` may hold { cmd, paths } rows and `changed` the commit's changed files (covers: a path-skipped row).
+ * @param {{ sha: string|null, kinds?: string[], commands?: unknown[], changed?: string[]|null, setupHash?: string|null, legacy?: boolean }} q
  */
-function latest(entries, { sha, kinds = ['quick', 'full'], commands = [], setupHash: want = null, legacy = true, external = null }) {
+function latest(entries, { sha, kinds = ['quick', 'full'], commands = [], changed = null, setupHash: want = null, legacy = true, external = null }) {
   if (!sha) return null;
   const list = (entries ?? []).filter(
     (e) =>
@@ -1510,7 +1538,7 @@ function latest(entries, { sha, kinds = ['quick', 'full'], commands = [], setupH
       e.sha === sha &&
       e.clean === true &&
       kinds.includes(e.kind) &&
-      covers(e, commands) &&
+      covers(e, commands, { changed }) &&
       trusted(e, { setupHash: want, legacy, external }),
   );
   return list.length ? list[list.length - 1] : null;
@@ -1520,9 +1548,9 @@ function latest(entries, { sha, kinds = ['quick', 'full'], commands = [], setupH
  * The verdict for a commit: "green" (the newest matching entry is green), "red" (it is red) or "missing" (none).
  * "off" when there are no commands to require (no gates set up of that kind). The query is latest's.
  */
-function verdict(entries, { sha, kinds = ['quick', 'full'], commands = [], setupHash: want = null, legacy = true, external = null }) {
-  if (!commandList(commands).length) return 'off';
-  const e = latest(entries, { sha, kinds, commands, setupHash: want, legacy, external });
+function verdict(entries, { sha, kinds = ['quick', 'full'], commands = [], changed = null, setupHash: want = null, legacy = true, external = null }) {
+  if (!gateRowList(commands).length) return 'off';
+  const e = latest(entries, { sha, kinds, commands, changed, setupHash: want, legacy, external });
   if (!e) return 'missing';
   return e.ok === true ? 'green' : 'red';
 }
@@ -1545,7 +1573,7 @@ function fullGateVerdict({ folder, sha, cfg }) {
  * with an empty list). Pure.
  */
 function verdictFor(entries, { sha, cfg }) {
-  const commands = commandList(cfg?.gates?.full);
+  const commands = gateCommands(cfg?.gates?.full);
   // Mode off (the track's word counts) requires no full gate either: 'off', so the push guard's question and push-check's
   // BLOCKED no longer come from a missing entry (off switches, owner request 02.12.2026).
   if (!commands.length || modeOf(cfg) === 'off') return 'off';
@@ -1563,7 +1591,7 @@ function verdictFor(entries, { sha, cfg }) {
  * verdictFor, but legacy entries never count, so only an orchestrator run with the current setup hash speaks. Pure.
  */
 function strictFullVerdict(entries, { sha, cfg }) {
-  const commands = commandList(cfg?.gates?.full);
+  const commands = gateCommands(cfg?.gates?.full);
   if (!commands.length || modeOf(cfg) === 'off') return 'off';
   return verdict(entries, {
     sha,
@@ -1594,7 +1622,7 @@ function newestFullBase(entries, { ancestors, cfg }) {
     const v = strictFullVerdict(entries, { sha: list[i], cfg });
     if (v === 'green') return { sha: list[i], back: i, verdict: 'green', failing: null };
     if (v === 'red') {
-      const e = latest(entries, { sha: list[i], kinds: ['full'], commands: commandList(cfg?.gates?.full), setupHash: setupHash(cfg?.gates), legacy: false });
+      const e = latest(entries, { sha: list[i], kinds: ['full'], commands: gateCommands(cfg?.gates?.full), setupHash: setupHash(cfg?.gates), legacy: false });
       const failing = Array.isArray(e?.failing_files) && e.failing_files.length ? e.failing_files.map(String) : null;
       // rf1 SEC-M2: the files its file rerun found flaky (green alone while the others stayed red).
       const flaky = Array.isArray(e?.flaky_files) && e.flaky_files.length ? e.flaky_files.map(String) : null;
@@ -1675,7 +1703,7 @@ function deltaProofOn(cfg) {
  */
 function deltaCheck(entries, { sha, cfg, git }) {
   const at = String(sha ?? '').slice(0, 7);
-  const quick = commandList(cfg?.gates?.quick);
+  const quick = gateCommands(cfg?.gates?.quick);
   if (!quick.length) return { ok: false, why: 'no quick gates are set up, so there is no delta run' };
   const d = latest(entries, { sha, kinds: ['delta'], commands: quick, setupHash: setupHash(cfg?.gates), legacy: false });
   // dp1 item 15 (owner decision): a change that is only plain docs (the root allow list, no test file) since a GREEN full
@@ -1879,7 +1907,7 @@ function pushProof({ folder, sha, cfg, git = null, gh = null }) {
           ? latest(entries, {
               sha,
               kinds: ['full'],
-              commands: commandList(cfg?.gates?.full),
+              commands: gateCommands(cfg?.gates?.full),
               setupHash: setupHash(cfg?.gates),
               external: modeOf(cfg) === 'external' ? externalNames(cfg) : null,
             })

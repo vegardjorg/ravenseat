@@ -24,9 +24,33 @@ const MG = require('./mergeGuard.js');
 const CLASSES = Object.freeze(['U', 'K', 'D', 'D+']);
 const RAISED = 'D+';
 
-/** The commands in a list, trimmed, without blanks. */
+/**
+ * GATE-PATHS-OBJ-1 (review 18.12 H2): the rows of a gate list as { cmd, paths }, the one normaliser the class pick and
+ * the gate evidence (lib/gateEvidence.js) share. A row is a command string or an ECO-4 object { cmd, paths }
+ * (lib/gatePaths.js): the object's cmd counts like a string, so an object row is never dropped. paths is null (the
+ * row always runs and must always be covered) for a string, and for an object whose paths list is missing or not a
+ * non-empty list of non-empty strings (fail closed: a row with an unreadable paths list is never skipped). Blank rows
+ * and objects without a command string are left out, as blank strings always were. Pure.
+ * @param {unknown} list
+ * @returns {{ cmd: string, paths: string[]|null }[]}
+ */
+function gateRows(list) {
+  const rows = [];
+  for (const r of Array.isArray(list) ? list : []) {
+    if (typeof r === 'string') {
+      if (r.trim()) rows.push({ cmd: r.trim(), paths: null });
+      continue;
+    }
+    if (!r || typeof r !== 'object' || Array.isArray(r) || typeof r.cmd !== 'string' || !r.cmd.trim()) continue;
+    const ok = Array.isArray(r.paths) && r.paths.length > 0 && r.paths.every((p) => typeof p === 'string' && p.trim());
+    rows.push({ cmd: r.cmd.trim(), paths: ok ? r.paths.map((p) => p.trim()) : null });
+  }
+  return rows;
+}
+
+/** The commands in a list (strings or { cmd, paths } rows, gateRows), trimmed, without blanks. */
 function commandsOf(list) {
-  return (Array.isArray(list) ? list : []).filter((c) => typeof c === 'string' && c.trim()).map((c) => c.trim());
+  return gateRows(list).map((r) => r.cmd);
 }
 
 /** Is gates.byClass set (an object with at least one class list)? */
@@ -37,12 +61,15 @@ function byClassOn(gates) {
 
 /**
  * The command list for one class: gates.byClass[cls] when that is a list, else gates.quick.
- * @returns {{ commands: string[], from: string }}
+ * `rows` (GATE-PATHS-OBJ-1) are the same commands with their paths lists (gateRows), for the evidence match
+ * (lib/gateEvidence.js covers), which honours a path-skipped row only through its paths.
+ * @returns {{ commands: string[], rows: { cmd: string, paths: string[]|null }[], from: string }}
  */
 function classList(gates, cls) {
   const by = gates?.byClass;
-  if (byClassOn(gates) && CLASSES.includes(cls) && Array.isArray(by[cls])) return { commands: commandsOf(by[cls]), from: `gates.byClass.${cls}` };
-  return { commands: commandsOf(gates?.quick), from: 'gates.quick' };
+  const own = byClassOn(gates) && CLASSES.includes(cls) && Array.isArray(by[cls]);
+  const rows = gateRows(own ? by[cls] : gates?.quick);
+  return { commands: rows.map((r) => r.cmd), rows, from: own ? `gates.byClass.${cls}` : 'gates.quick' };
 }
 
 /** The first changed file on a protected path, with the entry it matched: { path, entry } or null. */
@@ -80,7 +107,7 @@ function raiseList(gates, protectedPaths) {
  */
 function gatesForTask(task, changedFiles, { gates, protectedPaths, migrations = null } = {}) {
   const asked = typeof task?.class === 'string' ? task.class.trim() : null;
-  if (!byClassOn(gates)) return { asked, cls: asked, commands: commandsOf(gates?.quick), from: 'gates.quick', rule: null };
+  if (!byClassOn(gates)) return { asked, cls: asked, ...classList(gates, asked), rule: null };
   let cls = asked;
   let rule = null;
   // RAISE-1: gates.raisePaths, when a list, is the raise list (the floor still counts). SEC-EASE-2 (owner 17.12): without
@@ -196,6 +223,6 @@ function overBudget(estimate, budgetSec, cls) {
 }
 
 module.exports = {
-  CLASSES, PLAN_BUDGET_SEC, RAISED, byClassOn, classList, commandsOf, gatesForTask, line, overBudget, planBudget, planEstimate,
+  CLASSES, PLAN_BUDGET_SEC, RAISED, byClassOn, classList, commandsOf, gateRows, gatesForTask, line, overBudget, planBudget, planEstimate,
   probeFor, programOf, protectedHit, raiseList, words,
 };
