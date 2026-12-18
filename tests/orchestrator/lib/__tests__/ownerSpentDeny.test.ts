@@ -319,3 +319,85 @@ describe('OWNER-SPENT-DENY-1 r1 (gap M1): the FR-90 shape through the guard', ()
     expect(OC.questionGrantFiles({ name: 'decide', args: ['--apply-recommended', '--ids', 'Q-8'] }, P, null)).toEqual([]);
   });
 });
+
+// KS-S58 (review gap#1 L1, L2): the H4W helpers on their own, not only through overrideFinding.
+describe('OWNER-SPENT-DECIDE-1: spendKeys, spendAll, keysSpentWhy, wordGrant, wordGrantDeny, ownerLineLateDeny', () => {
+  const P = ['plugin/hooks/**'];
+  const Q: Record<string, unknown> = {
+    'Q-8': { actions: { 'Add it': { addFiles: ['plugin/hooks/hooks.json'] } } },
+    'Q-9': { actions: { 'Add it': { addFiles: ['plugin/hooks/hooks.json'] } } },
+  };
+  const qOf = (id: string) => Q[id.toUpperCase()] ?? null;
+  const list = () => ({ ids: ['Q-9', 'Q-8'] });
+  /** A decide call marked as a FILE GRANT answer (questionGrantFiles fills ANSWER_IDS). */
+  const granted = (ids: string) => {
+    const call = { name: 'decide', args: ['--apply-recommended', '--ids', ids] };
+    expect(OC.questionGrantFiles(call, P, qOf, list)).toEqual(['plugin/hooks/hooks.json']);
+    return call;
+  };
+
+  it('spendKeys: one key per answered id (sorted, once each) on the line; the given key otherwise', () => {
+    const call = granted('Q-9,Q-8,Q-8');
+    expect(OC.spendKeys(call, 'L', 'K')).toEqual(['L\u0000grant\u0000q-8', 'L\u0000grant\u0000q-9']);
+    expect(OC.spendKeys(call, '', 'K')).toEqual(['K']);
+    expect(OC.spendKeys(null, 'L', 'K')).toEqual(['K']);
+    expect(OC.spendKeys({ name: 'decide', args: ['--apply-recommended', '--ids', 'Q-8'] }, 'L', 'K')).toEqual(['K']);
+  });
+
+  it('spendAll and keysSpentWhy: a partial multi-id spend (Q-8 spent, Q-9 not) gives no pass and reads as spent', () => {
+    const keys = OC.spendKeys(granted('Q-8,Q-9'), 'L', 'K');
+    const asked: string[] = [];
+    const ownerSpend = (k: string) => {
+      asked.push(k);
+      return k.endsWith('q-8') ? OC.SPENT : true;
+    };
+    const spent = new Map();
+    expect(OC.spendAll(ownerSpend, keys, spent)).toBe(false);
+    // Stops at the first key with no pass: Q-9 is never spent on this call.
+    expect(asked).toEqual([keys[0]]);
+    expect(OC.keysSpentWhy(spent, new Set(), keys)).toBe(OC.SPENT);
+    // Q-8 free, Q-9 spent: Q-8 is spent first, then the call still gives no pass.
+    const spent2 = new Map();
+    expect(OC.spendAll((k: string) => (k.endsWith('q-9') ? OC.SPENT : true), keys, spent2)).toBe(false);
+    expect(spent2.get(keys[0])).toBe(true);
+    expect(OC.keysSpentWhy(spent2, new Set(), keys)).toBe(OC.SPENT);
+    // All pass: true, and no reason.
+    const spent3 = new Map();
+    expect(OC.spendAll(() => true, keys, spent3)).toBe(true);
+    expect(OC.keysSpentWhy(spent3, new Set(), keys)).toBeNull();
+    // A key an earlier call of the same command took is spent, whatever the map says.
+    expect(OC.keysSpentWhy(spent3, new Set([keys[1]]), keys)).toBe(OC.SPENT);
+    // A record that could not be written keeps its own reason.
+    const spent4 = new Map();
+    expect(OC.spendAll(() => 'the spend record could not be written (EPERM)', keys, spent4)).toBe(false);
+    expect(OC.keysSpentWhy(spent4, new Set(), keys)).toMatch(/could not be written/);
+  });
+
+  it('wordGrant: true only for a FILE GRANT decide named by decide words', () => {
+    expect(OC.wordGrant(granted('all'))).toBe(true);
+    expect(OC.wordGrant(granted('1-2'))).toBe(true);
+    expect(OC.wordGrant(granted('Q-8,Q-9'))).toBe(false);
+    // Not marked as a FILE GRANT answer: no.
+    expect(OC.wordGrant({ name: 'decide', args: ['--apply-recommended', '--ids', 'all'] })).toBe(false);
+    expect(OC.wordGrant(null)).toBe(false);
+  });
+
+  it('wordGrantDeny: names the mapped ids and files and a runnable literal --ids; a placeholder without ids', () => {
+    const r = OC.wordGrantDeny(granted('all'), ['plugin/hooks/hooks.json']);
+    expect(r.decision).toBe('deny');
+    expect(r.rule).toBe('owner-line-one-pass');
+    expect(r.reason).toMatch(/through Q-9, Q-8/);
+    expect(r.reason).toContain('--ids "Q-9,Q-8"');
+    expect(r.reason).toContain('plugin/hooks/hooks.json');
+    expect(OC.wordGrantDeny({ name: 'decide', args: [] }, ['x.json']).reason).toContain('<the ids>');
+  });
+
+  it('ownerLineLateDeny: each late id once, a placeholder for none', () => {
+    const r = OC.ownerLineLateDeny([{ late: ['Q-3', 'Q-4'] }, { late: ['Q-3'] }]);
+    expect(r.decision).toBe('deny');
+    expect(r.rule).toBe('owner-line-one-pass');
+    expect(r.reason).toMatch(/^OWNER LINE: Q-3, Q-4 was asked after this owner line/);
+    expect(OC.ownerLineLateDeny([]).reason).toMatch(/^OWNER LINE: the question was asked/);
+    expect(OC.ownerLineLateDeny(null).reason).toMatch(/the question/);
+  });
+});

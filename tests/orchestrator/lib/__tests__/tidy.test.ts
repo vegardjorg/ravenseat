@@ -16,6 +16,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { copyRepo } from '../../__tests__/fixtures/gitTemplate';
+import { project as qaProject, registerTempCleanup, task as qaTask } from '../../__tests__/helpers/queueAttemptProject';
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const T = require('../../../../plugin/scripts/orchestrator/lib/tidy.js');
@@ -1402,5 +1403,94 @@ describe('ravenseat tidy: branches of done and cancelled tasks (CANCEL-BRANCH-1)
     const r = T.execute(p.opts({ stateTasks, tasks, finished: true, exclude: ['queue/C-4'] }));
     expect(r.removed.filter((x: { kind: string }) => x.kind === 'branch')).toEqual([]);
     expect(p.branches()).toEqual(expect.arrayContaining(['queue/C-3', 'queue/C-4']));
+  });
+});
+
+// KS-S58 (review rest of KS-S56): the finished-branch scan rules, dataOnly's negatives, the listing, and the cancel caller.
+describe('ravenseat tidy: review rest of CANCEL-BRANCH-1 (KS-S58)', () => {
+  /** A branch off main with one commit of its own file, main checked out again. */
+  const onBranch = (p: ReturnType<typeof project>, name: string, file: string) => {
+    p.g('checkout', '-q', '-b', name, 'main');
+    fs.writeFileSync(path.join(p.root, file), `${file}\n`);
+    p.g('add', file);
+    p.g('commit', '-q', '-m', file);
+    p.g('checkout', '-q', 'main');
+  };
+  const names = (list: { name: string }[]) => list.map((b) => b.name);
+
+  it('tests#2 L1: scan keeps a finished branch a worktree has checked out, or one an active task names, out of both lists', () => {
+    const p = project();
+    // Both are cherry-picked onto main, so without the rule they would go with -D.
+    onBranch(p, 'queue/C-5', 'c5.txt');
+    p.g('cherry-pick', '-x', 'queue/C-5');
+    onBranch(p, 'queue/C-6', 'c6.txt');
+    p.g('cherry-pick', '-x', 'queue/C-6');
+    onBranch(p, 'queue/C-7', 'c7.txt');
+    p.g('cherry-pick', '-x', 'queue/C-7');
+    p.g('worktree', 'add', '-q', path.join(p.wts, 'wt-c5'), 'queue/C-5');
+    const stateTasks = ['C-5', 'C-6', 'C-7'].map((id) => ({ id, status: 'cancelled', branch: `queue/${id}` }));
+    const tasks = [{ id: 'R-1', status: 'running', branch: 'queue/C-6' }];
+    const picture = T.scan(p.opts({ stateTasks, tasks, finished: true }));
+    expect(names(picture.branches)).not.toContain('queue/C-5');
+    expect(names(picture.branches)).not.toContain('queue/C-6');
+    expect(names(picture.finishedKept)).toEqual([]);
+    // The control: the same shape with no worktree and no active task goes.
+    expect(picture.branches.find((b: { name: string }) => b.name === 'queue/C-7')).toMatchObject({ force: true });
+  });
+
+  it('tests#2 L3: dataOnly is false for a worktree with a code change beside the log, and for an unmerged one', () => {
+    const p = project();
+    const mixed = p.worktree('queue-D-2');
+    fs.writeFileSync(path.join(mixed, 'run.log'), 'x\n');
+    fs.writeFileSync(path.join(mixed, 'app.ts'), 'x\n');
+    const unmerged = p.worktree('queue-D-3', { merged: false });
+    fs.writeFileSync(path.join(unmerged, 'run.log'), 'x\n');
+    const picture = T.scan(p.opts());
+    const find = (wt: string) => picture.worktrees.find((w: { path: string }) => w.path.toLowerCase() === wt.toLowerCase());
+    expect(find(mixed).dataOnly).toBe(false);
+    expect(find(mixed).reason).toBe('uncommitted changes (2)');
+    expect(find(unmerged).dataOnly).toBe(false);
+    expect(find(unmerged).reason).not.toMatch(/only data or log files/);
+  });
+
+  it('tests#2 L2: the tidy listing names a -D branch with its why, and the kept branches with status and count', () => {
+    const p = project();
+    onBranch(p, 'queue/C-1', 'picked.txt');
+    p.g('cherry-pick', '-x', 'queue/C-1');
+    onBranch(p, 'queue/C-2', 'unique.txt');
+    seedQueue(p.data, {
+      projects: {},
+      after: (q) => {
+        q.tasks.push({ id: 'C-1', title: 'c1', status: 'cancelled', branch: 'queue/C-1' });
+        q.tasks.push({ id: 'C-2', title: 'c2', status: 'done', branch: 'queue/C-2' });
+      },
+    });
+    const r = p.cli();
+    expect(r.code, r.out).toBe(0);
+    expect(r.out).toMatch(/^ {2}queue\/C-1 \(cancelled task C-1: .+; git branch -D\)$/m);
+    expect(r.out).toContain('Branches of done or cancelled tasks with commits main lacks (kept, the owner decides): 1');
+    expect(r.out).toMatch(/^ {2}queue\/C-2: done, unmerged commits: 1$/m);
+    expect(p.branches()).toEqual(expect.arrayContaining(['queue/C-1', 'queue/C-2']));
+  });
+});
+
+// KS-S58 (review rest of KS-S56, tests#2 M1): `set <id> cancelled` at its caller deletes a branch main holds as a patch.
+describe('set <id> cancelled through the CLI (CANCEL-BRANCH-1 caller)', () => {
+  registerTempCleanup();
+  it('a cancelled task whose branch is cherry-picked onto main loses the branch, with one line; one with its own work keeps it', () => {
+    const p = qaProject([
+      qaTask('A', { status: 'running', branch: 'queue/A', started: new Date().toISOString() }),
+      qaTask('B', { status: 'running', branch: 'queue/B', started: new Date().toISOString() }),
+    ]);
+    p.branch('A');
+    p.g(['cherry-pick', '-x', 'queue/A']);
+    p.branch('B');
+    const a = p.run(['set', 'A', 'cancelled']);
+    expect(a.code, a.error).toBe(0);
+    expect(a.out).toMatch(/Deleted branch queue\/A \(.+; git branch -D\)\./);
+    expect(p.g(['branch', '--list', 'queue/A'])).toBe('');
+    const b = p.run(['set', 'B', 'cancelled']);
+    expect(b.out).toMatch(/Left behind: branch queue\/B with 1 commit/);
+    expect(p.g(['branch', '--list', 'queue/B'])).toContain('queue/B');
   });
 });

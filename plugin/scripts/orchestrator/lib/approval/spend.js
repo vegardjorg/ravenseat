@@ -135,6 +135,7 @@ function spendOwnerLineWhy(folder, key, { atOf = null, witness = undefined, now 
     return withLedgerLock(dir, () => {
       // OWNER-RECORD-PROTECT-1: a lost, cut or changed store reads as "every line said before the loss is spent".
       const st = spentStore(folder, wfile, now, true);
+      adoptMarkers(folder, wfile, st, now);
       const state = lineState(st, dir, key, atOf);
       if (state !== true) return state;
       const k = hashOf(key).slice(0, 40);
@@ -360,6 +361,31 @@ function ledgerAppend(folder, wfile, st, body, now = Date.now()) {
   }
 }
 
+/** A spent marker in owner-said-spent/: an owner line's (40 hex) or a used "push" word's (pushBatch.js chatWordMarkName). */
+const MARKER_NAME = /^(?:[0-9a-f]{40}|push-chat-[0-9a-f]{40}\.json)$/;
+
+/**
+ * KS-S58 (review gap#2 L1): a store with no log and no witness yet (an install from before the log) may already hold
+ * markers. The first log write takes each one in as a row, so deleting an old marker later is a loss the log shows,
+ * never a fresh line. Only on a fresh store (no rows, not lost); a marker the log already holds is skipped. Never throws.
+ */
+function adoptMarkers(folder, wfile, st, now = Date.now()) {
+  if (st.n !== 0 || st.lost) return 0;
+  let names = [];
+  try {
+    names = require('node:fs').readdirSync(require('node:path').join(folder, SPENT_DIR));
+  } catch {
+    return 0; // error-ignored: no folder, so no old markers to take in
+  }
+  let n = 0;
+  for (const name of names.filter((x) => MARKER_NAME.test(x)).sort()) {
+    if (st.keys.has(name) || !ledgerAppend(folder, wfile, st, { k: name, at: now, adopted: true }, now)) continue;
+    st.keys.add(name);
+    n += 1;
+  }
+  return n;
+}
+
 /**
  * true when owner line `key` is provably unspent in store state `st`, else SPENT_ALREADY: its marker or log row exists,
  * or the store was lost and the line's time (atOf) is not after the loss bound (unknown time counts as spent).
@@ -408,6 +434,7 @@ function recordSpentKey(folder, k, { witness = undefined, now = Date.now() } = {
     const wfile = witness === undefined ? spentWitnessFile(folder) : witness;
     return withLedgerLock(dir, () => {
       const st = spentStore(folder, wfile, now, true);
+      adoptMarkers(folder, wfile, st, now);
       return st.keys.has(k) || ledgerAppend(folder, wfile, st, { k, at: now }, now);
     });
   } catch {

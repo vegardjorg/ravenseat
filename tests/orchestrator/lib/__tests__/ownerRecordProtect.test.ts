@@ -2,7 +2,7 @@
 // store never makes a used owner line count as fresh (fail closed), and a line said after the loss passes at once.
 import { describe, it, expect, afterAll } from 'vitest';
 import { createRequire } from 'node:module';
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 
@@ -330,7 +330,19 @@ describe('OWNER-RECORD-PROTECT-1: spentWitnessFile', () => {
     const folder = join(root, 'data');
     const w = SP.spentWitnessFile(folder);
     expect(w.startsWith(join(root, '.git'))).toBe(false);
-    expect(w).toBe(join(root, '.data.owner-said-spent.witness'));
+    // KS-S58 (review gap#3 L2): a .git folder above the OS temp folder is a real one the walk may find; only without
+    // one is the place beside the data folder expected.
+    const above: string[] = [];
+    for (let d = dirname(root); above.length < 16 && !above.includes(d); d = dirname(d)) above.push(d);
+    const gitAbove = above.find((d) => {
+      try {
+        return statSync(join(d, '.git')).isDirectory();
+      } catch {
+        return false;
+      }
+    });
+    if (gitAbove) expect(dirname(w)).toBe(join(gitAbove, '.git'));
+    else expect(w).toBe(join(root, '.data.owner-said-spent.witness'));
   });
 });
 
@@ -440,5 +452,117 @@ describe('OWNER-RECORD-PROTECT-1: the push word markers (pushBatch.js chatWordCh
     writeFileSync(c.ledger, '');
     rmSync(c.mark('push-1'));
     expect(c.check(c.t0 + 1000).skip).toBe(false);
+  });
+});
+
+// KS-S58 (review rest of OWNER-RECORD-PROTECT-1): old markers, spentKeyUsed, failed writes, and the lock of the other writers.
+describe('OWNER-RECORD-PROTECT-1: review rest (KS-S58)', () => {
+  const rows = (ledger: string) => readFileSync(ledger, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l));
+
+  it('gap#2 L1: markers made before the log are taken in by its first write, so deleting one later is no fresh line', () => {
+    const s = store('adopt');
+    const dir = join(s.folder, SP.SPENT_DIR);
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, hashKey('uuid:old')), '');
+    const word = PB.chatWordMarkName('uuid:push-old');
+    writeFileSync(join(dir, word), '{}');
+    writeFileSync(join(dir, 'not-a-marker.txt'), '');
+    expect(s.spend('uuid:new', 900, 1000)).toBe(true);
+    SP.settleOwnerSpends('allow');
+    const ks = rows(s.ledger).map((r) => r.k);
+    expect(ks).toEqual(expect.arrayContaining([hashKey('uuid:old'), word, hashKey('uuid:new')]));
+    expect(ks).toHaveLength(3);
+    unlinkSync(join(dir, hashKey('uuid:old')));
+    unlinkSync(join(dir, word));
+    expect(s.spend('uuid:old', 500, 1100)).toBe(SP.SPENT_ALREADY);
+    expect(SP.spentKeyUsed(s.folder, word, 500, { witness: s.witness, now: 1200 })).toBe(true);
+    // The store is whole: an unused line said before every row still passes.
+    expect(s.spend('uuid:early', 1, 1300)).toBe(true);
+    SP.settleOwnerSpends('allow');
+    // A second write takes in nothing again (the store is no longer fresh).
+    expect(rows(s.ledger).filter((r) => r.adopted)).toHaveLength(2);
+  });
+
+  it('tests#2 L1: spentKeyUsed reads used for a bad folder or key, a logged key, and a lost store with no or an old time', () => {
+    expect(SP.spentKeyUsed('', 'k', 1)).toBe(true);
+    expect(SP.spentKeyUsed(null, 'k', 1)).toBe(true);
+    const s = store('keyused');
+    expect(SP.spentKeyUsed(s.folder, '', 1, { witness: s.witness })).toBe(true);
+    // A whole store (also a missing one, before any write): an unlogged key is unused, at any time.
+    expect(SP.spentKeyUsed(s.folder, 'k-1', NaN, { witness: s.witness, now: 900 })).toBe(false);
+    expect(s.spend('uuid:a', 500, 1000)).toBe(true);
+    SP.settleOwnerSpends('allow');
+    expect(SP.recordSpentKey(s.folder, 'k-1', { witness: s.witness, now: 1050 })).toBe(true);
+    expect(SP.spentKeyUsed(s.folder, 'k-1', 5000, { witness: s.witness, now: 1100 })).toBe(true);
+    expect(SP.spentKeyUsed(s.folder, 'k-2', NaN, { witness: s.witness, now: 1100 })).toBe(false);
+    // Lost (the log deleted, the witness left): no time (NaN) or a time at or before the loss is used; later is not.
+    rmSync(join(s.folder, SP.SPENT_DIR), { recursive: true, force: true });
+    expect(SP.spentKeyUsed(s.folder, 'k-2', NaN, { witness: s.witness, now: 2000 })).toBe(true);
+    expect(SP.spentKeyUsed(s.folder, 'k-2', 1000, { witness: s.witness, now: 2000 })).toBe(true);
+    expect(SP.spentKeyUsed(s.folder, 'k-2', 5000, { witness: s.witness, now: 2000 })).toBe(false);
+  });
+
+  it('tests#2 L2: a witness write that fails leaves the log one row ahead, which reads as whole, not as a loss', () => {
+    const s = store('witness-fail');
+    expect(s.spend('uuid:a', 500, 1000)).toBe(true);
+    // A folder where the witness's temp file goes: the next witness write fails, the log row is still written.
+    const tmp = `${s.witness}.${process.pid}.tmp`;
+    mkdirSync(tmp);
+    expect(s.spend('uuid:b', 600, 1100)).toBe(true);
+    rmSync(tmp, { recursive: true, force: true });
+    SP.settleOwnerSpends('allow');
+    expect(JSON.parse(readFileSync(s.witness, 'utf8')).n).toBe(1);
+    expect(rows(s.ledger)).toHaveLength(2);
+    unlinkSync(join(s.folder, SP.SPENT_DIR, hashKey('uuid:b')));
+    expect(s.spend('uuid:b', 600, 1200)).toBe(SP.SPENT_ALREADY);
+    expect(s.spend('uuid:early', 1, 1300)).toBe(true);
+    SP.settleOwnerSpends('allow');
+    expect(rows(s.ledger).some((r) => r.reset != null)).toBe(false);
+  });
+
+  it('tests#2 L2: a log append that fails after the marker is written still spends the line once (the marker holds it)', () => {
+    const s = store('append-fail');
+    expect(s.spend('uuid:a', 500, 1000)).toBe(true);
+    // A read-only log: it still reads, but the next append fails (a real file system failure, no mock).
+    chmodSync(s.ledger, 0o444);
+    let appendFails = false;
+    try {
+      try {
+        appendFileSync(s.ledger, '');
+      } catch {
+        appendFails = true;
+      }
+      // Run as root (some containers), read-only does not stop a write: nothing here to test.
+      if (!appendFails) return;
+      expect(s.spend('uuid:b', 600, 1100)).toBe(true);
+    } finally {
+      chmodSync(s.ledger, 0o644);
+      SP.settleOwnerSpends('allow');
+    }
+    expect(existsSync(join(s.folder, SP.SPENT_DIR, hashKey('uuid:b')))).toBe(true);
+    expect(rows(s.ledger)).toHaveLength(1);
+    expect(JSON.parse(readFileSync(s.witness, 'utf8')).n).toBe(1);
+    // The marker holds the spend: the line is spent, and the store reads as whole (no loss, no reset).
+    expect(s.spend('uuid:b', 600, 1200)).toBe(SP.SPENT_ALREADY);
+    expect(s.spend('uuid:early', 1, 1300)).toBe(true);
+    SP.settleOwnerSpends('allow');
+    expect(rows(s.ledger).some((r) => r.reset != null)).toBe(false);
+  });
+
+  it('tests#3 L1: recordSpentKey and the refund wait for a lock another process holds, and leave it in place', () => {
+    const s = store('lock-others');
+    const dir = join(s.folder, SP.SPENT_DIR);
+    const lock = join(dir, 'ledger.lock');
+    expect(s.spend('uuid:a', 500, 1000)).toBe(true);
+    writeFileSync(lock, '');
+    let t0 = Date.now();
+    expect(SP.recordSpentKey(s.folder, 'k-push-1', { witness: s.witness, now: 1050 })).toBe(true);
+    expect(Date.now() - t0).toBeGreaterThanOrEqual(200);
+    expect(existsSync(lock)).toBe(true);
+    t0 = Date.now();
+    expect(SP.settleOwnerSpends('deny')).toBeGreaterThanOrEqual(1);
+    expect(Date.now() - t0).toBeGreaterThanOrEqual(200);
+    expect(existsSync(lock)).toBe(true);
+    unlinkSync(lock);
   });
 });

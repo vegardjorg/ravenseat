@@ -86,7 +86,7 @@ describe('the checks before a task starts, at add and start', () => {
     expect(r.out).toContain('WARNING: D1: class D without content_min (size not set)');
     // TASKQ-MISSION-1: no "Failure paths" section is its own line (the tests below set one, so it stays out of theirs).
     expect(r.out).toContain('WARNING: D1: FP1 class D mission has no "Failure paths" section');
-    const t =p.tasks().find((x) => x.id === 'D1')!;
+    const t = p.tasks().find((x) => x.id === 'D1')!;
     expect(t.content_min).toBeNull();
   });
 
