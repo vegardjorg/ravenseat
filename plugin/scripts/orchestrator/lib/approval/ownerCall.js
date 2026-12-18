@@ -345,17 +345,33 @@ function questionTaskIds(id, q) {
 }
 
 /**
+ * Review 18.12 H2, fix round 1: the question sentences of the orchestrator's text, joined: its own words (ownWords:
+ * code, quotes and quoted lines dropped), URLs taken out (a "?" in a query string is no question), cut into sentences at
+ * . ! ? followed by a space or the end, and at line breaks; only those that end in "?" (a closing bracket or quote after
+ * it allowed) are kept. "" when there is none. A dotted id (T-5.fixcap2) is not cut: its dot has no space after it.
+ */
+function askedQuestions(text) {
+  const own = ownWords(text).replace(/\b[a-z][\w+.-]*:\/\/\S*/gi, ' ').replace(/\bwww\.\S*/gi, ' ');
+  return own
+    .split(/(?<=[.!?])\s+|\r?\n+/)
+    .filter((s) => /\?[)\]"'»”’]*$/.test(s.trim()))
+    .join(' \n ');
+}
+
+/**
  * OWNER-LATE-Q-1: true when the owner line's own words, or the orchestrator's question it answers (line.asked), name
  * the question id or one of its task ids as a whole word (lineTokens: "T-1" never names T-10). Never throws.
  * Review 18.12 H2: the asked text counts only as a question to the owner, read as assentNamesCall (ownerLine.js) reads
  * it: its own words (ownWords: code, quotes and quoted lines dropped) and a "?" in them. A status line that only
  * mentions an id ("T-7 merged; Q-3 next.") or an id shown in quotes or code no longer exempts a later question.
+ * Fix round 1 (reviewer-security M1): only the sentences that end in "?" count (askedQuestions), so a status sentence
+ * beside a question ("Q-3 next. Go on?") names nothing, and a "?" in a URL ends no sentence.
  */
 function lateNamed(line, id, q) {
   try {
     const tokens = new Set();
-    const asked = typeof line?.asked === 'string' ? ownWords(line.asked) : '';
-    for (const text of [line?.text, asked.includes('?') ? asked : null]) if (typeof text === 'string') for (const t of lineTokens(text)) tokens.add(t);
+    const asked = typeof line?.asked === 'string' ? askedQuestions(line.asked) : '';
+    for (const text of [line?.text, asked]) if (typeof text === 'string') for (const t of lineTokens(text)) tokens.add(t);
     const lid = String(id ?? '').toLowerCase();
     if (lid && namesId(tokens, lid)) return true;
     return questionTaskIds(lid, q).some((t) => tokens.has(t));
@@ -711,6 +727,7 @@ module.exports = {
   answerIds,
   lateQuestions,
   lateNamed,
+  askedQuestions,
   questionTaskIds,
   spendKeys,
   spendAll,

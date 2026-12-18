@@ -340,6 +340,49 @@ describe('AUTOPUSH-SAFE-1: the worker checks the git surface and the commits bef
     expect(b.last).toMatchObject({ status: 'blocked', reason: SHARE });
   });
 
+  // Fix round 1 (reviewer-tests M1): shareDetail with share on, a shared file in the range and the cached visibility.
+  describe('shareDetail: share on, the cached visibility and private paths', () => {
+    const SHARED = { ...CFG, share: { queueData: true, include: ['queue.json'] } };
+    const logOf = (out: string) => {
+      const seen: string[][] = [];
+      const git = (_root: string, args: string[]) => (seen.push(args), { ok: true, out, err: '', timedOut: false });
+      return { git, seen };
+    };
+    const withCache = (visibility: string | null) => {
+      const folder = folderOf();
+      if (visibility)
+        fs.writeFileSync(path.join(folder, 'repo-visibility.json'), JSON.stringify({ visibility, checkedAt: '2026-01-01T00:00:00.000Z' }));
+      return folder;
+    };
+    const detail = (folder: string, cfg: object, out: string) =>
+      shareDetail({ root: '/r', folder, cfg, from: REMOTE, to: HEAD, git: logOf(out).git });
+
+    it('a shared file and a public or unknown repo is refused; a private repo is not', () => {
+      const shared = 'scripts/.queue/queue.json\0';
+      expect(detail(withCache('public'), SHARED, shared)).toMatch(/share is on/);
+      expect(detail(withCache(null), SHARED, shared)).toMatch(/visibility is not known/);
+      expect(detail(withCache('private'), SHARED, shared)).toBeNull();
+      // Without the shared file in the range the visibility is not asked.
+      expect(detail(withCache('public'), SHARED, 'src/a.js\0')).toBeNull();
+      // A data folder file that is not in share.include is refused even in a private repo.
+      expect(detail(withCache('private'), SHARED, 'scripts/.queue/plans.json\0')).toMatch(/not in share\.include/);
+    });
+
+    it('a file under a private path is refused, with share off', () => {
+      const cfg = { ...CFG, privatePaths: ['secret/'] };
+      expect(detail(withCache('private'), cfg, 'secret/keys.txt\0')).toMatch(/a private path \(privatePaths: secret\/keys\.txt\)/);
+      expect(detail(withCache('private'), cfg, 'public/a.txt\0')).toBeNull();
+    });
+
+    it('reads every commit with merge diffs against the first parent (fix round 1, L1)', () => {
+      const g = logOf('');
+      shareDetail({ root: '/r', folder: folderOf(), cfg: CFG, from: REMOTE, to: HEAD, git: g.git });
+      expect(g.seen[0]).toContain('--diff-merges=first-parent');
+      expect(g.seen[0]).toContain(`${REMOTE}..${HEAD}`);
+      expect(g.seen[0]).toContain('--diff-filter=ACMR');
+    });
+  });
+
   it('H4: a range with only ordinary files is pushed as before (shareDetail reads null)', () => {
     const g = fakeGit();
     const seen: unknown[] = [];

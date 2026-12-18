@@ -293,7 +293,9 @@ export const SHARE = 'queue-share';
  * closed): this push would carry the file away for good.
  */
 export function shareDetail({ root, folder, cfg, from, to, git = gitIn }) {
-  const r = git(root, ['-c', 'core.quotepath=off', 'log', '-z', '--format=', '--name-only', '--diff-filter=ACMR', `${from}..${to}`, '--']);
+  // --diff-merges=first-parent (fix round 1, reviewer-security L1): a merge commit lists what it brings in against its
+  // first parent, so a file added in a merge's conflict resolution is seen too (plain git log shows no merge diff).
+  const r = git(root, ['-c', 'core.quotepath=off', 'log', '-z', '--format=', '--name-only', '--diff-merges=first-parent', '--diff-filter=ACMR', `${from}..${to}`, '--']);
   if (!r?.ok) return `The background push could not read the files the commits carry (${cleanError(r?.err || 'git failed')}), so it cannot rule out a private path or a queue data file.`;
   const files = [...new Set(String(r.out ?? '').split('\0').map((f) => f.replace(/^\n+/, '')).filter(Boolean))];
   const cache = require('../lib/repoVisibility.js').readCache(folder, { any: true });

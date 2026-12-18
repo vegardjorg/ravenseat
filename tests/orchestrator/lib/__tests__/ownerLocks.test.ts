@@ -927,6 +927,35 @@ describe('OWNER-LATE-Q-1: a line answers a later question only when it or the as
     expect(OC.lateNamed({ text: 'Q-3 yes', key: 'k', asked: 'Status: done.' }, 'q-3', null)).toBe(true);
   });
 
+  // Fix round 1 (reviewer-security M1): a "?" anywhere made the whole asked text count, so a status sentence beside a
+  // question still named the later grant. Only the sentences that end in "?" count now.
+  it('H2 r1: an id in a status sentence beside a question names nothing; the question sentence itself does', () => {
+    const grant = () => ({
+      'Q-T-7-FILES': { choices: ['Add the files', 'Leave them out'], actions: { 'Add the files': { task: 'T-7', addFiles: ['plugin/hooks/hooks.json'] } }, added_at: later() },
+    });
+    // The exploit: the id sits in a status sentence, the "?" in the next one.
+    lateDeny(AA.overrideFinding(
+      resolve('Q-T-7-FILES', 'As recommend'),
+      withQuestions([assistant('T-7 merged; Q-T-7-FILES comes next. Recommend: go on?'), owner('As recommend', 'u-h2r1a')], grant()),
+    ));
+    expect(OC.lateNamed({ text: 'As recommend', key: 'k', asked: 'T-7 merged; Q-T-7-FILES comes next. Recommend: go on?' }, 'q-t-7-files', null)).toBe(false);
+    // Separate sentences on separate lines: the same.
+    expect(OC.lateNamed({ text: 'yes', key: 'k', asked: 'Q-3 is queued\nShall I go on?' }, 'q-3', null)).toBe(false);
+    // A "?" inside a URL ends no sentence and makes nothing a question.
+    expect(OC.lateNamed({ text: 'yes', key: 'k', asked: 'Q-3 see https://x.example/a?y=1 for it' }, 'q-3', null)).toBe(false);
+    expect(OC.lateNamed({ text: 'yes', key: 'k', asked: 'Q-3 is at https://x.example/q?' }, 'q-3', null)).toBe(false);
+    // The question sentence naming the id still answers it (OWNER-LATE-Q-1), also with a status sentence before it.
+    expect(OC.lateNamed({ text: 'As recommend', key: 'k', asked: 'T-6 merged. T-7 needs two files: add them? Recommend: yes.' }, 'q-t-7-files', null)).toBe(true);
+    expect(OC.lateNamed({ text: 'yes', key: 'k', asked: 'Go on with T-5.fixcap2?' }, 't-5.fixcap2', null)).toBe(true);
+    passes(
+      resolve('Q-T-7-FILES', 'As recommend'),
+      withQuestions([assistant('T-6 merged. T-7 needs two files: add them? Recommend: yes.'), owner('As recommend', 'u-h2r1b')], {
+        'Q-T-7-FILES': { choices: ['Add the files', 'Leave them out'], added_at: later() },
+      }),
+    );
+    expect(OC.askedQuestions('A. B? (C?)\nD. "E?" F')).toBe('B? \n (C?)');
+  });
+
   it('findings.js:820 check: a literal-id FILE GRANT decide that keeps its ask is a deny with approvals.dialog off', () => {
     const o = withQuestions([assistant('Q-8: add plugin/hooks/hooks.json? Recommend: yes.'), owner('As recommend', 'u-l6')], {
       'Q-8': { choices: ['Add it', 'No'], actions: { 'Add it': { task: 'T-1', addFiles: ['plugin/hooks/hooks.json'] } } },
