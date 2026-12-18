@@ -1,0 +1,1 @@
+Fixed: a branch that only deletes a guard file now runs the guard tests in the precheck, a resumed squash merge records the squash commit, the merge retry trusts a squash commit only under the squash strategy, full gate runs no longer count skipped path rows, and sync checks the checkout again under the merge lock.

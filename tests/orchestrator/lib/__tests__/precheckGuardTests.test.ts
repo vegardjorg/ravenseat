@@ -37,7 +37,10 @@ describe('precheckMode with the guard tests', () => {
   });
 
   /** precheckMode in a temp folder with these changed files; gives the shell commands it ran. */
-  async function run(files: string[], { touched, baseScripts = SCRIPTS, ownScripts = SCRIPTS }: { touched?: string[]; baseScripts?: object | null; ownScripts?: object } = {}) {
+  async function run(
+    files: string[],
+    { touched, baseScripts = SCRIPTS, ownScripts = SCRIPTS, status = 0 }: { touched?: string[]; baseScripts?: object | null; ownScripts?: object; status?: number } = {},
+  ) {
     const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'precheck-guards-'));
     dirs.push(cwd);
     fs.writeFileSync(path.join(cwd, 'package.json'), JSON.stringify({ scripts: ownScripts }));
@@ -59,7 +62,7 @@ describe('precheckMode with the guard tests', () => {
       readScripts: readBase,
       runShell: async (command: string) => {
         ran.push(command);
-        return { status: 0, out: '' };
+        return { status, out: '' };
       },
       writeGateLog: () => null,
       logRun: () => {},
@@ -87,6 +90,22 @@ describe('precheckMode with the guard tests', () => {
       touched: ['plugin/scripts/orchestrator/lib/catalog.js', 'plugin/scripts/orchestrator/lib/mergeGuard.js'],
     });
     expect(ran).toEqual(['npm run lint', 'npm run test:guards']);
+  });
+
+  // H4 (review 18.12): with only a deletion there is no file left (files []), runPrecheck skipped every check as
+  // "nothing changed" and the precheck exited 0 without the guard tests. Red first: before the fix ran was [].
+  it('H4: a branch whose only change deletes a guard file runs the guard tests, and their red is the exit', async () => {
+    const touched = ['plugin/scripts/orchestrator/lib/mergeGuard.js'];
+    const green = await run([], { touched });
+    expect(green.ran).toEqual(['npm run test:guards']);
+    expect(green.exit).toBe(0);
+    const red = await run([], { touched, status: 1 });
+    expect(red.ran).toEqual(['npm run test:guards']);
+    expect(red.exit).toBe(1);
+    // Deleting a file that is no guard file still runs nothing (nothing left to check).
+    const plain = await run([], { touched: ['plugin/scripts/orchestrator/lib/catalog.js'] });
+    expect(plain.ran).toEqual([]);
+    expect(plain.exit).toBe(0);
   });
 
   it('autonomi-RV12 (sec L1): the decision reads the base scripts, so a branch that drops its own script still runs it', async () => {

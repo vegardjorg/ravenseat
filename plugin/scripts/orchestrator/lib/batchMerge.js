@@ -246,9 +246,79 @@ function squashedInto(read, tip, ref, cfg) {
       return false; // error-ignored: no config, no squash, the ancestry answer stands
     }
   }
-  if (mergeStrategyOf(k) !== 'squash' || !SHA.test(String(tip ?? '')) || !ref) return false;
+  return squashCommitOf(read, tip, ref, k) != null;
+}
+
+/**
+ * H5 (review 18.12): the squash commit of `tip` on `ref`'s first-parent line (one parent, Queue-Tip = tip), or null.
+ * Only with merge.strategy squash (`cfg` as squashedInto: undefined reads the config). Fail closed.
+ */
+function squashCommitOf(read, tip, ref, cfg) {
+  let k = cfg;
+  if (k === undefined) {
+    try {
+      k = require('./queueConfig.js').config();
+    } catch {
+      return null; // error-ignored: no config, no squash
+    }
+  }
+  if (mergeStrategyOf(k) !== 'squash' || !SHA.test(String(tip ?? '')) || !ref) return null;
   const out = read(['log', '--first-parent', '-n', '1', '--fixed-strings', `--grep=${TIP_TRAILER_KEY}: ${tip}`, '--format=%H%x00%P%x00%B', String(ref)]);
-  return squashTipAt(out) === tip;
+  if (squashTipAt(out) !== tip) return null;
+  return String(out).split('\0')[0].trim();
+}
+
+/** Is `ancestor` in `ref`'s history: git's ancestry, or (merge.strategy squash) a squash commit of it. Fail closed. */
+function containsVia(read, ancestor, ref, cfg) {
+  return !!ancestor && !!ref && (read(['merge-base', '--is-ancestor', ancestor, ref]) !== null || squashedInto(read, ancestor, ref, cfg));
+}
+
+/**
+ * The commit that brought `tip` into the branch `base` (cli/merge/lock.mjs mergeCommitFor): the first commit on base's
+ * first-parent line that descends from the tip (a merge, by hand or a fast-forward: then base IS the tip), or, when git's
+ * ancestry says no, the squash commit that holds the tip (H5, review 18.12: the raw tip was returned for a squash, so a
+ * resumed squash merge recorded the unmerged tip as its merge commit). null when the tip is not in base.
+ */
+function mergeCommitOf(read, tip, base, cfg) {
+  if (!tip || !base) return null;
+  const ref = `refs/heads/${base}`;
+  if (read(['merge-base', '--is-ancestor', tip, ref]) === null) return squashCommitOf(read, tip, ref, cfg);
+  const list = read(['rev-list', '--first-parent', '--ancestry-path', '--reverse', `${tip}..${ref}`]);
+  const first = String(list ?? '').split(/\r?\n/).filter(Boolean)[0];
+  return first ?? tip;
+}
+
+/**
+ * SYNC-BATCH-LOCK-1 / M13 (review 18.12): a manual `ravenseat sync` that changes the base waits for a running batch
+ * before the merge lock and once more under it, then checks the checkout again UNDER the lock (`recheck`: HEAD on the
+ * base, no git operation in progress, the git surface; it stops the process on a refusal). The first look ran before
+ * the wait, so a branch switch or a rebase started meanwhile would otherwise get the fast-forward. A dry run does not
+ * wait (it changes nothing). Returns the lock's release.
+ * @param {{ dryRun: boolean, waitForBatch: () => void, takeLock: () => () => void, batchBusy: () => unknown, recheck: () => void }} o
+ */
+function lockOutsideBatch({ dryRun, waitForBatch, takeLock, batchBusy, recheck }) {
+  if (!dryRun) waitForBatch();
+  let release = takeLock();
+  while (!dryRun && batchBusy()) {
+    release();
+    waitForBatch();
+    release = takeLock();
+  }
+  recheck();
+  return release;
+}
+
+/**
+ * H5 (review 18.12): the merge commit a `merge --resume` works from: the commit the fast-forward retry just landed
+ * (`landed`, the tested staged merge), else the recorded one while it is still in base and holds the tip, else the one
+ * found (mergeCommitOf). `read` as in squashedInto. The recorded commit must be in base by git's own ancestry: a merge
+ * or squash commit always is, while a squashed tip recorded by an older resume is not (so it is never kept).
+ */
+function resumeMergeCommit({ read, landed = null, recorded = null, tip, base, cfg }) {
+  if (landed) return landed;
+  const ref = `refs/heads/${base}`;
+  if (recorded && read(['merge-base', '--is-ancestor', recorded, ref]) !== null && containsVia(read, tip, recorded, cfg)) return recorded;
+  return mergeCommitOf(read, tip, base, cfg);
 }
 
 /** The tip of one `%H%x00%P%x00%B` record when the commit has exactly one parent and carries Queue-Tip, else null. Pure. */
@@ -270,11 +340,23 @@ function squashCommitTip(read, sha) {
  * is the tip. A squash commit (GITFLOW-2): no second parent, one parent and Queue-Tip = the tip. The staged merge and
  * its fast-forward retry asked only for the second parent, so every squash stopped there. `read` as in squashedInto.
  * Fail closed: anything unreadable is false.
+ * M12 (review 18.12): the squash form counts only with merge.strategy squash (`cfg`, the queue config; undefined reads
+ * it, as squashedInto does). Under the default strategy a one-parent commit with a Queue-Tip trailer is not the tip's
+ * merge: done's ancestry check (containsCommit) would refuse it after the base had moved there.
  */
-function mergeOfTip(read, sha, tip) {
+function mergeOfTip(read, sha, tip, cfg) {
   if (!sha || !SHA.test(String(tip ?? ''))) return false;
   const second = read(['rev-parse', '-q', '--verify', `${sha}^2`]);
   if (second) return second === tip;
+  let k = cfg;
+  if (k === undefined) {
+    try {
+      k = require('./queueConfig.js').config();
+    } catch {
+      return false; // error-ignored: no config, no squash, so a one-parent commit is not the merge
+    }
+  }
+  if (mergeStrategyOf(k) !== 'squash') return false;
   return squashCommitTip(read, sha) === tip;
 }
 
@@ -2160,6 +2242,11 @@ module.exports = {
   withTipTrailer,
   squashTipOf,
   squashedInto,
+  squashCommitOf,
+  containsVia,
+  mergeCommitOf,
+  resumeMergeCommit,
+  lockOutsideBatch,
   squashCommitTip,
   mergeOfTip,
   eligibility,

@@ -206,13 +206,20 @@ export async function precheckMode({ args, cwd, K, logFile, changed, runShell, w
     scripts: (readScripts ?? packageScripts)(cwd, ch.base),
     checks,
   });
-  if (guard) checks.push(...P.checksFrom({ ...K.gates, precheck: [{ name: guard.name, command: guard.command }] }, exists));
+  const guardChecks = guard ? P.checksFrom({ ...K.gates, precheck: [{ name: guard.name, command: guard.command }] }, exists) : [];
+  checks.push(...guardChecks);
+  // H4 (review 18.12): a branch that only deletes a guard file has no file left to check (ch.files is empty), and
+  // runPrecheck skips every check when nothing changed, so the guard tests were skipped and the precheck said green.
+  // A deletion is a change: then only the guard tests run, against the touched files (nothing else has a file to read).
+  const guardOnly = guardChecks.length > 0 && ch.files.length === 0 && (ch.touched ?? []).length > 0;
   // LINT-NODE-1: the unsafe Node patterns on added lines, first (in-process, the cheapest check).
   nodeSafety = nodeSafetyCheck(ch, { cwd });
   if (nodeSafety) checks.unshift(nodeSafety);
   if (logFile) fs.writeFileSync(logFile, `gates --precheck in ${cwd} against ${ch.base}\n${ch.files.join('\n')}\n`);
   const t0 = Date.now();
-  const r = await P.runPrecheck({ checks, changed: ch.files, run: runCommand, root: cwd });
+  const r = await P.runPrecheck(
+    guardOnly ? { checks: guardChecks, changed: ch.touched, run: runCommand, root: cwd } : { checks, changed: ch.files, run: runCommand, root: cwd },
+  );
   const totalSec = (Date.now() - t0) / 1000;
   const exit = r.ok ? 0 : r.status === 'TIMEOUT' ? 3 : 1;
   const ran = r.results.filter((x) => ['GREEN', 'RED', 'TIMEOUT'].includes(x.status));
