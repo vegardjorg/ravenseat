@@ -1074,19 +1074,28 @@ describe('FIX-APPROVAL-IDS-1: every decide form names its ids to the guard; olde
     const text = 'ja, ta anbefalingene';
     const range = (said: string) => `${R} decide --apply-recommended --ids 1-3 --by owner --owner-said "${said}"`;
     expect(AA.overrideFinding(range(text), opts(text, { ownerLineMode: 'ask' }))?.decision).toBe('ask');
-    // --owner-said that is not the owner's line, and no owner line at all: never a pass.
-    expect(AA.overrideFinding(range('something the owner never wrote'), opts(text))?.decision).toMatch(/deny|ask/);
-    expect(AA.overrideFinding(range(text), opts(null))?.decision).toMatch(/deny|ask/);
+    // --owner-said that is not the owner's line: the line still owns the call, so the unread ids are a deny.
+    expect(AA.overrideFinding(range('something the owner never wrote'), opts(text))?.decision).toBe('deny');
+    // No owner line at all: no line can pass it, so it keeps the one dialog it had before (never a pass).
+    expect(AA.overrideFinding(range(text), opts(null))?.decision).toBe('ask');
   });
 
-  // L2: the bound-file ids hold for a Windows backslash path and a relative path too.
-  it('L2: applyFileIds reads a backslash and a relative --apply path to the same bound ids', () => {
-    const dir = tempDir('apply-paths');
-    const file = join(dir, 'answers.json');
+  const boundFile = () => {
+    const file = join(tempDir('apply-paths'), 'answers.json');
     writeFileSync(file, J([{ id: 'Q-8', answer: 'recommended' }]));
-    const digest = OB.boundEntries(readFileSync(file), undefined).digest;
+    return { file, digest: OB.boundEntries(readFileSync(file), undefined).digest };
+  };
+
+  // L2: a Windows backslash path. Only on win32: elsewhere a backslash is no separator, so /tmp/x reads as the
+  // relative name \tmp\x, which does not exist there (decide reads it the same way, so null is right off Windows).
+  it.skipIf(process.platform !== 'win32')('L2: applyFileIds reads a backslash --apply path to the bound ids (win32)', () => {
+    const { file, digest } = boundFile();
     const back = file.replace(/\//g, '\\');
     expect(OC.answerIds({ name: 'decide', args: ['--apply', back, '--digest', digest, '--by', 'owner'] })).toEqual(['q-8']);
+  });
+
+  it('L2: applyFileIds reads a relative --apply path to the bound ids', () => {
+    const { file, digest } = boundFile();
     const rel = path.relative(process.cwd(), file);
     expect(OC.answerIds({ name: 'decide', args: ['--apply', rel, '--digest', digest, '--by', 'owner'] })).toEqual(['q-8']);
   });
