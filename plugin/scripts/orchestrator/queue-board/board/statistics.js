@@ -1547,6 +1547,8 @@ function statTabList(now = statTabNow()) {
         const j = window.QueueA11y.tabMeasure(tabs.length, i, e.key);
         if (j == null) return;
         e.preventDefault();
+        // Roving tabindex: the focused tab is the one in the Tab order (selection stays with Enter or Space).
+        tabs.forEach((t, k) => t.setAttribute('tabindex', k === j ? '0' : '-1'));
         tabs[j].focus();
       },
     },
@@ -1684,7 +1686,6 @@ function attentionItems(d) {
 /** The names the strip's links say. */
 const STAT_TAB_NAMES = Object.freeze({
   ...Object.fromEntries(STAT_TABS.map((x) => [x.key, x.label])),
-  efficiency: 'Cost detail',
   decisions: 'Decisions',
   errors: 'per-turn table',
 });
