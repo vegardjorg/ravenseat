@@ -44,6 +44,7 @@ const NOISE_TAIL = [/\.log$/i, /\.jsonl$/i];
 
 /** Glob (relative to the root) to a regular expression that matches the end of a path: lib/trackGuard.js's own. */
 const { globToRegex } = require('./trackGuard.js');
+const { folds } = require('./pathKey.js');
 
 /**
  * The trim settings from config().readGuard, with defaults. Never throws.
@@ -148,6 +149,35 @@ function within(base, p, platform) {
 const isUnc = (p) => /^(\\\\|\/\/)/.test(String(p));
 
 /**
+ * The real path of `p`: the longest part that exists resolved (links, junctions, 8.3 short names, macOS /tmp), the
+ * rest appended as written. Null for a UNC path or when nothing resolves. Never throws.
+ * @param {typeof import('node:fs')} fs
+ * @param {unknown} p
+ */
+function realLongest(fs, p) {
+  try {
+    if (!fs || typeof p !== 'string' || !p || isUnc(p)) return null;
+    let cur = path.resolve(p);
+    const tail = [];
+    for (let i = 0; i < 256; i++) {
+      try {
+        const r = fs.realpathSync.native(cur);
+        if (isUnc(r)) return null;
+        return tail.length ? path.join(r, ...tail.reverse()) : r;
+      } catch {
+        const up = path.dirname(cur);
+        if (up === cur) return null;
+        tail.push(path.basename(cur));
+        cur = up;
+      }
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * May the trim answer allow this Read (security review H1)? A PreToolUse "allow" skips Claude Code's own permission
  * prompt, ask rules and auto-mode check, so it is only given for a file whose REAL path (symlinks and junctions resolved,
  * ../ resolved) is inside the project root (agent worktrees live under it), or in the agent's own session tool-results
@@ -244,16 +274,21 @@ function globBody(glob) {
  * "/x" under the settings file's folder or the root; "x" or "./x" under the root or the cwd. A pattern without a slash
  * matches a name at any depth; a match on a folder covers everything in it.
  */
-function ruleMatches(body, targets, { bases, home, platform }) {
+function ruleMatches(body, targets, { bases = [], home, platform = process.platform, realOf } = {}) {
+  // H9: case folds wherever the file system folds it (win32 and darwin), not on Windows only.
+  const ci = folds(platform);
   const fold = (x) => {
     const s = String(x).replace(/\\/g, '/').replace(/\/+$/, '');
-    return platform === 'win32' ? s.toLowerCase() : s;
+    return ci ? s.toLowerCase() : s;
   };
+  const homes = (Array.isArray(home) ? home : [home]).filter((h) => typeof h === 'string' && h);
   let b = String(body).trim();
   if (b === '' || b === '*' || b === '**') return true;
   // Security review r3 M2: the matcher understands only * ? / and plain path characters. A bracket class, a brace
   // list, a backslash (an escape or a Windows separator) or a negation counts as a match, so the trim falls back.
   if (/[[\]{}\\!]/.test(b)) return true;
+  // A "." or ".." segment (after a leading "./") is not read here: a match (FIX-READ-TRIM-1).
+  if (/(^|\/)\.\.?(\/|$)/.test(b.replace(/^\.\//, ''))) return true;
   let anchors;
   if (b.startsWith('//')) {
     // Absolute: "//etc/x" is /etc/x, "//c/x" is c:/x on Windows; matched from the start of the whole path.
@@ -261,14 +296,42 @@ function ruleMatches(body, targets, { bases, home, platform }) {
     const drive = /^([a-z])(\/|$)/i.exec(p);
     if (platform === 'win32' && drive) p = `${drive[1]}:${p.slice(1)}`;
     anchors = [{ base: '', pat: p }];
-  } else if (b.startsWith('~/')) anchors = home ? [{ base: home, pat: b.slice(2) }] : [];
+  } else if (platform === 'win32' && /^[a-z]:/i.test(b)) {
+    // H9: "C:/x" (a drive path with forward slashes) is absolute too; "C:x" (drive-relative) is not read here: a match.
+    if (!/^[a-z]:(\/|$)/i.test(b)) return true;
+    anchors = [{ base: '', pat: b }];
+  } else if (b === '~' || b.startsWith('~/')) {
+    // H9: bare "~" is the whole home folder; without a known home the rule cannot be read: a match.
+    if (!homes.length) return true;
+    anchors = homes.map((h) => ({ base: h, pat: b.slice(2) }));
+  } else if (b.startsWith('~')) return true; // "~user/x": not read here
   else if (b.startsWith('/')) anchors = bases.map((x) => ({ base: x, pat: b.slice(1) }));
   else anchors = bases.map((x) => ({ base: x, pat: b.replace(/^\.\//, '') }));
+  // H8: the fixed start of an anchored pattern (before any * or ?) also in its real form (a link, a junction, a macOS
+  // /tmp or a Windows 8.3 short name in the rule's own path), so the real path of the Read can not slip past it.
+  if (typeof realOf === 'function') {
+    for (const a of [...anchors]) {
+      if (a.base !== '' && !a.pat.includes('/')) continue; // a name at any depth has no fixed start
+      const segs = a.pat.replace(/\/+$/, '').split('/');
+      const n = segs.findIndex((s) => /[*?]/.test(s));
+      const fixed = segs.slice(0, n < 0 ? segs.length : n);
+      if (!fixed.length || (fixed.length === 1 && fixed[0] === '')) continue;
+      const restPat = segs.slice(fixed.length).join('/');
+      const lit = fixed.join('/');
+      let full;
+      if (a.base !== '') full = `${String(a.base).replace(/\\/g, '/').replace(/\/+$/, '')}/${lit}`;
+      else full = /^[a-z]:/i.test(lit) ? lit : `/${lit}`;
+      const r = realOf(full);
+      if (!r || fold(r) === fold(full)) continue;
+      const head = String(r).replace(/\\/g, '/').replace(/\/+$/, '').replace(/^\//, '');
+      anchors.push({ base: '', pat: restPat ? `${head}/${restPat}` : head });
+    }
+  }
   const pat = (a) => a.pat.replace(/\/+$/, '');
   for (const t of targets) {
     const T = fold(t);
     for (const a of anchors) {
-      const p = platform === 'win32' ? pat(a).toLowerCase() : pat(a);
+      const p = ci ? pat(a).toLowerCase() : pat(a);
       if (!p) return true;
       const base = a.base === '' ? '' : fold(a.base);
       if (base !== '' && T !== base && !T.startsWith(`${base}/`)) continue;
@@ -292,12 +355,16 @@ function readRuleBlocks(abs, o = {}) {
   try {
     const { fs, platform = process.platform } = o;
     if (!fs || !abs) return true;
-    const targets = [abs];
-    try {
-      targets.push(fs.realpathSync.native(abs));
-    } catch {
-      // the path as given is still checked
-    }
+    // H8: the Read's path, the rule bases and home each as given and in their real form (links, junctions, macOS
+    // /tmp -> /private/tmp, Windows 8.3 short names), so one spelling on each side can not miss the other.
+    const realOf = (p) => realLongest(fs, p);
+    const both = (list) => {
+      const out = [];
+      for (const p of list) for (const q of [p, realOf(p)]) if (typeof q === 'string' && q && !out.includes(q)) out.push(q);
+      return out;
+    };
+    const targets = both([abs]);
+    const home = both([o.home]);
     const files = o.files ?? settingsFiles({ ...o, platform });
     for (const { file, base } of files) {
       try {
@@ -315,7 +382,7 @@ function readRuleBlocks(abs, o = {}) {
       const perms = j && typeof j === 'object' ? j.permissions : undefined;
       if (perms == null) continue;
       if (typeof perms !== 'object') return true;
-      const bases = [base, o.root, o.cwd].filter(Boolean);
+      const bases = both([base, o.root, o.cwd]);
       for (const key of ['deny', 'ask']) {
         const list = perms[key];
         if (list == null) continue;
@@ -323,8 +390,12 @@ function readRuleBlocks(abs, o = {}) {
         for (const rule of list) {
           if (typeof rule !== 'string') return true;
           const m = /^\s*Read\s*(?:\(([\s\S]*)\))?\s*$/.exec(rule);
-          if (!m) continue;
-          if (m[1] === undefined || ruleMatches(m[1], targets, { bases, home: o.home, platform })) return true;
+          if (!m) {
+            // A rule that starts like a Read rule but does not parse ("Read(x", "read(x)", "Read:x"): a match.
+            if (/^\s*read\b/i.test(rule)) return true;
+            continue;
+          }
+          if (m[1] === undefined || ruleMatches(m[1], targets, { bases, home, platform, realOf })) return true;
         }
       }
     }
