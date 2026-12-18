@@ -1,0 +1,1 @@
+Added: two team hook samples, linear-sync and jira-sync: `ravenseat hooks enable` keeps one Linear or Jira issue per task, moved to done on merge and commented on push, with credentials read only from the environment.

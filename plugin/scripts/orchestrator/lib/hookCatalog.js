@@ -120,6 +120,22 @@ const SAMPLES = Object.freeze(
       purpose: 'notes when a built bundle (BUNDLE_PATH, BUNDLE_MAX_KB) is over its size limit or grew past BUNDLE_MAX_GROWTH_PCT',
       blockable: true,
     },
+    {
+      name: 'linear-sync',
+      event: 'task.added',
+      events: ['task.added', 'after.merge', 'after.push'],
+      file: 'linear-sync.mjs',
+      purpose: 'creates or links a Linear issue per task, moves it to done on merge and comments the pushed sha (key from LINEAR_API_KEY)',
+      blockable: false,
+    },
+    {
+      name: 'jira-sync',
+      event: 'task.added',
+      events: ['task.added', 'after.merge', 'after.push'],
+      file: 'jira-sync.mjs',
+      purpose: 'creates or links a Jira issue per task, moves it to done on merge and comments the pushed sha (JIRA_BASE_URL, JIRA_EMAIL, JIRA_API_TOKEN, JIRA_PROJECT)',
+      blockable: false,
+    },
   ].map((s) => Object.freeze({ ...s, events: Object.freeze(s.events ?? [s.event]) })),
 );
 
