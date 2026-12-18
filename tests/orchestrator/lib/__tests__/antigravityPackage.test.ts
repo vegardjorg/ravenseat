@@ -6,7 +6,7 @@
 // install folder (outside the two bases, a link on the way, a link inside, overlapping the build) is refused.
 // Temp folders only: no process, no network.
 // =============================================================
-import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -310,29 +310,20 @@ describe('antigravity package: install, backup and undo (acceptance 3)', () => {
     write(path.join(target, 'old.txt'), 'old');
     const before = snapshot(target);
     const o = { buildDir, target, bases, pluginName: 'ravenseat', apply: true };
-    const real = fs.cpSync;
-    const spy = vi.spyOn(fs, 'cpSync');
-    try {
-      // The build-to-target copy throws once; the backup copy and the restore run for real.
-      spy.mockImplementation((src, dst, opts) => {
-        if (src === buildDir) throw new Error('disk full');
-        return real(src, dst, opts);
-      });
-      expect(() => PB.installPackage({ ...o, backupRoot: path.join(tmp, 'b1'), now: NOW })).toThrow(/old folder was put back: disk full/);
-      expect(snapshot(target)).toEqual(before);
-      // The backup copy writes nothing: the install stops before the old folder is touched.
-      spy.mockImplementation((src, dst, opts) => {
-        if (String(dst).endsWith('previous')) {
-          fs.mkdirSync(String(dst), { recursive: true });
-          return undefined;
-        }
-        return real(src, dst, opts);
-      });
-      expect(() => PB.installPackage({ ...o, backupRoot: path.join(tmp, 'b2'), now: NOW })).toThrow(/backup is incomplete/);
-      expect(snapshot(target)).toEqual(before);
-    } finally {
-      spy.mockRestore();
-    }
+    // The build-to-target copy throws; the backup copy and the restore run for real.
+    const failInstall = (src: string, dst: string, opts: object) => {
+      if (src === buildDir) throw new Error('disk full');
+      return fs.cpSync(src, dst, opts);
+    };
+    expect(() => PB.installPackage({ ...o, backupRoot: path.join(tmp, 'b1'), now: NOW, cp: failInstall })).toThrow(/old folder was put back: disk full/);
+    expect(snapshot(target)).toEqual(before);
+    // The backup copy writes nothing: the install stops before the old folder is touched.
+    const emptyBackup = (src: string, dst: string, opts: object) => {
+      if (dst.endsWith('previous')) return void fs.mkdirSync(dst, { recursive: true });
+      return fs.cpSync(src, dst, opts);
+    };
+    expect(() => PB.installPackage({ ...o, backupRoot: path.join(tmp, 'b2'), now: NOW, cp: emptyBackup })).toThrow(/backup is incomplete/);
+    expect(snapshot(target)).toEqual(before);
   });
 
   it('an install into a missing folder is undone by removing it; a folder changed since is refused', () => {

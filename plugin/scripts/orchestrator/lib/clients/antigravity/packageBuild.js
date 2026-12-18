@@ -296,9 +296,9 @@ const stamp = (now) => new Date(now ?? Date.now()).toISOString().replace(/[:.]/g
  * Without apply: what an install would do (nothing is written). With apply: backup of the old folder and a manifest in
  * backupRoot/<id>, then the build copied to target. A failed copy puts the old folder back.
  * @param {{ buildDir: string, target: string, backupRoot: string, bases: object, pluginName: string, apply?: boolean,
- *   now?: number, platform?: string }} o
+ *   now?: number, platform?: string, cp?: typeof fs.cpSync }} o cp: the folder copy (fs.cpSync; a test passes a failing one)
  */
-function installPackage({ buildDir, target, backupRoot, bases, pluginName, apply = false, now, platform = process.platform }) {
+function installPackage({ buildDir, target, backupRoot, bases, pluginName, apply = false, now, platform = process.platform, cp = fs.cpSync }) {
   const files = checkBuild(buildDir);
   checkTarget(target, { pluginName, bases, buildDir, platform });
   if (typeof backupRoot !== 'string' || !path.isAbsolute(backupRoot)) throw new Error('An absolute backup folder is required');
@@ -315,7 +315,7 @@ function installPackage({ buildDir, target, backupRoot, bases, pluginName, apply
   fs.mkdirSync(backupDir, { recursive: true });
   const previousFiles = hadPrevious ? listFiles(target) : [];
   if (hadPrevious) {
-    fs.cpSync(target, path.join(backupDir, 'previous'), { recursive: true, errorOnExist: true, force: false });
+    cp(target, path.join(backupDir, 'previous'), { recursive: true, errorOnExist: true, force: false });
     const copied = listFiles(path.join(backupDir, 'previous'));
     if (copied.join('\n') !== previousFiles.join('\n')) throw new Error('The backup is incomplete: nothing was installed');
   }
@@ -324,7 +324,7 @@ function installPackage({ buildDir, target, backupRoot, bases, pluginName, apply
   try {
     fs.rmSync(target, { recursive: true, force: true });
     fs.mkdirSync(path.dirname(target), { recursive: true });
-    fs.cpSync(buildDir, target, { recursive: true, errorOnExist: true, force: false });
+    cp(buildDir, target, { recursive: true, errorOnExist: true, force: false });
   } catch (e) {
     fs.rmSync(target, { recursive: true, force: true });
     if (hadPrevious) fs.cpSync(path.join(backupDir, 'previous'), target, { recursive: true });
