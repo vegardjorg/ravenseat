@@ -263,7 +263,7 @@ The Queue workspace has these tabs:
     usage today and the section **Agents last 14 days: models, tools and errors** (only tools with an error rate over
     5 %, the same numbers as `ravenseat cost`).
   - **Flow:** done per day (day and night; night is a muted blue, purple is only for D+), added versus finished, time
-    per class against the estimate, the table **Blockers last 7 days** (the same numbers as `ravenseat blockers`)
+    per class against the estimate, the table **Blockers** over the page window (the same numbers as `ravenseat blockers`)
     and **How much runs without you?** (owner interventions per 10 merged, verified tasks per intervention, the longest
     stretch without the owner, failures corrected without the owner, pushes per week).
   - **Quality:** **Is it right the first time?** (first pass, fix rounds, merge conflicts, base red, triage, right
