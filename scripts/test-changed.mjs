@@ -3164,7 +3164,8 @@ export function devRepoRefusal(root = ROOT, script = 'test-changed') {
 }
 
 function git(args) {
-  const r = spawnSync('git', args, { cwd: ROOT, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+  // core.quotepath=off: a path with non-ASCII characters comes as written, not quoted and octal-escaped.
+  const r = spawnSync('git', ['-c', 'core.quotepath=off', ...args], { cwd: ROOT, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, windowsHide: true });
   return r.status === 0 ? r.stdout : null;
 }
 
@@ -4004,7 +4005,7 @@ function vitestOnce(files, poolArgs, env) {
   } catch {
     // error-ignored: no counts then
   }
-  const r = spawnSync(process.execPath, [bin, 'run', ...poolArgs, ...files], { cwd: ROOT, stdio: 'inherit', env: out ? { ...env, RAVENSEAT_TEST_RUN_OUT: out } : env });
+  const r = spawnSync(process.execPath, [bin, 'run', ...poolArgs, ...files], { cwd: ROOT, stdio: 'inherit', windowsHide: true, env: out ? { ...env, RAVENSEAT_TEST_RUN_OUT: out } : env });
   let counts = {};
   try {
     if (out && fs.existsSync(out)) {

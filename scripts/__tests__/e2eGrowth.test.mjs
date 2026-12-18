@@ -27,7 +27,7 @@ function fakeRun(argv, { diff, files, rows, slow = null, gitThrows = false }) {
     git: (args) => {
       calls.push(args);
       if (gitThrows) throw new Error('fatal: bad revision');
-      if (args[0] === 'diff') return diff;
+      if (args.includes('diff')) return diff;
       if (args[0] === 'show') {
         const f = args[1].slice(args[1].indexOf(':') + 1);
         if (!(f in files)) throw new Error('missing');
@@ -74,6 +74,31 @@ describe('addedLines', () => {
     expect(addedLines(undefined).size).toBe(0);
     expect(addedLines('diff --git a/z b/z\n--- a/z\n+++ /dev/null\n@@ -1 +0,0 @@\n-x').size).toBe(0);
   });
+
+  it("reads an added '++ x' line ('+++ x' in the diff) and a removed '-- x' line as hunk lines, never as file headers", () => {
+    const diff = [
+      'diff --git a/x.test.ts b/x.test.ts',
+      '--- a/x.test.ts',
+      '+++ b/x.test.ts',
+      '@@ -4,1 +4,3 @@',
+      '--- old',
+      '+++ counter',
+      "+it('after', () => {});",
+      '+one more',
+      '@@ -10,0 +12 @@',
+      '+late',
+    ].join('\n');
+    const m = addedLines(diff);
+    expect([...m.keys()]).toEqual(['x.test.ts']);
+    expect([...m.get('x.test.ts')]).toEqual([4, 5, 6, 12]);
+  });
+
+  it('reads the next file after a hunk ends even with no diff --git line between', () => {
+    const diff = ['--- a/p.ts', '+++ b/p.ts', '@@ -1 +1 @@', '-a', '+b', '--- a/q.ts', '+++ b/q.ts', '@@ -0,0 +1,2 @@', '+c', '+d'].join('\n');
+    const m = addedLines(diff);
+    expect([...m.get('p.ts')]).toEqual([1]);
+    expect([...m.get('q.ts')]).toEqual([1, 2]);
+  });
 });
 
 describe('okReason and addedTests', () => {
@@ -105,6 +130,19 @@ describe('okReason and addedTests', () => {
       [8, 'tmpl ${x}'],
     ]);
   });
+
+  it('skips it( lines inside a template string or a block comment', () => {
+    const text = [
+      'const code = `', // 1
+      "it('in a template', () => {});", // 2
+      '`;', // 3
+      '/*', // 4
+      "  it('in a comment', () => {});", // 5
+      '*/', // 6
+      "it('real', () => {});", // 7
+    ].join('\n');
+    expect(addedTests(text, new Set([2, 5, 7])).map((x) => [x.line, x.name])).toEqual([[7, 'real']]);
+  });
 });
 
 describe('isTestFile and latestTimes', () => {
@@ -127,6 +165,16 @@ describe('isTestFile and latestTimes', () => {
     expect(t.get(SLOW)).toBe(120);
     expect(t.get(FAST)).toBe(30);
     expect(t.get('other.test.ts')).toBe(150);
+  });
+
+  it('takes no time from null, an empty string or a boolean (Number() makes them 0)', () => {
+    const rows = [{ time: '2026-12-18T00:00:00Z', files: { [SLOW]: null, [FAST]: '', 'b.test.ts': false, 'c.test.ts': '120' } }];
+    const t = latestTimes(rows, { files: [{ file: SLOW, medianSec: 594 }, { file: 'd.test.ts', medianSec: null }] });
+    expect(t.get(SLOW)).toBe(594);
+    expect(t.has(FAST)).toBe(false);
+    expect(t.has('b.test.ts')).toBe(false);
+    expect(t.get('c.test.ts')).toBe(120);
+    expect(t.has('d.test.ts')).toBe(false);
   });
 });
 
@@ -178,6 +226,13 @@ describe('run (acceptance 1, 2 and 3)', () => {
     expect(r.out).toHaveLength(1);
     expect(r.out[0]).toContain(`${SLOW}:2`);
     expect(r.calls[0]).toContain('main...abc123');
+    expect(r.calls[0].slice(0, 2)).toEqual(['-c', 'core.quotepath=off']);
+  });
+
+  it('refuses a ref that starts with a dash (it would read as a git option)', () => {
+    const r = fakeRun(['--base', '-oops', '--head', 'abc'], { diff: '', files: {}, rows });
+    expect(r.calls).toHaveLength(0);
+    expect(r.out[0]).toContain('skipped');
   });
 
   it('uses the slow list when the log has no time for the file', () => {

@@ -61,22 +61,6 @@ function closeParen(mask, open) {
   return mask.length;
 }
 
-/**
- * The lines of `text` that are not comment lines (// , /* or a * continuation), each with its start index and the line
- * above it (any kind, for a marker comment there). Pure.
- */
-function codeLines(text) {
-  const out = [];
-  let at = 0;
-  let before = '';
-  for (const line of text.split('\n')) {
-    if (!/^\s*(?:\/\/|\/\*|\*)/.test(line)) out.push({ line, at, before });
-    at += line.length + 1;
-    before = line;
-  }
-  return out;
-}
-
 /** Reports the rule's one message (messageId `hit`) over [index, index + length). */
 const report = (context, index, length, data = {}) => {
   const start = context.sourceCode.getLocFromIndex(index);
@@ -108,22 +92,40 @@ const mkdtempCleanup = textRule('A test file that makes a temp folder removes it
 });
 
 const NODE_OPTIONS_OK = /node-options-ok:\s*\S/;
+// An empty value: '' "" `` (codeMask keeps an empty string as written), undefined or null, as a whole word.
+const EMPTY = String.raw`(?:''|""|\`\`|undefined|null)(?![\w$])`;
+// Read on the masked text with a quoted 'NODE_OPTIONS' key made a bare name (same length), so a key or an index in a
+// string is code while the name in a comment, a longer string or a template's text is blank. \s spans line breaks: an
+// object over several lines with no trailing comma is one match.
 const STRIP = [
-  /\bNODE_OPTIONS['"]?\s*:\s*(?:''|""|``|undefined|null)(?=\s*[,}\n])/, // { NODE_OPTIONS: '' }
-  /\bNODE_OPTIONS['"]?\]?\s*=(?!=)\s*(?:''|""|``|undefined|null)\b/, // env.NODE_OPTIONS = ''
-  /\bdelete\s+[\w$.]+(?:\.NODE_OPTIONS\b|\[\s*['"]NODE_OPTIONS['"]\s*\])/, // delete env.NODE_OPTIONS
-  /\bNODE_OPTIONS\s*:\s*[\w$]+\s*,\s*\.\.\.[\w$]+\s*\}\s*=/, // const { NODE_OPTIONS: _x, ...rest } = env
-  /\/[^/\n]*\bNODE_OPTIONS\b[^/\n]*\/[a-z]*\.test\(/, // /^(...|NODE_OPTIONS$)/.test(k) as a filter
+  new RegExp(String.raw`(?<![\w$.])NODE_OPTIONS\s*:\s*${EMPTY}(?=\s*(?:[,}]|$))`, 'g'), // { NODE_OPTIONS: '' }
+  new RegExp(String.raw`(?<![\w$])NODE_OPTIONS\s*\]?\s*=(?!=)\s*${EMPTY}(?=[^\S\n]*(?:[;,)}\]\n]|$))`, 'g'), // env.NODE_OPTIONS = ''
+  /\bdelete\s+[\w$.]+(?:\.\s*NODE_OPTIONS\b|\[\s*NODE_OPTIONS\s*\])/g, // delete env.NODE_OPTIONS, delete env['NODE_OPTIONS']
+  /(?<![\w$.])NODE_OPTIONS(?:\s*:\s*[\w$]+)?\s*,\s*\.\.\.[\w$]+\s*\}\s*=(?!=)/g, // const { NODE_OPTIONS: _x, ...rest } = env
 ];
+// /^(...|NODE_OPTIONS$)/.test(k) as a filter: a regex literal is blank in the mask, so it is read on the text and
+// counts only when its `.test(` is code there (not in a comment or a string).
+const STRIP_FILTER = /\/[^/\n]*\bNODE_OPTIONS\b[^/\n]*\/[a-z]*(\.test\()/g;
+const QUOTED_KEY = /(['"])NODE_OPTIONS\1/g;
+
+/** The [index, length] of each NODE_OPTIONS strip in `text` (code only, comments and strings skipped). Pure. */
+export function nodeOptionsStrips(text) {
+  const mask = codeMask(text.replace(QUOTED_KEY, ' NODE_OPTIONS '));
+  const hits = new Map();
+  for (const re of STRIP) for (const m of mask.matchAll(re)) if (!hits.has(m.index)) hits.set(m.index, m[0].length);
+  for (const m of text.matchAll(STRIP_FILTER)) {
+    const at = m.index + m[0].length - m[1].length;
+    if (mask.slice(at, at + m[1].length) === m[1] && !hits.has(m.index)) hits.set(m.index, m[0].length);
+  }
+  return [...hits].sort((a, b) => a[0] - b[0]);
+}
+
 const noStripNodeOptions = textRule('A test keeps NODE_OPTIONS (the hidden-window preload) in a child environment', 'NODE_OPTIONS stripped from a child environment drops the hidden-window preload (lib/hideWindows.cjs): every child then opens a console window on Windows. Keep it (or pass the env through hiddenWindowsEnv); a file that must run without it says /* node-options-ok: <reason> */.', (context, { text }) => {
-  for (const { line, at, before } of codeLines(text)) {
-    for (const re of STRIP) {
-      const m = re.exec(line);
-      if (!m) continue;
-      if (NODE_OPTIONS_OK.test(line) || NODE_OPTIONS_OK.test(before)) break;
-      report(context, at + m.index, m[0].length);
-      break;
-    }
+  const lines = text.split('\n');
+  for (const [index, length] of nodeOptionsStrips(text)) {
+    const row = context.sourceCode.getLocFromIndex(index).line - 1;
+    if (NODE_OPTIONS_OK.test(lines[row] ?? '') || NODE_OPTIONS_OK.test(lines[row - 1] ?? '')) continue;
+    report(context, index, length);
   }
 });
 
@@ -142,8 +144,9 @@ const envRestoreGuard = textRule('A saved process.env value is restored with a d
     // A literal undefined is its own bug class (no-undef-like), and a copy of another env name is a live value.
     if (rhs === 'undefined' || rhs.startsWith('process.')) continue;
     const last = rhs.split('.').at(-1);
-    // Only a value read from process.env before (const prev = process.env.X, { env: process.env.X }).
-    if (!new RegExp(`\\b${esc(last)}\\s*[:=]\\s*process\\.env\\b`).test(mask)) continue;
+    // Only a value read from process.env before (const prev = process.env.X, { env: process.env.X }, and with a TS type:
+    // const prev: string | undefined = process.env.X).
+    if (!new RegExp(`\\b${esc(last)}\\s*(?::[^=;\\n]*)?[:=]\\s*process\\.env\\b`).test(mask)) continue;
     const before = mask.slice(Math.max(0, m.index - 200), m.index);
     if (/\belse\s*\{?\s*$/.test(before)) continue;
     const r = esc(rhs);
