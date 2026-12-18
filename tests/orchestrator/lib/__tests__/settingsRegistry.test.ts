@@ -1165,3 +1165,133 @@ describe('the read trim and session log settings (READ-TRIM-SETTINGS-1)', () => 
     expect(SL.thresholdBytes(QC.STANDARD)).toBe(SL.thresholdBytes({}));
   });
 });
+
+// SETTINGS-DEAD-KEYS-1 (P4 second half, plans/lint-regler-fra-12-rapporter-2026-12-18.md): the other direction of the
+// retired check above. (1) A dead row: a registry row whose key no code reads, so `settings set` takes a value that
+// changes nothing. (2) A dead board link: the gear's own sections (OWN_PARTS covers/at, OWN_SECTION, ownSection in
+// queue-board/board/settings.js) name a key that is no row, so the link and the "change it there" line point at nothing.
+// Verified on HEAD ef493185b: 0 dead rows (testChanged.adaptLoad and .testTimeoutSec are read by the repo's own
+// scripts/test-load.mjs, so scripts/ is a reader too); the one dead board link is board.mascot (finding GUARD-RESTS-1,
+// excused with a ratchet). The report's lib/clientCanary.js:77 hit is gone on HEAD (the GUARD-SCAN-FIX-1 WIRE line).
+// Known gap: a row is alive when its last key part appears as a whole word in reader code, so a generic leaf (mode,
+// on, max) is never called dead; a reviewer checks those by hand.
+describe('no dead settings row and no dead board link (SETTINGS-DEAD-KEYS-1)', () => {
+  /* eslint-disable @typescript-eslint/no-require-imports */
+  const fs = require('node:fs');
+  const path = require('node:path');
+  /* eslint-enable @typescript-eslint/no-require-imports */
+  const REPO = path.resolve(__dirname, '..', '..', '..', '..');
+  const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const walk = (dir: string): string[] =>
+    fs.readdirSync(dir, { withFileTypes: true }).flatMap((e: { name: string; isDirectory: () => boolean }) => {
+      const p = path.join(dir, e.name);
+      if (e.isDirectory()) return e.name === 'node_modules' || e.name === '__tests__' ? [] : walk(p);
+      return /\.(?:js|mjs|cjs)$/.test(e.name) ? [p] : [];
+    });
+  // The files that only define or list the keys: a mention there is no read.
+  const DEFINES = (rel: string) =>
+    rel === 'plugin/scripts/orchestrator/lib/settingsRegistry.js' || rel.startsWith('plugin/scripts/orchestrator/lib/settings/');
+  /** `text` without the object literal that starts at `head` (up to its closing `\n});`). Pure. */
+  function cut(text: string, head: string): string {
+    const a = text.indexOf(head);
+    if (a < 0) throw new Error(`not found: ${head}`);
+    return text.slice(0, a) + text.slice(text.indexOf('\n});', a));
+  }
+  const codeLines = (text: string) =>
+    text
+      .split('\n')
+      .filter((l) => !/^\s*(?:\/\/|\/?\*)/.test(l))
+      .join('\n');
+
+  /** The row keys whose last part no reader text names as a whole word. Pure. */
+  function deadRows(rowKeys: string[], readers: string): string[] {
+    return rowKeys.filter((k) => !new RegExp(`(?<![\\w$])${esc(k.split('.').pop() as string)}(?![\\w$])`).test(readers));
+  }
+
+  /** The keys the gear's own sections link to: { exact, prefixes }. `text` is queue-board/board/settings.js. Pure. */
+  function boardLinks(text: string): { exact: string[]; prefixes: string[] } {
+    const block = (head: string) => {
+      const a = text.indexOf(head);
+      if (a < 0) throw new Error(`not found: ${head}`);
+      return text.slice(a, text.indexOf('\n}', a));
+    };
+    const parts = block('const OWN_PARTS = {');
+    const section = block('const OWN_SECTION = {');
+    const fn = block('function ownSection(key) {');
+    const exact = new Set<string>();
+    const prefixes = new Set<string>();
+    for (const m of parts.matchAll(/\bk === '([^']+)'/g)) exact.add(m[1]);
+    for (const m of parts.matchAll(/'([a-z]\w*(?:\.\w+)+)':/g)) exact.add(m[1]);
+    for (const m of section.matchAll(/^\s*(?:'([^']+)'|(\w+)):/gm)) exact.add(m[1] ?? m[2]);
+    for (const m of (parts + fn).matchAll(/\.startsWith\('([^']+)'\)/g)) prefixes.add(m[1]);
+    return { exact: [...exact], prefixes: [...prefixes] };
+  }
+
+  /** The dead links: an exact key that is no row (nor under an object row), a prefix no row starts or holds. Pure. */
+  function deadLinks(links: { exact: string[]; prefixes: string[] }, keys: { key: string; object: boolean }[]): string[] {
+    return [
+      ...links.exact.filter((k) => !coveredBy(k, keys)),
+      ...links.prefixes
+        .filter((p) => !keys.some((r) => r.key.startsWith(p) || (r.object && p.startsWith(`${r.key}.`))))
+        .map((p) => `${p}*`),
+    ];
+  }
+
+  // Dead board links a track does not own, each with its reason; an entry that is no longer dead fails (drop it).
+  const KNOWN_DEAD_LINKS: Record<string, string> = {
+    'board.mascot': 'retired setting still drawn by the gear (finding GUARD-RESTS-1; same use as KNOWN_USES above)',
+  };
+
+  it('red on a seeded dead row and a seeded dead board link; green on live ones', () => {
+    const readers = 'const t = cfg.gates?.timeoutMin;\nif (x.helpers) y();';
+    expect(deadRows(['gates.timeoutMin', 'helpers', 'gates.zzSeededDeadKey'], readers)).toEqual(['gates.zzSeededDeadKey']);
+    // A longer word is no read of the key.
+    expect(deadRows(['gates.timeout'], readers)).toEqual(['gates.timeout']);
+    const board = [
+      'const OWN_PARTS = {',
+      "  a: { covers: (k) => k === 'helpers', at: () => 'x' },",
+      "  b: { covers: (k) => k.startsWith('cloud.'), at: (k) => ({ 'cloud.collect': 'c' })[k] },",
+      "  c: { covers: (k) => k === 'board.zzSeeded' },",
+      '};',
+      'const OWN_SECTION = {',
+      "  guidance: 'Guidance',",
+      "  'zz.seeded': 'Gone',",
+      '};',
+      'function ownSection(key) {',
+      "  if (key.startsWith('zzPrefix.')) return 'X';",
+      '}',
+    ].join('\n');
+    const links = boardLinks(board);
+    expect(links.exact.sort()).toEqual(['board.zzSeeded', 'cloud.collect', 'guidance', 'helpers', 'zz.seeded']);
+    const keys = [
+      { key: 'helpers', object: false },
+      { key: 'guidance', object: false },
+      { key: 'cloud', object: true },
+    ];
+    expect(deadLinks(links, keys)).toEqual(['board.zzSeeded', 'zz.seeded', 'zzPrefix.*']);
+  });
+
+  it('every registry row is read somewhere in plugin or scripts code (outside the registry and the STANDARD list)', () => {
+    const texts: string[] = [];
+    for (const f of [...walk(path.join(REPO, 'plugin')), ...walk(path.join(REPO, 'scripts'))]) {
+      const rel = path.relative(REPO, f).split(path.sep).join('/');
+      if (DEFINES(rel)) continue;
+      let t = fs.readFileSync(f, 'utf8');
+      if (rel === 'plugin/scripts/orchestrator/lib/queueConfig.js') {
+        t = cut(cut(t, 'const STANDARD = Object.freeze({'), 'const RETIRED_SETTINGS = Object.freeze({');
+      }
+      texts.push(codeLines(t));
+    }
+    expect(texts.length).toBeGreaterThan(100);
+    expect(deadRows(ROWS.map((r) => r.key), texts.join('\n')), 'a row no code reads: drop it or read it').toEqual([]);
+  });
+
+  it('every key the gear links to from its own sections is a registry row', () => {
+    const text = fs.readFileSync(path.join(REPO, 'plugin/scripts/orchestrator/queue-board/board/settings.js'), 'utf8');
+    const links = boardLinks(text);
+    expect(links.exact.length).toBeGreaterThan(4);
+    const dead = deadLinks(links, ROW_KEYS());
+    expect(dead.filter((k) => !Object.hasOwn(KNOWN_DEAD_LINKS, k)), 'a board link to a key that is no row').toEqual([]);
+    expect(Object.keys(KNOWN_DEAD_LINKS).filter((k) => !dead.includes(k)), 'no longer dead: drop the KNOWN_DEAD_LINKS entry').toEqual([]);
+  });
+});
