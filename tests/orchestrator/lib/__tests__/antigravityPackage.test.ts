@@ -6,7 +6,7 @@
 // install folder (outside the two bases, a link on the way, a link inside, overlapping the build) is refused.
 // Temp folders only: no process, no network.
 // =============================================================
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -78,6 +78,8 @@ const cliIn = (root: string, args: string[], extra: Record<string, unknown> = {}
     out: (l: string) => lines.push(l),
     err: (l: string) => lines.push(`ERR ${l}`),
     now: NOW,
+    // A stand-in for a policy host the bridge can load (none exists yet: see the --apply refusal test).
+    policyReady: () => true,
     ...extra,
   });
   return { code, lines };
@@ -206,6 +208,18 @@ describe('antigravity package: dry run and --apply (acceptance 2, 4a)', () => {
     expect(fs.existsSync(path.join(tmp, 'project'))).toBe(false);
   });
 
+  it('--apply refuses while no policy host exists, with one line why; the build and the dry run still work', () => {
+    fixturePlugin(tmp);
+    // The real check: the plugin's policy.js exports createPolicy only, and the fixture has no policy file at all.
+    expect(PB.policyHostReady(path.join(REAL_PLUGIN, 'scripts', 'orchestrator', 'lib', 'clients', 'antigravity', 'policy.js'))).toBe(false);
+    const r = cliIn(tmp, ['--client', 'antigravity', '--apply'], { policyReady: PB.policyHostReady });
+    expect(r.code).toBe(1);
+    expect(r.lines.filter((l) => l.startsWith('ERR '))).toEqual([expect.stringContaining('no policy host yet')]);
+    expect(fs.existsSync(workspaceTarget(tmp))).toBe(false);
+    expect(fs.existsSync(path.join(buildDirIn(tmp), 'PORT-NOTES.md'))).toBe(true);
+    expect(cliIn(tmp, ['--client', 'antigravity'], { policyReady: PB.policyHostReady }).code).toBe(0);
+  });
+
   it('usage errors: an unknown flag or another client is exit 2', () => {
     fixturePlugin(tmp);
     expect(cliIn(tmp, ['--client', 'antigravity', '--force']).code).toBe(2);
@@ -267,6 +281,58 @@ describe('antigravity package: install, backup and undo (acceptance 3)', () => {
     expect(r.code).toBe(1);
     expect(r.lines.join('\n')).toMatch(/link/);
     expect(snapshot(target)).toEqual(installed);
+  });
+
+  it('undo refuses a record whose folder is outside both bases or relative, and an id that climbs out; nothing changes', () => {
+    fixturePlugin(tmp);
+    const target = workspaceTarget(tmp);
+    expect(cliIn(tmp, ['--client', 'antigravity', '--apply']).code).toBe(0);
+    const installed = snapshot(target);
+    const record = path.join(tmp, 'project', '.ravenseat', 'data', 'antigravity', 'backups', ID, 'install.json');
+    const good = JSON.parse(fs.readFileSync(record, 'utf8'));
+    const victim = path.join(tmp, 'victim', 'ravenseat');
+    write(path.join(victim, 'keep.txt'), 'keep');
+    for (const bad of [victim, 'project/.agents/plugins/ravenseat']) {
+      fs.writeFileSync(record, JSON.stringify({ ...good, target: bad, files: ['keep.txt'] }));
+      expect(cliIn(tmp, ['--client', 'antigravity', '--undo', ID, '--apply']).code, bad).toBe(1);
+    }
+    expect(cliIn(tmp, ['--client', 'antigravity', '--undo', '../x', '--apply']).code).toBe(1);
+    expect(fs.readFileSync(path.join(victim, 'keep.txt'), 'utf8')).toBe('keep');
+    expect(snapshot(target)).toEqual(installed);
+  });
+
+  it('a failed copy into the install folder puts the old folder back and says so; an incomplete backup installs nothing', () => {
+    fixturePlugin(tmp);
+    const buildDir = path.join(tmp, 'build');
+    PB.buildPackage({ plan: planIn(tmp), pluginRoot: path.join(tmp, 'rs'), outDir: buildDir });
+    const bases = PB.installBases({ projectRoot: path.join(tmp, 'project'), home: path.join(tmp, 'home') });
+    const target = workspaceTarget(tmp);
+    write(path.join(target, 'old.txt'), 'old');
+    const before = snapshot(target);
+    const o = { buildDir, target, bases, pluginName: 'ravenseat', apply: true };
+    const real = fs.cpSync;
+    const spy = vi.spyOn(fs, 'cpSync');
+    try {
+      // The build-to-target copy throws once; the backup copy and the restore run for real.
+      spy.mockImplementation((src, dst, opts) => {
+        if (src === buildDir) throw new Error('disk full');
+        return real(src, dst, opts);
+      });
+      expect(() => PB.installPackage({ ...o, backupRoot: path.join(tmp, 'b1'), now: NOW })).toThrow(/old folder was put back: disk full/);
+      expect(snapshot(target)).toEqual(before);
+      // The backup copy writes nothing: the install stops before the old folder is touched.
+      spy.mockImplementation((src, dst, opts) => {
+        if (String(dst).endsWith('previous')) {
+          fs.mkdirSync(String(dst), { recursive: true });
+          return undefined;
+        }
+        return real(src, dst, opts);
+      });
+      expect(() => PB.installPackage({ ...o, backupRoot: path.join(tmp, 'b2'), now: NOW })).toThrow(/backup is incomplete/);
+      expect(snapshot(target)).toEqual(before);
+    } finally {
+      spy.mockRestore();
+    }
   });
 
   it('an install into a missing folder is undone by removing it; a folder changed since is refused', () => {

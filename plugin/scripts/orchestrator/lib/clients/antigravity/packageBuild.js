@@ -14,7 +14,8 @@
 //                  the old folder is copied to a backup with a manifest first, then the build is copied in
 //   undoInstall    restores the folder an install replaced from its backup (or removes a new one); also needs apply
 //   cli            `ravenseat setup --client antigravity [--scope workspace|global] [--apply] [--undo <id>]`; wired from
-//                  setup.mjs by a WIRE line (the task does not own setup.mjs)
+//                  setup.mjs by a WIRE line (the task does not own setup.mjs). --apply refuses to install while the
+//                  bridge cannot load a policy host (policyHostReady; owner decision 18.12); build and dry run still work
 // The hooks in hooks.json run ./bridge.cjs from the Ravenseat plugin itself (the bridge trusts only a policy in its own
 // folder, so it is never copied). FORMAT UNVERIFIED: the layout, the hook format and the front matter follow facts.js
 // (2026-12-07) and stay unverified until AGW-3's real run; PORT-NOTES.md says so at the top.
@@ -27,6 +28,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { PLUGIN_LAYOUT } = require('./facts.js');
 const { buildHookPlan, buildPluginPlan } = require('./setupPlan.js');
+const PK = require('../../pathKey.js');
 
 const NOTES_FILE = 'PORT-NOTES.md';
 const UNVERIFIED =
@@ -240,13 +242,8 @@ function buildPackage({ plan, pluginRoot, outDir, rulesSource }) {
   return { outDir, files: Object.keys(pkg.files).sort(), notes: pkg.notes, unverified: true };
 }
 
-const fold = (p, platform) => (platform === 'win32' || platform === 'darwin' ? p.toLowerCase() : p);
-/** Is child strictly below parent (resolved paths)? */
-function below(child, parent, platform = process.platform) {
-  const rel = path.relative(fold(path.resolve(parent), platform), fold(path.resolve(child), platform));
-  return rel !== '' && rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel);
-}
-const same = (a, b, platform = process.platform) => fold(path.resolve(a), platform) === fold(path.resolve(b), platform);
+/** Do two folders overlap (one is the other or inside it)? lib/pathKey.js form: real paths, case folded where the OS folds. */
+const overlap = (a, b, platform) => PK.inside(a, b, { platform }) || PK.inside(b, a, { platform });
 
 /** The two folders an install may write to: the workspace's `.agents/plugins` and the global `~/.gemini/config/plugins`. */
 function installBases({ projectRoot, home }) {
@@ -261,10 +258,10 @@ function checkTarget(target, { pluginName, bases, buildDir, platform = process.p
   if (typeof target !== 'string' || !path.isAbsolute(target) || /[\r\n\0]/.test(target)) throw new Error('The install folder must be an absolute path');
   if (target.split(/[\\/]+/).some((p) => p === '.' || p === '..')) throw new Error('The install folder must be a plain path (no . or ..)');
   if (!/^[a-z][a-z0-9-]*$/.test(String(pluginName))) throw new Error('A plugin name in kebab-case is required');
-  const base = Object.values(bases).find((b) => same(path.join(b, pluginName), target, platform));
+  const base = Object.values(bases).find((b) => PK.key(path.join(b, pluginName), { platform }) === PK.key(target, { platform }));
   if (!base) throw new Error('The install folder must be .agents/plugins/<name> in the project or ~/.gemini/config/plugins/<name>');
-  if (fold(target, platform).split(/[\\/]+/).some((p, i, a) => p === '.claude' && a[i + 1] === 'worktrees')) throw new Error('The install folder cannot be in a worktree');
-  if (buildDir && (same(buildDir, target, platform) || below(buildDir, target, platform) || below(target, buildDir, platform))) {
+  if (PK.key(target, { platform }).split('/').some((p, i, a) => p === '.claude' && a[i + 1] === 'worktrees')) throw new Error('The install folder cannot be in a worktree');
+  if (buildDir && overlap(buildDir, target, platform)) {
     throw new Error('The install folder and the build folder must not overlap');
   }
   // From the folder above the base down to the target: an existing part must be a real folder, not a link.
@@ -305,7 +302,7 @@ function installPackage({ buildDir, target, backupRoot, bases, pluginName, apply
   const files = checkBuild(buildDir);
   checkTarget(target, { pluginName, bases, buildDir, platform });
   if (typeof backupRoot !== 'string' || !path.isAbsolute(backupRoot)) throw new Error('An absolute backup folder is required');
-  if (same(backupRoot, target, platform) || below(backupRoot, target, platform) || below(backupRoot, buildDir, platform) || same(backupRoot, buildDir, platform)) {
+  if (overlap(backupRoot, target, platform) || overlap(backupRoot, buildDir, platform)) {
     throw new Error('The backup folder must be outside the install and build folders');
   }
   const hadPrevious = fs.existsSync(target);
@@ -378,13 +375,27 @@ function linkedWorktrees(git) {
   return roots.slice(1).filter((p) => path.isAbsolute(p));
 }
 
+/**
+ * Can ./bridge.cjs load this policy as a host (it exports resolveContext and decide)? False when it cannot be loaded.
+ * Today policy.js exports createPolicy only, so this is false and --apply refuses (owner decision 18.12).
+ */
+function policyHostReady(file) {
+  try {
+    // test-pick: computed load of the policy module the hook plan names (checked only for its two exports)
+    const m = require(file);
+    return typeof m?.resolveContext === 'function' && typeof m?.decide === 'function';
+  } catch {
+    return false;
+  }
+}
+
 const USAGE = 'Use: ravenseat setup --client antigravity [--scope workspace|global] [--shell cmd|powershell] [--apply], or ravenseat setup --client antigravity --undo <id> [--apply]';
 
 /**
  * `ravenseat setup --client antigravity`: builds the package (data folder), then lists what an install would write;
  * --apply installs (backup first), --undo <id> puts an install back. Returns the exit code (0 ok, 1 refused, 2 usage).
  */
-function cli({ args, pluginRoot, projectRoot, dataFolder, home = os.homedir(), platform = process.platform, git, out = console.log, err = console.error, now }) {
+function cli({ args, pluginRoot, projectRoot, dataFolder, home = os.homedir(), platform = process.platform, git, out = console.log, err = console.error, now, policyReady = policyHostReady }) {
   const flags = args.filter((a) => a.startsWith('--'));
   const known = ['--client', '--scope', '--shell', '--apply', '--undo', '--dry'];
   const bad = flags.filter((f) => !known.includes(f));
@@ -416,10 +427,11 @@ function cli({ args, pluginRoot, projectRoot, dataFolder, home = os.homedir(), p
     const pluginName = 'ravenseat';
     const orch = path.join(pluginRoot, 'scripts', 'orchestrator');
     const version = JSON.parse(fs.readFileSync(path.join(pluginRoot, '.claude-plugin', 'plugin.json'), 'utf8')).version;
+    const policy = path.join(orch, 'lib', 'clients', 'antigravity', 'policy.js');
     const hookPlan = buildHookPlan({
       node: process.execPath,
       bridge: path.join(orch, 'lib', 'clients', 'antigravity', 'bridge.cjs'),
-      policy: path.join(orch, 'lib', 'clients', 'antigravity', 'policy.js'),
+      policy,
       platform,
       shell: valueOf('--shell') ?? undefined,
       worktrees: git ? linkedWorktrees(git) : [],
@@ -430,6 +442,11 @@ function cli({ args, pluginRoot, projectRoot, dataFolder, home = os.homedir(), p
     out(`Built the Antigravity package: ${built.files.length} files, ${built.notes.length} port notes (${path.join(buildDir, NOTES_FILE)}).`);
     out(UNVERIFIED);
     const target = path.join(scope === 'global' ? bases.global : bases.workspace, pluginName);
+    // Owner decision 18.12: no install while the bridge cannot load the policy (its hooks would deny every tool call).
+    if (apply && !policyReady(policy)) {
+      err('setup --client antigravity: not installed: there is no policy host yet that the hook bridge can load (resolveContext and decide), so every Antigravity tool call would be denied. The build and the dry run still work.');
+      return 1;
+    }
     const r = installPackage({ buildDir, target, backupRoot, bases, pluginName, apply, now, platform });
     if (!r.applied) {
       out(`[DRY] install to ${target}: ${r.files.length} files${r.replaces ? `, the folder there is backed up to ${r.backup} first` : ''}.`);
@@ -458,5 +475,6 @@ module.exports = {
   installPackage,
   undoInstall,
   linkedWorktrees,
+  policyHostReady,
   cli,
 };
