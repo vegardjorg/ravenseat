@@ -6,7 +6,8 @@
 // second run changes nothing; a locally changed copy is never overwritten; (2) disable removes the entry and keeps the
 // file; (3) diff-hygiene and migration-safety answer a note by default and a block only with --block; (4)
 // bootstrap-codegen runs nothing and exits 0 without a known codegen tool; (5) enable and disable are refused from a
-// track worktree. Unit level: no child process (the samples' pure parts are imported, the runner is a stub).
+// track worktree; (6) wave 2 (HOOKS-SAMPLES-2): eight more samples enable and disable on their events (notify-sound on
+// two), auto-approve-rules never approves a protected path, guard file, other class or code file. Unit level: no child process (the samples' pure parts are imported, the runner is a stub).
 // =============================================================
 import { describe, it, expect, afterAll } from 'vitest';
 import fs from 'node:fs';
@@ -32,15 +33,75 @@ afterAll(() => {
 const readConfig = (f: string) => JSON.parse(fs.readFileSync(f, 'utf8'));
 
 describe('the catalog', () => {
-  it('names the three samples and the two notify samples, each with an event and a purpose', () => {
+  it('starts with the five wave 1 samples (three checks, two notify), each with an event and a purpose', () => {
     const names = HC.SAMPLES.map((s: { name: string }) => s.name);
-    expect(names).toEqual(['diff-hygiene', 'migration-safety', 'bootstrap-codegen', 'ntfy-owner-needed', 'slack-queue-idle']);
+    expect(names.slice(0, 5)).toEqual(['diff-hygiene', 'migration-safety', 'bootstrap-codegen', 'ntfy-owner-needed', 'slack-queue-idle']);
     expect(HC.sampleFor('diff-hygiene').event).toBe('before.merge');
     expect(HC.sampleFor('migration-safety').event).toBe('before.merge');
     expect(HC.sampleFor('bootstrap-codegen').event).toBe('worktree.created');
     for (const s of HC.SAMPLES) expect(s.purpose.length).toBeGreaterThan(10);
     for (const name of ['diff-hygiene', 'migration-safety', 'bootstrap-codegen'])
       expect(fs.existsSync(path.join(HC.SAMPLE_DIR, `${name}.mjs`))).toBe(true);
+  });
+
+  it('wave 2: lists the eight new samples, each with its events, a shipped file and a catalog line', () => {
+    const events = Object.fromEntries(HC.SAMPLES.map((s: { name: string; events: string[] }) => [s.name, s.events]));
+    expect(Object.keys(events).slice(5)).toEqual(Object.keys(WAVE2));
+    for (const [name, evs] of Object.entries(WAVE2)) {
+      expect(events[name]).toEqual(evs);
+      expect(HC.sampleFor(name).event).toBe(evs[0]);
+      expect(fs.existsSync(path.join(HC.SAMPLE_DIR, `${name}.mjs`))).toBe(true);
+      expect(HC.catalogLines().join('\n')).toContain(`  ${name} (${evs.join(', ')}`);
+    }
+    expect(HC.sampleFor('commitlint').blockable).toBe(true);
+    expect(HC.sampleFor('bundle-size').blockable).toBe(true);
+    expect(HC.sampleFor('auto-approve-rules').blockable).toBe(false);
+    for (const s of HC.SAMPLES) expect(Object.isFrozen(s.events)).toBe(true);
+  });
+});
+
+const WAVE2: Record<string, string[]> = {
+  'auto-approve-rules': ['before.merge'],
+  'standup-note': ['after.merge'],
+  'notify-sound': ['owner.needed', 'queue.idle'],
+  'notify-discord': ['owner.needed'],
+  'direnv-allow': ['worktree.created'],
+  'sqlite-test-clone': ['worktree.created'],
+  commitlint: ['before.merge'],
+  'bundle-size': ['before.merge'],
+};
+
+describe('wave 2 enable and disable', () => {
+  it('each new sample enables on its events with required false, a second run changes nothing, and disable removes every entry', () => {
+    for (const [name, evs] of Object.entries(WAVE2)) {
+      const { root, configFile } = project();
+      expect(HC.enableSample(name, { root, configFile }).code).toBe(0);
+      const rel = `.ravenseat/hooks/${name}.mjs`;
+      const hooks = readConfig(configFile).hooks;
+      expect(Object.keys(hooks)).toEqual(evs);
+      for (const ev of evs) expect(hooks[ev]).toEqual([{ cmd: ['node', rel], required: false }]);
+      const textBefore = fs.readFileSync(configFile, 'utf8');
+      expect(HC.enableSample(name, { root, configFile }).lines.join('\n')).toMatch(/already/);
+      expect(fs.readFileSync(configFile, 'utf8')).toBe(textBefore);
+      const off = HC.disableSample(name, { root, configFile });
+      expect(off.code).toBe(0);
+      expect(off.lines.join('\n')).toContain(evs.map((ev) => `hooks.${ev}`).join(' and '));
+      expect(readConfig(configFile).hooks).toBeUndefined();
+      expect(fs.existsSync(path.join(root, ...rel.split('/')))).toBe(true);
+      expect(HC.disableSample(name, { root, configFile }).lines.join('\n')).toMatch(/not enabled/);
+    }
+  });
+
+  it('notify-sound keeps an entry the user set on queue.idle, and --block is refused on a sample that never blocks', () => {
+    const own = { cmd: ['node', 'x.mjs'] };
+    const { root, configFile } = project(JSON.stringify({ hooks: { 'queue.idle': [own] } }, null, 2));
+    HC.enableSample('notify-sound', { root, configFile });
+    expect(readConfig(configFile).hooks['queue.idle']).toEqual([own, { cmd: ['node', '.ravenseat/hooks/notify-sound.mjs'], required: false }]);
+    HC.disableSample('notify-sound', { root, configFile });
+    expect(readConfig(configFile).hooks).toEqual({ 'queue.idle': [own] });
+    expect(HC.enableSample('auto-approve-rules', { root, configFile, block: true }).code).toBe(2);
+    expect(HC.enableSample('commitlint', { root, configFile, block: true }).code).toBe(0);
+    expect(readConfig(configFile).hooks['before.merge'][0].cmd).toContain('--block');
   });
 });
 
@@ -240,5 +301,276 @@ describe('bootstrap-codegen sample', () => {
     const ran: string[][] = [];
     expect(BC.main({ cwd: root, run: (cmd: string[]) => (ran.push(cmd), 0), out: () => {} })).toBe(0);
     expect(ran).toEqual([]);
+  });
+});
+
+describe('auto-approve-rules sample (HOOKS-3 approve power)', () => {
+  const task = (files: string[], cls = 'K') => ({ id: 'A-1', class: cls, files });
+  it('approves the allow-list forms: docs/ text files, a top-level README or CHANGELOG, *.test.* and *.spec.* files; 10 files and 200 lines are still in', async () => {
+    const AA = await import(`${EX}/auto-approve-rules.mjs`);
+    const good = ['docs/guide.md', 'docs/api/intro.mdx', 'docs/notes.txt', 'docs/x.rst', 'README.md', 'README', 'CHANGELOG.md', 'src/a.test.ts', 'tests/b.spec.js', 'pkg/c.test.py'];
+    const ok = AA.answerFor(task(good), { lines: 200 });
+    expect(ok.approve).toBe(true);
+    expect(ok.note).toMatch(/approved, 10 /);
+    for (const f of good) expect(AA.allowed(f), f).toBe(true);
+  });
+
+  it('fails closed on agent-instruction files, code in docs or tests, dot folders and anything not on the allow list', async () => {
+    const AA = await import(`${EX}/auto-approve-rules.mjs`);
+    const bad = [
+      '.windsurf/rules/a.md', '.clinerules/a.md', '.kiro/steering/a.md', 'skills/x/SKILL.md', 'agents/x.md', 'plugin/agents/x.md',
+      'docs/conf.py', 'docs/.vitepress/config.mts', 'tests/setup.ts', 'docs/build.js', 'notes.md', 'sub/README.md',
+      'docs/a.md.js', 'tests/node_modules/x.test.js', 'src/a.js',
+    ];
+    for (const f of bad) {
+      expect(AA.answerFor(task(['docs/a.md', f]), { lines: 5 }), f).not.toHaveProperty('approve');
+      expect(AA.allowed(f) && !AA.isProtected(f), f).toBe(false);
+    }
+  });
+
+  it('refuses a protected path or guard file with the merge guard rules (lower case, globs), even a docs file', async () => {
+    const AA = await import(`${EX}/auto-approve-rules.mjs`);
+    const prot = [
+      'CLAUDE.md', 'sub/CLAUDE.md', 'docs/claude.MD', '.github/notes.md', '.GitHub/instructions/a.instructions.md', 'docs/.claude/rules.md',
+      'AGENTS.md', 'tests/hooks/a.test.ts', 'docs/push-guard.md', 'docs/requirements-dev.txt', 'docs/queue/catalog/a.md', 'eslint-rules/a.test.js',
+      'plugin/skills/x/a.test.js',
+    ];
+    for (const f of prot) {
+      const a = AA.answerFor(task(['docs/a.md', f]), { lines: 5 });
+      expect(a, f).not.toHaveProperty('approve');
+      expect(a.note, f).toMatch(/protected path or guard file/);
+    }
+    expect(AA.isProtected('x/.claude/settings.json')).toBe(true);
+    expect(AA.isProtected('Docs/Queue/Briefs/a.md')).toBe(true);
+    expect(AA.answerFor(task(['docs/secret/a.md']), { lines: 5, protectedPaths: ['docs/secret/'] })).not.toHaveProperty('approve');
+    expect(AA.answerFor(task(['docs/x/a.md']), { lines: 5, protectedPaths: ['docs/*/a.md'] })).not.toHaveProperty('approve');
+    expect(AA.answerFor(task(['docs/a.md']), { lines: 5, protectedPaths: [42] })).not.toHaveProperty('approve');
+    expect(AA.answerFor(task(['docs/a.md']), { lines: 5, protectedPaths: null })).not.toHaveProperty('approve');
+  });
+
+  it('its built-in protected list is exactly the default protectedPaths plus the stop floor', async () => {
+    const src = fs.readFileSync(path.join(HC.SAMPLE_DIR, 'auto-approve-rules.mjs'), 'utf8');
+    const block = /const PROTECTED = \[([\s\S]*?)\];/.exec(src)![1];
+    const listed = [...block.matchAll(/'([^']+)'/g)].map((m) => m[1]);
+    const QC = require(`${LIB}/queueConfig.js`);
+    const MG = require(`${LIB}/mergeGuard.js`);
+    expect(new Set(listed)).toEqual(new Set([...MG.CORE_PROTECTED, ...QC.STANDARD.protectedPaths]));
+  });
+
+  it('refuses another class, too many lines or files, and an unknown size', async () => {
+    const AA = await import(`${EX}/auto-approve-rules.mjs`);
+    const refused = [
+      AA.answerFor(task(['docs/a.md'], 'U'), { lines: 1 }),
+      AA.answerFor(task(['docs/a.md']), { lines: 201 }),
+      AA.answerFor(task(Array.from({ length: 11 }, (_, i) => `docs/${i}.md`)), { lines: 1 }),
+      AA.answerFor(task(['docs/a.md']), { lines: null }),
+      AA.answerFor(task([]), { lines: 1 }),
+      AA.answerFor({ class: 'K', files: ['docs/a.md', 7] }, { lines: 1 }),
+      AA.answerFor(null, { lines: 1 }),
+    ];
+    for (const a of refused) expect(a).not.toHaveProperty('approve');
+    expect(AA.linesOf('3\t1\tdocs/a.md\n10\t0\ttests/b.ts\n')).toBe(14);
+    expect(AA.linesOf('-\t-\tdocs/img.png\n')).toBeNull();
+  });
+
+  it('projectProtected reads the list and the { add } form, and an unreadable config refuses approval', async () => {
+    const AA = await import(`${EX}/auto-approve-rules.mjs`);
+    expect(AA.projectProtected(project(JSON.stringify({ protectedPaths: ['docs/secret/'] })).root)).toEqual(['docs/secret/']);
+    expect(AA.projectProtected(project(JSON.stringify({ protectedPaths: { add: ['x/'], remove: ['.github/'] } })).root)).toEqual(['x/']);
+    expect(AA.projectProtected(project('{}').root)).toEqual([]);
+    expect(AA.projectProtected(project('{ not json').root)).toBeNull();
+    expect(AA.projectProtected(project(JSON.stringify({ protectedPaths: 'docs/' })).root)).toBeNull();
+    const none = fs.mkdtempSync(path.join(os.tmpdir(), 'rs-hookcat-none-'));
+    temps.push(none);
+    expect(AA.projectProtected(none)).toEqual([]);
+  });
+
+  it('run: payload to git diff --numstat base...branch to the answer; a "-" ref or a git error never approves', async () => {
+    const AA = await import(`${EX}/auto-approve-rules.mjs`);
+    const { root } = project(JSON.stringify({ protectedPaths: ['docs/secret/'] }));
+    const calls: [string[], string][] = [];
+    const git = (args: string[], cwd: string) => (calls.push([args, cwd]), '3\t1\tdocs/a.md\n');
+    const payload = (files: string[], branch = 'queue/A-1', base = 'main') =>
+      JSON.stringify({ projectRoot: root, baseBranch: base, task: { id: 'A-1', class: 'K', branch, files } });
+    expect(AA.run({ input: payload(['docs/a.md']), git }).approve).toBe(true);
+    expect(calls[0]).toEqual([['diff', '--numstat', '--no-color', 'main...queue/A-1'], root]);
+    expect(AA.run({ input: payload(['docs/secret/a.md']), git })).not.toHaveProperty('approve');
+    calls.length = 0;
+    expect(AA.run({ input: payload(['docs/a.md'], '--output=x'), git })).not.toHaveProperty('approve');
+    expect(AA.run({ input: payload(['docs/a.md'], 'b', '-main'), git })).not.toHaveProperty('approve');
+    expect(calls).toEqual([]);
+    const boom = () => {
+      throw new Error('no git');
+    };
+    expect(AA.run({ input: payload(['docs/a.md']), git: boom })).not.toHaveProperty('approve');
+    expect(AA.run({ input: 'nope', git })).not.toHaveProperty('approve');
+  });
+});
+
+describe('standup-note, notify-sound and notify-discord samples', () => {
+  it('standup-note appends one line per task under a heading in the day file from STANDUP_DIR', async () => {
+    const SN = await import(`${EX}/standup-note.mjs`);
+    const { root } = project();
+    const now = new Date(2026, 11, 18, 9, 5);
+    const lines: string[] = [];
+    const run = (task: object) =>
+      SN.main({ input: JSON.stringify({ projectRoot: root, task }), env: { STANDUP_DIR: 'notes' }, now, out: (l: string) => lines.push(l) });
+    expect(run({ id: 'A-1', title: 'Add login\nnow' })).toBe(0);
+    expect(run({ id: 'B-2', title: 'Fix' })).toBe(0);
+    expect(run({ title: 'no id' })).toBe(0);
+    expect(fs.readFileSync(path.join(root, 'notes', '2026-12-18.md'), 'utf8')).toBe('# Merged 2026-12-18\n\n- 09:05 A-1: Add login now\n- 09:05 B-2: Fix\n');
+    expect(JSON.parse(lines[2]).note).toMatch(/no task id/);
+    expect(SN.noteFile(root, {}, now)).toBe(path.join(root, '.ravenseat', 'standup', '2026-12-18.md'));
+  });
+
+  it('notify-sound plays the platform command, falls back to the bell, and ignores other events', async () => {
+    const NS = await import(`${EX}/notify-sound.mjs`);
+    expect(NS.commandFor('win32')[0]).toBe('powershell');
+    expect(NS.commandFor('darwin', 'queue.idle')[0]).toBe('afplay');
+    expect(NS.commandFor('aix')).toBeNull();
+    const ran: string[][] = [];
+    let rang = 0;
+    const lines: string[] = [];
+    const o = { platform: 'linux', run: (c: string[]) => (ran.push(c), false), bell: () => rang++, out: (l: string) => lines.push(l) };
+    expect(NS.main({ ...o, input: JSON.stringify({ event: 'queue.idle' }) })).toBe(0);
+    expect(ran[0][0]).toBe('paplay');
+    expect(rang).toBe(1);
+    expect(NS.main({ ...o, input: JSON.stringify({ event: 'after.merge' }) })).toBe(0);
+    expect(ran).toHaveLength(1);
+    expect(NS.main({ ...o, input: 'not json' })).toBe(0);
+  });
+
+  it('notify-discord sends counts only to an https Discord URL, never pings, and never prints the URL', async () => {
+    const ND = await import(`${EX}/notify-discord.mjs`);
+    const e = { schema: 'ravenseat.hook.v1', event: 'owner.needed', counts: { waitingOnOwner: 2 } };
+    const url = 'https://discord.com/api/webhooks/1/fake-token';
+    const req = ND.requestFor(e, { DISCORD_WEBHOOK_URL: url });
+    expect(req.url).toBe(url);
+    expect(JSON.parse(req.init.body)).toEqual({ content: 'Ravenseat: 2 questions wait on you.', allowed_mentions: { parse: [] } });
+    expect(req.init.redirect).toBe('error');
+    expect(ND.requestFor(e, {}).skip).toMatch(/not set/);
+    expect(ND.requestFor(e, { DISCORD_WEBHOOK_URL: 'https://evil.example/api/webhooks/1/x' }).skip).toMatch(/not an https Discord/);
+    expect(ND.requestFor(e, { DISCORD_WEBHOOK_URL: 'http://discord.com/api/webhooks/1/x' }).skip).toMatch(/not an https Discord/);
+    expect(ND.requestFor({ ...e, event: 'queue.idle' }, { DISCORD_WEBHOOK_URL: url }).skip).toMatch(/owner.needed/);
+    const lines: string[] = [];
+    const fail = async () => {
+      throw new Error(`could not reach ${url}`);
+    };
+    expect(await ND.main({ input: JSON.stringify(e), env: { DISCORD_WEBHOOK_URL: url }, send: fail, out: (l: string) => lines.push(l) })).toBe(0);
+    expect(lines.join('\n')).not.toContain('fake-token');
+  });
+});
+
+describe('direnv-allow, sqlite-test-clone, commitlint and bundle-size samples', () => {
+  it('direnv-allow runs nothing without .envrc or direnv, and allows when both are there', async () => {
+    const DA = await import(`${EX}/direnv-allow.mjs`);
+    const { root } = project();
+    const main = project().root;
+    const input = JSON.stringify({ projectRoot: main });
+    const ran: string[][] = [];
+    const out = () => {};
+    expect(DA.main({ input, cwd: root, run: (a: string[]) => (ran.push(a), 0), out })).toBe(0);
+    expect(ran).toEqual([]);
+    fs.writeFileSync(path.join(root, '.envrc'), 'export A=1\n');
+    // the main checkout has none, then a different one: nothing allowed
+    expect(DA.main({ input, cwd: root, run: (a: string[]) => (ran.push(a), 0), out })).toBe(0);
+    fs.writeFileSync(path.join(main, '.envrc'), 'export A=2\n');
+    expect(DA.main({ input, cwd: root, run: (a: string[]) => (ran.push(a), 0), out })).toBe(0);
+    expect(DA.main({ input: 'x', cwd: root, run: (a: string[]) => (ran.push(a), 0), out })).toBe(0);
+    expect(ran).toEqual([]);
+    fs.writeFileSync(path.join(main, '.envrc'), 'export A=1\n');
+    expect(DA.main({ input, cwd: root, run: (a: string[]) => (ran.push(a), null), out })).toBe(0);
+    expect(ran).toEqual([['version']]);
+    ran.length = 0;
+    expect(DA.main({ input, cwd: root, run: (a: string[]) => (ran.push(a), 0), out })).toBe(0);
+    expect(ran).toEqual([['version'], ['allow', '.']]);
+    expect(DA.main({ input, cwd: root, run: (a: string[]) => (a[0] === 'allow' ? 1 : 0), out })).toBe(1);
+  });
+
+  it('sqlite-test-clone copies the database and its -wal into the worktree once, never outside it', async () => {
+    const SC = await import(`${EX}/sqlite-test-clone.mjs`);
+    const { root } = project();
+    const wt = project().root;
+    fs.mkdirSync(path.join(root, 'db'));
+    fs.writeFileSync(path.join(root, 'db', 'test.sqlite'), 'db');
+    fs.writeFileSync(path.join(root, 'db', 'test.sqlite-wal'), 'wal');
+    const lines: string[] = [];
+    const run = (env: object) => SC.main({ input: JSON.stringify({ projectRoot: root }), env, cwd: wt, out: (l: string) => lines.push(l) });
+    expect(run({})).toBe(0);
+    expect(fs.existsSync(path.join(wt, 'db'))).toBe(false);
+    expect(run({ SQLITE_TEST_DB: 'db/test.sqlite' })).toBe(0);
+    expect(fs.readFileSync(path.join(wt, 'db', 'test.sqlite'), 'utf8')).toBe('db');
+    expect(fs.readFileSync(path.join(wt, 'db', 'test.sqlite-wal'), 'utf8')).toBe('wal');
+    fs.writeFileSync(path.join(wt, 'db', 'test.sqlite'), 'changed');
+    expect(run({ SQLITE_TEST_DB: 'db/test.sqlite' })).toBe(0);
+    expect(fs.readFileSync(path.join(wt, 'db', 'test.sqlite'), 'utf8')).toBe('changed');
+    expect(run({ SQLITE_TEST_DB: 'db/missing.sqlite' })).toBe(0);
+    const outside = SC.planFor({ value: path.join(os.tmpdir(), 'x.sqlite'), projectRoot: root, worktree: wt });
+    expect(path.dirname(outside.to)).toBe(path.resolve(wt));
+  });
+
+  it('commitlint notes subjects off the convention, skips merges and fixups, and blocks only with --block', async () => {
+    const CL = await import(`${EX}/commitlint.mjs`);
+    const subjects = ['feat(login): add form', 'fix!: drop old api', 'Merge branch main', 'fixup! feat: x', 'Update stuff', 'feat:missing space'];
+    expect(CL.badSubjects(subjects)).toEqual(['Update stuff', 'feat:missing space']);
+    const note = CL.answerFor(subjects, { block: false });
+    expect(Object.keys(note)).toEqual(['note']);
+    expect(note.note).toContain('"Update stuff"');
+    const block = CL.answerFor(subjects, { block: true });
+    expect(Object.keys(block)).toEqual(['block']);
+    expect(block.block).toMatch(/^commitlint: 2 subject/);
+    expect(block.block).not.toContain('Update stuff');
+    expect(CL.answerFor(['docs: x'], { block: true })).toEqual({ note: expect.stringMatching(/follow Conventional Commits/) });
+  });
+
+  it('commitlint run: payload to git log base..branch; a "-" ref or a git error is a note, never a block', async () => {
+    const CL = await import(`${EX}/commitlint.mjs`);
+    const calls: [string[], string][] = [];
+    const git = (args: string[], cwd: string) => (calls.push([args, cwd]), 'Update stuff\nfeat: ok\n');
+    const payload = (branch: string, base = 'main') => JSON.stringify({ projectRoot: '/p', baseBranch: base, task: { branch } });
+    expect(Object.keys(CL.run({ input: payload('queue/A-1'), block: true, git }))).toEqual(['block']);
+    expect(calls).toEqual([[['log', '--no-color', '--format=%s', 'main..queue/A-1'], '/p']]);
+    expect(CL.run({ input: payload('--all'), block: true, git })).toEqual({ note: expect.stringMatching(/no usable branch/) });
+    expect(CL.run({ input: payload('b', '-x'), block: true, git })).toHaveProperty('note');
+    expect(calls).toHaveLength(1);
+    const boom = () => {
+      throw new Error('bad');
+    };
+    expect(CL.run({ input: payload('b'), block: true, git: boom })).toEqual({ note: 'commitlint: could not read the log' });
+  });
+
+  it('bundle-size reads its limits from env and notes a bundle over the limit or grown past the growth limit', async () => {
+    const BS = await import(`${EX}/bundle-size.mjs`);
+    const s = BS.settingsFrom({ BUNDLE_PATH: 'build/app.js', BUNDLE_MAX_KB: '100', BUNDLE_MAX_GROWTH_PCT: 'x' });
+    expect(s).toEqual({ path: 'build/app.js', maxKb: 100, maxGrowthPct: 10 });
+    expect(BS.settingsFrom({})).toEqual({ path: 'dist/index.js', maxKb: 250, maxGrowthPct: 10 });
+    expect(BS.answerFor(s, { before: 50 * 1024, after: 52 * 1024 }).note).toMatch(/within the limits/);
+    const grew = BS.answerFor(s, { before: 50 * 1024, after: 60 * 1024 }, { block: false });
+    expect(grew.note).toMatch(/grew 20.0%/);
+    const over = BS.answerFor(s, { before: null, after: 101 * 1024 }, { block: true });
+    expect(over.block).toMatch(/over the limit of 100 KB/);
+    expect(BS.answerFor(s, { before: null, after: null }, { block: true })).toEqual({ note: expect.stringMatching(/nothing checked/) });
+  });
+
+  it('bundle-size run: committed sizes from git cat-file on branch and base, the file on disk as fallback, "-" refs refused', async () => {
+    const BS = await import(`${EX}/bundle-size.mjs`);
+    const { root } = project();
+    const env = { BUNDLE_PATH: 'dist/app.js', BUNDLE_MAX_KB: '100', BUNDLE_MAX_GROWTH_PCT: '10' };
+    const calls: string[][] = [];
+    const sizes: Record<string, string> = { 'queue/A-1:dist/app.js': '61440\n', 'main:dist/app.js': '51200\n' };
+    const git = (args: string[]) => {
+      calls.push(args);
+      if (!(args[2] in sizes)) throw new Error('missing');
+      return sizes[args[2]];
+    };
+    const payload = (branch: string, base = 'main') => JSON.stringify({ projectRoot: root, baseBranch: base, task: { branch } });
+    expect(BS.run({ input: payload('queue/A-1'), block: true, env, git }).block).toMatch(/grew 20.0%/);
+    expect(calls).toEqual([['cat-file', '-s', 'queue/A-1:dist/app.js'], ['cat-file', '-s', 'main:dist/app.js']]);
+    fs.mkdirSync(path.join(root, 'dist'));
+    fs.writeFileSync(path.join(root, 'dist', 'app.js'), 'x'.repeat(1024));
+    expect(BS.run({ input: payload('other'), block: true, env, git }).note).toMatch(/within the limits/);
+    calls.length = 0;
+    expect(BS.run({ input: payload('-b'), block: true, env, git })).toEqual({ note: expect.stringMatching(/no usable branch/) });
+    expect(calls).toEqual([]);
   });
 });
