@@ -353,6 +353,102 @@ describe('tamperReason', () => {
   });
 });
 
+// SHELL-DENY-FAMILIES-1 (ISSUES-POLL-GUARD-1 review M1): the issues folder under the data folder is track-denied for the
+// file tools; a shell write there is refused too, in the usual write forms. A project's own issues/ folder stays free.
+describe('tamperReason: a track-denied folder of the data folder (issues/)', () => {
+  const DENIED = /the issues\/ folder of the data folder is the queue's trusted state/;
+  it('a shell write to <data>/issues/poll.json or <data>/issues/12.md is refused', () => {
+    for (const bad of [
+      'echo {"x":1} > scripts/.queue/issues/poll.json',
+      'echo x >> .queue/issues/12.md',
+      'printf x 1> ../../scripts/.queue/issues/poll.json',
+      'cat a.md | tee C:/p/scripts/.queue/issues/12.md',
+      'cp a.json scripts/.queue/issues/poll.json',
+      'mv x.md "scripts/.queue/issues/12.md"',
+      'rm -rf scripts/.queue/issues',
+      'Set-Content -Path C:\\p\\scripts\\.queue\\issues\\poll.json -Value x',
+      'Out-File -FilePath .queue\\issues\\12.md',
+      "node -e \"require('fs').writeFileSync('scripts/.queue/issues/poll.json','{}')\"",
+      'echo {} > $QUEUE_FOLDER/issues/poll.json',
+      'echo {} > "${QUEUE_FOLDER}/issues/12.md"',
+      'Set-Content $env:QUEUE_FOLDER\\issues\\poll.json x',
+      'echo {} > %QUEUE_FOLDER%\\issues\\poll.json',
+      "node -e \"fs.writeFileSync(path.join(process.env.QUEUE_FOLDER, 'issues', 'poll.json'), '{}')\"",
+      'Set-Content (Join-Path $env:QUEUE_FOLDER issues) x',
+      'cd scripts/.queue && echo {} > issues/poll.json',
+      'pushd scripts/.queue; cp a.md ./issues/12.md',
+      'cd scripts/.queue/issues && echo {} > poll.json',
+      'Set-Location C:\\p\\scripts\\.queue\\issues; Set-Content poll.json x',
+      'echo {} > scripts/.queue/issues/sub/deep/x.json',
+    ])
+      expect(GE.tamperReason(bad), bad).toMatch(DENIED);
+  });
+
+  it('the configured data folder counts too, by its setting or its last two folders', () => {
+    expect(GE.tamperReason('echo {} > .ravenseat/issues/poll.json', { dataFolder: '.ravenseat' })).toMatch(DENIED);
+    expect(GE.tamperReason('echo {} > D:/w/proj/data/rs/issues/12.md', { dataFolder: 'D:\\w\\proj\\data\\rs' })).toMatch(DENIED);
+    expect(GE.tamperReason('echo {} > other/rs/issues/12.md', { dataFolder: 'D:\\w\\proj\\data\\rs' })).toBeNull();
+    expect(GE.tamperReason('echo {} > .ravenseat/issues/poll.json', { dataFolder: null })).toBeNull();
+  });
+
+  it('never: a read of the store, or a write to a project issues/ folder outside the data folder', () => {
+    for (const ok of [
+      'cat scripts/.queue/issues/poll.json',
+      'ls .queue/issues',
+      'grep -rn number scripts/.queue/issues',
+      'cat .queue/issues/12.md > notes.md',
+      'echo x > issues/12.md',
+      'mkdir -p docs/issues && cp a.md docs/issues/poll.json',
+      'echo {} > src/issues/poll.json',
+      'echo x > my.queue/issues/12.md',
+      'echo x > .queue/issues.md',
+      'cp a.md .queue-old/issues/12.md',
+      'cd docs && echo x > issues/12.md',
+      'cd scripts/.queue/issues && cat poll.json 2>&1',
+      'git commit -m "write .queue/issues/poll.json in the CLI" -- a.js',
+    ])
+      expect(GE.tamperReason(ok), ok).toBeNull();
+  });
+});
+
+describe('the push guard: a track is refused a write under <data>/issues/, the orchestrator is not (SHELL-DENY-FAMILIES-1)', () => {
+  it('decideShell denies the track and leaves the main session and a project issues/ write free', async () => {
+    (globalThis as Record<string, unknown>).RAVENSEAT_HOOK_LIBRARY = true;
+    const { decideShell } = await import('../../../../plugin/scripts/orchestrator/hook-push-guard.mjs');
+    const CL = (await import('../../../../plugin/scripts/orchestrator/lib/clients/index.js')) as Record<string, any>;
+    const HK = (CL.clientFor ?? CL.default.clientFor)().hooks;
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ge-issues-'));
+    temporary.push(root);
+    const data = path.join(root, 'scripts', '.queue');
+    fs.mkdirSync(data, { recursive: true });
+    const configFile = path.join(root, 'queue.config.json');
+    fs.writeFileSync(configFile, JSON.stringify({ baseBranch: 'main' }));
+    const decide = (command: string, agent: boolean) => {
+      const who = agent ? { agent_type: 'ravenseat:track', agent_id: 'a-issues' } : {};
+      const p = HK.read({ ...who, tool_name: 'Bash', tool_input: { command }, cwd: root });
+      return decideShell(p, {
+        k: { baseBranch: 'main', branchPrefix: 'queue/', root, controlFiles: { guard: true }, guards: {} },
+        guardedTypes: () => new Set(),
+        git: () => null,
+        dataFolder: () => data,
+        configFile: () => configFile,
+        env: { ...process.env, QUEUE_FOLDER: data, QUEUE_CONFIG: configFile, QUEUE_ROOT: root },
+        readEnvironment: () => null,
+        logSecretRead: () => undefined,
+      });
+    };
+    const copy = 'cp a.json scripts/.queue/issues/poll.json';
+    const redirect = 'echo {} > scripts/.queue/issues/12.md';
+    expect(decide(copy, true)).toMatchObject({ decision: 'deny', rule: 'state-file' });
+    expect(decide(redirect, true)).toMatchObject({ decision: 'deny', rule: 'state-file' });
+    // The orchestrator (no agent type): no state-file deny. Its own shell-shape rule (lib/orchShellRule.js) still sends
+    // a redirect to the Write tool, whatever the target; a plain copy passes.
+    expect(decide(copy, false).decision).toBeNull();
+    expect(decide(redirect, false).rule).not.toBe('state-file');
+    expect(decide('cp a.md issues/12.md', true).rule).not.toBe('state-file');
+  }, 30_000);
+});
+
 describe('setup hash, writer and legacy entries', () => {
   const cmds = ['npm test'];
   const S1 = GE.setupHash({ quick: ['npm test'], full: ['npm run all'] });
