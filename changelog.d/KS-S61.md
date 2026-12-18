@@ -1,0 +1,1 @@
+Changed: receive now ends with a short SUMMARY block of its key lines; a fix round's brief lists every open review item and refuses a round with nothing to fix; a test commit closes a reviewer-tests finding; review-item --map takes --note to move a before-merge LOW to a task.
