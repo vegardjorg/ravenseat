@@ -46,7 +46,8 @@ same folder: `00-package.md` (result line, changed objects, diff stats), `diff.p
 When the diff touches an outgoing call (fetch, HTTP client, redirect), rendered HTML, a stored URL or link, a file path
 from the caller, or parsing of URLs, headers, paths or JSON, Read the plugin's `docs/reviewer-web-checkpoints.md` whole
 (your prompt gives its absolute path) and check its five points (SSRF, HTML context, URL scheme, path, parser
-differential). Otherwise skip it.
+differential). Otherwise skip it. When your prompt gives no path (started by hand, outside receive), skip the file and
+check those five points from what you know.
 
 ## Before you write a HIGH or MEDIUM finding
 

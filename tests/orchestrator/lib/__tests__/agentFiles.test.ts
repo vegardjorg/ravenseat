@@ -194,6 +194,12 @@ describe('the agent files', () => {
     expect(agent).toContain('## Web security checkpoints');
     expect(agent).toContain('`docs/reviewer-web-checkpoints.md`');
     expect(agent).not.toContain('### 1. URL from data');
+    // KS-S53 (CTX-SLIM-3 tests#2 L1, tests#4 L2): the trigger list and the skip stay conditional, and a hand-started
+    // reviewer with no path in its prompt skips the file.
+    for (const trigger of ['an outgoing call', 'rendered HTML', 'a stored URL or link', 'a file path from the caller', 'parsing of URLs, headers, paths or JSON'])
+      expect(agent, trigger).toContain(trigger);
+    expect(agent).toContain('Otherwise skip it.');
+    expect(agent).toContain('When your prompt gives no path (started by hand, outside receive), skip the file');
     // The plugin cache is outside a user project, so the reviewer prompt names the file's absolute path.
     const R = require('../../../../plugin/scripts/orchestrator/lib/logic/results.js');
     const abs = path.resolve(DIR, '..', 'docs', 'reviewer-web-checkpoints.md');

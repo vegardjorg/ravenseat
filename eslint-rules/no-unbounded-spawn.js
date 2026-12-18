@@ -7,6 +7,7 @@
 // or shell one: a literal command in `commands` (gh, curl, npm, ...), git with a literal subcommand in `gitRemote`
 // (fetch, push, pull, clone, ls-remote), `shell: true`, or any execSync (always a shell). Also a call of a git helper
 // (`gitHelpers`: git, gitRun, runGit) whose argument array starts with a remote subcommand: use gitRemote.
+// Options written as hiddenStart({...}) are read as the object inside (LINT-GUARD-2).
 // Not reported: async spawn (it does not block), an options value that is not an object literal or has a spread (the
 // caller decides), a local git or node child (they end), and the bounded helpers themselves (`helpers`).
 'use strict';
@@ -30,6 +31,17 @@ const str = (n) => (n?.type === 'Literal' && typeof n.value === 'string' ? n.val
 
 function prop(obj, name) {
   return obj.properties.find((p) => p.type === 'Property' && !p.computed && (p.key.name ?? p.key.value) === name);
+}
+
+/**
+ * LINT-GUARD-2: the options as written. A direct hiddenStart({...}) (lib/hideWindows.cjs, it adds windowsHide and env
+ * only) stands for the object inside it, and hiddenStart() for an empty one; hiddenStart(name) stays a variable.
+ */
+function optionsOf(node) {
+  if (node?.type !== 'CallExpression' || calleeName(node) !== 'hiddenStart') return node;
+  const inner = node.arguments[0];
+  if (inner == null) return { type: 'ObjectExpression', properties: [] };
+  return inner;
 }
 
 /** The name of the function a node sits in (a declaration, or a const set to a function). */
@@ -94,7 +106,7 @@ module.exports = {
         if (gitHelpers.has(callee) && node.callee.type === 'Identifier') {
           const sub = gitSub(node.arguments[0]);
           if (sub && gitRemote.has(sub)) {
-            const o = node.arguments[1];
+            const o = optionsOf(node.arguments[1]);
             const bounded = o?.type === 'ObjectExpression' ? o.properties.some((p) => p.type === 'SpreadElement') || prop(o, 'timeout') : o != null;
             if (!bounded && !enclosingNames(node).some((n) => helpers.has(n))) context.report({ node, messageId: 'helper', data: { callee, sub } });
           }
@@ -103,7 +115,7 @@ module.exports = {
         if (!SYNC.has(callee)) return;
         const [cmd, second, third] = node.arguments;
         const args = second?.type === 'ArrayExpression' ? second : null;
-        const options = callee === 'execSync' ? second : args ? third : second;
+        const options = optionsOf(callee === 'execSync' ? second : args ? third : second);
         if (options && options.type !== 'ObjectExpression') return; // a variable: the caller decides
         if (options && (options.properties.some((p) => p.type === 'SpreadElement') || prop(options, 'timeout'))) return;
         const name = str(cmd);

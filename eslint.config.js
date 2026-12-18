@@ -88,6 +88,50 @@ const maxTestConcurrency = {
     };
   },
 };
+// LINT-GUARD-2: local/date-parse-nan-guard is an error with a per-file ratchet. Each file keeps at most its count of
+// unguarded Date.parse compares from 18.12 (81 sites in 38 files); a file not listed has 0. Fixing a site lowers the
+// file's count here (never raise one; a new file stays at 0).
+const DATE_PARSE_BASELINE = {
+  'plugin/scripts/orchestrator/cli/ask.mjs': 2,
+  'plugin/scripts/orchestrator/cli/cost.mjs': 1,
+  'plugin/scripts/orchestrator/cli/machine.mjs': 1,
+  'plugin/scripts/orchestrator/cli/merge/evidence.mjs': 2,
+  'plugin/scripts/orchestrator/cli/merge/mergeChecks.mjs': 2,
+  'plugin/scripts/orchestrator/cli/merge/mergeSteps.mjs': 2,
+  'plugin/scripts/orchestrator/cli/tracks.mjs': 2,
+  'plugin/scripts/orchestrator/contextMeasure.js': 1,
+  'plugin/scripts/orchestrator/lib/approvalWait.js': 1,
+  'plugin/scripts/orchestrator/lib/baseHealth.js': 1,
+  'plugin/scripts/orchestrator/lib/clients/claude/ownerPending.js': 2,
+  'plugin/scripts/orchestrator/lib/costMeasures.js': 3,
+  'plugin/scripts/orchestrator/lib/deltaClass.js': 1,
+  'plugin/scripts/orchestrator/lib/deltaReview.js': 2,
+  'plugin/scripts/orchestrator/lib/findingLog.js': 1,
+  'plugin/scripts/orchestrator/lib/fixPlateau.js': 1,
+  'plugin/scripts/orchestrator/lib/logic/attempt.js': 9,
+  'plugin/scripts/orchestrator/lib/logic/edit.js': 2,
+  'plugin/scripts/orchestrator/lib/logic/external.js': 1,
+  'plugin/scripts/orchestrator/lib/logic/focus.js': 2,
+  'plugin/scripts/orchestrator/lib/logic/monitor.js': 2,
+  'plugin/scripts/orchestrator/lib/logic/pick.js': 1,
+  'plugin/scripts/orchestrator/lib/logic/results.js': 8,
+  'plugin/scripts/orchestrator/lib/pulseSaid.js': 1,
+  'plugin/scripts/orchestrator/lib/queueBoard.js': 2,
+  'plugin/scripts/orchestrator/lib/queueGit.js': 2,
+  'plugin/scripts/orchestrator/lib/queueHelpers.js': 2,
+  'plugin/scripts/orchestrator/lib/queuePlan.js': 2,
+  'plugin/scripts/orchestrator/lib/queueSchedule.js': 1,
+  'plugin/scripts/orchestrator/lib/rescuePulse.js': 1,
+  'plugin/scripts/orchestrator/lib/reviewItems.js': 2,
+  'plugin/scripts/orchestrator/lib/statisticsSections.js': 2,
+  'plugin/scripts/orchestrator/lib/store/logBackend.js': 4,
+  'plugin/scripts/orchestrator/lib/stuckSweep.js': 1,
+  'plugin/scripts/orchestrator/lib/timeLogRows.js': 3,
+  'plugin/scripts/orchestrator/lib/usageLimit.js': 3,
+  'plugin/scripts/orchestrator/lib/waitMode.js': 1,
+  'plugin/scripts/orchestrator/queue-board/data/statistics.mjs': 4,
+};
+
 const lintGuard = { meta: { name: 'lint-guard' }, rules: { 'max-test-concurrency': maxTestConcurrency } };
 
 const base = [
@@ -128,7 +172,7 @@ const base = [
       'local/no-rm-lock-takeover': 'error',
       'local/no-unchecked-run-out': 'error',
       'local/archive-aware-stats': 'error',
-      'local/date-parse-nan-guard': 'warn', // 70 sites on 12.12
+      'local/date-parse-nan-guard': ['error', { baseline: DATE_PARSE_BASELINE }],
     },
   },
   // LINT-RULES-2: bug classes from 11.-12.12 as per-file AST rules, in place of the repo scan tests they replace
@@ -170,9 +214,14 @@ const base = [
     files: ['tests/**/*.{js,mjs,cjs}'],
     rules: { 'no-restricted-syntax': ['error', TEST_CONCURRENCY] },
   },
-  // A hook answers with one JSON object on stdout and the pulse with its lines: no child writes into them.
+  // A hook answers with one JSON object on stdout and the pulse with its lines: no child writes into them. The pulse's
+  // split files under cli/pulse/ too (LINT-GUARD-2: SPLIT-PULSE-1 moved its writes into cli/pulse/act.mjs).
   {
-    files: ['plugin/scripts/orchestrator/hook-*.mjs', 'plugin/scripts/orchestrator/cli/pulseCheck.mjs'],
+    files: [
+      'plugin/scripts/orchestrator/hook-*.mjs',
+      'plugin/scripts/orchestrator/cli/pulseCheck.mjs',
+      'plugin/scripts/orchestrator/cli/pulse/**/*.mjs',
+    ],
     plugins: { local },
     rules: { 'local/no-inherit-stdout': 'error' },
   },

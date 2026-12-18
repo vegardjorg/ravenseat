@@ -85,6 +85,22 @@ describe('hideWindows: windowsHide is the default for every process call', () =>
     expect(util.promisify.custom in (cp.spawn as object)).toBe(false);
   });
 
+  // KS-S53 (HIGH-2138-1 tests#2 L3): the real exec and execFile, not a fake with a hand-set custom form. A copy of the
+  // module's functions is wrapped (the real module is left alone; under the test setup it may already carry the
+  // installed wrapper, which is then kept), so a Node change to their promisify shape shows here.
+  it('the real exec and execFile keep a promisify.custom form through the wrapper', () => {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const real = require('node:child_process');
+    const cp: Record<string, unknown> = { exec: real.exec, execFile: real.execFile };
+    for (const n of ['exec', 'execFile']) expect(typeof real[n][util.promisify.custom], n).toBe('function');
+    HW.installHideDefault(cp, 'linux');
+    for (const n of ['exec', 'execFile']) {
+      expect((cp[n] as Record<symbol, unknown>)[HW.MARK], n).toBe(true);
+      expect(typeof (cp[n] as Record<symbol, unknown>)[util.promisify.custom], n).toBe('function');
+      expect(util.promisify(cp[n] as Function), n).toBe((cp[n] as Record<symbol, unknown>)[util.promisify.custom]);
+    }
+  });
+
   it('hiddenWindowsEnv adds the preload once, keeps NODE_OPTIONS already set, and leaves other platforms alone', () => {
     expect(HW.hiddenWindowsEnv({ A: '1' }, 'linux')).toEqual({ A: '1' });
     expect(HW.hiddenWindowsEnv({ RAVENSEAT_HIDE_WINDOWS: 'off' }, 'win32')).toEqual({ RAVENSEAT_HIDE_WINDOWS: 'off' });
