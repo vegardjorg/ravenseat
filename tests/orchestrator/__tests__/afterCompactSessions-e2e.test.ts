@@ -17,7 +17,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { cleanEnv } from './helpers/runNode';
+import { cleanEnv, cleanEnvNoGit } from './helpers/runNode';
 
 const ORCH = path.resolve(__dirname, '../../../plugin/scripts/orchestrator');
 const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'token17-sessions-'));
@@ -99,6 +99,8 @@ describe('after-compact reminders per session (TOKEN-17)', () => {
       expect(ctx).toContain('Next decision: 1 waiting on you: Q-1, I recommend: Option A');
       expect(ctx).toContain('Active tasks (1): R1 (running) Running one');
       expect(ctx.length).toBeLessThanOrEqual(9_500);
+      // COMPACT-INJECT-1: the track file lines never reach the orchestrator's text.
+      expect(ctx).not.toMatch(/Owned files \(|Edited on the branch|readHint guard/);
       // The reminder that fitted counts as given under the hook's key: the next unchanged turn of s1 does not repeat it.
       expect(turn('s1')).not.toMatch(/waiting on you/);
       // s2's record survived s1's compaction: no new reminder for s2.
@@ -213,5 +215,77 @@ describe('the session compaction row is a main session row only (COMPACT-ROW-1)'
     const rows = sessionRows();
     expect(rows).toHaveLength(1);
     expect(rows[0]).toMatchObject({ scope: 'session', session_id: 's-orch' });
+  }, 120_000);
+});
+
+// COMPACT-INJECT-1 (fourth smoke, its own data folder and a temporary git repo): a track compaction (RAVENSEAT_TASK_ID,
+// an agent id) gets every owned file, the files edited on the branch since head_start (40 shown, then "N more"), the
+// mission and handover.md paths and the re-read rule; a base git cannot read leaves the owned list and still injects.
+describe('the track injection after a compaction (COMPACT-INJECT-1)', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'compact-inject-'));
+  const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'compact-inject-repo-'));
+  afterAll(() => {
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    fs.rmSync(repo, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  });
+  const git = (...args: string[]) =>
+    execFileSync('git', ['-C', repo, '-c', 'user.email=t@example.invalid', '-c', 'user.name=t', '-c', 'commit.gpgsign=false', ...args], {
+      env: cleanEnvNoGit(),
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+    }).trim();
+  const scratch = path.join(dir, 'scratch');
+  const owned = Array.from({ length: 12 }, (_, i) => `src/owned-${i}.ts`);
+  const task = (id: string, headStart: string) => ({
+    id, title: id, domain: 'client', class: 'K', status: 'running', mission: 'x', branch: `queue/${id}`,
+    owned_files: owned, head_start: headStart, scratchpad: scratch,
+  });
+  const compactTrack = (id: string): string => {
+    const out = run(
+      'hook-after-compact.mjs',
+      [],
+      JSON.stringify({ hook_event_name: 'SessionStart', source: 'compact', session_id: 's-orch', agent_id: 'a-1', transcript_path: transcript(false), cwd: repo }),
+      dir,
+      { RAVENSEAT_TASK_ID: id },
+    );
+    return out ? (JSON.parse(out).hookSpecificOutput?.additionalContext ?? '') : '';
+  };
+
+  it('names every owned file, the edited files (40 + N more), the mission and handover paths; a git error keeps the owned list', () => {
+    git('init', '-q');
+    fs.writeFileSync(path.join(repo, 'base.txt'), 'base\n');
+    git('add', '-A');
+    git('commit', '-qm', 'base');
+    const base = git('rev-parse', 'HEAD');
+    for (let i = 0; i < 45; i++) fs.writeFileSync(path.join(repo, `f${String(i).padStart(2, '0')}.txt`), `${i}\n`);
+    git('add', '-A');
+    git('commit', '-qm', 'edits');
+    fs.writeFileSync(
+      path.join(dir, 'queue.json'),
+      JSON.stringify({
+        tasks: [task('TR1', base), task('TR2', 'deadbeefdeadbeefdeadbeefdeadbeefdeadbeef')],
+        limits: { maxConcurrent: 5, maxDPlus: 2, maxPerDomain: 7, maxDb: 5 },
+        next_migr: 100,
+      }),
+    );
+
+    const ctx = compactTrack('TR1');
+    expect(ctx).toMatch(/^\[hook-after-compact\] Your queue track after the compaction/);
+    // 1. Every owned file, no cut at 8.
+    expect(ctx).toContain(`- Owned files (12): ${owned.join(', ')}`);
+    expect(ctx).not.toContain('- Owned files: none');
+    // 2 and 4. The edited files on the branch: 40 named, then the rest as one count.
+    expect(ctx).toContain('- Edited on the branch (45): f00.txt, f01.txt,');
+    expect(ctx).toContain('f39.txt +5 more');
+    expect(ctx).not.toContain('f40.txt');
+    // 3. The mission and handover.md paths, and the re-read rule.
+    expect(ctx).toContain(`- Mission: ${path.join(scratch, 'prompt-TR1.md')}; handover: ${path.join(scratch, 'TR1', 'handover.md')}`);
+    expect(ctx).toContain('re-read only what you will change');
+
+    // 6. A base git cannot read: the owned list only, and the hook still injects.
+    const bad = compactTrack('TR2');
+    expect(bad).toContain(`- Owned files (12): ${owned.join(', ')}`);
+    expect(bad).toContain('- Edited on the branch: unknown (git did not answer)');
+    expect(bad).toContain(path.join(scratch, 'prompt-TR2.md'));
   }, 120_000);
 });

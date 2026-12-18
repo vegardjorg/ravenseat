@@ -61,6 +61,9 @@
 // messages verbatim and redacted (at most about 250). A session that works on a queue task (RAVENSEAT_TASK_ID, or a
 // linked worktree whose branch is a task's) gets the track block instead (id, owned files, acceptance, done command, git
 // status, last 3 commits; about 200 tokens) and the same bullets. Every other session still gets nothing.
+// COMPACT-INJECT-1: the track block names every owned file (no cut at 8), the files edited on the branch since the
+// attempt's base_sha or head_start (at most 40, then "N more"; a git error leaves the owned list only), the mission
+// prompt and handover.md paths, and the re-read rule. The orchestrator's text is not touched.
 //
 // CLEAR-WINDOW-1 (lib/clearWindow.js): the same file also runs on PostToolUse for the shell tools (matcher
 // Bash|PowerShell). After a push of the base branch by a main session it records the push in
@@ -464,10 +467,80 @@ function trackRestore(input) {
     const facts = CR.gitFacts(cwd);
     const task = CR.trackTaskFor(readJson(QUEUE_FILE), { branch: facts.branch });
     if (!task) return null;
-    return `[hook-after-compact] ${CR.trackBlock(task, facts)}\n\n${CR.SHELL_GIT_BLOCK}`;
+    // COMPACT-INJECT-1: the block's own owned line stops at 8; this one names every owned file, the files edited on the
+    // branch, the mission and handover paths and the re-read rule. The short block is built without the owned files
+    // (its 900-character cap then never cuts what follows), and its "none" line is swapped for the full list.
+    const block = CR.trackBlock({ ...task, owned_files: [] }, facts);
+    const files = trackFileLines(task, { edited: editedFiles(cwd, trackBase(task)) });
+    const full = block.includes(OWNED_NONE) ? block.replace(OWNED_NONE, files) : `${block}\n${files}`;
+    return `[hook-after-compact] ${full}\n\n${CR.SHELL_GIT_BLOCK}`;
   } catch {
     return null;
   }
+}
+
+const OWNED_NONE = '- Owned files: none';
+/** COMPACT-INJECT-1: at most this many edited files are named; the rest is one "N more". */
+const EDITED_MAX = 40;
+const SHA = /^[0-9a-f]{7,64}$/i;
+
+/** The sha the track started from: the current attempt's base_sha, else head_start; null when neither is a sha. */
+function trackBase(task) {
+  try {
+    const at = require('./lib/logic/attempt.js').current(task)?.base_sha;
+    const base = typeof at === 'string' && SHA.test(at) ? at : task?.head_start;
+    return typeof base === 'string' && SHA.test(base) ? base : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The files changed on the branch since `base` (`git diff --name-only <base>`, so the commits and the uncommitted
+ * edits of tracked files), or null when there is no base or git does not answer (fails closed to the owned list).
+ */
+function editedFiles(cwd, base) {
+  if (!base) return null;
+  try {
+    const out = execFileSync('git', ['-C', cwd, 'diff', '--name-only', '-z', base, '--'], {
+      encoding: 'utf8',
+      timeout: 5_000,
+      stdio: ['ignore', 'pipe', 'ignore'],
+      windowsHide: true,
+    });
+    // -z: NUL-separated and unquoted, so a path with a space or a non-ASCII letter keeps its real name (HF-6).
+    return out.split('\0').filter(Boolean);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * COMPACT-INJECT-1: the track's file lines after a compaction. Every owned file, the edited files (at most EDITED_MAX,
+ * then "N more"; a note when git did not answer), the mission prompt and handover.md paths from the task's scratchpad,
+ * and the re-read rule of the readHint duplicate-read guard.
+ * @param {object} task the queue task
+ * @param {{ edited: string[]|null }} o edited = editedFiles(), null when unknown
+ */
+function trackFileLines(task, { edited }) {
+  const owned = (Array.isArray(task?.owned_files) ? task.owned_files : []).filter((v) => typeof v === 'string' && v.trim());
+  const lines = [`- Owned files (${owned.length}): ${owned.length ? owned.join(', ') : 'none'}`];
+  if (edited == null) lines.push('- Edited on the branch: unknown (git did not answer); work from the owned files above');
+  else if (!edited.length) lines.push('- Edited on the branch: none yet');
+  else {
+    const shown = edited.slice(0, EDITED_MAX).join(', ');
+    const rest = edited.length > EDITED_MAX ? ` +${edited.length - EDITED_MAX} more` : '';
+    lines.push(`- Edited on the branch (${edited.length}): ${shown}${rest}`);
+  }
+  const scratch = typeof task?.scratchpad === 'string' && task.scratchpad.trim() ? task.scratchpad.trim() : null;
+  const id = String(task?.id ?? '');
+  lines.push(
+    scratch
+      ? `- Mission: ${path.join(scratch, `prompt-${id}.md`)}; handover: ${path.join(scratch, id, 'handover.md')}`
+      : `- Mission: prompt-${id}.md in the scratchpad; handover: <scratchpad>/${id}/handover.md`,
+  );
+  lines.push('- Files you read before the compaction: re-read only what you will change (the readHint guard counts repeat reads).');
+  return lines.join('\n');
 }
 
 /**
