@@ -140,8 +140,8 @@ const HELP = [
     id: 'statistics',
     title: 'Statistics',
     text: [
-      'Statistics shows throughput, lead time and usage over the last days: the key figures, the forecast, the charts ' +
-        'of done and added per day, the blockers and guard decisions of the last 7 days, and the flow. The legend for ' +
+      'Statistics shows the tiles and Needs attention at the top, then four tabs: Cost and tokens, Flow and speed, Quality ' +
+        'and autonomy, Machine and health, each ending in closed folds for the detail. The legend for ' +
         'the badges on the cards is in this help, under Legend.',
     ],
   },
