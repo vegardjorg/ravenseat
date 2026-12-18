@@ -188,12 +188,16 @@ function stripComments(text: string): string {
 function detachedBypasses(rel: string, raw: string): string[] {
   if (!/detached:\s*true/.test(raw)) return [];
   const text = stripComments(raw);
-  const installs = /installHideDefault\(\)/.test(raw) && !/const \{[^}]*\b(spawn|fork)\b[^}]*\} = require\('node:child_process'\)/.test(raw);
+  // The stripped text: a comment that only mentions installHideDefault() exempts nothing (cicd-RV83, WINHIDE-3 review).
+  const installs = /installHideDefault\(\)/.test(text) && !/const \{[^}]*\b(spawn|fork)\b[^}]*\} = require\('node:child_process'\)/.test(text);
   const out: string[] = [];
   for (const m of text.matchAll(/detached:\s*true/g)) {
     const at = m.index ?? 0;
     const line = text.slice(0, at).split('\n').length;
     const before = text.slice(Math.max(0, at - 600), at);
+    // An injected starter (spawnImpl, start) is named by no fixed word; the option inside hiddenStart( in the same
+    // statement is hidden whatever calls it.
+    if (before.slice(before.lastIndexOf(';') + 1).includes('hiddenStart(')) continue;
     const call = [...before.matchAll(/(?:\bspawn|\bspawnAsync|\bfork)\(/g)].pop();
     if (!call || before.slice(call.index ?? 0).includes(';')) {
       out.push(`${rel}:${line} no start call right before the option`);
@@ -238,6 +242,9 @@ describe('WINHIDE-3: no detached start in plugin/scripts bypasses the hide', () 
     expect(detachedBypasses('x.mjs', "import { spawn } from 'node:child_process';\ninstallHideDefault();\nspawn('node', [], { detached: true });")).toEqual([]);
     expect(detachedBypasses('x.js', "const { spawn } = require('node:child_process');\ninstallHideDefault();\nspawn('node', [], { detached: true });")).toHaveLength(1);
     expect(detachedBypasses('x.js', '// a start with `detached: true` has no console\n * { detached: true }')).toEqual([]);
+    expect(detachedBypasses('x.mjs', "// see installHideDefault() in ravenseat.mjs\nspawn('node', [], { detached: true });")).toHaveLength(1);
+    expect(detachedBypasses('x.js', "const c = spawnImpl(n, [], HW.hiddenStart({ cwd, detached: true }));")).toEqual([]);
+    expect(detachedBypasses('x.js', "const c = spawnImpl(n, [], { cwd, detached: true });")).toHaveLength(1);
   });
 
   it('every detached start in plugin/scripts passes the preload on (allow list with reasons, none stale)', () => {

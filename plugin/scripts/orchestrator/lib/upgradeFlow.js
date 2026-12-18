@@ -201,6 +201,15 @@ function stableStatusCommand({ dataDir, projectDir, pluginRoot, dry = false }) {
 /** Does this status line hide the cost (statusline.mjs --no-cost)? */
 const hasNoCost = (s) => /(^|\s)--no-cost(\s|$)/.test(String(s?.command ?? ''));
 
+/**
+ * Is this upgrade line a note that the status line was written (mergeSettings' "statusLine=..." or step 5's "statusLine
+ * runs ...")? Not the "kept your own" or "not changed" lines, which change nothing anyway.
+ */
+function isStatusLineChangeNote(line) {
+  const s = String(line);
+  return /statusLine(=| runs )/.test(s) && !/kept your own|not changed/.test(s);
+}
+
 /** Did the queue's status line in either project settings file hide the cost before this run? */
 function hadNoCost(target) {
   for (const name of ['settings.local.json', 'settings.json']) {
@@ -411,6 +420,11 @@ function runUpgrade(o) {
 
   const after = dry ? before : snapshot(target, watched);
   const changed = watched.filter((r) => before[r] !== after[r]);
+  // cicd-RV74 (review L3): with --no-cost, mergeSettings drops the flag and step 5 puts it back, so the settings files
+  // can end byte for byte as they were. Their statusLine notes then describe no change, so they go.
+  if (!dry && !changed.some((r) => r.startsWith('.claude/settings'))) {
+    for (let n = lines.length - 1; n >= 1; n--) if (isStatusLineChangeNote(lines[n])) lines.splice(n, 1);
+  }
   // 7. setup.json last: only when something is new, so a second run writes nothing.
   const settings = local ? 'local' : 'shared';
   if (record.pluginVersion !== runningVersion || record.settings !== settings || changed.length) {

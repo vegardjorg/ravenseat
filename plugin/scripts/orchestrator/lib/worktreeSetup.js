@@ -233,12 +233,34 @@ function withoutCopiedFiles(paths, list = configuredList()) {
   return (paths || []).filter((p) => !isCopiedFile(p, list));
 }
 
-/** The a-side and b-side paths of a `diff --git` header line, unquoted; [] when it cannot be read. */
+/**
+ * Every path a `diff --git` header line can name, unquoted; [] when it is no such header. A path with spaces or " b/"
+ * in it makes the split ambiguous (cicd-RV83, review of KS-S45), so every reading is returned: the caller drops the
+ * section when any of them is a copied file (fail closed for a local secret copy).
+ */
 function headerFiles(line) {
-  const q = /^diff --git "?a\/(.*?)"? "?b\/(.*?)"?$/.exec(line);
-  if (!q) return [];
-  const unq = (s) => s.replace(/\\([\\"])/g, '$1');
-  return [unq(q[1]), unq(q[2])];
+  const s = String(line ?? '');
+  if (!s.startsWith('diff --git ')) return [];
+  const rest = s.slice('diff --git '.length);
+  const unq = (x) => x.replace(/\\([\\"])/g, '$1');
+  // Both sides quoted (git quotes a path with special characters).
+  const q = /^"a\/((?:[^"\\]|\\.)*)" "b\/((?:[^"\\]|\\.)*)"$/.exec(rest);
+  if (q) return [unq(q[1]), unq(q[2])];
+  const out = [];
+  for (let i = rest.indexOf(' '); i >= 0; i = rest.indexOf(' ', i + 1)) {
+    const left = rest.slice(0, i).replace(/^"|"$/g, '');
+    const right = rest.slice(i + 1).replace(/^"|"$/g, '');
+    if (left.startsWith('a/') && right.startsWith('b/')) out.push(unq(left.slice(2)), unq(right.slice(2)));
+  }
+  // No a/ and b/ prefix (diff.noprefix, --no-prefix, other prefixes): every split's two sides as they are.
+  // A one-letter prefix (diff.mnemonicPrefix: c/, i/, w/, o/) is also read without it.
+  if (!out.length)
+    for (let i = rest.indexOf(' '); i >= 0; i = rest.indexOf(' ', i + 1))
+      for (const side of [rest.slice(0, i), rest.slice(i + 1)]) {
+        const p = unq(side.replace(/^"|"$/g, ''));
+        out.push(p, p.replace(/^[a-z]\//, ''));
+      }
+  return [...new Set(out)];
 }
 
 /**

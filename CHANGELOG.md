@@ -57,6 +57,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - `ravenseat doctor --bundle` writes one redacted diagnostics file (versions, doctor rows, the config with keys, e-mails and home paths masked, task counts, recent run durations, hook latencies, no task text) to attach to a GitHub issue yourself.
 - Code missions get a "Failure paths" section with a test per line, checked when a task is added, and K, D and D+ track prompts end with a short checklist of the most common review findings.
 - Away loops can stop on a count or a spend: `pulse-check --until <time> --max-merged <n>` or `--max-spend <usd>` drains the queue once that many tasks are merged or that much is spent since the loop started.
+- `ravenseat setup --preset solo|team|unattended [--dry]` fills existing settings for your project's shape in one answer, shows each key's old and new value, and skips a value that weakens a guard unless the owner confirms it.
 
 ### Hardened
 - The state-file guard skips a search only when every flag is a known read-only one, and a commit message with an apostrophe or a Windows path passes again

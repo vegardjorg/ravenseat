@@ -177,6 +177,23 @@ describe('a copied file never reaches a commit, the review package or a report',
     expect([...written.values()].join('\n')).not.toContain('.env.local');
   });
 
+  it('a copied file is dropped also when its header is ambiguous, quoted or without the a/ b/ prefix (fails closed)', () => {
+    const list = ['my secrets/x b/.env', '.env.local'];
+    const section = (header: string) => [header, 'new file mode 100644', '--- /dev/null', '+++ b/x', '@@ -0,0 +1 @@', '+fake-pass=1', ''].join('\n');
+    const keep = section('diff --git a/feature.txt b/feature.txt').replace('fake-pass=1', 'work');
+    for (const header of [
+      'diff --git a/my secrets/x b/.env b/my secrets/x b/.env', // " b/" inside the path: the lazy split read "my secrets/x"
+      'diff --git ".env.local" ".env.local"', // no prefix, quoted
+      'diff --git .env.local .env.local', // diff.noprefix
+      'diff --git c/.env.local w/.env.local', // diff.mnemonicPrefix
+      'diff --git "a/.env.local" "b/.env.local"',
+    ]) {
+      const stripped = WS.stripCopiedFromDiff(keep + section(header), list);
+      expect(stripped, header).not.toContain('fake-pass');
+      expect(stripped, header).toContain('+work');
+    }
+  });
+
   it('the configured list is read from the config, cleaned, and empty when unset', () => {
     expect(WS.configuredList({ worktree: { copyFiles: ['.env.local', '../x', 'a\\b.env'] } })).toEqual(['.env.local', 'a/b.env']);
     expect(WS.configuredList({})).toEqual([]);
