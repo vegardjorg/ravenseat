@@ -1,0 +1,1 @@
+Hardened: the approval guards see a queue call behind an unknown node option with more flags after it, ask before a shell line writes or removes the spent owner record's witness file, read `\printf` and PowerShell's escaped cmdlet names as the commands they are, and no longer treat `.ravenseat/data/` as a control folder.
