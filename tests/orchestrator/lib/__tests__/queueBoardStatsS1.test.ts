@@ -221,8 +221,8 @@ describe('UX-3: the Open in Settings links lead somewhere', () => {
   });
 });
 
-// ST-DATA-1: the cost per day chart stacks the orchestrator's own part (s-review) with its legend entry, left out without
-// a reading; the orchestrator note is visible text; "days over the daily quota" counts the bars' total; the 5-hour
+// ST-DATA-1: the cost per day chart stacks the orchestrator's own part (s-orchestrator) with its legend entry, left out
+// without bars; the orchestrator note is visible text; "days over the daily quota" counts the bars' total; the 5-hour
 // window line shows in the quota tile and the "no reading" tile, and not without a reading.
 /* eslint-disable @typescript-eslint/no-explicit-any */
 const costData = (orchestrator: (number | null)[], orchestratorDays: Record<string, unknown>, dailyBudget: number | null = null) => ({
@@ -236,9 +236,11 @@ const costCard = (d: any) => S.costSectionOf(d).querySelector('figure.graph') as
 const legend = (card: HTMLElement) => [...card.querySelectorAll('.explanation li')].map((li) => li.textContent);
 
 describe('ST-DATA-1: the cost per day chart with the orchestrator part', () => {
-  it('a day with orchestrator 2 stacks an s-review bar, with the "Orchestrator" legend entry', () => {
+  it('a day with orchestrator 2 stacks an s-orchestrator bar, with the "Orchestrator" legend entry', () => {
     const card = costCard(costData([2, null], { state: 'ok', days: 2, note: null }));
-    expect(card.querySelectorAll('svg rect.s-review')).toHaveLength(1);
+    expect(card.querySelectorAll('svg rect.s-orchestrator')).toHaveLength(1);
+    // cicd-RV75 (design#2 L2): not the moss of "Review" in the phase chart of the same tab.
+    expect(card.querySelector('svg rect.s-review')).toBeNull();
     expect(legend(card)).toContain('Orchestrator');
     expect(card.querySelector('svg')!.getAttribute('aria-label')).toContain('orchestrator $2.00');
   });
@@ -246,9 +248,31 @@ describe('ST-DATA-1: the cost per day chart with the orchestrator part', () => {
   it('no orchestrator reading (empty): no series and no legend entry; the note is visible text', () => {
     const note = 'Orchestrator cost: no session usage logged yet.';
     const card = costCard(costData([null, null], { state: 'empty', days: 0, note }));
-    expect(card.querySelector('svg rect.s-review')).toBeNull();
+    expect(card.querySelector('svg rect.s-orchestrator')).toBeNull();
     expect(legend(card)).not.toContain('Orchestrator');
     expect(card.querySelector('.graph-remark')!.textContent).toBe(`33 % at night. ${note}`);
+    expect(card.querySelector('svg')!.getAttribute('aria-label')).toContain(note);
+  });
+
+  // cicd-RV75 (design#3 L1, tests#3 L2): a reading that failed draws no orchestrator bars, so no legend entry either;
+  // the note says why.
+  it('a failed orchestrator reading (error): no bars, no legend entry, the note is visible', () => {
+    const note = 'Orchestrator cost: the session log could not be read.';
+    const card = costCard(costData([null, null], { state: 'error', days: 0, note }));
+    expect(card.querySelector('svg rect.s-orchestrator')).toBeNull();
+    expect(legend(card)).not.toContain('Orchestrator');
+    expect(card.querySelector('.graph-remark')!.textContent).toContain(note);
+  });
+
+  // cicd-RV75 (design#2 L1, gap#2 L1): tasks of a client that reports no token use are left out of the cost figures,
+  // and the card says so in one visible line.
+  it('the not-measured line shows under the cost per day chart, and nothing without one', () => {
+    const line = 'Not measured: 2 task(s) ran in a client that reports no token use (codex 2).';
+    const withLine = costCard({ ...costData([2, null], { state: 'ok', days: 2, note: null }), notMeasured: { count: 2, line } });
+    expect(withLine.querySelector('.graph-remark')!.textContent).toContain(line);
+    expect(withLine.querySelector('svg')!.getAttribute('aria-label')).toContain(line);
+    const without = costCard({ ...costData([2, null], { state: 'ok', days: 2, note: null }), notMeasured: { count: 0, line: null } });
+    expect(without.querySelector('.graph-remark')!.textContent).toBe('33 % at night.');
   });
 
   it('too few days: the note shows next to the night share, not only in the aria-label', () => {

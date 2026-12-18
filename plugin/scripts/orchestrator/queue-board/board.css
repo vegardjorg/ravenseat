@@ -2178,6 +2178,10 @@ a.issue-link:hover {
 .s-day {
   --s: var(--color-category-ocean-blue);
 }
+/* The orchestrator's own part of the cost per day (cicd-RV75): petrol, not the moss "Review" has in the phase chart. */
+.s-orchestrator {
+  --s: var(--color-category-petrol);
+}
 /* Night in a muted blue (S2): purple is kept for D+ only (design language). */
 .s-night {
   --s: var(--color-category-slate);
