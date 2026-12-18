@@ -287,7 +287,7 @@ describe('BM-AUDIT-2: the batch merge CLI (temp repos)', { concurrent: true, tim
   });
 
   it('cicd-RV12: mergeGuard.mode "warn" in the config is ignored; a task changing a protected path it does not own goes solo', async () => {
-    // SAFETY-ALWAYS-ON-1: the batch plan's guard always stops. With "warn" read from the config, B rode in the chain
+    // SAFETY-ALWAYS-ON-1: the batch plan reads the guard as "stop", never "warn". With "warn" read from the config, B rode in the chain
     // (A B C) and only merge-track.mjs stopped it later.
     const p = project(['A', 'B', 'C'], { mode: 'off', config: { protectedPaths: ['guarded/**'], mergeGuard: { mode: 'warn' } }, extra: { B: ['guarded/g.txt'] } });
     const r = await p.run('merge', '--batch', '--plan', '--json', 'A', 'B', 'C');
@@ -295,7 +295,23 @@ describe('BM-AUDIT-2: the batch merge CLI (temp repos)', { concurrent: true, tim
     const plan = BM.planFromJson(r.stdout);
     expect(plan, r.out).not.toBeNull();
     expect(plan.chain).toEqual(['A', 'C']);
-    expect(plan.solo.find((s: { id: string }) => s.id === 'B')?.reason).toMatch(/merge guard stops its own diff: guarded\/g\.txt/);
+    // SEC-EASE-2 (owner 17.12): off the stop floor a protected path is eased to a warning; the solo merge warns and
+    // merges it, so the batch reason says so (cicd-RV95) and B still goes solo.
+    expect(plan.solo.find((s: { id: string }) => s.id === 'B')?.reason).toBe(
+      'the merge guard warns on a protected path, so it merges solo: guarded/g.txt (a protected path eased to a warning; the solo merge warns and merges it)',
+    );
+  });
+
+  it('cicd-RV12: with mergeGuard.stopAll true the guard stops a protected path again, and the batch reason says it stops', async () => {
+    const p = project(['A', 'B', 'C'], { mode: 'off', config: { protectedPaths: ['guarded/**'], mergeGuard: { mode: 'warn', stopAll: true } }, extra: { B: ['guarded/g.txt'] } });
+    const r = await p.run('merge', '--batch', '--plan', '--json', 'A', 'B', 'C');
+    expect(r.status, r.out).toBe(0);
+    const plan = BM.planFromJson(r.stdout);
+    expect(plan, r.out).not.toBeNull();
+    expect(plan.chain).toEqual(['A', 'C']);
+    const reason = plan.solo.find((s: { id: string }) => s.id === 'B')?.reason;
+    expect(reason).toMatch(/^the merge guard stops its own diff: guarded\/g\.txt/);
+    expect(reason).not.toMatch(/eased to a warning/);
   });
 
   it('P1-6: merge --batch reads the time log for t_review outside the queue lock', async () => {
