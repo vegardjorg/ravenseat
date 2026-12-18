@@ -220,14 +220,14 @@ const orchestrator = L.orchestratorStatus(cursor, NOW);
 // whose session ended or was replaced (the app closed or restarted). One line per task with the command; read only.
 let gone = [];
 try {
-  const TR = require('./lib/clients/index.js').clientFor().transcripts;
-  const dir = TR.transcriptsDir(MAIN_TREE);
-  gone = require('./lib/trackActivity.js').goneAttempts({
+  // HN-2: each attempt's transcript through its own client (transcriptFinder over transcriptsOf); a client without
+  // transcripts is unknown, never gone.
+  const ACT = require('./lib/trackActivity.js');
+  gone = ACT.goneAttempts({
     tasks,
     rows: TK.readRows(require('./lib/timeLogArchive.js').readText(timeLog())),
     cursor,
-    find: (agent) => TR.findAgentTranscript(dir, agent),
-    sessionOf: (p) => TR.sessionOfTranscript(p),
+    find: ACT.transcriptFinder(MAIN_TREE),
     now: NOW,
     quietMin: L.silentMinFor(queue),
   });

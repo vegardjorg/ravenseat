@@ -18,7 +18,8 @@
 // resumeLine(descriptor), sameTurnBlock(agents), missionAddendum(ctx) }, and optionally continueLine({ agent, message })
 // when a fix round can continue the agent that delivered (lib/fixRound.js). lib/__tests__/clientContract.test.ts checks each one.
 // The default client also exports transcripts (lib/clients/claude/transcript.js): where its transcripts live and how
-// the core finds and reads them; the core asks clientFor().transcripts instead of building a Claude path itself.
+// the core finds and reads them; the core asks clientFor().transcripts instead of building a Claude path itself, and
+// transcriptsOf(rowOrAttempt) (HN-2) for a stored row or attempt, null when that client keeps no transcript.
 // It also exports hooks (lib/clients/claude/hookInput.js), the hook and status line payloads, and entries
 // (lib/clients/claude/entries.js), one transcript row as a normalized event; the core reads rows through entries.
 // Used by cli/run.mjs and lib/logic/merge.js (concurrentBlock).
@@ -210,6 +211,28 @@ function source(rowOrId) {
 }
 
 /**
+ * The transcript reader of the client a row or attempt belongs to (HN-2): source(rowOrAttempt)'s `transcripts` surface
+ * (lib/clients/claude/transcript.js for Claude). WHY: the SILENT and gone readers read an attempt's own client, never a
+ * Claude transcript by assumption. The capability is the surface itself (no adapter has a `capabilities.transcripts` flag
+ * yet; one set to false also counts as absent). Null when the client is unknown, keeps no transcript the core can read
+ * (Codex and Antigravity today), or its surface lacks transcriptsDir/findAgentTranscript: the caller then says
+ * "unknown", never "gone". Never throws.
+ * @param {string|null|undefined|{ client?: string|null }} rowOrAttempt
+ * @param {{ sourceOf?: (rowOrId: unknown) => object|null }} [opts] sourceOf: the adapter lookup (default source; tests)
+ * @returns {object|null}
+ */
+function transcriptsOf(rowOrAttempt, { sourceOf = source } = {}) {
+  try {
+    const a = sourceOf(rowOrAttempt);
+    if (!a || a.capabilities?.transcripts === false) return null;
+    const tr = a.transcripts;
+    return tr && typeof tr.transcriptsDir === 'function' && typeof tr.findAgentTranscript === 'function' ? tr : null;
+  } catch {
+    return null; // error-ignored: an adapter that cannot be loaded has no transcript the core can read
+  }
+}
+
+/**
  * Does the host start a task for this client as one of its own agents? Read from the worker's explicit `agentOf`
  * (never from the registry position): Claude Code tasks start as agents of a Claude Code host; Codex runs by hand
  * (CX-0b, owner 06.12). A missing task id is the default client; a missing host id is currentHost() (HN-1). An unknown
@@ -305,6 +328,7 @@ module.exports = {
   HOST_ENV,
   worker,
   source,
+  transcriptsOf,
   sameTurnLines,
   runsAsAgent,
   readOnlyOnly,

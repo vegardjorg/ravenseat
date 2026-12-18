@@ -198,14 +198,19 @@ function compareTriage(id) {
   const agentId = val('--agent') ?? null;
   const given = val('--transcript');
   if (!agentId && !given) die(`triage <id> --compare --agent <agent id> [--transcript <file>]`);
-  const client = require('./lib/clients/index.js').clientFor();
-  const TR = client.transcripts;
-  const E = client.entries;
-  const file = given ? path.resolve(given) : TR.findAgentTranscript(TR.transcriptsDir(MAIN_TREE), agentId);
+  // HN-2: the triage agent is the running host's own helper (lib/clients/index.js sameTurnLines), so its transcript is
+  // read through that client (transcriptsOf); a host that keeps no transcript gives the manual line, never a Claude path.
+  const C = require('./lib/clients/index.js');
+  const hostId = C.currentHost();
+  const TR = C.transcriptsOf({ client: hostId });
+  const E = TR ? (C.source(hostId)?.entries ?? null) : null;
   const queue = read();
   const o = queue.tasks.find((x) => x.id === id);
   if (!o) die(`Unknown task ${id}`);
   const cmd = `${CLI} triage ${id} --verdict <${T.VERDICTS.join('|')}> --note "<its note>"`;
+  if (!TR || !E)
+    return [`TRIAGE-COMPARE ${id}: manual: client ${hostId} keeps no transcript the queue can read (unknown).`, `  Record by hand: ${cmd}`];
+  const file = given ? path.resolve(given) : TR.findAgentTranscript(TR.transcriptsDir(MAIN_TREE), agentId);
   if (!file || !fs.existsSync(file)) return [`TRIAGE-COMPARE ${id}: manual: no transcript for agent ${agentId ?? '?'}.`, `  Record by hand: ${cmd}`];
   // A --transcript file named for another agent than --agent is refused (review of TOKEN-12: the agent id must match).
   const fileAgent = TR.agentOfFile(path.basename(file));
