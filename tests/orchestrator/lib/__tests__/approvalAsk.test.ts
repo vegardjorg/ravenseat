@@ -3186,6 +3186,12 @@ describe('M6: a shell write to the spent witness asks', () => {
     ["declare 'x'=rm before $x =", "declare 'x'=rm; $x = .git/a.witness"],
     // Fix round 2: a single-quoted -c script is read as its own line; a command word in it that is not plain asks.
     ['a variable command word inside a single-quoted -c script', "bash -c '$x .git/a.witness'"],
+    // Fix round 3 (M1): a special or positional bash name is never a PowerShell assignment.
+    ['$0 = inside bash -c', "bash -c '$0 = .git/a.witness' rm"],
+    ['$1 = inside sh -c', "sh -c '$1 = .git/a.witness' _ rm"],
+    ['$1 = after set --', 'set -- rm; $1 = .git/a.witness'],
+    // Fix round 3 (M2): the names a -c script sets are read too.
+    ['x=rm inside the same -c script', "bash -c 'x=rm; $x = .git/a.witness'"],
   ])('%s asks', (_n, command) => {
     const f = AA.ownerRecordShellFinding(command, where);
     expect(f?.decision, command).toBe('ask');
@@ -3203,6 +3209,9 @@ describe('M6: a shell write to the spent witness asks', () => {
     // Fix round 1: literal command words, literal -c scripts, a PowerShell line continuation and [ ] stay free.
     expect(decision("bash -c 'npm test'")).toBeNull();
     expect(decision("bash -c 'echo $HOME'")).toBeNull();
+    // Fix round 3 (M2): a word inside a quoted string or the assignment's own value does not name the variable.
+    expect(decision('$count = 3; Write-Host "count: $count"')).toBeNull();
+    expect(decision('$build = "build"')).toBeNull();
     expect(decision('Remove-Item `\n  build/x.txt')).toBeNull();
     expect(decision('[ -f build/x ] && rm -f build/x')).toBeNull();
     expect(decision('bash scripts/run.sh')).toBeNull();

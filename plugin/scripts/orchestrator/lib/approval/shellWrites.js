@@ -428,7 +428,7 @@ function literalName(word) {
  * Then no name check can prove the line leaves the temp folder variable alone, so the caller fails closed. A line with
  * only literal names (`rm -rf "$TMP/x"`, `set -e`, `A=1 rm …`, `export P=$HOME/bin`) is not hit. Pure.
  */
-function nameBuiltAtRunTime(text, { env = process.env } = {}) {
+function nameBuiltAtRunTime(text, { env = process.env, line = text } = {}) {
   for (const m of text.matchAll(/(?:^|[\s;&|({!])([^\s=;&|]+?)\+?=/g)) {
     if (!m[1].startsWith('-') && RUNTIME.test(m[1])) return true;
   }
@@ -445,7 +445,7 @@ function nameBuiltAtRunTime(text, { env = process.env } = {}) {
       const atCmd = cmdPos || /^(?:[({!`]|\$\()/.test(words[k]);
       // Fix round 1 (review L2): PowerShell's `$x = Cmd …` is an assignment when bash's x can hold no command
       // (psAssigns, as writeTargets reads it): the command is the word after the =.
-      if (atCmd && /^\$[\w:]+$/.test(words[k]) && /^[-+*/]?=$/.test(words[k + 1] ?? '') && psAssigns(words[k], { line: text, env })) {
+      if (atCmd && /^\$[\w:]+$/.test(words[k]) && /^[-+*/]?=$/.test(words[k + 1] ?? '') && psAssigns(words[k], { line, env })) {
         k++;
         cmdPos = true;
         continue;
@@ -521,7 +521,7 @@ function tempWord(word, { tmp, line, env = process.env }) {
   // BATCH-S26 r2: the run-time name check keeps backticks (a command substitution, or PowerShell's escape: either way
   // the name is not plainly literal). M8 (review 18.12): the backslash stays as written, so `\printf` is not `/printf`;
   // the command word drops it (commandWord) and literalName reads $env:TMP\x as the temp folder.
-  if (nameBuiltAtRunTime(String(line ?? '').replace(/["']/g, ''), { env })) return null;
+  if (nameBuiltAtRunTime(String(line ?? '').replace(/["']/g, ''), { env, line: String(line ?? '') })) return null;
   if (new RegExp(`(?:^|[^\\w])${name}\\s*=`, 'i').test(text)) return null;
   const bare = text.replace(new RegExp(`\\$(?:\\{${name}\\}|env:${name}|${name})(?!\\w)`, 'gi'), '');
   if (new RegExp(`(?:^|[^\\w.$])${name}(?![\\w.])`).test(bare)) return null;
@@ -564,13 +564,27 @@ function commandHead(cmd, ctx = {}) {
  */
 function psAssigns(word, { line = '', env = process.env } = {}) {
   const name = word.slice(1).split(':')[0];
-  if (!name || env?.[name] !== undefined) return false;
-  // Fix round 2 (regression): the line is read with its quotes, backticks and backslashes taken out, as the shell joins
-  // the word, so read "x", export "x=rm", declare 'x'=rm and read \x name x too.
-  const bare = String(line).replace(/["'`\\]/g, '').replace(new RegExp(`\\$${name}(?!\\w)`, 'g'), '');
-  // Fix round 1 (review L1): only a whole word use names it (x=…, read x, export x, for x in): a path such as .env or
-  // a/env does not, so `$env:FOO = "x"; cat .env` stays an assignment.
-  return !new RegExp(`(?:^|[\\s;&|(\`{!=])${name}(?=$|[\\s;&|)=[+:}\`])`).test(bare);
+  // Fix round 3 (M1): a special or positional bash name ($0, $1, $_, $REPLY's kin set by the shell) is never read as
+  // an assignment: bash fills it itself (bash -c '$0 = x' rm, set -- rm; $1 = x).
+  if (!/^[A-Za-z]\w*$/.test(name) || env?.[name] !== undefined) return false;
+  // Fix round 3 (M2): the line's words as the shell lexes them (quotes joined, so read "x", export "x=rm", declare
+  // 'x'=rm and read \x name x, while a quoted "count: $count" does not). A word names x when, with \ and backticks
+  // taken out, it is x, starts x= x+= x[, ends =x (a nameref r=x), or holds ${x / ${!x. The `$x = …` commands
+  // themselves never set x in bash (the expansion comes first), so their words do not count.
+  const assignment = new RegExp(`^\\$${name}(?::|$)`);
+  const names = new RegExp(`^${name}(?:$|\\+?=|\\[)|=${name}(?:$|\\[)|\\$\\{!?${name}(?!\\w)`);
+  // A shell's script argument (bash -c 'x=rm; $x = …') is lexed as a line of its own, a few levels deep.
+  const lines = [String(line)];
+  for (let k = 0; k < lines.length && k < 8; k++) {
+    for (const cmd of shellCommands(lines[k])) {
+      if (assignment.test(cmd.words[0]?.text ?? '') && /^[-+*/]?=$/.test(cmd.words[1]?.text ?? '')) continue;
+      if (cmd.words.some((w) => names.test(w.text.replace(/[\\`]/g, '')))) return false;
+      if (cmd.words.length && namedOneOf(cmd.words[0].text, { has: (f) => SHELL_NAME.test(f) })) {
+        for (const w of cmd.words.slice(1)) if (/[\s;&|]/.test(w.text)) lines.push(w.text);
+      }
+    }
+  }
+  return true;
 }
 
 /** PERM-12B r4: the targets a simple command writes, each `{ word, kind }`, or `{ fed: true }` for xargs. */
