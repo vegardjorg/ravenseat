@@ -11,7 +11,7 @@ import { createRequire } from 'node:module';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { presetRun } from '../../../../plugin/scripts/orchestrator/setup.mjs';
+import { presetArgs, presetExit, presetRun } from '../../../../plugin/scripts/orchestrator/setup.mjs';
 
 const require = createRequire(import.meta.url);
 const SP = require('../../../../plugin/scripts/orchestrator/lib/setupPresets.js');
@@ -80,6 +80,33 @@ describe('weakening values', () => {
     const out = SP.applyPreset(plan, { write: () => ({ ok: false, text: 'locked\nmore' }) });
     expect(out.failed).toBe(2);
     expect(out.lines).toContain('  approvals.mode: not written (locked)');
+  });
+});
+
+describe('setup --preset arguments (presetArgs, presetExit)', () => {
+  it('--i-understand alone is no confirm; with --by owner it is; --by someone else is not', () => {
+    expect(presetArgs(['--preset', 'team', '--i-understand']).confirmed).toBe(false);
+    expect(presetArgs(['--preset', 'team', '--by', 'owner']).confirmed).toBe(false);
+    expect(presetArgs(['--preset', 'team', '--i-understand', '--by', 'owner']).confirmed).toBe(true);
+    expect(presetArgs(['--preset', 'team', '--i-understand', '--by', 'ravenseat']).confirmed).toBe(false);
+  });
+
+  it('name, dry and target are read', () => {
+    expect(presetArgs(['--preset', 'unattended', '--dry'])).toMatchObject({ name: 'unattended', dry: true, confirmed: false, target: null });
+    expect(presetArgs(['--preset', 'solo', '--target', 'x']).target).toBe(path.resolve('x'));
+  });
+
+  it('usage errors: no name, a flag in place of the name, a stray flag, --target without a folder', () => {
+    expect(presetArgs(['--preset']).error).toMatch(/^setup: use ravenseat setup --preset <solo\|team\|unattended>/);
+    expect(presetArgs(['--preset', '--dry']).error).toMatch(/^setup: use/);
+    expect(presetArgs(['--preset', 'team', '--settings']).error).toContain('run --settings on its own');
+    expect(presetArgs(['--preset', 'team', '--target']).error).toContain('--target needs a folder');
+  });
+
+  it('the exit code follows the failed writes', () => {
+    expect(presetExit({ failed: 0 })).toBe(0);
+    expect(presetExit({ failed: 2 })).toBe(1);
+    expect(presetExit(SP.applyPreset(SP.planPreset('nope', {}), {}))).toBe(1);
   });
 });
 

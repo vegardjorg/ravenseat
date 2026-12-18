@@ -1385,6 +1385,29 @@ export function presetRun(target, { name, dry = false, confirmed = false, write 
   return SP.applyPreset(plan, { dry, write: write ?? settingsSet });
 }
 
+/**
+ * The `setup --preset` arguments, pure: { name, dry, confirmed, target } or { error } (a usage error, exit 2). confirmed
+ * needs both --i-understand and `--by owner`; --target without a folder, a stray flag, or no name after --preset (also a
+ * flag in its place) is a usage error.
+ * @param {string[]} args  process.argv.slice(2)
+ */
+export function presetArgs(args) {
+  const flags = new Set(args.filter((a) => a.startsWith('--')));
+  const usage = `setup: use ravenseat setup --preset <${require('./lib/setupPresets.js').NAMES.join('|')}> [--dry] [--i-understand --by owner] [--target <dir>]`;
+  const other = [...flags].filter((f) => !['--preset', '--target', '--dry', '--i-understand', '--by'].includes(f));
+  if (other.length) return { error: `${usage}; run ${other.join(' ')} on its own` };
+  const valueOf = (flag) => (args.includes(flag) ? String(args[args.indexOf(flag) + 1] ?? '') : null);
+  const name = valueOf('--preset');
+  if (!name || name.startsWith('--')) return { error: usage };
+  const t = valueOf('--target');
+  if (t !== null && (!t || t.startsWith('--'))) return { error: `${usage}; --target needs a folder` };
+  const by = (valueOf('--by') ?? '').trim();
+  return { name, dry: flags.has('--dry'), confirmed: flags.has('--i-understand') && by === 'owner', target: t === null ? null : path.resolve(t) };
+}
+
+/** The exit code of a preset run: 1 when a write failed or the preset is unknown, else 0. */
+export const presetExit = (out) => (out?.failed ? 1 : 0);
+
 // ---- command line (not when imported by install.mjs) ----
 const started = process.argv[1] ? pathToFileURL(path.resolve(process.argv[1])).href : '';
 const isMain =
@@ -1407,17 +1430,14 @@ if (isMain) {
   }
   // B7-SETUP-PRESETS: one answer that fills existing keys (presetRun); nothing else of setup runs with it.
   if (flags.has('--preset')) {
-    const other = [...flags].filter((f) => !['--preset', '--target', '--dry', '--i-understand', '--by'].includes(f));
-    const name = args[args.indexOf('--preset') + 1];
-    if (other.length || !name || name.startsWith('--')) {
-      console.error(`setup: use ravenseat setup --preset <${require('./lib/setupPresets.js').NAMES.join('|')}> [--dry] [--i-understand --by owner] [--target <dir>]${other.length ? `; run ${other.join(' ')} on its own` : ''}`);
+    const p = presetArgs(args);
+    if (p.error) {
+      console.error(p.error);
       process.exit(2);
     }
-    const by = args.includes('--by') ? String(args[args.indexOf('--by') + 1] ?? '').trim() : '';
-    const PRp = require('./lib/projectRoot.js');
-    const out = presetRun(i >= 0 ? path.resolve(args[i + 1]) : PRp.roots().main, { name, dry: flags.has('--dry'), confirmed: flags.has('--i-understand') && by === 'owner' });
+    const out = presetRun(p.target ?? require('./lib/projectRoot.js').roots().main, p);
     for (const l of out.lines) console.log(l);
-    process.exit(out.failed ? 1 : 0);
+    process.exit(presetExit(out));
   }
   if ((flags.has('--i-understand') || flags.has('--by')) && !flags.has('--preset')) {
     console.error('setup: --i-understand --by owner goes with --preset (it confirms a preset value that weakens a guard).');
