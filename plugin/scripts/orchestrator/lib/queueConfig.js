@@ -676,6 +676,9 @@ const STANDARD = Object.freeze({
     // The same catalog in the opt-in one-folder layout (IN-5, lib/projectRoot.js configHome). The config and the rules
     // there are covered by the bare names above and on the floor (lib/mergeGuard.js CORE_PROTECTED).
     '.ravenseat/queue/catalog/',
+    // The category briefs (lib/briefs.js, BR-1): the checklists a track works under; a track never edits its own rules.
+    'docs/queue/briefs/',
+    '.ravenseat/queue/briefs/',
     'package.json',
     'package-lock.json',
     // Every common lockfile: a changed lockfile changes what the main tree installs.
