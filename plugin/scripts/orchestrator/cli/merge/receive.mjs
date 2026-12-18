@@ -17,7 +17,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import { a, BASE, branchFor, branchInfo, CLI, CONFIG, die, edit, editLogged, FOLDER, git, HELP, L, MAIN_TREE, MIGR, positional, read, require, ROOT, val } from '../context.mjs';
-import { attemptRows, gitLarge, gitShowAt, lastTrackReply, logTime, missionMark, readTimeLog, scratchpadFor, taskAgents, trackReport } from '../tracks.mjs';
+import { attemptRows, gitLarge, gitShowAt, lastTrackReply, logTime, missionMark, readTimeLog, reviewReportsFor, scratchpadFor, taskAgents, trackReport } from '../tracks.mjs';
 import { notBuildingLines } from '../notBuilding.mjs';
 import { stopOnDrift, stopOnMovedPin, stopOnOwnerRows } from './evidence.mjs';
 import {
@@ -762,7 +762,7 @@ export function receivePackage({
     partial: result?.status === 'PARTIAL',
     // REVIEW-SHA-1: commits after a done review (merge said "review stale") get a delta of only the new commits. Read
     // only when it decides (no fix round since the review): the reviewer transcripts are not read on every receive.
-    reviewed: () => RI.reviewComplete(o0, RI.reportsOf(taskAgents(o0), o0.review_reviewers, L)),
+    reviewed: () => RI.reviewComplete(o0, reviewReportsFor(o0)),
   });
   const delta = picked.delta;
   const range = delta ? `${delta.from}..${delta.to}` : scope;
