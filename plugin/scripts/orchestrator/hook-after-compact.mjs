@@ -51,7 +51,7 @@
 // Time log: EVERY main session's compaction (not only the orchestrator's) appends one row to the time log
 // (config().timeLog; QUEUE_TIME_LOG overrides): { time, event: "compact", scope: "session", session_id, orchestrator }
 // (lib/timeLogRows.js), with orchestrator = this session is the bound one. Track compactions are logged by
-// hook-track-context.mjs. It also appends a `session` row (trigger compact) with the session's last cost reading the
+// hook-track-context.mjs; a subagent's payload (agent_id, the parent's session_id) writes no session row (COMPACT-ROW-1). It also appends a `session` row (trigger compact) with the session's last cost reading the
 // status line saved in <dataFolder>/session-cost.json (lib/eventRows.js), when there is one.
 //
 // U5 (lib/compactRestore.js): PreCompact also writes a 10-15 line snapshot of the session (git status --short, active
@@ -280,7 +280,9 @@ async function main() {
   const boundSession = clear && !rebound ? resume.session : sessionId;
   const from = clear ? { ...input, session: resume.session, transcript: resume.transcript } : input;
   // One compaction row for every main session (a clear is no compaction). Fail open: the log is for measurement only.
-  if (!clear) {
+  // COMPACT-ROW-1: a subagent (a track) shares its parent's session_id; its payload carries an agent id, and its
+  // compaction is logged by hook-track-context.mjs (scope track), so it writes neither the session row nor the cost row.
+  if (!clear && !input.agent?.id) {
     try {
       TL.appendRows(timeLog(), TL.sessionCompactRow({ sessionId, orchestrator: bound }));
     } catch {

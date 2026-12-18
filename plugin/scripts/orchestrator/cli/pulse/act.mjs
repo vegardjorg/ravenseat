@@ -781,6 +781,7 @@ export function autoReceiveStep(queue, { found = [], scratch = '<scratchpad>', n
             return { run: run?.id ?? null };
           },
           (s) => AU.writeState(FOLDER, s),
+          () => AU.readState(FOLDER), // BATCH-S26 r3 (gap M1): the second write keeps an entry another step wrote
         );
         entries = res.entries;
         note('receive', { task: act.taskId, head: act.headSha, kind: 'receive', run: run?.id ?? null, outcome: res.ok ? 'started' : `failed: ${res.error}` });
@@ -872,6 +873,7 @@ export function autoDeferStep(queue, { now = Date.now(), deps = null } = {}) {
             return AU.deferOutcome(r).patch;
           },
           (s) => AU.writeState(FOLDER, s),
+          () => AU.readState(FOLDER), // BATCH-S26 r3 (gap M1): the second write keeps an entry another step wrote
         );
         entries = res.entries;
         const said = AU.deferOutcome(r ?? { code: 1, out: res.error ?? '' }).said;
@@ -1053,6 +1055,7 @@ export function autoHoldStep(queue, { heldIds = new Set(), scratch = '<scratchpa
             return r.code === 0 ? { status: 'done' } : { status: 'failed', error: said.slice(0, 300) || `exit ${r.code}` };
           },
           (s) => AU.writeState(FOLDER, s),
+          () => AU.readState(FOLDER), // BATCH-S26 r3 (gap M1): the second write keeps an entry another step wrote
         );
         state = res.entries;
         const ok = res.ok;
@@ -1122,6 +1125,7 @@ export function autoReentryStep(queue, { heldIds = new Set(), scratch = '<scratc
         mode,
         memory,
         write: (s) => AU.writeState(folder, s),
+        read: () => AU.readState(folder), // BATCH-S26 r3 (gap M1): the second write reads the state again
         run: d.run,
         attemptOf: d.attemptOf,
         noAgent: d.noAgent,

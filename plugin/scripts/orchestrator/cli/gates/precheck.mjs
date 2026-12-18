@@ -8,6 +8,7 @@
 // Used by: gates.mjs.
 // =============================================================
 
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
@@ -18,7 +19,8 @@ const require = createRequire(import.meta.url);
 
 /**
  * The changed files against the base branch, relative to the gate folder: committed since the fork point (merge-base
- * of HEAD and the base), staged, unstaged and untracked (not ignored). Deleted files are left out (nothing to check).
+ * of HEAD and the base), staged, unstaged and untracked (not ignored). Deleted files are left out of `files` (nothing to
+ * check) and kept in `touched` (the guard test trigger).
  * --track-base/--track-tip (the merge step's arguments, lib/trackDiff.js) give a merged track's own diff instead.
  * `git(...a)`: git in the gate folder `cwd` (stdout or null); `option(name)`: a command line option's value.
  * Returns { base, files } or { error }.
@@ -32,8 +34,11 @@ export function changedFiles({ git, cwd, K, option }) {
   if (!fork) return { error: `no merge base between HEAD and ${ref}` };
   const tracked = git('diff', '--name-only', '--relative', '--diff-filter=d', fork);
   const untracked = git('ls-files', '--others', '--exclude-standard');
-  if (tracked == null || untracked == null) return { error: 'git diff failed in the gate folder' };
-  let files = [...new Set([...lines(tracked), ...lines(untracked)])];
+  // autonomi-RV12 (PRECHECK-GUARDS-2 sec L3): the deleted files too, renames split (--no-renames), so a branch that only
+  // deletes or renames away a guard file still runs the guard tests (`touched`); they are never checked themselves.
+  const deleted = git('diff', '--name-only', '--relative', '--no-renames', '--diff-filter=D', fork);
+  if (tracked == null || untracked == null || deleted == null) return { error: 'git diff failed in the gate folder' };
+  let files = [...new Set([...lines(tracked), ...lines(untracked), ...lines(deleted)])];
   const trackBase = option('--track-base');
   // LINT-NODE-1: the lines the branch added, per file (a new, untracked file: 'all'); null when git diff fails.
   const range = trackBase ? `${trackBase}...${option('--track-tip') || 'HEAD'}` : fork;
@@ -56,7 +61,12 @@ export function changedFiles({ git, cwd, K, option }) {
     if (own == null) return { error: `git diff ${trackBase}... failed` };
     files = lines(own.join('\n'));
   }
-  return { base: ref, files: files.filter((f) => fs.existsSync(path.join(cwd, f))).sort(), addedLines };
+  return {
+    base: ref,
+    files: files.filter((f) => fs.existsSync(path.join(cwd, f))).sort(),
+    touched: files.slice().sort(),
+    addedLines,
+  };
 }
 
 /** LINT-NODE-1: the name (and the command line shown) of the built-in node safety check; it runs in-process. */
@@ -113,18 +123,48 @@ export const GUARD_TEST_SCRIPT = 'test:guards';
 export function guardTestCheck({ files, gates, protectedPaths, scripts, checks = [] }) {
   if (!scripts || typeof scripts[GUARD_TEST_SCRIPT] !== 'string' || !scripts[GUARD_TEST_SCRIPT].trim()) return null;
   const command = `npm run ${GUARD_TEST_SCRIPT}`;
-  if (checks.some((c) => typeof c?.command === 'string' && c.command.includes(GUARD_TEST_SCRIPT))) return null;
+  // autonomi-RV12 (sec L2): only the exact `npm run test:guards` as a command of its own counts as the guard run, not a
+  // command that merely holds the text (echo test:guards, npm run test:guards:lite).
+  const runsIt = /(?:^|[;&|(]\s*)npm\s+run\s+test:guards(?=$|\s*[;&|)])/;
+  if (checks.some((c) => typeof c?.command === 'string' && runsIt.test(c.command.trim()))) return null;
   const GC = require('../../lib/gateClass.js');
   const hit = GC.protectedHit(files ?? [], GC.raiseList(gates, protectedPaths).raise);
   if (!hit) return null;
   return { name: `guard tests (${command}: ${hit.path} is a guard file)`, command, hit };
 }
 
-/** The `scripts` of package.json in `dir`, or null (no file, or it does not parse). */
-function packageScripts(dir) {
+/** `git show <spec>` in `dir`: stdout, or null when it fails. */
+function gitShow(spec, dir) {
+  const r = spawnSync('git', ['show', spec], { cwd: dir, encoding: 'utf8', windowsHide: true });
+  return r.status === 0 ? r.stdout : null;
+}
+
+/** The `scripts` of a package.json text, or null (no text, or it does not parse). Pure. */
+export function scriptsOf(text) {
+  if (text == null) return null;
   try {
-    const pkg = JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf8'));
+    const pkg = JSON.parse(String(text));
     return pkg && typeof pkg.scripts === 'object' ? pkg.scripts : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * autonomi-RV12 (PRECHECK-GUARDS-2 sec L1): the package.json scripts the guard test decision reads: the base branch's
+ * (`git show <base>:package.json`), so a branch that drops its own test:guards script still gets the check (and goes red
+ * on the missing script); the worktree's only when the base has none to read (no git, no such file at the base).
+ * What the check then runs is the worktree's `npm run test:guards`; package.json is a protected path at merge.
+ * BATCH-S26 r1 (sec M2): `<base>:./package.json` is the file in the gate folder `dir` (a subfolder is allowed), not the
+ * repo root's. `show(spec, dir)`: git show's stdout or null (tests pass their own).
+ */
+export function packageScripts(dir, base, show = gitShow) {
+  if (base) {
+    const fromBase = scriptsOf(show(`${base}:./package.json`, dir));
+    if (fromBase) return fromBase;
+  }
+  try {
+    return scriptsOf(fs.readFileSync(path.join(dir, 'package.json'), 'utf8'));
   } catch {
     return null;
   }
@@ -133,9 +173,10 @@ function packageScripts(dir) {
 /**
  * --precheck. Exit 0 green (or nothing to check), 1 red, 3 a check over its time budget, 2 setup error.
  * `changed()`: changedFiles of this run; `runShell`, `writeGateLog`, `logRun`: the run's own (gates.mjs);
- * `logCommand(command, r)`: a command's output into the --log file, quoted (in gates.mjs, where a guard test reads it).
+ * `logCommand(command, r)`: a command's output into the --log file, quoted (in gates.mjs, where a guard test reads it);
+ * `readScripts(cwd, base)`: the package.json scripts for the guard test decision (packageScripts; a test passes its own).
  */
-export async function precheckMode({ args, cwd, K, logFile, changed, runShell, writeGateLog, logRun, logCommand }) {
+export async function precheckMode({ args, cwd, K, logFile, changed, runShell, writeGateLog, logRun, logCommand, readScripts = null }) {
   // The gate log files of the precheck commands that were not green, for the row and the red line.
   const precheckRedLogs = [];
   let nodeSafety = null;
@@ -158,7 +199,13 @@ export async function precheckMode({ args, cwd, K, logFile, changed, runShell, w
     return 2;
   }
   // PRECHECK-GUARDS-2: a branch that changed a guard file also runs the guard tests, last (the cheap checks stop first).
-  const guard = guardTestCheck({ files: ch.files, gates: K.gates, protectedPaths: K.protectedPaths, scripts: packageScripts(cwd), checks });
+  const guard = guardTestCheck({
+    files: ch.touched ?? ch.files,
+    gates: K.gates,
+    protectedPaths: K.protectedPaths,
+    scripts: (readScripts ?? packageScripts)(cwd, ch.base),
+    checks,
+  });
   if (guard) checks.push(...P.checksFrom({ ...K.gates, precheck: [{ name: guard.name, command: guard.command }] }, exists));
   // LINT-NODE-1: the unsafe Node patterns on added lines, first (in-process, the cheapest check).
   nodeSafety = nodeSafetyCheck(ch, { cwd });
