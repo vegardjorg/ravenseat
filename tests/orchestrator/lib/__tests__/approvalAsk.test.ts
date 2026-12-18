@@ -2869,7 +2869,8 @@ describe('OWNER-LINE-LLM-1: plain-language owner lines pass with the orchestrato
     });
   });
 
-  it('r3 P0-5: a refused call gives back the owner line it spent; an ask or allow keeps it', () => {
+  // The allow side (it clears the list, so the spent line stays spent) is pinned in ownerRecordProtect.test.ts.
+  it('r3 P0-5: a refused call gives back the owner line it spent; an ask keeps it', () => {
     withDir((dir) => {
       const data = join(dir, 'data');
       expect(AA.spendOwnerLine(data, 'k-1')).toBe(true);

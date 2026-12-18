@@ -183,6 +183,40 @@ describe('statTabList keyboard: roving tabindex', () => {
     expect(inTabOrder(tabs)).toEqual(['machine']);
   });
 
+  // KS-S61 (review of TEST-PROD-BUGS-1, reviewer-tests L2): a redraw while a tab holds the focus. The rebuilt list puts
+  // tabindex 0 back on the SELECTED tab (not the focused one), and refocusTab puts the focus back on the tab it was on.
+  it('a redraw while statFocusTab holds the focus: tabindex 0 on the selected tab, the focus back on the focused one', () => {
+    const focusDoc = { activeElement: null as unknown, body: { body: true } };
+    const found: string[] = [];
+    // eslint-disable-next-line no-new-func
+    const make = new Function(
+      'el',
+      'document',
+      'window',
+      'statTabId',
+      'statSectionId',
+      'chooseStatTab',
+      `${tabsBlock}\nlet statFocusTab = null;\n${fnNamed('statTabList')}\n${fnNamed('refocusTab')}; return { statTabList, refocusTab };`,
+    )(stubEl, focusDoc, win, String, String, () => {}) as { statTabList: (now?: string) => Node; refocusTab: (root: unknown) => void };
+    const buttons = (list: Node) => (list.kids ?? []) as Node[];
+    const first = make.statTabList('cost');
+    // The user arrows to Machine: its onfocus records it; the redraw then drops the focus (on the body, no relatedTarget).
+    const machine = buttons(first).find((b) => b.attrs?.['data-tab'] === 'machine')!;
+    (machine.attrs?.onfocus as () => void)();
+    (machine.attrs?.onblur as (e: unknown) => void)({ relatedTarget: null });
+    const again = make.statTabList('cost');
+    expect(buttons(again).filter((b) => b.attrs?.tabindex === '0').map((b) => b.attrs?.['data-tab'])).toEqual(['cost']);
+    expect(buttons(again).find((b) => b.attrs?.['data-tab'] === 'machine')?.attrs?.tabindex).toBe('-1');
+    focusDoc.activeElement = focusDoc.body;
+    make.refocusTab({ querySelector: (sel: string) => (found.push(sel), { focus: () => found.push('focused') }) });
+    expect(found).toEqual(['.stat-tabs [data-tab="machine"]', 'focused']);
+    // A focus that moved elsewhere (relatedTarget set) is forgotten: no refocus after the next redraw.
+    (machine.attrs?.onblur as (e: unknown) => void)({ relatedTarget: { other: true } });
+    found.length = 0;
+    make.refocusTab({ querySelector: () => (found.push('asked'), null) });
+    expect(found).toEqual([]);
+  });
+
   it('another key, or a focus outside the tabs, changes nothing', () => {
     const list = statTabList('flow');
     const tabs = makeTabs('flow');
