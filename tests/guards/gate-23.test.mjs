@@ -112,7 +112,10 @@ test('the precheck runs the same scan: red on the FIXUSER-5 form of receiveCheck
   try {
     fs.mkdirSync(path.join(tmp, path.dirname(rel)), { recursive: true });
     fs.writeFileSync(path.join(tmp, rel), head.replace(fixed, "spawnSync('git', ['-C', cwd, ...args]"));
-    const red = checkPathLists([rel.replace(/\//g, '\\')], tmp);
+    // A backslash path is a path only on Windows (on Linux it is one file name with backslashes in it), so the
+    // backslash form is checked there and the git form elsewhere.
+    const asGiven = process.platform === 'win32' ? rel.replace(/\//g, '\\') : rel;
+    const red = checkPathLists([asGiven], tmp);
     assert.ok(red.some((p) => p.startsWith(`gate-23 (path lists): ${rel}:`) && p.includes("g('status', '--porcelain'")), red.join('\n'));
     assert.match(red[red.length - 1], /core\.quotepath=off/, 'the message names the fix');
     // Not plugin/scripts, outside the repo, or missing: skipped, never read.

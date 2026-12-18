@@ -71,8 +71,17 @@ const projectConfig = () => ({
 
 /** hook-push-guard.mjs's decision for one line (decideShell): no git repo here (branch unknown), no guard log rows. */
 function shellHook(command: string, who: Who, tool = 'Bash'): string | null {
+  return shellDecide(command, who, tool).decision ?? null;
+}
+
+/** The rule behind shellHook's decision (decideShell's `rule`), or null. */
+function shellRule(command: string, who: Who): string | null {
+  return shellDecide(command, who).rule ?? null;
+}
+
+function shellDecide(command: string, who: Who, tool = 'Bash'): { decision?: string | null; rule?: string | null } {
   const p = HK.read({ ...payload(who), tool_name: tool, tool_input: { command }, cwd: root });
-  const r = decideShell(p, {
+  return decideShell(p, {
     k: projectConfig(),
     guardedTypes: () => GUARDED_TYPES,
     git: () => null,
@@ -82,7 +91,6 @@ function shellHook(command: string, who: Who, tool = 'Bash'): string | null {
     readEnvironment: () => null,
     logSecretRead: () => undefined,
   });
-  return r.decision ?? null;
 }
 
 /** hook-write-guard.mjs's decision for one Write (decideWrite); the main session's ask is not part of these cases. */
@@ -206,26 +214,51 @@ describe('a program built from pieces in variables', () => {
     expect(shellHook(programHidden, 'agent')).toBe('deny');
     expect(shellHook(programHidden, 'main')).toBe('ask');
   });
-  it('with no push word left: by default (agents) a queue agent is denied and the main session runs it', () => {
+  // SHELLWRITES-ESC-CLASS-1 fix round 1 (184535a7f, owner design 18.12): a command word only known at run time may be a
+  // write to the owner record, so it fails closed as a class (owner-record-write): a queue agent is denied and the main
+  // session asked, whatever guards.unreadCommand says. Before that rule the default (agents) let the main session run it.
+  it('with no push word left: a queue agent is denied and the main session asked (owner-record class)', () => {
     expect(shellHook(allHidden, 'agent')).toBe('deny');
-    expect(shellHook(allHidden, 'main')).toBeNull();
-    // The documented friction of the default: an agent's program in a variable is refused, also a harmless one.
+    expect(shellHook(allHidden, 'main')).toBe('ask');
+    // The documented friction: a program in a variable is refused, also a harmless one.
     expect(shellHook('"$NODE" x.js', 'agent')).toBe('deny');
-    expect(shellHook('"$NODE" x.js', 'main')).toBeNull();
-    // A plain command is not touched by the setting.
+    expect(shellHook('"$NODE" x.js', 'main')).toBe('ask');
+    // A plain command is not touched.
     expect(shellHook(`${GIT} status`, 'agent')).toBeNull();
   });
-  it.each([['all', 'deny', 'ask'], [true, 'deny', 'ask'], ['agents', 'deny', null], ['off', null, null], [false, null, null], ['typo', 'deny', null]])(
-    'guards.unreadCommand %s: agent %s, main session %s (the old true/false read as all/off, anything else as agents)',
-    (mode, agent, main) => {
+  it.each(['all', true, 'agents', 'off', false, 'typo'])(
+    'guards.unreadCommand %s: a queue agent is denied and the main session asked; a plain line passes',
+    (mode) => {
       withUnreadCommand(mode, () => {
-        expect(shellHook(allHidden, 'agent')).toBe(agent);
-        expect(shellHook(allHidden, 'main')).toBe(main);
-        expect(shellHook('"$NODE" x.js', 'agent')).toBe(agent);
+        expect(shellHook(allHidden, 'agent')).toBe('deny');
+        expect(shellHook(allHidden, 'main')).toBe('ask');
+        expect(shellHook('"$NODE" x.js', 'agent')).toBe('deny');
         expect(shellHook('ls -la', 'main')).toBeNull();
+        expect(shellHook('ls -la', 'agent')).toBeNull();
       });
     },
   );
+  // The switch itself (lib/pushGuard.js assess, the unread-command rule), below the hook's owner-record class, which
+  // fires first for every such line in the hook: off passes, agents denies a queue agent, all also asks the main session.
+  it.each([
+    ['off', null, null],
+    ['agents', 'deny', null],
+    ['all', 'deny', 'ask'],
+  ])('lib/pushGuard.js assess, guards.unreadCommand %s: agent %s, main session %s (rule unread-command)', (mode, agent, main) => {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const PG = require('../../../plugin/scripts/orchestrator/lib/pushGuard.js');
+    const at = (agentType: string | undefined) => PG.assess('"$NODE" x.js', { agentType, unreadCommand: mode, baseBranch: 'main' });
+    for (const [r, want] of [[at('track'), agent], [at(undefined), main]] as const) {
+      expect(r?.decision ?? null).toBe(want);
+      if (want) expect(r.rule).toBe('unread-command');
+    }
+  });
+  it('with guards.unreadCommand off the owner-record class is what stops it', () => {
+    withUnreadCommand('off', () => {
+      expect(shellRule(allHidden, 'agent')).toBe('owner-record-write');
+      expect(shellRule(allHidden, 'main')).toBe('owner-record-write');
+    });
+  });
 });
 
 describe("a queue agent's shell write to a protected path the guard cannot read is denied", () => {
@@ -334,21 +367,24 @@ describe('fix round 1: safe lines pass with every guards.unreadCommand mode', ()
     'echo $HOME',
     `${GIT} add plugin/scripts/orchestrator/hook-${PUSH}-guard.mjs`,
   ];
-  // A program in a variable: free for an agent only with the setting off, and for the main session unless it is all.
-  // Otherwise it is the documented friction (see above): the agent writes the program by name.
+  // A program in a variable is the documented friction (see above): since SHELLWRITES-ESC-CLASS-1 fix round 1 (owner
+  // design 18.12) it fails closed as a class in every mode (owner-record-write), so a session writes the program by name.
   const hidden = [`$EDITOR ${PUSH}.md`, `$EDITOR plugin/scripts/orchestrator/hook-${PUSH}-guard.mjs`];
   for (const mode of [undefined, 'off', 'agents', 'all']) {
     const name = mode ?? 'default';
-    it.each([...both, ...(mode === 'off' ? hidden : [])])(`a queue agent runs %s (unreadCommand ${name})`, (line) => {
+    it.each(both)(`a queue agent runs %s (unreadCommand ${name})`, (line) => {
       withUnreadCommand(mode, () => expect(shellHook(line, 'agent'), line).toBeNull());
     });
-    it.each([...both, ...(mode === 'all' ? [] : hidden)])(`the main session runs %s (unreadCommand ${name})`, (line) => {
+    it.each(both)(`the main session runs %s (unreadCommand ${name})`, (line) => {
       withUnreadCommand(mode, () => expect(shellHook(line, 'main'), line).toBeNull());
     });
+    it.each(hidden)(`a program in a variable, %s: agent denied, main session asked (unreadCommand ${name})`, (line) => {
+      withUnreadCommand(mode, () => {
+        expect(shellHook(line, 'agent'), line).toBe('deny');
+        expect(shellHook(line, 'main'), line).toBe('ask');
+      });
+    });
   }
-  it.each(hidden)('a queue agent is denied %s by default', (line) => {
-    withUnreadCommand(undefined, () => expect(shellHook(line, 'agent'), line).toBe('deny'));
-  });
   it('the narrowed push word still catches a hidden program next to push', () => {
     const line = `x=${GIT.slice(0, 2)}; y=${GIT.slice(2)}; $x$y "${PUSH}" origin`;
     expect(shellHook(line, 'agent')).toBe('deny');
