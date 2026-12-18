@@ -1279,3 +1279,17 @@ describe('reviewer FINDINGS from a file feed the merge gate (CLW-3)', () => {
     expect(p.find().status).toBe('done');
   });
 });
+
+// REVIEW-GATE-HOLES-1 (audit 18.12 #5): a hand `set <id> done` (the end of a report delivery, class U) runs the merge's
+// review gate and registers the findings first, so a bound HIGH stops it as it stops merge. Pure rules:
+// lib/__tests__/reviewGateHoles.test.ts.
+describe('set done runs the review gate', () => {
+  it('a bound HIGH stops set done, with the finding registered as an open item', () => {
+    const p = reviewed({}, 'FINDINGS H=1 M=0 L=0\nFINDING H1 H fix-round access-control @ lib/A.ts:1 | no check');
+    const s = p.run(['set', 'A', 'done']);
+    expect(s.code).not.toBe(0);
+    expect(s.all).toContain('A is not set done: HIGH finding');
+    expect(p.find().status).toBe('review');
+    expect((p.find().review_items ?? []).map((x) => [x.key, x.status])).toEqual([['reviewer#1:H1', 'open']]);
+  });
+});
