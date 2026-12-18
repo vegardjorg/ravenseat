@@ -702,8 +702,12 @@ function closeRound(id) {
   const plan = [];
   const refused = [];
   for (const x of open) {
-    if (!RI.allowedKinds(x).includes('fixed')) {
-      refused.push({ x, why: `${x.key} could not be parsed (${x.invalid}); close it with --reject` });
+    // FR-149: an unparsed item takes fixed, but only alone: nobody can tell from it what the round's commit fixes.
+    if (x.invalid || !RI.allowedKinds(x).includes('fixed')) {
+      refused.push({
+        x,
+        why: `${x.key} could not be parsed (${x.invalid}); close it alone: ${CLI} review-item ${id} ${x.key} --commit <sha> --fixed-elsewhere "<why>", or --reject`,
+      });
       continue;
     }
     const c = checkCommit(o0, x, sha);
