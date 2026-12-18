@@ -63,6 +63,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - With gitSurface "warn", a git hook or git config written during a gate or track run now stops push-check, receive and merge until you remove or accept it, and a hand-set command in queue.config.json is logged as a hash, never its text. The read guard now stops a read when it fails, even with guards.onHookFailure "allow"; the push and write guards still follow the setting.
 - When another program holds the queue file open on Windows, the error and doctor now name that program, a stopped write waits longer before giving up, and agents are steered from raw reads of the data folder to ravenseat info.
 - A merge stops when queue.json or the custom helper list cannot be read, and the merge preview checks custom helper agent files too.
+- `add` refuses an orchestrator-written task with no checkable acceptance, an unowned test file, a new file outside new_files or a guard without a "never" criterion, each with a one-line fix, and names unowned callers of a changed export as an `--add-files` hint.
 
 ## 0.32.0 (2026-12-17)
 
