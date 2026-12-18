@@ -398,11 +398,14 @@ function spendKeys(call, lineKey, key) {
  * (spend.js ownerAnswerOptions) a call's keys are spent all or none under one lock, so a call refused on one key burns
  * none of the others; without it (or for one key) key by key (spendOnce), stopping at the first that gives no pass.
  */
-function spendAll(ownerSpend, keys, spent) {
-  if (keys.length > 1 && typeof ownerSpend?.all === 'function' && !keys.some((k) => spent.has(k))) {
+function spendAll(ownerSpend, keys, spent, receipt = null) {
+  // DECIDE-ZERO-REFUND-2: a call with a receipt (decide) spends through ownerSpend.all even for one key, so the spend
+  // writes the call's one-use receipt (spend.js refundReceipt).
+  const many = keys.length > 1 || (typeof receipt === 'string' && receipt && keys.length === 1);
+  if (many && typeof ownerSpend?.all === 'function' && !keys.some((k) => spent.has(k))) {
     let r;
     try {
-      r = ownerSpend.all(keys);
+      r = typeof receipt === 'string' && receipt ? ownerSpend.all(keys, { receipt }) : ownerSpend.all(keys);
     } catch {
       r = 'the spend record could not be read'; // error-ignored: no pass, and the reason says so
     }

@@ -816,7 +816,10 @@ function findingOf(
         if (autoSaid && line) autoSaidRecord(ownerRecord, call, line);
         if (note) ownerLineNote(note);
       };
-      if (named && !keys.some((k) => used.has(k)) && spendAll(ownerSpend, keys, spent)) {
+      // DECIDE-ZERO-REFUND-2: a decide's spend leaves a one-use receipt (its callKey), so a decide that applies nothing
+      // gives the line back (cli/decide.mjs).
+      const receipt = String(call.name ?? '').toLowerCase() === 'decide' ? callKey(call) : null;
+      if (named && !keys.some((k) => used.has(k)) && spendAll(ownerSpend, keys, spent, receipt)) {
         for (const k of keys) used.add(k);
         pass(null);
         continue;

@@ -937,7 +937,8 @@ describe('FIX-APPROVAL-IDS-1: every decide form names its ids to the guard; olde
   };
   const markers = (data: string) => {
     try {
-      return fs.readdirSync(join(data, 'owner-said-spent')).filter((n) => n !== 'ledger').sort();
+      // DECIDE-ZERO-REFUND-2: the spent markers only (the log and the receipts/ folder are no markers).
+      return fs.readdirSync(join(data, 'owner-said-spent')).filter((n) => n !== 'ledger' && n !== 'receipts').sort();
     } catch {
       return [];
     }

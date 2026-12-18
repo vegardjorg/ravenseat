@@ -423,18 +423,38 @@ export function pickIds(idsText, exceptText, { current, printed, printedFrom = '
  * (pickIds: "1-5,7", "all", "all except 4"); `--ids "explain 2"` prints item 2 in full and applies nothing.
  * Friction: none; it only runs on the owner's own bulk answer and writes nothing the single commands would not.
  */
+/**
+ * DECIDE-ZERO-REFUND-2: settles the one-use spend receipt the push guard wrote for this very call (spend.js, keyed by
+ * the call's callKey): `applied` false gives the owner line back (nothing was applied), true only deletes the receipt.
+ * Never throws; without a receipt (no spend, or already settled) it does nothing.
+ */
+function settleOwnerSpend(applied) {
+  try {
+    const args = a[0] === 'decide' ? a.slice(1) : a;
+    const text = require('./lib/approval/ownerCall.js').callKey({ name: 'decide', args });
+    const SP = require('./lib/approval/spend.js');
+    const n = applied ? SP.dropReceipt(FOLDER, text) : SP.refundReceipt(FOLDER, text);
+    if (!applied && n > 0) console.error('Nothing was applied, so your owner line is not used up: it can answer once more.');
+  } catch {
+    // error-ignored: the line stays spent, as before this change
+  }
+}
+
 function applyRecommended(j, queue) {
   if (!String(val('--ids') ?? '').trim()) {
     console.error(`Usage: ${CLI} decide --apply-recommended --ids <id,...|1-5,7|all|"all except 4"|"explain 2"> [--except <id,...>] [--partial]`);
+    settleOwnerSpend(false);
     process.exit(2);
   }
   const last = readLastList();
   const pick = pickIds(val('--ids'), val('--except'), { current: j.items.map((x) => x.id), printed: last?.ids ?? null, printedFrom: last?.from });
   if (pick.error) {
     console.error(pick.error);
+    settleOwnerSpend(false);
     process.exit(1);
   }
   if (pick.explain) {
+    settleOwnerSpend(false);
     // Explain: the item in full, the same lines decide prints for it; nothing is applied.
     for (const id of pick.ids) {
       const x = j.items.find((it) => it.id === id);
@@ -446,6 +466,7 @@ function applyRecommended(j, queue) {
   for (const r of refused) console.error(`Refused ${r.id}: ${r.why}`);
   if (refused.length && !a.includes('--partial')) {
     console.error(`Nothing applied (${refused.length} refused). Answer those on their own, or add --partial to apply the rest.`);
+    settleOwnerSpend(false);
     process.exit(1);
   }
   let failed = 0;
@@ -465,6 +486,8 @@ function applyRecommended(j, queue) {
   }
   // OQ-PARTIAL-ECHO: the answer ends with what was applied and what still waits, each open item with its recommendation.
   console.log(['', ...DL.answerEchoLines(j.items, done)].join('\n'));
+  // A child stopped at its time cap may have applied its answer: the line stays spent then (fail closed).
+  settleOwnerSpend(done.length > 0 || apply.some((p) => p.timedOut));
   if (refused.length || failed) process.exit(1);
 }
 
@@ -484,6 +507,7 @@ function runChild(p, { env = null } = {}) {
     console.log(`Applied ${p.id}: ${DEC.cliText(p.args, CLI)}`);
     return true;
   } catch (e) {
+    if (e.code === 'ETIMEDOUT') p.timedOut = true;
     const why = e.code === 'ETIMEDOUT' ? `stopped after ${CHILD_TIMEOUT_MS / 1000} s (its time cap); run it again on its own` : String(e.stderr || e.message).trim().split('\n')[0];
     console.error(`Failed ${p.id}: ${DEC.cliText(p.args, CLI)}: ${why}`);
     return false;
