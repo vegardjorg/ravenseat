@@ -1,0 +1,1 @@
+Changed: an owner call the guard cannot confirm on the owner's chat line now says first what is missing (the id, a --reading, a fresh line, or to run it alone), and review-item may share a line with an owner answer
