@@ -29,6 +29,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - Statistics opens on one 7d, 14d or 28d window for the whole page, a Needs attention strip that shows only when something needs you, and five top tiles whose figures no longer repeat lower down.
 - An owner call the guard cannot confirm on the owner's chat line now says first what is missing (the id, a --reading, a fresh line, or to run it alone), and review-item may share a line with an owner answer
 - Statistics shows four sub-tabs below the tiles (Cost and tokens, Flow and speed, Quality and autonomy, Machine and health) with closed folds for the detail, plain words and no figure twice.
+- Agents that read a lockfile, log,.jsonl or queue file whole, or any file over the read stop limit, now get the first 400 lines (the last 400 for logs) with a note and outline instead of a denial, saving a round trip.
 
 ### Fixed
 - The guards no longer refuse harmless commands that only mention a guarded name: a grep pattern, a commit message or a test name filter, an escaped `\$(`, a redirect into the scratchpad, `rm "$TMP/x"`, `tar -tzf` and `sc query`; a real write to the guarded file is still refused.

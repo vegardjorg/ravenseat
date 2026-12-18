@@ -162,16 +162,35 @@ describe('through the hook (hook-read-guard.mjs)', () => {
   const ORCH = path.resolve(__dirname, '..', '..', '..', '..', 'plugin', 'scripts', 'orchestrator');
   /** Runs the read guard with a temporary queue and config, and returns the denial text ('' when nothing is written). */
   function deny(target: string, readGuard: Record<string, unknown> | undefined) {
+    // CTX-READ-LIMIT-1: a file over blockLines is trimmed by default now (tests below); trim off keeps the denial.
+    const out = answer({ file_path: target }, { trim: false, ...(readGuard ?? {}) });
+    return out ? out.permissionDecisionReason : '';
+  }
+  /** Runs the read guard and returns its hookSpecificOutput, or null when it writes nothing. */
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  function answer(
+    toolInput: Record<string, unknown>,
+    readGuard: Record<string, unknown> | undefined,
+    extra: Record<string, unknown> = {},
+    payload: Record<string, unknown> = {},
+    cfgDir: string = path.join(folder, 'cfg'),
+  ): any {
     seedQueue(folder);
-    fs.writeFileSync(path.join(folder, 'queue.config.json'), JSON.stringify({ baseBranch: 'trunk', ...(readGuard ? { readGuard } : {}) }));
+    fs.writeFileSync(path.join(folder, 'queue.config.json'), JSON.stringify({ baseBranch: 'trunk', ...(readGuard ? { readGuard } : {}), ...extra }));
     // eslint-disable-next-line @typescript-eslint/no-require-imports
     const { spawnSync } = require('node:child_process');
+    // Only the OS keys from the parent environment (no QUEUE_ or CLAUDE_ value leaks in).
+    const base: NodeJS.ProcessEnv = {};
+    for (const [k, v] of Object.entries(process.env))
+      if (/^(PATH|PATHEXT|SYSTEMROOT|SYSTEMDRIVE|WINDIR|COMSPEC|TEMP|TMP|TMPDIR|HOME|USERPROFILE|VITEST)$/i.test(k) && v != null) base[k] = v;
     const r = spawnSync(process.execPath, [path.join(ORCH, 'hook-read-guard.mjs')], {
-      input: JSON.stringify({ agent_type: 'track', agent_id: 'o1', tool_name: 'Read', tool_input: { file_path: target } }),
+      input: JSON.stringify({ agent_type: 'track', agent_id: 'o1', tool_name: 'Read', tool_input: toolInput, ...payload }),
       encoding: 'utf8',
       cwd: folder,
       env: {
-        ...process.env,
+        ...base,
+        // Claude Code's folder in the temp folder: the user's own settings never decide a test.
+        RAVENSEAT_CLAUDE_DIR: cfgDir,
         QUEUE_ROOT: folder,
         QUEUE_FOLDER: folder,
         QUEUE_GIT: folder,
@@ -181,11 +200,14 @@ describe('through the hook (hook-read-guard.mjs)', () => {
       },
     });
     expect(r.status).toBe(0);
-    return r.stdout ? JSON.parse(r.stdout).hookSpecificOutput.permissionDecisionReason : '';
+    return r.stdout ? JSON.parse(r.stdout).hookSpecificOutput : null;
   }
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const answerWithCfg = (toolInput: Record<string, unknown>, cfgDir: string, session: string): any =>
+    answer(toolInput, undefined, {}, { session_id: session }, cfgDir);
   const OLD = 'readGuard: the file has 2501 lines (over 2000). Read in excerpts: Grep -n for what you need, then Read with offset and limit around the match.';
 
-  it('on by default: the denial of a long Markdown file carries its outline', () => {
+  it('on by default (trim off): the denial of a long Markdown file carries its outline', () => {
     const p = file('long.md', `# Title\n${'text\n'.repeat(2498)}## End\n`);
     const reason = deny(p, undefined);
     expect(reason.startsWith(`${OLD}\nOutline (Markdown headings`)).toBe(true);
@@ -200,6 +222,102 @@ describe('through the hook (hook-read-guard.mjs)', () => {
 
   it('a long file of an unknown type keeps the old denial', () => {
     expect(deny(file('long.txt', `# Title\n${'text\n'.repeat(2499)}`), undefined)).toBe(OLD);
+  });
+
+  // CTX-READ-LIMIT-1 smoke tests (the plan itself: readGuardTrim.test.ts).
+  it('trim on (default): a whole Read over blockLines is allowed with limit, the note and the outline', () => {
+    const p = file('long.md', `# Title\n${'text\n'.repeat(2498)}## End\n`);
+    const out = answer({ file_path: p }, undefined);
+    expect(out.permissionDecision).toBe('allow');
+    expect(out.updatedInput).toEqual({ file_path: p, limit: 400 });
+    expect(out.additionalContext).toMatch(/trimmed to lines 1-400 of 2501/);
+    expect(out.additionalContext).toMatch(/Outline \(Markdown headings[\s\S]*1: # Title[\s\S]*2500: ## End/);
+  });
+
+  it('trim on: a largeFiles file under blockLines keeps the deny with outline; offset/limit and a missing file get no answer', () => {
+    const mid = file('mid.md', `# Mid\n${'text\n'.repeat(600)}`);
+    const out = answer({ file_path: mid }, { largeFiles: ['*.md'] });
+    expect(out.permissionDecision).toBe('deny');
+    expect(out.permissionDecisionReason).toContain('1: # Mid');
+    const p = file('long.md', `# Title\n${'text\n'.repeat(2498)}`);
+    expect(answer({ file_path: p, offset: 1, limit: 50 }, undefined)).toBeNull();
+    expect(answer({ file_path: path.join(folder, 'gone.jsonl') }, undefined)).toBeNull();
+  });
+
+  it('trim on: a whole Read of a 1000-line .jsonl in the root keeps the tail; trim off gives no answer', () => {
+    const p = file('rows.jsonl', '{"a":1}\n'.repeat(999));
+    const out = answer({ file_path: p }, undefined);
+    expect(out.permissionDecision).toBe('allow');
+    expect(out.updatedInput).toEqual({ file_path: p, offset: 601, limit: 400 });
+    expect(out.additionalContext).toMatch(/lines 601-1000 of 1000/);
+    expect(out.additionalContext).toContain('Lines 1-600 are NOT shown');
+    // Today's answer: no decision, at most the soft read hint.
+    expect(answer({ file_path: p }, { trim: false })?.permissionDecision).toBeUndefined();
+  });
+
+  it('a Read deny or ask rule in the settings, or an unreadable settings file, gives no allow (security r2 M1)', () => {
+    fs.mkdirSync(path.join(folder, 'ops'), { recursive: true });
+    const p = file(path.join('ops', 'rows.jsonl'), '{"a":1}\n'.repeat(999));
+    const settings = path.join(folder, '.claude', 'settings.local.json');
+    fs.mkdirSync(path.dirname(settings), { recursive: true });
+    fs.writeFileSync(settings, JSON.stringify({ permissions: { deny: ['Read(./ops/**)'] } }));
+    expect(answer({ file_path: p }, undefined)?.permissionDecision).toBeUndefined();
+    fs.writeFileSync(settings, JSON.stringify({ permissions: { ask: ['Read(*.jsonl)'] } }));
+    expect(answer({ file_path: p }, undefined)?.permissionDecision).toBeUndefined();
+    fs.writeFileSync(settings, '{ not json');
+    expect(answer({ file_path: p }, undefined)?.permissionDecision).toBeUndefined();
+    // A rule for another path leaves the trim on.
+    fs.writeFileSync(settings, JSON.stringify({ permissions: { deny: ['Read(./secrets/**)', 'Bash(rm *)'] } }));
+    expect(answer({ file_path: p }, undefined)?.permissionDecision).toBe('allow');
+    // The user's settings (the config dir) count too.
+    fs.rmSync(settings);
+    fs.mkdirSync(path.join(folder, 'cfg'), { recursive: true });
+    fs.writeFileSync(path.join(folder, 'cfg', 'settings.json'), JSON.stringify({ permissions: { deny: ['Read'] } }));
+    expect(answer({ file_path: p }, undefined)?.permissionDecision).toBeUndefined();
+  });
+
+  it("the agent's own session tool-results outside the root is trimmed; another session's is not", () => {
+    const away = fs.mkdtempSync(path.join(os.tmpdir(), 'read-outline-cfg-'));
+    try {
+      const own = path.join(away, 'projects', 'p', 'sess-1', 'tool-results', 't.txt');
+      const theirs = path.join(away, 'projects', 'p', 'sess-2', 'tool-results', 't.txt');
+      for (const f of [own, theirs]) {
+        fs.mkdirSync(path.dirname(f), { recursive: true });
+        fs.writeFileSync(f, 'line\n'.repeat(500));
+      }
+      // The config dir (RAVENSEAT_CLAUDE_DIR) is a temp folder outside the root; session_id names the own session.
+      const out = answerWithCfg({ file_path: own }, away, 'sess-1');
+      expect(out.permissionDecision).toBe('allow');
+      expect(out.updatedInput).toEqual({ file_path: own, limit: 400 });
+      expect(answerWithCfg({ file_path: theirs }, away, 'sess-1')?.permissionDecision).toBeUndefined();
+    } finally {
+      fs.rmSync(away, { recursive: true, force: true });
+    }
+  });
+
+  it('trim never allows outside the root (security H1), and privatePaths read:false still wins', () => {
+    const away = fs.mkdtempSync(path.join(os.tmpdir(), 'read-outline-away-'));
+    try {
+      const outside = path.join(away, 'other.jsonl');
+      fs.writeFileSync(outside, '{"a":1}\n'.repeat(999));
+      // Today's answer: no decision (Claude Code's own checks run), at most the soft read hint.
+      expect(answer({ file_path: outside }, undefined)?.permissionDecision).toBeUndefined();
+      let linked = false;
+      try {
+        fs.symlinkSync(away, path.join(folder, 'link'), 'junction');
+        linked = true;
+      } catch {
+        // the OS will not create one here: that case is skipped
+      }
+      if (linked) expect(answer({ file_path: path.join(folder, 'link', 'other.jsonl') }, undefined)?.permissionDecision).toBeUndefined();
+    } finally {
+      fs.rmSync(away, { recursive: true, force: true });
+    }
+    fs.mkdirSync(path.join(folder, 'ops'), { recursive: true });
+    const secret = file(path.join('ops', 'rows.jsonl'), '{"a":1}\n'.repeat(999));
+    const out = answer({ file_path: secret }, undefined, { privatePaths: [{ path: 'ops/', read: false }] });
+    expect(out.permissionDecision).toBe('deny');
+    expect(out.permissionDecisionReason).toMatch(/private/);
   });
 });
 
