@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { readStatus, runAutoPush, surfaceStop } from '../../../../plugin/scripts/orchestrator/cli/autoPush.mjs';
+import { pulseAutoPush, readStatus, runAutoPush, surfaceStop } from '../../../../plugin/scripts/orchestrator/cli/autoPush.mjs';
 
 const AP = require('../../../../plugin/scripts/orchestrator/lib/autoPush.js');
 const F = require('../../../../plugin/scripts/orchestrator/lib/store/families.js');
@@ -266,6 +266,37 @@ describe('AUTOPUSH-SAFE-1: the worker checks the git surface and the commits bef
     const b = run({ git: busy.git });
     expect(busy.ran('push')).toBe(false);
     expect(b.last).toMatchObject({ status: 'failed', reason: 'base-moved' });
+  });
+
+  it('review 18.12 M1: push-async.json is written only under the store lock (a held .storeLock leaves it unwritten)', () => {
+    const QL = require('../../../../plugin/scripts/orchestrator/lib/queueLock.js');
+    const folder = folderOf();
+    const lockDir = path.join(folder, '.storeLock');
+    const held = QL.acquire(lockDir, { waitMs: 0, meta: { command: 'test' } });
+    expect(held.ok).toBe(true);
+    const was = process.env.QUEUE_LOCK_WAIT_MS;
+    process.env.QUEUE_LOCK_WAIT_MS = '0';
+    try {
+      const g = fakeGit();
+      runAutoPush({ root: '/repo', folder, cfg: CFG, scan: () => ({ hits: [] }), ciWatch: () => false, io: { git: g.git, stops: open, external: () => 0, surface: () => null } });
+      // A write without the lock would have left a state; under the lock it waits (0 ms here) and writes nothing.
+      expect(fs.existsSync(path.join(folder, AP.STATUS_FILE))).toBe(false);
+    } finally {
+      if (was === undefined) delete process.env.QUEUE_LOCK_WAIT_MS;
+      else process.env.QUEUE_LOCK_WAIT_MS = was;
+      QL.release(lockDir, held.me);
+    }
+    // The lock free again: the same run writes its state.
+    runAutoPush({ root: '/repo', folder, cfg: CFG, scan: () => ({ hits: [] }), ciWatch: () => false, io: { git: fakeGit().git, stops: open, external: () => 0, surface: () => null } });
+    expect(readStatus(folder)).toMatchObject({ status: 'ok', sha: HEAD });
+  });
+
+  it('the pulse never retries a held or surface block on its own, even when localStops reads clear (lifted)', () => {
+    for (const reason of ['external-commits', 'external-unknown', 'git-surface']) {
+      const d = pulseAutoPush({ mode: 'per-merge', state: { status: 'blocked', reason, sha: 'a', error: 'x' }, lifted: true });
+      expect(d.retry, reason).toBe(false);
+      expect(d.line, reason).toBeTruthy();
+    }
   });
 });
 

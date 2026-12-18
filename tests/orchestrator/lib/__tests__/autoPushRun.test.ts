@@ -17,7 +17,7 @@ import path from 'node:path';
 import { GATE, ORCH, project, registerTempCleanup, temporary } from '../../__tests__/helpers/gateEvidenceFlowProject';
 import { cleanEnv, runNode } from '../../__tests__/helpers/runNode';
 import { seedQueue } from '../../__tests__/helpers/seedQueue';
-import { localStops, pulseAutoPush, readStatus, runAutoPush, statusLineOf, triggerAutoPush, WAITS } from '../../../../plugin/scripts/orchestrator/cli/autoPush.mjs';
+import { externalAhead, localStops, pulseAutoPush, readStatus, runAutoPush, statusLineOf, triggerAutoPush, WAITS } from '../../../../plugin/scripts/orchestrator/cli/autoPush.mjs';
 
 /* eslint-disable @typescript-eslint/no-require-imports, @typescript-eslint/no-explicit-any */
 const QL = require('../../../../plugin/scripts/orchestrator/lib/queueLock.js') as any;
@@ -137,6 +137,36 @@ describe('PPM-2: the background push worker (runAutoPush)', () => {
     const tip = p.commit();
     expect(runAutoPush({ root: p.repo, folder: p.folder, cfg: p.cfg, scan: clean, ciWatch: () => false }).last).toMatchObject({ status: 'ok', sha: tip });
     expect(p.remoteHead()).toBe(tip);
+  }, 60_000);
+
+  it('externalAhead: an orchestrator commit ("Queue: orchestrator", as wiring --apply makes) is the queue\'s own and goes out', () => {
+    const p = setup();
+    p.commit();
+    fs.writeFileSync(path.join(p.repo, 'wire.txt'), 'w\n');
+    git(p.repo, ['add', '--', 'wire.txt']);
+    git(p.repo, ['commit', '-q', '-m', 'chore(T-1): apply wiring W1', '-m', 'Queue: orchestrator']);
+    const tip = p.head();
+    expect(externalAhead({ root: p.repo, from: p.remoteHead(), to: tip })).toBe(0);
+    const r = runAutoPush({ root: p.repo, folder: p.folder, cfg: p.cfg, scan: clean, ciWatch: () => false });
+    expect(r.last).toMatchObject({ status: 'ok', sha: tip });
+    expect(p.remoteHead()).toBe(tip);
+  }, 60_000);
+
+  it('externalAhead: an owner merge of a feature branch with an untrailered commit holds the push with the not-from-the-queue line', () => {
+    const p = setup();
+    const before = p.remoteHead();
+    p.commit();
+    git(p.repo, ['switch', '-q', '-c', 'feature']);
+    fs.writeFileSync(path.join(p.repo, 'feat.txt'), 'f\n');
+    git(p.repo, ['add', '--', 'feat.txt']);
+    git(p.repo, ['commit', '-q', '-m', 'feat: by hand']);
+    git(p.repo, ['switch', '-q', 'develop']);
+    git(p.repo, ['merge', '-q', '--no-ff', '--no-edit', 'feature']);
+    expect(externalAhead({ root: p.repo, from: before, to: p.head() })).toBe(1);
+    const r = runAutoPush({ root: p.repo, folder: p.folder, cfg: p.cfg, scan: clean, ciWatch: () => false });
+    expect(r.last).toMatchObject({ status: 'blocked', reason: 'external-commits' });
+    expect(r.last.error).toMatch(/not from the queue: push by hand$/);
+    expect(p.remoteHead()).toBe(before);
   }, 60_000);
 
   it('review 18.12 M3: a queue.json saved with a BOM is read, not taken for an unreadable queue (merge-hold)', () => {
