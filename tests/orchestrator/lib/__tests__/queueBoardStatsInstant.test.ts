@@ -214,6 +214,19 @@ describe('statisticsPart: the last result at once, a fresh one in the background
     await st.statisticsSettled();
   });
 
+  // Fix round 2 (reviewer-tests#2:M1): the cold ask on inputs that already failed fails at once, it never rebuilds.
+  it('a cold ask on inputs that already failed: rejected without a rebuild (a fixed file written right after is not read)', async () => {
+    const { st, file } = build();
+    writeFileSync(file, '{ not json');
+    await expect(st.statisticsPart(14, 'cost')).rejects.toThrow();
+    await st.statisticsSettled();
+    const again = st.statisticsPart(14, 'cost');
+    // Before any await: a rebuild would read this valid file in its next step and resolve.
+    writeFileSync(file, JSON.stringify({ tasks: [] }));
+    await expect(again).rejects.toThrow();
+    await st.statisticsSettled();
+  });
+
   it('a good build, then a corrupt queue.json: the last part is served stale with the reason, not updating forever', async () => {
     const { st, file } = build();
     const good = await st.statisticsPart(14, 'flow');

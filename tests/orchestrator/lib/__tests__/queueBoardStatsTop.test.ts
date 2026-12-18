@@ -327,6 +327,18 @@ describe('the state line: updating after a pick, and a failed fetch over old fig
     expect(text(line)).toBe('Could not refresh: Unexpected token; showing data from the last answer.');
     t.stat = { data: { x: 1 }, version: 'v1', error: null };
   });
+
+  // Fix round 2 (reviewer-tests#2:L1): a valid time, a fetch error wins, and no mark at all.
+  it('statUpdating: a valid since is shown as a local time; a fetch error leaves it to statState; nothing marked gives null', () => {
+    const since = '2026-12-18T10:00:00.000Z';
+    t.stat = { data: data(), version: 'v1', error: null, parts: { cost: { updating: false, stale: { error: 'bad JSON', since } } } };
+    expect(text(S.statUpdating())).toBe(`Could not refresh: bad JSON; showing data from ${new Date(since).toLocaleString()}.`);
+    t.stat.error = 'HTTP 500';
+    expect(S.statUpdating()).toBeNull();
+    t.stat = { data: data(), version: 'v1', error: null, parts: { cost: { updating: false, stale: null } } };
+    expect(S.statUpdating()).toBeNull();
+    t.stat = { data: { x: 1 }, version: 'v1', error: null };
+  });
 });
 
 describe('the quota tile without a reading, and the Focus line', () => {
@@ -454,6 +466,13 @@ describe('H7: a window pick during a running fetch', () => {
     expect(f.st.stat.parts.summary).toMatchObject({ updating: false, stale: { error: 'bad JSON' } });
     expect(f.draws()).toBe(drawn + 2);
     await f.answerAll(14, true);
+    // The refresh works again: an "unchanged" answer without the mark clears it and redraws once.
+    f.get();
+    await f.answer('summary', { unchanged: true, updating: false });
+    expect(f.st.stat.parts.summary.stale).toBeNull();
+    expect(f.draws()).toBe(drawn + 3);
+    await f.answerAll(14, true);
+    expect(f.draws()).toBe(drawn + 3);
   });
 
   it('a pick while a fetch runs is kept, the old window\'s answer is dropped, and the page ends on the chosen window', async () => {
