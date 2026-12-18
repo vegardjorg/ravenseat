@@ -3,16 +3,17 @@
 //   cli/gates/evidence.mjs fullDeltaHint (the FULL-HINT line had no test; its catch returns null, so a broken require
 //                          path would lose the hint silently) and recordEvidence's windowClosed when the coverage line
 //                          throws after recordRun (review security L1).
-// No process, no git: lib/gateEvidence.js is stubbed through its module object (the modules read it with require).
+// No process, no git: lib/gateEvidence.js functions are replaced on its module object (the modules read it with
+// require) and put back after each test.
 import os from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { cpuProgress, lastTestFileIn, lines, logQuoted, STALL_CPU_SHARE } from '../../../../plugin/scripts/orchestrator/cli/gates/output.mjs';
 import { fullDeltaHint, recordEvidence } from '../../../../plugin/scripts/orchestrator/cli/gates/evidence.mjs';
 
 const require = createRequire(import.meta.url);
-const GE = require('../../../../plugin/scripts/orchestrator/lib/gateEvidence.js');
+const GE = require('../../../../plugin/scripts/orchestrator/lib/gateEvidence.js') as Record<string, unknown>;
 
 describe('cli/gates/output.mjs pure helpers', () => {
   it('lines: git output to trimmed forward-slash paths, [] for null', () => {
@@ -53,62 +54,80 @@ describe('cli/gates/evidence.mjs', () => {
   const SHA = 'a'.repeat(40);
   const BASE = 'b'.repeat(40);
   let folder: string | undefined;
+  const saved: Array<[string, unknown]> = [];
+  /** Replaces GE[name] for this test; afterEach puts the original back. */
+  const stub = (name: string, fn: (...a: any[]) => unknown) => {
+    saved.push([name, GE[name]]);
+    GE[name] = fn;
+  };
   beforeEach(() => {
     folder = process.env.QUEUE_FOLDER;
     process.env.QUEUE_FOLDER = path.join(os.tmpdir(), 'ravenseat-ks-s48-no-store');
   });
   afterEach(() => {
-    vi.restoreAllMocks();
+    for (const [name, fn] of saved.splice(0).reverse()) GE[name] = fn;
     if (folder === undefined) delete process.env.QUEUE_FOLDER;
     else process.env.QUEUE_FOLDER = folder;
   });
 
   it('fullDeltaHint: the green line names --delta, the base and how far back; git gets the plan arguments spread', () => {
-    vi.spyOn(GE, 'readStore').mockReturnValue({ version: 1, entries: [] });
-    const plan = vi.spyOn(GE, 'deltaPlan').mockImplementation((_e: unknown, o: { git: (a: string[]) => unknown }) => {
+    const planArgs: any[] = [];
+    const gitArgs: string[][] = [];
+    stub('readStore', () => ({ version: 1, entries: [] }));
+    stub('deltaPlan', (entries: unknown, o: { sha: string; cfg: unknown; git: (a: string[]) => unknown }) => {
+      planArgs.push(o);
       o.git(['rev-list', 'x']);
       return { ok: true, base: BASE, back: 2, red: null };
     });
-    const git = vi.fn(() => '');
-    const line = fullDeltaHint({ K: {}, start: { sha: SHA }, git });
+    const line = fullDeltaHint({ K: {}, start: { sha: SHA }, git: (...a: string[]) => gitArgs.push(a) && '' });
     expect(line).toBe(`FULL: delta proves this: ravenseat gates --delta (only tests and docs changed since the green full run at ${BASE.slice(0, 12)}, 2 commit(s) back). The full run goes on.`);
-    expect(plan.mock.calls[0][1]).toMatchObject({ sha: SHA, cfg: {} });
-    expect(git).toHaveBeenCalledWith('rev-list', 'x');
+    expect(planArgs[0]).toMatchObject({ sha: SHA, cfg: {} });
+    expect(gitArgs).toEqual([['rev-list', 'x']]);
   });
 
   it('fullDeltaHint: a red base says "can prove" and names the rerun', () => {
-    vi.spyOn(GE, 'readStore').mockReturnValue({ version: 1, entries: [] });
-    vi.spyOn(GE, 'deltaPlan').mockReturnValue({ ok: true, base: BASE, back: 1, red: ['t/a.test.ts'] });
+    stub('readStore', () => ({ version: 1, entries: [] }));
+    stub('deltaPlan', () => ({ ok: true, base: BASE, back: 1, red: ['t/a.test.ts'] }));
     const line = fullDeltaHint({ K: {}, start: { sha: SHA }, git: () => '' });
     expect(line).toMatch(/^FULL: delta can prove this: ravenseat gates --delta \(only tests and docs changed since the red full run at b{12}, 1 commit\(s\) back; it proves the tip only if that run's failing files pass now\)/);
   });
 
   it('fullDeltaHint: null when deltaProof is off, the plan is not ok, or the store cannot be read', () => {
-    const plan = vi.spyOn(GE, 'deltaPlan').mockReturnValue({ ok: true, base: BASE, back: 1, red: null });
-    vi.spyOn(GE, 'readStore').mockReturnValue({ version: 1, entries: [] });
+    let calls = 0;
+    let plan: object = { ok: true, base: BASE, back: 1, red: null };
+    stub('deltaPlan', () => {
+      calls += 1;
+      return plan;
+    });
+    stub('readStore', () => ({ version: 1, entries: [] }));
     expect(fullDeltaHint({ K: { gates: { deltaProof: false } }, start: { sha: SHA }, git: () => '' })).toBeNull();
-    expect(plan).not.toHaveBeenCalled();
-    plan.mockReturnValue({ ok: false, why: 'more than tests and docs changed' });
+    expect(calls).toBe(0);
+    plan = { ok: false, why: 'more than tests and docs changed' };
     expect(fullDeltaHint({ K: {}, start: { sha: SHA }, git: () => '' })).toBeNull();
-    vi.spyOn(GE, 'readStore').mockImplementation(() => {
+    expect(calls).toBe(1);
+    stub('readStore', () => {
       throw new Error('unreadable');
     });
     expect(fullDeltaHint({ K: {}, start: { sha: SHA }, git: () => '' })).toBeNull();
   });
 
   it('recordEvidence: windowClosed stays true when the coverage line throws after recordRun (the caller forgets the window)', () => {
-    vi.spyOn(GE, 'setupHash').mockReturnValue('h');
-    vi.spyOn(GE, 'entry').mockImplementation((x: object) => ({ ...x }));
-    vi.spyOn(GE, 'lockWaitMs').mockReturnValue(0);
-    const run = vi.spyOn(GE, 'recordRun').mockReturnValue({ recorded: true, tampered: false });
-    vi.spyOn(GE, 'coverageLine').mockImplementation(() => {
+    let runs = 0;
+    stub('setupHash', () => 'h');
+    stub('entry', (x: object) => ({ ...x }));
+    stub('lockWaitMs', () => 0);
+    stub('recordRun', () => {
+      runs += 1;
+      return { recorded: true, tampered: false };
+    });
+    stub('coverageLine', () => {
       throw new Error('coverage broke');
     });
     const out = recordEvidence(
       { kind: 'quick', ran: ['lint'], failed: [], exit: 0, want: { wanted: true }, before: { text: '' } },
       { K: { gates: {}, branchPrefix: 'queue/' }, start: { sha: SHA, clean: true }, headNow: () => ({ sha: SHA, branch: 'main' }), trackOption: null, cleanRun: null, timedOutGates: new Set(), stalledGates: new Set(), notStarted: [] },
     );
-    expect(run).toHaveBeenCalledTimes(1);
+    expect(runs).toBe(1);
     expect(out).toMatchObject({ recorded: true, tampered: false, covered: '', windowClosed: true });
   });
 });

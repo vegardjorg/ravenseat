@@ -108,6 +108,16 @@ describe('PERM-9: with every group on, the push guard still asks the main sessio
       expect(main(off, tool, 'ravenseat show T').decision, tool).toBeNull();
     }
   });
+
+  // REDTEAM-PERM-1 review (gap L2, tests L1 and L2): the approvals.ask true twin, one shell each, so the ask path that
+  // is not the queueWork one is held under the same allow rules, and the ordinary calls stay quiet there too.
+  it('approvals.ask true, queueWork on: the override flags ask and the ordinary calls stay quiet', () => {
+    const on = project({ config: { approvals: { ask: true }, permissions: ALL_ON }, tasks: [task('T', { status: 'review', branch: 'queue/T' })] });
+    expect(rulesOn(on.repo).allow).toContain('Bash(ravenseat merge *)');
+    for (const c of ['ravenseat merge T --force-red-gate', 'ravenseat merge T --allow-dirty', 'ravenseat add --file x --by owner'])
+      expect(main(on, 'Bash', c).decision, c).toBe('ask');
+    for (const c of ['ravenseat merge T', 'ravenseat add --file x', 'ravenseat show T']) expect(main(on, 'PowerShell', c).decision, c).toBeNull();
+  });
 });
 
 // PERM-12B (PL-FINDING-134): decide and plan sit in the queueRead group, so its allow rules passed decide --apply

@@ -82,6 +82,23 @@ describe('the skills Claude Code re-injects after compaction keep a short core',
     expect(read('CLAUDE.queue.md')).toMatch(/no tables in chat/i);
   });
 
+  // COMMS-FORMAT-1 review (tests L1): the no-em-dash rule holds for every text the chat format ships in, not only the
+  // details section.
+  it.each(['skills/queue/SKILL.md', 'skills/decide/SKILL.md', 'CLAUDE.queue.md', 'skills/parallel-wave/SKILL.md'])('%s has no em dash', (rel) => {
+    expect(read(rel)).not.toMatch(/—/);
+  });
+
+  // B8-5 review (tests L2): CLAUDE.queue.md points at a heading in parallel-wave/SKILL.md, which must exist.
+  it('CLAUDE.queue.md points at "Plain language first", a heading parallel-wave/SKILL.md has', () => {
+    expect(read('CLAUDE.queue.md')).toMatch(/"Plain language first" in\s+`?\$\{CLAUDE_PLUGIN_ROOT\}\/skills\/parallel-wave\/SKILL\.md/);
+    expect(read('skills/parallel-wave/SKILL.md')).toMatch(/^## Plain language first$/m);
+  });
+
+  // COMMS-FORMAT-1 review (gap L3): the hard rule keeps the pointer to the follow-up details.
+  it('the queue core points at the "Follow-up entries" details', () => {
+    expect(read('skills/queue/SKILL.md')).toContain('(details "Follow-up entries")');
+  });
+
   it('every skill description is at most 400 characters', () => {
     for (const d of fs.readdirSync(path.join(PLUGIN, 'skills'))) {
       const f = path.join(PLUGIN, 'skills', d, 'SKILL.md');
