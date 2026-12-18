@@ -54,7 +54,7 @@ beforeAll(async () => {
     counts: (x: number, d = 0) => Number(x).toFixed(d),
     plural: (n: number, w: string) => `${n} ${w}`,
     figureValue: (x: unknown) => (x == null ? '-' : String(x)),
-    metricsTableOf: (head: string[], rows: string[][]) => stubEl('table', { head, rows }),
+    metricsTableOf: (head: string[], rows: string[][], o: { labelledBy?: string } = {}) => stubEl('table', { head, rows, 'aria-labelledby': o.labelledBy }),
     scrollBox: (x: unknown) => stubEl('div', { class: 'scroll' }, x),
     cardTitle: (id: string, text: string, help: string) => stubEl('h4', { id, help }, text),
     toggletip: (id: string, o: { label?: string } = {}) => stubEl('button', { 'data-toggletip-id': id, label: o.label }),
@@ -156,7 +156,7 @@ describe('the board: Automatic steps and Agreement with recommendations', () => 
 
   it('two tables with their rows; under 5 answers the share says too few, with the line under it', () => {
     const t = tables(B.autonomyTables(a(), 14));
-    expect(t[0]).toEqual({ head: ['Step', 'Completed', 'Failed', 'By hand first'], rows: [['Receive', '2', '1', '1']] });
+    expect(t[0]).toMatchObject({ head: ['Step', 'Completed', 'Failed', 'By hand first'], rows: [['Receive', '2', '1', '1']] });
     expect(t[1].head).toEqual(['Category', 'Followed', 'Answers', 'Median answer time']);
     expect(t[1].rows).toEqual([
       ['New libraries', '80 %', '5', '30 min'],
@@ -190,9 +190,20 @@ describe('the board: Automatic steps and Agreement with recommendations', () => 
   it('the card carries the tables under its figures, also without flow figures', () => {
     const card = B.autonomyCard({}, a(), 14);
     expect(card.attrs!['aria-labelledby']).toBe('autonomy-stat-title');
-    expect(textOf(card)).toContain('Nothing measured in the window yet.');
+    // cicd-RV108: with tables under it, the empty line speaks only for the figures.
+    expect(textOf(card)).toContain('No figures measured in the window yet.');
+    expect(textOf(card)).not.toContain('Nothing measured in the window yet.');
+    expect(textOf(B.autonomyCard({}, null, 14))).toContain('Nothing measured in the window yet.');
     expect(tables(card)).toHaveLength(2);
     expect(source).toContain('autonomyCard(d.flow, a, d.windowDays)');
+  });
+
+  it('cicd-RV108: each table is named by its heading (aria-labelledby), and the heading has that id', () => {
+    const out = B.autonomyTables(a(), 14);
+    const named = find(out, (x) => x.tag === 'table').map((t) => t.attrs!['aria-labelledby']);
+    expect(named).toEqual(['autonomy-steps-title', 'autonomy-agreement-title']);
+    const ids = find(out, (x) => x.tag === 'h5').map((h) => h.attrs!.id);
+    expect(ids).toEqual(['autonomy-steps-title', 'autonomy-agreement-title']);
   });
 
   it('the answer time in words', () => {
