@@ -415,6 +415,17 @@ describe('tamperReason: a track-denied folder of the data folder (issues/)', () 
       expect(GE.tamperReason(bad), bad).toMatch(DENIED);
   });
 
+  it('WRITE-WORDS-ALIAS-FP-1: a short alias counts only where a command starts, not as a name in script text', () => {
+    for (const ok of [
+      'node -e "(RI=>RI)(1)" scripts/.queue/queue.json',
+      'node -e "const sc = 1, mi = 2" scripts/.queue/queue.json',
+      'node -e "const RI = require(\'./x\'); RI.read()" scripts/.queue/queue.json',
+    ])
+      expect(GE.tamperReason(ok), ok).toBeNull();
+    for (const bad of ['RI scripts/.queue/queue.json', 'echo x; sc scripts/.queue/queue.json x', 'Get-Item a | ri scripts/.queue/queue.json'])
+      expect(GE.tamperReason(bad), bad).not.toBeNull();
+  });
+
   it('fix round 2: a path part right after the data folder that is no plain name fails closed', () => {
     for (const bad of [
       'echo {} > .queue/iss*/poll.json',

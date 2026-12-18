@@ -2360,12 +2360,20 @@ const WRITE_WORDS = [
   'set-content', 'add-content', 'out-file', 'clear-content', 'remove-item', 'move-item', 'copy-item', 'new-item',
   'rename-item', 'writefile(?:sync)?', 'appendfile(?:sync)?', 'writealltext', 'rmsync', 'unlink(?:sync)?', 'renamesync',
   'copyfile(?:sync)?',
-  // SHELLWRITES-PREFIX-1 (outside audit 18.12): PowerShell's write aliases and cmd's folder removal.
-  'ri', 'rd', 'rmdir', 'sc', 'ac', 'ni', 'mi', 'cpi', 'rni', 'clc',
+  // SHELLWRITES-PREFIX-1 (outside audit 18.12): cmd's folder removal.
+  'rmdir',
 ];
-const WRITES = new RegExp(
+/**
+ * SHELLWRITES-PREFIX-1: PowerShell's short write aliases and cmd's rd. WRITE-WORDS-ALIAS-FP-1 (pre-push audit 18.12):
+ * they count only where a command starts (line start, after ; & | ( { or a new line), so a script variable named RI,
+ * sc or mi inside node -e text is no write; ri on a queue file as a command still is.
+ */
+const ALIAS_WRITE_WORDS = ['ri', 'rd', 'sc', 'ac', 'ni', 'mi', 'cpi', 'rni', 'clc'];
+const ALIAS_WRITES = new RegExp(`(?:^|[;&|({\\n])\\s*(?:${ALIAS_WRITE_WORDS.join('|')})(?=\\s|$)`, 'i');
+const WRITES_WORDS = new RegExp(
   `\\b(?:${WRITE_WORDS.join('|')})\\b|\\bsed\\s+(?:-[a-z]*i|--in-place)|\\bperl\\s+-[a-z]*i|\\bgit\\s+(?:checkout|restore|rm|mv)\\b`,
 );
+const WRITES = { test: (s) => WRITES_WORDS.test(s) || ALIAS_WRITES.test(s) };
 
 /**
  * The state file a shell command writes, or null: the name in a redirection target, or the name next to a writing
