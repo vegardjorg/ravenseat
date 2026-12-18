@@ -64,7 +64,8 @@ describe('unitOnlyPick', () => {
 });
 
 // TEST-CONSOLIDATE-1: a board script is loaded as text (readFileSync + new Function), never imported, so the import
-// scan alone missed its tests (test audit 18.12: queueBoardStatsTop.test.ts went red on main after a statistics.js change).
+// scan alone missed its tests (test audit 18.12: the Statistics layer 1 tests, now in queueBoardStatsUnit.test.ts, went red on main after a
+// statistics.js change).
 describe('unitOnlyPick: board scripts read as text (boardReaders)', () => {
   const BOARD = 'plugin/scripts/orchestrator/queue-board/board';
   const STATS = `${BOARD}/statistics.js`;

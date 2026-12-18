@@ -646,7 +646,7 @@ export const BOARD_SCRIPT = /^plugin\/scripts\/orchestrator\/queue-board\/board\
  * TEST-CONSOLIDATE-1: the unit-pool tests that read a changed board script (BOARD_SCRIPT) as text: a string literal
  * names the script ('statistics.js', or a path that ends with it) and another names the board folder ('board', or a
  * path through queue-board/board). The import scan never sees that load, so a --unit-only gate left out the tests of
- * a changed board/statistics.js (test audit 18.12: queueBoardStatsTop.test.ts went red on main). Map test -> the
+ * a changed board/statistics.js (test audit 18.12: the Statistics layer 1 tests, now in queueBoardStatsUnit.test.ts, went red on main). Map test -> the
  * changed script it reads. Pure.
  * @param {{ path: string, status: string }[]} changed
  * @param {Map<string, string|null>} files
