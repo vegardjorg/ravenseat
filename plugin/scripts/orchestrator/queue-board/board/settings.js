@@ -995,6 +995,7 @@ function registryHead(d) {
     settingsSearchBox(d),
     changedToggle(v),
     safetyLink(),
+    typeof hooksLink === 'function' ? hooksLink() : null,
   );
 }
 

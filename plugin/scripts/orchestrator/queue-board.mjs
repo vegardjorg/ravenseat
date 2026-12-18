@@ -150,6 +150,7 @@ import { planRoutes, resetPlanCheck } from './queue-board/api/plans.mjs';
 import { planEditRoutes } from './queue-board/api/planEdits.mjs';
 import { actionRoutes } from './queue-board/api/actions.mjs';
 import { settingRoutes } from './queue-board/api/settings.mjs';
+import { hookRoutes } from './queue-board/api/hooks.mjs';
 import { tracksData } from './queue-board/data/tracks.mjs';
 import { stateData } from './queue-board/data/state.mjs';
 import { statisticsData } from './queue-board/data/statistics.mjs';
@@ -506,6 +507,7 @@ async function write(filePath, b) {
   if (filePath === '/api/helper-add') return helperAdd(b, c);
   if (filePath === '/api/lane') return lane(b, c);
   // The card and inbox actions: pause, resolve, QA, approve, pick, release, batch, cloud, switches (actions.mjs).
+  if (filePath === '/api/hooks') return hooksWrite(b);
   if (filePath === '/api/action') return action(b, c);
   return { status: 404, answer: { ok: false, message: 'unknown address' } };
 }
@@ -562,6 +564,7 @@ const BOARD_SCRIPTS = [
   'statistics.js',
   'settings.js',
   'safety.js',
+  'hooks.js',
   'question.js',
   'decide.js',
   'checks.js',
@@ -890,6 +893,7 @@ const { planCapture, planProposal, planBulk, planUndo, lawyerPackageWrite, planT
 const { action, getCloudPackage, getCloudBundles, getIssues } = actionRoutes(ctx);
 const { updateDismiss, setupRecord, limit, setting, guidance, checks, helper, proposals, proposalsUndo, helperAdd, getChecks, getSettings } =
   settingRoutes(ctx);
+  const { getHooks, hooks: hooksWrite } = hookRoutes(ctx);
 
 const server = http.createServer(async (req, res) => {
   try {
@@ -1029,6 +1033,7 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'GET' && filePath === '/api/cloudPackage') return await getCloudPackage(req, res, url);
     if (req.method === 'GET' && filePath === '/api/cloud-bundles') return await getCloudBundles(req, res, url);
     if (req.method === 'GET' && filePath === '/api/issues') return await getIssues(req, res, url);
+    if (req.method === 'GET' && filePath === '/api/hooks') return getHooks(req, res);
     // ECO-6: board.editor (off, vscode, cursor or zed) and the project root, for the file links (board/editorlink.js).
     if (req.method === 'GET' && filePath === '/api/editor')
       return json(res, 200, {
