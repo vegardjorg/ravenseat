@@ -6,7 +6,7 @@ import path from 'node:path';
 
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
-import { canonRels, checkFiles, checkRegisters } from '../precheck-guards.mjs';
+import { canonRels, checkFiles, checkPathLists, checkRegisters } from '../precheck-guards.mjs';
 import { docKeys, missingDocRows, unlistedSinks } from '../lib/repoGuardScans.mjs';
 
 let repo;
@@ -147,6 +147,104 @@ describe('sink register row (INSP-68)', () => {
     expect(checkFiles([`plugin/../scripts/r.mjs`], repo)).toContain(red);
     expect(checkFiles([path.join(repo, 'scripts', 'r.mjs')], repo)).toContain(red);
     if (process.platform === 'win32') expect(checkFiles(['SCRIPTS/R.MJS'], repo)).toContain(red);
+  });
+  const BASELINES = () => {
+    for (const b of ['hermeticEnv', 'renameAllowed', 'rawQueueSeed']) put(`tests/orchestrator/__tests__/redteam/${b}.baseline.json`, '{"files":{}}\n');
+  };
+  const RENAME = "import fs from 'node:fs';\nfs.renameSync('a', 'b');\n";
+  it('checkPathLists reads the canonical form: .., absolute and (win32) case spellings give one gate-23 line (review KS-S62 r3 tests M1)', () => {
+    // An unquoted git path list (no import line: a child_process specifier here would move this file to the e2e pool).
+    put('plugin/scripts/x.mjs', "const r = spawnSync('git', ['status', '--porcelain']);\n");
+    const want = checkPathLists(['plugin/scripts/x.mjs'], repo)[0];
+    expect(want).toMatch(/^gate-23 \(path lists\): plugin\/scripts\/x\.mjs:1 /);
+    // Red if checkPathLists read the argv spelling (relOf) instead of canonAll: none of these starts with plugin/scripts/.
+    expect(checkPathLists(['plugin/../plugin/scripts/x.mjs'], repo)[0]).toBe(want);
+    expect(checkPathLists([path.join(repo, 'plugin', 'scripts', 'x.mjs')], repo)[0]).toBe(want);
+    if (process.platform === 'win32') expect(checkPathLists(['PLUGIN/SCRIPTS/X.MJS'], repo)[0]).toBe(want);
+  });
+  it('rootLex fallback: an absolute path through a link to the repo, to a link pointing out, keeps its place (review KS-S62 r3 tests L1)', (ctx) => {
+    const out = fs.mkdtempSync(path.join(os.tmpdir(), 'pr-out-'));
+    const alias = path.join(os.tmpdir(), `pr-alias-${path.basename(repo)}`);
+    try {
+      BASELINES();
+      fs.writeFileSync(path.join(out, 'r.mjs'), RENAME);
+      linkDir(out, path.join(repo, 'scripts', 'out'), ctx);
+      linkDir(repo, alias, ctx);
+      const raw = path.join(alias, 'scripts', 'out', 'r.mjs');
+      // Red without the rootLex base: against the real root the path leaves the repo, and the link's target is outside too.
+      expect(canonRels(alias, raw)).toEqual(['scripts/out/r.mjs']);
+      expect(checkFiles([raw], alias)).toContain('renameGuard: scripts/out/r.mjs:2: 1 raw rename(s), allowed 0');
+    } finally {
+      fs.rmSync(alias, { recursive: true, force: true });
+      fs.rmSync(path.join(repo, 'scripts', 'out'), { recursive: true, force: true });
+      fs.rmSync(out, { recursive: true, force: true });
+    }
+  });
+  it('checkFiles flags a raw rename in a .mjs under scripts/ reached through a link pointing out (review KS-S62 r3 tests L2)', (ctx) => {
+    const out = fs.mkdtempSync(path.join(os.tmpdir(), 'pr-out-'));
+    try {
+      BASELINES();
+      fs.writeFileSync(path.join(out, 'r.mjs'), RENAME);
+      linkDir(out, path.join(repo, 'scripts', 'out'), ctx);
+      // Red if checkFiles read only the link's real (outside) place: it would be skipped as leaving the repo.
+      expect(checkFiles(['scripts/out/r.mjs'], repo)).toContain('renameGuard: scripts/out/r.mjs:2: 1 raw rename(s), allowed 0');
+    } finally {
+      fs.rmSync(path.join(repo, 'scripts', 'out'), { recursive: true, force: true });
+      fs.rmSync(out, { recursive: true, force: true });
+    }
+  });
+  it('fails closed: a path whose realpath throws is a named problem line in every guard, never an empty list (review KS-S62 r3 security L1)', () => {
+    BASELINES();
+    put('scripts/r.mjs', RENAME);
+    put(`${LIB}/replyTailLog.js`, WRITER);
+    // A volume where realpath throws (the injected io, as e2eFiles.mjs `read`).
+    const io = {
+      realpath: () => {
+        throw Object.assign(new Error('fake-io'), { code: 'EIO' });
+      },
+    };
+    const want = 'precheck: cannot resolve scripts/r.mjs: EIO';
+    expect(() => canonRels(repo, 'scripts/r.mjs', io)).toThrow(want);
+    expect(checkPathLists(['scripts/r.mjs'], repo, io)).toEqual([want]);
+    expect(checkRegisters([`${LIB}/replyTailLog.js`], repo, io)).toEqual([`precheck: cannot resolve ${LIB}/replyTailLog.js: EIO`]);
+    expect(checkFiles(['scripts/r.mjs'], repo, io)).toEqual([want]); // once, though three guards read the path
+    // A path that does not exist is still a plain skip (a deleted file in the change list), not a problem.
+    expect(checkFiles(['scripts/gone.mjs'], repo)).toEqual([]);
+  });
+  it('fails closed: a stat error other than ENOENT (EACCES, ELOOP) is a named line, not a skip as if deleted (fix round 1 security L1)', () => {
+    put('scripts/r.mjs', RENAME);
+    put(`${LIB}/replyTailLog.js`, WRITER);
+    for (const code of ['EACCES', 'ELOOP']) {
+      const io = {
+        stat: () => {
+          throw Object.assign(new Error('fake-stat'), { code });
+        },
+      };
+      // Red with fs.existsSync: it swallows the error, so the path is skipped and the list is empty.
+      expect(() => canonRels(repo, 'scripts/r.mjs', io)).toThrow(`precheck: cannot resolve scripts/r.mjs: ${code}`);
+      expect(checkRegisters([`${LIB}/replyTailLog.js`], repo, io)).toEqual([`precheck: cannot resolve ${LIB}/replyTailLog.js: ${code}`]);
+    }
+    // ENOENT with no link at the place: really absent, a plain skip.
+    expect(canonRels(repo, 'scripts/gone.mjs')).toEqual([]);
+  });
+  it('fails closed: a dangling link in the repo is a named line (fix round 1 security L1)', (ctx) => {
+    const out = fs.mkdtempSync(path.join(os.tmpdir(), 'pr-out-'));
+    try {
+      linkDir(out, path.join(repo, 'scripts', 'dead'), ctx);
+      fs.rmSync(out, { recursive: true, force: true });
+      expect(() => canonRels(repo, 'scripts/dead')).toThrow('precheck: cannot resolve scripts/dead: EDANGLING');
+    } finally {
+      fs.rmSync(path.join(repo, 'scripts', 'dead'), { recursive: true, force: true });
+      fs.rmSync(out, { recursive: true, force: true });
+    }
+  });
+  it('fails closed: a path inside the repo with no spelling on disk (8.3, NFC/NFD) is a named line (fix round 1 security L2)', () => {
+    put(`${LIB}/replyTailLog.js`, WRITER);
+    // A directory read that never lists the name, as a short name or another Unicode form would give.
+    const io = { readdir: () => [] };
+    // Red without the throw: caseOnDisk gives null and the own place is dropped without a word ([] when the target is outside).
+    expect(() => canonRels(repo, `${LIB}/replyTailLog.js`, io)).toThrow(`precheck: cannot resolve ${LIB}/replyTailLog.js: ENOCANON`);
+    expect(checkFiles([`${LIB}/replyTailLog.js`], repo, io)).toContain(`precheck: cannot resolve ${LIB}/replyTailLog.js: ENOCANON`);
   });
   it('fails closed on a register without its patterns', () => {
     put(`${LIB}/sinkRegister.js`, 'module.exports = {};\n');

@@ -53,9 +53,10 @@ function inside(repo, rel) {
  * from `repo`; a module that is missing makes its runner count as unsafe (fail closed, as in the test).
  * @param {string[]} files
  * @param {string} [repo]
+ * @param {{ realpath?: (p: string) => string }} [io] passed to canonRels (a test swaps realpath)
  * @returns {string[]}
  */
-export function checkPathLists(files, repo = REPO) {
+export function checkPathLists(files, repo = REPO, io = {}) {
   const problems = [];
   const readModule = (rel) => {
     const full = inside(repo, rel);
@@ -65,7 +66,8 @@ export function checkPathLists(files, repo = REPO) {
       return ''; // error-ignored: a missing module gives no definition, so its runner counts as unsafe
     }
   };
-  for (const rel of canonAll(repo, files)) {
+  const canon = canonAll(repo, files, io);
+  for (const rel of canon.rels) {
     if (!rel.startsWith(`${PATH_LIST_SCAN}/`) || !/\.(m?js|cjs)$/.test(rel)) continue;
     if (rel.split('/').some((seg) => seg === 'node_modules' || seg.startsWith('.'))) continue;
     const full = inside(repo, rel);
@@ -81,18 +83,18 @@ export function checkPathLists(files, repo = REPO) {
         'or add an entry with a reason to PATH_LIST_ALLOWED in scripts/lib/repoGuardScans.mjs (tests/guards/gate-23.test.mjs).',
     );
   }
-  return problems;
+  return [...canon.problems, ...problems];
 }
 
 /** True when a path.relative result stays inside its base (not empty, no `..` step out, not another drive). */
 const staysInside = (rel) => Boolean(rel) && rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel);
 
 /** The repo-relative segments with each name's case as it is on disk (exact name first), or null when one is missing. */
-function caseOnDisk(root, segs) {
+function caseOnDisk(root, segs, readdir = fs.readdirSync) {
   const out = [];
   let cur = root;
   for (const seg of segs) {
-    const names = fs.readdirSync(cur);
+    const names = readdir(cur);
     const pick = names.includes(seg) ? seg : names.find((n) => n.toLowerCase() === seg.toLowerCase());
     if (!pick) return null;
     out.push(pick);
@@ -108,34 +110,91 @@ function caseOnDisk(root, segs) {
  * still checked (fail closed). Empty when it does not exist or leaves the repo. Every guard here reads its files
  * through this, so the register triggers, the path lists and the hermetic, rename and seed scans see one form
  * (review PRECHECK-REGISTERS-1 security L2, KS-S62 r2).
+ * Fails closed (KS-S62 r3 security L1): when the root or the path cannot be resolved (realpath or a directory read
+ * throws), it throws an Error whose message is the problem line `precheck: cannot resolve <raw>: <reason>`, never an
+ * empty list, so a volume where realpath fails cannot make every scan pass with nothing checked. canonAll collects it.
+ * Only a path that is really absent (ENOENT or ENOTDIR, and no dangling link at that place) is a silent skip, as a
+ * deleted file in the change list; any other stat error (EACCES, EPERM, EIO, ELOOP), a dangling link, or a path inside
+ * the repo whose spelling on disk cannot be found (an 8.3 short name, another Unicode normal form) throws the line too
+ * (KS-S62 r3 fix round 1, security L1 and L2).
+ * `realpath`, `stat`, `lstat` and `readdir` are the fs functions, swappable for a test (as e2eFiles.mjs `read`).
+ * @param {string} repo
+ * @param {string} raw
+ * @param {{ realpath?: (p: string) => string, stat?: Function, lstat?: Function, readdir?: Function }} [io]
  * @returns {string[]}
  */
-export function canonRels(repo, raw) {
+export function canonRels(
+  repo,
+  raw,
+  { realpath = fs.realpathSync.native, stat = fs.statSync, lstat = fs.lstatSync, readdir = fs.readdirSync } = {},
+) {
   try {
     const rootLex = path.resolve(repo);
-    const root = fs.realpathSync.native(rootLex);
+    const root = realpath(rootLex);
     const lexical = path.resolve(root, String(raw));
-    if (!fs.existsSync(lexical)) return [];
+    if (!presentOnDisk(lexical, stat, lstat)) return [];
     const out = new Set();
     // The own place: against the real root, or the root as given (an absolute argv path in that spelling).
     for (const base of [root, rootLex]) {
       const rel = path.relative(base, lexical);
       if (!staysInside(rel)) continue;
-      const fixed = caseOnDisk(root, rel.split(path.sep));
-      if (fixed) out.add(fixed);
+      const fixed = caseOnDisk(root, rel.split(path.sep), readdir);
+      // Inside the repo but no spelling on disk: never skipped silently (fail closed).
+      if (!fixed) throw Object.assign(new Error('no spelling on disk'), { code: 'ENOCANON' });
+      out.add(fixed);
       break;
     }
     // The target of a link, when it is in the repo too.
-    const real = path.relative(root, fs.realpathSync.native(lexical));
+    const real = path.relative(root, realpath(lexical));
     if (staysInside(real)) out.add(real.split(path.sep).join('/'));
     return [...out];
-  } catch {
-    return []; // error-ignored: an unreadable path is skipped, as a missing one
+  } catch (e) {
+    throw new Error(`precheck: cannot resolve ${String(raw)}: ${e?.code ?? String(e?.message ?? e).split('\n')[0]}`);
   }
 }
 
-/** canonRels over every argv path, each repo path once. */
-const canonAll = (repo, files) => [...new Set(files.flatMap((raw) => canonRels(repo, raw)))];
+const ABSENT = new Set(['ENOENT', 'ENOTDIR']);
+
+/**
+ * True when the path exists (its target, through links); false only when it is really absent. Any other stat error,
+ * and a link whose target is gone (stat ENOENT but lstat finds the link), throws, so canonRels names it.
+ */
+function presentOnDisk(full, stat, lstat) {
+  try {
+    stat(full);
+    return true;
+  } catch (e) {
+    if (!ABSENT.has(e?.code)) throw e;
+  }
+  try {
+    lstat(full);
+  } catch (e) {
+    if (ABSENT.has(e?.code)) return false;
+    throw e;
+  }
+  throw Object.assign(new Error('dangling link'), { code: 'EDANGLING' });
+}
+
+/** True for the problem line canonRels throws. */
+const UNRESOLVED = /^precheck: cannot resolve /;
+
+/**
+ * canonRels over every argv path, each repo path once, plus one problem line per path that cannot be resolved
+ * (fail closed: such a path is never skipped silently).
+ * @returns {{ rels: string[], problems: string[] }}
+ */
+function canonAll(repo, files, io) {
+  const rels = new Set();
+  const problems = [];
+  for (const raw of files) {
+    try {
+      for (const rel of canonRels(repo, raw, io)) rels.add(rel);
+    } catch (e) {
+      problems.push(String(e?.message ?? e));
+    }
+  }
+  return { rels: [...rels], problems };
+}
 
 const SETTINGS_SRC = `${ORCH_DIR}/lib/settingsRegistry.js`;
 const SINK_SRC = `${ORCH_DIR}/lib/sinkRegister.js`;
@@ -152,9 +211,8 @@ const SINK_SRC = `${ORCH_DIR}/lib/sinkRegister.js`;
  * @param {string} [repo]
  * @returns {string[]}
  */
-export function checkRegisters(files, repo = REPO) {
-  const problems = [];
-  const rels = canonAll(repo, files);
+export function checkRegisters(files, repo = REPO, io = {}) {
+  const { rels, problems } = canonAll(repo, files, io);
   const settingsChanged = rels.some(
     (rel) => rel === SETTINGS_SRC || rel === SETTINGS_DOC || /^plugin\/scripts\/orchestrator\/lib\/settings\/[^/]+\.js$/.test(rel),
   );
@@ -220,13 +278,14 @@ export function checkRegisters(files, repo = REPO) {
  * @param {string} [repo]
  * @param {{ e2e?: boolean }} [opts] e2e: also run the e2eFiles count ratchet. It counts the whole repo, not the given
  *   files, so the command (every precheck) turns it on; a caller that checks single files in a throw-away repo leaves it off.
+ *   The other keys (realpath, stat, lstat, readdir) go to canonRels, for a test.
  * @returns {string[]}
  */
-export function checkFiles(files, repo = REPO, { e2e = false } = {}) {
+export function checkFiles(files, repo = REPO, { e2e = false, ...io } = {}) {
   const problems = [];
   // e2eFiles: the count ratchet; a missing or broken baseline is a guard message from checkE2eFiles, never a stack trace.
   // GATE-23 path lists need no baseline, so they run (and report) even when a baseline below is unreadable.
-  const e2eProblems = [...checkPathLists(files, repo), ...checkRegisters(files, repo), ...(e2e ? checkE2eFiles(repo, files) : [])];
+  const e2eProblems = [...checkPathLists(files, repo, io), ...checkRegisters(files, repo, io), ...(e2e ? checkE2eFiles(repo, files) : [])];
   // A missing or corrupt baseline is a guard message, never a raw stack trace (review M2 of round 1).
   const baseline = (name, read) => {
     try {
@@ -239,9 +298,11 @@ export function checkFiles(files, repo = REPO, { e2e = false } = {}) {
   const hermeticBase = baseline('hermeticEnv.baseline.json', readHermeticBaseline);
   const seedBase = baseline('rawQueueSeed.baseline.json', readQueueSeedBaseline);
   const renameAllowed = baseline('renameAllowed.baseline.json', readRenameAllowed);
-  if (!hermeticBase || !seedBase || !renameAllowed) return [...problems, ...e2eProblems];
+  if (!hermeticBase || !seedBase || !renameAllowed) return onceUnresolved([...problems, ...e2eProblems]);
   // canonRels: one form for `..`, absolute and case spellings; a path that leaves the repo is never read.
-  for (const rel of canonAll(repo, files)) {
+  const canon = canonAll(repo, files, io);
+  problems.push(...canon.problems);
+  for (const rel of canon.rels) {
     if (!CODE.test(rel) || /(^|\/)(node_modules|\.git|\.claude)\//.test(rel)) continue;
     // Containment: an argv path that leaves the repo (../x, an absolute path elsewhere) is skipped, never read.
     const root = path.resolve(repo);
@@ -287,7 +348,13 @@ export function checkFiles(files, repo = REPO, { e2e = false } = {}) {
       }
     }
   }
-  return [...problems, ...e2eProblems];
+  return onceUnresolved([...problems, ...e2eProblems]);
+}
+
+/** The problems with each `precheck: cannot resolve` line once (checkPathLists, checkRegisters and checkFiles each name it). */
+function onceUnresolved(problems) {
+  const seen = new Set();
+  return problems.filter((p) => !UNRESOLVED.test(p) || (!seen.has(p) && seen.add(p)));
 }
 
 /**
