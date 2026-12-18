@@ -212,24 +212,37 @@ function protectedGrant(call, protectedPaths = []) {
 }
 
 /**
- * LOCK-GUARD-1 r4 (security M2): the protected files a `resolve <id> --choice` grants as the owner through its question's
+ * HIGH-2138-1 H4: the calls questionGrantFiles found to grant protected files, so the spent-line deny
+ * (ownerLineSpentDeny) points them to a new owner line, as a task grant, and never to a decide that is spent too.
+ */
+const QUESTION_GRANTS = new WeakSet();
+
+/**
+ * LOCK-GUARD-1 r4 (security M2): the protected files a `resolve <id> --choice` (HIGH-2138-1 H4: or a
+ * `decide --apply-recommended --ids <ids>`) grants as the owner through its question's
  * action (a FILE GRANT question, lib/questionActions.js; cli/owner.mjs applyChoiceAction), or [] when none. Every
  * option's action counts (the CLI reads the pick; fail closed). questionOf(id): the question record from the queue, or
  * null (ownerAnswerOptions reads queue.json). Never throws.
  */
 function questionGrantFiles(call, protectedPaths = [], questionOf = null) {
   try {
-    if (String(call?.name ?? '') !== 'resolve' || typeof questionOf !== 'function') return [];
+    const name = String(call?.name ?? '');
+    if (typeof questionOf !== 'function') return [];
     const args = splitSaid((call?.args ?? []).map(String)).args.map(String);
-    if (!args.some((x) => flagName(x) === '--choice')) return [];
+    // HIGH-2138-1 H4 (owner 18.12 "Guard decide like resolve"): decide --apply-recommended runs `resolve <id> --choice`
+    // for each id (cli/decide.mjs applyRecommended), so the questions its literal --ids name are judged the same way.
+    // Known limit: decide's own words ("all", "1-5") are not mapped to questions here (owner question on the track).
+    const answers = name === 'resolve' ? args.some((x) => flagName(x) === '--choice') : name === 'decide' && args.some((x) => flagName(x) === '--apply-recommended');
+    if (!answers) return [];
     const files = [];
-    for (const id of callIds(call).ids) {
+    for (const id of callIds(call, { decideWords: true }).ids) {
       const q = questionOf(id);
       const acts = q && typeof q === 'object' && q.actions && typeof q.actions === 'object' ? Object.values(q.actions) : [];
       for (const act of acts)
         for (const f of Array.isArray(act?.addFiles) ? act.addFiles : [])
           if (editGrantsProtected(['--add-files', String(f)], protectedPaths)) files.push(String(f));
     }
+    if (files.length) QUESTION_GRANTS.add(call);
     return [...new Set(files)];
   } catch {
     return []; // error-ignored: no question read; cli/owner.mjs applies no action it cannot read either
@@ -341,7 +354,9 @@ function ownerLineSpentDeny(entries, line) {
         'Ask the owner in chat, then run the call once on their answer.',
     };
   }
-  const grants = list.filter((e) => ['edit', 'add'].includes(String(e.call?.name ?? ''))).map((e) => e.call);
+  // HIGH-2138-1 H4: a resolve or decide over a FILE GRANT question spends the line per ids as a task grant does, so a
+  // batched decide on the same line is spent too: it gets the new-line pointer.
+  const grants = list.filter((e) => ['edit', 'add'].includes(String(e.call?.name ?? '')) || (e.call && QUESTION_GRANTS.has(e.call))).map((e) => e.call);
   // OWNER-GUARD-NODIALOG-1: a merge override flag (decide does not answer it) needs a new owner line, as a grant does.
   const merges = list.filter((e) => String(e.call?.name ?? '') === 'merge').map((e) => e.call);
   const answers = list.filter((e) => !grants.includes(e.call) && !merges.includes(e.call)).map((e) => e.call);
