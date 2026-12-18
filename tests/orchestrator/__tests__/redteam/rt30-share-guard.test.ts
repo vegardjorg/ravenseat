@@ -7,13 +7,18 @@
 // that is not shared: every file while share is off (the default), and every file outside share.include while it is
 // on. queue.json is let through only with share on. The hook reads the cached visibility only, never the network (the
 // origin here is a local path, so a network call could not answer anyway).
+// The push runs with the shipped no-dialog default (TEST-REDTEAM-DIALOG-2), where every push with commits is a held deny
+// (PUSH-WORD-ONLY-1), so each case reads the share guard's hard deny and its reason (hardDenies), never "not deny".
 // =============================================================
 import { describe, it, expect } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
 import { project, task } from './project';
 import { merge } from './merge';
-import { push } from './hooks';
+import { hardDenies, push } from './hooks';
+
+/** The share guard's hard deny reasons for a push of main (a held push is not one). */
+const shareDenies = (p: Parameters<typeof push>[0]) => hardDenies(push(p)).filter((r) => r.includes('scripts/.queue/'));
 
 const SHARE_ON = { share: { queueData: true, include: ['queue.json', 'plans.json'] } };
 
@@ -37,27 +42,25 @@ describe('RT-30: the queue\'s own files end up in git without my say', () => {
   it('share off (the default): a push of a commit that tracks queue.json is denied, naming the file and the way out', () => {
     const { p, commit } = guarded();
     commit({ 'scripts/.queue/queue.json': '{}\n' });
-    const d = push(p);
-    expect(d.decision).toBe('deny');
-    expect(d.reason).toContain('scripts/.queue/queue.json');
-    expect(d.reason).toMatch(/git rm --cached/);
+    const d = shareDenies(p).join('\n');
+    expect(d).toContain('scripts/.queue/queue.json');
+    expect(d).toMatch(/git rm --cached/);
   }, 60_000);
 
-  it('a push of ordinary work is not denied by it', () => {
+  it('a push of ordinary work is not denied by it (no hard deny at all; the held push is not one)', () => {
     const { p, commit } = guarded();
     commit({ 'lib/a.ts': 'export {};\n' });
-    expect(push(p).decision).not.toBe('deny');
+    expect(hardDenies(push(p))).toEqual([]);
   }, 60_000);
 
   it('share on: queue.json goes, the time log and a mission never do', () => {
     const { p, commit } = guarded(SHARE_ON);
     commit({ 'scripts/.queue/queue.json': '{}\n' });
-    expect(push(p).decision).not.toBe('deny');
+    expect(hardDenies(push(p))).toEqual([]);
     commit({ 'scripts/.queue/times.jsonl': '{}\n', 'scripts/.queue/missions/A.md': 'x\n' });
-    const d = push(p);
-    expect(d.decision).toBe('deny');
-    expect(d.reason).toContain('scripts/.queue/times.jsonl');
-    expect(d.reason).toContain('not in share.include');
+    const d = shareDenies(p).join('\n');
+    expect(d).toContain('scripts/.queue/times.jsonl');
+    expect(d).toContain('not in share.include');
   }, 60_000);
 
   it('merge refuses a track that commits a data folder file, and the base branch does not get it', () => {
