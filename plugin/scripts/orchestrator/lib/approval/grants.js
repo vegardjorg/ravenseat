@@ -84,7 +84,8 @@ const keptRule = (o, call) => QUEUE_WORK_RULES.has(o.rule) || (o.rule === 'overr
  * LOCK-GUARD-1 r7 (owner 17.12 "Yes": the flipped list, replaces the r6 grant-capable denylist): the queue calls known
  * to be safe beside an owner answer call on the same line. Any other queue call keeps the dialog (fail closed).
  */
-const SAME_LINE_SAFE = new Set(['resolve', 'approve', 'decide', 'fill', 'next', 'show', 'pulse-check', 'info', 'receive', 'help', 'blockers', 'status', 'list']);
+// DIALOG-ZERO-1 (owner 18.12): review-item is a local queue write like resolve and approve (it registers no question).
+const SAME_LINE_SAFE = new Set(['resolve', 'approve', 'decide', 'review-item', 'fill', 'next', 'show', 'pulse-check', 'info', 'receive', 'help', 'blockers', 'status', 'list']);
 const SAME_LINE_SAFE_SUBS = { plan: ['show', 'get'], catalog: ['show', 'check', 'find'] };
 
 /**
