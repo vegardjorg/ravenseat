@@ -44,11 +44,16 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-/** The environment a child gets: the test identity, and none of the caller's GIT_*, QUEUE_*, RAVENSEAT_* or NODE_OPTIONS. */
+/**
+ * The environment a child gets: the test identity, and none of the caller's GIT_*, QUEUE_* or RAVENSEAT_*. NODE_OPTIONS
+ * stays as the run set it, with the hidden-window preload (vitest.config.mjs, lib/hideWindows.cjs): removing it opened a
+ * console window for every git and gate child on Windows (TEST-HYGIENE-BUGS-1, audit 18.12 1.5). The read counter is
+ * its own --require on argv.
+ */
 function cleanEnv(extra: Record<string, string>): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {};
   for (const [k, v] of Object.entries(process.env)) {
-    if (/^(GIT_|QUEUE_|RAVENSEAT_|NODE_OPTIONS$)/.test(k)) continue;
+    if (/^(GIT_|QUEUE_|RAVENSEAT_)/.test(k)) continue;
     env[k] = v;
   }
   return {
@@ -117,7 +122,7 @@ function project(ids: string[], { mode = 'own', dplus = [], red = [], missing = 
   const repo = path.join(folder, 'repo');
   fs.mkdirSync(repo);
   const g = (args: string[]) =>
-    execFileSync('git', ['-C', repo, ...ID, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env: cleanEnv({}) }).trim();
+    execFileSync('git', ['-C', repo, ...ID, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env: cleanEnv({}), windowsHide: true }).trim();
   g(['init', '-q', '-b', 'develop']);
   fs.writeFileSync(path.join(repo, 'shared.txt'), 'base\n');
   g(['add', '--', 'shared.txt']);
@@ -173,7 +178,7 @@ function project(ids: string[], { mode = 'own', dplus = [], red = [], missing = 
     new Promise<{ status: number | null; out: string; stdout: string; counts: Record<string, number> & { diffs?: string[] } }>((resolve) => {
       fs.rmSync(counts, { force: true });
       // hermetic-env: env is cleanEnv's, built above
-      const child = spawn(process.execPath, ['--require', preload, QUEUE, ...args], { cwd: repo, env, stdio: ['ignore', 'pipe', 'pipe'] });
+      const child = spawn(process.execPath, ['--require', preload, QUEUE, ...args], { cwd: repo, env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
       let stdout = '';
       let stderr = '';
       const timer = setTimeout(() => child.kill(), 200_000);

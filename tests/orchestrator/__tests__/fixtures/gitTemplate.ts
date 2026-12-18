@@ -241,6 +241,16 @@ export function copyRepoWithOrigin(repoDest: string, originDest: string, spec: R
     const originUrl = origin.replace(/\\/g, '/');
     runGit(repo, ['remote', 'add', 'origin', originUrl], env);
     runGit(repo, ['update-ref', `refs/remotes/origin/${branch}`, 'HEAD'], env);
+    // TEST-HYGIENE-BUGS-1 (audit 18.12, 1.7): extraBranch was part of the cache key but never made. As in copyRepo, a
+    // branch from `branch` with its own commit, made after the origin copy, so it is a local branch origin does not have.
+    if (spec.extraBranch) {
+      const eb = spec.extraBranch;
+      runGit(repo, ['checkout', '-q', '-b', eb.name], env);
+      writeFiles(repo, eb.files);
+      runGit(repo, ['add', '--', ...Object.keys(eb.files)], env);
+      runGit(repo, ['commit', '-q', '-m', eb.message], env);
+      runGit(repo, ['checkout', '-q', branch], env);
+    }
     if (spec.gitConfig) {
       for (const [k, v] of Object.entries(spec.gitConfig)) runGit(repo, ['config', k, v], env);
     }

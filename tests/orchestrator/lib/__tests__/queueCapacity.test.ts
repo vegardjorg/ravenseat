@@ -7,14 +7,18 @@
 // the constant from the percentage Claude shows; and the quota cap in fill is soft (notice changes nothing, cap limits, off turns
 // it off). Plus the calibrated wall time and cost model in queueLogic.
 // =============================================================
-import { describe, it, expect, afterAll } from 'vitest';
+import { describe, it, expect, afterAll, beforeAll } from 'vitest';
 import os from 'node:os';
 import path from 'node:path';
 
 // No config file: the default values apply, whatever is in the project root. Given back after the file (test audit
-// 11.12: it leaked into later files once they share a worker).
+// 11.12: it leaked into later files once they share a worker). Set in beforeAll, never at the top of the file
+// (TEST-HYGIENE-BUGS-1, audit 18.12 1.3): a top-level write runs at collect time, also when -t filters out every test,
+// and then no afterAll runs to give it back, so the shared unit thread kept the value.
 const PREV_QUEUE_CONFIG = process.env.QUEUE_CONFIG;
-process.env.QUEUE_CONFIG = path.join(os.tmpdir(), 'queue-capacity-test-does-not-exist.json');
+beforeAll(() => {
+  process.env.QUEUE_CONFIG = path.join(os.tmpdir(), 'queue-capacity-test-does-not-exist.json');
+});
 afterAll(() => {
   if (PREV_QUEUE_CONFIG === undefined) delete process.env.QUEUE_CONFIG;
   else process.env.QUEUE_CONFIG = PREV_QUEUE_CONFIG;

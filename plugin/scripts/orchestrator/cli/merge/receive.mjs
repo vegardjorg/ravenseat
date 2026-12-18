@@ -52,6 +52,7 @@ const SUMMARY_KEEP = [
   // FOLD-2b: the folded parts, which receive printed last before the summary (the UNFOLDED part is a waiting task again).
   /^Parts of \S+ done: /,
   /^UNFOLDED: part /,
+  /^E2E-GROWTH: /,
 ];
 
 /** At most this many copied lines (a long dispatch list stays readable; the frame says how many were left out). */
@@ -942,6 +943,11 @@ export function receivePackage({
   const hotChanged = HS.unagreed(changedNames, o0, HS.hotspotsOf(CONFIG));
   // A changed file that is large and changes often (lib/hotFiles.js, HOT-GROW-1): one warning line, never a stop.
   for (const l of require('./lib/hotFiles.js').receiveLines(id, changedNames, { ref: pin?.tip ?? null, run: (args) => git(args) })) console.log(l);
+  // E2E-GROWTH-GUARD-1: a finding, never a stop; output only from a clean run (status 0).
+  if (fs.existsSync(path.join(ROOT, 'scripts', 'e2e-growth.mjs'))) {
+    const growth = spawnSync(process.execPath, [path.join(ROOT, 'scripts', 'e2e-growth.mjs'), '--base', scope.split('...')[0], '--head', tipRev], { cwd: ROOT, encoding: 'utf8', windowsHide: true, timeout: 60000 });
+    if (growth.status === 0) for (const l of String(growth.stdout ?? '').split(/\r?\n/).filter((x) => x.startsWith('E2E-GROWTH: '))) console.log(l);
+  }
   if (hotChanged.length)
     console.log(
       `HOTSPOT: ${id} changes shared config it has not agreed (hotspot_patch): ${hotChanged.slice(0, 10).join(', ')}. ` +
