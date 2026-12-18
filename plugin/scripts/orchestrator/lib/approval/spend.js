@@ -10,7 +10,7 @@ const SC = require('../shellCommands.js');
 const { TAIL, OWNER_WORDS, callAt } = require('./calls.js');
 const { hashOf, OWNER_SAID_ENV, ownerLineKey, ownerSaidText, ownerSaidSplit } = require('./ownerSaid.js');
 const { callIds } = require('./ownerLine.js');
-const { callKey } = require('./ownerCall.js');
+const { callKey, decideListAt } = require('./ownerCall.js');
 const { ownerAnswerOfTranscript } = require('./transcript.js');
 const { ownerLineNote, callShown, lineExcerpt } = require('./lineNotes.js');
 
@@ -418,16 +418,27 @@ function settleOwnerSpends(decision) {
   return decision === 'deny' ? refundOwnerSpends() : 0;
 }
 
-/** FIXUSER-1: true when owner message `key` has no spent record yet in the data folder (a check only, nothing written). */
-function ownerLineUnspent(folder, key, { atOf = null, witness = undefined, now = Date.now() } = {}) {
-  if (typeof folder !== 'string' || !folder || typeof key !== 'string' || !key) return false;
+/**
+ * FIXUSER-1: whether owner message `key` has no spent record yet in the data folder (a check only, nothing written).
+ * autonomi-RV12 (OWNER-SPENT-DENY-1 tests L2): in spendOwnerLineWhy's words: true (unspent), SPENT_ALREADY (the record
+ * exists), or a plain reason the record could not be read, so a read error is never worded as "already gave its one
+ * pass" (unknown still gives no pass). Never throws.
+ * OWNER-RECORD-PROTECT-1: the same reading as a spend (a lost store: lines before the loss are spent), no write.
+ */
+function ownerLineUnspentWhy(folder, key, { atOf = null, witness = undefined, now = Date.now() } = {}) {
+  if (typeof folder !== 'string' || !folder) return 'no data folder is known';
+  if (typeof key !== 'string' || !key) return 'the owner line has no key';
   try {
-    // OWNER-RECORD-PROTECT-1: the same reading as a spend (a lost store: lines before the loss are spent), no write.
     const st = spentStore(folder, witness === undefined ? spentWitnessFile(folder) : witness, now, false);
-    return lineState(st, require('node:path').join(folder, SPENT_DIR), key, atOf) === true;
-  } catch {
-    return false; // error-ignored: unknown counts as spent, no pass
+    return lineState(st, require('node:path').join(folder, SPENT_DIR), key, atOf);
+  } catch (e) {
+    return `the spend record could not be read (${String(e?.code ?? 'error')})`; // error-ignored: no pass
   }
+}
+
+/** FIXUSER-1: true when owner message `key` has no spent record yet in the data folder (a check only, nothing written). */
+function ownerLineUnspent(folder, key, opts = {}) {
+  return ownerLineUnspentWhy(folder, key, opts) === true;
 }
 
 /**
@@ -467,10 +478,7 @@ function ownerAnswerOptions(transcript, folderOf) {
       };
       // FIXUSER-1: a refused call is judged as if it ran, but writes no record (the refusal stands in the hook).
       // OWNER-SPENT-DENY-1: a no-pass answer carries its reason (SPENT_ALREADY or why the record was not written).
-      if (HELD_SPENDS.has(transcript)) {
-        if (typeof folder !== 'string' || !folder) return 'no data folder is known';
-        return ownerLineUnspent(folder, key, { atOf }) || SPENT_ALREADY;
-      }
+      if (HELD_SPENDS.has(transcript)) return ownerLineUnspentWhy(folder, key, { atOf });
       return spendOwnerLineWhy(folder, key, { atOf });
     },
     // LOCK-GUARD-1 (item 3): the owner line the guard took for a call with no --owner-said, kept in the data folder.
@@ -501,6 +509,7 @@ function ownerAnswerOptions(transcript, folderOf) {
       }
     },
     // PHONE-PATH-1 r1 (security L2): an away ask the chat path just applied is closed, so away apply never runs it twice.
+    decideList: () => decideListAt(folderOf),
     onChatApply: (keys) => {
       if (HELD_SPENDS.has(transcript)) return; // FIXUSER-1: refused by another check, so nothing ran
       try {

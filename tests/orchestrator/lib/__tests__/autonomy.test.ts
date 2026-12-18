@@ -374,6 +374,14 @@ describe('attemptOnce: the key is in the state before the start, once', () => {
     const plain = AU.attemptOnce([], AU.entryFor(act, { now: 1 }), () => ({}), () => {}, () => null);
     expect(plain.entries).toHaveLength(1);
   });
+
+  it('BATCH-S26 r3 (gap M1): every pulse step that writes the state twice gives a reread (act.mjs wiring)', () => {
+    const src = fs.readFileSync(path.resolve('plugin/scripts/orchestrator/cli/pulse/act.mjs'), 'utf8');
+    const calls = src.split('AU.attemptOnce(').slice(1).map((s) => s.slice(0, s.indexOf('\n        );')));
+    expect(calls.length).toBeGreaterThanOrEqual(3);
+    for (const c of calls) expect(c).toMatch(/\(\) => AU\.readState\(FOLDER\)/);
+    expect(src).toMatch(/write: \(s\) => AU\.writeState\(folder, s\),\s*read: \(\) => AU\.readState\(folder\)/);
+  });
 });
 
 describe('deferOutcome: a --defer-all-L that moved nothing is no success (cicd-RV30)', () => {

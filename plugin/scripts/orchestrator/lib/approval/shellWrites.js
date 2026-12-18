@@ -290,6 +290,107 @@ function tarLists(args) {
 }
 
 /**
+ * BATCH-S26 r2 (owner design, sec M1 class): a run-time part in a name: an expansion ($, %VAR%, !VAR!), a command
+ * substitution (`…`, $(…)), a brace, glob or subscript, a splat (@) or a concatenation (+).
+ */
+const RUNTIME = /[$`%!@(){}[\]*?+]/;
+/** Bash commands that set (or remove) the variables named by their arguments: each argument's name part is checked. */
+const NAME_ARGS = /^(?:declare|typeset|export|local|readonly|let|unset)$/i;
+/** Bash commands whose every argument may name a variable (read -a arr, mapfile arr, getopts spec name). */
+const ALL_ARGS = /^(?:read|mapfile|readarray|getopts)$/i;
+/** PowerShell cmdlets (and aliases) that set, remove or write a variable or an env: item named by -Name/-Path or the first argument. */
+const PS_NAMED = /^(?:set|set-variable|sv|new-variable|nv|clear-variable|clv|remove-variable|rv|get-variable|gv|set-item|si|new-item|ni|remove-item|ri|rm|del|erase|clear-item|cli|rename-item|rni|move-item|mi|copy-item|cpi|set-content|sc|add-content|ac|clear-content|clc|set-itemproperty|sp|new-itemproperty)$/i;
+/** PowerShell options whose next word is a value, not a name (an unknown option counts as a switch: fail closed). */
+const PS_VALUE_OPT = /^-(?:value|itemtype|type|encoding|scope|option|description|visibility|filter|include|exclude|credential|stream|delimiter)$/i;
+/** PowerShell options whose next word is the name or path. */
+const PS_NAME_OPT = /^-(?:name|n|path|p|literalpath|lp|pspath|destination|newname)$/i;
+
+/** Words after which the next word is still at command position (a prefix or a keyword that starts a command). */
+const COMMAND_PREFIX = /^(?:env|sudo|doas|builtin|command|exec|nohup|time|nice|stdbuf|timeout|xargs|then|do|else|elif|if|while|until)$/i;
+
+/** A word read as a command word: the grouping and negation in front of it taken off. */
+const commandWord = (w) => w.replace(/^[({!`]+/, '');
+
+/**
+ * A name or path argument of a variable-setting command is readable: no run-time part, or a temp folder path ($TMP/…,
+ * ${TEMP}\…, $env:TMP\…) whose rest is literal (a file in the temp folder, never a variable or env: item).
+ */
+function literalName(word) {
+  if (!RUNTIME.test(word)) return true;
+  const m = /^\$(?:\{(?:TMP|TEMP)\}|env:(?:TMP|TEMP)|(?:TMP|TEMP))([/\\].*)$/i.exec(word);
+  return !!m && !RUNTIME.test(m[1]);
+}
+
+/**
+ * BATCH-S26 r2 (owner design 18.12: close the class by failing closed, not by a longer deny list): can the line (quotes
+ * and \ escapes taken out, backticks kept) set or name a variable whose name is only known at run time? Any of:
+ * - an assignment whose name holds a run-time part (`T${e}MP=`, `$'\x54MP'=`, `T$(:)MP=`, `T{M,}P=`, T`MP=);
+ * - a bash variable-setting command in ANY position (after ;, &&, |, {, (, !, a backtick, or a prefix such as env, sudo,
+ *   builtin, command, then, do) whose name argument holds one: declare/export/local/... (the part before =, `export
+ *   P=$HOME/bin` passes), read/mapfile (any argument), printf -v NAME and the attached printf -vNAME, for/select NAME;
+ * - a nameref (declare -n / local -n) or a PowerShell cmdlet (Set-Variable, Set-Item env:…, New-Item, Remove-Item, ...)
+ *   whose name or path argument holds one, unless it is a literal path in the temp folder;
+ * - an indirect expansion that assigns (${!n:=…}), an arithmetic context with an expansion ((( $n = 1 )), $[…]), a
+ *   splat (@p), the session state API (PSVariable, SessionState), or a sourced file (source, .).
+ * Then no name check can prove the line leaves the temp folder variable alone, so the caller fails closed. A line with
+ * only literal names (`rm -rf "$TMP/x"`, `set -e`, `A=1 rm …`, `export P=$HOME/bin`) is not hit. Pure.
+ */
+function nameBuiltAtRunTime(text) {
+  for (const m of text.matchAll(/(?:^|[\s;&|({!])([^\s=;&|]+?)\+?=/g)) {
+    if (!m[1].startsWith('-') && RUNTIME.test(m[1])) return true;
+  }
+  if (/\$\{!|\$\[|(?:^|[^\w$])@\w|PSVariable|SessionState/i.test(text)) return true;
+  if (/\(\([^)]*[$`]/.test(text)) return true;
+  for (const seg of text.split(/[;&|\n]+/)) {
+    const words = seg.trim().split(/\s+/).filter(Boolean);
+    let cmdPos = true;
+    for (let k = 0; k < words.length; k++) {
+      const cmd = commandWord(words[k]);
+      const args = words.slice(k + 1);
+      // BATCH-S26 r3 (tests M1): source and . count only at command position (segment start, after an opener such as
+      // { ( ! ` $(, or after a prefix, its options and A=1 words), so `cp -r . "$TMP/x"` and `tar … .` pass.
+      const atCmd = cmdPos || /^(?:[({!`]|\$\()/.test(words[k]);
+      const head = cmd.replace(/^\$\(/, '');
+      if (atCmd && /^(?:source|\.)$/.test(head)) return true;
+      cmdPos = atCmd && (head === '' || COMMAND_PREFIX.test(head) || head.startsWith('-') || /^\d+[smhd]?$/.test(head) || /^[A-Za-z_]\w*\+?=/.test(head));
+      if (/^(?:for|select)$/i.test(cmd) && args.length && RUNTIME.test(args[0])) return true;
+      if (NAME_ARGS.test(cmd)) {
+        if (args.some((a) => RUNTIME.test(a.split('=')[0].replace(/\+$/, '')))) return true;
+        // declare -n ref=$v: the target name is the value.
+        if (args.some((a) => /^-\w*n/.test(a)) && args.some((a) => RUNTIME.test(a))) return true;
+      }
+      if (ALL_ARGS.test(cmd) && args.some((a) => RUNTIME.test(a))) return true;
+      if (/^printf$/i.test(cmd)) {
+        for (let j = 0; j < args.length; j++) {
+          const a = args[j];
+          if (!a.startsWith('-')) break;
+          if (a === '-v' && RUNTIME.test(args[j + 1] ?? '')) return true;
+          if (/^-v./.test(a) && RUNTIME.test(a.slice(2))) return true;
+        }
+      }
+      if (PS_NAMED.test(cmd)) {
+        let positional = false;
+        for (let j = 0; j < args.length; j++) {
+          const a = args[j];
+          const attached = /^(-[\w-]+):(.*)$/.exec(a);
+          if (attached) {
+            if (!PS_VALUE_OPT.test(attached[1]) && !literalName(attached[2])) return true;
+          } else if (/^-[\w-]*$/.test(a)) {
+            if (PS_VALUE_OPT.test(a)) j++;
+            else if (PS_NAME_OPT.test(a) && !literalName(args[j + 1] ?? '')) return true;
+            else if (PS_NAME_OPT.test(a)) j++;
+          } else if (!positional) {
+            positional = true;
+            if (!literalName(a)) return true;
+          }
+        }
+      }
+    }
+  }
+  return false;
+}
+
+/**
  * AUD-B3-6 (B18): a target that starts with the temp folder variable ($TMP, ${TEMP}, PowerShell $env:TMP) and holds no
  * other run-time part, read as the temp folder (`tmp`) plus the rest; null when the line sets that variable itself or
  * the word is anything else (it stays unread; $TMPDIR too, which HF2-OWNER B3a pins as a variable that asks).
@@ -306,7 +407,14 @@ function tempWord(word, { tmp, line, env = process.env }) {
   // line that names the variable any other way than reading it ($TMP, ${TMP}, $env:TMP): an assignment, printf -v,
   // read, for … in, unset or export can change what it holds.
   if (!env?.[name] || /(?:^|[/\\])\.\.(?:[/\\]|$)/.test(rest)) return null;
-  const text = String(line ?? '');
+  // autonomi-RV12 (sec M3): the name checks read the line with its quotes and escapes taken out, as the shell joins
+  // the word (T"M"P=x, T\MP=x and PowerShell's T`MP are TMP=x); a line that evaluates text (eval, Invoke-Expression,
+  // iex) can build any name at run time, so it keeps the word unread.
+  const text = String(line ?? '').replace(/["'`\\]/g, '');
+  if (/(?:^|[^\w-])(?:eval|iex|invoke-expression)(?![\w-])/i.test(text)) return null;
+  // BATCH-S26 r2: the run-time name check keeps backticks (a command substitution, or PowerShell's escape: either way
+  // the name is not plainly literal) and reads a backslash as a path separator (PowerShell's $env:TMP\x).
+  if (nameBuiltAtRunTime(String(line ?? '').replace(/["']/g, '').replace(/\\/g, '/'))) return null;
   if (new RegExp(`(?:^|[^\\w])${name}\\s*=`, 'i').test(text)) return null;
   const bare = text.replace(new RegExp(`\\$(?:\\{${name}\\}|env:${name}|${name})(?!\\w)`, 'gi'), '');
   if (new RegExp(`(?:^|[^\\w.$])${name}(?![\\w.])`).test(bare)) return null;
@@ -585,4 +693,5 @@ function ownerRecordShellFinding(command, { transcript = null, folderOf = null, 
 
 module.exports = {
   ownerRecordShellFinding,
+  nameBuiltAtRunTime,
 };

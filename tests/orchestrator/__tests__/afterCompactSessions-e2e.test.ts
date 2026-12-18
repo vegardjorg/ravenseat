@@ -190,3 +190,28 @@ describe('the clear window after a push (CLEAR-WINDOW-1)', () => {
     expect(start('s4', 'startup', transcript(false))).toBe('');
   }, 120_000);
 });
+
+// COMPACT-ROW-1 (third smoke, its own data folder): a track subagent shares the orchestrator's session_id; its
+// SessionStart(compact) carries an agent_id and writes no scope:"session" compaction row (nor the session cost row), so
+// the orchestrator's compaction rate is not inflated (COMPACT-PAIR-1, 17.12: 75 session rows from 48 real compactions).
+// A main session (no agent_id) keeps its row.
+describe('the session compaction row is a main session row only (COMPACT-ROW-1)', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'compact-row-'));
+  afterAll(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
+  const times = path.join(dir, 'times.jsonl');
+  const compactOf = (payload: object) =>
+    run('hook-after-compact.mjs', [], JSON.stringify({ hook_event_name: 'SessionStart', source: 'compact', transcript_path: transcript(false), cwd: dir, ...payload }), dir);
+  const sessionRows = () =>
+    (fs.existsSync(times) ? fs.readFileSync(times, 'utf8').split('\n').filter(Boolean) : [])
+      .map((l) => JSON.parse(l))
+      .filter((r) => r.event === 'compact' && r.scope === 'session');
+
+  it('a track compaction (agent_id, the orchestrator session id) writes no session row; a main-session compaction keeps its row', () => {
+    compactOf({ session_id: 's-orch', agent_id: 'a-track-1', agent_type: 'track' });
+    expect(sessionRows()).toEqual([]);
+    compactOf({ session_id: 's-orch' });
+    const rows = sessionRows();
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ scope: 'session', session_id: 's-orch' });
+  }, 120_000);
+});

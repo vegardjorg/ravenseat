@@ -155,3 +155,57 @@ describe('OWNER-GUARD-NODIALOG-1: merge --allow-guard on the owner fresh line', 
     expect(PG.assess(`${R} merge DX-1 ${G}`, STD)?.decision).toBe('deny');
   });
 });
+
+// autonomi-RV12 (OWNER-SPENT-DENY-1 tests L3): the spent-line deny paths no flow test reached.
+describe('ownerLineSpentDeny: joined reasons, add grants and an unrecorded entry', () => {
+  const OC = require('../../../../plugin/scripts/orchestrator/lib/approval/ownerCall.js');
+  const line = { text: 'yes to Q-1, and grant T-2 the hook' };
+  const resolve = { name: 'resolve', args: ['Q-1', '--answer', 'yes', '--by', 'owner'] };
+  const grant = { name: 'edit', args: ['T-2', '--add-files', 'plugin/scripts/orchestrator/hook-push-guard.mjs', '--by', 'owner'] };
+  const add = { name: 'add', args: ['--add-files', 'plugin/scripts/orchestrator/hook-x.mjs', '--by', 'owner'] };
+
+  it('answers and a grant in one command: both pointers, the decide names the answer ids only', () => {
+    const f = OC.ownerLineSpentDeny([{ call: resolve, why: OC.SPENT }, { call: grant, why: OC.SPENT }], line);
+    expect(f).toMatchObject({ decision: 'deny', rule: 'owner-line-one-pass' });
+    expect(f.reason).toMatch(/decide --apply-recommended --ids "Q-1"/);
+    expect(f.reason).toMatch(/A file grant passes once per owner line and task: .*names T-2/);
+  });
+
+  it('an add --add-files grant gets the new-line pointer, not a decide', () => {
+    const f = OC.ownerLineSpentDeny([{ call: add, why: OC.SPENT }], line);
+    expect(f.reason).toMatch(/A file grant passes once per owner line/);
+    expect(f.reason).not.toMatch(/decide --apply-recommended/);
+  });
+
+  it('one unrecorded entry among spent ones words the whole deny as not recorded', () => {
+    const f = OC.ownerLineSpentDeny([{ call: resolve, why: OC.SPENT }, { call: grant, why: 'the spend record could not be written (EACCES)' }], line);
+    expect(f.decision).toBe('deny');
+    expect(f.reason).toMatch(/could not be recorded \(the spend record could not be written \(EACCES\)\)/);
+    expect(f.reason).not.toMatch(/already gave its one pass/);
+  });
+});
+
+// autonomi-RV12 (OWNER-SPENT-DENY-1 tests L2): a held call (another check refused it) is only checked, never spent; its
+// no-pass reason says spent only when the record is there.
+describe('held owner spend: the reason it gives no pass', () => {
+  it('unspent passes, a spent record is SPENT, no data folder is its own reason', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'owner-held-'));
+    dirs.push(dir);
+    const transcript = join(dir, 'session.jsonl');
+    const data = join(dir, 'data');
+    AA.holdOwnerSpend(transcript);
+    try {
+      const held = AA.ownerAnswerOptions(transcript, () => data);
+      expect(held.ownerSpend('k-1')).toBe(true);
+      const SP = require('../../../../plugin/scripts/orchestrator/lib/approval/spend.js');
+      AA.releaseOwnerSpend(transcript);
+      expect(SP.spendOwnerLineWhy(data, 'k-1')).toBe(true);
+      AA.holdOwnerSpend(transcript);
+      expect(held.ownerSpend('k-1')).toBe(SP.SPENT_ALREADY);
+      expect(AA.ownerAnswerOptions(transcript, () => null).ownerSpend('k-1')).toBe('no data folder is known');
+      expect(held.ownerSpend('')).toBe('the owner line has no key');
+    } finally {
+      AA.releaseOwnerSpend(transcript);
+    }
+  });
+});

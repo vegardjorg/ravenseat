@@ -2126,6 +2126,10 @@ function searchOnly(words) {
     if (w === '--') break;
     // A word that starts with a variable ("$OPT") can be any flag once expanded: it is not read, so not skipped.
     if (/^\$/.test(w)) return false;
+    // autonomi-RV12 (sec M1): a word whose unquoted part holds a glob or brace (* ? [ { }) can expand into a flag
+    // (`--{pre,x}`, a file named -O…) or is a PowerShell script block: not read, so not skipped. findstr is exempt: its
+    // options are /X words and it reads every other word as search text or a file.
+    if (program !== 'findstr' && /[*?[{}]/.test(unquotedPart(words[j]))) return false;
     if (w.startsWith('-') && w !== '-' && !flagOk(w)) return false;
   }
   return true;
