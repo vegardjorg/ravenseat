@@ -14,7 +14,8 @@ const { CHAT_PATH_NOTE } = require('./awayBridge.js');
 const { callIds, readingCovers, lineNamesCall, assentNamesCall } = require('./ownerLine.js');
 const { assentMode, ASSENT_KEEP_MS, looseAssentNamesCall, lineMode } = require('./assent.js');
 const { grantText, GRANT_TOKEN, ALWAYS_RULES, QUEUE_WORK_TOKEN, queueWorkNote, coveringGroup, answerGroup, keptRule, trustCall, unsafeNeighbour, bulkDecideBlocked, recommendedOwnerCall, grantDialogOn, GRANT_DIALOG_NOTE } = require('./grants.js');
-const { bareOwnerLine, callKey, variantKey, ownerLineFrom, spendOnce, recordedOwnerAnswer, addOnly, protectedGrant, questionGrantFiles, questionGrantMarked, lineOwnerCall, chatCall, ownerLineSpentDeny, ownerFlagLineDeny, spendWhy, SPENT } = require('./ownerCall.js');
+const { bareOwnerLine, callKey, variantKey, ownerLineFrom, recordedOwnerAnswer, addOnly, protectedGrant, questionGrantFiles, questionGrantMarked, lineOwnerCall, chatCall, ownerLineSpentDeny, ownerFlagLineDeny } = require('./ownerCall.js');
+const { ownerLineLateDeny, lateQuestions, spendKeys, spendAll, keysSpentWhy, wordGrant, wordGrantDeny } = require('./ownerCall.js');
 const { ownerLineNote, callShown } = require('./lineNotes.js');
 const { autoSaidRecord, unverifiedSaidRecord, chatApplied } = require('./spend.js');
 
@@ -597,11 +598,14 @@ function findingOf(
     now = Date.now(),
     onChatApply = null,
     questionOf = null,
+    decideList = null,
   } = {},
   cleanOnly = false,
 ) {
   const oldCalls = [];
   const spentCalls = []; // OWNER-SPENT-DENY-1
+  const lateCalls = []; // OWNER-SPENT-DECIDE-1
+  const wordDenies = []; // OWNER-SPENT-DECIDE-1 (H4W)
   const flagDenies = []; // OWNER-GUARD-NODIALOG-1
   let spentLine = null;
   const read = SC.commandList(String(command ?? ''));
@@ -655,7 +659,7 @@ function findingOf(
       // LOCK-GUARD-1 r4 (security M1, M2): a bulk decide and a protected grant (edit/add, or a resolve whose question
       // grants protected files) never take the note branch below: they keep the one dialog.
       const isBulk = String(call.name ?? '') === 'decide' && bulkDecideBlocked((call.args ?? []).map(String));
-      const qFiles = grantDialog ? questionGrantFiles(call, protectedPaths, questionOf) : [];
+      const qFiles = grantDialog ? questionGrantFiles(call, protectedPaths, questionOf, decideList) : [];
       // r5-r7 (security M1/H1, one rule for the class): the guard reads queue.json once, before the line runs, so an
       // owner answer call next to a queue call not known safe (SAME_LINE_SAFE; any --file input, an unknown or unreadable
       // call) keeps the one dialog.
@@ -718,6 +722,13 @@ function findingOf(
         matches = recordedOwnerAnswer(cur, o, line.text, protectedPaths, grantDialog);
         // LANG-WORDS-1: no older line for a bare assent: every older line has a newer owner message after it.
       }
+      // OWNER-SPENT-DECIDE-1 (orchestrator 18.12, the owner's one-line answers): a line answers only questions asked
+      // before it; an answer (resolve or decide) to a question registered after the line is a deny, never a dialog.
+      const late = line && modeOf(ownerLineMode) !== 'ask' ? lateQuestions(call, line, questionOf, decideList) : [];
+      if (late.length) {
+        lateCalls.push({ call, late });
+        continue;
+      }
       // HF-FLOW-C: a bare assent names the ids of the question it answers (assentNamesCall). It passes ONE call: its
       // spend key is the owner message alone, so a second call on the same "yes" is spent.
       const byAssent = matches && !byLine && !byReading && assentNamesCall(line, call);
@@ -741,6 +752,8 @@ function findingOf(
             : isGrant
               ? grantKey()
               : `${line.key}\u0000${callKey(call)}`;
+      // OWNER-SPENT-DECIDE-1: a FILE GRANT answer (resolve or decide alike) spends the line once per question id.
+      const keys = line ? spendKeys(qFiles.length ? call : null, line.key, key) : [key];
       const pass = (note) => {
         passed += 1;
         passedCalls.push({ key: variantKey(call), t: JSON.stringify(c.t), ck: callKey(call) });
@@ -749,8 +762,8 @@ function findingOf(
         if (autoSaid && line) autoSaidRecord(ownerRecord, call, line);
         if (note) ownerLineNote(note);
       };
-      if (named && !used.has(key) && spendOnce(ownerSpend, key, spent)) {
-        used.add(key);
+      if (named && !keys.some((k) => used.has(k)) && spendAll(ownerSpend, keys, spent)) {
+        for (const k of keys) used.add(k);
         pass(null);
         continue;
       }
@@ -765,10 +778,16 @@ function findingOf(
       // batched decide instead. It never passes. approvals.ownerLine ask keeps the dialog the owner chose. r1 (gap M2):
       // a second call on a key an earlier call of the same command took (used) is spent too. A spend that could not be
       // recorded is a deny that says so (spendWhy).
-      const spentWhy = !line ? null : used.has(key) ? SPENT : spendWhy(spent, key);
+      const spentWhy = !line ? null : keysSpentWhy(spent, used, keys);
       if (named && line && spentWhy && modeOf(ownerLineMode) !== 'ask') {
         spentCalls.push({ call, why: spentWhy });
         spentLine = spentLine ?? line;
+        continue;
+      }
+      // OWNER-SPENT-DECIDE-1 (H4W, the owner's choice: no new dialog): a FILE GRANT decide by decide's own words whose
+      // line or reading does not name every id and file is a deny naming them; a literal-id grant keeps its one dialog.
+      if (qBlocked && line && !mixed && wordGrant(call) && modeOf(ownerLineMode) !== 'ask') {
+        wordDenies.push(wordGrantDeny(call, qFiles));
         continue;
       }
       // OWNER-GUARD-NODIALOG-1: no line passes the merge override (no --owner-said, no owner line, a quote that is none
@@ -821,7 +840,9 @@ function findingOf(
     texts.push(o.rule === 'outbound-github' ? outboundText(call, o, outboundPreview) : callText(call, o, tip, answersOf, opsOf));
   }
   if (oldCalls.length) return ownerLineOldDeny(oldCalls, now);
+  if (lateCalls.length) return ownerLineLateDeny(lateCalls);
   if (spentCalls.length) return ownerLineSpentDeny(spentCalls, spentLine);
+  if (wordDenies.length) return wordDenies[0];
   if (flagDenies.length) return flagDenies[0];
   if (!outboundOnly && boardApi(command, boardPort)) {
     rule = rule ?? 'override-board-api';
