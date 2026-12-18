@@ -1,6 +1,6 @@
 // CLW-2 (LOG-8, build plan B5.4): a class U task's delivery is its report, not commits. Unit level: the pure rule
 // (cli/merge/receive.mjs reportDelivery) and its lines (reportTakenLine, reportNotTakenLine, receiveRecord.mjs
-// reportDoneLine). No process is started; the CLI path is in __tests__/receiveReportDelivery-cli.test.ts.
+// reportDoneLine). No process is started; the CLI path is in __tests__/receiveEndedQuestion.test.ts (CLW-2 block).
 import { describe, expect, it } from 'vitest';
 
 const receive = () => import('../../../../plugin/scripts/orchestrator/cli/merge/receive.mjs');
