@@ -22,8 +22,9 @@ const SAMPLE_DIR = path.join(__dirname, '..', '..', '..', 'docs', 'queue', 'hook
 const HOOK_DIR = '.ravenseat/hooks';
 
 /**
- * The samples. blockable: the sample reads `--block` and then answers { block } instead of { note }.
- * @type {ReadonlyArray<{ name: string, event: string, file: string, purpose: string, blockable: boolean }>}
+ * The samples. blockable: the sample reads `--block` and then answers { block } instead of { note }. events: every event
+ * enable wires the sample on (default [event]; notify-sound rides two).
+ * @type {ReadonlyArray<{ name: string, event: string, events: ReadonlyArray<string>, file: string, purpose: string, blockable: boolean }>}
  */
 const SAMPLES = Object.freeze(
   [
@@ -62,7 +63,64 @@ const SAMPLES = Object.freeze(
       purpose: 'a Slack message when the queue has nothing left to do (the URL from SLACK_WEBHOOK_URL)',
       blockable: false,
     },
-  ].map((s) => Object.freeze(s)),
+    {
+      name: 'auto-approve-rules',
+      event: 'before.merge',
+      file: 'auto-approve-rules.mjs',
+      purpose: 'approves small class K tasks that change only docs or tests (needs "may": ["approve"], which you add yourself)',
+      blockable: false,
+    },
+    {
+      name: 'standup-note',
+      event: 'after.merge',
+      file: 'standup-note.mjs',
+      purpose: "appends each merged task's id and title to a daily Markdown note (folder from STANDUP_DIR)",
+      blockable: false,
+    },
+    {
+      name: 'notify-sound',
+      event: 'owner.needed',
+      events: ['owner.needed', 'queue.idle'],
+      file: 'notify-sound.mjs',
+      purpose: 'a short beep or system sound when questions wait or the queue is idle; no network',
+      blockable: false,
+    },
+    {
+      name: 'notify-discord',
+      event: 'owner.needed',
+      file: 'notify-discord.mjs',
+      purpose: 'a Discord message when owner questions wait (the URL from DISCORD_WEBHOOK_URL)',
+      blockable: false,
+    },
+    {
+      name: 'direnv-allow',
+      event: 'worktree.created',
+      file: 'direnv-allow.mjs',
+      purpose: 'runs direnv allow in a new worktree that has an .envrc, when direnv is installed',
+      blockable: false,
+    },
+    {
+      name: 'sqlite-test-clone',
+      event: 'worktree.created',
+      file: 'sqlite-test-clone.mjs',
+      purpose: 'copies a SQLite test database (the path from SQLITE_TEST_DB) into a new worktree',
+      blockable: false,
+    },
+    {
+      name: 'commitlint',
+      event: 'before.merge',
+      file: 'commitlint.mjs',
+      purpose: 'notes commit subjects on the branch that do not follow Conventional Commits',
+      blockable: true,
+    },
+    {
+      name: 'bundle-size',
+      event: 'before.merge',
+      file: 'bundle-size.mjs',
+      purpose: 'notes when a built bundle (BUNDLE_PATH, BUNDLE_MAX_KB) is over its size limit or grew past BUNDLE_MAX_GROWTH_PCT',
+      blockable: true,
+    },
+  ].map((s) => Object.freeze({ ...s, events: Object.freeze(s.events ?? [s.event]) })),
 );
 
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
@@ -79,7 +137,7 @@ function scriptRel(name) {
 
 /** The catalog as lines, for a usage error and `ravenseat hooks enable` without a name. */
 function catalogLines() {
-  return SAMPLES.map((s) => `  ${s.name} (${s.event}${s.blockable ? ', note by default, --block to block' : ''}): ${s.purpose}`);
+  return SAMPLES.map((s) => `  ${s.name} (${s.events.join(', ')}${s.blockable ? ', note by default, --block to block' : ''}): ${s.purpose}`);
 }
 
 /** True when a config entry runs this script (a "./" prefix and backslashes count as the same path). */
@@ -157,22 +215,27 @@ function enableSample(name, { root, configFile, block = false, sampleDir = SAMPL
 
   const cmd = ['node', rel, ...(block ? ['--block'] : [])];
   const hooks = isObject(cfg.obj.hooks) ? cfg.obj.hooks : {};
-  const list = Array.isArray(hooks[s.event]) ? hooks[s.event] : [];
-  const at = list.findIndex((e) => entryRuns(e, rel));
-  let next = list;
-  if (at < 0) next = [...list, { cmd, required: false }];
-  else if (JSON.stringify(list[at].cmd) !== JSON.stringify(cmd)) next = list.map((e, i) => (i === at ? { ...e, cmd } : e));
-  if (next === list) lines.push(`hooks.${s.event} already runs ${rel}${block ? ' with --block' : ''} (queue.config.json not changed).`);
-  else {
-    let text;
-    try {
-      text = SV().setJsonText(cfg.text, ['hooks', s.event], next);
-      write(configFile, text);
-    } catch (e) {
-      return { code: 1, lines: [...lines, `hooks enable: could not write ${configFile} (${e.message}).`] };
+  // Each event the sample rides on, in one text: one write for all of them (none when nothing changes).
+  let text = cfg.text;
+  const changed = [];
+  try {
+    for (const ev of s.events) {
+      const list = Array.isArray(hooks[ev]) ? hooks[ev] : [];
+      const at = list.findIndex((e) => entryRuns(e, rel));
+      let next = list;
+      if (at < 0) next = [...list, { cmd, required: false }];
+      else if (JSON.stringify(list[at].cmd) !== JSON.stringify(cmd)) next = list.map((e, i) => (i === at ? { ...e, cmd } : e));
+      if (next === list) lines.push(`hooks.${ev} already runs ${rel}${block ? ' with --block' : ''} (queue.config.json not changed).`);
+      else {
+        text = SV().setJsonText(text, ['hooks', ev], next);
+        changed.push(ev);
+      }
     }
-    lines.push(`hooks.${s.event} now runs ${cmd.join(' ')} (required false; queue.config.json updated).`);
+    if (changed.length) write(configFile, text);
+  } catch (e) {
+    return { code: 1, lines: [...lines, `hooks enable: could not write ${configFile} (${e.message}).`] };
   }
+  for (const ev of changed) lines.push(`hooks.${ev} now runs ${cmd.join(' ')} (required false; queue.config.json updated).`);
   lines.push(`The file: ${dest} (read it before you run it).`);
   lines.push(`Nothing ran. Try it with: ravenseat hooks test ${s.event}`);
   return { code: 0, lines };
@@ -194,13 +257,17 @@ function disableSample(name, { root, configFile, write = writeAtomic }) {
     return { code: 1, lines: [`hooks disable: ${e.message}. Nothing was changed.`] };
   }
   const rel = scriptRel(name);
-  const list = isObject(cfg.obj.hooks) && Array.isArray(cfg.obj.hooks[s.event]) ? cfg.obj.hooks[s.event] : [];
-  const next = list.filter((e) => !entryRuns(e, rel));
-  if (next.length === list.length) return { code: 0, lines: [`${name} is not enabled (no hooks.${s.event} entry runs ${rel}).`] };
+  let text = cfg.text;
+  const removed = [];
   try {
-    const text = next.length
-      ? SV().setJsonText(cfg.text, ['hooks', s.event], next)
-      : SV().removeJsonText(cfg.text, ['hooks', s.event]);
+    for (const ev of s.events) {
+      const list = isObject(cfg.obj.hooks) && Array.isArray(cfg.obj.hooks[ev]) ? cfg.obj.hooks[ev] : [];
+      const next = list.filter((e) => !entryRuns(e, rel));
+      if (next.length === list.length) continue;
+      text = next.length ? SV().setJsonText(text, ['hooks', ev], next) : SV().removeJsonText(text, ['hooks', ev]);
+      removed.push(ev);
+    }
+    if (!removed.length) return { code: 0, lines: [`${name} is not enabled (no hooks.${s.events.join('/')} entry runs ${rel}).`] };
     write(configFile, text);
   } catch (e) {
     return { code: 1, lines: [`hooks disable: could not write ${configFile} (${e.message}).`] };
@@ -208,7 +275,7 @@ function disableSample(name, { root, configFile, write = writeAtomic }) {
   const kept = fs.existsSync(path.join(root, ...rel.split('/')));
   return {
     code: 0,
-    lines: [`Removed ${rel} from hooks.${s.event} (queue.config.json updated).${kept ? ` The file ${rel} is kept.` : ''}`],
+    lines: [`Removed ${rel} from ${removed.map((ev) => `hooks.${ev}`).join(' and ')} (queue.config.json updated).${kept ? ` The file ${rel} is kept.` : ''}`],
   };
 }
 
