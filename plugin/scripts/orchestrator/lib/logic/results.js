@@ -752,7 +752,8 @@ function changedFunctions(patch, { max = 20 } = {}) {
 }
 
 /** reviewer-security's on-demand reference (plugin/docs/reviewer-web-checkpoints.md), absolute in this plugin copy. */
-const WEB_CHECKPOINTS = require('node:path').resolve(__dirname, '..', '..', '..', '..', 'docs', 'reviewer-web-checkpoints.md');
+const PLUGIN_DIR = require('node:path').resolve(__dirname, '..', '..', '..', '..');
+const WEB_CHECKPOINTS = require('node:path').join(PLUGIN_DIR, 'docs', 'reviewer-web-checkpoints.md');
 
 /** The delta prompt line that names the changed functions (changedFunctions); null when there are none. */
 function changedFunctionsLine(list) {
