@@ -1,7 +1,7 @@
 // =============================================================
 // queue-board/api/hooks.mjs: the Hooks panel's routes (HOOKS-BOARD-1).
 //
-// GET /api/hooks lists every catalog sample (lib/hookCatalog.js SAMPLES: name, event, what it does, blockable, on or
+// GET /api/hooks lists every catalog sample (lib/hookCatalog.js SAMPLES: name, its events, what it does, blockable, on or
 // off for this project, edited by you) and every other hook under hooks.<event> in queue.config.json ("your own
 // hook", read only), each with the last run from <dataFolder>/hooks.log when the log has one. The env variables a
 // sample reads are shown as set or not set, never the value. An own hook's command is shown redacted (shownCmd).
@@ -146,22 +146,31 @@ export function hooksList({ root, configFile, folder, env = process.env, sampleD
   const sampleRels = new Set(HC.SAMPLES.map((s) => HC.scriptRel(s.name)));
   const samples = HC.SAMPLES.map((s) => {
     const rel = HC.scriptRel(s.name);
-    const list = Array.isArray(hooks[s.event]) ? hooks[s.event] : [];
-    const entry = list.find((e) => runsScript(e, rel)) ?? null;
+    // FIX-HOOKS-SAMPLES-1 (external review M2): a multi-event sample (notify-sound, the team syncs) is wired on each of
+    // its events; it is on when any of them runs it, and its last run is the newest over all of them.
+    const events = Array.isArray(s.events) && s.events.length ? [...s.events] : [s.event];
+    const entries = events.flatMap((ev) => (Array.isArray(hooks[ev]) ? hooks[ev] : []).filter((e) => runsScript(e, rel)).map((e) => ({ ev, e })));
     const shipped = readText(path.join(sampleDir, s.file));
     const copy = readText(path.join(root, ...rel.split('/')));
+    const hook = UH.hookName(['node', rel]);
+    const last = events
+      .map((ev) => runs.get(`${ev} ${hook}`) ?? null)
+      .filter(Boolean)
+      .reduce((a, b) => (a && (a.time ?? '') >= (b.time ?? '') ? a : b), null);
     return {
       name: s.name,
       event: s.event,
+      events,
+      onEvents: [...new Set(entries.map((x) => x.ev))],
       purpose: s.purpose,
       blockable: s.blockable,
-      on: !!entry,
-      blocking: !!entry && entry.cmd.includes('--block'),
+      on: entries.length > 0,
+      blocking: entries.some((x) => x.e.cmd.includes('--block')),
       script: rel,
       shipped: shipped != null,
       copy: copy == null ? 'none' : shipped != null && copy === shipped ? 'same' : 'edited',
       env: sampleEnv(shipped).map((name) => ({ name, set: typeof env[name] === 'string' && env[name] !== '' })),
-      last: runs.get(`${s.event} ${UH.hookName(['node', rel])}`) ?? null,
+      last,
     };
   });
   const own = [];

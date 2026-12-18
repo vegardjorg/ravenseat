@@ -1,0 +1,1 @@
+Fixed: The auto-approve-rules sample finds a config in .ravenseat/ or QUEUE_CONFIG and never approves the merge guard's extra hook configs; the hooks board shows every event of a multi-event sample and no longer draws into another panel after a fast toggle; jira-sync and linear-sync write their link file atomically.
