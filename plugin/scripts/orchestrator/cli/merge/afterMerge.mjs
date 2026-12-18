@@ -211,6 +211,7 @@ export function afterMerge({
       // Never resume on top of commits nobody checked: the merge is undone first, and receive runs again.
       ML.clearState(FOLDER, id);
     } else if (res.stop.step === 'fill') {
+      { const push = triggerAutoPush({ cfg: CONFIG, folder: FOLDER, root: GIT_ROOT }); if (push.line) console.log(push.line); }
       console.log(`${id} is merged${keepReview ? ' and stays in review' : ' and done'}; only fill did not start new tracks. Nothing of the merge is left to resume: run ${CLI} fill when the queue may start tracks again.`);
     } else if (containsCommit(trackTip, `refs/heads/${BASE}`)) {
       const left = ML.remainingSteps(plan.step, mstate.steps_done);
