@@ -163,7 +163,7 @@ const PROOF = { ciProof: true, ciProofWorkflows: ['CI'], mode: 'threshold' };
 
 describe('push guard: a push from a source to a new batch/ branch (HF2-PUSH A1)', () => {
   it('in push mode owner a batch/ push without the owner\'s word is denied, the CI proof on or not', () => {
-    const r = batchSource({ ciProof: true, ciProofWorkflows: ['CI'] });
+    const r = batchSource({ ciProof: true, ciProofWorkflows: ['CI'], mode: 'owner' });
     const out = r.run(`git push origin ${r.c2}:refs/heads/batch/2026-12-16-1`);
     expect(out?.permissionDecision).toBe('deny');
     expect(out?.permissionDecisionReason).toMatch(/only the owner's "push" starts one/);

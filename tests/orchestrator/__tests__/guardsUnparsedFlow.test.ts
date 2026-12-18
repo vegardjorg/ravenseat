@@ -238,6 +238,21 @@ describe('a program built from pieces in variables', () => {
       });
     },
   );
+  // The switch itself (lib/pushGuard.js assess, the unread-command rule), below the hook's owner-record class, which
+  // fires first for every such line in the hook: off passes, agents denies a queue agent, all also asks the main session.
+  it.each([
+    ['off', null, null],
+    ['agents', 'deny', null],
+    ['all', 'deny', 'ask'],
+  ])('lib/pushGuard.js assess, guards.unreadCommand %s: agent %s, main session %s (rule unread-command)', (mode, agent, main) => {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const PG = require('../../../plugin/scripts/orchestrator/lib/pushGuard.js');
+    const at = (agentType: string | undefined) => PG.assess('"$NODE" x.js', { agentType, unreadCommand: mode, baseBranch: 'main' });
+    for (const [r, want] of [[at('track'), agent], [at(undefined), main]] as const) {
+      expect(r?.decision ?? null).toBe(want);
+      if (want) expect(r.rule).toBe('unread-command');
+    }
+  });
   it('with guards.unreadCommand off the owner-record class is what stops it', () => {
     withUnreadCommand('off', () => {
       expect(shellRule(allHidden, 'agent')).toBe('owner-record-write');

@@ -157,6 +157,8 @@ describe('hook-write-guard.mjs reads the task through the helper', () => {
     // SEC-EASE-2 (b210c87aa): a protected path outside the merge stop floor (vitest.config.ts) is only a merge warning
     // now, so the write warning comes from a path on the floor (package.json).
     expect(p.run('package.json').hookSpecificOutput.additionalContext).toContain('task A-1');
+    // An eased path gets no write warning (lib/writeWarn.js reads violations only; PL-FINDING-267).
+    expect(p.run('vitest.config.ts')).toBeNull();
   });
 
   for (const [name, text] of [['missing', null], ['corrupt', '{"tasks": [ broken']] as const) {
