@@ -380,6 +380,7 @@ describe('tamperReason: a track-denied folder of the data folder (issues/)', () 
       'cd scripts/.queue/issues && echo {} > poll.json',
       'Set-Location C:\\p\\scripts\\.queue\\issues; Set-Content poll.json x',
       'echo {} > scripts/.queue/issues/sub/deep/x.json',
+      'touch scripts/.queue/issues/99.md',
     ])
       expect(GE.tamperReason(bad), bad).toMatch(DENIED);
   });

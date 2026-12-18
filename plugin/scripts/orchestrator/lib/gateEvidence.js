@@ -2350,7 +2350,7 @@ const stateWordRe = (name) => new RegExp(`(?:^|[\\s/=:(,;|&<>])${name}`);
 const stateRedirectRe = (name) => new RegExp(`(?:^|[^=>-])(?:&|\\*)?>>?\\|?\\s*(?:\\S*[/=:(])?${name}`);
 /** Commands and calls that write, move, copy over or remove a file (sh, cmd, PowerShell, node, git). */
 const WRITE_WORDS = [
-  'tee', 'cp', 'mv', 'rm', 'ln', 'dd', 'truncate', 'install', 'sponge', 'del', 'erase', 'copy', 'move', 'ren', 'rename',
+  'tee', 'cp', 'mv', 'rm', 'ln', 'dd', 'touch', 'truncate', 'install', 'sponge', 'del', 'erase', 'copy', 'move', 'ren', 'rename',
   'set-content', 'add-content', 'out-file', 'clear-content', 'remove-item', 'move-item', 'copy-item', 'new-item',
   'rename-item', 'writefile(?:sync)?', 'appendfile(?:sync)?', 'writealltext', 'rmsync', 'unlink(?:sync)?', 'renamesync',
   'copyfile(?:sync)?',
