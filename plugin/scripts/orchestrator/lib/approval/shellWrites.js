@@ -111,16 +111,25 @@ function shellCommands(text) {
     }
     if (ch === '`') {
       const q = text.indexOf('`', i + 1);
-      word().unread = true;
-      if (q < 0) {
+      // SHELLWRITES-ESC-CLASS-1 (M8, owner class 18.12): a pair never spans ; | & or a new line, so `Remove-`Item a;
+      // Re`move-Item x` and `echo a`; rm x; `b` stay two commands here; bash's reading (the inside of a backtick
+      // substitution run as commands) is read on its own (substitutionBodies), so either reading that writes asks.
+      if (q < 0 || /[;|&\n]/.test(text.slice(i + 1, q))) {
         // M8 (review 18.12): a lone backtick is no substitution (bash refuses the line), so the line runs as PowerShell,
         // where it escapes the next character (Set-`Item): the rest of the line stays commands, never one hidden word.
+        // An escaped ; | & still ends the command here (fail closed: a split the shell may not make only reads more).
+        if (/[;|&]/.test(text[i + 1] ?? '')) {
+          i++;
+          continue;
+        }
+        word().unread = true;
         word().text += text[i + 1] ?? '';
         i += 2;
         continue;
       }
-      word().text += text.slice(i, q < 0 ? n : q + 1);
-      i = q < 0 ? n : q + 1;
+      word().unread = true;
+      word().text += text.slice(i, q + 1);
+      i = q + 1;
       continue;
     }
     if (ch === '$' && text[i + 1] === '(') {
@@ -320,6 +329,71 @@ const COMMAND_PREFIX = /^(?:env|sudo|doas|builtin|command|exec|nohup|time|nice|s
  * (M8, review 18.12: bash runs `\printf` and `pr\intf` as printf, PowerShell runs Set-`Item as Set-Item).
  */
 const commandWord = (w) => w.replace(/^[({!`]+/, '').replace(/[\\`]/g, '');
+/** SHELLWRITES-ESC-CLASS-1: an option word as the shell reads it: every \ and backtick taken out (\-v, -\v and -`v are -v). */
+const optionWord = (w) => String(w ?? '').replace(/[\\`]/g, '');
+
+/**
+ * SHELLWRITES-ESC-CLASS-1 (M8, owner class 18.12): the names a command word can run as, lower case, with .exe .cmd .bat
+ * .com taken off: with every \ and backtick taken out (bash runs r\m and \rm as rm, PowerShell runs Re`move-Item as
+ * Remove-Item), and as its last path segment (C:\tools\rm.exe is rm). A caller counts the word as a command when any
+ * form is one, so an escape never hides a command the guard knows.
+ */
+function nameForms(text) {
+  const plain = (s) => s.toLowerCase().replace(/\.(?:exe|cmd|bat|com)$/, '');
+  const t = String(text ?? '').replace(/^[({!]+(?=.)/, '');
+  return [...new Set([plain(t.replace(/[\\`]/g, '')), plain(t.replace(/`/g, '').replace(/\\/g, '/').split('/').pop())])];
+}
+const namedOneOf = (text, set) => nameForms(text).some((f) => set.has(f));
+/**
+ * SHELLWRITES-ESC-CLASS-1: a lexed word whose text is only known at run time ($x, $(…), `…`, %X%); a word that is only
+ * escaped (PowerShell's lone backtick, Set-`Item) keeps no backtick in its text and is read by its name forms instead.
+ */
+const builtAtRunTime = (w) => !!w?.unread && /[$%`]/.test(w.text);
+
+/**
+ * SHELLWRITES-ESC-CLASS-1: the bodies of the command substitutions on a raw line ($(…), <(…), >(…) and `…`), read as
+ * bash runs them: a backtick pair may span ; | & and new lines here, a backtick after an odd run of \ is literal.
+ * Quotes are not honoured (a '$(…)' in single quotes is read too: fail closed, it only reads more). Pure.
+ */
+function substitutionBodies(text) {
+  const out = [];
+  const n = text.length;
+  let open = -1;
+  for (let i = 0; i < n; i++) {
+    const ch = text[i];
+    if (ch === '`') {
+      let k = i - 1;
+      while (k >= 0 && text[k] === '\\') k--;
+      if ((i - 1 - k) % 2 === 1) continue;
+      if (open < 0) open = i;
+      else {
+        out.push(text.slice(open + 1, i));
+        open = -1;
+      }
+    } else if (open < 0 && (ch === '$' || ch === '<' || ch === '>') && text[i + 1] === '(') {
+      // Its end with the quotes inside honoured and with them ignored: both bodies are read (a quote can not hide a
+      // command from one reading without showing it to the other).
+      const ends = [true, false].map((quoted) => {
+        let depth = 0;
+        for (let j = i + 1; j < n; j++) {
+          const c = text[j];
+          if (quoted && (c === "'" || c === '"')) {
+            const q = text.indexOf(c, j + 1);
+            if (q < 0) return n;
+            j = q;
+          } else if (c === '(') depth++;
+          else if (c === ')' && --depth === 0) return j;
+        }
+        return n;
+      });
+      for (const j of new Set(ends)) out.push(text.slice(i + 2, j));
+      i = Math.max(...ends);
+    }
+  }
+  // An unpaired backtick: bash reads the rest of the line as its body (the line fails there, but fail closed).
+  if (open >= 0) out.push(text.slice(open + 1));
+  return out.filter((b) => b.trim());
+}
 
 /**
  * A name or path argument of a variable-setting command is readable: no run-time part, or a temp folder path ($TMP/…,
@@ -367,12 +441,13 @@ function nameBuiltAtRunTime(text) {
       if (NAME_ARGS.test(cmd)) {
         if (args.some((a) => RUNTIME.test(a.split('=')[0].replace(/\+$/, '')))) return true;
         // declare -n ref=$v: the target name is the value.
-        if (args.some((a) => /^-\w*n/.test(a)) && args.some((a) => RUNTIME.test(a))) return true;
+        if (args.some((a) => /^-\w*n/.test(optionWord(a))) && args.some((a) => RUNTIME.test(a))) return true;
       }
       if (ALL_ARGS.test(cmd) && args.some((a) => RUNTIME.test(a))) return true;
       if (/^printf$/i.test(cmd)) {
         for (let j = 0; j < args.length; j++) {
-          const a = args[j];
+          // SHELLWRITES-ESC-CLASS-1: an option read as the shell reads it (\-v, -\v, \-v${n}MP are -v).
+          const a = optionWord(args[j]);
           if (!a.startsWith('-')) break;
           if (a === '-v' && RUNTIME.test(args[j + 1] ?? '')) return true;
           if (/^-v./.test(a) && RUNTIME.test(a.slice(2))) return true;
@@ -382,13 +457,15 @@ function nameBuiltAtRunTime(text) {
         let positional = false;
         for (let j = 0; j < args.length; j++) {
           const a = args[j];
-          const attached = /^(-[\w-]+):(.*)$/.exec(a);
+          // SHELLWRITES-ESC-CLASS-1: the option part read with its escapes taken out (-Pa`th), the value as written.
+          const attached = /^(-[\w`\\-]+):(.*)$/.exec(a);
+          const o = optionWord(a);
           if (attached) {
-            if (!PS_VALUE_OPT.test(attached[1]) && !literalName(attached[2])) return true;
-          } else if (/^-[\w-]*$/.test(a)) {
-            if (PS_VALUE_OPT.test(a)) j++;
-            else if (PS_NAME_OPT.test(a) && !literalName(args[j + 1] ?? '')) return true;
-            else if (PS_NAME_OPT.test(a)) j++;
+            if (!PS_VALUE_OPT.test(optionWord(attached[1])) && !literalName(attached[2])) return true;
+          } else if (/^-[\w-]*$/.test(o)) {
+            if (PS_VALUE_OPT.test(o)) j++;
+            else if (PS_NAME_OPT.test(o) && !literalName(args[j + 1] ?? '')) return true;
+            else if (PS_NAME_OPT.test(o)) j++;
           } else if (!positional) {
             positional = true;
             if (!literalName(a)) return true;
@@ -435,51 +512,83 @@ function tempWord(word, { tmp, line, env = process.env }) {
   return { text: `${tmp}${rest}`, unread: false };
 }
 
-/** PERM-12B r4: the targets a simple command writes, each `{ word, kind }`, or `{ fed: true }` for xargs. */
-function writeTargets(cmd) {
+/**
+ * The words of a simple command from its command word on (lead words, A=1 and PowerShell's `$x =` taken off), and
+ * whether xargs feeds it. SHELLWRITES-ESC-CLASS-1: a lead word is read by its name forms (\sudo, x`args).
+ */
+function commandHead(cmd, ctx = {}) {
   const words = cmd.words.slice();
   let fed = false;
   while (words.length) {
     const t = words[0].text.toLowerCase();
-    if (SHELL_LEAD.has(t) || (/^[A-Za-z_]\w*=/.test(words[0].text) && !t.startsWith('-'))) words.shift();
-    else if (t === 'xargs') {
+    const forms = nameForms(words[0].text);
+    if (forms.some((f) => SHELL_LEAD.has(f)) || (/^[A-Za-z_]\w*=/.test(words[0].text) && !t.startsWith('-'))) words.shift();
+    else if (/^\$[\w:]+$/.test(words[0].text) && /^[-+*/]?=$/.test(words[1]?.text ?? '') && psAssigns(words[0].text, ctx)) {
+      words.splice(0, 2); // PowerShell's $x = Cmd …: the command is the word after the =
+    }
+    else if (forms.includes('xargs')) {
       fed = true;
       words.shift();
-      while (words.length && words[0].text.startsWith('-')) {
-        const f = words.shift().text;
+      while (words.length && optionWord(words[0].text).startsWith('-')) {
+        const f = optionWord(words.shift().text);
         if (/^-[IdLnPsE]$/.test(f)) words.shift();
       }
     } else break;
   }
+  return { words, fed };
+}
+
+/**
+ * SHELLWRITES-ESC-CLASS-1: is `$x = …` only PowerShell's assignment? Bash runs it as the command in $x, so it is read
+ * as one only when bash's x can hold no command: the environment does not set it and the line names it nowhere else
+ * (x=rm, read x, export x …). Else the word stays a command only known at run time (fail closed).
+ */
+function psAssigns(word, { line = '', env = process.env } = {}) {
+  const name = word.slice(1).split(':')[0];
+  if (!name || env?.[name] !== undefined) return false;
+  const bare = String(line).replace(new RegExp(`\\$${name}(?!\\w)`, 'g'), '');
+  return !new RegExp(`(?:^|[^\\w$])${name}(?!\\w)`).test(bare);
+}
+
+/** PERM-12B r4: the targets a simple command writes, each `{ word, kind }`, or `{ fed: true }` for xargs. */
+function writeTargets(cmd, ctx = {}) {
+  const { words, fed } = commandHead(cmd, ctx);
   const out = cmd.targets.map((word) => ({ word, kind: 'write' }));
   if (!words.length) return out;
-  const name = words[0].text.replace(/\\/g, '/').split('/').pop().toLowerCase().replace(/\.(?:exe|cmd|bat|com)$/, '');
+  // SHELLWRITES-ESC-CLASS-1 (M8, owner class 18.12): the command word by every name it can run as (nameForms).
+  const names = nameForms(words[0].text);
+  const name = names.find((f) => SHELL_REMOVE.has(f)) ?? names.find((f) => SHELL_WRITE.has(f))
+    ?? names.find((f) => f === 'git' || f === 'find') ?? names[names.length - 1];
   const args = words.slice(1);
   let kind = SHELL_REMOVE.has(name) ? 'remove' : SHELL_WRITE.has(name) ? 'write' : null;
+  // A command word only known at run time ($cmd, $(…), `…`, %X%) can be any command: fail closed, every argument
+  // counts as a remove target (a plain one that reaches no record still passes; an unread one asks).
+  if (!kind && builtAtRunTime(words[0]) && name !== 'git' && name !== 'find') kind = 'remove';
   // AUD-B3-6 (B18): a tar that only lists and sc.exe's service verbs (sc query) write no file.
   if ((name === 'tar' && tarLists(args)) || (name === 'sc' && SC_VERB.test(args[0]?.text ?? ''))) kind = null;
   let paths = args;
   if (name === 'git') {
     let j = 0;
-    while (j < args.length && args[j].text.startsWith('-')) j += /^-[Cc]$/.test(args[j].text) ? 2 : 1;
-    if (args[j]?.text.toLowerCase() !== 'clean') return out;
+    while (j < args.length && optionWord(args[j].text).startsWith('-')) j += /^-[Cc]$/.test(optionWord(args[j].text)) ? 2 : 1;
+    if (optionWord(args[j]?.text).toLowerCase() !== 'clean' && !args[j]?.unread) return out; // a subcommand only known at run time may be clean
     kind = 'remove';
-    paths = args.slice(j + 1).filter((a) => !a.text.startsWith('-'));
+    paths = args.slice(j + 1).filter((a) => !optionWord(a.text).startsWith('-'));
     if (!paths.length) paths = [{ text: '.', unread: false }];
   } else if (name === 'find') {
     // -exec / -execdir / -ok count only when the command they run removes or writes (PERM-12B-W M2)
     // (a lead word is skipped; a shell it runs counts, since its script is not read here)
     const runsWrite = (j) => {
       let k = j + 1;
-      while (k < args.length && SHELL_LEAD.has(args[k].text.toLowerCase())) k++;
-      const c = (args[k]?.text ?? '').replace(/\\/g, '/').split('/').pop().toLowerCase().replace(/\.(?:exe|cmd|bat|com)$/, '');
-      return SHELL_REMOVE.has(c) || SHELL_WRITE.has(c) || /^(?:(?:ba|z|da)?sh|cmd|pwsh|powershell)$/.test(c);
+      while (k < args.length && namedOneOf(args[k].text, SHELL_LEAD)) k++;
+      // SHELLWRITES-ESC-CLASS-1: the command it runs by its name forms (-exec \rm), and one only known at run time counts
+      if (builtAtRunTime(args[k])) return true;
+      return nameForms(args[k]?.text ?? '').some((c) => SHELL_REMOVE.has(c) || SHELL_WRITE.has(c) || /^(?:(?:ba|z|da)?sh|cmd|pwsh|powershell)$/.test(c));
     };
     const writes = args.some((a, j) =>
-      /^-(?:delete|fprint\w*)$/i.test(a.text) || (/^-(?:exec|execdir|ok|okdir)$/i.test(a.text) && runsWrite(j)));
+      /^-(?:delete|fprint\w*)$/i.test(optionWord(a.text)) || (/^-(?:exec|execdir|ok|okdir)$/i.test(optionWord(a.text)) && runsWrite(j)));
     if (!writes) return out;
     kind = 'remove';
-    const k = args.findIndex((a) => /^[-(!]/.test(a.text));
+    const k = args.findIndex((a) => /^[-(!]/.test(optionWord(a.text)));
     paths = args.slice(0, k < 0 ? args.length : k);
     if (!paths.length) paths = [{ text: '.', unread: false }];
   }
@@ -493,8 +602,8 @@ function writeTargets(cmd) {
       if (/^of=/i.test(t)) lone.push({ ...a, text: t.slice(3) });
       continue;
     }
-    if (t.startsWith('-')) {
-      if (PS_VALUE.has(t.toLowerCase())) j++;
+    if (optionWord(t).startsWith('-')) {
+      if (PS_VALUE.has(optionWord(t).toLowerCase())) j++;
       else if (/^--?[\w-]+=/.test(t)) lone.push({ ...a, text: t.slice(t.indexOf('=') + 1) });
       continue;
     }
@@ -588,10 +697,11 @@ function targetForms(word) {
 /** PERM-12B-W: a cd-like command's new folder `{ cwd }`, `{ lost: true }` when unreadable, or null when no cd. */
 function cdMove(cmd, cwd, platform) {
   const words = cmd.words.slice();
-  while (words.length && SHELL_LEAD.has(words[0].text.toLowerCase())) words.shift();
-  if (!words.length || !SHELL_CD.has(words[0].text.toLowerCase())) return null;
-  const name = words[0].text.toLowerCase();
-  if (name === 'popd' || name === 'pop-location') return { lost: true };
+  while (words.length && namedOneOf(words[0].text, SHELL_LEAD)) words.shift();
+  // SHELLWRITES-ESC-CLASS-1: c\d and Set-`Location are cd too (nameForms).
+  const names = words.length ? nameForms(words[0].text) : [];
+  if (!names.some((f) => SHELL_CD.has(f))) return null;
+  if (names.includes('popd') || names.includes('pop-location')) return { lost: true };
   const args = words.slice(1).filter((a) => !/^(?:-(?:[LPe@]|path|literalpath|passthru|stackname)|\/d)$/i.test(a.text));
   if (args.length > 1) return { lost: true };
   const a = args[0] ?? { text: '~', unread: false };
@@ -607,13 +717,18 @@ function cdMove(cmd, cwd, platform) {
   return { cwd: next };
 }
 
+/** SHELLWRITES-ESC-CLASS-1: the most nested command substitutions read; a deeper one asks (fail closed). */
+const SUBS_MAX = 6;
+
 /** PERM-12B r4: why a shell line's write may reach an owner record (an unread target, or targetReach), or null. */
-function shellWriteReach(text, ctx, depth = 0) {
+function shellWriteReach(text, ctx, depth = 0, subs = 0) {
   let here = ctx;
   let lost = !!ctx.lost;
+  let moved = false;
   for (const cmd of shellCommands(text)) {
     const move = cdMove(cmd, lost ? null : here.cwd, here.platform);
     if (move) {
+      moved = true;
       if (move.lost) lost = true;
       else if (!lost || isAbsForm(move.cwd)) {
         here = { ...here, cwd: move.cwd === '.' ? here.cwd : move.cwd };
@@ -621,19 +736,21 @@ function shellWriteReach(text, ctx, depth = 0) {
       }
       continue;
     }
-    const head = cmd.words.map((x) => x.text.toLowerCase());
-    const shell = (head[0] ?? '').replace(/\\/g, '/').split('/').pop().replace(/\.exe$/, '');
+    // SHELLWRITES-ESC-CLASS-1: the shell by its name forms (b\ash, p`wsh) and its flags with escapes taken out.
+    const head = cmd.words.map((x) => optionWord(x.text).toLowerCase());
+    const shells = nameForms(cmd.words[0]?.text ?? '');
+    const isShell = (re) => shells.some((s) => re.test(s));
     const inner =
-      /^(?:ba|z|da)?sh$/.test(shell) ? head.findIndex((x) => /^-[a-z]*c$/.test(x))
-        : shell === 'cmd' ? head.findIndex((x) => x === '/c' || x === '/k')
-          : /^(?:pwsh|powershell)$/.test(shell) ? head.findIndex((x) => /^-c(?:ommand)?$/.test(x))
+      isShell(/^(?:ba|z|da)?sh$/) ? head.findIndex((x) => /^-[a-z]*c$/.test(x))
+        : isShell(/^cmd$/) ? head.findIndex((x) => x === '/c' || x === '/k')
+          : isShell(/^(?:pwsh|powershell)$/) ? head.findIndex((x) => /^-c(?:ommand)?$/.test(x))
             : -1;
     if (inner > 0 && depth < 2) {
       const rest = cmd.words.slice(inner + 1).map((x) => x.text).join(' ');
-      const r = shellWriteReach(rest, { ...here, lost }, depth + 1);
+      const r = shellWriteReach(rest, { ...here, lost }, depth + 1, subs);
       if (r) return r;
     }
-    for (const t of writeTargets(cmd)) {
+    for (const t of writeTargets(cmd, here)) {
       if (t.fed) return 'from the shell to targets that come from stdin (xargs), which the guard cannot read';
       // HF2-OWNER (B3a): a brace list and an 8.3 short name are read as the paths they can stand for (targetForms), so
       // only a form that can reach a record asks; a variable, a substitution or a leading ~N still asks wherever it is.
@@ -654,6 +771,19 @@ function shellWriteReach(text, ctx, depth = 0) {
         }
       }
     }
+    // SHELLWRITES-ESC-CLASS-1: a command word only known at run time may be a cd, so later relative targets ask.
+    if (builtAtRunTime(commandHead(cmd, here).words[0])) {
+      lost = true;
+      moved = true;
+    }
+  }
+  // SHELLWRITES-ESC-CLASS-1 (M8, owner class 18.12): bash runs the inside of a command substitution ($(…), `…`, <(…),
+  // >(…)) as commands, so each body is read as a line of its own (after a cd on the line: as if the folder were lost).
+  const bodies = substitutionBodies(text);
+  if (bodies.length && subs >= SUBS_MAX) return 'from the shell through command substitutions nested deeper than the guard reads';
+  for (const body of bodies) {
+    const r = shellWriteReach(body, moved ? { ...ctx, lost: true } : ctx, depth, subs + 1);
+    if (r) return r;
   }
   return null;
 }

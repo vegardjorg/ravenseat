@@ -3133,6 +3133,46 @@ describe('M6: a shell write to the spent witness asks', () => {
     expect(decision('echo x > notes.witness')).toBeNull();
     expect(decision('cp a.txt .git/info/exclude')).toBeNull();
   });
+
+  // SHELLWRITES-ESC-CLASS-1 (review 18.12 M8, owner class): a command word escaped (\, `) or split at run time is read
+  // by every name it can run as, backticks never pair across ; | &, and a substitution's body is read as commands.
+  it.each([
+    ['two backticks in the name', 'Re`move-`Item .git/*.witness'],
+    ['a backslash in the name', 'r\\m .git/*.witness'],
+    ['a backslash in the name, with an option', 'r\\m -f .git/*.witness'],
+    ['backticks paired across ;', 'Remove-`Item a; Re`move-Item .git/*.witness'],
+    ['a remove inside a backtick substitution', 'echo `a; rm .git/*.witness; b`'],
+    ['a remove between backticks across ;', 'echo a`; rm .git/*.witness; `b'],
+    ['an escaped ; before a remove', 'Write-Host a`; Remove-Item .git/*.witness'],
+    ['a remove inside $(…)', 'echo $(rm .git/*.witness)'],
+    ['a remove inside a quoted $(…)', 'echo "$(rm .git/*.witness)"'],
+    ['a remove inside <(…)', 'cat <(rm .git/*.witness)'],
+    ['a remove inside a backtick pair, one word', 'echo `rm .git/*.witness`'],
+    ['a quote that hides the end of $(…)', 'echo $(echo ")"; rm .git/*.witness)'],
+    ['an escaped cd', 'c\\d .git; rm *.witness'],
+    ['an escaped shell', 'b\\ash -c "rm .git/*.witness"'],
+    ['an escaped lead word', '\\sudo \\rm .git/*.witness'],
+    ['a command word from a variable', 'x=rm; $x .git/*.witness'],
+    ['a command word from a substitution', '$(echo rm) .git/*.witness'],
+    ['bash running $x = as a command', 'x=rm; $x = .git/*.witness'],
+    ['a cd only known at run time', 'c=cd; $c .git; rm *.witness'],
+    ['an escaped find -exec', 'find .git -name x -exec \\rm {} +'],
+    ['an escaped git clean subcommand', 'git c\\lean -fdx .git'],
+  ])('%s asks', (_n, command) => {
+    const f = AA.ownerRecordShellFinding(command, where);
+    expect(f?.decision, command).toBe('ask');
+    expect(f?.rule).toBe('owner-record-write');
+  });
+  it('escapes and substitutions that write no record stay free', () => {
+    expect(decision('$files = Get-ChildItem $dir')).toBeNull();
+    expect(decision('$env:FOO = "bar"; Remove-Item build/out.txt')).toBeNull();
+    expect(decision('echo "$(git rev-parse HEAD)" > notes.txt')).toBeNull();
+    expect(decision('Write-Host "a`tb"; rm -f .git/index.lock')).toBeNull();
+    expect(decision('git commit -m "fix: the \\`rm\\` path" -- a.js')).toBeNull();
+    expect(decision('\\rm -f .git/index.lock')).toBeNull();
+    expect(decision('Re`move-Item build/x.txt')).toBeNull();
+    expect(decision('cat <(ls .git)')).toBeNull();
+  });
 });
 
 // M8 (review 18.12): tempWord read the line with \ turned into /, so `\printf -v` and PowerShell's Set-`Item were no
@@ -3148,6 +3188,13 @@ describe('M8: an escaped command word that sets a variable by a run-time name ke
     ['bash \\printf -v', 'n=T; \\printf -v ${n}MP %s /work/repo/scripts; rm -rf "$TMP/x"'],
     ['bash pr\\intf -v', 'n=T; pr\\intf -v ${n}MP %s /work/repo/scripts; rm -rf "$TMP/x"'],
     ['PowerShell Set-`Item', 'Set-`Item -Path (Get-Content n.txt) -Value C:/work/repo; Remove-Item -Recurse $env:TMP/x'],
+    // SHELLWRITES-ESC-CLASS-1: an escaped option word is the option (\-v, -\v and the attached \-vNAME are -v).
+    ['printf \\-v', 'n=T; printf \\-v ${n}MP %s /work/repo/scripts; rm -rf "$TMP/x"'],
+    ['printf \\-vNAME attached', 'n=T; printf \\-v${n}MP %s /work/repo/scripts; rm -rf "$TMP/x"'],
+    ['printf -\\v', 'n=T; printf -\\v ${n}MP %s /work/repo/scripts; rm -rf "$TMP/x"'],
+    ['printf -`v', 'n=T; printf -`v ${n}MP %s /work/repo/scripts; rm -rf "$TMP/x"'],
+    ['declare \\-n', 'declare \\-n r=T${e}MP; r=/work/repo; rm -rf "$TMP/x"'],
+    ['Set-Item -Pa`th', 'Set-Item -Pa`th (Get-Content n.txt) -Value C:/work/repo; Remove-Item -Recurse $env:TMP/x'],
   ])('%s asks', (_n, command) => {
     expect(decision(command), command).toBe('ask');
   });
