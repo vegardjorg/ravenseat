@@ -1,6 +1,6 @@
 // OWNER-RECORD-PROTECT-1: the spent owner-record store shows its own loss. A deleted, truncated, changed or redirected
 // store never makes a used owner line count as fresh (fail closed), and a line said after the loss passes at once.
-import { describe, it, expect, afterAll } from 'vitest';
+import { describe, it, expect, afterAll, afterEach } from 'vitest';
 import { createRequire } from 'node:module';
 import { appendFileSync, chmodSync, closeSync, existsSync, openSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -18,6 +18,12 @@ const ownerRow = (uuid: string, text: string, at: number) =>
   JSON.stringify({ type: 'user', origin: { kind: 'human' }, uuid, timestamp: new Date(at).toISOString(), message: { role: 'user', content: text } });
 
 const made: string[] = [];
+// The spend list is per process and settleOwnerSpends('allow') keeps it (one hook process per call in real use), so
+// each test empties it after itself: no spend of one test is counted or given back by a later one (review
+// FIX-APPROVAL-LOCKOUT-1 tests#2 L1). 'deny' empties it; the records it gives back sit in this test's own temp folder.
+afterEach(() => {
+  SP.settleOwnerSpends('deny');
+});
 afterAll(() => {
   for (const d of made) rmSync(d, { recursive: true, force: true });
 });
@@ -730,6 +736,15 @@ describe('FIX-APPROVAL-LOCKOUT-1: spendOwnerLinesWhy checks every key before it 
     expect(SP.settleOwnerSpends('deny')).toBe(2);
     expect(SP.spendOwnerLinesWhy(s.folder, keys, { ...opts, now: 1100 })).toBe(true);
     SP.settleOwnerSpends('allow');
+  });
+
+  // Review FIX-APPROVAL-LOCKOUT-1 tests#1 L2: a key named twice in one call is spent once (one marker, one log row).
+  it('a duplicate key in one call is spent once', () => {
+    const s = store('m11-dup');
+    const k = 'uuid:l\u0000grant\u0000ASK-9';
+    expect(SP.spendOwnerLinesWhy(s.folder, [k, k], { atOf: () => 500, witness: s.witness, now: 1000 })).toBe(true);
+    expect(rows(s.ledger).map((r) => r.k)).toEqual([hashKey(k)]);
+    expect(SP.settleOwnerSpends('deny')).toBe(1);
   });
 
   // r1 (review M2): a marker write that fails halfway takes back the markers this call made, and writes no log row.

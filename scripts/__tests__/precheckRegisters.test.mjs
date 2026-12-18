@@ -6,7 +6,7 @@ import path from 'node:path';
 
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
-import { checkFiles, checkRegisters } from '../precheck-guards.mjs';
+import { canonRels, checkFiles, checkRegisters } from '../precheck-guards.mjs';
 import { docKeys, missingDocRows, unlistedSinks } from '../lib/repoGuardScans.mjs';
 
 let repo;
@@ -75,6 +75,78 @@ describe('sink register row (INSP-68)', () => {
     put(`${LIB}/__tests__/t.js`, WRITER);
     const files = ['replyTailLog.js', 'plain.js', '__tests__/t.js', 'gone.js'].map((f) => `${LIB}/${f}`);
     expect(checkRegisters(files, repo)).toEqual([]);
+  });
+  it('a writer under a dot folder is checked, as sinkRegister.test.ts sources() does (review security L1)', () => {
+    put(`${LIB}/.cache/replyTailLog.js`, WRITER);
+    expect(checkRegisters([`${LIB}/.cache/replyTailLog.js`], repo)[0]).toBe(
+      `sink register: ${LIB}/.cache/replyTailLog.js: writes files and reads agent text, but has no row in lib/sinkRegister.js`,
+    );
+  });
+  it('a path with .. segments, an absolute path or (on Windows) another case still triggers (review security L2)', () => {
+    put(`${LIB}/replyTailLog.js`, WRITER);
+    const want = `sink register: ${LIB}/replyTailLog.js: writes files and reads agent text, but has no row in lib/sinkRegister.js`;
+    expect(checkRegisters([`scripts/../${LIB}/replyTailLog.js`], repo)[0]).toBe(want);
+    expect(checkRegisters([path.join(repo, LIB, 'replyTailLog.js')], repo)[0]).toBe(want);
+    if (process.platform === 'win32') expect(checkRegisters([`${LIB.toUpperCase()}/REPLYTAILLOG.JS`], repo)[0]).toBe(want);
+    put(`${LIB}/settingsRegistry.js`, REGISTRY(['tracks.max', 'gates.quick', 'gates.newKey']));
+    expect(checkRegisters([`./${LIB}/x/../settings/gates.js`], repo)[0]).toBe(`settings doc: gates.newKey: no row in ${DOC}`);
+  });
+  it('a real file outside the repo (.. or absolute) gives no repo path and is never read (review KS-S62 r2 tests L1)', () => {
+    const out = fs.mkdtempSync(path.join(os.tmpdir(), 'pr-out-'));
+    try {
+      fs.mkdirSync(path.join(out, ...LIB.split('/')), { recursive: true });
+      fs.writeFileSync(path.join(out, ...LIB.split('/'), 'w.js'), WRITER);
+      const viaDots = path.relative(repo, path.join(out, LIB, 'w.js'));
+      expect(viaDots.startsWith('..')).toBe(true);
+      for (const raw of [viaDots, path.join(out, LIB, 'w.js')]) {
+        expect(canonRels(repo, raw), raw).toEqual([]);
+        expect(checkRegisters([raw], repo), raw).toEqual([]);
+      }
+      expect(canonRels(repo, '..')).toEqual([]);
+    } finally {
+      fs.rmSync(out, { recursive: true, force: true });
+    }
+  });
+  // A directory junction (no admin right needed on Windows) or a symlink; an OS that refuses both skips with the reason.
+  const linkDir = (target, at, ctx) => {
+    fs.mkdirSync(path.dirname(at), { recursive: true });
+    try {
+      fs.symlinkSync(target, at, 'junction');
+    } catch (e) {
+      ctx.skip(`the OS refused the junction or symlink: ${e?.code ?? e}`);
+    }
+  };
+  it('a link in the repo that points OUT is checked at its own place (fail closed; review KS-S62 r2 tests M1)', (ctx) => {
+    const out = fs.mkdtempSync(path.join(os.tmpdir(), 'pr-out-'));
+    try {
+      fs.writeFileSync(path.join(out, 'w.js'), WRITER);
+      linkDir(out, path.join(repo, LIB, 'linked'), ctx);
+      // Red if the real (outside) path were used: it leaves the repo, so nothing would be checked.
+      expect(canonRels(repo, `${LIB}/linked/w.js`)).toEqual([`${LIB}/linked/w.js`]);
+      expect(checkRegisters([`${LIB}/linked/w.js`], repo)[0]).toBe(
+        `sink register: ${LIB}/linked/w.js: writes files and reads agent text, but has no row in lib/sinkRegister.js`,
+      );
+    } finally {
+      fs.rmSync(path.join(repo, LIB, 'linked'), { recursive: true, force: true });
+      fs.rmSync(out, { recursive: true, force: true });
+    }
+  });
+  it('a link into the orchestrator from docs/ in the repo is checked at the link path too (review KS-S62 r2 security L1)', (ctx) => {
+    put('docs/w.js', WRITER);
+    linkDir(path.join(repo, 'docs'), path.join(repo, LIB, 'docs-link'), ctx);
+    expect(canonRels(repo, `${LIB}/docs-link/w.js`).sort()).toEqual(['docs/w.js', `${LIB}/docs-link/w.js`]);
+    expect(checkRegisters([`${LIB}/docs-link/w.js`], repo)[0]).toBe(
+      `sink register: ${LIB}/docs-link/w.js: writes files and reads agent text, but has no row in lib/sinkRegister.js`,
+    );
+  });
+  it('checkFiles and checkPathLists read the same canonical form (review KS-S62 r2 security L2)', () => {
+    for (const b of ['hermeticEnv', 'renameAllowed', 'rawQueueSeed']) put(`tests/orchestrator/__tests__/redteam/${b}.baseline.json`, '{"files":{}}\n');
+    put('scripts/r.mjs', "import fs from 'node:fs';\nfs.renameSync('a', 'b');\n");
+    const red = checkFiles(['scripts/r.mjs'], repo).find((l) => l.startsWith('renameGuard:'));
+    expect(red).toMatch(/^renameGuard: scripts\/r\.mjs:2: 1 raw rename/);
+    expect(checkFiles([`plugin/../scripts/r.mjs`], repo)).toContain(red);
+    expect(checkFiles([path.join(repo, 'scripts', 'r.mjs')], repo)).toContain(red);
+    if (process.platform === 'win32') expect(checkFiles(['SCRIPTS/R.MJS'], repo)).toContain(red);
   });
   it('fails closed on a register without its patterns', () => {
     put(`${LIB}/sinkRegister.js`, 'module.exports = {};\n');

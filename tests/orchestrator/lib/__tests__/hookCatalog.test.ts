@@ -348,6 +348,12 @@ describe('auto-approve-rules sample (HOOKS-3 approve power)', () => {
     expect(AA.answerFor(task(['docs/x/a.md']), { lines: 5, protectedPaths: ['docs/*/a.md'] })).not.toHaveProperty('approve');
     expect(AA.answerFor(task(['docs/a.md']), { lines: 5, protectedPaths: [42] })).not.toHaveProperty('approve');
     expect(AA.answerFor(task(['docs/a.md']), { lines: 5, protectedPaths: null })).not.toHaveProperty('approve');
+    // KS-S62 (review HOOKS-SAMPLES-2 tests#2 L5): the glob ? and a mid-path **/ each on their own.
+    expect(AA.isProtected('docs/a1.md', ['docs/a?.md'])).toBe(true);
+    expect(AA.isProtected('docs/a12.md', ['docs/a?.md'])).toBe(false);
+    expect(AA.isProtected('docs/a/b/secret.md', ['docs/**/secret.md'])).toBe(true);
+    expect(AA.isProtected('docs/secret.md', ['docs/**/secret.md'])).toBe(true);
+    expect(AA.isProtected('other/secret.md', ['docs/**/secret.md'])).toBe(false);
   });
 
   it('its built-in protected list is exactly the default protectedPaths plus the stop floor', async () => {
@@ -382,6 +388,9 @@ describe('auto-approve-rules sample (HOOKS-3 approve power)', () => {
     expect(AA.projectProtected(project('{}').root)).toEqual([]);
     expect(AA.projectProtected(project('{ not json').root)).toBeNull();
     expect(AA.projectProtected(project(JSON.stringify({ protectedPaths: 'docs/' })).root)).toBeNull();
+    // KS-S62 (review HOOKS-SAMPLES-2 tests#2 L3): a BOM (a Windows editor) is read; an { add } that is not a list refuses.
+    expect(AA.projectProtected(project('﻿' + JSON.stringify({ protectedPaths: ['docs/bom/'] })).root)).toEqual(['docs/bom/']);
+    expect(AA.projectProtected(project(JSON.stringify({ protectedPaths: { add: 'x' } })).root)).toBeNull();
     const none = fs.mkdtempSync(path.join(os.tmpdir(), 'rs-hookcat-none-'));
     temps.push(none);
     expect(AA.projectProtected(none)).toEqual([]);
@@ -460,6 +469,19 @@ describe('standup-note, notify-sound and notify-discord samples', () => {
     };
     expect(await ND.main({ input: JSON.stringify(e), env: { DISCORD_WEBHOOK_URL: url }, send: fail, out: (l: string) => lines.push(l) })).toBe(0);
     expect(lines.join('\n')).not.toContain('fake-token');
+    // KS-S62 (review HOOKS-SAMPLES-2 tests#1 L3, tests#2 L1): the failure still prints one note line, and a non-ok
+    // answer, a success and the singular count each have their line.
+    expect(lines).toHaveLength(1);
+    expect(JSON.parse(lines[0]).note).toMatch(/^notify-discord: /);
+    const say = async (send: () => Promise<unknown>) => {
+      const out: string[] = [];
+      expect(await ND.main({ input: JSON.stringify(e), env: { DISCORD_WEBHOOK_URL: url }, send, out: (l: string) => out.push(l) })).toBe(0);
+      expect(out).toHaveLength(1);
+      return JSON.parse(out[0]).note as string;
+    };
+    expect(await say(async () => ({ ok: false, status: 429 }))).toBe('notify-discord: Discord answered HTTP 429');
+    expect(await say(async () => ({ ok: true, status: 204 }))).toBe('notify-discord: message sent');
+    expect(ND.messageFor({ ...e, counts: { waitingOnOwner: 1 } })).toBe('Ravenseat: 1 question waits on you.');
   });
 });
 
@@ -546,6 +568,12 @@ describe('direnv-allow, sqlite-test-clone, commitlint and bundle-size samples', 
     const s = BS.settingsFrom({ BUNDLE_PATH: 'build/app.js', BUNDLE_MAX_KB: '100', BUNDLE_MAX_GROWTH_PCT: 'x' });
     expect(s).toEqual({ path: 'build/app.js', maxKb: 100, maxGrowthPct: 10 });
     expect(BS.settingsFrom({})).toEqual({ path: 'dist/index.js', maxKb: 250, maxGrowthPct: 10 });
+    // KS-S62 (review HOOKS-SAMPLES-2 tests#2 L4): a path that reads as an option and a negative limit count as unset.
+    expect(BS.settingsFrom({ BUNDLE_PATH: '--output=x', BUNDLE_MAX_KB: '-5', BUNDLE_MAX_GROWTH_PCT: '-1' })).toEqual({
+      path: 'dist/index.js',
+      maxKb: 250,
+      maxGrowthPct: 10,
+    });
     expect(BS.answerFor(s, { before: 50 * 1024, after: 52 * 1024 }).note).toMatch(/within the limits/);
     const grew = BS.answerFor(s, { before: 50 * 1024, after: 60 * 1024 }, { block: false });
     expect(grew.note).toMatch(/grew 20.0%/);
@@ -720,6 +748,17 @@ describe('team samples: linear-sync', () => {
 });
 
 describe('team samples: jira-sync', () => {
+  // KS-S62 (review HOOKS-TEAMS-1 tests#1 L1, L2): only the bracket form links; a bare queue id in a title is plain text.
+  it('linkedKey reads "[KEY-n]" only, never a bare queue id; configFrom refuses a bad project key', async () => {
+    const JS = await import(`${EX}/jira-sync.mjs`);
+    expect(JS.linkedKey('Fix login [ENG-12]')).toBe('ENG-12');
+    expect(JS.linkedKey('HOOKS-TEAMS-1: team samples')).toBeNull();
+    expect(JS.linkedKey('see ENG-12 and [eng-12]')).toBeNull();
+    expect(JS.linkedKey(null)).toBeNull();
+    const env = { JIRA_BASE_URL: 'https://x.atlassian.net', JIRA_EMAIL: 'a@example.invalid', JIRA_API_TOKEN: 'fake-token', JIRA_PROJECT: 'eng' };
+    expect(JS.configFrom(env).skip).toMatch(/JIRA_PROJECT is not a project key/);
+  });
+
   it('without the four settings: one note naming the missing ones, no network call, nothing written', async () => {
     const JS = await import(`${EX}/jira-sync.mjs`);
     const { root } = project();

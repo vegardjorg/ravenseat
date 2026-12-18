@@ -27,15 +27,8 @@ const CLEAR_END_FILE = 'clear-end.json';
 /** SessionEnd(clear) runs just before SessionStart(clear); an older record is from another clear. */
 const CLEAR_END_MAX_MS = 30_000;
 
-/** Two paths the same after resolving (case-insensitive on Windows); false when either is missing. Pure. */
-function samePath(a, b) {
-  if (typeof a !== 'string' || typeof b !== 'string' || !a || !b) return false;
-  const n = (p) => {
-    const r = path.resolve(p).replace(/[\\/]+$/, '');
-    return process.platform === 'win32' ? r.toLowerCase() : r;
-  };
-  return n(a) === n(b);
-}
+/** Two paths the same after resolving (case-insensitive on Windows); false when either is missing. Pure; the one copy. */
+const { samePath } = require('./clearWindow.js');
 
 /**
  * May this SessionStart(clear) continue as the orchestrator? With no holder in the cursor there is no role to take,

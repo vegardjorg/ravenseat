@@ -211,6 +211,20 @@ describe('CI pass rate, gate load, flaky files and slow guards (acceptance 2)', 
       { command: 'lint', loadNow: 3, loadCalm: 1, reading: 'busy' },
       { command: 'test', loadNow: 2, loadCalm: 2, reading: 'slower' },
     ]);
+    // KS-S62 (review KS-S57 tests L3): the thresholds come from lib/gateHealth.js's exports (the WIRE is applied), so
+    // other values there change the reading; a non-number export falls back to GATE_SLOWER and GATE_BUSY.
+    const GH = require('../../../../plugin/scripts/orchestrator/lib/gateHealth.js'); // eslint-disable-line @typescript-eslint/no-require-imports
+    const saved = { SLOWER: GH.SLOWER, LOAD_NOW: GH.LOAD_NOW };
+    try {
+      GH.SLOWER = 3;
+      GH.LOAD_NOW = 4;
+      expect(D.gateLoad(rows, { from: now - 14 * DAY }).rows.map((r: { reading: string }) => r.reading)).toEqual(['ok', 'ok']);
+      GH.SLOWER = 'x';
+      GH.LOAD_NOW = undefined;
+      expect(D.gateLoad(rows, { from: now - 14 * DAY }).rows.map((r: { reading: string }) => r.reading)).toEqual(['busy', 'slower']);
+    } finally {
+      Object.assign(GH, saved);
+    }
     expect(D.gateLoad([], {}).state).toBe('empty');
     expect(D.gateLoad(5 as never, {}).state).toBe('error');
   });

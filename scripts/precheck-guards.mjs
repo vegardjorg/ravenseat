@@ -40,9 +40,6 @@ import {
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const CODE = /\.(ts|mts|cts|js|mjs|cjs)$/;
 
-/** The repo-relative form of an argv path (forward slashes, no leading ./). */
-const relOf = (raw) => String(raw).replace(/\\/g, '/').replace(/^\.\//, '');
-
 /** The full path of a repo-relative file inside `repo`, or null when it leaves the repo. */
 function inside(repo, rel) {
   const root = path.resolve(repo);
@@ -68,8 +65,7 @@ export function checkPathLists(files, repo = REPO) {
       return ''; // error-ignored: a missing module gives no definition, so its runner counts as unsafe
     }
   };
-  for (const raw of files) {
-    const rel = relOf(raw);
+  for (const rel of canonAll(repo, files)) {
     if (!rel.startsWith(`${PATH_LIST_SCAN}/`) || !/\.(m?js|cjs)$/.test(rel)) continue;
     if (rel.split('/').some((seg) => seg === 'node_modules' || seg.startsWith('.'))) continue;
     const full = inside(repo, rel);
@@ -88,6 +84,59 @@ export function checkPathLists(files, repo = REPO) {
   return problems;
 }
 
+/** True when a path.relative result stays inside its base (not empty, no `..` step out, not another drive). */
+const staysInside = (rel) => Boolean(rel) && rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel);
+
+/** The repo-relative segments with each name's case as it is on disk (exact name first), or null when one is missing. */
+function caseOnDisk(root, segs) {
+  const out = [];
+  let cur = root;
+  for (const seg of segs) {
+    const names = fs.readdirSync(cur);
+    const pick = names.includes(seg) ? seg : names.find((n) => n.toLowerCase() === seg.toLowerCase());
+    if (!pick) return null;
+    out.push(pick);
+    cur = path.join(cur, pick);
+  }
+  return out.join('/');
+}
+
+/**
+ * The canonical repo-relative paths of an argv path (forward slashes, the case on disk): its own place in the repo
+ * (`a/../b`, an absolute path and another letter case on Windows all give the same form), and, when it is a link to
+ * another file in the repo, that file's place too. A link that points out of the repo keeps its own place, so it is
+ * still checked (fail closed). Empty when it does not exist or leaves the repo. Every guard here reads its files
+ * through this, so the register triggers, the path lists and the hermetic, rename and seed scans see one form
+ * (review PRECHECK-REGISTERS-1 security L2, KS-S62 r2).
+ * @returns {string[]}
+ */
+export function canonRels(repo, raw) {
+  try {
+    const rootLex = path.resolve(repo);
+    const root = fs.realpathSync.native(rootLex);
+    const lexical = path.resolve(root, String(raw));
+    if (!fs.existsSync(lexical)) return [];
+    const out = new Set();
+    // The own place: against the real root, or the root as given (an absolute argv path in that spelling).
+    for (const base of [root, rootLex]) {
+      const rel = path.relative(base, lexical);
+      if (!staysInside(rel)) continue;
+      const fixed = caseOnDisk(root, rel.split(path.sep));
+      if (fixed) out.add(fixed);
+      break;
+    }
+    // The target of a link, when it is in the repo too.
+    const real = path.relative(root, fs.realpathSync.native(lexical));
+    if (staysInside(real)) out.add(real.split(path.sep).join('/'));
+    return [...out];
+  } catch {
+    return []; // error-ignored: an unreadable path is skipped, as a missing one
+  }
+}
+
+/** canonRels over every argv path, each repo path once. */
+const canonAll = (repo, files) => [...new Set(files.flatMap((raw) => canonRels(repo, raw)))];
+
 const SETTINGS_SRC = `${ORCH_DIR}/lib/settingsRegistry.js`;
 const SINK_SRC = `${ORCH_DIR}/lib/sinkRegister.js`;
 
@@ -105,16 +154,14 @@ const SINK_SRC = `${ORCH_DIR}/lib/sinkRegister.js`;
  */
 export function checkRegisters(files, repo = REPO) {
   const problems = [];
-  const rels = files.map(relOf).filter((rel) => {
-    const full = inside(repo, rel);
-    return full && fs.existsSync(full);
-  });
+  const rels = canonAll(repo, files);
   const settingsChanged = rels.some(
     (rel) => rel === SETTINGS_SRC || rel === SETTINGS_DOC || /^plugin\/scripts\/orchestrator\/lib\/settings\/[^/]+\.js$/.test(rel),
   );
   const modules = rels.filter((rel) => {
     if (!rel.startsWith(`${ORCH_DIR}/`) || !/\.(c?js|mjs)$/.test(rel)) return false;
-    return !rel.split('/').some((seg) => SINK_SKIP_DIRS.includes(seg) || seg.startsWith('.'));
+    // The same skip list as sinkRegister.test.ts sources(): a dot folder is scanned there, so it is scanned here too.
+    return !rel.split('/').some((seg) => SINK_SKIP_DIRS.includes(seg));
   });
   const load = (rel) => {
     try {
@@ -193,8 +240,8 @@ export function checkFiles(files, repo = REPO, { e2e = false } = {}) {
   const seedBase = baseline('rawQueueSeed.baseline.json', readQueueSeedBaseline);
   const renameAllowed = baseline('renameAllowed.baseline.json', readRenameAllowed);
   if (!hermeticBase || !seedBase || !renameAllowed) return [...problems, ...e2eProblems];
-  for (const raw of files) {
-    const rel = String(raw).replace(/\\/g, '/').replace(/^\.\//, '');
+  // canonRels: one form for `..`, absolute and case spellings; a path that leaves the repo is never read.
+  for (const rel of canonAll(repo, files)) {
     if (!CODE.test(rel) || /(^|\/)(node_modules|\.git|\.claude)\//.test(rel)) continue;
     // Containment: an argv path that leaves the repo (../x, an absolute path elsewhere) is skipped, never read.
     const root = path.resolve(repo);

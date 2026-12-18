@@ -152,6 +152,12 @@ describe('lintText: each rule', () => {
     expect(rules(`let t = 0;\nif (ok) t = Date.parse(s);${guard}`)).toEqual([]);
     expect(rules(`let t = 0;\nif (ok) go();\nelse t = Date.parse(s);${guard}`)).toEqual([]);
     expect(rules('let t = 0;\nif (ok) t = Date.parse(s);\nuse(t);\n')).toEqual(['2:date-parse-nan']);
+    // KS-S62 (review KS-S57 light L1): an if head with a call in its condition still gives its target; a call close or a
+    // while/for head before the name is no target prefix any more (flagged, the safe side)
+    expect(rules(`let t = 0;\nif (f(g(x))) t = Date.parse(s);${guard}`)).toEqual([]);
+    expect(rules(`let t = 0;\nfoo(x) t = Date.parse(s);${guard}`)).toEqual(['2:date-parse-nan']);
+    expect(rules(`let t = 0;\nwhile (more()) t = Date.parse(s);${guard}`)).toEqual(['2:date-parse-nan']);
+    expect(rules(`let t = 0;\nfor (;;) t = Date.parse(s);${guard}`)).toEqual(['2:date-parse-nan']);
     // a computed target is not read: still flagged
     expect(rules('o[k] = Date.parse(s);\nif (!Number.isFinite(o[k])) return;\n')).toEqual(['1:date-parse-nan']);
   });

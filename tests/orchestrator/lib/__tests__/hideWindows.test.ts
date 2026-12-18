@@ -88,13 +88,24 @@ describe('hideWindows: windowsHide is the default for every process call', () =>
   // KS-S53 (HIGH-2138-1 tests#2 L3): the real exec and execFile, not a fake with a hand-set custom form. A copy of the
   // module's functions is wrapped (the real module is left alone; under the test setup it may already carry the
   // installed wrapper, which is then kept), so a Node change to their promisify shape shows here.
-  it('the real exec and execFile keep a promisify.custom form through the wrapper', () => {
+  // KS-S62 (review KS-S53 tests#2 L1, WINHIDE-RED-1 tests#1 L1): the state before the install is asserted, so the MARK
+  // check means something in both cases: unwrapped (the plain pool) it must flip to true; already wrapped (the Windows
+  // pool, whose NODE_OPTIONS carries this checkout's preload) it must stay the same function. A wrapper from another
+  // preload (an older installed plugin in NODE_OPTIONS, as under `ravenseat heavy --now`) is not this code: skipped.
+  it('the real exec and execFile keep a promisify.custom form through the wrapper', (ctx) => {
     // eslint-disable-next-line @typescript-eslint/no-require-imports
     const real = require('node:child_process');
+    const pre = real.exec[HW.MARK] === true;
+    if (pre && !String(process.env.NODE_OPTIONS ?? '').includes(HW.PRELOAD)) ctx.skip('exec is wrapped by a preload from another checkout');
     const cp: Record<string, unknown> = { exec: real.exec, execFile: real.execFile };
-    for (const n of ['exec', 'execFile']) expect(typeof real[n][util.promisify.custom], n).toBe('function');
+    for (const n of ['exec', 'execFile']) {
+      expect(real[n][HW.MARK] === true, n).toBe(pre);
+      expect(typeof real[n][util.promisify.custom], n).toBe('function');
+    }
     HW.installHideDefault(cp, 'linux');
     for (const n of ['exec', 'execFile']) {
+      if (pre) expect(cp[n], `${n}: no second wrapper`).toBe(real[n]);
+      else expect(cp[n], `${n}: wrapped`).not.toBe(real[n]);
       expect((cp[n] as Record<symbol, unknown>)[HW.MARK], n).toBe(true);
       expect(typeof (cp[n] as Record<symbol, unknown>)[util.promisify.custom], n).toBe('function');
       expect(util.promisify(cp[n] as Function), n).toBe((cp[n] as Record<symbol, unknown>)[util.promisify.custom]);
@@ -223,6 +234,16 @@ function stripComments(text: string): string {
 
 /** The detached starts in one file that bypass the hide: one line each (file:line and the reason). */
 function detachedBypasses(rel: string, raw: string): string[] {
+  // Inside the scan, not a top-level helper: tests/guards/gate-31.test.mjs rebuilds this function from its own source
+  // (plus stripComments). True when the paren that opens `s` is not closed within `s` (parens counted).
+  const stillOpen = (s: string) => {
+    let depth = 0;
+    for (const c of s) {
+      if (c === '(') depth++;
+      else if (c === ')' && --depth === 0) return false;
+    }
+    return depth > 0;
+  };
   if (!/detached:\s*true/.test(raw)) return [];
   const text = stripComments(raw);
   // The stripped text: a comment that only mentions installHideDefault() exempts nothing (cicd-RV83, WINHIDE-3 review).
@@ -237,7 +258,9 @@ function detachedBypasses(rel: string, raw: string): string[] {
     // hiddenStart({ ... }) itself) and by the span check after it.
     // The option written inside hiddenStart({ ... detached: true }) itself is hidden, whatever the start is named.
     const hs = before.lastIndexOf('hiddenStart(');
-    if (hs >= 0 && !before.slice(hs).includes(';') && !before.slice(hs).includes(')')) continue;
+    // Still inside: no `;` since, and hiddenStart's own paren not closed yet (a nested call such as path.join(a) closes
+    // its own paren, not this one: review WINHIDE-RED-1 tests#1 L2).
+    if (hs >= 0 && !before.slice(hs).includes(';') && stillOpen(before.slice(hs + 'hiddenStart'.length))) continue;
     const call = [...before.matchAll(/(?:\bspawn|\bspawnAsync|\bfork)\(/g)].pop();
     if (!call || before.slice(call.index ?? 0).includes(';')) {
       out.push(`${rel}:${line} no start call right before the option`);
@@ -280,6 +303,8 @@ describe('WINHIDE-3: no detached start in plugin/scripts bypasses the hide', () 
     expect(detachedBypasses('x.js', "const c = spawn('node', ['a'], hiddenStart({ detached: true }));")).toEqual([]);
     expect(detachedBypasses('x.js', "const c = start(process.execPath, [f], H.hiddenStart({ cwd: r, detached: true }));")).toEqual([]);
     expect(detachedBypasses('x.js', "const c = start(process.execPath, [f], { env: hiddenStart(o).env, detached: true });")).toHaveLength(1);
+    expect(detachedBypasses('x.js', 'const c = start(x, [], H.hiddenStart({ cwd: path.join(a), detached: true }));')).toEqual([]);
+    expect(detachedBypasses('x.js', 'const c = start(x, [], { env: hiddenStart(path.join(a)).env, detached: true });')).toHaveLength(1);
     expect(detachedBypasses('x.js', "spawn('node', [], { detached: true, windowsHide: true, env: hiddenWindowsEnv(e) });")).toEqual([]);
     expect(detachedBypasses('x.mjs', "import { spawn } from 'node:child_process';\ninstallHideDefault();\nspawn('node', [], { detached: true });")).toEqual([]);
     expect(detachedBypasses('x.js', "const { spawn } = require('node:child_process');\ninstallHideDefault();\nspawn('node', [], { detached: true });")).toHaveLength(1);

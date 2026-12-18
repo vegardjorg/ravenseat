@@ -104,15 +104,6 @@ describe('readTrim: untouched calls', () => {
       expect(T.trimAllowed('\\\\server\\share\\a.jsonl', o)).toBe(false);
       expect(T.trimAllowed(inside, { root, fs: undefined })).toBe(false);
       if (process.platform === 'win32') expect(T.trimAllowed(inside.toUpperCase(), o)).toBe(true);
-      // A link inside the root that points outside: the real path decides.
-      let linked = false;
-      try {
-        fs.symlinkSync(out, path.join(root, 'link'), 'junction');
-        linked = true;
-      } catch {
-        // the OS will not create one here: that case is skipped
-      }
-      if (linked) expect(T.trimAllowed(path.join(root, 'link', 'b.jsonl'), o)).toBe(false);
       // The agent's own session tool-results, and not another session's.
       const cfgDir = path.join(base, 'cfg');
       const own = path.join(cfgDir, 'projects', 'p', 'sess-1', 'tool-results', 't.txt');
@@ -126,6 +117,27 @@ describe('readTrim: untouched calls', () => {
       expect(T.trimAllowed(own, s)).toBe(true);
       expect(T.trimAllowed(theirs, s)).toBe(false);
       expect(T.trimAllowed(transcript, s)).toBe(false);
+    } finally {
+      fs.rmSync(base, { recursive: true, force: true });
+    }
+  });
+
+  // A link inside the root that points outside: the real path decides. Its own case, so an OS that refuses the link
+  // shows as a skipped test with the reason, never as a green one without the assertion (review FIX-READ-TRIM-1 gap L1).
+  it('trimAllowed: a link inside the root that points outside is refused (security H1)', (ctx) => {
+    const base = fs.mkdtempSync(path.join(os.tmpdir(), 'trim-link-'));
+    try {
+      const root = path.join(base, 'root');
+      const out = path.join(base, 'other');
+      fs.mkdirSync(root, { recursive: true });
+      fs.mkdirSync(out, { recursive: true });
+      fs.writeFileSync(path.join(out, 'b.jsonl'), 'x\n');
+      try {
+        fs.symlinkSync(out, path.join(root, 'link'), 'junction');
+      } catch (e) {
+        ctx.skip(`the OS refused the junction or symlink: ${(e as NodeJS.ErrnoException).code ?? e}`);
+      }
+      expect(T.trimAllowed(path.join(root, 'link', 'b.jsonl'), { root, fs })).toBe(false);
     } finally {
       fs.rmSync(base, { recursive: true, force: true });
     }
