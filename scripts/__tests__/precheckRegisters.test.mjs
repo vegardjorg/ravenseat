@@ -153,9 +153,10 @@ describe('sink register row (INSP-68)', () => {
   };
   const RENAME = "import fs from 'node:fs';\nfs.renameSync('a', 'b');\n";
   it('checkPathLists reads the canonical form: .., absolute and (win32) case spellings give one gate-23 line (review KS-S62 r3 tests M1)', () => {
-    put('plugin/scripts/x.mjs', "import { spawnSync } from 'node:child_process';\nspawnSync('git', ['status', '--porcelain']);\n");
+    // An unquoted git path list (no import line: a child_process specifier here would move this file to the e2e pool).
+    put('plugin/scripts/x.mjs', "const r = spawnSync('git', ['status', '--porcelain']);\n");
     const want = checkPathLists(['plugin/scripts/x.mjs'], repo)[0];
-    expect(want).toMatch(/^gate-23 \(path lists\): plugin\/scripts\/x\.mjs:2 /);
+    expect(want).toMatch(/^gate-23 \(path lists\): plugin\/scripts\/x\.mjs:1 /);
     // Red if checkPathLists read the argv spelling (relOf) instead of canonAll: none of these starts with plugin/scripts/.
     expect(checkPathLists(['plugin/../plugin/scripts/x.mjs'], repo)[0]).toBe(want);
     expect(checkPathLists([path.join(repo, 'plugin', 'scripts', 'x.mjs')], repo)[0]).toBe(want);
