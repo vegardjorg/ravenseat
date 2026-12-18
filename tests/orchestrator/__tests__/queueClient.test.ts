@@ -291,4 +291,16 @@ describe('resume writes the common protocol per client', () => {
     // The codex round's file is untouched by the default round.
     expect(fs.readFileSync(codexFile, 'utf8')).toBe(codexText);
   }, 120_000);
+
+  // CODEX-WORDING-RED-1: B8-5 dropped <CLIENT_REPORT_WITH> from the fix-round Report paragraph only. Both forms keep it.
+  it('the Report paragraph carries <CLIENT_REPORT_WITH> in the fix and the first-round form', () => {
+    const template = fs.readFileSync(path.join(ROOT, 'docs', 'mission-template.md'), 'utf8').replace(/\r\n/g, '\n');
+    const report = (flag: string) => {
+      const start = template.indexOf(`<!-- when: ${flag} -->\n**Report:**`);
+      expect(start, `no ${flag} Report section`).toBeGreaterThan(-1);
+      return template.slice(start, template.indexOf('<!-- /when -->', start));
+    };
+    expect(report('fix')).toContain('<CLIENT_REPORT_WITH>');
+    expect(report('!fix')).toContain('<CLIENT_REPORT_WITH>');
+  });
 });
