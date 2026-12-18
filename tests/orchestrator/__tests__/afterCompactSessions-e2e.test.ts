@@ -259,7 +259,8 @@ describe('the track injection after a compaction (COMPACT-INJECT-1)', () => {
       stdio: ['ignore', 'pipe', 'pipe'],
     }).trim();
   const scratch = path.join(dir, 'scratch');
-  const owned = Array.from({ length: 12 }, (_, i) => `src/owned-${i}.ts`);
+  // M3 (review 18.12): two paths with `$` patterns ($id, $&) stay as written in the injection.
+  const owned = [...Array.from({ length: 12 }, (_, i) => `src/owned-${i}.ts`), 'routes/$id.tsx', 'lib/$&-x.ts'];
   const task = (id: string, headStart: string) => ({
     id, title: id, domain: 'client', class: 'K', status: 'running', mission: 'x', branch: `queue/${id}`,
     owned_files: owned, head_start: headStart, scratchpad: scratch,
@@ -296,7 +297,7 @@ describe('the track injection after a compaction (COMPACT-INJECT-1)', () => {
     const ctx = compactTrack('TR1');
     expect(ctx).toMatch(/^\[hook-after-compact\] Your queue track after the compaction/);
     // 1. Every owned file, no cut at 8.
-    expect(ctx).toContain(`- Owned files (12): ${owned.join(', ')}`);
+    expect(ctx).toContain(`- Owned files (14): ${owned.join(', ')}`);
     expect(ctx).not.toContain('- Owned files: none');
     // 2 and 4. The edited files on the branch: 40 named, then the rest as one count.
     expect(ctx).toContain('- Edited on the branch (45): f00.txt, f01.txt,');
@@ -308,8 +309,34 @@ describe('the track injection after a compaction (COMPACT-INJECT-1)', () => {
 
     // 6. A base git cannot read: the owned list only, and the hook still injects.
     const bad = compactTrack('TR2');
-    expect(bad).toContain(`- Owned files (12): ${owned.join(', ')}`);
+    expect(bad).toContain(`- Owned files (14): ${owned.join(', ')}`);
     expect(bad).toContain('- Edited on the branch: unknown (git did not answer)');
     expect(bad).toContain(path.join(scratch, 'prompt-TR2.md'));
+  }, 120_000);
+});
+
+// SESSION-SIZE-WARN-1, M4 (review 18.12; fifth smoke, its own data folder): the bound orchestrator's compaction with a
+// session log over 200 MB gives the restart advice as a systemMessage the owner sees, not only in the model's text.
+describe('the session log size warning after a compaction reaches the owner (M4)', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'size-warn-'));
+  afterAll(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
+
+  it('a 201 MB log: the advice is a systemMessage and in the context, once a day', () => {
+    fs.writeFileSync(
+      path.join(dir, 'queue.json'),
+      JSON.stringify({ tasks: [], limits: { maxConcurrent: 5, maxDPlus: 2, maxPerDomain: 7, maxDb: 5 }, next_migr: 100 }),
+    );
+    run('queue.mjs', ['orchestrator', 'pulse', '--session', 'queue W'], undefined, dir);
+    run('hook-context.mjs', [], JSON.stringify({ session_id: 'sw', transcript_path: transcript(true), prompt: 'hello', cwd: dir }), dir);
+    const big = transcript(true, 1, 201 * 1024 * 1024);
+    const compactBig = () =>
+      JSON.parse(run('hook-after-compact.mjs', [], JSON.stringify({ hook_event_name: 'SessionStart', session_id: 'sw', source: 'compact', transcript_path: big, cwd: dir }), dir));
+    const ADVICE = 'The session log is 201 MB: restart Claude Code with continue today to keep compactions cheap.';
+    const first = compactBig();
+    expect(first.systemMessage).toBe(ADVICE);
+    expect(first.hookSpecificOutput.additionalContext).toContain(ADVICE);
+    const second = compactBig();
+    expect(second.systemMessage).toBeUndefined();
+    expect(second.hookSpecificOutput.additionalContext).not.toContain(ADVICE);
   }, 120_000);
 });
