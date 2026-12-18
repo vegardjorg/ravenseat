@@ -547,6 +547,7 @@ export function recordDeferral(o, record, io = {}) {
   // RCV-UNIT-1: the store write and the time log row can be handed in, so a unit test drives both outcomes.
   const append = io.append ?? ((entry) => GE.append(GE.storeFile(FOLDER), entry, { waitMs: GE.lockWaitMs(CONFIG) }));
   const logRow = io.logRow ?? ((row) => require('./lib/timeLogRows.js').logLayer(TIME_LOG, row));
+  const say = io.say ?? console.log;
   const e = {
     id: `def-${Date.now().toString(36)}-${Math.random().toString(16).slice(2, 10)}`,
     time: record.at, by: 'receive', writer: GE.WRITER, sha: record.tip, kind: 'deferred', state: 'deferred', ok: null,
@@ -557,7 +558,7 @@ export function recordDeferral(o, record, io = {}) {
     ...(record.supersedes ? { supersedes: String(record.supersedes), load_files: [...(record.load_files ?? [])] } : {}),
   };
   if (!append(e)) {
-    console.log(`NOTE: the deferral of ${o.id}'s quick gate could not be recorded in the evidence store; merge will run the gate.`);
+    say(`NOTE: the deferral of ${o.id}'s quick gate could not be recorded in the evidence store; merge will run the gate.`);
     return false;
   }
   // GATE-COUNT-2: the deferral layer acted with no gates.mjs run, so it gets its own time log row (measurement only).
@@ -596,7 +597,7 @@ export function recordWaitGaveUp(id, gateCheck, why, io = {}) {
   // RCV-UNIT-1: the store write can be handed in (a unit test reads the entry and drives a refused write).
   const append = io.append ?? ((entry, opts) => GE.append(GE.storeFile(FOLDER), entry, opts));
   if (!append(e, { waitMs })) {
-    console.log(`NOTE: ${id}'s gate wait that gave up could not be recorded in the evidence store; merge will run the gate.`);
+    (io.say ?? console.log)(`NOTE: ${id}'s gate wait that gave up could not be recorded in the evidence store; merge will run the gate.`);
     return null;
   }
   return e;

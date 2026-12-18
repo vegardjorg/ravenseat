@@ -7,7 +7,7 @@
 // exit 3, no evidence) is neither green nor red, so receive writes no fix round for it. A run that lost its slot AFTER a
 // failed test stays red. The receive end to end of a time-out is redteam/rt15-hanging-gate.test.ts.
 // =============================================================
-import { describe, it, expect, vi, afterEach } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -110,25 +110,24 @@ describe('gateEvidence.mode off: nothing is deferred and a budget stop stays red
 });
 
 describe('recordDeferral and recordWaitGaveUp: what reaches the evidence store (fixPlateau-cli "a deferral the evidence store cannot take")', () => {
-  afterEach(() => vi.restoreAllMocks());
+  const quiet = () => {};
   const record = { tip: 'a'.repeat(40), at: '2026-12-18T00:00:00.000Z', setup_hash: 'h1', commands: ['npm run lint'], deferred: 'batch gate', reason: 'test:changed: FULL: x' };
 
   it('a deferral the store refuses: the NOTE line, and no deferral time-log row', async () => {
     const RC = await load();
-    const say = vi.spyOn(console, 'log').mockImplementation(() => {});
+    const said: string[] = [];
     const rows: unknown[] = [];
-    const ok = RC.recordDeferral({ id: 'A' }, record, { append: () => false, logRow: (r: unknown) => rows.push(r) });
+    const ok = RC.recordDeferral({ id: 'A' }, record, { append: () => false, logRow: (r: unknown) => rows.push(r), say: (l: string) => said.push(l) });
     expect(ok).toBe(false);
     expect(rows).toEqual([]);
-    expect(say).toHaveBeenCalledWith("NOTE: the deferral of A's quick gate could not be recorded in the evidence store; merge will run the gate.");
+    expect(said).toContain("NOTE: the deferral of A's quick gate could not be recorded in the evidence store; merge will run the gate.");
   });
 
   it('a deferral the store takes: one deferred entry for the task and tip, and one deferral row', async () => {
     const RC = await load();
-    vi.spyOn(console, 'log').mockImplementation(() => {});
     const entries: Record<string, unknown>[] = [];
     const rows: Record<string, unknown>[] = [];
-    const ok = RC.recordDeferral({ id: 'A' }, record, { append: (e: Record<string, unknown>) => (entries.push(e), true), logRow: (r: Record<string, unknown>) => rows.push(r) });
+    const ok = RC.recordDeferral({ id: 'A' }, record, { append: (e: Record<string, unknown>) => (entries.push(e), true), logRow: (r: Record<string, unknown>) => rows.push(r), say: quiet });
     expect(ok).toBe(true);
     expect(entries).toHaveLength(1);
     expect(entries[0]).toMatchObject({ kind: 'deferred', state: 'deferred', ok: null, ran: false, task: 'A', sha: record.tip, writer: 'orchestrator', gate_setup: 'h1' });
@@ -139,10 +138,9 @@ describe('recordDeferral and recordWaitGaveUp: what reaches the evidence store (
 
   it('a written wait-gave-up entry: task, tip, state timeout, ok null, ran false, writer orchestrator', async () => {
     const RC = await load();
-    vi.spyOn(console, 'log').mockImplementation(() => {});
     const seen: { e: Record<string, unknown>; opts: { waitMs: number } }[] = [];
     const gateCheck = { record: { tip: record.tip, exit: 3 }, commands: ['npm run lint'] };
-    const e = RC.recordWaitGaveUp('A', gateCheck, 'the run did not complete', { append: (entry: Record<string, unknown>, opts: { waitMs: number }) => (seen.push({ e: entry, opts }), true) });
+    const e = RC.recordWaitGaveUp('A', gateCheck, 'the run did not complete', { append: (entry: Record<string, unknown>, opts: { waitMs: number }) => (seen.push({ e: entry, opts }), true), say: quiet });
     expect(seen).toHaveLength(1);
     expect(e).toBe(seen[0].e);
     expect(e).toMatchObject({ task: 'A', sha: record.tip, kind: 'wait-gave-up', state: 'timeout', ok: null, ran: false, writer: 'orchestrator', commands: ['npm run lint'], reason: 'the run did not complete' });
@@ -154,10 +152,10 @@ describe('recordDeferral and recordWaitGaveUp: what reaches the evidence store (
 
   it('a wait-gave-up the store refuses: the NOTE line; no tip or no commands: nothing is written', async () => {
     const RC = await load();
-    const say = vi.spyOn(console, 'log').mockImplementation(() => {});
+    const said: string[] = [];
     const gateCheck = { record: { tip: record.tip }, commands: ['npm run lint'] };
-    expect(RC.recordWaitGaveUp('A', gateCheck, 'why', { append: () => false })).toBeNull();
-    expect(say).toHaveBeenCalledWith("NOTE: A's gate wait that gave up could not be recorded in the evidence store; merge will run the gate.");
+    expect(RC.recordWaitGaveUp('A', gateCheck, 'why', { append: () => false, say: (l: string) => said.push(l) })).toBeNull();
+    expect(said).toContain("NOTE: A's gate wait that gave up could not be recorded in the evidence store; merge will run the gate.");
     const append = vi.fn(() => true);
     expect(RC.recordWaitGaveUp('A', { record: {}, commands: ['npm run lint'] }, 'why', { append })).toBeNull();
     expect(RC.recordWaitGaveUp('A', { record: { tip: record.tip }, commands: [] }, 'why', { append })).toBeNull();
