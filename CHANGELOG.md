@@ -40,6 +40,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - `ravenseat add` no longer opens a console window on Windows while it looks up callers for its hints.
 - The board's Add task form marks the field an error is about, so a screen reader names the field with the error.
 - The precheck's node safety check no longer skips added lines after one that starts with "++", nor every line when git's diff.mnemonicPrefix is set; GitHub release notes and issue comments also count squash-merged tasks.
+- With merge.strategy squash, tidy and the merge's cleanup now remove a squash-merged task's worktree and branch instead of keeping them as "not merged".
 
 ### Added
 - A read-only Safety options page on the board lists every guard setting, also the hidden ones, with what it guards, its value now, its default and the command that changes it; Settings links to it.
