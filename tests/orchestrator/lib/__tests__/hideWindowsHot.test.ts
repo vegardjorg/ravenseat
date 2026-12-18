@@ -7,6 +7,7 @@ import { describe, expect, it } from 'vitest';
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
+import vm from 'node:vm';
 
 const req = createRequire(import.meta.url);
 const ORCH = path.join(__dirname, '..', '..', '..', '..', 'plugin', 'scripts', 'orchestrator');
@@ -61,6 +62,28 @@ describe('WINHIDE-1: the hot detached starts pass the preload on', () => {
       const line = text.split('\n').find((l) => l.startsWith(`const ${name} = (...a) =>`));
       expect(line, name).toBeDefined();
       expect(line, name).toContain('windowsHide: true');
+    }
+  });
+
+  // KS-S56 (RV97, RV83 reviewer-gap): the wrappers run with stubbed process calls, so the options they really pass are
+  // checked, not only the source text. merge-track.mjs is an entry script (importing it runs a merge), so each wrapper's
+  // own line runs in a vm context whose execFileSync and spawnSync record the call; no process starts.
+  it("merge-track.mjs's git() and gitOk() pass windowsHide: true and the quotepath switch to the process call (stubbed)", () => {
+    const text = fs.readFileSync(path.join(ORCH, 'merge-track.mjs'), 'utf8');
+    for (const name of ['git', 'gitOk']) {
+      const line = text.split('\n').find((l) => l.startsWith(`const ${name} = (...a) =>`)) as string;
+      const calls: unknown[][] = [];
+      const record = (...args: unknown[]) => {
+        calls.push(args);
+        return 'ok';
+      };
+      const fn = vm.runInNewContext(`${line}\n${name}`, { execFileSync: record, spawnSync: record, QUOTE_OFF: ['-c', 'core.quotepath=off'] });
+      expect(fn('status', '--short'), name).toBe('ok');
+      expect(calls, name).toHaveLength(1);
+      const [cmd, args, opts] = calls[0] as [string, string[], { windowsHide?: boolean }];
+      expect(cmd, name).toBe('git');
+      expect(args, name).toEqual(['-c', 'core.quotepath=off', 'status', '--short']);
+      expect(opts.windowsHide, name).toBe(true);
     }
   });
 

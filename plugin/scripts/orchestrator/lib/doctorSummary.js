@@ -103,7 +103,9 @@ const short = (s, max = 80) => {
 /**
  * The closing block: a heading, then one line per FAIL and WARN row (FAIL first, doctor's order kept within each),
  * `  FAIL <name>: <message, short> -> <one command>`. The same name and command twice are said once. [] when there is
- * nothing to do.
+ * nothing to do. One next step per row, by design (RV74, kept): a row whose fix names no command (a manual step such as
+ * rotating a key at the provider) gets the fix's first clause instead, since an invented command would be wrong; a row
+ * with no fix points at its full doctor row (nextCommand).
  * @param {{ status: string, name: string, message?: string, fix?: string|null }[]} checks
  * @param {{ cli?: string }} [o]
  * @returns {string[]}

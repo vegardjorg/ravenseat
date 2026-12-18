@@ -128,6 +128,26 @@ describe('stopDetail under gitSurface "warn" (injected detail, no git)', () => {
   });
 });
 
+// KS-S56 (RV92 L2 of reviewer-tests#3): the "stop" branch of stopDetail with the injected mode.
+describe('stopDetail under gitSurface "stop" (injected detail, no git)', () => {
+  const stop = { modeNow: () => 'stop' };
+
+  it('no difference left: null, and the watched record goes', () => {
+    const folder = tempFolder();
+    GB.recordWatched(folder, { hooks: ['post-merge'], config: [], whole: false });
+    expect(GB.stopDetail(folder, folder, { ...stop, detailOf: () => null })).toBeNull();
+    expect(GB.readWatched(folder)).toBeNull();
+  });
+
+  it('a difference: the detail as it is, and the record stays', () => {
+    const folder = tempFolder();
+    GB.recordWatched(folder, { hooks: ['post-merge'], config: [], whole: false });
+    const d = { reason: 'git hooks or config differ', changes: ['hook added: post-merge'], differences: [], hint: null };
+    expect(GB.stopDetail(folder, folder, { ...stop, detailOf: () => d })).toBe(d);
+    expect(GB.readWatched(folder)).toMatchObject({ hooks: ['post-merge'] });
+  });
+});
+
 describe('watch.finish and recordWatched failures', () => {
   it('a run that empties the record gets the lost names written back', () => {
     const same = surface({ 'pre-commit': 'a' }, {});
@@ -146,6 +166,27 @@ describe('watch.finish and recordWatched failures', () => {
     now = surface({ 'post-merge': 'x' }, {});
     expect(w.finish()).toContain('gitSurface "warn" does not cover a change made during a run');
     expect(GB.readWatched(folder)).toMatchObject({ hooks: ['post-merge'], whole: false });
+  });
+
+  // KS-S56 (RV92 L3): a track's own run (drift: false) and a run under "stop" record the names too.
+  it('a track run (drift: false) under warn records the hook and names it as the reason', () => {
+    const folder = tempFolder();
+    let now = surface({}, {});
+    const w = GB.watch(folder, folder, { modeNow: () => 'warn', surfaceOf: () => now });
+    now = surface({ 'pre-push': 'x' }, {});
+    expect(w.finish({ drift: false })).toContain('git hooks or config changed during the run');
+    expect(GB.readWatched(folder)).toMatchObject({ hooks: ['pre-push'], config: [], whole: false });
+  });
+
+  it('a run under stop (drift: false) records the hook and the config key and names them in the reason', () => {
+    const folder = tempFolder();
+    let now = surface({}, { 'core.editor': ['vi'] });
+    const w = GB.watch(folder, folder, { modeNow: () => 'stop', surfaceOf: () => now });
+    now = surface({ 'post-merge': 'x' }, { 'core.editor': ['vi'], 'core.fsmonitor': ['fake-cmd'] });
+    const reason = w.finish({ drift: false });
+    expect(reason).toContain('git hooks or config changed during the run');
+    expect(reason).not.toContain('gitSurface "warn" does not cover');
+    expect(GB.readWatched(folder)).toMatchObject({ hooks: ['post-merge'], config: ['core.fsmonitor'], whole: false });
   });
 
   it('recordWatched that cannot write never throws and leaves no record', () => {

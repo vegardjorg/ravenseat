@@ -51,6 +51,9 @@ const { CLIENT_NAME_CHECKS } = require('./eslint-rules/client-name-checks.js');
 // sets windowsHide itself. An object with a `path` field is a record (doneCheck's detached-HEAD worktree), not spawn
 // options, which name the folder `cwd`. no-restricted-syntax entries replace each other per file in flat config, so the
 // client-name block below repeats this one.
+// Known limits (RV83, kept as a choice): both checks read literals only. `detached: flag` (a variable), an options object
+// built elsewhere and passed by name, or `maxConcurrency: n` with n a variable are not caught. Covering them needs data
+// flow that a selector cannot do; hideWindowsHot.test.ts scans the start sites, and the RAM limit is a review point.
 const DETACHED_HIDE = {
   selector:
     "ObjectExpression:has(> Property[key.name='detached'][value.value=true])" +
