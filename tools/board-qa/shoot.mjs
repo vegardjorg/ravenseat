@@ -9,6 +9,7 @@
 // run ends with exit code 1; the shot is still saved. Waiting: each shot waits until the board has drawn its data.
 import fs from 'node:fs';
 import os from 'node:os';
+import net from 'node:net';
 import path from 'node:path';
 import { spawn, execFileSync } from 'node:child_process';
 
@@ -28,28 +29,47 @@ if (!EDGE) {
   process.exit(1);
 }
 const EXE = path.basename(EDGE);
-const PORT = 9300 + Math.floor(Math.random() * 600);
+/** A free port on 127.0.0.1 (asked from the OS, then released for the browser); a random one could be taken. */
+function freePort() {
+  return new Promise((resolve, reject) => {
+    const s = net.createServer();
+    s.once('error', reject);
+    s.listen(0, '127.0.0.1', () => {
+      const { port } = s.address();
+      s.close(() => resolve(port));
+    });
+  });
+}
+const PORT = await freePort();
 // SHOT_PREFIX lets an agent tag its profile (for example edge-b7-); the cleanup below kills by this profile path.
 const profile = fs.mkdtempSync(path.join(os.tmpdir(), process.env.SHOT_PREFIX || 'edge-shot-'));
-const edge = spawn(EDGE, ['--headless=new', '--lang=en-US', '--accept-lang=en-US', `--remote-debugging-port=${PORT}`, `--user-data-dir=${profile}`, '--no-first-run', '--hide-scrollbars', 'about:blank'], { stdio: 'ignore' });
+const edge = spawn(EDGE, ['--headless=new', '--lang=en-US', '--accept-lang=en-US', `--remote-debugging-port=${PORT}`, `--user-data-dir=${profile}`, '--no-first-run', '--hide-scrollbars', 'about:blank'], { stdio: 'ignore', windowsHide: true });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// The process sweep. The browser name and the profile leaf reach PowerShell as environment variables, never as text
+// inside the -Command script, so a quote in BOARD_QA_BROWSER or SHOT_PREFIX cannot change the script. The leaf is
+// matched literally ([WildcardPattern]::Escape), so a * or [ in the prefix cannot widen it to other browsers.
+const SWEEP = "Get-CimInstance -ClassName Win32_Process | Where-Object { $_.Name -eq $env:SHOT_SWEEP_EXE -and $_.CommandLine -like ('*' + [WildcardPattern]::Escape($env:SHOT_SWEEP_LEAF) + '*') } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }";
 
 // Shutdown runs on every exit path (done, error, Ctrl+C, watchdog). edge.kill() alone only stops the main
 // process on Windows; renderers and GPU helpers stay behind (that leaked ~10 GB once). So: ask the browser to
 // close over DevTools, then kill every browser process whose command line names this profile, then drop the profile.
+// Memoised: a second Ctrl+C while the browser is closing awaits the same run instead of exiting before the sweep.
 let ws;
-let cleaned = false;
-async function cleanup() {
-  if (cleaned) return;
-  cleaned = true;
+let cleanupPromise = null;
+function cleanup() {
+  cleanupPromise ??= doCleanup();
+  return cleanupPromise;
+}
+async function doCleanup() {
   try { if (ws && ws.readyState === 1) { ws.send(JSON.stringify({ id: 999999, method: 'Browser.close' })); await sleep(800); } } catch { /* best effort */ }
   try { ws?.close(); } catch { /* best effort */ }
   try { edge.kill(); } catch { /* best effort */ }
   try {
-    const leaf = path.basename(profile).replace(/'/g, '');
-    execFileSync('powershell.exe', ['-NoProfile', '-Command',
-      `Get-CimInstance Win32_Process -Filter "Name='${EXE}'" | Where-Object { $_.CommandLine -like '*${leaf}*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }`],
-      { stdio: 'ignore', timeout: 30000 });
+    execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', SWEEP], {
+      stdio: 'ignore', timeout: 30000, windowsHide: true,
+      env: { ...process.env, SHOT_SWEEP_EXE: EXE, SHOT_SWEEP_LEAF: path.basename(profile) },
+    });
   } catch { /* best effort */ }
   // Edge holds file locks for a moment after it dies, so the profile removal retries for up to ~10 s.
   for (let i = 0; i < 20 && fs.existsSync(profile); i++) { try { fs.rmSync(profile, { recursive: true, force: true }); } catch { /* best effort */ } if (fs.existsSync(profile)) await sleep(500); }
@@ -65,22 +85,42 @@ let targets;
 for (let i = 0; i < 50 && !targets; i++) {
   try { targets = await (await fetch(`http://127.0.0.1:${PORT}/json`)).json(); } catch { await sleep(200); }
 }
-const page = targets.find((t) => t.type === 'page');
+const page = targets?.find((t) => t.type === 'page');
+if (!page) throw new Error(`the browser gave no page on port ${PORT} within 10 s`);
 ws = new WebSocket(page.webSocketDebuggerUrl);
-await new Promise((r) => ws.addEventListener('open', r));
 let id = 0;
+// Each pending call holds { resolve, reject }; an error or a close of the socket rejects them all, so a browser that
+// dies mid-run ends the run (into cleanup) instead of leaving an await that never settles.
 const pending = new Map();
-// The crash guard: what went wrong since the last shot (console errors and uncaught page errors).
+let wsGone = null;
+const failAll = (why) => {
+  wsGone ??= new Error(`DevTools connection ${why}`);
+  for (const p of pending.values()) p.reject(wsGone);
+  pending.clear();
+};
+await new Promise((resolve, reject) => {
+  ws.addEventListener('open', resolve);
+  ws.addEventListener('error', () => reject(new Error('DevTools connection failed to open')));
+  ws.addEventListener('close', () => reject(new Error('DevTools connection closed before it opened')));
+});
+ws.addEventListener('error', () => failAll('error'));
+ws.addEventListener('close', () => failAll('closed'));
+// The crash guard: what went wrong since the last report (console errors and uncaught page errors).
 let crashes = [];
 ws.addEventListener('message', (e) => {
   const m = JSON.parse(e.data);
-  if (m.id && pending.has(m.id)) { pending.get(m.id)(m); pending.delete(m.id); }
+  if (m.id && pending.has(m.id)) { pending.get(m.id).resolve(m); pending.delete(m.id); }
   if (m.method === 'Runtime.exceptionThrown') crashes.push(`page error: ${m.params.exceptionDetails?.exception?.description ?? m.params.exceptionDetails?.text}`);
   if (m.method === 'Runtime.consoleAPICalled' && m.params.type === 'error')
     crashes.push(`console.error: ${m.params.args.map((a) => a.value ?? a.description ?? '').join(' ')}`);
   if (m.method === 'Log.entryAdded' && m.params.entry.level === 'error') crashes.push(`log: ${m.params.entry.text}`);
 });
-const send = (method, params = {}) => new Promise((r) => { const n = ++id; pending.set(n, r); ws.send(JSON.stringify({ id: n, method, params })); });
+const send = (method, params = {}) => new Promise((resolve, reject) => {
+  if (wsGone) return reject(wsGone);
+  const n = ++id;
+  pending.set(n, { resolve, reject });
+  try { ws.send(JSON.stringify({ id: n, method, params })); } catch (e) { pending.delete(n); reject(e); }
+});
 const js = async (expr) => (await send('Runtime.evaluate', { expression: expr, awaitPromise: true, returnByValue: true })).result?.result?.value;
 /** Waits (at most WAIT_MS, default 15 s) until the board has drawn its data: the status left "Fetching" and the board has content. */
 const READY = `(() => { const s = document.getElementById('status'); const b = document.getElementById('board');
@@ -113,8 +153,9 @@ await sleep(500);
 if (!(await waitForData())) console.log('shoot.mjs: the board did not show its data in time; shooting anyway');
 
 let crashed = 0;
+// Crashes are cleared only after they are reported: errors while the board loaded count for the first shot, errors
+// between two shots for the next one, and errors after the last shot get their own line below.
 async function shot(name, steps = [], { full = false, width, height } = {}) {
-  crashes = [];
   if ((width && Number(width) !== W) || (height && Number(height) !== H)) {
     W = Number(width || W); H = Number(height || H);
     await setSize();
@@ -140,9 +181,15 @@ async function shot(name, steps = [], { full = false, width, height } = {}) {
   console.log('saved', name);
   for (const c of crashes) console.log(`CRASH ${name}: ${c.slice(0, 300)}`);
   if (crashes.length) crashed++;
+  crashes = [];
 }
 
 for (const p of plan) await shot(p.name, p.steps, p);
+await sleep(300); // a late error from the last shot's steps still lands
+if (crashes.length) {
+  for (const c of crashes) console.log(`CRASH after the last shot: ${c.slice(0, 300)}`);
+  crashed++;
+}
 if (crashed) {
   console.log(`shoot.mjs: ${crashed} shot(s) had a console or page error`);
   process.exitCode = 1;
