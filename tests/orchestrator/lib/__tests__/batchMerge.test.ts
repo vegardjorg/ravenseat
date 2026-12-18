@@ -2418,3 +2418,34 @@ describe('M13: sync checks the checkout again under the merge lock, after the ba
     expect(body.indexOf('BM.lockOutsideBatch(')).toBeLessThan(body.indexOf('fetchRemote(remoteRef)'));
   });
 });
+
+// H5 (review 18.12) fix round 1: the resume's merge commit comes from resumeMergeCommit in mergeChecks.mjs (with the
+// commit the fast-forward retry landed first) and mergeCommitFor in lock.mjs delegates to mergeCommitOf. Restoring the
+// old inline logic in either file must go red here.
+describe('H5: merge --resume is wired to resumeMergeCommit and mergeCommitOf', () => {
+  const ORCH = path.resolve(__dirname, '../../../../plugin/scripts/orchestrator/cli/merge');
+  const src = (f: string) => fs.readFileSync(path.join(ORCH, f), 'utf8').replace(/\r\n/g, '\n');
+  it('mergeChecks.mjs sets resumeCommit from resumeMergeCommit with the landed sha, the recorded commit, the tip and the base', () => {
+    const s = src('mergeChecks.mjs');
+    const at = s.indexOf('if (resume)\n    resumeCommit =');
+    expect(at).toBeGreaterThan(-1);
+    const stmt = s.slice(at, s.indexOf(';', at));
+    expect(stmt).toMatch(/\.resumeMergeCommit\(\{/);
+    expect(stmt).toMatch(/landed: resumedGate\?\.sha \?\? null/);
+    expect(stmt).toMatch(/recorded[,\s]/);
+    expect(stmt).toMatch(/tip: trackTip/);
+    expect(stmt).toMatch(/base: BASE/);
+    // The old fallback to mergeCommitFor (which gave the unmerged tip for a squash) is gone from the resume.
+    expect(stmt).not.toMatch(/mergeCommitFor/);
+    // The retry's landed commit is set before the resume commit is chosen.
+    expect(s.indexOf("resumedGate = { kind: 'green', sha: ff.sha }")).toBeGreaterThan(-1);
+    expect(s.indexOf("resumedGate = { kind: 'green', sha: ff.sha }")).toBeLessThan(at);
+  });
+  it('lock.mjs mergeCommitFor delegates to batchMerge mergeCommitOf (the squash lookup)', () => {
+    const s = src('lock.mjs');
+    const body = s.slice(s.indexOf('export function mergeCommitFor'));
+    const fn = body.slice(0, body.indexOf('\n}') + 2);
+    expect(fn).toMatch(/require\('\.\/lib\/batchMerge\.js'\)\.mergeCommitOf\(git, tip, base\)/);
+    expect(fn).not.toMatch(/return first \?\? tip/);
+  });
+});
