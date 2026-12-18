@@ -65,6 +65,7 @@
 'use strict';
 
 const G = require('./mergeGuard.js');
+const { escapeRe } = require('./escapeRe.js');
 
 /** At most this many paths are named on the PS-1 line (OWN-1: 3, so the real gap is not lost in a list). */
 const MAX_NAMED = 3;
@@ -1240,7 +1241,6 @@ const NAME_RE = /^[A-Za-z_$][\w$]*$/;
 const MIN_HINT_NAME = 4;
 /** At most this many importers on the caller-hint line. */
 const MAX_CALLERS = 8;
-const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 /** The names a JS or TS source file exports (export function/const/class, exports.x =, module.exports = { ... }). */
 function exportedNames(text) {

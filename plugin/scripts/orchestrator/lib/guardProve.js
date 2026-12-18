@@ -33,6 +33,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
+const { escapeRe } = require('./escapeRe.js');
 
 const EVENT = 'guardProve';
 const RESULTS = Object.freeze(['CATCHES', 'PARTIAL', 'BLIND']);
@@ -172,7 +173,6 @@ function gitDefault(args, cwd) {
   return spawnSync('git', ['-c', 'core.fsmonitor=false', ...args], { cwd, encoding: 'utf8', windowsHide: true, maxBuffer: 64 << 20 });
 }
 
-const escapeRe = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 /**
  * The commit that holds the gate task's fix and its parent: { sha, parent } or null. The merge is found under any branch

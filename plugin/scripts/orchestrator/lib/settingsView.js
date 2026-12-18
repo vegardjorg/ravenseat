@@ -29,6 +29,7 @@ const KK = require('./queueConfig.js');
 const L = require('./queueLogic.js');
 const GU = require('./guidance.js');
 const PR = require('./queueProposals.js');
+const { escapeRe } = require('./escapeRe.js');
 // SU-2: the plain words a new user types for each row (money, timeout, database), for the board's search in Settings.
 // Text only, kept next to the registry; a row without an entry is still found by its own words.
 const KEYWORDS = require('./settings/keywords.json');
@@ -1007,7 +1008,6 @@ function doctorRows({ config, queue = {}, own = {}, cli = 'ravenseat', history =
 
 // ---- The shared writer --------------------------------------------------------------------------
 
-const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const SCALAR = '"(?:[^"\\\\]|\\\\.)*"|-?\\d[\\d.eE+-]*|true|false|null';
 
 /** The index of the brace or bracket that closes the one at `at`, skipping strings; -1 when there is none. */
