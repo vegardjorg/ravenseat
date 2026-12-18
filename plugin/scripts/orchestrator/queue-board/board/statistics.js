@@ -1094,11 +1094,14 @@ function modelsCard(m) {
 /**
  * ST-INSIGHT-ROLES: one row of the Roles and models table: name, runs, cost and fix rate. Under `min` runs the fix rate
  * says too few, never a percent; the orchestrator (it has no fix rate) and a row without one always show a dash.
+ * FIX-STATS-INSIGHTS-2 (M13): the too-few test counts what the fix rate rests on, the finished tasks (`tasks`, a role
+ * row), not the agents; a row without `tasks` (Model and Effort: runs are tasks there) uses its runs.
  */
 function rolesRowCells(r, min = 5) {
   const runs = Number(r?.runs) || 0;
+  const basis = r?.tasks != null ? Number(r.tasks) || 0 : runs;
   const rate =
-    r?.name === 'orchestrator' || (r?.fix_rate == null && runs >= min) ? '-' : runs < min ? 'too few' : `${Math.round(Number(r.fix_rate) * 100)} %`;
+    r?.name === 'orchestrator' || (r?.fix_rate == null && basis >= min) ? '-' : basis < min ? 'too few' : `${Math.round(Number(r.fix_rate) * 100)} %`;
   return [r?.name === 'orchestrator' ? 'Orchestrator' : String(r?.name ?? '-'), counts(runs), usd(Number(r?.usd) || 0), rate];
 }
 
@@ -1127,10 +1130,11 @@ function rolesModelsCard(c, days, view = rolesView) {
     const label = VIEWS.find((v) => v[0] === view)?.[1] ?? 'Role';
     // The Role view counts agents (sessions for the orchestrator); Model and Effort count tasks (costMeasures.splitBy).
     const unit = view === 'role' ? 'Agents' : 'Tasks';
-    const few = rows.some((r) => r?.name !== 'orchestrator' && (Number(r?.runs) || 0) < 5);
+    const few = rows.some((r) => r?.name !== 'orchestrator' && (Number(r?.tasks ?? r?.runs) || 0) < 5);
+    // FIX-STATS-INSIGHTS-2 (M13): a role's fix rate rests on its finished tasks, so the line names tasks in every view.
     body = [
       scrollBox(metricsTableOf([label, unit, 'Cost', 'Fix rate'], rows.map((r) => rolesRowCells(r)))),
-      few ? el('p', { class: 'graph-remark', text: `Under 5 ${unit.toLowerCase()}: too few for a fix rate.` }) : null,
+      few ? el('p', { class: 'graph-remark', text: `Under 5 ${view === 'role' ? 'finished tasks' : 'tasks'}: too few for a fix rate.` }) : null,
     ];
   }
   const card = el(
@@ -1303,6 +1307,10 @@ function ciPassRow(ci) {
     ci.timeout ? `${counts(ci.timeout)} timed out` : null,
     ci.infra ? `${counts(ci.infra)} infrastructure` : null,
   ].filter(Boolean);
+  // FIX-STATS-INSIGHTS-2 (M12): pushes in the window but none judged (every run timed out, hit an outage or never ran)
+  // is its own state; with `of` 0 figureRowsShown would drop the row and the window would look like no pushes at all.
+  if (!(Number(ci.judged) > 0) && apart.length)
+    return { name, value: 'none judged', detail: `no run ended green or red; ${apart.join(', ')}`, of: null, tip };
   return {
     name,
     value: ci.rate_pct == null ? '-' : `${counts(ci.rate_pct)} %`,

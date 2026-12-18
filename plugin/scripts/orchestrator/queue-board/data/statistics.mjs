@@ -287,6 +287,9 @@ export function valueRows(split) {
  * cache keeps), summed over the roles that record it. `verdict` '5m' (likely cheaper) under CACHE_1H_MIN_PCT, '1h'
  * (pays off) otherwise, null when nothing was written at 1 h or no read gap was recorded. `attention` when the verdict
  * is '5m' and at least CACHE_1H_ATTENTION_TOKENS were written at 1 h.
+ * FIX-STATS-INSIGHTS-2 (H1): only subagent roles that wrote at 1 h count. The orchestrator row (the main session, never
+ * governed by subagentPromptCacheTtl) and a role that wrote nothing at 1 h (it ran with the 5 min cache) would dilute
+ * the share toward 0 and give a false '5m' verdict.
  */
 export function cache1hLine(roles) {
   let written = 0;
@@ -294,8 +297,11 @@ export function cache1hLine(roles) {
   let after = 0;
   let recorded = false;
   for (const r of roles ?? []) {
+    if (r?.name === 'orchestrator') continue;
     const t = r?.tokens ?? {};
-    written += Number(t.cache_written_1h) || 0;
+    const w = Number(t.cache_written_1h) || 0;
+    if (w <= 0) continue;
+    written += w;
     if (t.cache_read_after_5m != null) {
       recorded = true;
       after += Number(t.cache_read_after_5m) || 0;
@@ -343,6 +349,8 @@ export function rolesAndModels({ events, rows, queue, orchestrator = null, from,
       return {
         name: p.type,
         runs: p.agents,
+        // FIX-STATS-INSIGHTS-2 (M13): the finished tasks the fix rate rests on (null for the orchestrator).
+        tasks: f ? f.tasks : p.type === 'orchestrator' ? null : 0,
         usd: p.usd,
         fix_rate: f ? fixRate(f.rounds, f.tasks) : null,
         thinking_pct: s?.tokens > 0 ? Math.round((s.thinking / s.tokens) * 100) : null,
