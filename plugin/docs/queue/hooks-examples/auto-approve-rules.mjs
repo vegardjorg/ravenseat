@@ -141,7 +141,7 @@ export function projectProtected(root) {
     return e?.code === 'ENOENT' ? [] : null;
   }
   try {
-    const cfg = JSON.parse(text.replace(/^﻿/, ''));
+    const cfg = JSON.parse(text.replace(new RegExp('^\\uFEFF'), ''));
     const p = cfg?.protectedPaths;
     if (p === undefined) return [];
     if (Array.isArray(p)) return p;
