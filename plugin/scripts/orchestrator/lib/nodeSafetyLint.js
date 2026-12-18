@@ -10,7 +10,8 @@
 //   spawn-unchecked     the .stdout of a spawnSync/execFileSync result read on the same or the next statement, with no
 //                       other use of the result (a .status/.error test, a helper call) in the block and no try around it.
 //   json-bom            JSON.parse straight over a readFileSync: a UTF-8 BOM breaks the parse.
-//   date-parse-nan      Date.parse without Number.isFinite/isNaN in the same expression or the next statement.
+//   date-parse-nan      Date.parse without Number.isFinite/isNaN in the same expression, or on the name or dotted
+//                       path it is assigned to (also through a ternary) in the next statement.
 // A deliberate case ends the line with `// node-safety-ok: <reason>`. False positives are worse than misses: a shape
 // the rules cannot read for sure is skipped. Comments, strings and regex literals are blanked before matching.
 //
@@ -246,7 +247,20 @@ function missesWindowsHide(args, form) {
   else if (list[1] !== undefined && !isArray(list[1]) && /opt|^o$/i.test(list[1])) return false;
   if (opt === undefined) return true;
   if (!isObject(opt)) return false; // a variable or a helper call: unknown, skipped
-  return !/\.\.\./.test(opt);
+  return !spreadsAtTop(opt);
+}
+
+/** LINT-NODE-2 (M5): does the object literal spread another object at its own top level (`{ ...base }`)? A nested
+ * spread (`{ env: { ...process.env } }`) cannot carry windowsHide in. */
+function spreadsAtTop(obj) {
+  let depth = 0;
+  for (let i = 0; i < obj.length; i++) {
+    const c = obj[i];
+    if (c === '(' || c === '[' || c === '{') depth++;
+    else if (c === ')' || c === ']' || c === '}') depth--;
+    else if (depth === 1 && obj.startsWith('...', i)) return true;
+  }
+  return false;
 }
 
 const CALL = /(^|[^\w$.])((?:cp|CP|childProcess|child_process|ChildProcess)\.)?(spawnSync|spawn|execFileSync|execFile|execSync)\s*\(/g;
@@ -279,15 +293,18 @@ function spawnFindings(b, push) {
     if (/^\s*\{/.test(b.slice(close + 1, close + 40))) continue; // a method definition, not a call
     const form = name === 'execSync' ? 'command' : 'file';
     if (missesWindowsHide(splitArgs(b, open, close), form)) push(start, 'spawn-windows-hide');
-    if ((name === 'spawnSync' || name === 'execFileSync') && readsStdoutUnchecked(b, start, close)) push(start, 'spawn-unchecked');
+    if ((name === 'spawnSync' || name === 'execFileSync') && readsStdoutUnchecked(b, start, close, name)) push(start, 'spawn-unchecked');
   }
 }
 
-/** Is the result of the sync call (start..close) read for .stdout with no check? */
-function readsStdoutUnchecked(b, start, close) {
+/**
+ * Is the result of the sync call (start..close) read for .stdout with no check? An outer try covers only
+ * execFileSync, which throws on a bad exit; spawnSync never throws there, so it needs its status check (LINT-NODE-2 M6).
+ */
+function readsStdoutUnchecked(b, start, close, name = 'spawnSync') {
   const before = b.slice(Math.max(0, start - 200), start);
   const after = b.slice(close + 1, close + 40);
-  if (insideTry(b, start)) return false;
+  if (name !== 'spawnSync' && insideTry(b, start)) return false;
   if (/^\s*(\?\.|\.)\s*stdout\b/.test(after)) return true;
   const destructure = /\b(?:const|let|var)\s*\{([^{}]*)\}\s*=\s*$/.exec(before);
   if (destructure) return /\bstdout\b/.test(destructure[1]) && !/\b(status|error)\b/.test(destructure[1]);
@@ -315,6 +332,52 @@ function bomFindings(b, text, push) {
   }
 }
 
+/** The assignment target right before an `=`: a name or a dotted path (`this.t`, `o.at`). */
+const TARGET = /(?:\b(?:const|let|var)\s+|[\n;{}(,]\s*)((?:[A-Za-z_$][\w$]*)(?:\s*\.\s*[A-Za-z_$][\w$]*)*)\s*$/;
+
+/**
+ * LINT-NODE-2 (H3, r1 H1/M1): the target the value at `pos` is assigned to, or null. Walks back over the same
+ * expression (bracket depth counted, so a ternary condition with `?.`, `??`, a call with an object argument or a
+ * nested ternary is read): the first top-level `=` that is an assignment gives the target (`const x = `, `x = `,
+ * `this.x = `). It stops (null) at a statement or block edge, an arrow `=>`, or an open bracket that is a call or
+ * a condition (`f(`, `if (`): there the value is handed on, not stored. A comparison (`===`, `<=`) is passed.
+ */
+function assignedTarget(b, pos) {
+  const floor = Math.max(0, pos - 300);
+  let depth = 0;
+  for (let i = pos - 1; i >= floor; i--) {
+    const c = b[i];
+    if (c === ')' || c === ']') depth++;
+    else if (c === '}') {
+      if (depth === 0) return null;
+      depth++;
+    } else if (c === '(' || c === '[' || c === '{') {
+      if (depth > 0) {
+        depth--;
+        continue;
+      }
+      if (c !== '(') return null;
+      const prev = b.slice(floor, i).replace(/\s+$/, '').slice(-1);
+      if (prev && /[\w$)\]]/.test(prev)) return null; // a call or a condition: the value is handed on
+    } else if (depth > 0) continue;
+    else if (c === ';' || c === ',') return null;
+    else if (c === '=') {
+      if (b[i + 1] === '>') return null; // an arrow: the value is returned, not stored
+      let j = i;
+      while (j > floor && b[j - 1] === '=') j--;
+      if (j < i || /[!<>]/.test(b[j - 1] ?? '')) {
+        i = j; // a comparison (==, ===, !=, <=, >=): pass it
+        continue;
+      }
+      let k = j;
+      while (k > floor && /[-+*/%&|^?]/.test(b[k - 1])) k--; // a compound assignment (+=, ??=)
+      const t = TARGET.exec(`\n${b.slice(floor, k)}`);
+      return t ? t[1].replace(/\s+/g, '') : null;
+    }
+  }
+  return null;
+}
+
 /** The Date.parse rule. */
 function dateFindings(b, push) {
   const checked = /\b(isFinite|isNaN)\s*\(/;
@@ -327,12 +390,17 @@ function dateFindings(b, push) {
     let end = b.indexOf('\n', close);
     if (end < 0) end = b.length;
     if (checked.test(b.slice(lineStart, end))) continue;
-    const before = b.slice(lineStart, m.index);
-    const named = /\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*$/.exec(before);
-    if (named) {
-      const x = named[1].replace(/\$/g, '\\$');
-      const near = b.slice(close + 1, statementsEnd(b, close + 1, 2));
-      if (new RegExp(`\\b(isFinite|isNaN)\\s*\\(\\s*${x}\\b`).test(near)) continue;
+    const target = assignedTarget(b, m.index);
+    if (target) {
+      const x = target
+        .split('.')
+        .map((p) => p.replace(/\$/g, '\\$'))
+        .join('\\s*\\.\\s*');
+      // the guard window starts past the group parens the value sits in (`x = a ? (b ? HERE : 1) : 0`)
+      let from = close + 1;
+      for (let e = statementsEnd(b, from, 1); e < b.length && /[)\]]/.test(b[e]); e = statementsEnd(b, from, 1)) from = e + 1;
+      const near = b.slice(from, statementsEnd(b, from, 2));
+      if (new RegExp(`\\b(isFinite|isNaN)\\s*\\(\\s*${x}(?![\\w$])(?!\\s*\\.)`).test(near)) continue;
     }
     push(m.index, 'date-parse-nan');
   }
