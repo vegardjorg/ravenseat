@@ -55,6 +55,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - The automatic base sync no longer moves main during a batch merge (it skips quietly and tries again), checks the git hooks and config before it fetches, and never opens a credential window on Windows; a manual sync waits for a running batch.
 - The Statistics cards Blockers and Guard decisions now count and title over the chosen page window instead of a fixed 7 days.
 - `--help` or `-h` on an owner command (resolve, question, approve, qa, proposals, resolutions) now prints its usage and changes nothing, and a `resolve` with neither `--answer` nor `--choice` is refused instead of closing the question with no answer.
+- A before.merge hook now sees both the old and the new path of a renamed file in task.files, so a rule on a protected path also catches a file moved out of it.
 
 ### Added
 - A read-only Safety options page on the board lists every guard setting, also the hidden ones, with what it guards, its value now, its default and the command that changes it; Settings links to it.
