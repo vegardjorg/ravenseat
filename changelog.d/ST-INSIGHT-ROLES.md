@@ -1,0 +1,1 @@
+Added: Statistics, Cost and tokens: a Roles and models card shows runs, cost and fix rate per agent role, model or effort, and the tokens card says whether the 1h cache pays off, with the thinking share of output in its "?".
