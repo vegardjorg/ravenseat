@@ -28,15 +28,17 @@ afterAll(() => {
 type Settle = (find: () => unknown, o: { withLock: (fn: () => unknown) => { ran: boolean; value?: unknown }; tries?: number; backoffMs?: number; pause?: (ms: number) => void }) => unknown;
 let settledEntry: Settle;
 let TRIES: number;
-const saved = process.env.QUEUE_FOLDER;
 beforeAll(async () => {
-  // context.mjs (imported by evidence.mjs) reads the queue folder at import: a temporary one, never the real queue.
-  process.env.QUEUE_FOLDER = tempDir();
+  // context.mjs (imported by evidence.mjs) fixes its queue folder at import, and this file runs on the shared unit thread
+  // (isolate: false), where that module stays cached for the files after it. So no folder of this file's own: one set
+  // here and removed in afterAll left every later file with a deleted folder (TEST-HYGIENE-BUGS-1, audit 18.12 1.3).
+  // The run's own default applies: the empty temporary QUEUE_ROOT vitest.config.mjs sets, never the real queue.
+  const C = await import('../../../../plugin/scripts/orchestrator/cli/context.mjs');
+  const tmp = path.resolve(os.tmpdir()).toLowerCase();
+  if (!path.resolve(String(C.FOLDER)).toLowerCase().startsWith(tmp)) throw new Error(`the queue folder is not a temporary one: ${C.FOLDER}`);
   const E = await import('../../../../plugin/scripts/orchestrator/cli/merge/evidence.mjs');
   settledEntry = E.settledEntry as Settle;
   TRIES = E.EVIDENCE_REREAD_TRIES as number;
-  if (saved === undefined) delete process.env.QUEUE_FOLDER;
-  else process.env.QUEUE_FOLDER = saved;
 });
 
 const SHA = 'c'.repeat(40);

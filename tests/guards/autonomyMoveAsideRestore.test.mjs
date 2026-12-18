@@ -5,7 +5,7 @@
 //
 // Real files in a temp folder (no git, no process); fs.linkSync, fs.copyFileSync and stateFile.renameWithRetry are
 // stubbed for the failures. Run: node --test tests/guards/autonomyMoveAsideRestore.test.mjs
-import { test, afterEach } from 'node:test';
+import { test, after, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -41,8 +41,16 @@ afterEach(() => {
   SF.renameWithRetry = real.rename;
 });
 
+// The temp folders go after the file (TEST-HYGIENE-BUGS-1: 3 were left per run); the rs- prefix is one the temp sweep
+// knows (redteam/project.ts SWEEP_NAME), for a killed run.
+const made = [];
+after(() => {
+  for (const d of made.splice(0)) fs.rmSync(d, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+});
+
 function setup() {
-  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'au-aside-'));
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'rs-au-aside-'));
+  made.push(d);
   const file = path.join(d, LOCK);
   fs.writeFileSync(file, JSON.stringify({ pid: 1, token: 'pulse-c' }));
   return { d, file, aside: `${file}.pulse-b.stale` };

@@ -10,7 +10,7 @@
 //     outside closes,
 //   - tipPlace() clamps into the viewport and flips when there is no room,
 //   - the registry: every key used in the board's scripts exists, keys are <room>.<thing>, no tip over 200 characters.
-import { describe, it, expect, beforeAll, beforeEach, afterEach, vi } from 'vitest';
+import { describe, it, expect, beforeAll, beforeEach, afterAll, afterEach, vi } from 'vitest';
 import { readFileSync } from 'fs';
 import { join } from 'path';
 import { CLIENT, boardScripts, boardSource } from './boardClient';
@@ -45,6 +45,11 @@ beforeAll(() => {
   // A strict indirect eval keeps its top-level names to itself, so the trailer hands them out.
   (0, eval)(`${src}\n;globalThis.__tips = { HELP_TEXTS, tipAttrs, toggletip, helpText, hideTips, tipPlace };`);
   T = (globalThis as any).__tips;
+});
+// The real timers back after the file (TEST-HYGIENE-BUGS-1, audit 18.12): fake ones left on reach whatever runs next in
+// this worker.
+afterAll(() => {
+  vi.useRealTimers();
 });
 
 beforeEach(() => {
