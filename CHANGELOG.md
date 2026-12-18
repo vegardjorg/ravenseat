@@ -36,6 +36,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - Doctor's unused MCP server and plugin line now reads whole recent sessions (head and tail of very long ones) and judges by main sessions, so servers in use are no longer called unused.
 - The clear window after a push now also starts for `git -C <path> push`, the /clear offer is shown to you as a visible line, and the fresh session after /clear is the orchestrator at once with its own resume text.
 - `merge --batch` now runs your before.merge hooks for each task and leaves out a task they stop, and a hook that crashes or blocks no longer approves, grants, answers or pushes anything.
+- `ravenseat add` no longer opens a console window on Windows while it looks up callers for its hints.
 
 ### Added
 - A read-only Safety options page on the board lists every guard setting, also the hidden ones, with what it guards, its value now, its default and the command that changes it; Settings links to it.
