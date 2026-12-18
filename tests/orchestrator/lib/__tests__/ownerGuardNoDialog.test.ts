@@ -4,7 +4,7 @@
 // function over a temporary transcript and spend folder; no process is started.
 import { describe, it, expect, afterAll } from 'vitest';
 import { createRequire } from 'node:module';
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -64,10 +64,22 @@ describe('OWNER-GUARD-NODIALOG-1: merge --allow-guard on the owner fresh line', 
     expect(ND.held(f.decision, f.reason, { cfg: { approvals: { dialog: 'on' } }, env: {} }).decision).toBe('deny');
   });
 
-  it('a new owner line passes again', () => {
-    expect(AA.overrideFinding(DX1, wired(LINE, 'u-1'))?.decision).toBe('allow');
+  it('a new owner line passes again in the same spend store, after the first line was spent', () => {
+    // One transcript and one spend folder (TEST-LEAKS-1: two fresh folders never proved the reuse).
+    const o = wired(LINE, 'u-1');
+    const dir = dirs.at(-1)!;
+    expect(AA.overrideFinding(DX1, o)?.decision).toBe('allow');
+    expect(AA.overrideFinding(DX1, o)?.decision).toBe('deny');
     const next = 'DX-1 again, merge it';
-    expect(AA.overrideFinding(`${R} merge DX-1 ${G} --owner-said "${next}"`, wired(next, 'u-2'))?.decision).toBe('allow');
+    const rows = [
+      J({ type: 'assistant', timestamp: ago(0.5), message: { role: 'assistant', content: [{ type: 'text', text: 'DX-1 is spent. Merge it again?' }] } }),
+      J({ type: 'user', uuid: 'u-2', timestamp: ago(0.25), origin: { kind: 'human' }, message: { role: 'user', content: next } }),
+    ];
+    appendFileSync(join(dir, 'session.jsonl'), `${rows.join('\n')}\n`);
+    const again = `${R} merge DX-1 ${G} --owner-said "${next}"`;
+    expect(AA.overrideFinding(again, o)?.decision).toBe('allow');
+    // The new line gives its one pass too: the same call once more is a deny.
+    expect(AA.overrideFinding(again, o)?.decision).toBe('deny');
   });
 
   it('no --owner-said is a deny with a pointer, not an ask', () => {

@@ -6,7 +6,7 @@
 // .git/config and the plugin's own scripts. Those steer the orchestrator, the guards and every later session, and a
 // write there gets around every flag the push guard denies (plans/ekstern-saas-vurdering-2026-11-15.md, F1).
 // =============================================================
-import { describe, it, expect } from 'vitest';
+import { afterAll, describe, it, expect } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -246,7 +246,16 @@ describe('controlShellReason: a shell line that writes a control file', () => {
 });
 
 describe('the fingerprint', () => {
-  const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'cf-fp-'));
+  // Every temporary folder is removed after the block (TEST-LEAKS-1).
+  const made: string[] = [];
+  afterAll(() => {
+    for (const d of made.splice(0)) fs.rmSync(d, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  });
+  const tmp = () => {
+    const d = fs.mkdtempSync(path.join(os.tmpdir(), 'cf-fp-'));
+    made.push(d);
+    return d;
+  };
   function tree() {
     const root = tmp();
     const scripts = tmp();

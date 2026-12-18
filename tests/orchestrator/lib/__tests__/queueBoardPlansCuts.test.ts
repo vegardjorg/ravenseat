@@ -18,7 +18,7 @@
 //   - the plain-word and clutter cuts: no per-row Copy, no permanent "Unregistered: none", Clean up plans and
 //     Unregistered docs under Tools, the deadline band closed by default, "Spec / Docs", "Needs decision".
 // =============================================================
-import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { afterAll, describe, it, expect, beforeEach, vi } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -72,10 +72,50 @@ const PAYLOAD = {
 let flags: Record<string, boolean> = {};
 let posts: string[] = [];
 
+// TEST-LEAKS-1: the board scripts add their listeners on window and document each time room() runs them, and the
+// jsdom window lives for the whole file, so they piled up (108). Every listener added there is recorded, and room()
+// takes the previous run's off before it draws again.
+type Listener = [EventTarget, string, EventListenerOrEventListenerObject, boolean | AddEventListenerOptions | undefined];
+const listeners: Listener[] = [];
+for (const target of [window, document] as EventTarget[]) {
+  const add = target.addEventListener.bind(target);
+  target.addEventListener = (type: string, fn: EventListenerOrEventListenerObject | null, opts?: boolean | AddEventListenerOptions) => {
+    if (fn) listeners.push([target, type, fn, opts]);
+    add(type, fn, opts);
+  };
+}
+function dropListeners() {
+  for (const [target, type, fn, opts] of listeners.splice(0)) target.removeEventListener(type, fn, opts);
+}
+// The same for timers: each run starts plans.js's listen() loop, which sets itself a new timeout forever, so the loops
+// piled up and fired after the jsdom window was gone ("document is not defined"). Every pending timeout is recorded,
+// and room() and the end of the file clear them.
+const pending = new Set<ReturnType<typeof setTimeout>>();
+const realSetTimeout = globalThis.setTimeout;
+(globalThis as Any).setTimeout = (fn: (...a: unknown[]) => void, ms?: number, ...args: unknown[]) => {
+  const id = realSetTimeout((...a: unknown[]) => {
+    pending.delete(id);
+    fn(...a);
+  }, ms, ...args);
+  pending.add(id);
+  return id;
+};
+function dropTimers() {
+  for (const id of pending) clearTimeout(id);
+  pending.clear();
+}
+afterAll(() => {
+  dropListeners();
+  dropTimers();
+  (globalThis as Any).setTimeout = realSetTimeout;
+});
+
 /** Loads the Plans room at `search` with the given module switches, and waits until the register is drawn. */
 async function room(search: string, on: Record<string, boolean>, payload: Any = PAYLOAD) {
   flags = on;
   posts = [];
+  dropListeners();
+  dropTimers();
   document.body.replaceChildren();
   document.body.className = '';
   for (const id of ['room-option', 'room-plans', 'room-queue', 'show-decisions']) {
@@ -326,5 +366,19 @@ describe('clutter and plain words', () => {
     const all = SCRIPTS.map(([, src]) => src).join('\n');
     expect(all).not.toMatch(/Check before packing|Recent changed|'Depended on by'|`nr\. /);
     expect(fs.readFileSync(path.join(CLIENT, 'plans', 'documents.js'), 'utf8')).toMatch(/'Depends on',\s*h\.list\(\s*x\.depends_on_docs/);
+  });
+});
+
+describe('the jsdom window between runs (TEST-LEAKS-1)', () => {
+  it('drawing the room again keeps the same number of window and document listeners, never a pile', async () => {
+    // A warm-up run first: a late async draw from the test before (any order, --sequence.shuffle) may still add its
+    // install() listeners during it.
+    await room('?room=plans&surface=entries', OFF);
+    await room('?room=plans&surface=entries', OFF);
+    const once = listeners.length;
+    expect(once).toBeGreaterThan(0);
+    await room('?room=plans&surface=entries', OFF);
+    await room('?room=plans&surface=entries', OFF);
+    expect(listeners.length).toBe(once);
   });
 });

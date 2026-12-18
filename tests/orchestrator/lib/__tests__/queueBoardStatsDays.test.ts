@@ -8,8 +8,8 @@
 // The functions run alone here (read out of the client script), with a plain-object stand-in for the board's el(), so no
 // DOM is needed. The money format is checked too: tips and summaries say "$11.82" like the axes ("$25"), not "11.82 USD".
 // =============================================================
-import { describe, it, expect } from 'vitest';
-import { readFileSync, mkdtempSync, writeFileSync } from 'fs';
+import { afterAll, describe, it, expect } from 'vitest';
+import { readFileSync, mkdtempSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 
@@ -144,9 +144,15 @@ describe('the statistics API answers per window', () => {
 // ST-B: the real builder (queue-board/data/statistics.mjs statisticsData) on a temporary data folder: one cached result
 // per window, so switching back and forth never rebuilds and never hands one window's figures to another.
 describe('the statistics builder keeps one cached result per window', () => {
+  // Every temporary data folder is removed after the block (TEST-LEAKS-1).
+  const made: string[] = [];
+  afterAll(() => {
+    for (const d of made.splice(0)) rmSync(d, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  });
   const build = async (tasks: unknown[] = []) => {
     const { statisticsData } = await import('../../../../plugin/scripts/orchestrator/queue-board/data/statistics.mjs');
     const dir = mkdtempSync(join(tmpdir(), 'stat-days-'));
+    made.push(dir);
     const file = join(dir, 'queue.json');
     writeFileSync(file, JSON.stringify({ tasks }));
     writeFileSync(join(dir, 'times.jsonl'), '');

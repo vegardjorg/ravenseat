@@ -8,7 +8,7 @@
 // re-pushes (batch/ and the base) go on until CI is green on the base, then the next push needs the word again.
 // The files are temporary (os.tmpdir()), never the real transcripts.
 // =============================================================
-import { describe, expect, it } from 'vitest';
+import { afterAll, describe, expect, it } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -28,9 +28,16 @@ function v(x: Record<string, unknown>) {
   return PB.batchVerdict({ batch, setup: SETUP, ...x } as never);
 }
 
+// Every temporary folder chat() makes is removed after the file (TEST-LEAKS-1).
+const roots: string[] = [];
+afterAll(() => {
+  for (const d of roots.splice(0)) fs.rmSync(d, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+});
+
 /** A temporary data folder and transcript with these owner lines (text, minutes ago). */
 function chat(lines: Array<[string, number]>) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pwo-'));
+  roots.push(root);
   const folder = path.join(root, 'data');
   fs.mkdirSync(folder);
   const transcript = path.join(root, 'session.jsonl');
