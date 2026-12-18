@@ -70,3 +70,20 @@ test('green: with redLines both gate rows name the under-max red and its fix; a 
   baseline(1);
   assert.deepEqual(checkE2eFiles(repo), []);
 });
+
+// cicd-RV100 (reviewer-gap#1:L2): the max-drift cause itself, not only the header shape. A change moves an E2E file out
+// of the E2E folders and leaves max alone: red with the value to set. The same change with max lowered is green.
+test('cause: moving an E2E file out without lowering max goes red; lowering max in the same change is green', () => {
+  put('tests/orchestrator/__tests__/b.test.ts', "import { it } from 'vitest';\nit('y', () => {});\n");
+  baseline(2);
+  assert.deepEqual(checkE2eFiles(repo), [], 'two E2E files at max 2 is the green start');
+  const from = path.join(repo, 'tests', 'orchestrator', '__tests__', 'b.test.ts');
+  const to = path.join(repo, 'tests', 'unit', 'b.test.ts');
+  fs.mkdirSync(path.dirname(to), { recursive: true });
+  fs.renameSync(from, to);
+  const red = checkE2eFiles(repo);
+  assert.equal(red.length, 1, JSON.stringify(red));
+  assert.match(red[0], /1 E2E test file\(s\), baseline max 2: lower max to 1 in /);
+  baseline(1);
+  assert.deepEqual(checkE2eFiles(repo), []);
+});

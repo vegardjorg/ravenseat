@@ -234,4 +234,29 @@ describe('trackChanged and the evidence query of a path-skipped row', () => {
     const q = EV.trackEvidenceQuery({ commands: ['npm run lint'], rows: [{ cmd: 'npm run lint', paths: null }] }, tip);
     expect(q).toEqual({ commands: [{ cmd: 'npm run lint', paths: null }], changed: null });
   });
+
+  // cicd-RV100 (reviewer-security#1:L2): the query the wired callers build (receiveGates, ownEntry's runQuery,
+  // greenKnown all spread trackEvidenceQuery into GE.latest), driven end to end with a git stand-in.
+  it('the callers\' query: a skipped row whose paths changed makes no green; untouched paths reuse it', async () => {
+    const EV = await loadEvidence();
+    const GE = await import('../../../../plugin/scripts/orchestrator/lib/gateEvidence');
+    const pick = { commands: rows.map((r) => r.cmd), rows };
+    const found = (gitOut: string) => {
+      const q = EV.trackEvidenceQuery(pick, tip, { io: { git: () => gitOut, prefix: atTop } });
+      return GE.latest([entry], { sha: tip, kinds: ['quick'], ...q } as never);
+    };
+    expect(found('apps/web/src/a.ts\0')).toBeNull();
+    expect(found('README.md\0')?.ok).toBe(true);
+  });
+
+  // cicd-RV100 (reviewer-security#1:L1): the diff runs in GIT_ROOT; a root in another checkout gives null.
+  it('null when the project root and the git root are not one checkout', async () => {
+    const EV = await loadEvidence();
+    const git = () => 'a.ts\0';
+    const gitRoot = path.join(path.sep, 'elsewhere', 'checkout');
+    const other = (d: string) => (d === gitRoot ? path.join(path.sep, 'other') : path.join(path.sep, 'repo'));
+    expect(EV.trackChanged(tip, { git, prefix: atTop, gitRoot, top: other })).toBeNull();
+    expect(EV.trackChanged(tip, { git, prefix: atTop, gitRoot, top: () => null })).toBeNull();
+    expect(EV.trackChanged(tip, { git, prefix: atTop, gitRoot, top: () => path.join(path.sep, 'repo') })).toEqual(['a.ts']);
+  });
 });
