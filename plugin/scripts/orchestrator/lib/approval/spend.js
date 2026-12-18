@@ -10,7 +10,7 @@ const SC = require('../shellCommands.js');
 const { TAIL, OWNER_WORDS, callAt } = require('./calls.js');
 const { hashOf, OWNER_SAID_ENV, ownerLineKey, ownerSaidText, ownerSaidSplit } = require('./ownerSaid.js');
 const { callIds } = require('./ownerLine.js');
-const { callKey } = require('./ownerCall.js');
+const { callKey, decideListAt } = require('./ownerCall.js');
 const { ownerAnswerOfTranscript } = require('./transcript.js');
 const { ownerLineNote, callShown, lineExcerpt } = require('./lineNotes.js');
 
@@ -254,6 +254,7 @@ function ownerAnswerOptions(transcript, folderOf) {
       }
     },
     // PHONE-PATH-1 r1 (security L2): an away ask the chat path just applied is closed, so away apply never runs it twice.
+    decideList: () => decideListAt(folderOf),
     onChatApply: (keys) => {
       if (HELD_SPENDS.has(transcript)) return; // FIXUSER-1: refused by another check, so nothing ran
       try {
