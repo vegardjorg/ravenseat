@@ -2449,3 +2449,54 @@ describe('H5: merge --resume is wired to resumeMergeCommit and mergeCommitOf', (
     expect(fn).not.toMatch(/return first \?\? tip/);
   });
 });
+
+// GATE-PATHS-WIRE-1 merge side (review 18.12 H3): receive reuses a --quick run that skipped a { cmd, paths } row whose
+// paths the track did not touch (evidence.mjs trackEvidenceQuery). Merge and batch merge asked with the plain command
+// names, so that green was never found: solo merge ran the gate again and the batch read 'missing' and dropped the task.
+describe('H3: merge and batch merge reuse green path-skipped evidence as receive does', () => {
+  const tip = 'd'.repeat(40);
+  const setupHash = 'fake-setup-h3';
+  const WEB = { cmd: 'npm --prefix apps/web test', paths: ['apps/web/'] };
+  const rows = [{ cmd: 'npm run lint', paths: null }, WEB];
+  const pick = { commands: rows.map((r) => r.cmd), rows };
+  const green = {
+    id: 'run-h3', time: '2026-12-18T10:00:00.000Z', writer: 'orchestrator', sha: tip, kind: 'quick', clean: true,
+    setup_hash: setupHash, gates: ['npm run lint'], path_skipped: [WEB.cmd], ok: true,
+  };
+  const task = { id: 'H3', status: 'review' };
+  const io = (out: string | null) => ({ git: () => out, prefix: () => '' });
+
+  it('acceptance 2: solo merge (mergeGateEntry) finds the green path-skipped run, and not when the paths changed', async () => {
+    const MC = await import('../../../../plugin/scripts/orchestrator/cli/merge/mergeChecks.mjs');
+    expect(MC.mergeGateEntry(pick, tip, { entries: [green], setupHash, io: io('README.md\0apps/api/x.ts\0') })).toBe(green);
+    // A touched path, a failed or an empty diff: no reuse (the gate runs), never a free green.
+    expect(MC.mergeGateEntry(pick, tip, { entries: [green], setupHash, io: io('apps/web/src/a.ts\0') })).toBeNull();
+    expect(MC.mergeGateEntry(pick, tip, { entries: [green], setupHash, io: io(null) })).toBeNull();
+    expect(MC.mergeGateEntry(pick, tip, { entries: [green], setupHash, io: io('') })).toBeNull();
+    // Another setup is not trusted.
+    expect(MC.mergeGateEntry(pick, tip, { entries: [green], setupHash: 'other', io: io('README.md\0') })).toBeNull();
+  });
+
+  it('acceptance 3: batch merge (tipGate) keeps the task green with rows and changed; names only read it as stale', () => {
+    expect(BM.tipGate(task, tip, [green], { commands: rows, changed: ['README.md'], setupHash })).toBe('green');
+    // The old query (plain names, no changed list) never counts a skip: the fallback read it as 'stale' (capped per
+    // batch by mergeBatch.maxStale, over the cap sent solo), never 'green'.
+    expect(BM.tipGate(task, tip, [green], { commands: pick.commands, setupHash })).toBe('stale');
+    // Acceptance 6: a changed file under the paths, or an unknown list, is never green (the batch gate decides).
+    expect(BM.tipGate(task, tip, [green], { commands: rows, changed: ['apps/web/a.ts'], setupHash })).toBe('stale');
+    expect(BM.tipGate(task, tip, [green], { commands: rows, changed: null, setupHash })).toBe('stale');
+    // A red run with the same skip stays red.
+    expect(BM.tipGate(task, tip, [{ ...green, ok: false, failed: ['npm run lint'] }], { commands: rows, changed: ['README.md'], setupHash })).toBe('red');
+  });
+
+  it('a receive deferral recorded by command name still matches a row query, and a newer path-skipped green supersedes it', () => {
+    const deferral = {
+      id: 'def-h3', time: '2026-12-18T09:00:00.000Z', by: 'receive', writer: 'orchestrator', sha: tip, kind: 'deferred',
+      state: 'deferred', ok: null, ran: false, task: 'H3', gate_setup: setupHash, commands: pick.commands, reason: 'wide',
+    };
+    expect(BM.standingDeferral(task, tip, [deferral], { commands: rows, setupHash })).toBe(deferral);
+    expect(BM.receiveWaived(task, tip, [deferral], { commands: rows, changed: ['README.md'], setupHash })).toBe('deferred');
+    expect(BM.standingDeferral(task, tip, [deferral, green], { commands: rows, changed: ['README.md'], setupHash })).toBeNull();
+    expect(BM.receiveWaived(task, tip, [deferral, green], { commands: rows, changed: ['README.md'], setupHash })).toBeNull();
+  });
+});

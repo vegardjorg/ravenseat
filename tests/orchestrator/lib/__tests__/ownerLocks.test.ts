@@ -856,7 +856,7 @@ describe('OWNER-LATE-Q-1: a line answers a later question only when it or the as
   };
 
   it('the asked question names the task: the later Q-<task>-FILES question is answered by "As recommend"', () => {
-    const o = withQuestions([assistant('T-7 needs two more files. Recommend: add them.'), owner('As recommend', 'u-l1')], {
+    const o = withQuestions([assistant('T-7 needs two more files: add them? Recommend: yes.'), owner('As recommend', 'u-l1')], {
       'Q-T-7-FILES': { choices: ['Add the files', 'Leave them out'], added_at: later() },
     });
     passes(resolve('Q-T-7-FILES', 'As recommend'), o);
@@ -891,7 +891,7 @@ describe('OWNER-LATE-Q-1: a line answers a later question only when it or the as
   });
 
   it('lateNamed and questionTaskIds read only literal names', () => {
-    const line = { text: 'As recommend', key: 'k', asked: 'T-7 needs files; and Q-3.' };
+    const line = { text: 'As recommend', key: 'k', asked: 'T-7 needs files; and Q-3: go ahead?' };
     expect(OC.lateNamed(line, 'q-t-7-files', null)).toBe(true);
     expect(OC.lateNamed(line, 'q-3', null)).toBe(true);
     expect(OC.lateNamed(line, 'q-t-70-files', null)).toBe(false);
@@ -903,6 +903,57 @@ describe('OWNER-LATE-Q-1: a line answers a later question only when it or the as
     const lineAt = { text: 'Q-2 yes', key: 'k', at: Date.parse('2026-12-18T10:00:00Z') };
     const qOf = (id: string) => ({ 'Q-1': { added_at: '2026-12-18T10:01:00Z' }, 'Q-2': { added_at: '2026-12-18T10:01:00Z' } } as Record<string, unknown>)[id.toUpperCase()] ?? null;
     expect(OC.lateQuestions({ name: 'decide', args: ['--apply-recommended', '--ids', 'Q-1,Q-2'] }, lineAt, qOf)).toEqual(['Q-1']);
+  });
+
+  // Review 18.12 H2: the asked text counts only as a question to the owner (ownWords and a "?", as assentNamesCall reads
+  // it), so a status line that only mentions an id never exempts a later FILE GRANT question.
+  it('H2: a status line that only mentions the id does not exempt a later FILE GRANT question; a real question does', () => {
+    const grant = () => ({
+      'Q-T-7-FILES': { choices: ['Add the files', 'Leave them out'], actions: { 'Add the files': { task: 'T-7', addFiles: ['plugin/hooks/hooks.json'] } }, added_at: later() },
+    });
+    lateDeny(AA.overrideFinding(resolve('Q-T-7-FILES', 'yes'), withQuestions([assistant('T-7 merged; Q-T-7-FILES comes next.'), owner('yes', 'u-h2a')], grant())));
+    // An id shown only in code or quotes, with a "?" outside them, names nothing either.
+    lateDeny(AA.overrideFinding(resolve('Q-T-7-FILES', 'yes'), withQuestions([assistant('Shall I go on? Log: `T-7 needs Q-T-7-FILES`'), owner('yes', 'u-h2b')], grant())));
+    expect(OC.lateNamed({ text: 'yes', key: 'k', asked: 'T-7 merged; Q-3 next.' }, 'q-3', null)).toBe(false);
+    expect(OC.lateNamed({ text: 'yes', key: 'k', asked: 'Next? "Q-3" was shown.' }, 'q-3', null)).toBe(false);
+    // A real question answered by a bare yes still answers the later question (OWNER-LATE-Q-1 kept).
+    expect(OC.lateNamed({ text: 'yes', key: 'k', asked: 'T-7 needs two files: add them?' }, 'q-t-7-files', null)).toBe(true);
+    expect(OC.lateQuestions(
+      { name: 'resolve', args: ['Q-T-7-FILES', '--choice', '1'] },
+      { text: 'yes', key: 'k', at: Date.now(), asked: 'T-7 needs two files: add them?' },
+      () => ({ added_at: later() }),
+    )).toEqual([]);
+    // The owner's own words still name it, whatever the asked text is.
+    expect(OC.lateNamed({ text: 'Q-3 yes', key: 'k', asked: 'Status: done.' }, 'q-3', null)).toBe(true);
+  });
+
+  // Fix round 1 (reviewer-security M1): a "?" anywhere made the whole asked text count, so a status sentence beside a
+  // question still named the later grant. Only the sentences that end in "?" count now.
+  it('H2 r1: an id in a status sentence beside a question names nothing; the question sentence itself does', () => {
+    const grant = () => ({
+      'Q-T-7-FILES': { choices: ['Add the files', 'Leave them out'], actions: { 'Add the files': { task: 'T-7', addFiles: ['plugin/hooks/hooks.json'] } }, added_at: later() },
+    });
+    // The exploit: the id sits in a status sentence, the "?" in the next one.
+    lateDeny(AA.overrideFinding(
+      resolve('Q-T-7-FILES', 'As recommend'),
+      withQuestions([assistant('T-7 merged; Q-T-7-FILES comes next. Recommend: go on?'), owner('As recommend', 'u-h2r1a')], grant()),
+    ));
+    expect(OC.lateNamed({ text: 'As recommend', key: 'k', asked: 'T-7 merged; Q-T-7-FILES comes next. Recommend: go on?' }, 'q-t-7-files', null)).toBe(false);
+    // Separate sentences on separate lines: the same.
+    expect(OC.lateNamed({ text: 'yes', key: 'k', asked: 'Q-3 is queued\nShall I go on?' }, 'q-3', null)).toBe(false);
+    // A "?" inside a URL ends no sentence and makes nothing a question.
+    expect(OC.lateNamed({ text: 'yes', key: 'k', asked: 'Q-3 see https://x.example/a?y=1 for it' }, 'q-3', null)).toBe(false);
+    expect(OC.lateNamed({ text: 'yes', key: 'k', asked: 'Q-3 is at https://x.example/q?' }, 'q-3', null)).toBe(false);
+    // The question sentence naming the id still answers it (OWNER-LATE-Q-1), also with a status sentence before it.
+    expect(OC.lateNamed({ text: 'As recommend', key: 'k', asked: 'T-6 merged. T-7 needs two files: add them? Recommend: yes.' }, 'q-t-7-files', null)).toBe(true);
+    expect(OC.lateNamed({ text: 'yes', key: 'k', asked: 'Go on with T-5.fixcap2?' }, 't-5.fixcap2', null)).toBe(true);
+    passes(
+      resolve('Q-T-7-FILES', 'As recommend'),
+      withQuestions([assistant('T-6 merged. T-7 needs two files: add them? Recommend: yes.'), owner('As recommend', 'u-h2r1b')], {
+        'Q-T-7-FILES': { choices: ['Add the files', 'Leave them out'], added_at: later() },
+      }),
+    );
+    expect(OC.askedQuestions('A. B? (C?)\nD. "E?" F')).toBe('B? \n (C?)');
   });
 
   it('findings.js:820 check: a literal-id FILE GRANT decide that keeps its ask is a deny with approvals.dialog off', () => {

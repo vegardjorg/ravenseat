@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { pulseAutoPush, readStatus, runAutoPush, surfaceStop } from '../../../../plugin/scripts/orchestrator/cli/autoPush.mjs';
+import { pulseAutoPush, readStatus, runAutoPush, SHARE, shareDetail, statusLineOf, surfaceStop } from '../../../../plugin/scripts/orchestrator/cli/autoPush.mjs';
 
 const AP = require('../../../../plugin/scripts/orchestrator/lib/autoPush.js');
 const F = require('../../../../plugin/scripts/orchestrator/lib/store/families.js');
@@ -297,6 +297,99 @@ describe('AUTOPUSH-SAFE-1: the worker checks the git surface and the commits bef
       expect(d.retry, reason).toBe(false);
       expect(d.line, reason).toBeTruthy();
     }
+  });
+
+  // Review 18.12 H4: merge and the push hook refuse a commit that tracks a queue data file or a private path
+  // (lib/queueShare.js denyReason); the background push read no such rule, so an orchestrator commit went out.
+  it('H4: a commit that tracks a queue data file is never pushed: held with the denyReason line', () => {
+    const calls: string[][] = [];
+    const base = fakeGit();
+    const git = (root: string, args: string[]) => {
+      calls.push(args);
+      if (args.includes('log') && args.includes('--name-only'))
+        return { ok: true, out: 'src/a.js\0\nscripts/.queue/queue.json\0', err: '', timedOut: false };
+      return base.git(root, args);
+    };
+    const folder = folderOf();
+    const r = runAutoPush({
+      root: '/repo', folder, cfg: CFG, scan: () => ({ hits: [] }), ciWatch: () => false,
+      io: { git, stops: open, external: () => 0, surface: () => null },
+    });
+    expect(calls.some((c) => c[0] === 'push')).toBe(false);
+    const log = calls.find((c) => c.includes('log'));
+    expect(log).toContain(`${REMOTE}..${HEAD}`);
+    expect(r.last).toMatchObject({ status: 'blocked', reason: SHARE });
+    expect(r.last.error).toMatch(/scripts\/\.queue\/queue\.json/);
+    const line = statusLineOf(readStatus(folder));
+    expect(line).toMatch(/^Push: push per merge held: A commit tracks what must stay out of git/);
+    expect(line).toMatch(/Nothing was pushed\.$/);
+    // Not liftable: the pulse never retries it on its own.
+    expect(pulseAutoPush({ mode: 'per-merge', state: readStatus(folder), lifted: true }).retry).toBe(false);
+  });
+
+  it('H4: a share check that cannot read the files, or throws, holds the push (fail closed)', () => {
+    const unread = fakeGit();
+    const git = (root: string, args: string[]) =>
+      args.includes('log') ? { ok: false, out: '', err: 'fatal: bad range', timedOut: false } : unread.git(root, args);
+    const a = run({ git });
+    expect(a.last).toMatchObject({ status: 'blocked', reason: SHARE });
+    expect(a.last.error).toMatch(/could not read the files/);
+    const g = fakeGit();
+    const b = run({ git: g.git, share: () => { throw new Error('boom'); } });
+    expect(g.ran('push')).toBe(false);
+    expect(b.last).toMatchObject({ status: 'blocked', reason: SHARE });
+  });
+
+  // Fix round 1 (reviewer-tests M1): shareDetail with share on, a shared file in the range and the cached visibility.
+  describe('shareDetail: share on, the cached visibility and private paths', () => {
+    const SHARED = { ...CFG, share: { queueData: true, include: ['queue.json'] } };
+    const logOf = (out: string) => {
+      const seen: string[][] = [];
+      const git = (_root: string, args: string[]) => (seen.push(args), { ok: true, out, err: '', timedOut: false });
+      return { git, seen };
+    };
+    const withCache = (visibility: string | null) => {
+      const folder = folderOf();
+      if (visibility)
+        fs.writeFileSync(path.join(folder, 'repo-visibility.json'), JSON.stringify({ visibility, checkedAt: '2026-01-01T00:00:00.000Z' }));
+      return folder;
+    };
+    const detail = (folder: string, cfg: object, out: string) =>
+      shareDetail({ root: '/r', folder, cfg, from: REMOTE, to: HEAD, git: logOf(out).git });
+
+    it('a shared file and a public or unknown repo is refused; a private repo is not', () => {
+      const shared = 'scripts/.queue/queue.json\0';
+      expect(detail(withCache('public'), SHARED, shared)).toMatch(/share is on/);
+      expect(detail(withCache(null), SHARED, shared)).toMatch(/visibility is not known/);
+      expect(detail(withCache('private'), SHARED, shared)).toBeNull();
+      // Without the shared file in the range the visibility is not asked.
+      expect(detail(withCache('public'), SHARED, 'src/a.js\0')).toBeNull();
+      // A data folder file that is not in share.include is refused even in a private repo.
+      expect(detail(withCache('private'), SHARED, 'scripts/.queue/plans.json\0')).toMatch(/not in share\.include/);
+    });
+
+    it('a file under a private path is refused, with share off', () => {
+      const cfg = { ...CFG, privatePaths: ['secret/'] };
+      expect(detail(withCache('private'), cfg, 'secret/keys.txt\0')).toMatch(/a private path \(privatePaths: secret\/keys\.txt\)/);
+      expect(detail(withCache('private'), cfg, 'public/a.txt\0')).toBeNull();
+    });
+
+    it('reads every commit with merge diffs against the first parent (fix round 1, L1)', () => {
+      const g = logOf('');
+      shareDetail({ root: '/r', folder: folderOf(), cfg: CFG, from: REMOTE, to: HEAD, git: g.git });
+      expect(g.seen[0]).toContain('--diff-merges=first-parent');
+      expect(g.seen[0]).toContain(`${REMOTE}..${HEAD}`);
+      expect(g.seen[0]).toContain('--diff-filter=ACMR');
+    });
+  });
+
+  it('H4: a range with only ordinary files is pushed as before (shareDetail reads null)', () => {
+    const g = fakeGit();
+    const seen: unknown[] = [];
+    const r = run({ git: g.git, share: (x: unknown) => { seen.push(x); return null; } });
+    expect(seen).toMatchObject([{ root: '/repo', from: REMOTE, to: HEAD }]);
+    expect(r.last).toMatchObject({ status: 'ok', sha: HEAD });
+    expect(shareDetail({ root: '/r', folder: folderOf(), cfg: CFG, from: REMOTE, to: HEAD, git: () => ({ ok: true, out: 'src/a.js\0', err: '' }) })).toBeNull();
   });
 });
 
