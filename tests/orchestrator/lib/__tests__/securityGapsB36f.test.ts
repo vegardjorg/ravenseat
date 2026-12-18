@@ -163,6 +163,20 @@ describe('AUD-B3-6F: a PowerShell env: name in any case changes the temp folder 
     'Set-Item ("env:T"+"MP") C:\\Users\\fake-user\\.claude; Remove-Item -Recurse "$env:TMP\\projects"',
     'Set-Variable -Name ("T"+"MP") -Value x; Remove-Item -Recurse "$env:TMP\\projects"',
     'New-Item -Path ("env:T"+"MP") -Value x; Remove-Item -Recurse "$env:TMP\\projects"',
+    // BATCH-S26 r2 (owner design: a run-time name fails closed in any position and any form).
+    'printf -vT${e}MP %s /home/fake-user/.claude; rm -rf "$TMP/projects"',
+    'true && printf -v T${e}MP %s /x; rm -rf "$TMP/projects"',
+    '{ read T${e}MP <<< /x; }; rm -rf "$TMP/projects"',
+    'env -i builtin declare T$e=/x; rm -rf "$TMP/projects"',
+    'sudo export T`echo M`P=/x; rm -rf "$TMP/projects"',
+    'printf -v T`echo M`P %s /x; rm -rf "$TMP/projects"',
+    'declare -n r=$v; r=/x; rm -rf "$TMP/projects"',
+    ': ${!n:=/x}; rm -rf "$TMP/projects"',
+    '(( $n = 1 )); rm -rf "$TMP/projects"',
+    'source ./env.sh; rm -rf "$TMP/projects"',
+    'Set-Variable -Name:$n -Value x; Remove-Item -Recurse "$env:TMP\\projects"',
+    'Remove-Item ("env:T"+"MP"); Remove-Item -Recurse "$env:TMP\\projects"',
+    'Set-Item @p; Remove-Item -Recurse "$env:TMP\\projects"',
   ])('still asks: %s', (command) => {
     expect(decision(command), command).toBe('ask');
   });
@@ -174,7 +188,29 @@ describe('AUD-B3-6F: a PowerShell env: name in any case changes the temp folder 
     'rm -rf "$TMP/x"',
     'set -e; rm -rf "$TMP/run-1"',
     'A=1 rm -rf "$TMP/run-1"',
+    // BATCH-S26 r2: a literal name with a run-time value still passes.
+    'export P=$HOME/bin; rm -rf "$TMP/run-1"',
+    'set -euo pipefail; rm -rf "$TMP/run-1"',
+    'printf "%s" x > "$TMP/x.log"',
+    'New-Item -ItemType File -Path "$env:TMP\\x.log"',
+    'for f in a b; do rm -f "$TMP/x.log"; done',
   ])('a plain read passes: %s', (command) => {
     expect(decision(command), command).toBeNull();
+  });
+
+  it('BATCH-S26 r2: nameBuiltAtRunTime reads the name position only (pure)', async () => {
+    const SW = await import('../../../../plugin/scripts/orchestrator/lib/approval/shellWrites.js');
+    const hit = (s: string) => SW.nameBuiltAtRunTime(s);
+    expect(hit('export P=$HOME/bin')).toBe(false);
+    expect(hit('declare -x A=$(pwd)')).toBe(false);
+    expect(hit('read -r line')).toBe(false);
+    expect(hit('Set-Variable -Name x -Value $y')).toBe(false);
+    expect(hit('export $X=1')).toBe(true);
+    expect(hit('x; local -n r=$1')).toBe(true);
+    expect(hit('mapfile -t $a')).toBe(true);
+    expect(hit('for $n in a; do :; done')).toBe(true);
+    expect(hit('(printf -v$n x)')).toBe(true);
+    expect(hit('Set-Variable -Name ($a+$b) -Value 1')).toBe(true);
+    expect(hit('T+MP=1')).toBe(true);
   });
 });

@@ -289,26 +289,94 @@ function tarLists(args) {
   return (long.some((t) => /^--list$/i.test(t)) || letters.includes('t')) && /^[tvfzjJaC]*$/.test(letters);
 }
 
-/** BATCH-S26 r1 (sec M1): the commands that set a variable by a name given as an argument. */
-const SETS_A_NAME = /^(?:declare|typeset|export|local|readonly|read|set|let|printf|set-item|si|set-variable|sv|new-item|ni|new-variable|nv)$/i;
+/**
+ * BATCH-S26 r2 (owner design, sec M1 class): a run-time part in a name: an expansion ($, %VAR%, !VAR!), a command
+ * substitution (`…`, $(…)), a brace, glob or subscript, a splat (@) or a concatenation (+).
+ */
+const RUNTIME = /[$`%!@(){}[\]*?+]/;
+/** Bash commands that set (or remove) the variables named by their arguments: each argument's name part is checked. */
+const NAME_ARGS = /^(?:declare|typeset|export|local|readonly|let|unset)$/i;
+/** Bash commands whose every argument may name a variable (read -a arr, mapfile arr, getopts spec name). */
+const ALL_ARGS = /^(?:read|mapfile|readarray|getopts)$/i;
+/** PowerShell cmdlets (and aliases) that set, remove or write a variable or an env: item named by -Name/-Path or the first argument. */
+const PS_NAMED = /^(?:set|set-variable|sv|new-variable|nv|clear-variable|clv|remove-variable|rv|get-variable|gv|set-item|si|new-item|ni|remove-item|ri|rm|del|erase|clear-item|cli|rename-item|rni|move-item|mi|copy-item|cpi|set-content|sc|add-content|ac|clear-content|clc|set-itemproperty|sp|new-itemproperty)$/i;
+/** PowerShell options whose next word is a value, not a name (an unknown option counts as a switch: fail closed). */
+const PS_VALUE_OPT = /^-(?:value|itemtype|type|encoding|scope|option|description|visibility|filter|include|exclude|credential|stream|delimiter)$/i;
+/** PowerShell options whose next word is the name or path. */
+const PS_NAME_OPT = /^-(?:name|n|path|p|literalpath|lp|pspath|destination|newname)$/i;
+
+/** A word read as a command word: the grouping and negation in front of it taken off. */
+const commandWord = (w) => w.replace(/^[({!`]+/, '');
 
 /**
- * BATCH-S26 r1 (sec M1, the class behind sec M3): can the line (quotes and escapes taken out) set a variable whose name
- * is only known at run time? An assignment whose name holds a run-time part (`T${e}MP=`, `$'\x54MP'=`, `T$(:)MP=`,
- * `T{M,}P=`), or a command that sets a variable by an argument (declare, export, printf -v, read, Set-Item, ...) whose
- * arguments hold one (`printf -v T${e}MP`, `Set-Item (env:T+MP)`). Then no name check can prove the line leaves the
- * temp folder variable alone, so the caller fails closed. A line without either (plain `rm -rf "$TMP/x"`) is not hit.
+ * A name or path argument of a variable-setting command is readable: no run-time part, or a temp folder path ($TMP/…,
+ * ${TEMP}\…, $env:TMP\…) whose rest is literal (a file in the temp folder, never a variable or env: item).
+ */
+function literalName(word) {
+  if (!RUNTIME.test(word)) return true;
+  const m = /^\$(?:\{(?:TMP|TEMP)\}|env:(?:TMP|TEMP)|(?:TMP|TEMP))([/\\].*)$/i.exec(word);
+  return !!m && !RUNTIME.test(m[1]);
+}
+
+/**
+ * BATCH-S26 r2 (owner design 18.12: close the class by failing closed, not by a longer deny list): can the line (quotes
+ * and \ escapes taken out, backticks kept) set or name a variable whose name is only known at run time? Any of:
+ * - an assignment whose name holds a run-time part (`T${e}MP=`, `$'\x54MP'=`, `T$(:)MP=`, `T{M,}P=`, T`MP=);
+ * - a bash variable-setting command in ANY position (after ;, &&, |, {, (, !, a backtick, or a prefix such as env, sudo,
+ *   builtin, command, then, do) whose name argument holds one: declare/export/local/... (the part before =, `export
+ *   P=$HOME/bin` passes), read/mapfile (any argument), printf -v NAME and the attached printf -vNAME, for/select NAME;
+ * - a nameref (declare -n / local -n) or a PowerShell cmdlet (Set-Variable, Set-Item env:…, New-Item, Remove-Item, ...)
+ *   whose name or path argument holds one, unless it is a literal path in the temp folder;
+ * - an indirect expansion that assigns (${!n:=…}), an arithmetic context with an expansion ((( $n = 1 )), $[…]), a
+ *   splat (@p), the session state API (PSVariable, SessionState), or a sourced file (source, .).
+ * Then no name check can prove the line leaves the temp folder variable alone, so the caller fails closed. A line with
+ * only literal names (`rm -rf "$TMP/x"`, `set -e`, `A=1 rm …`, `export P=$HOME/bin`) is not hit. Pure.
  */
 function nameBuiltAtRunTime(text) {
-  for (const m of text.matchAll(/(?:^|[\s;&|(])([^\s=;&|]+)=/g)) {
-    if (!m[1].startsWith('-') && /[$(){}[\]*?+]/.test(m[1])) return true;
+  for (const m of text.matchAll(/(?:^|[\s;&|({!])([^\s=;&|]+?)\+?=/g)) {
+    if (!m[1].startsWith('-') && RUNTIME.test(m[1])) return true;
   }
+  if (/\$\{!|\$\[|(?:^|[^\w$])@\w|PSVariable|SessionState/i.test(text)) return true;
+  if (/\(\([^)]*[$`]/.test(text)) return true;
   for (const seg of text.split(/[;&|\n]+/)) {
-    const words = seg.trim().split(/\s+/);
-    while (words.length && /^(?:builtin|command|sudo|env|\[?environment\]?::)$/i.test(words[0])) words.shift();
-    if (!words.length || !SETS_A_NAME.test(words[0])) continue;
-    if (/^printf$/i.test(words[0]) && !words.includes('-v')) continue;
-    if (/[$(){}[\]*?+]/.test(words.slice(1).join(' '))) return true;
+    const words = seg.trim().split(/\s+/).filter(Boolean);
+    for (let k = 0; k < words.length; k++) {
+      const cmd = commandWord(words[k]);
+      const args = words.slice(k + 1);
+      if (/^(?:source|\.)$/.test(cmd)) return true;
+      if (/^(?:for|select)$/i.test(cmd) && args.length && RUNTIME.test(args[0])) return true;
+      if (NAME_ARGS.test(cmd)) {
+        if (args.some((a) => RUNTIME.test(a.split('=')[0].replace(/\+$/, '')))) return true;
+        // declare -n ref=$v: the target name is the value.
+        if (args.some((a) => /^-\w*n/.test(a)) && args.some((a) => RUNTIME.test(a))) return true;
+      }
+      if (ALL_ARGS.test(cmd) && args.some((a) => RUNTIME.test(a))) return true;
+      if (/^printf$/i.test(cmd)) {
+        for (let j = 0; j < args.length; j++) {
+          const a = args[j];
+          if (!a.startsWith('-')) break;
+          if (a === '-v' && RUNTIME.test(args[j + 1] ?? '')) return true;
+          if (/^-v./.test(a) && RUNTIME.test(a.slice(2))) return true;
+        }
+      }
+      if (PS_NAMED.test(cmd)) {
+        let positional = false;
+        for (let j = 0; j < args.length; j++) {
+          const a = args[j];
+          const attached = /^(-[\w-]+):(.*)$/.exec(a);
+          if (attached) {
+            if (!PS_VALUE_OPT.test(attached[1]) && !literalName(attached[2])) return true;
+          } else if (/^-[\w-]*$/.test(a)) {
+            if (PS_VALUE_OPT.test(a)) j++;
+            else if (PS_NAME_OPT.test(a) && !literalName(args[j + 1] ?? '')) return true;
+            else if (PS_NAME_OPT.test(a)) j++;
+          } else if (!positional) {
+            positional = true;
+            if (!literalName(a)) return true;
+          }
+        }
+      }
+    }
   }
   return false;
 }
@@ -335,7 +403,9 @@ function tempWord(word, { tmp, line, env = process.env }) {
   // iex) can build any name at run time, so it keeps the word unread.
   const text = String(line ?? '').replace(/["'`\\]/g, '');
   if (/(?:^|[^\w-])(?:eval|iex|invoke-expression)(?![\w-])/i.test(text)) return null;
-  if (nameBuiltAtRunTime(text)) return null;
+  // BATCH-S26 r2: the run-time name check keeps backticks (a command substitution, or PowerShell's escape: either way
+  // the name is not plainly literal) and reads a backslash as a path separator (PowerShell's $env:TMP\x).
+  if (nameBuiltAtRunTime(String(line ?? '').replace(/["']/g, '').replace(/\\/g, '/'))) return null;
   if (new RegExp(`(?:^|[^\\w])${name}\\s*=`, 'i').test(text)) return null;
   const bare = text.replace(new RegExp(`\\$(?:\\{${name}\\}|env:${name}|${name})(?!\\w)`, 'gi'), '');
   if (new RegExp(`(?:^|[^\\w.$])${name}(?![\\w.])`).test(bare)) return null;
@@ -611,4 +681,5 @@ function ownerRecordShellFinding(command, { transcript = null, folderOf = null, 
 
 module.exports = {
   ownerRecordShellFinding,
+  nameBuiltAtRunTime,
 };
