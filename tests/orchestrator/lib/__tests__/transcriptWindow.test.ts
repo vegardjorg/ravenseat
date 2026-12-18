@@ -1,7 +1,7 @@
 // COST-BIGFILE-1: lib/transcriptWindow.js windowStart, the byte where a time window starts in a large transcript, so
 // `ravenseat cost` reads the tail of a transcript over its size cap instead of skipping it. Small temp files and
 // lowered step, probe and byte limits stand in for the 300 MiB cap.
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -11,8 +11,12 @@ const require = createRequire(import.meta.url);
 const TW = require('../../../../plugin/scripts/orchestrator/lib/transcriptWindow.js');
 const TR = require('../../../../plugin/scripts/orchestrator/lib/clients/claude/transcript.js');
 
-const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cq-twin-'));
-afterAll(() => fs.rmSync(dir, { recursive: true, force: true }));
+// Made in beforeAll, not at load: a collect-only run (vitest list) runs no afterAll and would leave it (TEST-LEAKS-1).
+let dir = '';
+beforeAll(() => {
+  dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cq-twin-'));
+});
+afterAll(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
 
 const T0 = Date.parse('2026-12-01T00:00:00Z');
 /** A transcript of `n` rows one second apart (row i at T0 + i s), with `pad` filler characters per row. */

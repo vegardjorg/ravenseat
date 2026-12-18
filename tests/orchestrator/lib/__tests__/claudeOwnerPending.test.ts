@@ -1,6 +1,6 @@
 // OWNER-FIRST (owner 11.12): a queue step waits while an owner message has no answer. Locks lib/clients/claude/ownerPending.js and
 // the hook's deny on a real payload.
-import { describe, it, expect } from 'vitest';
+import { afterAll, beforeAll, describe, it, expect } from 'vitest';
 import { createRequire } from 'node:module';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -246,12 +246,27 @@ describe('ownerPending', () => {
 });
 
 describe('hook-owner-first.mjs', () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'owner-first-'));
-  // Q-U1 (owner 12.12): OWNER-ACK is opt-in with ownerQuestions.ack. U3: the hook needs a queue.json in the data folder.
-  fs.writeFileSync(path.join(dir, 'queue.config.json'), '{"ownerQuestions": {"ack": true}}');
-  fs.mkdirSync(path.join(dir, 'scripts', '.queue'), { recursive: true });
-  fs.writeFileSync(path.join(dir, 'scripts', '.queue', 'queue.json'), '{"tasks":[]}');
-  const tr = path.join(dir, 't.jsonl');
+  // Every temporary folder (the git repo with its worktree too) is made in a hook or a test and removed after the
+  // block, so a collect-only run makes none and a full run leaves none (TEST-LEAKS-1).
+  const made: string[] = [];
+  const temp = (prefix: string) => {
+    const d = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+    made.push(d);
+    return d;
+  };
+  afterAll(() => {
+    for (const d of made.splice(0)) fs.rmSync(d, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  });
+  let dir = '';
+  let tr = '';
+  beforeAll(() => {
+    dir = temp('owner-first-');
+    // Q-U1 (owner 12.12): OWNER-ACK is opt-in with ownerQuestions.ack. U3: the hook needs a queue.json in the data folder.
+    fs.writeFileSync(path.join(dir, 'queue.config.json'), '{"ownerQuestions": {"ack": true}}');
+    fs.mkdirSync(path.join(dir, 'scripts', '.queue'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'scripts', '.queue', 'queue.json'), '{"tasks":[]}');
+    tr = path.join(dir, 't.jsonl');
+  });
   const run = (payload: object, env: NodeJS.ProcessEnv = {}) =>
     spawnSync(process.execPath, [HOOK], { input: JSON.stringify(payload), encoding: 'utf8', env: { ...cleanEnvNoGit(), ...env }, timeout: 30_000 });
 
@@ -311,7 +326,7 @@ describe('hook-owner-first.mjs', () => {
   });
 
   it('Q-U1: OWNER-ACK is off without ownerQuestions.ack; OWNER-FIRST still notes queue steps', () => {
-    const other = fs.mkdtempSync(path.join(os.tmpdir(), 'owner-ack-off-'));
+    const other = temp('owner-ack-off-');
     fs.writeFileSync(path.join(other, 'queue.config.json'), '{}');
     fs.mkdirSync(path.join(other, 'scripts', '.queue'), { recursive: true });
     fs.writeFileSync(path.join(other, 'scripts', '.queue', 'queue.json'), '{"tasks":[]}');
@@ -327,7 +342,7 @@ describe('hook-owner-first.mjs', () => {
 
   it('TOKEN-2: ack remind gives no hook note (OWNER-FIRST still notes steps); ack strict gives the receipt note as true does', () => {
     const mk = (ack: unknown) => {
-      const d = fs.mkdtempSync(path.join(os.tmpdir(), 'owner-ack-mode-'));
+      const d = temp('owner-ack-mode-');
       fs.writeFileSync(path.join(d, 'queue.config.json'), JSON.stringify({ ownerQuestions: { ack } }));
       fs.mkdirSync(path.join(d, 'scripts', '.queue'), { recursive: true });
       fs.writeFileSync(path.join(d, 'scripts', '.queue', 'queue.json'), '{"tasks":[]}');
@@ -346,7 +361,7 @@ describe('hook-owner-first.mjs', () => {
   });
 
   it('U3: a project with queue.config.json but no queue.json yet gets no decision', () => {
-    const bare = fs.mkdtempSync(path.join(os.tmpdir(), 'owner-first-bare-'));
+    const bare = temp('owner-first-bare-');
     fs.writeFileSync(path.join(bare, 'queue.config.json'), '{"ownerQuestions": {"ack": true}}');
     const t3 = path.join(bare, 't.jsonl');
     fs.writeFileSync(t3, [said('2026-12-11T10:00:00Z', 'ok'), owner('2026-12-11T10:07:00Z', 'Hei')].join('\n') + '\n');
@@ -354,7 +369,7 @@ describe('hook-owner-first.mjs', () => {
   });
 
   it('V1 (P1-3): a main session in a linked worktree finds the queue.json in the main tree', () => {
-    const main = fs.mkdtempSync(path.join(os.tmpdir(), 'owner-first-main-'));
+    const main = temp('owner-first-main-');
     const git = (args: string[], cwd = main) => spawnSync('git', ['-C', cwd, '-c', 'user.email=t@example.com', '-c', 'user.name=T', '-c', 'commit.gpgsign=false', ...args], { encoding: 'utf8', env: cleanEnvNoGit() });
     git(['init', '-q', '-b', 'main']);
     fs.writeFileSync(path.join(main, 'queue.config.json'), '{}');

@@ -257,6 +257,10 @@ describe('the status line trampoline', () => {
       expect(text).toContain('const pickInstallRoot = function pickInstallRoot(');
       expect(text).toContain(String.raw`/^scripts\/orchestrator\/[\w-]+\.mjs$/`);
       expect(text).toBe(UF.trampolineSource({ projectDir: dir, fallbackRoot: PLUGIN_ROOT }));
+      // Set the file 60 s back first: two calls inside one file-system tick would keep the same mtime even when the
+      // second call rewrote the file (TEST-LEAKS-1).
+      const old = new Date(Date.now() - 60_000);
+      fs.utimesSync(file, old, old);
       const mtime = fs.statSync(file).mtimeMs;
       UF.stableStatusCommand({ dataDir: data, projectDir: dir, pluginRoot: PLUGIN_ROOT });
       expect(fs.statSync(file).mtimeMs).toBe(mtime);

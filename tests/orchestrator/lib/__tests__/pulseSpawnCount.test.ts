@@ -8,7 +8,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 /* eslint-disable @typescript-eslint/no-require-imports, @typescript-eslint/no-explicit-any */
 const QG = require('../../../../plugin/scripts/orchestrator/lib/queueGit.js') as any;
@@ -38,15 +38,22 @@ let folder = '';
 let saved: { makeGit: unknown; env: string | undefined };
 let C: any;
 
+// TEST-LEAKS-1: this file runs on the shared unit thread (isolate: false), and cli/context.mjs fixes its data folder
+// at load and caches its git reader at its first use. So the pulse modules are loaded fresh here (vi.resetModules
+// before the import: another file's context.mjs, with the real git and its folder, never answers this file), and
+// dropped again after the file with the stub put back (the next file loads its own, never this stub or the removed
+// temporary folder). Any order of files and tests gives the same answers.
 beforeAll(async () => {
   folder = fs.mkdtempSync(path.join(os.tmpdir(), 'ravenseat-spawncount-'));
   saved = { makeGit: QG.makeGit, env: process.env.QUEUE_FOLDER };
   process.env.QUEUE_FOLDER = folder;
   QG.makeGit = () => stubGit;
+  vi.resetModules();
   C = await import('../../../../plugin/scripts/orchestrator/cli/pulse/collect.mjs');
 });
 afterAll(() => {
   QG.makeGit = saved.makeGit;
+  vi.resetModules();
   if (saved.env == null) delete process.env.QUEUE_FOLDER;
   else process.env.QUEUE_FOLDER = saved.env;
   fs.rmSync(folder, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });

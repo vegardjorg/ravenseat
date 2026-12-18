@@ -95,7 +95,9 @@ describe('DIALOG-ZERO-1: an owner call the guard cannot confirm never ends in a 
 
   it('a bulk decide with no owner line: never a dialog', () => {
     const f = AA.overrideFinding(`${R} decide --apply-recommended --by owner`, wired(OWNER, NO_LINE));
-    if (f) expect(written(f).decision).not.toBe('ask');
+    // A finding is required: a null (fail-open) would run no assertion and pass (TEST-LEAKS-1).
+    expect(f).not.toBeNull();
+    expect(written(f).decision).not.toBe('ask');
   });
 });
 
