@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import { canonRels, checkFiles, checkPathLists, checkRegisters } from '../precheck-guards.mjs';
 import { docKeys, missingDocRows, unlistedSinks } from '../lib/repoGuardScans.mjs';
@@ -197,19 +197,17 @@ describe('sink register row (INSP-68)', () => {
     BASELINES();
     put('scripts/r.mjs', RENAME);
     put(`${LIB}/replyTailLog.js`, WRITER);
-    const spy = vi.spyOn(fs.realpathSync, 'native').mockImplementation(() => {
-      throw Object.assign(new Error('fake-io'), { code: 'EIO' });
-    });
-    try {
-      const want = 'precheck: cannot resolve scripts/r.mjs: EIO';
-      expect(() => canonRels(repo, 'scripts/r.mjs')).toThrow(want);
-      expect(checkPathLists(['scripts/r.mjs'], repo)).toEqual([want]);
-      expect(checkRegisters([`${LIB}/replyTailLog.js`], repo)).toEqual([`precheck: cannot resolve ${LIB}/replyTailLog.js: EIO`]);
-      const all = checkFiles(['scripts/r.mjs'], repo);
-      expect(all).toEqual([want]); // once, though three guards read the path
-    } finally {
-      spy.mockRestore();
-    }
+    // A volume where realpath throws (the injected io, as e2eFiles.mjs `read`).
+    const io = {
+      realpath: () => {
+        throw Object.assign(new Error('fake-io'), { code: 'EIO' });
+      },
+    };
+    const want = 'precheck: cannot resolve scripts/r.mjs: EIO';
+    expect(() => canonRels(repo, 'scripts/r.mjs', io)).toThrow(want);
+    expect(checkPathLists(['scripts/r.mjs'], repo, io)).toEqual([want]);
+    expect(checkRegisters([`${LIB}/replyTailLog.js`], repo, io)).toEqual([`precheck: cannot resolve ${LIB}/replyTailLog.js: EIO`]);
+    expect(checkFiles(['scripts/r.mjs'], repo, io)).toEqual([want]); // once, though three guards read the path
     // A path that does not exist is still a plain skip (a deleted file in the change list), not a problem.
     expect(checkFiles(['scripts/gone.mjs'], repo)).toEqual([]);
   });
