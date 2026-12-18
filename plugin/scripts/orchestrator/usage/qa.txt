@@ -5,4 +5,7 @@ node scripts/orchestrator/queue.mjs qa evidence <id> <type>[=<ref>]  (the types 
                                                                screenshot|test|manual; receive otherwise reads the
                                                                EVIDENCE line in track-result.md)
 node scripts/orchestrator/queue.mjs qa auto [--run] [<id...>]        (entries with auto evidence, default test: run
-                                                               config().qa.autoCommand and close the green ones)
+                                                               config().qa.autoCommand and close the green ones; a red,
+                                                               timed-out or command-less one is left for manual QA and
+                                                               skipped from then on; qa.auto offer|auto|off: after a merge)
+node scripts/orchestrator/queue.mjs qa auto --run <id...> --again    (check entries left for manual QA again)

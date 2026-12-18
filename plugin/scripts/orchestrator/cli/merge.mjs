@@ -48,7 +48,7 @@ import { catalogRulesFor, receiveEvidence } from './merge/receiveChecks.mjs';
 import { receiveRecord } from './merge/receiveRecord.mjs';
 import { fastForward, mergeChecks } from './merge/mergeChecks.mjs';
 import { mergeSteps, stagingCopy } from './merge/mergeSteps.mjs';
-import { afterMerge, tidyAfterMerge } from './merge/afterMerge.mjs';
+import { afterMerge, qaAfterMergeStep, tidyAfterMerge } from './merge/afterMerge.mjs';
 import { GE_MODE, stopOnDrift, trackGates } from './merge/evidence.mjs';
 import { containsCommit, gitPathOf, ML, takeMergeLock } from './merge/lock.mjs';
 import * as BLOCKS from './merge/blocks.mjs';
@@ -1091,6 +1091,7 @@ function finishBatch(state, lockCtl) {
   lockCtl.release?.();
   const push = triggerAutoPush({ cfg: CONFIG, folder: FOLDER, root: GIT_ROOT });
   if (push.line) console.log(push.line);
+  qaAfterMergeStep(); // QA-OFFER-1: qa.auto once for the whole batch, after the lock is back
   console.log(
     `BATCH DONE: ${ids.length} task(s) on ${BASE} at ${short(state.tip)} with ${state.gate_runs ?? '?'} ${state.gate_kind ?? 'full'} gate run(s). Next: ${CLI} fill.`,
   );

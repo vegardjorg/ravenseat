@@ -112,6 +112,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - Two team hook samples, linear-sync and jira-sync: `ravenseat hooks enable` keeps one Linear or Jira issue per task, moved to done on merge and commented on push, with credentials read only from the environment.
 - The orchestrator marker records which client hosts the queue (`ravenseat orchestrator pulse --host <client>`, `RAVENSEAT_HOST` overrides it); a client that cannot host is refused.
 - Receive takes an investigation's (class U) report with no commits as its delivery, without --force: no gate runs, and it ends with set done instead of a merge; a missing, old, RESULT-less or unfinished report each gets its own line.
+- Automatic QA checks are offered by default (`qa.auto`: offer, auto or off); a red or timed-out check leaves the entry for manual QA with the reason and is never rerun unless you pass `--again` or the task is merged again, and each run ends with one line of what was approved and what is left.
 
 ### Hardened
 - The state-file guard skips a search only when every flag is a known read-only one, and a commit message with an apostrophe or a Windows path passes again

@@ -331,6 +331,7 @@ export function afterMerge({
   lockCtl.release?.();
   const push = triggerAutoPush({ cfg: CONFIG, folder: FOLDER, root: GIT_ROOT });
   if (push.line) console.log(push.line);
+  qaAfterMergeStep();
   // When fill started tracks, the very last line says so (a background merge read with tail still shows it).
   const reminder = L.startReminderLine(res.filled);
   if (reminder) console.log(reminder);
@@ -339,6 +340,22 @@ export function afterMerge({
   if (baseSettled && BH.verdict(BH.readState(HEALTH_FILE), mergeCommit) === 'red') process.exit(BH.EXIT_RED_BASE);
   // HF2-GATE (B1e): merged with the done step left, as any merge whose done step is refused (WAIT-EXIT-1): exit 19.
   if (splitStuck) process.exit(require('./lib/mergedExit.js').MERGED_ACTION_EXIT);
+}
+
+/**
+ * QA-OFFER-1: qa.auto after a merge, called once the merge lock is back (solo merge here, batch in cli/merge.mjs).
+ * offer: the one offer line, nothing runs; auto: `qa auto --run` (one entry at a time, it skips unverified ones); off:
+ * nothing. A failure here never fails the merge.
+ */
+export function qaAfterMergeStep() {
+  try {
+    const next = require('./lib/logic/evidence.js').qaAfterMerge(read(), { cli: CLI });
+    if (next.line) console.log(next.line);
+    if (next.run)
+      spawnSync(process.execPath, [path.join(HERE, 'queue.mjs'), 'qa', 'auto', '--run'], { stdio: 'inherit', windowsHide: true });
+  } catch (e) {
+    console.log(`QA auto: skipped after the merge: ${e?.message ?? e}`);
+  }
 }
 
 /** A cloud track's branch on the remote: a session cannot delete it, and an old one would get in the way of a new attempt. cloud.deleteBranch false keeps it. */
