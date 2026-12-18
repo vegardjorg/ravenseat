@@ -33,6 +33,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - The Statistics cost per day chart says in one line when tasks from a client that reports no token use are left out, and shows the orchestrator part in its own colour.
 - The board's Statistics view draws its header, tabs and placeholders at once and fills each tab as its figures arrive; after a queue change it shows the last figures at once, marked "Updating", while fresh ones are built in the background.
 - The board stays responsive while Statistics are rebuilt (the build runs in the background), and a daily budget no longer makes each board refresh wait for the figures.
+- Receive now ends with a short SUMMARY block of its key lines; a fix round's brief lists every open review item and refuses a round with nothing to fix; a test commit closes a reviewer-tests finding; review-item --map takes --note to move a before-merge LOW to a task.
 
 ### Fixed
 - The guards no longer refuse harmless commands that only mention a guarded name: a grep pattern, a commit message or a test name filter, an escaped `\$(`, a redirect into the scratchpad, `rm "$TMP/x"`, `tar -tzf` and `sc query`; a real write to the guarded file is still refused.

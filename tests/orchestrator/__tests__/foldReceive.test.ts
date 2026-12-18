@@ -42,7 +42,7 @@ const part = (id: string, n: number): Task => ({
 });
 
 /** A temporary project: a repo on develop, a track branch queue/A in a worktree, host A and the given extra tasks. */
-function project(extraTasks: Task[]) {
+function project(extraTasks: Task[], config: Record<string, unknown> = {}) {
   const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'queue-foldrcv-'));
   temporary.push(folder);
   const repo = path.join(folder, 'repo');
@@ -85,7 +85,7 @@ function project(extraTasks: Task[]) {
     JSON.stringify({ created: host.started, limits: {}, next_migr: 3600, resolved: [], tasks: [host, ...extraTasks] }),
   );
   const configFile = path.join(folder, 'queue.config.json');
-  fs.writeFileSync(configFile, JSON.stringify({ baseBranch: 'develop' }));
+  fs.writeFileSync(configFile, JSON.stringify({ baseBranch: 'develop', ...config }));
   fs.mkdirSync(path.join(folder, 'docs'));
   fs.copyFileSync(path.join(ROOT, 'docs', 'mission-template.md'), path.join(folder, 'docs', 'mission-template.md'));
   const env = cleanEnv({
@@ -126,9 +126,13 @@ describe('receive prints the folded parts', () => {
     expect(r.code).toBe(0);
     expect(r.out).toContain('Parts of A done: A.2.');
     expect(r.out).toMatch(/UNFOLDED: part A\.3 is a waiting task again \(M\): not reported in track-result\.md/);
-    // The UNFOLDED line comes at the end of the output.
+    // The UNFOLDED line comes at the end of the output: last before receive's summary block (RECEIVE-SUMMARY-1), and
+    // copied into that block as its last key line.
     const lines = r.out.trimEnd().split(/\r?\n/);
-    expect(lines[lines.length - 1]).toMatch(/^UNFOLDED: part A\.3/);
+    expect(lines[lines.length - 1]).toBe('END SUMMARY A');
+    expect(lines[lines.length - 2]).toMatch(/^UNFOLDED: part A\.3/);
+    const start = lines.findIndex((l) => l.startsWith('SUMMARY A ('));
+    expect(lines[start - 1]).toBe(lines[lines.length - 2]);
     const m = p.tasks().find((t) => t.id === 'M')!;
     expect(m.status).toBe('waiting');
     expect(m.folded_into).toBeUndefined();
@@ -156,5 +160,24 @@ describe('receive prints the folded parts', () => {
     const r = p.run(['receive', 'A']);
     expect(r.code).toBe(0);
     expect(r.out).not.toMatch(/UNFOLDED|Parts of A/);
+  });
+
+  // KS-S61 review (tests#2:L2): a real receive run. The summary block copies the real gates verdict and RESULT lines,
+  // and every line in it is a line printed above it.
+  it('a real receive ends with a summary of its gates verdict and RESULT line, each a copy of a line above', () => {
+    // A tiny quick gate (the queueGateEvidence tests' form), so receive runs it and prints its verdict.
+    const p = project([], { gates: { quick: [`node -e "process.exit(0)"`] } });
+    p.report([RES, '', '# Report A', ''].join('\n'));
+    const r = p.run(['receive', 'A']);
+    expect(r.code, r.out + r.error).toBe(0);
+    const lines = r.out.trimEnd().split(/\r?\n/);
+    const start = lines.findIndex((l) => l.startsWith('SUMMARY A ('));
+    expect(start, r.out).toBeGreaterThan(0);
+    expect(lines.at(-1)).toBe('END SUMMARY A');
+    const block = lines.slice(start + 1, -1);
+    const above = new Set(lines.slice(0, start));
+    expect(block.find((l) => /\bRESULT status=DONE\b/.test(l)), r.out).toBeDefined();
+    expect(block.find((l) => /^(Gates (GREEN|RED|green) at|(BATCH|MERGE) GATE DECIDES:)/.test(l)), r.out).toBeDefined();
+    for (const l of block) expect(above.has(l), l).toBe(true);
   });
 });

@@ -254,6 +254,9 @@ function grantResume(id, scratch) {
  */
 function grantPrecheck(queue, sp, choice, before) {
   if (choice == null) return null;
+  // Several ids, one --choice: `before` (and so applyChoiceAction) is read for one id only, so a grant among them, a
+  // stored --action one too, would be closed with its files left out. Refused for both on purpose (KS-S61, review of
+  // RESOLVE-GRANT-APPLY-1 gap L1); a plain question among them resolves as before once the grant is answered alone.
   if (sp.length > 1) {
     for (const id of sp) {
       const q = queue.question?.[id] ?? null;

@@ -224,7 +224,85 @@ function factsOf(o, sha) {
 function checkCommit(o, x, sha, elsewhere = null) {
   const facts = factsOf(o, String(sha ?? ''));
   const c = RI.commitCheck(x, { ...facts, elsewhere });
+  // FIXBRIEF-EMPTY-1 (FR-145): a reviewer-tests finding ("no test for X") is fixed by a commit that adds or changes a
+  // test file of X, which the file rule cannot see (the commit does not change X itself). Only for a commit the check
+  // accepted as a commit (resolved, on the base or the branch): its refusal of the sha and the place stands.
+  if (c.error && facts.full && (facts.inBase || facts.inBranch)) {
+    const test = testForFinding(x, facts.touched, CONFIG?.testWeakening?.testPaths ?? [], { files: repoFiles() });
+    if (test) return { full: facts.full, note: `fixed by a test of ${x.file}: ${test}` };
+  }
   return c.error ? { full: facts.full, error: c.error } : { full: facts.full, note: RI.evidenceNote(c, elsewhere) };
+}
+
+/** The repo's tracked files (git ls-files), read once per run; null when git gives no answer. */
+let repoFilesCache;
+function repoFiles() {
+  if (repoFilesCache !== undefined) return repoFilesCache;
+  const out = git(['ls-files', '-z']);
+  repoFilesCache = out == null ? null : String(out).split('\0').filter(Boolean);
+  return repoFilesCache;
+}
+
+/** Is the item a reviewer-tests finding (its reviewer, or its key `reviewer-tests#<n>:<code>`)? */
+const testsFinding = (x) => x?.reviewer === 'reviewer-tests' || /^reviewer-tests#/.test(String(x?.key ?? ''));
+
+/**
+ * A file's stem as compared here: the base name, lower case, without its extensions and a .test or .spec part. Its own
+ * copy on purpose (KS-S61 review, tests#3:L1): the other stem helpers cut at the first dot (cleanupSweep.mjs) or the
+ * last one (contextPack.js, startChecks.js), none drops .test/.spec, and none is exported.
+ */
+const stemOf = (p) =>
+  String(p ?? '')
+    .replace(/\\/g, '/')
+    .split('/')
+    .pop()
+    .toLowerCase()
+    .replace(/\.(?:test|spec)(?=\.)/, '')
+    .replace(/(?:\.[a-z0-9]+)+$/, '');
+
+/**
+ * FR-145: the touched test file that tests the file a reviewer-tests finding names, or null. A test of the file is a
+ * test file (lib/testWeakening.js isTestFile, with testWeakening.testPaths) whose stem is the named file's stem
+ * (lib/x.js: x.test.ts, x.spec.mjs, __tests__/x.ts). Never for another reviewer's finding, a finding with no file, or
+ * a finding whose file is itself a test (the file rule covers that).
+ * KS-S61 review (reviewer-tests#3:M1): when the stem is unambiguous (one non-test file in the repo has it, `files`), any
+ * test of that stem counts, wherever the test tree keeps it (cli/testRun.mjs: tests/orchestrator/lib/__tests__/
+ * testRun.test.ts). When it is ambiguous (index, utils, two x.js) or the repo's files are unknown, the test's folders
+ * must also be the named file's (sameFolder). Pure.
+ * @param {object} x the review item
+ * @param {string[]} touched the paths the commit changes
+ * @param {string[]} [testPaths] extra test globs
+ * @param {{ files?: string[]|null }} [o] the repo's tracked files (git ls-files); null or left out: unknown
+ * @returns {string|null}
+ */
+export function testForFinding(x, touched, testPaths = [], { files = null } = {}) {
+  if (!testsFinding(x) || !x?.file || x?.invalid) return null;
+  const TW = require('./lib/testWeakening.js');
+  const slash = (p) => String(p ?? '').replace(/\\/g, '/');
+  if (TW.isTestFile(slash(x.file), testPaths)) return null;
+  const stem = stemOf(x.file);
+  if (!stem) return null;
+  const unique =
+    Array.isArray(files) &&
+    files.filter((f) => stemOf(f) === stem && !TW.isTestFile(slash(f), testPaths)).length <= 1;
+  return (
+    (touched ?? []).find(
+      (p) => TW.isTestFile(slash(p), testPaths) && stemOf(p) === stem && (unique || sameFolder(x.file, p)),
+    ) ?? null
+  );
+}
+
+/**
+ * KS-S61 (review, tests#2:L3): for an ambiguous stem, the test is of the named file's place, not a same-named file
+ * elsewhere: every folder of the test path that is not a test folder (tests, test, __tests__, spec, specs) is also a
+ * folder of the named file (lib/a/index.js: lib/a/__tests__/index.test.ts, tests/lib/a/index.test.ts,
+ * tests/index.test.ts; not tests/b/index.test.ts). Lower case, either slash.
+ */
+const TEST_DIRS = new Set(['tests', 'test', '__tests__', 'spec', 'specs']);
+function sameFolder(file, test) {
+  const dirs = (p) => String(p ?? '').replace(/\\/g, '/').toLowerCase().split('/').slice(0, -1).filter((d) => d && d !== '.');
+  const own = new Set(dirs(file));
+  return dirs(test).every((d) => TEST_DIRS.has(d) || own.has(d));
 }
 
 /** The commit for --commit, checked against the item; dies with the reason. */
@@ -556,6 +634,8 @@ function closeMap(id) {
       return i < 0 ? { raw: s, key: s, target: '' } : { raw: s, key: s.slice(0, i).trim(), target: s.slice(i + 1).trim() };
     });
   if (!entries.length || spec.startsWith('--')) die(`--map needs "<item>=<task|batch|fixed:sha>,...". ${USE}`);
+  const mapNote = a.includes('--note') ? String(val('--note') ?? '').trim() || null : null;
+  if (mapNote?.startsWith('--')) die(`--note needs one sentence. ${USE}`);
   const q0 = read();
   const o0 = q0.tasks.find((x) => x.id === id) ?? die(`Unknown task ${id}`);
   const dry = structuredClone(o0);
@@ -600,7 +680,9 @@ function closeMap(id) {
         errors.push(`${x.key}: ${why}`);
         continue;
       }
-      step = { key: x.key, kind: 'task', ref: t.id };
+      // FR-147: --note goes with a task target, so a LOW marked before-merge (which needs one sentence to move) is moved
+      // to the task that carries its fix, recorded as moved (kind task), never closed as a rejection instead.
+      step = { key: x.key, kind: 'task', ref: t.id, note: mapNote };
     }
     // The item's own rules (the kinds it allows, a reason it needs), on a copy so nothing is changed yet.
     const r = RI.closeItem(dry, x.key, { kind: step.kind, ref: step.ref, note: step.note, now: 'dry' });
