@@ -266,6 +266,19 @@ function squashCommitTip(read, sha) {
 }
 
 /**
+ * H2 (review 17.12 21:38): is the commit `sha` exactly the merge of the checked `tip`? A merge commit: its second parent
+ * is the tip. A squash commit (GITFLOW-2): no second parent, one parent and Queue-Tip = the tip. The staged merge and
+ * its fast-forward retry asked only for the second parent, so every squash stopped there. `read` as in squashedInto.
+ * Fail closed: anything unreadable is false.
+ */
+function mergeOfTip(read, sha, tip) {
+  if (!sha || !SHA.test(String(tip ?? ''))) return false;
+  const second = read(['rev-parse', '-q', '--verify', `${sha}^2`]);
+  if (second) return second === tip;
+  return squashCommitTip(read, sha) === tip;
+}
+
+/**
  * GATE-STATE-1 (LOG-9): receive's deferral of the quick gate on exactly this tip that still stands, read in store order
  * (the store is append-only, so a later entry is a newer decision). DEFER-MERGE-1 matches the deferral: ravenseat's own
  * entry (writer orchestrator, kind 'deferred', ran false), this task, this tip, the same gate setup hash and command
@@ -2148,6 +2161,7 @@ module.exports = {
   squashTipOf,
   squashedInto,
   squashCommitTip,
+  mergeOfTip,
   eligibility,
   guardStopText,
   parseMergeTree,
