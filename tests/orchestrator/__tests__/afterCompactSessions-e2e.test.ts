@@ -135,22 +135,16 @@ describe('the clear window after a push (CLEAR-WINDOW-1)', () => {
     queue('done');
     run('queue.mjs', ['orchestrator', 'pulse', '--session', 'queue B'], undefined, dir);
     run('hook-context.mjs', [], JSON.stringify({ session_id: 's1', transcript_path: transcript(true), prompt: 'hello', cwd: dir }), dir);
+    // Only stat reads its size on a push (hook-after-compact.mjs afterPush): the 151 MB are a size, never read.
     const big = transcript(true, 0, 151 * 1024 * 1024);
 
-    // Work active, or a small log: no line.
+    // Work active (the hook reads the live queue.json): no line, even over 150 MB.
     queue('running');
     expect(push('s1', big)).toBe('');
     queue('done');
-    expect(push('s1', transcript(true))).toBe('');
-    // A shell call that is no push: nothing, and the window state is untouched.
-    const state = fs.readFileSync(STATE, 'utf8');
-    expect(shell('s1', big, 'git status', 'main -> main')).toBe('');
-    expect(fs.readFileSync(STATE, 'utf8')).toBe(state);
-
-    // CLEAR-WINDOW-2: `git -C <path> push` records the window too.
-    fs.rmSync(STATE, { force: true });
-    expect(shell('s1', transcript(true), `git -C "${dir}" push origin main`, 'To example:o/r.git\n   1a2b3c4..5d6e7f8  main -> main\n')).toBe('');
-    expect(JSON.parse(fs.readFileSync(STATE, 'utf8'))).toMatchObject({ session: 's1', offeredAt: null, usedAt: null });
+    // TEST-SPEED-CLEAN-1: a small log, a shell call that is no push and `git -C <path> push` are each one
+    // hook process less here; they are unit tested on the same decision (lib/contextGuard.js afterPushClearWindow and
+    // lib/clearWindow.js offerClear, workCounts) in tests/orchestrator/lib/__tests__/clearWindow.test.ts.
     // CLEAR-WINDOW-3 (L2): an env-prefixed and a path-qualified git push record the window too (the match is in the hook).
     for (const command of ['GIT_DIR=.git git push origin main', '/usr/bin/git push origin main']) {
       fs.rmSync(STATE, { force: true });
@@ -329,6 +323,9 @@ describe('the session log size warning after a compaction reaches the owner (M4)
     run('queue.mjs', ['orchestrator', 'pulse', '--session', 'queue W'], undefined, dir);
     run('hook-context.mjs', [], JSON.stringify({ session_id: 'sw', transcript_path: transcript(true), prompt: 'hello', cwd: dir }), dir);
     const big = transcript(true, 1, 201 * 1024 * 1024);
+    // TEST-SPEED-CLEAN-1: the compaction count cache (lib/trackGuard.js cachedCompactions, the same file and key the hook
+    // uses) already holds the whole log, so the hook does not read 201 MB of padding; the size warning reads the size only.
+    fs.writeFileSync(path.join(dir, 'compact-count.json'), JSON.stringify({ [path.resolve(big)]: { pos: fs.statSync(big).size, n: 1, at: Date.now() } }));
     const compactBig = () =>
       JSON.parse(run('hook-after-compact.mjs', [], JSON.stringify({ hook_event_name: 'SessionStart', session_id: 'sw', source: 'compact', transcript_path: big, cwd: dir }), dir));
     const ADVICE = 'The session log is 201 MB: restart Claude Code with continue today to keep compactions cheap.';

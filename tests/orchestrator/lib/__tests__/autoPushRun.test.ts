@@ -32,9 +32,14 @@ const git = (cwd: string, args: string[]) =>
 type Cfg = Record<string, unknown>;
 const clean = () => ({ hits: [] as unknown[], scanner: 'built-in' });
 
-/** A repo on develop with a bare remote that has develop, and a data folder with an empty queue. */
-function setup(push: Cfg = { mode: 'per-merge' }) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ppm2-'));
+/**
+ * The start every setup() copies: a repo on develop with a bare remote that has develop, and a data folder with an
+ * empty queue. Built once per file (8 git runs), then copied (TEST-SPEED-CLEAN-1: was 8 git runs per test).
+ */
+let template: string | null = null;
+function templateDir() {
+  if (template) return template;
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ppm2-tpl-'));
   temporary.push(dir);
   const repo = path.join(dir, 'repo');
   const bare = path.join(dir, 'remote.git');
@@ -50,6 +55,19 @@ function setup(push: Cfg = { mode: 'per-merge' }) {
   git(repo, ['push', '-q', 'origin', 'develop']);
   git(repo, ['fetch', '-q', 'origin']);
   seedQueue(folder);
+  template = dir;
+  return dir;
+}
+
+/** A copy of the template in its own folder, its origin pointed at its own bare remote. */
+function setup(push: Cfg = { mode: 'per-merge' }) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ppm2-'));
+  temporary.push(dir);
+  fs.cpSync(templateDir(), dir, { recursive: true });
+  const repo = path.join(dir, 'repo');
+  const bare = path.join(dir, 'remote.git');
+  const folder = path.join(dir, 'data');
+  git(repo, ['remote', 'set-url', 'origin', bare]);
   const cfg: Cfg = { baseBranch: 'develop', remote: 'origin', push };
   let n = 0;
   const commit = (name = `f${++n}.txt`) => {
