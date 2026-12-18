@@ -185,7 +185,8 @@ describe('call site: merge, a granted ratchet baseline is checked against its fo
     git('checkout', '-q', '-b', 'queue/HIGH-1');
     commit(6, 'raise');
     git('checkout', '-q', 'main');
-    // The base branch moves on after the fork (a lower count there): the check compares with the fork point, not HEAD.
+    // The base branch moves on after the fork (a lower count there): a branch that lowers against its fork passes even
+    // though its count is not below HEAD's; a raise is then measured against HEAD (RATCHET-MAIN-1).
     commit(4, 'main moves on');
     return dir;
   }
@@ -200,7 +201,9 @@ describe('call site: merge, a granted ratchet baseline is checked against its fo
       expect(RM.checkBaselinesAtMerge({ branch: 'queue/LOW-1', tip: 'queue/LOW-1', cwd: dir, exit: (c: number) => exits.push(c) })).toEqual([]);
       expect(exits).toEqual([]);
       const raised = RM.checkBaselinesAtMerge({ branch: 'queue/HIGH-1', tip: 'queue/HIGH-1', cwd: dir, exit: (c: number) => exits.push(c) });
-      expect(raised).toEqual([{ path: BL, raises: ['files.a.test.ts: 5 -> 6'] }]);
+      // RATCHET-MAIN-1: a raise against the fork (5 -> 6) is measured again against main's tip (4): the merged count
+      // (main 4 plus the branch's +1 = 5) is still above main, so it stops, named against main.
+      expect(raised).toEqual([{ path: BL, raises: ['files.a.test.ts: 4 -> 5'] }]);
     } finally {
       console.error = err;
     }
