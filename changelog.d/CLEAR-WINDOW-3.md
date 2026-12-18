@@ -1,0 +1,1 @@
+Hardened: after a push, only the session that holds the orchestrator role resumes the queue on /clear; a /clear in a second session shows who holds the role and how to take it over, and changes nothing.
