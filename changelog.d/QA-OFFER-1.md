@@ -1,0 +1,1 @@
+Added: automatic QA checks are offered by default (`qa.auto`: offer, auto or off); a red or timed-out check leaves the entry for manual QA with the reason and is never rerun unless you pass `--again` or the task is merged again, and each run ends with one line of what was approved and what is left.
