@@ -7,7 +7,7 @@ disable-model-invocation: true
 # /ravenseat:setup: set up this project for the work queue
 
 You set up the CURRENT project. Ask the user where a step says ASK. Do not push anything.
-Extra instructions from the user: **$ARGUMENTS** (empty = none).
+Extra instructions from the user: **$ARGUMENTS**.
 `<dataFolder>`: the `dataFolder` in `queue.config.json`, default `scripts/.queue`.
 
 **Fast path:** a first setup is steps 0 to 3 with ONE question (step 1); the rest starts on safe defaults (lite, the
@@ -75,7 +75,8 @@ Also after "my own setup". `ravenseat machine`, then ASK: tracks at once (`raven
 recommend the lower of the suggestion and the gate line) and, for pay per use, a daily limit (`ravenseat limit
 dailyBudget <usd>`). No answer: no change. Details "Parallel tracks and spending".
 
-Presets (one question): run ravenseat setup --preset <solo|team|unattended> --dry, ASK solo (recommended for one developer) / team / unattended, then run it without --dry on a yes. Details "Solo, team or unattended".
+Presets: `ravenseat setup --preset <solo|team|unattended> --dry`, ASK, rerun without `--dry`. Details "Solo, team".
+
 ### What the project has, and what to add (one question)
 
 Not after "my own setup". `ravenseat checks` (runs nothing), at most eight lines, ASK: Not now (recommended) / one
