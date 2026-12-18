@@ -1802,6 +1802,26 @@
         "caughtSince": null,
         "lastRed": null
       }
+    },
+    {
+      "id": "G-61",
+      "title": "No QUEUE_ROOT-only child env",
+      "explain": "A child env copied from process.env that sets QUEUE_ROOT must first drop the QUEUE_* keys, since QUEUE_CONFIG, QUEUE_FOLDER and QUEUE_TIME_LOG win over QUEUE_ROOT and would send writes into a real queue.",
+      "kind": "gate",
+      "against": {
+        "signature": null,
+        "lesson": "a child env spread from process.env that sets only QUEUE_ROOT lets QUEUE_CONFIG/QUEUE_FOLDER/QUEUE_T"
+      },
+      "command": "node --test tests/guards/gate-35.test.mjs",
+      "task": "GATE-35",
+      "built": "2026-12-18",
+      "status": "active",
+      "measures": {
+        "runs": null,
+        "redRuns": null,
+        "caughtSince": null,
+        "lastRed": null
+      }
     }
   ]
 }
