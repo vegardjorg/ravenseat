@@ -938,11 +938,15 @@ export function reviewFolderOf(o) {
  * The clients whose reviewer may answer in a file: the registered ones the host does not start as its own agents (run
  * by hand: Codex, Antigravity). A Claude reviewer's report comes from its transcript only, so a file never stands in
  * for it. Empty when the registry cannot be read (no file report then).
+ * REVIEW-GATE-HOLES-1 (audit 18.12 #6): runsAsAgent is false when the host cannot be read (an unknown or non-host
+ * RAVENSEAT_HOST or recorded host), which made every client, Claude too, a file client. The host is checked first, and
+ * one that throws gives no file clients (fail closed).
  */
-export function fileReportClients() {
+export function fileReportClients(registry = null) {
   try {
-    const C = cl();
-    return C.clientIds().filter((id) => !C.runsAsAgent(id));
+    const C = registry ?? cl();
+    const h = C.host(C.currentHost()).id;
+    return C.clientIds().filter((id) => !C.execution(id).agentOf.includes(h));
   } catch {
     return []; // error-ignored: no file reports is the transcripts-only reading of before
   }

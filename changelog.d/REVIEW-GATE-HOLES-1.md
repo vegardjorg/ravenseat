@@ -1,0 +1,1 @@
+Hardened: `set <id> done` now runs the same review gate as merge, a green delta review in a file closes items only with its review binding, and an unreadable host never lets a Claude reviewer answer in a file.

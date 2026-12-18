@@ -100,7 +100,8 @@ export function partOutput(res, hostId) {
 /**
  * CLW-2 (LOG-8): the closing line of a report delivery (cli/merge/receive.mjs reportDelivery) in place of the merge line.
  * There is no commit, so `merge` has nothing to take in (it stops on a branch with no commits); the task ends with
- * `set <id> done`, which still waits for open wiring and review items. Pure.
+ * `set <id> done`, which still waits for open wiring and review items and runs the merge's review gate
+ * (REVIEW-GATE-HOLES-1: cli/taskEdit.mjs reviewForDone, lib/reviewItems.js doneGate). Pure.
  * @param {string} id
  * @param {{ reviewed?: boolean, cli?: string }} [o] reviewed: reviewers were started for it
  */
@@ -108,7 +109,7 @@ export function reportDoneLine(id, { reviewed = false, cli = 'ravenseat' } = {})
   return (
     `REPORT DELIVERY: ${id} delivered a report and no commits, so there is nothing to merge (no empty commit, no ` +
     `${cli} merge). Next: ${reviewed ? 'after an approved review, ' : ''}${cli} set ${id} done --remark "report delivered" ` +
-    "(read the report's owner questions and assumptions first)."
+    `(read the report's owner questions and assumptions first${reviewed ? '; set done runs the review gate, as merge does' : ''}).`
   );
 }
 

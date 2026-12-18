@@ -150,6 +150,10 @@ function greenDeltaCloses(o, reports) {
       .sort((p, q) => Date.parse(p.time) - Date.parse(q.time))
       .at(-1);
     if (!last) continue;
+    // REVIEW-GATE-HOLES-1 (audit 18.12 #4): a file report closes nothing without its review binding, as the merge gate
+    // never counts one (reviewGate): anyone who can write the review folder could otherwise close earlier H and M items.
+    // Fail closed: an unbound newest file report holds its type's items open.
+    if (last.file && !last.bound) continue;
     const round = reportRound(o, last);
     const tip = reviewedSha(o, last.time, last.bound);
     if (round < 2 || !tip) continue;
@@ -667,6 +671,17 @@ function mergeGate(o, { tip, reports }) {
 }
 
 /**
+ * REVIEW-GATE-HOLES-1 (audit 18.12 #5): the merge gate as `set <id> done` runs it. A report delivery (class U, no
+ * commits) ends with set done, not merge, so this is its review gate: the same reports, binding and HIGH rule as
+ * mergeGate, without the branch tip (set done has no tip to merge, so no stale check).
+ */
+function doneGate(o, { reports }) {
+  const g = reviewGate({ ...gateOf(o), reports });
+  if (g.high.length) g.high = g.high.filter((h) => !highsClosed(o, h.type, g.round));
+  return g;
+}
+
+/**
  * Is the review receive recorded done: every chosen reviewer (light aside) reported for its commit and round, with no
  * HIGH? receive asks it before a delta package for commits after the review (lib/deltaReview.js deltaScope `reviewed`).
  */
@@ -783,7 +798,7 @@ function unboundHint(gate, { short, id, cli }) {
 }
 
 /** The stop lines for the merge gate (null when it passes). */
-function gateLines(id, gate, { cli = 'ravenseat' } = {}) {
+function gateLines(id, gate, { cli = 'ravenseat', step = 'merge' } = {}) {
   if (!gate.missing.length && !gate.high.length && !gate.stale) return null;
   const short = (s) => String(s ?? '').slice(0, 12);
   const again = `${cli} receive ${id} (a delta review covers only the new commits)`;
@@ -805,6 +820,13 @@ function gateLines(id, gate, { cli = 'ravenseat' } = {}) {
     );
   if (gate.high.length)
     parts.push(`HIGH finding(s) in the newest review: ${gate.high.map((h) => `${h.type} H=${h.H}`).join(', ')} (a fix round: ${cli} resume ${id} --reason fix, then ${cli} receive ${id})`);
+  // REVIEW-GATE-HOLES-1: set done (doneGate) has no merge override; its way out is closing the items or a new review.
+  if (step === 'done')
+    return [
+      `STOP: ${id} is not set done: ${parts.join('; ')}.`,
+      `Close each HIGH item with ${cli} review-item ${id} (a fix, a task or a rejection with a reason), or ${cli} receive ${id} ` +
+        'again for a missing or unbound report. review.requireFindings false in queue.config.json turns the gate off (a weakened guard). Nothing was done.',
+    ];
   return [
     `STOP: ${id} is not merged: ${parts.join('; ')}.`,
     `On the owner's word only: ${cli} merge ${id} --allow-unreviewed (logged as "unreviewed-overridden"). ` +
@@ -1068,6 +1090,7 @@ module.exports = {
   gateOf,
   reviewGate,
   mergeGate,
+  doneGate,
   highsClosed,
   reviewComplete,
   progress,
