@@ -1913,6 +1913,8 @@
               type: 'button',
               class: 'button button-muted button-small',
               text: 'Move',
+              // cicd-RV76 (UXD-4 review design#2 L1): each row's Move names its project for a screen reader.
+              'aria-label': `Move ${pr.pid}`,
               title: 'Moves the project to the chosen area. Saved at once; choose again to move it back.',
               disabled: true,
               onclick: () => areaAction({ action: 'move', pid: pr.pid, oid: select.value || null }, { direct: true }),

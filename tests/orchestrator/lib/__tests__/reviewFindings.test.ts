@@ -70,6 +70,38 @@ describe('reportFindings: the findings of one report', () => {
   it('no FINDINGS line and no FINDING lines: null', () => {
     expect(RES.reportFindings('nothing here')).toBeNull();
   });
+  // cicd-RV73 (B8-1 review tests#3 L1): the dropped-H and dropped-M cases through results.js, not only findingLine.js.
+  it.each([
+    ['a dropped MEDIUM', 'M=1', 'M=2'],
+    ['a dropped HIGH', 'H=0', 'H=1'],
+  ])('%s (counts above the clean lines): a note that stops auto-defer, no countNote', (_name, from, to) => {
+    const r = RES.reportFindings(NEW.replace(from, to));
+    expect(r.counts).toEqual({ H: 0, M: 1, L: 2 });
+    expect(r.note).toMatch(/differ/);
+    expect(r.countNote).toBeNull();
+    expect(RES.parseFindings(NEW.replace(from, to)).note).toMatch(/differ/);
+  });
+  it('a LOW count that differs on clean lines: only a countNote, no note', () => {
+    const r = RES.reportFindings(NEW.replace('L=2', 'L=3'));
+    expect(r.note).toBeNull();
+    expect(r.countNote).toMatch(/differ/);
+  });
+});
+
+// cicd-RV73 (B8-1 review tests#2 L2): the markdown forms findingLine.js does not strip stay no FINDING line, so a
+// counts line that claims them stops auto-defer instead of reading a half-stripped body.
+describe('FINDING lines in markdown forms that are not stripped', () => {
+  const body = 'M1 M mechanical unchecked-error @ src/api/save.ts:42 | the write result is ignored';
+  it.each([
+    ['backticks outside the bold', `\`**FINDING ${body}**\``],
+    ['a colon inside the bold', `**FINDING:** ${body}`],
+    ['an unclosed bold', `**FINDING ${body}`],
+  ])('%s: no line, and the M count gives the stopping note', (_name, line) => {
+    const r = RES.reportFindings(`FINDINGS H=0 M=1 L=0\n${line}`);
+    expect(r.lines).toBe(0);
+    expect(r.items).toHaveLength(1);
+    expect(r.items[0].invalid).toBe('no lines');
+  });
 });
 
 describe('reviewerPrompt asks for the new contract', () => {

@@ -384,6 +384,8 @@ let panelMoreFor = null;
 let qaCommentFor = null;
 // The QA deviation text being written, kept across redraws (polling) for the card in qaCommentFor.
 let qaDraft = '';
+// The card qaDraft was written for, so closing and reopening the box on that card keeps the text.
+let qaDraftFor = null;
 
 /** The short status word for the header pill (the long one is its tooltip). */
 function statusWord(k, col) {
@@ -1122,14 +1124,19 @@ function qaButtons(k) {
     el('button', {
       type: 'button',
       class: 'button button-outline',
+      id: 'qa-deviation-button',
       text: 'QA deviation',
       'aria-expanded': String(open),
       title: 'Write what is wrong, and where; a fix task is added to the queue',
       onclick: () => {
-        if (!open) qaDraft = ''; // a fresh box for a newly opened card
+        // cicd-RV76 (UXD-2 review design L3): closing and opening the box again on the same card keeps the text;
+        // only another card starts with an empty box.
+        if (!open && qaDraftFor !== k.id) qaDraft = '';
+        qaDraftFor = k.id;
         qaCommentFor = open ? null : k.id;
         drawPanel(true);
-        if (!open) panel.querySelector('#qa-text')?.focus();
+        // cicd-RV76 (UXD-2 review design#2 L1): after closing, focus goes back to the QA deviation button, not the page.
+        panel.querySelector(open ? '#qa-deviation-button' : '#qa-text')?.focus();
       },
     }),
   );

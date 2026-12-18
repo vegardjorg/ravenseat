@@ -61,6 +61,8 @@ const LEAD = /^(?:>[ \t]*)*(?:(?:[-*+]|\d{1,3}[.)])[ \t]+)?/;
  * markdown reviewers write around it is taken off first, the same tolerance results.js fixedLine has for RESULT and
  * FINDINGS: `>` quotes, a list mark or number, bold around the word (`**FINDING**`) or around the whole line, and
  * backticks around the whole line. The body itself is never changed here; parseBody reads it as before.
+ * Not stripped, so no line (a counts line that claims them stops auto-defer): backticks outside the bold
+ * (`**FINDING ...**` in backticks), `**FINDING:**` and an unclosed `**` (reviewFindings.test.ts pins them).
  */
 function findingBody(raw) {
   let s = String(raw).trim().replace(LEAD, '');

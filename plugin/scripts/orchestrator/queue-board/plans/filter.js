@@ -4,8 +4,8 @@
 // The same pattern as the Tasks room's Filter menu (QA-1d, board/menus.js and board/views.js), with the same CSS
 // classes, so the two rooms look and work alike:
 //   - one Filter button that says what is in use ("Filter", "Filter · 2", "Filter · Inbox"), fixed width,
-//   - the menu: Show all (when something narrows), Quick filters (a name and a short line each), Saved (the viewer's
-//     own views, with Delete and "Save current as…"), then one section per facet with counts, and Reset,
+//   - the menu: Clear all (when something narrows), Preset views (a name and a short line each), Saved (the viewer's
+//     own views, with Delete and "Save current as…"), then one section per facet with counts, and Clear all again,
 //   - a Sort button ("Sort: Roadmap order") with a menu of choices, each with a short line,
 //   - below 600 px the two become one "Filter and sort" button with a tray: Sort, the view controls the caller passes
 //     (Group by and Compact on the Roadmap), then the filter.
@@ -99,7 +99,8 @@
     const quick = h.el(
       'section',
       { class: 'filter-section', 'aria-labelledby': 'pf-quick' },
-      h.el('div', { class: 'filter-section-header' }, h.el('h3', { id: 'pf-quick', text: 'Quick filters' })),
+      // cicd-RV76 (UX-1 follow-up): "Preset views", the name the Tasks room's Filter menu uses (board/views.js).
+      h.el('div', { class: 'filter-section-header' }, h.el('h3', { id: 'pf-quick', text: 'Preset views' })),
       h.el(
         'ul',
         { class: 'filter-list' },
@@ -247,17 +248,20 @@
           type: 'button',
           class: 'button button-outline',
           'data-focus': 'pf-reset',
-          text: 'Reset',
-          title: 'Uncheck every filter section. The search stays.',
-          disabled: V.countFilters(t.filter) === 0,
-          onclick: () => h.newFilter(V.emptyFilter()),
+          // cicd-RV76 (UX-1 follow-up): the same Clear all as at the top, as in the Tasks room (it replaced Reset); its
+          // own accessible name, so a screen reader does not hear two identical controls.
+          text: 'Clear all',
+          'aria-label': 'Clear all, at the end of the menu',
+          title: 'Remove the filter and the search, and show every plan again',
+          disabled: V.countFilters(t.filter) === 0 && !t.search,
+          onclick: () => h.showAll(),
         }),
       ),
     );
     return parts;
   }
 
-  /** The first row when something narrows: Show all (clears the filter and the search). */
+  /** The first row when something narrows: Clear all (clears the filter and the search; it was Show all). */
   function topRow(h) {
     const t = h.state();
     if (!V.countFilters(t.filter) && !t.search) return null;
@@ -268,14 +272,14 @@
         type: 'button',
         class: 'button button-outline button-small',
         'data-focus': 'pf-show-all',
-        text: 'Show all',
+        text: 'Clear all',
         title: 'Remove the filter and the search, and show every plan again',
         onclick: () => h.showAll(),
       }),
     );
   }
 
-  /** The filter menu's content: Show all, Quick filters, Saved, the sections and Reset. */
+  /** The filter menu's content: Clear all, Preset views, Saved, the sections and Clear all. */
   function filterContent(h, d) {
     return [topRow(h), ...presets(h), ...sections(h, d)].filter(Boolean);
   }

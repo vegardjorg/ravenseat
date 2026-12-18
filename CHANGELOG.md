@@ -24,6 +24,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - Track agents start leaner (no PowerShell, ToolSearch, REPL or Poll tool), triage starts without CLAUDE.md, and the security reviewer loads its web checkpoints only for web, URL, HTML, path or parsing diffs.
 - With autonomy safe or full, a track that ends with a DONE report is received as soon as it stops, not at the next pulse.
 - `add` now hints at mirror files and direct test importers a task does not own, warns when a K task looks too large, and only warns (no longer refuses) an orchestrator guard task without a "must never" criterion; `edit` of a mission or bonus prints the same warnings.
+- The Plans room's Filter menu says Preset views and Clear all, as the Tasks room does, and the board help describes the bottom selection bar.
 
 ### Fixed
 - The guards no longer refuse harmless commands that only mention a guarded name: a grep pattern, a commit message or a test name filter, an escaped `\$(`, a redirect into the scratchpad, `rm "$TMP/x"`, `tar -tzf` and `sc query`; a real write to the guarded file is still refused.

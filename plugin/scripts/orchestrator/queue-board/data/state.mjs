@@ -19,6 +19,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { createRequire } from 'node:module';
+// cicd-RV76 (UXD-3 review gap L1): one stampOf for both data modules (time and size, NO_STAMP when missing).
+import { NO_STAMP, stampOf } from './plans.mjs';
 
 const require = createRequire(import.meta.url);
 const CS = require('../../lib/cloudSetup.js');
@@ -50,14 +52,6 @@ const DEC = require('../../lib/queueDecisions.js');
 const DL = require('../../lib/decideLines.js');
 const QACT = require('../../lib/questionActions.js');
 
-/** A file's time for a cache key: 0 when it is missing or cannot be read (display only, never throws). */
-function stampOf(file) {
-  try {
-    return fs.statSync(file).mtimeMs;
-  } catch {
-    return 0;
-  }
-}
 
 /** How far back the auto-merges and auto-defers go to the board (the board shows today's, or the band's window). */
 const AUTO_DAYS_MS = 7 * 86_400_000;
@@ -501,7 +495,7 @@ export function stateData(ctx) {
   function autoRowsNow(queue) {
     try {
       const stamp = stampOf(path.join(ctx.FOLDER, ALOG.LOG_FILE));
-      if (autoLogCache.stamp !== stamp) autoLogCache = { stamp, rows: stamp ? ALOG.readRows(ctx.FOLDER) : [] };
+      if (autoLogCache.stamp !== stamp) autoLogCache = { stamp, rows: stamp !== NO_STAMP ? ALOG.readRows(ctx.FOLDER) : [] };
       return autoDecidedRows(autoLogCache.rows, queue, { now: ctx.now?.() ?? Date.now() });
     } catch {
       return []; // error-ignored: display only, `ravenseat autonomy` names a log it cannot read
