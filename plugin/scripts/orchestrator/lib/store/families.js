@@ -216,6 +216,8 @@ const LIST = [
       'queue-sweep.json',
       // CLEAR-WINDOW-1: the last base push and the clear window offer (lib/clearWindow.js STATE_FILE).
       'clear-window.json',
+      // CLEAR-WINDOW-3: the session that typed /clear, from SessionEnd(clear), used once (lib/clearHolder.js CLEAR_END_FILE).
+      'clear-end.json',
       // SESSION-SIZE-WARN-1: the day the session log size warning was last shown (lib/sessionLogSize.js STATE_FILE).
       'session-log-warn.json',
     ],
