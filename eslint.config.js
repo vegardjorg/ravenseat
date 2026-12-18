@@ -90,7 +90,10 @@ const maxTestConcurrency = {
 };
 // LINT-GUARD-2: local/date-parse-nan-guard is an error with a per-file ratchet. Each file keeps at most its count of
 // unguarded Date.parse compares from 18.12 (81 sites in 38 files); a file not listed has 0. Fixing a site lowers the
-// file's count here (never raise one; a new file stays at 0).
+// file's count here (never raise one; a new file stays at 0). Stale counts: a file under its count is reported by the
+// rule (staleBaseline), and an entry for a file that is gone stops the config load (baselineGone below).
+// Known limit (review KS-S53, security L2): the count is per file, not per site, so fixing one site and adding a new
+// unguarded one in the same file in the same change keeps the count and passes; that swap is a review point.
 const DATE_PARSE_BASELINE = {
   'plugin/scripts/orchestrator/cli/ask.mjs': 2,
   'plugin/scripts/orchestrator/cli/cost.mjs': 1,
@@ -131,6 +134,11 @@ const DATE_PARSE_BASELINE = {
   'plugin/scripts/orchestrator/lib/waitMode.js': 1,
   'plugin/scripts/orchestrator/queue-board/data/statistics.mjs': 4,
 };
+// cicd-RV109 (review KS-S53, tests L1, gap L2): the rule only sees files that exist, so an entry for a removed or renamed
+// file would stay for ever and hand its count to a new file under the old name. The config load stops on one.
+const baselineGone = Object.keys(DATE_PARSE_BASELINE).filter((f) => !fs.existsSync(path.join(__dirname, f)));
+if (baselineGone.length)
+  throw new Error(`DATE_PARSE_BASELINE in eslint.config.js names ${baselineGone.length} file(s) that no longer exist: ${baselineGone.join(', ')}. Remove each entry, or move it to the file's new path.`);
 
 const lintGuard = { meta: { name: 'lint-guard' }, rules: { 'max-test-concurrency': maxTestConcurrency } };
 
