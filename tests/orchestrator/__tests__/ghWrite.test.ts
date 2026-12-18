@@ -14,7 +14,7 @@
 // gh is replaced by a module (QUEUE_GH) that answers from a JSON file the test writes and logs every call. Never the
 // real gh, the network or GitHub.
 // =============================================================
-import { describe, expect, it } from 'vitest';
+import { afterAll, describe, expect, it } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -235,13 +235,20 @@ describe('GH-5: release notes', () => {
 // with no TTY. ghWrite now reads that line from the process tree (QUEUE_POST_PROCESSES: a list file, honoured only
 // with QUEUE_GH, tests) and refuses a --post it does not hold. The words are built at run time.
 describe('GH-POST-SPLIT-1: --post must be literal in the command line Claude Code ran', () => {
+  // The process-list folders are removed after the block (TEST-HYGIENE-BUGS-1: 9 were left per run), and carry the
+  // rs- prefix the temp sweep knows (redteam/project.ts SWEEP_NAME) if a killed run leaves one.
+  const postSplitDirs: string[] = [];
+  afterAll(() => {
+    for (const d of postSplitDirs.splice(0)) fs.rmSync(d, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  });
   const R = 'raven' + 'seat';
   const P = '--po' + 'st';
   const CLAUDE = { pid: 4242, ppid: 1, name: 'claude.exe', cmd: 'claude --continue' };
   /** setup() with the process list (the CLI's parent is this process) and CLAUDECODE as given. */
   type Proc = { pid: number; ppid: number; name: string; cmd: string };
   const withTree = (shell: { name: string; cmd: string } | Proc[] | null, { claudeCode = '1' as string | null, config = {} as Record<string, unknown> } = {}) => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gh-post-split-'));
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rs-gh-post-split-'));
+    postSplitDirs.push(dir);
     const file = path.join(dir, 'processes.json');
     const list = Array.isArray(shell)
       ? shell

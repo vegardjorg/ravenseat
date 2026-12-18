@@ -5,7 +5,9 @@
 // pass that run's own variables (RAVENSEAT_TRACK, QUEUE_SCRATCHPAD, QUEUE_ROOT, CLAUDE_PROJECT_DIR ...) to every child a
 // test spawns. So every product variable is removed first, except the short allow-list below (user and test-run
 // settings, not run state); the defaults after it then always apply. A test that needs a value sets it itself, as before.
-// Pinned in scripts/__tests__/hermeticTestEnv.test.mjs.
+// Pinned in scripts/__tests__/hermeticTestEnv.test.mjs, which also checks that every RAVENSEAT_TEST_* and RAVENSEAT_GATE_*
+// name this config and the scripts it loads read is kept here (TEST-HYGIENE-BUGS-1: RAVENSEAT_TEST_LOAD=off was removed
+// before poolFor read it).
 const KEEP_ENV = new Set([
   'RAVENSEAT_HIDE_WINDOWS', // a user setting (lib/hideWindows.cjs)
   'RAVENSEAT_CI_MAX_WORKERS', // the worker count in CI (below)
@@ -13,6 +15,9 @@ const KEEP_ENV = new Set([
   'RAVENSEAT_TEST_RUN_OUT', // test:changed's count file for scripts/test-run-reporter.mjs
   'RAVENSEAT_TEST_RUNS', // the local test run log (scripts/test-runs.mjs)
   'RAVENSEAT_TEST_RUNS_LOG',
+  'RAVENSEAT_TEST_FILE_TIMES_LOG', // the per-file times log beside it (scripts/test-runs.mjs)
+  'RAVENSEAT_TEST_LOAD', // off: poolFor's load adaptation off for this run (scripts/test-load.mjs), read below
+  'RAVENSEAT_GATE_ROW_OUT', // a gate command's row note file (gates.mjs, scripts/test-runs.mjs gateRowNote)
   'RAVENSEAT_REDTEAM_REPORT',
   'RAVENSEAT_REDTEAM', // 1: the heavy red-team files run too (npm run redteam, CI, test:changed)
   'RAVENSEAT_FULL_E2E', // 1: the low-risk E2E files run locally too (HEAVY-CI-1, LOCAL-RISK-1, scripts/test-sequencer.mjs)

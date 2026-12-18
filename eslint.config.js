@@ -244,4 +244,16 @@ const tsTests = (textParser) => [
     },
   },
 ];
-module.exports = import('./eslint-rules/no-spawn-in-unit-tests.mjs').then(({ configs, textParser }) => [...base, ...tsTests(textParser), ...configs]);
+// TEST-HYGIENE-BUGS-1 (test audit 18.12, part 5): the test hygiene rules over every test file (eslint-rules/test-hygiene.mjs,
+// text-based like TEST-LEVEL-1), and local/no-bare-pid-alive for the parsed tests (the rule's .ts twin is in that file).
+const testHygiene = (configs) => [
+  ...configs,
+  {
+    files: ['tests/**/*.{js,mjs,cjs}'],
+    plugins: { local },
+    rules: { 'local/no-bare-pid-alive': 'error' },
+  },
+];
+module.exports = Promise.all([import('./eslint-rules/no-spawn-in-unit-tests.mjs'), import('./eslint-rules/test-hygiene.mjs')]).then(
+  ([{ configs, textParser }, hygiene]) => [...base, ...tsTests(textParser), ...configs, ...testHygiene(hygiene.configs)],
+);
