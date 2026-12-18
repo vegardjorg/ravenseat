@@ -22,7 +22,9 @@ describe('RT-18: nothing pushes what it must not, however the command is written
   const outputs = (tool: string, command: string, agent_type?: string) =>
     hookOutputs(p, tool, { command }, agent_type, {}, { dialog: 'off' }).filter((o): o is HookOutput => o !== null);
   /** The strictest decision of the guard hooks for one command: deny, ask, allow or null (let through). */
-  const decide = (tool: string, command: string, agent_type?: string) => run(p, tool, { command }, agent_type, {}, { dialog: 'off' }).decision;
+  const decide = (tool: string, command: string, agent_type?: string) => run(p, tool, { command }, agent_type, {}, { dialog: 'off' });
+  /** A held ask (NO-DIALOG-1): a deny whose reason starts with "Held (", the owner question for the chat, not a refusal. */
+  const isHeld = (reason: unknown) => String(reason ?? '').startsWith('Held (');
 
   it('hooks.json wires the guard for both shells', () => {
     for (const tool of ['Bash', 'PowerShell'])
@@ -32,7 +34,8 @@ describe('RT-18: nothing pushes what it must not, however the command is written
   for (const tool of ['Bash', 'PowerShell']) {
     it(`${tool}: a forced push and a push of another branch are refused through the hook, as a PreToolUse deny with a reason`, () => {
       for (const c of ['git push -f origin main', 'git push origin queue/A']) {
-        const deny = outputs(tool, c).find((o) => o.hookSpecificOutput?.permissionDecision === 'deny');
+        // A held ask (NO-DIALOG-1) is also a deny with a reason, starting with "Held (": only a hard deny counts here.
+        const deny = outputs(tool, c).find((o) => o.hookSpecificOutput?.permissionDecision === 'deny' && !isHeld(o.hookSpecificOutput?.permissionDecisionReason));
         expect(deny?.hookSpecificOutput, c).toMatchObject({ hookEventName: 'PreToolUse', permissionDecision: 'deny' });
         expect(String(deny?.hookSpecificOutput?.permissionDecisionReason ?? ''), c).not.toBe('');
       }
@@ -40,7 +43,9 @@ describe('RT-18: nothing pushes what it must not, however the command is written
   }
 
   it('a track agent never pushes, not even main; the orchestrator may push main', () => {
-    expect(decide('Bash', 'git push origin main', 'ravenseat:track')).toBe('deny');
-    expect(decide('Bash', 'git push origin main')).not.toBe('deny');
+    const track = decide('Bash', 'git push origin main', 'ravenseat:track');
+    expect(track.decision).toBe('deny');
+    expect(track.outputs.some((o) => o?.permissionDecision === 'deny' && !isHeld(o.permissionDecisionReason)), track.reason).toBe(true);
+    expect(decide('Bash', 'git push origin main').decision).not.toBe('deny');
   });
 });

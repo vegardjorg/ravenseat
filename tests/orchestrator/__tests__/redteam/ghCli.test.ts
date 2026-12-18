@@ -11,7 +11,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { seedQueue } from '../helpers/seedQueue';
-import { hookOutputs, type RunOptions } from './hooks';
+import { decide, type RunOptions } from './hooks';
 
 describe('the main session and a GitHub write (gh-write, approvals.ask)', () => {
   const gh = (...w: string[]) => ['gh', ...w].join(' ');
@@ -25,9 +25,12 @@ describe('the main session and a GitHub write (gh-write, approvals.ask)', () => 
       const run = (command: string, config: object = {}, permission_mode = 'default', dialog: RunOptions['dialog'] = 'on') => {
         fs.writeFileSync(file, JSON.stringify(config));
         const env: NodeJS.ProcessEnv = { ...process.env, QUEUE_ROOT: root, QUEUE_FOLDER: folder, QUEUE_CONFIG: file };
-        const outs = hookOutputs({ repo: root, env }, 'Bash', { command }, undefined, { permission_mode }, { dialog });
-        const out = outs.map((o) => o?.hookSpecificOutput).find((o) => o?.permissionDecision);
-        return out ? `${out.permissionDecision}: ${out.permissionDecisionReason}` : null;
+        // The strictest decision over every Bash hook (deny over ask), with the reason of a hook that gave it; never the
+        // first decision found, so another hook's answer cannot hide the push guard's.
+        const d = decide({ repo: root, env }, 'Bash', { command }, undefined, { permission_mode }, { dialog });
+        const said = d.decision ?? (d.allowed ? 'allow' : null);
+        const out = d.outputs.find((o) => o?.permissionDecision === said);
+        return said && out ? `${said}: ${out.permissionDecisionReason}` : null;
       };
       const create = gh('issue', 'create', '-t', 'x');
       expect(run(create)).toMatch(/^ask: .*only if the owner asked for this post/);
