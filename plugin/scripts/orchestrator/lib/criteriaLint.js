@@ -10,7 +10,8 @@
 //
 //   AC1 Observable     a vague word ("works", "properly", "covers", "fungerer" ...) with no digit and no named check.
 //   AC2 Names its check the criterion ends with its evidence in brackets: (test), (test: <file>), (cmd: <command>),
-//                       (screenshot: <route>), (manual: <what>); the types are qa.evidenceTypes plus cmd.
+//                       (screenshot: <route>), (manual: <what>), (review: <what is read>); the types are
+//                       qa.evidenceTypes plus cmd, command and review (TASKQ-ADD-1).
 //   AC3 One thing      3 or more joins (a comma, a semicolon, "and" / "og"; ", and" is one) outside brackets: 4 or
 //                       more things in one line, split it. "or" lists alternatives of one condition and is no join.
 //   AC4 Failing case   a bug fix (fixes, label bug, or a title starting "Fix") has a red-first criterion and an edge
@@ -70,7 +71,8 @@ function namedCheck(criterion, types = DEFAULT_TYPES) {
   const m = String(criterion).match(/\(([^()]*)\)\s*\.?\s*$/);
   if (!m) return null;
   const words = m[1].toLowerCase().split(/[^a-z]+/).filter(Boolean);
-  const known = new Set([...types.map((t) => String(t).toLowerCase()), 'cmd']);
+  // TASKQ-ADD-1: "(command: ...)" is the long form of cmd, and "(review: <what is read>)" names a review read.
+  const known = new Set([...types.map((t) => String(t).toLowerCase()), 'cmd', 'command', 'review']);
   return words.find((w) => known.has(w)) ?? null;
 }
 

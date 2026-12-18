@@ -599,7 +599,7 @@ describe('PUSH-FRICTION-1: the push guard on a chat push (hook-push-guard.mjs de
   });
   // cicd-RV87 (KS-S41 reviewer-tests L1): the stub's own fallback question is a marker, so the ask test checks that
   // decideShell asks with the question chat.said was handed, not a text the test double made up to look real. The real
-  // question and its suffix are ownerPushQuestion's (hook-push-guard.mjs), pinned in the test after the ask test.
+  // question and its suffix are ownerPushQuestion's (hook-push-guard.mjs), run with a fake git in the test after the ask test.
   const STUB_FALLBACK = 'stub-fallback-question: the stub handed this to chat.said';
   const run = async (o: { word: boolean; denies?: object[]; used?: unknown }) => {
     const { decideShell } = await import('../../../../plugin/scripts/orchestrator/hook-push-guard.mjs');
@@ -669,17 +669,33 @@ describe('PUSH-FRICTION-1: the push guard on a chat push (hook-push-guard.mjs de
     expect(r.reason).toContain(STUB_FALLBACK);
     expect(String(r.note ?? '')).not.toContain('I pushed on your chat word');
   });
-  it('cicd-RV87: the real ownerPushQuestion hands chat.said its own question with the "could not be recorded" suffix', () => {
-    // ownerPushQuestion is not exported and reads git, so its fallback is pinned in its source (no process started).
-    const src = fs.readFileSync(path.join(__dirname, '../../../../plugin/scripts/orchestrator/hook-push-guard.mjs'), 'utf8');
-    // cicd-RV90 (KS-S49 reviewer-gap L1): matched by its parts with any spacing or line breaks, so a reformat of the
-    // call does not turn it red; running the function itself needs a git seam in hook-push-guard.mjs (proposed task).
-    const start = src.indexOf('function ownerPushQuestion(');
-    expect(start).toBeGreaterThan(-1);
-    const body = src.slice(start, src.indexOf('\n}\n', start));
-    expect(body).toMatch(/chat\.said\(\s*word\.line\s*,\s*word\.commit\s*,\s*`\$\{question\} \(Your chat "push" did not count: its use could not be recorded\.\)`\s*,?\s*\)/);
-    // The fallback is the question ownerPushQuestion itself built, not a text of its own.
-    expect(body).toMatch(/const question\s*=\s*PB\.ownerQuestion\(/);
+  it('cicd-RV87: the real ownerPushQuestion hands chat.said its own question with the "could not be recorded" suffix', async () => {
+    // PUSHQ-SEAM-1 (cicd-RV90 / KS-S49 reviewer-gap L1): run the function itself with a fake git (its seam), no process.
+    const { ownerPushQuestion } = await import('../../../../plugin/scripts/orchestrator/hook-push-guard.mjs');
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'push-seam-'));
+    temporary.push(dir);
+    const folder = path.join(dir, 'data');
+    fs.mkdirSync(folder);
+    const transcript = path.join(dir, 'session.jsonl');
+    // chatWordCheck reads the clock itself here, so the owner's word is five minutes before now.
+    fs.writeFileSync(transcript, jsonl(owner('push', Date.now() - 5 * MIN)));
+    const k = { baseBranch: 'main', branchPrefix: 'queue/', remote: 'origin', root: dir, push: { mode: 'owner' } };
+    const gitCalls: string[][] = [];
+    const fakeGit = (_cwd: string, args: string[]) => (gitCalls.push(args), args[0] === 'rev-parse' ? TIP1 : null);
+    const handed: unknown[][] = [];
+    const out = ownerPushQuestion(dir, k, { transcript, folderOf: () => folder, said: (...a: unknown[]) => handed.push(a) }, fakeGit);
+    expect(out).toBeNull();
+    expect(gitCalls.map((a) => a[0])).toEqual(['log', 'rev-parse']);
+    expect(handed).toHaveLength(1);
+    const [line, commit, question] = handed[0] as [string, unknown, string];
+    expect(line).toContain('I pushed on your chat word "push"');
+    expect(typeof commit).toBe('function');
+    // The fallback is the question ownerPushQuestion itself built (PB.ownerQuestion on the fake tip) plus the suffix.
+    const own = PB.ownerQuestion({ cfg: k, batch: null, base: 'main', tip: TIP1 });
+    expect(own).toContain(TIP1.slice(0, 7));
+    expect(question).toBe(`${own} (Your chat "push" did not count: its use could not be recorded.)`);
+    // Without a said callback the same word asks the plain question (fail closed), and nothing is handed on.
+    expect(ownerPushQuestion(dir, k, { transcript, folderOf: () => folder }, fakeGit)).toBe(own);
   });
   it('acceptance 1 (P0-2): a push the owner-first check refuses does not spend the word', async () => {
     const deny = { decision: 'deny', reason: 'OWNER FIRST: answer the owner first', rule: 'owner-first', guard: 'owner-first' };

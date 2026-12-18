@@ -234,8 +234,8 @@ const OWNER_FIRST_LINE =
 
 /**
  * OWNER-ACK (owner 11.12): a message from the owner that has come in (not one still waiting in the input queue) gets
- * a visible receipt before any other tool call: one line of text that says it was received and what happens with it.
- * Owner: "Now I send in questions and there is no confirmation that you have seen them."
+ * a visible receipt before any other tool call. Since COMMS-FORMAT-1 (below) the receipt is the answer itself, or, when
+ * no answer can come yet, one short line of what happens and when; never a separate line saying it was received. Owner: "Now I send in questions and there is no confirmation that you have seen them."
  *
  * ACK-HOOK-3 (owner 12.12: every receipt seen twice): Claude Code writes the text of the current assistant message to
  * the transcript only after PreToolUse (FR-86; the 12.12 transcript had 30+ denies whose message held a receipt line

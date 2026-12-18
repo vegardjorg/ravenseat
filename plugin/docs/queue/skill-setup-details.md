@@ -156,6 +156,10 @@ and a quick gate takes minutes to an hour, so one slot keeps about 3 tracks movi
   apply and the user may skip this; the figure is measured as API-equivalent, so a number still works as a brake.
   On no answer, change nothing.
 
+### Solo, team or unattended (one question)
+
+ASK one question with three answers and run `ravenseat setup --preset <name> --dry` first to show key, old and new value: **solo** (recommended for one developer at the keyboard: the defaults, writes nothing), **team** (`push.ciWatch github`, `push.pr draft`; prints `setup --ci` and `share on` as next commands, never runs them) or **unattended** (`approvals.mode night`, `limits.dailyBudget 20`; prints the `settings advise` and `notify.command` hints). On a yes run it without `--dry`; it writes existing settings through `settings set` only, and a value that weakens a guard is skipped with one line unless the user adds `--i-understand --by owner`. No answer: no change.
+
 ### What the project has, and what to add (one question)
 
 Skip this if the user chose "my own setup" above. Run `ravenseat checks`. It reads the project's files and runs nothing. Tell the

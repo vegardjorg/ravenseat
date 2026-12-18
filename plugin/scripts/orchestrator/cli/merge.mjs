@@ -53,6 +53,7 @@ import { GE_MODE, stopOnDrift, trackGates } from './merge/evidence.mjs';
 import { containsCommit, gitPathOf, ML, takeMergeLock } from './merge/lock.mjs';
 import * as BLOCKS from './merge/blocks.mjs';
 import { parseMergeArgs, unknownFlagLine } from './merge/mergeFlags.mjs';
+import { triggerAutoPush } from './autoPush.mjs';
 
 const BM = require('./lib/batchMerge.js');
 const RH = require('./lib/logic/reviewHold.js');
@@ -347,7 +348,13 @@ function batchFacts(o, tasks, { register, shared = batchShared() }) {
   });
   if (nameStatus.code !== 0) f.guardStop = 'its diff could not be read';
   else if (shared.helperError) f.guardStop = shared.helperError;
-  else if (guard.stop) f.guardStop = guard.violations.slice(0, 3).map((v) => v.path).join(', ');
+  // BM-RV12-RED-1: a protected path SEC-EASE-2 eased to a warning also sends the task solo (BM.guardStopText).
+  else if (BM.guardStopText(guard)) {
+    // cicd-RV95 (security L2): an eased path is no stop in merge-track.mjs (it warns and merges), so the text says so and
+    // f.guardEased lets the batch reason tell the two apart.
+    f.guardEased = !guard.stop;
+    f.guardStop = guard.stop ? BM.guardStopText(guard) : `${BM.guardStopText(guard)} (a protected path eased to a warning; the solo merge warns and merges it)`;
+  }
   else {
     // AUD-B6-3 (audit bolk 6, 2.2): the solo merge's ratchet check (merge-track.mjs checkBaselinesAtMerge) in its
     // non-exiting form. A granted baseline is owned, so the guard above passes it; a raise sends the task solo, where the
@@ -1079,6 +1086,11 @@ function finishBatch(state, lockCtl) {
   }
   lockCtl.onSignal = null;
   ML.clearState(FOLDER, BATCH_KEY);
+  // PPM-2: the batch is recorded, so the merge lock goes back now and push mode per-merge pushes the base in the
+  // background (modes owner and threshold: nothing); a push failure never fails the batch.
+  lockCtl.release?.();
+  const push = triggerAutoPush({ cfg: CONFIG, folder: FOLDER, root: GIT_ROOT });
+  if (push.line) console.log(push.line);
   console.log(
     `BATCH DONE: ${ids.length} task(s) on ${BASE} at ${short(state.tip)} with ${state.gate_runs ?? '?'} ${state.gate_kind ?? 'full'} gate run(s). Next: ${CLI} fill.`,
   );

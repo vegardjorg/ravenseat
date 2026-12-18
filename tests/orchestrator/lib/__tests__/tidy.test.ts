@@ -1215,3 +1215,119 @@ describe('ravenseat tidy --idle-agents: clean agent worktrees idle for 48 h (TID
     expect(T.idleAgentWorktrees(p.opts({ tasks: active, transcriptsDir: null })).find((w: { path: string }) => w.path === live).reason).toMatch(/active task A-1/);
   });
 });
+
+/**
+ * CANCEL-BRANCH-1: a fake git for dropCancelledBranch. facts: the branch exists, is an ancestor of main, the cherry
+ * text, the worktree list. Every call is recorded; a command it does not know fails (null).
+ */
+function fakeGit(facts: { exists?: boolean; ancestor?: boolean; cherry?: string | null; worktrees?: string | null }) {
+  const calls: string[][] = [];
+  const run = (args: string[]): string | null => {
+    calls.push(args);
+    const cmd = args[0] === '-c' ? args[2] : args[0];
+    if (cmd === 'worktree') return facts.worktrees === undefined ? 'worktree /repo\nHEAD abc\nbranch refs/heads/main\n' : facts.worktrees;
+    if (cmd === 'rev-parse') return facts.exists === false ? null : 'abc\n';
+    if (cmd === 'merge-base') return facts.ancestor ? '' : null;
+    if (cmd === 'cherry') return facts.cherry === undefined ? null : facts.cherry;
+    if (cmd === 'branch') return '';
+    return null;
+  };
+  return { run, calls, deleted: () => calls.filter((c) => c[0] === 'branch') };
+}
+
+describe('set <id> cancelled: the task branch (CANCEL-BRANCH-1)', () => {
+  it('an empty branch (an ancestor of the base) with no worktree is deleted with git branch -d, in one line', () => {
+    const g = fakeGit({ ancestor: true });
+    const lines: string[] = [];
+    const r = T.dropCancelledBranch({ branch: 'queue/C-1', base: 'main', run: g.run, log: (l: string) => lines.push(l) });
+    expect(r.dropped).toBe(true);
+    expect(g.deleted()).toEqual([['branch', '-d', 'queue/C-1']]);
+    expect(lines).toEqual(['Deleted branch queue/C-1 (no commits ahead of main; git branch -d).']);
+  });
+
+  it('a branch whose every commit is on the base as a patch is deleted with git branch -D', () => {
+    const g = fakeGit({ ancestor: false, cherry: '- 1111\n- 2222\n' });
+    const r = T.dropCancelledBranch({ branch: 'queue/C-2', base: 'main', run: g.run });
+    expect(r.dropped).toBe(true);
+    expect(g.deleted()).toEqual([['branch', '-D', 'queue/C-2']]);
+    expect(r.line).toMatch(/every commit is already on main as a patch; git branch -D/);
+  });
+
+  it('a branch with a commit the base lacks is kept, with the count; nothing is deleted', () => {
+    const g = fakeGit({ ancestor: false, cherry: '- 1111\n+ 2222\n' });
+    const lines: string[] = [];
+    const r = T.dropCancelledBranch({ branch: 'queue/C-3', base: 'main', run: g.run, log: (l: string) => lines.push(l) });
+    expect(r.dropped).toBe(false);
+    expect(r.verdict).toMatchObject({ action: 'keep', unique: 1 });
+    expect(g.deleted()).toEqual([]);
+    expect(lines).toEqual([]);
+  });
+
+  it('a branch a worktree uses is kept even when empty; so is one whose worktrees cannot be read', () => {
+    const used = fakeGit({ ancestor: true, worktrees: 'worktree /repo\nbranch refs/heads/main\n\nworktree /wt\nHEAD abc\nbranch refs/heads/queue/C-4\n' });
+    const r = T.dropCancelledBranch({ branch: 'queue/C-4', base: 'main', run: used.run });
+    expect(r.dropped).toBe(false);
+    expect(r.verdict.why).toBe('a worktree uses it');
+    expect(used.deleted()).toEqual([]);
+    const unread = fakeGit({ ancestor: true, worktrees: null });
+    expect(T.dropCancelledBranch({ branch: 'queue/C-4', base: 'main', run: unread.run }).dropped).toBe(false);
+    expect(unread.deleted()).toEqual([]);
+  });
+
+  it('no branch, the base itself, or a failed git cherry: nothing is deleted', () => {
+    expect(T.dropCancelledBranch({ branch: 'queue/C-5', base: 'main', run: fakeGit({ exists: false }).run }).verdict.action).toBe('none');
+    const base = fakeGit({ ancestor: true });
+    expect(T.dropCancelledBranch({ branch: 'main', base: 'main', run: base.run }).dropped).toBe(false);
+    expect(base.deleted()).toEqual([]);
+    expect(T.dropCancelledBranch({ branch: 'queue/C-6', base: 'main', run: fakeGit({ cherry: null }).run }).verdict.why).toBe('git cherry failed');
+  });
+
+  it('cherryCounts, statusPath and isDataOrLogPath', () => {
+    expect(T.cherryCounts('- a\n+ b\n\n')).toEqual({ ahead: 2, unique: 1 });
+    expect(T.cherryCounts('')).toEqual({ ahead: 0, unique: 0 });
+    expect(T.statusPath('?? logs/run.txt')).toBe('logs/run.txt');
+    expect(T.statusPath('R  old.txt -> new.log')).toBe('new.log');
+    expect(T.isDataOrLogPath('logs/run.txt')).toBe(true);
+    expect(T.isDataOrLogPath('out/trace.jsonl')).toBe(true);
+    expect(T.isDataOrLogPath('scripts/.queue/times.json', 'scripts/.queue')).toBe(true);
+    expect(T.isDataOrLogPath('src/app.ts', 'scripts/.queue')).toBe(false);
+    expect(T.isDataOrLogPath('catalog.ts')).toBe(false);
+  });
+});
+
+describe('ravenseat tidy: branches of done and cancelled tasks (CANCEL-BRANCH-1)', () => {
+  it('a cherry-picked branch goes with -D, one with a unique commit stays and is listed; a data-only worktree is named', () => {
+    const p = project();
+    const onBranch = (name: string, file: string) => {
+      p.g('checkout', '-q', '-b', name, 'main');
+      fs.writeFileSync(path.join(p.root, file), `${file}\n`);
+      p.g('add', file);
+      p.g('commit', '-q', '-m', file);
+      p.g('checkout', '-q', 'main');
+    };
+    onBranch('queue/C-1', 'picked.txt');
+    // -x: a new message, so the copy never gets the same hash as the original (same second, same parent).
+    p.g('cherry-pick', '-x', 'queue/C-1');
+    onBranch('queue/C-2', 'unique.txt');
+    // A merged queue worktree whose only change is a log file.
+    const logOnly = p.worktree('queue-D-1');
+    fs.writeFileSync(path.join(logOnly, 'run.log'), 'x\n');
+    const stateTasks = [
+      { id: 'C-1', status: 'cancelled', branch: 'queue/C-1' },
+      { id: 'C-2', status: 'done', branch: 'queue/C-2' },
+    ];
+
+    const picture = T.scan(p.opts({ stateTasks, finished: true }));
+    expect(picture.branches.find((b: { name: string }) => b.name === 'queue/C-1')).toMatchObject({ force: true });
+    expect(picture.finishedKept).toEqual([{ name: 'queue/C-2', task: 'C-2', status: 'done', unique: 1 }]);
+    const wt = picture.worktrees.find((w: { path: string }) => w.path.toLowerCase() === logOnly.toLowerCase());
+    expect(wt.reason).toBe('uncommitted changes (1), only data or log files');
+    // Without finished, the cherry-picked branch is not touched (the merge sweep's scan).
+    expect(T.scan(p.opts({ stateTasks })).branches.map((b: { name: string }) => b.name)).not.toContain('queue/C-1');
+
+    const r = T.execute(p.opts({ stateTasks, finished: true }));
+    expect(r.removed).toContainEqual({ kind: 'branch', name: 'queue/C-1' });
+    expect(p.branches()).not.toContain('queue/C-1');
+    expect(p.branches()).toContain('queue/C-2');
+  });
+});

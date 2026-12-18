@@ -12,7 +12,9 @@
 // any folders, and a pattern without "/" matches the file name anywhere.
 // =============================================================
 import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
 import { createRequire } from 'node:module';
+import path from 'node:path';
 
 const require = createRequire(import.meta.url);
 const { globMatch } = require('../lib/mergeGuard.js');
@@ -171,6 +173,50 @@ export function takenIdHints(newOnes, queue) {
     lines.push(`${id}: the id is taken (also archived ids count); the next free id with the same prefix is ${next}`);
   }
   return lines;
+}
+
+/**
+ * TASKQ-ADD-1 (2): the caller-file hint lines for the tasks just added (lib/startChecks.js callerHintLine), reading the
+ * tree at root: a file's text with fs, the files that hold a word with `git grep -l -w -F`. A hint only: any failure
+ * costs the line, never the add. The tasks carry their mission as text (cli/tasks.mjs withMissionText).
+ * @param {object[]} tasks
+ * @param {{ root?: string, ravenseat?: string }} [o]
+ * @returns {string[]}
+ */
+export function callerHints(tasks, o = {}) {
+  try {
+    const root = o.root ?? defaultRoot();
+    const SC = require('../lib/startChecks.js');
+    const readText = (p) => {
+      try {
+        return fs.readFileSync(path.join(root, p), 'utf8');
+      } catch {
+        return null; // error-ignored: an unreadable file is no caller, the line is a hint
+      }
+    };
+    const cache = new Map();
+    const filesWith = (word) => {
+      if (cache.has(word)) return cache.get(word);
+      const r = spawnSync('git', ['grep', '-l', '-w', '-F', '-e', word, '--', '*.js', '*.mjs', '*.cjs', '*.ts', '*.tsx', '*.jsx', '*.mts', '*.cts'], {
+        cwd: root,
+        encoding: 'utf8',
+        maxBuffer: 64 * 1024 * 1024,
+        windowsHide: true,
+      });
+      const out = r.status === 0 && typeof r.stdout === 'string' ? r.stdout.split(/\r?\n/).filter(Boolean).map((p) => p.replace(/\\/g, '/')) : [];
+      cache.set(word, out);
+      return out;
+    };
+    const lines = [];
+    for (const t of tasks ?? []) {
+      if (!t || typeof t !== 'object') continue;
+      const line = SC.callerHintLine(t, { readText, filesWith, ravenseat: o.ravenseat ?? 'ravenseat' });
+      if (line) lines.push(line);
+    }
+    return lines;
+  } catch {
+    return []; // error-ignored: advice lines; the tasks are already added
+  }
 }
 
 export function expandOwnedGlobs(tasks, o = {}) {

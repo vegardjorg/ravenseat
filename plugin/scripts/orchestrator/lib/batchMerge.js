@@ -132,7 +132,13 @@ const mergeStrategyOf = (cfg) => (cfg?.merge?.strategy === 'squash' ? 'squash' :
 /** git.commitStyle: 'conventional' only when set so; anything else is the default 'plain'. Pure. */
 const commitStyleOf = (cfg) => (cfg?.git?.commitStyle === 'conventional' ? 'conventional' : 'plain');
 
-/** A documentation-only path: Markdown, reStructuredText or AsciiDoc, or anything under docs/. Pure. */
+/**
+ * A documentation-only path for the conventional type "chore": Markdown, reStructuredText or AsciiDoc anywhere, or
+ * anything under a top-level docs/. Pure. Not lib/reviewItems.js isDocPath on purpose (cicd-RV77): that one asks "did
+ * the task touch the docs the review asked for" (a README* or any docs/ folder, at any depth) and must not count a
+ * notes.md beside the code; this one asks "is every changed file documentation", where a notes.md is. The difference
+ * is pinned in mergeStrategy.test.ts.
+ */
 const isDocPath = (p) => {
   const n = norm(p);
   return /^docs\//i.test(n) || /\.(md|mdx|markdown|rst|adoc)$/i.test(n);
@@ -430,6 +436,20 @@ function awaitingReceiveReason(o) {
 }
 
 /**
+ * The batch plan's guard stop (f.guardStop) from lib/mergeGuard.js assessGuard's result, or null. SAFETY-ALWAYS-ON-1
+ * and BM-RV12-RED-1: the plan stops on the guard's violations AND on the protected paths SEC-EASE-2 eased to a warning
+ * (guard.eased), so a task that changes a protected path it does not own merges solo, where merge-track.mjs shows the
+ * warning (or the stop) for that task alone. Test-folder warnings (warnOnly) stay in the batch. At most three paths. Pure.
+ * @param {{ stop?: boolean, violations?: { path: string }[], eased?: string[] }|null|undefined} guard
+ * @returns {string|null}
+ */
+function guardStopText(guard) {
+  if (!guard) return null;
+  const paths = guard.stop ? (guard.violations ?? []).map((v) => v.path) : (guard.eased ?? []);
+  return paths.length ? paths.slice(0, 3).join(', ') : null;
+}
+
+/**
  * Whether a task may go in a batch, from the facts the CLI gathered. The first reason that holds wins; each one names
  * why the task merges solo instead. Pure.
  * @param {object} o the task
@@ -472,7 +492,7 @@ function eligibility(o, f = {}) {
   // does 'stale' (tipGate: green on exactly this tip under an older setup hash), capped per batch by staleCap.
   if (f.done === 'red') return no('the done command was red on its tip');
   if (f.done === 'missing') return no('the done command has not run green on its tip');
-  if (f.guardStop) return no(`the merge guard stops its own diff: ${f.guardStop}`);
+  if (f.guardStop) return no(f.guardEased ? `the merge guard warns on a protected path, so it merges solo: ${f.guardStop}` : `the merge guard stops its own diff: ${f.guardStop}`);
   if (f.foreign?.length) return no(`it changes file(s) another active task owns: ${f.foreign.slice(0, 3).join(', ')}`);
   if (f.hotspots?.length) return no(`it changes hotspot(s) not agreed in its hotspot_patch: ${f.hotspots.slice(0, 3).join(', ')}`);
   if (f.shareStop) return no(f.shareStop);
@@ -2120,6 +2140,7 @@ module.exports = {
   mergeStrategyOf,
   commitStyleOf,
   conventionalType,
+  isDocPath,
   conventionalArea,
   conventionalSubject,
   squashSubject,
@@ -2128,6 +2149,7 @@ module.exports = {
   squashedInto,
   squashCommitTip,
   eligibility,
+  guardStopText,
   parseMergeTree,
   isUnionFile,
   mergeTree,

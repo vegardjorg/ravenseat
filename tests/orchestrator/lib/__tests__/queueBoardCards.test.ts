@@ -294,6 +294,34 @@ describe('UXD-2 the side panel', () => {
     expect((panel.querySelector('#qa-text') as HTMLTextAreaElement).value).toBe('The badge overlaps the title');
   });
 
+  // cicd-RV76 (UXD-2 review design L3 and design#2 L1): closing the box keeps the text for that card, and focus goes
+  // back to the QA deviation button, not the page.
+  it('closing the QA deviation box refocuses its button and keeps the draft for a reopen', async () => {
+    (document.querySelector('.summary[data-id="EX-9"] .summary-button') as HTMLElement).click();
+    await flush();
+    const panel = document.getElementById('panel') as HTMLElement;
+    const toggle = () => panel.querySelector('#qa-deviation-button') as HTMLButtonElement;
+    // The test before leaves the box open on this card (the panel state is shared): start from a closed box.
+    if (panel.querySelector('#qa-text')) {
+      toggle().click();
+      await flush();
+    }
+    toggle().click();
+    await flush();
+    const box = panel.querySelector('#qa-text') as HTMLTextAreaElement;
+    expect(document.activeElement).toBe(box);
+    box.value = 'Wrong colour on the pill';
+    box.dispatchEvent(new Event('input'));
+    toggle().click();
+    await flush();
+    expect(panel.querySelector('#qa-text')).toBeNull();
+    expect(document.activeElement).toBe(toggle());
+    expect(toggle().getAttribute('aria-expanded')).toBe('false');
+    toggle().click();
+    await flush();
+    expect((panel.querySelector('#qa-text') as HTMLTextAreaElement).value).toBe('Wrong colour on the pill');
+  });
+
   it('the reviews signal reads "1/2 reviews · 1 critical" when merge stops on it', () => {
     // Without a conflict, the reviews are the card's one signal.
     const footer = card('EX-7', 'review').querySelector('.summary-footer') as HTMLElement;

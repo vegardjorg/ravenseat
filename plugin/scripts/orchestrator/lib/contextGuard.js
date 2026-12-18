@@ -808,7 +808,7 @@ function afterCompactText({
   core.push(resumeText(mode, { handover: Boolean(block), clear }));
   if (block) core.push(block);
   core.push(clip(CHAT_FORMAT_LINE, C.chat, '…'));
-  const cli =require('./projectRoot.js').cliCommand();
+  const cli = require('./projectRoot.js').cliCommand();
   core.push(
     `Full state: \`${cli} show\` (the queue), \`${cli} decide\` (every open decision with its choices), ` +
       `\`${cli} handover show\` (the rules and notes).`,

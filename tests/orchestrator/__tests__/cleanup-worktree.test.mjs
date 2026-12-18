@@ -17,7 +17,10 @@ import {
   worktreeList,
 } from '../../../plugin/scripts/orchestrator/cleanup-worktree.mjs';
 import { execFileSync } from 'node:child_process';
+import { createRequire } from 'node:module';
 import { cleanGitEnv, copyRepo } from './fixtures/gitTemplate';
+
+const requireCjs = createRequire(import.meta.url);
 
 const ok = {
   underWorktreesFolder: true,
@@ -364,5 +367,161 @@ test('a removal that fails after the unlock locks the worktree again with the or
     expect(r.g('worktree', 'list', '--porcelain')).toContain(`locked ${AGENT}`);
   } finally {
     fs.rmSync(r.top, { recursive: true, force: true });
+  }
+});
+
+// ---- GITFLOW-2B: cleanup after a squash merge (merge.strategy squash) -----------------------------------------------
+// A squash commit has one parent, so a merged task's tip is no ancestor of the base; tidy, cleanup-worktree and the
+// merge's own branch delete asked `git merge-base --is-ancestor` / `git branch -d` and kept every squash-merged worktree
+// and branch. These temp repos lock: (1) tidy removes a squash-merged worktree, its branch and a squash-merged branch
+// with no worktree (-D); (2) an unmerged branch and the same squash without merge.strategy squash stay; (3) a branch that
+// moved after its squash stays; (4) assess (the merge's cleanup) and deleteMergedBranch (the merge's branch delete).
+const TIDY = requireCjs('../../../plugin/scripts/orchestrator/lib/tidy.js');
+const BM = requireCjs('../../../plugin/scripts/orchestrator/lib/batchMerge.js');
+const SQUASH = { merge: { strategy: 'squash' } };
+const PLAIN = { merge: { strategy: 'merge' } };
+
+function squashRepo() {
+  const top = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'ravenseat-squash-')));
+  const root = path.join(top, 'repo');
+  fs.mkdirSync(root);
+  copyRepo(root, { branch: 'main', files: { 'README.md': 'x\n', '.gitignore': 'node_modules\n.claude/\n' }, message: 'start' });
+  const run = (cwd, ...args) =>
+    execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], { cwd, stdio: 'pipe', encoding: 'utf8', env: cleanGitEnv() }).trim();
+  const g = (...args) => run(root, ...args);
+  const wts = path.join(root, '.claude', 'worktrees');
+  fs.mkdirSync(wts, { recursive: true });
+  /** A worktree on branch `name` with `commits` commits of its own. */
+  const worktree = (name, commits = 1) => {
+    const wt = path.join(wts, name.replace('/', '-'));
+    g('worktree', 'add', '-q', wt, '-b', name, 'main');
+    for (let i = 0; i < commits; i++) {
+      fs.writeFileSync(path.join(wt, `${name.replace('/', '-')}-${i}.txt`), `${i}\n`);
+      run(wt, 'add', '.');
+      run(wt, 'commit', '-q', '-m', `${name} ${i}`);
+    }
+    return { wt, tip: run(wt, 'rev-parse', 'HEAD') };
+  };
+  /** The queue's squash merge: one commit with one parent on main, Queue-Task and Queue-Tip in its trailer. */
+  const squash = (branch, id) => {
+    const tip = g('rev-parse', `refs/heads/${branch}`);
+    g('merge', '-q', '--squash', branch);
+    g('commit', '-q', '-m', BM.withTipTrailer(`Squash ${id} (${id})\n\nQueue-Task: ${id}`, tip));
+    return tip;
+  };
+  const branches = () => g('branch', '--format=%(refname:short)').split('\n').map((s) => s.trim()).filter(Boolean);
+  const opts = (config) => ({ main: root, base: 'main', prefix: 'queue/', tasks: [], cwd: root, minAgeHours: 0, sharedLinks: ['node_modules'], config });
+  const read = (args) => {
+    try {
+      return run(root, ...args);
+    } catch {
+      return null;
+    }
+  };
+  const byPath = (list, p) => list.find((x) => path.resolve(x.path).toLowerCase() === path.resolve(p).toLowerCase());
+  return { top, root, g, run, worktree, squash, branches, opts, read, byPath };
+}
+
+test('GITFLOW-2B: tidy removes a squash-merged worktree, its branch and a squash-merged branch with no worktree; unmerged ones stay', () => {
+  const p = squashRepo();
+  try {
+    const done = p.worktree('queue/S-1', 2);
+    p.squash('queue/S-1', 'S-1');
+    const open = p.worktree('queue/U-1');
+    const gone = p.worktree('queue/S-2');
+    p.g('worktree', 'remove', gone.wt);
+    p.squash('queue/S-2', 'S-2');
+    p.g('branch', 'queue/U-2', open.tip); // unmerged, no worktree
+
+    const picture = TIDY.scan(p.opts(SQUASH));
+    expect(p.byPath(picture.worktrees, done.wt)).toMatchObject({ merged: true, squashTip: done.tip, removable: true });
+    expect(p.byPath(picture.worktrees, open.wt).reason).toBe('not merged');
+    expect(picture.branches.map((b) => b.name)).toEqual(['queue/S-2']);
+
+    const r = TIDY.execute(p.opts(SQUASH));
+    expect(r.stopped).toBeNull();
+    expect(fs.existsSync(done.wt)).toBe(false);
+    expect(fs.existsSync(open.wt)).toBe(true);
+    const left = p.branches();
+    expect(left).not.toContain('queue/S-1');
+    expect(left).not.toContain('queue/S-2');
+    expect(left).toEqual(expect.arrayContaining(['queue/U-1', 'queue/U-2']));
+  } finally {
+    fs.rmSync(p.top, { recursive: true, force: true });
+  }
+});
+
+test('GITFLOW-2B: without merge.strategy squash the same squash commit counts for nothing; a branch moved after its squash stays', () => {
+  const p = squashRepo();
+  try {
+    const done = p.worktree('queue/S-3');
+    p.squash('queue/S-3', 'S-3');
+    const w = p.byPath(TIDY.scan(p.opts(PLAIN)).worktrees, done.wt);
+    expect(w).toMatchObject({ merged: false, squashTip: null });
+    TIDY.execute(p.opts(PLAIN));
+    expect(fs.existsSync(done.wt)).toBe(true);
+    expect(p.branches()).toContain('queue/S-3');
+
+    // A commit on the branch after the squash: its new tip is in no squash commit, so it is not merged and -D refuses.
+    const tip = done.tip;
+    fs.writeFileSync(path.join(done.wt, 'late.txt'), 'late\n');
+    p.run(done.wt, 'add', 'late.txt');
+    p.run(done.wt, 'commit', '-q', '-m', 'late');
+    expect(p.byPath(TIDY.scan(p.opts(SQUASH)).worktrees, done.wt).reason).toBe('not merged');
+    const git = (args) => {
+      try {
+        return { ok: true, out: p.g(...args), error: '' };
+      } catch (e) {
+        return { ok: false, out: '', error: String(e?.message) };
+      }
+    };
+    const d = TIDY.deleteBranch(git, 'queue/S-3', tip);
+    expect(d.ok).toBe(false);
+    expect(d.error).toMatch(/moved after its squash merge/);
+    expect(p.branches()).toContain('queue/S-3');
+  } finally {
+    fs.rmSync(p.top, { recursive: true, force: true });
+  }
+});
+
+test('GITFLOW-2B: assess sees a squash-merged worktree as merged, also a detached one at an older commit (branchTip)', () => {
+  const p = squashRepo();
+  try {
+    const done = p.worktree('queue/S-5', 2);
+    const detached = path.join(p.root, '.claude', 'worktrees', 'detached-5');
+    p.g('worktree', 'add', '-q', '--detach', detached, p.run(done.wt, 'rev-parse', 'HEAD~1'));
+    p.squash('queue/S-5', 'S-5');
+    const list = worktreeList(p.root);
+    const w = list.find((x) => x.branch === 'queue/S-5');
+    const dw = p.byPath(list, detached);
+    expect(assess(w, { against: 'main', main: p.root, squashConfig: SQUASH }).cleanup).toBe(true);
+    expect(assess(w, { against: 'main', main: p.root, squashConfig: PLAIN }).reason).toBe('not merged');
+    expect(assess(dw, { against: 'main', main: p.root, squashConfig: SQUASH }).reason).toBe('not merged');
+    expect(assess(dw, { against: 'main', main: p.root, squashConfig: SQUASH, branchTip: done.tip }).cleanup).toBe(true);
+  } finally {
+    fs.rmSync(p.top, { recursive: true, force: true });
+  }
+});
+
+test('GITFLOW-2B: deleteMergedBranch (the merge): -d for a merged branch, -D for a squash-merged one, kept otherwise', () => {
+  const p = squashRepo();
+  try {
+    const s = p.worktree('queue/S-6');
+    p.g('worktree', 'remove', s.wt);
+    p.squash('queue/S-6', 'S-6');
+    const u = p.worktree('queue/U-6');
+    p.g('worktree', 'remove', u.wt);
+    const del = (b, cfg) => TIDY.deleteMergedBranch(p.read, b, { base: 'main', cfg });
+    expect(del('queue/U-6', SQUASH)).toEqual({ deleted: false, squash: false });
+    expect(del('queue/S-6', PLAIN)).toEqual({ deleted: false, squash: false });
+    expect(del('queue/S-6', SQUASH)).toEqual({ deleted: true, squash: true });
+    p.g('branch', 'queue/M-6', 'main');
+    expect(del('queue/M-6', SQUASH)).toEqual({ deleted: true, squash: false });
+    const left = p.branches();
+    expect(left).toContain('queue/U-6');
+    expect(left).not.toContain('queue/S-6');
+    expect(left).not.toContain('queue/M-6');
+  } finally {
+    fs.rmSync(p.top, { recursive: true, force: true });
   }
 });

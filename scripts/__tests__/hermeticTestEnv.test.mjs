@@ -106,6 +106,8 @@ describe('cleanEnv: a test child gets no detached gate worker unless the test as
   it('QUEUE_GATE_DETACH is off by default, carried from the run, and an explicit on in `set` wins', () => {
     expect(cleanEnv({}, {}).QUEUE_GATE_DETACH).toBe('off');
     expect(cleanEnv({}, { QUEUE_GATE_DETACH: 'off' }).QUEUE_GATE_DETACH).toBe('off');
+    // Carried through (TESTRAM-2 review tests#3 L1): a run that set it on hands it to its test children.
+    expect(cleanEnv({}, { QUEUE_GATE_DETACH: 'on' }).QUEUE_GATE_DETACH).toBe('on');
     expect(cleanEnv({}).QUEUE_GATE_DETACH).toBe('off');
     expect(cleanEnv({ QUEUE_GATE_DETACH: 'on' }).QUEUE_GATE_DETACH).toBe('on');
     expect(cleanEnv({ QUEUE_GATE_DETACH: undefined }).QUEUE_GATE_DETACH).toBeUndefined();

@@ -96,6 +96,8 @@ describe('UXD-2 statusSignal: one signal per card', () => {
     // Nothing to say: no delivered time and no client gives no signal at all.
     expect(S.statusSignal({ id: 'X-1', blockers: [], ...passing }, 'review')).toBeNull();
     expect(S.statusSignal({ id: 'X-1', blockers: [] }, 'review')).toBeNull();
+    // cicd-RV76 (UXD-2 review tests#4 L1): no delivered time but a client gives the client alone.
+    expect(signal('review', { ...passing, client: 'Codex' })).toBe('Codex');
   });
 
   it('built: Waiting for QA, QA deviation, not verified, else the done age', () => {

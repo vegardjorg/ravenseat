@@ -16,6 +16,8 @@
 //   3. If config().migrations.environmentFile is set and the file exists in mainTree but not in the worktree, it is copied
 //      (it is often gitignored, and the push guard needs it to see which environment is linked).
 //   4. Creates the scratchpad subfolder <scratchpad>/<TRACK>/.
+//   5b. (after the branch) Copies the gitignored files in worktree.copyFiles from mainTree (lib/worktreeSetup.js, ECO-3);
+//      then the worktree.created user hook runs (a setup step such as prisma generate).
 //   4b. Writes the agent push block marker into the worktree's own git dir (lib/agentPushBlock.js, owner decision B1):
 //      the pre-push block then stops any push from here. With a relative core.hooksPath (husky) it installs the block in
 //      the worktree's own hooks folder too, unless git tracks that folder.
@@ -255,6 +257,14 @@ const branchText = CONTINUE
       ? ` (existing branch taken over, ${measureCommits} commit(s) ahead of ${BASE} ${baseSha})`
       : ` (base ${BASE} ${baseSha})`;
 
+// ---------- 5b. worktree.copyFiles (ECO-3, lib/worktreeSetup.js) ----------
+// The gitignored local files the project lists (an .env.test) are copied from mainTree, after the branch is set and
+// before the worktree.created hook (a setup step such as prisma generate needs them). Names only, never contents; a
+// refused entry is a WARNING part and the track still starts.
+{
+  const WS = require('./lib/worktreeSetup.js');
+  status.push(...WS.copyLines(WS.copyFiles({ main: MAIN, worktree: WT, list: K.worktree?.copyFiles })));
+}
 { const UHL = require('./lib/lifecycle.js'); const uhw = UHL.worktreeCreated({ worktree: WT, gitDir: own, track: TRACK, branch: BRANCH }); for (const w of uhw.warnings) status.push(w); if (uhw.stop) deny([uhw.stop, ...UHL.worktreeStopToWaiting(uhw.waiting)].join('; ')); }
 // ---------- 6. context pack (CTX-PACK-1, lib/contextPack.js) ----------
 // A short map of the task's owned files in <scratchpad>/<TRACK>/context-pack.md: exports with lines, importers, tests

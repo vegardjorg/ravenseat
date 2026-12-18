@@ -306,7 +306,7 @@ function trustProblems(list: Fam[], guards: Guard[], seen: Seen[], classify: (n:
 
 // ---- owner-record: closed by a real guard call, never by a text mention (r1, security M1) ------------------------------
 const AW = require('../../../../plugin/scripts/orchestrator/lib/awayMode.js');
-const AA = require('../../../../plugin/scripts/orchestrator/lib/approvalAsk.js');
+const AA = require('../../../../plugin/scripts/orchestrator/lib/approval/spend.js');
 /** A data folder for the guard calls (no file is written). */
 const DG_FOLDER = path.resolve(path.sep, 'tmp', 'ravenseat-dg', 'q');
 
@@ -314,12 +314,12 @@ type OwnerCheck = (name: string, isDir: boolean) => boolean;
 /**
  * The only modules that close an owner record, each with the call that proves it for one name. Any other owner fails.
  *   lib/awayMode.js     guardsFile(<data folder>/<name>) names the file (hook-write-guard.mjs denies it: rule away-file)
- *   lib/approvalAsk.js  the folder is its SPENT_DIR and ownerRecordWriteFinding asks for a file in it (rule
- *                       owner-record-write; the hook denies it to every agent)
+ *   lib/approval/spend.js  the folder is its SPENT_DIR and ownerRecordWriteFinding asks for a file in it (rule
+ *                          owner-record-write; the hook denies it to every agent)
  */
 const OWNER_CHECKS: Record<string, OwnerCheck> = {
   'lib/awayMode.js': (n, isDir) => !isDir && Boolean(AW.guardsFile(path.join(DG_FOLDER, n), DG_FOLDER)),
-  'lib/approvalAsk.js': (n, isDir) =>
+  'lib/approval/spend.js': (n, isDir) =>
     isDir && n === AA.SPENT_DIR && AA.ownerRecordWriteFinding({ filePath: path.join(DG_FOLDER, n, 'k'), folderOf: () => DG_FOLDER })?.rule === 'owner-record-write',
 };
 /** Owner-record names the owner module does not close yet, each with its finding. A closed one must leave this list. */
@@ -499,13 +499,15 @@ describe('the trust check fails closed (fixtures, red first)', () => {
     expect(ownerProblems([own({ name: 'none', file: 'none.json', owner: null })], OWNER_CHECKS).join('\n')).toMatch(/none: owner null closes no owner record/);
     // A real owner module, but a file its guard does not close (lib/awayMode.js names away-loop.json nowhere in GUARDED_NAME).
     expect(ownerProblems([own({ name: 'loop', file: 'away-loop.json', owner: 'lib/awayMode.js' })], OWNER_CHECKS).join('\n')).toMatch(/away-loop\.json \(loop\): lib\/awayMode\.js does not close it/);
-    expect(ownerProblems([own({ name: 'mem', dir: 'memory', owner: 'lib/approvalAsk.js' })], OWNER_CHECKS).join('\n')).toMatch(/memory\/ \(mem\): lib\/approvalAsk\.js does not close it/);
-    expect(ownerProblems([own({ name: 'spent', file: 'owner-said-spent', owner: 'lib/approvalAsk.js' })], OWNER_CHECKS).join('\n')).toMatch(/owner-said-spent \(spent\)/);
+    expect(ownerProblems([own({ name: 'mem', dir: 'memory', owner: 'lib/approval/spend.js' })], OWNER_CHECKS).join('\n')).toMatch(/memory\/ \(mem\): lib\/approval\/spend\.js does not close it/);
+    expect(ownerProblems([own({ name: 'spent', file: 'owner-said-spent', owner: 'lib/approval/spend.js' })], OWNER_CHECKS).join('\n')).toMatch(/owner-said-spent \(spent\)/);
+    // The old facade is no owner any more (SPLIT-APPROVAL-1 moved the guard to lib/approval/spend.js).
+    expect(ownerProblems([own({ name: 'spent', dir: AA.SPENT_DIR, owner: 'lib/approvalAsk.js' })], OWNER_CHECKS).join('\n')).toMatch(/spent: owner lib\/approvalAsk\.js closes no owner record/);
     expect(ownerProblems([own({ name: 'away', file: 'away.json', owner: 'lib/awayMode.js', share: 'optIn' })], OWNER_CHECKS).join('\n')).toMatch(/away: an owner record is never shared/);
     // A gap is excused only by name: another .prev copy is not.
     expect(ownerProblems([own({ name: 'a', file: 'away.json', backup: 'prev', owner: 'lib/awayMode.js' })], OWNER_CHECKS).join('\n')).toMatch(/away\.json\.prev \(a\)/);
     // The real owners pass.
-    expect(ownerProblems([own({ name: 'away', file: 'away.json', owner: 'lib/awayMode.js' }), own({ name: 'spent', dir: AA.SPENT_DIR, owner: 'lib/approvalAsk.js' })], OWNER_CHECKS)).toEqual([]);
+    expect(ownerProblems([own({ name: 'away', file: 'away.json', owner: 'lib/awayMode.js' }), own({ name: 'spent', dir: AA.SPENT_DIR, owner: 'lib/approval/spend.js' })], OWNER_CHECKS)).toEqual([]);
   });
 
   it('a generic ELSEWHERE name is excused only in its own scripts, so a root data folder write elsewhere still fails', () => {

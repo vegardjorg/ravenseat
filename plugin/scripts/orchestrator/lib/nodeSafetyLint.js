@@ -1,0 +1,448 @@
+// =============================================================
+// nodeSafetyLint.js: four unsafe Node patterns, flagged on the lines a branch ADDS (LINT-NODE-1).
+//
+// WHY: fix rounds kept finding the same Node mistakes by hand. A repo-wide ESLint rule is not possible now (hundreds
+// of old sites), so `gates --precheck` checks only the lines the branch adds against the base branch
+// (cli/gates/precheck.mjs nodeSafetyCheck). The rules:
+//   spawn-windows-hide  spawn, spawnSync, execFile, execFileSync, execSync without windowsHide in an options object
+//                       (or with no options at all). A call through hiddenStart(...) or a spread options object is
+//                       skipped: the helper may set it.
+//   spawn-unchecked     the .stdout of a spawnSync/execFileSync result read on the same or the next statement, with no
+//                       other use of the result (a .status/.error test, a helper call) in the block and no try around it.
+//   json-bom            JSON.parse straight over a readFileSync: a UTF-8 BOM breaks the parse.
+//   date-parse-nan      Date.parse without Number.isFinite/isNaN in the same expression or the next statement.
+// A deliberate case ends the line with `// node-safety-ok: <reason>`. False positives are worse than misses: a shape
+// the rules cannot read for sure is skipped. Comments, strings and regex literals are blanked before matching.
+//
+// Pure: text in, findings out (the caller reads the files and the diff). Tests: nodeSafetyLint.test.ts.
+// =============================================================
+'use strict';
+
+/** The files the check reads: Ravenseat's own scripts. */
+const FILES = ['plugin/scripts/**/*.js', 'plugin/scripts/**/*.mjs', 'plugin/scripts/**/*.cjs'];
+
+/** The escape hatch on a line. */
+const OK_MARK = /\/\/\s*node-safety-ok:/;
+
+const HINTS = {
+  'spawn-windows-hide': 'add windowsHide: true to the options (a console window opens on Windows without it)',
+  'spawn-unchecked': 'check the result first: if (r.error || r.status !== 0) ... before reading r.stdout',
+  'json-bom':
+    'a UTF-8 BOM breaks this parse: use parseJson from lib/stateFile.js on the text, or readJson from lib/store/fileBackend.js',
+  'date-parse-nan': 'Date.parse gives NaN on a bad date: check it with Number.isFinite (or isNaN) before use',
+};
+
+const KEYWORDS = new Set(['return', 'typeof', 'case', 'do', 'else', 'in', 'of', 'void', 'delete', 'throw', 'new', 'yield', 'await']);
+const WORD = /[A-Za-z0-9_$]/;
+
+/** May a `/` here start a regex literal (not a division)? */
+function regexAllowed(prev, word) {
+  if (word) return KEYWORDS.has(word);
+  return !prev || !/[)\]}a-zA-Z0-9_$'"`]/.test(prev);
+}
+
+/**
+ * The text with comments, string contents, template text and regex bodies blanked to spaces. Same length, same line
+ * breaks, so a position maps to the same line. Code inside `${...}` stays.
+ */
+function blankCode(text) {
+  const s = String(text);
+  const n = s.length;
+  const out = s.split('');
+  const wipe = (a, b) => {
+    for (let k = a; k < Math.min(b, n); k++) if (out[k] !== '\n' && out[k] !== '\r') out[k] = ' ';
+  };
+  const stack = [];
+  let tpl = false;
+  let prev = '';
+  let word = '';
+  let i = 0;
+  while (i < n) {
+    const c = s[i];
+    if (tpl) {
+      if (c === '\\') {
+        wipe(i, i + 2);
+        i += 2;
+      } else if (c === '`') {
+        tpl = false;
+        prev = '`';
+        word = '';
+        i++;
+      } else if (c === '$' && s[i + 1] === '{') {
+        stack.push(0);
+        tpl = false;
+        prev = '{';
+        word = '';
+        i += 2;
+      } else {
+        wipe(i, i + 1);
+        i++;
+      }
+      continue;
+    }
+    if (c === '/' && s[i + 1] === '/') {
+      let e = s.indexOf('\n', i);
+      if (e < 0) e = n;
+      wipe(i, e);
+      i = e;
+      continue;
+    }
+    if (c === '/' && s[i + 1] === '*') {
+      const e = s.indexOf('*/', i + 2);
+      const end = e < 0 ? n : e + 2;
+      wipe(i, end);
+      i = end;
+      continue;
+    }
+    if (c === '"' || c === "'") {
+      let j = i + 1;
+      while (j < n && s[j] !== c && s[j] !== '\n') j += s[j] === '\\' ? 2 : 1;
+      wipe(i + 1, j);
+      i = j + 1;
+      prev = c;
+      word = '';
+      continue;
+    }
+    if (c === '`') {
+      tpl = true;
+      i++;
+      continue;
+    }
+    if (c === '/' && regexAllowed(prev, word)) {
+      let j = i + 1;
+      let cls = false;
+      while (j < n && s[j] !== '\n') {
+        if (s[j] === '\\') {
+          j += 2;
+          continue;
+        }
+        if (s[j] === '[') cls = true;
+        else if (s[j] === ']') cls = false;
+        else if (s[j] === '/' && !cls) break;
+        j++;
+      }
+      wipe(i + 1, j);
+      i = j + 1;
+      prev = 'a';
+      word = '';
+      continue;
+    }
+    if (stack.length && c === '{') stack[stack.length - 1]++;
+    else if (stack.length && c === '}') {
+      if (stack[stack.length - 1] === 0) {
+        stack.pop();
+        tpl = true;
+        i++;
+        continue;
+      }
+      stack[stack.length - 1]--;
+    }
+    if (WORD.test(c)) {
+      let j = i;
+      while (j < n && WORD.test(s[j])) j++;
+      word = s.slice(i, j);
+      prev = 'a';
+      i = j;
+      continue;
+    }
+    if (!/\s/.test(c)) {
+      prev = c;
+      word = '';
+    }
+    i++;
+  }
+  return out.join('');
+}
+
+/** The index of the `)` that closes the `(` at `open` in blanked text b, or -1. */
+function closeParen(b, open) {
+  let depth = 0;
+  for (let i = open; i < b.length; i++) {
+    const c = b[i];
+    if (c === '(' || c === '[' || c === '{') depth++;
+    else if (c === ')' || c === ']' || c === '}') {
+      depth--;
+      if (depth === 0) return c === ')' ? i : -1;
+      if (depth < 0) return -1;
+    }
+  }
+  return -1;
+}
+
+/** The top-level arguments between `(` at open and `)` at close: [{ text }] (blanked text). */
+function splitArgs(b, open, close) {
+  const out = [];
+  let depth = 0;
+  let start = open + 1;
+  for (let i = open + 1; i <= close; i++) {
+    const c = b[i];
+    if (i === close || (c === ',' && depth === 0)) {
+      const text = b.slice(start, i).trim();
+      if (text) out.push({ text });
+      start = i + 1;
+    } else if (c === '(' || c === '[' || c === '{') depth++;
+    else if (c === ')' || c === ']' || c === '}') depth--;
+  }
+  return out;
+}
+
+/** The end of the block that holds pos (the index of its unmatched `}`), or the text's end. */
+function blockEnd(b, pos) {
+  let depth = 0;
+  for (let i = pos; i < b.length; i++) {
+    if (b[i] === '{') depth++;
+    else if (b[i] === '}') {
+      if (depth === 0) return i;
+      depth--;
+    }
+  }
+  return b.length;
+}
+
+/** Is pos inside a `try { ... }` block (any level up)? */
+function insideTry(b, pos) {
+  let depth = 0;
+  for (let i = pos - 1; i >= 0; i--) {
+    if (b[i] === '}') depth++;
+    else if (b[i] === '{') {
+      if (depth > 0) depth--;
+      else if (/\btry\s*$/.test(b.slice(Math.max(0, i - 20), i))) return true;
+    }
+  }
+  return false;
+}
+
+/** The end of the n-th statement after pos: after n top-level `;` or at the end of the block. */
+function statementsEnd(b, pos, n) {
+  let depth = 0;
+  let seen = 0;
+  for (let i = pos; i < b.length; i++) {
+    const c = b[i];
+    if (c === '(' || c === '[' || c === '{') depth++;
+    else if (c === ')' || c === ']' || c === '}') {
+      if (depth === 0) return i;
+      depth--;
+    } else if (c === ';' && depth === 0 && ++seen >= n) return i + 1;
+  }
+  return b.length;
+}
+
+const isObject = (t) => t.startsWith('{');
+const isArray = (t) => t.startsWith('[');
+const isCallback = (t) => /^(async\s+)?(function\b|[\w$]+\s*=>|\([^()]*\)\s*=>)/.test(t);
+
+/**
+ * Does the call miss windowsHide? true = flag, false = fine or unknown.
+ * `form`: 'file' (file, args?, options?, callback?) or 'command' (command, options?).
+ */
+function missesWindowsHide(args, form) {
+  const list = args.map((a) => a.text);
+  if (list.some((t) => /\bhiddenStart\s*\(/.test(t) || /\bwindowsHide\b/.test(t))) return false;
+  if (list.length && isCallback(list[list.length - 1])) list.pop();
+  let opt;
+  if (form === 'command') opt = list[1];
+  else if (list[1] !== undefined && isObject(list[1])) opt = list[1];
+  else if (list.length >= 3) opt = list[2];
+  else if (list[1] !== undefined && !isArray(list[1]) && /opt|^o$/i.test(list[1])) return false;
+  if (opt === undefined) return true;
+  if (!isObject(opt)) return false; // a variable or a helper call: unknown, skipped
+  return !/\.\.\./.test(opt);
+}
+
+const CALL = /(^|[^\w$.])((?:cp|CP|childProcess|child_process|ChildProcess)\.)?(spawnSync|spawn|execFileSync|execFile|execSync)\s*\(/g;
+
+/** The line number (1-based) of each position: a function over the line starts. */
+function lineIndex(text) {
+  const starts = [0];
+  for (let i = 0; i < text.length; i++) if (text[i] === '\n') starts.push(i + 1);
+  return (pos) => {
+    let lo = 0;
+    let hi = starts.length - 1;
+    while (lo < hi) {
+      const mid = (lo + hi + 1) >> 1;
+      if (starts[mid] <= pos) lo = mid;
+      else hi = mid - 1;
+    }
+    return lo + 1;
+  };
+}
+
+/** The spawn rules (windowsHide, unchecked result) for one file's blanked text. */
+function spawnFindings(b, push) {
+  for (const m of b.matchAll(CALL)) {
+    const name = m[3];
+    const start = m.index + m[1].length;
+    const open = m.index + m[0].length - 1;
+    if (/\bfunction\s*\*?\s*$/.test(b.slice(Math.max(0, start - 30), start))) continue;
+    const close = closeParen(b, open);
+    if (close < 0) continue;
+    if (/^\s*\{/.test(b.slice(close + 1, close + 40))) continue; // a method definition, not a call
+    const form = name === 'execSync' ? 'command' : 'file';
+    if (missesWindowsHide(splitArgs(b, open, close), form)) push(start, 'spawn-windows-hide');
+    if ((name === 'spawnSync' || name === 'execFileSync') && readsStdoutUnchecked(b, start, close)) push(start, 'spawn-unchecked');
+  }
+}
+
+/** Is the result of the sync call (start..close) read for .stdout with no check? */
+function readsStdoutUnchecked(b, start, close) {
+  const before = b.slice(Math.max(0, start - 200), start);
+  const after = b.slice(close + 1, close + 40);
+  if (insideTry(b, start)) return false;
+  if (/^\s*(\?\.|\.)\s*stdout\b/.test(after)) return true;
+  const destructure = /\b(?:const|let|var)\s*\{([^{}]*)\}\s*=\s*$/.exec(before);
+  if (destructure) return /\bstdout\b/.test(destructure[1]) && !/\b(status|error)\b/.test(destructure[1]);
+  const named = /(?:\b(?:const|let|var)\s+|[;{}\n]\s*)([A-Za-z_$][\w$]*)\s*=\s*$/.exec(before);
+  if (!named) return false;
+  const x = named[1].replace(/\$/g, '\\$');
+  const near = b.slice(close + 1, statementsEnd(b, close + 1, 2));
+  if (!new RegExp(`\\b${x}\\s*(\\?\\.|\\.)\\s*stdout\\b`).test(near)) return false;
+  const block = b.slice(close + 1, blockEnd(b, close + 1));
+  for (const u of block.matchAll(new RegExp(`(?<![\\w$.])${x}(?![\\w$])`, 'g'))) {
+    const rest = block.slice(u.index + u[0].length, u.index + u[0].length + 30);
+    if (!/^\s*(\?\.|\.)\s*(stdout|stderr|output|pid|signal)\b/.test(rest)) return false; // checked, or handed on
+  }
+  return true;
+}
+
+/** The JSON.parse-over-readFileSync rule. */
+function bomFindings(b, text, push) {
+  for (const m of b.matchAll(/\bJSON\s*\.\s*parse\s*\(\s*(?:[A-Za-z_$][\w$]*\s*\.\s*)?readFileSync\s*\(/g)) {
+    const open = b.indexOf('(', m.index);
+    const close = closeParen(b, open);
+    const inner = text.slice(open, close < 0 ? m.index + 400 : close);
+    if (/uFEFF|\\ufeff|stripBom|BOM/i.test(inner)) continue;
+    push(m.index, 'json-bom');
+  }
+}
+
+/** The Date.parse rule. */
+function dateFindings(b, push) {
+  const checked = /\b(isFinite|isNaN)\s*\(/;
+  for (const m of b.matchAll(/\bDate\s*\.\s*parse\s*\(/g)) {
+    const open = m.index + m[0].length - 1;
+    const close = closeParen(b, open);
+    if (close < 0) continue;
+    if (/^\s*\|\|/.test(b.slice(close + 1, close + 20))) continue; // NaN || fallback
+    const lineStart = b.lastIndexOf('\n', m.index) + 1;
+    let end = b.indexOf('\n', close);
+    if (end < 0) end = b.length;
+    if (checked.test(b.slice(lineStart, end))) continue;
+    const before = b.slice(lineStart, m.index);
+    const named = /\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*$/.exec(before);
+    if (named) {
+      const x = named[1].replace(/\$/g, '\\$');
+      const near = b.slice(close + 1, statementsEnd(b, close + 1, 2));
+      if (new RegExp(`\\b(isFinite|isNaN)\\s*\\(\\s*${x}\\b`).test(near)) continue;
+    }
+    push(m.index, 'date-parse-nan');
+  }
+}
+
+/**
+ * The findings in one file's text on the added lines.
+ * @param {string} text the file's content
+ * @param {Set<number>|'all'|null|undefined} added the added line numbers (1-based); 'all' for a new file; none: no lines
+ * @param {{ file?: string }} [o]
+ * @returns {{ file: string, line: number, rule: string, hint: string }[]}
+ */
+function lintText(text, added, { file = '' } = {}) {
+  if (!added || (added !== 'all' && added.size === 0)) return [];
+  const src = String(text ?? '');
+  const b = blankCode(src);
+  const lineOf = lineIndex(src);
+  const lines = src.split('\n');
+  const out = [];
+  const seen = new Set();
+  const push = (pos, rule) => {
+    const line = lineOf(pos);
+    if (added !== 'all' && !added.has(line)) return;
+    if (OK_MARK.test(lines[line - 1] ?? '')) return;
+    const key = `${line}:${rule}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    out.push({ file, line, rule, hint: HINTS[rule] });
+  };
+  if (/child_process/.test(src)) spawnFindings(b, push);
+  bomFindings(b, src, push);
+  dateFindings(b, push);
+  return out.sort((x, y) => x.line - y.line || x.rule.localeCompare(y.rule));
+}
+
+/** A path from a diff header (`+++ b/x`, possibly quoted), without the b/ prefix; null for /dev/null. */
+function headerPath(raw) {
+  let p = raw.trim();
+  if (p.startsWith('"') && p.endsWith('"')) p = p.slice(1, -1).replace(/\\(["\\])/g, '$1');
+  if (p === '/dev/null') return null;
+  return p.replace(/^b\//, '');
+}
+
+/**
+ * The added line numbers per file from `git diff -U0` output.
+ * cicd-RV98: a hunk's body is counted from its @@ header (old and new line counts), so an added source line that
+ * starts with "++ " (in the diff "+++ ...") or a removed one that starts with "-- " is read as content, never as a
+ * file header. A header is only read between hunks.
+ * @param {string} diff
+ * @returns {Map<string, Set<number>>}
+ */
+function parseAddedLines(diff) {
+  const out = new Map();
+  let cur = null;
+  let oldLeft = 0;
+  let newLeft = 0;
+  for (const line of String(diff ?? '').split(/\r?\n/)) {
+    if (oldLeft > 0 || newLeft > 0) {
+      if (line.startsWith('\\')) continue; // "\ No newline at end of file"
+      if (line.startsWith('-') && oldLeft > 0) {
+        oldLeft--;
+        continue;
+      }
+      if (line.startsWith('+') && newLeft > 0) {
+        newLeft--;
+        continue;
+      }
+      oldLeft = newLeft = 0; // a body shorter than its header said: read this line as a header or hunk
+    }
+    if (line.startsWith('+++ ')) {
+      const p = headerPath(line.slice(4));
+      cur = p ? out.get(p) ?? new Set() : null;
+      if (p) out.set(p, cur);
+      continue;
+    }
+    const h = /^@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/.exec(line);
+    if (h) {
+      oldLeft = h[1] === undefined ? 1 : Number(h[1]);
+      const from = Number(h[2]);
+      const count = h[3] === undefined ? 1 : Number(h[3]);
+      newLeft = count;
+      if (cur) for (let k = 0; k < count; k++) cur.add(from + k);
+    }
+  }
+  return out;
+}
+
+/**
+ * The findings over several files. `added`: parseAddedLines' map (a file's value may be 'all' for a new file);
+ * `readText(file)`: the content or null.
+ */
+function lintFiles({ files, added, readText }) {
+  const out = [];
+  for (const f of files ?? []) {
+    const lines = added?.get(f);
+    if (!lines) continue;
+    const text = readText(f);
+    if (typeof text !== 'string') continue;
+    out.push(...lintText(text, lines, { file: f }));
+  }
+  return out;
+}
+
+/** The output lines for findings (the precheck prints them under the red check). */
+function formatFindings(findings) {
+  if (!findings.length) return [];
+  return [
+    `node safety failed: ${findings.length} finding(s) on added lines (a deliberate case: end the line with // node-safety-ok: <reason>)`,
+    ...findings.map((x) => `${x.file}:${x.line} ${x.rule}: ${x.hint}`),
+  ];
+}
+
+module.exports = { FILES, HINTS, blankCode, lintText, lintFiles, parseAddedLines, formatFindings };

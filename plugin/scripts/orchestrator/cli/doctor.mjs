@@ -1475,6 +1475,7 @@ export async function cmdDoctor() {
   const { rows: checks, hidden } = require('./lib/guidance.js').filterDoctor(every, require('./lib/guidance.js').readQuiet(FOLDER), {
     all: a.includes('--all'),
   });
+  if (a.includes('--bundle')) return (await import('./doctorBundle.mjs')).cmdDoctorBundle(checks);
   const failed = checks.some((c) => c.status === 'FAIL');
   if (a.includes('--json')) console.log(JSON.stringify({ ok: !failed, checks, advice_hidden: hidden, ...(fixed ? { fixed } : {}), ...(journalFixed.length ? { journal: journalFixed } : {}) }, null, 2));
   else {

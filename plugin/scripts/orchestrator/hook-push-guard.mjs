@@ -433,13 +433,15 @@ function batchQuestion(cwd, k, { chatWord = false } = {}) {
  * (`chat.transcript`) still counts (lib/pushBatch.js chatWordCheck: the owner's newest line holds "push", under 24 h, not
  * spent by a green CI; intent is the model's call); `chat.said` then gets the one line to show and the `commit` that records the use, which the caller runs only
  * when the push goes on (no other question or deny). Anything it cannot read asks as before, with the reason appended.
+ * PUSHQ-SEAM-1: `readGit(cwd, args)` is the git seam (default: this hook's memoized git), so a test runs the function
+ * with a fake git instead of pinning its source text.
  */
-function ownerPushQuestion(cwd, k, chat = {}) {
+export function ownerPushQuestion(cwd, k, chat = {}, readGit = git) {
   const PB = require('./lib/pushBatch.js');
   if (!PB.ownerAskOn(k)) return null;
   let batch = null;
   try {
-    batch = PB.readBatch((args) => git(cwd, args), {
+    batch = PB.readBatch((args) => readGit(cwd, args), {
       from: `refs/remotes/${k.remote}/${k.baseBranch}`,
       to: `refs/heads/${k.baseBranch}`,
       prefix: k.branchPrefix,
@@ -448,7 +450,7 @@ function ownerPushQuestion(cwd, k, chat = {}) {
   } catch {
     batch = null; // asked without the count
   }
-  const tip = git(cwd, ['rev-parse', '-q', '--verify', `refs/heads/${k.baseBranch}`]);
+  const tip = readGit(cwd, ['rev-parse', '-q', '--verify', `refs/heads/${k.baseBranch}`]);
   const question = PB.ownerQuestion({ cfg: k, batch, base: k.baseBranch, tip });
   if (!question || !PB.chatWordOn(k)) return question;
   let folder = null;
@@ -461,6 +463,8 @@ function ownerPushQuestion(cwd, k, chat = {}) {
   }
   const cli = require('./lib/projectRoot.js').cliCommand();
   const word = PB.chatWordCheck({ cfg: k, transcript: chat.transcript ?? null, folder, tip, timeLog, cli });
+  // PUSH-CHAT-2 (cicd-RV89): no intent sentence here, on purpose: the word did not count, so this push is asked as
+  // before and nothing is recorded; only a counted word's line (pushBatch.js chatWordLine) carries the intent sentence.
   if (!word.skip) return `${question} (Your chat "push" did not count: ${word.why}.)`;
   // Fix round 3: with no way to record the use, the question stays (fail closed).
   if (typeof chat.said !== 'function') return question;

@@ -40,6 +40,17 @@ export function changedFiles({ git, cwd, K, option }) {
   if (tracked == null || untracked == null || deleted == null) return { error: 'git diff failed in the gate folder' };
   let files = [...new Set([...lines(tracked), ...lines(untracked), ...lines(deleted)])];
   const trackBase = option('--track-base');
+  // LINT-NODE-1: the lines the branch added, per file (a new, untracked file: 'all'); null when git diff fails.
+  const range = trackBase ? `${trackBase}...${option('--track-tip') || 'HEAD'}` : fork;
+  const fresh = new Set(trackBase ? [] : lines(untracked));
+  const addedLines = (want) => {
+    // cicd-RV98: pinned prefixes, so a user's diff.mnemonicPrefix or diff.noprefix cannot change the "+++ b/" header.
+    const diff = git('diff', '-U0', '--no-color', '--no-ext-diff', '--src-prefix=a/', '--dst-prefix=b/', '--relative', range, '--', ...want);
+    if (diff == null) return null;
+    const map = require('../../lib/nodeSafetyLint.js').parseAddedLines(diff);
+    for (const f of want) if (fresh.has(f)) map.set(f, 'all');
+    return map;
+  };
   if (trackBase) {
     const own = require('../../lib/trackDiff.js').trackChangedFiles({
       git: (...a) => git(...a),
@@ -50,7 +61,51 @@ export function changedFiles({ git, cwd, K, option }) {
     if (own == null) return { error: `git diff ${trackBase}... failed` };
     files = lines(own.join('\n'));
   }
-  return { base: ref, files: files.filter((f) => fs.existsSync(path.join(cwd, f))).sort(), touched: files.slice().sort() };
+  return {
+    base: ref,
+    files: files.filter((f) => fs.existsSync(path.join(cwd, f))).sort(),
+    touched: files.slice().sort(),
+    addedLines,
+  };
+}
+
+/** LINT-NODE-1: the name (and the command line shown) of the built-in node safety check; it runs in-process. */
+export const NODE_SAFETY_CHECK = 'node safety (added lines, built in)';
+
+/**
+ * LINT-NODE-1: the built-in check of the unsafe Node patterns (lib/nodeSafetyLint.js) on the lines the branch added to
+ * the changed .js/.mjs/.cjs files under plugin/scripts, or null (no such file, or `changed` has no addedLines).
+ * `run()` gives { status, out } as a shell run does: 1 with the findings, 0 without (also when git diff fails: a check
+ * that cannot read the diff stays out of the way, a miss is better than a false red).
+ * @param {{ files: string[], addedLines?: (files: string[]) => Map<string, Set<number>|'all'>|null }} ch
+ * @param {{ cwd: string }} o
+ */
+export function nodeSafetyCheck(ch, { cwd }) {
+  if (typeof ch?.addedLines !== 'function') return null;
+  const NS = require('../../lib/nodeSafetyLint.js');
+  const { matchesAny } = require('../../lib/queueHelpers.js');
+  const relevant = (ch.files ?? []).filter((f) => matchesAny(f, NS.FILES));
+  if (!relevant.length) return null;
+  const readText = (f) => {
+    try {
+      return fs.readFileSync(path.join(cwd, f), 'utf8');
+    } catch {
+      return null; // error-ignored: a file that cannot be read has no lines to check
+    }
+  };
+  return {
+    name: NODE_SAFETY_CHECK,
+    command: NODE_SAFETY_CHECK,
+    files: NS.FILES,
+    budgetSec: 60,
+    run() {
+      const added = ch.addedLines(relevant);
+      if (!added) return { status: 0, out: 'node safety: git diff failed, nothing checked' };
+      const findings = NS.lintFiles({ files: relevant, added, readText });
+      if (!findings.length) return { status: 0, out: `node safety: ${relevant.length} file(s), no findings on added lines` };
+      return { status: 1, out: NS.formatFindings(findings).join('\n') };
+    },
+  };
 }
 
 /** PRECHECK-GUARDS-2: the package.json script that runs the guard tests (the quick gate's `npm run test:guards`). */
@@ -124,9 +179,10 @@ export function packageScripts(dir, base, show = gitShow) {
 export async function precheckMode({ args, cwd, K, logFile, changed, runShell, writeGateLog, logRun, logCommand, readScripts = null }) {
   // The gate log files of the precheck commands that were not green, for the row and the red line.
   const precheckRedLogs = [];
-  /** One precheck command: runShell, and the output in its gate log file and the --log file. */
+  let nodeSafety = null;
+  /** One precheck command: runShell (the built-in node safety check in-process), and the output in its gate log file and the --log file. */
   const runCommand = async (command, { timeoutMs }) => {
-    const r = await runShell(command, { timeoutMs });
+    const r = nodeSafety && command === nodeSafety.command ? nodeSafety.run() : await runShell(command, { timeoutMs });
     const own = writeGateLog(command, `exit ${r.status ?? 'unknown'}${r.timedOut ? ', timeout' : ''}`, r.out);
     if (own && (r.status !== 0 || r.timedOut)) precheckRedLogs.push(own);
     logCommand(command, r);
@@ -151,6 +207,9 @@ export async function precheckMode({ args, cwd, K, logFile, changed, runShell, w
     checks,
   });
   if (guard) checks.push(...P.checksFrom({ ...K.gates, precheck: [{ name: guard.name, command: guard.command }] }, exists));
+  // LINT-NODE-1: the unsafe Node patterns on added lines, first (in-process, the cheapest check).
+  nodeSafety = nodeSafetyCheck(ch, { cwd });
+  if (nodeSafety) checks.unshift(nodeSafety);
   if (logFile) fs.writeFileSync(logFile, `gates --precheck in ${cwd} against ${ch.base}\n${ch.files.join('\n')}\n`);
   const t0 = Date.now();
   const r = await P.runPrecheck({ checks, changed: ch.files, run: runCommand, root: cwd });

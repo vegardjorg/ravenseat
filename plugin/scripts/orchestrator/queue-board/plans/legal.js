@@ -1192,13 +1192,13 @@
       block(
         'Owner tasks',
         l.actions.length,
-        decList(h, l.actions, go),
+        decList(h, l.actions),
         'No open owner tasks.',
       ),
       block(
         'Owner questions on entries before prod',
         l.decisions.length,
-        decList(h, l.decisions, go),
+        decList(h, l.decisions),
         'No open owner questions on entries before prod.',
       ),
       block(
@@ -1230,7 +1230,7 @@
     );
   }
 
-  function decList(h, list, go) {
+  function decList(h, list) {
     return h.el(
       'ul',
       { class: 'jb-list' },
@@ -1244,7 +1244,9 @@
             text: `${x.id} ${x.text ?? ''}`,
             'data-focus': `launch-sp:${x.id}`,
             // UXD-6: Plans has no Decisions tab; owner questions open in the app's Decisions room
-            onclick: () => (h.openDecisions ? h.openDecisions(x.id) : go({ surface: 'decision', sp: x.id })),
+            // cicd-RV76 (UXD-6 review design#3 L1): the 'decision' surface is gone, so without openDecisions a plain
+            // message says where to answer instead of landing on the default surface.
+            onclick: () => (h.openDecisions ? h.openDecisions(x.id) : h.message(`Answer ${x.id} in the Decisions room.`)),
           }),
           h.el(
             'span',

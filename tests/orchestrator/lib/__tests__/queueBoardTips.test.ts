@@ -230,6 +230,30 @@ describe('toggletip', () => {
     expect(live.textContent).toBe('');
   });
 
+  // cicd-RV76 (UX-3 review tests#1 M1): "More in the help" closes the toggletip with focus back on the "?" before the
+  // help opens, so the help panel returns focus there when it closes.
+  it('"More in the help" closes it, refocuses the "?" and only then opens the help at its section', () => {
+    const key = Object.keys(T.HELP_TEXTS).find((k) => T.HELP_TEXTS[k].help)!;
+    expect(key).toBeTruthy();
+    const calls: { at: unknown; focused: Element | null; open: boolean }[] = [];
+    const g = globalThis as any;
+    const before = g.openHelp;
+    g.openHelp = (o: { at: unknown }) => calls.push({ at: o.at, focused: document.activeElement, open: !!document.querySelector('.toggletip') });
+    try {
+      const button = T.toggletip(key, { label: 'Help' });
+      document.body.append(button);
+      button.click();
+      const more = [...document.querySelectorAll('.toggletip-help')].find((b) => b.textContent === 'More in the help') as HTMLButtonElement;
+      expect(more).toBeTruthy();
+      more.focus();
+      more.click();
+      expect(calls).toEqual([{ at: T.HELP_TEXTS[key].help, focused: button, open: false }]);
+      expect(button.getAttribute('aria-expanded')).toBe('false');
+    } finally {
+      g.openHelp = before;
+    }
+  });
+
   it('a second click and a click outside close it; extra nodes go into the popup', () => {
     const extra = document.createElement('button');
     extra.textContent = 'Open the setting';

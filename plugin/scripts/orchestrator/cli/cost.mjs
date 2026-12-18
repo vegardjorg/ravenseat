@@ -807,7 +807,19 @@ export function cmdStats() {
     for (const l of ES.promptLines(s, 'last 7 days')) console.log(l);
     return;
   }
-  if (a[1] === 'rounds') { const RC = require('./lib/roundCause.js'); const s = RC.causeSummary(require('./lib/queueArchive.js').withArchive(read(), FOLDER).tasks); if (a.includes('--json')) console.log(JSON.stringify(s, null, 2)); else for (const l of RC.causeLines(s)) console.log(l); return; }
+  if (a[1] === 'rounds') {
+    const RC = require('./lib/roundCause.js');
+    const FR = require('./lib/fixRound.js');
+    const tasks = require('./lib/queueArchive.js').withArchive(read(), FOLDER).tasks;
+    const s = RC.causeSummary(tasks);
+    // FIXCAUSE-1: fix rounds per root cause, over --days n when given (otherwise all time). The --json shape is unchanged.
+    const rdays = a.includes('--days') ? Number(val('--days')) : null;
+    if (rdays != null && (!Number.isInteger(rdays) || rdays < 1 || rdays > 365)) die('--days must be a whole number 1-365');
+    const root = FR.rootCauseSummary(tasks, { from: rdays != null ? Date.now() - rdays * 86_400_000 : null });
+    if (a.includes('--json')) console.log(JSON.stringify(s, null, 2));
+    else for (const l of [...RC.causeLines(s), ...FR.rootCauseLines(root, rdays != null ? `last ${rdays} days` : 'all time')]) console.log(l);
+    return;
+  }
   if (a[1] !== 'comms') die('Use: ravenseat stats comms [--days n] [--transcript <path>] [--json] | ravenseat stats prompts');
   const days = a.includes('--days') ? Number(val('--days')) : 7;
   if (!Number.isInteger(days) || days < 1 || days > 365) die('--days must be a whole number 1-365');

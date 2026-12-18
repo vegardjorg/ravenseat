@@ -502,6 +502,23 @@ describe('cicd-RV53: afterDefer, the queues fix, batch, unblock and hold read af
     const s = AU.afterDefer({ changed: true, queue, seen, found, heldIds, read: () => { throw new Error('EBUSY'); }, deliveries: () => [{ id: 'x' }] });
     expect(s).toMatchObject({ queueAfterDefer: null, fresh: null, found: [], unblock: queue, hold: false });
   });
+  // cicd-RV89 (KS-S37-REST gap L1): the pulse itself passes afterDefer's answers on. A pulse-level run needs a whole
+  // queue, time log and gate queue in a spawned CLI (an end-to-end test); this pins the wiring in the source instead.
+  it('pulseCheck hands steps.unblock, steps.hold and the fresh deliveries to the steps after the defer', () => {
+    const src = fs.readFileSync(path.join(__dirname, '../../../../plugin/scripts/orchestrator/cli/pulseCheck.mjs'), 'utf8');
+    const deferAt = src.indexOf('AU.afterDefer(');
+    expect(deferAt).toBeGreaterThan(0);
+    const after = src.slice(deferAt);
+    expect(after).toMatch(/AU\.afterDefer\(\{[^}]*changed: autoDefer\.changed[^}]*read[^}]*deliveries: findDeliveries/);
+    expect(after).toMatch(/found: freshFound\b[^\n]*=\s*steps\b/);
+    expect(after).toMatch(/autoBatchStep\(fresh, \{ found: freshFound\b/);
+    expect(after).toMatch(/autoUnblockStep\(steps\.unblock\b/);
+    expect(after).toMatch(/unblock\.changed \? read\(\) : steps\.unblock\b/);
+    expect(after).toMatch(/const hold = steps\.hold\s*\?\s*autoHoldStep\(/);
+    expect(after).toMatch(/steps\.hold \? autoReentryStep\(/);
+    // No later step reads the pulse's first queue or its first deliveries again.
+    expect(after).not.toMatch(/autoBatchStep\(seen\b|autoUnblockStep\(queue\b|autoHoldStep\(queue\b|found: found\b/);
+  });
 });
 
 describe('AUTONOMY-FINISH-1 (b): an automatic receive ends in a clear state', () => {

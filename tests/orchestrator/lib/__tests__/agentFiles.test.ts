@@ -110,6 +110,18 @@ describe('the agent files', () => {
     expect(s).toMatch(/never start other agents/i);
   });
 
+  // CTX-SLIM-5: a reviewer start (agent file plus generated prompt) carries each contract line once, so a reviewer
+  // started by hand still has it from its agent file and a queue start does not pay for it twice.
+  it.each(reviewers)('%s gets the finding contract once (agent file plus prompt)', (f) => {
+    const R = require('../../../../plugin/scripts/orchestrator/lib/logic/results.js');
+    const FL = require('../../../../plugin/scripts/orchestrator/lib/findingLine.js');
+    const FC = require('../../../../plugin/scripts/orchestrator/lib/failureClasses.js');
+    const type = f.replace(/\.md$/, '');
+    const prompt = R.reviewerPrompt({ o: { id: 'A', class: 'D+', acceptance: ['x'] }, type, folder: '/x', classes: FC.coreClasses() });
+    const start = `${read(f).replace(/\r?\n\s*/g, ' ')}\n${prompt}`;
+    for (const line of FL.contractLines()) expect(start.split(line).length - 1, `${f}: ${line}`).toBe(1);
+  });
+
   // B8-1: the documented FINDINGS line in the parallel-wave reference has no deferrable= either.
   it('review-and-fix-rounds.md documents the FINDINGS line without deferrable=', () => {
     const ref = path.resolve(DIR, '..', 'skills', 'parallel-wave', 'references', 'review-and-fix-rounds.md');

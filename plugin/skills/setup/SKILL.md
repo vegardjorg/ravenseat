@@ -17,5 +17,5 @@ Fast path: steps 0 to 3 with ONE question; the rest on safe defaults.
 2. Write: `ravenseat setup --claude-md --settings`, then `ravenseat doctor`.
 3. Queue: init, limit, demo task, smoke test; commit with a pathspec, `ravenseat setup --record`, tell the user how
    to start.
-Later, one question each: safety basics, parallel tracks and spending, what the project has, checks that are off.
+Later, one question each: safety basics, parallel tracks and spending (or a preset), what the project has, checks that are off.
 4. Bring in the user's own work: ASK first, add only the yeses.

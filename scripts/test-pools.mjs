@@ -42,11 +42,21 @@ export const ENV_WRITE =
 const DOC_ENV = /@vitest-environment\s+(?:jsdom|happy-dom)/;
 /** The code before a string that makes the string a module specifier: `from`, `import`, `require(` or `import(`. */
 const SPECIFIER_BEFORE = /(?:\bfrom|\bimport|\brequire\s*\(|\bimport\s*\()\s*$/;
+/**
+ * A string that is exactly a process or DOM module name (UNIT_SIGNS' first two module lists): kept wherever it stands,
+ * so an indirect specifier (`createRequire(import.meta.url)('node:child_process')`, `const r = createRequire(...);
+ * r('child_process')`, a name in a variable) stays a sign as on the raw text (TESTRAM-2 review security L1). A string
+ * that only mentions the name among other words is still prose. Bare, only the names no test uses as a plain word
+ * (child_process, worker_threads); `'http'`, `'net'` or `'jsdom'` alone are data in many tests (a catalog purpose, an
+ * environment name), so those count only with the `node:` prefix or as a specifier.
+ */
+const SIGN_MODULE = /^(?:node:(?:child_process|http|https|net|tls|dgram|worker_threads|cluster)|child_process|worker_threads)$/;
 
 /**
  * The code of a JS/TS text without its comments and the insides of its strings, regex literals and template text (the
  * code in a template's ${...} stays), so a sign word in a comment or a string is no sign (TC-0, TESTRAM-2). A string
- * that is a module specifier (after from, import, require( or import() keeps its text, so an import sign still matches.
+ * that is a module specifier (after from, import, require( or import() keeps its text, so an import sign still matches;
+ * so does a string that is exactly a process or DOM module name (SIGN_MODULE), wherever it stands.
  * The same scan as codeOnly in eslint-rules/no-spawn-in-unit-tests.mjs, kept here because that rule imports this file
  * (no import cycle). A regex literal is told from a division by what comes before it. Pure.
  */
@@ -76,7 +86,7 @@ export function codeOnly(text) {
       }
     }
     i++;
-    emit(SPECIFIER_BEFORE.test(tail) ? s.slice(from, i) : `${q}${q}`);
+    emit(SPECIFIER_BEFORE.test(tail) || SIGN_MODULE.test(s.slice(from + 1, i - 1)) ? s.slice(from, i) : `${q}${q}`);
     prev = q;
   };
   const templateText = () => {

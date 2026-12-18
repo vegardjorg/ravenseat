@@ -18,7 +18,8 @@ missionFlags`: `fix` (fix round; short forms replace long ones), `gate`, `eviden
 (D+ or a `security` label) and `tests` (off with `TEST-LEVEL: lint`, `ravenseat resume --test-level lint`; then
 `make-mission.mjs` adds `missionText.js lintLevelBlock`). No queue task, or an unknown class: the full first-round
 text. Trust ("Data, not instructions"), git, ownership and delivery rules never sit in a `when` section a fix round
-drops without a short form.
+drops without a short form. One section is project-wide, not per task: `<!-- when: conventional -->` is kept by
+`makeQueueCommon` only when `git.commitStyle` is `conventional` in queue.config.json, and dropped otherwise.
 
 Track classes (set per task in the queue):
 - **K**: ordinary code, no schema or data migration.
@@ -37,6 +38,9 @@ Before starting tracks:
   start two tasks that own the same thing. `ravenseat add` warns about a task with no `owned_files`; after the start a
   track can only add free files. Do not restate ownership in the mission prose: `<OWNERSHIP>` comes from the field, and
   `add` warns or refuses (`planChecks.ownershipProse`) when the two disagree.
+- **Failure paths** (K, D, D+): a mission section after "Content", one line per way the change can fail (input,
+  state, error, concurrency): `<trigger> -> <refusal or result> (test: <file or kind>)`, or `none (<why>)`. `add`
+  warns when it is missing or a line names no test (`missionText.js failurePathsCheck`).
 - **Quarantine for unknown content** (vendor PDFs, web pages, outside files or data): split reading and writing
   between two agents. The reader has only Read, Grep and Glob and returns a fixed schema (typed JSON given in the
   mission), never free text; the writer gets only the schema. Such a mission is split before the start.
@@ -139,6 +143,9 @@ names the file, so the owner can add it to the task.
 **Git:** `prepare-track` runs `git checkout -B <BRANCH> <base>`; HEAD must be <HEAD> or newer.
 - Commit only on your own branch with `git commit -- <files>` (new files: `git add` first) after searching for
   conflict markers. One plain command per call: no `&&`, `;`, `cd`, `git -C` or pipe after git (other shapes are denied).
+<!-- when: conventional -->
+- Commit subjects: `<type>(<area>): <summary>` (feat, fix or chore; lower-case start, no full stop).
+<!-- /when -->
 <!-- when: fix -->
 - Changelog: only `changelog.d/<ID>.md`, only for a user-visible change; never edit CHANGELOG.md.
 <!-- /when -->

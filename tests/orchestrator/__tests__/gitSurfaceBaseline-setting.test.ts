@@ -15,6 +15,9 @@ const baselineLib = () => require('../../../plugin/scripts/orchestrator/lib/gitS
 
 registerTempCleanup();
 
+/** The SEC-EASE-3B watched record in a test project's data folder. */
+const watchedFile = (p: { folder: string }) => `${p.folder}/${baselineLib().WATCHED_FILE}`;
+
 describe('ravenseat surface', () => {
   it('prints whether it matches and changes nothing; a missing baseline stays missing', () => {
     const p = project();
@@ -83,8 +86,11 @@ describe('the gitSurface setting', () => {
     const check = p.pushCheck();
     expect(check.code).toBe(2);
     expect(check.out).toContain('Made during a run of the code under test: post-merge');
+    expect(fs.existsSync(watchedFile(p))).toBe(true);
     fs.rmSync(`${p.hooksDir()}/post-merge`);
-    expect(p.pushCheck().code).not.toBe(2);
+    // KS-S56 (RV92 L1): the exact code, and the record is gone (not only "some other failure than 2").
+    expect(p.pushCheck().code).toBe(0);
+    expect(fs.existsSync(watchedFile(p))).toBe(false);
   });
 
   it('warn: after the owner accepts a hook a run planted, push-check goes on', () => {
@@ -92,7 +98,8 @@ describe('the gitSurface setting', () => {
     expect(p.run(['receive', 'A']).code).toBe(1);
     expect(p.pushCheck().code).toBe(2);
     expect(p.run(['surface', 'accept', '--by', 'owner']).code).toBe(0);
-    expect(p.pushCheck().code).not.toBe(2);
+    expect(fs.existsSync(watchedFile(p))).toBe(false);
+    expect(p.pushCheck().code).toBe(0);
   });
 
   it('off: no word about it, and a gate that plants a hook stays green', () => {

@@ -54,8 +54,9 @@ function spawnAsync(cmd: string, args: string[], options: { cwd: string; env: No
 vi.setConfig({ maxConcurrency: 3 });
 
 // TEST-HEAVY-1-RV1: the speedup above rests on vitest 3.2.4 reading maxConcurrency from vi.setConfig at collection. A
-// later vitest that ignores it would fall back to 5 at once and only slow the file, silently. So 6 tests (over the
-// default 5) meet at a barrier: they all pass only when at least 6 run at the same time; at 5 the barrier runs out.
+// later vitest that ignores it would fall back to 5 at once and only slow the file, silently. So BARRIER_SIZE tests meet
+// at a barrier: they all pass only when that many run at the same time. Since TESTRAM-1 the cap is 3 (below vitest's
+// default 5), so the barrier now proves the tests really run concurrently, not that the cap is read.
 // The describe itself is NOT concurrent, so vitest runs it alone, before the concurrent describes below (it groups a
 // suite's children by their concurrent flag, in order): the slow tests never hold the slots the barrier needs.
 const BARRIER_SIZE = 3;
@@ -2008,7 +2009,8 @@ describe('AUD-B6-3: the baseline check, the lock identity, the release on exit a
     const git = (tipText: string) => (...args: string[]) => {
       if (args[0] === 'diff') return { status: 0, stdout: `M\0${BL}\0` };
       if (args[0] === 'merge-base') return { status: 0, stdout: 'fork\n' };
-      if (args[0] === 'show') return { status: 0, stdout: args[1].startsWith('fork:') ? body(5) : tipText };
+      // The fork and the current base (RATCHET-MAIN-1 reads it again) hold the old count; only the tip changes it.
+      if (args[0] === 'show') return { status: 0, stdout: args[1].startsWith('fork:') || args[1].startsWith('refs/heads/main:') ? body(5) : tipText };
       return { status: 1, stdout: '' };
     };
     const o = { id: 'X', status: 'review', class: 'K' };

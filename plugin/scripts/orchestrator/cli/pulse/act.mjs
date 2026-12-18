@@ -500,6 +500,9 @@ export function autoBatchStep(queue, { found = [], now = Date.now(), entries = e
  * marks itself there, so the run counts its end). Returns autoBatchStep's shape.
  */
 export function startAutoRun(ids, { key, head, now, none, extra = {} }) {
+  // PL-FINDING-211 (SPLIT-PULSE-2 security L1): the batch path reached this with no track check; asked here, so every
+  // caller (the batch and autoOneStep) writes no memory and starts no run from a track worktree.
+  if (fromTrackWorktree()) return { ...none, quiet: ['(auto batch: pulse-check runs in a track worktree; nothing is started from there)'] };
   const before = BM.readAutoMemory(FOLDER) ?? {};
   if (!BM.writeAutoMemory(FOLDER, { key, at: new Date(now).toISOString(), ids, ...extra }))
     return { ...none, lines: [`(auto batch: its memory could not be written in ${FOLDER}, so nothing was started)`] };

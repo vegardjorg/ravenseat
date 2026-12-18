@@ -8,7 +8,8 @@
 // test-pick: stop at util.js, other.js, util.test.ts, flow.test.ts, cli.test.ts, rule.test.mjs (fake repo names)
 import { describe, expect, it } from 'vitest';
 import { unitOnlyPick } from '../test-changed.mjs';
-import { ENV_WRITE, isUnitFile } from '../test-pools.mjs';
+import { codeOnly, ENV_WRITE, isUnitFile } from '../test-pools.mjs';
+import { codeOnly as ruleCodeOnly } from '../../eslint-rules/no-spawn-in-unit-tests.mjs';
 
 const LIB = 'plugin/scripts/orchestrator/lib';
 const UNIT = 'tests/orchestrator/lib/__tests__';
@@ -136,7 +137,45 @@ describe('isUnitFile: a sign only in a comment or a string is no sign', () => {
     `/** @vitest-environment ${DOM} */`,
     `import { JSDOM } from '${DOM}';`,
     `const t = \`\${${SP}('x')}\`;`,
+    // TESTRAM-2 review security L1: an indirect specifier is a sign as on the raw text.
+    `const cp = createRequire(import.meta.url)('node:${CP}');`,
+    `const r = createRequire(import.meta.url);\nconst cp = r('${CP}');`,
+    `const name = 'node:${CP}';\nconst cp = await import(name);`,
+    // TESTRAM-2 review tests L1: hard parses. A regex literal holding a quote, then a real start.
+    `const q = /'/;\n${SP}('x');`,
+    `if (/["']/.test(s)) ${SP}Sync('git');`,
+    `const half = a / 2; const r = ${SP}('x'); const b = c / d;`,
+    `const t = \`\${'\`'}\`; ${SP}('x');`,
   ])('not unit: %s', (text) => {
     expect(unit(text)).toBe(false);
+  });
+
+  it.each([
+    `const q = /'/;\nconst why = '${SP}(';`,
+    `const half = a / 2; const why = "a ${SP}( word"; const b = c / d;`,
+  ])('unit after a hard parse: %s', (text) => {
+    expect(unit(text)).toBe(true);
+  });
+});
+
+// TESTRAM-2 review tests L1: scripts/test-pools.mjs codeOnly is a copy of eslint-rules/no-spawn-in-unit-tests.mjs
+// codeOnly plus the kept specifiers; on text with no specifier string the two scans give the same code.
+describe('codeOnly: the pool scan and the lint rule scan agree', () => {
+  const SP = ['sp', 'awn'].join('');
+  it.each([
+    `// a ${SP}( note\nconst a = 1;`,
+    `/* block */ const s = 'x ${SP}(' + "y";`,
+    `const t = \`a \${b + \`c \${d}\`} e\`; ${SP}('z');`,
+    `const r = /a\\/b['"]/g; const half = x / 2;`,
+    `if (a) { const o = { k: '}' }; } ${SP}Sync("q")`,
+  ])('%s', (text) => {
+    expect(codeOnly(text)).toBe(ruleCodeOnly(text));
+  });
+
+  it('they differ only on a kept specifier', () => {
+    const text = `import x from 'vitest';\nconst y = 'vitest';`;
+    expect(codeOnly(text)).toContain(`'vitest'`);
+    expect(ruleCodeOnly(text)).not.toContain(`'vitest'`);
+    expect(codeOnly(text).replace(`'vitest'`, `''`)).toBe(ruleCodeOnly(text));
   });
 });

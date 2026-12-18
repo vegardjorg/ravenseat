@@ -73,6 +73,8 @@ recommend the lower of the suggestion and the gate line) and, for pay per use, a
 (`ravenseat limit dailyBudget <usd>`; a subscription user may skip it). No answer: no change. Details "Parallel
 tracks and spending".
 
+Presets: `ravenseat setup --preset <solo|team|unattended> --dry`, ASK, rerun without `--dry`. Details "Solo, team".
+
 ### What the project has, and what to add (one question)
 
 Not after "my own setup". `ravenseat checks` (runs nothing), at most eight lines, ASK: Not now (recommended) / one

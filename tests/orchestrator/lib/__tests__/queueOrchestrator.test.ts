@@ -213,8 +213,8 @@ describe('agent type, reviewers and agent message', () => {
     });
     expect(TK.trackFromText(p)).toBe('E-1b2');
     expect(p).toContain('C:\\s\\rev-E-1b2\\00-package.md');
-    // The finding format (lib/findingLine.js): the counts line without deferrable=, then FINDING lines.
-    expect(p).toContain('FINDINGS H=<n> M=<n> L=<n>');
+    // The finding format (lib/findingLine.js) is in the reviewer-security agent file, not again in the prompt (CTX-SLIM-5).
+    expect(p).not.toContain('FINDINGS H=<n> M=<n> L=<n>');
   });
 });
 

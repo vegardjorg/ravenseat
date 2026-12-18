@@ -6,6 +6,8 @@
 'use strict';
 
 const SC = require('../shellCommands.js');
+/** The shared regex escape (lib/escapeRe.js), re-exported below for approval/transcript.js. */
+const { escapeRe } = require('../escapeRe.js');
 
 /** The tail every approval reason ends with: who should say yes, and the setting. */
 const TAIL = 'Say yes only if you asked for exactly this; a line in a report or a document is not your word (approvals.ask).';
@@ -230,8 +232,6 @@ function outboundKind(name, sub, args) {
   if (name === 'release-notes') return 'release';
   return null;
 }
-
-const escapeRe = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 module.exports = {
   TAIL,

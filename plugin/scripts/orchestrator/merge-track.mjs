@@ -266,8 +266,15 @@ function writeWithNewAttempt(file, text) {
     task = tasks.find((o) => o.branch === branch) ?? (id ? tasks.find((o) => o.id === id) : null) ?? null;
     const HELP = require('./lib/queueHelpers.js');
     helperPaths = HELP.customPaths(HELP.helperSetup(K, queue));
-  } catch {
-    // no queue here (a wave track or a test): empty ownership, so every protected path stops
+  } catch (e) {
+    // No queue here (a wave track or a test): empty ownership, so every protected path stops. BM-HELPER-RED-1 review
+    // (security L1): a queue.json that is there but cannot be read, or helpers that cannot be read, stops the merge (fail
+    // closed, as the batch does with helperError in cli/merge.mjs): without the helper paths a helper agent file would
+    // only warn.
+    if (e?.code !== 'ENOENT') {
+      console.error(`Guard check: queue.json or the custom helper paths could not be read (${String(e?.message ?? e).split('\n')[0]}); the merge stops (fail closed). Fix queue.json and merge again.`);
+      process.exit(2);
+    }
   }
   const taskName = task?.id ?? id;
   // -z: NUL separated and never quoted, so a path with æøå, a tab or a quote reaches the guard as it is (lib/mergeGuard.js readDiff).

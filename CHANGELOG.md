@@ -22,6 +22,9 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - Plans is calmer: no legal or Before prod parts while those modules are off, owner questions link to Decisions, one Add to queue button per plan, the extra tools sit under Tools, and 1 to 4 no longer change a priority by surprise.
 - Board cards are calmer (one status signal, size only when heavy, no buttons on the card), and the task panel shows status, blockers and 2-3 main actions first, with More for the rest, Approve on proposals, and the mission and technical details folded.
 - Track agents start leaner (no PowerShell, ToolSearch, REPL or Poll tool), triage starts without CLAUDE.md, and the security reviewer loads its web checkpoints only for web, URL, HTML, path or parsing diffs.
+- With autonomy safe or full, a track that ends with a DONE report is received as soon as it stops, not at the next pulse.
+- `add` now hints at mirror files and direct test importers a task does not own, warns when a K task looks too large, and only warns (no longer refuses) an orchestrator guard task without a "must never" criterion; `edit` of a mission or bonus prints the same warnings.
+- The Plans room's Filter menu says Preset views and Clear all, as the Tasks room does, and the board help describes the bottom selection bar.
 
 ### Fixed
 - The guards no longer refuse harmless commands that only mention a guarded name: a grep pattern, a commit message or a test name filter, an escaped `\$(`, a redirect into the scratchpad, `rm "$TMP/x"`, `tar -tzf` and `sc query`; a real write to the guarded file is still refused.
@@ -35,6 +38,10 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - Doctor's unused MCP server and plugin line now reads whole recent sessions (head and tail of very long ones) and judges by main sessions, so servers in use are no longer called unused.
 - The clear window after a push now also starts for `git -C <path> push`, the /clear offer is shown to you as a visible line, and the fresh session after /clear is the orchestrator at once with its own resume text.
 - `merge --batch` now runs your before.merge hooks for each task and leaves out a task they stop, and a hook that crashes or blocks no longer approves, grants, answers or pushes anything.
+- `ravenseat add` no longer opens a console window on Windows while it looks up callers for its hints.
+- The board's Add task form marks the field an error is about, so a screen reader names the field with the error.
+- The precheck's node safety check no longer skips added lines after one that starts with "++", nor every line when git's diff.mnemonicPrefix is set; GitHub release notes and issue comments also count squash-merged tasks.
+- With merge.strategy squash, tidy and the merge's cleanup now remove a squash-merged task's worktree and branch instead of keeping them as "not merged".
 
 ### Added
 - A read-only Safety options page on the board lists every guard setting, also the hidden ones, with what it guards, its value now, its default and the command that changes it; Settings links to it.
@@ -52,6 +59,16 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - The board has an Add task button beside the search, file paths in the detail panel can open in VS Code, Cursor or Zed (board.editor, off by default), and in WSL, containers, Codespaces and SSH the board prints its link instead of trying to start a browser.
 - A gate row can be `{ "cmd":..., "paths": [...] }`, so in a monorepo the quick gate runs it only when the change touches those paths (full gate and push proof still run every row), and the ntfy and Slack sample hooks ping you when questions wait or the queue is idle.
 - `ravenseat since --brief`, a short phone-friendly morning brief (work, cost, machine, stops with their cause, what waits on you, suggestions with their commands), shown once by itself on your first message after 4 hours away.
+- Push mode per-merge now pushes the base branch in the background right after each merge; merges and the queue never wait on it, and push-check and the pulse show a failed or paused push.
+- `ravenseat doctor --bundle` writes one redacted diagnostics file (versions, doctor rows, the config with keys, e-mails and home paths masked, task counts, recent run durations, hook latencies, no task text) to attach to a GitHub issue yourself.
+- Code missions get a "Failure paths" section with a test per line, checked when a task is added, and K, D and D+ track prompts end with a short checklist of the most common review findings.
+- Away loops can stop on a count or a spend: `pulse-check --until <time> --max-merged <n>` or `--max-spend <usd>` drains the queue once that many tasks are merged or that much is spent since the loop started.
+- `ravenseat setup --preset solo|team|unattended [--dry]` fills existing settings for your project's shape in one answer, shows each key's old and new value, and skips a value that weakens a guard unless the owner confirms it.
+- `ravenseat resume --root-cause <key>[,<key>]` records why a fix round was needed (mirror-file, caller-wiring, test-gap and more), and `ravenseat stats rounds` counts fix rounds per root cause.
+- The board's Setup section names your own hooks that may approve a merge, with their event and powers.
+- With git.commitStyle set to conventional, track missions name the commit subject form (type(area): summary), so a commitlint hook no longer refuses a track's own commits.
+- A board card shows the gate that runs or waits for its task now ("quick gate · 1m 40s", "waits for a quick gate slot").
+- The board now shows version drift, duplicate hooks and large old scratch or idle agent worktrees when there are any.
 
 ### Hardened
 - The state-file guard skips a search only when every flag is a known read-only one, and a commit message with an apostrophe or a Windows path passes again
@@ -59,6 +76,8 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - A merge override on the owner's chat line now needs a reading that names the task and quotes the owner's own words; a reading on an unrelated line is refused.
 - With gitSurface "warn", a git hook or git config written during a gate or track run now stops push-check, receive and merge until you remove or accept it, and a hand-set command in queue.config.json is logged as a hash, never its text. The read guard now stops a read when it fails, even with guards.onHookFailure "allow"; the push and write guards still follow the setting.
 - When another program holds the queue file open on Windows, the error and doctor now name that program, a stopped write waits longer before giving up, and agents are steered from raw reads of the data folder to ravenseat info.
+- A merge stops when queue.json or the custom helper list cannot be read, and the merge preview checks custom helper agent files too.
+- `add` refuses an orchestrator-written task with no checkable acceptance, an unowned test file, a new file outside new_files or a guard without a "never" criterion, each with a one-line fix, and names unowned callers of a changed export as an `--add-files` hint.
 
 ## 0.32.0 (2026-12-17)
 

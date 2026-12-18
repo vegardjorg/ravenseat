@@ -692,6 +692,13 @@ describe('LOCK-GUARD-1 r4: FILE GRANT resolve, unverified --owner-said, the reda
     expect(SC.queueCall(words('node --require ./pre.cjs plugin/scripts/orchestrator/queue.mjs show'), 0)).toEqual({ name: 'show', args: [] });
     expect(SC.queueCall(words('node --no-warnings plugin/scripts/orchestrator/queue.mjs show'), 0)).toEqual({ name: 'show', args: [] });
     expect(SC.queueCall(words('node --check plugin/scripts/orchestrator/queue.mjs'), 0)).toBeNull();
+    // B8-5 review (tests L4): the edges. A value option as the last word, a bare node, and the --x=v form.
+    expect(SC.queueCall(words('node --title'), 0)).toBeNull();
+    expect(SC.queueCall(words('node -r'), 0)).toBeNull();
+    expect(SC.queueCall(['node'], 0)).toBeNull();
+    expect(SC.queueCall(words('node --title=x plugin/scripts/orchestrator/queue.mjs show'), 0)).toEqual({ name: 'show', args: [] });
+    // The word after a value option is its value, as node reads it: here the script is the title, so no queue call.
+    expect(SC.queueCall(words('node --title plugin/scripts/orchestrator/queue.mjs show'), 0)).toBeNull();
   });
 
   it('r6 (item 4): decide --apply-recommended --ids Q-1 --by owner with no --owner-said passes on a line naming Q-1', () => {

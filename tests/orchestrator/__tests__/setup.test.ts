@@ -12,8 +12,8 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { basename, dirname, join } from 'path';
 // @ts-expect-error: plain ESM script without types
-import { denyRecordFile, fillConfigFromProject, gitPrechecks, gitWouldCommit, mergeSettings, PLUGIN_ROOT, PLUGIN_SOURCE_NOTE, refreshCopies, refreshStatusLine, removeLocalHookDuplicates, removeRetiredHooks, RETIRED_HOOKS, settingsChoice, setupProject, setupRecordFile } from '../../../plugin/scripts/orchestrator/setup.mjs';
-import { cleanEnv } from './helpers/runNode';
+import { copyPairs, denyRecordFile, fillConfigFromProject, gitPrechecks, gitWouldCommit, mergeSettings, PLUGIN_ROOT, PLUGIN_SOURCE_NOTE, recordSetupVersion, refreshCopies, refreshStatusLine, removeLocalHookDuplicates, removeRetiredHooks, RETIRED_HOOKS, settingsChoice, setupProject, setupRecordFile, syncPermissions } from '../../../plugin/scripts/orchestrator/setup.mjs';
+import { cleanEnv, cleanEnvNoGit } from './helpers/runNode';
 import * as PB from '../../../plugin/scripts/orchestrator/lib/pushBatch';
 
 type Hook = { type?: string; command: string; args?: string[]; timeout?: number };
@@ -762,6 +762,29 @@ describe('setup.mjs command line --root', () => {
     expect(r.status).toBe(0);
     rmSync(target, { recursive: true, force: true });
   });
+
+  // KS-S56 (RV97, KS-S52 reviewer-tests#2 L1): the isMain glue of --preset, run once for real: a usage error is exit 2
+  // with presetArgs' text, and a dry run reaches presetRun with the target and exits by presetExit, writing nothing.
+  it('--preset: a usage error exits 2; --dry --target prints the plan, exits 0 and writes nothing', () => {
+    const target = mkdtempSync(join(tmpdir(), 'queue-setup-presetcli-'));
+    try {
+      const setupScript = join(PLUGIN_ROOT, 'scripts', 'orchestrator', 'setup.mjs');
+      const bad = spawnSync(process.execPath, [setupScript, '--preset'], { encoding: 'utf8', env: cleanEnv() });
+      expect(bad.status).toBe(2);
+      expect(bad.stderr).toMatch(/^setup: use ravenseat setup --preset <solo\|team\|unattended>/);
+      writeFileSync(join(target, 'queue.config.json'), '{ "dataFolder": "data" }\n');
+      mkdirSync(join(target, 'data'));
+      writeFileSync(join(target, 'data', 'queue.json'), '{ "tasks": [] }\n');
+      const before = readFileSync(join(target, 'queue.config.json'), 'utf8');
+      const dry = spawnSync(process.execPath, [setupScript, '--preset', 'team', '--dry', '--target', target], { encoding: 'utf8', env: cleanEnv() });
+      expect(dry.status, dry.stderr).toBe(0);
+      expect(dry.stdout).toMatch(/^\[DRY\] Preset team/);
+      expect(dry.stdout).toContain('(would write)');
+      expect(readFileSync(join(target, 'queue.config.json'), 'utf8')).toBe(before);
+    } finally {
+      rmSync(target, { recursive: true, force: true });
+    }
+  });
 });
 
 describe('kickstart missingScripts', () => {
@@ -1311,4 +1334,100 @@ describe('setup.mjs: the shipped permissions.deny rules', () => {
   });
 
   const denyRecord = () => denyRecordFile(target);
+});
+
+// cicd-RV83 / KS-S52 fix round 1: the real paths the unit tests stand in for. setupProject with git, $schema through
+// setupProject, a second real `setup --upgrade`, and a worktree.copyFiles file kept out of a commit and a review package.
+describe('real paths: $schema, a second upgrade, and copied files with real git', () => {
+  const req = createRequire(import.meta.url);
+  let target: string;
+  let home: string;
+  const saved = process.env.QUEUE_FOLDER;
+  const env = cleanEnvNoGit();
+  const git = (cwd: string, ...args: string[]) =>
+    execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.com', '-c', 'core.autocrlf=false', ...args], { cwd, env, encoding: 'utf8' });
+  beforeEach(() => {
+    target = mkdtempSync(join(tmpdir(), 'queue-setup-real-'));
+    home = mkdtempSync(join(tmpdir(), 'queue-setup-real-home-'));
+    delete process.env.QUEUE_FOLDER;
+    git(target, 'init', '-q', '-b', 'main');
+  });
+  afterEach(() => {
+    rmSync(target, { recursive: true, force: true });
+    rmSync(home, { recursive: true, force: true });
+    if (saved === undefined) delete process.env.QUEUE_FOLDER;
+    else process.env.QUEUE_FOLDER = saved;
+  });
+  const config = () => JSON.parse(readFileSync(join(target, 'queue.config.json'), 'utf8'));
+
+  it('setupProject: a new config gets $schema; an existing one only with --settings, and an own $schema is kept', () => {
+    setupProject({ target, home, env: {} });
+    expect(typeof config().$schema).toBe('string');
+    writeFileSync(join(target, 'queue.config.json'), '{\n  "projectName": "demo"\n}\n');
+    setupProject({ target, home, env: {} });
+    expect(config().$schema).toBeUndefined();
+    setupProject({ target, settings: true, home, env: {} });
+    expect(typeof config().$schema).toBe('string');
+    writeFileSync(join(target, 'queue.config.json'), '{\n  "$schema": "./mine.json",\n  "projectName": "demo"\n}\n');
+    setupProject({ target, settings: true, home, env: {} });
+    expect(config().$schema).toBe('./mine.json');
+  });
+
+  it('setup --upgrade with the real setupProject and commit check: the second run changes nothing', () => {
+    const UF = req('../../../plugin/scripts/orchestrator/lib/upgradeFlow.js');
+    setupProject({ target, home, env: {} });
+    writeFileSync(join(target, 'CLAUDE.queue.md'), '# old rules\n');
+    mkdirSync(join(target, 'scripts', '.queue'), { recursive: true });
+    writeFileSync(setupRecordFile(target), JSON.stringify({ pluginVersion: '0.0.1', at: '2026-01-01T00:00:00.000Z', settings: 'shared' }));
+    const steps = { setupProject, mergeSettings, removeLocalHookDuplicates, syncPermissions, settingsChoice, recordSetupVersion, setupRecordFile, copyPairs };
+    const run = () => UF.runUpgrade({ target, pluginRoot: PLUGIN_ROOT, steps, facts: null, home, env: { CLAUDE_CONFIG_DIR: join(home, '.claude') } });
+    const first = run();
+    expect(first.exit).toBe(0);
+    expect(first.changed.length).toBeGreaterThan(0);
+    const second = run();
+    expect(second.exit).toBe(0);
+    expect(second.changed).toEqual([]);
+    expect(second.lines.join('\n')).toContain('Nothing to change');
+    expect(second.lines.some((l: string) => l.trim().startsWith('commit:'))).toBe(false);
+  });
+
+  it('a copied file never reaches a commit, and a force-added one never reaches the review package', () => {
+    const WS = req('../../../plugin/scripts/orchestrator/lib/worktreeSetup.js');
+    const RI = req('../../../plugin/scripts/orchestrator/lib/reviewIndex.js');
+    const list = ['.env.local'];
+    const secret = 'fake-pass=hunter2';
+    writeFileSync(join(target, '.gitignore'), '.env.local\n');
+    writeFileSync(join(target, 'README.md'), 'demo\n');
+    git(target, 'add', '-A');
+    git(target, 'commit', '-q', '-m', 'base');
+    writeFileSync(join(target, '.env.local'), `${secret}\n`);
+    const wt = join(home, 'wt');
+    git(target, 'worktree', 'add', '-q', '-b', 'feat', wt);
+    // The real copy, with git's own answers (ignored and untracked).
+    expect(WS.copyFiles({ main: target, worktree: wt, list }).copied).toEqual(['.env.local']);
+    expect(readFileSync(join(wt, '.env.local'), 'utf8')).toContain(secret);
+    // KS-S56 (RV97 L2): copyFiles' own refusal, not only .gitignore plus `git add -A`: a listed file git does not
+    // ignore is never copied, so a later `git add -A` could not pick it up.
+    writeFileSync(join(target, 'notes.local'), `${secret}\n`);
+    const plain = WS.copyFiles({ main: target, worktree: wt, list: ['notes.local'] });
+    expect(plain.copied).toEqual([]);
+    expect(plain.refused).toEqual([{ path: 'notes.local', reason: 'git does not ignore it in the worktree' }]);
+    expect(existsSync(join(wt, 'notes.local'))).toBe(false);
+    writeFileSync(join(wt, 'feature.txt'), 'work\n');
+    git(wt, 'add', '-A');
+    git(wt, 'commit', '-q', '-m', 'work');
+    expect(git(target, 'diff', '--name-only', 'main...feat').trim().split('\n')).toEqual(['feature.txt']);
+    // An agent that force-adds it: the branch diff holds it, the review package built from the real diff does not.
+    git(wt, 'add', '-f', '.env.local');
+    git(wt, 'commit', '-q', '-m', 'oops');
+    const diff = git(target, '-c', 'core.quotepath=off', 'diff', 'main...feat');
+    expect(diff).toContain(secret);
+    const pkg = join(home, 'pkg');
+    const { entries } = RI.writeReviewIndex({ folder: pkg, diff: WS.stripCopiedFromDiff(diff, list) });
+    expect(entries.map((e: { file: string }) => e.file)).toEqual(['feature.txt']);
+    const files = (dir: string): string[] =>
+      req('node:fs').readdirSync(dir, { withFileTypes: true }).flatMap((e: { name: string; isDirectory: () => boolean }) => (e.isDirectory() ? files(join(dir, e.name)) : [join(dir, e.name)]));
+    for (const f of files(pkg)) expect(readFileSync(f, 'utf8'), f).not.toContain(secret);
+    expect(WS.copiedFileViolations([{ status: 'A', paths: ['.env.local'] }], list)).toHaveLength(1);
+  });
 });
