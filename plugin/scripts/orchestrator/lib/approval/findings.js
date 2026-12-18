@@ -573,6 +573,35 @@ function ownerLineOldNote(call, at, now) {
   );
 }
 
+/**
+ * DIALOG-ZERO-1 (owner 18.12, "no dialogs"): what an owner call that asks with approvals.ask off lacks for a pass on the
+ * owner's line, first in the ask's reason, so the no-dialog deny NO-DIALOG-1 makes of it (lib/noDialog.js held, the
+ * default) names it. why: 'alone' (a neighbour not known safe; names), 'noline', 'old', 'trust', 'bulk', 'byhand',
+ * 'grant' (a protected-file grant the line does not name), 'unconfirmed'. Never throws.
+ */
+function ownerMissingText(call, why, names = []) {
+  let ids = [];
+  try {
+    const c = callIds(call);
+    ids = c.unreadable ? [] : c.ids.map((id) => String(id).toUpperCase());
+  } catch {
+    ids = []; // error-ignored: the reason keeps the placeholder
+  }
+  const shown = callShown(call);
+  const what = ids.length ? ids.join(', ') : 'what it acts on';
+  const fix = {
+    alone: `run the owner call alone on its own line: ${[...new Set(names)].join(', ') || 'a queue call'} beside it is not known safe`,
+    noline: `no owner chat line is known: ask the owner in chat, then run it with --owner-said "<their line, word for word>"`,
+    old: "the owner's newest chat line is over 30 minutes old: ask the owner in chat for a fresh line that names it",
+    trust: `no owner line of the last 30 minutes names it, and a trust-setting call passes only on the owner's own line that names it (never on --reading)`,
+    bulk: `no owner line of the last 30 minutes names every id it answers: name the ids (--ids ${what}) in the owner's line or bind the file with --digest`,
+    byhand: 'it is no call an owner line can pass: the owner runs it in their own terminal',
+    grant: `it grants a protected file, and no owner line of the last 30 minutes names ${what} and every file it grants: ask the owner for a line that names them`,
+    unconfirmed: `no owner line of the last 30 minutes names ${what}, and its --reading does not cover it: add --reading "<ID>: <choice> because '<the owner's words>'" or ask the owner for a line that names ${what}`,
+  }[why];
+  return `OWNER LINE: the guard cannot confirm ${shown} on the owner's chat line: ${fix}.`;
+}
+
 /** findingOf's answer for a rewritten line that still has something unread: judge the line as written instead. */
 const UNREAD = Symbol('unread');
 
@@ -607,6 +636,7 @@ function findingOf(
   const lateCalls = []; // OWNER-SPENT-DECIDE-1
   const wordDenies = []; // OWNER-SPENT-DECIDE-1 (H4W)
   const flagDenies = []; // OWNER-GUARD-NODIALOG-1
+  const missing = []; // DIALOG-ZERO-1: what each asking owner call lacks for a pass on the owner line
   let spentLine = null;
   const read = SC.commandList(String(command ?? ''));
   const grantDialog = grantDialogOn(protectedGrantDialog);
@@ -626,17 +656,19 @@ function findingOf(
   // Judged within each shell reading that holds the call, so the same command read two ways (OWNER-LINE-LLM-1 r3 P0-4)
   // is no neighbor of itself.
   const readingLists = Array.isArray(read.readings) && read.readings.length ? read.readings : [read.commands];
-  const unsafeBeside = (entry) =>
-    (readingLists.some((r) => r.includes(entry)) ? readingLists.filter((r) => r.includes(entry)) : [read.commands]).some((r) =>
-      r.some((x) => {
-        if (x === entry) return false;
+  // DIALOG-ZERO-1: the names of the unsafe neighbours, for the reason's missing part (ownerMissingText).
+  const unsafeNames = (entry) =>
+    (readingLists.some((r) => r.includes(entry)) ? readingLists.filter((r) => r.includes(entry)) : [read.commands]).flatMap((r) =>
+      r.flatMap((x) => {
+        if (x === entry) return [];
         const q = callAt(x.t, x.i0);
-        if (!q) return false;
+        if (!q) return [];
         // The raw words after the CLI name: queueCall reads a leading flag as `help` and drops it (r6, LOCK-GUARD-2).
         const args = (q.args ?? []).length;
-        return unsafeNeighbour(x.t.slice(Math.max(0, x.t.length - args - 1)));
+        return unsafeNeighbour(x.t.slice(Math.max(0, x.t.length - args - 1))) ? [String(q.name ?? 'a queue call')] : [];
       }),
     );
+  const unsafeBeside = (entry) => unsafeNames(entry).length > 0;
   for (const c of read.commands) {
     const call = callAt(c.t, c.i0);
     const o = call ? overrideOf(call) : null;
@@ -824,6 +856,28 @@ function findingOf(
       if (addOnly(call, o, protectedPaths) && !mixed && modeOf(ownerLineMode) !== 'ask') continue;
       // r6 (item 3): a trust-setting call on a line that does not name it asks even where no allow rule covers it.
       if (!covering && !(trustCall(call) && line)) continue;
+      // DIALOG-ZERO-1 (owner 18.12, "no dialogs"): an owner call the line cannot confirm names what is missing first in
+      // its reason; NO-DIALOG-1 (lib/noDialog.js held, approvals.dialog off, the default) makes the ask a deny that keeps
+      // it, and approvals.dialog on, away mode and approvals.ownerLine ask keep their handling of the ask.
+      if (o.rule === 'override-by-owner' || recommendedOwnerCall(call, o)) {
+        const grants = protectedGrant(call, protectedPaths) || qFiles.length > 0;
+        const why = mixed
+          ? 'alone'
+          : !ownerCall
+            ? 'byhand'
+            : oldKeep
+              ? 'old'
+              : !newest
+                ? 'noline'
+                : trusted
+                  ? 'trust'
+                  : isBulk
+                    ? 'bulk'
+                    : grants
+                      ? 'grant'
+                      : 'unconfirmed';
+        missing.push(ownerMissingText(call, why, mixed ? unsafeNames(c) : []));
+      }
       // GRANT-DIALOG-OPT-1: asking only because the call grants a protected file: one line names the setting.
       if (mayPass && grantDialog && !lineOwnerCall(call, o, protectedPaths) && lineOwnerCall(call, o, protectedPaths, false)) grantNote = true;
       via.add(group);
@@ -893,7 +947,9 @@ function findingOf(
   if (grantNote) texts.push(GRANT_DIALOG_NOTE);
   // PHONE-PATH-1: the chat path first, in the dialog and in every deny forMode makes of it (away, dontAsk).
   if (chatAll && rule !== 'override-unread' && !unread.length) texts.push(CHAT_PATH_NOTE);
-  return { decision: 'ask', rule, approval: true, reason: `Approval: ${[...new Set(texts)].join(' ')} ${TAIL}` };
+  // DIALOG-ZERO-1: what is missing comes first, so the no-dialog deny (cut to its length) always keeps it.
+  const lacks = missing.length ? `${[...new Set(missing)].join(' ')} ` : '';
+  return { decision: 'ask', rule, approval: true, reason: `Approval: ${lacks}${[...new Set(texts)].join(' ')} ${TAIL}` };
 }
 
 module.exports = {
