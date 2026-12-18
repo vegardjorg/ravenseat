@@ -23,6 +23,13 @@
 // Exit: 0 synced or up to date (or no remote), 1 refused or failed (the base unchanged unless the line says otherwise),
 // 2 conflicts in the trial merge (nothing changed).
 //
+// GITFLOW-3: `ravenseat sync --auto` and the pulse (pulseAutoSync, a WIRE line in cli/pulseCheck.mjs) do only the safe
+// case by themselves: fetch, and when the remote moved and the base has nothing unpushed, git's own fast-forward under
+// the merge lock (lib/gitSync.js autoSync). Unpushed commits, uncommitted files in the way, a merge running, a git
+// operation in progress, another branch checked out, a changed git surface or a rewritten remote: nothing changes and
+// one line names `ravenseat sync`. The pulse fetches at most once per 10 minutes (git-sync-auto.json in the data
+// folder keeps the time), never without a remote, and never throws into the pulse.
+//
 // Used by: queue.mjs (dispatch). Tested in: tests/orchestrator/lib/__tests__/gitSync.test.ts,
 //   tests/orchestrator/__tests__/queueSync.test.ts.
 // =============================================================
@@ -39,18 +46,22 @@ const BH = require('./lib/baseHealth.js');
 const GB = require('./lib/gitSurfaceBaseline.js');
 const TL = require('./lib/timeLogRows.js');
 
-const USE = `Use: ${CLI} sync [--dry-run]`;
+const USE = `Use: ${CLI} sync [--dry-run | --auto]`;
 /** A fetch or a fast-forward that hangs (a credential prompt, a lock) must never hold the merge lock without end. */
 const GIT_TIMEOUT_MS = 120_000;
+/** GITFLOW-3: the pulse waits less for one git call; a slow remote is tried again at the next due fetch. */
+const AUTO_GIT_TIMEOUT_MS = 30_000;
+/** GITFLOW-3: the time of the pulse's last fetch (the 10-minute throttle). */
+const AUTO_STATE = 'git-sync-auto.json';
 const short = (sha) => String(sha ?? '').slice(0, 12);
 
 /** git in the main checkout with a time limit and no prompt: { status, stdout, stderr }. */
-function gitTimed(args) {
+function gitTimed(args, timeout = GIT_TIMEOUT_MS) {
   const r = spawnSync('git', ['-c', 'core.quotepath=off', ...args], {
     cwd: GIT_ROOT,
     encoding: 'utf8',
     windowsHide: true,
-    timeout: GIT_TIMEOUT_MS,
+    timeout,
     maxBuffer: 64 * 1024 * 1024,
     env: { ...process.env, GIT_TERMINAL_PROMPT: '0' },
   });
@@ -162,23 +173,93 @@ function trialMerge(baseTip, remoteTip) {
   return t;
 }
 
-/** After a sync that changed the base: the base health reset (only when something was recorded) and the time log row. */
-function afterSync({ from, to, mode, remoteRef, behind, ahead }) {
+/**
+ * After a sync that changed the base: the base health reset (only when something was recorded) and the time log row
+ * (`auto: true` for the automatic one). Returns the base health line, or null when nothing was recorded.
+ */
+function afterSync({ from, to, mode, remoteRef, behind, ahead, auto = false }) {
   const file = path.join(FOLDER, 'base-health.json');
+  let line = null;
   if (fs.existsSync(file)) {
     const state = GS.syncedHealth(BH.readState(file), { from, to, branch: BASE, mode, remoteRef });
     BH.writeState(file, state);
-    console.log(GS.healthResetLine({ state, branch: BASE, ravenseat: CLI }));
+    line = GS.healthResetLine({ state, branch: BASE, ravenseat: CLI });
   }
-  TL.appendRows(TIME_LOG, { time: new Date().toISOString(), event: 'git-sync', branch: BASE, remote_ref: remoteRef, mode, from, to, behind, ahead });
+  TL.appendRows(TIME_LOG, {
+    time: new Date().toISOString(), event: 'git-sync', branch: BASE, remote_ref: remoteRef, mode, from, to, behind, ahead, ...(auto ? { auto: true } : {}),
+  });
+  return line;
+}
+
+/** GITFLOW-3: the pulse's last fetch time, or null. */
+function readAutoState() {
+  try {
+    return JSON.parse(fs.readFileSync(path.join(FOLDER, AUTO_STATE), 'utf8'))?.fetched_at ?? null;
+  } catch {
+    return null; // error-ignored: no file yet, or unreadable: a fetch is due
+  }
+}
+
+/**
+ * GITFLOW-3: one round of the automatic sync in the main checkout (lib/gitSync.js autoSync with the real git, lock and
+ * records). `throttle` false (`sync --auto` by hand): fetch now. Refused from a track worktree (null).
+ * @returns {{ state: string, fetched: boolean, changed: boolean, line: string|null } | null}
+ */
+function autoRun({ throttle }) {
+  if (queueBranchId()) return null;
+  const r = GS.autoSync({
+    git: (args) => gitTimed(args, AUTO_GIT_TIMEOUT_MS),
+    remote: REMOTE,
+    base: BASE,
+    cli: CLI,
+    hasRemote: Boolean(REMOTE && BASE && !String(REMOTE).startsWith('-') && G.hasRemote(gitRead, REMOTE)),
+    checkout: () => ({ head: git(['rev-parse', '--abbrev-ref', 'HEAD']), busy: ML.gitInProgress(gitPathOf) }),
+    // As refuseUnsafe: a drift with a stop detail stops; ensure() false without one does not.
+    surfaceOk: () => GB.ensure(FOLDER, GIT_ROOT) || !GB.stopDetail(FOLDER, GIT_ROOT, { ravenseat: CLI }),
+    takeLock: () => {
+      const got = ML.acquire(FOLDER, { task: null, command: 'sync --auto', retryMs: 0 });
+      return got.ok ? { ok: true, release: () => ML.release(FOLDER, got.lock) } : { ok: false };
+    },
+    record: (x) => afterSync({ ...x, auto: true }),
+    now: Date.now(),
+    lastFetchAt: throttle ? readAutoState() : null,
+  });
+  if (r.fetched) {
+    try {
+      fs.writeFileSync(path.join(FOLDER, AUTO_STATE), `${JSON.stringify({ fetched_at: new Date().toISOString(), state: r.state })}\n`);
+    } catch {
+      // error-ignored: without the time the next pulse fetches again, once
+    }
+  }
+  return r;
+}
+
+/**
+ * GITFLOW-3: the pulse's call (cli/pulseCheck.mjs, a WIRE line): one display line or null. Never throws into the pulse.
+ */
+export function pulseAutoSync() {
+  try {
+    return autoRun({ throttle: true })?.line ?? null;
+  } catch (e) {
+    return `SYNC: the automatic base sync could not run (${String(e?.message ?? e).split('\n')[0]}); ${CLI} sync brings the base up to date.`;
+  }
 }
 
 /** `ravenseat sync` (the usage is usage/sync.txt). */
 export function cmdSync() {
   const args = a.slice(1);
-  const unknown = args.filter((x) => x !== '--dry-run');
+  const unknown = args.filter((x) => x !== '--dry-run' && x !== '--auto');
   if (unknown.length) die(`${USE}\n(unknown: ${unknown.join(' ')})`, 2);
   const dryRun = args.includes('--dry-run');
+  if (args.includes('--auto')) {
+    if (dryRun) die(`${USE}\n(--auto and --dry-run do not go together: --auto changes the base only in the safe fast-forward case)`, 2);
+    if (queueBranchId()) die(`${CLI} sync runs from the main checkout, not from the track worktree of ${queueBranchId()}. Nothing was done.`);
+    const r = autoRun({ throttle: false });
+    const states = { 'no-remote': `No usable remote ${REMOTE} in this repository: nothing to sync.`, 'up-to-date': `${BASE} already has everything in ${REMOTE}/${BASE}: nothing to sync.`, 'fetch-failed': `${CLI} sync --auto: git fetch ${REMOTE} ${BASE} failed. ${BASE} was not changed.` };
+    console.log(r?.line ?? states[r?.state] ?? 'nothing to do');
+    if (r?.state === 'fetch-failed' || r?.state === 'failed') process.exitCode = 1;
+    return;
+  }
   // The remote and branch names go to git as arguments: one that starts with "-" would be read as an option.
   if ([REMOTE, BASE].some((n) => !n || String(n).startsWith('-')))
     die(`${CLI} sync: the remote (${REMOTE}) or base branch (${BASE}) in queue.config.json is not a plain name. Nothing was done.`);
@@ -220,7 +301,8 @@ export function cmdSync() {
     }
     fastForward(remoteTip, baseTip);
     console.log(`SYNCED: ${BASE} fast-forwarded ${short(baseTip)} -> ${short(remoteTip)} (${behind} commit(s) from ${remoteRef}).`);
-    afterSync({ from: baseTip, to: remoteTip, mode: 'fast-forward', remoteRef, behind, ahead });
+    const health = afterSync({ from: baseTip, to: remoteTip, mode: 'fast-forward', remoteRef, behind, ahead });
+    if (health) console.log(health);
     release();
     return;
   }
@@ -251,6 +333,7 @@ export function cmdSync() {
   console.log(
     `SYNCED: merged ${remoteRef} (${behind} commit(s)) into ${BASE}: ${short(baseTip)} -> ${short(commit)}, the ${ahead} unpushed commit(s) kept.`,
   );
-  afterSync({ from: baseTip, to: commit, mode: 'merge', remoteRef, behind, ahead });
+  const health = afterSync({ from: baseTip, to: commit, mode: 'merge', remoteRef, behind, ahead });
+  if (health) console.log(health);
   release();
 }
