@@ -184,3 +184,85 @@ describe('bodyReference', () => {
     expect(GI.bodyFileName('a b/../c', 3)).toBe('a_b-..-c-3.md');
   });
 });
+
+// ISSUES-POLL-1: the timer's pure parts. Locks: off by default and fail-closed; the interval is one of the seven
+// choices; due / not due follows the last try; the store keeps the owner's seen/dismissed state, never a body; the
+// new count leaves out seen, dismissed, imported and closed issues; a failure is said once per kind.
+describe('issues.poll: the timer (ISSUES-POLL-1)', () => {
+  const NOW = Date.parse('2026-12-18T12:00:00.000Z');
+  const on = (interval = '1h') => GI.pollSetup({ issues: { poll: { enabled: true, interval } } });
+  const fetched = (n: number, over: Record<string, unknown> = {}) => ({
+    number: n,
+    title: `Issue ${n}`,
+    labels: [],
+    author: 'someone',
+    createdAt: '2026-12-17T10:00:00.000Z',
+    updatedAt: '2026-12-17T11:00:00.000Z',
+    ...over,
+  });
+
+  it('is off unless enabled is exactly true; the interval is validated with a fallback to 1h', () => {
+    expect(GI.pollSetup({}).enabled).toBe(false);
+    expect(GI.pollSetup({ issues: { poll: { enabled: 'yes' } } }).enabled).toBe(false);
+    expect(Object.keys(GI.POLL_INTERVALS)).toEqual(['15m', '30m', '1h', '3h', '6h', '12h', '24h']);
+    expect(on('15m').minutes).toBe(15);
+    expect(on('24h').minutes).toBe(1440);
+    const bad = on('5m');
+    expect(bad.interval).toBe('1h');
+    expect(bad.problems[0]).toMatch(/issues\.poll\.interval is "5m"/);
+  });
+
+  it('is due when never tried or the interval has passed, never while off', () => {
+    const store = GI.emptyStore();
+    expect(GI.pollDue(store, NOW, GI.pollSetup({}))).toBe(false);
+    expect(GI.pollDue(store, NOW, on())).toBe(true);
+    const tried = { ...store, lastTry: new Date(NOW - 59 * 60_000).toISOString() };
+    expect(GI.pollDue(tried, NOW, on('1h'))).toBe(false);
+    expect(GI.pollDue(tried, NOW, on('30m'))).toBe(true);
+    expect(GI.pollDue({ ...store, lastTry: 'garbage' }, NOW, on())).toBe(true);
+  });
+
+  it('asks gh for open issues read only, and keeps no body and no URL from gh', () => {
+    const args = GI.pollArgs('acme/tool');
+    expect(args.slice(0, 2)).toEqual(['issue', 'list']);
+    expect(args.join(' ')).toMatch(/--state open/);
+    expect(args.join(' ')).not.toMatch(/body|url/);
+    expect(GI.POLL_ENV).toMatchObject({ GH_PROMPT_DISABLED: '1', GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never' });
+    const list = GI.parsePollList(JSON.stringify([{ ...raw(), body: 'SECRET BODY', url: 'https://evil.example', createdAt: '2026-12-17T10:00:00Z' }, { number: -1 }]));
+    expect(list).toHaveLength(1);
+    expect(JSON.stringify(list)).not.toMatch(/SECRET BODY|evil\.example/);
+    expect(list[0]).toMatchObject({ number: 12, author: 'someone', createdAt: '2026-12-17T10:00:00.000Z', updatedAt: null });
+    expect(GI.parsePollList('not json')).toBeNull();
+  });
+
+  it('merges a fetch: new ones count, seen/dismissed/imported/closed do not, and the link comes from the repo', () => {
+    let store = GI.mergeFetched(GI.emptyStore(), [fetched(1), fetched(2), fetched(3)], { repo: 'acme/tool', now: '2026-12-18T12:00:00.000Z', linked: (n: number) => (n === 3 ? 'GH-3' : null) });
+    expect(store.issues['1'].url).toBe('https://github.com/acme/tool/issues/1');
+    expect(GI.newIssues(store).map((x: { number: number }) => x.number)).toEqual([1, 2]);
+    expect(GI.newCountLine(store, 'ravenseat')).toBe('You have 2 new issues on GitHub: ravenseat issues review');
+    store = GI.markIssues(store, [1], 'seen').store;
+    store = GI.markIssues(store, [2], 'dismissed').store;
+    expect(GI.newCountLine(store)).toBeNull();
+    expect(GI.reviewIssues(store).map((x: { number: number }) => x.number)).toEqual([1]);
+    // The next fetch keeps the owner's state; an issue not in the answer is no longer open; a new one is new.
+    store = GI.mergeFetched(store, [fetched(1), fetched(2), fetched(4)], { repo: 'acme/tool', now: '2026-12-18T13:00:00.000Z' });
+    expect(store.issues['1'].seen).toBe(true);
+    expect(store.issues['2'].dismissed).toBe(true);
+    expect(store.issues['3'].open).toBe(false);
+    expect(GI.newCountLine(store)).toBe('You have 1 new issue on GitHub: ravenseat issues review');
+    expect(GI.markIssues(store, [99], 'seen').unknown).toEqual([99]);
+  });
+
+  it('a failure is said once per kind, and a good fetch clears it; a broken file is a fresh store', () => {
+    const f = GI.failure({ missing: true });
+    let store = GI.markFailed(GI.emptyStore(), f, '2026-12-18T12:00:00.000Z');
+    expect(GI.failureLine(store)).toMatch(/GitHub issues not fetched: gh .*not installed/);
+    store = { ...store, lastError: { ...store.lastError, shown: true } };
+    store = GI.markFailed(store, f, '2026-12-18T13:00:00.000Z');
+    expect(GI.failureLine(store)).toBeNull();
+    store = GI.markFailed(store, GI.failure({ code: 4, err: 'please run gh auth login' }), '2026-12-18T14:00:00.000Z');
+    expect(GI.failureLine(store)).toMatch(/not signed in/);
+    expect(GI.mergeFetched(store, [], { repo: 'acme/tool', now: 'x' }).lastError).toBeNull();
+    expect(GI.parseStore('{broken')).toEqual(GI.emptyStore());
+  });
+});

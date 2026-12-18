@@ -29,6 +29,7 @@ import { inspectionPulseLines } from './inspection.mjs';
 import { logLoad, roundHintLines } from './events.mjs';
 import { pulseUpdateLines } from './update.mjs';
 import { stuckPiggyback } from './pulseCheck.mjs';
+import { issuesPulseLines } from './issues.mjs';
 
 const UL = require('./lib/usageLimit.js');
 
@@ -309,6 +310,9 @@ export function cmdOrchestrator() {
     // IN-9 #61: the open owner questions in one line the orchestrator repeats in the chat (never a blocking dialog).
     const waiting = require('./lib/ownerWait.js').waitingOnYouLine(read(), { reminder: CONFIG.ownerQuestions?.reminder, quiet: { folder: FOLDER } });
     if (waiting) console.log(waiting);
+    // ISSUES-POLL-1: next to it, the new GitHub issues (information, not an owner question); starts the background fetch
+    // when issues.poll is on and due. Off: nothing, no gh call.
+    for (const l of issuesPulseLines({ kick: true })) console.log(l);
   } else if (under === 'stop') {
     fs.rmSync(CURSOR, { force: true });
     console.log('The orchestrator cursor is removed: no orchestrator is active.');

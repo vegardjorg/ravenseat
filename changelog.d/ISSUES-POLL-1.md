@@ -1,0 +1,1 @@
+Added: an opt-in timer (issues.poll, off by default, every 15 minutes to once a day, on the board's settings page) fetches the repo's open GitHub issues into a local file and says "You have N new issues on GitHub" next to Waiting on you; `ravenseat issues review`, `dismiss` and `later` go through them.

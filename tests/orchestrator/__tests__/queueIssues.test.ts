@@ -131,6 +131,61 @@ function project(config: Record<string, unknown> = {}, { lite = false } = {}) {
   return { folder, repo, rs, setGh, queue, plansText, ghCalls, configFile };
 }
 
+// ISSUES-POLL-1: the timer's command and its line next to Waiting on you (smoke tests; the pure parts are in
+// lib/__tests__/githubIssues.test.ts).
+describe('ravenseat issues poll / review (issues.poll)', () => {
+  const pollFile = (folder: string) => path.join(folder, 'issues', 'poll.json');
+
+  it('with issues.poll off: no gh call from poll, decide or the pulse, and no file', () => {
+    const p = project();
+    p.setGh({ issues: [issue(12)] });
+    const r = p.rs(['issues', 'poll', '--if-due']);
+    expect(r.code, r.out).toBe(0);
+    expect(r.out).toMatch(/issues\.poll is off/);
+    expect(p.rs(['decide']).out).not.toMatch(/issues on GitHub/);
+    p.rs(['orchestrator', 'pulse']);
+    expect(p.ghCalls()).toEqual([]);
+    expect(fs.existsSync(pollFile(p.folder))).toBe(false);
+  });
+
+  it('due: fetches into the local file (no body), the new count shows next to Waiting on you, review clears it', () => {
+    const p = project({ issues: { poll: { enabled: true, interval: '15m' } } });
+    p.setGh({ issues: [issue(12, { createdAt: '2026-12-17T10:00:00Z' }), issue(13)] });
+    const r = p.rs(['issues', 'poll', '--if-due']);
+    expect(r.code, r.out).toBe(0);
+    expect(r.out).toMatch(/2 open in acme\/tool, 2 new/);
+    const text = fs.readFileSync(pollFile(p.folder), 'utf8');
+    expect(text).not.toContain('MUST-NOT-BE-STORED');
+    expect(text).not.toContain('evil.example');
+    expect(JSON.parse(text).issues['12']).toMatchObject({ number: 12, author: 'someone', url: 'https://github.com/acme/tool/issues/12', seen: false });
+    // Not due again inside the interval: no second gh call.
+    expect(p.rs(['issues', 'poll', '--if-due']).out).toMatch(/not due yet/);
+    expect(p.ghCalls().filter((l) => l.startsWith('issue list'))).toHaveLength(1);
+    const d = p.rs(['decide']).out;
+    expect(d).toMatch(/aiting on you/);
+    expect(d).toMatch(/You have 2 new issues on GitHub: ravenseat issues review/);
+    const rv = p.rs(['issues', 'review']);
+    expect(rv.out).toMatch(/NEW #12/);
+    expect(rv.out).toMatch(/reporter text/);
+    expect(p.rs(['decide']).out).not.toMatch(/issues on GitHub/);
+    expect(p.rs(['issues', 'dismiss', '13']).out).toMatch(/Dismissed: #13/);
+    expect(p.rs(['issues', 'review']).out).not.toMatch(/#13/);
+  });
+
+  it('a gh failure is quiet: exit 0, one line once, never a stop', () => {
+    const p = project({ issues: { poll: { enabled: true } } });
+    p.setGh({ mode: 'auth' });
+    const r = p.rs(['issues', 'poll', '--quiet']);
+    expect(r.code).toBe(0);
+    expect(r.out.trim()).toBe('');
+    const first = p.rs(['decide']);
+    expect(first.code).toBe(0);
+    expect(first.out).toMatch(/GitHub issues not fetched: gh is not signed in/);
+    expect(first.out).not.toContain('gh auth login  ');
+    expect(p.rs(['decide']).out).not.toMatch(/GitHub issues not fetched/);
+  });
+});
+
 describe('ravenseat issues list', () => {
   it('lists open issues and where each would go', () => {
     const p = project();

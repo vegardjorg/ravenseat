@@ -248,6 +248,8 @@ const CORE = Object.freeze([
   'helpers', 'planReview.classes',
   // Board and talk.
   'ownerQuestions.mode', 'guidance', 'history.archiveDoneAfterDays',
+  // ISSUES-POLL-1 (owner 18.12: "a setting, open and reachable on the board"): the issue timer's switch and interval.
+  'issues.poll.enabled', 'issues.poll.interval',
   // Data out: what leaves the machine.
   'cloud.send', 'cloud.collect', 'share.queueData',
 ]);
