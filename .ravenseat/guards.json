@@ -1782,6 +1782,26 @@
         "caughtSince": null,
         "lastRed": null
       }
+    },
+    {
+      "id": "G-60",
+      "title": "Held ask read as hard deny",
+      "explain": "A red team test that picks a deny from hook outputs must tell a held ask (no-dialog default) from a hard deny, or it passes when the guard only asks.",
+      "kind": "gate",
+      "against": {
+        "signature": null,
+        "lesson": "held-ask-read-as-hard-deny"
+      },
+      "command": "node --test tests/guards/gate-34.test.mjs",
+      "task": "GATE-34",
+      "built": "2026-12-18",
+      "status": "active",
+      "measures": {
+        "runs": null,
+        "redRuns": null,
+        "caughtSince": null,
+        "lastRed": null
+      }
     }
   ]
 }
