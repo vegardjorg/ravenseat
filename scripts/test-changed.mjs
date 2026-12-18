@@ -652,6 +652,35 @@ export function prepushPick({ pick, files, slow, redteamScript = [], isHeavyRed 
  * @param {{ changed: { path: string, status: string }[], files: Map<string, string|null>, list?: Record<string,string>,
  *   raise?: string[]|null, isHeavy?: (file: string) => boolean }} o
  */
+/** The board's browser scripts: tests load them as text (readFileSync + new Function), never with an import. */
+export const BOARD_SCRIPT = /^plugin\/scripts\/orchestrator\/queue-board\/board\/([^/]+\.js)$/;
+
+/**
+ * TEST-CONSOLIDATE-1: the unit-pool tests that read a changed board script (BOARD_SCRIPT) as text: a string literal
+ * names the script ('statistics.js', or a path that ends with it) and another names the board folder ('board', or a
+ * path through queue-board/board). The import scan never sees that load, so a --unit-only gate left out the tests of
+ * a changed board/statistics.js (test audit 18.12: queueBoardStatsTop.test.ts went red on main). Map test -> the
+ * changed script it reads. Pure.
+ * @param {{ path: string, status: string }[]} changed
+ * @param {Map<string, string|null>} files
+ * @returns {Map<string, string>}
+ */
+export function boardReaders(changed, files) {
+  const out = new Map();
+  const scripts = changed.filter((c) => c.status !== 'D' && BOARD_SCRIPT.test(c.path)).map((c) => ({ path: c.path, name: BOARD_SCRIPT.exec(c.path)[1] }));
+  if (!scripts.length) return out;
+  const names = (s, n) => s === n || s.endsWith(`/${n}`) || s.endsWith(`\\${n}`);
+  const boardDir = (s) => s === 'board' || /(^|[/\\])queue-board[/\\]board([/\\]|$)/.test(s);
+  for (const [p, text] of files) {
+    if (text == null || !scripts.some((s) => text.includes(s.name)) || !isUnitFile(p, text)) continue;
+    const { strings } = scanCode(text);
+    if (!strings.some(boardDir)) continue;
+    const hit = scripts.find((s) => strings.some((x) => names(x, s.name)));
+    if (hit) out.set(p, hit.path);
+  }
+  return out;
+}
+
 export function unitOnlyPick({ changed, files, list = CONSISTENCY_TESTS, raise = null, isHeavy }) {
   const why = new Map();
   const live = changed.filter((c) => c.status !== 'D' && files.has(c.path));
@@ -666,6 +695,7 @@ export function unitOnlyPick({ changed, files, list = CONSISTENCY_TESTS, raise =
     const hit = scanCode(text).specs.flatMap((sp) => resolve(p, sp, exists)).find((d) => changedSet.has(d));
     if (hit) why.set(p, `unit neighbor: imports ${hit}`);
   }
+  for (const [t, hit] of boardReaders(changed, files)) if (!why.has(t)) why.set(t, `unit neighbor: reads ${hit}`);
   for (const t of Object.keys(list)) if (files.has(t) && !why.has(t)) why.set(t, `consistency: ${list[t]} (always in a --gate pick)`);
   const red = raise === null ? null : raiseRedteam({ changed, files, raise, ...(isHeavy ? { isHeavy } : {}) });
   for (const t of red?.tests ?? []) if (!why.has(t)) why.set(t, red.why.get(t));
