@@ -9,7 +9,7 @@
 //   1. the last commit on the branch (git log -1 --format=%ct),
 //   2. the track folder(s) in the scratchpad (<root>/<id>/, a shallow walk),
 //   3. the agent transcript(s): the agents the time log ties to the task (the track label), their .jsonl mtime and the
-//      time of their newest row,
+//      time of their newest row (each transcript through its own client, transcriptFinder; HN-2),
 //   4. the newest mtime in the worktree (skips node_modules and .git, at most `maxEntries` entries).
 // Everything is read-only and never throws: a source that cannot be read simply gives nothing.
 // =============================================================
@@ -65,9 +65,10 @@ function newestMtime(dir, { maxEntries = 4000, maxDepth = 8, freshMs = Infinity 
 }
 
 /**
- * Per task id: the agent ids the time log ties to it (the track label, fix rounds included: timeCost.taskIdFor) and the
- * time of the newest row for those agents.
- * @returns {Map<string, { agents: Set<string>, lastRow: number|null }>}
+ * Per task id: the agent ids the time log ties to it (the track label, fix rounds included: timeCost.taskIdFor), the
+ * time of the newest row for those agents, and per agent the client its rows name (HN-2: `clients`, the newest row's
+ * `client`; null when no row names one, a legacy row), so its transcript is read through its own client.
+ * @returns {Map<string, { agents: Set<string>, lastRow: number|null, clients: Map<string, string|null> }>}
  */
 function agentsByTask(rows, ids) {
   const known = new Set(ids);
@@ -81,8 +82,10 @@ function agentsByTask(rows, ids) {
   for (const r of rows ?? []) {
     const id = r?.agent_id ? agentTask.get(r.agent_id) : null;
     if (!id) continue;
-    const x = out.get(id) ?? { agents: new Set(), lastRow: null };
+    const x = out.get(id) ?? { agents: new Set(), lastRow: null, clients: new Map() };
     x.agents.add(r.agent_id);
+    if (r.client) x.clients.set(r.agent_id, String(r.client));
+    else if (!x.clients.has(r.agent_id)) x.clients.set(r.agent_id, null);
     const t = Date.parse(r.time ?? '');
     if (Number.isFinite(t) && (x.lastRow == null || t > x.lastRow)) x.lastRow = t;
     out.set(id, x);
@@ -103,6 +106,27 @@ function findTranscript(root, agentId) {
   return transcripts().findAgentTranscript(root, agentId);
 }
 
+/** The transcript reader of a row's or attempt's own client (lib/clients/index.js transcriptsOf; null: it keeps none). */
+const transcriptsOfDefault = (rowOrAttempt) => require('./clients/index.js').transcriptsOf(rowOrAttempt);
+
+/**
+ * A finder for agent transcripts in each row's own client (HN-2): (agentId, rowOrAttempt) -> path or null. The client
+ * comes from the row or attempt (`client`; none is the legacy client, Claude), never from the default. Null when that
+ * client keeps no transcript (transcriptsOf null) or the file is not there. Each client's folder is read once per finder.
+ * @param {string} mainTree
+ * @param {{ transcriptsOf?: (rowOrAttempt: unknown) => object|null }} [o]
+ * @returns {(agentId: string, rowOrAttempt?: { client?: string|null }|null) => string|null}
+ */
+function transcriptFinder(mainTree, { transcriptsOf = transcriptsOfDefault } = {}) {
+  const dirs = new Map();
+  return (agentId, rowOrAttempt = null) => {
+    const tr = transcriptsOf(rowOrAttempt);
+    if (!tr) return null;
+    if (!dirs.has(tr)) dirs.set(tr, tr.transcriptsDir(mainTree));
+    return tr.findAgentTranscript(dirs.get(tr), agentId) ?? null;
+  };
+}
+
 const mtimeOf = (p) => {
   try {
     return fs.statSync(p).mtimeMs;
@@ -114,7 +138,8 @@ const mtimeOf = (p) => {
 /**
  * The last sign of life for one track, in ms (null = nothing found).
  * @param {{ branch: string, worktree?: string|null, trackDirs?: string[], agents?: { agents: Set<string>,
- *   lastRow: number|null } | null, findTranscript?: (agentId: string) => string|null, git?: (args: string[]) => string|null,
+ *   lastRow: number|null, clients?: Map<string, string|null> } | null,
+ *   findTranscript?: (agentId: string, row?: { client: string|null }) => string|null, git?: (args: string[]) => string|null,
  *   freshMs?: number, maxEntries?: number }} x
  * @returns {{ ms: number|null, source: string|null }}
  */
@@ -141,7 +166,8 @@ function lastActivity({
   if (agents) {
     if (see(agents.lastRow, 'time log')) return best;
     for (const id of agents.agents) {
-      const p = find ? find(id) : null;
+      // The agent's own client (HN-2): a client without transcripts gives null, so this source simply says nothing.
+      const p = find ? find(id, { client: agents.clients?.get(id) ?? null }) : null;
       if (p && see(mtimeOf(p), 'transcript')) return best;
     }
   }
@@ -201,14 +227,40 @@ function launchedLife(launched, { alive = null, readBeat = heartbeatMs } = {}) {
  * `launched` { at, pid, heartbeat_file, mode }) is checked too, also without a session id: its pid through
  * lib/pidIdentity.js holderAlive (pid reuse: started = launched.at; not for mode cloud, whose pid is not on this machine)
  * and its heartbeat file (launchedLife). Read only; a source that cannot be read gives nothing, so nothing is said.
- * @param {{ tasks: object[], rows: object[], cursor?: object|null, find: (agentId: string) => string|null,
- *   sessionOf: (p: string) => string|null, now?: number, quietMin: number,
+ * HN-2: the transcript is read through the attempt's own client (transcriptsOf(attempt), lib/clients/index.js); an
+ * attempt whose client keeps no transcript is `unknown` (goneReading), never gone, whatever its pid or heartbeat says.
+ * @param {{ tasks: object[], rows: object[], cursor?: object|null,
+ *   find: (agentId: string, attempt: object, tr: object) => string|null, sessionOf?: (p: string, tr: object) => string|null,
+ *   transcriptsOf?: (attempt: object) => object|null, now?: number, quietMin: number,
  *   alive?: (holder: { pid: number, started: unknown }) => boolean, readBeat?: (file: string) => number|null }} x
  * @returns {{ id: string, attempt: string, agent: string|null, quietMs: number, sign: string, by?: string, pid?: number }[]}
  */
-function goneAttempts({ tasks, rows, cursor = null, find, sessionOf, now = Date.now(), quietMin, alive = null, readBeat = heartbeatMs }) {
+function goneAttempts(x) {
+  return goneReading(x).gone;
+}
+
+/**
+ * goneAttempts with the attempts it could not judge (HN-2): `unknown` lists the running attempts whose client keeps no
+ * transcript (transcriptsOf null), { id, attempt, agent, client, why: 'no-transcript' }, so a reader says "unknown"
+ * for them instead of "gone" or nothing.
+ * @returns {{ gone: ReturnType<typeof goneAttempts>, unknown: { id: string, attempt: string, agent: string|null,
+ *   client: string|null, why: string }[] }}
+ */
+function goneReading({
+  tasks,
+  rows,
+  cursor = null,
+  find,
+  sessionOf = (p, tr) => tr?.sessionOfTranscript?.(p) ?? null,
+  transcriptsOf = transcriptsOfDefault,
+  now = Date.now(),
+  quietMin,
+  alive = null,
+  readBeat = heartbeatMs,
+}) {
   const AT = require('./logic/attempt.js');
-  if (!(quietMin > 0)) return [];
+  const unknown = [];
+  if (!(quietMin > 0)) return { gone: [], unknown };
   const ended = (rows ?? []).filter((r) => r?.event === 'session' && r.trigger === 'end' && r.session_id).map((r) => r.session_id);
   const out = [];
   for (const o of tasks ?? []) {
@@ -217,10 +269,15 @@ function goneAttempts({ tasks, rows, cursor = null, find, sessionOf, now = Date.
     if (x?.state !== 'running') continue;
     const launch = launchedLife(x.launched, { alive, readBeat });
     if (!x.session_id && !launch) continue;
+    const tr = transcriptsOf(x);
+    if (!tr) {
+      unknown.push({ id: o.id, attempt: x.id, agent: x.session_id ?? null, client: x.client ?? null, why: 'no-transcript' });
+      continue;
+    }
     let transcript = null;
     try {
-      const p = x.session_id ? find(x.session_id) : null;
-      if (p) transcript = { session: sessionOf(p), mtimeMs: fs.statSync(p).mtimeMs };
+      const p = x.session_id ? find(x.session_id, x, tr) : null;
+      if (p) transcript = { session: sessionOf(p, tr), mtimeMs: fs.statSync(p).mtimeMs };
     } catch {
       transcript = null; // error-ignored: no transcript known, nothing is said
     }
@@ -232,7 +289,19 @@ function goneAttempts({ tasks, rows, cursor = null, find, sessionOf, now = Date.
     const gone = AT.goneAgent({ attempt: x, transcript, lastRowMs, ended, cursor, now, quietMin, launch });
     if (gone) out.push({ id: o.id, attempt: x.id, ...gone });
   }
-  return out;
+  return { gone: out, unknown };
 }
 
-module.exports = { newestMtime, agentsByTask, transcriptsRoot, findTranscript, lastActivity, goneAttempts, launchedLife, heartbeatMs, SKIP_DIRS };
+module.exports = {
+  newestMtime,
+  agentsByTask,
+  transcriptsRoot,
+  findTranscript,
+  transcriptFinder,
+  lastActivity,
+  goneAttempts,
+  goneReading,
+  launchedLife,
+  heartbeatMs,
+  SKIP_DIRS,
+};

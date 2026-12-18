@@ -192,20 +192,19 @@ export function costEstimateState(queue, uncommitted, usage) {
   };
 }
 // ---- The orchestrator's routine as a script and cost per task ---------------------------------------------
-// The agent transcripts, from the default client's adapter (lib/clients/claude/transcript.js, the same source as
-// hook-time.mjs). QUEUE_TRANSCRIPTS overrides (tests).
-// Resolved at first use (SPD-6), not at import: the same adapter and folder, without loading the clients for every command.
-let transcriptsAt;
-const transcripts = () => (transcriptsAt ??= (() => {
-  const tr = cl().clientFor().transcripts;
-  return { tr, dir: tr.transcriptsDir(MAIN_TREE) };
-})());
+// The agent transcripts, through the client of the row or attempt (lib/trackActivity.js transcriptFinder over
+// lib/clients/index.js transcriptsOf, HN-2; no row or no client is the legacy client, Claude, as hook-time.mjs writes).
+// QUEUE_TRANSCRIPTS overrides (tests). Made at first use (SPD-6), not at import: each client's folder is read once.
+let finderAt;
 // As in hook-time.mjs: huge transcripts are not analyzed (the time log's last row is used instead).
 const MAX_TRANSCRIPT = 300 * 1024 * 1024;
-/** The path to the transcript for an agent, or null. */
-export function findTranscript(agentId) {
-  const { tr, dir } = transcripts();
-  return tr.findAgentTranscript(dir, agentId);
+/**
+ * The path to the transcript for an agent, or null. `rowOrAttempt` names its client ({ client }): null when that client
+ * keeps no transcript (Codex, Antigravity today), so a reader says unknown instead of reading a Claude path.
+ */
+export function findTranscript(agentId, rowOrAttempt = null) {
+  finderAt ??= require('./lib/trackActivity.js').transcriptFinder(MAIN_TREE);
+  return finderAt(agentId, rowOrAttempt);
 }
 /**
  * One streamed pass over an agent's transcript (TM-1: never the whole file in memory; readLines and
@@ -283,7 +282,7 @@ export function recordKilledAgents(o, to = new Date().toISOString()) {
     const rows = [];
     for (const start of TLR.agentsWithoutDone(readTimeLog({ from }), { from })) {
       if (to && Date.parse(start.time) > Date.parse(to)) continue;
-      const filePath = findTranscript(start.agent_id);
+      const filePath = findTranscript(start.agent_id, start);
       if (!filePath) continue;
       if (Date.now() - fs.statSync(filePath).mtimeMs < KILLED_QUIET_MS) continue;
       const d = readTranscript(filePath);
@@ -544,9 +543,10 @@ export function findSilent(queue, { rows = null } = {}) {
         listProcesses: SNAP.listProcesses,
         detailsFor(x) {
           const o = candidates.find((c) => c.id === x.id);
-          const ids = [...(agents.get(x.id)?.agents ?? [])];
+          const a = agents.get(x.id);
+          const ids = [...(a?.agents ?? [])];
           const newest = ids
-            .map((id) => ({ id, p: findTranscript(id) }))
+            .map((id) => ({ id, p: findTranscript(id, { client: a?.clients?.get(id) ?? null }) }))
             .filter((t) => t.p)
             .map((t) => ({ ...t, ms: fs.statSync(t.p).mtimeMs }))
             .sort((p, q) => q.ms - p.ms)[0];
@@ -607,8 +607,9 @@ export function findSpinning(queue, { silent = [], rows = null } = {}) {
         continue;
       }
       // The agent's newest transcript (a fix round's agent is newer than the first one).
-      const newest = [...(agents.get(o.id)?.agents ?? [])]
-        .map((id) => findTranscript(id))
+      const a = agents.get(o.id);
+      const newest = [...(a?.agents ?? [])]
+        .map((id) => findTranscript(id, { client: a?.clients?.get(id) ?? null }))
         .filter(Boolean)
         .map((p) => ({ p, ms: fs.statSync(p).mtimeMs }))
         .sort((p, q) => q.ms - p.ms)[0];
@@ -688,8 +689,8 @@ export function findGone(queue, tasks = queue?.tasks ?? [], rows = null, { faile
       tasks: open,
       rows: list,
       cursor: readCursor(),
+      // HN-2: each attempt's own client (find gets the attempt; sessionOf the reader transcriptsOf gave it).
       find: findTranscript,
-      sessionOf: (p) => cl().clientFor().transcripts.sessionOfTranscript(p),
       quietMin,
     });
   } catch {
