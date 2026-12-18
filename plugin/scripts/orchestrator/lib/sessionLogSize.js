@@ -47,16 +47,18 @@ function thresholdBytes(config) {
 /**
  * The current session's transcript: the payload's transcript_path when given, else <transcripts folder of mainTree>/
  * <session>.jsonl for a valid session id, else null.
- * @param {{ transcript?: string|null, session?: string|null, mainTree?: string|null, dir?: string|null }} o
+ * @param {{ transcript?: string|null, session?: string|null, mainTree?: string|null, dir?: string|null, host?: object }} o
+ *   host: currentHost's { env, cursor } (default: this process; HN-3b)
  */
-function transcriptFor({ transcript = null, session = null, mainTree = null, dir = null } = {}) {
+function transcriptFor({ transcript = null, session = null, mainTree = null, dir = null, host } = {}) {
   if (typeof transcript === 'string' && transcript) return transcript;
   if (typeof session !== 'string' || !SESSION_ID.test(session)) return null;
   let folder = dir;
   if (!folder) {
     if (!mainTree) return null;
     try {
-      folder = require('./clients/index.js').clientFor().transcripts.transcriptsDir(mainTree);
+      // The host session's adapter (lib/hostSession.js, HN-3b); a host without transcripts has no file, so no warning.
+      folder = require('./hostSession.js').hostPart('transcripts', host)?.transcriptsDir(mainTree) ?? null;
     } catch {
       return null; // error-ignored: no folder, no file, no warning
     }

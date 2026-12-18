@@ -264,16 +264,20 @@ function ownerAnswerOf(jsonlText, { now = Date.now() } = {}) {
   return out;
 }
 
-/** The owner's latest chat message from the end of the transcript file (transcript_path), or null. Never throws. */
-function ownerLineOfTranscript(file) {
-  return ownerAnswerOfTranscript(file)?.text ?? null;
+/**
+ * The owner's latest chat message from the end of the transcript file (transcript_path), or null. Never throws.
+ * `host` is currentHost's { env, cursor } (default: this process; HN-3b).
+ */
+function ownerLineOfTranscript(file, { host } = {}) {
+  return ownerAnswerOfTranscript(file, { host })?.text ?? null;
 }
 
 /** r2: ownerLineOfTranscript with the message's key (ownerAnswerOf), or null. Never throws. */
-function ownerAnswerOfTranscript(file) {
+function ownerAnswerOfTranscript(file, { host } = {}) {
   if (typeof file !== 'string' || !file) return null;
   try {
-    const tail = require('../clients/index.js').clientFor().transcripts.readTail(file, OWNER_LINE_TAIL);
+    // The owner's session is the host's (lib/hostSession.js, HN-3b); a host without transcripts knows no owner line.
+    const tail = require('../hostSession.js').hostPart('transcripts', host)?.readTail(file, OWNER_LINE_TAIL) ?? null;
     return tail ? ownerAnswerOf(tail.text) : null;
   } catch {
     return null; // error-ignored: no owner line known; the question stays (fail closed)

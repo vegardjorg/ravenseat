@@ -237,14 +237,15 @@ function powerRow({ event, hook, power, result, detail, now = Date.now() }) {
  * The push guard's decision for `git <argv>` as the main session would run it (hook-push-guard.mjs decideShell, loaded as
  * a library): the secret scan, push-check's verdict (base health, the full gate or its proof), the push mode's own
  * question and every other rule of the guard. null = the guard says nothing (the push may run). Fails closed.
+ * `client` is the adapter that reads the payload (HN-3b, form P: a bridge passes its own; default: the default client).
  * @returns {Promise<{ decision: string, reason: string }|null>}
  */
-async function decideWithGuard(command, { root }) {
+async function decideWithGuard(command, { root, client }) {
   try {
     globalThis.RAVENSEAT_HOOK_LIBRARY = true;
     const { pathToFileURL } = require('node:url');
     const { decideShell } = await import(pathToFileURL(path.join(__dirname, '..', 'hook-push-guard.mjs')).href);
-    const HK = require('./clients/index.js').clientFor().hooks;
+    const HK = (client ?? require('./clients/index.js').clientFor()).hooks;
     const p = HK.read({ tool_name: 'Bash', tool_input: { command }, cwd: root, session_id: 'user-hook' });
     const r = decideShell(p, {});
     return r && r.decision ? { decision: r.decision, reason: String(r.reason ?? r.decision) } : null;

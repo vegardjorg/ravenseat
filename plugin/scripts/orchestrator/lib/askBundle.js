@@ -144,11 +144,14 @@ function toolLine(c) {
  * @param {string} text the transcript, or its last TAIL_BYTES
  * @returns {string} the entries in order, newest last
  */
-function transcriptTail(text, { fromStart = false } = {}) {
+function transcriptTail(text, { fromStart = false, host } = {}) {
   const lines = String(text ?? '').split('\n');
   if (!fromStart) lines.shift();
-  // The rows in the adapter's terms (0w W2b1): an assistant row's parts in order, the handback already picked out.
-  const E = require('./clients/index.js').clientFor().entries;
+  // The rows in the adapter's terms (0w W2b1): an assistant row's parts in order, the handback already picked out. The
+  // host session's adapter (lib/hostSession.js, HN-3b; `host` is currentHost's { env, cursor }); a host without entries
+  // gives no rows.
+  const E = require('./hostSession.js').hostPart('entries', host);
+  if (!E) return '';
   const out = [];
   for (const l of lines) {
     if (!l.trim()) continue;
