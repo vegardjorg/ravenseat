@@ -687,6 +687,8 @@ function drawFilterMenu() {
         // UX-1: the old Reset (only the checkboxes) is the same Clear all as at the top of the menu.
         'data-focus': 'clear-all-bottom',
         text: 'Clear all',
+        // cicd-RV76 (UX-1 review design L1): its own accessible name, so a screen reader tells it from the top one.
+        'aria-label': 'Clear all, at the end of the menu',
         title:
           'Empty the search, the checked filters, the preset view or saved filter and the quick toggles, and show every card again',
         disabled: !anythingFilters(),
