@@ -1,0 +1,1 @@
+Fixed: the 200 MB session log advice after a compaction now shows to you; the review package lists project briefs; a brief link outside the briefs folder is never read; track restores keep `$` paths and stay under the context limit; cancel keeps a branch a detached worktree still holds.
