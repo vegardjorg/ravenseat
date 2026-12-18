@@ -1,0 +1,1 @@
+Hardened: `add` refuses an orchestrator-written task with no checkable acceptance, an unowned test file, a new file outside new_files or a guard without a "never" criterion, each with a one-line fix, and names unowned callers of a changed export as an `--add-files` hint.
