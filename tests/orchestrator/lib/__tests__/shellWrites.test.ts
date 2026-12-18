@@ -56,6 +56,40 @@ describe('SHELLWRITES-QUOTE-FP-1: single quotes are literal text', () => {
   });
 });
 
+// PWSH-ASSIGN-RED-1: PowerShell's `$id=$null` (a constant, no space) and a loop variable as a block's first statement
+// are expression statements; a value from a command, a name bash can set, or a call through the variable still asks.
+describe('PWSH-ASSIGN-RED-1: a constant assignment and a block value are no command word', () => {
+  const repo = path.resolve('/work/repo');
+  const data = join(repo, 'scripts', '.queue');
+  const tmp = path.resolve('/tmp-fake');
+  const where = { transcript: null, folderOf: () => data, cwd: repo, tmp, env: { TMP: tmp, TEMP: tmp } };
+  const finding = (command: string, env = {}) => SW.ownerRecordShellFinding(command, { ...where, env: { ...where.env, ...env } });
+
+  it.each([
+    '$id=$null; git log -1',
+    '$ok=$TRUE; $n=3; $x=-1.5; git status',
+    'foreach ($n in 1..3) { $n }',
+    '$id=$null; gh run list --limit 1; git log -1; foreach ($n in 1..3) { $n }',
+  ])('passes: %s', (command) => {
+    expect(finding(command), command).toBeNull();
+  });
+
+  it.each([
+    '$id=rm x',
+    '$id=$c; git log -1',
+    'id=rm; $id=$null',
+    'foreach ($n in 1..3) { $n; & $n }',
+    'foreach ($n in 1..3) { & $n }',
+    '{ $n }',
+  ])('asks: %s', (command) => {
+    expect(finding(command)?.decision, command).toBe('ask');
+  });
+
+  it('a name the environment sets stays a run-time command word', () => {
+    expect(finding('$id=$null; git log -1', { id: 'rm' })?.decision).toBe('ask');
+  });
+});
+
 // SHELLWRITES-PREFIX-1 (outside audit 18.12, claims 2-3): a lead word's flags and values hid the command after them,
 // timeout was no lead word, and short shell flag forms (bash -ce, pwsh -com, pwsh -encoded) were missed.
 describe('SHELLWRITES-PREFIX-1: lead word flags and short shell flag forms', () => {
