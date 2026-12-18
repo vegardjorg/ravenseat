@@ -47,6 +47,9 @@ const SUMMARY_KEEP = [
   /\bRESULT status=\S/,
   /^WIRING: \d+ open item/,
   /^\s*subagent_type=\S/,
+  // FOLD-2b: the folded parts, which receive printed last before the summary (the UNFOLDED part is a waiting task again).
+  /^Parts of \S+ done: /,
+  /^UNFOLDED: part /,
 ];
 
 /** At most this many copied lines (a long dispatch list stays readable; the frame says how many were left out). */

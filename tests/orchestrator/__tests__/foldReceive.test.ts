@@ -126,9 +126,13 @@ describe('receive prints the folded parts', () => {
     expect(r.code).toBe(0);
     expect(r.out).toContain('Parts of A done: A.2.');
     expect(r.out).toMatch(/UNFOLDED: part A\.3 is a waiting task again \(M\): not reported in track-result\.md/);
-    // The UNFOLDED line comes at the end of the output.
+    // The UNFOLDED line comes at the end of the output: last before receive's summary block (RECEIVE-SUMMARY-1), and
+    // copied into that block as its last key line.
     const lines = r.out.trimEnd().split(/\r?\n/);
-    expect(lines[lines.length - 1]).toMatch(/^UNFOLDED: part A\.3/);
+    expect(lines[lines.length - 1]).toBe('END SUMMARY A');
+    expect(lines[lines.length - 2]).toMatch(/^UNFOLDED: part A\.3/);
+    const start = lines.findIndex((l) => l.startsWith('SUMMARY A ('));
+    expect(lines[start - 1]).toBe(lines[lines.length - 2]);
     const m = p.tasks().find((t) => t.id === 'M')!;
     expect(m.status).toBe('waiting');
     expect(m.folded_into).toBeUndefined();
