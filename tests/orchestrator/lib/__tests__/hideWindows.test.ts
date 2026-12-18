@@ -232,9 +232,9 @@ function detachedBypasses(rel: string, raw: string): string[] {
     const at = m.index ?? 0;
     const line = text.slice(0, at).split('\n').length;
     const before = text.slice(Math.max(0, at - 600), at);
-    // An injected starter (spawnImpl, start) is named by no fixed word; the option inside hiddenStart( in the same
-    // statement is hidden whatever calls it.
-    if (before.slice(before.lastIndexOf(';') + 1).includes('hiddenStart(')) continue;
+    // No statement-wide pass on hiddenStart( anywhere before the option: { env: hiddenStart(o).env, detached: true }
+    // would slip through. An injected starter (spawnImpl, start) is still covered by the next rule (option inside
+    // hiddenStart({ ... }) itself) and by the span check after it.
     // The option written inside hiddenStart({ ... detached: true }) itself is hidden, whatever the start is named.
     const hs = before.lastIndexOf('hiddenStart(');
     if (hs >= 0 && !before.slice(hs).includes(';') && !before.slice(hs).includes(')')) continue;

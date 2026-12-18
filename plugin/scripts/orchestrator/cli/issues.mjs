@@ -357,12 +357,11 @@ const KICK_HOLD_MS = 60_000;
 /** Starts `issues poll --if-due --quiet` detached: argv, no shell, hidden window, gh prompts off. Never throws. */
 function kickPoll() {
   try {
-    const child = spawn(process.execPath, [path.join(HERE, 'queue.mjs'), 'issues', 'poll', '--if-due', '--quiet'], {
+    const child = spawn(process.execPath, [path.join(HERE, 'queue.mjs'), 'issues', 'poll', '--if-due', '--quiet'], require('./lib/hideWindows.cjs').hiddenStart({
       detached: true,
       stdio: 'ignore',
-      windowsHide: true,
       env: { ...process.env, ...GI().POLL_ENV, QUEUE_WAIT: 'off' },
-    });
+    }));
     child.on('error', () => {});
     child.unref();
     return true;
