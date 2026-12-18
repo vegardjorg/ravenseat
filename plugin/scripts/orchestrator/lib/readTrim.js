@@ -7,7 +7,8 @@
 // additionalContext that the file was cut, so the agent never believes the file ends there.
 // What stays as it was: an ordinary code file between the largeFiles limit and blockLines is still denied with its
 // outline (never cut silently), and a Read with offset or limit, an image, a PDF or a notebook is never touched.
-// Pure: no file system, no process; the hook counts the lines and adds the outline (lib/readOutline.js).
+// Pure except trimAllowed (the file system comes in as a parameter); the hook counts the lines and adds the outline
+// (lib/readOutline.js). The allow is only given inside the project root or the agent's own tool-results (trimAllowed).
 // Settings (read from config().readGuard, defaults here): trim (on/off, default on), trimLines (default 400),
 // trimPatterns (more glob patterns, relative to the root, that count as noise).
 // =============================================================
@@ -150,4 +151,54 @@ function trimAnswer(toolInput, plan, note) {
   };
 }
 
-module.exports = { TRIM_LINES, NOISE_HEAD, NOISE_TAIL, trimSettings, noiseKind, planTrim, trimNote, trimAnswer };
+/** Is `p` (a resolved path) the folder `base` or inside it? Without case and with either slash on Windows. */
+function within(base, p, platform) {
+  const P = platform === 'win32' ? path.win32 : path.posix;
+  const fold = (x) => (platform === 'win32' ? x.replace(/\//g, '\\').toLowerCase() : x);
+  const rel = P.relative(fold(base), fold(p));
+  return rel === '' || (!rel.startsWith('..') && !P.isAbsolute(rel));
+}
+
+const isUnc = (p) => /^(\\\\|\/\/)/.test(String(p));
+
+/**
+ * May the trim answer allow this Read (security review H1)? A PreToolUse "allow" skips Claude Code's own permission
+ * prompt, ask rules and auto-mode check, so it is only given for a file whose REAL path (symlinks and junctions resolved,
+ * ../ resolved) is inside the project root (agent worktrees live under it), or in the agent's own session tool-results
+ * folder (<config dir>/projects/<project>/<session>/tool-results/). A UNC path, a path that cannot be resolved, or
+ * anything else: false, and the hook gives today's answer. Never throws.
+ * @param {string} abs  the absolute path of the Read
+ * @param {{ root?: string|null, session?: string|null, configDir?: string|null, fs?: typeof import('node:fs'),
+ *   platform?: string }} o
+ */
+function trimAllowed(abs, { root, session, configDir, fs, platform = process.platform } = {}) {
+  try {
+    if (!abs || isUnc(abs) || !fs) return false;
+    const real = fs.realpathSync.native(abs);
+    if (isUnc(real)) return false;
+    const realOf = (p) => {
+      if (!p || isUnc(p)) return null;
+      try {
+        const r = fs.realpathSync.native(p);
+        return isUnc(r) ? null : r;
+      } catch {
+        return null;
+      }
+    };
+    const top = realOf(root);
+    if (top && within(top, real, platform)) return true;
+    const sid = typeof session === 'string' && /^[\w-]+$/.test(session) ? session : null;
+    const projects = realOf(configDir ? path.join(configDir, 'projects') : null);
+    if (sid && projects && within(projects, real, platform)) {
+      const P = platform === 'win32' ? path.win32 : path.posix;
+      const parts = P.relative(projects, real).split(/[\\/]/);
+      // <project>/<session>/tool-results/<file>
+      return parts.length === 4 && parts[1].toLowerCase() === sid.toLowerCase() && parts[2].toLowerCase() === 'tool-results';
+    }
+    return false;
+  } catch {
+    return false; // fail closed to today's answer
+  }
+}
+
+module.exports = { TRIM_LINES, NOISE_HEAD, NOISE_TAIL, trimSettings, noiseKind, planTrim, trimNote, trimAnswer, trimAllowed };

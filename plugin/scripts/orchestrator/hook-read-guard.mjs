@@ -20,6 +20,8 @@
 //     or of any text file over blockLines, runs trimmed: allow + updatedInput with limit (the tail of a log or .jsonl) +
 //     a note "trimmed to lines A-B of M" (with the outline for a long file). lib/readTrim.js; readGuard.trim false
 //     turns it off; it fails open. An ordinary code file under blockLines keeps the denial (never cut silently).
+//     The allow is only given when the file's real path is inside the project root or the agent's own session
+//     tool-results folder (trimAllowed): anywhere else the Read gets today's answer, so Claude Code's own checks run.
 //   - For track and track-d a Read that is let through gives a SOFT read hint (additionalContext, never block) when a file
 //     over about 300 lines is read whole (READ_HINT_MAX_LINES), or the same file is read whole a second time. The logic lives
 //     in readHint.js; the state in <Temp>/queue-read-hint/<agent_id>.json (READ_HINT_STATE overrides).
@@ -297,6 +299,10 @@ function trimRead(input, abs, ti, countLines, rules, cfg) {
       settings: T.trimSettings(cfg?.readGuard),
     });
     if (!plan) return false;
+    // Security review H1: "allow" skips Claude Code's own permission checks, so only inside the root (real path) or the
+    // agent's own tool-results; anything else gets today's answer.
+    const configDir = require('./lib/clients/claude/folder.js').claudeDir();
+    if (!T.trimAllowed(abs, { root: cfg?.root, session: input.session, configDir, fs })) return false;
     let note = T.trimNote(plan, abs);
     if (plan.kind === 'long') {
       try {

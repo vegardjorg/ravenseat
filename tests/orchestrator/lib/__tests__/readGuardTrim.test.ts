@@ -7,6 +7,9 @@
 // =============================================================
 import { describe, expect, it } from 'vitest';
 import { createRequire } from 'node:module';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 
 const require = createRequire(import.meta.url);
 const T = require('../../../../plugin/scripts/orchestrator/lib/readTrim.js');
@@ -80,6 +83,52 @@ describe('readTrim: untouched calls', () => {
     expect(T.planTrim()).toBeNull();
     expect(T.planTrim({ filePath: '/r/a.log', countLines: Number.NaN })).toBeNull();
     expect(T.planTrim({ filePath: '/r/a.ts', countLines: 5000, blockLines: 'x' as unknown as number })).toBeNull();
+  });
+
+  it('trimAllowed: only a real path inside the root or the own session tool-results (security H1)', () => {
+    const base = fs.mkdtempSync(path.join(os.tmpdir(), 'trim-scope-'));
+    try {
+      const root = path.join(base, 'root');
+      const out = path.join(base, 'other');
+      fs.mkdirSync(path.join(root, 'logs'), { recursive: true });
+      fs.mkdirSync(out, { recursive: true });
+      const inside = path.join(root, 'logs', 'a.jsonl');
+      const outside = path.join(out, 'b.jsonl');
+      fs.writeFileSync(inside, 'x\n');
+      fs.writeFileSync(outside, 'x\n');
+      const o = { root, fs };
+      expect(T.trimAllowed(inside, o)).toBe(true);
+      expect(T.trimAllowed(outside, o)).toBe(false);
+      expect(T.trimAllowed(path.join(root, '..', 'other', 'b.jsonl'), o)).toBe(false);
+      expect(T.trimAllowed(path.join(root, 'logs', 'gone.jsonl'), o)).toBe(false);
+      expect(T.trimAllowed('\\\\server\\share\\a.jsonl', o)).toBe(false);
+      expect(T.trimAllowed(inside, { root, fs: undefined })).toBe(false);
+      if (process.platform === 'win32') expect(T.trimAllowed(inside.toUpperCase(), o)).toBe(true);
+      // A link inside the root that points outside: the real path decides.
+      let linked = false;
+      try {
+        fs.symlinkSync(out, path.join(root, 'link'), 'junction');
+        linked = true;
+      } catch {
+        // the OS will not create one here: that case is skipped
+      }
+      if (linked) expect(T.trimAllowed(path.join(root, 'link', 'b.jsonl'), o)).toBe(false);
+      // The agent's own session tool-results, and not another session's.
+      const cfgDir = path.join(base, 'cfg');
+      const own = path.join(cfgDir, 'projects', 'p', 'sess-1', 'tool-results', 't.txt');
+      const theirs = path.join(cfgDir, 'projects', 'p', 'sess-2', 'tool-results', 't.txt');
+      const transcript = path.join(cfgDir, 'projects', 'p', 'sess-1.jsonl');
+      for (const f of [own, theirs, transcript]) {
+        fs.mkdirSync(path.dirname(f), { recursive: true });
+        fs.writeFileSync(f, 'x\n');
+      }
+      const s = { root, fs, session: 'sess-1', configDir: cfgDir };
+      expect(T.trimAllowed(own, s)).toBe(true);
+      expect(T.trimAllowed(theirs, s)).toBe(false);
+      expect(T.trimAllowed(transcript, s)).toBe(false);
+    } finally {
+      fs.rmSync(base, { recursive: true, force: true });
+    }
   });
 
   it('bad settings fall back to the defaults', () => {
