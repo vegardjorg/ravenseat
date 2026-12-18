@@ -631,6 +631,7 @@ export function stateData(ctx) {
         approval: live.approval,
         // Tracks that auto mode refused, or that fail the same tool again and again (one small file, not cached either).
         toolTrouble: live.toolTrouble,
+        gateLanes: require('../../lib/pulseRuns.js').gateLanes(),
         // OF-2: deliveries that change protected paths they do not own (a Decisions card with one Approve each).
         // GRANT-FILTER-2: a path the grant decision grants is not on it.
         missingFiles: reviewFilesNow.missing,
