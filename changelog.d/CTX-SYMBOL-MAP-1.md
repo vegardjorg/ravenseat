@@ -1,0 +1,1 @@
+Added: track missions list where things are in the task's large owned files (top-level declarations with line numbers, at most 50 lines), so agents reach their first edit with fewer search calls; `mission.outline: false` turns it off.

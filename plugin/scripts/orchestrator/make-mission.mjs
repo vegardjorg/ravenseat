@@ -38,6 +38,8 @@
 //     not in git at --head (gitignored, or not committed) gets its absolute path in the tree that has it, and a file
 //     under privatePaths with read: false becomes a private line. Without git (or an unknown --head) paths stay as
 //     written. A track block without header lines and with only committed paths gives the same text as before.
+//   - CTX-SYMBOL-MAP-1: after the read-first list, "Where things are in your files": the lib/readOutline.js outline of
+//     the queue task's owned files over 150 lines, at most 50 lines in all (outlineSection; mission.outline false = off).
 //   - U5: every prompt ends with an 8-line checklist (missionText.js missionChecklist): owned files, the do-not list,
 //     the acceptance criteria and the verify command, from the queue task with the same id when queue.json has one.
 //
@@ -49,8 +51,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
 
 const require = createRequire(import.meta.url);
+// Run as a script (fill and resume start it as a child), or imported by a unit test for the pure helpers below.
+const IS_MAIN = Boolean(process.argv[1]) && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 const O = require('./missionText.js');
 const PP = require('./lib/privatePaths.js');
 const { config } = require('./lib/queueConfig.js');
@@ -98,13 +103,13 @@ const arg = (name) => {
 const commonFile = arg('--common');
 const trackFile = arg('--track');
 const head = arg('--head');
-if (!commonFile || !trackFile || !head) {
+if (IS_MAIN && (!commonFile || !trackFile || !head)) {
   console.error('use: make-mission.mjs --common <file> --track <file> --head <sha> [--out <folder>]');
   process.exit(2);
 }
-const out = arg('--out') ?? path.dirname(trackFile);
-const common = fs.readFileSync(commonFile, 'utf8');
-const track = fs.readFileSync(trackFile, 'utf8');
+const out = IS_MAIN ? (arg('--out') ?? path.dirname(trackFile)) : '';
+const common = IS_MAIN ? fs.readFileSync(commonFile, 'utf8') : '';
+const track = IS_MAIN ? fs.readFileSync(trackFile, 'utf8') : '';
 
 // ---- Placing a read-first path for the agent's worktree (roadmap 0p2 B3) -------------------------------------------
 //
@@ -206,6 +211,95 @@ function evidenceLabels() {
   }
 }
 
+// ---- Where things are in the owned files (CTX-SYMBOL-MAP-1) ---------------------------------------------------------
+//
+// Tracks needed a median of about 23 tool calls before their first edit, many of them finding things in files they
+// already own. The mission gets the lib/readOutline.js outline (top-level declarations and headings with line numbers)
+// of each owned file over OUTLINE_MIN_LINES lines, at most OUTLINE_CAP lines in all, in the per-track part after the
+// shared cache prefix. The small first step of plan entry PL-CODE-INDEX-WITH-SYMBOL-1 (no reference graph, no ranking).
+// Off: mission.outline false in queue.config.json. Fails open: any error gives no section.
+
+/** Owned files with more lines than this get an outline. */
+export const OUTLINE_MIN_LINES = 150;
+/** The section's cap in lines (file lines, entries and "+N more" lines together; the two heading lines not counted). */
+export const OUTLINE_CAP = 50;
+/** The fewest lines a file gets in the section (its own line, at least one entry, a "+N more" line). */
+const OUTLINE_FILE_MIN = 3;
+
+/** Is the mission outline on (mission.outline, default on). */
+export const outlineEnabled = (cfg) => cfg?.mission?.outline !== false;
+
+/**
+ * The "Where things are in your files" section for the owned files, or '' (off, no file over the line limit, no
+ * entries, or any error).
+ * @param {string[]} files  repo-relative owned files
+ * @param {{ read: (rel: string) => string|null, enabled?: boolean, cap?: number, minLines?: number }} o
+ *   read = the file's text, or null when it is missing, outside the repo or private
+ * @returns {string}
+ */
+export function outlineSection(files, o) {
+  try {
+    if (!o || o.enabled === false || !Array.isArray(files)) return '';
+    const R = require('./lib/readOutline.js');
+    const countLines = require('./lib/instructionSize.js').lineCount;
+    const cap = o.cap ?? OUTLINE_CAP;
+    const minLines = o.minLines ?? OUTLINE_MIN_LINES;
+    const found = [];
+    for (const rel of [...new Set(files.filter((f) => typeof f === 'string' && f))]) {
+      const kind = R.outlineKind(rel);
+      if (!kind) continue;
+      const text = o.read(rel);
+      if (typeof text !== 'string') continue;
+      const lines = countLines(text);
+      if (lines <= minLines) continue;
+      const got = R.outlineEntries(text, kind.id, { max: cap });
+      if (got && got.entries.length) found.push({ rel, lines, ...got });
+    }
+    if (!found.length) return '';
+    const rows = [];
+    let left = cap;
+    let shown = 0;
+    for (const f of found) {
+      if (left < OUTLINE_FILE_MIN) break;
+      // An even share of what is left, so a later file still gets its lines.
+      const share = Math.max(OUTLINE_FILE_MIN, Math.floor(left / (found.length - shown)));
+      const room = Math.min(share, left) - 1;
+      const keep = f.total > room ? room - 1 : f.total;
+      const part = [`- ${f.rel} (${f.lines} lines)`, ...f.entries.slice(0, keep).map((e) => `  ${e.line}: ${e.text}`)];
+      if (f.total > keep) part.push(`  +${f.total - keep} more (Grep -n)`);
+      rows.push(...part);
+      left -= part.length;
+      shown++;
+    }
+    if (shown < found.length) rows.push(`- +${found.length - shown} more files over ${minLines} lines (Grep -n)`);
+    return [
+      '## Where things are in your files',
+      'Top-level declarations and headings (line: text) of your owned files over ' +
+        `${minLines} lines: Read around these with offset and limit instead of searching.`,
+      ...rows,
+    ].join('\n');
+  } catch {
+    return ''; // error-ignored: the outline only adds text; a mission without it is the old mission
+  }
+}
+
+/**
+ * The prompt from its parts: the shared prefix first (byte-identical for every track of the class, so the prompt cache
+ * reuses it), then the track's own parts. The outline sits in the per-track part, right after the read-first list.
+ */
+export function composePrompt({ prefix, title, readLine = '', outline = '', blockLine = '', restBlock = '', body, checklist }) {
+  const outlineLine = outline ? `${outline}\n\n` : '';
+  return `${prefix ? `${prefix}\n\n` : ''}# ${title}\n\n${readLine}${outlineLine}${blockLine}${restBlock}${body}\n\n${checklist}\n`;
+}
+
+/** An owned file's text for the outline: only an existing repo path that is not private, from this tree or mainTree. */
+function ownedText(rel) {
+  if (!existsInRepo(rel)) return null;
+  const closed = PP.matching(rel, K);
+  if (closed && closed.read === false) return null;
+  return readDocument(rel);
+}
+
 // Swaps placeholders with split/join, never String.replace (a replacement containing "$'" duplicates text).
 const swap = (s, from, to) => s.split(from).join(to);
 
@@ -215,7 +309,7 @@ const REST_HEADING = '## SHARED PROTOCOL, THE PART FOR THIS TRACK (binding)';
 
 // Ids may contain hyphens and dots (for example A-1a), not just \w.
 const parts = track.split(/^=====([A-Za-z0-9._-]+)=====\r?\n/m).slice(1);
-if (parts.length === 0) {
+if (IS_MAIN && parts.length === 0) {
   console.error('found no track blocks (=====ID=====)');
   process.exit(1);
 }
@@ -291,7 +385,9 @@ for (let i = 0; i < parts.length; i += 2) {
       : '';
   const restText = [rest, lintRules].filter(Boolean).join('\n\n');
   const restBlock = restText ? `${REST_HEADING}\n\n${restText}\n\n` : '';
-  const prompt = `${prefix ? `${prefix}\n\n` : ''}# ${title}\n\n${readLine}${blockLine}${restBlock}${body}\n\n${checklist}\n`;
+  // CTX-SYMBOL-MAP-1: the outline of the owned files over 150 lines, after the shared prefix (prompt cache untouched).
+  const outline = outlineSection(task?.owned_files ?? [], { read: ownedText, enabled: outlineEnabled(K) });
+  const prompt = composePrompt({ prefix, title, readLine, outline, blockLine, restBlock, body, checklist });
   fs.writeFileSync(file, prompt);
   // FEEDBACK #77: the prompt is copied byte for byte, so a hidden bidi or control character in the mission reaches the
   // agent unseen. One WARNING line naming the code points (lib/helperScan.js); fill and resume pass it on.
