@@ -540,7 +540,20 @@ function pruneLiveLogs(dir) {
 function runGuards() {
   const files = fs.readdirSync(path.join(ROOT, 'tests', 'guards')).filter((f) => f.endsWith('.test.mjs')).sort().map((f) => path.join('tests', 'guards', f));
   if (!files.length) return 1;
-  return spawnSync(process.execPath, ['--test', ...files], { cwd: ROOT, stdio: 'inherit', windowsHide: true }).status ?? 1;
+  return spawnSync(process.execPath, ['--test', ...files], guardsSpawnOptions()).status ?? 1;
+}
+
+/**
+ * TEST-WINHIDE-GAPS-1: the options of the node --test child of `npm run test:guards`. windowsHide hides that child only;
+ * node --test starts one more process per file, and the guard files call git and node again, so the env also carries
+ * the hide preload (hiddenWindowsEnv: on Windows only, RAVENSEAT_HIDE_WINDOWS=off turns it off). Required here, never at
+ * load (DEVTEST-ISOLATE-1).
+ * @param {Record<string, string | undefined>} [env]
+ * @param {string} [platform]
+ */
+export function guardsSpawnOptions(env = process.env, platform = process.platform) {
+  const { hiddenWindowsEnv } = require('../plugin/scripts/orchestrator/lib/hideWindows.cjs');
+  return { cwd: ROOT, stdio: 'inherit', windowsHide: true, env: hiddenWindowsEnv(env, platform) };
 }
 
 /**

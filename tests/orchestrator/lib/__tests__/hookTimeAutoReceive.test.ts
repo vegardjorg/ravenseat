@@ -173,7 +173,8 @@ describe('startAutoReceive (AUTORECEIVE-CWD-1)', () => {
         return child;
       },
     });
-    expect(seen[0].opts).toMatchObject({ cwd: '/repo', detached: true });
+    // TEST-WINHIDE-GAPS-1: the detached start has no console, so it must hide its own window too.
+    expect(seen[0].opts).toMatchObject({ cwd: '/repo', detached: true, windowsHide: true });
     expect(seen[0].args.slice(1)).toEqual(['--auto-receive', 'T1', '--scratchpad', '/s']);
     expect(child.unrefd).toBe(true);
   });
