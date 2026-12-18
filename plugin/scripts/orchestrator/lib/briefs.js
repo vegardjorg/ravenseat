@@ -183,6 +183,26 @@ function forTask(task, { root, register = null, fsLike = fs } = {}) {
 }
 
 /**
+ * BR-3: the briefs a task's mission gets, as `<id>@<version>` (version: the first 6 hex characters of a sha1 over the
+ * brief's title and body, not the match reason), so statistics can count fix rounds per brief set and a rewritten brief counts as a new one. Stamped
+ * on the task at start (cli/tracks.mjs markStarted, field `briefs`). [] when none matches or a brief cannot be read;
+ * undefined when anything else fails (the field is then left out, never a lost start).
+ * @returns {string[]|undefined}
+ */
+function stamp(task, { root, register = null, fsLike = fs } = {}) {
+  try {
+    const tree = root ?? require('./queueConfig.js').config().root;
+    if (!tree) return [];
+    const { picked } = choose(readBriefs(dirIn(tree, fsLike), fsLike), task, { register });
+    const hash = (lines) => require('node:crypto').createHash('sha1').update(lines.join('\n')).digest('hex').slice(0, 6);
+    return picked.map((p) => `${p.brief.id}@${hash([p.brief.title, ...p.brief.body])}`);
+  } catch {
+    // error-ignored: the start goes on without the stamp
+    return undefined;
+  }
+}
+
+/**
  * The review package section (00-package.md): the brief ids the track's mission had, so the reviewer can cite
  * "brief R item 2". '' when there were none (the package stays byte for byte).
  */
@@ -208,5 +228,6 @@ module.exports = {
   choose,
   section,
   forTask,
+  stamp,
   packageText,
 };

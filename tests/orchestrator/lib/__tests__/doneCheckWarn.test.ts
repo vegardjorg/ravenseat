@@ -1,0 +1,95 @@
+// DW-1: a WARNING line at add and edit when done_when checks nothing (a no-op, kickstart.js noOpCommands) or fails
+// without saying why (test, [, grep -q, cmp -s, git diff --quiet). A warning, never an error. Pure: no process.
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { createRequire } from 'node:module';
+
+import { afterEach, describe, expect, it } from 'vitest';
+
+const require = createRequire(import.meta.url);
+const DC = require('../../../../plugin/scripts/orchestrator/lib/doneCheck.js');
+
+const temps: string[] = [];
+afterEach(() => {
+  for (const t of temps.splice(0)) fs.rmSync(t, { recursive: true, force: true });
+});
+
+describe('doneWhenWarning', () => {
+  it('a no-op done command warns and names the command', () => {
+    for (const cmd of ['true', 'echo ok', 'exit 0', 'true && echo done']) {
+      const w = DC.doneWhenWarning('T-1', cmd);
+      expect(w, cmd).toMatch(/^WARNING T-1: done command checks nothing \(/);
+      expect(w).toContain(cmd);
+    }
+  });
+
+  it('a package script whose body is a no-op warns when package.json is given (as a text or through the root)', () => {
+    const pkg = JSON.stringify({ scripts: { test: 'echo no tests' } });
+    expect(DC.doneWhenWarning('T-1', 'npm test', { packageJson: pkg })).toMatch(/checks nothing \(npm test\)/);
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dw1-'));
+    temps.push(root);
+    fs.writeFileSync(path.join(root, 'package.json'), pkg);
+    expect(DC.doneWhenWarning('T-1', 'npm test', { root })).toMatch(/checks nothing/);
+    // No package.json: no guess.
+    expect(DC.doneWhenWarning('T-1', 'npm test', { root: path.join(root, 'missing') })).toBeNull();
+  });
+
+  it('a silent check warns, names the part and suggests a form that prints why', () => {
+    for (const [cmd, part] of [
+      ['grep -q "x" src/a.js', 'grep -q "x" src/a.js'],
+      ['grep -Eq foo a.txt', 'grep -Eq foo a.txt'],
+      ['test -f dist/a.js', 'test -f dist/a.js'],
+      ['[ -f dist/a.js ]', '[ -f dist/a.js ]'],
+      ['cmp -s a b', 'cmp -s a b'],
+      ['git diff --quiet', 'git diff --quiet'],
+      ['npm run lint && grep --quiet x a.js', 'grep --quiet x a.js'],
+      ['cat a.js | grep -q x', 'grep -q x'],
+    ]) {
+      const w = DC.doneWhenWarning('T-2', cmd);
+      expect(w, cmd).toMatch(/^WARNING T-2: done command fails without saying why \(/);
+      expect(w).toContain(`(${part})`);
+      expect(w).toContain('|| (echo');
+    }
+  });
+
+  it('a normal test command, or a quiet check that prints its own reason, does not warn', () => {
+    for (const cmd of [
+      'npx vitest run tests/a.test.ts',
+      'npm test -- src/x.test.ts',
+      'grep "x" src/a.js',
+      'grep -e quux src/a.js',
+      'grep -q x a.js || (echo "x missing in a.js" && exit 1)',
+      'node scripts/check.mjs',
+      'npm test',
+    ])
+      expect(DC.doneWhenWarning('T-3', cmd), cmd).toBeNull();
+    expect(DC.doneWhenWarning('T-3', null)).toBeNull();
+    expect(DC.doneWhenWarning('T-3', '')).toBeNull();
+  });
+
+  // Fix round 1, L1: the exit code comes from the last part; a no-op or a pass-through there masks the real check.
+  it('a trailing no-op or pass-through that decides the exit code warns as checking nothing', () => {
+    for (const cmd of ['npm test || true', 'npm test; true', 'npm test | tee log', 'npx vitest run a.test.ts || exit 0', 'npm test 2>&1 | cat', 'npm test; echo done && true']) {
+      expect(DC.doneWhenWarning('T-4', cmd), cmd).toMatch(/^WARNING T-4: done command checks nothing \(/);
+    }
+    // The check still decides: no warning.
+    for (const cmd of ['npm test && true', 'echo start; npm test', 'grep -q x a.js || (echo "x missing" && exit 1)', 'npm test || (echo failed; exit 1)'])
+      expect(DC.doneWhenWarning('T-4', cmd), cmd).toBeNull();
+  });
+
+  // Fix round 1, L2: env prefixes, paths, grouping and sh -c are read through; an unreadable part warns (fail closed).
+  it('reads env prefixes, a program path, grouping and sh -c; warns on a part it cannot read', () => {
+    for (const cmd of ['/usr/bin/grep -q x a.js', 'LC_ALL=C grep -q x a.js', '( test -f x )', 'sh -c "test -f x"', "bash -c 'grep -q x a.js'", 'diff -q a b', '{ cmp -s a b; }'])
+      expect(DC.doneWhenWarning('T-5', cmd), cmd).toMatch(/^WARNING T-5: done command fails without saying why \(/);
+    for (const cmd of ['test -f $(ls dist)', 'eval "$CHECK"', 'grep -q "x a.js'])
+      expect(DC.doneWhenWarning('T-5', cmd), cmd).toMatch(/^WARNING T-5: done command could not be read here \(/);
+    for (const cmd of ['LC_ALL=C npx vitest run a.test.ts', 'sh -c "npm test"', 'diff a b'])
+      expect(DC.doneWhenWarning('T-5', cmd), cmd).toBeNull();
+  });
+
+  it('is a warning only: doneWhenErrors still accepts these commands', () => {
+    expect(DC.doneWhenErrors({ done_when: 'true' })).toEqual([]);
+    expect(DC.doneWhenErrors({ done_when: 'grep -q x a.js' })).toEqual([]);
+  });
+});

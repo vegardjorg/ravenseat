@@ -89,6 +89,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - A Hooks page on the board (linked from Settings) lists the sample hooks and your own, switches a sample on or off, shows whether its env variables are set and its last run.
 - Statistics, Cost and tokens: a Roles and models card shows runs, cost and fix rate per agent role, model or effort, and the tokens card says whether the 1h cache pays off, with the thinking share of output in its "?".
 - Statistics, Quality and autonomy: Automatic steps shows per step how many runs completed, failed or were done by hand first, and Agreement with recommendations shows per question category how often you followed the recommendation and your median answer time.
+- `ravenseat add` and `edit` warn when a done command checks nothing (`true`, `echo ok`) or fails without saying why (`grep -q`, `test`, `cmp -s`), with a form that prints the reason; Statistics shows fix rounds per task by brief set, and this repo ships G, V and S briefs.
 
 ### Hardened
 - The state-file guard skips a search only when every flag is a known read-only one, and a commit message with an apostrophe or a Windows path passes again

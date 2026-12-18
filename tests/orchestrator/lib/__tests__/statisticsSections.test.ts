@@ -386,3 +386,43 @@ describe('ST-DATA-1: kept gate fields, the gate window, the orchestrator cost an
     expect(whole.cost.expensive.map((e: { id: string }) => e.id)).toEqual(['A', 'CX']);
   });
 });
+
+// BR-3: fix rounds per accepted task, grouped by the brief set stamped at start (versions left out of the set name).
+describe('BR-3: fix rounds per task by brief set', () => {
+  const fix = (round: number) => ({ reason: 'fix', round });
+  const queue = {
+    tasks: [
+      task('B1', { resumed: [fix(1), fix(2)] }),
+      task('B2'),
+      task('N1', { briefs: ['R@aaaaaa', 'P@bbbbbb'], resumed: [fix(1)] }),
+      task('N2', { briefs: ['P@cccccc', 'R@aaaaaa'] }),
+      task('N3', { briefs: [] }),
+      // Not counted: a fix task (counts with the task it fixes), one not done, one done before the 28-day window.
+      task('F1', { fixes: 'N1', briefs: ['R@aaaaaa'] }),
+      task('W1', { status: 'running', briefs: ['R@aaaaaa'] }),
+      task('O1', { done: iso(40 * 24 * H), briefs: ['G@dddddd'] }),
+      // A non-fix resume is not a fix round.
+      task('N4', { briefs: ['G@eeeeee', 'R@aaaaaa', 'P@bbbbbb'], resumed: [{ reason: 'continue', round: 1 }] }),
+    ],
+  };
+
+  it('one row with its own key; each set with its tasks and fix rounds per task, the largest set first', () => {
+    const b = X.briefSetSection({ queue, now });
+    expect(b.groups).toEqual([
+      { set: 'before briefs', tasks: 2, rounds: 2, per_task: 1 },
+      { set: 'P+R', tasks: 2, rounds: 1, per_task: 0.5 },
+      { set: 'G+P+R', tasks: 1, rounds: 0, per_task: 0 },
+      { set: 'no brief', tasks: 1, rounds: 0, per_task: 0 },
+    ]);
+    expect(b.rows).toHaveLength(1);
+    expect(b.rows[0].key).toBe('fixRoundsByBriefs');
+    expect(b.rows[0].label).toBe('Fix rounds per task by brief set');
+    expect(b.rows[0].text).toBe('before briefs 1 (2 tasks) · P+R 0.5 (2 tasks) · G+P+R 0 (1 task) · no brief 0 (1 task)');
+  });
+
+  it('has no rows without an accepted task, so the board hides the fold; sections carries it', () => {
+    expect(X.briefSetSection({ queue: { tasks: [task('W', { status: 'running' })] }, now }).rows).toEqual([]);
+    const all = X.sections({ queue, rows: [], statistics: S.statistics(queue, [], { now }), now });
+    expect(all.briefs.rows[0].key).toBe('fixRoundsByBriefs');
+  });
+});

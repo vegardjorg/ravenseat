@@ -86,6 +86,99 @@ function doneWhenErrors(o) {
   return error;
 }
 
+/**
+ * DW-1: the quiet forms. Each exits non-zero without a word, so a red run gives the fix brief (the command's last
+ * lines) no reason. Read on one part of the command (after &&, ; and the last pipe), a leading `!` dropped.
+ */
+const SILENT_FORMS = [
+  /^(?:test|\[\[?)(?:\s|$)/,
+  /^[ef]?grep\s(?:.*\s)?(?:-[A-Za-z]*q[A-Za-z]*|--quiet|--silent)(?:\s|$)/,
+  /^cmp\s(?:.*\s)?(?:-[A-Za-z]*s[A-Za-z]*|--silent|--quiet)(?:\s|$)/,
+  /^diff\s(?:.*\s)?(?:-[A-Za-z]*q[A-Za-z]*|--brief)(?:\s|$)/,
+  /^git\s(?:.*\s)?diff\s(?:.*\s)?--quiet(?:\s|$)/,
+];
+/** A last pipe stage that passes text on: its exit code (0) is the pipe's, so the check before it decides nothing. */
+const PASS_THROUGH = /^(?:tee|cat|head|tail|sort|uniq|wc|more|less)(?:\s|$)/;
+
+/**
+ * The command word of one part, the way the shell reads it: grouping `(`, `{` and `!` dropped, env assignments
+ * (`X=1`) dropped, a path before the program cut (`/usr/bin/grep` = grep), and `sh -c "<inner>"` / `bash -c` unwrapped.
+ * null when the part cannot be read here (command substitution, backticks, eval, an odd number of quotes): the caller
+ * then warns (fail closed; the warning is advice, never a stop).
+ */
+function readPart(raw) {
+  let s = String(raw).trim();
+  if (/\$\(|`|(?:^|\s)eval\s/.test(s) || (s.match(/"/g) ?? []).length % 2 || (s.match(/'/g) ?? []).length % 2) return null;
+  for (let prev = null; prev !== s; ) {
+    prev = s;
+    s = s.replace(/^[({!]\s*/, '').replace(/\s*[)}]$/, '').replace(/^[A-Za-z_][A-Za-z0-9_]*=(?:"[^"]*"|'[^']*'|\S*)\s+/, '').trim();
+  }
+  s = s.replace(/^(?:[^\s"']*[\\/])([^\s\\/]+)/, '$1');
+  const inner = /^(?:sh|bash|dash|zsh)(?:\.exe)?\s+-c\s+(["'])(.*)\1\s*$/.exec(s);
+  return inner ? { inner: inner[2] } : { word: s };
+}
+
+/** The parts of a command whose failure is quiet, or that cannot be read; nested `sh -c` is read once more. */
+function quietParts(cmd, depth = 0) {
+  const out = [];
+  for (const seg of cmd.split(/&&|;/)) {
+    const stage = seg.split('|').pop().trim();
+    if (!stage) continue;
+    const r = readPart(stage);
+    if (!r) out.push({ part: stage, unreadable: true });
+    else if (r.inner != null) out.push(...(depth < 2 ? quietParts(r.inner, depth + 1) : [{ part: stage, unreadable: true }]));
+    else if (SILENT_FORMS.some((re) => re.test(r.word))) out.push({ part: stage.replace(/^!\s*/, ''), unreadable: false });
+  }
+  return out;
+}
+
+/**
+ * The part that decides the exit code: the last `;` part, its last `||` alternative, its last pipe stage. When that is
+ * a no-op (`npm test || true`, `npm test; true`, `X || exit 0`) or passes text on (`npm test | tee log`), the command is
+ * green whatever the code does.
+ */
+function exitDecider(cmd) {
+  const last = cmd.split(';').map((x) => x.trim()).filter(Boolean).pop() ?? '';
+  const alt = last.split('||').pop().trim();
+  return { alt, stage: alt.split(/(?<!\|)\|(?!\|)/).pop().trim() };
+}
+
+/**
+ * DW-1 (closes the gap lib/controls.js names: a done command that passed makes a task VERIFIED even when it checks
+ * nothing): one WARNING line for `ravenseat add` and `edit`, never an error. A no-op (lib/kickstart.js noOpCommands:
+ * true, echo, exit 0, or a package script whose body is one; `packageJson` is the text, or `root` the folder it is read
+ * from) is green whatever the code does. A quiet form (SILENT_FORMS) fails without saying why; a command with `||` is
+ * taken to print its own reason. null when neither, or when done_when is empty.
+ * @returns {string|null}
+ */
+function doneWhenWarning(id, command, { packageJson = null, root = null } = {}) {
+  const cmd = typeof command === 'string' ? command.trim() : '';
+  if (!cmd) return null;
+  let pkg = packageJson;
+  if (pkg == null && root) {
+    try {
+      pkg = require('node:fs').readFileSync(require('node:path').join(root, 'package.json'), 'utf8');
+    } catch {
+      // error-ignored: without package.json a package script is not judged (no guess)
+      pkg = null;
+    }
+  }
+  const noOp = (c) => require('./kickstart.js').noOpCommands([c], pkg).length > 0;
+  const nothing = `WARNING ${id}: done command checks nothing (${cmd}): it is green whatever the code does. Use a command that fails when the work is missing, e.g. the targeted test of the change.`;
+  if (noOp(cmd)) return nothing;
+  // L1 (fix round 1): the exit code comes from the last part; a no-op or a pass-through there masks the check.
+  const d = exitDecider(cmd);
+  if ((d.alt && noOp(d.alt)) || (d.stage && (noOp(d.stage) || PASS_THROUGH.test(readPart(d.stage)?.word ?? '')))) return nothing;
+  // A command with `||` is taken to print its own reason (the no-op alternative is caught above).
+  if (cmd.includes('||')) return null;
+  const q = quietParts(cmd)[0];
+  if (q?.unreadable)
+    return `WARNING ${id}: done command could not be read here (${q.part}): check that a red run prints why it failed, or use a test that names the failure.`;
+  if (q)
+    return `WARNING ${id}: done command fails without saying why (${q.part}): a red run gives the fix round no reason. Make it print why, e.g. ${q.part} || (echo "<what is missing>" && exit 1), or use a test that names the failure.`;
+  return null;
+}
+
 /** The shape errors for `acceptance`: null or missing is fine, otherwise a list of 1 to ACCEPTANCE_MAX one-line texts. */
 function acceptanceErrors(o) {
   const v = o?.acceptance;
@@ -539,6 +632,7 @@ module.exports = {
   DEFAULT_TAIL_LINES,
   DEFAULT_MAX_FIX_ROUNDS,
   doneWhenErrors,
+  doneWhenWarning,
   doneCheckSetup,
   tailOf,
   runDoneWhen,
