@@ -2,7 +2,6 @@
 // (lib/clients/claude/ownerPending.js before 50f85472); the first valid case is its fix.
 import { describe, it } from 'vitest';
 import { RuleTester } from 'eslint';
-import path from 'node:path';
 import rule from './date-parse-nan-guard.js';
 
 RuleTester.describe = describe;
@@ -49,7 +48,9 @@ tester.run('date-parse-nan-guard', rule, {
 // every site listed, and a file with no baseline entry has 0.
 const TWO = `if (Date.parse(a) < b) go();\nif (Date.parse(c) > d) go();`;
 const baseline = (counts) => [{ baseline: counts }];
-const ABS = (...parts) => path.join(process.cwd(), ...parts);
+// An absolute path with the platform's separator (no node:path here: a rule test imports only vitest, eslint and
+// relative files, so it stays in the unit pool, scripts/test-pools.mjs).
+const ABS = (...parts) => [process.cwd(), ...parts].join(process.platform === 'win32' ? '\\' : '/');
 tester.run('date-parse-nan-guard (baseline)', rule, {
   valid: [
     { code: TWO, filename: 'src/old.js', options: baseline({ 'src/old.js': 2 }) },
