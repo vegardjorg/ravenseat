@@ -131,6 +131,63 @@ describe('readTrim: untouched calls', () => {
     }
   });
 
+  it('ruleMatches: the Read rule path forms (generous: a match only costs the trim)', () => {
+    const o = { bases: ['/r'], home: '/h', platform: 'linux' };
+    const t = ['/r/ops/a/rows.jsonl'];
+    for (const body of ['', '*', '**', './ops/**', 'ops/', 'ops', '/ops/**', '*.jsonl', '**/*.jsonl', '//r/ops/**', 'ops/a'])
+      expect(T.ruleMatches(body, t, o), body).toBe(true);
+    for (const body of ['./secrets/**', '*.env', '//etc/**', '~/ops/**', 'op'])
+      expect(T.ruleMatches(body, t, o), body).toBe(false);
+    expect(T.ruleMatches('~/x/**', ['/h/x/y.log'], o)).toBe(true);
+    const w = { bases: ['C:\\R'], home: 'C:\\H', platform: 'win32' };
+    expect(T.ruleMatches('//c/r/OPS/**', ['c:\\r\\ops\\x.log'], w)).toBe(true);
+    expect(T.ruleMatches('./Ops', ['C:\\r\\ops\\x.log'], w)).toBe(true);
+  });
+
+  it('readRuleBlocks: deny or ask Read rules, odd or unreadable files block; other rules do not', () => {
+    const base = fs.mkdtempSync(path.join(os.tmpdir(), 'trim-rules-'));
+    try {
+      const target = path.join(base, 'ops', 'rows.jsonl');
+      fs.mkdirSync(path.dirname(target), { recursive: true });
+      fs.writeFileSync(target, 'x\n');
+      const s = path.join(base, 'settings.json');
+      const blocks = (content: string | null) => {
+        if (content == null) fs.rmSync(s, { force: true });
+        else fs.writeFileSync(s, content);
+        return T.readRuleBlocks(target, { root: base, fs, files: [{ file: s, base }] });
+      };
+      expect(blocks(null)).toBe(false);
+      expect(blocks(JSON.stringify({ permissions: { deny: ['Read(./ops/**)'] } }))).toBe(true);
+      expect(blocks(JSON.stringify({ permissions: { ask: ['Read(*.jsonl)'] } }))).toBe(true);
+      expect(blocks(JSON.stringify({ permissions: { deny: ['Read'] } }))).toBe(true);
+      expect(blocks(JSON.stringify({ permissions: { deny: ['Read(./secrets/**)', 'Edit(./ops/**)'], allow: ['Read(**)'] } }))).toBe(false);
+      expect(blocks(JSON.stringify({ other: 1 }))).toBe(false);
+      expect(blocks('{ not json')).toBe(true);
+      expect(blocks(JSON.stringify({ permissions: { deny: 'Read' } }))).toBe(true);
+      expect(blocks(JSON.stringify({ permissions: { ask: [42] } }))).toBe(true);
+      expect(T.readRuleBlocks(target, { root: base })).toBe(true); // no fs: fail closed
+      // mayAllow: the one gate, scope and rules both.
+      fs.rmSync(s, { force: true });
+      expect(T.mayAllow(target, { root: base, fs, files: [{ file: s, base }] })).toBe(true);
+      fs.writeFileSync(s, JSON.stringify({ permissions: { deny: ['Read(ops)'] } }));
+      expect(T.mayAllow(target, { root: base, fs, files: [{ file: s, base }] })).toBe(false);
+    } finally {
+      fs.rmSync(base, { recursive: true, force: true });
+    }
+  });
+
+  it('settingsFiles: managed, user and the project files in root and cwd', () => {
+    const f = T.settingsFiles({ root: '/r', cwd: '/w', configDir: '/c', platform: 'linux' }).map((x: { file: string }) => x.file.replace(/\\/g, '/'));
+    expect(f).toEqual([
+      '/etc/claude-code/managed-settings.json',
+      '/c/settings.json',
+      '/r/.claude/settings.json',
+      '/r/.claude/settings.local.json',
+      '/w/.claude/settings.json',
+      '/w/.claude/settings.local.json',
+    ]);
+  });
+
   it('bad settings fall back to the defaults', () => {
     expect(T.trimSettings({ trimLines: -3, trimPatterns: 'x' })).toMatchObject({ trim: true, trimLines: 400, trimPatterns: [] });
     expect(T.trimSettings(undefined).trimLines).toBe(T.TRIM_LINES);

@@ -201,4 +201,152 @@ function trimAllowed(abs, { root, session, configDir, fs, platform = process.pla
   }
 }
 
-module.exports = { TRIM_LINES, NOISE_HEAD, NOISE_TAIL, trimSettings, noiseKind, planTrim, trimNote, trimAnswer, trimAllowed };
+/** Claude Code's managed settings file for the platform (the highest settings level). */
+function managedSettings(platform) {
+  if (platform === 'win32') return 'C:\\ProgramData\\ClaudeCode\\managed-settings.json';
+  if (platform === 'darwin') return '/Library/Application Support/ClaudeCode/managed-settings.json';
+  return '/etc/claude-code/managed-settings.json';
+}
+
+/**
+ * The settings files whose Read rules apply: managed, the user's (<config dir>/settings.json), and the project's
+ * .claude/settings.json and settings.local.json in the root and in the agent's cwd (its worktree). Each with the folder
+ * its "/path" rules are read against.
+ */
+function settingsFiles({ root, cwd, configDir, platform = process.platform } = {}) {
+  const out = [{ file: managedSettings(platform), base: null }];
+  if (configDir) out.push({ file: path.join(configDir, 'settings.json'), base: configDir });
+  for (const dir of [root, cwd])
+    if (dir)
+      for (const name of ['settings.json', 'settings.local.json']) out.push({ file: path.join(dir, '.claude', name), base: dir });
+  return out;
+}
+
+/** The body of a glob (Claude Code's Read rules are gitignore style) as a regular expression source. */
+function globBody(glob) {
+  let r = '';
+  for (let i = 0; i < glob.length; i++) {
+    const c = glob[i];
+    if (c === '*' && glob[i + 1] === '*') {
+      r += '.*';
+      i++;
+      if (glob[i + 1] === '/') i++;
+    } else if (c === '*') r += '[^/]*';
+    else if (c === '?') r += '[^/]';
+    else r += c.replace(/[.+^${}()|[\]\\]/g, '\\$&');
+  }
+  return r;
+}
+
+/**
+ * Does one Read rule body match the path? Generous on purpose: a match only costs the trim (the hook then gives today's
+ * answer), never a read. "" / "*" / "**" match all; "//x" is absolute ("//c/x" a Windows drive); "~/x" is under home;
+ * "/x" under the settings file's folder or the root; "x" or "./x" under the root or the cwd. A pattern without a slash
+ * matches a name at any depth; a match on a folder covers everything in it.
+ */
+function ruleMatches(body, targets, { bases, home, platform }) {
+  const fold = (x) => {
+    const s = String(x).replace(/\\/g, '/').replace(/\/+$/, '');
+    return platform === 'win32' ? s.toLowerCase() : s;
+  };
+  let b = String(body).trim();
+  if (b === '' || b === '*' || b === '**') return true;
+  b = b.replace(/\\/g, '/');
+  let anchors;
+  if (b.startsWith('//')) {
+    // Absolute: "//etc/x" is /etc/x, "//c/x" is c:/x on Windows; matched from the start of the whole path.
+    let p = b.slice(2);
+    const drive = /^([a-z])(\/|$)/i.exec(p);
+    if (platform === 'win32' && drive) p = `${drive[1]}:${p.slice(1)}`;
+    anchors = [{ base: '', pat: p }];
+  } else if (b.startsWith('~/')) anchors = home ? [{ base: home, pat: b.slice(2) }] : [];
+  else if (b.startsWith('/')) anchors = bases.map((x) => ({ base: x, pat: b.slice(1) }));
+  else anchors = bases.map((x) => ({ base: x, pat: b.replace(/^\.\//, '') }));
+  const pat = (a) => a.pat.replace(/\/+$/, '');
+  for (const t of targets) {
+    const T = fold(t);
+    for (const a of anchors) {
+      const p = platform === 'win32' ? pat(a).toLowerCase() : pat(a);
+      if (!p) return true;
+      const base = a.base === '' ? '' : fold(a.base);
+      if (base !== '' && T !== base && !T.startsWith(`${base}/`)) continue;
+      const rest = base === '' ? T.replace(/^\//, '') : T.slice(base.length + 1);
+      if (base !== '' && !p.includes('/')) {
+        if (rest.split('/').some((seg) => new RegExp(`^${globBody(p)}$`).test(seg))) return true;
+      } else if (new RegExp(`^${globBody(p)}(/.*)?$`).test(rest)) return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Does a Read deny or ask rule in the settings files cover this path (security review r2 M1)? A rule file that exists
+ * but cannot be read or parsed, or holds odd rule lists, counts as a match (fail closed to today's answer). Never throws.
+ * @param {string} abs
+ * @param {{ root?: string|null, cwd?: string|null, configDir?: string|null, home?: string|null,
+ *   fs?: typeof import('node:fs'), platform?: string, files?: { file: string, base: string|null }[] }} o
+ */
+function readRuleBlocks(abs, o = {}) {
+  try {
+    const { fs, platform = process.platform } = o;
+    if (!fs || !abs) return true;
+    const targets = [abs];
+    try {
+      targets.push(fs.realpathSync.native(abs));
+    } catch {
+      // the path as given is still checked
+    }
+    const files = o.files ?? settingsFiles({ ...o, platform });
+    for (const { file, base } of files) {
+      if (!fs.existsSync(file)) continue;
+      let j;
+      try {
+        j = JSON.parse(fs.readFileSync(file, 'utf8'));
+      } catch {
+        return true;
+      }
+      const perms = j && typeof j === 'object' ? j.permissions : undefined;
+      if (perms == null) continue;
+      if (typeof perms !== 'object') return true;
+      const bases = [base, o.root, o.cwd].filter(Boolean);
+      for (const key of ['deny', 'ask']) {
+        const list = perms[key];
+        if (list == null) continue;
+        if (!Array.isArray(list)) return true;
+        for (const rule of list) {
+          if (typeof rule !== 'string') return true;
+          const m = /^\s*Read\s*(?:\(([\s\S]*)\))?\s*$/.exec(rule);
+          if (!m) continue;
+          if (m[1] === undefined || ruleMatches(m[1], targets, { bases, home: o.home, platform })) return true;
+        }
+      }
+    }
+    return false;
+  } catch {
+    return true;
+  }
+}
+
+/**
+ * The one gate every trim allow goes through: inside the allowed scope (trimAllowed) and no Read deny or ask rule
+ * (readRuleBlocks). False: the hook gives today's answer.
+ */
+function mayAllow(abs, o = {}) {
+  return trimAllowed(abs, o) && !readRuleBlocks(abs, o);
+}
+
+module.exports = {
+  TRIM_LINES,
+  NOISE_HEAD,
+  NOISE_TAIL,
+  trimSettings,
+  noiseKind,
+  planTrim,
+  trimNote,
+  trimAnswer,
+  trimAllowed,
+  settingsFiles,
+  ruleMatches,
+  readRuleBlocks,
+  mayAllow,
+};

@@ -21,7 +21,9 @@
 //     a note "trimmed to lines A-B of M" (with the outline for a long file). lib/readTrim.js; readGuard.trim false
 //     turns it off; it fails open. An ordinary code file under blockLines keeps the denial (never cut silently).
 //     The allow is only given when the file's real path is inside the project root or the agent's own session
-//     tool-results folder (trimAllowed): anywhere else the Read gets today's answer, so Claude Code's own checks run.
+//     tool-results folder (trimAllowed) and no Read deny or ask rule in the settings files covers it (readRuleBlocks;
+//     an unreadable settings file counts as a match): otherwise the Read gets today's answer and Claude Code's own
+//     checks run. Both go through the one gate lib/readTrim.js mayAllow.
 //   - For track and track-d a Read that is let through gives a SOFT read hint (additionalContext, never block) when a file
 //     over about 300 lines is read whole (READ_HINT_MAX_LINES), or the same file is read whole a second time. The logic lives
 //     in readHint.js; the state in <Temp>/queue-read-hint/<agent_id>.json (READ_HINT_STATE overrides).
@@ -299,10 +301,12 @@ function trimRead(input, abs, ti, countLines, rules, cfg) {
       settings: T.trimSettings(cfg?.readGuard),
     });
     if (!plan) return false;
-    // Security review H1: "allow" skips Claude Code's own permission checks, so only inside the root (real path) or the
-    // agent's own tool-results; anything else gets today's answer.
+    // Security review H1 and r2 M1: "allow" skips Claude Code's own permission checks, so only inside the root (real
+    // path) or the agent's own tool-results, and only when no Read deny or ask rule in the settings files matches (an
+    // unreadable rule file counts as a match); anything else gets today's answer.
     const configDir = require('./lib/clients/claude/folder.js').claudeDir();
-    if (!T.trimAllowed(abs, { root: cfg?.root, session: input.session, configDir, fs })) return false;
+    const scope = { root: cfg?.root, cwd: input.cwd, session: input.session, configDir, home: os.homedir(), fs };
+    if (!T.mayAllow(abs, scope)) return false;
     let note = T.trimNote(plan, abs);
     if (plan.kind === 'long') {
       try {
