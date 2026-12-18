@@ -3178,6 +3178,14 @@ describe('M6: a shell write to the spent witness asks', () => {
     ['sec L1: a git ! alias', "git -c alias.x='!rm .git/a.witness' x"],
     ['an encoded PowerShell command', 'pwsh -EncodedCommand UgBlAG0AbwB2AGUA'],
     ['a shell -c nested past what the guard reads', `bash -c "bash -c 'bash -c ls'"`],
+    // Fix round 2 (regression): a quoted or escaped bash name still names the variable, so `$x =` is no assignment.
+    ['read "x" before $x =', 'read "x" <<< rm; $x = .git/a.witness'],
+    ['printf -v "x" before $x =', 'printf -v "x" rm; $x = .git/a.witness'],
+    ['read \\x before $x =', 'read \\x <<< rm; $x = .git/a.witness'],
+    ['export "x=rm" before $x =', 'export "x=rm"; $x = .git/a.witness'],
+    ["declare 'x'=rm before $x =", "declare 'x'=rm; $x = .git/a.witness"],
+    // Fix round 2: a single-quoted -c script is read as its own line; a command word in it that is not plain asks.
+    ['a variable command word inside a single-quoted -c script', "bash -c '$x .git/a.witness'"],
   ])('%s asks', (_n, command) => {
     const f = AA.ownerRecordShellFinding(command, where);
     expect(f?.decision, command).toBe('ask');
@@ -3194,6 +3202,7 @@ describe('M6: a shell write to the spent witness asks', () => {
     expect(decision('cat <(ls .git)')).toBeNull();
     // Fix round 1: literal command words, literal -c scripts, a PowerShell line continuation and [ ] stay free.
     expect(decision("bash -c 'npm test'")).toBeNull();
+    expect(decision("bash -c 'echo $HOME'")).toBeNull();
     expect(decision('Remove-Item `\n  build/x.txt')).toBeNull();
     expect(decision('[ -f build/x ] && rm -f build/x')).toBeNull();
     expect(decision('bash scripts/run.sh')).toBeNull();

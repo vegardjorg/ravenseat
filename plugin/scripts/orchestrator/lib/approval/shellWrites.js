@@ -565,7 +565,9 @@ function commandHead(cmd, ctx = {}) {
 function psAssigns(word, { line = '', env = process.env } = {}) {
   const name = word.slice(1).split(':')[0];
   if (!name || env?.[name] !== undefined) return false;
-  const bare = String(line).replace(new RegExp(`\\$${name}(?!\\w)`, 'g'), '');
+  // Fix round 2 (regression): the line is read with its quotes, backticks and backslashes taken out, as the shell joins
+  // the word, so read "x", export "x=rm", declare 'x'=rm and read \x name x too.
+  const bare = String(line).replace(/["'`\\]/g, '').replace(new RegExp(`\\$${name}(?!\\w)`, 'g'), '');
   // Fix round 1 (review L1): only a whole word use names it (x=…, read x, export x, for x in): a path such as .env or
   // a/env does not, so `$env:FOO = "x"; cat .env` stays an assignment.
   return !new RegExp(`(?:^|[\\s;&|(\`{!=])${name}(?=$|[\\s;&|)=[+:}\`])`).test(bare);
@@ -775,7 +777,9 @@ function codeFromText(words, depth) {
         : flags.findIndex((x, k) => k > 0 && /^-[a-z]*c$/.test(x));
   if (inner > 0) {
     const script = words.slice(inner + 1);
-    const literal = script.length && !script.some((x) => x.unread || x.text.includes('$')) && script.map((x) => x.text).join(' ').trim() !== '-';
+    // Fix round 2 (false ask): only a script the outer shell builds (an unread word) is code from text; a single-quoted
+    // script is read as its own line, where a command word that is not plain still asks.
+    const literal = script.length && !script.some((x) => x.unread) && script.map((x) => x.text).join(' ').trim() !== '-';
     return literal && depth < 2 ? { inner } : { code: true };
   }
   // No script: a shell with only options (and no --version or --help) reads its commands from stdin.
