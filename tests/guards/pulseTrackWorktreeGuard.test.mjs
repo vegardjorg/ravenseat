@@ -86,7 +86,8 @@ test('each autonomy step asks fromTrackWorktree() before its lock and its spawn'
 // runItems marks RUN lines said (PR.runItems), autoOneStep starts the auto merge run (startAutoRun) and
 // autoReceiveEndStep ends an auto receive under auto-transitions.lock.
 test('the other track-sensitive writes in cli/pulse/act.mjs ask fromTrackWorktree() before they write', () => {
-  const cases = { runItems: 'PR.runItems(', autoOneStep: 'startAutoRun(', autoReceiveEndStep: 'AU.takeLock(' };
+  // PL-FINDING-211: startAutoRun itself asks too, so the batch path of autoBatchStep (no guard of its own) is held.
+  const cases = { runItems: 'PR.runItems(', autoOneStep: 'startAutoRun(', autoReceiveEndStep: 'AU.takeLock(', startAutoRun: 'BM.writeAutoMemory(' };
   for (const [name, write] of Object.entries(cases)) {
     const body = bodyOf(name);
     assert.ok(body, `${name} is in cli/pulse/act.mjs or cli/pulseCheck.mjs`);

@@ -5,7 +5,8 @@
 // offset sidecar <time log>.pulse.idx, timeLogRowsFrom), so the next pulse reads less.
 //
 // Why a module: cli/pulseCheck.mjs mixed reading state, changing it (autonomy) and printing; its parts live in
-// cli/pulse/*.mjs (collect: read only, act: every write, format: text), as cli/merge/ and cli/gates/ did. Moved as it
+// cli/pulse/*.mjs (collect: reads, with the one read cache above; act: every write of queue or state; format: text),
+// as cli/merge/ and cli/gates/ did. Moved as it
 // was: same lines, same order of checks.
 //
 // Used by: cli/pulseCheck.mjs, cli/pulse/act.mjs.

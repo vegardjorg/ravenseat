@@ -108,7 +108,15 @@ export function recordEvidence(
     // The lock only for the compare and the write (EVIDENCE-LOCK-1); the gate slot is already back (LH-1).
     // Review r2 F-H2: the window's watch keeps answering while this waits for the lock; recordRun stops it there.
     const result = GE.recordRun({ file, before, entry, tamperReason, waitMs: GE.lockWaitMs(K) });
-    return { ...result, covered: result.recorded ? GE.coverageLine(entry) : '', entry: result.recorded ? entry : null, windowClosed: true };
+    // KS-S48 (SPLIT-GATES-1 security L1): recordRun has closed the window, so windowClosed is true from here on even
+    // when the coverage line throws (the caller must forget the window either way).
+    let covered = '';
+    try {
+      covered = result.recorded ? GE.coverageLine(entry) : '';
+    } catch {
+      covered = ''; // error-ignored: the coverage line is a display text; the entry is recorded already
+    }
+    return { ...result, covered, entry: result.recorded ? entry : null, windowClosed: true };
   } catch {
     // error-ignored: no evidence is the safe direction (receive runs the gate again, the push check asks)
     return { recorded: false, tampered: false };
