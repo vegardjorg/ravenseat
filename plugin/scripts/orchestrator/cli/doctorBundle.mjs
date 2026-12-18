@@ -84,7 +84,9 @@ function scrubTree(value, scrub) {
  */
 function secretPass(value, at, hits) {
   if (typeof value === 'string') {
-    const key = at.split('.').pop() ?? '';
+    // An array leaf is judged under its list's name: `apiKeys[0]` (or `keys[0][1]`) reads as `apiKeys`, since the
+    // generic rule wants a quote or = right after the name and the index hid a secret in a list of keys.
+    const key = (at.split('.').pop() ?? '').replace(/(?:\[\d+\])+$/, '');
     const rule = SS.matchLine(`"${key}": "${value}"`) ?? SS.matchLine(value);
     if (!rule) return value;
     hits.push({ field: at, rule });

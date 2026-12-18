@@ -53,6 +53,26 @@ const DL = require('../../lib/decideLines.js');
 const QACT = require('../../lib/questionActions.js');
 
 
+/**
+ * BOARD-GATE-LANES-2: the part of the gate lanes the board cache keys on: per lane, each holder and waiter as track, kind
+ * and whole minute held or waited (the card's elapsed time then moves once a minute). Null lanes or the queue off: ''.
+ * Pure.
+ */
+export function gateLanesKey(gl) {
+  if (!gl || gl.enabled === false || !Array.isArray(gl.lanes)) return '';
+  const min = (s, m) => {
+    const sec = Number.isFinite(Number(s)) && s !== null ? Number(s) : Number.isFinite(m) ? m * 60 : null;
+    return sec == null ? null : Math.floor(sec / 60);
+  };
+  return JSON.stringify(
+    gl.lanes.map((l) => [
+      l?.name ?? null,
+      (l?.holders ?? []).map((h) => [h?.track ?? null, h?.kind ?? null, min(h?.ageSec, h?.ageMin)]),
+      (l?.waiters ?? []).map((w) => [w?.track ?? null, w?.kind ?? null, min(w?.waitSec, w?.waitMin)]),
+    ]),
+  );
+}
+
 /** How far back the auto-merges and auto-defers go to the board (the board shows today's, or the band's window). */
 const AUTO_DAYS_MS = 7 * 86_400_000;
 
@@ -559,7 +579,12 @@ export function stateData(ctx) {
     // follows a 10-minute step.
     const gitKey = JSON.stringify([g.uncommitted, g.pushedHead, g.sincePush, g.error]);
     const live = liveNow(mtime);
-    const liveKey = JSON.stringify([live.silent, live.spinning, live.withoutAgent, live.approval, live.toolTrouble, live.night]);
+    // BOARD-GATE-LANES-2 (review 18.12 #2 H2): the machine queue's gate lanes (lib/pulseRuns.js gateLanes, a few small
+    // lock folders) are read on every poll and part of the key, so a gate that starts, moves or ends shows on the next
+    // poll. The key holds who runs or waits and the whole minute, not the seconds: a running gate rebuilds the board once
+    // a minute, not every poll. Never in demo mode (the demo has no machine queue). ctx.gateLanesNow: a test's lanes.
+    const gateLanes = ctx.demoOn ? null : typeof ctx.gateLanesNow === 'function' ? ctx.gateLanesNow() : require('../../lib/pulseRuns.js').gateLanes();
+    const liveKey = JSON.stringify([live.silent, live.spinning, live.withoutAgent, live.approval, live.toolTrouble, live.night, gateLanesKey(gateLanes)]);
     // ctx.now: a test's clock; the server passes none.
     const clockStep = Math.floor((ctx.now?.() ?? Date.now()) / CLOCK_STEP_MS);
     if (
@@ -625,7 +650,7 @@ export function stateData(ctx) {
         approval: live.approval,
         // Tracks that auto mode refused, or that fail the same tool again and again (one small file, not cached either).
         toolTrouble: live.toolTrouble,
-        gateLanes: require('../../lib/pulseRuns.js').gateLanes(),
+        gateLanes,
         // OF-2: deliveries that change protected paths they do not own (a Decisions card with one Approve each).
         // GRANT-FILTER-2: a path the grant decision grants is not on it.
         missingFiles: reviewFilesNow.missing,

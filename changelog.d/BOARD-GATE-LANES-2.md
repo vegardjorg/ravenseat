@@ -1,0 +1,1 @@
+Fixed: the board shows a gate that starts, moves or ends on its next refresh instead of up to 10 minutes later, and never reads the machine queue in demo mode; `doctor --bundle` masks a secret inside a list (such as `apiKeys: [...]`).
