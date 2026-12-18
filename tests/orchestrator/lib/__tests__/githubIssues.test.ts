@@ -253,6 +253,21 @@ describe('issues.poll: the timer (ISSUES-POLL-1)', () => {
     expect(GI.markIssues(store, [99], 'seen').unknown).toEqual([99]);
   });
 
+  // cicd-RV106 (reviewer-tests#3:L2): a closed issue that is reopened, and a fetch from another repo.
+  it('a reopened issue is open again with the owner\'s state; another repo starts the list over', () => {
+    const t1 = '2026-12-18T12:00:00.000Z';
+    let store = GI.mergeFetched(GI.emptyStore(), [fetched(1), fetched(2)], { repo: 'acme/tool', now: t1 });
+    store = GI.markIssues(store, [2], 'dismissed').store;
+    store = GI.mergeFetched(store, [fetched(1)], { repo: 'acme/tool', now: '2026-12-18T13:00:00.000Z' });
+    expect(store.issues['2']).toMatchObject({ open: false, dismissed: true });
+    store = GI.mergeFetched(store, [fetched(1), fetched(2)], { repo: 'acme/tool', now: '2026-12-18T14:00:00.000Z' });
+    expect(store.issues['2']).toMatchObject({ open: true, dismissed: true, firstSeenAt: t1 });
+    const other = GI.mergeFetched(store, [fetched(5)], { repo: 'acme/other', now: '2026-12-18T15:00:00.000Z' });
+    expect(other.repo).toBe('acme/other');
+    expect(Object.keys(other.issues)).toEqual(['5']);
+    expect(other.issues['5']).toMatchObject({ seen: false, dismissed: false, url: 'https://github.com/acme/other/issues/5' });
+  });
+
   it('a failure is said once per kind, and a good fetch clears it; a broken file is a fresh store', () => {
     const f = GI.failure({ missing: true });
     let store = GI.markFailed(GI.emptyStore(), f, '2026-12-18T12:00:00.000Z');

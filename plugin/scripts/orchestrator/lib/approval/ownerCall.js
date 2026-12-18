@@ -290,7 +290,8 @@ function questionTaskIds(id, q) {
   try {
     if (q && typeof q === 'object') {
       add(q.task);
-      if (q.actions && typeof q.actions === 'object') for (const a of Object.values(q.actions)) add(a?.task);
+      const acts = require('../questionActions.js').effectiveActions(q);
+      if (acts) for (const a of Object.values(acts)) add(a?.task);
     }
     const m = FILES_QUESTION.exec(String(id ?? '').toLowerCase());
     if (m) add(m[1]);
@@ -428,7 +429,9 @@ function questionGrantFiles(call, protectedPaths = [], questionOf = null, decide
     const files = [];
     for (const id of ids) {
       const q = questionOf(id);
-      const acts = q && typeof q === 'object' && q.actions && typeof q.actions === 'object' ? Object.values(q.actions) : [];
+      // RESOLVE-GRANT-APPLY-1: a grant registered without --action counts by the action its text names (resolve applies it).
+      const all = require('../questionActions.js').effectiveActions(q);
+      const acts = all ? Object.values(all) : [];
       for (const act of acts)
         for (const f of Array.isArray(act?.addFiles) ? act.addFiles : [])
           if (editGrantsProtected(['--add-files', String(f)], protectedPaths)) files.push(String(f));

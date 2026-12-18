@@ -115,6 +115,85 @@ describe('Blockers and Guard decisions follow the page window (ST-C-WINDOW-1)', 
   });
 });
 
+// TEST-PROD-BUGS-1 (audit 18.12 2A.4): the tablist's arrow keys move the roving tabindex with the focus, so Tab out
+// and back lands on the tab the user moved to, and exactly one tab is in the Tab order. statTabList runs with stub tabs.
+describe('statTabList keyboard: roving tabindex', () => {
+  type Tab = { key: string; attrs: Record<string, string>; setAttribute: (n: string, v: string) => void; focus: () => void };
+  const doc = { activeElement: null as Tab | null };
+  const makeTabs = (now: string) =>
+    ['cost', 'flow', 'quality', 'machine'].map((key) => {
+      const t: Tab = {
+        key,
+        attrs: { tabindex: key === now ? '0' : '-1' },
+        setAttribute: (n, v) => {
+          t.attrs[n] = v;
+        },
+        focus: () => {
+          doc.activeElement = t;
+        },
+      };
+      return t;
+    });
+  const moves: Record<string, (n: number, i: number) => number | null> = {
+    ArrowRight: (n, i) => (i + 1) % n,
+    ArrowLeft: (n, i) => (i - 1 + n) % n,
+    Home: () => 0,
+    End: (n) => n - 1,
+  };
+  const win = { QueueA11y: { tabMeasure: (n: number, i: number, key: string) => moves[key]?.(n, i) ?? null } };
+  const tabsBlock = /const STAT_TABS = Object\.freeze\(\[[\s\S]*?\]\);/.exec(source)?.[0] ?? '';
+  // eslint-disable-next-line no-new-func
+  const statTabList = new Function(
+    'el',
+    'document',
+    'window',
+    'statTabId',
+    'statSectionId',
+    'chooseStatTab',
+    `${tabsBlock}\nlet statFocusTab = null;\n${fnNamed('statTabList')}; return statTabList;`,
+  )(stubEl, doc, win, String, String, () => {}) as (now?: string) => Node;
+
+  const press = (list: Node, tabs: Tab[], key: string) => {
+    let prevented = false;
+    (list.attrs?.onkeydown as (e: unknown) => void)({
+      key,
+      currentTarget: { querySelectorAll: () => tabs },
+      preventDefault: () => {
+        prevented = true;
+      },
+    });
+    return prevented;
+  };
+  const inTabOrder = (tabs: Tab[]) => tabs.filter((t) => t.attrs.tabindex === '0').map((t) => t.key);
+
+  it('ArrowRight, End, Home and ArrowLeft move the focus and the one tabindex 0 together', () => {
+    const list = statTabList('cost');
+    const tabs = makeTabs('cost');
+    doc.activeElement = tabs[0];
+    expect(press(list, tabs, 'ArrowRight')).toBe(true);
+    expect(doc.activeElement?.key).toBe('flow');
+    expect(inTabOrder(tabs)).toEqual(['flow']);
+    press(list, tabs, 'End');
+    expect(doc.activeElement?.key).toBe('machine');
+    expect(inTabOrder(tabs)).toEqual(['machine']);
+    press(list, tabs, 'Home');
+    expect(inTabOrder(tabs)).toEqual(['cost']);
+    press(list, tabs, 'ArrowLeft');
+    expect(doc.activeElement?.key).toBe('machine');
+    expect(inTabOrder(tabs)).toEqual(['machine']);
+  });
+
+  it('another key, or a focus outside the tabs, changes nothing', () => {
+    const list = statTabList('flow');
+    const tabs = makeTabs('flow');
+    doc.activeElement = tabs[1];
+    expect(press(list, tabs, 'a')).toBe(false);
+    doc.activeElement = null;
+    expect(press(list, tabs, 'ArrowRight')).toBe(false);
+    expect(inTabOrder(tabs)).toEqual(['flow']);
+  });
+});
+
 describe('the four tabs and their help', () => {
   it('Cost and tokens first, then Flow, Quality, Machine; the choice is saved under one store key', () => {
     const block = /const STAT_TABS = Object\.freeze\(\[([\s\S]*?)\]\);/.exec(source)?.[1] ?? '';
@@ -125,6 +204,16 @@ describe('the four tabs and their help', () => {
       'machine=Machine and health',
     ]);
     expect(source).toContain("const STAT_TAB_KEY = 'queue-board-stat-tab';");
+  });
+
+  // TEST-PROD-BUGS-1 (audit 18.12 2A.4): the link names cover the four tabs and the non-tab targets an item can name
+  // (decisions, errors); the dead 'efficiency' name (no item links there) is gone.
+  it('the strip link names are the tabs plus decisions and errors, nothing else', () => {
+    const tabsBlock = /const STAT_TABS = Object\.freeze\(\[[\s\S]*?\]\);/.exec(source)?.[0] ?? '';
+    const namesBlock = /const STAT_TAB_NAMES = Object\.freeze\(\{[\s\S]*?\}\);/.exec(source)?.[0] ?? '';
+    // eslint-disable-next-line no-new-func
+    const names = new Function(`${tabsBlock}\n${namesBlock}\nreturn STAT_TAB_NAMES;`)() as Record<string, string>;
+    expect(Object.keys(names).sort()).toEqual(['cost', 'decisions', 'errors', 'flow', 'machine', 'quality']);
   });
 
   it('every card "?" names a help text in helptexts.js; the removed cache expiry chart left no key behind', () => {

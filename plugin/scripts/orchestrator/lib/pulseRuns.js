@@ -249,7 +249,8 @@ function gateLanes({ onError = null, now = Date.now() } = {}) {
   try {
     const { config } = require('./queueConfig.js');
     const GQ = require('./gateQueue.js');
-    const setup = GQ.setupFrom(config());
+    // TEST-PROD-BUGS-1: read fresh, as the board server polls this: a gateQueue change reaches a running board.
+    const setup = GQ.setupFrom(config({ fresh: true }));
     if (!setup.enabled) return { enabled: false, lanes: [], lock: null };
     const V = require('./gateQueueView.js');
     const lanes = GQ.laneRoots(setup).map((lane) => {

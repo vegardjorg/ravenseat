@@ -61,6 +61,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - The 200 MB session log advice after a compaction now shows to you; the review package lists project briefs; a brief link outside the briefs folder is never read; track restores keep `$` paths and stay under the context limit; cancel keeps a branch a detached worktree still holds.
 - A branch that only deletes a guard file now runs the guard tests in the precheck, a resumed squash merge records the squash commit, the merge retry trusts a squash commit only under the squash strategy, full gate runs no longer count skipped path rows, and sync checks the checkout again under the merge lock.
 - Background git calls for cloud tracks no longer open a Git Credential Manager login window, and the board's Setup panel shows a migration setting changed after the board started.
+- Your yes to a file-grant question ("Grant <file> to <task>?") now adds the file to the task in the same resolve or decide --apply-recommended call, even when the question was asked without --action; a grant answer that would leave the file unowned is refused instead of being closed.
 
 ### Added
 - A read-only Safety options page on the board lists every guard setting, also the hidden ones, with what it guards, its value now, its default and the command that changes it; Settings links to it.
@@ -115,6 +116,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - Owner lines and "push" words used before the spent log existed stay used when their old marker file is deleted later.
 - After a push, only the session that holds the orchestrator role resumes the queue on /clear; a /clear in a second session shows who holds the role and how to take it over, and changes nothing.
 - The approval guards see a queue call behind an unknown node option with more flags after it, ask before a shell line writes or removes the spent owner record's witness file, read `\printf` and PowerShell's escaped cmdlet names as the commands they are, and no longer treat `.ravenseat/data/` as a control folder.
+- The board's Hooks panel shows your own hooks' commands redacted, with URLs cut to their host, and its console line names only known samples.
 
 ## 0.32.0 (2026-12-17)
 

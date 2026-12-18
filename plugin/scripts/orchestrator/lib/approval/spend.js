@@ -550,11 +550,15 @@ function refundOwnerSpends() {
 
 /**
  * OWNER-LINE-LLM-1 r3 (P0-5, AUD-B3-5 B9): the push guard's answer step: a deny gives back the owner line spends this
- * process made; an ask or allow keeps them (a record list emptied either way is not needed: one process per call).
- * Returns how many were given back. Never throws. Wired in hook-push-guard.mjs (track-result WIRE line).
+ * process made; an ask or allow keeps them. An allow also settles the list (TEST-PROD-BUGS-1): the call ran, so its
+ * spends are final and no later deny in the same process (a test worker, a long-lived caller) may give them back. An
+ * ask leaves the list as it is (the call has not run yet). Returns how many were given back. Never throws. Wired in
+ * hook-push-guard.mjs (track-result WIRE line).
  */
 function settleOwnerSpends(decision) {
-  return decision === 'deny' ? refundOwnerSpends() : 0;
+  if (decision === 'deny') return refundOwnerSpends();
+  if (decision === 'allow') SPENT_NOW.length = 0;
+  return 0;
 }
 
 /**
