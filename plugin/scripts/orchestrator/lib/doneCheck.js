@@ -94,8 +94,54 @@ const SILENT_FORMS = [
   /^(?:test|\[\[?)(?:\s|$)/,
   /^[ef]?grep\s(?:.*\s)?(?:-[A-Za-z]*q[A-Za-z]*|--quiet|--silent)(?:\s|$)/,
   /^cmp\s(?:.*\s)?(?:-[A-Za-z]*s[A-Za-z]*|--silent|--quiet)(?:\s|$)/,
+  /^diff\s(?:.*\s)?(?:-[A-Za-z]*q[A-Za-z]*|--brief)(?:\s|$)/,
   /^git\s(?:.*\s)?diff\s(?:.*\s)?--quiet(?:\s|$)/,
 ];
+/** A last pipe stage that passes text on: its exit code (0) is the pipe's, so the check before it decides nothing. */
+const PASS_THROUGH = /^(?:tee|cat|head|tail|sort|uniq|wc|more|less)(?:\s|$)/;
+
+/**
+ * The command word of one part, the way the shell reads it: grouping `(`, `{` and `!` dropped, env assignments
+ * (`X=1`) dropped, a path before the program cut (`/usr/bin/grep` = grep), and `sh -c "<inner>"` / `bash -c` unwrapped.
+ * null when the part cannot be read here (command substitution, backticks, eval, an odd number of quotes): the caller
+ * then warns (fail closed; the warning is advice, never a stop).
+ */
+function readPart(raw) {
+  let s = String(raw).trim();
+  if (/\$\(|`|(?:^|\s)eval\s/.test(s) || (s.match(/"/g) ?? []).length % 2 || (s.match(/'/g) ?? []).length % 2) return null;
+  for (let prev = null; prev !== s; ) {
+    prev = s;
+    s = s.replace(/^[({!]\s*/, '').replace(/\s*[)}]$/, '').replace(/^[A-Za-z_][A-Za-z0-9_]*=(?:"[^"]*"|'[^']*'|\S*)\s+/, '').trim();
+  }
+  s = s.replace(/^(?:[^\s"']*[\\/])([^\s\\/]+)/, '$1');
+  const inner = /^(?:sh|bash|dash|zsh)(?:\.exe)?\s+-c\s+(["'])(.*)\1\s*$/.exec(s);
+  return inner ? { inner: inner[2] } : { word: s };
+}
+
+/** The parts of a command whose failure is quiet, or that cannot be read; nested `sh -c` is read once more. */
+function quietParts(cmd, depth = 0) {
+  const out = [];
+  for (const seg of cmd.split(/&&|;/)) {
+    const stage = seg.split('|').pop().trim();
+    if (!stage) continue;
+    const r = readPart(stage);
+    if (!r) out.push({ part: stage, unreadable: true });
+    else if (r.inner != null) out.push(...(depth < 2 ? quietParts(r.inner, depth + 1) : [{ part: stage, unreadable: true }]));
+    else if (SILENT_FORMS.some((re) => re.test(r.word))) out.push({ part: stage.replace(/^!\s*/, ''), unreadable: false });
+  }
+  return out;
+}
+
+/**
+ * The part that decides the exit code: the last `;` part, its last `||` alternative, its last pipe stage. When that is
+ * a no-op (`npm test || true`, `npm test; true`, `X || exit 0`) or passes text on (`npm test | tee log`), the command is
+ * green whatever the code does.
+ */
+function exitDecider(cmd) {
+  const last = cmd.split(';').map((x) => x.trim()).filter(Boolean).pop() ?? '';
+  const alt = last.split('||').pop().trim();
+  return { alt, stage: alt.split(/(?<!\|)\|(?!\|)/).pop().trim() };
+}
 
 /**
  * DW-1 (closes the gap lib/controls.js names: a done command that passed makes a task VERIFIED even when it checks
@@ -117,14 +163,19 @@ function doneWhenWarning(id, command, { packageJson = null, root = null } = {}) 
       pkg = null;
     }
   }
-  if (require('./kickstart.js').noOpCommands([cmd], pkg).length)
-    return `WARNING ${id}: done command checks nothing (${cmd}): it is green whatever the code does. Use a command that fails when the work is missing, e.g. the targeted test of the change.`;
+  const noOp = (c) => require('./kickstart.js').noOpCommands([c], pkg).length > 0;
+  const nothing = `WARNING ${id}: done command checks nothing (${cmd}): it is green whatever the code does. Use a command that fails when the work is missing, e.g. the targeted test of the change.`;
+  if (noOp(cmd)) return nothing;
+  // L1 (fix round 1): the exit code comes from the last part; a no-op or a pass-through there masks the check.
+  const d = exitDecider(cmd);
+  if ((d.alt && noOp(d.alt)) || (d.stage && (noOp(d.stage) || PASS_THROUGH.test(readPart(d.stage)?.word ?? '')))) return nothing;
+  // A command with `||` is taken to print its own reason (the no-op alternative is caught above).
   if (cmd.includes('||')) return null;
-  for (const seg of cmd.split(/&&|;/)) {
-    const part = seg.split('|').pop().trim().replace(/^!\s*/, '');
-    if (SILENT_FORMS.some((re) => re.test(part)))
-      return `WARNING ${id}: done command fails without saying why (${part}): a red run gives the fix round no reason. Make it print why, e.g. ${part} || (echo "<what is missing>" && exit 1), or use a test that names the failure.`;
-  }
+  const q = quietParts(cmd)[0];
+  if (q?.unreadable)
+    return `WARNING ${id}: done command could not be read here (${q.part}): check that a red run prints why it failed, or use a test that names the failure.`;
+  if (q)
+    return `WARNING ${id}: done command fails without saying why (${q.part}): a red run gives the fix round no reason. Make it print why, e.g. ${q.part} || (echo "<what is missing>" && exit 1), or use a test that names the failure.`;
   return null;
 }
 

@@ -68,6 +68,26 @@ describe('doneWhenWarning', () => {
     expect(DC.doneWhenWarning('T-3', '')).toBeNull();
   });
 
+  // Fix round 1, L1: the exit code comes from the last part; a no-op or a pass-through there masks the real check.
+  it('a trailing no-op or pass-through that decides the exit code warns as checking nothing', () => {
+    for (const cmd of ['npm test || true', 'npm test; true', 'npm test | tee log', 'npx vitest run a.test.ts || exit 0', 'npm test 2>&1 | cat', 'npm test; echo done && true']) {
+      expect(DC.doneWhenWarning('T-4', cmd), cmd).toMatch(/^WARNING T-4: done command checks nothing \(/);
+    }
+    // The check still decides: no warning.
+    for (const cmd of ['npm test && true', 'echo start; npm test', 'grep -q x a.js || (echo "x missing" && exit 1)', 'npm test || (echo failed; exit 1)'])
+      expect(DC.doneWhenWarning('T-4', cmd), cmd).toBeNull();
+  });
+
+  // Fix round 1, L2: env prefixes, paths, grouping and sh -c are read through; an unreadable part warns (fail closed).
+  it('reads env prefixes, a program path, grouping and sh -c; warns on a part it cannot read', () => {
+    for (const cmd of ['/usr/bin/grep -q x a.js', 'LC_ALL=C grep -q x a.js', '( test -f x )', 'sh -c "test -f x"', "bash -c 'grep -q x a.js'", 'diff -q a b', '{ cmp -s a b; }'])
+      expect(DC.doneWhenWarning('T-5', cmd), cmd).toMatch(/^WARNING T-5: done command fails without saying why \(/);
+    for (const cmd of ['test -f $(ls dist)', 'eval "$CHECK"', 'grep -q "x a.js'])
+      expect(DC.doneWhenWarning('T-5', cmd), cmd).toMatch(/^WARNING T-5: done command could not be read here \(/);
+    for (const cmd of ['LC_ALL=C npx vitest run a.test.ts', 'sh -c "npm test"', 'diff a b'])
+      expect(DC.doneWhenWarning('T-5', cmd), cmd).toBeNull();
+  });
+
   it('is a warning only: doneWhenErrors still accepts these commands', () => {
     expect(DC.doneWhenErrors({ done_when: 'true' })).toEqual([]);
     expect(DC.doneWhenErrors({ done_when: 'grep -q x a.js' })).toEqual([]);
