@@ -554,7 +554,9 @@ describe('ST-C: the four sub-tabs, their folds and figures', () => {
       // Unlinked cost: one figure row (Cost detail); its advice line names it once more, which is no figure.
       expect(text.split('Unlinked cost')).toHaveLength(3);
       expect(root.querySelectorAll('.eff-unlinked')).toHaveLength(1);
-      expect(text.split('Guard decisions last 7 days')).toHaveLength(2);
+      // The page window (14 days here) titles the card, never a fixed 7 days (ST-C-WINDOW-1).
+      expect(text.split('Guard decisions last 14 days')).toHaveLength(2);
+      expect(text).not.toContain('Guard decisions last 7 days');
       expect(text.split('2 cache expiries')).toHaveLength(2);
       expect([...root.querySelectorAll('.eff-row')].map((r) => r.getAttribute('data-key'))).toEqual(['leadTime', 'overhead', 'unlinked']);
     });

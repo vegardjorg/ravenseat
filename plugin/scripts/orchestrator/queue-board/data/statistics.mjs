@@ -107,7 +107,7 @@ export function sortTimeLogRows(all) {
   const events = all.filter((r) => ER.EVENTS.has(r?.event)).map((r) => (r.event === 'ciWatch' ? slimCiWatchRow(r) : r));
   // AUTO-3b: the dialog waits (lib/dialogAlert.js endRow), for "How long do dialogs wait at night?".
   const dialogs = all.filter((r) => r?.event === DN.EVENT);
-  // The guards' decisions and the overrides (lib/guardLog.js), for "Guard decisions last 7 days"; with the guard-slow
+  // The guards' decisions and the overrides (lib/guardLog.js), for "Guard decisions" (the page window); with the guard-slow
   // rows (ST-DATA-1), which its slow count reads.
   const guards = all.filter(
     (r) => GL.OVERRIDES.includes(r?.event) || r?.event === GL.EVENTS.deny || r?.event === GL.EVENTS.ask || r?.event === GL.EVENTS.slow,
@@ -137,6 +137,22 @@ export function sortTimeLogRows(all) {
   // JAM-9c: stuck, the stuck sweep's automatic fixes (lib/stuckSweep.js stuckRow).
   const stuck = all.filter((r) => r?.event === 'stuck-fixed');
   return { rows, events, guards, gates, compacts, redGates, trackGates, prompts, dialogs, stuck, decisions };
+}
+
+/**
+ * ST-C-WINDOW-1: "Blockers" and "Guard decisions" over the page window (`windowDays`, the same as the other cards), no
+ * longer a fixed 7 days. The shapes are unchanged: `blockers` as queueLogic.blockerSummary (the numbers of ravenseat
+ * blockers), `guards` as lib/guardLog.js counts.
+ * @param {object} queue  the queue with its archived tasks
+ * @param {object[]} guardRows  the guard rows of the time log (sortTimeLogRows().guards)
+ * @param {{ now?: number, windowDays?: number }} o
+ */
+export function windowedBlockersAndGuards(queue, guardRows, { now = Date.now(), windowDays = S.WINDOW_DAYS } = {}) {
+  const days = Number(windowDays) > 0 ? Number(windowDays) : S.WINDOW_DAYS;
+  return {
+    blockers: L.blockerSummary(queue, { now, days }),
+    guards: GL.counts(guardRows ?? [], { from: now - days * 86_400_000 }),
+  };
 }
 
 /**
@@ -505,10 +521,9 @@ export function statisticsData(ctx) {
       notMeasured: { count: qs.notMeasured.length, line: qs.notMeasuredLine },
       changelogArchive: qs.archive,
       sections: boardSections(queue, log, stat, cap, qs.costQueue, win),
-      // "Blockers last 7 days" (queueLogic.blockerSummary, the same numbers as ravenseat blockers).
-      blockers: L.blockerSummary(queue, { days: 7 }),
-      // "Guard decisions last 7 days" (lib/guardLog.js counts, the same numbers as the doctor's decisions row).
-      guards: GL.counts(log.guards ?? [], { from: Date.now() - 7 * 86_400_000 }),
+      // "Blockers" (queueLogic.blockerSummary) and "Guard decisions" (lib/guardLog.js counts) over the page window
+      // (ST-C-WINDOW-1), like the other cards.
+      ...windowedBlockersAndGuards(queue, log.guards, { windowDays: win }),
       stuckWeeks: require('../../lib/stuckSweep.js').weeklyCounts(log.stuck ?? []), // JAM-9c: { "2026-W49": { delivered: 2 } }
       // AUTO-3b: dialog minutes per night of limits.nightWindow (lib/dialogNights.js); an error leaves the card out.
       dialogNights: boardDialogNights(queue, log.dialogs),
