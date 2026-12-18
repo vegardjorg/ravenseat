@@ -65,6 +65,15 @@ export function hookEnv(env: Project['env'], dialog: RunOptions['dialog'] = 'off
   return e;
 }
 
+/** A hook's stderr without Node's own runtime warning lines (and their "(Use `node --trace-...`" hint); '' when nothing is left. */
+export function stderrWords(stderr: unknown): string {
+  return String(stderr ?? '')
+    .split(/\r?\n/)
+    .filter((l) => l.trim() && !/^\(node:\d+\) (?:\[\w+\] )?\w*Warning\b/.test(l) && !/^\(Use `node --trace-/.test(l))
+    .join('\n')
+    .trim();
+}
+
 /**
  * One hook run read the strict way: the parsed stdout (null when the hook printed nothing and exited 0, which Claude Code
  * reads as "no decision"). Throws when the hook did not run or timed out (r.error), was killed by a signal, exited
@@ -76,7 +85,14 @@ export function hookAnswer(r: Pick<SpawnSyncReturns<string>, 'error' | 'status' 
   if (r.status !== 0)
     throw new Error(`hook crashed: ${label} exited with ${r.status ?? `signal ${r.signal}`}; stderr: ${tail(r.stderr) || '(none)'}`);
   const text = String(r.stdout ?? '').trim();
-  if (!text) return null;
+  if (!text) {
+    // Audit 18.12 (9): the guards' internal-error and failed-load paths write one stderr line and exit 0 with no
+    // decision (push guard, owner-first), which read as "let through" before. A test must see that as a crash. Node's
+    // own runtime warnings ("(node:123) ExperimentalWarning ...") are not the hook's words and do not count.
+    const said = stderrWords(r.stderr);
+    if (said) throw new Error(`hook crashed: ${label} exited 0 with no decision but wrote on stderr: ${tail(said)}`);
+    return null;
+  }
   let out: unknown;
   try {
     out = JSON.parse(text);

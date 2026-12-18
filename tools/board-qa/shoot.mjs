@@ -107,13 +107,18 @@ ws.addEventListener('error', () => failAll('error'));
 ws.addEventListener('close', () => failAll('closed'));
 // The crash guard: what went wrong since the last report (console errors and uncaught page errors).
 let crashes = [];
+// The browser asks for /favicon.ico on its own on the first page; the board serves none, so the 404 is not a board
+// error. The same filter as qa.mjs (its console handler); here the 404 arrives as a Log entry with the url.
+function isFaviconMiss(entry) {
+  try { return new URL(entry?.url ?? '').pathname === '/favicon.ico'; } catch { return false; }
+}
 ws.addEventListener('message', (e) => {
   const m = JSON.parse(e.data);
   if (m.id && pending.has(m.id)) { pending.get(m.id).resolve(m); pending.delete(m.id); }
   if (m.method === 'Runtime.exceptionThrown') crashes.push(`page error: ${m.params.exceptionDetails?.exception?.description ?? m.params.exceptionDetails?.text}`);
   if (m.method === 'Runtime.consoleAPICalled' && m.params.type === 'error')
     crashes.push(`console.error: ${m.params.args.map((a) => a.value ?? a.description ?? '').join(' ')}`);
-  if (m.method === 'Log.entryAdded' && m.params.entry.level === 'error') crashes.push(`log: ${m.params.entry.text}`);
+  if (m.method === 'Log.entryAdded' && m.params.entry.level === 'error' && !isFaviconMiss(m.params.entry)) crashes.push(`log: ${m.params.entry.text}`);
 });
 const send = (method, params = {}) => new Promise((resolve, reject) => {
   if (wsGone) return reject(wsGone);

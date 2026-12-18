@@ -74,6 +74,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - A review finding that failed to parse can be closed as fixed (--commit with --fixed-elsewhere, or --done), and batch pack leaves out a task that holds deferred findings from a task still open.
 - Owner flag words inside a quoted value (such as a task's JSON mission text) no longer stop the line as an owner call; a real owner flag still asks.
 - A commit message or script with backticks or $( ) inside single quotes, or a PowerShell if ($var) { block, no longer asks for approval in the main session.
+- `qa.auto` (offer, auto or off) is now a listed setting with its default, so the settings command and the config schema know it.
 
 ### Added
 - A read-only Safety options page on the board lists every guard setting, also the hidden ones, with what it guards, its value now, its default and the command that changes it; Settings links to it.

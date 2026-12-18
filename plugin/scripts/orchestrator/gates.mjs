@@ -307,6 +307,13 @@ async function runDetached(GQD) {
             stdio: ['ignore', out, err],
           }),
         );
+        // Audit 18.12 (10): a spawn that fails (ENOENT, EACCES, too many processes) emits 'error' after spawn() returned;
+        // with no listener that throws in this caller. The listener keeps it a no-worker case: the pid check below runs
+        // the gates in this process, and a worker that started and is gone ends as "not completed" in the follow loop.
+        child.on('error', (e) => {
+          // error-ignored: handled by the pid check and the follow loop below; one line so the cause is not lost
+          console.error(`gates: the detached gate worker could not start or failed (${e?.message ?? e})`);
+        });
       } finally {
         fs.closeSync(out);
         fs.closeSync(err);
