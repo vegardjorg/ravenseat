@@ -2812,6 +2812,15 @@
         }
       }
     },
+    "sessionLog": {
+      "type": "object",
+      "properties": {
+        "warnMb": {
+          "default": 200,
+          "type": "integer"
+        }
+      }
+    },
     "shape": {
       "type": "object",
       "properties": {
