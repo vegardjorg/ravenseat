@@ -113,6 +113,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - The orchestrator marker records which client hosts the queue (`ravenseat orchestrator pulse --host <client>`, `RAVENSEAT_HOST` overrides it); a client that cannot host is refused.
 - Receive takes an investigation's (class U) report with no commits as its delivery, without --force: no gate runs, and it ends with set done instead of a merge; a missing, old, RESULT-less or unfinished report each gets its own line.
 - Automatic QA checks are offered by default (`qa.auto`: offer, auto or off); a red or timed-out check leaves the entry for manual QA with the reason and is never rerun unless you pass `--again` or the task is merged again, and each run ends with one line of what was approved and what is left.
+- `ravenseat setup --client antigravity` builds an Antigravity plugin package from Ravenseat's skills and agents (with PORT-NOTES for what could not be ported), lists what an install would write, and installs only with `--apply`, keeping a backup that `--undo <id> --apply` restores (format unverified until a real Antigravity run).
 
 ### Hardened
 - The state-file guard skips a search only when every flag is a known read-only one, and a commit message with an apostrophe or a Windows path passes again

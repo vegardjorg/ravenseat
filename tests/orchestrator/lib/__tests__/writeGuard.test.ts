@@ -110,7 +110,7 @@ describe('writeGuard (pure)', () => {
   // now ends with one line that names the next step, so the agent's next call is the right one.
   it('every state-file reason ends with one line: the exact next step', () => {
     const P = (WG as unknown as { PROTECTED: { re: RegExp }[] }).PROTECTED;
-    const names = ['gate-evidence.json', 'queue.json', 'base-health.json', 'ci-health.json', 'git-surface.json', 'owner-log.json', 'catalog-accepted.json', 'catalog-index.json', 'claim-cache.json', 'permissions-managed.json', 'permissions-deny-managed.json', 'prepush-evidence.json', 'owner-mark.key', 'gate-budget-runs.jsonl', 'quarantine.json', 'secret-scan-ignore.json', 'push-chat-word.json', 'outbound-preview.json', 'statusline-run.mjs', 'git-surface-watched.json', 'issues/poll.json'];
+    const names = ['gate-evidence.json', 'queue.json', 'base-health.json', 'ci-health.json', 'git-surface.json', 'owner-log.json', 'catalog-accepted.json', 'catalog-index.json', 'claim-cache.json', 'permissions-managed.json', 'permissions-deny-managed.json', 'prepush-evidence.json', 'owner-mark.key', 'gate-budget-runs.jsonl', 'quarantine.json', 'secret-scan-ignore.json', 'push-chat-word.json', 'outbound-preview.json', 'statusline-run.mjs', 'git-surface-watched.json', 'issues/poll.json', 'antigravity/backups/x/install.json'];
     expect(names.length).toBe(P.length);
     for (const name of names) {
       const reason = WG.assessWrite({ agentType: 'track', filePath: path.join(FOLDER, name), folder: FOLDER, guardedTypes: types })?.reason ?? '';
@@ -128,6 +128,27 @@ describe('writeGuard (pure)', () => {
       expect(WG.assessWrite({ agentType: null, filePath: path.join(FOLDER, n), folder: FOLDER, guardedTypes: types }), n).toBeNull();
     }
     expect(WG.assessWrite({ agentType: 'track', filePath: path.join(FOLDER, '..', 'src', 'push-chat-word.json'), folder: FOLDER, guardedTypes: types })).toBeNull();
+  });
+
+  // AG-HOST-SETUP-1 r3: the antigravity/ folder directly under the data folder (the package build and the install
+  // backups) is denied to a queue agent; the orchestrator writes it; an antigravity/ folder anywhere else stays free.
+  it('denies a queue agent the antigravity folder directly under the data folder, never one elsewhere', () => {
+    const inAg = (...f: string[]) => path.join(FOLDER, 'antigravity', ...f);
+    for (const f of [inAg('build', 'ravenseat', 'plugin.json'), inAg('build', 'ravenseat', 'PORT-NOTES.md'), inAg('backups', '2026-12-18T12-00-00-000Z', 'install.json')]) {
+      expect(WG.assessWrite({ agentType: 'track', filePath: f, folder: FOLDER, guardedTypes: types })?.reason, f).toMatch(/Antigravity package/);
+      expect(WG.assessWrite({ agentType: null, filePath: f, folder: FOLDER, guardedTypes: types }), `orchestrator ${f}`).toBeNull();
+    }
+    // Let through: a project antigravity/ folder outside the data folder, one deeper in the data folder, the plugin's own
+    // lib/clients/antigravity/*.js, and an install.json or PORT-NOTES.md directly in the data folder.
+    for (const f of [
+      path.join(FOLDER, '..', 'antigravity', 'install.json'),
+      path.join(FOLDER, 'A-1', 'antigravity', 'install.json'),
+      path.join(os.tmpdir(), 'repo', 'plugin', 'scripts', 'orchestrator', 'lib', 'clients', 'antigravity', 'packageBuild.js'),
+      path.join(FOLDER, 'install.json'),
+      path.join(FOLDER, 'PORT-NOTES.md'),
+    ]) {
+      expect(WG.assessWrite({ agentType: 'track', filePath: f, folder: FOLDER, guardedTypes: types }), f).toBeNull();
+    }
   });
 
   // ISSUES-POLL-GUARD-1 (FIX-ISSUES-POLL-1 review H3): the issues folder directly under the data folder (poll.json and

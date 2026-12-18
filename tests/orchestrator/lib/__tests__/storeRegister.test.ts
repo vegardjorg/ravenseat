@@ -247,6 +247,9 @@ const ELSEWHERE: Record<string, string | [string, string[]]> = {
   'prompt-A-4.md': ['an example in a comment (lib/logic/select.js)', ['lib/logic/select.js']], 'prompt-A-4-r2.md': ['an example in a comment (lib/logic/select.js)', ['lib/logic/select.js']],
   // GUARD-SCAN-FIX-1: .mjs/.cjs names in a constant that are the plugin's own scripts, not data folder files.
   'queue.mjs': ['a plugin script the cloud setup runs (cli/cloud.mjs)', ['cli/cloud.mjs']], 'gates.mjs': ['the plugin gate script (lib/gateBudget.js OWN_SOURCE)', ['lib/gateBudget.js']],
+  // AG-HOST-SETUP-1 r3: inside the antigravity/ folder (family antigravity-package, dir only, so a project install.json stays free).
+  'PORT-NOTES.md': ['inside antigravity/build/ (family antigravity-package)', ['lib/clients/antigravity/packageBuild.js']],
+  'install.json': ['inside antigravity/backups/<id>/ (family antigravity-package)', ['lib/clients/antigravity/packageBuild.js']],
 };
 /** Folder name constants that are not a folder at the top of the data folder, and the scripts that hold them. */
 const ELSEWHERE_DIRS: Record<string, string | [string, string[]]> = {
