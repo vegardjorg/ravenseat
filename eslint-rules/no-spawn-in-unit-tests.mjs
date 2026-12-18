@@ -7,7 +7,8 @@
 // chosen per file by scripts/test-pools.mjs (UNIT_SIGNS), so one sign moves every test of the file to a fork.
 //
 // Two rules, for tests/orchestrator/lib/__tests__/*.test.(ts|mjs):
-//   - no-spawn-in-unit-tests (error): every UNIT_SIGNS match (a child_process import, a spawn or exec call, an import
+//   - no-spawn-in-unit-tests (error): every UNIT_SIGNS match in code (signMatches: as the pool split reads it, a sign
+//     word in a comment or a string is no sign; LINT-SIGN-CODE-1) (a child_process import, a spawn or exec call, an import
 //     from helpers/, fixtures/ or redteam, a fake timer, ...) is an error unless the file says it is an E2E file with a
 //     /* e2e-ok: <reason> */ comment. The signs are read from scripts/test-pools.mjs, never copied, so the rule and the
 //     pool split agree. Files that were in the E2E pool when the rule came are listed in BASELINE (no mass edits).
@@ -22,7 +23,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import js from '@eslint/js';
-import { LIB_TESTS, UNIT_SIGNS } from '../scripts/test-pools.mjs';
+import { codeOnly as poolCodeOnly, LIB_TESTS, UNIT_SIGNS } from '../scripts/test-pools.mjs';
 
 const MAX_LINES = 600;
 const MAX_STARTS = 5;
@@ -149,6 +150,118 @@ export function codeOnly(text) {
   return out;
 }
 
+const blank = (x) => x.replace(/[^\r\n]/g, ' ');
+
+/**
+ * codeOnly with every position kept (LINT-SIGN-CODE-1): comments, string insides, regex literals and template text are
+ * blanked with spaces (line breaks stay), so a UNIT_SIGNS match on the mask sits at the same index as in the file and
+ * is reported there. A string the pool split keeps (a module specifier, a bare process module name) stays as written:
+ * which ones is asked of scripts/test-pools.mjs codeOnly itself, on the string and the code just before it, so the two
+ * never disagree on what is a sign. Pure.
+ */
+export function codeMask(text) {
+  const s = String(text ?? '');
+  const parts = [];
+  let tail = ''; // the last few characters of the mask, for the pool's specifier check
+  const emit = (x) => {
+    parts.push(x);
+    tail = (tail + x).slice(-16);
+  };
+  let i = 0;
+  const stack = []; // open template literals: the brace depth inside each ${...}
+  let prev = ''; // the last significant character of code
+  const regexCanStart = () => prev === '' || /[(,=:[!&|?{};+\-*%<>~^]/.test(prev);
+  const skipString = (q) => {
+    const from = i;
+    i++;
+    while (i < s.length && s[i] !== q && s[i] !== '\n') i += s[i] === '\\' ? 2 : 1;
+    i = Math.min(i + 1, s.length);
+    const lit = s.slice(from, i);
+    // Only plain code (words, spaces, an open parenthesis) goes before the string, so the pool's scan reads no half token.
+    const head = /[\w$\s(]*$/.exec(tail)[0];
+    emit(poolCodeOnly(head + lit) === head + lit ? lit : blank(lit));
+    prev = q;
+  };
+  const templateText = () => {
+    // in a template's text: up to its end (`) or the next ${
+    const from = i;
+    while (i < s.length) {
+      if (s[i] === '\\') i += 2;
+      else if (s[i] === '`') {
+        emit(blank(s.slice(from, i)) + '`');
+        i++;
+        prev = '`';
+        return;
+      } else if (s[i] === '$' && s[i + 1] === '{') {
+        emit(blank(s.slice(from, i)) + '${');
+        i += 2;
+        stack.push(0);
+        prev = '{';
+        return;
+      } else i++;
+    }
+    i = s.length;
+    emit(blank(s.slice(from)));
+  };
+  while (i < s.length) {
+    const c = s[i];
+    const d = s[i + 1];
+    if (c === '/' && d === '/') {
+      const end = s.indexOf('\n', i);
+      const to = end < 0 ? s.length : end;
+      emit(blank(s.slice(i, to)));
+      i = to;
+    } else if (c === '/' && d === '*') {
+      const end = s.indexOf('*/', i + 2);
+      const to = end < 0 ? s.length : end + 2;
+      emit(blank(s.slice(i, to)));
+      i = to;
+    } else if (c === "'" || c === '"') skipString(c);
+    else if (c === '`') {
+      i++;
+      emit('`');
+      templateText();
+    } else if (c === '/' && regexCanStart()) {
+      const from = i;
+      i++;
+      let inClass = false;
+      while (i < s.length && s[i] !== '\n' && (inClass || s[i] !== '/')) {
+        if (s[i] === '\\') i++;
+        else if (s[i] === '[') inClass = true;
+        else if (s[i] === ']') inClass = false;
+        i++;
+      }
+      i = Math.min(i + 1, s.length);
+      emit(blank(s.slice(from, i)));
+      prev = '/';
+    } else if (c === '}' && stack.length && stack[stack.length - 1] === 0) {
+      stack.pop();
+      i++;
+      emit('}');
+      templateText();
+    } else {
+      if (stack.length && c === '{') stack[stack.length - 1]++;
+      else if (stack.length && c === '}') stack[stack.length - 1]--;
+      emit(c);
+      if (!/\s/.test(c)) prev = c;
+      i++;
+    }
+  }
+  return parts.join('');
+}
+
+/**
+ * The UNIT_SIGNS matches that move the file in the pool split (scripts/test-pools.mjs isUnitFile): the ones in code
+ * (codeMask), and a @vitest-environment DOM docblock, which is a sign in its comment. Sorted by index. Pure.
+ */
+export function signMatches(text) {
+  const t = String(text ?? '');
+  if (!UNIT_SIGNS.test(t)) return [];
+  const found = [...codeMask(t).matchAll(SIGNS)];
+  for (const m of t.matchAll(SIGNS)) if (m[0].startsWith('@vitest-environment') && !found.some((f) => f.index === m.index)) found.push(m);
+  return found.sort((a, b) => a.index - b.index);
+}
+
 function inLibTests(p) {
   return p.startsWith(`${LIB_TESTS}/`) && /^[^/]+\.test\.(ts|mjs)$/.test(p.slice(LIB_TESTS.length + 1));
 }
@@ -172,13 +285,14 @@ const noSpawn = {
     // cicd-RV4 (TEST-LEVEL-1 review): a baseline file that lost its last sign is a stale entry; left in, it would
     // exempt the file again the day a sign comes back. Reported once, at the top of the file.
     if (baseline.has(name)) {
-      if (UNIT_SIGNS.test(text)) return {};
+      if (signMatches(text).length) return {};
       return { Program() { context.report({ loc: { line: 1, column: 0 }, messageId: 'stale', data: { file: name } }); } };
     }
     if (E2E_OK.test(text)) return {};
     return {
       Program() {
-        for (const m of text.matchAll(SIGNS)) {
+        // LINT-SIGN-CODE-1: only signs in code, as the pool split reads them; a sign word in a comment or a string is prose.
+        for (const m of signMatches(text)) {
           const start = context.sourceCode.getLocFromIndex(m.index);
           const end = context.sourceCode.getLocFromIndex(m.index + m[0].length);
           context.report({ loc: { start, end }, messageId: 'sign', data: { sign: m[0].trim() } });
@@ -256,8 +370,6 @@ export const BASELINE = [
   'batchMerge.test.ts',
   'batchMergeAudit.test.ts',
   'boardKeyHidden.test.ts',
-  'catalog.test.ts',
-  'catalogDeps.test.ts',
   'catalogDesign.test.ts',
   'catalogExcerpt.test.ts',
   'claudeFolder.test.ts',
@@ -270,7 +382,6 @@ export const BASELINE = [
   'conflictPredict.test.ts',
   'contextGuard.test.ts',
   'contextGuardTrack.test.ts',
-  'contextPack.test.ts',
   'costEstimate.test.ts',
   'costLink.test.ts',
   'costMeasures.test.ts',
@@ -312,7 +423,6 @@ export const BASELINE = [
   'loadSlots.test.ts',
   'logBackend.test.ts',
   'mainTreeReads.test.ts',
-  'mcpSecrets.test.ts',
   'mergeGuard.test.ts',
   'mergeWaitingOn.test.ts',
   'missionInlineMax.test.ts',
@@ -402,11 +512,9 @@ export const BASELINE = [
   'researcherAgent.test.ts',
   'reviewHold.test.ts',
   'reviewIndex.test.ts',
-  'reviewSignals.test.ts',
   'rootFolder.test.ts',
   'rulesStamp.test.ts',
   'runOnce.test.ts',
-  'runOnceTimeout.test.ts',
   'scopeDriftOptIn.test.ts',
   'scopeNotes.test.ts',
   'secretReads.test.ts',
