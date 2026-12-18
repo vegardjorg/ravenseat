@@ -1,0 +1,212 @@
+// =============================================================
+// briefs.js: category briefs, short owner-editable checklists in the mission (BR-1,
+// plans/track-context-research-2026-12-06.md section 4).
+//
+// WHY: proven practice (checklists, Definition of Ready, standard work) works when the list is short, done at a set
+// moment and specific to the situation. A brief is one Markdown file in docs/queue/briefs/ (in the opt-in one-folder
+// layout .ravenseat/queue/briefs/): a short frontmatter and a body of at most MAX_BODY_LINES lines. The folder is a
+// protected path (lib/queueConfig.js protectedPaths), so a track never edits the rules it is judged by.
+//
+// Selection comes from task fields only, never from the mission text and never from a model: frontmatter `applies`
+// with the same dimensions and the same matching as the catalog (lib/catalog.js appliesMatch: class, domain, project,
+// feature, label), or `always: true`. Over the cap (MAX_BLOCKS blocks, MAX_TOKENS tokens) the most specific match wins
+// (label, feature, project, domain, class, then always), and the heading names what was cut.
+//
+// Fixed defaults, no setting (owner 18.12, scope freeze 14.12): always on. Without a briefs folder, or with nothing
+// that matches, nothing is added and the mission is byte-identical to before. Friction: a few short lines in the
+// mission; a brief never adds a question or a stop. Fails open: an unreadable folder or file gives no brief, never a
+// lost mission. The review package lists the ids the track got (packageText). Tested in lib/__tests__/briefs.test.ts.
+// =============================================================
+'use strict';
+
+const fs = require('node:fs');
+const path = require('node:path');
+
+/** At most this many blocks per mission. */
+const MAX_BLOCKS = 3;
+/** At most this many tokens for the blocks together (a token is counted as 4 characters, as lib/catalogExcerpt.js does). */
+const MAX_TOKENS = 600;
+/** At most this many body lines per brief; the rest is cut (owner 18.12: keep each brief short). */
+const MAX_BODY_LINES = 12;
+const CHARS_PER_TOKEN = 4;
+/** How specific a match is: lower wins over the cap. */
+const RANK = Object.freeze({ label: 0, feature: 1, project: 2, domain: 3, class: 4, always: 5 });
+const ID_RE = /^[A-Z][A-Za-z0-9]{0,15}$/;
+const TITLE_MAX = 80;
+const HEADING = '**Briefs for this task**';
+
+const tokensOf = (s) => Math.round(String(s).length / CHARS_PER_TOKEN);
+
+/** The briefs folder of a tree (docs/queue/briefs, or .ravenseat/queue/briefs in the one-folder layout). */
+function dirIn(tree, fsLike = fs) {
+  return path.join(require('./projectRoot.js').configHome(tree, { fs: fsLike }).docsDir, 'briefs');
+}
+
+/**
+ * One brief from its file: the id (frontmatter `id`, else the file name up to the first "-", e.g. R-ready.md = R),
+ * title, applies, always and the body lines (blank lines dropped, at most MAX_BODY_LINES). null when it has no
+ * frontmatter, no usable id or no body.
+ * @returns {{ id: string, title: string, applies: object|null, always: boolean, body: string[], cutLines: number }|null}
+ */
+function parseBrief(name, source) {
+  const C = require('./catalog.js');
+  const fm = C.parseFrontmatter(source);
+  if (!fm.data) return null;
+  const d = fm.data;
+  const fromName = String(name).replace(/\.md$/i, '').split('-')[0];
+  const id = typeof d.id === 'string' && ID_RE.test(d.id.trim()) ? d.id.trim() : ID_RE.test(fromName) ? fromName : null;
+  if (!id) return null;
+  const title = (typeof d.title === 'string' ? d.title : '').replace(/[\u0000-\u001f]/g, ' ').trim().slice(0, TITLE_MAX) || id;
+  const applies = C.appliesProblems(d.applies ?? null);
+  const all = fm.body.split(/\r?\n/).map((l) => l.trimEnd()).filter((l) => l.trim());
+  if (!all.length) return null;
+  return {
+    id,
+    title,
+    applies,
+    always: d.always === true,
+    body: all.slice(0, MAX_BODY_LINES),
+    cutLines: Math.max(0, all.length - MAX_BODY_LINES),
+  };
+}
+
+/** Every brief in a folder, by file name (README.md and files that do not parse are left out); [] when it is missing. */
+function readBriefs(dir, fsLike = fs) {
+  let names = [];
+  try {
+    names = fsLike.readdirSync(dir).filter((n) => /\.md$/i.test(n) && n.toLowerCase() !== 'readme.md').sort();
+  } catch {
+    return [];
+  }
+  const out = [];
+  const seen = new Set();
+  for (const n of names) {
+    let b = null;
+    try {
+      b = parseBrief(n, fsLike.readFileSync(path.join(dir, n), 'utf8'));
+    } catch {
+      // error-ignored: an unreadable brief is left out, the others still come
+    }
+    if (b && !seen.has(b.id)) {
+      seen.add(b.id);
+      out.push(b);
+    }
+  }
+  return out;
+}
+
+/**
+ * Does a brief reach a task, from the task's fields only? With `applies`: lib/catalog.js appliesMatch, ranked by the
+ * most specific dimension it names. Without: only `always: true`. Returns { rank, why } or null.
+ */
+function matchOf(brief, task, { register = null } = {}) {
+  if (brief.applies) {
+    const why = require('./catalog.js').appliesMatch(brief.applies, task, { register });
+    if (!why) return null;
+    const rank = Math.min(...Object.keys(brief.applies).map((k) => RANK[k] ?? RANK.always));
+    return { rank, why };
+  }
+  return brief.always ? { rank: RANK.always, why: 'always' } : null;
+}
+
+/** The lines of one block in the mission. */
+function blockLines(b, why) {
+  return [
+    `Brief ${b.id}: ${b.title} (${why})`,
+    ...b.body,
+    ...(b.cutLines ? [`(${b.cutLines} more line(s) cut: a brief has at most ${MAX_BODY_LINES})`] : []),
+  ];
+}
+
+/**
+ * The briefs for a task under the cap: the matches by rank (then id), each taken while the blocks and the tokens fit.
+ * @returns {{ picked: { brief: object, why: string, lines: string[] }[], cut: { id: string, reason: string }[], tokens: number }}
+ */
+function choose(briefs, task, { register = null, maxBlocks = MAX_BLOCKS, maxTokens = MAX_TOKENS } = {}) {
+  const hits = [];
+  for (const b of briefs ?? []) {
+    const m = matchOf(b, task, { register });
+    if (m) hits.push({ brief: b, ...m });
+  }
+  hits.sort((a, b) => a.rank - b.rank || (a.brief.id < b.brief.id ? -1 : a.brief.id > b.brief.id ? 1 : 0));
+  const picked = [];
+  const cut = [];
+  let tokens = 0;
+  for (const h of hits) {
+    const lines = blockLines(h.brief, h.why);
+    const t = tokensOf(lines.join('\n'));
+    if (picked.length >= maxBlocks) cut.push({ id: h.brief.id, reason: `over ${maxBlocks} blocks` });
+    else if (tokens + t > maxTokens) cut.push({ id: h.brief.id, reason: `over ${maxTokens} tokens` });
+    else {
+      picked.push({ brief: h.brief, why: h.why, lines });
+      tokens += t;
+    }
+  }
+  return { picked, cut, tokens };
+}
+
+/**
+ * The mission section: the heading (which blocks, their tokens, the cap, what was cut) and the blocks. [] when
+ * nothing matched and nothing was cut (the mission stays byte for byte).
+ * @returns {{ lines: string[], ids: string[], picked: { id: string, title: string, why: string }[], tokens: number,
+ *   cut: { id: string, reason: string }[] }}
+ */
+function section(briefs, task, o = {}) {
+  const { picked, cut, tokens } = choose(briefs, task, o);
+  const ids = picked.map((p) => p.brief.id);
+  const brief = picked.map((p) => ({ id: p.brief.id, title: p.brief.title, why: p.why }));
+  if (!picked.length && !cut.length) return { lines: [], ids, picked: brief, tokens: 0, cut };
+  const cutText = cut.length ? `; cut: ${cut.map((c) => `${c.id} (${c.reason})`).join(', ')}` : '';
+  const lines = [
+    `${HEADING} (${ids.join(', ') || 'none'}; about ${tokens} of at most ${MAX_TOKENS} tokens${cutText}): short checklists the owner keeps in docs/queue/briefs/, chosen from the task's fields. Work through them; they add no question and no stop.`,
+  ];
+  for (const p of picked) lines.push('', ...p.lines);
+  return { lines, ids, picked: brief, tokens, cut };
+}
+
+/**
+ * The section for a task from the briefs on disk (default the main tree), or null when there is none or anything
+ * fails (the briefs are guidance; a mission is never lost over them).
+ * @param {object} task
+ * @param {{ root?: string, register?: object|null, fsLike?: typeof fs }} [o]
+ */
+function forTask(task, { root, register = null, fsLike = fs } = {}) {
+  try {
+    const tree = root ?? require('./queueConfig.js').config().root;
+    if (!tree) return null;
+    const s = section(readBriefs(dirIn(tree, fsLike), fsLike), task, { register });
+    return s.lines.length ? s : null;
+  } catch {
+    // error-ignored: the mission is made without briefs
+    return null;
+  }
+}
+
+/**
+ * The review package section (00-package.md): the brief ids the track's mission had, so the reviewer can cite
+ * "brief R item 2". '' when there were none (the package stays byte for byte).
+ */
+function packageText(task, o = {}) {
+  const s = forTask(task, o);
+  if (!s) return '';
+  const out = ['', '## Briefs the track got', ''];
+  for (const p of s.picked) out.push(`- ${p.id}: ${p.title} (${p.why})`);
+  if (s.cut.length) out.push(`- Cut over the cap: ${s.cut.map((c) => `${c.id} (${c.reason})`).join(', ')}`);
+  out.push('', 'Cite a missed item as "brief <id> item <n>" in a finding.');
+  return `${out.join('\n')}\n`;
+}
+
+module.exports = {
+  MAX_BLOCKS,
+  MAX_TOKENS,
+  MAX_BODY_LINES,
+  HEADING,
+  dirIn,
+  parseBrief,
+  readBriefs,
+  matchOf,
+  choose,
+  section,
+  forTask,
+  packageText,
+};

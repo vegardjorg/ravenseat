@@ -350,7 +350,9 @@ function riskLines(o, rf) {
 
 // `mark`: the owner mark for this mission (lib/ownerMark.js, roadmap 0æ N4); null = none, the block as before.
 // `riskFirst`: { zones } for the riskiest-assumption block; left out, read from the catalog.
-function trackBlock(o, queue, { text, warning = null, cloud = false, addendum = defaultAddendum, catalog, mark = null, riskFirst } = {}) {
+// `briefs`: the category briefs section as lines (lib/briefs.js); left out, read from the main tree's docs/queue/briefs/
+// when the catalog is too (a full mission), none when catalog is null or [] (a fix round's short mission); null or [] = none.
+function trackBlock(o, queue, { text, warning = null, cloud = false, addendum = defaultAddendum, catalog, mark = null, riskFirst, briefs } = {}) {
   const list = (x) => (Array.isArray(x) && x.length ? x.join(', ') : 'none');
   // The part of the project catalog that meets the task's files (bolk B4 of the scope drift plan): empty and free
   // without a catalog, capped with a catalog, and the same text for every client.
@@ -362,6 +364,13 @@ function trackBlock(o, queue, { text, warning = null, cloud = false, addendum = 
   const done = require('../doneCheck.js').doneWhenBlock(o);
   // The acceptance criteria (fixed before the start; the mission states them as requirements, not who checks them).
   const accept = require('../doneCheck.js').acceptanceBlock(o);
+  // The category briefs (BR-1): chosen from the task's fields only, capped; none without a briefs folder.
+  const brief =
+    briefs === undefined
+      ? catalog === undefined
+        ? (require('../briefs.js').forTask(o, { register: queue?.projects ?? null })?.lines ?? [])
+        : []
+      : briefs || [];
   return [
     `## TRACK ${o.id} (${o.title}; source: ${o.source ?? 'see the mission'}; class ${o.class}, estimate ${estimate(o)} min)`,
     '',
@@ -381,6 +390,7 @@ function trackBlock(o, queue, { text, warning = null, cloud = false, addendum = 
     '',
     ...(done ? [done, ''] : []),
     ...(accept ? [accept, ''] : []),
+    ...(brief.length ? [...brief, ''] : []),
     ...require('./foldParts.js').partsMissionLines(o, queue),
     // The riskiest assumption first (DR-2): only with a risk_first value or a zone hit (always on since SETTINGS-CUT-B2).
     ...riskLines(o, riskFirst),
