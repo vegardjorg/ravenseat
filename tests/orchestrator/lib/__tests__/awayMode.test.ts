@@ -418,6 +418,12 @@ describe('red first r3: the answer binds the exact line, ids are never reused, a
     expect(read.permissionDecision).toBe('deny');
     expect(read.permissionDecisionReason).toMatch(/^DATA FOLDER GUARD: cat on queued-asks\.json/);
     expect(read.permissionDecisionReason).toContain('or the Read tool');
+    // cicd-RV116 (reviewer-tests#2:L3): the away write guard itself still lets reads through (the old toBeUndefined);
+    // the deny above is the read guard's, never the away guard's text.
+    expect(read.permissionDecisionReason).not.toContain("away mode's own record");
+    for (const line of ['cat queued-asks.json', 'Get-Content away.json', 'type queued-asks.json', 'cat ./data/away.json'])
+      expect(AW.shellWritesFile(line), line).toBeNull();
+    expect(AW.shellWritesFile('cat x > queued-asks.json')).toBe('queued-asks.json');
   });
 
   it('H1: a record whose line was changed after the answer is not run (the answer binds command, cwd and tool)', () => {
