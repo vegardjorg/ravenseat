@@ -537,6 +537,9 @@ const STANDARD = Object.freeze({
   // The mission's blocks: the "Tools here" block (tc1, missionText.js toolCatalog, about 150 tokens that spare denied npx
   // tries) and the riskiest-assumption block (DR-2, lib/riskFirst.js, only when it applies) are always on since
   // SETTINGS-CUT-B2 (mission.toolCatalog and mission.riskFirst in RETIRED_SETTINGS).
+  // outline (CTX-SYMBOL-MAP-1, make-mission.mjs outlineSection): the mission lists "Where things are in your files", the
+  // lib/readOutline.js outline of the owned files over 150 lines (at most 50 lines). false = no such section.
+  mission: { outline: true },
   // Door and blast radius (MS-1, lib/mergeDanger.js) are always shown since SETTINGS-CUT-B (lib/doorShow.js).
   // The checks before a task starts (PS-1..4, lib/startChecks.js), each a WARNING or NOTE only, never a stop (so all on):
   // missionPaths = paths the mission names outside owned_files / shared_patch / reads (add and start), emptyOwnership = a
