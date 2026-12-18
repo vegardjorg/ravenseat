@@ -70,6 +70,18 @@ describe('originRepo', () => {
     expect(IL.originRepo('https://gitlab.com/acme/tool.git')).toBeNull();
     expect(IL.originRepo(null)).toBeNull();
   });
+  // FIX-ISSUES-POLL-1 M16: the slug is checked like a stored repo, and no part reads as an option.
+  it('gives null for a GitHub remote whose slug is not owner/name, and refuses a leading dash', () => {
+    expect(IL.originRepo('https://github.com/--help/tool.git')).toBeNull();
+    expect(IL.originRepo('https://github.com/acme/-x.git')).toBeNull();
+    expect(IL.goodRepo('--help/repo')).toBe(false);
+    expect(IL.goodRepo('-acme/tool')).toBe(false);
+    expect(IL.goodRepo('acme/-tool')).toBe(false);
+    expect(IL.goodRepo('acme/.github')).toBe(true);
+    expect(IL.goodRepo('acme/..')).toBe(false);
+    expect(IL.issueView({ repo: '--help/repo', number: 1 })).toBeNull();
+    expect(IL.parseIssueArg('--help/repo#3', null).error).toBeTruthy();
+  });
 });
 
 describe('the Refs trailer', () => {
