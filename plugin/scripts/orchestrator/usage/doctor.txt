@@ -8,3 +8,9 @@ node scripts/orchestrator/queue.mjs doctor [--json] [--fix]       (health check,
                                                                CI cost and the safety baseline (secret files, gates, CI,
                                                                lockfiles, productionBranch, large files; offline);
                                                                exit 1 on any FAIL; cli/doctor.mjs)
+node scripts/orchestrator/queue.mjs doctor --bundle [--out <file>] [--json]  (one redacted diagnostics JSON to attach to a
+                                                               GitHub issue yourself: versions, doctor rows, the config with
+                                                               keys, e-mails and home paths masked, task counts, the last 50
+                                                               time-log rows as counts and durations, hook latencies; no
+                                                               task text; <dataFolder>/diagnostics-<date>.json; nothing is
+                                                               sent; cli/doctorBundle.mjs)
