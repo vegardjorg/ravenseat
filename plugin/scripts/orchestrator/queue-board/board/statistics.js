@@ -1493,8 +1493,24 @@ const STAT_TABS = Object.freeze([
   { key: 'machine', label: 'Machine and health' },
 ]);
 const STAT_TAB_KEY = 'queue-board-stat-tab';
+/**
+ * M22: saves a choice and says whether the store kept it. Blocked storage (the store wrapper drops the write, or it
+ * throws) gives false: the caller then keeps the choice in memory for as long as the page is open.
+ */
+function keptInStore(key, value) {
+  try {
+    store.setItem(key, value);
+    return store.getItem(key) === value;
+  } catch {
+    return false; // error-ignored: no storage, kept in memory instead
+  }
+}
+/** M22: the tab chosen on this page when the store could not keep it (null: the store holds the choice). */
+let statTabMem = null;
 /** The tab shown: the saved one when it is a tab, else Cost and tokens. */
 function statTabNow() {
+  // M22: a choice the store could not keep (blocked storage) is held in memory, so it holds through a redraw.
+  if (STAT_TABS.some((x) => x.key === statTabMem)) return statTabMem;
   let v = null;
   try {
     v = store.getItem(STAT_TAB_KEY);
@@ -1568,7 +1584,16 @@ function statTabList(now = statTabNow()) {
           statFocusTab = x.key;
         },
         onblur: (e) => {
+          // M21: focus moved on (a relatedTarget), or a click on a spot that takes no focus: the tab still on the page
+          // once the event is over and no longer the active element. A blur from the redraw removing the tab, or from
+          // the browser window losing focus (the tab stays the active element), keeps it for refocusTab.
           if (e.relatedTarget) statFocusTab = null;
+          else {
+            const tab = e.currentTarget;
+            queueMicrotask(() => {
+              if (tab?.isConnected && document.activeElement !== tab && statFocusTab === x.key) statFocusTab = null;
+            });
+          }
         },
       }),
     ),
@@ -1581,11 +1606,7 @@ function statTabList(now = statTabNow()) {
  */
 function chooseStatTab(key, from = null) {
   if (!STAT_TABS.some((x) => x.key === key)) return;
-  try {
-    store.setItem(STAT_TAB_KEY, key);
-  } catch {
-    /* error-ignored: no storage, the choice lasts until the next redraw */
-  }
+  statTabMem = keptInStore(STAT_TAB_KEY, key) ? null : key;
   const root = (from?.closest?.('.stat-tabs') ?? from)?.parentElement ?? document;
   for (const b of root.querySelectorAll('.stat-tabs [role="tab"]')) {
     const on = b.getAttribute('data-tab') === key;
@@ -1748,8 +1769,12 @@ function attentionStrip(d, targets = null) {
 /** ST-B: the windows the header offers and the key the choice is kept under (this browser only). */
 const STAT_WINDOWS = Object.freeze([7, 14, 28]);
 const STAT_DAYS_KEY = 'queue-board-stat-days';
+/** M22: the window picked on this page when the store could not keep it (null: the store holds the choice). */
+let statDaysMem = null;
 /** The window the page shows: the saved choice when it is 7, 14 or 28, else 14. */
 function statDays() {
+  // M22: a pick the store could not keep (blocked storage) is held in memory, so the window still switches.
+  if (STAT_WINDOWS.includes(statDaysMem)) return statDaysMem;
   let v = null;
   try {
     v = Number(store.getItem(STAT_DAYS_KEY));
@@ -1766,7 +1791,7 @@ let statFocusDays = null;
  */
 function setStatDays(n) {
   if (!STAT_WINDOWS.includes(n) || n === statDays()) return;
-  store.setItem(STAT_DAYS_KEY, String(n));
+  statDaysMem = keptInStore(STAT_DAYS_KEY, String(n)) ? null : n;
   t.stat.version = null;
   statFocusDays = n;
   if (typeof draw === 'function') draw();
@@ -2147,6 +2172,17 @@ function waitsBlock(d) {
   );
 }
 
+/**
+ * M20: the "Check time by parallel tracks" text when no bucket has five timed runs: each bucket with runs and its count,
+ * and the five a typical time needs (never "No timed check runs" while there are some).
+ */
+function concurrencyTooFew(buckets) {
+  const some = (buckets ?? []).filter((b) => b?.n);
+  if (!some.length) return 'No timed check runs in the window yet.';
+  const rows = some.map((b) => `${b.tracks} track${b.tracks === '1' ? '' : 's'}: ${plural(b.n, 'run')}`).join(', ');
+  return `Too few timed check runs for a typical time (it needs 5 per row): ${rows}.`;
+}
+
 /** ST-C tab Flow and speed: done and added, task cycle time, blockers beside guard decisions, prompts; Did the plans hold? */
 function flowSectionOf(d) {
   const n = d.keyFigures;
@@ -2386,7 +2422,8 @@ function machineSectionOf(d) {
                   'Typical check time by tracks running at the same time: ' +
                   m.byConcurrency.map((b) => `${b.tracks}: ${!b.n ? 'no runs' : b.n < 5 ? 'too few runs' : `${b.p50} s`}`).join(', ') +
                   '.',
-                empty: 'No timed check runs in the window yet.',
+                // M20: every bucket under five runs draws no bar; say so with the run counts, not "no runs".
+                empty: concurrencyTooFew(m.byConcurrency),
               })
             : emptyChart('No timed check runs in the window yet.'),
           [['s-gate', 'Typical check time']],
