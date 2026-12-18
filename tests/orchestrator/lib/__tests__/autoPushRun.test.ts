@@ -55,20 +55,29 @@ function setup(push: Cfg = { mode: 'per-merge' }) {
   const commit = (name = `f${++n}.txt`) => {
     fs.writeFileSync(path.join(repo, name), `${name}\n`);
     git(repo, ['add', '--', name]);
-    git(repo, ['commit', '-q', '-m', `merge ${name}`]);
+    // A queue merge carries its Queue-Task trailer (lib/logic/commits.js): only those go out (AUTOPUSH-SAFE-1).
+    git(repo, ['commit', '-q', '-m', `merge ${name}`, '-m', `Queue-Task: ${name.replace(/\W/g, '-')}`]);
+    return git(repo, ['rev-parse', 'develop']);
+  };
+  /** A commit the queue did not merge (the owner's own, on the base). */
+  const ownCommit = (name: string) => {
+    fs.writeFileSync(path.join(repo, name), `${name}\n`);
+    git(repo, ['add', '--', name]);
+    git(repo, ['commit', '-q', '-m', `fix by hand ${name}`]);
     return git(repo, ['rev-parse', 'develop']);
   };
   const remoteHead = () => git(bare, ['rev-parse', 'develop']);
   const head = () => git(repo, ['rev-parse', 'develop']);
-  return { dir, repo, bare, folder, cfg, commit, remoteHead, head };
+  return { dir, repo, bare, folder, cfg, commit, ownCommit, remoteHead, head };
 }
 
 describe('PPM-2: the background push worker (runAutoPush)', () => {
-  it('pushes the base, and a tip merged during the push runs one more round: the newest HEAD ends on the remote', () => {
+  it('pushes the base, and a tip merged during the checks is read again before the push: the newest HEAD ends on the remote', () => {
     const p = setup();
     p.commit();
     let calls = 0;
-    // The scan runs inside each round, before the push: the first one lands a second merge (a merge close by).
+    // The scan runs before the push: the first one lands a second merge (a merge close by). AUTOPUSH-SAFE-1: the push
+    // never sends a tip its checks did not read, so the round reads the base again (two scans) and pushes the new tip.
     const scan = () => {
       calls += 1;
       if (calls === 1) p.commit();
@@ -76,7 +85,7 @@ describe('PPM-2: the background push worker (runAutoPush)', () => {
     };
     const r = runAutoPush({ root: p.repo, folder: p.folder, cfg: p.cfg, scan, ciWatch: () => false });
     expect(r.action).toBe('done');
-    expect(r.rounds).toBeGreaterThanOrEqual(2);
+    expect(calls).toBe(2);
     expect(p.remoteHead()).toBe(p.head());
     expect(readStatus(p.folder)).toMatchObject({ status: 'ok', sha: p.head(), attempts: 0 });
     // The lock is given back.
@@ -112,6 +121,32 @@ describe('PPM-2: the background push worker (runAutoPush)', () => {
     const r = runAutoPush({ root: p.repo, folder: p.folder, cfg: p.cfg, scan, ciWatch: () => false });
     expect(r.last).toMatchObject({ status: 'blocked', reason: 'secret-found' });
     expect(p.remoteHead()).toBe(before);
+  }, 60_000);
+
+  it('AUTOPUSH-SAFE-1 acceptance 1: a commit on the base the queue did not merge is never pushed, with the queue merge after it held too', () => {
+    const p = setup();
+    const before = p.remoteHead();
+    p.ownCommit('hand.txt');
+    p.commit();
+    const r = runAutoPush({ root: p.repo, folder: p.folder, cfg: p.cfg, scan: clean, ciWatch: () => false });
+    expect(r.last).toMatchObject({ status: 'blocked', reason: 'external-commits', error: '1 commit not from the queue: push by hand' });
+    expect(p.remoteHead()).toBe(before);
+    expect(statusLineOf(readStatus(p.folder))).toBe('Push: held: 1 commit not from the queue: push by hand');
+    // The owner pushes by hand; the next merge goes out on its own again.
+    git(p.repo, ['push', '-q', 'origin', 'develop']);
+    const tip = p.commit();
+    expect(runAutoPush({ root: p.repo, folder: p.folder, cfg: p.cfg, scan: clean, ciWatch: () => false }).last).toMatchObject({ status: 'ok', sha: tip });
+    expect(p.remoteHead()).toBe(tip);
+  }, 60_000);
+
+  it('review 18.12 M3: a queue.json saved with a BOM is read, not taken for an unreadable queue (merge-hold)', () => {
+    const p = setup();
+    const tip = p.commit();
+    const file = path.join(p.folder, 'queue.json');
+    fs.writeFileSync(file, `﻿${fs.readFileSync(file, 'utf8')}`);
+    expect(localStops({ cfg: p.cfg, folder: p.folder, head: tip, root: p.repo }).stop).toBeNull();
+    fs.rmSync(file);
+    expect(localStops({ cfg: p.cfg, folder: p.folder, head: tip, root: p.repo }).stop).toMatchObject({ reason: 'merge-hold' });
   }, 60_000);
 
   it('an incomplete secret scan is no result: blocked, nothing sent (fails closed)', () => {

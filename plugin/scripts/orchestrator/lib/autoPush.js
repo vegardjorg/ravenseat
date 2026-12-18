@@ -48,11 +48,20 @@ const TEXTS = Object.freeze({
   'remote-unknown': 'the remote state is unknown',
   'remote-ahead': 'remote is ahead, pull and push by hand',
   'nothing-to-push': 'nothing to push',
+  'external-commits': 'commits not from the queue: push by hand',
+  'external-unknown': 'the commits to push could not be read: push by hand',
+  'git-surface': 'the git hooks or config differ from the accepted baseline (ravenseat surface shows each difference)',
   ready: 'ready to push',
 });
 
+/** Reasons that hold the push for a push by hand (never a stop for the queue: merges go on; owner 18.12). */
+const HELD = new Set(['external-commits', 'external-unknown']);
+
 const count = (v) => (Number.isInteger(v) && v >= 0 ? v : null);
 const no = (reason) => ({ push: false, reason, text: TEXTS[reason] });
+
+/** The held line for n commits on the base the queue did not merge: "N commits not from the queue: push by hand". */
+const externalText = (n) => `${n} ${n === 1 ? 'commit' : 'commits'} not from the queue: push by hand`;
 
 /** A hit count from a number or a list (secretScan findings); null when the scan gave nothing usable. */
 function hitCount(v) {
@@ -67,11 +76,14 @@ const holdOn = (v) => (Array.isArray(v) ? v.length > 0 : v === true);
  * May the background push run now? The checks in a fixed order, the first no wins. Unknown values fail closed: a scan
  * that did not run or a behind count that could not be read is a no with its own reason. productionIsBase never stops
  * the push (choosing per-merge in Settings shows the production warning); it is passed back so the caller can say so.
+ * `external` = the commits ahead of the remote that the queue did not merge (lib/queueGit.js classify: neither a queue
+ * merge nor an orchestrator commit). Any, or a count that could not be read, holds the push for a push by hand: the
+ * background push never sends the owner's own or another session's commit along (AUTOPUSH-SAFE-1, review 18.12 H5).
  * @param {{ mode?: string, mergeHold?: boolean|string[], baseHealth?: string, secretHits?: number|unknown[]|null,
- *   behind?: number|null, ahead?: number|null, productionIsBase?: boolean }} x
+ *   behind?: number|null, ahead?: number|null, external?: number|null, productionIsBase?: boolean }} x
  * @returns {{ push: boolean, reason: string, text: string, production?: boolean }}
  */
-function shouldAutoPush({ mode, mergeHold = false, baseHealth = 'unknown', secretHits = null, behind = null, ahead = null, productionIsBase = false } = {}) {
+function shouldAutoPush({ mode, mergeHold = false, baseHealth = 'unknown', secretHits = null, behind = null, ahead = null, external = null, productionIsBase = false } = {}) {
   if (mode !== MODE) return no('not-per-merge');
   if (holdOn(mergeHold)) return no('merge-hold');
   if (baseHealth === 'red') return no('base-red');
@@ -82,6 +94,9 @@ function shouldAutoPush({ mode, mergeHold = false, baseHealth = 'unknown', secre
   if (b == null) return no('remote-unknown');
   if (b > 0) return no('remote-ahead');
   if (!(count(ahead) > 0)) return no('nothing-to-push');
+  const ext = count(external);
+  if (ext == null) return no('external-unknown');
+  if (ext > 0) return { push: false, reason: 'external-commits', text: externalText(ext) };
   return { push: true, reason: 'ready', text: TEXTS.ready, production: productionIsBase === true };
 }
 
@@ -140,6 +155,8 @@ function statusLine(state) {
   if (state.reason === 'remote-ahead' || (state.status === 'failed' && (count(state.attempts) ?? 0) >= MAX_FAILURES))
     return 'Push: paused: remote is ahead, pull and push by hand';
   if (state.status === 'failed') return 'Push: failed, will retry';
+  if (state.status === 'blocked' && HELD.has(state.reason))
+    return `Push: held: ${typeof state.error === 'string' && state.error ? state.error : TEXTS[state.reason]}`;
   if (state.status === 'blocked') return `Push: blocked: ${TEXTS[state.reason] ?? 'see push-check'}`;
   return null;
 }
@@ -195,6 +212,8 @@ module.exports = {
   BACKOFF_MS,
   MAX_FAILURES,
   TEXTS,
+  HELD,
+  externalText,
   shouldAutoPush,
   coalescePlan,
   backoffDue,
