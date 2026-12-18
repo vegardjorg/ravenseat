@@ -834,3 +834,83 @@ describe('READING-BIND-1 (review H4): a merge override --reading must name the t
     expect(AA.overrideFinding(merge(G, plain, 'DX-1: merge because yes'), opts(plain))?.decision).toBe('deny');
   });
 });
+
+// OWNER-LATE-Q-1 (FR-116 class, friction review 18.12 F3): the orchestrator asks in chat first and receive registers
+// the queue question later, so the owner's "As recommend" came before the question. A line (or the orchestrator's
+// question it answers) that names the question id or its task id still answers it; a later question nobody named
+// stays refused (OWNER-SPENT-DECIDE-1).
+describe('OWNER-LATE-Q-1: a line answers a later question only when it or the asked question names it', () => {
+  const OC = require('../../../../plugin/scripts/orchestrator/lib/approval/ownerCall.js');
+  const ND = require('../../../../plugin/scripts/orchestrator/lib/noDialog.js');
+  const later = () => new Date(Date.now() + 1000).toISOString();
+  const withQuestions = (rows: string[], recs: Record<string, unknown>) => {
+    const o: Record<string, unknown> = wired(rows);
+    o.questionOf = (id: string) => Object.entries(recs).find(([k]) => k.toLowerCase() === id.toLowerCase())?.[1] ?? null;
+    return o;
+  };
+  const resolve = (id: string, said: string) =>
+    `${R} resolve ${id} --choice 1 --by owner --owner-said "${said}" --reading "${id}: choice 1 because '${said}'"`;
+  const lateDeny = (f: { decision?: string; reason?: string } | null) => {
+    expect(f?.decision).toBe('deny');
+    expect(f?.reason).toMatch(/was asked after this owner line/);
+  };
+
+  it('the asked question names the task: the later Q-<task>-FILES question is answered by "As recommend"', () => {
+    const o = withQuestions([assistant('T-7 needs two more files. Recommend: add them.'), owner('As recommend', 'u-l1')], {
+      'Q-T-7-FILES': { choices: ['Add the files', 'Leave them out'], added_at: later() },
+    });
+    passes(resolve('Q-T-7-FILES', 'As recommend'), o);
+  });
+
+  it('the line names the question id, a dotted question by its task, or the task of its action', () => {
+    const recs = {
+      'Q-9': { choices: ['Yes', 'No'], added_at: later() },
+      'T-5.fixcap2': { choices: ['Continue', 'Stop'], added_at: later() },
+      'Q-77': { choices: ['Add it', 'No'], actions: { 'Add it': { task: 'T-3' } }, added_at: later() },
+    };
+    passes(resolve('Q-9', 'Q-9 yes'), withQuestions([owner('Q-9 yes', 'u-l2')], recs));
+    passes(resolve('T-5.fixcap2', 'T-5 continue'), withQuestions([owner('T-5 continue', 'u-l3')], recs));
+    passes(resolve('Q-77', 'T-3 yes, add it'), withQuestions([owner('T-3 yes, add it', 'u-l4')], recs));
+  });
+
+  it('acceptance 1: a later question neither the line nor the asked question named is refused (fails closed)', () => {
+    const recs = {
+      'Q-10': { choices: ['Yes', 'No'], added_at: later() },
+      'Q-T-10-FILES': { choices: ['Add the files', 'Leave them out'], added_at: later() },
+      'Q-88': { choices: ['Add it', 'No'], actions: { 'Add it': { task: 'T-4' } }, added_at: later() },
+    };
+    const o = withQuestions([assistant('Q-8 and T-1: go ahead? Recommend: yes.'), owner('As recommend', 'u-l5')], recs);
+    lateDeny(AA.overrideFinding(resolve('Q-10', 'As recommend'), o));
+    // "T-1" never names T-10, and a word inside a reading is no owner line.
+    lateDeny(AA.overrideFinding(resolve('Q-T-10-FILES', 'As recommend'), o));
+    lateDeny(AA.overrideFinding(resolve('Q-88', 'As recommend'), o));
+    lateDeny(AA.overrideFinding(`${R} decide --apply-recommended --ids "Q-10" --by owner --owner-said "As recommend"`, o));
+    // The refusal never becomes a dialog, with approvals.dialog off or on.
+    const f = AA.overrideFinding(resolve('Q-10', 'As recommend'), o);
+    expect(ND.held(f.decision, f.reason, { cfg: { approvals: { dialog: 'on' } }, env: {} }).decision).toBe('deny');
+  });
+
+  it('lateNamed and questionTaskIds read only literal names', () => {
+    const line = { text: 'As recommend', key: 'k', asked: 'T-7 needs files; and Q-3.' };
+    expect(OC.lateNamed(line, 'q-t-7-files', null)).toBe(true);
+    expect(OC.lateNamed(line, 'q-3', null)).toBe(true);
+    expect(OC.lateNamed(line, 'q-t-70-files', null)).toBe(false);
+    expect(OC.lateNamed({ text: 'ok', key: 'k' }, 'q-3', null)).toBe(false);
+    expect(OC.lateNamed({ text: 'T-2 go', key: 'k' }, 't-2.plateau1', null)).toBe(true);
+    expect(OC.lateNamed(null, 'q-3', null)).toBe(false);
+    expect(OC.questionTaskIds('Q-AB-1-FILES', { task: 'X-1', actions: { a: { task: 'Y-2' }, b: null } }).sort()).toEqual(['ab-1', 'x-1', 'y-2']);
+    expect(OC.questionTaskIds('Q-8', { actions: 'bad' })).toEqual([]);
+    const lineAt = { text: 'Q-2 yes', key: 'k', at: Date.parse('2026-12-18T10:00:00Z') };
+    const qOf = (id: string) => ({ 'Q-1': { added_at: '2026-12-18T10:01:00Z' }, 'Q-2': { added_at: '2026-12-18T10:01:00Z' } } as Record<string, unknown>)[id.toUpperCase()] ?? null;
+    expect(OC.lateQuestions({ name: 'decide', args: ['--apply-recommended', '--ids', 'Q-1,Q-2'] }, lineAt, qOf)).toEqual(['Q-1']);
+  });
+
+  it('findings.js:820 check: a literal-id FILE GRANT decide that keeps its ask is a deny with approvals.dialog off', () => {
+    const o = withQuestions([assistant('Q-8: add plugin/hooks/hooks.json? Recommend: yes.'), owner('As recommend', 'u-l6')], {
+      'Q-8': { choices: ['Add it', 'No'], actions: { 'Add it': { task: 'T-1', addFiles: ['plugin/hooks/hooks.json'] } } },
+    });
+    const f = AA.overrideFinding(`${R} decide --apply-recommended --ids "Q-8" --by owner --owner-said "As recommend"`, o);
+    expect(f?.decision).toBe('ask');
+    expect(ND.held(f.decision, f.reason, { cfg: { approvals: { dialog: 'off' } }, env: {} }).decision).toBe('deny');
+  });
+});
