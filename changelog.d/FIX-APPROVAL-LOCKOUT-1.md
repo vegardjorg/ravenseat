@@ -1,0 +1,1 @@
+Fixed: after the owner-line spend record was lost or reset, new owner lines were refused as already used; they now pass once again, the record's lock waits long enough on Windows and never writes without it, and a call refused on one answer no longer uses up the others.
