@@ -2620,7 +2620,15 @@ function partSections() {
 /** "Updating …" while the server builds fresh figures and the page shows its last ones (role status, no alert). */
 function statUpdating() {
   const parts = Object.values(t.stat.parts ?? {});
-  if (t.stat.error || !parts.some((p) => p?.updating)) return null;
+  if (t.stat.error) return null;
+  // The server's refresh failed: its reason and the time of the figures shown (not "Updating …" forever).
+  const stale = parts.find((p) => p?.stale?.error)?.stale;
+  if (stale) {
+    const when = new Date(stale.since);
+    const at = Number.isNaN(when.getTime()) ? 'the last answer' : when.toLocaleString();
+    return el('p', { class: 'stat-state stat-state-error', role: 'alert', text: `Could not refresh: ${stale.error}; showing data from ${at}.` });
+  }
+  if (!parts.some((p) => p?.updating)) return null;
   return el('p', { class: 'stat-state', role: 'status', text: 'Updating … the figures below are the last ones until the new ones are in.' });
 }
 

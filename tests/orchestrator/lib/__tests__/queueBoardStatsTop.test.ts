@@ -60,7 +60,7 @@ const S = new Function(
   'getStatistics',
   'window',
   'document',
-  `${source}\nreturn { topRow, focusLine: statFocusLine,attentionStrip, attentionItems, statHead, statDays, setStatDays, refocusWindow, efficiencySectionOf, qualitySectionOf, statDuration, ATTENTION_ITEMS, sectionTargets, statSectionId, statSectionTab, openStatTab, statState, statTabList, refocusTab, concurrencyTooFew };`,
+  `${source}\nreturn { topRow, focusLine: statFocusLine,attentionStrip, attentionItems, statHead, statDays, setStatDays, refocusWindow, efficiencySectionOf, qualitySectionOf, statDuration, ATTENTION_ITEMS, sectionTargets, statSectionId, statSectionTab, openStatTab, statState, statUpdating, statTabList, refocusTab, concurrencyTooFew };`,
 )(
   el,
   (id: string) => el('button', { class: 'room-help', 'data-toggletip-id': id }),
@@ -316,6 +316,17 @@ describe('the state line: updating after a pick, and a failed fetch over old fig
     expect(S.statState(t.stat.data).attr.role).toBe('alert');
     t.stat = { data: { x: 1 }, version: 'v1', error: null };
   });
+
+  // STATS-INSTANT-1 fix round 1 (reviewer-tests#1:M1): a failed server refresh is named, never "Updating …" forever.
+  it('a stale part (the refresh failed on the server) says why and from when; "updating" alone says Updating', () => {
+    t.stat = { data: data(), version: 'v1', error: null, parts: { summary: { updating: true } } };
+    expect(text(S.statUpdating())).toBe('Updating … the figures below are the last ones until the new ones are in.');
+    t.stat.parts.cost = { updating: false, stale: { error: 'Unexpected token', since: 'not a date' } };
+    const line = S.statUpdating();
+    expect(line.attr.role).toBe('alert');
+    expect(text(line)).toBe('Could not refresh: Unexpected token; showing data from the last answer.');
+    t.stat = { data: { x: 1 }, version: 'v1', error: null };
+  });
 });
 
 describe('the quota tile without a reading, and the Focus line', () => {
@@ -399,18 +410,22 @@ describe('H7: a window pick during a running fetch', () => {
   });
 
   // STATS-INSTANT-1 (acceptance 3): the chosen tab's part first, the others after, each drawn as it arrives.
-  it('the summary and the chosen tab are asked first; the other tabs after them, without a reload', async () => {
+  it('the summary and the chosen tab are asked first; the other tabs as soon as the chosen tab answers', async () => {
     const f = fetcher(14, 'machine');
     f.get();
     expect(f.asked).toEqual(f.parts('summary,machine'));
     await f.answer('machine', { data: { windowDays: 14, part: 'machine' }, version: 'm1' });
-    // The chosen tab fills at once (a draw), before the summary is in and before any other tab is asked.
+    // The chosen tab fills at once (a draw), before the summary is in; the other tabs are asked then, without waiting
+    // for the summary (reviewer-gap#1:L2).
     expect(f.draws()).toBe(1);
     expect(f.st.stat.parts.machine).toMatchObject({ days: 14, version: 'm1', data: { part: 'machine' } });
-    expect(f.asked).toHaveLength(2);
+    expect(f.asked.slice(2)).toEqual(f.parts('cost,flow,quality'));
+    // A ready tab draws while the summary is still out.
+    await f.answer('flow', { data: { windowDays: 14, part: 'flow' }, version: 'f1' });
+    expect(f.draws()).toBe(2);
+    expect(f.st.stat.data).toBeNull();
     await f.answer('summary', { data: { windowDays: 14, part: 'summary' }, version: 's1' });
     expect(f.st.stat).toMatchObject({ data: { part: 'summary' }, version: 's1' });
-    expect(f.asked.slice(2)).toEqual(f.parts('cost,flow,quality'));
     await f.answerAll(14);
     // One draw per part, each kept with its own version; nothing asked twice.
     expect(f.draws()).toBe(5);
@@ -433,6 +448,12 @@ describe('H7: a window pick during a running fetch', () => {
     expect(f.draws()).toBe(drawn + 1);
     await f.answerAll(14, true);
     expect(f.draws()).toBe(drawn + 1);
+    // A failed server refresh on an "unchanged" answer: kept on the part and drawn once (the stale line).
+    f.get();
+    await f.answer('summary', { unchanged: true, updating: false, stale: { error: 'bad JSON', since: '2026-12-18T10:00:00Z' } });
+    expect(f.st.stat.parts.summary).toMatchObject({ updating: false, stale: { error: 'bad JSON' } });
+    expect(f.draws()).toBe(drawn + 2);
+    await f.answerAll(14, true);
   });
 
   it('a pick while a fetch runs is kept, the old window\'s answer is dropped, and the page ends on the chosen window', async () => {

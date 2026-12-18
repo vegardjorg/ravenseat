@@ -967,6 +967,11 @@ export function statisticsData(ctx) {
   let statJobs = new Map();
   /** Per window: when the last background build ended (ms), for the gap between two builds. */
   let lastBuilt = new Map();
+  /**
+   * Per window: the last background build that failed ({ key, error }), cleared by the next one that succeeds. While it
+   * holds for the inputs of now, the last answer is served marked stale with the reason, never as "updating" forever.
+   */
+  let statFail = new Map();
   /** Counts the resets (demo mode switched the paths): a build started before one never publishes after it. */
   let statGen = 0;
   /** The least time between two background builds of one window while an older answer is served (a busy queue). */
@@ -977,9 +982,10 @@ export function statisticsData(ctx) {
     const store = partStore.get(win) ?? {};
     for (const name of names) {
       const slice = statPart(data, name);
-      store[name] = { key, version: versionOf(slice), data: slice };
+      store[name] = { key, version: versionOf(slice), data: slice, at: Date.now() };
     }
     partStore.set(win, store);
+    if (names.length === STAT_PARTS.length) statFail.delete(win);
     if (!job) return;
     job.waiters = job.waiters.filter((w) => {
       if (!names.includes(w.part)) return true;
@@ -1025,6 +1031,8 @@ export function statisticsData(ctx) {
         statCache.set(win, { key, version: versionOf(data), data });
         publishParts(win, key, data, STAT_PARTS, job);
       } catch (e) {
+        // Kept for the window (not swallowed): the parts served from the last answer carry it until a build succeeds.
+        if (gen === statGen && e !== dropped) statFail.set(win, { key: job.key ?? null, error: String(e?.code ?? e?.message ?? 'unknown error') });
         for (const w of job.waiters) w.reject(e);
         job.waiters = [];
       } finally {
@@ -1043,7 +1051,7 @@ export function statisticsData(ctx) {
   }
 
   /**
-   * One part of a window's statistics for GET /api/statistics?part=: { version, data, updating }, or a promise of it
+   * One part of a window's statistics for GET /api/statistics?part=: { version, data, updating, stale? }, or a promise of it
    * when nothing was built yet. With a current answer: that one. With an older one: that one at once (updating: true)
    * while a fresh build runs in the background, so a poll never waits for a rebuild.
    */
@@ -1057,6 +1065,14 @@ export function statisticsData(ctx) {
     // A build runs for older inputs (they changed while it ran): one more build follows it, so the change is not left
     // waiting for the next poll.
     if (job?.key && job.key !== key) job.again = true;
+    // The last build failed on these very inputs: no new build (it would fail the same way, every gap, behind an
+    // "updating" mark). The last answer is served marked stale with the reason; without one the ask fails at once.
+    // Any change in the inputs (a fixed queue.json, a new day) builds again.
+    const fail = statFail.get(win);
+    if (fail && fail.key === key && !job) {
+      if (!have) return Promise.reject(new Error(fail.error));
+      return { version: have.version, data: have.data, updating: false, stale: { error: fail.error, since: new Date(have.at).toISOString() } };
+    }
     if (have) {
       // A busy queue changes the inputs all the time: a new build starts at most once per gap (held back, not skipped).
       if (!job) startJob(win, Math.max(0, refreshGap() - (Date.now() - (lastBuilt.get(win) ?? 0))));
@@ -1203,6 +1219,7 @@ export function statisticsData(ctx) {
       statJobs = new Map();
       statGen++;
       lastBuilt = new Map();
+      statFail = new Map();
       scheduleCache = { key: null, data: null };
       bandCache = { key: null, data: null };
       backtestCache = { key: null, data: null };

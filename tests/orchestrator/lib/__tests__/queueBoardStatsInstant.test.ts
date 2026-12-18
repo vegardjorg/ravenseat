@@ -6,6 +6,8 @@
 //   - after an input change a part answers at once from the last result ("updating") and the fresh one follows,
 //   - a write that leaves queue.json's content as it was starts no rebuild,
 //   - a reset (demo mode) drops a build that still runs,
+//   - a part is published as soon as its steps have run, before the last step,
+//   - a build that fails (a corrupt queue.json) is named: a stale part with the reason, no endless rebuild,
 //   - the route answers a part with its own version and "unchanged".
 // The real builder on a temporary data folder; no server and no process is started.
 // =============================================================
@@ -14,6 +16,7 @@ import { mkdtempSync, writeFileSync, rmSync, appendFileSync, utimesSync } from '
 import { join } from 'path';
 import { tmpdir } from 'os';
 import {
+  contentStamp,
   statPart,
   statisticsData,
   STAT_PARTS,
@@ -183,10 +186,98 @@ describe('statisticsPart: the last result at once, a fresh one in the background
     // The next ask builds again on the paths that hold now.
     expect((await st.statisticsPart(14, 'cost')).data.windowDays).toBe(14);
   });
+
+  // Fix round 1 (reviewer-tests#1:M2): a part is published when its steps have run, not after the last step.
+  it('a cold build: the machine part answers while the summary (it needs the flow step too) is still pending', async () => {
+    const { st } = build();
+    let summaryIn = false;
+    // The summary is asked first: if every part waited for the whole build, its answer would come before machine's.
+    const summary = st.statisticsPart(14, 'summary').then((p: unknown) => {
+      summaryIn = true;
+      return p;
+    });
+    const machine = await st.statisticsPart(14, 'machine');
+    for (let i = 0; i < 3; i++) await Promise.resolve();
+    expect(machine.data.sections).not.toBeUndefined();
+    expect(summaryIn).toBe(false);
+    expect((await summary).data.windowDays).toBe(14);
+  });
+
+  // Fix round 1 (reviewer-tests#1:M1): a refresh that fails is named, never "updating" forever.
+  it('a corrupt queue.json on the first ask: the ask rejects, and the next ask on the same content fails at once', async () => {
+    const { st, file } = build();
+    writeFileSync(file, '{ not json');
+    await expect(st.statisticsPart(14, 'cost')).rejects.toThrow();
+    const again = st.statisticsPart(14, 'cost');
+    expect(again).toBeInstanceOf(Promise);
+    await expect(again).rejects.toThrow();
+    await st.statisticsSettled();
+  });
+
+  it('a good build, then a corrupt queue.json: the last part is served stale with the reason, not updating forever', async () => {
+    const { st, file } = build();
+    const good = await st.statisticsPart(14, 'flow');
+    writeFileSync(file, '{ not json');
+    // The poll that sees the change: the last answer, updating, while the build runs (and fails).
+    expect(st.statisticsPart(14, 'flow')).toMatchObject({ version: good.version, updating: true });
+    await st.statisticsSettled();
+    const stale = st.statisticsPart(14, 'flow');
+    expect(stale).toMatchObject({ version: good.version, data: good.data, updating: false });
+    expect(stale.stale.error).toBeTruthy();
+    expect(Number.isNaN(Date.parse(stale.stale.since))).toBe(false);
+    // No new build on the same inputs (the endless retry is gone): nothing runs after the ask.
+    await st.statisticsSettled();
+    expect(st.statisticsPart(14, 'flow').updating).toBe(false);
+    // The queue fixed: a fresh build, and the stale mark goes.
+    writeFileSync(file, JSON.stringify({ tasks: [] }));
+    expect(st.statisticsPart(14, 'flow')).toMatchObject({ updating: true });
+    await st.statisticsSettled();
+    const after = st.statisticsPart(14, 'flow');
+    expect(after.updating).toBe(false);
+    expect(after.stale).toBeUndefined();
+  });
+
+  it('a reset while a stale part is served: the old build publishes nothing, the next ask builds anew', async () => {
+    const { st, file } = build();
+    const before = await st.statisticsPart(14, 'machine');
+    writeFileSync(file, JSON.stringify({ tasks: [] }));
+    expect(st.statisticsPart(14, 'machine')).toMatchObject({ version: before.version, updating: true });
+    st.resetStatistics();
+    const next = st.statisticsPart(14, 'machine');
+    expect(next).toBeInstanceOf(Promise);
+    const fresh = await next;
+    expect(fresh.updating).toBe(false);
+    await st.statisticsSettled();
+    expect(st.statisticsPart(14, 'machine')).toMatchObject({ version: fresh.version, updating: false });
+  });
+
+  it('no queue.json at all: the parts are built on an empty queue', async () => {
+    const { st, file } = build();
+    rmSync(file);
+    const p = await st.statisticsPart(14, 'flow');
+    expect(p.updating).toBe(false);
+    expect(p.data.windowDays).toBe(14);
+  });
+});
+
+describe('contentStamp', () => {
+  it('the same content gives the same stamp, other content another, a missing file 0', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'stat-stamp-'));
+    made.push(dir);
+    const a = join(dir, 'a.json');
+    const b = join(dir, 'b.json');
+    writeFileSync(a, '{"tasks":[]}');
+    writeFileSync(b, '{"tasks":[]}');
+    expect(contentStamp(a)).toBe(contentStamp(b));
+    expect(contentStamp(a)).toMatch(/^12:[0-9a-f]{16}$/);
+    writeFileSync(b, '{"tasks":[1]}');
+    expect(contentStamp(b)).not.toBe(contentStamp(a));
+    expect(contentStamp(join(dir, 'missing.json'))).toBe(0);
+  });
 });
 
 describe('GET /api/statistics?part=', () => {
-  const route = async (query: string, part: { version: string; data: unknown; updating: boolean }) => {
+  const route = async (query: string, part: { version: string; data: unknown; updating: boolean; stale?: unknown } | Error) => {
     const views = await import('../../../../plugin/scripts/orchestrator/queue-board/api/views.mjs');
     let answer: { status: number; body: any } | null = null;
     const asked: unknown[] = [];
@@ -194,6 +285,7 @@ describe('GET /api/statistics?part=', () => {
       json: (_res: unknown, status: number, body: unknown) => (answer = { status, body }),
       statisticsPart: async (days: number, name: string) => {
         asked.push([days, name]);
+        if (part instanceof Error) throw part;
         return part;
       },
     };
@@ -207,6 +299,17 @@ describe('GET /api/statistics?part=', () => {
     expect(r.asked).toEqual([[7, 'cost']]);
     expect(r.answer.body).toEqual({ part: 'cost', version: 'c1', updating: true, data: { windowDays: 7 } });
     expect((await route('?days=7&part=cost&version=c1', p)).answer.body).toEqual({ part: 'cost', version: 'c1', updating: true, unchanged: true });
+  });
+
+  it('a build that fails is a 503 with the reason', async () => {
+    const r = await route('?part=cost', new Error('bad JSON'));
+    expect(r.answer.status).toBe(503);
+    expect(r.answer.body).toEqual({ ok: false, message: 'Could not build the statistics (bad JSON).' });
+  });
+
+  it('a stale part carries its reason and time, in "unchanged" too', async () => {
+    const p = { version: 'c1', data: {}, updating: false, stale: { error: 'bad JSON', since: '2026-12-18T10:00:00.000Z' } };
+    expect((await route('?part=cost&version=c1', p)).answer.body).toEqual({ part: 'cost', version: 'c1', updating: false, stale: p.stale, unchanged: true });
   });
 
   it('an unknown part is a 400 and builds nothing', async () => {

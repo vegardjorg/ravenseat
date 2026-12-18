@@ -532,12 +532,13 @@ $('tabs').addEventListener('focusout', (e) => {
 // The statistics are fetched when the view is open (the server caches; "unchanged" when nothing is new).
 // FIX-STATS-RACE-1 (H7): a call while a fetch runs (a window pick, a poll) is kept in statRefetch, not dropped; the
 // answer of a window that is no longer the chosen one is dropped, and the fetch runs again for the chosen window.
-// STATS-INSTANT-1: in parts (/api/statistics?part=): the tiles (summary) and the chosen tab first, the other tabs after,
+// STATS-INSTANT-1: in parts (/api/statistics?part=): the tiles (summary) and the chosen tab first, the other tabs once
+// the chosen tab answers,
 // each kept in t.stat.parts with its window and version and drawn as it arrives. The summary is t.stat.data and
 // t.stat.version too (a window pick drops that version: the "Updating to the N-day window" line).
 let fetchingStat = false;
 let statRefetch = false;
-/** The order the parts are asked in: [the first wave (the tiles and the chosen tab), the other tabs]. */
+/** The order the parts are asked in: [the tiles and the chosen tab (asked at once), the other tabs (after the chosen tab)]. */
 function statPartOrder() {
   const tabs = ['cost', 'flow', 'quality', 'machine'];
   const now = typeof statTabNow === 'function' ? statTabNow() : 'cost';
@@ -566,15 +567,18 @@ async function getStatistics() {
       const answer = await api(`/api/statistics?days=${reqDays}&part=${name}${v}`);
       if (reqDays !== statDays()) return;
       const updating = Boolean(answer.updating);
+      // A refresh that failed on the server: the last figures stay, with the reason and their time (stale).
+      const stale = answer.stale ?? null;
       if (!answer.unchanged) {
-        parts[name] = { days: reqDays, version: answer.version, data: answer.data, updating };
+        parts[name] = { days: reqDays, version: answer.version, data: answer.data, updating, stale };
         if (name === 'summary') {
           t.stat.data = answer.data;
           t.stat.version = answer.version;
         }
         if (t.view === 'statistics') draw();
-      } else if (have && have.updating !== updating) {
+      } else if (have && (have.updating !== updating || have.stale?.error !== stale?.error)) {
         have.updating = updating;
+        have.stale = stale;
         if (t.view === 'statistics') draw();
       }
     } catch (e) {
@@ -582,11 +586,12 @@ async function getStatistics() {
     }
   };
   try {
-    const [first, rest] = statPartOrder();
-    await Promise.all(first.map(one));
-    // The window changed while the first wave ran: the rest is not asked for the old one (the finally fetches again).
-    if (reqDays !== statDays()) return;
-    await Promise.all(rest.map(one));
+    const [[summary, tab], rest] = statPartOrder();
+    // The other tabs are asked as soon as the chosen tab answers (not when the tiles do too), so each part that is
+    // ready draws at once. The window changed meanwhile: the rest is not asked for the old one (the finally fetches again).
+    const tiles = one(summary);
+    const tabThenRest = one(tab).then(() => (reqDays === statDays() ? Promise.all(rest.map(one)) : null));
+    await Promise.all([tiles, tabThenRest]);
     if (reqDays !== statDays()) return;
     if (failed) {
       t.stat.error = failed.message;

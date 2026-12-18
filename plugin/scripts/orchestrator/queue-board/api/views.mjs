@@ -107,6 +107,8 @@ async function getStatistics(ctx, req, res, url) {
     try {
       const s = await ctx.statisticsPart(statDays(url), part);
       const head = { part, version: s.version, updating: Boolean(s.updating) };
+      // The refresh failed: the last answer, with the reason and its time (in "unchanged" too, so the page shows it).
+      if (s.stale) head.stale = s.stale;
       if (url.searchParams.get('version') === s.version) return json(res, 200, { ...head, unchanged: true });
       return json(res, 200, { ...head, data: s.data });
     } catch (e) {
