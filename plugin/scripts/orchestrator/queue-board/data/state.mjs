@@ -542,14 +542,25 @@ export function stateData(ctx) {
   }
   /** AUD-B4-4: how often the state is built again with nothing changed, for the clock-only parts (aging, deadlines). */
   const CLOCK_STEP_MS = 600_000;
+  /**
+   * STATS-INSTANT-2: the statistics for the daily budget ({ version, data } with data.keyFigures.usageToday): the last
+   * answer built, never a build on this poll (a fresh one runs in the background and its new version rebuilds the state
+   * on a later poll). Null until the first build is in: today's usage then counts as 0 for those few seconds.
+   * ctx.statistics() when the context has no statisticsLast (a test's context).
+   */
+  function budgetStatistics() {
+    return typeof ctx.statisticsLast === 'function' ? ctx.statisticsLast() : ctx.statistics();
+  }
   function state() {
     const fresh = KK.config({ fresh: true }); // the gear changes it through the CLI, so the file is what counts
     const mtime = SF.mtimeOrZero(ctx.FILE);
     const g = ctx.uncommitted();
     const logo = ctx.findLogo() != null;
     const mascotFile = MASCOT_MODE !== 'off' && ctx.isFile(MASCOT_FILE);
+    // STATS-INSTANT-2: the first state warms the Statistics tab's default window in the background (no-op after that).
+    ctx.statisticsWarm?.();
     // With a daily quota, "Next up" needs today's usage (the time log, via the cached statistics).
-    const stat = quick?.budget ? ctx.statistics().version : null;
+    const stat = quick?.budget ? (budgetStatistics()?.version ?? null) : null;
     const update = ctx.updateNotice();
     const updateKey = JSON.stringify(update);
     // The base health: the file's time and the base tip (read with git status, at most once a minute) are in the key.
@@ -640,7 +651,7 @@ export function stateData(ctx) {
       branches[branch] = ctx.branchInfo(branch);
     }
     const budget = queue.limits?.dailyBudget != null;
-    const s = budget ? ctx.statistics() : null;
+    const s = budget ? budgetStatistics() : null;
     // The board shows the queue as if done focus stages were already taken out (queueLogic.focusWithoutDone; nothing
     // is written, that is done by queue.mjs focus clean and receive/set/fill). The whole board is computed on the same
     // focus, so the stage numbers on the cards match the focus line.
@@ -679,7 +690,7 @@ export function stateData(ctx) {
         // GRANT-FILTER-2: a path the grant decision grants is not on it.
         missingFiles: reviewFilesNow.missing,
         baseRed: baseHealth?.status === 'red',
-        dailyUsage: s?.data.keyFigures.usageToday,
+        dailyUsage: s?.data?.keyFigures?.usageToday,
         // Suitability with the same rules as queue.mjs cloud-package (queueLogic.cloudSuitable).
         cloud: {
           pushedHead: g.pushedHead,

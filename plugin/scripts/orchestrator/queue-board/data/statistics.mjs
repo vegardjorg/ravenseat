@@ -19,6 +19,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { createRequire } from 'node:module';
+import { Worker, isMainThread, parentPort, workerData } from 'node:worker_threads';
 
 const require = createRequire(import.meta.url);
 const T = require('../../lib/queueBoard.js');
@@ -55,7 +56,7 @@ const DR = require('../../lib/decisionRows.js');
 // ---- STATS-INSTANT-1: the Statistics view in parts ---------------------------------------------------------------
 /** The parts of GET /api/statistics?part=: the tiles and Needs attention, then one per tab (board/statistics.js STAT_TABS). */
 export const STAT_PARTS = Object.freeze(['summary', 'cost', 'flow', 'quality', 'machine']);
-/** The builder's steps in the order they run (statisticsData STAT_STEP). */
+/** The builder's steps in the order they run (statisticsData STAT_STEP; in the worker thread since STATS-INSTANT-2). */
 export const STAT_STEPS = Object.freeze(['core', 'sections', 'flow']);
 /** The steps each part reads: a part is answered as soon as these have run. */
 export const STAT_PART_NEEDS = Object.freeze({
@@ -874,10 +875,12 @@ export function statisticsData(ctx) {
    * and the autonomy log. STATS-INSTANT-1: the queue by its content (size and hash), not its mtime, so a write that
    * changes nothing (a touch, the same JSON again) never starts a rebuild.
    */
-  function statKey(win, log = timeLogRows()) {
+  function statKey(win) {
     const autoLog = path.join(ctx.FOLDER, AL.LOG_FILE);
     const extra = [ctx.PLAN_FILE, RATE_FILE, FINDINGS_FILE, CONFIG_FILE, autoLog, ...COMPACT_FILES.map((f) => f[1])].map(mtimeOf).join('|');
-    return `${log.key}|${contentStamp(ctx.FILE)}|${archiveMtime()}|${extra}|${findingArchives()}|${TA.signature(CA.archiveFile(ctx.FOLDER))}|${TK.dayFor(new Date().toISOString())}|w${win}`;
+    // STATS-INSTANT-2: the time log by its signature (what timeLogRows keys on), never a parse of it: the key is taken
+    // on the server's thread on every ask, and the rows are read where the build runs (the worker).
+    return `${TA.signature(ctx.TIME_LOG)}|${contentStamp(ctx.FILE)}|${archiveMtime()}|${extra}|${findingArchives()}|${TA.signature(CA.archiveFile(ctx.FOLDER))}|${TK.dayFor(new Date().toISOString())}|w${win}`;
   }
 
   /**
@@ -1013,6 +1016,30 @@ export function statisticsData(ctx) {
         job.key = key;
         // Nothing changed while the start was held back (or a whole build has it): every part is current already.
         if (STAT_PARTS.every((p) => partStore.get(win)?.[p]?.key === key)) return;
+        // STATS-INSTANT-2: the steps run in the worker thread, so no poll waits on them (the server's thread only
+        // receives the parts). Without a worker (STAT_WORKER false, or it cannot start) they run here as before.
+        const w = theWorker();
+        if (w) {
+          const whole = statCache.get(win);
+          if (whole?.key === key) {
+            publishParts(win, key, whole.data, STAT_PARTS, job);
+            return;
+          }
+          let data;
+          try {
+            data = await buildInWorker(w, win, (doneSteps, partial) => {
+              if (gen !== statGen) return;
+              const ready = STAT_PARTS.filter((p) => STAT_PART_NEEDS[p].every((s) => doneSteps.includes(s)) && partStore.get(win)?.[p]?.key !== key);
+              if (ready.length) publishParts(win, key, partial, ready, job);
+            });
+          } catch (e) {
+            throw gen !== statGen ? dropped : e;
+          }
+          if (gen !== statGen) throw dropped;
+          statCache.set(win, { key, version: versionOf(data), data });
+          publishParts(win, key, data, STAT_PARTS, job);
+          return;
+        }
         for (const step of STAT_STEPS) {
           await new Promise((r) => setImmediate(r));
           if (gen !== statGen) throw dropped;
@@ -1048,6 +1075,116 @@ export function statisticsData(ctx) {
   /** The answer so far (the steps not run yet leave their fields out; statPart only slices the parts that are ready). */
   function partialData(g) {
     return statData({ sections: null, flow: null, ...g });
+  }
+
+  // ---- STATS-INSTANT-2: the background build in a worker thread ----------------------------------------------------
+  // The sections step held the server's thread for 2.4-3.8 s and the flow step for 1.2-2.6 s on this repo (18.12), and
+  // neither splits into steps under 200 ms (one call each), so a background build runs them in one long-lived worker
+  // (this same file, started with workerData.ravenseatStatisticsWorker; its own caches keep the time log's tail read).
+  // The worker gets the paths of now with each build (demo mode switches them) and posts a partial answer after each step.
+  /** The worker ({ worker, calls }), null before the first build, after a reset or when it stopped. */
+  let statWorker = null;
+  let callSeq = 0;
+  /** The worker for a background build, started on first use; null when STAT_WORKER is false or it cannot start. */
+  function theWorker() {
+    if (ctx.STAT_WORKER === false) return null;
+    if (statWorker) return statWorker;
+    let worker;
+    try {
+      worker = new Worker(new URL(import.meta.url), { workerData: { ravenseatStatisticsWorker: true } });
+    } catch (e) {
+      console.error(`the statistics worker did not start, building on the server's thread: ${e?.message ?? e}`);
+      return null;
+    }
+    worker.unref();
+    const w = { worker, calls: new Map() };
+    const settle = (id) => {
+      const c = w.calls.get(id);
+      w.calls.delete(id);
+      if (!w.calls.size) worker.unref();
+      return c;
+    };
+    worker.on('message', (m) => {
+      if (m?.type === 'part') return w.calls.get(m.id)?.onPart(m.done, m.data);
+      const c = settle(m?.id);
+      if (!c) return;
+      if (m.type === 'done') c.resolve(m.data);
+      else c.reject(Object.assign(new Error(m.error?.message ?? 'the statistics build failed'), m.error?.code ? { code: m.error.code } : {}));
+    });
+    // A worker that fails or stops (a reset terminates it) fails its builds; the next build starts a new one.
+    const fail = (e) => {
+      if (statWorker === w) statWorker = null;
+      for (const id of [...w.calls.keys()]) settle(id).reject(e);
+    };
+    worker.on('error', fail);
+    worker.on('exit', (code) => fail(new Error(`the statistics worker stopped (exit ${code})`)));
+    statWorker = w;
+    return w;
+  }
+  /** What the worker needs for one build: the paths of now and where the reverted commits come from. */
+  function workerInput() {
+    // The server's git root and base: the worker reads the reverted commits itself (a git log, at most once a minute).
+    // Without them (a test's context) the commits are asked here and passed along.
+    const git = !ctx.demoOn && typeof ctx.BASE === 'string' && typeof REAL?.GIT_ROOT === 'string' ? { root: REAL.GIT_ROOT, base: ctx.BASE } : null;
+    return {
+      ROOT,
+      REAL_FOLDER: REAL?.FOLDER ?? null,
+      MAIN_TREE: ctx.MAIN_TREE,
+      FOLDER: ctx.FOLDER,
+      FILE: ctx.FILE,
+      PLAN_FILE: ctx.PLAN_FILE,
+      SOURCE_ROOT: ctx.SOURCE_ROOT,
+      TIME_LOG: ctx.TIME_LOG,
+      git,
+      reverted: git ? null : [...(ctx.revertedNow?.() ?? [])],
+    };
+  }
+  /** One build of a window in the worker: resolves with the whole answer; `onPart(doneSteps, partial)` after each step. */
+  function buildInWorker(w, win, onPart) {
+    const id = ++callSeq;
+    const input = workerInput();
+    return new Promise((resolve, reject) => {
+      w.calls.set(id, { onPart, resolve, reject });
+      w.worker.ref();
+      w.worker.postMessage({ id, win, input });
+    });
+  }
+  /** The steps of one window, one after the other (the worker's build): `onStep(doneSteps, partial)` after all but the last. */
+  function buildWindow(windowDays, onStep = () => {}) {
+    const g = { win: S.windowOf(windowDays) };
+    const done = [];
+    for (const step of STAT_STEPS) {
+      STAT_STEP[step](g);
+      done.push(step);
+      if (done.length < STAT_STEPS.length) onStep(done.slice(), partialData(g));
+    }
+    return statData(g);
+  }
+
+  /**
+   * The last answer of one part, whatever inputs it was built on, or null when none was built yet; either way a fresh
+   * build is started in the background when the inputs changed (statisticsPart). For the state poll's daily budget: it
+   * never waits for a build (STATS-INSTANT-2).
+   */
+  function statisticsLast(windowDays = S.WINDOW_DAYS, part = 'cost') {
+    let now;
+    try {
+      now = statisticsPart(windowDays, part);
+    } catch (e) {
+      console.error(`the statistics refresh failed: ${e?.message ?? e}`);
+      now = null;
+    }
+    if (now && typeof now.then !== 'function') return now;
+    now?.catch?.(() => {}); // error-ignored: the failure is kept in statFail and shown on the Statistics tab
+    const have = partStore.get(S.windowOf(windowDays))?.[part];
+    return have ? { version: have.version, data: have.data, updating: true } : null;
+  }
+  let warmed = false;
+  /** Builds the default window once in the background, `ms` after the first call (the board's first state). */
+  function statisticsWarm(ms = 3000) {
+    if (warmed) return;
+    warmed = true;
+    setTimeout(() => statisticsLast(), ms).unref?.();
   }
 
   /**
@@ -1206,6 +1343,9 @@ export function statisticsData(ctx) {
     statistics,
     statisticsPart,
     statisticsSettled,
+    statisticsLast,
+    statisticsWarm,
+    buildWindow,
     scheduleData,
     planEffectOf,
     sinceData,
@@ -1220,9 +1360,62 @@ export function statisticsData(ctx) {
       statGen++;
       lastBuilt = new Map();
       statFail = new Map();
+      // STATS-INSTANT-2: the worker may still build on the old paths; it is stopped and the next build starts a new one.
+      if (statWorker) {
+        const w = statWorker;
+        statWorker = null;
+        w.worker.terminate().catch(() => {}); // error-ignored: its builds are failed by the exit handler
+      }
       scheduleCache = { key: null, data: null };
       bandCache = { key: null, data: null };
       backtestCache = { key: null, data: null };
     },
   };
+}
+
+// ---- STATS-INSTANT-2: this file as the statistics worker (statisticsData theWorker) ---------------------------------
+// One builder per set of paths (a demo switch gives a new one), kept between builds so its caches (the time log's tail
+// read, the changelog archive) hold. Each message { id, win, input } is answered with { type: 'part' } after each step
+// but the last, then { type: 'done', data } or { type: 'error', error: { message, code } }.
+if (!isMainThread && workerData?.ravenseatStatisticsWorker && parentPort) {
+  const G = require('../../lib/queueGit.js');
+  let builder = { key: null, sd: null };
+  let reverted = new Set();
+  let gitRead = { key: null, time: 0, commits: new Set() };
+  /** The reverted commits on the base: read here at most once a minute (as tracks.mjs revertedNow), or as passed. */
+  const revertedOf = (input) => {
+    if (!input.git) return new Set(input.reverted ?? []);
+    const key = `${input.git.root}|${input.git.base}`;
+    if (gitRead.key !== key || Date.now() - gitRead.time > 60_000)
+      gitRead = { key, time: Date.now(), commits: ES.revertedCommitsIn(G.makeGit(input.git.root)(['log', input.git.base, '--grep=This reverts commit', '--format=%B'])) };
+    return gitRead.commits;
+  };
+  parentPort.on('message', (m) => {
+    try {
+      const input = m.input;
+      reverted = revertedOf(input);
+      const key = JSON.stringify([input.ROOT, input.REAL_FOLDER, input.MAIN_TREE, input.FOLDER, input.FILE, input.PLAN_FILE, input.SOURCE_ROOT, input.TIME_LOG]);
+      if (builder.key !== key)
+        builder = {
+          key,
+          sd: statisticsData({
+            ROOT: input.ROOT,
+            REAL: { FOLDER: input.REAL_FOLDER },
+            MAIN_TREE: input.MAIN_TREE,
+            FOLDER: input.FOLDER,
+            FILE: input.FILE,
+            PLAN_FILE: input.PLAN_FILE,
+            SOURCE_ROOT: input.SOURCE_ROOT,
+            TIME_LOG: input.TIME_LOG,
+            demoOn: false,
+            STAT_WORKER: false,
+            revertedNow: () => reverted,
+          }),
+        };
+      const data = builder.sd.buildWindow(m.win, (done, partial) => parentPort.postMessage({ id: m.id, type: 'part', done, data: partial }));
+      parentPort.postMessage({ id: m.id, type: 'done', data });
+    } catch (e) {
+      parentPort.postMessage({ id: m.id, type: 'error', error: { message: String(e?.message ?? e), code: e?.code ?? null } });
+    }
+  });
 }
