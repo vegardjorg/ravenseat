@@ -18,4 +18,5 @@ Fast path: steps 0 to 3 with ONE question; the rest on safe defaults.
 3. Queue: init, limit, demo task, smoke test; commit with a pathspec, `ravenseat setup --record`, tell the user how
    to start.
 Later, one question each: safety basics, parallel tracks and spending (or a preset), what the project has, checks that are off.
+Then the offers in ravenseat settings advise --json (offers, not the differences) as /ravenseat:tune step 2b asks them: each once, accept-only, Skip is the default, never a popup.
 4. Bring in the user's own work: ASK first, add only the yeses.
