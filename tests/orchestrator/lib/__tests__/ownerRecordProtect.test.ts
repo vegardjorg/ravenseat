@@ -2,7 +2,7 @@
 // store never makes a used owner line count as fresh (fail closed), and a line said after the loss passes at once.
 import { describe, it, expect, afterAll } from 'vitest';
 import { createRequire } from 'node:module';
-import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, closeSync, existsSync, openSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 
@@ -253,6 +253,22 @@ describe('OWNER-RECORD-PROTECT-1: withLedgerLock', () => {
 
   it('the default wait outlasts a slow Windows rename under the lock (about 3.2 s)', () => {
     expect(SP.LEDGER_LOCK_WAIT_MS).toBeGreaterThanOrEqual(3500);
+  });
+
+  // r1 (review L1): a spend with default options waits past 400 ms for a lock that is given up later. The unit pool
+  // runs no second thread, so the holder "lets go" by its lock turning stale (over 10 s old) about 900 ms in.
+  it('a spend with default options waits for a lock freed about 900 ms later, then spends (a 400 ms wait would fail)', () => {
+    const { s, dir, lock } = lockDir('lock-default-wait');
+    writeFileSync(lock, '');
+    const t0 = Date.now();
+    const freedAt = new Date(t0 - 10_000 + 900);
+    utimesSync(lock, freedAt, freedAt);
+    const why = SP.spendOwnerLineWhy(s.folder, 'uuid:w', { atOf: () => 500, witness: s.witness, now: 1000 });
+    expect(why).toBe(true);
+    expect(Date.now() - t0).toBeGreaterThanOrEqual(800);
+    expect(existsSync(join(dir, hashKey('uuid:w')))).toBe(true);
+    expect(existsSync(lock)).toBe(false);
+    SP.settleOwnerSpends('allow');
   });
 
   it('a stale lock (over 10 s) is taken over and removed after the work', () => {
@@ -689,6 +705,33 @@ describe('FIX-APPROVAL-LOCKOUT-1: spendOwnerLinesWhy checks every key before it 
     expect(rows(s.ledger).map((r) => r.k)).toEqual(keys.map(hashKey));
     expect(SP.settleOwnerSpends('deny')).toBe(2);
     expect(SP.spendOwnerLinesWhy(s.folder, keys, { ...opts, now: 1100 })).toBe(true);
+    SP.settleOwnerSpends('allow');
+  });
+
+  // r1 (review M2): a marker write that fails halfway takes back the markers this call made, and writes no log row.
+  it('a failed second marker write removes the first marker, writes no log row and leaves nothing to give back', () => {
+    SP.settleOwnerSpends('deny'); // empties this process's spend list: no spend of an earlier test is counted below
+    const s = store('m11-rollback');
+    const opts = { atOf: () => 500, witness: s.witness };
+    expect(SP.spendOwnerLinesWhy(s.folder, ['uuid:first-row'], { ...opts, now: 900 })).toBe(true);
+    SP.settleOwnerSpends('allow');
+    const before = readFileSync(s.ledger, 'utf8');
+    const [a, b] = ['uuid:l\u0000grant\u0000ASK-1', 'uuid:l\u0000grant\u0000ASK-2'];
+    const opened: string[] = [];
+    const openMarker = (file: string) => {
+      if (opened.length === 1) throw Object.assign(new Error('fake-disk-error'), { code: 'EIO' });
+      closeSync(openSync(file, 'wx'));
+      opened.push(file);
+    };
+    expect(SP.spendOwnerLinesWhy(s.folder, [a, b], { ...opts, now: 1000, openMarker })).toBe('the spend record could not be written (EIO)');
+    expect(opened).toEqual([join(s.folder, SP.SPENT_DIR, hashKey(a))]);
+    expect(existsSync(join(s.folder, SP.SPENT_DIR, hashKey(a)))).toBe(false);
+    expect(existsSync(join(s.folder, SP.SPENT_DIR, hashKey(b)))).toBe(false);
+    expect(readFileSync(s.ledger, 'utf8')).toBe(before);
+    expect(SP.settleOwnerSpends('deny')).toBe(1); // only the first-row spend above: the failed call added nothing
+    // Nothing was spent: both keys still answer once.
+    expect(SP.spendOwnerLinesWhy(s.folder, [a, b], { ...opts, now: 1100 })).toBe(true);
+    expect(SP.spendOwnerLinesWhy(s.folder, [a], { ...opts, now: 1200 })).toBe(SP.SPENT_ALREADY);
     SP.settleOwnerSpends('allow');
   });
 

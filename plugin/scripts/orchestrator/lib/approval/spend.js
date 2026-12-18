@@ -134,8 +134,14 @@ function spendOwnerLineWhy(folder, key, opts = {}) {
  * checked first (lineState), and only when every key is unspent are their records written. Answers true (all spent
  * now), SPENT_ALREADY or the reason of the first key that gives no pass; then no key is written, so a call refused on
  * one of its keys burns none. A write that fails halfway takes back the records this call made. Never throws.
+ * `openMarker(file)` makes one marker by exclusive create (the default); a unit test passes one that fails, since the
+ * unit pool allows no spy.
  */
-function spendOwnerLinesWhy(folder, keys, { atOf = null, witness = undefined, now = Date.now(), lockWaitMs = LEDGER_LOCK_WAIT_MS } = {}) {
+function spendOwnerLinesWhy(
+  folder,
+  keys,
+  { atOf = null, witness = undefined, now = Date.now(), lockWaitMs = LEDGER_LOCK_WAIT_MS, openMarker = null } = {},
+) {
   if (typeof folder !== 'string' || !folder) return 'no data folder is known';
   const list = Array.isArray(keys) ? [...new Set(keys)] : [];
   if (!list.length || list.some((k) => typeof k !== 'string' || !k)) return 'the owner line has no key';
@@ -160,7 +166,8 @@ function spendOwnerLinesWhy(folder, keys, { atOf = null, witness = undefined, no
           for (const key of list) {
             const k = hashOf(key).slice(0, 40);
             const file = path.join(dir, k);
-            fs.closeSync(fs.openSync(file, 'wx'));
+            if (typeof openMarker === 'function') openMarker(file);
+            else fs.closeSync(fs.openSync(file, 'wx'));
             made.push({ file, folder, wfile, k, lockWaitMs });
           }
         } catch (e) {
