@@ -4,7 +4,7 @@ import { describe, it, expect, afterAll } from 'vitest';
 import { createRequire } from 'node:module';
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 
 const require = createRequire(import.meta.url);
 const SP = require('../../../../plugin/scripts/orchestrator/lib/approval/spend.js');
@@ -257,6 +257,80 @@ describe('OWNER-RECORD-PROTECT-1: withLedgerLock', () => {
     // A line said long before every spend still passes: the store is whole (a broken chain would close it).
     expect(s.spend('uuid:early', 1, 4000)).toBe(true);
     SP.settleOwnerSpends('allow');
+  });
+
+  // r2 (tests#2 M1): the real writer waits for a held lock, and two writers' rows keep one whole chain.
+  it('spendOwnerLineWhy waits while another process holds ledger.lock, then spends', () => {
+    const { s, lock } = lockDir('lock-spend-wait');
+    expect(s.spend('uuid:a', 500, 1000)).toBe(true);
+    writeFileSync(lock, '');
+    const t0 = Date.now();
+    expect(s.spend('uuid:b', 600, 1100)).toBe(true);
+    expect(Date.now() - t0).toBeGreaterThanOrEqual(200);
+    expect(existsSync(lock)).toBe(true); // the other holder's lock is not taken from it
+    unlinkSync(lock);
+    expect(s.spend('uuid:b', 600, 1200)).toBe(SP.SPENT_ALREADY);
+    SP.settleOwnerSpends('allow');
+  });
+
+  it('interleaved appends from both writers (spend and recordSpentKey) leave a whole hash chain the witness matches', () => {
+    const { s } = lockDir('lock-interleave');
+    const sha = (t: string) => require('node:crypto').createHash('sha256').update(t).digest('hex');
+    expect(s.spend('uuid:a', 500, 1000)).toBe(true);
+    expect(SP.recordSpentKey(s.folder, 'k-push-1', { witness: s.witness, now: 1050 })).toBe(true);
+    expect(s.spend('uuid:b', 600, 1100)).toBe(true);
+    expect(SP.recordSpentKey(s.folder, 'k-push-2', { witness: s.witness, now: 1150 })).toBe(true);
+    SP.settleOwnerSpends('allow');
+    const rows = readFileSync(s.ledger, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+    expect(rows.map((r) => r.k)).toEqual([hashKey('uuid:a'), 'k-push-1', hashKey('uuid:b'), 'k-push-2']);
+    let h = 'genesis';
+    for (const { h: got, ...body } of rows) {
+      h = sha(`${h}\n${JSON.stringify(body)}`);
+      expect(got).toBe(h);
+    }
+    const w = JSON.parse(readFileSync(s.witness, 'utf8'));
+    expect(w.n).toBe(4);
+    expect(w.h).toBe(h);
+    expect(rows.some((r) => r.reset != null)).toBe(false);
+    // No false loss: an unused line said before every row still passes.
+    expect(s.spend('uuid:early', 1, 2000)).toBe(true);
+    SP.settleOwnerSpends('allow');
+  });
+});
+
+// r2 (tests#2 M2): where the witness lives: a .git folder above the data folder, never a .git file (a worktree).
+describe('OWNER-RECORD-PROTECT-1: spentWitnessFile', () => {
+  const tree = (tag: string) => {
+    const root = mkdtempSync(join(tmpdir(), `owner-protect-${tag}-`));
+    made.push(root);
+    return root;
+  };
+
+  it('a .git folder above the data folder holds the witness', () => {
+    const root = tree('wit-gitdir');
+    mkdirSync(join(root, '.git'));
+    const folder = join(root, 'a', 'data');
+    const w = SP.spentWitnessFile(folder);
+    expect(dirname(w)).toBe(join(root, '.git'));
+    expect(basename(w)).toMatch(/^ravenseat-owner-said-spent-[0-9a-f]{12}\.witness$/);
+  });
+
+  it('a .git file (a worktree) is passed over for the .git folder further up', () => {
+    const root = tree('wit-gitfile');
+    mkdirSync(join(root, '.git'));
+    mkdirSync(join(root, 'wt'));
+    writeFileSync(join(root, 'wt', '.git'), 'gitdir: ../.git/worktrees/wt\n');
+    const w = SP.spentWitnessFile(join(root, 'wt', 'data'));
+    expect(dirname(w)).toBe(join(root, '.git'));
+  });
+
+  it('a .git file with no .git folder above falls through to the place beside the data folder', () => {
+    const root = tree('wit-gitfile-only');
+    writeFileSync(join(root, '.git'), 'gitdir: elsewhere\n');
+    const folder = join(root, 'data');
+    const w = SP.spentWitnessFile(folder);
+    expect(w.startsWith(join(root, '.git'))).toBe(false);
+    expect(w).toBe(join(root, '.data.owner-said-spent.witness'));
   });
 });
 
