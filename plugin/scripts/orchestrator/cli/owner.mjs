@@ -43,6 +43,46 @@ const HOT = require('./lib/hotspots.js');
 /** The values of a repeated flag (`--choice A --choice B`): the argument right after each occurrence. */
 const repeated = (flag) => a.flatMap((x, i) => (x === flag ? [a[i + 1] ?? ''] : []));
 
+/** RESOLVE-HELP-1: the words that ask for a command's help instead of running it. */
+export const HELP_WORDS = ['--help', '-h'];
+
+/** RESOLVE-HELP-1: whether the words as typed ask for help (--help or -h anywhere, even after a flag). Pure. */
+export function helpAsked(typed) {
+  return (Array.isArray(typed) ? typed : []).some((w) => HELP_WORDS.includes(String(w)));
+}
+
+/**
+ * RESOLVE-HELP-1: every command in this file starts here. A help request prints the command's usage (usage/<command>.txt)
+ * and exits 0 before anything is read or written, so `resolve <id> --help` never closes a question (18.12).
+ */
+function helpExit(command) {
+  if (!helpAsked(process.argv.slice(2))) return;
+  const lines = require('./usage/index.js').commandLines(command, CLI);
+  console.log(lines ? lines.join('\n') : `${CLI} help ${command}`);
+  process.exit(0);
+}
+
+/**
+ * RESOLVE-HELP-1: a resolve with neither --answer nor --choice would close an open question with no answer. Allowed only
+ * when every id already has a resolution (it marks an answered question or a met condition resolved again, the
+ * "resolved-blocks" repair that queueDiagnose and resolveWaitsLines print). Returns the refusal, or null. Pure.
+ * @param {string[]} typed the command's words
+ * @param {{ resolutions?: Record<string, unknown> } | null} queue the queue as it is under the lock
+ * @param {string[]} ids the question ids resolve read
+ */
+export function noAnswerError(typed, queue = null, ids = []) {
+  // The exact words, as cmdResolve reads them (a.includes): an `--answer=x` form is no answer there, so none here.
+  const words = (Array.isArray(typed) ? typed : []).map(String);
+  if (words.includes('--answer') || words.includes('--choice')) return null;
+  const res = queue?.resolutions ?? {};
+  const open = (Array.isArray(ids) ? ids : []).filter((id) => !Object.hasOwn(res, id));
+  if (Array.isArray(ids) && ids.length && !open.length) return null;
+  return (
+    `Nothing resolved: ${open.length ? `${open.join(', ')} ${open.length === 1 ? 'has' : 'have'} no answer yet; ` : ''}` +
+    'give --answer "..." or --choice <n|text>; a resolve with neither would close the question with no answer.'
+  );
+}
+
 /** RESOLVE-SAID-1: the resolve flags that take a value; their value is never a question id. */
 const RESOLVE_VALUE_FLAGS = ['--answer', '--by', '--choice', '--owner-said', '--note'];
 
@@ -70,8 +110,9 @@ function strayIdError(queue, ids, typed) {
 
 /** `ravenseat resolve` (the usage is at the top of queue.mjs). */
 export function cmdResolve() {
+  helpExit('resolve');
   const sp = positional(1, RESOLVE_VALUE_FLAGS);
-  if (!sp.length) die('resolve <question> [...] [--answer "..."] [--choice <n|text>] [--keep] [--early] [--by "..."]');
+  if (!sp.length) die('resolve <question> [...] (--answer "..." | --choice <n|text>) [--keep] [--early] [--by "..."]');
   // PARK-MERGE-1B: a --by reserved for the queue's own auto park is refused before anything is resolved, so a Stop,
   // Adjust or Rewrite answer is never stored with its park left out.
   const reservedBy = val('--by') == null ? null : require('./lib/logic/focus.js').reservedByError(val('--by'));
@@ -100,6 +141,8 @@ export function cmdResolve() {
     // --early: answer a checkpoint (PG-4) before its stage is done; without it resolve refuses one that is still hidden.
     const slip = questionIdSlip(queue, sp, a); if (slip) die(slip);
     const stray = strayIdError(queue, sp, process.argv.slice(2)); if (stray) die(stray);
+    // RESOLVE-HELP-1: under the lock, so the check reads the resolutions as they are now.
+    const bare = noAnswerError(a, queue, sp); if (bare) die(bare);
     const s = L.resolve(queue, sp, { answer, choice, by: val('--by') ?? null, early: a.includes('--early'), now });
     if (s.error.length) die(`Nothing resolved:\n  ${s.error.join('\n  ')}`);
     // RESOLVE-SAID-1: an owner answer keeps the owner's chat line (--owner-said) on each resolution written now.
@@ -314,6 +357,7 @@ function keepAnswers(sp, { keep, answered }) {
 
 /** `ravenseat resolutions` (the usage is at the top of queue.mjs). */
 export function cmdResolutions() {
+  helpExit('resolutions');
   if (a.includes('--mark-logged')) {
     const sp = positional(1);
     const r = edit((queue) => {
@@ -354,6 +398,7 @@ export function cmdResolutions() {
 
 /** `ravenseat question` (the usage is at the top of queue.mjs). */
 export function cmdQuestion() {
+  helpExit('question');
   const file = val('--file');
   // The card fields (section 6.1 of plans/autonomi-nivaa-utredning.md): the flag and the field it sets.
   const card = [['--category', 'category'], ['--if-yes', 'if_yes'], ['--if-no', 'if_no'], ['--why-now', 'why_now']];
@@ -482,6 +527,7 @@ function writeActions(queue, ids, earlier, wanted) {
 
 /** `ravenseat approve` (the usage is at the top of queue.mjs). */
 export function cmdApprove() {
+  helpExit('approve');
   const ids = positional(1, ['--by']);
   if (!ids.length) die('approve <id> [...] [--by "<who>"]');
   const by = val('--by') ?? null;
@@ -508,6 +554,7 @@ export function cmdApprove() {
 
 /** `ravenseat proposals` (the usage is at the top of queue.mjs). */
 export function cmdProposals() {
+  helpExit('proposals');
   // ---- Auto-accept of agent proposals by the owner's rules (lib/queueProposals.js) ----
   const [under, arg] = positional(1, ['--classes', '--max-estimate', '--max-value', '--max', '--by']);
   const showRules = (queue) => {
@@ -593,6 +640,7 @@ export function cmdProposals() {
 
 /** `ravenseat qa` (the usage is at the top of queue.mjs). */
 export function cmdQa() {
+  helpExit('qa');
   // ---- Visual QA: only the owner sets qa ok / qa deviation (qa auto --run closes green auto evidence) ----
   const under = a[1];
   if (!under) {

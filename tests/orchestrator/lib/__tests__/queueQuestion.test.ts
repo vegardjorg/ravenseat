@@ -12,6 +12,7 @@ import { mkdtempSync, rmSync, writeFileSync, readFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { seedQueue } from '../../__tests__/helpers/seedQueue';
+import { cleanEnv } from '../../__tests__/helpers/runNode';
 
 type Question = {
   type: string;
@@ -392,13 +393,27 @@ describe('queue.mjs: question, resolve --answer, resolutions and add with { task
     expect(run(['resolutions']).out).toContain('[logged]');
   });
 
-  it('resolve without --answer works as before (timestamp, answer null); --answer "" stops and changes nothing', () => {
+  it('resolve without --answer on an answered question works as before (marked met, the resolution kept); --answer "" stops and changes nothing', () => {
+    // An answered question that is missing in resolved (the resolved-blocks repair): a bare resolve marks it again.
+    const seeded = readQueue();
+    const kept = { time: '2026-10-10T10:00:00.000Z', answer: 'met', by: 'owner', logged: false };
+    seedQueue(folder, { extra: { ...seeded, resolutions: { J2: kept } } });
     expect(run(['resolve', 'J2']).code).toBe(0);
-    expect(readQueue().resolutions?.J2).toMatchObject({ answer: null, by: null });
+    expect(readQueue().resolutions?.J2).toMatchObject({ answer: 'met', by: 'owner' });
     const empty = run(['resolve', 'Q8', '--answer', '']);
     expect(empty.code).toBe(1);
     expect(empty.error).toContain('the answer is empty');
     expect(readQueue().resolved).toEqual(['J2']);
+  });
+
+  it('resolve without --answer or --choice on an open question is refused and writes nothing (RESOLVE-HELP-1)', () => {
+    const before = readFileSync(join(folder, 'queue.json'), 'utf8');
+    const bare = run(['resolve', 'J2']);
+    expect(bare.code).toBe(1);
+    expect(bare.error).toContain('J2 has no answer yet');
+    expect(bare.error).toContain('--answer');
+    expect(bare.error).toContain('--choice');
+    expect(readFileSync(join(folder, 'queue.json'), 'utf8')).toBe(before);
   });
 
   it('add with { tasks, question } adds both in one write; a plain list works as before', () => {
@@ -447,5 +462,123 @@ describe('queue.mjs: question, resolve --answer, resolutions and add with { task
     const text = readFileSync(out, 'utf8');
     expect(text).toContain('**Owner answer to what the task waited on**');
     expect(text).toContain('- Q8 (question): "Which accounting system?" Answer: "Ledgerly" (owner, ');
+  });
+});
+
+// ---- RESOLVE-HELP-1: a help flag never writes (cli/owner.mjs) ----
+// On 18.12 `ravenseat resolve <id> --help` printed "Resolved: <id>" and closed an owner question with no answer.
+describe('owner commands: --help prints usage and writes nothing (RESOLVE-HELP-1)', () => {
+  const QUEUE_MJS = join(__dirname, '..', '..', '..', '..', 'plugin', 'scripts', 'orchestrator', 'queue.mjs');
+  const USAGE = require('../../../../plugin/scripts/orchestrator/usage/index.js') as {
+    commandLines: (command: string, ravenseat?: string) => string[] | null;
+  };
+  let folder: string;
+  const queueText = () => readFileSync(join(folder, 'queue.json'), 'utf8');
+  const task = (id: string, field: Record<string, unknown> = {}) => ({
+    id, title: `Task ${id}`, domain: 'client', class: 'K', status: 'waiting', mission: `Do ${id}.`,
+    depends_on: [], waiting_on: [], owned_files: [], owner_db: [], shared_patch: [], added_at: '2026-12-18T08:00:00.000Z', ...field,
+  });
+
+  function run(args: string[]): { code: number; out: string; error: string } {
+    try {
+      const out = execFileSync(process.execPath, [QUEUE_MJS, ...args], {
+        env: cleanEnv({ QUEUE_FOLDER: folder, QUEUE_GIT: folder, QUEUE_TIME_LOG: join(folder, 'times.jsonl') }),
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+      return { code: 0, out, error: '' };
+    } catch (e) {
+      const x = e as { status: number; stdout: string; stderr: string };
+      return { code: x.status, out: String(x.stdout ?? ''), error: String(x.stderr ?? '') };
+    }
+  }
+
+  beforeEach(() => {
+    folder = mkdtempSync(join(tmpdir(), 'owner-help-'));
+    seedQueue(folder, {
+      tasks: [task('A', { waiting_on: ['Q-1'] }), task('P-1', { status: 'proposed', added_by: 'X-9' }), task('D-1', { status: 'done', done: '2026-12-18T09:00:00.000Z' })],
+      extra: { question: { 'Q-1': { type: 'question', text: 'Vendor A or B?', choices: ['Vendor A', 'Vendor B'], added_at: '2026-12-18T08:00:00.000Z' } } },
+    });
+  });
+  afterEach(() => rmSync(folder, { recursive: true, force: true }));
+
+  it('resolve <id> --help and -h print the usage, exit 0 and leave the question open', () => {
+    const before = queueText();
+    for (const args of [
+      ['resolve', 'Q-1', '--help'],
+      ['resolve', 'Q-1', '-h'],
+      ['resolve', '--help', 'Q-1'],
+      ['resolve', 'Q-1', '--choice', '1', '--by', 'owner', '--help'],
+    ]) {
+      const r = run(args);
+      expect(r.code, args.join(' ')).toBe(0);
+      expect(r.out).toContain('resolve <question>');
+      expect(r.out).not.toContain('Resolved:');
+      expect(queueText(), args.join(' ')).toBe(before);
+    }
+    const queue = JSON.parse(queueText());
+    expect(queue.resolved ?? []).not.toContain('Q-1');
+    expect(queue.resolutions?.['Q-1']).toBeUndefined();
+  });
+
+  it('resolve <id> with neither --answer nor --choice is refused and writes nothing; with --choice it resolves', () => {
+    const before = queueText();
+    const bare = run(['resolve', 'Q-1', '--by', 'owner']);
+    expect(bare.code).toBe(1);
+    expect(bare.error).toContain('--answer');
+    expect(bare.error).toContain('--choice');
+    expect(queueText()).toBe(before);
+    // The control: the same words with a choice do write, so the checks above are not vacuous.
+    expect(run(['resolve', 'Q-1', '--choice', '2', '--by', 'owner']).code).toBe(0);
+    expect(JSON.parse(queueText()).resolved).toContain('Q-1');
+  });
+
+  it('every write command in cli/owner.mjs given --help or -h writes nothing', () => {
+    const before = queueText();
+    for (const args of [
+      ['question', 'Q-2', '--text', 'New?', '--category', 'product', '--help'],
+      ['resolutions', '--mark-logged', 'Q-1', '-h'],
+      ['approve', 'P-1', '--by', 'owner', '--help'],
+      ['proposals', 'auto', 'on', '--help'],
+      ['proposals', 'undo', 'P-1', '-h'],
+      ['qa', 'ok', 'D-1', '--help'],
+      ['qa', 'deviation', 'D-1', 'the button is grey', '-h'],
+      ['qa', 'evidence', 'D-1', 'manual', '--help'],
+    ]) {
+      const r = run(args);
+      expect(r.code, args.join(' ')).toBe(0);
+      // The command's own usage: its first line from usage/<command>.txt, after the command name.
+      const first = String(USAGE.commandLines(args[0], 'ravenseat')?.[0] ?? '').trim();
+      expect(first.length, args[0]).toBeGreaterThan(0);
+      expect(r.out, args.join(' ')).toContain(first.slice(first.indexOf(`${args[0]} `)));
+      expect(queueText(), args.join(' ')).toBe(before);
+    }
+  });
+
+  it('--answer=x is no answer (refused); -h as a flag value is still a help request and writes nothing', () => {
+    const before = queueText();
+    const eq = run(['resolve', 'Q-1', '--answer=x', '--by', 'owner']);
+    expect(eq.code).toBe(1);
+    expect(eq.error).toContain('Q-1 has no answer yet');
+    const h = run(['resolve', 'Q-1', '--answer', '-h', '--by', 'owner']);
+    expect(h.code).toBe(0);
+    expect(h.out).toContain('resolve <question>');
+    expect(queueText()).toBe(before);
+  });
+
+  it('the command queueDiagnose prints for an answered question missing in resolved runs (exit 0) and unblocks', () => {
+    const q = JSON.parse(queueText());
+    q.resolutions = { 'Q-1': { time: '2026-12-18T09:00:00.000Z', answer: 'Vendor B', by: 'owner', logged: false } };
+    seedQueue(folder, { extra: q });
+    const D = require('../../../../plugin/scripts/orchestrator/lib/queueDiagnose.js') as {
+      parallelDiagnose: (queue: unknown, o: { now: number }) => { findings: { type: string; id: string; command?: string }[] };
+    };
+    const f = D.parallelDiagnose(q, { now: Date.now() }).findings.find((x) => x.type === 'lose-waiting' && x.id === 'A');
+    expect(f?.command).toMatch(/ resolve Q-1$/);
+    const r = run(String(f?.command).split(' ').slice(-2));
+    expect(r.code, r.error).toBe(0);
+    const after = JSON.parse(queueText());
+    expect(after.resolved).toContain('Q-1');
+    expect(after.resolutions['Q-1']).toMatchObject({ answer: 'Vendor B', by: 'owner' });
   });
 });
