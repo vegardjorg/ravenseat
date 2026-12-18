@@ -317,7 +317,7 @@ describe('ST-C: the four sub-tabs, their folds and figures', () => {
       statSource,
     ].join('\n');
     (0, eval)(
-      `${src}\n;globalThis.__stcTabs = { HELP_TEXTS, statTabList, lowerSections, topRow, openStatTab, chooseStatTab, qualitySectionOf, machineSectionOf, efficiencySectionOf, waitsBlock, deliveryCard };`,
+      `${src}\n;globalThis.__stcTabs = { HELP_TEXTS, statTabList, lowerSections, topRow, openStatTab, chooseStatTab, refocusTab, qualitySectionOf, machineSectionOf, efficiencySectionOf, waitsBlock, deliveryCard };`,
     );
     T = (globalThis as any).__stcTabs;
   });
@@ -612,6 +612,49 @@ describe('ST-C: the four sub-tabs, their folds and figures', () => {
       const keys = [...statSource.matchAll(/'(stat\.card\.[A-Za-z]+)'/g)].map((m) => m[1]);
       expect(new Set(keys).size).toBe(5);
       for (const k of keys) expect(T.HELP_TEXTS, k).toHaveProperty([k]);
+    });
+  });
+
+  // Review fix round 1 (M1, M2): the state that lives through the poll redraw (the page is built again every refresh).
+  describe('through a redraw', () => {
+    it('a focused tab gets the focus back after the rebuild (refocusTab)', () => {
+      const root = page();
+      tabs(root)[1].focus();
+      expect(document.activeElement).toBe(tabs(root)[1]);
+      document.body.innerHTML = '';
+      expect(document.activeElement).toBe(document.body);
+      const again = page();
+      T.refocusTab(again);
+      expect(document.activeElement).toBe(tabs(again)[1]);
+    });
+
+    it('focus moved on to something else (a blur with a relatedTarget) is not pulled back to the tab', () => {
+      const root = page();
+      const other = document.createElement('button');
+      document.body.append(other);
+      tabs(root)[2].focus();
+      other.focus();
+      expect(document.activeElement).toBe(other);
+      document.body.innerHTML = '';
+      const again = page();
+      T.refocusTab(again);
+      expect(document.activeElement).toBe(document.body);
+    });
+
+    it('a fold opened by hand stays open over a redraw; closed again, it is closed after the next one', () => {
+      const fold = () => document.getElementById('stat-section-context') as HTMLDetailsElement;
+      page();
+      expect(fold().open).toBe(false);
+      fold().open = true;
+      fold().dispatchEvent(new Event('toggle'));
+      document.body.innerHTML = '';
+      page();
+      expect(fold().open).toBe(true);
+      fold().open = false;
+      fold().dispatchEvent(new Event('toggle'));
+      document.body.innerHTML = '';
+      page();
+      expect(fold().open).toBe(false);
     });
   });
 
