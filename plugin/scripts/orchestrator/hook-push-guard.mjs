@@ -461,6 +461,8 @@ function ownerPushQuestion(cwd, k, chat = {}) {
   }
   const cli = require('./lib/projectRoot.js').cliCommand();
   const word = PB.chatWordCheck({ cfg: k, transcript: chat.transcript ?? null, folder, tip, timeLog, cli });
+  // PUSH-CHAT-2 (cicd-RV89): no intent sentence here, on purpose: the word did not count, so this push is asked as
+  // before and nothing is recorded; only a counted word's line (pushBatch.js chatWordLine) carries the intent sentence.
   if (!word.skip) return `${question} (Your chat "push" did not count: ${word.why}.)`;
   // Fix round 3: with no way to record the use, the question stays (fail closed).
   if (typeof chat.said !== 'function') return question;

@@ -11,7 +11,7 @@
 // No flag or --all: every part (--all also lists the finished runs already read). --json: the same object the lines come
 // from (lib/statusView.js), for the board. Read-only: it never takes a slot, removes a ticket or marks a run as read.
 //
-// --bar (DX-1): one short line for tmux, Starship or an editor status bar, e.g. "rs 3 run 2 review", from
+// --bar (DX-1): one short line for tmux, Starship or an editor status bar, e.g. "rs 3 run 2 review 1 owner", from
 // <dataFolder>/queue-counts.json only (cli/context.mjs writeCounts leaves it after every queue write). It never opens
 // queue.json and never writes; no counts file (no queue) prints nothing and exits 0.
 // =============================================================
@@ -23,7 +23,9 @@ const count = (x) => (Number.isInteger(x) && x >= 0 ? x : null);
 
 /**
  * The status bar line from <folder>/queue-counts.json, or '' when there is no counts file or it cannot be read.
- * Reads that one file only (`readFile` is injectable for the test). An `owner` count is shown when the file has one.
+ * Reads that one file only (`readFile` is injectable for the test). The `owner` part ("1 owner") is the open owner
+ * questions as pulse-check's FOR THE OWNER line counts them (queue.question less queue.resolved); writeCounts in
+ * cli/context.mjs writes it (cicd-RV78 wiring). A counts file without it, or 0, shows no owner part.
  */
 export function barLine(folder, { readFile = fs.readFileSync } = {}) {
   let c;
