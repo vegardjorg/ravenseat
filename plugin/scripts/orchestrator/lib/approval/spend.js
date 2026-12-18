@@ -174,14 +174,20 @@ function settleOwnerSpends(decision) {
   return decision === 'deny' ? refundOwnerSpends() : 0;
 }
 
-/** FIXUSER-1: true when owner message `key` has no spent record yet in the data folder (a check only, nothing written). */
-function ownerLineUnspent(folder, key) {
-  if (typeof folder !== 'string' || !folder || typeof key !== 'string' || !key) return false;
+/**
+ * FIXUSER-1: whether owner message `key` has no spent record yet in the data folder (a check only, nothing written).
+ * autonomi-RV12 (OWNER-SPENT-DENY-1 tests L2): in spendOwnerLineWhy's words: true (unspent), SPENT_ALREADY (the record
+ * exists), or a plain reason the record could not be read, so a read error is never worded as "already gave its one
+ * pass" (unknown still gives no pass). Never throws.
+ */
+function ownerLineUnspentWhy(folder, key) {
+  if (typeof folder !== 'string' || !folder) return 'no data folder is known';
+  if (typeof key !== 'string' || !key) return 'the owner line has no key';
   try {
     const p = require('node:path');
-    return !require('node:fs').existsSync(p.join(folder, SPENT_DIR, hashOf(key).slice(0, 40)));
-  } catch {
-    return false; // error-ignored: unknown counts as spent, no pass
+    return require('node:fs').existsSync(p.join(folder, SPENT_DIR, hashOf(key).slice(0, 40))) ? SPENT_ALREADY : true;
+  } catch (e) {
+    return `the spend record could not be read (${String(e?.code ?? 'error')})`; // error-ignored: no pass
   }
 }
 
@@ -217,10 +223,7 @@ function ownerAnswerOptions(transcript, folderOf) {
       }
       // FIXUSER-1: a refused call is judged as if it ran, but writes no record (the refusal stands in the hook).
       // OWNER-SPENT-DENY-1: a no-pass answer carries its reason (SPENT_ALREADY or why the record was not written).
-      if (HELD_SPENDS.has(transcript)) {
-        if (typeof folder !== 'string' || !folder) return 'no data folder is known';
-        return ownerLineUnspent(folder, key) || SPENT_ALREADY;
-      }
+      if (HELD_SPENDS.has(transcript)) return ownerLineUnspentWhy(folder, key);
       return spendOwnerLineWhy(folder, key);
     },
     // LOCK-GUARD-1 (item 3): the owner line the guard took for a call with no --owner-said, kept in the data folder.

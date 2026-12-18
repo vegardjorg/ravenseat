@@ -84,6 +84,27 @@ describe('REENTRY-AUTO-RESUME-1: the pulse prepares a re-entry fix round', () =>
     expect(r2.items).toEqual([]);
   });
 
+  it('autonomi-RV12: with d.read, an entry another step wrote while the resume ran is kept in the second write', () => {
+    const queue = { tasks: [task('A')] };
+    const other = { schema: 1, idempotency_key: 'auto-receive:Z:fff', kind: 'auto-receive', task_id: 'Z', status: 'started' };
+    let disk: any[] = [];
+    const { d, writes } = harness(queue, {
+      write: (s: any[]) => {
+        writes.push(s);
+        disk = s;
+      },
+      read: () => disk,
+    });
+    const run = d.run;
+    d.run = (args: string[]) => {
+      disk = [...disk, other]; // another step wrote while the resume ran
+      return run(args);
+    };
+    const r = RAR.runStep(queue, d);
+    expect(r.entries.map((e: any) => e.idempotency_key)).toEqual(['auto-receive:Z:fff', 'reentry-fix:A:abc123']);
+    expect(writes.at(-1)).toBe(r.entries);
+  });
+
   it('the key is written before the resume runs, so a crash in between never makes a second attempt', () => {
     const queue = { tasks: [task('A')] };
     const { d, writes } = harness(queue);

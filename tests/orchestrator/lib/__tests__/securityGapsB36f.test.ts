@@ -31,6 +31,27 @@ describe('AUD-B3-6F (sec M2): heavy joins the words back as the same words', () 
     expect(shellWord('x" & rm gate-evidence.json & "', 'win32')).toBeNull();
     expect(shellWord('a\nrm x', 'win32')).toBeNull();
   });
+
+  it('autonomi-RV12: an empty word stays one empty word; a % has no safe cmd.exe form (it expands inside "…")', async () => {
+    const { shellWord } = await import('../../../../plugin/scripts/orchestrator/cli/heavy.mjs');
+    expect(shellWord('', 'linux')).toBe("''");
+    expect(shellWord('', 'win32')).toBe('""');
+    expect(shellWord('%TEMP%', 'win32')).toBeNull();
+    expect(shellWord('x%A%&rm y', 'win32')).toBeNull();
+    // sh never expands % (a plain word there).
+    expect(shellWord('%TEMP%', 'linux')).toBe('%TEMP%');
+  });
+
+  it('autonomi-RV12 (tests M1): heavyLine refuses a word without a safe shell form, and argv starts join for display only', async () => {
+    const { heavyLine } = await import('../../../../plugin/scripts/orchestrator/cli/heavy.mjs');
+    expect(heavyLine(['npx', 'vitest', 'run', 'a" & rm x & "'], { shell: true, platform: 'win32' })).toEqual({ unsafe: 'a" & rm x & "' });
+    expect(heavyLine(['npx', 'vitest', '-t', '%X%'], { shell: true, platform: 'win32' })).toEqual({ unsafe: '%X%' });
+    expect(heavyLine(['npx', 'vitest', '-t', 'a b'], { shell: true, platform: 'win32' })).toEqual({ line: 'npx vitest -t "a b"' });
+    // One word is the whole line as typed, never refused.
+    expect(heavyLine(['npm run x -- "%A%"'], { shell: true, platform: 'win32' })).toEqual({ line: 'npm run x -- "%A%"' });
+    // plan.shell false (a node argv start): no refusal, the word JSON-quoted for the slot and the length check.
+    expect(heavyLine(['node', 'x.mjs', 'a"b'], { shell: false, platform: 'win32' })).toEqual({ line: 'node x.mjs "a\\"b"' });
+  });
 });
 
 describe('AUD-B3-6F (sec L1, tests M1): a queue step behind a launcher and its flags', () => {
@@ -75,6 +96,40 @@ describe('AUD-B3-6F (sec L1, tests M1): a queue step behind a launcher and its f
   ])('no step: %s', (command) => {
     expect(isQueueStep(command), command).toBeNull();
   });
+
+  // autonomi-RV12 (tests L1): the quoted-script form of a launcher (its script read as a command line of its own).
+  it.each([
+    ['pwsh -Command "ravenseat fill"', 'fill'],
+    ["bash -c 'ravenseat merge A'", 'merge'],
+    ['sh -c "cd x && ravenseat start A"', 'start'],
+    ['cmd /c "ravenseat wait"', 'wait'],
+  ])('a quoted-script step: %s', (command, step) => {
+    expect(isQueueStep(command), command).toBe(step);
+  });
+
+  it('autonomi-RV12 (sec L1): repeated launcher flags without a step answer at once (no exponential backtracking)', () => {
+    for (const launcher of ['sudo -u', 'timeout -s', 'xargs -I']) {
+      const line = `${launcher} ${'-u '.repeat(40)}x`;
+      const t0 = Date.now();
+      expect(isQueueStep(line), line).toBeNull();
+      expect(Date.now() - t0, line).toBeLessThan(500);
+    }
+    expect(isQueueStep('sudo -u -u ravenseat fill')).toBe('fill');
+  });
+});
+
+describe('autonomi-RV12 (sec M1): a search word that the shell can expand into a flag is checked, not skipped', () => {
+  it.each(['rg --{pre,x} sh gate-evidence x', 'grep -* gate-evidence a.js', 'rg -[O] gate-evidence x', 'Select-String -Pattern {gate-evidence} -Path a.js'])(
+    'checked: %s',
+    async (command) => {
+      const GE = await import('../../../../plugin/scripts/orchestrator/lib/gateEvidence.js');
+      expect(GE.tamperReason(command), command).toMatch(/only by the orchestrator/);
+    },
+  );
+  it.each(['rg -n --glob "*.ts" gate-evidence tests', 'findstr /s /i gate-evidence *.js', 'grep -n gate-evidence -- *.js'])('still skipped: %s', async (command) => {
+    const GE = await import('../../../../plugin/scripts/orchestrator/lib/gateEvidence.js');
+    expect(GE.tamperReason(command), command).toBeNull();
+  });
 });
 
 describe('AUD-B3-6F: a PowerShell env: name in any case changes the temp folder variable', () => {
@@ -90,6 +145,12 @@ describe('AUD-B3-6F: a PowerShell env: name in any case changes the temp folder 
     'Set-Item env:tmp C:\\Users\\fake-user\\.claude; Remove-Item -Recurse "$env:TMP\\projects"',
     'Remove-Item Env:Tmp; Remove-Item -Recurse "$env:TMP\\projects"',
     "[Environment]::SetEnvironmentVariable('tmp', 'C:\\x'); Remove-Item -Recurse \"$env:TMP\\projects\"",
+    // autonomi-RV12 (sec M3): a quoted or escaped name, and a line that evaluates text.
+    'T"M"P=/home/fake-user/.claude; rm -rf "$TMP/projects"',
+    'export T\\MP=/home/fake-user/.claude; rm -rf "$TMP/projects"',
+    "declare -x 'TMP'=/home/fake-user/.claude; rm -rf \"$TMP/projects\"",
+    'eval "$(printf x)"; rm -rf "$TMP/projects"',
+    'iex $s; Remove-Item -Recurse "$env:TMP\\projects"',
     'rm -rf "$TMP/../.claude/projects"',
     'rm -rf "$TMP\\..\\.claude"',
   ])('still asks: %s', (command) => {

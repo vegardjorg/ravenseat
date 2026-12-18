@@ -306,7 +306,11 @@ function tempWord(word, { tmp, line, env = process.env }) {
   // line that names the variable any other way than reading it ($TMP, ${TMP}, $env:TMP): an assignment, printf -v,
   // read, for … in, unset or export can change what it holds.
   if (!env?.[name] || /(?:^|[/\\])\.\.(?:[/\\]|$)/.test(rest)) return null;
-  const text = String(line ?? '');
+  // autonomi-RV12 (sec M3): the name checks read the line with its quotes and escapes taken out, as the shell joins
+  // the word (T"M"P=x, T\MP=x and PowerShell's T`MP are TMP=x); a line that evaluates text (eval, Invoke-Expression,
+  // iex) can build any name at run time, so it keeps the word unread.
+  const text = String(line ?? '').replace(/["'`\\]/g, '');
+  if (/(?:^|[^\w-])(?:eval|iex|invoke-expression)(?![\w-])/i.test(text)) return null;
   if (new RegExp(`(?:^|[^\\w])${name}\\s*=`, 'i').test(text)) return null;
   const bare = text.replace(new RegExp(`\\$(?:\\{${name}\\}|env:${name}|${name})(?!\\w)`, 'gi'), '');
   if (new RegExp(`(?:^|[^\\w.$])${name}(?![\\w.])`).test(bare)) return null;

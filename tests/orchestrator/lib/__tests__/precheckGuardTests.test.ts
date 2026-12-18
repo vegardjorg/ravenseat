@@ -37,10 +37,14 @@ describe('precheckMode with the guard tests', () => {
   });
 
   /** precheckMode in a temp folder with these changed files; gives the shell commands it ran. */
-  async function run(files: string[]) {
+  async function run(files: string[], { touched, baseScripts = SCRIPTS, ownScripts = SCRIPTS }: { touched?: string[]; baseScripts?: object | null; ownScripts?: object } = {}) {
     const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'precheck-guards-'));
     dirs.push(cwd);
-    fs.writeFileSync(path.join(cwd, 'package.json'), JSON.stringify({ scripts: SCRIPTS }));
+    fs.writeFileSync(path.join(cwd, 'package.json'), JSON.stringify({ scripts: ownScripts }));
+    const readBase = (_dir: string, base: string) => {
+      expect(base).toBe('main');
+      return baseScripts;
+    };
     const ran: string[] = [];
     const K = { root: cwd, gates: { precheck: [{ name: 'lint', command: 'npm run lint' }], raisePaths: RAISE } };
     // The precheck lines go to console.log; kept quiet here (a plain swap keeps the file in the unit pool).
@@ -51,7 +55,8 @@ describe('precheckMode with the guard tests', () => {
       cwd,
       K,
       logFile: null,
-      changed: () => ({ base: 'main', files }),
+      changed: () => ({ base: 'main', files, ...(touched ? { touched } : {}) }),
+      readScripts: readBase,
       runShell: async (command: string) => {
         ran.push(command);
         return { status: 0, out: '' };
@@ -75,5 +80,30 @@ describe('precheckMode with the guard tests', () => {
     const { exit, ran } = await run(['plugin/scripts/orchestrator/lib/catalog.js']);
     expect(exit).toBe(0);
     expect(ran).toEqual(['npm run lint']);
+  });
+
+  it('autonomi-RV12 (sec L3): a branch that only deletes or renames away a guard file still runs them', async () => {
+    const { ran } = await run(['plugin/scripts/orchestrator/lib/catalog.js'], {
+      touched: ['plugin/scripts/orchestrator/lib/catalog.js', 'plugin/scripts/orchestrator/lib/mergeGuard.js'],
+    });
+    expect(ran).toEqual(['npm run lint', 'npm run test:guards']);
+  });
+
+  it('autonomi-RV12 (sec L1): the decision reads the base scripts, so a branch that drops its own script still runs it', async () => {
+    const dropped = await run(['plugin/scripts/orchestrator/lib/mergeGuard.js'], { ownScripts: { lint: 'eslint .' } });
+    expect(dropped.ran).toEqual(['npm run lint', 'npm run test:guards']);
+    // No script at the base either: nothing to run (a project without guard tests).
+    const none = await run(['plugin/scripts/orchestrator/lib/mergeGuard.js'], { baseScripts: { lint: 'eslint .' }, ownScripts: { lint: 'eslint .' } });
+    expect(none.ran).toEqual(['npm run lint']);
+  });
+});
+
+describe('autonomi-RV12 (sec L2): only the exact guard run counts as gates.precheck running it', () => {
+  const files = ['plugin/scripts/orchestrator/hook-push-guard.mjs'];
+  it.each(['npm run test:guards', 'npm run lint && npm run test:guards', 'npm run test:guards; echo ok'])('counts: %s', (command) => {
+    expect(guardTestCheck({ files, gates: { raisePaths: RAISE }, scripts: SCRIPTS, checks: [{ command }] })).toBeNull();
+  });
+  it.each(['echo test:guards', 'npm run test:guards:lite', 'node x.js --name test:guards'])('does not count: %s', (command) => {
+    expect(guardTestCheck({ files, gates: { raisePaths: RAISE }, scripts: SCRIPTS, checks: [{ command }] })?.command).toBe('npm run test:guards');
   });
 });
