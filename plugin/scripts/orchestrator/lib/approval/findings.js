@@ -7,7 +7,7 @@
 
 const NAMES = require('../productNames.js');
 const SC = require('../shellCommands.js');
-const { TAIL, MERGE, valueOf, idsOf, callAt, overrideOf, OWNER_ANSWER_COMMANDS, singleQuotedLiteral } = require('./calls.js');
+const { TAIL, MERGE, valueOf, idsOf, callAt, overrideOf, ownerFlagOf, OWNER_ANSWER_COMMANDS, singleQuotedLiteral } = require('./calls.js');
 const { OWNER_SAID_FLAG, readingOf, readingBindsLine, flagOwnerCall } = require('./ownerSaid.js');
 const { groupsOf } = require('./setup.js');
 const { CHAT_PATH_NOTE } = require('./awayBridge.js');
@@ -602,6 +602,30 @@ function ownerMissingText(call, why, names = []) {
   return `OWNER LINE: the guard cannot confirm ${shown} on the owner's chat line: ${fix}.`;
 }
 
+/**
+ * DECIDE-APPLY-NODIALOG-1: does the shell that runs the line see a --by / --set-by owner flag as a flag? commandList
+ * reads a line several ways (fail closed), and the reading without backslash escapes splits a JSON value at its `\"`,
+ * so owner words inside the value look like flags there. Only the readings of the running shell count (kinds: 'posix'
+ * for the Bash tool, 'ps' for the PowerShell tool); with the tool not known, every shell must see one. A shell with no
+ * reading of its own, or readings without kinds, counts as seeing it (fail closed). Pure.
+ * @param {{ readings?: object[][], kinds?: string[] }} read @param {string} [tool]
+ */
+function ownerFlagSeen(read, tool) {
+  const lists = read?.readings;
+  const kinds = read?.kinds;
+  if (!Array.isArray(lists) || !Array.isArray(kinds) || kinds.length !== lists.length) return true;
+  const shells = tool === 'Bash' ? ['posix'] : tool === 'PowerShell' ? ['ps'] : ['posix', 'ps'];
+  const hasOwnerFlag = (list) =>
+    list.some((x) => {
+      const q = x && Array.isArray(x.t) ? callAt(x.t, x.i0) : null;
+      return Boolean(q) && ownerFlagOf((q.args ?? []).map(String)) != null;
+    });
+  return shells.every((sh) => {
+    const own = lists.filter((_, i) => kinds[i] === sh || kinds[i] === 'both');
+    return own.length === 0 || own.some(hasOwnerFlag);
+  });
+}
+
 /** findingOf's answer for a rewritten line that still has something unread: judge the line as written instead. */
 const UNREAD = Symbol('unread');
 
@@ -628,6 +652,7 @@ function findingOf(
     onChatApply = null,
     questionOf = null,
     decideList = null,
+    tool = undefined,
   } = {},
   cleanOnly = false,
 ) {
@@ -670,9 +695,11 @@ function findingOf(
       }),
     );
   const unsafeBeside = (entry) => unsafeNames(entry).length > 0;
+  let ownerSeen = null; // DECIDE-APPLY-NODIALOG-1: ownerFlagSeen, read once per line
   for (const c of read.commands) {
     const call = callAt(c.t, c.i0);
-    const o = call ? overrideOf(call) : null;
+    let o = call ? overrideOf(call) : null;
+    if (o?.rule === 'override-by-owner' && !(ownerSeen ??= ownerFlagSeen(read, tool))) o = overrideOf(call, { ownerFlag: false });
     if (!o) continue;
     // PUSH-FRICTION-1 (P1-5): the line the call was read from, so a single-quoted word is read as the literal it is.
     call.line = String(command ?? '');
