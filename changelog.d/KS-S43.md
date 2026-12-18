@@ -1,0 +1,1 @@
+Added: away loops can stop on a count or a spend: `pulse-check --until <time> --max-merged <n>` or `--max-spend <usd>` drains the queue once that many tasks are merged or that much is spent since the loop started.
