@@ -397,6 +397,20 @@ describe('tamperReason: a track-denied folder of the data folder (issues/)', () 
       `echo {} > .queue/${'x/../'.repeat(33)}issues/poll.json`,
       'cd .queue/runs && echo {} > ../issues/poll.json',
       'cd .queue/runs; cd ../issues; Set-Content poll.json x',
+      // SHELLWRITES-PREFIX-1: cmd's cd /d, a -Path:value target, and PowerShell's write aliases.
+      'cd /d C:\\p\\scripts\\.queue && echo {} > issues\\poll.json',
+      'Set-Location -Path:.queue; Set-Content issues/poll.json x',
+      'sl -LiteralPath .queue/issues; sc poll.json x',
+      'ri .queue/issues/12.md',
+      'rd /s /q .queue\\issues',
+      'rmdir .queue/issues',
+      'sc .queue/issues/poll.json x',
+      'ac .queue/issues/12.md x',
+      'ni .queue/issues/12.md',
+      'mi a.md .queue/issues/12.md',
+      'cpi a.md .queue/issues/12.md',
+      'rni .queue/issues/12.md 13.md',
+      'clc .queue/issues/12.md',
     ])
       expect(GE.tamperReason(bad), bad).toMatch(DENIED);
   });

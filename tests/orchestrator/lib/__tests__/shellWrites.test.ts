@@ -55,3 +55,55 @@ describe('SHELLWRITES-QUOTE-FP-1: single quotes are literal text', () => {
     expect(finding(command)?.decision, command).toBe('ask');
   });
 });
+
+// SHELLWRITES-PREFIX-1 (outside audit 18.12, claims 2-3): a lead word's flags and values hid the command after them,
+// timeout was no lead word, and short shell flag forms (bash -ce, pwsh -com, pwsh -encoded) were missed.
+describe('SHELLWRITES-PREFIX-1: lead word flags and short shell flag forms', () => {
+  const proj = path.resolve('/home/fake-user/.claude/projects/c--work-repo');
+  const transcript = join(proj, '0f1e2d3c-4b5a-6978-8a9b-cadbecfd0011.jsonl');
+  const repo = path.resolve('/work/repo');
+  const data = join(repo, 'scripts', '.queue');
+  const tmp = path.resolve('/tmp-fake');
+  const where = { transcript, folderOf: () => data, cwd: repo, tmp, env: { TMP: tmp, TEMP: tmp } };
+  const finding = (command: string) => SW.ownerRecordShellFinding(command, where);
+  const spent = join(data, 'owner-said-spent').replace(/\\/g, '/');
+
+  it.each([
+    `env -i rm -rf ${spent}`,
+    `env -u HOME rm -rf ${spent}`,
+    `env -- rm -rf ${spent}`,
+    `command -p rm -rf ${spent}`,
+    `sudo -u root rm -rf ${spent}`,
+    `sudo -E -- rm -rf ${spent}`,
+    `nice -n 5 rm -rf ${spent}`,
+    `timeout 5 rm -rf ${spent}`,
+    `timeout -s KILL 5s rm -rf ${spent}`,
+    `nohup timeout --kill-after=1 5 rm -rf ${spent}`,
+    `stdbuf -o L rm -rf ${spent}`,
+    `exec -a x rm -rf ${spent}`,
+    `find . -exec timeout 5 rm -rf {} ;`,
+    `bash -ce 'rm -rf ${spent}'`,
+    `sh -xc 'rm -rf ${spent}'`,
+    `pwsh -com 'Remove-Item ${spent}'`,
+    `pwsh -comm 'Remove-Item ${spent}'`,
+    `powershell /Command 'Remove-Item ${spent}'`,
+    'pwsh -encoded ZQBjAGgAbwA=',
+    'pwsh -enc ZQBjAGgAbwA=',
+    'powershell -EncodedArguments ZQBjAGgAbwA= -c x',
+    "env -S 'rm -rf x'",
+  ])('asks: %s', (command) => {
+    expect(finding(command)?.decision, command).toBe('ask');
+  });
+
+  it.each([
+    'env -i node --version',
+    'timeout 5 npm test',
+    'sudo -u root ls /',
+    "bash -ce 'echo ok'",
+    "pwsh -NoProfile -com 'Get-ChildItem'",
+    'pwsh -ExecutionPolicy Bypass -File x.ps1',
+    'nice -n 5 git status',
+  ])('a normal command stays free: %s', (command) => {
+    expect(finding(command), command).toBeNull();
+  });
+});

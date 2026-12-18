@@ -18,8 +18,27 @@ const SHELL_WRITE = new Set(['cp', 'copy', 'copy-item', 'cpi', 'tee', 'touch', '
 /** cmd.exe style commands: a /x word is a switch, not a path. */
 const CMD_SWITCHES = new Set(['rd', 'rmdir', 'del', 'erase', 'robocopy', 'xcopy', 'copy', 'move', 'ren', 'rename']);
 /** Words that only lead a command (the command is the next word). */
-const SHELL_LEAD = new Set(['sudo', 'env', 'command', 'exec', 'nohup', 'time', 'nice', '!', '{', 'then', 'do', 'else',
-  'if', 'elif', 'while', 'until', 'builtin']);
+const SHELL_LEAD = new Set(['sudo', 'doas', 'env', 'command', 'exec', 'nohup', 'time', 'nice', 'timeout', 'stdbuf', '!',
+  '{', 'then', 'do', 'else', 'if', 'elif', 'while', 'until', 'builtin']);
+/**
+ * SHELLWRITES-PREFIX-1 (outside audit 18.12): per lead word, its options that take the next word as their value (sudo
+ * -u root, env -u X, nice -n 5, timeout -s KILL, exec -a name, stdbuf -o L). Every other option word (one that starts
+ * with -) is skipped alone by rule, so a lead word's flags never hide the command after them.
+ */
+const LEAD_VALUE = {
+  sudo: /^(?:-[ugpCDrtURT]|--(?:user|group|prompt|close-from|chdir|host|role|type|other-user|command-timeout))$/,
+  doas: /^-[uC]$/,
+  env: /^(?:-[uC]|--(?:unset|chdir))$/,
+  nice: /^(?:-n|--adjustment)$/,
+  timeout: /^(?:-[sk]|--(?:signal|kill-after))$/,
+  stdbuf: /^(?:-[ioe]|--(?:input|output|error))$/,
+  exec: /^-a$/,
+  time: /^(?:-[fo]|--(?:format|output))$/,
+};
+/** Lead words with one positional word before the command (timeout's duration). */
+const LEAD_POSITIONAL = new Set(['timeout']);
+/** env -S / --split-string runs its value as a command line: code built from text (fail closed). */
+const ENV_SPLIT = /^(?:-[a-z]*S|--split-string(?:=|$))/;
 /** PowerShell parameters whose value is text, not a path. */
 const PS_VALUE = new Set(['-value', '-encoding', '-inputobject', '-itemtype', '-message', '-m']);
 
@@ -575,10 +594,15 @@ function tempWord(word, { tmp, line, env = process.env }) {
 function commandHead(cmd, ctx = {}) {
   const words = cmd.words.slice();
   let fed = false;
+  let code = false;
   while (words.length) {
     const t = words[0].text.toLowerCase();
     const forms = nameForms(words[0].text);
-    if (forms.some((f) => SHELL_LEAD.has(f)) || (/^[A-Za-z_]\w*=/.test(words[0].text) && !t.startsWith('-'))) words.shift();
+    const lead = forms.find((f) => SHELL_LEAD.has(f));
+    if (lead) {
+      words.shift();
+      code = skipLeadOptions(words, lead) || code;
+    } else if (/^[A-Za-z_]\w*=/.test(words[0].text) && !t.startsWith('-')) words.shift();
     else if (/^\$[\w:]+$/.test(words[0].text) && /^[-+*/]?=$/.test(words[1]?.text ?? '') && psAssigns(words[0].text, ctx)) {
       words.splice(0, 2); // PowerShell's $x = Cmd …: the command is the word after the =
     }
@@ -591,7 +615,26 @@ function commandHead(cmd, ctx = {}) {
       }
     } else break;
   }
-  return { words, fed };
+  return { words, fed, code };
+}
+
+/**
+ * SHELLWRITES-PREFIX-1: takes a lead word's options (and their values, LEAD_VALUE) and its positional word (timeout's
+ * duration) off the front of words, up to and with a `--`. Returns true when the options run text as code (env -S).
+ */
+function skipLeadOptions(words, lead) {
+  const takes = LEAD_VALUE[lead];
+  let code = false;
+  while (words.length) {
+    const f = optionWord(words[0].text);
+    if (!f.startsWith('-') || f === '-') break;
+    words.shift();
+    if (f === '--') break;
+    if (lead === 'env' && ENV_SPLIT.test(f)) code = true;
+    if (takes?.test(f) && words.length) words.shift();
+  }
+  if (LEAD_POSITIONAL.has(lead) && words.length) words.shift();
+  return code;
 }
 
 /**
@@ -654,11 +697,15 @@ function writeTargets(cmd, ctx = {}) {
     // -exec / -execdir / -ok count only when the command they run removes or writes (PERM-12B-W M2)
     // (a lead word is skipped; a shell it runs counts, since its script is not read here)
     const runsWrite = (j) => {
-      let k = j + 1;
-      while (k < args.length && namedOneOf(args[k].text, SHELL_LEAD)) k++;
+      // SHELLWRITES-PREFIX-1: a lead word's options and values are skipped by the same rule as commandHead.
+      const rest = args.slice(j + 1);
+      for (let lead; rest.length && (lead = nameForms(rest[0].text).find((f) => SHELL_LEAD.has(f)));) {
+        rest.shift();
+        if (skipLeadOptions(rest, lead)) return true;
+      }
       // SHELLWRITES-ESC-CLASS-1: the command it runs by its name forms (-exec \rm), and one only known at run time counts
-      if (builtAtRunTime(args[k])) return true;
-      return nameForms(args[k]?.text ?? '').some((c) => SHELL_REMOVE.has(c) || SHELL_WRITE.has(c) || /^(?:(?:ba|z|da)?sh|cmd|pwsh|powershell)$/.test(c));
+      if (builtAtRunTime(rest[0])) return true;
+      return nameForms(rest[0]?.text ?? '').some((c) => SHELL_REMOVE.has(c) || SHELL_WRITE.has(c) || /^(?:(?:ba|z|da)?sh|cmd|pwsh|powershell)$/.test(c));
     };
     const writes = args.some((a, j) =>
       /^-(?:delete|fprint\w*)$/i.test(optionWord(a.text)) || (/^-(?:exec|execdir|ok|okdir)$/i.test(optionWord(a.text)) && runsWrite(j)));
@@ -772,8 +819,7 @@ function targetForms(word) {
 
 /** PERM-12B-W: a cd-like command's new folder `{ cwd }`, `{ lost: true }` when unreadable, or null when no cd. */
 function cdMove(cmd, cwd, platform) {
-  const words = cmd.words.slice();
-  while (words.length && namedOneOf(words[0].text, SHELL_LEAD)) words.shift();
+  const words = commandHead(cmd).words;
   // SHELLWRITES-ESC-CLASS-1: c\d and Set-`Location are cd too (nameForms).
   const names = words.length ? nameForms(words[0].text) : [];
   if (!names.some((f) => SHELL_CD.has(f))) return null;
@@ -825,11 +871,15 @@ function codeFromText(words, depth) {
     return { inner: -1 };
   }
   if (!is(SHELL_NAME)) return { inner: -1 };
-  if (is(/^(?:pwsh|powershell)$/) && flags.some((x) => /^-e(?:c|n|nc|ncodedcommand)?$/.test(x))) return { code: true };
+  // SHELLWRITES-PREFIX-1 (outside audit 18.12): PowerShell takes any prefix of a parameter name (-com, -encoded, and /
+  // for -), so -EncodedCommand / -EncodedArguments and -Command / -CommandWithArgs are read by prefix, not by a list.
+  const psParam = (x, ...names) => /^[-/]/.test(x) && x.length > 1 && names.some((n) => n.startsWith(x.slice(1)));
+  if (is(/^(?:pwsh|powershell)$/) && flags.some((x) => x === '-ec' || psParam(x, 'encodedcommand', 'encodedarguments'))) return { code: true };
+  // A short option cluster that holds c (bash -ce, sh -xc, -ec) takes the script as its next word.
   const inner =
     is(/^cmd$/) ? flags.findIndex((x) => x === '/c' || x === '/k')
-      : is(/^(?:pwsh|powershell)$/) ? flags.findIndex((x) => /^-c(?:ommand)?$/.test(x))
-        : flags.findIndex((x, k) => k > 0 && /^-[a-z]*c$/.test(x));
+      : is(/^(?:pwsh|powershell)$/) ? flags.findIndex((x, k) => k > 0 && (x === '-cwa' || psParam(x, 'command', 'commandwithargs')))
+        : flags.findIndex((x, k) => k > 0 && /^-[a-z]*c[a-z]*$/.test(x));
   if (inner > 0) {
     const script = words.slice(inner + 1);
     // Fix round 2 (false ask): only a script the outer shell builds (an unread word) is code from text; a single-quoted
@@ -902,7 +952,9 @@ function readLine(text, ctx, depth, subs) {
   let conds = null;
   for (const cmd of shellCommands(text)) {
     // Fix round 1 (owner design 18.12): a command word that is not a plain literal name, or code built from text, asks.
-    const words = commandHead(cmd, here).words;
+    const head = commandHead(cmd, here);
+    if (head.code) return BUILT_CODE;
+    const words = head.words;
     if (words.length && notPlainCommand(words[0])) {
       // SHELLWRITES-QUOTE-FP-1: a PowerShell condition's variable (psConditionVars) is no command; each one used once.
       conds ??= psConditionVars(text);
