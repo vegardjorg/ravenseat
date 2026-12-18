@@ -201,6 +201,7 @@ export function callerHints(tasks, o = {}) {
         cwd: root,
         encoding: 'utf8',
         maxBuffer: 64 * 1024 * 1024,
+        windowsHide: true,
       });
       const out = r.status === 0 && typeof r.stdout === 'string' ? r.stdout.split(/\r?\n/).filter(Boolean).map((p) => p.replace(/\\/g, '/')) : [];
       cache.set(word, out);

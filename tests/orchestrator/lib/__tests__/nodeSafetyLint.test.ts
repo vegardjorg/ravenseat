@@ -1,0 +1,195 @@
+// =============================================================
+// nodeSafetyLint.test.ts: LINT-NODE-1, the four unsafe Node patterns on the lines a branch adds
+// (lib/nodeSafetyLint.js) and the built-in precheck check (cli/gates/precheck.mjs nodeSafetyCheck).
+//
+// Locks: each rule flags its bad shape on an added line, skips the same line when it is not added, skips the safe
+// shape, and honours `// node-safety-ok:`. precheckMode is red on each shape on an added line and green when the line
+// is not added. Unit level: fake changed() and runShell, no process.
+// =============================================================
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+import { afterEach, describe, expect, it } from 'vitest';
+
+import { NODE_SAFETY_CHECK, nodeSafetyCheck, precheckMode } from '../../../../plugin/scripts/orchestrator/cli/gates/precheck.mjs';
+import NS from '../../../../plugin/scripts/orchestrator/lib/nodeSafetyLint.js';
+
+/**
+ * The fixtures are source text the rules read. A call is written `name@(` and the module name split, so the test-pool
+ * lint (scripts/test-pools.mjs UNIT_SIGNS) does not read this pure file as one that starts processes; js() restores them.
+ */
+const js = (s: string) => s.replace(/@\(/g, '(').replace(/CHILD_PROCESS/g, ['child', 'process'].join('_'));
+
+const HEAD = js("const { spawn, spawnSync, execFileSync, execSync } = require('node:CHILD_PROCESS');\nconst fs = require('node:fs');\n");
+
+/** The rules lintText gives for `body` (after HEAD) with these body lines added (1-based within the body). */
+function rules(body: string, addedBody: number[] | 'all' = 'all') {
+  const offset = HEAD.split('\n').length - 1;
+  const added = addedBody === 'all' ? 'all' : new Set(addedBody.map((n) => n + offset));
+  return NS.lintText(HEAD + js(body), added, { file: 'x.js' }).map((f: { rule: string; line: number }) => `${f.line - offset}:${f.rule}`);
+}
+
+/** One bad shape per rule, on body line 1. */
+const BAD: Record<string, string> = {
+  'spawn-windows-hide': "const r = spawnSync@('git', ['status'], { encoding: 'utf8' }); if (r.status) throw r.error;\n",
+  'spawn-unchecked': "const r = spawnSync@('git', ['status'], { encoding: 'utf8', windowsHide: true });\nconsole.log(r.stdout);\n",
+  'json-bom': "const v = JSON.parse(fs.readFileSync('a.json', 'utf8'));\n",
+  'date-parse-nan': 'const t = Date.parse(x) + 1;\n',
+};
+
+describe('lintText: each rule', () => {
+  it('flags each bad shape on an added line', () => {
+    for (const [rule, body] of Object.entries(BAD)) expect(rules(body, [1])).toEqual([`1:${rule}`]);
+  });
+
+  it('skips the same line when it is not added', () => {
+    for (const body of Object.values(BAD)) expect(rules(body, [2, 3])).toEqual([]);
+    expect(NS.lintText(HEAD + js(BAD['json-bom']), null)).toEqual([]);
+  });
+
+  it('honours a trailing // node-safety-ok: comment', () => {
+    for (const body of Object.values(BAD)) {
+      const [first, ...rest] = body.split('\n');
+      expect(rules([`${first} // node-safety-ok: deliberate`, ...rest].join('\n'), [1])).toEqual([]);
+    }
+  });
+
+  it('spawn-windows-hide: flags no options and options without windowsHide, skips the safe shapes', () => {
+    expect(rules("spawn@('git', ['x']);\n")).toEqual(['1:spawn-windows-hide']);
+    expect(rules("execSync@('git status');\n")).toEqual(['1:spawn-windows-hide']);
+    expect(rules("execSync@('git status', { stdio: 'inherit' });\n")).toEqual(['1:spawn-windows-hide']);
+    expect(rules("spawn@('git', ['x'], {\n  cwd: dir,\n});\n")).toEqual(['1:spawn-windows-hide']);
+    expect(rules("spawn@('git', ['x'], { cwd: dir, windowsHide: true });\n")).toEqual([]);
+    expect(rules("spawn@('git', ['x'], {\n  cwd: dir,\n  windowsHide: true,\n});\n")).toEqual([]);
+    expect(rules("spawn@('node', [f], hiddenStart({ detached: true }));\n")).toEqual([]);
+    expect(rules("spawn@('git', ['x'], { ...base, cwd });\n")).toEqual([]);
+    expect(rules("spawn@('git', ['x'], opts);\n")).toEqual([]);
+    expect(rules("spawn@('git', opts);\n")).toEqual([]);
+    expect(rules('function spawnSync@(a) {\n  return a;\n}\n')).toEqual([]);
+    expect(rules("other.spawn@('git');\n")).toEqual([]);
+    expect(rules("// spawn@('git');\nconst s = \"spawnSync@('x')\";\n")).toEqual([]);
+  });
+
+  it('spawn-windows-hide: only in a file that uses child_process', () => {
+    expect(NS.lintText(js("spawn@('git', ['x']);\n"), 'all')).toEqual([]);
+  });
+
+  it('spawn-unchecked: flags .stdout read with no check, skips a checked or caught result', () => {
+    const opt = "{ encoding: 'utf8', windowsHide: true }";
+    expect(rules(`const out = spawnSync@('git', ['x'], ${opt}).stdout;\n`)).toEqual(['1:spawn-unchecked']);
+    expect(rules(`const { stdout } = spawnSync@('git', ['x'], ${opt});\n`)).toEqual(['1:spawn-unchecked']);
+    expect(rules(`const { stdout, status } = spawnSync@('git', ['x'], ${opt});\n`)).toEqual([]);
+    expect(rules(`const r = spawnSync@('git', ['x'], ${opt});\nif (r.status !== 0) return null;\nreturn r.stdout;\n`)).toEqual([]);
+    expect(rules(`function f() {\n  const r = spawnSync@('git', ['x'], ${opt});\n  const s = r.stdout;\n  if (r.error) return null;\n  return s;\n}\n`)).toEqual([]);
+    expect(rules(`try {\n  const r = spawnSync@('git', ['x'], ${opt});\n  use(r.stdout);\n} catch {}\n`)).toEqual([]);
+    expect(rules(`const r = spawnSync@('git', ['x'], ${opt});\nfoo();\nbar();\nuse(r.stdout);\n`)).toEqual([]);
+  });
+
+  it('json-bom: flags a parse straight over readFileSync, skips a BOM strip and other parses', () => {
+    expect(rules("const v = JSON.parse(readFileSync(f, 'utf8'));\n")).toEqual(['1:json-bom']);
+    expect(rules("const v = JSON.parse(\n  fs.readFileSync(f, 'utf8'),\n);\n")).toEqual(['1:json-bom']);
+    expect(rules("const v = JSON.parse(fs.readFileSync(f, 'utf8').replace(/^\\uFEFF/, ''));\n")).toEqual([]);
+    expect(rules("const v = parseJson(fs.readFileSync(f, 'utf8'));\n")).toEqual([]);
+    expect(rules('const v = JSON.parse(text);\n')).toEqual([]);
+  });
+
+  it('date-parse-nan: flags an unchecked result, skips a check in the expression or the next statement', () => {
+    expect(rules('list.sort((a, b) => Date.parse(a) - Date.parse(b));\n')).toEqual(['1:date-parse-nan']);
+    expect(rules('if (Number.isFinite(Date.parse(x))) go();\n')).toEqual([]);
+    expect(rules('const t = Date.parse(x);\nif (!Number.isFinite(t)) return;\n')).toEqual([]);
+    expect(rules('const t = Date.parse(x);\nif (Number.isNaN(t)) return;\n')).toEqual([]);
+    expect(rules('const t = Date.parse(x) || 0;\n')).toEqual([]);
+    expect(rules('const t = Date.parse(x);\nfoo();\nif (isNaN(t)) return;\n')).toEqual(['1:date-parse-nan']);
+  });
+});
+
+describe('parseAddedLines', () => {
+  it('reads the added lines per file from git diff -U0', () => {
+    const diff = [
+      'diff --git a/a.js b/a.js',
+      '--- a/a.js',
+      '+++ b/a.js',
+      '@@ -3,0 +4,2 @@ x',
+      '+one',
+      '+two',
+      '@@ -10 +12 @@',
+      '-old',
+      '+new',
+      '@@ -20,2 +23,0 @@',
+      '-gone',
+      '-gone',
+      'diff --git a/b.js b/b.js',
+      '--- a/b.js',
+      '+++ /dev/null',
+      '@@ -1 +0,0 @@',
+      '-x',
+    ].join('\n');
+    const m = NS.parseAddedLines(diff);
+    expect([...m.get('a.js')]).toEqual([4, 5, 12]);
+    expect(m.has('b.js')).toBe(false);
+  });
+});
+
+describe('precheckMode with the node safety check', () => {
+  const dirs: string[] = [];
+  afterEach(() => {
+    for (const d of dirs.splice(0)) fs.rmSync(d, { recursive: true, force: true });
+  });
+
+  const FILE = 'plugin/scripts/orchestrator/lib/x.js';
+
+  /** precheckMode on a temp folder holding FILE with `body`; `added` the added lines of FILE. */
+  async function run(body: string, added: Set<number> | 'all') {
+    const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'node-safety-'));
+    dirs.push(cwd);
+    fs.mkdirSync(path.join(cwd, path.dirname(FILE)), { recursive: true });
+    fs.writeFileSync(path.join(cwd, FILE), HEAD + js(body));
+    const shell: string[] = [];
+    const printed: string[] = [];
+    const log = console.log;
+    console.log = (...a: unknown[]) => void printed.push(a.join(' '));
+    const exit = await precheckMode({
+      args: [],
+      cwd,
+      K: { root: cwd, gates: { precheck: [{ name: 'syntax', command: 'node --check {file}', files: ['*.js'] }] } },
+      logFile: null,
+      changed: () => ({ base: 'main', files: [FILE], addedLines: () => new Map([[FILE, added]]) }),
+      runShell: async (command: string) => {
+        shell.push(command);
+        return { status: 0, out: '' };
+      },
+      writeGateLog: () => null,
+      logRun: () => {},
+      logCommand: () => {},
+    }).finally(() => {
+      console.log = log;
+    });
+    return { exit, shell, printed: printed.join('\n') };
+  }
+
+  it('is red on each of the four shapes on an added line, and stops before the shell checks', async () => {
+    const offset = HEAD.split('\n').length - 1;
+    for (const [rule, body] of Object.entries(BAD)) {
+      const r = await run(body, new Set([offset + 1]));
+      expect(r.exit).toBe(1);
+      expect(r.printed).toContain(NODE_SAFETY_CHECK);
+      expect(r.printed).toContain(`${FILE}:${offset + 1} ${rule}`);
+      expect(r.shell).toEqual([]);
+    }
+  });
+
+  it('is green when the line is not added', async () => {
+    for (const body of Object.values(BAD)) {
+      const r = await run(body, new Set([1]));
+      expect(r.exit).toBe(0);
+      expect(r.shell).toHaveLength(1);
+    }
+  });
+
+  it('is not added without addedLines or without a file under plugin/scripts', () => {
+    expect(nodeSafetyCheck({ files: [FILE] }, { cwd: '.' })).toBeNull();
+    expect(nodeSafetyCheck({ files: ['src/a.js'], addedLines: () => new Map() }, { cwd: '.' })).toBeNull();
+    expect(nodeSafetyCheck({ files: [FILE], addedLines: () => new Map() }, { cwd: '.' })?.name).toBe(NODE_SAFETY_CHECK);
+  });
+});
