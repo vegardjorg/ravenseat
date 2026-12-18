@@ -1326,7 +1326,7 @@ const CHAIN = /[;&|<>`$()]/;
  * (VITEST_VALUE_FLAG, VITEST_INLINE: AUD-B3-6 and LH-T2 rely on them).
  */
 const VITEST_NO_VALUE = Object.freeze(['--run', '--passWithNoTests', '--no-coverage', '--no-color', '--no-file-parallelism', '--no-isolate']);
-const JEST_NO_VALUE = Object.freeze(['-i', '--runInBand', '--ci', '--passWithNoTests', '--no-cache', '--detectOpenHandles', '--forceExit']);
+const JEST_NO_VALUE = Object.freeze(['-i', '--runInBand', '--ci', '--passWithNoTests', '--no-cache', '--detectOpenHandles', '--forceExit', '--runTestsByPath']);
 const PYTEST_NO_VALUE = Object.freeze(['-q', '-qq', '-v', '-vv', '-x', '-s', '--lf', '--ff', '--no-header']);
 const GO_TEST_NO_VALUE = Object.freeze(['-v', '-short', '-race', '-failfast', '-cover', '-json']);
 const CARGO_TEST_NO_VALUE = Object.freeze(['--release', '--no-fail-fast', '-q', '--quiet', '--locked', '--offline']);
@@ -1394,6 +1394,9 @@ const RUNNERS = Object.freeze([
     },
     launcher: LAUNCHER,
     noValue: JEST_NO_VALUE,
+    // cicd-RV85 (ECO-2 sec #5 L1): without --runTestsByPath jest reads a target as an unanchored regex, so `e.test.ts`
+    // matches every file ending in e.test.ts (and . any character); with it each word is one exact path. Fail closed.
+    needs: '--runTestsByPath',
     // fix 4 (sec r4 M1): jest reads a positional word as a regex, where \S, \w or \b match every test file; so a target
     // with a backslash is not targeted (fail closed; vitest, pytest and dotnet read backslash paths literally)
     target: (w) => !w.includes('\\') && TEST_FILE.test(w),
@@ -1464,6 +1467,7 @@ function isTargetedRun(words, maxFiles) {
   const isValue = (k) => argv && k > start && flagKind(runner, list[k - 1]) === 'value';
   if (list.some((w, k) => (isValue(k) ? /[`$"'\\%]/.test(String(words[k])) : CHAIN.test(w)))) return false;
   if (!list.slice(0, at).every((w) => runner.launcher.test(w))) return false;
+  if (runner.needs && !list.slice(start).includes(runner.needs)) return false;
   let targets = 0;
   for (let k = start; k < list.length; k++) {
     const w = list[k];

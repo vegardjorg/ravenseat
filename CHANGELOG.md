@@ -54,6 +54,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - A gate row can be `{ "cmd":..., "paths": [...] }`, so in a monorepo the quick gate runs it only when the change touches those paths (full gate and push proof still run every row), and the ntfy and Slack sample hooks ping you when questions wait or the queue is idle.
 - `ravenseat since --brief`, a short phone-friendly morning brief (work, cost, machine, stops with their cause, what waits on you, suggestions with their commands), shown once by itself on your first message after 4 hours away.
 - Push mode per-merge now pushes the base branch in the background right after each merge; merges and the queue never wait on it, and push-check and the pulse show a failed or paused push.
+- `ravenseat doctor --bundle` writes one redacted diagnostics file (versions, doctor rows, the config with keys, e-mails and home paths masked, task counts, recent run durations, hook latencies, no task text) to attach to a GitHub issue yourself.
 
 ### Hardened
 - The state-file guard skips a search only when every flag is a known read-only one, and a commit message with an apostrophe or a Windows path passes again

@@ -198,8 +198,9 @@ function nowFlag(args) {
 /**
  * Where heavy starts a run: { now: false } in the queue (no --now), { now: true, line } at once for a targeted run, or
  * { refused: { code: 2, line } } for --now on a line that is not one (nothing ran, no slot was taken).
- * @param {{ now: boolean, targeted: boolean, max?: number }} x targeted: the words after `--` are one targeted vitest
- *   run (lib/gateQueue.js isTargetedRun with TARGETED_MAX: vitest run, 1 to max test files, no chain, pipe or redirect)
+ * @param {{ now: boolean, targeted: boolean, max?: number }} x targeted: the words after `--` are one targeted run
+ *   (lib/gateQueue.js isTargetedRun with TARGETED_MAX: vitest run, jest, pytest, go test, cargo test or dotnet test
+ *   with 1 to max targets, no chain, pipe or redirect)
  */
 function nowPlan({ now, targeted, max = TARGETED_MAX }) {
   if (!now) return { now: false };
