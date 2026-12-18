@@ -1,0 +1,97 @@
+// precheckRegisters.test.mjs: scripts/precheck-guards.mjs checkRegisters (PRECHECK-REGISTERS-1; INSP-66, INSP-68) on a
+// throw-away repo with small stand-in registers, plus the pure scans in scripts/lib/repoGuardScans.mjs. No process is started.
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+
+import { checkFiles, checkRegisters } from '../precheck-guards.mjs';
+import { docKeys, missingDocRows, unlistedSinks } from '../lib/repoGuardScans.mjs';
+
+let repo;
+const put = (rel, text) => {
+  const f = path.join(repo, rel);
+  fs.mkdirSync(path.dirname(f), { recursive: true });
+  fs.writeFileSync(f, text);
+};
+
+const LIB = 'plugin/scripts/orchestrator/lib';
+const DOC = 'plugin/docs/queue/configuration.md';
+const REGISTRY = (keys) => `module.exports = { SETTINGS: ${JSON.stringify(keys.map((key) => ({ key })))} };\n`;
+const DOC_WITH = (keys) => ['## Configuration', '', '| Setting | Marks |', '|---|---|', ...keys.map((k) => `| \`${k}\` | |`), ''].join('\n');
+const SINKS = (files) =>
+  'const AGENT_TEXT = /\\b(tailOf|readTail)\\(|track-result\\.md/;\n' +
+  'const WRITES = /\\b(writeFileSync|appendFileSync)\\(/;\n' +
+  `module.exports = { ROUTES: {}, AGENT_TEXT, WRITES, SINKS: ${JSON.stringify(files.map((file) => ({ file })))} };\n`;
+const WRITER = "const fs = require('node:fs');\nfunction save(p, reply) { fs.writeFileSync(p, tailOf(reply, 20).join('\\n')); }\n";
+
+beforeEach(() => {
+  repo = fs.mkdtempSync(path.join(os.tmpdir(), 'pr-'));
+  put('package.json', '{"name":"pr-test","private":true}\n');
+  put(`${LIB}/settingsRegistry.js`, REGISTRY(['tracks.max', 'gates.quick']));
+  put(`${LIB}/settings/gates.js`, 'module.exports = {};\n');
+  put(DOC, DOC_WITH(['tracks.max', 'gates.quick']));
+  put(`${LIB}/sinkRegister.js`, SINKS(['lib/listed.js']));
+});
+afterEach(() => fs.rmSync(repo, { recursive: true, force: true }));
+
+describe('settings doc row (INSP-66)', () => {
+  it('red: a changed settings file whose registry key has no doc row names the key and the fix', () => {
+    put(`${LIB}/settingsRegistry.js`, REGISTRY(['tracks.max', 'gates.quick', 'gates.newKey']));
+    const out = checkRegisters([`${LIB}/settings/gates.js`], repo);
+    expect(out[0]).toBe(`settings doc: gates.newKey: no row in ${DOC}`);
+    expect(out.join('\n')).toContain('same change as the registry row');
+    expect(checkFiles([`${LIB}/settingsRegistry.js`], repo)).toContain(out[0]);
+  });
+  it('green: with the row in the doc; and an unrelated change does not load the registry', () => {
+    put(`${LIB}/settingsRegistry.js`, REGISTRY(['tracks.max', 'gates.quick', 'gates.newKey']));
+    put(DOC, DOC_WITH(['tracks.max', 'gates.quick', 'gates.newKey']));
+    expect(checkRegisters([`${LIB}/settings/gates.js`, DOC], repo)).toEqual([]);
+    put(`${LIB}/settingsRegistry.js`, 'throw new Error("not loaded");\n');
+    expect(checkRegisters(['scripts/other.mjs'], repo)).toEqual([]);
+  });
+  it('a cut doc row is caught when the doc itself changes', () => {
+    put(DOC, DOC_WITH(['tracks.max']));
+    expect(checkRegisters([DOC], repo)).toContain(`settings doc: gates.quick: no row in ${DOC}`);
+  });
+  it('fails closed: a registry that cannot load is a guard message, not a stack trace', () => {
+    put(`${LIB}/settingsRegistry.js`, 'throw new Error("broken registry");\n');
+    expect(checkRegisters([`${LIB}/settings/gates.js`], repo)[0]).toMatch(/^registers: cannot load .*settingsRegistry\.js: broken registry/);
+  });
+});
+
+describe('sink register row (INSP-68)', () => {
+  it('red: a changed module that writes the tail of a reply and has no row is named', () => {
+    put(`${LIB}/replyTailLog.js`, WRITER);
+    const out = checkRegisters([`${LIB}/replyTailLog.js`], repo);
+    expect(out[0]).toBe(`sink register: ${LIB}/replyTailLog.js: writes files and reads agent text, but has no row in lib/sinkRegister.js`);
+    expect(out.join('\n')).toContain('lib/storeText.js');
+  });
+  it('green: with its row; a writer without agent text, a test folder and a missing file pass', () => {
+    put(`${LIB}/sinkRegister.js`, SINKS(['lib/listed.js', 'lib/replyTailLog.js']));
+    put(`${LIB}/replyTailLog.js`, WRITER);
+    put(`${LIB}/plain.js`, "require('node:fs').writeFileSync('x', 'y');\n");
+    put(`${LIB}/__tests__/t.js`, WRITER);
+    const files = ['replyTailLog.js', 'plain.js', '__tests__/t.js', 'gone.js'].map((f) => `${LIB}/${f}`);
+    expect(checkRegisters(files, repo)).toEqual([]);
+  });
+  it('fails closed on a register without its patterns', () => {
+    put(`${LIB}/sinkRegister.js`, 'module.exports = {};\n');
+    put(`${LIB}/replyTailLog.js`, WRITER);
+    expect(checkRegisters([`${LIB}/replyTailLog.js`], repo)).toEqual([`registers: ${LIB}/sinkRegister.js has no WRITES, AGENT_TEXT and SINKS`]);
+  });
+});
+
+describe('the pure scans', () => {
+  it('docKeys reads every backticked key of the first cell only, CRLF too', () => {
+    const keys = docKeys('| `a.b`, `c` | `notKey` |\r\n| plain | x |\r\ntext `d`\n');
+    expect([...keys]).toEqual(['a.b', 'c']);
+    expect(missingDocRows('| `a.b` |', [{ key: 'a.b' }, { key: 'z' }])).toEqual([`z: no row in ${DOC}`]);
+  });
+  it('unlistedSinks skips the register itself and listed files', () => {
+    const reg = { WRITES: /writeFileSync\(/, AGENT_TEXT: /tailOf\(/, SINKS: [{ file: 'lib/a.js' }] };
+    const mods = ['lib/a.js', 'lib/sinkRegister.js', 'lib/b.js'].map((file) => ({ file, text: WRITER }));
+    expect(unlistedSinks(mods, reg)).toEqual(['lib/b.js: writes files and reads agent text, but has no row in lib/sinkRegister.js']);
+  });
+});

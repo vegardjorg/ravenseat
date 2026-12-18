@@ -5,7 +5,8 @@
 // Usage (queue.config.json gates.precheck): node scripts/precheck-guards.mjs {changed}
 //
 // Runs hermeticEnv (HE-1), renameGuard, noRawQueueSeed (SEED-QUEUE-2), GATE-23 path lists on changed plugin/scripts
-// files (PRECHECK-GUARDS-QUOTEPATH-1) and the e2eFiles count ratchet (E2E-RATCHET-1:
+// files (PRECHECK-GUARDS-QUOTEPATH-1), the settings doc row and sink register row on changed files
+// (PRECHECK-REGISTERS-1: checkRegisters, which loads the two plugin registers from the repo only when triggered) and the e2eFiles count ratchet (E2E-RATCHET-1:
 // the repo's E2E test files against e2eFiles.baseline.json, scripts/lib/e2eFiles.mjs) as plain text scans, with no vitest and no child
 // process, so a small diff takes well under a second. These guards used to be caught only at receive, each costing a fix
 // round (PRECHECK-GUARDS-1). The scans, allow lists and baselines are the ones the guard tests use (scripts/lib/
@@ -14,13 +15,19 @@
 // Exit 0: green. Exit 1: a guard failed (the message names the file, line and the fix).
 // =============================================================
 import fs from 'node:fs';
+import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { checkE2eFiles } from './lib/e2eFiles.mjs';
 import {
+  ORCH_DIR,
   PATH_LIST_ALLOWED,
   PATH_LIST_SCAN,
+  SETTINGS_DOC,
+  SINK_SKIP_DIRS,
+  missingDocRows,
+  unlistedSinks,
   rawRenameLines,
   rawQueueSeedCount,
   readHermeticBaseline,
@@ -81,6 +88,85 @@ export function checkPathLists(files, repo = REPO) {
   return problems;
 }
 
+const SETTINGS_SRC = `${ORCH_DIR}/lib/settingsRegistry.js`;
+const SINK_SRC = `${ORCH_DIR}/lib/sinkRegister.js`;
+
+/**
+ * The registers with no import edge (PRECHECK-REGISTERS-1; INSP-66, INSP-68), on the given files:
+ * - a changed settings row (lib/settings/*.js, lib/settingsRegistry.js) or a changed SETTINGS_DOC: every registry key
+ *   has its row in SETTINGS_DOC (settingsRegistry.test.ts);
+ * - a changed orchestrator module that writes files and reads agent text has its row in lib/sinkRegister.js
+ *   (sinkRegister.test.ts).
+ * The registers are loaded from `repo` only when a file triggers them; one that cannot be loaded is a guard message
+ * (fail closed), never a stack trace.
+ * @param {string[]} files
+ * @param {string} [repo]
+ * @returns {string[]}
+ */
+export function checkRegisters(files, repo = REPO) {
+  const problems = [];
+  const rels = files.map(relOf).filter((rel) => {
+    const full = inside(repo, rel);
+    return full && fs.existsSync(full);
+  });
+  const settingsChanged = rels.some(
+    (rel) => rel === SETTINGS_SRC || rel === SETTINGS_DOC || /^plugin\/scripts\/orchestrator\/lib\/settings\/[^/]+\.js$/.test(rel),
+  );
+  const modules = rels.filter((rel) => {
+    if (!rel.startsWith(`${ORCH_DIR}/`) || !/\.(c?js|mjs)$/.test(rel)) return false;
+    return !rel.split('/').some((seg) => SINK_SKIP_DIRS.includes(seg) || seg.startsWith('.'));
+  });
+  const load = (rel) => {
+    try {
+      return { mod: createRequire(path.join(path.resolve(repo), 'package.json'))(path.join(path.resolve(repo), ...rel.split('/'))) };
+    } catch (e) {
+      problems.push(`registers: cannot load ${rel}: ${String(e?.message ?? e).split('\n')[0]}`);
+      return null;
+    }
+  };
+
+  if (settingsChanged) {
+    const reg = load(SETTINGS_SRC);
+    let doc = null;
+    try {
+      doc = fs.readFileSync(path.join(path.resolve(repo), ...SETTINGS_DOC.split('/')), 'utf8');
+    } catch (e) {
+      problems.push(`registers: cannot read ${SETTINGS_DOC}: ${String(e?.message ?? e).split('\n')[0]}`);
+    }
+    if (reg && doc != null) {
+      const rows = Array.isArray(reg.mod?.SETTINGS) ? reg.mod.SETTINGS : null;
+      if (!rows) problems.push(`registers: ${SETTINGS_SRC} has no SETTINGS list`);
+      const missing = rows ? missingDocRows(doc, rows) : [];
+      if (missing.length) {
+        for (const m of missing) problems.push(`settings doc: ${m}`);
+        problems.push(
+          `  Fix: add the row to the table of its category in ${SETTINGS_DOC} in the same change as the registry row ` +
+            '(edit --add-files when the doc is not owned); tests/orchestrator/lib/__tests__/settingsRegistry.test.ts checks it.',
+        );
+      }
+    }
+  }
+
+  if (modules.length) {
+    const sr = load(SINK_SRC);
+    const reg = sr?.mod;
+    if (sr && !(reg?.WRITES instanceof RegExp && reg?.AGENT_TEXT instanceof RegExp && Array.isArray(reg?.SINKS))) {
+      problems.push(`registers: ${SINK_SRC} has no WRITES, AGENT_TEXT and SINKS`);
+    } else if (sr) {
+      const texts = modules.map((rel) => ({ file: rel.slice(ORCH_DIR.length + 1), text: fs.readFileSync(inside(repo, rel), 'utf8') }));
+      const unlisted = unlistedSinks(texts, reg);
+      if (unlisted.length) {
+        for (const u of unlisted) problems.push(`sink register: ${ORCH_DIR}/${u}`);
+        problems.push(
+          `  Fix: route the stored text through lib/storeText.js and add the module's row to ${SINK_SRC} (a metadata row ` +
+            'when it stores no agent text); tests/orchestrator/lib/__tests__/sinkRegister.test.ts checks it.',
+        );
+      }
+    }
+  }
+  return problems;
+}
+
 /**
  * The guard failures for the given repo-relative files (forward slashes). Files that do not exist are skipped.
  * @param {string[]} files
@@ -93,7 +179,7 @@ export function checkFiles(files, repo = REPO, { e2e = false } = {}) {
   const problems = [];
   // e2eFiles: the count ratchet; a missing or broken baseline is a guard message from checkE2eFiles, never a stack trace.
   // GATE-23 path lists need no baseline, so they run (and report) even when a baseline below is unreadable.
-  const e2eProblems = [...checkPathLists(files, repo), ...(e2e ? checkE2eFiles(repo, files) : [])];
+  const e2eProblems = [...checkPathLists(files, repo), ...checkRegisters(files, repo), ...(e2e ? checkE2eFiles(repo, files) : [])];
   // A missing or corrupt baseline is a guard message, never a raw stack trace (review M2 of round 1).
   const baseline = (name, read) => {
     try {
@@ -179,5 +265,5 @@ if (isMain) {
     for (const l of redLines(problems)) console.error(l);
     process.exit(1);
   }
-  console.log('repo guards green (hermeticEnv, renameGuard, noRawQueueSeed, gate-23 path lists, e2eFiles)');
+  console.log('repo guards green (hermeticEnv, renameGuard, noRawQueueSeed, gate-23 path lists, settings doc and sink registers, e2eFiles)');
 }
