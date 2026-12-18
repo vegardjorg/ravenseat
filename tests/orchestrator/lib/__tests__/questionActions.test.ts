@@ -363,6 +363,35 @@ describe('queue.mjs: resolve and decide apply a FILE GRANT registered without --
     expect(readQ().resolutions?.['KS-1']).toBeUndefined();
   });
 
+  /** Re-seeds KS-1 with the given questions (the grant card is KS-1's own unless replaced). */
+  const reseed = (questions: Record<string, Record<string, unknown>>) =>
+    seedQueue(folder, {
+      tasks: [{ id: 'KS-1', title: 'Review rest', domain: 'd', class: 'K', status: 'review', mission: 'm', owned_files: ['src/a.js'], branch: 'queue/KS-1' }],
+      extra: { question: questions },
+    });
+
+  it('a grant among several ids with one --choice: refused, answer it on its own, nothing stored for any id', () => {
+    reseed({
+      'KS-1': card({ text: `Grant ${FILE} to KS-1?`, recommendation: 'Grant the file', choices: ['Grant the file', 'Leave as findings'], track: 'KS-1' }),
+      'Q-PLAIN': card({ text: 'Keep the retry?', recommendation: 'Yes', choices: ['Yes', 'No'] }),
+    });
+    const r = run(['resolve', 'KS-1', 'Q-PLAIN', '--choice', '1', '--by', 'owner']);
+    expect(r.code, r.out).toBe(1);
+    expect(r.out).toMatch(/Nothing resolved: KS-1 is a file grant; answer it on its own/);
+    expect(ownedKs()).toEqual(['src/a.js']);
+    expect(readQ().resolutions?.['KS-1']).toBeUndefined();
+    expect(readQ().resolutions?.['Q-PLAIN']).toBeUndefined();
+  });
+
+  it('a grant-shaped pick whose path cannot be read: refused (register its action first), nothing stored', () => {
+    reseed({ 'KS-1': card({ text: 'Grant ../x.js to KS-1?', recommendation: 'Grant the file', choices: ['Grant the file', 'Leave as findings'], track: 'KS-1' }) });
+    const r = run(['resolve', 'KS-1', '--choice', '1', '--by', 'owner']);
+    expect(r.code, r.out).toBe(1);
+    expect(r.out).toMatch(/Nothing resolved: KS-1 reads as a file grant .*Register its action first/);
+    expect(ownedKs()).toEqual(['src/a.js']);
+    expect(readQ().resolutions?.['KS-1']).toBeUndefined();
+  });
+
   it('acceptance 4: the non-grant choice (Leave as findings) adds no file', () => {
     const r = run(['resolve', 'KS-1', '--choice', '2', '--by', 'owner']);
     expect(r.code, r.out).toBe(0);
