@@ -164,7 +164,132 @@ function conflictLines({ remoteRef, base, tip, conflicts, max = 30 }) {
   ];
 }
 
+// ---- GITFLOW-3: the pulse keeps the base current by itself ------------------------------------------------------------
+// WHY: sync brings the base up to date only when someone runs it, so after a colleague's push new tracks start from an
+// old base. The one safe case (nothing unpushed, so a pure fast-forward) runs by itself from the pulse
+// (cli/sync.mjs pulseAutoSync, at most one fetch per AUTO_FETCH_EVERY_MS) and from `ravenseat sync --auto`. Every other
+// case changes nothing and gives one line that names `ravenseat sync`. Never a rebase, a merge commit, a force or a
+// push: the only git commands are fetch (no "+", so git refuses a rewritten remote), rev-parse, rev-list and
+// `merge --ff-only` (git's own fast-forward, which refuses to overwrite uncommitted files).
+
+/** At most one fetch from the pulse per this many milliseconds. */
+const AUTO_FETCH_EVERY_MS = 10 * 60 * 1000;
+
+/** Is a fetch due? Never fetched, an unreadable time or one in the future: due. Pure. */
+function autoFetchDue(lastFetchAt, now = Date.now(), every = AUTO_FETCH_EVERY_MS) {
+  const t = lastFetchAt == null ? NaN : Date.parse(String(lastFetchAt));
+  if (!Number.isFinite(t) || t > now) return true;
+  return now - t >= every;
+}
+
+const firstErr = (s) => String(s ?? '').trim().split(/\r?\n/).filter(Boolean)[0] ?? '';
+
+/**
+ * One pulse round of the automatic sync. All I/O is handed in, so the rules are tested without a repo.
+ *   git(args) -> { status, stdout, stderr } in the main checkout; gitRemote(args) the same for the fetch, and it must
+ *   carry a time limit (cli/sync.mjs gitTimed with AUTO_GIT_TIMEOUT_MS; local/no-unbounded-spawn); default git;
+ *   checkout() -> { head: the checked-out branch, busy: [{ kind }] git operations in progress };
+ *   takeLock() -> { ok, release() } the merge lock (never waits);
+ *   record({ from, to, behind, ahead, mode, remoteRef }) after the base moved (the git-sync row, the health reset);
+ *   surfaceOk() -> false when the git hooks or config differ from the accepted baseline (a fast-forward runs hooks).
+ * state: no-remote | throttled | fetch-failed | rewritten | up-to-date | hint | synced | failed.
+ * `fetched` true: a fetch ran (the caller keeps the time for the throttle). `line`: one line or null.
+ * @returns {{ state: string, fetched: boolean, changed: boolean, line: string|null }}
+ */
+function autoSync({
+  git,
+  gitRemote = git,
+  remote,
+  base,
+  cli = 'ravenseat',
+  hasRemote = true,
+  checkout = () => ({ head: base, busy: [] }),
+  takeLock = () => ({ ok: false }),
+  record = () => {},
+  surfaceOk = () => true,
+  now = Date.now(),
+  lastFetchAt = null,
+  every = AUTO_FETCH_EVERY_MS,
+}) {
+  const res = (state, line = null, x = {}) => ({ state, fetched: false, changed: false, line, ...x });
+  // A name that starts with "-" would be read by git as an option; sync itself refuses it with its own message.
+  if ([remote, base].some((n) => !n || String(n).startsWith('-'))) return res('no-remote');
+  if (!hasRemote) return res('no-remote');
+  if (!autoFetchDue(lastFetchAt, now, every)) return res('throttled');
+  const remoteRef = `${remote}/${base}`;
+  const f = gitRemote(['fetch', '--no-tags', remote, `refs/heads/${base}:refs/remotes/${remoteRef}`]);
+  if (f.status !== 0) {
+    if (/non-fast-forward|\[rejected\]/i.test(String(f.stderr ?? '')))
+      return res(
+        'rewritten',
+        `SYNC: ${remoteRef} was rewritten on ${remote} (not a fast-forward of the last fetched tip); nothing was changed. ` +
+          `Look at it by hand; ${cli} sync never follows rewritten history.`,
+        { fetched: true },
+      );
+    // Offline, no access: no line every round (the next due fetch tries again); push-check says it when it matters.
+    return res('fetch-failed', null, { fetched: true });
+  }
+  const tip = (ref) => {
+    const r = git(['rev-parse', '-q', '--verify', `${ref}^{commit}`]);
+    const s = r.status === 0 ? String(r.stdout ?? '').trim() : '';
+    return /^[0-9a-f]{40}([0-9a-f]{24})?$/i.test(s) ? s : null;
+  };
+  const countOf = (range) => {
+    const r = git(['rev-list', '--count', range]);
+    return parseCount(r.status === 0 ? r.stdout : null);
+  };
+  const remoteTip = tip(`refs/remotes/${remoteRef}`);
+  const baseTip = tip(`refs/heads/${base}`);
+  if (!remoteTip || !baseTip) return res('fetch-failed', null, { fetched: true });
+  const behind = countOf(`${baseTip}..${remoteTip}`);
+  const ahead = behind ? countOf(`${remoteTip}..${baseTip}`) : 0;
+  const hint = (why, state = 'hint') =>
+    res(state, `SYNC: ${remoteRef} has ${behind ?? 'an unknown number of'} new commit(s); not brought in by itself: ${why}. ${cli} sync brings them in.`, { fetched: true });
+  if (behind === null || ahead === null) return hint('git could not count the commits either way', 'failed');
+  if (behind === 0) return res('up-to-date', null, { fetched: true });
+  if (ahead > 0) return hint(`${base} has ${ahead} unpushed commit(s), so it needs a merge`);
+  const co = checkout() ?? {};
+  if (co.head !== base) return hint(`the main checkout is on ${co.head ?? 'an unknown branch'}, not ${base}`);
+  if (co.busy?.length) return hint(`a git ${co.busy[0].kind ?? 'operation'} is in progress in the main checkout`);
+  if (!surfaceOk()) return hint('the git hooks or config differ from the accepted baseline');
+  const lock = takeLock() ?? { ok: false };
+  if (!lock.ok) return hint('a merge is running (the merge lock is held)');
+  try {
+    if (tip(`refs/heads/${base}`) !== baseTip) return hint(`${base} moved while this was checked`);
+    const m = git(['merge', '--ff-only', '-q', remoteTip]);
+    const after = tip(`refs/heads/${base}`);
+    if (m.status === 0 && after === remoteTip) {
+      record({ from: baseTip, to: remoteTip, behind, ahead, mode: 'fast-forward', remoteRef });
+      return res(
+        'synced',
+        `SYNCED (auto): ${base} fast-forwarded ${short(baseTip)} -> ${short(remoteTip)} (${behind} commit(s) from ${remoteRef}).`,
+        { fetched: true, changed: true },
+      );
+    }
+    if (after !== baseTip)
+      return res('failed', `SYNC: the automatic fast-forward of ${base} stopped at ${short(after)}; check it before the next merge (${cli} sync).`, {
+        fetched: true,
+        changed: true,
+      });
+    const err = String(m.stderr ?? '');
+    return hint(
+      /overwritten|untracked working tree|local changes/i.test(err)
+        ? 'uncommitted files in the main checkout are in the way'
+        : `git refused the fast-forward (${firstErr(err) || `exit ${m.status}`})`,
+    );
+  } finally {
+    try {
+      lock.release?.();
+    } catch {
+      /* error-ignored: a lock left behind is taken over as stale by the next merge (its pid is gone) */
+    }
+  }
+}
+
 module.exports = {
+  AUTO_FETCH_EVERY_MS,
+  autoFetchDue,
+  autoSync,
   ORCHESTRATOR_TRAILER,
   HISTORY_MAX,
   EXIT_CONFLICT,

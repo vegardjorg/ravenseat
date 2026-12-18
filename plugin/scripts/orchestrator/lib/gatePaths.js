@@ -66,10 +66,16 @@ function rowsOf(list, name = 'the gate list') {
 /** Does any row carry a paths list? */
 const hasPaths = (rows) => (rows ?? []).some((r) => Array.isArray(r?.paths));
 
+/**
+ * A path or a path entry in one form (KS-S46 review L2): forward slashes, no "." segment ("./a", "a/./b", "a/b/."), no
+ * doubled slash ("a//b"), no leading slash. A trailing slash stays (a folder entry). So an entry written in a
+ * non-standard form matches what git lists, and its row is never skipped for the spelling alone. Pure.
+ */
 function norm(p) {
   return String(p ?? '')
     .replace(/\\/g, '/')
-    .replace(/^\.\//, '')
+    .replace(/(^|\/)\.(?=\/|$)/g, '$1')
+    .replace(/\/{2,}/g, '/')
     .replace(/^\/+/, '');
 }
 

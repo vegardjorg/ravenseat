@@ -951,14 +951,16 @@ function pathGateFiles() {
   const trackBase = option('--track-base');
   const base = require('./lib/trackDiff.js').gateBase({ git, trackBase, head: START.sha, baseBranch: K.baseBranch, remote: K.remote });
   if (!base) return { files: null, reason: 'no change against the base branch to compare' };
-  const lines = (t) => String(t ?? '').split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+  // -z (KS-S46 review L1): git C-quotes a name with a quote, backslash, tab or newline even with core.quotepath=off, so a
+  // text line would never match its path; NUL-separated names come out exactly as they are.
+  const lines = (t) => String(t ?? '').split('\0').filter(Boolean);
   // --no-renames: a moved file counts at its old place and its new one, so a move out of a path still runs its row.
   if (trackBase) {
-    const own = git('diff', '--name-only', '--no-renames', '--relative', `${trackBase}...${option('--track-tip') || 'HEAD'}`);
+    const own = git('diff', '--name-only', '-z', '--no-renames', '--relative', `${trackBase}...${option('--track-tip') || 'HEAD'}`);
     return own == null ? { files: null, reason: 'git diff of the track failed' } : { files: lines(own) };
   }
-  const tracked = git('diff', '--name-only', '--no-renames', '--relative', base);
-  const untracked = git('ls-files', '--others', '--exclude-standard');
+  const tracked = git('diff', '--name-only', '-z', '--no-renames', '--relative', base);
+  const untracked = git('ls-files', '-z', '--others', '--exclude-standard');
   if (tracked == null || untracked == null) return { files: null, reason: 'git diff failed in the gate folder' };
   return { files: [...new Set([...lines(tracked), ...lines(untracked)])] };
 }
@@ -2354,6 +2356,7 @@ if (mode === 'quick' && failedCount && !surfaceChange && !recorded.tampered) {
     if (logFile) fs.appendFileSync(logFile, `\n${t}\n`);
   }
 }
+require('./lib/ciAnnotations.js').emit({ failed: failedCount ? failedGates : [], outputOf: (c) => outputByCommand.get(c), roots: [runCwd, cwd, K.root] });
 process.exit(exitCode);
 
 /** The closing line of a run that is not green (GT-1, cli/gates/output.mjs closingText). */

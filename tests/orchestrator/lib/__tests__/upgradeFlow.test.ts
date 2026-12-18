@@ -137,6 +137,14 @@ describe('setup --upgrade (runUpgrade)', () => {
     for (const c of [command, OLD_LINE]) expect(c.replace(/\\/g, '/')).toContain('scripts/orchestrator/statusline.mjs');
   });
 
+  it('a second run with --no-cost prints no statusLine change next to "Nothing to change" (review L3)', () => {
+    run();
+    const second = run();
+    expect(second.changed).toEqual([]);
+    expect(second.lines.join('\n')).toContain('Nothing to change');
+    expect(second.lines.filter((l: string) => /statusLine(=| runs )/.test(l))).toEqual([]);
+  });
+
   it('--dry writes nothing', () => {
     const before = tree(target);
     const r = run({ dry: true });

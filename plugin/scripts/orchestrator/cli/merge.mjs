@@ -348,7 +348,8 @@ function batchFacts(o, tasks, { register, shared = batchShared() }) {
   });
   if (nameStatus.code !== 0) f.guardStop = 'its diff could not be read';
   else if (shared.helperError) f.guardStop = shared.helperError;
-  else if (guard.stop) f.guardStop = guard.violations.slice(0, 3).map((v) => v.path).join(', ');
+  // BM-RV12-RED-1: a protected path SEC-EASE-2 eased to a warning also sends the task solo (BM.guardStopText).
+  else if (BM.guardStopText(guard)) f.guardStop = BM.guardStopText(guard);
   else {
     // AUD-B6-3 (audit bolk 6, 2.2): the solo merge's ratchet check (merge-track.mjs checkBaselinesAtMerge) in its
     // non-exiting form. A granted baseline is owned, so the guard above passes it; a raise sends the task solo, where the

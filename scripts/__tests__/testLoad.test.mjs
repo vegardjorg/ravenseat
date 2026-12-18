@@ -150,6 +150,11 @@ describe('poolFor: the memory cap (TESTRAM-1)', () => {
     expect(poolFor({ argv: ['run', '--pool-options.forks.max-forks', '2'], env: {}, cores: 8, ...freeAt(5) })).toMatchObject({ maxForks: 2, reason: null });
   });
 
+  it('a malformed count is no named count: --maxWorkers=abc and maxForks=abc both keep the cap (cicd-RV83)', () => {
+    expect(poolFor({ argv: ['run', '--maxWorkers=abc'], env: {}, cores: 8, ...freeAt(10) })).toMatchObject({ maxForks: 1, forks: 1 });
+    expect(poolFor({ argv: ['run', '--poolOptions.forks.maxForks=abc'], env: {}, cores: 8, ...freeAt(10) })).toMatchObject({ maxForks: 1, forks: 1 });
+  });
+
   it('never raises the forks: fewer cores already below the cap keep their count', () => {
     expect(poolFor({ argv: [], env: {}, cores: 2, ...freeAt(20) })).toMatchObject({ forks: 1, reason: null });
   });
