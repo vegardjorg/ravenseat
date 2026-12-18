@@ -1,0 +1,1 @@
+Added: `ravenseat doctor --bundle` writes one redacted diagnostics file (versions, doctor rows, the config with keys, e-mails and home paths masked, task counts, recent run durations, hook latencies, no task text) to attach to a GitHub issue yourself.
