@@ -756,6 +756,9 @@ export function cmdDecide() {
   // ISSUES-POLL-1: the new GitHub issues next to Waiting on you (information, not counted as a decision; never fetches).
   const issueLines = issuesPulseLines();
   if (issueLines.length) console.log(['', ...issueLines].join('\n'));
+  // QA-OFFER-1: QA entries a qa auto run could not verify wait for the owner's manual QA (information, not a decision).
+  const qaLine = require('./lib/logic/evidence.js').qaUnverifiedLine(queue, undefined, CLI);
+  if (qaLine) console.log(`\n${qaLine}`);
   // AUTO-2 (lib/awayMode.js): the lines queued while the owner was away, and the one command that runs the approved ones.
   try {
     const s = require('./lib/awayMode.js').summary(CONFIG, FOLDER);

@@ -244,9 +244,15 @@ function qaPulseLine(queue, qa = qaConfig(), cli = 'ravenseat') {
   const parts = [];
   const offer = qaAutoOffer(queue, qa, cli);
   if (offer) parts.push(offer);
-  const m = qaSplit(queue, qa).unverified.length;
-  if (m) parts.push(`${m} QA ${m === 1 ? 'entry was' : 'entries were'} not verified automatically, left for manual QA: ${cli} qa`);
+  const unverified = qaUnverifiedLine(queue, qa, cli);
+  if (unverified) parts.push(unverified);
   return parts.length ? parts.join(' · ') : null;
+}
+
+/** The count of entries a qa auto run could not verify (they wait for manual QA), for the pulse and decide; or null. */
+function qaUnverifiedLine(queue, qa = qaConfig(), cli = 'ravenseat') {
+  const m = qaSplit(queue, qa).unverified.length;
+  return m ? `${m} QA ${m === 1 ? 'entry was' : 'entries were'} not verified automatically, left for manual QA: ${cli} qa` : null;
 }
 
 module.exports = {
@@ -256,6 +262,7 @@ module.exports = {
   qaAutoOffer,
   qaAfterMerge,
   qaPulseLine,
+  qaUnverifiedLine,
   qaConfig,
   validateEvidence,
   parseEvidence,

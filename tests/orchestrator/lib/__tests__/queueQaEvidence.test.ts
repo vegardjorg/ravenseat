@@ -76,6 +76,7 @@ const E = require('../../../../plugin/scripts/orchestrator/lib/logic/evidence.js
   qaAutoOffer: (queue: Queue, qa?: Qa, cli?: string) => string | null;
   qaAfterMerge: (queue: Queue, opt?: { qa?: Qa; cli?: string }) => { line: string | null; run: boolean };
   qaPulseLine: (queue: Queue, qa?: Qa, cli?: string) => string | null;
+  qaUnverifiedLine: (queue: Queue, qa?: Qa, cli?: string) => string | null;
 };
 
 const ISO = '2026-10-28T10:00:00.000Z';
@@ -314,6 +315,38 @@ describe('qa.auto: the offer, the unverified flag and the summary', () => {
     );
     expect(E.qaPulseLine(q, L.qaConfig({ auto: 'off' }))).toMatch(/^1 QA entry was not verified/);
     expect(E.qaPulseLine({ tasks: [] }, QA)).toBeNull();
+    expect(E.qaUnverifiedLine(q, QA, 'cq')).toBe('1 QA entry was not verified automatically, left for manual QA: cq qa');
+    expect(E.qaUnverifiedLine({ tasks: [] }, QA)).toBeNull();
+  });
+});
+
+// ---- QA-OFFER-1: the call sites (merge, batch merge, pulse, decide) ------------------------------------------------
+// A merge or a pulse cannot run in a unit test (git, locks, tracks), so each call site is pinned in its source: the
+// helper is called, in the right place (after the merge lock is back and the push started). Removing the wiring is red.
+describe('qa.auto wiring at the call sites', () => {
+  const ORCH = join(__dirname, '..', '..', '..', '..', 'plugin', 'scripts', 'orchestrator');
+  const src = (f: string) => readFileSync(join(ORCH, f), 'utf8').replace(/\r\n/g, '\n');
+  const after = (text: string, first: string, then: string) => {
+    const i = text.indexOf(first);
+    expect(i, first).toBeGreaterThan(-1);
+    expect(text.indexOf(then, i), then).toBeGreaterThan(i);
+  };
+
+  it('a solo merge offers or runs after the lock is back (afterMerge), through qaAfterMerge', () => {
+    const s = src('cli/merge/afterMerge.mjs');
+    after(s, 'lockCtl.release?.();\n  const push = triggerAutoPush', 'qaAfterMergeStep();');
+    expect(s).toMatch(/export function qaAfterMergeStep\(\) \{[\s\S]*?\.qaAfterMerge\(read\(\), \{ cli: CLI \}\)[\s\S]*?'qa', 'auto', '--run'/);
+  });
+
+  it('a batch merge offers or runs once, after BATCH lock release (merge.mjs)', () => {
+    const s = src('cli/merge.mjs');
+    expect(s).toMatch(/import \{[^}]*\bqaAfterMergeStep\b[^}]*\} from '\.\/merge\/afterMerge\.mjs'/);
+    after(s, 'ML.clearState(FOLDER, BATCH_KEY);\n  // PPM-2', 'qaAfterMergeStep();');
+  });
+
+  it('the pulse carries qaPulseLine; decide shows the unverified count', () => {
+    after(src('cli/pulseCheck.mjs'), 'function pulseRound(', '.qaPulseLine(queue, undefined, CLI)');
+    after(src('cli/decide.mjs'), 'export function cmdDecide()', '.qaUnverifiedLine(queue, undefined, CLI)');
   });
 });
 
