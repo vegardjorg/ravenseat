@@ -1,0 +1,1 @@
+Added: `ravenseat add` and `edit` warn when a done command checks nothing (`true`, `echo ok`) or fails without saying why (`grep -q`, `test`, `cmp -s`), with a form that prints the reason; Statistics shows fix rounds per task by brief set, and this repo ships G, V and S briefs.

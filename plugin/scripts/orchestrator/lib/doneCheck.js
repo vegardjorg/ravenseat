@@ -86,6 +86,48 @@ function doneWhenErrors(o) {
   return error;
 }
 
+/**
+ * DW-1: the quiet forms. Each exits non-zero without a word, so a red run gives the fix brief (the command's last
+ * lines) no reason. Read on one part of the command (after &&, ; and the last pipe), a leading `!` dropped.
+ */
+const SILENT_FORMS = [
+  /^(?:test|\[\[?)(?:\s|$)/,
+  /^[ef]?grep\s(?:.*\s)?(?:-[A-Za-z]*q[A-Za-z]*|--quiet|--silent)(?:\s|$)/,
+  /^cmp\s(?:.*\s)?(?:-[A-Za-z]*s[A-Za-z]*|--silent|--quiet)(?:\s|$)/,
+  /^git\s(?:.*\s)?diff\s(?:.*\s)?--quiet(?:\s|$)/,
+];
+
+/**
+ * DW-1 (closes the gap lib/controls.js names: a done command that passed makes a task VERIFIED even when it checks
+ * nothing): one WARNING line for `ravenseat add` and `edit`, never an error. A no-op (lib/kickstart.js noOpCommands:
+ * true, echo, exit 0, or a package script whose body is one; `packageJson` is the text, or `root` the folder it is read
+ * from) is green whatever the code does. A quiet form (SILENT_FORMS) fails without saying why; a command with `||` is
+ * taken to print its own reason. null when neither, or when done_when is empty.
+ * @returns {string|null}
+ */
+function doneWhenWarning(id, command, { packageJson = null, root = null } = {}) {
+  const cmd = typeof command === 'string' ? command.trim() : '';
+  if (!cmd) return null;
+  let pkg = packageJson;
+  if (pkg == null && root) {
+    try {
+      pkg = require('node:fs').readFileSync(require('node:path').join(root, 'package.json'), 'utf8');
+    } catch {
+      // error-ignored: without package.json a package script is not judged (no guess)
+      pkg = null;
+    }
+  }
+  if (require('./kickstart.js').noOpCommands([cmd], pkg).length)
+    return `WARNING ${id}: done command checks nothing (${cmd}): it is green whatever the code does. Use a command that fails when the work is missing, e.g. the targeted test of the change.`;
+  if (cmd.includes('||')) return null;
+  for (const seg of cmd.split(/&&|;/)) {
+    const part = seg.split('|').pop().trim().replace(/^!\s*/, '');
+    if (SILENT_FORMS.some((re) => re.test(part)))
+      return `WARNING ${id}: done command fails without saying why (${part}): a red run gives the fix round no reason. Make it print why, e.g. ${part} || (echo "<what is missing>" && exit 1), or use a test that names the failure.`;
+  }
+  return null;
+}
+
 /** The shape errors for `acceptance`: null or missing is fine, otherwise a list of 1 to ACCEPTANCE_MAX one-line texts. */
 function acceptanceErrors(o) {
   const v = o?.acceptance;
@@ -539,6 +581,7 @@ module.exports = {
   DEFAULT_TAIL_LINES,
   DEFAULT_MAX_FIX_ROUNDS,
   doneWhenErrors,
+  doneWhenWarning,
   doneCheckSetup,
   tailOf,
   runDoneWhen,
