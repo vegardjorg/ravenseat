@@ -100,7 +100,7 @@ beforeAll(() => {
   git('config', 'user.email', 'audit@example.invalid');
   git('config', 'user.name', 'Audit Test');
   git('config', 'core.autocrlf', 'false');
-  write('README.md', 'fixture\nsecond line\n');
+  write('main.js', 'fixture\nsecond line\n');
   write('src/server.js', 'const auth = require("./auth");\nfunction handleApprove(req) {\n  return approve(req.id);\n}\n');
   write('src/auth.js', 'module.exports = {\n  check: (k) => k === process.env.KEY,\n};\n');
   write('lib/util.js', 'exports.x = 1;\nexports.y = 2;\n');
@@ -182,9 +182,10 @@ describe('queue.mjs audit (spawned in a fixture repo): flags, and the bridge lan
   });
 
   it('init, next --n/--tokens/--unit and record <file> parse their flags; the confirmed finding is in the repo\'s finding log', () => {
-    const init = cli('init');
+    const init = cli('init', '--exclude', 'nothing/**', '--exclude', '*.txt');
     expect(init.run).toMatch(/^AU-SEC-\d{8}$/);
     expect(init.units).toBe(8);
+    expect(init.excluded).toBe(0);
 
     const capped = cli('next', '--n', '2', '--tokens', '999999');
     expect(capped.units.map((u: { id: string }) => u.id)).toEqual(['sec:.:AUTHZ', 'sec:.:AUTHN']);
@@ -231,14 +232,14 @@ describe('ravenseat audit, end to end on a fixture repo (acceptance 1 and 3)', (
 
   it('record refuses a half answer as a whole: nothing is written', () => {
     const before = fs.readFileSync(path.join(dataDir, 'audit', run1, 'units.json'), 'utf8');
-    const half = authzCovered('sec:.:AUTHZ', 'README.md');
+    const half = authzCovered('sec:.:AUTHZ', 'main.js');
     delete (half.items as Record<string, string>)['SEC-AUTHZ-04'];
     expect(() => AU.auditRecord(opts({ answers: [authzCovered('sec:lib:AUTHZ', 'lib/util.js'), half], now: DAY1 }))).toThrow(/missing SEC-AUTHZ-04/);
     expect(fs.readFileSync(path.join(dataDir, 'audit', run1, 'units.json'), 'utf8')).toBe(before);
   });
 
   it('record stores a whole answer; resume puts the unanswered unit back and next continues there', () => {
-    const r = AU.auditRecord(opts({ answers: authzCovered('sec:.:AUTHZ', 'README.md'), now: DAY1 }));
+    const r = AU.auditRecord(opts({ answers: authzCovered('sec:.:AUTHZ', 'main.js'), now: DAY1 }));
     expect(r.recorded).toEqual([{ unit: 'sec:.:AUTHZ', state: 'covered', shallow: false }]);
     // The session ends here; sec:lib:AUTHZ was handed out but never answered.
     const res = AU.auditResume(opts({ now: DAY1 }));
@@ -349,5 +350,58 @@ describe('ravenseat audit, end to end on a fixture repo (acceptance 1 and 3)', (
     expect(d.counts.new).toBe(0);
     // The fix wrote no second finding log row.
     expect(FL.read(root).rows.filter((x: { caught_by: string }) => x.caught_by === 'review:audit')).toHaveLength(1);
+  });
+});
+
+describe('audit init leaves non-code files out of the parts (AU-5)', () => {
+  it('excludeRegex: a bare glob matches a name anywhere, a glob with a slash from the root, a folder takes its subtree', () => {
+    expect(AU.excludeRegex('*.css').test('web/board.css')).toBe(true);
+    expect(AU.excludeRegex('*.css').test('web/board.js')).toBe(false);
+    expect(AU.excludeRegex('vendor').test('web/vendor/x.js')).toBe(true);
+    expect(AU.excludeRegex('docs/**').test('docs/a/b.txt')).toBe(true);
+    expect(AU.excludeRegex('docs/**').test('src/docs/b.txt')).toBe(false);
+    expect(AU.excludeRegex('src/**/gen-*.js').test('src/a/b/gen-x.js')).toBe(true);
+    expect(AU.excludeRegex('src/**/gen-*.js').test('src/gen-x.js')).toBe(true);
+    expect(() => AU.excludeRegex('  ')).toThrow(/--exclude needs a glob/);
+  });
+
+  it('excludeFiles: the default extension list is case-insensitive; a dotfile without an extension stays', () => {
+    const r = AU.excludeFiles(['a/b.CSS', 'a/c.js', 'yarn.lock', 'x.min.js.map', '.env', 'README.md', 'icon.svg'], { globs: [] });
+    expect(r.kept).toEqual(['a/c.js', '.env']);
+    expect(r.excluded).toEqual(['a/b.CSS', 'yarn.lock', 'x.min.js.map', 'README.md', 'icon.svg']);
+  });
+
+  it('a scope with a large .css file gives no oversized part; run.json lists the css path and the --exclude glob', () => {
+    const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'audit-excl-'));
+    try {
+      const g = (...args: string[]) => execFileSync('git', args, { cwd: repo, stdio: 'ignore', env: cleanEnvNoGit() });
+      g('init', '-q');
+      g('config', 'user.email', 'audit@example.invalid');
+      g('config', 'user.name', 'Audit Test');
+      g('config', 'core.autocrlf', 'false');
+      const put = (rel: string, text: string) => {
+        fs.mkdirSync(path.dirname(path.join(repo, rel)), { recursive: true });
+        fs.writeFileSync(path.join(repo, rel), text);
+      };
+      put('web/board.css', '.a { color: red; }\n'.repeat(5000));
+      put('web/board.js', 'export const x = 1;\n');
+      put('web/gen/big.js', 'x();\n'.repeat(5000));
+      g('add', '-A');
+      g('commit', '-q', '-m', 'fixture');
+      const data = path.join(repo, 'scripts', '.queue');
+      const r = AU.auditInit({ root: repo, dataDir: data, now: DAY1, maxLines: 100, exclude: ['web/gen/**'] });
+      expect(r.oversized).toEqual([]);
+      // Without the css file the whole tree fits the cap: one part, the root.
+      expect(Object.keys(r.run.parts)).toEqual(['.']);
+      expect(r.run.parts['.'].files).toBe(1);
+      expect(r.run.excluded.files).toEqual(['web/board.css', 'web/gen/big.js']);
+      expect(r.run.excluded.globs).toEqual(['web/gen/**']);
+      expect(r.run.excluded.extensions).toContain('css');
+      const onDisk = JSON.parse(fs.readFileSync(path.join(r.dir, 'run.json'), 'utf8'));
+      expect(onDisk.excluded.files).toContain('web/board.css');
+      expect(() => AU.auditInit({ root: repo, dataDir: data, now: DAY1, exclude: ['web'] })).toThrow(/is excluded/);
+    } finally {
+      fs.rmSync(repo, { recursive: true, force: true });
+    }
   });
 });

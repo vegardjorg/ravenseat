@@ -1,0 +1,1 @@
+Changed: `ravenseat audit init` leaves style sheets, images, fonts, .md, .lock and .map files out of the audit units and takes a repeatable `--exclude <glob>`; run.json lists what was left out, so one large style sheet no longer makes parts oversized or the token estimate useless.
