@@ -138,7 +138,7 @@ describe('parseAddedLines', () => {
       '@@ -2 +2,3 @@',
       '--- y',
       '+++ x',
-      '+spawnSync("a")',
+      '+second',
       '+three',
       '\\ No newline at end of file',
       '@@ -9,0 +11 @@',
