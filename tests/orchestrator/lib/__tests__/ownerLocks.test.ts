@@ -1056,6 +1056,41 @@ describe('FIX-APPROVAL-IDS-1: every decide form names its ids to the guard; olde
     }
   });
 
+  // Fix round 1 (tests review M1): the log-mode old-line pass must not take a call whose ids the guard cannot read.
+  it('M1: an old line (over 30 min) in approvals.ownerLine log never passes a decide with unreadable ids', () => {
+    const now = Date.now();
+    const text = 'ja, ta anbefalingene';
+    const line = { text, key: 'uuid:u-old', at: now - 31 * 60_000 };
+    const range = `${R} decide --apply-recommended --ids 1-3 --by owner --owner-said "${text}"`;
+    const f = AA.overrideFinding(range, opts(line as unknown as string, { now, ownerLineMode: 'log' }));
+    expect(f?.decision).toBe('deny');
+    // With the list printed, the same range on the old line runs with the log-mode note (the pass this guard narrows).
+    const listed = AA.overrideFinding(range, opts(line as unknown as string, { now, ownerLineMode: 'log', decideList: () => ({ ids: ['Q-1', 'Q-2', 'Q-3'] }) }));
+    expect(listed?.decision ?? 'none').not.toMatch(/deny|ask/);
+  });
+
+  // L1: unread ids never pass in the other modes or line states either.
+  it('L1: approvals.ownerLine ask keeps the dialog for unread ids; an unmatched or missing line is no pass', () => {
+    const text = 'ja, ta anbefalingene';
+    const range = (said: string) => `${R} decide --apply-recommended --ids 1-3 --by owner --owner-said "${said}"`;
+    expect(AA.overrideFinding(range(text), opts(text, { ownerLineMode: 'ask' }))?.decision).toBe('ask');
+    // --owner-said that is not the owner's line, and no owner line at all: never a pass.
+    expect(AA.overrideFinding(range('something the owner never wrote'), opts(text))?.decision).toMatch(/deny|ask/);
+    expect(AA.overrideFinding(range(text), opts(null))?.decision).toMatch(/deny|ask/);
+  });
+
+  // L2: the bound-file ids hold for a Windows backslash path and a relative path too.
+  it('L2: applyFileIds reads a backslash and a relative --apply path to the same bound ids', () => {
+    const dir = tempDir('apply-paths');
+    const file = join(dir, 'answers.json');
+    writeFileSync(file, J([{ id: 'Q-8', answer: 'recommended' }]));
+    const digest = OB.boundEntries(readFileSync(file), undefined).digest;
+    const back = file.replace(/\//g, '\\');
+    expect(OC.answerIds({ name: 'decide', args: ['--apply', back, '--digest', digest, '--by', 'owner'] })).toEqual(['q-8']);
+    const rel = path.relative(process.cwd(), file);
+    expect(OC.answerIds({ name: 'decide', args: ['--apply', rel, '--digest', digest, '--by', 'owner'] })).toEqual(['q-8']);
+  });
+
   it('M11 (FIX-APPROVAL-LOCKOUT-1 wiring): a FILE GRANT decide refused on one spent id burns none of its other ids', () => {
     const { o, data } = setup([ASKED, owner(L, 'u-m1')], { 'Q-8': FILE_Q, 'Q-9': FILE_Q });
     // Q-9 is spent first; Q-8 sorts before it, so a key-by-key spend would burn Q-8 before it met Q-9.
