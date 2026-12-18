@@ -133,6 +133,54 @@ describe('the review package and the shipped briefs', () => {
     expect(s.tokens).toBeLessThanOrEqual(B.MAX_TOKENS);
   });
 
+  // BR-2: G (label gate), V (label visual) and S (domain guards, hooks, push) in this repo; each fits with R and P.
+  it('G, V and S in this repo are chosen by their field and fit the cap with R and P', () => {
+    const cases: [Record<string, unknown>, string][] = [
+      [{ labels: ['gate'] }, 'G'],
+      [{ labels: ['visual'] }, 'V'],
+      [{ domain: 'guards' }, 'S'],
+      [{ domain: 'hooks' }, 'S'],
+      [{ domain: 'push' }, 'S'],
+    ];
+    for (const [fields, id] of cases) {
+      const s = B.forTask(task(fields), { root: REPO });
+      expect(s.ids, JSON.stringify(fields)).toEqual([id, 'P', 'R']);
+      expect(s.cut).toEqual([]);
+      expect(s.tokens).toBeLessThanOrEqual(B.MAX_TOKENS);
+    }
+    // A plain task gets none of them; the mission text never chooses one.
+    expect(B.forTask(task({ domain: 'board', title: 'gate visual guards' }), { root: REPO }).ids.sort()).toEqual(['P', 'R']);
+  });
+
+  it('the briefs files in this repo have no cut lines', () => {
+    for (const b of B.readBriefs(B.dirIn(REPO))) expect(b.cutLines, b.id).toBe(0);
+  });
+});
+
+// BR-3: the brief ids and versions a task got, stamped at start, so fix rounds can be counted per brief set.
+describe('stamp', () => {
+  it('gives id@version for each brief the mission gets; the version follows the text', () => {
+    const r = tree({ 'R-ready.md': brief('title: ready\nalways: true'), 'V-v.md': brief('title: visible\napplies: {"label": ["visual"]}') });
+    const one = B.stamp(task({ labels: ['visual'] }), { root: r });
+    expect(one).toHaveLength(2);
+    expect(one[0]).toMatch(/^V@[0-9a-f]{6}$/);
+    expect(one[1]).toMatch(/^R@[0-9a-f]{6}$/);
+    expect(B.stamp(task({ labels: ['visual'] }), { root: r })).toEqual(one);
+    fs.writeFileSync(path.join(r, 'docs', 'queue', 'briefs', 'V-v.md'), brief('title: visible\napplies: {"label": ["visual"]}', '1. Changed.'));
+    const two = B.stamp(task({ labels: ['visual'] }), { root: r });
+    expect(two[0]).not.toBe(one[0]);
+    expect(two[1]).toBe(one[1]);
+  });
+
+  it('is [] without briefs or when a brief cannot be read', () => {
+    expect(B.stamp(task(), { root: tree({}) })).toEqual([]);
+    const root = tree({});
+    const broken = { ...fs, readdirSync: () => ['R-x.md'], readFileSync: () => { throw new Error('locked'); } };
+    expect(B.stamp(task(), { root, fsLike: broken })).toEqual([]);
+  });
+});
+
+describe('protected', () => {
   it('the briefs folder is a protected path', () => {
     expect(QC.STANDARD.protectedPaths).toEqual(expect.arrayContaining(['docs/queue/briefs/', '.ravenseat/queue/briefs/']));
   });

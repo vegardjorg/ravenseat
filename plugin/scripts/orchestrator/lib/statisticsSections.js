@@ -23,7 +23,8 @@
 //   - plans (PG-6, only when the server passes the register): the built plans' estimate against the outcome and the
 //     accuracy record per size (lib/planPostCheck.js section);
 //   - efficiency (EFF-0b): the Efficiency block over the last 28 days, the same numbers as the Efficiency lines of
-//     `ravenseat cost` (costFigures and efficiencyBlock below are the one source for both).
+//     `ravenseat cost` (costFigures and efficiencyBlock below are the one source for both);
+//   - briefs (BR-3): fix rounds per accepted task by the brief set stamped at start, the same 28 days (briefSetSection).
 // The context cap is the compaction window from Claude Code's settings files (`compactWindow`), 300k when none sets it.
 // Pure functions without I/O. Tested in lib/__tests__/statisticsSections.test.ts.
 // =============================================================
@@ -751,6 +752,50 @@ function efficiencySection({ queue, eventRows, events, now, efficiency = {} }) {
 }
 
 /**
+ * BR-3: fix rounds per accepted task by brief set over the last EFFICIENCY_DAYS days (the "before" data is the same
+ * window). Accepted as in efficiencyBlock (root tasks done in the window; a fix task counts with the task it fixes);
+ * fix rounds as the flow figures count them (eventStatistics.fixRounds). The set is the task's `briefs` stamp
+ * (lib/briefs.js stamp, written at start) without the versions: "before briefs" when the task has no stamp, "no brief"
+ * when it was stamped with none. One row (key fixRoundsByBriefs) for the board's Brief effectiveness fold; no rows
+ * without an accepted task, so the fold stays hidden. Small numbers: a signal, not proof.
+ * @returns {{ groups: { set: string, tasks: number, rounds: number, per_task: number }[], rows: object[] }}
+ */
+function briefSetSection({ queue, now = Date.now() }) {
+  const from = now - EFFICIENCY_DAYS * DAY_MS;
+  const tasks = (queue?.tasks ?? []).filter((o) => o && !L.isExternalRow(o));
+  const byId = new Map(tasks.map((o) => [o.id, o]));
+  const BEFORE = 'before briefs';
+  const by = new Map();
+  for (const o of tasks) {
+    const t = Date.parse(o.done ?? '');
+    if (o.status !== 'done' || !(t >= from && t <= now) || CE.rootOf(o, byId) !== o) continue;
+    const set = !Array.isArray(o.briefs)
+      ? BEFORE
+      : [...new Set(o.briefs.map((b) => String(b).split('@')[0]))].sort().join('+') || 'no brief';
+    const g = by.get(set) ?? { set, tasks: 0, rounds: 0 };
+    g.tasks += 1;
+    g.rounds += ES.fixRounds(o);
+    by.set(set, g);
+  }
+  const groups = [...by.values()]
+    .map((g) => ({ ...g, per_task: round(g.rounds / g.tasks, 2) }))
+    .sort((a, b) => (b.set === BEFORE) - (a.set === BEFORE) || b.tasks - a.tasks || (a.set < b.set ? -1 : a.set > b.set ? 1 : 0));
+  if (!groups.length) return { groups, rows: [] };
+  const text = groups.map((g) => `${g.set} ${g.per_task} (${g.tasks} task${g.tasks === 1 ? '' : 's'})`).join(' · ');
+  return {
+    groups,
+    rows: [
+      {
+        key: 'fixRoundsByBriefs',
+        label: 'Fix rounds per task by brief set',
+        text,
+        help: `Fix rounds per accepted task over the last ${EFFICIENCY_DAYS} days, by the briefs the mission had (stamped at start). "before briefs": started before the stamp. Fewer than about 15 tasks in a set is a signal, not proof.`,
+      },
+    ],
+  };
+}
+
+/**
  * ST-DATA-1: the orchestrator's own cost over the tab's window: the whole lib/costMeasures.js orchestratorSplit answer
  * (by kind, pulse turns and USD, share, per merged task) with a `state`: 'ok', 'empty' (no orchestrator session with
  * usage columns in the window) or 'error' ({ state, error } only). The board names the token and waiting charts
@@ -806,6 +851,8 @@ function sections({ queue, costQueue = null, rows, eventRows = null, gateRows = 
     },
     machine: machineSection({ queue, gateRows, loadRows, days, tz, now }),
     quality: qualitySection({ gateRows, findings, from: now - win * DAY_MS, tasks: queue?.tasks ?? [], now }),
+    // BR-3: the Brief effectiveness fold (board/statistics.js briefFold); EFFICIENCY_DAYS like the Efficiency block.
+    briefs: briefSetSection({ queue, now }),
     // PG-6 (lib/planPostCheck.js): the built plans against their estimates. Only when the caller passes the register
     // ({ entries, measureFor }) with plans.postCheck on; all time, not the window, since a plan spans weeks.
     ...(plans ? { plans: require('./planPostCheck.js').section({ entries: plans.entries ?? [], queue, events, measureFor: plans.measureFor }) } : {}),
@@ -821,6 +868,7 @@ module.exports = {
   weekQuota,
   fiveHourQuota,
   orchestratorCost,
+  briefSetSection,
   runningAt,
   slimGateRow,
   sections,
