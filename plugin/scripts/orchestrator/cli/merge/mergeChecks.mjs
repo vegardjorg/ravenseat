@@ -269,7 +269,7 @@ export function retryStagedFastForward({ id, tip, branch = null }) {
   const short = (s) => String(s ?? '').slice(0, 12);
   for (const e of rows.reverse()) {
     if (git(['rev-parse', '-q', '--verify', `${e.sha}^1`]) !== before) continue;
-    if (git(['rev-parse', '-q', '--verify', `${e.sha}^2`]) !== tip) continue;
+    if (!require('./lib/batchMerge.js').mergeOfTip(git, e.sha, tip)) continue;
     const want = (git(['merge-tree', '--write-tree', before, tip]) ?? '').split(/\r?\n/)[0];
     const have = git(['rev-parse', '-q', '--verify', `${e.sha}^{tree}`]);
     if (!want || !have || !foldedTreeMatches({ id, want, have }))
