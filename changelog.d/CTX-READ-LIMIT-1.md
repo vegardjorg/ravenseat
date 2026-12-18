@@ -1,0 +1,1 @@
+Changed: agents that read a lockfile, log, .jsonl or queue file whole, or any file over the read stop limit, now get the first 400 lines (the last 400 for logs) with a note and outline instead of a denial, saving a round trip.

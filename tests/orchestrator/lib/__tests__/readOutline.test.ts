@@ -162,12 +162,19 @@ describe('through the hook (hook-read-guard.mjs)', () => {
   const ORCH = path.resolve(__dirname, '..', '..', '..', '..', 'plugin', 'scripts', 'orchestrator');
   /** Runs the read guard with a temporary queue and config, and returns the denial text ('' when nothing is written). */
   function deny(target: string, readGuard: Record<string, unknown> | undefined) {
+    // CTX-READ-LIMIT-1: a file over blockLines is trimmed by default now (tests below); trim off keeps the denial.
+    const out = answer({ file_path: target }, { trim: false, ...(readGuard ?? {}) });
+    return out ? out.permissionDecisionReason : '';
+  }
+  /** Runs the read guard and returns its hookSpecificOutput, or null when it writes nothing. */
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  function answer(toolInput: Record<string, unknown>, readGuard: Record<string, unknown> | undefined): any {
     seedQueue(folder);
     fs.writeFileSync(path.join(folder, 'queue.config.json'), JSON.stringify({ baseBranch: 'trunk', ...(readGuard ? { readGuard } : {}) }));
     // eslint-disable-next-line @typescript-eslint/no-require-imports
     const { spawnSync } = require('node:child_process');
     const r = spawnSync(process.execPath, [path.join(ORCH, 'hook-read-guard.mjs')], {
-      input: JSON.stringify({ agent_type: 'track', agent_id: 'o1', tool_name: 'Read', tool_input: { file_path: target } }),
+      input: JSON.stringify({ agent_type: 'track', agent_id: 'o1', tool_name: 'Read', tool_input: toolInput }),
       encoding: 'utf8',
       cwd: folder,
       env: {
@@ -181,11 +188,11 @@ describe('through the hook (hook-read-guard.mjs)', () => {
       },
     });
     expect(r.status).toBe(0);
-    return r.stdout ? JSON.parse(r.stdout).hookSpecificOutput.permissionDecisionReason : '';
+    return r.stdout ? JSON.parse(r.stdout).hookSpecificOutput : null;
   }
   const OLD = 'readGuard: the file has 2501 lines (over 2000). Read in excerpts: Grep -n for what you need, then Read with offset and limit around the match.';
 
-  it('on by default: the denial of a long Markdown file carries its outline', () => {
+  it('on by default (trim off): the denial of a long Markdown file carries its outline', () => {
     const p = file('long.md', `# Title\n${'text\n'.repeat(2498)}## End\n`);
     const reason = deny(p, undefined);
     expect(reason.startsWith(`${OLD}\nOutline (Markdown headings`)).toBe(true);
@@ -200,6 +207,26 @@ describe('through the hook (hook-read-guard.mjs)', () => {
 
   it('a long file of an unknown type keeps the old denial', () => {
     expect(deny(file('long.txt', `# Title\n${'text\n'.repeat(2499)}`), undefined)).toBe(OLD);
+  });
+
+  // CTX-READ-LIMIT-1 smoke tests (the plan itself: readGuardTrim.test.ts).
+  it('trim on (default): a whole Read over blockLines is allowed with limit, the note and the outline', () => {
+    const p = file('long.md', `# Title\n${'text\n'.repeat(2498)}## End\n`);
+    const out = answer({ file_path: p }, undefined);
+    expect(out.permissionDecision).toBe('allow');
+    expect(out.updatedInput).toEqual({ file_path: p, limit: 400 });
+    expect(out.additionalContext).toMatch(/trimmed to lines 1-400 of 2501/);
+    expect(out.additionalContext).toMatch(/Outline \(Markdown headings[\s\S]*1: # Title[\s\S]*2500: ## End/);
+  });
+
+  it('trim on: a largeFiles file under blockLines keeps the deny with outline; offset/limit and a missing file get no answer', () => {
+    const mid = file('mid.md', `# Mid\n${'text\n'.repeat(600)}`);
+    const out = answer({ file_path: mid }, { largeFiles: ['*.md'] });
+    expect(out.permissionDecision).toBe('deny');
+    expect(out.permissionDecisionReason).toContain('1: # Mid');
+    const p = file('long.md', `# Title\n${'text\n'.repeat(2498)}`);
+    expect(answer({ file_path: p, offset: 1, limit: 50 }, undefined)).toBeNull();
+    expect(answer({ file_path: path.join(folder, 'gone.jsonl') }, undefined)).toBeNull();
   });
 });
 
