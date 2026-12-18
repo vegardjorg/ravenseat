@@ -1060,6 +1060,10 @@ function dotStripAt({ points, cap, summary }) {
  * (localStorage, via the store wrapper); the default is all open, and on a phone only Cost and tokens (S7).
  */
 const STAT_FOLDS = 'queue-board-stat-folds';
+/** ST-B: the element id of a section's fold; the Needs attention links find their section by it (one form for both). */
+const statSectionId = (id) => `stat-section-${id}`;
+/** The section id (the tab) a fold was built for, from its element id; null for anything else. */
+const statSectionTab = (fold) => /^stat-section-(.+)$/.exec(fold?.id ?? '')?.[1] ?? null;
 function statSection(id, title, ...content) {
   let saved = null;
   try {
@@ -1070,8 +1074,8 @@ function statSection(id, title, ...content) {
   const open = saved && typeof saved[id] === 'boolean' ? saved[id] : GW >= 560 || id === 'cost';
   const fold = el(
     'details',
-    { class: 'stat-section', id: `stat-section-${id}`, open: open || null },
-    el('summary', null, el('h3', { class: 'stat-section-title', id: `stat-section-${id}-title`, text: title })),
+    { class: 'stat-section', id: statSectionId(id), open: open || null },
+    el('summary', null, el('h3', { class: 'stat-section-title', id: `${statSectionId(id)}-title`, text: title })),
     ...content,
   );
   fold.addEventListener('toggle', () => {
@@ -1152,7 +1156,7 @@ function openStatTab(tab) {
     if (typeof openDecisions === 'function') openDecisions();
     return;
   }
-  const fold = document.getElementById(`stat-section-${tab}`);
+  const fold = document.getElementById(statSectionId(tab));
   if (!fold) return;
   fold.open = true;
   fold.scrollIntoView?.({ block: 'start' });
@@ -1850,6 +1854,37 @@ function efficiencySectionOf(d, error = null) {
   );
 }
 
+/** ST-B: the sections under the top row, in page order (a builder that has nothing to show is left out). */
+function lowerSections(d) {
+  return [efficiencySectionOf(d), costSectionOf(d), flowSectionOf(d), qualitySectionOf(d), machineSectionOf(d)].filter(Boolean);
+}
+/** The Set of section ids (tabs) drawn: the targets the Needs attention links may open. */
+function sectionTargets(lower) {
+  return new Set(lower.map(statSectionTab).filter(Boolean));
+}
+/**
+ * ST-B: the line under the header while the figures on the page are not the latest. A failed fetch says so even with
+ * older figures on the page (role alert); after a window pick, until the new window's answer arrives (the pick drops
+ * the version, the answer sets it), it says the page is updating (role status). Null when the figures are current.
+ */
+function statState(d) {
+  if (!d) return null;
+  const shown = Number(d.windowDays) || 14;
+  if (t.stat.error)
+    return el('p', {
+      class: 'stat-state stat-state-error',
+      role: 'alert',
+      text: `Could not update the statistics: ${t.stat.error}. The figures below are from the last answer (${shown} days).`,
+    });
+  if (t.stat.version) return null;
+  return el('p', {
+    class: 'stat-state',
+    role: 'status',
+    'aria-busy': 'true',
+    text: `Updating to the ${statDays()}-day window … the figures below are the ${shown}-day ones until then.`,
+  });
+}
+
 function drawStatistics() {
   const d = t.stat.data;
   GW = graphWidth();
@@ -1868,11 +1903,12 @@ function drawStatistics() {
     return;
   }
   // ST-B: the sections first, so the strip links only to the ones on the page.
-  const lower = [efficiencySectionOf(d), costSectionOf(d), flowSectionOf(d), qualitySectionOf(d), machineSectionOf(d)].filter(Boolean);
-  const targets = new Set(lower.map((s) => /^stat-section-(.+)$/.exec(s.id ?? '')?.[1]).filter(Boolean));
+  const lower = lowerSections(d);
+  const targets = sectionTargets(lower);
   main.append(
-    // ST-B: append() turns null into "null", so the strip (null when nothing fires) and the Focus line are filtered.
-    ...[attentionStrip(d, targets), topRow(d), focusLine(d)].filter(Boolean),
+    // ST-B: append() turns null into "null", so the state line, the strip (null when nothing fires) and the Focus
+    // line are filtered.
+    ...[statState(d), attentionStrip(d, targets), topRow(d), focusLine(d)].filter(Boolean),
     ...lower,
     // append() turns null into the text "null", so the remark is only added when it exists.
     ...(d.timeLogError

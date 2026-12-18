@@ -2,7 +2,9 @@
 // queueBoardStatsTop.test.ts: layer 1 of the Statistics tab (ST-B, queue-board/board/statistics.js).
 //   - the header has one 7d | 14d | 28d window choice (14d by default, kept in the store) and the price note,
 //   - exactly five top tiles in a fixed order, and none of their figures shows again lower on the page,
-//   - the Needs attention strip draws nothing when no item fires, one line per item otherwise,
+//   - the Needs attention strip draws nothing when no item fires, one line per item otherwise, and its links use the
+//     same stat-section-<tab> ids the section folds are built with,
+//   - the state line: "updating" after a window pick until the new answer, and a failed fetch over older figures,
 //   - the quota tile without a reading becomes "Focus done by", and the line under the row is then left out,
 //   - the tab's one duration form (statDuration).
 // A unit test: statistics.js runs alone with a plain-object stand-in for the board's el() (no DOM, no jsdom), and small
@@ -15,12 +17,13 @@ import { join } from 'path';
 const source = readFileSync(join(__dirname, '..', '..', '..', '..', 'plugin', 'scripts', 'orchestrator', 'queue-board', 'board', 'statistics.js'), 'utf8');
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
-type Node = { tag: string; attr: Record<string, any>; children: (Node | string)[]; append: (...c: unknown[]) => void; addEventListener: () => void };
+type Node = { tag: string; id?: string; attr: Record<string, any>; children: (Node | string)[]; append: (...c: unknown[]) => void; addEventListener: () => void };
 const flat = (children: unknown[]) => (children.flat(Infinity) as (Node | string)[]).filter((c) => c != null && (c as unknown) !== false);
 // The board's el() builds DOM elements; this one builds plain objects with the same tag, attributes and children.
 const el = (tag: string, attr: Record<string, any> | null, ...children: unknown[]): Node => {
   const n: Node = {
     tag,
+    id: attr?.id,
     attr: attr ?? {},
     children: flat(children),
     append: (...c: unknown[]) => n.children.push(...flat(c)),
@@ -36,9 +39,18 @@ const click = (n: Node) => n.attr.onclick();
 
 const saved = new Map<string, string>();
 const calls: string[] = [];
-const t = { stat: { data: { x: 1 } as unknown, version: 'v1' as string | null, error: null } };
+const t = { stat: { data: { x: 1 } as unknown, version: 'v1' as string | null, error: null as string | null } };
 const body = { tag: 'body' };
-const doc: { addEventListener: () => void; body: unknown; activeElement: unknown } = { addEventListener: () => {}, body, activeElement: body };
+const asked: string[] = [];
+const doc: { addEventListener: () => void; body: unknown; activeElement: unknown; getElementById: (id: string) => null } = {
+  addEventListener: () => {},
+  body,
+  activeElement: body,
+  getElementById: (id: string) => {
+    asked.push(id);
+    return null;
+  },
+};
 const S = new Function(
   'el',
   'toggletip',
@@ -48,7 +60,7 @@ const S = new Function(
   'getStatistics',
   'window',
   'document',
-  `${source}\nreturn { topRow, focusLine, attentionStrip, attentionItems, statHead, statDays, setStatDays, refocusWindow, efficiencySectionOf, qualitySectionOf, statDuration, ATTENTION_ITEMS };`,
+  `${source}\nreturn { topRow, focusLine, attentionStrip, attentionItems, statHead, statDays, setStatDays, refocusWindow, efficiencySectionOf, qualitySectionOf, statDuration, ATTENTION_ITEMS, sectionTargets, statSectionId, statSectionTab, openStatTab, statState };`,
 )(
   el,
   (id: string) => el('button', { class: 'room-help', 'data-toggletip-id': id }),
@@ -240,6 +252,69 @@ describe('the Needs attention strip', () => {
     expect(all(lines[0], (x) => x.tag === 'button').map(text)).toEqual(['Open Cost and tokens']);
     expect(text(lines[1])).toContain('two weeks running');
     expect(all(lines[1], (x) => x.tag === 'button')).toEqual([]);
+  });
+});
+
+describe('the Needs attention links find their sections', () => {
+  it('every section tab an item links to is a drawn section with the id stat-section-<tab>', () => {
+    const top = data().sections.top;
+    const d = withTop({
+      quota: { ...top.quota, pace_pct: 130, warn: true },
+      growing: true,
+      waiting: { ...top.waiting, oldest_min: 3000, oldest_warn: true },
+      costAllIn: { ...top.costAllIn, share_pct: 40, warn: true },
+    });
+    const tabs = [...new Set<string>(S.attentionItems(d).map((x: { tab: string }) => x.tab))].filter((tab) => tab !== 'decisions');
+    expect(tabs).toEqual(['cost', 'flow']);
+    // The section ids statistics.js builds (statSection('<tab>', ...) for every lower section).
+    const built = [...source.matchAll(/statSection\(\s*'([a-z]+)'/g)].map((m) => m[1]);
+    for (const tab of tabs) {
+      expect(built, tab).toContain(tab);
+      expect(S.statSectionId(tab)).toBe(`stat-section-${tab}`);
+      expect(S.statSectionTab({ id: S.statSectionId(tab) })).toBe(tab);
+    }
+    // A real fold carries the id, and the strip's targets read it back.
+    const folds = [S.efficiencySectionOf(d), S.qualitySectionOf(d)];
+    expect(folds.map((f: Node) => f.id)).toEqual(['stat-section-efficiency', 'stat-section-quality']);
+    expect([...S.sectionTargets(folds)]).toEqual(['efficiency', 'quality']);
+    // The link looks the fold up by the same id.
+    asked.length = 0;
+    S.openStatTab('flow');
+    expect(asked).toEqual(['stat-section-flow']);
+    // With the cost and flow sections drawn, every line of the strip has its link.
+    const targets = S.sectionTargets(['cost', 'flow', 'quality', 'machine', 'efficiency'].map((tab) => ({ id: S.statSectionId(tab) })));
+    for (const li of all(S.attentionStrip(d, targets), (x) => x.tag === 'li')) expect(all(li, (x) => x.tag === 'button')).toHaveLength(1);
+  });
+});
+
+describe('the state line: updating after a pick, and a failed fetch over old figures', () => {
+  it('nothing while the figures are current, and nothing before the first answer (the empty text says it)', () => {
+    t.stat = { data: data(), version: 'v1', error: null };
+    expect(S.statState(data())).toBeNull();
+    expect(S.statState(null)).toBeNull();
+  });
+
+  it('after a pick: updating, with the old window named, until the new version arrives', () => {
+    saved.set('queue-board-stat-days', '14');
+    t.stat = { data: data(), version: 'v1', error: null };
+    click(all(S.statHead(), (x) => x.attr['data-days'] === '7')[0]);
+    const line = S.statState(t.stat.data);
+    expect(line.attr.role).toBe('status');
+    expect(line.attr['aria-busy']).toBe('true');
+    expect(text(line)).toBe('Updating to the 7-day window … the figures below are the 14-day ones until then.');
+    t.stat.version = 'v7';
+    expect(S.statState({ ...data(), windowDays: 7 })).toBeNull();
+  });
+
+  it('a failed fetch shows even with older figures on the page', () => {
+    t.stat = { data: data(), version: 'v1', error: 'HTTP 500' };
+    const line = S.statState(t.stat.data);
+    expect(line.attr.role).toBe('alert');
+    expect(text(line)).toBe('Could not update the statistics: HTTP 500. The figures below are from the last answer (14 days).');
+    // Also when the failure came after a pick (no version yet): the error wins over "updating".
+    t.stat.version = null;
+    expect(S.statState(t.stat.data).attr.role).toBe('alert');
+    t.stat = { data: { x: 1 }, version: 'v1', error: null };
   });
 });
 

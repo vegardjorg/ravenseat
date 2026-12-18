@@ -5203,6 +5203,15 @@ body.with-option-line .board {
   color: var(--color-on-surface-variant);
 }
 
+/* ST-B: the line under the header while the figures are not the latest (updating after a pick, or a failed fetch). */
+.stat-state {
+  margin: 0 0 var(--distance-sm);
+  color: var(--color-on-surface-variant);
+}
+.stat-state-error {
+  color: var(--color-error);
+}
+
 /* A card whose window does not follow the header (Efficiency: 28 days): a small framed chip after its title. */
 .stat-chip {
   display: inline-block;
