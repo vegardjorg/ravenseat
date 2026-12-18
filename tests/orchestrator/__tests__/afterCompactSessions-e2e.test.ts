@@ -138,7 +138,11 @@ describe('the clear window after a push (CLEAR-WINDOW-1)', () => {
     // Only stat reads its size on a push (hook-after-compact.mjs afterPush): the 151 MB are a size, never read.
     const big = transcript(true, 0, 151 * 1024 * 1024);
 
-    // TEST-SPEED-CLEAN-1: work active, a small log, a shell call that is no push and `git -C <path> push` are each one
+    // Work active (the hook reads the live queue.json): no line, even over 150 MB.
+    queue('running');
+    expect(push('s1', big)).toBe('');
+    queue('done');
+    // TEST-SPEED-CLEAN-1: a small log, a shell call that is no push and `git -C <path> push` are each one
     // hook process less here; they are unit tested on the same decision (lib/contextGuard.js afterPushClearWindow and
     // lib/clearWindow.js offerClear, workCounts) in tests/orchestrator/lib/__tests__/clearWindow.test.ts.
     // CLEAR-WINDOW-3 (L2): an env-prefixed and a path-qualified git push record the window too (the match is in the hook).

@@ -26,12 +26,12 @@ const FOLDER = path.resolve(path.sep, 'tmp', 'ravenseat-insp56', '.queue');
  * The DATA-GUARD-1 check for one data folder file name (storeRegister.test.ts trustProblems, one name): the register
  * knows it, its family has a trust mark, and a track-denied file is denied to a track by the write guard.
  */
-function problemsOf(name, guards = WG.PROTECTED) {
+function problemsOf(name) {
   const f = FAM.classify(name, false) ?? FAM.classify(name, true);
   if (!f) return [`${name}: written in the data folder but not in the register`];
   if (!FAM.TRUST.includes(f.trust)) return [`${name}: its family ${f.name} has no trust mark`];
   if (f.trust !== 'track-denied') return [];
-  const denied = guards.some((g) => g.re.test(name)) && WG.assessWrite({ agentType: 'track', filePath: path.join(FOLDER, name), folder: FOLDER }) != null;
+  const denied = WG.PROTECTED.some((g) => g.re.test(name)) && WG.assessWrite({ agentType: 'track', filePath: path.join(FOLDER, name), folder: FOLDER }) != null;
   return denied ? [] : [`${name} (${f.name}): track-denied but lib/writeGuard.js PROTECTED does not deny it`];
 }
 
@@ -42,15 +42,13 @@ test('red: a new data folder file the register does not know fails the check', (
 });
 
 // (A test that dropped push-chat-word.json's PROTECTED entry from a local copy and found it missing was removed in
-// TEST-SPEED-CLEAN-1: it only re-checked its own filter. The real deny is the assessWrite call below.)
+// TEST-SPEED-CLEAN-1: it only re-checked its own filter. The real deny is the assessWrite call in problemsOf.)
 test('green: the three names as they were fixed pass, each with a trust mark', () => {
   for (const name of FIXED) {
     assert.deepEqual(problemsOf(name), [], name);
     assert.ok(FAM.TRUST.includes((FAM.classify(name, false) ?? {}).trust), `${name}: no trust mark`);
   }
   assert.equal(FAM.classify('push-chat-word.json', false).trust, 'track-denied');
-  // The real write guard denies the track-denied file to a track.
-  assert.ok(WG.assessWrite({ agentType: 'track', filePath: path.join(FOLDER, 'push-chat-word.json'), folder: FOLDER }) != null);
 });
 
 // cicd-RV90 (KS-S49 reviewer-gap L2): the one-name check above is a reproduction, not the gate. The two tests below tie
