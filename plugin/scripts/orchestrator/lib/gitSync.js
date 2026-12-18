@@ -185,16 +185,46 @@ function autoFetchDue(lastFetchAt, now = Date.now(), every = AUTO_FETCH_EVERY_MS
 const firstErr = (s) => String(s ?? '').trim().split(/\r?\n/).filter(Boolean)[0] ?? '';
 
 /**
+ * SYNC-BATCH-LOCK-1 (review 18.12 M4): the environment of every background git call: no terminal prompt and no Git
+ * Credential Manager window on Windows (a prompt would hold the merge lock until the time limit). Pure.
+ */
+const GIT_NO_PROMPT_ENV = Object.freeze({ GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never' });
+const quietGitEnv = (env = {}) => ({ ...env, ...GIT_NO_PROMPT_ENV });
+
+/**
+ * SYNC-BATCH-LOCK-1 (review 18.12 H7): the one reading of "a merge of any kind is under way", for every caller.
+ * `merge --batch` gates under batch-run.lock without the merge lock, so the merge lock alone misses it. Inputs (read by
+ * the caller): mergeLock the live .mergeLock holder (lib/mergeLock.js heldBy), batchRun and autoBatch the live holders of
+ * batch-run.lock and auto-batch.lock (lib/batchMerge.js readAutoLock), states the merge-state-*.json names in the data
+ * folder (a merge or batch cut off after its gate, waiting for --resume), selfPid this process (a merge lock it holds
+ * itself is not someone else's merge). Returns the reason, or null when nothing runs. Pure.
+ * @returns {string|null}
+ */
+function mergeBusyReason({ mergeLock = null, batchRun = null, autoBatch = null, states = [], selfPid = null } = {}) {
+  if (batchRun) return 'a batch merge is running (batch-run.lock)';
+  if (autoBatch) return 'an automatic batch merge is running (auto-batch.lock)';
+  if (mergeLock && !(selfPid != null && mergeLock.pid === selfPid))
+    return `a merge is running (the merge lock is held${mergeLock.command ? ` by ${mergeLock.command}${mergeLock.task ? ` ${mergeLock.task}` : ''}` : ''})`;
+  const open = (Array.isArray(states) ? states : []).filter((n) => /^merge-state-.+\.json$/.test(String(n)));
+  if (open.length) return `a merge was cut off and waits for --resume (${open[0]})`;
+  return null;
+}
+
+/**
  * One pulse round of the automatic sync. All I/O is handed in, so the rules are tested without a repo.
  *   git(args) -> { status, stdout, stderr } in the main checkout; gitRemote(args) the same for the fetch, and it must
  *   carry a time limit (cli/sync.mjs gitTimed with AUTO_GIT_TIMEOUT_MS; local/no-unbounded-spawn); default git;
  *   checkout() -> { head: the checked-out branch, busy: [{ kind }] git operations in progress };
  *   takeLock() -> { ok, release() } the merge lock (never waits);
  *   record({ from, to, behind, ahead, mode, remoteRef }) after the base moved (the git-sync row, the health reset);
- *   surfaceOk() -> false when the git hooks or config differ from the accepted baseline (a fast-forward runs hooks).
- * state: no-remote | throttled | fetch-failed | rewritten | up-to-date | hint | synced | failed.
- * `fetched` true: a fetch ran (the caller keeps the time for the throttle). `line`: one line or null.
- * @returns {{ state: string, fetched: boolean, changed: boolean, line: string|null }}
+ *   surfaceOk() -> false when the git hooks or config differ from the accepted baseline (a fetch or fast-forward runs
+ *   hooks and config; checked before the fetch);
+ *   mergeBusy({ ownLock }) -> a reason or null: any merge of the merge family under way (mergeBusyReason); asked before
+ *   the fetch and again under the lock (ownLock true: the merge lock this round holds is not counted).
+ * state: no-remote | throttled | merge-busy | fetch-failed | rewritten | up-to-date | hint | synced | failed.
+ * `fetched` true: a fetch ran; `spent` true: no fetch, but the round counts (both: the caller keeps the time for the
+ * throttle). `line`: one line or null (merge-busy never has one).
+ * @returns {{ state: string, fetched: boolean, changed: boolean, line: string|null, spent?: boolean }}
  */
 function autoSync({
   git,
@@ -207,6 +237,7 @@ function autoSync({
   takeLock = () => ({ ok: false }),
   record = () => {},
   surfaceOk = () => true,
+  mergeBusy = () => null,
   now = Date.now(),
   lastFetchAt = null,
   every = AUTO_FETCH_EVERY_MS,
@@ -217,6 +248,17 @@ function autoSync({
   if (!hasRemote) return res('no-remote');
   if (!autoFetchDue(lastFetchAt, now, every)) return res('throttled');
   const remoteRef = `${remote}/${base}`;
+  // SYNC-BATCH-LOCK-1 (owner 18.12, no friction): a merge of any kind under way: skip quietly, no fetch, no line; the
+  // next pulse tries again (fetched false, so no throttle time is kept).
+  if (mergeBusy({ ownLock: false })) return res('merge-busy');
+  // SYNC-BATCH-LOCK-1 (review 18.12 H6): the git surface is checked before any git call that runs hooks or config,
+  // the fetch included. `spent`: the round counts for the throttle, so the line comes at most once per fetch interval.
+  if (!surfaceOk())
+    return res(
+      'hint',
+      `SYNC: ${remoteRef} not fetched or brought in by itself: the git hooks or config differ from the accepted baseline. ${cli} sync brings it in.`,
+      { spent: true },
+    );
   const f = gitRemote(['fetch', '--no-tags', remote, `refs/heads/${base}:refs/remotes/${remoteRef}`]);
   if (f.status !== 0) {
     if (/non-fast-forward|\[rejected\]/i.test(String(f.stderr ?? '')))
@@ -251,11 +293,18 @@ function autoSync({
   const co = checkout() ?? {};
   if (co.head !== base) return hint(`the main checkout is on ${co.head ?? 'an unknown branch'}, not ${base}`);
   if (co.busy?.length) return hint(`a git ${co.busy[0].kind ?? 'operation'} is in progress in the main checkout`);
-  if (!surfaceOk()) return hint('the git hooks or config differ from the accepted baseline');
   const lock = takeLock() ?? { ok: false };
-  if (!lock.ok) return hint('a merge is running (the merge lock is held)');
+  // A merge took the lock since the first look: skip quietly, as above.
+  if (!lock.ok) return res('merge-busy', null, { fetched: true });
   try {
+    // Under the lock, everything that may have changed since the first look: a batch that started gating (it holds
+    // batch-run.lock, not the merge lock; our own merge lock is not counted), the base tip, and (review 18.12 M5) the
+    // branch checked out and a git operation in progress.
+    if (mergeBusy({ ownLock: true })) return res('merge-busy', null, { fetched: true });
     if (tip(`refs/heads/${base}`) !== baseTip) return hint(`${base} moved while this was checked`);
+    const again = checkout() ?? {};
+    if (again.head !== base) return hint(`the main checkout is on ${again.head ?? 'an unknown branch'}, not ${base}`);
+    if (again.busy?.length) return hint(`a git ${again.busy[0].kind ?? 'operation'} is in progress in the main checkout`);
     const m = git(['merge', '--ff-only', '-q', remoteTip]);
     const after = tip(`refs/heads/${base}`);
     if (m.status === 0 && after === remoteTip) {
@@ -290,6 +339,9 @@ module.exports = {
   AUTO_FETCH_EVERY_MS,
   autoFetchDue,
   autoSync,
+  GIT_NO_PROMPT_ENV,
+  quietGitEnv,
+  mergeBusyReason,
   ORCHESTRATOR_TRAILER,
   HISTORY_MAX,
   EXIT_CONFLICT,

@@ -29,6 +29,10 @@
 // operation in progress, another branch checked out, a changed git surface or a rewritten remote: nothing changes and
 // one line names `ravenseat sync`. The pulse fetches at most once per 10 minutes (git-sync-auto.json in the data
 // folder keeps the time), never without a remote, and never throws into the pulse.
+// SYNC-BATCH-LOCK-1 (review 18.12 H6, H7, M4, M5): while any merge of the merge family runs (the merge lock,
+// batch-run.lock, auto-batch.lock or a merge state, read once in mergeFamilyBusy) the automatic sync skips quietly and
+// the next pulse tries again; a manual sync that changes the base says one line and waits for a running batch. The git
+// surface is checked before the fetch; every git call here runs without a prompt (GS.quietGitEnv).
 //
 // Used by: queue.mjs (dispatch). Tested in: tests/orchestrator/lib/__tests__/gitSync.test.ts,
 //   tests/orchestrator/__tests__/queueSync.test.ts.
@@ -43,6 +47,7 @@ import { gitPathOf, ML } from './merge/lock.mjs';
 
 const GS = require('./lib/gitSync.js');
 const BH = require('./lib/baseHealth.js');
+const BM = require('./lib/batchMerge.js');
 const GB = require('./lib/gitSurfaceBaseline.js');
 const TL = require('./lib/timeLogRows.js');
 
@@ -64,10 +69,46 @@ function gitTimed(args, timeout = GIT_TIMEOUT_MS) {
     windowsHide: true,
     timeout,
     maxBuffer: 64 * 1024 * 1024,
-    env: { ...process.env, GIT_TERMINAL_PROMPT: '0' },
+    // SYNC-BATCH-LOCK-1 (review 18.12 M4): no terminal prompt and no credential manager window (GCM_INTERACTIVE).
+    env: GS.quietGitEnv(process.env),
   });
   const why = r.error ? r.error.message : String(r.stderr || '').trim();
   return { status: r.status, stdout: String(r.stdout ?? ''), stderr: why };
+}
+
+/**
+ * SYNC-BATCH-LOCK-1 (review 18.12 H7): the merge family read in one place (GS.mergeBusyReason): the merge lock, the
+ * batch run lock, the auto batch lock and any merge state. `batchOnly`: the batch locks alone (the manual sync's wait;
+ * the merge lock and a cut-off merge are handled by takeLock and merge --resume as before). A reason or null.
+ */
+function mergeFamilyBusy({ batchOnly = false } = {}) {
+  const batchRun = BM.readAutoLock(FOLDER, { name: BM.BATCH_RUN_LOCK });
+  const autoBatch = BM.readAutoLock(FOLDER);
+  if (batchOnly) return GS.mergeBusyReason({ batchRun, autoBatch });
+  let states = [];
+  try {
+    states = fs.readdirSync(FOLDER);
+  } catch {
+    states = []; // error-ignored: no data folder yet, so no merge state
+  }
+  return GS.mergeBusyReason({ mergeLock: ML.heldBy(FOLDER), batchRun, autoBatch, states, selfPid: process.pid });
+}
+
+/** How often a manual sync looks again while a batch merge runs. */
+const BATCH_WAIT_POLL_MS = 5_000;
+const sleepMs = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+
+/**
+ * SYNC-BATCH-LOCK-1 (owner 18.12): a manual sync during a batch merge says one line and waits for it (never a refusal).
+ * The batch locks are taken over as stale when their run dies, so the wait ends with the run.
+ */
+function waitForBatch() {
+  let said = false;
+  for (let why = mergeFamilyBusy({ batchOnly: true }); why; why = mergeFamilyBusy({ batchOnly: true })) {
+    if (!said) console.log(`WAIT: ${why}; ${CLI} sync goes on when it is done (Ctrl-C stops the wait, nothing changed).`);
+    said = true;
+    sleepMs(BATCH_WAIT_POLL_MS);
+  }
 }
 
 const firstLine = (s) => String(s ?? '').trim().split(/\r?\n/).filter(Boolean).at(-1) ?? '';
@@ -218,6 +259,8 @@ function autoRun({ throttle }) {
     checkout: () => ({ head: git(['rev-parse', '--abbrev-ref', 'HEAD']), busy: ML.gitInProgress(gitPathOf) }),
     // As refuseUnsafe: a drift with a stop detail stops; ensure() false without one does not.
     surfaceOk: () => GB.ensure(FOLDER, GIT_ROOT) || !GB.stopDetail(FOLDER, GIT_ROOT, { ravenseat: CLI }),
+    // The merge lock this round holds itself is left out by its pid (selfPid), so one reader serves both looks.
+    mergeBusy: () => mergeFamilyBusy(),
     takeLock: () => {
       const got = ML.acquire(FOLDER, { task: null, command: 'sync --auto', retryMs: 0 });
       return got.ok ? { ok: true, release: () => ML.release(FOLDER, got.lock) } : { ok: false };
@@ -226,7 +269,7 @@ function autoRun({ throttle }) {
     now: Date.now(),
     lastFetchAt: throttle ? readAutoState() : null,
   });
-  if (r.fetched) {
+  if (r.fetched || r.spent) {
     try {
       fs.writeFileSync(path.join(FOLDER, AUTO_STATE), `${JSON.stringify({ fetched_at: new Date().toISOString(), state: r.state })}\n`);
     } catch {
@@ -257,7 +300,7 @@ export function cmdSync() {
     if (dryRun) die(`${USE}\n(--auto and --dry-run do not go together: --auto changes the base only in the safe fast-forward case)`, 2);
     if (queueBranchId()) die(`${CLI} sync runs from the main checkout, not from the track worktree of ${queueBranchId()}. Nothing was done.`);
     const r = autoRun({ throttle: false });
-    const states = { 'no-remote': `No usable remote ${REMOTE} in this repository: nothing to sync.`, 'up-to-date': `${BASE} already has everything in ${REMOTE}/${BASE}: nothing to sync.`, 'fetch-failed': `${CLI} sync --auto: git fetch ${REMOTE} ${BASE} failed. ${BASE} was not changed.` };
+    const states = { 'no-remote': `No usable remote ${REMOTE} in this repository: nothing to sync.`, 'up-to-date': `${BASE} already has everything in ${REMOTE}/${BASE}: nothing to sync.`, 'fetch-failed': `${CLI} sync --auto: git fetch ${REMOTE} ${BASE} failed. ${BASE} was not changed.`, 'merge-busy': `A merge is under way: ${BASE} was not changed; the pulse tries again (or ${CLI} sync waits for it).` };
     console.log(r?.line ?? states[r?.state] ?? 'nothing to do');
     if (r?.state === 'fetch-failed' || r?.state === 'failed') process.exitCode = 1;
     return;
@@ -270,7 +313,15 @@ export function cmdSync() {
     return;
   }
   refuseUnsafe({ dryRun });
-  const release = takeLock();
+  // SYNC-BATCH-LOCK-1: a batch gates without the merge lock, so a sync that changes the base waits for it, before the
+  // lock and once more under it (a batch that started in between: the lock goes back and the wait starts again).
+  if (!dryRun) waitForBatch();
+  let release = takeLock();
+  while (!dryRun && mergeFamilyBusy({ batchOnly: true })) {
+    release();
+    waitForBatch();
+    release = takeLock();
+  }
   const remoteRef = `${REMOTE}/${BASE}`;
   const fetchedBefore = tipOf(`refs/remotes/${remoteRef}`);
   fetchRemote(remoteRef);

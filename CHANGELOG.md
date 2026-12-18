@@ -48,6 +48,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - A track's compaction no longer counts as an orchestrator session compaction in the time log, so the compaction rate shows the real one.
 - The automatic receive after a track finishes now runs in the main checkout, so it no longer does nothing when the hook starts in a track worktree; a failed start is logged instead of lost.
 - The board shows a gate that starts, moves or ends on its next refresh instead of up to 10 minutes later, and never reads the machine queue in demo mode; `doctor --bundle` masks a secret inside a list (such as `apiKeys: [...]`).
+- The automatic base sync no longer moves main during a batch merge (it skips quietly and tries again), checks the git hooks and config before it fetches, and never opens a credential window on Windows; a manual sync waits for a running batch.
 
 ### Added
 - A read-only Safety options page on the board lists every guard setting, also the hidden ones, with what it guards, its value now, its default and the command that changes it; Settings links to it.
