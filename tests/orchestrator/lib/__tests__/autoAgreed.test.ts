@@ -32,7 +32,8 @@ const T = (extra: Record<string, unknown> = {}) => ({
 describe('the setting', () => {
   it('is on by default in STANDARD, next to partialStop, and has a settings row that is no weakened guard', () => {
     expect(STANDARD.merge.autoAgreed).toBe(true);
-    expect(STANDARD.merge.partialStop).toBe(true);
+    // SEC-EASE-2 (b210c87aa): partialStop is off by default (a PARTIAL is a soft stop, not a hard one).
+    expect(STANDARD.merge.partialStop).toBe(false);
     const row = RG.rowFor('merge.autoAgreed');
     expect(row).toBeTruthy();
     expect(row.weakens).toBeFalsy();
