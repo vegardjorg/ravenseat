@@ -992,20 +992,46 @@ describe('no retired setting is read or printed in plugin code (GUARD-SCAN-FIX-1
   const LIST_FILE = 'orchestrator/lib/queueConfig.js';
   const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   /**
-   * Real uses this track does not own, each with the WIRE line that removes it (BATCH-S27 track-result.md). Excused by
-   * file and key only; drop the entry once the WIRE line is applied. Any other use fails.
+   * Real uses a track does not own, each with the WIRE line that removes it: `'<file> <key>': [<uses>, <why>]`.
+   * autonomi-RV13 (BATCH-S27 reviewer-gap L1): excused by file, key AND count, so a second use in the same file fails,
+   * and an entry whose uses are gone fails too (drop it once the WIRE line is applied). Any other use fails.
+   * The clientCanary.js entry (GUARD-SCAN-FIX-1) left: its WIRE line is on main, the file no longer names client.canary.
    */
-  const KNOWN_USES: Record<string, string> = {
-    'orchestrator/lib/clientCanary.js client.canary': 'the canary doctor row printed "settings set client.canary off" (WIRE, GUARD-SCAN-FIX-1)',
+  const KNOWN_USES: Record<string, [number, string]> = {
+    // Seen by the quoted form (autonomi-RV13 L2): the board still draws a row and a section for the retired board.mascot
+    // (queue-board/board/settings.js OWN_ROWS and OWN_SECTION). Not this track's file: a finding (GUARD-RESTS-1).
+    'orchestrator/queue-board/board/settings.js board.mascot': [2, 'the board settings tab keeps a row and a section for the retired board.mascot (finding, GUARD-RESTS-1)'],
   };
 
-  /** The retired keys `text` reads or prints: [{ key, line }]. Comment lines are skipped. Pure. */
+  /**
+   * The hits `excuses` does not cover, as "<file>:<line> <key>", plus one line per excuse that no longer matches its
+   * count (a stale or a short excuse). `hits`: [{ rel, key, line }]. Pure.
+   */
+  function unexcused(hits: { rel: string; key: string; line: number }[], excuses: Record<string, [number, string]>): string[] {
+    const by = new Map<string, { rel: string; key: string; line: number }[]>();
+    for (const h of hits) by.set(`${h.rel} ${h.key}`, [...(by.get(`${h.rel} ${h.key}`) ?? []), h]);
+    const out: string[] = [];
+    for (const [id, list] of by) {
+      if (Object.hasOwn(excuses, id) && list.length === excuses[id][0]) continue;
+      if (Object.hasOwn(excuses, id)) out.push(`${id}: excused ${excuses[id][0]} use(s), found ${list.length}`);
+      else for (const h of list) out.push(`${h.rel}:${h.line} ${h.key}`);
+    }
+    for (const id of Object.keys(excuses)) if (!by.has(id)) out.push(`${id}: excused but no longer used; drop the KNOWN_USES entry`);
+    return out;
+  }
+
+  /**
+   * The retired keys `text` reads or prints: [{ key, line }]. Comment lines are skipped. Pure.
+   * autonomi-RV13 (BATCH-S27 reviewer-gap L2): a quoted dotted key ('client.canary', "client.canary", `client.canary`,
+   * as in get('client.canary') or a printed key) is a use too.
+   */
   function retiredUses(text: string, keys: string[]): { key: string; line: number }[] {
     const res = keys.map((key) => {
       const segs = key.split('.').map(esc);
       const chain = `(?:\\?\\.|\\.)${segs.join('(?:\\?\\.|\\.)')}(?![\\w$])`;
       const printed = `\\bsettings\\s+(?:set|get|explain|reset)\\s+${esc(key)}(?![\\w.$-])`;
-      return { key, re: new RegExp(`${chain}|${printed}`) };
+      const quoted = key.includes('.') ? `|['"\`]${esc(key)}['"\`]` : '';
+      return { key, re: new RegExp(`${chain}|${printed}${quoted}`) };
     });
     // One pass per line first: most lines name no retired key.
     const any = new RegExp(res.map((r) => `(?:${r.re.source})`).join('|'));
@@ -1036,18 +1062,32 @@ describe('no retired setting is read or printed in plugin code (GUARD-SCAN-FIX-1
     expect(retiredUses(' * settings set client.canary off', keys)).toEqual([]);
     expect(retiredUses('const a = cfg.client.canaryRows; const b = cfg.push.heldLines; settings set client.canaryX on', keys)).toEqual([]);
     expect(retiredUses('const a = cfg.client.waitingLine;', keys)).toEqual([]);
+    // autonomi-RV13 L2: a quoted dotted key is a use; a longer quoted key is not.
+    expect(retiredUses("const v = get('client.canary');", keys)).toEqual([{ key: 'client.canary', line: 1 }]);
+    expect(retiredUses('const k = "push.heldLine";', keys)).toEqual([{ key: 'push.heldLine', line: 1 }]);
+    expect(retiredUses('const k = `client.canary`;', keys)).toEqual([{ key: 'client.canary', line: 1 }]);
+    expect(retiredUses("const k = 'client.canaryRows'; const j = 'xclient.canary';", keys)).toEqual([]);
+  });
+
+  it('autonomi-RV13 L1: an excuse covers its file, key and count only; a second use or a stale excuse fails', () => {
+    const one = { rel: 'a.js', key: 'client.canary', line: 3 };
+    const excuses: Record<string, [number, string]> = { 'a.js client.canary': [1, 'WIRE x'] };
+    expect(unexcused([one], excuses)).toEqual([]);
+    expect(unexcused([one, { ...one, line: 9 }], excuses)).toEqual(['a.js client.canary: excused 1 use(s), found 2']);
+    expect(unexcused([], excuses)).toEqual(['a.js client.canary: excused but no longer used; drop the KNOWN_USES entry']);
+    expect(unexcused([{ ...one, rel: 'b.js' }], excuses)).toEqual(['b.js:3 client.canary', 'a.js client.canary: excused but no longer used; drop the KNOWN_USES entry']);
   });
 
   it('no file under plugin/scripts reads or prints a key of QC.RETIRED_SETTINGS', () => {
     const keys = Object.keys(QC.RETIRED_SETTINGS);
     const files = walk(SCRIPTS);
     expect(files.length).toBeGreaterThan(100);
-    const hits: string[] = [];
+    const hits: { rel: string; key: string; line: number }[] = [];
     for (const f of files) {
       const rel = path.relative(SCRIPTS, f).split(path.sep).join('/');
       if (rel === LIST_FILE) continue;
-      for (const h of retiredUses(fs.readFileSync(f, 'utf8'), keys)) if (!Object.hasOwn(KNOWN_USES, `${rel} ${h.key}`)) hits.push(`${rel}:${h.line} ${h.key}`);
+      for (const h of retiredUses(fs.readFileSync(f, 'utf8'), keys)) hits.push({ rel, ...h });
     }
-    expect(hits, 'a retired setting is ignored; drop the read or the printed name (lib/queueConfig.js RETIRED_SETTINGS)').toEqual([]);
+    expect(unexcused(hits, KNOWN_USES), 'a retired setting is ignored; drop the read or the printed name (lib/queueConfig.js RETIRED_SETTINGS)').toEqual([]);
   });
 });
