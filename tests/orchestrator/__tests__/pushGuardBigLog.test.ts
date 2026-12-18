@@ -157,9 +157,18 @@ function batchSource(pushConfig: Record<string, unknown>, secretScan: Record<str
   return { c2, c3, run };
 }
 
-const PROOF = { ciProof: true, ciProofWorkflows: ['CI'] };
+// PUSH-WORD-ONLY-1 (owner 17.12): in push mode owner (the default) a batch/ push needs the owner's chat "push"; mode
+// threshold is the owner's standing word, so the source-reading cases below run in it. The owner-mode deny is checked too.
+const PROOF = { ciProof: true, ciProofWorkflows: ['CI'], mode: 'threshold' };
 
 describe('push guard: a push from a source to a new batch/ branch (HF2-PUSH A1)', () => {
+  it('in push mode owner a batch/ push without the owner\'s word is denied, the CI proof on or not', () => {
+    const r = batchSource({ ciProof: true, ciProofWorkflows: ['CI'] });
+    const out = r.run(`git push origin ${r.c2}:refs/heads/batch/2026-12-16-1`);
+    expect(out?.permissionDecision).toBe('deny');
+    expect(out?.permissionDecisionReason).toMatch(/only the owner's "push" starts one/);
+  }, 90_000);
+
   it('passes a sha source and the proofStep form with the CI proof on; a private path in the new commits still denies', () => {
     const r = batchSource(PROOF);
     // c2 adds only b.txt; secret/old.txt is already on origin/main, so nothing private leaves.
