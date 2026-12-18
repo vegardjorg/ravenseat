@@ -5,7 +5,8 @@ import { describe, it, expect, afterEach } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { autoReceiveArgs, autoReceiveFromStop, autoReceiveIdOf, receiveLockHeld, stopReceiveDecision, RECEIVE_SOURCE } from '../../../../plugin/scripts/orchestrator/hook-time.mjs';
+import { EventEmitter } from 'node:events';
+import { autoReceiveArgs, autoReceiveFromStop, autoReceiveIdOf, receiveLockHeld, startAutoReceive, stopReceiveDecision, RECEIVE_SOURCE } from '../../../../plugin/scripts/orchestrator/hook-time.mjs';
 
 const DONE = 'RESULT status=DONE branch=queue/T1 head=abc1234 commits=1 migr=- gates=TARGETED probe=- ownerQuestions=0 edge=-';
 
@@ -100,6 +101,26 @@ describe('autoReceiveFromStop (RECEIVE-STOP-1)', () => {
     expect(calls.start).toHaveLength(0);
   });
 
+  it('a SubagentStop whose cwd is a track worktree still starts the receive in the main checkout (AUTORECEIVE-CWD-1)', () => {
+    const { d, calls } = deps();
+    const withMain = { ...d, main: () => '/repo' };
+    const r = autoReceiveFromStop({ agent: { type: 'ravenseat:track' }, cwd: '/repo/.claude/worktrees/agent-x' }, { trackId: 'T1', deps: withMain });
+    expect(r.started).toBe(true);
+    expect((calls.start[0] as { cwd: string }).cwd).toBe('/repo');
+  });
+
+  it('a main root that cannot be resolved falls back to the hook cwd and still starts', () => {
+    const { d, calls } = deps();
+    const broken = {
+      ...d,
+      main: () => {
+        throw new Error('no git');
+      },
+    };
+    expect(autoReceiveFromStop(track, { trackId: 'T1', deps: broken }).started).toBe(true);
+    expect((calls.start[0] as { cwd: string }).cwd).toBe('/main');
+  });
+
   it('logs under the source subagent-stop', () => {
     expect(RECEIVE_SOURCE).toBe('subagent-stop');
   });
@@ -132,6 +153,51 @@ describe('the detached child arguments (cicd-RV95 L3)', () => {
     expect(autoReceiveIdOf(['node', 'hook-time.mjs'])).toBeNull();
     expect(autoReceiveIdOf(['node', 'hook-time.mjs', '--auto-receive'])).toBe('');
     expect(autoReceiveIdOf(['node', 'hook-time.mjs', '--auto-receive', '--scratchpad', '/s'])).toBe('');
+  });
+});
+
+describe('startAutoReceive (AUTORECEIVE-CWD-1)', () => {
+  let dir = '';
+  afterEach(() => {
+    if (dir) fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('spawns the child detached in the given cwd and unrefs it', () => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'recv-start-'));
+    const seen: { args: string[]; opts: { cwd: string; detached: boolean } }[] = [];
+    const child = Object.assign(new EventEmitter(), { unrefd: false, unref() { this.unrefd = true; } });
+    startAutoReceive({ id: 'T1', scratchpad: '/s', cwd: '/repo' }, {
+      runs: dir,
+      spawnFn: (_exe: string, args: string[], opts: { cwd: string; detached: boolean }) => {
+        seen.push({ args, opts });
+        return child;
+      },
+    });
+    expect(seen[0].opts).toMatchObject({ cwd: '/repo', detached: true });
+    expect(seen[0].args.slice(1)).toEqual(['--auto-receive', 'T1', '--scratchpad', '/s']);
+    expect(child.unrefd).toBe(true);
+  });
+
+  it('a spawn error emitted later is one log line, never a throw', () => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'recv-start-'));
+    const child = Object.assign(new EventEmitter(), { unref() {} });
+    const log = startAutoReceive({ id: 'T1', cwd: '/gone' }, { runs: dir, spawnFn: () => child });
+    expect(() => child.emit('error', new Error('spawn ENOENT'))).not.toThrow();
+    expect(fs.readFileSync(log, 'utf8')).toBe('auto-receive T1: spawn error in /gone: spawn ENOENT\n');
+  });
+
+  it('a spawn that throws at once is one log line, never a throw', () => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'recv-start-'));
+    let log = '';
+    expect(() => {
+      log = startAutoReceive({ id: 'T2', cwd: '/repo' }, {
+        runs: dir,
+        spawnFn: () => {
+          throw new Error('EINVAL\nmore');
+        },
+      });
+    }).not.toThrow();
+    expect(fs.readFileSync(log, 'utf8')).toBe('auto-receive T2: spawn error in /repo: EINVAL\n');
   });
 });
 
