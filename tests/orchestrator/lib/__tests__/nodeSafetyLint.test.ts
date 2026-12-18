@@ -214,6 +214,20 @@ describe('LINT-PACK-PROD-1: G1 files, G2 two-step json-bom, G4 if/else Date.pars
     }
   });
 
+  it('review r2 M1: in the Ravenseat repo (the marker file present) the precheck reads a changed scripts/ file', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'nsl-rs-'));
+    try {
+      const mark = path.join(dir, 'plugin', 'scripts', 'orchestrator', 'lib', 'nodeSafetyLint.js');
+      fs.mkdirSync(path.dirname(mark), { recursive: true });
+      fs.writeFileSync(mark, '');
+      const check = nodeSafetyCheck({ files: ['scripts/a.mjs'], addedLines: () => new Map() }, { cwd: dir });
+      expect(check).not.toBeNull();
+      expect(check?.files).toContain('scripts/**/*.mjs');
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('G2: flags JSON.parse over a name a readFileSync was stored in, skips a strip or a new value', () => {
     expect(rules("const raw = fs.readFileSync(f, 'utf8');\nconst v = JSON.parse(raw);\n")).toEqual(['2:json-bom']);
     expect(rules("function f() {\n  let t = readFileSync(p, 'utf8');\n  try {\n    return JSON.parse(t, null);\n  } catch {}\n}\n")).toEqual(['4:json-bom']);
