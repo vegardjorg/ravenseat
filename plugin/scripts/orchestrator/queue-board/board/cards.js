@@ -193,7 +193,7 @@ const LONG_MIN = 120;
 /** G-10: a running gate as "quick gate · 1m 40s" (k.gate: { kind, state: running|queued, elapsedSec }), or null. */
 function gateActivityText(g) {
   if (!g || !g.kind) return null;
-  const sec = Number(g.elapsedSec);
+  const sec = g.elapsedSec == null ? NaN : Number(g.elapsedSec);
   const time = Number.isFinite(sec) && sec >= 0 ? ` · ${Math.floor(sec / 60)}m ${Math.round(sec % 60)}s` : '';
   return g.state === 'queued' ? `waits for a ${g.kind} gate slot${time}` : `${g.kind} gate${time}`;
 }
