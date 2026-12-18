@@ -3160,6 +3160,24 @@ describe('M6: a shell write to the spent witness asks', () => {
     ['an escaped git clean subcommand', 'git c\\lean -fdx .git'],
     ['an ANSI-C quoted command word', "$'\\x72m' .git/*.witness"],
     ['a cmd.exe caret escape', 'cmd /c "de^l .git\\*.witness"'],
+    // Fix round 1 (owner design 18.12): a command word that is not a plain literal name, or code built from text, asks.
+    ['sec M1: a command line in a variable', "x='rm .git/a.witness'; $x"],
+    ['sec M1: ${IFS} in the command word', 'rm${IFS}.git/a.witness'],
+    ['sec M1: bash -c with a variable script', 'bash -c "$x"'],
+    ['sec M2: a ? glob in the command word', '/bin/r? .git/a.witness'],
+    ['sec M2: a [ ] glob in the command word', '/usr/bin/r[m] .git/a.witness'],
+    ['sec M2: a brace list as the command', '{rm,.git/a.witness}'],
+    ['sec M3: a backslash-newline in the command word', 'r\\\nm .git/*.witness'],
+    ['sec M3: a backslash-newline before the target', 'rm \\\n.git/*.witness'],
+    ['review H1: a backtick pair across a space', 'Rem`ove-Item .git/x.`witness'],
+    ['sec L1: eval', "eval 'rm .git/a.witness'"],
+    ['sec L1: iex', "iex 'Remove-Item .git/a.witness'"],
+    ['sec L1: Invoke-Expression in a pipe', "'Remove-Item .git/a.witness' | Invoke-Expression"],
+    ['sec L1: a pipe into sh', 'echo rm .git/a.witness | sh'],
+    ['sec L1: a pipe into pwsh', "echo 'Remove-Item .git/a.witness' | pwsh -NoProfile -"],
+    ['sec L1: a git ! alias', "git -c alias.x='!rm .git/a.witness' x"],
+    ['an encoded PowerShell command', 'pwsh -EncodedCommand UgBlAG0AbwB2AGUA'],
+    ['a shell -c nested past what the guard reads', `bash -c "bash -c 'bash -c ls'"`],
   ])('%s asks', (_n, command) => {
     const f = AA.ownerRecordShellFinding(command, where);
     expect(f?.decision, command).toBe('ask');
@@ -3174,6 +3192,13 @@ describe('M6: a shell write to the spent witness asks', () => {
     expect(decision('\\rm -f .git/index.lock')).toBeNull();
     expect(decision('Re`move-Item build/x.txt')).toBeNull();
     expect(decision('cat <(ls .git)')).toBeNull();
+    // Fix round 1: literal command words, literal -c scripts, a PowerShell line continuation and [ ] stay free.
+    expect(decision("bash -c 'npm test'")).toBeNull();
+    expect(decision('Remove-Item `\n  build/x.txt')).toBeNull();
+    expect(decision('[ -f build/x ] && rm -f build/x')).toBeNull();
+    expect(decision('bash scripts/run.sh')).toBeNull();
+    expect(decision('git -c core.autocrlf=false status')).toBeNull();
+    expect(decision('bash --version')).toBeNull();
   });
 });
 
@@ -3211,6 +3236,14 @@ describe('M8: an escaped command word that sets a variable by a run-time name ke
     expect(SW.nameBuiltAtRunTime('[ -f $TMP/x ] && rm $TMP/x')).toBe(false);
     expect(decision('A=$HOME rm -f "$TMP/x.log"')).toBeNull();
     expect(decision('echo $(pwd) > "$TMP/a.txt"')).toBeNull();
+  });
+  // Fix round 1 (review L1, L2): PowerShell's `$x = Cmd` is an assignment when bash's x is named by no whole word.
+  it('a PowerShell assignment stays free', () => {
+    expect(decision('$env:FOO = "x"; cat .env')).toBeNull();
+    expect(decision('$files = Get-ChildItem; Remove-Item $env:TMP/x')).toBeNull();
+  });
+  it('a variable bash sets on the line is no PowerShell assignment', () => {
+    expect(decision('x=rm; $x = .git/*.witness; Remove-Item $env:TMP/x')).toBe('ask');
   });
   it('the plain temp folder forms stay free', () => {
     expect(decision('rm -f "$TMP/x.log"')).toBeNull();

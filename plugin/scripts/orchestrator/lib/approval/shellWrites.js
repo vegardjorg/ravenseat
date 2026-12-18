@@ -122,6 +122,13 @@ function shellCommands(text) {
           i++;
           continue;
         }
+        // Fix round 1 (sec M3): PowerShell's backtick at a line end continues the line: it is a word break, no character.
+        const eol = text[i + 1] === '\n' ? 1 : text[i + 1] === '\r' && text[i + 2] === '\n' ? 2 : 0;
+        if (eol) {
+          flush();
+          i += 1 + eol;
+          continue;
+        }
         word().unread = true;
         word().text += text[i + 1] ?? '';
         i += 2;
@@ -421,7 +428,7 @@ function literalName(word) {
  * Then no name check can prove the line leaves the temp folder variable alone, so the caller fails closed. A line with
  * only literal names (`rm -rf "$TMP/x"`, `set -e`, `A=1 rm …`, `export P=$HOME/bin`) is not hit. Pure.
  */
-function nameBuiltAtRunTime(text) {
+function nameBuiltAtRunTime(text, { env = process.env } = {}) {
   for (const m of text.matchAll(/(?:^|[\s;&|({!])([^\s=;&|]+?)\+?=/g)) {
     if (!m[1].startsWith('-') && RUNTIME.test(m[1])) return true;
   }
@@ -436,6 +443,13 @@ function nameBuiltAtRunTime(text) {
       // BATCH-S26 r3 (tests M1): source and . count only at command position (segment start, after an opener such as
       // { ( ! ` $(, or after a prefix, its options and A=1 words), so `cp -r . "$TMP/x"` and `tar … .` pass.
       const atCmd = cmdPos || /^(?:[({!`]|\$\()/.test(words[k]);
+      // Fix round 1 (review L2): PowerShell's `$x = Cmd …` is an assignment when bash's x can hold no command
+      // (psAssigns, as writeTargets reads it): the command is the word after the =.
+      if (atCmd && /^\$[\w:]+$/.test(words[k]) && /^[-+*/]?=$/.test(words[k + 1] ?? '') && psAssigns(words[k], { line: text, env })) {
+        k++;
+        cmdPos = true;
+        continue;
+      }
       const head = cmd.replace(/^\$\(/, '');
       if (atCmd && /^(?:source|\.)$/.test(head)) return true;
       // SHELLWRITES-ESC-CLASS-1 (owner class 18.12): a command name built at run time ($c, $'\x70rintf', %C%) can be
@@ -507,7 +521,7 @@ function tempWord(word, { tmp, line, env = process.env }) {
   // BATCH-S26 r2: the run-time name check keeps backticks (a command substitution, or PowerShell's escape: either way
   // the name is not plainly literal). M8 (review 18.12): the backslash stays as written, so `\printf` is not `/printf`;
   // the command word drops it (commandWord) and literalName reads $env:TMP\x as the temp folder.
-  if (nameBuiltAtRunTime(String(line ?? '').replace(/["']/g, ''))) return null;
+  if (nameBuiltAtRunTime(String(line ?? '').replace(/["']/g, ''), { env })) return null;
   if (new RegExp(`(?:^|[^\\w])${name}\\s*=`, 'i').test(text)) return null;
   const bare = text.replace(new RegExp(`\\$(?:\\{${name}\\}|env:${name}|${name})(?!\\w)`, 'gi'), '');
   if (new RegExp(`(?:^|[^\\w.$])${name}(?![\\w.])`).test(bare)) return null;
@@ -552,7 +566,9 @@ function psAssigns(word, { line = '', env = process.env } = {}) {
   const name = word.slice(1).split(':')[0];
   if (!name || env?.[name] !== undefined) return false;
   const bare = String(line).replace(new RegExp(`\\$${name}(?!\\w)`, 'g'), '');
-  return !new RegExp(`(?:^|[^\\w$])${name}(?!\\w)`).test(bare);
+  // Fix round 1 (review L1): only a whole word use names it (x=…, read x, export x, for x in): a path such as .env or
+  // a/env does not, so `$env:FOO = "x"; cat .env` stays an assignment.
+  return !new RegExp(`(?:^|[\\s;&|(\`{!=])${name}(?=$|[\\s;&|)=[+:}\`])`).test(bare);
 }
 
 /** PERM-12B r4: the targets a simple command writes, each `{ word, kind }`, or `{ fed: true }` for xargs. */
@@ -565,10 +581,8 @@ function writeTargets(cmd, ctx = {}) {
   const name = names.find((f) => SHELL_REMOVE.has(f)) ?? names.find((f) => SHELL_WRITE.has(f))
     ?? names.find((f) => f === 'git' || f === 'find') ?? names[names.length - 1];
   const args = words.slice(1);
+  // (A command word only known at run time never gets here: shellWriteReach asks on it, notPlainCommand.)
   let kind = SHELL_REMOVE.has(name) ? 'remove' : SHELL_WRITE.has(name) ? 'write' : null;
-  // A command word only known at run time ($cmd, $(…), `…`, %X%) can be any command: fail closed, every argument
-  // counts as a remove target (a plain one that reaches no record still passes; an unread one asks).
-  if (!kind && builtAtRunTime(words[0]) && name !== 'git' && name !== 'find') kind = 'remove';
   // AUD-B3-6 (B18): a tar that only lists and sc.exe's service verbs (sc query) write no file.
   if ((name === 'tar' && tarLists(args)) || (name === 'sc' && SC_VERB.test(args[0]?.text ?? ''))) kind = null;
   let paths = args;
@@ -725,12 +739,72 @@ function cdMove(cmd, cwd, platform) {
 /** SHELLWRITES-ESC-CLASS-1: the most nested command substitutions read; a deeper one asks (fail closed). */
 const SUBS_MAX = 6;
 
-/** PERM-12B r4: why a shell line's write may reach an owner record (an unread target, or targetReach), or null. */
+/**
+ * Fix round 1 (owner design 18.12, the general rule): a command word that is not a plain literal name, after the
+ * escapes are read (nameForms): it holds a $ (a variable, ${IFS}, $(…)), a backtick (a substitution, or a PowerShell
+ * pair across a space), a glob or brace (* ? [ {), or a cmd %X%. The test builtins [ and [[ are plain.
+ */
+const notPlainCommand = (w) => !/^\[\[?$/.test(w.text) && (/[$`*?[{]/.test(w.text) || (w.unread && w.text.includes('%')));
+const BUILT_COMMAND = 'from the shell through a command word only known when it runs (a variable, a substitution, a backtick, a glob or a brace), which the guard cannot read';
+const BUILT_CODE = 'from the shell through code built from text (eval, Invoke-Expression, a shell that reads stdin or a script that is not literal, a git ! alias), which the guard cannot read';
+const SHELL_NAME = /^(?:(?:ba|z|da|k|c|tc|fi|a)?sh|cmd|pwsh|powershell)$/;
+
+/**
+ * Fix round 1 (owner design 18.12): does this command run code built from text? eval / iex / Invoke-Expression, a
+ * shell with no script (it reads stdin: `… | sh`), a -c / /c / -Command script that is not literal or nested past what
+ * the guard reads, PowerShell's -EncodedCommand, or git -c alias.x='!…'. Else `{ inner }`: the index of the word after
+ * which a literal -c script starts (-1 for none).
+ */
+function codeFromText(words, depth) {
+  const forms = words.length ? nameForms(words[0].text) : [];
+  const is = (re) => forms.some((f) => re.test(f));
+  if (is(/^(?:eval|iex|invoke-expression)$/)) return { code: true };
+  const flags = words.map((x) => optionWord(x.text).toLowerCase());
+  if (forms.includes('git')) {
+    for (let k = 1; k < flags.length; k++) {
+      const value = flags[k] === '-c' ? flags[k + 1] ?? '' : flags[k].startsWith('-c') ? flags[k].slice(2) : null;
+      if (value !== null && /^alias\.[^=]*=\s*!/.test(value)) return { code: true };
+    }
+    return { inner: -1 };
+  }
+  if (!is(SHELL_NAME)) return { inner: -1 };
+  if (is(/^(?:pwsh|powershell)$/) && flags.some((x) => /^-e(?:c|n|nc|ncodedcommand)?$/.test(x))) return { code: true };
+  const inner =
+    is(/^cmd$/) ? flags.findIndex((x) => x === '/c' || x === '/k')
+      : is(/^(?:pwsh|powershell)$/) ? flags.findIndex((x) => /^-c(?:ommand)?$/.test(x))
+        : flags.findIndex((x, k) => k > 0 && /^-[a-z]*c$/.test(x));
+  if (inner > 0) {
+    const script = words.slice(inner + 1);
+    const literal = script.length && !script.some((x) => x.unread || x.text.includes('$')) && script.map((x) => x.text).join(' ').trim() !== '-';
+    return literal && depth < 2 ? { inner } : { code: true };
+  }
+  // No script: a shell with only options (and no --version or --help) reads its commands from stdin.
+  const args = flags.slice(1);
+  if (args.some((x) => /^--?(?:version|help)$/.test(x) || x === '/?')) return { inner: -1 };
+  return args.some((x) => !x.startsWith('-') && !/^\/[a-z]$/.test(x)) ? { inner: -1 } : { code: true };
+}
+
+/**
+ * PERM-12B r4: why a shell line's write may reach an owner record (an unread target, or targetReach), or null.
+ * Fix round 1 (sec M3): bash drops a backslash-newline before it reads the line (r\<LF>m is rm); PowerShell keeps it,
+ * so both readings are checked.
+ */
 function shellWriteReach(text, ctx, depth = 0, subs = 0) {
+  const joined = String(text).replace(/\\\r?\n/g, '');
+  if (joined === text) return readLine(text, ctx, depth, subs);
+  return readLine(joined, { ...ctx, line: joined }, depth, subs) ?? readLine(text, ctx, depth, subs);
+}
+
+function readLine(text, ctx, depth, subs) {
   let here = ctx;
   let lost = !!ctx.lost;
   let moved = false;
   for (const cmd of shellCommands(text)) {
+    // Fix round 1 (owner design 18.12): a command word that is not a plain literal name, or code built from text, asks.
+    const words = commandHead(cmd, here).words;
+    if (words.length && notPlainCommand(words[0])) return BUILT_COMMAND;
+    const run = codeFromText(words, depth);
+    if (run.code) return BUILT_CODE;
     const move = cdMove(cmd, lost ? null : here.cwd, here.platform);
     if (move) {
       moved = true;
@@ -741,17 +815,8 @@ function shellWriteReach(text, ctx, depth = 0, subs = 0) {
       }
       continue;
     }
-    // SHELLWRITES-ESC-CLASS-1: the shell by its name forms (b\ash, p`wsh) and its flags with escapes taken out.
-    const head = cmd.words.map((x) => optionWord(x.text).toLowerCase());
-    const shells = nameForms(cmd.words[0]?.text ?? '');
-    const isShell = (re) => shells.some((s) => re.test(s));
-    const inner =
-      isShell(/^(?:ba|z|da)?sh$/) ? head.findIndex((x) => /^-[a-z]*c$/.test(x))
-        : isShell(/^cmd$/) ? head.findIndex((x) => x === '/c' || x === '/k')
-          : isShell(/^(?:pwsh|powershell)$/) ? head.findIndex((x) => /^-c(?:ommand)?$/.test(x))
-            : -1;
-    if (inner > 0 && depth < 2) {
-      const rest = cmd.words.slice(inner + 1).map((x) => x.text).join(' ');
+    if (run.inner > 0) {
+      const rest = words.slice(run.inner + 1).map((x) => x.text).join(' ');
       const r = shellWriteReach(rest, { ...here, lost }, depth + 1, subs);
       if (r) return r;
     }
@@ -775,11 +840,6 @@ function shellWriteReach(text, ctx, depth = 0, subs = 0) {
           return 'the spent owner record, or a folder that holds it, from the shell';
         }
       }
-    }
-    // SHELLWRITES-ESC-CLASS-1: a command word only known at run time may be a cd, so later relative targets ask.
-    if (builtAtRunTime(commandHead(cmd, here).words[0])) {
-      lost = true;
-      moved = true;
     }
   }
   // SHELLWRITES-ESC-CLASS-1 (M8, owner class 18.12): bash runs the inside of a command substitution ($(…), `…`, <(…),
