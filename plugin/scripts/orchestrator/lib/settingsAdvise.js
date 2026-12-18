@@ -226,25 +226,11 @@ function cpuBusyPct(before, after) {
   return total > 0 ? Math.min(100, Math.max(0, Math.round((busy / total) * 100))) : null;
 }
 
-/** Process name and memory in MB from `tasklist /fo csv /nh` (Windows) or `ps -A -o rss=,comm=`. Pure. */
-function parseProcessList(text, platform = process.platform) {
-  const out = [];
-  for (const line of String(text ?? '').split(/\r?\n/)) {
-    if (platform === 'win32') {
-      const cells = [...line.matchAll(/"([^"]*)"/g)].map((m) => m[1]);
-      if (cells.length < 5) continue;
-      const kb = Number(cells[4].replace(/\D/g, '')); // the memory cell is "12,345 K" in any locale's grouping
-      if (cells[0] && kb > 0) out.push({ name: cells[0], mb: kb / 1024 });
-    } else {
-      const m = /^\s*(\d+)\s+(.+?)\s*$/.exec(line);
-      if (m) out.push({ name: path.basename(m[2]), mb: Number(m[1]) / 1024 });
-    }
-  }
-  return out;
-}
-
-/** The `n` programs using the most memory, one entry per name (".exe" off), in GB with one decimal. Pure. */
-function topProcesses(list, n = 3) {
+/**
+ * The `n` programs using the most memory, one entry per name (".exe" off), in GB with one decimal. Pure. `list` is
+ * lib/loadSlots.js parseProcessList's form ({ name, mb }).
+ */
+function topByName(list, n = 3) {
   const per = new Map();
   for (const p of list ?? []) {
     const name = String(p.name).replace(/\.exe$/i, '').toLowerCase();
@@ -262,14 +248,8 @@ function readLoad() {
   const before = os.cpus();
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 200); // a short synchronous pause between two samples
   const busy = cpuBusyPct(before, os.cpus());
-  let procs = [];
-  try {
-    const [cmd, args] = process.platform === 'win32' ? ['tasklist', ['/fo', 'csv', '/nh']] : ['ps', ['-A', '-o', 'rss=,comm=']];
-    const text = execFileSync(cmd, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true, timeout: 5000 });
-    procs = topProcesses(parseProcessList(text));
-  } catch {
-    procs = []; // error-ignored: no process list, so the advice names no other programs
-  }
+  // lib/loadSlots.js reads the listing (one tasklist or ps call, fail-open: null); every process, then summed per name.
+  const procs = topByName(require('./loadSlots.js').topProcesses({ limit: 100000, fake: '' }) ?? []);
   return { freeMemGb: Math.round((os.freemem() / 1024 ** 3) * 10) / 10, cpuBusyPct: busy, otherProcesses: procs };
 }
 
@@ -299,7 +279,7 @@ function claudeSettingsFrom(files) {
 }
 
 /** claudeSettingsFrom on .claude/settings.local.json, .claude/settings.json and the user's settings.json. Reads only. */
-function readClaudeSettings(root, env = process.env) {
+function readClaudeSettings(root, env = process.env, home = require('node:os').homedir()) {
   const userFile = require('./codeMode.js').userSettingsFile(env);
   const read = (p) => {
     try {
@@ -313,7 +293,6 @@ function readClaudeSettings(root, env = process.env) {
     { name: '.claude/settings.json', text: read(path.join(root, '.claude', 'settings.json')) },
     { name: 'user settings', text: read(userFile) },
   ];
-  const home = require('node:os').homedir();
   const shown = userFile.startsWith(home) ? '~' + userFile.slice(home.length).replace(/\\/g, '/') : userFile;
   return { ...claudeSettingsFrom(files), userFile: shown };
 }
@@ -484,8 +463,8 @@ module.exports = {
   differences,
   adviseLines,
   cpuBusyPct,
-  parseProcessList,
-  topProcesses,
+  topByName,
+  readClaudeSettings,
   claudeSettingsFrom,
   CLAUDE_OFFERS,
   offers,

@@ -1,8 +1,8 @@
 // =============================================================
 // settingsAdvise.test.ts: the settings fit check (lib/settingsAdvise.js, ST-1), `ravenseat settings advise`.
 //
-// Locks: the advice of the ten rows with advise() for a few fact sets (machine, gate times from the time log, the
-// project's folders, CI and branches, the daily usage), the differences list with "Recommend: X, because Y" and the
+// Locks: the advice of the eleven rows with advise() for a few fact sets (machine, the load now, gate times from the
+// time log, the project's folders, CI and branches, the daily usage), the Claude Code settings offers, the differences list with "Recommend: X, because Y" and the
 // exact set command, the gate times read from the time log, and the coverage rule: a basic or weakening row needs
 // advise() or a stated reason why it has none.
 // =============================================================
@@ -194,6 +194,19 @@ describe('the eleven rows with advise()', () => {
     expect(advise('gateQueue.slots', base(), 1)).toBeNull();
     const off = config({ gateQueue: { ...KK.STANDARD.gateQueue, enabled: false } });
     expect(advise('gateQueue.slots', base(live), 1, off)).toBeNull();
+    // Edges: a gate exactly at heavyAfterSec is heavy; a raised heavyAfterSec makes it light; no CPU reading, no opinion.
+    expect(advise('gateQueue.slots', base({ ...live, gateSec: { quick: 120, full: null } }), 1).suggest).toBe(2);
+    const raised = config({ gateQueue: { ...KK.STANDARD.gateQueue, heavyAfterSec: 400 } });
+    expect(advise('gateQueue.slots', base(live), 1, raised)).toBeNull();
+    expect(advise('gateQueue.slots', base({ ...live, cpuBusyPct: null }), 1)).toBeNull();
+  });
+
+  it('gateQueue.slots in differences: the exact settings set command, none when it already fits', () => {
+    const facts = base({ freeMemGb: 20, cpuBusyPct: 0, gateSec: { quick: 300, full: null } });
+    const one = A.differences({ facts, config: config(), queue: {}, cli: 'ravenseat' }).find((d: { key: string }) => d.key === 'gateQueue.slots');
+    expect(one.command).toBe('ravenseat settings set gateQueue.slots 2');
+    const fits = config({ gateQueue: { ...KK.STANDARD.gateQueue, slots: 2 } });
+    expect(A.differences({ facts, config: fits, queue: {}, cli: 'ravenseat' }).map((d: { key: string }) => d.key)).not.toContain('gateQueue.slots');
   });
 });
 
@@ -205,7 +218,8 @@ describe('live load readings (pure parts)', () => {
     expect(A.cpuBusyPct([t(1, 1)], [])).toBeNull();
   });
 
-  it('parseProcessList and topProcesses: the three largest programs, one per name', () => {
+  it('topByName on the loadSlots.js listing: the three largest programs, one per name', () => {
+    const LS = require('../../../../plugin/scripts/orchestrator/lib/loadSlots.js');
     const win = [
       '"chrome.exe","1","Console","1","1 048 576 K"',
       '"chrome.exe","2","Console","1","524,288 K"',
@@ -214,13 +228,61 @@ describe('live load readings (pure parts)', () => {
       '"tiny.exe","5","Console","1","1,024 K"',
       'garbage',
     ].join('\r\n');
-    expect(A.topProcesses(A.parseProcessList(win, 'win32'))).toEqual([
+    expect(A.topByName(LS.parseProcessList(win, 'win32'))).toEqual([
       { name: 'code', gb: 2 },
       { name: 'chrome', gb: 1.5 },
       { name: 'node', gb: 0.1 },
     ]);
-    const ps = ['  2097152 /usr/bin/firefox', ' 1024 bash', ''].join('\n');
-    expect(A.topProcesses(A.parseProcessList(ps, 'linux'), 1)).toEqual([{ name: 'firefox', gb: 2 }]);
+    const ps = ['11 2097152 /usr/bin/firefox', '12 1024 bash', ''].join('\n');
+    expect(A.topByName(LS.parseProcessList(ps, 'linux'), 1)).toEqual([{ name: 'firefox', gb: 2 }]);
+    expect(A.topByName(null)).toEqual([]);
+  });
+});
+
+describe('Claude Code settings files and readFacts (reads a temp project)', () => {
+  const fs = require('node:fs');
+  const os = require('node:os');
+  const path = require('node:path');
+
+  it('readClaudeSettings: local before project before user; missing files set nothing; userFile shown with ~', () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'tune-offer-'));
+    try {
+      const root = path.join(tmp, 'proj');
+      const home = path.join(tmp, 'home');
+      const claude = path.join(home, '.claude');
+      fs.mkdirSync(path.join(root, '.claude'), { recursive: true });
+      fs.mkdirSync(claude, { recursive: true });
+      fs.writeFileSync(path.join(root, '.claude', 'settings.local.json'), '{"subagentPromptCacheTtl":"5m"}');
+      fs.writeFileSync(path.join(root, '.claude', 'settings.json'), '{"subagentPromptCacheTtl":"1h","cleanupPeriodDays":60}');
+      fs.writeFileSync(path.join(claude, 'settings.json'), '{"cleanupPeriodDays":365}');
+      const env = { RAVENSEAT_CLAUDE_DIR: claude };
+      const cs = A.readClaudeSettings(root, env, home);
+      expect(cs.values).toEqual({ subagentPromptCacheTtl: '5m', cleanupPeriodDays: 60 });
+      expect(cs.from).toEqual({ subagentPromptCacheTtl: '.claude/settings.local.json', cleanupPeriodDays: '.claude/settings.json' });
+      expect(cs.userFile).toBe('~/.claude/settings.json'); // backslashes on Windows become forward slashes
+      // Only the user file: it decides. No file at all: nothing set, both offered.
+      fs.rmSync(path.join(root, '.claude'), { recursive: true });
+      expect(A.readClaudeSettings(root, env, home).from).toEqual({ subagentPromptCacheTtl: null, cleanupPeriodDays: 'user settings' });
+      fs.rmSync(claude, { recursive: true });
+      const none = A.readClaudeSettings(root, env, home);
+      expect(none.values).toEqual({ subagentPromptCacheTtl: null, cleanupPeriodDays: null });
+      expect(A.offers({ claudeSettings: none })).toHaveLength(2);
+      // A user file outside the home folder is shown as it is.
+      expect(A.readClaudeSettings(root, env, path.join(tmp, 'elsewhere')).userFile).toBe(path.join(claude, 'settings.json'));
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('readFacts with live off: the load fields are fixed (null, null, [])', () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'tune-offer-'));
+    try {
+      const f = A.readFacts({ root: tmp, config: config(), env: { RAVENSEAT_CLAUDE_DIR: tmp }, live: false });
+      expect(f).toMatchObject({ freeMemGb: null, cpuBusyPct: null, otherProcesses: [] });
+      expect(f.claudeSettings.values).toEqual({ subagentPromptCacheTtl: null, cleanupPeriodDays: null });
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
   });
 });
 
@@ -262,6 +324,13 @@ describe('offers: Claude Code settings, accept-only (TUNE-OFFER)', () => {
     expect(text).toContain('2 Claude Code setting(s) to offer (accept-only; skip is fine)');
     expect(text).toContain('Offer: "cleanupPeriodDays": 365');
     expect(A.adviseLines([], { cli: 'ravenseat' })).toHaveLength(1);
+    // With differences: after the last difference, before the closing tune line.
+    const diffs = A.differences({ facts: base({ memGb: 16, cores: 4 }), config: config(), queue: {}, cli: 'ravenseat' });
+    const lines = A.adviseLines(diffs, { cli: 'ravenseat', offers: o });
+    const at = (s: string) => lines.findIndex((l: string) => l.includes(s));
+    expect(at('ravenseat settings set limits.maxConcurrent 4')).toBeLessThan(at('to offer'));
+    expect(at('to offer')).toBeLessThan(at('/ravenseat:tune'));
+    expect(lines[lines.length - 1]).toContain('/ravenseat:tune');
   });
 });
 
