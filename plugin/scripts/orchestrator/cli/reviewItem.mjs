@@ -290,19 +290,32 @@ export function closeEvidence(x, c, { message = '', elsewhere = null, commit = '
 
 /**
  * The repo's tracked files (git ls-files) joined with the files of the commit's own tree (git ls-tree at `sha`), read
- * once per commit; null when git gives no answer for either. cicd-RV115 (KS-S61 reviewer-tests#4:L1): the main tree's
+ * once per commit; null when git gives no answer for either one it needs (joinRepoFiles). cicd-RV115 (KS-S61 reviewer-tests#4:L1): the main tree's
  * index alone missed a same-stem file added only on the branch, so an ambiguous stem could count as unique.
  */
 const repoFilesCache = new Map();
 function repoFiles(sha = '') {
   const key = String(sha ?? '');
   if (repoFilesCache.has(key)) return repoFilesCache.get(key);
+  const needTree = /^[0-9a-f]{7,64}$/i.test(key);
   const index = git(['ls-files', '-z']);
-  const tree = /^[0-9a-f]{7,64}$/i.test(key) ? git(['ls-tree', '-r', '--name-only', '-z', key]) : null;
-  const list = (out) => (out == null ? [] : String(out).split('\0').filter(Boolean));
-  const files = index == null ? null : [...new Set([...list(index), ...list(tree)])];
+  const tree = needTree ? git(['ls-tree', '-r', '--name-only', '-z', key]) : null;
+  const files = joinRepoFiles(index, tree, needTree);
   repoFilesCache.set(key, files);
   return files;
+}
+
+/**
+ * Pure: the NUL-separated `index` (git ls-files -z) and `tree` (git ls-tree -z) outputs joined into one list, or null
+ * when git gave no answer for one that was needed: the index always, the tree when a commit was named (`needTree`).
+ * A failed tree read never falls back to the index alone, which could make an ambiguous stem count as unique.
+ * @param {string|null|undefined} index @param {string|null|undefined} tree @param {boolean} needTree
+ * @returns {string[]|null}
+ */
+export function joinRepoFiles(index, tree, needTree) {
+  if (index == null || (needTree && tree == null)) return null;
+  const list = (out) => (out == null ? [] : String(out).split('\0').filter(Boolean));
+  return [...new Set([...list(index), ...list(tree)])];
 }
 
 /** Is the item a reviewer-tests finding (its reviewer, or its key `reviewer-tests#<n>:<code>`)? */

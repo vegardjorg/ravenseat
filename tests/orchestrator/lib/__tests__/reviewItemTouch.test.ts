@@ -88,3 +88,20 @@ describe('rejectMissing (FR-149)', () => {
     expect(R.rejectMissing('wont-fix', 'out of scope')).toBeNull();
   });
 });
+
+// Owner 18.12: repoFiles returned the index alone when the commit's tree read failed; joinRepoFiles gives null then.
+describe('joinRepoFiles: null when a needed git read failed', () => {
+  it('a failed tree read for a named commit gives null, never the index alone', async () => {
+    const R = await load();
+    expect(R.joinRepoFiles('a.ts\0b.ts\0', null, true)).toBeNull();
+    expect(R.joinRepoFiles(undefined, 'a.ts\0', true)).toBeNull();
+    expect(R.joinRepoFiles(null, null, false)).toBeNull();
+  });
+
+  it('joins both lists without doubles; no commit named needs the index only', async () => {
+    const R = await load();
+    expect(R.joinRepoFiles('a.ts\0b.ts\0', 'b.ts\0c.test.ts\0', true)).toEqual(['a.ts', 'b.ts', 'c.test.ts']);
+    expect(R.joinRepoFiles('a.ts\0', null, false)).toEqual(['a.ts']);
+    expect(R.joinRepoFiles('a.ts\0', '', true)).toEqual(['a.ts']);
+  });
+});
