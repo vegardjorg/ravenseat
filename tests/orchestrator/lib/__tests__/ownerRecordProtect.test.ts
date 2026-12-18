@@ -1,8 +1,8 @@
 // OWNER-RECORD-PROTECT-1: the spent owner-record store shows its own loss. A deleted, truncated, changed or redirected
 // store never makes a used owner line count as fresh (fail closed), and a line said after the loss passes at once.
-import { describe, it, expect, afterAll, vi } from 'vitest';
+import { describe, it, expect, afterAll } from 'vitest';
 import { createRequire } from 'node:module';
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 
@@ -522,23 +522,31 @@ describe('OWNER-RECORD-PROTECT-1: review rest (KS-S58)', () => {
 
   it('tests#2 L2: a log append that fails after the marker is written still spends the line once (the marker holds it)', () => {
     const s = store('append-fail');
-    const fs = require('node:fs');
-    const spy = vi.spyOn(fs, 'appendFileSync').mockImplementationOnce(() => {
-      throw Object.assign(new Error('fake-append-failed'), { code: 'EIO' });
-    });
+    expect(s.spend('uuid:a', 500, 1000)).toBe(true);
+    // A read-only log: it still reads, but the next append fails (a real file system failure, no mock).
+    chmodSync(s.ledger, 0o444);
+    let appendFails = false;
     try {
-      expect(s.spend('uuid:a', 500, 1000)).toBe(true);
+      try {
+        appendFileSync(s.ledger, '');
+      } catch {
+        appendFails = true;
+      }
+      // Run as root (some containers), read-only does not stop a write: nothing here to test.
+      if (!appendFails) return;
+      expect(s.spend('uuid:b', 600, 1100)).toBe(true);
     } finally {
-      spy.mockRestore();
+      chmodSync(s.ledger, 0o644);
+      SP.settleOwnerSpends('allow');
     }
+    expect(existsSync(join(s.folder, SP.SPENT_DIR, hashKey('uuid:b')))).toBe(true);
+    expect(rows(s.ledger)).toHaveLength(1);
+    expect(JSON.parse(readFileSync(s.witness, 'utf8')).n).toBe(1);
+    // The marker holds the spend: the line is spent, and the store reads as whole (no loss, no reset).
+    expect(s.spend('uuid:b', 600, 1200)).toBe(SP.SPENT_ALREADY);
+    expect(s.spend('uuid:early', 1, 1300)).toBe(true);
     SP.settleOwnerSpends('allow');
-    expect(existsSync(join(s.folder, SP.SPENT_DIR, hashKey('uuid:a')))).toBe(true);
-    expect(existsSync(s.ledger)).toBe(false);
-    expect(s.spend('uuid:a', 500, 1100)).toBe(SP.SPENT_ALREADY);
-    // The next write finds a fresh store and takes the marker in, so its row is in the log after all.
-    expect(s.spend('uuid:b', 600, 1200)).toBe(true);
-    SP.settleOwnerSpends('allow');
-    expect(rows(s.ledger).map((r) => r.k)).toEqual(expect.arrayContaining([hashKey('uuid:a'), hashKey('uuid:b')]));
+    expect(rows(s.ledger).some((r) => r.reset != null)).toBe(false);
   });
 
   it('tests#3 L1: recordSpentKey and the refund wait for a lock another process holds, and leave it in place', () => {
