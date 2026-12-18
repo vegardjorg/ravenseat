@@ -40,6 +40,18 @@ describe('parseRootCause', () => {
   });
 });
 
+describe('fixRoundRow rootCause', () => {
+  it('carries the root cause keys when given, and leaves the field out otherwise', () => {
+    /* eslint-disable-next-line @typescript-eslint/no-require-imports, @typescript-eslint/no-explicit-any */
+    const ER = require('../../../../plugin/scripts/orchestrator/lib/eventRows.js') as any;
+    expect(ER.fixRoundRow({ time: 0, task: 'A', reason: 'fix', round: 1, rootCause: ['mirror-file', 'test-gap'] }).rootCause).toEqual([
+      'mirror-file',
+      'test-gap',
+    ]);
+    expect('rootCause' in ER.fixRoundRow({ time: 0, task: 'A', reason: 'fix', round: 1 })).toBe(false);
+  });
+});
+
 describe('rootCauseHint', () => {
   it('is one line naming the flag and every key', () => {
     const h = FR.rootCauseHint();

@@ -9,6 +9,7 @@
 //      whole diff as a context file. The reviewers are the same as before.
 //   3. `resume --reason fix --new-agent` writes a short mission: the fix list, the ownership, the gates, and a pointer
 //      to the original mission instead of its text.
+//   4. `resume --root-cause` (FIXCAUSE-1): saved on resumed[] and the fixRound row, unknown keys refused, a hint without.
 // =============================================================
 import { afterAll, describe, expect, it } from 'vitest';
 import { execFileSync, spawnSync } from 'node:child_process';
@@ -230,5 +231,106 @@ describe('queue.mjs: fix round as continuation, short mission and delta review',
     expect(String((find().remarks as string[]).at(-1))).toContain('picked_by Sam cleared');
     expect(find().parked).toBeUndefined();
     expect((find().remarks as string[]).some((r) => r.includes('park by auto-unblock lifted: fix round 2 resumed it'))).toBe(true);
+  });
+});
+
+// FIXCAUSE-1: `resume --root-cause` (cli/run.mjs cmdResume) saves the key on resumed[] and on the fixRound row, refuses
+// an unknown key with the list and changes nothing, and without it still starts the round with one hint line. The pure
+// parts are in lib/__tests__/fixCause.test.ts.
+describe('resume --root-cause', () => {
+  const KEYS = 'ownership, failure-path, mirror-file, caller-wiring, guard-bypass, test-gap, mission-gap, ci-only, other';
+  it('saves the cause on resumed[] and the fixRound row, refuses an unknown key, and hints when it is missing', () => {
+    const folder = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'queue-fixcause-')));
+    temporary.push(folder);
+    const repo = path.join(folder, 'repo');
+    const scratch = path.join(folder, 'scratch');
+    fs.mkdirSync(repo);
+    fs.mkdirSync(scratch);
+    const configFile = path.join(folder, 'queue.config.json');
+    const timeLog = path.join(folder, 'times.jsonl');
+    const env = {
+      ...process.env,
+      QUEUE_FOLDER: folder,
+      QUEUE_CONFIG: configFile,
+      QUEUE_ROOT: folder,
+      QUEUE_GIT: repo,
+      QUEUE_TIME_LOG: timeLog,
+      QUEUE_TRANSCRIPTS: path.join(folder, 'transcripts'),
+    } as NodeJS.ProcessEnv;
+    delete env.QUEUE_SCRATCHPAD;
+    delete env.QUEUE_SESSION;
+    const g = (args: string[]) =>
+      execFileSync('git', ['-C', repo, ...ID, ...args], { encoding: 'utf8', env, stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+    g(['init', '-q', '-b', 'develop']);
+    fs.writeFileSync(path.join(repo, 'README.md'), 'start\n');
+    g(['add', '--', 'README.md']);
+    g(['commit', '-q', '-m', 'start']);
+    const started = new Date(Date.now() - 3_600_000).toISOString();
+    const task = (id: string): Task => {
+      g(['branch', `queue/${id}`]);
+      return {
+        id,
+        title: `Task ${id}`,
+        domain: `dom-${id}`,
+        class: 'K',
+        status: 'running',
+        mission: `The mission for ${id}.`,
+        value: 5,
+        content_min: 60,
+        migr_tens: 0,
+        depends_on: [],
+        waiting_on: [],
+        owned_files: [`src/${id}.ts`],
+        started,
+        branch: `queue/${id}`,
+        migr_block: null,
+        scratchpad: scratch,
+      };
+    };
+    fs.writeFileSync(
+      path.join(folder, 'queue.json'),
+      JSON.stringify({ created: started, limits: {}, next_migr: 3600, resolved: [], tasks: [task('A'), task('B')] }),
+    );
+    fs.writeFileSync(configFile, JSON.stringify({ baseBranch: 'develop', reviewers: { K: ['reviewer'] } }));
+    fs.mkdirSync(path.join(folder, 'docs'));
+    fs.copyFileSync(path.join(ROOT, 'docs', 'mission-template.md'), path.join(folder, 'docs', 'mission-template.md'));
+    const run = (...args: string[]) => {
+      const r = spawnSync(process.execPath, [path.join(ROOT, 'scripts', 'orchestrator', 'queue.mjs'), ...args], { encoding: 'utf8', env });
+      return { code: r.status, out: r.stdout, error: r.stderr };
+    };
+    const find = (id: string) =>
+      (JSON.parse(fs.readFileSync(path.join(folder, 'queue.json'), 'utf8')) as { tasks: Task[] }).tasks.find((t) => t.id === id)!;
+    const fixRows = () =>
+      (fs.existsSync(timeLog) ? fs.readFileSync(timeLog, 'utf8') : '')
+        .split('\n')
+        .filter(Boolean)
+        .map((l) => JSON.parse(l))
+        .filter((r) => r.event === 'fixRound');
+
+    // An unknown key is refused with the list of keys; nothing is saved.
+    const bad = run('resume', 'A', '--reason', 'fix', '--root-cause', 'mirror-file,nope');
+    expect(bad.code).not.toBe(0);
+    expect(bad.error).toContain('"nope"');
+    expect(bad.error).toContain(KEYS);
+    expect(find('A').resumed).toBeUndefined();
+    expect(fixRows()).toEqual([]);
+
+    // --reason fix --root-cause mirror-file: on resumed[] and on the fixRound row, no hint line.
+    const ok = run('resume', 'A', '--reason', 'fix', '--root-cause', 'mirror-file');
+    expect(ok.error).toBe('');
+    expect(ok.code).toBe(0);
+    expect(find('A').resumed).toMatchObject([{ round: 1, reason: 'fix', rootCause: ['mirror-file'] }]);
+    expect(fixRows()).toMatchObject([{ task: 'A', reason: 'fix', round: 1, rootCause: ['mirror-file'] }]);
+    expect(ok.out).not.toContain('No root cause recorded');
+
+    // Without --root-cause: the round still starts, one hint line names the keys, no rootCause is saved.
+    const none = run('resume', 'B', '--reason', 'fix');
+    expect(none.error).toBe('');
+    expect(none.code).toBe(0);
+    expect(none.out).toContain(`No root cause recorded. Next time add --root-cause <key>[,<key>]: ${KEYS}.`);
+    const b = find('B').resumed as Record<string, unknown>[];
+    expect(b).toHaveLength(1);
+    expect(b[0].rootCause).toBeUndefined();
+    expect(fixRows().find((r) => r.task === 'B').rootCause).toBeUndefined();
   });
 });
