@@ -1231,3 +1231,51 @@ describe('review-item: a test commit for a reviewer-tests finding, and a before-
     expect(p.findingRows().at(-1)?.disposition?.kind).toBe('task');
   });
 });
+
+// CLW-3: a reviewer run by hand in another client answers in a file in the review folder (<scratch>/rev-<id>,
+// review_package): review-<type>-<client>.md, with the binding line of its prompt copied in. The rules are unit tested
+// in lib/__tests__/reviewFileReports.test.ts; these smoke tests run them through receive and merge.
+describe('reviewer FINDINGS from a file feed the merge gate (CLW-3)', () => {
+  /** Task A received, and a writer for the hand-run reviewer's answer file (mtime after the receive). */
+  const received = () => {
+    const p = project({ review: { missingStop: true } });
+    p.report(`${RES}\n\n# Report A\n`);
+    const rec = p.run(['receive', 'A']);
+    expect(rec.code, rec.all).toBe(0);
+    const binding = p.promptOf('reviewer').match(/Review binding: commit [0-9a-f]{40}, review round \d+/)?.[0] ?? '';
+    expect(binding).not.toBe('');
+    const answer = (name: string, text: string) => {
+      const file = path.join(String(p.find().review_package), name);
+      fs.writeFileSync(file, text);
+      const t = Date.now() / 1000 + 120;
+      fs.utimesSync(file, t, t);
+    };
+    return { p, binding, answer };
+  };
+
+  it('an unbound file report is not counted; a bound HIGH in review-reviewer-codex.md stops the merge and becomes an item', () => {
+    const { p, binding, answer } = received();
+    answer('review-reviewer-codex.md', 'FINDINGS H=0 M=0 L=0');
+    const unbound = p.run(['merge', 'A', '--without-fill']);
+    expect(unbound.code).not.toBe(0);
+    expect(unbound.all).toMatch(/reviewer answered in review-reviewer-codex\.md with no review binding line/);
+    answer('review-reviewer-codex.md', `${binding}\n\nFINDINGS H=1 M=0 L=0\nFINDING H1 H fix-round access-control @ lib/A.ts:1 | no check`);
+    const tip = p.g(['rev-parse', 'develop']);
+    const m = p.run(['merge', 'A', '--without-fill']);
+    expect(m.code).not.toBe(0);
+    expect(m.all).toMatch(/HIGH finding\(s\) in the newest review: reviewer H=1/);
+    expect(p.g(['rev-parse', 'develop'])).toBe(tip);
+    expect((p.find().review_items ?? []).map((x) => x.key)).toContain('reviewer#1:H1');
+  });
+
+  it('a bound clean file report passes the gate; a file of a client the host runs as an agent is ignored', () => {
+    const { p, binding, answer } = received();
+    answer('review-reviewer-claude.md', `${binding}\n\nFINDINGS H=0 M=0 L=0`);
+    expect(p.run(['merge', 'A', '--without-fill']).all).toMatch(/no FINDINGS report after the last receive from reviewer/);
+    answer('review-reviewer-antigravity.md', `${binding}\n\nFINDINGS H=0 M=0 L=0`);
+    const m = p.run(['merge', 'A', '--without-fill']);
+    expect(m.code, m.all).toBe(0);
+    expect(m.all).not.toMatch(/no FINDINGS report/);
+    expect(p.find().status).toBe('done');
+  });
+});
