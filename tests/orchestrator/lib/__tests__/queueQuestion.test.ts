@@ -12,6 +12,7 @@ import { mkdtempSync, rmSync, writeFileSync, readFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { seedQueue } from '../../__tests__/helpers/seedQueue';
+import { cleanEnv } from '../../__tests__/helpers/runNode';
 
 type Question = {
   type: string;
@@ -392,9 +393,15 @@ describe('queue.mjs: question, resolve --answer, resolutions and add with { task
     expect(run(['resolutions']).out).toContain('[logged]');
   });
 
-  it('resolve without --answer works as before (timestamp, answer null); --answer "" stops and changes nothing', () => {
-    expect(run(['resolve', 'J2']).code).toBe(0);
-    expect(readQueue().resolutions?.J2).toMatchObject({ answer: null, by: null });
+  it('resolve without --answer or --choice is refused (RESOLVE-HELP-1); --answer "" stops and changes nothing', () => {
+    const before = readFileSync(join(folder, 'queue.json'), 'utf8');
+    const bare = run(['resolve', 'J2']);
+    expect(bare.code).toBe(1);
+    expect(bare.error).toContain('--answer');
+    expect(bare.error).toContain('--choice');
+    expect(readFileSync(join(folder, 'queue.json'), 'utf8')).toBe(before);
+    expect(run(['resolve', 'J2', '--answer', 'met']).code).toBe(0);
+    expect(readQueue().resolutions?.J2).toMatchObject({ answer: 'met', by: null });
     const empty = run(['resolve', 'Q8', '--answer', '']);
     expect(empty.code).toBe(1);
     expect(empty.error).toContain('the answer is empty');
@@ -447,5 +454,90 @@ describe('queue.mjs: question, resolve --answer, resolutions and add with { task
     const text = readFileSync(out, 'utf8');
     expect(text).toContain('**Owner answer to what the task waited on**');
     expect(text).toContain('- Q8 (question): "Which accounting system?" Answer: "Ledgerly" (owner, ');
+  });
+});
+
+// ---- RESOLVE-HELP-1: a help flag never writes (cli/owner.mjs) ----
+// On 18.12 `ravenseat resolve <id> --help` printed "Resolved: <id>" and closed an owner question with no answer.
+describe('owner commands: --help prints usage and writes nothing (RESOLVE-HELP-1)', () => {
+  const QUEUE_MJS = join(__dirname, '..', '..', '..', '..', 'plugin', 'scripts', 'orchestrator', 'queue.mjs');
+  let folder: string;
+  const queueText = () => readFileSync(join(folder, 'queue.json'), 'utf8');
+  const task = (id: string, field: Record<string, unknown> = {}) => ({
+    id, title: `Task ${id}`, domain: 'client', class: 'K', status: 'waiting', mission: `Do ${id}.`,
+    depends_on: [], waiting_on: [], owned_files: [], owner_db: [], shared_patch: [], added_at: '2026-12-18T08:00:00.000Z', ...field,
+  });
+
+  function run(args: string[]): { code: number; out: string; error: string } {
+    try {
+      const out = execFileSync(process.execPath, [QUEUE_MJS, ...args], {
+        env: cleanEnv({ QUEUE_FOLDER: folder, QUEUE_GIT: folder, QUEUE_TIME_LOG: join(folder, 'times.jsonl') }),
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+      return { code: 0, out, error: '' };
+    } catch (e) {
+      const x = e as { status: number; stdout: string; stderr: string };
+      return { code: x.status, out: String(x.stdout ?? ''), error: String(x.stderr ?? '') };
+    }
+  }
+
+  beforeEach(() => {
+    folder = mkdtempSync(join(tmpdir(), 'owner-help-'));
+    seedQueue(folder, {
+      tasks: [task('A', { waiting_on: ['Q-1'] }), task('P-1', { status: 'proposed', added_by: 'X-9' }), task('D-1', { status: 'done', done: '2026-12-18T09:00:00.000Z' })],
+      extra: { question: { 'Q-1': { type: 'question', text: 'Vendor A or B?', choices: ['Vendor A', 'Vendor B'], added_at: '2026-12-18T08:00:00.000Z' } } },
+    });
+  });
+  afterEach(() => rmSync(folder, { recursive: true, force: true }));
+
+  it('resolve <id> --help and -h print the usage, exit 0 and leave the question open', () => {
+    const before = queueText();
+    for (const args of [
+      ['resolve', 'Q-1', '--help'],
+      ['resolve', 'Q-1', '-h'],
+      ['resolve', '--help', 'Q-1'],
+      ['resolve', 'Q-1', '--choice', '1', '--by', 'owner', '--help'],
+    ]) {
+      const r = run(args);
+      expect(r.code, args.join(' ')).toBe(0);
+      expect(r.out).toContain('resolve <question>');
+      expect(r.out).not.toContain('Resolved:');
+      expect(queueText(), args.join(' ')).toBe(before);
+    }
+    const queue = JSON.parse(queueText());
+    expect(queue.resolved ?? []).not.toContain('Q-1');
+    expect(queue.resolutions?.['Q-1']).toBeUndefined();
+  });
+
+  it('resolve <id> with neither --answer nor --choice is refused and writes nothing; with --choice it resolves', () => {
+    const before = queueText();
+    const bare = run(['resolve', 'Q-1', '--by', 'owner']);
+    expect(bare.code).toBe(1);
+    expect(bare.error).toContain('--answer');
+    expect(bare.error).toContain('--choice');
+    expect(queueText()).toBe(before);
+    // The control: the same words with a choice do write, so the checks above are not vacuous.
+    expect(run(['resolve', 'Q-1', '--choice', '2', '--by', 'owner']).code).toBe(0);
+    expect(JSON.parse(queueText()).resolved).toContain('Q-1');
+  });
+
+  it('every write command in cli/owner.mjs given --help or -h writes nothing', () => {
+    const before = queueText();
+    for (const args of [
+      ['question', 'Q-2', '--text', 'New?', '--category', 'product', '--help'],
+      ['resolutions', '--mark-logged', 'Q-1', '-h'],
+      ['approve', 'P-1', '--by', 'owner', '--help'],
+      ['proposals', 'auto', 'on', '--help'],
+      ['proposals', 'undo', 'P-1', '-h'],
+      ['qa', 'ok', 'D-1', '--help'],
+      ['qa', 'deviation', 'D-1', 'the button is grey', '-h'],
+      ['qa', 'evidence', 'D-1', 'manual', '--help'],
+    ]) {
+      const r = run(args);
+      expect(r.code, args.join(' ')).toBe(0);
+      expect(r.out.trim().length, args.join(' ')).toBeGreaterThan(0);
+      expect(queueText(), args.join(' ')).toBe(before);
+    }
   });
 });

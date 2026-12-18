@@ -1,0 +1,1 @@
+Fixed: `--help` or `-h` on an owner command (resolve, question, approve, qa, proposals, resolutions) now prints its usage and changes nothing, and a `resolve` with neither `--answer` nor `--choice` is refused instead of closing the question with no answer.

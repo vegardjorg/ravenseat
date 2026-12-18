@@ -43,6 +43,36 @@ const HOT = require('./lib/hotspots.js');
 /** The values of a repeated flag (`--choice A --choice B`): the argument right after each occurrence. */
 const repeated = (flag) => a.flatMap((x, i) => (x === flag ? [a[i + 1] ?? ''] : []));
 
+/** RESOLVE-HELP-1: the words that ask for a command's help instead of running it. */
+export const HELP_WORDS = ['--help', '-h'];
+
+/** RESOLVE-HELP-1: whether the words as typed ask for help (--help or -h anywhere, even after a flag). Pure. */
+export function helpAsked(typed) {
+  return (Array.isArray(typed) ? typed : []).some((w) => HELP_WORDS.includes(String(w)));
+}
+
+/**
+ * RESOLVE-HELP-1: every command in this file starts here. A help request prints the command's usage (usage/<command>.txt)
+ * and exits 0 before anything is read or written, so `resolve <id> --help` never closes a question (18.12).
+ */
+function helpExit(command) {
+  if (!helpAsked(process.argv.slice(2))) return;
+  const lines = require('./usage/index.js').commandLines(command, CLI);
+  console.log(lines ? lines.join('\n') : `${CLI} help ${command}`);
+  process.exit(0);
+}
+
+/**
+ * RESOLVE-HELP-1: a resolve with neither --answer nor --choice would close the question with no answer. Returns the
+ * refusal, or null. Pure.
+ */
+export function noAnswerError(typed) {
+  // The exact words, as cmdResolve reads them (a.includes): an `--answer=x` form is no answer there, so none here.
+  const words = (Array.isArray(typed) ? typed : []).map(String);
+  if (words.includes('--answer') || words.includes('--choice')) return null;
+  return 'Nothing resolved: give --answer "..." or --choice <n|text>; a resolve with neither would close the question with no answer.';
+}
+
 /** RESOLVE-SAID-1: the resolve flags that take a value; their value is never a question id. */
 const RESOLVE_VALUE_FLAGS = ['--answer', '--by', '--choice', '--owner-said', '--note'];
 
@@ -70,8 +100,11 @@ function strayIdError(queue, ids, typed) {
 
 /** `ravenseat resolve` (the usage is at the top of queue.mjs). */
 export function cmdResolve() {
+  helpExit('resolve');
   const sp = positional(1, RESOLVE_VALUE_FLAGS);
-  if (!sp.length) die('resolve <question> [...] [--answer "..."] [--choice <n|text>] [--keep] [--early] [--by "..."]');
+  if (!sp.length) die('resolve <question> [...] (--answer "..." | --choice <n|text>) [--keep] [--early] [--by "..."]');
+  const bare = noAnswerError(a);
+  if (bare) die(bare);
   // PARK-MERGE-1B: a --by reserved for the queue's own auto park is refused before anything is resolved, so a Stop,
   // Adjust or Rewrite answer is never stored with its park left out.
   const reservedBy = val('--by') == null ? null : require('./lib/logic/focus.js').reservedByError(val('--by'));
@@ -314,6 +347,7 @@ function keepAnswers(sp, { keep, answered }) {
 
 /** `ravenseat resolutions` (the usage is at the top of queue.mjs). */
 export function cmdResolutions() {
+  helpExit('resolutions');
   if (a.includes('--mark-logged')) {
     const sp = positional(1);
     const r = edit((queue) => {
@@ -354,6 +388,7 @@ export function cmdResolutions() {
 
 /** `ravenseat question` (the usage is at the top of queue.mjs). */
 export function cmdQuestion() {
+  helpExit('question');
   const file = val('--file');
   // The card fields (section 6.1 of plans/autonomi-nivaa-utredning.md): the flag and the field it sets.
   const card = [['--category', 'category'], ['--if-yes', 'if_yes'], ['--if-no', 'if_no'], ['--why-now', 'why_now']];
@@ -482,6 +517,7 @@ function writeActions(queue, ids, earlier, wanted) {
 
 /** `ravenseat approve` (the usage is at the top of queue.mjs). */
 export function cmdApprove() {
+  helpExit('approve');
   const ids = positional(1, ['--by']);
   if (!ids.length) die('approve <id> [...] [--by "<who>"]');
   const by = val('--by') ?? null;
@@ -508,6 +544,7 @@ export function cmdApprove() {
 
 /** `ravenseat proposals` (the usage is at the top of queue.mjs). */
 export function cmdProposals() {
+  helpExit('proposals');
   // ---- Auto-accept of agent proposals by the owner's rules (lib/queueProposals.js) ----
   const [under, arg] = positional(1, ['--classes', '--max-estimate', '--max-value', '--max', '--by']);
   const showRules = (queue) => {
@@ -593,6 +630,7 @@ export function cmdProposals() {
 
 /** `ravenseat qa` (the usage is at the top of queue.mjs). */
 export function cmdQa() {
+  helpExit('qa');
   // ---- Visual QA: only the owner sets qa ok / qa deviation (qa auto --run closes green auto evidence) ----
   const under = a[1];
   if (!under) {
