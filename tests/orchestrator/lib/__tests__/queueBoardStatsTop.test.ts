@@ -230,7 +230,7 @@ describe('the Needs attention strip', () => {
     });
     const lines = all(S.attentionStrip(d), (x) => x.tag === 'li');
     expect(lines).toHaveLength(4);
-    expect(S.ATTENTION_ITEMS).toHaveLength(4);
+    expect(S.ATTENTION_ITEMS).toHaveLength(6);
     expect(text(lines[0])).toContain('Quota pace 130 %');
     expect(text(lines[1])).toContain('two weeks running');
     expect(text(lines[2])).toContain('2.1 d');
