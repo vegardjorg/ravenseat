@@ -943,6 +943,13 @@ function chatWordCheck({ cfg, transcript = null, folder = null, tip = null, time
         mark = e?.code === 'ENOENT' ? null : CHAT_WORD_BAD_MARK;
       }
     }
+    // OWNER-RECORD-PROTECT-1 r1 (gap H1): no marker means "never used" only while the spent store's log holds no row for
+    // the word and the store is whole; a lost store counts every word said at or before the loss as spent (spend.js).
+    const spendLib = require('./approval/spend.js');
+    const ledgerKey = scan.word ? chatWordMarkName(scan.word.key) : null;
+    if (ledgerKey && mark === null && spendLib.spentKeyUsed(folder, ledgerKey, Date.parse(scan.word.at), { now })) {
+      return { skip: false, why: 'your "push" counts as used: its record in owner-said-spent/ was lost' };
+    }
     const ci = (a) => {
       const ciState = require('./baseHealth.js').readCiState(folder);
       let rows = [];
@@ -973,6 +980,7 @@ function chatWordCheck({ cfg, transcript = null, folder = null, tip = null, time
       fs.writeFileSync(file, `${JSON.stringify(next, null, 2)}\n`);
       fs.mkdirSync(markDir, { recursive: true });
       fs.writeFileSync(markFile, `${JSON.stringify(chatWordMark({ mark, decision, tip, now }), null, 2)}\n`);
+      spendLib.recordSpentKey(folder, ledgerKey, { now }); // OWNER-RECORD-PROTECT-1 r1: the log row shows a lost marker
     };
     // A spend only makes the guard stricter: written at once. A use is written by `commit` (fix round 1 M2), which the
     // hook calls only when the push goes on with no other question or deny, so an asked or refused push uses nothing.
@@ -995,6 +1003,7 @@ function chatWordCheck({ cfg, transcript = null, folder = null, tip = null, time
       try {
         fs.mkdirSync(markDir, { recursive: true });
         fs.writeFileSync(markFile, `${JSON.stringify(chatWordMark({ mark, decision, tip, now }), null, 2)}\n`);
+        spendLib.recordSpentKey(folder, ledgerKey, { now });
         return CHAT_WORD_UNRECORDED;
       } catch {
         return false; // error-ignored: no marker, so the hook asks the owner question (fail closed)

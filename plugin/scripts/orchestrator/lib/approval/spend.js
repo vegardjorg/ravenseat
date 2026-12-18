@@ -379,6 +379,42 @@ function lineState(st, dir, key, atOf) {
   return true;
 }
 
+/**
+ * OWNER-RECORD-PROTECT-1 r1 (gap H1): for a record kept outside spendOwnerLineWhy (the used "push" word markers,
+ * pushBatch.js chatWordCheck), whose own marker file is gone: true when the store's log still holds row `k`, or the
+ * store was lost and the word's time `atMs` is not after the loss (unknown time counts as used). A check only, nothing
+ * written. Never throws; an error reads as used (fail closed).
+ */
+function spentKeyUsed(folder, k, atMs, { witness = undefined, now = Date.now() } = {}) {
+  if (typeof folder !== 'string' || !folder || typeof k !== 'string' || !k) return true;
+  try {
+    const st = spentStore(folder, witness === undefined ? spentWitnessFile(folder) : witness, now, false);
+    if (st.keys.has(k)) return true;
+    return st.since != null && !(Number.isFinite(atMs) && atMs > st.since);
+  } catch {
+    return true; // error-ignored: the store does not read, so the word counts as used (the push asks)
+  }
+}
+
+/**
+ * OWNER-RECORD-PROTECT-1 r1 (gap H1): records key `k` (a record kept outside spendOwnerLineWhy) as one log row, once, so
+ * a later loss of its marker file is seen (spentKeyUsed). Never throws; false when the row was not written.
+ */
+function recordSpentKey(folder, k, { witness = undefined, now = Date.now() } = {}) {
+  if (typeof folder !== 'string' || !folder || typeof k !== 'string' || !k) return false;
+  try {
+    const dir = require('node:path').join(folder, SPENT_DIR);
+    require('node:fs').mkdirSync(dir, { recursive: true });
+    const wfile = witness === undefined ? spentWitnessFile(folder) : witness;
+    return withLedgerLock(dir, () => {
+      const st = spentStore(folder, wfile, now, true);
+      return st.keys.has(k) || ledgerAppend(folder, wfile, st, { k, at: now }, now);
+    });
+  } catch {
+    return false; // error-ignored: the marker file alone holds the use, as before this change
+  }
+}
+
 /** OWNER-SPENT-DENY-1: spendOwnerLineWhy's answer when the owner line already gave its one pass. */
 const SPENT_ALREADY = 'spent';
 
@@ -661,6 +697,10 @@ module.exports = {
   spendOwnerLineWhy,
   SPENT_ALREADY,
   ownerLineUnspent,
+  ownerLineUnspentWhy,
+  spentKeyUsed,
+  recordSpentKey,
+  withLedgerLock,
   spentWitnessFile,
   LEDGER_FILE,
   settleOwnerSpends,

@@ -2,12 +2,20 @@
 // store never makes a used owner line count as fresh (fail closed), and a line said after the loss passes at once.
 import { describe, it, expect, afterAll } from 'vitest';
 import { createRequire } from 'node:module';
-import { existsSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 const require = createRequire(import.meta.url);
 const SP = require('../../../../plugin/scripts/orchestrator/lib/approval/spend.js');
+
+const PB = require('../../../../plugin/scripts/orchestrator/lib/pushBatch.js');
+
+/** A spent marker's file name (spend.js: the first 40 hex of the key's sha256). */
+const hashKey = (key: string) => require('node:crypto').createHash('sha256').update(key).digest('hex').slice(0, 40);
+/** One owner chat row as Claude Code writes it (a user row with origin human). */
+const ownerRow = (uuid: string, text: string, at: number) =>
+  JSON.stringify({ type: 'user', origin: { kind: 'human' }, uuid, timestamp: new Date(at).toISOString(), message: { role: 'user', content: text } });
 
 const made: string[] = [];
 afterAll(() => {
@@ -176,6 +184,20 @@ describe('OWNER-RECORD-PROTECT-1: a lost spent store fails closed for old lines,
     expect(s.spend('uuid:a', 500, 1300)).toBe(SP.SPENT_ALREADY);
   });
 
+  // r1 (tests H1): the plain "rm marker" form. The log stays whole, so it is no loss; the log's row alone keeps it spent.
+  it('a deleted marker alone (the log intact) keeps the used line spent, with no loss recorded', () => {
+    const s = store('marker');
+    expect(s.spend('uuid:a', 500, 1000)).toBe(true);
+    unlinkSync(join(s.folder, SP.SPENT_DIR, hashKey('uuid:a')));
+    expect(s.spend('uuid:a', 500, 2000)).toBe(SP.SPENT_ALREADY);
+    expect(SP.ownerLineUnspentWhy(s.folder, 'uuid:a', { atOf: () => 500, witness: s.witness, now: 2100 })).toBe(SP.SPENT_ALREADY);
+    // An unused line said before the marker went still passes: nothing was lost, so nothing older is closed.
+    expect(s.spend('uuid:b', 400, 2200)).toBe(true);
+    const rows = readFileSync(s.ledger, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+    expect(rows.some((r) => r.reset != null)).toBe(false);
+    expect(existsSync(join(s.folder, SP.AUTO_SAID_FILE))).toBe(false);
+  });
+
   it('a store with no log and no witness yet (first use) keeps working as before', () => {
     const s = store('first');
     expect(SP.spendOwnerLineWhy(s.folder, 'uuid:a', { witness: s.witness })).toBe(true);
@@ -185,5 +207,164 @@ describe('OWNER-RECORD-PROTECT-1: a lost spent store fails closed for old lines,
     expect(SP.spendOwnerLine(d.folder, 'uuid:b')).toBe(true);
     expect(SP.spendOwnerLine(d.folder, 'uuid:b')).toBe(false);
     expect(existsSync(SP.spentWitnessFile(d.folder))).toBe(true);
+  });
+});
+
+// r1 (tests M1): the log's lock keeps the running hash in order across parallel hook processes.
+describe('OWNER-RECORD-PROTECT-1: withLedgerLock', () => {
+  const lockDir = (tag: string) => {
+    const s = store(tag);
+    const dir = join(s.folder, SP.SPENT_DIR);
+    mkdirSync(dir, { recursive: true });
+    return { s, dir, lock: join(dir, 'ledger.lock') };
+  };
+
+  it('a free lock is taken and given back, also when the work throws', () => {
+    const { dir, lock } = lockDir('lock-free');
+    expect(SP.withLedgerLock(dir, () => (existsSync(lock) ? 'held' : 'not held'))).toBe('held');
+    expect(existsSync(lock)).toBe(false);
+    expect(() =>
+      SP.withLedgerLock(dir, () => {
+        throw new Error('fake-work-failed');
+      }),
+    ).toThrow('fake-work-failed');
+    expect(existsSync(lock)).toBe(false);
+  });
+
+  it('a lock another process holds is waited for and left in place; the work still runs (no stop)', () => {
+    const { dir, lock } = lockDir('lock-held');
+    writeFileSync(lock, '');
+    const t0 = Date.now();
+    expect(SP.withLedgerLock(dir, () => 'ran')).toBe('ran');
+    expect(Date.now() - t0).toBeGreaterThanOrEqual(200);
+    expect(existsSync(lock)).toBe(true);
+  });
+
+  it('a stale lock (over 10 s) is taken over and removed after the work', () => {
+    const { dir, lock } = lockDir('lock-stale');
+    writeFileSync(lock, '');
+    const old = new Date(Date.now() - 60_000);
+    utimesSync(lock, old, old);
+    expect(SP.withLedgerLock(dir, () => existsSync(lock))).toBe(true);
+    expect(existsSync(lock)).toBe(false);
+  });
+
+  it('spends and refunds under the lock keep the hash chain whole: no false loss closes an older unused line', () => {
+    const { s } = lockDir('lock-chain');
+    for (let i = 0; i < 12; i++) expect(s.spend(`uuid:c${i}`, 1000 + i, 2000 + i)).toBe(true);
+    expect(SP.settleOwnerSpends('deny')).toBeGreaterThanOrEqual(12);
+    for (let i = 0; i < 12; i++) expect(s.spend(`uuid:c${i}`, 1000 + i, 3000 + i)).toBe(true);
+    // A line said long before every spend still passes: the store is whole (a broken chain would close it).
+    expect(s.spend('uuid:early', 1, 4000)).toBe(true);
+    SP.settleOwnerSpends('allow');
+  });
+});
+
+// r1 (tests M2): the real caller, ownerAnswerOptions, reads the line's time from the transcript.
+describe('OWNER-RECORD-PROTECT-1: ownerAnswerOptions after a loss', () => {
+  const session = (tag: string) => {
+    const s = store(tag);
+    const transcript = join(s.root, 'session.jsonl');
+    const t0 = Date.now();
+    writeFileSync(transcript, `${ownerRow('old-1', 'ja', t0 - 60_000)}\n`);
+    return { ...s, transcript, t0, add: (uuid: string, at: number) => appendFileSync(transcript, `${ownerRow(uuid, 'ja', at)}\n`) };
+  };
+
+  it('a used line stays spent after the store is deleted; a line said after the loss passes once', () => {
+    const s = session('caller');
+    const o = SP.ownerAnswerOptions(s.transcript, () => s.folder);
+    expect(o.ownerSpend('uuid:old-1')).toBe(true);
+    SP.settleOwnerSpends('allow');
+    rmSync(join(s.folder, SP.SPENT_DIR), { recursive: true, force: true });
+    expect(o.ownerSpend('uuid:old-1')).toBe(SP.SPENT_ALREADY);
+    s.add('new-1', s.t0 + 60_000);
+    expect(o.ownerSpend('uuid:new-1')).toBe(true);
+    expect(o.ownerSpend('uuid:new-1')).toBe(SP.SPENT_ALREADY);
+    SP.settleOwnerSpends('allow');
+  });
+
+  it('after a loss, a key that is not the newest owner line has no known time and counts as spent', () => {
+    const s = session('caller-key');
+    const o = SP.ownerAnswerOptions(s.transcript, () => s.folder);
+    expect(o.ownerSpend('uuid:old-1')).toBe(true);
+    SP.settleOwnerSpends('allow');
+    rmSync(join(s.folder, SP.SPENT_DIR), { recursive: true, force: true });
+    s.add('new-2', s.t0 + 60_000);
+    expect(o.ownerSpend('uuid:not-in-transcript')).toBe(SP.SPENT_ALREADY);
+  });
+
+  it('a held call (HELD_SPENDS) reads the loss the same way and writes no marker', () => {
+    const s = session('caller-held');
+    const o = SP.ownerAnswerOptions(s.transcript, () => s.folder);
+    expect(o.ownerSpend('uuid:old-1')).toBe(true);
+    SP.settleOwnerSpends('allow');
+    rmSync(join(s.folder, SP.SPENT_DIR), { recursive: true, force: true });
+    SP.holdOwnerSpend(s.transcript);
+    try {
+      expect(o.ownerSpend('uuid:old-1')).toBe(SP.SPENT_ALREADY);
+      s.add('new-3', s.t0 + 60_000);
+      expect(o.ownerSpend('uuid:new-3')).toBe(true);
+      expect(existsSync(join(s.folder, SP.SPENT_DIR, hashKey('uuid:new-3')))).toBe(false);
+    } finally {
+      SP.releaseOwnerSpend(s.transcript);
+    }
+    expect(o.ownerSpend('uuid:new-3')).toBe(true);
+    SP.settleOwnerSpends('allow');
+  });
+});
+
+// r1 (gap H1): the used "push" word markers live in owner-said-spent/ too, and a loss must not make a used word fresh.
+describe('OWNER-RECORD-PROTECT-1: the push word markers (pushBatch.js chatWordCheck)', () => {
+  const TIP = 'a'.repeat(40);
+  const chat = (tag: string) => {
+    const s = store(tag);
+    mkdirSync(s.folder, { recursive: true });
+    const transcript = join(s.root, 'session.jsonl');
+    const t0 = Date.now();
+    writeFileSync(transcript, `${ownerRow('push-1', 'push', t0 - 60_000)}\n`);
+    const check = (now: number) => {
+      const r = PB.chatWordCheck({ cfg: { push: { ciWatch: 'github' } }, transcript, folder: s.folder, tip: TIP, timeLog: join(s.folder, 'times.jsonl'), now });
+      if (r.skip) expect(r.commit()).toBe(true);
+      return r;
+    };
+    const mark = (uuid: string) => join(s.folder, PB.CHAT_WORD_MARK_DIR, PB.chatWordMarkName(`uuid:${uuid}`));
+    return { ...s, transcript, t0, check, mark, add: (uuid: string, at: number) => appendFileSync(transcript, `${ownerRow(uuid, 'push', at)}\n`) };
+  };
+
+  it('a fresh push word still passes, and its use is one row in the log', () => {
+    const c = chat('word-fresh');
+    expect(c.check(c.t0).skip).toBe(true);
+    expect(existsSync(c.mark('push-1'))).toBe(true);
+    const rows = readFileSync(c.ledger, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+    expect(rows.filter((r) => r.k === PB.chatWordMarkName('uuid:push-1'))).toHaveLength(1);
+    // A re-push on the same word (its marker in place) still passes and adds no second row.
+    expect(c.check(c.t0 + 1000).skip).toBe(true);
+    expect(readFileSync(c.ledger, 'utf8').trim().split('\n')).toHaveLength(rows.length);
+  });
+
+  it('a deleted word marker alone (the log intact) does not make the used word fresh', () => {
+    const c = chat('word-marker');
+    expect(c.check(c.t0).skip).toBe(true);
+    rmSync(c.mark('push-1'));
+    rmSync(join(c.folder, PB.CHAT_WORD_FILE), { force: true });
+    expect(c.check(c.t0 + 1000)).toMatchObject({ skip: false, why: expect.stringMatching(/was lost/) });
+  });
+
+  it('a deleted spent folder keeps the used word spent; a push said after the loss passes', () => {
+    const c = chat('word-folder');
+    expect(c.check(c.t0).skip).toBe(true);
+    rmSync(join(c.folder, SP.SPENT_DIR), { recursive: true, force: true });
+    rmSync(join(c.folder, PB.CHAT_WORD_FILE), { force: true });
+    expect(c.check(c.t0 + 1000)).toMatchObject({ skip: false, why: expect.stringMatching(/was lost/) });
+    c.add('push-2', c.t0 + 60_000);
+    expect(c.check(c.t0 + 61_000).skip).toBe(true);
+  });
+
+  it('a cut log (the witness ahead of it) keeps the used word spent', () => {
+    const c = chat('word-cut');
+    expect(c.check(c.t0).skip).toBe(true);
+    writeFileSync(c.ledger, '');
+    rmSync(c.mark('push-1'));
+    expect(c.check(c.t0 + 1000).skip).toBe(false);
   });
 });
