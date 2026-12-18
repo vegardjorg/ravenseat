@@ -52,7 +52,8 @@ const GIT_TIMEOUT_MS = 120_000;
 /** GITFLOW-3: the pulse waits less for one git call; a slow remote is tried again at the next due fetch. */
 const AUTO_GIT_TIMEOUT_MS = 30_000;
 /** GITFLOW-3: the time of the pulse's last fetch (the 10-minute throttle). */
-const AUTO_STATE = 'git-sync-auto.json';
+const STORE_FAMILIES = require('./lib/store/families.js');
+const AUTO_STATE = STORE_FAMILIES.family('git-sync-auto').file;
 const short = (sha) => String(sha ?? '').slice(0, 12);
 
 /** git in the main checkout with a time limit and no prompt: { status, stdout, stderr }. */
