@@ -1015,3 +1015,48 @@ describe('PARTIAL: receive and merge follow one rule (PARTIAL-AGREE-1)', () => {
     expect(m.all).toMatch(/open review item/);
   });
 });
+
+// FIX-BRIEF-FINDINGS-1 (seen 18.12): with open review items and no findings file, resume --reason fix said "Round cause:
+// unclear (no findings with a severity and no red check)" and wrote a brief with only the generic fix-round text. Now
+// the open H/M items go into the brief and the round's findings file, and give the cause (cli/run.mjs openFixItems).
+describe('resume --reason fix with open review items and no findings file', () => {
+  it('writes the open M item into the fix brief and gives review-M as the round cause, not unclear', () => {
+    const p = project();
+    const file = path.join(p.folder, 'queue.json');
+    const q = JSON.parse(fs.readFileSync(file, 'utf8'));
+    const item = (key: string, severity: string, line: number, text: string, status = 'open') => ({
+      key,
+      code: key.split(':')[1],
+      status,
+      severity,
+      mark: 'mechanical',
+      // A code kind (lib/errorRoute.js): the round goes on without an owner call.
+      class: 'correctness',
+      file: 'lib/A.ts',
+      line,
+      text,
+      reviewer: 'reviewer',
+      round: 1,
+      disposition: null,
+    });
+    q.tasks[0].review_items = [
+      item('reviewer-tests#1:M1', 'M', 7, 'the new branch has no test that fails without the fix'),
+      item('reviewer#1:L1', 'L', 2, 'a low one that stays out of the list'),
+      item('reviewer#1:M2', 'M', 3, 'a closed one that stays out too', 'closed'),
+    ];
+    fs.writeFileSync(file, JSON.stringify(q));
+    const r = p.run(['resume', 'A', '--reason', 'fix']);
+    expect(r.code, r.all).toBe(0);
+    expect(r.all).toMatch(/Round cause: review-M \(1 MEDIUM finding\(s\) in the open review items: reviewer-tests#1:M1\)/);
+    expect(r.all).not.toMatch(/Round cause: unclear/);
+    expect((p.find().resumed as { cause?: string }[] | undefined)?.at(-1)?.cause).toBe('review-M');
+    const scratch = path.join(p.folder, 'scratch');
+    const prompt = fs.readFileSync(path.join(scratch, 'prompt-A-r1.md'), 'utf8');
+    expect(prompt).toContain('- reviewer-tests#1:M1 M mechanical lib/A.ts:7: the new branch has no test that fails without the fix');
+    expect(prompt).not.toContain('reviewer#1:L1');
+    expect(prompt).not.toContain('reviewer#1:M2');
+    expect(prompt).not.toMatch(/There are no review findings for this round/);
+    // The items are the round's findings file too, so a --new-agent retry and the delta review read them.
+    expect(fs.readFileSync(path.join(scratch, 'findings-A-r1.md'), 'utf8')).toContain('reviewer-tests#1:M1');
+  });
+});
