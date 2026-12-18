@@ -143,6 +143,10 @@ export function cmdResolve() {
     const stray = strayIdError(queue, sp, process.argv.slice(2)); if (stray) die(stray);
     // RESOLVE-HELP-1: under the lock, so the check reads the resolutions as they are now.
     const bare = noAnswerError(a, queue, sp); if (bare) die(bare);
+    // RESOLVE-GRANT-APPLY-1 (FR-146): a FILE GRANT registered without --action gets the action its text names, written
+    // on the question under this lock, so the grant is applied below and the park rules (autoUnblock) read it too.
+    const grantStop = grantPrecheck(queue, sp, choice, before);
+    if (grantStop) die(grantStop);
     const s = L.resolve(queue, sp, { answer, choice, by: val('--by') ?? null, early: a.includes('--early'), now });
     if (s.error.length) die(`Nothing resolved:\n  ${s.error.join('\n  ')}`);
     // RESOLVE-SAID-1: an owner answer keeps the owner's chat line (--owner-said) on each resolution written now.
@@ -152,6 +156,10 @@ export function cmdResolve() {
     const AU = require('./lib/autoUnblock.js');
     // OWN-APPLY: the picked option's action, before the continue below (AUTO-PARK-3: a grant's park reads whether it applied).
     const action = before ? applyChoiceAction(queue, sp[0], before, choice, now) : null;
+    // RESOLVE-GRANT-APPLY-1: never closed as granted while a file of the grant is still not owned (not the owner, in a
+    // track, answered before, refused): nothing is stored, and the refusal says why.
+    const ungranted = before ? grantMissing(queue, before.q, choice) : null;
+    if (ungranted) die(`Nothing resolved: ${action?.line ?? `ACTION ${sp[0]}: not applied.`}\n  ${ungranted}`);
     // AUTO-PARK-3: the answer to a FILE GRANT a parked task waits on: approve marks it for its next round (the resume
     // below), decline keeps it parked with the reason. Before continuePlan, which then leaves both parks alone.
     const picked = before && choice != null ? L.pickChoice(before.q, choice).choice : null;
@@ -236,6 +244,55 @@ function grantResume(id, scratch) {
     `START GRANT ${id}: the grant is applied, but its next round was not prepared (resume exit ${r.status ?? '?'}${said ? `: ${cut(said, 200)}` : ''}). ` +
       `Next: ${CLI} resume ${id} --reason context${scratch ? ` --scratchpad ${scratch}` : ''}`,
   );
+}
+
+/**
+ * RESOLVE-GRANT-APPLY-1 (FR-146): before the answer is stored, under the lock. A FILE GRANT picked with --choice on
+ * several ids, or a grant choice whose files cannot be read from the question, is refused (the text); a FILE GRANT
+ * registered without --action gets the action its text names (lib/questionActions.js effectiveActions) on the question
+ * and on `before`, so applyChoiceAction adds the files in this same call. null when the resolve may go on.
+ */
+function grantPrecheck(queue, sp, choice, before) {
+  if (choice == null) return null;
+  if (sp.length > 1) {
+    for (const id of sp) {
+      const q = queue.question?.[id] ?? null;
+      const picked = q ? L.pickChoice(q, choice).choice : null;
+      if (picked != null && (QACT.actionFor(q, picked) || QACT.grantWithoutAction(q, picked)))
+        return `Nothing resolved: ${id} is a file grant; answer it on its own (${CLI} resolve ${id} --choice ${choice} --by owner), so its files are added in the same call.`;
+    }
+    return null;
+  }
+  const q = before?.q;
+  if (!q) return null;
+  const picked = L.pickChoice(q, choice).choice;
+  if (picked != null && QACT.grantWithoutAction(q, picked))
+    return (
+      `Nothing resolved: ${sp[0]} reads as a file grant ("${picked}"), but the task and files in its text cannot be read, so no file would be added. ` +
+      `Register its action first (${CLI} question ${sp[0]} --action "<n>=<task>:<files>"), or answer another choice.`
+    );
+  const stored = queue.question?.[sp[0]];
+  const eff = q.actions == null ? QACT.effectiveActions(q) : null;
+  if (eff && stored && typeof stored === 'object') {
+    q.actions = L.cloneJson(eff);
+    stored.actions = L.cloneJson(eff);
+  }
+  return null;
+}
+
+/**
+ * RESOLVE-GRANT-APPLY-1: after the action ran, the files of the picked grant its task does not own yet; the reason
+ * line when any is missing (the resolve is then refused, so a grant is never closed with its files left out), else null.
+ */
+function grantMissing(queue, q, choice) {
+  const picked = choice == null ? null : L.pickChoice(q, choice).choice;
+  const act = picked == null ? null : QACT.actionFor(q, picked);
+  if (!act) return null;
+  const o = (queue.tasks ?? []).find((t) => t?.id === act.task);
+  const owned = new Set(Array.isArray(o?.owned_files) ? o.owned_files : []);
+  const missing = act.addFiles.filter((f) => !owned.has(f));
+  if (!missing.length) return null;
+  return `The file grant stays open: ${missing.join(', ')} is not in ${act.task}'s owned_files, and a grant is never closed with its files left out. Answer --by owner outside a track (the owner's line names the question and the files), or pick another choice.`;
 }
 
 /**
