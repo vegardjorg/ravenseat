@@ -616,7 +616,11 @@ function reviewGate({ required, since, reports, sha, round, tip }) {
     const after = (reports ?? [])
       .filter((r) => r?.type === type && r.report && Date.parse(r.time ?? '') > from)
       .sort((p, q) => Date.parse(p.time) - Date.parse(q.time));
-    const mine = after.filter((r) => !bind || boundTo(r, sha, round));
+    const bound = after.filter((r) => !bind || boundTo(r, sha, round));
+    // CLW-3 fix round 1 (M1): a file report fills a reviewer with no transcript report; it never replaces one, so a later
+    // clean file cannot stand in for a transcript's HIGH.
+    const fromTranscripts = bound.filter((r) => !r.file);
+    const mine = fromTranscripts.length ? fromTranscripts : bound;
     const last = mine.at(-1);
     if (!last) {
       out.missing.push(type);
@@ -714,7 +718,8 @@ function reportsOf(agents, chosen, logic) {
 // review-<type>-<client>.md, for example review-reviewer-security-codex.md. The whole file is the answer: its FINDINGS
 // lines as in a transcript answer, and the review binding line receive put in the reviewer's prompt (bindingLine), copied
 // in. Without that line the report still becomes items, but the merge gate never counts it (fail closed, as an unbound
-// transcript). Only a client the host does not start as its own agent may answer in a file (the caller passes those
+// transcript). In the gate a file report only fills a reviewer type with no bound transcript report, never replaces one
+// (reviewGate). Only a client the host does not start as its own agent may answer in a file (the caller passes those
 // ids: cli/tracks.mjs fileReportClients); a Claude reviewer's report comes from its transcript only.
 
 /** review-<type>-<client>.md: the type is a reviewer type (lower case, dashes), the client one registered id word. */
@@ -763,11 +768,14 @@ function unboundHint(gate, { short, id, cli }) {
     file
       ? bound
         ? `${type} answered in ${file} for commit ${short(bound.sha)}, review round ${bound.round}`
-        : `${type} answered in ${file} with no review binding line (copy the "Review binding:" line of its prompt into the file)`
+        : `${type} answered in ${file} with no review binding line`
       : bound
         ? `${type} answered for commit ${short(bound.sha)}, review round ${bound.round}`
         : `${type} answered with no review binding in its first message`,
   );
+  // CLW-3 fix round 1 (L1): file reports only get the file's own remedy; a transcript keeps the first-message one.
+  if (list.every((x) => x.file))
+    return ` (${each.join('; ')}: copy the "Review binding:" line of the reviewer's prompt from the last ${cli} receive ${id} into the file)`;
   return (
     ` (${each.join('; ')}: the binding is read from the reviewer's first message only, so a reviewer continued with ` +
     `SendMessage keeps its first round's; start a new reviewer with the message ${cli} receive ${id} printed)`

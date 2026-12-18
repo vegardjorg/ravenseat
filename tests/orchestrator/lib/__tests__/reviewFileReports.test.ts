@@ -92,6 +92,18 @@ describe('the merge gate with a file report', () => {
     expect(R.gateLines('X-1', other)![0]).toContain(`answered in review-reviewer-security-codex.md for commit ${B.slice(0, 12)}`);
   });
 
+  it('a later clean file never replaces a bound transcript report: a Claude HIGH still stops', () => {
+    const transcript = { type: 'reviewer-security', time: T2, report: RES.reportFindings('FINDINGS H=1 M=0 L=0'), bound: { sha: A, round: 1 } };
+    const g = R.mergeGate(task, { tip: A, reports: [transcript, ...reports(clean(A, 1), '2026-12-18T12:00:00.000Z')] });
+    expect(g.high).toEqual([{ type: 'reviewer-security', H: 1 }]);
+  });
+
+  it('the stop for an unbound file names the file remedy only, not the first-message one', () => {
+    const line = R.gateLines('X-1', R.mergeGate(task, { tip: A, reports: reports('FINDINGS H=0 M=0 L=0') }))![0];
+    expect(line).toContain('copy the "Review binding:" line of the reviewer\'s prompt from the last ravenseat receive X-1 into the file');
+    expect(line).not.toContain('first message');
+  });
+
   it('its findings become items like a transcript report', () => {
     const r = reports(`${R.bindingLine({ sha: A, round: 1 })}\nFINDINGS H=0 M=1 L=0\nFINDING M1 M mechanical unchecked-error @ src/a.ts:3 | the result is ignored`)[0];
     const items = R.itemsFromReport(r.report, { reviewer: r.type, round: R.reportRound(task, r) });
