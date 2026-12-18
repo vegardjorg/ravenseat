@@ -1,0 +1,1 @@
+Changed: the board's Statistics view draws its header, tabs and placeholders at once and fills each tab as its figures arrive; after a queue change it shows the last figures at once, marked "Updating", while fresh ones are built in the background.

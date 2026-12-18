@@ -351,10 +351,12 @@ describe('ST-C: the four sub-tabs, their folds and figures', () => {
       elSource,
       'const store = globalThis.__stcStore;',
       "const t = { view: 'statistics', stat: { data: null, version: 'v1', error: null } };",
+      // core.js's main (STATS-INSTANT-1: drawStatistics draws into it).
+      "const main = document.createElement('main');",
       statSource,
     ].join('\n');
     (0, eval)(
-      `${src}\n;globalThis.__stcTabs = { HELP_TEXTS, statTabList, lowerSections, topRow, openStatTab, chooseStatTab, refocusTab, qualitySectionOf, machineSectionOf, efficiencySectionOf, waitsBlock, deliveryCard, autonomyTables };`,
+      `${src}\n;globalThis.__stcTabs = { HELP_TEXTS, statTabList, lowerSections, topRow, openStatTab, chooseStatTab, refocusTab, qualitySectionOf, machineSectionOf, efficiencySectionOf, waitsBlock, deliveryCard, autonomyTables, drawStatistics, attentionStrip, statFocusLine, costSectionOf, flowSectionOf, t, main };`,
     );
     T = (globalThis as any).__stcTabs;
   });
@@ -728,6 +730,92 @@ describe('ST-C: the four sub-tabs, their folds and figures', () => {
       document.body.innerHTML = '';
       page();
       expect(fold().open).toBe(false);
+    });
+  });
+
+  // STATS-INSTANT-1: the frame before any data, each part filled as it arrives, and a panel from its part the same as
+  // from the whole answer (the parts are cut by data/statistics.mjs statPart).
+  describe('STATS-INSTANT-1: the frame first, then the parts', () => {
+    let statPart: (data: unknown, name: string) => any;
+    beforeAll(async () => {
+      ({ statPart } = await import('../../../../plugin/scripts/orchestrator/queue-board/data/statistics.mjs'));
+    });
+    const draw = (stat: Record<string, unknown>) => {
+      T.t.stat = { data: null, version: null, error: null, ...stat };
+      T.main.textContent = '';
+      T.drawStatistics();
+      return T.main as HTMLElement;
+    };
+    const panel = (root: Element, tab: string) => root.querySelector(`[role="tabpanel"][data-tab="${tab}"]`) as HTMLElement;
+    const part = (name: string, d = data()) => ({ days: 14, version: `${name}-v`, data: statPart(d, name), updating: false });
+
+    it('before the first answer: the header, the window choice, the tabs, five tile frames and a skeleton per panel', () => {
+      const root = draw({});
+      expect(root.querySelector('h2')!.textContent).toBe('Statistics');
+      expect(root.querySelectorAll('.stat-window button')).toHaveLength(3);
+      expect(tabs(root).map((b) => b.textContent)).toEqual(['Cost and tokens', 'Flow and speed', 'Quality and autonomy', 'Machine and health']);
+      expect(panels(root)).toHaveLength(4);
+      for (const p of panels(root)) {
+        expect(p.getAttribute('aria-busy')).toBe('true');
+        expect(p.querySelector('.checks-skeleton')).not.toBeNull();
+        expect(p.querySelector('[role="status"]')!.textContent).toContain('Fetching');
+      }
+      expect(shown(root)).toEqual(['cost']);
+      const tiles = root.querySelector('.keyFigures')!;
+      expect(tiles.getAttribute('aria-busy')).toBe('true');
+      expect([...tiles.querySelectorAll('.tile-name')].map((x) => x.textContent)).toEqual([
+        'Cost per merged task',
+        'Done vs added per day',
+        'Right first time',
+        'Open questions',
+        'Quota',
+      ]);
+      expect(root.querySelector('[role="status"]')!.textContent).toBe('Fetching the statistics …');
+      expect(root.textContent).not.toContain('Could not');
+    });
+
+    it('each panel fills as its part arrives; the others keep their skeleton and never take its data', () => {
+      let root = draw({ parts: { machine: part('machine') } });
+      expect(panel(root, 'machine').getAttribute('aria-busy')).toBeNull();
+      expect(panel(root, 'machine').querySelector('.checks-skeleton')).toBeNull();
+      for (const tab of ['cost', 'flow', 'quality']) expect(panel(root, tab).getAttribute('aria-busy')).toBe('true');
+      expect(root.querySelector('.keyFigures')!.getAttribute('aria-busy')).toBe('true');
+      // The summary arrives: the tiles are drawn, the tabs without a part still wait.
+      root = draw({ parts: { machine: part('machine'), summary: part('summary') }, data: statPart(data(), 'summary'), version: 'summary-v' });
+      expect(root.querySelector('.keyFigures')!.getAttribute('aria-busy')).toBeNull();
+      expect(root.querySelectorAll('.keyFigures .tile')).toHaveLength(5);
+      expect(panel(root, 'cost').getAttribute('aria-busy')).toBe('true');
+    });
+
+    it('never: a figure goes missing; each panel and the summary show from their part what they show from the whole answer', () => {
+      const d = data();
+      d.sections.top.quota.warn = true;
+      const whole = T.lowerSections(d);
+      for (const [i, tab] of ['cost', 'flow', 'quality', 'machine'].entries()) {
+        const fromPart = draw({ parts: { [tab]: part(tab, d) } });
+        expect(panel(fromPart, tab).textContent, tab).toBe(whole[i].textContent);
+        expect(panel(fromPart, tab).querySelectorAll('svg, table, .stat-card').length, tab).toBe(whole[i].querySelectorAll('svg, table, .stat-card').length);
+      }
+      const s = statPart(d, 'summary');
+      expect(T.topRow(s).textContent).toBe(T.topRow(d).textContent);
+      expect(T.attentionStrip(s)!.textContent).toBe(T.attentionStrip(d)!.textContent);
+      expect(T.statFocusLine(s)?.textContent).toBe(T.statFocusLine(d)?.textContent);
+    });
+
+    it('an answer that is being rebuilt says "Updating" (a status, not an alert) over the last figures', () => {
+      const p = { ...part('summary'), updating: true };
+      const root = draw({ parts: { summary: p }, data: p.data, version: p.version });
+      const line = root.querySelector('.stat-state')!;
+      expect(line.getAttribute('role')).toBe('status');
+      expect(line.textContent).toContain('Updating');
+      expect(root.querySelectorAll('.keyFigures .tile')).toHaveLength(5);
+    });
+
+    it('a failure before any part arrived: the header and one alert line, no skeletons that never fill', () => {
+      const root = draw({ error: 'HTTP 503' });
+      expect(root.querySelector('h2')!.textContent).toBe('Statistics');
+      expect(root.querySelector('[role="alert"]')!.textContent).toBe('Could not build the statistics: HTTP 503');
+      expect(root.querySelector('.checks-skeleton')).toBeNull();
     });
   });
 

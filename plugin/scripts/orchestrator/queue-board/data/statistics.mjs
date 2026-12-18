@@ -1031,6 +1031,7 @@ export function statisticsData(ctx) {
         if (gen === statGen) {
           statJobs.delete(win);
           lastBuilt.set(win, Date.now());
+          if (job.again) startJob(win, refreshGap());
         }
       }
     })();
@@ -1053,6 +1054,9 @@ export function statisticsData(ctx) {
     const have = partStore.get(win)?.[part];
     if (have?.key === key) return { version: have.version, data: have.data, updating: false };
     let job = statJobs.get(win);
+    // A build runs for older inputs (they changed while it ran): one more build follows it, so the change is not left
+    // waiting for the next poll.
+    if (job?.key && job.key !== key) job.again = true;
     if (have) {
       // A busy queue changes the inputs all the time: a new build starts at most once per gap (held back, not skipped).
       if (!job) startJob(win, Math.max(0, refreshGap() - (Date.now() - (lastBuilt.get(win) ?? 0))));
