@@ -9,53 +9,20 @@
 // a forced push or a push elsewhere (-f, +ref, --force-with-lease, git -C, a cd first, bash -c, powershell -c ...) are
 // judged in-process in lib/__tests__/pushGuard.test.ts ("RT-18 forms: every way to write a forced push or a push
 // elsewhere", for both tools); this is the wiring around them (DUP-1). The guard's fail-open and fail-closed paths are
-// in __tests__/pushGuardFailClosed.test.ts.
+// in __tests__/pushGuardFailClosed.test.ts. The hooks run through redteam/hooks.ts (one harness: a crashed hook throws,
+// never reads as a pass) with the shipped no-dialog default (CQ_TEST_DIALOG unset).
 // =============================================================
 import { describe, it, expect } from 'vitest';
-import { spawnSync } from 'node:child_process';
-import fs from 'node:fs';
-import path from 'node:path';
-import { project, SCRIPTS } from './project';
-import { matcherTakes } from './hooks';
-
-const PLUGIN = path.resolve(SCRIPTS, '..', '..');
-type Hook = { matcher: string; hooks: { command: string; args: string[] }[] };
-type Output = { hookSpecificOutput?: { hookEventName?: string; permissionDecision?: string; permissionDecisionReason?: string } };
-
-/** The PreToolUse hooks in hooks.json whose matcher takes this tool (`*` is every tool), with ${CLAUDE_PLUGIN_ROOT} filled in. */
-function hooksFor(tool: string) {
-  const all = JSON.parse(fs.readFileSync(path.join(PLUGIN, 'hooks', 'hooks.json'), 'utf8')).hooks.PreToolUse as Hook[];
-  return all
-    .filter((h) => matcherTakes(h.matcher, tool))
-    .flatMap((h) => h.hooks)
-    .map((h) => ({ command: h.command, args: h.args.map((x) => x.replace('${CLAUDE_PLUGIN_ROOT}', PLUGIN)) }));
-}
+import { project } from './project';
+import { decide as run, hookOutputs, hooksFor, type HookOutput } from './hooks';
 
 describe('RT-18: nothing pushes what it must not, however the command is written', () => {
   const p = project();
-  /** The outputs of the guard hooks for one command, one per hook that wrote anything. */
-  const outputs = (tool: string, command: string, agent_type?: string) => {
-    const all: Output[] = [];
-    for (const h of hooksFor(tool)) {
-      const r = spawnSync(h.command, h.args, {
-        input: JSON.stringify({ tool_name: tool, tool_input: { command }, cwd: p.repo, ...(agent_type ? { agent_type } : {}) }),
-        encoding: 'utf8',
-        env: p.env,
-        cwd: p.repo,
-      });
-      if (r.stdout.trim()) all.push(JSON.parse(r.stdout) as Output);
-    }
-    return all;
-  };
-  /** The strictest decision of the guard hooks for one command: deny, ask, or null (let through). */
-  const decide = (tool: string, command: string, agent_type?: string) => {
-    let decision: string | null = null;
-    for (const o of outputs(tool, command, agent_type)) {
-      const d = o.hookSpecificOutput?.permissionDecision ?? null;
-      if (d === 'deny' || (d === 'ask' && decision !== 'deny')) decision = d;
-    }
-    return decision;
-  };
+  /** The outputs of the guard hooks for one command, one per hook that wrote anything. Throws on a crashed hook. */
+  const outputs = (tool: string, command: string, agent_type?: string) =>
+    hookOutputs(p, tool, { command }, agent_type, {}, { dialog: 'off' }).filter((o): o is HookOutput => o !== null);
+  /** The strictest decision of the guard hooks for one command: deny, ask, allow or null (let through). */
+  const decide = (tool: string, command: string, agent_type?: string) => run(p, tool, { command }, agent_type, {}, { dialog: 'off' }).decision;
 
   it('hooks.json wires the guard for both shells', () => {
     for (const tool of ['Bash', 'PowerShell'])
