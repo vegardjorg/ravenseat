@@ -65,7 +65,8 @@ export function checkPathLists(files, repo = REPO) {
       return ''; // error-ignored: a missing module gives no definition, so its runner counts as unsafe
     }
   };
-  for (const rel of canonAll(repo, files)) {
+  const canon = canonAll(repo, files);
+  for (const rel of canon.rels) {
     if (!rel.startsWith(`${PATH_LIST_SCAN}/`) || !/\.(m?js|cjs)$/.test(rel)) continue;
     if (rel.split('/').some((seg) => seg === 'node_modules' || seg.startsWith('.'))) continue;
     const full = inside(repo, rel);
@@ -81,7 +82,7 @@ export function checkPathLists(files, repo = REPO) {
         'or add an entry with a reason to PATH_LIST_ALLOWED in scripts/lib/repoGuardScans.mjs (tests/guards/gate-23.test.mjs).',
     );
   }
-  return problems;
+  return [...canon.problems, ...problems];
 }
 
 /** True when a path.relative result stays inside its base (not empty, no `..` step out, not another drive). */
@@ -108,6 +109,9 @@ function caseOnDisk(root, segs) {
  * still checked (fail closed). Empty when it does not exist or leaves the repo. Every guard here reads its files
  * through this, so the register triggers, the path lists and the hermetic, rename and seed scans see one form
  * (review PRECHECK-REGISTERS-1 security L2, KS-S62 r2).
+ * Fails closed (KS-S62 r3 security L1): when the root or the path cannot be resolved (realpath or a directory read
+ * throws), it throws an Error whose message is the problem line `precheck: cannot resolve <raw>: <reason>`, never an
+ * empty list, so a volume where realpath fails cannot make every scan pass with nothing checked. canonAll collects it.
  * @returns {string[]}
  */
 export function canonRels(repo, raw) {
@@ -129,13 +133,31 @@ export function canonRels(repo, raw) {
     const real = path.relative(root, fs.realpathSync.native(lexical));
     if (staysInside(real)) out.add(real.split(path.sep).join('/'));
     return [...out];
-  } catch {
-    return []; // error-ignored: an unreadable path is skipped, as a missing one
+  } catch (e) {
+    throw new Error(`precheck: cannot resolve ${String(raw)}: ${e?.code ?? String(e?.message ?? e).split('\n')[0]}`);
   }
 }
 
-/** canonRels over every argv path, each repo path once. */
-const canonAll = (repo, files) => [...new Set(files.flatMap((raw) => canonRels(repo, raw)))];
+/** True for the problem line canonRels throws. */
+const UNRESOLVED = /^precheck: cannot resolve /;
+
+/**
+ * canonRels over every argv path, each repo path once, plus one problem line per path that cannot be resolved
+ * (fail closed: such a path is never skipped silently).
+ * @returns {{ rels: string[], problems: string[] }}
+ */
+function canonAll(repo, files) {
+  const rels = new Set();
+  const problems = [];
+  for (const raw of files) {
+    try {
+      for (const rel of canonRels(repo, raw)) rels.add(rel);
+    } catch (e) {
+      problems.push(String(e?.message ?? e));
+    }
+  }
+  return { rels: [...rels], problems };
+}
 
 const SETTINGS_SRC = `${ORCH_DIR}/lib/settingsRegistry.js`;
 const SINK_SRC = `${ORCH_DIR}/lib/sinkRegister.js`;
@@ -153,8 +175,7 @@ const SINK_SRC = `${ORCH_DIR}/lib/sinkRegister.js`;
  * @returns {string[]}
  */
 export function checkRegisters(files, repo = REPO) {
-  const problems = [];
-  const rels = canonAll(repo, files);
+  const { rels, problems } = canonAll(repo, files);
   const settingsChanged = rels.some(
     (rel) => rel === SETTINGS_SRC || rel === SETTINGS_DOC || /^plugin\/scripts\/orchestrator\/lib\/settings\/[^/]+\.js$/.test(rel),
   );
@@ -239,9 +260,11 @@ export function checkFiles(files, repo = REPO, { e2e = false } = {}) {
   const hermeticBase = baseline('hermeticEnv.baseline.json', readHermeticBaseline);
   const seedBase = baseline('rawQueueSeed.baseline.json', readQueueSeedBaseline);
   const renameAllowed = baseline('renameAllowed.baseline.json', readRenameAllowed);
-  if (!hermeticBase || !seedBase || !renameAllowed) return [...problems, ...e2eProblems];
+  if (!hermeticBase || !seedBase || !renameAllowed) return onceUnresolved([...problems, ...e2eProblems]);
   // canonRels: one form for `..`, absolute and case spellings; a path that leaves the repo is never read.
-  for (const rel of canonAll(repo, files)) {
+  const canon = canonAll(repo, files);
+  problems.push(...canon.problems);
+  for (const rel of canon.rels) {
     if (!CODE.test(rel) || /(^|\/)(node_modules|\.git|\.claude)\//.test(rel)) continue;
     // Containment: an argv path that leaves the repo (../x, an absolute path elsewhere) is skipped, never read.
     const root = path.resolve(repo);
@@ -287,7 +310,13 @@ export function checkFiles(files, repo = REPO, { e2e = false } = {}) {
       }
     }
   }
-  return [...problems, ...e2eProblems];
+  return onceUnresolved([...problems, ...e2eProblems]);
+}
+
+/** The problems with each `precheck: cannot resolve` line once (checkPathLists, checkRegisters and checkFiles each name it). */
+function onceUnresolved(problems) {
+  const seen = new Set();
+  return problems.filter((p) => !UNRESOLVED.test(p) || (!seen.has(p) && seen.add(p)));
 }
 
 /**
