@@ -3192,6 +3192,9 @@ describe('M6: a shell write to the spent witness asks', () => {
     ['positional 1 assigned after set --', 'set -- rm; $1 = .git/a.witness'],
     // Fix round 3 (M2): the names a -c script sets are read too.
     ['x=rm inside the same -c script', "bash -c 'x=rm; $x = .git/a.witness'"],
+    // Fix round 4: the names set in a substitution body or a lead-prefixed -c script are read too.
+    ['x=rm inside a command substitution', 'echo $(x=rm; $x = .git/a.witness)'],
+    ['x=rm inside an env-prefixed -c script', "env bash -c 'y=1; x=rm; $x = .git/a.witness'"],
   ])('%s asks', (_n, command) => {
     const f = AA.ownerRecordShellFinding(command, where);
     expect(f?.decision, command).toBe('ask');

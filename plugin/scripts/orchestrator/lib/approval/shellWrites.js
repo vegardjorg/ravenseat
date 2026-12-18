@@ -573,14 +573,18 @@ function psAssigns(word, { line = '', env = process.env } = {}) {
   // themselves never set x in bash (the expansion comes first), so their words do not count.
   const assignment = new RegExp(`^\\$${name}(?::|$)`);
   const names = new RegExp(`^${name}(?:$|\\+?=|\\[)|=${name}(?:$|\\[)|\\$\\{!?${name}(?!\\w)`);
-  // A shell's script argument (bash -c 'x=rm; $x = …') is lexed as a line of its own, a few levels deep.
+  // The lines readLine reads are lexed too: a shell's script argument after any lead word (env bash -c 'x=rm; $x = …')
+  // and each command substitution body ($(x=rm; $x = …)). More than the cap: not an assignment (fail closed).
   const lines = [String(line)];
-  for (let k = 0; k < lines.length && k < 8; k++) {
+  for (let k = 0; k < lines.length; k++) {
+    if (k >= 16) return false;
+    lines.push(...substitutionBodies(lines[k]));
     for (const cmd of shellCommands(lines[k])) {
       if (assignment.test(cmd.words[0]?.text ?? '') && /^[-+*/]?=$/.test(cmd.words[1]?.text ?? '')) continue;
       if (cmd.words.some((w) => names.test(w.text.replace(/[\\`]/g, '')))) return false;
-      if (cmd.words.length && namedOneOf(cmd.words[0].text, { has: (f) => SHELL_NAME.test(f) })) {
-        for (const w of cmd.words.slice(1)) if (/[\s;&|]/.test(w.text)) lines.push(w.text);
+      const head = commandHead(cmd).words;
+      if (head.length && namedOneOf(head[0].text, { has: (f) => SHELL_NAME.test(f) })) {
+        for (const w of head.slice(1)) if (/[\s;&|]/.test(w.text)) lines.push(w.text);
       }
     }
   }
