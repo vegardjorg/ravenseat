@@ -160,4 +160,15 @@ const HELP_TEXTS = Object.freeze({
     tip: "Thinking share of output: the part of each role's output tokens spent thinking, not on text or tool calls. An estimate.",
     more: { text: 'A role that mostly thinks may do as well at a lower effort; check its fix rate in Roles and models first.' },
   },
+  // ---- ST-INSIGHT-AUTONOMY: the Automatic steps and Agreement tables under Autonomy and your time ----
+  'stat.autonomy.steps': {
+    tip: 'Per automatic step (receive, defer, fix and others) in the window: runs that completed, runs that failed, and tasks someone had already started by hand.',
+    more: { text: 'Often failed: look at ravenseat autonomy for the reasons. Often by hand first: the step may be safe to leave to the queue.' },
+  },
+  'stat.autonomy.agreement': {
+    tip: 'Per question category: how often your answer was the recommendation, and the median time from asked to answered. Under 5 answers shows too few.',
+    more: {
+      text: 'Over 90 % followed: the category is a candidate for more autonomy. Approve, QA and bulk answers do not count.',
+    },
+  },
 });

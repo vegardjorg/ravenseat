@@ -14,11 +14,12 @@
 //
 // Used by: cli/owner.mjs (resolve, approve, qa) and cli/taskEdit.mjs (cancel --remark declined). The board and
 // /ravenseat:decide run those same commands, so this is the one place. Written with logEvent, which fails open.
+// agreement(rows) reads them back for the board's Statistics (queue-board/data/statistics.mjs autonomySection).
 // Tested in: lib/__tests__/decisionRows.test.ts.
 // =============================================================
 'use strict';
 
-const { categoryOf, UNCATEGORIZED } = require('./askCatalog.js');
+const { categoryOf, titleOf, UNCATEGORIZED } = require('./askCatalog.js');
 
 /** Who counts in "followed": the owner, from the main session or the board. Anyone else (an agent, auto) does not. */
 const COUNTED_BY = new Set(['owner', 'theBoard']);
@@ -100,4 +101,51 @@ function taskRow({ verb, task, chosen, note = false, by = null, surface = 'cli',
   };
 }
 
-module.exports = { COUNTED_BY, MACHINE, surfaceOf, followedOf, resolveRow, taskRow };
+/** ST-INSIGHT-AUTONOMY: fewer answers than this in a category and its agreement share says too few (pct null). */
+const AGREEMENT_MIN = 5;
+
+/** The middle value of a list of numbers (the mean of the two middle ones for an even count), null for none. Pure. */
+function median(list) {
+  const s = list.filter(Number.isFinite).sort((a, b) => a - b);
+  if (!s.length) return null;
+  const m = Math.floor(s.length / 2);
+  return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2;
+}
+
+/**
+ * ST-INSIGHT-AUTONOMY: how often the owner followed the recommendation, per category, over [from, to) (by answered_at,
+ * else the row's time). Only rows with followed true or false count (table 7.1: machine cards, bulk and answers not by
+ * the owner are null). Per category: answered, followed, pct (whole percent; null under AGREEMENT_MIN answers) and the
+ * median minutes from asked_at to answered_at (null when no row has both). Sorted by answered, most first. Pure.
+ * @returns {{ category: string, title: string, answered: number, followed: number, pct: number|null,
+ *   median_answer_min: number|null }[]}
+ */
+function agreement(rows, { from = -Infinity, to = Infinity } = {}) {
+  const per = new Map();
+  for (const r of Array.isArray(rows) ? rows : []) {
+    if (r?.event != null && r.event !== 'decision') continue;
+    if (r?.followed !== true && r?.followed !== false) continue;
+    const t = Date.parse(r.answered_at ?? r.time ?? '');
+    if (!Number.isFinite(t) || t < from || t >= to) continue;
+    const key = typeof r.category === 'string' && r.category ? r.category : UNCATEGORIZED;
+    const p = per.get(key) ?? { category: key, answered: 0, followed: 0, waits: [] };
+    p.answered += 1;
+    if (r.followed) p.followed += 1;
+    const asked = Date.parse(r.asked_at ?? '');
+    if (Number.isFinite(asked) && asked <= t) p.waits.push((t - asked) / 60_000);
+    per.set(key, p);
+  }
+  return [...per.values()]
+    .map(({ waits, ...p }) => {
+      const m = median(waits);
+      return {
+        ...p,
+        title: titleOf(p.category),
+        pct: p.answered < AGREEMENT_MIN ? null : Math.round((p.followed / p.answered) * 100),
+        median_answer_min: m == null ? null : Math.round(m * 10) / 10,
+      };
+    })
+    .sort((a, b) => b.answered - a.answered || (a.category < b.category ? -1 : a.category > b.category ? 1 : 0));
+}
+
+module.exports = { COUNTED_BY, MACHINE, AGREEMENT_MIN, surfaceOf, followedOf, resolveRow, taskRow, median, agreement };

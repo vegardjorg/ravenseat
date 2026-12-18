@@ -88,6 +88,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - Missions get short category briefs from docs/queue/briefs/, chosen from the task's fields (at most 3 briefs and 600 tokens); the review package lists which ones the track got.
 - A Hooks page on the board (linked from Settings) lists the sample hooks and your own, switches a sample on or off, shows whether its env variables are set and its last run.
 - Statistics, Cost and tokens: a Roles and models card shows runs, cost and fix rate per agent role, model or effort, and the tokens card says whether the 1h cache pays off, with the thinking share of output in its "?".
+- Statistics, Quality and autonomy: Automatic steps shows per step how many runs completed, failed or were done by hand first, and Agreement with recommendations shows per question category how often you followed the recommendation and your median answer time.
 
 ### Hardened
 - The state-file guard skips a search only when every flag is a known read-only one, and a commit message with an apostrophe or a Windows path passes again
