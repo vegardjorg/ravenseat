@@ -75,6 +75,7 @@ Also after "my own setup". `ravenseat machine`, then ASK: tracks at once (`raven
 recommend the lower of the suggestion and the gate line) and, for pay per use, a daily limit (`ravenseat limit
 dailyBudget <usd>`). No answer: no change. Details "Parallel tracks and spending".
 
+Presets (one question): run ravenseat setup --preset <solo|team|unattended> --dry, ASK solo (recommended for one developer) / team / unattended, then run it without --dry on a yes. Details "Solo, team or unattended".
 ### What the project has, and what to add (one question)
 
 Not after "my own setup". `ravenseat checks` (runs nothing), at most eight lines, ASK: Not now (recommended) / one
