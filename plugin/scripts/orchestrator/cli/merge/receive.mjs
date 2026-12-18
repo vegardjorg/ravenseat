@@ -53,6 +53,8 @@ const SUMMARY_KEEP = [
   /^Parts of \S+ done: /,
   /^UNFOLDED: part /,
   /^E2E-GROWTH: /,
+  // CLW-2: a report delivery ends without a merge; this line says what comes instead.
+  /^REPORT DELIVERY: /,
 ];
 
 /** At most this many copied lines (a long dispatch list stays readable; the frame says how many were left out). */
@@ -200,7 +202,10 @@ export function receiveIntake() {
       opened.block.registered = reg.registered;
     }
   };
-  if (gi.commits === 0 && !a.includes('--force')) {
+  // CLW-2 (LOG-8, build plan B5.4): a class U task's delivery is its report, not commits. Set below when this round's
+  // report is there with a finished RESULT line; the gates, the record and the closing lines read it.
+  let reportOnly = false;
+  if (gi.commits === 0) {
     // No commits is no delivery, but the track may have said why: a mission it could not do without the owner's answer.
     // What it said is read first, so the answer does not stay in a file while the task looks like it is running.
     const reply = lastTrackReply(taskAgents(o0));
@@ -217,40 +222,13 @@ export function receiveIntake() {
     // A stale reply is never read: not checked for a foreign attempt, so not used for the question text either.
     const freshReply = fresh ? reply : null;
     if (fresh || explicit) stopOnForeignAttempt(o0, { reply: freshReply, reportText, reportPath: file });
-    if (said) console.log(`The track says: ${said.line}`);
-    const asked = L.trackQuestion({ result: said, reportText, reply: freshReply });
-    ownerQuestionNote({ result: said, reportText, reply: freshReply });
-    let waitsOn = null;
-    if (asked) {
-      printQuestion(asked);
-      edit((queue) => {
-        const o = queue.tasks.find((x) => x.id === id);
-        o.result = said;
-        openQuestion(queue, o, asked, file);
-        waitsOn = waitOnOwner(queue, o, asked.count ?? null);
-      });
-    }
-    // TRACK-ENDQ-1: the track ended with no commits and only registered owner questions, so the task waits on the owner
-    // (status waiting, the questions on waiting_on), never running. Resolving them lets fill start a round with the answer.
-    if (waitsOn && !waitsOn.open.length)
-      die(
-        `Nothing to receive: ${branch} has no commits ahead of ${BASE}. ${id}'s track asked the owner and made no commits, ` +
-          `and the owner has answered (${waitsOn.answered.join(', ')}), so ${id} is back in the queue (status waiting), not running.\n` +
-          `Next: ${CLI} fill starts a new round with the answer (or ${CLI} set ${id} cancelled --remark "<why>").`,
-      );
-    if (waitsOn)
-      die(
-        `Nothing to receive: ${branch} has no commits ahead of ${BASE}. ${id}'s track asked the owner and made no commits, ` +
-          `so ${id} now waits on you (status waiting, waiting on ${waitsOn.open.join(', ')}), not running.\n` +
-          `Next: ${CLI} resolve ${waitsOn.open.join(' ')} --answer "<text>"; ${CLI} fill then starts a new round with the answer ` +
-          `(or ${CLI} set ${id} cancelled --remark "<why>").`,
-      );
-    die(
-      `Nothing to receive: ${branch} has no commits ahead of ${BASE}, and ${id} stays ${o0.status}.\n` +
-        'The agent may not have committed: look for uncommitted work in its worktree (git worktree list).\n' +
-        `Next: ${CLI} resume ${id} --reason context${asked ? ' --answer "<text>"' : ''} for a new round, ${CLI} set ${id} done if the work is already on ${BASE}, ` +
-        `or ${CLI} set ${id} cancelled --remark "<why>". --force makes an empty package anyway.`,
-    );
+    // CLW-2: a report delivery (class U, this round's report, RESULT status=DONE) is taken without --force; the rest
+    // of receive runs as for any delivery (no gate: there is no code), and it ends without a merge.
+    const kind = reportDelivery({ cls: o0.class, commits: gi.commits, hasReport: !!file, fresh, result: said });
+    reportOnly = kind?.take === true;
+    if (reportOnly) console.log(reportTakenLine(id, said));
+    else if (!a.includes('--force'))
+      noDelivery({ id, o0, branch, kind, file, said, reportText, freshReply, printQuestion, ownerQuestionNote, openQuestion });
   }
   // The rest of the pin (tip and base are pinned above): the merge base, and the scope every diff below reads.
   const pinMergeBase = git(['merge-base', pinBase, pinTip]);
@@ -370,7 +348,7 @@ export function receiveIntake() {
     console.log(l);
   return {
     id, o0, scratch, branch, gi, openQuestion, scope, folder, stat, diff, copy, skipped, attemptLog, trackReply, files,
-    trackFound, reportText, result, asked, suspicious, assumptions, claims, pin, freshPackage,
+    trackFound, reportText, result, asked, suspicious, assumptions, claims, pin, freshPackage, reportOnly,
   };
 }
 
@@ -400,6 +378,107 @@ function stopOnForeignAttempt(o0, { reply, reportText, reportPath }) {
     { from: reportPath ?? 'the report', result: L.parseResult(reportText) },
   ]);
   if (foreign.length) die(AT.foreignReportMessage(o0.id, attempt, foreign, CLI));
+}
+
+// ---- CLW-2 (LOG-8, build plan B5.4): a report delivery, taken without --force ------------------------------------------
+// A class U task only reads (lib/taskFields.js READING_CLASSES; a read-only client such as the Codex and Antigravity hand
+// runs can do no more): its delivery is track-result.md, never a commit. Receive takes it when the branch has no commits,
+// the report is this round's (fresh, and CLW-1's attempt check passed) and its RESULT line says DONE. It then runs as for
+// any delivery, except that no quick gate runs (the tip is the base: there is no code) and it ends without a merge. A
+// missing report, an old one, one without a RESULT line, an unfinished one and a code task with no commits stay their own
+// stops, each with its own line (the old "Nothing to receive" path).
+
+/** The task classes whose delivery is a report and no commit (lib/taskFields.js READING_CLASSES). */
+const REPORT_CLASSES = ['U'];
+
+/**
+ * What a delivery with no commits is. Pure.
+ * @param {{ cls?: string|null, commits: number, hasReport?: boolean, fresh?: boolean, result?: { status?: string }|null }} v
+ *   cls the task's class; commits the branch's commits ahead of the base; hasReport a track-result.md was found; fresh
+ *   it is newer than the last receive or resume (dealtWith); result the RESULT line read for this round (or null)
+ * @returns {{ take: true }|{ take: false, why: 'missing'|'old'|'no-result'|'unfinished', status?: string }|null}
+ *   null when the report rule does not apply (commits, or a class that writes code)
+ */
+export function reportDelivery({ cls = null, commits, hasReport = false, fresh = false, result = null } = {}) {
+  if (Number(commits) !== 0 || !REPORT_CLASSES.includes(String(cls ?? ''))) return null;
+  if (!hasReport) return { take: false, why: 'missing' };
+  if (!fresh) return { take: false, why: 'old' };
+  if (!result?.status) return { take: false, why: 'no-result' };
+  if (String(result.status).toUpperCase() !== 'DONE') return { take: false, why: 'unfinished', status: String(result.status) };
+  return { take: true };
+}
+
+/** The intake line of a report delivery receive takes. Pure. */
+export function reportTakenLine(id, result) {
+  return (
+    `Report delivery: ${id} is class U (it only reads), its branch has no commits, and this round's track-result.md ` +
+    `says ${result?.line ?? 'RESULT status=DONE'}. Taken as the delivery without --force: no quick gate (there is no code), ` +
+    'and no merge at the end.'
+  );
+}
+
+/**
+ * The line that says why a class U task's report is not taken (the report rule applied and said no), or null. Pure.
+ * @param {string} id
+ * @param {{ take: boolean, why?: string, status?: string }|null} kind reportDelivery's answer
+ * @param {{ file?: string|null, cli?: string }} [o]
+ */
+export function reportNotTakenLine(id, kind, { file = null, cli = 'ravenseat' } = {}) {
+  if (!kind || kind.take) return null;
+  const head = `NO REPORT DELIVERY: ${id} is class U, so its delivery is track-result.md, not commits, but`;
+  if (kind.why === 'missing')
+    return `${head} no track-result.md was found for it (the mission names the folder; a hand run writes it there). Nothing was taken.`;
+  if (kind.why === 'old')
+    return `${head} ${file ?? 'its track-result.md'} was received already or is from before the last ${cli} resume: this round wrote no new report. Nothing was taken.`;
+  if (kind.why === 'no-result')
+    return `${head} ${file ?? 'its track-result.md'} has no RESULT line, so it is no finished delivery. It must start with RESULT status=DONE ...; then ${cli} receive ${id} again.`;
+  return `${head} its RESULT line says status=${kind.status ?? '?'}: unfinished, so it is not taken as the delivery.`;
+}
+
+/**
+ * The stop of a delivery with no commits that is not taken (receiveIntake): a code task with no commits, or a report
+ * delivery that is missing, old, without a RESULT line or unfinished. The track's word and its owner questions are read
+ * first (TRACK-ENDQ-1: only registered questions make the task wait on the owner). Never returns.
+ */
+function noDelivery({ id, o0, branch, kind, file, said, reportText, freshReply, printQuestion, ownerQuestionNote, openQuestion }) {
+  const notTaken = reportNotTakenLine(id, kind, { file, cli: CLI });
+  if (notTaken) console.log(notTaken);
+  if (said) console.log(`The track says: ${said.line}`);
+  const asked = L.trackQuestion({ result: said, reportText, reply: freshReply });
+  ownerQuestionNote({ result: said, reportText, reply: freshReply });
+  let waitsOn = null;
+  if (asked) {
+    printQuestion(asked);
+    edit((queue) => {
+      const o = queue.tasks.find((x) => x.id === id);
+      o.result = said;
+      openQuestion(queue, o, asked, file);
+      waitsOn = waitOnOwner(queue, o, asked.count ?? null);
+    });
+  }
+  // TRACK-ENDQ-1: the track ended with no commits and only registered owner questions, so the task waits on the owner
+  // (status waiting, the questions on waiting_on), never running. Resolving them lets fill start a round with the answer.
+  if (waitsOn && !waitsOn.open.length)
+    die(
+      `Nothing to receive: ${branch} has no commits ahead of ${BASE}. ${id}'s track asked the owner and made no commits, ` +
+        `and the owner has answered (${waitsOn.answered.join(', ')}), so ${id} is back in the queue (status waiting), not running.\n` +
+        `Next: ${CLI} fill starts a new round with the answer (or ${CLI} set ${id} cancelled --remark "<why>").`,
+    );
+  if (waitsOn)
+    die(
+      `Nothing to receive: ${branch} has no commits ahead of ${BASE}. ${id}'s track asked the owner and made no commits, ` +
+        `so ${id} now waits on you (status waiting, waiting on ${waitsOn.open.join(', ')}), not running.\n` +
+        `Next: ${CLI} resolve ${waitsOn.open.join(' ')} --answer "<text>"; ${CLI} fill then starts a new round with the answer ` +
+        `(or ${CLI} set ${id} cancelled --remark "<why>").`,
+    );
+  die(
+    `Nothing to receive: ${branch} has no commits ahead of ${BASE}, and ${id} stays ${o0.status}.\n` +
+      (kind
+        ? `A class U delivery is this round's track-result.md with RESULT status=DONE (no commit needed); see the line above.\n`
+        : 'The agent may not have committed: look for uncommitted work in its worktree (git worktree list).\n') +
+      `Next: ${CLI} resume ${id} --reason context${asked ? ' --answer "<text>"' : ''} for a new round, ${CLI} set ${id} done if the work is already on ${BASE}, ` +
+      `or ${CLI} set ${id} cancelled --remark "<why>". --force makes an empty package anyway.`,
+  );
 }
 
 /**

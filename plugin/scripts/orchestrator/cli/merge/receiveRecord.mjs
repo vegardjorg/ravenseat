@@ -97,12 +97,27 @@ export function partOutput(res, hostId) {
   return lines;
 }
 
+/**
+ * CLW-2 (LOG-8): the closing line of a report delivery (cli/merge/receive.mjs reportDelivery) in place of the merge line.
+ * There is no commit, so `merge` has nothing to take in (it stops on a branch with no commits); the task ends with
+ * `set <id> done`, which still waits for open wiring and review items. Pure.
+ * @param {string} id
+ * @param {{ reviewed?: boolean, cli?: string }} [o] reviewed: reviewers were started for it
+ */
+export function reportDoneLine(id, { reviewed = false, cli = 'ravenseat' } = {}) {
+  return (
+    `REPORT DELIVERY: ${id} delivered a report and no commits, so there is nothing to merge (no empty commit, no ` +
+    `${cli} merge). Next: ${reviewed ? 'after an approved review, ' : ''}${cli} set ${id} done --remark "report delivered" ` +
+    "(read the report's owner questions and assumptions first)."
+  );
+}
+
 /** The record and the closing lines of `ravenseat receive` (the last step; everything before it is passed in). */
 export function receiveRecord({
   id, o0, gi, folder, scratch, branch, result, asked, openQuestion, trackFound, trackReply, files, reportText,
   gateCheck, doneCheck, recordAttempt, secretScan, evidenceRead, evidenceWarn, reviewerList, reviewers, reviewTip,
   reviewBase, picked, delta, copied, customReviewers, dbObjects, weak, signalRecord, signalNew, dangerValues, redBase,
-  fixKind, catalogCheck, wiringRead, prompts, diff, pin,
+  fixKind, catalogCheck, wiringRead, prompts, diff, pin, reportOnly = false,
 }) {
   const DSIG = require('./lib/decisionSignals.js');
   const MDG = require('./lib/mergeDanger.js');
@@ -346,13 +361,15 @@ export function receiveRecord({
     console.log(
       `Class ${o0.class}: no review (config().reviewers has none for the class, and no helper agent is on and hits).`,
     );
+  // CLW-2: a report delivery (class U, no commits) has nothing to merge; the line says how it ends instead.
+  if (reportOnly) console.log(reportDoneLine(id, { reviewed: prompts.length > 0, cli: CLI }));
   // A PARTIAL delivery was told above not to be merged, and what to do next.
-  if (result?.status !== 'PARTIAL') console.log(
+  else if (result?.status !== 'PARTIAL') console.log(
     // merge finds the scratchpad in the task or the environment; a folder given only with this command must be given again.
     `Merge (${prompts.length ? 'after an approved review, ' : ''}from Bash): ${CLI} merge ${id}${o0.scratchpad || process.env.QUEUE_SCRATCHPAD ? '' : ` --scratchpad "${scratch}"`}  ` +
       `(by hand: merge-track.mjs ${branch} --wave-base ${o0.head_start ?? '<HEAD at start>'})`,
   );
-  if (result?.status !== 'PARTIAL') { const slot = batchSlotLine(id); if (slot) console.log(slot); }
+  if (result?.status !== 'PARTIAL' && !reportOnly) { const slot = batchSlotLine(id); if (slot) console.log(slot); }
   // The end of a track is a natural checkpoint for the parallelism.
   parallelWarning();
   // IN-9 #61: the open owner questions in one line the orchestrator repeats in the chat (never a blocking dialog).
