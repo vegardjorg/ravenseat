@@ -1,29 +1,18 @@
 // =============================================================
 // gitQuietEnvCli.test.ts: background git calls in cli/ never open a login window (FIX-GCM-PROMPT-1).
 // - cli/cloudParts.mjs gitRemote: the env handed to spawnSync carries GIT_TERMINAL_PROMPT=0 and GCM_INTERACTIVE=never
-//   (spawnSync mocked; nothing is started);
+//   (a fake spawn passed in; nothing is started);
 // - cli/merge/afterMerge.mjs deleteCloudBranch: its `git push --delete` builds the env with lib/gitSync.js quietGitEnv;
 // - every line in cli/ that sets GIT_TERMINAL_PROMPT also sets GCM_INTERACTIVE (a grep over the source).
 // Pure: reads source files, no process.
 // =============================================================
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 
 const ORCH = path.join(__dirname, '..', '..', '..', '..', 'plugin', 'scripts', 'orchestrator');
 const CLI_DIR = path.join(ORCH, 'cli');
-
-const spy = vi.hoisted(() => ({ capture: false, calls: [] as unknown[][] }));
-vi.mock('node:child_process', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('node:child_process')>();
-  const spawnSync = (...args: unknown[]) => {
-    if (!spy.capture) return (actual.spawnSync as (...x: unknown[]) => unknown)(...args);
-    spy.calls.push(args);
-    return { status: 0, stdout: 'ok\n', stderr: '' };
-  };
-  return { ...actual, default: { ...actual, spawnSync }, spawnSync };
-});
 
 /** The non-comment lines of `text` that set GIT_TERMINAL_PROMPT without GCM_INTERACTIVE on the same line. */
 function promptWithoutGcm(text: string): string[] {
@@ -44,14 +33,14 @@ function sourceFiles(dir: string): string[] {
 describe('cloudParts gitRemote env (FIX-GCM-PROMPT-1)', () => {
   it('passes GIT_TERMINAL_PROMPT=0 and GCM_INTERACTIVE=never to git', async () => {
     const { gitRemote } = await import(path.join(CLI_DIR, 'cloudParts.mjs'));
-    spy.capture = true;
-    try {
-      expect(gitRemote(['ls-remote', 'origin'])).toBe('ok');
-    } finally {
-      spy.capture = false;
-    }
-    expect(spy.calls).toHaveLength(1);
-    const [cmd, , opts] = spy.calls[0] as [string, string[], { env: Record<string, string> }];
+    const calls: unknown[][] = [];
+    const spawn = (...args: unknown[]) => {
+      calls.push(args);
+      return { status: 0, stdout: 'ok\n', stderr: '' };
+    };
+    expect(gitRemote(['ls-remote', 'origin'], { spawn })).toBe('ok');
+    expect(calls).toHaveLength(1);
+    const [cmd, , opts] = calls[0] as [string, string[], { env: Record<string, string> }];
     expect(cmd).toBe('git');
     expect(opts.env.GIT_TERMINAL_PROMPT).toBe('0');
     expect(opts.env.GCM_INTERACTIVE).toBe('never');
