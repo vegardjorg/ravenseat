@@ -91,6 +91,7 @@ const LOCK_ORDER = Object.freeze(['queue', 'store']);
 
 /** @type {object[]} */
 const LIST = [
+  { name: 'diagnostics', trust: 'public', kind: 'blob', backend: 'file-only', writers: ['main'], onCorrupt: 'skip', share: 'never', owner: 'cli/doctorBundle.mjs', match: [/^diagnostics-\d{4}-\d{2}-\d{2}\.json$/], note: 'doctor --bundle: one redacted diagnostics file the owner attaches to a GitHub issue (cli/doctorBundle.mjs, DX-2)' },
   // ---- The queue and what is written with it ----------------------------------------------------------------------
   { name: 'queue', trust: 'track-denied', file: 'queue.json', writers: ['main', 'track', 'board'], backup: 'tiers', onCorrupt: 'fail', lock: 'queue', note: 'the queue (cli/context.mjs read/write, lib/stateFile.js)' },
   { name: 'queue-snapshots', trust: 'public', dir: 'snapshots', kind: 'collection', note: 'rolling copies of queue.json (lib/stateSnapshots.js)' },
