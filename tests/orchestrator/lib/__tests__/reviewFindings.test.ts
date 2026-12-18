@@ -73,12 +73,46 @@ describe('reportFindings: the findings of one report', () => {
 });
 
 describe('reviewerPrompt asks for the new contract', () => {
+  // CTX-SLIM-5: a type without a plugin agent file (a custom helper) gets the whole contract in its prompt.
   it('the counts line first, then one FINDING line per finding with the class ids', () => {
-    const p = RES.reviewerPrompt({ o: { id: 'A', class: 'D' }, type: 'reviewer', folder: '/x' });
+    const p = RES.reviewerPrompt({ o: { id: 'A', class: 'D' }, type: 'reviewer-custom-x', folder: '/x' });
     expect(p).toContain('FINDINGS H=<n> M=<n> L=<n>');
     expect(p).not.toContain('deferrable=');
     expect(p).toContain('FINDING <code> <H|M|L> <mark> <class> @ <file:line|-> | <one sentence>');
     expect(p).toContain('unchecked-error');
+  });
+
+  // CTX-SLIM-5: a plugin reviewer's agent file carries the contract, so its prompt does not repeat it.
+  it('a plugin reviewer gets no contract in its prompt; a different project class list comes as one line', () => {
+    const FL = require('../../../../plugin/scripts/orchestrator/lib/findingLine.js');
+    const FC = require('../../../../plugin/scripts/orchestrator/lib/failureClasses.js');
+    const core = FC.coreClasses();
+    const p = RES.reviewerPrompt({ o: { id: 'A', class: 'D' }, type: 'reviewer', folder: '/x', classes: core });
+    for (const l of FL.contractLines()) expect(p).not.toContain(l);
+    const own = [...core, { id: 'billing-rounding', title: 'Billing rounding' }];
+    const q = RES.reviewerPrompt({ o: { id: 'A', class: 'D' }, type: 'reviewer', folder: '/x', classes: own });
+    expect(q).toContain("This project's failure classes replace the Classes list in your agent file:");
+    expect(q).toContain('billing-rounding');
+    expect(q).not.toContain('First line exactly');
+  });
+
+  // CTX-SLIM-5 fix 1: a project agent named like a plugin reviewer is started from .claude/agents/, not the plugin file.
+  it('custom: true on a plugin reviewer type gives the whole contract', () => {
+    const FL = require('../../../../plugin/scripts/orchestrator/lib/findingLine.js');
+    const FC = require('../../../../plugin/scripts/orchestrator/lib/failureClasses.js');
+    const p = RES.reviewerPrompt({ o: { id: 'A', class: 'D' }, type: 'reviewer', folder: '/x', classes: FC.coreClasses(), custom: true });
+    for (const l of FL.contractLines()) expect(p).toContain(l);
+  });
+
+  it('an agent file that lacks a core contract line gets the whole contract; a complete one gets none', () => {
+    const FL = require('../../../../plugin/scripts/orchestrator/lib/findingLine.js');
+    const FC = require('../../../../plugin/scripts/orchestrator/lib/failureClasses.js');
+    const core = FC.coreClasses();
+    const full = FL.contractLines().join(' ');
+    expect(RES.contractForAgentText(full, core)).toEqual([]);
+    const partial = FL.contractLines().slice(1).join(' ');
+    expect(RES.contractForAgentText(partial, core)).toEqual(FL.contractLines(core));
+    expect(RES.contractForAgentText('', core)).toEqual(FL.contractLines(core));
   });
 });
 
