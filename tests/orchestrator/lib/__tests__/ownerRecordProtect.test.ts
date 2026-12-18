@@ -231,13 +231,28 @@ describe('OWNER-RECORD-PROTECT-1: withLedgerLock', () => {
     expect(existsSync(lock)).toBe(false);
   });
 
-  it('a lock another process holds is waited for and left in place; the work still runs (no stop)', () => {
+  // FIX-APPROVAL-LOCKOUT-1 (M10): a busy lock is waited for, then fails closed: the work never runs without it.
+  it('a lock another process holds is waited for and left in place; the work does not run without it (fail closed)', () => {
     const { dir, lock } = lockDir('lock-held');
     writeFileSync(lock, '');
     const t0 = Date.now();
-    expect(SP.withLedgerLock(dir, () => 'ran')).toBe('ran');
-    expect(Date.now() - t0).toBeGreaterThanOrEqual(200);
+    let ran = false;
+    expect(() =>
+      SP.withLedgerLock(
+        dir,
+        () => {
+          ran = true;
+        },
+        300,
+      ),
+    ).toThrow(expect.objectContaining({ code: 'ELOCKED' }));
+    expect(ran).toBe(false);
+    expect(Date.now() - t0).toBeGreaterThanOrEqual(250);
     expect(existsSync(lock)).toBe(true);
+  });
+
+  it('the default wait outlasts a slow Windows rename under the lock (about 3.2 s)', () => {
+    expect(SP.LEDGER_LOCK_WAIT_MS).toBeGreaterThanOrEqual(3500);
   });
 
   it('a stale lock (over 10 s) is taken over and removed after the work', () => {
@@ -260,16 +275,26 @@ describe('OWNER-RECORD-PROTECT-1: withLedgerLock', () => {
   });
 
   // r2 (tests#2 M1): the real writer waits for a held lock, and two writers' rows keep one whole chain.
-  it('spendOwnerLineWhy waits while another process holds ledger.lock, then spends', () => {
-    const { s, lock } = lockDir('lock-spend-wait');
+  // FIX-APPROVAL-LOCKOUT-1 (M10, acceptance 3): never a spend written without the ledger lock.
+  it('spendOwnerLineWhy waits while another process holds ledger.lock, then gives no pass and writes nothing', () => {
+    const { s, dir, lock } = lockDir('lock-spend-wait');
     expect(s.spend('uuid:a', 500, 1000)).toBe(true);
+    SP.settleOwnerSpends('allow');
+    const before = readFileSync(s.ledger, 'utf8');
     writeFileSync(lock, '');
     const t0 = Date.now();
-    expect(s.spend('uuid:b', 600, 1100)).toBe(true);
-    expect(Date.now() - t0).toBeGreaterThanOrEqual(200);
+    const why = SP.spendOwnerLineWhy(s.folder, 'uuid:b', { atOf: () => 600, witness: s.witness, now: 1100, lockWaitMs: 300 });
+    expect(why).toBe('the spend record could not be written (ELOCKED)');
+    expect(Date.now() - t0).toBeGreaterThanOrEqual(250);
     expect(existsSync(lock)).toBe(true); // the other holder's lock is not taken from it
+    expect(existsSync(join(dir, hashKey('uuid:b')))).toBe(false); // no marker
+    expect(readFileSync(s.ledger, 'utf8')).toBe(before); // no log row
+    expect(SP.recordSpentKey(s.folder, 'k-push-1', { witness: s.witness, now: 1150, lockWaitMs: 300 })).toBe(false);
+    expect(readFileSync(s.ledger, 'utf8')).toBe(before);
     unlinkSync(lock);
-    expect(s.spend('uuid:b', 600, 1200)).toBe(SP.SPENT_ALREADY);
+    // The lock free again: the line was never spent, so it passes once.
+    expect(s.spend('uuid:b', 600, 1200)).toBe(true);
+    expect(s.spend('uuid:b', 600, 1300)).toBe(SP.SPENT_ALREADY);
     SP.settleOwnerSpends('allow');
   });
 
@@ -549,20 +574,158 @@ describe('OWNER-RECORD-PROTECT-1: review rest (KS-S58)', () => {
     expect(rows(s.ledger).some((r) => r.reset != null)).toBe(false);
   });
 
-  it('tests#3 L1: recordSpentKey and the refund wait for a lock another process holds, and leave it in place', () => {
+  // FIX-APPROVAL-LOCKOUT-1 (M10): both wait for a held lock, leave it in place, and write nothing without it.
+  it('tests#3 L1: recordSpentKey and the refund wait for a lock another process holds, leave it, and write nothing', () => {
+    SP.settleOwnerSpends('deny'); // empties this process's spend list: no spend of an earlier test is counted below
     const s = store('lock-others');
     const dir = join(s.folder, SP.SPENT_DIR);
     const lock = join(dir, 'ledger.lock');
-    expect(s.spend('uuid:a', 500, 1000)).toBe(true);
+    expect(SP.spendOwnerLineWhy(s.folder, 'uuid:a', { atOf: () => 500, witness: s.witness, now: 1000, lockWaitMs: 300 })).toBe(true);
+    const before = readFileSync(s.ledger, 'utf8');
     writeFileSync(lock, '');
     let t0 = Date.now();
-    expect(SP.recordSpentKey(s.folder, 'k-push-1', { witness: s.witness, now: 1050 })).toBe(true);
-    expect(Date.now() - t0).toBeGreaterThanOrEqual(200);
+    expect(SP.recordSpentKey(s.folder, 'k-push-1', { witness: s.witness, now: 1050, lockWaitMs: 300 })).toBe(false);
+    expect(Date.now() - t0).toBeGreaterThanOrEqual(250);
     expect(existsSync(lock)).toBe(true);
     t0 = Date.now();
-    expect(SP.settleOwnerSpends('deny')).toBeGreaterThanOrEqual(1);
-    expect(Date.now() - t0).toBeGreaterThanOrEqual(200);
+    // The refund waits as long as the spend did, then gives nothing back: the line stays spent (fail closed).
+    expect(SP.settleOwnerSpends('deny')).toBe(0);
+    expect(Date.now() - t0).toBeGreaterThanOrEqual(250);
     expect(existsSync(lock)).toBe(true);
+    expect(existsSync(join(dir, hashKey('uuid:a')))).toBe(true);
+    expect(readFileSync(s.ledger, 'utf8')).toBe(before);
     unlinkSync(lock);
+    expect(s.spend('uuid:a', 500, 1100)).toBe(SP.SPENT_ALREADY);
+  });
+});
+
+// FIX-APPROVAL-LOCKOUT-1 (H1, acceptance 1): the real caller spends compound keys (findings.js: `<line key>\u0000...`).
+describe('FIX-APPROVAL-LOCKOUT-1: compound spend keys after a ledger loss', () => {
+  const session = (tag: string) => {
+    const s = store(tag);
+    const transcript = join(s.root, 'session.jsonl');
+    const t0 = Date.now();
+    writeFileSync(transcript, `${ownerRow('old-1', 'ja', t0 - 60_000)}\n`);
+    return { ...s, transcript, t0, add: (uuid: string, at: number) => appendFileSync(transcript, `${ownerRow(uuid, 'ja', at)}\n`) };
+  };
+  const forms = (line: string) => [`${line}\u0000assent`, `${line}\u0000grant\u0000ASK-1`, `${line}\u0000decide\u0000ask-1`];
+
+  for (const [i, kind] of ['assent', 'grant', 'call'].entries()) {
+    it(`after the ledger is lost, a new owner line (${kind} key) is accepted once and refused the second time`, () => {
+      const s = session(`h1-${kind}`);
+      const o = SP.ownerAnswerOptions(s.transcript, () => s.folder);
+      expect(o.ownerSpend(forms('uuid:old-1')[i])).toBe(true);
+      SP.settleOwnerSpends('allow');
+      rmSync(join(s.folder, SP.SPENT_DIR), { recursive: true, force: true });
+      // The used line stays spent, under the same compound key.
+      expect(o.ownerSpend(forms('uuid:old-1')[i])).toBe(SP.SPENT_ALREADY);
+      s.add('new-1', s.t0 + 60_000);
+      expect(o.ownerSpend(forms('uuid:new-1')[i])).toBe(true);
+      expect(o.ownerSpend(forms('uuid:new-1')[i])).toBe(SP.SPENT_ALREADY);
+      SP.settleOwnerSpends('allow');
+    });
+  }
+
+  it('after a reset row (the store lost once), later new lines keep passing once each', () => {
+    const s = session('h1-reset');
+    const o = SP.ownerAnswerOptions(s.transcript, () => s.folder);
+    expect(o.ownerSpend('uuid:old-1\u0000assent')).toBe(true);
+    SP.settleOwnerSpends('allow');
+    writeFileSync(s.ledger, '{"broken":true}\n'); // a changed log: a loss, recorded as one reset row
+    s.add('new-a', s.t0 + 60_000);
+    expect(o.ownerSpend('uuid:new-a\u0000assent')).toBe(true);
+    s.add('new-b', s.t0 + 120_000);
+    expect(o.ownerSpend('uuid:new-b\u0000grant\u0000ASK-2')).toBe(true);
+    expect(o.ownerSpend('uuid:new-b\u0000grant\u0000ASK-2')).toBe(SP.SPENT_ALREADY);
+    SP.settleOwnerSpends('allow');
+  });
+
+  it('spendKeyAt: only the line part of the key is matched; another line, an empty part or no answer is unknown', () => {
+    const a = { key: 'uuid:n', at: 5000, loose: { earlier: [{ key: 'uuid:e', text: 'ja', at: 4000 }, { key: 'uuid:f', text: 'ja' }] } };
+    expect(SP.spendKeyAt(a, 'uuid:n')).toBe(5000);
+    expect(SP.spendKeyAt(a, 'uuid:n\u0000assent')).toBe(5000);
+    expect(SP.spendKeyAt(a, 'uuid:e\u0000grant\u0000A')).toBe(4000);
+    expect(SP.spendKeyAt(a, 'uuid:f\u0000assent')).toBeNaN(); // an older line with no time: spent after a loss
+    expect(SP.spendKeyAt(a, 'uuid:nn\u0000assent')).toBeNaN();
+    expect(SP.spendKeyAt(a, '\u0000uuid:n')).toBeNaN();
+    expect(SP.spendKeyAt(null, 'uuid:n')).toBeNaN();
+    expect(SP.spendKeyAt({ key: 'uuid:n' }, 'uuid:n')).toBeNaN();
+  });
+});
+
+// FIX-APPROVAL-LOCKOUT-1 (M11, acceptance 2): one call's keys are spent all or none.
+describe('FIX-APPROVAL-LOCKOUT-1: spendOwnerLinesWhy checks every key before it writes', () => {
+  const rows = (ledger: string) => readFileSync(ledger, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l));
+
+  it('a decide refused on one spent id (0 answers applied) spends none of its other keys', () => {
+    SP.settleOwnerSpends('deny'); // empties this process's spend list: no spend of an earlier test is counted below
+    const s = store('m11-none');
+    const opts = { atOf: () => 500, witness: s.witness };
+    const [a, b, c] = ['uuid:l\u0000grant\u0000ASK-1', 'uuid:l\u0000grant\u0000ASK-2', 'uuid:l\u0000grant\u0000ASK-3'];
+    expect(SP.spendOwnerLinesWhy(s.folder, [b], { ...opts, now: 1000 })).toBe(true);
+    SP.settleOwnerSpends('allow');
+    const before = readFileSync(s.ledger, 'utf8');
+    // b is spent (listed second, so a would be burned by a key-by-key spend): nothing is written.
+    expect(SP.spendOwnerLinesWhy(s.folder, [a, b, c], { ...opts, now: 1100 })).toBe(SP.SPENT_ALREADY);
+    expect(existsSync(join(s.folder, SP.SPENT_DIR, hashKey(a)))).toBe(false);
+    expect(existsSync(join(s.folder, SP.SPENT_DIR, hashKey(c)))).toBe(false);
+    expect(readFileSync(s.ledger, 'utf8')).toBe(before);
+    // A deny gives back only b's own earlier spend: the refused call added nothing to give back.
+    expect(SP.settleOwnerSpends('deny')).toBe(1);
+    expect(SP.spendOwnerLinesWhy(s.folder, [b], { ...opts, now: 1150 })).toBe(true);
+    // The unspent ids still answer once, in a later call.
+    expect(SP.spendOwnerLinesWhy(s.folder, [a, c], { ...opts, now: 1200 })).toBe(true);
+    expect(SP.spendOwnerLinesWhy(s.folder, [a], { ...opts, now: 1300 })).toBe(SP.SPENT_ALREADY);
+    SP.settleOwnerSpends('allow');
+    expect(rows(s.ledger).filter((r) => r.refund == null).map((r) => r.k)).toEqual([hashKey(b), hashKey(b), hashKey(a), hashKey(c)]);
+  });
+
+  it('all keys free: every key is spent in one step, one log row each, and a deny gives them all back', () => {
+    SP.settleOwnerSpends('deny'); // empties this process's spend list: no spend of an earlier test is counted below
+    const s = store('m11-all');
+    const opts = { atOf: () => 500, witness: s.witness };
+    const keys = ['uuid:l\u0000grant\u0000ASK-1', 'uuid:l\u0000grant\u0000ASK-2'];
+    expect(SP.spendOwnerLinesWhy(s.folder, keys, { ...opts, now: 1000 })).toBe(true);
+    expect(rows(s.ledger).map((r) => r.k)).toEqual(keys.map(hashKey));
+    expect(SP.settleOwnerSpends('deny')).toBe(2);
+    expect(SP.spendOwnerLinesWhy(s.folder, keys, { ...opts, now: 1100 })).toBe(true);
+    SP.settleOwnerSpends('allow');
+  });
+
+  it('a key with no time after a loss stops the whole call, and bad input gives no pass', () => {
+    const s = store('m11-lost');
+    expect(SP.spendOwnerLinesWhy(s.folder, ['uuid:x'], { atOf: () => 500, witness: s.witness, now: 1000 })).toBe(true);
+    SP.settleOwnerSpends('allow');
+    rmSync(join(s.folder, SP.SPENT_DIR), { recursive: true, force: true });
+    const atOf = (k: string) => (k.startsWith('uuid:new') ? 2000 : NaN);
+    expect(SP.spendOwnerLinesWhy(s.folder, ['uuid:new\u0000a', 'uuid:old\u0000b'], { atOf, witness: s.witness, now: 2100 })).toBe(SP.SPENT_ALREADY);
+    expect(existsSync(join(s.folder, SP.SPENT_DIR, hashKey('uuid:new\u0000a')))).toBe(false);
+    expect(SP.spendOwnerLinesWhy(s.folder, ['uuid:new\u0000a'], { atOf, witness: s.witness, now: 2200 })).toBe(true);
+    SP.settleOwnerSpends('allow');
+    expect(SP.spendOwnerLinesWhy(s.folder, [], { witness: s.witness })).toBe('the owner line has no key');
+    expect(SP.spendOwnerLinesWhy(s.folder, ['uuid:y', ''], { witness: s.witness })).toBe('the owner line has no key');
+    expect(SP.spendOwnerLinesWhy('', ['uuid:y'], { witness: s.witness })).toBe('no data folder is known');
+  });
+
+  it('ownerAnswerOptions ownerSpend.all: all or none on the real caller, and a held call writes nothing', () => {
+    const s = store('m11-caller');
+    const transcript = join(s.root, 'session.jsonl');
+    writeFileSync(transcript, `${ownerRow('l1', 'ja', Date.now())}\n`);
+    const o = SP.ownerAnswerOptions(transcript, () => s.folder);
+    const [a, b] = ['uuid:l1\u0000grant\u0000ASK-1', 'uuid:l1\u0000grant\u0000ASK-2'];
+    expect(o.ownerSpend(b)).toBe(true);
+    SP.settleOwnerSpends('allow');
+    expect(o.ownerSpend.all([a, b])).toBe(SP.SPENT_ALREADY);
+    expect(existsSync(join(s.folder, SP.SPENT_DIR, hashKey(a)))).toBe(false);
+    SP.holdOwnerSpend(transcript);
+    try {
+      expect(o.ownerSpend.all([a])).toBe(true);
+      expect(o.ownerSpend.all([a, b])).toBe(SP.SPENT_ALREADY);
+      expect(existsSync(join(s.folder, SP.SPENT_DIR, hashKey(a)))).toBe(false);
+    } finally {
+      SP.releaseOwnerSpend(transcript);
+    }
+    expect(o.ownerSpend.all([a])).toBe(true);
+    SP.settleOwnerSpends('allow');
   });
 });
