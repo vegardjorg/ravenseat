@@ -42,22 +42,8 @@ const NOISE_HEAD = [
 /** Logs and row files: the newest rows are at the end, so the trim keeps the tail. */
 const NOISE_TAIL = [/\.log$/i, /\.jsonl$/i];
 
-/** Glob (relative to the root) to a regular expression that matches the end of a path (as lib/trackGuard.js). */
-function globToRegex(glob) {
-  const g = norm(glob).replace(/^\.\//, '');
-  let r = '';
-  for (let i = 0; i < g.length; i++) {
-    const c = g[i];
-    if (c === '*' && g[i + 1] === '*') {
-      r += '(?:.*/)?';
-      i++;
-      if (g[i + 1] === '/') i++;
-    } else if (c === '*') r += '[^/]*';
-    else if (c === '?') r += '[^/]';
-    else r += c.replace(/[.+^${}()|[\]\\]/g, '\\$&');
-  }
-  return new RegExp(`(^|/)${r}$`, 'i');
-}
+/** Glob (relative to the root) to a regular expression that matches the end of a path: lib/trackGuard.js's own. */
+const { globToRegex } = require('./trackGuard.js');
 
 /**
  * The trim settings from config().readGuard, with defaults. Never throws.
