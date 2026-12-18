@@ -436,6 +436,20 @@ function awaitingReceiveReason(o) {
 }
 
 /**
+ * The batch plan's guard stop (f.guardStop) from lib/mergeGuard.js assessGuard's result, or null. SAFETY-ALWAYS-ON-1
+ * and BM-RV12-RED-1: the plan stops on the guard's violations AND on the protected paths SEC-EASE-2 eased to a warning
+ * (guard.eased), so a task that changes a protected path it does not own merges solo, where merge-track.mjs shows the
+ * warning (or the stop) for that task alone. Test-folder warnings (warnOnly) stay in the batch. At most three paths. Pure.
+ * @param {{ stop?: boolean, violations?: { path: string }[], eased?: string[] }|null|undefined} guard
+ * @returns {string|null}
+ */
+function guardStopText(guard) {
+  if (!guard) return null;
+  const paths = guard.stop ? (guard.violations ?? []).map((v) => v.path) : (guard.eased ?? []);
+  return paths.length ? paths.slice(0, 3).join(', ') : null;
+}
+
+/**
  * Whether a task may go in a batch, from the facts the CLI gathered. The first reason that holds wins; each one names
  * why the task merges solo instead. Pure.
  * @param {object} o the task
@@ -2135,6 +2149,7 @@ module.exports = {
   squashedInto,
   squashCommitTip,
   eligibility,
+  guardStopText,
   parseMergeTree,
   isUnionFile,
   mergeTree,
