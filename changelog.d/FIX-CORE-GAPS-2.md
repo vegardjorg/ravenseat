@@ -1,0 +1,1 @@
+Hardened: the background push (push mode per-merge) holds a push whose commits carry a queue data file or a private path, as merge and the push hook do, and merge reuses a receive gate run that skipped a path-scoped row the task did not touch.
