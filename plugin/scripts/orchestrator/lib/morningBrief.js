@@ -14,6 +14,8 @@
 //   Stops        each idle stretch over 30 min (queue-idle to the next queue-start, or a dialog wait in the main
 //                session) with its start and cause, or "none, ran X h Y min"
 //   Waiting      counts by kind -> `ravenseat decide` (never the list)
+//   Issues       "You have N new issues on GitHub: ravenseat issues review" while issues.poll is on and the poll file
+//                has new ones (issuesLine, ISSUES-POLL-2); information, never counted as waiting
 //   Unpushed     the count only. NEVER a push suggestion or question (owner rule: push only on the owner's own word).
 //   Suggestions  at most 3, from fixed rules (suggestions), each with the exact command; left out when empty. Nothing
 //                runs without the owner's answer.
@@ -175,7 +177,7 @@ function redGates(rows) {
  * @param {{ queue: object, rows: object[], summary: object, from: number, to: number, groups?: object[]|null,
  *   waiting?: number|null, unpushed?: number|null }} o
  */
-function briefFacts({ queue, rows, summary, from, to, groups = null, waiting = null, unpushed = null }) {
+function briefFacts({ queue, rows, summary, from, to, groups = null, waiting = null, unpushed = null, issues = null }) {
   const tasks = (Array.isArray(queue?.tasks) ? queue.tasks : []).filter((o) => o && typeof o === 'object' && o.external !== true);
   const all = (Array.isArray(rows) ? rows : []).filter((r) => r && typeof r === 'object');
   const win = all.filter((r) => {
@@ -230,7 +232,8 @@ function briefFacts({ queue, rows, summary, from, to, groups = null, waiting = n
   const L = require('./queueLogic.js');
   const maxConcurrent = num(queue?.limits?.maxConcurrent) ?? num(L.DEFAULT_LIMITS?.maxConcurrent) ?? 5;
   const ready = tasks.filter((o) => o.status === 'waiting' && !L.openBlockOf(o)).length;
-  return { from, to, work, cost, machine, stops, waiting: waitingN, kinds, unpushed: num(unpushed), maxConcurrent, ready, red: redGates(win) };
+  const issuesText = typeof issues === 'string' && issues.trim() ? issues.trim() : null;
+  return { from, to, work, cost, machine, stops, waiting: waitingN, kinds, issues: issuesText, unpushed: num(unpushed), maxConcurrent, ready, red: redGates(win) };
 }
 
 /** The kind labels for the waiting counts (awaySummary.DIGEST_GROUPS keys). */
@@ -287,6 +290,8 @@ function briefLines(f, { cli = 'ravenseat' } = {}) {
     const by = f.kinds.length ? ` (${f.kinds.map((k) => `${k.n} ${KIND_LABEL[k.key] ?? k.key}`).join(', ')})` : '';
     lines.push(f.waiting ? `Waiting on you: ${f.waiting}${by} -> ${cli} decide` : 'Waiting on you: nothing');
   }
+  // ISSUES-POLL-2: the new GitHub issues, information next to Waiting on you (never counted in it).
+  if (f.issues) lines.push(f.issues);
   if (f.unpushed != null && f.unpushed > 0) lines.push(`Unpushed: ${f.unpushed} commit${f.unpushed === 1 ? '' : 's'}`);
   const sug = suggestions(f, { cli });
   if (sug.length) lines.push('Suggestions (nothing runs without your answer):', ...sug.map((x) => `  ${x}`));
@@ -317,6 +322,23 @@ function waitingGroups(queue, now = Date.now()) {
     return require('./awaySummary.js').digestGroups({ items, kinds });
   } catch {
     return null;
+  }
+}
+
+/**
+ * ISSUES-POLL-2: "You have N new issues on GitHub: <cli> issues review" from the poll file the timer wrote
+ * (<folder>/issues/poll.json, lib/githubIssues.js), or null. issues.poll off: null without reading the file (no gh call
+ * here ever; the timer fetches). Information only: never an owner question. Null on any error.
+ * @param {{ config: object, folder: string, cli?: string }} o
+ */
+function issuesLine({ config, folder, cli = 'ravenseat' }) {
+  try {
+    const GI = require('./githubIssues.js');
+    if (!GI.pollSetup(config).enabled) return null;
+    const text = fs.readFileSync(path.join(folder, GI.BODY_DIR, GI.POLL_FILE), 'utf8');
+    return GI.newCountLine(GI.parseStore(text), cli);
+  } catch {
+    return null; // error-ignored: no poll file yet (or unreadable), so no line
   }
 }
 
@@ -375,6 +397,7 @@ module.exports = {
   suggestions,
   morningBrief,
   waitingGroups,
+  issuesLine,
   AUTO_BRIEF_HOURS,
   autoBriefStep,
 };
