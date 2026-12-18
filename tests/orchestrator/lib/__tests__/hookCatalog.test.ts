@@ -7,7 +7,9 @@
 // file; (3) diff-hygiene and migration-safety answer a note by default and a block only with --block; (4)
 // bootstrap-codegen runs nothing and exits 0 without a known codegen tool; (5) enable and disable are refused from a
 // track worktree; (6) wave 2 (HOOKS-SAMPLES-2): eight more samples enable and disable on their events (notify-sound on
-// two), auto-approve-rules never approves a protected path, guard file, other class or code file. Unit level: no child process (the samples' pure parts are imported, the runner is a stub).
+// two), auto-approve-rules never approves a protected path, guard file, other class or code file; (7) team samples
+// (HOOKS-TEAMS-1): linear-sync and jira-sync create or link an issue on task.added, move it on after.merge, comment on
+// after.push, send nothing and write nothing without env, and never print a credential (fake HTTP only). Unit level: no child process (the samples' pure parts are imported, the runner is a stub).
 // =============================================================
 import { describe, it, expect, afterAll } from 'vitest';
 import fs from 'node:fs';
@@ -46,7 +48,7 @@ describe('the catalog', () => {
 
   it('wave 2: lists the eight new samples, each with its events, a shipped file and a catalog line', () => {
     const events = Object.fromEntries(HC.SAMPLES.map((s: { name: string; events: string[] }) => [s.name, s.events]));
-    expect(Object.keys(events).slice(5)).toEqual(Object.keys(WAVE2));
+    expect(Object.keys(events).slice(5, 13)).toEqual(Object.keys(WAVE2));
     for (const [name, evs] of Object.entries(WAVE2)) {
       expect(events[name]).toEqual(evs);
       expect(HC.sampleFor(name).event).toBe(evs[0]);
@@ -572,5 +574,247 @@ describe('direnv-allow, sqlite-test-clone, commitlint and bundle-size samples', 
     calls.length = 0;
     expect(BS.run({ input: payload('-b'), block: true, env, git })).toEqual({ note: expect.stringMatching(/no usable branch/) });
     expect(calls).toEqual([]);
+  });
+});
+
+// ---- team samples (HOOKS-TEAMS-1): linear-sync and jira-sync, fake HTTP only ----
+const TEAM_EVENTS = ['task.added', 'after.merge', 'after.push'];
+const LINEAR_KEY = 'fake-lin-api-key-123';
+const JIRA_TOKEN = 'fake-jira-token-456';
+const JIRA_ENV = { JIRA_BASE_URL: 'https://acme.atlassian.net/', JIRA_EMAIL: 'bot@example.com', JIRA_API_TOKEN: JIRA_TOKEN, JIRA_PROJECT: 'ENG' };
+const SHA = 'a1b2c3d4e5f60718293a4b5c6d7e8f9012345678';
+const PUSH_SHA = 'ffeeddccbbaa99887766554433221100ffeeddcc';
+
+type Call = { url: string; init: { method: string; headers: Record<string, string>; body?: string; redirect?: string } };
+const reply = (status: number, body: unknown) => ({ ok: status >= 200 && status < 300, status, json: async () => body });
+
+/** A fake Linear GraphQL endpoint: answers by the operation in the query and records every call. */
+function fakeLinear() {
+  const calls: Call[] = [];
+  const send = async (url: string, init: Call['init']) => {
+    calls.push({ url, init });
+    const q = JSON.parse(init.body ?? '{}').query as string;
+    if (q.includes('issueCreate')) return reply(200, { data: { issueCreate: { success: true, issue: { id: 'uuid-7', identifier: 'ENG-7' } } } });
+    if (q.includes('issueUpdate')) return reply(200, { data: { issueUpdate: { success: true } } });
+    if (q.includes('commentCreate')) return reply(200, { data: { commentCreate: { success: true } } });
+    if (q.includes('states')) return reply(200, { data: { issue: { team: { states: { nodes: [{ id: 'state-done' }] } } } } });
+    if (q.includes('teams')) return reply(200, { data: { teams: { nodes: [{ id: 'team-1' }] } } });
+    return reply(200, { data: { issue: { id: 'uuid-12', identifier: 'ENG-12' } } });
+  };
+  const ops = () => calls.map((c) => JSON.parse(c.init.body ?? '{}'));
+  return { calls, send, ops };
+}
+
+/** A fake Jira Cloud REST API: answers by method and path and records every call. */
+function fakeJira() {
+  const calls: Call[] = [];
+  const send = async (url: string, init: Call['init']) => {
+    calls.push({ url, init });
+    const p = new URL(url).pathname;
+    if (init.method === 'POST' && p.endsWith('/rest/api/3/issue')) return reply(201, { key: 'ENG-7' });
+    if (init.method === 'GET' && p.endsWith('/transitions'))
+      return reply(200, { transitions: [{ id: '11', to: { statusCategory: { key: 'indeterminate' } } }, { id: '31', to: { statusCategory: { key: 'done' } } }] });
+    if (init.method === 'POST' && p.endsWith('/transitions')) return reply(204, null);
+    if (init.method === 'POST' && p.endsWith('/comment')) return reply(201, { id: '1' });
+    return reply(200, { key: 'ENG-12' });
+  };
+  return { calls, send };
+}
+
+const teamPayload = (root: string, event: string, extra: object = {}) => ({ schema: 'ravenseat.hook.v1', event, projectRoot: root, baseBranch: 'main', ...extra });
+
+describe('team samples: linear-sync and jira-sync in the catalog', () => {
+  it('both are listed on task.added, after.merge and after.push, shipped, never blocking, and enable and disable on all three events', () => {
+    for (const name of ['linear-sync', 'jira-sync']) {
+      const s = HC.sampleFor(name);
+      expect(s.events).toEqual(TEAM_EVENTS);
+      expect(s.event).toBe('task.added');
+      expect(s.blockable).toBe(false);
+      expect(fs.existsSync(path.join(HC.SAMPLE_DIR, `${name}.mjs`))).toBe(true);
+      expect(HC.catalogLines().join('\n')).toContain(`  ${name} (${TEAM_EVENTS.join(', ')}): `);
+      const { root, configFile } = project();
+      expect(HC.enableSample(name, { root, configFile }).code).toBe(0);
+      const rel = `.ravenseat/hooks/${name}.mjs`;
+      const hooks = readConfig(configFile).hooks;
+      expect(Object.keys(hooks)).toEqual(TEAM_EVENTS);
+      for (const ev of TEAM_EVENTS) expect(hooks[ev]).toEqual([{ cmd: ['node', rel], required: false }]);
+      expect(HC.enableSample(name, { root, configFile, block: true }).code).toBe(2);
+      const off = HC.disableSample(name, { root, configFile });
+      expect(off.code).toBe(0);
+      expect(off.lines.join('\n')).toContain('hooks.task.added and hooks.after.merge and hooks.after.push');
+      expect(readConfig(configFile).hooks).toBeUndefined();
+      expect(fs.existsSync(path.join(root, ...rel.split('/')))).toBe(true);
+    }
+  });
+});
+
+describe('team samples: linear-sync', () => {
+  it('without LINEAR_API_KEY: one note per event, no network call, nothing written', async () => {
+    const LS = await import(`${EX}/linear-sync.mjs`);
+    const { root } = project();
+    let sent = 0;
+    const send = async () => {
+      sent += 1;
+      return reply(200, {});
+    };
+    for (const ev of TEAM_EVENTS) {
+      const lines: string[] = [];
+      const e = teamPayload(root, ev, { task: { id: 'A-1', title: 'Add login', class: 'K', mergeSha: SHA }, push: { sha: PUSH_SHA, branch: 'main' } });
+      expect(await LS.main({ input: JSON.stringify(e), env: {}, send, root, out: (l: string) => lines.push(l) })).toBe(0);
+      expect(lines).toEqual([JSON.stringify({ note: 'linear-sync: LINEAR_API_KEY is not set, nothing sent' })]);
+    }
+    expect(sent).toBe(0);
+    expect(fs.existsSync(path.join(root, '.ravenseat'))).toBe(false);
+  });
+
+  it('creates an issue on task.added, links "[ENG-12]" instead, moves it to done on after.merge and comments the push once', async () => {
+    const LS = await import(`${EX}/linear-sync.mjs`);
+    const { root } = project();
+    const env = { LINEAR_API_KEY: LINEAR_KEY };
+    const f = fakeLinear();
+    const added = teamPayload(root, 'task.added', { task: { id: 'A-1', title: 'Add login', class: 'K' } });
+    expect(await LS.run(added, { env, send: f.send, root })).toBe('linear-sync: created ENG-7 for A-1');
+    const create = f.ops().find((o) => o.query.includes('issueCreate'));
+    expect(create.variables.input).toEqual({ teamId: 'team-1', title: 'A-1: Add login', description: 'Ravenseat task A-1 (class K).' });
+    for (const c of f.calls) {
+      expect(c.url).toBe('https://api.linear.app/graphql');
+      expect(c.init.headers.Authorization).toBe(LINEAR_KEY);
+      expect(c.init.redirect).toBe('error');
+    }
+    const file = LS.linkFile(root);
+    expect(JSON.parse(fs.readFileSync(file, 'utf8')).tasks['A-1']).toEqual({ issue: 'ENG-7', issueId: 'uuid-7' });
+
+    f.calls.length = 0;
+    expect(await LS.run(added, { env, send: f.send, root })).toMatch(/A-1 is already linked to ENG-7/);
+    expect(f.calls).toHaveLength(0);
+
+    const linked = teamPayload(root, 'task.added', { task: { id: 'B-2', title: 'Fix [ENG-12] crash', class: 'U' } });
+    expect(await LS.run(linked, { env: { ...env, LINEAR_TEAM_ID: 'team-x' }, send: f.send, root })).toBe('linear-sync: linked B-2 to ENG-12');
+    expect(f.ops().map((o) => o.variables)).toEqual([{ id: 'ENG-12' }]);
+
+    f.calls.length = 0;
+    const merged = teamPayload(root, 'after.merge', { task: { id: 'A-1', title: 'Add login', mergeSha: SHA } });
+    expect(await LS.run(merged, { env, send: f.send, root })).toBe(`linear-sync: ENG-7 moved to done (${SHA.slice(0, 7)})`);
+    const ops = f.ops();
+    expect(ops.find((o) => o.query.includes('issueUpdate')).variables).toEqual({ id: 'uuid-7', input: { stateId: 'state-done' } });
+    expect(ops.find((o) => o.query.includes('commentCreate')).variables.input).toEqual({ issueId: 'uuid-7', body: `Merged in ${SHA}.` });
+
+    f.calls.length = 0;
+    const pushed = teamPayload(root, 'after.push', { push: { sha: PUSH_SHA, branch: 'main' } });
+    expect(await LS.run(pushed, { env, send: f.send, root })).toMatch(/commented the push ffeeddc on 1 issue$/);
+    expect(f.ops().map((o) => o.variables.input)).toEqual([{ issueId: 'uuid-7', body: `Pushed ${PUSH_SHA} to main.` }]);
+    f.calls.length = 0;
+    expect(await LS.run(pushed, { env, send: f.send, root })).toMatch(/no merged issue waits/);
+    expect(f.calls).toHaveLength(0);
+    expect(await LS.run(teamPayload(root, 'after.merge', { task: { id: 'Z-9' } }), { env, send: f.send, root })).toMatch(/no linked issue for Z-9/);
+  });
+
+  it('creates nothing when the key sees more than one team and LINEAR_TEAM_ID is not set', async () => {
+    const LS = await import(`${EX}/linear-sync.mjs`);
+    const { root } = project();
+    const send = async () => reply(200, { data: { teams: { nodes: [{ id: 't1' }, { id: 't2' }] } } });
+    const e = teamPayload(root, 'task.added', { task: { id: 'A-1', title: 'x' } });
+    expect(await LS.run(e, { env: { LINEAR_API_KEY: LINEAR_KEY }, send, root })).toMatch(/more than one team: set LINEAR_TEAM_ID/);
+    expect(fs.existsSync(LS.linkFile(root))).toBe(false);
+  });
+});
+
+describe('team samples: jira-sync', () => {
+  it('without the four settings: one note naming the missing ones, no network call, nothing written', async () => {
+    const JS = await import(`${EX}/jira-sync.mjs`);
+    const { root } = project();
+    let sent = 0;
+    const send = async () => {
+      sent += 1;
+      return reply(200, {});
+    };
+    for (const ev of TEAM_EVENTS) {
+      const lines: string[] = [];
+      const e = teamPayload(root, ev, { task: { id: 'A-1', title: 'Add login', mergeSha: SHA }, push: { sha: PUSH_SHA } });
+      expect(await JS.main({ input: JSON.stringify(e), env: {}, send, root, out: (l: string) => lines.push(l) })).toBe(0);
+      expect(lines).toEqual([JSON.stringify({ note: 'jira-sync: JIRA_BASE_URL, JIRA_EMAIL, JIRA_API_TOKEN, JIRA_PROJECT are not set, nothing sent' })]);
+    }
+    expect(await JS.run(teamPayload(root, 'task.added', { task: { id: 'A-1' } }), { env: { JIRA_API_TOKEN: JIRA_TOKEN }, send, root })).toBe(
+      'jira-sync: JIRA_BASE_URL, JIRA_EMAIL, JIRA_PROJECT are not set, nothing sent',
+    );
+    expect(await JS.run(teamPayload(root, 'task.added', { task: { id: 'A-1' } }), { env: { ...JIRA_ENV, JIRA_BASE_URL: 'http://acme.atlassian.net' }, send, root })).toMatch(
+      /not an https URL/,
+    );
+    expect(sent).toBe(0);
+    expect(fs.existsSync(path.join(root, '.ravenseat'))).toBe(false);
+  });
+
+  it('creates an issue on task.added, links "[ENG-12]" instead, transitions to done on after.merge and comments the push once', async () => {
+    const JS = await import(`${EX}/jira-sync.mjs`);
+    const { root } = project();
+    const f = fakeJira();
+    const added = teamPayload(root, 'task.added', { task: { id: 'A-1', title: 'Add login', class: 'K' } });
+    expect(await JS.run(added, { env: JIRA_ENV, send: f.send, root })).toBe('jira-sync: created ENG-7 for A-1');
+    expect(f.calls).toHaveLength(1);
+    expect(f.calls[0].url).toBe('https://acme.atlassian.net/rest/api/3/issue');
+    expect(f.calls[0].init.headers.Authorization).toBe(`Basic ${Buffer.from(`bot@example.com:${JIRA_TOKEN}`).toString('base64')}`);
+    expect(f.calls[0].init.redirect).toBe('error');
+    const fields = JSON.parse(f.calls[0].init.body ?? '{}').fields;
+    expect(fields).toMatchObject({ project: { key: 'ENG' }, issuetype: { name: 'Task' }, summary: 'A-1: Add login', labels: ['ravenseat', 'class-K'] });
+    expect(JSON.parse(fs.readFileSync(JS.linkFile(root), 'utf8')).tasks['A-1']).toEqual({ issue: 'ENG-7' });
+
+    f.calls.length = 0;
+    expect(await JS.run(added, { env: JIRA_ENV, send: f.send, root })).toMatch(/already linked to ENG-7/);
+    expect(await JS.run(teamPayload(root, 'task.added', { task: { id: 'B-2', title: '[ENG-12] Fix crash' } }), { env: JIRA_ENV, send: f.send, root })).toBe(
+      'jira-sync: linked B-2 to ENG-12',
+    );
+    expect(f.calls.map((c) => `${c.init.method} ${c.url}`)).toEqual(['GET https://acme.atlassian.net/rest/api/3/issue/ENG-12?fields=summary']);
+
+    f.calls.length = 0;
+    const merged = teamPayload(root, 'after.merge', { task: { id: 'A-1', mergeSha: SHA } });
+    expect(await JS.run(merged, { env: JIRA_ENV, send: f.send, root })).toBe(`jira-sync: ENG-7 moved to done (${SHA.slice(0, 7)})`);
+    expect(f.calls.map((c) => `${c.init.method} ${new URL(c.url).pathname}`)).toEqual([
+      'GET /rest/api/3/issue/ENG-7/transitions',
+      'POST /rest/api/3/issue/ENG-7/transitions',
+      'POST /rest/api/3/issue/ENG-7/comment',
+    ]);
+    expect(JSON.parse(f.calls[1].init.body ?? '{}')).toEqual({ transition: { id: '31' } });
+    expect(JSON.stringify(JSON.parse(f.calls[2].init.body ?? '{}'))).toContain(`Merged in ${SHA}.`);
+
+    f.calls.length = 0;
+    const pushed = teamPayload(root, 'after.push', { push: { sha: PUSH_SHA, branch: 'main' } });
+    expect(await JS.run(pushed, { env: JIRA_ENV, send: f.send, root })).toMatch(/commented the push ffeeddc on 1 issue$/);
+    expect(f.calls.map((c) => `${c.init.method} ${new URL(c.url).pathname}`)).toEqual(['POST /rest/api/3/issue/ENG-7/comment']);
+    expect(await JS.run(pushed, { env: JIRA_ENV, send: f.send, root })).toMatch(/no merged issue waits/);
+  });
+});
+
+describe('team samples: a credential never appears in a note, a block or the link file', () => {
+  const cases = [
+    { file: 'linear-sync.mjs', env: { LINEAR_API_KEY: LINEAR_KEY }, secrets: [LINEAR_KEY] },
+    { file: 'jira-sync.mjs', env: JIRA_ENV, secrets: [JIRA_TOKEN, Buffer.from(`bot@example.com:${JIRA_TOKEN}`).toString('base64')] },
+  ];
+  it.each(cases)('$file: a thrown error with the secret, an HTTP 401 and a junk answer give short notes without it', async ({ file, env, secrets }) => {
+    const mod = await import(`${EX}/${file}`);
+    const { root } = project();
+    const lines: string[] = [];
+    const out = (l: string) => lines.push(l);
+    const leak = async (_url: string, init: Call['init']) => {
+      throw new Error(`fetch failed: ${init.headers.Authorization} ${JSON.stringify(env)}`);
+    };
+    const denied = async () => ({ ok: false, status: 401, json: async () => ({ message: `bad token ${secrets[0]}` }), text: async () => secrets[0] });
+    const junk = async () => ({ ok: true, status: 200, json: async () => ({ errors: [{ message: secrets[0] }], key: '' }) });
+    // a merged link so after.merge and after.push reach the network too
+    fs.mkdirSync(path.join(root, '.ravenseat', 'hooks'), { recursive: true });
+    fs.writeFileSync(mod.linkFile(root), JSON.stringify({ tasks: { 'M-1': { issue: 'ENG-3', issueId: 'uuid-3', merged: SHA } } }));
+    for (const send of [leak, denied, junk])
+      for (const ev of TEAM_EVENTS) {
+        const e = teamPayload(root, ev, { task: { id: ev === 'after.merge' ? 'M-1' : 'N-1', title: 'New', mergeSha: SHA }, push: { sha: PUSH_SHA, branch: 'main' } });
+        expect(await mod.main({ input: JSON.stringify(e), env, send, root, out })).toBe(0);
+      }
+    expect(lines).toHaveLength(9);
+    for (const l of lines) expect(Object.keys(JSON.parse(l))).toEqual(['note']);
+    expect(lines.join('\n')).toMatch(/HTTP 401/);
+    expect(lines.join('\n')).toMatch(/the request failed \(Error\)/);
+    const written = fs.readFileSync(mod.linkFile(root), 'utf8');
+    for (const s of secrets) {
+      expect(lines.join('\n')).not.toContain(s);
+      expect(written).not.toContain(s);
+    }
   });
 });
