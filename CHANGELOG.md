@@ -127,6 +127,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - The board's Hooks panel shows your own hooks' commands redacted, with URLs cut to their host, and its console line names only known samples.
 - An owner chat line no longer passes a decide whose question ids the guard cannot read (an "explain" after an id, a digest-bound --apply file, a list word with no list), excluded ids are no longer answered or spent, and older owner lines keep their time.
 - The background push (push mode per-merge) holds a push whose commits carry a queue data file or a private path, as merge and the push hook do, and merge reuses a receive gate run that skipped a path-scoped row the task did not touch.
+- The write guard now keeps queue agents off the issues poll file and the imported issue bodies in the data folder; a project's own issues/ folder stays free.
 
 ## 0.32.0 (2026-12-17)
 
