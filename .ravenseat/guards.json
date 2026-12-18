@@ -1412,7 +1412,7 @@
         "signature": "b28fd152f0fd",
         "lesson": "eslint: <n>:<line> error vi.spyOn moves every test in this file to the E2E fork pool (scripts/test-pools.mjs UNIT_SIGNS): move the test that needs it to an E2E test file, or mark this file /* e2e-ok: <reason…"
       },
-      "command": "node --test tests/guards/insp-53.test.mjs",
+      "command": "node --test tests/guards/insp-46.test.mjs",
       "task": "INSP-53",
       "built": "2026-12-17",
       "status": "active",
@@ -1552,7 +1552,7 @@
         "signature": "99351f86159f",
         "lesson": "eslint: <n>:<line> error @vitest-environment jsdom moves every test in this file to the E2E fork pool (scripts/test-pools.mjs UNIT_SIGNS): move the test that needs it to an E2E test file, or mark this file /…"
       },
-      "command": "node --test tests/guards/insp-63.test.mjs",
+      "command": "node --test tests/guards/insp-46.test.mjs",
       "task": "INSP-63",
       "built": "2026-12-18",
       "status": "active",
