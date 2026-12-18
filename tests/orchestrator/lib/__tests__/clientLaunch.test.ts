@@ -9,6 +9,7 @@ const CLN = require('../../../../plugin/scripts/orchestrator/lib/clientLaunch.js
 const TL = require('../../../../plugin/scripts/orchestrator/lib/trackLauncher.js');
 const MD = require('../../../../plugin/scripts/orchestrator/lib/logic/missionDescriptor.js');
 const CL = require('../../../../plugin/scripts/orchestrator/lib/clients/index.js');
+const SEL = require('../../../../plugin/scripts/orchestrator/lib/logic/select.js');
 /* eslint-enable @typescript-eslint/no-require-imports */
 
 type Res = { ok: boolean; error?: string | null; pid?: number | null; externalId?: string | null };
@@ -181,6 +182,28 @@ describe('lib/clientLaunch.js (CLIENT-LAUNCH-1)', () => {
     expect(CLN.setupProblems({ codex: { autoLaunch: false, launch: null } })).toEqual([]);
     expect(CLN.setupProblems(null)).toEqual([]);
     expect(CLN.setupProblems([])).toEqual(['clients must be an object']);
+  });
+
+  it('fillWait (fix round 1, M1): only the fill sites skip the wait for a launchable task; clientWait itself is unchanged', () => {
+    const reg = fakeRegistry([claude, codexAdapter(() => ({ ok: true }))]);
+    const wait = (o: { client?: string }) => (o.client === 'codex' ? 'waiting for codex' : null);
+    const u = { id: 'CX', class: 'U', client: 'codex' };
+    const k = { id: 'CK', class: 'K', client: 'codex' };
+    expect(CLN.fillWait(u, ON, wait, { clients: reg })).toBeNull();
+    expect(CLN.fillWait(k, ON, wait, { clients: reg })).toBe('waiting for codex');
+    expect(CLN.fillWait(u, {}, wait, { clients: reg })).toBe('waiting for codex');
+    expect(CLN.fillWait({ id: 'CL', class: 'K' }, ON, wait, { clients: reg })).toBeNull();
+    // The real select.js clientWait (cloud routing, pick, resume) still says the task waits for its client.
+    const cfg = { clients: { codex: { autoLaunch: true, launch: ['node', 'x.mjs'] } } };
+    expect(CLN.launchable(u, cfg, { hostId: 'claude' }).ok).toBe(true);
+    const prev = process.env.RAVENSEAT_HOST;
+    process.env.RAVENSEAT_HOST = 'claude';
+    try {
+      expect(SEL.clientWait(u)).toContain('waiting for codex');
+    } finally {
+      if (prev === undefined) delete process.env.RAVENSEAT_HOST;
+      else process.env.RAVENSEAT_HOST = prev;
+    }
   });
 
   it('readyFor: read-only takes U only; unknown readiness is refused', () => {

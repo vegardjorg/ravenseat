@@ -18,8 +18,11 @@
 // A failed launch rolls the task back to waiting and closes the attempt as launch-failed (applyLaunchFailed), as for
 // tracks.launch (cli/run.mjs launchDescriptors, HL-0 / C1).
 //
-// Used by cli/run.mjs launchDescriptors (plan, applyLaunchFailed) and lib/logic/select.js clientWait (launchable):
-// the wiring is in the track's WIRE lines. Pure apart from the lazy requires; no process is started here.
+// Used by cli/run.mjs launchDescriptors (plan, applyLaunchFailed) and by the fill sites only through fillWait (select.js
+// selectNext and its blocked reasons, run.mjs clientWaitLines and refuseOtherClient). select.js clientWait itself stays
+// as it is, so cloud routing (logic/cloud.js, cloudAutoSend.js), pick and resume never treat a launchable task as an
+// agent task (review fix round 1, M1). The wiring is in the track's WIRE lines. Pure apart from the lazy requires; no
+// process is started here.
 // Tested in tests/orchestrator/lib/__tests__/clientLaunch.test.ts.
 // =============================================================
 'use strict';
@@ -99,6 +102,22 @@ function launchable(o, cfg, { clients = registry(), hostId = null } = {}) {
 }
 
 /**
+ * The client wait reason at the fill sites only: null when fill launches the task through its client (launchable),
+ * else clientWait's own reason. clientWait is passed in (lib/logic/select.js clientWait) so this module never loads
+ * select.js; cloud routing, pick and resume call clientWait directly and keep a launchable task out of their paths.
+ * @param {object} o the task
+ * @param {object} cfg the queue config
+ * @param {(o: object) => string|null} clientWait the plain reason (select.js clientWait)
+ * @param {{ clients?: object, hostId?: string|null }} [deps] as for launchable
+ * @returns {string|null}
+ */
+function fillWait(o, cfg, clientWait, deps) {
+  const why = clientWait(o);
+  if (why == null) return null;
+  return launchable(o, cfg, deps).ok ? null : why;
+}
+
+/**
  * Splits a fill's mission descriptors: `launch` gets each one launched now with the config its launch uses, `agent`
  * the rest, for the same-turn Agent lines. A launchable client task is launched with its own config; with tracks.launch
  * on, every other descriptor is launched as before (the whole-queue launcher); --no-launch launches nothing.
@@ -169,6 +188,7 @@ module.exports = {
   readyFor,
   launcherCfg,
   launchable,
+  fillWait,
   plan,
   applyLaunchFailed,
   setupProblems,
