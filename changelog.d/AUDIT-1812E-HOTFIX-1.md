@@ -1,0 +1,1 @@
+Hardened: an owner flag that only one shell reading sees is held when the tool is not known, and the owner record guard reads bash's $'...' quotes, PowerShell's curly quotes, a $( body's end and a # comment the way the shells do.
