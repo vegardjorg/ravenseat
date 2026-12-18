@@ -10,7 +10,8 @@
 //   spawn-unchecked     the .stdout of a spawnSync/execFileSync result read on the same or the next statement, with no
 //                       other use of the result (a .status/.error test, a helper call) in the block and no try around it.
 //   json-bom            JSON.parse straight over a readFileSync: a UTF-8 BOM breaks the parse.
-//   date-parse-nan      Date.parse without Number.isFinite/isNaN in the same expression or the next statement.
+//   date-parse-nan      Date.parse without Number.isFinite/isNaN in the same expression, or on the name or dotted
+//                       path it is assigned to (also through a ternary) in the next statement.
 // A deliberate case ends the line with `// node-safety-ok: <reason>`. False positives are worse than misses: a shape
 // the rules cannot read for sure is skipped. Comments, strings and regex literals are blanked before matching.
 //
@@ -331,13 +332,51 @@ function bomFindings(b, text, push) {
   }
 }
 
+/** The assignment target right before an `=`: a name or a dotted path (`this.t`, `o.at`). */
+const TARGET = /(?:\b(?:const|let|var)\s+|[\n;{}(,]\s*)((?:[A-Za-z_$][\w$]*)(?:\s*\.\s*[A-Za-z_$][\w$]*)*)\s*$/;
+
 /**
- * LINT-NODE-2 (H3): the name a value right before this point is assigned to: a declaration (`const x = `), a
- * re-assignment at a statement start (`x = `), either directly or as a ternary branch (`x = c ? HERE` or
- * `x = c ? y : HERE`). A member target (`o.x = `) and a comparison (`a === b ? `) are no assignment.
+ * LINT-NODE-2 (H3, r1 H1/M1): the target the value at `pos` is assigned to, or null. Walks back over the same
+ * expression (bracket depth counted, so a ternary condition with `?.`, `??`, a call with an object argument or a
+ * nested ternary is read): the first top-level `=` that is an assignment gives the target (`const x = `, `x = `,
+ * `this.x = `). It stops (null) at a statement or block edge, an arrow `=>`, or an open bracket that is a call or
+ * a condition (`f(`, `if (`): there the value is handed on, not stored. A comparison (`===`, `<=`) is passed.
  */
-const ASSIGNED =
-  /(?:\b(?:const|let|var)\s+|[\n;{}(,]\s*)([A-Za-z_$][\w$]*)\s*=(?![=>])\s*(?:[^;?:{}]*\?\s*(?:[^;?:{}]*:\s*)?)?$/;
+function assignedTarget(b, pos) {
+  const floor = Math.max(0, pos - 300);
+  let depth = 0;
+  for (let i = pos - 1; i >= floor; i--) {
+    const c = b[i];
+    if (c === ')' || c === ']') depth++;
+    else if (c === '}') {
+      if (depth === 0) return null;
+      depth++;
+    } else if (c === '(' || c === '[' || c === '{') {
+      if (depth > 0) {
+        depth--;
+        continue;
+      }
+      if (c !== '(') return null;
+      const prev = b.slice(floor, i).replace(/\s+$/, '').slice(-1);
+      if (prev && /[\w$)\]]/.test(prev)) return null; // a call or a condition: the value is handed on
+    } else if (depth > 0) continue;
+    else if (c === ';' || c === ',') return null;
+    else if (c === '=') {
+      if (b[i + 1] === '>') return null; // an arrow: the value is returned, not stored
+      let j = i;
+      while (j > floor && b[j - 1] === '=') j--;
+      if (j < i || /[!<>]/.test(b[j - 1] ?? '')) {
+        i = j; // a comparison (==, ===, !=, <=, >=): pass it
+        continue;
+      }
+      let k = j;
+      while (k > floor && /[-+*/%&|^?]/.test(b[k - 1])) k--; // a compound assignment (+=, ??=)
+      const t = TARGET.exec(`\n${b.slice(floor, k)}`);
+      return t ? t[1].replace(/\s+/g, '') : null;
+    }
+  }
+  return null;
+}
 
 /** The Date.parse rule. */
 function dateFindings(b, push) {
@@ -351,11 +390,17 @@ function dateFindings(b, push) {
     let end = b.indexOf('\n', close);
     if (end < 0) end = b.length;
     if (checked.test(b.slice(lineStart, end))) continue;
-    const named = ASSIGNED.exec(`\n${b.slice(Math.max(0, m.index - 300), m.index)}`);
-    if (named) {
-      const x = named[1].replace(/\$/g, '\\$');
-      const near = b.slice(close + 1, statementsEnd(b, close + 1, 2));
-      if (new RegExp(`\\b(isFinite|isNaN)\\s*\\(\\s*${x}\\b`).test(near)) continue;
+    const target = assignedTarget(b, m.index);
+    if (target) {
+      const x = target
+        .split('.')
+        .map((p) => p.replace(/\$/g, '\\$'))
+        .join('\\s*\\.\\s*');
+      // the guard window starts past the group parens the value sits in (`x = a ? (b ? HERE : 1) : 0`)
+      let from = close + 1;
+      for (let e = statementsEnd(b, from, 1); e < b.length && /[)\]]/.test(b[e]); e = statementsEnd(b, from, 1)) from = e + 1;
+      const near = b.slice(from, statementsEnd(b, from, 2));
+      if (new RegExp(`\\b(isFinite|isNaN)\\s*\\(\\s*${x}(?![\\w$])(?!\\s*\\.)`).test(near)) continue;
     }
     push(m.index, 'date-parse-nan');
   }

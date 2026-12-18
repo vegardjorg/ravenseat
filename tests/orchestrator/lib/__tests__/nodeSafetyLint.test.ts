@@ -117,6 +117,27 @@ describe('lintText: each rule', () => {
     expect(rules('if (a === b ? Date.parse(x) : 0) go();\n')).toEqual(['1:date-parse-nan']);
   });
 
+  it('LINT-NODE-2 r1 H1: a guarded ternary is read whatever its condition holds (?. ?? a call with braces, nesting)', () => {
+    const guard = '\nif (!Number.isFinite(t)) return;\n';
+    expect(rules(`const t = o?.at ? Date.parse(o.at) : 0;${guard}`)).toEqual([]);
+    expect(rules(`const t = (o.at ?? '') ? Date.parse(o.at) : 0;${guard}`)).toEqual([]);
+    expect(rules(`const t = has(o, { key: 'at' }) ? Date.parse(o.at) : 0;${guard}`)).toEqual([]);
+    expect(rules(`const t = a ? 0 : b ? Date.parse(s) : 1;${guard}`)).toEqual([]);
+    expect(rules(`const t = a ? (b ? Date.parse(s) : 1) : 0;${guard}`)).toEqual([]);
+    // the same shapes unguarded, or the value handed to a call or an arrow: still flagged
+    expect(rules('const t = o?.at ? Date.parse(o.at) : 0;\nuse(t);\n')).toEqual(['1:date-parse-nan']);
+    expect(rules('use(o?.at ? Date.parse(o.at) : 0);\nif (!Number.isFinite(use)) return;\n')).toEqual(['1:date-parse-nan']);
+    expect(rules(`const t = (s) => Date.parse(s);${guard}`)).toEqual(['1:date-parse-nan']);
+  });
+
+  it('LINT-NODE-2 r1 M1: a dotted target guarded on the same path passes', () => {
+    expect(rules('this.t = Date.parse(s);\nif (!Number.isFinite(this.t)) return;\n')).toEqual([]);
+    expect(rules('state.at = x ? Date.parse(x) : 0;\nif (Number.isNaN(state . at)) return;\n')).toEqual([]);
+    // a guard on part of the path, or a longer one: still flagged
+    expect(rules('this.t = Date.parse(s);\nif (!Number.isFinite(t)) return;\n')).toEqual(['1:date-parse-nan']);
+    expect(rules('this.t = Date.parse(s);\nif (!Number.isFinite(this.t.x)) return;\n')).toEqual(['1:date-parse-nan']);
+  });
+
   it('LINT-NODE-2 M5: only a top-level spread of the options skips windowsHide, not a nested one', () => {
     expect(rules("spawn@('git', ['x'], { env: { ...process.env, A: '1' } });\n")).toEqual(['1:spawn-windows-hide']);
     expect(rules("spawn@('git', ['x'], { cwd, env: {\n  ...process.env,\n} });\n")).toEqual(['1:spawn-windows-hide']);
