@@ -1,0 +1,1 @@
+Hardened: one owner chat line answers each question it was the answer to once, through resolve or decide alike, never a question asked after it; decide's list words (all, 1-5) now count for file grant questions, with no new dialog.
