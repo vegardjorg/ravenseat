@@ -1,5 +1,6 @@
 // =============================================================
-// cli/reviewItem.mjs: the review items on a task (lib/reviewItems.js): registration from the reviewer transcripts, the
+// cli/reviewItem.mjs: the review items on a task (lib/reviewItems.js): registration from the reviewer transcripts (and
+// the file reports of reviewers run by hand in another client, CLW-3), the
 // merge gate, and `ravenseat review-item`, which lists them and closes them.
 //
 //   ravenseat review-item <task> [--json]                                 the items, open first, with the commands
@@ -55,7 +56,7 @@ import {
   undoHint,
   val,
 } from './context.mjs';
-import { taskAgents } from './tracks.mjs';
+import { reviewReportsFor, taskAgents } from './tracks.mjs';
 import { trackBranchHere } from './taskEdit.mjs';
 
 const RI = require('./lib/reviewItems.js');
@@ -76,9 +77,12 @@ const USE =
  * the parsed report (null when the answer has no FINDINGS) and the review binding in its prompt (`bound`, REVIEW-SHA-1).
  * A reviewer type the plugin does not know still counts when receive chose it (a custom helper). Every report is kept
  * (the history); the merge gate (RI.mergeGate) counts only the ones bound to the current commit and round.
+ * CLW-3: plus one per file report a reviewer run by hand in Codex or Antigravity left in the review folder
+ * (<scratchpad>/rev-<id>/review-<type>-<client>.md, with the binding line of its prompt copied in; cli/tracks.mjs
+ * reviewReportsFor and lib/reviewItems.js fileReportsOf).
  */
 export function reviewReports(o) {
-  return RI.reportsOf(taskAgents(o), o.review_reviewers, L);
+  return reviewReportsFor(o);
 }
 
 /**

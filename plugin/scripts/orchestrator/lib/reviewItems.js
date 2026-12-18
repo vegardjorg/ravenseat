@@ -616,14 +616,18 @@ function reviewGate({ required, since, reports, sha, round, tip }) {
     const after = (reports ?? [])
       .filter((r) => r?.type === type && r.report && Date.parse(r.time ?? '') > from)
       .sort((p, q) => Date.parse(p.time) - Date.parse(q.time));
-    const mine = after.filter((r) => !bind || boundTo(r, sha, round));
+    const bound = after.filter((r) => !bind || boundTo(r, sha, round));
+    // CLW-3 fix round 1 (M1): a file report fills a reviewer with no transcript report; it never replaces one, so a later
+    // clean file cannot stand in for a transcript's HIGH.
+    const fromTranscripts = bound.filter((r) => !r.file);
+    const mine = fromTranscripts.length ? fromTranscripts : bound;
     const last = mine.at(-1);
     if (!last) {
       out.missing.push(type);
       // cicd-RV9 (REVIEW-SHA-1 review L3): a report after the receive that the binding left out says why, so the stop is
       // not a silent "missing" (a reviewer continued with SendMessage keeps its first message, the earlier round's).
       const other = bind ? after.at(-1) : null;
-      if (other) (out.unbound ??= []).push({ type, bound: other.bound ?? null });
+      if (other) (out.unbound ??= []).push({ type, bound: other.bound ?? null, ...(other.file ? { file: other.file } : {}) });
     } else if (Number(last.report.counts?.H ?? 0) > 0) out.high.push({ type, H: Number(last.report.counts.H) });
   }
   return out;
@@ -708,6 +712,50 @@ function reportsOf(agents, chosen, logic) {
     }));
 }
 
+// ---- Reviewer reports from files (CLW-3, plan AG B5.2) -------------------------------------------------------------
+// A reviewer run by hand in another client (Codex, Antigravity: no transcript here) answers in a file in the task's
+// review folder, the one receive writes and wipes each round (<scratchpad>/rev-<id>, the task's review_package):
+// review-<type>-<client>.md, for example review-reviewer-security-codex.md. The whole file is the answer: its FINDINGS
+// lines as in a transcript answer, and the review binding line receive put in the reviewer's prompt (bindingLine), copied
+// in. Without that line the report still becomes items, but the merge gate never counts it (fail closed, as an unbound
+// transcript). In the gate a file report only fills a reviewer type with no bound transcript report, never replaces one
+// (reviewGate). Only a client the host does not start as its own agent may answer in a file (the caller passes those
+// ids: cli/tracks.mjs fileReportClients); a Claude reviewer's report comes from its transcript only.
+
+/** review-<type>-<client>.md: the type is a reviewer type (lower case, dashes), the client one registered id word. */
+const FILE_REPORT_RE = /^review-([a-z0-9]+(?:-[a-z0-9]+)*)-([a-z0-9]+)\.md$/;
+
+/**
+ * The reviewer type and client a file name names, or null: not the review-<type>-<client>.md form, or a client not in
+ * `clients` (the ids that may answer in a file).
+ * @returns {{ type: string, client: string } | null}
+ */
+function fileReportName(name, clients) {
+  const m = FILE_REPORT_RE.exec(String(name ?? ''));
+  if (!m) return null;
+  const allowed = new Set((Array.isArray(clients) ? clients : [...(clients ?? [])]).map((c) => String(c).toLowerCase()));
+  return allowed.has(m[2]) ? { type: m[1], client: m[2] } : null;
+}
+
+/**
+ * The reviewer reports in file form, shaped as reportsOf gives them ({ type, time, report, bound }) plus `client` and
+ * `file` (the name): `files` are { name, text, time } (time: the file's last write, ISO), read by the caller. A name
+ * fileReportName refuses, or a type neither known nor chosen, is left out, as reportsOf leaves out such a transcript.
+ * The binding is read from the whole file (two lines that disagree are none, bindingOf). Pure: no file access.
+ */
+function fileReportsOf(files, chosen, logic, { clients = [] } = {}) {
+  const want = new Set(Array.isArray(chosen) ? chosen : []);
+  const known = Array.isArray(logic?.REVIEWER_TYPES) ? logic.REVIEWER_TYPES : [];
+  const out = [];
+  for (const f of Array.isArray(files) ? files : []) {
+    const n = fileReportName(f?.name, clients);
+    if (!n || !(known.includes(n.type) || want.has(n.type))) continue;
+    const text = String(f.text ?? '');
+    out.push({ type: n.type, time: f.time ?? null, report: logic.reportFindings(text), bound: bindingOf(text), client: n.client, file: f.name });
+  }
+  return out;
+}
+
 /**
  * cicd-RV9 (REVIEW-SHA-1 review L3): why a reviewer that did answer after the receive still counts as missing. Its
  * binding is read from its first user message only (bindingOf), so a reviewer continued with SendMessage for a later
@@ -716,9 +764,18 @@ function reportsOf(agents, chosen, logic) {
 function unboundHint(gate, { short, id, cli }) {
   const list = Array.isArray(gate?.unbound) ? gate.unbound : [];
   if (!list.length) return '';
-  const each = list.map(({ type, bound }) =>
-    bound ? `${type} answered for commit ${short(bound.sha)}, review round ${bound.round}` : `${type} answered with no review binding in its first message`,
+  const each = list.map(({ type, bound, file }) =>
+    file
+      ? bound
+        ? `${type} answered in ${file} for commit ${short(bound.sha)}, review round ${bound.round}`
+        : `${type} answered in ${file} with no review binding line`
+      : bound
+        ? `${type} answered for commit ${short(bound.sha)}, review round ${bound.round}`
+        : `${type} answered with no review binding in its first message`,
   );
+  // CLW-3 fix round 1 (L1): file reports only get the file's own remedy; a transcript keeps the first-message one.
+  if (list.every((x) => x.file))
+    return ` (${each.join('; ')}: copy the "Review binding:" line of the reviewer's prompt from the last ${cli} receive ${id} into the file)`;
   return (
     ` (${each.join('; ')}: the binding is read from the reviewer's first message only, so a reviewer continued with ` +
     `SendMessage keeps its first round's; start a new reviewer with the message ${cli} receive ${id} printed)`
@@ -1015,6 +1072,8 @@ module.exports = {
   reviewComplete,
   progress,
   reportsOf,
+  fileReportName,
+  fileReportsOf,
   gateLines,
   logInput,
   itemFile,
