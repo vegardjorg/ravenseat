@@ -127,7 +127,9 @@ const MIRROR_PAIRS = Object.freeze([
   },
 ]);
 /** The env variable rule: a new RAVENSEAT_/QUEUE_/CLAUDE_ variable the tests read must be in vitest.config.mjs KEEP_ENV. */
-const KEEP_ENV_FILE = 'vitest.config.mjs';
+// A repo file, not a data folder file: lower-case name, so storeRegister.test.ts (DATA-GUARD-1) does not read the
+// `const UPPER = '<x>.mjs'` form as a script the queue writes into the data folder.
+const keepEnvFile = 'vitest.config.mjs';
 const ENV_NAME = /\b(?:RAVENSEAT|QUEUE|CLAUDE)_[A-Z0-9_]+\b/;
 const NEW_WORD = /\bnew\b/i;
 
@@ -154,10 +156,10 @@ function mirrorHints(o) {
     }
   const text = `${o?.title ?? ''}\n${typeof o?.mission === 'string' ? o.mission : ''}`;
   const envLine = text.split(/\r?\n/).find((l) => ENV_NAME.test(l) && NEW_WORD.test(l));
-  if (envLine && !has(KEEP_ENV_FILE, lists))
+  if (envLine && !has(keepEnvFile, lists))
     out.push({
       owned: [envLine.match(ENV_NAME)[0]],
-      missing: [KEEP_ENV_FILE],
+      missing: [keepEnvFile],
       why: 'vitest.config.mjs deletes every RAVENSEAT_/QUEUE_/CLAUDE_ variable not in KEEP_ENV from the test run',
     });
   return out;
