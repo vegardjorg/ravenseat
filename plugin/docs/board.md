@@ -177,8 +177,8 @@ The Queue workspace has these tabs:
   its details and actions (to the top of the queue, pick, put on hold, add to the batch queue, edit, cancel task,
   and decline for a proposal). Drag cards to reorder them. Under **Ready now**, **Blocked**, **Proposed** and **Batch queue** are folds: a button with an arrow before the name and
   the count ("Blocked (5)"), opened and closed with a click, Enter or Space. Blocked is open from the start when it
-  has 20 cards or fewer and closed above that (its cards are then built only when you open it), Proposed is closed,
-  and the batch queue is open; your own choice holds for the rest of the visit. Clicking a card with a chain
+  has 20 cards or fewer and closed above that (its cards are then built only when you open it), Proposed and the
+  batch queue are closed; your own choice holds for the rest of the visit. Clicking a card with a chain
   highlights the tasks before and after it and fades the rest. The chain line above the columns says so ("Showing
   the chain of <id> (<n> tasks): 2 before, 1 after · the rest is faded", with **Clear selection**) and why any of them are not
   visible, with a button where one helps: "2 in the closed Blocked group" (Show), "hidden by the search" (Clear

@@ -215,17 +215,15 @@ describe('Settings links to the page once (acceptance 2)', () => {
     expect(readFileSync(join(ORCH, 'queue-board.mjs'), 'utf8')).toMatch(/'settings\.js',\s*'safety\.js',/);
   });
 
-  it('the wiring anchor in the Settings head is there once (the WIRE line lands)', () => {
+  it('the wiring anchor in the Settings head is there once', () => {
     expect(settings.match(/changedToggle\(v\),/g)?.length ?? 0).toBe(1);
-    expect(links).toBeLessThanOrEqual(1);
   });
 
-  // The track may not edit settings.js, so the link is the WIRE line of the SEC-EASE-4 result. Before it is applied,
-  // the test applies the same line to the text here; after, it checks the file itself. Either way: one link, in the head.
+  // cicd-RV76 (SEC-EASE-4 review gap L1): the WIRE line has landed, so the file itself must hold the link; the test no
+  // longer patches the text in memory, which let it pass without the link.
   it('Settings has exactly one link, in the head after the changed-only toggle', () => {
-    const wired = links ? settings : settings.replace('changedToggle(v),', 'changedToggle(v),\n    safetyLink(),');
-    expect(wired.match(/\bsafetyLink\(\)/g)?.length ?? 0).toBe(1);
-    const head = wired.slice(wired.indexOf('function registryHead('), wired.indexOf('// ---- SU-2: search in Settings'));
+    expect(links).toBe(1);
+    const head = settings.slice(settings.indexOf('function registryHead('), settings.indexOf('// ---- SU-2: search in Settings'));
     expect(head).toMatch(/changedToggle\(v\),\s*safetyLink\(\),/);
   });
 });
