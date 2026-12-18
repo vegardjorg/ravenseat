@@ -14,6 +14,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 
 import { NODE_SAFETY_CHECK, changedFiles, nodeSafetyCheck, precheckMode } from '../../../../plugin/scripts/orchestrator/cli/gates/precheck.mjs';
 import NS from '../../../../plugin/scripts/orchestrator/lib/nodeSafetyLint.js';
+import QH from '../../../../plugin/scripts/orchestrator/lib/queueHelpers.js';
 
 /**
  * The fixtures are source text the rules read. A call is written `name@(` and the module name split, so the test-pool
@@ -62,7 +63,7 @@ describe('lintText: each rule', () => {
     expect(rules("spawn@('git', ['x'], {\n  cwd: dir,\n});\n")).toEqual(['1:spawn-windows-hide']);
     expect(rules("spawn@('git', ['x'], { cwd: dir, windowsHide: true });\n")).toEqual([]);
     expect(rules("spawn@('git', ['x'], {\n  cwd: dir,\n  windowsHide: true,\n});\n")).toEqual([]);
-    expect(rules("spawn@('node', [f], hiddenStart({ detached: true }));\n")).toEqual([]);
+    expect(rules("spawn@('node', [f], hiddenStart({ detached: true })).on('error', f);\n")).toEqual([]);
     expect(rules("spawn@('git', ['x'], { ...base, cwd });\n")).toEqual([]);
     expect(rules("spawn@('git', ['x'], opts);\n")).toEqual([]);
     expect(rules("spawn@('git', opts);\n")).toEqual([]);
@@ -183,6 +184,90 @@ describe('lintText: each rule', () => {
     expect(rules(`try {\n  const { stdout } = spawnSync@('git', ['x'], ${opt});\n  use(stdout);\n} catch {}\n`)).toEqual(['2:spawn-unchecked']);
     expect(rules(`try {\n  const r = spawnSync@('git', ['x'], ${opt});\n  if (r.status !== 0) return;\n  use(r.stdout);\n} catch {}\n`)).toEqual([]);
     expect(rules(`try {\n  const out = execFileSync@('git', ['x'], ${opt}).stdout;\n} catch {}\n`)).toEqual([]);
+  });
+});
+
+describe('LINT-PACK-PROD-1: G1 files, G2 two-step json-bom, G4 if/else Date.parse, P2 detached-no-error', () => {
+  it('G1: in the Ravenseat repo the plugin scripts, the repo scripts and the guard tests; lintFiles skips __tests__', () => {
+    const { matchesAny } = QH;
+    const globs = NS.filesFor('/repo', (rel: string) => rel === 'plugin/scripts/orchestrator/lib/nodeSafetyLint.js');
+    for (const f of ['plugin/scripts/orchestrator/lib/a.js', 'scripts/a.mjs', 'scripts/lib/a.cjs', 'tests/guards/gate-1.test.mjs'])
+      expect(matchesAny(f, globs), f).toBe(true);
+    expect(matchesAny('tests/orchestrator/a.test.ts', globs)).toBe(false);
+    const text = js("const { spawn } = require('node:CHILD_PROCESS');\nspawn@('git', ['x']);\n");
+    const lint = (file: string) => NS.lintFiles({ files: [file], added: new Map([[file, 'all']]), readText: () => text });
+    expect(lint('tests/guards/gate-1.test.mjs').map((f: { rule: string }) => f.rule)).toEqual(['spawn-windows-hide']);
+    expect(lint('scripts/__tests__/a.test.mjs')).toEqual([]);
+  });
+
+  it('review r1 M1: a user project (no Ravenseat source) keeps plugin/scripts only, so its own scripts/ is never read', () => {
+    const globs = NS.filesFor('/project', () => false);
+    expect(globs).toEqual(NS.FILES);
+    expect(QH.matchesAny('scripts/build.mjs', globs)).toBe(false);
+    expect(QH.matchesAny('tests/guards/a.test.mjs', globs)).toBe(false);
+    // through the precheck: a changed scripts/ file in a project without the marker gives no node safety check
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'nsl-user-'));
+    try {
+      expect(nodeSafetyCheck({ files: ['scripts/build.mjs'], addedLines: () => new Map() }, { cwd: dir })).toBeNull();
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('review r2 M1: in the Ravenseat repo (the marker file present) the precheck reads a changed scripts/ file', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'nsl-rs-'));
+    try {
+      const mark = path.join(dir, 'plugin', 'scripts', 'orchestrator', 'lib', 'nodeSafetyLint.js');
+      fs.mkdirSync(path.dirname(mark), { recursive: true });
+      fs.writeFileSync(mark, '');
+      const check = nodeSafetyCheck({ files: ['scripts/a.mjs'], addedLines: () => new Map() }, { cwd: dir });
+      expect(check).not.toBeNull();
+      expect(check?.files).toContain('scripts/**/*.mjs');
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('G2: flags JSON.parse over a name a readFileSync was stored in, skips a strip or a new value', () => {
+    expect(rules("const raw = fs.readFileSync(f, 'utf8');\nconst v = JSON.parse(raw);\n")).toEqual(['2:json-bom']);
+    expect(rules("function f() {\n  let t = readFileSync(p, 'utf8');\n  try {\n    return JSON.parse(t, null);\n  } catch {}\n}\n")).toEqual(['4:json-bom']);
+    expect(rules("const raw = fs.readFileSync(f, 'utf8').replace(/^\\uFEFF/, '');\nconst v = JSON.parse(raw);\n")).toEqual([]);
+    expect(rules("let raw = fs.readFileSync(f, 'utf8');\nraw = stripBom(raw);\nconst v = JSON.parse(raw);\n")).toEqual([]);
+    expect(rules("let raw = fs.readFileSync(f, 'utf8');\nraw = clean(raw);\nconst v = JSON.parse(raw);\n")).toEqual([]);
+    expect(rules("const raw = fs.readFileSync(f, 'utf8');\nconst v = JSON.parse(raw.replace(/^\\uFEFF/, ''));\n")).toEqual([]);
+    // another name, or the name in another block: not read
+    expect(rules("const raw = fs.readFileSync(f, 'utf8');\nconst v = JSON.parse(other);\n")).toEqual([]);
+    expect(rules("function a() {\n  const raw = fs.readFileSync(f, 'utf8');\n}\nfunction b(raw) {\n  return JSON.parse(raw);\n}\n")).toEqual([]);
+  });
+
+  it('G4: an if/else that sets the same name on both branches reads the guard after the else', () => {
+    const guard = '\nif (!Number.isFinite(t)) return;\n';
+    expect(rules(`let t;\nif (a) t = Date.parse(x);\nelse t = Date.parse(y);${guard}`)).toEqual([]);
+    expect(rules('let t;\nif (a) t = Date.parse(x);\nelse t = Date.parse(y);\nuse(t);\n')).toEqual(['2:date-parse-nan', '3:date-parse-nan']);
+    // without an else the window stays two statements
+    expect(rules(`let t;\nif (a) t = Date.parse(x);\ngo();${guard}`)).toEqual(['2:date-parse-nan']);
+  });
+
+  it('P2: flags a detached start whose child gets no error listener', () => {
+    expect(rules("spawn@('node', [f], { detached: true, windowsHide: true }).unref();\n")).toEqual(['1:detached-no-error']);
+    expect(rules("const c = spawn@('node', [f], hiddenStart({ detached: true }));\nc.unref();\n")).toEqual(['1:detached-no-error']);
+    expect(rules("const c = spawnImpl@(process.execPath, [f], HW.hiddenStart({ detached: true, stdio: 'ignore' }));\nc?.unref?.();\n")).toEqual([
+      '1:detached-no-error',
+    ]);
+  });
+
+  it('P2: skips a listener, a child handed on, a sync start and a non-detached one', () => {
+    const opt = '{ detached: true, windowsHide: true }';
+    expect(rules(`const c = spawn@('node', [f], ${opt});\nc.on('error', () => {});\nc.unref();\n`)).toEqual([]);
+    expect(rules(`const c = spawn@('node', [f], ${opt});\nc?.on?.('error', note);\nc?.unref?.();\n`)).toEqual([]);
+    expect(rules(`spawn@('node', [f], ${opt}).on('error', () => {}).unref();\n`)).toEqual([]);
+    expect(rules(`spawn@('node', [f], ${opt}).unref().once('error', () => {});\n`)).toEqual([]);
+    expect(rules(`return spawn@('node', [f], ${opt});\n`)).toEqual([]);
+    expect(rules(`const c = spawn@('node', [f], ${opt});\ntrack(c);\n`)).toEqual([]);
+    expect(rules(`let c;\ntry {\n  c = spawn@('node', [f], ${opt});\n} catch {}\nc.once('error', done);\n`)).toEqual([]);
+    expect(rules(`const r = spawnSync@('node', [f], ${opt});\nif (r.status) throw r.error;\n`)).toEqual([]);
+    expect(rules(`const o = ${opt};\nspawn@('node', [f], o).unref();\n`)).toEqual([]);
+    expect(rules("start@({ detached: true, windowsHide: true });\n")).toEqual([]);
   });
 });
 

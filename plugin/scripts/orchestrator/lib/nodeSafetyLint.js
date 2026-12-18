@@ -9,9 +9,15 @@
 //                       skipped: the helper may set it.
 //   spawn-unchecked     the .stdout of a spawnSync/execFileSync result read on the same or the next statement, with no
 //                       other use of the result (a .status/.error test, a helper call) in the block and no try around it.
-//   json-bom            JSON.parse straight over a readFileSync: a UTF-8 BOM breaks the parse.
+//   json-bom            JSON.parse straight over a readFileSync, or over a name a readFileSync was stored in (two
+//                       steps, LINT-PACK-PROD-1 G2): a UTF-8 BOM breaks the parse.
 //   date-parse-nan      Date.parse without Number.isFinite/isNaN in the same expression, or on the name or dotted
-//                       path it is assigned to (also through a ternary) in the next statement.
+//                       path it is assigned to (also through a ternary) in the next statement (past an `else` branch
+//                       that sets the same name, G4).
+//   detached-no-error   a detached start (`detached: true` in the options of a spawn-like call, also inside
+//                       hiddenStart) whose child gets no 'error' listener: a missing binary throws ENOENT in the parent
+//                       later, uncaught (LINT-PACK-PROD-1 P2; hook-time.mjs H1). A child handed on (returned, passed to
+//                       a call) is skipped: the receiver may listen.
 // A deliberate case ends the line with `// node-safety-ok: <reason>`. False positives are worse than misses: a shape
 // the rules cannot read for sure is skipped. Comments, strings and regex literals are blanked before matching.
 //
@@ -19,8 +25,27 @@
 // =============================================================
 'use strict';
 
-/** The files the check reads: Ravenseat's own scripts. */
-const FILES = ['plugin/scripts/**/*.js', 'plugin/scripts/**/*.mjs', 'plugin/scripts/**/*.cjs'];
+const globs = (dirs) => dirs.flatMap((d) => ['js', 'mjs', 'cjs'].map((e) => `${d}/**/*.${e}`));
+/** The files the check reads in any project: Ravenseat's own scripts. */
+const FILES = globs(['plugin/scripts']);
+/**
+ * LINT-PACK-PROD-1 G1: in the Ravenseat repo itself also its repo scripts and guard tests (tests/guards runs without
+ * the Vitest hide preload, so a spawn there opens a window). Never in a user project (review r1 security M1): its own
+ * scripts/ folder is not Ravenseat code and the hints name Ravenseat helpers. Test files under __tests__/ run with the
+ * preload and are left out (lintFiles, SKIP).
+ */
+const RAVENSEAT_FILES = globs(['scripts', 'tests/guards']);
+/** The marker of the Ravenseat repo: this file at its source place (a user project has the plugin elsewhere). */
+const RAVENSEAT_MARK = 'plugin/scripts/orchestrator/lib/nodeSafetyLint.js';
+/**
+ * The globs for the project at `root`: FILES, plus RAVENSEAT_FILES in the Ravenseat repo.
+ * @param {string} root
+ * @param {(rel: string) => boolean} exists whether a repo-relative path exists under root (the caller's fs)
+ */
+function filesFor(root, exists) {
+  return root && exists(RAVENSEAT_MARK) ? [...FILES, ...RAVENSEAT_FILES] : FILES;
+}
+const SKIP = /(^|\/)__tests__\//;
 
 /** The escape hatch on a line. */
 const OK_MARK = /\/\/\s*node-safety-ok:/;
@@ -31,6 +56,7 @@ const HINTS = {
   'json-bom':
     'a UTF-8 BOM breaks this parse: use parseJson from lib/stateFile.js on the text, or readJson from lib/store/fileBackend.js',
   'date-parse-nan': 'Date.parse gives NaN on a bad date: check it with Number.isFinite (or isNaN) before use',
+  'detached-no-error': "add child.on('error', ...) to the detached child: a failed start (ENOENT) is thrown uncaught otherwise",
 };
 
 const KEYWORDS = new Set(['return', 'typeof', 'case', 'do', 'else', 'in', 'of', 'void', 'delete', 'throw', 'new', 'yield', 'await']);
@@ -321,7 +347,11 @@ function readsStdoutUnchecked(b, start, close, name = 'spawnSync') {
   return true;
 }
 
-/** The JSON.parse-over-readFileSync rule. */
+/** A BOM strip in source text (a u+FEFF escape, stripBom, a BOM helper). */
+const BOM_STRIP = /uFEFF|\\ufeff|stripBom|BOM/i;
+const esc = (name) => name.replace(/\$/g, '\\$');
+
+/** The JSON.parse-over-readFileSync rule: in one expression, and in two steps through a name (G2). */
 function bomFindings(b, text, push) {
   for (const m of b.matchAll(/\bJSON\s*\.\s*parse\s*\(\s*(?:[A-Za-z_$][\w$]*\s*\.\s*)?readFileSync\s*\(/g)) {
     const open = b.indexOf('(', m.index);
@@ -331,8 +361,24 @@ function bomFindings(b, text, push) {
     const readOpen = m.index + m[0].length - 1;
     const readClose = closeParen(b, readOpen);
     const inner = readClose < 0 ? '' : text.slice(readClose + 1, close < 0 ? readClose + 400 : close);
-    if (/uFEFF|\\ufeff|stripBom|BOM/i.test(inner)) continue;
+    if (BOM_STRIP.test(inner)) continue;
     push(m.index, 'json-bom');
+  }
+  // G2: `const s = readFileSync(...); ... JSON.parse(s)` in the same block, with no strip in the read's statement, no
+  // strip between the two and no new value for the name in between.
+  for (const m of b.matchAll(/\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:[A-Za-z_$][\w$]*\s*\.\s*)?readFileSync\s*\(/g)) {
+    const readClose = closeParen(b, m.index + m[0].length - 1);
+    if (readClose < 0) continue;
+    const end = statementsEnd(b, readClose + 1, 1);
+    if (BOM_STRIP.test(text.slice(readClose + 1, end))) continue;
+    const x = esc(m[1]);
+    const scope = b.slice(end, blockEnd(b, end));
+    const parse = new RegExp(`\\bJSON\\s*\\.\\s*parse\\s*\\(\\s*${x}\\s*[),]`).exec(scope);
+    if (!parse) continue;
+    const between = end + parse.index;
+    if (BOM_STRIP.test(text.slice(end, between))) continue;
+    if (new RegExp(`(?<![\\w$.])${x}\\s*[-+*/%&|^?]*=(?!=)`).test(b.slice(end, between))) continue; // a new value
+    push(between, 'json-bom');
   }
 }
 
@@ -409,10 +455,89 @@ function dateFindings(b, push) {
       // the guard window starts past the group parens the value sits in (`x = a ? (b ? HERE : 1) : 0`)
       let from = close + 1;
       for (let e = statementsEnd(b, from, 1); e < b.length && /[)\]]/.test(b[e]); e = statementsEnd(b, from, 1)) from = e + 1;
-      const near = b.slice(from, statementsEnd(b, from, 2));
+      // G4: an `else` branch right after is part of the same if statement (`if (c) t = Date.parse(a);\nelse t = ...;`),
+      // so the guard window reaches one statement further.
+      const twoOn = /^\s*else\b/.test(b.slice(statementsEnd(b, from, 1))) ? 3 : 2;
+      const near = b.slice(from, statementsEnd(b, from, twoOn));
       if (new RegExp(`\\b(isFinite|isNaN)\\s*\\(\\s*${x}(?![\\w$])(?!\\s*\\.)`).test(near)) continue;
     }
     push(m.index, 'date-parse-nan');
+  }
+}
+
+/** The index of the unmatched opener (`(`, `[` or `{`) before pos in blanked text b, or -1. */
+function enclosingOpen(b, pos) {
+  let depth = 0;
+  for (let i = pos - 1; i >= 0; i--) {
+    const c = b[i];
+    if (c === ')' || c === ']' || c === '}') depth++;
+    else if (c === '(' || c === '[' || c === '{') {
+      if (depth === 0) return i;
+      depth--;
+    }
+  }
+  return -1;
+}
+
+/** The callee before the `(` at open: { name (the last part), start (where its dotted path starts) }, or null. */
+function calleeAt(b, open) {
+  const from = Math.max(0, open - 120);
+  const m = /((?:[A-Za-z_$][\w$]*\s*(?:\?\.|\.)\s*)*)([A-Za-z_$][\w$]*)\s*(?:\?\.)?\s*$/.exec(b.slice(from, open));
+  return m ? { name: m[2], start: from + m.index } : null;
+}
+
+const ERROR_LISTENER = String.raw`\s*(?:\?\.|\.)\s*(?:on|once|addListener|prependListener)\s*(?:\?\.)?\s*\(\s*['"\x60]error['"\x60]`;
+const CHILD_MEMBERS = /^\s*(?:\?\.|\.)\s*(?:unref|ref|pid|stdout|stderr|stdin|kill|exitCode|connected)\b/;
+
+/**
+ * Does the detached child (the call start..close) get an 'error' listener, or is it handed on (unknown: true)?
+ * false only for a child that is surely left without one: a bare statement or a chain without it, or a name whose
+ * every use in its block is a plain child member (unref, pid, stdout, ...).
+ */
+function listensOrHandedOn(b, text, start, close) {
+  // a chain on the call itself: spawn(...).on('error', f), spawn(...).unref() ...
+  for (let at = close + 1; ; ) {
+    if (new RegExp(`^${ERROR_LISTENER}`).test(text.slice(at, at + 120))) return true;
+    const link = /^\s*(?:\?\.|\.)\s*[A-Za-z_$][\w$]*\s*(?:\?\.)?\s*\(/.exec(b.slice(at, at + 120));
+    if (!link) break;
+    const c = closeParen(b, at + link[0].length - 1);
+    if (c < 0) return true;
+    at = c + 1;
+  }
+  const before = b.slice(Math.max(0, start - 200), start);
+  const named = /(?:\b(?:const|let|var)\s+|[;{}\n]\s*)([A-Za-z_$][\w$]*)\s*=\s*$/.exec(before);
+  if (!named) return !/(?:^|[;{}\n])\s*$/.test(before); // a bare statement is surely left alone; else handed on
+  const x = esc(named[1]);
+  // A name declared here lives to the end of its block; one only assigned here (`child = spawn(...)` in a try, its
+  // `let` further up) may be used after the block, so the rest of the text is read (a miss, never a false red).
+  const end = /\b(?:const|let|var)\s+[A-Za-z_$][\w$]*\s*=\s*$/.test(before) ? blockEnd(b, close + 1) : b.length;
+  if (new RegExp(`(?<![\\w$.])${x}${ERROR_LISTENER}`).test(text.slice(close + 1, end))) return true;
+  const block = b.slice(close + 1, end);
+  for (const u of block.matchAll(new RegExp(`(?<![\\w$.])${x}(?![\\w$])`, 'g'))) {
+    if (!CHILD_MEMBERS.test(block.slice(u.index + u[0].length, u.index + u[0].length + 30))) return true; // handed on
+  }
+  return false;
+}
+
+/** P2: a detached start with no 'error' listener on its child. */
+function detachedFindings(b, text, push) {
+  for (const m of b.matchAll(/\bdetached\s*:\s*true\b/g)) {
+    const obj = enclosingOpen(b, m.index);
+    if (obj < 0 || b[obj] !== '{') continue;
+    let open = enclosingOpen(b, obj);
+    if (open < 0 || b[open] !== '(') continue;
+    let callee = calleeAt(b, open);
+    if (callee?.name === 'hiddenStart') {
+      open = enclosingOpen(b, callee.start);
+      if (open < 0 || b[open] !== '(') continue;
+      callee = calleeAt(b, open);
+    }
+    // an async start only: spawnSync and execFileSync end before they return
+    if (!callee || !/^(?:spawn|fork)/i.test(callee.name) || /Sync$/.test(callee.name)) continue;
+    const close = closeParen(b, open);
+    if (close < 0 || /^\s*\{/.test(b.slice(close + 1, close + 40))) continue; // a definition, not a call
+    if (listensOrHandedOn(b, text, callee.start, close)) continue;
+    push(callee.start, 'detached-no-error');
   }
 }
 
@@ -443,6 +568,7 @@ function lintText(text, added, { file = '' } = {}) {
   if (/child_process/.test(src)) spawnFindings(b, push);
   bomFindings(b, src, push);
   dateFindings(b, push);
+  if (/\bdetached\b/.test(b)) detachedFindings(b, src, push);
   return out.sort((x, y) => x.line - y.line || x.rule.localeCompare(y.rule));
 }
 
@@ -505,6 +631,7 @@ function parseAddedLines(diff) {
 function lintFiles({ files, added, readText }) {
   const out = [];
   for (const f of files ?? []) {
+    if (SKIP.test(String(f).replace(/\\/g, '/'))) continue;
     const lines = added?.get(f);
     if (!lines) continue;
     const text = readText(f);
@@ -523,4 +650,4 @@ function formatFindings(findings) {
   ];
 }
 
-module.exports = { FILES, HINTS, blankCode, lintText, lintFiles, parseAddedLines, formatFindings };
+module.exports = { FILES, RAVENSEAT_FILES, filesFor, SKIP, HINTS, blankCode, lintText, lintFiles, parseAddedLines, formatFindings };

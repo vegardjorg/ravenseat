@@ -54,15 +54,29 @@ const { CLIENT_NAME_CHECKS } = require('./eslint-rules/client-name-checks.js');
 // Known limits (RV83, kept as a choice): both checks read literals only. `detached: flag` (a variable), an options object
 // built elsewhere and passed by name, or `maxConcurrency: n` with n a variable are not caught. Covering them needs data
 // flow that a selector cannot do; hideWindowsHot.test.ts scans the start sites, and the RAM limit is a review point.
+// LINT-PACK-PROD-1 G1: an explicit `windowsHide: false` counts as missing (it is the same as leaving it out).
 const DETACHED_HIDE = {
   selector:
     "ObjectExpression:has(> Property[key.name='detached'][value.value=true])" +
-    ":not(:has(> Property[key.name='windowsHide'])):not(:has(> Property[key.name='path']))" +
+    ":not(:has(> Property[key.name='windowsHide']:not([value.value=false]))):not(:has(> Property[key.name='path']))" +
     ":not(CallExpression[callee.name='hiddenStart'] > ObjectExpression)" +
     ":not(CallExpression[callee.property.name='hiddenStart'] > ObjectExpression)",
   message:
-    'A detached start without windowsHide opens console windows on Windows: use hiddenStart(opts) from lib/hideWindows.cjs (it sets windowsHide and the preload env), or set windowsHide: true.',
+    'A detached start without windowsHide (or with windowsHide: false) opens console windows on Windows: use hiddenStart(opts) from lib/hideWindows.cjs (it sets windowsHide and the preload env), or set windowsHide: true.',
 };
+// LINT-PACK-PROD-1 P1 (0b6696b73 M4, cli/sync.mjs:67: a Windows login dialog every 10 minutes): GIT_TERMINAL_PROMPT=0
+// stops git's own prompt only; Git Credential Manager opens its GUI dialog unless GCM_INTERACTIVE is set too. An env
+// object literal that sets the first sets the second. Known limit: an assignment (`env.GIT_TERMINAL_PROMPT = '0'`) and an
+// object that gets GCM_INTERACTIVE through a spread are not read (none on HEAD 18.12); review points.
+const envKey = (name) => `Property:matches([key.name='${name}'], [key.value='${name}'])`;
+const GIT_PROMPT_GCM = {
+  selector: `ObjectExpression:has(> ${envKey('GIT_TERMINAL_PROMPT')}):not(:has(> ${envKey('GCM_INTERACTIVE')}))`,
+  message:
+    "GIT_TERMINAL_PROMPT without GCM_INTERACTIVE: Git Credential Manager still opens its login dialog on Windows. Set GCM_INTERACTIVE: 'never' in the same env object.",
+};
+// The production syntax checks, for every no-restricted-syntax block over the plugin and repo scripts (flat config
+// replaces the option list per file, so each block repeats them).
+const PROD_SYNTAX = [DETACHED_HIDE, GIT_PROMPT_GCM];
 // (2) vi.setConfig({ maxConcurrency }) above 3: each e2e test is a chain of node processes, 6 at once ran the machine out
 // of RAM. The parsed tests (.js/.mjs/.cjs) get the selector; the .ts tests have no parser here, so maxTestConcurrency
 // below reads their text.
@@ -140,7 +154,79 @@ const baselineGone = Object.keys(DATE_PARSE_BASELINE).filter((f) => !fs.existsSy
 if (baselineGone.length)
   throw new Error(`DATE_PARSE_BASELINE in eslint.config.js names ${baselineGone.length} file(s) that no longer exist: ${baselineGone.join(', ')}. Remove each entry, or move it to the file's new path.`);
 
+// LINT-PACK-PROD-1 P3 (FR-83, FR-87, F-1203, xreview.mjs:67, 0b6696b73 M20 doctorBundle --out): cli/context.mjs
+// positional(from, withValue) drops a flag's value only when the flag is in withValue, so a val('--x') or values('--x')
+// whose flag is missing there makes its value a positional argument too (an id read as the file, a path as a word).
+// Read per positional call: the val/values calls with a literal flag in the same block (any depth below it, nested
+// functions left out) must be in its list. A list that is not literal strings (a spread, a variable that is not a
+// const array of strings) is not read. Known limit: a val in an outer block of the positional call is not read.
+const FUNCTION_NODE = /^(FunctionDeclaration|FunctionExpression|ArrowFunctionExpression)$/;
+const positionalCoversValueFlags = {
+  meta: {
+    type: 'problem',
+    schema: [],
+    messages: {
+      missing: "positional(...) does not list {{flags}}, which this block reads with val/values: its value is read as a positional argument too. Add {{flags}} to the list.",
+    },
+  },
+  create(context) {
+    const strings = (arr) =>
+      arr?.type === 'ArrayExpression' && arr.elements.every((e) => e?.type === 'Literal' && typeof e.value === 'string')
+        ? arr.elements.map((e) => e.value)
+        : null;
+    /** The literal flag list of the second argument (also a const array named there), or null when it cannot be read. */
+    const listOf = (arg, call) => {
+      if (arg === undefined) return [];
+      if (arg.type !== 'Identifier') return strings(arg);
+      for (let s = context.sourceCode.getScope(call); s; s = s.upper) {
+        const v = s.set.get(arg.name);
+        if (!v) continue;
+        const d = v.defs.length === 1 ? v.defs[0] : null;
+        return d?.type === 'Variable' && d.parent?.kind === 'const' ? strings(d.node.init) : null;
+      }
+      return null;
+    };
+    const keys = context.sourceCode.visitorKeys;
+    /** The literal flags of the val/values calls under node, nested functions left out. */
+    const readFlags = (node, out) => {
+      if (!node || typeof node.type !== 'string' || FUNCTION_NODE.test(node.type)) return out;
+      if (node.type === 'CallExpression' && node.callee.type === 'Identifier' && /^(val|values)$/.test(node.callee.name)) {
+        const f = node.arguments[0];
+        if (f?.type === 'Literal' && typeof f.value === 'string' && f.value.startsWith('--')) out.add(f.value);
+      }
+      for (const k of keys[node.type] ?? []) {
+        const c = node[k];
+        for (const n of Array.isArray(c) ? c : [c]) readFlags(n, out);
+      }
+      return out;
+    };
+    return {
+      "CallExpression[callee.type='Identifier'][callee.name='positional']"(call) {
+        const list = listOf(call.arguments[1], call);
+        if (!list) return;
+        let block = call.parent;
+        while (block && !/^(BlockStatement|Program|SwitchCase|StaticBlock)$/.test(block.type)) block = block.parent;
+        if (!block) return;
+        const body = block.type === 'SwitchCase' ? block.consequent : block.body;
+        const flags = new Set();
+        for (const st of body) readFlags(st, flags);
+        const missing = [...flags].filter((f) => !list.includes(f));
+        if (missing.length) context.report({ node: call, messageId: 'missing', data: { flags: missing.join(', ') } });
+      },
+    };
+  },
+};
+
 const lintGuard = { meta: { name: 'lint-guard' }, rules: { 'max-test-concurrency': maxTestConcurrency } };
+// The production rules defined in this file (LINT-PACK-PROD-1; eslint-rules/ is a protected folder for that track).
+// The version is a hash of the rule code, so `eslint --cache` drops its cached results when the rule changes.
+const prodRules = {
+  meta: {
+    name: 'prod-rules',
+    version: `0.0.0-${require('node:crypto').createHash('sha256').update(String(positionalCoversValueFlags.create)).digest('hex').slice(0, 12)}`,
+  },
+  rules: { 'positional-covers-value-flags': positionalCoversValueFlags },
+};
 
 const base = [
   // The gitignored folders too: agent worktrees under .claude/ are full repo copies, the rest is local work.
@@ -205,17 +291,24 @@ const base = [
     plugins: { local },
     rules: { 'local/no-side-effect-in-exported-script': 'error' },
   },
-  // LINT-GUARD-1: a detached start hides its windows (DETACHED_HIDE above). Before the client-name block, which repeats it.
+  // LINT-GUARD-1: a detached start hides its windows (DETACHED_HIDE above); P1: a git env without prompts sets both
+  // (GIT_PROMPT_GCM). Before the client-name block, which repeats them.
   {
     files: ['plugin/scripts/**/*.{js,mjs,cjs}', 'scripts/**/*.{js,mjs,cjs}'],
-    rules: { 'no-restricted-syntax': ['error', DETACHED_HIDE] },
+    rules: { 'no-restricted-syntax': ['error', ...PROD_SYNTAX] },
   },
   // The core never asks for the client name (was clientNameGate.test.ts): outside lib/clients/ no comparison with, or
   // switch case on, a client id. The core asks the adapter (lib/clients/index.js clientFor) for its capabilities.
   {
     files: ['plugin/scripts/orchestrator/**/*.{js,mjs}'],
     ignores: ['plugin/scripts/orchestrator/lib/clients/**', '**/__tests__/**'],
-    rules: { 'no-restricted-syntax': ['error', ...CLIENT_NAME_CHECKS, DETACHED_HIDE] },
+    rules: { 'no-restricted-syntax': ['error', ...CLIENT_NAME_CHECKS, ...PROD_SYNTAX] },
+  },
+  // LINT-PACK-PROD-1 P3: a CLI command's positional(...) list covers the value flags it reads.
+  {
+    files: ['plugin/scripts/orchestrator/cli/**/*.mjs'],
+    plugins: { 'prod-rules': prodRules },
+    rules: { 'prod-rules/positional-covers-value-flags': 'error' },
   },
   // LINT-GUARD-1: at most 3 concurrent tests per file (TEST_CONCURRENCY above).
   {

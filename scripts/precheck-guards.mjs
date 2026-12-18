@@ -6,7 +6,9 @@
 //
 // Runs hermeticEnv (HE-1), renameGuard, noRawQueueSeed (SEED-QUEUE-2), GATE-23 path lists on changed plugin/scripts
 // files (PRECHECK-GUARDS-QUOTEPATH-1), the settings doc row and sink register row on changed files
-// (PRECHECK-REGISTERS-1: checkRegisters, which loads the two plugin registers from the repo only when triggered) and the e2eFiles count ratchet (E2E-RATCHET-1:
+// (PRECHECK-REGISTERS-1: checkRegisters, which loads the two plugin registers from the repo only when triggered), the
+// skillSize and ownInstructionBudget limits on a changed SKILL.md, CLAUDE.queue.md or mission template
+// (LINT-PACK-PROD-1 G3: checkInstructionBudgets) and the e2eFiles count ratchet (E2E-RATCHET-1:
 // the repo's E2E test files against e2eFiles.baseline.json, scripts/lib/e2eFiles.mjs) as plain text scans, with no vitest and no child
 // process, so a small diff takes well under a second. These guards used to be caught only at receive, each costing a fix
 // round (PRECHECK-GUARDS-1). The scans, allow lists and baselines are the ones the guard tests use (scripts/lib/
@@ -280,6 +282,100 @@ export function checkRegisters(files, repo = REPO, io = {}) {
 }
 
 /**
+ * LINT-PACK-PROD-1 G3: the budgets of tests/orchestrator/lib/__tests__/skillSize.test.ts and ownInstructionBudget.test.ts
+ * (every red quick gate on 0.31 and 0.32 was one of them, after a green precheck). The numbers are the tests' own; a
+ * test in scripts/__tests__/precheckInstructionBudget.test.mjs fails when a test's number moves and this one does not.
+ * Not here: the writing-style byte count (it needs projectFiles.forMode; the test still runs at receive).
+ */
+export const INSTRUCTION_BUDGETS = Object.freeze({
+  coreSkillBytes: 5500, // skillSize: queue, setup and add-to-queue SKILL.md at most this many bytes
+  claudeQueueChars: 6800, // ownInstructionBudget: plugin/CLAUDE.queue.md under this many characters
+  skillLines: 500, // each SKILL.md under this many lines
+  descriptionChars: 6500, // the skill descriptions together under this many characters
+  trackTextChars: 16550, // the common track text (missionText.js from plugin/docs/mission-template.md), largest class
+});
+const CORE_SKILLS = ['queue', 'setup', 'add-to-queue'];
+const SKILL_MD = /^plugin\/skills\/[^/]+\/SKILL\.md$/;
+const TRACK_TEXT_SRC = ['plugin/docs/mission-template.md', `${ORCH_DIR}/missionText.js`];
+
+/** The description in a SKILL.md front matter (a folded or indented value counts with its continuation lines). */
+function skillDescription(text) {
+  const front = /^---\n([\s\S]*?)\n---/.exec(text)?.[1] ?? '';
+  return /^description:\s*(.*(?:\n[ \t]+.*)*)/m.exec(front)?.[1] ?? '';
+}
+
+/**
+ * The instruction budgets (G3) when a file they measure changed: a SKILL.md, plugin/CLAUDE.queue.md, or the mission
+ * template and missionText.js. Plain reads and length counts; the track text loads missionText.js from `repo`. A file
+ * that cannot be read is a guard message (fail closed).
+ * @param {string[]} files
+ * @param {string} [repo]
+ * @returns {string[]}
+ */
+export function checkInstructionBudgets(files, repo = REPO, io = {}) {
+  const { rels, problems } = canonAll(repo, files, io);
+  const B = INSTRUCTION_BUDGETS;
+  const root = path.resolve(repo);
+  const read = (rel) => {
+    try {
+      return fs.readFileSync(path.join(root, ...rel.split('/')), 'utf8');
+    } catch (e) {
+      problems.push(`instruction budget: cannot read ${rel}: ${e?.code ?? String(e?.message ?? e).split('\n')[0]}`);
+      return null;
+    }
+  };
+  const lf = (t) => t.replace(/\r\n/g, '\n');
+  const fix = (test) => `  Fix: shorten the text, or raise the budget in ${test} with the owner's yes (and in INSTRUCTION_BUDGETS, scripts/precheck-guards.mjs).`;
+  const before = problems.length;
+
+  if (rels.some((r) => SKILL_MD.test(r))) {
+    let names = [];
+    try {
+      names = fs.readdirSync(path.join(root, 'plugin', 'skills'));
+    } catch (e) {
+      problems.push(`instruction budget: cannot list plugin/skills: ${e?.code ?? e}`);
+    }
+    let descriptions = 0;
+    for (const d of names) {
+      const rel = `plugin/skills/${d}/SKILL.md`;
+      if (!fs.existsSync(path.join(root, 'plugin', 'skills', d, 'SKILL.md'))) continue;
+      const text = read(rel);
+      if (text == null) continue;
+      if (CORE_SKILLS.includes(d) && Buffer.byteLength(lf(text)) > B.coreSkillBytes)
+        problems.push(`skillSize: ${rel} is ${Buffer.byteLength(lf(text))} bytes, at most ${B.coreSkillBytes}`);
+      const lines = text.split('\n').length;
+      if (lines >= B.skillLines) problems.push(`ownInstructionBudget: ${rel} has ${lines} lines, under ${B.skillLines}`);
+      descriptions += skillDescription(lf(text)).length;
+    }
+    if (descriptions >= B.descriptionChars)
+      problems.push(`ownInstructionBudget: the skill descriptions are ${descriptions} chars together, under ${B.descriptionChars}`);
+  }
+  if (rels.includes('plugin/CLAUDE.queue.md')) {
+    const text = read('plugin/CLAUDE.queue.md');
+    const n = text == null ? 0 : [...lf(text)].length;
+    if (n >= B.claudeQueueChars) problems.push(`ownInstructionBudget: plugin/CLAUDE.queue.md is ${n} chars, under ${B.claudeQueueChars}`);
+  }
+  if (rels.some((r) => TRACK_TEXT_SRC.includes(r))) {
+    const template = read('plugin/docs/mission-template.md');
+    if (template != null) {
+      try {
+        const MT = createRequire(path.join(root, 'package.json'))(path.join(root, ...`${ORCH_DIR}/missionText.js`.split('/')));
+        const common = MT.makeQueueCommon(template, '<ROOT>/scratch', { projectName: 'theProject' }, undefined, { tools: MT.toolCatalog({}) });
+        const largest = Math.max(...[null, ...MT.CLASSES].map((k) => [...MT.filterClass(common, k)].length));
+        if (largest >= B.trackTextChars) problems.push(`ownInstructionBudget: the common track text is ${largest} chars, under ${B.trackTextChars}`);
+      } catch (e) {
+        problems.push(`instruction budget: cannot build the track text: ${String(e?.message ?? e).split('\n')[0]}`);
+      }
+    }
+  }
+  if (problems.length > before) {
+    const tests = 'tests/orchestrator/lib/__tests__/skillSize.test.ts or ownInstructionBudget.test.ts';
+    problems.push(fix(tests));
+  }
+  return problems;
+}
+
+/**
  * The guard failures for the given repo-relative files (forward slashes). Files that do not exist are skipped.
  * @param {string[]} files
  * @param {string} [repo]
@@ -292,7 +388,12 @@ export function checkFiles(files, repo = REPO, { e2e = false, ...io } = {}) {
   const problems = [];
   // e2eFiles: the count ratchet; a missing or broken baseline is a guard message from checkE2eFiles, never a stack trace.
   // GATE-23 path lists need no baseline, so they run (and report) even when a baseline below is unreadable.
-  const e2eProblems = [...checkPathLists(files, repo, io), ...checkRegisters(files, repo, io), ...(e2e ? checkE2eFiles(repo, files) : [])];
+  const e2eProblems = [
+    ...checkPathLists(files, repo, io),
+    ...checkRegisters(files, repo, io),
+    ...checkInstructionBudgets(files, repo, io),
+    ...(e2e ? checkE2eFiles(repo, files) : []),
+  ];
   // A missing or corrupt baseline is a guard message, never a raw stack trace (review M2 of round 1).
   const baseline = (name, read) => {
     try {
@@ -386,5 +487,5 @@ if (isMain) {
     for (const l of redLines(problems)) console.error(l);
     process.exit(1);
   }
-  console.log('repo guards green (hermeticEnv, renameGuard, noRawQueueSeed, gate-23 path lists, settings doc and sink registers, e2eFiles)');
+  console.log('repo guards green (hermeticEnv, renameGuard, noRawQueueSeed, gate-23 path lists, settings doc and sink registers, instruction budgets, e2eFiles)');
 }

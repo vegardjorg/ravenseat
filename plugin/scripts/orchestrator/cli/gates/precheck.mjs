@@ -74,7 +74,8 @@ export const NODE_SAFETY_CHECK = 'node safety (added lines, built in)';
 
 /**
  * LINT-NODE-1: the built-in check of the unsafe Node patterns (lib/nodeSafetyLint.js) on the lines the branch added to
- * the changed .js/.mjs/.cjs files under plugin/scripts, or null (no such file, or `changed` has no addedLines).
+ * the changed .js/.mjs/.cjs files under plugin/scripts (in the Ravenseat repo itself also scripts/ and tests/guards/,
+ * NS.filesFor; never in a user project), or null (no such file, or `changed` has no addedLines).
  * `run()` gives { status, out } as a shell run does: 1 with the findings, 0 without (also when git diff fails: a check
  * that cannot read the diff stays out of the way, a miss is better than a false red).
  * @param {{ files: string[], addedLines?: (files: string[]) => Map<string, Set<number>|'all'>|null }} ch
@@ -84,7 +85,8 @@ export function nodeSafetyCheck(ch, { cwd }) {
   if (typeof ch?.addedLines !== 'function') return null;
   const NS = require('../../lib/nodeSafetyLint.js');
   const { matchesAny } = require('../../lib/queueHelpers.js');
-  const relevant = (ch.files ?? []).filter((f) => matchesAny(f, NS.FILES));
+  const globs = NS.filesFor(cwd, (rel) => fs.existsSync(path.join(cwd, rel)));
+  const relevant = (ch.files ?? []).filter((f) => matchesAny(f, globs));
   if (!relevant.length) return null;
   const readText = (f) => {
     try {
@@ -96,7 +98,7 @@ export function nodeSafetyCheck(ch, { cwd }) {
   return {
     name: NODE_SAFETY_CHECK,
     command: NODE_SAFETY_CHECK,
-    files: NS.FILES,
+    files: globs,
     budgetSec: 60,
     run() {
       const added = ch.addedLines(relevant);
