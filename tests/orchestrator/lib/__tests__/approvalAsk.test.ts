@@ -3158,6 +3158,8 @@ describe('M6: a shell write to the spent witness asks', () => {
     ['a cd only known at run time', 'c=cd; $c .git; rm *.witness'],
     ['an escaped find -exec', 'find .git -name x -exec \\rm {} +'],
     ['an escaped git clean subcommand', 'git c\\lean -fdx .git'],
+    ['an ANSI-C quoted command word', "$'\\x72m' .git/*.witness"],
+    ['a cmd.exe caret escape', 'cmd /c "de^l .git\\*.witness"'],
   ])('%s asks', (_n, command) => {
     const f = AA.ownerRecordShellFinding(command, where);
     expect(f?.decision, command).toBe('ask');
@@ -3197,6 +3199,18 @@ describe('M8: an escaped command word that sets a variable by a run-time name ke
     ['Set-Item -Pa`th', 'Set-Item -Pa`th (Get-Content n.txt) -Value C:/work/repo; Remove-Item -Recurse $env:TMP/x'],
   ])('%s asks', (_n, command) => {
     expect(decision(command), command).toBe('ask');
+  });
+  it('a command name built at run time can set any variable; a literal command with run-time values cannot', () => {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const SW = require('../../../../plugin/scripts/orchestrator/lib/approval/shellWrites.js');
+    // tempWord hands the line over with its quotes taken out: $'\x70rintf' (bash's ANSI-C quote) is printf.
+    expect(SW.nameBuiltAtRunTime('$\\x70rintf -v TMP x; rm -rf $TMP/x')).toBe(true);
+    expect(SW.nameBuiltAtRunTime('n=T; $c -v ${n}MP x')).toBe(true);
+    expect(SW.nameBuiltAtRunTime('A=$HOME rm -f $TMP/x.log')).toBe(false);
+    expect(SW.nameBuiltAtRunTime('echo $(pwd) > $TMP/a.txt')).toBe(false);
+    expect(SW.nameBuiltAtRunTime('[ -f $TMP/x ] && rm $TMP/x')).toBe(false);
+    expect(decision('A=$HOME rm -f "$TMP/x.log"')).toBeNull();
+    expect(decision('echo $(pwd) > "$TMP/a.txt"')).toBeNull();
   });
   it('the plain temp folder forms stay free', () => {
     expect(decision('rm -f "$TMP/x.log"')).toBeNull();

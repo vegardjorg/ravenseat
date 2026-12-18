@@ -341,14 +341,16 @@ const optionWord = (w) => String(w ?? '').replace(/[\\`]/g, '');
 function nameForms(text) {
   const plain = (s) => s.toLowerCase().replace(/\.(?:exe|cmd|bat|com)$/, '');
   const t = String(text ?? '').replace(/^[({!]+(?=.)/, '');
-  return [...new Set([plain(t.replace(/[\\`]/g, '')), plain(t.replace(/`/g, '').replace(/\\/g, '/').split('/').pop())])];
+  // cmd.exe's ^ escapes too (de^l is del); in bash a ^ is literal, so the extra form only reads more (fail closed).
+  return [...new Set([plain(t.replace(/[\\`^]/g, '')), plain(t.replace(/[`^]/g, '').replace(/\\/g, '/').split('/').pop())])];
 }
 const namedOneOf = (text, set) => nameForms(text).some((f) => set.has(f));
 /**
  * SHELLWRITES-ESC-CLASS-1: a lexed word whose text is only known at run time ($x, $(…), `…`, %X%); a word that is only
  * escaped (PowerShell's lone backtick, Set-`Item) keeps no backtick in its text and is read by its name forms instead.
+ * A $ the lexer left read ($'\x72m', bash's ANSI-C quote, which runs as rm) counts too.
  */
-const builtAtRunTime = (w) => !!w?.unread && /[$%`]/.test(w.text);
+const builtAtRunTime = (w) => !!w && (w.unread ? /[$%`]/.test(w.text) : w.text.includes('$'));
 
 /**
  * SHELLWRITES-ESC-CLASS-1: the bodies of the command substitutions on a raw line ($(…), <(…), >(…) and `…`), read as
@@ -436,6 +438,9 @@ function nameBuiltAtRunTime(text) {
       const atCmd = cmdPos || /^(?:[({!`]|\$\()/.test(words[k]);
       const head = cmd.replace(/^\$\(/, '');
       if (atCmd && /^(?:source|\.)$/.test(head)) return true;
+      // SHELLWRITES-ESC-CLASS-1 (owner class 18.12): a command name built at run time ($c, $'\x70rintf', %C%) can be
+      // any variable-setting command, so no name check here can clear the line (a $(…) opener is read by its inside).
+      if (atCmd && !/^(?:-|[A-Za-z_]\w*\+?=)/.test(head) && /[$%]/.test(head.replace(/[)`]+$/, ''))) return true;
       cmdPos = atCmd && (head === '' || COMMAND_PREFIX.test(head) || head.startsWith('-') || /^\d+[smhd]?$/.test(head) || /^[A-Za-z_]\w*\+?=/.test(head));
       if (/^(?:for|select)$/i.test(cmd) && args.length && RUNTIME.test(args[0])) return true;
       if (NAME_ARGS.test(cmd)) {
