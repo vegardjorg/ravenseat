@@ -1,0 +1,1 @@
+Fixed: the automatic base sync no longer moves main during a batch merge (it skips quietly and tries again), checks the git hooks and config before it fetches, and never opens a credential window on Windows; a manual sync waits for a running batch.
