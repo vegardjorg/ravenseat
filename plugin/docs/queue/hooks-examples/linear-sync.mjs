@@ -74,11 +74,40 @@ export function readLinks(file) {
   return { tasks: {} };
 }
 
-/** Writes the links (one small file; a broken one is read as empty). */
-export function writeLinks(file, links) {
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(file, `${JSON.stringify(links, null, 2)}\n`);
+/**
+ * Writes the links atomically: a temp file in the same folder, then a rename over the old one, so a crash or a second
+ * hook run mid-write never leaves a half file (a broken one would be read as empty and the next event would create a
+ * second issue). On Windows a rename fails while a reader holds the file (EPERM, EBUSY, EACCES): it is tried again a
+ * few times. The temp file is removed when the write fails.
+ * @param {{ mkdirSync: Function, writeFileSync: Function, rename: Function, rmSync: Function }} [io] the file calls (tests)
+ */
+export async function writeLinks(file, links, io = IO) {
+  io.mkdirSync(path.dirname(file), { recursive: true });
+  const tmp = `${file}.${process.pid}.${Date.now()}.tmp`;
+  try {
+    io.writeFileSync(tmp, `${JSON.stringify(links, null, 2)}\n`);
+    for (let i = 0; ; i++) {
+      try {
+        await io.rename(tmp, file);
+        return;
+      } catch (e) {
+        if (i >= RENAME_TRIES - 1 || !['EPERM', 'EBUSY', 'EACCES'].includes(e?.code)) throw e;
+        await new Promise((r) => setTimeout(r, 50 * (i + 1)));
+      }
+    }
+  } catch (e) {
+    io.rmSync(tmp, { force: true });
+    throw e;
+  }
 }
+
+const RENAME_TRIES = 5;
+const IO = {
+  mkdirSync: (...a) => fs.mkdirSync(...a),
+  writeFileSync: (...a) => fs.writeFileSync(...a),
+  rename: (...a) => fs.promises.rename(...a),
+  rmSync: (...a) => fs.rmSync(...a),
+};
 
 /** One GraphQL call. Throws Quiet with the HTTP status or "an error"; never the key or the response text. */
 export async function gql(send, key, query, variables = {}) {
@@ -190,7 +219,7 @@ export async function run(e, { env = process.env, send = fetch, root } = {}) {
     // Whatever was done before a failure is kept, so a retry does not create a second issue.
     if (JSON.stringify(links) !== before) {
       try {
-        writeLinks(file, links);
+        await writeLinks(file, links);
       } catch {
         // the note below says what was done; a lost link file only means a later event finds no link
       }

@@ -54,6 +54,8 @@ function hooksView(answer) {
   if (!Array.isArray(answer.samples)) return { error: 'This board server sends no hook list. Update Ravenseat and reload the board.' };
   const samples = answer.samples.map((s) => ({
     ...s,
+    // Every event the sample runs on (an older server sends `event` only).
+    events: Array.isArray(s.events) && s.events.length ? s.events.map(String) : [String(s.event ?? '')],
     env: (Array.isArray(s.env) ? s.env : []).map((e) => ({ name: String(e?.name ?? ''), set: e?.set === true })),
     marks: sampleMarks(s),
     lastText: lastRunText(s.last),
@@ -106,7 +108,12 @@ async function openHooks() {
   const answer = await fetchHooks();
   if (hooksState === null || panel.hidden) return; // closed meanwhile
   hooksState = answer;
-  if (panel.querySelector('[data-hooks]')) drawHooks();
+  if (hooksPanelShown()) drawHooks();
+}
+
+/** True while the side panel still shows this page (open, and its header is the Hooks one). */
+function hooksPanelShown() {
+  return hooksState !== null && !panel.hidden && !!panel.querySelector('[data-hooks]');
 }
 
 /** Posts on/off (and block) for one sample, then reads the list again; focus goes back to the control. */
@@ -120,7 +127,9 @@ async function setHook(name, on, block, focusId, error) {
     error.hidden = false;
   }
   const answer = await fetchHooks();
-  if (hooksState === null || panel.hidden) return;
+  // FIX-HOOKS-SAMPLES-1 (external review M6): the same check as openHooks. The panel may show a card or Settings by
+  // now (a fast toggle, then a click elsewhere): never draw the hooks into it.
+  if (!hooksPanelShown()) return;
   const failed = !error.hidden ? error.textContent : null;
   hooksState = answer;
   drawHooks();
@@ -175,7 +184,7 @@ function hookSampleView(s) {
       { class: 'hooks-name' },
       el('strong', { text: s.name }),
       ' ',
-      el('code', { text: s.event }),
+      s.events.map((ev, i) => [i ? ', ' : null, el('code', { text: ev })]),
       ' ',
       s.marks.map((m) => el('span', { class: m === 'Edited by you' ? 'badge tone-bad' : 'badge', text: m })),
     ),
@@ -184,7 +193,7 @@ function hookSampleView(s) {
       class: 'setting-explanation',
       text: `${s.purpose}. ${s.blockable ? 'Can block a merge (a note by default).' : 'Never blocks.'}${s.copy === 'edited' ? ` Your copy in ${s.script} differs from the shipped sample; it is kept.` : ''}`,
     }),
-    el('label', { for: box.id }, box, ` On for this project (${s.event})`),
+    el('label', { for: box.id }, box, ` On for this project (${s.events.join(', ')})`),
     block ? el('label', { for: block.id }, block, ' Block instead of a note') : null,
     env,
     el('p', { class: 'setting-meta', text: s.lastText }),
