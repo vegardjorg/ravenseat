@@ -35,7 +35,8 @@ function stubGit(args: string[]) {
 }
 
 let folder = '';
-let saved: { makeGit: unknown; env: string | undefined };
+let saved: { env: string | undefined };
+let makeGitSpy: { mockRestore: () => void } | null = null;
 let C: any;
 
 // TEST-LEAKS-1: this file runs on the shared unit thread (isolate: false), and cli/context.mjs fixes its data folder
@@ -45,14 +46,15 @@ let C: any;
 // temporary folder). Any order of files and tests gives the same answers.
 beforeAll(async () => {
   folder = fs.mkdtempSync(path.join(os.tmpdir(), 'ravenseat-spawncount-'));
-  saved = { makeGit: QG.makeGit, env: process.env.QUEUE_FOLDER };
+  saved = { env: process.env.QUEUE_FOLDER };
   process.env.QUEUE_FOLDER = folder;
-  QG.makeGit = () => stubGit;
+  // A spy, restored in afterAll (review TEST-LEAKS-1 gap L1): no hand assignment on the shared module object.
+  makeGitSpy = vi.spyOn(QG, 'makeGit').mockImplementation(() => stubGit);
   vi.resetModules();
   C = await import('../../../../plugin/scripts/orchestrator/cli/pulse/collect.mjs');
 });
 afterAll(() => {
-  QG.makeGit = saved.makeGit;
+  makeGitSpy?.mockRestore();
   vi.resetModules();
   if (saved.env == null) delete process.env.QUEUE_FOLDER;
   else process.env.QUEUE_FOLDER = saved.env;
