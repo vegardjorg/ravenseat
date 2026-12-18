@@ -595,3 +595,35 @@ describe('ST-DATA-1: the orchestrator part of the cost per day', () => {
   });
   /* eslint-enable @typescript-eslint/no-explicit-any */
 });
+
+// ST-B: statisticsSections.sections follows the page's window: the day lists, the Quality window (findings, catch report)
+// and the all-in cost tile read windowDays; anything but 7, 14 or 28 is 14.
+describe('ST-B: the sections follow the window', () => {
+  /* eslint-disable @typescript-eslint/no-explicit-any */
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const SX = require('../../../../plugin/scripts/orchestrator/lib/statisticsSections') as { sections: (o: any) => any };
+  const daysAgo = (n: number) => new Date(NOW - n * 86_400_000).toISOString();
+  // A finding 10 days ago: inside the 14- and 28-day windows, outside the 7-day one.
+  const findings = [{ time: daysAgo(10), caught_by: 'reviewer', severity: 'M' }];
+  const run = (windowDays?: number) => SX.sections({ queue: { tasks: [] }, rows: [], findings, now: NOW, tz: 'UTC', windowDays });
+
+  it('the day lists, the Quality window and the findings counted are the window\'s', () => {
+    for (const w of [7, 14, 28]) {
+      const s = run(w);
+      expect(s.windowDays).toBe(w);
+      expect(s.cost.tokenMix).toHaveLength(w);
+      expect(s.machine.gateWait).toHaveLength(w);
+      expect(s.quality.catches.days).toBe(w);
+      expect(s.quality.findings.sources.length, `window ${w}`).toBe(w === 7 ? 0 : 1);
+    }
+  });
+
+  it('no window or another value is 14', () => {
+    for (const w of [undefined, 30, 0]) {
+      const s = run(w);
+      expect(s.windowDays).toBe(14);
+      expect(s.cost.tokenMix).toHaveLength(14);
+    }
+  });
+  /* eslint-enable @typescript-eslint/no-explicit-any */
+});

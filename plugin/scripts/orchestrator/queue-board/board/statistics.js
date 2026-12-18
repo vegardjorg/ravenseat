@@ -1158,8 +1158,19 @@ function openStatTab(tab) {
   fold.scrollIntoView?.({ block: 'start' });
   fold.querySelector('summary')?.focus();
 }
-/** The Needs attention strip: null (nothing drawn, 0 px) when no item fires, else one line per item with its link. */
-function attentionStrip(d) {
+/**
+ * Whether an item's link has somewhere to go: Decisions needs its opener, a section needs to be drawn on the page.
+ * `targets` is the Set of section ids drawn this time (null: not known, the link stays).
+ */
+function attentionTargetOk(tab, targets) {
+  if (tab === 'decisions') return typeof openDecisions === 'function';
+  return targets == null || targets.has(tab);
+}
+/**
+ * The Needs attention strip: null (nothing drawn, 0 px) when no item fires, else one line per item. An item's link is
+ * left out when its target is missing (the line stays), so no button leads nowhere.
+ */
+function attentionStrip(d, targets = null) {
   const items = attentionItems(d);
   if (!items.length) return null;
   return el(
@@ -1174,8 +1185,9 @@ function attentionStrip(d) {
           'li',
           null,
           el('span', { text: x.text }),
-          ' ',
-          el('button', { type: 'button', class: 'link-button', text: `Open ${STAT_TAB_NAMES[x.tab] ?? x.tab}`, onclick: () => openStatTab(x.tab) }),
+          ...(attentionTargetOk(x.tab, targets)
+            ? [' ', el('button', { type: 'button', class: 'link-button', text: `Open ${STAT_TAB_NAMES[x.tab] ?? x.tab}`, onclick: () => openStatTab(x.tab) })]
+            : []),
         ),
       ),
     ),
@@ -1195,14 +1207,29 @@ function statDays() {
   }
   return STAT_WINDOWS.includes(v) ? v : 14;
 }
-/** Picks a window: saved, the old figures dropped (they are another window's) and fetched again. */
+/** The window button that keeps focus through the redraws a pick causes (null: none). */
+let statFocusDays = null;
+/**
+ * Picks a window: saved and fetched again. The old figures stay on the page until the new ones arrive (no flash of
+ * "Fetching"); the version is dropped so the answer is never "unchanged". The pressed button keeps the focus.
+ */
 function setStatDays(n) {
   if (!STAT_WINDOWS.includes(n) || n === statDays()) return;
   store.setItem(STAT_DAYS_KEY, String(n));
-  t.stat.data = null;
   t.stat.version = null;
+  statFocusDays = n;
   if (typeof draw === 'function') draw();
   if (typeof getStatistics === 'function') getStatistics();
+}
+/**
+ * After a redraw: the focus back on the window button just pressed, when the redraw dropped it (on the body). Kept for
+ * the redraw when the new figures arrive (a version again), then let go.
+ */
+function refocusWindow(root) {
+  if (statFocusDays == null) return;
+  const a = document.activeElement;
+  if (!a || a === document.body) root?.querySelector?.(`.stat-window [data-days="${statFocusDays}"]`)?.focus?.();
+  if (t.stat.data && t.stat.version) statFocusDays = null;
 }
 /** The 7d | 14d | 28d segmented control (role group, aria-pressed), the same .toggles as the other switches. */
 function windowPicker() {
@@ -1828,6 +1855,7 @@ function drawStatistics() {
   GW = graphWidth();
   // B30: a one-line header with the "?", drawn while the figures load too. ST-B: with the window choice and price note.
   main.append(statHead());
+  refocusWindow(main);
   if (!d) {
     main.append(
       el('p', {
@@ -1839,14 +1867,13 @@ function drawStatistics() {
     );
     return;
   }
+  // ST-B: the sections first, so the strip links only to the ones on the page.
+  const lower = [efficiencySectionOf(d), costSectionOf(d), flowSectionOf(d), qualitySectionOf(d), machineSectionOf(d)].filter(Boolean);
+  const targets = new Set(lower.map((s) => /^stat-section-(.+)$/.exec(s.id ?? '')?.[1]).filter(Boolean));
   main.append(
     // ST-B: append() turns null into "null", so the strip (null when nothing fires) and the Focus line are filtered.
-    ...[attentionStrip(d), topRow(d), focusLine(d)].filter(Boolean),
-    efficiencySectionOf(d),
-    costSectionOf(d),
-    flowSectionOf(d),
-    qualitySectionOf(d),
-    machineSectionOf(d),
+    ...[attentionStrip(d, targets), topRow(d), focusLine(d)].filter(Boolean),
+    ...lower,
     // append() turns null into the text "null", so the remark is only added when it exists.
     ...(d.timeLogError
       ? [el('p', { class: 'graph-remark', text: `Could not find the time log (${d.timeLogError}); cost and context missing.` })]

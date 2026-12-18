@@ -37,6 +37,8 @@ const click = (n: Node) => n.attr.onclick();
 const saved = new Map<string, string>();
 const calls: string[] = [];
 const t = { stat: { data: { x: 1 } as unknown, version: 'v1' as string | null, error: null } };
+const body = { tag: 'body' };
+const doc: { addEventListener: () => void; body: unknown; activeElement: unknown } = { addEventListener: () => {}, body, activeElement: body };
 const S = new Function(
   'el',
   'toggletip',
@@ -46,7 +48,7 @@ const S = new Function(
   'getStatistics',
   'window',
   'document',
-  `${source}\nreturn { topRow, focusLine, attentionStrip, attentionItems, statHead, statDays, setStatDays, efficiencySectionOf, qualitySectionOf, statDuration, ATTENTION_ITEMS };`,
+  `${source}\nreturn { topRow, focusLine, attentionStrip, attentionItems, statHead, statDays, setStatDays, refocusWindow, efficiencySectionOf, qualitySectionOf, statDuration, ATTENTION_ITEMS };`,
 )(
   el,
   (id: string) => el('button', { class: 'room-help', 'data-toggletip-id': id }),
@@ -55,7 +57,7 @@ const S = new Function(
   () => calls.push('decisions'),
   () => calls.push('fetch'),
   { addEventListener: () => {} },
-  { addEventListener: () => {} },
+  doc,
 ) as Record<string, any>;
 
 beforeEach(() => {
@@ -117,15 +119,41 @@ describe('the header: one 7d | 14d | 28d window choice', () => {
     expect(all(head, (x) => x.attr['data-toggletip-id'] != null).map((b) => b.attr['data-toggletip-id'])).toEqual(['stat.window', 'stat.price']);
   });
 
-  it("a pick is kept in the store, drops the other window's figures and fetches again; a bad saved value is 14", () => {
+  it('a pick is kept in the store and fetches again; the old figures stay until the new ones arrive; a bad saved value is 14', () => {
+    t.stat.data = { x: 1 };
+    t.stat.version = 'v1';
     click(all(S.statHead(), (x) => x.attr['data-days'] === '7')[0]);
     expect(saved.get('queue-board-stat-days')).toBe('7');
     expect(S.statDays()).toBe(7);
-    expect(t.stat).toMatchObject({ data: null, version: null });
+    // The figures stay on the page; the version goes, so the answer is the new window's and never "unchanged".
+    expect(t.stat).toMatchObject({ data: { x: 1 }, version: null });
     expect(calls).toEqual(['fetch']);
     expect(text(all(S.statHead(), (x) => x.attr['aria-pressed'] === 'true')[0])).toBe('7d');
     saved.set('queue-board-stat-days', '30');
     expect(S.statDays()).toBe(14);
+  });
+
+  it('the pressed button gets the focus back after each redraw until the new figures arrive', () => {
+    t.stat.data = { x: 1 };
+    t.stat.version = 'v1';
+    saved.set('queue-board-stat-days', '14');
+    click(all(S.statHead(), (x) => x.attr['data-days'] === '28')[0]);
+    const focused: string[] = [];
+    const root = { querySelector: (sel: string) => ({ focus: () => focused.push(sel) }) };
+    // The redraw dropped the focus on the body: it goes back to the 28d button.
+    doc.activeElement = body;
+    S.refocusWindow(root);
+    expect(focused).toEqual(['.stat-window [data-days="28"]']);
+    // The focus is elsewhere (the owner moved on): left alone.
+    doc.activeElement = { tag: 'a' };
+    S.refocusWindow(root);
+    expect(focused).toHaveLength(1);
+    // The new figures arrive (a version again): the focus goes back once more, then the pick is let go.
+    doc.activeElement = body;
+    t.stat.version = 'v28';
+    S.refocusWindow(root);
+    S.refocusWindow(root);
+    expect(focused).toHaveLength(2);
   });
 });
 
@@ -202,6 +230,16 @@ describe('the Needs attention strip', () => {
 
   it('only the item that fires', () => {
     expect(all(S.attentionStrip(withTop({ growing: true })), (x) => x.tag === 'li')).toHaveLength(1);
+  });
+
+  it('a line whose section is not on the page keeps its text but has no link', () => {
+    const d = withTop({ growing: true, quota: { ...data().sections.top.quota, pace_pct: 130, warn: true } });
+    // Only the cost section is drawn: the Flow line has no button, the Quota line opens Cost and tokens.
+    const lines = all(S.attentionStrip(d, new Set(['cost', 'quality'])), (x) => x.tag === 'li');
+    expect(lines).toHaveLength(2);
+    expect(all(lines[0], (x) => x.tag === 'button').map(text)).toEqual(['Open Cost and tokens']);
+    expect(text(lines[1])).toContain('two weeks running');
+    expect(all(lines[1], (x) => x.tag === 'button')).toEqual([]);
   });
 });
 

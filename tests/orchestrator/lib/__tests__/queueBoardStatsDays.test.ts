@@ -9,7 +9,8 @@
 // DOM is needed. The money format is checked too: tips and summaries say "$11.82" like the axes ("$25"), not "11.82 USD".
 // =============================================================
 import { describe, it, expect } from 'vitest';
-import { readFileSync } from 'fs';
+import { readFileSync, mkdtempSync, writeFileSync } from 'fs';
+import { tmpdir } from 'os';
 import { join } from 'path';
 
 const source = readFileSync(join(__dirname, '..', '..', '..', '..', 'plugin', 'scripts', 'orchestrator', 'queue-board', 'board', 'statistics.js'), 'utf8');
@@ -137,5 +138,47 @@ describe('the statistics API answers per window', () => {
   it('"unchanged" only for the same window\'s version', async () => {
     expect((await route('?days=7&version=v7')).answer.body).toEqual({ version: 'v7', unchanged: true });
     expect((await route('?days=28&version=v7')).answer.body.unchanged).toBeUndefined();
+  });
+});
+
+// ST-B: the real builder (queue-board/data/statistics.mjs statisticsData) on a temporary data folder: one cached result
+// per window, so switching back and forth never rebuilds and never hands one window's figures to another.
+describe('the statistics builder keeps one cached result per window', () => {
+  const build = async () => {
+    const { statisticsData } = await import('../../../../plugin/scripts/orchestrator/queue-board/data/statistics.mjs');
+    const dir = mkdtempSync(join(tmpdir(), 'stat-days-'));
+    const file = join(dir, 'queue.json');
+    writeFileSync(file, JSON.stringify({ tasks: [] }));
+    writeFileSync(join(dir, 'times.jsonl'), '');
+    const ctx = { ROOT: dir, MAIN_TREE: dir, FOLDER: dir, REAL: { FOLDER: dir }, FILE: file, PLAN_FILE: join(dir, 'plans.json'), TIME_LOG: join(dir, 'times.jsonl'), revertedNow: () => [] };
+    return statisticsData(ctx);
+  };
+
+  it('each window builds its own figures, and asking again gives the cached result', async () => {
+    const st = await build();
+    const w7 = st.statistics(7);
+    const w28 = st.statistics(28);
+    expect(w7.data.windowDays).toBe(7);
+    expect(w7.data.sections.windowDays).toBe(7);
+    expect(w7.data.inOutPerDay).toHaveLength(7);
+    expect(w28.data.windowDays).toBe(28);
+    expect(w28.data.sections.windowDays).toBe(28);
+    expect(w28.data.inOutPerDay).toHaveLength(28);
+    expect(w7.version).not.toBe(w28.version);
+    // Back to 7 after 28: the same cached entry, not a rebuild and not the 28-day one.
+    expect(st.statistics(7)).toBe(w7);
+    expect(st.statistics(28)).toBe(w28);
+  });
+
+  it('no window or one that is not 7, 14 or 28 shares the 14-day entry; a reset empties every window', async () => {
+    const st = await build();
+    const w14 = st.statistics();
+    expect(w14.data.windowDays).toBe(14);
+    expect(st.statistics(14)).toBe(w14);
+    expect(st.statistics(30)).toBe(w14);
+    const w7 = st.statistics(7);
+    st.resetStatistics();
+    expect(st.statistics(7)).not.toBe(w7);
+    expect(st.statistics(14)).not.toBe(w14);
   });
 });
