@@ -433,18 +433,50 @@ describe('every data folder file the queue writes carries a trust mark (DATA-GUA
 
   // cicd-RV55 (DATA-GUARD-1 review gap L1, tests L3): the shell side (lib/gateEvidence.js tamperReason) too, so a shell
   // write is no way around the file tools' deny. Reading a name stays allowed.
-  it('a track-denied file of the data folder is refused for a shell write too, and reading it is not refused', () => {
+  // SHELL-DENY-FAMILIES-1 (ISSUES-POLL-GUARD-1 review L1): the folders of the track-denied families too, not only files.
+  it('a track-denied file or folder of the data folder is refused for a shell write too, and reading it is not refused', () => {
     const GE = require('../../../../plugin/scripts/orchestrator/lib/gateEvidence.js');
-    const files = register.filter((f) => f.root === 'data' && f.trust === 'track-denied').flatMap((f) => listed(f).files);
+    const denied = register.filter((f) => f.root === 'data' && f.trust === 'track-denied').map(listed);
+    const files = denied.flatMap((x) => x.files);
+    const dirs = denied.flatMap((x) => x.dirs);
     expect(files.length).toBeGreaterThan(10);
+    expect(dirs).toEqual(expect.arrayContaining(['gate-evidence.d', 'issues']));
     for (const n of files) {
       expect(GE.tamperReason(`echo {} > .queue/${n}`), `echo > ${n}`).toBeTruthy();
       expect(GE.tamperReason(`rm .queue/${n}`), `rm ${n}`).toBeTruthy();
     }
+    for (const d of dirs)
+      for (const c of [
+        `echo {} > .queue/${d}/x.json`,
+        `rm .queue/${d}/x.json`,
+        `rm -r scripts/.queue/${d}`,
+        `cp a.json scripts/.queue/${d}/sub/x.json`,
+        `Set-Content C:\\p\\scripts\\.queue\\${d}\\12.md x`,
+      ])
+        expect(GE.tamperReason(c), c).toBeTruthy();
     for (const n of ['owner-mark.key', 'gate-budget-runs.jsonl', 'quarantine.json', 'secret-scan-ignore.json', 'push-chat-word.json']) {
       expect(GE.tamperReason(`echo x >> .queue/${n}`), n).toContain(n);
       expect(GE.tamperReason(`cat .queue/${n}`), `cat ${n}`).toBeNull();
     }
+    expect(GE.tamperReason('cat .queue/issues/poll.json')).toBeNull();
+  });
+
+  it('the shell side reads its denied set from the register: a new track-denied file or folder is refused with no second list', () => {
+    const GE = require('../../../../plugin/scripts/orchestrator/lib/gateEvidence.js');
+    const families = [
+      ...register,
+      { name: 'new-rec', root: 'data', trust: 'track-denied', file: 'new-rec.json', backup: 'prev', match: ['new-rec-x.json'] },
+      { name: 'new-dir', root: 'data', trust: 'track-denied', dir: 'new-store', match: [] },
+      { name: 'new-pub', root: 'data', trust: 'public', file: 'new-pub.json', dir: 'new-pub-dir', match: [] },
+    ];
+    for (const n of ['new-rec.json', 'new-rec.json.prev', 'new-rec-x.json'])
+      expect(GE.tamperReason(`echo {} > .queue/${n}`, { families }), n).toContain(n);
+    expect(GE.tamperReason('echo {} > .queue/new-store/a.json', { families })).toContain('new-store/');
+    // Without the fixture the names are no state, and a public family stays free.
+    expect(GE.tamperReason('echo {} > .queue/new-rec.json')).toBeNull();
+    expect(GE.tamperReason('echo {} > .queue/new-store/a.json')).toBeNull();
+    expect(GE.tamperReason('echo {} > .queue/new-pub.json', { families })).toBeNull();
+    expect(GE.tamperReason('echo {} > .queue/new-pub-dir/a.json', { families })).toBeNull();
   });
 
   it('every owner-record family is never shared and is closed by its owner module, checked by a real guard call', () => {
