@@ -964,6 +964,7 @@ module.exports = {
   settleOwnerSpends,
   refundReceipt,
   dropReceipt,
+  lineCallKeys,
   RECEIPT_MAX_AGE_MS,
   holdOwnerSpend,
   releaseOwnerSpend,
