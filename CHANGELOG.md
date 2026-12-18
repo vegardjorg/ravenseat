@@ -66,6 +66,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - The board's Setup section names your own hooks that may approve a merge, with their event and powers.
 - With git.commitStyle set to conventional, track missions name the commit subject form (type(area): summary), so a commitlint hook no longer refuses a track's own commits.
 - A board card shows the gate that runs or waits for its task now ("quick gate · 1m 40s", "waits for a quick gate slot").
+- The board now shows version drift, duplicate hooks and large old scratch or idle agent worktrees when there are any.
 
 ### Hardened
 - The state-file guard skips a search only when every flag is a known read-only one, and a commit message with an apostrophe or a Windows path passes again
