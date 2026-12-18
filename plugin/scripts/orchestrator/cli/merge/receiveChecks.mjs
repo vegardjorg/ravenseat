@@ -38,7 +38,7 @@ import {
 import { controlWhere, gitLarge, gitShowAt, logTime, readTimeLog, syncAttempts } from '../tracks.mjs';
 import { catalogRules, stackChoicesNow } from '../catalog.mjs';
 import {
-  brokenGate, doneCommandRed, ensureTrackWorktree, GE_MODE, receiveGates, runDoneCommand, stopOnMovedPin, tipFor, trackCwd, trackGates,
+  brokenGate, doneCommandRed, ensureTrackWorktree, GE_MODE, receiveGates, runDoneCommand, stopOnMovedPin, tipFor, trackCwd, trackEvidenceQuery, trackGates,
   trackPlan, trackWordGates,
 } from './evidence.mjs';
 
@@ -224,13 +224,22 @@ function quickCommands(o, branch, tip = null) {
 const rerunGates = () => a.includes('--rerun-gates');
 
 /** Does ravenseat's own green run on this tip and gate setup exist? Then receiveGates reuses it and runs nothing. */
-function greenKnown(branch, commands, pinned = null) {
+function greenKnown(o, branch, pinned = null) {
   if (rerunGates()) return false;
   const GE = require('./lib/gateEvidence.js');
   const tip = tipFor(branch, pinned);
   if (!tip) return false;
   const trust = { setupHash: GE.setupHash(CONFIG.gates), legacy: false };
-  return GE.latest(GE.readStore(GE.storeFile(FOLDER)).entries, { sha: tip, kinds: ['quick', 'full'], commands, ...trust })?.ok === true;
+  return GE.latest(GE.readStore(GE.storeFile(FOLDER)).entries, { sha: tip, kinds: ['quick', 'full'], ...quickQuery(o, tip), ...trust })?.ok === true;
+}
+
+/**
+ * GATE-PATHS-WIRE-1 (review 18.12 H3): the evidence query for this track's quick gates at `tip`: the pick's { cmd, paths }
+ * rows and the track's changed files (evidence.mjs trackEvidenceQuery; null when unknown), so a row a --quick run skipped
+ * for its paths counts only when the track touched none of them.
+ */
+function quickQuery(o, tip) {
+  return trackEvidenceQuery(trackGates(o, { tip }), tip);
 }
 
 /**
@@ -354,7 +363,7 @@ function wideGateDeferred(o, { branch, tip: pinned = null, scratch = null }) {
   if (!wideDeferAllowed({ wide, mode: GE_MODE, rerun: rerunGates() })) return null;
   const tip = tipFor(branch, pinned);
   const commands = quickCommands(o, branch, tip);
-  if (!commands.length || greenKnown(branch, commands, tip)) return null;
+  if (!commands.length || greenKnown(o, branch, tip)) return null;
   const cwd = trackCwd(branch, tip);
   // No worktree with the branch: receiveGates says so and stops.
   if (!tip || !cwd || !fs.existsSync(cwd)) return null;
@@ -904,7 +913,7 @@ function redGateReused(o, { branch, scratch, tip: pinned = null }) {
   if (!tip) return null;
   const GE = require('./lib/gateEvidence.js');
   const trust = { setupHash: GE.setupHash(CONFIG.gates), legacy: false };
-  const known = GE.latest(GE.readStore(GE.storeFile(FOLDER)).entries, { sha: tip, kinds: ['quick', 'full'], commands, ...trust });
+  const known = GE.latest(GE.readStore(GE.storeFile(FOLDER)).entries, { sha: tip, kinds: ['quick', 'full'], ...quickQuery(o, tip), ...trust });
   if (!known || known.ok !== false || known.kind !== 'quick' || known.tampered || known.timed_out) return null;
   const folder = scratch ?? FOLDER;
   const text = redRunLog(o, known, folder);
@@ -989,7 +998,7 @@ function priorRedFiles(o, { branch, scratch, tip }) {
   if (!commands.length) return null;
   const GE = require('./lib/gateEvidence.js');
   const trust = { setupHash: GE.setupHash(CONFIG.gates), legacy: false };
-  const known = GE.latest(GE.readStore(GE.storeFile(FOLDER)).entries, { sha: tip, kinds: ['quick'], commands, ...trust });
+  const known = GE.latest(GE.readStore(GE.storeFile(FOLDER)).entries, { sha: tip, kinds: ['quick'], ...quickQuery(o, tip), ...trust });
   if (!known || known.ok !== false || known.tampered || known.timed_out) return null;
   const text = redRunLog(o, known, scratch ?? FOLDER);
   // GATE-LOWS-S24-1: the run's gate commands, so a forged header for a command the run does not have reads as unknown.
@@ -1144,7 +1153,7 @@ function receiveGatesInLane(o, { branch, scratch, pin = null }) {
   const GQ = require('./lib/gateQueue.js');
   const tip = tipFor(branch, pin?.tip);
   const commands = quickCommands(o, branch, tip);
-  const runs = commands.length && !greenKnown(branch, commands, tip);
+  const runs = commands.length && !greenKnown(o, branch, tip);
   const fast = runs ? fastLaneFor(o, { branch, commands, tip }) : null;
   if (fast?.line) console.log(fast.line);
   const lane = runs && !fast?.fast ? takeReceiveLane(o.id) : null;

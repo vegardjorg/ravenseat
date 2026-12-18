@@ -964,14 +964,43 @@ function pathGateFiles() {
   if (tracked == null || untracked == null) return { files: null, reason: 'git diff failed in the gate folder' };
   return { files: [...new Set([...lines(tracked), ...lines(untracked)])] };
 }
-const PATH_FILES = mode === 'quick' && require('./lib/gatePaths.js').hasPaths(GATE_ROWS.rows) ? pathGateFiles() : null;
-// The full gate and the delta push proof run every row (planRows skips only on 'quick').
-const PATH_PLAN = require('./lib/gatePaths.js').planRows(GATE_ROWS.rows, { mode, files: PATH_FILES?.files ?? null, unknownReason: PATH_FILES?.reason ?? null });
-for (const l of PATH_PLAN.lines) {
-  console.log(l);
-  if (logFile) fs.appendFileSync(logFile, `${l}\n`);
+/** The paths plan for the commit in START (pathGateFiles reads START.sha): { files, plan }. */
+function pathPlanNow() {
+  const GP = require('./lib/gatePaths.js');
+  const files = mode === 'quick' && GP.hasPaths(GATE_ROWS.rows) ? pathGateFiles() : null;
+  // The full gate and the delta push proof run every row (planRows skips only on 'quick').
+  return { files, plan: GP.planRows(GATE_ROWS.rows, { mode, files: files?.files ?? null, unknownReason: files?.reason ?? null }) };
 }
-const gates = PATH_PLAN.run;
+const printPathLines = (lines) => {
+  for (const l of lines) {
+    console.log(l);
+    if (logFile) fs.appendFileSync(logFile, `${l}\n`);
+  }
+};
+// The changed files (pathGateFiles) are read inside pathPlanNow, so they and the plan are always made together.
+let PATH_PLAN = pathPlanNow().plan;
+printPathLines(PATH_PLAN.lines);
+// The commands to run. Kept as one array (refreshPathPlan changes it in place), since code below holds it.
+const gates = [...PATH_PLAN.run];
+/**
+ * GATE-PATHS-WIRE-1 (review 18.12 M6): START is read again after a wait in the gate queue or for the evidence lock, so
+ * the commit can have moved; the paths plan (which rows a --quick run skips) is made again for that commit, so the
+ * recorded path_skipped and the commands that run are about the commit the run checks. Only a --quick run with paths
+ * rows has a plan to remake. Prints the plan's lines again when the plan changed.
+ */
+function refreshPathPlan() {
+  if (mode !== 'quick' || !require('./lib/gatePaths.js').hasPaths(GATE_ROWS.rows)) return;
+  const next = pathPlanNow();
+  const same = JSON.stringify(next.plan.run) === JSON.stringify(PATH_PLAN.run) && JSON.stringify(next.plan.skipped) === JSON.stringify(PATH_PLAN.skipped);
+  PATH_PLAN = next.plan;
+  gates.splice(0, gates.length, ...PATH_PLAN.run);
+  if (!same) printPathLines([`GATE PATHS: the commit changed during the wait (now ${String(START.sha ?? '?').slice(0, 12)}); the paths plan was made again.`, ...PATH_PLAN.lines]);
+}
+/** Reads START again (after a wait) and remakes the paths plan for it. */
+function refreshStart() {
+  START = startState();
+  refreshPathPlan();
+}
 // Every row skipped: the run goes on with no command, so it still records its evidence entry (ran none, path_skipped
 // once wired), and receive and merge read a green run on this tip, not a run that left nothing.
 if (gates.length === 0 && PATH_PLAN.skipped.length)
@@ -1223,7 +1252,7 @@ async function takeSlot() {
   if (slot && QUEUE_SETUP.stuckMin > 0) slotProgress = GQ.startProgress(slot);
   waitSec = (waitSec ?? 0) + got.waitSec;
   if (got.failedOpen) console.log(`GATE QUEUE: ${QUEUE_SETUP.root} cannot be used, so this run goes without the queue.`);
-  if (got.waitSec >= 1) START = startState();
+  if (got.waitSec >= 1) refreshStart();
 }
 
 if (NEEDS_SLOT) await takeSlot();
@@ -1383,7 +1412,7 @@ if (evidenceWanted().wanted && evidenceFile()) {
     // GATE-COUNT-1: recorded as lock_wait_sec; the slot wait after it goes into waitSec (takeSlot) as before.
     if (Number.isFinite(got.waitSec)) lockWaitSec = got.waitSec;
     holdLock(got.slot);
-    if (got.waitSec >= 1) START = startState();
+    if (got.waitSec >= 1) refreshStart();
     // EVIDENCE-LOCK-1: the window opens and the lock goes back before the wait for the slot again.
     openEvidenceWindow();
     if (gaveBack) {
