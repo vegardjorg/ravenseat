@@ -73,9 +73,19 @@ function freePort() {
   });
 }
 
+/**
+ * The env for the seed, setup and the board: no QUEUE_* key from the caller (QUEUE_CONFIG, QUEUE_FOLDER and
+ * QUEUE_TIME_LOG win over QUEUE_ROOT in queueConfig.js, so one of them would send the demo data into a real queue),
+ * then QUEUE_ROOT on the temp project, and no update checks or other nonessential traffic from the children.
+ */
+function cleanEnv(root) {
+  const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^QUEUE_/i.test(k)));
+  return { ...env, QUEUE_ROOT: root, DISABLE_UPDATES: '1', CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1' };
+}
+
 /** Runs a node script to the end; its output goes to `log`. Throws on a non-zero exit. */
 function runNode(args, { cwd, env, log, what }) {
-  const r = spawnSync(process.execPath, args, { cwd, env, encoding: 'utf8', timeout: 300000 });
+  const r = spawnSync(process.execPath, args, { cwd, env, encoding: 'utf8', timeout: 300000, windowsHide: true });
   fs.appendFileSync(log, `$ ${what}\n${r.stdout ?? ''}${r.stderr ?? ''}\n`);
   if (r.status !== 0) throw new Error(`${what} failed (exit ${r.status}); see ${log}`);
 }
@@ -151,6 +161,8 @@ function crashGuard(page) {
 }
 
 // ---- The run ----
+// Playwright first: a missing Playwright exits at once, before a run folder or a temp project exists to leak.
+const chromium = await loadChromium();
 const runDir = makeRunDir();
 const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'rs-board-qa-'));
 const project = path.join(temp, 'project');
@@ -170,11 +182,18 @@ const katalog = {
 };
 let board = null;
 let browser = null;
-let cleaned = false;
+let cleanupPromise = null;
 
-async function cleanup() {
-  if (cleaned) return;
-  cleaned = true;
+/**
+ * One shutdown for every path. Memoised: a second Ctrl+C while the browser is still closing awaits the same run, so
+ * board.kill and the temp removal still happen before the exit (a "cleaned" flag returned at once and exited early).
+ */
+function cleanup() {
+  cleanupPromise ??= doCleanup();
+  return cleanupPromise;
+}
+
+async function doCleanup() {
   try {
     // A browser that does not close within 10 s must not keep the run open.
     if (browser) await Promise.race([browser.close(), sleep(10000)]);
@@ -203,9 +222,9 @@ for (const sig of ['SIGINT', 'SIGTERM']) {
 
 /** Seeds the demo project, runs setup, turns the Timeline tab on, starts the board and returns the link with the key. */
 async function startBoard() {
-  const env = { ...process.env, QUEUE_ROOT: project };
+  const env = cleanEnv(project);
   console.log('Seeding the demo project …');
-  runNode([path.join(HERE, 'seed-demo.mjs'), REPO, project], { cwd: HERE, env: process.env, log: setupLog, what: 'seed-demo.mjs' });
+  runNode([path.join(HERE, 'seed-demo.mjs'), REPO, project], { cwd: HERE, env, log: setupLog, what: 'seed-demo.mjs' });
   runNode([CQ, 'setup', '--settings'], { cwd: project, env, log: setupLog, what: 'ravenseat setup --settings' });
   const cfgFile = path.join(project, 'queue.config.json');
   const cfg = JSON.parse(fs.readFileSync(cfgFile, 'utf8'));
@@ -222,6 +241,8 @@ async function startBoard() {
     stdio: ['ignore', out, out],
     windowsHide: true,
   });
+  // The board holds its own handle to the log now; ours would stay open until the run ends.
+  fs.closeSync(out);
   console.log(`Starting the board on port ${port} …`);
   for (let i = 0; i < 120; i++) {
     if (board.exitCode !== null) throw new Error(`the board stopped at the start (exit ${board.exitCode}); see board.log`);
@@ -268,7 +289,12 @@ async function layer1(link) {
   const surfaces = JSON.parse(fs.readFileSync(path.join(HERE, 'surfaces.json'), 'utf8'));
   for (const v of surfaces.variants) {
     const { context, page, guard } = await openBoard(link, v);
-    guard.take();
+    // Errors while the board loaded are a finding too: their own entry, never dropped.
+    const boot = guard.take();
+    if (boot.length) {
+      katalog.stills.push({ name: `${v.id}_load`, tab: null, variant: v.id, file: null, errors: boot, skipped: null, ok: false });
+      console.log(`  load ${v.id}: FAILED (${boot[0]})`);
+    }
     for (const tab of surfaces.tabs) {
       const entry = { name: `${v.id}_${tab.id}`, tab: tab.id, variant: v.id, file: null, errors: [], skipped: null, ok: true };
       try {
@@ -400,6 +426,9 @@ async function layer2(link) {
       opened = await openBoard(link, { theme: flow.theme, width: flow.width, height: flow.height, trace: true });
       const q = flowApi(flow, opened.page, opened.guard, entry);
       await flow.run(q);
+      // An error after the last step (from the closing assertions) fails the flow too.
+      const late = opened.guard.take();
+      if (late.length) throw new Error(`error after the last step: ${late[0]}`);
       if (!entry.assertions.length) throw new Error('the flow made no assertion');
     } catch (e) {
       entry.ok = false;
@@ -467,7 +496,6 @@ function writeNotes() {
 
 let code = 0;
 try {
-  const chromium = await loadChromium();
   const link = await startBoard();
   const started = await launch(chromium);
   browser = started.browser;

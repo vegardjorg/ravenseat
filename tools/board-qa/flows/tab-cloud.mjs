@@ -17,11 +17,18 @@ export default [
     why: 'Refreshing after starting a cloud session shows whether it was picked up.',
     async run(q) {
       await q.step('Cloud', () => q.openTab('cloud'));
-      const refresh = q.page.locator('#board').getByRole('button', { name: /Refresh/ }).first();
+      // Anchored: "Refreshing …" (the button while a read runs) or another button that only contains the word must
+      // not match. A button that stays disabled fails the step; skipping the click would pass without a refresh.
+      const refresh = q.page.locator('#board').getByRole('button', { name: /^Refresh$/ }).first();
       await q.expectVisible(refresh, 'the Refresh button');
       await q.step('wait until Refresh is ready', () => refresh.waitFor({ state: 'visible' }));
       await q.step('click Refresh', async () => {
-        if (await refresh.isEnabled()) await refresh.click();
+        const end = Date.now() + 10000;
+        while (!(await refresh.isEnabled())) {
+          if (Date.now() > end) throw new Error('the Refresh button stayed disabled for 10 s');
+          await q.sleep(200);
+        }
+        await refresh.click();
       });
       await q.expectText('In cloud now', '#board');
     },

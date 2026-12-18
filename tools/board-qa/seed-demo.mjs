@@ -14,8 +14,14 @@ const CQ = path.join(REPO, 'plugin', 'scripts', 'orchestrator', 'ravenseat.mjs')
 const require = createRequire(import.meta.url);
 const L = require(path.join(REPO, 'plugin', 'scripts', 'orchestrator', 'lib', 'queueLogic.js'));
 
+// The env for every child: no QUEUE_* key from the caller (QUEUE_CONFIG, QUEUE_FOLDER and QUEUE_TIME_LOG win over
+// QUEUE_ROOT in queueConfig.js, so one of them would send the demo data into a real queue), then QUEUE_ROOT on the
+// demo, and no update checks or other nonessential traffic from the children.
+const ENV = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^QUEUE_/i.test(k)));
+Object.assign(ENV, { QUEUE_ROOT: DEMO, DISABLE_UPDATES: '1', CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1' });
+
 function run(cmd, args, opts = {}) {
-  const r = spawnSync(cmd, args, { cwd: DEMO, encoding: 'utf8', env: { ...process.env, QUEUE_ROOT: DEMO }, ...opts });
+  const r = spawnSync(cmd, args, { cwd: DEMO, encoding: 'utf8', env: ENV, windowsHide: true, ...opts });
   if (r.status !== 0 && !opts.okFail) {
     console.error(`FAILED: ${cmd} ${args.join(' ')}\n${r.stdout}\n${r.stderr}`);
     process.exit(1);
@@ -32,7 +38,7 @@ const tmp = (name, data) => {
 // heading, a plan entry that is not ready, an unknown field). Any it prints are collected and shown at the end.
 const warnings = [];
 const cqChecked = (...a) => {
-  const r = spawnSync('node', [CQ, ...a], { cwd: DEMO, encoding: 'utf8', env: { ...process.env, QUEUE_ROOT: DEMO } });
+  const r = spawnSync('node', [CQ, ...a], { cwd: DEMO, encoding: 'utf8', env: ENV, windowsHide: true });
   if (r.status !== 0) {
     console.error(`FAILED: ravenseat ${a.join(' ')}\n${r.stdout}\n${r.stderr}`);
     process.exit(1);
@@ -280,24 +286,25 @@ Object.assign(cfg, {
   // The demo shows the whole board: setup now writes mode lite, which hides the Focus and Timeline tabs.
   mode: 'full',
   gates: { quick: [], full: [] },
-  modules: [
+  areas: [
     { oid: 'account', title: 'Account', description: 'Sign-in, profiles and settings' },
     { oid: 'data', title: 'Data and sync', description: 'Storage, sync and offline' },
     { oid: 'money', title: 'Billing', description: 'Plans, payments and invoices' },
     { oid: 'app', title: 'App', description: 'Screens and components' },
   ],
-  projectModuleSuggestion: { auth: 'account', sync: 'data', offline: 'data', billing: 'money', ui: 'app' },
+  projectAreaSuggestion: { auth: 'account', sync: 'data', offline: 'data', billing: 'money', ui: 'app' },
   // Plan documents live in docs/plans. The roadmap (docs/roadmap.md) is a human document no entry points at, so
   // plan check must not count it as an unregistered plan.
   documentFolders: ['docs/plans'],
-  board: { port: 2077, title: 'Pebble queue', mascot: 'chatty' },
+  // No board.mascot: a retired setting (each viewer picks the mascot in the gear).
+  board: { port: 2077, title: 'Pebble queue' },
 });
 fs.writeFileSync(cfgFile, JSON.stringify(cfg, null, 2));
 cq('init');
-cq('plan', 'modules');
-// The areas the projects go into: `plan modules` no longer makes them, so `project --area` needs them first
+cq('plan', 'areas');
+// The areas the projects go into: `plan areas` does not make them, so `project --area` needs them first
 // (BOARD-QA-PW-1; the original in demo/tools stopped here with "unknown area account").
-for (const m of cfg.modules) cq('area', m.oid, '--title', m.title, '--description', m.description);
+for (const m of cfg.areas) cq('area', m.oid, '--title', m.title, '--description', m.description);
 
 // ---- 3. Projects ----
 cq('project', 'auth', '--title', 'Sign-in and accounts', '--prefix', 'AUTH-', '--area', 'account');
