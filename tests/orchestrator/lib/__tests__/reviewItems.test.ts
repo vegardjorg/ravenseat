@@ -117,12 +117,13 @@ describe('itemsFromReport and mergeItems', () => {
     expect(R.mergeItems(o.review_items, lowToo, { now: NOW }).items).toHaveLength(1);
   });
 
-  it('counts with no FINDING lines give one summary item that only a rejection closes, with the worst severity', () => {
+  it('counts with no FINDING lines give one summary item that a fix or a rejection closes, with the worst severity', () => {
     const items = itemsOf('FINDINGS H=0 M=2 L=3', 'reviewer', 1);
     expect(items).toHaveLength(1);
     expect(items[0]).toMatchObject({ key: 'reviewer#1:X1', severity: 'M', file: null });
     expect(items[0].invalid).toBeTruthy();
-    expect(R.allowedKinds(items[0])).toEqual(['rejected']);
+    // FR-149: fixed (a commit with --fixed-elsewhere, or --done) too; never a task or the batch.
+    expect(R.allowedKinds(items[0])).toEqual(['fixed', 'rejected']);
   });
 
   it('a clean report gives no item', () => {
@@ -800,5 +801,174 @@ describe('after a fix round (IN-10 #45, #41)', () => {
     expect(R.greenDeltaCloses(task(['not a key'], [fix('2026-11-16T10:00:00.000Z')]), [green])).toEqual([]);
     // (c) A sharer that never reports again: the item stays open.
     expect(R.greenDeltaCloses(task(['reviewer-gap#1:M1'], [fix('2026-11-16T10:00:00.000Z')]), [green])).toEqual([]);
+  });
+});
+
+// FR-149 (first half): an unparsed finding (kind X, 'no @ after the class') that was fixed closes as fixed with
+// --commit <sha> --fixed-elsewhere "<why>", the chain cli/reviewItem.mjs close() runs: allowedKinds, commitCheck,
+// closeEvidence, evidenceNote, closeItem. Pure: the git facts are values.
+describe('an unparsed item and --fixed-elsewhere (FR-149)', () => {
+  const unparsed = () => {
+    const items = R.mergeItems(
+      [],
+      itemsOf('FINDINGS H=0 M=1 L=0\nFINDING X1 M mechanical other no at-sign here', 'reviewer-gap', 2),
+      { now: NOW },
+    ).items;
+    return { id: 'A', review_items: items };
+  };
+  const FACTS = { sha: 'abc1234', full: 'abc1234'.padEnd(40, '0'), inBase: true, touched: ['src/other.ts'], message: 'fix round' };
+
+  it('review-item <id> <X item> --commit <sha> --fixed-elsewhere closes it as fixed, with the why as the note', async () => {
+    const o = unparsed();
+    const x = o.review_items[0];
+    expect(x.invalid).toBeTruthy();
+    expect(x.file).toBeNull();
+    expect(R.allowedKinds(x)).toContain('fixed');
+    const CLI = await import('../../../../plugin/scripts/orchestrator/cli/reviewItem.mjs');
+    const why = 'the missing check was added in the gate runner';
+    const c = CLI.closeEvidence(x, R.commitCheck(x, { ...FACTS, elsewhere: why }), { ...FACTS, elsewhere: why });
+    expect(c).toEqual({ evidence: 'elsewhere' });
+    // Without --fixed-elsewhere (and the key not in the message) the commit alone does not close it.
+    expect(CLI.closeEvidence(x, R.commitCheck(x, FACTS), FACTS).error).toMatch(/--fixed-elsewhere/);
+    const r = R.closeItem(o, x.key, { kind: 'fixed', ref: FACTS.full, note: R.evidenceNote(c, why), now: NOW, by: 'test' });
+    expect(r.error).toBeUndefined();
+    expect(r.item).toMatchObject({ status: 'closed', disposition: { kind: 'fixed', note: `fixed elsewhere: ${why}` } });
+    expect(R.openItems(o)).toEqual([]);
+  });
+
+  it('an X item also closes with --done "<what>", and with a commit whose message names its key', async () => {
+    const o = unparsed();
+    const x = o.review_items[0];
+    // --done: kind fixed, ref outside-git (cli/reviewItem.mjs close), the what as the note.
+    const done = R.closeItem(o, x.key, { kind: 'fixed', ref: 'outside-git', note: 'fixed in the CI settings', now: NOW, by: 'test' });
+    expect(done.error).toBeUndefined();
+    expect(done.item.disposition).toMatchObject({ kind: 'fixed', ref: 'outside-git', note: 'fixed in the CI settings' });
+    // The key in the commit message: no --fixed-elsewhere needed.
+    const o2 = unparsed();
+    const x2 = o2.review_items[0];
+    const CLI = await import('../../../../plugin/scripts/orchestrator/cli/reviewItem.mjs');
+    const named = { ...FACTS, message: `fix ${x2.key}: the missing check` };
+    const c = CLI.closeEvidence(x2, R.commitCheck(x2, named), named);
+    expect(c.error).toBeUndefined();
+    expect(R.closeItem(o2, x2.key, { kind: 'fixed', ref: FACTS.full, note: R.evidenceNote(c), now: NOW }).item.status).toBe('closed');
+  });
+
+  it('--round <n> --commit refuses an X item (close it alone) and still closes a parseable one (roundSplit)', async () => {
+    const CLI = await import('../../../../plugin/scripts/orchestrator/cli/reviewItem.mjs');
+    const x = unparsed().review_items[0];
+    const ok = { key: 'reviewer-gap#2:M2', severity: 'M', mark: 'mechanical', file: 'a.ts', status: 'open' };
+    const checked: string[] = [];
+    const r = CLI.roundSplit([x, ok], (y: { key: string }) => (checked.push(y.key), { full: FACTS.full, note: null }), { id: 'A', cli: 'rs' });
+    expect(r.plan).toEqual([{ key: ok.key, full: FACTS.full, note: null }]);
+    expect(r.refused).toHaveLength(1);
+    expect(r.refused[0].x.key).toBe(x.key);
+    expect(r.refused[0].why).toContain(`close it alone: rs review-item A ${x.key} --commit <sha> --fixed-elsewhere`);
+    // The commit is never even checked against the X item, and the item itself is untouched (still open).
+    expect(checked).toEqual([ok.key]);
+    expect(x.status).toBe('open');
+  });
+
+  it('the refusal and the done stop name the --fixed-elsewhere form; a task or the batch still never takes it', () => {
+    const o = unparsed();
+    const x = o.review_items[0];
+    expect(R.closeCommands('A', x, 'rs').join(' ')).toContain(`rs review-item A ${x.key} --commit <sha> --fixed-elsewhere "<why>"`);
+    for (const kind of ['task', 'batch']) {
+      const e = R.closeItem(o, x.key, { kind, ref: 'B', now: NOW }).error;
+      expect(e).toMatch(/could not be parsed/);
+      expect(e).toContain('--fixed-elsewhere');
+    }
+    expect(x.status).toBe('open');
+  });
+});
+
+// FR-150 (pack side): batch pack never cancels a task that holds review items of a task not yet done (seen 18.12:
+// cicd-RV115 packed into KS-S63 while QA-OFFER-1 and FIX-CORE-GAPS-2, in review, had LOWs deferred to it).
+describe('batch pack and deferred review items (FR-150)', () => {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const B = require('../../../../plugin/scripts/orchestrator/lib/logic/batch.js');
+  const task = (id: string, over: Record<string, unknown> = {}) => ({
+    id,
+    title: `Task ${id}`,
+    domain: 'client',
+    class: 'K',
+    status: 'waiting',
+    mission: `Do ${id}.`,
+    value: 5,
+    content_min: 50,
+    migr_tens: 0,
+    depends_on: [],
+    waiting_on: [],
+    owned_files: [],
+    owner_db: [],
+    shared_patch: [],
+    added_at: NOW,
+    batched: true,
+    ...over,
+  });
+  const deferred = (ref: string, key = 'reviewer#1:L1') => ({
+    key,
+    severity: 'L',
+    mark: 'defer',
+    status: 'closed',
+    disposition: { kind: 'batch', ref },
+  });
+  const source = (id: string, status: string, ref: string) =>
+    task(id, { batched: false, status, review_items: [deferred(ref)] });
+  const queueWith = (status: string) => ({
+    tasks: [
+      task('P-RV1', { labels: [R.REST_LABEL] }),
+      task('P-2'),
+      task('P-3'),
+      source('SRC-1', status, 'P-RV1'),
+    ],
+  });
+
+  it('pack leaves out a review-rest task holding an item from a task still in review, and changes nothing', () => {
+    for (const status of ['review', 'running', 'waiting']) {
+      const queue = queueWith(status);
+      const before = JSON.stringify(queue);
+      const r = B.batchPack(queue, ['P-RV1', 'P-2'], { newId: 'P-S1', mission: 'x.md', now: NOW });
+      expect(r.error.join(' ')).toMatch(/P-RV1 holds review item\(s\) from a task not yet done \(SRC-1 reviewer#1:L1\)/);
+      expect(JSON.stringify(queue)).toBe(before);
+      // --auto proposes the others only (P-2 + P-3 reach the K target of 90 on their own); without P-3 nothing is ready.
+      expect(B.batchSuggestion(queue).map((p: { parts: string[] }) => p.parts)).toEqual([['P-2', 'P-3']]);
+      expect(B.batchSuggestion({ tasks: queue.tasks.filter((t) => t.id !== 'P-3') })).toEqual([]);
+    }
+  });
+
+  it('never drops a deferred item: once the source is done the rest task packs, and its items land on the live pack', () => {
+    for (const status of ['done', 'cancelled']) {
+      const queue = queueWith(status);
+      // Without P-3, P-2 + P-RV1 is the only ready package (100 min), so --auto proposes the rest task again.
+      const lone = { tasks: queue.tasks.filter((t) => t.id !== 'P-3') };
+      expect(B.batchSuggestion(lone).map((p: { parts: string[] }) => p.parts)).toEqual([['P-2', 'P-RV1']]);
+      const r = B.batchPack(queue, ['P-RV1', 'P-2'], { newId: 'P-S1', mission: 'x.md', now: NOW });
+      expect(r.error).toEqual([]);
+      expect(r.new).toMatchObject({ id: 'P-S1', status: 'waiting', merged_from: ['P-RV1', 'P-2'] });
+    }
+    // Every item that points at a task the pack would cancel comes from a finished source; an open source's item
+    // always points at a live task (the rest task stays waiting).
+    const open = queueWith('review');
+    B.batchPack(open, ['P-RV1', 'P-2'], { newId: 'P-S1', mission: 'x.md', now: NOW });
+    const byId = new Map(open.tasks.map((t) => [t.id, t]));
+    for (const t of open.tasks)
+      for (const x of (t as { review_items?: { disposition: { ref: string } }[] }).review_items ?? [])
+        expect(['waiting', 'proposed', 'running', 'review']).toContain(byId.get(x.disposition.ref)?.status);
+  });
+
+  it('a source no longer in queue.tasks (archived) holds nothing: the rest task packs', () => {
+    const queue = queueWith('review');
+    queue.tasks = queue.tasks.filter((t) => t.id !== 'SRC-1');
+    const r = B.batchPack(queue, ['P-RV1', 'P-2'], { newId: 'P-S1', mission: 'x.md', now: NOW });
+    expect(r.error).toEqual([]);
+    expect(r.new).toMatchObject({ id: 'P-S1', merged_from: ['P-RV1', 'P-2'] });
+  });
+
+  it('a --task placement counts too, and a source with no review items does not hold anything', () => {
+    const queue = queueWith('review');
+    (queue.tasks[3] as { review_items: { disposition: { kind: string } }[] }).review_items[0].disposition.kind = 'task';
+    expect(B.batchPack(queue, ['P-RV1', 'P-2'], { newId: 'P-S1', mission: 'x.md', now: NOW }).error.join(' ')).toMatch(/P-RV1 holds/);
+    const plain = { tasks: [task('P-RV1', { labels: [R.REST_LABEL] }), task('P-2'), task('SRC-1', { batched: false, status: 'review' })] };
+    expect(B.batchPack(plain, ['P-RV1', 'P-2'], { newId: 'P-S1', mission: 'x.md', now: NOW }).error).toEqual([]);
   });
 });

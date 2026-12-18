@@ -317,9 +317,14 @@ const requireOn = (config) => config?.review?.requireFindings !== false;
  */
 const lowBeforeMerge = (x) => x?.mark === 'before-merge' && x?.severity === 'L' && !x?.invalid;
 
-/** The kinds that may close this item. */
+/**
+ * The kinds that may close this item. FR-149: an unparsed item (kind X, no file) takes fixed too, like any item: a
+ * commit that names its key, --fixed-elsewhere "<why>" with the commit, or --done; before, only --reject closed it, so
+ * a real finding that was fixed went into the statistics as rejected. It still never goes to a task or the batch:
+ * nobody can tell what it asks for.
+ */
 function allowedKinds(x) {
-  if (x?.invalid) return ['rejected'];
+  if (x?.invalid) return ['fixed', 'rejected'];
   if (lowBeforeMerge(x)) return ['fixed', 'task', 'rejected'];
   if (THIS_MERGE.includes(x?.mark)) return ['fixed', 'rejected'];
   return [...KINDS];
@@ -339,7 +344,9 @@ function itemLine(x) {
 function closeCommands(taskId, x, cli = 'ravenseat') {
   const base = `${cli} review-item ${taskId} ${x.key}`;
   const all = {
-    fixed: `${base} --commit <sha>  or  ${base} --done "<what>"`,
+    fixed: x.invalid
+      ? `${base} --commit <sha> --fixed-elsewhere "<why>"  or  ${base} --done "<what>"`
+      : `${base} --commit <sha>  or  ${base} --done "<what>"`,
     task: lowBeforeMerge(x) ? `${base} --task <id> --note "<why it can wait>"` : `${base} --task <id>`,
     batch: `${base} --batch`,
     rejected: `${base} --reject <${REJECT_REASONS.join('|')}> --note "<one sentence>"`,
@@ -484,7 +491,7 @@ function closeItem(o, ref, { kind, ref: what, note = null, now, by = null }) {
   if (!KINDS.includes(kind)) return { error: `unknown way to close: ${kind}` };
   if (!allowedKinds(x).includes(kind)) {
     const why = x.invalid
-      ? `${x.key} could not be parsed (${x.invalid}): read the report, act on it, and close it with --reject`
+      ? `${x.key} could not be parsed (${x.invalid}): read the report, act on it, and close it with --commit <sha> --fixed-elsewhere "<why>", --done "<what>" or --reject`
       : lowBeforeMerge(x)
         ? `${x.key} is a LOW marked before-merge: --commit, --reject or --task <id> --note "<why it can wait>" close it`
         : `${x.key} is ${x.mark}: the reviewer said it belongs to this merge, so only fixed or rejected (--commit or --reject) close it`;

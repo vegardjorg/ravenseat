@@ -699,17 +699,7 @@ function closeRound(id) {
     return;
   }
   const sha = val('--commit');
-  const plan = [];
-  const refused = [];
-  for (const x of open) {
-    if (!RI.allowedKinds(x).includes('fixed')) {
-      refused.push({ x, why: `${x.key} could not be parsed (${x.invalid}); close it with --reject` });
-      continue;
-    }
-    const c = checkCommit(o0, x, sha);
-    if (c.error) refused.push({ x, why: c.error });
-    else plan.push({ key: x.key, full: c.full, note: c.note });
-  }
+  const { plan, refused } = roundSplit(open, (x) => checkCommit(o0, x, sha), { id, cli: CLI });
   const closed = plan.length
     ? editLogged('review-item', (queue) => {
         const o = queue.tasks.find((y) => y.id === id) ?? die(`Unknown task ${id}`);
@@ -726,6 +716,32 @@ function closeRound(id) {
   for (const r of refused) console.log(`${id}: not closed: ${r.x.key} (${r.why}).`);
   console.log(`${id}: ${closed.length} of ${open.length} open item(s) of round ${n} closed with ${String(sha).slice(0, 12)}.`);
   after(id);
+}
+
+/**
+ * The open items of a --round split into the ones the commit closes (`plan`) and the ones it does not (`refused`, with
+ * why). FR-149: an unparsed item takes fixed, but only alone: nobody can tell from it what the round's commit fixes, so
+ * it is refused here and named with its own command. Pure: `check(x)` is the commit check ({ full, note } or { error }).
+ * @param {object[]} open @param {(x: object) => { full?: string, note?: string|null, error?: string }} check
+ * @param {{ id: string, cli?: string }} o
+ * @returns {{ plan: { key: string, full: string, note: string|null }[], refused: { x: object, why: string }[] }}
+ */
+export function roundSplit(open, check, { id, cli = 'ravenseat' }) {
+  const plan = [];
+  const refused = [];
+  for (const x of open ?? []) {
+    if (x.invalid || !RI.allowedKinds(x).includes('fixed')) {
+      refused.push({
+        x,
+        why: `${x.key} could not be parsed (${x.invalid}); close it alone: ${cli} review-item ${id} ${x.key} --commit <sha> --fixed-elsewhere "<why>", or --reject`,
+      });
+      continue;
+    }
+    const c = check(x);
+    if (c.error) refused.push({ x, why: c.error });
+    else plan.push({ key: x.key, full: c.full, note: c.note });
+  }
+  return { plan, refused };
 }
 
 /** The files and count a bonus line keeps, so batch pack can own and count them (IN-10c #4). */
@@ -748,7 +764,9 @@ function placeInTask(queue, t, sourceId, items) {
  * `fixed:<sha>` (closed by that commit with the evidence rules of --commit). ALL OR NOTHING: every entry is checked
  * first (the key, the target task, the kinds the item allows, the commit), and one bad entry refuses the whole map with
  * nothing changed. Why: placing the findings of one review took a command each. Friction: none (no stop, no tokens).
- * No setting: the checks are the ones the single commands make.
+ * No setting: the checks are the ones the single commands make. FR-149: an unparsed item may be closed here as
+ * fixed:<sha> with the usual evidence rules (its key in the commit message; --fixed-elsewhere is one finding's and
+ * not taken by --map); only --round refuses an unparsed item (roundSplit).
  */
 function closeMap(id) {
   const spec = String(val('--map') ?? '');

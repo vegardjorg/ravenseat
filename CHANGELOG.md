@@ -70,6 +70,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - The Board's Statistics tab loads again; its focus line helper clashed with a name in another board script and stopped the whole script.
 - A bulk decide that applies nothing (the list changed, or every picked item was refused) no longer uses up the owner's chat line; the same line can answer once more.
 - The auto-approve-rules sample finds a config in.ravenseat/ or QUEUE_CONFIG and never approves the merge guard's extra hook configs; the hooks board shows every event of a multi-event sample and no longer draws into another panel after a fast toggle; jira-sync and linear-sync write their link file atomically.
+- A review finding that failed to parse can be closed as fixed (--commit with --fixed-elsewhere, or --done), and batch pack leaves out a task that holds deferred findings from a task still open.
 
 ### Added
 - A read-only Safety options page on the board lists every guard setting, also the hidden ones, with what it guards, its value now, its default and the command that changes it; Settings links to it.
