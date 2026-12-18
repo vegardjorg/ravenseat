@@ -1,0 +1,1 @@
+Fixed: Your yes to a file-grant question ("Grant <file> to <task>?") now adds the file to the task in the same resolve or decide --apply-recommended call, even when the question was asked without --action; a grant answer that would leave the file unowned is refused instead of being closed.
