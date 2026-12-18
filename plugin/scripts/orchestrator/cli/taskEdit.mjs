@@ -277,7 +277,7 @@ export function cmdSet() {
   if (status === 'cancelled') {
     // Nothing is deleted on its own, since the work may be wanted. Said here, so it does not stay unnoticed.
     const branch = r.branch ?? branchFor(id);
-    const info = branchInfo(branch);
+    const info = require('./lib/tidy.js').dropCancelledBranch({ branch, base: CONFIG.baseBranch, run: git, log: (l) => console.log(l) }).dropped ? { exists: false } : branchInfo(branch);
     if (info.exists) {
       const worktrees = G.readWorktrees(git);
       const holders = G.worktreesOfBranch(worktrees, (x, y) => git(['merge-base', '--is-ancestor', x, y]) != null, branch, CONFIG.baseBranch);
