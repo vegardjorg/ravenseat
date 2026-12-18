@@ -26,6 +26,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - `add` now hints at mirror files and direct test importers a task does not own, warns when a K task looks too large, and only warns (no longer refuses) an orchestrator guard task without a "must never" criterion; `edit` of a mission or bonus prints the same warnings.
 - The Plans room's Filter menu says Preset views and Clear all, as the Tasks room does, and the board help describes the bottom selection bar.
 - `ravenseat audit init` leaves style sheets, images, fonts,.md,.lock and.map files out of the audit units and takes a repeatable `--exclude <glob>`; run.json lists what was left out, so one large style sheet no longer makes parts oversized or the token estimate useless.
+- Statistics opens on one 7d, 14d or 28d window for the whole page, a Needs attention strip that shows only when something needs you, and five top tiles whose figures no longer repeat lower down.
 
 ### Fixed
 - The guards no longer refuse harmless commands that only mention a guarded name: a grep pattern, a commit message or a test name filter, an escaped `\$(`, a redirect into the scratchpad, `rm "$TMP/x"`, `tar -tzf` and `sc query`; a real write to the guarded file is still refused.

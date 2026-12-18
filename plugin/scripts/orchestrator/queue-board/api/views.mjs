@@ -81,11 +81,21 @@ function getSchedule(ctx, req, res, url) {
   }
 }
 
-/** GET /api/statistics. */
+/**
+ * ST-B: the window of GET /api/statistics?days=: 7, 14 or 28, anything else (missing, "abc", "30") falls back to 14.
+ * The same rule as lib/queueStatistics.js windowOf, kept here so the route stays a plain read of the query.
+ */
+const STAT_WINDOWS = [7, 14, 28];
+const statDays = (url) => {
+  const v = Number(url?.searchParams?.get('days'));
+  return STAT_WINDOWS.includes(v) ? v : 14;
+};
+
+/** GET /api/statistics[?days=7|14|28]: one result per window (data/statistics.mjs caches each). */
 function getStatistics(ctx, req, res, url) {
   const { json, statistics } = ctx;
   try {
-    const s = statistics();
+    const s = statistics(statDays(url));
     if (url.searchParams.get('version') === s.version)
       return json(res, 200, { version: s.version, unchanged: true });
     return json(res, 200, { version: s.version, data: s.data });
@@ -228,4 +238,4 @@ export function viewRoutes(ctx) {
   };
 }
 
-export { FOLLOW_PAGE };
+export { FOLLOW_PAGE, statDays };

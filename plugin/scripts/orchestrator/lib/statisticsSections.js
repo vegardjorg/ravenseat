@@ -137,9 +137,50 @@ function fiveHourQuota(observed, now = Date.now()) {
   };
 }
 
+/**
+ * ST-B: the cost per merged task all in for [from, to): the measured subagent cost (costEstimate.perMergedChange) plus the
+ * orchestrator's own session cost (costMeasures.orchestratorSplit), over the tasks merged in it. `usd` is null without a
+ * merged task; `share_pct`, `warn` and `warn_pct` are the orchestrator share and its warning (null without a session).
+ */
+function allInCost({ queue, events, rows, from, to }) {
+  const pm = CE.perMergedChange({ queue, events, from, to });
+  let orch = null;
+  try {
+    orch = CM.orchestratorSplit({ rows: rows ?? [], events, from, to, merged: pm.merged });
+  } catch {
+    orch = null; // error-ignored: the tile then shows the subagents' cost only
+  }
+  const orchUsd = orch?.sessions ? Number(orch.usd) || 0 : 0;
+  const total = (Number(pm.total_usd) || 0) + orchUsd;
+  return {
+    merged: pm.merged ?? 0,
+    total_usd: round(total, 2),
+    usd: pm.merged ? round(total / pm.merged, 2) : null,
+    orchestrator_usd: round(orchUsd, 2),
+    share_pct: orch?.sessions ? (orch.share_pct ?? null) : null,
+    warn: Boolean(orch?.sessions && orch.warn),
+    warn_pct: orch?.warn_pct ?? null,
+  };
+}
+
+/** ST-B: the median of the merged root tasks' own cost in [from, to) (costEstimate.taskTotals), null without one. */
+function directMedian({ queue, events, from, to }) {
+  const tasks = (queue?.tasks ?? []).filter((o) => o && !L.isExternalRow(o));
+  const byId = new Map(tasks.map((o) => [o.id, o]));
+  const inWin = (t) => Number.isFinite(t) && t >= from && t < to;
+  const accepted = tasks.filter((o) => o.status === 'done' && inWin(Date.parse(o.done ?? '')) && CE.rootOf(o, byId) === o);
+  const totals = new Map(CE.taskTotals({ queue, events }).map((r) => [r.id, r]));
+  const m = S.median(accepted.map((o) => totals.get(o.id)).filter((r) => r && r.usd > 0).map((r) => r.usd));
+  return m == null ? null : round(m, 2);
+}
+
 /** The top row's own figures (the rest come from queueStatistics and the flow figures). */
-function topFigures({ queue, costQueue = null, events, inOutPerDay, responseTime, observed, now }) {
+function topFigures({ queue, costQueue = null, events, rows = [], inOutPerDay, responseTime, observed, now, windowDays = S.WINDOW_DAYS, growing = null }) {
   const per = (from, to) => CE.perMergedChange({ queue: costQueue ?? queue, events, from, to });
+  const win = S.windowOf(windowDays) * DAY_MS;
+  const cq = costQueue ?? queue;
+  const allIn = allInCost({ queue: cq, events, rows, from: now - win, to: now + 1 });
+  const before = allInCost({ queue: cq, events, rows, from: now - 2 * win, to: now - win });
   const thisWeek = per(now - WEEK_MS, now + 1);
   const lastWeek = per(now - 2 * WEEK_MS, now - WEEK_MS);
   const open = openQuestions(queue);
@@ -148,6 +189,12 @@ function topFigures({ queue, costQueue = null, events, inOutPerDay, responseTime
   const net = (list) => list.reduce((s, r) => s + r.in - r.out, 0);
   const days = inOutPerDay ?? [];
   return {
+    // ST-B: the first top tile, all in over the page's window, with the direct median and the previous window.
+    costAllIn: {
+      ...allIn,
+      direct_median: directMedian({ queue: cq, events, from: now - win, to: now + 1 }),
+      previous: before.usd,
+    },
     costTrend: {
       this: thisWeek.merged ? round(thisWeek.usd_per_merged, 2) : null,
       last: lastWeek.merged ? round(lastWeek.usd_per_merged, 2) : null,
@@ -158,12 +205,16 @@ function topFigures({ queue, costQueue = null, events, inOutPerDay, responseTime
       open: open.length,
       oldest_min: oldestMin,
       warn: (responseTime?.median ?? 0) > WAIT_WARN_MEDIAN_MIN || (oldestMin ?? 0) > WAIT_WARN_OLDEST_MIN,
+      // ST-B: an open question older than the warning (the Needs attention strip names it).
+      oldest_warn: (oldestMin ?? 0) > WAIT_WARN_OLDEST_MIN,
+      oldest_warn_min: WAIT_WARN_OLDEST_MIN,
     },
     quota: weekQuota(observed, now),
     // ST-DATA-1: the 5-hour window on its own too, so the tile shows it when there is no 7-day reading.
     fiveHour: fiveHourQuota(observed, now),
     // The queue grew in both of the last two weeks (the in-versus-out tile turns warn only then).
-    growing: days.length >= 14 && net(days.slice(-14, -7)) > 0 && net(days.slice(-7)) > 0,
+    // ST-B: queueStatistics' two-week figure when given (a 7-day window has too few days for the fallback).
+    growing: typeof growing === 'boolean' ? growing : days.length >= 14 && net(days.slice(-14, -7)) > 0 && net(days.slice(-7)) > 0,
   };
 }
 
@@ -727,20 +778,34 @@ function orchestratorCost({ queue, rows, events, from, to }) {
  *   `costQueue` (ST-DATA-1): the queue for the cost figures (lib/costMeasures.js measuredQueue), default `queue`;
  *   `cost.orchestrator` is orchestratorCost over the session rows in `eventRows`
  */
-function sections({ queue, costQueue = null, rows, eventRows = null, gateRows = [], loadRows = [], findings = [], observed = null, cap = S.CONTEXT_CAP, statistics, plans = null, efficiency = {}, now = Date.now(), tz = TK.TZ }) {
-  const days = S.daysBackward(now, S.WINDOW_DAYS, tz);
+function sections({ queue, costQueue = null, rows, eventRows = null, gateRows = [], loadRows = [], findings = [], observed = null, cap = S.CONTEXT_CAP, statistics, plans = null, efficiency = {}, now = Date.now(), tz = TK.TZ, windowDays = S.WINDOW_DAYS }) {
+  // ST-B: the page's window (7, 14 or 28 days); Efficiency keeps its own EFFICIENCY_DAYS (ravenseat cost parity).
+  const win = S.windowOf(windowDays);
+  const days = S.daysBackward(now, win, tz);
   const events = TK.usageEvents(rows ?? [], tz);
   // ST-DATA-1: the cost figures read the measured queue (lib/costMeasures.js measuredQueue), the rest the whole queue.
   const cq = costQueue ?? queue;
   return {
+    windowDays: win,
     efficiency: efficiencySection({ queue: cq, eventRows: eventRows ?? rows, events, now, efficiency }),
-    top: topFigures({ queue, costQueue: cq, events, inOutPerDay: statistics?.inOutPerDay, responseTime: statistics?.keyFigures?.responseTime, observed, now }),
+    top: topFigures({
+      queue,
+      costQueue: cq,
+      events,
+      rows: eventRows ?? rows,
+      inOutPerDay: statistics?.inOutPerDay,
+      responseTime: statistics?.keyFigures?.responseTime,
+      observed,
+      now,
+      windowDays: win,
+      growing: statistics?.keyFigures?.growing ?? null,
+    }),
     cost: {
       ...costSection({ queue: cq, rows, events, days, cap, tz, now }),
-      orchestrator: orchestratorCost({ queue: cq, rows: eventRows ?? rows, events, from: now - S.WINDOW_DAYS * DAY_MS, to: now + 1 }),
+      orchestrator: orchestratorCost({ queue: cq, rows: eventRows ?? rows, events, from: now - win * DAY_MS, to: now + 1 }),
     },
     machine: machineSection({ queue, gateRows, loadRows, days, tz, now }),
-    quality: qualitySection({ gateRows, findings, from: now - S.WINDOW_DAYS * DAY_MS, tasks: queue?.tasks ?? [], now }),
+    quality: qualitySection({ gateRows, findings, from: now - win * DAY_MS, tasks: queue?.tasks ?? [], now }),
     // PG-6 (lib/planPostCheck.js): the built plans against their estimates. Only when the caller passes the register
     // ({ entries, measureFor }) with plans.postCheck on; all time, not the window, since a plan spans weeks.
     ...(plans ? { plans: require('./planPostCheck.js').section({ entries: plans.entries ?? [], queue, events, measureFor: plans.measureFor }) } : {}),

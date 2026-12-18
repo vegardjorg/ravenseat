@@ -67,9 +67,9 @@ export function boardPrompts(rows, { now = Date.now(), windowDays = S.WINDOW_DAY
 }
 
 /** boardPrompts, or null when it fails (the card then says so; the rest of the statistics still show). */
-function boardPromptsOrNull(rows) {
+function boardPromptsOrNull(rows, windowDays = S.WINDOW_DAYS) {
   try {
-    return boardPrompts(rows);
+    return boardPrompts(rows, { windowDays });
   } catch (e) {
     console.error(`the permission prompt figures failed: ${e?.message ?? e}`);
     return null;
@@ -328,12 +328,12 @@ export function statisticsData(ctx) {
     }
   }
 
-  /** The flow figures for the last 14 days (lib/eventStatistics.js, the same as in ravenseat cost); an error leaves the box out. */
-  function boardFlow(queue, events) {
+  /** The flow figures for the page's window (lib/eventStatistics.js, the same as in ravenseat cost); an error leaves the box out. */
+  function boardFlow(queue, events, windowDays = S.WINDOW_DAYS) {
     try {
       const to = Date.now();
       return ES.flowStatistics(queue, events ?? [], {
-        from: to - 14 * 86_400_000,
+        from: to - windowDays * 86_400_000,
         to,
         plans: flowPlans(),
         reviewerTypes: L.REVIEWER_TYPES,
@@ -386,11 +386,11 @@ export function statisticsData(ctx) {
    * The reworked sections (lib/statisticsSections.js: top row, Cost and tokens, Machine, Quality); an error leaves them
    * out and the older charts still show.
    */
-  function boardSections(queue, log, stat, cap, costQueue = null) {
+  function boardSections(queue, log, stat, cap, costQueue = null, windowDays = S.WINDOW_DAYS) {
     try {
       let findings = [];
       try {
-        findings = FL.read(null, { since: Date.now() - S.WINDOW_DAYS * 86_400_000, includeArchive: true }).rows;
+        findings = FL.read(null, { since: Date.now() - windowDays * 86_400_000, includeArchive: true }).rows;
       } catch {
         findings = []; // error-ignored: no finding log yet, or a data folder without one
       }
@@ -417,6 +417,7 @@ export function statisticsData(ctx) {
         observed: jsonOrNull(RATE_FILE),
         cap: cap.cap,
         statistics: stat,
+        windowDays,
         plans: postCheck,
         // EFF-0b: the Efficiency block reads the flow and session rows and the same inputs as `ravenseat cost`
         // (cli/cost.mjs), so the board and the command give the same numbers.
@@ -428,7 +429,7 @@ export function statisticsData(ctx) {
           agentsBySession: (ids) => ES.readAgentsBySession(TRANSCRIPTS_DIR(), ids),
         },
       });
-      const from = Date.now() - S.WINDOW_DAYS * 86_400_000;
+      const from = Date.now() - windowDays * 86_400_000;
       out.cost.context.source = cap.source;
       // The tracks' compactions as before; the main sessions' (ST-DATA-1) apart, the orchestrator's among them.
       const inWin = (log.compacts ?? []).filter((c) => {
@@ -476,15 +477,18 @@ export function statisticsData(ctx) {
   /** The rotated finding log month files next to findings.jsonl (their names and sizes), for the cache key. */
   const findingArchives = () => TA.archives(FINDINGS_FILE).map((a) => `${path.basename(a.file)}:${a.size}`).join(',');
 
-  let statCache = null;
-  function statistics() {
+  // ST-B: one cached result per window (7, 14 or 28 days; S.windowOf maps anything else to 14).
+  let statCache = new Map();
+  function statistics(windowDays = S.WINDOW_DAYS) {
+    const win = S.windowOf(windowDays);
     const log = timeLogRows();
     // plans.json is in the key too: a new finding with --cause changes the right-first-time figure. So are the quota
     // reading, the finding log and the settings files that set the context cap. ST-DATA-1: and queue.config.json, the
     // finding log's month files and the changelog archive.
     const extra = [ctx.PLAN_FILE, RATE_FILE, FINDINGS_FILE, CONFIG_FILE, ...COMPACT_FILES.map((f) => f[1])].map(mtimeOf).join('|');
-    const key = `${log.key}|${SF.mtimeOrZero(ctx.FILE)}|${archiveMtime()}|${extra}|${findingArchives()}|${TA.signature(CA.archiveFile(ctx.FOLDER))}|${TK.dayFor(new Date().toISOString())}`;
-    if (statCache?.key === key) return statCache;
+    const key = `${log.key}|${SF.mtimeOrZero(ctx.FILE)}|${archiveMtime()}|${extra}|${findingArchives()}|${TA.signature(CA.archiveFile(ctx.FOLDER))}|${TK.dayFor(new Date().toISOString())}|w${win}`;
+    const cached = statCache.get(win);
+    if (cached?.key === key) return cached;
     // With the archived tasks, so no figure changes when a task moves to the archive. ST-DATA-1: joined with the
     // archived changelog (a copy, never written), and without the unmeasured clients' tasks for the cost figures.
     const qs = statisticsQueues(QARCH.withArchive(SF.readQueueOrEmpty(ctx.FILE), ctx.FOLDER), {
@@ -494,13 +498,13 @@ export function statisticsData(ctx) {
     const queue = qs.queue;
     // The context cap follows the compaction window (roadmap B13) instead of a fixed 300k.
     const cap = SX.compactWindow(COMPACT_FILES.map(([name, file]) => ({ name, settings: jsonOrNull(file) })));
-    const stat = S.statistics(queue, log.rows, { cap: cap.cap, costQueue: qs.costQueue, sessionRows: (log.events ?? []).filter((r) => r?.event === 'session') });
+    const stat = S.statistics(queue, log.rows, { cap: cap.cap, costQueue: qs.costQueue, sessionRows: (log.events ?? []).filter((r) => r?.event === 'session'), windowDays: win });
     const data = {
       ...stat,
       // ST-DATA-1: the tasks of a client that reports no token use, left out of the cost figures (a one-line note).
       notMeasured: { count: qs.notMeasured.length, line: qs.notMeasuredLine },
       changelogArchive: qs.archive,
-      sections: boardSections(queue, log, stat, cap, qs.costQueue),
+      sections: boardSections(queue, log, stat, cap, qs.costQueue, win),
       // "Blockers last 7 days" (queueLogic.blockerSummary, the same numbers as ravenseat blockers).
       blockers: L.blockerSummary(queue, { days: 7 }),
       // "Guard decisions last 7 days" (lib/guardLog.js counts, the same numbers as the doctor's decisions row).
@@ -512,13 +516,14 @@ export function statisticsData(ctx) {
       forecast: boardForecast(queue),
       // The slim gate rows too: "Gates run twice" (CI-1) reads their wait_sec and sha. Only event "gate": the flakyGate
       // rows in log.gates are already in log.events, and counting them twice would double the flaky figure.
-      flow: boardFlow(queue, [...(log.events ?? []), ...(log.gates ?? []).filter((r) => r?.event === 'gate')]),
+      flow: boardFlow(queue, [...(log.events ?? []), ...(log.gates ?? []).filter((r) => r?.event === 'gate')], win),
       // PERM-1B: permission prompts per hour of main-session work, over the same window as the other figures.
-      prompts: boardPromptsOrNull([...(log.prompts ?? []), ...(log.events ?? [])]),
+      prompts: boardPromptsOrNull([...(log.prompts ?? []), ...(log.events ?? [])], win),
     };
     const version = crypto.createHash('sha1').update(JSON.stringify(data)).digest('hex').slice(0, 16);
-    statCache = { key, version, data };
-    return statCache;
+    const entry = { key, version, data };
+    statCache.set(win, entry);
+    return entry;
   }
 
   // ---- The Timeline tab (roadmap TIDSLINJE T-A; lib/queueTimeline.js) ------------------------------------------------
@@ -642,7 +647,7 @@ export function statisticsData(ctx) {
     resetStatistics() {
       usageCache = { key: null, list: [] };
       logCache = { key: null, rows: [], events: [], error: null };
-      statCache = null;
+      statCache = new Map();
       scheduleCache = { key: null, data: null };
       bandCache = { key: null, data: null };
       backtestCache = { key: null, data: null };

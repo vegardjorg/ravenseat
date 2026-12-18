@@ -261,27 +261,30 @@ describe('ST-DATA-1: the cost per day chart with the orchestrator part', () => {
   });
 });
 
-describe('ST-DATA-1: the 5-hour window in the quota tile', () => {
+// ST-B: the tile is "Quota" (5h % and 7d % with the pace); with no reading at all it becomes "Focus done by".
+describe('ST-DATA-1 / ST-B: the 5-hour window in the quota tile', () => {
   const tiles = (top: Record<string, unknown>, keyFigures: Record<string, unknown> = {}) =>
     [...S.topRow({ keyFigures, windowDays: 14, sections: { top } }).querySelectorAll('.tile')].map((t) => t.textContent ?? '');
-  const quotaTile = (all: string[]) => all.find((t) => t.includes('Weekly quota') || t.includes('Usage today'))!;
-  const five = { state: 'ok', line: '5-hour window 42 %' };
+  const quotaTile = (all: string[]) => all[4];
+  const five = { state: 'ok', used_pct: 42, line: '5-hour window 42 %' };
 
-  it('shows next to the weekly quota', () => {
+  it('shows next to the weekly quota, with the pace', () => {
     const t = quotaTile(tiles({ quota: { used_pct: 30, elapsed_pct: 40, pace_pct: 75, warn: false }, fiveHour: five }));
-    expect(t).toContain('30 % used');
-    expect(t).toContain('5-hour window 42 %');
+    expect(t.startsWith('Quota')).toBe(true);
+    expect(t).toContain('42 % 5h · 30 % 7d');
+    expect(t).toContain('pace 75 %');
   });
 
-  it('shows in the "no reading" tile when there is no 7-day reading', () => {
+  it('shows alone when there is no 7-day reading', () => {
     const t = quotaTile(tiles({ quota: null, fiveHour: five }));
-    expect(t).toContain('no reading');
-    expect(t).toContain('5-hour window 42 %');
+    expect(t).toContain('42 % 5h');
+    expect(t).toContain('no 7-day reading yet');
   });
 
-  it('no 5-hour reading: no line', () => {
+  it('no reading at all: the tile becomes Focus done by, without a 5h figure', () => {
     const t = quotaTile(tiles({ quota: null, fiveHour: { state: 'empty', line: null } }));
-    expect(t).not.toContain('5-hour');
+    expect(t).toContain('done by');
+    expect(t).not.toContain('5h');
   });
 });
 /* eslint-enable @typescript-eslint/no-explicit-any */

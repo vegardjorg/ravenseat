@@ -20,7 +20,7 @@
 const HELP_TEXTS = Object.freeze({
   // ---- TIP-1: the Statistics windows (the review's defaults Q1 and Q2) ----
   'stat.window': {
-    tip: 'Statistics counts the last 14 days, unless a card names another window.',
+    tip: 'Statistics counts the window picked here (7, 14 or 28 days; 14 by default), unless a card shows its own window as a chip.',
     help: 'statistics',
   },
   'stat.efficiency.window': {
@@ -121,5 +121,10 @@ const HELP_TEXTS = Object.freeze({
   'graph.page': {
     tip: 'Each circle is a task and each ? square an owner question. Arrows point from what must finish first to what waits. Select a task to light up its chain.',
     more: { text: 'A B badge marks a task in the batch queue: it is packed into one track with others.' },
+  },
+  // ---- ST-B: the price note in the Statistics header ----
+  'stat.price': {
+    tip: 'Every $ here is the API list price of the measured tokens, not what your plan bills. On Pro or Max the quota is the real limit.',
+    help: 'statistics',
   },
 });

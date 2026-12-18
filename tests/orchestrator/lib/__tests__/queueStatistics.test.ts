@@ -356,7 +356,16 @@ const S3 = require('../../../../plugin/scripts/orchestrator/lib/queueStatistics'
     queue: Queue3,
     option?: { now?: number },
   ) => Record<string, { work: number | null; cycle: number | null; count: number }>;
-  statistics: (queue: Queue3, rows: Row[], option?: { now?: number }) => Stat3;
+  statistics: (queue: Queue3, rows: Row[], option?: { now?: number; windowDays?: number }) => Stat3 & {
+    windowDays: number;
+    doneDays: number;
+    donePerDay: unknown[];
+    costPerDay: unknown[];
+    keyFigures: { growing: boolean };
+  };
+  WINDOWS: number[];
+  windowOf: (x: unknown) => number;
+  growingTwoWeeks: (queue: Queue3, now?: number) => boolean;
 };
 
 describe('percentile and ageBounds (aging work over p85)', () => {
@@ -413,7 +422,7 @@ describe('in versus out and time from question to answer', () => {
     ...field,
   });
 
-  it('added and finished per day for 14 days; the key figure is the average per day over the last 7, net > 0 = queue grows', () => {
+  it('added and finished per day for 14 days; the key figure is the average per day over the window, net > 0 = queue grows', () => {
     const queue: Queue3 = {
       tasks: [
         done('F1', '2026-09-30'),
@@ -430,8 +439,37 @@ describe('in versus out and time from question to answer', () => {
     expect(s.inOutPerDay.at(-1)).toEqual({ day: '2026-09-30', in: 3, out: 1 });
     expect(s.inOutPerDay.at(-2)).toEqual({ day: '2026-09-29', in: 1, out: 1 });
     expect(s.inOutPerDay.find((r) => r.day === '2026-09-20')?.in).toBe(1);
-    // Last 7 days: 5 added (F1, F2, V1, V2, V3) and 2 finished.
-    expect(s.keyFigures.inOut).toEqual({ in: 0.7, out: 0.3, net: 0.4 });
+    // ST-B: the whole 14-day window: 6 added (F1, F2, V1, V2, V3, V4) and 2 finished.
+    expect(s.keyFigures.inOut).toEqual({ in: 0.4, out: 0.1, net: 0.3 });
+    // The 7-day window: 5 added and 2 finished over 7 days.
+    const w7 = S3.statistics(queue, [], { now: NOW, windowDays: 7 });
+    expect(w7.inOutPerDay).toHaveLength(7);
+    expect(w7.keyFigures.inOut).toEqual({ in: 0.7, out: 0.3, net: 0.4 });
+  });
+
+  it('ST-B: the window is 7, 14 or 28 days; anything else is 14', () => {
+    expect(S3.WINDOWS).toEqual([7, 14, 28]);
+    expect([7, '28', 14, null, undefined, '', 'abc', 30, 0].map((x) => S3.windowOf(x))).toEqual([7, 28, 14, 14, 14, 14, 14, 14, 14]);
+    for (const w of [7, 28]) {
+      const s = S3.statistics({ tasks: [] }, [], { now: NOW, windowDays: w });
+      expect(s.windowDays).toBe(w);
+      expect(s.doneDays).toBe(w);
+      expect(s.inOutPerDay).toHaveLength(w);
+      expect(s.donePerDay).toHaveLength(w);
+      expect(s.costPerDay).toHaveLength(w);
+    }
+    expect(S3.statistics({ tasks: [] }, [], { now: NOW, windowDays: 30 }).windowDays).toBe(14);
+  });
+
+  it('ST-B: growing is more added than done in both of the last two weeks, whatever the window', () => {
+    const grows: Queue3 = { tasks: [waiting('A', '2026-09-20'), waiting('B', '2026-09-28')] };
+    expect(S3.statistics(grows, [], { now: NOW, windowDays: 7 }).keyFigures.growing).toBe(true);
+    expect(S3.growingTwoWeeks(grows, NOW)).toBe(true);
+    // Only the last week grew: not two weeks running.
+    expect(S3.growingTwoWeeks({ tasks: [waiting('B', '2026-09-28')] }, NOW)).toBe(false);
+    // The older week has one added and one done (added long before): net 0.
+    const oldDone = { ...done('F', '2026-09-21'), added_at: day('2026-09-01') };
+    expect(S3.growingTwoWeeks({ tasks: [waiting('A', '2026-09-20'), oldDone, waiting('B', '2026-09-28')] }, NOW)).toBe(false);
   });
 
   it('median time from question to answer only with enough resolutions; from when the question existed', () => {
@@ -462,6 +500,7 @@ describe('in versus out and time from question to answer', () => {
   it('an old queue.json without the new fields gives numbers without error', () => {
     const s = S3.statistics({ tasks: [done('F1', '2026-09-30')] }, [], { now: NOW });
     expect(s.keyFigures.responseTime).toBeNull();
+    // ST-B: one done over the 14-day window.
     expect(s.keyFigures.inOut.out).toBe(0.1);
   });
 });
@@ -553,6 +592,38 @@ describe('ST-DATA-1: the orchestrator part of the cost per day', () => {
     const err = SX.statistics({ tasks: [] }, [], { now: NOW, sessionRows: broken });
     expect(err.orchestratorDays).toMatchObject({ state: 'error', error: 'unreadable rows' });
     expect(err.orchestratorDays.note).toContain('could not be computed');
+  });
+  /* eslint-enable @typescript-eslint/no-explicit-any */
+});
+
+// ST-B: statisticsSections.sections follows the page's window: the day lists, the Quality window (findings, catch report)
+// and the all-in cost tile read windowDays; anything but 7, 14 or 28 is 14.
+describe('ST-B: the sections follow the window', () => {
+  /* eslint-disable @typescript-eslint/no-explicit-any */
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const SX = require('../../../../plugin/scripts/orchestrator/lib/statisticsSections') as { sections: (o: any) => any };
+  const daysAgo = (n: number) => new Date(NOW - n * 86_400_000).toISOString();
+  // A finding 10 days ago: inside the 14- and 28-day windows, outside the 7-day one.
+  const findings = [{ time: daysAgo(10), caught_by: 'reviewer', severity: 'M' }];
+  const run = (windowDays?: number) => SX.sections({ queue: { tasks: [] }, rows: [], findings, now: NOW, tz: 'UTC', windowDays });
+
+  it('the day lists, the Quality window and the findings counted are the window\'s', () => {
+    for (const w of [7, 14, 28]) {
+      const s = run(w);
+      expect(s.windowDays).toBe(w);
+      expect(s.cost.tokenMix).toHaveLength(w);
+      expect(s.machine.gateWait).toHaveLength(w);
+      expect(s.quality.catches.days).toBe(w);
+      expect(s.quality.findings.sources.length, `window ${w}`).toBe(w === 7 ? 0 : 1);
+    }
+  });
+
+  it('no window or another value is 14', () => {
+    for (const w of [undefined, 30, 0]) {
+      const s = run(w);
+      expect(s.windowDays).toBe(14);
+      expect(s.cost.tokenMix).toHaveLength(14);
+    }
   });
   /* eslint-enable @typescript-eslint/no-explicit-any */
 });
