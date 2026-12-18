@@ -1,0 +1,1 @@
+Fixed: the precheck's node safety check no longer skips added lines after one that starts with "++", nor every line when git's diff.mnemonicPrefix is set; GitHub release notes and issue comments also count squash-merged tasks.
