@@ -64,6 +64,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - `ravenseat setup --preset solo|team|unattended [--dry]` fills existing settings for your project's shape in one answer, shows each key's old and new value, and skips a value that weakens a guard unless the owner confirms it.
 - `ravenseat resume --root-cause <key>[,<key>]` records why a fix round was needed (mirror-file, caller-wiring, test-gap and more), and `ravenseat stats rounds` counts fix rounds per root cause.
 - The board's Setup section names your own hooks that may approve a merge, with their event and powers.
+- With git.commitStyle set to conventional, track missions name the commit subject form (type(area): summary), so a commitlint hook no longer refuses a track's own commits.
 
 ### Hardened
 - The state-file guard skips a search only when every flag is a known read-only one, and a commit message with an apostrophe or a Windows path passes again
