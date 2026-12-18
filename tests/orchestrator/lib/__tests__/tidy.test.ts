@@ -1314,6 +1314,32 @@ describe('set <id> cancelled: the task branch (CANCEL-BRANCH-1)', () => {
     expect(T.dropCancelledBranch({ branch: 'queue/C-7', base: 'main', run: free.run, tasks: doneOnly, selfId: 'C-7' }).dropped).toBe(true);
   });
 
+  // M15 (review 18.12): a detached worktree on a commit of the branch the base lacks holds the branch; one on a commit
+  // the base has (or on another branch's commit) does not.
+  it('M15: a detached worktree on the branch commits keeps the branch, so the caller says Left behind', () => {
+    const list = 'worktree /repo\nHEAD abc\nbranch refs/heads/main\n\nworktree /wt\nHEAD d1d1\ndetached\n';
+    const fake = (headOnBranch: boolean, headOnBase: boolean) => {
+      const g = fakeGit({ ancestor: false, cherry: '- 1111\n', worktrees: list });
+      const run = (args: string[]) => {
+        if (args[0] === 'merge-base' && args[2] === 'd1d1') return (args[3] === 'main' ? headOnBase : headOnBranch) ? '' : null;
+        if (args[0] === 'merge-base') return null;
+        return g.run(args);
+      };
+      return { run, g };
+    };
+    const held = fake(true, false);
+    const r = T.dropCancelledBranch({ branch: 'queue/C-10', base: 'main', run: held.run });
+    expect(r.dropped).toBe(false);
+    expect(r.kept).toBeUndefined();
+    expect(r.verdict.why).toBe('a worktree uses it');
+    expect(held.g.deleted()).toEqual([]);
+    // On a commit the base already has, or not on the branch at all: the worktree loses nothing, the branch goes.
+    for (const [onBranch, onBase] of [[true, true], [false, false]]) {
+      const free = fake(onBranch, onBase);
+      expect(T.dropCancelledBranch({ branch: 'queue/C-10', base: 'main', run: free.run }).dropped).toBe(true);
+    }
+  });
+
   it('M3: -D only while the branch is at the tip the verdict judged', () => {
     const g = fakeGit({ ancestor: false, cherry: '- 1111\n' });
     let n = 0;

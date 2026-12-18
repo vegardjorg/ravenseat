@@ -58,6 +58,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - A before.merge hook now sees both the old and the new path of a renamed file in task.files, so a rule on a protected path also catches a file moved out of it.
 - After the owner-line spend record was lost or reset, new owner lines were refused as already used; they now pass once again, the record's lock waits long enough on Windows and never writes without it, and a call refused on one answer no longer uses up the others.
 - An owner answer in chat now also answers the queue question registered right after it when the answer, or the question it replies to, names that question or its task, so the owner is not asked twice.
+- The 200 MB session log advice after a compaction now shows to you; the review package lists project briefs; a brief link outside the briefs folder is never read; track restores keep `$` paths and stay under the context limit; cancel keeps a branch a detached worktree still holds.
 
 ### Added
 - A read-only Safety options page on the board lists every guard setting, also the hidden ones, with what it guards, its value now, its default and the command that changes it; Settings links to it.

@@ -326,7 +326,11 @@ function bomFindings(b, text, push) {
   for (const m of b.matchAll(/\bJSON\s*\.\s*parse\s*\(\s*(?:[A-Za-z_$][\w$]*\s*\.\s*)?readFileSync\s*\(/g)) {
     const open = b.indexOf('(', m.index);
     const close = closeParen(b, open);
-    const inner = text.slice(open, close < 0 ? m.index + 400 : close);
+    // M14 (review 18.12): only the text after readFileSync(...) counts as a strip; its own arguments (sbom.json,
+    // bomPath) say nothing about the BOM. A call that cannot be closed is flagged.
+    const readOpen = m.index + m[0].length - 1;
+    const readClose = closeParen(b, readOpen);
+    const inner = readClose < 0 ? '' : text.slice(readClose + 1, close < 0 ? readClose + 400 : close);
     if (/uFEFF|\\ufeff|stripBom|BOM/i.test(inner)) continue;
     push(m.index, 'json-bom');
   }

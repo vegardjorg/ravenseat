@@ -396,7 +396,20 @@ async function main() {
     restore: clear ? clearRestore(input) : orchestratorRestore(from),
     clear,
   });
-  process.stdout.write(JSON.stringify(HK.context('SessionStart', require('./lib/sessionLogSize.js').withWarning(text, { transcript: input.transcript, config: K, folder: QUEUE_FOLDER }))));
+  // SESSION-SIZE-WARN-1, M4 (review 18.12): the restart advice goes to the owner as a systemMessage too (as CLEAR-WINDOW-2
+  // does), since the auto mode text tells the model to say nothing about the context size; the once-a-day record is then
+  // spent on a line the owner really saw.
+  const sizeWarning = (() => {
+    try {
+      const SLS = require('./lib/sessionLogSize.js');
+      const file = SLS.transcriptFor({ transcript: input.transcript });
+      return file ? SLS.warnOnce({ file, config: K, folder: QUEUE_FOLDER }) : null;
+    } catch {
+      return null; // error-ignored: advice only
+    }
+  })();
+  const brief = sizeWarning ? `${text}\n\n${sizeWarning}` : text;
+  process.stdout.write(JSON.stringify({ ...HK.context('SessionStart', brief), ...(sizeWarning ? HK.message(sizeWarning) : {}) }));
   // TOKEN-17: the reminder counts as given only when it fitted; then the next unchanged turn in hook-context.mjs, which
   // uses the same session key (ownerWait.hookQuietSession), does not repeat it. Reminder "full" gives it every turn.
   if (decide && text.includes(decide)) {
@@ -512,14 +525,14 @@ function trackRestore(input) {
     // (its 900-character cap then never cuts what follows), and its "none" line is swapped for the full list.
     const block = CR.trackBlock({ ...task, owned_files: [] }, facts);
     const files = trackFileLines(task, { edited: editedFiles(cwd, trackBase(task)) });
-    const full = block.includes(OWNED_NONE) ? block.replace(OWNED_NONE, files) : `${block}\n${files}`;
-    return `[hook-after-compact] ${full}\n\n${CR.SHELL_GIT_BLOCK}`;
+    // M3 (review 18.12): swapped by position (a `$` in a path is never a replacement pattern) and capped at 9,500
+    // characters with the tail (acceptance, done, git status, the shell block) kept (lib/compactRestore.js).
+    return CR.trackRestoreText({ block, files, shell: CR.SHELL_GIT_BLOCK });
   } catch {
     return null;
   }
 }
 
-const OWNED_NONE = '- Owned files: none';
 /** COMPACT-INJECT-1: at most this many edited files are named; the rest is one "N more". */
 const EDITED_MAX = 40;
 const SHA = /^[0-9a-f]{7,64}$/i;

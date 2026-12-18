@@ -931,7 +931,7 @@ export function receivePackage({
     }),
   );
   if (regression?.section?.length) fs.appendFileSync(path.join(folder, '00-package.md'), `${regression.section.join('\n')}\n`);
-  fs.appendFileSync(path.join(folder, '00-package.md'), require('./lib/briefs.js').packageText(o0, { root: MAIN_TREE }));
+  fs.appendFileSync(path.join(folder, '00-package.md'), require('./lib/briefs.js').packageText(o0, { root: MAIN_TREE, queue: read() }));
   // The wiring spec (lib/wiringItems.js): the WIRE lines in track-result.md, the answer when the report has none. Untrusted
   // data: parsed into file + one line of text, never run. Not for a PARTIAL delivery, which is not merged.
   const wiringRead = (() => {

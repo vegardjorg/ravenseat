@@ -1098,7 +1098,12 @@ function dropCancelledBranch({ branch, base, run, log = () => {}, prefix = 'queu
   // core.quotepath=off: a worktree path with non-ASCII letters stays readable (gate-23), whatever runner run is.
   const list = run(['-c', 'core.quotepath=off', 'worktree', 'list', '--porcelain']);
   const worktrees = list == null ? null : parseWorktrees(list);
-  const inWorktree = worktrees == null ? null : worktrees.some((w) => w.branch === branch);
+  // M15 (review 18.12): a detached worktree (a PARTIAL track after `git switch --detach`) on one of the branch's
+  // commits the base lacks holds the branch too (the same rule as lib/queueGit.js worktreesOfBranch), so the branch is
+  // kept and the caller names the worktree in its "Left behind" line.
+  const within = (x, y) => run(['merge-base', '--is-ancestor', x, y]) != null;
+  const holds = (w) => w.branch === branch || (w.detached && !!w.head && !!branch && within(w.head, branch) && (!base || !within(w.head, base)));
+  const inWorktree = worktrees == null ? null : worktrees.some(holds);
   // TIDY-CANCEL-SAFE-1 (review 18.12 #2 H1, owner 18.12 [om-bda5340012e9]): a branch tidy may not delete (outside the
   // prefix, protected, the main checkout's, or named by another open task) is kept with one line; cancel still succeeds.
   const tipOf = () => {
