@@ -44,6 +44,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - With merge.strategy squash, tidy and the merge's cleanup now remove a squash-merged task's worktree and branch instead of keeping them as "not merged".
 - Util.promisify(exec) gives { stdout, stderr } again under the hidden-window default; a solo merge with merge.strategy squash lands;.ravenseat/ hooks and guards.json are protected control files; heavy refuses a % in a Windows word; node value options no longer hide a queue call; decide --apply-recommended over a file-grant question needs the owner line or reading to name its ids and files, as resolve does.
 - A track's compaction no longer counts as an orchestrator session compaction in the time log, so the compaction rate shows the real one.
+- The automatic receive after a track finishes now runs in the main checkout, so it no longer does nothing when the hook starts in a track worktree; a failed start is logged instead of lost.
 
 ### Added
 - A read-only Safety options page on the board lists every guard setting, also the hidden ones, with what it guards, its value now, its default and the command that changes it; Settings links to it.

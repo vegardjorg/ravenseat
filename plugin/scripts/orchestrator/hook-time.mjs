@@ -171,9 +171,44 @@ export function autoReceiveIdOf(argv = process.argv) {
   return typeof id === 'string' && id && !id.startsWith('--') ? id : '';
 }
 
+/**
+ * Starts the detached `--auto-receive <id>` child (AUTORECEIVE-CWD-1). Its output and any start error go to one log
+ * file in the runs folder. A spawn error (thrown at once or emitted later as 'error') is one line in that log, never a
+ * throw into the hook. Returns the log path. `spawnFn` is a test double's seam.
+ * @param {{ id: string, scratchpad?: string|null, cwd: string }} what
+ * @param {{ runs: string, spawnFn?: Function, now?: number }} o
+ */
+export function startAutoReceive({ id, scratchpad = null, cwd }, { runs, spawnFn = spawn, now = Date.now() }) {
+  fs.mkdirSync(runs, { recursive: true });
+  const logPath = path.join(runs, `stop-receive-${id}-${now}.log`);
+  const note = (e) => {
+    try {
+      fs.appendFileSync(logPath, `auto-receive ${id}: spawn error in ${cwd}: ${String(e?.message ?? e).split('\n')[0]}\n`);
+    } catch {
+      // error-ignored: the log line is the only report; a hook must never stop on it
+    }
+  };
+  const log = fs.openSync(logPath, 'a');
+  try {
+    const args = autoReceiveArgs({ id, scratchpad });
+    const HW = require('./lib/hideWindows.cjs');
+    const child = spawnFn(process.execPath, args, HW.hiddenStart({ cwd, detached: true, stdio: ['ignore', log, log], env: process.env, windowsHide: true }));
+    child?.on?.('error', note);
+    child?.unref?.();
+  } catch (e) {
+    note(e);
+  } finally {
+    fs.closeSync(log);
+  }
+  return logPath;
+}
+
 /** The real facts and the detached start; a test passes its own. */
 function stopReceiveDeps() {
   return {
+    // AUTORECEIVE-CWD-1: the child runs in the main checkout. From a track worktree the pulse's receive step returns
+    // early (act.mjs fromTrackWorktree), so a SubagentStop whose cwd is a worktree would receive nothing.
+    main: () => require('./lib/projectRoot.js').roots().main,
     mode: () => require('./lib/autonomy.js').modeOf(config()),
     queue: () => require('./lib/hookQueueRead.js').queueOf(dataFolder()),
     report: (task) =>
@@ -181,17 +216,8 @@ function stopReceiveDeps() {
     lockHeld: () => receiveLockHeld(dataFolder()),
     receiving: () => require('./lib/stuckSweep.js').receiveClaimIds(dataFolder()),
     held: (task) => Boolean(require('./lib/logic/base.js').holdOf(task)),
-    start({ id, scratchpad, cwd }) {
-      const runs = require('./lib/waitMode.js').runsFolder(dataFolder());
-      fs.mkdirSync(runs, { recursive: true });
-      const log = fs.openSync(path.join(runs, `stop-receive-${id}-${Date.now()}.log`), 'a');
-      try {
-        const args = autoReceiveArgs({ id, scratchpad });
-        const HW = require('./lib/hideWindows.cjs');
-        spawn(process.execPath, args, HW.hiddenStart({ cwd, detached: true, stdio: ['ignore', log, log], env: process.env, windowsHide: true })).unref();
-      } finally {
-        fs.closeSync(log);
-      }
+    start(what) {
+      startAutoReceive(what, { runs: require('./lib/waitMode.js').runsFolder(dataFolder()) });
     },
   };
 }
@@ -225,7 +251,14 @@ export function autoReceiveFromStop(input, { trackId = null, deps = null } = {})
       receiving: d.receiving(),
     });
     if (!verdict.start) return { ...verdict, started: false };
-    d.start({ id, scratchpad: report?.folder ? path.dirname(report.folder) : null, cwd: input?.cwd || process.cwd() });
+    // The main checkout, never the hook's cwd (a track worktree there makes the child's receive step a no-op).
+    let main = null;
+    try {
+      main = d.main?.() || null;
+    } catch {
+      main = null; // error-ignored: no main tree resolved; the hook's cwd is the last resort
+    }
+    d.start({ id, scratchpad: report?.folder ? path.dirname(report.folder) : null, cwd: main || input?.cwd || process.cwd() });
     return { ...verdict, started: true };
   } catch (e) {
     return { start: false, reason: `error: ${String(e?.message ?? e).split('\n')[0]}`, started: false };
