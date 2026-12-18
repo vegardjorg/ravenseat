@@ -53,6 +53,7 @@ import { GE_MODE, stopOnDrift, trackGates } from './merge/evidence.mjs';
 import { containsCommit, gitPathOf, ML, takeMergeLock } from './merge/lock.mjs';
 import * as BLOCKS from './merge/blocks.mjs';
 import { parseMergeArgs, unknownFlagLine } from './merge/mergeFlags.mjs';
+import { triggerAutoPush } from './autoPush.mjs';
 
 const BM = require('./lib/batchMerge.js');
 const RH = require('./lib/logic/reviewHold.js');
@@ -1079,6 +1080,11 @@ function finishBatch(state, lockCtl) {
   }
   lockCtl.onSignal = null;
   ML.clearState(FOLDER, BATCH_KEY);
+  // PPM-2: the batch is recorded, so the merge lock goes back now and push mode per-merge pushes the base in the
+  // background (modes owner and threshold: nothing); a push failure never fails the batch.
+  lockCtl.release?.();
+  const push = triggerAutoPush({ cfg: CONFIG, folder: FOLDER, root: GIT_ROOT });
+  if (push.line) console.log(push.line);
   console.log(
     `BATCH DONE: ${ids.length} task(s) on ${BASE} at ${short(state.tip)} with ${state.gate_runs ?? '?'} ${state.gate_kind ?? 'full'} gate run(s). Next: ${CLI} fill.`,
   );

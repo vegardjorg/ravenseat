@@ -30,6 +30,7 @@ import { logEvent } from '../events.mjs';
 import { cleanupDetachedOf, cleanupWorktree } from '../../cleanup-worktree.mjs';
 import { tidyOptions } from '../tidy.mjs';
 import { containsCommit, gitPathOf, ML } from './lock.mjs';
+import { triggerAutoPush } from '../autoPush.mjs';
 
 const ER = require('./lib/eventRows.js');
 const CP = require('./lib/conflictPredict.js');
@@ -324,6 +325,11 @@ export function afterMerge({
   // IN-20 FL-4: the held-push line in push mode owner (once per new tip, never a question). A partial merge too.
   const held = heldPushLine();
   if (held) console.log(held);
+  // PPM-2: the merge is recorded, so its lock goes back now and push mode per-merge starts the background push (modes
+  // owner and threshold: nothing). The push never holds this merge: a failure is a line in push-check and the pulse.
+  lockCtl.release?.();
+  const push = triggerAutoPush({ cfg: CONFIG, folder: FOLDER, root: GIT_ROOT });
+  if (push.line) console.log(push.line);
   // When fill started tracks, the very last line says so (a background merge read with tail still shows it).
   const reminder = L.startReminderLine(res.filled);
   if (reminder) console.log(reminder);
