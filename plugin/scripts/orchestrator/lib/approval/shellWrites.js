@@ -647,6 +647,9 @@ function shellWriteReach(text, ctx, depth = 0) {
  * r2/r4: the ask for a shell line that writes the transcript folder or the spent record, or null: word by word
  * (shellWriteReach), then a wide text match (a mark named by a redirect, or with a writing command). Limit: a path
  * built at run time is not seen (plugin/docs/redteam.md RT-41).
+ * OWNER-RECORD-PROTECT-1: this reading is defence in depth, never the only guard. A line it cannot see through (code
+ * built from text, a TMP/TEMP redirect) that deletes, cuts or changes the spent record is caught at the target: the
+ * store's log and its witness (spend.js spentStore) read the loss, and every owner line said before it counts as spent.
  */
 function ownerRecordShellFinding(command, { transcript = null, folderOf = null, cwd = null, platform = process.platform, tmp = undefined, env = process.env } = {}) {
   const text = String(command ?? '');

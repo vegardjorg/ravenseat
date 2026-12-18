@@ -124,20 +124,294 @@ function spendOwnerLine(folder, key) {
  * exists: an earlier call, or the EEXIST loser of two parallel calls), or a short plain reason the record could not be
  * written. Never throws.
  */
-function spendOwnerLineWhy(folder, key) {
+function spendOwnerLineWhy(folder, key, { atOf = null, witness = undefined, now = Date.now() } = {}) {
   if (typeof folder !== 'string' || !folder) return 'no data folder is known';
   if (typeof key !== 'string' || !key) return 'the owner line has no key';
   try {
     const fs = require('node:fs');
     const dir = require('node:path').join(folder, SPENT_DIR);
     fs.mkdirSync(dir, { recursive: true });
-    const file = require('node:path').join(dir, hashOf(key).slice(0, 40));
-    fs.closeSync(fs.openSync(file, 'wx'));
-    SPENT_NOW.push(file);
-    return true;
+    const wfile = witness === undefined ? spentWitnessFile(folder) : witness;
+    return withLedgerLock(dir, () => {
+      // OWNER-RECORD-PROTECT-1: a lost, cut or changed store reads as "every line said before the loss is spent".
+      const st = spentStore(folder, wfile, now, true);
+      const state = lineState(st, dir, key, atOf);
+      if (state !== true) return state;
+      const k = hashOf(key).slice(0, 40);
+      const file = require('node:path').join(dir, k);
+      fs.closeSync(fs.openSync(file, 'wx'));
+      SPENT_NOW.push({ file, folder, wfile, k });
+      ledgerAppend(folder, wfile, st, { k, at: now }, now);
+      return true;
+    });
   } catch (e) {
     // error-ignored: no pass either way; ownerCall.js ownerLineSpentDeny words the deny by the reason.
     return e?.code === 'EEXIST' ? SPENT_ALREADY : `the spend record could not be written (${String(e?.code ?? 'error')})`;
+  }
+}
+
+// ---- OWNER-RECORD-PROTECT-1: the spent store's log and its witness, so a loss is seen, never read as "fresh" ---------
+//
+// Shell parsing can never see every way a line deletes a file (shellWrites.js is defence in depth). So the store itself
+// shows a loss: owner-said-spent/ledger is an append-only log with a running hash (one row per spend, refund or
+// loss), and a witness in a second place (the main checkout's .git folder, never a TMP/TEMP path) keeps the row count,
+// the hash at that count and the time of the last spend. A log that is missing, cut, changed or unreadable while the
+// witness exists (or a log without its witness) is a loss: every owner line said at or before the witness's last spend
+// time counts as spent (no line said later can have been spent), and a line said after it passes at once. The loss is
+// one reset row in the log and one line in owner-said-auto.jsonl: no stop, no prompt, no repair step.
+// Limits: no secret, so a rewrite of both the log and the witness, or the removal of both, is not seen.
+
+/** OWNER-RECORD-PROTECT-1: the spent store's append-only log, inside owner-said-spent/ (guarded like the markers). */
+const LEDGER_FILE = 'ledger'; // JSON lines; no extension, it is no file at the top of the data folder
+/** OWNER-RECORD-PROTECT-1: the short lock file that keeps the log's running hash in order across parallel hooks. */
+const LEDGER_LOCK = 'ledger.lock';
+const GENESIS = 'genesis';
+const sha = (s) => require('node:crypto').createHash('sha256').update(String(s)).digest('hex');
+
+/**
+ * OWNER-RECORD-PROTECT-1: the witness file for a data folder: in the .git folder above it (the main checkout's), else
+ * beside the data folder. Fixed from the folder's own path, never from TMP/TEMP.
+ */
+function spentWitnessFile(folder) {
+  const path = require('node:path');
+  const fs = require('node:fs');
+  const abs = path.resolve(folder);
+  const tag = sha(abs.toLowerCase()).slice(0, 12);
+  let d = abs;
+  for (let i = 0; i < 16; i++) {
+    try {
+      if (fs.statSync(path.join(d, '.git')).isDirectory()) return path.join(d, '.git', `ravenseat-owner-said-spent-${tag}.witness`);
+    } catch {
+      // error-ignored: no .git here, look one folder up
+    }
+    const up = path.dirname(d);
+    if (up === d) break;
+    d = up;
+  }
+  return path.join(path.dirname(abs), `.${path.basename(abs)}.owner-said-spent.witness`);
+}
+
+/** Runs fn under the log's lock (a short wait; a stale lock over 10 s is taken over; no lock still runs fn). */
+function withLedgerLock(dir, fn) {
+  const fs = require('node:fs');
+  const lock = require('node:path').join(dir, LEDGER_LOCK);
+  let fd = null;
+  for (let i = 0; i < 40 && fd == null; i++) {
+    try {
+      fd = fs.openSync(lock, 'wx');
+    } catch (e) {
+      if (e?.code !== 'EEXIST') break;
+      try {
+        if (Date.now() - fs.statSync(lock).mtimeMs > 10000) fs.unlinkSync(lock);
+        else Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
+      } catch {
+        // error-ignored: the lock went away meanwhile; try again
+      }
+    }
+  }
+  try {
+    return fn();
+  } finally {
+    if (fd != null) {
+      try {
+        fs.closeSync(fd);
+        fs.unlinkSync(lock);
+      } catch {
+        // error-ignored: a lock left behind is taken over after 10 s
+      }
+    }
+  }
+}
+
+/** The log in `dir`: its rows, the running hash after each row (heads[0] = GENESIS), and why it is broken, if so. */
+function readLedger(dir) {
+  const fs = require('node:fs');
+  const file = require('node:path').join(dir, LEDGER_FILE);
+  const out = { rows: [], heads: [GENESIS], missing: false, broken: null, mtime: NaN };
+  let text;
+  try {
+    text = fs.readFileSync(file, 'utf8');
+    out.mtime = fs.statSync(file).mtimeMs;
+  } catch (e) {
+    if (e?.code === 'ENOENT') out.missing = true;
+    else out.broken = 'it does not read';
+    return out;
+  }
+  let h = GENESIS;
+  for (const line of text.split('\n')) {
+    if (!line.trim()) continue;
+    let e;
+    try {
+      e = JSON.parse(line);
+    } catch {
+      out.broken = 'a row does not parse';
+      return out;
+    }
+    if (!e || typeof e !== 'object' || Array.isArray(e)) {
+      out.broken = 'a row is no record';
+      return out;
+    }
+    const { h: got, ...body } = e;
+    const want = sha(`${h}\n${JSON.stringify(body)}`);
+    if (got !== want) {
+      out.broken = 'its running hash does not match';
+      return out;
+    }
+    out.rows.push(body);
+    out.heads.push((h = want));
+  }
+  return out;
+}
+
+/** The witness `{ n, h, at }`, null when there is none, or 'bad' when it does not read. */
+function readWitness(wfile) {
+  if (typeof wfile !== 'string' || !wfile) return null;
+  try {
+    const w = JSON.parse(require('node:fs').readFileSync(wfile, 'utf8'));
+    return w && Number.isInteger(w.n) && w.n >= 0 && typeof w.h === 'string' && Number.isFinite(w.at) ? w : 'bad';
+  } catch (e) {
+    return e?.code === 'ENOENT' ? null : 'bad';
+  }
+}
+
+/** Writes the witness through a temp file beside it and a rename. Never throws; false when it was not written. */
+function writeWitness(wfile, w) {
+  if (typeof wfile !== 'string' || !wfile) return false;
+  const fs = require('node:fs');
+  const tmp = `${wfile}.${process.pid}.tmp`;
+  try {
+    fs.mkdirSync(require('node:path').dirname(wfile), { recursive: true });
+    fs.writeFileSync(tmp, JSON.stringify(w));
+    require('../stateFile.js').renameWithRetry(tmp, wfile);
+    return true;
+  } catch {
+    try {
+      fs.unlinkSync(tmp);
+    } catch {
+      // error-ignored: no temp file left
+    }
+    return false; // error-ignored: the next read sees the log ahead of (or without) its witness
+  }
+}
+
+/** A row with its running hash, as written to the log. */
+const ledgerRow = (prev, body) => ({ ...body, h: sha(`${prev}\n${JSON.stringify(body)}`) });
+
+/**
+ * The spent store's state: `{ keys, since, n, head, last, lost }`. keys: the spent hashes the log holds; since: the
+ * time (ms) at or before which every line counts as spent (after a loss), or null; lost: why the store was found lost
+ * (this read), or null. With `write`, a loss is recorded: the log restarts with one reset row and the witness follows.
+ */
+function spentStore(folder, wfile, now = Date.now(), write = false) {
+  const path = require('node:path');
+  const dir = path.join(folder, SPENT_DIR);
+  const L = readLedger(dir);
+  const W = readWitness(wfile);
+  let lost = null;
+  if (W === 'bad') lost = 'its witness does not read';
+  else if (L.broken) lost = `its log is damaged (${L.broken})`;
+  else if (W && L.rows.length < W.n) lost = L.missing ? 'its log is missing' : 'its log is shorter than its witness';
+  else if (W && L.heads[W.n] !== W.h) lost = 'its log does not match its witness';
+  else if (!W && !L.missing) lost = 'its witness is missing';
+  if (lost) {
+    // No line said after the witness's last spend can have been spent; without a witness, the log's last change.
+    let since = W && W !== 'bad' ? W.at : NaN;
+    if (!Number.isFinite(since)) {
+      const times = [L.mtime, ...L.rows.map((r) => Number(r.at))].filter(Number.isFinite);
+      since = times.length ? Math.max(...times) : now;
+    }
+    const st = { keys: new Set(), since, n: 0, head: GENESIS, last: since, lost };
+    if (write) {
+      const row = ledgerRow(GENESIS, { reset: since, at: now, why: lost });
+      try {
+        require('node:fs').writeFileSync(path.join(dir, LEDGER_FILE), `${JSON.stringify(row)}\n`);
+        writeWitness(wfile, { n: 1, h: row.h, at: since });
+        Object.assign(st, { n: 1, head: row.h });
+      } catch {
+        // error-ignored: the store stays lost; every check reads it so again (fail closed), and new lines still pass
+      }
+      appendAutoSaid(folder, { at: new Date(now).toISOString(), spent_store_lost: lost, spent_before: new Date(since).toISOString() });
+    }
+    return st;
+  }
+  const keys = new Set();
+  let since = null;
+  for (const r of L.rows) {
+    if (typeof r.reset === 'number') since = r.reset;
+    else if (typeof r.k === 'string' && r.refund != null) keys.delete(r.k);
+    else if (typeof r.k === 'string') keys.add(r.k);
+  }
+  const n = L.rows.length;
+  return { keys, since, n, head: L.heads[n], last: W ? W.at : since ?? 0, lost: null };
+}
+
+/** Appends one row to the log and moves the witness to it. Never throws; false when the row was not written. */
+function ledgerAppend(folder, wfile, st, body, now = Date.now()) {
+  try {
+    const row = ledgerRow(st.head, body);
+    require('node:fs').appendFileSync(require('node:path').join(folder, SPENT_DIR, LEDGER_FILE), `${JSON.stringify(row)}\n`);
+    st.n += 1;
+    st.head = row.h;
+    st.last = Math.max(Number(st.last) || 0, now);
+    writeWitness(wfile, { n: st.n, h: row.h, at: st.last });
+    return true;
+  } catch {
+    return false; // error-ignored: the marker file still holds the spend
+  }
+}
+
+/**
+ * true when owner line `key` is provably unspent in store state `st`, else SPENT_ALREADY: its marker or log row exists,
+ * or the store was lost and the line's time (atOf) is not after the loss bound (unknown time counts as spent).
+ */
+function lineState(st, dir, key, atOf) {
+  const k = hashOf(key).slice(0, 40);
+  if (require('node:fs').existsSync(require('node:path').join(dir, k)) || st.keys.has(k)) return SPENT_ALREADY;
+  if (st.since != null) {
+    let at = NaN;
+    try {
+      at = typeof atOf === 'function' ? Number(atOf()) : NaN;
+    } catch {
+      at = NaN; // error-ignored: time unknown, so the line counts as spent
+    }
+    if (!(Number.isFinite(at) && at > st.since)) return SPENT_ALREADY;
+  }
+  return true;
+}
+
+/**
+ * OWNER-RECORD-PROTECT-1 r1 (gap H1): for a record kept outside spendOwnerLineWhy (the used "push" word markers,
+ * pushBatch.js chatWordCheck), whose own marker file is gone: true when the store's log still holds row `k`, or the
+ * store was lost and the word's time `atMs` is not after the loss (unknown time counts as used). A check only, nothing
+ * written. Never throws; an error reads as used (fail closed).
+ */
+function spentKeyUsed(folder, k, atMs, { witness = undefined, now = Date.now() } = {}) {
+  if (typeof folder !== 'string' || !folder || typeof k !== 'string' || !k) return true;
+  try {
+    const st = spentStore(folder, witness === undefined ? spentWitnessFile(folder) : witness, now, false);
+    if (st.keys.has(k)) return true;
+    return st.since != null && !(Number.isFinite(atMs) && atMs > st.since);
+  } catch {
+    return true; // error-ignored: the store does not read, so the word counts as used (the push asks)
+  }
+}
+
+/**
+ * OWNER-RECORD-PROTECT-1 r1 (gap H1): records key `k` (a record kept outside spendOwnerLineWhy) as one log row, once, so
+ * a later loss of its marker file is seen (spentKeyUsed). Never throws; false when the row was not written.
+ */
+function recordSpentKey(folder, k, { witness = undefined, now = Date.now() } = {}) {
+  if (typeof folder !== 'string' || !folder || typeof k !== 'string' || !k) return false;
+  try {
+    const dir = require('node:path').join(folder, SPENT_DIR);
+    require('node:fs').mkdirSync(dir, { recursive: true });
+    const wfile = witness === undefined ? spentWitnessFile(folder) : witness;
+    return withLedgerLock(dir, () => {
+      const st = spentStore(folder, wfile, now, true);
+      return st.keys.has(k) || ledgerAppend(folder, wfile, st, { k, at: now }, now);
+    });
+  } catch {
+    return false; // error-ignored: the marker file alone holds the use, as before this change
   }
 }
 
@@ -154,10 +428,16 @@ const SPENT_NOW = [];
  */
 function refundOwnerSpends() {
   let n = 0;
-  for (const file of SPENT_NOW.splice(0)) {
+  for (const { file, folder, wfile, k } of SPENT_NOW.splice(0)) {
     try {
       require('node:fs').unlinkSync(file);
       n += 1;
+      // OWNER-RECORD-PROTECT-1: the log gives the line back too (a refund row), so the retry passes on it.
+      const dir = require('node:path').join(folder, SPENT_DIR);
+      withLedgerLock(dir, () => {
+        const st = spentStore(folder, wfile, Date.now(), true);
+        ledgerAppend(folder, wfile, st, { k, refund: Date.now() });
+      });
     } catch {
       // error-ignored: the record stays; the retry asks for a new owner line, as before
     }
@@ -179,16 +459,22 @@ function settleOwnerSpends(decision) {
  * autonomi-RV12 (OWNER-SPENT-DENY-1 tests L2): in spendOwnerLineWhy's words: true (unspent), SPENT_ALREADY (the record
  * exists), or a plain reason the record could not be read, so a read error is never worded as "already gave its one
  * pass" (unknown still gives no pass). Never throws.
+ * OWNER-RECORD-PROTECT-1: the same reading as a spend (a lost store: lines before the loss are spent), no write.
  */
-function ownerLineUnspentWhy(folder, key) {
+function ownerLineUnspentWhy(folder, key, { atOf = null, witness = undefined, now = Date.now() } = {}) {
   if (typeof folder !== 'string' || !folder) return 'no data folder is known';
   if (typeof key !== 'string' || !key) return 'the owner line has no key';
   try {
-    const p = require('node:path');
-    return require('node:fs').existsSync(p.join(folder, SPENT_DIR, hashOf(key).slice(0, 40))) ? SPENT_ALREADY : true;
+    const st = spentStore(folder, witness === undefined ? spentWitnessFile(folder) : witness, now, false);
+    return lineState(st, require('node:path').join(folder, SPENT_DIR), key, atOf);
   } catch (e) {
     return `the spend record could not be read (${String(e?.code ?? 'error')})`; // error-ignored: no pass
   }
+}
+
+/** FIXUSER-1: true when owner message `key` has no spent record yet in the data folder (a check only, nothing written). */
+function ownerLineUnspent(folder, key, opts = {}) {
+  return ownerLineUnspentWhy(folder, key, opts) === true;
 }
 
 /**
@@ -221,10 +507,15 @@ function ownerAnswerOptions(transcript, folderOf) {
       } catch {
         folder = null; // error-ignored: no record, so no pass
       }
+      // OWNER-RECORD-PROTECT-1: the line's time, read only when the store was lost (a line said after the loss passes).
+      const atOf = () => {
+        const a = ownerAnswerOfTranscript(transcript);
+        return a && a.key === key && Number.isFinite(a.at) ? a.at : NaN;
+      };
       // FIXUSER-1: a refused call is judged as if it ran, but writes no record (the refusal stands in the hook).
       // OWNER-SPENT-DENY-1: a no-pass answer carries its reason (SPENT_ALREADY or why the record was not written).
-      if (HELD_SPENDS.has(transcript)) return ownerLineUnspentWhy(folder, key);
-      return spendOwnerLineWhy(folder, key);
+      if (HELD_SPENDS.has(transcript)) return ownerLineUnspentWhy(folder, key, { atOf });
+      return spendOwnerLineWhy(folder, key, { atOf });
     },
     // LOCK-GUARD-1 (item 3): the owner line the guard took for a call with no --owner-said, kept in the data folder.
     // A call another check refused never ran, so it writes no record.
@@ -405,6 +696,13 @@ module.exports = {
   spendOwnerLine,
   spendOwnerLineWhy,
   SPENT_ALREADY,
+  ownerLineUnspent,
+  ownerLineUnspentWhy,
+  spentKeyUsed,
+  recordSpentKey,
+  withLedgerLock,
+  spentWitnessFile,
+  LEDGER_FILE,
   settleOwnerSpends,
   holdOwnerSpend,
   releaseOwnerSpend,

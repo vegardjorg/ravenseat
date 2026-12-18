@@ -673,7 +673,9 @@ describe('the push guard hook', { concurrent: true, timeout: 240_000 }, () => {
     expect(h?.additionalContext).toContain(PB.CHAT_WORD_UNRECORDED);
     expect((h?.additionalContext ?? '').split(PB.CHAT_WORD_UNRECORDED)).toHaveLength(2);
     // KS-S41 (review security L1): the marker alone is written, so the use is recorded and CI green spends the word.
-    expect(fs.readdirSync(path.join(p.data, 'owner-said-spent'))).toHaveLength(1);
+    // OWNER-RECORD-PROTECT-1 r1: plus the store's log row for the word (the folder also holds `ledger`).
+    expect(fs.readdirSync(path.join(p.data, 'owner-said-spent')).filter((n) => n.startsWith('push-chat-'))).toHaveLength(1);
+    expect(fs.readdirSync(path.join(p.data, 'owner-said-spent'))).toContain('ledger');
   }, 240_000);
   // PUSH-FRICTION-1 fix round 1 (tests M2): the real batch question (no stub), with a batch under push.minTasks.
   it('PUSH-FRICTION-1 (P0-1): a chat push in owner mode under push.minTasks asks no count question; without the word the count asks', async () => {

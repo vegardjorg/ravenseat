@@ -87,6 +87,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - `add` refuses an orchestrator-written task with no checkable acceptance, an unowned test file, a new file outside new_files or a guard without a "never" criterion, each with a one-line fix, and names unowned callers of a changed export as an `--add-files` hint.
 - One owner chat line answers each question it was the answer to once, through resolve or decide alike, never a question asked after it; decide's list words (all, 1-5) now count for file grant questions, with no new dialog.
 - Cancelling a task or running tidy keeps a branch outside the queue prefix, a protected branch or a branch another open task uses, with one line saying so; edit hints now check owned paths against the base branch.
+- A deleted, cut or changed record of used owner lines or used "push" words no longer lets an old one pass again; owner lines said after the loss keep working at once.
 
 ## 0.32.0 (2026-12-17)
 
