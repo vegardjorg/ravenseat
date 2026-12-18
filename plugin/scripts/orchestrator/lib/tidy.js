@@ -977,7 +977,8 @@ function finishedBranchVerdict({ branch, base, run, inWorktree }) {
  * run(args): git giving stdout or null (cli/context.mjs git).
  */
 function dropCancelledBranch({ branch, base, run, log = () => {} }) {
-  const list = run(['worktree', 'list', '--porcelain']);
+  // core.quotepath=off: a worktree path with non-ASCII letters stays readable (gate-23), whatever runner run is.
+  const list = run(['-c', 'core.quotepath=off', 'worktree', 'list', '--porcelain']);
   const inWorktree = list == null ? null : parseWorktrees(list).some((w) => w.branch === branch);
   const verdict = finishedBranchVerdict({ branch, base, run, inWorktree });
   if (verdict.action !== 'delete' || run(['branch', verdict.flag, branch]) == null) return { dropped: false, verdict };

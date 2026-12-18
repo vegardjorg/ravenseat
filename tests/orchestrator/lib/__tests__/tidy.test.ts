@@ -1224,7 +1224,7 @@ function fakeGit(facts: { exists?: boolean; ancestor?: boolean; cherry?: string 
   const calls: string[][] = [];
   const run = (args: string[]): string | null => {
     calls.push(args);
-    const [cmd] = args;
+    const cmd = args[0] === '-c' ? args[2] : args[0];
     if (cmd === 'worktree') return facts.worktrees === undefined ? 'worktree /repo\nHEAD abc\nbranch refs/heads/main\n' : facts.worktrees;
     if (cmd === 'rev-parse') return facts.exists === false ? null : 'abc\n';
     if (cmd === 'merge-base') return facts.ancestor ? '' : null;
