@@ -156,7 +156,7 @@ describe('the board: Automatic steps and Agreement with recommendations', () => 
 
   it('two tables with their rows; under 5 answers the share says too few, with the line under it', () => {
     const t = tables(B.autonomyTables(a(), 14));
-    expect(t[0]).toMatchObject({ head: ['Step', 'Completed', 'Failed', 'By hand first'], rows: [['Receive', '2', '1', '1']] });
+    expect(t[0]).toEqual({ head: ['Step', 'Completed', 'Failed', 'By hand first'], rows: [['Receive', '2', '1', '1']], 'aria-labelledby': 'autonomy-steps-title' });
     expect(t[1].head).toEqual(['Category', 'Followed', 'Answers', 'Median answer time']);
     expect(t[1].rows).toEqual([
       ['New libraries', '80 %', '5', '30 min'],
