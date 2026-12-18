@@ -561,6 +561,14 @@ describe('ST-C: the four sub-tabs, their folds and figures', () => {
       expect([...root.querySelectorAll('.eff-row')].map((r) => r.getAttribute('data-key'))).toEqual(['leadTime', 'overhead', 'unlinked']);
     });
 
+    it('ST-C-WINDOW-1: a 28-day page titles Blockers and Guard decisions in the Flow tab with 28 days', () => {
+      const flow = page(data({ windowDays: 28 })).querySelector('[data-tab="flow"].stat-panel')!.textContent ?? '';
+      expect(flow).toContain('Blockers last 28 days');
+      expect(flow).toContain('Guard decisions last 28 days');
+      expect(flow).not.toContain('Blockers last 14 days');
+      expect(flow).not.toContain('Guard decisions last 14 days');
+    });
+
     it('plain words: no "(s)", no p50 or p95 in the tables and lines, the model is priced as the data says', () => {
       const text = page().textContent ?? '';
       expect(text).not.toMatch(/\(s\)|\(es\)/);

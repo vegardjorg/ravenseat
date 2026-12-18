@@ -144,11 +144,11 @@ describe('the statistics API answers per window', () => {
 // ST-B: the real builder (queue-board/data/statistics.mjs statisticsData) on a temporary data folder: one cached result
 // per window, so switching back and forth never rebuilds and never hands one window's figures to another.
 describe('the statistics builder keeps one cached result per window', () => {
-  const build = async () => {
+  const build = async (tasks: unknown[] = []) => {
     const { statisticsData } = await import('../../../../plugin/scripts/orchestrator/queue-board/data/statistics.mjs');
     const dir = mkdtempSync(join(tmpdir(), 'stat-days-'));
     const file = join(dir, 'queue.json');
-    writeFileSync(file, JSON.stringify({ tasks: [] }));
+    writeFileSync(file, JSON.stringify({ tasks }));
     writeFileSync(join(dir, 'times.jsonl'), '');
     const ctx = { ROOT: dir, MAIN_TREE: dir, FOLDER: dir, REAL: { FOLDER: dir }, FILE: file, PLAN_FILE: join(dir, 'plans.json'), TIME_LOG: join(dir, 'times.jsonl'), revertedNow: () => [] };
     return statisticsData(ctx);
@@ -180,5 +180,14 @@ describe('the statistics builder keeps one cached result per window', () => {
     st.resetStatistics();
     expect(st.statistics(7)).not.toBe(w7);
     expect(st.statistics(14)).not.toBe(w14);
+  });
+
+  // ST-C-WINDOW-1: the builder hands its window to the Blockers figures. A block 20 days old is outside 7 (and outside
+  // the 14-day default the helper falls back to), inside 28: without the wiring the 28-day build would miss it.
+  it('Blockers follow the window the builder is asked for: a block 20 days old shows at 28 days, not at 7', async () => {
+    const ago = (d: number) => new Date(Date.now() - d * 86_400_000).toISOString();
+    const st = await build([{ id: 'OLD-1', status: 'running', blocks: [{ code: 'owner', from: ago(20), to: ago(19) }] }]);
+    expect(st.statistics(7).data.blockers).toEqual([]);
+    expect(st.statistics(28).data.blockers.map((r: { code: string; count: number }) => `${r.code}=${r.count}`)).toEqual(['owner=1']);
   });
 });
