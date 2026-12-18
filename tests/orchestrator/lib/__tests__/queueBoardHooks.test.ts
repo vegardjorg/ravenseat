@@ -151,6 +151,23 @@ describe('own hook commands shown redacted', () => {
     }
   });
 
+  // KS-S62 r2 (review tests L2): storeText gets at most 4000 characters, so a long command is never redacted in full
+  // only to be cut later; a URL straddling the cut reaches it as its first part only.
+  it('storeText receives the command cut to 4000 characters', () => {
+    const ST = require(path.join(ORCH, 'lib', 'storeText.js'));
+    const saved = ST.storeText;
+    const got: string[] = [];
+    ST.storeText = (t: string) => (got.push(t), saved(t));
+    try {
+      shownCmd(['x'.repeat(3980), 'https://hooks.example/T000/B000/fakewebhookpath']);
+      expect(got).toHaveLength(1);
+      expect(got[0]).toHaveLength(4000);
+      expect(got[0].endsWith(' https://hooks.examp')).toBe(true);
+    } finally {
+      ST.storeText = saved;
+    }
+  });
+
   it('cuts URLs to scheme and host, redacts name=value secrets and control characters, and never sends the raw value', () => {
     const hookPath = ['T000', 'B000', 'fakewebhookpath0000000000'].join('/');
     const token = 'fake-tok3n-0123456789abcdef';
@@ -158,10 +175,8 @@ describe('own hook commands shown redacted', () => {
     expect(shownCmd(['curl', 'https://user:pw@host.example:8443'])).toBe('curl https://host.example:8443/…');
     expect(shownCmd(['node', 'a.mjs', 'https://plain.example'])).toBe('node a.mjs https://plain.example');
     expect(shownCmd(['node', 'x'.repeat(400)])).toHaveLength(300);
-    // KS-S62 (review KS-S57 tests L2): a URL straddling the 4000-character slice still loses its path, and an upper
-    // case scheme is cut the same way.
-    const straddle = shownCmd(['x'.repeat(3980), `https://hooks.example/${hookPath}`]);
-    expect(straddle).not.toContain('T000');
+    // KS-S62 (review KS-S57 tests L2): an upper case scheme is cut the same way. (The 4000-character slice is checked
+    // on what storeText receives, in the next test: the shown text is cut to 300 anyway.)
     expect(shownCmd(['node', `HTTPS://Hooks.Example/${hookPath}`])).toBe('node HTTPS://Hooks.Example/…');
     const p = project({ hooks: { 'after.merge': [{ cmd: ['node', 'scripts/notify.mjs', `https://hooks.example/${hookPath}`], required: false }] } });
     const r = hooksList({ ...p, env: {} });
