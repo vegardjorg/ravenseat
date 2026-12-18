@@ -76,6 +76,22 @@ describe('sink register row (INSP-68)', () => {
     const files = ['replyTailLog.js', 'plain.js', '__tests__/t.js', 'gone.js'].map((f) => `${LIB}/${f}`);
     expect(checkRegisters(files, repo)).toEqual([]);
   });
+  it('a writer under a dot folder is checked, as sinkRegister.test.ts sources() does (review security L1)', () => {
+    put(`${LIB}/.cache/replyTailLog.js`, WRITER);
+    expect(checkRegisters([`${LIB}/.cache/replyTailLog.js`], repo)[0]).toBe(
+      `sink register: ${LIB}/.cache/replyTailLog.js: writes files and reads agent text, but has no row in lib/sinkRegister.js`,
+    );
+  });
+  it('a path with .. segments, an absolute path or (on Windows) another case still triggers (review security L2)', () => {
+    put(`${LIB}/replyTailLog.js`, WRITER);
+    const want = `sink register: ${LIB}/replyTailLog.js: writes files and reads agent text, but has no row in lib/sinkRegister.js`;
+    expect(checkRegisters([`scripts/../${LIB}/replyTailLog.js`], repo)[0]).toBe(want);
+    expect(checkRegisters([path.join(repo, LIB, 'replyTailLog.js')], repo)[0]).toBe(want);
+    if (process.platform === 'win32') expect(checkRegisters([`${LIB.toUpperCase()}/REPLYTAILLOG.JS`], repo)[0]).toBe(want);
+    put(`${LIB}/settingsRegistry.js`, REGISTRY(['tracks.max', 'gates.quick', 'gates.newKey']));
+    expect(checkRegisters([`./${LIB}/x/../settings/gates.js`], repo)[0]).toBe(`settings doc: gates.newKey: no row in ${DOC}`);
+    expect(checkRegisters(['../outside.js', path.join(os.tmpdir(), 'nope.js')], repo)).toEqual([]);
+  });
   it('fails closed on a register without its patterns', () => {
     put(`${LIB}/sinkRegister.js`, 'module.exports = {};\n');
     put(`${LIB}/replyTailLog.js`, WRITER);

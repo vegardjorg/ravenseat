@@ -88,6 +88,26 @@ export function checkPathLists(files, repo = REPO) {
   return problems;
 }
 
+/**
+ * The canonical repo-relative path of an argv path, or null when it does not exist or leaves the repo. Resolved
+ * through the file system (realpath), so `a/../b`, an absolute path and another letter case on Windows all give the
+ * form the register triggers compare against (review PRECHECK-REGISTERS-1 security L2).
+ */
+function canonRel(repo, raw) {
+  try {
+    const root = fs.realpathSync.native(path.resolve(repo));
+    const lexical = path.resolve(root, String(raw));
+    const real = fs.realpathSync.native(lexical);
+    // A link inside the repo that points out keeps its own (lexical) place, so it is still checked.
+    const full = real.startsWith(root + path.sep) ? real : lexical;
+    const rel = path.relative(root, full);
+    if (!rel || rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) return null;
+    return rel.split(path.sep).join('/');
+  } catch {
+    return null; // error-ignored: a missing file is skipped, as before
+  }
+}
+
 const SETTINGS_SRC = `${ORCH_DIR}/lib/settingsRegistry.js`;
 const SINK_SRC = `${ORCH_DIR}/lib/sinkRegister.js`;
 
@@ -105,16 +125,14 @@ const SINK_SRC = `${ORCH_DIR}/lib/sinkRegister.js`;
  */
 export function checkRegisters(files, repo = REPO) {
   const problems = [];
-  const rels = files.map(relOf).filter((rel) => {
-    const full = inside(repo, rel);
-    return full && fs.existsSync(full);
-  });
+  const rels = files.map((raw) => canonRel(repo, raw)).filter(Boolean);
   const settingsChanged = rels.some(
     (rel) => rel === SETTINGS_SRC || rel === SETTINGS_DOC || /^plugin\/scripts\/orchestrator\/lib\/settings\/[^/]+\.js$/.test(rel),
   );
   const modules = rels.filter((rel) => {
     if (!rel.startsWith(`${ORCH_DIR}/`) || !/\.(c?js|mjs)$/.test(rel)) return false;
-    return !rel.split('/').some((seg) => SINK_SKIP_DIRS.includes(seg) || seg.startsWith('.'));
+    // The same skip list as sinkRegister.test.ts sources(): a dot folder is scanned there, so it is scanned here too.
+    return !rel.split('/').some((seg) => SINK_SKIP_DIRS.includes(seg));
   });
   const load = (rel) => {
     try {
