@@ -57,7 +57,7 @@ only (never from the mission text). At most 3 briefs and 600 tokens; over that t
 feature, project, domain, class, then always) and the heading names what was cut. The review package lists the ids
 the track got, so a finding can cite "brief R item 2". Always on with these fixed limits, no setting; without the
 folder nothing is added. The folder is a protected path: a track never edits its own rules. This repo ships R (ready
-check) and P (project standard work). Code: `lib/briefs.js`.
+check), P (project standard work), G (label gate), V (label visual) and S (domain guards, hooks, push). Code: `lib/briefs.js`.
 
 ## Where each section went
 

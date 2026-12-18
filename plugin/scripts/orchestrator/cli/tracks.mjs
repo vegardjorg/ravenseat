@@ -730,6 +730,7 @@ export function markStarted(queue, o, { agent = null, head = null, scratchpad = 
   if (t.skipped.length) console.error(`${o.id}: skipped taken blocks (${blockList(t.skipped)})`);
   o.status = 'running';
   o.started = new Date().toISOString();
+  o.briefs = require('./lib/briefs.js').stamp(o, { register: queue.projects ?? null, root: MAIN_TREE });
   // AUD-B1-3 (4): a queue start is the queue's agent. A stale picked_by (picked, delivered, set back to waiting by hand)
   // kept the task out of the slot count, the deliveries and the monitor, as resume's unpick says.
   delete o.picked_by;

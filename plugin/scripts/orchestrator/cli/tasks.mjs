@@ -737,6 +737,7 @@ export function cmdAdd() {
     const cw = TF.clientWarning(n);
     if (cw) console.log(cw);
   }
+  for (const n of newOnes) { const w = require('./lib/doneCheck.js').doneWhenWarning(n.id, n.done_when, { root: GIT_ROOT }); if (w) console.log(w); }
   for (const line of descriptionWarning) console.log(line);
   for (const line of notBuilding) console.log(line);
   if (largeBatch) console.log(largeBatch);

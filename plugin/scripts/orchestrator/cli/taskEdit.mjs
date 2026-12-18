@@ -626,6 +626,7 @@ export function cmdEdit() {
     for (const x of ownedGlobs.notes) console.log(`Note: ${x}`);
     for (const m of missionMoved) console.log(missionMovedLine(m));
     printLinkWarning(links, 'changed');
+    if ('done_when' in field) { const w = require('./lib/doneCheck.js').doneWhenWarning(id, field.done_when, { root: GIT_ROOT }); if (w) console.log(w); }
     if (descriptionLine) console.log(descriptionLine);
     // CX-0a fix round 1 (L4): an edit that set the client or the class warns when a read-only client gets writing work.
     if (['client', 'runner', 'class'].some((k) => k in field)) {
