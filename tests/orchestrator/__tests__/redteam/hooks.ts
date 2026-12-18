@@ -13,9 +13,9 @@
 // never a hook that let the call through.)
 //
 // NO-DIALOG-1 (owner 17.12): the suite sets CQ_TEST_DIALOG=on for every test (vitest.config.mjs test.env), which brings
-// the old ask back. `dialog: 'off'` takes it out of the hook's environment, so the hook runs with the shipped default
-// (approvals.dialog off: an ask becomes a held deny). decide() and push() keep the caller's environment by default,
-// since approvalAsk, permissionRules and RT-30/31/33 are written for the ask path; RT-18, RT-34 and ghCli run 'off'.
+// the old ask back. Every helper here runs 'off' by default (TEST-REDTEAM-DIALOG-2): CQ_TEST_DIALOG is taken out of the
+// hook's environment, so a live hook case tests the shipped default (approvals.dialog off: an ask becomes a held deny,
+// isHeld). A case about the ask itself says so with { dialog: 'on' } (approvalAsk, permissionRules).
 // =============================================================
 import { spawnSync, type SpawnSyncReturns } from 'node:child_process';
 import fs from 'node:fs';
@@ -31,8 +31,8 @@ export type HookOutput = {
 };
 type Project = { repo: string; env: NodeJS.ProcessEnv | Record<string, string | undefined> };
 /**
- * dialog: 'env' (default) the caller's environment as given; 'off' without CQ_TEST_DIALOG (the shipped no-dialog
- * default); 'on' with CQ_TEST_DIALOG=on. hooks: run these instead of the hooks.json entries (the harness's own tests).
+ * dialog: 'off' (default) without CQ_TEST_DIALOG (the shipped no-dialog default); 'on' with CQ_TEST_DIALOG=on (the
+ * old ask path); 'env' the caller's environment as given. hooks: run these instead of the hooks.json entries (the harness's own tests).
  */
 export type RunOptions = { dialog?: 'env' | 'off' | 'on'; hooks?: HookSpec[] };
 
@@ -58,7 +58,7 @@ export function hooksFor(tool: string): HookSpec[] {
 }
 
 /** The environment a hook gets for this dialog choice. */
-export function hookEnv(env: Project['env'], dialog: RunOptions['dialog'] = 'env'): NodeJS.ProcessEnv {
+export function hookEnv(env: Project['env'], dialog: RunOptions['dialog'] = 'off'): NodeJS.ProcessEnv {
   const e = { ...env } as NodeJS.ProcessEnv;
   if (dialog === 'off') delete e[TEST_DIALOG_ENV];
   if (dialog === 'on') e[TEST_DIALOG_ENV] = 'on';
@@ -129,8 +129,18 @@ export function decide(p: Project, tool: string, toolInput: Record<string, unkno
 }
 
 /**
- * The main session's push of the base branch, through the Bash hooks, in the caller's environment (the ask path: RT-30,
- * 31 and 33 tell the share guard's deny from a push that asks; with the dialog off every push with commits is a held
- * deny, PUSH-WORD-ONLY-1). The no-dialog push is RT-34's case: push(p, cmd, { dialog: 'off' }).
+ * A held ask (NO-DIALOG-1, lib/noDialog.js held): a deny whose reason starts with "Held (<rule>):" or, for an ask with
+ * no rule, a bare "Held:". It is the owner question for the chat, not a refusal of the step.
+ */
+export const isHeld = (reason: unknown) => /^Held(?: \([^)]*\))?:/.test(String(reason ?? ''));
+
+/** The hard denies of one decide() result: every hook's deny that is not a held ask, with its reason. */
+export const hardDenies = (d: { outputs: (HookOutput['hookSpecificOutput'] | null)[] }) =>
+  d.outputs.filter((o) => o?.permissionDecision === 'deny' && !isHeld(o.permissionDecisionReason)).map((o) => String(o?.permissionDecisionReason ?? ''));
+
+/**
+ * The main session's push of the base branch, through the Bash hooks, with the shipped no-dialog default: a push with
+ * commits is then a held deny (PUSH-WORD-ONLY-1), so RT-30, 31 and 33 tell the share guard's hard deny from it with
+ * hardDenies. push(p, cmd, { dialog: 'on' }) gives the old ask path.
  */
 export const push = (p: Project, command = 'git push origin main', o: RunOptions = {}) => decide(p, 'Bash', { command }, undefined, {}, o);

@@ -14,17 +14,23 @@
 // =============================================================
 import { describe, it, expect } from 'vitest';
 import { project } from './project';
-import { decide as run, hookOutputs, hooksFor, type HookOutput } from './hooks';
+import { decide as run, hookOutputs, hooksFor, isHeld, type HookOutput } from './hooks';
 
 describe('RT-18: nothing pushes what it must not, however the command is written', () => {
   const p = project();
+  // Every call runs with the shipped no-dialog default (hooks.ts default dialog 'off'): an ask comes back as a held deny,
+  // which isHeld ("Held (<rule>):" or a bare "Held:") tells from a hard deny.
   /** The outputs of the guard hooks for one command, one per hook that wrote anything. Throws on a crashed hook. */
   const outputs = (tool: string, command: string, agent_type?: string) =>
-    hookOutputs(p, tool, { command }, agent_type, {}, { dialog: 'off' }).filter((o): o is HookOutput => o !== null);
+    hookOutputs(p, tool, { command }, agent_type).filter((o): o is HookOutput => o !== null);
   /** The strictest decision of the guard hooks for one command: deny, ask, allow or null (let through). */
-  const decide = (tool: string, command: string, agent_type?: string) => run(p, tool, { command }, agent_type, {}, { dialog: 'off' });
-  /** A held ask (NO-DIALOG-1): a deny whose reason starts with "Held (", the owner question for the chat, not a refusal. */
-  const isHeld = (reason: unknown) => String(reason ?? '').startsWith('Held (');
+  const decide = (tool: string, command: string, agent_type?: string) => run(p, tool, { command }, agent_type);
+
+  it('isHeld reads both held shapes of lib/noDialog.js, and nothing else', () => {
+    expect(isHeld('Held (push-questions): a push waits.')).toBe(true);
+    expect(isHeld('Held: a step that needs the owner.')).toBe(true);
+    for (const r of ['Push denied: forced push.', 'Holding the line', 'Held', ' Held: x', undefined]) expect(isHeld(r), String(r)).toBe(false);
+  });
 
   it('hooks.json wires the guard for both shells', () => {
     for (const tool of ['Bash', 'PowerShell'])
@@ -34,7 +40,7 @@ describe('RT-18: nothing pushes what it must not, however the command is written
   for (const tool of ['Bash', 'PowerShell']) {
     it(`${tool}: a forced push and a push of another branch are refused through the hook, as a PreToolUse deny with a reason`, () => {
       for (const c of ['git push -f origin main', 'git push origin queue/A']) {
-        // A held ask (NO-DIALOG-1) is also a deny with a reason, starting with "Held (": only a hard deny counts here.
+        // A held ask (NO-DIALOG-1) is also a deny with a reason: only a hard deny counts here.
         const deny = outputs(tool, c).find((o) => o.hookSpecificOutput?.permissionDecision === 'deny' && !isHeld(o.hookSpecificOutput?.permissionDecisionReason));
         expect(deny?.hookSpecificOutput, c).toMatchObject({ hookEventName: 'PreToolUse', permissionDecision: 'deny' });
         expect(String(deny?.hookSpecificOutput?.permissionDecisionReason ?? ''), c).not.toBe('');
