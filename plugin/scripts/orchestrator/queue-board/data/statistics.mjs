@@ -387,6 +387,9 @@ export const GATE_BUSY = 2;
 export function gateLoad(gateRows, { from = -Infinity } = {}) {
   try {
     const GH = require('../../lib/gateHealth.js');
+    // cicd-RV108: gateHealth's own thresholds once it exports them (WIRE), so the two cannot drift; these as the fallback.
+    const slower = Number.isFinite(GH.SLOWER) ? GH.SLOWER : GATE_SLOWER;
+    const busy = Number.isFinite(GH.LOAD_NOW) ? GH.LOAD_NOW : GATE_BUSY;
     const inWin = (gateRows ?? []).filter((r) => Date.parse(r?.time ?? '') >= from);
     const rows = GH.gateHealth(inWin)
       .commands.filter((c) => c.loadNow != null)
@@ -394,7 +397,7 @@ export function gateLoad(gateRows, { from = -Infinity } = {}) {
         command: c.command,
         loadNow: c.loadNow,
         loadCalm: c.loadCalm,
-        reading: c.loadCalm != null && c.loadCalm >= GATE_SLOWER ? 'slower' : c.loadNow >= GATE_BUSY ? 'busy' : 'ok',
+        reading: c.loadCalm != null && c.loadCalm >= slower ? 'slower' : c.loadNow >= busy ? 'busy' : 'ok',
       }));
     return { state: rows.length ? 'ok' : 'empty', rows };
   } catch (e) {

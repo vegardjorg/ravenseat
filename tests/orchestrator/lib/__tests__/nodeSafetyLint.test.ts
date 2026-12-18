@@ -135,6 +135,27 @@ describe('lintText: each rule', () => {
     expect(rules(`const t = (s) => Date.parse(s);${guard}`)).toEqual(['1:date-parse-nan']);
   });
 
+  it('cicd-RV100: nested ternary, lookback limit, >=, compound and brace-less if/else targets', () => {
+    const guard = '\nif (!Number.isFinite(t)) return;\n';
+    // a nested ternary unguarded stays flagged
+    expect(rules('const t = a ? 0 : b ? Date.parse(s) : 1;\nuse(t);\n')).toEqual(['1:date-parse-nan']);
+    // the walk back stops after 300 characters: a target further back is not read, so it stays flagged (safe side)
+    expect(rules(`const t = ${'a'.repeat(320)} ? Date.parse(s) : 0;${guard}`)).toEqual(['1:date-parse-nan']);
+    expect(rules(`const t = ${'a'.repeat(200)} ? Date.parse(s) : 0;${guard}`)).toEqual([]);
+    // >= is passed like <=
+    expect(rules(`const t = a >= b ? Date.parse(s) : 0;${guard}`)).toEqual([]);
+    // a compound assignment gives its target
+    expect(rules(`let t;\nt ??= Date.parse(s);${guard}`)).toEqual([]);
+    expect(rules(`let t = 0;\nt += Date.parse(s);${guard}`)).toEqual([]);
+    expect(rules('let t;\nt ??= Date.parse(s);\nuse(t);\n')).toEqual(['2:date-parse-nan']);
+    // a brace-less if or else branch gives its target
+    expect(rules(`let t = 0;\nif (ok) t = Date.parse(s);${guard}`)).toEqual([]);
+    expect(rules(`let t = 0;\nif (ok) go();\nelse t = Date.parse(s);${guard}`)).toEqual([]);
+    expect(rules('let t = 0;\nif (ok) t = Date.parse(s);\nuse(t);\n')).toEqual(['2:date-parse-nan']);
+    // a computed target is not read: still flagged
+    expect(rules('o[k] = Date.parse(s);\nif (!Number.isFinite(o[k])) return;\n')).toEqual(['1:date-parse-nan']);
+  });
+
   it('LINT-NODE-2 r1 M1: a dotted target guarded on the same path passes', () => {
     expect(rules('this.t = Date.parse(s);\nif (!Number.isFinite(this.t)) return;\n')).toEqual([]);
     expect(rules('state.at = x ? Date.parse(x) : 0;\nif (Number.isNaN(state . at)) return;\n')).toEqual([]);
@@ -153,6 +174,7 @@ describe('lintText: each rule', () => {
     const opt = "{ encoding: 'utf8', windowsHide: true }";
     expect(rules(`try {\n  const r = spawnSync@('git', ['x'], ${opt});\n  use(r.stdout);\n} catch {}\n`)).toEqual(['2:spawn-unchecked']);
     expect(rules(`try {\n  const out = spawnSync@('git', ['x'], ${opt}).stdout;\n} catch {}\n`)).toEqual(['2:spawn-unchecked']);
+    expect(rules(`try {\n  const { stdout } = spawnSync@('git', ['x'], ${opt});\n  use(stdout);\n} catch {}\n`)).toEqual(['2:spawn-unchecked']);
     expect(rules(`try {\n  const r = spawnSync@('git', ['x'], ${opt});\n  if (r.status !== 0) return;\n  use(r.stdout);\n} catch {}\n`)).toEqual([]);
     expect(rules(`try {\n  const out = execFileSync@('git', ['x'], ${opt}).stdout;\n} catch {}\n`)).toEqual([]);
   });

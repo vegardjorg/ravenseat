@@ -154,7 +154,7 @@ const HELP_TEXTS = Object.freeze({
   },
   'stat.roles.cache1h': {
     tip: 'Subagents write their cache for 1 hour at twice the 5 min price. It pays off only when reads come after a gap of more than 5 min.',
-    more: { text: 'Under 10 % of reads after 5 min: the 5 min cache is likely cheaper for these agents.' },
+    more: { text: 'The verdict: under 10 % of reads after 5 min, the 5 min cache is likely cheaper; 10 % or more, the 1h cache pays off.' },
   },
   'stat.roles.thinking': {
     tip: "Thinking share of output: the part of each role's output tokens spent thinking, not on text or tool calls. An estimate.",

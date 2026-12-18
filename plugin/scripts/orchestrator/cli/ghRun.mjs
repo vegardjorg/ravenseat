@@ -41,7 +41,8 @@ export async function ghRunner() {
   if (process.env.QUEUE_GH) {
     const mod = await import(pathToFileURL(path.resolve(process.env.QUEUE_GH)).href);
     return (args, o = {}) => {
-      const r = mod.default(args, { env: o.env ?? process.env }) ?? {};
+      // cicd-RV106: the time limit reaches the stand-in too, so a test can see the poll's short limit (POLL_TIMEOUT_MS).
+      const r = mod.default(args, { env: o.env ?? process.env, timeoutMs: o.timeoutMs ?? null }) ?? {};
       return { missing: !!r.missing, code: r.code ?? null, out: String(r.out ?? ''), err: String(r.err ?? ''), timedOut: !!r.timedOut };
     };
   }
