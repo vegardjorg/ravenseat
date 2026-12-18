@@ -1,6 +1,8 @@
 node scripts/orchestrator/queue.mjs resolve <question> [...] --answer "..." [--by "..."]   (the owner's answer has come: with
                                                                a timestamp in `resolutions`; --answer or --choice is
-                                                               required (a bare resolve is refused and writes nothing);
+                                                               required on an open question (a bare resolve there is
+                                                               refused and writes nothing; on an answered one it marks
+                                                               it resolved again and keeps the answer);
                                                                every task waiting on the question gets
                                                                the addition "OWNER_ANSWER <id> (<date>): <answer>" in
                                                                the mission, once)

@@ -393,19 +393,27 @@ describe('queue.mjs: question, resolve --answer, resolutions and add with { task
     expect(run(['resolutions']).out).toContain('[logged]');
   });
 
-  it('resolve without --answer or --choice is refused (RESOLVE-HELP-1); --answer "" stops and changes nothing', () => {
-    const before = readFileSync(join(folder, 'queue.json'), 'utf8');
-    const bare = run(['resolve', 'J2']);
-    expect(bare.code).toBe(1);
-    expect(bare.error).toContain('--answer');
-    expect(bare.error).toContain('--choice');
-    expect(readFileSync(join(folder, 'queue.json'), 'utf8')).toBe(before);
-    expect(run(['resolve', 'J2', '--answer', 'met']).code).toBe(0);
-    expect(readQueue().resolutions?.J2).toMatchObject({ answer: 'met', by: null });
+  it('resolve without --answer on an answered question works as before (marked met, the resolution kept); --answer "" stops and changes nothing', () => {
+    // An answered question that is missing in resolved (the resolved-blocks repair): a bare resolve marks it again.
+    const seeded = readQueue();
+    const kept = { time: '2026-10-10T10:00:00.000Z', answer: 'met', by: 'owner', logged: false };
+    seedQueue(folder, { extra: { ...seeded, resolutions: { J2: kept } } });
+    expect(run(['resolve', 'J2']).code).toBe(0);
+    expect(readQueue().resolutions?.J2).toMatchObject({ answer: 'met', by: 'owner' });
     const empty = run(['resolve', 'Q8', '--answer', '']);
     expect(empty.code).toBe(1);
     expect(empty.error).toContain('the answer is empty');
     expect(readQueue().resolved).toEqual(['J2']);
+  });
+
+  it('resolve without --answer or --choice on an open question is refused and writes nothing (RESOLVE-HELP-1)', () => {
+    const before = readFileSync(join(folder, 'queue.json'), 'utf8');
+    const bare = run(['resolve', 'J2']);
+    expect(bare.code).toBe(1);
+    expect(bare.error).toContain('J2 has no answer yet');
+    expect(bare.error).toContain('--answer');
+    expect(bare.error).toContain('--choice');
+    expect(readFileSync(join(folder, 'queue.json'), 'utf8')).toBe(before);
   });
 
   it('add with { tasks, question } adds both in one write; a plain list works as before', () => {
@@ -461,6 +469,9 @@ describe('queue.mjs: question, resolve --answer, resolutions and add with { task
 // On 18.12 `ravenseat resolve <id> --help` printed "Resolved: <id>" and closed an owner question with no answer.
 describe('owner commands: --help prints usage and writes nothing (RESOLVE-HELP-1)', () => {
   const QUEUE_MJS = join(__dirname, '..', '..', '..', '..', 'plugin', 'scripts', 'orchestrator', 'queue.mjs');
+  const USAGE = require('../../../../plugin/scripts/orchestrator/usage/index.js') as {
+    commandLines: (command: string, ravenseat?: string) => string[] | null;
+  };
   let folder: string;
   const queueText = () => readFileSync(join(folder, 'queue.json'), 'utf8');
   const task = (id: string, field: Record<string, unknown> = {}) => ({
@@ -536,8 +547,38 @@ describe('owner commands: --help prints usage and writes nothing (RESOLVE-HELP-1
     ]) {
       const r = run(args);
       expect(r.code, args.join(' ')).toBe(0);
-      expect(r.out.trim().length, args.join(' ')).toBeGreaterThan(0);
+      // The command's own usage: its first line from usage/<command>.txt, after the command name.
+      const first = String(USAGE.commandLines(args[0], 'ravenseat')?.[0] ?? '').trim();
+      expect(first.length, args[0]).toBeGreaterThan(0);
+      expect(r.out, args.join(' ')).toContain(first.slice(first.indexOf(`${args[0]} `)));
       expect(queueText(), args.join(' ')).toBe(before);
     }
+  });
+
+  it('--answer=x is no answer (refused); -h as a flag value is still a help request and writes nothing', () => {
+    const before = queueText();
+    const eq = run(['resolve', 'Q-1', '--answer=x', '--by', 'owner']);
+    expect(eq.code).toBe(1);
+    expect(eq.error).toContain('Q-1 has no answer yet');
+    const h = run(['resolve', 'Q-1', '--answer', '-h', '--by', 'owner']);
+    expect(h.code).toBe(0);
+    expect(h.out).toContain('resolve <question>');
+    expect(queueText()).toBe(before);
+  });
+
+  it('the command queueDiagnose prints for an answered question missing in resolved runs (exit 0) and unblocks', () => {
+    const q = JSON.parse(queueText());
+    q.resolutions = { 'Q-1': { time: '2026-12-18T09:00:00.000Z', answer: 'Vendor B', by: 'owner', logged: false } };
+    seedQueue(folder, { extra: q });
+    const D = require('../../../../plugin/scripts/orchestrator/lib/queueDiagnose.js') as {
+      parallelDiagnose: (queue: unknown, o: { now: number }) => { findings: { type: string; id: string; command?: string }[] };
+    };
+    const f = D.parallelDiagnose(q, { now: Date.now() }).findings.find((x) => x.type === 'lose-waiting' && x.id === 'A');
+    expect(f?.command).toMatch(/ resolve Q-1$/);
+    const r = run(String(f?.command).split(' ').slice(-2));
+    expect(r.code, r.error).toBe(0);
+    const after = JSON.parse(queueText());
+    expect(after.resolved).toContain('Q-1');
+    expect(after.resolutions['Q-1']).toMatchObject({ answer: 'Vendor B', by: 'owner' });
   });
 });

@@ -63,14 +63,24 @@ function helpExit(command) {
 }
 
 /**
- * RESOLVE-HELP-1: a resolve with neither --answer nor --choice would close the question with no answer. Returns the
- * refusal, or null. Pure.
+ * RESOLVE-HELP-1: a resolve with neither --answer nor --choice would close an open question with no answer. Allowed only
+ * when every id already has a resolution (it marks an answered question or a met condition resolved again, the
+ * "resolved-blocks" repair that queueDiagnose and resolveWaitsLines print). Returns the refusal, or null. Pure.
+ * @param {string[]} typed the command's words
+ * @param {{ resolutions?: Record<string, unknown> } | null} queue the queue as it is under the lock
+ * @param {string[]} ids the question ids resolve read
  */
-export function noAnswerError(typed) {
+export function noAnswerError(typed, queue = null, ids = []) {
   // The exact words, as cmdResolve reads them (a.includes): an `--answer=x` form is no answer there, so none here.
   const words = (Array.isArray(typed) ? typed : []).map(String);
   if (words.includes('--answer') || words.includes('--choice')) return null;
-  return 'Nothing resolved: give --answer "..." or --choice <n|text>; a resolve with neither would close the question with no answer.';
+  const res = queue?.resolutions ?? {};
+  const open = (Array.isArray(ids) ? ids : []).filter((id) => !Object.hasOwn(res, id));
+  if (Array.isArray(ids) && ids.length && !open.length) return null;
+  return (
+    `Nothing resolved: ${open.length ? `${open.join(', ')} ${open.length === 1 ? 'has' : 'have'} no answer yet; ` : ''}` +
+    'give --answer "..." or --choice <n|text>; a resolve with neither would close the question with no answer.'
+  );
 }
 
 /** RESOLVE-SAID-1: the resolve flags that take a value; their value is never a question id. */
@@ -103,8 +113,6 @@ export function cmdResolve() {
   helpExit('resolve');
   const sp = positional(1, RESOLVE_VALUE_FLAGS);
   if (!sp.length) die('resolve <question> [...] (--answer "..." | --choice <n|text>) [--keep] [--early] [--by "..."]');
-  const bare = noAnswerError(a);
-  if (bare) die(bare);
   // PARK-MERGE-1B: a --by reserved for the queue's own auto park is refused before anything is resolved, so a Stop,
   // Adjust or Rewrite answer is never stored with its park left out.
   const reservedBy = val('--by') == null ? null : require('./lib/logic/focus.js').reservedByError(val('--by'));
@@ -133,6 +141,8 @@ export function cmdResolve() {
     // --early: answer a checkpoint (PG-4) before its stage is done; without it resolve refuses one that is still hidden.
     const slip = questionIdSlip(queue, sp, a); if (slip) die(slip);
     const stray = strayIdError(queue, sp, process.argv.slice(2)); if (stray) die(stray);
+    // RESOLVE-HELP-1: under the lock, so the check reads the resolutions as they are now.
+    const bare = noAnswerError(a, queue, sp); if (bare) die(bare);
     const s = L.resolve(queue, sp, { answer, choice, by: val('--by') ?? null, early: a.includes('--early'), now });
     if (s.error.length) die(`Nothing resolved:\n  ${s.error.join('\n  ')}`);
     // RESOLVE-SAID-1: an owner answer keeps the owner's chat line (--owner-said) on each resolution written now.
