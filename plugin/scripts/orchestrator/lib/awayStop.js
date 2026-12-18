@@ -14,7 +14,9 @@
 // queue the owner already drained keeps its own reason. Flags only, no setting; without them nothing is read.
 // A read that fails changes nothing (fail open: the loop's time limit still ends it).
 //
-// Used by: cli/pulseCheck.mjs (parseArgs: limitArgs; cmdPulseCheck: pulseStep after the away-loop end).
+// Used by: cli/pulseCheck.mjs (parseArgs: limitArgs; cmdPulseCheck: args.awayStop = pulseStep(...) after the away-loop
+// end; pulseRound pushes args.awayStop.line, the AWAY RUN LIMIT display line, after the drain line, on the tick that
+// set it: a display line, never an item or the exit code).
 // =============================================================
 'use strict';
 

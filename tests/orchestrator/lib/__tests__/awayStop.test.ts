@@ -102,6 +102,25 @@ describe('pulseStep: the pulse sets the drain once when a limit is reached', () 
     expect(state.queue.drain).toMatchObject({ reason: 'away run limit: 10.00 USD spent (limit 10.00)' });
     expect(state.loop).toMatchObject({ limit_drained: { reason: 'away run limit: 10.00 USD spent (limit 10.00)' } });
   });
+  it('the pulse wiring: args.awayStop = pulseStep(...) carries the AWAY RUN LIMIT display line the pulse prints, once', () => {
+    // As the two WIRE lines in cli/pulseCheck.mjs use it: the step's result on args, its line pushed after the drain line.
+    const printed = (args: Record<string, unknown>, deps: object) => {
+      args.awayStop = AS.pulseStep(args, deps);
+      const lines: string[] = [];
+      const r = args.awayStop as { line?: string } | null;
+      if (r?.line) lines.push(r.line);
+      return lines;
+    };
+    const merged = harness({ tasks: [done('A', 10), done('B', 20)] });
+    const mArgs = { until: T0 + 600 * 60_000, maxMerged: 2, maxSpend: null };
+    expect(printed(mArgs, merged.deps)).toEqual(['AWAY RUN LIMIT: away run limit: 2 merged. The queue is drained: nothing new starts, running work finishes.']);
+    expect(printed(mArgs, merged.deps)).toEqual([]); // the next tick: said once
+    const spend = harness({ events: [{ time: at(5), usd: 12.345 }] });
+    expect(printed({ until: T0, maxMerged: null, maxSpend: 12 }, spend.deps)).toEqual([
+      'AWAY RUN LIMIT: away run limit: 12.35 USD spent (limit 12.00). The queue is drained: nothing new starts, running work finishes.',
+    ]);
+    expect(printed({ until: T0, maxMerged: null, maxSpend: null }, harness().deps)).toEqual([]);
+  });
   it('acceptance 2: under the limit nothing changes', () => {
     const { state, deps } = harness({ events: [{ time: at(-10), usd: 50 }, { time: at(5), usd: 6 }] });
     expect(AS.pulseStep({ until: T0, maxMerged: null, maxSpend: 10 }, deps)).toBeNull();
