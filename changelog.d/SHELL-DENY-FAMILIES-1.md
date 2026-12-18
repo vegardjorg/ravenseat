@@ -1,0 +1,1 @@
+Hardened: the push guard now refuses a queue agent's shell write to every protected state file and folder in the data folder, including the issues/ folder, as the file tools already did; the list comes from the store register, so a new protected file is covered at once.
