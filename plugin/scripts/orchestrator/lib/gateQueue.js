@@ -1742,7 +1742,7 @@ function supersededBy(file) {
   try {
     const raw = fs.readFileSync(`${file}${SUPERSEDED_EXT}`, 'utf8');
     try {
-      return JSON.parse(raw.replace(/^﻿/, '')) ?? {};
+      return require('./stateFile.js').parseJson(raw) ?? {}; // without a leading BOM
     } catch {
       return {};
     }
