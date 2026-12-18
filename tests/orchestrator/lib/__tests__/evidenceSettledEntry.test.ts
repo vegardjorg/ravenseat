@@ -52,7 +52,7 @@ describe('FR-111/FR-113: a green run whose entry the plain read missed is read a
     // The first read is the unlocked one; it fails as a read during another writer's rename does (no entry).
     const find = () => (plain++ === 0 ? null : real());
     const pauses: number[] = [];
-    const got = settledEntry(find, { withLock: (fn) => GE.withStoreLock(file, fn, { env: {}, waitMs: 5_000 }), pause: (ms) => pauses.push(ms) }) as { ok?: boolean; sha?: string } | null;
+    const got = settledEntry(find, { withLock: (fn) => GE.withStoreLock(file, fn, { env: {}, waitMs: 1_000 }), pause: (ms) => pauses.push(ms) }) as { ok?: boolean; sha?: string } | null;
     expect(got).toMatchObject({ ok: true, sha: SHA });
     expect(pauses).toEqual([]);
     // The lock is free again afterwards (another receive can record).
@@ -125,7 +125,7 @@ describe('FR-111/FR-113: a green run whose evidence write lost the lock wait wai
     const onWait = () => {
       if (++waits === 2) GQ.release(held.slot);
     };
-    const r = GE.recordRun({ file, before: o.window, entry: green(), env: {}, waitMs: 400, pollMs: 50, onWait, ackWaitMs: 1_000, tableSync: () => [] });
+    const r = GE.recordRun({ file, before: o.window, entry: green(), env: {}, waitMs: 100, pollMs: 20, onWait, ackWaitMs: 50, tableSync: () => [] });
     expect(waits).toBe(2);
     expect(r).toMatchObject({ recorded: true, tampered: false });
     expect(findIn(file)()).toMatchObject({ ok: true, sha: SHA });
@@ -137,7 +137,7 @@ describe('FR-111/FR-113: a green run whose evidence write lost the lock wait wai
     const held = GQ.tryAcquire({ root: GE.lockRoot(file), slots: 1, who: { kind: 'test-holder' }, pid: process.ppid });
     let waits = 0;
     try {
-      const r = GE.recordRun({ file, before: o.window, entry: green(), env: {}, waitMs: 200, pollMs: 50, onWait: () => waits++, writeTries: 2, tableSync: () => [] });
+      const r = GE.recordRun({ file, before: o.window, entry: green(), env: {}, waitMs: 60, pollMs: 20, onWait: () => waits++, writeTries: 2, tableSync: () => [] });
       expect(r).toMatchObject({ recorded: false, gaveUp: true });
       expect(waits).toBe(2);
       expect(findIn(file)()).toBeNull();
