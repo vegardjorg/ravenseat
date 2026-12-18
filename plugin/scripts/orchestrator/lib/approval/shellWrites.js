@@ -591,6 +591,9 @@ function tempWord(word, { tmp, line, env = process.env }) {
  * The words of a simple command from its command word on (lead words, A=1 and PowerShell's `$x =` taken off), and
  * whether xargs feeds it. SHELLWRITES-ESC-CLASS-1: a lead word is read by its name forms (\sudo, x`args).
  */
+/** PWSH-ASSIGN-RED-1: a PowerShell variable set to a constant in one word: `$x=$null`, `$x=$true`, `$x=$false`, `$x=3`. */
+const PS_CONST_ASSIGN = /^\$[A-Za-z]\w*=(?:\$(?:null|true|false)|-?\d+(?:\.\d+)?)$/i;
+
 function commandHead(cmd, ctx = {}) {
   const words = cmd.words.slice();
   let fed = false;
@@ -605,6 +608,10 @@ function commandHead(cmd, ctx = {}) {
     } else if (/^[A-Za-z_]\w*=/.test(words[0].text) && !t.startsWith('-')) words.shift();
     else if (/^\$[\w:]+$/.test(words[0].text) && /^[-+*/]?=$/.test(words[1]?.text ?? '') && psAssigns(words[0].text, ctx)) {
       words.splice(0, 2); // PowerShell's $x = Cmd …: the command is the word after the =
+    } else if (PS_CONST_ASSIGN.test(words[0].text) && psAssigns(words[0].text.split('=')[0], ctx)) {
+      // PWSH-ASSIGN-RED-1: PowerShell's `$x=$null` (a constant, no space) is an expression statement and runs nothing.
+      // Bash reads it as a command word, but with x unset there (psAssigns) its first field starts with `=`: no program.
+      words.shift();
     }
     else if (forms.includes('xargs')) {
       fed = true;
@@ -960,8 +967,12 @@ function readLine(text, ctx, depth, subs) {
       conds ??= psConditionVars(text);
       const left = conds[cmd.row];
       const key = words[0].text.replace(/^!/, '').toLowerCase();
-      if (!words[0].unread || !/^\$[a-z_][\w:]*$/.test(key) || !left?.get(key)) return BUILT_COMMAND;
-      left.set(key, left.get(key) - 1);
+      if (!words[0].unread || !/^\$[a-z_][\w:]*$/.test(key) || !left?.has(key)) return BUILT_COMMAND;
+      // PWSH-ASSIGN-RED-1: the first statement of a block (`{ $n }`, right after the brace) is the value PowerShell
+      // outputs on a line bash refuses; a call (`& $n`) starts its own command here, so it still takes one use.
+      const blockValue = cmd.words.length >= 2 && cmd.words[0].text === '{' && cmd.words[1] === words[0];
+      if (!blockValue && !left.get(key)) return BUILT_COMMAND;
+      if (!blockValue) left.set(key, left.get(key) - 1);
     }
     const run = codeFromText(words, depth);
     if (run.code) return BUILT_CODE;
