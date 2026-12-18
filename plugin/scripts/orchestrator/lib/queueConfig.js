@@ -227,6 +227,9 @@ const STANDARD = Object.freeze({
   // The branch that goes live (production). null = unknown. `ravenseat doctor` warns when it is the same as baseBranch: every
   // batch push would then go straight to production. Nothing else reads it yet.
   productionBranch: null,
+  // The restart advice (SESSION-SIZE-WARN-1, lib/sessionLogSize.js DEFAULT_MB): one line a day when the orchestrator's own
+  // session log passes warnMb MB. 0 = off.
+  sessionLog: { warnMb: 200 },
   // Commands that deploy (e.g. "vercel --prod", "fly deploy"). The push guard ASKS before any command that starts with
   // one of them, from an agent or the main session (a simple prefix match after env prefixes; never complete, so keep
   // production credentials out of the shell too). Empty = off.
@@ -617,6 +620,11 @@ const STANDARD = Object.freeze({
     // A denial of a large or long file carries the file's outline (headings, top-level declarations, line numbers;
     // lib/readOutline.js). It only adds text and fails open; false gives the denial text without it.
     outline: true,
+    // The trim (CTX-READ-LIMIT-1, lib/readTrim.js): a whole-file Read of a noise file (lockfile, log, queue data, saved
+    // tool output, or trimPatterns) or a file over blockLines returns trimLines lines instead of a denial. false = deny.
+    trim: true,
+    trimLines: 400,
+    trimPatterns: [],
   },
   // Merge guard (lib/mergeGuard.js): paths a track may only change when its task owns them (owned_files or
   // shared_patch). Otherwise merge-track.mjs stops before the merge (exit 4; --allow-guard overrides). These paths can

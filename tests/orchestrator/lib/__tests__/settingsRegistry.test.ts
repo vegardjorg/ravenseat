@@ -222,12 +222,13 @@ describe('every row is complete', () => {
     expect(shown.indexOf('baseGate.timeoutSec')).toBeLessThan(shown.indexOf('gates.timeoutSec'));
   });
 
-  it('the split groups are not nearly all Advanced: each has a basic row, and none holds more than 25 rows', () => {
+  it('the split groups are not nearly all Advanced: each has a basic row, and none holds more than 25 rows (files 26)', () => {
     // Agent guards (29 rows, all Advanced) was split too (owner decision 2026-11-18): File and read guards and Command
-    // and secret guards, each with its main switch under Basic.
+    // and secret guards, each with its main switch under Basic. Files may hold 26 since READ-TRIM-SETTINGS-1 (the three
+    // readGuard trim rows, owner 18.12; all internal, so the public Files table stays short).
     for (const id of ['gates', 'tests', 'learning', 'review', 'scope', 'files', 'guards']) {
       const mine = ROWS.filter((r) => r.category === id);
-      expect(mine.length, id).toBeLessThanOrEqual(25);
+      expect(mine.length, id).toBeLessThanOrEqual(id === 'files' ? 26 : 25);
       expect(mine.some((r) => r.level === 'basic'), id).toBe(true);
     }
   });
@@ -830,7 +831,7 @@ const PUBLIC_MAX = 48; // +2 ISSUES-POLL-1 (owner 18.12, "a setting, open and re
 // PUSH-CHAT-1 (owner 16.12, "Push in chat, yes"; mission mark om-24ce1462777d): +1 for the internal row push.chatWord.
 // OWNER-YES-1 (owner 17.12, "Make a hidden setting ... Default loose"; mission mark om-dcee76a67f4e): +1 for the
 // internal row approvals.assent (added by its wiring at merge).
-const ROWS_MAX = 398; // +1 owner 18.12 ("Som anbefalt"): mission.outline (CTX-SYMBOL-MAP-1-SETTING) // +2 ISSUES-POLL-1 (owner 18.12): issues.poll.enabled and .interval, public on the board // +1 owner 18.12 ("As recommend 1-4"): worktree.copyFiles (KS-S45) // +1 owner 18.12 ("Yes, raise setting ratchet"): board.editor (ECO-6) // +2 GITFLOW-2: merge.strategy, git.commitStyle // +1 owner 17.12: approvals.dialog (NO-DIALOG-1);+1 owner 15.12: push.prepushRequired; +1 owner 16.12: locks (LOCK-SOFT-2); +1 owner 16.12: guards.promptShape (DIALOG-SHAPE-2); +1 owner 16.12: approvals.ownerLine (OWNER-LINE-3); +1 owner 16.12: approvals.protectedGrantDialog (GRANT-DIALOG-OPT-1); +1 owner 16.12: push.chatWord (PUSH-CHAT-1); +1 owner 17.12: approvals.assent (OWNER-YES-1)
+const ROWS_MAX = 402; // +4 owner 18.12: readGuard.trim, .trimLines, .trimPatterns, sessionLog.warnMb (READ-TRIM-SETTINGS-1) // +1 owner 18.12 ("Som anbefalt"): mission.outline (CTX-SYMBOL-MAP-1-SETTING) // +2 ISSUES-POLL-1 (owner 18.12): issues.poll.enabled and .interval, public on the board // +1 owner 18.12 ("As recommend 1-4"): worktree.copyFiles (KS-S45) // +1 owner 18.12 ("Yes, raise setting ratchet"): board.editor (ECO-6) // +2 GITFLOW-2: merge.strategy, git.commitStyle // +1 owner 17.12: approvals.dialog (NO-DIALOG-1);+1 owner 15.12: push.prepushRequired; +1 owner 16.12: locks (LOCK-SOFT-2); +1 owner 16.12: guards.promptShape (DIALOG-SHAPE-2); +1 owner 16.12: approvals.ownerLine (OWNER-LINE-3); +1 owner 16.12: approvals.protectedGrantDialog (GRANT-DIALOG-OPT-1); +1 owner 16.12: push.chatWord (PUSH-CHAT-1); +1 owner 17.12: approvals.assent (OWNER-YES-1)
 
 describe('public settings: the CORE list and the ratchet (SETTINGS-HIDE-1)', () => {
   it(`the ratchet: at most ${PUBLIC_MAX} public settings`, () => {
@@ -1119,5 +1120,32 @@ describe('no retired setting is read or printed in plugin code (GUARD-SCAN-FIX-1
       for (const h of retiredUses(fs.readFileSync(f, 'utf8'), keys)) hits.push({ rel, ...h });
     }
     expect(unexcused(hits, KNOWN_USES), 'a retired setting is ignored; drop the read or the printed name (lib/queueConfig.js RETIRED_SETTINGS)').toEqual([]);
+  });
+});
+
+describe('the read trim and session log settings (READ-TRIM-SETTINGS-1)', () => {
+  /* eslint-disable @typescript-eslint/no-require-imports, @typescript-eslint/no-explicit-any */
+  const RT = require('../../../../plugin/scripts/orchestrator/lib/readTrim.js') as any;
+  const SL = require('../../../../plugin/scripts/orchestrator/lib/sessionLogSize.js') as any;
+  /* eslint-enable @typescript-eslint/no-require-imports, @typescript-eslint/no-explicit-any */
+  const KEYS = ['readGuard.trim', 'readGuard.trimLines', 'readGuard.trimPatterns', 'sessionLog.warnMb'];
+
+  it('each is a settings row with a title and plain help text', () => {
+    for (const k of KEYS) {
+      const row = (R.SETTINGS as Row[]).find((r) => r.key === k);
+      expect(row, k).toBeTruthy();
+      expect(row!.title.length, k).toBeGreaterThan(0);
+      expect(row!.explanation.length, k).toBeGreaterThan(20);
+    }
+  });
+
+  it('the STANDARD defaults are the ones readTrim.js and sessionLogSize.js use built in', () => {
+    const built = RT.trimSettings({});
+    expect(QC.STANDARD.readGuard.trim).toBe(built.trim);
+    expect(QC.STANDARD.readGuard.trimLines).toBe(RT.TRIM_LINES);
+    expect(QC.STANDARD.readGuard.trimPatterns).toEqual([]);
+    expect(RT.trimSettings(QC.STANDARD.readGuard)).toEqual(built);
+    expect(QC.STANDARD.sessionLog.warnMb).toBe(SL.DEFAULT_MB);
+    expect(SL.thresholdBytes(QC.STANDARD)).toBe(SL.thresholdBytes({}));
   });
 });

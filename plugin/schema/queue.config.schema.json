@@ -2542,6 +2542,21 @@
           "description": "Outline in the read denial. A denied whole-file Read of a large file also lists the file's headings and top-level declarations with their line numbers (Markdown, JS/TS, SQL; at most 60), so the agent can read with offset and limit straight away. Off: the denial text without it.",
           "default": true,
           "type": "boolean"
+        },
+        "trim": {
+          "description": "Trim long reads. A whole-file Read of a lockfile, a log, the queue's own data, a saved tool output or a file over the read stop returns only its first lines (the last lines for a log) with a note, instead of being stopped. Off: such a read is stopped as before.",
+          "default": true,
+          "type": "boolean"
+        },
+        "trimLines": {
+          "description": "Trimmed read (lines). How many lines a trimmed read returns (400 by default).",
+          "default": 400,
+          "type": "integer"
+        },
+        "trimPatterns": {
+          "description": "More files to trim. More file patterns, relative to the project root, that count as noise and are read trimmed from the top.",
+          "default": [],
+          "type": "array"
         }
       }
     },
@@ -2814,6 +2829,16 @@
           "description": "Secret scan time limit (ms). The time limit per git or gitleaks call in the secret scan. A scan that does not finish in time makes the push ask you first; it is never let through unchecked.",
           "default": 3000,
           "type": "integer"
+        }
+      }
+    },
+    "sessionLog": {
+      "type": "object",
+      "properties": {
+        "warnMb": {
+          "description": "Session log warning (MB). When the orchestrator session's own log grows past this size, you get one line a day advising a restart of Claude Code with continue, so compactions stay cheap. 200 by default; 0 = off.",
+          "default": 200,
+          "type": "number"
         }
       }
     },
