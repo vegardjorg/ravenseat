@@ -41,5 +41,11 @@ describe('mergeGuard warnOnly', () => {
     expect(w.eased).toEqual([]);
     const g = MG.assessGuard({ changes: [change(p)], ownedFiles: ['a.js'], protectedPaths: PROT, warnOnly: [], stopAll: true });
     expect(g.stop).toBe(true);
+    // KS-S58 (review tests#1 L2): warnOnly [] without stopAll: the test file is an ordinary protected file, so it warns
+    // as eased (no stop), never as a plain test-folder warning.
+    const e = MG.assessGuard({ changes: [change(p)], ownedFiles: ['a.js'], protectedPaths: PROT, warnOnly: [] });
+    expect(e.stop).toBe(false);
+    expect(e.guardWarned.map((v: { path: string }) => v.path)).toEqual([p]);
+    expect(e.eased).toEqual([p]);
   });
 });
