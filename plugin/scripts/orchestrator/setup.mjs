@@ -17,6 +17,8 @@
 //      the project's files show (fillConfigFromProject), and --data-folder <dir> as its dataFolder (also used for
 //      .gitignore and setup-base in the same run). An existing one keeps every field the owner changed; projectName,
 //      the gates and the areas still on the example's values get the project's own (fillExampleFields).
+//      A new config gets "$schema" (editor autocomplete and checks, lib/configSchema.js); an existing one only with
+//      --settings and only when the key is missing. An existing "$schema" is never replaced.
 //   --root .ravenseat (IN-5, opt-in): steps 1 to 3 write into .ravenseat/ instead (.ravenseat/queue.config.json with
 //      dataFolder .ravenseat/data, .ravenseat/CLAUDE.queue.md, .ravenseat/queue/ for the docs), and step 5 writes
 //      @.ravenseat/CLAUDE.queue.md. lib/projectRoot.js configHome decides; an existing root config wins (setupHome).
@@ -462,6 +464,14 @@ export function setupProject(o) {
   // own branch and checks, so a first run does not start on the example's values.
   const exampleText = fs.readFileSync(path.join(PLUGIN_ROOT, 'queue.config.example.json'), 'utf8');
   copy(path.join(PLUGIN_ROOT, 'queue.config.example.json'), configTo, false, false);
+  // ECO-1 (lib/configSchema.js): "$schema" for editor autocomplete and checks, in a new config, or on --settings when the
+  // key is missing; an existing "$schema" is never replaced.
+  const CS = require('./lib/configSchema.js');
+  const schemaStep = (text, isNew) => {
+    const s = CS.setupSchemaStep({ text, isNew, settings: !!o.settings, ref: CS.schemaRef(configTo, t, PLUGIN_ROOT) });
+    if (s.note) log.notes.push(s.note);
+    return s;
+  };
   if (configIsNew) {
     const filled = fillConfigFromProject(exampleText, t);
     let text = filled.text;
@@ -470,12 +480,13 @@ export function setupProject(o) {
       text = setJsonValue(text, 'dataFolder', dataFolder);
       filled.notes.push(`queue.config.json: dataFolder ${dataFolder} (--data-folder; the time log is in it)`);
     }
-    write(configTo, text);
+    write(configTo, schemaStep(text, true).text);
     log.notes.push(...filled.notes);
   } else {
     // A config copied by hand from the example (IN-2b): the fields still on the example's values get the project's own.
     const filled = fillExampleFields(fs.readFileSync(configTo, 'utf8'), exampleText, t);
-    if (filled.fields.length) write(configTo, filled.text);
+    const s = schemaStep(filled.text, false);
+    if (filled.fields.length || s.added) write(configTo, s.text);
     log.notes.push(...filled.notes);
   }
   // The configuration the later steps use: with --dry the new config is not on disk, so the data folder is laid over.
