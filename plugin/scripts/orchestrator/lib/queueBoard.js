@@ -543,8 +543,6 @@ function buildBoard(
       // only in Review and only when there are any, so the response does not grow for other cards.
       ...(o.status === 'review' && RI.openItems(o).length ? { review_items: RI.openItems(o).map(RI.itemLine) } : {}),
       ...(o.status === 'review' && o.merge_conflict ? { merge_conflict: mergeConflictRow(o.merge_conflict) } : {}),
-      ...(['review'].includes(o.status) && require('./reviewItems.js').openItems(o).length ? { review_items: require('./reviewItems.js').openItems(o).map(require('./reviewItems.js').itemLine) } : {}),
-      ...(o.merge_conflict ? { merge_conflict: { files: (Array.isArray(o.merge_conflict.files) ? o.merge_conflict.files : []).map((f) => String(f?.file ?? f)) } } : {}),
       // "Unlocks N" and the chain (only when they exist, so the response does not grow for cards without a chain).
       unlocks: lockState.count
         ? { count: lockState.count, minutes: lockState.minutes, direct: lockState.direct }
