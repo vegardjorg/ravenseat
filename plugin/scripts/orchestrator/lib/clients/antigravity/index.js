@@ -246,22 +246,23 @@ function forExecution(execution) {
    * AGW-1: the line pick (start) and resume print for a hand run, as an instruction a person follows, not the raw intent
    * JSON (sameTurnBlock keeps that form: lib/autonomy.js AGENT_LINE and receive's summary parse it). One line: the
    * paths are refused with a line break (places) and JSON-quoted; the multi-line prompt is named by its mission file.
-   * It carries the attempt and its base (CLW-1) and says the run is read-only here (readOnlyOnly, until build plan B6).
+   * It carries the attempt and its base (CLW-1). Read-only for every task until build plan B6 (readOnlyOnly, as Codex
+   * CX-0b; fix round 1, M1): Workspace inherit and write tools off, whatever the role, so the add/edit warning is true.
    */
   function handRunLine(d, lead) {
-    const x = dispatch(d);
+    const x = dispatch(d && execution === 'native' ? { ...d, workspaceMode: 'inherit' } : d);
     const { prompt } = places(d);
     const how =
       execution === 'native'
-        ? `in Antigravity call invoke_subagent with TypeName ${x.subagent.TypeName}, Role ${JSON.stringify(x.subagent.Role)}, Model ${x.model}, Workspace ${x.subagent.Workspace}`
+        ? `in Antigravity call invoke_subagent with TypeName ${x.subagent.TypeName}, Role ${JSON.stringify(x.subagent.Role)}, Model ${x.model}, Workspace ${x.subagent.Workspace}, write tools off`
         : `in a terminal run ${x.command} ${x.args.slice(0, -1).join(' ')} <the prompt>`;
     const attempt = attemptLines(d).length ? ` and add attempt=${d.attempt_id} to it` : '';
     const base = attempt && /^[0-9a-f]{4,64}$/i.test(d.base_sha ?? '') ? ` (attempt ${d.attempt_id} from base ${d.base_sha})` : '';
     return (
       `${lead}: ${how}, in the worktree ${JSON.stringify(x.cwd)}. ` +
-      `Prompt: read the mission file ${JSON.stringify(prompt)} and follow it; start the final reply with the RESULT or FINDINGS line${attempt}${base}. ` +
+      `Prompt: read the mission file ${JSON.stringify(prompt)} and follow it, read-only (no file changes, no commits); start the final reply with the RESULT or FINDINGS line${attempt}${base}. ` +
       `Save the final reply as ${JSON.stringify(x.report)}. ` +
-      'Read-only here until build plan B6 verifies the hooks: take its report, not file changes or commits; never BypassSandbox=true, push or merge.'
+      'Read-only here until build plan B6 verifies the hooks: take its report only; never BypassSandbox=true, push or merge.'
     );
   }
 

@@ -63,16 +63,18 @@ The adapter (`lib/clients/antigravity/`) is pure as well: it builds a dispatch i
 registers a hook or writes a file.
 
 - The line `pick` prints (and `resume` for a fix round) is an instruction to follow by hand, on one line: in
-  Antigravity call `invoke_subagent` with the role (`TypeName`, `Role`), the model and the `Workspace` mode, in the
-  task's worktree; the prompt is "read the mission file and follow it", with the RESULT line first and the attempt id
-  when `pick` reserved one; save the final reply as the report file the line names.
-- Read-only for now: no Ravenseat hook guards an Antigravity run yet, and whether hooks fire inside its subagents is
-  open (build plan B6). So `add` and `edit` warn when an Antigravity task has class K, D or D+, as for Codex, and the
-  printed line says to take the report, not file changes or commits. Class U fits.
+  Antigravity call `invoke_subagent` with the role (`TypeName`, `Role`) and the model, `Workspace` inherit and write
+  tools off, in the task's worktree; the prompt is "read the mission file and follow it, read-only", with the RESULT
+  line first and the attempt id when `pick` reserved one; save the final reply as the report file the line names.
+- Read-only for now, for every task: no Ravenseat hook guards an Antigravity run yet, and whether hooks fire inside
+  its subagents is open (build plan B6). So the printed line never gives write tools or a `share`/`branch` workspace,
+  whatever the role, and `add` and `edit` warn when an Antigravity task has class K, D or D+, as for Codex. Class U fits.
+- A fix round: `resume` prints a new hand run with the round's mission (the line above). Only when `resume` can name
+  the agent that delivered does it print a `send_message` line to continue that agent instead (`continueLine`).
 - The orchestrator's own same-turn lines keep the intent as JSON (`Antigravity dispatch intent {...}`), since the
   queue reads them back.
-- Capabilities: `sandbox` no (the `agy --sandbox` form is not the registered one), `resume` yes (a fix round can
-  continue the agent with `send_message`), `usage` no, `hooks` no, `cloud` no.
+- Capabilities: `sandbox` no (the `agy --sandbox` form is not the registered one), `resume` yes (the `send_message`
+  line above), `usage` no, `hooks` no, `cloud` no.
 
 **To be checked:** nothing here has run against a real Antigravity yet; what is still unverified is listed in the
 adapter's `readiness` and the facts in `lib/clients/antigravity/facts.js`.

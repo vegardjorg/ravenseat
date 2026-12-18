@@ -192,7 +192,8 @@ describe('antigravity hand-run line and read-only (AGW-1)', () => {
     for (const line of [AG.startLine(d), AG.resumeLine(d)]) {
       expect(line).not.toMatch(/dispatch intent|\{"/);
       expect(line).not.toMatch(/[\r\n\u2028\u2029]/);
-      expect(line).toContain(`invoke_subagent with TypeName ${x.subagent.TypeName}, Role "Ravenseat track AG9", Model ${x.model}, Workspace share`);
+      expect(line).toContain(`invoke_subagent with TypeName ${x.subagent.TypeName}, Role "Ravenseat track AG9", Model ${x.model}, Workspace inherit, write tools off`);
+      expect(line).toContain('and follow it, read-only (no file changes, no commits)');
       expect(line).toContain('in the worktree ".claude/worktrees/queue-AG9"');
       expect(line).toContain('read the mission file "<scratch>/prompt-AG9.md"');
       expect(line).toContain(`Save the final reply as ${JSON.stringify(x.report)}`);
@@ -201,6 +202,18 @@ describe('antigravity hand-run line and read-only (AGW-1)', () => {
     }
     expect(AG.startLine(d)).toMatch(/^Antigravity, run AG9 by hand \(native; not an agent of this session\): /);
     expect(AG.resumeLine(d)).toMatch(/^Antigravity, run the fix round AG9 by hand/);
+  });
+
+  it('read-only for every task until B6 (fix round 1, M1): a writing role or an asked-for share workspace still prints inherit', () => {
+    for (const over of [{ role: 'track-d' }, { role: 'researcher' }, { workspaceMode: 'share' }, { role: 'triage' }]) {
+      const d = { ...pick(), ...over };
+      for (const line of [AG.startLine(d), AG.resumeLine(d)]) {
+        expect(line).toMatch(/Workspace inherit, write tools off/);
+        expect(line).not.toMatch(/Workspace (share|branch)/);
+      }
+    }
+    // The intent the orchestrator's own lines carry is unchanged (B4 decides the writing form there).
+    expect(AG.dispatch(pick()).subagent.Workspace).toBe('share');
   });
 
   it('carries the attempt and its base, and refuses an attempt id that is not a plain word', () => {
