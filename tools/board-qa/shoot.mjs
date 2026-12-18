@@ -42,17 +42,17 @@ let cleaned = false;
 async function cleanup() {
   if (cleaned) return;
   cleaned = true;
-  try { if (ws && ws.readyState === 1) { ws.send(JSON.stringify({ id: 999999, method: 'Browser.close' })); await sleep(800); } } catch {}
-  try { ws?.close(); } catch {}
-  try { edge.kill(); } catch {}
+  try { if (ws && ws.readyState === 1) { ws.send(JSON.stringify({ id: 999999, method: 'Browser.close' })); await sleep(800); } } catch { /* best effort */ }
+  try { ws?.close(); } catch { /* best effort */ }
+  try { edge.kill(); } catch { /* best effort */ }
   try {
     const leaf = path.basename(profile).replace(/'/g, '');
     execFileSync('powershell.exe', ['-NoProfile', '-Command',
       `Get-CimInstance Win32_Process -Filter "Name='${EXE}'" | Where-Object { $_.CommandLine -like '*${leaf}*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }`],
       { stdio: 'ignore', timeout: 30000 });
-  } catch {}
+  } catch { /* best effort */ }
   // Edge holds file locks for a moment after it dies, so the profile removal retries for up to ~10 s.
-  for (let i = 0; i < 20 && fs.existsSync(profile); i++) { try { fs.rmSync(profile, { recursive: true, force: true }); } catch {} if (fs.existsSync(profile)) await sleep(500); }
+  for (let i = 0; i < 20 && fs.existsSync(profile); i++) { try { fs.rmSync(profile, { recursive: true, force: true }); } catch { /* best effort */ } if (fs.existsSync(profile)) await sleep(500); }
 }
 const watchdog = setTimeout(async () => { console.log('shoot.mjs: watchdog hit, shutting Edge down'); await cleanup(); process.exit(2); }, Number(process.env.SHOT_TIMEOUT_MS || 600000));
 for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(sig, async () => { await cleanup(); process.exit(130); });

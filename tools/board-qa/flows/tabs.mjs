@@ -72,8 +72,11 @@ export default [
       const title = await q.page.title();
       const m = /^\((\d+)\)/.exec(title);
       q.check(m, `the browser tab title starts with the count (title "${title}")`);
+      // The Decisions tab marker carries the same count (data-count, and "Decisions, N waiting" as its name).
+      const badge = await q.page.locator('#show-decisions').getAttribute('data-count');
+      q.check(badge === m[1], `the Decisions marker (${badge}) matches the title count ${m[1]}`);
       await q.step('open Decisions', () => q.openTab('decisions'));
-      await q.expectText(`${m[1]} waiting on you`);
+      await q.expectText('Decide', '#board');
     },
   },
 ];

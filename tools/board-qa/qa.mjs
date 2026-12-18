@@ -113,13 +113,34 @@ function boardReady() {
   return (b && !b.hidden && b.childElementCount > 0) || (plans && !plans.hidden && plans.childElementCount > 0);
 }
 
+/**
+ * BOARD_QA_IGNORE=<regular expression>: errors that match are noted in katalog.json (`ignored`) but fail nothing, for a
+ * known bug that already has a task, so the rest of a flow still runs. Unset: every error fails its step.
+ */
+const IGNORE = process.env.BOARD_QA_IGNORE ? new RegExp(process.env.BOARD_QA_IGNORE) : null;
+
 /** Watches one page for console errors and page errors; take() returns what came since the last take(). */
 function crashGuard(page) {
   let errors = [];
+  const add = (text) => {
+    if (IGNORE?.test(text)) katalog.ignored.push(text);
+    else errors.push(text);
+  };
   page.on('console', (m) => {
-    if (m.type() === 'error') errors.push(`console.error: ${m.text().slice(0, 400)}`);
+    if (m.type() !== 'error') return;
+    // The source: a failed resource names no URL in its text. Only the path, so no host or port lands in the notes.
+    let where = '';
+    try {
+      const loc = m.location();
+      if (loc?.url) where = ` (at ${new URL(loc.url).pathname}${loc.lineNumber ? `:${loc.lineNumber}` : ''})`;
+    } catch {
+      /* no location */
+    }
+    // The browser asks for /favicon.ico on its own on the first page; the board serves none. Not a board error.
+    if (where.startsWith(' (at /favicon.ico')) return;
+    add(`console.error: ${m.text().slice(0, 400)}${where}`);
   });
-  page.on('pageerror', (e) => errors.push(`page error: ${String(e.stack || e.message).slice(0, 600)}`));
+  page.on('pageerror', (e) => add(`page error: ${String(e.stack || e.message).slice(0, 600)}`));
   return {
     take() {
       const e = errors;
@@ -143,6 +164,9 @@ const katalog = {
   repo: REPO,
   stills: [],
   flows: [],
+  // Errors that matched BOARD_QA_IGNORE: kept here so an ignored error is still on record.
+  ignore: IGNORE?.source ?? null,
+  ignored: [],
 };
 let board = null;
 let browser = null;
@@ -152,7 +176,8 @@ async function cleanup() {
   if (cleaned) return;
   cleaned = true;
   try {
-    await browser?.close();
+    // A browser that does not close within 10 s must not keep the run open.
+    if (browser) await Promise.race([browser.close(), sleep(10000)]);
   } catch {
     /* the browser is gone already */
   }
@@ -333,19 +358,20 @@ function flowApi(flow, page, guard, entry) {
     async expectVisible(target, what = String(target), ms = 5000) {
       const loc = typeof target === 'string' ? page.locator(target) : target;
       try {
-        await loc.first().waitFor({ state: 'visible', timeout: ms });
+        // The first VISIBLE match: a text can also stand in a hidden tooltip or a closed section.
+        await loc.filter({ visible: true }).first().waitFor({ state: 'visible', timeout: ms });
       } catch {
         fail(`expected visible: ${what}`);
       }
       entry.assertions.push(`visible: ${what}`);
     },
-    /** Asserts that a locator (or a selector) is hidden or gone within `ms`. */
+    /** Asserts that no match of a locator (or a selector) is visible within `ms`. */
     async expectHidden(target, what = String(target), ms = 5000) {
       const loc = typeof target === 'string' ? page.locator(target) : target;
-      try {
-        await loc.first().waitFor({ state: 'hidden', timeout: ms });
-      } catch {
-        fail(`expected hidden: ${what}`);
+      const end = Date.now() + ms;
+      while ((await loc.filter({ visible: true }).count()) > 0) {
+        if (Date.now() > end) fail(`expected hidden: ${what}`);
+        await sleep(200);
       }
       entry.assertions.push(`hidden: ${what}`);
     },
@@ -422,6 +448,11 @@ function writeNotes() {
       const last = f.steps.filter((s) => !s.ok).at(-1);
       lines.push(`- ${f.name} (${f.file}): ${f.error}${last ? ` (picture ${last.file})` : ''}${f.trace ? `, trace ${f.trace}` : ''}`);
     }
+    lines.push('');
+  }
+  if (katalog.ignored.length) {
+    lines.push(`## Ignored errors (BOARD_QA_IGNORE ${katalog.ignore})`, '');
+    for (const e of [...new Set(katalog.ignored)]) lines.push(`- ${e.slice(0, 200)}`);
     lines.push('');
   }
   const skipped = stills.filter((s) => s.skipped && s.ok);
