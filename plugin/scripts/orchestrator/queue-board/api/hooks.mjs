@@ -4,14 +4,15 @@
 // GET /api/hooks lists every catalog sample (lib/hookCatalog.js SAMPLES: name, event, what it does, blockable, on or
 // off for this project, edited by you) and every other hook under hooks.<event> in queue.config.json ("your own
 // hook", read only), each with the last run from <dataFolder>/hooks.log when the log has one. The env variables a
-// sample reads are shown as set or not set, never the value. POST /api/hooks { name, on, block? } runs the same code as
-// `ravenseat hooks enable|disable <name>` (hookCatalog.enableSample / disableSample): no second implementation.
+// sample reads are shown as set or not set, never the value. An own hook's command is shown redacted (shownCmd).
+// POST /api/hooks { name, on, block? } runs the same code as `ravenseat hooks enable|disable <name>`
+// (hookCatalog.enableSample / disableSample): no second implementation.
 //
 // Both are off in demo mode (409, the demo board must never write the real project's config). lib/demoMode.js
 // refuses an unknown route already; the check here holds even if the allow-list ever names these routes.
 //
-// The pure part (hooksList, hooksToggle, sampleEnv, lastRuns) takes its paths as arguments, so the tests run it on a
-// temp project. hookRoutes(ctx) binds it to the server's context.
+// The pure part (hooksList, hooksToggle, sampleEnv, lastRuns, shownCmd) takes its paths as arguments, so the tests run
+// it on a temp project. hookRoutes(ctx) binds it to the server's context.
 //
 // Used by: queue-board.mjs (GET line and write()). Tested in tests/orchestrator/lib/__tests__/queueBoardHooks.test.ts.
 // =============================================================
@@ -38,6 +39,16 @@ const readText = (file) => {
     return null;
   }
 };
+
+/** Control characters (C0, DEL) and the two Unicode line breaks as one space each: one line stays one line. */
+function oneLine(s) {
+  let out = '';
+  for (const c of String(s ?? '')) {
+    const n = c.codePointAt(0);
+    out += n < 0x20 || n === 0x7f || n === 0x2028 || n === 0x2029 ? ' ' : c;
+  }
+  return out;
+}
 
 /**
  * The env variables a sample reads: every `const ENV = 'NAME'` in its source (the notify samples name their one
@@ -93,6 +104,22 @@ function readLogTail(file) {
   }
 }
 
+/**
+ * An own hook's command as the page shows it: redacted like every stored agent text (lib/storeText.js: the secret
+ * scan's patterns, JWT, Bearer, name=value), each URL cut to its scheme and host (a webhook's path or query is its
+ * secret, and most webhook formats have no pattern; user:password@ goes too), control characters as spaces, at most
+ * 300 characters. A failed redaction shows the WITHHELD text, never the raw command.
+ * @param {string[]} cmd
+ * @returns {string}
+ */
+export function shownCmd(cmd) {
+  const ST = require('../../lib/storeText.js');
+  const text = ST.storeText(cmd.join(' ').slice(0, 4000));
+  if (text === ST.WITHHELD) return text;
+  const cut = text.replace(/\b([a-z][a-z0-9+.-]*:\/\/)(?:[^\s/@]*@)?([^\s/?#@]+)[^\s]*/gi, (whole, scheme, host) => (whole === `${scheme}${host}` ? whole : `${scheme}${host}/…`));
+  return oneLine(cut).slice(0, 300);
+}
+
 /** True when a config entry runs this script (the same rule as hookCatalog: "./" and backslashes count as the same). */
 function runsScript(entry, rel) {
   return isObject(entry) && Array.isArray(entry.cmd) && entry.cmd.some((a) => typeof a === 'string' && a.replace(/\\/g, '/').replace(/^\.\//, '') === rel);
@@ -145,7 +172,7 @@ export function hooksList({ root, configFile, folder, env = process.env, sampleD
       if ([...sampleRels].some((rel) => runsScript(e, rel))) continue;
       const cmd = e.cmd.map((a) => String(a));
       const name = UH.hookName(cmd);
-      own.push({ event, name, cmd: cmd.join(' ').slice(0, 300), required: e.required === true, last: runs.get(`${event} ${name}`) ?? null });
+      own.push({ event, name, cmd: shownCmd(cmd), required: e.required === true, last: runs.get(`${event} ${name}`) ?? null });
     }
   }
   return { ok: true, samples, own, configError };
@@ -193,7 +220,10 @@ export function hookRoutes(ctx) {
     hooks: (b) => {
       if (ctx.demoOn) return { status: 409, answer: { ok: false, message: DEMO_REFUSAL } };
       const r = hooksToggle(b, where());
-      console.log(`${new Date().toLocaleTimeString('en-GB')} hooks ${b?.on ? 'enable' : 'disable'} ${String(b?.name ?? '').slice(0, 40)}: ${r.answer.ok ? 'ok' : 'failed'}`);
+      // The name is logged only when it is a catalog sample (the same sampleFor as hooksToggle), so a request can never
+      // forge a console line; oneLine holds even if a sample name ever had a control character.
+      const name = typeof b?.name === 'string' && HC.sampleFor(b.name) ? oneLine(b.name).slice(0, 40) : '(unknown sample)';
+      console.log(`${new Date().toLocaleTimeString('en-GB')} hooks ${b?.on === true ? 'enable' : 'disable'} ${name}: ${r.answer.ok ? 'ok' : 'failed'}`);
       return r;
     },
   };

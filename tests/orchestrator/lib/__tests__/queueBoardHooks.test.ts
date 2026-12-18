@@ -7,12 +7,12 @@
 // through lib/hookCatalog.js (the same code as `ravenseat hooks enable|disable`); (3) env variables are sent as
 // set / not set only, never their value; (4) demo mode refuses both routes. Unit level: no server, no child process.
 // =============================================================
-import { describe, it, expect, afterAll } from 'vitest';
+import { describe, it, expect, afterAll, vi } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
-import { hooksList, hooksToggle, hookRoutes, sampleEnv, lastRuns, DEMO_REFUSAL } from '../../../../plugin/scripts/orchestrator/queue-board/api/hooks.mjs';
+import { hooksList, hooksToggle, hookRoutes, sampleEnv, shownCmd, lastRuns, DEMO_REFUSAL } from '../../../../plugin/scripts/orchestrator/queue-board/api/hooks.mjs';
 
 const require = createRequire(import.meta.url);
 const ORCH = path.join(__dirname, '..', '..', '..', '..', 'plugin', 'scripts', 'orchestrator');
@@ -132,6 +132,40 @@ describe('env shown as set or not set, never the value', () => {
     expect(r.samples.find((s: Sample) => s.name === 'ntfy-owner-needed').env).toEqual([{ name: 'NTFY_TOPIC', set: false }]);
     expect(JSON.stringify(r)).not.toContain(secret);
     expect(JSON.stringify(V.hooksView(r))).not.toContain(secret);
+  });
+});
+
+describe('own hook commands shown redacted', () => {
+  it('cuts URLs to scheme and host, redacts name=value secrets and control characters, and never sends the raw value', () => {
+    const hookPath = ['T000', 'B000', 'fakewebhookpath0000000000'].join('/');
+    const token = 'fake-tok3n-0123456789abcdef';
+    expect(shownCmd(['node', 'n.mjs', `https://hooks.example/services/${hookPath}?x=1`, `--token=${token}`, 'a\r\nb'])).toBe('node n.mjs https://hooks.example/… --token=[REDACTED:generic-secret] a  b');
+    expect(shownCmd(['curl', 'https://user:pw@host.example:8443'])).toBe('curl https://host.example:8443/…');
+    expect(shownCmd(['node', 'a.mjs', 'https://plain.example'])).toBe('node a.mjs https://plain.example');
+    expect(shownCmd(['node', 'x'.repeat(400)])).toHaveLength(300);
+    const p = project({ hooks: { 'after.merge': [{ cmd: ['node', 'scripts/notify.mjs', `https://hooks.example/${hookPath}`], required: false }] } });
+    const r = hooksList({ ...p, env: {} });
+    expect(r.own[0].cmd).toBe('node scripts/notify.mjs https://hooks.example/…');
+    expect(JSON.stringify(r)).not.toContain(hookPath);
+  });
+});
+
+describe('board console line', () => {
+  it('logs a sample name only after the catalog check, so a request cannot forge a line', () => {
+    const p = project();
+    const lines: string[] = [];
+    const spy = vi.spyOn(console, 'log').mockImplementation((s: string) => void lines.push(s));
+    try {
+      const routes = hookRoutes({ demoOn: false, MAIN_TREE: p.root, FOLDER: p.folder, json: () => undefined });
+      routes.hooks({ name: 'evil\r\n12:00:00 hooks enable diff-hygiene: ok', on: true });
+      routes.hooks({ name: 'diff-hygiene', on: 'yes' });
+    } finally {
+      spy.mockRestore();
+    }
+    expect(lines).toHaveLength(2);
+    expect(lines.every((l) => !/[\r\n]/.test(l))).toBe(true);
+    expect(lines[0]).toMatch(/ hooks enable \(unknown sample\): failed$/);
+    expect(lines[1]).toMatch(/ hooks disable diff-hygiene: failed$/);
   });
 });
 
