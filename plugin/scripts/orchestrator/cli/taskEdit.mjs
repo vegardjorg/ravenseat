@@ -277,7 +277,19 @@ export function cmdSet() {
   if (status === 'cancelled') {
     // Nothing is deleted on its own, since the work may be wanted. Said here, so it does not stay unnoticed.
     const branch = r.branch ?? branchFor(id);
-    const info = require('./lib/tidy.js').dropCancelledBranch({ branch, base: CONFIG.baseBranch, run: git, log: (l) => console.log(l) }).dropped ? { exists: false } : branchInfo(branch);
+    // TIDY-CANCEL-SAFE-1: a branch outside the prefix, a protected one or one another open task names is kept, in one line.
+    const drop = require('./lib/tidy.js').dropCancelledBranch({
+      branch,
+      base: CONFIG.baseBranch,
+      run: git,
+      log: (l) => console.log(l),
+      prefix: PREFIX,
+      production: CONFIG.productionBranch ?? null,
+      exclude: CONFIG.excludeBranches ?? [],
+      tasks: read().tasks ?? [],
+      selfId: id,
+    });
+    const info = drop.dropped || drop.kept ? { exists: false } : branchInfo(branch);
     if (info.exists) {
       const worktrees = G.readWorktrees(git);
       const holders = G.worktreesOfBranch(worktrees, (x, y) => git(['merge-base', '--is-ancestor', x, y]) != null, branch, CONFIG.baseBranch);
@@ -658,7 +670,10 @@ function editCheckWarnings(id, bonus) {
     const SC = require('./lib/startChecks.js');
     const fp = SC.failurePathsWanted(task) ? MT.failurePathsCheck(task, text) : { errors: [], lines: [] };
     const mn = MT.mustNeverWarning(task, { gates: CONFIG.gates, protectedPaths: autoAcceptContext(queue).protectedPaths });
-    const lines = SC.editCheckLines(task, { config: CONFIG, tasks: queue.tasks ?? [], ravenseat: CLI });
+    // TIDY-CANCEL-SAFE-1 (review 18.12 #2 H4): the base file list, so the owned-path and test-file hints speak (as add).
+    const listed = BASE && GIT_ROOT ? baseGit(['ls-tree', '-r', '--name-only', `refs/heads/${BASE}`]) : null;
+    const baseFiles = typeof listed === 'string' && listed ? listed.split(/\r?\n/).filter(Boolean) : null;
+    const lines = SC.editCheckLines(task, { config: CONFIG, baseFiles, tasks: queue.tasks ?? [], ravenseat: CLI });
     const out = [...lines, ...fp.lines, ...fp.errors.map((e) => `WARNING: ${id}: ${e}`)];
     if (mn && !out.some((l) => l.startsWith(`WARNING: ${id}: a guard task (`))) out.push(mn);
     return [...new Set(out)];
