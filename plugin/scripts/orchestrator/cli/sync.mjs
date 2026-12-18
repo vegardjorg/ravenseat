@@ -209,6 +209,7 @@ function autoRun({ throttle }) {
   if (queueBranchId()) return null;
   const r = GS.autoSync({
     git: (args) => gitTimed(args, AUTO_GIT_TIMEOUT_MS),
+    gitRemote: (args) => gitTimed(args, AUTO_GIT_TIMEOUT_MS),
     remote: REMOTE,
     base: BASE,
     cli: CLI,

@@ -186,7 +186,8 @@ const firstErr = (s) => String(s ?? '').trim().split(/\r?\n/).filter(Boolean)[0]
 
 /**
  * One pulse round of the automatic sync. All I/O is handed in, so the rules are tested without a repo.
- *   git(args) -> { status, stdout, stderr } in the main checkout;
+ *   git(args) -> { status, stdout, stderr } in the main checkout; gitRemote(args) the same for the fetch, and it must
+ *   carry a time limit (cli/sync.mjs gitTimed with AUTO_GIT_TIMEOUT_MS; local/no-unbounded-spawn); default git;
  *   checkout() -> { head: the checked-out branch, busy: [{ kind }] git operations in progress };
  *   takeLock() -> { ok, release() } the merge lock (never waits);
  *   record({ from, to, behind, ahead, mode, remoteRef }) after the base moved (the git-sync row, the health reset);
@@ -197,6 +198,7 @@ const firstErr = (s) => String(s ?? '').trim().split(/\r?\n/).filter(Boolean)[0]
  */
 function autoSync({
   git,
+  gitRemote = git,
   remote,
   base,
   cli = 'ravenseat',
@@ -215,7 +217,7 @@ function autoSync({
   if (!hasRemote) return res('no-remote');
   if (!autoFetchDue(lastFetchAt, now, every)) return res('throttled');
   const remoteRef = `${remote}/${base}`;
-  const f = git(['fetch', '--no-tags', remote, `refs/heads/${base}:refs/remotes/${remoteRef}`]);
+  const f = gitRemote(['fetch', '--no-tags', remote, `refs/heads/${base}:refs/remotes/${remoteRef}`]);
   if (f.status !== 0) {
     if (/non-fast-forward|\[rejected\]/i.test(String(f.stderr ?? '')))
       return res(

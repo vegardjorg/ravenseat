@@ -24,7 +24,6 @@ const MAX_LINES = 50;
 /** A message longer than this is cut (before the escapes). */
 const MAX_MESSAGE = 200;
 
-// eslint-disable-next-line no-control-regex
 const ANSI = /\u001b\[[0-9;?]*[ -/]*[@-~]/g;
 const SECRET_NAME = /TOKEN|SECRET|PASSW|KEY|CREDENTIAL|AUTH|COOKIE|SESSION|PRIVATE/i;
 
