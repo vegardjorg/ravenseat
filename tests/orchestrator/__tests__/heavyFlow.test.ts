@@ -222,8 +222,11 @@ describe('ravenseat heavy --now (TOKEN-16)', () => {
       path.join(p.folder, 'one.test.js'),
       ["describe('math', () => {", ...passing, "  it('adds wrong', () => { expect(2 + 2).toBe(5); });", '});', ''].join('\n'),
     );
+    // Globals through a config file: --globals is not on isTargetedRun's flag allow list (sec M1), so on the line it
+    // would make --now refuse the run (exit 2). The config needs no import, so the temp folder needs no node_modules.
+    fs.writeFileSync(path.join(p.folder, 'vitest.config.mjs'), 'export default { test: { globals: true } };\n');
     const t0 = Date.now();
-    const r = p.heavy('--now', '--', 'node', VITEST, 'run', '--globals', 'one.test.js');
+    const r = p.heavy('--now', '--', 'node', VITEST, 'run', 'one.test.js');
     expect(r.code).toBe(1);
     expect(r.err).toContain('NO SLOT: a targeted run');
     expect(r.err).not.toMatch(/GATE QUEUE: waiting|FAST LANE/);
