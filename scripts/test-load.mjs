@@ -128,7 +128,8 @@ export function poolFor({ argv = [], env = {}, cores = coreCount(), freeMem = os
   const cliForks = resolveWorkers(flagValue(argv, '--poolOptions.forks.maxForks'), cores);
   let forks = cliForks ?? Math.max(1, Math.min(E2E_LOCAL_FORKS, workers));
   // TESTRAM-1: the memory cap, for every local run that names neither count (a named count is the caller's decision).
-  const cap = cliWorkers === null && cliForks === null ? memoryCap({ env, freeMem, totalMem }) : null;
+  // A malformed --maxWorkers=abc counts as unnamed, as a malformed maxForks does (cicd-RV83, TESTRAM-1 review L2).
+  const cap = resolveWorkers(cliWorkers, cores) === null && cliForks === null ? memoryCap({ env, freeMem, totalMem }) : null;
   let reason = null;
   if (cap && cap.forks < forks) {
     forks = cap.forks;

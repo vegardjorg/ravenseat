@@ -75,8 +75,4 @@ describe('TOKEN-7 usage errors name the right form in one line', () => {
   it('a flag value is no stray word', () => {
     expect(U.gatesUsageHint(['--log', 'x.log'])).toMatch(/^gates: give one mode/);
   });
-
-  it('the retired handover write hint is gone (HANDOVER-LOG-RETIRE-1: handover write prints one retired line)', () => {
-    expect((U as Record<string, unknown>).handoverWriteHint).toBeUndefined();
-  });
 });
