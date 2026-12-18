@@ -97,12 +97,26 @@ export function checkFiles(files, repo = REPO, { e2e = false } = {}) {
   return [...problems, ...e2eProblems];
 }
 
+/**
+ * INSP-64: the red output lines. The first line names the first problem ("REPO GUARDS RED: e2eFiles: ..."), so the
+ * first error line a gate row keeps (orchestratorHelp.firstErrorLine, the test:guards gate) is the failure itself.
+ * A bare header made every repo guard red (e2eFiles, hermeticEnv, renameGuard, noRawQueueSeed) one signature.
+ * @param {string[]} problems checkFiles' problems, at least one
+ * @returns {string[]}
+ */
+export function redLines(problems) {
+  return [
+    `REPO GUARDS RED: ${problems[0]}`,
+    `(the same checks the guard tests make, caught here before commit; ${problems.length} line(s):)`,
+    ...problems,
+  ];
+}
+
 const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 if (isMain) {
   const problems = checkFiles(process.argv.slice(2), REPO, { e2e: true });
   if (problems.length) {
-    console.error('REPO GUARDS RED (the same checks the guard tests make, caught here before commit):');
-    for (const p of problems) console.error(p);
+    for (const l of redLines(problems)) console.error(l);
     process.exit(1);
   }
   console.log('repo guards green (hermeticEnv, renameGuard, noRawQueueSeed, e2eFiles)');

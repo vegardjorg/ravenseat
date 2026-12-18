@@ -378,24 +378,43 @@ function headerPath(raw) {
 
 /**
  * The added line numbers per file from `git diff -U0` output.
+ * cicd-RV98: a hunk's body is counted from its @@ header (old and new line counts), so an added source line that
+ * starts with "++ " (in the diff "+++ ...") or a removed one that starts with "-- " is read as content, never as a
+ * file header. A header is only read between hunks.
  * @param {string} diff
  * @returns {Map<string, Set<number>>}
  */
 function parseAddedLines(diff) {
   const out = new Map();
   let cur = null;
+  let oldLeft = 0;
+  let newLeft = 0;
   for (const line of String(diff ?? '').split(/\r?\n/)) {
+    if (oldLeft > 0 || newLeft > 0) {
+      if (line.startsWith('\\')) continue; // "\ No newline at end of file"
+      if (line.startsWith('-') && oldLeft > 0) {
+        oldLeft--;
+        continue;
+      }
+      if (line.startsWith('+') && newLeft > 0) {
+        newLeft--;
+        continue;
+      }
+      oldLeft = newLeft = 0; // a body shorter than its header said: read this line as a header or hunk
+    }
     if (line.startsWith('+++ ')) {
       const p = headerPath(line.slice(4));
       cur = p ? out.get(p) ?? new Set() : null;
       if (p) out.set(p, cur);
       continue;
     }
-    const h = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@/.exec(line);
-    if (h && cur) {
-      const from = Number(h[1]);
-      const count = h[2] === undefined ? 1 : Number(h[2]);
-      for (let k = 0; k < count; k++) cur.add(from + k);
+    const h = /^@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/.exec(line);
+    if (h) {
+      oldLeft = h[1] === undefined ? 1 : Number(h[1]);
+      const from = Number(h[2]);
+      const count = h[3] === undefined ? 1 : Number(h[3]);
+      newLeft = count;
+      if (cur) for (let k = 0; k < count; k++) cur.add(from + k);
     }
   }
   return out;

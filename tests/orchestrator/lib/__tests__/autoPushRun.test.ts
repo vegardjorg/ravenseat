@@ -206,6 +206,14 @@ describe('PPM-2: the background push worker (runAutoPush)', () => {
     expect(p.remoteHead()).toBe(remote);
     const AP = require('../../../../plugin/scripts/orchestrator/lib/autoPush.js');
     expect(AP.statusLine(readStatus(p.folder))).toBe('Push: paused: remote is ahead, pull and push by hand');
+    // cicd-RV93: push-check (the owner's view) shows the same paused line for the remote-ahead block.
+    fs.writeFileSync(path.join(p.folder, 'queue.config.json'), JSON.stringify(p.cfg));
+    const env = cleanEnv({
+      QUEUE_FOLDER: p.folder, QUEUE_CONFIG: path.join(p.folder, 'queue.config.json'), QUEUE_ROOT: p.folder, QUEUE_GIT: p.repo,
+      QUEUE_TIME_LOG: path.join(p.folder, 'times.jsonl'), QUEUE_TRANSCRIPTS: path.join(p.folder, 'transcripts'),
+    });
+    const c = runNode(path.join(ORCH, 'push-check.mjs'), [], { env, cwd: p.folder });
+    expect(c.stdout).toContain('Push: paused: remote is ahead, pull and push by hand');
   }, 60_000);
 
   it('an offline remote fails the push with attempts counted and no throw', () => {

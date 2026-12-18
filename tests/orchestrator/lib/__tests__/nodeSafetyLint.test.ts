@@ -12,7 +12,7 @@ import path from 'node:path';
 
 import { afterEach, describe, expect, it } from 'vitest';
 
-import { NODE_SAFETY_CHECK, nodeSafetyCheck, precheckMode } from '../../../../plugin/scripts/orchestrator/cli/gates/precheck.mjs';
+import { NODE_SAFETY_CHECK, changedFiles, nodeSafetyCheck, precheckMode } from '../../../../plugin/scripts/orchestrator/cli/gates/precheck.mjs';
 import NS from '../../../../plugin/scripts/orchestrator/lib/nodeSafetyLint.js';
 
 /**
@@ -128,6 +128,43 @@ describe('parseAddedLines', () => {
     const m = NS.parseAddedLines(diff);
     expect([...m.get('a.js')]).toEqual([4, 5, 12]);
     expect(m.has('b.js')).toBe(false);
+  });
+
+  it('cicd-RV98: an added "++ x" line and a removed "-- y" line are hunk content, never a file header', () => {
+    const diff = [
+      'diff --git a/a.js b/a.js',
+      '--- a/a.js',
+      '+++ b/a.js',
+      '@@ -2 +2,3 @@',
+      '--- y',
+      '+++ x',
+      '+second',
+      '+three',
+      '\\ No newline at end of file',
+      '@@ -9,0 +11 @@',
+      '+eleven',
+    ].join('\n');
+    const m = NS.parseAddedLines(diff);
+    expect([...m.keys()]).toEqual(['a.js']);
+    expect([...m.get('a.js')]).toEqual([2, 3, 4, 11]);
+  });
+});
+
+describe('changedFiles: the added-lines diff (cicd-RV98)', () => {
+  it('pins the a/ and b/ prefixes, so diff.mnemonicPrefix or diff.noprefix cannot hide the files', () => {
+    const calls: string[][] = [];
+    const git = (...a: string[]) => {
+      calls.push(a);
+      if (a[0] === 'rev-parse') return 'abc\n';
+      if (a[0] === 'merge-base') return 'fork\n';
+      if (a[0] === 'diff' && a.includes('-U0')) return 'diff --git a/x.js b/x.js\n--- a/x.js\n+++ b/x.js\n@@ -0,0 +1 @@\n+a\n';
+      return '';
+    };
+    const ch = changedFiles({ git, cwd: os.tmpdir(), K: { baseBranch: 'main', remote: 'origin' }, option: () => null });
+    const map = ch.addedLines(['x.js']);
+    const diffCall = calls.find((a) => a[0] === 'diff' && a.includes('-U0'));
+    expect(diffCall).toEqual(expect.arrayContaining(['--src-prefix=a/', '--dst-prefix=b/']));
+    expect([...map.get('x.js')]).toEqual([1]);
   });
 });
 

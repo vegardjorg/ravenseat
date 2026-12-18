@@ -39,7 +39,8 @@ export function changedFiles({ git, cwd, K, option }) {
   const range = trackBase ? `${trackBase}...${option('--track-tip') || 'HEAD'}` : fork;
   const fresh = new Set(trackBase ? [] : lines(untracked));
   const addedLines = (want) => {
-    const diff = git('diff', '-U0', '--no-color', '--no-ext-diff', '--relative', range, '--', ...want);
+    // cicd-RV98: pinned prefixes, so a user's diff.mnemonicPrefix or diff.noprefix cannot change the "+++ b/" header.
+    const diff = git('diff', '-U0', '--no-color', '--no-ext-diff', '--src-prefix=a/', '--dst-prefix=b/', '--relative', range, '--', ...want);
     if (diff == null) return null;
     const map = require('../../lib/nodeSafetyLint.js').parseAddedLines(diff);
     for (const f of want) if (fresh.has(f)) map.set(f, 'all');
