@@ -49,7 +49,7 @@ import { receiveRecord } from './merge/receiveRecord.mjs';
 import { fastForward, mergeChecks } from './merge/mergeChecks.mjs';
 import { mergeSteps, stagingCopy } from './merge/mergeSteps.mjs';
 import { afterMerge, qaAfterMergeStep, tidyAfterMerge } from './merge/afterMerge.mjs';
-import { GE_MODE, stopOnDrift, trackGates } from './merge/evidence.mjs';
+import { GE_MODE, stopOnDrift, trackEvidenceQuery, trackGates } from './merge/evidence.mjs';
 import { containsCommit, gitPathOf, ML, takeMergeLock } from './merge/lock.mjs';
 import * as BLOCKS from './merge/blocks.mjs';
 import { parseMergeArgs, unknownFlagLine } from './merge/mergeFlags.mjs';
@@ -244,9 +244,11 @@ export function evidenceReader() {
  */
 export function evidenceGate(o, tip, entries) {
   if (GE_MODE === 'off' || !tip) return null;
-  const commands = trackGates(o, { tip }).commands;
-  if (!commands.length) return null;
-  return BM.tipGate(o, tip, entries(), { commands, setupHash: require('./lib/gateEvidence.js').setupHash(CONFIG.gates) });
+  const pick = trackGates(o, { tip });
+  if (!pick.commands.length) return null;
+  // AUDIT-1812C-CORE-1 (H1): receive's own query (evidence.mjs trackEvidenceQuery: the { cmd, paths } rows and the track's
+  // changed files), so a green tip whose quick gate skipped a row for its paths is not read as stale.
+  return BM.tipGate(o, tip, entries(), { ...trackEvidenceQuery(pick, tip), setupHash: require('./lib/gateEvidence.js').setupHash(CONFIG.gates) });
 }
 
 /**
@@ -310,16 +312,17 @@ function batchFacts(o, tasks, { register, shared = batchShared() }) {
   // The quick gates on the tip: ravenseat's own evidence (gateEvidence own/external), else receive's gate_check (off).
   const GE = require('./lib/gateEvidence.js');
   // GL-6: the same list receive ran for this track (evidence.mjs trackGates), so its green evidence is not called stale.
-  const commands = trackGates(o, { tip }).commands;
+  const pick = trackGates(o, { tip });
   // EX-S10 (review BM-2 L4): under off, only receive's gate_check ON THIS TIP counts as green; a missing or older one
   // is 'missing' (the task merges solo, where mergeChecks reads it as before), never a free green in the batch.
   if (GE_MODE === 'off') f.gate = GE.mergeStop(o.gate_check, tip) ? 'red' : o.gate_check?.tip === tip && o.gate_check?.ok === true ? 'green' : 'missing';
-  else if (!commands.length) f.gate = 'off';
+  else if (!pick.commands.length) f.gate = 'off';
   else {
     // RV-BM2: a receive gate deferred (wide) or stopped at its budget with nothing red, on this tip: the batch gate decides,
     // as receive's BATCH GATE DECIDES line says (lib/batchMerge.js receiveWaived). HF-1: so does a green entry on exactly
     // this tip under an older gate setup ('stale', capped per batch with staleCap).
-    f.gate = BM.tipGate(o, tip, shared.entries(), { commands, setupHash: GE.setupHash(CONFIG.gates) });
+    // AUDIT-1812C-CORE-1 (H1): with receive's query (trackEvidenceQuery: rows and changed), as mergeChecks asks it.
+    f.gate = BM.tipGate(o, tip, shared.entries(), { ...trackEvidenceQuery(pick, tip), setupHash: GE.setupHash(CONFIG.gates) });
   }
   const doneWhen = typeof o.done_when === 'string' ? o.done_when.trim() : '';
   if (!doneWhen) f.done = 'off';
