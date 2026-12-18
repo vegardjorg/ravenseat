@@ -25,8 +25,8 @@ describe('DECIDE-APPLY-NODIALOG-1: owner flag words in a quoted value', () => {
     expect(AA.overrideFinding(REPRO, { ...ON, tool: 'Bash' })).toBeNull();
   });
 
-  it('tool not known: the flag must stand in every shell reading, so the repro is not held', () => {
-    expect(AA.overrideFinding(REPRO, ON)).toBeNull();
+  it('tool not known: any shell reading that sees the flag holds the line (fail closed)', () => {
+    expect(AA.overrideFinding(REPRO, ON)?.rule).toBe('override-by-owner');
   });
 
   it('the same flag outside quotes is still held, with and without a backslash elsewhere on the line', () => {
@@ -46,5 +46,9 @@ describe('DECIDE-APPLY-NODIALOG-1: owner flag words in a quoted value', () => {
     // bash: `\"` is a literal quote, so --by owner is a real flag; the no-escape reading has it inside "...".
     const line = 'ravenseat add X-1 \\" --by owner \\"';
     expect(AA.overrideFinding(line, { ...ON, tool: 'Bash' })?.rule).toBe('override-by-owner');
+    // AUDIT-1812E-HOTFIX-1: an unknown tool (undefined, Monitor, a client tool) holds it too.
+    for (const tool of [undefined, 'Monitor', 'run_command']) {
+      expect(AA.overrideFinding(line, { ...ON, tool })?.rule, String(tool)).toBe('override-by-owner');
+    }
   });
 });

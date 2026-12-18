@@ -392,18 +392,34 @@ const builtAtRunTime = (w) => !!w && (w.unread ? /[$%`]/.test(w.text) : w.text.i
  */
 function substitutionBodies(text) {
   const out = new Set();
-  for (const mode of ['bash', 'ps']) for (const b of substitutionScan(text, mode)) out.add(b);
+  // AUDIT-1812E-HOTFIX-1 (c): where the scan goes on after a $( body: at its end with quotes honoured, without, or the
+  // larger one; each reading keeps its own quote state, so a skipped " never flips the rest of the line.
+  for (const mode of ['bash', 'ps']) for (const after of ['quoted', 'bare', 'max']) for (const b of substitutionScan(text, mode, after)) out.add(b);
   return [...out];
 }
 
-function substitutionScan(text, mode) {
+// AUDIT-1812E-HOTFIX-1 (b): PowerShell reads the curly and low quotes as ' and " (one UTF-16 unit each, same length).
+const psQuotes = (s) => s.replace(/[‘’‚‛]/g, "'").replace(/[“”„]/g, '"');
+
+function substitutionScan(raw, mode, after = 'max') {
   const out = [];
+  const text = mode === 'ps' ? psQuotes(raw) : raw;
   const n = text.length;
   let open = -1;
   let inDouble = false;
   for (let i = 0; i < n; i++) {
     const ch = text[i];
     if (open < 0) {
+      // AUDIT-1812E-HOTFIX-1 (a): bash's ANSI-C quote $'…', where \ escapes the next character, ends at the first
+      // unescaped single quote. A \$ is a literal $ (an even run of \ before it leaves it a $).
+      if (mode === 'bash' && ch === "'" && !inDouble && text[i - 1] === '$' && /(?:^|[^\\])(?:\\\\)*$/.test(text.slice(0, i - 1))) {
+        let j = i + 1;
+        while (j < n && text[j] !== "'") j += text[j] === '\\' ? 2 : 1;
+        if (j < n) {
+          i = j;
+          continue;
+        }
+      }
       // The escape of each reading: bash's \ before a quote or \, PowerShell's backtick before a quote.
       if (mode === 'bash' && ch === '\\' && /['"\\]/.test(text[i + 1] ?? '')) {
         i++;
@@ -432,7 +448,7 @@ function substitutionScan(text, mode) {
       if ((i - 1 - k) % 2 === 1) continue;
       if (open < 0) open = i;
       else {
-        out.push(text.slice(open + 1, i));
+        out.push(raw.slice(open + 1, i));
         open = -1;
       }
     } else if (open < 0 && (ch === '$' || ch === '<' || ch === '>') && text[i + 1] === '(') {
@@ -451,12 +467,12 @@ function substitutionScan(text, mode) {
         }
         return n;
       });
-      for (const j of new Set(ends)) out.push(text.slice(i + 2, j));
-      i = Math.max(...ends);
+      for (const j of new Set(ends)) out.push(raw.slice(i + 2, j));
+      i = after === 'quoted' ? ends[0] : after === 'bare' ? ends[1] : Math.max(...ends);
     }
   }
   // An unpaired backtick: bash reads the rest of the line as its body (the line fails there, but fail closed).
-  if (open >= 0) out.push(text.slice(open + 1));
+  if (open >= 0) out.push(raw.slice(open + 1));
   return out.filter((b) => b.trim());
 }
 
@@ -939,6 +955,8 @@ function plainQuotesOut(line) {
   for (let i = 0; i < line.length; i++) {
     const ch = line[i];
     if (ch === '\\' || ch === '`' || (ch === '$' && /['"(]/.test(line[i + 1] ?? ''))) return null;
+    // AUDIT-1812E-HOTFIX-1 (d): an unquoted # starts a comment (any #, fail closed): a condition there exempts nothing.
+    if (ch === '#') return out;
     if (ch === "'" || ch === '"') {
       const q = line.indexOf(ch, i + 1);
       if (q < 0) return null;

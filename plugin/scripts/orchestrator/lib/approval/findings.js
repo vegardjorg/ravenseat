@@ -606,7 +606,7 @@ function ownerMissingText(call, why, names = []) {
  * DECIDE-APPLY-NODIALOG-1: does the shell that runs the line see a --by / --set-by owner flag as a flag? commandList
  * reads a line several ways (fail closed), and the reading without backslash escapes splits a JSON value at its `\"`,
  * so owner words inside the value look like flags there. Only the readings of the running shell count (kinds: 'posix'
- * for the Bash tool, 'ps' for the PowerShell tool); with the tool not known, every shell must see one. A shell with no
+ * for the Bash tool, 'ps' for the PowerShell tool); with the tool not known, any shell that sees one counts. A shell with no
  * reading of its own, or readings without kinds, counts as seeing it (fail closed). Pure.
  * @param {{ readings?: object[][], kinds?: string[] }} read @param {string} [tool]
  */
@@ -620,10 +620,12 @@ function ownerFlagSeen(read, tool) {
       const q = x && Array.isArray(x.t) ? callAt(x.t, x.i0) : null;
       return Boolean(q) && ownerFlagOf((q.args ?? []).map(String)) != null;
     });
-  return shells.every((sh) => {
+  const sees = (sh) => {
     const own = lists.filter((_, i) => kinds[i] === sh || kinds[i] === 'both');
     return own.length === 0 || own.some(hasOwnerFlag);
-  });
+  };
+  // AUDIT-1812E-HOTFIX-1: with the tool not known, any shell that sees the flag counts (fail closed).
+  return shells.some(sees);
 }
 
 /** findingOf's answer for a rewritten line that still has something unread: judge the line as written instead. */
