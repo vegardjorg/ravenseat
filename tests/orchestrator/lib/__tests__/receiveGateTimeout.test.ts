@@ -191,3 +191,47 @@ describe('reviewedBase: the fix round gate base (receivePlan-cli "in a fix round
     expect(green).not.toHaveBeenCalled();
   });
 });
+
+// GATE-PATHS-WIRE-1 (review 18.12 H3): receive and merge pass the pick's { cmd, paths } rows and the track's changed files
+// to the evidence match, so a row a --quick run skipped for its paths is reused only when the track touched none of them.
+describe('trackChanged and the evidence query of a path-skipped row', () => {
+  const tip = 'd'.repeat(40);
+  const WEB = { cmd: 'npm --prefix apps/web test', paths: ['apps/web/'] };
+  const rows = [{ cmd: 'npm run lint', paths: null }, WEB];
+  const entry = { sha: tip, kind: 'quick', ok: true, clean: true, time: '1', gates: ['npm run lint'], path_skipped: [WEB.cmd] };
+  const atTop = () => '';
+
+  it('an object-form config: the skipped row is reused only when its paths did not change', async () => {
+    const EV = await loadEvidence();
+    const GE = await import('../../../../plugin/scripts/orchestrator/lib/gateEvidence');
+    const reused = (gitOut: string | null) => {
+      const changed = EV.trackChanged(tip, { git: () => gitOut, prefix: atTop });
+      return GE.latest([entry], { sha: tip, kinds: ['quick', 'full'], commands: rows, changed } as never)?.ok === true;
+    };
+    expect(reused('apps/api/x.ts\0README.md\0')).toBe(true);
+    expect(reused('apps/api/x.ts\0apps/web/src/a.ts\0')).toBe(false);
+    // A failed or empty diff is unknown (null, never []): the gate runs again.
+    expect(reused(null)).toBe(false);
+    expect(reused('')).toBe(false);
+    // The plain command list (the old callers) never counts a skip.
+    expect(GE.latest([entry], { sha: tip, commands: rows.map((r) => r.cmd), changed: ['README.md'] } as never)).toBeNull();
+  });
+
+  it('reads the diff against the base it is given, and null when the root is not at the top of its checkout', async () => {
+    const EV = await loadEvidence();
+    const asked: string[][] = [];
+    const git = (args: string[]) => (asked.push(args), 'a.ts\0');
+    expect(EV.trackChanged(tip, { git, prefix: atTop, base: 'e'.repeat(40) })).toEqual(['a.ts']);
+    expect(asked[0]).toEqual(['diff', '--name-only', '-z', '--no-renames', `${'e'.repeat(40)}...${tip}`]);
+    expect(EV.trackChanged(tip, { git, prefix: () => 'sub/' })).toBeNull();
+    expect(EV.trackChanged(tip, { git, prefix: () => null })).toBeNull();
+    expect(asked).toHaveLength(1);
+    expect(EV.trackChanged(null as never, { git, prefix: atTop })).toBeNull();
+  });
+
+  it('a pick without paths rows asks no git: the plain commands and no changed list', async () => {
+    const EV = await loadEvidence();
+    const q = EV.trackEvidenceQuery({ commands: ['npm run lint'], rows: [{ cmd: 'npm run lint', paths: null }] }, tip);
+    expect(q).toEqual({ commands: [{ cmd: 'npm run lint', paths: null }], changed: null });
+  });
+});

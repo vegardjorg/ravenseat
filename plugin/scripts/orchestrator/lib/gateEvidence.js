@@ -1506,6 +1506,10 @@ function coverageLine(e) {
  * carries its paths, the caller passes the changed files of the commit (`changed`, the real git diff against the base)
  * and none of them matches those paths (lib/gatePaths.js fileMatches, the rule the skip itself used). A plain string,
  * an unknown changed list (null) or a changed file under the paths: not covered, so the gate runs. Pure.
+ * GATE-PATHS-WIRE-1 (review 18.12 security L1, L2): an empty list counts as unknown too (a diff that failed or came
+ * back empty must never read as "nothing under the paths"). The names must be relative to the project root, as the
+ * config's paths are: the caller passes null when the root is not at the top of its checkout (lib/gatePaths.js sameRoot;
+ * cli/merge/evidence.mjs trackChanged).
  * @param {object} e
  * @param {unknown[]} commands
  * @param {{ changed?: string[]|null }} [o]
@@ -1515,7 +1519,7 @@ function covers(e, commands, { changed = null } = {}) {
   const skipped = new Set(commandList(e?.path_skipped));
   const files = Array.isArray(changed) ? changed.filter((f) => typeof f === 'string') : null;
   const untouched = (paths) => {
-    if (!files || files.length !== changed.length) return false;
+    if (!files || !files.length || files.length !== changed.length) return false;
     const GP = require('./gatePaths.js');
     return !files.some((f) => GP.fileMatches(paths, f));
   };

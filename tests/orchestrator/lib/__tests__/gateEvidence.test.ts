@@ -88,6 +88,8 @@ describe('object gate rows and path-skipped rows', () => {
     expect(q(null)).toBe('missing');
     expect(q(undefined)).toBe('missing');
     expect(q(['README.md', 7])).toBe('missing');
+    // GATE-PATHS-WIRE-1 (security L1): an empty list is unknown too, never "nothing under the paths".
+    expect(q([])).toBe('missing');
     // The row given as a plain string has no paths to check: a skip never covers it.
     expect(GE.verdict(skipped, { sha: A, commands: ['npm test', WEB.cmd], changed: ['README.md'] } as never)).toBe('missing');
     // A row the entry did not skip (and did not run) is never covered, whatever changed.
