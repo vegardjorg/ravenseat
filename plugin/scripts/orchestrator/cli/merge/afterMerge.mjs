@@ -353,7 +353,8 @@ function deleteCloudBranch(branch) {
       cwd: GIT_ROOT,
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'ignore'],
-      env: { ...process.env, GIT_TERMINAL_PROMPT: '0' },
+      // FIX-GCM-PROMPT-1: no Git Credential Manager window either (GCM_INTERACTIVE=never).
+      env: require('./lib/gitSync.js').quietGitEnv(process.env),
       timeout: DELETE_TIMEOUT_MS,
       windowsHide: true,
     });
