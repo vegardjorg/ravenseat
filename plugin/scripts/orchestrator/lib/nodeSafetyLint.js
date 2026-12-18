@@ -246,7 +246,20 @@ function missesWindowsHide(args, form) {
   else if (list[1] !== undefined && !isArray(list[1]) && /opt|^o$/i.test(list[1])) return false;
   if (opt === undefined) return true;
   if (!isObject(opt)) return false; // a variable or a helper call: unknown, skipped
-  return !/\.\.\./.test(opt);
+  return !spreadsAtTop(opt);
+}
+
+/** LINT-NODE-2 (M5): does the object literal spread another object at its own top level (`{ ...base }`)? A nested
+ * spread (`{ env: { ...process.env } }`) cannot carry windowsHide in. */
+function spreadsAtTop(obj) {
+  let depth = 0;
+  for (let i = 0; i < obj.length; i++) {
+    const c = obj[i];
+    if (c === '(' || c === '[' || c === '{') depth++;
+    else if (c === ')' || c === ']' || c === '}') depth--;
+    else if (depth === 1 && obj.startsWith('...', i)) return true;
+  }
+  return false;
 }
 
 const CALL = /(^|[^\w$.])((?:cp|CP|childProcess|child_process|ChildProcess)\.)?(spawnSync|spawn|execFileSync|execFile|execSync)\s*\(/g;
@@ -279,15 +292,18 @@ function spawnFindings(b, push) {
     if (/^\s*\{/.test(b.slice(close + 1, close + 40))) continue; // a method definition, not a call
     const form = name === 'execSync' ? 'command' : 'file';
     if (missesWindowsHide(splitArgs(b, open, close), form)) push(start, 'spawn-windows-hide');
-    if ((name === 'spawnSync' || name === 'execFileSync') && readsStdoutUnchecked(b, start, close)) push(start, 'spawn-unchecked');
+    if ((name === 'spawnSync' || name === 'execFileSync') && readsStdoutUnchecked(b, start, close, name)) push(start, 'spawn-unchecked');
   }
 }
 
-/** Is the result of the sync call (start..close) read for .stdout with no check? */
-function readsStdoutUnchecked(b, start, close) {
+/**
+ * Is the result of the sync call (start..close) read for .stdout with no check? An outer try covers only
+ * execFileSync, which throws on a bad exit; spawnSync never throws there, so it needs its status check (LINT-NODE-2 M6).
+ */
+function readsStdoutUnchecked(b, start, close, name = 'spawnSync') {
   const before = b.slice(Math.max(0, start - 200), start);
   const after = b.slice(close + 1, close + 40);
-  if (insideTry(b, start)) return false;
+  if (name !== 'spawnSync' && insideTry(b, start)) return false;
   if (/^\s*(\?\.|\.)\s*stdout\b/.test(after)) return true;
   const destructure = /\b(?:const|let|var)\s*\{([^{}]*)\}\s*=\s*$/.exec(before);
   if (destructure) return /\bstdout\b/.test(destructure[1]) && !/\b(status|error)\b/.test(destructure[1]);
@@ -315,6 +331,14 @@ function bomFindings(b, text, push) {
   }
 }
 
+/**
+ * LINT-NODE-2 (H3): the name a value right before this point is assigned to: a declaration (`const x = `), a
+ * re-assignment at a statement start (`x = `), either directly or as a ternary branch (`x = c ? HERE` or
+ * `x = c ? y : HERE`). A member target (`o.x = `) and a comparison (`a === b ? `) are no assignment.
+ */
+const ASSIGNED =
+  /(?:\b(?:const|let|var)\s+|[\n;{}(,]\s*)([A-Za-z_$][\w$]*)\s*=(?![=>])\s*(?:[^;?:{}]*\?\s*(?:[^;?:{}]*:\s*)?)?$/;
+
 /** The Date.parse rule. */
 function dateFindings(b, push) {
   const checked = /\b(isFinite|isNaN)\s*\(/;
@@ -327,8 +351,7 @@ function dateFindings(b, push) {
     let end = b.indexOf('\n', close);
     if (end < 0) end = b.length;
     if (checked.test(b.slice(lineStart, end))) continue;
-    const before = b.slice(lineStart, m.index);
-    const named = /\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*$/.exec(before);
+    const named = ASSIGNED.exec(`\n${b.slice(Math.max(0, m.index - 300), m.index)}`);
     if (named) {
       const x = named[1].replace(/\$/g, '\\$');
       const near = b.slice(close + 1, statementsEnd(b, close + 1, 2));

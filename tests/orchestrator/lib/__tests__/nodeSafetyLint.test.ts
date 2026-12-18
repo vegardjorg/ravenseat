@@ -82,7 +82,7 @@ describe('lintText: each rule', () => {
     expect(rules(`const { stdout, status } = spawnSync@('git', ['x'], ${opt});\n`)).toEqual([]);
     expect(rules(`const r = spawnSync@('git', ['x'], ${opt});\nif (r.status !== 0) return null;\nreturn r.stdout;\n`)).toEqual([]);
     expect(rules(`function f() {\n  const r = spawnSync@('git', ['x'], ${opt});\n  const s = r.stdout;\n  if (r.error) return null;\n  return s;\n}\n`)).toEqual([]);
-    expect(rules(`try {\n  const r = spawnSync@('git', ['x'], ${opt});\n  use(r.stdout);\n} catch {}\n`)).toEqual([]);
+    expect(rules(`try {\n  const r = execFileSync@('git', ['x'], ${opt});\n  use(r.stdout);\n} catch {}\n`)).toEqual([]);
     expect(rules(`const r = spawnSync@('git', ['x'], ${opt});\nfoo();\nbar();\nuse(r.stdout);\n`)).toEqual([]);
   });
 
@@ -101,6 +101,34 @@ describe('lintText: each rule', () => {
     expect(rules('const t = Date.parse(x);\nif (Number.isNaN(t)) return;\n')).toEqual([]);
     expect(rules('const t = Date.parse(x) || 0;\n')).toEqual([]);
     expect(rules('const t = Date.parse(x);\nfoo();\nif (isNaN(t)) return;\n')).toEqual(['1:date-parse-nan']);
+  });
+
+  it('LINT-NODE-2 H3: date-parse-nan accepts a guarded re-assignment or ternary branch (the cli/cost.mjs shape)', () => {
+    // cli/cost.mjs:165-166
+    expect(rules("const now = time ? Date.parse(time) : Date.now();\nif (!Number.isFinite(now)) die('bad');\n")).toEqual([]);
+    expect(rules('let now;\nnow = time ? Date.now() : Date.parse(time);\nif (Number.isNaN(now)) return;\n')).toEqual([]);
+    expect(rules('let t = 0;\nt = Date.parse(raw);\nif (!Number.isFinite(t)) return;\n')).toEqual([]);
+    expect(rules('const at =\n  Date.parse(raw);\nif (!Number.isFinite(at)) return;\n')).toEqual([]);
+    // unguarded, a guard on another name, or a member target: still flagged
+    expect(rules('t = Date.parse(raw);\nuse(t);\n')).toEqual(['1:date-parse-nan']);
+    expect(rules('const now = time ? Date.parse(time) : Date.now();\nuse(now);\n')).toEqual(['1:date-parse-nan']);
+    expect(rules('t = Date.parse(raw);\nif (!Number.isFinite(u)) return;\n')).toEqual(['1:date-parse-nan']);
+    expect(rules('o.t = Date.parse(raw);\nif (!Number.isFinite(t)) return;\n')).toEqual(['1:date-parse-nan']);
+    expect(rules('if (a === b ? Date.parse(x) : 0) go();\n')).toEqual(['1:date-parse-nan']);
+  });
+
+  it('LINT-NODE-2 M5: only a top-level spread of the options skips windowsHide, not a nested one', () => {
+    expect(rules("spawn@('git', ['x'], { env: { ...process.env, A: '1' } });\n")).toEqual(['1:spawn-windows-hide']);
+    expect(rules("spawn@('git', ['x'], { cwd, env: {\n  ...process.env,\n} });\n")).toEqual(['1:spawn-windows-hide']);
+    expect(rules("spawn@('git', ['x'], { ...base, env: { ...process.env } });\n")).toEqual([]);
+  });
+
+  it('LINT-NODE-2 M6: an outer try does not exempt spawnSync (it does not throw on a bad exit), only execFileSync', () => {
+    const opt = "{ encoding: 'utf8', windowsHide: true }";
+    expect(rules(`try {\n  const r = spawnSync@('git', ['x'], ${opt});\n  use(r.stdout);\n} catch {}\n`)).toEqual(['2:spawn-unchecked']);
+    expect(rules(`try {\n  const out = spawnSync@('git', ['x'], ${opt}).stdout;\n} catch {}\n`)).toEqual(['2:spawn-unchecked']);
+    expect(rules(`try {\n  const r = spawnSync@('git', ['x'], ${opt});\n  if (r.status !== 0) return;\n  use(r.stdout);\n} catch {}\n`)).toEqual([]);
+    expect(rules(`try {\n  const out = execFileSync@('git', ['x'], ${opt}).stdout;\n} catch {}\n`)).toEqual([]);
   });
 });
 
