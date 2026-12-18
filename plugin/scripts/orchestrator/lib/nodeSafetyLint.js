@@ -25,14 +25,26 @@
 // =============================================================
 'use strict';
 
+const globs = (dirs) => dirs.flatMap((d) => ['js', 'mjs', 'cjs'].map((e) => `${d}/**/*.${e}`));
+/** The files the check reads in any project: Ravenseat's own scripts. */
+const FILES = globs(['plugin/scripts']);
 /**
- * The files the check reads: Ravenseat's own scripts, the repo scripts, and the guard tests (LINT-PACK-PROD-1 G1:
- * tests/guards runs without the Vitest hide preload, so a spawn there opens a window). Test files under __tests__/
- * run with the preload and are left out (lintFiles, SKIP).
+ * LINT-PACK-PROD-1 G1: in the Ravenseat repo itself also its repo scripts and guard tests (tests/guards runs without
+ * the Vitest hide preload, so a spawn there opens a window). Never in a user project (review r1 security M1): its own
+ * scripts/ folder is not Ravenseat code and the hints name Ravenseat helpers. Test files under __tests__/ run with the
+ * preload and are left out (lintFiles, SKIP).
  */
-const FILES = [
-  ...['plugin/scripts', 'scripts', 'tests/guards'].flatMap((d) => ['js', 'mjs', 'cjs'].map((e) => `${d}/**/*.${e}`)),
-];
+const RAVENSEAT_FILES = globs(['scripts', 'tests/guards']);
+/** The marker of the Ravenseat repo: this file at its source place (a user project has the plugin elsewhere). */
+const RAVENSEAT_MARK = 'plugin/scripts/orchestrator/lib/nodeSafetyLint.js';
+/**
+ * The globs for the project at `root`: FILES, plus RAVENSEAT_FILES in the Ravenseat repo.
+ * @param {string} root
+ * @param {(rel: string) => boolean} exists whether a repo-relative path exists under root (the caller's fs)
+ */
+function filesFor(root, exists) {
+  return root && exists(RAVENSEAT_MARK) ? [...FILES, ...RAVENSEAT_FILES] : FILES;
+}
 const SKIP = /(^|\/)__tests__\//;
 
 /** The escape hatch on a line. */
@@ -638,4 +650,4 @@ function formatFindings(findings) {
   ];
 }
 
-module.exports = { FILES, SKIP, HINTS, blankCode, lintText, lintFiles, parseAddedLines, formatFindings };
+module.exports = { FILES, RAVENSEAT_FILES, filesFor, SKIP, HINTS, blankCode, lintText, lintFiles, parseAddedLines, formatFindings };

@@ -188,15 +188,30 @@ describe('lintText: each rule', () => {
 });
 
 describe('LINT-PACK-PROD-1: G1 files, G2 two-step json-bom, G4 if/else Date.parse, P2 detached-no-error', () => {
-  it('G1: FILES covers the plugin scripts, the repo scripts and the guard tests; lintFiles skips __tests__', () => {
+  it('G1: in the Ravenseat repo the plugin scripts, the repo scripts and the guard tests; lintFiles skips __tests__', () => {
     const { matchesAny } = QH;
+    const globs = NS.filesFor('/repo', (rel: string) => rel === 'plugin/scripts/orchestrator/lib/nodeSafetyLint.js');
     for (const f of ['plugin/scripts/orchestrator/lib/a.js', 'scripts/a.mjs', 'scripts/lib/a.cjs', 'tests/guards/gate-1.test.mjs'])
-      expect(matchesAny(f, NS.FILES), f).toBe(true);
-    expect(matchesAny('tests/orchestrator/a.test.ts', NS.FILES)).toBe(false);
+      expect(matchesAny(f, globs), f).toBe(true);
+    expect(matchesAny('tests/orchestrator/a.test.ts', globs)).toBe(false);
     const text = js("const { spawn } = require('node:CHILD_PROCESS');\nspawn@('git', ['x']);\n");
     const lint = (file: string) => NS.lintFiles({ files: [file], added: new Map([[file, 'all']]), readText: () => text });
     expect(lint('tests/guards/gate-1.test.mjs').map((f: { rule: string }) => f.rule)).toEqual(['spawn-windows-hide']);
     expect(lint('scripts/__tests__/a.test.mjs')).toEqual([]);
+  });
+
+  it('review r1 M1: a user project (no Ravenseat source) keeps plugin/scripts only, so its own scripts/ is never read', () => {
+    const globs = NS.filesFor('/project', () => false);
+    expect(globs).toEqual(NS.FILES);
+    expect(QH.matchesAny('scripts/build.mjs', globs)).toBe(false);
+    expect(QH.matchesAny('tests/guards/a.test.mjs', globs)).toBe(false);
+    // through the precheck: a changed scripts/ file in a project without the marker gives no node safety check
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'nsl-user-'));
+    try {
+      expect(nodeSafetyCheck({ files: ['scripts/build.mjs'], addedLines: () => new Map() }, { cwd: dir })).toBeNull();
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it('G2: flags JSON.parse over a name a readFileSync was stored in, skips a strip or a new value', () => {
