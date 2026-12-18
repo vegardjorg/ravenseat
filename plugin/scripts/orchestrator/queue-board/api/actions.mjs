@@ -23,6 +23,7 @@ const require = createRequire(import.meta.url);
 const CATALOG = require('../../lib/catalog.js');
 const DEC = require('../../lib/queueDecisions.js');
 const GI = require('../../lib/githubIssues.js');
+const HW = require('../../lib/hideWindows.cjs');
 const KK = require('../../lib/queueConfig.js');
 const L = require('../../lib/queueLogic.js');
 const OFA = require('../../lib/ownedFilesAdd.js');
@@ -332,13 +333,12 @@ export function issuesPanel(store, setup, cli = 'ravenseat') {
 /** Starts `queue.mjs issues poll --if-due --quiet` detached (argv, no shell, hidden window, gh prompts off). Never throws. */
 function kickPoll(ctx) {
   try {
-    const child = spawn(process.execPath, [ctx.QUEUE_MJS, 'issues', 'poll', '--if-due', '--quiet'], {
+    const child = spawn(process.execPath, [ctx.QUEUE_MJS, 'issues', 'poll', '--if-due', '--quiet'], HW.hiddenStart({
       cwd: ctx.ROOT,
       detached: true,
       stdio: 'ignore',
-      windowsHide: true,
       env: { ...process.env, ...GI.POLL_ENV, QUEUE_WAIT: 'off', RAVENSEAT_SURFACE: 'board' },
-    });
+    }));
     child.on('error', () => {});
     child.unref();
     return true;
