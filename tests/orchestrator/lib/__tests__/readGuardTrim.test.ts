@@ -188,6 +188,59 @@ describe('readTrim: untouched calls', () => {
     ]);
   });
 
+  it('r3 M2: a body with glob syntax the matcher cannot read counts as a match (bracket, brace, backslash, negation)', () => {
+    const o = { bases: ['/r'], home: '/h', platform: 'linux' };
+    const t = ['/r/logs/rows.jsonl'];
+    for (const body of ['**/*.[jJ]sonl', '**/*.{log,jsonl}', 'logs\\*.jsonl', '!keep.txt', '/other/[x]'])
+      expect(T.ruleMatches(body, t, o), body).toBe(true);
+    // Through readRuleBlocks: a bracket and a brace deny rule each block the allow.
+    const base = fs.mkdtempSync(path.join(os.tmpdir(), 'trim-glob-'));
+    try {
+      const target = path.join(base, 'logs', 'rows.jsonl');
+      fs.mkdirSync(path.dirname(target), { recursive: true });
+      fs.writeFileSync(target, 'x\n');
+      const s = path.join(base, 'settings.json');
+      for (const rule of ['Read(**/*.[jJ]sonl)', 'Read(**/*.{log,jsonl})']) {
+        fs.writeFileSync(s, JSON.stringify({ permissions: { deny: [rule] } }));
+        expect(T.mayAllow(target, { root: base, fs, files: [{ file: s, base }] }), rule).toBe(false);
+      }
+    } finally {
+      fs.rmSync(base, { recursive: true, force: true });
+    }
+  });
+
+  it('r3 M1: every known managed location on Windows, the doctor path (%ProgramFiles%) included', () => {
+    const files = T.settingsFiles({ platform: 'win32', env: { ProgramFiles: 'D:\\PF', ProgramData: 'D:\\PD' } }).map((x: { file: string }) => x.file);
+    expect(files).toEqual([
+      'D:\\PF\\ClaudeCode\\managed-settings.json',
+      'C:\\Program Files\\ClaudeCode\\managed-settings.json',
+      'D:\\PD\\ClaudeCode\\managed-settings.json',
+      'C:\\ProgramData\\ClaudeCode\\managed-settings.json',
+    ]);
+    // A managed deny rule found at the doctor path (%ProgramFiles%\ClaudeCode) blocks the allow (Windows paths: Windows only).
+    if (process.platform !== 'win32') return;
+    const base = fs.mkdtempSync(path.join(os.tmpdir(), 'trim-managed-'));
+    try {
+      const root = path.join(base, 'root');
+      const target = path.join(root, 'rows.jsonl');
+      fs.mkdirSync(root, { recursive: true });
+      fs.writeFileSync(target, 'x\n');
+      const pf = path.join(base, 'pf');
+      const env = { ProgramFiles: pf, ProgramData: path.join(base, 'pd') };
+      const scope = { root, fs, platform: process.platform, files: T.settingsFiles({ platform: 'win32', env }).slice(0, 1) };
+      expect(T.mayAllow(target, scope)).toBe(true);
+      fs.mkdirSync(path.join(pf, 'ClaudeCode'), { recursive: true });
+      fs.writeFileSync(path.join(pf, 'ClaudeCode', 'managed-settings.json'), JSON.stringify({ permissions: { deny: ['Read(*.jsonl)'] } }));
+      expect(T.mayAllow(target, scope)).toBe(false);
+      // There but not readable as a file (a folder at the path): today's answer.
+      fs.rmSync(path.join(pf, 'ClaudeCode', 'managed-settings.json'));
+      fs.mkdirSync(path.join(pf, 'ClaudeCode', 'managed-settings.json'));
+      expect(T.mayAllow(target, scope)).toBe(false);
+    } finally {
+      fs.rmSync(base, { recursive: true, force: true });
+    }
+  });
+
   it('bad settings fall back to the defaults', () => {
     expect(T.trimSettings({ trimLines: -3, trimPatterns: 'x' })).toMatchObject({ trim: true, trimLines: 400, trimPatterns: [] });
     expect(T.trimSettings(undefined).trimLines).toBe(T.TRIM_LINES);

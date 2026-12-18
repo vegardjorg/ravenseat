@@ -201,11 +201,25 @@ function trimAllowed(abs, { root, session, configDir, fs, platform = process.pla
   }
 }
 
-/** Claude Code's managed settings file for the platform (the highest settings level). */
-function managedSettings(platform) {
-  if (platform === 'win32') return 'C:\\ProgramData\\ClaudeCode\\managed-settings.json';
-  if (platform === 'darwin') return '/Library/Application Support/ClaudeCode/managed-settings.json';
-  return '/etc/claude-code/managed-settings.json';
+/**
+ * Every known location of Claude Code's managed settings file for the platform (the highest settings level). On
+ * Windows both the Program Files folder (cli/doctorRepo.mjs managedSettingsFile) and the ProgramData folder, from the
+ * environment and at their default paths, so a location this list misses can not silently let a trim through.
+ */
+function managedSettings(platform, env = process.env) {
+  if (platform === 'darwin') return ['/Library/Application Support/ClaudeCode/managed-settings.json'];
+  if (platform !== 'win32') return ['/etc/claude-code/managed-settings.json'];
+  const dirs = [env.ProgramFiles, 'C:\\Program Files', env.ProgramData, 'C:\\ProgramData'].filter((d) => typeof d === 'string' && d);
+  const seen = new Set();
+  const out = [];
+  for (const d of dirs) {
+    const f = path.win32.join(d, 'ClaudeCode', 'managed-settings.json');
+    if (!seen.has(f.toLowerCase())) {
+      seen.add(f.toLowerCase());
+      out.push(f);
+    }
+  }
+  return out;
 }
 
 /**
@@ -213,8 +227,8 @@ function managedSettings(platform) {
  * .claude/settings.json and settings.local.json in the root and in the agent's cwd (its worktree). Each with the folder
  * its "/path" rules are read against.
  */
-function settingsFiles({ root, cwd, configDir, platform = process.platform } = {}) {
-  const out = [{ file: managedSettings(platform), base: null }];
+function settingsFiles({ root, cwd, configDir, platform = process.platform, env = process.env } = {}) {
+  const out = managedSettings(platform, env).map((file) => ({ file, base: null }));
   if (configDir) out.push({ file: path.join(configDir, 'settings.json'), base: configDir });
   for (const dir of [root, cwd])
     if (dir)
@@ -251,7 +265,9 @@ function ruleMatches(body, targets, { bases, home, platform }) {
   };
   let b = String(body).trim();
   if (b === '' || b === '*' || b === '**') return true;
-  b = b.replace(/\\/g, '/');
+  // Security review r3 M2: the matcher understands only * ? / and plain path characters. A bracket class, a brace
+  // list, a backslash (an escape or a Windows separator) or a negation counts as a match, so the trim falls back.
+  if (/[[\]{}\\!]/.test(b)) return true;
   let anchors;
   if (b.startsWith('//')) {
     // Absolute: "//etc/x" is /etc/x, "//c/x" is c:/x on Windows; matched from the start of the whole path.
@@ -298,7 +314,12 @@ function readRuleBlocks(abs, o = {}) {
     }
     const files = o.files ?? settingsFiles({ ...o, platform });
     for (const { file, base } of files) {
-      if (!fs.existsSync(file)) continue;
+      try {
+        fs.statSync(file);
+      } catch (e) {
+        if (e && (e.code === 'ENOENT' || e.code === 'ENOTDIR')) continue; // no such file: no rules from it
+        return true; // there but not reachable: today's answer
+      }
       let j;
       try {
         j = JSON.parse(fs.readFileSync(file, 'utf8'));
