@@ -535,7 +535,7 @@ async function getStatistics() {
   if (fetchingStat || !t.key) return;
   fetchingStat = true;
   try {
-    const q = t.stat.version ? `?version=${encodeURIComponent(t.stat.version)}` : '';
+    const q = `?days=${statDays()}` + (t.stat.version ? `&version=${encodeURIComponent(t.stat.version)}` : '');
     const answer = await api(`/api/statistics${q}`);
     t.stat.error = null;
     if (!answer.unchanged) {
@@ -545,7 +545,7 @@ async function getStatistics() {
     }
   } catch (e) {
     t.stat.error = e.message;
-    if (t.view === 'statistics' && !t.stat.data) draw();
+    if (t.view === 'statistics') draw();
   } finally {
     fetchingStat = false;
   }
