@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 
-import { guardTestCheck, precheckMode } from '../../../../plugin/scripts/orchestrator/cli/gates/precheck.mjs';
+import { changedFiles, guardTestCheck, packageScripts, precheckMode, scriptsOf } from '../../../../plugin/scripts/orchestrator/cli/gates/precheck.mjs';
 
 const RAISE = ['plugin/scripts/orchestrator/hook-*.mjs', 'plugin/scripts/orchestrator/lib/*guard*.js'];
 const SCRIPTS = { 'test:guards': 'node scripts/test-phases.mjs --guards', lint: 'eslint .' };
@@ -105,5 +105,62 @@ describe('autonomi-RV12 (sec L2): only the exact guard run counts as gates.prech
   });
   it.each(['echo test:guards', 'npm run test:guards:lite', 'node x.js --name test:guards'])('does not count: %s', (command) => {
     expect(guardTestCheck({ files, gates: { raisePaths: RAISE }, scripts: SCRIPTS, checks: [{ command }] })?.command).toBe('npm run test:guards');
+  });
+});
+
+// BATCH-S26 r1 (tests M1, sec M2): the changed-file list and the package.json read, with a fake git (no process).
+describe('changedFiles, scriptsOf and packageScripts', () => {
+  const dirs: string[] = [];
+  afterEach(() => {
+    for (const d of dirs.splice(0)) fs.rmSync(d, { recursive: true, force: true });
+  });
+  const tmpDir = () => {
+    const d = fs.mkdtempSync(path.join(os.tmpdir(), 'precheck-files-'));
+    dirs.push(d);
+    return d;
+  };
+
+  it('changedFiles keeps a deleted and a renamed-away file in touched, never in files', () => {
+    const cwd = tmpDir();
+    fs.writeFileSync(path.join(cwd, 'new.js'), '');
+    fs.writeFileSync(path.join(cwd, 'kept.js'), '');
+    const calls: string[][] = [];
+    const git = (...a: string[]) => {
+      calls.push(a);
+      if (a[0] === 'rev-parse') return 'abc\n';
+      if (a[0] === 'merge-base') return 'fork1\n';
+      if (a[0] === 'ls-files') return '';
+      if (a.includes('--diff-filter=D')) return 'old.js\nguard.js\n';
+      return 'new.js\nkept.js\n';
+    };
+    const r = changedFiles({ git, cwd, K: { baseBranch: 'main', remote: 'origin' }, option: () => null }) as { files: string[]; touched: string[] };
+    expect(r.files).toEqual(['kept.js', 'new.js']);
+    expect(r.touched).toEqual(['guard.js', 'kept.js', 'new.js', 'old.js']);
+    expect(calls.find((a) => a.includes('--diff-filter=D'))).toContain('--no-renames');
+  });
+
+  it('scriptsOf reads the scripts, or null', () => {
+    expect(scriptsOf('{"scripts":{"test:guards":"x"}}')).toEqual({ 'test:guards': 'x' });
+    expect(scriptsOf('{"name":"a"}')).toBeNull();
+    expect(scriptsOf('not json')).toBeNull();
+    expect(scriptsOf(null)).toBeNull();
+  });
+
+  it('packageScripts reads the gate folder file at the base (./package.json), not the repo root', () => {
+    const specs: string[] = [];
+    const show = (spec: string) => {
+      specs.push(spec);
+      return '{"scripts":{"test:guards":"base"}}';
+    };
+    expect(packageScripts(tmpDir(), 'main', show)).toEqual({ 'test:guards': 'base' });
+    expect(specs).toEqual(['main:./package.json']);
+  });
+
+  it('packageScripts falls back to the worktree file when the base has none, and to null without either', () => {
+    const dir = tmpDir();
+    expect(packageScripts(dir, 'main', () => null)).toBeNull();
+    fs.writeFileSync(path.join(dir, 'package.json'), '{"scripts":{"test:guards":"own"}}');
+    expect(packageScripts(dir, 'main', () => null)).toEqual({ 'test:guards': 'own' });
+    expect(packageScripts(dir, null, () => '{"scripts":{"x":"y"}}')).toEqual({ 'test:guards': 'own' });
   });
 });

@@ -289,6 +289,30 @@ function tarLists(args) {
   return (long.some((t) => /^--list$/i.test(t)) || letters.includes('t')) && /^[tvfzjJaC]*$/.test(letters);
 }
 
+/** BATCH-S26 r1 (sec M1): the commands that set a variable by a name given as an argument. */
+const SETS_A_NAME = /^(?:declare|typeset|export|local|readonly|read|set|let|printf|set-item|si|set-variable|sv|new-item|ni|new-variable|nv)$/i;
+
+/**
+ * BATCH-S26 r1 (sec M1, the class behind sec M3): can the line (quotes and escapes taken out) set a variable whose name
+ * is only known at run time? An assignment whose name holds a run-time part (`T${e}MP=`, `$'\x54MP'=`, `T$(:)MP=`,
+ * `T{M,}P=`), or a command that sets a variable by an argument (declare, export, printf -v, read, Set-Item, ...) whose
+ * arguments hold one (`printf -v T${e}MP`, `Set-Item (env:T+MP)`). Then no name check can prove the line leaves the
+ * temp folder variable alone, so the caller fails closed. A line without either (plain `rm -rf "$TMP/x"`) is not hit.
+ */
+function nameBuiltAtRunTime(text) {
+  for (const m of text.matchAll(/(?:^|[\s;&|(])([^\s=;&|]+)=/g)) {
+    if (!m[1].startsWith('-') && /[$(){}[\]*?+]/.test(m[1])) return true;
+  }
+  for (const seg of text.split(/[;&|\n]+/)) {
+    const words = seg.trim().split(/\s+/);
+    while (words.length && /^(?:builtin|command|sudo|env|\[?environment\]?::)$/i.test(words[0])) words.shift();
+    if (!words.length || !SETS_A_NAME.test(words[0])) continue;
+    if (/^printf$/i.test(words[0]) && !words.includes('-v')) continue;
+    if (/[$(){}[\]*?+]/.test(words.slice(1).join(' '))) return true;
+  }
+  return false;
+}
+
 /**
  * AUD-B3-6 (B18): a target that starts with the temp folder variable ($TMP, ${TEMP}, PowerShell $env:TMP) and holds no
  * other run-time part, read as the temp folder (`tmp`) plus the rest; null when the line sets that variable itself or
@@ -311,6 +335,7 @@ function tempWord(word, { tmp, line, env = process.env }) {
   // iex) can build any name at run time, so it keeps the word unread.
   const text = String(line ?? '').replace(/["'`\\]/g, '');
   if (/(?:^|[^\w-])(?:eval|iex|invoke-expression)(?![\w-])/i.test(text)) return null;
+  if (nameBuiltAtRunTime(text)) return null;
   if (new RegExp(`(?:^|[^\\w])${name}\\s*=`, 'i').test(text)) return null;
   const bare = text.replace(new RegExp(`\\$(?:\\{${name}\\}|env:${name}|${name})(?!\\w)`, 'gi'), '');
   if (new RegExp(`(?:^|[^\\w.$])${name}(?![\\w.])`).test(bare)) return null;

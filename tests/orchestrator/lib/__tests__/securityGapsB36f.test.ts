@@ -153,11 +153,28 @@ describe('AUD-B3-6F: a PowerShell env: name in any case changes the temp folder 
     'iex $s; Remove-Item -Recurse "$env:TMP\\projects"',
     'rm -rf "$TMP/../.claude/projects"',
     'rm -rf "$TMP\\..\\.claude"',
+    // BATCH-S26 r1 (sec M1): a name built at run time, in an assignment or as a variable-setting command's argument.
+    'declare T${e}MP=/home/fake-user/.claude; rm -rf "$TMP/projects"',
+    "$'\\x54MP'=/home/fake-user/.claude; rm -rf \"$TMP/projects\"",
+    'T$(:)MP=/home/fake-user/.claude; rm -rf "$TMP/projects"',
+    'T{M,}P=/home/fake-user/.claude; rm -rf "$TMP/projects"',
+    'printf -v T${e}MP %s /home/fake-user/.claude; rm -rf "$TMP/projects"',
+    'read -r T${e}MP <<< /home/fake-user/.claude; rm -rf "$TMP/projects"',
+    'Set-Item ("env:T"+"MP") C:\\Users\\fake-user\\.claude; Remove-Item -Recurse "$env:TMP\\projects"',
+    'Set-Variable -Name ("T"+"MP") -Value x; Remove-Item -Recurse "$env:TMP\\projects"',
+    'New-Item -Path ("env:T"+"MP") -Value x; Remove-Item -Recurse "$env:TMP\\projects"',
   ])('still asks: %s', (command) => {
     expect(decision(command), command).toBe('ask');
   });
 
-  it.each(['Remove-Item "$env:TMP\\x.log"', 'Remove-Item -Recurse "$env:TMP\\run-1"', 'rm -f "$TMP/x.log"'])('a plain read passes: %s', (command) => {
+  it.each([
+    'Remove-Item "$env:TMP\\x.log"',
+    'Remove-Item -Recurse "$env:TMP\\run-1"',
+    'rm -f "$TMP/x.log"',
+    'rm -rf "$TMP/x"',
+    'set -e; rm -rf "$TMP/run-1"',
+    'A=1 rm -rf "$TMP/run-1"',
+  ])('a plain read passes: %s', (command) => {
     expect(decision(command), command).toBeNull();
   });
 });

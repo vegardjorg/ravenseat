@@ -78,8 +78,15 @@ export function guardTestCheck({ files, gates, protectedPaths, scripts, checks =
   return { name: `guard tests (${command}: ${hit.path} is a guard file)`, command, hit };
 }
 
+/** `git show <spec>` in `dir`: stdout, or null when it fails. */
+function gitShow(spec, dir) {
+  const r = spawnSync('git', ['show', spec], { cwd: dir, encoding: 'utf8', windowsHide: true });
+  return r.status === 0 ? r.stdout : null;
+}
+
 /** The `scripts` of a package.json text, or null (no text, or it does not parse). Pure. */
 export function scriptsOf(text) {
+  if (text == null) return null;
   try {
     const pkg = JSON.parse(String(text));
     return pkg && typeof pkg.scripts === 'object' ? pkg.scripts : null;
@@ -93,11 +100,12 @@ export function scriptsOf(text) {
  * (`git show <base>:package.json`), so a branch that drops its own test:guards script still gets the check (and goes red
  * on the missing script); the worktree's only when the base has none to read (no git, no such file at the base).
  * What the check then runs is the worktree's `npm run test:guards`; package.json is a protected path at merge.
+ * BATCH-S26 r1 (sec M2): `<base>:./package.json` is the file in the gate folder `dir` (a subfolder is allowed), not the
+ * repo root's. `show(spec, dir)`: git show's stdout or null (tests pass their own).
  */
-function packageScripts(dir, base) {
+export function packageScripts(dir, base, show = gitShow) {
   if (base) {
-    const r = spawnSync('git', ['show', `${base}:package.json`], { cwd: dir, encoding: 'utf8', windowsHide: true });
-    const fromBase = r.status === 0 ? scriptsOf(r.stdout) : null;
+    const fromBase = scriptsOf(show(`${base}:./package.json`, dir));
     if (fromBase) return fromBase;
   }
   try {
