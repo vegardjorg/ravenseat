@@ -22,7 +22,7 @@ import { logEvent } from '../events.mjs';
 import { readStallState, writeStallState } from '../idleOk.mjs';
 import { evidenceReader } from '../merge.mjs';
 import { autoThreshold, batchDecision } from '../merge/batchSlotLine.mjs';
-import { findDeliveries, findWithoutAgent, logTime, reviewReportsFor, taskAgents } from '../tracks.mjs';
+import { findDeliveries, findWithoutAgent, logTime, reviewReportsFor } from '../tracks.mjs';
 import {
   autoReady, autoReadyFacts, baseFact, baseHead, branchTip, busyIds, taskTip, fromTrackWorktree, gateSnapshot, mergeLockWait, mergingIds, redOutput, runFacts, runTips, scratchText,
   slotsNow, stuckFacts, unmergedFiles,
