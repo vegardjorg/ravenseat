@@ -55,6 +55,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - `ravenseat since --brief`, a short phone-friendly morning brief (work, cost, machine, stops with their cause, what waits on you, suggestions with their commands), shown once by itself on your first message after 4 hours away.
 - Push mode per-merge now pushes the base branch in the background right after each merge; merges and the queue never wait on it, and push-check and the pulse show a failed or paused push.
 - `ravenseat doctor --bundle` writes one redacted diagnostics file (versions, doctor rows, the config with keys, e-mails and home paths masked, task counts, recent run durations, hook latencies, no task text) to attach to a GitHub issue yourself.
+- Code missions get a "Failure paths" section with a test per line, checked when a task is added, and K, D and D+ track prompts end with a short checklist of the most common review findings.
 
 ### Hardened
 - The state-file guard skips a search only when every flag is a known read-only one, and a commit message with an apostrophe or a Windows path passes again

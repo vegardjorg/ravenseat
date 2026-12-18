@@ -18,13 +18,16 @@
 //   missionFlags({ task, body, cls })  those flags: fix round, gate task, QA evidence, security (unknown task = all on;
 //                                security also for an owned raise-path file, guardFileHit, PROC-GUARD-1)
 //   mustNeverWarning(task, cfg)  add's warning for a guard task without a "must never" criterion (warn only)
+//   failurePathsCheck(task, text)  add's check that a K, D or D+ mission has a "Failure paths" section with a test per
+//                                line (warn, or errors in refuse mode; TASKQ-MISSION-1); failurePaths(text) reads it
 //   classFromBlock(body)        the class in a track block ("class D+" in the ## TRACK line, or a CLASS: line)
 //   sectionPointers(text, read)   appends "(line A–B)" after "file.md § N" and "file.md#heading"
 //   readFirstPaths(text, exists)  the existing repo paths a mission names, for the block at its top (readFirstBlock)
 //   readFirstList(text, exists, o)  the same list with the task's links first, placed paths and private lines
 //                                (roadmap 0p2 B3), under the one cap; privateBlock(list) writes the private lines
 //   missionChecklist(task, o)    the 8-line checklist at the very end of every mission (U5): owned files, do-not list,
-//                                acceptance and the verify command; the task's client can replace lines (CX-SEC-1)
+//                                acceptance and the verify command; the task's client can replace lines (CX-SEC-1);
+//                                K, D and D+ also get the recurring failure-path checklist (TASKQ-MISSION-1)
 // No I/O here (the read and exists functions and the config are injected; repoFileExists and repoFileRoot make the
 // real ones); tests: __tests__/missionText.test.ts, __tests__/missionReadFirst.test.ts and
 // lib/__tests__/missionLinks.test.ts.
@@ -300,6 +303,81 @@ function mustNeverWarning(task, cfg = {}) {
     `WARNING: ${task.id ?? '?'}: a guard task (${why}) has no acceptance criterion that says what must never happen. ` +
     'Add one with never, must not or fails closed (for example "a command it cannot read fails closed"), or an "invariant" field. Added anyway.'
   );
+}
+
+// ---- TASKQ-MISSION-1: the "Failure paths" section of a K, D or D+ mission ----
+// Why: missing failure-path tests were the most common reason review sent a track back (TASKQ-REVIEW-1, report
+// plans/reports/task-failure-patterns-2026-12-18.md, change 2: 64 task-rounds). The section lists each way the change can
+// fail as `<trigger> -> <refusal or result> (test: <file or kind>)`; add only sees that it is there and that each line
+// names a test. Whether the test is at the right level stays mission text and review.
+const FAILURE_PATHS_CLASSES = ['K', 'D', 'D+'];
+const FP_HEADING = /^\s*#{1,6}\s+failure[ -]paths\b.*$/i;
+const FP_LABEL = /^\s*(?:\*\*)?failure[ -]paths\b[^:*\n]*(?:\*\*)?\s*:\s*(?:\*\*)?\s*(.*)$/i;
+const FP_END = /^\s*(?:#{1,6}\s|\*\*[^*]+\*\*)/;
+const FP_ITEM = /^\s*(?:[-*+]|\d+[.)])\s+(.*)$/;
+const FP_TEST = /\(\s*[^()]*\btests?\b[^()]*\)|[\w./\\-]+\.(?:test|spec)\.[cm]?[jt]sx?\b|__tests__[/\\]/i;
+const FP_NONE = /^(?:none|n\/a)\b\s*(?:\(\s*\S[^)]*\)|[:-]\s*\S)/i;
+
+/**
+ * The "Failure paths" section of a mission: { found, lines: [{ text, test }], none }. A heading (`## Failure paths`)
+ * or a label line (`**Failure paths:** ...`, its own text the first line) starts it; the next heading or bold label
+ * ends it. A list item is one line, an indented line after it continues it. `none` = the only line is
+ * `none (<why>)` or `n/a: <why>`. Pure.
+ * @param {string|null|undefined} text
+ */
+function failurePaths(text) {
+  const all = typeof text === 'string' ? text.replace(/\r\n/g, '\n').split('\n') : [];
+  const at = all.findIndex((l) => FP_HEADING.test(l) || FP_LABEL.test(l));
+  if (at < 0) return { found: false, lines: [], none: false };
+  const items = [];
+  const label = FP_HEADING.test(all[at]) ? null : all[at].match(FP_LABEL);
+  if (label && label[1].trim()) items.push(label[1].trim());
+  for (const line of all.slice(at + 1)) {
+    if (FP_END.test(line)) break;
+    if (!line.trim()) continue;
+    const item = line.match(FP_ITEM);
+    if (item) items.push(item[1].trim());
+    else if (/^\s/.test(line) && items.length) items[items.length - 1] += ` ${line.trim()}`;
+    else items.push(line.trim());
+  }
+  const none = items.length === 1 && FP_NONE.test(items[0]);
+  return { found: true, lines: items.map((t) => ({ text: t, test: FP_TEST.test(t) || none })), none };
+}
+
+/**
+ * The findings for add: [] for a U task (or any class outside K, D, D+; no class counts as K), a task with no mission
+ * text, or a section with a test per line. `text` is the mission as add read it (a mission file); null falls back to
+ * an inline `task.mission`. Pure.
+ * @returns {{ rule: 'FP1'|'FP2', detail: string }[]}
+ */
+function failurePathsFindings(task, text) {
+  if (!task || typeof task !== 'object') return [];
+  const cls = typeof task.class === 'string' && task.class.trim() ? task.class.trim().toUpperCase() : 'K';
+  if (!FAILURE_PATHS_CLASSES.includes(cls)) return [];
+  const body = typeof text === 'string' ? text : typeof task.mission === 'string' ? task.mission : null;
+  if (body === null || !body.trim()) return [];
+  const fp = failurePaths(body);
+  if (!fp.found) return [{ rule: 'FP1', detail: `class ${cls} mission has no "Failure paths" section` }];
+  if (!fp.lines.length) return [{ rule: 'FP2', detail: 'the "Failure paths" section names no failure path' }];
+  const bad = fp.lines.map((l, i) => (l.test ? 0 : i + 1)).filter(Boolean);
+  if (!bad.length) return [];
+  return [{ rule: 'FP2', detail: `"Failure paths" line ${bad.join(', ')} names no test` }];
+}
+
+/**
+ * add's check, in the shape of lib/criteriaLint.js criteriaLint: { errors, lines }. warn (the default): one WARNING
+ * line; refuse (strict add, TASKQ-ADD-1): the same text as one error (the caller prefixes the task id).
+ * @param {object|null} task
+ * @param {string|null} text the mission text (null: the inline mission)
+ * @param {{ mode?: 'warn'|'refuse' }} [o]
+ */
+function failurePathsCheck(task, text, { mode = 'warn' } = {}) {
+  const findings = failurePathsFindings(task, text);
+  if (!findings.length) return { errors: [], lines: [] };
+  const what = findings.map((f) => `${f.rule} ${f.detail}`).join('; ');
+  const fix = 'add one line per way the change can fail: `<trigger> -> <refusal or result> (test: <file or kind>)`, or `none (<why>)`';
+  if (mode === 'refuse') return { errors: [`failure paths: ${what}; ${fix}`], lines: [] };
+  return { errors: [], lines: [`WARNING: ${task.id ?? '?'}: ${what}. Before the start, ${fix}. Added anyway.`] };
 }
 
 /** The flags as one short text for make-mission's line ("fix round; no gate, evidence"). */
@@ -1025,10 +1103,23 @@ function missionChecklist(task, { cli = 'ravenseat', tests = null, cls = null, l
       : own('verify', `- [ ] Verify: ${CODE}${cli} gates --precheck${CODE} green${done ? `, the done command ${CODE}${cutTo(done, 120)}${CODE} exits 0` : ''}${testPart}.`),
     own('commit', '- [ ] Committed with a pathspec (`git commit -m "..." -- <paths>`), nothing left uncommitted.'),
     own('result', '- [ ] The RESULT line first in the answer and in track-result.md; owner questions registered with `ravenseat question`.'),
+    ...(FAILURE_PATHS_CLASSES.includes(cls) && testLevel !== 'lint' ? ['', FAILURE_CHECK_HEADING, ...FAILURE_CHECK] : []),
   ]
     .filter((line) => typeof line === 'string')
     .join('\n');
 }
+
+// TASKQ-MISSION-1: the recurring review findings (TASKQ-REVIEW-1 report, classes C1-C11), in the report's rank order,
+// for K, D and D+ tracks at the end of the prompt. At most 15 lines with the heading, and short: every prompt carries it,
+// fix rounds too (missionFlags.test.ts keeps a fix-round mission 40 % shorter than the full one).
+const FAILURE_CHECK_HEADING = '**Recurring review findings (rank order):**';
+const FAILURE_CHECK = Object.freeze([
+  '- [ ] Tests importing your files pass; the caller calls the new code.',
+  '- [ ] Lists, help and docs name the change.',
+  '- [ ] Each "Failure paths" line and refusal has a test, one via the real entry.',
+  '- [ ] A failing git, fs or spawn fails closed, never reads as empty.',
+  '- [ ] Every site of a changed rule changed; new tests red without it.',
+]);
 
 /**
  * The checklist lines of the task's client (its missionAddendum().checklist), or null for a task without a client, a
@@ -1092,6 +1183,11 @@ module.exports = {
   missionFlags,
   guardFileHit,
   mustNeverWarning,
+  FAILURE_PATHS_CLASSES,
+  FAILURE_CHECK_HEADING,
+  failurePaths,
+  failurePathsFindings,
+  failurePathsCheck,
   flagText,
   classFromBlock,
   sectionArea,
