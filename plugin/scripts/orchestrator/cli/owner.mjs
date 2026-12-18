@@ -713,7 +713,7 @@ export function cmdQa() {
       (n, p) => n + p.features.reduce((m, f) => m + f.tasks.length, 0),
       0,
     );
-    const total = count + split.manual.length + split.auto.length;
+    const total = count + split.manual.length + split.auto.length + split.unverified.length;
     if (!total) console.log('The QA list is empty.');
     else console.log(`QA list: ${total} finished task(s) waiting on QA.\n`);
     const ageFor = (o) => (o.done ? `done ${L.ageText(Date.now() - Date.parse(o.done))} ago` : '');
@@ -739,6 +739,14 @@ export function cmdQa() {
       for (const o of split.auto)
         console.log(`  ${o.id.padEnd(12)} ${cut(L.evidenceText(o.evidence), WIDTH - 15)}`);
     }
+    // QA-OFFER-1: auto entries a run could not verify wait here for the owner, with the reason; qa auto skips them.
+    if (split.unverified.length) {
+      console.log(`\nNot verified automatically, left for manual QA (${split.unverified.length}):`);
+      for (const o of split.unverified)
+        console.log(
+          `  ${o.id.padEnd(12)} ${cut(`${o.qa_auto.reason} (${o.qa_auto.at}) · ${L.evidenceText(o.evidence)}`, WIDTH - 15)}`,
+        );
+    }
     if (total)
       console.log(
         '\nApprove: ravenseat qa ok <id...> · deviation: ravenseat qa deviation <id> "<what is wrong, and where>"',
@@ -761,18 +769,41 @@ export function cmdQa() {
   } else if (under === 'auto') {
     // QA entries with an auto evidence type (config().qa.autoTypes). Without --run only the list; with --run the
     // configured command (qa.autoCommand) runs from the project root per entry, and the green ones are closed
-    // (qa_ok_by "auto"). Red stays in the QA list with a remark.
+    // (qa_ok_by "auto"). Red, timed out or without a command: flagged unverified and left for manual QA, with a remark.
+    // QA-OFFER-1: an entry a run could not verify (qa_auto.state unverified) waits for manual QA and is skipped here,
+    // so it is never rechecked; only --again with its id (or a new merge of the task) runs it again.
+    const QAE = require('./lib/logic/evidence.js');
     const chosen = positional(2);
     const run = a.includes('--run');
-    const candidates = L.qaSplit(read()).auto.filter((o) => !chosen.length || chosen.includes(o.id));
+    const again = a.includes('--again');
+    if (again && !chosen.length) die('qa auto --run <id...> --again (name the entries to check again)');
+    const split = L.qaSplit(read());
+    const pool = again ? [...split.auto, ...split.unverified] : split.auto;
+    const candidates = pool.filter((o) => !chosen.length || chosen.includes(o.id));
+    const skipped = split.unverified.filter((o) => !again && (!chosen.length || chosen.includes(o.id)));
     if (!candidates.length) console.log('No QA entries with auto evidence are waiting.');
+    // A missing qa.autoCommand is the project's setup, not the entry's: nothing runs and nothing is flagged.
+    if (run && candidates.length && QAE.qaConfig().autoCommand == null) die(L.evidenceCommand(candidates[0]).error);
+    const approved = [];
+    const left = [];
+    const flag = (o, green, reason) =>
+      edit((queue) => {
+        const u = L.qaAutoOutcome(queue, o.id, green, undefined, undefined, { reason, again });
+        if (u.error) die(u.error);
+        return u;
+      });
     for (const o of candidates) {
       if (!run) {
         console.log(`${o.id.padEnd(12)} ${L.evidenceText(o.evidence)}`);
         continue;
       }
       const k = L.evidenceCommand(o);
-      if (k.error) die(k.error);
+      if (k.error) {
+        flag(o, false, `no command: ${k.error}`);
+        left.push(o.id);
+        console.log(`${o.id.padEnd(12)} not verified (${k.error}), left for manual QA`);
+        continue;
+      }
       // The evidence command runs what the track delivered: the same scrubbed environment as the gates (lib/gateEnv.js),
       // and the same budget as a track's own gate run (gates.timeoutSec, null = baseGate.timeoutSec, 900 s), through
       // lib/treeRun.js, which ends the whole process tree at the budget (ARK-1 T3). A run over it is red.
@@ -783,16 +814,23 @@ export function cmdQa() {
         spawn: require('./lib/gateEnv.js').trackCodeSpawn(process.env, { storeFile: require('./lib/gateEvidence.js').storeFile(FOLDER), root: GIT_ROOT }),
       });
       const green = s.status === 0 && !s.timedOut;
-      const redText = s.timedOut ? `timed out after ${budgetSec} s` : `exit ${s.status ?? '?'}`;
-      edit((queue) => {
-        const u = L.qaAutoOutcome(queue, o.id, green);
-        if (u.error) die(u.error);
-        return u;
-      });
+      const redText = s.timedOut
+        ? `timed out after ${budgetSec} s`
+        : s.status == null && s.error
+          ? `could not start: ${s.error.message ?? s.error}`
+          : `exit ${s.status ?? '?'}`;
+      flag(o, green, green ? null : redText);
+      (green ? approved : left).push(o.id);
       console.log(
-        `${o.id.padEnd(12)} ${green ? 'green, QA ok (auto)' : `red (${redText}), stays in the QA list`} · ${L.evidenceText(o.evidence)}`,
+        `${o.id.padEnd(12)} ${green ? 'green, QA ok (auto)' : `red (${redText}), left for manual QA`} · ${L.evidenceText(o.evidence)}`,
       );
     }
+    if (run && candidates.length) console.log(QAE.qaAutoSummary(approved, left));
+    if (skipped.length)
+      console.log(
+        `Not verified before, left for manual QA (skipped; ${CLI} qa auto --run <id> --again checks one again): ` +
+          skipped.map((o) => `${o.id} (${o.qa_auto.reason})`).join(', '),
+      );
     if (candidates.length && !run) console.log(`\nRun and close the green ones: ${CLI} qa auto --run [<id...>]`);
   } else if (under === 'ok') {
     const ids = positional(2, ['--by']);
@@ -830,7 +868,7 @@ export function cmdQa() {
     );
   } else {
     die(
-      'qa [ok <id...> | deviation <id> "<text>" | evidence <id> <type>[=<ref>] | auto [--run] [<id...>]]',
+      'qa [ok <id...> | deviation <id> "<text>" | evidence <id> <type>[=<ref>] | auto [--run] [<id...>] [--again]]',
     );
   }
 }
