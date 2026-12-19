@@ -747,8 +747,11 @@ export function statisticsData(ctx) {
     }
   }
 
-  /** The transcripts folder of the main tree (the default client's adapter; QUEUE_TRANSCRIPTS overrides), as cli/events.mjs. */
-  const TRANSCRIPTS_DIR = () => require('../../lib/clients/index.js').clientFor().transcripts.transcriptsDir(ctx.MAIN_TREE);
+  /**
+   * The transcripts folder of the main tree, from the host's adapter (HN-3a, form H: lib/eventStatistics.js
+   * hostTranscripts; QUEUE_TRANSCRIPTS overrides), as cli/events.mjs. A host without transcripts gives '' (no folder).
+   */
+  const TRANSCRIPTS_DIR = () => require('../../lib/eventStatistics.js').hostTranscripts().transcriptsDir(ctx.MAIN_TREE);
 
   /**
    * The reworked sections (lib/statisticsSections.js: top row, Cost and tokens, Machine, Quality); an error leaves them
@@ -794,7 +797,8 @@ export function statisticsData(ctx) {
           plans: flowPlans(),
           reviewerTypes: L.REVIEWER_TYPES,
           revertedCommits: ctx.revertedNow(),
-          agentsBySession: (ids) => ES.readAgentsBySession(TRANSCRIPTS_DIR(), ids),
+          agentsBySession: (ids) =>
+            ES.readAgentsBySession(TRANSCRIPTS_DIR(), ids, { client: require('../../lib/clients/index.js').currentHost() }),
         },
       });
       const from = Date.now() - windowDays * 86_400_000;

@@ -120,19 +120,18 @@ function isReadCall(c) {
 }
 
 /** The cost of one turn's usage at its model's price (the same rules as the transcript total). */
-function turnUsd(t) {
+function turnUsd(t, rows = TK.entriesFor(undefined)) {
   const tokens = TK.emptyTokens();
-  TK.addUsage(tokens, t.usage ?? {});
+  TK.addUsage(tokens, t.usage ?? {}, rows);
   return TK.costUsd(tokens, t.model ?? TK.DEFAULT_MODEL);
 }
 /**
  * The context of one turn: input plus cache read plus cache written. The usage is the transcript's own (from
- * timeCost.analyzeTranscript detail), read in the adapter's names (clientFor().entries.usage, 0w W2b1).
+ * timeCost.analyzeTranscript detail), read in the names of the transcript's client (timeCost.entriesFor, HN-3a; the
+ * default reader when no client is given).
  */
-let entriesOf = null; // the adapter's entries, looked up once (contextOf runs per turn)
-function contextOf(raw) {
-  entriesOf ??= require('./clients/index.js').clientFor().entries;
-  const u = entriesOf.usage(raw);
+function contextOf(raw, rows = TK.entriesFor(undefined)) {
+  const u = rows.usage(raw);
   return (u?.input ?? 0) + (u?.cacheRead ?? 0) + (u?.cacheWritten ?? 0);
 }
 
@@ -172,16 +171,22 @@ const CODE_CALL_ID = /^(?:repl_|toolu_cc_)/;
 /**
  * The raw counts of one transcript's turns in [from, to) (analyzeTranscript(..., { detail: true }).detail).
  * @param {{ turns: object[], resultChars: Record<string, number> }} detail
- * @param {{ from?: number, to?: number, thresholdTokens?: number }} [o]
+ * `client` (HN-3a, form S): the row or client id the transcript belongs to; its usage is read with that client's reader
+ * (timeCost.entriesFor). Left out: the default reader, as before. A client without a reader gives empty counts
+ * (transcripts 0: not measured, never read in another client's names).
+ * @param {{ from?: number, to?: number, thresholdTokens?: number, client?: unknown,
+ *   sourceOf?: (rowOrId: unknown) => object|null }} [o]
  */
-function transcriptStats(detail, { from = -Infinity, to = Infinity, thresholdTokens = DEFAULT_THRESHOLD_K * 1000 } = {}) {
+function transcriptStats(detail, { from = -Infinity, to = Infinity, thresholdTokens = DEFAULT_THRESHOLD_K * 1000, client, sourceOf = null } = {}) {
   const s = emptyStats();
+  const rows = TK.entriesFor(client, { sourceOf });
+  if (!rows) return s;
   s.transcripts = 1;
   // 8. First-turn context: the transcript's first turn with usage, when it is in the window.
   const firstTurn = detail?.turns?.[0];
   if (!firstTurn) s.first.skipped++;
   else if (firstTurn.ts != null && firstTurn.ts >= from && firstTurn.ts < to) {
-    const n = contextOf(firstTurn.usage);
+    const n = contextOf(firstTurn.usage, rows);
     if (n > 0) s.first.sizes.push(n);
     else s.first.skipped++;
   }
@@ -200,7 +205,7 @@ function transcriptStats(detail, { from = -Infinity, to = Infinity, thresholdTok
       continue;
     }
     const calls = t.calls ?? [];
-    const usd = turnUsd(t);
+    const usd = turnUsd(t, rows);
     s.turns++;
     s.usd += usd;
     s.hist[calls.length] = (s.hist[calls.length] ?? 0) + 1;
@@ -210,7 +215,7 @@ function transcriptStats(detail, { from = -Infinity, to = Infinity, thresholdTok
     if (calls.length && reads === calls.length) s.readTurns++;
     if (calls.length === 1 && reads === 1) run++;
     else close();
-    const side = contextOf(t.usage) > thresholdTokens ? s.above : s.below;
+    const side = contextOf(t.usage, rows) > thresholdTokens ? s.above : s.below;
     side.turns++;
     side.usd += usd;
     if (t.origin === 'notification') {
@@ -447,7 +452,7 @@ const GROUP_RANK = { orchestrator: 0, 'main session': 1 };
 
 /**
  * The whole block: per group the figures over [from, to), and the main sessions that worked in another repo apart.
- * @param {{ transcripts: Iterable<{ group: string, session: string|null, main: boolean, detail: object }>, roots: string[],
+ * @param {{ transcripts: Iterable<{ group: string, session: string|null, main: boolean, detail: object, client?: unknown }>, roots: string[],
  *   neutral?: string[], thresholdK?: number, from?: number, to?: number, sessionUsd?: Map<string, number>,
  *   scan?: object }} x  sessionUsd = a main session's cost in the window from the status line, when recorded
  */
@@ -456,7 +461,8 @@ function turnsAndTools({ transcripts, roots, neutral = [], thresholdK = DEFAULT_
   const groups = new Map();
   const otherRepo = [];
   for (const tr of transcripts ?? []) {
-    const stats = transcriptStats(tr.detail, { from, to, thresholdTokens });
+    // HN-3a: a transcript entry may name its client ({ client }); without one it reads with the default reader.
+    const stats = transcriptStats(tr.detail, { from, to, thresholdTokens, ...('client' in tr ? { client: tr.client } : {}) });
     if (tr.main) {
       const o = otherRepoCheck(tr.detail, { roots, neutral });
       if (o.other) {

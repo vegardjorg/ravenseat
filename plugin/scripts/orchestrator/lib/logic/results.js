@@ -233,10 +233,15 @@ function transcriptRows(text) {
 /**
  * The agent's last answer: the last text from the assistant, or the message in a SubagentHandback call (the report
  * is delivered that way when the agent has that tool). Null when the transcript has no answer.
+ * `client` (HN-3a, form S): the attempt or client id the transcript belongs to, read with that client's reader
+ * (timeCost.entriesFor). Left out: the default reader, as before. A client without a reader gives null (no answer read).
+ * @param {string} text
+ * @param {{ client?: unknown, sourceOf?: (rowOrId: unknown) => object|null }} [o]
  */
-function lastAnswer(text) {
+function lastAnswer(text, { client, sourceOf = null } = {}) {
   // The rows in the adapter's terms (0w W2b1): an assistant row's parts in order, the handback already picked out.
-  const E = require('../clients/index.js').clientFor().entries;
+  const E = require('../timeCost.js').entriesFor(client, { sourceOf });
+  if (!E) return null;
   let last = null;
   for (const r of transcriptRows(text)) {
     const e = E.entry(r);

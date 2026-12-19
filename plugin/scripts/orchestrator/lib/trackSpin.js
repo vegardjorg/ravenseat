@@ -105,12 +105,18 @@ function spinLines(list, { cli = 'ravenseat' } = {}) {
 
 /**
  * Reads one transcript's tail and measures it (the I/O for the callers). Null when it cannot be read.
+ * `attempt` (HN-3a, form S): the attempt (or client id) the transcript belongs to; it is read with that client's adapter
+ * (lib/clients/index.js source). Left out: the default client, as before. A client the registry does not know, or one
+ * without work.callKind, transcripts.readTail or entries (Codex and Antigravity today), gives null: not measured, never
+ * a SPINNING read in Claude's format.
  * @param {string} file
+ * @param {{ attempt?: unknown, sourceOf?: (rowOrId: unknown) => object|null }} [o] sourceOf: the adapter lookup (tests)
  */
-function measure(file) {
+function measure(file, { attempt, sourceOf = null } = {}) {
   try {
-    const client = require('./clients/index.js').clientFor();
-    if (!client.work?.callKind) return null;
+    const C = require('./clients/index.js');
+    const client = attempt === undefined && !sourceOf ? C.clientFor() : (sourceOf ?? C.source)(attempt ?? null);
+    if (!client?.work?.callKind || typeof client.transcripts?.readTail !== 'function' || !client.entries) return null;
     const tail = client.transcripts.readTail(file, TAIL_BYTES);
     if (!tail?.text) return null;
     const E = client.entries;
@@ -126,4 +132,15 @@ function measure(file) {
   }
 }
 
-module.exports = { SPIN_DEFAULT_MIN, SPIN_CARD_MIN, MIN_EMPTY_CALLS, spinMinFor, spinOf, spinningTracks, spinLines, measure };
+/**
+ * The client of a task's newest attempt (HN-3a, form S), for measure's `attempt`: the attempt's own `client`, else the
+ * task's (client, then the alias runner), else null (the legacy source: a task without a client field is Claude's).
+ * @param {{ client?: string|null, runner?: string|null, attempts?: { client?: string|null }[] }|null} task
+ * @returns {{ client: string|null }}
+ */
+function attemptClient(task) {
+  const pick = (v) => (v == null || String(v).trim() === '' ? null : String(v).trim().toLowerCase());
+  return { client: pick(task?.attempts?.at?.(-1)?.client) ?? pick(task?.client) ?? pick(task?.runner) };
+}
+
+module.exports = { attemptClient, SPIN_DEFAULT_MIN, SPIN_CARD_MIN, MIN_EMPTY_CALLS, spinMinFor, spinOf, spinningTracks, spinLines, measure };

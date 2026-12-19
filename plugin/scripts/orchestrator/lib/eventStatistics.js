@@ -169,12 +169,53 @@ function ownCosts(rows, { from = -Infinity, to = Infinity } = {}) {
   return out;
 }
 
-/** The subagents per session from the transcript folders: Map session id -> Set of agent ids (empty when none). */
-function readAgentsBySession(transcriptsDir, sessionIds) {
-  // The file rule is the default client's (lib/clients/claude/transcript.js); no folder gives an empty set.
-  const T = require('./clients/index.js').clientFor().transcripts;
+/**
+ * The transcript reader for a host that keeps none the core can read (Codex and Antigravity today): every list is
+ * empty, every lookup null, the folder ''. `none: true` lets a caller say "not measured".
+ */
+const NO_TRANSCRIPTS = Object.freeze({
+  none: true,
+  transcriptsDir: () => '',
+  listTranscripts: () => [],
+  listSubagents: () => [],
+  readLines: () => [],
+  newestTranscript: () => null,
+  sessionOfTranscript: () => null,
+  findAgentTranscript: () => null,
+});
+
+/**
+ * The transcript reader of the running orchestrator's own sessions (form H, HN-3a: lib/hostSession.js hostPart), for
+ * cli/events.mjs and the board's statistics. The default client (Claude) when no host is recorded, as before; a host
+ * without transcripts gets NO_TRANSCRIPTS (never a Claude folder read for a Codex or Antigravity host). Never throws.
+ * @param {{ env?: object, cursor?: object|null, folder?: string }} [opts] currentHost's options (tests)
+ */
+function hostTranscripts(opts) {
+  const tr = require('./hostSession.js').hostPart('transcripts', opts);
+  return tr && typeof tr.transcriptsDir === 'function' ? tr : NO_TRANSCRIPTS;
+}
+
+/**
+ * The subagents per session from the transcript folders: Map session id -> Set of agent ids (empty when none).
+ * `client` (HN-3a, form S): the row or client id the sessions belong to; its adapter's file rule lists them
+ * (lib/clients/claude/transcript.js for Claude). Left out: the default client, as before. A client without
+ * transcripts.listSubagents (Codex and Antigravity today) gives an empty set per session: nothing subtracted, never a
+ * Claude folder read for another client.
+ * @param {string} transcriptsDir
+ * @param {Iterable<string>} sessionIds
+ * @param {{ client?: unknown, sourceOf?: (rowOrId: unknown) => object|null }} [o] sourceOf: the adapter lookup (tests)
+ */
+function readAgentsBySession(transcriptsDir, sessionIds, { client, sourceOf = null } = {}) {
+  const C = require('./clients/index.js');
+  let T = null;
+  try {
+    T = (client === undefined && !sourceOf ? C.clientFor() : (sourceOf ?? C.source)(client ?? null))?.transcripts ?? null;
+  } catch {
+    T = null; // error-ignored: an adapter that cannot load lists no subagents
+  }
+  const list = typeof T?.listSubagents === 'function' && transcriptsDir ? (id) => T.listSubagents(transcriptsDir, id) : () => [];
   const out = new Map();
-  for (const id of sessionIds ?? []) out.set(id, new Set(T.listSubagents(transcriptsDir, id).map((x) => x.agent)));
+  for (const id of sessionIds ?? []) out.set(id, new Set(list(id).map((x) => x.agent)));
   return out;
 }
 
@@ -942,6 +983,8 @@ module.exports = {
   sessionCosts,
   ownCosts,
   readAgentsBySession,
+  NO_TRANSCRIPTS,
+  hostTranscripts,
   orchestrationOverhead,
   overheadLines,
   fixRounds,
