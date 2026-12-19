@@ -49,7 +49,12 @@ export default [
       const html = q.page.locator('html');
       await q.step('open the settings', () => q.page.locator('#settings').click());
       await q.expectVisible('#panel', 'settings panel');
+      // UXD-5: the theme radios live in the "Board & Interface" settings tab; the panel opens on "Run & Cost".
+      await q.step('open Board & Interface', () => q.page.locator('#settings-tab-board').click());
+      await q.expectVisible('#settings-tab-board[aria-selected="true"]', 'Board & Interface tab selected');
+      const before = await html.getAttribute('data-theme');
       await q.step('choose Dark', () => q.page.locator('input[name="theme-option"][value="dark"]').check());
+      q.check(before !== 'dark', `the theme was not dark before (was ${before})`);
       q.check((await html.getAttribute('data-theme')) === 'dark', 'html data-theme is dark');
       await q.step('close the settings', () => q.page.keyboard.press('Escape'));
       await q.expectHidden('#panel', 'settings panel closed');
@@ -57,6 +62,7 @@ export default [
       q.check((await html.getAttribute('data-theme')) === 'dark', 'dark after a reload');
       await q.step('back to Light', async () => {
         await q.page.locator('#settings').click();
+        await q.page.locator('#settings-tab-board').click();
         await q.page.locator('input[name="theme-option"][value="light"]').check();
         await q.page.keyboard.press('Escape');
       });

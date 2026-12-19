@@ -1,0 +1,1 @@
+Fixed: the board works better in a narrow window (Checks rows stack with the action in view, view tabs wrap, count badges no longer cover tab names), Dependencies no longer logs a style error, timeline labels on "waits on you" bars are readable, and "nothing in the focus is ready" shows as one calm warning everywhere.
