@@ -12,7 +12,7 @@
 //     closed line each; the catalog sits behind a link; Seen posts decide-seen; away mode and held-back lines in the head.
 // =============================================================
 import { beforeAll, describe, it, expect } from 'vitest';
-import { mountBoard, resetBoardWindow } from './boardClient';
+import { clientSource, mountBoard, resetBoardWindow } from './boardClient';
 
 /* eslint-disable @typescript-eslint/no-require-imports */
 const T = require('../../../../plugin/scripts/orchestrator/lib/queueBoard.js') as { board: (queue: unknown, option?: unknown) => any };
@@ -427,5 +427,141 @@ describe('BOARD-DECIDE-TIDY-1 Earlier decisions and the auto-accept', () => {
     await poll('t4', room({}, [{ id: 'EX-1', title: 'Strong', type: 'move', now: 'without-project', proposed: 'ex' }]));
     await flush();
     expect(posts.filter((p) => p.path === '/api/bulk')).toHaveLength(1);
+  });
+});
+
+// BOARD-UI-S1 fix round 1 (M1, M2): the auto-accept's refusals and limits, and the "Without project" line itself. The
+// board is mounted again with one extra line at the end of its scripts that hands the room's functions to the test
+// (the scripts share one strict eval scope, so their top-level names are not on window).
+describe('BOARD-DECIDE-TIDY-1 the auto-accept guards and the Without project line', () => {
+  type Hook = {
+    sortChip: () => HTMLDetailsElement | null;
+    autoAcceptSort: () => Promise<void>;
+    t: any;
+    busy: () => boolean;
+    tried: () => Set<string>;
+  };
+  let S: Hook;
+  const own: { path: string; body: any }[] = [];
+  let bulkFails = false;
+  const local = { version: 'm1', data: null as any };
+  const ids = Array.from({ length: 70 }, (_, i) => `EX-${i + 1}`);
+  const move = (id: string) => ({ id, title: `Task ${id}`, type: 'move', now: 'without-project', proposed: 'ex' });
+  const bulk = () => own.filter((p) => p.path === '/api/bulk');
+  /** Puts Sort rows on the board's current data without a poll (a poll would start the auto-accept by itself). */
+  const rows = (sort: object[]) => (S.t.data.inbox = { ...S.t.data.inbox, sort });
+
+  beforeAll(async () => {
+    resetBoardWindow();
+    local.data = dataOf(queueWith(ids.map((id) => task(id))));
+    const w = window as any;
+    mountBoard({
+      scripts: [],
+      before() {
+        Object.defineProperty(document.getElementById('board')!, 'scrollTop', { configurable: true, get: () => 0, set: () => {} });
+        w.fetch = async (filePath: string, init: any = {}) => {
+          if (init.method === 'POST') own.push({ path: filePath, body: JSON.parse(init.body ?? 'null') });
+          const refused = filePath === '/api/bulk' && bulkFails;
+          return {
+            ok: !refused,
+            status: refused ? 500 : 200,
+            json: async () =>
+              refused
+                ? { ok: false, message: 'refused in the test' }
+                : filePath.startsWith('/api/state')
+                  ? filePath.includes(`version=${local.version}`)
+                    ? { version: local.version, unchanged: true }
+                    : local
+                  : filePath.startsWith('/api/settings')
+                    ? { ok: false, message: 'not in this test' }
+                    : { ok: true, message: 'ok', info: [] },
+          };
+        };
+      },
+    });
+    const hook =
+      '\nwindow.__sortHook = { sortChip, autoAcceptSort, t, busy: () => sortAutoBusy, tried: () => sortAutoTried };';
+    for (const f of ['a11y.js', '../lib/queueGraph.js', 'graph.js', 'plan.js', 'performance.js', '../lib/queueDecisions.js'])
+      (0, eval)(clientSource(f));
+    (0, eval)(clientSource('board/') + hook);
+    await flush();
+    S = w.__sortHook as Hook;
+  }, 60_000);
+
+  it('a stale board writes nothing', async () => {
+    expect(S.t.data).toBeTruthy();
+    rows([move('EX-1')]);
+    S.t.stale = true;
+    await S.autoAcceptSort();
+    expect(bulk()).toHaveLength(0);
+    expect(S.tried().has('EX-1')).toBe(false);
+    S.t.stale = false;
+  });
+
+  it('a refused write does not throw, frees the busy flag and is not tried again', async () => {
+    bulkFails = true;
+    rows([move('EX-1')]);
+    await expect(S.autoAcceptSort()).resolves.toBeUndefined();
+    expect(bulk()).toHaveLength(1);
+    expect(S.busy()).toBe(false);
+    // The next call (and a poll that draws the room) leaves the refused id alone.
+    await S.autoAcceptSort();
+    local.version = 'm2';
+    window.dispatchEvent(new Event('focus'));
+    await flush();
+    rows([move('EX-1')]);
+    await S.autoAcceptSort();
+    expect(bulk()).toHaveLength(1);
+    bulkFails = false;
+  });
+
+  it('only rows the board can change are sent (markable)', async () => {
+    own.length = 0;
+    rows([move('EX-2'), move('NOT-A-TASK')]);
+    await S.autoAcceptSort();
+    await flush();
+    expect(bulk().map((p) => p.body.ids)).toEqual([['EX-2']]);
+  });
+
+  it('at most 50 ids a write; the rest go in the next one', async () => {
+    own.length = 0;
+    const many = ids.slice(10, 70).map(move); // EX-11 .. EX-70: 60 rows
+    rows(many);
+    await S.autoAcceptSort();
+    await flush();
+    rows(many);
+    await S.autoAcceptSort();
+    await flush();
+    const sent = bulk().map((p) => p.body.ids as string[]);
+    expect(sent.map((x) => x.length)).toEqual([50, 10]);
+    expect(new Set(sent.flat()).size).toBe(60);
+  });
+
+  it('sortChip: one closed "Without project (N)" line with the conflict and the uncertain row; select and accept one work', async () => {
+    own.length = 0;
+    rows([
+      { id: 'EX-3', title: 'Uncertain', type: 'sort', now: 'without-project', proposed: 'ex' },
+      { id: 'EX-4', title: 'Conflict', type: 'disagree', now: 'ex', proposed: 'other' },
+    ]);
+    const chip = S.sortChip()!;
+    expect(bulk()).toHaveLength(0); // neither is a strong proposal
+    document.body.append(chip);
+    expect(chip.tagName).toBe('DETAILS');
+    expect(chip.open).toBe(false);
+    expect(chip.querySelector('summary')!.textContent).toBe('Without project (2)');
+    expect([...chip.querySelectorAll('.decide-sort-row')].map((r) => r.textContent)).toEqual([
+      expect.stringContaining('EX-3'),
+      expect.stringContaining('EX-4'),
+    ]);
+    const box = chip.querySelector('input[data-focus="sort:EX-3"]') as HTMLInputElement;
+    box.click();
+    expect(S.t.selectedSort.has('EX-3')).toBe(true);
+    const accept = [...chip.querySelectorAll('button')].find((b) => b.textContent === 'Accept proposal') as HTMLButtonElement;
+    accept.click();
+    await flush();
+    expect(document.getElementById('bulk-background')!.hidden).toBe(false);
+    expect(document.getElementById('bulk-title')!.textContent).toBe('Accept proposed project');
+    expect(bulk()).toContainEqual({ path: '/api/bulk', body: { action: 'accept-suggestion', ids: ['EX-3'], val: {}, dry: true } });
+    chip.remove();
   });
 });
