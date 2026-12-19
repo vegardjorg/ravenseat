@@ -296,11 +296,23 @@ function launchedOutput(attempt, { clients = null, readText = (f) => fs.readFile
 function outputResult(o, result, { log = console.log, ravenseat = 'ravenseat', ...read } = {}) {
   if (result?.client_output) return result;
   const AT = require('./logic/attempt.js');
-  const reading = launchedOutput(AT.current(o), read);
-  if (!reading) return result;
-  for (const l of AT.outputLines(o?.id ?? '?', reading, ravenseat)) log(l);
+  const x = AT.current(o);
+  // Fix round 1 (review L3): one receive may ask twice for the same output (the no-commit --force route reads it for the
+  // report verdict and again for the result). The reading is kept per task, attempt and file for this process, so its
+  // lines print once and the second ask gets the same reading.
+  const key = `${o?.id ?? '?'}\0${x?.id ?? ''}\0${x?.launched?.output_file ?? ''}`;
+  let reading = readings.get(key);
+  if (!reading) {
+    reading = launchedOutput(x, read);
+    if (!reading) return result;
+    readings.set(key, reading);
+    for (const l of AT.outputLines(o?.id ?? '?', reading, ravenseat)) log(l);
+  }
   return AT.applyOutput(result, reading);
 }
+
+/** The output readings outputResult has printed in this process (fix round 1, review L3). */
+const readings = new Map();
 
 /**
  * The running attempts whose agent is gone (IN-16, lib/logic/attempt.js goneAgent): per task in running or review, the

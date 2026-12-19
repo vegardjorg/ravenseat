@@ -485,6 +485,9 @@ const oneLine = (v) => {
  */
 const outputPartial = (r) => Boolean(r && (r.denials?.length || r.failure));
 
+/** The RESULT line of a delivery the client output made PARTIAL (applyOutput). */
+const OUTPUT_PARTIAL_LINE = 'RESULT status=PARTIAL (client output)';
+
 /**
  * CLIENT-EVENTS-1: the lines receive prints for a launched run's output (`ravenseat` is the command word). Empty for no
  * reading. A SOFT DENIED line per denial (at most 3, then a count), a CLIENT FAILED line for the stream's own failure,
@@ -532,7 +535,16 @@ function applyOutput(result, r) {
   const extra = { client_output: output, ...(usage ? { client_usage: usage } : {}) };
   if (outputPartial(r)) {
     const base = result ?? { line: null, status: null, extra: {} };
-    return { ...base, status: 'PARTIAL', ...(base.status && base.status !== 'PARTIAL' ? { downgraded_from: base.status } : {}), ...extra };
+    // Fix round 1 (review L1): the line receive prints says PARTIAL and why, never null or the track's DONE line; the
+    // track's own line is kept as track_line.
+    return {
+      ...base,
+      status: 'PARTIAL',
+      line: OUTPUT_PARTIAL_LINE,
+      ...(base.line ? { track_line: base.line } : {}),
+      ...(base.status && base.status !== 'PARTIAL' ? { downgraded_from: base.status } : {}),
+      ...extra,
+    };
   }
   return result ? { ...result, ...extra } : null;
 }
@@ -621,6 +633,7 @@ module.exports = {
   markLaunchFailed,
   usageOf,
   outputPartial,
+  OUTPUT_PARTIAL_LINE,
   outputLines,
   applyOutput,
 };

@@ -213,12 +213,34 @@ describe('acceptance 2: a soft denial in the output gives a denial line and a PA
     expect(lines[0]).toMatch(/^SOFT DENIED T: the launched antigravity run \(attempt a1\) had a tool refused while it went on \("run_command requires user approval"\)\. The delivery counts as PARTIAL\./);
     expect(r).toMatchObject({ status: 'PARTIAL', downgraded_from: 'DONE', branch: 'queue/T', client_output: { client: 'antigravity', state: 'blocked' } });
     expect(r.client_output.denials).toEqual(['run_command requires user approval']);
+    // Fix round 1 (review L1): the printed line says PARTIAL, the track's DONE line is kept beside it.
+    expect(r.line).toBe('RESULT status=PARTIAL (client output)');
+    expect(r.track_line).toBe(DONE.line);
   });
 
   it('no RESULT line at all: a PARTIAL result is made, so the delivery is still not taken as done', () => {
     const r = TA.outputResult(launchedTask('antigravity', jsonl(AG_SOFT_DENIED)), null, { log: () => {} });
-    expect(r).toMatchObject({ status: 'PARTIAL', client_output: { state: 'blocked' } });
+    expect(r).toMatchObject({ status: 'PARTIAL', line: 'RESULT status=PARTIAL (client output)', client_output: { state: 'blocked' } });
     expect(r).not.toHaveProperty('downgraded_from');
+    expect(r).not.toHaveProperty('track_line');
+  });
+
+  it('asked twice in one receive with freshly parsed results (the --force no-commit route): lines print once, both PARTIAL', () => {
+    const t = launchedTask('antigravity', jsonl(AG_SOFT_DENIED));
+    const lines: string[] = [];
+    const log = (l: string) => lines.push(l);
+    const first = TA.outputResult(t, { ...DONE }, { log });
+    const second = TA.outputResult(t, { ...DONE }, { log });
+    expect(lines.filter((l) => l.startsWith('SOFT DENIED'))).toHaveLength(1);
+    expect(first.status).toBe('PARTIAL');
+    expect(second.status).toBe('PARTIAL');
+  });
+
+  it('the launcher env names the output file (RAVENSEAT_OUTPUT_FILE), empty without one', () => {
+    const TL = require('../../../../plugin/scripts/orchestrator/lib/trackLauncher.js'); // eslint-disable-line @typescript-eslint/no-require-imports
+    const cfg = { tracks: { launch: ['node', 'x.js'] } };
+    expect(TL.buildLaunchEnv({ output_file: '/s/T/client-output-a1.jsonl' }, '/s/launch-T.json', cfg, { from: {} }).RAVENSEAT_OUTPUT_FILE).toBe('/s/T/client-output-a1.jsonl');
+    expect(TL.buildLaunchEnv({}, '/s/launch-T.json', cfg, { from: {} }).RAVENSEAT_OUTPUT_FILE).toBe('');
   });
 
   it('Codex stream that failed while the process may exit 0: a CLIENT FAILED line and PARTIAL', () => {
