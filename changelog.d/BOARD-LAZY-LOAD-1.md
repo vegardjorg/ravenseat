@@ -1,0 +1,1 @@
+Changed: The Timeline draws its bars at once (about 1 s cold instead of 8 to 11 s) and fills in the likely range and the backtest after; parts that load show a moving loading bar, the same one in Timeline and Settings.

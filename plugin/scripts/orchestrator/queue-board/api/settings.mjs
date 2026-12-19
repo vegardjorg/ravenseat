@@ -17,6 +17,7 @@
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import { idOrNull } from './writeTools.mjs';
+import { partOf } from './parts.mjs';
 import { recordSetupVersion } from '../../setup.mjs';
 
 const require = createRequire(import.meta.url);
@@ -238,7 +239,7 @@ async function getChecks(ctx, req, res, url) {
   return json(res, r.ok ? 200 : 503, r);
 }
 
-/** The parts GET /api/settings?part=<name> sends alone, after the first answer (board/settings.js getTidyLater, getStatsLater). */
+/** The parts GET /api/settings?part=<name> sends alone, after the first answer (board/settings.js settingsLater). */
 export const SETTINGS_PARTS = Object.freeze(['tidy', 'stats']);
 
 /**
@@ -263,17 +264,18 @@ async function settingsStats(ctx) {
  * GET /api/settings. BOARD-SETTINGS-UX-1: the tidy count (data/setup.mjs tidySummary: git status in every worktree,
  * about 2.7 s on this repo whenever its five-minute cache is cold) no longer holds the answer. The full answer says
  * `tidy: { pending: true, command }`, and GET /api/settings?part=tidy sends `{ ok, tidy }` alone, which the board asks
- * for after it has drawn the rows (board/settings.js getTidyLater). BOARD-SETTINGS-SPEED-2: the same for the
+ * for after it has drawn the rows (board/settings.js settingsLater). BOARD-SETTINGS-SPEED-2: the same for the
  * statistics (4.5 s cold, every other part under 20 ms): `stats: { pending: true }` and `usageToday: null`, and
- * ?part=stats sends `{ ok, usageToday, models }` (board/settings.js getStatsLater). An unknown part is a 400 that names
+ * ?part=stats sends `{ ok, usageToday, models }` (board/settings.js settingsLater). An unknown part is a 400 that names
  * the known ones. Nothing else is cached here: the queue file and the config are read on every call, so a changed
  * value always shows on the next load.
  */
 function getSettings(ctx, req, res, url) {
   const { CONFIG, MAIN_TREE, json, setup, tidySummary } = ctx;
-  const part = url?.searchParams?.get('part') ?? null;
-  if (part !== null && !SETTINGS_PARTS.includes(part))
-    return json(res, 400, { ok: false, message: `Unknown settings part "${part.slice(0, 40)}"; known parts: ${SETTINGS_PARTS.join(', ')}.` });
+  // BOARD-LAZY-LOAD-1: ?part= read and refused through the shared helper (api/parts.mjs); the answers keep their shape.
+  const asked = partOf(url, SETTINGS_PARTS, 'settings');
+  if (asked.error) return json(res, asked.error.status, asked.error.body);
+  const part = asked.part;
   if (part === 'stats')
     return settingsStats(ctx).then(
       (s) => json(res, 200, { ok: true, ...s }),

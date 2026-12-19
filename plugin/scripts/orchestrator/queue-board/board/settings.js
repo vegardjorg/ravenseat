@@ -5,7 +5,7 @@
 // users type (SU-2, settingsSearch); each row shows its title, control and one short line, the rest behind its "?"
 // (SU-2, helpToggle; BOARD-SETTINGS-UX-1: the own sections too, and what a row protects against, what off costs and
 // what it needs; the marks, the changed line with Reset and the weakening dialog stay). The tidy count fills in after
-// the rows (getTidyLater), since it runs git in every worktree. Each tab holds some of the settings registry's seventeen categories (registryCategory: basic rows first, the
+// the rows (settingsLater, board/lazyParts.js), since it runs git in every worktree. Each tab holds some of the settings registry's seventeen categories (registryCategory: basic rows first, the
 // Advanced ones folded under them, the full-only ones behind one line in lite, where each is saved) and the own
 // sections whose real switch belongs to those categories; the mode line and the banner for the weakened guards sit
 // above the tabs. "Logo and mascot" is the last thing in the last tab. A change that weakens a guard opens the warning
@@ -65,25 +65,38 @@ async function getSettings() {
   // BOARD-SETTINGS-UX-1: the tidy count runs git status in every worktree (seconds when its five-minute cache is cold),
   // so the server sends it pending and the rows are drawn first; the count fills in its own row when it comes. Not
   // awaited: openSettingsAt focuses its control at once, not after the count.
-  if (answer?.tidy?.pending) getTidyLater(answer);
   // BOARD-SETTINGS-SPEED-2: the same for the statistics (today's usage and the model in the last tracks, seconds cold).
-  if (answer?.stats?.pending) getStatsLater(answer);
+  // BOARD-LAZY-LOAD-1: both through the shared helper (board/lazyParts.js), keyed by this answer.
+  if (answer?.tidy?.pending || answer?.stats?.pending) settingsLater(answer);
+}
+
+/** The later parts of a Settings answer, by name: how each is put into the answer and drawn in place. */
+const SETTINGS_LATER = {
+  tidy: (d, e) => tidyLanded(d, e.error ? { error: e.error, command: d.tidy.command } : (e.data?.tidy ?? null)),
+  stats: (d, e) => statsLanded(d, e.error ? { error: e.error } : { usageToday: e.data?.usageToday ?? null, models: e.data?.models ?? null }),
+};
+/**
+ * Asks the pending parts of the Settings answer `d` (GET /api/settings?part=tidy|stats, both at once). A Settings
+ * closed or reloaded meanwhile is left alone (the key is the answer), so a reload's newer answer always wins.
+ */
+function settingsLater(d) {
+  const names = ['tidy', 'stats'].filter((n) => d[n]?.pending);
+  return lazyParts({
+    api: (u) => api(u),
+    url: (part) => `/api/settings?part=${part}`,
+    order: () => [names],
+    key: () => t.setting,
+    read: (a) => a,
+    follow: false,
+    draw: (part, e) => SETTINGS_LATER[part](d, e),
+  }).fetch();
 }
 
 /**
- * Today's usage and the models for the Settings answer `d`, from GET /api/settings?part=stats: the "used today" text
- * and the Setup section are filled in place (no full redraw, so focus and open folds stay). An error shows in both
- * places; a Settings closed or reloaded meanwhile is left alone, so a reload's newer answer always wins.
+ * Today's usage and the models for the Settings answer `d`: the "used today" text and the Setup section are filled in
+ * place (no full redraw, so focus and open folds stay). An error shows in both places.
  */
-async function getStatsLater(d) {
-  let stats;
-  try {
-    const a = await api('/api/settings?part=stats');
-    stats = { usageToday: a?.usageToday ?? null, models: a?.models ?? null };
-  } catch (e) {
-    stats = { error: e.message };
-  }
-  if (t.setting !== d) return;
+function statsLanded(d, stats) {
   d.stats = stats;
   if (!stats.error) {
     d.usageToday = stats.usageToday;
@@ -105,16 +118,10 @@ function usageTodayText(d) {
 /**
  * The tidy count for Settings > Git & Push, from GET /api/settings?part=tidy, put into the Settings answer it belongs
  * to and drawn in place of the "Counting" row (no full redraw, so focus and open folds stay). An error shows the
- * row's own error text; a Settings closed or reloaded meanwhile is left alone.
+ * row's own error text.
  */
-async function getTidyLater(d) {
-  let tidy;
-  try {
-    tidy = (await api('/api/settings?part=tidy'))?.tidy ?? null;
-  } catch (e) {
-    tidy = { error: e.message, command: d.tidy.command };
-  }
-  if (t.setting !== d || !tidy) return;
+function tidyLanded(d, tidy) {
+  if (!tidy) return;
   d.tidy = tidy;
   const now = tidySection(tidy);
   const old = panel.querySelector('[data-part="tidy"]');
@@ -325,7 +332,9 @@ function tidySection(x) {
     'section',
     { class: 'setting', 'aria-labelledby': 'setting-tidy', 'data-part': 'tidy' },
     el('h3', { id: 'setting-tidy', class: 'setting-title', text: 'Tidy' }),
-    el('p', { class: 'setting-explanation' }, text, ' ', cliChip(x.command)),
+    // BOARD-LAZY-LOAD-1: while the count runs, the shared placeholder (board/lazyParts.js) carries the text.
+    x.pending ? lazyPending(text) : null,
+    el('p', { class: 'setting-explanation' }, ...(x.pending ? [] : [text, ' ']), cliChip(x.command)),
     x.at ? el('p', { class: 'setting-meta', text: `Counted ${age(x.at)} ago, also by ravenseat doctor.` }) : null,
     // G-11: old scratch or idle agent worktrees over 100 MB, only when there are; nothing when all is tidy.
     healthLines({ tidy: x }).map((line) => el('p', { class: 'setting-meta tidy-health', text: line })),
@@ -701,7 +710,7 @@ function settingsTabs(now) {
   return el(
     'div',
     {
-      class: 'toggles settings-tabs',
+      class: 'toggles settings-tabs sticky-tabs',
       role: 'tablist',
       'aria-label': 'Settings',
       onkeydown: (e) => {
@@ -1931,7 +1940,7 @@ function settingField(f, d, o = {}) {
     !changed ? `default: ${f.standard}` : null,
     // SAVER_MODE: the recommended ceiling that keeps the weekly quota from running out early.
     f.saverMode ? `recommended: at most ${f.saverMode}` : null,
-    // BOARD-SETTINGS-SPEED-2: its own span, which getStatsLater fills in when ?part=stats comes.
+    // BOARD-SETTINGS-SPEED-2: its own span, which statsLanded fills in when ?part=stats comes.
     f.name === 'dailyBudget' ? el('span', { 'data-part': 'usage-today', text: usageTodayText(d) }) : null,
     f.name === 'nightRun' && d.night?.stop ? 'night pause now' : null,
     o.storeText ?? null,
