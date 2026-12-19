@@ -203,7 +203,8 @@ function sameTurnBlock(list) {
 function isDispatchLine(line, { helper = false } = {}) {
   const l = String(line ?? '');
   if (/^ {2}role=\S+ .*· message: /.test(l)) return true;
-  return !helper && l.startsWith(`  ${FLAGS.bin} `);
+  // A track line is the exact command dispatch prints (`  codex exec --sandbox read-only ...`), not any line naming codex.
+  return !helper && l.startsWith(`  ${FLAGS.bin} ${FLAGS.exec} ${FLAGS.sandbox} ${FLAGS.readOnly} `);
 }
 
 /** How a running Codex track is told something: it has no message tool here, so by hand in its own session. */

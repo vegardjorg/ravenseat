@@ -133,9 +133,37 @@ describe('HN-4 acceptance 2: with a Codex host the lines come from the Codex ada
   });
 });
 
+describe('HN-4: receive\'s summary keeps each adapter\'s own start lines, and only those', () => {
+  const load = () => import('../../../../plugin/scripts/orchestrator/cli/merge/receive.mjs');
+
+  it('keeps the Codex helper line and the exact Codex track command', async () => {
+    const R = await load();
+    const [, helper] = MERGE.concurrentBlock(reviewers, { hostAdapter: codex });
+    expect(R.summaryKeeps(helper)).toBe(true);
+    const track = codex.sameTurnBlock([codex.dispatch({
+      task_id: 'R7', track_id: 'R7', role: 'track', client: 'codex', class: 'U', worktree: '.claude/worktrees/queue-R7', branch: 'queue/R7',
+      prompt_file: '/scratch/prompt-R7.md', expects: ['report', 'handover', 'result'], effort: 'medium', migr_block: null, new: true, warning: false,
+    })])[1];
+    expect(R.summaryKeeps(track)).toBe(true);
+  });
+
+  it('does not keep a line that only names codex or looks loosely like a helper', async () => {
+    const R = await load();
+    for (const l of ['  codex said hello', '  codex exec something else', 'codex exec --sandbox read-only x', 'role=x · message: m', '  role= · message: m'])
+      expect(R.summaryKeeps(l)).toBe(false);
+    expect(CL.dispatchAdapterOf('  codex said hello')).toBeNull();
+  });
+});
+
 describe('HN-4: the mission addendum is the task\'s client\'s', () => {
   const task = (client?: string) => ({ id: 'A-1', class: 'K', status: 'waiting', owned_files: [], ...(client ? { client } : {}) });
   const ownLine = (o: object) => EXT.trackBlock(o, { tasks: [o] }, { text: 'x', catalog: [], briefs: [] }).split('\n').find((l: string) => l.startsWith('**Ownership in the queue:**')) ?? '';
+
+  it('an unknown task client falls back to the default (Claude) text and never throws (validate reports the client)', () => {
+    expect(() => CL.worker('nosuchclient')).toThrow(/Unknown client/);
+    expect(() => ownLine(task('nosuchclient'))).not.toThrow();
+    expect(ownLine(task('nosuchclient'))).toContain(claude.missionAddendum({}).reportOutside);
+  });
 
   it('a task without a client keeps the default (Claude) text; a Codex task gets the Codex text', () => {
     expect(ownLine(task())).toContain(claude.missionAddendum({}).reportOutside);
