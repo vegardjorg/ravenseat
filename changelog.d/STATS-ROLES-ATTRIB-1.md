@@ -1,0 +1,1 @@
+Fixed: Statistics Roles and models no longer shows most agents' effort as "unrecorded": an agent without a recorded effort takes the one its agent definition declares, and a mixed-model agent counts under its main model.
