@@ -15,7 +15,7 @@ import { describe, expect, it } from 'vitest';
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const events = require('../../../../plugin/scripts/orchestrator/lib/clients/codex/events.js');
 
-const FIXTURE = join(__dirname, '../../../../plugin/scripts/orchestrator/lib/clients/codex/fixtures/exec-json-0.179.0-ok.jsonl');
+const FIXTURE = join(__dirname, '../../../fixtures/clients/codex/exec-json-0.179.0-ok.jsonl');
 const lines = readFileSync(FIXTURE, 'utf8').split(/\r?\n/).filter((l) => l.trim());
 
 type State = { state: string; usage: unknown; message: string | null; unknownEvents: number; session: string | null };

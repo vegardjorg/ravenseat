@@ -11,7 +11,7 @@
 //
 // Only the exec JSONL stream: the app-server stream and the private rollout files need other readers.
 // CXW-2 (build plan A3): checked against one real read-only turn of codex-cli 0.179.0 (19 Dec 2026), recorded in
-// ./fixtures/exec-json-0.179.0-ok.jsonl. The event names and the fields read here match; the real stream adds item.id,
+// tests/fixtures/clients/codex/exec-json-0.179.0-ok.jsonl. The event names and the fields read here match; the real stream adds item.id,
 // item.phase, usage.cache_write_input_tokens and usage.reasoning_output_tokens, which this reader ignores. Warnings and
 // log lines go to stderr, not into the stream. The adapter today (./index.js) prints a command without --json.
 //
