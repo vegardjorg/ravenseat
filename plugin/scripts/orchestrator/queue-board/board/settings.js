@@ -66,6 +66,40 @@ async function getSettings() {
   // so the server sends it pending and the rows are drawn first; the count fills in its own row when it comes. Not
   // awaited: openSettingsAt focuses its control at once, not after the count.
   if (answer?.tidy?.pending) getTidyLater(answer);
+  // BOARD-SETTINGS-SPEED-2: the same for the statistics (today's usage and the model in the last tracks, seconds cold).
+  if (answer?.stats?.pending) getStatsLater(answer);
+}
+
+/**
+ * Today's usage and the models for the Settings answer `d`, from GET /api/settings?part=stats: the "used today" text
+ * and the Setup section are filled in place (no full redraw, so focus and open folds stay). An error shows in both
+ * places; a Settings closed or reloaded meanwhile is left alone, so a reload's newer answer always wins.
+ */
+async function getStatsLater(d) {
+  let stats;
+  try {
+    const a = await api('/api/settings?part=stats');
+    stats = { usageToday: a?.usageToday ?? null, models: a?.models ?? null };
+  } catch (e) {
+    stats = { error: e.message };
+  }
+  if (t.setting !== d) return;
+  d.stats = stats;
+  if (!stats.error) {
+    d.usageToday = stats.usageToday;
+    if (d.setup) d.setup.models = stats.models;
+  }
+  for (const x of panel.querySelectorAll('[data-part="usage-today"]')) x.textContent = usageTodayText(d);
+  const old = panel.querySelector('[data-part="setup"]');
+  const now = OWN_PARTS.setup.draw(d);
+  if (old && now) old.replaceWith(now);
+}
+
+/** The "used today" text of the daily budget row: loading while ?part=stats runs, its error when it failed. */
+function usageTodayText(d) {
+  if (d.stats?.pending) return 'used today: loading …';
+  if (d.stats?.error) return `used today: could not read it (${d.stats.error})`;
+  return `used today: ${usd(d.usageToday)}`;
 }
 
 /**
@@ -484,9 +518,9 @@ const OWN_PARTS = {
     draw: (d) =>
       el(
         'section',
-        { class: 'setting', 'aria-labelledby': 'setting-setup' },
+        { class: 'setting', 'aria-labelledby': 'setting-setup', 'data-part': 'setup' },
         el('h3', { id: 'setting-setup', class: 'setting-title', text: 'Setup (read only)' }),
-        el('dl', { class: 'facts' }, setupFacts(d.setup)),
+        el('dl', { class: 'facts' }, setupFacts(d.setup, d.stats)),
         // G-11: duplicate hooks only when the server found some; nothing when the setup is fine.
         healthLines({ setup: d.setup }).map((x) => el('p', { class: 'setting-error', text: x })),
       ),
@@ -1897,17 +1931,18 @@ function settingField(f, d, o = {}) {
     !changed ? `default: ${f.standard}` : null,
     // SAVER_MODE: the recommended ceiling that keeps the weekly quota from running out early.
     f.saverMode ? `recommended: at most ${f.saverMode}` : null,
-    f.name === 'dailyBudget' ? `used today: ${usd(d.usageToday)}` : null,
+    // BOARD-SETTINGS-SPEED-2: its own span, which getStatsLater fills in when ?part=stats comes.
+    f.name === 'dailyBudget' ? el('span', { 'data-part': 'usage-today', text: usageTodayText(d) }) : null,
     f.name === 'nightRun' && d.night?.stop ? 'night pause now' : null,
     o.storeText ?? null,
   ]
     .filter(Boolean)
-    .join(' · ');
+    .flatMap((x, i) => (i ? [' · ', x] : [x]));
   // SU-2: a limit drawn from its registry row gets the short line and the "?" like every other row (its meta line, with
   // the recommended ceiling and today's use, stays in sight); an older server's plain field keeps its whole text.
   // BOARD-SETTINGS-UX-1: the meta line (now, default, recommended, used today, where it is saved) folds in with the rest.
   const help = o.row ? splitHelp(f.explanation) : { short: f.explanation, rest: '' };
-  const metaLine = el('p', { class: 'setting-meta', text: meta });
+  const metaLine = el('p', { class: 'setting-meta' }, ...meta);
   const more = o.row
     ? helpToggle(id, f.title, [help.rest ? el('p', { class: 'setting-explanation', text: help.rest }) : null, metaLine])
     : null;
@@ -2139,15 +2174,20 @@ async function saveLimit(f, val, errorEl, extra = null) {
   }
 }
 
-function setupFacts(o) {
+/** `stats`: the Settings answer's stats part (BOARD-SETTINGS-SPEED-2): pending or failed, the model line says so. */
+function setupFacts(o, stats) {
   const orch = o.orchestrator ?? {};
   const orchestrator = orch.updated
     ? `${orch.session ?? '?'}: ${orch.active ? 'active' : (orch.reason ?? 'not active')}, last pulse ${age(orch.updated)} ago` +
       (orch.event ? ` (${orch.event})` : '')
     : 'no marker (no orchestrator has reported in)';
-  const model = o.models?.length
-    ? o.models.map((m) => `${m.model} (${m.count})`).join(', ')
-    : 'not logged yet';
+  const model = stats?.pending
+    ? 'loading …'
+    : stats?.error
+      ? `could not read it (${stats.error})`
+      : o.models?.length
+        ? o.models.map((m) => `${m.model} (${m.count})`).join(', ')
+        : 'not logged yet';
   // Plugin install: the hooks are in the plugin's hooks/hooks.json and the skills in its skills/ folder.
   // Vendored install: they are in the project's .claude/settings.json and .claude/skills/<name>/SKILL.md.
   const plugin = o.install?.mode === 'plugin';

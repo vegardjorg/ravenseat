@@ -4,7 +4,7 @@
 // The gear and the Checks tab: POST /api/limit, /api/setting (one registry row, with the weakening rule),
 // /api/guidance, /api/checks, /api/helper, /api/helper-add, /api/proposals, /api/proposals-undo and
 // /api/update-dismiss and /api/setup-record (the update banner); GET /api/settings (?part=tidy: the slow tidy count
-// alone, BOARD-SETTINGS-UX-1) and /api/checks.
+// alone, BOARD-SETTINGS-UX-1; ?part=stats: today's usage and the models, BOARD-SETTINGS-SPEED-2) and /api/checks.
 //
 // Moved out of queue-board.mjs unchanged (SPLIT-1). A handler that needs the server takes its context `ctx` first:
 // the live paths and caches as getters (demo mode switches them), the data builders and the write plumbing
@@ -238,21 +238,52 @@ async function getChecks(ctx, req, res, url) {
   return json(res, r.ok ? 200 : 503, r);
 }
 
+/** The parts GET /api/settings?part=<name> sends alone, after the first answer (board/settings.js getTidyLater, getStatsLater). */
+export const SETTINGS_PARTS = Object.freeze(['tidy', 'stats']);
+
+/**
+ * BOARD-SETTINGS-SPEED-2: the two figures Settings takes from the statistics, today's usage (the daily budget row) and
+ * the model in the last tracks (Setup). The whole statistics model took 4.5 s cold on this repo (19.12), so it is no
+ * longer built for the first answer. With the server's background build (data/statistics.mjs statisticsPart, a worker
+ * thread) it waits for that build first, so the server keeps answering meanwhile; statistics() is then a cache hit.
+ */
+async function settingsStats(ctx) {
+  if (typeof ctx.statisticsPart === 'function') {
+    try {
+      await ctx.statisticsPart(undefined, 'cost');
+    } catch {
+      // error-ignored: statistics() below builds it here and throws its own error, which the part answers with
+    }
+  }
+  const stat = ctx.statistics().data;
+  return { usageToday: stat.keyFigures?.usageToday ?? null, models: stat.models ?? null };
+}
+
 /**
  * GET /api/settings. BOARD-SETTINGS-UX-1: the tidy count (data/setup.mjs tidySummary: git status in every worktree,
  * about 2.7 s on this repo whenever its five-minute cache is cold) no longer holds the answer. The full answer says
  * `tidy: { pending: true, command }`, and GET /api/settings?part=tidy sends `{ ok, tidy }` alone, which the board asks
- * for after it has drawn the rows (board/settings.js getTidyLater). Nothing else is cached here: the queue file and
- * the config are read on every call, so a changed value always shows on the next load.
+ * for after it has drawn the rows (board/settings.js getTidyLater). BOARD-SETTINGS-SPEED-2: the same for the
+ * statistics (4.5 s cold, every other part under 20 ms): `stats: { pending: true }` and `usageToday: null`, and
+ * ?part=stats sends `{ ok, usageToday, models }` (board/settings.js getStatsLater). An unknown part is a 400 that names
+ * the known ones. Nothing else is cached here: the queue file and the config are read on every call, so a changed
+ * value always shows on the next load.
  */
 function getSettings(ctx, req, res, url) {
-  const { CONFIG, MAIN_TREE, json, setup, statistics, tidySummary } = ctx;
+  const { CONFIG, MAIN_TREE, json, setup, tidySummary } = ctx;
+  const part = url?.searchParams?.get('part') ?? null;
+  if (part !== null && !SETTINGS_PARTS.includes(part))
+    return json(res, 400, { ok: false, message: `Unknown settings part "${part.slice(0, 40)}"; known parts: ${SETTINGS_PARTS.join(', ')}.` });
+  if (part === 'stats')
+    return settingsStats(ctx).then(
+      (s) => json(res, 200, { ok: true, ...s }),
+      (e) => json(res, 503, { ok: false, message: `Could not read the statistics (${e?.code ?? e?.message ?? 'unknown error'}).` }),
+    );
   try {
     const queue = JSON.parse(fs.readFileSync(ctx.FILE, 'utf8'));
     // Fresh: `settings set` and `mode` change queue.config.json through the CLI, so the file is what counts.
     const config = KK.config({ fresh: true });
-    if (url?.searchParams?.get('part') === 'tidy') return json(res, 200, { ok: true, tidy: tidySummary(queue, config) });
-    const stat = statistics().data;
+    if (part === 'tidy') return json(res, 200, { ok: true, tidy: tidySummary(queue, config) });
     const mode = config.mode === 'lite' ? 'lite' : 'full';
     const migrations = !!config.migrations?.folder;
     return json(res, 200, {
@@ -270,9 +301,11 @@ function getSettings(ctx, req, res, url) {
       },
       guidance: require('../../lib/guidance.js').modeOf(queue),
       checksPanel: require('../../lib/guidance.js').checksPanelOn(queue),
-      usageToday: stat.keyFigures.usageToday,
+      // Today's usage and Setup's model line come from the statistics, sent by ?part=stats after the rows (see above).
+      usageToday: null,
+      stats: { pending: true },
       night: L.nightGuard(queue),
-      setup: setup(queue, stat),
+      setup: setup(queue, {}),
       // Settings > Git & Push: what `ravenseat tidy --execute` would remove (the doctor's count) and the command, sent
       // by ?part=tidy after the rows (see above).
       tidy: { pending: true, command: `${require('../../lib/projectRoot.js').cliCommand()} tidy` },
