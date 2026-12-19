@@ -24,11 +24,17 @@ const POSIX_PLAN = () =>
   buildHookPlan({ node: '/usr/bin/node', bridge: '/opt/rs/bridge.cjs', policy: '/opt/rs/policy.js', platform: 'linux' });
 const COMMAND = POSIX_PLAN().hooks.PreToolUse[0].hooks[0].command;
 
+/** The project's data folder, relative to the project (as queueConfig dataFolder() gives it). */
+const DATA = '.queue';
 let tmp = '';
 let home = '';
+let project = '';
+let backupRoot = '';
 beforeEach(() => {
   tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'cx-setup-'));
   home = path.join(tmp, 'codex-home');
+  project = path.join(tmp, 'project');
+  backupRoot = SA.backupRootOf(path.join(project, DATA));
 });
 afterEach(() => {
   fs.rmSync(tmp, { recursive: true, force: true });
@@ -66,7 +72,7 @@ describe('the dry run (default)', () => {
   it('prints the hook entries it would add and writes nothing', () => {
     const before = writeHooks(USER);
     const snap = snapshot(tmp);
-    const r = SA.applyHooks({ plan: POSIX_PLAN(), home, now: NOW });
+    const r = SA.applyHooks({ plan: POSIX_PLAN(), home, backupRoot, now: NOW });
     expect(r.applied).toBe(false);
     expect(r.added.map((a: { event: string }) => a.event)).toEqual([...PLAN_EVENTS]);
     expect(r.added.every((a: { command: string }) => a.command === COMMAND)).toBe(true);
@@ -76,7 +82,7 @@ describe('the dry run (default)', () => {
 
   it('the cli without --apply lists every entry and writes nothing, also when no Codex folder exists yet', () => {
     const lines: string[] = [];
-    const code = SA.cli({ args: ['--client', 'codex'], pluginRoot: PLUGIN, env: { CODEX_HOME: home }, home: tmp, platform: 'linux', node: '/usr/bin/node', out: (l: string) => lines.push(l), err: (l: string) => lines.push(`ERR ${l}`), now: NOW, plan: POSIX_PLAN(), policyReady: () => true });
+    const code = SA.cli({ args: ['--client', 'codex'], pluginRoot: PLUGIN, env: { CODEX_HOME: home }, home: tmp, projectRoot: project, dataFolder: DATA, platform: 'linux', node: '/usr/bin/node', out: (l: string) => lines.push(l), err: (l: string) => lines.push(`ERR ${l}`), now: NOW, plan: POSIX_PLAN(), policyReady: () => true });
     expect(code).toBe(0);
     expect(fs.existsSync(home)).toBe(false);
     const text = lines.join('\n');
@@ -89,7 +95,7 @@ describe('the dry run (default)', () => {
 describe('an apply', () => {
   it('merges into an existing config and keeps the user entries', () => {
     writeHooks(USER);
-    const r = SA.applyHooks({ plan: POSIX_PLAN(), home, apply: true, now: NOW });
+    const r = SA.applyHooks({ plan: POSIX_PLAN(), home, backupRoot, apply: true, now: NOW });
     expect(r.applied).toBe(true);
     const after = JSON.parse(fs.readFileSync(hookFile(), 'utf8'));
     expect(after.note).toBe('mine');
@@ -101,9 +107,9 @@ describe('an apply', () => {
 
   it('a second apply adds nothing and writes nothing (no double entries)', () => {
     writeHooks(USER);
-    SA.applyHooks({ plan: POSIX_PLAN(), home, apply: true, now: NOW });
+    SA.applyHooks({ plan: POSIX_PLAN(), home, backupRoot, apply: true, now: NOW });
     const snap = snapshot(tmp);
-    const r = SA.applyHooks({ plan: POSIX_PLAN(), home, apply: true, now: NOW + 1000 });
+    const r = SA.applyHooks({ plan: POSIX_PLAN(), home, backupRoot, apply: true, now: NOW + 1000 });
     expect(r.added).toEqual([]);
     expect(r.applied).toBe(false);
     expect(snapshot(tmp)).toEqual(snap);
@@ -111,29 +117,29 @@ describe('an apply', () => {
 
   it('keeps a backup, and undo restores the old file byte for byte', () => {
     const before = writeHooks(`﻿${JSON.stringify(USER)}\r\n`);
-    const r = SA.applyHooks({ plan: POSIX_PLAN(), home, apply: true, now: NOW });
+    const r = SA.applyHooks({ plan: POSIX_PLAN(), home, backupRoot, apply: true, now: NOW });
     expect(r.id).toBe(ID);
     expect(fs.readFileSync(path.join(r.backup, 'previous')).equals(before)).toBe(true);
     expect(fs.readFileSync(hookFile()).equals(before)).toBe(false);
-    const dry = SA.undoApply({ home, id: ID });
+    const dry = SA.undoApply({ home, backupRoot, id: ID });
     expect(dry).toMatchObject({ applied: false, restores: true });
     expect(fs.readFileSync(hookFile()).equals(before)).toBe(false);
-    expect(SA.undoApply({ home, id: ID, apply: true }).applied).toBe(true);
+    expect(SA.undoApply({ home, backupRoot, id: ID, apply: true }).applied).toBe(true);
     expect(fs.readFileSync(hookFile()).equals(before)).toBe(true);
-    expect(() => SA.undoApply({ home, id: ID, apply: true })).toThrow(/undone already/);
+    expect(() => SA.undoApply({ home, backupRoot, id: ID, apply: true })).toThrow(/undone already/);
   });
 
   it('undo of an apply that made a new file removes it', () => {
-    SA.applyHooks({ plan: POSIX_PLAN(), home, apply: true, now: NOW });
+    SA.applyHooks({ plan: POSIX_PLAN(), home, backupRoot, apply: true, now: NOW });
     expect(fs.existsSync(hookFile())).toBe(true);
-    expect(SA.undoApply({ home, id: ID, apply: true })).toMatchObject({ applied: true, removes: true });
+    expect(SA.undoApply({ home, backupRoot, id: ID, apply: true })).toMatchObject({ applied: true, removes: true });
     expect(fs.existsSync(hookFile())).toBe(false);
   });
 
   it('the cli applies only with --apply and prints the undo line', () => {
     writeHooks(USER);
     const lines: string[] = [];
-    const o = { pluginRoot: PLUGIN, env: { CODEX_HOME: home }, home: tmp, platform: 'linux', node: '/usr/bin/node', out: (l: string) => lines.push(l), err: (l: string) => lines.push(`ERR ${l}`), now: NOW, plan: POSIX_PLAN(), policyReady: () => true };
+    const o = { pluginRoot: PLUGIN, env: { CODEX_HOME: home }, home: tmp, projectRoot: project, dataFolder: DATA, platform: 'linux', node: '/usr/bin/node', out: (l: string) => lines.push(l), err: (l: string) => lines.push(`ERR ${l}`), now: NOW, plan: POSIX_PLAN(), policyReady: () => true };
     expect(SA.cli({ ...o, args: ['--client', 'codex', '--apply'] })).toBe(0);
     expect(lines.join('\n')).toContain(`Undo: ravenseat setup --client codex --undo ${ID} --apply`);
     expect(JSON.parse(fs.readFileSync(hookFile(), 'utf8')).hooks.PreToolUse).toHaveLength(2);
@@ -145,9 +151,9 @@ describe('an apply', () => {
 describe('never: a write without --apply, or an apply that removes a user entry', () => {
   it('--apply with --dry, and --undo without --apply, write nothing', () => {
     writeHooks(USER);
-    SA.applyHooks({ plan: POSIX_PLAN(), home, apply: true, now: NOW });
+    SA.applyHooks({ plan: POSIX_PLAN(), home, backupRoot, apply: true, now: NOW });
     const snap = snapshot(tmp);
-    const o = { pluginRoot: PLUGIN, env: { CODEX_HOME: home }, home: tmp, platform: 'linux', node: '/usr/bin/node', out: () => {}, err: () => {}, now: NOW + 5000, plan: POSIX_PLAN(), policyReady: () => true };
+    const o = { pluginRoot: PLUGIN, env: { CODEX_HOME: home }, home: tmp, projectRoot: project, dataFolder: DATA, platform: 'linux', node: '/usr/bin/node', out: () => {}, err: () => {}, now: NOW + 5000, plan: POSIX_PLAN(), policyReady: () => true };
     expect(SA.cli({ ...o, args: ['--client', 'codex', '--apply', '--dry'] })).toBe(0);
     expect(SA.cli({ ...o, args: ['--client', 'codex', '--undo', ID] })).toBe(0);
     expect(snapshot(tmp)).toEqual(snap);
@@ -157,7 +163,7 @@ describe('never: a write without --apply, or an apply that removes a user entry'
     writeHooks(USER);
     const snap = snapshot(tmp);
     const errs: string[] = [];
-    const code = SA.cli({ args: ['--client', 'codex', '--apply'], pluginRoot: PLUGIN, env: { CODEX_HOME: home }, home: tmp, platform: 'linux', node: '/usr/bin/node', out: () => {}, err: (l: string) => errs.push(l), now: NOW, plan: POSIX_PLAN() });
+    const code = SA.cli({ args: ['--client', 'codex', '--apply'], pluginRoot: PLUGIN, env: { CODEX_HOME: home }, home: tmp, projectRoot: project, dataFolder: DATA, platform: 'linux', node: '/usr/bin/node', out: () => {}, err: (l: string) => errs.push(l), now: NOW, plan: POSIX_PLAN() });
     expect(code).toBe(1);
     expect(errs.join('\n')).toMatch(/policy host/);
     expect(snapshot(tmp)).toEqual(snap);
@@ -180,42 +186,76 @@ describe('never: a write without --apply, or an apply that removes a user entry'
   ])('fails closed on a hook file that is %s: nothing written', (_name, text) => {
     writeHooks(text);
     const snap = snapshot(tmp);
-    expect(() => SA.applyHooks({ plan: POSIX_PLAN(), home, apply: true, now: NOW })).toThrow(/nothing was written/);
+    expect(() => SA.applyHooks({ plan: POSIX_PLAN(), home, backupRoot, apply: true, now: NOW })).toThrow(/nothing was written/);
     expect(snapshot(tmp)).toEqual(snap);
   });
 
+  // A junction (a folder link) needs no symlink right on Windows, and on Linux and macOS the 'junction' type makes a plain
+  // folder symlink, so these never skip. lstat reports both as a link.
+  const junction = (target: string, at: string) => {
+    fs.mkdirSync(target, { recursive: true });
+    fs.mkdirSync(path.dirname(at), { recursive: true });
+    fs.symlinkSync(target, at, 'junction');
+  };
+
   it('refuses a hook file that is a link (the write would land elsewhere)', () => {
-    const elsewhere = path.join(tmp, 'elsewhere.json');
-    fs.writeFileSync(elsewhere, '{}');
-    fs.mkdirSync(home, { recursive: true });
-    try {
-      fs.symlinkSync(elsewhere, hookFile(), 'file');
-    } catch {
-      return; // no symlink right on this machine (Windows without developer mode): nothing to check
-    }
-    expect(() => SA.applyHooks({ plan: POSIX_PLAN(), home, apply: true, now: NOW })).toThrow(/link/);
-    expect(fs.readFileSync(elsewhere, 'utf8')).toBe('{}');
+    const elsewhere = path.join(tmp, 'elsewhere');
+    junction(elsewhere, hookFile());
+    const snap = snapshot(elsewhere);
+    expect(() => SA.applyHooks({ plan: POSIX_PLAN(), home, backupRoot, apply: true, now: NOW })).toThrow(/link/);
+    expect(snapshot(elsewhere)).toEqual(snap);
+    expect(fs.existsSync(backupRoot)).toBe(false);
+  });
+
+  it('refuses a Codex folder that is a junction: nothing written there or in the data folder', () => {
+    const elsewhere = path.join(tmp, 'elsewhere-home');
+    junction(elsewhere, home);
+    expect(() => SA.applyHooks({ plan: POSIX_PLAN(), home, backupRoot, apply: true, now: NOW })).toThrow(/link or file is in the way/);
+    expect(fs.readdirSync(elsewhere)).toEqual([]);
+    expect(fs.existsSync(backupRoot)).toBe(false);
+  });
+
+  it.each([
+    ['the backups folder', () => backupRoot],
+    ['the codex folder of the data folder', () => path.dirname(backupRoot)],
+  ])('refuses %s as a junction, for apply and for undo', (_name, at) => {
+    writeHooks(USER);
+    const elsewhere = path.join(tmp, 'elsewhere-backups');
+    junction(elsewhere, at());
+    const before = fs.readFileSync(hookFile());
+    expect(() => SA.applyHooks({ plan: POSIX_PLAN(), home, backupRoot, apply: true, now: NOW })).toThrow(/link or file is in the way/);
+    expect(() => SA.undoApply({ home, backupRoot, id: ID, apply: true })).toThrow(/link or file is in the way/);
+    expect(fs.readFileSync(hookFile()).equals(before)).toBe(true);
+    expect(fs.readdirSync(elsewhere)).toEqual([]);
+  });
+
+  it('keeps the backup and the record in the data folder, never in the Codex folder', () => {
+    writeHooks(USER);
+    const r = SA.applyHooks({ plan: POSIX_PLAN(), home, backupRoot, apply: true, now: NOW });
+    expect(r.backup).toBe(path.join(project, DATA, 'codex', 'backups', ID));
+    expect(fs.existsSync(path.join(r.backup, SA.RECORD_FILE))).toBe(true);
+    expect(fs.readdirSync(home)).toEqual([HOOKS.file]);
   });
 
   it('undo refuses a file the user changed since the apply, and a backup that does not match its record', () => {
     writeHooks(USER);
-    const r = SA.applyHooks({ plan: POSIX_PLAN(), home, apply: true, now: NOW });
+    const r = SA.applyHooks({ plan: POSIX_PLAN(), home, backupRoot, apply: true, now: NOW });
     const applied = fs.readFileSync(hookFile());
     fs.appendFileSync(hookFile(), ' ');
-    expect(() => SA.undoApply({ home, id: ID, apply: true })).toThrow(/changed since the apply/);
+    expect(() => SA.undoApply({ home, backupRoot, id: ID, apply: true })).toThrow(/changed since the apply/);
     fs.writeFileSync(hookFile(), applied);
     fs.writeFileSync(path.join(r.backup, 'previous'), '{"hooks":{}}');
-    expect(() => SA.undoApply({ home, id: ID, apply: true })).toThrow(/does not match/);
+    expect(() => SA.undoApply({ home, backupRoot, id: ID, apply: true })).toThrow(/does not match/);
     expect(fs.readFileSync(hookFile()).equals(applied)).toBe(true);
   });
 
   it('undo takes a plain id only and the hook file from the caller, never from the record', () => {
     writeHooks(USER);
-    const r = SA.applyHooks({ plan: POSIX_PLAN(), home, apply: true, now: NOW });
-    expect(() => SA.undoApply({ home, id: '../x', apply: true })).toThrow(/id/);
+    const r = SA.applyHooks({ plan: POSIX_PLAN(), home, backupRoot, apply: true, now: NOW });
+    expect(() => SA.undoApply({ home, backupRoot, id: '../x', apply: true })).toThrow(/id/);
     const rec = path.join(r.backup, SA.RECORD_FILE);
     fs.writeFileSync(rec, JSON.stringify({ ...JSON.parse(fs.readFileSync(rec, 'utf8')), file: path.join(tmp, 'other.json') }));
-    expect(() => SA.undoApply({ home, id: ID, apply: true })).toThrow(/another file/);
+    expect(() => SA.undoApply({ home, backupRoot, id: ID, apply: true })).toThrow(/another file/);
   });
 
   it('the Codex folder: CODEX_HOME when set (absolute only), else .codex in the home folder', () => {

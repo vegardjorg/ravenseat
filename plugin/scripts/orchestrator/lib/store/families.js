@@ -237,6 +237,8 @@ const LIST = [
   { name: 'git-sync-auto', trust: 'public', file: 'git-sync-auto.json', kind: 'cache', writers: ['main'], onCorrupt: 'skip', share: 'never', owner: 'cli/sync.mjs', note: "the pulse's fetch throttle for the automatic fast-forward sync: the last fetch time and its state; a throttle only, every sync decision reads git again (cli/sync.mjs AUTO_STATE, GITFLOW-3)" },
   // ---- AG-HOST-SETUP-1 ------------------------------------------------------------------------------------------------
   { name: 'antigravity-package', trust: 'track-denied', dir: 'antigravity', kind: 'blob', backend: 'file-only', writers: ['main'], onCorrupt: 'skip', share: 'never', owner: 'lib/clients/antigravity/packageBuild.js', note: 'ravenseat setup --client antigravity: the built plugin package (build/<name>/, with PORT-NOTES.md) and the install backups (backups/<id>/install.json and previous/); undo re-checks the install folder and needs --apply (lib/clients/antigravity/packageBuild.js)' },
+  // ---- CODEX-HOST-SETUP-1 ---------------------------------------------------------------------------------------------
+  { name: 'codex-setup', trust: 'track-denied', dir: 'codex', kind: 'blob', backend: 'file-only', writers: ['main'], onCorrupt: 'skip', share: 'never', owner: 'lib/clients/codex/setupApply.js', note: "ravenseat setup --client codex --apply: the backups of the user's Codex hook file (backups/<id>/previous) and the apply record undo reads (backups/<id>/apply.json); undo restores only from here and needs --apply (lib/clients/codex/setupApply.js)" },
 ];
 
 const FAMILIES = LIST.map((f) => Object.freeze({ ...BASE, ...f, writers: Object.freeze([...(f.writers ?? BASE.writers)]), match: Object.freeze([...(f.match ?? [])]) }));

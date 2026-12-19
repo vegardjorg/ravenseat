@@ -250,8 +250,8 @@ const ELSEWHERE: Record<string, string | [string, string[]]> = {
   // AG-HOST-SETUP-1 r3: inside the antigravity/ folder (family antigravity-package, dir only, so a project install.json stays free).
   'PORT-NOTES.md': ['inside antigravity/build/ (family antigravity-package)', ['lib/clients/antigravity/packageBuild.js']],
   'install.json': ['inside antigravity/backups/<id>/ (family antigravity-package)', ['lib/clients/antigravity/packageBuild.js']],
-  // CODEX-HOST-SETUP-1: the apply record sits in the user's Codex folder (<Codex folder>/ravenseat-backups/<id>/), not the data folder.
-  'apply.json': ["inside the user's Codex folder, ravenseat-backups/<id>/ (setup --client codex)", ['lib/clients/codex/setupApply.js']],
+  // CODEX-HOST-SETUP-1 r1: inside the codex/ folder (family codex-setup, dir only, so a project apply.json stays free).
+  'apply.json': ['inside codex/backups/<id>/ (family codex-setup)', ['lib/clients/codex/setupApply.js']],
 };
 /** Folder name constants that are not a folder at the top of the data folder, and the scripts that hold them. */
 const ELSEWHERE_DIRS: Record<string, string | [string, string[]]> = {
@@ -259,7 +259,6 @@ const ELSEWHERE_DIRS: Record<string, string | [string, string[]]> = {
   failed: ['inside .journal (family journal)', ['lib/store/index.js']], fast: ['the gate queue in the temp folder', ['lib/gateQueue.js']],
   receive: ['the gate queue in the temp folder', ['lib/gateQueue.js']], waiting: ['the gate queue in the temp folder', ['lib/gateQueue.js']],
   memory: ['the session transcript folder', ['lib/approval/spend.js']],
-  'ravenseat-backups': ["the user's Codex folder (setup --client codex backups)", ['lib/clients/codex/setupApply.js']],
 };
 
 /** Is `name`, seen in script `where`, excused by an ELSEWHERE table? */

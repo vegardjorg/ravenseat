@@ -6,9 +6,11 @@
 //   mergeHooks   pure: the user's config with the plan's entries appended per event; a user entry is never removed or
 //                changed, and an entry with the same command is not added twice
 //   applyHooks   without apply (the default): what would be added, nothing written. With apply: the old file is copied
-//                to <Codex folder>/ravenseat-backups/<id>/previous first, then the new file is written atomically (a
-//                temp file and a rename), then the record (apply.json) undo reads
-//   undoApply    puts the old file back byte for byte (or removes a file the apply made); also needs apply
+//                to <data folder>/codex/backups/<id>/previous first, then the new file is written atomically (a temp
+//                file and a rename), then the record (apply.json) undo reads
+//   undoApply    puts the old file back byte for byte (or removes a file the apply made); also needs apply. It reads
+//                only from <data folder>/codex/backups (owner decision 19.12, option A): the store family codex-setup,
+//                track-denied like the Antigravity backups, so a track cannot plant a backup that undo would install
 //   cli          the setup entry; --apply refuses while the bridge cannot load the policy as a host (as for Antigravity,
 //                owner decision 18.12), since every Codex tool call would then be denied
 //
@@ -31,8 +33,8 @@ const crypto = require('node:crypto');
 const { HOOKS } = require('./facts.js');
 const { parseJson, renameWithRetry } = require('../../stateFile.js');
 
-/** The backup folder in the Codex folder, one subfolder per apply id. */
-const BACKUP_DIR = 'ravenseat-backups';
+/** The Codex folder of the data folder (store family codex-setup); the backups are in its backups/, one per apply id. */
+const CODEX_DIR = 'codex';
 /** The record of one apply, in its backup folder. */
 const RECORD_FILE = 'apply.json';
 /** The old file's bytes, in the backup folder (only when there was one). */
@@ -65,12 +67,19 @@ function lstatOrNull(p) {
   }
 }
 
-/** The Codex folder and the backup folder in it: absolute, and a folder (not a link) where they exist. */
-function checkFolders(home) {
+/** The backup root in a data folder: <data>/codex/backups. */
+const backupRootOf = (dataDir) => path.join(dataDir, CODEX_DIR, 'backups');
+
+/**
+ * The Codex folder and the backup root (<data>/codex/backups and its codex/ parent): absolute, and a folder, not a link
+ * or junction (lstat sees a Windows junction as a link), where they exist.
+ */
+function checkFolders(home, backupRoot) {
   if (typeof home !== 'string' || !path.isAbsolute(home)) throw new Error('An absolute Codex folder is required');
-  for (const dir of [home, path.join(home, BACKUP_DIR)]) {
+  if (typeof backupRoot !== 'string' || !path.isAbsolute(backupRoot)) throw new Error('An absolute backup folder is required');
+  for (const dir of [home, path.dirname(backupRoot), backupRoot]) {
     const st = lstatOrNull(dir);
-    if (st && (st.isSymbolicLink() || !st.isDirectory())) throw new Error(`A link or file is in the way of the Codex folder: ${dir}`);
+    if (st && (st.isSymbolicLink() || !st.isDirectory())) throw new Error(`A link or file is in the way: ${dir}`);
   }
 }
 
@@ -169,16 +178,17 @@ function unchanged(file, bytes) {
 /**
  * Without apply: { applied: false, file, existed, added, backup, id } and nothing is written. With apply and something to
  * add: backup, atomic write, record. Nothing to add: nothing is written either way.
- * @param {{ plan: { hooks: object }, home: string, apply?: boolean, now?: number }} o
+ * @param {{ plan: { hooks: object }, home: string, backupRoot: string, apply?: boolean, now?: number }} o
+ *   home: the Codex folder; backupRoot: <data folder>/codex/backups (backupRootOf)
  */
-function applyHooks({ plan, home, apply = false, now }) {
+function applyHooks({ plan, home, backupRoot, apply = false, now }) {
   if (!isPlain(plan?.hooks)) throw new Error('A hook plan from setupPlan.js is required');
-  checkFolders(home);
+  checkFolders(home, backupRoot);
   const file = path.join(home, HOOKS.file);
   const current = readHookFile(file);
   const { merged, added } = mergeHooks(current.config, plan.hooks);
   const id = stamp(now);
-  const backup = path.join(home, BACKUP_DIR, id);
+  const backup = path.join(backupRoot, id);
   const preview = { applied: false, file, existed: current.existed, added, backup, id };
   if (!apply || added.length === 0) return preview;
   if (fs.existsSync(backup)) throw new Error(`A backup with this id exists already, so nothing was written: ${backup}`);
@@ -190,6 +200,7 @@ function applyHooks({ plan, home, apply = false, now }) {
     if (!fs.readFileSync(copy).equals(current.bytes)) throw new Error('The backup is not a full copy, so nothing was written');
   }
   if (!unchanged(file, current.bytes)) throw new Error('The Codex hook file changed while setup ran, so nothing was written; run it again');
+  fs.mkdirSync(home, { recursive: true }); // a first apply: Codex has not made its folder yet
   writeAtomic(file, text, id);
   const record = { file, existed: current.existed, previousSha256: current.existed ? sha(current.bytes) : null, appliedSha256: sha(text), added, at: new Date(now ?? Date.now()).toISOString(), undone: false };
   try {
@@ -205,13 +216,16 @@ function applyHooks({ plan, home, apply = false, now }) {
 
 /**
  * Puts back the file the apply with this id replaced (removes the file it made). Without apply only says what it would
- * do. The hook file is the caller's (pinned), never the record's.
+ * do. The hook file is the caller's (pinned), never the record's, and the backup is read only from backupRoot (the
+ * data folder's codex/backups, track-denied).
  */
-function undoApply({ home, id, apply = false }) {
+function undoApply({ home, backupRoot, id, apply = false }) {
   if (typeof id !== 'string' || !/^[0-9TZ-]+$/.test(id)) throw new Error('An apply id (the backup folder name) is required');
-  checkFolders(home);
+  checkFolders(home, backupRoot);
   const file = path.join(home, HOOKS.file);
-  const backup = path.join(home, BACKUP_DIR, id);
+  const backup = path.join(backupRoot, id);
+  const bst = lstatOrNull(backup);
+  if (bst && (bst.isSymbolicLink() || !bst.isDirectory())) throw new Error(`The backup ${id} is a link or not a folder: nothing was changed`);
   let record;
   try {
     record = parseJson(fs.readFileSync(path.join(backup, RECORD_FILE), 'utf8'));
@@ -252,9 +266,10 @@ const handles = (args) => Array.isArray(args) && args.includes('--client') && ar
 /**
  * `ravenseat setup --client codex`: lists the hook entries an apply would add to the Codex hook file (nothing written);
  * --apply writes them (backup first), --undo <id> puts the old file back (with --apply). Returns the exit code (0 ok,
- * 1 refused, 2 usage). plan: a hook plan to use instead of the plugin's (tests).
+ * 1 refused, 2 usage). The backups go in <projectRoot>/<dataFolder>/codex/backups. plan: a hook plan to use instead of
+ * the plugin's (tests).
  */
-function cli({ args, pluginRoot, env = process.env, home = os.homedir(), platform = process.platform, node = process.execPath, git, out = console.log, err = console.error, now, plan, policyReady }) {
+function cli({ args, pluginRoot, projectRoot, dataFolder, env = process.env, home = os.homedir(), platform = process.platform, node = process.execPath, git, out = console.log, err = console.error, now, plan, policyReady }) {
   const flags = args.filter((a) => a.startsWith('--'));
   const known = ['--client', '--apply', '--undo', '--dry'];
   const bad = flags.filter((f) => !known.includes(f));
@@ -270,9 +285,11 @@ function cli({ args, pluginRoot, env = process.env, home = os.homedir(), platfor
   const apply = args.includes('--apply') && !args.includes('--dry');
   try {
     const folder = codexHome({ env, home });
+    if (typeof projectRoot !== 'string' || typeof dataFolder !== 'string') throw new Error('the project and its data folder are required');
+    const backupRoot = backupRootOf(path.resolve(projectRoot, dataFolder));
     if (args.includes('--undo')) {
       const id = valueOf('--undo');
-      const r = undoApply({ home: folder, id, apply });
+      const r = undoApply({ home: folder, backupRoot, id, apply });
       out(`${r.applied ? '' : '[DRY] '}${r.restores ? 'restore the earlier hook file' : 'remove the hook file the apply made'}: ${r.file}`);
       if (!r.applied) out('Nothing changed. Add --apply to undo.');
       return 0;
@@ -290,7 +307,7 @@ function cli({ args, pluginRoot, env = process.env, home = os.homedir(), platfor
         worktrees: git ? AG.linkedWorktrees(git) : [],
       });
     out(UNVERIFIED);
-    const r = applyHooks({ plan: hookPlan, home: folder, now });
+    const r = applyHooks({ plan: hookPlan, home: folder, backupRoot, now });
     if (r.added.length === 0) {
       out(`The Codex hook file ${r.file} has every Ravenseat hook already. Nothing written.`);
       return 0;
@@ -307,7 +324,7 @@ function cli({ args, pluginRoot, env = process.env, home = os.homedir(), platfor
       err('setup --client codex: not written: there is no policy host yet that the hook bridge can load (resolveContext and decide), so every Codex tool call would be denied. The dry run still works.');
       return 1;
     }
-    const w = applyHooks({ plan: hookPlan, home: folder, apply: true, now });
+    const w = applyHooks({ plan: hookPlan, home: folder, backupRoot, apply: true, now });
     out(`Wrote ${w.added.length} hook entries to ${w.file}${w.existed ? ` (backup ${w.backup})` : ''}. Undo: ravenseat setup --client codex --undo ${w.id} --apply`);
     return 0;
   } catch (e) {
@@ -316,4 +333,4 @@ function cli({ args, pluginRoot, env = process.env, home = os.homedir(), platfor
   }
 }
 
-module.exports = { BACKUP_DIR, RECORD_FILE, UNVERIFIED, codexHome, mergeHooks, applyHooks, undoApply, handles, cli };
+module.exports = { CODEX_DIR, RECORD_FILE, UNVERIFIED, codexHome, backupRootOf, mergeHooks, applyHooks, undoApply, handles, cli };

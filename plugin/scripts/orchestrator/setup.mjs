@@ -1428,7 +1428,7 @@ if (isMain) {
     const gitIn = (a) => require('node:child_process').execFileSync('git', a, { encoding: 'utf8', cwd: projectRoot, windowsHide: true });
     // CODEX-HOST-SETUP-1: Codex gets its hook file (in the user's Codex folder), dry run unless --apply.
     const CXS = require('./lib/clients/codex/setupApply.js');
-    if (CXS.handles(args)) process.exit(CXS.cli({ args, pluginRoot: PLUGIN_ROOT, git: gitIn }));
+    if (CXS.handles(args)) process.exit(CXS.cli({ args, pluginRoot: PLUGIN_ROOT, projectRoot, dataFolder: require('./lib/queueConfig.js').dataFolder(), git: gitIn }));
     process.exit(require('./lib/clients/antigravity/packageBuild.js').cli({ args, pluginRoot: PLUGIN_ROOT, projectRoot, dataFolder: require('./lib/queueConfig.js').dataFolder(), git: gitIn }));
   }
   const known = ['--dry', '--overwrite', '--update', '--claude-md', '--settings', '--adopt-permissions', '--ci', '--target', '--data-folder', '--root', '--record', '--upgrade', '--preset', '--i-understand', '--by'];
