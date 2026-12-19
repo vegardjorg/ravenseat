@@ -770,7 +770,12 @@ describe('ST-C: the four sub-tabs, their folds and figures', () => {
         'Open questions',
         'Quota',
       ]);
-      expect(root.querySelector('[role="status"]')!.textContent).toBe('Fetching the statistics …');
+      // STATS-THINKING-BOX-1: one loading indicator, right after the header with the window buttons.
+      const loading = root.querySelectorAll('.stat-loading');
+      expect(loading).toHaveLength(1);
+      expect(loading[0].previousElementSibling?.classList.contains('stat-head')).toBe(true);
+      expect(loading[0].textContent).toBe('Fetching the 14-day figures …');
+      expect(root.textContent).not.toContain('Fetching the statistics …');
       expect(root.textContent).not.toContain('Could not');
     });
 
@@ -802,13 +807,21 @@ describe('ST-C: the four sub-tabs, their folds and figures', () => {
       expect(T.statFocusLine(s)?.textContent).toBe(T.statFocusLine(d)?.textContent);
     });
 
-    it('an answer that is being rebuilt says "Updating" (a status, not an alert) over the last figures', () => {
+    // STATS-THINKING-BOX-1: a rebuild is the one bar under the window buttons (a status), no second "Updating" line.
+    it('an answer that is being rebuilt shows the one loading bar (a status, not an alert) over the last figures', () => {
       const p = { ...part('summary'), updating: true };
       const root = draw({ parts: { summary: p }, data: p.data, version: p.version });
-      const line = root.querySelector('.stat-state')!;
-      expect(line.getAttribute('role')).toBe('status');
-      expect(line.textContent).toContain('Updating');
+      const lines = root.querySelectorAll('.stat-loading');
+      expect(lines).toHaveLength(1);
+      expect(lines[0].getAttribute('role')).toBe('status');
+      expect(root.textContent).not.toContain('Updating');
       expect(root.querySelectorAll('.keyFigures .tile')).toHaveLength(5);
+    });
+
+    it('the part for the chosen window arrives: the bar is gone in the same render, and no panel carries its own bar', () => {
+      const root = draw({ parts: { summary: part('summary'), cost: part('cost') }, data: statPart(data(), 'summary'), version: 'summary-v' });
+      expect(root.querySelector('.stat-loading')).toBeNull();
+      expect(root.querySelector('.lazy-pending')).toBeNull();
     });
 
     it('a failure before any part arrived: the header and one alert line, no skeletons that never fill', () => {

@@ -30,6 +30,15 @@ const axisMoney = (v) => `$${counts(v, Number.isInteger(v) ? 0 : Number.isIntege
 /** The line a chart draws instead of empty axes when it has no value above zero (ST-A). */
 const emptyChart = (text) => el('p', { class: 'empty graph-empty', text: text ?? 'No data in the window yet.' });
 const CLASS_CSS = { K: 's-K', D: 's-D', 'D+': 's-Dp', U: 's-U' };
+/**
+ * STATS-THINKING-BOX-1: the one-line meaning of a track class label (K, D, D+, U) for its hover tip, from the one map in
+ * helptexts.js (HELP_TEXTS 'stat.class.<K|D|Dp|U>'), so every chart and table says the same. Null for an unknown label.
+ */
+function classTip(label) {
+  const id = { K: 'K', D: 'D', 'D+': 'Dp', U: 'U' }[String(label ?? '')];
+  const map = typeof HELP_TEXTS === 'object' && HELP_TEXTS ? HELP_TEXTS : null;
+  return id && map && Object.prototype.hasOwnProperty.call(map, `stat.class.${id}`) ? (map[`stat.class.${id}`]?.tip ?? null) : null;
+}
 const counts = (x, d = 0) =>
   Number(x ?? 0).toLocaleString('en-GB', { minimumFractionDigits: d, maximumFractionDigits: d });
 /**
@@ -318,6 +327,8 @@ function horizontalGraphAt({ groups, max, axisEnd, strokes = [], summary, format
           'text-anchor': 'end',
           class: r.strong ? 'label-strong' : null,
           text: r.label,
+          // STATS-THINKING-BOX-1: a class label's meaning on hover (classTip).
+          ...(r.labelTip ? tips(r.labelTip) : {}),
         }),
       );
       const chunk = s('g', tips(r.tips));
@@ -472,10 +483,11 @@ function graph(title, content, explanation, o = {}) {
       ? el(
           'ul',
           { class: 'explanation', 'aria-hidden': 'true' },
-          explanation.map(([css, text, stroke]) =>
+          explanation.map(([css, text, stroke, tip]) =>
             el(
               'li',
-              null,
+              // STATS-THINKING-BOX-1: a class entry (K, D, D+, U) carries its meaning as a hover tip.
+              tip ? tips(tip) : null,
               el('span', {
                 // 'line' is a solid line in the chart ("Added"), true a dashed one (estimate, quota, cap, "Done").
                 class: `${stroke === 'line' ? 'draw-line draw-solid' : stroke ? 'draw-line' : 'draw-dot'} ${css}`,
@@ -864,7 +876,13 @@ function metricsTableOf(head, rows, { labelledBy = null } = {}) {
       'tbody',
       null,
       rows.map(([first, ...rest]) =>
-        el('tr', null, el('th', { scope: 'row', text: first }), rest.map((v) => el('td', { text: v }))),
+        el(
+          'tr',
+          null,
+          el('th', { scope: 'row', text: first }),
+          // A cell is its text, or { text, tip } for a value with a hover tip (a class label, STATS-THINKING-BOX-1).
+          rest.map((v) => (v && typeof v === 'object' ? el('td', { text: v.text, ...(v.tip ? tips(v.tip) : {}) }) : el('td', { text: v }))),
+        ),
       ),
     ),
   );
@@ -1258,25 +1276,252 @@ function cache1hText(x) {
 }
 
 /**
- * ST-INSIGHT-ROLES: the thinking share of output per role (an estimate; only the roles that record it), one visible
- * line. Null when no role records it.
+ * ST-INSIGHT-ROLES: the tokens card's extra lines, visible text each with its own "?" (the tip is the HELP_TEXTS entry,
+ * so the toggletip shows and announces it): the 1 h cache line. STATS-THINKING-BOX-1: the thinking share has its own
+ * card (thinkingCard). Lines without text are left out.
  */
-function thinkingText(roles) {
-  if (roles?.state !== 'ok') return null;
-  const known = (roles.rows ?? []).filter((r) => r?.thinking_pct != null);
-  if (!known.length) return null;
-  return `Thinking share of output: ${known.map((r) => `${r.name === 'orchestrator' ? 'Orchestrator' : r.name} ${counts(r.thinking_pct)} %`).join(', ')}.`;
+function tokenCardLines(roles) {
+  return [{ text: cache1hText(roles?.cache1h), help: 'stat.roles.cache1h', label: '1h cache' }].filter((x) => x.text);
+}
+
+// ---- STATS-THINKING-BOX-1: the Thinking share of output card -------------------------------------------------------
+/**
+ * The suggested cap of the thinking share per model family, in percent of the role's output tokens. A starting point,
+ * not measured: round values, lower for the lighter models (they are picked for short, direct work). The help text
+ * (stat.thinking.card) says the same. A model the table does not know gets THINKING_CAP_DEFAULT.
+ */
+const THINKING_CAP = Object.freeze({ opus: 50, sonnet: 40, haiku: 30 });
+const THINKING_CAP_DEFAULT = 50;
+/** The lighter model a role can try (models.<agent>, the names lib/settings/project.js lists); none below haiku. */
+const LIGHTER_MODEL = Object.freeze({ opus: 'sonnet', sonnet: 'haiku' });
+/** 'opus', 'sonnet' or 'haiku' from a model id ("claude-opus-4-1" gives 'opus'), else null. */
+function modelFamily(model) {
+  const m = String(model ?? '').toLowerCase();
+  return ['opus', 'sonnet', 'haiku'].find((f) => m.includes(f)) ?? null;
 }
 
 /**
- * ST-INSIGHT-ROLES: the tokens card's extra lines, visible text each with its own "?" (the tip is the HELP_TEXTS entry,
- * so the toggletip shows and announces it): the 1 h cache line and the thinking share. Lines without text are left out.
+ * The card's rows: per role that records a thinking share its label (name, then model and effort when the data has
+ * them), the share, the cap for its model, whether it is over, and the lighter model to try (null for the orchestrator,
+ * whose model is the main session's, or without a known model). Null when no role records it.
  */
-function tokenCardLines(roles) {
-  return [
-    { text: cache1hText(roles?.cache1h), help: 'stat.roles.cache1h', label: '1h cache' },
-    { text: thinkingText(roles), help: 'stat.roles.thinking', label: 'Thinking share' },
-  ].filter((x) => x.text);
+function thinkingRows(roles) {
+  if (roles?.state !== 'ok') return null;
+  const out = [];
+  for (const r of roles.rows ?? []) {
+    if (r?.thinking_pct == null || !Number.isFinite(Number(r.thinking_pct))) continue;
+    const name = r.name === 'orchestrator' ? 'Orchestrator' : String(r.name ?? '-');
+    const family = modelFamily(r.model);
+    const cap = family ? THINKING_CAP[family] : THINKING_CAP_DEFAULT;
+    const pct = Number(r.thinking_pct);
+    const extra = [r.model ?? null, r.effort ?? null].filter(Boolean).join(', ');
+    out.push({
+      role: String(r.name ?? ''),
+      name,
+      label: extra ? `${name} (${extra})` : name,
+      pct,
+      cap,
+      over: pct > cap,
+      model: family,
+      next: r.name !== 'orchestrator' && family ? (LIGHTER_MODEL[family] ?? null) : null,
+    });
+  }
+  return out.length ? out : null;
+}
+
+/**
+ * What "Try it for all over the cap" does with `rows` (thinkingRows): `change` the roles over the cap with a lighter
+ * model to try, `good` the roles under the cap (their value is already good, left out), `reason` why the button is off
+ * (null when it can run).
+ */
+function thinkingPlan(rows) {
+  const list = rows ?? [];
+  const over = list.filter((r) => r.over);
+  const change = over.filter((r) => r.next);
+  const good = list.filter((r) => !r.over);
+  let reason = null;
+  if (!over.length) reason = 'Every role is under its cap: its value is already good.';
+  else if (!change.length) reason = 'No role over the cap has a lighter model to try here; change it in Settings.';
+  return { change, good, reason };
+}
+
+/**
+ * Sends the changes one by one through the Settings write path (`write(key, value)`, the /api/setting route and its
+ * guard). A refusal stops the run and takes back what was already set (the key back to 'none', the agent's own file),
+ * so nothing is half applied. A write the owner cancelled (null) counts as a refusal. Returns { ok, applied, error }.
+ */
+async function thinkingApply(change, write) {
+  const applied = [];
+  for (const r of change) {
+    let answer;
+    try {
+      answer = await write(`models.${r.role}`, r.next);
+    } catch (e) {
+      await thinkingUndo(applied, write);
+      return { ok: false, applied: [], error: String(e?.message ?? e) };
+    }
+    if (!answer) {
+      await thinkingUndo(applied, write);
+      return { ok: false, applied: [], error: 'Cancelled: nothing was changed.' };
+    }
+    applied.push(r);
+  }
+  return { ok: true, applied, error: null };
+}
+/** Takes back the changes in `applied` (best effort: a failed undo is left for Settings, where the value shows). */
+async function thinkingUndo(applied, write) {
+  for (const r of [...applied].reverse()) {
+    try {
+      await write(`models.${r.role}`, 'none');
+    } catch {
+      // error-ignored: the refusal that stopped the run is what the card shows; Settings shows the value left.
+    }
+  }
+}
+/** The board's write for one models.<agent> value: the Settings route (/api/setting) with its guard and weaken dialog. */
+function thinkingWrite(key, value) {
+  return writeWithWeaken('/api/setting', { key, value }, null);
+}
+
+/** What the card says after a run: the roles and models it changed and where to undo it. */
+function thinkingDone(applied) {
+  const what = applied.map((r) => `${r.name} to ${r.next}`).join(', ');
+  return `Model per agent: ${what}. Undo it in Settings (Undo last).`;
+}
+
+/**
+ * The Thinking share of output card: a bar per role, a dashed line at its model's suggested cap, "over cap" in text on
+ * a bar over it, a quiet suggestion with Try it per such role and one Try it for all button. `o.write` (tests) replaces
+ * the board's write; `o.status` the text of the last run. Without any recorded share: "Not recorded yet", no buttons.
+ */
+function thinkingCard(roles, o = {}) {
+  const title = cardTitle('thinking-stat-title', 'Thinking share of output', 'stat.thinking.card');
+  const attrs = { class: 'stat-card', 'aria-labelledby': 'thinking-stat-title', 'data-card': 'thinking' };
+  if (roles?.state === 'error')
+    return el('section', attrs, title, el('p', { class: 'graph-remark', text: 'Could not build this view; reload the board.' }));
+  const rows = thinkingRows(roles);
+  if (!rows) return el('section', attrs, title, el('p', { class: 'graph-remark', text: 'Not recorded yet.' }));
+  const write = o.write ?? thinkingWrite;
+  const status = el('p', {
+    class: o.status?.error ? 'setting-error' : 'graph-remark',
+    role: o.status?.error ? 'alert' : 'status',
+    text: o.status?.text ?? '',
+    hidden: o.status?.text ? null : true,
+  });
+  let card;
+  const run = async (change, buttons) => {
+    for (const b of buttons) b.disabled = true;
+    const r = await thinkingApply(change, write);
+    const next = thinkingCard(roles, {
+      ...o,
+      status: r.ok ? { text: thinkingDone(r.applied) } : { text: `Not changed: ${r.error}`, error: true },
+    });
+    card.replaceWith?.(next);
+    if (r.ok && typeof messageWithInfo === 'function') messageWithInfo(thinkingDone(r.applied), null);
+    return r;
+  };
+  const chart = horizontalGraph({
+    groups: rows.map((r) => ({
+      rows: [
+        {
+          label: r.label,
+          strong: true,
+          parts: [{ val: r.pct, css: r.over ? 's-over' : 's-output' }],
+          text: r.over ? `${counts(r.pct)} % over cap` : `${counts(r.pct)} %`,
+          tips: `${r.label}: ${counts(r.pct)} % of its output is thinking; suggested cap ${r.cap} %${r.over ? ', over the cap' : ''}`,
+        },
+      ],
+      strokes: [{ val: r.cap, css: 'line-cap', tips: `Suggested cap ${r.cap} %` }],
+    })),
+    max: 100,
+    axisEnd: 100,
+    format: (v) => `${counts(v)} %`,
+    summary:
+      'Thinking share of output per role, with the suggested cap: ' +
+      rows.map((r) => `${r.name} ${counts(r.pct)} % (cap ${r.cap} %${r.over ? ', over' : ''})`).join(', ') +
+      '.',
+    empty: 'Not recorded yet.',
+  });
+  const plan = thinkingPlan(rows);
+  const buttons = [];
+  const advice = rows
+    .filter((r) => r.over)
+    .map((r) => {
+      const one = r.next
+        ? el('button', {
+            type: 'button',
+            class: 'link-button thinking-try',
+            text: 'Try it',
+            'aria-label': `Try it: ${r.name} to ${r.next}`,
+            'data-role': r.role,
+            onclick: () => run([r], buttons),
+          })
+        : settingButton('models');
+      if (r.next) buttons.push(one);
+      return el(
+        'p',
+        { class: 'graph-advice thinking-advice' },
+        el('span', { class: 'graph-advice-q', text: `${r.name}: ${counts(r.pct)} % over the ${r.cap} % cap. ` }),
+        r.next ? `You can try a lower effort or another model for this role (${r.next}). ` : 'You can try a lower effort or another model for this role. ',
+        one,
+      );
+    });
+  const confirmBox = el('div', { class: 'thinking-confirm' });
+  // The confirm step inline (no dialog): what it sets, and the roles left out because their value is already good.
+  const confirmAll = () => {
+    const extra = [];
+    const go = el('button', {
+      type: 'button',
+      class: 'button button-muted',
+      text: `Change ${plural(plan.change.length, 'role')}`,
+      onclick: () => run(plan.change, [...buttons, ...extra]),
+    });
+    const cancel = el('button', {
+      type: 'button',
+      class: 'button button-outline',
+      text: 'Cancel',
+      onclick: () => {
+        confirmBox.replaceChildren?.();
+        all.focus?.();
+      },
+    });
+    extra.push(go, cancel);
+    confirmBox.replaceChildren?.(
+      el('p', { class: 'graph-remark', text: `This sets ${plan.change.map((r) => `${r.name} to ${r.next}`).join(', ')}.` }),
+      plan.good.length
+        ? el('p', { class: 'graph-remark', text: `Left out, the value is already good: ${plan.good.map((r) => `${r.name} (${counts(r.pct)} %)`).join(', ')}.` })
+        : null,
+      el('div', { class: 'thinking-confirm-buttons' }, go, cancel),
+    );
+    go.focus?.();
+    return { go, cancel };
+  };
+  const all = el('button', {
+    type: 'button',
+    class: 'button button-muted thinking-all',
+    text: 'Try it for all over the cap',
+    disabled: plan.reason ? true : null,
+    'aria-describedby': plan.reason ? 'thinking-all-why' : null,
+    onclick: () => confirmAll(),
+  });
+  buttons.push(all);
+  card = el(
+    'section',
+    attrs,
+    title,
+    chart,
+    el('ul', { class: 'explanation', 'aria-hidden': 'true' }, el('li', null, el('span', { class: 'draw-line line-cap' }), 'Suggested cap (a starting point, not measured)')),
+    advice,
+    el(
+      'div',
+      { class: 'thinking-actions' },
+      all,
+      plan.reason ? el('span', { id: 'thinking-all-why', class: 'graph-remark', text: plan.reason }) : null,
+    ),
+    confirmBox,
+    status,
+  );
+  return card;
 }
 
 /** A remark line under a chart: the text, then its "?" when `help` is a HELP_TEXTS key. */
@@ -1502,6 +1747,7 @@ const SETTING_NAMES = Object.freeze({
   'gates.quick': 'Quick gate',
   'gates.full': 'Full gate',
   helpers: 'Helper agents',
+  models: 'Model per agent',
 });
 
 /**
@@ -1971,7 +2217,10 @@ function windowPicker() {
     ),
   );
 }
-/** The header: Statistics with its "?", the window choice and the short price note with its own "?". */
+/**
+ * The header: Statistics with its "?", the window choice and the short price note (STATS-THINKING-BOX-1: no "?" of its
+ * own; the Cost tab's tips already say it is the API list price).
+ */
 function statHead() {
   return el(
     'div',
@@ -1980,8 +2229,37 @@ function statHead() {
     toggletip('stat.window', { label: 'Statistics' }),
     windowPicker(),
     el('span', { class: 'stat-price', text: 'API list price, not your bill' }),
-    toggletip('stat.price', { label: 'API list price' }),
   );
+}
+
+/**
+ * STATS-THINKING-BOX-1: whether the page still waits on figures for window `days`: the tiles (summary) or the chosen
+ * tab `tab` are missing, are for another window, or are marked updating. `parts` is t.stat.parts; without parts (an
+ * older server, the whole answer at once) it waits until the answer has a version. Pure, for the unit test.
+ */
+function statWaiting(parts, days, tab, version) {
+  if (!parts) return !version;
+  return ['summary', tab].some((name) => {
+    const p = parts[name];
+    return !p?.data || p.days !== days || Boolean(p.updating);
+  });
+}
+
+/**
+ * STATS-THINKING-BOX-1: the one loading indicator, right under the window buttons: a moving bar with the window it
+ * loads, in place of the old "Updating …" lines and the bar on each tab. Gone in the same render the part for the
+ * chosen window arrives; a failed fetch or refresh shows its error line instead (statState, statUpdating), never a bar.
+ */
+function statLoading() {
+  if (t.stat.error) return null;
+  if (Object.values(t.stat.parts ?? {}).some((p) => p?.stale?.error)) return null;
+  const days = statDays();
+  const tab = typeof statTabNow === 'function' ? statTabNow() : 'cost';
+  if (!statWaiting(t.stat.parts ?? null, days, tab, t.stat.version)) return null;
+  const text = `Fetching the ${days}-day figures …`;
+  return typeof lazyPending === 'function'
+    ? lazyPending(text, { class: 'stat-loading' })
+    : el('p', { class: 'stat-state stat-loading', role: 'status', 'aria-busy': 'true', text });
 }
 /** A visible chip for a card whose window does not follow the header (Efficiency: 28 days, as ravenseat cost). */
 const windowChip = (days) => el('span', { class: 'stat-chip', text: `${days}d` });
@@ -2111,6 +2389,7 @@ function costSectionOf(d) {
                 rows: [
                   {
                     label: p.class,
+                    labelTip: classTip(p.class),
                     strong: true,
                     parts: [
                       { val: p.build, css: 's-work' },
@@ -2172,12 +2451,14 @@ function costSectionOf(d) {
             ]
               .filter(Boolean)
               .join(' ') || null,
-          // ST-INSIGHT-ROLES: the 1 h vs 5 min cache line and the thinking share per role, each with its own "?".
+          // ST-INSIGHT-ROLES: the 1 h vs 5 min cache line with its own "?".
           lines: tokenCardLines(c.roles),
           crossed: chartCrossed('cacheWrite', { share: c.cacheWriteShare }),
         },
       ),
     );
+    // STATS-THINKING-BOX-1: the thinking share per role in its own card (only with the roles part of the data).
+    if (c.roles) cards.push(thinkingCard(c.roles));
   }
   // ST-INSIGHT-ROLES: role, model and effort with the fix rate; the older per-model card only without that data.
   const models = rolesModelsCard(c, d.windowDays) ?? modelsCard(d.metrics);
@@ -2195,7 +2476,7 @@ function costSectionOf(d) {
           ? scrollBox(
               metricsTableOf(
                 ['Task', 'Class', 'Cost', 'Fix rounds', 'Context max'],
-                c.expensive.slice(0, 5).map((x) => [x.id, x.class ?? '-', usd(x.usd), counts(x.fix_rounds), x.context_max ? thousand(x.context_max) : '-']),
+                c.expensive.slice(0, 5).map((x) => [x.id, { text: x.class ?? '-', tip: classTip(x.class) }, usd(x.usd), counts(x.fix_rounds), x.context_max ? thousand(x.context_max) : '-']),
               ),
             )
           : null,
@@ -2382,7 +2663,7 @@ function flowSectionOf(d) {
       summary: `Finished per day, stacked per class, against added, last ${d.windowDays} days: ${doneTotal} finished and ${inTotal} added.`,
       empty: `Nothing finished or added in the last ${d.windowDays} days.`,
     }),
-    [...['K', 'D', 'D+', 'U'].map((k) => [CLASS_CSS[k], k]), ['s-in', 'Added', 'line']],
+    [...['K', 'D', 'D+', 'U'].map((k) => [CLASS_CSS[k], k, null, classTip(k)]), ['s-in', 'Added', 'line']],
     {
       help: 'stat.chart.queue',
       crossed: chartCrossed('queueGrows', { added: rows.map((r) => r.in), done: rows.map((r) => r.sum) }),
@@ -2398,6 +2679,7 @@ function flowSectionOf(d) {
             rows: [
               {
                 label: `${k.class} median`,
+                labelTip: classTip(k.class),
                 strong: true,
                 parts: [
                   { val: k.work.median ?? 0, css: 's-work' },
@@ -2750,13 +3032,8 @@ function statState(d) {
       role: 'alert',
       text: `Could not update the statistics: ${t.stat.error}. The figures below are from the last answer (${shown} days).`,
     });
-  if (t.stat.version) return null;
-  return el('p', {
-    class: 'stat-state',
-    role: 'status',
-    'aria-busy': 'true',
-    text: `Updating to the ${statDays()}-day window … the figures below are the ${shown}-day ones until then.`,
-  });
+  // STATS-THINKING-BOX-1: waiting for the picked window is the bar under the window buttons (statLoading), not a line.
+  return null;
 }
 
 // ---- STATS-INSTANT-1: the frame first, each part as it arrives ---------------------------------------------------
@@ -2795,10 +3072,14 @@ function statPartData(name) {
 function partSections() {
   return STAT_TABS.map((x) => {
     const d = statPartData(x.key);
-    const s = d ? STAT_SECTION_OF[x.key](d) : sectionSkeleton(x.key); const busy = Boolean(d) && ((t.stat.parts?.[x.key]?.days ?? statDays()) !== statDays() || Boolean(t.stat.parts?.[x.key]?.updating)); return busy && typeof lazyBusy === 'function' ? lazyBusy(s, true, 'Loading the ' + statDays() + '-day figures …') : s;
+    // STATS-THINKING-BOX-1: no bar per tab; the one loading bar sits under the window buttons (statLoading).
+    return d ? STAT_SECTION_OF[x.key](d) : sectionSkeleton(x.key);
   });
 }
-/** "Updating …" while the server builds fresh figures and the page shows its last ones (role status, no alert). */
+/**
+ * A failed server refresh: its reason and the time of the figures shown (role alert). STATS-THINKING-BOX-1: a refresh
+ * on its way is the bar under the window buttons (statLoading), so no "Updating …" line here.
+ */
 function statUpdating() {
   const parts = Object.values(t.stat.parts ?? {});
   if (t.stat.error) return null;
@@ -2809,8 +3090,7 @@ function statUpdating() {
     const at = Number.isNaN(when.getTime()) ? 'the last answer' : when.toLocaleString();
     return el('p', { class: 'stat-state stat-state-error', role: 'alert', text: `Could not refresh: ${stale.error}; showing data from ${at}.` });
   }
-  if (!parts.some((p) => p?.updating)) return null;
-  return el('p', { class: 'stat-state', role: 'status', text: 'Updating … the figures below are the last ones until the new ones are in.' });
+  return null;
 }
 
 function drawStatistics() {
@@ -2818,6 +3098,9 @@ function drawStatistics() {
   GW = graphWidth();
   // B30: a one-line header with the "?", drawn while the figures load too. ST-B: with the window choice and price note.
   main.append(statHead());
+  // STATS-THINKING-BOX-1: the one loading bar, right under the window buttons (null once the chosen window is in).
+  const loading = statLoading();
+  if (loading) main.append(loading);
   refocusWindow(main);
   const anyPart = d || STAT_TABS.some((x) => statPartData(x.key));
   if (!anyPart && t.stat.error) {
@@ -2833,7 +3116,7 @@ function drawStatistics() {
     // line are filtered.
     ...(d
       ? [statState(d) ?? statUpdating(), attentionStrip(d, targets), topRow(d), statFocusLine(d)]
-      : [el('p', { class: 'empty', role: 'status', text: 'Fetching the statistics …' }), topRowSkeleton()]
+      : [loading ? null : el('p', { class: 'empty', role: 'status', text: 'Fetching the statistics …' }), topRowSkeleton()]
     ).filter(Boolean),
     // ST-C: the four sub-tabs under the tiles, then their panels (one shown).
     statTabList(),

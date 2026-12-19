@@ -1,0 +1,1 @@
+Added: Statistics shows the thinking share of output in its own card, a bar per role with a suggested cap line, "over cap" marks and Try it actions; one loading bar sits under the window buttons, and the class labels K, D, D+ and U explain themselves on hover.

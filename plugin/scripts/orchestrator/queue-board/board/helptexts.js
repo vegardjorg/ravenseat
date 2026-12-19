@@ -206,4 +206,17 @@ const HELP_TEXTS = Object.freeze({
     tip: 'Agent cost whose label names no queue task, split by why: no agent type, no task id in the mission, or a label that is no task.',
     more: { text: 'Give every agent a task id in its mission, so its cost lands on the task.' },
   },
+  // ---- STATS-THINKING-BOX-1: the Thinking share card, and the track class labels' meaning (one map for every chart) ----
+  'stat.thinking.card': {
+    tip: "The part of each role's output tokens spent thinking, an estimate. The dashed line is a suggested cap per model: opus 50 %, sonnet 40 %, haiku 30 %, else 50 %.",
+    more: {
+      text: 'The caps are a starting point, not measured. A role over its cap may do as well at a lower effort or a lighter model; check its fix rate in Roles and models after a try.',
+      settings: ['models'],
+    },
+  },
+  // The key of D+ is stat.class.Dp (a key has no "+"); statistics.js classTip maps the label to its key.
+  'stat.class.K': { tip: 'K: a code track, the usual size (about 90 to 120 min).' },
+  'stat.class.D': { tip: 'D: a database, contract or access change (about 40 min), with extra review.' },
+  'stat.class.Dp': { tip: 'D+: a high-risk D change (25 to 30 min), with a security review.' },
+  'stat.class.U': { tip: 'U: an investigation, no code (about 60 min).' },
 });
