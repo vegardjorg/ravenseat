@@ -355,6 +355,6 @@ const testHygiene = (configs) => [
     rules: { 'local/no-bare-pid-alive': 'error' },
   },
 ];
-module.exports = Promise.all([import('./eslint-rules/no-spawn-in-unit-tests.mjs'), import('./eslint-rules/test-hygiene.mjs')]).then(
-  ([{ configs, textParser }, hygiene]) => [...base, ...tsTests(textParser), ...configs, ...testHygiene(hygiene.configs)],
+module.exports = Promise.all([import('./eslint-rules/no-spawn-in-unit-tests.mjs'), import('./eslint-rules/test-hygiene.mjs'), import('./eslint-rules/client-for-host.mjs')]).then(
+  ([{ configs, textParser }, hygiene, clientForHost]) => [...base, ...tsTests(textParser), ...configs, ...testHygiene(hygiene.configs), ...clientForHost.configs],
 );
