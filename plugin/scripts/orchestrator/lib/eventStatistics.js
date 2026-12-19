@@ -346,18 +346,35 @@ function rightFirstTime(merged, queue, plans, wasReverted = () => false) {
   // `changelog_from` on, though its oldest kept entry is later (only the owner's and the status rows are read back).
   const completeFrom = Date.parse(queue?.changelog_from ?? '');
   const findings = (plans?.entries ?? []).filter((p) => p?.finding && Array.isArray(p.finding.causes));
+  // STATS-28D-SPEED-1: each list indexed once by the task id it names (it was searched again for every merged task,
+  // seconds for a 28-day window on a long queue). The same matches in the same order as the filters it replaces.
+  const push = (m, k, v) => (m.has(k) ? m.get(k).push(v) : m.set(k, [v]));
+  const fixBy = new Map();
+  for (const t of tasks) {
+    const ids = new Set(fixesOf(t));
+    ids.add(t.qa_original);
+    for (const id of ids) push(fixBy, id, t);
+  }
+  const causedBy = new Map();
+  for (const p of findings) for (const id of new Set(p.finding.causes)) push(causedBy, id, p);
+  const reopenedIds = new Set();
+  const ownerAt = new Map();
+  for (const e of log) {
+    for (const c of e.changes) if (c?.field === 'status' && c.before === 'done' && c.after !== 'done') reopenedIds.add(c.id);
+    if (!OWNER_BY.has(String(e.by ?? '').trim())) continue;
+    const t = Date.parse(e.at ?? ''); // node-safety-ok: NaN fails both bounds below, as in the filter it replaces
+    for (const id of new Set(e.changes.map((c) => c?.id))) push(ownerAt, id, t);
+  }
   let right = 0;
   let defects = 0;
   let interventions = 0;
   let known = 0;
   const misses = [];
   for (const o of merged) {
-    const fixTasks = tasks.filter((t) => t.id !== o.id && (fixesOf(t).includes(o.id) || t.qa_original === o.id));
-    const caused = findings.filter((p) => p.finding.causes.includes(o.id));
+    const fixTasks = (fixBy.get(o.id) ?? []).filter((t) => t.id !== o.id);
+    const caused = causedBy.get(o.id) ?? [];
     const qa = o.qa_status === 'deviation' || (typeof o.qa_note === 'string' && !!o.qa_note);
-    const reopened = log.some((e) =>
-      e.changes.some((c) => c?.id === o.id && c.field === 'status' && c.before === 'done' && c.after !== 'done'),
-    );
+    const reopened = reopenedIds.has(o.id);
     const rounds = fixRounds(o);
     const reverted = wasReverted(o);
     const d = fixTasks.length + caused.length + (reverted ? 1 : 0);
@@ -377,10 +394,7 @@ function rightFirstTime(merged, queue, plans, wasReverted = () => false) {
     const end = Date.parse(o.done ?? '');
     if (!Number.isFinite(start) || !Number.isFinite(end) || (!complete && !(oldestAt <= start) && !(completeFrom <= start))) continue;
     known += 1;
-    interventions += log.filter((e) => {
-      const t = Date.parse(e.at ?? '');
-      return OWNER_BY.has(String(e.by ?? '').trim()) && t >= start && t <= end && e.changes.some((c) => c?.id === o.id);
-    }).length;
+    for (const t of ownerAt.get(o.id) ?? []) if (t >= start && t <= end) interventions += 1;
   }
   return {
     merged: merged.length,

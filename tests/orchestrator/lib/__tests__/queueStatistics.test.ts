@@ -627,3 +627,144 @@ describe('ST-B: the sections follow the window', () => {
   });
   /* eslint-enable @typescript-eslint/no-explicit-any */
 });
+
+// STATS-28D-SPEED-1: the faster Statistics build gives the same figures as the old one. Each changed lookup is compared
+// with the old code (kept here as the reference) on one generated fixture: the right-first-time figures (indexed lists),
+// the tracks running at a gate's start (parsed spans) and the night share (the hour remembered per quarter hour).
+describe('STATS-28D-SPEED-1: the same figures as the old build', () => {
+  /* eslint-disable @typescript-eslint/no-explicit-any */
+  /* eslint-disable @typescript-eslint/no-require-imports */
+  const ES = require('../../../../plugin/scripts/orchestrator/lib/eventStatistics') as any;
+  const SX = require('../../../../plugin/scripts/orchestrator/lib/statisticsSections') as any;
+  const QL = require('../../../../plugin/scripts/orchestrator/lib/queueLogic') as any;
+  /* eslint-enable @typescript-eslint/no-require-imports */
+  const OWNER_BY = new Set(['owner', 'theBoard']);
+  const fixesOf = (o: any) => (Array.isArray(o?.fixes) ? o.fixes : typeof o?.fixes === 'string' && o.fixes ? [o.fixes] : []);
+
+  // A small deterministic generator, so the fixture is the same on every run.
+  let seed = 42;
+  const rnd = () => ((seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648);
+  const pick = <T,>(xs: T[]): T => xs[Math.floor(rnd() * xs.length)];
+  const at = (h: number) => new Date(NOW - h * 3_600_000).toISOString();
+  const ids = Array.from({ length: 40 }, (_, i) => `T-${i}`);
+  const tasks: any[] = ids.map((id, i) => {
+    const o: any = { id, status: pick(['done', 'done', 'active', 'delivered', 'queued']), started: rnd() < 0.9 ? at(600 - i * 12) : undefined };
+    if (rnd() < 0.7) o.delivered = at(590 - i * 12 - Math.floor(rnd() * 20));
+    if (o.status === 'done') o.done = at(580 - i * 12);
+    const kind = rnd();
+    if (kind < 0.15) o.fixes = pick(ids);
+    else if (kind < 0.3) o.fixes = [pick(ids), pick(ids), pick(ids)];
+    else if (kind < 0.4) o.qa_original = pick([...ids, id]);
+    if (rnd() < 0.1) o.qa_note = 'deviation';
+    if (rnd() < 0.2) o.fix_rounds = Math.floor(rnd() * 3);
+    return o;
+  });
+  // Every 1.5 h, naming mostly the task running then (task j runs from 600 - 12j to 580 - 12j hours ago).
+  const changelog = Array.from({ length: 400 }, (_, i) => {
+    const h = 620 - i * 1.5;
+    const near = () => pick([ids[Math.max(0, Math.min(39, Math.round((600 - h) / 12)))], pick(ids)]);
+    return {
+      nr: i + 1,
+      at: at(h),
+      by: pick(['owner', 'theBoard', 'agent', ' owner ']),
+      changes: Array.from({ length: 1 + Math.floor(rnd() * 3) }, () =>
+        pick([
+          { id: near(), field: 'status', before: 'done', after: 'active' },
+          { id: near(), field: 'status', before: 'active', after: 'done' },
+          { id: near(), field: 'title', before: 'a', after: 'b' },
+        ]),
+      ),
+    };
+  });
+  const queue = { tasks, changelog };
+  const plans = { entries: ids.slice(0, 12).map((id, i) => ({ id: `F-${i}`, finding: { causes: [id, pick(ids), id] } })) };
+  const merged = tasks.filter((o) => o.status === 'done');
+
+  /** The old right-first-time loop (before STATS-28D-SPEED-1), the figures it counts. */
+  function oldRightFirstTime() {
+    const log = changelog;
+    const findings = plans.entries;
+    let right = 0;
+    let defects = 0;
+    let interventions = 0;
+    let known = 0;
+    const misses: any[] = [];
+    for (const o of merged) {
+      const fixTasks = tasks.filter((t) => t.id !== o.id && (fixesOf(t).includes(o.id) || t.qa_original === o.id));
+      const caused = findings.filter((p) => p.finding.causes.includes(o.id));
+      const qa = o.qa_status === 'deviation' || (typeof o.qa_note === 'string' && !!o.qa_note);
+      const reopened = log.some((e) => e.changes.some((c: any) => c?.id === o.id && c.field === 'status' && c.before === 'done' && c.after !== 'done'));
+      const d = fixTasks.length + caused.length;
+      defects += d;
+      if (!ES.fixRounds?.(o) && !qa && !reopened && !d) right += 1;
+      else misses.push({ id: o.id, reopened, defects: [...fixTasks.map((t) => t.id), ...caused.map((p) => p.id)] });
+      const start = Date.parse(o.started ?? o.picked_at ?? '');
+      const end = Date.parse(o.done ?? '');
+      if (!Number.isFinite(start) || !Number.isFinite(end)) continue;
+      known += 1;
+      interventions += log.filter((e) => {
+        const t = Date.parse(e.at ?? '');
+        return OWNER_BY.has(String(e.by ?? '').trim()) && t >= start && t <= end && e.changes.some((c: any) => c?.id === o.id);
+      }).length;
+    }
+    return { right, defects, interventions, known, misses };
+  }
+
+  it('right first time: the same defects, misses (in order), reopenings and owner interventions', () => {
+    const now = ES.rightFirstTime(merged, queue, plans);
+    const old = oldRightFirstTime();
+    expect(merged.length).toBeGreaterThan(5);
+    expect(old.interventions).toBeGreaterThan(0);
+    expect(old.misses.some((m: any) => m.reopened)).toBe(true);
+    expect(old.defects).toBeGreaterThan(0);
+    expect(now.defects).toBe(old.defects);
+    expect(now.interventions).toBe(old.interventions);
+    expect(now.interventions_known).toBe(old.known);
+    expect(now.misses.map((m: any) => ({ id: m.id, reopened: m.reopened, defects: m.defects }))).toEqual(old.misses);
+    if (ES.fixRounds) expect(now.right).toBe(old.right);
+  });
+
+  it('tracks running at a gate start: runningCounter gives what runningAt gave, for every point', () => {
+    const count = SX.runningCounter(tasks, NOW);
+    for (let h = -5; h <= 640; h += 1.5) {
+      const t = NOW - h * 3_600_000;
+      expect(count(t), `at ${h} h ago`).toBe(SX.runningAt(tasks, t, NOW));
+    }
+    expect(count(NaN)).toBe(SX.runningAt(tasks, NaN, NOW));
+  });
+
+  it('the night share: nightTest answers as inNightWindow for every minute across a change of daylight saving time', () => {
+    const cases: [string, string, string][] = [
+      ['23-06', 'Europe/Oslo', '2026-10-24T18:00:00Z'], // summer time ends 25.10 at 01:00 UTC
+      ['22-07', 'Europe/Oslo', '2026-03-28T18:00:00Z'], // summer time starts 29.03 at 01:00 UTC
+      ['01-05', 'Asia/Kolkata', '2026-06-01T18:00:00Z'], // a half-hour offset
+      ['02-04', 'Australia/Lord_Howe', '2026-10-03T12:00:00Z'], // a half-hour change of offset (04.10)
+    ];
+    for (const [spec, tz, from] of cases) {
+      const w = QL.parseNightWindow(spec);
+      const night = (S as any).nightTest(w, tz);
+      const start = Date.parse(from);
+      for (let t = start; t < start + 18 * 3_600_000; t += 60_000)
+        expect(night(t), `${spec} ${tz} ${new Date(t).toISOString()}`).toBe(QL.inNightWindow(w, t, tz));
+    }
+  });
+
+  it('a 28-day statistics build over the same rows gives the same night share per day as the old per-row test', () => {
+    const tokens = { input: 0, output: 1000, cache_read: 0, cache_written: 0, cache_written_5m: 0, cache_written_1h: 0 };
+    const one = TK.costUsd(tokens, 'claude-opus-5-5');
+    const rows: Row[] = [];
+    for (let h = 0.25; h < 28 * 24; h += 0.75)
+      rows.push({ event: 'done', agent_type: 'track', agent_id: `a${h}`, track: 'K1', time: new Date(NOW - h * 3_600_000).toISOString(), tokens, model: 'claude-opus-5-5' });
+    const stat = (S as any).statistics({ tasks: [], limits: { nightWindow: '23-06' } }, rows, { now: NOW, tz: 'Europe/Oslo', windowDays: 28 }) as Stat;
+    const w = QL.parseNightWindow('23-06');
+    const want = new Map<string, number>();
+    for (const r of rows) {
+      const day = (TK as any).dayFor(String(r.time), 'Europe/Oslo');
+      if (QL.inNightWindow(w, Date.parse(String(r.time)), 'Europe/Oslo')) want.set(day, (want.get(day) ?? 0) + one);
+    }
+    expect(stat.costPerDay).toHaveLength(28);
+    expect(stat.costPerDay.some((d) => d.night > 0)).toBe(true);
+    for (const d of stat.costPerDay) expect(d.night, d.day).toBeCloseTo(want.get(d.day) ?? 0, 6);
+  });
+  /* eslint-enable @typescript-eslint/no-explicit-any */
+});

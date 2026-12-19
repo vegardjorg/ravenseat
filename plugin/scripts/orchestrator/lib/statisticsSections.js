@@ -330,6 +330,25 @@ function runningAt(tasks, t, now) {
   return n;
 }
 
+/**
+ * runningAt for many points in time over the same tasks (STATS-28D-SPEED-1): each task's start and end parsed once,
+ * not once per gate row (seconds for a 28-day window on a long queue). `count(t)` gives what runningAt(tasks, t, now) gives.
+ */
+function runningCounter(tasks, now) {
+  const spans = [];
+  for (const o of tasks) {
+    const a = Date.parse(o.started ?? '');
+    if (!Number.isFinite(a)) continue;
+    const end = Date.parse(o.delivered ?? '') || Date.parse(o.done ?? '') || (L.ACTIVE?.has?.(o.status) ? now : NaN);
+    if (Number.isFinite(end)) spans.push(a, end);
+  }
+  return (t) => {
+    let n = 0;
+    for (let i = 0; i < spans.length; i += 2) if (spans[i] <= t && spans[i + 1] > t) n += 1;
+    return n;
+  };
+}
+
 /** p50 and p95 (nearest rank) of a list, or nulls. */
 const spread = (xs) => ({ p50: S.percentile(xs, 50), p95: S.percentile(xs, 95), n: xs.length });
 
@@ -353,7 +372,7 @@ function machineSection({ queue, gateRows, loadRows, days, tz, now }) {
   const waits = new Map(days.map((d) => [d, []]));
   const buckets = { 1: [], 2: [], 3: [], '4+': [] };
   const durations = [];
-  const tasks = (queue?.tasks ?? []).filter((o) => o && !L.isExternalRow(o));
+  const running = runningCounter((queue?.tasks ?? []).filter((o) => o && !L.isExternalRow(o)), now);
   let lowestGateFree = null;
   for (const r of gateRows ?? []) {
     if (r?.event !== 'gate') continue;
@@ -368,7 +387,7 @@ function machineSection({ queue, gateRows, loadRows, days, tz, now }) {
     durations.push(d);
     // The run started duration_s before its row; count the tracks running then (a base gate counts as 1).
     const at = Date.parse(r.time) - d * 1000;
-    const n = Math.max(1, runningAt(tasks, at, now));
+    const n = Math.max(1, running(at));
     buckets[n >= 4 ? '4+' : String(n)].push(d);
   }
   const waitAll = [...waits.values()].flat();
@@ -870,6 +889,7 @@ module.exports = {
   orchestratorCost,
   briefSetSection,
   runningAt,
+  runningCounter,
   slimGateRow,
   sections,
   EFFICIENCY_DAYS,

@@ -217,6 +217,27 @@ function orchestratorNote(orch) {
  *   costQueue: the queue for the cost figure (lib/costMeasures.js measuredQueue: without the tasks of a client that
  *   reports no usage); `queue` without it
  */
+/** A quarter of an hour (ms): every time zone's offset and change of offset falls on one, so the hour is the same within it. */
+const QUARTER_MS = 900_000;
+/**
+ * L.inNightWindow(window, t, tz) remembered per quarter hour (STATS-28D-SPEED-1: it formats a date in the time zone for
+ * every usage row of the window, most of a 28-day build's cost figures). The same answer; a time that is no number is
+ * asked as before.
+ */
+function nightTest(window, tz) {
+  const seen = new Map();
+  return (t) => {
+    if (!Number.isFinite(t)) return L.inNightWindow(window, t, tz);
+    const q = Math.floor(t / QUARTER_MS);
+    let v = seen.get(q);
+    if (v === undefined) {
+      v = L.inNightWindow(window, q * QUARTER_MS, tz);
+      seen.set(q, v);
+    }
+    return v;
+  };
+}
+
 function statistics(queue, rows, { now = Date.now(), tz = TK.TZ, cap = CONTEXT_CAP, sessionRows = null, costQueue = null, windowDays = WINDOW_DAYS } = {}) {
   const g = { ...L.DEFAULT_LIMITS, ...(queue?.limits ?? {}) };
   const win = windowOf(windowDays);
@@ -281,11 +302,12 @@ function statistics(queue, rows, { now = Date.now(), tz = TK.TZ, cap = CONTEXT_C
   // ---- Usage (the time log): per day, with the night share ----
   const window = L.parseNightWindow(g.nightWindow) ?? L.parseNightWindow(L.DEFAULT_LIMITS.nightWindow);
   const cost = new Map(days.map((d) => [d, { day: d, usd: 0, night: 0 }]));
+  const night = nightTest(window, tz);
   for (const h of TK.usageEvents(rows ?? [], tz)) {
     const row = cost.get(h.day);
     if (!row) continue;
     row.usd += h.usd;
-    if (L.inNightWindow(window, Date.parse(h.time), tz)) row.night += h.usd;
+    if (night(Date.parse(h.time))) row.night += h.usd; // node-safety-ok: nightTest passes a NaN on unchanged
   }
   // ST-DATA-1: the orchestrator's own cost per day beside the subagents' (usd above is the subagents only).
   const orch = orchestratorPerDay(sessionRows, days, tz);
@@ -453,4 +475,5 @@ module.exports = {
   transcriptMetrics,
   ORCH_MIN_DAYS,
   orchestratorPerDay,
+  nightTest,
 };
