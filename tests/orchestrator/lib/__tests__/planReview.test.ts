@@ -216,7 +216,7 @@ describe('one step with the triage', () => {
   it('TOKEN-18 r1: the step writeTriageSteps starts (triageStep) carries the budget in its message', () => {
     const plan = T.triageStep({ id: 'DB1', plan: true, zones: [] }, 'C:\\s\\triage-DB1.md');
     expect(plan.planReview).toEqual({ zones: [] });
-    expect(plan.agent).toMatchObject({ id: 'DB1', subagent_type: T.TRIAGE, prompt: 'C:\\s\\triage-DB1.md' });
+    expect(plan.agent).toMatchObject({ id: 'DB1', role: T.TRIAGE, prompt: 'C:\\s\\triage-DB1.md' });
     expect(plan.agent.message).toMatch(/at most approx\. 1,600 characters/);
     expect(T.triageStep({ id: 'DB1', plan: true, zones: [zone] }, 'p.md').agent.message).toMatch(/2,000 characters/);
     const plain = T.triageStep({ id: 'K1', plan: false }, 'p.md');

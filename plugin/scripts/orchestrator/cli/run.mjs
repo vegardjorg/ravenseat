@@ -792,11 +792,12 @@ export const STAGGER_SIZE = 4;
  * Up to `size` starts: CL.sameTurnLines unchanged. More: a STAGGER line, then one same-turn block per group; the first
  * group starts now, each next group once the one before is running. Tracks come first, then the helper agents.
  * @param {object[]} descriptors mission descriptors not launched by a runner
- * @param {object[]} helpers helper agents (triage) in the default client's format
+ * @param {object[]} helpers helper agents (triage) as neutral descriptors; the running host's adapter writes their lines (HN-4)
+ * @param {{ hostAdapter?: object|null }} [opts] hostAdapter: the host's adapter (default host(currentHost()); tests)
  */
-export function staggeredStartLines(descriptors = [], helpers = [], size = STAGGER_SIZE) {
+export function staggeredStartLines(descriptors = [], helpers = [], size = STAGGER_SIZE, { hostAdapter = null } = {}) {
   const items = [...descriptors.map((d) => ({ d })), ...helpers.map((h) => ({ h }))];
-  if (items.length <= size) return CL.sameTurnLines(descriptors, helpers);
+  if (items.length <= size) return CL.sameTurnLines(descriptors, helpers, { hostAdapter });
   const groups = [];
   for (let i = 0; i < items.length; i += size) groups.push(items.slice(i, i + size));
   const out = [
@@ -805,7 +806,7 @@ export function staggeredStartLines(descriptors = [], helpers = [], size = STAGG
   ];
   groups.forEach((g, i) => {
     if (i > 0) out.push(`Group ${i + 1} of ${groups.length}: start these ${g.length} after group ${i} is running.`);
-    out.push(...CL.sameTurnLines(g.filter((x) => x.d).map((x) => x.d), g.filter((x) => x.h).map((x) => x.h)));
+    out.push(...CL.sameTurnLines(g.filter((x) => x.d).map((x) => x.d), g.filter((x) => x.h).map((x) => x.h), { hostAdapter }));
   });
   return out;
 }

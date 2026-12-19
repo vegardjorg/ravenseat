@@ -689,7 +689,8 @@ export function cmdEdit() {
     }
     if (bonus != null)
       console.log(
-        'The addition is in the track block from now on (ravenseat trackFile / fill --ids). If the track is already running: send it with SendMessage.',
+        'The addition is in the track block from now on (ravenseat trackFile / fill --ids). If the track is already running: ' +
+          `send it with ${require('./lib/clients/index.js').relayWord()}.`,
       );
     if (undoHint()) console.log(undoHint());
   }

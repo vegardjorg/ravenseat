@@ -239,7 +239,7 @@ describe('triageStepFile: the prompt and the agent of one triage step', () => {
     expect(s.text).toMatch(/PLANREVIEW ok/);
     expect(s.text).toMatch(/At most about 1,600 characters\./);
     expect(s.text.endsWith('\n')).toBe(true);
-    expect(s.agent).toMatchObject({ id: 'TK-1', subagent_type: T.TRIAGE, prompt: 'C:\\s\\triage-TK-1.md' });
+    expect(s.agent).toMatchObject({ id: 'TK-1', role: T.TRIAGE, prompt: 'C:\\s\\triage-TK-1.md' });
     expect(s.agent.message).toMatch(/at most approx\. 1,600 characters \(the TRIAGE and the PLANREVIEW part\)\./);
     expect(s.agent.message).toContain(`[triage-request task=TK-1 base=${SHA} mission=${VERSION}]`);
   });

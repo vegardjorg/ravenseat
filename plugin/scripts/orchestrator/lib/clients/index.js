@@ -90,9 +90,11 @@ function clientFor(id) {
  * (reviewers, triage, which the orchestrator starts) join the group of the running host, host(currentHost()) (HN-1).
  * One block per client in the order the clients first appear; with one client that is today's single block.
  * @param {object[]} descriptors mission descriptors (lib/logic/missionDescriptor.js)
- * @param {object[]} [helpers] helper agents in the host client's own format
+ * @param {object[]} [helpers] helper agents as neutral descriptors ({ role, prompt, message?, bare?, model? }; HN-4),
+ *   which the host adapter's sameTurnBlock turns into its own lines (the older `subagent_type` name is taken too)
+ * @param {{ hostAdapter?: object }} [opts] hostAdapter: the host's adapter (default host(currentHost()); tests)
  */
-function sameTurnLines(descriptors = [], helpers = []) {
+function sameTurnLines(descriptors = [], helpers = [], { hostAdapter = null } = {}) {
   const groups = new Map();
   const add = (adapter, x) => {
     if (!groups.has(adapter)) groups.set(adapter, []);
@@ -103,7 +105,7 @@ function sameTurnLines(descriptors = [], helpers = []) {
     add(adapter, adapter.dispatch(d));
   }
   if (helpers.length) {
-    const h0 = host(currentHost());
+    const h0 = hostAdapter ?? host(currentHost());
     for (const h of helpers) add(h0, h);
   }
   return [...groups].flatMap(([adapter, list]) => adapter.sameTurnBlock(list));
@@ -193,6 +195,43 @@ function cursorHost({ flag = null, env = process.env, previous = null, sameSessi
  */
 function worker(id) {
   return clientFor(id);
+}
+
+/**
+ * The adapter whose own start line this is (HN-4: each adapter's isDispatchLine), in registry order, or null. `helper:
+ * true` asks for a helper start line only (what autonomy lifts after receive). Every adapter is asked, so a line is
+ * known whichever client printed it; an adapter that cannot be loaded or has no recognizer is skipped. Never throws.
+ * @param {string} line
+ * @param {{ helper?: boolean }} [o]
+ * @returns {object|null}
+ */
+function dispatchAdapterOf(line, { helper = false } = {}) {
+  for (const a of ADAPTERS) {
+    try {
+      if (typeof a.isDispatchLine === 'function' && a.isDispatchLine(line, { helper })) return a;
+    } catch {
+      // error-ignored: an adapter that cannot be loaded recognizes nothing
+    }
+  }
+  return null;
+}
+
+/**
+ * The words the printed advice uses for "send it to the running agent with ..." (HN-4): the host adapter's relayWord()
+ * (Claude: SendMessage). A host that cannot be resolved (a wrong RAVENSEAT_HOST) is the default client here: this is
+ * advice text after the work is recorded, never a start line. A host without relayWord gets neutral words.
+ * @param {{ hostAdapter?: object|null }} [opts] hostAdapter: the host's adapter (default host(currentHost()); tests)
+ * @returns {string}
+ */
+function relayWord({ hostAdapter = null } = {}) {
+  let a = hostAdapter;
+  if (!a)
+    try {
+      a = host(currentHost());
+    } catch {
+      a = ADAPTERS[0]; // error-ignored: advice only, the default client's words
+    }
+  return typeof a.relayWord === 'function' ? a.relayWord() : "your client's message to the running agent";
 }
 
 /**
@@ -330,6 +369,8 @@ module.exports = {
   source,
   transcriptsOf,
   sameTurnLines,
+  dispatchAdapterOf,
+  relayWord,
   runsAsAgent,
   readOnlyOnly,
   commonArgs,

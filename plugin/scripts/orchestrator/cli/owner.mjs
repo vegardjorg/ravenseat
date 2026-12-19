@@ -198,7 +198,7 @@ export function cmdResolve() {
   if (added.length)
     console.log(
       `The answer is added to the mission (${/^hook:/.test(String(val('--by') ?? '')) ? 'HOOK_ANSWER' : 'OWNER_ANSWER'} bonus) for: ${[...new Set(added.map((x) => x.id))].join(', ')}. ` +
-        'If a track is already running: send it with SendMessage.',
+        `If a track is already running: send it with ${require('./lib/clients/index.js').relayWord()}.`,
     );
   for (const t of r.triage) {
     if (t.error) console.log(`Triage ${t.id}: ${t.error}`);

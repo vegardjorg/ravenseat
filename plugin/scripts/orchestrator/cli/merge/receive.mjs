@@ -27,6 +27,7 @@ import {
 
 const AT = require('./lib/logic/attempt.js');
 const CONTROLS = require('./lib/controls.js');
+const CLIENTS = require('./lib/clients/index.js');
 const DC = require('./lib/doneCheck.js');
 const GUIDANCE = require('./lib/guidance.js');
 // The wiring spec as open items that stop done (receive records them, merge's done step checks them).
@@ -46,9 +47,8 @@ const SUMMARY_KEEP = [
   /^NOT DONE: /,
   /\bRESULT status=\S/,
   /^WIRING: \d+ open item/,
-  /^\s*subagent_type=\S/,
-  // cicd-RV115 (KS-S61 reviewer-gap#2:L1): the Antigravity client's start line (lib/autonomy.js AGENT_LINE).
-  /^\s*Antigravity dispatch intent \{/,
+  // The agent start lines are each client's own (HN-4): summaryKeeps asks the adapters (isDispatchLine), so the
+  // Claude `subagent_type=` line and the Antigravity intent (cicd-RV115) are kept as before, and a new client's too.
   // FOLD-2b: the folded parts, which receive printed last before the summary (the UNFOLDED part is a waiting task again).
   /^Parts of \S+ done: /,
   /^UNFOLDED: part /,
@@ -78,7 +78,7 @@ export function e2eGrowthRun(changedNames, { root, exists = fs.existsSync } = {}
 /** Is this printed line one the summary copies? Pure. */
 export function summaryKeeps(line) {
   const l = String(line ?? '');
-  return l.length > 0 && l.length <= 4000 && SUMMARY_KEEP.some((re) => re.test(l));
+  return l.length > 0 && l.length <= 4000 && (SUMMARY_KEEP.some((re) => re.test(l)) || Boolean(CLIENTS.dispatchAdapterOf(l)));
 }
 
 /**
