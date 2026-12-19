@@ -1,0 +1,1 @@
+Changed: quota and usage-limit readings are per host: an orchestrator host without a quota reader (Codex, Antigravity) shows "not measured" instead of Claude's numbers, and the capacity provider is told the running host.
