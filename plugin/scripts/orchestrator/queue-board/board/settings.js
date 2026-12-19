@@ -2140,9 +2140,7 @@ function settingField(f, d, o = {}) {
   return el(
     'div',
     { id: o.rowId ?? null, class: `setting-field${o.rowId ? ' registry-field' : ''}`, 'data-key': o.rowId ? `limits.${f.name}` : null },
-    o.badges
-      ? el('div', { class: 'registry-head' }, el('label', { for: id, text: f.title, 'data-tip': o.row?.tip || null }), o.badges, tipOn(more?.button ?? null, o.row?.tip))
-      : el('label', { for: id, text: f.title }),
+    limitHead(id, f.title, o.row?.tip, o.badges ?? null, more?.button ?? null),
     el('p', { id: `${id}-help`, class: 'setting-explanation', text: help.short }),
     more?.region ?? null,
     el('div', { class: 'setting-control' }, control, save),
@@ -2150,6 +2148,18 @@ function settingField(f, d, o = {}) {
     o.row ? null : metaLine,
     error,
   );
+}
+
+/**
+ * The head of a limit field: its label, its badges and its "?" help toggle. The toggle shows whenever the row has one,
+ * with or without badges (audit 19.12: the four base limits on Run & Cost have no badges, and their "?" with the help
+ * and the meta line, used today, recommended, default, night pause now, could never be opened). No badges and no
+ * toggle: the plain label, as an older server's field always had.
+ */
+function limitHead(id, title, tip, badges, button) {
+  const label = el('label', { for: id, text: title, 'data-tip': tip || null });
+  if (!badges && !button) return label;
+  return el('div', { class: 'registry-head' }, label, badges, tipOn(button, tip));
 }
 
 /**
