@@ -93,6 +93,13 @@ describe('antigravity package: the build (acceptance 1, 4b)', () => {
     for (const to of Object.values(PB.TOOL_MAP)) expect(known.has(to)).toBe(true);
   });
 
+  it('Read, Write and Edit map to the names the Antigravity mission text tells the agent to use', () => {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const AG = require('../../../../plugin/scripts/orchestrator/lib/clients/antigravity/index.js');
+    const text = JSON.stringify(AG.missionAddendum());
+    for (const tool of ['Read', 'Write', 'Edit']) expect(text).toContain(`\`${PB.TOOL_MAP[tool]}\``);
+  });
+
   it('writes every skill and agent of the real plugin, and each unmapped Claude tool is a PORT-NOTES line', () => {
     const out = path.join(tmp, 'build');
     const built = PB.buildPackage({ plan: planIn(tmp), pluginRoot: REAL_PLUGIN, outDir: out });
@@ -114,7 +121,7 @@ describe('antigravity package: the build (acceptance 1, 4b)', () => {
       }
     }
     const track = fs.readFileSync(path.join(out, 'agents', 'track.md'), 'utf8');
-    expect(track).toMatch(/^tools: view_file, replace_file_content, write_to_file, grep_search, find_by_name, run_command, send_message$/m);
+    expect(track).toMatch(/^tools: read_file, edit_file, write_file, grep_search, find_by_name, run_command, send_message$/m);
     expect(track).toMatch(/^model: pro$/m);
     expect(track).not.toMatch(/^(effort|maxTurns|isolation):/m);
     const hooks = JSON.parse(fs.readFileSync(path.join(out, 'hooks.json'), 'utf8'));
@@ -317,6 +324,8 @@ describe('antigravity package: install, backup and undo (acceptance 3)', () => {
     };
     expect(() => PB.installPackage({ ...o, backupRoot: path.join(tmp, 'b1'), now: NOW, cp: failInstall })).toThrow(/old folder was put back: disk full/);
     expect(snapshot(target)).toEqual(before);
+    // The install record is written only after the copy: a failed install leaves none for undo to act on.
+    expect(fs.existsSync(path.join(tmp, 'b1', ID, 'install.json'))).toBe(false);
     // The backup copy writes nothing: the install stops before the old folder is touched.
     const emptyBackup = (src: string, dst: string, opts: object) => {
       if (dst.endsWith('previous')) return void fs.mkdirSync(dst, { recursive: true });
@@ -388,5 +397,67 @@ describe('antigravity package: unsafe install folders fail closed', () => {
     expect(() => PB.installPackage({ ...o, target, backupRoot: path.join(target, 'bk') })).toThrow(/backup/);
     expect(() => PB.installPackage({ ...o, target, backupRoot: path.join(o.buildDir, 'bk') })).toThrow(/backup/);
     expect(fs.existsSync(target)).toBe(false);
+  });
+});
+
+describe('antigravity package: worktree refusal, policy host and undo rollback (AG-HOST-SETUP-TEST-1)', () => {
+  const basesOf = (projectRoot: string) => PB.installBases({ projectRoot, home: path.join(tmp, 'home') });
+  const opts = (projectRoot: string) => ({ pluginName: 'ravenseat', bases: basesOf(projectRoot) });
+  // The refusal itself, not the link walk's message (its path names the worktree folder too).
+  const WT = /cannot be in a worktree/;
+
+  it('refuses an install folder under .claude/worktrees, as written and through a junction either way', () => {
+    // As written, nothing on disk.
+    const plain = path.join(tmp, '.claude', 'worktrees', 'x');
+    expect(() => PB.checkTarget(path.join(plain, '.agents', 'plugins', 'ravenseat'), opts(plain))).toThrow(WT);
+    // A worktree folder that is a junction to a plain folder: the path as written names the worktree.
+    const real = path.join(tmp, 'real');
+    fs.mkdirSync(real);
+    fs.mkdirSync(path.join(tmp, '.claude', 'worktrees'), { recursive: true });
+    const viaWorktree = path.join(tmp, '.claude', 'worktrees', 'y');
+    fs.symlinkSync(real, viaWorktree, 'junction');
+    expect(() => PB.checkTarget(path.join(viaWorktree, '.agents', 'plugins', 'ravenseat'), opts(viaWorktree))).toThrow(WT);
+    // A plain-looking folder that is a junction into a worktree: the real path names the worktree.
+    const wt = path.join(tmp, '.claude', 'worktrees', 'z');
+    fs.mkdirSync(wt);
+    const link = path.join(tmp, 'link');
+    fs.symlinkSync(wt, link, 'junction');
+    expect(() => PB.checkTarget(path.join(link, '.agents', 'plugins', 'ravenseat'), opts(link))).toThrow(WT);
+    expect(fs.readdirSync(wt)).toEqual([]);
+  });
+
+  it('policyHostReady is true for a module exporting resolveContext and decide, false without decide', () => {
+    const good = path.join(tmp, 'host-good.js');
+    const half = path.join(tmp, 'host-half.js');
+    write(good, 'module.exports = { resolveContext() { return {}; }, decide() { return null; } };\n');
+    write(half, 'module.exports = { resolveContext() { return {}; } };\n');
+    expect(PB.policyHostReady(good)).toBe(true);
+    expect(PB.policyHostReady(half)).toBe(false);
+    expect(PB.policyHostReady(path.join(tmp, 'missing.js'))).toBe(false);
+  });
+
+  it('the relative-path undo record is refused by checkTarget itself', () => {
+    const projectRoot = path.join(tmp, 'project');
+    expect(() => PB.checkTarget('project/.agents/plugins/ravenseat', opts(projectRoot))).toThrow(/absolute/);
+  });
+
+  it('a failed copy during undo puts the installed folder back', () => {
+    fixturePlugin(tmp);
+    const target = workspaceTarget(tmp);
+    write(path.join(target, 'old.txt'), 'old');
+    expect(cliIn(tmp, ['--client', 'antigravity', '--apply']).code).toBe(0);
+    const installed = snapshot(target);
+    const backupRoot = path.join(tmp, 'project', '.ravenseat', 'data', 'antigravity', 'backups');
+    const bases = basesOf(path.join(tmp, 'project'));
+    const fail = () => {
+      throw new Error('disk full');
+    };
+    expect(() => PB.undoInstall({ backupRoot, id: ID, bases, apply: true, cp: fail })).toThrow(/installed folder was put back: disk full/);
+    expect(snapshot(target)).toEqual(installed);
+    expect(fs.existsSync(`${target}.undo-${ID}`)).toBe(false);
+    // The record is not marked undone: a later undo still works.
+    expect(PB.undoInstall({ backupRoot, id: ID, bases, apply: true }).applied).toBe(true);
+    expect(fs.readFileSync(path.join(target, 'old.txt'), 'utf8')).toBe('old');
+    expect(fs.existsSync(`${target}.undo-${ID}`)).toBe(false);
   });
 });

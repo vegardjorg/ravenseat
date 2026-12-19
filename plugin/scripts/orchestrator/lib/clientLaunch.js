@@ -71,7 +71,9 @@ function launcherCfg(cfg, id) {
   if (own == null) return { cfg, error: null };
   const p = require('./outsideEnv.js').parseArgvCommand(own, `clients.${id}.launch`);
   if (!p.ok) return { cfg, error: p.error };
-  return { cfg: { ...(cfg ?? {}), tracks: { ...(cfg?.tracks ?? {}), launch: p.argv } }, error: null };
+  // The client's own launcher runs this client's tasks, which are tracks: the role list tracks.launch has for the
+  // whole queue (launchRoles, maybe reviewers only) does not narrow it (CLIENT-LAUNCH-FIX-2).
+  return { cfg: { ...(cfg ?? {}), tracks: { ...(cfg?.tracks ?? {}), launch: p.argv, launchRoles: ['track'] } }, error: null };
 }
 
 /**
@@ -96,8 +98,10 @@ function launchable(o, cfg, { clients = registry(), hostId = null } = {}) {
   if (!ready.ok) return { ok: false, why: ready.why };
   const own = launcherCfg(cfg, id);
   if (own.error) return { ok: false, why: own.error };
-  if (typeof adapter.launch !== 'function' && !require('./trackLauncher.js').launchConfig(own.cfg).argv)
-    return { ok: false, why: `no launcher for ${id} (set clients.${id}.launch or tracks.launch)` };
+  // CLIENT-LAUNCH-FIX-2: the launcher must be on for tracks (isEnabled 'track'), not merely set: a tracks.launch for
+  // reviewers only (launchRoles) launches no task.
+  if (typeof adapter.launch !== 'function' && !require('./trackLauncher.js').isEnabled(own.cfg, 'track'))
+    return { ok: false, why: `no launcher for ${id} tasks (set clients.${id}.launch, or tracks.launch with the track role)` };
   return { ok: true, why: null, client: id, cfg: own.cfg };
 }
 
@@ -124,11 +128,18 @@ function fillWait(o, cfg, clientWait, deps) {
  * @param {object[]} descriptors mission descriptors (lib/logic/missionDescriptor.js)
  * @param {object} cfg the queue config
  * @param {{ noLaunch?: boolean, clients?: object, hostId?: string|null }} [opts]
- * @returns {{ launch: { d: object, cfg: object, client: string|null }[], agent: object[] }}
+ * CLIENT-LAUNCH-FIX-2: with --no-launch a client task fill took a slot for (launchable) goes to `held`, never to
+ * `agent` (the host cannot run it as its own agent); the caller puts it back to waiting (releaseHeld).
+ * @returns {{ launch: { d: object, cfg: object, client: string|null }[], agent: object[], held: object[] }}
  */
 function plan(descriptors, cfg, { noLaunch = false, clients, hostId = null } = {}) {
   const list = Array.isArray(descriptors) ? descriptors : [];
-  if (noLaunch) return { launch: [], agent: [...list] };
+  if (noLaunch) {
+    const held = [];
+    const agent = [];
+    for (const d of list) (launchable(d, cfg, { ...(clients ? { clients } : {}), hostId }).ok ? held : agent).push(d);
+    return { launch: [], agent, held };
+  }
   const all = require('./trackLauncher.js').isEnabled(cfg, 'track');
   const launch = [];
   const agent = [];
@@ -138,7 +149,28 @@ function plan(descriptors, cfg, { noLaunch = false, clients, hostId = null } = {
     else if (all) launch.push({ d, cfg, client: d?.client ?? null });
     else agent.push(d);
   }
-  return { launch, agent };
+  return { launch, agent, held: [] };
+}
+
+/**
+ * The held descriptors of a --no-launch plan back to waiting (CLIENT-LAUNCH-FIX-2): each attempt is closed as
+ * launch-failed and a task this fill started goes back to waiting, so no task is left running without an agent.
+ * @param {object[]} held plan().held
+ * @param {(fn: (queue: object) => object|null) => unknown} edit the queue edit under the lock (cli/run.mjs edit)
+ * @param {{ now?: string, log?: (line: string) => void }} [o]
+ * @returns {number} how many were put back
+ */
+function releaseHeld(held, edit, { now = new Date().toISOString(), log = console.error } = {}) {
+  const list = Array.isArray(held) ? held : [];
+  for (const d of list) {
+    log(`NOT LAUNCHED ${d.task_id}: --no-launch, and its client ${d.client ?? '(unknown)'} does not run as an agent here. It waits for the next fill.`);
+    edit((queue) => {
+      const t = (queue?.tasks ?? []).find((x) => x.id === d.task_id);
+      if (!t) return null;
+      return applyLaunchFailed(t, { attemptId: d.attempt_id ?? null, now, rollback: d.new !== false });
+    });
+  }
+  return list.length;
 }
 
 /**
@@ -190,6 +222,7 @@ module.exports = {
   launchable,
   fillWait,
   plan,
+  releaseHeld,
   applyLaunchFailed,
   setupProblems,
 };

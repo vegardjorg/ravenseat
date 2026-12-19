@@ -50,6 +50,10 @@ const { CLI_PATTERN } = require('./productNames.js');
 // HN-3b (form P, plans/host-neutral-2026-12.md): every reader and answer builder here also takes the adapter as a
 // `client` option, so a Codex or Antigravity bridge passes its own; the Claude hooks pass none and get this default.
 const defaultClient = () => require('./clients/index.js').clientFor();
+// AUDIT-1812E-AFTER-1: a client without a transcript reader or hook answers (Codex, Antigravity today) skips cleanly:
+// the readers give their empty answer, the answer builders their plain form, instead of a TypeError in a hook.
+const entriesOf = (client) => (client?.entries && typeof client.entries.parse === 'function' ? client.entries : null);
+const hooksOf = (client) => (client?.hooks && typeof client.hooks.block === 'function' ? client.hooks : null);
 
 const STANDARD = Object.freeze({
   notice: 250_000,
@@ -145,7 +149,8 @@ const MENTIONS_CLI = new RegExp(`\\b(?:${CLI_PATTERN})\\b`);
  * @param {string} text @param {{ client?: object }} [o] the adapter (default: the default client)
  */
 function lastOrchestratorCall(text, { client = defaultClient() } = {}) {
-  const E = client.entries;
+  const E = entriesOf(client);
+  if (!E) return null;
   const lines = String(text ?? '').split('\n');
   for (let i = lines.length - 1; i >= 0; i--) {
     const l = lines[i];
@@ -201,7 +206,8 @@ function inWindDown(cursor, sessionId) {
  * @param {string} text @param {{ client?: object }} [o] the adapter (default: the default client)
  */
 function countCompactions(text, { client = defaultClient() } = {}) {
-  const E = client.entries;
+  const E = entriesOf(client);
+  if (!E) return 0;
   let count = 0;
   for (const l of String(text ?? '').split('\n')) {
     if (!l.includes(E.MARK.compaction)) continue;
@@ -323,10 +329,11 @@ function withWindDown(cursor, { sessionId, n, now = Date.now() }) {
 const k = (n) => (Number.isFinite(n) ? `${Math.round(n / 1000)}k` : 'off');
 
 /** The UserPromptSubmit answer's context part, built by the client adapter (its hooks.context). */
-const promptContext = (text, client = defaultClient()) => client.hooks.context('UserPromptSubmit', text);
+const promptContext = (text, client = defaultClient()) => hooksOf(client)?.context('UserPromptSubmit', text) ?? {};
 /** The owner message and the block of an answer, built by the client adapter (its hooks, 0w W3). */
-const ownerMessage = (text, client = defaultClient()) => client.hooks.message(text);
-const block = (reason, client = defaultClient()) => client.hooks.block(reason);
+const ownerMessage = (text, client = defaultClient()) => hooksOf(client)?.message(text) ?? {};
+/** A client without hook answers cannot block through a hook: the answer still says so (decision block, the reason). */
+const block = (reason, client = defaultClient()) => hooksOf(client)?.block(reason) ?? { decision: 'block', reason };
 
 /**
  * Hook output (the object written as JSON to stdout), or null for no output.
@@ -485,7 +492,7 @@ function afterPushClearWindow({ command, output, base, agentId = null, session =
   const line = CW.offerClear({ transcriptBytes: bytes, ...CW.workCounts(queue) });
   CW.recordPush(folder, { session, transcript, cwd, now, offered: Boolean(line) });
   if (!line) return null;
-  return { ...ownerMessage(line, client), ...client.hooks.context('PostToolUse', line) };
+  return { ...ownerMessage(line, client), ...(hooksOf(client)?.context('PostToolUse', line) ?? {}) };
 }
 
 /**
@@ -1012,7 +1019,8 @@ function trackSoft(env = {}, cfg = {}) {
  * @returns {{ n: number, last: string|null }}
  */
 function countTurns(text, last = null, { client = defaultClient() } = {}) {
-  const E = client.entries;
+  const E = entriesOf(client);
+  if (!E) return { n: 0, last: last ?? null };
   let n = 0;
   let id = last ?? null;
   for (const l of String(text ?? '').split('\n')) {
@@ -1144,7 +1152,8 @@ const END_LINE = /^\s*(?:RESULT\s+status=|PARTIAL\b|REFUSE[DS]?\b)/m;
  */
 function hasEndLine({ lastMessage = null, text = null, maxRows = 3, client = defaultClient() } = {}) {
   if (lastMessage && END_LINE.test(String(lastMessage))) return true;
-  const E = client.entries;
+  const E = entriesOf(client);
+  if (!E) return false; // no transcript reader: no end line seen (the stricter answer)
   const lines = String(text ?? '').split('\n');
   let seen = 0;
   for (let i = lines.length - 1; i >= 0 && seen < maxRows; i--) {

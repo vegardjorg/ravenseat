@@ -131,7 +131,56 @@ describe('lib/clientLaunch.js (CLIENT-LAUNCH-1)', () => {
       const reg = fakeRegistry([claude, codexAdapter(launch)]);
       expect(CLN.launchable({ client: 'nope', class: 'U' }, ON, { clients: reg })).toMatchObject({ ok: false, why: 'unknown client' });
       const d = descriptorOf({ id: 'CX', class: 'U', client: 'codex' });
-      expect(CLN.plan([d], ON, { clients: reg, noLaunch: true })).toEqual({ launch: [], agent: [d] });
+      // CLIENT-LAUNCH-FIX-2: the launchable Codex task is held (never an Agent line); a Claude task stays an agent.
+      const dClaude = descriptorOf({ id: 'CL', class: 'K' });
+      expect(CLN.plan([dClaude, d], ON, { clients: reg, noLaunch: true })).toEqual({ launch: [], agent: [dClaude], held: [d] });
+    });
+
+    it('CLIENT-LAUNCH-FIX-2: releaseHeld puts a held task this fill started back to waiting, attempt closed', () => {
+      const d = descriptorOf({ id: 'CX', class: 'U', client: 'codex' }, 'a7');
+      const queue = { tasks: [{ id: 'CX', status: 'running', started: 's', attempts: [{ id: 'a7', state: 'reserved' }] }] };
+      const lines: string[] = [];
+      const n = CLN.releaseHeld([d], (fn: (q: typeof queue) => unknown) => fn(queue), { now: 'n', log: (l: string) => lines.push(l) });
+      expect(n).toBe(1);
+      expect(queue.tasks[0]).toMatchObject({ status: 'waiting', attempts: [{ id: 'a7', state: 'ended', outcome: 'launch-failed' }] });
+      expect('started' in queue.tasks[0]).toBe(false);
+      expect(lines).toEqual([expect.stringContaining('NOT LAUNCHED CX')]);
+      expect(CLN.releaseHeld(undefined, () => {
+        throw new Error('not called');
+      })).toBe(0);
+    });
+
+    it('CLIENT-LAUNCH-FIX-2: releaseHeld edges: a task this fill did not start stays running; a missing task changes nothing', () => {
+      const d = { ...descriptorOf({ id: 'CX', class: 'U', client: 'codex' }, 'a8'), new: false };
+      const queue = { tasks: [{ id: 'CX', status: 'running', started: 's', attempts: [{ id: 'a8', state: 'reserved' }] }] };
+      const edit = (fn: (q: typeof queue) => unknown) => fn(queue);
+      expect(CLN.releaseHeld([d], edit, { now: 'n', log: () => {} })).toBe(1);
+      expect(queue.tasks[0]).toMatchObject({ status: 'running', started: 's', attempts: [{ state: 'ended', outcome: 'launch-failed' }] });
+      const gone = descriptorOf({ id: 'GONE', class: 'U', client: 'codex' });
+      const before = JSON.stringify(queue);
+      const results: unknown[] = [];
+      CLN.releaseHeld([gone], (fn: (q: typeof queue) => unknown) => results.push(fn(queue)), { now: 'n', log: () => {} });
+      expect(results).toEqual([null]);
+      expect(JSON.stringify(queue)).toBe(before);
+    });
+
+    it('CLIENT-LAUNCH-FIX-2: with --no-launch a client task with no launcher stays in agent, not held', () => {
+      const reg = fakeRegistry([claude, { id: 'codex', readOnlyOnly: true }]);
+      const d = descriptorOf({ id: 'CX', class: 'U', client: 'codex' });
+      expect(CLN.plan([d], ON, { clients: reg, noLaunch: true })).toEqual({ launch: [], agent: [d], held: [] });
+    });
+
+    it('CLIENT-LAUNCH-FIX-2: tracks.launch for reviewers only launches no client task; the client\'s own launch is for tracks', () => {
+      const codex = { id: 'codex', readOnlyOnly: true };
+      const reg = fakeRegistry([claude, codex]);
+      const reviewOnly = { ...ON, tracks: { launch: ['node', 'l.mjs'], launchRoles: ['reviewer'] } };
+      expect(CLN.launchable({ client: 'codex', class: 'U' }, reviewOnly, { clients: reg })).toMatchObject({ ok: false, why: expect.stringContaining('no launcher') });
+      const withTrack = { ...ON, tracks: { launch: ['node', 'l.mjs'], launchRoles: ['reviewer', 'track'] } };
+      expect(CLN.launchable({ client: 'codex', class: 'U' }, withTrack, { clients: reg }).ok).toBe(true);
+      const own = { clients: { codex: { autoLaunch: true, launch: ['node', 'c.mjs'] } }, tracks: { launchRoles: ['reviewer'] } };
+      const r = CLN.launchable({ client: 'codex', class: 'U' }, own, { clients: reg });
+      expect(r.ok).toBe(true);
+      expect(TL.isEnabled(r.cfg, 'track')).toBe(true);
     });
 
     it('no launcher: the adapter has no launch() and neither clients.<id>.launch nor tracks.launch is set', () => {

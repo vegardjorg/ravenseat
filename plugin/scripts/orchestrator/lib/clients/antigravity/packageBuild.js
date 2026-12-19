@@ -29,6 +29,7 @@ const path = require('node:path');
 const { PLUGIN_LAYOUT } = require('./facts.js');
 const { buildHookPlan, buildPluginPlan } = require('./setupPlan.js');
 const PK = require('../../pathKey.js');
+const { renameWithRetry } = require('../../stateFile.js');
 
 const NOTES_FILE = 'PORT-NOTES.md';
 const UNVERIFIED =
@@ -37,9 +38,10 @@ const UNVERIFIED =
 
 /** Claude Code tool names and their Antigravity names (each one in facts.js TOOLS; the unit test checks it). */
 const TOOL_MAP = Object.freeze({
-  Read: 'view_file',
-  Write: 'write_to_file',
-  Edit: 'replace_file_content',
+  // The names the mission addendum (./index.js missionAddendum) tells the agent to use (AUDIT-1812E-AFTER-1).
+  Read: 'read_file',
+  Write: 'write_file',
+  Edit: 'edit_file',
   MultiEdit: 'multi_replace_file_content',
   Grep: 'grep_search',
   Glob: 'find_by_name',
@@ -260,7 +262,10 @@ function checkTarget(target, { pluginName, bases, buildDir, platform = process.p
   if (!/^[a-z][a-z0-9-]*$/.test(String(pluginName))) throw new Error('A plugin name in kebab-case is required');
   const base = Object.values(bases).find((b) => PK.key(path.join(b, pluginName), { platform }) === PK.key(target, { platform }));
   if (!base) throw new Error('The install folder must be .agents/plugins/<name> in the project or ~/.gemini/config/plugins/<name>');
-  if (PK.key(target, { platform }).split('/').some((p, i, a) => p === '.claude' && a[i + 1] === 'worktrees')) throw new Error('The install folder cannot be in a worktree');
+  // The path as written and every resolved form (PK.keys): a junction into or out of .claude/worktrees is caught either way,
+  // and before the link walk below, so a worktree reads as a worktree (AG-HOST-SETUP-TEST-1).
+  const forms = [PK.key(target, { platform, real: false }), ...PK.keys(target, { platform })];
+  if (forms.some((k) => k.split('/').some((p, i, a) => p === '.claude' && a[i + 1] === 'worktrees'))) throw new Error('The install folder cannot be in a worktree');
   if (buildDir && overlap(buildDir, target, platform)) {
     throw new Error('The install folder and the build folder must not overlap');
   }
@@ -289,6 +294,9 @@ function checkBuild(buildDir) {
   }
   return listFiles(buildDir);
 }
+
+/** rmSync of an install folder: retries a busy file (EBUSY, EPERM on Windows while a reader holds it). */
+const RM = Object.freeze({ recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 
 const stamp = (now) => new Date(now ?? Date.now()).toISOString().replace(/[:.]/g, '-');
 
@@ -320,13 +328,14 @@ function installPackage({ buildDir, target, backupRoot, bases, pluginName, apply
     if (copied.join('\n') !== previousFiles.join('\n')) throw new Error('The backup is incomplete: nothing was installed');
   }
   const manifest = { target, pluginName, hadPrevious, previousFiles, files, at: new Date(now ?? Date.now()).toISOString(), undone: false };
-  fs.writeFileSync(path.join(backupDir, 'install.json'), `${JSON.stringify(manifest, null, 2)}\n`);
   try {
-    fs.rmSync(target, { recursive: true, force: true });
+    fs.rmSync(target, RM);
     fs.mkdirSync(path.dirname(target), { recursive: true });
     cp(buildDir, target, { recursive: true, errorOnExist: true, force: false });
+    // The record only after the copy (AUDIT-1812E-AFTER-1): undo never sees an install that did not happen.
+    fs.writeFileSync(path.join(backupDir, 'install.json'), `${JSON.stringify(manifest, null, 2)}\n`);
   } catch (e) {
-    fs.rmSync(target, { recursive: true, force: true });
+    fs.rmSync(target, RM);
     if (hadPrevious) fs.cpSync(path.join(backupDir, 'previous'), target, { recursive: true });
     throw new Error(`The install failed and the old folder was put back: ${e.message}`);
   }
@@ -337,7 +346,7 @@ function installPackage({ buildDir, target, backupRoot, bases, pluginName, apply
  * Puts back what the install with this id replaced (removes the folder it made when there was none). Without apply only
  * says what it would do. The target is checked again (fail closed).
  */
-function undoInstall({ backupRoot, id, bases, pluginName = 'ravenseat', apply = false, platform = process.platform }) {
+function undoInstall({ backupRoot, id, bases, pluginName = 'ravenseat', apply = false, platform = process.platform, cp = fs.cpSync }) {
   if (typeof id !== 'string' || !/^[0-9TZ-]+$/.test(id)) throw new Error('An install id (the backup folder name) is required');
   const backupDir = path.join(backupRoot, id);
   let manifest;
@@ -360,8 +369,19 @@ function undoInstall({ backupRoot, id, bases, pluginName = 'ravenseat', apply = 
   if ([...now].sort().join('\n') !== [...(manifest.files ?? [])].sort().join('\n')) throw new Error('The install folder changed since the install: undo it by hand from the backup');
   const preview = { applied: false, target, restores: hadPrevious, removes: !hadPrevious };
   if (!apply) return preview;
-  fs.rmSync(target, { recursive: true, force: true });
-  if (hadPrevious) fs.cpSync(previous, target, { recursive: true, errorOnExist: true, force: false });
+  // The installed folder is moved aside first, so a failed copy of the backup puts it back (nothing is lost).
+  const aside = `${target}.undo-${id}`;
+  if (fs.existsSync(aside)) throw new Error(`A folder from an earlier undo is in the way: ${aside}`);
+  const present = fs.existsSync(target);
+  if (present) renameWithRetry(target, aside);
+  try {
+    if (hadPrevious) cp(previous, target, { recursive: true, errorOnExist: true, force: false });
+  } catch (e) {
+    fs.rmSync(target, RM);
+    if (present) renameWithRetry(aside, target);
+    throw new Error(`The undo failed and the installed folder was put back: ${e.message}`);
+  }
+  if (present) fs.rmSync(aside, RM);
   fs.writeFileSync(path.join(backupDir, 'install.json'), `${JSON.stringify({ ...manifest, undone: true }, null, 2)}\n`);
   return { ...preview, applied: true };
 }

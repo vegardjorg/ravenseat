@@ -246,6 +246,8 @@ async function decideWithGuard(command, { root, client }) {
     const { pathToFileURL } = require('node:url');
     const { decideShell } = await import(pathToFileURL(path.join(__dirname, '..', 'hook-push-guard.mjs')).href);
     const HK = (client ?? require('./clients/index.js').clientFor()).hooks;
+    // AUDIT-1812E-AFTER-1: a client with no hook reader cannot be judged: a clear refusal, never a pass.
+    if (!HK || typeof HK.read !== 'function') return { decision: 'deny', reason: 'the push guard could not judge the push (this client has no hook reader)' };
     const p = HK.read({ tool_name: 'Bash', tool_input: { command }, cwd: root, session_id: 'user-hook' });
     const r = decideShell(p, {});
     return r && r.decision ? { decision: r.decision, reason: String(r.reason ?? r.decision) } : null;
