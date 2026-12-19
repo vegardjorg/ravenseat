@@ -273,10 +273,9 @@ describe('UXD-3 every choice on the card, a quiet room', () => {
     expect(q('.since .since-numbers')).toBeNull();
   });
 
-  it('Sort (N) is closed, and Project catalog and Not building sit behind a link', async () => {
-    const sort = q('details.decide-sort') as HTMLDetailsElement;
-    expect(sort.open).toBe(false);
-    expect(sort.querySelector('summary')!.textContent).toBe('Sort (1)');
+  it('Sort is not in the room (BOARD-DECIDE-TIDY-1), and Project catalog and Not building sit behind a link', async () => {
+    expect(q('.decide details.decide-sort')).toBeNull();
+    expect(document.querySelector('.decide')!.textContent).not.toContain('not entered in the decision log');
     const summaries = () => [...document.querySelectorAll('.decide summary')].map((s) => s.textContent);
     expect(summaries()).not.toContain('Project catalog (1)');
     const links = buttonsOf(q('.decide-reference')!);
@@ -349,5 +348,84 @@ describe('UXD-3 every choice on the card, a quiet room', () => {
     const forYou = q('details.decide-for')!;
     expect(forYou.querySelector('summary')!.textContent).toBe('Decided for you (1)');
     expect(forYou.textContent).toContain('ravenseat undo EX-9');
+  });
+});
+
+// BOARD-DECIDE-TIDY-1: no "not entered in the decision log" line; "Earlier decisions" closed at the bottom, 10 a page
+// with a search; Sort's strong proposals are accepted by themselves, conflicts and uncertain ones stay for the owner.
+describe('BOARD-DECIDE-TIDY-1 Earlier decisions and the auto-accept', () => {
+  const q = (s: string) => document.querySelector(s) as HTMLElement | null;
+  const earlier = (n: number) =>
+    Array.from({ length: n }, (_, i) => ({
+      id: `Q-${i + 1}`,
+      at: `2026-12-${String(1 + (n - i)).padStart(2, '0')}T10:00:00.000Z`,
+      question: i === 0 ? 'Which vendor for mail?' : `Question ${i + 1}`,
+      answer: i === 0 ? 'Vendor B' : `Answer ${i + 1}`,
+      by: 'owner',
+      said: i === 0 ? 'ja, B' : null,
+    }));
+  const room = (extra: object = {}, sort: object[] = []) => {
+    const data: any = { ...dataOf(queueWith([task('EX-1'), task('EX-2'), task('EX-3')])), ...extra };
+    data.inbox = { ...data.inbox, sort, unlogged: [{ sp: 'OLD-1', time: iso, by: 'owner' }] };
+    return data;
+  };
+
+  it('an old queue with unlogged rows: no line, nothing breaks', async () => {
+    await poll('t1', room({ earlierDecisions: earlier(3) }));
+    expect(q('.decide')!.textContent).not.toContain('not entered in the decision log');
+    expect(q('.decide')!.textContent).not.toContain('OLD-1');
+  });
+
+  it('Earlier decisions is closed at the bottom; newest first, 10 a page, the owner line on hover', async () => {
+    await poll('t2', room({ earlierDecisions: earlier(12) }));
+    const box = q('details.decide-earlier') as HTMLDetailsElement;
+    expect(box.open).toBe(false);
+    expect(q('.decide')!.lastElementChild).toBe(box);
+    expect(box.querySelector('summary')!.textContent).toBe('Earlier decisions (12)');
+    const rows = () => [...box.querySelectorAll('li')] as HTMLElement[];
+    expect(rows()).toHaveLength(10);
+    expect(rows()[0].dataset.id).toBe('Q-1');
+    expect(rows()[0].textContent).toContain('Which vendor for mail?');
+    expect(rows()[0].textContent).toContain('Answer: Vendor B');
+    expect(rows()[0].title).toBe('Owner: ja, B');
+    expect(box.textContent).toContain('Page 1 of 2 (12 decisions)');
+    (box.querySelector('[data-focus="earlier-next"]') as HTMLButtonElement).click();
+    expect(rows().map((r) => r.dataset.id)).toEqual(['Q-11', 'Q-12']);
+  });
+
+  it('the search covers question, answer and id; no hits says so', async () => {
+    const box = q('details.decide-earlier')!;
+    const search = box.querySelector('#decide-earlier-search') as HTMLInputElement;
+    const type = (v: string) => {
+      search.value = v;
+      search.dispatchEvent(new Event('input'));
+    };
+    type('vendor b');
+    expect([...box.querySelectorAll('li')].map((r) => (r as HTMLElement).dataset.id)).toEqual(['Q-1']);
+    type('q-12');
+    expect([...box.querySelectorAll('li')].map((r) => (r as HTMLElement).dataset.id)).toEqual(['Q-12']);
+    type('nothing like this');
+    expect(box.querySelectorAll('li')).toHaveLength(0);
+    expect(box.textContent).toContain('No earlier decisions match');
+    type('');
+  });
+
+  it('a strong proposal is accepted by itself with accept-suggestion; a conflict or an uncertain one is not', async () => {
+    posts.length = 0;
+    await poll(
+      't3',
+      room({}, [
+        { id: 'EX-1', title: 'Strong', type: 'move', now: 'without-project', proposed: 'ex' },
+        { id: 'EX-2', title: 'Conflict', type: 'disagree', now: 'ex', proposed: 'other' },
+        { id: 'EX-3', title: 'Weak', type: 'sort', now: 'without-project', proposed: 'ex' },
+      ]),
+    );
+    await flush();
+    const bulk = posts.filter((p) => p.path === '/api/bulk');
+    expect(bulk).toEqual([{ path: '/api/bulk', body: { action: 'accept-suggestion', ids: ['EX-1'], val: {}, dry: false, confirm: true } }]);
+    // Once per page: the next poll with the same row does not write again.
+    await poll('t4', room({}, [{ id: 'EX-1', title: 'Strong', type: 'move', now: 'without-project', proposed: 'ex' }]));
+    await flush();
+    expect(posts.filter((p) => p.path === '/api/bulk')).toHaveLength(1);
   });
 });
