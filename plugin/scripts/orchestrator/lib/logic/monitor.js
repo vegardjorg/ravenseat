@@ -89,8 +89,10 @@ function infoView(o, { fixedBy = [], costEstimate = null } = {}) {
   // cost: its estimate gets no ~$ (the class median is other clients' cost), and its cost line says not measured.
   const CM = require('../costMeasures.js');
   const unmeasured = CM.usageNotMeasured(o);
+  // CLIENT-USAGE-COST-1: the tokens a launched run recorded on its attempts are named; the $ stays not measured.
+  const recorded = unmeasured ? CM.recordedUsage(o) : null;
   if (unmeasured && costEstimate)
-    out.push(`estimate: ${require('../startChecks.js').estimateText(o, estimate(o))} · cost ${CM.notMeasuredText(unmeasured)}`);
+    out.push(`estimate: ${require('../startChecks.js').estimateText(o, estimate(o))} · cost ${CM.notMeasuredText(unmeasured, recorded)}`);
   else if (costEstimate && Number.isFinite(costEstimate.usd))
     out.push(
       // A D or D+ without its own size counts 30 content minutes: said as a guess (PS-3, lib/startChecks.js).
@@ -117,7 +119,7 @@ function infoView(o, { fixedBy = [], costEstimate = null } = {}) {
     for (const l of WI.itemLines(o)) out.push(`  ${l}`);
   }
   if (o.result?.line) out.push(`result: ${o.result.line}`);
-  if (unmeasured && (o.cost || o.status === 'done')) out.push(`cost: ${CM.notMeasuredText(unmeasured)}`);
+  if (unmeasured && (o.cost || o.status === 'done' || recorded)) out.push(`cost: ${CM.notMeasuredText(unmeasured, recorded)}`);
   else if (o.cost)
     out.push(
       `cost: $${o.cost.usd} (${o.cost.agents?.length ?? 0} agent(s), ${o.cost.turns ?? '?'} turns)`,
