@@ -521,14 +521,21 @@ function dayValuesFold(content) {
 function tile(name, val, under, detail, tone) {
   return el(
     'div',
-    { class: tone ? `tile tile-${tone}` : 'tile' },
+    // BOARD-STATS-COMPACT-1: one compact line (name and value); the lines under it are read by a screen reader in place
+    // and shown to the eye in the tile's tooltip (hover, or keyboard focus: tabindex), with the name, as it may be cut.
+    { class: tone ? `tile tile-${tone}` : 'tile', tabindex: '0', 'data-tip': tileTip(name, under, detail) },
     el('p', { class: 'tile-name', text: name }),
     // A value in words ("too few answers yet", "no reading") has no digit: the smaller text style, so it does not wrap
     // over two big lines next to the numbers.
     el('p', { class: /\d/.test(String(val)) ? 'tile-value' : 'tile-value tile-value-text', text: val }),
-    under ? el('p', { class: 'tile-under', text: under }) : null,
-    detail ? el('p', { class: 'tile-under tile-detail', text: detail }) : null,
+    under ? el('p', { class: 'tile-under hidden-for-eye', text: under }) : null,
+    detail ? el('p', { class: 'tile-under tile-detail hidden-for-eye', text: detail }) : null,
   );
+}
+/** BOARD-STATS-COMPACT-1: a tile's tooltip, "Name: the line under · the detail line". */
+function tileTip(name, under, detail) {
+  const rest = [under, detail].filter(Boolean).join(' · ');
+  return rest ? `${name}: ${rest}` : String(name);
 }
 
 /** ST-B: a percentage with one decimal only when it has one ("42 %", "12.5 %"). */
@@ -616,7 +623,16 @@ function openQuestionsTile(d) {
     w.warn ? 'warn' : null,
   );
   if (typeof openDecisions === 'function')
-    box.append(el('button', { type: 'button', class: 'link-button tile-link', text: 'Open Decisions', onclick: () => openDecisions() }));
+    box.append(
+      el('button', {
+        type: 'button',
+        class: 'link-button tile-link',
+        text: 'Open',
+        'aria-label': 'Open Decisions',
+        'data-tip': 'Open Decisions',
+        onclick: () => openDecisions(),
+      }),
+    );
   return box;
 }
 
@@ -1265,6 +1281,7 @@ function cache1hAttention(x) {
   if (!x?.attention) return null;
   return {
     text: `The 1h cache: only ${counts(x.read_after_5m_pct, Number.isInteger(Number(x.read_after_5m_pct)) ? 0 : 1)} % of reads come after 5 min, so the 5m cache is likely cheaper.`,
+    label: `1h cache ${counts(x.read_after_5m_pct, Number.isInteger(Number(x.read_after_5m_pct)) ? 0 : 1)} % read after 5 min`,
     tab: 'cost',
   };
 }
@@ -1616,7 +1633,8 @@ function statTabList(now = statTabNow()) {
   return el(
     'div',
     {
-      class: 'toggles stat-tabs',
+      // sticky-tabs (BOARD-STATS-COMPACT-1): the row stays at the top of the page while it scrolls, as Settings' tabs.
+      class: 'toggles stat-tabs sticky-tabs',
       role: 'tablist',
       'aria-label': 'Statistics sections',
       onkeydown: (e) => {
@@ -1729,28 +1747,41 @@ function statFocusLine(d) {
 }
 
 /**
- * ST-B: the Needs attention items. Each function returns null (nothing to say) or { text, tab }: the line and the sub-tab
+ * ST-B: the Needs attention items. Each function returns null (nothing to say) or { text, label?, tab }: the line, its
+ * short chip label (BOARD-STATS-COMPACT-1; attentionLabel cuts one from the text when none is given) and the sub-tab
  * its link opens (a Statistics section id, or 'decisions' for the Decisions room). Later tasks add items at the END.
  */
 const ATTENTION_ITEMS = [
   // The 7-day quota runs out before it resets at this pace (weekQuota.warn: pace over 100 % after the first hours).
   (d) => {
     const q = d.sections?.top?.quota;
-    return q?.warn ? { text: `Quota pace ${pctText(q.pace_pct)}: at this rate the weekly quota runs out before it resets.`, tab: 'cost' } : null;
+    return q?.warn
+      ? { text: `Quota pace ${pctText(q.pace_pct)}: at this rate the weekly quota runs out before it resets.`, label: `Quota pace ${pctText(q.pace_pct)}`, tab: 'cost' }
+      : null;
   },
   // More added than done in each of the last two weeks.
-  (d) => (d.sections?.top?.growing ? { text: 'More tasks added than done two weeks running: the queue grows.', tab: 'flow' } : null),
+  (d) => (d.sections?.top?.growing ? { text: 'More tasks added than done two weeks running: the queue grows.', label: 'Queue grows 2 weeks', tab: 'flow' } : null),
   // An open owner question older than the open-question warning.
   (d) => {
     const w = d.sections?.top?.waiting;
     return w?.oldest_warn
-      ? { text: `An owner question has waited ${statDuration(w.oldest_min)} (the warning is at ${statDuration(w.oldest_warn_min)}).`, tab: 'decisions' }
+      ? {
+          text: `An owner question has waited ${statDuration(w.oldest_min)} (the warning is at ${statDuration(w.oldest_warn_min)}).`,
+          label: `Question waits ${statDuration(w.oldest_min)}`,
+          tab: 'decisions',
+        }
       : null;
   },
   // The orchestrator's share of all measured cost over orchestratorSplit's warn_pct.
   (d) => {
     const c = d.sections?.top?.costAllIn;
-    return c?.warn ? { text: `The orchestrator is ${pctText(c.share_pct)} of all measured cost (the warning is at ${pctText(c.warn_pct)}).`, tab: 'cost' } : null;
+    return c?.warn
+      ? {
+          text: `The orchestrator is ${pctText(c.share_pct)} of all measured cost (the warning is at ${pctText(c.warn_pct)}).`,
+          label: `Orchestrator ${pctText(c.share_pct)} of cost`,
+          tab: 'cost',
+        }
+      : null;
   },
   // ST-INSIGHT-ROLES: the 1 h cache is written at twice the price, but few reads come after 5 min.
   (d) => cache1hAttention(d.sections?.cost?.roles?.cache1h),
@@ -1801,31 +1832,75 @@ function attentionTargetOk(tab, targets) {
   if (tab === 'decisions') return typeof openDecisions === 'function';
   return targets == null || targets.has(tab);
 }
+/** BOARD-STATS-COMPACT-1: chips shown in the one row before the rest fold into "+N more". */
+const ATTENTION_SHOWN = 3;
+/** "+N more" pressed: the rest of the chips show (the row wraps) through the redraws while the page is open. */
+let attentionAllOpen = false;
 /**
- * The Needs attention strip: null (nothing drawn, 0 px) when no item fires, else one line per item. An item's link is
- * left out when its target is missing (the line stays), so no button leads nowhere.
+ * A chip's short label: the item's own, else its text up to the first ": " or " (" (the figure is in that part), else
+ * the whole text (the chip cuts it with an ellipsis; the tooltip has it all).
+ */
+function attentionLabel(x) {
+  if (x?.label) return String(x.label);
+  const s = String(x?.text ?? '');
+  const cuts = [s.indexOf(': '), s.indexOf(' (')].filter((i) => i > 0);
+  return cuts.length ? s.slice(0, Math.min(...cuts)) : s;
+}
+/**
+ * One chip: the short label to the eye, the full text to a screen reader in place and to the eye in the tooltip (hover
+ * or keyboard focus), and an "Open" link to its tab when that is on the page.
+ */
+function attentionChip(x, targets, hidden) {
+  const where = `Open ${STAT_TAB_NAMES[x.tab] ?? x.tab}`;
+  return el(
+    'li',
+    { class: 'stat-attention-chip', hidden: hidden || null },
+    el(
+      'span',
+      { class: 'stat-attention-label', tabindex: '0', 'data-tip': x.text },
+      el('span', { 'aria-hidden': 'true', text: attentionLabel(x) }),
+      el('span', { class: 'hidden-for-eye', text: x.text }),
+    ),
+    ...(attentionTargetOk(x.tab, targets)
+      ? [el('button', { type: 'button', class: 'link-button stat-attention-open', text: 'Open', 'aria-label': where, 'data-tip': where, onclick: () => openStatTab(x.tab) })]
+      : []),
+  );
+}
+/**
+ * The Needs attention strip: null (nothing drawn, 0 px) when no item fires, else ONE row of chips (BOARD-STATS-COMPACT-1):
+ * the first ATTENTION_SHOWN, then "+N more" (its tooltip names the rest; a press shows them, the row then wraps). An
+ * item's link is left out when its target is missing (the chip stays), so no button leads nowhere.
  */
 function attentionStrip(d, targets = null) {
   const items = attentionItems(d);
   if (!items.length) return null;
+  const rest = items.slice(ATTENTION_SHOWN);
+  const chips = items.map((x, i) => attentionChip(x, targets, i >= ATTENTION_SHOWN && !attentionAllOpen));
+  const more = rest.length
+    ? el('button', {
+        type: 'button',
+        class: 'stat-attention-more',
+        'aria-expanded': attentionAllOpen ? 'true' : 'false',
+        'aria-controls': 'stat-attention-list',
+        'data-tip': `Also: ${rest.map(attentionLabel).join('; ')}`,
+        text: attentionAllOpen ? 'Show less' : `+${rest.length} more`,
+        onclick: (e) => {
+          attentionAllOpen = !attentionAllOpen;
+          const b = e.currentTarget;
+          b.setAttribute('aria-expanded', attentionAllOpen ? 'true' : 'false');
+          b.textContent = attentionAllOpen ? 'Show less' : `+${rest.length} more`;
+          b.closest('.stat-attention')?.classList.toggle('is-all', attentionAllOpen);
+          chips.slice(ATTENTION_SHOWN).forEach((c) => {
+            c.hidden = !attentionAllOpen;
+          });
+        },
+      })
+    : null;
   return el(
     'section',
-    { class: 'stat-attention', 'aria-labelledby': 'stat-attention-title' },
+    { class: attentionAllOpen && rest.length ? 'stat-attention is-all' : 'stat-attention', 'aria-labelledby': 'stat-attention-title' },
     el('h3', { id: 'stat-attention-title', class: 'stat-attention-title', text: 'Needs attention' }),
-    el(
-      'ul',
-      { class: 'stat-attention-list' },
-      items.map((x) =>
-        el(
-          'li',
-          null,
-          el('span', { text: x.text }),
-          ...(attentionTargetOk(x.tab, targets)
-            ? [' ', el('button', { type: 'button', class: 'link-button', text: `Open ${STAT_TAB_NAMES[x.tab] ?? x.tab}`, onclick: () => openStatTab(x.tab) })]
-            : []),
-        ),
-      ),
-    ),
+    el('ul', { id: 'stat-attention-list', class: 'stat-attention-list' }, chips, more ? el('li', { class: 'stat-attention-chip stat-attention-rest' }, more) : null),
   );
 }
 
