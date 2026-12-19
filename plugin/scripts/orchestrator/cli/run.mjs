@@ -112,6 +112,7 @@ function pausedAccountsNow() {
 
 function launchDescriptors(descriptors, { scratch = null, reason = 'fill', rollbackOnFail = true } = {}) {
   const plan = CLN.plan(descriptors, CONFIG, { noLaunch: a.includes('--no-launch') });
+  CLN.releaseHeld(plan.held, edit);
   if (!plan.launch.length) return { unlaunched: plan.agent, failed: 0 };
   const unlaunched = plan.agent;
   let failed = 0;
