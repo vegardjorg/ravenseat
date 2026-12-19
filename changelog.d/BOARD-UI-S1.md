@@ -1,0 +1,1 @@
+Changed: Board tidier: Decisions lists earlier answers in a closed, searchable section instead of the "not entered in the decision log" line, confident project proposals are accepted by themselves (undoable), Dependencies arrowheads show in front of the next node, and the top bar drops the "Work queue" heading text.

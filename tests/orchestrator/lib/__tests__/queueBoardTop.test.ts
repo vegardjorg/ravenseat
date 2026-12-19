@@ -187,7 +187,8 @@ describe('the top: the markup in the top', () => {
     // CHK-UI-C: the "Waiting on you" button is gone; the count is on the Decisions tab.
     expect(html).not.toContain('id="inbox"');
     expect(html).not.toContain('Waiting on you');
-    expect(row1).toContain('class="title"');
+    // BOARD-TITLE-OFF-1: the page name stays for screen readers, hidden for the eye.
+    expect(row1).toContain('class="title hidden-for-eye"');
     for (const id of ['tabs', 'search', 'filter-button', 'grouping'])
       expect(row2).toContain(`id="${id}"`);
     // QA-1d: the Selection button (id="views") and "Select all matches" (id="mark-match") are folded into Filter.
