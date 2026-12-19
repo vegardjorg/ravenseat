@@ -191,15 +191,18 @@ export function detectPushes({ now = Date.now() } = {}) {
   }
 }
 
-// The transcripts folder, from the default client's adapter (lib/clients/claude/transcript.js; QUEUE_TRANSCRIPTS
-// overrides, tests). cli/cost.mjs lists it for the turns report.
-export const TR = require('./lib/clients/index.js').clientFor().transcripts;
+// The transcripts folder of the orchestrator's own sessions, from the host's adapter (HN-3a, form H:
+// lib/eventStatistics.js hostTranscripts; Claude's lib/clients/claude/transcript.js when no host is recorded, and
+// QUEUE_TRANSCRIPTS overrides, tests). A host without transcripts gets empty lists, never a Claude folder. cli/cost.mjs
+// lists it for the turns report.
+export const TR = require('./lib/eventStatistics.js').hostTranscripts();
 export const TRANSCRIPTS = TR.transcriptsDir(MAIN_TREE);
 
-/** The subagents each session started (lib/eventStatistics.js readAgentsBySession on the transcript folders). */
+/** The subagents each session started (lib/eventStatistics.js readAgentsBySession on the host's transcript folders). */
 export function agentsBySession(sessionIds) {
   try {
-    return require('./lib/eventStatistics.js').readAgentsBySession(TRANSCRIPTS, sessionIds);
+    if (TR.none) return new Map(); // a host without transcripts: nothing subtracted
+    return require('./lib/eventStatistics.js').readAgentsBySession(TRANSCRIPTS, sessionIds, { client: require('./lib/clients/index.js').currentHost() });
   } catch {
     return new Map(); // error-ignored: nothing subtracted
   }
