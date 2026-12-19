@@ -246,6 +246,9 @@ function undoApply({ home, id, apply = false }) {
 
 const USAGE = 'Use: ravenseat setup --client codex [--apply], or ravenseat setup --client codex --undo <id> [--apply]';
 
+/** Is this `setup --client` call the Codex one? The adapter answers, so setup.mjs never compares the client name. */
+const handles = (args) => Array.isArray(args) && args.includes('--client') && args[args.indexOf('--client') + 1] === 'codex';
+
 /**
  * `ravenseat setup --client codex`: lists the hook entries an apply would add to the Codex hook file (nothing written);
  * --apply writes them (backup first), --undo <id> puts the old file back (with --apply). Returns the exit code (0 ok,
@@ -260,7 +263,7 @@ function cli({ args, pluginRoot, env = process.env, home = os.homedir(), platfor
     err(`setup --client codex: unknown option ${bad.join(' ')}. ${USAGE}`);
     return 2;
   }
-  if (valueOf('--client') !== 'codex') {
+  if (!handles(args)) {
     err(`setup --client: this is the Codex setup. ${USAGE}`);
     return 2;
   }
@@ -313,4 +316,4 @@ function cli({ args, pluginRoot, env = process.env, home = os.homedir(), platfor
   }
 }
 
-module.exports = { BACKUP_DIR, RECORD_FILE, UNVERIFIED, codexHome, mergeHooks, applyHooks, undoApply, cli };
+module.exports = { BACKUP_DIR, RECORD_FILE, UNVERIFIED, codexHome, mergeHooks, applyHooks, undoApply, handles, cli };

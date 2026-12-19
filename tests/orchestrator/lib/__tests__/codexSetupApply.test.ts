@@ -224,6 +224,15 @@ describe('never: a write without --apply, or an apply that removes a user entry'
     expect(() => SA.codexHome({ env: { CODEX_HOME: 'rel/x' }, home: tmp })).toThrow(/absolute/);
   });
 
+  it('setup routes only a --client codex call here; another client or a missing value is not this one', () => {
+    expect(SA.handles(['--client', 'codex', '--apply'])).toBe(true);
+    expect(SA.handles(['--client', 'antigravity'])).toBe(false);
+    expect(SA.handles(['--client'])).toBe(false);
+    expect(SA.handles(['--apply'])).toBe(false);
+    expect(SA.cli({ args: ['--client', 'antigravity'], pluginRoot: PLUGIN, out: () => {}, err: () => {} })).toBe(2);
+    expect(SA.cli({ args: ['--client', 'codex', '--scope', 'global'], pluginRoot: PLUGIN, out: () => {}, err: () => {} })).toBe(2);
+  });
+
   it('facts.js marks the hook file and format as not verified', () => {
     expect(HOOKS.verified).toBe(false);
     expect(SA.UNVERIFIED).toMatch(/NOT VERIFIED/);
