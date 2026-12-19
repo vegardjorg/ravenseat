@@ -8,7 +8,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { BASELINE } from '../../../../eslint-rules/client-for-host.mjs';
 
 /* eslint-disable @typescript-eslint/no-require-imports */
@@ -47,9 +47,18 @@ beforeAll(() => {
   fs.writeFileSync(path.join(dir, 'S1.jsonl'), TEXT);
 });
 afterAll(() => fs.rmSync(dir, { recursive: true, force: true }));
-afterEach(() => vi.unstubAllEnvs());
 
-const host = (id: string) => vi.stubEnv('RAVENSEAT_HOST', id);
+// The readers ask currentHost() with process.env, so the host is set there; every value is put back after each test.
+const SAVED = { RAVENSEAT_HOST: process.env.RAVENSEAT_HOST, QUEUE_TRANSCRIPTS: process.env.QUEUE_TRANSCRIPTS };
+const setEnv = (k: keyof typeof SAVED, v: string | undefined) => {
+  if (v === undefined) delete process.env[k];
+  else process.env[k] = v;
+};
+afterEach(() => {
+  for (const [k, v] of Object.entries(SAVED)) setEnv(k as keyof typeof SAVED, v);
+});
+
+const host = (id: string) => setEnv('RAVENSEAT_HOST', id);
 
 describe('HN-10: the readers that named no client read the host', () => {
   it('the Claude host reads the Claude rows as before (the fixtures are real Claude shapes)', () => {
@@ -64,7 +73,7 @@ describe('HN-10: the readers that named no client read the host', () => {
     expect([...ES.readAgentsBySession(dir, ['S1']).get('S1')]).toEqual(['a1']);
     expect(TK.entriesFor(undefined)).not.toBeNull();
     expect(TK.analyzeTranscript(TEXT).measured).not.toBe(false);
-    vi.stubEnv('QUEUE_TRANSCRIPTS', dir);
+    setEnv('QUEUE_TRANSCRIPTS', dir);
     expect(TA.transcriptsRoot('/repo')).toBe(dir);
     expect(TA.findTranscript(dir, 'a1')).toBe(sub);
   });
@@ -107,7 +116,7 @@ describe('HN-10: the readers that named no client read the host', () => {
         expect(fs.existsSync(path.join(dir, ER.SESSION_USAGE_FILE))).toBe(false);
         expect([...ES.readAgentsBySession(dir, ['S1']).get('S1')]).toEqual([]);
         expect(FR.sessionOfTranscript(sub)).toBeNull();
-        vi.stubEnv('QUEUE_TRANSCRIPTS', dir);
+        setEnv('QUEUE_TRANSCRIPTS', dir);
         expect(TA.transcriptsRoot('/repo')).toBeNull();
         expect(TA.findTranscript(dir, 'a1')).toBeNull();
         expect(SP.measure(sub)).toBeNull();
