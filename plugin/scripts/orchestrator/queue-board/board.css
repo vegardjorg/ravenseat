@@ -468,8 +468,11 @@ textarea {
    surface color on error (6.2:1 light, 10.1:1 dark); the accessible name of the tab says it in words. */
 .room-option .toggles-button.has-marker[data-count]::after {
   content: attr(data-count);
-  top: calc(-1 * var(--distance-xs));
-  right: calc(-1 * var(--distance-sm));
+  /* BOARD-QA-1912-1 (M1): in the flow as the tab's last flex item, raised to the top, so the count never hangs over
+     the next tab or, in a narrow window, over the word itself. The tab grows by the badge only while it has a count. */
+  position: static;
+  align-self: flex-start;
+  margin-top: calc(-1 * var(--distance-xs));
   width: auto;
   min-width: 16px;
   height: 16px;
@@ -3004,6 +3007,18 @@ body.with-option-line .toaster {
   border-bottom: none;
 }
 
+/* BOARD-QA-1912-1 (L1): on a wide screen Next up keeps the width of its chips (up to 40 % of the line) and the focus
+   line wraps its text instead, so the next task's name is not cut ("UI-2 St...") while the focus line has room. */
+@media (min-width: 721px) {
+  .status-line > .stripe {
+    flex: 0 0 auto;
+    max-width: 40%;
+  }
+  .status-line > .focusLine {
+    flex: 1 1 0;
+  }
+}
+
 /* With no focus set the focus part is only the small "Set focus" pill. */
 .focus-pill {
   border-radius: var(--radius-lg);
@@ -3580,6 +3595,12 @@ body.room-plans .status-line {
     flex: none;
     padding: 0 var(--distance-sm);
   }
+  /* BOARD-QA-1912-1 (M5): the view tabs wrap to a second line instead of scrolling, so no tab is cut ("Timeli")
+     without a cue and every view stays one tap away. */
+  .top-row2 .toggles {
+    flex-wrap: wrap;
+    overflow-x: visible;
+  }
   .top-row2 .top-fill {
     display: none;
   }
@@ -3797,10 +3818,15 @@ body.room-plans .status-line {
   margin: 0;
 }
 
+/* BOARD-QA-1912-1: the hidden attribute wins over display: flex, so an empty pill never flashes. */
+.graph-chain-status[hidden] {
+  display: none;
+}
+
 .graph-sweep { flex-basis: 100%; margin: 0; padding: var(--distance-xs) var(--distance-md); border-radius: var(--radius); background: var(--color-error-container); color: var(--color-on-error-container); font-size: var(--text-sm); font-weight: 600; }
 .graph-surface { position: relative; } .graph-chain-pill { position: absolute; z-index: 2; top: var(--distance-sm); left: 50%; transform: translateX(-50%); width: auto; max-width: calc(100% - 2 * var(--distance-lg)); height: auto; padding: var(--distance-xs) var(--distance-md); border: 1px solid var(--color-outline-variant); border-radius: var(--radius-lg); background: var(--color-surface); box-shadow: 0 2px 8px rgb(0 0 0 / 0.16); cursor: auto; }
 .graph-question { position: absolute; z-index: 3; top: var(--distance-lg); right: var(--distance-lg); max-width: min(90%, 30rem); padding: var(--distance-md); border: 1px solid var(--color-outline-variant); border-radius: var(--radius-lg); background: var(--color-surface); box-shadow: 0 4px 12px rgb(0 0 0 / 0.2); cursor: auto; } .graph-question-text { margin: 0 0 var(--distance-xs); font-weight: 600; } .graph-question-meta { margin: 0 0 var(--distance-sm); font-size: var(--text-sm); color: var(--color-on-surface-variant); } .graph-question-actions { display: flex; gap: var(--distance-sm); }
-.graph-fold { position: relative; } .graph-fold > summary { list-style: none; } .graph-fold-body { display: flex; flex-direction: column; } .graph-fold[open] > .graph-draw, .graph-fold[open] > .graph-fold-body { position: absolute; z-index: 4; top: calc(100% + var(--distance-xs)); right: 0; width: max-content; max-width: min(90vw, 30rem); flex-direction: column; padding: var(--distance-sm) var(--distance-md); border: 1px solid var(--color-outline-variant); border-radius: var(--radius-lg); background: var(--color-surface); box-shadow: 0 4px 12px rgb(0 0 0 / 0.2); }
+.graph-fold { position: relative; } .graph-fold > summary { list-style: none; display: inline-flex; align-items: center; } .graph-fold > summary::-webkit-details-marker { display: none; } .graph-fold-body { display: flex; flex-direction: column; } .graph-fold[open] > .graph-draw, .graph-fold[open] > .graph-fold-body { position: absolute; z-index: 4; top: calc(100% + var(--distance-xs)); right: 0; width: max-content; max-width: min(90vw, 30rem); flex-direction: column; padding: var(--distance-sm) var(--distance-md); border: 1px solid var(--color-outline-variant); border-radius: var(--radius-lg); background: var(--color-surface); box-shadow: 0 4px 12px rgb(0 0 0 / 0.2); }
 .graph-option {
   display: flex;
   flex-wrap: wrap;
@@ -4692,9 +4718,11 @@ body.with-option-line .board {
   display: none;
 }
 
+/* BOARD-QA-1912-1 (M4): "nothing in the focus is ready" is a calm warning, not a failure: the tone-warn pair, the same
+   as the Focus tab's box and the Decisions chip (.decide-focus.warn), so the one state reads the same everywhere. */
 .focusLine.notice {
-  background: var(--color-error-container);
-  color: var(--color-on-error-container);
+  background: var(--color-tone-warn);
+  color: var(--color-on-tone-warn);
 }
 
 /* QA-1d: one row, always. The name and "Edit focus" keep their size, the step list takes the rest and hides what
@@ -4803,6 +4831,13 @@ body.with-option-line .board {
   gap: var(--distance-xs) var(--distance-sm);
   color: var(--color-on-surface-variant);
 }
+/* BOARD-QA-1912-1 (M5): a count that does not fit ends in an ellipsis ("rest fills fr…"), so the cut shows; the whole
+   text is its tooltip and stands in the "+N more" popover. */
+.focus-tall > * {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 
 /* The "+N more" popover: every step, in order, under the line (the filter menu's frame and shadow). */
 .focus-more {
@@ -4892,7 +4927,7 @@ body.with-option-line .board {
 .focusLine.notice .focus-tall,
 .focusLine.notice .focus-text,
 .focusLine.notice .focus-arrow {
-  color: var(--color-on-error-container);
+  color: var(--color-on-tone-warn);
 }
 
 .focus-warning {
@@ -7218,6 +7253,52 @@ body.stale .summary.stuck::before {
 .checks-panel .checks-table .button {
   margin: 0;
 }
+/* BOARD-QA-1912-1 (H1): in a narrow window a panel row stacks instead of squeezing into columns: the name on a line of
+   its own, then the level, category, state, effort and the action wrap under it, so a badge never breaks one letter per
+   line and the action stays on screen. The column heads stay for a screen reader only. */
+@media (max-width: 720px) {
+  .checks-panel .checks-table,
+  .checks-panel .checks-table tbody {
+    display: block;
+  }
+  .checks-panel .checks-table thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+  .checks-panel .checks-table tbody tr {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--distance-xs) var(--distance-sm);
+    padding: var(--distance-sm) 0;
+    border-top: 1px solid var(--color-outline-variant);
+  }
+  .checks-panel .checks-table tbody tr > th,
+  .checks-panel .checks-table tbody tr > td {
+    display: block;
+    min-width: 0;
+    padding: 0;
+    border: 0;
+    overflow-wrap: normal;
+  }
+  .checks-panel .checks-table tbody tr > th,
+  .checks-panel .checks-table .checks-detail > td {
+    flex-basis: 100%;
+    order: -1;
+    overflow-wrap: anywhere;
+  }
+  .checks-panel .checks-table tbody tr > td:empty {
+    display: none;
+  }
+  .checks-panel .checks-table tbody[hidden],
+  .checks-panel .checks-table tbody tr[hidden] {
+    display: none;
+  }
+}
 /* A row's details (lists, the text for Claude) under the row, on the quiet surface so it reads as part of it. */
 .checks-detail > td {
   background: var(--color-surface-container-low);
@@ -7958,6 +8039,23 @@ body.stale .summary.stuck::before {
 
 .tl-svg .tl-bar-text.outside {
   fill: var(--color-on-surface);
+}
+
+/* BOARD-QA-1912-1 (M2): a label on the hatched "waits on you" part is the warn pair's text with a halo of the warn
+   surface, so the stripes never run through the letters (the on-tone-warn / tone-warn pair, AA in light and dark). A
+   label outside its bar gets a halo of the chart's surface, so a grid line or a neighbour bar never runs through it. */
+.tl-svg .tl-bar-text.on-wait,
+.tl-svg .tl-bar-text.outside {
+  paint-order: stroke;
+  stroke-width: 4px;
+  stroke-linejoin: round;
+}
+.tl-svg .tl-bar-text.on-wait {
+  fill: var(--color-on-tone-warn);
+  stroke: var(--color-tone-warn);
+}
+.tl-svg .tl-bar-text.outside {
+  stroke: var(--color-surface-container-lowest);
 }
 
 .tl-now line,

@@ -9,6 +9,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - A vendored install now runs the /clear window hook at session end too, and doctor checks the after-compact hook under every event it runs on.
 - `ravenseat setup --client antigravity` gives the plain "not under git" message outside a project, keeps the old folder if an undo fails, and maps Read, Write and Edit to the tool names the Antigravity mission uses; a Codex or Antigravity task is launched only when the launcher is on for tracks.
 - A Codex or Antigravity task that fill launches now gets its own client's protocol wording instead of Claude's.
+- The board works better in a narrow window (Checks rows stack with the action in view, view tabs wrap, count badges no longer cover tab names), Dependencies no longer logs a style error, timeline labels on "waits on you" bars are readable, and "nothing in the focus is ready" shows as one calm warning everywhere.
 
 ### Added
 - Host-neutral RAVENSEAT_PROJECT_DIR and RAVENSEAT_PLUGIN_ROOT are read before CLAUDE_PROJECT_DIR and CLAUDE_PLUGIN_ROOT, with the same checks; gate commands never get RAVENSEAT_PROJECT_DIR.

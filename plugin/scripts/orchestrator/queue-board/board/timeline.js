@@ -284,7 +284,10 @@ function timelineChart(d, rows, horizon) {
     if (b.clippedRight) g.append(svgEl('path', { class: 'tl-more', d: `M${width - 7} ${y + 2} l5 ${b.h / 2 - 2} l-5 ${b.h / 2 - 2}` }));
     // The label place comes from the layout (inside when it fits, else after the bar), which also packed the lanes so
     // that labels outside their bar never overlap.
-    const where = !b.text.inside ? ' outside' : b.text.on === 'rest' ? ' on-rest' : '';
+    // BOARD-QA-1912-1 (M2): a label inside a bar that waits on the owner starts on the hatched part (the layout puts it
+    // at the wait's start), so it gets that part's text color and a halo (board.css .on-wait).
+    const onWait = b.kind !== 'running' && b.wait && b.wait.x1 > b.wait.x0 && b.text.x < b.wait.x1;
+    const where = !b.text.inside ? ' outside' : b.text.on === 'rest' ? ' on-rest' : onWait ? ' on-wait' : '';
     g.append(svgEl('text', { class: `tl-bar-text${where}`, x: b.text.x, y: mid + 4, text: b.id }));
     bars.append(g);
   }
@@ -461,13 +464,23 @@ function timelineTable(d, rows) {
             el('td', { class: 'tl-nowrap', text: r.state }),
             el('td', { class: 'tl-nowrap', text: r.starts || '-' }),
             el('td', { class: 'tl-nowrap', text: r.takes || '-' }),
-            el('td', { text: r.note || '' }),
+            el('td', { text: tlReasonInWords(r.note) }),
             moves ? moveCell(r.id) : null,
           ),
         ),
       ),
     ),
   );
+}
+
+/**
+ * BOARD-QA-1912-1 (L2): the reason in words for the board. The scheduler's batch reason (logic/base.js) names the CLI
+ * command that takes a task out of the batch; the board says what it means instead. Every other reason stands as is.
+ */
+function tlReasonInWords(reason) {
+  const text = String(reason ?? '');
+  if (!text.startsWith('in the batch queue')) return text;
+  return 'in the batch queue: it starts packed into one track with other small tasks, or on its own once it is taken out of the batch';
 }
 
 /** What cannot start, with the reason (under the chart; the table has them as rows). */
@@ -486,7 +499,7 @@ function timelineCannot(d) {
           'li',
           {},
           el('button', { type: 'button', class: 'link-button', text: u.id, 'data-focus': `tl:cannot:${u.id}`, onclick: () => openPanel(u.id) }),
-          el('span', { class: 'tl-cannot-reason', text: ` ${u.reason ?? ''}` }),
+          el('span', { class: 'tl-cannot-reason', text: ` ${tlReasonInWords(u.reason)}` }),
         ),
       ),
     ),

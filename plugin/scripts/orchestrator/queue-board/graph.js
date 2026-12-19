@@ -279,8 +279,9 @@
     if (!statusEl) return;
     // UXD-4: a floating pill over the graph, shown only while a chain is picked (no empty row reserved above the graph).
     const show = !!id && !!chain;
+    // BOARD-QA-1912-1: only the hidden attribute; board.css makes [hidden] win over the pill's display (no inline style,
+    // which the style-src 'self' policy refuses).
     statusEl.hidden = !show;
-    statusEl.style.display = show ? '' : 'none';
     if (!show) {
       statusEl.replaceChildren();
       return;
@@ -846,7 +847,6 @@
       role: 'status',
       'aria-live': 'polite',
       hidden: true,
-      style: 'display: none',
     });
     const top = el('div', { class: 'graph-top' }, sweepEl(), recap(lead, o), optionRow(false, legend(o)));
     const keepQuestion = questionFor;
