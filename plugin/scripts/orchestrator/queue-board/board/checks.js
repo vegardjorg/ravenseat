@@ -490,8 +490,9 @@ function checksSuggestionRows(s, categories) {
       'data-focus': `checks:card:${s.key}`,
       'data-focus-row': `checks:row:${s.key}`,
     },
-    // UXD-5: the level is a plain word (High, Medium, Low), not a badge: the five badge words are CHECKS_BADGES.
-    el('td', null, el('span', { class: 'checks-priority', text: CHECKS_PRIORITY[s.priority] ?? s.priority })),
+    // UXD-5: the level word (High, Medium, Low); owner 19.12: in a pill of its tone, the word kept, so colour is never
+    // the only sign (checksLevelPill). The five status badge words stay CHECKS_BADGES.
+    el('td', null, checksLevelPill(s.priority)),
     el(
       'th',
       { scope: 'row' },
@@ -499,7 +500,7 @@ function checksSuggestionRows(s, categories) {
       ' ',
       checksExpand(`detail:${s.key}`, 'Details', detailId, `Details: ${s.title}`),
     ),
-    el('td', { text: category }),
+    el('td', null, checksCategoryName(s.category, category)),
     el('td', null, ...state),
     el('td', { class: 'checks-nowrap', text: s.action || under ? '-' : `About ${s.contentMin} min` }),
     el('td', null, action),
@@ -831,12 +832,73 @@ function checksInspectionSection(insp) {
  * The sub-tabs, in a fixed order so their places never move. The key is also the address's sub field
  * (#view=checks&sub=guards, board/route.js ROUTE_CHECKS_SUBS). Secret reads only shows when the report has them.
  */
+// BOARD-SETTINGS-TIPS-1 (owner 19.12: "Forklaring på faner i checks. Hva er secret reads?"): `about` is the tab's one
+// plain line, shown under the tab row while the tab is chosen and as the tab's tooltip (board/tips.js data-tip), the
+// same engine as the Settings tips. Facts from the code: the In place list is read from the files (cli/checks.mjs), the
+// secret reads are counted for 7 days (secretReadFacts) and logged by default (lib/secretReads.js modeOf).
 const CHECKS_SUBS = [
-  { key: 'suggestions', label: 'Suggestions' },
-  { key: 'inplace', label: 'In place' },
-  { key: 'guards', label: 'Guards and failures' },
-  { key: 'secrets', label: 'Secret reads' },
+  {
+    key: 'suggestions',
+    label: 'Suggestions',
+    about: 'Checks this project does not have yet, highest level first. A button turns one into a task made for your stack.',
+  },
+  {
+    key: 'inplace',
+    label: 'In place',
+    about: 'The checks the project already has: gate commands, tools and CI configs, read from your files. Nothing was run, so it shows what is set up, not that it passes.',
+  },
+  {
+    key: 'guards',
+    label: 'Guards and failures',
+    about: 'Gate failures that keep repeating, the guards built against them and what they caught, and how often each guard recipe was accepted.',
+  },
+  {
+    key: 'secrets',
+    label: 'Secret reads',
+    about: 'How often an agent printed a secret file (.env, key files) or all environment variables, per track, last 7 days. Logged by default; guards.secretReads block stops it.',
+  },
 ];
+
+/** The level of a suggestion as a pill in its tone (high red, medium orange, low yellow); an unknown level is neutral. */
+function checksLevelPill(level) {
+  const tone = CHECKS_LEVELS.includes(level) ? level : 'off';
+  const pill = checksBadge(null, tone === 'off' ? String(level ?? '-') : CHECKS_PRIORITY[level], tone);
+  pill.classList.add('checks-priority');
+  return pill;
+}
+
+/**
+ * Owner 19.12: each category name in its own text colour, bold. The board's category tokens (lib/queueBoard.js PALETTE,
+ * made to be told apart and readable on the card surface in both modes; the registry test checks 4.5:1). A category
+ * the map does not know keeps the default text colour.
+ */
+const CHECKS_CATEGORY_COLOR = {
+  setup: 'teal',
+  tests: 'green',
+  ci: 'ocean-blue',
+  quality: 'violet',
+  security: 'plum',
+  dependencies: 'moss',
+  database: 'petrol',
+  instructions: 'bla',
+  client: 'slate',
+  machine: 'graphite',
+};
+function checksCategoryName(key, title) {
+  const name = el('span', { class: 'checks-category', 'data-category': key ?? null, text: title ?? key ?? '-' });
+  const color = Object.prototype.hasOwnProperty.call(CHECKS_CATEGORY_COLOR, key) ? CHECKS_CATEGORY_COLOR[key] : null;
+  if (color) name.style.setProperty('color', `var(--color-category-${color})`);
+  name.style.setProperty('font-weight', '600');
+  return name;
+}
+
+/** Owner 19.12 ("Active" broke before its last letter): a pill or status word never breaks inside a word. */
+function checksNoWrap(node) {
+  node.style.setProperty('white-space', 'nowrap');
+  node.style.setProperty('overflow-wrap', 'normal');
+  node.style.setProperty('word-break', 'keep-all');
+  return node;
+}
 /**
  * The status of a group, worst first (rank). The word always carries the meaning; the pill reuses the level tones
  * (danger, caution, warn) plus ok and neutral, all token pairs (board.css .checks-pill-*).
@@ -862,7 +924,10 @@ const CHECKS_BADGES = {
   active: { word: 'Active', pill: 'ok' },
   off: { word: 'Off', pill: 'off' },
 };
-const checksBadge = (kind) => el('span', { class: `checks-pill checks-pill-${CHECKS_BADGES[kind].pill}`, text: CHECKS_BADGES[kind].word });
+// Owner 19.12 ("Active" broke before its last "e" on In place): the badge never breaks inside its word, so its cell
+// is at least as wide as the longest badge word (Needs attention) on one line. `word` and `tone` let the level pill
+// (checksLevelPill) come from the same one pill, with its own word.
+const checksBadge = (kind, word = CHECKS_BADGES[kind]?.word, tone = CHECKS_BADGES[kind]?.pill) => checksNoWrap(el('span', { class: `checks-pill checks-pill-${tone}`, text: word }));
 /** A group status (CHECKS_STATUS) as its word and its badge. */
 const checksStatusWord = (status) => CHECKS_BADGES[CHECKS_STATUS[status].badge].word;
 const checksStatusPill = (status) => checksBadge(CHECKS_STATUS[status].badge);
@@ -1088,6 +1153,7 @@ function checksTabs(rows, sub) {
           'aria-controls': `checks-panel-${x.key}`,
           tabindex: x.key === sub ? '0' : '-1',
           'data-focus': `checks:tab:${x.key}`,
+          'data-tip': x.about,
           onclick: () => chooseChecksSub(x.key, true),
         },
         // UXD-5: a status dot per group (tone token), the label with its count, and the status word for a screen reader.
@@ -1141,7 +1207,7 @@ function checksSuggestionsPanel(r) {
       el(
         'tr',
         { 'data-focus-row': `checks:row:${s.key}` },
-        el('td', null, el('span', { class: 'checks-priority', text: CHECKS_PRIORITY[s.priority] ?? s.priority })),
+        el('td', null, checksLevelPill(s.priority)),
         el('th', { scope: 'row', text: s.title }),
         // Its condition no longer holds: brought back, it shows among the suggestions again once it applies.
         el('td', { class: 'checks-source', text: s.applies === false ? 'Does not apply now; brought back, it shows again once it applies.' : '-' }),
@@ -1233,6 +1299,11 @@ function checksInPlacePanel(r) {
     );
   }
   return [checksTable('Checks in place', ['Status', 'Check', 'Where', 'Command', 'File or job', 'Action'], [el('tbody', null, ...rows)])];
+}
+
+/** The tab's one plain line (CHECKS_SUBS about) at the top of its panel, so it shows under the tab row while chosen. */
+function checksTabAbout(sub) {
+  return el('p', { class: 'checks-text checks-tab-about', 'data-group': sub.key, text: sub.about ?? '' });
 }
 
 /** The panel of one sub-tab. */
@@ -1370,7 +1441,7 @@ function drawChecks() {
     });
     // Every panel is drawn (as the one long view was), the others hidden: each tab's aria-controls has its panel, and
     // a find in the page or a test reads the same text as before.
-    panel.append(checksGroupLine(rows.find((row) => row.key === x.key)), ...checksPanelContent(r, x.key));
+    panel.append(checksTabAbout(x), checksGroupLine(rows.find((row) => row.key === x.key)), ...checksPanelContent(r, x.key));
     panel.hidden = x.key !== sub;
     wrap.append(panel);
   }

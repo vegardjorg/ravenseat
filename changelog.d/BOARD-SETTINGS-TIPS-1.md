@@ -1,0 +1,1 @@
+Changed: Settings rows have tooltips (Night window explains its format and what happens inside it), choice lists use the full row width, switches keep their pill shape, and the weakened-guards banner folds to one line; Checks tabs explain themselves, levels are coloured pills, categories have their own colour, and status pills never break mid-word.

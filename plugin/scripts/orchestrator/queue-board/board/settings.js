@@ -104,7 +104,7 @@ function statsLanded(d, stats) {
   }
   for (const x of panel.querySelectorAll('[data-part="usage-today"]')) x.textContent = usageTodayText(d);
   const old = panel.querySelector('[data-part="setup"]');
-  const now = OWN_PARTS.setup.draw(d);
+  const now = settingsShape(OWN_PARTS.setup.draw(d));
   if (old && now) old.replaceWith(now);
 }
 
@@ -123,7 +123,7 @@ function usageTodayText(d) {
 function tidyLanded(d, tidy) {
   if (!tidy) return;
   d.tidy = tidy;
-  const now = tidySection(tidy);
+  const now = settingsShape(tidySection(tidy));
   const old = panel.querySelector('[data-part="tidy"]');
   if (old && now) old.replaceWith(now);
 }
@@ -153,6 +153,7 @@ function drawSettings() {
       themeSection(),
       mascotRow(),
     );
+    settingsShape(panel);
     return;
   }
   panel.replaceChildren(
@@ -161,6 +162,7 @@ function drawSettings() {
     registryHead(d),
     settingsBody(d),
   );
+  settingsShape(panel);
   drawSearchStatus();
   panel.scrollTop = scroll;
 }
@@ -1204,7 +1206,7 @@ function settingsSearchBox(d) {
   let timer = null;
   const run = () => {
     settingsQuery = input.value;
-    $('settings-body')?.replaceWith(settingsBody(d));
+    $('settings-body')?.replaceWith(settingsShape(settingsBody(d)));
     drawSearchStatus();
   };
   input.addEventListener('input', () => {
@@ -1444,18 +1446,97 @@ async function resetAndFocus(r, reset, button) {
  * tab and focuses its control. An internal one (SETTINGS-HIDE-1) with no own section has no control here: its name is
  * plain text with the command that shows it.
  */
+// BOARD-SETTINGS-TIPS-1 (owner 19.12: "rød boks på toppen, må ha x i hjørnet og minimere til en linje med overskrift
+// bare"): the x in the corner folds the banner to its heading line, still in its red tone; the heading line opens it
+// again. Remembered in this browser per board (localStorage is per origin, and each board has its own port) as the
+// banner's content: a guard weakened later, or another value, no longer matches, so the banner shows in full again.
+const WEAKENED_FOLD_KEY = 'queue-board-settings-weakened-folded';
+
+/** The banner's content as one string: the weakened keys and their values, in a fixed order. */
+function weakenedSignature(list) {
+  return (list ?? [])
+    .map((w) => `${w.key}=${w.valueText}`)
+    .sort()
+    .join('|');
+}
+
+/** True when the banner for `list` was folded and its content has not changed since. No banner: storage is not read. */
+function weakenedFolded(list) {
+  if (!list?.length) return false;
+  return store.getItem(WEAKENED_FOLD_KEY) === weakenedSignature(list);
+}
+
+function rememberWeakenedFold(list, folded) {
+  store.setItem(WEAKENED_FOLD_KEY, folded ? weakenedSignature(list) : '');
+}
+
 function weakenedBanner(list) {
-  return el(
+  const folded = weakenedFolded(list);
+  const heading = `${list.length === 1 ? 'One guard is' : `${list.length} guards are`} weaker than the default`;
+  const listId = 'settings-weakened-list';
+  // Folding or opening draws the banner again in place and keeps focus on the control that does the opposite.
+  const flip = (fold) => {
+    rememberWeakenedFold(list, fold);
+    const now = weakenedBanner(list);
+    $('settings-weakened')?.replaceWith(now);
+    now.querySelector(fold ? '.settings-weakened-open' : '.settings-weakened-close')?.focus();
+  };
+  const plain = (b) => {
+    for (const [k, v] of [['color', 'inherit'], ['font', 'inherit'], ['background', 'none'], ['border', '0'], ['padding', '0'], ['cursor', 'pointer'], ['text-align', 'start']])
+      b.style.setProperty(k, v);
+    return b;
+  };
+  const title = el(
+    'p',
+    { id: 'settings-weakened-title', class: 'settings-weakened-title' },
+    folded
+      ? plain(
+          el('button', {
+            type: 'button',
+            class: 'settings-weakened-open',
+            text: heading,
+            'aria-expanded': 'false',
+            'aria-controls': listId,
+            onclick: () => flip(false),
+          }),
+        )
+      : heading,
+  );
+  if (folded) title.querySelector('button').style.setProperty('font-weight', '600');
+  const close = folded
+    ? null
+    : el(
+        'button',
+        {
+          type: 'button',
+          class: 'button-icon settings-weakened-close',
+          'aria-label': 'Collapse',
+          'aria-expanded': 'true',
+          'aria-controls': listId,
+          'data-tip': 'Fold to one line. It opens again when another guard is weakened.',
+          onclick: () => flip(true),
+        },
+        icon('close'),
+      );
+  if (close) close.style.setProperty('color', 'inherit');
+  const head = el('div', { class: 'settings-weakened-head' }, title, close);
+  for (const [k, v] of [['display', 'flex'], ['align-items', 'flex-start'], ['justify-content', 'space-between'], ['gap', 'var(--distance-sm)']])
+    head.style.setProperty(k, v);
+  // Folded, a click anywhere on the line opens it (the heading button is the keyboard's way in).
+  const banner = el(
     'div',
-    { id: 'settings-weakened', class: 'settings-weakened', role: 'note', 'aria-labelledby': 'settings-weakened-title' },
-    el('p', {
-      id: 'settings-weakened-title',
-      class: 'settings-weakened-title',
-      text: `${list.length === 1 ? 'One guard is' : `${list.length} guards are`} weaker than the default`,
-    }),
+    {
+      id: 'settings-weakened',
+      class: 'settings-weakened',
+      role: 'note',
+      'aria-labelledby': 'settings-weakened-title',
+      'data-folded': folded ? 'true' : null,
+      onclick: folded ? (e) => (e.target.closest?.('button') ? null : flip(false)) : null,
+    },
+    head,
     el(
       'ul',
-      null,
+      { id: listId, hidden: folded },
       list.map((w) =>
         w.internal && !ownTarget(w.key)
           ? el('li', null, w.title, ` (${w.key} ${w.valueText}; internal, see ravenseat settings ${w.key})`)
@@ -1463,6 +1544,8 @@ function weakenedBanner(list) {
       ),
     ),
   );
+  if (folded) banner.style.setProperty('cursor', 'pointer');
+  return banner;
 }
 
 const cssId = (key) => String(key).replace(/[^A-Za-z0-9_-]/g, '-');
@@ -1669,9 +1752,18 @@ function registryField(r, d, labels) {
       'div',
       { class: 'registry-head' },
       isSwitch ? control : null,
-      hasInput ? el('label', { for: id, text: r.title }) : el('span', { class: 'registry-title', text: r.title }),
+      // BOARD-SETTINGS-TIPS-1: the row's tooltip (registry TIPS) on its title for the pointer, and on its control and
+      // "?" for the keyboard; a row with neither makes its title the tab stop, so every tip is reachable by key.
+      hasInput
+        ? el('label', { for: id, text: r.title, 'data-tip': r.tip || null })
+        : el('span', {
+            class: 'registry-title',
+            text: r.title,
+            'data-tip': r.tip || null,
+            tabindex: r.tip && !more.button ? '0' : null,
+          }),
       registryBadges(r, labels),
-      more.button,
+      tipOn(more.button, r.tip),
     ),
     // SU-2: one short line stays in sight; the rest is behind the "?" (BOARD-SETTINGS-UX-1: the warnings too).
     help.short ? el('p', { id: `${id}-help`, class: 'setting-explanation', text: help.short }) : null,
@@ -1808,6 +1900,92 @@ function listEntries(r) {
   );
 }
 
+// ---- BOARD-SETTINGS-TIPS-1 (owner 19.12): tooltips, wide choice lists and switches that keep their pill shape ----
+// The styles are set through the element's style object (CSSOM), which the board's style-src 'self' policy allows (an
+// inline style attribute it refuses); the sizes are the ones board.css gives input.switch and the controls.
+
+/** board/tips.js TIP_MAX: a tip longer than this belongs in a toggletip. */
+const SETTING_TIP_MAX = 200;
+
+/** Puts `tip` on `node` as data-tip (the shared tooltip engine, board/tips.js); nothing without a node or a text. */
+function tipOn(node, tip) {
+  if (node && tip) node.setAttribute('data-tip', tip);
+  return node;
+}
+
+/**
+ * The tip of a choice list: the chosen option's words first, never cut, then the row's tip when both fit in
+ * SETTING_TIP_MAX. A long option text the column cannot show is always readable here.
+ */
+function selectTipText(select, tip = '') {
+  const chosen = select.options?.[select.selectedIndex]?.textContent ?? '';
+  const now = chosen ? `Now: ${chosen}.` : '';
+  const both = [now, tip ?? ''].filter(Boolean).join(' ');
+  return both.length <= SETTING_TIP_MAX ? both : now || String(tip ?? '');
+}
+
+/**
+ * Owner 19.12 ("Bredere valg bokser ... Nå forsvinner teksten"): a choice list takes the whole width of its row's
+ * control column (board.css gave every control 140 px, which cut Project and Git mode words). Its tip names the
+ * chosen words (selectTipText) and follows a change.
+ */
+function wideSelect(select, tip = '') {
+  if (!select) return select;
+  select.style.setProperty('width', '100%');
+  select.style.setProperty('min-width', '0');
+  select.style.setProperty('max-width', '100%');
+  select.style.setProperty('flex', '1 1 0%');
+  const set = () => select.setAttribute('data-tip', selectTipText(select, tip));
+  set();
+  select.addEventListener('change', set);
+  return select;
+}
+
+/**
+ * Owner 19.12 ("Logo og mascot slider er en sirkel"): `.setting-control input` gives every input in a control row a
+ * 44 px minimum height, so a switch there (Logo and mascot) grew as tall as it is wide, a circle. A switch keeps
+ * input.switch's own 44 x 24 px and sits in the middle of its row, whatever the row holds.
+ */
+function pillSwitch(input) {
+  for (const [k, v] of [
+    ['width', '44px'],
+    ['min-width', '44px'],
+    ['height', '24px'],
+    ['min-height', '24px'],
+    ['padding', '0'],
+    ['flex', 'none'],
+    ['align-self', 'center'],
+  ])
+    input.style.setProperty(k, v);
+  return input;
+}
+
+/**
+ * The Logo and mascot row (mascotRow): the logo or mascot switch on its own line and the speech choice under it at the
+ * full width of the row, so neither the tall list nor the switch squeezes the other.
+ */
+function mascotShape(row) {
+  const speech = row?.querySelector?.('#mascot-speech');
+  if (!speech) return row;
+  row.style.setProperty('flex-wrap', 'wrap');
+  wideSelect(speech, 'How often the mascot talks.');
+  speech.style.setProperty('flex', '1 1 100%');
+  return row;
+}
+
+/**
+ * Every switch in `root` keeps its pill shape, a control row may shrink so its choice list fits (min-width 0), every
+ * choice list in a control row is wide, and the Logo and mascot row puts its speech choice on a line of its own.
+ */
+function settingsShape(root) {
+  if (!root?.querySelectorAll) return root;
+  for (const s of root.querySelectorAll('input.switch')) pillSwitch(s);
+  for (const c of root.querySelectorAll('.setting-control')) c.style.setProperty('min-width', '0');
+  for (const c of root.querySelectorAll('#setting-mascot .setting-control')) mascotShape(c);
+  for (const s of root.querySelectorAll('.setting-control select:not([data-tip])')) wideSelect(s);
+  return root;
+}
+
 /**
  * The control of a row with edit "set" and no own section: a switch for on/off, a choice list, or a text field with Save.
  * All go to /api/setting (= `ravenseat settings set`). A weaker option does not change anything by itself: the control is
@@ -1816,7 +1994,7 @@ function listEntries(r) {
 function registryControl(r, id, send) {
   const described = { 'aria-describedby': `${id}-help` };
   if (r.type === 'onoff') {
-    const box = el('input', { id, type: 'checkbox', role: 'switch', class: 'switch', checked: r.value === true, ...described });
+    const box = el('input', { id, type: 'checkbox', role: 'switch', class: 'switch', checked: r.value === true, 'data-tip': r.tip || null, ...described });
     box.addEventListener('change', () => {
       const value = box.checked ? 'on' : 'off';
       send(value, box, () => (box.checked = r.value === true));
@@ -1832,7 +2010,7 @@ function registryControl(r, id, send) {
       r.options.map((o, i) => el('option', { value: o, selected: o === now, text: r.optionLabels?.[i] ?? o })),
     );
     select.addEventListener('change', () => send(select.value, select, () => (select.value = now)));
-    return el('div', { class: 'setting-control' }, select);
+    return el('div', { class: 'setting-control' }, wideSelect(select, r.tip));
   }
   const input = el('input', {
     id,
@@ -1840,6 +2018,7 @@ function registryControl(r, id, send) {
     value: r.value == null ? '' : String(r.value),
     inputmode: r.type === 'integer' || r.type === 'number' ? 'numeric' : null,
     autocomplete: 'off',
+    'data-tip': r.tip || null,
     ...described,
   });
   const save = el('button', {
@@ -1916,7 +2095,10 @@ function settingField(f, d, o = {}) {
           inputmode: f.type === 'integer' ? 'numeric' : null,
           autocomplete: 'off',
           'aria-describedby': `${id}-help`,
+          'data-tip': o.row?.tip || null,
         });
+  // BOARD-SETTINGS-TIPS-1: an on/off limit (Night run) is a choice list: as wide as the row, its words in the tip.
+  if (f.type === 'onoff') wideSelect(control, o.row?.tip);
   const save = el('button', {
     type: 'button',
     class: 'button button-muted',
@@ -1959,7 +2141,7 @@ function settingField(f, d, o = {}) {
     'div',
     { id: o.rowId ?? null, class: `setting-field${o.rowId ? ' registry-field' : ''}`, 'data-key': o.rowId ? `limits.${f.name}` : null },
     o.badges
-      ? el('div', { class: 'registry-head' }, el('label', { for: id, text: f.title }), o.badges, more?.button ?? null)
+      ? el('div', { class: 'registry-head' }, el('label', { for: id, text: f.title, 'data-tip': o.row?.tip || null }), o.badges, tipOn(more?.button ?? null, o.row?.tip))
       : el('label', { for: id, text: f.title }),
     el('p', { id: `${id}-help`, class: 'setting-explanation', text: help.short }),
     more?.region ?? null,
