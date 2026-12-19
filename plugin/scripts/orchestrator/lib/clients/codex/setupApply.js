@@ -29,6 +29,7 @@ const os = require('node:os');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { HOOKS } = require('./facts.js');
+const { parseJson, renameWithRetry } = require('../../stateFile.js');
 
 /** The backup folder in the Codex folder, one subfolder per apply id. */
 const BACKUP_DIR = 'ravenseat-backups';
@@ -81,7 +82,7 @@ function readHookFile(file) {
   const bytes = fs.readFileSync(file);
   let config;
   try {
-    config = JSON.parse(bytes.toString('utf8').replace(/^﻿/, ''));
+    config = parseJson(bytes.toString('utf8'));
   } catch (e) {
     throw new Error(`The Codex hook file is not plain JSON (${e.message}), so nothing was written: ${file}`);
   }
@@ -145,12 +146,13 @@ function keepsUserEntries(config, merged) {
   }
 }
 
-/** Writes bytes to file through a temp file in the same folder and a rename (a reader never sees half a file). */
+/** Writes bytes to file through a temp file in the same folder and a rename (a reader never sees half a file; the
+ * rename retries while Windows holds the file open for a moment). */
 function writeAtomic(file, bytes, id) {
   const tmp = path.join(path.dirname(file), `.${path.basename(file)}.ravenseat-${id}.tmp`);
+  fs.writeFileSync(tmp, bytes, { flag: 'wx' });
   try {
-    fs.writeFileSync(tmp, bytes, { flag: 'wx' });
-    fs.renameSync(tmp, file);
+    renameWithRetry(tmp, file);
   } catch (e) {
     fs.rmSync(tmp, { force: true });
     throw e;
@@ -212,7 +214,7 @@ function undoApply({ home, id, apply = false }) {
   const backup = path.join(home, BACKUP_DIR, id);
   let record;
   try {
-    record = JSON.parse(fs.readFileSync(path.join(backup, RECORD_FILE), 'utf8'));
+    record = parseJson(fs.readFileSync(path.join(backup, RECORD_FILE), 'utf8'));
   } catch {
     throw new Error(`No apply record for ${id}`);
   }
