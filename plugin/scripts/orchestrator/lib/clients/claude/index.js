@@ -9,7 +9,9 @@
 // ./transcript.js, exposed as transcripts, the hook and status line payloads in ./hookInput.js, exposed as hooks, and
 // one transcript row as the event the core reads (usage, content blocks, handback, compaction, API error) in
 // ./entries.js, exposed as entries (W2b1). The format canary (W4: unknown row types, a newer version, turns without
-// usage, unknown API errors, no content) is ./canary.js, exposed as canary.
+// usage, unknown API errors, no content) is ./canary.js, exposed as canary. HN-5: wakeLines (how `ravenseat wait` in
+// the background wakes the session) and scheduleLines (the rescue pulse's /loop and CronCreate lines) are this host's
+// text for cli/wait.mjs and cli/rescuePulse.mjs.
 //
 // Each part is loaded the first time it is used (W2c): the hooks that run on every tool call ask the registry for
 // hooks, and must not pay for dispatch.js and lib/logic/base.js, which they never call (lib/__tests__/hookWeight.test.ts).
@@ -97,8 +99,41 @@ function resumeLine(d) {
   return `Agent: subagent_type ${x.subagent_type}${x.model ? ` · model=${x.model}` : ''}${x.effort ? ` · effort=${x.effort}` : ''}, message: ${x.message}`;
 }
 
+/**
+ * HN-5: how this host runs `ravenseat wait` in the background and is woken when it exits (cli/wait.mjs). Claude Code
+ * starts a new turn when a run_in_background command exits: the proven path, so cli/wait.mjs prints nothing extra here.
+ * @param {{ command: string }} ctx command: the whole wait command (`ravenseat wait --pulse`)
+ * @returns {string[]}
+ */
+function wakeLines({ command }) {
+  return [
+    `Wakeup: run ${command} with run_in_background (Bash or PowerShell); Claude Code starts a new turn when it exits. ` +
+      'Only while this session is open (also via Remote Control).',
+  ];
+}
+
+/**
+ * HN-5: how this host runs the rescue pulse (cli/rescuePulse.mjs): Claude Code's /loop or CronCreate, ended with
+ * CronDelete. `start` is what `rescue on` prints after its first line, `stop` the words for "stop it now".
+ * @param {{ loop: string, cron: string, prompt: string }} l lib/rescuePulse.js loopLines
+ * @returns {{ start: string[], stop: string }}
+ */
+function scheduleLines(l) {
+  return {
+    start: [
+      "Start it in the orchestrator session with Claude Code's /loop:",
+      `  ${l.loop}`,
+      `Without /loop: CronCreate, cron "${l.cron}", recurring, with this prompt:`,
+      `  ${l.prompt}`,
+    ],
+    stop: 'CronDelete the job (CronList shows its id), or end the /loop',
+  };
+}
+
 module.exports = {
   id: 'claude',
+  wakeLines,
+  scheduleLines,
   // Optional: a fix round can continue the agent that delivered (lib/fixRound.js). An adapter without it always gets a
   // new agent for a fix round.
   get continueLine() {
