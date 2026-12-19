@@ -390,3 +390,65 @@ describe('antigravity package: unsafe install folders fail closed', () => {
     expect(fs.existsSync(target)).toBe(false);
   });
 });
+
+describe('antigravity package: worktree refusal, policy host and undo rollback (AG-HOST-SETUP-TEST-1)', () => {
+  const basesOf = (projectRoot: string) => PB.installBases({ projectRoot, home: path.join(tmp, 'home') });
+  const opts = (projectRoot: string) => ({ pluginName: 'ravenseat', bases: basesOf(projectRoot) });
+  // The refusal itself, not the link walk's message (its path names the worktree folder too).
+  const WT = /cannot be in a worktree/;
+
+  it('refuses an install folder under .claude/worktrees, as written and through a junction either way', () => {
+    // As written, nothing on disk.
+    const plain = path.join(tmp, '.claude', 'worktrees', 'x');
+    expect(() => PB.checkTarget(path.join(plain, '.agents', 'plugins', 'ravenseat'), opts(plain))).toThrow(WT);
+    // A worktree folder that is a junction to a plain folder: the path as written names the worktree.
+    const real = path.join(tmp, 'real');
+    fs.mkdirSync(real);
+    fs.mkdirSync(path.join(tmp, '.claude', 'worktrees'), { recursive: true });
+    const viaWorktree = path.join(tmp, '.claude', 'worktrees', 'y');
+    fs.symlinkSync(real, viaWorktree, 'junction');
+    expect(() => PB.checkTarget(path.join(viaWorktree, '.agents', 'plugins', 'ravenseat'), opts(viaWorktree))).toThrow(WT);
+    // A plain-looking folder that is a junction into a worktree: the real path names the worktree.
+    const wt = path.join(tmp, '.claude', 'worktrees', 'z');
+    fs.mkdirSync(wt);
+    const link = path.join(tmp, 'link');
+    fs.symlinkSync(wt, link, 'junction');
+    expect(() => PB.checkTarget(path.join(link, '.agents', 'plugins', 'ravenseat'), opts(link))).toThrow(WT);
+    expect(fs.readdirSync(wt)).toEqual([]);
+  });
+
+  it('policyHostReady is true for a module exporting resolveContext and decide, false without decide', () => {
+    const good = path.join(tmp, 'host-good.js');
+    const half = path.join(tmp, 'host-half.js');
+    write(good, 'module.exports = { resolveContext() { return {}; }, decide() { return null; } };\n');
+    write(half, 'module.exports = { resolveContext() { return {}; } };\n');
+    expect(PB.policyHostReady(good)).toBe(true);
+    expect(PB.policyHostReady(half)).toBe(false);
+    expect(PB.policyHostReady(path.join(tmp, 'missing.js'))).toBe(false);
+  });
+
+  it('the relative-path undo record is refused by checkTarget itself', () => {
+    const projectRoot = path.join(tmp, 'project');
+    expect(() => PB.checkTarget('project/.agents/plugins/ravenseat', opts(projectRoot))).toThrow(/absolute/);
+  });
+
+  it('a failed copy during undo puts the installed folder back', () => {
+    fixturePlugin(tmp);
+    const target = workspaceTarget(tmp);
+    write(path.join(target, 'old.txt'), 'old');
+    expect(cliIn(tmp, ['--client', 'antigravity', '--apply']).code).toBe(0);
+    const installed = snapshot(target);
+    const backupRoot = path.join(tmp, 'project', '.ravenseat', 'data', 'antigravity', 'backups');
+    const bases = basesOf(path.join(tmp, 'project'));
+    const fail = () => {
+      throw new Error('disk full');
+    };
+    expect(() => PB.undoInstall({ backupRoot, id: ID, bases, apply: true, cp: fail })).toThrow(/installed folder was put back: disk full/);
+    expect(snapshot(target)).toEqual(installed);
+    expect(fs.existsSync(`${target}.undo-${ID}`)).toBe(false);
+    // The record is not marked undone: a later undo still works.
+    expect(PB.undoInstall({ backupRoot, id: ID, bases, apply: true }).applied).toBe(true);
+    expect(fs.readFileSync(path.join(target, 'old.txt'), 'utf8')).toBe('old');
+    expect(fs.existsSync(`${target}.undo-${ID}`)).toBe(false);
+  });
+});
