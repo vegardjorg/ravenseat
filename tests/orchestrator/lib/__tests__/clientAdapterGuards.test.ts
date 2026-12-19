@@ -38,6 +38,14 @@ describe('client adapter guards: no transcript reader, no hook answers (AUDIT-18
     });
   }
 
+  it('bare client: the fallback shapes (block keeps its decision; message and context are empty)', () => {
+    const stop = CG.hookOutput({ action: 'stop', setWindDown: false, limit: 300_000 }, { client: bare, n: 400_000, orchestrator: false });
+    expect(stop).toEqual({ decision: 'block', reason: expect.stringContaining('tokens') });
+    // compact = ownerMessage + promptContext: both fall back to {}.
+    expect(CG.hookOutput({ action: 'compact', setWindDown: false }, { client: bare, n: 300_000, orchestrator: true })).toEqual({});
+    expect(CG.pauseAdvice({ prompt: 'pause', n: 999_999, orchestrator: true, client: bare })).toEqual({ additionalContext: expect.any(String) });
+  });
+
   it('the default client still reads the same rows', () => {
     expect(CG.countTurns(ROW).n).toBe(1);
     expect(CG.hasEndLine({ text: ROW })).toBe(true);

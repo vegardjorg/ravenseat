@@ -150,6 +150,26 @@ describe('lib/clientLaunch.js (CLIENT-LAUNCH-1)', () => {
       })).toBe(0);
     });
 
+    it('CLIENT-LAUNCH-FIX-2: releaseHeld edges: a task this fill did not start stays running; a missing task changes nothing', () => {
+      const d = { ...descriptorOf({ id: 'CX', class: 'U', client: 'codex' }, 'a8'), new: false };
+      const queue = { tasks: [{ id: 'CX', status: 'running', started: 's', attempts: [{ id: 'a8', state: 'reserved' }] }] };
+      const edit = (fn: (q: typeof queue) => unknown) => fn(queue);
+      expect(CLN.releaseHeld([d], edit, { now: 'n', log: () => {} })).toBe(1);
+      expect(queue.tasks[0]).toMatchObject({ status: 'running', started: 's', attempts: [{ state: 'ended', outcome: 'launch-failed' }] });
+      const gone = descriptorOf({ id: 'GONE', class: 'U', client: 'codex' });
+      const before = JSON.stringify(queue);
+      const results: unknown[] = [];
+      CLN.releaseHeld([gone], (fn: (q: typeof queue) => unknown) => results.push(fn(queue)), { now: 'n', log: () => {} });
+      expect(results).toEqual([null]);
+      expect(JSON.stringify(queue)).toBe(before);
+    });
+
+    it('CLIENT-LAUNCH-FIX-2: with --no-launch a client task with no launcher stays in agent, not held', () => {
+      const reg = fakeRegistry([claude, { id: 'codex', readOnlyOnly: true }]);
+      const d = descriptorOf({ id: 'CX', class: 'U', client: 'codex' });
+      expect(CLN.plan([d], ON, { clients: reg, noLaunch: true })).toEqual({ launch: [], agent: [d], held: [] });
+    });
+
     it('CLIENT-LAUNCH-FIX-2: tracks.launch for reviewers only launches no client task; the client\'s own launch is for tracks', () => {
       const codex = { id: 'codex', readOnlyOnly: true };
       const reg = fakeRegistry([claude, codex]);
