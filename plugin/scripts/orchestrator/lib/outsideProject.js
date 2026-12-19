@@ -7,7 +7,7 @@
 // hook asks this first and exits 0 with no output when it says true: no other module of ours is loaded before it.
 //
 // Conservative: true only when nothing points at a queue. Any QUEUE_* variable, a queue.config.json (or
-// .ravenseat/queue.config.json) in the working folder, CLAUDE_PROJECT_DIR or one of their parent folders, or at the
+// .ravenseat/queue.config.json) in the working folder, RAVENSEAT_PROJECT_DIR, CLAUDE_PROJECT_DIR or one of their parent folders, or at the
 // vendored location (<project>/scripts/orchestrator, two folders above the scripts), or a working folder inside a
 // linked git worktree (its main tree may live elsewhere) gives false, and the hook goes on to its full check
 // (lib/projectRoot.js queueActive), as before.
@@ -52,7 +52,8 @@ function outside(o = {}) {
     const env = o.env ?? process.env;
     if (Object.keys(env).some((k) => k.startsWith('QUEUE_') && env[k])) return false;
     if (pointsAtQueue(o.cwd ?? process.cwd())) return false;
-    if (env.CLAUDE_PROJECT_DIR && pointsAtQueue(env.CLAUDE_PROJECT_DIR)) return false;
+    // HN-7: both project-folder names are tested (not only the first): one more name can only give false, the safe side.
+    for (const k of ['RAVENSEAT_PROJECT_DIR', 'CLAUDE_PROJECT_DIR']) if (env[k] && pointsAtQueue(env[k])) return false;
     // Vendored: <project>/scripts/orchestrator (also inside a worktree under .claude/worktrees/<name>).
     const scriptDir = path.resolve(o.scriptDir ?? path.join(__dirname, '..'));
     const vendored = path.resolve(scriptDir, '..', '..');
