@@ -231,6 +231,44 @@ describe('UXD-4 (G-10): the graph warning stripe follows the queue sweep', () =>
     expect(sweepStripe([{ kind: 'question-blocks', ids: ['SP-1'], text: 'x', fix: 'y' }])).toBeNull();
     expect(sweepStripe([{ kind: 'no-agent', ids: ['A'], text: 'x', fix: 'y' }])).toBeNull();
   });
+
+  it('BOARD-DEPS-SPACE-1: the stripe line is only the counts; every finding and its fix is in the Show list', () => {
+    const both = sweepStripe([...found(cycleQueue), ...found(deadQueue)]);
+    expect(both.short).toBe('Queue locked: 1 dependency cycle and 1 task that waits on work that never runs');
+    expect(both.short).not.toContain('X -> Y');
+    expect(both.items).toHaveLength(2);
+    expect(both.items[0]).toContain('X -> Y');
+    expect(both.items.join(' ')).toContain('Fix: ravenseat edit X');
+  });
+});
+
+describe('BOARD-DEPS-SPACE-1: the longest chain is one short line, its titles in the tooltip', () => {
+  const { chainSummary } = run('graph.js').QueueGraphView;
+  const nodes = [
+    { id: 'FIX-REVIEW-1812B-1', title: 'Fix the review' },
+    { id: 'MID-1', title: 'Middle step' },
+    { id: 'TEST-PICKER-SPEED-1', title: 'Faster test picker' },
+  ];
+
+  it('three tasks: the count and the first and last id, every title only in the tooltip', () => {
+    const r = chainSummary(['FIX-REVIEW-1812B-1', 'MID-1', 'TEST-PICKER-SPEED-1'], nodes);
+    expect(r.text).toBe('Longest chain: 3 tasks, FIX-REVIEW-1812B-1 → TEST-PICKER-SPEED-1');
+    expect(r.text).not.toContain('Middle step');
+    expect(r.title).toContain('Fix the review (FIX-REVIEW-1812B-1)');
+    expect(r.title).toContain('Middle step (MID-1)');
+    expect(r.title).toContain('Faster test picker (TEST-PICKER-SPEED-1)');
+  });
+
+  it('a chain of one task shows the single id and no arrow', () => {
+    const r = chainSummary(['MID-1'], nodes);
+    expect(r.text).toBe('Longest chain: 1 task, MID-1');
+    expect(r.text).not.toContain('→');
+  });
+
+  it('no chain gives no line', () => {
+    expect(chainSummary([], nodes)).toBeNull();
+    expect(chainSummary(undefined, nodes)).toBeNull();
+  });
 });
 
 // ---------------------------------------------------------------------------------------------------------------------

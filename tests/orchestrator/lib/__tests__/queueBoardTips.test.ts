@@ -601,4 +601,66 @@ describe('UXD-4: Focus and Dependencies without clutter', () => {
     // The layout's own cycle badge stays away while the sweep speaks.
     expect(locked.querySelector('.graph-lead .badge.old')).toBeNull();
   });
+
+  // BOARD-DEPS-SPACE-1 (owner 19.12: too much text, too little room for the graph).
+  it('Graph: the lock stripe is one line with the count and a Show link that lists the findings', () => {
+    const cycle = { kind: 'dependency-cycle', ids: ['X', 'Y'], text: 'dependency cycle: X -> Y wait on each other, none can start', fix: 'f' };
+    const dead = { kind: 'dead-dependency', ids: ['Z', 'Y'], text: 'Z depends on Y, which is cancelled', fix: 'g' };
+    const main = mountGraph(graphData([cycle, dead])).main as HTMLElement;
+    const stripe = main.querySelector('.graph-sweep') as HTMLElement;
+    expect(stripe.querySelector('.graph-sweep-text')?.textContent).toBe(
+      'Queue locked: 1 dependency cycle and 1 task that waits on work that never runs',
+    );
+    const list = stripe.querySelector('.graph-sweep-list') as HTMLElement;
+    expect(list.hidden).toBe(true);
+    const show = stripe.querySelector('button.graph-sweep-show') as HTMLButtonElement;
+    expect(show.textContent).toBe('Show');
+    click(show);
+    expect(list.hidden).toBe(false);
+    expect(show.getAttribute('aria-expanded')).toBe('true');
+    expect([...list.querySelectorAll('li')].map((li) => li.textContent)).toEqual([
+      'dependency cycle: X -> Y wait on each other, none can start Fix: f',
+      'Z depends on Y, which is cancelled Fix: g',
+    ]);
+    click(show);
+    expect(list.hidden).toBe(true);
+    // No lock: no stripe and no empty element in its place.
+    const calm = mountGraph(graphData([])).main as HTMLElement;
+    expect(calm.querySelector('.graph-sweep')).toBeNull();
+    expect((calm.querySelector('.graph-top') as HTMLElement).firstElementChild?.className).toBe('graph-lead');
+  });
+
+  it('Graph: the lead is one line (chain count, first and last id, counts) beside the options; titles in the tooltip', () => {
+    const long = 'VERY-LONG-TASK-ID-THAT-GOES-ON-AND-ON-AND-ON-AND-ON-AND-ON-1';
+    const data = graphData([]);
+    data.columns.queue = [
+      { id: 'A', title: 'Alpha', status: 'waiting', depends_on: ['B'], estimate: 30 },
+      { id: 'B', title: 'Beta', status: 'waiting', depends_on: [long], estimate: 30 },
+      { id: long, title: 'Gamma', status: 'waiting', estimate: 30 },
+    ] as any;
+    const main = mountGraph(data).main as HTMLElement;
+    const lead = main.querySelector('.graph-top > .graph-lead') as HTMLElement;
+    expect(lead.querySelector('.graph-lead-text')?.textContent).toBe(`Longest chain: 3 tasks, ${long} → A`);
+    expect(lead.textContent).toContain('tasks in chains');
+    // The titles are not on the line, only in the tooltip (with the long id in full).
+    expect(lead.textContent).not.toContain('Beta');
+    expect(lead.title).toContain('Beta (B)');
+    expect(lead.title).toContain(`Gamma (${long})`);
+    // The option row is the lead's sibling in the same top row, not a row below a full-width paragraph.
+    expect(lead.nextElementSibling?.className).toBe('graph-option');
+    // A very long line truncates with an ellipsis (board.css), the tooltip holds it all.
+    const css = readFileSync(join(CLIENT, 'board.css'), 'utf8');
+    const rule = /\.graph-lead \{([^}]*)\}/.exec(css)?.[1] ?? '';
+    expect(rule).toContain('text-overflow: ellipsis');
+    expect(rule).toContain('white-space: nowrap');
+    expect(rule).not.toContain('flex-basis: 100%');
+  });
+
+  it('Graph: Display and Legend centre their text like the other buttons (fixed height, matching line height)', () => {
+    const css = readFileSync(join(CLIENT, 'board.css'), 'utf8');
+    const rule = /\.graph-fold > summary\.graph-fold-button \{([^}]*)\}/.exec(css)?.[1] ?? '';
+    expect(rule).toContain('height: 36px');
+    expect(rule).toContain('line-height: 34px');
+    expect(rule).toContain('box-sizing: border-box');
+  });
 });

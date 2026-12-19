@@ -1,0 +1,1 @@
+Changed: The Dependencies tab gives the graph more room: the longest chain and the counts fit on one line beside the toolbar, a queue lock is one line with a Show list, and the Display and Legend buttons centre their text.
