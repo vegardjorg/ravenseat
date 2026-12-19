@@ -143,6 +143,13 @@ const PROTECTED = Object.freeze([
     re: /(?!)/, dir: /^antigravity$/i, anywhere: false, what: 'part of the Antigravity package (its build or an install backup)', how: 'only ravenseat setup --client antigravity writes it, in the main session (lib/clients/antigravity/packageBuild.js)',
     next: 'put the change you propose to the Antigravity package in track-result.md; the orchestrator runs ravenseat setup --client antigravity',
   },
+  // CODEX-HOST-SETUP-1 r1: the Codex setup folder directly under the data folder (backups/<id>/previous, the user's old
+  // Codex hook file, and backups/<id>/apply.json, which undo restores from, lib/clients/codex/setupApply.js). A folder
+  // entry only, so a project's own apply.json stays free.
+  {
+    re: /(?!)/, dir: /^codex$/i, anywhere: false, what: 'part of the Codex setup (a backup of the Codex hook file or its apply record)', how: 'only ravenseat setup --client codex --apply writes it, in the main session (lib/clients/codex/setupApply.js)',
+    next: 'put the change you propose to the Codex hook setup in track-result.md; the orchestrator runs ravenseat setup --client codex',
+  },
 ]);
 
 /** Always guarded, whatever the config says. */

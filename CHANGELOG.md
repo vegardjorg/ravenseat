@@ -16,6 +16,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 ### Added
 - Host-neutral RAVENSEAT_PROJECT_DIR and RAVENSEAT_PLUGIN_ROOT are read before CLAUDE_PROJECT_DIR and CLAUDE_PLUGIN_ROOT, with the same checks; gate commands never get RAVENSEAT_PROJECT_DIR.
 - A launched Codex or Antigravity track's event output is read at receive: a refused tool (soft denial) or a failed run marks the delivery PARTIAL with its own line, token use is kept on the attempt, and a launched process that died without a report shows as gone.
+- `ravenseat setup --client codex` lists the Ravenseat hook entries it would add to your Codex hook file and writes nothing; `--apply` merges them in, keeping your own entries and a backup that `--undo <id> --apply` restores, and refuses until Codex has a policy host the hook bridge can load (hook format unverified until a real Codex run).
 
 ### Changed
 - Board Settings shows each setting with its name, control and one short line, the rest of the help behind its "?" button, and the rows appear at once while the tidy count fills in after.
