@@ -88,7 +88,7 @@ function selectNext(queue, now = Date.now(), { uncommitted = [], load = null, sk
         // PULSE-HOLD-2: a task the owner holds (pulse-check --hold) never starts; the next task gets the slot.
         !holdOf(o) &&
         // A task for another client never takes an agent slot (clientWait); the next task gets the slot.
-        clientWait(o) == null &&
+        require('../clientLaunch.js').fillWait(o, cfg(), clientWait) == null && // CLIENT-LAUNCH-1: a launchable client task takes a fill slot; clientWait itself is unchanged
         blockers(o, tasks, queue.resolved).length === 0 &&
         !uncommittedCollision(o, uncommitted),
     )
@@ -381,7 +381,7 @@ function state(
       const u = h.length ? null : uncommittedCollision(o, uncommitted);
       if (u) h.push(`file ${u.path} is uncommitted in the main tree`);
       // A task for another client (CX-0a): its own reason, before a start guard's, since no guard would start it.
-      const cw = h.length ? null : clientWait(o);
+      const cw = h.length ? null : require('../clientLaunch.js').fillWait(o, cfg(), clientWait);
       if (cw) h.push(cw);
       const own = guard
         ? guardBlocker

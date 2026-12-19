@@ -72,6 +72,7 @@ const SC = require('./lib/startChecks.js');
 const MR = require('./lib/modelRouting.js');
 // SEAM-5: hardened external track launcher (tracks.launch, off by default).
 const TL = require('./lib/trackLauncher.js');
+const CLN = require('./lib/clientLaunch.js'); // CLIENT-LAUNCH-1: per-client launch (Codex/Antigravity next to Claude's agents)
 
 /** Ensures a worktree exists for an externally launched track with a bounded git timeout. */
 function ensureLaunchWorktree(d) {
@@ -110,10 +111,11 @@ function pausedAccountsNow() {
 }
 
 function launchDescriptors(descriptors, { scratch = null, reason = 'fill', rollbackOnFail = true } = {}) {
-  if (!TL.isEnabled(CONFIG, 'track') || a.includes('--no-launch')) return { unlaunched: descriptors, failed: 0 };
-  const unlaunched = [];
+  const plan = CLN.plan(descriptors, CONFIG, { noLaunch: a.includes('--no-launch') });
+  if (!plan.launch.length) return { unlaunched: plan.agent, failed: 0 };
+  const unlaunched = plan.agent;
   let failed = 0;
-  for (const d of descriptors) {
+  for (const { d, cfg: launchCfg } of plan.launch) {
     const prep = ensureLaunchWorktree(d);
     const failTask = (msg) => {
       failed += 1;
@@ -122,11 +124,7 @@ function launchDescriptors(descriptors, { scratch = null, reason = 'fill', rollb
       edit((queue) => {
         const t = queue.tasks.find((x) => x.id === d.task_id);
         if (!t) return null;
-        t.attempts = AT.markLaunchFailed(t.attempts, { attemptId: d.attempt_id ?? null, now });
-        if (rollbackOnFail && d.new !== false && t.status === 'running') {
-          t.status = 'waiting';
-          delete t.started;
-        }
+        CLN.applyLaunchFailed(t, { attemptId: d.attempt_id ?? null, now, rollback: rollbackOnFail && d.new !== false });
         return t;
       });
     };
@@ -135,7 +133,7 @@ function launchDescriptors(descriptors, { scratch = null, reason = 'fill', rollb
       continue;
     }
     const payload = TL.buildLaunchPayload(d, { root: GIT_ROOT, baseBranch: BASE, scratchpad: scratch, worktree: prep.worktree, mode: 'local', role: d.role ?? 'track', reason, pausedAccounts: pausedAccountsNow() });
-    const res = CL.launchThroughClient(payload, CONFIG, { root: GIT_ROOT, launchDir: scratch });
+    const res = CL.launchThroughClient(payload, launchCfg, { root: GIT_ROOT, launchDir: scratch });
     if (!res.ok) {
       failTask(res.error ?? 'launch failed');
       continue;
@@ -191,7 +189,7 @@ function adapterFor(o) {
  * --force (the owner's word overrides the order and the limits, never the client the author chose).
  */
 function refuseOtherClient(o) {
-  const why = L.clientWait(o);
+  const why = CLN.fillWait(o, CONFIG, L.clientWait);
   if (why) die(`${o.id} cannot be started as an agent: ${why}. Nothing was started.`);
 }
 
@@ -204,7 +202,7 @@ function clientWaitLines(queue, uncommitted = []) {
   return (queue.tasks ?? [])
     .filter((o) => o.status === 'waiting' && !L.isBatched(o))
     .filter((o) => !L.blockers(o, queue.tasks, queue.resolved).length && !L.uncommittedCollision(o, uncommitted))
-    .map((o) => ({ o, why: L.clientWait(o) }))
+    .map((o) => ({ o, why: CLN.fillWait(o, CONFIG, L.clientWait) }))
     .filter((x) => x.why)
     .map((x) => `WAITING FOR CLIENT ${x.o.id}: ${x.why}.`);
 }
@@ -418,7 +416,7 @@ export function cmdStart() {
   // prompt file and the same-turn agent line, from the shared writeMissionFiles. It needs a scratchpad (--scratchpad
   // or QUEUE_SCRATCHPAD) and a base commit; without them it says the one command that writes them. A plain start keeps
   // its one agent line (its output is locked in claudeDispatchCompat.test.ts). Friction: none, it only writes files.
-  const scratch = a.includes('--force') ? scratchpadFor() : null;
+  const scratch = a.includes('--force') || CLN.launchable(r, CONFIG).ok ? scratchpadFor() : null; // CLIENT-LAUNCH-1: a plain start of a launchable task writes its mission and launches it too
   if (scratch && r.head_start) {
     const descriptors = writeMissionFiles(read(), [{ id, new: true }], { scratch, head: r.head_start });
     for (const l of startCheckLines(r)) console.log(l);
@@ -434,7 +432,7 @@ export function cmdStart() {
   // The agent line from the descriptor: the effort by class (K and U medium, D and D+ high) and the adapter's agent.
   const d = MD.missionDescriptor(r, { client: adapterFor(r).id, baseSha: r.head_start ?? null, attemptId: AT.current(r)?.id });
   console.log(CL.worker(d.client).startLine(d));
-  if (a.includes('--force'))
+  if (a.includes('--force') || CLN.launchable(r, CONFIG).ok)
     console.log(`Next: ravenseat fill --ids ${id} --scratchpad <dir> writes the mission prompt and the agent line.`);
   for (const l of overlapLines(r, read().tasks)) console.log(l);
   // Only the orchestrator starts tasks: the cursor says it is active.

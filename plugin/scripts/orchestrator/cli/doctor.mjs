@@ -365,6 +365,7 @@ function checkConfig() {
   // SEAM-4 & SEAM-5: external commands must be argv lists (no shell strings) with bounded timeouts.
   wrong.push(...require('./lib/mergeHooks.js').setupProblems(own.merge?.hooks));
   wrong.push(...require('./lib/trackLauncher.js').setupProblems(own.tracks));
+  wrong.push(...require('./lib/clientLaunch.js').setupProblems(own.clients));
   wrong.push(...require('./lib/capacityProvider.js').setupProblems(own.capacity));
   wrong.push(...require('./lib/eventStream.js').setupProblems(own.events));
   // The push keys have value rules beyond the type (lib/pushBatch.js setupProblems).

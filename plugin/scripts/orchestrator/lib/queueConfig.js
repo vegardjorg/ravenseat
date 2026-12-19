@@ -917,6 +917,7 @@ const STANDARD = Object.freeze({
     launchPrepareWorktree: true,
     autoMerge: false,
   },
+  clients: { codex: { autoLaunch: false, launch: null }, antigravity: { autoLaunch: false, launch: null } }, // CLIENT-LAUNCH-1 (lib/clientLaunch.js): autoLaunch launches this client's ready tasks in the background; launch is an argv list for this client only (else tracks.launch)
   // The pause at the subscription's usage limit (lib/usageLimit.js): the StopFailure hook saves the reset time, and no new
   // tracks or fix rounds start until then (exit 12). pause false turns it off. scope "account" (UL-2): a limit of a
   // launched track's named account pauses only that account (the launcher gets paused_accounts), not the queue.
