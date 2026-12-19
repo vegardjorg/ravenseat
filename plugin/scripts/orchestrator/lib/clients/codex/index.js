@@ -167,10 +167,48 @@ function resumeLine(d) {
   return `Codex has no resume here; run ${d.track_id} again by hand${label ? ` (${label.slice(0, -2)})` : ''} ${SHELLS}: ${printable(dispatch(d))}`;
 }
 
-/** The commands for one turn: one block that says they are run by hand, not started as agents. */
+/**
+ * A helper as the core hands it over (HN-4, neutral descriptor): `role` (or the older `subagent_type`) and the prompt
+ * file, no command. A track from dispatch always has a command.
+ */
+const isHelper = (x) => Boolean(x) && typeof x === 'object' && !('command' in x) && typeof (x.role ?? x.subagent_type) === 'string';
+
+/** The header when a Codex session hosts the orchestrator and starts helpers (reviewers, triage). Unverified shape (HN-9). */
+const HELPER_HEADER = 'Start these helpers in the SAME turn (Codex host):';
+
+/** One helper line: the role, a model when one is set, and the message (or the prompt file whose content is the message). */
+function helperLine(x) {
+  const model = x.model ? ` · model=${x.model}` : '';
+  return `  role=${x.role ?? x.subagent_type}${model} · message: ${x.message ? x.message : `the content of ${x.prompt}`}`;
+}
+
+/**
+ * The commands for one turn: one block that says they are run by hand, not started as agents. Helpers (a Codex host's
+ * reviewers and triage, HN-4) get a block of their own under HELPER_HEADER.
+ */
 function sameTurnBlock(list) {
-  if (!list.length) return [];
-  return ['Run these by hand (Codex, read-only sandbox; not agents of this session):', ...list.map((x) => `  ${printable(x)}`)];
+  if (!list?.length) return [];
+  const helpers = list.filter(isHelper);
+  const tracks = list.filter((x) => !isHelper(x));
+  return [
+    ...(tracks.length ? ['Run these by hand (Codex, read-only sandbox; not agents of this session):', ...tracks.map((x) => `  ${printable(x)}`)] : []),
+    ...(helpers.length ? [HELPER_HEADER, ...helpers.map(helperLine)] : []),
+  ];
+}
+
+/**
+ * Is this one of the lines sameTurnBlock prints (HN-4)? `helper: true` asks for a helper line only (what autonomy lifts
+ * after receive); without it a track command line counts too.
+ */
+function isDispatchLine(line, { helper = false } = {}) {
+  const l = String(line ?? '');
+  if (/^ {2}role=\S+ .*· message: /.test(l)) return true;
+  return !helper && l.startsWith(`  ${FLAGS.bin} `);
+}
+
+/** How a running Codex track is told something: it has no message tool here, so by hand in its own session. */
+function relayWord() {
+  return 'a message you paste into its Codex session';
 }
 
 /**
@@ -226,6 +264,9 @@ module.exports = {
   startLine,
   resumeLine,
   sameTurnBlock,
+  dispatchHeader: HELPER_HEADER,
+  isDispatchLine,
+  relayWord,
   missionAddendum: M.missionAddendum,
   missionPrompt: M.missionPrompt,
   quoteArg,

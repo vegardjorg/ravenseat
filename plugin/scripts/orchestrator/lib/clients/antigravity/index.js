@@ -136,6 +136,34 @@ function attemptLines(d) {
  * The Antigravity addendum to docs/mission-template.md: the same keys as lib/clients/claude/mission.js. It names no
  * hook as the guard: none is installed, so the text asks for the rule instead of saying a hook denies it.
  */
+const INTENT = 'Antigravity dispatch intent ';
+
+/**
+ * A helper (reviewer, triage) as the core hands it over (HN-4): the neutral `role` becomes `subagent_type` in the same
+ * place, so the intent keeps the form lib/autonomy.js lifted before. A track intent (it has `kind`) is kept as it is.
+ */
+function helperIntent(x) {
+  if (!x || typeof x !== 'object' || 'kind' in x || !('role' in x) || 'subagent_type' in x) return x;
+  return Object.fromEntries(Object.entries(x).map(([k, v]) => [k === 'role' ? 'subagent_type' : k, v]));
+}
+
+/**
+ * Is this one of the lines sameTurnBlock prints (HN-4)? Without `helper` any line that opens with the intent prefix
+ * counts (the receive summary keeps those). With `helper: true` the rest must be one JSON object with a non-empty string
+ * subagent_type (a reviewer or triage intent): anything else is not this client's own form, so nothing is lifted.
+ */
+function isDispatchLine(line, { helper = false } = {}) {
+  const l = String(line ?? '');
+  if (!helper) return /^\s*Antigravity dispatch intent \{/.test(l);
+  if (!l.startsWith(INTENT)) return false;
+  try {
+    const x = JSON.parse(l.slice(INTENT.length));
+    return Boolean(x) && typeof x === 'object' && !Array.isArray(x) && typeof x.subagent_type === 'string' && x.subagent_type.length > 0;
+  } catch {
+    return false; // error-ignored: not the client's own form
+  }
+}
+
 function missionAddendum() {
   return {
     template: {
@@ -299,7 +327,14 @@ function forExecution(execution) {
     },
     sameTurnBlock(list) {
       if (!Array.isArray(list) || list.length === 0) return [];
-      return list.map((x) => `Antigravity dispatch intent ${JSON.stringify(x)}`);
+      return list.map((x) => `Antigravity dispatch intent ${JSON.stringify(helperIntent(x))}`);
+    },
+    // HN-4: no header line (each intent stands alone), the recognizer of its own lines, and the tool a running agent is
+    // messaged with (continueLine's send_message).
+    dispatchHeader: null,
+    isDispatchLine,
+    relayWord() {
+      return 'send_message';
     },
     missionAddendum,
     hooks,

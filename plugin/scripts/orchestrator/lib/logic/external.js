@@ -19,9 +19,19 @@ const { answerBlock } = require('./questions.js');
 const { COLLISION_STATUSES } = require('./commits.js');
 const { setStatus } = require('./pick.js');
 
-// The default client's mission addendum for trackBlock (the registry's first adapter, today's Claude text); a caller
-// for another client passes its own adapter's missionAddendum.
-const defaultAddendum = (ctx) => require('../clients/index.js').clientFor().missionAddendum(ctx);
+// The mission addendum for trackBlock is the TASK's client's (HN-4: worker(task.client), never the host's): a task
+// without a client is the default client (today's Claude text). An unknown client (validate names the error) falls
+// back to the default, as before this change, so trackBlock never throws on it. A caller may still pass its own.
+function addendumFor(o) {
+  const CL = require('../clients/index.js');
+  let a;
+  try {
+    a = CL.worker(o?.client);
+  } catch {
+    a = CL.clientFor(); // error-ignored: an unknown client keeps the default text; validate reports it
+  }
+  return (ctx) => a.missionAddendum(ctx);
+}
 
 /**
  * Collisions between work outside the queue and the owned files of tasks that are running, picked, in review or waiting.
@@ -308,7 +318,7 @@ function missingProject(tasks, register) {
  * @param {object} queue the queue (for answerBlock)
  * @param {{ text: string, warning?: string|null, cloud?: boolean,
  *   addendum?: (ctx: { cloud: boolean }) => { reportOutside: string } }} v `cloud`: the track runs as a cloud session.
- *   `addendum`: the client's missionAddendum (lib/clients/<client>/mission.js; default Claude Code), which says how the
+ *   `addendum`: the client's missionAddendum (lib/clients/<client>/mission.js; default the task's own client, addendumFor), which says how the
  *   track reports a path someone else owns (Claude: SendMessage, or "stop" in the cloud).
  *   `catalog`: the excerpt of the project catalog as lines (lib/catalogExcerpt.js); left out, it is read from the main
  *   tree's docs/queue/catalog/ (always on); null or [] = none (a fix round's short mission).
@@ -352,7 +362,7 @@ function riskLines(o, rf) {
 // `riskFirst`: { zones } for the riskiest-assumption block; left out, read from the catalog.
 // `briefs`: the category briefs section as lines (lib/briefs.js); left out, read from the main tree's docs/queue/briefs/
 // when the catalog is too (a full mission), none when catalog is null or [] (a fix round's short mission); null or [] = none.
-function trackBlock(o, queue, { text, warning = null, cloud = false, addendum = defaultAddendum, catalog, mark = null, riskFirst, briefs } = {}) {
+function trackBlock(o, queue, { text, warning = null, cloud = false, addendum = addendumFor(o), catalog, mark = null, riskFirst, briefs } = {}) {
   const list = (x) => (Array.isArray(x) && x.length ? x.join(', ') : 'none');
   // The part of the project catalog that meets the task's files (bolk B4 of the scope drift plan): empty and free
   // without a catalog, capped with a catalog, and the same text for every client.

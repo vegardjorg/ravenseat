@@ -670,9 +670,11 @@ function afterDefer({ changed, queue, seen, found = [], heldIds = new Set(), rea
 /** The final states of an automatic receive entry; 'started' is the only state that is not final. */
 const RECEIVE_FINAL = Object.freeze(['completed', 'failed', 'lost']);
 
-/** receiveRecord.mjs's own lines at the end of a receive: the SAME-turn header, its agent lines, the no-review line. */
-const SAME_TURN_LINE = /^Start these in the SAME turn:$/;
-const AGENT_LINE = /^(?: {2}subagent_type=\S+ .*· message: |Antigravity dispatch intent \{)/;
+/**
+ * receiveRecord.mjs's own lines at the end of a receive: the agent lines (each adapter knows its own, HN-4:
+ * isDispatchLine, with its dispatchHeader above them when it has one) and the no-review line.
+ */
+const CLIENTS = () => require('./clients/index.js');
 const NO_REVIEW_LINE = /^Class \S+: no review \(/;
 /** receiveRecord.mjs's merge line (never printed for a PARTIAL delivery). */
 const MERGE_LINE = /^Merge \((?:after an approved review, )?from Bash\): /;
@@ -701,28 +703,20 @@ function liftReceiveLines(text, taskId = null) {
     }
   if (m < 0) return none;
   const merge = lines[m].trim();
+  // The agent block right above the merge line: every line some adapter calls its own (HN-4, isDispatchLine).
+  const CL = CLIENTS();
   let i = m - 1;
-  while (i >= 0 && AGENT_LINE.test(lines[i])) i -= 1;
+  while (i >= 0 && CL.dispatchAdapterOf(lines[i])) i -= 1;
   const agents = lines.slice(i + 1, m);
   if (!agents.length) return { reviewers: [], merge, ready: i >= 0 && NO_REVIEW_LINE.test(lines[i]) };
-  const claude = agents.filter((l) => l.startsWith('  subagent_type='));
-  if (claude.length && claude.length !== agents.length) return none; // a mix: not receive's own shape
-  if (claude.length) return i >= 0 && SAME_TURN_LINE.test(lines[i]) ? { reviewers: [lines[i], ...agents], merge, ready: false } : none;
-  // Antigravity (cicd-RV53): its block has no header line, so each intent must be the client's own form, the rest of
-  // the line one JSON object that names a subagent_type (lib/clients/antigravity sameTurnBlock); else nothing is lifted.
-  return agents.every(antigravityIntent) ? { reviewers: agents, merge, ready: false } : none;
-}
-
-/** One `Antigravity dispatch intent {...}` line whose rest is a JSON object with a string subagent_type. Pure. */
-function antigravityIntent(line) {
-  const prefix = 'Antigravity dispatch intent ';
-  if (!String(line).startsWith(prefix)) return false;
-  try {
-    const x = JSON.parse(String(line).slice(prefix.length));
-    return Boolean(x) && typeof x === 'object' && !Array.isArray(x) && typeof x.subagent_type === 'string' && x.subagent_type.length > 0;
-  } catch {
-    return false; // error-ignored: not the client's own form, nothing is lifted
-  }
+  // Every line must be ONE adapter's exact helper form (a mix, or a loose shape, is not receive's own block), and that
+  // adapter's header line must stand right above them when it has one (Claude); Antigravity's intents have none
+  // (cicd-RV53: each must then be one JSON object that names a subagent_type). Else nothing is lifted.
+  const own = CL.dispatchAdapterOf(agents[0], { helper: true });
+  if (!own || !agents.every((l) => own.isDispatchLine(l, { helper: true }))) return none;
+  const header = own.dispatchHeader ?? null;
+  if (!header) return { reviewers: agents, merge, ready: false };
+  return i >= 0 && lines[i] === header ? { reviewers: [lines[i], ...agents], merge, ready: false } : none;
 }
 
 /**

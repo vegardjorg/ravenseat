@@ -114,6 +114,16 @@ module.exports = {
   get sameTurnBlock() {
     return D().sameTurnBlock;
   },
+  // HN-4: the header sameTurnBlock opens with, which agent lines are its own, and the tool a running agent is messaged with.
+  get dispatchHeader() {
+    return D().SAME_TURN;
+  },
+  get isDispatchLine() {
+    return D().isDispatchLine;
+  },
+  get relayWord() {
+    return D().relayWord;
+  },
   // The Claude pieces of the mission text (tool names, how to report, context advice): ./mission.js.
   get missionAddendum() {
     return require('./mission.js').missionAddendum;

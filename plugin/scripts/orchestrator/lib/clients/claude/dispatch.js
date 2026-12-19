@@ -85,12 +85,14 @@ const SAME_TURN = 'Start these in the SAME turn:';
  * `bare: true` keeps the name as it is: a custom helper lives in the project's .claude/agents/, never under the
  * plugin's prefix. An agent that carries `model` (a track from dispatch) shows that model; the others (reviewers,
  * triage helpers) get the one config().models sets for their type.
- * @param {{ subagent_type: string, prompt: string, message?: string|null, bare?: boolean, model?: string|null }[]} agents
+ * A helper may come as the neutral descriptor (HN-4): `role` instead of `subagent_type` (the agent name either way).
+ * @param {{ subagent_type?: string, role?: string, prompt: string, message?: string|null, bare?: boolean, model?: string|null }[]} agents
  */
 function sameTurnBlock(agents) {
   if (!agents?.length) return [];
-  const ref = (x) => (x.bare ? x.subagent_type : require('../../projectRoot.js').agentRef(x.subagent_type));
-  const part = (x) => ('model' in x ? (x.model ? ` · model=${x.model}` : '') : modelPart(x.subagent_type));
+  const name = (x) => x.subagent_type ?? x.role;
+  const ref = (x) => (x.bare ? name(x) : require('../../projectRoot.js').agentRef(name(x)));
+  const part = (x) => ('model' in x ? (x.model ? ` · model=${x.model}` : '') : modelPart(name(x)));
   const effortPart = (x) => (x.effort ? ` · effort=${x.effort}` : '');
   return [
     SAME_TURN,
@@ -100,6 +102,26 @@ function sameTurnBlock(agents) {
         : `  subagent_type=${ref(x)}${part(x)}${effortPart(x)} · message: the content of ${x.prompt}`,
     ),
   ];
+}
+
+/** A line sameTurnBlock prints for one agent: strict (a helper start, what autonomy lifts) or loose (receive's summary). */
+const HELPER_LINE = /^ {2}subagent_type=\S+ .*· message: /;
+const ANY_LINE = /^\s*subagent_type=\S/;
+
+/**
+ * Is this one of the agent lines sameTurnBlock prints (HN-4, the per-adapter recognizer)? `helper: true` asks for the
+ * exact shape of a helper start (two spaces, the agent, `· message: `); without it any line that opens with
+ * `subagent_type=` counts (the receive summary keeps those).
+ * @param {string} line
+ * @param {{ helper?: boolean }} [o]
+ */
+function isDispatchLine(line, { helper = false } = {}) {
+  return (helper ? HELPER_LINE : ANY_LINE).test(String(line ?? ''));
+}
+
+/** The tool a running agent of this session is sent a message with (the relay and "tell the running track" advice). */
+function relayWord() {
+  return 'SendMessage';
 }
 
 module.exports = {
@@ -112,4 +134,6 @@ module.exports = {
   continueLine,
   SAME_TURN,
   sameTurnBlock,
+  isDispatchLine,
+  relayWord,
 };

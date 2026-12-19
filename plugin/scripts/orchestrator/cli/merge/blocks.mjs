@@ -13,7 +13,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-import { a, branchFor, branchInfo, CLI, die, edit, GIT_ROOT, L, MIGR, positional, read, val } from '../context.mjs';
+import { a, branchFor, branchInfo, CLI, die, edit, GIT_ROOT, L, MIGR, positional, read, require, val } from '../context.mjs';
 import { blockList, findDeliveries, highestMigr, scratchpadFor, takenForMigr } from '../tracks.mjs';
 
 /** `ravenseat block` (the usage is at the top of queue.mjs). */
@@ -165,7 +165,7 @@ export function cmdMigr() {
   if (!count) console.log('Found no prompt file to update (--scratchpad <folder> points there).');
   if (r.o.status === 'running' || r.o.status === 'picked')
     console.log(
-      `${id} is running: send the track the new block with SendMessage ("The migration block has been moved to ${r.o.migr_block}").`,
+      `${id} is running: send the track the new block with ${require('./lib/clients/index.js').relayWord()} ("The migration block has been moved to ${r.o.migr_block}").`,
     );
 }
 

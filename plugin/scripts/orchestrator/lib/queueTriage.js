@@ -476,11 +476,12 @@ function triageMessage(id, promptPath, { planReview = null, judged = null } = {}
  * One triage step's plan review part and agent (cli/triage.mjs writeTriageSteps): `step` is a triageCandidates entry
  * ({ id, plan, zones }). planReview is null without a plan part; the agent's message carries the matching budget.
  * `judged` ({ head, mission }, TOKEN-12): the request tag in the message (triageMessage).
- * @returns {{ planReview: { zones: object[] }|null, agent: { id: string, subagent_type: string, prompt: string, message: string } }}
+ * The agent is a neutral helper descriptor (HN-4): `role`, which the running host's adapter turns into its own line.
+ * @returns {{ planReview: { zones: object[] }|null, agent: { id: string, role: string, prompt: string, message: string } }}
  */
 function triageStep(step, promptPath, { judged = null } = {}) {
   const planReview = step?.plan ? { zones: step.zones ?? [] } : null;
-  return { planReview, agent: { id: step.id, subagent_type: TRIAGE, prompt: promptPath, message: triageMessage(step.id, promptPath, { planReview, judged }) } };
+  return { planReview, agent: { id: step.id, role: TRIAGE, prompt: promptPath, message: triageMessage(step.id, promptPath, { planReview, judged }) } };
 }
 
 /**
