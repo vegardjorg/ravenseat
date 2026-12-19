@@ -328,7 +328,7 @@ export function rolesAndModels({ events, rows, queue, orchestrator = null, from,
   let roles;
   try {
     const orch = orchestrator?.state === 'ok' ? orchestrator : null;
-    const list = CM.agentTypeCost(events ?? [], { from, to, orchestrator: orch });
+    const list = CM.agentTypeCost(events ?? [], { from, to, orchestrator: orch, types: CM.agentTypesFromQueue(queue) });
     // The fix rounds of the tasks each type worked on (by start date, as splitBy reads the window).
     const fix = new Map();
     for (const o of queue?.tasks ?? []) {
