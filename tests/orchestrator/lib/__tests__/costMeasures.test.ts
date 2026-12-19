@@ -480,14 +480,14 @@ describe('7. by model: the split per model (or any row setting) and class', () =
   it('fix rounds by their own model, and reviewers per type and model with findings and defects after merge', () => {
     const s = C.splitBy({ queue, rows, isReviewer, defectsOf });
     // A's fix round ran on Sonnet inside an Opus task: it counts under Sonnet here, with no further round after it.
-    expect(s.fixRounds).toEqual([{ value: sonnet, rounds: 1, usd: 1, usd_per_round: 1, again: 0 }]);
+    expect(s.fixRounds).toEqual([{ value: sonnet, rounds: 1, inferred: 0, usd: 1, usd_per_round: 1, again: 0 }]);
     expect(s.reviewers).toEqual([
-      { type: 'reviewer-gap', value: sonnet, runs: 2, reviewed: 2, H: 1, M: 2, h_per_review: 0.5, m_per_review: 1, tasks: 2, defects: 1, defects_per_task: 0.5 },
+      { type: 'reviewer-gap', value: sonnet, runs: 2, inferred: 0, reviewed: 2, H: 1, M: 2, h_per_review: 0.5, m_per_review: 1, tasks: 2, defects: 1, defects_per_task: 0.5 },
     ]);
   });
 
-  it('splits on any setting the rows record (effort here); an agent without it is "unrecorded"', () => {
-    const s = C.splitBy({ queue, rows, isReviewer, key: 'effort' });
+  it('splits on any setting the rows record (effort here); an agent without it (and no definition) is "unrecorded"', () => {
+    const s = C.splitBy({ queue, rows, isReviewer, key: 'effort', definitions: {} });
     const values = s.groups.map((x: { value: string; class: string; tasks: number }) => `${x.value}/${x.class}/${x.tasks}`).sort();
     expect(values).toEqual(['high/K/1', 'unrecorded/D/1', 'unrecorded/K/2']);
     expect(s.fixRounds[0].value).toBe('medium');

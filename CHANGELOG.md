@@ -13,6 +13,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - The gone-agent warning compares session and agent ids only within one client, so a Codex or Antigravity track is never called gone because of a Claude session; time log rows now name the client that wrote them.
 - The Timeline no longer draws a parked task, or one waiting for review with no agent, as running up to now; its ran part ends when the agent stopped, then a light parked or review segment, and the label says "parked since..." with the reason.
 - Settings on the board opens in well under a second; today's usage and the model in the last tracks fill in after the rows.
+- Statistics Roles and models no longer shows most agents' effort as "unrecorded": an agent without a recorded effort takes the one its agent definition declares, and a mixed-model agent counts under its main model.
 
 ### Added
 - Host-neutral RAVENSEAT_PROJECT_DIR and RAVENSEAT_PLUGIN_ROOT are read before CLAUDE_PROJECT_DIR and CLAUDE_PLUGIN_ROOT, with the same checks; gate commands never get RAVENSEAT_PROJECT_DIR.

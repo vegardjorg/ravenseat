@@ -1035,7 +1035,7 @@ export function turnWarningLines(o) {
     if (!agents.length) return [];
     const from = Date.now() - C.BASELINE_DAYS * 86_400_000;
     const exclude = new Set(agents.map((a) => a.agent));
-    const baseline = C.turnBaseline(C.agentTurnStats(readTimeLog({ from }), { from, exclude }));
+    const baseline = C.turnBaseline(C.agentTurnStats(readTimeLog({ from }), { from, exclude, types: C.agentTypesFromQueue(read()) }));
     const bare = require('./lib/projectRoot.js').bareAgentType;
     const items = agents.map((a) => ({
       agent: a.agent,
