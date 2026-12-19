@@ -874,13 +874,25 @@ function continueExistingBranches(descriptors, head) {
  */
 function writeMissionFiles(queue, selected, { scratch, head }) {
   fs.mkdirSync(scratch, { recursive: true });
-  const trackFile = path.join(scratch, 'queue-track-fill.md');
-  const commonFile = path.join(scratch, 'queue-common.md');
   const { blocks, withWarning } = makeTrackBlocks(
     queue,
     selected.map((v) => v.id),
   );
-  fs.writeFileSync(trackFile, blocks.join('\n'));
+  // FILL-COMMON-PER-CLIENT-1: one common protocol and one track file per client, as resume does (commonFileName,
+  // commonArgs), so a Codex or Antigravity task a fill launches gets its own client's wording, not Claude's. The
+  // default client keeps queue-common.md and queue-track-fill.md. blocks[i] belongs to selected[i].
+  const groups = new Map();
+  selected.forEach((v, i) => {
+    const client = TF.clientOf(queue.tasks.find((x) => x.id === v.id));
+    const own = CL.commonArgs(client);
+    const key = own.length ? CL.commonFileName(client) : 'queue-common.md';
+    if (!groups.has(key)) {
+      const trackName = own.length ? `queue-track-fill-${own[own.length - 1]}.md` : 'queue-track-fill.md';
+      groups.set(key, { commonFile: path.join(scratch, key), trackFile: path.join(scratch, trackName), args: own, blocks: [] });
+    }
+    groups.get(key).blocks.push(blocks[i]);
+  });
+  for (const g of groups.values()) fs.writeFileSync(g.trackFile, g.blocks.join('\n'));
   const newIds = selected.filter((v) => v.new).map((v) => v.id);
   const runScript = (name, args) => {
     try {
@@ -899,18 +911,22 @@ function writeMissionFiles(queue, selected, { scratch, head }) {
     }
   };
   // The common protocol is made every time (cheap), so a changed mission template is always included.
-  runScript('make-queue-common.mjs', ['--out', commonFile, '--scratchpad', scratch]);
-  // FEEDBACK #77: make-mission.mjs says WARNING for a prompt with hidden bidi or control characters; passed on below.
-  const promptWarnings = hiddenWarnings(runScript('make-mission.mjs', [
-    '--common',
-    commonFile,
-    '--track',
-    trackFile,
-    '--head',
-    head,
-    '--out',
-    scratch,
-  ]));
+  // A failing child dies with the fill --ids hint (runScript), so no half-written prompt set is read as done.
+  const promptWarnings = [];
+  for (const g of groups.values()) {
+    runScript('make-queue-common.mjs', ['--out', g.commonFile, '--scratchpad', scratch, ...g.args]);
+    // FEEDBACK #77: make-mission.mjs says WARNING for a prompt with hidden bidi or control characters; passed on below.
+    promptWarnings.push(...hiddenWarnings(runScript('make-mission.mjs', [
+      '--common',
+      g.commonFile,
+      '--track',
+      g.trackFile,
+      '--head',
+      head,
+      '--out',
+      scratch,
+    ])));
+  }
   // One client-neutral descriptor per track (lib/logic/missionDescriptor.js); the client format (for Claude:
   // subagent_type, model and the agent message) is derived from it by the task's adapter (lib/clients/).
   const descriptors = selected.map((v) => {
