@@ -322,6 +322,7 @@ describe('Roles and models (ST-INSIGHT-ROLES)', () => {
     it('the attention item only when the data flags it (under 10 % and at least 1M written)', () => {
       expect(B.cache1hAttention({ attention: true, read_after_5m_pct: 4 })).toEqual({
         text: 'The 1h cache: only 4 % of reads come after 5 min, so the 5m cache is likely cheaper.',
+        label: '1h cache 4 % read after 5 min',
         tab: 'cost',
       });
       expect(B.cache1hAttention({ attention: false, read_after_5m_pct: 4 })).toBeNull();
@@ -1023,6 +1024,8 @@ describe('Statistics layer 1: header, tiles, Needs attention and fetch (ST-B)', 
   });
 
   describe('the Needs attention strip', () => {
+    // BOARD-STATS-COMPACT-1: one chip (li) per item; the "+N more" li is not an item.
+    const chips = (n: Node | null) => (n ? all(n, (x) => x.tag === 'li' && !String(x.attr.class ?? '').includes('stat-attention-rest')) : []);
     it('renders nothing when no item fires', () => {
       expect(S.attentionItems(data())).toEqual([]);
       expect(S.attentionStrip(data())).toBeNull();
@@ -1036,7 +1039,7 @@ describe('Statistics layer 1: header, tiles, Needs attention and fetch (ST-B)', 
         waiting: { ...top.waiting, oldest_min: 3000, oldest_warn: true },
         costAllIn: { ...top.costAllIn, share_pct: 40, warn: true },
       });
-      const lines = all(S.attentionStrip(d), (x) => x.tag === 'li');
+      const lines = chips(S.attentionStrip(d));
       expect(lines).toHaveLength(4);
       expect(S.ATTENTION_ITEMS).toHaveLength(6);
       expect(text(lines[0])).toContain('Quota pace 130 %');
@@ -1050,14 +1053,15 @@ describe('Statistics layer 1: header, tiles, Needs attention and fetch (ST-B)', 
 
     it('only the item that fires', () => {
       expect(all(S.attentionStrip(withTop({ growing: true })), (x) => x.tag === 'li')).toHaveLength(1);
+      expect(byClass(S.attentionStrip(withTop({ growing: true })), 'stat-attention-more')).toEqual([]);
     });
 
     it('a line whose section is not on the page keeps its text but has no link', () => {
       const d = withTop({ growing: true, quota: { ...data().sections.top.quota, pace_pct: 130, warn: true } });
       // Only the cost section is drawn: the Flow line has no button, the Quota line opens Cost and tokens.
-      const lines = all(S.attentionStrip(d, new Set(['cost', 'quality'])), (x) => x.tag === 'li');
+      const lines = chips(S.attentionStrip(d, new Set(['cost', 'quality'])));
       expect(lines).toHaveLength(2);
-      expect(all(lines[0], (x) => x.tag === 'button').map(text)).toEqual(['Open Cost and tokens']);
+      expect(all(lines[0], (x) => x.tag === 'button').map((b) => b.attr['aria-label'])).toEqual(['Open Cost and tokens']);
       expect(text(lines[1])).toContain('two weeks running');
       expect(all(lines[1], (x) => x.tag === 'button')).toEqual([]);
     });
@@ -1091,7 +1095,9 @@ describe('Statistics layer 1: header, tiles, Needs attention and fetch (ST-B)', 
       expect(asked).toEqual(['stat-section-flow']);
       // With the cost and flow sections drawn, every line of the strip has its link.
       const targets = S.sectionTargets(['cost', 'flow', 'quality', 'machine', 'efficiency'].map((tab) => ({ id: S.statSectionId(tab) })));
-      for (const li of all(S.attentionStrip(d, targets), (x) => x.tag === 'li')) expect(all(li, (x) => x.tag === 'button')).toHaveLength(1);
+      const lis = all(S.attentionStrip(d, targets), (x) => x.tag === 'li' && !String(x.attr.class ?? '').includes('stat-attention-rest'));
+      expect(lis).toHaveLength(4);
+      for (const li of lis) expect(all(li, (x) => x.tag === 'button')).toHaveLength(1);
     });
   });
 

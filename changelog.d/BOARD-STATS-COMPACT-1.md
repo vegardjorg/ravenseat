@@ -1,0 +1,1 @@
+Changed: Statistics shows Needs attention as one row of short chips (full text in a tooltip, the rest behind "+N more"), the five key figures as one compact line each with their details in a tooltip, and the sub-tabs stay at the top while the page scrolls.
