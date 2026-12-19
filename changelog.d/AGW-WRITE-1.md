@@ -1,0 +1,1 @@
+Added: Antigravity writing workers get their own sandboxed agy process per worktree, with a per-track settings file that keeps them out of the main checkout and other tracks; a hand run must confirm it before use.

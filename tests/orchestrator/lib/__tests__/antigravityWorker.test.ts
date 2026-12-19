@@ -105,6 +105,53 @@ describe('AGW-WRITE-1 worker launch: deny globs in both Windows path forms', () 
     });
   }
 
+  const readClosed = [
+    W.join(REPO, 'src', 'index.js'),
+    W.join(OTHER, 'src', 'a.js'),
+    W.join(OTHER, SP.WORKER_DIR, 'prompt-B2.md'),
+    W.join(REPO, '.git', 'worktrees', 'queue-B2', 'HEAD'),
+    W.join(REPO, 'scripts', '.queue', 'queue.json'),
+  ];
+  for (const target of readClosed) {
+    it(`read_file of ${target} is denied in every form`, () => {
+      for (const f of forms(target)) expect(SP.decide(plan.settingsJson, 'read_file', f), f).toBe('deny');
+    });
+  }
+
+  it('git keeps working: its own admin folder and the object store stay readable, its HEAD is not write-denied', () => {
+    for (const f of [...forms(W.join(GITDIR, 'HEAD')), ...forms(W.join(REPO, '.git', 'objects', 'x'))]) {
+      expect(SP.decide(plan.settingsJson, 'read_file', f), f).toBe('allow');
+    }
+    for (const f of forms(W.join(GITDIR, 'HEAD'))) expect(SP.decide(plan.settingsJson, 'write_file', f), f).not.toBe('deny');
+  });
+
+  it('narrow mount: the read_file allow entries match its addDirs', () => {
+    const narrow = SP.buildWorkerLaunch({ ...base, gitMount: 'narrow' });
+    for (const d of narrow.addDirs) {
+      for (const f of forms(W.join(d, 'x'))) expect(SP.decide(narrow.settingsJson, 'read_file', f), f).toBe('allow');
+    }
+    for (const f of forms(W.join(REPO, '.git', 'worktrees', 'queue-B2', 'HEAD'))) expect(SP.decide(narrow.settingsJson, 'read_file', f), f).toBe('deny');
+  });
+
+  it('worktrees option and denyAlso: a worktree outside the repo and an extra folder are denied', () => {
+    const p = SP.buildWorkerLaunch({ ...base, worktrees: [WT, 'C:\\other\\wt'], denyAlso: ['C:\\Temp\\scratch'] });
+    for (const f of [...forms('C:\\other\\wt\\a.js'), ...forms('C:\\Temp\\scratch\\B2\\prompt.md')]) {
+      expect(SP.decide(p.settingsJson, 'write_file', f), f).toBe('deny');
+      expect(SP.decide(p.settingsJson, 'read_file', f), f).toBe('deny');
+    }
+  });
+
+  it('case and slash folding: the own worktree in another form, in worktrees or as the input, stays allowed', () => {
+    const lowerSlash = 'c:/proj/repo/.claude/worktrees/queue-A1';
+    const p = SP.buildWorkerLaunch({ ...base, worktrees: [lowerSlash, OTHER.toLowerCase()] });
+    for (const f of forms(W.join(WT, 'src', 'index.js'))) expect(SP.decide(p.settingsJson, 'write_file', f), f).toBe('allow');
+    for (const f of forms(W.join(OTHER, 'a.js'))) expect(SP.decide(p.settingsJson, 'write_file', f), f).toBe('deny');
+    const q = SP.buildWorkerLaunch({ ...base, worktree: lowerSlash, gitDir: GITDIR.toLowerCase() });
+    for (const f of forms(W.join(WT, 'src', 'index.js'))) expect(SP.decide(q.settingsJson, 'write_file', f), f).toBe('allow');
+    for (const f of forms(W.join(GITDIR, 'HEAD'))) expect(SP.decide(q.settingsJson, 'read_file', f), f).toBe('allow');
+    for (const f of forms(W.join(OTHER, 'a.js'))) expect(SP.decide(q.settingsJson, 'write_file', f), f).toBe('deny');
+  });
+
   it('the own worktree stays open in every form', () => {
     for (const f of forms(W.join(WT, 'src', 'index.js'))) {
       expect(SP.decide(plan.settingsJson, 'write_file', f), f).toBe('allow');
