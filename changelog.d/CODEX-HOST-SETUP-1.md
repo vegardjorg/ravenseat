@@ -1,0 +1,1 @@
+Added: `ravenseat setup --client codex` lists the Ravenseat hook entries it would add to your Codex hook file and writes nothing; `--apply` merges them in, keeping your own entries and a backup that `--undo <id> --apply` restores, and refuses until Codex has a policy host the hook bridge can load (hook format unverified until a real Codex run).

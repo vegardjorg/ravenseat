@@ -1425,12 +1425,15 @@ if (isMain) {
       process.exit(2);
     }
     const projectRoot = PRc.roots().main;
-    process.exit(require('./lib/clients/antigravity/packageBuild.js').cli({ args, pluginRoot: PLUGIN_ROOT, projectRoot, dataFolder: require('./lib/queueConfig.js').dataFolder(), git: (a) => require('node:child_process').execFileSync('git', a, { encoding: 'utf8', cwd: projectRoot, windowsHide: true }) }));
+    const gitIn = (a) => require('node:child_process').execFileSync('git', a, { encoding: 'utf8', cwd: projectRoot, windowsHide: true });
+    // CODEX-HOST-SETUP-1: Codex gets its hook file (in the user's Codex folder), dry run unless --apply.
+    if (args[args.indexOf('--client') + 1] === 'codex') process.exit(require('./lib/clients/codex/setupApply.js').cli({ args, pluginRoot: PLUGIN_ROOT, git: gitIn }));
+    process.exit(require('./lib/clients/antigravity/packageBuild.js').cli({ args, pluginRoot: PLUGIN_ROOT, projectRoot, dataFolder: require('./lib/queueConfig.js').dataFolder(), git: gitIn }));
   }
   const known = ['--dry', '--overwrite', '--update', '--claude-md', '--settings', '--adopt-permissions', '--ci', '--target', '--data-folder', '--root', '--record', '--upgrade', '--preset', '--i-understand', '--by'];
   const unknown = [...flags].filter((f) => !known.includes(f));
   if (unknown.length) {
-    console.error(`setup: unknown option ${unknown.join(' ')}. Use: ravenseat setup [--dry] [--update | --overwrite] [--claude-md [local]] [--settings [local] [--adopt-permissions]] [--ci] [--data-folder <dir>] [--root .ravenseat] [--target <dir>], or ravenseat setup --record, or ravenseat setup --upgrade [--dry] [--target <dir>], or ravenseat setup --preset <solo|team|unattended> [--dry]`);
+    console.error(`setup: unknown option ${unknown.join(' ')}. Use: ravenseat setup [--dry] [--update | --overwrite] [--claude-md [local]] [--settings [local] [--adopt-permissions]] [--ci] [--data-folder <dir>] [--root .ravenseat] [--target <dir>], or ravenseat setup --record, or ravenseat setup --upgrade [--dry] [--target <dir>], or ravenseat setup --preset <solo|team|unattended> [--dry], or ravenseat setup --client codex|antigravity [--apply]`);
     process.exit(2);
   }
   // --adopt-permissions (PERM-5, owner answer Q3): takes the old `Bash(ravenseat <sub>:*)` hand rules under the

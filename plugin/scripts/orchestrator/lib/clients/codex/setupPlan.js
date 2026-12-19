@@ -4,8 +4,8 @@
 //
 // buildHookPlan({ node, bridge, policy, platform, worktrees }) returns { installed: false, verified: false, hooks, requiredChecks }:
 // one command per event that runs ./bridge.cjs with the trusted policy, quoted for the platform's shell. It writes
-// nothing and registers nothing; a later setup step shows the plan, merges it with the user's own Codex settings and
-// asks before it writes. The plan registers SessionStart (compact re-injection runs there) and not PostCompact, so the
+// nothing and registers nothing; ./setupApply.js (`ravenseat setup --client codex [--apply]`) shows the plan, merges it
+// with the user's own Codex hook file and writes only with --apply. The plan registers SessionStart (compact re-injection runs there) and not PostCompact, so the
 // context is not injected twice. requiredChecks lists what must be tried on a real Codex before the plan is trusted.
 //
 // NOT VERIFIED (build plan A4, B6): the config shape (`hooks.<Event>[].hooks[] { type, command, timeout,
