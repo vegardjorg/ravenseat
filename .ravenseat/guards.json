@@ -1822,6 +1822,26 @@
         "caughtSince": null,
         "lastRed": null
       }
+    },
+    {
+      "id": "G-62",
+      "title": "No inline style in board code",
+      "explain": "The board CSP (style-src 'self') refuses a style attribute, so el(..., { style }), setAttribute('style') and style= markup under queue-board are flagged; use hidden or a class.",
+      "kind": "gate",
+      "against": {
+        "signature": null,
+        "lesson": "an inline style passed to el() is written with setAttribute and refused by style-src 'self'; use hid"
+      },
+      "command": "node --test tests/guards/gate-38.test.mjs",
+      "task": "GATE-38",
+      "built": "2026-12-19",
+      "status": "active",
+      "measures": {
+        "runs": null,
+        "redRuns": null,
+        "caughtSince": null,
+        "lastRed": null
+      }
     }
   ]
 }
