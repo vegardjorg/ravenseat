@@ -140,7 +140,7 @@ function trackCount(folder) {
 export function saveRateLimits(folder, input) {
   const RL = require('./lib/rateLimits.js');
   const next = RL.fromStatusInput(input);
-  if (!RL.shouldWrite(RL.readObserved(folder), next)) return;
+  if (!RL.shouldWrite(RL.readObserved(folder, { anyClient: true }), next)) return;
   const file = path.join(folder, RL.FILE);
   // A unique tmp name, renameWithRetry, and the tmp removed when the rename fails: several status lines write at once (GL-3).
   require('./lib/store/fileBackend.js').writeText(file, JSON.stringify(next) + '\n', { mkdir: false });

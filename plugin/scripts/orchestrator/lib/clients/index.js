@@ -350,7 +350,7 @@ function launchThroughClient(payload, cfg, opts = {}) {
  * Lazy-loads lib/capacityProvider.js so hot hooks pay zero startup cost.
  */
 function capacityThroughClient(cfg, opts = {}) {
-  const adapter = clientFor(opts.client);
+  const adapter = clientFor(opts.client ?? currentHost());
   if (typeof adapter.readCapacity === 'function') return adapter.readCapacity(cfg, opts);
   return require('../capacityProvider.js').readCapacityProvider(cfg, { ...opts, client: adapter.id });
 }

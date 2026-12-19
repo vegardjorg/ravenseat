@@ -66,7 +66,7 @@ async function main() {
   for (let i = 1; i <= attempts && !rec; i++) {
     if (i > 1) await new Promise((r) => setTimeout(r, WAIT_MS));
     const tail = UL.readTail(input.transcript);
-    if (UL.fromTranscriptTail(tail) || i === attempts) rec = UL.decide(input, { tail, observed: readObserved(folder) });
+    if (UL.fromTranscriptTail(tail) || i === attempts) rec = UL.decide(input, { tail, observed: readObserved(folder, { anyClient: true }) });
   }
   // A launched track whose launcher named its account saves the limit under that account (UL-2).
   if (rec) UL.write(folder, UL.recordFor(UL.read(folder), rec, UL.accountForSession(input, tasks)));

@@ -785,7 +785,7 @@ export function statisticsData(ctx) {
         gateRows: log.gates ?? [],
         loadRows: (log.events ?? []).filter((r) => r?.event === 'load'),
         findings,
-        observed: jsonOrNull(RATE_FILE),
+        observed: RL.forHost(jsonOrNull(RATE_FILE), { folder: path.dirname(RATE_FILE) }),
         cap: cap.cap,
         statistics: stat,
         windowDays,
@@ -1287,7 +1287,7 @@ export function statisticsData(ctx) {
     let quotaSlots = null;
     try {
       const running = (queue.tasks ?? []).filter((o) => o.status === 'running').length;
-      quotaSlots = SCHED.quotaSlotsFrom(KAP.forecast({ queue, events: usage(), observed: jsonOrNull(RATE_FILE) }), running);
+      quotaSlots = SCHED.quotaSlotsFrom(KAP.forecast({ queue, events: usage(), observed: RL.forHost(jsonOrNull(RATE_FILE), { folder: path.dirname(RATE_FILE) }) }), running);
     } catch {
       quotaSlots = null;
     }
