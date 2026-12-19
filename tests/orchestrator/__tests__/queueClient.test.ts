@@ -294,6 +294,19 @@ describe('fill launches a ready codex U task through its client when clients.cod
     expect(p.taskOf('CL1').status).toBe('running');
   });
 
+  // FILL-COMMON-PER-CLIENT-1: fill wrote one Claude-worded queue-common.md for every task, so the launched Codex task
+  // got the Claude protocol. Now each client gets its own common file and each prompt its own client's wording.
+  it('fill writes one common protocol per client, and each prompt holds its own client wording', () => {
+    const CODEX = 'as your final message (codex saves it as the report)';
+    const p = launchSetup([process.execPath, '-e', "console.log(JSON.stringify({sessionId:'cx-3'}))"]);
+    const r = p.run('fill', '--scratchpad', p.scratch);
+    expect(r.code, r.error + r.out).toBe(0);
+    expect(fs.readFileSync(path.join(p.scratch, 'queue-common.md'), 'utf8')).not.toContain(CODEX);
+    expect(fs.readFileSync(path.join(p.scratch, 'queue-common-codex.md'), 'utf8')).toContain(CODEX);
+    expect(fs.readFileSync(path.join(p.scratch, 'prompt-CX1.md'), 'utf8')).toContain(CODEX);
+    expect(fs.readFileSync(path.join(p.scratch, 'prompt-CL1.md'), 'utf8')).not.toContain(CODEX);
+  }, 120_000);
+
   it('a plain start of the launchable task (no --force) writes its mission and launches it', () => {
     const p = launchSetup([process.execPath, '-e', "console.log(JSON.stringify({sessionId:'cx-2'}))"]);
     const r = p.run('start', 'CX1', '--scratchpad', p.scratch);
