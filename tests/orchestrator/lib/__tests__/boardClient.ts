@@ -14,7 +14,8 @@ export const CLIENT = join(__dirname, '..', '..', '..', '..', 'plugin', 'scripts
 /** The board's own scripts as paths under queue-board/ ('board/core.js', ...), in the order index.html loads them. */
 export function boardScripts(): string[] {
   const html = readFileSync(join(CLIENT, 'index.html'), 'utf8');
-  return [...html.matchAll(/<script src="\/(board\/[a-z]+\.js)" defer><\/script>/g)].map((m) => m[1]);
+  // [A-Za-z]: board/lazyParts.js (BOARD-LAZY-LOAD-1) has a capital letter.
+  return [...html.matchAll(/<script src="\/(board\/[A-Za-z]+\.js)" defer><\/script>/g)].map((m) => m[1]);
 }
 
 /** All of the board's scripts joined in load order (one text, for one indirect eval or a text check). */

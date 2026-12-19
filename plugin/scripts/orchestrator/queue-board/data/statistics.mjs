@@ -1242,11 +1242,20 @@ export function statisticsData(ctx) {
   // ---- The Timeline tab (roadmap TIDSLINJE T-A; lib/queueTimeline.js) ------------------------------------------------
   // Read-only: the queue is played forward on a copy (queueSchedule.js) and nothing is written. One payload is kept per
   // key (the queue's mtime and size, the settings and the minute), so the polls of an open tab do not play it again.
-  let scheduleCache = { key: null, data: null };
-  /** The payload of GET /api/schedule; with board.timeline off only { enabled: false } (nothing is read). */
-  function scheduleData() {
+  //
+  // BOARD-LAZY-LOAD-1: measured on this repo (19.12, 1.3 MB queue.json) the whole payload took 11.4 s cold: the band
+  // (scheduleUncertainty.uncertainty) about 6 s and the backtest 3.5 to 6 s, the schedule and the rows under 0.2 s. So
+  // GET /api/schedule?part= sends three parts (QT.TIMELINE_PARTS): "bars" (what the first paint needs), then "band" and
+  // "backtest". The two slow ones answer from their last result at once ("updating") while a fresh one is built at most
+  // once per BAND_MINUTES, never on the request. Without ?part= the whole payload, as before.
+  let scheduleInput = { key: null, value: null };
+  /**
+   * The inputs of every part: the settings, the queue's stamp, the moment, the minute key, the queue and its caps (read
+   * once per key). { off: true, settings } while board.timeline is off (nothing is read).
+   */
+  function scheduleBase() {
     const settings = KK.boardTimeline(KK.config({ fresh: true }));
-    if (!settings.on) return { enabled: false, settings, version: 'off' };
+    if (!settings.on) return { off: true, settings };
     let stamp = 'none';
     try {
       const st = fs.statSync(ctx.FILE);
@@ -1256,26 +1265,92 @@ export function statisticsData(ctx) {
     }
     const now = Date.now();
     const key = QT.cacheKey({ queueStamp: stamp, settings, now });
-    if (scheduleCache.key === key) return scheduleCache.data;
-    const queue = SF.readQueueOrEmpty(ctx.FILE);
-    const caps = scheduleCaps(queue);
-    // T-C: the band is played up to 200 times (lib/scheduleUncertainty.js runsFor caps it by the open tasks), so it is
-    // kept per queue stamp and BAND_MINUTES instead of per minute; the backtest only reads the past, so it is kept per UTC
-    // day and the number of done tasks.
-    const bandKey = JSON.stringify([stamp, caps, Math.floor(now / (BAND_MINUTES * 60_000))]);
-    if (bandCache.key !== bandKey) bandCache = { key: bandKey, data: UNC.uncertainty(queue, { now, ...caps }) };
-    const doneCount = (queue.tasks ?? []).filter((o) => o?.status === 'done').length;
-    const backtestKey = JSON.stringify([Math.floor(now / 86_400_000), doneCount, (queue.tasks ?? []).length]);
-    if (backtestCache.key !== backtestKey) backtestCache = { key: backtestKey, data: UNC.backtest(queue, { now }) };
-    const extra = { uncertainty: true, band: bandCache.data, backtest: backtestCache.data };
-    const data = { enabled: true, settings, version: key, ...QT.timelineData(queue, { now, ...caps, ...extra }) };
-    scheduleCache = { key, data };
-    return data;
+    if (scheduleInput.key !== key) {
+      const queue = SF.readQueueOrEmpty(ctx.FILE);
+      scheduleInput = { key, value: { settings, stamp, now, key, queue, caps: scheduleCaps(queue) } };
+    }
+    return scheduleInput.value;
+  }
+  // T-C: the band is played up to 200 times (lib/scheduleUncertainty.js runsFor caps it by the open tasks), so it is
+  // kept per queue stamp and BAND_MINUTES instead of per minute; the backtest only reads the past, so it is kept per UTC
+  // day and the number of done tasks.
+  const bandKeyOf = (b) => JSON.stringify([b.stamp, b.caps, Math.floor(b.now / (BAND_MINUTES * 60_000))]);
+  const backtestKeyOf = (b) => {
+    const tasks = b.queue.tasks ?? [];
+    return JSON.stringify([Math.floor(b.now / 86_400_000), tasks.filter((o) => o?.status === 'done').length, tasks.length]);
+  };
+  const SLOW = {
+    band: { keyOf: bandKeyOf, build: (b) => UNC.uncertainty(b.queue, { now: b.now, ...b.caps }), get: () => bandCache, set: (c) => (bandCache = c) },
+    backtest: { keyOf: backtestKeyOf, build: (b) => UNC.backtest(b.queue, { now: b.now }), get: () => backtestCache, set: (c) => (backtestCache = c) },
+  };
+  /** The bars: the schedule, the ran part, the projects and titles, the stops (no band, no backtest). */
+  function scheduleBars(b) {
+    if (barsCache.key !== b.key) barsCache = { key: b.key, data: { enabled: true, settings: b.settings, version: b.key, ...QT.timelineData(b.queue, { now: b.now, ...b.caps }) } };
+    return barsCache.data;
+  }
+  /** A slow part built now, on these inputs (the whole payload and the very first ask). */
+  function slowNow(name, b) {
+    const s = SLOW[name];
+    const key = s.keyOf(b);
+    if (s.get().key !== key) s.set({ key, data: s.build(b), at: Date.now(), fail: null });
+    return s.get();
+  }
+  const slowTimers = {};
+  /**
+   * A slow part for ?part=: the current one; else the last one at once (updating) while a fresh one is built in the
+   * background, at most once per BAND_MINUTES; the first ask builds it here. A background build that failed keeps the
+   * last one, marked stale with the reason, until the inputs change.
+   */
+  function slowPart(name, b) {
+    const s = SLOW[name];
+    const key = s.keyOf(b);
+    const have = s.get();
+    const field = name === 'band' ? 'uncertainty' : 'backtest';
+    const answer = (c, extra) => ({ version: c.key, data: { [field]: c.data }, updating: false, ...extra });
+    if (have.key === key) return answer(have);
+    if (have.key == null) return answer(slowNow(name, b));
+    if (have.fail?.key === key) return answer(have, { stale: { error: have.fail.error, since: new Date(have.at).toISOString() } });
+    if (!slowTimers[name]) {
+      const wait = Math.max(0, BAND_MINUTES * 60_000 - (Date.now() - (have.at ?? 0)));
+      slowTimers[name] = setTimeout(() => {
+        slowTimers[name] = null;
+        let fresh = null;
+        try {
+          fresh = scheduleBase();
+          if (fresh.off) return;
+          slowNow(name, fresh);
+        } catch (e) {
+          // The last answer stays, marked stale (the Timeline says so); a change in the inputs tries again.
+          const was = s.get();
+          s.set({ ...was, fail: { key: fresh && !fresh.off ? s.keyOf(fresh) : key, error: String(e?.message ?? e) } });
+        }
+      }, wait);
+      slowTimers[name].unref?.();
+    }
+    return answer(have, { updating: true });
+  }
+  /**
+   * One part of GET /api/schedule?part=bars|band|backtest: { version, data, updating, stale? }. With board.timeline off
+   * every part is { enabled: false } with the version "off".
+   */
+  function schedulePart(part) {
+    if (!QT.TIMELINE_PARTS.includes(part)) throw new Error(`no timeline part "${part}"`);
+    const b = scheduleBase();
+    if (b.off) return { version: 'off', data: { enabled: false, settings: b.settings, version: 'off' }, updating: false };
+    if (part === 'bars') return { version: b.key, data: scheduleBars(b), updating: false };
+    return slowPart(part, b);
+  }
+  /** The payload of GET /api/schedule; with board.timeline off only { enabled: false } (nothing is read). */
+  function scheduleData() {
+    const b = scheduleBase();
+    if (b.off) return { enabled: false, settings: b.settings, version: 'off' };
+    return { ...scheduleBars(b), uncertainty: slowNow('band', b).data, backtest: slowNow('backtest', b).data };
   }
   /** T-C: how long the band is kept (minutes), and the band and backtest caches. */
   const BAND_MINUTES = 5;
   // The "Since you left" window when the board has not picked one (the seen mark; 24 h without one).
   const SINCE_DEFAULT = 'last-seen';
+  let barsCache = { key: null, data: null };
   let bandCache = { key: null, data: null };
   let backtestCache = { key: null, data: null };
 
@@ -1359,6 +1434,7 @@ export function statisticsData(ctx) {
     statisticsWarm,
     buildWindow,
     scheduleData,
+    schedulePart,
     planEffectOf,
     sinceData,
     /** Every cache of this module back to its start value (demo mode switched the paths behind them). */
@@ -1378,7 +1454,12 @@ export function statisticsData(ctx) {
         statWorker = null;
         w.worker.terminate().catch(() => {}); // error-ignored: its builds are failed by the exit handler
       }
-      scheduleCache = { key: null, data: null };
+      scheduleInput = { key: null, value: null };
+      barsCache = { key: null, data: null };
+      for (const k of Object.keys(slowTimers)) {
+        clearTimeout(slowTimers[k]);
+        slowTimers[k] = null;
+      }
       bandCache = { key: null, data: null };
       backtestCache = { key: null, data: null };
     },

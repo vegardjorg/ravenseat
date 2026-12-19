@@ -557,6 +557,7 @@ const BOARD_SCRIPTS = [
   'helptexts.js',
   'tips.js',
   'api.js',
+  'lazyParts.js',
   'cards.js',
   'draw.js',
   'views.js',

@@ -15,8 +15,10 @@
 // =============================================================
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
+import { answerPart } from './parts.mjs';
 
 const require = createRequire(import.meta.url);
+const QT = require('../../lib/queueTimeline.js');
 const AWAY = require('../../lib/awaySummary.js');
 const F = require('../../lib/queueFollow.js');
 const KK = require('../../lib/queueConfig.js');
@@ -67,8 +69,17 @@ function getSince(ctx, req, res, url) {
 }
 
 // The Timeline tab (T-A): the schedule played forward, read only. "unchanged" when the client has this version.
+// BOARD-LAZY-LOAD-1: ?part=bars|band|backtest (lib/queueTimeline.js TIMELINE_PARTS, data/statistics.mjs schedulePart)
+// answers one part through api/parts.mjs; without ?part= the whole payload, as before.
 function getSchedule(ctx, req, res, url) {
   const { json, scheduleData } = ctx;
+  if (url?.searchParams?.has('part'))
+    return answerPart(json, res, url, {
+      known: QT.TIMELINE_PARTS,
+      what: 'timeline',
+      build: (part) => ctx.schedulePart(part),
+      failText: 'Could not build the timeline',
+    });
   try {
     const d = scheduleData();
     if (url.searchParams.get('version') === d.version) return json(res, 200, { version: d.version, unchanged: true });
@@ -101,23 +112,14 @@ const STAT_PARTS = ['summary', 'cost', 'flow', 'quality', 'machine'];
  */
 async function getStatistics(ctx, req, res, url) {
   const { json, statistics } = ctx;
-  const part = url.searchParams.get('part');
-  if (part != null) {
-    if (!STAT_PARTS.includes(part)) return json(res, 400, { ok: false, message: `No statistics part "${part}".` });
-    try {
-      const s = await ctx.statisticsPart(statDays(url), part);
-      const head = { part, version: s.version, updating: Boolean(s.updating) };
-      // The refresh failed: the last answer, with the reason and its time (in "unchanged" too, so the page shows it).
-      if (s.stale) head.stale = s.stale;
-      if (url.searchParams.get('version') === s.version) return json(res, 200, { ...head, unchanged: true });
-      return json(res, 200, { ...head, data: s.data });
-    } catch (e) {
-      return json(res, 503, {
-        ok: false,
-        message: `Could not build the statistics (${e?.code ?? e?.message ?? 'unknown error'}).`,
-      });
-    }
-  }
+  // BOARD-LAZY-LOAD-1: the part answer through the shared helper (api/parts.mjs).
+  if (url.searchParams.has('part'))
+    return answerPart(json, res, url, {
+      known: STAT_PARTS,
+      what: 'statistics',
+      build: (part) => ctx.statisticsPart(statDays(url), part),
+      failText: 'Could not build the statistics',
+    });
   try {
     const s = statistics(statDays(url));
     if (url.searchParams.get('version') === s.version)

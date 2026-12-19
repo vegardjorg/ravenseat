@@ -22,6 +22,13 @@ const SC = require('./queueSchedule.js');
 const UN = require('./scheduleUncertainty.js');
 const TLL = require('./timelineLayout.js');
 
+/**
+ * BOARD-LAZY-LOAD-1: the parts of GET /api/schedule?part=, in the order the board asks them: the bars first (the
+ * schedule, the ran part, the projects and titles: under 0.3 s on this repo), then the band and the backtest (seconds
+ * each). The board draws the bars at once and fills the band and the backtest line in when they come.
+ */
+const TIMELINE_PARTS = Object.freeze(['bars', 'band', 'backtest']);
+
 /** How far back the ran part reaches: a day. */
 const RAN_WINDOW = 24 * 3_600_000;
 
@@ -213,4 +220,4 @@ function planEffect(queue, copy, option = {}) {
   return planChange(before, after, { moved: option.moved ?? [] });
 }
 
-module.exports = { RAN_WINDOW, SHIFT_MIN, PLAN_SAME, timelineData, cacheKey, applyChanges, planChange, planEffect };
+module.exports = { TIMELINE_PARTS, RAN_WINDOW, SHIFT_MIN, PLAN_SAME, timelineData, cacheKey, applyChanges, planChange, planEffect };

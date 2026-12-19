@@ -1,7 +1,8 @@
 // =============================================================
 // timeline.js: the Timeline tab (roadmap TIDSLINJE T-A; plans: gantt investigation 2026-11-18). Read only.
 //
-// Fetches GET /api/schedule (the queue played forward by lib/queueSchedule.js, the tasks that ran in the last day and the
+// Fetches GET /api/schedule in parts through board/lazyParts.js (BOARD-LAZY-LOAD-1: the bars first, then the band and
+// the backtest) (the queue played forward by lib/queueSchedule.js, the tasks that ran in the last day and the
 // project of each task) and draws it with the pure layout in lib/timelineLayout.js (window.QueueTimelineLayout):
 //   - Chart: a fixed column with the row titles and a scrolling inline SVG (no library): the time axis with ticks, a
 //     now line, the ran and running part first, then one row per focus step (or per project). A planned bar is rough:
@@ -59,40 +60,64 @@ const timelineRows = () => timelinePrefs().rows ?? 'step';
  */
 let tlFocus = null;
 
-let fetchingTimeline = false;
 /**
- * Fetches the schedule (the server answers "unchanged" for the version the board has). Draws when it changed, or
- * always with `redraw` (after a new state, whose draw was left to this fetch).
+ * BOARD-LAZY-LOAD-1: the schedule in parts (GET /api/schedule?part=, lib/queueTimeline.js TIMELINE_PARTS) through the
+ * shared helper (board/lazyParts.js): the bars first (the first paint), then the band and the backtest, which take
+ * seconds on a big queue. Each part is asked with its version ("unchanged" draws nothing). Made on the first fetch.
+ */
+let tlParts = null;
+/** A redraw asked for by the caller (a new state) that the round has not drawn yet. */
+let tlRedraw = false;
+function timelineParts() {
+  tlParts ??= lazyParts({
+    api: (u) => api(u),
+    url: (part, version) => `/api/schedule?part=${part}${version ? `&version=${encodeURIComponent(version)}` : ''}`,
+    order: () => [['bars'], ['band', 'backtest']],
+    key: () => 'timeline',
+    draw: () => {
+      timelineMerge();
+      timelineShow();
+    },
+    done: () => {
+      if (tlRedraw) timelineShow();
+    },
+  });
+  return tlParts;
+}
+/** The parts into t.timeline: data (the bars with the band and the backtest when they are in), error, and what is on its way. */
+function timelineMerge() {
+  const p = timelineParts();
+  const bars = p.get('bars');
+  const band = p.get('band');
+  const backtest = p.get('backtest');
+  t.timeline.error = bars?.error ?? null;
+  if (bars?.data) {
+    t.timeline.data = { ...bars.data, uncertainty: band?.data?.uncertainty ?? null, backtest: backtest?.data?.backtest ?? null };
+    t.timeline.version = bars.version;
+  }
+  t.timeline.later = {
+    pending: !band?.data && !band?.error,
+    error: band?.error ?? backtest?.error ?? null,
+  };
+}
+/** Draws the Timeline if it is shown; T-B: while a move is lifted or previewed the redraw waits (board/timelinemove.js catches up). */
+function timelineShow() {
+  tlRedraw = false;
+  if (t.view !== 'timeline') return;
+  if (tlHeld()) t.pending = true;
+  else draw();
+}
+/**
+ * Fetches the schedule in parts. Draws each part that changed as it lands, or once at the end with `redraw` (after a
+ * new state, whose draw was left to this fetch). A call while a round runs is kept and runs after it.
  */
 async function getTimeline(redraw = false) {
   if (!t.key || !timelineOn()) {
     if (redraw && t.view === 'timeline') draw();
     return;
   }
-  if (fetchingTimeline) return;
-  fetchingTimeline = true;
-  let changed = redraw;
-  try {
-    const q = t.timeline.version ? `?version=${encodeURIComponent(t.timeline.version)}` : '';
-    const answer = await api(`/api/schedule${q}`);
-    if (t.timeline.error) changed = true;
-    t.timeline.error = null;
-    if (!answer.unchanged) {
-      t.timeline.data = answer.data;
-      t.timeline.version = answer.version;
-      changed = true;
-    }
-  } catch (e) {
-    changed = changed || t.timeline.error !== e.message;
-    t.timeline.error = e.message;
-  } finally {
-    fetchingTimeline = false;
-    // T-B: while a move is lifted or previewed the redraw waits (board/timelinemove.js catches up afterwards).
-    if (changed && t.view === 'timeline') {
-      if (tlHeld()) t.pending = true;
-      else draw();
-    }
-  }
+  if (redraw) tlRedraw = true;
+  await timelineParts().fetch();
 }
 
 /** An SVG element with attributes (text via the `text` key, never as markup). */
@@ -539,7 +564,11 @@ function drawTimeline() {
     return;
   }
   if (!d) {
-    view.append(el('p', { class: 'empty', text: t.timeline.error ? `Could not build the timeline: ${t.timeline.error}` : 'Playing the queue forward …' }));
+    view.append(
+      t.timeline.error
+        ? el('p', { class: 'empty', text: `Could not build the timeline: ${t.timeline.error}` })
+        : lazyPending('Playing the queue forward …'),
+    );
     return;
   }
   const s = d.schedule ?? {};
@@ -609,7 +638,10 @@ function drawTimeline() {
   if (d.uncertainty && !d.uncertainty.enough && d.uncertainty.reason) notes.push(d.uncertainty.reason);
   if (d.uncertainty?.enough && d.backtest?.text) notes.push(d.backtest.text);
   if (d.uncertainty?.agree?.text) notes.push(d.uncertainty.agree.text);
+  // BOARD-LAZY-LOAD-1: the band and the backtest come after the bars; while they are on their way, the shared placeholder.
+  if (t.timeline.later?.error) notes.push(`Could not work out the likely range per step: ${t.timeline.later.error}`);
   for (const n of notes) view.append(el('p', { class: 'tl-note', text: n }));
+  if (t.timeline.later?.pending) view.append(lazyPending('Working out the likely range per step …'));
   restoreTimelineFocus(view);
 }
 

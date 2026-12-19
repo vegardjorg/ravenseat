@@ -27,6 +27,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - The Dependencies tab gives the graph more room: the longest chain and the counts fit on one line beside the toolbar, a queue lock is one line with a Show list, and the Display and Legend buttons centre their text.
 - The Statistics card "Guard decisions" shows 10 tracks a page with Previous and Next instead of one long list.
 - Statistics shows Needs attention as one row of short chips (full text in a tooltip, the rest behind "+N more"), the five key figures as one compact line each with their details in a tooltip, and the sub-tabs stay at the top while the page scrolls.
+- The Timeline draws its bars at once (about 1 s cold instead of 8 to 11 s) and fills in the likely range and the backtest after; parts that load show a moving loading bar, the same one in Timeline and Settings.
 
 ### Hardened
 - With another client recorded as the host, the cost and activity readers and the default mission text follow that host and read nothing in Claude's format, while the guard hooks keep reading their own Claude payload.
