@@ -1059,7 +1059,8 @@ export function saveMeasurement(o, m) {
 }
 /**
  * "Cost X: $12.3 (3 agent(s), 25.1 mill. tokens, 140 turns) · findings H=0 M=1 L=2 (1 report(s))"; for a task whose
- * client reports no token use "Cost X: not measured (client codex reports no token use) · ..." (CLW-4).
+ * client reports no token use "Cost X: not measured (client codex reports no token use) · ..." (CLW-4), or with the
+ * tokens its attempts recorded and still no $ (CLIENT-USAGE-COST-1).
  */
 export function measurementLine(o) {
   const C = require('./lib/costMeasures.js');
@@ -1067,7 +1068,7 @@ export function measurementLine(o) {
   const k = client ? null : o.cost;
   const head = k
     ? `Cost ${o.id}: $${k.usd} (${k.agents.length} agent(s), ${(k.tokens.sum / 1e6).toFixed(1)} mill. tokens, ${k.turns} turns)`
-    : `Cost ${o.id}: ${client ? C.notMeasuredText(client) : C.NOT_MEASURED}`;
+    : `Cost ${o.id}: ${client ? C.notMeasuredText(client, C.recordedUsage(o)) : C.NOT_MEASURED}`;
   return (
     head +
     (o.findings

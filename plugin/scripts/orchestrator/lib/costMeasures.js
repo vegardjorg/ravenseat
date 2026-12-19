@@ -1227,8 +1227,39 @@ function usageNotMeasured(task, reportsUsage = clientReportsUsage) {
   return id ?? require('./clients/index.js').clientIds()[0];
 }
 
-/** "not measured (client codex reports no token use)": the text for one such task. */
-function notMeasuredText(client) {
+/**
+ * CLIENT-USAGE-COST-1: the token use a launched client's own event stream recorded on the task's attempts
+ * (attempts[].usage, source 'client-events', CLIENT-EVENTS-1), summed: { input, output, cached, attempts }, or null when
+ * no attempt has whole counts. `cached` sums the attempts that know it (null when none does); it is a part of input.
+ */
+function recordedUsage(task) {
+  const count = (v) => Number.isSafeInteger(v) && v >= 0;
+  let input = 0;
+  let output = 0;
+  let cached = null;
+  let attempts = 0;
+  for (const a of Array.isArray(task?.attempts) ? task.attempts : []) {
+    const u = a?.usage;
+    if (!u || u.source !== 'client-events' || !count(u.input) || !count(u.output)) continue;
+    input += u.input;
+    output += u.output;
+    if (count(u.cached)) cached = (cached ?? 0) + u.cached;
+    attempts += 1;
+  }
+  return attempts ? { input, output, cached, attempts } : null;
+}
+
+/** "12,345 input (9,000 cached), 678 output tokens": recorded token counts as text. */
+function usageTokensText(u) {
+  return `${fmt(u.input)} input${u.cached == null ? '' : ` (${fmt(u.cached)} cached)`}, ${fmt(u.output)} output tokens`;
+}
+
+/**
+ * "not measured (client codex reports no token use)": the text for one such task. With `usage` (recordedUsage) the
+ * tokens the run recorded are named, and the $ stays not measured: there is no price source for that client's models.
+ */
+function notMeasuredText(client, usage = null) {
+  if (usage) return `${NOT_MEASURED} in dollars (client ${client} recorded ${usageTokensText(usage)}; no price source)`;
   return `${NOT_MEASURED} (client ${client} reports no token use)`;
 }
 
@@ -1248,7 +1279,7 @@ function measuredQueue(queue, { drop = true, reportsUsage = clientReportsUsage }
       tasks.push(o);
       continue;
     }
-    notMeasured.push({ id: o.id, class: o.class ?? null, status: o.status ?? null, started: o.started ?? null, done: o.done ?? null, client });
+    notMeasured.push({ id: o.id, class: o.class ?? null, status: o.status ?? null, started: o.started ?? null, done: o.done ?? null, client, usage: recordedUsage(o) });
     if (drop) continue;
     const { cost: _cost, ...rest } = o;
     tasks.push(rest);
@@ -1278,8 +1309,18 @@ function notMeasuredLine(notMeasured, { since = null } = {}) {
   const per = new Map();
   for (const x of done) per.set(x.client, (per.get(x.client) ?? 0) + 1);
   const clients = [...per].map(([c, n]) => `${c} ${n}`).join(', ');
+  // CLIENT-USAGE-COST-1: the tokens their own event streams recorded, summed; still no dollars (no price source).
+  const used = done.map((x) => x.usage).filter(Boolean);
+  const sum = used.length
+    ? {
+        input: used.reduce((s, u) => s + u.input, 0),
+        output: used.reduce((s, u) => s + u.output, 0),
+        cached: used.some((u) => u.cached != null) ? used.reduce((s, u) => s + (u.cached ?? 0), 0) : null,
+      }
+    : null;
   return (
     `Not measured: ${done.length} task(s) ran in a client that reports no token use (${clients}). ` +
+    (sum ? `${used.length} of them recorded ${usageTokensText(sum)} (no price source). ` : '') +
     'Their cost and agent time are unknown, never $0, so they are left out of the figures below.'
   );
 }
@@ -1674,6 +1715,7 @@ module.exports = {
   wasteLines,
   NOT_MEASURED,
   usageNotMeasured,
+  recordedUsage,
   notMeasuredText,
   measuredQueue,
   startedSince,

@@ -1,0 +1,1 @@
+Changed: cost lines in `info`, the measurement line and the cost report's not-measured note now show the tokens a launched Codex or Antigravity run recorded; dollars stay "not measured" until a price source is chosen.
