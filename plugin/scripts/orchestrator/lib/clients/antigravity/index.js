@@ -23,7 +23,8 @@
 // The adapter shape is the contract in lib/clients/index.js; lib/__tests__/antigravityAdapter.test.ts runs the
 // clientContract checks on it directly. The hook codec (./hooks.js), the policy binding (./policy.js), the bridge
 // (./bridge.cjs), the stream reducer (./events.js), the work kinds (./work.js) and the setup plan (./setupPlan.js) ride
-// along as data for build plan B4-B9.
+// along as data for build plan B4-B9. CLIENT-EVENTS-1: readOutput runs a launched run's output file through ./events.js;
+// receive calls it through lib/trackActivity.js outputResult (tested in lib/__tests__/clientEvents.test.ts).
 // =============================================================
 'use strict';
 
@@ -34,6 +35,33 @@ const cliEvents = require('./events.js');
 const work = require('./work.js');
 
 const EXECUTIONS = Object.freeze(['native', 'cli']);
+
+/**
+ * CLIENT-EVENTS-1: what a launched run's output file (the `agy --output-format stream-json` stream, lib/clientLaunch.js
+ * withOutputFile) says, through ./events.js. `denials` are the soft denials the stream recorded (a tool refused in
+ * headless mode while agy exits 0), or the blocked result's own reason; `failure` is a failed state's error; `usage` the
+ * token use the stream gave (null: not measured). The state is as the stream left it (no finish(): the queue does not
+ * know the exit code of a launched run).
+ * @param {string} text the output file's content
+ * @param {{ attemptId?: string }} [o]
+ * @returns {{ client: string, state: string, denials: string[], failure: string|null, usage: object|null, lines: number,
+ *   bad: number, firstError: string|null }}
+ */
+function readOutput(text, { attemptId = 'a0' } = {}) {
+  const r = require('../../clientLaunch.js').foldEvents(cliEvents, text, attemptId);
+  const s = r.state;
+  const denials = s.softDenied?.length ? [...s.softDenied] : s.state === 'blocked' ? [s.error ?? 'Headless run was soft-denied'] : [];
+  return {
+    client: 'antigravity',
+    state: s.state,
+    denials,
+    failure: s.state === 'failed' ? (s.error ?? 'Antigravity reported an error') : null,
+    usage: s.usage ?? null,
+    lines: r.lines,
+    bad: r.bad,
+    firstError: r.firstError,
+  };
+}
 /**
  * The read-only and the writing roles, from ./hooks.js (AG-SEC-1: one list, so every role dispatched here passes the
  * hook's role check). Any role in neither list throws (fix round 1, security L1).
@@ -342,6 +370,7 @@ function forExecution(execution) {
     work,
     readiness: READINESS,
     forExecution,
+    readOutput,
   };
 
   if (execution === 'native') {

@@ -12,6 +12,8 @@
 //      time of their newest row (each transcript through its own client, transcriptFinder; HN-2),
 //   4. the newest mtime in the worktree (skips node_modules and .git, at most `maxEntries` entries).
 // Everything is read-only and never throws: a source that cannot be read simply gives nothing.
+// CLIENT-EVENTS-1: launchedOutput and outputResult read a launched client run's output file through its adapter
+// (readOutput, the client's events.js) for receive: soft denials make the delivery PARTIAL, token use goes on the attempt.
 // =============================================================
 'use strict';
 
@@ -201,32 +203,125 @@ function heartbeatMs(file) {
  * What the queue can see of a launched track's life (GONE-LAUNCHED), the `launch` input of lib/logic/attempt.js goneAgent:
  * null when the attempt was not launched with a pid or a heartbeat file (nothing to check, as before).
  * @param {{ at?: unknown, pid?: unknown, heartbeat_file?: unknown, mode?: string }|null|undefined} launched
- * @param {{ alive?: ((holder: { pid: number, started: unknown }) => boolean)|null, readBeat?: (file: string) => number|null }} [o]
- * @returns {null | { pid: number|null, pidDead: boolean, heartbeat: boolean, beatMs: number|null, atMs: number|null }}
+ * `report` is the attempt's own report path (artifacts.report), used when the launch recorded no report_file.
+ * @param {{ alive?: ((holder: { pid: number, started: unknown }) => boolean)|null, readBeat?: (file: string) => number|null,
+ *   report?: string|null, mtime?: (file: string) => number|null }} [o]
+ * @returns {null | { pid: number|null, pidDead: boolean, heartbeat: boolean, beatMs: number|null, atMs: number|null,
+ *   outMs: number|null, delivered: boolean }}
  */
-function launchedLife(launched, { alive = null, readBeat = heartbeatMs } = {}) {
+function launchedLife(launched, { alive = null, readBeat = heartbeatMs, report = null, mtime = mtimeOf } = {}) {
   if (!launched || typeof launched !== 'object') return null;
   const pid = Number.isInteger(launched.pid) && launched.pid > 0 && launched.mode !== 'cloud' ? launched.pid : null;
   const file = typeof launched.heartbeat_file === 'string' && launched.heartbeat_file ? launched.heartbeat_file : null;
   if (!pid && !file) return null;
   const isAlive = alive ?? ((h) => require('./pidIdentity.js').holderAlive(h));
+  const str = (v) => (typeof v === 'string' && v ? v : null);
+  // CLIENT-EVENTS-1: the pid's own start time when the launch could read it (pid_started), else the launch time. Either
+  // way a live pid that started later than that (the pid was reused by a newer process) is not this run (holderAlive).
+  const started = str(launched.pid_started) ?? launched.at ?? null;
   let pidDead = false;
   try {
-    pidDead = pid ? !isAlive({ pid, started: launched.at ?? null }) : false;
+    pidDead = pid ? !isAlive({ pid, started }) : false;
   } catch {
     pidDead = false; // error-ignored: a pid that cannot be judged is not called dead
   }
   const atMs = Date.parse(String(launched.at ?? ''));
-  return { pid, pidDead, heartbeat: !!file, beatMs: file ? readBeat(file) : null, atMs: Number.isFinite(atMs) ? atMs : null };
+  const at = Number.isFinite(atMs) ? atMs : null;
+  const out = str(launched.output_file);
+  const reportFile = str(launched.report_file) ?? str(report);
+  const reportMs = reportFile ? mtime(reportFile) : null;
+  return {
+    pid,
+    pidDead,
+    heartbeat: !!file,
+    beatMs: file ? readBeat(file) : null,
+    atMs: at,
+    // CLIENT-EVENTS-1: the output file's last write (a sign of life) and a report written since the launch (delivered).
+    outMs: out ? mtime(out) : null,
+    delivered: Number.isFinite(reportMs) && (at == null || reportMs >= at),
+  };
 }
+
+/** The largest output file receive reads (CLIENT-EVENTS-1); a larger one is named as not read, never read in part. */
+const MAX_OUTPUT_BYTES = 64 * 1024 * 1024;
+
+/**
+ * CLIENT-EVENTS-1: a launched attempt's output file read through its client's adapter (readOutput, which runs the
+ * client's events.js). Null when there is nothing to read: no attempt, no output_file recorded, a client without
+ * readOutput, or no file (the launcher wrote none). A file that is there but cannot be read, or is over
+ * MAX_OUTPUT_BYTES, gives `unread` with the reason, never an empty reading. Never throws.
+ * @param {object|null} attempt the task's current attempt
+ * @param {{ clients?: object, readText?: (file: string) => string, sizeOf?: (file: string) => number|null }} [o]
+ * @returns {null | { client: string, attempt: string|null, file: string, unread?: string, state?: string,
+ *   denials?: string[], failure?: string|null, usage?: object|null, lines?: number, bad?: number, firstError?: string|null }}
+ */
+function launchedOutput(attempt, { clients = null, readText = (f) => fs.readFileSync(f, 'utf8'), sizeOf = (f) => fs.statSync(f).size } = {}) {
+  const file = typeof attempt?.launched?.output_file === 'string' && attempt.launched.output_file ? attempt.launched.output_file : null;
+  if (!file) return null;
+  let adapter;
+  try {
+    adapter = (clients ?? require('./clients/index.js')).clientFor(attempt.client ?? null);
+  } catch {
+    return null; // error-ignored: an unknown client has no reader; the launch recorded a file for a known one only
+  }
+  if (typeof adapter?.readOutput !== 'function') return null;
+  const head = { client: adapter.id, attempt: attempt.id ?? null, file };
+  let size;
+  try {
+    size = sizeOf(file);
+  } catch (e) {
+    if (e?.code === 'ENOENT') return null; // no output written: nothing to say
+    return { ...head, unread: String(e?.code ?? e?.message ?? e) };
+  }
+  if (size > MAX_OUTPUT_BYTES) return { ...head, unread: `${size} bytes, over the ${MAX_OUTPUT_BYTES} byte limit` };
+  try {
+    return { ...head, ...adapter.readOutput(readText(file), { attemptId: attempt.id ?? 'a0' }) };
+  } catch (e) {
+    return { ...head, unread: String(e?.message ?? e).slice(0, 200) };
+  }
+}
+
+/**
+ * CLIENT-EVENTS-1, receive's one call (WIRE in cli/merge/receive.mjs): the task's current attempt's output read
+ * (launchedOutput), its lines printed (lib/logic/attempt.js outputLines) and the RESULT receive goes on with
+ * (applyOutput: PARTIAL on a soft denial or the stream's failure, with client_output and client_usage). A result that
+ * already carries client_output was read before (the report route), so it is returned as it is and nothing is printed
+ * twice. A task that was not launched with an output file: the result as it was, no line.
+ * @param {object} o the queue task
+ * @param {object|null} result the parsed RESULT line
+ * @param {{ log?: (line: string) => void, ravenseat?: string, clients?: object, readText?: (file: string) => string,
+ *   sizeOf?: (file: string) => number|null }} [opts]
+ * @returns {object|null}
+ */
+function outputResult(o, result, { log = console.log, ravenseat = 'ravenseat', ...read } = {}) {
+  if (result?.client_output) return result;
+  const AT = require('./logic/attempt.js');
+  const x = AT.current(o);
+  // Fix round 1 (review L3): one receive may ask twice for the same output (the no-commit --force route reads it for the
+  // report verdict and again for the result). The reading is kept per task, attempt and file for this process, so its
+  // lines print once and the second ask gets the same reading.
+  const key = `${o?.id ?? '?'}\0${x?.id ?? ''}\0${x?.launched?.output_file ?? ''}`;
+  let reading = readings.get(key);
+  if (!reading) {
+    reading = launchedOutput(x, read);
+    if (!reading) return result;
+    readings.set(key, reading);
+    for (const l of AT.outputLines(o?.id ?? '?', reading, ravenseat)) log(l);
+  }
+  return AT.applyOutput(result, reading);
+}
+
+/** The output readings outputResult has printed in this process (fix round 1, review L3). */
+const readings = new Map();
 
 /**
  * The running attempts whose agent is gone (IN-16, lib/logic/attempt.js goneAgent): per task in running or review, the
  * current attempt after the rows, its agent's transcript (mtime and session), the agent's newest row, the sessions with a
  * SessionEnd row and the orchestrator cursor. An attempt started by tracks.launch (GONE-LAUNCHED: markLaunched stored
  * `launched` { at, pid, heartbeat_file, mode }) is checked too, also without a session id: its pid through
- * lib/pidIdentity.js holderAlive (pid reuse: started = launched.at; not for mode cloud, whose pid is not on this machine)
- * and its heartbeat file (launchedLife). Read only; a source that cannot be read gives nothing, so nothing is said.
+ * lib/pidIdentity.js holderAlive (pid reuse: started = launched.pid_started, else launched.at; not for mode cloud, whose
+ * pid is not on this machine) and its heartbeat file (launchedLife). CLIENT-EVENTS-1: a report written since the launch
+ * means the run delivered, so its dead pid is no GONE sign, and the output file's mtime counts as a sign of life. Read only; a source that cannot be read gives nothing, so nothing is said.
  * HN-2: the transcript is read through the attempt's own client (transcriptsOf(attempt), lib/clients/index.js). For a
  * client that keeps no transcript only the launch sign can say gone; the missing transcript never does, and without a
  * launch sign the attempt is `unknown` (goneReading).
@@ -268,7 +363,7 @@ function goneReading({
     if (!['running', 'review'].includes(o?.status) || o.cloud || !AT.hasOpen(o.attempts)) continue;
     const x = AT.current({ attempts: AT.deriveRunning(o.attempts, rows ?? [], { taskId: o.id }).attempts });
     if (x?.state !== 'running') continue;
-    const launch = launchedLife(x.launched, { alive, readBeat });
+    const launch = launchedLife(x.launched, { alive, readBeat, report: x.artifacts?.report ?? null });
     if (!x.session_id && !launch) continue;
     // A client without transcripts (fix round 1, M1): only the transcript signs drop (transcript null); the launch sign
     // (dead pid, stale heartbeat) still counts, so a launched Codex track can be gone. Unknown only when nothing is said.
@@ -304,4 +399,7 @@ module.exports = {
   launchedLife,
   heartbeatMs,
   SKIP_DIRS,
+  MAX_OUTPUT_BYTES,
+  launchedOutput,
+  outputResult,
 };

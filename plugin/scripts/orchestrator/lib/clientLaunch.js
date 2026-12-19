@@ -23,7 +23,15 @@
 // as it is, so cloud routing (logic/cloud.js, cloudAutoSend.js), pick and resume never treat a launchable task as an
 // agent task (review fix round 1, M1). The wiring is in the track's WIRE lines. Pure apart from the lazy requires; no
 // process is started here.
-// Tested in tests/orchestrator/lib/__tests__/clientLaunch.test.ts.
+//
+// CLIENT-EVENTS-1 (level 2): a launched client run leaves two things the queue reads later. withOutputFile adds
+// `output_file` to the launch file (<report folder>/client-output-<attempt>.jsonl, only for a client whose adapter has
+// readOutput): the launcher writes the run's event stream there (`codex exec --json`, `agy --output-format
+// stream-json`). launchFacts gives markLaunched the launched pid's own start time (lib/pidIdentity.js processStartMs;
+// null where it is not cheap to read), the output file and the report file, so lib/trackActivity.js can tell a dead or
+// reused pid from a live one and a delivered run from a gone one. foldEvents runs an output file through a client's
+// events.js (the adapters' readOutput); receive reads it through lib/trackActivity.js outputResult.
+// Tested in tests/orchestrator/lib/__tests__/clientLaunch.test.ts and clientEvents.test.ts.
 // =============================================================
 'use strict';
 
@@ -213,6 +221,90 @@ function setupProblems(clientsCfg) {
   return problems;
 }
 
+/** An attempt id that may go into a file name (as reserve writes them: a<N>). */
+const PLAIN_ID = /^[A-Za-z0-9][A-Za-z0-9_.-]*$/;
+
+/**
+ * CLIENT-EVENTS-1: where a launched run's event stream goes: next to its report, one file per attempt, so an earlier
+ * attempt's stream is never read as this one's. Null for a client without readOutput (Claude: its transcript is the
+ * record) or a launch without a report file.
+ * @param {{ client?: string|null, report_file?: string|null, attempt_id?: string|null }} payload the launch payload
+ * @param {{ clients?: object }} [deps]
+ * @returns {string|null}
+ */
+function outputFileFor(payload, { clients = registry() } = {}) {
+  let adapter;
+  try {
+    adapter = clients.clientFor(payload?.client ?? null);
+  } catch {
+    return null; // error-ignored: an unknown client has no events reader, so it gets no output file
+  }
+  if (typeof adapter?.readOutput !== 'function') return null;
+  const report = typeof payload?.report_file === 'string' && payload.report_file ? payload.report_file : null;
+  if (!report) return null;
+  const attempt = typeof payload.attempt_id === 'string' && PLAIN_ID.test(payload.attempt_id) ? `-${payload.attempt_id}` : '';
+  return require('node:path').join(require('node:path').dirname(report), `client-output${attempt}.jsonl`);
+}
+
+/** The launch payload with its output_file (outputFileFor), or as it was when the client has none. */
+function withOutputFile(payload, deps) {
+  const file = outputFileFor(payload, deps);
+  return file ? { ...payload, output_file: file } : payload;
+}
+
+/**
+ * CLIENT-EVENTS-1: what markLaunched stores besides the launcher's answer: the launched pid's own start time (ISO; null
+ * when it cannot be read cheaply, on Windows and macOS, or for a cloud launch whose pid is not on this machine), the
+ * output file and the report file. Never throws.
+ * @param {{ mode?: string, output_file?: string|null, report_file?: string|null }} payload
+ * @param {{ pid?: unknown }} res the launcher's answer (trackLauncher.launchTrack)
+ * @param {{ startTimeOf?: (pid: number) => number }} [o]
+ * @returns {{ pidStarted: string|null, outputFile: string|null, reportFile: string|null }}
+ */
+function launchFacts(payload, res, { startTimeOf = (pid) => require('./pidIdentity.js').processStartMs(pid) } = {}) {
+  const pid = Number.isInteger(res?.pid) && res.pid > 0 && payload?.mode !== 'cloud' ? res.pid : null;
+  let ms = NaN;
+  try {
+    ms = pid ? Number(startTimeOf(pid)) : NaN;
+  } catch {
+    ms = NaN; // error-ignored: no start time; liveness then uses the launch time, as before
+  }
+  const str = (v) => (typeof v === 'string' && v ? v : null);
+  return {
+    pidStarted: Number.isFinite(ms) && ms > 0 ? new Date(ms).toISOString() : null,
+    outputFile: str(payload?.output_file),
+    reportFile: str(payload?.report_file),
+  };
+}
+
+/**
+ * CLIENT-EVENTS-1: one output file through a client's events.js (initial, then parse and reduce per line). The exit code
+ * of a launched run is not known to the queue, so finish() is not called: the caller reads the state as the stream left
+ * it. A line that does not parse, or that the reducer refuses (a late event after a terminal state), is counted and
+ * skipped, so a later soft denial is still seen.
+ * @param {{ initial: Function, parse: Function, reduce: Function }} events
+ * @param {string} text
+ * @param {string} attemptId
+ * @returns {{ state: object, lines: number, bad: number, firstError: string|null }}
+ */
+function foldEvents(events, text, attemptId) {
+  let state = events.initial(attemptId);
+  let lines = 0;
+  let bad = 0;
+  let firstError = null;
+  for (const line of String(text ?? '').split(/\r?\n/)) {
+    if (!line.trim()) continue;
+    lines += 1;
+    try {
+      state = events.reduce(state, events.parse(line));
+    } catch (e) {
+      bad += 1;
+      firstError ??= String(e?.message ?? e).slice(0, 200);
+    }
+  }
+  return { state, lines, bad, firstError };
+}
+
 module.exports = {
   READ_ONLY_CLASSES,
   clientSetting,
@@ -225,4 +317,9 @@ module.exports = {
   releaseHeld,
   applyLaunchFailed,
   setupProblems,
+  // CLIENT-EVENTS-1
+  outputFileFor,
+  withOutputFile,
+  launchFacts,
+  foldEvents,
 };

@@ -1,0 +1,320 @@
+// =============================================================
+// clientEvents.test.ts: a launched Codex/Antigravity run, level 2 (CLIENT-EVENTS-1).
+//
+// (1) Life: markLaunched keeps the pid's own start time, the output file and the report file; lib/trackActivity.js
+// launchedLife and goneAttempts then call a dead (or reused) pid without a report gone, and never a live one or one that
+// delivered. (2) Output: the adapters' readOutput runs a launched run's output file through the client's events.js, and
+// trackActivity.outputResult gives receive the SOFT DENIED line and a PARTIAL result, and the token use for the attempt
+// (attempt.recordReceive). The event lines are the ones the events.js tests use; no client runs, no process starts.
+// =============================================================
+import { afterEach, describe, expect, it } from 'vitest';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+type Row = Record<string, unknown>;
+/* eslint-disable @typescript-eslint/no-require-imports */
+const AT = require('../../../../plugin/scripts/orchestrator/lib/logic/attempt.js');
+const TA = require('../../../../plugin/scripts/orchestrator/lib/trackActivity.js');
+const CLN = require('../../../../plugin/scripts/orchestrator/lib/clientLaunch.js');
+const PI = require('../../../../plugin/scripts/orchestrator/lib/pidIdentity.js');
+const CX = require('../../../../plugin/scripts/orchestrator/lib/clients/codex/index.js');
+const AG = require('../../../../plugin/scripts/orchestrator/lib/clients/antigravity/index.js');
+const CL = require('../../../../plugin/scripts/orchestrator/lib/clients/index.js');
+/* eslint-enable @typescript-eslint/no-require-imports */
+
+const NOW = Date.parse('2026-12-19T12:00:00.000Z');
+const OLD = new Date(NOW - 60 * 60_000).toISOString(); // launched an hour ago, over the 20 min quiet clock
+const jsonl = (list: object[]) => list.map((e) => JSON.stringify(e)).join('\n');
+
+// The event lines of the events.js tests (antigravityAdapter.test.ts, clientCodexEvents.test.ts).
+const AG_SOFT_DENIED = [
+  { type: 'init', conversation_id: 'c-99', cwd: '/repo/w', permission_mode: 'default' },
+  { type: 'step_update', conversation_id: 'c-99', soft_denied: true, reason: 'run_command requires user approval' },
+  { type: 'result', status: 'ok', result: 'Could not run command' },
+];
+const AG_CLEAN = [
+  { type: 'init', conversation_id: 'c-100', cwd: '/repo/w' },
+  { type: 'step_update', usage: { input_tokens: 100, output_tokens: 25, cached_input_tokens: 40 } },
+  { type: 'result', status: 'ok', result: 'RESULT status=DONE' },
+];
+const CX_CLEAN = [
+  { type: 'thread.started', thread_id: 't-1' },
+  { type: 'turn.started' },
+  { type: 'item.completed', item: { type: 'agent_message', text: 'RESULT status=DONE' } },
+  { type: 'turn.completed', usage: { input_tokens: 1200, cached_input_tokens: 200, output_tokens: 300 } },
+];
+const CX_FAILED = [
+  { type: 'thread.started', thread_id: 't-2' },
+  { type: 'turn.started' },
+  { type: 'error', message: 'sandbox refused the command' },
+  { type: 'turn.failed', error: { message: 'sandbox refused the command' } },
+];
+
+const dirs: string[] = [];
+function tmp() {
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'client-events-'));
+  dirs.push(d);
+  return d;
+}
+afterEach(() => {
+  for (const d of dirs.splice(0)) fs.rmSync(d, { recursive: true, force: true });
+});
+
+function task(launched: Row, extra: Row = {}) {
+  return {
+    id: 'T',
+    status: 'running',
+    attempts: [{ id: 'a1', client: 'codex', state: 'running', round: 0, reserved: OLD, started: OLD, launched, ...extra }],
+  };
+}
+function gone(tasks: unknown[], o: Row = {}) {
+  return TA.goneAttempts({ tasks, rows: [], find: () => null, sessionOf: () => null, now: NOW, quietMin: 20, readBeat: () => null, ...o });
+}
+const dead = () => false;
+const alive = () => true;
+/** The real pid-reuse rule (pidIdentity.holderAlive) on a pid that answers, whose own start time is `ownMs`. */
+const liveSince = (ownMs: number) => (h: Row) =>
+  PI.holderAlive(h, { isAlive: () => true, startTimeOf: () => ownMs, uptime: 10 * 86_400, now: NOW, zombie: null });
+
+describe('acceptance 1: a launched track whose pid is dead and that has no track-result.md shows as gone', () => {
+  it('dead pid, no report at the recorded report_file: GONE launched-dead by pid', () => {
+    const report = path.join(tmp(), 'track-result.md');
+    const out = gone([task({ at: OLD, pid: 4242, mode: 'local', report_file: report })], { alive: dead });
+    expect(out).toHaveLength(1);
+    expect(out[0]).toMatchObject({ id: 'T', attempt: 'a1', sign: 'launched-dead', by: 'pid', pid: 4242 });
+  });
+
+  it('a report from before the launch (an earlier round) does not count as delivered: still GONE', () => {
+    const report = path.join(tmp(), 'track-result.md');
+    fs.writeFileSync(report, 'RESULT status=DONE');
+    const before = new Date(NOW - 2 * 60 * 60_000);
+    fs.utimesSync(report, before, before);
+    expect(gone([task({ at: OLD, pid: 4242, mode: 'local', report_file: report })], { alive: dead })).toHaveLength(1);
+  });
+
+  it('dead pid with a report written since the launch: delivered, not gone (also through the attempt artifacts)', () => {
+    const report = path.join(tmp(), 'track-result.md');
+    fs.writeFileSync(report, 'RESULT status=DONE');
+    const since = new Date(NOW - 30 * 60_000);
+    fs.utimesSync(report, since, since);
+    expect(gone([task({ at: OLD, pid: 4242, mode: 'local', report_file: report })], { alive: dead })).toEqual([]);
+    expect(gone([task({ at: OLD, pid: 4242, mode: 'local' }, { artifacts: { report } })], { alive: dead })).toEqual([]);
+  });
+
+  it('dead pid whose output file was written within the quiet time: not gone yet', () => {
+    const dir = tmp();
+    const out = path.join(dir, 'client-output-a1.jsonl');
+    fs.writeFileSync(out, jsonl(CX_CLEAN.slice(0, 2)));
+    fs.utimesSync(out, new Date(NOW - 60_000), new Date(NOW - 60_000));
+    const t = task({ at: OLD, pid: 4242, mode: 'local', output_file: out, report_file: path.join(dir, 'track-result.md') });
+    expect(gone([t], { alive: dead })).toEqual([]);
+    const old = new Date(NOW - 50 * 60_000);
+    fs.utimesSync(out, old, old);
+    expect(gone([t], { alive: dead })).toHaveLength(1);
+  });
+});
+
+describe('acceptance 3: never a live process called gone, never a reused pid kept alive', () => {
+  it('a live launched pid (the real rule, started when recorded): not gone', () => {
+    const report = path.join(tmp(), 'track-result.md');
+    const started = NOW - 61 * 60_000;
+    const t = task({ at: OLD, pid: 4242, mode: 'local', pid_started: new Date(started).toISOString(), report_file: report });
+    expect(gone([t], { alive: liveSince(started) })).toEqual([]);
+    expect(gone([t], { alive })).toEqual([]);
+  });
+
+  it('a pid reused by a newer process (it started after the recorded start): GONE, with pid_started or launched.at', () => {
+    const report = path.join(tmp(), 'track-result.md');
+    const reusedAt = NOW - 10 * 60_000;
+    const withStart = task({ at: OLD, pid: 4242, mode: 'local', pid_started: new Date(NOW - 61 * 60_000).toISOString(), report_file: report });
+    expect(gone([withStart], { alive: liveSince(reusedAt) })[0]).toMatchObject({ sign: 'launched-dead', by: 'pid' });
+    const withoutStart = task({ at: OLD, pid: 4242, mode: 'local', report_file: report });
+    expect(gone([withoutStart], { alive: liveSince(reusedAt) })[0]).toMatchObject({ sign: 'launched-dead', by: 'pid' });
+  });
+
+  it('the pid-reuse check is given the pid own start time when the launch recorded it, else the launch time', () => {
+    const seen: Row[] = [];
+    const spy = (h: Row) => (seen.push(h), true);
+    const ps = new Date(NOW - 61 * 60_000).toISOString();
+    gone([task({ at: OLD, pid: 4242, mode: 'local', pid_started: ps })], { alive: spy });
+    gone([task({ at: OLD, pid: 4242, mode: 'local' })], { alive: spy });
+    expect(seen).toEqual([{ pid: 4242, started: ps }, { pid: 4242, started: OLD }]);
+  });
+
+  it('a pid that cannot be judged is not called dead; a cloud pid is not checked', () => {
+    const boom = () => {
+      throw new Error('ps failed');
+    };
+    expect(gone([task({ at: OLD, pid: 4242, mode: 'local' })], { alive: boom })).toEqual([]);
+    expect(gone([task({ at: OLD, pid: 4242, mode: 'cloud' })], { alive: dead })).toEqual([]);
+  });
+});
+
+describe('part 1: what the launch records', () => {
+  it('launchFacts: the pid start time as ISO; NaN, a throw or a cloud launch give null', () => {
+    const payload = { mode: 'local', output_file: '/s/T/client-output-a1.jsonl', report_file: '/s/T/track-result.md' };
+    const ms = Date.parse('2026-12-19T11:00:00.000Z');
+    expect(CLN.launchFacts(payload, { pid: 7 }, { startTimeOf: () => ms })).toEqual({
+      pidStarted: '2026-12-19T11:00:00.000Z',
+      outputFile: '/s/T/client-output-a1.jsonl',
+      reportFile: '/s/T/track-result.md',
+    });
+    expect(CLN.launchFacts(payload, { pid: 7 }, { startTimeOf: () => NaN }).pidStarted).toBeNull();
+    expect(
+      CLN.launchFacts(payload, { pid: 7 }, {
+        startTimeOf: () => {
+          throw new Error('no /proc');
+        },
+      }).pidStarted,
+    ).toBeNull();
+    expect(CLN.launchFacts({ ...payload, mode: 'cloud' }, { pid: 7 }, { startTimeOf: () => ms }).pidStarted).toBeNull();
+    expect(CLN.launchFacts({}, { pid: null }, { startTimeOf: () => ms })).toEqual({ pidStarted: null, outputFile: null, reportFile: null });
+  });
+
+  it('withOutputFile: Codex and Antigravity get a per-attempt file next to the report; Claude and a launch without a report none', () => {
+    const report = path.join('/s', 'T', 'a2', 'track-result.md');
+    expect(CLN.withOutputFile({ client: 'codex', report_file: report, attempt_id: 'a2' }).output_file).toBe(
+      path.join('/s', 'T', 'a2', 'client-output-a2.jsonl'),
+    );
+    expect(CLN.withOutputFile({ client: 'antigravity', report_file: report, attempt_id: null }).output_file).toBe(
+      path.join('/s', 'T', 'a2', 'client-output.jsonl'),
+    );
+    expect(CLN.withOutputFile({ client: 'codex', report_file: report, attempt_id: '../x' }).output_file).toBe(
+      path.join('/s', 'T', 'a2', 'client-output.jsonl'),
+    );
+    expect(CLN.withOutputFile({ client: 'claude', report_file: report })).not.toHaveProperty('output_file');
+    expect(CLN.withOutputFile({ client: 'codex', report_file: null })).not.toHaveProperty('output_file');
+    expect(CLN.withOutputFile({ client: 'no-such-client', report_file: report })).not.toHaveProperty('output_file');
+  });
+
+  it('markLaunched keeps the new fields only when given (an old attempt reads as before)', () => {
+    const list = [{ id: 'a1', state: 'reserved' }];
+    const plain = AT.markLaunched(list, { now: OLD, pid: 9 })[0].launched;
+    expect(plain).toEqual({ at: OLD, mode: 'local', role: 'track', pid: 9 });
+    const full = AT.markLaunched(list, { now: OLD, pid: 9, pidStarted: OLD, outputFile: '/o.jsonl', reportFile: '/r.md' })[0].launched;
+    expect(full).toMatchObject({ pid: 9, pid_started: OLD, output_file: '/o.jsonl', report_file: '/r.md' });
+    expect(AT.markLaunched(list, { now: OLD, pidStarted: OLD })[0].launched).not.toHaveProperty('pid_started');
+  });
+});
+
+describe('acceptance 2: a soft denial in the output gives a denial line and a PARTIAL delivery', () => {
+  function launchedTask(client: string, text: string | null) {
+    const dir = tmp();
+    const out = path.join(dir, 'client-output-a1.jsonl');
+    if (text != null) fs.writeFileSync(out, text);
+    return { id: 'T', status: 'running', attempts: [{ id: 'a1', client, state: 'running', launched: { at: OLD, pid: 5, output_file: out } }] };
+  }
+  const DONE = { line: 'RESULT status=DONE branch=queue/T', status: 'DONE', branch: 'queue/T', extra: {} };
+
+  it('Antigravity soft-denied stream: a SOFT DENIED line, and the DONE result turns PARTIAL', () => {
+    const lines: string[] = [];
+    const r = TA.outputResult(launchedTask('antigravity', jsonl(AG_SOFT_DENIED)), DONE, { log: (l: string) => lines.push(l), ravenseat: 'rs' });
+    expect(lines[0]).toMatch(/^SOFT DENIED T: the launched antigravity run \(attempt a1\) had a tool refused while it went on \("run_command requires user approval"\)\. The delivery counts as PARTIAL\./);
+    expect(r).toMatchObject({ status: 'PARTIAL', downgraded_from: 'DONE', branch: 'queue/T', client_output: { client: 'antigravity', state: 'blocked' } });
+    expect(r.client_output.denials).toEqual(['run_command requires user approval']);
+    // Fix round 1 (review L1): the printed line says PARTIAL, the track's DONE line is kept beside it.
+    expect(r.line).toBe('RESULT status=PARTIAL (client output)');
+    expect(r.track_line).toBe(DONE.line);
+  });
+
+  it('no RESULT line at all: a PARTIAL result is made, so the delivery is still not taken as done', () => {
+    const r = TA.outputResult(launchedTask('antigravity', jsonl(AG_SOFT_DENIED)), null, { log: () => {} });
+    expect(r).toMatchObject({ status: 'PARTIAL', line: 'RESULT status=PARTIAL (client output)', client_output: { state: 'blocked' } });
+    expect(r).not.toHaveProperty('downgraded_from');
+    expect(r).not.toHaveProperty('track_line');
+  });
+
+  it('asked twice in one receive with freshly parsed results (the --force no-commit route): lines print once, both PARTIAL', () => {
+    const t = launchedTask('antigravity', jsonl(AG_SOFT_DENIED));
+    const lines: string[] = [];
+    const log = (l: string) => lines.push(l);
+    const first = TA.outputResult(t, { ...DONE }, { log });
+    const second = TA.outputResult(t, { ...DONE }, { log });
+    expect(lines.filter((l) => l.startsWith('SOFT DENIED'))).toHaveLength(1);
+    expect(first.status).toBe('PARTIAL');
+    expect(second.status).toBe('PARTIAL');
+  });
+
+  it('the launcher env names the output file (RAVENSEAT_OUTPUT_FILE), empty without one', () => {
+    const TL = require('../../../../plugin/scripts/orchestrator/lib/trackLauncher.js'); // eslint-disable-line @typescript-eslint/no-require-imports
+    const cfg = { tracks: { launch: ['node', 'x.js'] } };
+    expect(TL.buildLaunchEnv({ output_file: '/s/T/client-output-a1.jsonl' }, '/s/launch-T.json', cfg, { from: {} }).RAVENSEAT_OUTPUT_FILE).toBe('/s/T/client-output-a1.jsonl');
+    expect(TL.buildLaunchEnv({}, '/s/launch-T.json', cfg, { from: {} }).RAVENSEAT_OUTPUT_FILE).toBe('');
+  });
+
+  it('Codex stream that failed while the process may exit 0: a CLIENT FAILED line and PARTIAL', () => {
+    const lines: string[] = [];
+    const r = TA.outputResult(launchedTask('codex', jsonl(CX_FAILED)), DONE, { log: (l: string) => lines.push(l) });
+    expect(lines[0]).toMatch(/^CLIENT FAILED T: the launched codex run \(attempt a1\)'s own event stream says it failed \("sandbox refused the command"\)/);
+    expect(r.status).toBe('PARTIAL');
+  });
+
+  it('a clean stream: the result keeps its status, the usage goes on it and on the attempt at receive', () => {
+    const lines: string[] = [];
+    const r = TA.outputResult(launchedTask('codex', jsonl(CX_CLEAN)), DONE, { log: (l: string) => lines.push(l) });
+    expect(r.status).toBe('DONE');
+    expect(r.client_usage).toEqual({ input: 1200, output: 300, cached: 200, source: 'client-events' });
+    expect(lines).toEqual(['USAGE T: codex reported 1200 input (200 cached) and 300 output tokens.']);
+    const rec = AT.recordReceive([{ id: 'a1', state: 'running' }], { outcome: 'delivered', now: OLD, usage: r.client_usage });
+    expect(rec[0].usage).toEqual({ input: 1200, output: 300, cached: 200, source: 'client-events' });
+    expect(AT.recordReceive([{ id: 'a1', state: 'running' }], { outcome: 'delivered', now: OLD })[0]).not.toHaveProperty('usage');
+    const ag = TA.outputResult(launchedTask('antigravity', jsonl(AG_CLEAN)), DONE, { log: () => {} });
+    expect(ag).toMatchObject({ status: 'DONE', client_usage: { input: 100, output: 25, cached: 40 } });
+  });
+
+  it('read once: a result that already carries client_output is returned as it is, with no second line', () => {
+    const t = launchedTask('antigravity', jsonl(AG_SOFT_DENIED));
+    const first = TA.outputResult(t, DONE, { log: () => {} });
+    const lines: string[] = [];
+    expect(TA.outputResult(t, first, { log: (l: string) => lines.push(l) })).toBe(first);
+    expect(lines).toEqual([]);
+  });
+
+  it('no output file, no launch, or Claude: the result as it was and no line', () => {
+    const lines: string[] = [];
+    const log = (l: string) => lines.push(l);
+    expect(TA.outputResult(launchedTask('codex', null), DONE, { log })).toBe(DONE);
+    expect(TA.outputResult({ id: 'T', attempts: [{ id: 'a1', client: 'codex' }] }, DONE, { log })).toBe(DONE);
+    expect(TA.outputResult(launchedTask('claude', jsonl(CX_FAILED)), DONE, { log })).toBe(DONE);
+    expect(lines).toEqual([]);
+  });
+
+  it('an output file that cannot be read is named, never read as clean or empty', () => {
+    const lines: string[] = [];
+    const t = launchedTask('codex', jsonl(CX_CLEAN));
+    const r = TA.outputResult(t, DONE, { log: (l: string) => lines.push(l), sizeOf: () => TA.MAX_OUTPUT_BYTES + 1 });
+    expect(r).toBe(DONE);
+    expect(lines[0]).toMatch(/^NOTE T: the launched codex run \(attempt a1\) has an output file that could not be read \(.*over the .* byte limit\)/);
+    const eperm = Object.assign(new Error('denied'), { code: 'EPERM' });
+    const r2 = TA.launchedOutput(t.attempts[0], {
+      sizeOf: () => {
+        throw eperm;
+      },
+    });
+    expect(r2).toMatchObject({ client: 'codex', unread: 'EPERM' });
+  });
+
+  it('a bad line is skipped and counted; a soft denial after it is still found', () => {
+    const text = ['{"type":"init"}', 'not json', JSON.stringify(AG_SOFT_DENIED[1]), JSON.stringify(AG_SOFT_DENIED[2])].join('\n');
+    const r = AG.readOutput(text, { attemptId: 'a1' });
+    expect(r).toMatchObject({ state: 'blocked', bad: 1, lines: 4 });
+    expect(r.denials).toHaveLength(1);
+    const lines = AT.outputLines('T', { ...r, attempt: 'a1', file: '/o.jsonl' }, 'rs');
+    expect(lines.some((l: string) => /^NOTE T: 1 line\(s\) of the launched antigravity run/.test(l))).toBe(true);
+  });
+
+  it('an unfinished stream is a note, not PARTIAL (the file may still be flushing)', () => {
+    const lines: string[] = [];
+    const r = TA.outputResult(launchedTask('codex', jsonl(CX_CLEAN.slice(0, 3))), DONE, { log: (l: string) => lines.push(l) });
+    expect(r.status).toBe('DONE');
+    expect(lines).toEqual(["NOTE T: the launched codex run (attempt a1)'s event stream has no end event yet (state running); it may still be writing."]);
+  });
+
+  it('the adapters in the registry expose readOutput; the Claude adapter does not', () => {
+    expect(typeof CL.clientFor('codex').readOutput).toBe('function');
+    expect(typeof CL.clientFor('antigravity').readOutput).toBe('function');
+    expect(CL.clientFor('claude').readOutput).toBeUndefined();
+    expect(CX.readOutput(jsonl(CX_CLEAN)).usage).toEqual({ input: 1200, output: 300, cached: 200 });
+  });
+});
