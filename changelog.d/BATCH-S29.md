@@ -1,0 +1,1 @@
+Fixed: `ravenseat setup --client antigravity` gives the plain "not under git" message outside a project, keeps the old folder if an undo fails, and maps Read, Write and Edit to the tool names the Antigravity mission uses; a Codex or Antigravity task is launched only when the launcher is on for tracks.
