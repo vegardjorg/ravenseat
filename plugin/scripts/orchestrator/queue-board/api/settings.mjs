@@ -3,7 +3,8 @@
 //
 // The gear and the Checks tab: POST /api/limit, /api/setting (one registry row, with the weakening rule),
 // /api/guidance, /api/checks, /api/helper, /api/helper-add, /api/proposals, /api/proposals-undo and
-// /api/update-dismiss and /api/setup-record (the update banner); GET /api/settings and /api/checks.
+// /api/update-dismiss and /api/setup-record (the update banner); GET /api/settings (?part=tidy: the slow tidy count
+// alone, BOARD-SETTINGS-UX-1) and /api/checks.
 //
 // Moved out of queue-board.mjs unchanged (SPLIT-1). A handler that needs the server takes its context `ctx` first:
 // the live paths and caches as getters (demo mode switches them), the data builders and the write plumbing
@@ -237,14 +238,21 @@ async function getChecks(ctx, req, res, url) {
   return json(res, r.ok ? 200 : 503, r);
 }
 
-/** GET /api/settings. */
-function getSettings(ctx, req, res) {
+/**
+ * GET /api/settings. BOARD-SETTINGS-UX-1: the tidy count (data/setup.mjs tidySummary: git status in every worktree,
+ * about 2.7 s on this repo whenever its five-minute cache is cold) no longer holds the answer. The full answer says
+ * `tidy: { pending: true, command }`, and GET /api/settings?part=tidy sends `{ ok, tidy }` alone, which the board asks
+ * for after it has drawn the rows (board/settings.js getTidyLater). Nothing else is cached here: the queue file and
+ * the config are read on every call, so a changed value always shows on the next load.
+ */
+function getSettings(ctx, req, res, url) {
   const { CONFIG, MAIN_TREE, json, setup, statistics, tidySummary } = ctx;
   try {
     const queue = JSON.parse(fs.readFileSync(ctx.FILE, 'utf8'));
-    const stat = statistics().data;
     // Fresh: `settings set` and `mode` change queue.config.json through the CLI, so the file is what counts.
     const config = KK.config({ fresh: true });
+    if (url?.searchParams?.get('part') === 'tidy') return json(res, 200, { ok: true, tidy: tidySummary(queue, config) });
+    const stat = statistics().data;
     const mode = config.mode === 'lite' ? 'lite' : 'full';
     const migrations = !!config.migrations?.folder;
     return json(res, 200, {
@@ -265,8 +273,9 @@ function getSettings(ctx, req, res) {
       usageToday: stat.keyFigures.usageToday,
       night: L.nightGuard(queue),
       setup: setup(queue, stat),
-      // Settings > Project: what `ravenseat tidy --execute` would remove (the doctor's count) and the command.
-      tidy: tidySummary(queue, config),
+      // Settings > Git & Push: what `ravenseat tidy --execute` would remove (the doctor's count) and the command, sent
+      // by ?part=tidy after the rows (see above).
+      tidy: { pending: true, command: `${require('../../lib/projectRoot.js').cliCommand()} tidy` },
       // The "Helper agents" tab: one row per helper with the switch, when it runs and the measurement.
       // A custom helper is checked against its approved sha256 (Needs review, Changed since approval).
       helpers: HELP.helperRows(CONFIG, queue, { hashes: HF.currentHashes(CONFIG, queue, MAIN_TREE) }),

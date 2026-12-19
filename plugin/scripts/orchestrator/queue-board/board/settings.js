@@ -3,7 +3,9 @@
 // Board & Interface, and under them one closed "Diagnostics & config file" fold with every read-only or file-only row
 // (UXD-5). Help is the "?" in the panel header, not a row in every tab. A search box above the tabs finds a setting by its words and the plain words
 // users type (SU-2, settingsSearch); each row shows its title, control and one short line, the rest behind its "?"
-// (SU-2, helpToggle), while the warnings stay in sight. Each tab holds some of the settings registry's seventeen categories (registryCategory: basic rows first, the
+// (SU-2, helpToggle; BOARD-SETTINGS-UX-1: the own sections too, and what a row protects against, what off costs and
+// what it needs; the marks, the changed line with Reset and the weakening dialog stay). The tidy count fills in after
+// the rows (getTidyLater), since it runs git in every worktree. Each tab holds some of the settings registry's seventeen categories (registryCategory: basic rows first, the
 // Advanced ones folded under them, the full-only ones behind one line in lite, where each is saved) and the own
 // sections whose real switch belongs to those categories; the mode line and the banner for the weakened guards sit
 // above the tabs. "Logo and mascot" is the last thing in the last tab. A change that weakens a guard opens the warning
@@ -60,6 +62,29 @@ async function getSettings() {
   if (t.setting === null) return; // closed meanwhile
   t.setting = answer;
   drawSettings();
+  // BOARD-SETTINGS-UX-1: the tidy count runs git status in every worktree (seconds when its five-minute cache is cold),
+  // so the server sends it pending and the rows are drawn first; the count fills in its own row when it comes. Not
+  // awaited: openSettingsAt focuses its control at once, not after the count.
+  if (answer?.tidy?.pending) getTidyLater(answer);
+}
+
+/**
+ * The tidy count for Settings > Git & Push, from GET /api/settings?part=tidy, put into the Settings answer it belongs
+ * to and drawn in place of the "Counting" row (no full redraw, so focus and open folds stay). An error shows the
+ * row's own error text; a Settings closed or reloaded meanwhile is left alone.
+ */
+async function getTidyLater(d) {
+  let tidy;
+  try {
+    tidy = (await api('/api/settings?part=tidy'))?.tidy ?? null;
+  } catch (e) {
+    tidy = { error: e.message, command: d.tidy.command };
+  }
+  if (t.setting !== d || !tidy) return;
+  d.tidy = tidy;
+  const now = tidySection(tidy);
+  const old = panel.querySelector('[data-part="tidy"]');
+  if (old && now) old.replaceWith(now);
 }
 
 function drawSettings() {
@@ -229,16 +254,19 @@ function guidanceSection(d) {
       box.disabled = false;
     }
   });
+  const help = sectionHelp(
+    'guidance',
+    'setting-guidance',
+    'Guidance',
+    'Stops advice about CI, gates and lockfiles, the light review, intake triage and gate proposals. The secret check, merge guard, base gate and the limits on agents stay on. If no check is set up, nothing reminds you.',
+  );
   return el(
     'section',
     { class: 'setting', 'aria-labelledby': 'setting-guidance' },
-    el('h3', { id: 'setting-guidance', class: 'setting-title', text: 'Guidance' }),
+    help.head,
     el('label', { for: 'guidance-quiet' }, box, ' I run my own setup'),
-    el('p', {
-      id: 'guidance-help',
-      class: 'setting-explanation',
-      text: 'Stops advice about CI, gates and lockfiles, the light review, intake triage and gate proposals. The secret check, merge guard, base gate and the limits on agents stay on. If no check is set up, nothing reminds you.',
-    }),
+    help.short,
+    help.region,
     error,
   );
 }
@@ -251,7 +279,8 @@ function guidanceSection(d) {
 function tidySection(x) {
   if (!x) return null;
   let text;
-  if (x.off) text = 'The count is off (tidy.doctor). The command lists merged worktrees and branches left behind.';
+  if (x.pending) text = 'Counting merged worktrees and branches …';
+  else if (x.off) text ='The count is off (tidy.doctor). The command lists merged worktrees and branches left behind.';
   else if (x.error) text = `Could not count them: ${x.error}.`;
   else if (!x.worktrees && !x.branches) text = 'Nothing to tidy: no merged, clean worktrees or merged branches are left behind.';
   else
@@ -334,16 +363,19 @@ function checksSwitchSection(d) {
       box.disabled = false;
     }
   });
+  const help = sectionHelp(
+    'checks-panel',
+    'setting-checks',
+    'Checks',
+    'What your project has for checking its code, and suggestions for what to add. Off changes no gates or guards. Guidance in the Board & Interface tab stops other advice.',
+  );
   return el(
     'section',
     { class: 'setting', 'aria-labelledby': 'setting-checks' },
-    el('h3', { id: 'setting-checks', class: 'setting-title', text: 'Checks' }),
+    help.head,
     el('label', { for: 'checks-panel' }, box, ' Show the Checks tab'),
-    el('p', {
-      id: 'checks-panel-help',
-      class: 'setting-explanation',
-      text: 'What your project has for checking its code, and suggestions for what to add. Off changes no gates or guards. Guidance in the Board & Interface tab stops other advice.',
-    }),
+    help.short,
+    help.region,
     error,
   );
 }
@@ -670,19 +702,22 @@ function settingsTabs(now) {
  */
 function helpersSection(d) {
   const rows = Array.isArray(d.helpers) ? d.helpers : [];
+  const help = sectionHelp(
+    'helpers-section',
+    'setting-helpers',
+    'Helper agents',
+    'Optional reviewers on top of the fixed ones for the class (D: reviewer, D+: reviewer and reviewer-security). ' +
+      'One runs for a task when it is on and one of its conditions hits. The conditions are in queue.config.json ' +
+      '(helpers), or for a custom helper set with ravenseat helpers when; the switch here is saved in the queue. ' +
+      'A custom helper (an agent file of the project) can only be switched on after Claude has reviewed it and you have ' +
+      'approved it for the file as it is now; a later change to the file turns it off.',
+  );
   return el(
     'section',
     { class: 'setting', 'aria-labelledby': 'setting-helpers' },
-    el('h3', { id: 'setting-helpers', class: 'setting-title', text: 'Helper agents' }),
-    el('p', {
-      class: 'setting-explanation',
-      text:
-        'Optional reviewers on top of the fixed ones for the class (D: reviewer, D+: reviewer and reviewer-security). ' +
-        'One runs for a task when it is on and one of its conditions hits. The conditions are in queue.config.json ' +
-        '(helpers), or for a custom helper set with ravenseat helpers when; the switch here is saved in the queue. ' +
-        'A custom helper (an agent file of the project) can only be switched on after Claude has reviewed it and you have ' +
-        'approved it for the file as it is now; a later change to the file turns it off.',
-    }),
+    help.head,
+    help.short,
+    help.region,
     rows.length
       ? rows.map((h) => helperRow(h))
       : el('p', { class: 'empty', text: 'No helper agents in the setup (helpers in queue.config.json).' }),
@@ -727,6 +762,14 @@ function helperRow(h) {
   const fixed = h.fixedIn?.length
     ? ` Also a fixed reviewer for class ${h.fixedIn.join(', ')} (reviewers), so the switch does not stop it there.`
     : '';
+  // BOARD-SETTINGS-UX-1: the first sentence of what it does stays in sight; the rest and when it runs fold under the
+  // "?" by its name (none when there is nothing more). The ids stay, so the switch's aria-describedby still reads both.
+  const help = splitHelp(h.text);
+  const when = `${h.when ?? ''}${fixed}`.trim();
+  const more = helpToggle(id, h.title, [
+    help.rest ? el('p', { class: 'setting-explanation', text: help.rest }) : null,
+    when ? el('p', { id: `${id}-when`, class: 'setting-meta', text: when }) : null,
+  ]);
   return el(
     'div',
     { class: `setting-field helper-row${locked ? ' helper-locked' : ''}`, 'data-helper': h.name },
@@ -742,11 +785,12 @@ function helperRow(h) {
         el('code', { text: h.name }),
       ),
       el('span', { class: 'helper-state', 'aria-hidden': 'true', text: h.enabled ? 'On' : 'Off' }),
+      more.button,
     ),
     custom ? helperBadges(h) : null,
-    el('p', { id: `${id}-text`, class: 'setting-explanation', text: h.text }),
+    el('p', { id: `${id}-text`, class: 'setting-explanation', text: help.short }),
     custom ? helperReview(h, `${id}-review`, locked) : null,
-    el('p', { id: `${id}-when`, class: 'setting-meta', text: h.when + fixed }),
+    more.region,
     error,
   );
 }
@@ -1562,8 +1606,15 @@ function registryField(r, d, labels) {
   const isSwitch = control.tagName === 'INPUT';
   const hasInput = isSwitch || !!control.querySelector('select,input');
   const help = splitHelp(r.explanation, !!r.canWeaken);
+  // BOARD-SETTINGS-UX-1 (owner 19.12: "way too much text"): what it protects against, what off costs and what it needs
+  // moved from under the row into the "?" with the rest; the marks (Weakened, No effect now), the changed line with its
+  // Reset and the weakening dialog still say it where it matters.
   const more = helpToggle(id, r.title, [
     help.rest ? el('p', { class: 'setting-explanation', text: help.rest }) : null,
+    protectsLine(r),
+    // L6: on a row that can weaken a guard, what turning it off costs, after what it protects against.
+    help.off ? el('p', { class: 'setting-meta registry-off', text: help.off }) : null,
+    requiresLine(r, d),
     el('p', { class: 'setting-meta', text: meta }),
   ]);
   return el(
@@ -1579,13 +1630,8 @@ function registryField(r, d, labels) {
       registryBadges(r, labels),
       more.button,
     ),
-    // SU-2: one short line stays in sight; the rest is behind the "?". The warnings stay in sight too: Protects against,
-    // Has effect only when, the marks (Weakened, No effect now) and the changed line with its Reset.
-    el('p', { id: `${id}-help`, class: 'setting-explanation', text: help.short }),
-    protectsLine(r),
-    // L6: on a row that can weaken a guard, what turning it off costs stays in sight, after what it protects against.
-    help.off ? el('p', { class: 'setting-meta registry-off', text: help.off }) : null,
-    requiresLine(r, d),
+    // SU-2: one short line stays in sight; the rest is behind the "?" (BOARD-SETTINGS-UX-1: the warnings too).
+    help.short ? el('p', { id: `${id}-help`, class: 'setting-explanation', text: help.short }) : null,
     isSwitch ? null : control,
     r.changed ? changedLine(r, settable ? (text, button) => send(text, button, () => {}) : null) : null,
     more.region,
@@ -1606,6 +1652,7 @@ const HELP_NOTE = /^(?:(?:On|Off) by default\.|Needs [^ ]+[ ,.]|Empty = )/;
 // Fix round 2 (L1): only "Off: ..." and "Off (default): ..." say what off costs; "Off by default, like ...", "Off in
 // lite" and "Off also hides those." are not that, and stay behind the "?".
 const HELP_OFF = /^Off(?::| \()/;
+const SHORT_MAX = 160; // characters of the short line in sight (BOARD-SETTINGS-UX-1)
 function splitHelp(text, keepOff = false) {
   const s = String(text ?? '').trim();
   const parts = s.split(/(?<=[.!?])\s+(?=[A-Z"'(`])/);
@@ -1613,7 +1660,13 @@ function splitHelp(text, keepOff = false) {
   if (first < 0) first = 0;
   const others = parts.filter((_, i) => i !== first);
   const off = keepOff ? others.filter((p) => HELP_OFF.test(p) && !HELP_NOTE.test(p)) : [];
-  return { short: parts[first] ?? '', off: off.join(' '), rest: others.filter((p) => !off.includes(p)).join(' ') };
+  const short = parts[first] ?? '';
+  const rest = others.filter((p) => !off.includes(p)).join(' ');
+  // BOARD-SETTINGS-UX-1: a first sentence over SHORT_MAX characters is cut at a word with " …"; the whole sentence
+  // then opens the "?" fold, so the line stays one short line and no word is lost.
+  if (short.length <= SHORT_MAX) return { short, off: off.join(' '), rest };
+  const cut = short.slice(0, SHORT_MAX);
+  return { short: `${cut.slice(0, Math.max(cut.lastIndexOf(' '), 1)).replace(/[,;:]$/, '')} …`, off: off.join(' '), rest: [short, rest].filter(Boolean).join(' ') };
 }
 
 /** The rows whose "?" is open, so a redraw after a save keeps them open (this page view only). */
@@ -1626,10 +1679,25 @@ const helpOpen = new Set();
  * the long text, while the short line, the warnings and the control stay in sight. No setting: the help is the same for
  * everyone and costs no tokens.
  */
+// BOARD-SETTINGS-UX-1: nothing to fold gives { button: null, region: null }, so a row with no more help has no "?" and
+// no empty fold. Escape in the open region (or on its button) closes it and puts focus on the "?", as a toggletip does;
+// it is stopped there, so the same Escape does not also close the panel. On a closed region Escape goes on as before.
 function helpToggle(id, title, content) {
+  const parts = [content].flat(Infinity).filter((x) => x != null && x !== false && x !== '');
+  if (!parts.length) return { button: null, region: null };
   const regionId = `${id}-more`;
   const open = helpOpen.has(regionId);
-  const region = el('div', { id: regionId, class: 'registry-more', hidden: !open }, content);
+  const region = el('div', { id: regionId, class: 'registry-more', hidden: !open }, parts);
+  const escape = (e) => {
+    if (e.key !== 'Escape' || region.hidden) return;
+    e.preventDefault();
+    e.stopPropagation();
+    region.hidden = true;
+    button.setAttribute('aria-expanded', 'false');
+    helpOpen.delete(regionId);
+    button.focus();
+  };
+  region.addEventListener('keydown', escape);
   const button = el('button', {
     type: 'button',
     class: 'button-icon registry-help-toggle',
@@ -1646,8 +1714,26 @@ function helpToggle(id, title, content) {
       if (now) helpOpen.add(regionId);
       else helpOpen.delete(regionId);
     },
+    onkeydown: escape,
   });
   return { button, region };
+}
+
+/**
+ * BOARD-SETTINGS-UX-1: an own section's help (Guidance, Checks, Helper agents, Auto-accept) as one short line in sight
+ * and the rest under a "?" by the title (helpToggle, splitHelp). Returns { head, short, region }: head is the title
+ * with the "?" (or the title alone when there is no rest), short the line with `shortId` (aria-describedby points to
+ * it), region the fold (null when empty). No word of the text is dropped: short and rest are the whole text.
+ */
+function sectionHelp(id, titleId, title, text, shortId = `${id}-help`) {
+  const help = splitHelp(text);
+  const more = helpToggle(id, title, help.rest ? el('p', { class: 'setting-explanation', text: help.rest }) : null);
+  const h3 = el('h3', { id: titleId, class: 'setting-title', text: title });
+  return {
+    head: more.button ? el('div', { class: 'registry-head settings-section-head' }, h3, more.button) : h3,
+    short: el('p', { id: shortId, class: 'setting-explanation', text: help.short }),
+    region: more.region,
+  };
 }
 
 /**
@@ -1819,8 +1905,12 @@ function settingField(f, d, o = {}) {
     .join(' · ');
   // SU-2: a limit drawn from its registry row gets the short line and the "?" like every other row (its meta line, with
   // the recommended ceiling and today's use, stays in sight); an older server's plain field keeps its whole text.
+  // BOARD-SETTINGS-UX-1: the meta line (now, default, recommended, used today, where it is saved) folds in with the rest.
   const help = o.row ? splitHelp(f.explanation) : { short: f.explanation, rest: '' };
-  const more = o.row && help.rest ? helpToggle(id, f.title, el('p', { class: 'setting-explanation', text: help.rest })) : null;
+  const metaLine = el('p', { class: 'setting-meta', text: meta });
+  const more = o.row
+    ? helpToggle(id, f.title, [help.rest ? el('p', { class: 'setting-explanation', text: help.rest }) : null, metaLine])
+    : null;
   return el(
     'div',
     { id: o.rowId ?? null, class: `setting-field${o.rowId ? ' registry-field' : ''}`, 'data-key': o.rowId ? `limits.${f.name}` : null },
@@ -1831,7 +1921,7 @@ function settingField(f, d, o = {}) {
     more?.region ?? null,
     el('div', { class: 'setting-control' }, control, save),
     changed ? changedLine(o.row, (text) => saveLimit(f, text, error)) : null,
-    el('p', { class: 'setting-meta', text: meta }),
+    o.row ? null : metaLine,
     error,
   );
 }
@@ -1910,19 +2000,21 @@ function autoAcceptSection(a, d) {
     el('div', { class: 'setting-control' }, maxValue, save),
   );
   const log = Array.isArray(a.log) ? a.log : [];
+  const help = sectionHelp(
+    'aa',
+    'setting-auto-accept',
+    'Auto-accept proposals',
+    'Proposals from agents that fit these rules are approved by the queue itself (when added, and at the ' +
+      'orchestrator pulse) and logged below, where you can undo them. Empty max = no cap. Never D or D+, never a ' +
+      'task waiting on you, with a legal or owner label, a plan entry with open legal points, or protected paths, ' +
+      'whatever is set here.',
+  );
   return el(
     'section',
     { class: 'setting auto-accept', 'aria-labelledby': 'setting-auto-accept' },
-    el('h3', { id: 'setting-auto-accept', class: 'setting-title', text: 'Auto-accept proposals' }),
-    el('p', {
-      id: 'aa-help',
-      class: 'setting-explanation',
-      text:
-        'Proposals from agents that fit these rules are approved by the queue itself (when added, and at the ' +
-        'orchestrator pulse) and logged below, where you can undo them. Empty max = no cap. Never D or D+, never a ' +
-        'task waiting on you, with a legal or owner label, a plan entry with open legal points, or protected paths, ' +
-        'whatever is set here.',
-    }),
+    help.head,
+    help.short,
+    help.region,
     el(
       'div',
       { class: 'setting-field' },
