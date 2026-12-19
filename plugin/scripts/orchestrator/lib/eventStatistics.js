@@ -198,7 +198,8 @@ function hostTranscripts(opts) {
 /**
  * The subagents per session from the transcript folders: Map session id -> Set of agent ids (empty when none).
  * `client` (HN-3a, form S): the row or client id the sessions belong to; its adapter's file rule lists them
- * (lib/clients/claude/transcript.js for Claude). Left out: the default client, as before. A client without
+ * (lib/clients/claude/transcript.js for Claude). Left out: the host's (lib/hostSession.js hostClient, HN-10; none for
+ * an unknown host id). A client without
  * transcripts.listSubagents (Codex and Antigravity today) gives an empty set per session: nothing subtracted, never a
  * Claude folder read for another client.
  * @param {string} transcriptsDir
@@ -209,7 +210,7 @@ function readAgentsBySession(transcriptsDir, sessionIds, { client, sourceOf = nu
   const C = require('./clients/index.js');
   let T = null;
   try {
-    T = (client === undefined && !sourceOf ? C.clientFor() : (sourceOf ?? C.source)(client ?? null))?.transcripts ?? null;
+    T = (client === undefined && !sourceOf ? require('./hostSession.js').hostClient() : (sourceOf ?? C.source)(client ?? null))?.transcripts ?? null;
   } catch {
     T = null; // error-ignored: an adapter that cannot load lists no subagents
   }

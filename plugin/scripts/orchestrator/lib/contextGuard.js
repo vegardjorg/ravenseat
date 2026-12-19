@@ -45,11 +45,13 @@
 // start (review 2026-11-11, E1; lib/__tests__/hookWeight.test.ts).
 const { CLI_PATTERN } = require('./productNames.js');
 
-// The client adapter (0w W2b1): the transcript rows (clientFor().entries) and the hook answers (clientFor().hooks) are
+// The client adapter (0w W2b1): the transcript rows (its entries) and the hook answers (its hooks) are
 // its format. Asked on first use; the registry loads only the part asked for (hookWeight.test.ts).
 // HN-3b (form P, plans/host-neutral-2026-12.md): every reader and answer builder here also takes the adapter as a
 // `client` option, so a Codex or Antigravity bridge passes its own; the Claude hooks pass none and get this default.
-const defaultClient = () => require('./clients/index.js').clientFor();
+// HN-10: the default is the host's adapter (lib/hostSession.js hostClient), null for an unknown host id; entriesOf and
+// hooksOf below read a null one as "none".
+const defaultClient = () => require('./hostSession.js').hostClient();
 // AUDIT-1812E-AFTER-1: a client without a transcript reader or hook answers (Codex, Antigravity today) skips cleanly:
 // the readers give their empty answer, the answer builders their plain form, instead of a TypeError in a hook.
 const entriesOf = (client) => (client?.entries && typeof client.entries.parse === 'function' ? client.entries : null);

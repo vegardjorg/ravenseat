@@ -889,13 +889,14 @@ function movedTip(rec, { prefix = 'queue/', gitTip } = {}) {
  * Re-assesses a queued line with the push guard, as the main session at home, right before it runs (REV-H1): a line
  * the guard now denies, or asks something else about (a moved merge tip, another rule), is not run. The same ask the
  * owner answered, or no finding at all, lets it run. `client` is the adapter that builds the payload and reads the answer
- * (HN-3b, form P: a bridge passes its own; default: the default client). One without hooks cannot check: not run.
+ * (HN-3b, form P: a bridge passes its own; default: the host's, lib/hostSession.js hostClient, HN-10). One without
+ * hooks (or an unknown host id: no adapter) cannot check: not run.
  * @returns {{ ok: boolean, why?: string }}
  */
 function reassess(rec, { env = process.env, hook = path.join(__dirname, '..', 'hook-push-guard.mjs'), timeoutMs = 30_000, client } = {}) {
   const cwd = rec.cwd || process.cwd();
   // The payload and the answer go through the client adapter (lib/clients/claude/hookInput.js, coupling gate).
-  const HK = (client ?? require('./clients/index.js').clientFor()).hooks;
+  const HK = (client ?? require('./hostSession.js').hostClient())?.hooks;
   if (!HK || typeof HK.toolCall !== 'function') return { ok: false, why: 'the guard could not check it again' };
   const payload = HK.toolCall({ session: 'away-apply', tool: rec.tool || 'Bash', input: { command: rec.command }, cwd });
   const r = require('node:child_process').spawnSync(process.execPath, [hook], {

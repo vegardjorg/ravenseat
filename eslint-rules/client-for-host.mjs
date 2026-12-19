@@ -41,28 +41,12 @@ export const BASELINE_DATE = '2026-12-19';
 const at = (calls, task) => ({ calls, task });
 /**
  * The core files that still call clientFor() without an id, with the count and the follow-up task. HN-6 owns the
- * usage and quota readers; HN-10 (proposed by HN-0) the rest: the form P defaults (an injected adapter that defaults to
- * the default client instead of hostSession.hostClient()), the form S fallbacks when no row or attempt is given, and
- * the default mission addendum.
+ * usage and quota readers. HN-10 gave the rest an id (the form P defaults read lib/hostSession.js hostClient(), the
+ * form S fallbacks the host, the default mission addendum worker(task.client) or the host) and removed their entries.
  */
 export const BASELINE = {
-  [`${ORCH}/lib/approvalWait.js`]: at(1, 'HN-10'),
-  [`${ORCH}/lib/awayMode.js`]: at(1, 'HN-10'),
-  [`${ORCH}/lib/contextGuard.js`]: at(1, 'HN-10'),
-  [`${ORCH}/lib/eventRows.js`]: at(2, 'HN-10'),
-  [`${ORCH}/lib/eventStatistics.js`]: at(1, 'HN-10'),
-  [`${ORCH}/lib/fixRound.js`]: at(1, 'HN-10'),
-  [`${ORCH}/lib/logic/external.js`]: at(1, 'HN-10'),
   [`${ORCH}/lib/rateLimits.js`]: at(1, 'HN-6'),
-  [`${ORCH}/lib/readFirstReminder.js`]: at(1, 'HN-10'),
-  [`${ORCH}/lib/timeCost.js`]: at(1, 'HN-10'),
-  [`${ORCH}/lib/toolTrouble.js`]: at(1, 'HN-10'),
-  [`${ORCH}/lib/trackActivity.js`]: at(1, 'HN-10'),
-  [`${ORCH}/lib/trackGuard.js`]: at(1, 'HN-10'),
-  [`${ORCH}/lib/trackSpin.js`]: at(1, 'HN-10'),
   [`${ORCH}/lib/usageLimit.js`]: at(1, 'HN-6'),
-  [`${ORCH}/lib/userHookPowers.js`]: at(1, 'HN-10'),
-  [`${ORCH}/missionText.js`]: at(1, 'HN-10'),
 };
 
 /** The node under a ChainExpression (a?.b, a?.()). */

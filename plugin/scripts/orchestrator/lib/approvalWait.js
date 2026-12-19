@@ -14,8 +14,8 @@
 // A prompt with no waiting subagent is the main session's own: it is counted as one time log row (PERM-1, see "Main-session
 // permission prompts" below), with the tool, the first command word and the permission mode only.
 //
-// The transcript rows and the subagent file names are read through the client adapter (clientFor().entries and
-// .transcripts, 0w W2b1), never directly.
+// The transcript rows and the subagent file names are read through the client adapter (its entries and transcripts,
+// 0w W2b1; the host's by default, HN-10), never directly.
 // Kept apart from queueLogic.js, so the hook loads next to nothing. Used by: hook-approval-wait.mjs, queue-board.mjs.
 // =============================================================
 
@@ -28,9 +28,10 @@ const path = require('node:path');
 /**
  * The client adapter (0w W2b1): the transcript rows and the subagent file names are its format, read on first use.
  * HN-3b (form P, plans/host-neutral-2026-12.md): the readers also take it as a `client` option, so a Codex or
- * Antigravity bridge passes its own; the Claude hooks pass none and get this default.
+ * Antigravity bridge passes its own; the Claude hooks pass none and get this default: the host's adapter
+ * (lib/hostSession.js hostClient, HN-10), null for an unknown host id. A null or partial adapter reads nothing.
  */
-const defaultClient = () => require('./clients/index.js').clientFor();
+const defaultClient = () => require('./hostSession.js').hostClient();
 
 const FILE = 'approval-waits.json';
 /** How much of the end of a transcript is read: the last tool call and its result are always near the end. */
@@ -115,7 +116,7 @@ function pendingToolUse(text, { client } = {}) {
  * @returns {{ tool: string, id: string, input: unknown } | null}
  */
 function pendingCall(text, { client = defaultClient() } = {}) {
-  const E = client.entries;
+  const E = client?.entries;
   if (!E) return null;
   const open = new Map();
   const openMsgs = new Set();
@@ -290,7 +291,7 @@ function recentMainGuardAsk(timeLogFile, { now = Date.now(), windowMs = GUARD_AS
  * `client` is the adapter (default: the default client); one without transcripts gives null.
  */
 function subagentDir(transcriptPath, { client = defaultClient() } = {}) {
-  if (!transcriptPath || !client.transcripts) return null;
+  if (!transcriptPath || !client?.transcripts) return null;
   return client.transcripts.subagentsDirOf(transcriptPath);
 }
 
@@ -299,7 +300,7 @@ const AGENT_ID = /^[A-Za-z0-9_-]+$/;
 
 /** The agent id of a file in the subagents folder, or null (also for an adapter without transcripts). */
 function agentOfFile(name, client = defaultClient()) {
-  if (!client.transcripts) return null;
+  if (!client?.transcripts) return null;
   const id = client.transcripts.agentOfFile(name);
   return id !== null && AGENT_ID.test(id) ? id : null;
 }
