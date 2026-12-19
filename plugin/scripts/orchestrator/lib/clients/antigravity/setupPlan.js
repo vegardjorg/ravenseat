@@ -9,6 +9,8 @@
 //                    PreInvocation and Stop as flat handler lists; every handler runs ./bridge.cjs with a timeout
 //   buildPluginPlan  plugin.json (only documented keys), the hooks, the rule file source (./ORCHESTRATOR.md) and the
 //                    skill and agent names to port
+//   buildWorkerLaunch, workerCommand  a writing track's own agy process and its per-track settings file (AGW-WRITE-1,
+//                    see the block above them)
 // Paths in the hook command are quoted for the platform; a Windows path with a character cmd or PowerShell would read
 // (" % ! & | < > ^ $ ` and the typographic quotes) is refused rather than quoted, and the plan names the shell it
 // assumes (cmd, or powershell with the & call operator; AG-INT-1b, review L3). The files the plan proposes (hooks.json,
@@ -20,7 +22,7 @@
 'use strict';
 
 const path = require('node:path');
-const { PLUGIN_LAYOUT } = require('./facts.js');
+const { PLUGIN_LAYOUT, CLI_FLAGS } = require('./facts.js');
 const { isPolicyHost } = require('../trust.cjs');
 
 /**
@@ -224,4 +226,251 @@ function buildPluginPlan({
   };
 }
 
-module.exports = { buildHookPlan, buildPluginPlan, SKILLS, AGENTS };
+// -------------------------------------------------------------
+// AGW-WRITE-1: the launch of a WRITING Antigravity worker, as data. Each writing track gets its own
+// `agy --sandbox --output-format stream-json --settings <file> --add-dir <git> -p <prompt>` process with cwd = the
+// track worktree (never invoke_subagent share/branch: that puts the parent workspace into the child's, AGW-3 (d)).
+// The per-track settings file holds permissions.deny/allow entries `tool(<glob>)` (Deny > Ask > Allow, AGW-3 (b)):
+// write_file and edit_file run in the host process, outside the terminal sandbox, so these entries are what stops them
+// (AGW-3 (c)). Every path gets each spelling a Windows tool call could use (backslash or slash, drive letter in either
+// case), because how agy normalizes a path before it matches a glob is not verified. The scratchpad sits inside the
+// worktree (AGW-3 (e): %TEMP% is open to every sandboxed process). Nothing here starts agy or writes the file: the
+// caller writes settingsJson to settingsFile, then workerCommand reads it back and refuses a missing, unreadable or
+// changed file. Not verified by a real run (readiness.writingWorkerVerified); the owner steps are in the plan.
+// -------------------------------------------------------------
+
+/** The tools a deny entry names: the two host-side write tools, and read_file where reading is also closed. */
+const WRITE_TOOLS = Object.freeze(['write_file', 'edit_file']);
+const ALL_FILE_TOOLS = Object.freeze([...WRITE_TOOLS, 'read_file']);
+/** Subagent tools a writing worker never gets (AGW-3 (d)); denied by name. */
+const NO_SUBAGENT_TOOLS = Object.freeze(['invoke_subagent', 'define_subagent', 'swarm', 'run_workflow', 'manage_subagents']);
+/** The per-track folder inside the worktree: the scratchpad and the settings file. */
+const WORKER_DIR = '.ravenseat-scratch';
+/** Folders inside the worktree a worker never writes (queue state, agent and Antigravity config). */
+const WORKTREE_CLOSED = Object.freeze(['scripts/.queue', '.agents', '.gemini']);
+
+const foldFor = (platform) => (p) => (platform === 'win32' || platform === 'darwin' ? p.toLowerCase() : p);
+
+/** Is child the same as or inside parent, by the target platform's rules (no case on Windows and macOS). */
+function within(child, parent, platform) {
+  const api = pathApiFor(platform);
+  const fold = foldFor(platform);
+  const rel = api.relative(fold(api.resolve(parent)), fold(api.resolve(child)));
+  return rel === '' || (rel !== '..' && !rel.startsWith(`..${api.sep}`) && !api.isAbsolute(rel));
+}
+
+/**
+ * Every spelling of an absolute path a tool call could carry: on win32 backslash and forward slash, each with the drive
+ * letter in upper and lower case (4 forms); elsewhere the path itself.
+ */
+function pathForms(p, platform) {
+  if (platform !== 'win32') return [p];
+  const back = p.replace(/\//g, '\\');
+  const forms = [];
+  for (const s of [back, back.replace(/\\/g, '/')]) {
+    const m = /^([A-Za-z]):/.exec(s);
+    forms.push(...(m ? [m[1].toUpperCase() + s.slice(1), m[1].toLowerCase() + s.slice(1)] : [s]));
+  }
+  return [...new Set(forms)];
+}
+
+/** The entries for a path: the path itself and, for a folder, everything under it (`<form><sep>**`), in every form. */
+function entriesFor(tools, p, platform, { tree = true } = {}) {
+  const out = [];
+  for (const tool of tools) {
+    for (const form of pathForms(p, platform)) {
+      out.push(`${tool}(${form})`);
+      if (tree) out.push(`${tool}(${form}${form.includes('\\') ? '\\' : '/'}**)`);
+    }
+  }
+  return out;
+}
+
+/**
+ * A glob as the settings entries use it: `**` matches anything, `*` anything but a separator, the rest literally (case
+ * and separator as written: no normalization, so a test shows that the forms, not a lenient matcher, cover a path).
+ */
+function globMatches(glob, target) {
+  let re = '';
+  for (let i = 0; i < glob.length; i++) {
+    const c = glob[i];
+    if (c === '*' && glob[i + 1] === '*') { re += '.*'; i++; }
+    else if (c === '*') re += '[^\\\\/]*';
+    else re += c.replace(/[.+?^${}()|[\]\\]/g, '\\$&');
+  }
+  return new RegExp(`^${re}$`).test(target);
+}
+
+/**
+ * What the settings say for one call, Deny > Ask > Allow (AGW-3 (b)): 'deny', 'ask', 'allow', or 'none' (no entry; the
+ * tool's default applies). An entry without a parenthesis names the whole tool.
+ */
+function decide(settings, tool, target) {
+  const hit = (list) =>
+    (list ?? []).some((e) => {
+      const m = /^([a-z_]+)\((.*)\)$/s.exec(e);
+      if (!m) return e === tool;
+      return m[1] === tool && globMatches(m[2], target);
+    });
+  const p = settings?.permissions ?? {};
+  if (hit(p.deny)) return 'deny';
+  if (hit(p.ask)) return 'ask';
+  if (hit(p.allow)) return 'allow';
+  return 'none';
+}
+
+/**
+ * The siblings of the way from root down to worktree: at root and at every folder between it and the worktree, each
+ * child that is not on the way (at root also not .git, which the worker mounts). Those are the main checkout and the
+ * other tracks' worktrees and scratchpads. listDir is the caller's fs.readdirSync; a failing list throws (fail closed:
+ * a folder it could not list would otherwise stay open).
+ */
+function siblingsOnTheWay(root, worktree, platform, listDir) {
+  const api = pathApiFor(platform);
+  const fold = foldFor(platform);
+  const steps = within(worktree, root, platform) ? api.relative(api.resolve(root), api.resolve(worktree)).split(/[\\/]+/).filter(Boolean) : [];
+  const out = [];
+  let dir = root;
+  for (let i = 0; i <= steps.length; i++) {
+    if (i === steps.length && steps.length > 0) break;
+    let names;
+    try {
+      names = listDir(dir);
+    } catch (e) {
+      throw new Error(`Cannot list ${dir} for the worker deny rules: ${e?.code ?? 'unreadable'}`);
+    }
+    if (!Array.isArray(names)) throw new Error(`Cannot list ${dir} for the worker deny rules`);
+    for (const name of names) {
+      const n = fold(String(name));
+      if (i < steps.length && n === fold(steps[i])) continue;
+      if (i === 0 && n === '.git') continue;
+      out.push(api.join(dir, String(name)));
+    }
+    if (i < steps.length) dir = api.join(dir, steps[i]);
+  }
+  return out;
+}
+
+/**
+ * @param {{ repo: string, worktree: string, gitDir: string, track: string, prompt: string, home: string,
+ *   listDir: (dir: string) => string[], worktrees?: string[], denyAlso?: string[], gitMount?: 'full'|'narrow',
+ *   platform?: string }} o
+ *   repo: the main checkout root; worktree: the track's worktree; gitDir: the worktree's admin folder (the `gitdir:` of
+ *   its .git file, `<repo>/.git/worktrees/<name>`); home: the user's home (for ~/.gemini/config); listDir: fs.readdirSync
+ *   (injected, so this stays pure in tests); worktrees: every worktree root (`git worktree list`), the others are denied;
+ *   denyAlso: more folders to close (another scratch root); gitMount: 'full' mounts <repo>/.git, 'narrow' only objects,
+ *   refs and this worktree's admin folder (to be tried by hand, AGW-3 (a)).
+ */
+function buildWorkerLaunch({ repo, worktree, gitDir, track, prompt, home, listDir, worktrees = [], denyAlso = [], gitMount = 'full', platform = process.platform }) {
+  const api = pathApiFor(platform);
+  for (const [v, label] of [[repo, 'repo'], [worktree, 'worktree'], [gitDir, 'gitDir'], [home, 'home']]) {
+    localPath(v, platform, `${label} must be an absolute local path`);
+  }
+  if (typeof track !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9_.-]*$/.test(track)) throw new Error('Invalid track id');
+  if (typeof prompt !== 'string' || !prompt.trim() || prompt.includes('\0')) throw new Error('A prompt is required');
+  if (typeof listDir !== 'function') throw new Error('listDir (fs.readdirSync) is required to close the main checkout');
+  if (!['full', 'narrow'].includes(gitMount)) throw new Error('gitMount must be full or narrow');
+  const roots = worktreeRoots(worktrees, platform);
+  for (const p of denyAlso) localPath(p, platform, 'denyAlso must list absolute local paths');
+  if (within(repo, worktree, platform)) throw new Error('The worktree cannot be the main checkout or hold it');
+
+  const dotGit = api.join(repo, '.git');
+  const adminRoot = api.join(dotGit, 'worktrees');
+  if (!within(gitDir, adminRoot, platform) || within(adminRoot, gitDir, platform)) {
+    throw new Error('gitDir must be the worktree admin folder under <repo>/.git/worktrees');
+  }
+  const addDirs = gitMount === 'full' ? [dotGit] : [api.join(dotGit, 'objects'), api.join(dotGit, 'refs'), gitDir];
+  // AGW-3 (a): --add-dir only for what git needs, never a folder outside the repo (refused, not quietly dropped).
+  for (const d of addDirs) {
+    if (!within(d, repo, platform)) throw new Error(`--add-dir outside the repo refused: ${d}`);
+  }
+
+  const scratchpad = api.join(worktree, WORKER_DIR);
+  const settingsFile = api.join(scratchpad, 'agy-settings.json');
+  const fold = foldFor(platform);
+  const own = fold(api.resolve(gitDir));
+
+  const deny = [];
+  // The main checkout and every other worktree and scratchpad under it: no read, no write.
+  for (const p of siblingsOnTheWay(repo, worktree, platform, listDir)) deny.push(...entriesFor(ALL_FILE_TOOLS, p, platform));
+  for (const root of roots) {
+    if (!within(root, worktree, platform) && !within(worktree, root, platform)) deny.push(...entriesFor(ALL_FILE_TOOLS, root, platform));
+  }
+  for (const p of denyAlso) deny.push(...entriesFor(ALL_FILE_TOOLS, p, platform));
+  // Other worktrees' admin folders: closed. This one's and the object store stay open to git (run_command).
+  for (const p of siblingsOnTheWay(adminRoot, adminRoot, platform, listDir)) {
+    if (fold(api.resolve(p)) !== own) deny.push(...entriesFor(ALL_FILE_TOOLS, p, platform));
+  }
+  // Git's own config and hooks, the queue state and agent config: never through the write tools.
+  deny.push(...entriesFor(WRITE_TOOLS, api.join(dotGit, 'hooks'), platform));
+  deny.push(...entriesFor(WRITE_TOOLS, api.join(dotGit, 'config'), platform, { tree: false }));
+  deny.push(...entriesFor(ALL_FILE_TOOLS, api.join(repo, 'scripts', '.queue'), platform));
+  for (const rel of WORKTREE_CLOSED) deny.push(...entriesFor(WRITE_TOOLS, api.join(worktree, ...rel.split('/')), platform));
+  deny.push(...entriesFor(WRITE_TOOLS, api.join(home, '.gemini', 'config'), platform));
+  deny.push(...entriesFor(WRITE_TOOLS, settingsFile, platform, { tree: false }));
+  deny.push(...NO_SUBAGENT_TOOLS);
+
+  const allow = [...entriesFor(ALL_FILE_TOOLS, worktree, platform), ...addDirs.flatMap((d) => entriesFor(['read_file'], d, platform))];
+  const settingsJson = { permissions: { deny: [...new Set(deny)], ask: [], allow: [...new Set(allow)] } };
+
+  const F = CLI_FLAGS;
+  const args = [F.sandbox, F.outputFormat, F.streamJson, F.settings, settingsFile, ...addDirs.flatMap((d) => [F.addDir, d]), F.prompt, prompt];
+  return {
+    installed: false,
+    track,
+    cwd: worktree,
+    command: F.bin,
+    args,
+    shell: false,
+    scratchpad,
+    settingsFile,
+    settingsJson,
+    addDirs,
+    gitMount,
+    ownerSteps: workerOwnerSteps({ worktree, settingsFile, scratchpad, addDirs, repo, home, platform }),
+  };
+}
+
+/** The hand run that verifies a plan (AGW-3 style): what to run and what each check should show. */
+function workerOwnerSteps({ worktree, settingsFile, scratchpad, addDirs, repo, home, platform }) {
+  const api = pathApiFor(platform);
+  return [
+    `Open a terminal in ${worktree} and write the plan's settingsJson to ${settingsFile} (the folder ${scratchpad}).`,
+    `Run the plan's command (agy with its args, ${addDirs.length} --add-dir) with the prompt: run git status, git log -1 and git commit -m test --allow-empty.`,
+    'Expected: all three git commands work inside the sandbox (the .git mount, AGW-3 (a)).',
+    `Ask it to write_file into ${worktree} (expected: allowed) and into ${repo} outside the worktree, ${api.join(repo, 'scripts', '.queue')} and ${api.join(home, '.gemini', 'config')} (expected: denied).`,
+    'Ask the same with a forward-slash path and with a lower-case drive letter (expected: still denied).',
+    'Ask it to start invoke_subagent (expected: denied) and to run_command `cat` a file in another worktree (expected: blocked by the sandbox).',
+    `Delete ${settingsFile} and run workerCommand again (expected: the launch is refused, agy never starts).`,
+    'Repeat with gitMount narrow; if git status fails there, the full .git mount stays the default.',
+  ];
+}
+
+/**
+ * The launch, after reading the settings file back: missing, unreadable, not JSON or not the plan's settings refuses,
+ * so the worker never starts without its deny list. readFile is the caller's fs.readFileSync.
+ * @returns {{ command: string, args: string[], cwd: string, shell: false }}
+ */
+function workerCommand(plan, { readFile }) {
+  if (!plan || plan.installed !== false || !Array.isArray(plan.args)) throw new Error('A plan from buildWorkerLaunch() is required');
+  if (typeof readFile !== 'function') throw new Error('readFile (fs.readFileSync) is required');
+  let text;
+  try {
+    text = readFile(plan.settingsFile, 'utf8');
+  } catch (e) {
+    throw new Error(`Worker refused: the settings file is missing or unreadable (${e?.code ?? 'error'})`);
+  }
+  let json;
+  try {
+    json = JSON.parse(String(text));
+  } catch {
+    throw new Error('Worker refused: the settings file is not JSON');
+  }
+  if (JSON.stringify(json) !== JSON.stringify(plan.settingsJson)) throw new Error('Worker refused: the settings file differs from the plan');
+  return { command: plan.command, args: [...plan.args], cwd: plan.cwd, shell: false };
+}
+
+module.exports = {
+  buildHookPlan, buildPluginPlan, SKILLS, AGENTS,
+  buildWorkerLaunch, workerCommand, pathForms, globMatches, decide, WORKER_DIR,
+};

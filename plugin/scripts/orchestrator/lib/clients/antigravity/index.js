@@ -25,6 +25,8 @@
 // (./bridge.cjs), the stream reducer (./events.js), the work kinds (./work.js) and the setup plan (./setupPlan.js) ride
 // along as data for build plan B4-B9. CLIENT-EVENTS-1: readOutput runs a launched run's output file through ./events.js;
 // receive calls it through lib/trackActivity.js outputResult (tested in lib/__tests__/clientEvents.test.ts).
+// AGW-WRITE-1: workerLaunch builds a writing track's own agy process and per-track settings (setupPlan.js
+// buildWorkerLaunch; tested in lib/__tests__/antigravityWorker.test.ts); readiness.writingWorkerVerified stays false.
 // =============================================================
 'use strict';
 
@@ -259,7 +261,21 @@ const READINESS = Object.freeze({
   cliFlagsCheckedAgainstHelp: false,
   transcriptCompatibility: false,
   automaticWakeupVerified: false,
+  // AGW-WRITE-1: the writing worker launch (workerLaunch) and its deny list, until an owner hand run shows them.
+  writingWorkerVerified: false,
 });
+
+/**
+ * AGW-WRITE-1: a writing track's own agy process (setupPlan.js buildWorkerLaunch), never invoke_subagent share/branch.
+ * The prompt is the cli dispatch's (a sandbox, an attempt and absolute paths required); o carries repo, gitDir, home,
+ * listDir and the other options buildWorkerLaunch takes. Data only: the caller writes settingsJson and starts the
+ * process through setupPlan.js workerCommand, which refuses a missing or changed settings file.
+ */
+function workerLaunch(d, o = {}) {
+  const x = forExecution('cli').dispatch({ ...d, sandbox: d?.sandbox ?? true });
+  if (!WRITING_ROLES.has(x.role)) throw new Error(`workerLaunch is for writing roles only, not ${x.role}`);
+  return require('./setupPlan.js').buildWorkerLaunch({ ...o, worktree: x.cwd, track: d.track_id, prompt: x.message });
+}
 
 /**
  * The adapter for one execution form.
@@ -403,6 +419,7 @@ function forExecution(execution) {
     readiness: READINESS,
     forExecution,
     readOutput,
+    workerLaunch,
   };
 
   if (execution === 'native') {
