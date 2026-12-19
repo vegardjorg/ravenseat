@@ -2,10 +2,10 @@
 // clients/antigravity/facts.js: the Antigravity facts the adapter builds on (hook events, tool names, models,
 // workspace modes, the `agy` CLI flags, the plugin layout), each with source and date.
 //
-// TO BE CHECKED: none of these was run against an installed Antigravity or `agy` (AG-INT-1 did not run either; the
-// prototype found no `agy` on PATH on 2026-12-07). Check them against the installed version's docs and `agy --help`
-// before anything is registered or installed, and set SOURCE.checkedAgainstHelp to the version and the date when done.
-// The open questions A1-A5 in plans/antigravity-orchestrator-build-plan-2026-12-07.md say which of them matter first.
+// Checked: CLI_FLAGS against `agy --help` of agy 1.6.0 on 2026-12-19 (AGW-2); every flag there is in the help.
+// TO BE CHECKED: HOOK_EVENTS, TOOLS, MODELS, WORKSPACE_MODES and PLUGIN_LAYOUT. `agy --help` does not list them, so
+// they still come from the docs only; check them against a running Antigravity (AGW-3, open questions A1-A5 in
+// plans/antigravity-orchestrator-build-plan-2026-12-07.md) before anything is registered or installed.
 //
 // Source: plans/antigravity-orchestrator-research-2026-12-07.md and the prototype in plans/antigravity-adapter-prototype/
 // (facts.js, 2026-12-07), which read Antigravity's built-in docs and the web docs listed in SOURCE. The URLs are
@@ -34,7 +34,7 @@ const SOURCE = Object.freeze({
     'https://antigravity.google/docs/sandbox.md',
     'https://antigravity.google/docs/permissions.md',
   ]),
-  checkedAgainstHelp: null,
+  checkedAgainstHelp: 'agy 1.6.0, 2026-12-19 (CLI_FLAGS only)',
 });
 
 /** The hook events Antigravity documents (no PreCompact, no SubagentStart: see the build plan, B3). */
@@ -65,7 +65,11 @@ const MODELS = Object.freeze(['inherit', 'flash_lite', 'flash', 'pro']);
 /** invoke_subagent's Workspace modes (what each does in practice is open question A1). */
 const WORKSPACE_MODES = Object.freeze(['inherit', 'share', 'branch']);
 
-/** The `agy` headless flags (to be checked against `agy --help`). */
+/**
+ * The `agy` headless flags, checked against `agy --help` (agy 1.6.0, 2026-12-19): `-p` is the short alias for
+ * `--print`; `--output-format` takes text, json or stream-json; `--sandbox` runs with terminal restrictions;
+ * `--agent` picks the agent for the session.
+ */
 const CLI_FLAGS = Object.freeze({
   bin: 'agy',
   prompt: '-p',

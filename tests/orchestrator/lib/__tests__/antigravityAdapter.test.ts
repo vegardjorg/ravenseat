@@ -81,7 +81,20 @@ describe('antigravity adapter: registry and the cli form', () => {
   it('facts carry a source and a date', () => {
     expect(AG.facts.date).toMatch(/^\d{4}-\d{2}-\d{2}$/);
     expect(typeof AG.facts.docs).toBe('string');
-    expect(AG.facts.checkedAgainstHelp).toBeNull();
+    // AGW-2: CLI_FLAGS were checked against `agy --help` (1.6.0, 2026-12-19); the other facts still wait for AGW-3.
+    expect(AG.facts.checkedAgainstHelp).toMatch(/^agy \d+\.\d+\.\d+, \d{4}-\d{2}-\d{2} \(CLI_FLAGS only\)$/);
+  });
+
+  it('the cli flags are the ones agy 1.6.0 --help lists (AGW-2)', () => {
+    const { CLI_FLAGS } = require('../../../../plugin/scripts/orchestrator/lib/clients/antigravity/facts.js'); // eslint-disable-line @typescript-eslint/no-require-imports
+    expect(CLI_FLAGS).toEqual({
+      bin: 'agy',
+      prompt: '-p',
+      outputFormat: '--output-format',
+      streamJson: 'stream-json',
+      sandbox: '--sandbox',
+      agent: '--agent',
+    });
   });
 });
 
