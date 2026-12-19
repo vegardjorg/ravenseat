@@ -477,3 +477,128 @@ describe('BOARD-SETTINGS-UX-1 GET /api/settings: the rows first, the tidy count 
     expect(r.get('?part=tidy').status).toBe(503);
   });
 });
+
+// ---- BOARD-SETTINGS-SPEED-2: the statistics (4.5 s cold on this repo) after the rows too ----
+// The ?part=stats route alone is in queueBoardSettingsSpeed.test.ts (a unit file); these need a queue file or jsdom.
+
+describe('BOARD-SETTINGS-SPEED-2 GET /api/settings builds no statistics for the first answer (server)', () => {
+  let folder: string;
+  beforeEach(() => {
+    folder = mkdtempSync(join(tmpdir(), 'settings-speed-'));
+  });
+  afterEach(() => rmSync(folder, { recursive: true, force: true }));
+
+  function routes(statistics: () => any) {
+    const setupStats: unknown[] = [];
+    const r = settingRoutes({
+      FILE: join(folder, 'queue.json'),
+      CONFIG: KK.merge(KK.STANDARD, {}),
+      MAIN_TREE: folder,
+      json: (_res: unknown, status: number, body: any) => ({ status, body }),
+      setup: (_q: unknown, stat: unknown) => {
+        setupStats.push(stat);
+        return { rules: [] };
+      },
+      statistics,
+      tidySummary: () => ({}),
+    });
+    return { get: (query = '') => r.getSettings({}, {}, new URL(`http://localhost/api/settings${query}`)), setupStats };
+  }
+
+  it('the first answer says stats pending, usageToday null, and Setup gets no models', () => {
+    seedQueue(folder);
+    const r = routes(() => {
+      throw new Error('the first answer must not build the statistics');
+    });
+    const full = r.get();
+    expect(full.status).toBe(200);
+    expect(full.body.stats).toEqual({ pending: true });
+    expect(full.body.usageToday).toBeNull();
+    expect(full.body.registry.categories.length).toBeGreaterThan(0);
+    expect(r.setupStats).toEqual([{}]);
+  });
+
+  it('a setting saved while the stats part is pending shows on the next load', async () => {
+    const r = routes(() => ({ data: { keyFigures: { usageToday: 1 }, models: [] } }));
+    seedQueue(folder, { extra: { checksPanel: { mode: 'off' } } });
+    expect(r.get().body.checksPanel).toBe(false);
+    seedQueue(folder, { extra: { checksPanel: { mode: 'on' } } }); // saved while ?part=stats runs
+    expect((await r.get('?part=stats')).status).toBe(200);
+    expect(r.get().body.checksPanel).toBe(true);
+  });
+});
+
+describe('BOARD-SETTINGS-SPEED-2 Settings fills in the statistics after the rows (board)', () => {
+  const calls: string[] = [];
+  /** The pending ?part=stats answers, resolved by the tests. */
+  const waiting: { resolve: (v: any) => void }[] = [];
+
+  beforeAll(async () => {
+    resetBoardWindow();
+    mountBoard({
+      scripts: ['a11y.js', '../lib/queueGraph.js', 'graph.js', 'plan.js', 'performance.js', '../lib/queueUpdate.js', 'board/'],
+      before: () => {
+        const state = { version: 'v1', data: { ...T.board(uxQueue), gitError: null, logo: false, update: null } };
+        (window as any).fetch = async (filePath: string) => {
+          if (filePath.startsWith('/api/settings')) {
+            calls.push(filePath);
+            if (filePath.includes('part=stats')) return new Promise((resolve) => waiting.push({ resolve }));
+            if (filePath.includes('part=tidy')) return { ok: true, status: 200, json: async () => ({ ok: true, tidy: TIDY }) };
+            return { ok: true, status: 200, json: async () => ({ ...uxAnswer(), usageToday: null, stats: { pending: true } }) };
+          }
+          if (filePath.startsWith('/api/state'))
+            return { ok: true, status: 200, json: async () => (filePath.includes(`version=${state.version}`) ? { version: state.version, unchanged: true } : state) };
+          return { ok: true, status: 200, json: async () => ({}) };
+        };
+      },
+    });
+    await flush();
+  }, 60_000);
+
+  const usage = () => document.querySelector('[data-part="usage-today"]')?.textContent;
+  const setupText = () => document.querySelector('[data-part="setup"]')?.textContent ?? '';
+  const reopen = async () => {
+    const gear = document.getElementById('settings') as HTMLButtonElement;
+    if (document.querySelector('[data-part="setup"]')) gear.click(); // closes
+    gear.click();
+    await flush();
+  };
+
+  it('the rows show at once with "loading", then today\'s usage and the models fill in', async () => {
+    await reopen();
+    expect(calls[0]).toBe('/api/settings');
+    expect(calls).toContain('/api/settings?part=stats');
+    expect(document.querySelectorAll('.registry-field').length).toBeGreaterThan(20);
+    expect(usage()).toBe('used today: loading …');
+    expect(setupText()).toContain('Model in the last tracks');
+    expect(setupText()).toContain('loading …');
+    waiting.shift()!.resolve({ ok: true, status: 200, json: async () => ({ ok: true, usageToday: 2.5, models: [{ model: 'opus', count: 4 }] }) });
+    await flush();
+    expect(usage()).toMatch(/^used today: .*2\.5/);
+    expect(setupText()).toContain('opus (4)');
+  });
+
+  it('a failing ?part=stats shows its error in both places; the rest of the panel stays usable', async () => {
+    await reopen();
+    waiting.shift()!.resolve({ ok: false, status: 503, json: async () => ({ ok: false, message: 'Could not read the statistics (EACCES).' }) });
+    await flush();
+    expect(usage()).toMatch(/^used today: could not read it \(.*EACCES/);
+    expect(setupText()).toMatch(/could not read it \(.*EACCES/);
+    expect(document.querySelectorAll('.registry-field').length).toBeGreaterThan(20);
+    expect((document.getElementById('g-maxConcurrent') as HTMLInputElement | null)?.disabled ?? false).toBe(false);
+  });
+
+  it('a part that comes after a reload is left alone: the newer load wins', async () => {
+    await reopen();
+    const old = waiting.shift()!;
+    await reopen();
+    old.resolve({ ok: true, status: 200, json: async () => ({ ok: true, usageToday: 99, models: [{ model: 'stale', count: 1 }] }) });
+    await flush();
+    expect(usage()).toBe('used today: loading …');
+    expect(setupText()).not.toContain('stale');
+    waiting.shift()!.resolve({ ok: true, status: 200, json: async () => ({ ok: true, usageToday: 3, models: [] }) });
+    await flush();
+    expect(usage()).toMatch(/^used today: .*3/);
+    expect(setupText()).toContain('not logged yet');
+  });
+});
