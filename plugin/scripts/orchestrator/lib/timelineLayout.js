@@ -12,6 +12,9 @@
 //     one per project (board.timelineRows). A task that starts after the horizon is counted (later), not drawn.
 //   - layout: the y of each row and the geometry of each bar (lanes packed in pixels, labels counted): the band of a planned bar (start + low to start + high),
 //     a wait on the owner as its own segment, the phases of a ran bar (track, review).
+//   - stopsOf (BOARD-TL-PARK-1): a running row whose agent stopped (parked, or in review with no open attempt) is
+//     drawn as a ran bar: its ran part ends at the last attempt's end (else delivered), then a light review or parked
+//     phase to now; its label says "parked since ..." with the reason's first words. queueTimeline.js sends it as `stops`.
 //   - tableRows: the same tasks as a table, with relative times only.
 //   - bandOf, stepTable (T-C): a focus step's P50 to P85 band from the payload's `uncertainty` (a step row's end is
 //     then the band's P50 and it gets `likelyBy`), and the step table with the same numbers. A task never gets one,
@@ -230,6 +233,72 @@
     };
   }
 
+  /** The statuses the schedule plays as running (queueSchedule.js RUNNING). */
+  const LIVE = new Set(['running', 'review', 'picked']);
+  /** How many words of a park reason the label shows. */
+  const REASON_WORDS = 6;
+
+  /** A moment as ms: an ISO text or a number, else null. */
+  const msAny = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : ms(v));
+
+  /**
+   * BOARD-TL-PARK-1: what the Timeline must know about a task the schedule plays as running (running, review, picked)
+   * whose agent may have stopped: { [id]: { parked: { at, to, reason } | null, ended, delivered, open } }. ended is the
+   * last attempt's end, open says an attempt has not ended. queueTimeline.js puts it in the payload as `stops`; nothing
+   * else of the task goes to the board.
+   */
+  function stopsOf(tasks) {
+    const out = {};
+    for (const o of tasks ?? []) {
+      if (!o || o.id == null || !LIVE.has(o.status)) continue;
+      const list = Array.isArray(o.attempts) ? o.attempts.filter((x) => x && typeof x === 'object') : [];
+      const last = list.length ? list[list.length - 1] : null;
+      const p = o.parked && typeof o.parked === 'object' ? o.parked : null;
+      out[o.id] = {
+        parked: p ? { at: p.at ?? null, to: p.to ?? null, reason: typeof p.reason === 'string' ? p.reason : '' } : null,
+        ended: last?.ended ?? null,
+        delivered: o.delivered ?? null,
+        open: list.some((x) => x.state !== 'ended'),
+      };
+    }
+    return out;
+  }
+
+  /** The first REASON_WORDS words of a park reason ("" for none). */
+  function reasonWords(text) {
+    const words = String(text ?? '').trim().split(/\s+/).filter(Boolean);
+    return words.length > REASON_WORDS ? `${words.slice(0, REASON_WORDS).join(' ')} ...` : words.join(' ');
+  }
+
+  /**
+   * BOARD-TL-PARK-1: a running row whose agent stopped, as a ran item that ends at now, or null when it still runs.
+   * Parked (a park whose `to` is not past) or in review with no open attempt. Its ran part ends at the last attempt's
+   * end, else at delivered; the time after is a light phase (review, then parked from the park on). With no ran part at
+   * all the item has no phases: only its label is drawn.
+   */
+  function stoppedItem(r, st, now) {
+    if (!st || typeof st !== 'object') return null;
+    const to = msAny(st.parked?.to);
+    const parked = st.parked && !(to != null && to <= now) ? st.parked : null;
+    if (!parked && !(r.status === 'review' && st.open !== true)) return null;
+    const s = ms(r.start);
+    const end = msAny(st.ended) ?? msAny(st.delivered);
+    const ranEnd = s != null && end != null && end > s ? Math.min(end, now) : null;
+    return {
+      id: r.id,
+      title: r.title ?? '',
+      class: r.class ?? null,
+      kind: 'ran',
+      stop: parked ? 'parked' : 'review',
+      s: ranEnd != null ? s : now,
+      e: now,
+      delivered: null,
+      ranEnd,
+      parkedAt: parked ? msAny(parked.at) : null,
+      reason: parked ? reasonWords(parked.reason) : '',
+    };
+  }
+
   /** The item of a task that ran: start, delivered (end of the track phase), end. */
   function ranItem(r) {
     return {
@@ -270,7 +339,7 @@
 
     const ranItems = [
       ...(d?.ran ?? []).map(ranItem),
-      ...(s.tasks ?? []).filter((r) => r.running).map(runningItem),
+      ...(s.tasks ?? []).filter((r) => r.running).map((r) => stoppedItem(r, d?.stops?.[r.id], now) ?? runningItem(r)),
     ].filter((it) => it.s != null && it.e != null);
     ranItems.sort((x, y) => x.s - y.s || x.id.localeCompare(y.id));
     if (ranItems.length)
@@ -347,10 +416,18 @@
   /** The words for one bar (its aria-label and tooltip). Never a clock time. */
   function labelOf(it, now) {
     const head = `${it.id}${it.title ? ` ${it.title}` : ''}`;
+    if (it.stop) return `${head}: ${stopWords(it, now)}${it.ranEnd != null ? `, ran about ${roughDuration((it.ranEnd - it.s) / MIN)}` : ''}`;
     if (it.kind === 'ran') return `${head}: ran, took about ${roughDuration((it.e - it.s) / MIN)}`;
     if (it.kind === 'running')
       return `${head}: running, ${it.over ? 'over its estimate' : `about ${roughDuration(it.remaining)} left (rough)`}`;
     return `${head}: starts ${relativeText(it.s, now)}, ${it.band.label}${it.waitsOnYou ? ', waits on you first' : ''}`;
+  }
+
+  /** "parked since about 2 d ago (reason words)" or "waits for review, no agent": a stopped item's state. */
+  function stopWords(it, now) {
+    if (it.stop === 'review') return 'waits for review, no agent';
+    const since = it.parkedAt != null ? ` since ${relativeText(it.parkedAt, now)}` : '';
+    return `parked${since}${it.reason ? ` (${it.reason})` : ''}`;
   }
 
   /** The width of a bar's label in pixels (an estimate: TEXT_PX per character). */
@@ -371,7 +448,9 @@
       if (b.nowX - (start + LABEL_GAP) >= tw + 2) return { x: start + LABEL_GAP, inside: true, on: 'ran' };
       if (b.x1 - (b.nowX + LABEL_GAP) >= tw + 2) return { x: b.nowX + LABEL_GAP, inside: true, on: 'rest' };
     }
-    if (b.kind !== 'running' && b.x1 - (start + LABEL_GAP) >= tw + 2) return { x: start + LABEL_GAP, inside: true };
+    // A stopped bar's label sits inside only on its ran (dark) part, never on the light review or parked part.
+    const inner = b.stop ? (b.phases.find((p) => p.phase === 'track')?.x1 ?? b.x0) : b.x1;
+    if (b.kind !== 'running' && inner - (start + LABEL_GAP) >= tw + 2) return { x: start + LABEL_GAP, inside: true };
     const after = Math.max(b.x1, b.bandX1 ?? 0) + LABEL_GAP;
     if (after + tw <= width) return { x: after, inside: false };
     return { x: Math.max(0, Math.min(b.x0, start) - LABEL_GAP - tw), inside: false };
@@ -467,7 +546,18 @@
       b.bandX0 = sc.x(Math.max(sc.now, it.band.low));
       b.bandX1 = sc.x(Math.max(sc.now, it.band.high));
     }
-    if (it.kind === 'ran') {
+    if (it.stop) {
+      // BOARD-TL-PARK-1: the ran part to its end, then review (light) and, from the park on, parked (light) to now.
+      b.stop = it.stop;
+      b.phases = [];
+      if (it.ranEnd != null) {
+        b.phases.push({ phase: 'track', x0: sc.x(it.s), x1: sc.x(it.ranEnd) });
+        const from =
+          it.stop !== 'parked' ? it.e : it.parkedAt != null ? Math.min(Math.max(it.parkedAt, it.ranEnd), it.e) : it.ranEnd;
+        if (it.stop === 'review' || from > it.ranEnd) b.phases.push({ phase: 'review', x0: sc.x(it.ranEnd), x1: sc.x(it.stop === 'review' ? it.e : from) });
+        if (it.stop === 'parked' && from < it.e) b.phases.push({ phase: 'parked', x0: sc.x(from), x1: sc.x(it.e) });
+      }
+    } else if (it.kind === 'ran') {
       const cut = it.delivered != null && it.delivered > it.s && it.delivered < it.e ? it.delivered : it.e;
       b.phases = [{ phase: 'track', x0: sc.x(it.s), x1: sc.x(cut) }];
       if (cut < it.e) b.phases.push({ phase: 'review', x0: sc.x(cut), x1: sc.x(it.e) });
@@ -487,7 +577,15 @@
       for (const it of [...r.items, ...(r.laterItems ?? [])]) {
         const later = (r.laterItems ?? []).includes(it);
         const base = { id: it.id, title: it.title, row: r.title, starts: relativeText(it.s, now) };
-        if (it.kind === 'ran') out.push({ ...base, state: 'Ran', takes: `took about ${roughDuration((it.e - it.s) / MIN)}`, note: '' });
+        if (it.stop)
+          out.push({
+            ...base,
+            starts: it.ranEnd != null ? base.starts : '',
+            state: it.stop === 'parked' ? 'Parked' : 'Waits for review',
+            takes: it.ranEnd != null ? `ran about ${roughDuration((it.ranEnd - it.s) / MIN)}` : '',
+            note: stopWords(it, now),
+          });
+        else if (it.kind === 'ran') out.push({ ...base, state: 'Ran', takes: `took about ${roughDuration((it.e - it.s) / MIN)}`, note: '' });
         else if (it.kind === 'running')
           out.push({
             ...base,
@@ -545,6 +643,7 @@
     scale,
     ticks,
     packLanes,
+    stopsOf,
     buildRows,
     layout,
     textWidth,

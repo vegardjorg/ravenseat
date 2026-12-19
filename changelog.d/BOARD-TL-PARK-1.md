@@ -1,0 +1,1 @@
+Fixed: the Timeline no longer draws a parked task, or one waiting for review with no agent, as running up to now; its ran part ends when the agent stopped, then a light parked or review segment, and the label says "parked since ..." with the reason.
