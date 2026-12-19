@@ -294,6 +294,17 @@ describe('fill launches a ready codex U task through its client when clients.cod
     expect(p.taskOf('CL1').status).toBe('running');
   });
 
+  it('a plain start of the launchable task (no --force) writes its mission and launches it', () => {
+    const p = launchSetup([process.execPath, '-e', "console.log(JSON.stringify({sessionId:'cx-2'}))"]);
+    const r = p.run('start', 'CX1', '--scratchpad', p.scratch);
+    expect(r.code, r.error + r.out).toBe(0);
+    expect(r.out).toMatch(/^LAUNCHED CX1 \(/m);
+    expect(r.out).not.toContain('You are track CX1 ');
+    expect(fs.existsSync(path.join(p.scratch, 'prompt-CX1.md'))).toBe(true);
+    expect(p.taskOf('CX1').status).toBe('running');
+    expect((p.taskOf('CX1').attempts as Record<string, unknown>[]).at(-1)).toMatchObject({ state: 'running', session_id: 'cx-2' });
+  });
+
   it('a failing launcher puts it back to waiting with the attempt closed as launch-failed', () => {
     const p = launchSetup([process.execPath, '-e', 'process.exit(3)']);
     const r = p.run('fill', '--scratchpad', p.scratch);
