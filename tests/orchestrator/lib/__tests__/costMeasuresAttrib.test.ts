@@ -77,6 +77,30 @@ describe('effort: the row first, then the agent definition', () => {
     }
   });
 
+  it('fix-round and reviewer agents without effort take their definition effort and count as inferred', () => {
+    const r = [
+      { event: 'done', time: at(1), agent_id: 'b1', agent_type: 'track', track: 'F', model: opus, effort: 'low' },
+      { event: 'done', time: at(2), agent_id: 'f1', agent_type: 'track', track: 'F-r1', model: opus },
+      { event: 'done', time: at(3), agent_id: 'rv1', agent_type: 'reviewer-gap', track: 'F', model: opus },
+    ];
+    const q = {
+      tasks: [
+        {
+          id: 'F', class: 'K', status: 'done', started: at(0),
+          cost: { usd: 3, agents: [
+            { agent: 'b1', type: 'track', usd: 2, phase: 'build' },
+            { agent: 'f1', type: 'track', usd: 0.5, phase: 'fix' },
+            { agent: 'rv1', type: 'reviewer-gap', usd: 0.5, phase: 'review' },
+          ] },
+        },
+      ],
+    };
+    const s = C.splitBy({ queue: q, rows: r, isReviewer, key: 'effort', definitions: { 'reviewer-gap': 'high', track: 'high' } });
+    expect(s.groups).toEqual([expect.objectContaining({ value: 'low', inferred: 0 })]);
+    expect(s.fixRounds[0]).toMatchObject({ value: 'high', rounds: 1, inferred: 1 });
+    expect(s.reviewers[0]).toMatchObject({ type: 'reviewer-gap', value: 'high', runs: 1, inferred: 1 });
+  });
+
   it("the real entry reads the plugin's own agent definitions (track-d declares high)", () => {
     expect(C.agentDefinitionEfforts()['track-d']).toBe('high');
     const r = [{ event: 'done', time: at(1), agent_id: 'd1', agent_type: 'track-d', track: 'D', model: opus }];
@@ -97,5 +121,18 @@ describe("agent type: the event's type, else the task's cost.agents type", () =>
     const list = C.agentTypeCost(events, { types });
     expect(list.map((p: { type: string }) => p.type).sort()).toEqual(['reviewer-gap', 'track']);
     expect(C.agentTypeCost(events).map((p: { type: string }) => p.type).sort()).toEqual(['reviewer-gap', 'unknown']);
+  });
+
+  it('agentTurnStats: a row without agent_type takes the types map; a recorded agent_type wins', () => {
+    const r = [
+      { event: 'done', time: at(1), agent_id: 'a1', modelTurns: 4, tokens: { output: 400 } },
+      { event: 'done', time: at(2), agent_id: 'b1', agent_type: 'reviewer-gap', modelTurns: 2, tokens: { output: 100 } },
+    ];
+    const types = new Map([['a1', 'track'], ['b1', 'track']]);
+    const typeOf = (list: { agent: string; type: string }[], id: string) => list.find((x) => x.agent === id)?.type;
+    const withTypes = C.agentTurnStats(r, { types });
+    expect(typeOf(withTypes, 'a1')).toBe('track');
+    expect(typeOf(withTypes, 'b1')).toBe('reviewer-gap');
+    expect(typeOf(C.agentTurnStats(r), 'a1')).toBe('unknown');
   });
 });
