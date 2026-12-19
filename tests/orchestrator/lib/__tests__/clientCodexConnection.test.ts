@@ -53,7 +53,7 @@ describe('the Codex connection overlay', () => {
     expect(c.dispatch(d).sandbox).toBe('read-only');
   });
 
-  it('stays inert: no hooks capability or export, every readiness flag false, never an agent', () => {
+  it('stays inert: no hooks capability or export, every readiness flag except execEventsVerified false, never an agent', () => {
     expect(codex.capabilities.hooks).toBe(false);
     expect(codex.readOnlyOnly).toBe(true);
     expect(CL.runsAsAgent('codex')).toBe(false);

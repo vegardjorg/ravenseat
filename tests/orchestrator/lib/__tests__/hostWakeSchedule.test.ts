@@ -70,7 +70,7 @@ describe('HN-5: wakeLines and scheduleLines per host adapter', () => {
     expect(`${s.start.join(' ').replace(loop.prompt, '')} ${s.stop}`).not.toMatch(/CronCreate|CronDelete|\/loop/);
   });
 
-  it('no readiness flag is true: the wake and schedule text flips nothing without a recorded real run', () => {
+  it('every readiness flag except codex execEventsVerified is false: the wake and schedule text flips nothing without a recorded real run', () => {
     expect(REG.clientFor('codex').readiness.automaticWakeupVerified).toBe(false);
     expect(REG.clientFor('antigravity').readiness.automaticWakeupVerified).toBe(false);
     for (const id of ['codex', 'antigravity']) {

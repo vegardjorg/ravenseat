@@ -4,10 +4,11 @@
 // replaced by a placeholder; stderr (warnings, MCP log lines) is not part of the stream.
 //
 // Locks: (1) every fixture line parses and the reader ends completed with the thread id, the final message and the
-// token counts; (2) fields the real stream adds (item.id, item.phase, cache_write_input_tokens,
-// reasoning_output_tokens) are ignored, not counted as unknown; (3) the optional parts read as absent (null) when the
-// stream leaves them out: the whole usage object, usage.cached_input_tokens and the agent message. The reader still
-// throws on a missing thread_id, item.text, input_tokens or output_tokens (not locked here). Pure and offline.
+// token counts; (2) every recorded event type is a known one (unknownEvents counts event types, not fields; the extra
+// fields item.id, item.phase, cache_write_input_tokens and reasoning_output_tokens pass only because the full read
+// does not throw); (3) the optional parts read as absent (null) when the stream leaves them out: the whole usage
+// object, usage.cached_input_tokens and the agent message; (4) the required fields throw when missing: thread_id,
+// item.text of an agent message, input_tokens. Pure and offline.
 // =============================================================
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -49,5 +50,17 @@ describe('the Codex exec event reader on a recorded 0.179.0 stream', () => {
     expect(feed(noCache).usage).toEqual({ input: 12647, output: 5, cached: null });
     const noMessage = lines.filter((l) => JSON.parse(l).type !== 'item.completed');
     expect(events.finish(feed(noMessage), { exitCode: 0 }).message).toBeNull();
+  });
+
+  it('throws when a required field is missing from a fixture line (thread_id, item.text, input_tokens)', () => {
+    const without = (type: string, drop: (e: ReturnType<typeof JSON.parse>) => void) =>
+      lines.map((l) => {
+        const e = JSON.parse(l);
+        if (e.type === type) drop(e);
+        return JSON.stringify(e);
+      });
+    expect(() => feed(without('thread.started', (e) => delete e.thread_id))).toThrow(/thread start/);
+    expect(() => feed(without('item.completed', (e) => delete e.item.text))).toThrow(/agent message/);
+    expect(() => feed(without('turn.completed', (e) => delete e.usage.input_tokens))).toThrow(/token usage/);
   });
 });

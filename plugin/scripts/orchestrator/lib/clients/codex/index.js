@@ -249,7 +249,8 @@ function scheduleLines(l) {
  *   hookPayloadVerified      the payload and answer shapes in ./hooks.js are read from docs, not seen
  *   nativeExecutionVerified  a Codex host starting an agent in a given worktree (A1) is not tried
  *   execEventsVerified       true (CXW-2): the `codex exec --json` stream ./events.js reads matched one real read-only
- *                            turn of codex-cli 0.179.0, recorded in tests/fixtures/clients/codex/exec-json-0.179.0-ok.jsonl
+ *                            turn of codex-cli 0.179.0, recorded in tests/fixtures/clients/codex/exec-json-0.179.0-ok.jsonl;
+ *                            the success path only (no turn.failed or error stream recorded yet)
  *   automaticWakeupVerified  a Codex host waking up after an owner answer (A5, B8) is not tried
  */
 const readiness = Object.freeze({
