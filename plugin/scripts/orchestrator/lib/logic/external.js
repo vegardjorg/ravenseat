@@ -21,17 +21,21 @@ const { setStatus } = require('./pick.js');
 
 // The mission addendum for trackBlock is the TASK's client's (HN-4: worker(task.client), never the host's): a task
 // without a client is the default client (today's Claude text). An unknown client (validate names the error) falls
-// back to the default, as before this change, so trackBlock never throws on it. A caller may still pass its own.
+// back to the host's addendum (lib/hostSession.js hostClient, HN-10), so trackBlock never throws on it; with no host
+// adapter either (an unknown host id) the addendum is empty and trackBlock uses neutral words. A caller may still
+// pass its own.
 function addendumFor(o) {
-  const CL = require('../clients/index.js');
   let a;
   try {
-    a = CL.worker(o?.client);
+    a = require('../clients/index.js').worker(o?.client);
   } catch {
-    a = CL.clientFor(); // error-ignored: an unknown client keeps the default text; validate reports it
+    a = require('../hostSession.js').hostClient(); // error-ignored: an unknown client gets the host's text; validate reports it
   }
-  return (ctx) => a.missionAddendum(ctx);
+  return (ctx) => (typeof a?.missionAddendum === 'function' ? a.missionAddendum(ctx) : {}) ?? {};
 }
+
+/** The end of the ownership line when the addendum has none (no client and no host adapter). */
+const REPORT_OUTSIDE = 'if you need to, say it in the report instead of editing it.';
 
 /**
  * Collisions between work outside the queue and the owned files of tasks that are running, picked, in review or waiting.
@@ -367,7 +371,7 @@ function trackBlock(o, queue, { text, warning = null, cloud = false, addendum = 
   // The part of the project catalog that meets the task's files (bolk B4 of the scope drift plan): empty and free
   // without a catalog, capped with a catalog, and the same text for every client.
   const excerpt = catalog === undefined ? (require('../catalogExcerpt.js').forTask(o, { which: 'mission' })?.lines ?? []) : catalog || [];
-  const reportFrom = addendum({ cloud }).reportOutside;
+  const reportFrom = addendum({ cloud })?.reportOutside || REPORT_OUTSIDE;
   const answer = answerBlock(o, queue, { mark });
   const bonus = bonusBlock(o, { mark });
   // The done command (lib/doneCheck.js): the track runs it itself before it reports, the orchestrator runs it again.

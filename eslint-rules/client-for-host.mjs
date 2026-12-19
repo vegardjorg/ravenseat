@@ -5,7 +5,8 @@
 // clientFor() with no id (or with null, undefined or '') is the default client, ADAPTERS[0] = Claude
 // (lib/clients/index.js clientFor). In the core that is a hidden "the host is Claude": a reader must name its client,
 // with clientFor(currentHost()) or lib/hostSession.js hostClient() for the host's own session (form H), source(row) for a
-// stored row or attempt (form S), worker(task.client) for a task, or take the adapter as a parameter (form P). Only
+// stored row or attempt (form S), worker(task.client) for a task, or take the adapter as a parameter (form P, whose
+// default is lib/clients/hookSurface.js hookClient(), the client whose hooks call the library). Only
 // Claude Code's own surface (form C) may ask for the default: the hook entry scripts (hook-*.mjs at the orchestrator
 // top), its status line (statusline.mjs) and the adapters themselves (lib/clients/).
 //
@@ -41,28 +42,12 @@ export const BASELINE_DATE = '2026-12-19';
 const at = (calls, task) => ({ calls, task });
 /**
  * The core files that still call clientFor() without an id, with the count and the follow-up task. HN-6 owns the
- * usage and quota readers; HN-10 (proposed by HN-0) the rest: the form P defaults (an injected adapter that defaults to
- * the default client instead of hostSession.hostClient()), the form S fallbacks when no row or attempt is given, and
- * the default mission addendum.
+ * usage and quota readers. HN-10 gave the rest an id (the form P defaults read lib/clients/hookSurface.js
+ * hookClient(), the form S fallbacks the host, the default mission addendum worker(task.client) or the host) and removed their entries.
  */
 export const BASELINE = {
-  [`${ORCH}/lib/approvalWait.js`]: at(1, 'HN-10'),
-  [`${ORCH}/lib/awayMode.js`]: at(1, 'HN-10'),
-  [`${ORCH}/lib/contextGuard.js`]: at(1, 'HN-10'),
-  [`${ORCH}/lib/eventRows.js`]: at(2, 'HN-10'),
-  [`${ORCH}/lib/eventStatistics.js`]: at(1, 'HN-10'),
-  [`${ORCH}/lib/fixRound.js`]: at(1, 'HN-10'),
-  [`${ORCH}/lib/logic/external.js`]: at(1, 'HN-10'),
   [`${ORCH}/lib/rateLimits.js`]: at(1, 'HN-6'),
-  [`${ORCH}/lib/readFirstReminder.js`]: at(1, 'HN-10'),
-  [`${ORCH}/lib/timeCost.js`]: at(1, 'HN-10'),
-  [`${ORCH}/lib/toolTrouble.js`]: at(1, 'HN-10'),
-  [`${ORCH}/lib/trackActivity.js`]: at(1, 'HN-10'),
-  [`${ORCH}/lib/trackGuard.js`]: at(1, 'HN-10'),
-  [`${ORCH}/lib/trackSpin.js`]: at(1, 'HN-10'),
   [`${ORCH}/lib/usageLimit.js`]: at(1, 'HN-6'),
-  [`${ORCH}/lib/userHookPowers.js`]: at(1, 'HN-10'),
-  [`${ORCH}/missionText.js`]: at(1, 'HN-10'),
 };
 
 /** The node under a ChainExpression (a?.b, a?.()). */

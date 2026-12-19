@@ -229,10 +229,10 @@ const SESSION_KEEP = 40;
 
 /**
  * The reading from the status line input, or null when it has no session id or no cost. `client` (form P in
- * plans/host-neutral-2026-12.md): the adapter whose hook payload this is; the default client (Claude Code's status line)
- * when left out, as before. A client without hooks.status gives null.
+ * plans/host-neutral-2026-12.md): the adapter whose hook payload this is; the hook surface client
+ * (lib/clients/hookSurface.js hookClient, HN-10; the status line's) when left out. A client without hooks.status gives null.
  */
-function sessionReading(input, now = Date.now(), client = require('./clients/index.js').clientFor()) {
+function sessionReading(input, now = Date.now(), client = require('./clients/hookSurface.js').hookClient()) {
   // The payload in the core's names (lib/clients/claude/hookInput.js status, through the adapter).
   if (typeof client?.hooks?.status !== 'function') return null;
   const s = client.hooks.status(input);
@@ -416,18 +416,19 @@ function* completeLines(readLines, file, start, end, size, pos) {
  * @param {string} folder  the data folder
  * @param {{ session: string, transcript: string, idleGapMin?: number, now?: number, maxBytes?: number,
  *   readLines?: (file: string, o: { start: number }) => Iterable<string>, client?: unknown }} x  client (HN-3a, form S):
- *   the row or client id the session belongs to; its adapter reads the transcript. Left out: the default client, as
- *   before. A client without transcripts or entries does nothing (null): not measured, never read as Claude.
+ *   the row or client id the session belongs to; its adapter reads the transcript. Left out: the host's own session
+ *   (lib/hostSession.js hostClient, HN-10). A client without transcripts or entries does nothing (null): not measured,
+ *   never read as Claude.
  */
 function updateSessionUsage(folder, { session, transcript, idleGapMin, now = Date.now(), maxBytes = SESSION_USAGE_STEP_BYTES, readLines = null, client }) {
   if (!folder || !session || !transcript) return null;
   const TK = require('./timeCost.js');
   let read = readLines;
-  if (client !== undefined) {
-    if (!TK.entriesFor(client)) return null;
-    read ??= require('./clients/index.js').source(client ?? null)?.transcripts?.readLines ?? null;
-    if (typeof read !== 'function') return null;
-  }
+  // timeCost's entriesFor(undefined) is the host's reader too, so the rows and the lines come from one adapter.
+  if (!TK.entriesFor(client)) return null;
+  const adapter = client !== undefined ? require('./clients/index.js').source(client ?? null) : require('./hostSession.js').hostClient();
+  read ??= adapter?.transcripts?.readLines ?? null;
+  if (typeof read !== 'function') return null;
   const lock = path.join(folder, SESSION_USAGE_LOCK);
   if (!takeUsageLock(lock, Date.now())) return null; // the lock's age is real time, never the caller's `now`
   try {
@@ -438,7 +439,6 @@ function updateSessionUsage(folder, { session, transcript, idleGapMin, now = Dat
     // Another file for the session, or a file that shrank (rewritten): start over.
     if (!entry || entry.file !== transcript || !(entry.offset <= size)) entry = { file: transcript, offset: 0, usage: null };
     if (entry.offset >= size) return null;
-    read ??= require('./clients/index.js').clientFor().transcripts.readLines;
     const pos = { offset: entry.offset };
     const end = Math.min(size, entry.offset + Math.max(1, Number(maxBytes) || SESSION_USAGE_STEP_BYTES));
     const usage = TK.sessionUsageStep(entry.usage, completeLines(read, transcript, entry.offset, end, size, pos), {

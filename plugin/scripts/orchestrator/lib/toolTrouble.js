@@ -55,9 +55,10 @@ const recent = (list, now) =>
  *   and the times are kept, never the error text. Entries go with the agent's events (the same window).
  * @param {object|null} [meta]
  * @param {object} [client] the adapter that reads the payload (HN-3b, form P: a Codex or Antigravity bridge passes its
- *   own; default: the default client). One without hooks reads nothing, so the state stays as it is.
+ *   own; default: the hook surface client, lib/clients/hookSurface.js hookClient, HN-10). One without hooks reads
+ *   nothing, so the state stays as it is.
  */
-function record(state, input, now = Date.now(), loop = null, meta = null, client = require('./clients/index.js').clientFor()) {
+function record(state, input, now = Date.now(), loop = null, meta = null, client = require('./clients/hookSurface.js').hookClient()) {
   // The payload in the core's names (lib/clients/claude/hookInput.js, through the adapter).
   const h = typeof client?.hooks?.read === 'function' ? client.hooks.read(input) : null;
   const id = h?.agent.id;

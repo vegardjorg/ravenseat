@@ -238,17 +238,19 @@ const emptyTokens = () => ({
   cache_written_1h: 0,
 });
 
-// The client adapter's row reader (clientFor().entries, lib/clients/claude/entries.js), looked up once on first use:
-// every transcript field timeCost reads (usage, content blocks, API errors, message id, model, version, cwd, the
-// mission text) comes through it (0w W2b2), so a format change is fixed in one place.
-let entriesOf = null;
-const E = () => (entriesOf ??= require('./clients/index.js').clientFor().entries);
+// The client adapter's row reader (its entries, lib/clients/claude/entries.js for Claude): every transcript field
+// timeCost reads (usage, content blocks, API errors, message id, model, version, cwd, the mission text) comes through
+// it (0w W2b2), so a format change is fixed in one place. With no client named it is the host's reader (HN-10,
+// lib/hostSession.js hostClient), asked per call so a takeover by another host is seen; null when the host has none
+// (Codex and Antigravity today) or the host id is unknown: the callers say "not measured".
+const rowsOf = (a) => (a?.entries && typeof a.entries.parse === 'function' && typeof a.entries.entry === 'function' ? a.entries : null);
+const E = () => rowsOf(require('./hostSession.js').hostClient());
 
 /**
  * The row reader of the client a row, attempt or agent belongs to (form S in plans/host-neutral-2026-12.md, HN-3a).
  * `client` is the record itself (its `client` field) or the client id. WHY: a mixed history (Claude rows next to Codex
  * or Antigravity rows) must be read with each row's own adapter, never in Claude's format by assumption.
- *   undefined           the default reader (E() above): every caller that names no client reads exactly as before.
+ *   undefined           the host's reader (E() above, HN-10): null for a host without one.
  *   null, '', no field  the legacy source (lib/clients/index.js source): rows written before the field existed.
  *   an id               that client's `entries`; null when the id is unknown, the adapter has no `entries` (Codex and
  *                       Antigravity today) or sets capabilities.entries false: the caller says "not measured".
@@ -262,8 +264,7 @@ function entriesFor(client, { sourceOf = null } = {}) {
   try {
     const a = (sourceOf ?? require('./clients/index.js').source)(client ?? null);
     if (!a || a.capabilities?.entries === false) return null;
-    const rows = a.entries;
-    return rows && typeof rows.parse === 'function' && typeof rows.entry === 'function' ? rows : null;
+    return rowsOf(a);
   } catch {
     return null; // error-ignored: an adapter that cannot load has no rows the core can read
   }
@@ -274,7 +275,7 @@ function entriesFor(client, { sourceOf = null } = {}) {
  * `rows` is the reader of the turn's client (entriesFor); the default reader when left out.
  */
 function addUsage(tokens, u, rows = E()) {
-  addCounts(tokens, rows.usage(u));
+  if (rows) addCounts(tokens, rows.usage(u)); // no reader (a host without one): nothing added, never Claude's names
 }
 
 /** Adds a usage in the adapter's names (entries.usage) to a token set. */
@@ -295,12 +296,13 @@ function addCounts(tokens, n) {
  * The kind of an API error row in a transcript, or null when the row is not one. Claude Code wrote a failed API call
  * as an assistant entry (isApiErrorMessage, the HTTP status, a short code, model "<synthetic>" and "API Error: 529
  * Overloaded ..." as text), and since 2.1.317 also as a system api_error row (F1). Both forms are read by the client
- * adapter (clientFor().entries, lib/clients/claude/entries.js, 0w W2b1): 429, rate limit or the usage limit code
+ * host's adapter (its entries, lib/clients/claude/entries.js, 0w W2b1): 429, rate limit or the usage limit code
  * (usage_limit_reached, in both forms since W2b2) -> rate_limit, 529 or overloaded -> overloaded, anything else -> other.
+ * A host without a reader gives null.
  * @returns {'rate_limit'|'overloaded'|'other'|null}
  */
 function apiErrorKind(r) {
-  return E().entry(r).apiError?.kind ?? null;
+  return E()?.entry(r).apiError?.kind ?? null;
 }
 
 // ---- Output split (COST-ORCH-1): thinking, text and tool call arguments ------------------------------------------
@@ -395,7 +397,8 @@ function splitOutput(split, output, thinking, chars) {
 function analyzeTranscript(text, option = {}) {
   const { client, sourceOf = null, ...rest } = option ?? {};
   const rows = entriesFor(client, { sourceOf });
-  if (!rows) return { ...analyzeRows([], E(), { ...rest, onEntry: null }), measured: false, cost_usd: null };
+  // No reader: the empty result (no row is read, so no reader is needed for it).
+  if (!rows) return { ...analyzeRows([], null, { ...rest, onEntry: null }), measured: false, cost_usd: null };
   return analyzeRows(text, rows, rest);
 }
 
@@ -673,10 +676,10 @@ function transcriptDigest(lines, { idleGapMin = IDLE_GAP_MIN, client, sourceOf =
 
 /**
  * Is this user entry a background task notification? The adapter decides (entries.entry().notification: the origin
- * fields, or the text when they are missing).
+ * fields, or the text when they are missing). A host without a reader gives false.
  */
 function isNotification(r) {
-  return E().entry(r).notification;
+  return E()?.entry(r).notification ?? false;
 }
 
 // ---- Main session usage, read in steps (COST-ORCH-1) -------------------------------------------------------------

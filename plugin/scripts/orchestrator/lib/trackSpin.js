@@ -106,7 +106,8 @@ function spinLines(list, { cli = 'ravenseat' } = {}) {
 /**
  * Reads one transcript's tail and measures it (the I/O for the callers). Null when it cannot be read.
  * `attempt` (HN-3a, form S): the attempt (or client id) the transcript belongs to; it is read with that client's adapter
- * (lib/clients/index.js source). Left out: the default client, as before. A client the registry does not know, or one
+ * (lib/clients/index.js source). Left out: the host's (lib/hostSession.js hostClient, HN-10). A client the registry
+ * does not know (also an unknown host id), or one
  * without work.callKind, transcripts.readTail or entries (Codex and Antigravity today), gives null: not measured, never
  * a SPINNING read in Claude's format.
  * @param {string} file
@@ -115,7 +116,7 @@ function spinLines(list, { cli = 'ravenseat' } = {}) {
 function measure(file, { attempt, sourceOf = null } = {}) {
   try {
     const C = require('./clients/index.js');
-    const client = attempt === undefined && !sourceOf ? C.clientFor() : (sourceOf ?? C.source)(attempt ?? null);
+    const client = attempt === undefined && !sourceOf ? require('./hostSession.js').hostClient() : (sourceOf ?? C.source)(attempt ?? null);
     if (!client?.work?.callKind || typeof client.transcripts?.readTail !== 'function' || !client.entries) return null;
     const tail = client.transcripts.readTail(file, TAIL_BYTES);
     if (!tail?.text) return null;

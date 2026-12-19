@@ -75,8 +75,15 @@ function lastTrackAgent(rows, taskId) {
   return best;
 }
 
-/** The session a subagent transcript belongs to (the default client's path rule, lib/clients/claude/transcript.js). */
-const sessionOfTranscript = (p) => require('./clients/index.js').clientFor().transcripts.sessionOfTranscript(p);
+/**
+ * The session a subagent transcript belongs to, by the host's path rule (lib/hostSession.js hostPart, HN-10;
+ * lib/clients/claude/transcript.js for Claude). null when the host keeps no transcripts the core can read (Codex and
+ * Antigravity today) or the host id is unknown: no session read in Claude's format.
+ */
+const sessionOfTranscript = (p) => {
+  const tr = require('./hostSession.js').hostPart('transcripts');
+  return typeof tr?.sessionOfTranscript === 'function' ? tr.sessionOfTranscript(p) : null;
+};
 
 /**
  * Continue the agent that delivered, or start a new one? See the rule at the top.

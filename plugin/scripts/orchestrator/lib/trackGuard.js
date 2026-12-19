@@ -33,12 +33,14 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 /**
- * The client adapter (0w W2b1): the transcript rows (clientFor().entries) and the subagent file names
- * (clientFor().transcripts) are its format. Asked on first use, so the read guard pays only for what it calls.
+ * The client adapter (0w W2b1): the transcript rows (its entries) and the subagent file names (its transcripts) are
+ * its format. Asked on first use, so the read guard pays only for what it calls.
  * HN-3b (form P, plans/host-neutral-2026-12.md): the readers also take the adapter as a `client` option, so a Codex or
- * Antigravity bridge passes its own; the Claude hooks pass none and get this default.
+ * Antigravity bridge passes its own; the Claude hooks pass none and get this default: the hook surface client
+ * (lib/clients/hookSurface.js hookClient, HN-10 round 2), never the host, so the guards read their own payload under
+ * any host. A passed adapter without transcripts or entries reads nothing.
  */
-const defaultClient = () => require('./clients/index.js').clientFor();
+const defaultClient = () => require('./clients/hookSurface.js').hookClient();
 
 /** Agent types the context guard applies to (the queue's track agents). */
 const CONTEXT_TYPES = new Set(['track', 'track-d']);
@@ -161,13 +163,13 @@ function readHeader(filePath, bytes = 64 * 1024) {
  * fires inside a subagent; the subagent's lives in `<session-folder>/<session id>/subagents/agent-<agent id>.jsonl`
  * (the same file SubagentStop gives as the agent's transcript). Returns null when it does not exist, so the guard
  * never measures the main session's context by mistake.
- * @param {object|null} input the hook payload as clientFor().hooks.read gives it (0w W2b1; was the raw payload)
+ * @param {object|null} input the hook payload as the adapter's hooks.read gives it (0w W2b1; was the raw payload)
  * @param {(p: string) => boolean} [exists]
  * @param {{ client?: object }} [o] the adapter (default: the default client); one without transcripts gives null
  */
 function subagentTranscript(input, exists = fs.existsSync, { client = defaultClient() } = {}) {
   if (!input || !input.agent?.id) return null;
-  const TR = client.transcripts;
+  const TR = client?.transcripts;
   if (!TR) return null;
   const id = String(input.agent.id);
   const candidates = [];

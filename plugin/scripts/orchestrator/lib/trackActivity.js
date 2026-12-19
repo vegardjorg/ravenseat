@@ -95,17 +95,23 @@ function agentsByTask(rows, ids) {
   return out;
 }
 
-/** The default client's transcript paths (lib/clients/claude/transcript.js). */
-const transcripts = () => require('./clients/index.js').clientFor().transcripts;
+/**
+ * The host's transcript paths (lib/hostSession.js hostPart, HN-10; lib/clients/claude/transcript.js for Claude), or
+ * null when the host keeps none the core can read (Codex and Antigravity today) or the host id is unknown.
+ */
+const transcripts = () => {
+  const tr = require('./hostSession.js').hostPart('transcripts');
+  return typeof tr?.transcriptsDir === 'function' && typeof tr.findAgentTranscript === 'function' ? tr : null;
+};
 
-/** The transcripts folder (as in queue.mjs; QUEUE_TRANSCRIPTS overrides). */
+/** The transcripts folder (as in queue.mjs; QUEUE_TRANSCRIPTS overrides), or null for a host without transcripts. */
 function transcriptsRoot(mainTree) {
-  return transcripts().transcriptsDir(mainTree);
+  return transcripts()?.transcriptsDir(mainTree) ?? null;
 }
 
-/** The path to an agent's transcript in that folder, or null. */
+/** The path to an agent's transcript in that folder, or null (also for a host without a reader). */
 function findTranscript(root, agentId) {
-  return transcripts().findAgentTranscript(root, agentId);
+  return transcripts()?.findAgentTranscript(root, agentId) ?? null;
 }
 
 /** The transcript reader of a row's or attempt's own client (lib/clients/index.js transcriptsOf; null: it keeps none). */

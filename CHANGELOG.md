@@ -18,6 +18,9 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - Board Settings shows each setting with its name, control and one short line, the rest of the help behind its "?" button, and the rows appear at once while the tidy count fills in after.
 - Cost lines in `info`, the measurement line and the cost report's not-measured note now show the tokens a launched Codex or Antigravity run recorded; dollars stay "not measured" until a price source is chosen.
 
+### Hardened
+- With another client recorded as the host, the cost and activity readers and the default mission text follow that host and read nothing in Claude's format, while the guard hooks keep reading their own Claude payload.
+
 ## 0.33.0 (2026-12-18)
 
 ### Changed

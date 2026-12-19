@@ -83,12 +83,12 @@ function readFirstEntries(text) {
 }
 
 /**
- * The adapter's rows (HN-3b, form P): the one passed in (a Codex or Antigravity bridge), else the default client's.
- * null when there is none.
+ * The adapter's rows (HN-3b, form P): the one passed in (a Codex or Antigravity bridge), else the hook surface
+ * client's (lib/clients/hookSurface.js hookClient, HN-10). null when there is none.
  */
 function entriesOf(client) {
   try {
-    return (client ?? require('./clients/index.js').clientFor()).entries ?? null;
+    return (client ?? require('./clients/hookSurface.js').hookClient())?.entries ?? null;
   } catch {
     return null;
   }
