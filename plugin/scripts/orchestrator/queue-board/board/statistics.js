@@ -707,31 +707,86 @@ function blockerTable(rows, windowDays) {
   );
 }
 
+/** BOARD-GUARD-PAGE-1: the page the Guard decisions card shows (1-based); kept while the page is open, clamped on each draw. */
+let guardPage = 1;
+
+/**
+ * BOARD-GUARD-PAGE-1: one page of `total` entries, `size` a page. The page clamps to 1..pages, so a refresh that
+ * shrinks the list lands on its last page. `start`/`end` slice the list; `pages` is 1 for an empty list.
+ */
+function guardPageOf(total, page, size = 10) {
+  const n = Math.max(0, Math.floor(Number(total)) || 0);
+  const pages = Math.max(1, Math.ceil(n / size));
+  const p = Math.min(pages, Math.max(1, Math.floor(Number(page)) || 1));
+  return { page: p, pages, start: (p - 1) * size, end: Math.min(n, p * size), total: n };
+}
+
+/** BOARD-GUARD-PAGE-1: Previous and Next under the table and "Page n of m (k entries)"; null with one page. */
+function guardPager(pg, go) {
+  if (pg.pages <= 1) return null;
+  return el(
+    'div',
+    { class: 'toggles guard-pager', role: 'group', 'aria-label': 'Guard decisions pages' },
+    el('button', {
+      type: 'button',
+      class: 'toggles-button',
+      'data-page': 'prev',
+      'aria-label': `Previous page of guard decisions (page ${pg.page - 1})`,
+      disabled: pg.page <= 1,
+      text: 'Previous',
+      onclick: () => go(pg.page - 1, 'prev'),
+    }),
+    el('span', { class: 'graph-remark', role: 'status', text: `Page ${pg.page} of ${pg.pages} (${plural(pg.total, 'entry', 'entries')})` }),
+    el('button', {
+      type: 'button',
+      class: 'toggles-button',
+      'data-page': 'next',
+      'aria-label': `Next page of guard decisions (page ${pg.page + 1})`,
+      disabled: pg.page >= pg.pages,
+      text: 'Next',
+      onclick: () => go(pg.page + 1, 'next'),
+    }),
+  );
+}
+
 /**
  * "Guard decisions last N days" (the page window): deny and ask per track from lib/guardLog.js counts (the doctor's
  * decisions row), the rules seen, and the override events in the same window. Never the command or the path: the log
- * holds neither.
+ * holds neither. BOARD-GUARD-PAGE-1: 10 rows a page in the server's order; the overrides and slow lines count all.
+ * `page` is the wanted page (clamped here); `onPage` hears the page drawn, so the caller keeps it through redraws.
  */
-function guardTable(g, windowDays) {
+function guardTable(g, windowDays, page = 1, onPage = null) {
   const list = Array.isArray(g?.byTrack) ? g.byTrack : [];
   const over = Array.isArray(g?.overrides) ? g.overrides : [];
   const days = windowDaysOf(windowDays);
-  return el(
+  const pg = list.length ? guardPageOf(list.length, page) : null;
+  onPage?.(pg ? pg.page : 1);
+  const card = el(
     'section',
     { class: 'blocker-stat guard-stat', 'aria-labelledby': 'guard-stat-title' },
     el('h4', { id: 'guard-stat-title', class: 'stat-card-title', text: `Guard decisions last ${days} days` }),
     list.length
       ? metricsTableOf(
           ['Track', 'Denied', 'Asked', 'Rules'],
-          list.map((x) => [x.track, counts(x.deny), counts(x.ask), (x.rules ?? []).join(', ') || '-']),
+          list.slice(pg?.start ?? 0, pg?.end ?? 0).map((x) => [x.track, counts(x.deny), counts(x.ask), (x.rules ?? []).join(', ') || '-']),
         )
       : el('p', { class: 'empty', text: `No guard decisions logged in the last ${days} days (guardLog.enabled).` }),
+    pg
+      ? guardPager(pg, (to, which) => {
+          const next = guardTable(g, windowDays, to, onPage);
+          card.replaceWith?.(next);
+          // Keep the focus on the pressed side; at an end it is disabled, so the other button takes it.
+          const btn = next.querySelector?.(`[data-page="${which}"]`);
+          (btn && !btn.disabled ? btn : next.querySelector?.(`[data-page="${which === 'next' ? 'prev' : 'next'}"]`))?.focus?.();
+        })
+      : null,
     ...(over.length
       ? [el('p', { class: 'graph-remark', text: `Overrides: ${over.map((x) => `${x.event} ${x.count}`).join(', ')}` })]
       : []),
     // ST-INSIGHT-HEALTH: the slow guard runs (guard-slow rows, and deny or ask rows that took as long).
     ...(g?.slow?.count ? [remarkLine({ text: slowGuardText(g.slow), help: 'stat.health.slowGuards', label: 'Slow guard runs' })] : []),
   );
+  return card;
 }
 
 /**
@@ -2267,7 +2322,7 @@ function flowSectionOf(d) {
     'flow',
     'Flow and speed',
     el('div', { class: 'graphs stat-row' }, shrink, time),
-    el('div', { class: 'graphs stat-row' }, blockerTable(d.blockers, d.windowDays), guardTable(d.guards, d.windowDays)),
+    el('div', { class: 'graphs stat-row' }, blockerTable(d.blockers, d.windowDays), guardTable(d.guards, d.windowDays, guardPage, (p) => (guardPage = p))),
     waitsBlock(d),
     plans ? deepFold('plans', 'Did the plans hold?', plans) : null,
   );
