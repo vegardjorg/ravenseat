@@ -1,6 +1,7 @@
 // RuleTester for client-for-host/no-bare-client-for (HN-0, plans/host-neutral-2026-12.md section 3). clientFor() with
 // no id is the default client (Claude), not the host and not a row's own client: only the host surface (hook-*.mjs,
-// statusline.mjs, lib/clients/) may ask for it, and the dated BASELINE lists the core files that still do.
+// statusline.mjs, lib/clients/) may ask for it, and the dated BASELINE lists the core files that still do. Outside it,
+// clientFor is fine only as the callee of a direct call that passes an id; any other use is reported.
 import { describe, expect, it } from 'vitest';
 import { RuleTester } from 'eslint';
 import rule, { allowedPath, BASELINE, BASELINE_DATE, configs, plugin } from './client-for-host.mjs';
@@ -9,79 +10,71 @@ RuleTester.describe = describe;
 RuleTester.it = it;
 RuleTester.itOnly = it.only;
 
-const tester = new RuleTester({ languageOptions: { ecmaVersion: 'latest', sourceType: 'commonjs' } });
+const tester = new RuleTester({ languageOptions: { ecmaVersion: 'latest', sourceType: 'module' } });
 const ORCH = 'plugin/scripts/orchestrator';
 const LIB = `${ORCH}/lib/x.js`;
 const REQ = "require('./clients/index.js')";
-const bare = (code, filename = LIB, extra = {}) => ({ code, filename, errors: [{ messageId: 'bare' }], ...extra });
 const granted = (file, calls) => [{ baseline: { [file]: { calls, task: 'HN-X' } } }];
+
+// Good: [code, file, options?]. An id (also a variable: the rule trusts it), the host surface, a baseline within count,
+// words in comments and strings, other names.
+const GOOD = [
+  [`${REQ}.clientFor('codex');`],
+  ['clientFor(id);'],
+  ['C?.clientFor(o.client); C.clientFor?.(id);'],
+  [`const { clientFor: cf } = ${REQ}; cf('codex');`],
+  ["import { clientFor } from './clients/index.js'; clientFor(task.client);"],
+  ['C.clientFor(C.currentHost(opts));', `${ORCH}/lib/hostSession.js`],
+  [`const HK = ${REQ}.clientFor().hooks;`, `${ORCH}/hook-context.mjs`],
+  [`list.map(${REQ}.clientFor);`, `${ORCH}/statusline.mjs`],
+  ['export function host() { return clientFor(); }', `${ORCH}/lib/clients/index.js`],
+  [`${REQ}.clientFor().transcripts;`, `${ORCH}/lib/fixRound.js`, granted(`${ORCH}/lib/fixRound.js`, 1)],
+  ["// clientFor() is the default\nconst s = 'clientFor()';"],
+  ['x.clientForAll(); clientFors(); const o = { clientFor: 1 };'],
+];
+
+// Bad: one error each in lib/x.js unless a file is given. No id, an empty id, and clientFor used as a value.
+const BAD = [
+  ['clientFor();'],
+  [`${REQ}.clientFor().hooks;`],
+  ['C?.clientFor(); C.clientFor?.();', LIB, 2],
+  ["C['clientFor']();"],
+  ['C.clientFor(undefined);'],
+  ['C.clientFor(null);'],
+  ["C.clientFor('');"],
+  ['C.clientFor(``);'],
+  ['C.clientFor(void 0);'],
+  ['C.clientFor(...args);'],
+  ["C.clientFor.call(C, 'codex');"],
+  ['C.clientFor.apply(C, []);'],
+  ['const f = C.clientFor.bind(C);'],
+  ['list.map(C.clientFor);'],
+  ['const cf = C.clientFor;'],
+  ['const o = { get: C.clientFor };'],
+  ['function f(get = C.clientFor) { return get(); }'],
+  [`const { clientFor: cf } = ${REQ}; cf();`],
+  [`const { clientFor } = ${REQ}; run(clientFor);`],
+  ["import { clientFor as cf } from './clients/index.js'; export const f = cf;"],
+  ['C.clientFor();', `${ORCH}/lib/hook-x.mjs`],
+  ['C.clientFor();', `${ORCH}/cli/statusline.mjs`],
+  ['C.clientFor();', `${ORCH}/lib/clients-extra.js`],
+  ['C.clientFor();', `${ORCH}/hook-x.js`],
+  ['C.clientFor();', `${ORCH}/lib/hostSession.js`],
+];
 
 describe('clientFor() with no id outside the allow list is a lint error', () => {
   tester.run('no-bare-client-for', rule, {
-    valid: [
-      // An id, or a value that may be one: the rule cannot judge a variable and leaves it alone.
-      { code: `${REQ}.clientFor('codex');`, filename: LIB },
-      { code: 'clientFor(id);', filename: LIB },
-      { code: `${REQ}.clientFor(...args);`, filename: LIB },
-      // hostSession.js reads the host through currentHost(): an id, so it needs no allow list entry.
-      { code: 'const C = require("./clients/index.js"); C.clientFor(C.currentHost(opts));', filename: `${ORCH}/lib/hostSession.js` },
-      // The host surface (form C): Claude Code's hooks, its status line and the adapters themselves.
-      { code: `const HK = require('./lib/clients/index.js').clientFor().hooks;`, filename: `${ORCH}/hook-context.mjs` },
-      { code: `const s = require('./lib/clients/index.js').clientFor().hooks.status(i);`, filename: `${ORCH}/statusline.mjs` },
-      { code: 'function host() { return clientFor(); }', filename: `${ORCH}/lib/clients/index.js` },
-      { code: 'registry.clientFor();', filename: `${ORCH}/lib/clients/codex/index.js` },
-      // A dated baseline file within its count.
-      { code: `const s = (p) => ${REQ}.clientFor().transcripts.sessionOfTranscript(p);`, filename: `${ORCH}/lib/fixRound.js`, options: granted(`${ORCH}/lib/fixRound.js`, 1) },
-      // Words in comments and strings are no call; other names and other uses of the name are no call either.
-      { code: "// clientFor() is the default\nconst s = 'clientFor()';", filename: LIB },
-      { code: 'x.clientForAll(); clientFors(); const n = C.clientFor.length; list.map(C.clientFor);', filename: LIB },
-      { code: "C.clientFor.call(C, 'codex'); C.clientFor.apply(C, [id]);", filename: LIB },
-      { code: 'const cf = C.clientFor; cf(id);', filename: LIB },
-    ],
+    valid: GOOD.map(([code, filename = LIB, options]) => ({ code, filename, ...(options ? { options } : {}) })),
     invalid: [
-      bare('clientFor();'),
-      bare(`${REQ}.clientFor().hooks;`),
-      bare('C.clientFor();'),
-      bare('C?.clientFor();'),
-      bare('C.clientFor?.();'),
-      bare("C['clientFor']();"),
-      // The values clientFor reads as "no id" (lib/clients/index.js: null, undefined, '').
-      bare('C.clientFor(undefined);'),
-      bare('C.clientFor(null);'),
-      bare("C.clientFor('');"),
-      bare('C.clientFor(``);'),
-      bare('C.clientFor(void 0);'),
-      // Called another way.
-      bare('C.clientFor.call(C);'),
-      bare('C.clientFor.call(C, null);'),
-      bare('C.clientFor.apply(C);'),
-      bare('C.clientFor.apply(C, []);'),
-      bare('C.clientFor.apply(C, [undefined]);'),
-      // Under another name.
-      bare(`const { clientFor: cf } = ${REQ}; cf();`),
-      bare(`const { clientFor } = ${REQ}; clientFor();`),
-      bare('const cf = C.clientFor; cf();'),
-      bare('let cf; cf = C.clientFor; cf();'),
-      bare('const cf = C.clientFor.bind(C); cf();'),
-      bare('cf(); var cf = C.clientFor;'),
-      bare("import { clientFor as cf } from './clients/index.js'; cf();", LIB, { languageOptions: { sourceType: 'module' } }),
-      // Look-alikes of the host surface are not on it.
-      bare('C.clientFor();', `${ORCH}/lib/hook-x.mjs`),
-      bare('C.clientFor();', `${ORCH}/cli/statusline.mjs`),
-      bare('C.clientFor();', `${ORCH}/lib/clients-extra.js`),
-      bare('C.clientFor();', `${ORCH}/hook-x.js`),
-      bare('C.clientFor();', `${ORCH}/lib/hostSession.js`),
-      // Fail closed: a baseline for another file, or none at all, grants nothing here.
-      bare('C.clientFor();', LIB, { options: granted(`${ORCH}/lib/fixRound.js`, 1) }),
-      // A baseline file with one call more than its count: every call is named, so the new one cannot hide.
+      ...BAD.map(([code, filename = LIB, n = 1]) => ({ code, filename, errors: Array(n).fill({ messageId: 'bare' }) })),
+      // Fail closed: a baseline for another file grants nothing here.
+      { code: 'C.clientFor();', filename: LIB, options: granted(`${ORCH}/lib/fixRound.js`, 1), errors: [{ messageId: 'bare' }] },
+      // One use more than the count: every use is named, so the new one cannot hide.
       {
-        code: 'C.clientFor(); C.clientFor();',
+        code: 'C.clientFor(); const f = C.clientFor;',
         filename: `${ORCH}/lib/fixRound.js`,
         options: granted(`${ORCH}/lib/fixRound.js`, 1),
-        errors: [
-          { messageId: 'overBaseline', data: { count: 2, max: 1, task: 'HN-X' } },
-          { messageId: 'overBaseline', data: { count: 2, max: 1, task: 'HN-X' } },
-        ],
+        errors: Array(2).fill({ messageId: 'overBaseline', data: { count: 2, max: 1, task: 'HN-X' } }),
       },
     ],
   });

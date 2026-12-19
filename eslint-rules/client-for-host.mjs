@@ -9,10 +9,12 @@
 // Claude Code's own surface (form C) may ask for the default: the hook entry scripts (hook-*.mjs at the orchestrator
 // top), its status line (statusline.mjs) and the adapters themselves (lib/clients/).
 //
-// The rule sees the call written straight (clientFor(), C.clientFor(), require(...).clientFor(), C?.clientFor(),
-// C['clientFor']()), with an empty id (undefined, null, '', ``, void 0), through .call/.apply, and under another name
-// (destructured, imported as, assigned or bound). Known limits: names are tracked per file, not per scope; a value the
-// rule cannot read (a variable, a spread, Reflect.apply, a name passed through a function) is left alone.
+// One rule closes the class (fix round 1): outside the host surface every reference to clientFor (the name, a name it
+// was destructured or imported into, or a member named clientFor, also C['clientFor']) is reported, unless it is the
+// callee of a direct call whose first argument is an id: present, not a spread and not an empty literal (undefined,
+// null, '', ``, void x). So a use as a value (bind, call, apply, map, a default, an alias, an object property) is
+// reported without listing each shape. Known limit: an id in a variable is trusted (clientFor(currentHost()),
+// clientFor(o.client)); it may be undefined at run time.
 //
 // BASELINE: the core files that still ask for the default on BASELINE_DATE, each with its count and the follow-up task
 // that gives it an id. A file over its count reports every call (a new one cannot hide behind an old one). The list
@@ -81,21 +83,20 @@ function propName(n) {
 const keyName = (prop) =>
   prop.type !== 'Property' ? null : !prop.computed && prop.key.type === 'Identifier' ? prop.key.name : prop.key.type === 'Literal' ? String(prop.key.value) : null;
 
-/** An argument clientFor reads as "no id": undefined, null, '', ``, void x, or a hole in an array. */
+/** An argument clientFor reads as "no id": undefined, null, '', ``, void x. */
 function emptyId(a) {
-  if (a == null) return true; // a hole: [ , x]
   if (a.type === 'Identifier') return a.name === 'undefined';
   if (a.type === 'Literal') return a.value === '' || a.raw === 'null';
   if (a.type === 'TemplateLiteral') return a.expressions.length === 0 && a.quasis[0].value.cooked === '';
   return a.type === 'UnaryExpression' && a.operator === 'void';
 }
 
-/** An argument list that passes no id: empty, or an empty id first. */
-const noId = (args) => args.length === 0 || emptyId(args[0]);
+/** An argument list that passes an id: a first argument that is no spread and no empty literal. */
+const hasId = (args) => args.length > 0 && args[0].type !== 'SpreadElement' && !emptyId(args[0]);
 
 const MESSAGES = {
   bare:
-    'clientFor() without an id is the default client (Claude), not the host and not this row\'s client. Pass an id: currentHost() (lib/hostSession.js hostClient) for the host\'s own session, source(row) for a stored row or attempt, worker(task.client) for a task, or take the adapter as a parameter. Without an id only hook-*.mjs, statusline.mjs and lib/clients/ (plans/host-neutral-2026-12.md).',
+    'clientFor() without an id (or clientFor used as a value, where no one can see the id) is the default client (Claude), not the host and not this row\'s client. Pass an id: currentHost() (lib/hostSession.js hostClient) for the host\'s own session, source(row) for a stored row or attempt, worker(task.client) for a task, or take the adapter as a parameter. Without an id only hook-*.mjs, statusline.mjs and lib/clients/ (plans/host-neutral-2026-12.md).',
   overBaseline:
     'This file has {{count}} clientFor() calls without an id; the dated allow list (eslint-rules/client-for-host.mjs BASELINE, follow-up {{task}}) grants {{max}}. Pass an id instead of adding a call.',
 };
@@ -126,19 +127,14 @@ const rule = {
   create(context) {
     const file = repoPath(context);
     if (allowedPath(file)) return {};
+    // clientFor and the local names it was destructured or imported into.
     const names = new Set([NAME]);
-    const calls = [];
+    const hits = [];
 
-    /** clientFor itself: the name or one of its aliases, or a member named clientFor. */
-    const isRef = (n) => {
-      n = unwrap(n);
-      return (n?.type === 'Identifier' && names.has(n.name)) || propName(n) === NAME;
-    };
-    /** A value that is clientFor under another name: the function itself, or bound with no id. */
-    const isAliasSource = (n) => {
-      n = unwrap(n);
-      if (isRef(n)) return true;
-      return n?.type === 'CallExpression' && propName(n.callee) === 'bind' && isRef(unwrap(n.callee).object) && noId(n.arguments.slice(1));
+    /** A reference to clientFor is fine only as the callee of a direct call that passes an id. */
+    const check = (node) => {
+      const call = node.parent;
+      if (!(call?.type === 'CallExpression' && call.callee === node && hasId(call.arguments))) hits.push(node);
     };
     const addPattern = (pattern) => {
       if (pattern?.type !== 'ObjectPattern') return;
@@ -148,41 +144,24 @@ const rule = {
         if (v.type === 'Identifier') names.add(v.name);
       }
     };
-    /** Does this call ask for the default client? */
-    const isBare = (call) => {
-      const callee = unwrap(call.callee);
-      if (isRef(callee)) return noId(call.arguments);
-      const how = propName(callee);
-      if (!isRef(callee.object)) return false;
-      if (how === 'call') return noId(call.arguments.slice(1));
-      if (how === 'apply') {
-        const list = call.arguments[1];
-        if (list === undefined || emptyId(list)) return true;
-        return list.type === 'ArrayExpression' && noId(list.elements);
-      }
-      return false;
-    };
-
     return {
       VariableDeclarator(n) {
-        if (n.id.type === 'Identifier' && n.init && isAliasSource(n.init)) names.add(n.id.name);
         addPattern(n.id);
       },
       AssignmentExpression(n) {
-        if (n.operator !== '=') return;
-        if (n.left.type === 'Identifier' && isAliasSource(n.right)) names.add(n.left.name);
         addPattern(n.left);
       },
       ImportSpecifier(n) {
         const imported = n.imported.type === 'Identifier' ? n.imported.name : n.imported.value;
         if (imported === NAME) names.add(n.local.name);
       },
-      CallExpression(n) {
-        calls.push(n);
+      MemberExpression(n) {
+        if (propName(n) === NAME) check(n);
       },
-      // At the end, so an alias declared after its use (var hoisting) is known.
+      // At the end, so every local name is known: each read of one is checked (a write, the destructuring itself, is not).
       'Program:exit'() {
-        const hits = calls.filter(isBare);
+        for (const scope of context.sourceCode.scopeManager.scopes)
+          for (const ref of scope.references) if (names.has(ref.identifier.name) && ref.isRead()) check(ref.identifier);
         if (hits.length === 0) return;
         const granted = context.options[0]?.baseline?.[file];
         if (granted && hits.length <= granted.calls) return;
