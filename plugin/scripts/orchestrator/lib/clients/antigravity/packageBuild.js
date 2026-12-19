@@ -29,6 +29,7 @@ const path = require('node:path');
 const { PLUGIN_LAYOUT } = require('./facts.js');
 const { buildHookPlan, buildPluginPlan } = require('./setupPlan.js');
 const PK = require('../../pathKey.js');
+const { renameWithRetry } = require('../../stateFile.js');
 
 const NOTES_FILE = 'PORT-NOTES.md';
 const UNVERIFIED =
@@ -372,12 +373,12 @@ function undoInstall({ backupRoot, id, bases, pluginName = 'ravenseat', apply = 
   const aside = `${target}.undo-${id}`;
   if (fs.existsSync(aside)) throw new Error(`A folder from an earlier undo is in the way: ${aside}`);
   const present = fs.existsSync(target);
-  if (present) fs.renameSync(target, aside);
+  if (present) renameWithRetry(target, aside);
   try {
     if (hadPrevious) cp(previous, target, { recursive: true, errorOnExist: true, force: false });
   } catch (e) {
     fs.rmSync(target, RM);
-    if (present) fs.renameSync(aside, target);
+    if (present) renameWithRetry(aside, target);
     throw new Error(`The undo failed and the installed folder was put back: ${e.message}`);
   }
   if (present) fs.rmSync(aside, RM);
