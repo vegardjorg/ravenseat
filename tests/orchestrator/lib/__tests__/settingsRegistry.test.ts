@@ -1295,3 +1295,81 @@ describe('no dead settings row and no dead board link (SETTINGS-DEAD-KEYS-1)', (
     expect(Object.keys(KNOWN_DEAD_LINKS).filter((k) => !dead.includes(k)), 'no longer dead: drop the KNOWN_DEAD_LINKS entry').toEqual([]);
   });
 });
+
+// =============================================================
+// BOARD-SETTINGS-TIPS-1 (owner 19.12): the tooltip of every public row (TIPS, one text per key). The board pieces that
+// show them (wide choice lists, pill switches, the folding weakened banner, the Checks polish) are checked under jsdom
+// in boardSettingsTips.test.ts.
+// =============================================================
+describe('BOARD-SETTINGS-TIPS-1: setting tooltips', () => {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports, @typescript-eslint/no-explicit-any
+  const V = require('../../../../plugin/scripts/orchestrator/lib/settingsView.js') as any;
+
+  const DEFAULT_RE = /Default: (.+?)(?: \(|\.$)/;
+  const view = V.settingsView({ config: {}, queue: {} });
+  const viewRows = new Map<string, { standardText: string }>(
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    view.categories.flatMap((c: any) => c.rows).map((r: any) => [r.key, r]),
+  );
+
+  describe('the tips in the registry', () => {
+    it('every public row has a tip (a row whose title says it all would be listed here; none is today)', () => {
+      const missing = R.PUBLIC_SETTINGS.filter((r: Row & { tip?: string }) => !r.tip).map((r: Row) => r.key);
+      expect(missing, 'a public setting without a tooltip: add it to TIPS in lib/settingsRegistry.js').toEqual([]);
+    });
+
+    it('every tip is a key with a row, plain text of at most 200 characters (board/tips.js TIP_MAX), no em dash', () => {
+      for (const [key, tip] of Object.entries(R.TIPS as Record<string, string>)) {
+        expect(R.rowFor(key), key).not.toBeNull();
+        expect(R.rowFor(key).tip, key).toBe(tip);
+        expect(tip.length, key).toBeLessThanOrEqual(200);
+        expect(tip, key).not.toMatch(/—|<|>/);
+      }
+    });
+
+    it('a default a tip names is the default the code gives (settings view, and DEFAULT_LIMITS for the limits)', () => {
+      const wrong: string[] = [];
+      for (const [key, tip] of Object.entries(R.TIPS as Record<string, string>)) {
+        const named = DEFAULT_RE.exec(tip)?.[1];
+        if (named == null) continue;
+        const std = viewRows.get(key)?.standardText;
+        if (named !== std) wrong.push(`${key}: tip says ${named}, code ${std}`);
+        if (key.startsWith('limits.')) {
+          const v = BASE.DEFAULT_LIMITS[key.slice('limits.'.length)];
+          const text = v === null || v === false ? 'off' : v === true ? 'on' : String(v);
+          if (named !== text) wrong.push(`${key}: tip says ${named}, DEFAULT_LIMITS ${text}`);
+        }
+      }
+      expect(wrong).toEqual([]);
+    });
+
+    it('a changed default in the code turns the comparison red (the check is not empty)', () => {
+      const named = DEFAULT_RE.exec(R.TIPS['limits.nightWindow'])?.[1];
+      expect(named).toBe(BASE.DEFAULT_LIMITS.nightWindow);
+      expect(named).not.toBe('22-07');
+      expect(DEFAULT_RE.exec(R.TIPS['limits.maxConcurrent'])?.[1]).toBe(String(BASE.DEFAULT_LIMITS.maxConcurrent));
+    });
+
+    it('Night window says local time, the start-end format over midnight, and what happens inside it', () => {
+      const tip = R.rowFor('limits.nightWindow').tip;
+      expect(tip).toMatch(/local time/i);
+      expect(tip).toMatch(/start-end/);
+      expect(tip).toMatch(/midnight/);
+      expect(tip).toMatch(/Night run off pauses new tasks/);
+      expect(tip).toMatch(/approvals\.mode night queues questions, no dialogs/);
+      expect(R.rowFor('limits.nightRun').tip).toMatch(/night window/);
+      expect(R.rowFor('approvals.mode').tip).toMatch(/night window/);
+    });
+
+    it('a row with a tip keeps everything else, also the hidden advise()', () => {
+      const all = R.SETTINGS as (Row & { tip?: string; advise?: unknown })[];
+      for (const r of all.filter((x) => x.tip)) {
+        expect(Object.isFrozen(r), r.key).toBe(true);
+        expect(Object.keys(r).filter((k) => k !== 'tip').every((k) => k in r)).toBe(true);
+        if (typeof r.advise === 'function') expect(Object.keys(r)).not.toContain('advise');
+      }
+      expect(all.filter((x) => typeof x.advise === 'function').length).toBeGreaterThan(0);
+    });
+  });
+
+});
