@@ -2,7 +2,7 @@
 // the settings, and follow "Waiting on you" (the count on the Decisions tab and in the browser tab title).
 // A flow: { name, tab, why, theme?, width?, height?, run(q) }; q.step(label, action) takes a picture per step and fails on
 // a console or page error; q.expect* are the assertions (see qa.mjs flowApi).
-/* global document */
+/* global document, window, getComputedStyle */
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
