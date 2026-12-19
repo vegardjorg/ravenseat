@@ -170,7 +170,7 @@ describe('antigravity policy binding', () => {
       assessShell: () => ({ kind: 'allow' }),
       assessOtherTool: pass,
     });
-    const multi = preTool('conv-worker-1', 'multi_replace_file_content', { TargetFile: 'a.js', Paths: ['b.js'] });
+    const multi = preTool('conv-worker-1', 'edit_file', { TargetFile: 'a.js', Paths: ['b.js'] });
     expect(await hooks.evaluate(multi, { policy: mod.decide, runContext: trackContext })).toEqual({ decision: 'force_ask', reason: 'b' });
     const shell = preTool('conv-worker-1', 'run_command', { CommandLine: 'ls' });
     await expect(hooks.evaluate(shell, { policy: mod.decide, runContext: trackContext })).rejects.toThrow(/Invalid shell/);
@@ -291,7 +291,7 @@ describe('antigravity policy binding', () => {
   it('AGENTS.md and GEMINI.md at any level are denied for a track, by path and in a shell line (AG-INT-1c)', async () => {
     const mod = createPolicy({ lookupRun: () => trackContext, assessWrite: pass, assessShell: pass, assessOtherTool: pass });
     const repo = path.resolve('/home/fake-user/repo');
-    const write = (p: string) => hooks.evaluate(preTool('conv-worker-1', 'write_to_file', { TargetFile: p, CodeContent: 'x' }), { policy: mod.decide, runContext: trackContext });
+    const write = (p: string) => hooks.evaluate(preTool('conv-worker-1', 'write_file', { TargetFile: p, CodeContent: 'x' }), { policy: mod.decide, runContext: trackContext });
     for (const p of [path.join(repo, 'AGENTS.md'), path.join(repo, 'sub', 'GEMINI.md'), path.join(repo, 'agents.md')]) {
       const denied = await write(p);
       expect(denied.decision, p).toBe('deny');
@@ -308,7 +308,7 @@ describe('antigravity policy binding', () => {
     const home = path.resolve('/home/fake-user');
     const artifactDir = path.join(home, '.gemini', 'antigravity', 'brain', 'conv-worker-1');
     const write = (p: string) =>
-      hooks.evaluate({ ...preTool('conv-worker-1', 'write_to_file', { TargetFile: p, CodeContent: 'x' }), artifactDirectoryPath: artifactDir }, { policy: mod.decide, runContext: trackContext });
+      hooks.evaluate({ ...preTool('conv-worker-1', 'write_file', { TargetFile: p, CodeContent: 'x' }), artifactDirectoryPath: artifactDir }, { policy: mod.decide, runContext: trackContext });
     for (const p of [path.join(artifactDir, 'implementation_plan.md'), path.join(home, '.gemini', 'antigravity', 'playground', 'demo', 'src', 'a.js')]) {
       expect(await write(p), p).toEqual({});
     }
@@ -367,28 +367,90 @@ describe('antigravity bridge', () => {
         throw new Error('fake-TOP_SECRET_TOKEN_12345');
       },
     };
-    expect(await bridge.run({ input: Readable.from([JSON.stringify(envelope)]), output: out2, error: err2, policyModule: failing })).toBe(2);
-    // A failed PreToolUse also answers deny on stdout (fix round 1, security M1), with no error text in it.
-    expect(JSON.parse(out2.text).decision).toBe('deny');
+    // AGW-FIX-1: Antigravity fails open on a non-zero exit, so a failed PreToolUse is exit 0 with the deny, never exit 2.
+    expect(await bridge.run({ input: Readable.from([JSON.stringify(envelope)]), output: out2, error: err2, policyModule: failing })).toBe(0);
+    expect(JSON.parse(out2.text)).toEqual({ decision: 'deny', reason: expect.stringMatching(/fail closed/) });
+    expect(out2.text.trim().split('\n')).toHaveLength(1);
     expect(out2.text + err2.text).not.toContain('fake-TOP_SECRET_TOKEN_12345');
   });
 
-  it('stdin that never ends times out to exit 2, and the stream is destroyed', async () => {
+  it('a policy deny decision is exit 0 with the deny JSON, never exit 2 (AGW-FIX-1)', async () => {
+    const out = sink();
+    const deny = { resolveContext: () => runContext, decide: () => ({ kind: 'deny', reason: 'Blocked by test' }) };
+    const code = await bridge.run({ input: Readable.from([JSON.stringify(envelope)]), output: out, error: sink(), policyModule: deny });
+    expect(code).toBe(0);
+    expect(code).not.toBe(2);
+    expect(JSON.parse(out.text).decision).toBe('deny');
+  });
+
+  it('PreInvocation and PostInvocation fail closed with terminationBehavior terminate and exit 0 (AGW-FIX-1)', async () => {
+    const broken = {
+      resolveContext: () => {
+        throw new Error('fake-context-boom');
+      },
+      decide: pass,
+    };
+    for (const hookEventName of ['PreInvocation', 'PostInvocation']) {
+      const out = sink();
+      const err = sink();
+      const payload = { hookEventName, conversationId: 'conv-1', cwd: path.resolve('/repo/fake-worktree'), invocationNum: 0 };
+      const code = await bridge.run({ input: Readable.from([JSON.stringify(payload)]), output: out, error: err, policyModule: broken });
+      expect([hookEventName, code]).toEqual([hookEventName, 0]);
+      const answer = JSON.parse(out.text);
+      // The strict PreInvocationHookResult shape: exactly these two keys, an errorMessage step for the user.
+      expect(Object.keys(answer).sort()).toEqual(['injectSteps', 'terminationBehavior']);
+      expect(answer.terminationBehavior).toBe('terminate');
+      expect(answer.injectSteps[0].errorMessage.userMessage).toMatch(/fail closed/);
+      expect(out.text + err.text).not.toContain('fake-context-boom');
+    }
+  });
+
+  it('events with no blocking form (SessionStart, PostToolUse, Stop) exit 2 with nothing on stdout (AGW-FIX-1)', async () => {
+    const broken = {
+      resolveContext: () => {
+        throw new Error('fake-context-boom');
+      },
+      decide: pass,
+    };
+    for (const hookEventName of ['SessionStart', 'PostToolUse', 'Stop']) {
+      const out = sink();
+      const payload = { hookEventName, conversationId: 'conv-1', cwd: path.resolve('/repo/fake-worktree') };
+      const code = await bridge.run({ input: Readable.from([JSON.stringify(payload)]), output: out, error: sink(), policyModule: broken });
+      expect([hookEventName, code, out.text]).toEqual([hookEventName, 2, '']);
+    }
+  });
+
+  it('blockAnswer: the blocking form per event, the PreToolUse deny for an unknown event (AGW-FIX-1)', () => {
+    expect(bridge.blockAnswer('PreToolUse')).toMatchObject({ decision: 'deny' });
+    expect(bridge.blockAnswer(null)).toMatchObject({ decision: 'deny' });
+    expect(bridge.blockAnswer('PreInvocation')).toMatchObject({ terminationBehavior: 'terminate' });
+    expect(bridge.blockAnswer('PostInvocation')).toMatchObject({ terminationBehavior: 'terminate' });
+    for (const e of ['SessionStart', 'PostToolUse', 'Stop']) expect(bridge.blockAnswer(e)).toBeNull();
+  });
+
+  it('a stdout that is gone (EPIPE) leaves only the non-zero exit', async () => {
+    const gone = { write: () => { throw new Error('EPIPE'); } };
+    const failing = { resolveContext: () => runContext, decide: () => { throw new Error('fake-x'); } };
+    expect(await bridge.run({ input: Readable.from([JSON.stringify(envelope)]), output: gone, error: sink(), policyModule: failing })).toBe(2);
+  });
+
+  it('stdin that never ends times out to a deny with exit 0, and the stream is destroyed', async () => {
     const input = new PassThrough();
     input.write('{"hookEventName":');
     const out = sink();
     const err = sink();
     const t0 = Date.now();
     const code = await bridge.run({ input, output: out, error: err, policyModule: { resolveContext: () => runContext, decide: pass }, limits: { stdinMs: 50 } });
-    expect(code).toBe(2);
+    // The event is not known yet: the PreToolUse deny, which the other events ignore (AGW-FIX-1).
+    expect(code).toBe(0);
     // Wall time on purpose: it catches a bridge that ignores limits.stdinMs and waits for the stream to end (it never
     // does; the test timeout would end it). Calm about 60 ms (the 50 ms limit); 2 s is far over 2x that.
     expect(Date.now() - t0).toBeLessThan(2000);
     expect(input.destroyed).toBe(true);
-    expect(out.text).toBe('');
+    expect(JSON.parse(out.text).decision).toBe('deny');
   });
 
-  it('stdin over the size limit is refused', async () => {
+  it('stdin over the size limit is refused with a deny and exit 0', async () => {
     const out = sink();
     const err = sink();
     const code = await bridge.run({
@@ -398,16 +460,16 @@ describe('antigravity bridge', () => {
       policyModule: { resolveContext: () => runContext, decide: pass },
       limits: { maxBytes: 10 },
     });
-    expect(code).toBe(2);
-    expect(out.text).toBe('');
+    expect(code).toBe(0);
+    expect(JSON.parse(out.text).decision).toBe('deny');
   });
 
-  it('a policy that never answers times out to exit 2', async () => {
+  it('a policy that never answers times out to a deny with exit 0 (AGW-FIX-1)', async () => {
     const out = sink();
     const err = sink();
     const hang = { resolveContext: () => runContext, decide: () => new Promise(() => undefined) };
     const code = await bridge.run({ input: Readable.from([JSON.stringify(envelope)]), output: out, error: err, policyModule: hang, limits: { totalMs: 50 } });
-    expect(code).toBe(2);
+    expect(code).toBe(0);
     expect(err.text).toMatch(/failed to evaluate/);
     expect(JSON.parse(out.text).decision).toBe('deny');
   });

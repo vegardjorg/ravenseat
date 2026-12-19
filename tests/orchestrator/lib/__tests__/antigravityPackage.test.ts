@@ -84,6 +84,30 @@ const cliIn = (root: string, args: string[], extra: Record<string, unknown> = {}
   });
   return { code, lines };
 };
+/**
+ * The tools of a ported file's front matter, read the way YAML reads a block sequence: `tools:` with no inline value,
+ * then `  - name` lines; `tools: []` is the empty list. A `tools: a, b` line (a YAML string) throws (AGW-FIX-1).
+ */
+function toolsOf(text: string): string[] {
+  const fm = /^---\n([\s\S]*?)\n---\n/.exec(text);
+  if (!fm) throw new Error('no front matter');
+  const lines = fm[1].split('\n');
+  const at = lines.findIndex((l) => /^tools:/.test(l));
+  if (at < 0) throw new Error('no tools key');
+  const inline = lines[at].slice('tools:'.length).trim();
+  if (inline === '[]') return [];
+  if (inline) throw new Error(`tools is a string, not a list: ${inline}`);
+  const items: string[] = [];
+  for (const l of lines.slice(at + 1)) {
+    const m = /^ {2}- (\S+)$/.exec(l);
+    if (!m) break;
+    items.push(m[1]);
+  }
+  if (!items.length) throw new Error('tools list is empty without []');
+  return items;
+}
+const all_ = (r: { notes: { note: string }[] }) => r.notes.map((n) => n.note).join('\n');
+
 const buildDirIn = (root: string) => path.join(root, 'project', '.ravenseat', 'data', 'antigravity', 'build', 'ravenseat');
 const workspaceTarget = (root: string) => path.join(root, 'project', '.agents', 'plugins', 'ravenseat');
 
@@ -121,7 +145,12 @@ describe('antigravity package: the build (acceptance 1, 4b)', () => {
       }
     }
     const track = fs.readFileSync(path.join(out, 'agents', 'track.md'), 'utf8');
-    expect(track).toMatch(/^tools: read_file, edit_file, write_file, grep_search, find_by_name, run_command, send_message$/m);
+    expect(toolsOf(track)).toEqual(['read_file', 'edit_file', 'write_file', 'run_command', 'send_message']);
+    // AGW-FIX-1: every built agent's tools is a YAML list of strings (agy plugin validate --strict rejects a string).
+    for (const a of agents) {
+      const text = fs.readFileSync(path.join(out, 'agents', a), 'utf8');
+      if (/^tools:/m.test(text)) expect(toolsOf(text), a).toEqual(expect.arrayContaining([expect.stringMatching(/^[a-z_]+$/)]));
+    }
     expect(track).toMatch(/^model: pro$/m);
     expect(track).not.toMatch(/^(effort|maxTurns|isolation):/m);
     const hooks = JSON.parse(fs.readFileSync(path.join(out, 'hooks.json'), 'utf8'));
@@ -155,7 +184,12 @@ describe('antigravity package: the build (acceptance 1, 4b)', () => {
     const src = '---\nname: x\ndescription: d: with colon\nmodel: weird\neffort: high\nallowed-tools: Bash Grep WebFetch mcp__srv__tool\n---\nSee ${CLAUDE_PLUGIN_ROOT}/docs and $ARGUMENTS; call SubagentHandback, then TodoWrite.\n';
     const r = PB.portMarkdown(src, { kind: 'skill', name: 'x', pluginRoot: 'C:\\rs' });
     expect(r.text).toContain('description: d: with colon');
-    expect(r.text).toContain('tools: run_command, grep_search');
+    expect(toolsOf(r.text)).toEqual(['run_command']);
+    expect(r.text).not.toMatch(/^tools: \S/m);
+    expect(all_(r)).toContain('Claude-only tool Grep has no Antigravity counterpart');
+    const none = PB.portMarkdown('---\nname: z\ntools: SubagentHandback\n---\nBody.\n', { kind: 'agent', name: 'z' });
+    expect(none.text).toMatch(/^tools: \[\]$/m);
+    expect(toolsOf(none.text)).toEqual([]);
     expect(r.text).toContain('See C:/rs/docs');
     expect(r.text).not.toMatch(/^(effort|model):/m);
     const all = r.notes.map((n: { note: string }) => n.note).join('\n');

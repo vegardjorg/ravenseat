@@ -239,21 +239,21 @@ describe('policy.js hook guard gaps (example-RV25, audit A P1)', () => {
 
   it('a read-only role that now passes the role check still may not use a write tool', async () => {
     const reviewer = { client: 'antigravity', session: 'conv-rev', role: 'reviewer-security' };
-    const denied = await ask(reviewer, 'write_to_file', { TargetFile: path.join(cwd, 'src', 'a.js'), CodeContent: 'x' });
+    const denied = await ask(reviewer, 'write_file', { TargetFile: path.join(cwd, 'src', 'a.js'), CodeContent: 'x' });
     expect(denied.decision).toBe('deny');
     expect(denied.reason).toMatch(/Read-only guard/);
     expect(await shell('git diff', {}, reviewer)).toEqual({});
-    expect(await ask(track, 'write_to_file', { TargetFile: path.join(cwd, 'src', 'a.js'), CodeContent: 'x' })).toEqual({});
+    expect(await ask(track, 'write_file', { TargetFile: path.join(cwd, 'src', 'a.js'), CodeContent: 'x' })).toEqual({});
   });
 
   it('a read-only role may write its own brain artifacts (fix round 1, reviewer L3), nothing else', async () => {
     const reviewer = { client: 'antigravity', session: 'conv-rev', role: 'reviewer' };
     const brain = path.join(home, '.gemini', 'antigravity', 'brain');
-    expect(await ask(reviewer, 'write_to_file', { TargetFile: path.join(brain, 'conv-rev', 'review.md'), CodeContent: 'x' })).toEqual({});
+    expect(await ask(reviewer, 'write_file', { TargetFile: path.join(brain, 'conv-rev', 'review.md'), CodeContent: 'x' })).toEqual({});
     for (const p of [path.join(brain, 'conv-worker-1', 'task.md'), path.join(brain, 'conv-rev', '.agents', 'hooks.json'), path.join(cwd, 'review.md')]) {
-      expect((await ask(reviewer, 'write_to_file', { TargetFile: p, CodeContent: 'x' })).decision, p).toBe('deny');
+      expect((await ask(reviewer, 'write_file', { TargetFile: p, CodeContent: 'x' })).decision, p).toBe('deny');
     }
-    const mixed = await ask(reviewer, 'multi_replace_file_content', { TargetFile: path.join(brain, 'conv-rev', 'a.md'), Paths: [path.join(cwd, 'b.js')] });
+    const mixed = await ask(reviewer, 'edit_file', { TargetFile: path.join(brain, 'conv-rev', 'a.md'), Paths: [path.join(cwd, 'b.js')] });
     expect(mixed.decision).toBe('deny');
   });
 
@@ -267,7 +267,7 @@ describe('policy.js hook guard gaps (example-RV25, audit A P1)', () => {
       `${brain}${sep}conv-rev${sep}..${sep}..${sep}..${sep}settings.json`,
       `${brain}${sep}conv-rev`,
     ]) {
-      expect((await ask(reviewer, 'write_to_file', { TargetFile: p, CodeContent: 'x' })).decision, p).toBe('deny');
+      expect((await ask(reviewer, 'write_file', { TargetFile: p, CodeContent: 'x' })).decision, p).toBe('deny');
     }
     // A junction inside the own brain folder that leads into the repo is judged by where it leads.
     const realHome = path.join(temp, 'home');
@@ -279,7 +279,7 @@ describe('policy.js hook guard gaps (example-RV25, audit A P1)', () => {
     const onReal = createPolicy({ lookupRun: () => reviewer, assessWrite: pass, assessShell: pass, assessOtherTool: pass, home: realHome });
     const write = (p: string) =>
       hooks.evaluate(
-        { hookEventName: 'PreToolUse', conversationId: 'conv-rev', cwd: repo, toolCall: { id: 't', name: 'write_to_file', args: { TargetFile: p, CodeContent: 'x' } } },
+        { hookEventName: 'PreToolUse', conversationId: 'conv-rev', cwd: repo, toolCall: { id: 't', name: 'write_file', args: { TargetFile: p, CodeContent: 'x' } } },
         { policy: onReal.decide, runContext: reviewer },
       );
     expect(await write(path.join(realBrain, 'review.md'))).toEqual({});
@@ -300,8 +300,8 @@ describe('policy.js hook guard gaps (example-RV25, audit A P1)', () => {
 
   it('the brain exemption covers the caller own conversation only; a shell working folder in app data is guarded', async () => {
     const brain = path.join(home, '.gemini', 'antigravity', 'brain');
-    expect(await ask(track, 'write_to_file', { TargetFile: path.join(brain, 'conv-worker-1', 'task.md'), CodeContent: 'x' })).toEqual({});
-    const other = await ask(track, 'write_to_file', { TargetFile: path.join(brain, 'conv-orch', 'task.md'), CodeContent: 'x' });
+    expect(await ask(track, 'write_file', { TargetFile: path.join(brain, 'conv-worker-1', 'task.md'), CodeContent: 'x' })).toEqual({});
+    const other = await ask(track, 'write_file', { TargetFile: path.join(brain, 'conv-orch', 'task.md'), CodeContent: 'x' });
     expect(other.decision).toBe('deny');
     expect((await shell('echo x > ../../../config/hooks.json', { Cwd: path.join(brain, 'conv-worker-1') })).decision).toBe('deny');
   });
