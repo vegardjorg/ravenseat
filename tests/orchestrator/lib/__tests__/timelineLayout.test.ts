@@ -233,6 +233,86 @@ describe('bars', () => {
   });
 });
 
+describe('a stopped task (BOARD-TL-PARK-1)', () => {
+  const M = 60_000;
+  // EX-1 started 2 h ago; the schedule plays it as running.
+  const task = (over: any = {}) => ({ id: 'EX-1', status: 'review', delivered: iso(NOW - 100 * M), attempts: [{ id: 'a1', state: 'ended', started: iso(NOW - 2 * H), ended: iso(NOW - 90 * M) }], ...over });
+  const run = (tasks: any[], status = 'review') => {
+    const s = sched();
+    s.tasks = s.tasks.map((r: any) => (r.id === 'EX-1' ? { ...r, status } : r));
+    const d = data({ schedule: s, stops: TL.stopsOf(tasks) });
+    const w = TL.windowOf(d, { horizonDays: 3 });
+    const sc = TL.scale(w, 1000);
+    const rows = TL.buildRows(d, { by: 'step', horizonDays: 3 });
+    return { sc, rows, bar: TL.layout(rows, sc).bars.find((x: any) => x.id === 'EX-1'), table: TL.tableRows(rows, d, { now: NOW }) };
+  };
+  const parked = (over: any = {}) => ({ by: 'owner', at: iso(NOW - 60 * M), reason: 'waits for the owner to look at the board key again', ...over });
+
+  it('stopsOf keeps only running, review and picked tasks, with the park, the last end and whether an attempt is open', () => {
+    const st = TL.stopsOf([task({ parked: parked() }), { id: 'EX-9', status: 'waiting' }, { id: 'EX-8', status: 'running', attempts: [{ state: 'running' }] }]);
+    expect(Object.keys(st)).toEqual(['EX-1', 'EX-8']);
+    expect(st['EX-1']).toEqual({ parked: { at: iso(NOW - 60 * M), to: null, reason: parked().reason }, ended: iso(NOW - 90 * M), delivered: iso(NOW - 100 * M), open: false });
+    expect(st['EX-8'].open).toBe(true);
+  });
+  it('a parked task ends its ran part at the attempt end and is parked, not running, up to now', () => {
+    const { sc, rows, bar } = run([task({ parked: parked() })]);
+    expect(rows[0].items.find((x: any) => x.id === 'EX-1').kind).toBe('ran');
+    expect(bar.kind).toBe('ran');
+    expect(bar.nowX).toBeUndefined();
+    expect(bar.phases).toEqual([
+      { phase: 'track', x0: sc.x(NOW - 2 * H), x1: sc.x(NOW - 90 * M) },
+      { phase: 'review', x0: sc.x(NOW - 90 * M), x1: sc.x(NOW - 60 * M) },
+      { phase: 'parked', x0: sc.x(NOW - 60 * M), x1: sc.x(NOW) },
+    ]);
+  });
+  it('the tooltip, the accessible label and the table say parked, since when, and the reason first words', () => {
+    const { bar, table } = run([task({ parked: parked() })]);
+    expect(bar.label).toBe('EX-1 Running one: parked since about 1 h ago (waits for the owner to look ...), ran about 30 min');
+    expect(bar.label).not.toContain('running');
+    const row = table.rows.find((r: any) => r.id === 'EX-1');
+    expect(row.state).toBe('Parked');
+    expect(row.takes).toBe('ran about 30 min');
+    expect(row.note).toContain('parked since about 1 h ago');
+  });
+  it('a parked task with no attempts and no delivered time: no bar, only the parked label', () => {
+    const { sc, bar } = run([{ id: 'EX-1', status: 'review', parked: parked() }]);
+    expect(bar.phases).toEqual([]);
+    expect(bar.x0).toBe(sc.x(NOW));
+    expect(bar.x1).toBe(sc.x(NOW));
+    expect(bar.text.inside).toBe(false);
+    expect(bar.label).toBe('EX-1 Running one: parked since about 1 h ago (waits for the owner to look ...)');
+  });
+  it('an attempt that ended with no delivered time: the ran part ends at ended', () => {
+    const { sc, bar } = run([task({ delivered: undefined, parked: parked({ at: iso(NOW - 90 * M) }) })]);
+    expect(bar.phases[0]).toEqual({ phase: 'track', x0: sc.x(NOW - 2 * H), x1: sc.x(NOW - 90 * M) });
+    expect(bar.phases.map((p: any) => p.phase)).toEqual(['track', 'parked']);
+  });
+  it('parked then continued (park gone, or its to is past, with an open attempt) is drawn as running again', () => {
+    const open = { attempts: [{ id: 'a2', state: 'running', started: iso(NOW - 10 * M) }] };
+    for (const t of [task(open), task({ ...open, parked: parked({ to: iso(NOW - M) }) })]) {
+      const { bar } = run([t], 'running');
+      expect(bar.kind).toBe('running');
+      expect(bar.label).toContain('running');
+    }
+  });
+  it('in review with no agent: the ran part and a light review phase to now; with an open attempt it stays running', () => {
+    const { sc, bar, table } = run([task()]);
+    expect(bar.phases).toEqual([
+      { phase: 'track', x0: sc.x(NOW - 2 * H), x1: sc.x(NOW - 90 * M) },
+      { phase: 'review', x0: sc.x(NOW - 90 * M), x1: sc.x(NOW) },
+    ]);
+    expect(bar.label).toBe('EX-1 Running one: waits for review, no agent, ran about 30 min');
+    expect(table.rows.find((r: any) => r.id === 'EX-1').state).toBe('Waits for review');
+    const fixing = run([task({ attempts: [{ id: 'a2', state: 'running', started: iso(NOW - 10 * M) }] })]);
+    expect(fixing.bar.kind).toBe('running');
+  });
+  it('without stops in the payload nothing changes: a running row stays running', () => {
+    const d = data();
+    const rows = TL.buildRows(d, { by: 'step', horizonDays: 3 });
+    expect(rows[0].items.find((x: any) => x.id === 'EX-1').kind).toBe('running');
+  });
+});
+
 describe('the table', () => {
   it('the same tasks, with relative times only, and the ones that cannot start with their reason', () => {
     const rows = TL.buildRows(data(), { by: 'step', horizonDays: 3 });
