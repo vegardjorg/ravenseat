@@ -20,6 +20,7 @@
 const L = require('./queueLogic.js');
 const SC = require('./queueSchedule.js');
 const UN = require('./scheduleUncertainty.js');
+const TLL = require('./timelineLayout.js');
 
 /** How far back the ran part reaches: a day. */
 const RAN_WINDOW = 24 * 3_600_000;
@@ -78,7 +79,7 @@ function timelineData(queue, option = {}) {
       option.band ?? UN.uncertainty(queue, { now, quotaSlots: option.quotaSlots ?? null, loadSlots: option.loadSlots ?? null, ...tz });
     backtest = option.backtest ?? UN.backtest(queue, { now, ...tz });
   }
-  return { schedule, ran, projects, projectTitles, titles, uncertainty, backtest };
+  return { schedule, ran, projects, projectTitles, titles, uncertainty, backtest, stops: TLL.stopsOf(tasks) };
 }
 
 /** The cache key: the queue's stamp (mtime and size), the settings and the minute. */

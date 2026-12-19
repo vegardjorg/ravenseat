@@ -268,7 +268,7 @@ function timelineChart(d, rows, horizon) {
       svgEl('rect', { class: cls, x: x0, y: yy, width: Math.max(2, x1 - x0), height: hh, rx: 3 });
     if (b.kind === 'ran') {
       for (const p of b.phases)
-        g.append(p.phase === 'review' ? rect('tl-review', p.x0, p.x1, y + b.h / 4, b.h / 2) : rect('tl-track', p.x0, p.x1));
+        g.append(p.phase === 'track' ? rect('tl-track', p.x0, p.x1) : rect(p.phase === 'parked' ? 'tl-review tl-parked' : 'tl-review', p.x0, p.x1, y + b.h / 4, b.h / 2));
     } else if (b.kind === 'running') {
       g.append(rect('tl-ran-part', b.x0, b.nowX));
       if (b.x1 > b.nowX) g.append(rect('tl-rest-part', b.nowX, b.x1));
