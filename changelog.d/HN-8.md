@@ -1,0 +1,1 @@
+Fixed: the gone-agent warning compares session and agent ids only within one client, so a Codex or Antigravity track is never called gone because of a Claude session; time log rows now name the client that wrote them.

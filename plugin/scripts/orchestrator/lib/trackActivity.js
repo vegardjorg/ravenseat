@@ -363,7 +363,11 @@ function goneReading({
   const AT = require('./logic/attempt.js');
   const unknown = [];
   if (!(quietMin > 0)) return { gone: [], unknown };
-  const ended = (rows ?? []).filter((r) => r?.event === 'session' && r.trigger === 'end' && r.session_id).map((r) => r.session_id);
+  // HN-8: each ended session keeps its client (a row without one is the legacy client), so goneAgent compares it only
+  // with an attempt of the same client.
+  const ended = (rows ?? [])
+    .filter((r) => r?.event === 'session' && r.trigger === 'end' && r.session_id)
+    .map((r) => ({ session_id: r.session_id, client: r.client ?? null }));
   const out = [];
   for (const o of tasks ?? []) {
     if (!['running', 'review'].includes(o?.status) || o.cloud || !AT.hasOpen(o.attempts)) continue;
@@ -381,9 +385,12 @@ function goneReading({
     } catch {
       transcript = null; // error-ignored: no transcript known, nothing is said
     }
+    // HN-8: only the rows of the attempt's own client are its agent's sign of life (the same id in another client's
+    // row is another agent). A client no adapter knows keeps every row: a sign of life only ever holds a GONE back.
+    const own = AT.clientIdOf(x);
     const lastRowMs = x.session_id
       ? (rows ?? [])
-          .filter((r) => r?.agent_id === x.session_id)
+          .filter((r) => r?.agent_id === x.session_id && (own == null || AT.clientIdOf(r) === own))
           .reduce((m, r) => Math.max(m, Date.parse(r.time ?? '') || -Infinity), -Infinity)
       : null;
     const gone = AT.goneAgent({ attempt: x, transcript, lastRowMs, ended, cursor, now, quietMin, launch });
