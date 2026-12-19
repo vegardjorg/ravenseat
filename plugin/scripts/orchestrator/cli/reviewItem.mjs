@@ -1,5 +1,6 @@
 // =============================================================
-// cli/reviewItem.mjs: the review items on a task (lib/reviewItems.js): registration from the reviewer transcripts, the
+// cli/reviewItem.mjs: the review items on a task (lib/reviewItems.js): registration from the reviewer transcripts (and
+// the file reports of reviewers run by hand in another client, CLW-3), the
 // merge gate, and `ravenseat review-item`, which lists them and closes them.
 //
 //   ravenseat review-item <task> [--json]                                 the items, open first, with the commands
@@ -55,7 +56,7 @@ import {
   undoHint,
   val,
 } from './context.mjs';
-import { taskAgents } from './tracks.mjs';
+import { reviewReportsFor, taskAgents } from './tracks.mjs';
 import { trackBranchHere } from './taskEdit.mjs';
 
 const RI = require('./lib/reviewItems.js');
@@ -76,9 +77,12 @@ const USE =
  * the parsed report (null when the answer has no FINDINGS) and the review binding in its prompt (`bound`, REVIEW-SHA-1).
  * A reviewer type the plugin does not know still counts when receive chose it (a custom helper). Every report is kept
  * (the history); the merge gate (RI.mergeGate) counts only the ones bound to the current commit and round.
+ * CLW-3: plus one per file report a reviewer run by hand in Codex or Antigravity left in the review folder
+ * (<scratchpad>/rev-<id>/review-<type>-<client>.md, with the binding line of its prompt copied in; cli/tracks.mjs
+ * reviewReportsFor and lib/reviewItems.js fileReportsOf).
  */
 export function reviewReports(o) {
-  return RI.reportsOf(taskAgents(o), o.review_reviewers, L);
+  return reviewReportsFor(o);
 }
 
 /**
@@ -223,8 +227,176 @@ function factsOf(o, sha) {
  */
 function checkCommit(o, x, sha, elsewhere = null) {
   const facts = factsOf(o, String(sha ?? ''));
-  const c = RI.commitCheck(x, { ...facts, elsewhere });
+  const testPaths = CONFIG?.testWeakening?.testPaths ?? [];
+  const TW = require('./lib/testWeakening.js');
+  const c = closeEvidence(x, RI.commitCheck(x, { ...facts, elsewhere }), {
+    message: facts.message,
+    elsewhere,
+    commit: String(facts.full ?? sha ?? '').slice(0, 12),
+    // FIXBRIEF-EMPTY-1 (FR-145): a reviewer-tests finding ("no test for X") is fixed by a commit that adds or changes a
+    // test file of X, which the file rule cannot see (the commit does not change X itself). Only for a commit the check
+    // accepts as a commit (resolved, on the base or the branch): its refusal of the sha and the place stands.
+    test: () =>
+      facts.full && (facts.inBase || facts.inBranch)
+        ? testForFinding(x, facts.touched, testPaths, { files: repoFiles(facts.full) })
+        : null,
+    isTest: (p) => TW.isTestFile(String(p ?? '').replace(/\\/g, '/'), testPaths),
+    // The docs rule alone (lib/reviewItems.js commitCheck): the item's own file and the message left out of it.
+    docs: () => RI.commitCheck({ ...x, file: NO_FILE }, { ...facts, message: '', elsewhere: null }).evidence === 'docs',
+  });
+  if (c.test) return { full: facts.full, note: `fixed by a test of ${x.file}: ${c.test}` };
   return c.error ? { full: facts.full, error: c.error } : { full: facts.full, note: RI.evidenceNote(c, elsewhere) };
+}
+
+/**
+ * Does the message name the key, in any case, as a whole key: 'reviewer#1:M10' never names 'reviewer#1:M1' (no digit
+ * or letter right after it, none right before it). Pure.
+ * @param {string|null|undefined} message @param {string|null|undefined} key @returns {boolean}
+ */
+export function keyNamed(message, key) {
+  const k = String(key ?? '');
+  if (!k) return false;
+  const esc = k.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return new RegExp(`(?<![A-Za-z0-9])${esc}(?![A-Za-z0-9])`, 'i').test(String(message ?? ''));
+}
+
+/** A path no commit changes, so the docs rule of commitCheck runs without the item's own file. */
+const NO_FILE = '\0no-file';
+/** The evidence lib/reviewItems.js commitCheck gives for a changed file alone (the item's own, or one its text names). */
+const TOUCH = new Set(['file', 'named-file']);
+
+/**
+ * REVIEW-ITEM-TOUCH-1 (FR-148): the evidence that closes an item as fixed, from commitCheck's answer `c`. A changed file
+ * alone (the item's own file, a file its text names, or no file at all) closes only a reviewer-tests finding, through
+ * its test (the test file it names, changed, or FR-145's test of X); every other item needs its key (or a joined key) in
+ * the commit message, a docs change for a docs finding, or --fixed-elsewhere. Why: one --round --commit closed all 7
+ * items of a review as fixed, a MEDIUM meant for a follow-up and two LOWs the fix round left alone included, because
+ * the commit changed the files they name; that wrote a false 'fixed' in the finding log. Friction: a commit that fixes
+ * a finding names its key (or one --fixed-elsewhere line); the item that stays open says why. No setting: it narrows
+ * what closes, never what stops. Pure: the callers give the git facts as functions, asked only when needed.
+ * @param {object} x the item
+ * @param {{ error?: string, evidence?: string }} c commitCheck's answer
+ * @param {{ message?: string, elsewhere?: string|null, commit?: string, test?: () => string|null,
+ *   isTest?: (p: string) => boolean, docs?: () => boolean }} [o]
+ * @returns {{ error: string } | { evidence: string, test?: string }}
+ */
+export function closeEvidence(x, c, { message = '', elsewhere = null, commit = '', test = () => null, isTest = () => false, docs = () => false } = {}) {
+  const byTest = () => {
+    const p = test();
+    return p ? { evidence: 'test', test: p } : null;
+  };
+  if (c?.error) return byTest() ?? c;
+  const named = [x?.key, ...(x?.also ?? [])].some((k) => keyNamed(message, k));
+  // KS-S65 fix round (L1): lib/reviewItems.js commitCheck matches the key as a plain substring, so 'reviewer#1:M10' in
+  // the message gave 'message' evidence for 'reviewer#1:M1'. Its 'message' stands only when the whole key is named.
+  if (c?.evidence === 'message' && !named) return closeEvidence({ ...x, file: null }, { evidence: 'named-file' }, { message: '', elsewhere, commit, test, isTest, docs });
+  if (!TOUCH.has(c?.evidence)) return c;
+  if (named) return c;
+  if (String(elsewhere ?? '').trim()) return { evidence: 'elsewhere' };
+  if (testsFinding(x)) {
+    if (x.file && c.evidence === 'file' && isTest(x.file)) return c;
+    const hit = byTest();
+    if (hit) return hit;
+  }
+  if (docs()) return { evidence: 'docs' };
+  return {
+    error:
+      `not named in the commit message: ${commit || 'the commit'} ${x?.file ? `changes ${x.file}` : 'is there'}, but a ` +
+      `changed file alone closes only a reviewer-tests finding about a missing test; name ${x?.key ?? 'the key'} in the ` +
+      'commit message, or add --fixed-elsewhere "<one line why>"',
+  };
+}
+
+/**
+ * The repo's tracked files (git ls-files) joined with the files of the commit's own tree (git ls-tree at `sha`), read
+ * once per commit; null when git gives no answer for either one it needs (joinRepoFiles). cicd-RV115 (KS-S61 reviewer-tests#4:L1): the main tree's
+ * index alone missed a same-stem file added only on the branch, so an ambiguous stem could count as unique.
+ */
+const repoFilesCache = new Map();
+function repoFiles(sha = '') {
+  const key = String(sha ?? '');
+  if (repoFilesCache.has(key)) return repoFilesCache.get(key);
+  const needTree = /^[0-9a-f]{7,64}$/i.test(key);
+  const index = git(['ls-files', '-z']);
+  const tree = needTree ? git(['ls-tree', '-r', '--name-only', '-z', key]) : null;
+  const files = joinRepoFiles(index, tree, needTree);
+  repoFilesCache.set(key, files);
+  return files;
+}
+
+/**
+ * Pure: the NUL-separated `index` (git ls-files -z) and `tree` (git ls-tree -z) outputs joined into one list, or null
+ * when git gave no answer for one that was needed: the index always, the tree when a commit was named (`needTree`).
+ * A failed tree read never falls back to the index alone, which could make an ambiguous stem count as unique.
+ * @param {string|null|undefined} index @param {string|null|undefined} tree @param {boolean} needTree
+ * @returns {string[]|null}
+ */
+export function joinRepoFiles(index, tree, needTree) {
+  if (index == null || (needTree && tree == null)) return null;
+  const list = (out) => (out == null ? [] : String(out).split('\0').filter(Boolean));
+  return [...new Set([...list(index), ...list(tree)])];
+}
+
+/** Is the item a reviewer-tests finding (its reviewer, or its key `reviewer-tests#<n>:<code>`)? */
+const testsFinding = (x) => x?.reviewer === 'reviewer-tests' || /^reviewer-tests#/.test(String(x?.key ?? ''));
+
+/**
+ * A file's stem as compared here: the base name, lower case, without its extensions and a .test or .spec part. Its own
+ * copy on purpose (KS-S61 review, tests#3:L1): the other stem helpers cut at the first dot (cleanupSweep.mjs) or the
+ * last one (contextPack.js, startChecks.js), none drops .test/.spec, and none is exported.
+ */
+const stemOf = (p) =>
+  String(p ?? '')
+    .replace(/\\/g, '/')
+    .split('/')
+    .pop()
+    .toLowerCase()
+    .replace(/\.(?:test|spec)(?=\.)/, '')
+    .replace(/(?:\.[a-z0-9]+)+$/, '');
+
+/**
+ * FR-145: the touched test file that tests the file a reviewer-tests finding names, or null. A test of the file is a
+ * test file (lib/testWeakening.js isTestFile, with testWeakening.testPaths) whose stem is the named file's stem
+ * (lib/x.js: x.test.ts, x.spec.mjs, __tests__/x.ts). Never for another reviewer's finding, a finding with no file, or
+ * a finding whose file is itself a test (the file rule covers that).
+ * KS-S61 review (reviewer-tests#3:M1): when the stem is unambiguous (one non-test file in the repo has it, `files`), any
+ * test of that stem counts, wherever the test tree keeps it (cli/testRun.mjs: tests/orchestrator/lib/__tests__/
+ * testRun.test.ts). When it is ambiguous (index, utils, two x.js) or the repo's files are unknown, the test's folders
+ * must also be the named file's (sameFolder). Pure.
+ * @param {object} x the review item
+ * @param {string[]} touched the paths the commit changes
+ * @param {string[]} [testPaths] extra test globs
+ * @param {{ files?: string[]|null }} [o] the repo's tracked files (git ls-files); null or left out: unknown
+ * @returns {string|null}
+ */
+export function testForFinding(x, touched, testPaths = [], { files = null } = {}) {
+  if (!testsFinding(x) || !x?.file || x?.invalid) return null;
+  const TW = require('./lib/testWeakening.js');
+  const slash = (p) => String(p ?? '').replace(/\\/g, '/');
+  if (TW.isTestFile(slash(x.file), testPaths)) return null;
+  const stem = stemOf(x.file);
+  if (!stem) return null;
+  const unique =
+    Array.isArray(files) &&
+    files.filter((f) => stemOf(f) === stem && !TW.isTestFile(slash(f), testPaths)).length <= 1;
+  return (
+    (touched ?? []).find(
+      (p) => TW.isTestFile(slash(p), testPaths) && stemOf(p) === stem && (unique || sameFolder(x.file, p)),
+    ) ?? null
+  );
+}
+
+/**
+ * KS-S61 (review, tests#2:L3): for an ambiguous stem, the test is of the named file's place, not a same-named file
+ * elsewhere: every folder of the test path that is not a test folder (tests, test, __tests__, spec, specs) is also a
+ * folder of the named file (lib/a/index.js: lib/a/__tests__/index.test.ts, tests/lib/a/index.test.ts,
+ * tests/index.test.ts; not tests/b/index.test.ts). Lower case, either slash.
+ */
+const TEST_DIRS = new Set(['tests', 'test', '__tests__', 'spec', 'specs']);
+function sameFolder(file, test) {
+  const dirs = (p) => String(p ?? '').replace(/\\/g, '/').toLowerCase().split('/').slice(0, -1).filter((d) => d && d !== '.');
+  const own = new Set(dirs(file));
+  return dirs(test).every((d) => TEST_DIRS.has(d) || own.has(d));
 }
 
 /** The commit for --commit, checked against the item; dies with the reason. */
@@ -300,11 +472,12 @@ function toBatch(id, keys) {
       // IN-10b #46: the title and source name this track too, so the task does not read as the first track's alone.
       // IN-10c #5: the findings go into its mission and the title's count; a mission kept in a file gets the bonus line.
       const items = keys.map((k) => RI.findItem(o, k).item);
-      const err = !t
-        ? 'gone'
-        : RI.addRestSource(t, id, items).inMission
+      // FR-150: the rest task may have been packed (cancelled) or started since it was picked; never defer into it then.
+      const err =
+        restTaskRefusal(t) ??
+        (RI.addRestSource(t, id, items).inMission
           ? null
-          : L.addToBonus(t, RI.bonusText(id, items), new Date().toISOString(), bonusFacts(items));
+          : L.addToBonus(t, RI.bonusText(id, items), new Date().toISOString(), bonusFacts(items)));
       if (err) die(`Not closed: could not add to ${target} (${err}).`);
     }
     return keys.map((k) => {
@@ -320,6 +493,17 @@ function toBatch(id, keys) {
   });
   for (const w of warnings) console.log(w);
   return { closed, target, made: !existing };
+}
+
+/**
+ * FR-150: why a picked rest task can no longer take deferred items, or null when it can. Only a rest task still waiting
+ * or proposed takes them; one packed, cancelled, started or done since it was picked is refused, so its items are never
+ * lost in a batch that already ran or never runs. Pure.
+ * @param {{ status?: string }|null|undefined} t @returns {string|null}
+ */
+export function restTaskRefusal(t) {
+  if (!t) return 'gone';
+  return ['waiting', 'proposed'].includes(t.status) ? null : `it is ${t.status} now; run the step again for a new rest task`;
 }
 
 /**
@@ -403,6 +587,27 @@ function after(id) {
  */
 const OUTSIDE_GIT = 'outside-git';
 
+/**
+ * FR-149: every part a --reject still lacks, in one phrase (null when none): the reason word (one of
+ * RI.REJECT_REASONS) and the one sentence (--note). Why: the CLI named them one error at a time, so closing an unparsed
+ * finding took four calls instead of one. Pure.
+ * @param {unknown} reason the --reject value
+ * @param {unknown} note the --note value
+ * @returns {string|null}
+ */
+export function rejectMissing(reason, note) {
+  const r = String(reason ?? '').trim();
+  const n = String(note ?? '').trim();
+  const parts = [
+    ...(RI.REJECT_REASONS.includes(r) ? [] : [`a reason word (${RI.REJECT_REASONS.join(', ')}${r ? `; not "${r.slice(0, 40)}"` : ''})`]),
+    ...(n && !n.startsWith('--') ? [] : ['one sentence why (--note "<why>")']),
+  ];
+  return parts.length ? parts.join(' and ') : null;
+}
+
+/** The whole --reject command for one item, so a refusal names every part at once (FR-149). */
+const rejectLine = (id, x) => `${CLI} review-item ${id} ${x.key} --reject <${RI.REJECT_REASONS.join('|')}> --note "<one sentence>"`;
+
 /** `ravenseat review-item <task> <item> --commit|--done|--task|--batch|--reject`. */
 function close(id, ref) {
   const ways = ['--commit', '--done', '--task', '--batch', '--reject'].filter((f) => a.includes(f));
@@ -421,7 +626,11 @@ function close(id, ref) {
     '--reject': 'rejected',
   }[ways[0]];
   if (!RI.allowedKinds(x0).includes(kind))
-    die(`Not closed: ${RI.closeItem({ ...o0, review_items: [{ ...x0 }] }, x0.key, { kind, ref: '-' }).error}.`);
+    die(`Not closed: ${RI.closeItem({ ...o0, review_items: [{ ...x0 }] }, x0.key, { kind, ref: '-' }).error}.${x0.invalid ? ` ${rejectLine(id, x0)}` : ''}`);
+  if (kind === 'rejected') {
+    const missing = rejectMissing(val('--reject'), val('--note'));
+    if (missing) die(`Not closed: --reject needs ${missing}: ${rejectLine(id, x0)}`);
+  }
   if (kind === 'batch') {
     const r = toBatch(id, [x0.key]);
     logClosed(o0, r.closed);
@@ -494,17 +703,7 @@ function closeRound(id) {
     return;
   }
   const sha = val('--commit');
-  const plan = [];
-  const refused = [];
-  for (const x of open) {
-    if (!RI.allowedKinds(x).includes('fixed')) {
-      refused.push({ x, why: `${x.key} could not be parsed (${x.invalid}); close it with --reject` });
-      continue;
-    }
-    const c = checkCommit(o0, x, sha);
-    if (c.error) refused.push({ x, why: c.error });
-    else plan.push({ key: x.key, full: c.full, note: c.note });
-  }
+  const { plan, refused } = roundSplit(open, (x) => checkCommit(o0, x, sha), { id, cli: CLI });
   const closed = plan.length
     ? editLogged('review-item', (queue) => {
         const o = queue.tasks.find((y) => y.id === id) ?? die(`Unknown task ${id}`);
@@ -521,6 +720,32 @@ function closeRound(id) {
   for (const r of refused) console.log(`${id}: not closed: ${r.x.key} (${r.why}).`);
   console.log(`${id}: ${closed.length} of ${open.length} open item(s) of round ${n} closed with ${String(sha).slice(0, 12)}.`);
   after(id);
+}
+
+/**
+ * The open items of a --round split into the ones the commit closes (`plan`) and the ones it does not (`refused`, with
+ * why). FR-149: an unparsed item takes fixed, but only alone: nobody can tell from it what the round's commit fixes, so
+ * it is refused here and named with its own command. Pure: `check(x)` is the commit check ({ full, note } or { error }).
+ * @param {object[]} open @param {(x: object) => { full?: string, note?: string|null, error?: string }} check
+ * @param {{ id: string, cli?: string }} o
+ * @returns {{ plan: { key: string, full: string, note: string|null }[], refused: { x: object, why: string }[] }}
+ */
+export function roundSplit(open, check, { id, cli = 'ravenseat' }) {
+  const plan = [];
+  const refused = [];
+  for (const x of open ?? []) {
+    if (x.invalid || !RI.allowedKinds(x).includes('fixed')) {
+      refused.push({
+        x,
+        why: `${x.key} could not be parsed (${x.invalid}); close it alone: ${cli} review-item ${id} ${x.key} --commit <sha> --fixed-elsewhere "<why>", or --reject`,
+      });
+      continue;
+    }
+    const c = check(x);
+    if (c.error) refused.push({ x, why: c.error });
+    else plan.push({ key: x.key, full: c.full, note: c.note });
+  }
+  return { plan, refused };
 }
 
 /** The files and count a bonus line keeps, so batch pack can own and count them (IN-10c #4). */
@@ -543,7 +768,9 @@ function placeInTask(queue, t, sourceId, items) {
  * `fixed:<sha>` (closed by that commit with the evidence rules of --commit). ALL OR NOTHING: every entry is checked
  * first (the key, the target task, the kinds the item allows, the commit), and one bad entry refuses the whole map with
  * nothing changed. Why: placing the findings of one review took a command each. Friction: none (no stop, no tokens).
- * No setting: the checks are the ones the single commands make.
+ * No setting: the checks are the ones the single commands make. FR-149: an unparsed item may be closed here as
+ * fixed:<sha> with the usual evidence rules (its key in the commit message; --fixed-elsewhere is one finding's and
+ * not taken by --map); only --round refuses an unparsed item (roundSplit).
  */
 function closeMap(id) {
   const spec = String(val('--map') ?? '');
@@ -556,6 +783,8 @@ function closeMap(id) {
       return i < 0 ? { raw: s, key: s, target: '' } : { raw: s, key: s.slice(0, i).trim(), target: s.slice(i + 1).trim() };
     });
   if (!entries.length || spec.startsWith('--')) die(`--map needs "<item>=<task|batch|fixed:sha>,...". ${USE}`);
+  const mapNote = a.includes('--note') ? String(val('--note') ?? '').trim() || null : null;
+  if (mapNote?.startsWith('--')) die(`--note needs one sentence. ${USE}`);
   const q0 = read();
   const o0 = q0.tasks.find((x) => x.id === id) ?? die(`Unknown task ${id}`);
   const dry = structuredClone(o0);
@@ -600,7 +829,9 @@ function closeMap(id) {
         errors.push(`${x.key}: ${why}`);
         continue;
       }
-      step = { key: x.key, kind: 'task', ref: t.id };
+      // FR-147: --note goes with a task target, so a LOW marked before-merge (which needs one sentence to move) is moved
+      // to the task that carries its fix, recorded as moved (kind task), never closed as a rejection instead.
+      step = { key: x.key, kind: 'task', ref: t.id, note: mapNote };
     }
     // The item's own rules (the kinds it allows, a reason it needs), on a copy so nothing is changed yet.
     const r = RI.closeItem(dry, x.key, { kind: step.kind, ref: step.ref, note: step.note, now: 'dry' });

@@ -348,15 +348,33 @@ describe('auto-approve-rules sample (HOOKS-3 approve power)', () => {
     expect(AA.answerFor(task(['docs/x/a.md']), { lines: 5, protectedPaths: ['docs/*/a.md'] })).not.toHaveProperty('approve');
     expect(AA.answerFor(task(['docs/a.md']), { lines: 5, protectedPaths: [42] })).not.toHaveProperty('approve');
     expect(AA.answerFor(task(['docs/a.md']), { lines: 5, protectedPaths: null })).not.toHaveProperty('approve');
+    // KS-S62 (review HOOKS-SAMPLES-2 tests#2 L5): the glob ? and a mid-path **/ each on their own.
+    expect(AA.isProtected('docs/a1.md', ['docs/a?.md'])).toBe(true);
+    expect(AA.isProtected('docs/a12.md', ['docs/a?.md'])).toBe(false);
+    expect(AA.isProtected('docs/a/b/secret.md', ['docs/**/secret.md'])).toBe(true);
+    expect(AA.isProtected('docs/secret.md', ['docs/**/secret.md'])).toBe(true);
+    expect(AA.isProtected('other/secret.md', ['docs/**/secret.md'])).toBe(false);
   });
 
-  it('its built-in protected list is exactly the default protectedPaths plus the stop floor', async () => {
+  it('its built-in protected list is exactly the default protectedPaths plus the stop floor and the merge stop extras', async () => {
     const src = fs.readFileSync(path.join(HC.SAMPLE_DIR, 'auto-approve-rules.mjs'), 'utf8');
     const block = /const PROTECTED = \[([\s\S]*?)\];/.exec(src)![1];
     const listed = [...block.matchAll(/'([^']+)'/g)].map((m) => m[1]);
     const QC = require(`${LIB}/queueConfig.js`);
     const MG = require(`${LIB}/mergeGuard.js`);
-    expect(new Set(listed)).toEqual(new Set([...MG.CORE_PROTECTED, ...QC.STANDARD.protectedPaths]));
+    expect(new Set(listed)).toEqual(new Set([...MG.CORE_PROTECTED, ...QC.STANDARD.protectedPaths, ...MG.MERGE_STOP_EXTRA]));
+  });
+
+  // FIX-HOOKS-SAMPLES-1 (external review 18.12, M1): the merge guard's extra hook-config names are never approved, even
+  // as a docs or test file name.
+  it('refuses the merge guard extra hook configs (husky, overcommit, captainhook, lefthook forms)', async () => {
+    const AA = await import(`${EX}/auto-approve-rules.mjs`);
+    const MG = require(`${LIB}/mergeGuard.js`);
+    for (const f of ['husky.config.js', '.huskyrc', '.huskyrc.json', '.overcommit.yml', 'captainhook.json', 'lefthook.toml', 'sub/lefthook.json', '.config/lefthook.yaml', '.github/workflows/ci.test.yml']) {
+      expect(AA.isProtected(f), f).toBe(true);
+      expect(MG.inStopFloor(f), f).toBe(true);
+    }
+    expect(AA.answerFor(task(['docs/a.md', 'lefthook.test.yml']), { lines: 5 })).not.toHaveProperty('approve');
   });
 
   it('refuses another class, too many lines or files, and an unknown size', async () => {
@@ -377,14 +395,49 @@ describe('auto-approve-rules sample (HOOKS-3 approve power)', () => {
 
   it('projectProtected reads the list and the { add } form, and an unreadable config refuses approval', async () => {
     const AA = await import(`${EX}/auto-approve-rules.mjs`);
-    expect(AA.projectProtected(project(JSON.stringify({ protectedPaths: ['docs/secret/'] })).root)).toEqual(['docs/secret/']);
-    expect(AA.projectProtected(project(JSON.stringify({ protectedPaths: { add: ['x/'], remove: ['.github/'] } })).root)).toEqual(['x/']);
-    expect(AA.projectProtected(project('{}').root)).toEqual([]);
-    expect(AA.projectProtected(project('{ not json').root)).toBeNull();
-    expect(AA.projectProtected(project(JSON.stringify({ protectedPaths: 'docs/' })).root)).toBeNull();
+    const pp = (root: string) => AA.projectProtected(root, {});
+    expect(pp(project(JSON.stringify({ protectedPaths: ['docs/secret/'] })).root)).toEqual(['docs/secret/']);
+    expect(pp(project(JSON.stringify({ protectedPaths: { add: ['x/'], remove: ['.github/'] } })).root)).toEqual(['x/']);
+    expect(pp(project('{}').root)).toEqual([]);
+    expect(pp(project('{ not json').root)).toBeNull();
+    expect(pp(project(JSON.stringify({ protectedPaths: 'docs/' })).root)).toBeNull();
+    // KS-S62 (review HOOKS-SAMPLES-2 tests#2 L3): a BOM (a Windows editor) is read; an { add } that is not a list refuses.
+    expect(pp(project('﻿' + JSON.stringify({ protectedPaths: ['docs/bom/'] })).root)).toEqual(['docs/bom/']);
+    expect(pp(project(JSON.stringify({ protectedPaths: { add: 'x' } })).root)).toBeNull();
+  });
+
+  // FIX-HOOKS-SAMPLES-1 (external review 18.12, H5): the config is found the way lib/queueConfig.js configFile finds
+  // it: QUEUE_CONFIG, then the root, then the .ravenseat/ folder layout. No config found or readable: no approval.
+  it('projectProtected finds the config in .ravenseat/ and through QUEUE_CONFIG, and approves nothing without one', async () => {
+    const AA = await import(`${EX}/auto-approve-rules.mjs`);
+    const PR = require(`${LIB}/projectRoot.js`);
+    const folder = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'rs-hookcat-folder-')));
+    temps.push(folder);
+    fs.mkdirSync(path.join(folder, '.ravenseat'));
+    fs.writeFileSync(path.join(folder, '.ravenseat', 'queue.config.json'), JSON.stringify({ protectedPaths: ['docs/folder/'] }));
+    expect(AA.configPath(folder, {})).toBe(PR.configHome(folder).configFile);
+    expect(AA.projectProtected(folder, {})).toEqual(['docs/folder/']);
+    // With both, the root one wins (projectRoot.configHome).
+    fs.writeFileSync(path.join(folder, 'queue.config.json'), JSON.stringify({ protectedPaths: ['docs/root/'] }));
+    expect(AA.projectProtected(folder, {})).toEqual(['docs/root/']);
+    // QUEUE_CONFIG names the file (relative to the project root, or absolute); a missing one refuses.
+    fs.writeFileSync(path.join(folder, 'other.json'), JSON.stringify({ protectedPaths: ['docs/env/'] }));
+    expect(AA.projectProtected(folder, { QUEUE_CONFIG: 'other.json' })).toEqual(['docs/env/']);
+    expect(AA.projectProtected(folder, { QUEUE_CONFIG: path.join(folder, 'other.json') })).toEqual(['docs/env/']);
+    expect(AA.projectProtected(folder, { QUEUE_CONFIG: 'missing.json' })).toBeNull();
     const none = fs.mkdtempSync(path.join(os.tmpdir(), 'rs-hookcat-none-'));
     temps.push(none);
-    expect(AA.projectProtected(none)).toEqual([]);
+    expect(AA.configPath(none, {})).toBeNull();
+    expect(AA.projectProtected(none, {})).toBeNull();
+    // The hook end to end: a docs file the .ravenseat/ config protects, and a project with no config, are not approved.
+    const git = () => '3\t1\tdocs/folder/a.md\n';
+    const payload = (root: string, files: string[]) => JSON.stringify({ projectRoot: root, baseBranch: 'main', task: { id: 'A-1', class: 'K', branch: 'queue/A-1', files } });
+    fs.rmSync(path.join(folder, 'queue.config.json'));
+    expect(AA.run({ input: payload(folder, ['docs/folder/a.md']), git, env: {} })).not.toHaveProperty('approve');
+    expect(AA.run({ input: payload(folder, ['docs/a.md']), git, env: {} }).approve).toBe(true);
+    const missed = AA.run({ input: payload(none, ['docs/a.md']), git, env: {} });
+    expect(missed).not.toHaveProperty('approve');
+    expect(missed.note).toMatch(/protectedPaths could not be read/);
   });
 
   it('run: payload to git diff --numstat base...branch to the answer; a "-" ref or a git error never approves', async () => {
@@ -460,6 +513,19 @@ describe('standup-note, notify-sound and notify-discord samples', () => {
     };
     expect(await ND.main({ input: JSON.stringify(e), env: { DISCORD_WEBHOOK_URL: url }, send: fail, out: (l: string) => lines.push(l) })).toBe(0);
     expect(lines.join('\n')).not.toContain('fake-token');
+    // KS-S62 (review HOOKS-SAMPLES-2 tests#1 L3, tests#2 L1): the failure still prints one note line, and a non-ok
+    // answer, a success and the singular count each have their line.
+    expect(lines).toHaveLength(1);
+    expect(JSON.parse(lines[0]).note).toMatch(/^notify-discord: /);
+    const say = async (send: () => Promise<unknown>) => {
+      const out: string[] = [];
+      expect(await ND.main({ input: JSON.stringify(e), env: { DISCORD_WEBHOOK_URL: url }, send, out: (l: string) => out.push(l) })).toBe(0);
+      expect(out).toHaveLength(1);
+      return JSON.parse(out[0]).note as string;
+    };
+    expect(await say(async () => ({ ok: false, status: 429 }))).toBe('notify-discord: Discord answered HTTP 429');
+    expect(await say(async () => ({ ok: true, status: 204 }))).toBe('notify-discord: message sent');
+    expect(ND.messageFor({ ...e, counts: { waitingOnOwner: 1 } })).toBe('Ravenseat: 1 question waits on you.');
   });
 });
 
@@ -546,6 +612,12 @@ describe('direnv-allow, sqlite-test-clone, commitlint and bundle-size samples', 
     const s = BS.settingsFrom({ BUNDLE_PATH: 'build/app.js', BUNDLE_MAX_KB: '100', BUNDLE_MAX_GROWTH_PCT: 'x' });
     expect(s).toEqual({ path: 'build/app.js', maxKb: 100, maxGrowthPct: 10 });
     expect(BS.settingsFrom({})).toEqual({ path: 'dist/index.js', maxKb: 250, maxGrowthPct: 10 });
+    // KS-S62 (review HOOKS-SAMPLES-2 tests#2 L4): a path that reads as an option and a negative limit count as unset.
+    expect(BS.settingsFrom({ BUNDLE_PATH: '--output=x', BUNDLE_MAX_KB: '-5', BUNDLE_MAX_GROWTH_PCT: '-1' })).toEqual({
+      path: 'dist/index.js',
+      maxKb: 250,
+      maxGrowthPct: 10,
+    });
     expect(BS.answerFor(s, { before: 50 * 1024, after: 52 * 1024 }).note).toMatch(/within the limits/);
     const grew = BS.answerFor(s, { before: 50 * 1024, after: 60 * 1024 }, { block: false });
     expect(grew.note).toMatch(/grew 20.0%/);
@@ -720,6 +792,17 @@ describe('team samples: linear-sync', () => {
 });
 
 describe('team samples: jira-sync', () => {
+  // KS-S62 (review HOOKS-TEAMS-1 tests#1 L1, L2): only the bracket form links; a bare queue id in a title is plain text.
+  it('linkedKey reads "[KEY-n]" only, never a bare queue id; configFrom refuses a bad project key', async () => {
+    const JS = await import(`${EX}/jira-sync.mjs`);
+    expect(JS.linkedKey('Fix login [ENG-12]')).toBe('ENG-12');
+    expect(JS.linkedKey('HOOKS-TEAMS-1: team samples')).toBeNull();
+    expect(JS.linkedKey('see ENG-12 and [eng-12]')).toBeNull();
+    expect(JS.linkedKey(null)).toBeNull();
+    const env = { JIRA_BASE_URL: 'https://x.atlassian.net', JIRA_EMAIL: 'a@example.invalid', JIRA_API_TOKEN: 'fake-token', JIRA_PROJECT: 'eng' };
+    expect(JS.configFrom(env).skip).toMatch(/JIRA_PROJECT is not a project key/);
+  });
+
   it('without the four settings: one note naming the missing ones, no network call, nothing written', async () => {
     const JS = await import(`${EX}/jira-sync.mjs`);
     const { root } = project();
@@ -816,5 +899,51 @@ describe('team samples: a credential never appears in a note, a block or the lin
       expect(lines.join('\n')).not.toContain(s);
       expect(written).not.toContain(s);
     }
+  });
+});
+
+// FIX-HOOKS-SAMPLES-1 (external review 18.12, M7): the link file is written to a temp file in its folder and renamed
+// over the old one, never written in place; a failed rename keeps the old file and leaves no temp file behind.
+describe('team samples: the link file is written atomically', () => {
+  /** The real file calls, each recorded; `failRename` makes the next N renames fail with that code. */
+  function recordingIo() {
+    const calls: [string, string, string?][] = [];
+    const io = {
+      failRename: [] as string[],
+      mkdirSync: (d: string, o: object) => fs.mkdirSync(d, o),
+      writeFileSync: (f: string, t: string) => (calls.push(['write', f]), fs.writeFileSync(f, t)),
+      rename: async (a: string, b: string) => {
+        calls.push(['rename', a, b]);
+        const code = io.failRename.shift();
+        if (code) throw Object.assign(new Error(code), { code });
+        await fs.promises.rename(a, b);
+      },
+      rmSync: (f: string, o: object) => fs.rmSync(f, o),
+    };
+    return { io, calls };
+  }
+
+  it.each(['linear-sync.mjs', 'jira-sync.mjs'])('%s writeLinks: temp file plus rename, a busy target retried, old file kept on a failure', async (file) => {
+    const mod = await import(`${EX}/${file}`);
+    const { root } = project();
+    const target = mod.linkFile(root);
+    const dir = path.dirname(target);
+    await mod.writeLinks(target, { tasks: { 'A-1': { issue: 'ENG-1' } } });
+    const { io, calls } = recordingIo();
+    const next = { tasks: { 'A-1': { issue: 'ENG-1', merged: SHA } } };
+    // One EPERM (a Windows reader holds the file) is retried; the file is never written in place.
+    io.failRename.push('EPERM');
+    await mod.writeLinks(target, next, io);
+    const tmp = calls[0][1];
+    expect(path.dirname(tmp)).toBe(dir);
+    expect(tmp).toMatch(/\.tmp$/);
+    expect(calls).toEqual([['write', tmp], ['rename', tmp, target], ['rename', tmp, target]]);
+    expect(mod.readLinks(target)).toEqual(next);
+    expect(fs.readdirSync(dir)).toEqual([path.basename(target)]);
+    // Another failure is not retried: it throws, the old file stays whole and the temp file is gone.
+    io.failRename.push('ENOSPC');
+    await expect(mod.writeLinks(target, { tasks: {} }, io)).rejects.toThrow('ENOSPC');
+    expect(mod.readLinks(target)).toEqual(next);
+    expect(fs.readdirSync(dir)).toEqual([path.basename(target)]);
   });
 });

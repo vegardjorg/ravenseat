@@ -5,7 +5,18 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 
 ## Unreleased
 
+### Fixed
+- A vendored install now runs the /clear window hook at session end too, and doctor checks the after-compact hook under every event it runs on.
+
+### Added
+- Host-neutral RAVENSEAT_PROJECT_DIR and RAVENSEAT_PLUGIN_ROOT are read before CLAUDE_PROJECT_DIR and CLAUDE_PLUGIN_ROOT, with the same checks; gate commands never get RAVENSEAT_PROJECT_DIR.
+
+## 0.33.0 (2026-12-18)
+
 ### Changed
+- The guards no longer open permission dialogs by default; a step that needs your yes is refused with one line naming the question, and the orchestrator asks you in chat and waits (approvals.dialog on brings the dialogs back).
+- In push mode owner, push-check and the held-commits line no longer print a push command or suggest a push; the CI-proof steps appear only after you say "push".
+- Settings has four tabs (Run & Cost, Quality & Safety, Git & Push, Board & Interface) with read-only rows in one closed Diagnostics & config file fold and no links to hidden settings; Checks says in one line what it is, shows one tab row with status dots and five status words; Cloud has a heading, Refresh and clickable task ids.
 - Fewer stops on owner calls: add --by owner and decide --apply-recommended with a literal --ids list no longer ask, a protected-file grant on your chat line runs without a dialog (approvals.protectedGrantDialog off by default), an old owner line runs with a note (approvals.ownerLine log by default), settings set writes a weakened guard with one warning line, and resolve --choice 1 on a question with no choices records its recommendation.
 - Owner answers and stop words are read in English only; a yes in another language goes through the orchestrator's stated reading, any newer owner message ends reuse of an older short yes, and the owner-first note asks the model to read a stop or wait in any language.
 - Merge now stops only for the safety floor (.claude/, CLAUDE.md, git hooks,.github/workflows/,.npmrc and other agents' instruction files) and warns for other protected paths; protected paths no longer block parallel starts or raise a task to the D+ gate, a missing review report or open medium and low review items warn instead of stopping, and done no longer waits for wiring items (each old stop has a setting to bring it back).
@@ -31,8 +42,16 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - Statistics shows four sub-tabs below the tiles (Cost and tokens, Flow and speed, Quality and autonomy, Machine and health) with closed folds for the detail, plain words and no figure twice.
 - Agents that read a lockfile, log,.jsonl or queue file whole, or any file over the read stop limit, now get the first 400 lines (the last 400 for logs) with a note and outline instead of a denial, saving a round trip.
 - The Statistics cost per day chart says in one line when tasks from a client that reports no token use are left out, and shows the orchestrator part in its own colour.
+- The board's Statistics view draws its header, tabs and placeholders at once and fills each tab as its figures arrive; after a queue change it shows the last figures at once, marked "Updating", while fresh ones are built in the background.
+- The board stays responsive while Statistics are rebuilt (the build runs in the background), and a daily budget no longer makes each board refresh wait for the figures.
+- Receive now ends with a short SUMMARY block of its key lines; a fix round's brief lists every open review item and refuses a round with nothing to fix; a test commit closes a reviewer-tests finding; review-item --map takes --note to move a before-merge LOW to a task.
+- `ravenseat pick` and `resume` print a readable hand-run instruction for Antigravity tasks instead of raw JSON, and `add`/`edit` warn when an Antigravity task is writing work, since it runs read-only until its hooks are verified.
 
 ### Fixed
+- Statistics no longer advises switching to the 5 min cache because of the main session's reads, the fix rate says too few from finished tasks instead of agents, and a window where every CI run timed out shows a "none judged" row instead of no row.
+- review-item --commit no longer closes a finding only because the commit changed its file; the commit message names the key, or --fixed-elsewhere says why, and a --reject refusal names every missing part at once.
+- The board's Push: line now says BLOCKED for a red CI, a missing pre-push run or an open merge hold, with push-check's reason and next command; Auto-accept off and Night run save at once; review, hold and block cards get their buttons; closing the panel clears the chain dimming.
+- PowerShell's short write aliases (ri, sc, mi and the rest) count as a write only where a command starts, so a script variable with the same name no longer refuses a read of a queue file.
 - The guards no longer refuse harmless commands that only mention a guarded name: a grep pattern, a commit message or a test name filter, an escaped `\$(`, a redirect into the scratchpad, `rm "$TMP/x"`, `tar -tzf` and `sc query`; a real write to the guarded file is still refused.
 - The owner-first hold no longer counts an API error as an answer or older model text as the reply to a message that arrived mid-turn, and it also holds `ravenseat queue <step>`.
 - `ravenseat cost` now reads a transcript over 300 MiB from the start of the time window instead of skipping it, so the orchestrator's long main session counts in Turns and tools, Waste and `--polls`, with one line naming each file read in part and the bytes read.
@@ -60,8 +79,25 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - An owner answer in chat now also answers the queue question registered right after it when the answer, or the question it replies to, names that question or its task, so the owner is not asked twice.
 - The 200 MB session log advice after a compaction now shows to you; the review package lists project briefs; a brief link outside the briefs folder is never read; track restores keep `$` paths and stay under the context limit; cancel keeps a branch a detached worktree still holds.
 - A branch that only deletes a guard file now runs the guard tests in the precheck, a resumed squash merge records the squash commit, the merge retry trusts a squash commit only under the squash strategy, full gate runs no longer count skipped path rows, and sync checks the checkout again under the merge lock.
+- Background git calls for cloud tracks no longer open a Git Credential Manager login window, and the board's Setup panel shows a migration setting changed after the board started.
+- Your yes to a file-grant question ("Grant <file> to <task>?") now adds the file to the task in the same resolve or decide --apply-recommended call, even when the question was asked without --action; a grant answer that would leave the file unowned is refused instead of being closed.
+- An imported GitHub issue stops showing as new at once, the board's issues row refreshes after a background fetch, and the poll file is read as data only.
+- Statistics: a 7d/14d/28d pick while the figures refresh now lands on the chosen window, the red error line goes once fetching works again, night dialog waits follow the window, a few check runs show as too few with their counts, and window and tab choices work with blocked browser storage.
+- The Board's Statistics tab loads again; its focus line helper clashed with a name in another board script and stopped the whole script.
+- A bulk decide that applies nothing (the list changed, or every picked item was refused) no longer uses up the owner's chat line; the same line can answer once more.
+- The auto-approve-rules sample finds a config in.ravenseat/ or QUEUE_CONFIG and never approves the merge guard's extra hook configs; the hooks board shows every event of a multi-event sample and no longer draws into another panel after a fast toggle; jira-sync and linear-sync write their link file atomically.
+- A review finding that failed to parse can be closed as fixed (--commit with --fixed-elsewhere, or --done), and batch pack leaves out a task that holds deferred findings from a task still open.
+- Owner flag words inside a quoted value (such as a task's JSON mission text) no longer stop the line as an owner call; a real owner flag still asks.
+- A commit message or script with backticks or $( ) inside single quotes, or a PowerShell if ($var) { block, no longer asks for approval in the main session.
+- `qa.auto` (offer, auto or off) is now a listed setting with its default, so the settings command and the config schema know it.
+- A PowerShell line that sets a variable to a constant (`$id=$null`) or prints a foreach loop variable in its block no longer asks the owner; a call through a variable still asks.
 
 ### Added
+- queue.config.json has a JSON Schema, so VS Code, Cursor and JetBrains autocomplete and check it; setup adds "$schema" to a new config (or with --settings when it is missing) and never replaces one you set.
+- worktree.copyFiles copies listed gitignored local files (an .env.test) into each new agent worktree, only ignored and untracked files inside the repo, no symlinks, at most 1 MB, contents never printed; a setup step such as prisma generate goes in the worktree.created hook.
+- Receive warns with one line when a change touches a large, often-changed file, suggesting a split.
+- In GitHub Actions a red gate prints ::error lines with file and line for vitest, jest, tsc and eslint failures, so they show inline on the PR and the commit; the pulse keeps the base branch current by itself when the remote moved and nothing is unpushed (a fast-forward only, at most one fetch per 10 minutes), and otherwise says once that ravenseat sync brings the commits in (also ravenseat sync --auto).
+- Statistics shows health signals: a Needs attention line when tokens per turn jump over 2x (with the Claude Code version), the CI pass rate after push, check load against a calm machine with the top flaky files, slow guard runs, track and main-session compactions apart, and the cost with no task by reason.
 - A read-only Safety options page on the board lists every guard setting, also the hidden ones, with what it guards, its value now, its default and the command that changes it; Settings links to it.
 - `ravenseat setup --upgrade` brings settings, permissions and project copies up to date in one idempotent run and stops in a session still on the old version; the status line no longer names a plugin version, `ravenseat update` prints the two exact steps, and the setup skill asks one question.
 - Push.mode per-merge (opt-in, "Automatically after each merge"): the rules for pushing the base after each merge, with the weaken warning in Settings and an extra line when the base branch is the production branch.
@@ -98,6 +134,10 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - `ravenseat add` and `edit` warn when a done command checks nothing (`true`, `echo ok`) or fails without saying why (`grep -q`, `test`, `cmp -s`), with a form that prints the reason; Statistics shows fix rounds per task by brief set, and this repo ships G, V and S briefs.
 - /ravenseat:tune offers to keep Claude Code transcripts for 365 days and give subagents a 1-hour prompt cache (each once, skip by default), and advises heavy gate slots from the free memory, CPU load and gate times measured now.
 - Two team hook samples, linear-sync and jira-sync: `ravenseat hooks enable` keeps one Linear or Jira issue per task, moved to done on merge and commented on push, with credentials read only from the environment.
+- The orchestrator marker records which client hosts the queue (`ravenseat orchestrator pulse --host <client>`, `RAVENSEAT_HOST` overrides it); a client that cannot host is refused.
+- Receive takes an investigation's (class U) report with no commits as its delivery, without --force: no gate runs, and it ends with set done instead of a merge; a missing, old, RESULT-less or unfinished report each gets its own line.
+- Automatic QA checks are offered by default (`qa.auto`: offer, auto or off); a red or timed-out check leaves the entry for manual QA with the reason and is never rerun unless you pass `--again` or the task is merged again, and each run ends with one line of what was approved and what is left.
+- `ravenseat setup --client antigravity` builds an Antigravity plugin package from Ravenseat's skills and agents (with PORT-NOTES for what could not be ported), lists what an install would write, and installs only with `--apply`, keeping a backup that `--undo <id> --apply` restores (format unverified until a real Antigravity run).
 
 ### Hardened
 - The state-file guard skips a search only when every flag is a known read-only one, and a commit message with an apostrophe or a Windows path passes again
@@ -114,6 +154,14 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - Owner lines and "push" words used before the spent log existed stay used when their old marker file is deleted later.
 - After a push, only the session that holds the orchestrator role resumes the queue on /clear; a /clear in a second session shows who holds the role and how to take it over, and changes nothing.
 - The approval guards see a queue call behind an unknown node option with more flags after it, ask before a shell line writes or removes the spent owner record's witness file, read `\printf` and PowerShell's escaped cmdlet names as the commands they are, and no longer treat `.ravenseat/data/` as a control folder.
+- The board's Hooks panel shows your own hooks' commands redacted, with URLs cut to their host, and its console line names only known samples.
+- An owner chat line no longer passes a decide whose question ids the guard cannot read (an "explain" after an id, a digest-bound --apply file, a list word with no list), excluded ids are no longer answered or spent, and older owner lines keep their time.
+- The background push (push mode per-merge) holds a push whose commits carry a queue data file or a private path, as merge and the push hook do, and merge reuses a receive gate run that skipped a path-scoped row the task did not touch.
+- The write guard now keeps queue agents off the issues poll file and the imported issue bodies in the data folder; a project's own issues/ folder stays free.
+- The push guard now refuses a queue agent's shell write to every protected state file and folder in the data folder, including the issues/ folder, as the file tools already did; the list comes from the store register, so a new protected file is covered at once.
+- `set <id> done` now runs the same review gate as merge, a green delta review in a file closes items only with its review binding, and an unreadable host never lets a Claude reviewer answer in a file.
+- The shell write guards read past a lead word's options (env -i, sudo -u, timeout 5), short shell flag forms (bash -ce, pwsh -com, pwsh -encoded), PowerShell's write aliases and cd /d.
+- An owner flag that only one shell reading sees is held when the tool is not known, and the owner record guard reads bash's $'...' quotes, PowerShell's curly quotes, a $( body's end and a # comment the way the shells do.
 
 ## 0.32.0 (2026-12-17)
 

@@ -1995,8 +1995,13 @@ function pushProof({ folder, sha, cfg, git = null, gh = null }) {
  * without either flag; only the orchestrator's side records evidence.
  * AUD-B3-6 (B17): the checks read the command without its text (withoutTextArgs): a search (`grep "gate-evidence"`) and
  * a message (`git commit -m "fix owner-log"`) name no file they write.
+ * SHELL-DENY-FAMILIES-1: the state files and folders a shell write may not touch come from the register
+ * (lib/store/families.js, every track-denied family: files and dirs), so a new family needs no second list here.
+ * @param {string} command
+ * @param {{ dataFolder?: string|null, families?: object[] }} [o] dataFolder: the data folder (default: QUEUE_FOLDER or
+ *   the dataFolder setting); families: a register list in its place (tests)
  */
-function tamperReason(command) {
+function tamperReason(command, o = {}) {
   const c = withoutTextArgs(String(command ?? ''));
   // Read the names as the shell does (review 2026-11-11, S3): lower case (Windows and macOS file names), without quotes
   // and PowerShell backticks (`gate-"evidence".json` is the same word), and with each backslash both dropped (a Bash
@@ -2029,11 +2034,24 @@ function tamperReason(command) {
       'a queue agent runs its gates without --evidence, --cwd and --in (the evidence comes from ravenseat receive and ravenseat merge, ' +
       'not from the track); run `ravenseat gates --precheck` in your own worktree'
     );
-  const state = stateWrite(forms);
+  const denied = o.families ? deniedOf(o.families) : registerDenied();
+  const state = stateWrite(forms, denied.nameRe);
   if (state)
     return (
       `${state} is the queue's trusted state; a queue agent changes it only through the ravenseat commands, never with a ` +
       "shell write (queue.config.json is the owner's). Reading it is fine"
+    );
+  const dir = dirWrite(forms, denied.dirs, o.dataFolder === undefined ? dataFolderSetting() : o.dataFolder);
+  if (dir?.dir)
+    return (
+      `the ${dir.dir}/ folder of the data folder is the queue's trusted state; a queue agent changes it only through the ravenseat ` +
+      'commands, never with a shell write. Reading it is fine'
+    );
+  if (dir?.unread)
+    return (
+      `a shell write under the data folder through a path part the guard cannot read (${dir.unread}) may reach a track-denied ` +
+      `folder (${denied.dirs.map((d) => `${d}/`).join(', ')}); a queue agent changes them only through the ravenseat commands. ` +
+      'Name the path plainly, or write outside the data folder'
     );
   return null;
 }
@@ -2294,44 +2312,225 @@ function shellForms(command) {
 }
 
 /**
- * The queue's state files a shell write is checked for (lib/writeGuard.js covers the file tools). cicd-RV55 (DATA-GUARD-1
- * review): also the track-denied files PROTECTED added since (the owner mark key, the gate budget history, the test
- * quarantine, the secret scan ignore list, the chat push word hint, the GitHub post preview), so a shell write is no way around the file tools'
- * deny; reading them stays fine. The whole name is the capture.
+ * The queue's state files a shell write is checked for (lib/writeGuard.js covers the file tools), and its folders.
+ * SHELL-DENY-FAMILIES-1 (ISSUES-POLL-GUARD-1 review M1): no list of its own any more. The names are every file of a
+ * track-denied family in the register (lib/store/families.js: its file, the .prev copy when it keeps one, its exact
+ * match names), plus queue.config.json (the owner's config, no data folder family); the folders are their dirs. So a
+ * family marked track-denied is refused to a shell write the day it is added; reading it stays fine. Among them: queue.json,
+ * base-health.json, permissions-managed.json (PLF-28), owner-mark.key, gate-budget-runs.jsonl and the issues/ folder.
  */
-const STATE_NAME =
-  '((?:queue|base-health|ci-health|queue\\.config|permissions-managed|permissions-deny-managed|quarantine|secret-scan-ignore|push-chat-word|outbound-preview)\\.json|owner-mark\\.key|gate-budget-runs\\.jsonl|statusline-run\\.mjs)';
-/** The name as a word of its own (after a space, a path separator, = : ( , or the start), not my-queue.json. */
-const STATE_WORD = new RegExp(`(?:^|[\\s/=:(,;|&<>])${STATE_NAME}`);
+const { escapeRe: escRe } = require('./escapeRe.js');
+const SHELL_ONLY_NAMES = ['queue.config.json'];
+
 /**
- * A redirection (>, >>, >|, also &>, *> and one with a file descriptor: 1>, 2>>) whose target is one of them; => is
- * not, and >&2 targets no file. A digit before > used to pass (`echo {} 1> queue.json`; audit P0-5, as awayMode.js B3).
+ * The shell side's denied set of a register list: `nameRe` (the whole name is the capture, the longest name first so a
+ * .prev copy is captured whole) and `dirs` (lower case). Pure. A RegExp match in a track-denied family cannot be read as
+ * a name: storeRegister.test.ts refuses such a family.
  */
-const STATE_REDIRECT = new RegExp(`(?:^|[^=>-])(?:&|\\*)?>>?\\|?\\s*(?:\\S*[/=:(])?${STATE_NAME}`);
+function deniedOf(list) {
+  const files = new Set(SHELL_ONLY_NAMES);
+  const dirs = new Set();
+  for (const f of list ?? []) {
+    if (f?.root !== 'data' || f.trust !== 'track-denied') continue;
+    if (f.file) files.add(f.file.toLowerCase());
+    if (f.file && f.backup === 'prev') files.add(`${f.file}.prev`.toLowerCase());
+    for (const m of f.match ?? []) if (typeof m === 'string') files.add(m.toLowerCase());
+    if (f.dir) dirs.add(f.dir.toLowerCase());
+  }
+  const names = [...files].sort((a, b) => b.length - a.length).map(escRe);
+  return { nameRe: `(${names.join('|')})`, dirs: [...dirs] };
+}
+let registerDeniedMemo = null;
+/** The register's denied set (lib/store/families.js is pure and requires nothing: no cycle). */
+function registerDenied() {
+  registerDeniedMemo ??= deniedOf(require('./store/families.js').all());
+  return registerDeniedMemo;
+}
+
+/**
+ * The name as a word of its own (after a space, a path separator, = : ( , or the start), not my-queue.json; and a
+ * redirection (>, >>, >|, also &>, *> and one with a file descriptor: 1>, 2>>) whose target is one of them; => is not,
+ * and >&2 targets no file. A digit before > used to pass (`echo {} 1> queue.json`; audit P0-5, as awayMode.js B3).
+ */
+const stateWordRe = (name) => new RegExp(`(?:^|[\\s/=:(,;|&<>])${name}`);
+const stateRedirectRe = (name) => new RegExp(`(?:^|[^=>-])(?:&|\\*)?>>?\\|?\\s*(?:\\S*[/=:(])?${name}`);
 /** Commands and calls that write, move, copy over or remove a file (sh, cmd, PowerShell, node, git). */
 const WRITE_WORDS = [
-  'tee', 'cp', 'mv', 'rm', 'ln', 'dd', 'truncate', 'install', 'sponge', 'del', 'erase', 'copy', 'move', 'ren', 'rename',
+  'tee', 'cp', 'mv', 'rm', 'ln', 'dd', 'touch', 'truncate', 'install', 'sponge', 'del', 'erase', 'copy', 'move', 'ren', 'rename',
   'set-content', 'add-content', 'out-file', 'clear-content', 'remove-item', 'move-item', 'copy-item', 'new-item',
   'rename-item', 'writefile(?:sync)?', 'appendfile(?:sync)?', 'writealltext', 'rmsync', 'unlink(?:sync)?', 'renamesync',
   'copyfile(?:sync)?',
+  // SHELLWRITES-PREFIX-1 (outside audit 18.12): cmd's folder removal.
+  'rmdir',
 ];
-const WRITES = new RegExp(
+/**
+ * SHELLWRITES-PREFIX-1: PowerShell's short write aliases and cmd's rd. WRITE-WORDS-ALIAS-FP-1 (pre-push audit 18.12):
+ * they count only where a command starts (line start, after ; & | ( { or a new line), so a script variable named RI,
+ * sc or mi inside node -e text is no write; ri on a queue file as a command still is.
+ */
+const ALIAS_WRITE_WORDS = ['ri', 'rd', 'sc', 'ac', 'ni', 'mi', 'cpi', 'rni', 'clc'];
+const ALIAS_WRITES = new RegExp(`(?:^|[;&|({\\n])\\s*(?:${ALIAS_WRITE_WORDS.join('|')})(?=\\s|$)`, 'i');
+const WRITES_WORDS = new RegExp(
   `\\b(?:${WRITE_WORDS.join('|')})\\b|\\bsed\\s+(?:-[a-z]*i|--in-place)|\\bperl\\s+-[a-z]*i|\\bgit\\s+(?:checkout|restore|rm|mv)\\b`,
 );
+const WRITES = { test: (s) => WRITES_WORDS.test(s) || ALIAS_WRITES.test(s) };
 
 /**
  * The state file a shell command writes, or null: the name in a redirection target, or the name next to a writing
  * command or call. Text only, like the rest of tamperReason: a write it cannot read (a script file, an encoded name) goes
  * through, and a project's own file with the same name elsewhere counts too (see decision B2 in plans/review-2026-11-11.md).
  */
-function stateWrite(forms) {
+function stateWrite(forms, nameRe) {
+  const redirect = stateRedirectRe(nameRe);
+  const word = stateWordRe(nameRe);
   for (const f of forms) {
-    const r = STATE_REDIRECT.exec(f);
+    const r = redirect.exec(f);
     if (r) return r[1];
-    const w = STATE_WORD.exec(f);
+    const w = word.exec(f);
     if (w && WRITES.test(f)) return w[1];
   }
   return null;
+}
+
+/** The data folder setting (QUEUE_FOLDER, else queue.config.json dataFolder), or null when it cannot be read. */
+function dataFolderSetting() {
+  try {
+    return process.env.QUEUE_FOLDER || require('./queueConfig.js').config().dataFolder || null;
+  } catch {
+    return null; // error-ignored: the default name .queue and the QUEUE_FOLDER variable forms are still checked
+  }
+}
+
+/**
+ * The data folder as the text of a command can name it (lower case, "/" separators), as RegExp sources: the default
+ * name .queue, the QUEUE_FOLDER variable ($QUEUE_FOLDER, ${QUEUE_FOLDER}, $env:QUEUE_FOLDER, %QUEUE_FOLDER%) and the
+ * configured folder (a relative setting as written, an absolute one by its last two folders). Pure.
+ */
+function dataFolderForms(folder) {
+  const out = ['\\.queue', '\\$\\{?(?:env:)?queue_folder\\}?', '%queue_folder%'];
+  const p = String(folder ?? '').toLowerCase().replace(/\\/g, '/').replace(/\/+$/, '').replace(/^(?:\.\/)+/, '');
+  const segs = p.split('/').filter(Boolean);
+  const tail = /^(?:[a-z]:)?\//.test(p) ? segs.slice(-2) : segs;
+  if (tail.length && !tail.some((s) => s === '..' || s === '.')) out.push(tail.map(escRe).join('/'));
+  return out;
+}
+
+/** Writes in a command: a redirect to a file (not to the null device, not >&2), or a writing command or call. */
+const ANY_REDIRECT = /(?:^|[^=>-])(?:&|\*)?>>?\|?\s*(?!\/dev\/null(?:\s|$)|nul(?:\s|$)|\$null(?:\s|$)|&)\S/;
+/**
+ * A folder of the data folder entered by cd, pushd, Set-Location, chdir() and the like: the target, or each one.
+ * SHELLWRITES-PREFIX-1: options before it are skipped (-L, -LiteralPath, cmd's /d), and a PowerShell value joined to its
+ * parameter by a colon (-Path:.queue) is read as the target.
+ */
+const ENTER = /(?:^|[\s;&|(])(?:cd|pushd|chdir|set-location|push-location|sl)[\s(]+(?:(?:-[^\s:]+|\/d)\s+)*(?:-[^\s:]+:)?(\S+)/gi;
+
+/**
+ * SHELL-DENY-FAMILIES-1: the track-denied folder (a dir family of the register) a shell command writes in, or null. A
+ * folder family denies a write target under <data>/<dir>/ at any depth, and the folder itself (rm -r): the path names
+ * the data folder (dataFolderForms) and then the folder, in a redirect target or next to a writing command or call,
+ * also as joined words (path.join(QUEUE_FOLDER, 'issues', ...), Join-Path $env:QUEUE_FOLDER issues). A command that
+ * enters the data folder (cd) is read with the folder relative to it, and one that enters the folder itself counts any
+ * write. A folder of the same name elsewhere (a project's own issues/) stays free. Text only, as stateWrite.
+ * Fix round 2: fail closed on a path part right after the data folder that is no plain name (a glob or brace: * ? [ ] { },
+ * or a name that ends in a dot or, before a separator, a space: Windows drops those), and every cd target is joined onto
+ * the folder entered before it (cd .queue/runs; cd ../issues), with the relative words read from there.
+ * Fix round 3: one plain rule instead of a list of odd characters. In a written path (a redirect target, or a word next
+ * to a writing command), in a path rebased after a cd and in the cd target itself, every part after the data folder must
+ * be a plain name ([a-z0-9._-], not ending in a dot); any other part, a .. left after normalPaths included, fails closed.
+ * While the folder entered lies in the data folder, a relative word naming the folder after = : ( or a space
+ * (dd of=issues/x, -Path:issues/x, writeFileSync('issues/x')) counts too, as in fix round 1.
+ * @returns {{ dir: string } | { unread: string } | null}
+ */
+function dirWrite(forms, dirs, folder) {
+  if (!dirs?.length) return null;
+  const segs = dataFolderForms(folder);
+  const SEG = `(?:${segs.join('|')})`;
+  const DIR = `(${dirs.map(escRe).join('|')})`;
+  const END = '(?=/|\\s|$|[;|&)>,])';
+  // A tail after <data>/ as a word of its own (index 0, with a writing command) and as a redirect target (index 1).
+  const at = (tail, flags = '') => [
+    new RegExp(`(?:^|[\\s/=:(,;|&<>])${SEG}/${tail}`, flags),
+    new RegExp(`(?:^|[^=>-])(?:&|\\*)?>>?\\|?\\s*(?:\\S*[/=:(])?${SEG}/${tail}`, flags),
+  ];
+  const named = at(`${DIR}${END}`);
+  const written = at('([^\\s;|&<>(),]*)', 'g');
+  // process.env.QUEUE_FOLDER reads as env.queue_folder: the bare variable name counts as the folder here. A PowerShell
+  // parameter name between the two (Join-Path -Path .queue -ChildPath issues, -ChildPath:issues) is read past.
+  const joined = new RegExp(`(?:^|[\\s/=:(,;|&<>.])(?:${SEG}|queue_folder)\\)?\\s*[,\\s]\\s*(?:-[a-z]+(?::|\\s+))?${DIR}(?=[\\s,/)]|$)`);
+  const relWord = new RegExp(`(?:^|[\\s=:(,;|&<>])${DIR}${END}`);
+  const relRedirect = new RegExp(`(?:^|[^=>-])(?:&|\\*)?>>?\\|?\\s*${DIR}${END}`);
+  const inData = new RegExp(`(?:^|/)${SEG}(?:/|$)`);
+  const inDir = new RegExp(`(?:^|/)${SEG}/${DIR}(?:/|$)`);
+  const afterData = new RegExp(`(?:^|/)${SEG}/(.*)$`);
+  const check = (f) => {
+    const writes = WRITES.test(f);
+    const hit = (pair) => pair[1].exec(f) ?? (writes ? pair[0].exec(f) : null);
+    const n = hit(named) ?? (writes ? joined.exec(f) : null);
+    if (n) return { dir: n[1] };
+    for (const re of writes ? written : written.slice(1)) {
+      for (const m of f.matchAll(re)) {
+        const u = oddPart(m[1]);
+        if (u) return { unread: u };
+      }
+    }
+    return null;
+  };
+  for (const f of forms.map(normalPaths)) {
+    const found = check(f);
+    if (found) return found;
+    const writes = WRITES.test(f) || ANY_REDIRECT.test(f);
+    // Each cd target joined onto the folder entered before it, then read as the file system would (normalPaths).
+    let cwd = '';
+    for (const m of f.matchAll(ENTER)) {
+      const target = m[1].replace(/[);,]+$/, '');
+      cwd = normalPaths(ABSOLUTE.test(target) || !cwd ? target : `${cwd}/${target}`).replace(/\/+$/, '');
+      const d = inDir.exec(cwd);
+      if (d && writes) return { dir: d[1] };
+      if (!inData.test(cwd)) continue;
+      const odd = writes ? oddPart(afterData.exec(cwd)?.[1] ?? '') : null;
+      if (odd) return { unread: odd };
+      const rel = relRedirect.exec(f) ?? (WRITES.test(f) ? relWord.exec(f) : null);
+      if (rel) return { dir: rel[1] };
+      const r = check(rebased(f, cwd));
+      if (r) return r;
+    }
+  }
+  return null;
+}
+
+/** The first part of a path tail (a/b/c) that is no plain name ([a-z0-9._-], not ending in a dot), or null. Pure. */
+function oddPart(tail) {
+  return String(tail).split('/').find((p) => p !== '' && (!/^[a-z0-9._-]+$/i.test(p) || p.endsWith('.'))) ?? null;
+}
+
+/** A path word that does not depend on the current folder: /x, C:/x, a variable ($X, %X%) or the home folder (~). */
+const ABSOLUTE = /^(?:\/|[a-z]:|\$|%|~)/;
+
+/** The command form with every relative word read from the folder `cwd` (a redirect's > kept in front). Pure. */
+function rebased(f, cwd) {
+  return f
+    .split(/(\s+)/)
+    .map((tok) => {
+      const [, op = '', p] = /^((?:\d|&|\*)?>>?\|?)?(.*)$/s.exec(tok);
+      // A flag, an fd target (2>&1), a separator or a bare {} (echo {} > x) is no path.
+      if (!p || /^\s/.test(tok) || ABSOLUTE.test(p) || /^[-&]/.test(p) || /^[;|()]+$/.test(p) || p === '{}') return tok;
+      return op + normalPaths(`${cwd}/${p}`);
+    })
+    .join('');
+}
+
+/**
+ * Fix round 1 (review M1): the path words of a command form as the file system reads them, so a path the folder check
+ * must see is not hidden by its spelling: repeated separators collapsed (.queue//issues, .queue\\issues), ./ parts
+ * dropped (.queue/./issues, ./issues), and name/.. resolved (.queue/x/../issues) until the text stops changing (fix
+ * round 2: no cap on the passes; each pass makes the text shorter, so it ends). Only ever adds matches (fail closed).
+ * Pure.
+ */
+function normalPaths(f) {
+  let t = String(f).replace(/\/{2,}/g, '/').replace(/(^|[\s/=:(,;|&<>])(?:\.\/)+/g, '$1');
+  const up = /(^|[\s/=:(,;|&<>])(?!\.\.(?:\/|\s|$))[^/\s=:(,;|&<>]+\/\.\.(?:\/|(?=\s|$))/g;
+  for (let next = t.replace(up, '$1'); next !== t; next = t.replace(up, '$1')) t = next;
+  return t;
 }
 
 /**

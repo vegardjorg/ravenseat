@@ -35,28 +35,25 @@ function stubGit(args: string[]) {
 }
 
 let folder = '';
-let saved: { makeGit: unknown; env: string | undefined };
+const saved = { makeGit: QG.makeGit as unknown };
 let C: any;
 
-// TEST-LEAKS-1: this file runs on the shared unit thread (isolate: false), and cli/context.mjs fixes its data folder
-// at load and caches its git reader at its first use. So the pulse modules are loaded fresh here (vi.resetModules
-// before the import: another file's context.mjs, with the real git and its folder, never answers this file), and
-// dropped again after the file with the stub put back (the next file loads its own, never this stub or the removed
-// temporary folder). Any order of files and tests gives the same answers.
+/* e2e-ok: replaces lib/queueGit.js makeGit before the pulse modules load, so it needs a module graph of its own (an isolated fork) */
+// TEST-LEAKS-1, TEST-HYGIENE-BUGS-1 (audit 18.12 1.3): cli/context.mjs fixes its data folder at load and caches its git
+// reader at its first use, so this file needs pulse modules of its own with the stub in them. It ran on the shared unit
+// thread (isolate: false) with vi.resetModules before and after, which emptied the module cache under every other file
+// in that thread. Now it runs in an e2e fork with isolation (vi.stubEnv is a pool sign, scripts/test-pools.mjs
+// UNIT_SIGNS): the modules it loads are its own, and nothing it sets reaches another file.
 beforeAll(async () => {
   folder = fs.mkdtempSync(path.join(os.tmpdir(), 'ravenseat-spawncount-'));
-  saved = { makeGit: QG.makeGit, env: process.env.QUEUE_FOLDER };
-  process.env.QUEUE_FOLDER = folder;
+  vi.stubEnv('QUEUE_FOLDER', folder);
   QG.makeGit = () => stubGit;
-  vi.resetModules();
   C = await import('../../../../plugin/scripts/orchestrator/cli/pulse/collect.mjs');
 });
 afterAll(() => {
   QG.makeGit = saved.makeGit;
-  vi.resetModules();
-  if (saved.env == null) delete process.env.QUEUE_FOLDER;
-  else process.env.QUEUE_FOLDER = saved.env;
-  fs.rmSync(folder, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  vi.unstubAllEnvs();
+  if (folder) fs.rmSync(folder, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 });
 beforeEach(() => {
   calls.length = 0;

@@ -1,1 +1,0 @@
-Added: worktree.copyFiles copies listed gitignored local files (an .env.test) into each new agent worktree, only ignored and untracked files inside the repo, no symlinks, at most 1 MB, contents never printed; a setup step such as prisma generate goes in the worktree.created hook.

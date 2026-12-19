@@ -150,6 +150,10 @@ function greenDeltaCloses(o, reports) {
       .sort((p, q) => Date.parse(p.time) - Date.parse(q.time))
       .at(-1);
     if (!last) continue;
+    // REVIEW-GATE-HOLES-1 (audit 18.12 #4): a file report closes nothing without its review binding, as the merge gate
+    // never counts one (reviewGate): anyone who can write the review folder could otherwise close earlier H and M items.
+    // Fail closed: an unbound newest file report holds its type's items open.
+    if (last.file && !last.bound) continue;
     const round = reportRound(o, last);
     const tip = reviewedSha(o, last.time, last.bound);
     if (round < 2 || !tip) continue;
@@ -317,9 +321,14 @@ const requireOn = (config) => config?.review?.requireFindings !== false;
  */
 const lowBeforeMerge = (x) => x?.mark === 'before-merge' && x?.severity === 'L' && !x?.invalid;
 
-/** The kinds that may close this item. */
+/**
+ * The kinds that may close this item. FR-149: an unparsed item (kind X, no file) takes fixed too, like any item: a
+ * commit that names its key, --fixed-elsewhere "<why>" with the commit, or --done; before, only --reject closed it, so
+ * a real finding that was fixed went into the statistics as rejected. It still never goes to a task or the batch:
+ * nobody can tell what it asks for.
+ */
 function allowedKinds(x) {
-  if (x?.invalid) return ['rejected'];
+  if (x?.invalid) return ['fixed', 'rejected'];
   if (lowBeforeMerge(x)) return ['fixed', 'task', 'rejected'];
   if (THIS_MERGE.includes(x?.mark)) return ['fixed', 'rejected'];
   return [...KINDS];
@@ -339,7 +348,9 @@ function itemLine(x) {
 function closeCommands(taskId, x, cli = 'ravenseat') {
   const base = `${cli} review-item ${taskId} ${x.key}`;
   const all = {
-    fixed: `${base} --commit <sha>  or  ${base} --done "<what>"`,
+    fixed: x.invalid
+      ? `${base} --commit <sha> --fixed-elsewhere "<why>"  or  ${base} --done "<what>"`
+      : `${base} --commit <sha>  or  ${base} --done "<what>"`,
     task: lowBeforeMerge(x) ? `${base} --task <id> --note "<why it can wait>"` : `${base} --task <id>`,
     batch: `${base} --batch`,
     rejected: `${base} --reject <${REJECT_REASONS.join('|')}> --note "<one sentence>"`,
@@ -484,7 +495,7 @@ function closeItem(o, ref, { kind, ref: what, note = null, now, by = null }) {
   if (!KINDS.includes(kind)) return { error: `unknown way to close: ${kind}` };
   if (!allowedKinds(x).includes(kind)) {
     const why = x.invalid
-      ? `${x.key} could not be parsed (${x.invalid}): read the report, act on it, and close it with --reject`
+      ? `${x.key} could not be parsed (${x.invalid}): read the report, act on it, and close it with --commit <sha> --fixed-elsewhere "<why>", --done "<what>" or --reject`
       : lowBeforeMerge(x)
         ? `${x.key} is a LOW marked before-merge: --commit, --reject or --task <id> --note "<why it can wait>" close it`
         : `${x.key} is ${x.mark}: the reviewer said it belongs to this merge, so only fixed or rejected (--commit or --reject) close it`;
@@ -609,14 +620,18 @@ function reviewGate({ required, since, reports, sha, round, tip }) {
     const after = (reports ?? [])
       .filter((r) => r?.type === type && r.report && Date.parse(r.time ?? '') > from)
       .sort((p, q) => Date.parse(p.time) - Date.parse(q.time));
-    const mine = after.filter((r) => !bind || boundTo(r, sha, round));
+    const bound = after.filter((r) => !bind || boundTo(r, sha, round));
+    // CLW-3 fix round 1 (M1): a file report fills a reviewer with no transcript report; it never replaces one, so a later
+    // clean file cannot stand in for a transcript's HIGH.
+    const fromTranscripts = bound.filter((r) => !r.file);
+    const mine = fromTranscripts.length ? fromTranscripts : bound;
     const last = mine.at(-1);
     if (!last) {
       out.missing.push(type);
       // cicd-RV9 (REVIEW-SHA-1 review L3): a report after the receive that the binding left out says why, so the stop is
       // not a silent "missing" (a reviewer continued with SendMessage keeps its first message, the earlier round's).
       const other = bind ? after.at(-1) : null;
-      if (other) (out.unbound ??= []).push({ type, bound: other.bound ?? null });
+      if (other) (out.unbound ??= []).push({ type, bound: other.bound ?? null, ...(other.file ? { file: other.file } : {}) });
     } else if (Number(last.report.counts?.H ?? 0) > 0) out.high.push({ type, H: Number(last.report.counts.H) });
   }
   return out;
@@ -651,6 +666,17 @@ function highsClosed(o, type, round) {
  */
 function mergeGate(o, { tip, reports }) {
   const g = reviewGate({ ...gateOf(o), tip: tip ?? null, reports });
+  if (g.high.length) g.high = g.high.filter((h) => !highsClosed(o, h.type, g.round));
+  return g;
+}
+
+/**
+ * REVIEW-GATE-HOLES-1 (audit 18.12 #5): the merge gate as `set <id> done` runs it. A report delivery (class U, no
+ * commits) ends with set done, not merge, so this is its review gate: the same reports, binding and HIGH rule as
+ * mergeGate, without the branch tip (set done has no tip to merge, so no stale check).
+ */
+function doneGate(o, { reports }) {
+  const g = reviewGate({ ...gateOf(o), reports });
   if (g.high.length) g.high = g.high.filter((h) => !highsClosed(o, h.type, g.round));
   return g;
 }
@@ -701,6 +727,50 @@ function reportsOf(agents, chosen, logic) {
     }));
 }
 
+// ---- Reviewer reports from files (CLW-3, plan AG B5.2) -------------------------------------------------------------
+// A reviewer run by hand in another client (Codex, Antigravity: no transcript here) answers in a file in the task's
+// review folder, the one receive writes and wipes each round (<scratchpad>/rev-<id>, the task's review_package):
+// review-<type>-<client>.md, for example review-reviewer-security-codex.md. The whole file is the answer: its FINDINGS
+// lines as in a transcript answer, and the review binding line receive put in the reviewer's prompt (bindingLine), copied
+// in. Without that line the report still becomes items, but the merge gate never counts it (fail closed, as an unbound
+// transcript). In the gate a file report only fills a reviewer type with no bound transcript report, never replaces one
+// (reviewGate). Only a client the host does not start as its own agent may answer in a file (the caller passes those
+// ids: cli/tracks.mjs fileReportClients); a Claude reviewer's report comes from its transcript only.
+
+/** review-<type>-<client>.md: the type is a reviewer type (lower case, dashes), the client one registered id word. */
+const FILE_REPORT_RE = /^review-([a-z0-9]+(?:-[a-z0-9]+)*)-([a-z0-9]+)\.md$/;
+
+/**
+ * The reviewer type and client a file name names, or null: not the review-<type>-<client>.md form, or a client not in
+ * `clients` (the ids that may answer in a file).
+ * @returns {{ type: string, client: string } | null}
+ */
+function fileReportName(name, clients) {
+  const m = FILE_REPORT_RE.exec(String(name ?? ''));
+  if (!m) return null;
+  const allowed = new Set((Array.isArray(clients) ? clients : [...(clients ?? [])]).map((c) => String(c).toLowerCase()));
+  return allowed.has(m[2]) ? { type: m[1], client: m[2] } : null;
+}
+
+/**
+ * The reviewer reports in file form, shaped as reportsOf gives them ({ type, time, report, bound }) plus `client` and
+ * `file` (the name): `files` are { name, text, time } (time: the file's last write, ISO), read by the caller. A name
+ * fileReportName refuses, or a type neither known nor chosen, is left out, as reportsOf leaves out such a transcript.
+ * The binding is read from the whole file (two lines that disagree are none, bindingOf). Pure: no file access.
+ */
+function fileReportsOf(files, chosen, logic, { clients = [] } = {}) {
+  const want = new Set(Array.isArray(chosen) ? chosen : []);
+  const known = Array.isArray(logic?.REVIEWER_TYPES) ? logic.REVIEWER_TYPES : [];
+  const out = [];
+  for (const f of Array.isArray(files) ? files : []) {
+    const n = fileReportName(f?.name, clients);
+    if (!n || !(known.includes(n.type) || want.has(n.type))) continue;
+    const text = String(f.text ?? '');
+    out.push({ type: n.type, time: f.time ?? null, report: logic.reportFindings(text), bound: bindingOf(text), client: n.client, file: f.name });
+  }
+  return out;
+}
+
 /**
  * cicd-RV9 (REVIEW-SHA-1 review L3): why a reviewer that did answer after the receive still counts as missing. Its
  * binding is read from its first user message only (bindingOf), so a reviewer continued with SendMessage for a later
@@ -709,9 +779,18 @@ function reportsOf(agents, chosen, logic) {
 function unboundHint(gate, { short, id, cli }) {
   const list = Array.isArray(gate?.unbound) ? gate.unbound : [];
   if (!list.length) return '';
-  const each = list.map(({ type, bound }) =>
-    bound ? `${type} answered for commit ${short(bound.sha)}, review round ${bound.round}` : `${type} answered with no review binding in its first message`,
+  const each = list.map(({ type, bound, file }) =>
+    file
+      ? bound
+        ? `${type} answered in ${file} for commit ${short(bound.sha)}, review round ${bound.round}`
+        : `${type} answered in ${file} with no review binding line`
+      : bound
+        ? `${type} answered for commit ${short(bound.sha)}, review round ${bound.round}`
+        : `${type} answered with no review binding in its first message`,
   );
+  // CLW-3 fix round 1 (L1): file reports only get the file's own remedy; a transcript keeps the first-message one.
+  if (list.every((x) => x.file))
+    return ` (${each.join('; ')}: copy the "Review binding:" line of the reviewer's prompt from the last ${cli} receive ${id} into the file)`;
   return (
     ` (${each.join('; ')}: the binding is read from the reviewer's first message only, so a reviewer continued with ` +
     `SendMessage keeps its first round's; start a new reviewer with the message ${cli} receive ${id} printed)`
@@ -719,7 +798,7 @@ function unboundHint(gate, { short, id, cli }) {
 }
 
 /** The stop lines for the merge gate (null when it passes). */
-function gateLines(id, gate, { cli = 'ravenseat' } = {}) {
+function gateLines(id, gate, { cli = 'ravenseat', step = 'merge' } = {}) {
   if (!gate.missing.length && !gate.high.length && !gate.stale) return null;
   const short = (s) => String(s ?? '').slice(0, 12);
   const again = `${cli} receive ${id} (a delta review covers only the new commits)`;
@@ -741,6 +820,13 @@ function gateLines(id, gate, { cli = 'ravenseat' } = {}) {
     );
   if (gate.high.length)
     parts.push(`HIGH finding(s) in the newest review: ${gate.high.map((h) => `${h.type} H=${h.H}`).join(', ')} (a fix round: ${cli} resume ${id} --reason fix, then ${cli} receive ${id})`);
+  // REVIEW-GATE-HOLES-1: set done (doneGate) has no merge override; its way out is closing the items or a new review.
+  if (step === 'done')
+    return [
+      `STOP: ${id} is not set done: ${parts.join('; ')}.`,
+      `Close each HIGH item with ${cli} review-item ${id} (a fix, a task or a rejection with a reason), or ${cli} receive ${id} ` +
+        'again for a missing or unbound report. review.requireFindings false in queue.config.json turns the gate off (a weakened guard). Nothing was done.',
+    ];
   return [
     `STOP: ${id} is not merged: ${parts.join('; ')}.`,
     `On the owner's word only: ${cli} merge ${id} --allow-unreviewed (logged as "unreviewed-overridden"). ` +
@@ -1004,10 +1090,13 @@ module.exports = {
   gateOf,
   reviewGate,
   mergeGate,
+  doneGate,
   highsClosed,
   reviewComplete,
   progress,
   reportsOf,
+  fileReportName,
+  fileReportsOf,
   gateLines,
   logInput,
   itemFile,

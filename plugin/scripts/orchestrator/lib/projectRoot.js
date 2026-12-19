@@ -5,7 +5,8 @@
 //   - Vendored (install.mjs): the scripts live in <project>/scripts/orchestrator/. The project is two folders up, and
 //     queue.config.json lies there. This was the only mode before, and it behaves exactly as before.
 //   - Plugin: the scripts live in Claude Code's plugin folder, far away from the project. The project is found from the
-//     working directory (cwd) instead, or from CLAUDE_PROJECT_DIR, which Claude Code sets for hooks.
+//     working directory (cwd) instead, or from RAVENSEAT_PROJECT_DIR (host-neutral, HN-7) or CLAUDE_PROJECT_DIR, which
+//     Claude Code sets for hooks.
 //
 // Two roots are returned:
 //   - main: the main tree, where the queue data and queue.config.json live. The same for every worktree of the repo,
@@ -16,7 +17,8 @@
 // A worktree has a FILE named .git with "gitdir: <main>/.git/worktrees/<name>"; that folder has a file `commondir`
 // pointing to <main>/.git.
 //
-// Order for main: QUEUE_ROOT (tests, backup scripts) -> vendored location -> cwd -> CLAUDE_PROJECT_DIR -> vendored
+// Order for main: QUEUE_ROOT (tests, backup scripts) -> vendored location -> cwd -> RAVENSEAT_PROJECT_DIR ->
+// CLAUDE_PROJECT_DIR -> vendored
 // location even without queue.config.json (old behaviour as the last fallback).
 // =============================================================
 const fs = require('node:fs');
@@ -88,6 +90,19 @@ function mainFromGitFile(top, dotGit, f) {
   }
 }
 
+/** HN-7: the variables that name the project folder, in the order they are read (host-neutral name first). */
+const PROJECT_DIR_VARS = ['RAVENSEAT_PROJECT_DIR', 'CLAUDE_PROJECT_DIR'];
+
+/**
+ * The project folders the environment names, in PROJECT_DIR_VARS order; an empty, blank or non-string value is left out,
+ * so it falls back to the next name. Pure.
+ * @param {Record<string, unknown>} [env]
+ * @returns {string[]}
+ */
+function projectDirs(env = process.env) {
+  return PROJECT_DIR_VARS.map((k) => env?.[k]).filter((v) => typeof v === 'string' && v.trim() !== '');
+}
+
 /**
  * Finds main and tree (see the top of the file).
  * @param {{ cwd?: string, env?: NodeJS.ProcessEnv, scriptDir?: string, fs?: typeof fs, platform?: string }} [o]
@@ -128,8 +143,10 @@ function resolveRoots(o = {}) {
 
   if (here) return { main: here.main, tree: here.top, mode: 'cwd' };
 
-  if (env.CLAUDE_PROJECT_DIR) {
-    const project = gitTree(env.CLAUDE_PROJECT_DIR, { fs: f });
+  // HN-7: the host-neutral RAVENSEAT_PROJECT_DIR first, then CLAUDE_PROJECT_DIR. Each must name a folder inside a git
+  // repo, as before; one that does not (or is empty) is skipped, never taken as the root.
+  for (const dir of projectDirs(env)) {
+    const project = gitTree(dir, { fs: f });
     if (project) return { main: project.main, tree: project.main, mode: 'project-dir' };
   }
 
@@ -162,10 +179,12 @@ let bufferKey = null;
 
 /**
  * resolveRoots() for this process, computed once (cwd and the environment do not change while a script runs). Kept
- * per QUEUE_ROOT, CLAUDE_PROJECT_DIR and cwd: test files that share a worker (isolate: false) set their own (P1).
+ * per QUEUE_ROOT, RAVENSEAT_PROJECT_DIR, CLAUDE_PROJECT_DIR and cwd: test files that share a worker (isolate: false) set
+ * their own (P1).
  */
 function roots() {
-  const key = `${process.env.QUEUE_ROOT ?? ''}\0${process.env.CLAUDE_PROJECT_DIR ?? ''}\0${process.cwd()}`;
+  const e = process.env;
+  const key = `${e.QUEUE_ROOT ?? ''}\0${e.RAVENSEAT_PROJECT_DIR ?? ''}\0${e.CLAUDE_PROJECT_DIR ?? ''}\0${process.cwd()}`;
   if (!buffer || bufferKey !== key) (buffer = resolveRoots()), (bufferKey = key);
   return buffer;
 }
@@ -301,4 +320,6 @@ module.exports = {
   PLUGIN_NAME,
   gitTree,
   samePath,
+  PROJECT_DIR_VARS,
+  projectDirs,
 };

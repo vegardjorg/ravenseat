@@ -1,8 +1,10 @@
 // =============================================================
 // clients/index.js: the registry of client adapters (Claude Code, the default and the orchestrator; Codex, run by hand
-// with a printed command; Antigravity is planned).
+// with a printed command; Antigravity, run by hand with a printed invoke_subagent instruction). Codex and Antigravity
+// are read-only here (readOnlyOnly) until their hooks are verified (build plan B6).
 //
-// adapters, clientIds, clientFor, sameTurnLines and runsAsAgent. B1 (build plans of 2026-12-07) names the three roles
+// adapters, clientIds, clientFor, sameTurnLines and runsAsAgent; currentHost() is the running orchestrator's client
+// (RAVENSEAT_HOST, else the host the takeover recorded in orchestrator.json, else the default; HN-1). B1 (build plans of 2026-12-07) names the three roles
 // apart: host() drives the orchestrator, worker(id) runs a track or reviewer, source(row) is the client a stored row or
 // attempt belongs to (rows without a client stay Claude). runsAsAgent reads the explicit execution facts, not the
 // registry position.
@@ -16,7 +18,8 @@
 // resumeLine(descriptor), sameTurnBlock(agents), missionAddendum(ctx) }, and optionally continueLine({ agent, message })
 // when a fix round can continue the agent that delivered (lib/fixRound.js). lib/__tests__/clientContract.test.ts checks each one.
 // The default client also exports transcripts (lib/clients/claude/transcript.js): where its transcripts live and how
-// the core finds and reads them; the core asks clientFor().transcripts instead of building a Claude path itself.
+// the core finds and reads them; the core asks clientFor().transcripts instead of building a Claude path itself, and
+// transcriptsOf(rowOrAttempt) (HN-2) for a stored row or attempt, null when that client keeps no transcript.
 // It also exports hooks (lib/clients/claude/hookInput.js), the hook and status line payloads, and entries
 // (lib/clients/claude/entries.js), one transcript row as a normalized event; the core reads rows through entries.
 // Used by cli/run.mjs and lib/logic/merge.js (concurrentBlock).
@@ -84,12 +87,14 @@ function clientFor(id) {
 
 /**
  * The same-turn lines for a set of tracks plus helper agents: each track's adapter dispatches it, and the helpers
- * (reviewers, triage, which run on the default client) join the default client's group. One block per client in the
- * order the clients first appear; with one client that is today's single block.
+ * (reviewers, triage, which the orchestrator starts) join the group of the running host, host(currentHost()) (HN-1).
+ * One block per client in the order the clients first appear; with one client that is today's single block.
  * @param {object[]} descriptors mission descriptors (lib/logic/missionDescriptor.js)
- * @param {object[]} [helpers] helper agents in the default client's own format
+ * @param {object[]} [helpers] helper agents as neutral descriptors ({ role, prompt, message?, bare?, model? }; HN-4),
+ *   which the host adapter's sameTurnBlock turns into its own lines (the older `subagent_type` name is taken too)
+ * @param {{ hostAdapter?: object }} [opts] hostAdapter: the host's adapter (default host(currentHost()); tests)
  */
-function sameTurnLines(descriptors = [], helpers = []) {
+function sameTurnLines(descriptors = [], helpers = [], { hostAdapter = null } = {}) {
   const groups = new Map();
   const add = (adapter, x) => {
     if (!groups.has(adapter)) groups.set(adapter, []);
@@ -99,7 +104,10 @@ function sameTurnLines(descriptors = [], helpers = []) {
     const adapter = clientFor(d.client);
     add(adapter, adapter.dispatch(d));
   }
-  for (const h of helpers) add(host(), h);
+  if (helpers.length) {
+    const h0 = hostAdapter ?? host(currentHost());
+    for (const h of helpers) add(h0, h);
+  }
   return [...groups].flatMap(([adapter, list]) => adapter.sameTurnBlock(list));
 }
 
@@ -134,6 +142,51 @@ function hostIds() {
   return ENTRIES.filter((x) => x.execution.host).map((x) => x.adapter.id);
 }
 
+/** The environment variable that overrides the recorded host (tests and headless runs; HN-1, owner 18.12). */
+const HOST_ENV = 'RAVENSEAT_HOST';
+const hostIdOf = (v) => (typeof v === 'string' ? v.trim().toLowerCase() : '');
+
+/** The `host` field of <folder>/orchestrator.json ('' when missing, unreadable or not a string). Never throws. */
+function recordedHost(folder) {
+  try {
+    const dir = folder ?? require('../queueConfig.js').dataFolder();
+    const cursor = JSON.parse(require('node:fs').readFileSync(require('node:path').join(dir, 'orchestrator.json'), 'utf8'));
+    return hostIdOf(cursor?.host);
+  } catch {
+    return ''; // error-ignored: no cursor (or a broken one) reads as the default host
+  }
+}
+
+/**
+ * The client id of the running orchestrator (HN-1, owner 18.12; plans/host-neutral-2026-12.md section 4): RAVENSEAT_HOST
+ * when set, else the `host` the takeover recorded in the orchestrator cursor (<dataFolder>/orchestrator.json, written by
+ * cli/context.mjs pulseCursor), else the default client. WHY a stored answer: the CLI, the board and the hooks run in
+ * separate processes and must agree on one host. It returns only the id: host(currentHost()) still refuses a client
+ * without `host: true` or an unknown one, so a hand-edited cursor or a wrong variable never makes a non-host the host.
+ * @param {{ env?: object, cursor?: object|null, folder?: string }} [opts] env (default process.env); cursor: the
+ *   parsed cursor (default: read from folder, default the data folder)
+ * @returns {string}
+ */
+function currentHost({ env = process.env, cursor, folder } = {}) {
+  const fromEnv = hostIdOf(env?.[HOST_ENV]);
+  if (fromEnv) return fromEnv;
+  const recorded = cursor !== undefined ? hostIdOf(cursor?.host) : recordedHost(folder);
+  return recorded || ADAPTERS[0].id;
+}
+
+/**
+ * The host id a cursor write records (the takeover, HN-1): the --host flag, else RAVENSEAT_HOST, else the previous
+ * cursor's host while the same session keeps the cursor, else the default client. A new session without a flag or
+ * variable is the default again, so an old host never sticks to a later takeover. Throws host()'s error for a client
+ * without `host: true` or an unknown one, so the cursor never names a client that cannot host.
+ * @param {{ flag?: string|null, env?: object, previous?: object|null, sameSession?: boolean }} [opts]
+ * @returns {string}
+ */
+function cursorHost({ flag = null, env = process.env, previous = null, sameSession = false } = {}) {
+  const id = hostIdOf(flag) || hostIdOf(env?.[HOST_ENV]) || (sameSession ? hostIdOf(previous?.host) : '') || ADAPTERS[0].id;
+  return host(id).id;
+}
+
 /**
  * The client that runs a track or a reviewer (B1): the task's client field (lib/taskFields.js clientOf). A missing id is
  * the default client, so every older task keeps today's flow; an unknown one throws, so a typo never runs a track in the
@@ -142,6 +195,43 @@ function hostIds() {
  */
 function worker(id) {
   return clientFor(id);
+}
+
+/**
+ * The adapter whose own start line this is (HN-4: each adapter's isDispatchLine), in registry order, or null. `helper:
+ * true` asks for a helper start line only (what autonomy lifts after receive). Every adapter is asked, so a line is
+ * known whichever client printed it; an adapter that cannot be loaded or has no recognizer is skipped. Never throws.
+ * @param {string} line
+ * @param {{ helper?: boolean }} [o]
+ * @returns {object|null}
+ */
+function dispatchAdapterOf(line, { helper = false } = {}) {
+  for (const a of ADAPTERS) {
+    try {
+      if (typeof a.isDispatchLine === 'function' && a.isDispatchLine(line, { helper })) return a;
+    } catch {
+      // error-ignored: an adapter that cannot be loaded recognizes nothing
+    }
+  }
+  return null;
+}
+
+/**
+ * The words the printed advice uses for "send it to the running agent with ..." (HN-4): the host adapter's relayWord()
+ * (Claude: SendMessage). A host that cannot be resolved (a wrong RAVENSEAT_HOST) is the default client here: this is
+ * advice text after the work is recorded, never a start line. A host without relayWord gets neutral words.
+ * @param {{ hostAdapter?: object|null }} [opts] hostAdapter: the host's adapter (default host(currentHost()); tests)
+ * @returns {string}
+ */
+function relayWord({ hostAdapter = null } = {}) {
+  let a = hostAdapter;
+  if (!a)
+    try {
+      a = host(currentHost());
+    } catch {
+      a = ADAPTERS[0]; // error-ignored: advice only, the default client's words
+    }
+  return typeof a.relayWord === 'function' ? a.relayWord() : "your client's message to the running agent";
 }
 
 /**
@@ -160,17 +250,39 @@ function source(rowOrId) {
 }
 
 /**
+ * The transcript reader of the client a row or attempt belongs to (HN-2): source(rowOrAttempt)'s `transcripts` surface
+ * (lib/clients/claude/transcript.js for Claude). WHY: the SILENT and gone readers read an attempt's own client, never a
+ * Claude transcript by assumption. The capability is the surface itself (no adapter has a `capabilities.transcripts` flag
+ * yet; one set to false also counts as absent). Null when the client is unknown, keeps no transcript the core can read
+ * (Codex and Antigravity today), or its surface lacks transcriptsDir/findAgentTranscript: the caller then says
+ * "unknown", never "gone". Never throws.
+ * @param {string|null|undefined|{ client?: string|null }} rowOrAttempt
+ * @param {{ sourceOf?: (rowOrId: unknown) => object|null }} [opts] sourceOf: the adapter lookup (default source; tests)
+ * @returns {object|null}
+ */
+function transcriptsOf(rowOrAttempt, { sourceOf = source } = {}) {
+  try {
+    const a = sourceOf(rowOrAttempt);
+    if (!a || a.capabilities?.transcripts === false) return null;
+    const tr = a.transcripts;
+    return tr && typeof tr.transcriptsDir === 'function' && typeof tr.findAgentTranscript === 'function' ? tr : null;
+  } catch {
+    return null; // error-ignored: an adapter that cannot be loaded has no transcript the core can read
+  }
+}
+
+/**
  * Does the host start a task for this client as one of its own agents? Read from the worker's explicit `agentOf`
  * (never from the registry position): Claude Code tasks start as agents of a Claude Code host; Codex runs by hand
- * (CX-0b, owner 06.12). A missing task id is the default client; a missing host id is host(). An unknown client, or a
- * host that cannot host, is false, so a typo never starts.
+ * (CX-0b, owner 06.12). A missing task id is the default client; a missing host id is currentHost() (HN-1). An unknown
+ * client, or a host that cannot host, is false, so a typo never starts.
  * @param {string|null|undefined} [id] the task's client
  * @param {string|null|undefined} [hostId] the orchestrator's client
  */
 function runsAsAgent(id, hostId) {
   try {
     const w = worker(id);
-    const h = host(hostId);
+    const h = host(hostId == null || hostId === '' ? currentHost() : hostId);
     return execution(w.id).agentOf.includes(h.id);
   } catch {
     return false;
@@ -179,7 +291,7 @@ function runsAsAgent(id, hostId) {
 
 /**
  * Does this client only run read-only here (no file changes, no commits)? An adapter says so with `readOnlyOnly: true`
- * (Codex: CX-0b prints the read-only form only). A missing id is the default; an unknown one is false (its error comes
+ * (Codex: CX-0b prints the read-only form only; Antigravity, AGW-1: until build plan B6 verifies its hooks). A missing id is the default; an unknown one is false (its error comes
  * from validate). Used for the add/edit warning on writing work (fix round 1, L4).
  * @param {string|null|undefined} [id]
  */
@@ -250,9 +362,15 @@ module.exports = {
   execution,
   host,
   hostIds,
+  currentHost,
+  cursorHost,
+  HOST_ENV,
   worker,
   source,
+  transcriptsOf,
   sameTurnLines,
+  dispatchAdapterOf,
+  relayWord,
   runsAsAgent,
   readOnlyOnly,
   commonArgs,

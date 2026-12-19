@@ -1,6 +1,6 @@
 // OWNER-RECORD-PROTECT-1: the spent owner-record store shows its own loss. A deleted, truncated, changed or redirected
 // store never makes a used owner line count as fresh (fail closed), and a line said after the loss passes at once.
-import { describe, it, expect, afterAll } from 'vitest';
+import { describe, it, expect, afterAll, afterEach } from 'vitest';
 import { createRequire } from 'node:module';
 import { appendFileSync, chmodSync, closeSync, existsSync, openSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -18,6 +18,12 @@ const ownerRow = (uuid: string, text: string, at: number) =>
   JSON.stringify({ type: 'user', origin: { kind: 'human' }, uuid, timestamp: new Date(at).toISOString(), message: { role: 'user', content: text } });
 
 const made: string[] = [];
+// The spend list is per process and settleOwnerSpends('allow') keeps it (one hook process per call in real use), so
+// each test empties it after itself: no spend of one test is counted or given back by a later one (review
+// FIX-APPROVAL-LOCKOUT-1 tests#2 L1). 'deny' empties it; the records it gives back sit in this test's own temp folder.
+afterEach(() => {
+  SP.settleOwnerSpends('deny');
+});
 afterAll(() => {
   for (const d of made) rmSync(d, { recursive: true, force: true });
 });
@@ -656,6 +662,30 @@ describe('FIX-APPROVAL-LOCKOUT-1: compound spend keys after a ledger loss', () =
     SP.settleOwnerSpends('allow');
   });
 
+  // TEST-PROD-BUGS-1 (audit 18.12 2A.2): an allow settles this process's spend list. Before, it left the list full, so
+  // every settleOwnerSpends('allow') above was a no-op and a later deny in the same process gave back a line an allowed
+  // call had already used. The key is the compound form findings.js overrideFinding spends (line, assent, call, ids).
+  it('an allow settles the spend list: a later deny gives nothing back and the used compound key stays spent', () => {
+    SP.settleOwnerSpends('deny'); // empties this process's spend list: no spend of an earlier test is counted below
+    const s = session('settle-allow');
+    const o = SP.ownerAnswerOptions(s.transcript, () => s.folder);
+    const used = 'uuid:old-1\u0000assent\u0000decide\u0000ASK-1';
+    expect(o.ownerSpend(used)).toBe(true);
+    expect(SP.settleOwnerSpends('allow')).toBe(0);
+    expect(SP.settleOwnerSpends('deny')).toBe(0);
+    expect(existsSync(join(s.folder, SP.SPENT_DIR, hashKey(used)))).toBe(true);
+    expect(o.ownerSpend(used)).toBe(SP.SPENT_ALREADY);
+    // Never loosened: a deny right after its own spend still gives that line back, once, and the retry spends it again.
+    s.add('new-1', s.t0 + 60_000);
+    const fresh = 'uuid:new-1\u0000assent\u0000decide\u0000ASK-2';
+    expect(o.ownerSpend(fresh)).toBe(true);
+    expect(SP.settleOwnerSpends('deny')).toBe(1);
+    expect(o.ownerSpend(fresh)).toBe(true);
+    expect(SP.settleOwnerSpends('allow')).toBe(0);
+    expect(o.ownerSpend(fresh)).toBe(SP.SPENT_ALREADY);
+    expect(o.ownerSpend(used)).toBe(SP.SPENT_ALREADY);
+  });
+
   it('spendKeyAt: only the line part of the key is matched; another line, an empty part or no answer is unknown', () => {
     const a = { key: 'uuid:n', at: 5000, loose: { earlier: [{ key: 'uuid:e', text: 'ja', at: 4000 }, { key: 'uuid:f', text: 'ja' }] } };
     expect(SP.spendKeyAt(a, 'uuid:n')).toBe(5000);
@@ -679,7 +709,7 @@ describe('FIX-APPROVAL-LOCKOUT-1: spendOwnerLinesWhy checks every key before it 
     const opts = { atOf: () => 500, witness: s.witness };
     const [a, b, c] = ['uuid:l\u0000grant\u0000ASK-1', 'uuid:l\u0000grant\u0000ASK-2', 'uuid:l\u0000grant\u0000ASK-3'];
     expect(SP.spendOwnerLinesWhy(s.folder, [b], { ...opts, now: 1000 })).toBe(true);
-    SP.settleOwnerSpends('allow');
+    // b's spend stays in this process's list (no settle yet), so the deny below has exactly it to give back.
     const before = readFileSync(s.ledger, 'utf8');
     // b is spent (listed second, so a would be burned by a key-by-key spend): nothing is written.
     expect(SP.spendOwnerLinesWhy(s.folder, [a, b, c], { ...opts, now: 1100 })).toBe(SP.SPENT_ALREADY);
@@ -708,13 +738,22 @@ describe('FIX-APPROVAL-LOCKOUT-1: spendOwnerLinesWhy checks every key before it 
     SP.settleOwnerSpends('allow');
   });
 
+  // Review FIX-APPROVAL-LOCKOUT-1 tests#1 L2: a key named twice in one call is spent once (one marker, one log row).
+  it('a duplicate key in one call is spent once', () => {
+    const s = store('m11-dup');
+    const k = 'uuid:l\u0000grant\u0000ASK-9';
+    expect(SP.spendOwnerLinesWhy(s.folder, [k, k], { atOf: () => 500, witness: s.witness, now: 1000 })).toBe(true);
+    expect(rows(s.ledger).map((r) => r.k)).toEqual([hashKey(k)]);
+    expect(SP.settleOwnerSpends('deny')).toBe(1);
+  });
+
   // r1 (review M2): a marker write that fails halfway takes back the markers this call made, and writes no log row.
   it('a failed second marker write removes the first marker, writes no log row and leaves nothing to give back', () => {
     SP.settleOwnerSpends('deny'); // empties this process's spend list: no spend of an earlier test is counted below
     const s = store('m11-rollback');
     const opts = { atOf: () => 500, witness: s.witness };
     expect(SP.spendOwnerLinesWhy(s.folder, ['uuid:first-row'], { ...opts, now: 900 })).toBe(true);
-    SP.settleOwnerSpends('allow');
+    // The first-row spend stays in this process's list (no settle yet): the deny below counts only it.
     const before = readFileSync(s.ledger, 'utf8');
     const [a, b] = ['uuid:l\u0000grant\u0000ASK-1', 'uuid:l\u0000grant\u0000ASK-2'];
     const opened: string[] = [];

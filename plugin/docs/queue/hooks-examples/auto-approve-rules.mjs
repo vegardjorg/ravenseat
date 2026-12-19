@@ -4,7 +4,11 @@
 // on the allow list below (a docs file or a test file). It answers { "approve": true }, which passes the task's review
 // hold and open merge holds. Anything else gets a note and no approval: the task waits for you as before.
 // The rules fail closed: a file the allow list does not name, a protected path, a guard or hook file, a folder or
-// file whose name starts with a dot, a protectedPaths entry it cannot read, or an unknown size all mean no approval.
+// file whose name starts with a dot, a config or protectedPaths entry it cannot find or read, or an unknown size all
+// mean no approval.
+// A TEST FILE IS CODE: TEST_NAME approves any *.test.* or *.spec.* file in any folder (src/x.test.mjs, a.test.sh), and
+// your test gate and CI run that code, often with their secrets. Narrow TEST_NAME (for example to your tests/ folder and
+// your test extensions) unless an agent's test file may run there unreviewed.
 //
 // IT ONLY WORKS WHERE YOU GRANTED THE POWER. `ravenseat hooks enable auto-approve-rules` wires it without one; add
 // "may": ["approve"] to its entry under hooks.before.merge in queue.config.json yourself, for example
@@ -25,9 +29,10 @@ const DOC_DIRS = ['docs/']; // a docs file: a DOC_EXT file in one of these folde
 const DOC_EXT = /\.(md|mdx|txt|rst)$/i;
 const TOP_DOCS = /^(readme|changelog)([.-][^/]*)?$/i; // ... or a README* or CHANGELOG* in the project root
 const TEST_NAME = /\.(test|spec)\.[a-z0-9]+$/i; // a test file: *.test.* or *.spec.* (a test helper is not)
-// Never approved, whatever the rules above say: Ravenseat's default protectedPaths and its stop floor, as of this
-// version (the test suite keeps this list equal to lib/queueConfig.js and lib/mergeGuard.js). The project's own
-// protectedPaths in queue.config.json are added on top. Same rules as the merge guard: "dir/" from the root, a bare name
+// Never approved, whatever the rules above say: Ravenseat's default protectedPaths, its stop floor and the merge guard's
+// extra stop names, as of this version (the test suite keeps this list equal to lib/queueConfig.js and
+// lib/mergeGuard.js). The project's own protectedPaths in queue.config.json (or QUEUE_CONFIG, or
+// .ravenseat/queue.config.json) are added on top. Same rules as the merge guard: "dir/" from the root, a bare name
 // in any folder, "a/b" exact, * and ? as globs, compared in lower case.
 const PROTECTED = [
   '.claude/', '**/.claude/', '.claude-plugin/', '.githooks/', '.husky/', 'lefthook.yml', '.lefthook.yml',
@@ -44,6 +49,11 @@ const PROTECTED = [
   '.eslintrc*', 'eslint.config.*', 'biome.json*', 'pytest.ini', 'tox.ini', 'setup.cfg', 'conftest.py', 'pyproject.toml',
   'mypy.ini', '.coveragerc', '.flake8', '.golangci.*', 'Cargo.toml', 'Makefile', 'Justfile', 'justfile',
   '.pre-commit-config.yaml', 'phpunit.xml*', '.rspec',
+  // The extra stop names of the merge guard (lib/mergeGuard.js MERGE_STOP_EXTRA): CI, package manager and git hook configs.
+  '.github/workflows/', '.github/actions/', 'bunfig.toml', '.pre-commit-config.yml', 'lefthook.*', '.lefthook.*',
+  'lefthook-local.*', '.lefthook-local.*', '.config/lefthook.*', '.config/lefthook-local.*', '.simple-git-hooks.*',
+  'simple-git-hooks.*', '.lefthook/', '.lefthook-local/', '.huskyrc', '.huskyrc.*', 'husky.config.*', '.overcommit.yml',
+  'captainhook.json',
 ];
 const GUARD = /(guard|hook|agent|skill|rule|instruction|steering|prompt)/i; // a path naming one of these: never approved
 // -------------------------------------------------------------------------------------------------------------------
@@ -130,15 +140,30 @@ export function linesOf(numstat) {
 }
 
 /**
- * The project's own protectedPaths (the list, or the { add } list); [] without a config; null when it is there but
- * unreadable (then nothing is approved).
+ * The project's queue.config.json, found the way Ravenseat finds it (lib/queueConfig.js configFile): QUEUE_CONFIG
+ * when set (relative to the project root), else <root>/queue.config.json, else <root>/.ravenseat/queue.config.json
+ * (the opt-in folder layout; with both, the root one wins). Null when there is none.
  */
-export function projectProtected(root) {
+export function configPath(root, env = process.env) {
+  const own = typeof env?.QUEUE_CONFIG === 'string' && env.QUEUE_CONFIG !== '' ? env.QUEUE_CONFIG : null;
+  if (own) return path.resolve(root, own);
+  for (const file of [path.join(root, 'queue.config.json'), path.join(root, '.ravenseat', 'queue.config.json')])
+    if (fs.existsSync(file)) return file;
+  return null;
+}
+
+/**
+ * The project's own protectedPaths (the list, or the { add } list); null when the config cannot be found or read
+ * (then nothing is approved: the hook runs from that config, so a missing one means it looked in the wrong place).
+ */
+export function projectProtected(root, env = process.env) {
+  const file = configPath(root, env);
+  if (!file) return null;
   let text;
   try {
-    text = fs.readFileSync(path.join(root, 'queue.config.json'), 'utf8');
-  } catch (e) {
-    return e?.code === 'ENOENT' ? [] : null;
+    text = fs.readFileSync(file, 'utf8');
+  } catch {
+    return null;
   }
   try {
     const cfg = JSON.parse(text.replace(new RegExp('^\\uFEFF'), ''));
@@ -159,9 +184,9 @@ function gitText(args, cwd) {
 
 /**
  * The hook on one payload text: the answer object. Never throws.
- * @param {{ input: string, git?: (args: string[], cwd: string) => string, cwd?: string }} o
+ * @param {{ input: string, git?: (args: string[], cwd: string) => string, cwd?: string, env?: object }} o
  */
-export function run({ input, git = gitText, cwd = process.cwd() }) {
+export function run({ input, git = gitText, cwd = process.cwd(), env = process.env }) {
   let e;
   try {
     e = JSON.parse(input);
@@ -180,7 +205,7 @@ export function run({ input, git = gitText, cwd = process.cwd() }) {
       lines = null; // unknown size: never approved
     }
   }
-  return answerFor(e?.task, { lines, protectedPaths: projectProtected(root) });
+  return answerFor(e?.task, { lines, protectedPaths: projectProtected(root, env) });
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {

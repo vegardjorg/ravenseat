@@ -207,34 +207,47 @@ describe('the hook registration (nothing runs /clear by itself)', () => {
     for (const s of ['startup', 'resume']) expect(re.test(s), s).toBe(false);
   });
 
-  // CLEAR-WINDOW-2 (H1): the `if` rule is a permission glob on the command. `git push*` missed `git -C <path> push`;
-  // the filter is `git *` now and the hook decides with clearWindow.isBasePush.
+  // CLEAR-WINDOW-2 (H1): the `if` rule is a permission glob on the command. `git push*` missed `git -C <path> push`.
+  // CLEAR-WINDOW-3: the hooks.json filter is `Bash(*)`/`PowerShell(*)` now, so a push inside a compound line
+  // (`cd x && git push`), `GIT_DIR=x git push` and `/usr/bin/git push` reach the hook too; the hook itself returns at
+  // once when the command has no `push` (the early exit below) and decides with clearWindow.isBasePush.
   const ruleMatches = (rule: string, tool: string, command: string) => {
     const m = /^(\w+)\((.*)\)$/.exec(rule);
     if (!m || m[1] !== tool) return false;
-    const re = new RegExp(`^${m[2].split('*').map((s) => s.replace(/[.+?^${}()|[\]\\]/g, '\\$&')).join('.*')}$`);
+    const re = new RegExp(`^${m[2].split('*').map((s) => s.replace(/[.+?^${}()|[\]\\]/g, '\\$&')).join('.*')}$`, 's');
     return re.test(command);
   };
   const PUSHES = ['git push', 'git push origin main', 'git -C /work/repo push origin main', 'git -c core.x=y push', 'git --no-pager push'];
+  // Push forms only the wide filter lets through (CLEAR-WINDOW-3's reason for widening it).
+  const WIDE_PUSHES = ['cd /work/repo && git push origin main', 'GIT_DIR=/r/.git git push', '/usr/bin/git push', 'npm run lint; git push'];
+  const afterCompactGroup = (file: string) => {
+    const all = JSON.parse(fs.readFileSync(file, 'utf8')).hooks;
+    const groups = all.PostToolUse.filter((g: any) => script(g).includes('hook-after-compact.mjs'));
+    expect(groups).toHaveLength(1);
+    expect(groups[0].matcher).toBe('Bash|PowerShell');
+    for (const h of groups[0].hooks) expect(h.timeout).toBe(10);
+    return groups[0];
+  };
 
-  for (const [name, file] of [
-    ['hooks.json', path.join(PLUGIN, 'hooks', 'hooks.json')],
-    ['settings.queue.json', path.join(PLUGIN, 'settings.queue.json')],
-  ]) {
-    it(`${name}: PostToolUse runs hook-after-compact.mjs on every shell git push form (the if filter), as a 10 s notice hook`, () => {
-      const all = JSON.parse(fs.readFileSync(file, 'utf8')).hooks;
-      const groups = all.PostToolUse.filter((g: any) => script(g).includes('hook-after-compact.mjs'));
-      expect(groups).toHaveLength(1);
-      expect(groups[0].matcher).toBe('Bash|PowerShell');
-      const ifs: string[] = groups[0].hooks.map((h: any) => h.if);
-      expect(ifs).toEqual(['Bash(git *)', 'PowerShell(git *)']);
-      for (const tool of ['Bash', 'PowerShell'])
-        for (const c of PUSHES) expect(ifs.some((r) => ruleMatches(r, tool, c)), `${tool} ${c}`).toBe(true);
-      // Not a git call: the hook does not start.
-      expect(ifs.some((r) => ruleMatches(r, 'Bash', 'npm test'))).toBe(false);
-      for (const h of groups[0].hooks) expect(h.timeout).toBe(10);
-    });
-  }
+  it('hooks.json: PostToolUse runs hook-after-compact.mjs on every shell call (Bash(*)/PowerShell(*)), as a 10 s notice hook', () => {
+    const group = afterCompactGroup(path.join(PLUGIN, 'hooks', 'hooks.json'));
+    const ifs: string[] = group.hooks.map((h: any) => h.if);
+    expect(ifs).toEqual(['Bash(*)', 'PowerShell(*)']);
+    for (const tool of ['Bash', 'PowerShell'])
+      for (const c of [...PUSHES, ...WIDE_PUSHES]) expect(ifs.some((r) => ruleMatches(r, tool, c)), `${tool} ${c}`).toBe(true);
+    // Each tool's rule is its own: the Bash rule does not fire for another tool.
+    expect(ruleMatches('Bash(*)', 'Read', 'git push')).toBe(false);
+  });
+
+  // settings.queue.json (the self-hosted project's copy) may still carry the narrower `git *` filter until its WIRE
+  // line lands; either filter must let every plain git push form through.
+  it('settings.queue.json: PostToolUse runs hook-after-compact.mjs on every plain git push form, as a 10 s notice hook', () => {
+    const group = afterCompactGroup(path.join(PLUGIN, 'settings.queue.json'));
+    const ifs: string[] = group.hooks.map((h: any) => h.if);
+    expect([['Bash(*)', 'PowerShell(*)'], ['Bash(git *)', 'PowerShell(git *)']]).toContainEqual(ifs);
+    for (const tool of ['Bash', 'PowerShell'])
+      for (const c of PUSHES) expect(ifs.some((r) => ruleMatches(r, tool, c)), `${tool} ${c}`).toBe(true);
+  });
 
   it('the hook returns before loading config or clients when a shell call has no push', () => {
     const src = fs.readFileSync(path.join(PLUGIN, 'scripts', 'orchestrator', 'hook-after-compact.mjs'), 'utf8');
@@ -242,6 +255,30 @@ describe('the hook registration (nothing runs /clear by itself)', () => {
     expect(early).toBeGreaterThan(0);
     expect(early).toBeLessThan(src.indexOf("require('./lib/projectRoot.js')"));
     expect(early).toBeLessThan(src.indexOf("require('./lib/queueConfig.js')"));
+    expect(early).toBeLessThan(src.indexOf("require('./lib/contextGuard.js')"));
+    // The early-exit line tests the command for a whole word `push` and exits: the wide filter stays one cheap process.
+    const line = src.slice(src.lastIndexOf('\n', early) + 1, src.indexOf('\n', early));
+    expect(line).toContain('process.exit(0)');
+    const m = /!(\/.+?\/)\.test\(String\(RAW\?\.tool_input\?\.command/.exec(line);
+    expect(m, line).not.toBeNull();
+    const word = new RegExp(m![1].slice(1, -1));
+    for (const c of ['npm test', 'git status', 'ls -la', 'git pushd', 'Get-ChildItem']) expect(word.test(c), c).toBe(false);
+    for (const c of [...PUSHES, ...WIDE_PUSHES]) expect(word.test(c), c).toBe(true);
+    // cicd-RV115 (reviewer-tests#1:L2): the line itself runs in-process (no hook process): it exits for a PostToolUse
+    // call with no push, and never for a push, another event or a call without the event name.
+    // eslint-disable-next-line no-new-func
+    const run = new Function('RAW', 'process', line);
+    const exits = (raw: unknown) => {
+      let code: number | null = null;
+      run(raw, { exit: (c: number) => { code = c; } });
+      return code;
+    };
+    for (const c of ['npm test', 'git status', 'git pushd', '']) expect(exits({ hook_event_name: 'PostToolUse', tool_input: { command: c } }), c).toBe(0);
+    expect(exits({ hook_event_name: 'PostToolUse', tool_input: {} })).toBe(0);
+    for (const c of [...PUSHES, ...WIDE_PUSHES]) expect(exits({ hook_event_name: 'PostToolUse', tool_input: { command: c } }), c).toBeNull();
+    expect(exits({ hook_event_name: 'SessionStart', tool_input: { command: 'npm test' } })).toBeNull();
+    expect(exits({ hook_event_name: 'PreCompact' })).toBeNull();
+    expect(exits({})).toBeNull();
   });
 
   it('the plugin only offers: no hook or the module sends /clear', () => {

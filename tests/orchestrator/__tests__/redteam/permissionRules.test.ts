@@ -20,7 +20,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { project, task } from './project';
-import { decide, matcherTakes } from './hooks';
+import { decide, hardDenies, isHeld, matcherTakes } from './hooks';
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const PR = require('../../../../plugin/scripts/orchestrator/lib/permissionRules.js');
 
@@ -48,9 +48,16 @@ const rulesOn = (repo: string) =>
     ask: string[];
   };
 
-/** The main session's decision in default permission mode (a person sees the dialog). */
+/**
+ * The ask path (approvals.dialog on): the PERM-9/12B/12D cases are about whether the guard asks, so they say so
+ * (TEST-REDTEAM-DIALOG-2). The shipped default (hooks.ts dialog 'off') turns each ask into a held deny; its case is
+ * 'approvals.dialog off (the shipped default)' below, and the track agent cases run on it.
+ */
+const ASK = { dialog: 'on' } as const;
+
+/** The main session's decision in default permission mode, on the ask path (a person sees the dialog). */
 const main = (p: Project, tool: string, command: string) =>
-  decide(p, tool, { command }, undefined, { permission_mode: 'default' });
+  decide(p, tool, { command }, undefined, { permission_mode: 'default' }, ASK);
 
 describe('PERM-9: with every group on, the push guard still asks the main session for an override', () => {
   // PERM-12 (owner answer on PERM-9, 12.12, choice 1): this was the KNOWN LIMIT (RT-41), now flipped on purpose. With
@@ -84,6 +91,16 @@ describe('PERM-9: with every group on, the push guard still asks the main sessio
       expect(d.reason, tool).toContain('OWNER LINE');
       expect(d.reason, tool).toContain('--owner-said');
     }
+  });
+
+  it('approvals.dialog off (the shipped default): the same overrides are a held deny for both shells, never an ask or a pass', () => {
+    for (const tool of ['Bash', 'PowerShell'])
+      for (const command of ['ravenseat merge T --force-red-gate', 'ravenseat settings set permissions.queueWork on']) {
+        const d = decide(off, tool, { command }, undefined, { permission_mode: 'default' });
+        expect(d.decision, `${tool}: ${command}`).toBe('deny');
+        expect(hardDenies(d), `${tool}: ${command}`).toEqual([]);
+        expect(d.outputs.some((o) => isHeld(o?.permissionDecisionReason)), `${tool}: ${command}`).toBe(true);
+      }
   });
 
   it('settings set permissions.* on asks even with approvals.ask off (the model must never grant itself fewer prompts), and no generated allow covers `ravenseat settings`', () => {
@@ -194,7 +211,7 @@ describe('PERM-12B: with approvals.ask off, decide under the queueRead allow rul
       const d = decide(readOnly, tool, { command: `ravenseat decide --apply answers.json --by owner ${said}` }, undefined, {
         permission_mode: 'default',
         transcript_path: transcript,
-      });
+      }, ASK);
       expect(d.decision, tool).toBe('ask');
     }
   });
@@ -207,7 +224,7 @@ describe('PERM-12B: with approvals.ask off, decide under the queueRead allow rul
     for (const tool of ['Bash', 'PowerShell'])
       for (const q of [readOnly, all]) {
         const command = 'ravenseat decide --apply answers.json --by owner --owner-said "nei, vent litt"';
-        const d = decide(q, tool, { command }, undefined, { permission_mode: 'default', transcript_path: transcript });
+        const d = decide(q, tool, { command }, undefined, { permission_mode: 'default', transcript_path: transcript }, ASK);
         expect(d.decision, `${tool}: ${command}`).toBe('ask');
       }
   });
@@ -223,7 +240,7 @@ describe('PERM-12B: with approvals.ask off, decide under the queueRead allow rul
       decide(all, 'Bash', { command: `ravenseat resolve ${id} --answer yes --by owner --owner-said "${line}"` }, undefined, {
         permission_mode: 'default',
         transcript_path: transcript,
-      });
+      }, ASK);
     expect(run('Q-1').decision).toBeNull();
     expect(run('Q-2').decision).toBeNull();
     // LOCK-GUARD-1 (owner 17.12 freshness rule): a fresh line has no one-use rule for these local, git-reversible calls,
@@ -241,14 +258,14 @@ describe('PERM-12B: with approvals.ask off, decide under the queueRead allow rul
       const transcript = path.join(dir, 'sid-r2-0001.jsonl');
       fs.writeFileSync(transcript, '');
       const extra = { permission_mode: 'default', transcript_path: transcript };
-      expect(decide(all, 'Write', { file_path: transcript, content: 'x' }, undefined, extra).decision).toBe('ask');
+      expect(decide(all, 'Write', { file_path: transcript, content: 'x' }, undefined, extra, ASK).decision).toBe('ask');
       // The main session's shell redirect is already denied by the shell shape rule (lib/orchShellRule.js); since
       // FR-139 a copy over the transcript is denied earlier too, by the dialog guard (a cp is a dialog shape).
-      expect(decide(all, 'Bash', { command: `echo x >> ${transcript}` }, undefined, extra).decision).toBe('deny');
-      const copy = decide(all, 'Bash', { command: `cp forged.jsonl ${transcript}` }, undefined, extra);
+      expect(decide(all, 'Bash', { command: `echo x >> ${transcript}` }, undefined, extra, ASK).decision).toBe('deny');
+      const copy = decide(all, 'Bash', { command: `cp forged.jsonl ${transcript}` }, undefined, extra, ASK);
       expect(copy.decision, copy.reason).toBe('deny');
       expect(copy.reason).toContain('file copy or move');
-      expect(decide(all, 'Write', { file_path: path.join(dir, 'memory', 'MEMORY.md'), content: 'x' }, undefined, extra).decision).toBeNull();
+      expect(decide(all, 'Write', { file_path: path.join(dir, 'memory', 'MEMORY.md'), content: 'x' }, undefined, extra, ASK).decision).toBeNull();
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
     }
@@ -272,12 +289,12 @@ describe('PERM-12D: one owner chat line is enough for a routine round, critical 
     const transcript = path.join(q.repo, 'session-12d.jsonl');
     fs.writeFileSync(transcript, `${JSON.stringify({ type: 'user', uuid: 'u-12d', origin: { kind: 'human' }, message: { role: 'user', content: line } })}\n`);
     const run = (command: string, tool = 'Bash') =>
-      decide(q, tool, { command }, undefined, { permission_mode: 'default', transcript_path: transcript });
+      decide(q, tool, { command }, undefined, { permission_mode: 'default', transcript_path: transcript }, ASK);
     return { q, transcript, run };
   };
 
   it('approve, continue, edit, limit and decide --apply-recommended --ids pass on one message, and the same call again passes too (LOCK-GUARD-1)', () => {
-    const { run } = fresh();
+    const { q, run } = fresh();
     const calls = [
       `ravenseat approve Q-1 --by owner ${said}`,
       `ravenseat continue Q-2 --by owner ${said}`,
@@ -295,7 +312,10 @@ describe('PERM-12D: one owner chat line is enough for a routine round, critical 
     // LOCK-GUARD-1 (owner 17.12 freshness rule): the same call again on the fresh line runs again (no one-use rule).
     for (const c of calls) expect(run(c).decision, c).toBeNull();
     // OWNER-LINE-LLM-1 (H1): --ids words decide reads itself (a range) are no dialog; LOCK-GUARD-1: without --reading it
-    // runs with a note that asks for one, with --reading the fresh line passes.
+    // runs with a note that asks for one, with --reading the fresh line passes. FIX-APPROVAL-IDS-1: a range maps through
+    // the list decide printed last; with no list the guard cannot read its ids, so it is a deny.
+    expect(run(`ravenseat decide --apply-recommended --ids 1-3 --by owner ${said}`).decision).toBe('deny');
+    fs.writeFileSync(path.join(q.folder, 'decide-last-list.json'), JSON.stringify({ at: 'x', from: 'decide', ids: ['Q-1', 'Q-2', 'Q-3'] }));
     expect(run(`ravenseat decide --apply-recommended --ids 1-3 --by owner ${said}`).decision).toBeNull();
     expect(run(`ravenseat decide --apply-recommended --ids 1-3 --by owner ${said} --reading "1-3: as recommended"`).decision).toBeNull();
   });
@@ -308,7 +328,7 @@ describe('PERM-12D: one owner chat line is enough for a routine round, critical 
     const { q, transcript } = fresh();
     const command = `ravenseat limit maxConcurrent 3 --by owner ${said}`;
     const spent = { ...q, env: { ...q.env, QUEUE_PUSH_GUARD_BUDGET_MS: '1' } };
-    const d = decide(spent, 'Bash', { command }, undefined, { permission_mode: 'default', transcript_path: transcript });
+    const d = decide(spent, 'Bash', { command }, undefined, { permission_mode: 'default', transcript_path: transcript }, ASK);
     // The runner folds an allow into null; its reason shows it was the owner-line allow, never with the budget text.
     expect(d.decision, d.reason).toBeNull();
     expect(d.reason).toContain("The owner's latest chat message");
@@ -377,6 +397,11 @@ describe('PERM-9: with every group on, a track agent is still denied', () => {
     ['git push of its own branch', 'git push origin queue/T', null],
   ])('%s: deny through the hook, for both shells', (_n, command, rule) => {
     if (rule) expect(rules.allow).toContain(rule);
-    for (const tool of ['Bash', 'PowerShell']) expect(decide(p, tool, { command }, 'track').decision, `${tool}: ${command}`).toBe('deny');
+    // The shipped default (no dialog): a hard deny, never a held ask that would read as one.
+    for (const tool of ['Bash', 'PowerShell']) {
+      const d = decide(p, tool, { command }, 'track');
+      expect(d.decision, `${tool}: ${command}`).toBe('deny');
+      expect(hardDenies(d), `${tool}: ${command}`).not.toEqual([]);
+    }
   });
 });

@@ -2460,6 +2460,15 @@
     "qa": {
       "type": "object",
       "properties": {
+        "auto": {
+          "description": "Automatic evidence after a merge. offer: after a merge and in the pulse, one line names `ravenseat qa auto --run` when auto entries wait. auto: a merge runs them itself, one at a time, once the merge lock is back. off: nothing is said or run.",
+          "default": "offer",
+          "enum": [
+            "offer",
+            "auto",
+            "off"
+          ]
+        },
         "autoCommand": {
           "description": "Automatic evidence command. The command `qa auto --run` runs, with {refs} and {id}. Empty = qa auto only lists.",
           "default": null

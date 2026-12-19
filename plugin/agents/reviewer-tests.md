@@ -47,6 +47,7 @@ Your prompt points to `rev-<ID>/reviewer-reviewer-tests.md` and the review packa
    moves it, no fix round). Brittle tests that pin implementation details, and redundant tests, are LOW at most.
 
 Ask for a missing edge case as a unit test where the logic allows it, not as a new process or end-to-end test.
+A new test in an E2E file over 100 s has an e2e-ok reason (a // e2e-ok: <reason> comment on the line above) or belongs in a unit test; receive prints one E2E-GROWTH line for each one without a reason.
 
 Do not ask for tests of theoretical inputs no caller passes; drop those and say why in one line if they are tempting.
 A finding you could not check says so on its own last line: `Unverified: <what>, because <why>.`

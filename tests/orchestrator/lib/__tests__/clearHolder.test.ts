@@ -39,9 +39,19 @@ describe('clearHolder (CLEAR-WINDOW-3)', () => {
   });
 
   it('the new session id in the payload is never what decides (it is not an input at all)', () => {
-    // Even a record that claims the holder id from another cwd does not pass; a payload id equal to the holder is unused.
-    const r = CH.clearHolder({ cursor, ended: ended({ session: 'other-2' }), now: NOW, cwd: CWD, session: 'holder-1' } as never);
-    expect(r.allow).toBe(false);
+    // Both directions (review CLEAR-WINDOW-3 tests#2 L4): a payload id equal to the holder does not lift a foreign
+    // record, and a payload id that differs from the holder does not stop the holder's own record.
+    const foreign = CH.clearHolder({ cursor, ended: ended({ session: 'other-2' }), now: NOW, cwd: CWD, session: 'holder-1' } as never);
+    expect(foreign.allow).toBe(false);
+    const own = CH.clearHolder({ cursor, ended: ended(), now: NOW, cwd: CWD, session: 'brand-new-3' } as never);
+    expect(own).toEqual({ allow: true, holder: 'holder-1' });
+  });
+
+  it('the cwd compare: a trailing separator is the same place; on Windows the letter case is too (review tests#2 L3)', () => {
+    const at = (cwd: string) => CH.clearHolder({ cursor, ended: ended({ cwd }), now: NOW, cwd: CWD }).allow;
+    expect(at(CWD + path.sep)).toBe(true);
+    expect(at(path.join(CWD, 'sub', '..'))).toBe(true);
+    expect(at(CWD.toUpperCase())).toBe(process.platform === 'win32' || CWD === CWD.toUpperCase());
   });
 
   it('with no holder in the cursor there is no role to take, so the clear behaves as before', () => {

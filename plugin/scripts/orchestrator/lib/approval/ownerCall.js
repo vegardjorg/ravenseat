@@ -9,7 +9,7 @@ const NAMES = require('../productNames.js');
 const SC = require('../shellCommands.js');
 const { flagName, byValues, OWNER_ANSWER_COMMANDS, builtIn } = require('./calls.js');
 const { hashOf, OWNER_SAID_FLAG, ownerLineKey, splitSaid, readingOf, flagOwnerCall } = require('./ownerSaid.js');
-const { applyFileIds, applyFileNamed, callIds, lineTokens, namesId } = require('./ownerLine.js');
+const { applyFileIds, applyFileNamed, callIds, lineTokens, namesId, ownWords } = require('./ownerLine.js');
 const { ASK_ID, bulkDecideBlocked, recommendedOwnerCall, editGrantsProtected, grantsProtected, grantUnreadable, grantFiles, lineFileWords, lineNamesGrant, lineNamesGrantTask, readingNamesGrantIds } = require('./grants.js');
 
 /**
@@ -237,13 +237,70 @@ function decideListAt(folderOf) {
   }
 }
 
+/** FIX-APPROVAL-IDS-1: cli/context.mjs val(): the word after the first exact `name`, or undefined (decide reads this one). */
+const cliVal = (args, name) => {
+  const i = args.indexOf(name);
+  return i >= 0 ? args[i + 1] : undefined;
+};
+
 /**
- * OWNER-SPENT-DECIDE-1: the question ids (lower case) an owner answer call answers: `resolve <id> --choice|--answer`,
- * or `decide --apply-recommended --ids <ids>` with decide's own words (H4W: "all", "3", "1-5", "all except 4") mapped
- * through the list decide printed last (decideList(): { ids } or null), as cli/decide.mjs pickIds maps them. A word
- * that cannot be mapped (no list, out of range) maps to nothing: decide refuses it and applies nothing. "explain"
- * applies nothing. Positions after "except" are left out; --except ids are kept (fail closed: more ids, never fewer).
- * Any other call: []. Never throws.
+ * FIX-APPROVAL-IDS-1 (H10, M9): the ids `decide --apply-recommended` applies, read the way cli/decide.mjs pickIds and
+ * bulkPlan read them: the first exact --ids and --except words; "explain " at the START of --ids applies nothing ([]);
+ * "all except <x>" and --except drop exactly the ids decide skips (bulkPlan compares exactly, so `--except q-1` never
+ * drops `Q-1`); a list word (all, 3, 1-5) maps through the list decide printed last. null when decide would apply
+ * nothing or the guard cannot tell what it applies: no --ids, a run-time word, a list word with no list or out of range,
+ * or nothing left after the exclusions.
+ */
+function recommendedIds(args, decideList) {
+  const idsText = cliVal(args, '--ids');
+  const exceptText = cliVal(args, '--except');
+  if (!String(idsText ?? '').trim()) return null;
+  if ([idsText, exceptText].some((v) => v != null && SC.isBuiltWord(String(v)))) return null;
+  let words = String(idsText).trim();
+  let exceptWords = String(exceptText ?? '').trim();
+  if (/^explain\s+/i.test(words)) return [];
+  const all = /^all(?:\s+except\s+(.+))?$/i.exec(words);
+  if (all) {
+    words = 'all';
+    if (all[1]) exceptWords = [exceptWords, all[1]].filter(Boolean).join(',');
+  }
+  const split = (s) => s.split(/[\s,]+/).map((x) => x.trim()).filter(Boolean);
+  const positional = (t) => /^\d+(?:-\d+)?$/.test(t) || t.toLowerCase() === 'all';
+  let list = [];
+  if ([...split(words), ...split(exceptWords)].some(positional)) {
+    const v = typeof decideList === 'function' ? decideList() : decideList;
+    if (!Array.isArray(v?.ids)) return null;
+    list = v.ids.map(String);
+  }
+  const map = (tokens) => {
+    const out = [];
+    for (const t of tokens) {
+      if (t.toLowerCase() === 'all') out.push(...list);
+      else if (/^\d+(?:-\d+)?$/.test(t)) {
+        const [from, to = from] = t.split('-').map(Number);
+        if (from < 1 || to > list.length || from > to) return null;
+        for (let n = from; n <= to; n += 1) out.push(list[n - 1]);
+      } else out.push(t);
+    }
+    return out;
+  };
+  const ids = map(split(words));
+  const except = map(split(exceptWords));
+  if (!ids || !except) return null;
+  const skip = new Set(except);
+  const kept = [...new Set(ids.filter((id) => !skip.has(id)).map((id) => String(id).toLowerCase()))];
+  return kept.length ? kept : null;
+}
+
+/**
+ * OWNER-SPENT-DECIDE-1: the question ids (lower case) an owner answer call answers: `resolve <id> --choice|--answer`;
+ * `decide --apply-recommended --ids <ids>` with decide's own words (H4W: "all", "3", "1-5", "all except 4") mapped
+ * through the list decide printed last (decideList(): { ids } or null), as cli/decide.mjs pickIds maps them
+ * (recommendedIds); FIX-APPROVAL-IDS-1 (H10): `decide --apply <file> --digest <hex>` answers the ids of its bound file
+ * (applyFileIds). The command is picked as cli/decide.mjs main picks it (--seen, then --apply-recommended, then --apply,
+ * exact words). null (fail closed) when the call acts but the guard cannot read its ids, or it would apply none: the
+ * guard then never passes it on an owner line (findings.js). [] for a call that answers nothing (explain, a list, Seen,
+ * any other command). Never throws.
  */
 function answerIds(call, decideList = null) {
   try {
@@ -251,26 +308,12 @@ function answerIds(call, decideList = null) {
     const args = splitSaid((call?.args ?? []).map(String)).args.map(String);
     const flagged = (f) => args.some((x) => flagName(x) === f);
     if (name === 'resolve') return flagged('--choice') || flagged('--answer') ? callIds(call).ids : [];
-    if (name !== 'decide' || !flagged('--apply-recommended')) return [];
-    const c = callIds(call, { decideWords: true });
-    const ids = new Set(c.ids);
-    if (c.idsWords.includes('explain')) return [];
-    let list = null;
-    let except = false;
-    for (const w of c.idsWords) {
-      if (w === 'except') {
-        except = true;
-        continue;
-      }
-      const pos = /^(\d+)(?:-(\d+))?$/.exec(w);
-      if (except || (w !== 'all' && !pos)) continue;
-      if (list === null) list = (typeof decideList === 'function' ? decideList() : null)?.ids ?? [];
-      const [from, to] = w === 'all' ? [1, list.length] : [Number(pos[1]), Number(pos[2] ?? pos[1])];
-      for (let n = from; n <= to && n <= list.length; n += 1) if (n >= 1) ids.add(String(list[n - 1]).toLowerCase());
-    }
-    return [...ids];
+    if (name !== 'decide' || args.includes('--seen')) return [];
+    if (args.includes('--apply-recommended')) return recommendedIds(args, decideList);
+    if (args.includes('--apply')) return applyFileIds(call) ?? null;
+    return [];
   } catch {
-    return []; // error-ignored: no ids read; the call is judged as before
+    return null; // error-ignored: no ids read, so the call never passes on a line (fail closed)
   }
 }
 
@@ -290,7 +333,8 @@ function questionTaskIds(id, q) {
   try {
     if (q && typeof q === 'object') {
       add(q.task);
-      if (q.actions && typeof q.actions === 'object') for (const a of Object.values(q.actions)) add(a?.task);
+      const acts = require('../questionActions.js').effectiveActions(q);
+      if (acts) for (const a of Object.values(acts)) add(a?.task);
     }
     const m = FILES_QUESTION.exec(String(id ?? '').toLowerCase());
     if (m) add(m[1]);
@@ -301,13 +345,33 @@ function questionTaskIds(id, q) {
 }
 
 /**
+ * Review 18.12 H2, fix round 1: the question sentences of the orchestrator's text, joined: its own words (ownWords:
+ * code, quotes and quoted lines dropped), URLs taken out (a "?" in a query string is no question), cut into sentences at
+ * . ! ? followed by a space or the end, and at line breaks; only those that end in "?" (a closing bracket or quote after
+ * it allowed) are kept. "" when there is none. A dotted id (T-5.fixcap2) is not cut: its dot has no space after it.
+ */
+function askedQuestions(text) {
+  const own = ownWords(text).replace(/\b[a-z][\w+.-]*:\/\/\S*/gi, ' ').replace(/\bwww\.\S*/gi, ' ');
+  return own
+    .split(/(?<=[.!?])\s+|\r?\n+/)
+    .filter((s) => /\?[)\]"'»”’]*$/.test(s.trim()))
+    .join(' \n ');
+}
+
+/**
  * OWNER-LATE-Q-1: true when the owner line's own words, or the orchestrator's question it answers (line.asked), name
  * the question id or one of its task ids as a whole word (lineTokens: "T-1" never names T-10). Never throws.
+ * Review 18.12 H2: the asked text counts only as a question to the owner, read as assentNamesCall (ownerLine.js) reads
+ * it: its own words (ownWords: code, quotes and quoted lines dropped) and a "?" in them. A status line that only
+ * mentions an id ("T-7 merged; Q-3 next.") or an id shown in quotes or code no longer exempts a later question.
+ * Fix round 1 (reviewer-security M1): only the sentences that end in "?" count (askedQuestions), so a status sentence
+ * beside a question ("Q-3 next. Go on?") names nothing, and a "?" in a URL ends no sentence.
  */
 function lateNamed(line, id, q) {
   try {
     const tokens = new Set();
-    for (const text of [line?.text, line?.asked]) if (typeof text === 'string') for (const t of lineTokens(text)) tokens.add(t);
+    const asked = typeof line?.asked === 'string' ? askedQuestions(line.asked) : '';
+    for (const text of [line?.text, asked]) if (typeof text === 'string') for (const t of lineTokens(text)) tokens.add(t);
     const lid = String(id ?? '').toLowerCase();
     if (lid && namesId(tokens, lid)) return true;
     return questionTaskIds(lid, q).some((t) => tokens.has(t));
@@ -328,7 +392,7 @@ function lateQuestions(call, line, questionOf = null, decideList = null) {
   try {
     if (!line || !Number.isFinite(line.at) || typeof questionOf !== 'function') return [];
     const late = [];
-    for (const id of answerIds(call, decideList)) {
+    for (const id of answerIds(call, decideList) ?? []) {
       const q = questionOf(id);
       const at = Date.parse(String(q?.added_at ?? ''));
       if (Number.isFinite(at) && at > line.at && !lateNamed(line, id, q)) late.push(id.toUpperCase());
@@ -349,9 +413,46 @@ function spendKeys(call, lineKey, key) {
   return ids && ids.length && lineKey ? [...new Set(ids)].sort().map((id) => `${lineKey}\u0000grant\u0000${id}`) : [key];
 }
 
-/** OWNER-SPENT-DECIDE-1: spends every key (spendOnce), stopping at the first that gives no pass; true when all passed. */
-function spendAll(ownerSpend, keys, spent) {
+/**
+ * OWNER-SPENT-DECIDE-1: spends every key, true when all passed. FIX-APPROVAL-LOCKOUT-1 (M11): with ownerSpend.all
+ * (spend.js ownerAnswerOptions) a call's keys are spent all or none under one lock, so a call refused on one key burns
+ * none of the others; without it (or for one key) key by key (spendOnce), stopping at the first that gives no pass.
+ */
+function spendAll(ownerSpend, keys, spent, receipt = null) {
+  // DECIDE-ZERO-REFUND-2: a call with a receipt (decide) spends through ownerSpend.all even for one key, so the spend
+  // writes the call's one-use receipt (spend.js refundReceipt).
+  const many = keys.length > 1 || (typeof receipt === 'string' && receipt && keys.length === 1);
+  if (many && typeof ownerSpend?.all === 'function' && !keys.some((k) => spent.has(k))) {
+    let r;
+    try {
+      r = typeof receipt === 'string' && receipt ? ownerSpend.all(keys, { receipt }) : ownerSpend.all(keys);
+    } catch {
+      r = 'the spend record could not be read'; // error-ignored: no pass, and the reason says so
+    }
+    for (const k of keys) {
+      spent.set(k, r === true);
+      if (r !== true) spent.set(whyKey(k), typeof r === 'string' && r ? r : 'the spend record gave no pass');
+    }
+    return r === true;
+  }
   return keys.every((k) => spendOnce(ownerSpend, k, spent));
+}
+
+/**
+ * FIX-APPROVAL-IDS-1 (H10, acceptance 1): the deny for owner answer calls whose question ids the guard cannot read, or
+ * that would apply none (answerIds null): such a call never passes on an owner line, and no dialog is raised. Never throws.
+ */
+function ownerLineIdsDeny(calls) {
+  const shown = [...new Set((calls ?? []).map((c) => String(c?.name ?? 'decide')))].join(', ') || 'decide';
+  // refusal: owner-line-one-pass
+  return {
+    decision: 'deny',
+    rule: 'owner-line-one-pass',
+    reason:
+      `OWNER LINE: the guard cannot read which questions this ${shown} answers (a list number with no list printed or out of range, ` +
+      'nothing left after "except", or ids known only at run time), so the owner line cannot pass it; the call did not run and no dialog was raised. ' +
+      `Run ${NAMES.CLI_NAME} decide to print the list, then answer with literal ids: --ids "Q-1,Q-2".`,
+  };
 }
 
 /** OWNER-SPENT-DECIDE-1: SPENT when an earlier call of the same command took a key, else the first spendWhy. */
@@ -424,11 +525,13 @@ function questionGrantFiles(call, protectedPaths = [], questionOf = null, decide
     // for each id (cli/decide.mjs applyRecommended), so the questions its --ids name are judged the same way.
     // OWNER-SPENT-DECIDE-1 (H4W): decide's own words ("all", "1-5") are mapped through its last list (answerIds).
     if (name === 'resolve' && !args.some((x) => flagName(x) === '--choice')) return [];
-    const ids = answerIds(call, decideList);
+    const ids = answerIds(call, decideList) ?? []; // null: findings.js denies the call on its own (unread ids)
     const files = [];
     for (const id of ids) {
       const q = questionOf(id);
-      const acts = q && typeof q === 'object' && q.actions && typeof q.actions === 'object' ? Object.values(q.actions) : [];
+      // RESOLVE-GRANT-APPLY-1: a grant registered without --action counts by the action its text names (resolve applies it).
+      const all = require('../questionActions.js').effectiveActions(q);
+      const acts = all ? Object.values(all) : [];
       for (const act of acts)
         for (const f of Array.isArray(act?.addFiles) ? act.addFiles : [])
           if (editGrantsProtected(['--add-files', String(f)], protectedPaths)) files.push(String(f));
@@ -619,10 +722,12 @@ function ownerFlagLineDeny(call, why) {
 module.exports = {
   ownerLineSpentDeny,
   ownerLineLateDeny,
+  ownerLineIdsDeny,
   ownerFlagLineDeny,
   answerIds,
   lateQuestions,
   lateNamed,
+  askedQuestions,
   questionTaskIds,
   spendKeys,
   spendAll,

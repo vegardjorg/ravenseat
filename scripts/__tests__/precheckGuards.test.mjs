@@ -98,6 +98,10 @@ describe('what is skipped', () => {
     put('docs/a.md', 'spawnSync("x")');
     expect(checkFiles(['docs/a.md', 'tests/orchestrator/lib/__tests__/gone.test.ts'], repo)).toEqual([]);
     put('tests/orchestrator/lib/__tests__/win.test.ts', `${IMPORT}spawnSync('git', []);\n`);
-    expect(checkFiles(['tests\\orchestrator\\lib\\__tests__\\win.test.ts'], repo)).toHaveLength(3);
+    // A backslash path is a path only on Windows (on Linux it is one file name with backslashes in it), so the
+    // backslash form is checked there and the git form elsewhere.
+    const rel = 'tests/orchestrator/lib/__tests__/win.test.ts';
+    const asGiven = process.platform === 'win32' ? rel.replace(/\//g, '\\') : rel;
+    expect(checkFiles([asGiven], repo)).toHaveLength(3);
   });
 });

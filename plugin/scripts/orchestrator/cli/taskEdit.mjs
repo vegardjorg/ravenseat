@@ -21,7 +21,8 @@ import {
   missionMovedJson, missionMovedLine, moveLongMission, PREFIX, pulseCursor, read, readCursor, readMission, readPlans, require, undoHint, val, values, CONFIG, CLI, G, git,
   restoreArchived,
 } from './context.mjs';
-import { attemptRows, findGone, logTime, measurementLine, measureTask, minutes, readTimeLog, saveMeasurement, turnWarningLines } from './tracks.mjs';
+import { attemptRows, findGone, logTime, measurementLine, measureTask, minutes, readTimeLog, reviewReportsFor, saveMeasurement, turnWarningLines } from './tracks.mjs';
+import { registerReviewItems } from './reviewItem.mjs';
 import { linkProblems, linkProblemsJson, printLinkWarning } from './taskLinksCheck.mjs';
 import { keepAsNotBuilding, keepRefused, remarkReason } from './notBuilding.mjs';
 import { issueArg } from './issues.mjs';
@@ -124,6 +125,40 @@ function goneOf(id) {
   }
 }
 
+/**
+ * REVIEW-GATE-HOLES-1 (audit 18.12 #5): the review a hand `set <id> done` must pass, read before the lock. A report
+ * delivery (class U, no commits) ends with set done, not merge, so set done registers the reviewers' findings as items
+ * (as merge does) and runs the merge's review gate (RI.doneGate, inside the lock). null when there is no review to check:
+ * no task, already done, an outside row, or no review recorded by receive. `overridden`: merge passed this review with
+ * the owner's --allow-unreviewed (an unreviewed-overridden row since the review), so merge's own done step goes through.
+ * @returns {null | { reports: object[], overridden: boolean }}
+ */
+function reviewForDone(id) {
+  const o = read().tasks.find((x) => x.id === id);
+  if (!o || o.status === 'done' || L.isExternalRow(o) || !RI.requireOn(CONFIG)) return null;
+  if (!o.review_at && !(Array.isArray(o.review_reviewers) && o.review_reviewers.length)) return null;
+  let reports;
+  try {
+    reports = reviewReportsFor(o);
+  } catch (e) {
+    die(`STOP: ${id} is not set done: its review reports could not be read (${e?.message ?? e}). Nothing was done.`);
+  }
+  try {
+    registerReviewItems(id, reports);
+  } catch (e) {
+    // The gate below still reads the reports; an H with no item stays a stop (highsClosed wants items), so this fails closed.
+    console.log(`WARNING: the review findings of ${id} could not be recorded as items (${e?.message ?? e}).`);
+  }
+  const since = Date.parse(o.review_at ?? o.t_receive ?? '');
+  const overridden =
+    Number.isFinite(since) &&
+    readTimeLog().some((r) => {
+      const t = Date.parse(r?.time ?? '');
+      return r?.track === id && r?.event === 'unreviewed-overridden' && Number.isFinite(t) && t >= since;
+    });
+  return { reports, overridden };
+}
+
 /** The note when --by owner was not needed (PERM-APPLY-1): the change needs no owner, so the owner dialog was spare. */
 export const OWNER_NOT_NEEDED =
   'Note: --by owner was not needed here. Priority, depends_on, a bonus on a task not started and every field that is not ' +
@@ -172,6 +207,8 @@ export function cmdSet() {
   // whose agent may be alive stays open: no second agent can start beside it.
   const gone = ['waiting', 'done', 'cancelled'].includes(status) ? goneOf(id) : null;
   let goneClosed = null;
+  // REVIEW-GATE-HOLES-1: the reviewers' findings registered and their reports read, before the lock (reviewForDone).
+  const review = status === 'done' ? reviewForDone(id) : null;
   const r = edit((queue) => {
     const o = queue.tasks.find((x) => x.id === id);
     if (!o) die(`Unknown task ${id}`);
@@ -187,6 +224,16 @@ export function cmdSet() {
         const refusal = WI.refusalLines(o, { cli: CLI, base: CONFIG.baseBranch });
         if (refusal) die(refusal.join('\n'));
       } else wiringOff = WI.offLine(o, CLI);
+      // REVIEW-GATE-HOLES-1: the merge's review gate (a missing reviewer is a warning unless review.missingStop; a HIGH
+      // with open items, or a report bound to another commit or round, stops), on the task as it is under the lock.
+      if (review && !review.overridden) {
+        const MG = require('./lib/mergeGuard.js');
+        const gate = RI.doneGate(o, { reports: review.reports });
+        const soft = MG.reviewGateSoft(gate, CONFIG);
+        if (soft) console.log(soft);
+        const lines = soft ? null : RI.gateLines(id, gate, { cli: CLI, step: 'done' });
+        if (lines) die(lines.join('\n'));
+      }
       if (RI.stopOn(CONFIG) && !require('./lib/mergeGuard.js').reviewItemsSoft(o, CONFIG)) {
         const refusal = RI.refusalLines(o, { cli: CLI });
         if (refusal) die(refusal.join('\n'));
@@ -642,7 +689,8 @@ export function cmdEdit() {
     }
     if (bonus != null)
       console.log(
-        'The addition is in the track block from now on (ravenseat trackFile / fill --ids). If the track is already running: send it with SendMessage.',
+        'The addition is in the track block from now on (ravenseat trackFile / fill --ids). If the track is already running: ' +
+          `send it with ${require('./lib/clients/index.js').relayWord()}.`,
       );
     if (undoHint()) console.log(undoHint());
   }

@@ -19,6 +19,9 @@
 //     checks as `edit --add-files --by owner` (lib/ownedFilesAdd.js addFilesPlan with owner: no hotspot, no file another
 //     active task owns, repo-relative).
 //   - An option without an action changes nothing.
+//   - RESOLVE-GRANT-APPLY-1 (FR-146): a FILE GRANT registered without --action ("Grant <file> to <task>?", one choice
+//     "Grant ..."/"Add the files") has the action its text names (effectiveActions); resolve refuses a grant pick that
+//     would leave a file of it unowned, so a grant is never closed with its files left out.
 // Pure: no file or process access. Tested in lib/__tests__/questionActions.test.ts.
 // =============================================================
 'use strict';
@@ -124,11 +127,71 @@ function actionsFromArgs(values, choices, previous = null) {
   return { actions, error };
 }
 
+/**
+ * RESOLVE-GRANT-APPLY-1 (FR-146): a FILE GRANT question registered without --action ("Grant <file> to <task> ...?",
+ * choices "Grant the file" / "Leave as findings"). Its granting choice starts with "Grant", or "Add" + "the file(s)"
+ * / "path(s)"; the text starts "Grant|Add <paths> to <task>". Only words that look like paths (a "/" or a file
+ * extension) are files.
+ */
+const GRANT_TEXT = /^\s*(?:grant|add)\s+(.+?)\s+to\s+([A-Za-z0-9ÆØÅæøå][A-Za-z0-9ÆØÅæøå._-]{0,59}?)(?=['’]s\b|[\s?,:;!)]|\.(?:\s|$)|$)/i;
+const GRANT_CHOICE = /^\s*(?:grant\b|add\s+(?:the\s+|both\s+|all\s+)?(?:\d+\s+)?(?:protected\s+)?(?:files?|paths?)\b)/i;
+const PATH_WORD = /\/|\.[A-Za-z0-9]{1,10}$/;
+
+/** True when a choice text reads as granting files ("Grant the file", "Add the files"). Pure. */
+function grantChoice(text) {
+  return typeof text === 'string' && GRANT_CHOICE.test(text);
+}
+
+/**
+ * The grant a question's text names: { task, addFiles } or null (no "Grant|Add <paths> to <task>" text, or a path
+ * word that is no valid repo path: fail closed, no partial reading). Pure.
+ */
+function grantOfText(text) {
+  const m = GRANT_TEXT.exec(String(text ?? ''));
+  if (!m) return null;
+  const task = m[2];
+  if (!TASK_ID.test(task)) return null;
+  const files = [];
+  for (const w of m[1].split(/,|\s+and\s+|\s+/)) {
+    const t = w.trim().replace(/^[`'"(<[]+|[`'")>\]]+$/g, '');
+    if (!t || !PATH_WORD.test(t)) continue;
+    const p = OFA.splitFiles(t)[0] ?? '';
+    if (!p || OFA.pathError(p)) return null;
+    if (!files.includes(p)) files.push(p);
+  }
+  return files.length && files.length <= ACTION_MAX_FILES ? { task, addFiles: files } : null;
+}
+
+/**
+ * RESOLVE-GRANT-APPLY-1 (FR-146): the question's actions, as stored, or, for a question with none, the one read from a
+ * FILE GRANT text (grantOfText) on its single granting choice (grantChoice). null when neither. Pure.
+ */
+function effectiveActions(q) {
+  if (!isObject(q)) return null;
+  if (isObject(q.actions)) return q.actions;
+  const choices = Array.isArray(q.choices) ? q.choices.filter((c) => typeof c === 'string') : [];
+  const granting = choices.filter(grantChoice);
+  if (granting.length !== 1) return null;
+  const act = grantOfText(q.text);
+  return act ? { [granting[0]]: act } : null;
+}
+
+/**
+ * True when picking `choiceText` on `q` reads as a file grant (a granting choice on a "Grant|Add ... to <task>" text)
+ * that has no action resolve could apply: resolve refuses it rather than closing it as granted with nothing added. Pure.
+ */
+function grantWithoutAction(q, choiceText) {
+  if (!grantChoice(choiceText) || actionFor(q, choiceText)) return false;
+  const m = GRANT_TEXT.exec(String(q?.text ?? ''));
+  return !!m && m[1].split(/,|\s+/).some((w) => PATH_WORD.test(w.replace(/[`'")>\]]+$/, '')));
+}
+
 /** The action of the picked choice on question `q`, or null (no actions, or none for that option). */
 function actionFor(q, choiceText) {
-  if (!isObject(q?.actions) || choiceText == null) return null;
+  const actions = effectiveActions(q);
+  if (!actions || choiceText == null) return null;
   if (!Array.isArray(q.choices) || !q.choices.includes(choiceText)) return null;
-  const act = q.actions[choiceText];
+  const act = Object.hasOwn(actions, choiceText) ? actions[choiceText] : null;
   return isObject(act) && typeof act.task === 'string' && Array.isArray(act.addFiles) ? act : null;
 }
 
@@ -183,7 +246,8 @@ function applyAction(queue, act, { protectedPaths = [], isHotspot = () => false,
  * null for a question with no action that adds files. Pure.
  */
 function grantInfoLine(q) {
-  const acts = isObject(q?.actions) ? Object.values(q.actions) : [];
+  const all = effectiveActions(q);
+  const acts = all ? Object.values(all) : [];
   const grants = acts.filter((x) => isObject(x) && typeof x.task === 'string' && Array.isArray(x.addFiles) && x.addFiles.length);
   if (!grants.length) return null;
   const what = grants.map((x) => `${x.addFiles.join(', ')} to ${x.task}`).join('; ');
@@ -281,6 +345,10 @@ module.exports = {
   actionsError,
   actionsFromArgs,
   actionFor,
+  grantChoice,
+  grantOfText,
+  effectiveActions,
+  grantWithoutAction,
   actionText,
   choiceActionLines,
   applyAction,

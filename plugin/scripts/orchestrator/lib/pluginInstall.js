@@ -44,6 +44,9 @@ const { compare, MARKETPLACE, PLUGIN } = require('./queueUpdate.js');
 /** The scopes from the most specific to the least: a more specific install of the same name is the one used. */
 const SCOPES = ['local', 'project', 'user'];
 
+/** HN-7: the variables that name the running plugin folder, in the order they are read (host-neutral name first). */
+const PLUGIN_ROOT_VARS = ['RAVENSEAT_PLUGIN_ROOT', 'CLAUDE_PLUGIN_ROOT'];
+
 /** The setup: always on since SETTINGS-CUT-B (doctor.installCheck retired). */
 function setupOf(_config) {
   return { on: true }; // SETTINGS-CUT-B: doctor.installCheck retired, always on
@@ -118,7 +121,7 @@ function cachedVersion(dir, marketplace) {
 
 /**
  * The facts, read from disk. `codeRoot` is the plugin folder this code runs from (or, vendored, the scripts folder);
- * CLAUDE_PLUGIN_ROOT wins over it, since that is where Claude Code read the plugin from.
+ * RAVENSEAT_PLUGIN_ROOT, then CLAUDE_PLUGIN_ROOT wins over it, since that is where the host read the plugin from.
  * @returns {{ dir, projectDir, running, installs, offered, unread }}
  */
 function readFacts({ env = process.env, projectDir, codeRoot } = {}) {
@@ -192,8 +195,10 @@ function readFacts({ env = process.env, projectDir, codeRoot } = {}) {
     return path.resolve(loc, typeof src === 'string' ? src : sub ?? 'plugin');
   };
 
-  // The copy that runs: CLAUDE_PLUGIN_ROOT, or the folder this code runs from.
-  const root = env.CLAUDE_PLUGIN_ROOT || codeRoot || null;
+  // The copy that runs: RAVENSEAT_PLUGIN_ROOT (host-neutral, HN-7), then CLAUDE_PLUGIN_ROOT, then the folder this code
+  // runs from. An empty or blank value falls back to the next one.
+  const rootVar = PLUGIN_ROOT_VARS.find((k) => typeof env[k] === 'string' && env[k].trim() !== '') ?? null;
+  const root = (rootVar && env[rootVar]) || codeRoot || null;
   // B7-UPGRADE-HOOKS (audit 1.2): user, project and local installs of one version share one cache folder, so the first
   // entry with this path was often the user install or another project's. Of those, the one active here wins, then
   // one that is not another project's, then the first.
@@ -221,6 +226,7 @@ function readFacts({ env = process.env, projectDir, codeRoot } = {}) {
     }
   const running = {
     root,
+    rootVar,
     version: root ? versionAt(root) : null,
     key: match?.key ?? (marketplace ? `${PLUGIN}@${marketplace}` : null),
     marketplace,
@@ -491,15 +497,16 @@ function doctorRows(f, { cli = 'ravenseat' } = {}) {
     );
   }
   // The same name at user scope and at project or local scope for this folder (IN-4 item 2). One enabledPlugins key
-  // covers both, so only an uninstall keeps one. Which one this session runs is known only when CLAUDE_PLUGIN_ROOT
-  // names one install path; otherwise /plugin shows it (the precedence rule of Claude Code is not verified here).
+  // covers both, so only an uninstall keeps one. Which one this session runs is known only when the running root
+  // (RAVENSEAT_PLUGIN_ROOT, CLAUDE_PLUGIN_ROOT or the code's own folder) names one install path; otherwise /plugin shows it (the precedence rule of Claude Code is not verified here).
   // Friction: none, a WARN that stops nothing and costs 0 tokens, under doctor.installCheck like the rest of the section.
   for (const own of ownOn) {
     const u = userOn.find((i) => i.key === own.key);
     if (!u) continue;
     const here = [u, own];
     const byRoot = r.root ? here.filter((i) => i.installPath && norm(i.installPath) === norm(r.root)) : [];
-    const which = byRoot.length === 1 ? `this session runs the ${byRoot[0].scope} one (CLAUDE_PLUGIN_ROOT)` : 'check which one is loaded with /plugin';
+    const from = r.rootVar ?? 'the folder this code runs from';
+    const which = byRoot.length === 1 ? `this session runs the ${byRoot[0].scope} one (${from})` : 'check which one is loaded with /plugin';
     out.push(
       row('WARN',
         `${own.key} is installed at scope user and at scope ${own.scope} for this folder (${u.version ?? '(no version)'} at ${u.installPath ?? '(no path)'}, ` +

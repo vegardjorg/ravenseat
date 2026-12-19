@@ -220,6 +220,42 @@ function batchGroups(queue) {
   return out;
 }
 
+/** The statuses of a task whose review is over: its items can no longer move. */
+const FINISHED = ['done', 'cancelled'];
+
+/**
+ * FR-150 (pack side): the review items a task holds for a task not yet done, as "SOURCE KEY" strings (empty when none).
+ * An item placed with --batch or --task keeps its source task's pointer (disposition ref = this task); packing this
+ * task cancels it, so while the source is still open (in review, running, waiting) the pointer would name a cancelled
+ * task and the item would land on no live task. Seen 18.12: cicd-RV115 packed into KS-S63 while QA-OFFER-1 and
+ * FIX-CORE-GAPS-2 (in review) had LOWs deferred to it. Items from a done or cancelled source stay packable: their
+ * text is in the rest task's mission, which the pack carries. Pure.
+ * @param {object[]} tasks @param {string} id @returns {string[]}
+ */
+function heldOpenItems(tasks, id) {
+  const out = [];
+  for (const s of tasks ?? []) {
+    if (!s || s.id === id || FINISHED.includes(s.status) || !Array.isArray(s.review_items)) continue;
+    for (const x of s.review_items)
+      if (x?.status === 'closed' && ['batch', 'task'].includes(x.disposition?.kind) && x.disposition?.ref === id)
+        out.push(`${s.id} ${x.key}`);
+  }
+  return out;
+}
+
+/** A group with only the rows `tasks`: its sum and readiness counted again (the rest of the group as it was). */
+function regroup(g, tasks) {
+  const sum = tasks.reduce((s, r) => s + r.content_min, 0);
+  return {
+    ...g,
+    tasks,
+    count: tasks.length,
+    sum,
+    ready: !!g.measure && sum >= g.measure.min,
+    over: !!g.measure && sum > g.measure.max,
+  };
+}
+
 /** The statuses of work the loop still has outside the batch queue (something to start, build or merge). */
 const LIVE_STATUSES = ['waiting', 'running', 'review', 'picked'];
 
@@ -279,7 +315,11 @@ function batchSuggestion(queue, { taken = () => false } = {}) {
   // An archived task's id is taken too (add refuses it; audit 11.12).
   const used = new Set([...perId.keys(), ...Object.keys(queue.archived ?? {})]);
   const out = [];
-  for (const g of batchGroups(queue)) {
+  // FR-150: a task that holds review items of a task not yet done is left out (batchPack would refuse it anyway); it
+  // is proposed again once its sources are done.
+  const held = (r) => heldOpenItems(queue.tasks, r.id).length > 0;
+  for (const g0 of batchGroups(queue)) {
+    const g = g0.tasks.some(held) ? regroup(g0, g0.tasks.filter((r) => !held(r))) : g0;
     if (!g.ready || g.invalid) continue;
     // Split on open owner questions (normally none: the batch queue does not accept such), in order of first occurrence.
     const perSp = new Map();
@@ -344,7 +384,16 @@ function batchPack(queue, ids, { newId, title, mission, by, now = new Date().toI
     else if (isExternalRow(o)) error.push(`${id} is a record outside the queue`);
     else if (o.status !== 'waiting' && o.status !== 'proposed')
       error.push(`${id} has status ${o.status} (only pending and proposed tasks can be packed)`);
-    else parts.push(o);
+    else {
+      // FR-150: never cancel a task whose deferred items still point at it from a task not yet done.
+      const held = heldOpenItems(tasks, id);
+      if (held.length)
+        error.push(
+          `${id} holds review item(s) from a task not yet done (${held.slice(0, 5).join(', ')}${held.length > 5 ? ', ...' : ''}); ` +
+            'packing would leave them pointing at a cancelled task: pack it after those tasks are done',
+        );
+      else parts.push(o);
+    }
   }
   if (parts.some((o) => o.class === 'D+')) error.push('D+ is never combined with others');
   // CX-0a fix round 1 (H1): the parts must run in the same client, and the pack carries it (below), so a batched task

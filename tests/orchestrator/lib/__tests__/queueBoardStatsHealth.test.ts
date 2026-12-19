@@ -211,6 +211,20 @@ describe('CI pass rate, gate load, flaky files and slow guards (acceptance 2)', 
       { command: 'lint', loadNow: 3, loadCalm: 1, reading: 'busy' },
       { command: 'test', loadNow: 2, loadCalm: 2, reading: 'slower' },
     ]);
+    // KS-S62 (review KS-S57 tests L3): the thresholds come from lib/gateHealth.js's exports (the WIRE is applied), so
+    // other values there change the reading; a non-number export falls back to GATE_SLOWER and GATE_BUSY.
+    const GH = require('../../../../plugin/scripts/orchestrator/lib/gateHealth.js'); // eslint-disable-line @typescript-eslint/no-require-imports
+    const saved = { SLOWER: GH.SLOWER, LOAD_NOW: GH.LOAD_NOW };
+    try {
+      GH.SLOWER = 3;
+      GH.LOAD_NOW = 4;
+      expect(D.gateLoad(rows, { from: now - 14 * DAY }).rows.map((r: { reading: string }) => r.reading)).toEqual(['ok', 'ok']);
+      GH.SLOWER = 'x';
+      GH.LOAD_NOW = undefined;
+      expect(D.gateLoad(rows, { from: now - 14 * DAY }).rows.map((r: { reading: string }) => r.reading)).toEqual(['busy', 'slower']);
+    } finally {
+      Object.assign(GH, saved);
+    }
     expect(D.gateLoad([], {}).state).toBe('empty');
     expect(D.gateLoad(5 as never, {}).state).toBe('error');
   });
@@ -226,8 +240,10 @@ describe('CI pass rate, gate load, flaky files and slow guards (acceptance 2)', 
     };
     const card = B.gateHealthCard({ gates: g }, null);
     const text = textOf(card);
-    expect(text).toContain('lint x3 now, x1 calm: a busy machine, not a slower check');
-    expect(text).toContain('test x2 now, no calm run yet');
+    // cicd-RV108: one line per command after the heading line.
+    const lines = B.gateLoadLines(g).map((x: { text: string }) => x.text);
+    expect(lines.slice(1, 3)).toEqual(['lint: x 3 now, x 1 calm; a busy machine, not a slower check.', 'test: x 2 now, no calm run yet; a busy machine, not a slower check.']);
+    expect(text).toContain('lint: x 3 now, x 1 calm; a busy machine, not a slower check.');
     expect(text).toContain('a.test.ts (6), b.test.ts (5), c.test.ts (4), d.test.ts (3), e.test.ts (2).');
     expect(text).not.toContain('f.test.ts');
     expect(find(card, (x) => x.tag === 'button').map((b) => b.attrs!['data-toggletip-id'])).toEqual(['stat.health.load', 'stat.health.flakyFiles']);
@@ -308,6 +324,11 @@ describe('compactions apart and the cost with no task by reason (acceptance 3)',
     expect(table(ok)!.rows).toEqual([['no task id', '$1.00', '1', '-']]);
     const withTasks = fold(B.costSectionOf(d({ expensive: [{ id: 'T1', class: 'K', usd: 3, fix_rounds: 0, context_max: 0 }], unlinked: { state: 'empty', reasons: [] } })));
     expect(textOf(withTasks)).toContain('No cost without a task in the last 14 days.');
+    // cicd-RV108: the fold is named for what it holds.
+    // the deepFold stub keeps the title as the fold's first child
+    const summary = (f: Node) => f.kids[0];
+    expect(summary(withTasks)).toBe('Most expensive tasks');
+    expect(summary(ok)).toBe('Cost with no task');
     expect(B.expensiveFoldShown({ unlinked: { state: 'empty' } })).toBe(false);
     expect(B.expensiveFoldShown(undefined)).toBe(false);
   });

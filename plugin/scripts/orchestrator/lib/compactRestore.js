@@ -103,15 +103,13 @@ function redacted(s) {
  * @param {{ fromStart?: boolean, max?: number, each?: number, total?: number }} [o]
  * @returns {string[]}
  */
-function ownerMessages(text, { fromStart = false, max = OWNER_MAX, each = OWNER_EACH, total = OWNER_TOTAL } = {}) {
+function ownerMessages(text, { fromStart = false, max = OWNER_MAX, each = OWNER_EACH, total = OWNER_TOTAL, host } = {}) {
   const lines = String(text ?? '').split('\n');
   if (!fromStart) lines.shift(); // a partial line at the cut
-  let E;
-  try {
-    E = require('./clients/index.js').clientFor().entries;
-  } catch {
-    return [];
-  }
+  // The host session's adapter (lib/hostSession.js, HN-3b; `host` is currentHost's { env, cursor }); a host without
+  // entries gives no owner messages.
+  const E = require('./hostSession.js').hostPart('entries', host);
+  if (!E) return [];
   const found = [];
   for (let i = lines.length - 1; i >= 0 && found.length < max; i--) {
     const l = lines[i];

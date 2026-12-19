@@ -286,10 +286,11 @@ function readWithin(fs, file, budget) {
  * and their subagents (each whole up to `bytes`, a larger one its head and tail; all together at most `totalBytes`).
  * `sessions` counts main session transcripts only. A missing or broken file counts as empty. Paths can be given
  * (tests); the defaults are Claude Code's.
- * @param {{ root: string, claudeDir?: string, userConfigFile?: string, transcriptsDir?: string, maxFiles?: number, bytes?: number, totalBytes?: number }} o
+ * `host` is currentHost's { env, cursor } (HN-3b): without transcriptsDir the host session's adapter lists the files.
+ * @param {{ root: string, claudeDir?: string, userConfigFile?: string, transcriptsDir?: string, maxFiles?: number, bytes?: number, totalBytes?: number, host?: object }} o
  * @returns {{ settings: object, used: string[], sizes: Record<string, number>, sessions: number }}
  */
-function readContextFacts({ root, claudeDir, userConfigFile, transcriptsDir, maxFiles = 12, bytes = 8 * MB, totalBytes = 48 * MB } = {}) {
+function readContextFacts({ root, claudeDir, userConfigFile, transcriptsDir, maxFiles = 12, bytes = 8 * MB, totalBytes = 48 * MB, host } = {}) {
   const fs = require('fs');
   const path = require('path');
   const readJson = (p) => {
@@ -324,8 +325,9 @@ function readContextFacts({ root, claudeDir, userConfigFile, transcriptsDir, max
   }
   let files = [];
   try {
-    const T = transcriptsDir ? require('./clients/claude/transcript.js') : require('./clients/index.js').clientFor().transcripts;
-    files = T.listTranscripts(transcriptsDir ?? T.transcriptsDir(root));
+    // The host session's adapter (lib/hostSession.js, HN-3b); a host without transcripts gives no files (not measured).
+    const T = transcriptsDir ? require('./clients/claude/transcript.js') : require('./hostSession.js').hostPart('transcripts', host);
+    files = T ? T.listTranscripts(transcriptsDir ?? T.transcriptsDir(root)) : [];
   } catch {
     files = []; // error-ignored: no transcripts, so no session to judge from and no row
   }

@@ -29,7 +29,7 @@ export const UNIT_SIGNS = new RegExp(
     // A plain call, never a method of something else (re.exec(...), cp.spawnSync is caught by its import above).
     String.raw`(?<![\w.$])(?:spawn|spawnSync|exec|execSync|execFile|execFileSync|fork|runNode|cliRun|runCli|startServer)\s*\(`,
     String.raw`(?:from\s+|require\(\s*|import\(\s*)['"][^'"]*(?:\/helpers\/|\/fixtures\/|redteam)`,
-    String.raw`\bnew Worker\(|useFakeTimers|process\.chdir|vi\.spyOn|vi\.mock|vi\.doMock|vi\.stubGlobal|vi\.stubEnv|globalThis\.|process\.on\(`,
+    String.raw`\bnew Worker\(|useFakeTimers|process\.chdir|vi\.spyOn|vi\.mock|vi\.doMock|vi\.stubGlobal|vi\.stubEnv|vi\.resetModules|globalThis\.|process\.on\(`,
   ].join('|'),
 );
 

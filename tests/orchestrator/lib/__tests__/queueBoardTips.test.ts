@@ -10,7 +10,7 @@
 //     outside closes,
 //   - tipPlace() clamps into the viewport and flips when there is no room,
 //   - the registry: every key used in the board's scripts exists, keys are <room>.<thing>, no tip over 200 characters.
-import { describe, it, expect, beforeAll, beforeEach, afterEach, vi } from 'vitest';
+import { describe, it, expect, beforeAll, beforeEach, afterAll, afterEach, vi } from 'vitest';
 import { readFileSync } from 'fs';
 import { join } from 'path';
 import { CLIENT, boardScripts, boardSource } from './boardClient';
@@ -45,6 +45,11 @@ beforeAll(() => {
   // A strict indirect eval keeps its top-level names to itself, so the trailer hands them out.
   (0, eval)(`${src}\n;globalThis.__tips = { HELP_TEXTS, tipAttrs, toggletip, helpText, hideTips, tipPlace };`);
   T = (globalThis as any).__tips;
+});
+// The real timers back after the file (TEST-HYGIENE-BUGS-1, audit 18.12): fake ones left on reach whatever runs next in
+// this worker.
+afterAll(() => {
+  vi.useRealTimers();
 });
 
 beforeEach(() => {
@@ -370,7 +375,7 @@ describe('UX-3: a toggletip on every board page', () => {
 
 // UXD-4: the Focus view (plan.js) and the Dependencies graph (graph.js) in jsdom, each drawn with a small hand-made
 // context instead of the whole board. The pure parts (the sweep stripe's words, the stored default) are in the unit file
-// queueBoardFocusGraph.test.ts; these cases need the DOM, so they live in this E2E file (the e2eFiles baseline).
+// queueBoardViewsUnit.test.ts; these cases need the DOM, so they live in this E2E file (the e2eFiles baseline).
 describe('UXD-4: Focus and Dependencies without clutter', () => {
   const w = window as any;
   const load = (f: string) => (0, eval)(readFileSync(join(CLIENT, f), 'utf8'));

@@ -34,12 +34,31 @@ function prop(obj, name) {
 }
 
 /**
+ * The name a call's callee is read by for hiddenStart: a plain or dotted name, also a computed member with a fixed
+ * string (hw['hiddenStart'], hw[`hiddenStart`]), through an optional call (hw?.hiddenStart) or a comma expression
+ * ((0, hw.hiddenStart)) (cicd-RV109, review KS-S53 security L1). Known limit: an alias (const hs = hw.hiddenStart)
+ * is a call the caller decides, as a variable is.
+ */
+function hiddenStartName(call) {
+  let c = call.callee;
+  if (c.type === 'SequenceExpression') c = c.expressions[c.expressions.length - 1];
+  if (c.type === 'ChainExpression') c = c.expression;
+  if (c.type === 'Identifier') return c.name;
+  if (c.type !== 'MemberExpression') return null;
+  if (!c.computed) return c.property.type === 'Identifier' ? c.property.name : null;
+  const p = c.property;
+  if (p.type === 'TemplateLiteral' && p.expressions.length === 0) return p.quasis[0].value.cooked;
+  return str(p);
+}
+
+/**
  * LINT-GUARD-2: the options as written. A direct hiddenStart({...}) (lib/hideWindows.cjs, it adds windowsHide and env
  * only) stands for the object inside it, and hiddenStart() for an empty one; hiddenStart(name) stays a variable.
  */
 function optionsOf(node) {
-  if (node?.type !== 'CallExpression' || calleeName(node) !== 'hiddenStart') return node;
-  const inner = node.arguments[0];
+  const call = node?.type === 'ChainExpression' ? node.expression : node;
+  if (call?.type !== 'CallExpression' || hiddenStartName(call) !== 'hiddenStart') return node;
+  const inner = call.arguments[0];
   if (inner == null) return { type: 'ObjectExpression', properties: [] };
   return inner;
 }

@@ -4,7 +4,8 @@
 //   - `pulse-check --stale <min>` is read-only and exits 17 on a stale pulse, 0 on a fresh one (criterion 1);
 //   - `run --once` refuses with exit 18 while a bound orchestrator pulsed within --live-min (criterion 3);
 //   - `pulse-check --stale <min> --tick` on a drained queue sends nothing and starts no tick (criterion 4).
-// The rules themselves are unit tested in stallWatch.test.ts.
+//   - HN-1: `orchestrator pulse` records the host client in the same marker (--host, refusal, same-session carry-over).
+// The rules themselves are unit tested in stallWatch.test.ts (and the host rules in clientContract.test.ts).
 // =============================================================
 import { execFile, execFileSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -62,9 +63,9 @@ function setup({ cursor, drained = false }: { cursor: object; drained?: boolean 
     QUEUE_STUCK_PIGGYBACK: 'off',
     TZ: 'UTC',
   });
-  const run = (args: string[]) =>
+  const run = (args: string[], extra: Record<string, string> = {}) =>
     new Promise<{ code: number | null; out: string }>((resolve) => {
-      execFile(process.execPath, [QUEUE_MJS, ...args], { cwd: repo, env, timeout: 90_000, encoding: 'utf8' }, (error, stdout, stderr) => {
+      execFile(process.execPath, [QUEUE_MJS, ...args], { cwd: repo, env: { ...env, ...extra }, timeout: 90_000, encoding: 'utf8' }, (error, stdout, stderr) => {
         const code = error ? (typeof error.code === 'number' ? error.code : null) : 0;
         resolve({ code, out: `${stdout ?? ''}\n${stderr ?? ''}` });
       });
@@ -132,5 +133,51 @@ describe('stall watch through the CLI (STALL-1)', { concurrent: true, timeout: 1
     const alerts = fs.readFileSync(stale.alertFile, 'utf8').trim().split('\n');
     expect(alerts).toHaveLength(1);
     expect(alerts[0]).toMatch(/^Ravenseat: the orchestrator has not pulsed for 50 min/);
+  });
+});
+
+// HN-1 (owner 18.12): the takeover records the host client in the marker. The rules (lib/clients/index.js currentHost,
+// cursorHost) are unit tested in clientContract.test.ts; here the CLI wiring: `orchestrator pulse` writes `host`, refuses a
+// client without host: true and leaves the marker unchanged, and the same session carries the recorded host.
+describe('the orchestrator marker records the host (HN-1)', { concurrent: true, timeout: 120_000 }, () => {
+  const NO_HOST = { RAVENSEAT_HOST: '', QUEUE_SESSION: '', QUEUE_TICK: '' };
+  const marker = (folder: string) => fs.readFileSync(path.join(folder, 'orchestrator.json'), 'utf8');
+  // Codex cannot host today (lib/clients/index.js ENTRIES); the refusal names it.
+  const REFUSED = /Client "codex" cannot host the orchestrator here/;
+
+  it('--host records the host; a non-host from RAVENSEAT_HOST or --host exits non-zero and leaves the marker unchanged', async () => {
+    const s = setup({ cursor: { session: 'orch', updated: minAgo(5), event: 'pulse' } });
+    const ok = await s.run(['orchestrator', 'pulse', '--session', 'orch', '--host', 'Claude'], NO_HOST);
+    expect(ok.code, ok.out).toBe(0);
+    expect(ok.out).toMatch(/Orchestrator marker: "orch", host claude,/);
+    expect(JSON.parse(marker(s.folder))).toMatchObject({ session: 'orch', host: 'claude' });
+    const before = marker(s.folder);
+    for (const [args, extra] of [
+      [['orchestrator', 'pulse', '--session', 'orch'], { ...NO_HOST, RAVENSEAT_HOST: 'codex' }],
+      [['orchestrator', 'pulse', '--session', 'orch', '--host', 'codex'], NO_HOST],
+    ] as const) {
+      const r = await s.run([...args], extra);
+      expect(r.code, r.out).not.toBe(0);
+      expect(r.out).toMatch(REFUSED);
+      expect(marker(s.folder)).toBe(before);
+    }
+  });
+
+  it('the same session carries the recorded host; a new session does not inherit it', async () => {
+    // A recorded host that cannot host (a hand edit): the same live session carries it, so its pulse is refused and the
+    // marker stays as it was ...
+    const s = setup({ cursor: { session: 'orch', updated: minAgo(5), event: 'pulse', host: 'codex' } });
+    const before = marker(s.folder);
+    const same = await s.run(['orchestrator', 'pulse', '--session', 'orch'], NO_HOST);
+    expect(same.code, same.out).not.toBe(0);
+    expect(same.out).toMatch(REFUSED);
+    expect(marker(s.folder)).toBe(before);
+    // ... while a new session records the default host, and its next pulse without --host keeps it.
+    const fresh = await s.run(['orchestrator', 'pulse', '--session', 'orch 2'], NO_HOST);
+    expect(fresh.code, fresh.out).toBe(0);
+    expect(JSON.parse(marker(s.folder))).toMatchObject({ session: 'orch 2', host: 'claude' });
+    const again = await s.run(['orchestrator', 'pulse', '--session', 'orch 2'], NO_HOST);
+    expect(again.code, again.out).toBe(0);
+    expect(JSON.parse(marker(s.folder))).toMatchObject({ session: 'orch 2', host: 'claude' });
   });
 });

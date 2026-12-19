@@ -7,7 +7,7 @@
 // The repo file names below are keys and texts of the fake repo: nothing loads or runs them (TSTL-2).
 // test-pick: stop at util.js, other.js, util.test.ts, flow.test.ts, cli.test.ts, rule.test.mjs (fake repo names)
 import { describe, expect, it } from 'vitest';
-import { unitOnlyPick } from '../test-changed.mjs';
+import { BOARD_SCRIPT, boardReaders, unitOnlyPick } from '../test-changed.mjs';
 import { codeOnly, ENV_WRITE, isUnitFile } from '../test-pools.mjs';
 import { codeOnly as ruleCodeOnly } from '../../eslint-rules/no-spawn-in-unit-tests.mjs';
 
@@ -60,6 +60,53 @@ describe('unitOnlyPick', () => {
     expect(pick.tests).toEqual([`${UNIT}/settingsRegistry.test.ts`, `${UNIT}/util.test.ts`]);
     expect(pick.why.get(`${UNIT}/util.test.ts`)).toBe(`unit neighbor: imports ${LIB}/util.js`);
     expect(pick.tests).not.toContain(`${LIB}/util.js`);
+  });
+});
+
+// TEST-CONSOLIDATE-1: a board script is loaded as text (readFileSync + new Function), never imported, so the import
+// scan alone missed its tests (test audit 18.12: the Statistics layer 1 tests, now in queueBoardStatsUnit.test.ts, went red on main after a
+// statistics.js change).
+describe('unitOnlyPick: board scripts read as text (boardReaders)', () => {
+  const BOARD = 'plugin/scripts/orchestrator/queue-board/board';
+  const STATS = `${BOARD}/statistics.js`;
+  const reads = (...parts) =>
+    `import { it } from 'vitest';\nimport { readFileSync } from 'fs';\nconst source = readFileSync(join(__dirname, '..', '..', '..', '..', ${parts.map((x) => `'${x}'`).join(', ')}), 'utf8');\n`;
+  function boardRepo() {
+    const files = repo();
+    files.set(STATS, 'function statTabs() {}\n');
+    files.set(`${BOARD}/top.js`, 'function topBar() {}\n');
+    files.set(`${UNIT}/stats.test.ts`, reads('plugin', 'scripts', 'orchestrator', 'queue-board', 'board', 'statistics.js'));
+    files.set(`${UNIT}/statsPath.test.ts`, reads('plugin/scripts/orchestrator/queue-board/board/statistics.js'));
+    files.set(`${UNIT}/top.test.ts`, reads('plugin', 'scripts', 'orchestrator', 'queue-board', 'board', 'top.js'));
+    // names a statistics.js somewhere else (no board folder): not a board reader
+    files.set(`${UNIT}/otherStats.test.ts`, reads('plugin', 'lib', 'statistics.js'));
+    // names it only in a comment: not a reader
+    files.set(`${UNIT}/comment.test.ts`, "import { it } from 'vitest';\n// see board/statistics.js\n");
+    // an e2e test that reads it: out of the unit-only pick, as every e2e file is
+    files.set(`${E2E}/statsE2e.test.ts`, `import { spawnSync } from 'node:child_process';\n${reads('plugin', 'scripts', 'orchestrator', 'queue-board', 'board', 'statistics.js')}`);
+    return files;
+  }
+
+  it('a change to board/statistics.js picks the unit tests that read it, and only those', () => {
+    const files = boardRepo();
+    const pick = unitOnlyPick({ changed: [{ path: STATS, status: 'M' }], files, list: CONSIST });
+    expect(pick.tests).toEqual([`${UNIT}/settingsRegistry.test.ts`, `${UNIT}/stats.test.ts`, `${UNIT}/statsPath.test.ts`]);
+    expect(pick.why.get(`${UNIT}/stats.test.ts`)).toBe(`unit neighbor: reads ${STATS}`);
+    expect(pick.reason).toMatch(/^--unit-only: 0 changed, 2 unit neighbors, 1 consistency/);
+  });
+
+  it('boardReaders maps each reader to the changed script it reads; a deleted or non-board file maps nothing', () => {
+    const files = boardRepo();
+    const both = boardReaders([{ path: STATS, status: 'M' }, { path: `${BOARD}/top.js`, status: 'M' }], files);
+    expect([...both].sort()).toEqual([
+      [`${UNIT}/stats.test.ts`, STATS],
+      [`${UNIT}/statsPath.test.ts`, STATS],
+      [`${UNIT}/top.test.ts`, `${BOARD}/top.js`],
+    ]);
+    expect(boardReaders([{ path: STATS, status: 'D' }], files).size).toBe(0);
+    expect(boardReaders([{ path: `${LIB}/util.js`, status: 'M' }], files).size).toBe(0);
+    expect(BOARD_SCRIPT.test(STATS)).toBe(true);
+    expect(BOARD_SCRIPT.test(`${BOARD}/sub/x.js`)).toBe(false);
   });
 });
 

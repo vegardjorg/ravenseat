@@ -82,15 +82,23 @@ function readFirstEntries(text) {
   return out;
 }
 
-/** The file_path of every Read call in transcript text (JSON lines). */
-function readPaths(text) {
-  const out = [];
-  let E;
+/**
+ * The adapter's rows (HN-3b, form P): the one passed in (a Codex or Antigravity bridge), else the default client's.
+ * null when there is none.
+ */
+function entriesOf(client) {
   try {
-    E = require('./clients/index.js').clientFor().entries;
+    return (client ?? require('./clients/index.js').clientFor()).entries ?? null;
   } catch {
-    return out; // no adapter: nothing read, so the reminder may show (a soft line, never a deny)
+    return null;
   }
+}
+
+/** The file_path of every Read call in transcript text (JSON lines). `client`: the adapter (default: the default client). */
+function readPaths(text, { client } = {}) {
+  const out = [];
+  const E = entriesOf(client);
+  if (!E) return out; // no adapter: nothing read, so the reminder may show (a soft line, never a deny)
   for (const l of String(text ?? '').split('\n')) {
     if (!l.includes('"Read"') || !l.includes(E.MARK.toolUse)) continue;
     const r = E.parse(l);
@@ -143,15 +151,14 @@ function head(file, bytes) {
   }
 }
 
-/** The mission text: the transcript's first user message, plus the prompt-<id>.md file it points to when it exists. */
-function missionOf(transcriptHead) {
+/**
+ * The mission text: the transcript's first user message, plus the prompt-<id>.md file it points to when it exists.
+ * `client`: the adapter (default: the default client).
+ */
+function missionOf(transcriptHead, { client } = {}) {
   let first = '';
-  let E;
-  try {
-    E = require('./clients/index.js').clientFor().entries; // the transcript through the adapter (V3, P1-10)
-  } catch {
-    return '';
-  }
+  const E = entriesOf(client); // the transcript through the adapter (V3, P1-10)
+  if (!E) return '';
   for (const l of String(transcriptHead ?? '').split('\n')) {
     if (!l.trim()) continue;
     const r = E.parse(l);
@@ -181,9 +188,10 @@ function missionOf(transcriptHead) {
  * Read; [] otherwise. The first write on source marks the track as decided, whatever the answer.
  * @param {{ agent?: { id?: string }, transcript?: string, session?: string }} input the hook input (hooks.read)
  * @param {string} abs the absolute target path
- * @param {{ env?: object, transcriptPath?: string|null }} [o] transcriptPath overrides the subagent transcript lookup
+ * @param {{ env?: object, transcriptPath?: string|null, client?: object }} [o] transcriptPath overrides the subagent
+ *   transcript lookup; client is the adapter (HN-3b, form P; default: the default client)
  */
-function forWrite(input, abs, { env = process.env, transcriptPath } = {}) {
+function forWrite(input, abs, { env = process.env, transcriptPath, client } = {}) {
   try {
     const id = input?.agent?.id;
     if (typeof id !== 'string' || !id) return [];
@@ -200,11 +208,11 @@ function forWrite(input, abs, { env = process.env, transcriptPath } = {}) {
     } catch {
       return []; // error-ignored: the marker exists (a parallel write won) or cannot be made; either way say nothing
     }
-    const tp = transcriptPath !== undefined ? transcriptPath : require('./trackGuard.js').subagentTranscript(input);
+    const tp = transcriptPath !== undefined ? transcriptPath : require('./trackGuard.js').subagentTranscript(input, undefined, { client });
     if (!tp) return [];
-    const entries = readFirstEntries(missionOf(head(tp, 256 * 1024)));
+    const entries = readFirstEntries(missionOf(head(tp, 256 * 1024), { client }));
     if (!entries.length) return [];
-    if (hasReadAny(readPaths(head(tp, SCAN_BYTES)), entries)) return [];
+    if (hasReadAny(readPaths(head(tp, SCAN_BYTES), { client }), entries)) return [];
     return [reminderText(entries)];
   } catch {
     return [];

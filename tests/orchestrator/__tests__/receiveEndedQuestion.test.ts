@@ -295,3 +295,71 @@ describe('HF2-PULSE B1b: a report that is not a delivery', () => {
     });
   });
 });
+
+// CLW-2 (LOG-8, build plan B5.4): a class U task whose round left only track-result.md (a read-only hand run: no
+// commits) is received without --force: status review, no gate, and a closing line that says set done instead of merge.
+// A code task with no commits still stops as before. The rule and its lines are unit tested in
+// lib/__tests__/receiveReportDelivery.test.ts; these are the two smoke tests of the CLI path.
+describe('CLW-2: receive takes a class U report with no commits', () => {
+  const findings = `RESULT status=DONE branch=queue/A commits=0 migr=- gates=- probe=- ownerQuestions=0 edge=-\n\n## Findings\n\n- The layout is fine.`;
+  /** A running task with a branch at the base (no commits), this round's report, and a quick gate that would be red. */
+  const delivered = (cls: string) => {
+    const p = project([task('A', { class: cls, owned_files: [] })], { gates: { quick: ['node -e "process.exit(1)"'] } });
+    p.run(['start', 'A']);
+    if (!p.g(['branch', '--list', 'queue/A'])) p.g(['branch', 'queue/A']);
+    p.report('A', findings);
+    return p;
+  };
+
+  it('a class U report: review without --force, no gate run, and set done instead of merge', () => {
+    const p = delivered('U');
+    const r = p.run(['receive', 'A']);
+    expect(r.code, r.error + r.out).toBe(0);
+    expect(r.out).toContain('Report delivery: A is class U');
+    expect(r.out).toContain('No quick gate for A');
+    expect(r.out).toMatch(/^REPORT DELIVERY: A delivered a report and no commits/m);
+    expect(r.out).not.toMatch(/^Merge \(/m);
+    // The red quick gate never ran.
+    expect(r.out).not.toMatch(/Gates RED/);
+    const a = p.find('A') as { status: string; result?: { status?: string }; gate_check?: unknown };
+    expect(a.status).toBe('review');
+    expect(a.result?.status).toBe('DONE');
+    expect(a.gate_check).toBeUndefined();
+  });
+
+  it('a PARTIAL report is not taken when the track reply says DONE (fix round 1, M1)', () => {
+    const p = delivered('U');
+    p.report('A', 'RESULT status=PARTIAL branch=queue/A commits=0 migr=- gates=- probe=- ownerQuestions=0 edge=-');
+    // The track's last answer as ravenseat finds it (transcript and time log row), claiming DONE.
+    const session = path.join(p.folder, 'transcripts', 'session1', 'subagents');
+    fs.mkdirSync(session, { recursive: true });
+    const time = new Date().toISOString();
+    const text = 'RESULT status=DONE branch=queue/A commits=0 migr=- gates=- probe=- ownerQuestions=0 edge=-';
+    fs.writeFileSync(
+      path.join(session, 'agent-trackA1.jsonl'),
+      JSON.stringify({ type: 'assistant', timestamp: time, message: { id: 's1', role: 'assistant', content: [{ type: 'text', text }], usage: { input_tokens: 1, output_tokens: 1 } } }) + '\n',
+    );
+    fs.appendFileSync(
+      p.timeLog,
+      JSON.stringify({ time, wave: 'queue', track: 'A', event: 'done', agent_id: 'trackA1', agent_type: 'track', tokens: { input: 1, output: 1 } }) + '\n',
+    );
+    const r = p.run(['receive', 'A']);
+    expect(r.code).toBe(1);
+    expect(r.out).toContain('NO REPORT DELIVERY: A is class U');
+    expect(r.out).toContain('status=PARTIAL: unfinished');
+    expect(r.out).not.toContain('Report delivery: A');
+    // The reply was read (it is the track's word on the old path), but it did not decide the report route.
+    expect(r.out).toContain('The track says: RESULT status=DONE');
+    expect(r.error).toContain('Nothing to receive');
+    expect(p.find('A').status).toBe('running');
+  });
+
+  it('a code task with no commits still stops with Nothing to receive', () => {
+    const p = delivered('K');
+    const r = p.run(['receive', 'A']);
+    expect(r.code).toBe(1);
+    expect(r.error).toContain('Nothing to receive');
+    expect(r.out).not.toContain('NO REPORT DELIVERY');
+    expect(p.find('A').status).toBe('running');
+  });
+});

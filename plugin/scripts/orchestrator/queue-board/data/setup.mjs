@@ -12,7 +12,7 @@
 //
 // Used by: queue-board.mjs (builds ctx; the server start calls refreshLatest), queue-board/api/settings.mjs and
 // queue-board/data/state.mjs (updateNotice).
-// Tested in: lib/__tests__/queueUpdate.test.ts, queueBoardSetupHealth.test.ts, queueBoardSettingsGroups.test.ts, helperCustom.test.ts and the other
+// Tested in: lib/__tests__/queueUpdate.test.ts, queueBoardSetup.test.ts, queueBoardSettingsGroups.test.ts, helperCustom.test.ts and the other
 // tests that start the board server.
 // =============================================================
 import fs from 'node:fs';
@@ -220,10 +220,24 @@ export function setupData(ctx) {
     return value;
   }
 
+  /**
+   * The config as it is on disk now (lib/queueConfig.js config({ fresh: true })); the start config when it cannot be read
+   * or does not parse (configError), so a broken file does not hide a setting the board already had.
+   */
+  function freshConfig() {
+    try {
+      const cfg = require('../../lib/queueConfig.js').config({ fresh: true });
+      return cfg?.configError ? CONFIG : cfg;
+    } catch {
+      return CONFIG; // error-ignored: the start config
+    }
+  }
+
   /** The setup in the settings panel (read only, from the real sources). */
   function setup(queue, stat) {
     // The migrations are shown only when the project has turned on the migration flow (config().migrations.folder).
-    const m = CONFIG.migrations ?? {};
+    // FIX-GCM-PROMPT-1: read fresh, as the other board readers do (tracks.mjs), so a change after the board started shows.
+    const m = freshConfig().migrations ?? {};
     let migrations = null;
     if (m.folder) {
       let files = [];

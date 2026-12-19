@@ -9,7 +9,7 @@
 // UX-1 (at the end): the board chrome above the columns and the bulk bar, with the whole board mounted in jsdom.
 // =============================================================
 /* e2e-ok: already an E2E file (queue.mjs runs); UX-1 mounts the whole board in jsdom here instead of a new E2E file (E2E-RATCHET-1) */
-import { describe, it, expect, beforeEach, afterEach, beforeAll } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, beforeAll, vi } from 'vitest';
 import { mountBoard, resetBoardWindow } from './boardClient';
 import { execFileSync } from 'child_process';
 import { mkdtempSync, rmSync, writeFileSync, readFileSync, existsSync } from 'fs';
@@ -525,7 +525,6 @@ describe('UX-1 the board chrome and the bulk bar (jsdom)', () => {
   const flush = async () => {
     for (let i = 0; i < 8; i++) await new Promise((r) => setImmediate(r));
   };
-  const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
   const $ = (id: string) => document.getElementById(id) as HTMLElement;
   const click = async (e: Element | null) => {
     (e as HTMLElement).click();
@@ -705,16 +704,23 @@ describe('UX-1 the board chrome and the bulk bar (jsdom)', () => {
       const input = $('bulk-label') as HTMLInputElement;
       const dry = () => calls.filter((c) => c.path.startsWith('/api/bulk') && c.body?.dry === true).length;
       const before = dry();
-      input.value = 'ux';
-      input.dispatchEvent(new Event('input', { bubbles: true }));
-      await wait(100);
-      input.value = 'uxa';
-      input.dispatchEvent(new Event('input', { bubbles: true }));
-      await wait(150);
-      // Not yet: the last change was 150 ms ago.
-      expect(dry()).toBe(before);
-      await wait(250);
-      await flush();
+      // Fake setTimeout only (flush uses setImmediate): the 300 ms debounce runs on the test's clock, not a real wait.
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      try {
+        input.value = 'ux';
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+        vi.advanceTimersByTime(100);
+        input.value = 'uxa';
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+        vi.advanceTimersByTime(150);
+        await flush();
+        // Not yet: the last change was 150 ms ago.
+        expect(dry()).toBe(before);
+        vi.advanceTimersByTime(150);
+        await flush();
+      } finally {
+        vi.useRealTimers();
+      }
       expect(dry()).toBe(before + 1);
       expect(calls.filter((c) => c.path.startsWith('/api/bulk')).pop()?.body?.val?.label).toBe('uxa');
     });

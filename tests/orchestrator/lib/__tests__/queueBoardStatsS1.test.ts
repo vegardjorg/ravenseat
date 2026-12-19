@@ -318,7 +318,8 @@ describe('ST-DATA-1 / ST-B: the 5-hour window in the quota tile', () => {
   // with no 5-hour reading (null, or a failed one) shows the 7-day figure alone, with no 5h part.
   it('a 7-day reading with fiveHour null or failed: the weekly figure alone, no 5h part', () => {
     const quota = { used_pct: 30, elapsed_pct: 40, pace_pct: 75, warn: false };
-    for (const fiveHour of [null, { state: 'error', used_pct: null, line: null }]) {
+    // A failed reading that still carries a number (review KS-S53 tests#3 L1): only state 'ok' shows the 5h part.
+    for (const fiveHour of [null, { state: 'error', used_pct: null, line: null }, { state: 'error', used_pct: 42, line: null }]) {
       const t = quotaTile(tiles({ quota, fiveHour }));
       expect(t.startsWith('Quota')).toBe(true);
       expect(t).toContain('30 % 7d');
@@ -329,7 +330,7 @@ describe('ST-DATA-1 / ST-B: the 5-hour window in the quota tile', () => {
 
 // =============================================================
 // ST-C: the Statistics tab's layers 2 and 3 in the DOM (here, not in a file of its own, so the E2E file count holds;
-// the pure parts are in the unit file queueBoardStatsTabs.test.ts):
+// the pure parts are in the unit file queueBoardStatsUnit.test.ts):
 //   - below the tiles four sub-tabs form a keyboard-usable tablist, Cost and tokens first; the chosen tab survives a
 //     redraw (it is kept in the store), and a Needs attention link opens its tab,
 //   - every deep-dive block is a closed fold, and no figure name shows twice on the page,
@@ -350,10 +351,12 @@ describe('ST-C: the four sub-tabs, their folds and figures', () => {
       elSource,
       'const store = globalThis.__stcStore;',
       "const t = { view: 'statistics', stat: { data: null, version: 'v1', error: null } };",
+      // core.js's main (STATS-INSTANT-1: drawStatistics draws into it).
+      "const main = document.createElement('main');",
       statSource,
     ].join('\n');
     (0, eval)(
-      `${src}\n;globalThis.__stcTabs = { HELP_TEXTS, statTabList, lowerSections, topRow, openStatTab, chooseStatTab, refocusTab, qualitySectionOf, machineSectionOf, efficiencySectionOf, waitsBlock, deliveryCard };`,
+      `${src}\n;globalThis.__stcTabs = { HELP_TEXTS, statTabList, lowerSections, topRow, openStatTab, chooseStatTab, refocusTab, qualitySectionOf, machineSectionOf, efficiencySectionOf, waitsBlock, deliveryCard, autonomyTables, drawStatistics, attentionStrip, statFocusLine, costSectionOf, flowSectionOf, t, main };`,
     );
     T = (globalThis as any).__stcTabs;
   });
@@ -661,6 +664,32 @@ describe('ST-C: the four sub-tabs, their folds and figures', () => {
     });
   });
 
+  // ST-INSIGHT-AUTONOMY: the two tables through the real metricsTableOf and el() (queueBoardStatsUnit.test.ts
+  // checks the content with a stub el), so aria-labelledby is read on the DOM and names the h5 above the table.
+  describe('autonomy tables', () => {
+    it('each table carries aria-labelledby, and the id names the h5 heading with the table title', () => {
+      const box = document.createElement('div');
+      document.body.append(box);
+      box.append(
+        ...T.autonomyTables(
+          {
+            steps: { state: 'ok', rows: [{ step: 'receive', completed: 2, failed: 1, manualFirst: 1 }] },
+            agreement: { state: 'ok', min: 5, rows: [{ category: 'dependency', title: 'New libraries', answered: 5, followed: 4, pct: 80, median_answer_min: 30 }] },
+          },
+          14,
+        ),
+      );
+      const tables = [...box.querySelectorAll('table')];
+      expect(tables.map((x) => x.getAttribute('aria-labelledby'))).toEqual(['autonomy-steps-title', 'autonomy-agreement-title']);
+      const titles = ['Automatic steps', 'Agreement with recommendations'];
+      tables.forEach((x, i) => {
+        const h = document.getElementById(x.getAttribute('aria-labelledby')!);
+        expect(h?.tagName).toBe('H5');
+        expect(h!.textContent).toContain(titles[i]);
+      });
+    });
+  });
+
   // Review fix round 1 (M1, M2): the state that lives through the poll redraw (the page is built again every refresh).
   describe('through a redraw', () => {
     it('a focused tab gets the focus back after the rebuild (refocusTab)', () => {
@@ -704,6 +733,92 @@ describe('ST-C: the four sub-tabs, their folds and figures', () => {
     });
   });
 
+  // STATS-INSTANT-1: the frame before any data, each part filled as it arrives, and a panel from its part the same as
+  // from the whole answer (the parts are cut by data/statistics.mjs statPart).
+  describe('STATS-INSTANT-1: the frame first, then the parts', () => {
+    let statPart: (data: unknown, name: string) => any;
+    beforeAll(async () => {
+      ({ statPart } = await import('../../../../plugin/scripts/orchestrator/queue-board/data/statistics.mjs'));
+    });
+    const draw = (stat: Record<string, unknown>) => {
+      T.t.stat = { data: null, version: null, error: null, ...stat };
+      T.main.textContent = '';
+      T.drawStatistics();
+      return T.main as HTMLElement;
+    };
+    const panel = (root: Element, tab: string) => root.querySelector(`[role="tabpanel"][data-tab="${tab}"]`) as HTMLElement;
+    const part = (name: string, d = data()) => ({ days: 14, version: `${name}-v`, data: statPart(d, name), updating: false });
+
+    it('before the first answer: the header, the window choice, the tabs, five tile frames and a skeleton per panel', () => {
+      const root = draw({});
+      expect(root.querySelector('h2')!.textContent).toBe('Statistics');
+      expect(root.querySelectorAll('.stat-window button')).toHaveLength(3);
+      expect(tabs(root).map((b) => b.textContent)).toEqual(['Cost and tokens', 'Flow and speed', 'Quality and autonomy', 'Machine and health']);
+      expect(panels(root)).toHaveLength(4);
+      for (const p of panels(root)) {
+        expect(p.getAttribute('aria-busy')).toBe('true');
+        expect(p.querySelector('.checks-skeleton')).not.toBeNull();
+        expect(p.querySelector('[role="status"]')!.textContent).toContain('Fetching');
+      }
+      expect(shown(root)).toEqual(['cost']);
+      const tiles = root.querySelector('.keyFigures')!;
+      expect(tiles.getAttribute('aria-busy')).toBe('true');
+      expect([...tiles.querySelectorAll('.tile-name')].map((x) => x.textContent)).toEqual([
+        'Cost per merged task',
+        'Done vs added per day',
+        'Right first time',
+        'Open questions',
+        'Quota',
+      ]);
+      expect(root.querySelector('[role="status"]')!.textContent).toBe('Fetching the statistics …');
+      expect(root.textContent).not.toContain('Could not');
+    });
+
+    it('each panel fills as its part arrives; the others keep their skeleton and never take its data', () => {
+      let root = draw({ parts: { machine: part('machine') } });
+      expect(panel(root, 'machine').getAttribute('aria-busy')).toBeNull();
+      expect(panel(root, 'machine').querySelector('.checks-skeleton')).toBeNull();
+      for (const tab of ['cost', 'flow', 'quality']) expect(panel(root, tab).getAttribute('aria-busy')).toBe('true');
+      expect(root.querySelector('.keyFigures')!.getAttribute('aria-busy')).toBe('true');
+      // The summary arrives: the tiles are drawn, the tabs without a part still wait.
+      root = draw({ parts: { machine: part('machine'), summary: part('summary') }, data: statPart(data(), 'summary'), version: 'summary-v' });
+      expect(root.querySelector('.keyFigures')!.getAttribute('aria-busy')).toBeNull();
+      expect(root.querySelectorAll('.keyFigures .tile')).toHaveLength(5);
+      expect(panel(root, 'cost').getAttribute('aria-busy')).toBe('true');
+    });
+
+    it('never: a figure goes missing; each panel and the summary show from their part what they show from the whole answer', () => {
+      const d = data();
+      d.sections.top.quota.warn = true;
+      const whole = T.lowerSections(d);
+      for (const [i, tab] of ['cost', 'flow', 'quality', 'machine'].entries()) {
+        const fromPart = draw({ parts: { [tab]: part(tab, d) } });
+        expect(panel(fromPart, tab).textContent, tab).toBe(whole[i].textContent);
+        expect(panel(fromPart, tab).querySelectorAll('svg, table, .stat-card').length, tab).toBe(whole[i].querySelectorAll('svg, table, .stat-card').length);
+      }
+      const s = statPart(d, 'summary');
+      expect(T.topRow(s).textContent).toBe(T.topRow(d).textContent);
+      expect(T.attentionStrip(s)!.textContent).toBe(T.attentionStrip(d)!.textContent);
+      expect(T.statFocusLine(s)?.textContent).toBe(T.statFocusLine(d)?.textContent);
+    });
+
+    it('an answer that is being rebuilt says "Updating" (a status, not an alert) over the last figures', () => {
+      const p = { ...part('summary'), updating: true };
+      const root = draw({ parts: { summary: p }, data: p.data, version: p.version });
+      const line = root.querySelector('.stat-state')!;
+      expect(line.getAttribute('role')).toBe('status');
+      expect(line.textContent).toContain('Updating');
+      expect(root.querySelectorAll('.keyFigures .tile')).toHaveLength(5);
+    });
+
+    it('a failure before any part arrived: the header and one alert line, no skeletons that never fill', () => {
+      const root = draw({ error: 'HTTP 503' });
+      expect(root.querySelector('h2')!.textContent).toBe('Statistics');
+      expect(root.querySelector('[role="alert"]')!.textContent).toBe('Could not build the statistics: HTTP 503');
+      expect(root.querySelector('.checks-skeleton')).toBeNull();
+    });
+  });
+
   // Last: a fold opened stays open for the rest of the session (on purpose), so this runs after the closed-fold checks.
   describe('a Needs attention link', () => {
     it('opens its tab; a fold id opens the fold in its tab, and it stays open over a redraw', () => {
@@ -718,6 +833,114 @@ describe('ST-C: the four sub-tabs, their folds and figures', () => {
       page();
       expect((document.getElementById('stat-section-efficiency') as HTMLDetailsElement).open).toBe(true);
     });
+  });
+});
+
+// =============================================================
+// FIX-STATS-INSIGHTS-2 (external review 18.12, plans/ext-review-1812-verify.md H1, M12, M13):
+//   - the 1 h cache verdict counts only subagent roles that wrote at 1 h, never the orchestrator row,
+//   - a role's fix rate says too few from its finished tasks, not its agents,
+//   - a window where every CI run timed out (none judged) shows the CI row as its own state, not no row.
+// =============================================================
+describe('FIX-STATS-INSIGHTS-2: the 1 h cache verdict, the fix rate basis and the all-timeout CI row', () => {
+  let B: Record<string, any>;
+  let D: Record<string, any>;
+  const DAY = 86_400_000;
+  const now = Date.now();
+  const ago = (d: number) => new Date(now - d * DAY).toISOString();
+
+  beforeAll(async () => {
+    const src = [
+      readFileSync(join(CLIENT, 'board', 'helptexts.js'), 'utf8'),
+      readFileSync(join(CLIENT, 'board', 'tips.js'), 'utf8'),
+      elSource,
+      'const store = { getItem: () => null, setItem: () => {} };',
+      "const t = { view: 'board' };",
+      statSource,
+    ].join('\n');
+    (0, eval)(`${src}\n;globalThis.__insights2 = { ciPassRow, deliveryCard, rolesModelsCard, rolesRowCells, cache1hAttention };`);
+    B = (globalThis as any).__insights2;
+    D = await import('../../../../plugin/scripts/orchestrator/queue-board/data/statistics.mjs');
+  });
+
+  // Six track agents over three finished tasks; each agent wrote 300k at 1 h and read half its cache after 5 min.
+  const events = [1, 2, 3, 4, 5, 6].map((i) => ({
+    time: ago(1),
+    type: 'track',
+    agent: `a${i}`,
+    usd: 2,
+    tokens: { output: 1000, cache_read: 10_000, cache_written_1h: 300_000 },
+    cache_read_after_5m: 5_000,
+  }));
+  // The main session: a large cache read, none after 5 min (it is never governed by subagentPromptCacheTtl).
+  const orchestrator = {
+    state: 'ok',
+    sessions: 3,
+    usd: 4,
+    by_kind: { input: 1, cache_read: 1, cache_write: 1, cache_expiry: 0, output: 1 },
+    tokens: { input: 1, output: 1, cache_read: 50_000_000, cache_written_5m: 0, cache_written_1h: 2_000_000, cache_read_after_5m: 0 },
+  };
+  const task = (id: string) => ({
+    id,
+    status: 'done',
+    class: 'K',
+    started: ago(1),
+    cost: { usd: 3, agents: [{ agent: `${id}-a`, type: 'track', usd: 3 }], phases: { fix_rounds: 1 } },
+  });
+  const input = () => ({
+    events,
+    rows: [],
+    queue: { tasks: [task('A'), task('B'), task('C')] },
+    orchestrator,
+    from: now - 14 * DAY,
+    to: now + 1,
+    isReviewer: () => false,
+  });
+
+  it('H1: an orchestrator row with no read after 5 min never turns the subagents\' 1 h verdict into a 5m advice', () => {
+    const { roles } = D.rolesAndModels(input());
+    expect(roles.cache1h).toMatchObject({ written: 1_800_000, read_after_5m_pct: 50, verdict: '1h', attention: false });
+    expect(B.cache1hAttention(roles.cache1h)).toBeNull();
+    // A role that wrote nothing at 1 h ran with the 5 min cache: its reads do not count either.
+    const five = { name: 'security', tokens: { cache_written_1h: 0, cache_read: 1_000_000, cache_read_after_5m: 0 } };
+    const sub = { name: 'track', tokens: { cache_written_1h: 2e6, cache_read: 1000, cache_read_after_5m: 500 } };
+    expect(D.cache1hLine([sub, five])).toMatchObject({ read_after_5m_pct: 50, verdict: '1h', attention: false });
+    // The subagents themselves under 10 % still give the advice.
+    const low = { name: 'track', tokens: { cache_written_1h: 2e6, cache_read: 1000, cache_read_after_5m: 50 } };
+    expect(D.cache1hLine([low, { name: 'orchestrator', tokens: orchestrator.tokens }])).toMatchObject({ written: 2e6, verdict: '5m', attention: true });
+  });
+
+  it('M13: the role row carries its finished tasks, and too few is read from them, not from the agents', () => {
+    const { roles } = D.rolesAndModels(input());
+    const track = roles.rows.find((r: any) => r.name === 'track');
+    expect(track).toMatchObject({ runs: 6, tasks: 3, fix_rate: 1 });
+    expect(roles.rows.find((r: any) => r.name === 'orchestrator').tasks).toBeNull();
+    // Six agents, three tasks: too few, never a percent from three tasks.
+    expect(B.rolesRowCells(track)).toEqual(['track', '6', '$12.00', 'too few']);
+    expect(B.rolesRowCells({ name: 'x', runs: 2, tasks: 5, usd: 1, fix_rate: 0.2 })[3]).toBe('20 %');
+    // A Model or Effort row (no tasks field: its runs are tasks) keeps its runs as the basis.
+    expect(B.rolesRowCells({ name: 'opus', runs: 5, usd: 1, fix_rate: 0.2 })[3]).toBe('20 %');
+    const card = B.rolesModelsCard({ roles }, 14, 'role');
+    expect(card.textContent).toContain('Under 5 finished tasks: too few for a fix rate.');
+    // Never: a figure goes missing; the Agents column still shows the agents.
+    const cells = [...card.querySelectorAll('tbody tr')].map((r: Element) => [...r.children].map((c) => c.textContent));
+    expect(cells.find((r) => r[0] === 'track')).toEqual(['track', '6', '$12.00', 'too few']);
+    expect(cells.find((r) => r[0] === 'Orchestrator')![1]).toBe('3');
+  });
+
+  it('M12: a window where every CI run timed out shows the CI row as none judged, not as no row', () => {
+    const allOut = D.ciPassRate(
+      ['timeout', 'timeout', 'timeout', 'infra'].map((verdict) => ({ time: ago(1), event: 'ciWatch', verdict })),
+      { from: now - 14 * DAY, to: now + 1 },
+    );
+    expect(allOut).toMatchObject({ state: 'ok', judged: 0, timeout: 3, infra: 1, rate_pct: null });
+    expect(B.ciPassRow(allOut)).toMatchObject({ value: 'none judged', detail: 'no run ended green or red; 3 timed out, 1 infrastructure', of: null });
+    const flow = { fixRounds: { per_task: null, started: 0 }, firstPass: { merged: 0 }, baseGate: { verdicts: 0 }, mergeConflicts: { per_week: 0, count: 0, files: 0 } };
+    const rows = [...B.deliveryCard(flow, allOut).querySelectorAll('tbody tr')].map((r: Element) => [...r.children].map((c) => c.textContent));
+    expect(rows.find((r) => r[0] === 'CI pass rate after push')).toEqual(['CI pass rate after push', 'none judged', 'no run ended green or red; 3 timed out, 1 infrastructure']);
+    // A window with judged pushes keeps its rate; one with nothing at all keeps no row.
+    expect(B.ciPassRow({ state: 'ok', green: 4, red: 1, timeout: 2, judged: 5, rate_pct: 80 })).toMatchObject({ value: '80 %', of: 5 });
+    expect(B.ciPassRow({ state: 'empty', green: 0, red: 0, none: 0, timeout: 0, infra: 0, judged: 0, rate_pct: null }).of).toBe(0);
   });
 });
 /* eslint-enable @typescript-eslint/no-explicit-any */

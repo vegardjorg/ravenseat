@@ -159,7 +159,8 @@ function record(x, o = {}) {
     if (testRunWithoutLog(o, o.env ?? process.env)) return false;
     const cfg = o.cfg ?? require('./queueConfig.js').config();
     if (!enabled(cfg)) return false;
-    const log = o.log ?? require('./queueConfig.js').timeLog();
+    // TEST-PROD-BUGS-1: the log follows the env and config this call got, as the skip decision above does.
+    const log = o.log ?? require('./queueConfig.js').timeLog(o.env ?? process.env, cfg);
     require('./timeLogArchive.js').appendText(log, `${JSON.stringify(row(x))}\n`);
     return true;
   } catch {

@@ -313,6 +313,10 @@ async function cmdImport(json) {
     );
   }
 
+  // H2: the timer's poll file learns the import at once (seen, imported as the new id), so the issue stops counting as
+  // new in the pulse, decide, the brief and the board. Only an existing file of this repo; never a new file.
+  if (!dry && (plans.length || added.length || skipped.length)) markImportedInPoll(repo);
+
   if (json) {
     console.log(JSON.stringify({ ok: !failed.length, dry, repo, plans, tasks: added, skipped, failed, suspicious: lines, bodies, bodyNotes: bodyLines }));
     if (failed.length) process.exit(1);
@@ -351,6 +355,49 @@ function writeStore(store) {
   require('./lib/store/fileBackend.js').writeJson(pollFile(), store);
 }
 
+/**
+ * One short read-change-write of the poll file under the store lock (lib/store/index.js withLock, FIX-ISSUES-POLL-1
+ * M18), so a poll, the pulse, an import and the board's Dismiss or Later never write over each other. fn gets the store
+ * read under the lock and returns the new one, or null to write nothing. gh never runs inside: callers fetch first.
+ * Returns what fn returned (null: nothing written).
+ */
+function updateStore(fn, { lockWaitMs } = {}) {
+  return require('./lib/store/index.js')
+    .openStore({ folder: FOLDER, ...(lockWaitMs != null ? { lockWaitMs } : {}) })
+    .withLock(() => {
+      const next = fn(readStore());
+      if (next) writeStore(next);
+      return next ?? null;
+    });
+}
+
+/** The task or plan id each issue of `repo` is linked to now (H2), as linked(number) for GI.markLinked. */
+function linkedIn(repo) {
+  const { tasks, entries } = linkedNow();
+  return (n) => (repo ? GI().alreadyLinked({ repo, number: n }, tasks, entries) : null);
+}
+
+/** The pulse waits at most this long for the store lock; then it says nothing this time (information only). */
+const PULSE_LOCK_WAIT_MS = 2_000;
+
+/**
+ * After an import (H2): every issue of the poll file the queue or the plan register now links to is marked seen and
+ * imported. Only when the file exists and holds this repo. Never stops the import: the next pulse reconciles too.
+ */
+function markImportedInPoll(repo) {
+  try {
+    if (!fs.existsSync(pollFile())) return;
+    const linked = linkedIn(repo);
+    updateStore((s) => {
+      if (String(s.repo ?? '').toLowerCase() !== String(repo).toLowerCase()) return null;
+      const m = GI().markLinked(s, linked);
+      return m.changed.length ? m.store : null;
+    });
+  } catch {
+    // error-ignored: the import itself is done; issuesPulseLines marks the link on the next pulse
+  }
+}
+
 /** A kicked background fetch counts as running this long, so two pulses close together start one fetch. */
 const KICK_HOLD_MS = 60_000;
 
@@ -380,20 +427,41 @@ export function issuesPulseLines({ kick = false, now = Date.now() } = {}) {
     if (queueBranchId()) return [];
     const setup = GI().pollSetup(CONFIG);
     if (!setup.enabled) return [];
-    let store = readStore();
     const lines = [];
-    const fail = GI().failureLine(store);
-    if (fail) {
-      lines.push(fail);
-      store = { ...store, lastError: { ...store.lastError, shown: true } };
-    }
-    let dirty = Boolean(fail);
-    const kickedAt = Date.parse(store.kickedAt ?? '');
-    if (kick && GI().pollDue(store, now, setup) && !(Number.isFinite(kickedAt) && now - kickedAt < KICK_HOLD_MS) && kickPoll()) {
-      store = { ...store, kickedAt: new Date(now).toISOString() };
-      dirty = true;
-    }
-    if (dirty) writeStore(store);
+    let doKick = false;
+    // Linked issues first (H2: an import or an `add --issue` stops counting as new on the next pulse).
+    const before = readStore();
+    const linked = before.repo && Object.keys(before.issues).length ? linkedIn(before.repo) : null;
+    let store = before;
+    updateStore(
+      (s) => {
+        let next = s;
+        let dirty = false;
+        if (linked) {
+          const m = GI().markLinked(next, linked);
+          if (m.changed.length) {
+            next = m.store;
+            dirty = true;
+          }
+        }
+        const fail = GI().failureLine(next, CLI);
+        if (fail) {
+          lines.push(fail);
+          next = { ...next, lastError: { ...next.lastError, shown: true } };
+          dirty = true;
+        }
+        // M18: kickedAt is saved before the child starts, so two pulses close together start one fetch.
+        const kickedAt = Date.parse(next.kickedAt ?? '');
+        if (kick && GI().pollDue(next, now, setup) && !(Number.isFinite(kickedAt) && now - kickedAt < KICK_HOLD_MS)) {
+          next = { ...next, kickedAt: new Date(now).toISOString() };
+          dirty = doKick = true;
+        }
+        store = next;
+        return dirty ? next : null;
+      },
+      { lockWaitMs: PULSE_LOCK_WAIT_MS },
+    );
+    if (doKick) kickPoll();
     const count = GI().newCountLine(store, CLI);
     if (count) lines.unshift(count);
     return lines;
@@ -416,19 +484,27 @@ async function cmdPoll(json) {
     return;
   }
   const now = new Date();
-  let store = readStore();
-  if (a.includes('--if-due') && !GI().pollDue(store, now.getTime(), setup)) {
-    say(`ISSUES: not due yet (every ${setup.interval}; last try ${store.lastTry}).`, { ok: true, enabled: true, fetched: false, due: false });
+  const iso = now.toISOString();
+  const ifDue = a.includes('--if-due');
+  const repo = IL().originRepo(RV().remoteUrlOf(GIT_ROOT, CONFIG.remote ?? 'origin'));
+  // The due check and lastTry in one short step under the store lock (M18), so two polls never both fetch; written
+  // before gh runs, so a second poll in the same minute is not due. gh runs outside the lock.
+  let notDue = null;
+  updateStore((s) => {
+    if (ifDue && !GI().pollDue(s, now.getTime(), setup)) {
+      notDue = s;
+      return null;
+    }
+    return repo ? { ...s, lastTry: iso } : null;
+  });
+  if (notDue) {
+    say(`ISSUES: not due yet (every ${setup.interval}; last try ${notDue.lastTry}).`, { ok: true, enabled: true, fetched: false, due: false });
     return;
   }
-  const iso = now.toISOString();
-  const repo = IL().originRepo(RV().remoteUrlOf(GIT_ROOT, CONFIG.remote ?? 'origin'));
   let failed = null;
   let list = null;
   if (!repo) failed = { kind: 'no-repo', message: `the ${CONFIG.remote ?? 'origin'} remote is not a GitHub repo`, fix: `turn the timer off (${CLI} settings set issues.poll.enabled off) or set the remote` };
   else {
-    // Written before gh runs, so a second poll in the same minute is not due.
-    writeStore({ ...store, lastTry: iso });
     const run = await ghRunner();
     const r = run(GI().pollArgs(repo), { env: { ...process.env, ...GI().POLL_ENV }, timeoutMs: GI().POLL_TIMEOUT_MS });
     if (r.timedOut) failed = { kind: 'network', message: 'gh did not answer in time', fix: 'check the network; the timer tries again' };
@@ -438,31 +514,33 @@ async function cmdPoll(json) {
       if (!list) failed = { kind: 'other', message: 'gh answered something that is not an issue list', fix: `run ${CLI} issues list to see it` };
     }
   }
-  store = readStore();
   if (failed) {
-    writeStore(GI().markFailed(store, failed, iso));
+    updateStore((s) => GI().markFailed(s, failed, iso));
     say(`ISSUES: not fetched: ${failed.message}. Fix: ${failed.fix}.`, { ok: false, enabled: true, fetched: false, failure: failed.kind });
     return;
   }
-  const { tasks, entries } = linkedNow();
-  const next = GI().mergeFetched(store, list, { repo, now: iso, linked: (n) => GI().alreadyLinked({ repo, number: n }, tasks, entries) });
-  writeStore(next);
+  // Read outside the lock (the queue has its own); the merge itself is one short step under the store lock, on the
+  // store as it is then, so a Dismiss or Later made while gh ran is kept.
+  const linked = linkedIn(repo);
+  const next = updateStore((s) => GI().mergeFetched(s, list, { repo, now: iso, linked }));
   const fresh = GI().newIssues(next).length;
   say(`ISSUES: ${list.length} open in ${repo}, ${fresh} new.${fresh ? ` See them: ${CLI} issues review` : ''}`, { ok: true, enabled: true, fetched: true, open: list.length, new: fresh });
 }
 
 /** `ravenseat issues review [--json]`: the fetched issues not handled yet; the new ones become seen. */
 function cmdReview(json) {
-  const store = readStore();
-  const { tasks, entries } = linkedNow();
-  // An issue imported since the last fetch counts as imported now.
-  for (const x of Object.values(store.issues))
-    if (x && !x.imported && store.repo) x.imported = GI().alreadyLinked({ repo: store.repo, number: x.number }, tasks, entries);
+  const linked = linkedIn(readStore().repo);
+  let store = null;
+  let fresh = new Set();
+  // One short step under the store lock (M18): an issue imported since the last fetch counts as imported now (H2), and
+  // the new ones become seen.
+  updateStore((s) => {
+    store = GI().markLinked(s, linked).store;
+    fresh = new Set(GI().newIssues(store).map((x) => x.number));
+    return store.fetchedAt || fresh.size ? GI().markIssues(store, [...fresh], 'seen').store : null;
+  });
   const list = GI().reviewIssues(store);
-  const fresh = new Set(GI().newIssues(store).map((x) => x.number));
   const setup = GI().labelMapSetup(CONFIG);
-  const marked = GI().markIssues(store, [...fresh], 'seen').store;
-  if (store.fetchedAt || fresh.size) writeStore(marked);
   const rows = list.map((x) => ({ ...x, new: fresh.has(x.number), would: GI().routeFor(x, setup) }));
   const suspicious = list.flatMap((x) => GI().suspiciousLines(x.number, { title: x.title }));
   if (json) {
@@ -499,8 +577,11 @@ function cmdMark(sub) {
     numbers.push(n);
   }
   if (!numbers.length) die(usage(), 2);
-  const r = GI().markIssues(readStore(), numbers, sub === 'dismiss' ? 'dismissed' : 'seen');
-  if (r.done.length) writeStore(r.store);
+  let r = null;
+  updateStore((s) => {
+    r = GI().markIssues(s, numbers, sub === 'dismiss' ? 'dismissed' : 'seen');
+    return r.done.length ? r.store : null;
+  });
   if (r.done.length) console.log(`${sub === 'dismiss' ? 'Dismissed' : 'Left for later'}: ${r.done.map((n) => `#${n}`).join(', ')}.`);
   if (r.unknown.length) console.log(`Not in the fetched list: ${r.unknown.map((n) => `#${n}`).join(', ')} (${CLI} issues review).`);
   if (!r.done.length) process.exit(1);

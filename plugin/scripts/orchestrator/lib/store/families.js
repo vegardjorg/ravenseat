@@ -181,7 +181,11 @@ const LIST = [
   { name: 'release-notes', trust: 'public', dir:'release-notes', kind: 'blob', backend: 'file-only', note: 'release notes drafts' },
   { name: 'ask', trust: 'public', dir: 'ask', kind: 'blob', backend: 'file-only', note: 'ask bundles per task' },
   { name: 'xreview', trust: 'public', dir: 'xreview', kind: 'blob', backend: 'file-only', writers: ['main'], share: 'never', note: 'change packages for a review run by hand, <id>-<sha12>.md (cli/xreview.mjs)' },
-  { name: 'issues', trust: 'public', dir: 'issues', kind: 'blob', backend: 'file-only', note: 'issue bodies (cli/issues.mjs)' },
+  // FIX-ISSUES-POLL-1 H3: written by the main session only (cli/issues.mjs refuses on a queue branch) and never shared.
+  // The poll file is read as data (lib/githubIssues.js parseStore rebuilds every field, failureLine words a failure from
+  // a fixed table, the link is built from the repo and the number). track-denied (ISSUES-POLL-GUARD-1): lib/writeGuard.js
+  // PROTECTED denies the issues folder directly under the data folder (storeRegister.test.ts keeps the two lists equal).
+  { name: 'issues', trust: 'track-denied', dir: 'issues', kind: 'blob', backend: 'file-only', writers: ['main'], share: 'never', note: 'issue bodies (issues import --with-body) and the timer poll file poll.json (cli/issues.mjs)' },
   { name: 'suggestions', trust: 'public', dir: 'suggestions', kind: 'collection', note: 'suggestions' },
   { name: 'setup-base', trust: 'public', dir: 'setup-base', kind: 'blob', backend: 'file-only', share: 'never', owner: 'lib/setupMerge.js', note: 'the plugin text setup last wrote per copy, the base of the three-way merge of setup --update (lib/setupMerge.js)' },
   { name: 'setup-merge', trust: 'public', dir: 'setup-merge', kind: 'blob', backend: 'file-only', share: 'never', owner: 'lib/setupMerge.js', note: 'merges with conflict markers saved for the owner by setup --update (lib/setupMerge.js)' },
@@ -231,6 +235,8 @@ const LIST = [
   { name: 'push-async', trust: 'public', file: 'push-async.json', kind: 'cache', onCorrupt: 'skip', share: 'never', owner: 'lib/autoPush.js', note: 'the background push of push mode per-merge: status (pushing, ok, failed, blocked), sha, attempts, the pending tip; display only, every push decision is read again (lib/autoPush.js STATUS_FILE)' },
   // ---- GITFLOW-3 ------------------------------------------------------------------------------------------------------
   { name: 'git-sync-auto', trust: 'public', file: 'git-sync-auto.json', kind: 'cache', writers: ['main'], onCorrupt: 'skip', share: 'never', owner: 'cli/sync.mjs', note: "the pulse's fetch throttle for the automatic fast-forward sync: the last fetch time and its state; a throttle only, every sync decision reads git again (cli/sync.mjs AUTO_STATE, GITFLOW-3)" },
+  // ---- AG-HOST-SETUP-1 ------------------------------------------------------------------------------------------------
+  { name: 'antigravity-package', trust: 'track-denied', dir: 'antigravity', kind: 'blob', backend: 'file-only', writers: ['main'], onCorrupt: 'skip', share: 'never', owner: 'lib/clients/antigravity/packageBuild.js', note: 'ravenseat setup --client antigravity: the built plugin package (build/<name>/, with PORT-NOTES.md) and the install backups (backups/<id>/install.json and previous/); undo re-checks the install folder and needs --apply (lib/clients/antigravity/packageBuild.js)' },
 ];
 
 const FAMILIES = LIST.map((f) => Object.freeze({ ...BASE, ...f, writers: Object.freeze([...(f.writers ?? BASE.writers)]), match: Object.freeze([...(f.match ?? [])]) }));

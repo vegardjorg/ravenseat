@@ -842,14 +842,24 @@ function readLine(command, depth, opts) {
   // pg3 fix round 1: root is the whole command line (a script file counts only when the line writes it); fresh marks
   // the text of a `$( … )` the a23dc05c reading never read (nested parens, an assignment-only word).
   const rc = { root: opts.root ?? s, fresh: Boolean(opts.fresh) };
-  const readings = [readCommands(s, depth, false, ps, rc)];
-  if (/\\/.test(s)) readings.push(readCommands(s, depth, true, ps, rc));
+  // DECIDE-APPLY-NODIALOG-1: kinds[i] names the shell whose reading readings[i] can be ('posix' bash, 'ps' PowerShell,
+  // 'both', 'none'), so a rule may ask what the running shell sees. A plain reading is bash's only without a backslash
+  // (bash escapes with it) and PowerShell's only without a backtick (PowerShell escapes with that).
+  const plainKind = (x) => (/\\/.test(x) ? (x.includes('`') ? 'none' : 'ps') : x.includes('`') ? 'posix' : 'both');
+  const kinds = [];
+  const readings = [];
+  const add = (reading, kind) => {
+    readings.push(reading);
+    kinds.push(kind);
+  };
+  add(readCommands(s, depth, false, ps, rc), plainKind(s));
+  if (/\\/.test(s)) add(readCommands(s, depth, true, ps, rc), 'posix');
   // rest5 fix round 2: a line with a backtick is also read as PowerShell does, where the backtick is the escape
   // character (see powershellEscapes), not a substitution.
-  if (s.includes('`')) readings.push(readCommands(powershellEscapes(s), depth, false, ps, rc));
+  if (s.includes('`')) add(readCommands(powershellEscapes(s), depth, false, ps, rc), 'ps');
   // pg3: PowerShell also takes the typographic quotes (“ ” „ and ‘ ’ ‚ ‛) as quotes, so `"x”; git push …; “y"` is
   // three statements there; such a line is also read with them as plain quotes.
-  if (/[‘-„]/.test(s)) readings.push(readCommands(s.replace(/[“-„]/g, '"').replace(/[‘-‛]/g, "'"), depth, false, ps, rc));
+  if (/[‘-„]/.test(s)) add(readCommands(s.replace(/[“-„]/g, '"').replace(/[‘-‛]/g, "'"), depth, false, ps, rc), 'ps');
   // gh1 fix round 1 (items 1-2): a line with a heredoc or a PowerShell here-string is also read with the bodies taken
   // out (withoutHeredocBodies), so an apostrophe in a body cannot hide the lines after it.
   const scan = heredocScan(s);
@@ -859,16 +869,16 @@ function readLine(command, depth, opts) {
   // is never paired there); a nested reading of `$((1<<2))` (the text `(1<<2)`) would be a false unsure.
   if (scan.unpaired && depth === 0) readings[0].unsure.push(HEREDOC_UNPAIRED);
   if (bodies !== s) {
-    readings.push(readCommands(bodies, depth, false, ps, rc));
-    if (/\\/.test(bodies)) readings.push(readCommands(bodies, depth, true, ps, rc));
+    add(readCommands(bodies, depth, false, ps, rc), plainKind(bodies));
+    if (/\\/.test(bodies)) add(readCommands(bodies, depth, true, ps, rc), 'posix');
   }
   // gh1 (security review, HIGH): a line with `#` is also read without its comments, as bash reads them and as PowerShell
   // reads them (withoutComments), so an apostrophe in a comment cannot hide the next line; with the bodies out too.
   for (const base of bodies !== s ? [s, bodies] : [s])
     if (base.includes('#')) {
-      readings.push(readCommands(withoutComments(base, 'posix'), depth, /\\/.test(base), ps, rc));
+      add(readCommands(withoutComments(base, 'posix'), depth, /\\/.test(base), ps, rc), 'posix');
       const p = withoutComments(base, 'ps');
-      readings.push(readCommands(p.includes('`') ? powershellEscapes(p) : p, depth, false, ps, rc));
+      add(readCommands(p.includes('`') ? powershellEscapes(p) : p, depth, false, ps, rc), 'ps');
     }
   // readings (gh1 fix round 1): each reading's commands on their own, so the push guard can ask whether one reading saw
   // every call the line starts (lib/pushGuard.js lostCalls). all: every reading's commands one after the other, one
@@ -878,6 +888,7 @@ function readLine(command, depth, opts) {
     commands: onePerPlace(readings.map((r) => r.commands)),
     unsure: readings.flatMap((r) => r.unsure),
     readings: readings.map((r) => r.all),
+    kinds,
     all: readings.flatMap((r) => r.all),
   };
 }

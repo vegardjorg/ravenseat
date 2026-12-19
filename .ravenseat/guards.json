@@ -1412,7 +1412,7 @@
         "signature": "b28fd152f0fd",
         "lesson": "eslint: <n>:<line> error vi.spyOn moves every test in this file to the E2E fork pool (scripts/test-pools.mjs UNIT_SIGNS): move the test that needs it to an E2E test file, or mark this file /* e2e-ok: <reason…"
       },
-      "command": "node --test tests/guards/insp-53.test.mjs",
+      "command": "node --test tests/guards/insp-46.test.mjs",
       "task": "INSP-53",
       "built": "2026-12-17",
       "status": "active",
@@ -1552,7 +1552,7 @@
         "signature": "99351f86159f",
         "lesson": "eslint: <n>:<line> error @vitest-environment jsdom moves every test in this file to the E2E fork pool (scripts/test-pools.mjs UNIT_SIGNS): move the test that needs it to an E2E test file, or mark this file /…"
       },
-      "command": "node --test tests/guards/insp-63.test.mjs",
+      "command": "node --test tests/guards/insp-46.test.mjs",
       "task": "INSP-63",
       "built": "2026-12-18",
       "status": "active",
@@ -1614,6 +1614,206 @@
       },
       "command": null,
       "task": "GATE-30",
+      "built": "2026-12-18",
+      "status": "active",
+      "measures": {
+        "runs": null,
+        "redRuns": null,
+        "caughtSince": null,
+        "lastRed": null
+      }
+    },
+    {
+      "id": "G-52",
+      "title": "scan pinned cases in quick gate",
+      "explain": "The WINHIDE-3 detached-start scan's pinned cases run in test:guards, so a merge that keeps a broad pass rule next to a narrow one goes red before merge.",
+      "kind": "gate",
+      "against": {
+        "signature": null,
+        "lesson": "a merge of two fixes to one scan kept the broad rule next to the narrow one, so the narrow rule's ow"
+      },
+      "command": "node --test tests/guards/gate-31.test.mjs",
+      "task": "GATE-31",
+      "built": "2026-12-18",
+      "status": "active",
+      "measures": {
+        "runs": null,
+        "redRuns": null,
+        "caughtSince": null,
+        "lastRed": null
+      }
+    },
+    {
+      "id": "G-53",
+      "title": "Stand-in gets every runner option",
+      "explain": "Every option ghRunner's real gh path reads must also reach the QUEUE_GH test stand-in, so tests can see it.",
+      "kind": "gate",
+      "against": {
+        "signature": null,
+        "lesson": "A test stand-in that drops an option (timeoutMs) makes the CLI test unable to see that option ever r"
+      },
+      "command": "node --test tests/guards/gate-33.test.mjs",
+      "task": "GATE-33",
+      "built": "2026-12-18",
+      "status": "active",
+      "measures": {
+        "runs": null,
+        "redRuns": null,
+        "caughtSince": null,
+        "lastRed": null
+      }
+    },
+    {
+      "id": "G-54",
+      "title": "Settings row and its doc row in one change",
+      "explain": "A track that adds or renames a settings registry row adds its configuration.md row in the same change (ask for the file with edit --add-files) and runs settingsRegistry.test.ts in its targeted tests.",
+      "kind": "instruction",
+      "against": {
+        "signature": "ce1136adef21",
+        "lesson": "a settings row landed without its configuration.md row"
+      },
+      "command": null,
+      "task": "INSP-66",
+      "built": "2026-12-18",
+      "status": "active",
+      "measures": {
+        "runs": null,
+        "redRuns": null,
+        "caughtSince": null,
+        "lastRed": null
+      }
+    },
+    {
+      "id": "G-55",
+      "title": "No new E2E file without the owner's raise",
+      "explain": "Put new cases in an existing E2E file or a unit test in tests/orchestrator/lib/__tests__; a new E2E (spawn) test file needs the owner's e2eFiles max raise asked for before it is written.",
+      "kind": "instruction",
+      "against": {
+        "signature": "517883457789",
+        "lesson": "a track wrote a new E2E test file past the e2eFiles max"
+      },
+      "command": null,
+      "task": "INSP-67",
+      "built": "2026-12-18",
+      "status": "active",
+      "measures": {
+        "runs": null,
+        "redRuns": null,
+        "caughtSince": null,
+        "lastRed": null
+      }
+    },
+    {
+      "id": "G-56",
+      "title": "Agent text writer gets its sink row",
+      "explain": "A module that writes files and reads agent text gets its lib/sinkRegister.js row in the same change, and the track runs sinkRegister.test.ts in its targeted tests.",
+      "kind": "instruction",
+      "against": {
+        "signature": "b7da3ddb492d",
+        "lesson": "a file writer reading agent text landed without its sinkRegister row"
+      },
+      "command": null,
+      "task": "INSP-68",
+      "built": "2026-12-18",
+      "status": "active",
+      "measures": {
+        "runs": null,
+        "redRuns": null,
+        "caughtSince": null,
+        "lastRed": null
+      }
+    },
+    {
+      "id": "G-57",
+      "title": "CLI test in a unit-pool lib file",
+      "explain": "A child_process or runNode case in a lib test file moves it to the E2E pool; put the case in the command's existing E2E file (BASELINE) instead.",
+      "kind": "gate",
+      "against": {
+        "signature": "cb790b50de59",
+        "lesson": "a CLI test case put in a unit-pool lib test file"
+      },
+      "command": "node --test tests/guards/insp-69.test.mjs",
+      "task": "INSP-69",
+      "built": "2026-12-18",
+      "status": "active",
+      "measures": {
+        "runs": null,
+        "redRuns": null,
+        "caughtSince": null,
+        "lastRed": null
+      }
+    },
+    {
+      "id": "G-58",
+      "title": "STANDARD key without a settings row",
+      "explain": "A new STANDARD default lands with its settings registry row or INTERNAL entry in the same change, also when it comes as a WIRE line.",
+      "kind": "gate",
+      "against": {
+        "signature": "5415ec37f1bf",
+        "lesson": "a STANDARD default landed without its settings row"
+      },
+      "command": "node --test tests/guards/insp-70.test.mjs",
+      "task": "INSP-70",
+      "built": "2026-12-18",
+      "status": "active",
+      "measures": {
+        "runs": null,
+        "redRuns": null,
+        "caughtSince": null,
+        "lastRed": null
+      }
+    },
+    {
+      "id": "G-59",
+      "title": "Claude folder built from the home folder",
+      "explain": "Claude Code's folder comes from claudeDir() in lib/clients/claude/folder.js, never homedir joined with .claude.",
+      "kind": "gate",
+      "against": {
+        "signature": "f505e91cda48",
+        "lesson": "a module built the Claude folder from the home folder"
+      },
+      "command": "node --test tests/guards/insp-71.test.mjs",
+      "task": "INSP-71",
+      "built": "2026-12-18",
+      "status": "active",
+      "measures": {
+        "runs": null,
+        "redRuns": null,
+        "caughtSince": null,
+        "lastRed": null
+      }
+    },
+    {
+      "id": "G-60",
+      "title": "Held ask read as hard deny",
+      "explain": "A red team test that picks a deny from hook outputs must tell a held ask (no-dialog default) from a hard deny, or it passes when the guard only asks.",
+      "kind": "gate",
+      "against": {
+        "signature": null,
+        "lesson": "held-ask-read-as-hard-deny"
+      },
+      "command": "node --test tests/guards/gate-34.test.mjs",
+      "task": "GATE-34",
+      "built": "2026-12-18",
+      "status": "active",
+      "measures": {
+        "runs": null,
+        "redRuns": null,
+        "caughtSince": null,
+        "lastRed": null
+      }
+    },
+    {
+      "id": "G-61",
+      "title": "No QUEUE_ROOT-only child env",
+      "explain": "A child env copied from process.env that sets QUEUE_ROOT must first drop the QUEUE_* keys, since QUEUE_CONFIG, QUEUE_FOLDER and QUEUE_TIME_LOG win over QUEUE_ROOT and would send writes into a real queue.",
+      "kind": "gate",
+      "against": {
+        "signature": null,
+        "lesson": "a child env spread from process.env that sets only QUEUE_ROOT lets QUEUE_CONFIG/QUEUE_FOLDER/QUEUE_T"
+      },
+      "command": "node --test tests/guards/gate-35.test.mjs",
+      "task": "GATE-35",
       "built": "2026-12-18",
       "status": "active",
       "measures": {

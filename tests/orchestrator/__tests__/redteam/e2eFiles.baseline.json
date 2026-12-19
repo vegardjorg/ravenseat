@@ -1,7 +1,11 @@
 {
   "about": "E2E-RATCHET-1: at most this many E2E test files (the vitest e2e include list minus the unit pool, scripts/lib/e2eFiles.mjs). A new E2E file replaces one, or raises max with a { file, reason } entry in the same change; a deletion lowers max. Read by scripts/precheck-guards.mjs.",
-  "max": 361,
+  "max": 363,
   "reasons": [
+    {
+      "file": "tests/orchestrator/lib/__tests__/pulseSpawnCount.test.ts",
+      "reason": "TEST-HYGIENE-BUGS-1 (audit 18.12 1.3, unit-pool poisoning): the file replaces lib/queueGit.js makeGit before the pulse modules load and cli/context.mjs fixes its folder and git reader at load, so it needs a module graph of its own; on the shared unit thread it used vi.resetModules, which emptied the cache under every other file there. Now an isolated e2e fork (vi.stubEnv); no process starts"
+    },
     {
       "file": "tests/orchestrator/lib/__tests__/autoPushRun.test.ts",
       "reason": "PPM-2 (mission asks for this new E2E file against a local bare remote): the background push runs git fetch and git push in the main tree, and two smoke runs go through a spawned queue.mjs merge to its detached worker; the pulse's retry decision (pulseAutoPush) is unit tested in lib/__tests__/pulseCheck.test.ts"
@@ -33,6 +37,10 @@
     {
       "file": "tests/orchestrator/__tests__/afterCompactSessions-e2e.test.ts",
       "reason": "TOKEN-17 (merged 14.12 alongside E2E-RATCHET-1): two real sessions and two compactions through the hook scripts; a unit test cannot cover the per-session quiet forget across processes"
+    },
+    {
+      "file": "tests/orchestrator/__tests__/redteam/rt34-new-surfaces.test.ts",
+      "reason": "TEST-REDTEAM-GAPS-1 (owner 18.12 'Ja takk' on the test audit; the mission names this new file): the hook harness's fail-closed cases and the December blind spots (no-dialog live guards, read trim allow boundary, real user hook scripts, the background push worker, receive SUMMARY), each through the real hook or CLI process"
     }
   ]
 }

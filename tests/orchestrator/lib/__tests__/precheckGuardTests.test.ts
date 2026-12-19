@@ -52,7 +52,8 @@ describe('precheckMode with the guard tests', () => {
     const K = { root: cwd, gates: { precheck: [{ name: 'lint', command: 'npm run lint' }], raisePaths: RAISE } };
     // The precheck lines go to console.log; kept quiet here (a plain swap keeps the file in the unit pool).
     const log = console.log;
-    console.log = () => {};
+    const lines: string[] = [];
+    console.log = (l: unknown) => void lines.push(String(l));
     const exit = await precheckMode({
       args: [],
       cwd,
@@ -70,7 +71,7 @@ describe('precheckMode with the guard tests', () => {
     }).finally(() => {
       console.log = log;
     });
-    return { exit, ran };
+    return { exit, ran, lines };
   }
 
   it('runs the guard tests when the branch changed a guard file', async () => {
@@ -99,6 +100,9 @@ describe('precheckMode with the guard tests', () => {
     const green = await run([], { touched });
     expect(green.ran).toEqual(['npm run test:guards']);
     expect(green.exit).toBe(0);
+    // The header names the deleted file the guard tests ran on, not "0 changed file(s)" (review FIX-GATES-MERGE-1 sec L1).
+    expect(green.lines[0]).toBe('precheck: 1 changed file(s) against main');
+    expect((await run(['plugin/scripts/orchestrator/lib/catalog.js'])).lines[0]).toBe('precheck: 1 changed file(s) against main');
     const red = await run([], { touched, status: 1 });
     expect(red.ran).toEqual(['npm run test:guards']);
     expect(red.exit).toBe(1);

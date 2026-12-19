@@ -256,11 +256,16 @@ export function tracksData(ctx) {
    * text: lib/timeCost.js transcriptDigest), streamed in chunks and never held whole (TM-1, lib/clients/claude/transcript.js
    * readLines). Null when it is missing, empty or over 50 MB (the CLI reads up to 300 MB, cli/tracks.mjs readTranscript;
    * the board must not stall on one, so a reviewer with a larger transcript shows as missing here, never as reported).
+   * HN-3a (form S): `row` is the agent's time log row; its client's reader reads the file (no `client` field: the legacy
+   * source, Claude), and a client without transcripts or entries shows the reviewer as missing, never read as Claude.
    */
-  function readSmallTranscript(filePath) {
+  function readSmallTranscript(filePath, row = null) {
     try {
       if (!filePath || fs.statSync(filePath).size > 50 * 1024 * 1024) return null;
-      const d = TK.transcriptDigest(require('../../lib/clients/index.js').clientFor().transcripts.readLines(filePath));
+      const C = require('../../lib/clients/index.js');
+      const tr = C.source(row ?? null)?.transcripts;
+      if (typeof tr?.readLines !== 'function') return null;
+      const d = TK.transcriptDigest(tr.readLines(filePath), { client: row ?? null });
       return d.lines ? d.text : null;
     } catch {
       return null;
@@ -297,7 +302,7 @@ export function tracksData(ctx) {
       for (const { o, agents } of per) {
         const read = [];
         for (const x of agents) {
-          const text = readSmallTranscript(ACT.findTranscript(root, x.agent));
+          const text = readSmallTranscript(ACT.findTranscript(root, x.agent), x.row ?? null);
           if (!text || (x.uncertain && !L.missionNamesTask(text, o.id))) continue;
           read.push({ ...x, text });
         }
@@ -399,7 +404,8 @@ export function tracksData(ctx) {
             .filter(Boolean)
             .map((p) => ({ p, ms: fs.statSync(p).mtimeMs }))
             .sort((p, q) => q.ms - p.ms)[0];
-          const m = newest ? SP.measure(newest.p) : null;
+          // HN-3a: the transcript is read with the client of the track's newest attempt (SP.attemptClient).
+          const m = newest ? SP.measure(newest.p, { attempt: SP.attemptClient(o) }) : null;
           if (!m) continue;
           measures[o.id] = m;
           const s = String(gitRead(['log', '-1', '--format=%ct', `refs/heads/${o.branch}`, '--']) ?? '').trim();

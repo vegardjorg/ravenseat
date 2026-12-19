@@ -261,12 +261,30 @@ describe('OWNER-SPENT-DENY-1 r1 (gap M1): the FR-90 shape through the guard', ()
     const d = (ids: string) => ({ name: 'decide', args: ['--apply-recommended', '--ids', ids] });
     expect(OC.answerIds(d('all'), list).sort()).toEqual(['q-1', 'q-2', 'q-3', 'q-4']);
     expect(OC.answerIds(d('1-2,4'), list).sort()).toEqual(['q-1', 'q-2', 'q-4']);
-    expect(OC.answerIds(d('all except 2'), list).sort()).toEqual(['q-1', 'q-2', 'q-3', 'q-4']); // fail closed: never fewer
-    expect(OC.answerIds(d('9'), list)).toEqual([]);
+    // FIX-APPROVAL-IDS-1 (M9): the ids decide skips are dropped, as cli/decide.mjs pickIds and bulkPlan skip them.
+    expect(OC.answerIds(d('all except 2'), list).sort()).toEqual(['q-1', 'q-3', 'q-4']);
+    // FIX-APPROVAL-IDS-1 (acceptance 1): a word decide cannot map (out of range, no list) yields no ids: null, fail closed.
+    expect(OC.answerIds(d('9'), list)).toBeNull();
     expect(OC.answerIds(d('explain 2'), list)).toEqual([]);
-    expect(OC.answerIds(d('all'), null)).toEqual([]);
+    expect(OC.answerIds(d('all'), null)).toBeNull();
     expect(OC.answerIds({ name: 'decide', args: ['--ids', 'Q-1'] }, list)).toEqual([]);
     expect(OC.answerIds({ name: 'resolve', args: ['Q-1', '--choice', '1'] }, list)).toEqual(['q-1']);
+  });
+
+  // FIX-APPROVAL-IDS-1 (review M6, W1): the spent store's witness is a record like the store: a Write or Edit asks.
+  it('ownerRecordWriteFinding: a Write or Edit of the spent witness asks; another .witness file stays free', () => {
+    const root = tempDir('witness');
+    mkdirSync(join(root, '.git'), { recursive: true });
+    const data = join(root, 'data');
+    mkdirSync(data, { recursive: true });
+    const witness = SP.spentWitnessFile(data);
+    expect(witness.startsWith(join(root, '.git'))).toBe(true);
+    // The Write and Edit tools both give file_path to the same check.
+    const f = SP.ownerRecordWriteFinding({ filePath: witness, folderOf: () => data });
+    expect(f?.decision).toBe('ask');
+    expect(f.reason).toMatch(/witness/);
+    expect(SP.ownerRecordWriteFinding({ filePath: join(root, '.git', 'other.witness'), folderOf: () => data })).toBeNull();
+    expect(SP.ownerRecordWriteFinding({ filePath: join(root, 'notes.witness'), folderOf: () => data })).toBeNull();
   });
 
   it('H4W: decideListAt reads the list file in the data folder, null when there is none', () => {

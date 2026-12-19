@@ -12,7 +12,8 @@
 //                    <remote>/<base>..<base>, base health, merge holds, and push-check's own verdict through
 //                    localStops: JAM-2 CI red, the full gate, the pre-push run), the git surface check before the fetch
 //                    and again before the push, only commits the queue merged (any other one holds the push for a push
-//                    by hand; AUTOPUSH-SAFE-1), run exactly `git push <remote> <base>` (60 s cap),
+//                    by hand; AUTOPUSH-SAFE-1), no file that must stay out of git (lib/queueShare.js denyReason,
+//                    as merge and the push hook; review 18.12 H4), run exactly `git push <remote> <base>` (60 s cap),
 //                    write push-async.json, one more round while the base moved (at most MAX_ROUNDS), release the lock,
 //                    and with push.ciWatch github start the existing CI watch.
 //   pulseAutoPush    the pulse's decision (pure): retry a failed push once its backoff is due, a 'pushing' left by a
@@ -238,6 +239,8 @@ export function localStops({ cfg, folder, head, root }) {
 export function statusLineOf(state) {
   if (state && typeof state === 'object' && state.status === 'blocked' && state.reason === WAITS)
     return `Push: ${typeof state.error === 'string' && state.error ? state.error : 'push per merge waits: see push-check'}`;
+  if (state && typeof state === 'object' && state.status === 'blocked' && state.reason === SHARE)
+    return `Push: ${typeof state.error === 'string' && state.error ? state.error : 'push per merge held: a commit tracks what must stay out of git'}`;
   return AP.statusLine(state);
 }
 
@@ -279,8 +282,28 @@ export function externalAhead({ root, from, to, git = null }) {
   return QG.classify(run, raw, { from }).filter((c) => c.source === 'external').length;
 }
 
+/** The state reason of a push held because its commits track what must stay out of git (lib/queueShare.js). */
+export const SHARE = 'queue-share';
+
+/**
+ * What must stay out of git (H3 share, H4 privatePaths; lib/queueShare.js denyReason, the rule merge and the push hook
+ * apply; review 18.12 H4): the refusal text for the files the commits in <from>..<to> add or change, or null. The same
+ * read as the push hook (git log -z --name-only --diff-filter=ACMR, every commit, so a file added and removed again
+ * still counts) and the cached repo visibility (no network here). A list git could not read is a refusal too (fail
+ * closed): this push would carry the file away for good.
+ */
+export function shareDetail({ root, folder, cfg, from, to, git = gitIn }) {
+  // --diff-merges=first-parent (fix round 1, reviewer-security L1): a merge commit lists what it brings in against its
+  // first parent, so a file added in a merge's conflict resolution is seen too (plain git log shows no merge diff).
+  const r = git(root, ['-c', 'core.quotepath=off', 'log', '-z', '--format=', '--name-only', '--diff-merges=first-parent', '--diff-filter=ACMR', `${from}..${to}`, '--']);
+  if (!r?.ok) return `The background push could not read the files the commits carry (${cleanError(r?.err || 'git failed')}), so it cannot rule out a private path or a queue data file.`;
+  const files = [...new Set(String(r.out ?? '').split('\0').map((f) => f.replace(/^\n+/, '')).filter(Boolean))];
+  const cache = require('../lib/repoVisibility.js').readCache(folder, { any: true });
+  return require('../lib/queueShare.js').denyReason({ files, cfg, cache });
+}
+
 /** The I/O of a push round; tests hand in their own (no git, no network). */
-const IO = Object.freeze({ git: gitIn, surface: surfaceDetail, external: externalAhead, stops: localStops });
+const IO = Object.freeze({ git: gitIn, surface: surfaceDetail, external: externalAhead, stops: localStops, share: shareDetail });
 const ioOf = (io) => ({ ...IO, ...(io ?? {}) });
 
 /** The facts shouldAutoPush reads, from git, the data folder and the scan. */
@@ -304,6 +327,15 @@ function readInputs({ root, folder, cfg, base, remote, head, scan, io }) {
     } catch {
       external = null; // error-ignored: an unread range holds the push (external-unknown)
     }
+    // A data folder file that is not shared, or a private path, never goes out (the merge and push hook rule); a check
+    // that throws holds the push too. Not liftable: the way out is to take the file out of the commits.
+    let shared;
+    try {
+      shared = io.share({ root, folder, cfg, from: remoteSha, to: head, git: io.git });
+    } catch (e) {
+      shared = `The background push could not check the files the commits carry (${cleanError(String(e?.message ?? e))}).`;
+    }
+    if (shared) return { ...pre, early: { push: false, reason: SHARE, text: `push per merge held: ${shared} Nothing was pushed.` } };
   }
   let secretHits = 0;
   if (cfg.secretScan?.enabled !== false && remoteSha) {

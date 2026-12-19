@@ -7,6 +7,10 @@
 // This file pins that edge on the real files: a pushGuard.js change must pick secretScan.test.ts. Red on a minimal
 // reproduction (the same test with the hook named only through a computed name, which the picker cannot see), green on
 // the real text.
+// What it does not cover (cicd-RV102, review of KS-S50): the red recurred because a track ran only its own test files,
+// not the picker's pick, and no test can make a track run more. This file only keeps the pick right for when it is
+// used (the receive and batch gates, test-changed --gate); the other half is the review point in the KS-S59 report:
+// a change to a lib a hook loads names the hook's spawn test in its targeted run.
 //
 // Pure: a few file reads and the picker's pure selectTests; no process.
 // Run: node --test tests/guards/insp-60.test.mjs
@@ -48,6 +52,7 @@ test('red: a hook test that names the hook only through a computed name is not p
   assert.ok(!r.tests.includes(TEST), `the reproduction should not be picked: ${JSON.stringify(r)}`);
 });
 
+// The pin is on the picker edge, not on what a track runs (see the header): green here means the pick is right.
 test('green: the real secretScan.test.ts is picked for a pushGuard.js change, through the hook it spawns', () => {
   const r = pickFor(read(TEST));
   assert.notEqual(r.mode, 'full', 'the pick must be targeted, not the whole suite');

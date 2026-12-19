@@ -12,6 +12,7 @@ const tester = new RuleTester({ languageOptions: { ecmaVersion: 'latest', source
 
 tester.run('no-unbounded-spawn', rule, {
   valid: [
+    "spawnSync('gh', ['pr'], hw['other']({ cwd }));",
     // The fix (ARK-1 T3): gh through the bounded helper.
     `const r = ghSpawn(['pr', 'view'], { cwd, timeoutMs: 30000 });`,
     `spawnSync('gh', ['run', 'list'], { encoding: 'utf8', timeout: 30000 });`,
@@ -35,6 +36,9 @@ tester.run('no-unbounded-spawn', rule, {
     `git(['fetch', REMOTE], hiddenStart({ timeout: 120000 }));`,
   ],
   invalid: [
+    { code: "spawnSync('gh', ['pr'], (0, hw.hiddenStart)({ cwd }));", errors: [{ messageId: 'unbounded' }] },
+    { code: "spawnSync('gh', ['pr'], hw?.hiddenStart({ cwd }));", errors: [{ messageId: 'unbounded' }] },
+    { code: "spawnSync('gh', ['pr', 'view'], hw['hiddenStart']({ cwd }));", errors: [{ messageId: 'unbounded' }] },
     // The original bug (ARK-1 T3): gh with no time limit holds the merge when it never answers.
     { code: `const r = spawnSync('gh', ['pr', 'view', branch], { encoding: 'utf8' });`, errors: [{ messageId: 'unbounded' }] },
     { code: `spawnSync('git', ['-C', dir, 'fetch', REMOTE], { encoding: 'utf8' });`, errors: [{ messageId: 'unbounded' }] },

@@ -74,7 +74,8 @@ export const NODE_SAFETY_CHECK = 'node safety (added lines, built in)';
 
 /**
  * LINT-NODE-1: the built-in check of the unsafe Node patterns (lib/nodeSafetyLint.js) on the lines the branch added to
- * the changed .js/.mjs/.cjs files under plugin/scripts, or null (no such file, or `changed` has no addedLines).
+ * the changed .js/.mjs/.cjs files under plugin/scripts (in the Ravenseat repo itself also scripts/ and tests/guards/,
+ * NS.filesFor; never in a user project), or null (no such file, or `changed` has no addedLines).
  * `run()` gives { status, out } as a shell run does: 1 with the findings, 0 without (also when git diff fails: a check
  * that cannot read the diff stays out of the way, a miss is better than a false red).
  * @param {{ files: string[], addedLines?: (files: string[]) => Map<string, Set<number>|'all'>|null }} ch
@@ -84,7 +85,8 @@ export function nodeSafetyCheck(ch, { cwd }) {
   if (typeof ch?.addedLines !== 'function') return null;
   const NS = require('../../lib/nodeSafetyLint.js');
   const { matchesAny } = require('../../lib/queueHelpers.js');
-  const relevant = (ch.files ?? []).filter((f) => matchesAny(f, NS.FILES));
+  const globs = NS.filesFor(cwd, (rel) => fs.existsSync(path.join(cwd, rel)));
+  const relevant = (ch.files ?? []).filter((f) => matchesAny(f, globs));
   if (!relevant.length) return null;
   const readText = (f) => {
     try {
@@ -96,7 +98,7 @@ export function nodeSafetyCheck(ch, { cwd }) {
   return {
     name: NODE_SAFETY_CHECK,
     command: NODE_SAFETY_CHECK,
-    files: NS.FILES,
+    files: globs,
     budgetSec: 60,
     run() {
       const added = ch.addedLines(relevant);
@@ -215,7 +217,10 @@ export async function precheckMode({ args, cwd, K, logFile, changed, runShell, w
   // LINT-NODE-1: the unsafe Node patterns on added lines, first (in-process, the cheapest check).
   nodeSafety = nodeSafetyCheck(ch, { cwd });
   if (nodeSafety) checks.unshift(nodeSafety);
-  if (logFile) fs.writeFileSync(logFile, `gates --precheck in ${cwd} against ${ch.base}\n${ch.files.join('\n')}\n`);
+  // The files the run is about: in the guard-only case the touched (deleted) files, so the header, the log and the JSON
+  // name what the guard tests ran on, never "0 changed file(s)" (review FIX-GATES-MERGE-1 security L1).
+  const shown = guardOnly ? ch.touched : ch.files;
+  if (logFile) fs.writeFileSync(logFile, `gates --precheck in ${cwd} against ${ch.base}\n${shown.join('\n')}\n`);
   const t0 = Date.now();
   const r = await P.runPrecheck(
     guardOnly ? { checks: guardChecks, changed: ch.touched, run: runCommand, root: cwd } : { checks, changed: ch.files, run: runCommand, root: cwd },
@@ -237,13 +242,13 @@ export async function precheckMode({ args, cwd, K, logFile, changed, runShell, w
   if (json)
     console.log(
       JSON.stringify(
-        { ok: r.ok, status: r.status, stoppedAt: r.stoppedAt, base: ch.base, changed: ch.files, totalSec, checks: r.results },
+        { ok: r.ok, status: r.status, stoppedAt: r.stoppedAt, base: ch.base, changed: shown, totalSec, checks: r.results },
         null,
         2,
       ),
     );
   else {
-    for (const l of P.precheckLines(r, { changedCount: ch.files.length, base: ch.base, totalSec })) console.log(l);
+    for (const l of P.precheckLines(r, { changedCount: shown.length, base: ch.base, totalSec })) console.log(l);
     if (!r.ok && logFile) console.log(`full log: ${logFile}`);
     if (!r.ok && precheckRedLogs.length) console.log(`full output: ${precheckRedLogs.join(' ; ')}`);
   }

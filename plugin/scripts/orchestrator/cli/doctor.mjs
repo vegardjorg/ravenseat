@@ -1153,7 +1153,9 @@ function mcpConfigured() {
  */
 function mcpInstructionsMeasured() {
   try {
-    const T = require('./lib/clients/index.js').clientFor().transcripts;
+    // The host session's transcripts (lib/hostSession.js, HN-3b); a host without them is not measured (null).
+    const T = require('./lib/hostSession.js').hostPart('transcripts');
+    if (!T) return null;
     const file = T.newestTranscript(T.transcriptsDir(MAIN_TREE));
     if (!file) return null;
     const head = T.readSlice(file, 0, MCP_HEAD_BYTES);

@@ -74,11 +74,12 @@ describe('kickstart reads Makefile, justfile and Taskfile targets (acceptance 2)
     expect(K.gateLists(found.checks, 'npx vitest run --changed {base}').quick).toEqual(['make test', 'just check']);
   });
 
-  it('reads the files only and never runs a target', () => {
+  it('reads the files through the given fs only, and proposes the target from its text without running it', () => {
+    // lib/kickstart.js loads no child_process: the proposal must come from the read text, never from a run.
     const fs = fsOf({ Makefile: 'test:\n\trm -rf /\n' });
-    K.detectChecks(fs);
-    expect(fs.reads.every((f) => typeof f === 'string')).toBe(true);
+    const found = K.detectChecks(fs);
     expect(fs.reads).toContain('Makefile');
+    expect(found.checks.map((c: { command: string }) => c.command)).toEqual(['make test']);
   });
 
   it('proposes .venv and target as sharedLinks only when they exist, as a proposal line', () => {

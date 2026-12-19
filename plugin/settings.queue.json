@@ -49,7 +49,7 @@
       { "matcher": "Write|Edit|NotebookEdit", "hooks": [{ "type": "command", "command": "node", "args": ["${CLAUDE_PROJECT_DIR}/scripts/orchestrator/hook-write-guard.mjs"], "timeout": 30, "onFailure": "block" }] }
     ],
     "PostToolUse": [
-    { "matcher": "Bash|PowerShell", "hooks": [{ "type": "command", "if": "Bash(git *)", "command": "node", "args": ["${CLAUDE_PROJECT_DIR}/scripts/orchestrator/hook-after-compact.mjs"], "timeout": 10 }, { "type": "command", "if": "PowerShell(git *)", "command": "node", "args": ["${CLAUDE_PROJECT_DIR}/scripts/orchestrator/hook-after-compact.mjs"], "timeout": 10 }] },
+    { "matcher": "Bash|PowerShell", "hooks": [{ "type": "command", "if": "Bash(*)", "command": "node", "args": ["${CLAUDE_PROJECT_DIR}/scripts/orchestrator/hook-after-compact.mjs"], "timeout": 10 }, { "type": "command", "if": "PowerShell(*)", "command": "node", "args": ["${CLAUDE_PROJECT_DIR}/scripts/orchestrator/hook-after-compact.mjs"], "timeout": 10 }] },
       { "matcher": "*", "hooks": [{ "type": "command", "command": "node", "args": ["${CLAUDE_PROJECT_DIR}/scripts/orchestrator/hook-track-context.mjs"], "timeout": 10 }] }
     ],
     "SessionStart": [
@@ -80,6 +80,7 @@
       { "hooks": [{ "type": "command", "command": "node", "args": ["${CLAUDE_PROJECT_DIR}/scripts/orchestrator/hook-usage-limit.mjs"], "timeout": 10 }] }
     ],
     "SessionEnd": [
+      { "hooks": [{ "type": "command", "command": "node", "args": ["${CLAUDE_PROJECT_DIR}/scripts/orchestrator/hook-after-compact.mjs"], "timeout": 10 }] },
       { "hooks": [{ "type": "command", "command": "node", "args": ["${CLAUDE_PROJECT_DIR}/scripts/orchestrator/hook-dialog-alert.mjs"], "timeout": 10 }] },
       { "hooks": [{ "type": "command", "command": "node", "args": ["${CLAUDE_PROJECT_DIR}/scripts/orchestrator/hook-session-end.mjs"], "timeout": 10 }] }
     ],

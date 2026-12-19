@@ -1,0 +1,151 @@
+// SHELLWRITES-QUOTE-FP-1 (outside audit 18.12, claim 1): the owner record guard read a backtick pair or a $(…) inside
+// single quotes as a command substitution, so a commit message or a node script asked in the main session. Bash and
+// PowerShell never expand inside single quotes. A PowerShell assignment and an if (…) block read as a run-time command
+// word asked too. A real substitution outside single quotes still asks.
+import { describe, expect, it } from 'vitest';
+import path from 'node:path';
+
+import * as SW from '../../../../plugin/scripts/orchestrator/lib/approval/shellWrites';
+
+const join = path.join;
+
+describe('SHELLWRITES-QUOTE-FP-1: single quotes are literal text', () => {
+  const proj = path.resolve('/home/fake-user/.claude/projects/c--work-repo');
+  const transcript = join(proj, '0f1e2d3c-4b5a-6978-8a9b-cadbecfd0011.jsonl');
+  const repo = path.resolve('/work/repo');
+  const data = join(repo, 'scripts', '.queue');
+  const tmp = path.resolve('/tmp-fake');
+  const where = { transcript, folderOf: () => data, cwd: repo, tmp, env: { TMP: tmp, TEMP: tmp } };
+  const finding = (command: string) => SW.ownerRecordShellFinding(command, where);
+
+  it.each([
+    "git commit -m 'fix `eval` in the parser' -- a.js",
+    "git commit -m 'run `rm -rf x` by hand' -- a.js",
+    "git commit -m 'use $(eval x) in docs' -- a.js",
+    "node -e 'console.log(`count ${1 + 1}`)'",
+    "echo 'a `b` c' \"plain\" 'd $(e) f'",
+    "echo \"it's\" 'fix `eval`'",
+    '$a = 1; if ($a) { Write-Output $a }',
+    "$msg = 'x'; if ($msg -eq 'x') { Write-Output 'ok' }",
+  ])('a literal line passes: %s', (command) => {
+    expect(finding(command), command).toBeNull();
+  });
+
+  it.each([
+    'echo `eval x`',
+    // PowerShell reads no \ escape, so the quote pairs differ and the backtick pair is outside quotes there
+    "echo \\' 'fix `eval`'",
+    'echo $(eval x)',
+    'echo "fix `eval x`"',
+    'echo "$(eval x)"',
+    "echo \"it's `eval x`\"",
+    "echo \\'`eval x`\\'",
+    "echo 'a' `eval x` 'b'",
+    "echo \"a\\\" '$(eval x)' \"",
+    "echo \"a`\" '$(eval x)' \"",
+    "echo 'open `eval x`",
+    'if ($c) { x }; $c',
+    'if ($c) { & $c }',
+    'if ($c)\nthen x; fi',
+    'if ($c) { x }\n($c)',
+    "echo \\\" ; $c ; echo \"if ($c) {\"",
+    "echo $'\\'' ; $c ; echo 'if ($c) {'",
+    'if ($c > ' + "'" + data + "/owner-said-spent/x') { x }",
+    // AUDIT-1812E-HOTFIX-1 (a) bash's $'…' ends at an unescaped quote, (b) PowerShell's curly quotes, (c) a $( body's
+    // end never flips the double quote state, (d) a condition in a # comment exempts nothing.
+    "echo $'\\'' $(eval x) ''",
+    "echo \\$'\\' $(eval x) ''",
+    'echo “ \'$(eval x)\' ”',
+    'echo „ \'$(eval x)\' ”',
+    "echo $(echo '(') \" ) ' $(eval x) ' \"",
+    'c=rm; $c -rf /x # <( if ($c) { )',
+  ])('a substitution or a run-time command word outside single quotes still asks: %s', (command) => {
+    expect(finding(command)?.decision, command).toBe('ask');
+  });
+});
+
+// PWSH-ASSIGN-RED-1: PowerShell's `$id=$null` (a constant, no space) and a loop variable as a block's first statement
+// are expression statements; a value from a command, a name bash can set, or a call through the variable still asks.
+describe('PWSH-ASSIGN-RED-1: a constant assignment and a block value are no command word', () => {
+  const repo = path.resolve('/work/repo');
+  const data = join(repo, 'scripts', '.queue');
+  const tmp = path.resolve('/tmp-fake');
+  const where = { transcript: null, folderOf: () => data, cwd: repo, tmp, env: { TMP: tmp, TEMP: tmp } };
+  const finding = (command: string, env = {}) => SW.ownerRecordShellFinding(command, { ...where, env: { ...where.env, ...env } });
+
+  it.each([
+    '$id=$null; git log -1',
+    '$ok=$TRUE; $n=3; $x=-1.5; git status',
+    'foreach ($n in 1..3) { $n }',
+    '$id=$null; gh run list --limit 1; git log -1; foreach ($n in 1..3) { $n }',
+  ])('passes: %s', (command) => {
+    expect(finding(command), command).toBeNull();
+  });
+
+  it.each([
+    '$id=rm x',
+    '$id=$c; git log -1',
+    'id=rm; $id=$null',
+    'foreach ($n in 1..3) { $n; & $n }',
+    'foreach ($n in 1..3) { & $n }',
+    '{ $n }',
+  ])('asks: %s', (command) => {
+    expect(finding(command)?.decision, command).toBe('ask');
+  });
+
+  it('a name the environment sets stays a run-time command word', () => {
+    expect(finding('$id=$null; git log -1', { id: 'rm' })?.decision).toBe('ask');
+  });
+});
+
+// SHELLWRITES-PREFIX-1 (outside audit 18.12, claims 2-3): a lead word's flags and values hid the command after them,
+// timeout was no lead word, and short shell flag forms (bash -ce, pwsh -com, pwsh -encoded) were missed.
+describe('SHELLWRITES-PREFIX-1: lead word flags and short shell flag forms', () => {
+  const proj = path.resolve('/home/fake-user/.claude/projects/c--work-repo');
+  const transcript = join(proj, '0f1e2d3c-4b5a-6978-8a9b-cadbecfd0011.jsonl');
+  const repo = path.resolve('/work/repo');
+  const data = join(repo, 'scripts', '.queue');
+  const tmp = path.resolve('/tmp-fake');
+  const where = { transcript, folderOf: () => data, cwd: repo, tmp, env: { TMP: tmp, TEMP: tmp } };
+  const finding = (command: string) => SW.ownerRecordShellFinding(command, where);
+  const spent = join(data, 'owner-said-spent').replace(/\\/g, '/');
+
+  it.each([
+    `env -i rm -rf ${spent}`,
+    `env -u HOME rm -rf ${spent}`,
+    `env -- rm -rf ${spent}`,
+    `command -p rm -rf ${spent}`,
+    `sudo -u root rm -rf ${spent}`,
+    `sudo -E -- rm -rf ${spent}`,
+    `nice -n 5 rm -rf ${spent}`,
+    `timeout 5 rm -rf ${spent}`,
+    `timeout -s KILL 5s rm -rf ${spent}`,
+    `nohup timeout --kill-after=1 5 rm -rf ${spent}`,
+    `stdbuf -o L rm -rf ${spent}`,
+    `exec -a x rm -rf ${spent}`,
+    `find . -exec timeout 5 rm -rf {} ;`,
+    `bash -ce 'rm -rf ${spent}'`,
+    `sh -xc 'rm -rf ${spent}'`,
+    `pwsh -com 'Remove-Item ${spent}'`,
+    `pwsh -comm 'Remove-Item ${spent}'`,
+    `powershell /Command 'Remove-Item ${spent}'`,
+    'pwsh -encoded ZQBjAGgAbwA=',
+    'pwsh -enc ZQBjAGgAbwA=',
+    'powershell -EncodedArguments ZQBjAGgAbwA= -c x',
+    "env -S 'rm -rf x'",
+  ])('asks: %s', (command) => {
+    expect(finding(command)?.decision, command).toBe('ask');
+  });
+
+  it.each([
+    'env -i node --version',
+    'timeout 5 npm test',
+    'sudo -u root ls /',
+    "bash -ce 'echo ok'",
+    "pwsh -NoProfile -com 'Get-ChildItem'",
+    'pwsh -ExecutionPolicy Bypass -File x.ps1',
+    'nice -n 5 git status',
+  ])('a normal command stays free: %s', (command) => {
+    expect(finding(command), command).toBeNull();
+  });
+});

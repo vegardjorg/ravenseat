@@ -19,6 +19,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 import { seedQueue } from './helpers/seedQueue';
+import * as GI from '../../../plugin/scripts/orchestrator/lib/githubIssues.js';
 
 type Task = Record<string, unknown> & { id: string; status: string };
 
@@ -177,6 +178,8 @@ describe('ravenseat issues poll / review (issues.poll)', () => {
     // Not due again inside the interval: no second gh call.
     expect(p.rs(['issues', 'poll', '--if-due']).out).toMatch(/not due yet/);
     expect(p.ghCalls().filter((l) => l.startsWith('issue list'))).toHaveLength(1);
+    // cicd-RV106: the poll hands gh its short time limit and the prompt-off env (POLL_TIMEOUT_MS, POLL_ENV).
+    expect(p.ghEnv().filter((c) => c.args[0] === 'issue')).toEqual([{ args: ['issue', 'list'], prompt: '1', timeoutMs: GI.POLL_TIMEOUT_MS }]);
     const d = p.rs(['decide']).out;
     expect(d).toMatch(/aiting on you/);
     expect(d).toMatch(/You have 2 new issues on GitHub: ravenseat issues review/);
@@ -186,6 +189,37 @@ describe('ravenseat issues poll / review (issues.poll)', () => {
     expect(p.rs(['decide']).out).not.toMatch(/issues on GitHub/);
     expect(p.rs(['issues', 'dismiss', '13']).out).toMatch(/Dismissed: #13/);
     expect(p.rs(['issues', 'review']).out).not.toMatch(/#13/);
+  });
+
+  // cicd-RV106 (reviewer-tests#3:L1): later keeps an issue in review without counting it as new; a bad or unknown
+  // number stops with its own exit code.
+  it('later, a non-numeric argument (exit 2) and an unknown number (exit 1)', () => {
+    const p = project({ issues: { poll: { enabled: true, interval: '15m' } } });
+    p.setGh({ issues: [issue(12)] });
+    expect(p.rs(['issues', 'poll', '--if-due']).code).toBe(0);
+    expect(p.rs(['issues', 'later', '#12']).out).toMatch(/Left for later: #12/);
+    expect(p.rs(['decide']).out).not.toMatch(/issues on GitHub/);
+    const rv = p.rs(['issues', 'review']).out;
+    expect(rv).toMatch(/#12/);
+    expect(rv).not.toMatch(/NEW #12/);
+    const bad = p.rs(['issues', 'later', 'abc']);
+    expect(bad.code).toBe(2);
+    expect(bad.out).toMatch(/abc is not an issue number/);
+    const unknown = p.rs(['issues', 'dismiss', '99']);
+    expect(unknown.code).toBe(1);
+    expect(unknown.out).toMatch(/Not in the fetched list: #99/);
+  });
+
+  // cicd-RV106 (reviewer-tests#4:M1): a fetch kicked under KICK_HOLD_MS ago counts as running: a due pulse starts none.
+  it('the pulse starts no fetch while a recent kick holds, even when a poll is due', () => {
+    const p = project({ issues: { poll: { enabled: true, interval: '15m' } } });
+    p.setGh({ issues: [issue(12)] });
+    const kickedAt = new Date(Date.now() - 10_000).toISOString();
+    fs.mkdirSync(path.dirname(pollFile(p.folder)), { recursive: true });
+    fs.writeFileSync(pollFile(p.folder), JSON.stringify({ ...GI.emptyStore(), kickedAt }));
+    p.rs(['orchestrator', 'pulse']);
+    expect(JSON.parse(fs.readFileSync(pollFile(p.folder), 'utf8')).kickedAt).toBe(kickedAt);
+    expect(p.ghCalls()).toEqual([]);
   });
 
   it('a gh failure is quiet: exit 0, one line once, never a stop', () => {

@@ -93,8 +93,21 @@ function callAt(t, i0) {
   return null;
 }
 
-/** What in one queue call (shellCommands queueCall) is an override, or null: { rule, flags }. */
-function overrideOf(call) {
+/** The first `--by` / `--set-by` owner value of the arguments as { flag, value }, or null. */
+function ownerFlagOf(args) {
+  for (const f of ['--by', '--set-by']) {
+    const v = valuesOf(args, f).find((x) => OWNER_WORDS.has(x.trim().toLowerCase()));
+    if (v != null) return { flag: f, value: v.trim() };
+  }
+  return null;
+}
+
+/**
+ * What in one queue call (shellCommands queueCall) is an override, or null: { rule, flags }.
+ * opts.ownerFlag false (DECIDE-APPLY-NODIALOG-1): the --by owner rule is skipped, for a call whose owner flag the
+ * running shell does not see (findings.js ownerFlagSeen); every other rule is read as always.
+ */
+function overrideOf(call, { ownerFlag = true } = {}) {
   const args = (call.args ?? []).map(String);
   const name = String(call.name ?? '');
   const grant = grantOf(name, args);
@@ -109,10 +122,8 @@ function overrideOf(call) {
     if (flags.length) return { rule: 'override-flag', flags };
   }
   if (args.some((x) => flagName(x) === '--i-understand')) return { rule: 'override-weaken', flags: ['--i-understand'] };
-  for (const f of ['--by', '--set-by']) {
-    const v = valuesOf(args, f).find((x) => OWNER_WORDS.has(x.trim().toLowerCase()));
-    if (v != null) return { rule: 'override-by-owner', flags: [`${f} ${v.trim()}`] };
-  }
+  const owner = ownerFlag ? ownerFlagOf(args) : null;
+  if (owner) return { rule: 'override-by-owner', flags: [`${owner.flag} ${owner.value}`] };
   if (Object.hasOwn(OWNER_ONLY, name) && OWNER_ONLY[name].includes(sub)) return { rule: 'override-owner-command', flags: [] };
   if (name === 'decide' && args.some((x) => flagName(x) === '--apply-recommended'))
     return { rule: 'override-owner-command', flags: ['--apply-recommended'] };
@@ -246,6 +257,7 @@ module.exports = {
   idsOf,
   callAt,
   overrideOf,
+  ownerFlagOf,
   LINE_COMMANDS,
   OWNER_ANSWER_COMMANDS,
   LINE_ONLY,

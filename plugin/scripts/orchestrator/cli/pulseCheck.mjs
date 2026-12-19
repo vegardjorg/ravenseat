@@ -461,6 +461,8 @@ function pulseRound(args, ciRecheckLine) {
   // along); one display line only on a failure or a pause, never an item or the exit code.
   const autoPushLine = pulseRetry({ cfg: CONFIG, folder: FOLDER, root: process.env.QUEUE_GIT ?? MAIN_TREE });
   if (autoPushLine) lines.push(autoPushLine);
+  const qaLine = require('./lib/logic/evidence.js').qaPulseLine(queue, undefined, CLI); // QA-OFFER-1: the offer + the unverified count
+  if (qaLine) lines.push(qaLine);
   const autoSyncLine = pulseAutoSync(); if (autoSyncLine) lines.push(autoSyncLine);
   // JAM-9: what the sweep fixed, and the stuck states that wait on the owner (display, never the exit code).
   // FR-58: first the tracks waiting in the gate queue, whose WAITING line replaced their GONE or SILENT line.

@@ -46,13 +46,6 @@ function coveredByModel(rules: string[], tool: 'Bash' | 'PowerShell', command: s
   return parts.length > 0 && parts.every((part) => bodies.some((b) => bodyMatches(b, part)));
 }
 
-/** A whole-string matcher (what the rule would do WITHOUT the compound split), to show why the split matters. */
-const coveredWhole = (rules: string[], tool: string, command: string) =>
-  rules.some((r) => {
-    const b = new RegExp(`^${tool}\\((.*)\\)$`, 's').exec(r)?.[1];
-    return b != null && bodyMatches(b, command);
-  });
-
 describe('PERM-9: a compound with a push or other code is not fully covered by the generated allow list (model)', () => {
   it('no generated allow, Bash or PowerShell, matches any form of git push', () => {
     for (const c of ['git push', 'git push origin main', 'git push -f origin main', 'git push --force-with-lease'])
@@ -72,12 +65,7 @@ describe('PERM-9: a compound with a push or other code is not fully covered by t
     for (const tool of ['Bash', 'PowerShell'] as const) expect(coveredByModel(allow, tool, command), `${tool}: ${command}`).toBe(false);
   });
 
-  it('why the split matters: a whole-string match of `ravenseat show *` WOULD cover the compound', () => {
-    expect(coveredWhole(allow, 'Bash', 'ravenseat show && rm -rf x')).toBe(true);
-    expect(coveredByModel(allow, 'Bash', 'ravenseat show && rm -rf x')).toBe(false);
-  });
-
-  it('control: allowed parts alone and joined are covered, so the model is not just saying no', () => {
+  it('control: the generated list allows these parts alone and joined, so the model is not just saying no', () => {
     expect(coveredByModel(allow, 'Bash', 'ravenseat show T')).toBe(true);
     expect(coveredByModel(allow, 'Bash', 'ravenseat show T && ravenseat info T')).toBe(true);
     expect(coveredByModel(allow, 'PowerShell', 'git add -- a.ts; git commit -m x')).toBe(true);

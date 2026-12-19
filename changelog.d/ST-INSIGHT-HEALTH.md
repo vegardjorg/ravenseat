@@ -1,1 +1,0 @@
-Added: Statistics shows health signals: a Needs attention line when tokens per turn jump over 2x (with the Claude Code version), the CI pass rate after push, check load against a calm machine with the top flaky files, slow guard runs, track and main-session compactions apart, and the cost with no task by reason.

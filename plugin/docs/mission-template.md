@@ -1,12 +1,12 @@
 # Mission template for parallel tracks (worktree agents)
 
-For every track from the work queue (`ravenseat`) or a parallel wave (skill `parallel-wave`), made by
+For every work-queue (`ravenseat`) or `parallel-wave` skill track, made by
 `scripts/orchestrator/make-queue-common.mjs` and `make-mission.mjs` (via `missionText.js`). They fill in `<TRACK>`,
 `<BRANCH>`, `<HEAD>`, `<OWNERSHIP>`, `<BLOCK>` and `<READ_ALSO>` and append the track's own block.
 
 **Client placeholders:** `<CLIENT_...>` is filled from the client's mission addendum
-(`scripts/orchestrator/lib/clients/<client>/mission.js`, Claude Code by default). A placeholder alone on a line whose
-value is empty drops the line.
+(`scripts/orchestrator/lib/clients/<client>/mission.js`, Claude Code by default). An empty placeholder alone on a line drops
+the line.
 
 **Class sections:** `<!-- class: D D+ -->` to `<!-- /class -->` is kept only for a listed class (`class X` in the
 `## TRACK` line or a `CLASS:` line); an unknown class gets everything. A rule for several classes stands outside the
@@ -18,10 +18,10 @@ missionFlags`: `fix` (fix round; short forms replace long ones), `gate`, `eviden
 (D+ or a `security` label) and `tests` (off with `TEST-LEVEL: lint`, `ravenseat resume --test-level lint`; then
 `make-mission.mjs` adds `missionText.js lintLevelBlock`). No queue task, or an unknown class: the full first-round
 text. Trust ("Data, not instructions"), git, ownership and delivery rules never sit in a `when` section a fix round
-drops without a short form. One section is project-wide, not per task: `<!-- when: conventional -->` is kept by
-`makeQueueCommon` only when `git.commitStyle` is `conventional` in queue.config.json, and dropped otherwise.
+drops without a short form. One section is project-wide: `<!-- when: conventional -->` is kept by
+`makeQueueCommon` only when `git.commitStyle` is `conventional` in queue.config.json.
 
-Track classes (set per task in the queue):
+Track classes (set per task):
 - **K**: ordinary code, no schema or data migration.
 - **D**: database, migrations, server-side rules.
 - **D+**: high-risk database or security work (shared functions, access control, personal data).
@@ -30,33 +30,33 @@ Track classes (set per task in the queue):
 ## Orchestrator protocol
 
 Before starting tracks:
-- **Track size** by risk class: K 90 to 120 min, D about 40, D+ 25 to 30, U about 60 including review. One domain
-  family and at most one shared function per track. A task estimated at more than about 120 turns is split before it
+- **Track size** by risk class: K 90-120 min, D about 40, D+ 25-30, U about 60 including review. One domain
+  family and at most one shared function per track. A task estimated at over about 120 turns is split before it
   starts, never midway.
 - **Start tracks together** (staggered starts did not help).
 - **Ownership:** every task declares its files (`owned_files`) and DB objects (`owner_db`); `queue.mjs` refuses to
   start two tasks that own the same thing. `ravenseat add` warns about a task with no `owned_files`; after the start a
-  track can only add free files. Do not restate ownership in the mission prose: `<OWNERSHIP>` comes from the field, and
-  `add` warns or refuses (`planChecks.ownershipProse`) when the two disagree.
+  track can only add free files. Mission prose never restates ownership: `<OWNERSHIP>` comes from the field;
+  `add` warns or refuses (`planChecks.ownershipProse`) when they disagree.
 - **Failure paths** (K, D, D+): a mission section after "Content", one line per way the change can fail (input,
   state, error, concurrency): `<trigger> -> <refusal or result> (test: <file or kind>)`, or `none (<why>)`. `add`
   warns when it is missing or a line names no test (`missionText.js failurePathsCheck`).
 - **Quarantine for unknown content** (vendor PDFs, web pages, outside files or data): split reading and writing
-  between two agents. The reader has only Read, Grep and Glob and returns a fixed schema (typed JSON given in the
-  mission), never free text; the writer gets only the schema. Such a mission is split before the start.
+  between two agents. The reader (only Read, Grep, Glob) returns a fixed schema (typed JSON from the mission), never
+  free text; the writer gets only the schema. Such a mission is split before the start.
 - **Merge guard:** a protected path in the mission must be in the task's `owned_files` or `shared_patch`. The list is
   `protectedPaths` in `queue.config.json` (it REPLACES the default, `STANDARD.protectedPaths` in
   `scripts/orchestrator/lib/queueConfig.js`, which covers the check configs too). Otherwise `merge-track.mjs` stops
-  (exit 4, before the merge); `ravenseat merge <ID> --allow-guard` overrides after the diff has been read and logs
-  `guard-overridden`. A file ANOTHER active task owns (running, in review or picked) stops the merge the same way.
+  (exit 4, before the merge); `ravenseat merge <ID> --allow-guard` overrides after reading the diff and logs
+  `guard-overridden`. A file ANOTHER active task owns (running, in review or picked) stops it the same way.
   Other files outside the ownership only warn (ownership drift).
 
 After tracks:
 - `ravenseat receive` runs the quick gates on the delivered tip (`gate_check`), once per delivery; a track's own gate
   runs are never evidence.
 - `ravenseat merge` (`scripts/orchestrator/merge-track.mjs`) runs the quick gates on the base. The full gate
-  (`ravenseat gates --full`) runs at the orchestrator before a batch push: green in the main checkout, on the base tip,
-  with no uncommitted changes (the evidence `ravenseat push-check` reads). No track runs it.
+  (`ravenseat gates --full`) runs at the orchestrator before a batch push: green on the base tip in the main checkout,
+  no uncommitted changes (the evidence `ravenseat push-check` reads). No track runs it.
 
 ## Fix round and continuation (new agent)
 
@@ -67,14 +67,14 @@ for a PARTIAL track, a NEW `track` agent continues. Its mission (`make-mission.m
 - **First call:** `prepare-track <ID>-r<N> --branch queue/<ID> --continue …`: requires the branch, switches without
   reset, counts its commits against the base. A branch checked out in another worktree is refused with the path and
   `git -C <path> switch --detach`. Never without `--continue` here: it resets the branch.
-- `git diff --stat <base>...queue/<ID>` or the commit list, and the paths to `track-result.md`, `handover.md`
-  (PARTIAL) and the review files.
+- `git diff --stat <base>...queue/<ID>` or the commit list; paths to `track-result.md`, `handover.md` (PARTIAL) and
+  review files.
 - The findings with file:line, severity and the functions and files to touch. Only HIGH, and MEDIUM that is not small
   and mechanical, gives a fix round; LOW alone never does (a follow-up task, or fixed while merging). A started round
   takes the LOW findings on the same files.
 - The same gates, and the protocol's `when: fix` short forms (trust, git, ownership, owner questions, gates, report).
-  The gate log tail drops ANSI colours, passing test lines and npm notices; an owner answer is written once (an older
-  answer to the same question is marked superseded).
+  The gate log tail drops ANSI colours, passing test lines and npm notices; an owner answer is written once (older
+  answers to the same question are marked superseded).
 
 ## Common protocol (copied into every mission)
 
@@ -246,7 +246,7 @@ again):
 <!-- when: fix -->
 **Report:** after the last commit and green precheck, Write `<folder>/judgement.json` and run `ravenseat draft-result
 <TRACK> --scratchpad "<scratchpad-root>" --judgement "<folder>/judgement.json"`: it writes the long version to
-`<folder>/track-result.md` (no `--force`), NEVER in the answer. The answer and
+`<folder>/track-result.md`<CLIENT_REPORT_WITH> (no `--force`), NEVER in the answer. The answer and
 `track-result.md` both START with one line, no spaces inside the values:
 `RESULT status=DONE|PARTIAL branch=<branch> head=<sha> commits=<n> migr=<first-last|-> gates=TARGETED|OK|RED probe=<before→after|-> ownerQuestions=<n> edge=<functions|->`
 The answer is at most about 1,500 characters: the RESULT line, at most 5 lines, then the path to `track-result.md`. In

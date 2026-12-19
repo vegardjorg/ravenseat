@@ -130,6 +130,31 @@ describe('board state: live gate lanes (BOARD-GATE-LANES-2)', () => {
     expect(gateOf(s.state(), 'G-2')).toBeUndefined();
   });
 
+  // TEST-PROD-BUGS-1 (audit 18.12 2A.3): the real gateLanes (state.mjs calls it on every poll) reads the config fresh, so
+  // `gateQueue.enabled` set while the board runs takes effect on the next poll, not after a restart.
+  it('pulseRuns.gateLanes follows a gateQueue.enabled change in queue.config.json on the next read', () => {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const PR = require(path.join(ORCH, 'lib', 'pulseRuns.js'));
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const QC = require(path.join(ORCH, 'lib', 'queueConfig.js'));
+    const cfgFile = path.join(root, 'queue.config.json');
+    const env = process.env.QUEUE_GATE_QUEUE;
+    delete process.env.QUEUE_GATE_QUEUE; // the env switch wins over the file; this case is about the file
+    try {
+      fs.writeFileSync(cfgFile, '{"gateQueue":{"enabled":true}}\n');
+      expect(QC.config({ fresh: true }).gateQueue?.enabled).toBe(true); // the cached config a running board holds
+      fs.writeFileSync(cfgFile, '{"gateQueue":{"enabled":false}}\n');
+      expect(PR.gateLanes()).toEqual({ enabled: false, lanes: [], lock: null });
+      fs.writeFileSync(cfgFile, '{"gateQueue":{"enabled":true}}\n');
+      expect(PR.gateLanes().enabled).toBe(true);
+    } finally {
+      if (env == null) delete process.env.QUEUE_GATE_QUEUE;
+      else process.env.QUEUE_GATE_QUEUE = env;
+      fs.writeFileSync(cfgFile, '{}\n');
+      QC.config({ fresh: true });
+    }
+  });
+
   it('demo mode never reads the machine queue and shows no gate', async () => {
     const { stateData } = await import(path.join(ORCH, 'queue-board', 'data', 'state.mjs'));
     let reads = 0;

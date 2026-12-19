@@ -45,7 +45,7 @@ describe('the defaults that follow the mode', () => {
 });
 
 // SEC-EASE-3 acceptance 2 (owner 17.12): push-check with a global core.editor set warns and goes on. The git reads of
-// lib/gitSurfaceBaseline.js are spies here (this file is E2E already); the pure default checks are in secEaseDefaults.test.ts.
+// lib/gitSurfaceBaseline.js are spies here (this file is E2E already); the pure default checks are in readGuardFailClosed.test.ts.
 describe('acceptance 2 (SEC-EASE-3): push-check with a global core.editor set warns and goes on', () => {
   afterEach(() => vi.restoreAllMocks());
   /** A data folder with an accepted baseline of `before`, and a repo folder with an empty hooks folder. */

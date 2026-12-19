@@ -310,6 +310,10 @@ const ROWS = Object.freeze([
     'The command `qa auto --run` runs, with {refs} and {id}. Empty = qa auto only lists.'),
   row('qa.evidenceLabels', 'tests', 'list', 'Labels that need evidence',
     'Receive warns when a task with one of these labels delivers without evidence.'),
+  row('qa.auto', 'tests', 'choice', 'Automatic evidence after a merge',
+    'offer: after a merge and in the pulse, one line names `ravenseat qa auto --run` when auto entries wait. auto: a ' +
+    'merge runs them itself, one at a time, once the merge lock is back. off: nothing is said or run.',
+    { choices: ['offer', 'auto', 'off'] }),
   // RA-1 (lib/receiveClaims.js). Friction: none. Reads the time log and git log receive already has (0 tokens); WARN
   // lines and a package section, never a stop. On: a claim with nothing logged behind it is what the reviewer should
   // see first, and off saves nothing. A display only, so off weakens no guard (receive runs the gates itself anyway).

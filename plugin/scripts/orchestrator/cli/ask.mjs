@@ -36,22 +36,26 @@ import { createRequire } from 'node:module';
 
 const AB = createRequire(new URL('../queue.mjs', import.meta.url))('./lib/askBundle.js');
 
-// The transcripts folder and its files, from the default client's adapter (lib/clients/claude/transcript.js;
-// QUEUE_TRANSCRIPTS overrides, tests).
-const TR = createRequire(new URL('../queue.mjs', import.meta.url))('./lib/clients/index.js').clientFor().transcripts;
-const TRANSCRIPTS = TR.transcriptsDir(MAIN_TREE);
+// The transcripts folder and its files, from the host session's adapter (lib/hostSession.js, HN-3b: the asking session
+// is the host; Claude Code's is lib/clients/claude/transcript.js, QUEUE_TRANSCRIPTS overrides, tests). Asked on first
+// use, not at import; a host without transcripts finds no transcript, so the part says what is missing.
+const HS = createRequire(new URL('../queue.mjs', import.meta.url))('./lib/hostSession.js');
+let tr;
+const TR = () => (tr === undefined ? (tr = HS.hostPart('transcripts')) : tr);
+let transcripts;
+const transcriptsDir = () => (transcripts === undefined ? (transcripts = TR()?.transcriptsDir(MAIN_TREE) ?? null) : transcripts);
 
 /** The flags that take a value (so their value is not read as the question). */
 const WITH_VALUE = ['--max-chars', '--out', '--scratchpad', '--session'];
 
-/** The path to an agent's transcript, or null (the adapter's file rule). */
-const findTranscript = (agentId) => TR.findAgentTranscript(TRANSCRIPTS, agentId);
+/** The path to an agent's transcript, or null (the adapter's file rule; null when the host has no transcripts). */
+const findTranscript = (agentId) => (transcriptsDir() ? TR().findAgentTranscript(transcriptsDir(), agentId) : null);
 
 /** `length` bytes of a file from `start` as UTF-8, or null. */
-const readSlice = TR.readSlice;
+const readSlice = (filePath, start, length) => TR()?.readSlice(filePath, start, length) ?? null;
 
 /** The tail of a transcript (the last AB.TAIL_BYTES): { text, fromStart, size } or null. */
-const readTail = (filePath) => TR.readTail(filePath, AB.TAIL_BYTES);
+const readTail = (filePath) => TR()?.readTail(filePath, AB.TAIL_BYTES) ?? null;
 
 /**
  * The agents of the task from the time log, newest first: the certain ones (track label = the task or a fix round),

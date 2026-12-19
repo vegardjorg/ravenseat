@@ -47,7 +47,9 @@ const { CLI_PATTERN } = require('./productNames.js');
 
 // The client adapter (0w W2b1): the transcript rows (clientFor().entries) and the hook answers (clientFor().hooks) are
 // its format. Asked on first use; the registry loads only the part asked for (hookWeight.test.ts).
-const client = () => require('./clients/index.js').clientFor();
+// HN-3b (form P, plans/host-neutral-2026-12.md): every reader and answer builder here also takes the adapter as a
+// `client` option, so a Codex or Antigravity bridge passes its own; the Claude hooks pass none and get this default.
+const defaultClient = () => require('./clients/index.js').clientFor();
 
 const STANDARD = Object.freeze({
   notice: 250_000,
@@ -140,9 +142,10 @@ const MENTIONS_CLI = new RegExp(`\\b(?:${CLI_PATTERN})\\b`);
 /**
  * The time (ms) of the last orchestrator call in the transcript text (JSONL, often just the tail), or null.
  * A call is a tool_use from the assistant with an `input.command` that matches ORCHESTRATOR_CALLS.
+ * @param {string} text @param {{ client?: object }} [o] the adapter (default: the default client)
  */
-function lastOrchestratorCall(text) {
-  const E = client().entries;
+function lastOrchestratorCall(text, { client = defaultClient() } = {}) {
+  const E = client.entries;
   const lines = String(text ?? '').split('\n');
   for (let i = lines.length - 1; i >= 0; i--) {
     const l = lines[i];
@@ -195,9 +198,10 @@ function inWindDown(cursor, sessionId) {
  * `type: "system"` and `subtype: "compact_boundary"`. Claude Code writes one such row in the same JSONL file (same
  * session_id) each time the session is compacted. Each candidate line is parsed, so text that only QUOTES the field (e.g. a
  * mission in a user message, where the quotes are escaped) is not counted.
+ * @param {string} text @param {{ client?: object }} [o] the adapter (default: the default client)
  */
-function countCompactions(text) {
-  const E = client().entries;
+function countCompactions(text, { client = defaultClient() } = {}) {
+  const E = client.entries;
   let count = 0;
   for (const l of String(text ?? '').split('\n')) {
     if (!l.includes(E.MARK.compaction)) continue;
@@ -318,11 +322,11 @@ function withWindDown(cursor, { sessionId, n, now = Date.now() }) {
 // A limit switched off (Infinity, contextGuard.windDownK or stopOrchestratorK 0) reads "off" in the messages.
 const k = (n) => (Number.isFinite(n) ? `${Math.round(n / 1000)}k` : 'off');
 
-/** The UserPromptSubmit answer's context part, built by the client adapter (clientFor().hooks.context). */
-const promptContext = (text) => client().hooks.context('UserPromptSubmit', text);
-/** The owner message and the block of an answer, built by the client adapter (clientFor().hooks, 0w W3). */
-const ownerMessage = (text) => client().hooks.message(text);
-const block = (reason) => client().hooks.block(reason);
+/** The UserPromptSubmit answer's context part, built by the client adapter (its hooks.context). */
+const promptContext = (text, client = defaultClient()) => client.hooks.context('UserPromptSubmit', text);
+/** The owner message and the block of an answer, built by the client adapter (its hooks, 0w W3). */
+const ownerMessage = (text, client = defaultClient()) => client.hooks.message(text);
+const block = (reason, client = defaultClient()) => client.hooks.block(reason);
 
 /**
  * Hook output (the object written as JSON to stdout), or null for no output.
@@ -343,7 +347,20 @@ const AUTO_SILENT =
   'just go on with the work. The one exception is the "Clear window:" line after a push: the owner asked for that ' +
   'offer (17.12), the hook shows it to them, and you may repeat it in one line.';
 
-function hookOutput(b, { n, orchestrator, g = limits(), compactions = 0, mode = 'manual' }) {
+/** The answer builders of one adapter (HN-3b, form P). */
+const answersOf = (client) => ({
+  ownerMessage: (text) => ownerMessage(text, client),
+  promptContext: (text) => promptContext(text, client),
+  block: (reason) => block(reason, client),
+});
+
+/** hookOutput above; `client` is the adapter whose hook answers are built (default: the default client). */
+function hookOutput(b, { client = defaultClient(), ...context }) {
+  return hookOutputWith(b, context, answersOf(client));
+}
+
+// The builders come in as parameters with the module helpers' names, so the text below reads as before.
+function hookOutputWith(b, { n, orchestrator, g = limits(), compactions = 0, mode = 'manual' }, { ownerMessage, promptContext, block }) {
   if (b.action === 'none') return null;
   const auto = mode === 'auto';
   const save = handoverSave();
@@ -461,14 +478,14 @@ function withoutWindDown(cursor, sessionId) {
  * @param {{ command: unknown, output: unknown, base: string, agentId?: string|null, session?: string|null,
  *   transcript?: string|null, cwd?: string|null, bytes?: number|null, queue?: object|null, folder: string, now?: number }} input
  */
-function afterPushClearWindow({ command, output, base, agentId = null, session = null, transcript = null, cwd = null, bytes = null, queue = null, folder, now = Date.now() }) {
+function afterPushClearWindow({ command, output, base, agentId = null, session = null, transcript = null, cwd = null, bytes = null, queue = null, folder, now = Date.now(), client = defaultClient() }) {
   if (agentId || typeof command !== 'string' || !folder) return null;
   const CW = require('./clearWindow.js');
   if (!CW.isBasePush({ command, output: CW.outputText(output), base })) return null;
   const line = CW.offerClear({ transcriptBytes: bytes, ...CW.workCounts(queue) });
   CW.recordPush(folder, { session, transcript, cwd, now, offered: Boolean(line) });
   if (!line) return null;
-  return { ...ownerMessage(line), ...client().hooks.context('PostToolUse', line) };
+  return { ...ownerMessage(line, client), ...client.hooks.context('PostToolUse', line) };
 }
 
 /**
@@ -991,10 +1008,11 @@ function trackSoft(env = {}, cfg = {}) {
  * Model turns in transcript text: assistant rows with usage, one per message id (the streamed rows of one turn share
  * it). `last` is the id of the last turn counted before this text, so a turn split over two reads counts once. A row
  * without an id (another client) counts on its own. Cut or broken lines are skipped.
+ * @param {string} text @param {string|null} [last] @param {{ client?: object }} [o] the adapter (default: the default client)
  * @returns {{ n: number, last: string|null }}
  */
-function countTurns(text, last = null) {
-  const E = client().entries;
+function countTurns(text, last = null, { client = defaultClient() } = {}) {
+  const E = client.entries;
   let n = 0;
   let id = last ?? null;
   for (const l of String(text ?? '').split('\n')) {
@@ -1100,12 +1118,12 @@ function isPauseMessage(prompt) {
  * Friction: none added, it only leaves out a line in auto mode.
  * @param {{ prompt: string, n: number|null, orchestrator: boolean, threshold?: number, mode?: 'auto'|'manual' }} a
  */
-function pauseAdvice({ prompt, n, orchestrator, threshold = PAUSE_THRESHOLD, mode = 'manual' }) {
+function pauseAdvice({ prompt, n, orchestrator, threshold = PAUSE_THRESHOLD, mode = 'manual', client = defaultClient() }) {
   if (!orchestrator) return null;
   if (mode === 'auto') return null;
   if (typeof n !== 'number' || !Number.isFinite(n) || n <= threshold) return null;
   if (!isPauseMessage(prompt)) return null;
-  return { ...ownerMessage(PAUSE_TIP), additionalContext: PAUSE_TIP };
+  return { ...ownerMessage(PAUSE_TIP, client), additionalContext: PAUSE_TIP };
 }
 
 // ----- SubagentStop gate (hook-track-end.mjs) -----
@@ -1124,9 +1142,9 @@ const END_LINE = /^\s*(?:RESULT\s+status=|PARTIAL\b|REFUSE[DS]?\b)/m;
  * last assistant rows of the transcript (text, and `message` in a SubagentHandback call, where the report is delivered).
  * @param {{ lastMessage?: string|null, text?: string|null, maxRows?: number }} a
  */
-function hasEndLine({ lastMessage = null, text = null, maxRows = 3 } = {}) {
+function hasEndLine({ lastMessage = null, text = null, maxRows = 3, client = defaultClient() } = {}) {
   if (lastMessage && END_LINE.test(String(lastMessage))) return true;
-  const E = client().entries;
+  const E = client.entries;
   const lines = String(text ?? '').split('\n');
   let seen = 0;
   for (let i = lines.length - 1; i >= 0 && seen < maxRows; i--) {
@@ -1155,13 +1173,13 @@ function hasEndLine({ lastMessage = null, text = null, maxRows = 3 } = {}) {
  * Friction: the block costs the track one extra turn, once per agent. On by default (today's behavior): an empty
  * delivery costs a whole new agent. trackEnd.gate false lets the track stop without it.
  */
-function assessEndGate({ agentType, commits, hasEndLine: ended, alreadyBlocked, stopHookActive = false, enabled = true }) {
+function assessEndGate({ agentType, commits, hasEndLine: ended, alreadyBlocked, stopHookActive = false, enabled = true, client }) {
   if (enabled === false) return null;
   if (!agentType || !TRACK_AGENT_TYPES.has(agentType)) return null;
   if (alreadyBlocked || stopHookActive) return null; // once per agent: no loop
   if (typeof commits !== 'number' || !Number.isFinite(commits)) return null;
   if (commits > 0 || ended) return null;
-  return block(END_REASON);
+  return block(END_REASON, client ?? defaultClient());
 }
 
 module.exports = {

@@ -7,7 +7,7 @@
 
 const NAMES = require('../productNames.js');
 const SC = require('../shellCommands.js');
-const { TAIL, MERGE, valueOf, idsOf, callAt, overrideOf, OWNER_ANSWER_COMMANDS, singleQuotedLiteral } = require('./calls.js');
+const { TAIL, MERGE, valueOf, idsOf, callAt, overrideOf, ownerFlagOf, OWNER_ANSWER_COMMANDS, singleQuotedLiteral } = require('./calls.js');
 const { OWNER_SAID_FLAG, readingOf, readingBindsLine, flagOwnerCall } = require('./ownerSaid.js');
 const { groupsOf } = require('./setup.js');
 const { CHAT_PATH_NOTE } = require('./awayBridge.js');
@@ -15,7 +15,7 @@ const { callIds, readingCovers, lineNamesCall, assentNamesCall } = require('./ow
 const { assentMode, ASSENT_KEEP_MS, looseAssentNamesCall, lineMode } = require('./assent.js');
 const { grantText, GRANT_TOKEN, ALWAYS_RULES, QUEUE_WORK_TOKEN, queueWorkNote, coveringGroup, answerGroup, keptRule, trustCall, unsafeNeighbour, bulkDecideBlocked, recommendedOwnerCall, grantDialogOn, GRANT_DIALOG_NOTE } = require('./grants.js');
 const { bareOwnerLine, callKey, variantKey, ownerLineFrom, recordedOwnerAnswer, addOnly, protectedGrant, questionGrantFiles, questionGrantMarked, lineOwnerCall, chatCall, ownerLineSpentDeny, ownerFlagLineDeny } = require('./ownerCall.js');
-const { ownerLineLateDeny, lateQuestions, spendKeys, spendAll, keysSpentWhy, wordGrant, wordGrantDeny } = require('./ownerCall.js');
+const { ownerLineLateDeny, ownerLineIdsDeny, answerIds, lateQuestions, spendKeys, spendAll, keysSpentWhy, wordGrant, wordGrantDeny } = require('./ownerCall.js');
 const { ownerLineNote, callShown } = require('./lineNotes.js');
 const { autoSaidRecord, unverifiedSaidRecord, chatApplied } = require('./spend.js');
 
@@ -602,6 +602,32 @@ function ownerMissingText(call, why, names = []) {
   return `OWNER LINE: the guard cannot confirm ${shown} on the owner's chat line: ${fix}.`;
 }
 
+/**
+ * DECIDE-APPLY-NODIALOG-1: does the shell that runs the line see a --by / --set-by owner flag as a flag? commandList
+ * reads a line several ways (fail closed), and the reading without backslash escapes splits a JSON value at its `\"`,
+ * so owner words inside the value look like flags there. Only the readings of the running shell count (kinds: 'posix'
+ * for the Bash tool, 'ps' for the PowerShell tool); with the tool not known, any shell that sees one counts. A shell with no
+ * reading of its own, or readings without kinds, counts as seeing it (fail closed). Pure.
+ * @param {{ readings?: object[][], kinds?: string[] }} read @param {string} [tool]
+ */
+function ownerFlagSeen(read, tool) {
+  const lists = read?.readings;
+  const kinds = read?.kinds;
+  if (!Array.isArray(lists) || !Array.isArray(kinds) || kinds.length !== lists.length) return true;
+  const shells = tool === 'Bash' ? ['posix'] : tool === 'PowerShell' ? ['ps'] : ['posix', 'ps'];
+  const hasOwnerFlag = (list) =>
+    list.some((x) => {
+      const q = x && Array.isArray(x.t) ? callAt(x.t, x.i0) : null;
+      return Boolean(q) && ownerFlagOf((q.args ?? []).map(String)) != null;
+    });
+  const sees = (sh) => {
+    const own = lists.filter((_, i) => kinds[i] === sh || kinds[i] === 'both');
+    return own.length === 0 || own.some(hasOwnerFlag);
+  };
+  // AUDIT-1812E-HOTFIX-1: with the tool not known, any shell that sees the flag counts (fail closed).
+  return shells.some(sees);
+}
+
 /** findingOf's answer for a rewritten line that still has something unread: judge the line as written instead. */
 const UNREAD = Symbol('unread');
 
@@ -628,6 +654,7 @@ function findingOf(
     onChatApply = null,
     questionOf = null,
     decideList = null,
+    tool = undefined,
   } = {},
   cleanOnly = false,
 ) {
@@ -635,6 +662,7 @@ function findingOf(
   const spentCalls = []; // OWNER-SPENT-DENY-1
   const lateCalls = []; // OWNER-SPENT-DECIDE-1
   const wordDenies = []; // OWNER-SPENT-DECIDE-1 (H4W)
+  const unreadCalls = []; // FIX-APPROVAL-IDS-1 (H10)
   const flagDenies = []; // OWNER-GUARD-NODIALOG-1
   const missing = []; // DIALOG-ZERO-1: what each asking owner call lacks for a pass on the owner line
   let spentLine = null;
@@ -669,9 +697,11 @@ function findingOf(
       }),
     );
   const unsafeBeside = (entry) => unsafeNames(entry).length > 0;
+  let ownerSeen = null; // DECIDE-APPLY-NODIALOG-1: ownerFlagSeen, read once per line
   for (const c of read.commands) {
     const call = callAt(c.t, c.i0);
-    const o = call ? overrideOf(call) : null;
+    let o = call ? overrideOf(call) : null;
+    if (o?.rule === 'override-by-owner' && !(ownerSeen ??= ownerFlagSeen(read, tool))) o = overrideOf(call, { ownerFlag: false });
     if (!o) continue;
     // PUSH-FRICTION-1 (P1-5): the line the call was read from, so a single-quoted word is read as the literal it is.
     call.line = String(command ?? '');
@@ -701,6 +731,10 @@ function findingOf(
       // once per line and call; otherwise it is a deny with a pointer, never the dialog and never a pass on a note.
       const flagCall = flagOwnerCall(call, o);
       const isGrant = protectedGrant(call, protectedPaths) || qFiles.length > 0 || mixed;
+      // FIX-APPROVAL-IDS-1 (H10, acceptance 1): an answer call whose question ids the guard cannot read, or that would
+      // apply none (answerIds null), never passes on an owner line: the FILE GRANT check, lateQuestions and the
+      // once-per-id spend all read those ids.
+      const unread = ownerCall && answerIds(call, decideList) === null;
       // LOCK-GUARD-1 (owner 17.12 freshness rule): an owner call whose newest owner line is over 30 min old is denied
       // (an old "ok" never approves a later step). A protected-file grant keeps its dialog; a line with no time passes on.
       // SEC-EASE-1 (approvals.ownerLine log): the old line is a warning line and the call runs; strict keeps the deny.
@@ -712,7 +746,7 @@ function findingOf(
         oldCalls.push({ call, at: newest.at });
         continue;
       }
-      if (mayPass && newest && lineIsOld(newest, now) && !isGrant && logMode && !isBulk && !trustCall(call) && !flagCall) {
+      if (mayPass && newest && lineIsOld(newest, now) && !isGrant && logMode && !isBulk && !trustCall(call) && !flagCall && !unread) {
         passed += 1;
         passedCalls.push({ key: variantKey(call), t: JSON.stringify(c.t), ck: callKey(call) });
         if (!covering) lineOnlyPassed = true;
@@ -721,7 +755,14 @@ function findingOf(
         ownerLineNote(ownerLineOldNote(call, newest.at, now));
         continue;
       }
-      const asLine = (e) => ({ text: e.text, key: e.key, ...(e.asked ? { asked: e.asked } : {}), loose: { asked: e.looseAsked ?? null } });
+      // FIX-APPROVAL-IDS-1 (M5): an older line keeps its own time, so lateQuestions judges it by when it was said.
+      const asLine = (e) => ({
+        text: e.text,
+        key: e.key,
+        ...(e.asked ? { asked: e.asked } : {}),
+        ...(Number.isFinite(e.at) ? { at: e.at } : {}),
+        loose: { asked: e.looseAsked ?? null },
+      });
       let line = null;
       let cur = call;
       let matches = false;
@@ -764,6 +805,13 @@ function findingOf(
         lateCalls.push({ call, late });
         continue;
       }
+      // FIX-APPROVAL-IDS-1 (H10): unread ids on a call the line could pass are a deny, never a dialog; a call the line
+      // never passes (a bulk decide: an unbound --apply file, several --ids; no --by owner) keeps its one dialog as
+      // before, and so does approvals.ownerLine ask. None of them ever passes (named and the note branch check unread).
+      if (unread && line && !isBulk && modeOf(ownerLineMode) !== 'ask' && lineOwnerCall(cur, o, protectedPaths, grantDialog)) {
+        unreadCalls.push(call);
+        continue;
+      }
       // HF-FLOW-C: a bare assent names the ids of the question it answers (assentNamesCall). It passes ONE call: its
       // spend key is the owner message alone, so a second call on the same "yes" is spent.
       const byAssent = matches && !byLine && !byReading && assentNamesCall(line, call);
@@ -771,7 +819,7 @@ function findingOf(
       const byLoose = loose && matches && !byLine && !byReading && !byAssent && looseAssentNamesCall(line, call);
       // r4 (security M2): a resolve that grants protected files passes only on a line (or reading) naming its id and files.
       const qBlocked = qFiles.length > 0 && !(line && questionGrantMarked(call, qFiles, line.text));
-      const named = !oldKeep && !qBlocked && !mixed && (trusted ? byLine || byAssent : byLine || byReading || byAssent || byLoose);
+      const named = !oldKeep && !qBlocked && !mixed && !unread && (trusted ? byLine || byAssent : byLine || byReading || byAssent || byLoose);
       const looseKey = () => {
         const c = callIds(call);
         return `${line.key}\u0000assent\u0000${c.name}\u0000${[...c.ids].sort().join(',')}`;
@@ -797,7 +845,10 @@ function findingOf(
         if (autoSaid && line) autoSaidRecord(ownerRecord, call, line);
         if (note) ownerLineNote(note);
       };
-      if (named && !keys.some((k) => used.has(k)) && spendAll(ownerSpend, keys, spent)) {
+      // DECIDE-ZERO-REFUND-2: a decide's spend leaves a one-use receipt (its callKey), so a decide that applies nothing
+      // gives the line back (cli/decide.mjs).
+      const receipt = String(call.name ?? '').toLowerCase() === 'decide' ? callKey(call) : null;
+      if (named && !keys.some((k) => used.has(k)) && spendAll(ownerSpend, keys, spent, receipt)) {
         for (const k of keys) used.add(k);
         pass(null);
         continue;
@@ -839,7 +890,7 @@ function findingOf(
       // all, every protected-file grant (isGrant) and every bulk decide (isBulk, r4 security M1: also a digest-bound
       // --apply whose ids the line does not name) keep the one dialog, and so does an ask-<n>.
       // r6 (item 3): a trust-setting call (trustCall) keeps the dialog too.
-      if (mayPass && modeOf(ownerLineMode) !== 'ask' && line && !isGrant && !isBulk && !trustCall(call) && lineOwnerCall(cur, o, protectedPaths, grantDialog)) {
+      if (mayPass && modeOf(ownerLineMode) !== 'ask' && line && !isGrant && !isBulk && !unread && !trustCall(call) && lineOwnerCall(cur, o, protectedPaths, grantDialog)) {
         const why = !matches && !quotedReal ? 'stale' : !named ? (readingOf(call) != null ? 'readingshort' : 'unnamed') : 'spent';
         // r4 (security M3): an --owner-said that is none of the owner's lines is recorded as unverified.
         if (why === 'stale' && hasSaid) unverifiedSaidRecord(ownerRecord, call);
@@ -898,6 +949,7 @@ function findingOf(
   }
   if (oldCalls.length) return ownerLineOldDeny(oldCalls, now);
   if (lateCalls.length) return ownerLineLateDeny(lateCalls);
+  if (unreadCalls.length) return ownerLineIdsDeny(unreadCalls);
   if (spentCalls.length) return ownerLineSpentDeny(spentCalls, spentLine);
   if (wordDenies.length) return wordDenies[0];
   if (flagDenies.length) return flagDenies[0];

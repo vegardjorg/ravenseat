@@ -29,7 +29,6 @@ const PRIVACY = require('../../lib/queuePlanView.js');
 const KK = require('../../lib/queueConfig.js');
 const QARCH = require('../../lib/queueArchive.js');
 
-/** plansData(ctx): the builders bound to the server's context, with their caches in this closure. */
 /** No file: the stamp of a missing or unreadable file. */
 export const NO_STAMP = '0';
 
@@ -46,6 +45,7 @@ export function stampOf(f) {
   }
 }
 
+/** plansData(ctx): the builders bound to the server's context, with their caches in this closure. */
 export function plansData(ctx) {
   const { FEATURES } = ctx;
 

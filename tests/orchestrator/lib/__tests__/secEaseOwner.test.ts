@@ -179,11 +179,18 @@ describe('acceptance 3: decide --apply-recommended with literal --ids and add --
   it.each([
     `${R} decide --apply-recommended --ids Q-1,Q-2`,
     `${R} decide --apply-recommended --ids Q-1,Q-2 --by owner`,
-    `${R} decide --apply-recommended --ids=Q-1 --by owner --owner-said "something else"`,
+    `${R} decide --apply-recommended --ids Q-1 --by owner --owner-said "something else"`,
   ])('no dialog: %s', (command) => {
     const { f } = run(command, { ...WORK, ownerLine: () => LINE });
     expect(f?.decision ?? null).not.toBe('ask');
     expect(f?.decision ?? null).not.toBe('deny');
+  });
+
+  // FIX-APPROVAL-IDS-1: decide reads --ids only as its own word (val('--ids')), so --ids=Q-1 names no ids the guard can
+  // read; it fails closed with a deny, never a pass.
+  it('--ids=Q-1 (a form decide does not read) is a deny', () => {
+    const { f } = run(`${R} decide --apply-recommended --ids=Q-1 --by owner --owner-said "something else"`, { ...WORK, ownerLine: () => LINE });
+    expect(f?.decision).toBe('deny');
   });
 
   it('decide --apply <file> keeps its dialog', () => {

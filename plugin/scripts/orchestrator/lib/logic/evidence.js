@@ -2,7 +2,8 @@
 // logic/evidence.js: evidence in the QA entry (the `qa` config, parsing, validation, warnings and the auto outcome).
 //
 // qaConfig, validateEvidence, parseEvidence, evidenceRequired, evidenceWarning, evidenceText, qaSplit, evidenceCommand
-// and qaAutoOutcome. The QA status changes themselves (qaOk, qaDeviation) live in logic/pick.js.
+// and qaAutoOutcome; the qa.auto offer (qaUnverified, qaAutoSummary, qaAutoOffer, qaAfterMerge, qaPulseLine: not in the
+// queueLogic.js facade, callers require this file). The QA status changes themselves (qaOk, qaDeviation) live in logic/pick.js.
 //
 // Part of the queueLogic.js split: lib/queueLogic.js re-exports every name, so callers keep requiring queueLogic.js.
 // Used by queueLogic.js (the facade) and by logic/validate.js.
@@ -29,7 +30,11 @@ const QA_STANDARD = Object.freeze({
   manualTypes: ['manual'],
   autoCommand: null,
   evidenceLabels: ['visual'],
+  // QA-OFFER-1: what happens to waiting auto entries after a merge and in the pulse. 'offer' (the default, because a run
+  // loads the machine) prints one line with the command; 'auto' runs them after a merge, one at a time; 'off' stays silent.
+  auto: 'offer',
 });
+const QA_AUTO_MODES = Object.freeze(['offer', 'auto', 'off']);
 // A ref that is not free text: a path or a name, never spaces or shell characters (it goes into autoCommand as is).
 const EVIDENCE_REF = /^[\w./@:+-]+$/;
 
@@ -38,7 +43,18 @@ function qaConfig(qa = cfg().qa) {
   const out = { ...QA_STANDARD, ...(qa && typeof qa === 'object' ? qa : {}) };
   for (const k of ['evidenceTypes', 'autoTypes', 'manualTypes', 'evidenceLabels'])
     if (!Array.isArray(out[k])) out[k] = [...QA_STANDARD[k]];
+  if (!QA_AUTO_MODES.includes(out.auto)) out.auto = QA_STANDARD.auto;
   return out;
+}
+
+/**
+ * Is the entry flagged "not verified automatically" (a red, timed-out or unrunnable qa auto run)? Such an entry waits
+ * for manual QA and qa auto never runs it again. The flag holds the done time it was set for, so a new merge of the task
+ * (set done writes a new `done`) clears it without anyone touching the field; `qa auto --run <id> --again` is the other way.
+ */
+function qaUnverified(o) {
+  const f = o?.qa_auto;
+  return !!f && typeof f === 'object' && f.state === 'unverified' && (f.done ?? null) === (o.done ?? null);
 }
 
 /** The errors in an evidence object (empty list = valid). */
@@ -119,7 +135,8 @@ function evidenceText(e, qa = qaConfig()) {
 
 /**
  * The QA list split by evidence (queue.mjs qa): `look` (everything the owner looks at, also entries without evidence)
- * grouped as qaList, `manual` (the manual types, one round) and `auto` (the auto types, closed by qa auto --run).
+ * grouped as qaList, `manual` (the manual types, one round), `auto` (the auto types, closed by qa auto --run) and
+ * `unverified` (auto types a run could not verify: left for manual QA, never in `auto` again, see qaUnverified).
  */
 function qaSplit(queue, qa = qaConfig()) {
   const waiting = (queue.tasks ?? []).filter((o) => o.status === 'done' && o.qa_status === 'waiting');
@@ -132,7 +149,8 @@ function qaSplit(queue, qa = qaConfig()) {
       queue.projects ?? {},
     ),
     manual: waiting.filter(isManual),
-    auto: waiting.filter(isAuto),
+    auto: waiting.filter((o) => isAuto(o) && !qaUnverified(o)),
+    unverified: waiting.filter((o) => isAuto(o) && qaUnverified(o)),
   };
 }
 
@@ -162,20 +180,30 @@ function evidenceCommand(o, qa = qaConfig()) {
 
 /**
  * Closes an auto entry when the evidence is green: qa_status -> ok, `qa_ok_by: "auto"`, the note says what was green.
- * Red changes nothing in the QA status (the entry stays for the owner or a new run), but is written as a remark.
- * @returns {{ error: string } | { closed: boolean }}
+ * Not verified (red, timed out, or the command could not be made or started) never closes: the entry stays waiting for
+ * manual QA, gets `qa_auto: { state: 'unverified', reason, at, done }` and a remark, and qa auto skips it from then on.
+ * An entry already flagged is refused unless `again` (qa auto --run <id> --again); a new merge clears the flag.
+ * @param {{ reason?: string|null, again?: boolean }} [opt] reason: why it was not verified (exit 1, timed out after 900 s)
+ * @returns {{ error: string } | { closed: boolean, unverified?: boolean }}
  */
-function qaAutoOutcome(queue, id, green, now = new Date().toISOString(), qa = qaConfig()) {
+function qaAutoOutcome(queue, id, green, now = new Date().toISOString(), qa = qaConfig(), { reason = null, again = false } = {}) {
   const o = (queue.tasks ?? []).find((x) => x.id === id);
   if (!o) return { error: `unknown task ${id}` };
   if (o.status !== 'done' || o.qa_status !== 'waiting')
     return { error: `${id} is not waiting on QA (status ${o.status}, qa_status ${o.qa_status ?? 'none'})` };
   if (!qa.autoTypes.includes(o.evidence?.type))
     return { error: `${id} has no ${qa.autoTypes.join('/')} evidence (${evidenceText(o.evidence, qa)})` };
+  if (qaUnverified(o) && !again)
+    return {
+      error: `${id} was not verified automatically (${o.qa_auto.reason}) and waits for manual QA; recheck it with qa auto --run ${id} --again`,
+    };
   if (!green) {
-    o.remarks = [...(o.remarks ?? []), `${now} QA auto red: ${evidenceText(o.evidence, qa)}`];
-    return { closed: false };
+    const why = typeof reason === 'string' && reason.trim() ? reason.trim() : 'red';
+    o.qa_auto = { state: 'unverified', reason: why, at: now, done: o.done ?? null };
+    o.remarks = [...(o.remarks ?? []), `${now} QA auto red (${why}), left for manual QA: ${evidenceText(o.evidence, qa)}`];
+    return { closed: false, unverified: true };
   }
+  delete o.qa_auto;
   o.qa_status = 'ok';
   o.qa_ok = now;
   o.qa_ok_by = 'auto';
@@ -183,7 +211,58 @@ function qaAutoOutcome(queue, id, green, now = new Date().toISOString(), qa = qa
   return { closed: true };
 }
 
+/** The one line after a qa auto run: "2 approved, 1 left for manual QA: R-1" (no ids when none is left). */
+function qaAutoSummary(approved, left) {
+  const a = approved ?? [];
+  const l = left ?? [];
+  return `${a.length} approved, ${l.length} left for manual QA${l.length ? `: ${l.join(', ')}` : ''}`;
+}
+
+/** The offer line for `qa.auto: offer`, or null (another mode, or no auto entry waiting). Runs nothing. */
+function qaAutoOffer(queue, qa = qaConfig(), cli = 'ravenseat') {
+  if (qa.auto !== 'offer') return null;
+  const n = qaSplit(queue, qa).auto.length;
+  if (!n) return null;
+  return `${n} QA ${n === 1 ? 'entry' : 'entries'} can be checked automatically: ${cli} qa auto --run`;
+}
+
+/**
+ * What a merge does with waiting auto entries (qa.auto): 'offer' gives the offer line and runs nothing, 'auto' asks the
+ * caller to run `qa auto --run` (one entry at a time, after the merge lock is back), 'off' gives nothing.
+ * @returns {{ line: string|null, run: boolean }}
+ */
+function qaAfterMerge(queue, { qa = qaConfig(), cli = 'ravenseat' } = {}) {
+  if (qa.auto === 'auto') return { line: null, run: qaSplit(queue, qa).auto.length > 0 };
+  return { line: qaAutoOffer(queue, qa, cli), run: false };
+}
+
+/**
+ * The QA line for the pulse (and decide): the offer when qa.auto is offer, and the count of entries a run could not
+ * verify (shown in every mode: they wait for the owner). null when there is nothing to say.
+ */
+function qaPulseLine(queue, qa = qaConfig(), cli = 'ravenseat') {
+  const parts = [];
+  const offer = qaAutoOffer(queue, qa, cli);
+  if (offer) parts.push(offer);
+  const unverified = qaUnverifiedLine(queue, qa, cli);
+  if (unverified) parts.push(unverified);
+  return parts.length ? parts.join(' · ') : null;
+}
+
+/** The count of entries a qa auto run could not verify (they wait for manual QA), for the pulse and decide; or null. */
+function qaUnverifiedLine(queue, qa = qaConfig(), cli = 'ravenseat') {
+  const m = qaSplit(queue, qa).unverified.length;
+  return m ? `${m} QA ${m === 1 ? 'entry was' : 'entries were'} not verified automatically, left for manual QA: ${cli} qa` : null;
+}
+
 module.exports = {
+  QA_AUTO_MODES,
+  qaUnverified,
+  qaAutoSummary,
+  qaAutoOffer,
+  qaAfterMerge,
+  qaPulseLine,
+  qaUnverifiedLine,
   qaConfig,
   validateEvidence,
   parseEvidence,

@@ -19,6 +19,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { createRequire } from 'node:module';
+import { Worker, isMainThread, parentPort, workerData } from 'node:worker_threads';
 
 const require = createRequire(import.meta.url);
 const T = require('../../lib/queueBoard.js');
@@ -51,6 +52,81 @@ const LOADS = require('../../lib/loadSlots.js');
 const DN = require('../../lib/dialogNights.js');
 const AL = require('../../lib/autonomyLog.js');
 const DR = require('../../lib/decisionRows.js');
+
+// ---- STATS-INSTANT-1: the Statistics view in parts ---------------------------------------------------------------
+/** The parts of GET /api/statistics?part=: the tiles and Needs attention, then one per tab (board/statistics.js STAT_TABS). */
+export const STAT_PARTS = Object.freeze(['summary', 'cost', 'flow', 'quality', 'machine']);
+/** The builder's steps in the order they run (statisticsData STAT_STEP; in the worker thread since STATS-INSTANT-2). */
+export const STAT_STEPS = Object.freeze(['core', 'sections', 'flow']);
+/** The steps each part reads: a part is answered as soon as these have run. */
+export const STAT_PART_NEEDS = Object.freeze({
+  summary: Object.freeze(['core', 'sections', 'flow']),
+  cost: Object.freeze(['core', 'sections']),
+  flow: Object.freeze(['core', 'sections']),
+  quality: Object.freeze(['core', 'sections', 'flow']),
+  machine: Object.freeze(['core', 'sections']),
+});
+/**
+ * The least time between two background builds of one window while the last answer is served (ms). The figures cover
+ * 7 to 28 days, so half a minute is never seen; a busy queue that changes its inputs every second no longer rebuilds
+ * (seconds of server time) on every poll.
+ */
+export const STAT_REFRESH_GAP_MS = 30_000;
+
+/** The keys of `o` among `keys` (null and undefined stay as they are). */
+const pick = (o, keys) => (o == null ? o : Object.fromEntries(keys.filter((k) => k in o).map((k) => [k, o[k]])));
+/**
+ * One part of the whole statistics answer: exactly the fields its panel reads (board/statistics.js topRow,
+ * attentionStrip and statFocusLine for the summary; costSectionOf, flowSectionOf, qualitySectionOf and machineSectionOf
+ * for the tabs), so a panel drawn from its part shows what it shows from the whole answer, and never another tab's data.
+ */
+export function statPart(data, name) {
+  const d = data ?? {};
+  const sec = d.sections;
+  const s = (keys) => (sec == null ? (sec ?? null) : pick(sec, keys));
+  switch (name) {
+    case 'summary':
+      return {
+        ...pick(d, ['windowDays', 'keyFigures', 'forecast', 'timeLogError']),
+        flow: d.flow ? { rightFirstTime: d.flow.rightFirstTime } : (d.flow ?? null),
+        sections:
+          sec == null
+            ? (sec ?? null)
+            : {
+                windowDays: sec.windowDays,
+                top: sec.top,
+                cost: sec.cost ? { roles: sec.cost.roles ? { cache1h: sec.cost.roles.cache1h } : sec.cost.roles } : sec.cost,
+                machine: sec.machine ? { turnCheck: sec.machine.turnCheck } : sec.machine,
+              },
+      };
+    case 'cost':
+      return {
+        ...pick(d, ['windowDays', 'keyFigures', 'costPerDay', 'nightWindow', 'orchestratorDays', 'notMeasured', 'metrics']),
+        sections: s(['windowDays', 'cost', 'efficiency']),
+      };
+    case 'flow':
+      return {
+        ...pick(d, ['windowDays', 'keyFigures', 'inOutPerDay', 'donePerDay', 'perClass', 'excluded', 'blockers', 'guards', 'prompts', 'dialogNights']),
+        sections: s(['windowDays', 'plans']),
+      };
+    case 'quality':
+      return { ...pick(d, ['windowDays', 'flow']), sections: s(['windowDays', 'quality', 'autonomy', 'briefs']) };
+    case 'machine':
+      return { ...pick(d, ['windowDays', 'metrics', 'stuckWeeks']), sections: s(['windowDays', 'machine', 'settings']) };
+    default:
+      throw new Error(`no statistics part "${name}"`);
+  }
+}
+
+/** A file's content stamp for a cache key (its size and a short hash), 0 when it is missing. */
+export function contentStamp(file) {
+  try {
+    const b = fs.readFileSync(file);
+    return `${b.length}:${crypto.createHash('sha1').update(b).digest('hex').slice(0, 16)}`;
+  } catch {
+    return 0; // error-ignored: no queue file yet, read as an empty queue below
+  }
+}
 
 /** statisticsData(ctx): the builders bound to the server's context, with their caches in this closure. */
 /** A permission-prompt row in the board's slim form: the time and the counted fields only. */
@@ -211,6 +287,9 @@ export function valueRows(split) {
  * cache keeps), summed over the roles that record it. `verdict` '5m' (likely cheaper) under CACHE_1H_MIN_PCT, '1h'
  * (pays off) otherwise, null when nothing was written at 1 h or no read gap was recorded. `attention` when the verdict
  * is '5m' and at least CACHE_1H_ATTENTION_TOKENS were written at 1 h.
+ * FIX-STATS-INSIGHTS-2 (H1): only subagent roles that wrote at 1 h count. The orchestrator row (the main session, never
+ * governed by subagentPromptCacheTtl) and a role that wrote nothing at 1 h (it ran with the 5 min cache) would dilute
+ * the share toward 0 and give a false '5m' verdict.
  */
 export function cache1hLine(roles) {
   let written = 0;
@@ -218,8 +297,11 @@ export function cache1hLine(roles) {
   let after = 0;
   let recorded = false;
   for (const r of roles ?? []) {
+    if (r?.name === 'orchestrator') continue;
     const t = r?.tokens ?? {};
-    written += Number(t.cache_written_1h) || 0;
+    const w = Number(t.cache_written_1h) || 0;
+    if (w <= 0) continue;
+    written += w;
     if (t.cache_read_after_5m != null) {
       recorded = true;
       after += Number(t.cache_read_after_5m) || 0;
@@ -267,6 +349,8 @@ export function rolesAndModels({ events, rows, queue, orchestrator = null, from,
       return {
         name: p.type,
         runs: p.agents,
+        // FIX-STATS-INSIGHTS-2 (M13): the finished tasks the fix rate rests on (null for the orchestrator).
+        tasks: f ? f.tasks : p.type === 'orchestrator' ? null : 0,
         usd: p.usd,
         fix_rate: f ? fixRate(f.rounds, f.tasks) : null,
         thinking_pct: s?.tokens > 0 ? Math.round((s.thinking / s.tokens) * 100) : null,
@@ -387,6 +471,9 @@ export const GATE_BUSY = 2;
 export function gateLoad(gateRows, { from = -Infinity } = {}) {
   try {
     const GH = require('../../lib/gateHealth.js');
+    // cicd-RV108: gateHealth's own thresholds once it exports them (WIRE), so the two cannot drift; these as the fallback.
+    const slower = Number.isFinite(GH.SLOWER) ? GH.SLOWER : GATE_SLOWER;
+    const busy = Number.isFinite(GH.LOAD_NOW) ? GH.LOAD_NOW : GATE_BUSY;
     const inWin = (gateRows ?? []).filter((r) => Date.parse(r?.time ?? '') >= from);
     const rows = GH.gateHealth(inWin)
       .commands.filter((c) => c.loadNow != null)
@@ -394,7 +481,7 @@ export function gateLoad(gateRows, { from = -Infinity } = {}) {
         command: c.command,
         loadNow: c.loadNow,
         loadCalm: c.loadCalm,
-        reading: c.loadCalm != null && c.loadCalm >= GATE_SLOWER ? 'slower' : c.loadNow >= GATE_BUSY ? 'busy' : 'ok',
+        reading: c.loadCalm != null && c.loadCalm >= slower ? 'slower' : c.loadNow >= busy ? 'busy' : 'ok',
       }));
     return { state: rows.length ? 'ok' : 'empty', rows };
   } catch (e) {
@@ -660,8 +747,11 @@ export function statisticsData(ctx) {
     }
   }
 
-  /** The transcripts folder of the main tree (the default client's adapter; QUEUE_TRANSCRIPTS overrides), as cli/events.mjs. */
-  const TRANSCRIPTS_DIR = () => require('../../lib/clients/index.js').clientFor().transcripts.transcriptsDir(ctx.MAIN_TREE);
+  /**
+   * The transcripts folder of the main tree, from the host's adapter (HN-3a, form H: lib/eventStatistics.js
+   * hostTranscripts; QUEUE_TRANSCRIPTS overrides), as cli/events.mjs. A host without transcripts gives '' (no folder).
+   */
+  const TRANSCRIPTS_DIR = () => require('../../lib/eventStatistics.js').hostTranscripts().transcriptsDir(ctx.MAIN_TREE);
 
   /**
    * The reworked sections (lib/statisticsSections.js: top row, Cost and tokens, Machine, Quality); an error leaves them
@@ -707,7 +797,8 @@ export function statisticsData(ctx) {
           plans: flowPlans(),
           reviewerTypes: L.REVIEWER_TYPES,
           revertedCommits: ctx.revertedNow(),
-          agentsBySession: (ids) => ES.readAgentsBySession(TRANSCRIPTS_DIR(), ids),
+          agentsBySession: (ids) =>
+            ES.readAgentsBySession(TRANSCRIPTS_DIR(), ids, { client: require('../../lib/clients/index.js').currentHost() }),
         },
       });
       const from = Date.now() - windowDays * 86_400_000;
@@ -759,9 +850,9 @@ export function statisticsData(ctx) {
   }
 
   /** Dialog minutes per night (lib/dialogNights.js), or null when it fails (the card is then left out). */
-  function boardDialogNights(queue, dialogs) {
+  function boardDialogNights(queue, dialogs, nights = S.WINDOW_DAYS) {
     try {
-      return DN.dialogNights(dialogs ?? [], { nightWindow: queue?.limits?.nightWindow });
+      return DN.dialogNights(dialogs ?? [], { nightWindow: queue?.limits?.nightWindow, nights });
     } catch (e) {
       console.error(`the dialog nights failed: ${e?.message ?? e}`);
       return null;
@@ -789,52 +880,363 @@ export function statisticsData(ctx) {
 
   // ST-B: one cached result per window (7, 14 or 28 days; S.windowOf maps anything else to 14).
   let statCache = new Map();
-  function statistics(windowDays = S.WINDOW_DAYS) {
-    const win = S.windowOf(windowDays);
-    const log = timeLogRows();
-    // plans.json is in the key too: a new finding with --cause changes the right-first-time figure. So are the quota
-    // reading, the finding log and the settings files that set the context cap. ST-DATA-1: and queue.config.json, the
-    // finding log's month files and the changelog archive.
-    // ST-INSIGHT-AUTONOMY: and the autonomy log (the Automatic steps table).
+  /**
+   * The cache key of one window: every input the builder reads. plans.json is in it: a new finding with --cause changes
+   * the right-first-time figure. So are the quota reading, the finding log and the settings files that set the context
+   * cap. ST-DATA-1: and queue.config.json, the finding log's month files and the changelog archive. ST-INSIGHT-AUTONOMY:
+   * and the autonomy log. STATS-INSTANT-1: the queue by its content (size and hash), not its mtime, so a write that
+   * changes nothing (a touch, the same JSON again) never starts a rebuild.
+   */
+  function statKey(win) {
     const autoLog = path.join(ctx.FOLDER, AL.LOG_FILE);
     const extra = [ctx.PLAN_FILE, RATE_FILE, FINDINGS_FILE, CONFIG_FILE, autoLog, ...COMPACT_FILES.map((f) => f[1])].map(mtimeOf).join('|');
-    const key = `${log.key}|${SF.mtimeOrZero(ctx.FILE)}|${archiveMtime()}|${extra}|${findingArchives()}|${TA.signature(CA.archiveFile(ctx.FOLDER))}|${TK.dayFor(new Date().toISOString())}|w${win}`;
-    const cached = statCache.get(win);
-    if (cached?.key === key) return cached;
-    // With the archived tasks, so no figure changes when a task moves to the archive. ST-DATA-1: joined with the
-    // archived changelog (a copy, never written), and without the unmeasured clients' tasks for the cost figures.
-    const qs = statisticsQueues(QARCH.withArchive(SF.readQueueOrEmpty(ctx.FILE), ctx.FOLDER), {
-      folder: ctx.FOLDER,
-      read: (folder, q, o) => CA.statisticsQueue(folder, q, { ...o, read: cachedReadSince }),
-    });
-    const queue = qs.queue;
-    // The context cap follows the compaction window (roadmap B13) instead of a fixed 300k.
-    const cap = SX.compactWindow(COMPACT_FILES.map(([name, file]) => ({ name, settings: jsonOrNull(file) })));
-    const stat = S.statistics(queue, log.rows, { cap: cap.cap, costQueue: qs.costQueue, sessionRows: (log.events ?? []).filter((r) => r?.event === 'session'), windowDays: win });
-    const data = {
+    // STATS-INSTANT-2: the time log by its signature (what timeLogRows keys on), never a parse of it: the key is taken
+    // on the server's thread on every ask, and the rows are read where the build runs (the worker).
+    return `${TA.signature(ctx.TIME_LOG)}|${contentStamp(ctx.FILE)}|${archiveMtime()}|${extra}|${findingArchives()}|${TA.signature(CA.archiveFile(ctx.FOLDER))}|${TK.dayFor(new Date().toISOString())}|w${win}`;
+  }
+
+  /**
+   * STATS-INSTANT-1: the builder in three steps, so a background build can let the server answer between them and a
+   * part is ready as soon as the steps it needs are (STAT_PART_NEEDS). `g` collects what each step makes.
+   */
+  const STAT_STEP = {
+    // The queues, the cap, the figures of lib/queueStatistics.js and the cheap cards (blockers, guards, dialog nights,
+    // stuck weeks, forecast, prompts).
+    core(g) {
+      const log = timeLogRows();
+      // With the archived tasks, so no figure changes when a task moves to the archive. ST-DATA-1: joined with the
+      // archived changelog (a copy, never written), and without the unmeasured clients' tasks for the cost figures.
+      const qs = statisticsQueues(QARCH.withArchive(SF.readQueueOrEmpty(ctx.FILE), ctx.FOLDER), {
+        folder: ctx.FOLDER,
+        read: (folder, q, o) => CA.statisticsQueue(folder, q, { ...o, read: cachedReadSince }),
+      });
+      const queue = qs.queue;
+      // The context cap follows the compaction window (roadmap B13) instead of a fixed 300k.
+      const cap = SX.compactWindow(COMPACT_FILES.map(([name, file]) => ({ name, settings: jsonOrNull(file) })));
+      const stat = S.statistics(queue, log.rows, { cap: cap.cap, costQueue: qs.costQueue, sessionRows: (log.events ?? []).filter((r) => r?.event === 'session'), windowDays: g.win });
+      Object.assign(g, { log, qs, queue, cap, stat });
+      g.cards = {
+        // "Blockers" (queueLogic.blockerSummary) and "Guard decisions" (lib/guardLog.js counts) over the page window
+        // (ST-C-WINDOW-1), like the other cards.
+        ...windowedBlockersAndGuards(queue, log.guards, { windowDays: g.win }),
+        stuckWeeks: require('../../lib/stuckSweep.js').weeklyCounts(log.stuck ?? []), // JAM-9c: { "2026-W49": { delivered: 2 } }
+        // AUTO-3b: dialog minutes per night of limits.nightWindow (lib/dialogNights.js); an error leaves the card out.
+        dialogNights: boardDialogNights(queue, log.dialogs, g.win), // M19: one bar per night of the chosen window
+        timeLogError: log.error,
+        forecast: boardForecast(queue),
+        // PERM-1B: permission prompts per hour of main-session work, over the same window as the other figures.
+        prompts: boardPromptsOrNull([...(log.prompts ?? []), ...(log.events ?? [])], g.win),
+      };
+    },
+    // The reworked sections (lib/statisticsSections.js; the largest step).
+    sections(g) {
+      g.sections = boardSections(g.queue, g.log, g.stat, g.cap, g.qs.costQueue, g.win);
+    },
+    // The flow figures (lib/eventStatistics.js and the reverted commits).
+    flow(g) {
+      // The slim gate rows too: "Gates run twice" (CI-1) reads their wait_sec and sha. Only event "gate": the flakyGate
+      // rows in log.gates are already in log.events, and counting them twice would double the flaky figure.
+      g.flow = boardFlow(g.queue, [...(g.log.events ?? []), ...(g.log.gates ?? []).filter((r) => r?.event === 'gate')], g.win);
+    },
+  };
+  /** The whole answer from the steps (the same fields and order as before the split). */
+  function statData(g) {
+    const { stat, qs, cards } = g;
+    return {
       ...stat,
       // ST-DATA-1: the tasks of a client that reports no token use, left out of the cost figures (a one-line note).
       notMeasured: { count: qs.notMeasured.length, line: qs.notMeasuredLine },
       changelogArchive: qs.archive,
-      sections: boardSections(queue, log, stat, cap, qs.costQueue, win),
-      // "Blockers" (queueLogic.blockerSummary) and "Guard decisions" (lib/guardLog.js counts) over the page window
-      // (ST-C-WINDOW-1), like the other cards.
-      ...windowedBlockersAndGuards(queue, log.guards, { windowDays: win }),
-      stuckWeeks: require('../../lib/stuckSweep.js').weeklyCounts(log.stuck ?? []), // JAM-9c: { "2026-W49": { delivered: 2 } }
-      // AUTO-3b: dialog minutes per night of limits.nightWindow (lib/dialogNights.js); an error leaves the card out.
-      dialogNights: boardDialogNights(queue, log.dialogs),
-      timeLogError: log.error,
-      forecast: boardForecast(queue),
-      // The slim gate rows too: "Gates run twice" (CI-1) reads their wait_sec and sha. Only event "gate": the flakyGate
-      // rows in log.gates are already in log.events, and counting them twice would double the flaky figure.
-      flow: boardFlow(queue, [...(log.events ?? []), ...(log.gates ?? []).filter((r) => r?.event === 'gate')], win),
-      // PERM-1B: permission prompts per hour of main-session work, over the same window as the other figures.
-      prompts: boardPromptsOrNull([...(log.prompts ?? []), ...(log.events ?? [])], win),
+      sections: g.sections,
+      blockers: cards.blockers,
+      guards: cards.guards,
+      stuckWeeks: cards.stuckWeeks,
+      dialogNights: cards.dialogNights,
+      timeLogError: cards.timeLogError,
+      forecast: cards.forecast,
+      flow: g.flow,
+      prompts: cards.prompts,
     };
-    const version = crypto.createHash('sha1').update(JSON.stringify(data)).digest('hex').slice(0, 16);
-    const entry = { key, version, data };
+  }
+  const versionOf = (data) => crypto.createHash('sha1').update(JSON.stringify(data)).digest('hex').slice(0, 16);
+
+  /** The whole statistics of one window, built now when the inputs changed (Settings, the state's budget, the old route). */
+  function statistics(windowDays = S.WINDOW_DAYS) {
+    const win = S.windowOf(windowDays);
+    const key = statKey(win);
+    const cached = statCache.get(win);
+    if (cached?.key === key) return cached;
+    const g = { win };
+    for (const step of STAT_STEPS) STAT_STEP[step](g);
+    const data = statData(g);
+    const entry = { key, version: versionOf(data), data };
     statCache.set(win, entry);
+    publishParts(win, key, data, STAT_PARTS);
     return entry;
+  }
+
+  // ---- STATS-INSTANT-1: the Statistics view in parts, the last result served while a fresh one is built ------------
+  /** Per window: the last answer of each part ({ key, version, data }). */
+  let partStore = new Map();
+  /** Per window: the background build that runs ({ key, waiters }), at most one per window. */
+  let statJobs = new Map();
+  /** Per window: when the last background build ended (ms), for the gap between two builds. */
+  let lastBuilt = new Map();
+  /**
+   * Per window: the last background build that failed ({ key, error }), cleared by the next one that succeeds. While it
+   * holds for the inputs of now, the last answer is served marked stale with the reason, never as "updating" forever.
+   */
+  let statFail = new Map();
+  /** Counts the resets (demo mode switched the paths): a build started before one never publishes after it. */
+  let statGen = 0;
+  /** The least time between two background builds of one window while an older answer is served (a busy queue). */
+  const refreshGap = () => (Number.isFinite(ctx.STAT_REFRESH_GAP_MS) ? ctx.STAT_REFRESH_GAP_MS : STAT_REFRESH_GAP_MS);
+
+  /** Keeps the parts in `names` of a whole or partial answer and hands them to the requests that wait for them. */
+  function publishParts(win, key, data, names, job = statJobs.get(win)) {
+    const store = partStore.get(win) ?? {};
+    for (const name of names) {
+      const slice = statPart(data, name);
+      store[name] = { key, version: versionOf(slice), data: slice, at: Date.now() };
+    }
+    partStore.set(win, store);
+    if (names.length === STAT_PARTS.length) statFail.delete(win);
+    if (!job) return;
+    job.waiters = job.waiters.filter((w) => {
+      if (!names.includes(w.part)) return true;
+      w.resolve(store[w.part]);
+      return false;
+    });
+  }
+
+  /**
+   * A background build of one window: each step after a turn of the event loop, the parts published as they are ready.
+   * `wait` (ms) holds the start back (the gap after the last build); the key is taken when it starts.
+   */
+  function startJob(win, wait = 0) {
+    const job = { waiters: [] };
+    statJobs.set(win, job);
+    const gen = statGen;
+    const g = { win };
+    const done = new Set();
+    const dropped = new Error('the statistics were reset while they were built; ask again');
+    job.done = (async () => {
+      try {
+        if (wait > 0) await new Promise((r) => setTimeout(r, wait).unref?.());
+        if (gen !== statGen) throw dropped;
+        const key = statKey(win);
+        job.key = key;
+        // Nothing changed while the start was held back (or a whole build has it): every part is current already.
+        if (STAT_PARTS.every((p) => partStore.get(win)?.[p]?.key === key)) return;
+        // STATS-INSTANT-2: the steps run in the worker thread, so no poll waits on them (the server's thread only
+        // receives the parts). Without a worker (STAT_WORKER false, or it cannot start) they run here as before.
+        const w = theWorker();
+        if (w) {
+          const whole = statCache.get(win);
+          if (whole?.key === key) {
+            publishParts(win, key, whole.data, STAT_PARTS, job);
+            return;
+          }
+          let data;
+          try {
+            data = await buildInWorker(w, win, (doneSteps, partial) => {
+              if (gen !== statGen) return;
+              const ready = STAT_PARTS.filter((p) => STAT_PART_NEEDS[p].every((s) => doneSteps.includes(s)) && partStore.get(win)?.[p]?.key !== key);
+              if (ready.length) publishParts(win, key, partial, ready, job);
+            });
+          } catch (e) {
+            throw gen !== statGen ? dropped : e;
+          }
+          if (gen !== statGen) throw dropped;
+          statCache.set(win, { key, version: versionOf(data), data });
+          publishParts(win, key, data, STAT_PARTS, job);
+          return;
+        }
+        for (const step of STAT_STEPS) {
+          await new Promise((r) => setImmediate(r));
+          if (gen !== statGen) throw dropped;
+          // A build of the whole window meanwhile (statistics(), say for Settings) already has this key: use it.
+          const whole = statCache.get(win);
+          if (whole?.key === key) {
+            publishParts(win, key, whole.data, STAT_PARTS, job);
+            return;
+          }
+          STAT_STEP[step](g);
+          done.add(step);
+          const ready = STAT_PARTS.filter((p) => STAT_PART_NEEDS[p].every((s) => done.has(s)) && partStore.get(win)?.[p]?.key !== key);
+          if (ready.length && done.size < STAT_STEPS.length) publishParts(win, key, partialData(g), ready, job);
+        }
+        const data = statData(g);
+        statCache.set(win, { key, version: versionOf(data), data });
+        publishParts(win, key, data, STAT_PARTS, job);
+      } catch (e) {
+        // Kept for the window (not swallowed): the parts served from the last answer carry it until a build succeeds.
+        if (gen === statGen && e !== dropped) statFail.set(win, { key: job.key ?? null, error: String(e?.code ?? e?.message ?? 'unknown error') });
+        for (const w of job.waiters) w.reject(e);
+        job.waiters = [];
+      } finally {
+        if (gen === statGen) {
+          statJobs.delete(win);
+          lastBuilt.set(win, Date.now());
+          if (job.again) startJob(win, refreshGap());
+        }
+      }
+    })();
+    return job;
+  }
+  /** The answer so far (the steps not run yet leave their fields out; statPart only slices the parts that are ready). */
+  function partialData(g) {
+    return statData({ sections: null, flow: null, ...g });
+  }
+
+  // ---- STATS-INSTANT-2: the background build in a worker thread ----------------------------------------------------
+  // The sections step held the server's thread for 2.4-3.8 s and the flow step for 1.2-2.6 s on this repo (18.12), and
+  // neither splits into steps under 200 ms (one call each), so a background build runs them in one long-lived worker
+  // (this same file, started with workerData.ravenseatStatisticsWorker; its own caches keep the time log's tail read).
+  // The worker gets the paths of now with each build (demo mode switches them) and posts a partial answer after each step.
+  /** The worker ({ worker, calls }), null before the first build, after a reset or when it stopped. */
+  let statWorker = null;
+  let callSeq = 0;
+  /** The worker for a background build, started on first use; null when STAT_WORKER is false or it cannot start. */
+  function theWorker() {
+    if (ctx.STAT_WORKER === false) return null;
+    if (statWorker) return statWorker;
+    let worker;
+    try {
+      worker = new Worker(new URL(import.meta.url), { workerData: { ravenseatStatisticsWorker: true } });
+    } catch (e) {
+      console.error(`the statistics worker did not start, building on the server's thread: ${e?.message ?? e}`);
+      return null;
+    }
+    worker.unref();
+    const w = { worker, calls: new Map() };
+    const settle = (id) => {
+      const c = w.calls.get(id);
+      w.calls.delete(id);
+      if (!w.calls.size) worker.unref();
+      return c;
+    };
+    worker.on('message', (m) => {
+      if (m?.type === 'part') return w.calls.get(m.id)?.onPart(m.done, m.data);
+      const c = settle(m?.id);
+      if (!c) return;
+      if (m.type === 'done') c.resolve(m.data);
+      else c.reject(Object.assign(new Error(m.error?.message ?? 'the statistics build failed'), m.error?.code ? { code: m.error.code } : {}));
+    });
+    // A worker that fails or stops (a reset terminates it) fails its builds; the next build starts a new one.
+    const fail = (e) => {
+      if (statWorker === w) statWorker = null;
+      for (const id of [...w.calls.keys()]) settle(id).reject(e);
+    };
+    worker.on('error', fail);
+    worker.on('exit', (code) => fail(new Error(`the statistics worker stopped (exit ${code})`)));
+    statWorker = w;
+    return w;
+  }
+  /** What the worker needs for one build: the paths of now and where the reverted commits come from. */
+  function workerInput() {
+    // The server's git root and base: the worker reads the reverted commits itself (a git log, at most once a minute).
+    // Without them (a test's context) the commits are asked here and passed along.
+    const git = !ctx.demoOn && typeof ctx.BASE === 'string' && typeof REAL?.GIT_ROOT === 'string' ? { root: REAL.GIT_ROOT, base: ctx.BASE } : null;
+    return {
+      ROOT,
+      REAL_FOLDER: REAL?.FOLDER ?? null,
+      MAIN_TREE: ctx.MAIN_TREE,
+      FOLDER: ctx.FOLDER,
+      FILE: ctx.FILE,
+      PLAN_FILE: ctx.PLAN_FILE,
+      SOURCE_ROOT: ctx.SOURCE_ROOT,
+      TIME_LOG: ctx.TIME_LOG,
+      git,
+      reverted: git ? null : [...(ctx.revertedNow?.() ?? [])],
+    };
+  }
+  /** One build of a window in the worker: resolves with the whole answer; `onPart(doneSteps, partial)` after each step. */
+  function buildInWorker(w, win, onPart) {
+    const id = ++callSeq;
+    const input = workerInput();
+    return new Promise((resolve, reject) => {
+      w.calls.set(id, { onPart, resolve, reject });
+      w.worker.ref();
+      w.worker.postMessage({ id, win, input });
+    });
+  }
+  /** The steps of one window, one after the other (the worker's build): `onStep(doneSteps, partial)` after all but the last. */
+  function buildWindow(windowDays, onStep = () => {}) {
+    const g = { win: S.windowOf(windowDays) };
+    const done = [];
+    for (const step of STAT_STEPS) {
+      STAT_STEP[step](g);
+      done.push(step);
+      if (done.length < STAT_STEPS.length) onStep(done.slice(), partialData(g));
+    }
+    return statData(g);
+  }
+
+  /**
+   * The last answer of one part, whatever inputs it was built on, or null when none was built yet; either way a fresh
+   * build is started in the background when the inputs changed (statisticsPart). For the state poll's daily budget: it
+   * never waits for a build (STATS-INSTANT-2).
+   */
+  function statisticsLast(windowDays = S.WINDOW_DAYS, part = 'cost') {
+    let now;
+    try {
+      now = statisticsPart(windowDays, part);
+    } catch (e) {
+      console.error(`the statistics refresh failed: ${e?.message ?? e}`);
+      now = null;
+    }
+    if (now && typeof now.then !== 'function') return now;
+    now?.catch?.(() => {}); // error-ignored: the failure is kept in statFail and shown on the Statistics tab
+    const have = partStore.get(S.windowOf(windowDays))?.[part];
+    return have ? { version: have.version, data: have.data, updating: true } : null;
+  }
+  let warmed = false;
+  /** Builds the default window once in the background, `ms` after the first call (the board's first state). */
+  function statisticsWarm(ms = 3000) {
+    if (warmed) return;
+    warmed = true;
+    setTimeout(() => statisticsLast(), ms).unref?.();
+  }
+
+  /**
+   * One part of a window's statistics for GET /api/statistics?part=: { version, data, updating, stale? }, or a promise of it
+   * when nothing was built yet. With a current answer: that one. With an older one: that one at once (updating: true)
+   * while a fresh build runs in the background, so a poll never waits for a rebuild.
+   */
+  function statisticsPart(windowDays = S.WINDOW_DAYS, part = 'summary') {
+    if (!STAT_PARTS.includes(part)) throw new Error(`no statistics part "${part}"`);
+    const win = S.windowOf(windowDays);
+    const key = statKey(win);
+    const have = partStore.get(win)?.[part];
+    if (have?.key === key) return { version: have.version, data: have.data, updating: false };
+    let job = statJobs.get(win);
+    // A build runs for older inputs (they changed while it ran): one more build follows it, so the change is not left
+    // waiting for the next poll.
+    if (job?.key && job.key !== key) job.again = true;
+    // The last build failed on these very inputs: no new build (it would fail the same way, every gap, behind an
+    // "updating" mark). The last answer is served marked stale with the reason; without one the ask fails at once.
+    // Any change in the inputs (a fixed queue.json, a new day) builds again.
+    const fail = statFail.get(win);
+    if (fail && fail.key === key && !job) {
+      if (!have) return Promise.reject(new Error(fail.error));
+      return { version: have.version, data: have.data, updating: false, stale: { error: fail.error, since: new Date(have.at).toISOString() } };
+    }
+    if (have) {
+      // A busy queue changes the inputs all the time: a new build starts at most once per gap (held back, not skipped).
+      if (!job) startJob(win, Math.max(0, refreshGap() - (Date.now() - (lastBuilt.get(win) ?? 0))));
+      return { version: have.version, data: have.data, updating: true };
+    }
+    job ??= startJob(win);
+    return new Promise((resolve, reject) => job.waiters.push({ part, resolve, reject })).then((p) => ({
+      version: p.version,
+      data: p.data,
+      updating: false,
+    }));
+  }
+  /** For tests and the timing script: resolves when no background build runs any more. */
+  async function statisticsSettled() {
+    while (statJobs.size) await Promise.all([...statJobs.values()].map((j) => j.done));
   }
 
   // ---- The Timeline tab (roadmap TIDSLINJE T-A; lib/queueTimeline.js) ------------------------------------------------
@@ -951,6 +1353,11 @@ export function statisticsData(ctx) {
     timeLogRows,
     boardForecast,
     statistics,
+    statisticsPart,
+    statisticsSettled,
+    statisticsLast,
+    statisticsWarm,
+    buildWindow,
     scheduleData,
     planEffectOf,
     sinceData,
@@ -959,9 +1366,68 @@ export function statisticsData(ctx) {
       usageCache = { key: null, list: [] };
       logCache = { key: null, rows: [], events: [], error: null };
       statCache = new Map();
+      // STATS-INSTANT-1: the parts too; a background build still running publishes into its own (dropped) job.
+      partStore = new Map();
+      statJobs = new Map();
+      statGen++;
+      lastBuilt = new Map();
+      statFail = new Map();
+      // STATS-INSTANT-2: the worker may still build on the old paths; it is stopped and the next build starts a new one.
+      if (statWorker) {
+        const w = statWorker;
+        statWorker = null;
+        w.worker.terminate().catch(() => {}); // error-ignored: its builds are failed by the exit handler
+      }
       scheduleCache = { key: null, data: null };
       bandCache = { key: null, data: null };
       backtestCache = { key: null, data: null };
     },
   };
+}
+
+// ---- STATS-INSTANT-2: this file as the statistics worker (statisticsData theWorker) ---------------------------------
+// One builder per set of paths (a demo switch gives a new one), kept between builds so its caches (the time log's tail
+// read, the changelog archive) hold. Each message { id, win, input } is answered with { type: 'part' } after each step
+// but the last, then { type: 'done', data } or { type: 'error', error: { message, code } }.
+if (!isMainThread && workerData?.ravenseatStatisticsWorker && parentPort) {
+  const G = require('../../lib/queueGit.js');
+  let builder = { key: null, sd: null };
+  let reverted = new Set();
+  let gitRead = { key: null, time: 0, commits: new Set() };
+  /** The reverted commits on the base: read here at most once a minute (as tracks.mjs revertedNow), or as passed. */
+  const revertedOf = (input) => {
+    if (!input.git) return new Set(input.reverted ?? []);
+    const key = `${input.git.root}|${input.git.base}`;
+    if (gitRead.key !== key || Date.now() - gitRead.time > 60_000)
+      gitRead = { key, time: Date.now(), commits: ES.revertedCommitsIn(G.makeGit(input.git.root)(['log', input.git.base, '--grep=This reverts commit', '--format=%B'])) };
+    return gitRead.commits;
+  };
+  parentPort.on('message', (m) => {
+    try {
+      const input = m.input;
+      reverted = revertedOf(input);
+      const key = JSON.stringify([input.ROOT, input.REAL_FOLDER, input.MAIN_TREE, input.FOLDER, input.FILE, input.PLAN_FILE, input.SOURCE_ROOT, input.TIME_LOG]);
+      if (builder.key !== key)
+        builder = {
+          key,
+          sd: statisticsData({
+            ROOT: input.ROOT,
+            REAL: { FOLDER: input.REAL_FOLDER },
+            MAIN_TREE: input.MAIN_TREE,
+            FOLDER: input.FOLDER,
+            FILE: input.FILE,
+            PLAN_FILE: input.PLAN_FILE,
+            SOURCE_ROOT: input.SOURCE_ROOT,
+            TIME_LOG: input.TIME_LOG,
+            demoOn: false,
+            STAT_WORKER: false,
+            revertedNow: () => reverted,
+          }),
+        };
+      const data = builder.sd.buildWindow(m.win, (done, partial) => parentPort.postMessage({ id: m.id, type: 'part', done, data: partial }));
+      parentPort.postMessage({ id: m.id, type: 'done', data });
+    } catch (e) {
+      parentPort.postMessage({ id: m.id, type: 'error', error: { message: String(e?.message ?? e), code: e?.code ?? null } });
+    }
+  });
 }

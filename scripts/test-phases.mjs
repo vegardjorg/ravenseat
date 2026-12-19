@@ -611,7 +611,8 @@ export function runSteps(steps, { run, now = Date.now, say = console.log }) {
  */
 const CODE_FILE = /\.(ts|mts|cts|js|mjs|cjs)$/;
 function guardCodeFilesChanged() {
-  const git = (args) => spawnSync('git', args, { cwd: ROOT, encoding: 'utf8', timeout: 10000, windowsHide: true });
+  // cicd-RV115 (PRECHECK-CANON-2 security L2): core.quotepath=off, so a non-ASCII path is listed as it is, not C-quoted.
+  const git = (args) => spawnSync('git', ['-c', 'core.quotepath=off', ...args], { cwd: ROOT, encoding: 'utf8', timeout: 10000, windowsHide: true });
   const base = ['origin/main', 'main'].find((b) => git(['rev-parse', '-q', '--verify', `${b}^{commit}`]).status === 0);
   const out = new Set();
   for (const args of [base ? ['diff', '--name-only', `${base}...HEAD`] : null, ['diff', '--name-only', 'HEAD']]) {

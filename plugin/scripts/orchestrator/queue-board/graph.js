@@ -15,7 +15,7 @@
 // UXD-4: the legend and the Show switches sit in folds (Legend, Display), the zoom has minus, plus and Fit buttons, the
 // chain line is a pill shown only while a chain is picked, a question node opens a popover in place (with a link to
 // Decisions), and one warning stripe shows when the queue sweep (lib/queueSweep.js, ctx.data.sweep) finds a dependency
-// cycle or a task that waits on one that never runs. Tested in tests/orchestrator/lib/__tests__/queueBoardFocusGraph.test.ts.
+// cycle or a task that waits on one that never runs. Tested in tests/orchestrator/lib/__tests__/queueBoardViewsUnit.test.ts.
 // =============================================================
 'use strict';
 

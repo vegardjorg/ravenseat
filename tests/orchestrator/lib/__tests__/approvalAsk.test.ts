@@ -311,7 +311,7 @@ describe('PERM-12B: a recorded owner answer passes; decide --apply without one a
       `${R} edit Q-1 --add-files src/a.js --by owner ${SAID}`,
       `${R} edit Q-1 --json '{"owned_files":["src/x.ts"],"priority":2}' --by owner ${SAID}`,
       `${R} decide --apply-recommended --ids Q-1 --by owner ${SAID}`,
-      `${R} decide --apply-recommended --ids=Q-1,Q-2 --by owner ${SAID}`,
+      `${R} decide --apply-recommended --ids Q-1,Q-2 --by owner ${SAID}`,
     ]) {
       // cicd-RV48 fix round 2: one command word per line, so a call on ids needs a line with its own word only; LINE
       // (seven command words) passes none of them.
@@ -329,11 +329,17 @@ describe('PERM-12B: a recorded owner answer passes; decide --apply without one a
     // OWNER-LINE-LLM-1 (H1, FR-136): --ids words decide reads itself (a range, all) never raise a dialog: without a
     // reading the deny names --reading; with one the fresh line passes.
     // LOCK-GUARD-1: without a reading it runs with a note that names --reading.
+    // FIX-APPROVAL-IDS-1: list words map through the list decide printed last (decideList).
+    const LISTED = { ...WORK_SAID, decideList: () => ({ ids: ['Q-1', 'Q-2', 'Q-3', 'Q-4', 'Q-5', 'Q-6', 'Q-7'] }) };
     AA.takeOwnerLineNotes();
-    expect(AA.overrideFinding(`${R} decide --apply-recommended --ids 1-3 --by owner ${SAID}`, WORK_SAID)).toBeNull();
+    expect(AA.overrideFinding(`${R} decide --apply-recommended --ids 1-3 --by owner ${SAID}`, LISTED)).toBeNull();
     expect(AA.takeOwnerLineNotes().join('\n')).toContain('--reading');
     for (const ids of ['1-3', '"1-5,7"', '"all except 2"', 'all', '"Q-1 Q-2"'])
-      expect(AA.overrideFinding(`${R} decide --apply-recommended --ids ${ids} --by owner ${SAID} --reading "as recommended on ${ids.replace(/"/g, '')}"`, WORK_SAID), ids).toBeNull();
+      expect(AA.overrideFinding(`${R} decide --apply-recommended --ids ${ids} --by owner ${SAID} --reading "as recommended on ${ids.replace(/"/g, '')}"`, LISTED), ids).toBeNull();
+    // FIX-APPROVAL-IDS-1 (H10): list words with no list printed, and an --ids= form decide does not read, apply nothing
+    // the guard can name: a deny, never a pass.
+    for (const ids of ['1-3', 'all', '=Q-1,Q-2'])
+      expect(AA.overrideFinding(`${R} decide --apply-recommended --ids${ids.startsWith('=') ? '' : ' '}${ids} --by owner ${SAID} --reading "as recommended on ${ids}"`, WORK_SAID)?.decision, ids).toBe('deny');
   });
   it('PERM-12D: limit (no allow rule) passes on the owner line as an explicit allow, only alone on its line', () => {
     const limit = `${R} limit maxConcurrent 3 --by owner ${SAID}`;
@@ -906,6 +912,9 @@ describe('PERM-12B r2: bulk decide asks, one pass per owner message, and the own
   ])('point 1: a bulk decide with the matching owner line still asks: %s', (command) => {
     withDir((dir) => {
       writeFileSync(join(dir, 'session.jsonl'), `${owner('nei, vent litt med Q-1', 'u-1')}\n`);
+      // FIX-APPROVAL-IDS-1: `all` maps through the list decide printed last (none: a deny, the ids are unknown).
+      mkdirSync(join(dir, 'data'), { recursive: true });
+      writeFileSync(join(dir, 'data', 'decide-last-list.json'), JSON.stringify({ at: 'x', from: 'decide', ids: ['Q-1'] }));
       for (const groups of [true, { queueWork: false, queueRead: true }]) {
         const f = AA.overrideFinding(command.replace('"nei, vent litt"', '"nei, vent litt med Q-1"'), wiredFor(dir, groups));
         expect(f?.decision).toBe('ask');
@@ -959,7 +968,9 @@ describe('PERM-12B r2: bulk decide asks, one pass per owner message, and the own
       writeFileSync(join(dir, 'session.jsonl'), `${owner('ja Q-1 Q-2 Q-3', 'u-1')}\n`);
       const bulk = (ids: string) => `${R} decide --apply-recommended ${ids} --by owner --owner-said "ja Q-1 Q-2 Q-3"`;
       expect(AA.overrideFinding(bulk('--ids Q-1,Q-2'), wiredFor(dir))).toBeNull();
-      for (const ids of ['--ids Q-2,Q-1', '--ids=q-2,Q-1', '--ids " Q-1,Q-2,Q-1"']) runsAgain(() => AA.overrideFinding(bulk(ids), wiredFor(dir)), ids);
+      for (const ids of ['--ids Q-2,Q-1', '--ids q-2,Q-1', '--ids " Q-1,Q-2,Q-1"']) runsAgain(() => AA.overrideFinding(bulk(ids), wiredFor(dir)), ids);
+      // FIX-APPROVAL-IDS-1: decide reads no --ids= form (it applies nothing), so the guard names no ids: a deny.
+      expect(AA.overrideFinding(bulk('--ids=q-2,Q-1'), wiredFor(dir))?.decision).toBe('deny');
       // Another id set is another call.
       expect(AA.overrideFinding(bulk('--ids Q-3'), wiredFor(dir))).toBeNull();
     });
@@ -1957,7 +1968,10 @@ describe('OWNER-LINE-3 (LOCK-GUARD-1): a stale or spent owner line gives a note,
       withDir((dir) => {
         transcript(dir, [owner('ja 1-3 all', 'u-1')]);
         // OWNER-LINE-LLM-1 (H1): decide's own --ids words are no dialog: LOCK-GUARD-1, a note names --reading.
-        noted(() => AA.overrideFinding(`${R} decide --apply-recommended --ids 1-3 --by owner --owner-said "ja 1-3 all"`, wired(dir)));
+        // FIX-APPROVAL-IDS-1: with the list decide printed last; without it the ids are unknown and the call is a deny.
+        const listed = { decideList: () => ({ ids: ['Q-1', 'Q-2', 'Q-3'] }) };
+        noted(() => AA.overrideFinding(`${R} decide --apply-recommended --ids 1-3 --by owner --owner-said "ja 1-3 all"`, wired(dir, listed)));
+        expect(AA.overrideFinding(`${R} decide --apply-recommended --ids 1-3 --by owner --owner-said "ja 1-3 all"`, wired(dir))?.decision).toBe('deny');
         expect(AA.overrideFinding(`${R} add --json 'not json' --by owner --owner-said "ja 1-3 all"`, wired(dir))?.decision).toBe('ask');
         // SEC-EASE-1 (FR-101): an add with readable files only writes a queue row, so an id the guard cannot read runs
         // (the CLI checks the id itself); approvals.ownerLine ask keeps the dialog.
@@ -2611,7 +2625,10 @@ describe('OWNER-YES-1: approvals.assent loose and rigid', () => {
       transcript(dir, [assistant('Apply the recommendations for Q-1 and Q-2?', 'm-2', 3), owner('yes to both', 'u-2', 2)]);
       // A bulk decide keeps its dialog; one with listed ids is no pass either (its question named no decide).
       // OWNER-LINE-LLM-1 (H1): --ids all is decide's own word, no dialog: without --reading it runs with a note.
-      noted(() => AA.overrideFinding(`${R} decide --apply-recommended --ids all --by owner --owner-said "yes to both"`, wired(dir)));
+      // FIX-APPROVAL-IDS-1: `all` maps through the list decide printed last; with no list it is a deny (ids unknown).
+      const listed = { ...wired(dir), decideList: () => ({ ids: ['Q-1', 'Q-2'] }) };
+      noted(() => AA.overrideFinding(`${R} decide --apply-recommended --ids all --by owner --owner-said "yes to both"`, listed));
+      expect(AA.overrideFinding(`${R} decide --apply-recommended --ids all --by owner --owner-said "yes to both"`, wired(dir))?.decision).toBe('deny');
       noted(() => AA.overrideFinding(`${R} decide --apply-recommended --ids Q-1,Q-2 --by owner --owner-said "yes to both"`, wired(dir)));
       transcript(dir, [assistant('Push main with T-1 and T-2?', 'm-3', 3), owner('yes to both', 'u-3', 2)]);
       // A push is no owner-answer command: the owner line never passes it here (no finding, the push guard decides it,
@@ -2795,7 +2812,9 @@ describe('OWNER-LINE-LLM-1: plain-language owner lines pass with the orchestrato
   it('r3 (review L): decide on its own --ids words passes only with a reading that names them or an id', () => {
     withDir((dir) => {
       transcript(dir, [owner('ja', 'u-1')]);
-      const all = (reading: string) => AA.overrideFinding(`${R} decide --apply-recommended --ids all --by owner --owner-said "ja" --reading "${reading}"`, wired(dir));
+      // FIX-APPROVAL-IDS-1: `all` maps through the list decide printed last.
+      const o = { ...wired(dir), decideList: () => ({ ids: ['Q-1', 'Q-2'] }) };
+      const all = (reading: string) => AA.overrideFinding(`${R} decide --apply-recommended --ids all --by owner --owner-said "ja" --reading "${reading}"`, o);
       // A short reading: LOCK-GUARD-1, it runs with a note that says the reading does not say how it reads them.
       AA.takeOwnerLineNotes();
       expect(all('yes')).toBeNull();
@@ -2808,8 +2827,10 @@ describe('OWNER-LINE-LLM-1: plain-language owner lines pass with the orchestrato
     withDir((dir) => {
       transcript(dir, [owner('approve Q-1', 'u-1')]);
       const cmd = `${R} decide --apply-recommended --ids Q-1,1-5 --by owner --owner-said "approve Q-1"`;
-      noted(() => AA.overrideFinding(cmd, wired(dir)));
-      expect(AA.overrideFinding(`${cmd} --reading "Q-1 and 1-5: as recommended"`, wired(dir))).toBeNull();
+      // FIX-APPROVAL-IDS-1: 1-5 maps through the list decide printed last.
+      const o = () => ({ ...wired(dir), decideList: () => ({ ids: ['Q-1', 'Q-2', 'Q-3', 'Q-4', 'Q-5'] }) });
+      noted(() => AA.overrideFinding(cmd, o()));
+      expect(AA.overrideFinding(`${cmd} --reading "Q-1 and 1-5: as recommended"`, o())).toBeNull();
     });
   });
 
@@ -2869,7 +2890,8 @@ describe('OWNER-LINE-LLM-1: plain-language owner lines pass with the orchestrato
     });
   });
 
-  it('r3 P0-5: a refused call gives back the owner line it spent; an ask or allow keeps it', () => {
+  // The allow side (it clears the list, so the spent line stays spent) is pinned in ownerRecordProtect.test.ts.
+  it('r3 P0-5: a refused call gives back the owner line it spent; an ask keeps it', () => {
     withDir((dir) => {
       const data = join(dir, 'data');
       expect(AA.spendOwnerLine(data, 'k-1')).toBe(true);
@@ -3018,10 +3040,12 @@ describe('PUSH-FRICTION-1: the last owner-line dialogs (cancel, decide --apply-r
     expect(AA.overrideFinding(`${R} decide --apply-recommended --ids Q-1 --owner-said "${L}"`, opts(L))).toBeNull();
     // A range with no reading (LOCK-GUARD-1): it runs with a note that asks for --reading, never a deny or a dialog.
     const range = `${R} decide --apply-recommended --ids 1-3 --owner-said "${L}"`;
+    // FIX-APPROVAL-IDS-1: 1-3 maps through the list decide printed last.
+    const listed = (line: string) => ({ ...opts(line), decideList: () => ({ ids: ['Q-1', 'Q-2', 'Q-3'] }) });
     AA.takeOwnerLineNotes();
-    expect(AA.overrideFinding(range, opts(L))?.decision ?? 'none').not.toMatch(/deny|ask/);
+    expect(AA.overrideFinding(range, listed(L))?.decision ?? 'none').not.toMatch(/deny|ask/);
     expect(AA.takeOwnerLineNotes().join(' ')).toMatch(/--reading/);
-    expect(AA.overrideFinding(`${range} --reading "Q-1, Q-2, Q-3: as recommended because 'as recommended'"`, opts(L))).toBeNull();
+    expect(AA.overrideFinding(`${range} --reading "Q-1, Q-2, Q-3: as recommended because 'as recommended'"`, listed(L))).toBeNull();
     // Another line: it runs with a note.
     expect(AA.overrideFinding(`${R} decide --apply-recommended --ids Q-1 --owner-said "${L}"`, opts('no'))?.decision ?? 'none').not.toMatch(/deny|ask/);
     // Bulk forms keep their dialog: no --ids, a run-time --ids, and --apply <file>.
@@ -3109,6 +3133,94 @@ describe('M6: a shell write to the spent witness asks', () => {
     expect(decision('echo x > notes.witness')).toBeNull();
     expect(decision('cp a.txt .git/info/exclude')).toBeNull();
   });
+
+  // SHELLWRITES-ESC-CLASS-1 (review 18.12 M8, owner class): a command word escaped (\, `) or split at run time is read
+  // by every name it can run as, backticks never pair across ; | &, and a substitution's body is read as commands.
+  it.each([
+    ['two backticks in the name', 'Re`move-`Item .git/*.witness'],
+    ['a backslash in the name', 'r\\m .git/*.witness'],
+    ['a backslash in the name, with an option', 'r\\m -f .git/*.witness'],
+    ['backticks paired across ;', 'Remove-`Item a; Re`move-Item .git/*.witness'],
+    ['a remove inside a backtick substitution', 'echo `a; rm .git/*.witness; b`'],
+    ['a remove between backticks across ;', 'echo a`; rm .git/*.witness; `b'],
+    ['an escaped ; before a remove', 'Write-Host a`; Remove-Item .git/*.witness'],
+    ['a remove inside $(…)', 'echo $(rm .git/*.witness)'],
+    ['a remove inside a quoted $(…)', 'echo "$(rm .git/*.witness)"'],
+    ['a remove inside <(…)', 'cat <(rm .git/*.witness)'],
+    ['a remove inside a backtick pair, one word', 'echo `rm .git/*.witness`'],
+    ['a quote that hides the end of $(…)', 'echo $(echo ")"; rm .git/*.witness)'],
+    ['an escaped cd', 'c\\d .git; rm *.witness'],
+    ['an escaped shell', 'b\\ash -c "rm .git/*.witness"'],
+    ['an escaped lead word', '\\sudo \\rm .git/*.witness'],
+    ['a command word from a variable', 'x=rm; $x .git/*.witness'],
+    ['a command word from a substitution', '$(echo rm) .git/*.witness'],
+    ['bash running $x = as a command', 'x=rm; $x = .git/*.witness'],
+    ['a cd only known at run time', 'c=cd; $c .git; rm *.witness'],
+    ['an escaped find -exec', 'find .git -name x -exec \\rm {} +'],
+    ['an escaped git clean subcommand', 'git c\\lean -fdx .git'],
+    ['an ANSI-C quoted command word', "$'\\x72m' .git/*.witness"],
+    ['a cmd.exe caret escape', 'cmd /c "de^l .git\\*.witness"'],
+    // Fix round 1 (owner design 18.12): a command word that is not a plain literal name, or code built from text, asks.
+    ['sec M1: a command line in a variable', "x='rm .git/a.witness'; $x"],
+    ['sec M1: ${IFS} in the command word', 'rm${IFS}.git/a.witness'],
+    ['sec M1: bash -c with a variable script', 'bash -c "$x"'],
+    ['sec M2: a ? glob in the command word', '/bin/r? .git/a.witness'],
+    ['sec M2: a [ ] glob in the command word', '/usr/bin/r[m] .git/a.witness'],
+    ['sec M2: a brace list as the command', '{rm,.git/a.witness}'],
+    ['sec M3: a backslash-newline in the command word', 'r\\\nm .git/*.witness'],
+    ['sec M3: a backslash-newline before the target', 'rm \\\n.git/*.witness'],
+    ['review H1: a backtick pair across a space', 'Rem`ove-Item .git/x.`witness'],
+    ['sec L1: eval', "eval 'rm .git/a.witness'"],
+    ['sec L1: iex', "iex 'Remove-Item .git/a.witness'"],
+    ['sec L1: Invoke-Expression in a pipe', "'Remove-Item .git/a.witness' | Invoke-Expression"],
+    ['sec L1: a pipe into sh', 'echo rm .git/a.witness | sh'],
+    ['sec L1: a pipe into pwsh', "echo 'Remove-Item .git/a.witness' | pwsh -NoProfile -"],
+    ['sec L1: a git ! alias', "git -c alias.x='!rm .git/a.witness' x"],
+    ['an encoded PowerShell command', 'pwsh -EncodedCommand UgBlAG0AbwB2AGUA'],
+    ['a shell -c nested past what the guard reads', `bash -c "bash -c 'bash -c ls'"`],
+    // Fix round 2 (regression): a quoted or escaped bash name still names the variable, so `$x =` is no assignment.
+    ['read "x" before $x =', 'read "x" <<< rm; $x = .git/a.witness'],
+    ['printf -v "x" before $x =', 'printf -v "x" rm; $x = .git/a.witness'],
+    ['read \\x before $x =', 'read \\x <<< rm; $x = .git/a.witness'],
+    ['export "x=rm" before $x =', 'export "x=rm"; $x = .git/a.witness'],
+    ["declare 'x'=rm before $x =", "declare 'x'=rm; $x = .git/a.witness"],
+    // Fix round 2: a single-quoted -c script is read as its own line; a command word in it that is not plain asks.
+    ['a variable command word inside a single-quoted -c script', "bash -c '$x .git/a.witness'"],
+    // Fix round 3 (M1): a special or positional bash name is never a PowerShell assignment.
+    ['positional 0 assigned inside bash -c', "bash -c '$0 = .git/a.witness' rm"],
+    ['positional 1 assigned inside sh -c', "sh -c '$1 = .git/a.witness' _ rm"],
+    ['positional 1 assigned after set --', 'set -- rm; $1 = .git/a.witness'],
+    // Fix round 3 (M2): the names a -c script sets are read too.
+    ['x=rm inside the same -c script', "bash -c 'x=rm; $x = .git/a.witness'"],
+    // Fix round 4: the names set in a substitution body or a lead-prefixed -c script are read too.
+    ['x=rm inside a command substitution', 'echo $(x=rm; $x = .git/a.witness)'],
+    ['x=rm inside an env-prefixed -c script', "env bash -c 'y=1; x=rm; $x = .git/a.witness'"],
+  ])('%s asks', (_n, command) => {
+    const f = AA.ownerRecordShellFinding(command, where);
+    expect(f?.decision, command).toBe('ask');
+    expect(f?.rule).toBe('owner-record-write');
+  });
+  it('escapes and substitutions that write no record stay free', () => {
+    expect(decision('$files = Get-ChildItem $dir')).toBeNull();
+    expect(decision('$env:FOO = "bar"; Remove-Item build/out.txt')).toBeNull();
+    expect(decision('echo "$(git rev-parse HEAD)" > notes.txt')).toBeNull();
+    expect(decision('Write-Host "a`tb"; rm -f .git/index.lock')).toBeNull();
+    expect(decision('git commit -m "fix: the \\`rm\\` path" -- a.js')).toBeNull();
+    expect(decision('\\rm -f .git/index.lock')).toBeNull();
+    expect(decision('Re`move-Item build/x.txt')).toBeNull();
+    expect(decision('cat <(ls .git)')).toBeNull();
+    // Fix round 1: literal command words, literal -c scripts, a PowerShell line continuation and [ ] stay free.
+    expect(decision("bash -c 'npm test'")).toBeNull();
+    expect(decision("bash -c 'echo $HOME'")).toBeNull();
+    // Fix round 3 (M2): a word inside a quoted string or the assignment's own value does not name the variable.
+    expect(decision('$count = 3; Write-Host "count: $count"')).toBeNull();
+    expect(decision('$build = "build"')).toBeNull();
+    expect(decision('Remove-Item `\n  build/x.txt')).toBeNull();
+    expect(decision('[ -f build/x ] && rm -f build/x')).toBeNull();
+    expect(decision('bash scripts/run.sh')).toBeNull();
+    expect(decision('git -c core.autocrlf=false status')).toBeNull();
+    expect(decision('bash --version')).toBeNull();
+  });
 });
 
 // M8 (review 18.12): tempWord read the line with \ turned into /, so `\printf -v` and PowerShell's Set-`Item were no
@@ -3124,8 +3236,35 @@ describe('M8: an escaped command word that sets a variable by a run-time name ke
     ['bash \\printf -v', 'n=T; \\printf -v ${n}MP %s /work/repo/scripts; rm -rf "$TMP/x"'],
     ['bash pr\\intf -v', 'n=T; pr\\intf -v ${n}MP %s /work/repo/scripts; rm -rf "$TMP/x"'],
     ['PowerShell Set-`Item', 'Set-`Item -Path (Get-Content n.txt) -Value C:/work/repo; Remove-Item -Recurse $env:TMP/x'],
+    // SHELLWRITES-ESC-CLASS-1: an escaped option word is the option (\-v, -\v and the attached \-vNAME are -v).
+    ['printf \\-v', 'n=T; printf \\-v ${n}MP %s /work/repo/scripts; rm -rf "$TMP/x"'],
+    ['printf \\-vNAME attached', 'n=T; printf \\-v${n}MP %s /work/repo/scripts; rm -rf "$TMP/x"'],
+    ['printf -\\v', 'n=T; printf -\\v ${n}MP %s /work/repo/scripts; rm -rf "$TMP/x"'],
+    ['printf -`v', 'n=T; printf -`v ${n}MP %s /work/repo/scripts; rm -rf "$TMP/x"'],
+    ['declare \\-n', 'declare \\-n r=T${e}MP; r=/work/repo; rm -rf "$TMP/x"'],
+    ['Set-Item -Pa`th', 'Set-Item -Pa`th (Get-Content n.txt) -Value C:/work/repo; Remove-Item -Recurse $env:TMP/x'],
   ])('%s asks', (_n, command) => {
     expect(decision(command), command).toBe('ask');
+  });
+  it('a command name built at run time can set any variable; a literal command with run-time values cannot', () => {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const SW = require('../../../../plugin/scripts/orchestrator/lib/approval/shellWrites.js');
+    // tempWord hands the line over with its quotes taken out: $'\x70rintf' (bash's ANSI-C quote) is printf.
+    expect(SW.nameBuiltAtRunTime('$\\x70rintf -v TMP x; rm -rf $TMP/x')).toBe(true);
+    expect(SW.nameBuiltAtRunTime('n=T; $c -v ${n}MP x')).toBe(true);
+    expect(SW.nameBuiltAtRunTime('A=$HOME rm -f $TMP/x.log')).toBe(false);
+    expect(SW.nameBuiltAtRunTime('echo $(pwd) > $TMP/a.txt')).toBe(false);
+    expect(SW.nameBuiltAtRunTime('[ -f $TMP/x ] && rm $TMP/x')).toBe(false);
+    expect(decision('A=$HOME rm -f "$TMP/x.log"')).toBeNull();
+    expect(decision('echo $(pwd) > "$TMP/a.txt"')).toBeNull();
+  });
+  // Fix round 1 (review L1, L2): PowerShell's `$x = Cmd` is an assignment when bash's x is named by no whole word.
+  it('a PowerShell assignment stays free', () => {
+    expect(decision('$env:FOO = "x"; cat .env')).toBeNull();
+    expect(decision('$files = Get-ChildItem; Remove-Item $env:TMP/x')).toBeNull();
+  });
+  it('a variable bash sets on the line is no PowerShell assignment', () => {
+    expect(decision('x=rm; $x = .git/*.witness; Remove-Item $env:TMP/x')).toBe('ask');
   });
   it('the plain temp folder forms stay free', () => {
     expect(decision('rm -f "$TMP/x.log"')).toBeNull();

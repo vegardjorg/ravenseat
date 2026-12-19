@@ -69,20 +69,46 @@ function cleanTitle(t) {
   return r.withheld ? '' : r.text.trim();
 }
 
+/** At most this many labels per issue, each at most LABEL_MAX characters (L5). */
+const LABELS_MAX = 20;
+const LABEL_MAX = 50;
+/** A GitHub login (a bot's is app/<name> or <name>[bot]); anything else is no author (L5). */
+const LOGIN = /^[A-Za-z0-9](?:[A-Za-z0-9_.-]{0,38})(?:\[bot\])?$|^app\/[A-Za-z0-9][A-Za-z0-9_.-]{0,38}$/;
+
+/** One label: one line, no control characters, cut at LABEL_MAX; '' when nothing is left. */
+const cleanLabel = (l) =>
+  String(l)
+    .replace(/[\u0000-\u001f\u007f-\u009f]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, LABEL_MAX)
+    .trim();
+
+/** The labels of gh's JSON or of the poll file: strings or { name }, cleaned, no empty ones, at most LABELS_MAX. */
+function cleanLabels(v) {
+  if (!Array.isArray(v)) return [];
+  return v
+    .map((l) => (isObject(l) ? l.name : l))
+    .filter((l) => typeof l === 'string')
+    .map(cleanLabel)
+    .filter(Boolean)
+    .slice(0, LABELS_MAX);
+}
+
+/** A login as GitHub writes it, or null. */
+const cleanLogin = (v) => (typeof v === 'string' && LOGIN.test(v) ? v : null);
+
 /** One issue from gh's JSON as { number, title, labels, state, author, body? }, or null. */
 function normalize(x, { withBody = false } = {}) {
   if (!isObject(x) || !Number.isInteger(x.number) || x.number <= 0) return null;
   const title = cleanTitle(x.title);
   if (!title) return null;
-  const labels = Array.isArray(x.labels)
-    ? x.labels.map((l) => (isObject(l) ? l.name : l)).filter((l) => typeof l === 'string' && l.trim()).map((l) => l.trim())
-    : [];
   const out = {
     number: x.number,
     title,
-    labels,
-    state: String(x.state ?? '').toLowerCase() || null,
-    author: isObject(x.author) && typeof x.author.login === 'string' ? x.author.login : null,
+    labels: cleanLabels(x.labels),
+    state: String(x.state ?? '').toLowerCase().replace(/[^a-z_]/g, '').slice(0, 20) || null,
+    author: isObject(x.author) ? cleanLogin(x.author.login) : null,
   };
   if (withBody) out.body = typeof x.body === 'string' ? x.body : '';
   return out;
@@ -115,20 +141,33 @@ function parseIssue(stdout) {
  */
 function failure(r = {}) {
   const text = `${r.err ?? ''}\n${r.out ?? ''}`;
-  if (r.missing)
-    return { kind: 'missing', message: 'gh (the GitHub CLI) is not installed or not on PATH', fix: 'install it from https://cli.github.com and run gh auth login' };
-  if (/gh auth login|not logged in|authentication required|HTTP 401|bad credentials|token .*invalid|invalid .*token/i.test(text))
-    return {
-      kind: 'auth',
-      message: 'gh is not signed in, or GitHub rejected its token',
-      fix: 'run gh auth login (ravenseat doctor says whether a GH_TOKEN or GITHUB_TOKEN in the environment is the one rejected)',
-    };
-  if (/could not resolve to an? (?:issue|repository)|HTTP 404|not found/i.test(text))
-    return { kind: 'not-found', message: 'GitHub has no such issue or repo (or this login cannot see it)', fix: 'check the number and the origin remote' };
-  if (/error connecting|could not resolve host|timed? ?out|network|dial tcp|no such host|ECONN|ETIMEDOUT/i.test(text))
-    return { kind: 'network', message: 'GitHub could not be reached', fix: 'check the network and try again' };
-  return { kind: 'other', message: `gh exited with code ${r.code ?? '?'}`, fix: 'run the same gh issue command by hand to see why' };
+  const of = (kind) => ({ kind, ...FAILURES[kind]() });
+  if (r.missing) return of('missing');
+  if (/gh auth login|not logged in|authentication required|HTTP 401|bad credentials|token .*invalid|invalid .*token/i.test(text)) return of('auth');
+  if (/could not resolve to an? (?:issue|repository)|HTTP 404|not found/i.test(text)) return of('not-found');
+  if (/error connecting|could not resolve host|timed? ?out|network|dial tcp|no such host|ECONN|ETIMEDOUT/i.test(text)) return of('network');
+  const code = Number.isInteger(r.code) ? r.code : '?';
+  return { kind: 'other', message: `gh exited with code ${code}`, fix: FAILURES.other().fix };
 }
+
+/**
+ * The words of each failure kind, fixed here (FIX-ISSUES-POLL-1 H3): the poll file keeps only the kind that counts, and
+ * the line the pulse and decide print is built from this table, never from text read back from the file.
+ */
+const FAILURES = Object.freeze({
+  missing: () => ({ message: 'gh (the GitHub CLI) is not installed or not on PATH', fix: 'install it from https://cli.github.com and run gh auth login' }),
+  auth: () => ({
+    message: 'gh is not signed in, or GitHub rejected its token',
+    fix: 'run gh auth login (ravenseat doctor says whether a GH_TOKEN or GITHUB_TOKEN in the environment is the one rejected)',
+  }),
+  'not-found': () => ({ message: 'GitHub has no such issue or repo (or this login cannot see it)', fix: 'check the number and the origin remote' }),
+  network: () => ({ message: 'GitHub could not be reached', fix: 'check the network and try again' }),
+  other: () => ({ message: 'gh failed', fix: 'run the same gh issue command by hand to see why' }),
+  'no-repo': (cli = 'ravenseat') => ({ message: 'the origin remote is not a GitHub repo', fix: `turn the timer off (${cli} settings set issues.poll.enabled off) or set the remote` }),
+});
+
+/** A failure kind the table knows, else 'other'. */
+const failureKind = (k) => (typeof k === 'string' && Object.hasOwn(FAILURES, k) ? k : 'other');
 
 /** issues.labelMap as { on, map: [{ label, key, target }], problems }. Off (empty) unless configured. */
 function labelMapSetup(cfg = {}) {
@@ -347,16 +386,70 @@ function emptyStore() {
   return { version: 1, repo: null, fetchedAt: null, lastTry: null, lastError: null, issues: {} };
 }
 
-/** The poll file's text as a store; anything unreadable is a fresh store (the file is a cache, the fetch rebuilds it). */
+/** At most this many issues are read back from the poll file (POLL_LIMIT per fetch, closed ones kept). */
+const STORE_ISSUES_MAX = 1000;
+/** A task or plan id an issue was imported as. */
+const IMPORTED_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/;
+
+/**
+ * One issue of the poll file, rebuilt field by field, or null (FIX-ISSUES-POLL-1 H3). The file is data: the title,
+ * labels and author are cleaned again, and the link is built from the store's repo and the number, never read back.
+ */
+function cleanStoredIssue(key, v, repo) {
+  if (!isObject(v) || !Number.isInteger(v.number) || v.number <= 0 || v.number >= 1e9 || String(v.number) !== key) return null;
+  const title = cleanTitle(v.title);
+  if (!title) return null;
+  return {
+    number: v.number,
+    title,
+    labels: cleanLabels(v.labels),
+    author: cleanLogin(v.author),
+    createdAt: isoOrNull(v.createdAt),
+    updatedAt: isoOrNull(v.updatedAt),
+    url: repo ? (IL.issueView({ repo, number: v.number })?.url ?? null) : null,
+    open: v.open === true,
+    firstSeenAt: isoOrNull(v.firstSeenAt),
+    seen: v.seen === true,
+    dismissed: v.dismissed === true,
+    imported: typeof v.imported === 'string' && IMPORTED_ID.test(v.imported) ? v.imported : null,
+  };
+}
+
+/**
+ * The poll file's text as a store; anything unreadable is a fresh store (the file is a cache, the fetch rebuilds it).
+ * Every field is checked and rebuilt (H3): a repo that is not owner/name is none, times are ISO or null, a failure keeps
+ * its kind only (failureLine words it from the fixed table), and the issues go through cleanStoredIssue. A UTF-8 byte
+ * order mark is dropped first (L8).
+ */
 function parseStore(text) {
   let j;
   try {
-    j = JSON.parse(String(text ?? ''));
+    const s = String(text ?? '');
+    j = JSON.parse(s.charCodeAt(0) === 0xfeff ? s.slice(1) : s);
   } catch {
     return emptyStore();
   }
   if (!isObject(j)) return emptyStore();
-  return { ...emptyStore(), ...j, issues: isObject(j.issues) ? j.issues : {} };
+  const repo = IL.goodRepo(j.repo) ? j.repo : null;
+  const issues = {};
+  if (isObject(j.issues))
+    for (const [key, v] of Object.entries(j.issues).slice(0, STORE_ISSUES_MAX)) {
+      const one = cleanStoredIssue(key, v, repo);
+      if (one) issues[key] = one;
+    }
+  const e = isObject(j.lastError) ? j.lastError : null;
+  const kind = e ? failureKind(e.kind) : null;
+  const out = {
+    version: 1,
+    repo,
+    fetchedAt: isoOrNull(j.fetchedAt),
+    lastTry: isoOrNull(j.lastTry),
+    lastError: e ? { kind, ...FAILURES[kind](), at: isoOrNull(e.at), shown: e.shown === true } : null,
+    issues,
+  };
+  const kickedAt = isoOrNull(j.kickedAt);
+  if (kickedAt) out.kickedAt = kickedAt;
+  return out;
 }
 
 /** True when a poll is due: on, and never tried, a bad timestamp, or the interval has passed since the last try. */
@@ -387,7 +480,7 @@ function mergeFetched(store, list, { repo, now, linked = () => null }) {
       author: x.author,
       createdAt: x.createdAt,
       updatedAt: x.updatedAt,
-      url: IL.issueView({ repo, number: x.number }).url,
+      url: IL.issueView({ repo, number: x.number })?.url ?? null,
       open: true,
       firstSeenAt: old.firstSeenAt ?? now,
       seen: old.seen === true,
@@ -401,8 +494,9 @@ function mergeFetched(store, list, { repo, now, linked = () => null }) {
 
 /** The store after a failed fetch: the issues stay; the failure is said once per kind (shown stays true for the same kind). */
 function markFailed(store, f, now) {
-  const same = store.lastError?.kind === f.kind;
-  return { ...store, lastTry: now, lastError: { kind: f.kind, message: f.message, fix: f.fix, at: now, shown: same ? store.lastError.shown === true : false } };
+  const kind = failureKind(f?.kind);
+  const same = store.lastError?.kind === kind;
+  return { ...store, lastTry: now, lastError: { kind, ...FAILURES[kind](), at: now, shown: same ? store.lastError.shown === true : false } };
 }
 
 /** The new issues: open, not seen, not dismissed, not imported; lowest number first. */
@@ -426,11 +520,38 @@ function newCountLine(store, cli = 'ravenseat') {
   return `You have ${n} new ${n === 1 ? 'issue' : 'issues'} on GitHub: ${cli} issues review`;
 }
 
-/** The one quiet line about a failed fetch, or null (once per kind of failure; a good fetch clears it). */
-function failureLine(store) {
+/**
+ * The one quiet line about a failed fetch, or null (once per kind of failure; a good fetch clears it). Worded from the
+ * fixed table by kind (H3): no text from the poll file reaches the pulse or decide.
+ */
+function failureLine(store, cli = 'ravenseat') {
   const e = store?.lastError;
   if (!isObject(e) || e.shown === true) return null;
-  return `GitHub issues not fetched: ${e.message}. Fix: ${e.fix}. (Said once; the timer keeps trying.)`;
+  const w = FAILURES[failureKind(e.kind)](cli);
+  return `GitHub issues not fetched: ${w.message}. Fix: ${w.fix}. (Said once; the timer keeps trying.)`;
+}
+
+/**
+ * The store with each issue the queue or the plan register links to marked imported and seen (H2), so an import shows
+ * at once in the pulse, decide, the brief and the board, and a link made by hand (`add --issue`) too. `linked(number)`
+ * gives the task or plan id, or null. Returns { store, changed } (changed: numbers newly marked).
+ */
+function markLinked(store, linked) {
+  const issues = { ...(store?.issues ?? {}) };
+  const changed = [];
+  for (const [key, x] of Object.entries(issues)) {
+    if (!isObject(x) || x.imported) continue;
+    let id = null;
+    try {
+      id = linked(x.number);
+    } catch {
+      id = null; // error-ignored: an unreadable queue links nothing
+    }
+    if (typeof id !== 'string' || !IMPORTED_ID.test(id)) continue;
+    issues[key] = { ...x, seen: true, imported: id };
+    changed.push(x.number);
+  }
+  return { store: { ...store, issues }, changed };
 }
 
 /** The store with the given numbers marked seen, and dismissed too for 'dismissed' ('later' = seen, kept in review). */
@@ -469,6 +590,7 @@ module.exports = {
   newCountLine,
   failureLine,
   markIssues,
+  markLinked,
   DEFAULT_LIMIT,
   MAX_LIMIT,
   ADDED_BY,

@@ -100,7 +100,8 @@ function missionAddendum(ctx = {}) {
         // B8-5: the two most common track refusals (push:state-file, push:queue-command).
         '- A Bash line naming `gate-evidence`, `owner-log` or `claim-cache` is refused (state file): Read or Grep it, and',
         '  `git commit -F <file>` for a message that names one.',
-        '- A `ravenseat` call stands alone with literal arguments: no `$VAR`, `cd`, `#`, `&&` or `>` (`edit <id> --add-files` too).',
+        '- A `ravenseat` call stands alone with literal arguments: no `$VAR`, `cd`, `#`, `&&` or `>`',
+        '  (`edit <id> --add-files` too).',
       ].join('\n'),
       // Decide or ask: how a question that blocks the whole track reaches the orchestrator.
       ASK_BLOCKING: '; SendMessage to the orchestrator only when\n  the question blocks the whole track',

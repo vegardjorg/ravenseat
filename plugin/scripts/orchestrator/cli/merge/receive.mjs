@@ -17,7 +17,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import { a, BASE, branchFor, branchInfo, CLI, CONFIG, die, edit, editLogged, FOLDER, git, HELP, L, MAIN_TREE, MIGR, positional, read, require, ROOT, val } from '../context.mjs';
-import { attemptRows, gitLarge, gitShowAt, lastTrackReply, logTime, missionMark, readTimeLog, scratchpadFor, taskAgents, trackReport } from '../tracks.mjs';
+import { attemptRows, gitLarge, gitShowAt, lastTrackReply, logTime, missionMark, readTimeLog, reviewReportsFor, scratchpadFor, taskAgents, trackReport } from '../tracks.mjs';
 import { notBuildingLines } from '../notBuilding.mjs';
 import { stopOnDrift, stopOnMovedPin, stopOnOwnerRows } from './evidence.mjs';
 import {
@@ -27,10 +27,128 @@ import {
 
 const AT = require('./lib/logic/attempt.js');
 const CONTROLS = require('./lib/controls.js');
+const CLIENTS = require('./lib/clients/index.js');
 const DC = require('./lib/doneCheck.js');
 const GUIDANCE = require('./lib/guidance.js');
 // The wiring spec as open items that stop done (receive records them, merge's done step checks them).
 const WI = require('./lib/wiringItems.js');
+
+// ---- RECEIVE-SUMMARY-1 (FR-143): the summary block at the end of every receive run ----------------------------------
+// The orchestrator reads only the tail of a long (background) receive output, never a shell grep on it (a grep -E with |
+// on a Temp path raised a permission dialog). So receive ends with one block of COPIES of its key lines: the gates
+// verdict, the done command verdict, NOT DONE, the RESULT line, the WIRING line and the reviewer (or fix track) start
+// lines. Every line between the frame lines is a line printed above, byte for byte; the frame carries the WIRE count.
+
+/** The key lines the summary copies (each one a line receive or a step it runs prints above). */
+const SUMMARY_KEEP = [
+  /^Gates (?:GREEN|RED|green) at /,
+  /^(?:BATCH|MERGE) GATE DECIDES: /,
+  /^Done command (?:GREEN|RED) /,
+  /^NOT DONE: /,
+  /\bRESULT status=\S/,
+  /^WIRING: \d+ open item/,
+  // The agent start lines are each client's own (HN-4): summaryKeeps asks the adapters (isDispatchLine), so the
+  // Claude `subagent_type=` line and the Antigravity intent (cicd-RV115) are kept as before, and a new client's too.
+  // FOLD-2b: the folded parts, which receive printed last before the summary (the UNFOLDED part is a waiting task again).
+  /^Parts of \S+ done: /,
+  /^UNFOLDED: part /,
+  /^E2E-GROWTH: /,
+  // CLW-2: a report delivery ends without a merge; this line says what comes instead.
+  /^REPORT DELIVERY: /,
+];
+
+/** At most this many copied lines (a long dispatch list stays readable; the frame says how many were left out). */
+const SUMMARY_MAX = 40;
+
+// The test files scripts/e2e-growth.mjs checks (its TEST_FILE): a delivery with none of them has nothing to check.
+const E2E_TEST_FILE = /\.(?:test|spec)\.[cm]?[jt]sx?$/;
+
+/**
+ * AUDIT-1812C-CORE-1 (M2): the E2E-GROWTH-GUARD-1 run receive starts, or null when it starts none. Only when the
+ * delivery's changed names include a test file, and from the main tree (`root`: MAIN_TREE, as the other receive
+ * scripts), never from the tree receive happens to run in. `exists` can be handed in (unit tests). Pure apart from it.
+ * @returns {{ script: string, cwd: string } | null}
+ */
+export function e2eGrowthRun(changedNames, { root, exists = fs.existsSync } = {}) {
+  if (!root || !(changedNames ?? []).some((p) => E2E_TEST_FILE.test(String(p ?? '')))) return null;
+  const script = path.join(root, 'scripts', 'e2e-growth.mjs');
+  return exists(script) ? { script, cwd: root } : null;
+}
+
+/** Is this printed line one the summary copies? Pure. */
+export function summaryKeeps(line) {
+  const l = String(line ?? '');
+  return l.length > 0 && l.length <= 4000 && (SUMMARY_KEEP.some((re) => re.test(l)) || Boolean(CLIENTS.dispatchAdapterOf(l)));
+}
+
+/**
+ * The summary block for the key lines of one receive run, in the order they were printed (a repeated line once). The
+ * first and last line are the frame; every line between them is one of `kept`, unchanged. Pure.
+ * @param {string} id
+ * @param {string[]} kept the printed lines summaryKeeps chose, in order
+ * @param {{ wire?: number|null }} [o] the WIRE lines in the track's report (null: not read in this run)
+ * @returns {string[]}
+ */
+export function summaryBlock(id, kept, { wire = null } = {}) {
+  const lines = [...new Set((kept ?? []).filter((l) => summaryKeeps(l)))];
+  const shown = lines.slice(-SUMMARY_MAX);
+  const cut = lines.length - shown.length;
+  const wirePart = wire == null ? 'WIRE lines: not read' : `WIRE lines: ${Number(wire) || 0}`;
+  const parts = [wirePart, `${shown.length} key line(s) copied from above${cut ? `, the first ${cut} left out` : ''}`];
+  return [`SUMMARY ${id} (${parts.join('; ')}):`, ...shown, `END SUMMARY ${id}`];
+}
+
+/**
+ * The tap behind the summary: what receive (and every step it runs) writes to stdout passes through it unchanged, and
+ * the key lines are kept; when the process ends (a normal end, a die, a red gate's exit) the block is written last. One
+ * per process (the CLI runs one receive); module state on purpose, since the steps end the process in many places.
+ */
+let summaryTap = null;
+
+/**
+ * Starts the tap (once per process). `out` and `proc` are for tests; the CLI passes nothing.
+ * @returns {{ setWire: (n: number|null) => void, flush: () => string[] }}
+ */
+export function startSummary(id, { out = process.stdout, proc = process } = {}) {
+  if (summaryTap) return summaryTap;
+  const kept = [];
+  let wire = null;
+  let rest = '';
+  let done = false;
+  const orig = out.write;
+  const take = (text) => {
+    const parts = (rest + text).split(/\r?\n/);
+    rest = parts.pop() ?? '';
+    if (rest.length > 8000) rest = ''; // one huge line without an end is no key line
+    for (const l of parts) if (summaryKeeps(l)) kept.push(l);
+  };
+  out.write = function summaryWrite(chunk, ...more) {
+    try {
+      if (!done) take(typeof chunk === 'string' ? chunk : Buffer.isBuffer(chunk) || chunk instanceof Uint8Array ? Buffer.from(chunk).toString('utf8') : '');
+    } catch {
+      // error-ignored: the summary is a reading aid; the output itself goes on unchanged
+    }
+    return orig.call(this, chunk, ...more);
+  };
+  const flush = () => {
+    if (done) return [];
+    if (rest && summaryKeeps(rest)) kept.push(rest);
+    done = true;
+    out.write = orig;
+    const block = summaryBlock(id, kept, { wire });
+    // A line printed without its newline ends first, so the frame starts on a line of its own.
+    orig.call(out, `${rest ? '\n' : ''}${block.join('\n')}\n`);
+    return block;
+  };
+  proc.once('exit', flush);
+  summaryTap = { setWire: (n) => { wire = n == null ? null : Number(n) || 0; }, flush };
+  return summaryTap;
+}
+
+/** For tests: forget the tap of this process (the CLI never calls it). */
+export function resetSummary() {
+  summaryTap = null;
+}
 
 /**
  * The first step of `ravenseat receive` (the usage is at the top of queue.mjs): the task, the stops, and the delivery as
@@ -68,6 +186,8 @@ export function receiveIntake() {
   // LOG-6 (RCV-DEDUP-1): one receive per track, claimed before the first write (the queue, the package folder rev-<id>
   // below), so a second receive of the same id is refused with ALREADY RECEIVING and leaves the live one's package alone.
   claimReceive(id);
+  // RECEIVE-SUMMARY-1: from here every line receive prints passes the tap, and the run ends with the summary block.
+  startSummary(id);
   /** Prints the track's owner questions. They would otherwise stay in a file nobody opens. */
   const printQuestion = (asked) => {
     console.log(`Owner question(s) from the track (${asked.count}), also in ${CLI} decide:`);
@@ -97,7 +217,13 @@ export function receiveIntake() {
       opened.block.registered = reg.registered;
     }
   };
-  if (gi.commits === 0 && !a.includes('--force')) {
+  // CLW-2 (LOG-8, build plan B5.4): a class U task's delivery is its report, not commits. Set below when this round's
+  // report is there with a finished RESULT line; the gates, the record and the closing lines read it.
+  let reportOnly = false;
+  // CLW-2 fix round 1 (reviewer-security M1): what the report route decided on (the report found, its text read once,
+  // the verdict and its source), so the rest of receive pins and records that same report, never a second read.
+  let reportRead = null;
+  if (gi.commits === 0) {
     // No commits is no delivery, but the track may have said why: a mission it could not do without the owner's answer.
     // What it said is read first, so the answer does not stay in a file while the task looks like it is running.
     const reply = lastTrackReply(taskAgents(o0));
@@ -114,40 +240,19 @@ export function receiveIntake() {
     // A stale reply is never read: not checked for a foreign attempt, so not used for the question text either.
     const freshReply = fresh ? reply : null;
     if (fresh || explicit) stopOnForeignAttempt(o0, { reply: freshReply, reportText, reportPath: file });
-    if (said) console.log(`The track says: ${said.line}`);
-    const asked = L.trackQuestion({ result: said, reportText, reply: freshReply });
-    ownerQuestionNote({ result: said, reportText, reply: freshReply });
-    let waitsOn = null;
-    if (asked) {
-      printQuestion(asked);
-      edit((queue) => {
-        const o = queue.tasks.find((x) => x.id === id);
-        o.result = said;
-        openQuestion(queue, o, asked, file);
-        waitsOn = waitOnOwner(queue, o, asked.count ?? null);
-      });
+    // CLW-2: a report delivery (class U, this round's report, RESULT status=DONE) is taken without --force; the rest
+    // of receive runs as for any delivery (no gate: there is no code), and it ends without a merge. Fix round 1 (M1):
+    // the verdict is the report's own RESULT line, never the track's reply (a reply saying DONE over a PARTIAL or
+    // RESULT-less report took it); an explicit --result stays the orchestrator's override.
+    const verdict = reportVerdict({ explicit, reportText });
+    const kind = reportDelivery({ cls: o0.class, commits: gi.commits, hasReport: !!file, fresh, result: verdict.result });
+    reportOnly = kind?.take === true;
+    if (reportOnly) {
+      reportRead = { found, file, text: reportText, result: verdict.result };
+      console.log(reportTakenLine(id, verdict.result, { source: verdict.source }));
     }
-    // TRACK-ENDQ-1: the track ended with no commits and only registered owner questions, so the task waits on the owner
-    // (status waiting, the questions on waiting_on), never running. Resolving them lets fill start a round with the answer.
-    if (waitsOn && !waitsOn.open.length)
-      die(
-        `Nothing to receive: ${branch} has no commits ahead of ${BASE}. ${id}'s track asked the owner and made no commits, ` +
-          `and the owner has answered (${waitsOn.answered.join(', ')}), so ${id} is back in the queue (status waiting), not running.\n` +
-          `Next: ${CLI} fill starts a new round with the answer (or ${CLI} set ${id} cancelled --remark "<why>").`,
-      );
-    if (waitsOn)
-      die(
-        `Nothing to receive: ${branch} has no commits ahead of ${BASE}. ${id}'s track asked the owner and made no commits, ` +
-          `so ${id} now waits on you (status waiting, waiting on ${waitsOn.open.join(', ')}), not running.\n` +
-          `Next: ${CLI} resolve ${waitsOn.open.join(' ')} --answer "<text>"; ${CLI} fill then starts a new round with the answer ` +
-          `(or ${CLI} set ${id} cancelled --remark "<why>").`,
-      );
-    die(
-      `Nothing to receive: ${branch} has no commits ahead of ${BASE}, and ${id} stays ${o0.status}.\n` +
-        'The agent may not have committed: look for uncommitted work in its worktree (git worktree list).\n' +
-        `Next: ${CLI} resume ${id} --reason context${asked ? ' --answer "<text>"' : ''} for a new round, ${CLI} set ${id} done if the work is already on ${BASE}, ` +
-        `or ${CLI} set ${id} cancelled --remark "<why>". --force makes an empty package anyway.`,
-    );
+    else if (!a.includes('--force'))
+      noDelivery({ id, o0, branch, kind, file, said, reportText, freshReply, printQuestion, ownerQuestionNote, openQuestion });
   }
   // The rest of the pin (tip and base are pinned above): the merge base, and the scope every diff below reads.
   const pinMergeBase = git(['merge-base', pinBase, pinTip]);
@@ -160,13 +265,14 @@ export function receiveIntake() {
   const attemptLog = attemptRows([o0]);
   const trackReply = lastTrackReply(agents);
   // Adoption: the newest report in the orchestrator's and the task's scratchpad, also from a fix round (<id>-r<N>/).
-  const trackFound = trackReport(o0, [scratch, o0.scratchpad ?? null]);
-  const reportPath = trackFound.report?.path && fs.existsSync(trackFound.report.path) ? trackFound.report.path : null;
-  const reportText = reportPath ? fs.readFileSync(reportPath, 'utf8') : null;
+  // CLW-2 fix round 1 (M1): a report delivery keeps the report its route was decided on (found, read and timed once).
+  const trackFound = reportRead?.found ?? trackReport(o0, [scratch, o0.scratchpad ?? null]);
+  const reportPath = reportRead ? reportRead.file : trackFound.report?.path && fs.existsSync(trackFound.report.path) ? trackFound.report.path : null;
+  const reportText = reportRead ? reportRead.text : reportPath ? fs.readFileSync(reportPath, 'utf8') : null;
   // The rest of the pin: the task's active attempt as the queue has it now and the report just read (its time).
-  let reportMtime = null;
+  let reportMtime = reportRead ? (reportRead.found.report?.mtimeMs ?? null) : null;
   try {
-    reportMtime = reportPath ? fs.statSync(reportPath).mtimeMs : null;
+    if (!reportRead) reportMtime = reportPath ? fs.statSync(reportPath).mtimeMs : null;
   } catch {
     reportMtime = null; // error-ignored: gone since the read, so the pin has no report and the check skips it
   }
@@ -184,7 +290,9 @@ export function receiveIntake() {
           }
         : null,
   });
+  // A report delivery records the verdict its route was taken on (--result, else the report's RESULT line).
   const result =
+    reportRead?.result ??
     L.parseResult(val('--result')) ??
     L.parseResult(trackReply) ??
     L.parseResult(reportText);
@@ -267,7 +375,7 @@ export function receiveIntake() {
     console.log(l);
   return {
     id, o0, scratch, branch, gi, openQuestion, scope, folder, stat, diff, copy, skipped, attemptLog, trackReply, files,
-    trackFound, reportText, result, asked, suspicious, assumptions, claims, pin, freshPackage,
+    trackFound, reportText, result, asked, suspicious, assumptions, claims, pin, freshPackage, reportOnly,
   };
 }
 
@@ -297,6 +405,121 @@ function stopOnForeignAttempt(o0, { reply, reportText, reportPath }) {
     { from: reportPath ?? 'the report', result: L.parseResult(reportText) },
   ]);
   if (foreign.length) die(AT.foreignReportMessage(o0.id, attempt, foreign, CLI));
+}
+
+// ---- CLW-2 (LOG-8, build plan B5.4): a report delivery, taken without --force ------------------------------------------
+// A class U task only reads (lib/taskFields.js READING_CLASSES; a read-only client such as the Codex and Antigravity hand
+// runs can do no more): its delivery is track-result.md, never a commit. Receive takes it when the branch has no commits,
+// the report is this round's (fresh, and CLW-1's attempt check passed) and its RESULT line says DONE. It then runs as for
+// any delivery, except that no quick gate runs (the tip is the base: there is no code) and it ends without a merge. A
+// missing report, an old one, one without a RESULT line, an unfinished one and a code task with no commits stay their own
+// stops, each with its own line (the old "Nothing to receive" path).
+
+/** The task classes whose delivery is a report and no commit (lib/taskFields.js READING_CLASSES). */
+const REPORT_CLASSES = ['U'];
+
+/**
+ * What a delivery with no commits is. Pure.
+ * @param {{ cls?: string|null, commits: number, hasReport?: boolean, fresh?: boolean, result?: { status?: string }|null }} v
+ *   cls the task's class; commits the branch's commits ahead of the base; hasReport a track-result.md was found; fresh
+ *   it is newer than the last receive or resume (dealtWith); result the RESULT line read for this round (or null)
+ * @returns {{ take: true }|{ take: false, why: 'missing'|'old'|'no-result'|'unfinished', status?: string }|null}
+ *   null when the report rule does not apply (commits, or a class that writes code)
+ */
+export function reportDelivery({ cls = null, commits, hasReport = false, fresh = false, result = null } = {}) {
+  if (Number(commits) !== 0 || !REPORT_CLASSES.includes(String(cls ?? ''))) return null;
+  if (!hasReport) return { take: false, why: 'missing' };
+  if (!fresh) return { take: false, why: 'old' };
+  if (!result?.status) return { take: false, why: 'no-result' };
+  if (String(result.status).toUpperCase() !== 'DONE') return { take: false, why: 'unfinished', status: String(result.status) };
+  return { take: true };
+}
+
+/**
+ * CLW-2 fix round 1 (reviewer-security M1): the verdict the report route reads. An explicit --result is the orchestrator's
+ * override; otherwise only the report's own RESULT line counts, never the track's reply (a reply saying DONE must not
+ * carry a PARTIAL or RESULT-less report). Pure.
+ * @param {{ explicit?: object|null, reportText?: string|null }} v explicit: the parsed --result (or null)
+ * @returns {{ result: object|null, source: '--result'|'report' }} source 'report': the track's report file (read only;
+ *   the key is no file name, so the data folder scan sees no new write)
+ */
+export function reportVerdict({ explicit = null, reportText = null } = {}) {
+  if (explicit) return { result: explicit, source: '--result' };
+  return { result: L.parseResult(reportText) ?? null, source: 'report' };
+}
+
+/** The intake line of a report delivery receive takes; `source` says where the verdict came from. Pure. */
+export function reportTakenLine(id, result, { source = 'report' } = {}) {
+  const where = source === '--result' ? "the orchestrator's --result" : "this round's track-result.md";
+  return (
+    `Report delivery: ${id} is class U (it only reads), its branch has no commits, and ${where} ` +
+    `says ${result?.line ?? 'RESULT status=DONE'}. Taken as the delivery without --force: no quick gate (there is no code), ` +
+    'and no merge at the end.'
+  );
+}
+
+/**
+ * The line that says why a class U task's report is not taken (the report rule applied and said no), or null. Pure.
+ * @param {string} id
+ * @param {{ take: boolean, why?: string, status?: string }|null} kind reportDelivery's answer
+ * @param {{ file?: string|null, cli?: string }} [o]
+ */
+export function reportNotTakenLine(id, kind, { file = null, cli = 'ravenseat' } = {}) {
+  if (!kind || kind.take) return null;
+  const head = `NO REPORT DELIVERY: ${id} is class U, so its delivery is track-result.md, not commits, but`;
+  if (kind.why === 'missing')
+    return `${head} no track-result.md was found for it (the mission names the folder; a hand run writes it there). Nothing was taken.`;
+  if (kind.why === 'old')
+    return `${head} ${file ?? 'its track-result.md'} was received already or is from before the last ${cli} resume: this round wrote no new report. Nothing was taken.`;
+  if (kind.why === 'no-result')
+    return `${head} ${file ?? 'its track-result.md'} has no RESULT line, so it is no finished delivery. It must start with RESULT status=DONE ...; then ${cli} receive ${id} again.`;
+  return `${head} its RESULT line says status=${kind.status ?? '?'}: unfinished, so it is not taken as the delivery.`;
+}
+
+/**
+ * The stop of a delivery with no commits that is not taken (receiveIntake): a code task with no commits, or a report
+ * delivery that is missing, old, without a RESULT line or unfinished. The track's word and its owner questions are read
+ * first (TRACK-ENDQ-1: only registered questions make the task wait on the owner). Never returns.
+ */
+function noDelivery({ id, o0, branch, kind, file, said, reportText, freshReply, printQuestion, ownerQuestionNote, openQuestion }) {
+  const notTaken = reportNotTakenLine(id, kind, { file, cli: CLI });
+  if (notTaken) console.log(notTaken);
+  if (said) console.log(`The track says: ${said.line}`);
+  const asked = L.trackQuestion({ result: said, reportText, reply: freshReply });
+  ownerQuestionNote({ result: said, reportText, reply: freshReply });
+  let waitsOn = null;
+  if (asked) {
+    printQuestion(asked);
+    edit((queue) => {
+      const o = queue.tasks.find((x) => x.id === id);
+      o.result = said;
+      openQuestion(queue, o, asked, file);
+      waitsOn = waitOnOwner(queue, o, asked.count ?? null);
+    });
+  }
+  // TRACK-ENDQ-1: the track ended with no commits and only registered owner questions, so the task waits on the owner
+  // (status waiting, the questions on waiting_on), never running. Resolving them lets fill start a round with the answer.
+  if (waitsOn && !waitsOn.open.length)
+    die(
+      `Nothing to receive: ${branch} has no commits ahead of ${BASE}. ${id}'s track asked the owner and made no commits, ` +
+        `and the owner has answered (${waitsOn.answered.join(', ')}), so ${id} is back in the queue (status waiting), not running.\n` +
+        `Next: ${CLI} fill starts a new round with the answer (or ${CLI} set ${id} cancelled --remark "<why>").`,
+    );
+  if (waitsOn)
+    die(
+      `Nothing to receive: ${branch} has no commits ahead of ${BASE}. ${id}'s track asked the owner and made no commits, ` +
+        `so ${id} now waits on you (status waiting, waiting on ${waitsOn.open.join(', ')}), not running.\n` +
+        `Next: ${CLI} resolve ${waitsOn.open.join(' ')} --answer "<text>"; ${CLI} fill then starts a new round with the answer ` +
+        `(or ${CLI} set ${id} cancelled --remark "<why>").`,
+    );
+  die(
+    `Nothing to receive: ${branch} has no commits ahead of ${BASE}, and ${id} stays ${o0.status}.\n` +
+      (kind
+        ? `A class U delivery is this round's track-result.md with RESULT status=DONE (no commit needed); see the line above.\n`
+        : 'The agent may not have committed: look for uncommitted work in its worktree (git worktree list).\n') +
+      `Next: ${CLI} resume ${id} --reason context${asked ? ' --answer "<text>"' : ''} for a new round, ${CLI} set ${id} done if the work is already on ${BASE}, ` +
+      `or ${CLI} set ${id} cancelled --remark "<why>". --force makes an empty package anyway.`,
+  );
 }
 
 /**
@@ -659,7 +882,7 @@ export function receivePackage({
     partial: result?.status === 'PARTIAL',
     // REVIEW-SHA-1: commits after a done review (merge said "review stale") get a delta of only the new commits. Read
     // only when it decides (no fix round since the review): the reviewer transcripts are not read on every receive.
-    reviewed: () => RI.reviewComplete(o0, RI.reportsOf(taskAgents(o0), o0.review_reviewers, L)),
+    reviewed: () => RI.reviewComplete(o0, reviewReportsFor(o0)),
   });
   const delta = picked.delta;
   const range = delta ? `${delta.from}..${delta.to}` : scope;
@@ -840,6 +1063,13 @@ export function receivePackage({
   const hotChanged = HS.unagreed(changedNames, o0, HS.hotspotsOf(CONFIG));
   // A changed file that is large and changes often (lib/hotFiles.js, HOT-GROW-1): one warning line, never a stop.
   for (const l of require('./lib/hotFiles.js').receiveLines(id, changedNames, { ref: pin?.tip ?? null, run: (args) => git(args) })) console.log(l);
+  // E2E-GROWTH-GUARD-1: a finding, never a stop; output only from a clean run (status 0).
+  // AUDIT-1812C-CORE-1 (M2): only with a test file in the delivery, and from the main tree (e2eGrowthRun).
+  const growthRun = e2eGrowthRun(changedNames, { root: MAIN_TREE });
+  if (growthRun) {
+    const growth = spawnSync(process.execPath, [growthRun.script, '--base', scope.split('...')[0], '--head', tipRev], { cwd: growthRun.cwd, encoding: 'utf8', windowsHide: true, timeout: 60000 });
+    if (growth.status === 0) for (const l of String(growth.stdout ?? '').split(/\r?\n/).filter((x) => x.startsWith('E2E-GROWTH: '))) console.log(l);
+  }
   if (hotChanged.length)
     console.log(
       `HOTSPOT: ${id} changes shared config it has not agreed (hotspot_patch): ${hotChanged.slice(0, 10).join(', ')}. ` +
@@ -938,6 +1168,7 @@ export function receivePackage({
     const fromReport = WI.parseWiring(reportText);
     return fromReport.lines ? { ...fromReport, source: 'report' } : { ...WI.parseWiring(trackReply), source: 'reply' };
   })();
+  summaryTap?.setWire(wiringRead.lines ?? 0); // RECEIVE-SUMMARY-1: the WIRE count in the summary's frame
   // review.catchableBy (GF-3, off by default): one more line in each reviewer prompt asking for catchable_by.
   const catchable = require('./lib/findingLine.js').catchableOn(CONFIG);
   // REVIEW-SHA-1: the commit and review round this package covers, as one line in each prompt (RI.bindingLine). The

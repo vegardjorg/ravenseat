@@ -117,7 +117,8 @@ describe('write() with the owner keys kept from read() (OWNER-KEYS-READ)', () =>
 
 describe('the queue counts file (OWNER-KEYS-READ)', () => {
   it('holds the running and review counts and the key mtimeMs:size of queue.json as the last write left it', () => {
-    expect(result.counts).toEqual({ key: result.stat, running: 1, review: 1 });
+    // cicd-RV78 (KS-S43 W-wiring): `owner` is the open owner question count for `ravenseat status --bar`; none here.
+    expect(result.counts).toEqual({ key: result.stat, running: 1, review: 1, owner: 0 });
   });
 
   it('statusline.mjs uses it while the key matches, and counts from queue.json when it does not', () => {

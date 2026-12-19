@@ -14,7 +14,8 @@
 //           shell: false; it needs an attempt_id, a sandbox in the descriptor, and an absolute worktree and mission
 //           file (a runner starts it there); the run's output goes through ./events.js, because exit 0 can hide a
 //           soft-deny.
-// The prompt points at the mission file and asks for the RESULT line first. The native form takes the descriptors the
+// The prompt points at the mission file and asks for the RESULT line first. pick and resume print a readable hand-run
+// instruction (startLine, resumeLine; AGW-1), and the adapter is readOnlyOnly until B6 verifies the hooks. The native form takes the descriptors the
 // core builds today (fix round 1, M1): start and fill send no worktree and fill no absolute one, pick a relative
 // `.claude/worktrees/queue-<id>`, so a missing worktree falls back to that one and a missing mission file to
 // `<scratch>/prompt-<track>.md`, as the Codex adapter does. The ids must be plain words and the role a known one
@@ -135,6 +136,34 @@ function attemptLines(d) {
  * The Antigravity addendum to docs/mission-template.md: the same keys as lib/clients/claude/mission.js. It names no
  * hook as the guard: none is installed, so the text asks for the rule instead of saying a hook denies it.
  */
+const INTENT = 'Antigravity dispatch intent ';
+
+/**
+ * A helper (reviewer, triage) as the core hands it over (HN-4): the neutral `role` becomes `subagent_type` in the same
+ * place, so the intent keeps the form lib/autonomy.js lifted before. A track intent (it has `kind`) is kept as it is.
+ */
+function helperIntent(x) {
+  if (!x || typeof x !== 'object' || 'kind' in x || !('role' in x) || 'subagent_type' in x) return x;
+  return Object.fromEntries(Object.entries(x).map(([k, v]) => [k === 'role' ? 'subagent_type' : k, v]));
+}
+
+/**
+ * Is this one of the lines sameTurnBlock prints (HN-4)? Without `helper` any line that opens with the intent prefix
+ * counts (the receive summary keeps those). With `helper: true` the rest must be one JSON object with a non-empty string
+ * subagent_type (a reviewer or triage intent): anything else is not this client's own form, so nothing is lifted.
+ */
+function isDispatchLine(line, { helper = false } = {}) {
+  const l = String(line ?? '');
+  if (!helper) return /^\s*Antigravity dispatch intent \{/.test(l);
+  if (!l.startsWith(INTENT)) return false;
+  try {
+    const x = JSON.parse(l.slice(INTENT.length));
+    return Boolean(x) && typeof x === 'object' && !Array.isArray(x) && typeof x.subagent_type === 'string' && x.subagent_type.length > 0;
+  } catch {
+    return false; // error-ignored: not the client's own form
+  }
+}
+
 function missionAddendum() {
   return {
     template: {
@@ -241,6 +270,30 @@ function forExecution(execution) {
    *   cloud             false: ravenseat cloud starts Claude Code sessions only
    *   structuredOutput  false: the report is the final message as text, with a RESULT line
    */
+  /**
+   * AGW-1: the line pick (start) and resume print for a hand run, as an instruction a person follows, not the raw intent
+   * JSON (sameTurnBlock keeps that form: lib/autonomy.js AGENT_LINE and receive's summary parse it). One line: the
+   * paths are refused with a line break (places) and JSON-quoted; the multi-line prompt is named by its mission file.
+   * It carries the attempt and its base (CLW-1). Read-only for every task until build plan B6 (readOnlyOnly, as Codex
+   * CX-0b; fix round 1, M1): Workspace inherit and write tools off, whatever the role, so the add/edit warning is true.
+   */
+  function handRunLine(d, lead) {
+    const x = dispatch(d && execution === 'native' ? { ...d, workspaceMode: 'inherit' } : d);
+    const { prompt } = places(d);
+    const how =
+      execution === 'native'
+        ? `in Antigravity call invoke_subagent with TypeName ${x.subagent.TypeName}, Role ${JSON.stringify(x.subagent.Role)}, Model ${x.model}, Workspace ${x.subagent.Workspace}, write tools off`
+        : `in a terminal run ${x.command} ${x.args.slice(0, -1).join(' ')} <the prompt>`;
+    const attempt = attemptLines(d).length ? ` and add attempt=${d.attempt_id} to it` : '';
+    const base = attempt && /^[0-9a-f]{4,64}$/i.test(d.base_sha ?? '') ? ` (attempt ${d.attempt_id} from base ${d.base_sha})` : '';
+    return (
+      `${lead}: ${how}, in the worktree ${JSON.stringify(x.cwd)}. ` +
+      `Prompt: read the mission file ${JSON.stringify(prompt)} and follow it, read-only (no file changes, no commits); start the final reply with the RESULT or FINDINGS line${attempt}${base}. ` +
+      `Save the final reply as ${JSON.stringify(x.report)}. ` +
+      'Read-only here until build plan B6 verifies the hooks: take its report only; never BypassSandbox=true, push or merge.'
+    );
+  }
+
   const capabilities = Object.freeze({
     sandbox: execution === 'cli',
     resume: execution === 'native',
@@ -253,7 +306,9 @@ function forExecution(execution) {
   const adapter = {
     id: 'antigravity',
     execution,
-    readOnlyOnly: false,
+    // AGW-1: read-only here until build plan B6 verifies the hooks (capabilities.hooks false), as Codex (CX-0b): add and
+    // edit warn when an Antigravity task is writing work (lib/taskFields.js clientWarning). It warns, it stops nothing.
+    readOnlyOnly: true,
     capabilities,
     facts: facts.SOURCE,
     dispatch,
@@ -265,14 +320,21 @@ function forExecution(execution) {
       return `client=antigravity execution=${execution} model=${modelFor(d ?? {})}`;
     },
     startLine(d) {
-      return `Antigravity ${execution} dispatch intent ${JSON.stringify(dispatch(d))}`;
+      return handRunLine(d, `Antigravity, run ${d?.track_id} by hand (${execution}; not an agent of this session)`);
     },
     resumeLine(d) {
-      return `Antigravity ${execution} resume (${d.track_id}) ${JSON.stringify(dispatch(d))}`;
+      return handRunLine(d, `Antigravity, run the fix round ${d?.track_id} by hand (${execution}; a new run with the round's mission)`);
     },
     sameTurnBlock(list) {
       if (!Array.isArray(list) || list.length === 0) return [];
-      return list.map((x) => `Antigravity dispatch intent ${JSON.stringify(x)}`);
+      return list.map((x) => `Antigravity dispatch intent ${JSON.stringify(helperIntent(x))}`);
+    },
+    // HN-4: no header line (each intent stands alone), the recognizer of its own lines, and the tool a running agent is
+    // messaged with (continueLine's send_message).
+    dispatchHeader: null,
+    isDispatchLine,
+    relayWord() {
+      return 'send_message';
     },
     missionAddendum,
     hooks,

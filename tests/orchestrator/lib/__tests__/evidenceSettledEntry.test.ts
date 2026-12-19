@@ -28,15 +28,17 @@ afterAll(() => {
 type Settle = (find: () => unknown, o: { withLock: (fn: () => unknown) => { ran: boolean; value?: unknown }; tries?: number; backoffMs?: number; pause?: (ms: number) => void }) => unknown;
 let settledEntry: Settle;
 let TRIES: number;
-const saved = process.env.QUEUE_FOLDER;
 beforeAll(async () => {
-  // context.mjs (imported by evidence.mjs) reads the queue folder at import: a temporary one, never the real queue.
-  process.env.QUEUE_FOLDER = tempDir();
+  // context.mjs (imported by evidence.mjs) fixes its queue folder at import, and this file runs on the shared unit thread
+  // (isolate: false), where that module stays cached for the files after it. So no folder of this file's own: one set
+  // here and removed in afterAll left every later file with a deleted folder (TEST-HYGIENE-BUGS-1, audit 18.12 1.3).
+  // The run's own default applies: the empty temporary QUEUE_ROOT vitest.config.mjs sets, never the real queue.
+  const C = await import('../../../../plugin/scripts/orchestrator/cli/context.mjs');
+  const tmp = path.resolve(os.tmpdir()).toLowerCase();
+  if (!path.resolve(String(C.FOLDER)).toLowerCase().startsWith(tmp)) throw new Error(`the queue folder is not a temporary one: ${C.FOLDER}`);
   const E = await import('../../../../plugin/scripts/orchestrator/cli/merge/evidence.mjs');
   settledEntry = E.settledEntry as Settle;
   TRIES = E.EVIDENCE_REREAD_TRIES as number;
-  if (saved === undefined) delete process.env.QUEUE_FOLDER;
-  else process.env.QUEUE_FOLDER = saved;
 });
 
 const SHA = 'c'.repeat(40);
@@ -52,7 +54,7 @@ describe('FR-111/FR-113: a green run whose entry the plain read missed is read a
     // The first read is the unlocked one; it fails as a read during another writer's rename does (no entry).
     const find = () => (plain++ === 0 ? null : real());
     const pauses: number[] = [];
-    const got = settledEntry(find, { withLock: (fn) => GE.withStoreLock(file, fn, { env: {}, waitMs: 5_000 }), pause: (ms) => pauses.push(ms) }) as { ok?: boolean; sha?: string } | null;
+    const got = settledEntry(find, { withLock: (fn) => GE.withStoreLock(file, fn, { env: {}, waitMs: 1_000 }), pause: (ms) => pauses.push(ms) }) as { ok?: boolean; sha?: string } | null;
     expect(got).toMatchObject({ ok: true, sha: SHA });
     expect(pauses).toEqual([]);
     // The lock is free again afterwards (another receive can record).
@@ -125,7 +127,7 @@ describe('FR-111/FR-113: a green run whose evidence write lost the lock wait wai
     const onWait = () => {
       if (++waits === 2) GQ.release(held.slot);
     };
-    const r = GE.recordRun({ file, before: o.window, entry: green(), env: {}, waitMs: 400, pollMs: 50, onWait, ackWaitMs: 1_000, tableSync: () => [] });
+    const r = GE.recordRun({ file, before: o.window, entry: green(), env: {}, waitMs: 100, pollMs: 20, onWait, ackWaitMs: 50, tableSync: () => [] });
     expect(waits).toBe(2);
     expect(r).toMatchObject({ recorded: true, tampered: false });
     expect(findIn(file)()).toMatchObject({ ok: true, sha: SHA });
@@ -137,7 +139,7 @@ describe('FR-111/FR-113: a green run whose evidence write lost the lock wait wai
     const held = GQ.tryAcquire({ root: GE.lockRoot(file), slots: 1, who: { kind: 'test-holder' }, pid: process.ppid });
     let waits = 0;
     try {
-      const r = GE.recordRun({ file, before: o.window, entry: green(), env: {}, waitMs: 200, pollMs: 50, onWait: () => waits++, writeTries: 2, tableSync: () => [] });
+      const r = GE.recordRun({ file, before: o.window, entry: green(), env: {}, waitMs: 60, pollMs: 20, onWait: () => waits++, writeTries: 2, tableSync: () => [] });
       expect(r).toMatchObject({ recorded: false, gaveUp: true });
       expect(waits).toBe(2);
       expect(findIn(file)()).toBeNull();

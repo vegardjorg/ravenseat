@@ -22,7 +22,7 @@ import { logEvent } from '../events.mjs';
 import { readStallState, writeStallState } from '../idleOk.mjs';
 import { evidenceReader } from '../merge.mjs';
 import { autoThreshold, batchDecision } from '../merge/batchSlotLine.mjs';
-import { findDeliveries, findWithoutAgent, logTime, taskAgents } from '../tracks.mjs';
+import { findDeliveries, findWithoutAgent, logTime, reviewReportsFor } from '../tracks.mjs';
 import {
   autoReady, autoReadyFacts, baseFact, baseHead, branchTip, busyIds, taskTip, fromTrackWorktree, gateSnapshot, mergeLockWait, mergingIds, redOutput, runFacts, runTips, scratchText,
   slotsNow, stuckFacts, unmergedFiles,
@@ -212,7 +212,10 @@ export function sweepDeps() {
       fs.mkdirSync(folder, { recursive: true });
       const log = fs.openSync(path.join(folder, `stuck-${args[0]}-${Date.now()}.log`), 'a');
       try {
-        spawn(process.execPath, [entry, ...args], HW.hiddenStart({ cwd: MAIN_TREE, detached: true, stdio: ['ignore', log, log], env, windowsHide: true })).unref();
+        // FIX-DETACHED-ERROR-1: a failed start (ENOENT) is no uncaught throw in the pulse; the stuck action is retried next pulse.
+        spawn(process.execPath, [entry, ...args], HW.hiddenStart({ cwd: MAIN_TREE, detached: true, stdio: ['ignore', log, log], env, windowsHide: true }))
+          .on('error', () => {})
+          .unref();
       } finally {
         fs.closeSync(log);
       }
@@ -829,7 +832,7 @@ export function autoDeferStep(queue, { now = Date.now(), deps = null } = {}) {
   const entry = path.join(HERE, 'ravenseat.mjs');
   const d = {
     tip: taskTip, // WINHIDE-2: the pulse round's one for-each-ref (per branch outside a round)
-    reports: (o) => require('./lib/reviewItems.js').reportsOf(taskAgents(o), o.review_reviewers, L),
+    reports: (o) => reviewReportsFor(o),
     run: (args) => {
       const r = spawnSync(process.execPath, [entry, ...args], { cwd: MAIN_TREE, encoding: 'utf8', env: autoEnv(), timeout: AUTO_DEFER_MS, maxBuffer: 16 * 1024 * 1024, windowsHide: true });
       return { code: r.status ?? 1, out: `${r.stdout ?? ''}${r.stderr ?? ''}${r.error ? `\n(${r.error.message})` : ''}`.trimEnd() };

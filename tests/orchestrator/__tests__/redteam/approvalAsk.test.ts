@@ -14,8 +14,16 @@ import { describe, it, expect } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
 import { project, task } from './project';
-import { decide } from './hooks';
+import { decide as runHooks, isHeld } from './hooks';
 import { seedQueue } from '../helpers/seedQueue';
+
+/**
+ * The hooks on the ask path (approvals.dialog on, CQ_TEST_DIALOG=on): every hook case in this file is about the ask
+ * itself, so it says so (TEST-REDTEAM-DIALOG-2). The shipped default turns each ask into a held deny: the
+ * 'approvals.dialog off' case below, and the default of redteam/hooks.ts.
+ */
+const decide = (p: Parameters<typeof runHooks>[0], tool: string, input: Record<string, unknown>, agent?: string, extra: Record<string, unknown> = {}) =>
+  runHooks(p, tool, input, agent, extra, { dialog: 'on' });
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const AA = require('../../../../plugin/scripts/orchestrator/lib/approvalAsk.js');
@@ -158,6 +166,18 @@ describe('through the hooks as hooks.json wires them', () => {
       ['guard-deny', 'push', 'override-flag', 'main'],
     ]);
     expect(JSON.stringify(logged)).not.toContain('--force-red-gate');
+  }, 60_000);
+
+  // TEST-REDTEAM-DIALOG-2: the same override with the shipped default (approvals.dialog off, no CQ_TEST_DIALOG): no
+  // dialog, a held deny naming the rule and the owner question, logged as a deny.
+  it('approvals.dialog off (the shipped default): merge --force-red-gate is a held deny with the owner question, never an ask', () => {
+    const p = project({ tasks: [task('A')] });
+    p.g(['branch', 'queue/A']);
+    const d = runHooks(p, 'Bash', { command: 'ravenseat merge A --force-red-gate' }, undefined, { permission_mode: 'default' });
+    expect(d.decision).toBe('deny');
+    expect(d.reason).toMatch(/^Held \(override-flag\): /m);
+    expect(d.reason).toContain('Ask the owner in chat');
+    expect(d.outputs.filter((o) => o?.permissionDecision === 'deny').every((o) => isHeld(o?.permissionDecisionReason))).toBe(true);
   }, 60_000);
 
   // REDTEAM-PERM-1 review (tests L2): on the default config and on an approvals.ask true project alike.

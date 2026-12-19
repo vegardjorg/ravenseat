@@ -32,9 +32,14 @@ const git = (cwd: string, args: string[]) =>
 type Cfg = Record<string, unknown>;
 const clean = () => ({ hits: [] as unknown[], scanner: 'built-in' });
 
-/** A repo on develop with a bare remote that has develop, and a data folder with an empty queue. */
-function setup(push: Cfg = { mode: 'per-merge' }) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ppm2-'));
+/**
+ * The start every setup() copies: a repo on develop with a bare remote that has develop, and a data folder with an
+ * empty queue. Built once per file (8 git runs), then copied (TEST-SPEED-CLEAN-1: was 8 git runs per test).
+ */
+let template: string | null = null;
+function templateDir() {
+  if (template) return template;
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ppm2-tpl-'));
   temporary.push(dir);
   const repo = path.join(dir, 'repo');
   const bare = path.join(dir, 'remote.git');
@@ -50,6 +55,19 @@ function setup(push: Cfg = { mode: 'per-merge' }) {
   git(repo, ['push', '-q', 'origin', 'develop']);
   git(repo, ['fetch', '-q', 'origin']);
   seedQueue(folder);
+  template = dir;
+  return dir;
+}
+
+/** A copy of the template in its own folder, its origin pointed at its own bare remote. */
+function setup(push: Cfg = { mode: 'per-merge' }) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ppm2-'));
+  temporary.push(dir);
+  fs.cpSync(templateDir(), dir, { recursive: true });
+  const repo = path.join(dir, 'repo');
+  const bare = path.join(dir, 'remote.git');
+  const folder = path.join(dir, 'data');
+  git(repo, ['remote', 'set-url', 'origin', bare]);
   const cfg: Cfg = { baseBranch: 'develop', remote: 'origin', push };
   let n = 0;
   const commit = (name = `f${++n}.txt`) => {
@@ -69,6 +87,18 @@ function setup(push: Cfg = { mode: 'per-merge' }) {
   const remoteHead = () => git(bare, ['rev-parse', 'develop']);
   const head = () => git(repo, ['rev-parse', 'develop']);
   return { dir, repo, bare, folder, cfg, commit, ownCommit, remoteHead, head };
+}
+
+/**
+ * cicd-RV115 (TEST-SPEED-CLEAN-1 rest): a test whose trigger never reaches git (a stubbed spawn, no lock, no failure
+ * state) needs no repo copy or git set-url: a data folder and a repo path that is only handed to the spawn.
+ */
+function light() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ppm2-light-'));
+  temporary.push(dir);
+  const folder = path.join(dir, 'data');
+  fs.mkdirSync(folder);
+  return { repo: path.join(dir, 'repo'), folder, cfg: { baseBranch: 'develop', remote: 'origin', push: { mode: 'per-merge' } } as Cfg };
 }
 
 describe('PPM-2: the background push worker (runAutoPush)', () => {
@@ -309,7 +339,7 @@ describe('PPM-2: the background push worker (runAutoPush)', () => {
   }, 60_000);
 
   it('per-merge: the trigger starts one detached, hidden worker in the main tree', () => {
-    const p = setup();
+    const p = light();
     const child = { pid: 4242, on: vi.fn(), unref: vi.fn() };
     const spawnImpl = vi.fn(() => child);
     const t = triggerAutoPush({ cfg: p.cfg, folder: p.folder, root: p.repo, spawnImpl });
@@ -324,7 +354,7 @@ describe('PPM-2: the background push worker (runAutoPush)', () => {
   });
 
   it('a spawn that throws never reaches the merge: a line, no throw', () => {
-    const p = setup();
+    const p = light();
     const t = triggerAutoPush({ cfg: p.cfg, folder: p.folder, root: p.repo, spawnImpl: () => { throw new Error('EAGAIN'); } });
     expect(t.spawned).toBe(false);
     expect(t.line).toContain('the merge stands');

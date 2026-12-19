@@ -24,8 +24,11 @@
 
 const { parseRemote } = require('./repoVisibility.js');
 
-/** owner/name as GitHub allows it: letters, digits, dot, dash and underscore, one slash. */
-const REPO = /^[A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,100}$/;
+/**
+ * owner/name as GitHub allows it: letters, digits, dot, dash and underscore, one slash. The owner starts with a letter
+ * or digit and the name never with a dash (FIX-ISSUES-POLL-1 M16), so neither part reads as an option (`--help/x`).
+ */
+const REPO = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}\/[A-Za-z0-9_.][A-Za-z0-9_.-]{0,99}$/;
 const FIELDS = ['repo', 'number'];
 
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
@@ -49,10 +52,12 @@ function issueView(v) {
   return { repo: v.repo, number: v.number, label: `Issue #${v.number}`, url: `https://github.com/${v.repo}/issues/${v.number}` };
 }
 
-/** owner/name of a GitHub remote URL, or null (no remote, another host). */
+/** owner/name of a GitHub remote URL, or null (no remote, another host, or a slug that is not owner/name). */
 function originRepo(remoteUrl) {
   const r = parseRemote(remoteUrl);
-  return r && r.host === 'github' ? `${r.owner}/${r.name}` : null;
+  if (!r || r.host !== 'github') return null;
+  const slug = `${r.owner}/${r.name}`;
+  return goodRepo(slug) ? slug : null;
 }
 
 /**
@@ -105,4 +110,4 @@ function withRefs(message, v, { originRepo: origin = null, config = {} } = {}) {
   return isTrailers ? `${text}\n${line}` : `${text}\n\n${line}`;
 }
 
-module.exports = { REPO, issueErrors, issueView, originRepo, parseIssueArg, sameIssue, refsLine, refsOn, withRefs };
+module.exports = { REPO, goodRepo, issueErrors, issueView, originRepo, parseIssueArg, sameIssue, refsLine, refsOn, withRefs };

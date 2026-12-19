@@ -7,7 +7,8 @@
 // for the orchestrator; (4) outside a queue project (no queue.config.json, no QUEUE_* variable) the hook is inert;
 // (5) PLF-28: the permission record (permissions-managed.json) in the data folder is denied to the file tools, and once
 // the push guard is wired (lib/gateEvidence.js STATE_NAME) to a shell write too; (6) DATA-GUARD-1: the files the store
-// register marks track-denied are denied (storeRegister.test.ts checks the register against PROTECTED).
+// register marks track-denied are denied (storeRegister.test.ts checks the register against PROTECTED); (7)
+// ISSUES-POLL-GUARD-1: the issues folder directly under the data folder is denied, a project issues/ folder is not.
 // =============================================================
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -109,7 +110,7 @@ describe('writeGuard (pure)', () => {
   // now ends with one line that names the next step, so the agent's next call is the right one.
   it('every state-file reason ends with one line: the exact next step', () => {
     const P = (WG as unknown as { PROTECTED: { re: RegExp }[] }).PROTECTED;
-    const names = ['gate-evidence.json', 'queue.json', 'base-health.json', 'ci-health.json', 'git-surface.json', 'owner-log.json', 'catalog-accepted.json', 'catalog-index.json', 'claim-cache.json', 'permissions-managed.json', 'permissions-deny-managed.json', 'prepush-evidence.json', 'owner-mark.key', 'gate-budget-runs.jsonl', 'quarantine.json', 'secret-scan-ignore.json', 'push-chat-word.json', 'outbound-preview.json', 'statusline-run.mjs'];
+    const names = ['gate-evidence.json', 'queue.json', 'base-health.json', 'ci-health.json', 'git-surface.json', 'owner-log.json', 'catalog-accepted.json', 'catalog-index.json', 'claim-cache.json', 'permissions-managed.json', 'permissions-deny-managed.json', 'prepush-evidence.json', 'owner-mark.key', 'gate-budget-runs.jsonl', 'quarantine.json', 'secret-scan-ignore.json', 'push-chat-word.json', 'outbound-preview.json', 'statusline-run.mjs', 'git-surface-watched.json', 'issues/poll.json', 'antigravity/backups/x/install.json'];
     expect(names.length).toBe(P.length);
     for (const name of names) {
       const reason = WG.assessWrite({ agentType: 'track', filePath: path.join(FOLDER, name), folder: FOLDER, guardedTypes: types })?.reason ?? '';
@@ -127,6 +128,54 @@ describe('writeGuard (pure)', () => {
       expect(WG.assessWrite({ agentType: null, filePath: path.join(FOLDER, n), folder: FOLDER, guardedTypes: types }), n).toBeNull();
     }
     expect(WG.assessWrite({ agentType: 'track', filePath: path.join(FOLDER, '..', 'src', 'push-chat-word.json'), folder: FOLDER, guardedTypes: types })).toBeNull();
+  });
+
+  // AG-HOST-SETUP-1 r3: the antigravity/ folder directly under the data folder (the package build and the install
+  // backups) is denied to a queue agent; the orchestrator writes it; an antigravity/ folder anywhere else stays free.
+  it('denies a queue agent the antigravity folder directly under the data folder, never one elsewhere', () => {
+    const inAg = (...f: string[]) => path.join(FOLDER, 'antigravity', ...f);
+    for (const f of [inAg('build', 'ravenseat', 'plugin.json'), inAg('build', 'ravenseat', 'PORT-NOTES.md'), inAg('backups', '2026-12-18T12-00-00-000Z', 'install.json')]) {
+      expect(WG.assessWrite({ agentType: 'track', filePath: f, folder: FOLDER, guardedTypes: types })?.reason, f).toMatch(/Antigravity package/);
+      expect(WG.assessWrite({ agentType: null, filePath: f, folder: FOLDER, guardedTypes: types }), `orchestrator ${f}`).toBeNull();
+    }
+    // Let through: a project antigravity/ folder outside the data folder, one deeper in the data folder, the plugin's own
+    // lib/clients/antigravity/*.js, and an install.json or PORT-NOTES.md directly in the data folder.
+    for (const f of [
+      path.join(FOLDER, '..', 'antigravity', 'install.json'),
+      path.join(FOLDER, 'A-1', 'antigravity', 'install.json'),
+      path.join(os.tmpdir(), 'repo', 'plugin', 'scripts', 'orchestrator', 'lib', 'clients', 'antigravity', 'packageBuild.js'),
+      path.join(FOLDER, 'install.json'),
+      path.join(FOLDER, 'PORT-NOTES.md'),
+    ]) {
+      expect(WG.assessWrite({ agentType: 'track', filePath: f, folder: FOLDER, guardedTypes: types }), f).toBeNull();
+    }
+  });
+
+  // ISSUES-POLL-GUARD-1 (FIX-ISSUES-POLL-1 review H3): the issues folder directly under the data folder (poll.json and
+  // the issue bodies) is denied to a queue agent; the orchestrator writes it; a project's own issues/ folder stays free.
+  it('denies a queue agent the issues folder directly under the data folder, never a project issues/ folder elsewhere', () => {
+    const inIssues = (...f: string[]) => path.join(FOLDER, 'issues', ...f);
+    for (const f of [inIssues('poll.json'), inIssues('poll.json.7.ab12.tmp'), inIssues('123.md'), inIssues('nested', 'x.json')]) {
+      for (const agentType of ['track', 'ravenseat:track', 'track-d', 'ravenseat:reviewer']) {
+        expect(WG.assessWrite({ agentType, filePath: f, folder: FOLDER, guardedTypes: types })?.reason, `${agentType} ${f}`).toMatch(/GitHub issues store/);
+      }
+      expect(WG.assessWrite({ agentType: null, filePath: f, folder: FOLDER, guardedTypes: types }), `orchestrator ${f}`).toBeNull();
+    }
+    expect(WG.assessWrite({ agentType: 'track', filePath: path.join(FOLDER, 'ISSUES', 'poll.json'), folder: FOLDER, guardedTypes: types, platform: 'win32' } as never)).not.toBeNull();
+    // Let through: a project issues/ folder elsewhere, one nested deeper in the data folder, a look-alike name, a file
+    // named poll.json directly in the data folder.
+    for (const f of [
+      path.join(os.tmpdir(), 'app', 'issues', 'poll.json'),
+      path.join(FOLDER, '..', 'issues', 'poll.json'),
+      path.join(FOLDER, 'A-1', 'issues', 'poll.json'),
+      path.join(FOLDER, 'issues-old', 'poll.json'),
+      path.join(FOLDER, 'poll.json'),
+    ]) {
+      expect(WG.assessWrite({ agentType: 'track', filePath: f, folder: FOLDER, guardedTypes: types }), f).toBeNull();
+    }
+    // Regression: gate-evidence.d (anywhere: true) still denies its folder at any depth, also outside the data folder.
+    expect(WG.assessWrite({ agentType: 'track', filePath: path.join(os.tmpdir(), 'z', 'gate-evidence.d', 'a', 'b.json'), folder: FOLDER, guardedTypes: types })?.reason).toMatch(/gate evidence/);
+    expect(WG.assessWrite({ agentType: 'track', filePath: path.join(FOLDER, 'A-1', 'gate-evidence.d', 'b.json'), folder: FOLDER, guardedTypes: types })?.reason).toMatch(/gate evidence/);
   });
 });
 

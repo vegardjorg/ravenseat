@@ -112,12 +112,9 @@ describe('outside vitest, QUEUE_FOLDER is a real owner override (review M1)', ()
 
 // TELEM-LEAK-1 WIRE (lib/queueConfig.js timeLog): the time log follows QUEUE_FOLDER like the rest of the data folder, and
 // timeLog takes the env (default process.env) and the config (default config(); statusline.mjs and hook-push-guard.mjs
-// pass their own). Runs once the lines are in; until then these cases are skipped (an unwired timeLog ignores what it
-// gets, so the rows would go to the real log), and the cases above stand alone.
-const wired = QC.timeLog({ QUEUE_FOLDER: temp }) === path.join(temp, 'times.jsonl')
-  && QC.timeLog({}, { root: temp, timeLog: 'own.jsonl' }) === path.resolve(temp, 'own.jsonl');
-
-describe.runIf(wired)('outside vitest, a run that names only a data folder (the 17.12 hook bench)', () => {
+// pass their own). TEST-PROD-BUGS-1 (audit 18.12 2B.2): the wiring is in, so these cases always run (a runIf on it would
+// skip the regression test green the day timeLog broke).
+describe('outside vitest, a run that names only a data folder (the 17.12 hook bench)', () => {
   it('the time log resolves into that folder; QUEUE_TIME_LOG still wins; no QUEUE_* keeps the project log', () => {
     const folder = path.join(temp, 'bench-queue');
     expect(QC.timeLog({ QUEUE_FOLDER: folder })).toBe(path.join(folder, 'times.jsonl'));
@@ -150,5 +147,22 @@ describe.runIf(wired)('outside vitest, a run that names only a data folder (the 
       expect.objectContaining({ event: 'guard-deny', guard: 'push', rule: 'tracking', track: null }),
       expect.objectContaining({ event: 'guard-deny', guard: 'write', rule: 'owner-record-write', agent_id: 'a2' }),
     ]);
+  });
+
+  // TEST-PROD-BUGS-1 (audit 18.12 2A.1): record() with no log of its own resolves it from the env and config it was given
+  // (guardLog.js record: timeLog(o.env, cfg)), never from this process's env and cached config.
+  it('record() with no explicit log follows the env and config it gets', () => {
+    const folder = path.join(temp, 'bench-queue-3');
+    fs.mkdirSync(folder, { recursive: true });
+    const env = { QUEUE_FOLDER: folder };
+    expect(GL.testRunWithoutLog({}, env)).toBe(false);
+    expect(GL.record({ guard: 'push', rule: 'tracking', decision: 'deny', agentType: 'track' }, { cfg: {}, env })).toBe(true);
+    const rows = fs.readFileSync(path.join(folder, 'times.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+    expect(rows).toEqual([expect.objectContaining({ event: 'guard-deny', guard: 'push', rule: 'tracking' })]);
+    // No QUEUE_*: the config's own root and timeLog name the log.
+    const k = { root: path.join(temp, 'cfg-root'), timeLog: 'own-times.jsonl' };
+    fs.mkdirSync(k.root, { recursive: true });
+    expect(GL.record({ guard: 'write', rule: 'owner-record-write', decision: 'deny', agentType: 'track' }, { cfg: k, env: {} })).toBe(true);
+    expect(fs.existsSync(path.join(k.root, 'own-times.jsonl'))).toBe(true);
   });
 });

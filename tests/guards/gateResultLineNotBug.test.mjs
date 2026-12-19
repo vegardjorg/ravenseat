@@ -113,6 +113,7 @@ const EXCEPTIONS = new Map([
   ['plugin/scripts/orchestrator/lib/draftResult.js | /^([\\s>*`_-]*)(RESULT|FINDINGS?|GATE|WIRE|EVIDENCE)\\b', 'defuses claim words in free text; reads no known bug'],
   ['plugin/scripts/orchestrator/lib/draftResult.js | /^GATE\\s+\\S.*\\s@\\s*\\S+.*$', 'checks the form of a judgement GATE line before writing it; receive reads it through parseGate'],
   ['plugin/scripts/orchestrator/lib/knownBugGate.js | /^GATE-(\\d+)$', 'reads task ids (GATE-<n>), not report lines'],
+  ['plugin/scripts/orchestrator/cli/merge/receive.mjs | /^(?:BATCH|MERGE) GATE', 'picks receive\'s own "BATCH|MERGE GATE DECIDES:" output line for the SUMMARY block, copied verbatim; reads no known bug'],
 ]);
 
 /** The .js/.mjs/.cjs files under a folder, test folders left out. */

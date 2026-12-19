@@ -1,1 +1,0 @@
-- Changed: Settings has four tabs (Run & Cost, Quality & Safety, Git & Push, Board & Interface) with read-only rows in one closed Diagnostics & config file fold and no links to hidden settings; Checks says in one line what it is, shows one tab row with status dots and five status words; Cloud has a heading, Refresh and clickable task ids.

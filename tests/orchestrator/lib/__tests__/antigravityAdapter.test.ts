@@ -179,6 +179,81 @@ describe('antigravity dispatch on the descriptors the core builds (reviewer M1)'
   });
 });
 
+// AGW-1: the hand-run line is an instruction a person follows, not the raw intent JSON; the adapter is read-only here.
+describe('antigravity hand-run line and read-only (AGW-1)', () => {
+  const task = { id: 'AG9', class: 'K', branch: 'queue/AG9', migr_block: null };
+  const SHA = '0123456789abcdef0123456789abcdef01234567';
+  const pick = (over: object = {}) =>
+    MD.missionDescriptor(task, { client: 'antigravity', worktree: '.claude/worktrees/queue-AG9', promptFile: '<scratch>/prompt-AG9.md', baseSha: SHA, ...over });
+
+  it('pick and resume print role, model, workspace, worktree, mission file and report on one line, no JSON object', () => {
+    const d = pick();
+    const x = AG.dispatch(d);
+    for (const line of [AG.startLine(d), AG.resumeLine(d)]) {
+      expect(line).not.toMatch(/dispatch intent|\{"/);
+      expect(line).not.toMatch(/[\r\n\u2028\u2029]/);
+      expect(line).toContain(`invoke_subagent with TypeName ${x.subagent.TypeName}, Role "Ravenseat track AG9", Model ${x.model}, Workspace inherit, write tools off`);
+      expect(line).toContain('and follow it, read-only (no file changes, no commits)');
+      expect(line).toContain('in the worktree ".claude/worktrees/queue-AG9"');
+      expect(line).toContain('read the mission file "<scratch>/prompt-AG9.md"');
+      expect(line).toContain(`Save the final reply as ${JSON.stringify(x.report)}`);
+      expect(line).toMatch(/Read-only here until build plan B6/);
+      expect(line).not.toMatch(/attempt=/);
+    }
+    expect(AG.startLine(d)).toMatch(/^Antigravity, run AG9 by hand \(native; not an agent of this session\): /);
+    expect(AG.resumeLine(d)).toMatch(/^Antigravity, run the fix round AG9 by hand/);
+  });
+
+  it('read-only for every task until B6 (fix round 1, M1): a writing role or an asked-for share workspace still prints inherit', () => {
+    for (const over of [{ role: 'track-d' }, { role: 'researcher' }, { workspaceMode: 'share' }, { role: 'triage' }]) {
+      const d = { ...pick(), ...over };
+      for (const line of [AG.startLine(d), AG.resumeLine(d)]) {
+        expect(line).toMatch(/Workspace inherit, write tools off/);
+        expect(line).not.toMatch(/Workspace (share|branch)/);
+      }
+    }
+    // The intent the orchestrator's own lines carry is unchanged (B4 decides the writing form there).
+    expect(AG.dispatch(pick()).subagent.Workspace).toBe('share');
+  });
+
+  it('carries the attempt and its base, and refuses an attempt id that is not a plain word', () => {
+    const line = AG.startLine(pick({ attemptId: 'a2' }));
+    expect(line).toContain(`and add attempt=a2 to it (attempt a2 from base ${SHA})`);
+    expect(AG.startLine(pick({ attemptId: 'a2', baseSha: 'not-a-sha' }))).not.toContain('from base');
+    expect(() => AG.startLine(pick({ attemptId: 'a2" x' }))).toThrow(/attempt_id/);
+  });
+
+  it('a path with a quote stays one quoted field', () => {
+    const line = AG.startLine(pick({ worktree: 'C:\\w "x"\\queue-AG9' }));
+    expect(line).toContain('in the worktree "C:\\\\w \\"x\\"\\\\queue-AG9"');
+  });
+
+  it('the cli form names the agy command, the prompt by its mission file', () => {
+    const cli = AG.forExecution('cli');
+    const d = fixture();
+    const line = cli.startLine(d);
+    const x = cli.dispatch(d);
+    expect(line).toContain(`in a terminal run ${x.command} ${x.args.slice(0, -1).join(' ')} <the prompt>`);
+    expect(line).toContain(`read the mission file ${JSON.stringify(d.prompt_file)}`);
+    expect(line).not.toMatch(/\{"|\n/);
+  });
+
+  it('the same-turn block keeps the intent JSON the queue reads back (lib/autonomy.js AGENT_LINE)', () => {
+    const x = AG.dispatch(pick());
+    expect(AG.sameTurnBlock([x])[0]).toBe(`Antigravity dispatch intent ${JSON.stringify(x)}`);
+  });
+
+  it('readOnlyOnly: add and edit warn on writing work, not on class U', () => {
+    const F = require('../../../../plugin/scripts/orchestrator/lib/taskFields.js'); // eslint-disable-line @typescript-eslint/no-require-imports
+    expect(AG.readOnlyOnly).toBe(true);
+    expect(AG.forExecution('cli').readOnlyOnly).toBe(true);
+    expect(CL.readOnlyOnly('antigravity')).toBe(true);
+    for (const cls of ['K', 'D', 'D+'])
+      expect(F.clientWarning({ id: 'A', class: cls, client: 'antigravity' })).toMatch(/^WARNING: A: client antigravity only runs read-only here/);
+    expect(F.clientWarning({ id: 'A', class: 'U', client: 'antigravity' })).toBeNull();
+  });
+});
+
 describe('antigravity stream-json reducer', () => {
   const run = (list: object[], id = 'a1') => list.reduce((s, ev) => events.reduce(s, events.parse(JSON.stringify(ev))), events.initial(id));
 

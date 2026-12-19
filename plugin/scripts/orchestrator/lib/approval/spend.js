@@ -140,7 +140,7 @@ function spendOwnerLineWhy(folder, key, opts = {}) {
 function spendOwnerLinesWhy(
   folder,
   keys,
-  { atOf = null, witness = undefined, now = Date.now(), lockWaitMs = LEDGER_LOCK_WAIT_MS, openMarker = null } = {},
+  { atOf = null, witness = undefined, now = Date.now(), lockWaitMs = LEDGER_LOCK_WAIT_MS, openMarker = null, receipt = null } = {},
 ) {
   if (typeof folder !== 'string' || !folder) return 'no data folder is known';
   const list = Array.isArray(keys) ? [...new Set(keys)] : [];
@@ -180,8 +180,10 @@ function spendOwnerLinesWhy(
           }
           throw e;
         }
+        // DECIDE-ZERO-REFUND-2: the call's one-use receipt (the keys it spent), so the CLI can give them back.
+        const rfile = writeReceipt(folder, receipt, made, now);
         for (const m of made) {
-          SPENT_NOW.push(m);
+          SPENT_NOW.push(rfile ? { ...m, receipt: rfile } : m);
           ledgerAppend(folder, wfile, st, { k: m.k, at: now }, now);
         }
         return true;
@@ -526,7 +528,7 @@ const SPENT_NOW = [];
  */
 function refundOwnerSpends() {
   let n = 0;
-  for (const { file, folder, wfile, k, lockWaitMs } of SPENT_NOW.splice(0)) {
+  for (const { file, folder, wfile, k, lockWaitMs, receipt } of SPENT_NOW.splice(0)) {
     try {
       // OWNER-RECORD-PROTECT-1: the log gives the line back too (a refund row), so the retry passes on it.
       // FIX-APPROVAL-LOCKOUT-1 (M10): both under the lock; a lock not taken gives nothing back (the line stays spent).
@@ -534,6 +536,8 @@ function refundOwnerSpends() {
       withLedgerLock(
         dir,
         () => {
+          // DECIDE-ZERO-REFUND-2: the call never ran, so its receipt goes too (no later refund through the CLI).
+          if (receipt) unlinkQuiet(receipt);
           require('node:fs').unlinkSync(file);
           n += 1;
           const st = spentStore(folder, wfile, Date.now(), true);
@@ -550,11 +554,115 @@ function refundOwnerSpends() {
 
 /**
  * OWNER-LINE-LLM-1 r3 (P0-5, AUD-B3-5 B9): the push guard's answer step: a deny gives back the owner line spends this
- * process made; an ask or allow keeps them (a record list emptied either way is not needed: one process per call).
- * Returns how many were given back. Never throws. Wired in hook-push-guard.mjs (track-result WIRE line).
+ * process made; an ask or allow keeps them. An allow also settles the list (TEST-PROD-BUGS-1): the call ran, so its
+ * spends are final and no later deny in the same process (a test worker, a long-lived caller) may give them back. An
+ * ask leaves the list as it is (the call has not run yet). Returns how many were given back. Never throws. Wired in
+ * hook-push-guard.mjs (track-result WIRE line).
  */
 function settleOwnerSpends(decision) {
-  return decision === 'deny' ? refundOwnerSpends() : 0;
+  if (decision === 'deny') return refundOwnerSpends();
+  if (decision === 'allow') SPENT_NOW.length = 0;
+  return 0;
+}
+
+// ---- DECIDE-ZERO-REFUND-2: a call's one-use spend receipt, for a refund from the CLI process --------------------------
+//
+// The hook spends an owner line before the call runs (one process); `decide` learns only while it runs (another process)
+// that it applies nothing (the list changed, or every picked item was refused without --partial). The hook writes one
+// receipt per spending call, named by the hash of the call's callKey, listing only the marker names that call spent. The
+// CLI settles it once: refundReceipt gives those keys back, dropReceipt only deletes it (the call applied something).
+// A receipt is read and deleted under the log's lock, deleted before any key goes back, so it is used at most once.
+// Limits: two identical calls (same callKey) in flight at once share one receipt name: the later spend replaces it.
+
+/** The subfolder of the receipts, inside the guarded owner-said-spent/ (no data folder family of its own). */
+const RECEIPTS_SUB = 'receipts';
+/** A receipt older than this gives nothing back (a call that never settled it). */
+const RECEIPT_MAX_AGE_MS = 10 * 60 * 1000;
+/** A spent owner-line marker name (40 hex), the only names a receipt may list. */
+const RECEIPT_KEY = /^[0-9a-f]{40}$/;
+
+/** The receipt file for a call's key text, or null when the text is empty. */
+function receiptFile(folder, receiptText) {
+  if (typeof folder !== 'string' || !folder || typeof receiptText !== 'string' || !receiptText) return null;
+  const path = require('node:path');
+  return path.join(folder, SPENT_DIR, RECEIPTS_SUB, `${sha(receiptText).slice(0, 40)}.json`);
+}
+
+function unlinkQuiet(file) {
+  try {
+    require('node:fs').unlinkSync(file);
+    return true;
+  } catch {
+    return false; // error-ignored: gone already, or held; the caller fails closed on false where it matters
+  }
+}
+
+/** Writes the receipt (replacing an older one of the same call). The file, or null when none was written. Never throws. */
+function writeReceipt(folder, receiptText, made, now) {
+  const file = receiptFile(folder, receiptText);
+  if (!file || !made.length) return null;
+  try {
+    const fs = require('node:fs');
+    fs.mkdirSync(require('node:path').dirname(file), { recursive: true });
+    fs.writeFileSync(file, JSON.stringify({ ks: made.map((m) => m.k), at: now }));
+    return file;
+  } catch {
+    return null; // error-ignored: no receipt, so no refund later: the line stays spent (fail closed)
+  }
+}
+
+/**
+ * Settles a call's receipt once, under the log's lock: deletes it first, then (with `refund`) gives back each key it
+ * lists that the log still holds as spent and whose marker file is removed now, one refund row each. A receipt that is
+ * missing, unreadable, too old or from the future gives nothing back. Returns how many keys were given back. Never throws.
+ */
+function settleReceipt(folder, receiptText, { refund, now = Date.now(), maxAgeMs = RECEIPT_MAX_AGE_MS, witness = undefined, lockWaitMs = LEDGER_LOCK_WAIT_MS } = {}) {
+  const file = receiptFile(folder, receiptText);
+  if (!file) return 0;
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const dir = path.join(folder, SPENT_DIR);
+  if (!fs.existsSync(file)) return 0;
+  try {
+    const wfile = witness === undefined ? spentWitnessFile(folder) : witness;
+    return withLedgerLock(
+      dir,
+      () => {
+        let r = null;
+        try {
+          r = JSON.parse(fs.readFileSync(file, 'utf8'));
+        } catch {
+          r = null; // error-ignored: an unreadable receipt gives nothing back; it is deleted below
+        }
+        // One use: the receipt goes before any key does; a receipt that cannot be deleted gives nothing back.
+        if (!unlinkQuiet(file) || !refund) return 0;
+        const at = Number(r?.at);
+        if (!r || !Array.isArray(r.ks) || !Number.isFinite(at) || at > now || now - at > maxAgeMs) return 0;
+        const st = spentStore(folder, wfile, now, true);
+        let n = 0;
+        for (const k of new Set(r.ks)) {
+          if (typeof k !== 'string' || !RECEIPT_KEY.test(k) || !st.keys.has(k)) continue;
+          if (!unlinkQuiet(path.join(dir, k))) continue;
+          ledgerAppend(folder, wfile, st, { k, refund: now }, now);
+          n += 1;
+        }
+        return n;
+      },
+      lockWaitMs,
+    );
+  } catch {
+    return 0; // error-ignored: the lock was not taken; the line stays spent (fail closed)
+  }
+}
+
+/** DECIDE-ZERO-REFUND-2: the call applied nothing: gives back the keys its receipt lists, once. */
+function refundReceipt(folder, receiptText, opts = {}) {
+  return settleReceipt(folder, receiptText, { ...opts, refund: true });
+}
+
+/** DECIDE-ZERO-REFUND-2: the call applied something: deletes its receipt, so it can never give the keys back. */
+function dropReceipt(folder, receiptText, opts = {}) {
+  return settleReceipt(folder, receiptText, { ...opts, refund: false });
 }
 
 /**
@@ -638,9 +746,10 @@ function ownerAnswerOptions(transcript, folderOf) {
   };
   // FIX-APPROVAL-LOCKOUT-1 (M11): every key of one call, all or none (ownerCall.js spendAll): a call refused on one key
   // burns none of the others. true, or the first key's reason.
-  ownerSpend.all = (keys) => {
+  // DECIDE-ZERO-REFUND-2: `receipt` (the call's callKey) writes the call's one-use receipt beside the spend.
+  ownerSpend.all = (keys, { receipt = null } = {}) => {
     const folder = folderNow();
-    if (!HELD_SPENDS.has(transcript)) return spendOwnerLinesWhy(folder, keys, { atOf });
+    if (!HELD_SPENDS.has(transcript)) return spendOwnerLinesWhy(folder, keys, { atOf, receipt });
     for (const key of Array.isArray(keys) && keys.length ? keys : [null]) {
       const why = ownerLineUnspentWhy(folder, key, { atOf: () => atOf(key) });
       if (why !== true) return why;
@@ -778,6 +887,19 @@ function ownerRecordWriteFinding({ filePath, transcript = null, folderOf = null,
   const o = { platform };
   const ask = (what) => ({ decision: 'ask', rule: 'owner-record-write', approval: true, reason: recordReason(what) });
   if (spent && PK.inside(filePath, spent, o)) return ask("the guard's record of spent owner messages");
+  // FIX-APPROVAL-IDS-1 (M6, W1): the store's witness (spentWitnessFile, beside the main checkout's .git) is a record too:
+  // a Write or Edit of it could hide a loss. Only that file; other .witness files stay free. Unplaced: ask (fail closed).
+  if (spent) {
+    let witness = null;
+    try {
+      witness = spentWitnessFile(require('node:path').dirname(spent));
+    } catch {
+      witness = null; // error-ignored: handled below, a .witness write asks
+    }
+    if (typeof witness !== 'string' || !witness) {
+      if (/\.witness$/i.test(filePath)) return ask("a .witness file while the spent record's witness could not be placed");
+    } else if (PK.inside(filePath, witness, o)) return ask("the witness of the guard's record of spent owner messages");
+  }
   if (dir) {
     const forms = PK.rels(filePath, dir, o);
     if (forms.some((r) => !r.startsWith(`${MEMORY_DIR}/`))) return ask(`${PK.shown(filePath, dir, o)} in the session transcript folder`);
@@ -840,6 +962,10 @@ module.exports = {
   spentWitnessFile,
   LEDGER_FILE,
   settleOwnerSpends,
+  refundReceipt,
+  dropReceipt,
+  lineCallKeys,
+  RECEIPT_MAX_AGE_MS,
   holdOwnerSpend,
   releaseOwnerSpend,
   ownerAnswerOptions,

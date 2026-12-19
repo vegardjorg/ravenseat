@@ -237,12 +237,19 @@ export function cmdCompact() {
 /** `ravenseat orchestrator` (the usage is at the top of queue.mjs). */
 export function cmdOrchestrator() {
   // ---- Orchestrator cursor ----
-  const [under] = positional(1, ['--session', '--event']);
+  const [under] = positional(1, ['--session', '--event', '--host']);
   if (under === 'pulse') {
-    const m = pulseCursor(val('--event') ?? 'pulse');
+    // HN-1: the pulse records the host client (--host, RAVENSEAT_HOST, the same session's, else the default); a client
+    // that cannot host is refused with host()'s message and the cursor is left as it was.
+    let m = null;
+    try {
+      m = pulseCursor(val('--event') ?? 'pulse', { strict: true });
+    } catch (e) {
+      die(e.message);
+    }
     if (!m) die(`Could not write ${CURSOR}.`);
     console.log(
-      `Orchestrator marker: "${m.session}", updated ${m.updated} (expires after 2 h without a new pulse).`,
+      `Orchestrator marker: "${m.session}", host ${m.host}, updated ${m.updated} (expires after 2 h without a new pulse).`,
     );
     const by = L.windDownGuard(m);
     if (by.stop)
@@ -334,6 +341,6 @@ export function cmdOrchestrator() {
           'Whoever has picked a task merges it themselves (the pick skill).',
       );
   } else {
-    die('orchestrator [pulse [--session "<name>"] | stop]');
+    die('orchestrator [pulse [--session "<name>"] [--host <client>] | stop]');
   }
 }

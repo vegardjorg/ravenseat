@@ -51,7 +51,7 @@ const GB = require('./lib/gitSurfaceBaseline.js');
  * then the done command. A red one does not return (a fix round, exit 1 or 8; an owner question, exit 8; tampered: the
  * owner's stop). Returns { gateCheck, recordAttempt, doneCheck } for the package and the record.
  */
-export function receiveEvidence({ id, o0, scratch, branch, folder, attemptLog, trackFound, result, asked = null, reportText = '', trackReply = '', gi = null, pin = null, freshPackage = null }) {
+export function receiveEvidence({ id, o0, scratch, branch, folder, attemptLog, trackFound, result, asked = null, reportText = '', trackReply = '', gi = null, pin = null, freshPackage = null, reportOnly = false }) {
   // RECEIVE-SNAPSHOT-1 (lib/receivePin.js): every check reads the tip receive pinned at its start, never the branch again.
   const tip = tipFor(branch, pin?.tip);
   // The quick gates bound to the delivered tip (receiveGates), BEFORE the done command and any reviewer: the track's own
@@ -64,15 +64,18 @@ export function receiveEvidence({ id, o0, scratch, branch, folder, attemptLog, t
   // second receive of the same id stops at once and names the live run to wait for.
   claimReceive(id);
   // FR-29: a branch no worktree holds gets one (git worktree add, prepare-track --continue) before anything runs on it.
-  if (result?.status !== 'PARTIAL' && (quickCommands(o0, branch, tip).length || String(o0.done_when ?? '').trim()))
+  // CLW-2 (receive.mjs reportDelivery): a report delivery has no commits, so its tip is the base and no quick gate has
+  // anything to check; the done command, the task's own definition of done, still runs below.
+  if (result?.status !== 'PARTIAL' && ((!reportOnly && quickCommands(o0, branch, tip).length) || String(o0.done_when ?? '').trim()))
     ensureTrackWorktree(o0, { branch, scratch });
-  if (result?.gates != null && result.status !== 'PARTIAL' && !trackSaidGreen)
+  if (reportOnly) console.log(`No quick gate for ${id}: a report delivery (class U, no commits) has no code to check.`);
+  else if (result?.gates != null && result.status !== 'PARTIAL' && !trackSaidGreen)
     console.log(`The track's RESULT gates=${result.gates} is self-reported (informational only; receive checks the tip itself).`);
   // RCV-1 (plans/reports/stops-2026-12-09.md, R3): a quick gate that would be wide (receiveChecks.wideProbe) is not run
   // here; the batch gate decides. Otherwise the gate runs in the receive lane: gateQueue.slots receive gates at a time.
   const partialGates = require('./lib/stuckSweep.js').partialGatesReceive({ result, reportText, trackReply, asked, trackFound, gi, tip: tip /* EX-S10: the pinned delivered tip */ });
   let gateCheck =
-    result?.status === 'PARTIAL' && !partialGates.run
+    reportOnly || (result?.status === 'PARTIAL' && !partialGates.run)
       ? { status: 'off' }
       : trackSaidGreen
         ? trackWordGates(branch, tip)

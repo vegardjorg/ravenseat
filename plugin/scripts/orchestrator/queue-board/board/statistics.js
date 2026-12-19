@@ -772,11 +772,14 @@ function promptCard(p, windowDays) {
   );
 }
 
-/** A plain table (the blocker table's style): the header cells and the rows (first cell is the row header). */
-function metricsTableOf(head, rows) {
+/**
+ * A plain table (the blocker table's style): the header cells and the rows (first cell is the row header).
+ * `labelledBy`: the id of the heading that names the table (aria-labelledby), so table navigation announces it.
+ */
+function metricsTableOf(head, rows, { labelledBy = null } = {}) {
   return el(
     'table',
-    { class: 'blocker-table metrics-table' },
+    { class: 'blocker-table metrics-table', ...(labelledBy ? { 'aria-labelledby': labelledBy } : {}) },
     el('thead', null, el('tr', null, head.map((h) => el('th', { scope: 'col', text: h })))),
     el(
       'tbody',
@@ -796,7 +799,7 @@ const figureValue = (x, unit = '') => (x == null ? '-' : `${counts(x, Number.isI
 /**
  * ST-C: the rows a figure table shows. A row is { name, value, detail, tip, of, rate }: `of` is the count the figure
  * rests on. A row whose `of` is 0 is left out (a zero denominator says nothing), and a rate (`rate`) over fewer than
- * `min` says "too few" instead of a number. Self-contained on purpose: queueBoardStatsTabs.test.ts runs it alone.
+ * `min` says "too few" instead of a number. Self-contained on purpose: queueBoardStatsUnit.test.ts runs it alone.
  */
 function figureRowsShown(rows, min = 5) {
   const out = [];
@@ -843,7 +846,8 @@ function figureCard(id, title, help, rows, ...after) {
             ),
           ),
         )
-      : el('p', { class: 'empty', text: 'Nothing measured in the window yet.' }),
+      : // cicd-RV108: with tables under it, the empty line speaks only for the figures, not the whole card.
+        el('p', { class: 'empty', text: after.some(Boolean) ? 'No figures measured in the window yet.' : 'Nothing measured in the window yet.' }),
     ...after,
   );
 }
@@ -997,6 +1001,7 @@ function autonomyTables(a, days) {
           metricsTableOf(
             ['Step', 'Completed', 'Failed', 'By hand first'],
             s.rows.map((r) => [stepName(r.step), counts(r.completed ?? 0), counts(r.failed ?? 0), counts(r.manualFirst ?? 0)]),
+            { labelledBy: 'autonomy-steps-title' },
           ),
         ),
       );
@@ -1018,6 +1023,7 @@ function autonomyTables(a, days) {
               counts(r.answered ?? 0),
               answerTime(r.median_answer_min),
             ]),
+            { labelledBy: 'autonomy-agreement-title' },
           ),
         ),
       );
@@ -1088,11 +1094,14 @@ function modelsCard(m) {
 /**
  * ST-INSIGHT-ROLES: one row of the Roles and models table: name, runs, cost and fix rate. Under `min` runs the fix rate
  * says too few, never a percent; the orchestrator (it has no fix rate) and a row without one always show a dash.
+ * FIX-STATS-INSIGHTS-2 (M13): the too-few test counts what the fix rate rests on, the finished tasks (`tasks`, a role
+ * row), not the agents; a row without `tasks` (Model and Effort: runs are tasks there) uses its runs.
  */
 function rolesRowCells(r, min = 5) {
   const runs = Number(r?.runs) || 0;
+  const basis = r?.tasks != null ? Number(r.tasks) || 0 : runs;
   const rate =
-    r?.name === 'orchestrator' || (r?.fix_rate == null && runs >= min) ? '-' : runs < min ? 'too few' : `${Math.round(Number(r.fix_rate) * 100)} %`;
+    r?.name === 'orchestrator' || (r?.fix_rate == null && basis >= min) ? '-' : basis < min ? 'too few' : `${Math.round(Number(r.fix_rate) * 100)} %`;
   return [r?.name === 'orchestrator' ? 'Orchestrator' : String(r?.name ?? '-'), counts(runs), usd(Number(r?.usd) || 0), rate];
 }
 
@@ -1121,10 +1130,11 @@ function rolesModelsCard(c, days, view = rolesView) {
     const label = VIEWS.find((v) => v[0] === view)?.[1] ?? 'Role';
     // The Role view counts agents (sessions for the orchestrator); Model and Effort count tasks (costMeasures.splitBy).
     const unit = view === 'role' ? 'Agents' : 'Tasks';
-    const few = rows.some((r) => r?.name !== 'orchestrator' && (Number(r?.runs) || 0) < 5);
+    const few = rows.some((r) => r?.name !== 'orchestrator' && (Number(r?.tasks ?? r?.runs) || 0) < 5);
+    // FIX-STATS-INSIGHTS-2 (M13): a role's fix rate rests on its finished tasks, so the line names tasks in every view.
     body = [
       scrollBox(metricsTableOf([label, unit, 'Cost', 'Fix rate'], rows.map((r) => rolesRowCells(r)))),
-      few ? el('p', { class: 'graph-remark', text: `Under 5 ${unit.toLowerCase()}: too few for a fix rate.` }) : null,
+      few ? el('p', { class: 'graph-remark', text: `Under 5 ${view === 'role' ? 'finished tasks' : 'tasks'}: too few for a fix rate.` }) : null,
     ];
   }
   const card = el(
@@ -1297,6 +1307,10 @@ function ciPassRow(ci) {
     ci.timeout ? `${counts(ci.timeout)} timed out` : null,
     ci.infra ? `${counts(ci.infra)} infrastructure` : null,
   ].filter(Boolean);
+  // FIX-STATS-INSIGHTS-2 (M12): pushes in the window but none judged (every run timed out, hit an outage or never ran)
+  // is its own state; with `of` 0 figureRowsShown would drop the row and the window would look like no pushes at all.
+  if (!(Number(ci.judged) > 0) && apart.length)
+    return { name, value: 'none judged', detail: `no run ended green or red; ${apart.join(', ')}`, of: null, tip };
   return {
     name,
     value: ci.rate_pct == null ? '-' : `${counts(ci.rate_pct)} %`,
@@ -1313,17 +1327,14 @@ function gateLoadLines(g) {
   const l = g?.load;
   const word = { slower: 'the check itself got slower', busy: 'a busy machine, not a slower check', ok: 'as usual' };
   if (l?.state === 'error') out.push({ text: 'Could not build the check load; reload the board.' });
-  else if (l?.state === 'ok' && l.rows?.length)
-    out.push({
-      text:
-        'Load, the latest green time against the best (calm: enough free memory): ' +
-        l.rows
-          .map((r) => `${r.command} x${oneDecimal(r.loadNow)} now, ${r.loadCalm == null ? 'no calm run yet' : `x${oneDecimal(r.loadCalm)} calm`}: ${word[r.reading] ?? r.reading}`)
-          .join('; ') +
-        '.',
-      help: 'stat.health.load',
-      label: 'Load',
-    });
+  else if (l?.state === 'ok' && l.rows?.length) {
+    // cicd-RV108: one line per command, so many commands stay easy to scan.
+    out.push({ text: 'Load, the latest green time against the best (calm: enough free memory):', help: 'stat.health.load', label: 'Load' });
+    for (const r of l.rows)
+      out.push({
+        text: `${r.command}: x ${oneDecimal(r.loadNow)} now, ${r.loadCalm == null ? 'no calm run yet' : `x ${oneDecimal(r.loadCalm)} calm`}; ${word[r.reading] ?? r.reading}.`,
+      });
+  }
   const top = Array.isArray(g?.flakyFiles?.top) ? g.flakyFiles.top.slice(0, 5) : [];
   if (top.length)
     out.push({
@@ -1490,8 +1501,24 @@ const STAT_TABS = Object.freeze([
   { key: 'machine', label: 'Machine and health' },
 ]);
 const STAT_TAB_KEY = 'queue-board-stat-tab';
+/**
+ * M22: saves a choice and says whether the store kept it. Blocked storage (the store wrapper drops the write, or it
+ * throws) gives false: the caller then keeps the choice in memory for as long as the page is open.
+ */
+function keptInStore(key, value) {
+  try {
+    store.setItem(key, value);
+    return store.getItem(key) === value;
+  } catch {
+    return false; // error-ignored: no storage, kept in memory instead
+  }
+}
+/** M22: the tab chosen on this page when the store could not keep it (null: the store holds the choice). */
+let statTabMem = null;
 /** The tab shown: the saved one when it is a tab, else Cost and tokens. */
 function statTabNow() {
+  // M22: a choice the store could not keep (blocked storage) is held in memory, so it holds through a redraw.
+  if (STAT_TABS.some((x) => x.key === statTabMem)) return statTabMem;
   let v = null;
   try {
     v = store.getItem(STAT_TAB_KEY);
@@ -1544,6 +1571,8 @@ function statTabList(now = statTabNow()) {
         const j = window.QueueA11y.tabMeasure(tabs.length, i, e.key);
         if (j == null) return;
         e.preventDefault();
+        // Roving tabindex: the focused tab is the one in the Tab order (selection stays with Enter or Space).
+        tabs.forEach((t, k) => t.setAttribute('tabindex', k === j ? '0' : '-1'));
         tabs[j].focus();
       },
     },
@@ -1563,7 +1592,16 @@ function statTabList(now = statTabNow()) {
           statFocusTab = x.key;
         },
         onblur: (e) => {
+          // M21: focus moved on (a relatedTarget), or a click on a spot that takes no focus: the tab still on the page
+          // once the event is over and no longer the active element. A blur from the redraw removing the tab, or from
+          // the browser window losing focus (the tab stays the active element), keeps it for refocusTab.
           if (e.relatedTarget) statFocusTab = null;
+          else {
+            const tab = e.currentTarget;
+            queueMicrotask(() => {
+              if (tab?.isConnected && document.activeElement !== tab && statFocusTab === x.key) statFocusTab = null;
+            });
+          }
         },
       }),
     ),
@@ -1576,11 +1614,7 @@ function statTabList(now = statTabNow()) {
  */
 function chooseStatTab(key, from = null) {
   if (!STAT_TABS.some((x) => x.key === key)) return;
-  try {
-    store.setItem(STAT_TAB_KEY, key);
-  } catch {
-    /* error-ignored: no storage, the choice lasts until the next redraw */
-  }
+  statTabMem = keptInStore(STAT_TAB_KEY, key) ? null : key;
   const root = (from?.closest?.('.stat-tabs') ?? from)?.parentElement ?? document;
   for (const b of root.querySelectorAll('.stat-tabs [role="tab"]')) {
     const on = b.getAttribute('data-tab') === key;
@@ -1631,7 +1665,7 @@ function topRow(d) {
  * ST-B: the line under the tiles, "Focus done by: ~Tue 4 Nov (likely; safe by …)", from the forecast. Null when there is
  * none, or when the quota tile already became "Focus done by" (no reading), so the figure never shows twice.
  */
-function focusLine(d) {
+function statFocusLine(d) {
   const fd = focusDone(d.forecast);
   if (!fd) return null;
   const top = d.sections?.top;
@@ -1681,7 +1715,6 @@ function attentionItems(d) {
 /** The names the strip's links say. */
 const STAT_TAB_NAMES = Object.freeze({
   ...Object.fromEntries(STAT_TABS.map((x) => [x.key, x.label])),
-  efficiency: 'Cost detail',
   decisions: 'Decisions',
   errors: 'per-turn table',
 });
@@ -1744,8 +1777,12 @@ function attentionStrip(d, targets = null) {
 /** ST-B: the windows the header offers and the key the choice is kept under (this browser only). */
 const STAT_WINDOWS = Object.freeze([7, 14, 28]);
 const STAT_DAYS_KEY = 'queue-board-stat-days';
+/** M22: the window picked on this page when the store could not keep it (null: the store holds the choice). */
+let statDaysMem = null;
 /** The window the page shows: the saved choice when it is 7, 14 or 28, else 14. */
 function statDays() {
+  // M22: a pick the store could not keep (blocked storage) is held in memory, so the window still switches.
+  if (STAT_WINDOWS.includes(statDaysMem)) return statDaysMem;
   let v = null;
   try {
     v = Number(store.getItem(STAT_DAYS_KEY));
@@ -1762,7 +1799,7 @@ let statFocusDays = null;
  */
 function setStatDays(n) {
   if (!STAT_WINDOWS.includes(n) || n === statDays()) return;
-  store.setItem(STAT_DAYS_KEY, String(n));
+  statDaysMem = keptInStore(STAT_DAYS_KEY, String(n)) ? null : n;
   t.stat.version = null;
   statFocusDays = n;
   if (typeof draw === 'function') draw();
@@ -1979,7 +2016,8 @@ function costSectionOf(d) {
     folds.push(
       deepFold(
         'expensive',
-        'Most expensive tasks',
+        // cicd-RV108: with no expensive task the fold holds only the cost with no task, and says so.
+        c?.expensive?.length ? 'Most expensive tasks' : 'Cost with no task',
         c?.expensive?.length
           ? scrollBox(
               metricsTableOf(
@@ -2140,6 +2178,17 @@ function waitsBlock(d) {
     promptsZero ? ok(`No permission prompts in the main session in the last ${days} days.`) : promptCard(p, d.windowDays),
     nightsZero ? ok(`No dialog waited inside the night window ${dn.nightWindow} in the last ${dn.perNight.length} nights.`) : dialogNightsGraph(dn),
   );
+}
+
+/**
+ * M20: the "Check time by parallel tracks" text when no bucket has five timed runs: each bucket with runs and its count,
+ * and the five a typical time needs (never "No timed check runs" while there are some).
+ */
+function concurrencyTooFew(buckets) {
+  const some = (buckets ?? []).filter((b) => b?.n);
+  if (!some.length) return 'No timed check runs in the window yet.';
+  const rows = some.map((b) => `${b.tracks} track${b.tracks === '1' ? '' : 's'}: ${plural(b.n, 'run')}`).join(', ');
+  return `Too few timed check runs for a typical time (it needs 5 per row): ${rows}.`;
 }
 
 /** ST-C tab Flow and speed: done and added, task cycle time, blockers beside guard decisions, prompts; Did the plans hold? */
@@ -2381,7 +2430,8 @@ function machineSectionOf(d) {
                   'Typical check time by tracks running at the same time: ' +
                   m.byConcurrency.map((b) => `${b.tracks}: ${!b.n ? 'no runs' : b.n < 5 ? 'too few runs' : `${b.p50} s`}`).join(', ') +
                   '.',
-                empty: 'No timed check runs in the window yet.',
+                // M20: every bucket under five runs draws no bar; say so with the run counts, not "no runs".
+                empty: concurrencyTooFew(m.byConcurrency),
               })
             : emptyChart('No timed check runs in the window yet.'),
           [['s-gate', 'Typical check time']],
@@ -2536,33 +2586,87 @@ function statState(d) {
   });
 }
 
+// ---- STATS-INSTANT-1: the frame first, each part as it arrives ---------------------------------------------------
+/** The tab panel builders, by tab (each reads only its own part: data/statistics.mjs statPart). */
+const STAT_SECTION_OF = Object.freeze({ cost: costSectionOf, flow: flowSectionOf, quality: qualitySectionOf, machine: machineSectionOf });
+/** A placeholder block (the Checks view's skeleton classes: the board's tokens, still for reduced motion). */
+function statSkeleton(rows = 4) {
+  const row = (wide) => el('span', { class: `checks-skeleton-row${wide ? ' checks-skeleton-mid' : ''}` });
+  return el(
+    'div',
+    { class: 'checks-skeleton', 'aria-hidden': 'true' },
+    el('span', { class: 'checks-skeleton-bar checks-skeleton-heading' }),
+    el('div', { class: 'checks-skeleton-table' }, ...Array.from({ length: rows }, (_, i) => row(i % 2 === 1))),
+  );
+}
+/** The five tiles' frame while the summary is on its way: their names, "…" for the value. */
+function topRowSkeleton() {
+  const names = ['Cost per merged task', 'Done vs added per day', 'Right first time', 'Open questions', 'Quota'];
+  return el('section', { class: 'keyFigures', 'aria-label': 'Key figures', 'aria-busy': 'true' }, names.map((n) => tile(n, '…', 'fetching')));
+}
+/** A tab's panel while its part is on its way: the same panel (id, role, label), busy, with a status line and placeholders. */
+function sectionSkeleton(tab) {
+  const label = STAT_TABS.find((x) => x.key === tab)?.label ?? tab;
+  const panel = statSection(tab, label, el('p', { class: 'empty', role: 'status', text: `Fetching ${label} …` }), statSkeleton());
+  panel.setAttribute('aria-busy', 'true');
+  return panel;
+}
+/** The data of one part for the shown window's page: the part the server sent, else null (its skeleton is drawn). */
+function statPartData(name) {
+  const p = t.stat.parts?.[name];
+  if (p?.data) return p.data;
+  // The whole answer (an older server, or a test that sets t.stat.data alone) holds every part.
+  return name === 'summary' || !t.stat.parts ? (t.stat.data ?? null) : null;
+}
+/** The four tab panels: each from its own part, or its skeleton while the part is on its way. */
+function partSections() {
+  return STAT_TABS.map((x) => {
+    const d = statPartData(x.key);
+    return d ? STAT_SECTION_OF[x.key](d) : sectionSkeleton(x.key);
+  });
+}
+/** "Updating …" while the server builds fresh figures and the page shows its last ones (role status, no alert). */
+function statUpdating() {
+  const parts = Object.values(t.stat.parts ?? {});
+  if (t.stat.error) return null;
+  // The server's refresh failed: its reason and the time of the figures shown (not "Updating …" forever).
+  const stale = parts.find((p) => p?.stale?.error)?.stale;
+  if (stale) {
+    const when = new Date(stale.since);
+    const at = Number.isNaN(when.getTime()) ? 'the last answer' : when.toLocaleString();
+    return el('p', { class: 'stat-state stat-state-error', role: 'alert', text: `Could not refresh: ${stale.error}; showing data from ${at}.` });
+  }
+  if (!parts.some((p) => p?.updating)) return null;
+  return el('p', { class: 'stat-state', role: 'status', text: 'Updating … the figures below are the last ones until the new ones are in.' });
+}
+
 function drawStatistics() {
-  const d = t.stat.data;
+  const d = statPartData('summary');
   GW = graphWidth();
   // B30: a one-line header with the "?", drawn while the figures load too. ST-B: with the window choice and price note.
   main.append(statHead());
   refocusWindow(main);
-  if (!d) {
-    main.append(
-      el('p', {
-        class: 'empty',
-        text: t.stat.error ? `Could not build the statistics: ${t.stat.error}` : 'Fetching the statistics …',
-      }),
-    );
+  const anyPart = d || STAT_TABS.some((x) => statPartData(x.key));
+  if (!anyPart && t.stat.error) {
+    main.append(el('p', { class: 'empty', role: 'alert', text: `Could not build the statistics: ${t.stat.error}` }));
     return;
   }
+  // STATS-INSTANT-1: the frame at once (tiles, tabs and a skeleton per panel), each part filled in as it arrives.
   // ST-B: the sections first, so the strip links only to the ones on the page.
-  const lower = lowerSections(d);
+  const lower = partSections();
   const targets = sectionTargets(lower);
   main.append(
     // ST-B: append() turns null into "null", so the state line, the strip (null when nothing fires) and the Focus
     // line are filtered.
-    ...[statState(d), attentionStrip(d, targets), topRow(d), focusLine(d)].filter(Boolean),
+    ...(d
+      ? [statState(d) ?? statUpdating(), attentionStrip(d, targets), topRow(d), statFocusLine(d)]
+      : [el('p', { class: 'empty', role: 'status', text: 'Fetching the statistics …' }), topRowSkeleton()]
+    ).filter(Boolean),
     // ST-C: the four sub-tabs under the tiles, then their panels (one shown).
     statTabList(),
     ...lower,
     // append() turns null into the text "null", so the remark is only added when it exists.
-    ...(d.timeLogError
+    ...(d?.timeLogError
       ? [el('p', { class: 'graph-remark', text: `Could not find the time log (${d.timeLogError}); cost and context missing.` })]
       : []),
   );

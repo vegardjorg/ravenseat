@@ -272,4 +272,4 @@ function healthLines(h) {
   return out;
 }
 
-module.exports = { MIN_RUNS, WINDOW, RECENT, CALM_FREE_PCT, percentile, rowsFromText, loadFactor, gateHealth, healthLines, layerCounts, layerLines };
+module.exports = { MIN_RUNS, WINDOW, RECENT, CALM_FREE_PCT, SLOWER, LOAD_NOW, percentile, rowsFromText, loadFactor, gateHealth, healthLines, layerCounts, layerLines };

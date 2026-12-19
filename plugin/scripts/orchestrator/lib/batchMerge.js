@@ -396,12 +396,13 @@ function standingWaitGaveUp(o, tip, entries, q = {}) {
  * The newest receive entry of `kind` (state `state`, ok null, ran false, writer orchestrator) for this task, tip, setup
  * hash and command list, while no trusted quick/full run on the tip came after it and no gate-red block is open. Pure.
  */
-function standingReceiveEntry(o, tip, entries, { commands = [], setupHash = null } = {}, kind, state) {
+function standingReceiveEntry(o, tip, entries, { commands = [], changed = null, setupHash = null } = {}, kind, state) {
   if (!tip || !o?.id) return null;
   if ((o.blocks ?? []).some((b) => b && b.code === 'gate-red' && !b.to)) return null;
   const GE = require('./gateEvidence.js');
   const list = Array.isArray(entries) ? entries : [];
-  const want = (commands ?? []).join('\n');
+  // Receive records the command names; the query may hold { cmd, paths } rows (GATE-PATHS-WIRE-1), matched by name.
+  const want = require('./gateClass.js').commandsOf(commands).join('\n');
   let at = -1;
   list.forEach((e, i) => {
     if (
@@ -413,7 +414,7 @@ function standingReceiveEntry(o, tip, entries, { commands = [], setupHash = null
   if (at < 0) return null;
   // GATE-STATE-1 review L2: "newer" is any trusted run AFTER the entry in store order, asked of the entries after it, so
   // the rule never rests on GE.latest handing back the same object reference (lastIndexOf did).
-  const newer = GE.latest(list.slice(at + 1), { sha: tip, kinds: ['quick', 'full'], commands, setupHash, legacy: false });
+  const newer = GE.latest(list.slice(at + 1), { sha: tip, kinds: ['quick', 'full'], commands, changed, setupHash, legacy: false });
   return newer ? null : list[at];
 }
 
@@ -433,15 +434,16 @@ function standingReceiveEntry(o, tip, entries, { commands = [], setupHash = null
  * @param {{ commands: string[], setupHash: string }} q the track's quick commands and the current setup hash
  * @returns {'deferred'|'timeout'|null}
  */
-function receiveWaived(o, tip, entries, { commands = [], setupHash = null } = {}) {
+function receiveWaived(o, tip, entries, { commands = [], changed = null, setupHash = null } = {}) {
   if (!tip) return null;
   const GE = require('./gateEvidence.js');
-  const known = GE.latest(entries ?? [], { sha: tip, kinds: ['quick', 'full'], commands, setupHash, legacy: false });
+  const q = { commands, changed, setupHash };
+  const known = GE.latest(entries ?? [], { sha: tip, kinds: ['quick', 'full'], commands, changed, setupHash, legacy: false });
   if (known?.ok === true) return null;
-  if (known && !require('./baseHealth.js').timeoutOnly({ entry: known }).only && standingDeferral(o, tip, entries, { commands, setupHash })?.supersedes !== known.id) return null;
-  if (standingDeferral(o, tip, entries, { commands, setupHash })) return 'deferred';
+  if (known && !require('./baseHealth.js').timeoutOnly({ entry: known }).only && standingDeferral(o, tip, entries, q)?.supersedes !== known.id) return null;
+  if (standingDeferral(o, tip, entries, q)) return 'deferred';
   if (known) return 'timeout';
-  return standingWaitGaveUp(o, tip, entries, { commands, setupHash }) ? 'timeout' : null;
+  return standingWaitGaveUp(o, tip, entries, q) ? 'timeout' : null;
 }
 
 /**
@@ -494,15 +496,18 @@ function recordWaived(o, tip) {
  * @param {object} o the task
  * @param {string|null} tip its branch tip
  * @param {object[]} entries the evidence store's entries
- * @param {{ commands: string[], setupHash: string }} q the quick commands and the current setup hash
+ * GATE-PATHS-WIRE-1 (review 18.12 H3): `commands` may hold { cmd, paths } rows and `changed` the track's changed files
+ * (cli/merge/evidence.mjs trackEvidenceQuery, as receive asks), so a row a --quick run skipped for its paths counts as
+ * covered when the track touched none of them, and the task's green evidence is 'green', not 'missing'.
+ * @param {{ commands: unknown[], changed?: string[]|null, setupHash: string }} q the quick commands and the current setup hash
  * @returns {'green'|'red'|'missing'|'deferred'|'timeout'|'stale'}
  */
-function tipGate(o, tip, entries, { commands, setupHash }) {
+function tipGate(o, tip, entries, { commands, changed = null, setupHash }) {
   const GE = require('./gateEvidence.js');
   const kinds = ['quick', 'full'];
-  const known = GE.latest(entries, { sha: tip, kinds, commands, setupHash, legacy: false });
+  const known = GE.latest(entries, { sha: tip, kinds, commands, changed, setupHash, legacy: false });
   if (known?.ok === true) return 'green';
-  const waived = receiveWaived(o, tip, entries, { commands, setupHash });
+  const waived = receiveWaived(o, tip, entries, { commands, changed, setupHash });
   if (waived) return waived;
   if (known) return 'red';
   // Any orchestrator entry on the tip that ran gate commands, whatever setup it ran under. Not "every command of today's
