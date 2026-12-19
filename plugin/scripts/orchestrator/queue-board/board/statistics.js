@@ -2752,7 +2752,7 @@ function statPartData(name) {
 function partSections() {
   return STAT_TABS.map((x) => {
     const d = statPartData(x.key);
-    return d ? STAT_SECTION_OF[x.key](d) : sectionSkeleton(x.key);
+    const s = d ? STAT_SECTION_OF[x.key](d) : sectionSkeleton(x.key); const busy = Boolean(d) && ((t.stat.parts?.[x.key]?.days ?? statDays()) !== statDays() || Boolean(t.stat.parts?.[x.key]?.updating)); return busy && typeof lazyBusy === 'function' ? lazyBusy(s, true, 'Loading the ' + statDays() + '-day figures …') : s;
   });
 }
 /** "Updating …" while the server builds fresh figures and the page shows its last ones (role status, no alert). */
