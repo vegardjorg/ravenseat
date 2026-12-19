@@ -12,6 +12,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - The board works better in a narrow window (Checks rows stack with the action in view, view tabs wrap, count badges no longer cover tab names), Dependencies no longer logs a style error, timeline labels on "waits on you" bars are readable, and "nothing in the focus is ready" shows as one calm warning everywhere.
 - The gone-agent warning compares session and agent ids only within one client, so a Codex or Antigravity track is never called gone because of a Claude session; time log rows now name the client that wrote them.
 - The Timeline no longer draws a parked task, or one waiting for review with no agent, as running up to now; its ran part ends when the agent stopped, then a light parked or review segment, and the label says "parked since..." with the reason.
+- Settings on the board opens in well under a second; today's usage and the model in the last tracks fill in after the rows.
 
 ### Added
 - Host-neutral RAVENSEAT_PROJECT_DIR and RAVENSEAT_PLUGIN_ROOT are read before CLAUDE_PROJECT_DIR and CLAUDE_PLUGIN_ROOT, with the same checks; gate commands never get RAVENSEAT_PROJECT_DIR.
