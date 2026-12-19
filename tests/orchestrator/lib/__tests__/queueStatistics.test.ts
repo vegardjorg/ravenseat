@@ -457,6 +457,7 @@ describe('in versus out and time from question to answer', () => {
       expect(s.inOutPerDay).toHaveLength(w);
       expect(s.donePerDay).toHaveLength(w);
       expect(s.costPerDay).toHaveLength(w);
+      expect((s as unknown as { costPerMergedDay: unknown[] }).costPerMergedDay).toHaveLength(w);
     }
     expect(S3.statistics({ tasks: [] }, [], { now: NOW, windowDays: 30 }).windowDays).toBe(14);
   });
@@ -592,6 +593,75 @@ describe('ST-DATA-1: the orchestrator part of the cost per day', () => {
     const err = SX.statistics({ tasks: [] }, [], { now: NOW, sessionRows: broken });
     expect(err.orchestratorDays).toMatchObject({ state: 'error', error: 'unreadable rows' });
     expect(err.orchestratorDays.note).toContain('could not be computed');
+  });
+  /* eslint-enable @typescript-eslint/no-explicit-any */
+});
+
+// BOARD-COST-PER-MERGE-DAY-1: the 'Cost per merged task per day' series beside Cost per day, from the same day buckets.
+describe('BOARD-COST-PER-MERGE-DAY-1: cost per merged task per day', () => {
+  /* eslint-disable @typescript-eslint/no-explicit-any */
+  const SX = S as any;
+  const tok = (output: number) => ({ input: 0, output, cache_read: 0, cache_written: 0, cache_written_5m: 0, cache_written_1h: 0 });
+  const usage = (iso: string, id: string, output: number) => ({
+    time: iso,
+    event: 'done',
+    agent_id: id,
+    agent_type: 'track',
+    tokens: tok(output),
+    model: 'claude-opus-5-5',
+  });
+  const done = (id: string, iso: string) => ({ id, class: 'K', status: 'done', done: iso });
+  const byDay = (stat: any) => Object.fromEntries(stat.costPerMergedDay.map((r: any) => [r.day, r]));
+
+  it("each day is that day's total cost (orchestrator part included) divided by the tasks merged that day", () => {
+    const rows = [usage('2026-09-29T09:00:00Z', 'a1', 200_000)];
+    const sessionRows = [
+      { time: '2026-09-29T08:00:00Z', usage_at: '2026-09-29T08:00:00Z', event: 'session', session_id: 'S1', orchestrator: true, usd: 1, own_usd: 1 },
+      { time: '2026-09-29T12:00:00Z', usage_at: '2026-09-29T12:00:00Z', event: 'session', session_id: 'S1', orchestrator: true, usd: 3, own_usd: 3 },
+    ];
+    const queue = { tasks: [done('A', '2026-09-29T10:00:00Z'), done('B', '2026-09-29T11:00:00Z')] };
+    const stat = SX.statistics(queue, rows, { now: NOW, sessionRows });
+    const bar = stat.costPerDay.find((r: any) => r.day === '2026-09-29');
+    const total = Math.round((bar.usd + bar.orchestrator) * 100) / 100;
+    expect(bar.orchestrator).toBeGreaterThan(0);
+    expect(byDay(stat)['2026-09-29']).toEqual({ day: '2026-09-29', cost: total, merged: 2, perTask: Math.round((total / 2) * 100) / 100, noMerge: false });
+    expect(stat.costPerMergedDay).toHaveLength(stat.costPerDay.length);
+    expect(stat.costPerMergedDay.map((r: any) => r.day)).toEqual(stat.costPerDay.map((r: any) => r.day));
+  });
+
+  it("a day with cost and no merge is marked 'no merge' with no value, never a divide by zero", () => {
+    const stat = SX.statistics({ tasks: [] }, [usage('2026-09-28T09:00:00Z', 'a1', 100_000)], { now: NOW });
+    const d = byDay(stat)['2026-09-28'];
+    expect(d.cost).toBeGreaterThan(0);
+    expect(d).toMatchObject({ merged: 0, perTask: null, noMerge: true });
+    expect(stat.costPerMergedDay.every((r: any) => r.perTask === null || Number.isFinite(r.perTask))).toBe(true);
+    // A day with neither cost nor merge is empty, not marked.
+    expect(byDay(stat)['2026-09-27']).toMatchObject({ cost: 0, merged: 0, perTask: null, noMerge: false });
+  });
+
+  it('a merge with no cost record is $0 per task, shown', () => {
+    const stat = SX.statistics({ tasks: [done('A', '2026-09-30T08:00:00Z')] }, [], { now: NOW });
+    expect(byDay(stat)['2026-09-30']).toMatchObject({ cost: 0, merged: 1, perTask: 0, noMerge: false });
+  });
+
+  it("a merge at 23:59 and one at 00:01 land on different days in the board's time zone", () => {
+    // Oslo is UTC+2 in September: 21:59Z is 23:59 on 28.09, 22:01Z is 00:01 on 29.09.
+    const queue = { tasks: [done('A', '2026-09-28T21:59:00Z'), done('B', '2026-09-28T22:01:00Z')] };
+    const stat = SX.statistics(queue, [], { now: NOW });
+    expect(byDay(stat)['2026-09-28'].merged).toBe(1);
+    expect(byDay(stat)['2026-09-29'].merged).toBe(1);
+  });
+
+  it('the pure helper never divides by zero', () => {
+    expect(
+      SX.costPerMergedDays(
+        [{ day: 'd1', usd: 2, night: 0, orchestrator: 1 }, { day: 'd2', usd: 0, night: 0, orchestrator: null }],
+        [{ day: 'd1', sum: 0 }, { day: 'd2', sum: 3 }],
+      ),
+    ).toEqual([
+      { day: 'd1', cost: 3, merged: 0, perTask: null, noMerge: true },
+      { day: 'd2', cost: 0, merged: 3, perTask: 0, noMerge: false },
+    ]);
   });
   /* eslint-enable @typescript-eslint/no-explicit-any */
 });

@@ -2147,6 +2147,12 @@ a.issue-link:hover {
   font-size: var(--text-xs);
 }
 
+/* BOARD-COST-PER-MERGE-DAY-1: the upright "no merge" mark in a day's slot; the day's hover surface under it keeps the tip. */
+.graph-svg text.graph-mark {
+  fill: var(--color-on-surface-variant);
+  pointer-events: none;
+}
+
 .graph-svg text.label-strong {
   fill: var(--color-on-surface);
   font-weight: 600;

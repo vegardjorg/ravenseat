@@ -179,10 +179,12 @@ const labelStep = () => (GW < 450 ? 4 : 2);
 /**
  * Stacked bars per day. `series`: [{ key, css }]; `stroke`: horizontal line (quota); `line` (optional): one more
  * series drawn as a solid line with points over the bars ({ key, css }), such as "Added" over the finished bars.
+ * `mark` (optional): (row) => a short text drawn upright in a day's slot instead of a bar ("no merge"), or null.
  */
-function barGraphAt({ rows, series, tipsFor, format, stroke, summary, line, empty }) {
+function barGraphAt({ rows, series, tipsFor, format, stroke, summary, line, empty, mark }) {
   // No value above zero (a quota line alone is no data): the empty line, not three gridlines and 0/1/2 ticks.
-  if (!rows.some((r) => series.some((se) => (r[se.key] ?? 0) > 0) || (line && (r[line.key] ?? 0) > 0))) return emptyChart(empty);
+  if (!rows.some((r) => series.some((se) => (r[se.key] ?? 0) > 0) || (line && (r[line.key] ?? 0) > 0) || (mark && mark(r))))
+    return emptyChart(empty);
   const B = GW;
   const H = 200;
   const V = 52;
@@ -230,6 +232,12 @@ function barGraphAt({ rows, series, tipsFor, format, stroke, summary, line, empt
     }
     // A hidden surface over the whole height, so the tooltip also exists on empty days.
     g.append(s('rect', { x, y: TO, width: width, height: ph, class: 'match' }));
+    const m = mark ? mark(r) : null;
+    if (m) {
+      const mx = x + width / 2 + 4;
+      const my = TO + ph - 4;
+      g.append(s('text', { x: mx, y: my, class: 'graph-mark', transform: `rotate(-90 ${mx} ${my})`, text: m }));
+    }
     svg.append(g);
     if ((rows.length - 1 - i) % labelStep() === 0)
       svg.append(
@@ -2057,6 +2065,41 @@ function costSectionOf(d) {
       },
     ),
   ];
+  // BOARD-COST-PER-MERGE-DAY-1: right after Cost per day, the same window: each day's whole cost / the tasks merged
+  // that day. A day with cost and no merge has no bar and a "no merge" mark (never a divide by zero).
+  const perMerged = d.costPerMergedDay;
+  if (Array.isArray(perMerged)) {
+    const mergedSum = perMerged.reduce((a, r) => a + r.merged, 0);
+    const mergedCost = perMerged.reduce((a, r) => a + (r.merged > 0 ? r.cost : 0), 0);
+    const noMergeDays = perMerged.filter((r) => r.noMerge).length;
+    cards.push(
+      graph(
+        'Cost per merged task per day',
+        barGraph({
+          rows: perMerged.map((r) => ({ ...r, perTaskBar: r.perTask ?? 0 })),
+          series: [{ key: 'perTaskBar', css: 's-day' }],
+          format: axisMoney,
+          mark: (r) => (r.noMerge ? 'no merge' : null),
+          tipsFor: (r) =>
+            r.merged > 0
+              ? `${date(r.day)}: ${usd(r.perTask)} per merged task (cost ${usd(r.cost)}, ${r.merged} merged)`
+              : r.noMerge
+                ? `${date(r.day)}: no merge (cost ${usd(r.cost)})`
+                : `${date(r.day)}: no cost, no merge`,
+          summary:
+            `Cost per merged task per day in the last ${d.windowDays} days: ` +
+            (mergedSum ? `${usd(mergedCost / mergedSum)} per task on the days with a merge (${mergedSum} merged)` : 'no merged task') +
+            (noMergeDays ? `, ${plural(noMergeDays, 'day')} with cost and no merge.` : '.'),
+          empty: `No cost or merged task in the last ${d.windowDays} days.`,
+        }),
+        [['s-day', 'Per merged task']],
+        {
+          help: 'stat.chart.costPerMergedDay',
+          inline: noMergeDays ? `${plural(noMergeDays, 'day')} with cost and no merge.` : undefined,
+        },
+      ),
+    );
+  }
   if (c) {
     // Where does the money go: build, review and fix round per class (the tasks' measured cost.phases).
     cards.push(
