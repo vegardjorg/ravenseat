@@ -3,8 +3,10 @@
 //
 // CHECKED (CXW-1, 2026-12-19): every value in FLAGS matches `codex --help` and `codex exec --help` of codex-cli 0.179.0
 // (exec subcommand, -s/--sandbox with possible value read-only, -C/--cd <DIR>, -o/--output-last-message <FILE>).
-// TO BE CHECKED: two claims in the comments below are not in the help text: that exec's sandbox default is
-// read-only, and that read-only mode has no network. The command names the sandbox anyway, so neither changes it.
+// TO BE CHECKED: only the flag names and values above are confirmed. The behaviour claims in the FLAGS comment below
+// are not in the help text: that exec's sandbox default is read-only; that read-only mode runs only read-only
+// commands, writes nothing and has no network; and that the codex process, not the sandboxed agent, writes the
+// --output-last-message file (so it works in read-only mode). None of them changes the command it builds.
 // Recheck after a codex upgrade and update SOURCE.checkedAgainstHelp. A wrong flag makes codex stop with a usage
 // error before it reads anything, so a mistake here costs a rerun, never a write.
 //
