@@ -245,6 +245,7 @@ export function receiveIntake() {
     // the verdict is the report's own RESULT line, never the track's reply (a reply saying DONE over a PARTIAL or
     // RESULT-less report took it); an explicit --result stays the orchestrator's override.
     const verdict = reportVerdict({ explicit, reportText });
+    verdict.result = require('./lib/trackActivity.js').outputResult(o0, verdict.result, { ravenseat: CLI });
     const kind = reportDelivery({ cls: o0.class, commits: gi.commits, hasReport: !!file, fresh, result: verdict.result });
     reportOnly = kind?.take === true;
     if (reportOnly) {
@@ -291,7 +292,7 @@ export function receiveIntake() {
         : null,
   });
   // A report delivery records the verdict its route was taken on (--result, else the report's RESULT line).
-  const result =
+  let result =
     reportRead?.result ??
     L.parseResult(val('--result')) ??
     L.parseResult(trackReply) ??
@@ -299,6 +300,7 @@ export function receiveIntake() {
   // CLW-1: a delivery that names another attempt stops here, before anything is printed as its word or recorded.
   // LOG-6: also before the package folder below is replaced, so a refused delivery leaves the last package as it was.
   stopOnForeignAttempt(o0, { reply: trackReply, reportText, reportPath: trackFound.report?.path ?? null });
+  if (!reportRead) result = require('./lib/trackActivity.js').outputResult(o0, result, { ravenseat: CLI });
   // The whole track diff. WHICH reviewers run, the DB objects, the test-weakening check and the ownership notes always
   // use it, also when the package itself is a delta (below).
   const stat = gitLarge(['diff', '--stat', scope]) ?? '';

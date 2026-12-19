@@ -101,6 +101,7 @@ export function receiveEvidence({ id, o0, scratch, branch, folder, attemptLog, t
       now: new Date().toISOString(),
       report: trackFound.report?.path ?? null,
       handover: trackFound.handover?.path ?? null,
+      usage: result?.client_usage ?? null,
     });
   };
   if (gateCheck.status === 'red') {
