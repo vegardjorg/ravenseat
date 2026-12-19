@@ -252,6 +252,8 @@ const ELSEWHERE: Record<string, string | [string, string[]]> = {
   'install.json': ['inside antigravity/backups/<id>/ (family antigravity-package)', ['lib/clients/antigravity/packageBuild.js']],
   // CODEX-HOST-SETUP-1 r1: inside the codex/ folder (family codex-setup, dir only, so a project apply.json stays free).
   'apply.json': ['inside codex/backups/<id>/ (family codex-setup)', ['lib/clients/codex/setupApply.js']],
+  // AGW-WRITE-1: the Antigravity worker's per-track settings file, inside the track worktree, never the data folder.
+  'agy-settings.json': ['inside <worktree>/.ravenseat-scratch (Antigravity writing worker)', ['lib/clients/antigravity/setupPlan.js']],
 };
 /** Folder name constants that are not a folder at the top of the data folder, and the scripts that hold them. */
 const ELSEWHERE_DIRS: Record<string, string | [string, string[]]> = {
@@ -259,6 +261,7 @@ const ELSEWHERE_DIRS: Record<string, string | [string, string[]]> = {
   failed: ['inside .journal (family journal)', ['lib/store/index.js']], fast: ['the gate queue in the temp folder', ['lib/gateQueue.js']],
   receive: ['the gate queue in the temp folder', ['lib/gateQueue.js']], waiting: ['the gate queue in the temp folder', ['lib/gateQueue.js']],
   memory: ['the session transcript folder', ['lib/approval/spend.js']],
+  '.ravenseat-scratch': ['a track worktree (Antigravity writing worker scratchpad, AGW-WRITE-1)', ['lib/clients/antigravity/setupPlan.js']],
 };
 
 /** Is `name`, seen in script `where`, excused by an ELSEWHERE table? */
