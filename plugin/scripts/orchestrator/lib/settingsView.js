@@ -378,6 +378,7 @@ function settingsView({ config, queue = {}, migrations = true, rows = R.SETTINGS
       category: r.category,
       title: r.title,
       explanation: r.explanation,
+      tip: r.tip ?? null,
       keywords: Array.isArray(KEYWORDS[r.key]) ? KEYWORDS[r.key] : [],
       level: r.level,
       fullOnly,
