@@ -613,7 +613,7 @@ export function findSpinning(queue, { silent = [], rows = null } = {}) {
         .filter(Boolean)
         .map((p) => ({ p, ms: fs.statSync(p).mtimeMs }))
         .sort((p, q) => q.ms - p.ms)[0];
-      const m = newest ? SP.measure(newest.p) : null;
+      const m = newest ? SP.measure(newest.p, { attempt: SP.attemptClient(o) }) : null;
       if (!m) continue;
       measures[o.id] = m;
       lastCommit[o.id] = lastCommitMs(o);
