@@ -414,7 +414,7 @@ export function cmdCost() {
     if (s.notMeasured.length) {
       console.log(`Not measured (${s.notMeasured.length}; the client reports no token use):`);
       for (const x of s.notMeasured.slice(0, max))
-        console.log(`  ${x.id.padEnd(12)} ${String(x.class).padEnd(2)} ${CM.notMeasuredText(x.client)}`);
+        console.log(`  ${x.id.padEnd(12)} ${String(x.class).padEnd(2)} ${CM.notMeasuredText(x.client, x.usage)}`);
     }
   }
 }
