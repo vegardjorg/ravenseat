@@ -37,6 +37,12 @@
   const LABEL_GAP = 3;
   /** The y of a task's label (its top) below a circle with radius r: clear of the ring at every size. */
   const labelY = (r) => r + RING_GAP + RING_STROKE_MAX / 2 + LABEL_GAP;
+  /** The outer edge of a node with radius r: the ring at its thickest stroke (a selected or focused node). */
+  const ringEdge = (r) => r + RING_GAP + RING_STROKE_MAX / 2;
+  // BOARD-DEPS-ARROW-1: the space between an arrow's tip and the ring, and the head's size in px (markerUnits
+  // userSpaceOnUse, so a thicker edge stroke never makes the head reach into the node).
+  const ARROW_GAP = 2;
+  const ARROW_SIZE = 12; // about the old 9 x the 1.4 stroke
 
   // The view's options (saved in the browser). Neighbors is on by default, the rest off.
   const option = readOption();
@@ -483,10 +489,15 @@
   }
 
   // ---- The graph itself ----
-  /** Curved path with an arrowhead from the edge of the predecessor to the edge of the successor. */
+  /**
+   * Curved path with an arrowhead from the edge of the predecessor to the edge of the successor. BOARD-DEPS-ARROW-1:
+   * the path ends ARROW_GAP short of the successor's outer edge (the ring at its thickest, ringEdge), and the marker is
+   * anchored at its tip (refX 10), so the whole head stands in front of the ring instead of under it. A gray neighbor
+   * (smaller r, no ring) and a question's square get the same gap from the same edge.
+   */
   function filePath(a, b) {
     const x1 = a.x + a.r;
-    const x2 = b.x - b.r - 4;
+    const x2 = b.x - ringEdge(b.r) - ARROW_GAP;
     const middle = x1 + Math.max(30, (x2 - x1) / 2);
     const back = x2 - x1 < 30 ? x2 - Math.max(30, (x2 - x1) / 2) : middle;
     return `M${x1} ${a.y}C${middle} ${a.y} ${back} ${b.y} ${x2} ${b.y}`;
@@ -639,11 +650,13 @@
           {
             id: 'graph-arrow',
             viewBox: '0 0 10 10',
-            refX: 1,
+            // BOARD-DEPS-ARROW-1: anchored at the tip, so the path's end (just before the ring) is where the head points.
+            refX: 10,
             refY: 5,
             // deps M3: large enough to read the direction without knowing the left-to-right convention.
-            markerWidth: 9,
-            markerHeight: 9,
+            markerUnits: 'userSpaceOnUse',
+            markerWidth: ARROW_SIZE,
+            markerHeight: ARROW_SIZE,
             orient: 'auto-start-reverse',
           },
           s('path', { class: 'arrow', d: 'M0 0L10 5L0 10z' }),

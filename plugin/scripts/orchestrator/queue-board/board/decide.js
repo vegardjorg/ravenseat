@@ -9,8 +9,8 @@
 //
 // This is the only place on the board to answer (board step B24): the Decisions tab opens this room and carries the
 // only counter (CHK-UI). What the old side panel had is here: QA ok and Approve for many (check the
-// cards, then "QA ok for selected" or "Approve selected"), the Sort cleanup (accept-suggestion), and the answers not
-// in the decision log yet.
+// cards, then "QA ok for selected" or "Approve selected") and "Earlier decisions". The Sort cleanup moved to the Queue
+// view ("Without project", sortChip); its strong proposals are accepted by themselves (BOARD-DECIDE-TIDY-1).
 //
 // A one-click answer is not written at once: the card leaves the list and an "Undo" toast stands for
 // QueueDecisions.UNDO_MS (5 s) before the write, so undo never needs a revert. A new answer, leaving the page or the
@@ -42,7 +42,10 @@ t.decide = {
   nbOpen: false, // "Not building" is open (roadmap 0f)
   nbQuery: '', // its search, kept across the redraws
   catOpen: false, // "Project catalog" is open (roadmap 0å KD-0)
-  sortOpen: false, // "Sort (N)" is open (UXD-3: closed by default, it is cleanup)
+  sortOpen: false, // "Without project (N)" is open (UXD-3: closed by default, it is cleanup; on the Queue view since BOARD-DECIDE-TIDY-1)
+  earlierOpen: false, // "Earlier decisions" is open (BOARD-DECIDE-TIDY-1)
+  earlierQuery: '', // its search
+  earlierPage: 1, // its page
   reference: null, // UXD-3: 'catalog' or 'nb' when the owner opened that reference from its link at the bottom
   queueView: VIEWS.includes(savedView) && savedView !== 'decisions' ? savedView : 'flat',
   landed: false,
@@ -659,9 +662,59 @@ function bulkBar(group) {
 }
 
 /**
+ * BOARD-DECIDE-TIDY-1: the Sort rows with a strong proposal: no project today and a confident one proposed (type
+ * "move", lib/logic/classify.js). A conflict ("disagree") or an uncertain proposal ("sort") is never one. Pure.
+ */
+function strongSortIds(rows, can = () => true) {
+  return (Array.isArray(rows) ? rows : []).filter((r) => r && r.type === 'move' && r.proposed && can(r.id)).map((r) => r.id);
+}
+
+/** The ids the auto-accept has tried on this page (each once, so a refused write never loops), and a write on its way. */
+const sortAutoTried = new Set();
+let sortAutoBusy = false;
+
+/**
+ * BOARD-DECIDE-TIDY-1: accepts the strong proposals by itself with the same bulk action as the button
+ * (accept-suggestion), so the change is in the change log and "Undo" takes it back (the toast, or Undo last in the
+ * gear). The rest (conflicts and uncertain ones) stays for the owner in "Without project" on the Queue view.
+ */
+async function autoAcceptSort() {
+  const rows = t.data?.inbox?.sort;
+  if (sortAutoBusy || t.stale || !rows?.length) return;
+  const ids = strongSortIds(rows, (id) => markable(id) && !sortAutoTried.has(id)).slice(0, 50);
+  if (!ids.length) return;
+  for (const id of ids) sortAutoTried.add(id);
+  sortAutoBusy = true;
+  try {
+    const answer = await api('/api/bulk', { action: 'accept-suggestion', ids, val: {}, dry: false, confirm: true });
+    const text = `Project set by its confident proposal: ${countText(ids.length)} (${ids.slice(0, 5).join(', ')}${ids.length > 5 ? ' …' : ''}).`;
+    if (answer?.log && typeof undoToast === 'function') undoToast(answer.log, text, answer.info);
+    await update(true);
+  } catch (e) {
+    console.warn(`auto-accept of the proposed projects failed: ${e?.message ?? e}`);
+  } finally {
+    sortAutoBusy = false;
+  }
+}
+
+/** Redraws the place the Sort list stands in: the Decisions room, or the whole board (the Queue view's filter row). */
+const redrawSort = () => (t.view === 'decisions' ? drawDecisions(true) : draw());
+
+/**
+ * BOARD-DECIDE-TIDY-1: the Sort list left Decisions: what the auto-accept leaves (conflicts and uncertain proposals)
+ * stands as one closed line "Without project (N)" in the Queue view's filter row (board/views.js drawQuickFilters).
+ * Starts the auto-accept for the strong proposals first. Null when nothing is left.
+ */
+function sortChip() {
+  autoAcceptSort();
+  const rows = (t.data?.inbox?.sort ?? []).filter((r) => !(sortAutoBusy && sortAutoTried.has(r.id) && r.type === 'move'));
+  return sortPart(rows);
+}
+
+/**
  * "Sort": tasks without a project, with an uncertain proposal, or where the project conflicts with the files and the
  * plan. Rows with a proposal can be accepted one by one or together (the bulk action accept-suggestion, with
- * preview). Not counted on the Decisions tab: it is cleanup, not something that stops the queue.
+ * preview). Not on the Decisions tab: it is cleanup, not something that stops the queue (sortChip).
  */
 function sortPart(rows) {
   if (!rows?.length) return null;
@@ -691,7 +744,7 @@ function sortPart(rows) {
               onchange: (e) => {
                 if (e.target.checked) t.selectedSort.add(r.id);
                 else t.selectedSort.delete(r.id);
-                drawDecisions(true);
+                redrawSort();
               },
             })
           : null,
@@ -721,7 +774,7 @@ function sortPart(rows) {
   const box = el(
     'details',
     { class: 'decide-done decide-sort', open: t.decide.sortOpen },
-    el('summary', { id: 'decide-sort', text: `Sort (${rows.length})` }),
+    el('summary', { id: 'decide-sort', text: `Without project (${rows.length})`, title: 'Tasks without a project, with an uncertain proposal, or whose project conflicts with the files or the plan' }),
     el('p', {
       class: 'decide-hint',
       text: 'Cleanup, not something that stops the queue: the project decides the area and the focus step a task ends up in.',
@@ -739,7 +792,7 @@ function sortPart(rows) {
             onclick: () => {
               if (chosen.length === withSuggestion.length) t.selectedSort.clear();
               else for (const r of withSuggestion) t.selectedSort.add(r.id);
-              drawDecisions(true);
+              redrawSort();
             },
           }),
           el('button', {
@@ -1451,16 +1504,110 @@ function awayPills() {
   ].filter(Boolean);
 }
 
-/** Answers given but not entered in the decision log yet (the orchestrator does that). */
-function unloggedLine() {
-  const list = t.data?.inbox?.unlogged ?? [];
-  if (!list.length) return null;
-  return el('p', {
-    class: 'inbox-info',
-    text:
-      `${list.length} ${list.length === 1 ? 'answer is' : 'answers are'} not entered in the decision log yet ` +
-      `(${list.map((x) => x.sp).join(', ')}). The orchestrator enters them (ravenseat resolutions --unlogged).`,
+// ---- "Earlier decisions" (BOARD-DECIDE-TIDY-1) ----
+// An answer counts as logged the moment it is given: the queue keeps it with the time, who and the owner's line. The
+// old line "N answers are not entered in the decision log yet" is gone; the answers stand here instead, closed at the
+// bottom of the room, newest first, 10 a page (guardPageOf, board/statistics.js), with a search over question, answer
+// and id. The data is state.earlierDecisions (queue-board/data/state.mjs earlierDecisionsOf).
+
+/** The search over one row: the question text, the answer and the id, case-insensitive. An empty query matches all. */
+function earlierMatch(row, query) {
+  const q = String(query ?? '').trim().toLowerCase();
+  if (!q) return true;
+  return [row?.question, row?.answer, row?.id].some((x) => String(x ?? '').toLowerCase().includes(q));
+}
+
+/** The date of a row as YYYY-MM-DD, or "?" when it has none. */
+const earlierDate = (at) => (typeof at === 'string' && /^\d{4}-\d\d-\d\d/.test(at) ? at.slice(0, 10) : '?');
+
+/**
+ * The list and pager of one page for `rows` and `query`: the row items (date, question in one line, the answer; the
+ * owner's line on hover), "No earlier decisions match" when the search finds nothing, and Previous / Next with one
+ * page more. `go(page)` turns the page. Pure on its inputs (el is the board's).
+ */
+function earlierBody(rows, query, page, go) {
+  const hits = (rows ?? []).filter((r) => earlierMatch(r, query));
+  const pg = guardPageOf(hits.length, page);
+  if (!hits.length)
+    return { page: pg.page, nodes: [el('p', { class: 'empty', role: 'status', text: query ? 'No earlier decisions match' : 'No earlier decisions yet' })] };
+  const items = hits.slice(pg.start, pg.end).map((r) =>
+    el(
+      'li',
+      { 'data-id': r.id, title: r.said ? `Owner: ${r.said}` : r.by ? `By ${r.by}` : null },
+      el('span', { class: 'decide-done-time', text: earlierDate(r.at) }),
+      el('span', { class: 'sp-id', text: r.id }),
+      el('span', { class: 'decide-done-what', text: r.question ?? '(question archived)' }),
+      el('span', { class: 'decide-done-what', text: `Answer: ${r.answer ?? ''}` }),
+    ),
+  );
+  const pager =
+    pg.pages > 1
+      ? el(
+          'div',
+          { class: 'toggles guard-pager', role: 'group', 'aria-label': 'Earlier decisions pages' },
+          el('button', {
+            type: 'button',
+            class: 'toggles-button',
+            'data-focus': 'earlier-prev',
+            'aria-label': `Previous page of earlier decisions (page ${pg.page - 1})`,
+            disabled: pg.page <= 1,
+            text: 'Previous',
+            onclick: () => go(pg.page - 1),
+          }),
+          el('span', { class: 'graph-remark', role: 'status', text: `Page ${pg.page} of ${pg.pages} (${hits.length} ${hits.length === 1 ? 'decision' : 'decisions'})` }),
+          el('button', {
+            type: 'button',
+            class: 'toggles-button',
+            'data-focus': 'earlier-next',
+            'aria-label': `Next page of earlier decisions (page ${pg.page + 1})`,
+            disabled: pg.page >= pg.pages,
+            text: 'Next',
+            onclick: () => go(pg.page + 1),
+          }),
+        )
+      : null;
+  return { page: pg.page, nodes: [el('ul', { class: 'decide-done-list' }, items), pager] };
+}
+
+/** "Earlier decisions" at the bottom of the room: closed by default; the search and the page are kept across redraws. */
+function earlierPart() {
+  const rows = t.data?.earlierDecisions ?? [];
+  if (!rows.length) return null;
+  const body = el('div', { class: 'decide-earlier-body' });
+  const fill = () => {
+    const b = earlierBody(rows, t.decide.earlierQuery, t.decide.earlierPage, (p) => {
+      t.decide.earlierPage = p;
+      fill();
+    });
+    t.decide.earlierPage = b.page;
+    body.replaceChildren(...b.nodes.filter(Boolean));
+  };
+  const search = el('input', {
+    type: 'search',
+    id: 'decide-earlier-search',
+    class: 'search decide-nb-search',
+    value: t.decide.earlierQuery,
+    placeholder: 'Search question, answer or id',
+    'data-focus': 'earlier-search',
+    autocomplete: 'off',
   });
+  // Filters in place (no redraw of the room), so the caret and the focus stay where they are.
+  search.addEventListener('input', () => {
+    t.decide.earlierQuery = search.value;
+    t.decide.earlierPage = 1;
+    fill();
+  });
+  fill();
+  const box = el(
+    'details',
+    { class: 'decide-done decide-earlier', open: t.decide.earlierOpen },
+    el('summary', { text: `Earlier decisions (${rows.length})` }),
+    el('label', { class: 'decide-nb-label', for: 'decide-earlier-search', text: 'Search' }),
+    search,
+    body,
+  );
+  box.addEventListener('toggle', () => (t.decide.earlierOpen = box.open));
+  return box;
 }
 
 // ---- A steady redraw (DEC-UI-2) ----
@@ -1534,7 +1681,7 @@ function drawDecisions(fresh) {
   const lost = (!active || active === document.body) && root?.contains(t.decide.lastFocus);
   const focused = main.contains(active) && active !== main ? active : lost ? t.decide.lastFocus : null;
   // A text field with focus is not redrawn under the owner's hands (the answer, and the "Not building" search).
-  if (!fresh && focused && (focused.tagName === 'TEXTAREA' || focused.id === 'decide-nb-search')) {
+  if (!fresh && focused && (focused.tagName === 'TEXTAREA' || focused.id === 'decide-nb-search' || focused.id === 'decide-earlier-search')) {
     if (focused !== active) focused.focus({ preventScroll: true });
     main.scrollTop = scroll;
     return;
@@ -1632,7 +1779,9 @@ function drawDecisions(fresh) {
       ),
     );
   }
-  parts.push(sortPart(t.data.inbox?.sort), unloggedLine(), decidedPart(), decidedForYouPart(), referencePart());
+  // BOARD-DECIDE-TIDY-1: Sort left the room (sortChip, the Queue view); its strong proposals are accepted by themselves.
+  autoAcceptSort();
+  parts.push(decidedPart(), decidedForYouPart(), referencePart(), earlierPart());
   // Patch the kept section in place (the unchanged cards are the same nodes), or make it the first time.
   if (!root) {
     root = el('section', { class: 'decide', 'aria-labelledby': 'decide-title' });

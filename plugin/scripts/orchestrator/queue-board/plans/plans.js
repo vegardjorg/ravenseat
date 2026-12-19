@@ -300,8 +300,12 @@
     document.title = p ? 'Plans' : 'Work queue';
     // The count of what waits on the owner goes back in front (J1, board/route.js).
     window.QueueRoute?.drawTitle?.();
+    // BOARD-TITLE-OFF-1: the heading is hidden for the eye (index.html); it keeps the page name for screen readers.
     const h1 = document.querySelector('.top .title');
-    if (h1) h1.textContent = p ? 'Plans' : 'Work queue';
+    if (h1) {
+      h1.textContent = p ? 'Plans' : 'Work queue';
+      h1.classList.add('hidden-for-eye');
+    }
     if (p && !s.data) get();
   }
 

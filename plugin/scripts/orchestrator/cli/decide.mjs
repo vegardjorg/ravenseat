@@ -104,7 +104,8 @@ export function decisionJson(inbox, { listening = false, ravenseat = CLI, baseRe
     // What was decided without the owner (queueDecisions.decidedForYou), with this CLI's name in the undo commands. Not
     // in count: it is there to be seen and undone.
     decided_for_you: decidedForYou ?? inbox?.decided_for_you ?? [],
-    // Answers given but not entered in the decision log yet (the orchestrator does that).
+    // Answers the orchestrator has not picked up yet (resolutions --unlogged). Kept for scripts; never shown to the owner
+    // (BOARD-DECIDE-TIDY-1: an answer counts as logged when it is given).
     unlogged: (inbox?.unlogged ?? []).map((x) => x.sp),
   };
 }
@@ -217,8 +218,7 @@ export function decisionLines(j, { width = WIDTH, max = Infinity, ravenseat = CL
     if (!j.decided.length) out.push('');
     out.push(`Decided for you: ${j.decided_for_you.length} (${ravenseat} decide --today).`);
   }
-  if (j.unlogged.length)
-    out.push(`Not in the decision log yet: ${j.unlogged.join(', ')} (${ravenseat} resolutions --unlogged).`);
+  // BOARD-DECIDE-TIDY-1: no line about answers waiting for the decision log: an answer is logged when it is given.
   return out;
 }
 

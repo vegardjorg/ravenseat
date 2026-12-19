@@ -141,6 +141,33 @@ export function questionLinesOf(questions) {
   return out;
 }
 
+/** BOARD-DECIDE-TIDY-1: the most rows "Earlier decisions" gets, and the longest text per field (the state stays small). */
+export const EARLIER_MAX = 300;
+const EARLIER_TEXT = 300;
+
+/**
+ * BOARD-DECIDE-TIDY-1: the answered questions for "Earlier decisions" on Decisions (board/decide.js earlierPart), newest
+ * first: { id, at, question, answer, by, said }. Read from the queue's own resolutions (an answer is the log entry the
+ * moment it is given, logged or not); the question text is one line, or null when the question is archived. Pure.
+ */
+export function earlierDecisionsOf(queue, { max = EARLIER_MAX } = {}) {
+  const line = (x) => (x == null ? null : String(x).replace(/\s+/g, ' ').trim().slice(0, EARLIER_TEXT) || null);
+  const res = queue?.resolutions && typeof queue.resolutions === 'object' ? queue.resolutions : {};
+  const out = [];
+  for (const [id, r] of Object.entries(res)) {
+    if (!r || typeof r !== 'object' || r.answer == null) continue;
+    out.push({
+      id,
+      at: typeof r.time === 'string' ? r.time : null,
+      question: line(queue?.question?.[id]?.text),
+      answer: line(r.answer),
+      by: line(r.by),
+      said: line(r.owner_said),
+    });
+  }
+  return out.sort((a, b) => String(b.at ?? '').localeCompare(String(a.at ?? '')) || a.id.localeCompare(b.id)).slice(0, max);
+}
+
 /**
  * UXD-3 (G-5): away mode for the Decisions head: on (the switch, approvals.mode queue, or the night window) and how many
  * queued asks the owner answered "Run it" that wait for `away apply` (lib/awayMode.js applyPlan run). Pure on its inputs.
@@ -755,6 +782,7 @@ export function stateData(ctx) {
       data.heldBack = L.uncommittedSkipped(queue, g.uncommitted ?? []);
       data.waitingOnCancelled = L.waitingOnCancelled(queue);
       data.questionLines = questionLinesOf(queue.question);
+      data.earlierDecisions = earlierDecisionsOf(queue);
     } catch (e) {
       console.error(`the Decisions lines failed: ${e?.message ?? e}`);
     }

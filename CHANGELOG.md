@@ -33,6 +33,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - The Timeline draws its bars at once (about 1 s cold instead of 8 to 11 s) and fills in the likely range and the backtest after; parts that load show a moving loading bar, the same one in Timeline and Settings.
 - The Statistics figures build about three times faster on a long queue (any window, 28 days included), with the same numbers as before.
 - Settings rows have tooltips (Night window explains its format and what happens inside it), choice lists use the full row width, switches keep their pill shape, and the weakened-guards banner folds to one line; Checks tabs explain themselves, levels are coloured pills, categories have their own colour, and status pills never break mid-word.
+- Board tidier: Decisions lists earlier answers in a closed, searchable section instead of the "not entered in the decision log" line, confident project proposals are accepted by themselves (undoable), Dependencies arrowheads show in front of the next node, and the top bar drops the "Work queue" heading text.
 
 ### Hardened
 - With another client recorded as the host, the cost and activity readers and the default mission text follow that host and read nothing in Claude's format, while the guard hooks keep reading their own Claude payload.
