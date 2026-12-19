@@ -5,8 +5,9 @@
 //
 // Locks: (1) every fixture line parses and the reader ends completed with the thread id, the final message and the
 // token counts; (2) fields the real stream adds (item.id, item.phase, cache_write_input_tokens,
-// reasoning_output_tokens) are ignored, not counted as unknown; (3) a field the reader uses that is missing from the
-// stream reads as absent (null), never a throw. Pure and offline.
+// reasoning_output_tokens) are ignored, not counted as unknown; (3) the optional parts read as absent (null) when the
+// stream leaves them out: the whole usage object, usage.cached_input_tokens and the agent message. The reader still
+// throws on a missing thread_id, item.text, input_tokens or output_tokens (not locked here). Pure and offline.
 // =============================================================
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';

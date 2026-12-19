@@ -74,7 +74,9 @@ describe('HN-5: wakeLines and scheduleLines per host adapter', () => {
     expect(REG.clientFor('codex').readiness.automaticWakeupVerified).toBe(false);
     expect(REG.clientFor('antigravity').readiness.automaticWakeupVerified).toBe(false);
     for (const id of ['codex', 'antigravity']) {
-      for (const [flag, value] of Object.entries(REG.clientFor(id).readiness)) expect([id, flag, value]).toEqual([id, flag, false]);
+      // CXW-2: codex execEventsVerified was turned true by a recorded real run, not by this text.
+      for (const [flag, value] of Object.entries(REG.clientFor(id).readiness))
+        expect([id, flag, value]).toEqual([id, flag, id === 'codex' && flag === 'execEventsVerified']);
     }
   });
 });
