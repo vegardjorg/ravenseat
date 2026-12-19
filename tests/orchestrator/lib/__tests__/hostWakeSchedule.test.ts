@@ -8,7 +8,7 @@
 //   - Codex claims no wake method and no schedule tool (unknown until a real run); Antigravity names its documented
 //     tools (run_command with WaitMsBeforeAsync, schedule) and says they are not tried in a real run;
 //   - no readiness flag turned true with this text (a flag flips only with a recorded real run).
-// Pure: no process, no CLI. The CLI wiring (cli/wait.mjs, cli/rescuePulse.mjs) is in __tests__/hostWakeFlow.test.ts.
+// Pure: no process, no CLI. The CLI wiring (cli/wait.mjs, cli/rescuePulse.mjs) is in __tests__/waitModeFlow.test.ts (HN-5 block).
 // =============================================================
 import { describe, expect, it } from 'vitest';
 

@@ -10,7 +10,8 @@
 // prints RUNNING (exit 75) and keeps running after the call ended, and the printed next command shows the rest of the
 // output once and ends with the run's exit code; (3) the same gates on the same commit are never started twice while one
 // runs: a second call waits for the first run; (4) a run over the hard cap is ended and reported red as timed out;
-// (5) QUEUE_WAIT=off keeps the old blocking behaviour; (6) an unknown run id is a usage error.
+// (5) QUEUE_WAIT=off keeps the old blocking behaviour; (6) an unknown run id is a usage error; (7) HN-5: `wait` and
+// `rescue` print the running host's wakeup and schedule text from its adapter.
 // Small budgets come from QUEUE_WAIT_BLOCK_SEC and QUEUE_WAIT_HARD_SEC so the tests stay fast.
 // =============================================================
 import { afterAll, describe, expect, it } from 'vitest';
@@ -345,5 +346,33 @@ describe('wait --pulse: the event pulse', () => {
     expect(r.out).toMatch(/^PULSE ACTION: 1$/m);
     expect(r.out).toMatch(/^QUESTION Q2: a new owner question\./m);
     expect(r.out).not.toContain('QUESTION Q1');
+  }, 60_000);
+});
+
+// HN-5: `wait` and `rescue` print the running host's text from its adapter (wakeLines, scheduleLines; the host is
+// RAVENSEAT_HOST here). The adapter text itself is locked in lib/__tests__/hostWakeSchedule.test.ts.
+describe('HN-5: wait and rescue print the host adapter text', () => {
+  it('wait: a Codex host gets its adapter wake line; the Claude host prints no wake line (as before)', async () => {
+    const short = ['wait', '--debounce', '0', '--timeout', String(1 / 3600), '--check-min', '0'];
+    const codex = project([]);
+    const c = await codex.runAsync(short, { RAVENSEAT_HOST: 'codex' });
+    expect(c.out).toContain('Waiting for the owner');
+    expect(c.out).toContain('Wakeup: unknown for a Codex host');
+    const claude = project([]);
+    const d = await claude.runAsync(short, { RAVENSEAT_HOST: 'claude' });
+    expect(d.out).toContain('Waiting for the owner');
+    expect(d.out).not.toContain('Wakeup');
+  }, 60_000);
+
+  it('rescue on/off: an Antigravity host gets the schedule tool, the Claude host the /loop and CronDelete lines', () => {
+    const ag = project([]);
+    const on = ag.run(['rescue', 'on', '--hours', '1'], { RAVENSEAT_HOST: 'antigravity' });
+    expect(on.code).toBe(0);
+    expect(on.out).toContain('with the schedule tool');
+    expect(on.out).not.toContain('CronCreate');
+    expect(ag.run(['rescue', 'off'], { RAVENSEAT_HOST: 'antigravity' }).out).toContain('Stop it now: cancel the schedule in Antigravity');
+    const claude = project([]);
+    expect(claude.run(['rescue', 'on', '--hours', '1'], { RAVENSEAT_HOST: 'claude' }).out).toContain("Start it in the orchestrator session with Claude Code's /loop:");
+    expect(claude.run(['rescue', 'off'], { RAVENSEAT_HOST: 'claude' }).out).toContain('Stop it now: CronDelete the job (CronList shows its id), or end the /loop.');
   }, 60_000);
 });
