@@ -91,7 +91,9 @@ const TAIL_BYTES = 4 * 1024 * 1024; // the last usage count is at the end of the
  * @param {string} text @param {{ client?: object }} [o] the adapter (default: the default client)
  */
 function lastContext(text, { client = defaultClient() } = {}) {
-  const E = client.entries;
+  const E = client?.entries;
+  // AUDIT-1812E-AFTER-1: a client without a transcript reader (Codex, Antigravity today): the size is unknown.
+  if (!E || typeof E.parse !== 'function') return null;
   const lines = String(text || '').split('\n');
   for (let i = lines.length - 1; i >= 0; i--) {
     const l = lines[i];

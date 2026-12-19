@@ -37,9 +37,10 @@ const UNVERIFIED =
 
 /** Claude Code tool names and their Antigravity names (each one in facts.js TOOLS; the unit test checks it). */
 const TOOL_MAP = Object.freeze({
-  Read: 'view_file',
-  Write: 'write_to_file',
-  Edit: 'replace_file_content',
+  // The names the mission addendum (./index.js missionAddendum) tells the agent to use (AUDIT-1812E-AFTER-1).
+  Read: 'read_file',
+  Write: 'write_file',
+  Edit: 'edit_file',
   MultiEdit: 'multi_replace_file_content',
   Grep: 'grep_search',
   Glob: 'find_by_name',
@@ -293,6 +294,9 @@ function checkBuild(buildDir) {
   return listFiles(buildDir);
 }
 
+/** rmSync of an install folder: retries a busy file (EBUSY, EPERM on Windows while a reader holds it). */
+const RM = Object.freeze({ recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+
 const stamp = (now) => new Date(now ?? Date.now()).toISOString().replace(/[:.]/g, '-');
 
 /**
@@ -323,13 +327,14 @@ function installPackage({ buildDir, target, backupRoot, bases, pluginName, apply
     if (copied.join('\n') !== previousFiles.join('\n')) throw new Error('The backup is incomplete: nothing was installed');
   }
   const manifest = { target, pluginName, hadPrevious, previousFiles, files, at: new Date(now ?? Date.now()).toISOString(), undone: false };
-  fs.writeFileSync(path.join(backupDir, 'install.json'), `${JSON.stringify(manifest, null, 2)}\n`);
   try {
-    fs.rmSync(target, { recursive: true, force: true });
+    fs.rmSync(target, RM);
     fs.mkdirSync(path.dirname(target), { recursive: true });
     cp(buildDir, target, { recursive: true, errorOnExist: true, force: false });
+    // The record only after the copy (AUDIT-1812E-AFTER-1): undo never sees an install that did not happen.
+    fs.writeFileSync(path.join(backupDir, 'install.json'), `${JSON.stringify(manifest, null, 2)}\n`);
   } catch (e) {
-    fs.rmSync(target, { recursive: true, force: true });
+    fs.rmSync(target, RM);
     if (hadPrevious) fs.cpSync(path.join(backupDir, 'previous'), target, { recursive: true });
     throw new Error(`The install failed and the old folder was put back: ${e.message}`);
   }
@@ -371,11 +376,11 @@ function undoInstall({ backupRoot, id, bases, pluginName = 'ravenseat', apply = 
   try {
     if (hadPrevious) cp(previous, target, { recursive: true, errorOnExist: true, force: false });
   } catch (e) {
-    fs.rmSync(target, { recursive: true, force: true });
+    fs.rmSync(target, RM);
     if (present) fs.renameSync(aside, target);
     throw new Error(`The undo failed and the installed folder was put back: ${e.message}`);
   }
-  if (present) fs.rmSync(aside, { recursive: true, force: true });
+  if (present) fs.rmSync(aside, RM);
   fs.writeFileSync(path.join(backupDir, 'install.json'), `${JSON.stringify({ ...manifest, undone: true }, null, 2)}\n`);
   return { ...preview, applied: true };
 }

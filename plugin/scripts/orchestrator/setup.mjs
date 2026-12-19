@@ -1416,7 +1416,17 @@ if (isMain) {
   const args = process.argv.slice(2);
   const flags = new Set(args.filter((a) => a.startsWith('--')));
   const i = args.indexOf('--target');
-  if (args.includes('--client')) process.exit(require('./lib/clients/antigravity/packageBuild.js').cli({ args, pluginRoot: PLUGIN_ROOT, projectRoot: require('./lib/projectRoot.js').roots().main, dataFolder: require('./lib/queueConfig.js').dataFolder(), git: (a) => require('node:child_process').execFileSync('git', a, { encoding: 'utf8' }) }));
+  if (args.includes('--client')) {
+    // AUDIT-1812E-AFTER-1: outside a git folder the plain no-project message (never a build in the plugin folder); git
+    // runs in the project root with no console window.
+    const PRc = require('./lib/projectRoot.js');
+    if (PRc.noProjectFolder()) {
+      console.error('setup: this folder is not under git yet, so there is no project to set up. The queue needs git: ask Claude to run "git init" and make a first commit, then run setup again.');
+      process.exit(2);
+    }
+    const projectRoot = PRc.roots().main;
+    process.exit(require('./lib/clients/antigravity/packageBuild.js').cli({ args, pluginRoot: PLUGIN_ROOT, projectRoot, dataFolder: require('./lib/queueConfig.js').dataFolder(), git: (a) => require('node:child_process').execFileSync('git', a, { encoding: 'utf8', cwd: projectRoot, windowsHide: true }) }));
+  }
   const known = ['--dry', '--overwrite', '--update', '--claude-md', '--settings', '--adopt-permissions', '--ci', '--target', '--data-folder', '--root', '--record', '--upgrade', '--preset', '--i-understand', '--by'];
   const unknown = [...flags].filter((f) => !known.includes(f));
   if (unknown.length) {

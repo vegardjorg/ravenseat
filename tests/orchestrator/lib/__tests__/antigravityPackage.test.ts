@@ -93,6 +93,13 @@ describe('antigravity package: the build (acceptance 1, 4b)', () => {
     for (const to of Object.values(PB.TOOL_MAP)) expect(known.has(to)).toBe(true);
   });
 
+  it('Read, Write and Edit map to the names the Antigravity mission text tells the agent to use', () => {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const AG = require('../../../../plugin/scripts/orchestrator/lib/clients/antigravity/index.js');
+    const text = JSON.stringify(AG.missionAddendum());
+    for (const tool of ['Read', 'Write', 'Edit']) expect(text).toContain(`\`${PB.TOOL_MAP[tool]}\``);
+  });
+
   it('writes every skill and agent of the real plugin, and each unmapped Claude tool is a PORT-NOTES line', () => {
     const out = path.join(tmp, 'build');
     const built = PB.buildPackage({ plan: planIn(tmp), pluginRoot: REAL_PLUGIN, outDir: out });
@@ -114,7 +121,7 @@ describe('antigravity package: the build (acceptance 1, 4b)', () => {
       }
     }
     const track = fs.readFileSync(path.join(out, 'agents', 'track.md'), 'utf8');
-    expect(track).toMatch(/^tools: view_file, replace_file_content, write_to_file, grep_search, find_by_name, run_command, send_message$/m);
+    expect(track).toMatch(/^tools: read_file, edit_file, write_file, grep_search, find_by_name, run_command, send_message$/m);
     expect(track).toMatch(/^model: pro$/m);
     expect(track).not.toMatch(/^(effort|maxTurns|isolation):/m);
     const hooks = JSON.parse(fs.readFileSync(path.join(out, 'hooks.json'), 'utf8'));
@@ -317,6 +324,8 @@ describe('antigravity package: install, backup and undo (acceptance 3)', () => {
     };
     expect(() => PB.installPackage({ ...o, backupRoot: path.join(tmp, 'b1'), now: NOW, cp: failInstall })).toThrow(/old folder was put back: disk full/);
     expect(snapshot(target)).toEqual(before);
+    // The install record is written only after the copy: a failed install leaves none for undo to act on.
+    expect(fs.existsSync(path.join(tmp, 'b1', ID, 'install.json'))).toBe(false);
     // The backup copy writes nothing: the install stops before the old folder is touched.
     const emptyBackup = (src: string, dst: string, opts: object) => {
       if (dst.endsWith('previous')) return void fs.mkdirSync(dst, { recursive: true });
