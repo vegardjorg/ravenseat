@@ -57,6 +57,8 @@
   // keeps them as the user left them. questionFor: the question whose popover is open (kept across a redraw).
   let legendOpen = false;
   let displayOpen = false;
+  // BOARD-DEPS-SPACE-1: the lock stripe's Show list, open or closed for as long as the page lives.
+  let sweepOpen = false;
   let questionEl = null;
   let questionFor = null;
 
@@ -83,15 +85,66 @@
     const detail = first ? `${first.charAt(0).toUpperCase()}${first.slice(1)}${more}.` : '';
     return {
       text: `Queue locked: ${parts.join(' and ')}.${detail ? ` ${detail}` : ''}`,
+      // BOARD-DEPS-SPACE-1: the stripe shows only the counts on one line; the findings sit behind its Show link.
+      short: `Queue locked: ${parts.join(' and ')}`,
+      items: list.map((f) => `${f.text}${f.fix ? ` Fix: ${f.fix}` : ''}`),
       title: list.map((f) => `${f.text}${f.fix ? `\nFix: ${f.fix}` : ''}`).join('\n\n'),
     };
   }
 
-  /** The stripe element, or null (no lock found, or the server sends no sweep). */
+  /**
+   * BOARD-DEPS-SPACE-1: the longest chain in one short line, "Longest chain: 3 tasks, A → C" (one task: its id alone,
+   * no arrow), with every title in the tooltip. `path` is the chain's ids in order, `nodes` the layout's nodes (for the
+   * titles). null for an empty chain. Pure, so the test reads it without a DOM.
+   */
+  function chainSummary(path, nodes) {
+    const ids = Array.isArray(path) ? path.filter(Boolean) : [];
+    if (!ids.length) return null;
+    const perId = new Map((nodes ?? []).map((n) => [n.id, n]));
+    const ends = ids.length === 1 ? ids[0] : `${ids[0]} → ${ids[ids.length - 1]}`;
+    const named = ids.map((id) => {
+      const t = perId.get(id)?.title;
+      return t ? `${t} (${id})` : id;
+    });
+    return {
+      text: `Longest chain: ${plural(ids.length, 'task', 'tasks')}, ${ends}`,
+      title: `Longest chain:\n${named.join('\n→ ')}`,
+    };
+  }
+
+  /**
+   * The stripe element, or null (no lock found, or the server sends no sweep). BOARD-DEPS-SPACE-1: one line with the
+   * counts and a Show link; Show opens the list of findings (each with its fix) under it, in place, no redraw.
+   */
   function sweepEl() {
     const w = sweepStripe(ctx.data?.sweep);
     if (!w) return null;
-    return ctx.el('p', { class: 'graph-sweep', role: 'note', text: w.text, title: w.title });
+    const el = ctx.el;
+    const list = el(
+      'ul',
+      { class: 'graph-sweep-list', id: 'graph-sweep-list', hidden: !sweepOpen },
+      w.items.map((t) => el('li', { text: t })),
+    );
+    const button = el('button', {
+      type: 'button',
+      class: 'link-button graph-sweep-show',
+      text: sweepOpen ? 'Hide' : 'Show',
+      'aria-expanded': sweepOpen ? 'true' : 'false',
+      'aria-controls': 'graph-sweep-list',
+      onclick: () => {
+        sweepOpen = !sweepOpen;
+        list.hidden = !sweepOpen;
+        button.textContent = sweepOpen ? 'Hide' : 'Show';
+        button.setAttribute('aria-expanded', sweepOpen ? 'true' : 'false');
+      },
+    });
+    return el(
+      'div',
+      { class: 'graph-sweep', role: 'note', title: w.title },
+      el('span', { class: 'graph-sweep-text', text: w.short }),
+      button,
+      list,
+    );
   }
 
   function readOption() {
@@ -182,15 +235,27 @@
   /**
    * The lead (deps H3 step 1, M2): one sentence that names things, from queueGraph.graphLead ("Answering "<question>"
    * unlocks the most: 4 tasks. Longest chain: A, B, C and D."), then the counts, muted. It replaces the count line,
-   * which led with numbers. A full row of its own.
+   * which led with numbers.
+   * BOARD-DEPS-SPACE-1: one line that shares its row with the option row: the longest chain by its count and its first
+   * and last id (chainSummary), the counts, then the question sentence; it ends in an ellipsis when the row is too
+   * narrow, and the tooltip holds the full lead with every title.
    */
   function recap(lead, o) {
     const el = ctx.el;
+    const chain = chainSummary(lead.critical?.path, o.nodes);
+    // The question sentence without its "Longest chain: <titles>" tail (the chain has its own short part now).
+    const question = lead.lead ? lead.lead.replace(/\s*Longest chain: [\s\S]*$/, '') || null : null;
+    const sep = () => el('span', { class: 'graph-lead-sep', 'aria-hidden': 'true', text: ' · ' });
+    const parts = [
+      chain ? el('span', { class: 'graph-lead-text', text: chain.text }) : null,
+      lead.counts ? el('span', { class: 'graph-lead-counts', text: lead.counts }) : null,
+      question ? el('span', { class: 'graph-lead-question', text: question }) : null,
+    ].filter(Boolean);
+    const title = [question, chain?.title, lead.counts].filter(Boolean).join('\n\n');
     return el(
       'p',
-      { class: 'graph-lead' },
-      lead.lead ? el('span', { class: 'graph-lead-text', text: lead.lead }) : null,
-      lead.counts ? el('span', { class: 'graph-lead-counts', text: lead.counts }) : null,
+      { class: 'graph-lead', title: title || null },
+      parts.flatMap((p, i) => (i ? [sep(), p] : [p])),
       // UXD-4: when the server sends the sweep, its stripe is the one warning; the layout's badge is the fallback.
       o.cycles.length && !Array.isArray(ctx.data?.sweep)
         ? el('span', {
@@ -867,6 +932,7 @@
     mark,
     labelY,
     sweepStripe,
+    chainSummary,
     get calculations() {
       return calculations;
     },

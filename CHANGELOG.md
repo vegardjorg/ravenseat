@@ -22,6 +22,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - Cost lines in `info`, the measurement line and the cost report's not-measured note now show the tokens a launched Codex or Antigravity run recorded; dollars stay "not measured" until a price source is chosen.
 - Quota and usage-limit readings are per host: an orchestrator host without a quota reader (Codex, Antigravity) shows "not measured" instead of Claude's numbers, and the capacity provider is told the running host.
 - `ravenseat wait` and `ravenseat rescue` give the running host's own wakeup and schedule advice, so a Codex or Antigravity host no longer gets Claude Code's /loop and CronCreate lines.
+- The Dependencies tab gives the graph more room: the longest chain and the counts fit on one line beside the toolbar, a queue lock is one line with a Show list, and the Display and Legend buttons centre their text.
 
 ### Hardened
 - With another client recorded as the host, the cost and activity readers and the default mission text follow that host and read nothing in Claude's format, while the guard hooks keep reading their own Claude payload.

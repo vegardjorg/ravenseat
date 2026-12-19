@@ -3664,14 +3664,22 @@ body.room-plans .status-line {
 
 /* deps H3 step 1, M2: the lead sentence names the question that unlocks the most and the longest chain; the counts
    follow, muted. A full row of its own, so it never squeezes the legend or the options. */
+/* BOARD-DEPS-SPACE-1: one line that shares its row with the option row when the width allows; too long, it ends in
+   an ellipsis (the tooltip holds it all), so the graph starts higher. */
 .graph-lead {
-  flex-basis: 100%;
+  flex: 1 1 24rem;
+  min-width: 0;
   margin: 0;
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: var(--distance-xs) var(--distance-md);
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
   color: var(--color-on-surface);
+}
+
+.graph-lead-sep,
+.graph-lead-question {
+  font-size: var(--text-sm);
+  color: var(--color-on-surface-variant);
 }
 
 .graph-lead-text {
@@ -3824,9 +3832,19 @@ body.room-plans .status-line {
 }
 
 .graph-sweep { flex-basis: 100%; margin: 0; padding: var(--distance-xs) var(--distance-md); border-radius: var(--radius); background: var(--color-error-container); color: var(--color-on-error-container); font-size: var(--text-sm); font-weight: 600; }
+/* BOARD-DEPS-SPACE-1: the lock stripe is one line (the counts and Show); the findings open under it on Show. */
+.graph-sweep { display: flex; flex-wrap: wrap; align-items: center; gap: 0 var(--distance-sm); }
+.graph-sweep-text { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.graph-sweep .link-button { margin: 0; color: inherit; font-weight: 600; }
+.graph-sweep-list { flex-basis: 100%; margin: var(--distance-xs) 0 0; padding-left: var(--distance-lg); font-weight: 400; }
+.graph-sweep-list[hidden] { display: none; }
 .graph-surface { position: relative; } .graph-chain-pill { position: absolute; z-index: 2; top: var(--distance-sm); left: 50%; transform: translateX(-50%); width: auto; max-width: calc(100% - 2 * var(--distance-lg)); height: auto; padding: var(--distance-xs) var(--distance-md); border: 1px solid var(--color-outline-variant); border-radius: var(--radius-lg); background: var(--color-surface); box-shadow: 0 2px 8px rgb(0 0 0 / 0.16); cursor: auto; }
 .graph-question { position: absolute; z-index: 3; top: var(--distance-lg); right: var(--distance-lg); max-width: min(90%, 30rem); padding: var(--distance-md); border: 1px solid var(--color-outline-variant); border-radius: var(--radius-lg); background: var(--color-surface); box-shadow: 0 4px 12px rgb(0 0 0 / 0.2); cursor: auto; } .graph-question-text { margin: 0 0 var(--distance-xs); font-weight: 600; } .graph-question-meta { margin: 0 0 var(--distance-sm); font-size: var(--text-sm); color: var(--color-on-surface-variant); } .graph-question-actions { display: flex; gap: var(--distance-sm); }
-.graph-fold { position: relative; } .graph-fold > summary { list-style: none; display: inline-flex; align-items: center; } .graph-fold > summary::-webkit-details-marker { display: none; } .graph-fold-body { display: flex; flex-direction: column; } .graph-fold[open] > .graph-draw, .graph-fold[open] > .graph-fold-body { position: absolute; z-index: 4; top: calc(100% + var(--distance-xs)); right: 0; width: max-content; max-width: min(90vw, 30rem); flex-direction: column; padding: var(--distance-sm) var(--distance-md); border: 1px solid var(--color-outline-variant); border-radius: var(--radius-lg); background: var(--color-surface); box-shadow: 0 4px 12px rgb(0 0 0 / 0.2); }
+.graph-fold { position: relative; } .graph-fold > summary { list-style: none; display: inline-flex; align-items: center; }
+/* BOARD-DEPS-SPACE-1: Display and Legend centre their text like Combined and Fit: the fold is a flex item of its own
+   (no line box around the summary) and the summary has a fixed 36 px height with a matching line height, so the text
+   sits in the middle even where a browser lays out a summary without flex. */
+.graph-fold { display: inline-flex; flex-direction: column; } .graph-fold > summary.graph-fold-button { box-sizing: border-box; height: 36px; min-height: 36px; padding-block: 0; line-height: 34px; justify-content: center; } .graph-fold > summary::-webkit-details-marker { display: none; } .graph-fold-body { display: flex; flex-direction: column; } .graph-fold[open] > .graph-draw, .graph-fold[open] > .graph-fold-body { position: absolute; z-index: 4; top: calc(100% + var(--distance-xs)); right: 0; width: max-content; max-width: min(90vw, 30rem); flex-direction: column; padding: var(--distance-sm) var(--distance-md); border: 1px solid var(--color-outline-variant); border-radius: var(--radius-lg); background: var(--color-surface); box-shadow: 0 4px 12px rgb(0 0 0 / 0.2); }
 .graph-option {
   display: flex;
   flex-wrap: wrap;
