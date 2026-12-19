@@ -463,6 +463,12 @@ const ROWS = Object.freeze([
     'Roles tracks.launch may start: track (default), reviewer, triage.', { edit: 'file' }),
   row('tracks.launchPrepareWorktree', 'load', 'onoff', 'Prepare worktree before launching track',
     'On (default): create or reuse the task worktree before calling tracks.launch. Off: the launcher prepares its own checkout.'),
+  row('clients.codex.autoLaunch', 'load', 'onoff', 'Launch Codex tasks in the background', 'Off (default): a Codex task waits for a hand run (ravenseat pick). On: fill launches a ready Codex task (read-only, class U only) through clients.codex.launch or tracks.launch; Claude tasks keep their Agent line.'),
+  row('clients.antigravity.autoLaunch', 'load', 'onoff', 'Launch Antigravity tasks in the background', 'Off (default): an Antigravity task waits for a hand run. On: fill launches a ready Antigravity task (read-only, class U only) through clients.antigravity.launch or tracks.launch.'),
+  row('clients.codex.launch', 'load', 'list', 'Codex task launcher command',
+    'Optional argv list (string[], no shell string) for Codex tasks only, used instead of tracks.launch when clients.codex.autoLaunch is on. Empty/null = tracks.launch.', { edit: 'file' }),
+  row('clients.antigravity.launch', 'load', 'list', 'Antigravity task launcher command',
+    'Optional argv list (string[], no shell string) for Antigravity tasks only, used instead of tracks.launch when clients.antigravity.autoLaunch is on. Empty/null = tracks.launch.', { edit: 'file' }),
   // AM-1 (owner decision 08.12): the user's plain on/off for the refusal of `run --once --auto-merge` while tracks.launch
   // is on (cli/runOnce.mjs autoMergeRefusal). Friction while off (default): an unattended tick receives and fills but
   // never merges launched tracks, so the owner merges them by hand after a look. On is a weakened guard (onWeakens):
