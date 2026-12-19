@@ -54,6 +54,7 @@ The adapter (`lib/clients/codex/`) is pure: it builds text and an argument list 
 as read on 2026-11-03 (`plans/client-adapter-plan.md`) and were not run here. Check them against `codex --help` and
 `codex exec --help` of the installed version first; the facts live in `lib/clients/codex/facts.js`.
 
+Hooks setup (CODEX-HOST-SETUP-1): ravenseat setup --client codex lists the hook entries it would add to hooks.json in the Codex folder (CODEX_HOME, else ~/.codex) and writes nothing; --apply merges them in (your own entries stay, the old file is backed up to ravenseat-backups/<id>/ there) and ravenseat setup --client codex --undo <id> --apply restores it byte for byte. --apply refuses until the hook bridge can load a Codex policy host, and the file and format are NOT VERIFIED (lib/clients/codex/facts.js HOOKS).
 Not yet: a runner that starts Codex in the background, writing tracks (`workspace-write`), Codex as a reviewer, and
 any handling of `AGENTS.md` (protected first, TTM-3).
 
