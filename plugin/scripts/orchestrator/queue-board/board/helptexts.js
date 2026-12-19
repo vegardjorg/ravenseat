@@ -35,6 +35,12 @@ const HELP_TEXTS = Object.freeze({
       settings: ['limits.dailyBudget', 'limits.nightRun'],
     },
   },
+  'stat.chart.costPerMergedDay': {
+    tip: "Each day's cost (orchestrator included) / the tasks merged that day, at the tokens' list price (API equivalent), not the invoice. Cost and no merge: 'no merge'.",
+    more: {
+      text: 'A rising line means each merged task costs more: look for fix rounds, large tasks or work that never merged.',
+    },
+  },
   'stat.chart.costPhases': {
     tip: "Each class's measured cost split in build, review and fix rounds. A task gets its phase cost when ravenseat set marks it done.",
     more: {

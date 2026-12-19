@@ -208,6 +208,21 @@ function orchestratorNote(orch) {
 }
 
 /**
+ * BOARD-COST-PER-MERGE-DAY-1: the cost per merged task per day, from the same day buckets as costPerDay and donePerDay.
+ * `cost` is the day's whole bar (the subagents plus the orchestrator part), `merged` the tasks that reached done that
+ * local date. A day with cost and no merge has no value and `noMerge` (never a divide by zero); a merge with no cost
+ * record is $0 per task; a day with neither is empty.
+ */
+function costPerMergedDays(costPerDay, donePerDay) {
+  const merged = new Map((donePerDay ?? []).map((r) => [r.day, Number(r.sum) || 0]));
+  return (costPerDay ?? []).map((r) => {
+    const cost = round((Number(r.usd) || 0) + (Number(r.orchestrator) || 0), 2);
+    const n = merged.get(r.day) ?? 0;
+    return { day: r.day, cost, merged: n, perTask: n > 0 ? round(cost / n, 2) : null, noMerge: n === 0 && cost > 0 };
+  });
+}
+
+/**
  * The whole statistics for the board.
  * @param {object} queue the queue (queue.json)
  * @param {object[]} rows the time log (timeCost.readRows); the "done" rows are enough
@@ -340,6 +355,14 @@ function statistics(queue, rows, { now = Date.now(), tz = TK.TZ, cap = CONTEXT_C
   });
 
   const dailyBudget = Number(g.dailyBudget);
+  const donePerDay = [...perDay.values()];
+  const costPerDay = [...cost.values()].map((r) => ({
+    day: r.day,
+    usd: round(r.usd, 2),
+    night: round(r.night, 2),
+    // The orchestrator's own cost that day (null: no reading that day); usd stays the subagents only.
+    orchestrator: orch.byDay.has(r.day) ? round(orch.byDay.get(r.day), 2) : null,
+  }));
   return {
     windowDays: win,
     doneDays: win,
@@ -372,7 +395,7 @@ function statistics(queue, rows, { now = Date.now(), tz = TK.TZ, cap = CONTEXT_C
           ? { median: round(median(responseTimes)), count: responseTimes.length }
           : null,
     },
-    donePerDay: [...perDay.values()],
+    donePerDay,
     inOutPerDay,
     perClass: CLASSES.map((cls) => {
       const k = perClass.get(cls);
@@ -384,13 +407,9 @@ function statistics(queue, rows, { now = Date.now(), tz = TK.TZ, cap = CONTEXT_C
         estimateAverage: k.estimate.length ? round(average(k.estimate)) : null,
       };
     }),
-    costPerDay: [...cost.values()].map((r) => ({
-      day: r.day,
-      usd: round(r.usd, 2),
-      night: round(r.night, 2),
-      // The orchestrator's own cost that day (null: no reading that day); usd stays the subagents only.
-      orchestrator: orch.byDay.has(r.day) ? round(orch.byDay.get(r.day), 2) : null,
-    })),
+    costPerDay,
+    // BOARD-COST-PER-MERGE-DAY-1: each day's whole cost / the tasks merged that day (the chart after Cost per day).
+    costPerMergedDay: costPerMergedDays(costPerDay, donePerDay),
     // The state of the orchestrator part: ok, empty (no session usage logged), too-few (fewer than ORCH_MIN_DAYS days)
     // or error (the board says which).
     orchestratorDays: { state: orch.state, days: orch.days, min_days: ORCH_MIN_DAYS, error: orch.error ?? null, note: orchestratorNote(orch) },
@@ -475,5 +494,6 @@ module.exports = {
   transcriptMetrics,
   ORCH_MIN_DAYS,
   orchestratorPerDay,
+  costPerMergedDays,
   nightTest,
 };
