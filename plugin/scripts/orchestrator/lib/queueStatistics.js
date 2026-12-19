@@ -307,7 +307,7 @@ function statistics(queue, rows, { now = Date.now(), tz = TK.TZ, cap = CONTEXT_C
     const row = cost.get(h.day);
     if (!row) continue;
     row.usd += h.usd;
-    if (night(Date.parse(h.time))) row.night += h.usd;
+    if (night(Date.parse(h.time))) row.night += h.usd; // node-safety-ok: nightTest passes a NaN on unchanged
   }
   // ST-DATA-1: the orchestrator's own cost per day beside the subagents' (usd above is the subagents only).
   const orch = orchestratorPerDay(sessionRows, days, tz);

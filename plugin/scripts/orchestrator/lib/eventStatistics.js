@@ -362,7 +362,7 @@ function rightFirstTime(merged, queue, plans, wasReverted = () => false) {
   for (const e of log) {
     for (const c of e.changes) if (c?.field === 'status' && c.before === 'done' && c.after !== 'done') reopenedIds.add(c.id);
     if (!OWNER_BY.has(String(e.by ?? '').trim())) continue;
-    const t = Date.parse(e.at ?? '');
+    const t = Date.parse(e.at ?? ''); // node-safety-ok: NaN fails both bounds below, as in the filter it replaces
     for (const id of new Set(e.changes.map((c) => c?.id))) push(ownerAt, id, t);
   }
   let right = 0;
