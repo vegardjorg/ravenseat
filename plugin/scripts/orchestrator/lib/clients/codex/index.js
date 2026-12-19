@@ -244,18 +244,20 @@ function scheduleLines(l) {
 }
 
 /**
- * What is not verified on a real Codex yet (build plan A1 to A5); every flag turns true only after a recorded probe.
+ * What is verified on a real Codex (build plan A1 to A5); every flag turns true only after a recorded probe.
  *   hookBridgeRegistered     no Codex hook runs ./bridge.cjs (no setup writes ./setupPlan.js's plan)
  *   hookPayloadVerified      the payload and answer shapes in ./hooks.js are read from docs, not seen
  *   nativeExecutionVerified  a Codex host starting an agent in a given worktree (A1) is not tried
- *   execEventsVerified       the `codex exec --json` stream in ./events.js is read from docs, not seen
+ *   execEventsVerified       true (CXW-2): the `codex exec --json` stream ./events.js reads matched one real read-only
+ *                            turn of codex-cli 0.179.0, recorded in tests/fixtures/clients/codex/exec-json-0.179.0-ok.jsonl;
+ *                            the success path only (no turn.failed or error stream recorded yet)
  *   automaticWakeupVerified  a Codex host waking up after an owner answer (A5, B8) is not tried
  */
 const readiness = Object.freeze({
   hookBridgeRegistered: false,
   hookPayloadVerified: false,
   nativeExecutionVerified: false,
-  execEventsVerified: false,
+  execEventsVerified: true,
   automaticWakeupVerified: false,
 });
 
