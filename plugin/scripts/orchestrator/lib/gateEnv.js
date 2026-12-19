@@ -12,8 +12,8 @@
 //   1. KEEP always: what node, npm, git and the shell need on Windows and Linux (PATH, HOME, USERPROFILE, TEMP,
 //      SystemRoot, ComSpec, PATHEXT, APPDATA, ...). These are never dropped, whatever the other rules say.
 //   2. DROP the queue's location variables (every QUEUE_* name except the role marker QUEUE_AGENT_ROLE/QUEUE_ATTEMPT,
-//      which only makes the child more restricted) and CLAUDE_PROJECT_DIR (the project root, from which the data
-//      folder follows).
+//      which only makes the child more restricted), RAVENSEAT_PROJECT_DIR and CLAUDE_PROJECT_DIR (the project root,
+//      from which the data folder follows).
 //   3. DROP every variable whose value contains one of `storePaths` (the store file, the data folder), compared without
 //      case on Windows and with "/" for "\".
 //   4. DROP secrets by name: known providers by prefix (AWS_, AZURE_, ANTHROPIC_, OPENAI_, ...), known names
@@ -47,7 +47,7 @@ const KEEP = new Set([
 const QUEUE_KEEP = new Set(['QUEUE_AGENT_ROLE', 'QUEUE_ATTEMPT']);
 
 /** Variables that point to the project root (and so to the data folder). */
-const LOCATION_NAMES = new Set(['CLAUDE_PROJECT_DIR']);
+const LOCATION_NAMES = new Set(['RAVENSEAT_PROJECT_DIR', 'CLAUDE_PROJECT_DIR']);
 
 /** Known secret names that the generic shapes below do not catch. */
 const SECRET_NAMES = new Set([

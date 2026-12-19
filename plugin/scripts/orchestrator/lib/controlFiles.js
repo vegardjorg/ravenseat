@@ -167,7 +167,7 @@ const REDIRECT = /(?:^|[^=>-])(?:&|\*)?>>?\|?\s*([^\s;|&<>()]+)/g;
 const SPLIT = /[\s=(),;|&<>{}[\]+]+/;
 
 /** The variables read as their value, when the hook knows it. */
-const VARS = ['CLAUDE_PROJECT_DIR', 'QUEUE_ROOT'];
+const VARS = ['RAVENSEAT_PROJECT_DIR', 'CLAUDE_PROJECT_DIR', 'QUEUE_ROOT'];
 
 /** The line with the known variables filled in (bash, PowerShell and cmd forms). */
 function withVars(command, env) {
