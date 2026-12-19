@@ -81,11 +81,11 @@ describe('antigravity adapter: registry and the cli form', () => {
   it('facts carry a source and a date', () => {
     expect(AG.facts.date).toMatch(/^\d{4}-\d{2}-\d{2}$/);
     expect(typeof AG.facts.docs).toBe('string');
-    // AGW-2: CLI_FLAGS were checked against `agy --help` (1.6.0, 2026-12-19); the other facts still wait for AGW-3.
-    expect(AG.facts.checkedAgainstHelp).toMatch(/^agy \d+\.\d+\.\d+, \d{4}-\d{2}-\d{2} \(CLI_FLAGS only\)$/);
+    // AGW-2, AGW-3: CLI_FLAGS were checked against `agy --help` (1.6.1, 2026-12-19); hook events and models still wait.
+    expect(AG.facts.checkedAgainstHelp).toBe('agy 1.6.1, 2026-12-19 (CLI_FLAGS only)');
   });
 
-  it('the cli flags are the ones agy 1.6.0 --help lists (AGW-2)', () => {
+  it('the cli flags are the ones agy 1.6.1 --help lists (AGW-2, AGW-FIX-1)', () => {
     const { CLI_FLAGS } = require('../../../../plugin/scripts/orchestrator/lib/clients/antigravity/facts.js'); // eslint-disable-line @typescript-eslint/no-require-imports
     expect(CLI_FLAGS).toEqual({
       bin: 'agy',
@@ -94,7 +94,33 @@ describe('antigravity adapter: registry and the cli form', () => {
       streamJson: 'stream-json',
       sandbox: '--sandbox',
       agent: '--agent',
+      addDir: '--add-dir',
+      jsonSchema: '--json-schema',
+      mode: '--mode',
+      effort: '--effort',
+      settings: '--settings',
+      pluginValidate: ['plugin', 'validate', '--strict', '--json'],
     });
+  });
+
+  it('TOOLS are exactly the 17 tools agy 1.6.1 declares; the old doc names are gone (AGW-FIX-1)', () => {
+    const { TOOLS } = require('../../../../plugin/scripts/orchestrator/lib/clients/antigravity/facts.js'); // eslint-disable-line @typescript-eslint/no-require-imports
+    const all: string[] = Object.values(TOOLS as Record<string, string[]>).flat();
+    expect(new Set(all).size).toBe(all.length);
+    expect([...all].sort()).toEqual(
+      [
+        'read_file', 'write_file', 'edit_file', 'run_command', 'manage_task', 'update_steps', 'invoke_subagent',
+        'define_subagent', 'manage_subagents', 'send_message', 'schedule', 'run_workflow', 'swarm', 'ask_question',
+        'search_web', 'list_resources', 'read_resource',
+      ].sort(),
+    );
+    const gone = ['grep_search', 'find_by_name', 'list_dir', 'write_to_file', 'replace_file_content', 'multi_replace_file_content',
+      'view_file', 'view_file_outline', 'view_code_item', 'update_focus'];
+    for (const name of gone) expect(all).not.toContain(name);
+    // The guards key on these groups: both file write tools are write tools, swarm is behind the delegation guard.
+    expect(TOOLS.write).toEqual(['write_file', 'edit_file']);
+    expect(TOOLS.subagent).toContain('swarm');
+    expect(JSON.stringify(AG.missionAddendum())).not.toMatch(new RegExp(gone.join('|')));
   });
 });
 
@@ -325,7 +351,7 @@ describe('antigravity stream-json reducer', () => {
 
 describe('antigravity work kinds and tool paths', () => {
   it('callKind classifies bookkeeping, waits, reads and work', () => {
-    expect(work.callKind({ name: 'update_focus', args: { focus: 'Testing' } })).toEqual({ kind: 'bookkeeping' });
+    expect(work.callKind({ name: 'update_steps', args: { Steps: ['Testing'] } })).toEqual({ kind: 'bookkeeping' });
     expect(work.callKind({ name: 'schedule', args: { DurationSeconds: 60 } })).toEqual({ kind: 'wait' });
     expect(work.callKind({ name: 'manage_task', args: { Action: 'status', TaskId: 't1' } })).toEqual({ kind: 'wait' });
     expect(work.callKind({ name: 'run_command', args: { CommandLine: 'Start-Sleep -Seconds 5' } })).toEqual({ kind: 'wait' });
@@ -339,7 +365,7 @@ describe('antigravity work kinds and tool paths', () => {
 
   it('targets resolves relative paths, keeps outside paths for the policy, and refuses a write without a target', () => {
     expect(targets('write_file', { Path: 'src/app.js' }, cwd)).toEqual([path.resolve(cwd, 'src/app.js')]);
-    expect(targets('replace_file_content', { TargetFile: '../outside.json' }, cwd)).toEqual([path.resolve(cwd, '../outside.json')]);
+    expect(targets('edit_file', { TargetFile: '../outside.json' }, cwd)).toEqual([path.resolve(cwd, '../outside.json')]);
     expect(targets('run_command', { CommandLine: 'ls' }, cwd)).toEqual([]);
     expect(() => targets('edit_file', {}, cwd)).toThrow(/Missing target path/);
     expect(() => targets('write_file', { Path: 42 }, cwd)).toThrow(/non-empty string/);

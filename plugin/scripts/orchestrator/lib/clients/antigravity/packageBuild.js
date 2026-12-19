@@ -42,10 +42,8 @@ const TOOL_MAP = Object.freeze({
   Read: 'read_file',
   Write: 'write_file',
   Edit: 'edit_file',
-  MultiEdit: 'multi_replace_file_content',
-  Grep: 'grep_search',
-  Glob: 'find_by_name',
-  LS: 'list_dir',
+  // AGW-FIX-1: agy 1.6.1 has no search or list tool (Grep, Glob, LS get a note; the agent searches with run_command).
+  MultiEdit: 'edit_file',
   Bash: 'run_command',
   Task: 'invoke_subagent',
   Agent: 'invoke_subagent',
@@ -111,7 +109,8 @@ function portMarkdown(text, { kind, name, pluginRoot }) {
       } else if (TOOL_KEYS.has(key)) {
         const t = mapTools(value, kind, name);
         notes.push(...t.notes);
-        out.push(`tools: ${t.mapped.join(', ')}`);
+        // AGW-FIX-1: a YAML list; agy plugin validate --strict rejects `tools: a, b` (a string, not []string).
+        out.push(t.mapped.length ? ['tools:', ...t.mapped.map((n) => `  - ${n}`)].join('\n') : 'tools: []');
       } else notes.push(note(kind, name, `front matter key ${key} is Claude Code only: left out (value ${value.trim().slice(0, 40)})`));
     }
   }
