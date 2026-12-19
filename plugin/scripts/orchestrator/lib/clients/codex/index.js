@@ -22,6 +22,8 @@
 // (build plan B1), and readiness, what is still unverified. The hook codec (./hooks.js, ./policy.js, ./patchPaths.js,
 // ./bridge.cjs, ./setupPlan.js) and the exec event reader (./events.js) sit next to this file, not in its exports, so
 // capabilities.hooks stays false and the registry never loads them. Tested in lib/__tests__/clientCodexConnection.test.ts.
+// CLIENT-EVENTS-1: readOutput reads a launched run's output file through ./events.js (loaded on first use); receive
+// calls it through lib/trackActivity.js outputResult. Tested in lib/__tests__/clientEvents.test.ts.
 // =============================================================
 'use strict';
 
@@ -253,6 +255,32 @@ function createConnection({ registry, host = 'codex' } = {}) {
   });
 }
 
+/**
+ * CLIENT-EVENTS-1: what a launched run's output file (the `codex exec --json` stream, lib/clientLaunch.js
+ * withOutputFile) says, through ./events.js. Codex has no soft-deny event: an `error` or `turn.failed` in the stream is
+ * the run's own word that it failed, also when the process exits 0, so it is the `failure`. `usage` comes from
+ * turn.completed (null when the stream has none: not measured). The state is as the stream left it (no finish(): the
+ * queue does not know the exit code of a launched run).
+ * @param {string} text the output file's content
+ * @param {{ attemptId?: string }} [o]
+ * @returns {{ client: string, state: string, denials: string[], failure: string|null, usage: object|null, lines: number,
+ *   bad: number, firstError: string|null }}
+ */
+function readOutput(text, { attemptId = 'a0' } = {}) {
+  const r = require('../../clientLaunch.js').foldEvents(require('./events.js'), text, attemptId);
+  const s = r.state;
+  return {
+    client: 'codex',
+    state: s.state,
+    denials: [],
+    failure: s.state === 'failed' ? (s.error ?? 'Codex reported an error') : null,
+    usage: s.usage ?? null,
+    lines: r.lines,
+    bad: r.bad,
+    firstError: r.firstError,
+  };
+}
+
 module.exports = {
   id: 'codex',
   // Only the read-only form exists so far (CX-0b): add/edit warn on writing work (lib/taskFields.js clientWarning).
@@ -273,4 +301,5 @@ module.exports = {
   quoteArg,
   readiness,
   createConnection,
+  readOutput,
 };

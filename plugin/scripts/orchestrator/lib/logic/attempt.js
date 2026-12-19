@@ -4,7 +4,8 @@
 // A task's `attempts: []` in queue.json holds the records, oldest first; the last one is the current attempt:
 //   { id: "a<N>", client, role, round, state, session_id?, reserved, started?, ended?, outcome?, base_sha, delivered_sha?,
 //     evidence?: [<gate evidence id>], guard: { sandbox, network, hooks }, artifacts: { report, handover } }
-// (usage comes with the first client that reports it). `client` is the adapter id, `guard` comes from the adapter's
+// (and usage { input, output, cached, source }, when a launched client's event stream gave it at receive: CLIENT-EVENTS-1,
+// recordReceive). `client` is the adapter id, `guard` comes from the adapter's
 // capabilities (guardFor), never from its name. `evidence` points into the gate evidence store: the attempt answers
 // "who ran and how did it end", the evidence "what was checked, on which commit" (lib/gateEvidence.js).
 //
@@ -298,16 +299,20 @@ function branchHolders(list, branch) {
  * limits.silentMin, whose 0 turns it off with SILENT.
  * @param {{ attempt: object|null, transcript: { session: string|null, mtimeMs: number|null }|null, lastRowMs?: number|null,
  *   ended?: Iterable<string>, cursor?: { session_id?: string, session_id_time?: number }|null, now: number, quietMin: number,
- *   launch?: { pid?: number|null, pidDead?: boolean, heartbeat?: boolean, beatMs?: number|null, atMs?: number|null }|null }} x
+ *   launch?: { pid?: number|null, pidDead?: boolean, heartbeat?: boolean, beatMs?: number|null, atMs?: number|null,
+ *     outMs?: number|null, delivered?: boolean }|null }} x
  * @returns {null | { agent: string|null, quietMs: number, sign: 'session-ended'|'new-session'|'launched-dead',
  *   by?: 'pid'|'heartbeat', pid?: number }}
  */
 function goneAgent({ attempt, transcript, lastRowMs = null, ended = [], cursor = null, now, quietMin, launch = null }) {
   if (attempt?.state !== 'running' || !(quietMin > 0)) return null;
   const session = transcript?.session ?? null;
-  const launchSign = launch?.pidDead ? 'pid' : launch?.heartbeat ? 'heartbeat' : null;
+  // CLIENT-EVENTS-1: a launched run that wrote its report after the launch has delivered (receive is next), so a dead
+  // pid there is the run's normal end, not a gone agent.
+  const launchSign = launch?.delivered ? null : launch?.pidDead ? 'pid' : launch?.heartbeat ? 'heartbeat' : null;
   if (!session && !launchSign) return null;
-  const times = [session ? transcript.mtimeMs : null, lastRowMs, launch?.beatMs, launch?.atMs]
+  // The output file's mtime (outMs) is a sign of life too: a run that still writes its event stream is not quiet.
+  const times = [session ? transcript.mtimeMs : null, lastRowMs, launch?.beatMs, launch?.atMs, launch?.outMs]
     .filter((t) => t != null)
     .map(Number)
     .filter(Number.isFinite);
@@ -438,10 +443,11 @@ function foreignReportMessage(taskId, attempt, foreign, ravenseat) {
  * receive of the same attempt updates them, keeps the first end and adds new evidence. `report` and `handover` are the
  * files receive actually read. No attempts (an old task or a picked one): nothing is written.
  */
-function recordReceive(attempts, { sha = null, outcome, evidenceId = null, now, report = null, handover = null }) {
+function recordReceive(attempts, { sha = null, outcome, evidenceId = null, now, report = null, handover = null, usage = null }) {
   if (!attempts?.length) return attempts;
   const last = attempts[attempts.length - 1];
   const evidence = [...new Set([...(last.evidence ?? []), ...(evidenceId ? [evidenceId] : [])])];
+  const tokens = usageOf(usage);
   const next = {
     ...last,
     state: 'ended',
@@ -449,16 +455,98 @@ function recordReceive(attempts, { sha = null, outcome, evidenceId = null, now, 
     outcome,
     ...(sha ? { delivered_sha: sha } : {}),
     ...(evidence.length ? { evidence } : {}),
+    // CLIENT-EVENTS-1: the token use a launched client's own event stream gave (outputResult's client_usage).
+    ...(tokens ? { usage: tokens } : {}),
     artifacts: { report: report ?? last.artifacts?.report ?? null, handover: handover ?? last.artifacts?.handover ?? null },
   };
   return [...attempts.slice(0, -1), next];
 }
 
 /**
- * Marks a reserved attempt as running after tracks.launch succeeds (SEAM-5).
- * Stores launched { at, pid, external_id, mode, role, heartbeat_file } for liveness checks.
+ * CLIENT-EVENTS-1: token use as the attempt stores it, { input, output, cached, source: 'client-events' }, or null when
+ * it is not whole non-negative counts (cached may be null: not measured).
  */
-function markLaunched(attempts, { attemptId = null, now, sessionId = null, pid = null, mode = 'local', role = 'track', heartbeatFile = null, account = null } = {}) {
+function usageOf(u) {
+  const count = (v) => Number.isSafeInteger(v) && v >= 0;
+  if (!u || typeof u !== 'object' || !count(u.input) || !count(u.output)) return null;
+  return { input: u.input, output: u.output, cached: count(u.cached) ? u.cached : null, source: 'client-events' };
+}
+
+/** One line of agent or tool text for a queue line: no line breaks, at most 200 characters. */
+const oneLine = (v) => {
+  const s = String(v ?? '').replace(/\s+/g, ' ').trim();
+  return s.length > 200 ? `${s.slice(0, 197)}...` : s;
+};
+
+/**
+ * CLIENT-EVENTS-1: does a launched run's output (an adapter's readOutput) make the delivery PARTIAL? A soft denial (a
+ * tool refused while the process exited 0) or the stream's own failure does. A stream that only stops early (no
+ * completion event yet) or has unreadable lines does not: that is a note, since the file may still be flushing.
+ */
+const outputPartial = (r) => Boolean(r && (r.denials?.length || r.failure));
+
+/**
+ * CLIENT-EVENTS-1: the lines receive prints for a launched run's output (`ravenseat` is the command word). Empty for no
+ * reading. A SOFT DENIED line per denial (at most 3, then a count), a CLIENT FAILED line for the stream's own failure,
+ * NOTE lines for an incomplete or partly unreadable stream, and a USAGE line when the stream gave token use.
+ * @param {string} taskId
+ * @param {{ client: string, attempt?: string|null, file?: string|null, state?: string, denials?: string[],
+ *   failure?: string|null, usage?: object|null, bad?: number, firstError?: string|null, unread?: string|null }|null} r
+ * @param {string} ravenseat
+ * @returns {string[]}
+ */
+function outputLines(taskId, r, ravenseat) {
+  if (!r) return [];
+  const run = `the launched ${r.client} run${r.attempt ? ` (attempt ${r.attempt})` : ''}`;
+  const next = `Read ${r.file ? `its output ${r.file}` : 'its output'} before ${ravenseat} resume ${taskId}.`;
+  if (r.unread) return [`NOTE ${taskId}: ${run} has an output file that could not be read (${oneLine(r.unread)}); its soft denials and token use are not known. Check it by hand.`];
+  const lines = [];
+  const denials = r.denials ?? [];
+  for (const d of denials.slice(0, 3))
+    lines.push(`SOFT DENIED ${taskId}: ${run} had a tool refused while it went on ("${oneLine(d)}"). The delivery counts as PARTIAL. ${next}`);
+  if (denials.length > 3) lines.push(`SOFT DENIED ${taskId}: ${denials.length - 3} more refusal(s) in the same output.`);
+  if (r.failure)
+    lines.push(`CLIENT FAILED ${taskId}: ${run}'s own event stream says it failed ("${oneLine(r.failure)}"). The delivery counts as PARTIAL. ${next}`);
+  if (!outputPartial(r) && ['pending', 'running'].includes(r.state))
+    lines.push(`NOTE ${taskId}: ${run}'s event stream has no end event yet (state ${r.state}); it may still be writing.`);
+  if (r.bad > 0) lines.push(`NOTE ${taskId}: ${r.bad} line(s) of ${run}'s output could not be read (${oneLine(r.firstError)}); they were skipped.`);
+  const u = usageOf(r.usage);
+  if (u) lines.push(`USAGE ${taskId}: ${r.client} reported ${u.input} input${u.cached != null ? ` (${u.cached} cached)` : ''} and ${u.output} output tokens.`);
+  return lines;
+}
+
+/**
+ * CLIENT-EVENTS-1: the RESULT receive goes on with after a launched run's output was read. A soft denial or the stream's
+ * own failure makes it PARTIAL (`downgraded_from` keeps the status the track said; a delivery without a RESULT line gets
+ * a PARTIAL one); the output's summary goes on as `client_output` and its token use as `client_usage`, which receive
+ * records on the attempt (recordReceive usage). Without a reading the result is returned as it was; without a RESULT
+ * line and nothing wrong it stays null. Never mutates.
+ * @param {object|null} result lib/logic/results.js parseResult
+ * @param {object|null} r the reading (outputLines)
+ * @returns {object|null}
+ */
+function applyOutput(result, r) {
+  if (!r || r.unread) return result;
+  const usage = usageOf(r.usage);
+  const output = { client: r.client, state: r.state ?? null, denials: (r.denials ?? []).map(oneLine), failure: r.failure ? oneLine(r.failure) : null };
+  const extra = { client_output: output, ...(usage ? { client_usage: usage } : {}) };
+  if (outputPartial(r)) {
+    const base = result ?? { line: null, status: null, extra: {} };
+    return { ...base, status: 'PARTIAL', ...(base.status && base.status !== 'PARTIAL' ? { downgraded_from: base.status } : {}), ...extra };
+  }
+  return result ? { ...result, ...extra } : null;
+}
+
+/**
+ * Marks a reserved attempt as running after tracks.launch succeeds (SEAM-5).
+ * Stores launched { at, pid, external_id, mode, role, heartbeat_file } for liveness checks. CLIENT-EVENTS-1 adds, each
+ * only when known (an older attempt has none and reads as before): pid_started (the launched pid's own start time, the
+ * pid-reuse check in lib/trackActivity.js launchedLife), output_file (the client run's event stream) and report_file.
+ */
+function markLaunched(
+  attempts,
+  { attemptId = null, now, sessionId = null, pid = null, mode = 'local', role = 'track', heartbeatFile = null, account = null, pidStarted = null, outputFile = null, reportFile = null } = {},
+) {
   const list = attempts ?? [];
   if (!list.length) return list;
   const idx = attemptId ? list.findIndex((x) => x.id === attemptId) : list.length - 1;
@@ -477,6 +565,9 @@ function markLaunched(attempts, { attemptId = null, now, sessionId = null, pid =
       ...(sessionId ? { external_id: sessionId } : {}),
       ...(heartbeatFile ? { heartbeat_file: heartbeatFile } : {}),
       ...(account ? { account } : {}),
+      ...(Number.isInteger(pid) && pid > 0 && typeof pidStarted === 'string' && pidStarted ? { pid_started: pidStarted } : {}),
+      ...(typeof outputFile === 'string' && outputFile ? { output_file: outputFile } : {}),
+      ...(typeof reportFile === 'string' && reportFile ? { report_file: reportFile } : {}),
     },
   };
   return [...list.slice(0, idx), next, ...list.slice(idx + 1)];
@@ -528,4 +619,8 @@ module.exports = {
   recordReceive,
   markLaunched,
   markLaunchFailed,
+  usageOf,
+  outputPartial,
+  outputLines,
+  applyOutput,
 };

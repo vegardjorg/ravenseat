@@ -1,0 +1,1 @@
+Added: A launched Codex or Antigravity track's event output is read at receive: a refused tool (soft denial) or a failed run marks the delivery PARTIAL with its own line, token use is kept on the attempt, and a launched process that died without a report shows as gone.

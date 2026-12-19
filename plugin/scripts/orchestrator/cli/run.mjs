@@ -133,17 +133,20 @@ function launchDescriptors(descriptors, { scratch = null, reason = 'fill', rollb
       failTask(prep.error);
       continue;
     }
-    const payload = TL.buildLaunchPayload(d, { root: GIT_ROOT, baseBranch: BASE, scratchpad: scratch, worktree: prep.worktree, mode: 'local', role: d.role ?? 'track', reason, pausedAccounts: pausedAccountsNow() });
+    // CLIENT-EVENTS-1: a client run with an events reader (Codex, Antigravity) gets output_file in its launch file.
+    const payload = CLN.withOutputFile(TL.buildLaunchPayload(d, { root: GIT_ROOT, baseBranch: BASE, scratchpad: scratch, worktree: prep.worktree, mode: 'local', role: d.role ?? 'track', reason, pausedAccounts: pausedAccountsNow() }));
     const res = CL.launchThroughClient(payload, launchCfg, { root: GIT_ROOT, launchDir: scratch });
     if (!res.ok) {
       failTask(res.error ?? 'launch failed');
       continue;
     }
     const now = new Date().toISOString();
+    // CLIENT-EVENTS-1: the launched pid's own start time (read now, while it runs), the output and the report file.
+    const facts = CLN.launchFacts(payload, res);
     edit((queue) => {
       const t = queue.tasks.find((x) => x.id === d.task_id);
       if (!t) return null;
-      t.attempts = AT.markLaunched(t.attempts, { attemptId: d.attempt_id ?? null, now, sessionId: res.externalId, pid: res.pid, mode: payload.mode, role: payload.role, heartbeatFile: res.heartbeatFile, account: res.account });
+      t.attempts = AT.markLaunched(t.attempts, { attemptId: d.attempt_id ?? null, now, sessionId: res.externalId, pid: res.pid, mode: payload.mode, role: payload.role, heartbeatFile: res.heartbeatFile, account: res.account, ...facts });
       return t;
     });
     logEvent(TL.launchedRow({ time: now, track: d.track_id, mode: payload.mode, role: payload.role, pid: res.pid, externalId: res.externalId, note: res.note }));
