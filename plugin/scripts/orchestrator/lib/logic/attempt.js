@@ -186,12 +186,10 @@ function rowsOfAttempt(x, rows, taskId) {
   // HN-8: only the rows of the attempt's own client, so its session_id is its worker's id. An attempt whose client no
   // adapter knows keeps the older rule (every row).
   const own = clientIdOf(x);
-  const inScope = (r) =>
-    r?.agent_id &&
-    (r.event === 'start' || r.event === 'done') &&
-    TK.isBuildAgent(r.agent_type) &&
-    Date.parse(r.time) >= from &&
-    (own == null || clientIdOf(r) === own);
+  const sameClient = (r) => own == null || clientIdOf(r) === own;
+  const anyClient = (r) =>
+    r?.agent_id && (r.event === 'start' || r.event === 'done') && TK.isBuildAgent(r.agent_type) && Date.parse(r.time) >= from;
+  const inScope = (r) => anyClient(r) && sameClient(r);
   // One labelled row is enough: a start row from before the transcript existed joins through the same agent's other rows.
   const agents = new Set(rows.filter((r) => inScope(r) && r.track === label).map((r) => r.agent_id));
   const byAgent = new Map();
