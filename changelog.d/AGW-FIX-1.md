@@ -1,0 +1,1 @@
+Fixed: Antigravity guards now block for real (a refusal or guard error answers a deny or terminate with exit 0, as agy 1.6.1 requires), built Antigravity agents load (tools as a YAML list), and tool names and CLI flags match agy 1.6.1.

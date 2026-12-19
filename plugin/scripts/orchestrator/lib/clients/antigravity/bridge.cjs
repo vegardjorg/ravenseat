@@ -10,12 +10,16 @@
 // module may only tighten the limits (`limits: { stdinMs, totalMs }`, each used when smaller), never widen them.
 // It starts no process and opens no network.
 //
-// Fail closed (fix round 1, security M1): every failure is exit 2 with one fixed line on stderr, and on a PreToolUse
-// event a deny answer on stdout as well, so a client that reads stdout and not the exit code still sees a deny. That
-// includes an uncaught exception or an unhandled rejection (a throw in a policy timer, EPIPE on stdout): main() installs
-// handlers that do the same and exit 2, where node itself would exit 1. ./hooks.js is loaded inside the guarded path, so
-// a failing require is exit 2 too. The payload and the error text are never printed (they can hold secrets). Whether
-// Antigravity treats exit 2 as a block is open question A2.
+// Fail closed (AGW-FIX-1, agy 1.6.1 docs hooks.md "Error handling"): a user or workspace hook that exits non-zero, times
+// out, crashes or prints invalid JSON FAILS OPEN in Antigravity, so exit 2 blocks nothing. Every failure therefore
+// prints the event's blocking answer on stdout and exits 0 (blockAnswer): on PreToolUse {"decision":"deny"}, on
+// PreInvocation and PostInvocation terminationBehavior "terminate" with an errorMessage step, and when the event is not
+// known (an unreadable payload, a refused policy path) the PreToolUse deny, which the other events ignore. Only the
+// events with no blocking form (SessionStart, PostToolUse, Stop) still exit 2. One fixed line goes to stderr either
+// way. That includes an uncaught exception or an unhandled rejection (a throw in a policy timer, EPIPE on stdout), the
+// hard deadline, a refused or unloadable policy module, and a failing require of ./hooks.js. stdout gets at most one
+// answer line (answerOnce): a crash after the answer keeps it and exits 0. The payload and the error text are never
+// printed (they can hold secrets).
 // The policy module is trusted host code from an explicit absolute path in hooks.json, never from stdin or the model.
 // AG-SEC-1 (audit 12.12, as codex/bridge.cjs after CX-INT-1b): trustedPolicyPath judges it by its REAL path
 // (fs.realpathSync, so a junction or symlink inside the folder that leads outside is refused), takes only a file named
@@ -45,22 +49,56 @@ const HARD_EXIT_MS = 9000;
 const FAILED = 'Ravenseat Antigravity bridge failed to evaluate this hook event. Check trusted policy and conversationId binding.\n';
 const DENY_REASON = 'Ravenseat guard could not evaluate this tool call, so it is denied (fail closed).';
 
-/** The event of the payload being evaluated, once known: the crash handlers use it to answer a deny on PreToolUse. */
-const current = { event: null };
+/**
+ * The event of the payload being evaluated, once known, and whether stdout has its answer line: the crash handlers and
+ * the hard deadline use both (one answer line at most; a second line would make the output invalid JSON).
+ */
+const current = { event: null, answered: false };
 
-/** Exit 2's answer: the fixed stderr line, and a deny on stdout when the event is PreToolUse. Never throws. */
-function failClosed(output, error, event) {
-  try {
-    if (event === 'PreToolUse') output.write(`${JSON.stringify({ decision: 'deny', reason: DENY_REASON })}\n`);
-  } catch {
-    // stdout is gone (EPIPE): the exit code still says no.
+/** The events whose hook output has no blocking form: a failure there can only exit non-zero (fail open). */
+const NO_BLOCK_FORM = new Set(['SessionStart', 'PostToolUse', 'Stop']);
+/** The events that block with terminationBehavior "terminate" (strict PreInvocationHookResult shape). */
+const TERMINATE_EVENTS = new Set(['PreInvocation', 'PostInvocation']);
+
+/**
+ * The answer that blocks on this event (agy 1.6.1 hooks.md), or null when the event has none. An unknown event (null:
+ * the payload could not be read) gets the PreToolUse deny: PreToolUse honours it, the strict events ignore it.
+ */
+function blockAnswer(event) {
+  if (TERMINATE_EVENTS.has(event)) {
+    return { injectSteps: [{ errorMessage: { userMessage: DENY_REASON } }], terminationBehavior: 'terminate' };
   }
+  if (NO_BLOCK_FORM.has(event)) return null;
+  return { decision: 'deny', reason: DENY_REASON };
+}
+
+/** Writes the one answer line; false when an answer was already written or stdout is gone (EPIPE). Never throws. */
+function answerOnce(output, answer) {
+  if (current.answered) return false;
+  try {
+    output.write(`${JSON.stringify(answer)}\n`);
+    current.answered = true;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The fail-closed answer: the event's blocking answer on stdout and exit 0, as Antigravity only blocks on exit 0; exit 2
+ * when the event has no blocking form or stdout is gone. The fixed line goes to stderr. Never throws.
+ */
+function failClosed(output, error, event) {
+  // A failure after the answer line (a policy timer that throws later) keeps that answer: exit 0, or Antigravity
+  // would drop it (a deny among them).
+  const answer = blockAnswer(event);
+  const code = current.answered || (answer && answerOnce(output, answer)) ? 0 : 2;
   try {
     error.write(FAILED);
   } catch {
-    // stderr is gone too: the exit code still says no.
+    // stderr is gone: the answer (or the exit code) still says no.
   }
-  return 2;
+  return code;
 }
 
 /**
@@ -106,7 +144,8 @@ function limitsFor(limits = {}, policyModule = {}) {
 }
 
 /**
- * One hook event: 0 with the answer on output, or 2 (failClosed) on any error.
+ * One hook event: 0 with the answer on output (a policy deny included), or failClosed's code on any error (0 with the
+ * event's blocking answer, 2 only for an event with no blocking form or a stdout that is gone).
  * @param {{ input: NodeJS.ReadableStream, output: { write: (s: string) => unknown }, error: { write: (s: string) => unknown },
  *   policyModule: { resolveContext: Function, decide: Function, limits?: object },
  *   limits?: { maxBytes?: number, stdinMs?: number, totalMs?: number } }} o
@@ -114,6 +153,7 @@ function limitsFor(limits = {}, policyModule = {}) {
 async function run({ input, output, error, policyModule, limits = {} }) {
   const { maxBytes, stdinMs, totalMs } = limitsFor(limits, policyModule);
   current.event = null;
+  current.answered = false;
   try {
     const answer = await withTimeout(
       (async () => {
@@ -127,8 +167,8 @@ async function run({ input, output, error, policyModule, limits = {} }) {
       // AG-SEC-1 (audit P1): a stdin that is still open at the deadline holds nothing after it.
       () => input.destroy?.(),
     );
-    output.write(`${JSON.stringify(answer)}\n`);
-    return 0;
+    if (answerOnce(output, answer)) return 0;
+    return failClosed(output, error, current.event);
   } catch {
     // The raw payload and the error text are left out on purpose: either can hold a secret.
     return failClosed(output, error, current.event);
@@ -146,64 +186,74 @@ function trustedPolicyPath(file, root = TRUSTED_ROOT) {
 
 const { isPolicyHost, exitWith } = trust;
 
-/** Uncaught errors end the hook with exit 2 and the fail-closed answer, never with node's exit 1. */
+/** The process ends with the fail-closed answer (exit 0 with a block, or 2): crashes, refusals and the hard deadline. */
+function failProcess(note) {
+  if (note) {
+    try {
+      process.stderr.write(note);
+    } catch {
+      // stderr is gone: the answer still says no.
+    }
+  }
+  return exitWith(failClosed(process.stdout, process.stderr, current.event));
+}
+
+/** Uncaught errors end the hook with the fail-closed answer, never with node's exit 1. */
 function installCrashHandlers() {
-  const crash = () => {
-    failClosed(process.stdout, process.stderr, current.event);
-    exitWith(2);
-  };
+  const crash = () => failProcess();
   process.on('uncaughtException', crash);
   process.on('unhandledRejection', crash);
 }
 
+/** Last line of defence: a policy that leaves a handle open cannot keep the hook running past ms, nor fail open. */
+function hardDeadline(ms) {
+  setTimeout(() => failProcess(), ms).unref();
+}
+
 /**
  * One hook run as the process, for a policy module main() has trusted and loaded (the e2e test host calls it with a
- * fixture, which main() refuses). Exit 2 until the answer is written; the process ends at the latest at hardMs.
+ * fixture, which main() refuses). Exit 2 until an answer is written; the process ends at the latest at hardMs.
  */
 async function serve(policyModule) {
   process.exitCode = 2;
   installCrashHandlers();
   if (!policyModule || typeof policyModule.resolveContext !== 'function' || typeof policyModule.decide !== 'function') {
-    process.stderr.write('Ravenseat Antigravity bridge could not load its trusted policy module.\n');
-    return exitWith(2);
+    return failProcess('Ravenseat Antigravity bridge could not load its trusted policy module.\n');
   }
-  // Last line of defence: a policy that leaves a handle open cannot keep the hook running past its deadline.
-  setTimeout(() => process.exit(process.exitCode ?? 2), limitsFor({}, policyModule).hardMs).unref();
+  hardDeadline(limitsFor({}, policyModule).hardMs);
   return exitWith(await run({ input: process.stdin, output: process.stdout, error: process.stderr, policyModule }));
 }
 
 async function main() {
   process.exitCode = 2;
-  setTimeout(() => process.exit(process.exitCode ?? 2), HARD_EXIT_MS).unref();
+  hardDeadline(HARD_EXIT_MS);
   // B8-4: the flag check is on its own line, so the line that names the computed path has no literal (the test picker's
   // seam check, scripts/codeScanner.mjs REPO_BOUND, would read a quote there as a repo path).
   const hasPolicy = process.argv.length === 4 && process.argv[2] === '--policy';
   const file = hasPolicy ? trustedPolicyPath(process.argv[3]) : null;
+  // AGW-FIX-1: a refused or unloadable policy is a deny (exit 0), not exit 2, which Antigravity would let through.
   if (!file) {
-    process.stderr.write('Usage: node bridge.cjs --policy <absolute trusted policy host (policy*.js or .cjs) in the orchestrator folder>\n');
-    return exitWith(2);
+    return failProcess('Usage: node bridge.cjs --policy <absolute trusted policy host (policy*.js or .cjs) in the orchestrator folder>\n');
   }
   let policyModule;
   try {
     // test-pick: computed load of the trusted policy module (path from argv, checked by trustedPolicyPath)
     policyModule = require(file);
   } catch {
-    process.stderr.write('Ravenseat Antigravity bridge could not load its trusted policy module.\n');
-    return exitWith(2);
+    return failProcess('Ravenseat Antigravity bridge could not load its trusted policy module.\n');
   }
   return serve(policyModule);
 }
 
 if (require.main === module) {
-  main().catch(() => {
-    failClosed(process.stdout, process.stderr, current.event);
-    exitWith(2);
-  });
+  main().catch(() => failProcess());
 }
 
 module.exports = {
   run,
   serve,
+  blockAnswer,
+  failClosed,
   readBounded,
   withTimeout,
   limitsFor,

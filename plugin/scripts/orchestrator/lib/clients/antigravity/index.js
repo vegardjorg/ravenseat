@@ -198,7 +198,7 @@ function missionAddendum() {
       SCRIPTS: ' Write scripts with `write_file` / `edit_file`, never with fragile inline shell quoting.',
       AUTOLOAD: '- `AGENTS.md`, `GEMINI.md`, and active plugin rules are loaded automatically: do not re-read them unless required.',
       READING: [
-        '- Search first (`grep_search`, `find_by_name`), then read targeted line ranges with `read_file` (`StartLine`/`EndLine`). Never read whole large files twice.',
+        '- Search first (`rg` or `git grep` via `run_command`, bounded output), then read targeted line ranges with `read_file` (`StartLine`/`EndLine`). Never read whole large files twice.',
         '- Keep `run_command` output bounded and stay inside the default sandbox (`BypassSandbox: false`). No shell sleep or polling loops.',
         '- Run `ravenseat gates` in the foreground via `run_command`; if it continues asynchronously, wait for the system completion notification instead of polling.',
       ].join('\n'),
