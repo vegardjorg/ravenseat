@@ -215,6 +215,35 @@ function relayWord() {
 }
 
 /**
+ * HN-5: how a Codex host is woken when `ravenseat wait` exits (cli/wait.mjs). Unknown: whether an interactive Codex
+ * session wakes on a background exit is not tried (readiness.automaticWakeupVerified), so no method is claimed here.
+ * @param {{ cli: string }} ctx
+ * @returns {string[]}
+ */
+function wakeLines({ cli }) {
+  return [
+    'Wakeup: unknown for a Codex host (not tried in a real run: does a Codex session wake when a background command exits?). ' +
+      `Do not count on it: check the board, or run ${cli} resolutions --unlogged, yourself.`,
+  ];
+}
+
+/**
+ * HN-5: how a Codex host runs the rescue pulse (cli/rescuePulse.mjs). No Codex schedule is known (not tried in a real
+ * run), so the prompt is run by hand at each interval.
+ * @param {{ prompt: string }} l lib/rescuePulse.js loopLines
+ * @returns {{ start: string[], stop: string }}
+ */
+function scheduleLines(l) {
+  return {
+    start: [
+      'No recurring schedule is known for a Codex host (not tried in a real run). Run this prompt in the orchestrator session at each interval:',
+      `  ${l.prompt}`,
+    ],
+    stop: 'stop running the prompt (no Codex schedule is known)',
+  };
+}
+
+/**
  * What is not verified on a real Codex yet (build plan A1 to A5); every flag turns true only after a recorded probe.
  *   hookBridgeRegistered     no Codex hook runs ./bridge.cjs (no setup writes ./setupPlan.js's plan)
  *   hookPayloadVerified      the payload and answer shapes in ./hooks.js are read from docs, not seen
@@ -296,6 +325,8 @@ module.exports = {
   dispatchHeader: HELPER_HEADER,
   isDispatchLine,
   relayWord,
+  wakeLines,
+  scheduleLines,
   missionAddendum: M.missionAddendum,
   missionPrompt: M.missionPrompt,
   quoteArg,

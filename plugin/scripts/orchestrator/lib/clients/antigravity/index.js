@@ -219,6 +219,35 @@ function missionAddendum() {
 }
 
 /**
+ * HN-5: how an Antigravity host is woken when `ravenseat wait` exits (cli/wait.mjs): build plan B8, from the docs only
+ * (run_command with WaitMsBeforeAsync, then a reactive wake). Not tried in a real run (READINESS.automaticWakeupVerified).
+ * @param {{ command: string }} ctx command: the whole wait command (`ravenseat wait --pulse`)
+ * @returns {string[]}
+ */
+function wakeLines({ command }) {
+  return [
+    `Wakeup (from the Antigravity docs, not tried in a real run): start ${command} with run_command and WaitMsBeforeAsync 500, ` +
+      'then stop calling tools; Antigravity is to wake this conversation when it ends. If it does not, check the board yourself.',
+  ];
+}
+
+/**
+ * HN-5: how an Antigravity host runs the rescue pulse (cli/rescuePulse.mjs): the `schedule` tool (facts.TOOLS.wait), from
+ * the docs only. How a recurring schedule is set and cancelled is not tried in a real run.
+ * @param {{ prompt: string }} l lib/rescuePulse.js loopLines
+ * @returns {{ start: string[], stop: string }}
+ */
+function scheduleLines(l) {
+  return {
+    start: [
+      'Start it in the orchestrator conversation with the schedule tool at each interval (from the Antigravity docs, not tried in a real run), with this prompt:',
+      `  ${l.prompt}`,
+    ],
+    stop: 'cancel the schedule in Antigravity (how is not tried in a real run)',
+  };
+}
+
+/**
  * What is not verified yet. Every flag turns true only after a real Antigravity run shows it (A1-A5). Whether the
  * adapter is registered is not a flag here: lib/clients/index.js clientIds() is the one answer to that.
  */
@@ -364,6 +393,9 @@ function forExecution(execution) {
     relayWord() {
       return 'send_message';
     },
+    // HN-5: the wakeup after `ravenseat wait` and the rescue pulse schedule, as text (docs only, not tried in a real run).
+    wakeLines,
+    scheduleLines,
     missionAddendum,
     hooks,
     cliEvents,

@@ -6,11 +6,14 @@
 //   ravenseat rescue status
 //
 // Why: when the queue stalls, a checklist pulse every few minutes (docs/pulse-checklist.md) keeps it moving. The
-// schedule is Claude Code's own /loop or CronCreate, never a timer of ours: `rescue on` only PRINTS the /loop line and
-// the CronCreate prompt (both run `pulse-check --until <end>`, so the loop ends itself, lib/ownerWait.js awayLoopTick)
-// and writes the marker <dataFolder>/rescue-pulse.json, so the owner-back rule of the away loop leaves it running. The
-// orchestrator session starts the loop; this command starts nothing. `rescue off` prints how to stop it (CronDelete or
-// ending the /loop) and marks it ended, so its next tick says LOOP END. `rescue status` says whether it runs.
+// schedule is the host's own, never a timer of ours: `rescue on` only PRINTS how the running host schedules it (HN-5:
+// the host adapter's scheduleLines; Claude Code: the /loop line and the CronCreate prompt; a host without the method:
+// the prompt to run by hand), each running `pulse-check --until <end>`, so the loop ends itself (lib/ownerWait.js
+// awayLoopTick), and writes the marker <dataFolder>/rescue-pulse.json, so the owner-back rule of the away loop leaves it
+// running. The orchestrator session starts the loop; this command starts nothing. `rescue off` prints how to stop it
+// (the adapter's stop words; Claude Code: CronDelete or ending the /loop) and marks it ended, so its next tick says
+// LOOP END. `rescue status` says whether it runs. The host is lib/hostSession.js hostClient (RAVENSEAT_HOST, else the
+// host the takeover recorded, else Claude Code).
 // Defaults: --every rescue.everyMin (5), --hours rescue.maxHours (10). A stalled queue shows in pulse-check's STUCK
 // lines (the stuck sweep); the stall offer that named this command was folded into them (GUARD-FOLD-B2).
 // Exit codes: 0, 2 on a usage error (nothing is written then).
@@ -46,6 +49,19 @@ function parseOn(args, setup) {
   return out;
 }
 
+/**
+ * HN-5: the running host's schedule text (its adapter's scheduleLines) for the loop lines `l`; a host without the method
+ * (or an unknown host id) gets the prompt to run by hand, never another host's tool names.
+ */
+function hostSchedule(l) {
+  const h = require('./lib/hostSession.js').hostClient();
+  if (typeof h?.scheduleLines === 'function') return h.scheduleLines(l);
+  return {
+    start: ['No schedule is known for this host. Run this prompt in the orchestrator session at each interval:', `  ${l.prompt}`],
+    stop: 'stop running the prompt',
+  };
+}
+
 function usage(text) {
   console.error(`ravenseat rescue: ${text}. ${USE}`);
   process.exit(2);
@@ -64,10 +80,7 @@ export function cmdRescue() {
     console.log(
       [
         `Rescue pulse: every ${o.everyMin} min until ${l.until} (${o.hours} h); it ends itself then. This command starts nothing.`,
-        'Start it in the orchestrator session with Claude Code\'s /loop:',
-        `  ${l.loop}`,
-        `Without /loop: CronCreate, cron "${l.cron}", recurring, with this prompt:`,
-        `  ${l.prompt}`,
+        ...hostSchedule(l).start,
         `Checklist: ${R.CHECKLIST}. Stop: ${CLI} rescue off.`,
       ].join('\n'),
     );
@@ -76,10 +89,11 @@ export function cmdRescue() {
   if (sub === 'off') {
     if (rest.length) usage(`unexpected argument "${rest[0]}"`);
     const had = R.markOff(FOLDER);
+    const stop = hostSchedule({ loop: '', cron: '', prompt: '' }).stop;
     console.log(
       had
-        ? 'Rescue pulse marked off: its next tick prints LOOP END. Stop it now: CronDelete the job (CronList shows its id), or end the /loop.'
-        : 'No rescue pulse recorded. A loop you started by hand stops with CronDelete (CronList shows its id) or by ending the /loop.',
+        ? `Rescue pulse marked off: its next tick prints LOOP END. Stop it now: ${stop}.`
+        : `No rescue pulse recorded. Stop a loop you started by hand: ${stop}.`,
     );
     return;
   }
