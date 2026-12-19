@@ -1,9 +1,10 @@
 // =============================================================
-// hostNeutralDefaults.test.ts: the last core readers that asked clientFor() without an id now read the host
-// (HN-10, plans/host-neutral-2026-12.md section 1a): the form P defaults (lib/hostSession.js hostClient), the form S
-// fallbacks with no row or attempt, and the default mission addendum. With RAVENSEAT_HOST=codex each reader, given
-// Claude-shaped input and no client, reads nothing Claude-shaped; with an unknown host id (hostClient() null) none
-// throws; with the Claude host they read as before. Pure: no process; files only in a temp folder.
+// hostNeutralDefaults.test.ts: the last core readers that asked clientFor() without an id now name their client
+// (HN-10, plans/host-neutral-2026-12.md section 1a). The form S fallbacks with no row or attempt and the default
+// mission addendum read the host: with RAVENSEAT_HOST=codex they read nothing Claude-shaped, and with an unknown host
+// id (hostClient() null) none throws. The form P defaults (the hook libraries) read the hook surface client
+// (lib/clients/hookSurface.js hookClient, fix round 2, review M1): a Claude hook payload is read as Claude under any
+// host, so the guard hooks never fail open. Pure: no process; files only in a temp folder.
 // =============================================================
 import fs from 'node:fs';
 import os from 'node:os';
@@ -28,6 +29,8 @@ const TG = require(`${ORCH}/lib/trackGuard.js`);
 const SP = require(`${ORCH}/lib/trackSpin.js`);
 const UHP = require(`${ORCH}/lib/userHookPowers.js`);
 const MT = require(`${ORCH}/missionText.js`);
+const HS = require(`${ORCH}/lib/clients/hookSurface.js`);
+const { clientFor } = require(`${ORCH}/lib/clients/index.js`);
 /* eslint-enable @typescript-eslint/no-require-imports */
 
 // Claude-shaped rows: an assistant turn with usage, and an open Read call (no result yet).
@@ -78,29 +81,55 @@ describe('HN-10: the readers that named no client read the host', () => {
     expect(TA.findTranscript(dir, 'a1')).toBe(sub);
   });
 
+  it('form P: the hook libraries default to the hook surface client (lib/clients/hookSurface.js), never the host', () => {
+    host('codex');
+    expect(HS.hookClient()).toBe(clientFor());
+    expect(HS.hookClient()).not.toBeNull();
+  });
+
+  // Review M1 (fix round 2): a Claude hook passes no client and reads its own payload, so a non-Claude host
+  // (RAVENSEAT_HOST or a recorded takeover) must not make the guard hooks read nothing and pass.
+  for (const id of ['codex', 'nope']) {
+    describe(`a Claude hook under host "${id}" still reads its Claude payload (form P)`, () => {
+      it('the track-end gate still finds the transcript and blocks an empty delivery', () => {
+        host(id);
+        const tp = TG.subagentTranscript({ agent: { id: 'a1' }, transcript: path.join(dir, 'S1.jsonl') }, fs.existsSync);
+        expect(tp).toBe(sub);
+        const empty = `${READ}\n`;
+        expect(CG.hasEndLine({ text: empty })).toBe(false);
+        expect(CG.hasEndLine({ text: TEXT })).toBe(true);
+        expect(CG.assessEndGate({ agentType: 'track', commits: 0, hasEndLine: false, alreadyBlocked: false })).toMatchObject({ decision: 'block' });
+      });
+
+      it('approvalWait, contextGuard, trackGuard, readFirstReminder, eventRows, toolTrouble read as with the Claude host', () => {
+        host(id);
+        expect(AW.pendingToolUse(TEXT)).toEqual({ id: 'toolu_1', tool: 'Read' });
+        expect(AW.subagentDir(path.join(dir, 'S1.jsonl'))).toBe(path.join(dir, 'S1', 'subagents'));
+        expect(CG.countTurns(TEXT).n).toBeGreaterThan(0);
+        expect(TG.lastContext(TEXT)).not.toBeNull();
+        expect(RF.readPaths(TEXT)).toEqual(['/repo/docs/a.md']);
+        expect(ER.sessionReading(STATUS)).toMatchObject({ session_id: 'S', usd: 1.5 });
+        expect(Object.keys(TT.record({}, DENIED))).toEqual(['ag1']);
+      });
+    });
+  }
+
+  it('form P: a passed adapter without hooks or transcripts reads nothing, and the push checks refuse (fail closed, no child)', async () => {
+    const bare = { id: 'bare' };
+    expect(AW.pendingToolUse(TEXT, { client: bare })).toBeNull();
+    expect(AW.subagentDir(path.join(dir, 'S1.jsonl'), { client: bare })).toBeNull();
+    expect(CG.countTurns(TEXT, null, { client: bare })).toEqual({ n: 0, last: null });
+    expect(TG.lastContext(TEXT, { client: bare })).toBeNull();
+    expect(TG.subagentTranscript({ agent: { id: 'a1' }, transcript: path.join(dir, 'S1.jsonl') }, fs.existsSync, { client: bare })).toBeNull();
+    expect(ER.sessionReading(STATUS, Date.now(), bare)).toBeNull();
+    expect(TT.record({}, DENIED, Date.now(), null, null, bare)).toEqual({});
+    expect(AM.reassess({ command: 'git push origin main', cwd: dir }, { client: bare })).toEqual({ ok: false, why: 'the guard could not check it again' });
+    expect(await UHP.decideWithGuard('git push origin main', { root: dir, client: bare })).toEqual({ decision: 'deny', reason: expect.stringContaining('no hook reader') });
+  });
+
   for (const id of ['codex', 'nope']) {
     const what = id === 'codex' ? 'a codex host reads nothing Claude-shaped' : 'an unknown host id (hostClient() null) reads nothing and never throws';
     describe(what, () => {
-      it('form P: approvalWait, contextGuard, trackGuard, readFirstReminder, eventRows, toolTrouble', () => {
-        host(id);
-        expect(AW.pendingToolUse(TEXT)).toBeNull();
-        expect(AW.subagentDir(path.join(dir, 'S1.jsonl'))).toBeNull();
-        expect(AW.waitingAgents(path.join(dir, 'S1', 'subagents'), { maxIdleMs: 0 })).toEqual([]);
-        expect(CG.countTurns(TEXT)).toEqual({ n: 0, last: null });
-        expect(CG.countCompactions(TEXT)).toBe(0);
-        expect(TG.lastContext(TEXT)).toBeNull();
-        expect(TG.subagentTranscript({ agent: { id: 'a1' }, transcript: path.join(dir, 'S1.jsonl') }, fs.existsSync)).toBeNull();
-        expect(RF.readPaths(TEXT)).toEqual([]);
-        expect(RF.missionOf(TEXT)).toBe('');
-        expect(ER.sessionReading(STATUS)).toBeNull();
-        expect(TT.record({}, DENIED)).toEqual({});
-      });
-
-      it('form P: the push re-check and the push judge refuse without the host hook reader (fail closed, no child)', async () => {
-        host(id);
-        expect(AM.reassess({ command: 'git push origin main', cwd: dir })).toEqual({ ok: false, why: 'the guard could not check it again' });
-        expect(await UHP.decideWithGuard('git push origin main', { root: dir })).toEqual({ decision: 'deny', reason: expect.stringContaining('no hook reader') });
-      });
 
       it('form S: timeCost, eventRows usage, eventStatistics, fixRound, trackActivity, trackSpin', () => {
         host(id);

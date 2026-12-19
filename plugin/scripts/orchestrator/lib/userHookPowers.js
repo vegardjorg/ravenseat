@@ -237,8 +237,8 @@ function powerRow({ event, hook, power, result, detail, now = Date.now() }) {
  * The push guard's decision for `git <argv>` as the main session would run it (hook-push-guard.mjs decideShell, loaded as
  * a library): the secret scan, push-check's verdict (base health, the full gate or its proof), the push mode's own
  * question and every other rule of the guard. null = the guard says nothing (the push may run). Fails closed.
- * `client` is the adapter that reads the payload (HN-3b, form P: a bridge passes its own; default: the host's,
- * lib/hostSession.js hostClient, HN-10; an unknown host id has none: a refusal).
+ * `client` is the adapter that reads the payload (HN-3b, form P: a bridge passes its own; default: the hook surface
+ * client, lib/clients/hookSurface.js hookClient, HN-10, the format hook-push-guard.mjs reads; one without hooks: a refusal).
  * @returns {Promise<{ decision: string, reason: string }|null>}
  */
 async function decideWithGuard(command, { root, client }) {
@@ -246,7 +246,7 @@ async function decideWithGuard(command, { root, client }) {
     globalThis.RAVENSEAT_HOOK_LIBRARY = true;
     const { pathToFileURL } = require('node:url');
     const { decideShell } = await import(pathToFileURL(path.join(__dirname, '..', 'hook-push-guard.mjs')).href);
-    const HK = (client ?? require('./hostSession.js').hostClient())?.hooks;
+    const HK = (client ?? require('./clients/hookSurface.js').hookClient())?.hooks;
     // AUDIT-1812E-AFTER-1: a client with no hook reader cannot be judged: a clear refusal, never a pass.
     if (!HK || typeof HK.read !== 'function') return { decision: 'deny', reason: 'the push guard could not judge the push (this client has no hook reader)' };
     const p = HK.read({ tool_name: 'Bash', tool_input: { command }, cwd: root, session_id: 'user-hook' });

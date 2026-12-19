@@ -36,10 +36,11 @@ const path = require('node:path');
  * The client adapter (0w W2b1): the transcript rows (its entries) and the subagent file names (its transcripts) are
  * its format. Asked on first use, so the read guard pays only for what it calls.
  * HN-3b (form P, plans/host-neutral-2026-12.md): the readers also take the adapter as a `client` option, so a Codex or
- * Antigravity bridge passes its own; the Claude hooks pass none and get this default: the host's adapter
- * (lib/hostSession.js hostClient, HN-10), null for an unknown host id. A null one reads nothing.
+ * Antigravity bridge passes its own; the Claude hooks pass none and get this default: the hook surface client
+ * (lib/clients/hookSurface.js hookClient, HN-10 round 2), never the host, so the guards read their own payload under
+ * any host. A passed adapter without transcripts or entries reads nothing.
  */
-const defaultClient = () => require('./hostSession.js').hostClient();
+const defaultClient = () => require('./clients/hookSurface.js').hookClient();
 
 /** Agent types the context guard applies to (the queue's track agents). */
 const CONTEXT_TYPES = new Set(['track', 'track-d']);

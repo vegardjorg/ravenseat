@@ -15,7 +15,7 @@
 // permission prompts" below), with the tool, the first command word and the permission mode only.
 //
 // The transcript rows and the subagent file names are read through the client adapter (its entries and transcripts,
-// 0w W2b1; the host's by default, HN-10), never directly.
+// 0w W2b1; the hook surface client's by default, HN-10), never directly.
 // Kept apart from queueLogic.js, so the hook loads next to nothing. Used by: hook-approval-wait.mjs, queue-board.mjs.
 // =============================================================
 
@@ -28,10 +28,11 @@ const path = require('node:path');
 /**
  * The client adapter (0w W2b1): the transcript rows and the subagent file names are its format, read on first use.
  * HN-3b (form P, plans/host-neutral-2026-12.md): the readers also take it as a `client` option, so a Codex or
- * Antigravity bridge passes its own; the Claude hooks pass none and get this default: the host's adapter
- * (lib/hostSession.js hostClient, HN-10), null for an unknown host id. A null or partial adapter reads nothing.
+ * Antigravity bridge passes its own; the Claude hooks pass none and get this default: the hook surface client
+ * (lib/clients/hookSurface.js hookClient, HN-10 round 2), never the host, so a hook reads its own payload under any
+ * host. A partial adapter that is passed in reads nothing.
  */
-const defaultClient = () => require('./hostSession.js').hostClient();
+const defaultClient = () => require('./clients/hookSurface.js').hookClient();
 
 const FILE = 'approval-waits.json';
 /** How much of the end of a transcript is read: the last tool call and its result are always near the end. */

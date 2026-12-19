@@ -229,10 +229,10 @@ const SESSION_KEEP = 40;
 
 /**
  * The reading from the status line input, or null when it has no session id or no cost. `client` (form P in
- * plans/host-neutral-2026-12.md): the adapter whose hook payload this is; the host's (lib/hostSession.js hostClient,
- * HN-10) when left out. A client without hooks.status, or none (an unknown host id), gives null.
+ * plans/host-neutral-2026-12.md): the adapter whose hook payload this is; the hook surface client
+ * (lib/clients/hookSurface.js hookClient, HN-10; the status line's) when left out. A client without hooks.status gives null.
  */
-function sessionReading(input, now = Date.now(), client = require('./hostSession.js').hostClient()) {
+function sessionReading(input, now = Date.now(), client = require('./clients/hookSurface.js').hookClient()) {
   // The payload in the core's names (lib/clients/claude/hookInput.js status, through the adapter).
   if (typeof client?.hooks?.status !== 'function') return null;
   const s = client.hooks.status(input);
