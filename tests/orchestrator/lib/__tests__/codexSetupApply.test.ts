@@ -229,6 +229,32 @@ describe('never: a write without --apply, or an apply that removes a user entry'
     expect(fs.readdirSync(elsewhere)).toEqual([]);
   });
 
+  it('undo refuses a backup that is a junction to a planted copy, even when that copy matches its record', () => {
+    writeHooks(USER);
+    const r = SA.applyHooks({ plan: POSIX_PLAN(), home, backupRoot, apply: true, now: NOW });
+    const applied = fs.readFileSync(hookFile());
+    // The planted folder holds a valid record and previous copy, so only the link refusal stops the undo.
+    const planted = path.join(tmp, 'planted-backup');
+    fs.cpSync(r.backup, planted, { recursive: true });
+    fs.rmSync(r.backup, { recursive: true });
+    junction(planted, r.backup);
+    const snap = snapshot(planted);
+    expect(() => SA.undoApply({ home, backupRoot, id: ID })).toThrow(/is a link or not a folder: nothing was changed/);
+    expect(() => SA.undoApply({ home, backupRoot, id: ID, apply: true })).toThrow(/is a link or not a folder: nothing was changed/);
+    expect(fs.readFileSync(hookFile()).equals(applied)).toBe(true);
+    expect(snapshot(planted)).toEqual(snap);
+  });
+
+  it('undo refuses a backup id that names a file, not a folder', () => {
+    writeHooks(USER);
+    const r = SA.applyHooks({ plan: POSIX_PLAN(), home, backupRoot, apply: true, now: NOW });
+    const applied = fs.readFileSync(hookFile());
+    fs.rmSync(r.backup, { recursive: true });
+    fs.writeFileSync(r.backup, '{}');
+    expect(() => SA.undoApply({ home, backupRoot, id: ID, apply: true })).toThrow(/is a link or not a folder: nothing was changed/);
+    expect(fs.readFileSync(hookFile()).equals(applied)).toBe(true);
+  });
+
   it('keeps the backup and the record in the data folder, never in the Codex folder', () => {
     writeHooks(USER);
     const r = SA.applyHooks({ plan: POSIX_PLAN(), home, backupRoot, apply: true, now: NOW });
