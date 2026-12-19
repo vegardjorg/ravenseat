@@ -221,7 +221,8 @@ const orchestrator = L.orchestratorStatus(cursor, NOW);
 let gone = [];
 try {
   // HN-2: each attempt's transcript through its own client (transcriptFinder over transcriptsOf); a client without
-  // transcripts is unknown, never gone.
+  // transcripts is unknown, never gone. HN-8: the cursor's session belongs to its recorded `host`, and goneAgent compares
+  // it (and the ended sessions) only with attempts of the same client.
   const ACT = require('./lib/trackActivity.js');
   gone = ACT.goneAttempts({
     tasks,

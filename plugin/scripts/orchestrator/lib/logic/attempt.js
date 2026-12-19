@@ -141,6 +141,41 @@ function reserve(attempts, o) {
   return { attempts: [...closed, attempt], attempt, created: true };
 }
 
+/**
+ * HN-8: the client id a time log row, an attempt or a cursor's `host` belongs to (lib/clients/index.js source(): a record
+ * without a client field is the legacy client, whose hooks wrote every older row), or null for a client no adapter has.
+ * Agent and session ids are compared only within one client, so a Codex thread id never meets a Claude agent id.
+ * @param {string|null|undefined|{ client?: string|null }} rowOrId
+ * @returns {string|null}
+ */
+function clientIdOf(rowOrId) {
+  try {
+    return require('../clients/index.js').source(rowOrId)?.id ?? null;
+  } catch {
+    return null; // error-ignored: an unreadable registry knows no client, so nothing is compared
+  }
+}
+
+/**
+ * HN-8: one agent row of the time log as every client writes it (hook-time.mjs for Claude; the Codex and Antigravity
+ * event readers' agentRow for a bridge): `agent_id` is the worker's own id (Claude agent id, Codex thread id,
+ * Antigravity conversationId) and `client` says whose id it is. Older rows have no `client` and read as the legacy client.
+ * @param {{ client: string, agentId: string|null, agentType?: string|null, event: 'start'|'done', time: string,
+ *   wave?: string, track?: string|null }} o
+ */
+function agentRow({ client, agentId, agentType = null, event, time, wave = 'unknown', track = null }) {
+  return {
+    schema_v: 1,
+    time,
+    wave,
+    track: track ?? (String(agentId ?? '').slice(0, 12) || 'unknown'),
+    event,
+    agent_id: agentId ?? null,
+    agent_type: agentType ?? null,
+    client,
+  };
+}
+
 /** The track label an attempt's agent logs under: `<id>`, or `<id>-r<N>` for a round (the mission's prompt file). */
 const labelFor = (taskId, round) => (round ? `${taskId}-r${round}` : taskId);
 
@@ -148,8 +183,13 @@ const labelFor = (taskId, round) => (round ? `${taskId}-r${round}` : taskId);
 function rowsOfAttempt(x, rows, taskId) {
   const label = labelFor(taskId, x.round);
   const from = Date.parse(x.reserved);
-  const inScope = (r) =>
+  // HN-8: only the rows of the attempt's own client, so its session_id is its worker's id. An attempt whose client no
+  // adapter knows keeps the older rule (every row).
+  const own = clientIdOf(x);
+  const sameClient = (r) => own == null || clientIdOf(r) === own;
+  const anyClient = (r) =>
     r?.agent_id && (r.event === 'start' || r.event === 'done') && TK.isBuildAgent(r.agent_type) && Date.parse(r.time) >= from;
+  const inScope = (r) => anyClient(r) && sameClient(r);
   // One labelled row is enough: a start row from before the transcript existed joins through the same agent's other rows.
   const agents = new Set(rows.filter((r) => inScope(r) && r.track === label).map((r) => r.agent_id));
   const byAgent = new Map();
@@ -298,7 +338,8 @@ function branchHolders(list, branch) {
  * Friction: none. A line in the pulse check and the takeover (0 tokens, never a stop), so on with no setting; it uses
  * limits.silentMin, whose 0 turns it off with SILENT.
  * @param {{ attempt: object|null, transcript: { session: string|null, mtimeMs: number|null }|null, lastRowMs?: number|null,
- *   ended?: Iterable<string>, cursor?: { session_id?: string, session_id_time?: number }|null, now: number, quietMin: number,
+ *   ended?: Iterable<string|{ session_id: string, client?: string|null }>,
+ *   cursor?: { session_id?: string, session_id_time?: number, host?: string }|null, now: number, quietMin: number,
  *   launch?: { pid?: number|null, pidDead?: boolean, heartbeat?: boolean, beatMs?: number|null, atMs?: number|null,
  *     outMs?: number|null, delivered?: boolean }|null }} x
  * @returns {null | { agent: string|null, quietMs: number, sign: 'session-ended'|'new-session'|'launched-dead',
@@ -320,8 +361,17 @@ function goneAgent({ attempt, transcript, lastRowMs = null, ended = [], cursor =
   const last = Math.max(...times);
   if (now - last < quietMin * 60_000) return null;
   const base = { agent: attempt.session_id ?? null, quietMs: now - last };
-  if (session && new Set(ended).has(session)) return { ...base, sign: 'session-ended' };
-  const bound = cursor?.session_id;
+  // HN-8: the session signs compare ids within the attempt's own client only. An ended entry is a session id of the
+  // legacy client (a string) or { session_id, client }; the cursor's session belongs to its `host`. A client no adapter
+  // knows compares nothing, so only the launch sign can speak for it.
+  const client = clientIdOf(attempt);
+  const ownEnded = new Set(
+    [...(ended ?? [])]
+      .filter((e) => client != null && clientIdOf(typeof e === 'string' ? null : e) === client)
+      .map((e) => (typeof e === 'string' ? e : e?.session_id)),
+  );
+  if (session && ownEnded.has(session)) return { ...base, sign: 'session-ended' };
+  const bound = client != null && cursor && clientIdOf(cursor.host ?? null) === client ? cursor.session_id : null;
   if (session && bound && bound !== session && Number(cursor.session_id_time) > last) return { ...base, sign: 'new-session' };
   if (!launchSign) return null;
   const pid = Number.isInteger(launch.pid) && launch.pid > 0 ? { pid: launch.pid } : {};
@@ -620,6 +670,8 @@ module.exports = {
   continueRound,
   branchHolders,
   goneAgent,
+  clientIdOf,
+  agentRow,
   goneLine,
   goneWhy,
   porcelainPaths,

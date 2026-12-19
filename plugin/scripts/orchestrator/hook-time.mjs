@@ -5,7 +5,8 @@
 // Called by Claude Code hooks in .claude/settings.json (SubagentStart and SubagentStop). Reads hook JSON from stdin and
 // writes one line to the time log (config().timeLog in mainTree, default scripts/.queue/times.jsonl; QUEUE_TIME_LOG
 // overrides) in the log-time.mjs format:
-//   start:  { time, wave, track, event: "start", agent_id, agent_type }
+//   start:  { time, wave, track, event: "start", agent_id, agent_type, client } (HN-8: client is the hook's adapter id;
+//           an older row without it reads as the legacy client, lib/clients/index.js source())
 //   done: { ..., event: "done", cumulative: true, duration_s, active_s, idle_gaps, toolCall, modelTurns, model,
 //             byModel { <model>: { turns, tokens, cost_usd } }, tools { <name>: { calls, errors } },
 //             api_errors { rate_limit, overloaded, other }, cache_expiry, cache_expiry_usd (the extra cost of the
@@ -119,6 +120,26 @@ const linesOf = (file) => require('./lib/clients/index.js').clientFor().transcri
 
 /** The session name the stop-started auto-receive's decisions are logged under (the source). */
 export const RECEIVE_SOURCE = 'subagent-stop';
+
+/**
+ * HN-8: the base time log row for one SubagentStart or SubagentStop, in the shared shape (lib/logic/attempt.js agentRow):
+ * `client` is the id of the adapter whose hook this is, so the gone reader compares this agent id only with ids of the
+ * same client. The track is the mission's label, else the agent id's first 12 characters.
+ * @param {{ client: string, input: { agent?: { id?: string|null, type?: string|null } }, event: 'start'|'done',
+ *   wave: string, track?: string|null, time?: string }} o
+ */
+export function hookRow({ client, input, event, wave, track = null, time = new Date().toISOString() }) {
+  return require('./lib/logic/attempt.js').agentRow({
+    client,
+    agentId: input?.agent?.id ?? null,
+    // bare name: "ravenseat:track" is logged as "track"
+    agentType: require('./lib/projectRoot.js').bareAgentType(input?.agent?.type) ?? null,
+    event,
+    time,
+    wave,
+    track,
+  });
+}
 /** lib/autonomy.js LOCK_FILE (not exported there): the lock autoReceiveStep takes. */
 const AUTO_LOCK_FILE = 'auto-transitions.lock';
 
@@ -298,7 +319,8 @@ async function main() {
     return;
   }
   // The payload in the core's names (lib/clients/claude/hookInput.js, through the adapter).
-  const input = require('./lib/clients/index.js').clientFor().hooks.read(JSON.parse((await readStdin()) || '{}'));
+  const adapter = require('./lib/clients/index.js').clientFor();
+  const input = adapter.hooks.read(JSON.parse((await readStdin()) || '{}'));
   const event = input.event === 'SubagentStart' ? 'start' : input.event === 'SubagentStop' ? 'done' : null;
   if (!event) return;
   // QUEUE_TIME_LOG overrides the log file (tests), as in log-time.mjs and queue.mjs (timeLog() reads it).
@@ -353,16 +375,7 @@ async function main() {
   } catch {
     stat = null;
   }
-  const summaryId = String(input.agent.id ?? '').slice(0, 12) || 'unknown';
-  const row = {
-    schema_v: 1,
-    time: new Date().toISOString(),
-    wave,
-    track: stat?.track ?? summaryId,
-    event,
-    agent_id: input.agent.id ?? null,
-    agent_type: require('./lib/projectRoot.js').bareAgentType(input.agent.type) ?? null, // bare name: "ravenseat:track" is logged as "track"
-  };
+  const row = hookRow({ client: adapter.id, input, event, wave, track: stat?.track ?? null });
   Object.assign(row, T.runSettingsFor?.({ agentType: input.agent.type, root: input.cwd || process.cwd(), hookEffort: input.effort?.level ?? null, observedTtl: stat?.cache_ttl ?? null }));
   if (event === 'done' && stat) {
     const { track: _track, ...counts } = stat;

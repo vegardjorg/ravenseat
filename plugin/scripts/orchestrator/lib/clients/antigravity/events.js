@@ -11,6 +11,7 @@
 //   initial(attemptId)   the state for one attempt
 //   reduce(state, event) the next state; an event after a terminal state throws (a late event never reopens a run)
 //   finish(state, exit)  the state reconciled with the process's exit code and signal
+//   agentRow(state, o)   HN-8: the time log row a future bridge appends (conversationId as agent_id, client antigravity)
 // Pure; it reads no stream and starts no process. Tested in lib/__tests__/antigravityAdapter.test.ts.
 // =============================================================
 'use strict';
@@ -153,4 +154,17 @@ function finish(state, { exitCode, signal = null }) {
   return state;
 }
 
-module.exports = { parse, parseUsage, initial, reduce, finish };
+/**
+ * HN-8: the time log row an Antigravity bridge writes for this run (lib/logic/attempt.js agentRow): `agent_id` is the
+ * conversationId from the init or step_update event and `client` is antigravity, so the gone reader compares it only with
+ * Antigravity ids. Throws before the stream named a conversation. The field is the prototype's, still to be seen in a
+ * real run (open question A1).
+ * @param {{ session: string|null }} state
+ * @param {{ event: 'start'|'done', time: string, wave?: string, track?: string|null, agentType?: string }} o
+ */
+function agentRow(state, { event, time, wave, track = null, agentType = 'track' }) {
+  if (typeof state?.session !== 'string' || !state.session) throw new Error('No Antigravity conversationId yet');
+  return require('../../logic/attempt.js').agentRow({ client: 'antigravity', agentId: state.session, agentType, event, time, wave, track });
+}
+
+module.exports = { parse, parseUsage, initial, reduce, finish, agentRow };

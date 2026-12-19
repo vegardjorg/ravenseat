@@ -10,6 +10,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - `ravenseat setup --client antigravity` gives the plain "not under git" message outside a project, keeps the old folder if an undo fails, and maps Read, Write and Edit to the tool names the Antigravity mission uses; a Codex or Antigravity task is launched only when the launcher is on for tracks.
 - A Codex or Antigravity task that fill launches now gets its own client's protocol wording instead of Claude's.
 - The board works better in a narrow window (Checks rows stack with the action in view, view tabs wrap, count badges no longer cover tab names), Dependencies no longer logs a style error, timeline labels on "waits on you" bars are readable, and "nothing in the focus is ready" shows as one calm warning everywhere.
+- The gone-agent warning compares session and agent ids only within one client, so a Codex or Antigravity track is never called gone because of a Claude session; time log rows now name the client that wrote them.
 
 ### Added
 - Host-neutral RAVENSEAT_PROJECT_DIR and RAVENSEAT_PLUGIN_ROOT are read before CLAUDE_PROJECT_DIR and CLAUDE_PLUGIN_ROOT, with the same checks; gate commands never get RAVENSEAT_PROJECT_DIR.

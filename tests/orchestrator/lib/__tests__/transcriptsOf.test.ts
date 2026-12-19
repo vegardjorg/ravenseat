@@ -209,7 +209,8 @@ describe('gone reader: goneReading per attempt client', () => {
     const stale = staleFile();
     const of = (x: unknown) => ((x as Row)?.client === 'codex' ? codexTr : null);
     const find = (_id: string, _a: Row, tr: Reader) => (tr === codexTr ? stale : null);
-    const rows = [{ event: 'session', trigger: 'end', session_id: 'codex-session', time: OLD }];
+    // HN-8: the codex session's end row carries its client; a row without one is a claude session.
+    const rows = [{ event: 'session', trigger: 'end', session_id: 'codex-session', time: OLD, client: 'codex' }];
     const r = TA.goneReading({ ...base, rows, tasks: [task({ client: 'codex' })], find, transcriptsOf: of });
     expect(r.unknown).toEqual([]);
     expect(r.gone[0]).toMatchObject({ id: 'T', sign: 'session-ended' });
