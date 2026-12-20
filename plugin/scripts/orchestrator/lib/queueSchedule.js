@@ -173,14 +173,46 @@ const iso = (ms) => new Date(ms).toISOString();
  * @returns {object} see the test for the shape: now, rough, slots, answer, tasks, unscheduled, proposed, steps, end,
  *   night, precision
  */
+const HEAVY_TASK_KEYS = new Set(['mission', 'attempts', 'review_items', 'changelog', 'cost']);
+const TERMINAL_STATUS = new Set(['done', 'cancelled']);
+
+/**
+ * BOARD-TIMELINE-SLIM-1: lightweight copy of the queue for one schedule() simulation run (avoids JSON round-tripping
+ * 1,500+ tasks on every Monte Carlo run). Keeps `{ id, status }` stubs for done/cancelled tasks so `depends_on`
+ * checks stay intact, and shallow-copies open/active tasks without heavy text/log blobs.
+ */
+function slimQueueForSchedule(queue) {
+  const src = queue ?? {};
+  const tasks = [];
+  for (const o of Array.isArray(src.tasks) ? src.tasks : []) {
+    if (!o) continue;
+    if (TERMINAL_STATUS.has(o.status)) {
+      tasks.push({ id: o.id, status: o.status });
+      continue;
+    }
+    const copy = {};
+    for (const [k, v] of Object.entries(o)) {
+      if (!HEAVY_TASK_KEYS.has(k)) copy[k] = v;
+    }
+    tasks.push(copy);
+  }
+  return {
+    projects: src.projects ?? {},
+    focus: src.focus,
+    question: src.question,
+    night: src.night,
+    limits: { ...(src.limits ?? {}) },
+    resolved: Array.isArray(src.resolved) ? [...src.resolved] : [],
+    tasks,
+  };
+}
+
 function schedule(queue, option = {}) {
   const now = option.now ?? Date.now();
   const tz = option.tz ?? L.NIGHT_TZ;
   const model = option.model ?? ratioModel(queue, { now });
   const lengthOf = typeof option.minutesOf === 'function' ? option.minutesOf : (_o, d) => d.minutes;
-  const q = JSON.parse(JSON.stringify(queue ?? {}));
-  q.tasks = Array.isArray(q.tasks) ? q.tasks : [];
-  q.resolved = Array.isArray(q.resolved) ? q.resolved : [];
+  const q = slimQueueForSchedule(queue);
 
   // ---- Slots: min(maxConcurrent, quota, load). maxDPlus, maxDb and conflicts are selectNext's own. ----
   const g = { ...L.DEFAULT_LIMITS, ...(q.limits ?? {}) };

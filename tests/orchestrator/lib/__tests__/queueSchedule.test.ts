@@ -322,6 +322,27 @@ describe('queueSchedule: focus steps and what cannot be scheduled', () => {
     expect(JSON.stringify(q)).toBe(before);
   });
 
+  it('BOARD-TIMELINE-SLIM-1: keeps depends_on against done tasks after slimming heavy blobs', () => {
+    const q = queueOf([
+      task('D1', {
+        status: 'done',
+        done: '2026-09-30T10:00:00Z',
+        mission: 'x'.repeat(50_000),
+        attempts: [{ n: 1 }],
+        review_items: [{ key: 'r#1:L1' }],
+        changelog: [{ at: '2026-09-30T10:00:00Z' }],
+        cost: { usd: 5 },
+      }),
+      task('W1', { depends_on: ['D1'] }),
+      task('W2', { depends_on: ['MISSING'] }),
+    ]);
+    const before = JSON.stringify(q);
+    const s = run(q);
+    expect(s.tasks.map((r) => r.id)).toEqual(['W1']);
+    expect(s.unscheduled.map((x) => x.id)).toEqual(['W2']);
+    expect(JSON.stringify(q)).toBe(before);
+  });
+
   it('says how rough it is in one honest line, and the text has no date per task', () => {
     const q = focusQueue();
     (q as { focus: Record<string, unknown> }).focus.continue_when_empty = true;

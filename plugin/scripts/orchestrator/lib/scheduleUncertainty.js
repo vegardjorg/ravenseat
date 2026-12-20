@@ -216,6 +216,16 @@ function uncertainty(queue, option = {}) {
  * t is running; otherwise waiting. Cancelled, proposed and external tasks, owner questions and the focus are left out
  * (their history is not kept). Returns the copy and the ids open at t that have been done since (the step to score).
  */
+const HEAVY_TASK_KEYS = new Set(['mission', 'attempts', 'review_items', 'changelog', 'cost']);
+
+function slimTaskCopy(o0) {
+  const o = {};
+  for (const [k, v] of Object.entries(o0)) {
+    if (!HEAVY_TASK_KEYS.has(k)) o[k] = v;
+  }
+  return o;
+}
+
 function asOf(queue, t) {
   const tasks = [];
   const scored = [];
@@ -226,12 +236,23 @@ function asOf(queue, t) {
     const done = o0.status === 'done' ? msOf(o0.done) : null;
     if (o0.status === 'done' && done == null) continue;
     if (!(o0.status === 'done' || OPEN.has(o0.status))) continue;
-    const o = JSON.parse(JSON.stringify(o0));
-    o.waiting_on = [];
     if (done != null && done <= t) {
-      tasks.push(o);
+      // Done before `t`: keep only the fields ratioModel/poolsOf/depends_on read (avoids deep-cloning blobs).
+      tasks.push({
+        id: o0.id,
+        status: 'done',
+        class: o0.class,
+        estimate: o0.estimate,
+        size: o0.size,
+        added_at: o0.added_at,
+        started: o0.started,
+        done: o0.done,
+        waiting_on: [],
+      });
       continue;
     }
+    const o = slimTaskCopy(o0);
+    o.waiting_on = [];
     const started = msOf(o0.started);
     delete o.done;
     delete o.delivered;
@@ -244,8 +265,15 @@ function asOf(queue, t) {
     tasks.push(o);
     if (done != null) scored.push({ id: o.id, done });
   }
-  const copy = { ...JSON.parse(JSON.stringify({ ...(queue ?? {}), tasks: [] })), tasks };
-  delete copy.focus;
+  const src = queue ?? {};
+  const copy = {
+    projects: src.projects ?? {},
+    question: src.question,
+    night: src.night,
+    limits: { ...(src.limits ?? {}) },
+    resolved: Array.isArray(src.resolved) ? [...src.resolved] : [],
+    tasks,
+  };
   return { copy, scored };
 }
 
