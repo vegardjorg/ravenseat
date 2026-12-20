@@ -174,7 +174,7 @@ const BUILTIN_NAMES = Object.freeze(Object.keys(BUILTIN));
 
 /** The code file extensions a signal reads (never .md, .txt, .json or images). */
 const CODE_EXT = new Set(
-  'js jsx mjs cjs ts tsx mts cts vue svelte astro html htm py rb erb go java kt kts swift php cs rs scala dart ex exs lua'.split(' '),
+  'js jsx mjs cjs ts tsx mts cts vue svelte astro html htm py rb erb go java kt kts swift php cs rs scala dart ex exs lua sql'.split(' '),
 );
 
 /** Is the path a code file? */
@@ -449,7 +449,8 @@ const ALLOW_DECISION = [
   /\breturn\s+['"`](?:allow|grant|approve)\w*['"`]/i,
 ];
 /** The settings files whose allow lists the check reads (JSON, so no code file). */
-const SETTINGS_FILE = /(^|\/)(?:\.claude\/settings(?:\.local)?\.json|queue\.config\.json)$/i;
+const SETTINGS_FILE =
+  /(^|\/)(?:\.claude\/settings(?:\.local)?\.json|\.codex\/hooks\.json|\.agents\/hooks\.json|\.gemini\/settings\.json|queue\.config\.json)$/i;
 /** A settings key whose entries let something through; any other key closes the allow context (deny, ask, gates). */
 const ALLOW_KEY = /^(?:allow\w*|agentPackages|auto-?(?:grant|approve|allow)\w*|trusted\w*|additionalDirectories)$/i;
 const JSON_KEY = /"((?:\\.|[^"\\])*)"\s*:/g;

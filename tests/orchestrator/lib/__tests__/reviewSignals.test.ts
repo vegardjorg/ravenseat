@@ -658,3 +658,18 @@ describe('the pre-review facts (REVIEW-PRE-1)', () => {
     expect(RS.preReviewPackage({ diff: fileDiff('lib/a.js', oldA, newA), git, base: 'BASE', tip: 'TIP' }).join('\n')).toMatch(/Pre-review facts/);
   });
 });
+
+describe('REVIEW-RAISEPATHS-1: .sql in CODE_EXT and Codex/Antigravity settings files in allow-rule', () => {
+  it('treats .sql files as product code so SQL/RLS signals scan migrations', () => {
+    expect(RS.isCodePath('supabase/migrations/001_rls.sql')).toBe(true);
+    expect(RS.isCodePath('db/migrations/20261220_init.SQL')).toBe(true);
+  });
+
+  it('flags new allow entries in .codex/hooks.json, .agents/hooks.json and .gemini/settings.json', () => {
+    for (const file of ['.codex/hooks.json', '.agents/hooks.json', '.gemini/settings.json']) {
+      const d = diffAdding(file, ['"allow": ["Bash(*)"]']);
+      const hits = RS.signalHits({ config: {}, changedPaths: [file], diff: d });
+      expect(hits.some((h: { name: string }) => h.name === 'allow-rule'), file).toBe(true);
+    }
+  });
+});

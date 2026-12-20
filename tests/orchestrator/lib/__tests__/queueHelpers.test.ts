@@ -443,3 +443,30 @@ describe('withAgentName replaces the name key in every form a YAML reader sees',
     );
   });
 });
+
+describe('REVIEW-RAISEPATHS-1: narrow security/batch/audit lifts for class K', () => {
+  const c = conf();
+  it('lifts K to reviewer + reviewer-security on narrow security paths, excluding test files and plain scripts', () => {
+    for (const file of [
+      'plugin/scripts/orchestrator/hook-push-guard.mjs',
+      'plugin/scripts/orchestrator/lib/writeGuard.js',
+      'plugin/scripts/orchestrator/lib/approval/ownerCall.js',
+      'src/auth/session.ts',
+      'supabase/rls/policies.sql',
+      'db/migrations/001_init.sql',
+    ]) {
+      expect(types({ id: 'FEAT-1', class: 'K' }, c, { changedPaths: [file] }), file).toEqual(['reviewer', 'reviewer-security']);
+    }
+    // Plain scripts, package.json, and test-only guard tests do NOT get lifted.
+    expect(types({ id: 'FEAT-2', class: 'K' }, c, { changedPaths: ['scripts/util.mjs', 'package.json'] })).toEqual([]);
+    expect(types({ id: 'FEAT-3', class: 'K' }, c, { changedPaths: ['tests/guards/gate-1.test.mjs'] })).toEqual([]);
+  });
+
+  it('lifts large packed batches (>= 8 product files) and audit/security fix tasks on class K', () => {
+    const many = Array.from({ length: 8 }, (_, i) => `src/m${i}.ts`);
+    expect(types({ id: 'KS-S99', class: 'K', merged_from: ['A', 'B'] }, c, { changedPaths: many })).toEqual(['reviewer', 'reviewer-security']);
+    expect(types({ id: 'KS-S98', class: 'K', merged_from: ['A', 'B'] }, c, { changedPaths: many.slice(0, 4) })).toEqual([]);
+    expect(types({ id: 'AUDIT-FIX-1', class: 'K' }, c, { changedPaths: ['src/app.ts'] })).toEqual(['reviewer', 'reviewer-security']);
+    expect(types({ id: 'T-1', class: 'K', labels: ['security'] }, c, { changedPaths: ['src/app.ts'] })).toEqual(['reviewer', 'reviewer-security']);
+  });
+});
