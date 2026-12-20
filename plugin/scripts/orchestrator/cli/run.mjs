@@ -1758,6 +1758,8 @@ export function cmdResume() {
   } catch {
     /* gone since it was found: no transcript */
   }
+  const cacheTtl =
+    deliverer?.cacheTtl ?? require('./lib/settingsAdvise.js').readClaudeSettings(GIT_ROOT).values.subagentPromptCacheTtl ?? null;
   const mode = FR.continuation({
     reason,
     agent: deliverer,
@@ -1769,6 +1771,7 @@ export function cmdResume() {
     // A gone agent cannot be continued.
     newAgent: a.includes('--new-agent') || !!dead || testLevel === 'lint',
     setup: FR.fixRoundSetup(CONFIG),
+    cacheTtl,
     now: Date.now(),
   });
   if (mode.mode === 'continue') {

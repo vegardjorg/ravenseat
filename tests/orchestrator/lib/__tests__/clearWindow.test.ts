@@ -141,6 +141,29 @@ describe('clearResume', () => {
   });
 });
 
+describe('idleClearResume (FIXROUND-5M-CLAMP-1)', () => {
+  const cursor = { session_id: 's-old' };
+  const holderOk = { allow: true, holder: 's-old' };
+  const emptyQueue = { tasks: [{ status: 'done' }, { status: 'waiting' }] };
+
+  it('allows the bound orchestrator to rebind on /clear when 0 tasks are active or in review', () => {
+    expect(CW.idleClearResume({ cursor, holder: holderOk, queue: emptyQueue })).toEqual({
+      bound: true,
+      session: 's-old',
+      transcript: null,
+      idle: true,
+    });
+  });
+
+  it('refuses when work is running or in review, when queue is unreadable, or when holder does not match', () => {
+    expect(CW.idleClearResume({ cursor, holder: holderOk, queue: { tasks: [{ status: 'running' }] } })).toBeNull();
+    expect(CW.idleClearResume({ cursor, holder: holderOk, queue: { tasks: [{ status: 'review' }] } })).toBeNull();
+    expect(CW.idleClearResume({ cursor, holder: holderOk, queue: null })).toBeNull();
+    expect(CW.idleClearResume({ cursor, holder: { allow: false, holder: 's-old' }, queue: emptyQueue })).toBeNull();
+    expect(CW.idleClearResume({ cursor: null, holder: { allow: true, holder: null }, queue: emptyQueue })).toBeNull();
+  });
+});
+
 describe('the state file', () => {
   it('records a push, the offer, and a used clear; reads back what it wrote', () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'clear-window-'));

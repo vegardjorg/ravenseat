@@ -23,6 +23,8 @@ const TK = require('./timeCost.js');
 
 /** The defaults of the fixRound settings (queueConfig.js STANDARD.fixRound holds the same values). */
 const DEFAULTS = Object.freeze({ continueWithinMin: 60, continueMaxContextK: 200 });
+/** Effective continuation cap when the subagent prompt cache TTL is 5 minutes (avoid cold 150k cache write). */
+const FIVE_MIN_CACHE_CAP_MIN = 4;
 
 /** The fixRound settings from the config: numbers >= 0, otherwise the default. */
 function fixRoundSetup(config) {
@@ -62,6 +64,7 @@ function lastTrackAgent(rows, taskId) {
     if (!x.ours) continue;
     if (!best || x.lastT >= best.lastMs) {
       const end = x.last.event === 'done' ? x.last.context?.end : null;
+      const ttl = x.last.event === 'done' && (x.last.cache_ttl === '5m' || x.last.cache_ttl === '1h') ? x.last.cache_ttl : null;
       best = {
         agent,
         track: x.track,
@@ -69,6 +72,7 @@ function lastTrackAgent(rows, taskId) {
         stopped: x.last.event === 'done',
         killed: x.last.event === 'done' && x.last.killed === true,
         context: typeof end === 'number' && Number.isFinite(end) ? end : null,
+        ...(ttl ? { cacheTtl: ttl } : {}),
       };
     }
   }
@@ -110,7 +114,16 @@ function continuation(x) {
   if (!x.worktree) return fresh('no worktree has the branch checked out any more');
   const lastMs = Math.max(agent.lastMs ?? -Infinity, x.transcript.mtimeMs ?? -Infinity);
   const ageMin = Math.max(0, Math.round((x.now - lastMs) / 60_000));
-  if (ageMin > setup.continueWithinMin) return fresh(`last active ${ageMin} min ago (over ${setup.continueWithinMin})`);
+  const ttl = x.cacheTtl ?? agent.cacheTtl ?? null;
+  const clamped5m = ttl === '5m' && setup.continueWithinMin > FIVE_MIN_CACHE_CAP_MIN;
+  const withinMin = clamped5m ? FIVE_MIN_CACHE_CAP_MIN : setup.continueWithinMin;
+  if (ageMin > withinMin) {
+    return fresh(
+      clamped5m
+        ? `last active ${ageMin} min ago (over ${withinMin} min 5m-cache cap; fixRound.continueWithinMin is ${setup.continueWithinMin})`
+        : `last active ${ageMin} min ago (over ${withinMin})`,
+    );
+  }
   const contextK = agent.context != null ? Math.round(agent.context / 1000) : null;
   if (contextK != null && setup.continueMaxContextK > 0 && contextK > setup.continueMaxContextK)
     return fresh(`context about ${contextK}k (over ${setup.continueMaxContextK}k)`);
@@ -270,6 +283,7 @@ module.exports = {
   rootCauseSummary,
   rootCauseLines,
   DEFAULTS,
+  FIVE_MIN_CACHE_CAP_MIN,
   fixRoundSetup,
   lastTrackAgent,
   sessionOfTranscript,

@@ -123,6 +123,29 @@ describe('continuation', () => {
       expect(c.why).toMatch(why);
     }
   });
+
+  it('FIXROUND-5M-CLAMP-1: clamps continueWithinMin to 4 min when effective cacheTtl is 5m', () => {
+    const atMin = (m: number) => ({
+      transcript: { path: transcriptOf('s1'), mtimeMs: T0 - m * 60_000 },
+      agent: { ...base.agent, lastMs: T0 - m * 60_000 },
+    });
+    // 5m cache TTL: 4 min continues, 5 min starts a fresh agent instead of paying a cold cache write.
+    expect(FR.continuation({ ...base, ...atMin(4), cacheTtl: '5m' }).mode).toBe('continue');
+    const over = FR.continuation({ ...base, ...atMin(5), cacheTtl: '5m' });
+    expect(over.mode).toBe('new');
+    expect(over.why).toMatch(/over 4 min 5m-cache cap/);
+    // Also reads observed cacheTtl from lastTrackAgent (done row cache_ttl: "5m").
+    const fromRow = FR.lastTrackAgent(
+      [row({ time: at(30), event: 'done', agent_id: 'a0', agent_type: 'track', track: 'A', cache_ttl: '5m' })],
+      'A',
+    );
+    expect(fromRow.cacheTtl).toBe('5m');
+    expect(FR.continuation({ ...base, ...atMin(6), agent: { ...base.agent, lastMs: T0 - 6 * 60_000, cacheTtl: '5m' } }).mode).toBe('new');
+    // 1h cache TTL keeps the full 60 min window.
+    expect(FR.continuation({ ...base, ...atMin(20), cacheTtl: '1h' }).mode).toBe('continue');
+    // Explicit smaller cap (e.g. 2 min) is respected rather than widened to 4.
+    expect(FR.continuation({ ...base, ...atMin(3), cacheTtl: '5m', setup: { continueWithinMin: 2, continueMaxContextK: 200 } }).mode).toBe('new');
+  });
 });
 
 describe('continueBrief and continueMessage', () => {
