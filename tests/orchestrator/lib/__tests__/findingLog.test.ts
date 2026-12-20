@@ -295,6 +295,16 @@ describe('setFixedBy and the merged state', () => {
     expect(() => FL.setFixedBy(root, 'F-1', 'nope')).toThrow(/sha/);
     expect(() => FL.setFixedBy(root, '', 'abcdef1')).toThrow(/item/);
   });
+
+  it('RV-RECURSION-STOP-1: task-scoped setFixedBy never collides with another task sharing the same item key', () => {
+    FL.append(root, review({ task: 'TASK-A', item: 'reviewer-security#2:M1' }), { now: NOW });
+    FL.append(root, review({ task: 'TASK-B', item: 'reviewer-security#2:M1' }), { now: NOW });
+    FL.setFixedBy(root, 'reviewer-security#2:M1', 'a1b2c3d', { task: 'TASK-A', now: NOW + 1000 });
+    const { rows } = FL.read(root);
+    expect(rows).toHaveLength(2);
+    expect(rows.find((r: { task: string }) => r.task === 'TASK-A').fixed_by).toBe('a1b2c3d');
+    expect(rows.find((r: { task: string }) => r.task === 'TASK-B').fixed_by).toBeNull();
+  });
 });
 
 describe('setStages (GF-1 import)', () => {

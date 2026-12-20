@@ -972,3 +972,21 @@ describe('batch pack and deferred review items (FR-150)', () => {
     expect(B.batchPack(plain, ['P-RV1', 'P-2'], { newId: 'P-S1', mission: 'x.md', now: NOW }).error).toEqual([]);
   });
 });
+
+describe('RV-RECURSION-STOP-1: isRestTask and openRestTask item cap', () => {
+  it('recognizes review-rest labels, *-RV<n> ids, and RV-only packed batches', () => {
+    expect(R.isRestTask({ id: 'X-1', labels: [R.REST_LABEL] })).toBe(true);
+    expect(R.isRestTask({ id: 'cicd-RV120' })).toBe(true);
+    expect(R.isRestTask({ id: 'KS-S50', merged_from: ['cicd-RV10', 'cicd-RV11'] })).toBe(true);
+    expect(R.isRestTask({ id: 'KS-S51', merged_from: ['cicd-RV10', 'FEAT-1'] })).toBe(false);
+    expect(R.isRestTask({ id: 'FEAT-1', labels: [] })).toBe(false);
+  });
+
+  it('caps openRestTask at MAX_REST_ITEMS so one review-rest task never grows into a 90-item sack', () => {
+    const fullMission = Array.from({ length: R.MAX_REST_ITEMS }, (_, i) => `- reviewer#1:L${i + 1} x.ts:1 item ${i + 1}`).join('\n');
+    const full = { id: 'p-RV1', status: 'waiting', project: 'p', domain: 'd', labels: [R.REST_LABEL], mission: fullMission };
+    const room = { id: 'p-RV2', status: 'waiting', project: 'p', domain: 'd', labels: [R.REST_LABEL], mission: '- reviewer#1:L1 x.ts:1 one' };
+    expect(R.openRestTask([full], { id: 'T1', project: 'p', domain: 'd' })).toBeNull();
+    expect(R.openRestTask([full, room], { id: 'T1', project: 'p', domain: 'd' })?.id).toBe('p-RV2');
+  });
+});

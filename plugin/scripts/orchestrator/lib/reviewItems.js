@@ -43,6 +43,20 @@ const REJECT_REASONS = FLOG.REJECT_REASONS;
 const THIS_MERGE = Object.freeze(['mechanical', 'before-merge']);
 /** The label on the batch task --batch and --defer-all-L make, so the next call adds to it instead of making another. */
 const REST_LABEL = 'review-rest';
+/** Cap per open review-rest task so deferred LOWs never pile into 90-item mega-sacks. */
+const MAX_REST_ITEMS = 15;
+const RV_ID = /-RV\d+$/;
+
+/**
+ * RV-RECURSION-STOP-1: true when `o` is itself a review-rest task (labelled review-rest, named *-RV<n>, or a packed
+ * batch composed solely of *-RV<n> tasks). Used to stop review-rest tasks from spawning nested review-rest tasks.
+ */
+function isRestTask(o) {
+  if (!o || typeof o !== 'object') return false;
+  if (Array.isArray(o.labels) && o.labels.includes(REST_LABEL)) return true;
+  if (RV_ID.test(String(o.id ?? ''))) return true;
+  return Array.isArray(o.merged_from) && o.merged_from.length > 0 && o.merged_from.every((x) => RV_ID.test(String(x ?? '')));
+}
 
 const SEVERITY_ORDER = ['H', 'M', 'L'];
 
@@ -1035,7 +1049,7 @@ function nextBatchId(source, ids) {
   return `${base}-RV${Math.max(0, ...n) + 1}`;
 }
 
-/** An open review-rest task in the same project and domain, to add to instead of making another one. */
+/** An open review-rest task in the same project and domain (below MAX_REST_ITEMS), to add to instead of making another one. */
 function openRestTask(tasks, source) {
   return (
     (tasks ?? []).find(
@@ -1044,7 +1058,8 @@ function openRestTask(tasks, source) {
         (t.labels ?? []).includes(REST_LABEL) &&
         ['waiting', 'proposed'].includes(t.status) &&
         (t.project ?? null) === (source.project ?? null) &&
-        (t.domain ?? null) === (source.domain ?? null),
+        (t.domain ?? null) === (source.domain ?? null) &&
+        restCount(t) < MAX_REST_ITEMS,
     ) ?? null
   );
 }
@@ -1061,6 +1076,8 @@ module.exports = {
   KINDS,
   REJECT_REASONS,
   REST_LABEL,
+  MAX_REST_ITEMS,
+  isRestTask,
   keyOf,
   itemsFromReport,
   reviewedSha,

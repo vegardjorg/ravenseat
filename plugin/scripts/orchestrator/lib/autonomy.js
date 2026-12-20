@@ -332,7 +332,7 @@ function decideDefer(queue, facts = {}) {
 function deferOutcome(r) {
   const code = Number.isInteger(r?.code) ? r.code : 1;
   const out = String(r?.out ?? '').split(/\r?\n/).filter(Boolean);
-  const placed = out.find((l) => / placed in /.test(l));
+  const placed = out.find((l) => / placed in | logged to findings\.jsonl /.test(l));
   const said = String(placed ?? out.at(-1) ?? '').slice(0, 300);
   if (code !== 0) return { patch: { status: 'failed', error: said || `exit ${code}` }, said };
   if (!placed) return { patch: { status: 'failed', error: `exit 0 but nothing was moved: ${said || 'no output'}`.slice(0, 300) }, said };

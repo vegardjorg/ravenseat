@@ -437,6 +437,11 @@ function addTask(task) {
 function toBatch(id, keys) {
   const q0 = read();
   const o0 = q0.tasks.find((x) => x.id === id) ?? die(`Unknown task ${id}`);
+  if (RI.isRestTask(o0))
+    die(
+      `Not closed: ${id} is already a review-rest task and cannot defer into another review-rest task (RV recursion stop). ` +
+        `Use --defer-all-L (logs deferrable LOWs to findings.jsonl), --commit <sha>, --task <id>, or --reject.`,
+    );
   const items0 = keys.map((k) => RI.findItem(o0, k).item);
   const existing = RI.openRestTask(q0.tasks, o0);
   const own = RI.ownFilesOn(CONFIG);
@@ -897,6 +902,28 @@ function deferAll(id) {
   if (!keys.length) {
     console.log(`${id} has no open deferrable LOW findings${skipped.length ? ' left to defer' : ''}.`);
     return;
+  }
+  // RV-RECURSION-STOP-1: a review-rest task never spawns a nested review-rest task. Close its deferrable LOWs
+  // directly into findings.jsonl so zero findings are lost while stopping RV-of-RV recursion.
+  if (RI.isRestTask(o0)) {
+    const now = new Date().toISOString();
+    const closed = editLogged('review-item', (queue) => {
+      const o = queue.tasks.find((x) => x.id === id) ?? die(`Unknown task ${id}`);
+      return keys.map((k) => {
+        const res = RI.closeItem(o, k, {
+          kind: 'rejected',
+          ref: 'wont-fix',
+          note: 'review-rest recursion stop: logged in findings.jsonl for triage',
+          now,
+          by: byName(),
+        });
+        if (res.error) die(`Not closed: ${res.error}.`);
+        return { ...res.item };
+      });
+    });
+    logClosed(o0, closed);
+    console.log(`${id}: ${keys.length} deferrable LOW finding(s) logged to findings.jsonl (no nested review-rest task): ${keys.join(', ')}.`);
+    return after(id);
   }
   const r = toBatch(id, keys);
   logClosed(o0, r.closed);
