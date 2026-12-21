@@ -251,7 +251,18 @@ export const SETTINGS_PARTS = Object.freeze(['tidy', 'stats']);
 async function settingsStats(ctx) {
   if (typeof ctx.statisticsPart === 'function') {
     try {
-      await ctx.statisticsPart(undefined, 'cost');
+      const costPart = await ctx.statisticsPart(undefined, 'cost');
+      const costData = costPart?.data ?? null;
+      if (costData && Object.hasOwn(costData, 'keyFigures')) {
+        const summaryPart = await ctx.statisticsPart(undefined, 'summary');
+        const summaryData = summaryPart?.data ?? null;
+        if (summaryData && Object.hasOwn(summaryData, 'models')) {
+          return {
+            usageToday: costData.keyFigures?.usageToday ?? null,
+            models: summaryData.models ?? null,
+          };
+        }
+      }
     } catch {
       // error-ignored: statistics() below builds it here and throws its own error, which the part answers with
     }
