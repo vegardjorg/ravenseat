@@ -121,7 +121,71 @@ describe('precheckMode with the guard tests', () => {
   });
 });
 
-describe('autonomi-RV12 (sec L2): only the exact guard run counts as gates.precheck running it', () => {
+describe('WEEKEND-REVIEW-1 (G4): a tool only in the project\'s venv is not on PATH', () => {
+  const dirs: string[] = [];
+  const oldPath = process.env.PATH;
+  afterEach(() => {
+    if (oldPath === undefined) delete process.env.PATH;
+    else process.env.PATH = oldPath;
+    for (const d of dirs.splice(0)) fs.rmSync(d, { recursive: true, force: true });
+  });
+  const temp = () => {
+    const d = fs.mkdtempSync(path.join(os.tmpdir(), 'precheck-tool-'));
+    dirs.push(d);
+    return d;
+  };
+  const tool = (dir: string) => {
+    fs.mkdirSync(dir, { recursive: true });
+    for (const n of ['ruff', 'ruff.exe']) fs.writeFileSync(path.join(dir, n), '');
+  };
+
+  async function run(cwd: string) {
+    const ran: string[] = [];
+    const lines: string[] = [];
+    const log = console.log;
+    console.log = (l: unknown) => void lines.push(String(l));
+    const exit = await precheckMode({
+      args: [],
+      cwd,
+      K: { root: cwd, gates: { precheck: null } },
+      logFile: null,
+      changed: () => ({ base: 'main', files: ['app.py'] }),
+      readScripts: () => null,
+      runShell: async (command: string) => {
+        ran.push(command);
+        return { status: 0, out: '' };
+      },
+      writeGateLog: () => null,
+      logRun: () => {},
+      logCommand: () => {},
+    }).finally(() => {
+      console.log = log;
+    });
+    return { exit, ran, text: lines.join('\n') };
+  }
+
+  it('the check is skipped with a visible note, never run by its bare name', async () => {
+    const cwd = temp();
+    fs.writeFileSync(path.join(cwd, 'ruff.toml'), '');
+    for (const d of ['.venv/Scripts', '.venv/bin']) tool(path.join(cwd, d));
+    process.env.PATH = temp();
+    const r = await run(cwd);
+    expect(r.ran).toEqual([]);
+    expect(r.exit).toBe(0);
+    expect(r.text).toMatch(/ruff \(changed files\) +SKIP \(ruff is not on PATH/);
+  });
+
+  it('on PATH it runs', async () => {
+    const cwd = temp();
+    fs.writeFileSync(path.join(cwd, 'ruff.toml'), '');
+    const bin = temp();
+    tool(bin);
+    process.env.PATH = bin;
+    expect((await run(cwd)).ran).toEqual(['ruff check "app.py"']);
+  });
+});
+
+describe('autonomi-RV12 (sec L2):only the exact guard run counts as gates.precheck running it', () => {
   const files = ['plugin/scripts/orchestrator/hook-push-guard.mjs'];
   it.each(['npm run test:guards', 'npm run lint && npm run test:guards', 'npm run test:guards; echo ok'])('counts: %s', (command) => {
     expect(guardTestCheck({ files, gates: { raisePaths: RAISE }, scripts: SCRIPTS, checks: [{ command }] })).toBeNull();

@@ -271,7 +271,29 @@ describe('the lines and the board data', () => {
     expect(I.lines(null, { setup: I.setupOf({ inspection: { mode: 'off' } }), cli: 'ravenseat' }).join('\n')).toContain('off');
   });
 
-  it('CHECKS-ENGINE-STATE-1 (K1, K2, K9): batch-packed INSP is built not rejected, empty/green excerpts dropped, BYO gateTestFile respects non-Node', () => {
+  it('WEEKEND-REVIEW-1 (G3): a CI step that keeps failing without an excerpt is kept by its name; green lines and names that say less are not', () => {
+    const ci = (n: number, name: string, excerpt = '') => ({ time: day(n), event: 'ciWatch', sha: `abc123${n}`, verdict: 'check', task: `CI-${n}`, failures: [{ name, excerpt }] });
+    const step = 'ci: Test / unit / npm test';
+    const r = scan(null, [ci(1, step), ci(2, step), ci(3, 'ci: Test / unit / npm run lint')]);
+    expect(r.due.map((e: { name: string }) => e.name)).toEqual([step]);
+    expect(r.due[0]).toMatchObject({ incidents: 2, excerpt: '' });
+    // Another step is another entry; the workflow alone could be any failure in it.
+    expect(scan(null, [ci(1, 'ci: Test'), ci(2, 'ci: Test')]).due).toEqual([]);
+    // A green pass line as the excerpt is never proposed, whatever the name says.
+    expect(scan(null, [ci(1, step, '✓ a passing test'), ci(2, step, '✓ a passing test')]).due).toEqual([]);
+    // A gate command without an excerpt could be any failure of it.
+    expect(scan(null, [red('A-1', 2, 'npm test', ''), red('B-2', 1, 'npm test', '')]).due).toEqual([]);
+  });
+
+  it('WEEKEND-REVIEW-1 (G3): heldFrom leaves out the task\'s own test file also in a project with gates.guardDir', () => {
+    const opts = { stacks: ['Python'], guardDir: 'checks' };
+    const t = I.proposalTask({ id: 'INSP-5', entry: { id: 'x', name: 'n', excerpt: 'e', count: 2, incidents: 2, sources: ['ci'], tasks: [] }, cli: 'ravenseat', lite: false, registryFile: 'g.json', ...opts });
+    expect(t.owned_files).toEqual(['checks/insp-5_test.py']);
+    expect(I.heldFrom(t, { question: {} }, opts)).toBeNull();
+    expect(I.heldFrom({ ...t, owned_files: [...t.owned_files, 'a.py'] }, { question: {} }, opts)).toMatchObject({ files: ['a.py'] });
+  });
+
+  it('CHECKS-ENGINE-STATE-1 (K1, K2, K9):batch-packed INSP is built not rejected, empty/green excerpts dropped, BYO gateTestFile respects non-Node', () => {
     const mkGate = (track: string, time: string, cmd: string, err: string) => ({
       event: 'gate',
       time,

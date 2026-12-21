@@ -15,7 +15,8 @@
 //   against    { signature, lesson, class?, area? }: the failure signature it guards against (lib/failureSignature.js),
 //              a free text lesson for one that came from elsewhere, and/or the failure class (lib/failureClasses.js, the
 //              project's own classes too) with the area it covers (`guards add --class <id> --area <area>`; --area '*'
-//              covers the whole project, while omitting --area leaves area null and does not wildcard every area). The repeat count reads class and area (lib/findingRepeats.js
+//              covers the whole project; without --area the entry has no area key and covers no area. An older entry with
+//              area null is the whole project, as it was when it was written). The repeat count reads class and area (lib/findingRepeats.js
 //              guardsFrom: a new incident of the class there after the guard was built is "guard failed"). The file is
 //              tracked, so an entry holds the class, the area and its one sentence only, never an excerpt (0i 3.11).
 //              class and area are written only when a class is given, so an older entry keeps its shape.
@@ -29,8 +30,8 @@
 //   measures   { runs, redRuns, caughtSince, lastRed }: reserved for measurements, null in the file. Ravenseat fills them
 //              when it shows the registry (withMeasures, from the gate rows of the time log) and never writes them back,
 //              so the tracked file does not change on every gate run. For a gate entry with a command:
-//                runs         gate runs of the command since it was built
-//                redRuns      red runs of the command in the whole time log
+//                runs         gate runs of the command since it was built (a tests/guards file: also of the whole suite)
+//                redRuns      red runs of the command in the whole time log (of the suite: only when its output names the file)
 //                caughtSince  red runs since it was built (each one a time the guard caught something)
 //                lastRed      the time of the last red run
 //                proof        the newest sabotage run (`guards prove`, lib/guardProve.js): { result: CATCHES | PARTIAL |
@@ -57,8 +58,17 @@ const LESSON_MAX = 300;
 const TASK_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,40}$/;
 /** An area is a path or a folder as the finding log names it: one plain line of at most this many characters. */
 const AREA_MAX = 200;
-/** The area for the whole project (stored explicitly as '*' so it is distinct from omitted null). */
+/** The area for the whole project (stored explicitly as '*', so it is distinct from an entry without an area). */
 const PROJECT_AREA = '*';
+/**
+ * The area an entry covers: '*' (the whole project), a path, or null (not given, so it covers no area). Before '*' was
+ * stored as it is, the whole project was written as `area: null`: a null in the file is still that, and only an entry
+ * without the key has no area (WEEKEND-REVIEW-1 G1).
+ */
+const areaOf = (against) => {
+  if (!isObject(against) || !('area' in against)) return null;
+  return against.area === null ? PROJECT_AREA : text(against.area) || null;
+};
 /** The source a gate task proposed from the finding log carries (lib/findingRepeats.js proposalTask). */
 const LOG_SOURCE = /^finding-log ([a-z0-9-]+)@(.+)$/;
 
@@ -211,8 +221,8 @@ function addGuard(registry, input, { now = new Date().toISOString(), classes, id
       signature: text(against.signature) || null,
       lesson: lesson ? lesson.slice(0, LESSON_MAX) : null,
       // Only with a class, so an entry without one keeps the shape it had (see the header).
-      // Preserve explicit '*' (PROJECT_AREA) distinct from omitted null (CHECKS-ENGINE-STATE-1 K4).
-      ...(cls ? { class: cls, area: area === PROJECT_AREA ? PROJECT_AREA : (area || null) } : {}),
+      // No area given: no key, never null, which is the old form of the whole project (areaOf).
+      ...(cls ? { class: cls, ...(area ? { area } : {}) } : {}),
     },
     command: text(input.command) || null,
     ...(text(input.runner) ? { runner: text(input.runner) } : {}),
@@ -326,6 +336,12 @@ function commandMatches(guard, gateCmd) {
   return false;
 }
 
+/** Does the output `excerpt` name the guard file `base` (as a whole file name, with any path before it)? */
+function namesFile(excerpt, base) {
+  const at = text(excerpt).split(/[\\/\s'"`():]+/);
+  return !!base && at.includes(base);
+}
+
 /** The measures of one entry from the gate rows (see the header); the stored ones for anything that is not a gate. */
 function measuresFor(guard, rows, { proofMap = null, gateRows = null } = {}) {
   const stored = isObject(guard?.measures) ? guard.measures : {};
@@ -339,15 +355,15 @@ function measuresFor(guard, rows, { proofMap = null, gateRows = null } = {}) {
   const cmd = text(guard?.command);
   if (guard?.kind !== 'gate' || !cmd) return { ...emptyMeasures(), ...stored, ...proof };
   const runner = text(guard?.runner);
-  const isGuardFile = GUARD_TEST_FILE.test(cmd);
-  const matches = (gateCmd) => {
+  const guardFile = GUARD_TEST_FILE.exec(cmd)?.[0].split(/[\\/]/).pop() ?? null;
+  const exact = (gateCmd) => {
     const g = text(gateCmd);
-    if (!g) return false;
-    if (cmd === g) return true;
-    if (runner && runner === g) return true;
-    if (isGuardFile && GUARD_SUITE_RUNNER.test(g)) return true;
-    return false;
+    return !!g && (cmd === g || (!!runner && runner === g));
   };
+  const inSuite = (gateCmd) => !!guardFile && GUARD_SUITE_RUNNER.test(text(gateCmd));
+  const matches = (gateCmd) => exact(gateCmd) || inSuite(gateCmd);
+  // WEEKEND-REVIEW-1 (G2): a red suite is red for one of its files, not all: only for the guard its excerpt names.
+  const redFor = (r) => (gateCmd) => exact(gateCmd) || (inSuite(gateCmd) && namesFile(r.errors?.[gateCmd], guardFile));
   const since = ms(guard.built) ?? 0;
   let runs = 0;
   let redRuns = 0;
@@ -358,7 +374,7 @@ function measuresFor(guard, rows, { proofMap = null, gateRows = null } = {}) {
   for (const r of scan) {
     if (!r.gates.some(matches)) continue;
     const t = ms(r.time);
-    const red = Array.isArray(r.failed) && r.failed.some(matches);
+    const red = Array.isArray(r.failed) && r.failed.some(redFor(r));
     const after = t != null && t >= since;
     if (after) runs++;
     if (!red) continue;
@@ -405,7 +421,8 @@ function lines(registry, rows, { cli = 'ravenseat', file = DEFAULT_FILE } = {}) 
   for (const g of list) {
     out.push(`  ${g.id}  [${g.kind}] ${g.title} (${g.status}, built ${g.built}${g.task ? ` by ${g.task}` : ''})`);
     out.push(`      ${g.explain}`);
-    const scope = g.against?.area === PROJECT_AREA ? 'across the project' : g.against?.area ? `in ${g.against.area}` : '(no area)';
+    const area = areaOf(g.against);
+    const scope = area === PROJECT_AREA ? 'across the project' : area ? `in ${area}` : '(no area)';
     const cls = g.against?.class ? `class ${g.against.class} ${scope}` : null;
     const against = [cls, g.against?.lesson, g.against?.signature ? `signature ${g.against.signature}` : null].filter(Boolean).join('; ');
     if (against) out.push(`      against: ${against}`);
@@ -450,6 +467,7 @@ module.exports = {
   withoutFixture,
   fixtureLine,
   fromTask,
+  areaOf,
   commandMatches,
   measuresFor,
   withMeasures,

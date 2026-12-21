@@ -211,7 +211,8 @@ function incidentsOf(rows) {
 
 /**
  * CHECKS-ENGINE-STATE-1 (K4): does a guard cover the class in the area? Requires an explicit area match or explicit
- * wildcard `area === '*'` (a missing/null area on a narrow 1-file guard no longer wildcards the whole repo).
+ * wildcard `area === '*'` (a narrow 1-file guard without an area does not wildcard the whole repo). guardsFrom reads an
+ * older registry entry's stored null as '*'; null here is an area that was not given.
  */
 const covers = (g, cls, area) => g?.class === cls && (g.area === '*' || g.area === area);
 
@@ -610,7 +611,7 @@ function guardsFrom({ registry = null, tasks = [] } = {}) {
   for (const g of Array.isArray(registry?.guards) ? registry.guards : []) {
     const cls = g?.against?.class;
     if (g?.status === 'retired' || typeof cls !== 'string' || !cls) continue;
-    const area = typeof g.against.area === 'string' && g.against.area ? g.against.area : null;
+    const area = require('./guardRegistry.js').areaOf(g.against);
     out.push({ id: String(g.id), class: cls, area, since: ms(g.built) ?? 0 });
   }
   for (const o of Array.isArray(tasks) ? tasks : []) {

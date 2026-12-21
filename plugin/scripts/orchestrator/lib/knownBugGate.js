@@ -162,16 +162,25 @@ const PLAIN_AREA = /^(?!-)[\w./@+-]{1,200}$/;
  */
 const GATE_TEST_PATH = 'tests/guards/';
 
+/** A Node stack by its name in lib/kickstart.js: 'Node' or 'Node/TypeScript' (WEEKEND-REVIEW-1 H2). */
+const isNodeStack = (s) => /^Node\b/.test(String(s));
+/** The test file ending the stack's own runner finds (gates.guardDir in a repo without Node). */
+const TEST_EXT = Object.freeze({ Python: '_test.py', Go: '_test.go', Rust: '.rs', '.NET': 'Tests.cs' });
+/** The ending for these stacks: .test.mjs with Node or an unknown stack, else that of the first known one. */
+const extFor = (stacks) =>
+  (Array.isArray(stacks) && !stacks.some(isNodeStack) && stacks.map((s) => TEST_EXT[s]).find(Boolean)) || '.test.mjs';
+
 /**
  * The one new test file a gate task owns: tests/guards/<id in lower case>.test.mjs by default (Node repos).
  * CHECKS-ENGINE-STATE-1 (K2): supports custom `guardDir`/`ext` and returns null on non-Node BYO repos when `stacks`
- * is provided without 'Node' and no `guardDir` is configured, so Python/Go/Rust/SQL repos are never locked to `.mjs`.
+ * is provided without a Node stack and no `guardDir` is configured, so Python/Go/Rust/SQL repos are never locked to
+ * `.mjs`. Without `ext` the ending follows the stacks (extFor).
  */
 const gateTestFile = (id, opts = {}) => {
   const slug = String(id ?? '').toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/^-+|-+$/g, '') || 'gate';
   const dir = typeof opts?.guardDir === 'string' && opts.guardDir.trim() ? opts.guardDir.trim().replace(/\/?$/, '/') : null;
-  if (!dir && Array.isArray(opts?.stacks) && opts.stacks.length > 0 && !opts.stacks.includes('Node')) return null;
-  const ext = typeof opts?.ext === 'string' && opts.ext.trim() ? opts.ext.trim() : '.test.mjs';
+  if (!dir && Array.isArray(opts?.stacks) && opts.stacks.length > 0 && !opts.stacks.some(isNodeStack)) return null;
+  const ext = typeof opts?.ext === 'string' && opts.ext.trim() ? opts.ext.trim() : extFor(opts?.stacks);
   return `${dir ?? GATE_TEST_PATH}${slug}${ext}`;
 };
 

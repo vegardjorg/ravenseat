@@ -66,8 +66,11 @@ const hasBin = (exists, name) =>
  * @param {(relPath: string) => boolean} exists
  * @returns {{ name: string, command: string, files?: string[], budgetSec?: number }[]}
  */
-function standardChecks(exists, { hasTool = null, platform = process.platform } = {}) {
-  const toolOk = (name) => (typeof hasTool === 'function' ? Boolean(hasTool(name)) : true);
+const standardChecks = (exists, opts = {}) => standardPlan(exists, opts).filter((c) => !c.missing);
+
+/** The standard checks, also those whose tool `hasTool` does not find: they have `missing` (its name) and are skipped. */
+function standardPlan(exists, { hasTool = null, platform = process.platform } = {}) {
+  const needs = (name) => (typeof hasTool !== 'function' || hasTool(name) ? {} : { missing: name });
   const out = [{ name: 'syntax (node --check)', command: 'node --check {file}', files: JS_FILES, budgetSec: 60 }];
   if (exists('tsconfig.json') && hasBin(exists, 'tsc'))
     out.push({ name: 'tsc --noEmit', command: 'npx tsc --noEmit', files: TS_FILES, budgetSec: 180 });
@@ -89,9 +92,9 @@ function standardChecks(exists, { hasTool = null, platform = process.platform } 
       files: CODE_FILES,
       budgetSec: 180,
     });
-  // BYO-MULTILANG-1: Python, Go and Rust fast prechecks when both marker file and binary are available.
-  if ((exists('ruff.toml') || exists('.ruff.toml')) && toolOk('ruff'))
-    out.push({ name: 'ruff (changed files)', command: 'ruff check {changed}', files: ['*.py'], budgetSec: 120 });
+  // BYO-MULTILANG-1: Python, Go and Rust fast prechecks when the marker file is there; without the binary a skip.
+  if (exists('ruff.toml') || exists('.ruff.toml'))
+    out.push({ name: 'ruff (changed files)', command: 'ruff check {changed}', files: ['*.py'], budgetSec: 120, ...needs('ruff') });
   if (exists('pyproject.toml') || exists('pytest.ini')) {
     const py =
       typeof hasTool === 'function'
@@ -103,12 +106,16 @@ function standardChecks(exists, { hasTool = null, platform = process.platform } 
         : platform === 'win32'
           ? 'python'
           : 'python3';
-    if (py) out.push({ name: 'syntax (python py_compile)', command: `${py} -m py_compile {file}`, files: ['*.py'], budgetSec: 60 });
+    out.push({
+      name: 'syntax (python py_compile)',
+      command: `${py ?? 'python3'} -m py_compile {file}`,
+      files: ['*.py'],
+      budgetSec: 60,
+      ...(py ? {} : { missing: 'python3 or python' }),
+    });
   }
-  if (exists('go.mod') && toolOk('go'))
-    out.push({ name: 'go vet', command: 'go vet ./...', files: ['*.go'], budgetSec: 180 });
-  if (exists('Cargo.toml') && toolOk('cargo'))
-    out.push({ name: 'cargo check', command: 'cargo check', files: ['*.rs'], budgetSec: 180 });
+  if (exists('go.mod')) out.push({ name: 'go vet', command: 'go vet ./...', files: ['*.go'], budgetSec: 180, ...needs('go') });
+  if (exists('Cargo.toml')) out.push({ name: 'cargo check', command: 'cargo check', files: ['*.rs'], budgetSec: 180, ...needs('cargo') });
   return out;
 }
 
@@ -121,7 +128,8 @@ function standardChecks(exists, { hasTool = null, platform = process.platform } 
 function checksFrom(gates, exists, opts = {}) {
   const own = gates?.precheck;
   const budget = Number(gates?.precheckBudgetSec) > 0 ? Number(gates.precheckBudgetSec) : BUDGET_SEC;
-  const list = Array.isArray(own) ? own : standardChecks(exists, opts);
+  const standard = !Array.isArray(own);
+  const list = standard ? standardPlan(exists, opts) : own;
   const out = [];
   for (const e of list) {
     const c = typeof e === 'string' ? { command: e } : e && typeof e === 'object' ? e : null;
@@ -131,6 +139,7 @@ function checksFrom(gates, exists, opts = {}) {
       command: c.command.trim(),
       files: Array.isArray(c.files) ? c.files.filter((f) => typeof f === 'string' && f) : undefined,
       budgetSec: Number(c.budgetSec) > 0 ? Number(c.budgetSec) : budget,
+      ...(standard && c.missing ? { missing: c.missing } : {}),
     });
   }
   return out;
@@ -142,8 +151,8 @@ const quote = (f) => `"${String(f).replace(/"/g, '\\"')}"`;
 /**
  * What one check runs for these changed files: { skip: reason } or { commands: string[] }.
  * {changed} gives one command with all relevant files; {file} one command per file.
- * @param {{ command: string, files?: string[] }} check
- * @param {string[]} changed  the changed files, relative to the folder the gates run in, with "/"
+ * @param {{ command: string, files?: string[], missing?: string }} check  missing: its tool is not on PATH (standardPlan)
+ * @param {string[]} changed the changed files, relative to the folder the gates run in, with "/"
  */
 function planCheck(check, changed) {
   if (changed.length === 0) return { skip: 'nothing changed against the base branch' };
@@ -152,6 +161,8 @@ function planCheck(check, changed) {
   const relevant = check.files ? changed.filter((f) => matchesAny(f, check.files)) : [...changed];
   if ((check.files || usesFile || usesChanged) && relevant.length === 0)
     return { skip: 'no relevant changed files' };
+  if (check.missing)
+    return { skip: `${check.missing} is not on PATH, so this did not run: put it on PATH (activate the venv), or set gates.precheck` };
   const all = relevant.map(quote).join(' ');
   const fill = (s) => s.split('{changed}').join(all);
   if (usesFile) return { commands: relevant.map((f) => fill(check.command.split('{file}').join(quote(f)))) };

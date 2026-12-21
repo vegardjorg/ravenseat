@@ -1,6 +1,7 @@
-// GUARDS-ROUND3-1 + ROUND4 (G4): security decisions in hook-*.mjs (privatePaths, blocking secretReads, pushGuard,
-// writeGuard) must stay fail-closed (executed BEFORE unconditional `deciding = false`, and never swallowing exceptions
-// in block mode — even after an early `if (mode === 'off') return false;` guard).
+// GUARDS-ROUND3-1 + ROUND4 (G4): the secret read decision in hook-read-guard.mjs must stay fail-closed. Two checks on
+// that file's text: the first checkSecretRead(...) call comes before an unconditional `deciding = false;`, and the
+// function does not wrap block mode in a try/catch that returns false (also after an early `mode === 'off'` return).
+// It does not check privatePaths, the push guard, the write guard or any other hook.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';

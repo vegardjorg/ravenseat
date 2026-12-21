@@ -360,7 +360,7 @@ function cmdSnooze() {
   const proposalId = (entries.find((x) => x.id === ref) ?? entries.find((x) => x.proposal === ref))?.proposal ?? null;
   const queue = proposalId && fs.existsSync(FILE) ? QA().withArchive(read(), FOLDER) : null;
   const proposal = queue ? (queue.tasks ?? []).find((o) => o.id === proposalId) : null;
-  const held = proposal ? I().heldFrom(proposal, queue) : null;
+  const held = proposal ? I().heldFrom(proposal, queue, { stacks: detectedStacks(), guardDir: guardDirOf() }) : null;
   const r = I().snooze(state, ref, { days: val('--days') ?? I().SNOOZE_DAYS, held });
   if (r.error) die(r.error);
   saveState(state);

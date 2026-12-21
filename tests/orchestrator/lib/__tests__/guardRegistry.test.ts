@@ -77,7 +77,7 @@ describe('a guard against a failure class and area (guards add --class --area, R
     expect(r.error).toEqual([]);
     expect(reg.guards[0].against).toEqual({ signature: null, lesson: null, class: 'unchecked-error', area: 'src/api' });
     // The project's own class counts too.
-    expect(GR.addGuard(reg, { ...gate, against: { class: 'audit-trail' } }, { now: NOW, classes }).guard.against).toEqual({ signature: null, lesson: null, class: 'audit-trail', area: null });
+    expect(GR.addGuard(reg, { ...gate, against: { class: 'audit-trail' } }, { now: NOW, classes }).guard.against).toEqual({ signature: null, lesson: null, class: 'audit-trail' });
     // An entry without a class keeps the shape it had.
     expect(GR.addGuard(reg, { ...gate, against: { lesson: 'a lesson' } }, { now: NOW, classes }).guard.against).toEqual({ signature: null, lesson: 'a lesson' });
   });
@@ -97,6 +97,18 @@ describe('a guard against a failure class and area (guards add --class --area, R
     const reg = GR.empty();
     GR.addGuard(reg, { ...gate, against: { class: 'unchecked-error', area: '*' } }, { now: NOW, classes });
     expect(reg.guards[0].against.area).toBe('*');
+  });
+
+  it('WEEKEND-REVIEW-1 (G1): a class without an area is written without the area key, so it is never read as the old null (whole project)', () => {
+    const reg = GR.empty();
+    GR.addGuard(reg, { ...gate, against: { class: 'unchecked-error', area: null } }, { now: NOW, classes });
+    expect('area' in reg.guards[0].against).toBe(false);
+    expect(FR.guardsFrom({ registry: reg })[0].area).toBeNull();
+    expect(GR.lines(reg, [], { cli: 'ravenseat' }).join('\n')).toContain('class unchecked-error (no area)');
+    // The form written before: area null meant the whole project.
+    const old = { version: 1, guards: [{ ...reg.guards[0], against: { ...reg.guards[0].against, area: null } }] };
+    expect(FR.guardsFrom({ registry: old })[0].area).toBe('*');
+    expect(GR.lines(old, [], { cli: 'ravenseat' }).join('\n')).toContain('class unchecked-error across the project');
   });
 
   it('the repeat count reads it as a guard for that class and area (findingRepeats.guardsFrom)', () => {
@@ -159,6 +171,29 @@ describe('measures from the gate rows', () => {
     expect(rule.measures).toEqual({ runs: null, redRuns: null, caughtSince: null, lastRed: null });
     // The registry itself is not changed (the measures are never written back).
     expect(reg.guards[0].measures.redRuns).toBe(null);
+  });
+
+  it('WEEKEND-REVIEW-1 (G2): a red suite counts as a run for every guard file, red only for the one its output names', () => {
+    const SUITE = 'npm run test:guards';
+    const reg = GR.empty();
+    GR.addGuard(reg, { ...base, command: 'node --test tests/guards/one.test.mjs' }, { now: NOW });
+    GR.addGuard(reg, { ...base, command: 'node --test tests/guards/two.test.mjs' }, { now: NOW });
+    const suite = (time: string, error?: string) => ({ time, event: 'gate', gates: [SUITE], failed: [SUITE], ...(error ? { errors: { [SUITE]: error } } : {}) });
+    const none = { redRuns: 0, caughtSince: 0, lastRed: null };
+    // Red without an excerpt, or with one that names no guard file (or a longer name): a run, never a red one.
+    const unnamed = [suite('2026-11-14T09:00:00Z'), suite('2026-11-14T10:00:00Z', 'Error: npm failed'), suite('2026-11-14T11:00:00Z', 'not ok tests/guards/not-one.test.mjs')];
+    for (const g of GR.withMeasures(reg, unnamed)) expect(g.measures).toEqual({ runs: 3, ...none });
+    // The excerpt names one file: red for that guard only.
+    const [one, two] = GR.withMeasures(reg, [suite('2026-11-14T09:00:00Z', 'not ok tests\\guards\\one.test.mjs')]);
+    expect(one.measures).toEqual({ runs: 1, redRuns: 1, caughtSince: 1, lastRed: '2026-11-14T09:00:00Z' });
+    expect(two.measures).toEqual({ runs: 1, ...none });
+    // The exact command and the guard's own runner count as red as before.
+    const own = 'node --test tests/guards/two.test.mjs';
+    const exact = GR.withMeasures(reg, [{ time: '2026-11-14T09:00:00Z', event: 'gate', gates: [own], failed: [own] }]);
+    expect(exact.map((g: { measures: { redRuns: number } }) => g.measures.redRuns)).toEqual([0, 1]);
+    reg.guards[0].runner = 'node run-one.mjs';
+    const viaRunner = GR.withMeasures(reg, [{ time: '2026-11-14T09:00:00Z', event: 'gate', gates: ['node run-one.mjs'], failed: ['node run-one.mjs'] }]);
+    expect(viaRunner.map((g: { measures: { redRuns: number } }) => g.measures.redRuns)).toEqual([1, 0]);
   });
 
   it('the lines and the board data say "caught N times since built"', () => {

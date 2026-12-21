@@ -196,10 +196,9 @@ export async function precheckMode({ args, cwd, K, logFile, changed, runShell, w
   const pathDirs = String(process.env.PATH ?? process.env.Path ?? '')
     .split(path.delimiter)
     .filter(Boolean);
-  const localToolDirs = ['.venv/Scripts', '.venv/bin', 'venv/Scripts', 'venv/bin'].flatMap((d) => [path.join(cwd, d), path.join(K.root, d)]);
   const exts = process.platform === 'win32' ? ['.exe', '.cmd', '.bat', ''] : [''];
-  const hasTool = (name) =>
-    [...localToolDirs, ...pathDirs].some((dir) => exts.some((ext) => fs.existsSync(path.join(dir, `${name}${ext}`))));
+  // PATH only (WEEKEND-REVIEW-1 G4): the check runs the bare name, so a tool that is only in .venv would be a false RED.
+  const hasTool = (name) => pathDirs.some((dir) => exts.some((ext) => fs.existsSync(path.join(dir, `${name}${ext}`))));
   const checks = P.checksFrom(K.gates, exists, { hasTool });
   const ch = changed();
   if (ch.error) {

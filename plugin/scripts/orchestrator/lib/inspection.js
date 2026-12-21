@@ -77,6 +77,8 @@ const ms = (t) => {
 };
 
 const GREEN_PASS_LINE = /^\s*[✓✔]\s/;
+/** A CI failure named by its workflow, job and step (lib/failureSignature.js): the name alone says which failure it is. */
+const CI_STEP_NAME = /^ci: .+ \/ .+ \/ .+/;
 
 /** The entries in the window, from the occurrences (lib/failureSignature.js occurrences). */
 function entriesFrom(occurrences, { now, windowDays }) {
@@ -86,8 +88,9 @@ function entriesFrom(occurrences, { now, windowDays }) {
     const t = ms(o?.time);
     if (t == null || t < from || t > now + DAY_MS) continue;
     // CHECKS-ENGINE-STATE-1 (K9): drop empty excerpts and green pass lines so unrelated failures never collide.
+    // WEEKEND-REVIEW-1 (G3): a CI step without a readable excerpt is kept, by its name.
     const ex = String(o?.excerpt ?? '').trim();
-    if (!ex || GREEN_PASS_LINE.test(ex)) continue;
+    if (ex ? GREEN_PASS_LINE.test(ex) : !CI_STEP_NAME.test(String(o?.name ?? ''))) continue;
     if (!per.has(o.id)) per.set(o.id, { id: o.id, name: o.name, excerpt: o.excerpt, list: [] });
     per.get(o.id).list.push({ ...o, t });
   }
@@ -213,11 +216,12 @@ const union = (...lists) => [...new Set(lists.flat())];
  * files to it (Q-<id>-FILES; lib/questionActions.js), answered or not, with the files per choice. Pure.
  * @param {{ id: string, owned_files?: string[] }} task the proposal task
  * @param {{ question?: object }} queue the queue (with the archive's questions, if any)
+ * @param {{ stacks?: string[]|null, guardDir?: string|null }} [where] as proposalTask got them, so its test file is known
  * @returns {{ from: string, files: string[], questions: { id: string, grants: Record<string, string[]> }[] } | null} null: nothing granted or asked
  */
-function heldFrom(task, queue) {
+function heldFrom(task, queue, { stacks = null, guardDir = null } = {}) {
   if (!task?.id) return null;
-  const own = require('./knownBugGate.js').gateTestFile(task.id);
+  const own = require('./knownBugGate.js').gateTestFile(task.id, { stacks, guardDir });
   const files = strings(task.owned_files).filter((f) => f !== own);
   const questions = [];
   for (const [id, q] of Object.entries(isObject(queue?.question) ? queue.question : {})) {

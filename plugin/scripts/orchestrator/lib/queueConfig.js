@@ -76,6 +76,9 @@ const STANDARD = Object.freeze({
     // A known bug that can happen again (lib/knownBugGate.js): 'propose' = a task the owner approves, 'auto' = approved at
     // once (it uses tokens without asking), 'off' = nothing.
     fromKnownBugs: 'propose',
+    // The folder a gate task's new test file goes in (lib/knownBugGate.js gateTestFile), e.g. 'tests/checks/'. null =
+    // tests/guards/ in a Node project and no fixed file in another. The file ending follows the project's stack.
+    guardDir: null,
     // Red on base (lib/redOnBase.js): at receive, the track's new or changed test files run on the tip (they must pass)
     // and, with the track's code change taken away, one at a time (at least one must fail: the FAIL_TO_PASS idea). A
     // warning, never a stop. null = off. "<command>" with {files} where the quoted files go (else at the end), e.g.

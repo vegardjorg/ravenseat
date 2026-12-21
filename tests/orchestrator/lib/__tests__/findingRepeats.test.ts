@@ -124,6 +124,16 @@ describe('guard failed', () => {
     expect(scan([row({ daysAgo: 2 })], { guards: [{ ...guards[0], area: null }] }).guardFailed).toHaveLength(0);
   });
 
+  it('WEEKEND-REVIEW-1 (G1): a registry entry stored with area null is the old whole project form; one without the area key covers nothing', () => {
+    const entry = (against: object) => ({ guards: [{ id: 'G-32', status: 'active', built: '2026-01-01', against: { class: 'unchecked-error', ...against } }] });
+    const failed = (against: object) => scan([row({ daysAgo: 2 })], { guards: R.guardsFrom({ registry: entry(against) }) }).guardFailed;
+    expect(R.guardsFrom({ registry: entry({ area: null }) })[0].area).toBe('*');
+    expect(failed({ area: null })).toHaveLength(1);
+    expect(failed({ area: '*' })).toHaveLength(1);
+    expect(failed({})).toEqual([]);
+    expect(failed({ area: 'src/ui' })).toEqual([]);
+  });
+
   it('a row that names the guard it was seen under is a guard failure', () => {
     expect(scan([row({ guard: 'G-4' })]).guardFailed[0]).toMatchObject({ guardFailed: { reason: 'guard', ref: 'G-4' } });
   });
