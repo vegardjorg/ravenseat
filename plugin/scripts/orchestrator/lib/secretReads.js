@@ -31,18 +31,22 @@ const MODES = Object.freeze(['block', 'log', 'off']);
 /** The programs that print a file. */
 const READERS = new Set(['cat', 'type', 'get-content', 'gc', 'head', 'tail', 'less', 'more']);
 /** PowerShell's listing commands (the env: drive lists every variable). */
-const LISTERS = new Set(['get-childitem', 'gci', 'dir', 'ls']);
+const LISTERS = new Set(['get-childitem', 'gci', 'dir', 'ls', 'get-item', 'gi']);
 /** Shell wrappers whose -c / -Command / /c argument is itself a command line. */
 const SHELLS = new Set(['bash', 'sh', 'zsh', 'powershell', 'pwsh', 'cmd']);
 /** Narrow text-filter commands that can constrain an env dump to safe non-secret variables. */
 const FILTERS = new Set(['grep', 'egrep', 'fgrep', 'rg', 'findstr', 'select-string', 'sls']);
+/** POSIX grep-family tools that allow combined short flags like `-iE` (never PowerShell `sls`, where `-no` = `-NotMatch`). */
+const POSIX_GREP_FILTERS = new Set(['grep', 'egrep', 'fgrep', 'rg']);
 /** Variable prefixes/names that never carry secrets when filtered explicitly via pipe. */
 const SAFE_ENV_PREFIX = /^(?:QUEUE_|RAVENSEAT_|NODE_|NPM_CONFIG_REGISTRY$|VITEST|PATH$|PATH\b|HOME$|USER(?:NAME)?$|SHELL$|TERM$|LANG$|LC_|CI$|ANTIGRAVITY_|WT_|COMSPEC$|TEMP$|TMP$|PWD$|OLDPWD$|SHLVL$|OS$)/i;
+/** Short exact env names that could substring-match secrets (`OS` matches `POSTGRES_PASSWORD`) unless anchored with `^` or `=`. */
+const SHORT_EXACT_SAFE = /^(?:OS|CI)$/i;
 /** Safe read-only, non-inverting, non-context filter flags allowed in isSafeEnvFilter. */
 const SAFE_FILTER_FLAGS = new Set([
   '-i', '-E', '-F', '-w', '-x', '-o', '-q', '-s', '-n', '-c',
   '--ignore-case', '--extended-regexp', '--fixed-strings', '--word-regexp', '--line-regexp', '--only-matching', '--quiet', '--silent',
-  '/i', '/r', '/l', '/c', '/n',
+  '/i', '/r', '/l', '/n',
   '-casesensitive', '-simplematch', '-quiet',
 ]);
 /** Words in a filter pattern that indicate the caller is hunting for a secret or credential. */
@@ -73,16 +77,18 @@ function fileRule(filePath) {
 }
 
 /**
- * Splits a shell command into pipelines (separated by ;, &&, ||, or newlines), where each pipeline is a list of
+ * Splits a shell command into pipelines (separated by ;, &&, ||, &, or newlines), where each pipeline is a list of
  * pipe-separated simple commands (`|`). Respects single/double quotes, backslash escapes, and heredoc bodies (`<<EOF`).
  */
-function splitPipelines(command) {
+function splitPipelines(command, { hashComments = true } = {}) {
   const s = String(command ?? '');
   const pipelines = [];
   let pipe = [];
   let cur = '';
   let quote = null;
   let heredoc = null;
+  let arithDepth = 0;
+  let arithParen = 0;
   const pushSegment = () => {
     const t = cur.trim();
     if (t) pipe.push(t);
@@ -102,7 +108,7 @@ function splitPipelines(command) {
     }
     // Detect a heredoc marker on this line outside quotes before parsing its tokens (the body begins on the next line).
     let pendingHeredoc = null;
-    let arithDepth = 0;
+    let isCmdLine = !hashComments || /^\s*(?:cmd(?:\.exe)?)\b/i.test(line);
     for (let i = 0; i < line.length; i++) {
       const ch = line[i];
       if (quote) {
@@ -123,21 +129,38 @@ function splitPipelines(command) {
         cur += ch + line[++i];
         continue;
       }
-      // Track shell arithmetic `(( ... ))` so bitshifts like `$((1 << x))` never trigger heredoc mode.
+      // Track shell arithmetic `(( ... ))` (including nested parentheses & multi-line) so bitshifts like `$((1 << x))`
+      // never trigger heredoc mode, while a subshell close `((echo ok); cat <<EOF)` pops back cleanly.
       if (ch === '(' && line[i + 1] === '(') {
         arithDepth++;
         cur += '((';
         i++;
         continue;
       }
-      if (ch === ')' && line[i + 1] === ')' && arithDepth > 0) {
-        arithDepth--;
-        cur += '))';
-        i++;
+      if (ch === '(' && arithDepth > 0) {
+        arithParen++;
+        cur += ch;
+        continue;
+      }
+      if (ch === ')' && arithDepth > 0) {
+        if (arithParen > 0) {
+          arithParen--;
+          cur += ch;
+          continue;
+        }
+        if (line[i + 1] === ')') {
+          arithDepth--;
+          cur += '))';
+          i++;
+          continue;
+        }
+        // Single `)` with no inner `(` inside `((` means it was a nested subshell, not arithmetic.
+        arithDepth = Math.max(0, arithDepth - 1);
+        cur += ch;
         continue;
       }
       // Shell comment: unquoted `#` at start of line or after whitespace/operator ends this line (except inside cmd.exe).
-      if (ch === '#' && (i === 0 || /[\s;|&(]/.test(line[i - 1])) && !/^\s*(?:cmd(?:\.exe)?)\b/i.test(cur)) break;
+      if (!isCmdLine && ch === '#' && (i === 0 || /[\s;|&(]/.test(line[i - 1]))) break;
       // Heredoc start: `<<EOF`, `<<-EOF`, `<<'EOF'`, `<<"EOF"` (never `<<<` here-string or arithmetic `((1 << x))`).
       if (arithDepth === 0 && ch === '<' && line[i + 1] === '<' && line[i + 2] !== '<') {
         const m = /^<<-?\s*(?:(['"])([A-Za-z_][\w-]*)\1|([A-Za-z_][\w-]*))(?=$|[\s;|&>])/.exec(line.slice(i));
@@ -155,6 +178,10 @@ function splitPipelines(command) {
       if (ch === '&' && line[i + 1] === '&') {
         pushPipeline();
         i++;
+        continue;
+      }
+      if (ch === '&' && line[i + 1] !== '>' && !(i > 0 && /[<>]/.test(line[i - 1]))) {
+        pushPipeline();
         continue;
       }
       if (ch === '|' && line[i + 1] === '|') {
@@ -179,13 +206,28 @@ function splitPipelines(command) {
   return pipelines;
 }
 
+/** Strips shell redirection operators (`2>&1`, `>/dev/null`, `> out.txt`, `< in.txt`) from a token list. */
+function stripRedirections(args) {
+  const out = [];
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    if (/^(?:\d*[<>]+|&[<>]+)$/.test(a)) {
+      i++; // skip target filename token
+      continue;
+    }
+    if (/^(?:\d*[<>]|&[<>])/.test(a)) continue;
+    out.push(a);
+  }
+  return out;
+}
+
 /** True when a downstream pipe command narrows an env listing to safe non-secret prefixes only (strict flag allowlist). */
 function isSafeEnvFilter(segment) {
   const words = tokenize(segment).filter((t) => t !== '(' && t !== ')');
   if (!words.length) return false;
   const program = programOf(words[0]);
   if (!FILTERS.has(program)) return false;
-  const args = words.slice(1);
+  const args = stripRedirections(words.slice(1));
   const patterns = [];
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
@@ -201,8 +243,9 @@ function isSafeEnvFilter(segment) {
     }
     if (/^[-/]/.test(a)) {
       if (SAFE_FILTER_FLAGS.has(a) || ((a.startsWith('/') || a.length > 2) && SAFE_FILTER_FLAGS.has(lower))) continue;
-      // Allow combined short POSIX flags only when every single letter is a safe flag (e.g. -iE, never -v/-A/-B/-C/-f/-e).
-      if (/^-[A-Za-z]{2,}$/.test(a) && [...a.slice(1)].every((ch) => SAFE_FILTER_FLAGS.has(`-${ch}`))) continue;
+      // Allow combined short POSIX flags only on POSIX grep-family tools (never PowerShell `sls -no` = `-NotMatch`).
+      if (POSIX_GREP_FILTERS.has(program) && /^-[A-Za-z]{2,}$/.test(a) && [...a.slice(1)].every((ch) => SAFE_FILTER_FLAGS.has(`-${ch}`)))
+        continue;
       return false;
     }
     patterns.push(unquote(a));
@@ -211,10 +254,41 @@ function isSafeEnvFilter(segment) {
   return patterns.every((raw) => {
     // Reject whitespace/newlines/commas (OS-native multi-pattern OR in grep '\n', findstr ' ', PowerShell sls ',').
     if (!raw || /[\s,]/.test(raw) || SECRET_FILTER_WORD.test(raw)) return false;
-    const stripped = raw.replace(/^\^/, '').replace(/\$$/, '').replace(/^\((.*)\)$/, '$1');
-    const alts = stripped.split('|').map((x) => x.replace(/^\^/, '').replace(/=?\$?$/, ''));
-    return alts.length > 0 && alts.every((alt) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(alt) && SAFE_ENV_PREFIX.test(alt));
+    const outerAnchored = /^\^/.test(raw) || /=(\$)?$/.test(raw);
+    const stripped = raw.replace(/^\^/, '').replace(/=?\$?$/, '').replace(/^\((.*)\)$/, '$1');
+    const rawAlts = stripped.split('|');
+    return (
+      rawAlts.length > 0 &&
+      rawAlts.every((rawAlt) => {
+        const anchored = outerAnchored || /^\^/.test(rawAlt) || /=(\$)?$/.test(rawAlt);
+        const alt = rawAlt.replace(/^\^/, '').replace(/=?\$?$/, '');
+        if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(alt) || !SAFE_ENV_PREFIX.test(alt)) return false;
+        if (SHORT_EXACT_SAFE.test(alt) && !anchored) return false;
+        return true;
+      })
+    );
   });
+}
+
+/** True when `env`/`printenv`/`set` args contain only dump flags/redirections and no command or single variable name. */
+function isBareEnvDump(program, args) {
+  const clean = stripRedirections(args);
+  if (clean.length === 0) return true;
+  if (program === 'printenv') return clean.every((a) => a === '-0' || a === '--null');
+  if (program === 'env') {
+    for (let i = 0; i < clean.length; i++) {
+      const a = clean[i];
+      if (a === '-0' || a === '--null' || a === '-i' || a === '--ignore-environment' || a === '-') continue;
+      if (a === '-u' || a === '--unset') {
+        i++;
+        continue;
+      }
+      if (/^--unset=/.test(a)) continue;
+      return false;
+    }
+    return true;
+  }
+  return false;
 }
 
 /** The rule of one segment (one simple command), or null. */
@@ -227,26 +301,43 @@ function segmentRule(segment, depth = 0) {
   const program = programOf(tokens[i]);
   const args = tokens.slice(i + 1);
   if (READERS.has(program)) {
-    for (const a of args) {
-      if (/^-/.test(a)) continue;
+    for (let j = 0; j < args.length; j++) {
+      const a = args[j];
+      if (a === '<' || a === '0<') {
+        const next = args[++j];
+        const r = next ? fileRule(next) : null;
+        if (r) return r;
+        continue;
+      }
+      if (/^0?<[^<]/.test(a)) {
+        const r = fileRule(a.replace(/^0?</, ''));
+        if (r) return r;
+        continue;
+      }
+      if (/^-/.test(a) || /^(?:\d*[<>]|&[<>])/.test(a)) continue;
+      if (/^env:[\\/]?\*?$/i.test(unquote(a))) return 'env-dump';
       const rule = fileRule(a);
       if (rule) return rule;
     }
     return null;
   }
-  if ((program === 'printenv' || program === 'env' || program === 'set') && args.length === 0) return 'env-dump';
+  if ((program === 'printenv' || program === 'env' || program === 'set') && isBareEnvDump(program, args)) return 'env-dump';
   if (LISTERS.has(program)) {
-    const paths = args.filter((a) => !/^-/.test(a)).map(unquote);
+    const paths = stripRedirections(args).filter((a) => !/^-/.test(a)).map(unquote);
     if (paths.some((p) => /^env:[\\/]?\*?$/i.test(p))) return 'env-dump';
   }
   // Inspect wrapped shells (`powershell -c "dir env:"`, `pwsh -Command Get-Content .env`, `cmd /c set`, `bash -lc "cat .env"`).
   if (depth < 2 && SHELLS.has(program)) {
     const flagIdx = args.findIndex((a) => /^(?:-[a-z]*c|-command|\/c)$/i.test(a));
     if (flagIdx >= 0 && flagIdx + 1 < args.length) {
-      const rest = args.slice(flagIdx + 1);
+      const cleanRest = stripRedirections(args.slice(flagIdx + 1));
+      if (!cleanRest.length) return null;
       const multi = program === 'cmd' || program === 'powershell' || program === 'pwsh';
-      const inner = multi ? (rest.length === 1 ? unquote(rest[0]) : rest.join(' ')) : unquote(rest[0]);
-      return readRule(inner, depth + 1);
+      let inner;
+      if (!multi || cleanRest.length === 1) inner = unquote(cleanRest[0]);
+      else if (program !== 'cmd' && /^(["']).*\1$/s.test(cleanRest[0])) inner = [unquote(cleanRest[0]), ...cleanRest.slice(1)].join(' ');
+      else inner = cleanRest.join(' ');
+      return readRule(inner, depth + 1, { hashComments: program !== 'cmd' });
     }
   }
   return null;
@@ -257,10 +348,10 @@ function segmentRule(segment, depth = 0) {
  * @param {string} command
  * @returns {string|null}
  */
-function readRule(command, depth = 0) {
+function readRule(command, depth = 0, opts = {}) {
   const s = String(command ?? '');
   if (s.length > 8000) return null;
-  for (const pipeline of splitPipelines(s)) {
+  for (const pipeline of splitPipelines(s, opts)) {
     for (let i = 0; i < pipeline.length; i++) {
       const rule = segmentRule(pipeline[i], depth);
       if (!rule) continue;

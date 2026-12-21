@@ -92,6 +92,29 @@ describe('readRule: which commands print secrets', () => {
     expect(SR.readRule('env | grep -C PATH')).toBe('env-dump');
     expect(SR.readRule('cmd /c echo # && set')).toBe('env-dump');
     expect(SR.readRule('cat<<EOF\ncat .env\nEOF')).toBeNull();
+    // Round-3 hardening (SEC-LOGIC-ROUND3-1): redirections, PowerShell sls -no, cmd & and quoted #, nested/multiline $((,
+    // env -0 / printenv -0 / env -u, Get-Item env:*, cat <.env, anchored short names, and ^(NODE_|PATH)= unwrapping.
+    expect(SR.readRule('powershell -c "dir env:" 2>&1')).toBe('env-dump');
+    expect(SR.readRule('dir env: | sls -no PATH')).toBe('env-dump');
+    expect(SR.readRule('cmd /c "echo # && set"')).toBe('env-dump');
+    expect(SR.readRule('cmd /c echo ok && echo # && set')).toBe('env-dump');
+    expect(SR.readRule('cmd /c echo ok & set')).toBe('env-dump');
+    expect(SR.readRule('echo $(( (1 + (2)) << x ))\ncat .env')).toBe('env-file-read');
+    expect(SR.readRule('echo $((\n1 << x\n))\ncat .env')).toBe('env-file-read');
+    expect(SR.readRule('((echo ok); cat <<EOF\ncat .env\nEOF)')).toBeNull();
+    expect(SR.readRule('env 2>&1')).toBe('env-dump');
+    expect(SR.readRule('env -0')).toBe('env-dump');
+    expect(SR.readRule('printenv -0')).toBe('env-dump');
+    expect(SR.readRule('env -u FOO')).toBe('env-dump');
+    expect(SR.readRule('Get-Item env:*')).toBe('env-dump');
+    expect(SR.readRule('gi env:*')).toBe('env-dump');
+    expect(SR.readRule('cat env:*')).toBe('env-dump');
+    expect(SR.readRule('cat <.env')).toBe('env-file-read');
+    expect(SR.readRule('cat < .env')).toBe('env-file-read');
+    expect(SR.readRule('env | grep -i OS')).toBe('env-dump');
+    expect(SR.readRule('env | grep -i CI')).toBe('env-dump');
+    expect(SR.readRule('env | grep -E "^(NODE_|PATH)="')).toBeNull();
+    expect(SR.readRule('env | grep -E "^(OS|CI)="')).toBeNull();
   });
 
   it('fileRule identifies .env and key files while ignoring example templates', () => {

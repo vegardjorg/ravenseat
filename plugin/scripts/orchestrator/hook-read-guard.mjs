@@ -239,9 +239,13 @@ async function main() {
     logDeny(input, 'private-path');
     return;
   }
-  deciding = false; // the privatePaths decision is made; the read-hygiene rules below fail open
-  // guards.secretReads (lib/secretReads.js): also log or block direct Read calls on .env / *.pem / *.key files.
-  if (checkSecretRead(input, abs, cfg)) return;
+  // guards.secretReads (lib/secretReads.js): log or block direct Read calls on .env / *.pem / *.key files.
+  // Keep `deciding = true` while mode === 'block' so an internal error fails closed (HOOK-FAILCLOSED-1); log/off fail open.
+  const SR = require('./lib/secretReads.js');
+  const srMode = SR.modeOf(cfg);
+  if (srMode !== 'block') deciding = false;
+  if (checkSecretRead(input, abs, cfg, SR, srMode)) return;
+  deciding = false; // privatePaths and blocking secretReads decisions are made; read-hygiene rules below fail open
   // Non-queue subagents guarded via agentGuard.enabled get privatePaths + secretReads above, not read-hygiene caps.
   if (!inReadTypes) return;
 
@@ -367,20 +371,16 @@ function logToolOutputRead(input, abs, ti) {
 /**
  * guards.secretReads for the Read tool (lib/secretReads.js fileRule): logs or blocks a guarded agent reading a
  * .env (excluding .example/.sample/.template) or *.pem/*.key file so Read does not silently bypass Bash logging.
- * Returns true when it denied the read. Fails open on any internal error.
+ * Returns true when it denied the read. Fails closed when mode === 'block', fails open in log/off mode.
  */
-function checkSecretRead(input, abs, cfg) {
-  try {
-    const SR = require('./lib/secretReads.js');
-    const mode = SR.modeOf(cfg);
-    if (mode === 'off') return false;
+function checkSecretRead(input, abs, cfg, SR = require('./lib/secretReads.js'), mode = SR.modeOf(cfg)) {
+  if (mode === 'off') return false;
+  const run = () => {
     let rule = SR.fileRule(abs);
     if (!rule) {
       try {
-        for (const k of require('./lib/pathKey.js').keys(abs)) {
-          rule = SR.fileRule(k);
-          if (rule) break;
-        }
+        const real = fs.realpathSync.native ? fs.realpathSync.native(abs) : fs.realpathSync(abs);
+        if (real && real !== abs) rule = SR.fileRule(real);
       } catch {
         // file may not exist yet; lexical check already ran
       }
@@ -394,8 +394,12 @@ function checkSecretRead(input, abs, cfg) {
       // error-ignored: measurement only
     }
     return mode === 'block';
+  };
+  if (mode === 'block') return run();
+  try {
+    return run();
   } catch {
-    return false; // error-ignored: fails open after privatePaths
+    return false; // error-ignored: log mode fails open after privatePaths
   }
 }
 

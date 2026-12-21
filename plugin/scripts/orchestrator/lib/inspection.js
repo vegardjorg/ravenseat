@@ -113,26 +113,17 @@ function entriesFrom(occurrences, { now, windowDays }) {
 /** The task with this id, also from the archive (queue-archive.json rows keyed by id). */
 const taskOf = (id, tasks, archived) => (tasks ?? []).find((o) => o?.id === id) ?? (isObject(archived) ? archived[id] : null) ?? null;
 
-/** CHECKS-ENGINE-STATE-1 (K1): resolves the host task if a cancelled proposal was packed into a batch. */
-function packedHost(task, tasks, archived) {
-  if (!task || task.status !== 'cancelled') return null;
-  const all = [...(tasks ?? []), ...(isObject(archived) ? Object.values(archived) : [])];
-  const byMerged = all.find((x) => Array.isArray(x?.merged_from) && x.merged_from.includes(task.id));
-  if (byMerged) return byMerged;
-  const m = /\b(?:[Mm]erged|[Pp]acked) into ([A-Z][A-Z0-9_.-]*-[A-Za-z]*\d+[A-Za-z0-9_.-]*|[a-z][a-z0-9_.-]*-[A-Z]+\d+[A-Za-z0-9_.-]*)/.exec(String(task.remarks ?? ''));
-  if (!m) return null;
-  const hostId = m[1].replace(/[.,;:]+$/, '');
-  return taskOf(hostId, tasks, archived) ?? { id: hostId, status: 'done' };
-}
+/** CHECKS-ENGINE-STATE-1 (K1) + SEC-LOGIC-ROUND3-1: shared O(N)-indexed packedHost resolver. */
+const { buildPackedIndex, packedHost } = require('./logic/packedHost.js');
 
 /** The status an entry gets from its proposal task, or null when the task says nothing new. */
-function fromTask(e, task, tasks = [], archived = null) {
+function fromTask(e, task, tasks = [], archived = null, packedIdx = null) {
   if (!task) return null;
   if (task.status === 'proposed') return 'proposed';
   if (OPEN.has(task.status)) return 'approved';
   if (task.status === 'done') return 'built';
   if (task.status === 'cancelled') {
-    const host = packedHost(task, tasks, archived);
+    const host = packedHost(task, tasks, archived, packedIdx);
     if (host) {
       if (host.status === 'done') return 'built';
       if (OPEN.has(host.status)) return 'approved';
@@ -154,6 +145,7 @@ function scan(state, { occurrences, tasks = [], archived = null, now = Date.now(
   const s = setup ?? setupOf({});
   const old = isObject(state?.entries) ? state.entries : {};
   const fresh = entriesFrom(occurrences, { now, windowDays: s.windowDays });
+  const packedIdx = buildPackedIndex(tasks, archived);
   const entries = {};
   for (const id of new Set([...Object.keys(old), ...fresh.keys()])) {
     const before = isObject(old[id]) ? old[id] : {};
@@ -166,10 +158,10 @@ function scan(state, { occurrences, tasks = [], archived = null, now = Date.now(
     e.id = id;
     // Only a change of the task's status moves the entry: a rejected entry that is due again keeps its old cancelled
     // task until the new proposal is recorded, and must not be rejected again by it.
-    const task = e.proposal ? taskOf(e.proposal, tasks, archived) : null;
-    const host = task && task.status === 'cancelled' ? packedHost(task, tasks, archived) : null;
+    const task = e.proposal ? (packedIdx.byId.get(e.proposal) ?? taskOf(e.proposal, tasks, archived)) : null;
+    const host = task && task.status === 'cancelled' ? packedHost(task, tasks, archived, packedIdx) : null;
     const effStatus = task ? (host ? `packed:${host.status}` : task.status) : null;
-    const next = task && effStatus !== e.taskStatus ? fromTask(e, task, tasks, archived) : null;
+    const next = task && effStatus !== e.taskStatus ? fromTask(e, task, tasks, archived, packedIdx) : null;
     if (task) e.taskStatus = effStatus;
     if (next && next !== e.status) {
       if (next === 'rejected') {

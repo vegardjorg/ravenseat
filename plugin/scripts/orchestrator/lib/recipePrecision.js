@@ -53,16 +53,13 @@ function outcomeOf(status) {
   return ACCEPTED.has(status) ? 'accepted' : null;
 }
 
-/** CHECKS-ENGINE-STATE-1 (K1): resolves the host task if a cancelled proposal was batch-packed into another task. */
-function packedStatusOf(t, tasks) {
+const { buildPackedIndex, packedHost } = require('./logic/packedHost.js');
+
+/** CHECKS-ENGINE-STATE-1 (K1) + SEC-LOGIC-ROUND3-1: resolves host status via shared indexed packedHost helper. */
+function packedStatusOf(t, tasks, packedIdx = null) {
   if (!t || t.status !== 'cancelled') return t?.status;
-  const host = (tasks ?? []).find((x) => Array.isArray(x?.merged_from) && x.merged_from.includes(t.id));
-  if (host) return host.status;
-  const m = /\b(?:[Mm]erged|[Pp]acked) into ([A-Z][A-Z0-9_.-]*-[A-Za-z]*\d+[A-Za-z0-9_.-]*|[a-z][a-z0-9_.-]*-[A-Z]+\d+[A-Za-z0-9_.-]*)/.exec(String(t.remarks ?? ''));
-  if (!m) return t.status;
-  const hostId = m[1].replace(/[.,;:]+$/, '');
-  const named = (tasks ?? []).find((x) => x?.id === hostId);
-  return named ? named.status : 'done';
+  const host = packedHost(t, tasks, null, packedIdx);
+  return host ? host.status : t.status;
 }
 
 /** The task field for a recipe: its id and db mark only, or null (no recipe, a hint, or an id that is not one). */
@@ -73,15 +70,17 @@ function recipeRef(recipe) {
 
 /** The proposals in the tasks: { class, recipe, db, outcome }, one per task id (the first wins). */
 function proposalsOf(tasks) {
+  const list = Array.isArray(tasks) ? tasks : [];
+  const packedIdx = buildPackedIndex(list);
   const seen = new Set();
   const out = [];
-  for (const t of Array.isArray(tasks) ? tasks : []) {
+  for (const t of list) {
     if (!isObject(t) || !Array.isArray(t.labels) || !t.labels.includes('gate') || !t.labels.includes(LABEL)) continue;
     const id = String(t.id ?? '');
     if (!id || seen.has(id)) continue;
     seen.add(id);
     const m = SOURCE.exec(String(t.source ?? ''));
-    const outcome = outcomeOf(packedStatusOf(t, tasks));
+    const outcome = outcomeOf(packedStatusOf(t, list, packedIdx));
     if (!m || !outcome) continue;
     const ref = recipeRef(t.recipe);
     out.push({ class: m[1], recipe: ref?.id ?? null, db: ref?.db === true, outcome });
