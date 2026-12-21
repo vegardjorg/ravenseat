@@ -161,6 +161,8 @@ describe('QueuePlanTriage.surface (BOLK2-REVIEW-1)', () => {
     await (dropBtn.attrs.onclick as () => Promise<void>)();
     expect(posts).toHaveLength(1);
     expect(posts[0].body.ids).toEqual(['TRACK-1']);
+    // The server words an outdated register for the Inbox, which has no preview (queueBoardPlanToTask.test.ts).
+    expect(posts[0].body.from).toBe('inbox');
   });
 
   it('sets data-triage on rows and data-focus first on Edit when there is no proposal', () => {
@@ -181,6 +183,29 @@ describe('QueuePlanTriage.surface (BOLK2-REVIEW-1)', () => {
     expect(inboxState.query).toBe('');
     expect(inboxState.origin).toBe('all');
     expect(inboxState.project).toBe('');
+  });
+
+  it('counts only the owner\'s own captures as yours; an issue import has its own origin (WEEKEND-REVIEW-1)', () => {
+    const entries = [
+      makeInboxEntry('OWN-1', { inbox: { by: 'owner', at: '2026-12-20T00:00:00Z' } }),
+      makeInboxEntry('ISSUE-1', { inbox: { by: 'issue import', at: '2026-12-20T00:00:00Z' } }),
+      makeInboxEntry('TRACK-1'),
+    ];
+    const origins = (tree: FakeNode) =>
+      findAll(tree, (n) => n.tag === 'button' && String(n.attrs['data-focus'] ?? '').startsWith('inbox-origin:')).map((n) => n.text);
+    const rows = (tree: FakeNode) => findAll(tree, (n) => n.attrs['data-inbox-entry'] != null).map((n) => n.attrs['data-inbox-entry']);
+    const { h, data, inboxState } = harness(entries);
+    const tree = T.surface(h, data);
+    expect(origins(tree)).toEqual(['All (3)', 'Yours (1)', 'Imported (1)', 'Track findings (1)', 'Has proposal (0)']);
+    const labels = findAll(tree, (n) => String(n.attrs.class ?? '').startsWith('plans-inbox-origin')).map((n) => n.text);
+    expect(labels).toEqual(['Yours', 'Issue import', 'Track finding']);
+    inboxState.origin = 'yours';
+    expect(rows(T.surface(h, data))).toEqual(['OWN-1']);
+    inboxState.origin = 'other';
+    expect(rows(T.surface(h, data))).toEqual(['ISSUE-1']);
+    // Nothing imported: no button for it.
+    const plain = harness([entries[0], entries[2]]);
+    expect(origins(T.surface(plain.h, plain.data))).toEqual(['All (2)', 'Yours (1)', 'Track findings (1)', 'Has proposal (0)']);
   });
 
   it('scopes selection strictly to shownList (never drops off-page rows), clears on search, and keeps bulkError visible', async () => {

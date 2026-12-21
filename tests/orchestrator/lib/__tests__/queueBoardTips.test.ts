@@ -897,10 +897,10 @@ describe('BOARD-SETTINGS-TIPS-1: the Settings and Checks pieces', () => {
     });
   });
 
-  describe('Checks: tab lines, level pills, calm category names, badges on one line (board/checks.js)', () => {
+  describe('Checks: tab lines, level pills, category colours, badges on one line (board/checks.js)', () => {
     const C = pieces('checks.js', [
       'CHECKS_LEVELS', 'CHECKS_PRIORITY', 'CHECKS_SUBS', 'CHECKS_BADGES', 'checksNoWrap', 'checksBadge', 'checksLevelPill',
-      'checksCategoryName', 'checksTabAbout',
+      'CHECKS_CATEGORY_COLOR', 'checksCategoryName', 'checksTabAbout',
     ]);
 
     it('every tab has a plain line of at most 200 characters, shown in its panel and as its tooltip', () => {
@@ -948,11 +948,40 @@ describe('BOARD-SETTINGS-TIPS-1: the Settings and Checks pieces', () => {
       expect(css).toMatch(/\.checks-pill-low \{\s*background: var\(--color-tone-warn\);/);
     });
 
-    it('category names render as calm neutral text with no rainbow colour overrides (CHECKS-UI-CLEANUP-1)', () => {
+    /** WCAG contrast of two #rrggbb colours. */
+    function contrast(a: string, b: string): number {
+      const lum = (hex: string) => {
+        const c = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255).map((v) => (v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4));
+        return 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+      };
+      const [x, y] = [lum(a), lum(b)].sort((p, q) => q - p);
+      return (x + 0.05) / (y + 0.05);
+    }
+
+    it('each category name has its own colour token, bold, readable at 4.5:1 on the card in both modes', () => {
+      const values = Object.values(C.CHECKS_CATEGORY_COLOR) as string[];
+      const tokens = values.map((v) => /^var\(--color-(category-[a-z-]+)\)$/.exec(v)?.[1] ?? `not a category token: ${v}`);
+      expect(new Set(tokens).size).toBe(tokens.length);
+      const cats = JSON.parse(readFileSync(join(CLIENT, '..', 'checks-catalog', 'categories.json'), 'utf8')).map((c: { key: string }) => c.key);
+      expect(cats.filter((k: string) => !(k in C.CHECKS_CATEGORY_COLOR)), 'a built-in category without its colour').toEqual([]);
+      for (const mode of ['light', 'dark']) {
+        const P = QB.PALETTE[mode];
+        for (const t of tokens) {
+          const fg = P[t];
+          expect(fg, `${mode} ${t}`).toMatch(/^#[0-9a-f]{6}$/i);
+          for (const bg of ['surface-container-lowest', 'surface']) expect(contrast(fg, P[bg]), `${mode} ${t} on ${bg}`).toBeGreaterThanOrEqual(4.5);
+        }
+      }
       const n = C.checksCategoryName('security', 'Security');
-      expect(n.style.color).toBe('');
+      expect(n.style.color).toBe('var(--color-category-plum)');
+      expect(n.style.fontWeight).toBe('600');
       expect(n.textContent).toBe('Security');
-      expect(C.checksCategoryName('made-up', 'Made up').textContent).toBe('Made up');
+    });
+
+    it('an unknown category keeps the default text colour, still bold, no crash', () => {
+      const n = C.checksCategoryName('made-up', 'Made up');
+      expect(n.style.color).toBe('');
+      expect(n.style.fontWeight).toBe('600');
       expect(C.checksCategoryName('constructor', undefined).style.color).toBe('');
       expect(C.checksCategoryName(undefined, undefined).textContent).toBe('-');
     });

@@ -53,6 +53,7 @@
   async function save(h, p, body) {
     if (isBusy(h)) return;
     const d = h.data();
+    const focus = focusAfter(h, [p.id]);
     h.setTriage({ busy: p.id, error: null });
     let answer;
     try {
@@ -67,7 +68,7 @@
       nextSel.delete(p.id);
       h.setInbox?.({ selected: nextSel }, { redraw: false });
     }
-    h.setTriage({ busy: null, edit: null, decline: null, error: null });
+    h.setTriage({ busy: null, edit: null, decline: null, error: null }, { focus });
     const text = answer?.message ?? 'Saved.';
     if (answer?.log != null) h.undoToast(text, () => undo(h, answer.log), 'Puts the plan back in the inbox as it was');
     else h.message(text);
@@ -464,9 +465,55 @@
     return days === 0 ? 'today' : `${days}d`;
   }
 
+  /**
+   * Whose item it is: 'yours' (captured by the owner), 'track' (a finding a track reported) or 'other' (anything else
+   * that wrote it, today `issue import` from cli/issues.mjs).
+   */
+  function originOf(p) {
+    const by = p?.inbox?.by ?? 'owner';
+    return by === 'owner' ? 'yours' : by === 'track' ? 'track' : 'other';
+  }
+  const ORIGIN_TEXT = { yours: () => 'Yours', track: () => 'Track finding', other: (by) => by.charAt(0).toUpperCase() + by.slice(1) };
+  const hasProp = (p) =>
+    Boolean(p?.proposal && typeof p.proposal === 'object' && p.proposal.fields && typeof p.proposal.fields === 'object');
+
+  /** What the Inbox lists for its filters: all its items, how many per project, the project in use and the matches. */
+  function inboxView(d, { query = '', origin = 'all', project = '' } = {}) {
+    const all = (d?.entries ?? []).filter((p) => V.horizonFor(p) === 'inbox');
+    const projCounts = new Map();
+    for (const p of all) {
+      const k = p.project || 'none';
+      projCounts.set(k, (projCounts.get(k) ?? 0) + 1);
+    }
+    const activeProject = project && projCounts.has(project) ? project : '';
+    const q = String(query ?? '').trim().toLowerCase();
+    const filtered = all.filter((p) => {
+      if (origin === 'proposal' && !hasProp(p)) return false;
+      if (['yours', 'track', 'other'].includes(origin) && originOf(p) !== origin) return false;
+      if (activeProject && (p.project || 'none') !== activeProject) return false;
+      if (q) {
+        const hay = `${p.id ?? ''} ${p.title ?? ''} ${p.summary ?? ''} ${p.project ?? ''}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+    return { all, projCounts, activeProject, filtered };
+  }
+
+  /** Where focus goes when `ids` leave the Inbox: the next row's title, else the one before, else the list's heading. */
+  function focusAfter(h, ids) {
+    const ist = h.inbox?.() ?? {};
+    const rows = inboxView(h.data(), ist).filtered.slice(0, ist.limit || INBOX_PAGE).map((p) => p.id);
+    const first = rows.findIndex((id) => ids.includes(id));
+    const stays = (id) => !ids.includes(id);
+    const next = rows.slice(first + 1).find(stays) ?? rows.slice(0, Math.max(first, 0)).reverse().find(stays);
+    return next ? `roadmap:${next}` : 'inbox-heading';
+  }
+
   async function bulkDrop(h, d, ids, activeProject) {
     const ist = h.inbox?.();
     if (!ist || isBusy(h) || !ids.length) return;
+    const focus = focusAfter(h, ids);
     h.setInbox({ bulkBusy: true, bulkError: null });
     let answer;
     try {
@@ -475,6 +522,7 @@
         ids,
         priority: 'drop',
         reason: 'Dropped from Plans Inbox',
+        from: 'inbox',
         dry: false,
         expect: h.data()?.changed ?? d?.changed ?? null,
       });
@@ -483,12 +531,15 @@
       await h.refresh?.();
       return;
     }
-    h.setInbox({
-      bulkBusy: false,
-      bulkError: null,
-      selected: new Set(),
-      ...(activeProject !== undefined ? { project: activeProject } : {}),
-    });
+    h.setInbox(
+      {
+        bulkBusy: false,
+        bulkError: null,
+        selected: new Set(),
+        ...(activeProject !== undefined ? { project: activeProject } : {}),
+      },
+      { focus },
+    );
     const text = answer?.message ?? `Dropped ${ids.length} item(s).`;
     const logs = Array.isArray(answer?.log) ? answer.log : answer?.log != null ? [answer.log] : [];
     if (logs.length) {
@@ -515,35 +566,14 @@
    */
   function surface(h, d) {
     const el = h.el;
-    const all = (d?.entries ?? []).filter((p) => V.horizonFor(p) === 'inbox');
     const ist = h.inbox?.() ?? { query: '', origin: 'all', project: '', selected: new Set(), limit: INBOX_PAGE, bulkBusy: false, bulkError: null };
-    const isTrack = (p) => p?.inbox?.by === 'track';
-    const hasProp = (p) =>
-      Boolean(p?.proposal && typeof p.proposal === 'object' && p.proposal.fields && typeof p.proposal.fields === 'object');
-    const yoursCount = all.filter((p) => !isTrack(p)).length;
-    const trackCount = all.length - yoursCount;
+    const { all, projCounts, activeProject, filtered } = inboxView(d, ist);
+    const countOf = (origin) => all.filter((p) => originOf(p) === origin).length;
+    const yoursCount = countOf('yours');
+    const trackCount = countOf('track');
+    const otherCount = countOf('other');
     const propCount = all.filter(hasProp).length;
-
-    const projCounts = new Map();
-    for (const p of all) {
-      const k = p.project || 'none';
-      projCounts.set(k, (projCounts.get(k) ?? 0) + 1);
-    }
     const projects = [...projCounts.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
-
-    const activeProject = ist.project && projCounts.has(ist.project) ? ist.project : '';
-    const q = String(ist.query ?? '').trim().toLowerCase();
-    const filtered = all.filter((p) => {
-      if (ist.origin === 'yours' && isTrack(p)) return false;
-      if (ist.origin === 'track' && !isTrack(p)) return false;
-      if (ist.origin === 'proposal' && !hasProp(p)) return false;
-      if (activeProject && (p.project || 'none') !== activeProject) return false;
-      if (q) {
-        const hay = `${p.id ?? ''} ${p.title ?? ''} ${p.summary ?? ''} ${p.project ?? ''}`.toLowerCase();
-        if (!hay.includes(q)) return false;
-      }
-      return true;
-    });
 
     // Scope selection strictly to currently rendered rows so hidden/off-page items are never silently dropped
     // and vanished/external IDs can never exhaust the 100-item selection cap.
@@ -577,9 +607,10 @@
       el(
         'div',
         { class: 'plans-inbox-banner-text' },
-        el('strong', { text: `${all.length} unsorted item${all.length === 1 ? '' : 's'}` }),
+        // tabindex -1: focus lands here when the last row leaves the list (focusAfter).
+        el('strong', { tabindex: '-1', 'data-focus': 'inbox-heading', text: `${all.length} unsorted item${all.length === 1 ? '' : 's'}` }),
         el('span', {
-          text: ` · ${yoursCount} yours · ${trackCount} track findings · ${propCount} with Claude proposals. Run /plans inbox in Claude Code to generate proposals, or use Clean up plans for stale findings.`,
+          text: ` · ${yoursCount} yours${otherCount ? ` · ${otherCount} imported` : ''} · ${trackCount} track findings · ${propCount} with Claude proposals. Run /plans inbox in Claude Code to generate proposals, or use Clean up plans for stale findings.`,
         }),
       ),
       el(
@@ -614,6 +645,7 @@
         { class: 'toggles', role: 'group', 'aria-label': 'Filter by origin' },
         originBtn('all', 'All', all.length),
         originBtn('yours', 'Yours', yoursCount),
+        otherCount || ist.origin === 'other' ? originBtn('other', 'Imported', otherCount) : null,
         originBtn('track', 'Track findings', trackCount),
         originBtn('proposal', 'Has proposal', propCount),
       ),
@@ -699,7 +731,7 @@
     const row = (p) => {
       const prop = V.proposalText(p, d ?? {});
       const sentence = V.planSentence(p);
-      const track = isTrack(p);
+      const origin = originOf(p);
       const dup = prop?.merge?.[0] ?? null;
       const expanded = s.edit?.id === p.id || s.decline?.id === p.id || s.error?.id === p.id;
       const isPicked = selectedSet.has(p.id);
@@ -749,8 +781,9 @@
           ),
           el('span', { class: 'plans-inbox-proj', text: p.project || '—' }),
           el('span', {
-            class: `plans-inbox-origin ${track ? 'track' : 'yours'}`,
-            text: track ? 'Track finding' : 'Yours',
+            // an import shares the track finding's neutral pill (plans.css)
+            class: `plans-inbox-origin ${origin === 'yours' ? 'yours' : 'track'}`,
+            text: ORIGIN_TEXT[origin](p.inbox?.by),
           }),
           el('span', { class: 'plans-inbox-age', text: ageLabel(p) }),
           canWrite
@@ -830,5 +863,5 @@
     );
   }
 
-  window.QueuePlanTriage = { block, key, surface };
+  window.QueuePlanTriage = { block, key, surface, inboxView };
 })();

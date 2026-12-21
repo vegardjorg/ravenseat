@@ -912,9 +912,30 @@ function checksLevelPill(level) {
   return pill;
 }
 
-/** Calm category label so Level pills remain the sole color signal in the Suggestions table. */
+/**
+ * Owner 19.12 (again 21.12): each category name in its own text colour, bold. The board's category tokens
+ * (lib/queueBoard.js PALETTE, made to be told apart and readable on the card surface in both modes; the registry test
+ * checks 4.5:1), written in full so the palette test finds each one. A category the map does not know keeps the
+ * default text colour.
+ */
+const CHECKS_CATEGORY_COLOR = {
+  setup: 'var(--color-category-teal)',
+  tests: 'var(--color-category-green)',
+  ci: 'var(--color-category-ocean-blue)',
+  quality: 'var(--color-category-violet)',
+  security: 'var(--color-category-plum)',
+  dependencies: 'var(--color-category-moss)',
+  database: 'var(--color-category-petrol)',
+  instructions: 'var(--color-category-bla)',
+  client: 'var(--color-category-slate)',
+  machine: 'var(--color-category-graphite)',
+};
 function checksCategoryName(key, title) {
-  return el('span', { class: 'checks-source checks-category', 'data-category': key ?? null, text: title ?? key ?? '-' });
+  const name = el('span', { class: 'checks-category', 'data-category': key ?? null, text: title ?? key ?? '-' });
+  const color = Object.prototype.hasOwnProperty.call(CHECKS_CATEGORY_COLOR, key) ? CHECKS_CATEGORY_COLOR[key] : null;
+  if (color) name.style.setProperty('color', color);
+  name.style.setProperty('font-weight', '600');
+  return name;
 }
 
 /** Owner 19.12 ("Active" broke before its last letter): a pill or status word never breaks inside a word. */

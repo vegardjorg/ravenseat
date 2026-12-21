@@ -462,8 +462,8 @@ function drawMenuMarkers() {
 
 function setView(v) {
   t.view = v;
-  // 'decisions' (board/decide.js) and 'checks' (board/checks.js) are not VIEWS tabs and are not saved: the board picks
-  // Decisions on load when anything waits on the owner. The queue view the owner had is kept for the way back.
+  // 'decisions' (board/decide.js) and 'checks' (board/checks.js) are not VIEWS tabs and are not saved: the board
+  // always opens on a queue view (board/decide.js, Landing). The one the owner had is kept for the way back.
   if (v !== 'decisions' && v !== 'checks') {
     store.setItem('queue-board-view', v);
     if (t.decide) t.decide.queueView = v;

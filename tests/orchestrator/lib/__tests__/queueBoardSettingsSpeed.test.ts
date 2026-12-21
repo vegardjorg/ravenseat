@@ -54,6 +54,15 @@ describe('GET /api/settings?part=stats and unknown parts (BOARD-SETTINGS-SPEED-2
     expect(r.calls).toEqual(['statisticsPart']);
   });
 
+  it('a cost part that is being updated or stale is not today\'s figure: statistics() answers (WEEKEND-REVIEW-1)', async () => {
+    const data = { keyFigures: { usageToday: 9.99 }, models: [{ model: 'old', count: 1 }] };
+    for (const mark of [{ updating: true }, { updating: false, stale: { error: 'worker stopped', since: '2026-12-20T10:00:00Z' } }]) {
+      const r = routes({ statisticsPart: async () => ({ data, ...mark }) });
+      expect((await r.get('?part=stats')).body, JSON.stringify(mark)).toEqual({ ok: true, usageToday: 1.25, models: [{ model: 'opus', count: 3 }] });
+      expect(r.calls).toEqual(['statisticsPart', 'statistics']);
+    }
+  });
+
   it('a failed background build still answers: statistics() builds it here', async () => {
     const r = routes({ statisticsPart: async () => { throw new Error('worker stopped'); } });
     expect((await r.get('?part=stats')).body).toEqual({ ok: true, usageToday: 1.25, models: [{ model: 'opus', count: 3 }] });

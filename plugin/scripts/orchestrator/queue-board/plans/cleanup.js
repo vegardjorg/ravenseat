@@ -522,6 +522,7 @@
                 ? el('button', {
                     type: 'button',
                     class: 'link-button',
+                    'data-focus': `cleanup-group:${g.verdict}`,
                     text: allPicked
                       ? 'Unselect group'
                       : g.rows.length > cap
@@ -532,7 +533,7 @@
                       const next = new Set(st.selected);
                       if (allPicked) for (const id of pickIds) next.delete(id);
                       else for (const id of pickIds) if (next.size < cap) next.add(id);
-                      h.setCleanup({ selected: next }, { focus: 'cleanup-heading' });
+                      h.setCleanup({ selected: next }, { focus: `cleanup-group:${g.verdict}` });
                     },
                   })
                 : null,

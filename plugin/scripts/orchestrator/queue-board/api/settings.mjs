@@ -252,7 +252,8 @@ async function settingsStats(ctx) {
   if (typeof ctx.statisticsPart === 'function') {
     try {
       const costPart = await ctx.statisticsPart(undefined, 'cost');
-      const costData = costPart?.data ?? null;
+      // An answer that is being rebuilt, or kept after a failed build, is an old "used today": statistics() below instead.
+      const costData = costPart?.updating || costPart?.stale ? null : (costPart?.data ?? null);
       if (costData && Object.hasOwn(costData, 'keyFigures') && Object.hasOwn(costData, 'models')) {
         return {
           usageToday: costData.keyFigures?.usageToday ?? null,

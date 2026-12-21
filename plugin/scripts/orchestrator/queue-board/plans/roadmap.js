@@ -329,8 +329,14 @@
       // PLANS-INBOX-UX-1: Inbox has its own full-width tab, so Roadmap keeps 5-6 readable columns at 1440 px.
       includeInbox: false,
     });
+    // The Inbox searches fewer fields than the Roadmap and has no other filters, so the count is what the Inbox lists
+    // for the same search and project (plans/triage.js inboxView), never the Roadmap's own.
+    const chosen = t.filter?.project?.length === 1 ? t.filter.project[0] : '';
+    const inboxFilter = { query: t.search ?? '', project: chosen === V.WITHOUT_PROJECT ? 'none' : chosen };
+    const inboxMatch = match.filter((p) => V.horizonFor(p) === 'inbox').length;
+    const inboxOnly = inboxMatch ? (window.QueuePlanTriage?.inboxView(d, inboxFilter).filtered.length ?? 0) : 0;
+    const openInbox = () => (h.openInbox ? h.openInbox(inboxFilter) : h.use({ surface: 'inbox', entry: null }));
     if (!sections.length) {
-      const inboxOnly = match.filter((p) => V.horizonFor(p) === 'inbox').length;
       if (inboxOnly > 0 && !h.docSearch?.()?.busy) {
         const n = V.countFilters(t.filter);
         wrap.append(
@@ -338,8 +344,9 @@
             'div',
             { class: 'empty' },
             h.el('p', {
+              // "matching" only when the Inbox lists as many as match here (it does not know the other filters)
               text: active
-                ? `${plural(inboxOnly, 'matching plan is', 'matching plans are')} in the Inbox tab.`
+                ? `${inboxOnly === inboxMatch ? plural(inboxOnly, 'matching plan is', 'matching plans are') : plural(inboxOnly, 'plan is', 'plans are')} in the Inbox tab.`
                 : `All ${plural(inboxOnly, 'plan is', 'plans are')} in the Inbox tab.`,
             }),
             h.el(
@@ -349,13 +356,7 @@
                 type: 'button',
                 class: 'button button-outline',
                 text: `Open Inbox (${inboxOnly})`,
-                onclick: () =>
-                  h.openInbox
-                    ? h.openInbox({
-                        query: t.search ?? '',
-                        project: t.filter?.project?.length === 1 ? t.filter.project[0] : '',
-                      })
-                    : h.use({ surface: 'inbox', entry: null }),
+                onclick: openInbox,
               }),
               t.search
                 ? h.el('button', {
@@ -383,6 +384,14 @@
       if (none) wrap.append(none);
       return wrap;
     }
+    if (inboxOnly > 0)
+      wrap.append(
+        h.el(
+          'p',
+          { class: 'roadmap-doc-status' },
+          h.el('button', { type: 'button', class: 'link-button', text: `${inboxOnly} more in Inbox`, 'data-focus': 'roadmap-inbox', onclick: openInbox }),
+        ),
+      );
     wrap.append(
       h.el(
         'div',
