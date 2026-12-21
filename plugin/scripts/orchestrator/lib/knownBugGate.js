@@ -84,6 +84,15 @@ function gateWithoutPlace(o) {
  * so a cancelled one is remembered per kind and title; the shared cap is the same for every kind.
  * @returns {{ action: 'off'|'add'|'extend'|'exists'|'declined'|'full', task?: object }}
  */
+/** CHECKS-ENGINE-STATE-1 (K1): resolves the host task if a cancelled task was packed into a batch. */
+function packedHostOf(task, tasks) {
+  if (!task || task.status !== 'cancelled') return null;
+  const byMerged = (tasks ?? []).find((x) => Array.isArray(x?.merged_from) && x.merged_from.includes(task.id));
+  if (byMerged) return byMerged;
+  const m = /(?:merged|packed) into ([A-Za-z0-9._-]+)/i.exec(String(task.remarks ?? ''));
+  return m ? ((tasks ?? []).find((x) => x?.id === m[1]) ?? { id: m[1], status: 'done' }) : null;
+}
+
 function decide({ title, tasks = [], mode = 'propose', kind = isGate }) {
   if (mode === 'off') return { action: 'off' };
   const gates = tasks.filter(kind);
@@ -92,7 +101,15 @@ function decide({ title, tasks = [], mode = 'propose', kind = isGate }) {
   if (open) return { action: 'extend', task: open };
   const done = same.find((o) => o.status === 'done');
   if (done) return { action: 'exists', task: done };
-  const cancelled = same.find((o) => o.status === 'cancelled');
+  // A cancelled gate task that was batch-packed into another task follows the host's status, never 'declined'.
+  for (const o of same) {
+    if (o.status !== 'cancelled') continue;
+    const host = packedHostOf(o, tasks);
+    if (!host) continue;
+    if (!isClosed(host)) return { action: 'extend', task: host };
+    if (host.status === 'done') return { action: 'exists', task: host };
+  }
+  const cancelled = same.find((o) => o.status === 'cancelled' && !packedHostOf(o, tasks));
   if (cancelled) return { action: 'declined', task: cancelled };
   const full = gates.filter((o) => !isClosed(o)).length >= MAX_OPEN || sharedProposals(tasks) >= SHARED_MAX;
   return { action: full ? 'full' : 'add' };
@@ -149,10 +166,17 @@ const PLAIN_AREA = /^(?!-)[\w./@+-]{1,200}$/;
  */
 const GATE_TEST_PATH = 'tests/guards/';
 
-/** The one new test file a gate task owns: tests/guards/<id in lower case>.test.mjs (GATE-21 -> gate-21.test.mjs). */
-const gateTestFile = (id) => {
+/**
+ * The one new test file a gate task owns: tests/guards/<id in lower case>.test.mjs by default (Node repos).
+ * CHECKS-ENGINE-STATE-1 (K2): supports custom `guardDir`/`ext` and returns null on non-Node BYO repos when `stacks`
+ * is provided without 'Node' and no `guardDir` is configured, so Python/Go/Rust/SQL repos are never locked to `.mjs`.
+ */
+const gateTestFile = (id, opts = {}) => {
   const slug = String(id ?? '').toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/^-+|-+$/g, '') || 'gate';
-  return `${GATE_TEST_PATH}${slug}.test.mjs`;
+  const dir = typeof opts?.guardDir === 'string' && opts.guardDir.trim() ? opts.guardDir.trim().replace(/\/?$/, '/') : null;
+  if (!dir && Array.isArray(opts?.stacks) && opts.stacks.length > 0 && !opts.stacks.includes('Node')) return null;
+  const ext = typeof opts?.ext === 'string' && opts.ext.trim() ? opts.ext.trim() : '.test.mjs';
+  return `${dir ?? GATE_TEST_PATH}${slug}${ext}`;
 };
 
 /**
@@ -164,9 +188,9 @@ const gateTestFile = (id) => {
  * a drift warning per gate and lets gates with different files run in parallel. No setting: the ownership of a proposal.
  * Without `testPath` the task owns its own new file (gateTestFile) and lists it in new_files (GATE-OWN-1).
  */
-function gateTask({ id, title, whole = title, from, where, detail, record = null, testPath }) {
+function gateTask({ id, title, whole = title, from, where, detail, record = null, testPath, stacks = null, guardDir = null }) {
   const fresh = !testPath;
-  if (fresh) testPath = gateTestFile(id);
+  if (fresh) testPath = gateTestFile(id, { stacks, guardDir });
   const seen = seenLine({ from, where, detail });
   const recorded = recordLines(id, title, record);
   return {
@@ -191,15 +215,17 @@ function gateTask({ id, title, whole = title, from, where, detail, record = null
       '3. Low maintenance cost: fast enough for the quick gate, no network, few false alarms, and exceptions only in an explicit list with a reason per entry.',
       '4. Red first: show the new check failing on the original bug or the reproduction, and passing on the fixed code. Put both runs (command and result line) in track-result.md.',
       "5. In the project's own gates: a test, lint rule or script that the project's existing check commands already run. If they would not run it, say in track-result.md which command to add to gates.quick; do not edit queue.config.json.",
-      fresh
-        ? `6. Where: put the test in ${testPath} (this task owns it); somewhere else is drift at the merge, so say why in track-result.md. A shared guard file (a baseline next to an existing guard) comes through ravenseat edit ${id} --add-files.`
-        : `6. Where: put the test under ${testPath} (this task owns it); somewhere else is drift at the merge, so say why in track-result.md.`,
+      testPath
+        ? fresh
+          ? `6. Where: put the test in ${testPath} (this task owns it); somewhere else is drift at the merge, so say why in track-result.md. A shared guard file (a baseline next to an existing guard) comes through ravenseat edit ${id} --add-files.`
+          : `6. Where: put the test under ${testPath} (this task owns it); somewhere else is drift at the merge, so say why in track-result.md.`
+        : `6. Where: add the test in the project's own test folder and claim the file with ravenseat edit ${id} --add-files.`,
       '',
       'If a good check would cost more than it saves, stop and say so in track-result.md. Never push, deploy or change settings on the git host.',
       ...recorded,
     ].join('\n'),
-    owned_files: [testPath],
-    ...(fresh ? { new_files: [testPath] } : {}),
+    owned_files: testPath ? [testPath] : [],
+    ...(fresh && testPath ? { new_files: [testPath] } : {}),
   };
 }
 

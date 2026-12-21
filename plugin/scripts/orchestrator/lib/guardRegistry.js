@@ -305,6 +305,23 @@ const ms = (t) => {
   return Number.isFinite(v) ? v : null;
 };
 
+const GUARD_TEST_FILE = /(?:^|[\s'"`])tests\/guards\/[^\s'"`]+/i;
+const GUARD_SUITE_RUNNER = /\btest:guards\b|test-phases\.\w+\s+.*--guards\b|(?:^|\s)tests\/guards\/?(?:\*|\s|$)/i;
+
+/**
+ * CHECKS-ENGINE-STATE-1 (K3): true when a gate command `gateCmd` runs `guard` — exact match, explicit `guard.runner`,
+ * or a guards suite wrapper (e.g. `npm run test:guards`) covering a single `tests/guards/<file>` guard command.
+ */
+function commandMatches(guard, gateCmd) {
+  const cmd = text(guard?.command);
+  const g = text(gateCmd);
+  if (!cmd || !g) return false;
+  if (cmd === g) return true;
+  if (text(guard?.runner) && text(guard.runner) === g) return true;
+  if (GUARD_TEST_FILE.test(cmd) && GUARD_SUITE_RUNNER.test(g)) return true;
+  return false;
+}
+
 /** The measures of one entry from the gate rows (see the header); the stored ones for anything that is not a gate. */
 function measuresFor(guard, rows) {
   const stored = isObject(guard?.measures) ? guard.measures : {};
@@ -318,9 +335,9 @@ function measuresFor(guard, rows) {
   let caughtSince = 0;
   let lastRed = null;
   for (const r of rows ?? []) {
-    if (r?.event !== 'gate' || !Array.isArray(r.gates) || !r.gates.includes(guard.command)) continue;
+    if (r?.event !== 'gate' || !Array.isArray(r.gates) || !r.gates.some((c) => commandMatches(guard, c))) continue;
     const t = ms(r.time);
-    const red = Array.isArray(r.failed) && r.failed.includes(guard.command);
+    const red = Array.isArray(r.failed) && r.failed.some((c) => commandMatches(guard, c));
     const after = t != null && t >= since;
     if (after) runs++;
     if (!red) continue;
@@ -404,6 +421,7 @@ module.exports = {
   withoutFixture,
   fixtureLine,
   fromTask,
+  commandMatches,
   measuresFor,
   withMeasures,
   measureText,

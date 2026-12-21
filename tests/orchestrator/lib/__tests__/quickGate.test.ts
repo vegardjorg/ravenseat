@@ -149,4 +149,12 @@ describe('the board key and the kinds the guards use', () => {
     const reg = registry([guard(), guard({ id: 'G-2', command: 'npm run check' }), guard({ id: 'G-3', command: 'npx vitest run', status: 'retired' })]);
     expect(QG.guardKinds(reg, { scripts: { check: 'tsc --noEmit' } })).toEqual({ lint: ['G-1'], types: ['G-2'] });
   });
+
+  it('CHECKS-ENGINE-STATE-1 (K3): suite wrappers (npm run test:guards) and gates.precheck/byClass cover single guard test files', () => {
+    const g1 = guard({ id: 'G-22', command: 'node --test tests/guards/gate-22.test.mjs' });
+    const g2 = guard({ id: 'G-19', command: 'npm run lint' });
+    const reg = registry([g1, g2]);
+    expect(QG.items({ registry: reg, gates: { quick: ['npm run test:guards'], precheck: ['npm run lint'] } })).toEqual([]);
+    expect(GR.measuresFor(g1, [{ event: 'gate', time: '2026-11-10T10:00:00Z', gates: ['npm run test:guards'], failed: [] }]).runs).toBe(1);
+  });
 });

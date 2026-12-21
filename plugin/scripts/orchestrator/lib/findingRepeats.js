@@ -209,8 +209,11 @@ function incidentsOf(rows) {
     .sort((a, b) => b.t - a.t);
 }
 
-/** Does a guard cover the class in the area? A guard without an area covers every area. */
-const covers = (g, cls, area) => g?.class === cls && (g.area == null || g.area === area);
+/**
+ * CHECKS-ENGINE-STATE-1 (K4): does a guard cover the class in the area? Requires an explicit area match or explicit
+ * wildcard `area === '*'` (a missing/null area on a narrow 1-file guard no longer wildcards the whole repo).
+ */
+const covers = (g, cls, area) => g?.class === cls && (g.area === '*' || g.area === area);
 
 /**
  * The newest guard failure in one class and area that nothing newer has resolved (see GUARD FAILED), or null.

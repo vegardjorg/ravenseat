@@ -53,6 +53,17 @@ function outcomeOf(status) {
   return ACCEPTED.has(status) ? 'accepted' : null;
 }
 
+/** CHECKS-ENGINE-STATE-1 (K1): resolves the host task if a cancelled proposal was batch-packed into another task. */
+function packedStatusOf(t, tasks) {
+  if (!t || t.status !== 'cancelled') return t?.status;
+  const host = (tasks ?? []).find((x) => Array.isArray(x?.merged_from) && x.merged_from.includes(t.id));
+  if (host) return host.status;
+  const m = /(?:merged|packed) into ([A-Za-z0-9._-]+)/i.exec(String(t.remarks ?? ''));
+  if (!m) return t.status;
+  const named = (tasks ?? []).find((x) => x?.id === m[1]);
+  return named ? named.status : 'done';
+}
+
 /** The task field for a recipe: its id and db mark only, or null (no recipe, a hint, or an id that is not one). */
 function recipeRef(recipe) {
   if (!isObject(recipe) || typeof recipe.id !== 'string' || !RECIPE_ID.test(recipe.id)) return null;
@@ -69,7 +80,7 @@ function proposalsOf(tasks) {
     if (!id || seen.has(id)) continue;
     seen.add(id);
     const m = SOURCE.exec(String(t.source ?? ''));
-    const outcome = outcomeOf(t.status);
+    const outcome = outcomeOf(packedStatusOf(t, tasks));
     if (!m || !outcome) continue;
     const ref = recipeRef(t.recipe);
     out.push({ class: m[1], recipe: ref?.id ?? null, db: ref?.db === true, outcome });

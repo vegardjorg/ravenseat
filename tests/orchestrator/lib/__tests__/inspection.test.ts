@@ -270,4 +270,38 @@ describe('the lines and the board data', () => {
     expect(board.entries[0]).toMatchObject({ name: 'npm run scan', count: 2, incidents: 2, status: 'built', proposal: 'INSP-1', unregistered: true });
     expect(I.lines(null, { setup: I.setupOf({ inspection: { mode: 'off' } }), cli: 'ravenseat' }).join('\n')).toContain('off');
   });
+
+  it('CHECKS-ENGINE-STATE-1 (K1, K2, K9): batch-packed INSP is built not rejected, empty/green excerpts dropped, BYO gateTestFile respects non-Node', () => {
+    const mkGate = (track: string, time: string, cmd: string, err: string) => ({
+      event: 'gate',
+      time,
+      track,
+      branch: `queue/${track}`,
+      gates: [cmd],
+      failed: [cmd],
+      errors: { [cmd]: err },
+    });
+    const rows = [
+      mkGate('A', day(2), 'npm run scan', 'Error: boom'),
+      mkGate('B', day(1), 'npm run scan', 'Error: boom'),
+      // Empty excerpt and green pass line are ignored so unrelated runs never collide.
+      mkGate('C', day(2), 'npm run lint', ''),
+      mkGate('D', day(1), 'npm run lint', ''),
+      mkGate('E', day(2), 'npm test', '✓ passing test'),
+      mkGate('F', day(1), 'npm test', '✓ passing test'),
+    ];
+    const r = scan(null, rows);
+    expect(r.due).toHaveLength(1);
+    const id = r.due[0].id;
+    I.recordProposal(r.state, id, 'INSP-53', day(0));
+    const packed = scan(r.state, rows, [
+      { id: 'INSP-53', status: 'cancelled', remarks: 'merged into KS-S41' },
+      { id: 'KS-S41', status: 'done', merged_from: ['INSP-53'] },
+    ]);
+    expect(packed.state.entries[id].status).toBe('built');
+    // Non-Node BYO repo does not hardcode tests/guards/*.test.mjs.
+    const byo = I.proposalTask({ id: 'INSP-9', entry: r.due[0], cli: 'ravenseat', lite: false, registryFile: '.ravenseat/guards.json', stacks: ['Python'] });
+    expect(byo.owned_files).toEqual([]);
+    expect(byo.new_files).toBeUndefined();
+  });
 });

@@ -63,14 +63,18 @@ function commandProblem(command, { deployCommands = [] } = {}) {
  * @returns {{ guard: string, title: string, command: string, task: string|null, inFull: boolean }[]}
  */
 function items({ registry, gates = {}, deployCommands = [] }) {
-  const quick = new Set(listOf(gates?.quick));
+  const quick = listOf(gates?.quick);
+  const precheck = listOf(gates?.precheck);
+  const byClass = isObject(gates?.byClass) ? Object.values(gates.byClass).flatMap(listOf) : [];
+  const covered = [...quick, ...precheck, ...byClass];
   const full = new Set(listOf(gates?.full));
   const out = [];
   const seen = new Set();
   for (const g of Array.isArray(registry?.guards) ? registry.guards : []) {
     if (g?.status !== 'active' || g.kind !== 'gate' || typeof g.command !== 'string') continue;
     const command = g.command.trim();
-    if (!command || quick.has(command) || seen.has(command) || commandProblem(g.command, { deployCommands })) continue;
+    if (!command || seen.has(command) || covered.some((c) => GR.commandMatches(g, c)) || commandProblem(g.command, { deployCommands }))
+      continue;
     seen.add(command);
     out.push({ guard: g.id, title: text(g.title), command, task: g.task ?? null, inFull: full.has(command) });
   }

@@ -76,6 +76,8 @@ const ms = (t) => {
   return Number.isFinite(v) ? v : null;
 };
 
+const GREEN_PASS_LINE = /^\s*[✓✔]\s/;
+
 /** The entries in the window, from the occurrences (lib/failureSignature.js occurrences). */
 function entriesFrom(occurrences, { now, windowDays }) {
   const from = now - windowDays * DAY_MS;
@@ -83,6 +85,9 @@ function entriesFrom(occurrences, { now, windowDays }) {
   for (const o of occurrences ?? []) {
     const t = ms(o?.time);
     if (t == null || t < from || t > now + DAY_MS) continue;
+    // CHECKS-ENGINE-STATE-1 (K9): drop empty excerpts and green pass lines so unrelated failures never collide.
+    const ex = String(o?.excerpt ?? '').trim();
+    if (!ex || GREEN_PASS_LINE.test(ex)) continue;
     if (!per.has(o.id)) per.set(o.id, { id: o.id, name: o.name, excerpt: o.excerpt, list: [] });
     per.get(o.id).list.push({ ...o, t });
   }
@@ -108,13 +113,31 @@ function entriesFrom(occurrences, { now, windowDays }) {
 /** The task with this id, also from the archive (queue-archive.json rows keyed by id). */
 const taskOf = (id, tasks, archived) => (tasks ?? []).find((o) => o?.id === id) ?? (isObject(archived) ? archived[id] : null) ?? null;
 
+/** CHECKS-ENGINE-STATE-1 (K1): resolves the host task if a cancelled proposal was packed into a batch. */
+function packedHost(task, tasks, archived) {
+  if (!task || task.status !== 'cancelled') return null;
+  const all = [...(tasks ?? []), ...(isObject(archived) ? Object.values(archived) : [])];
+  const byMerged = all.find((x) => Array.isArray(x?.merged_from) && x.merged_from.includes(task.id));
+  if (byMerged) return byMerged;
+  const m = /(?:merged|packed) into ([A-Za-z0-9._-]+)/i.exec(String(task.remarks ?? ''));
+  return m ? (taskOf(m[1], tasks, archived) ?? { id: m[1], status: 'done' }) : null;
+}
+
 /** The status an entry gets from its proposal task, or null when the task says nothing new. */
-function fromTask(e, task) {
+function fromTask(e, task, tasks = [], archived = null) {
   if (!task) return null;
   if (task.status === 'proposed') return 'proposed';
   if (OPEN.has(task.status)) return 'approved';
   if (task.status === 'done') return 'built';
-  if (task.status === 'cancelled') return e.snoozedUntil ? 'snoozed' : 'rejected';
+  if (task.status === 'cancelled') {
+    const host = packedHost(task, tasks, archived);
+    if (host) {
+      if (host.status === 'done') return 'built';
+      if (OPEN.has(host.status)) return 'approved';
+      if (host.status === 'proposed') return 'proposed';
+    }
+    return e.snoozedUntil ? 'snoozed' : 'rejected';
+  }
   return null;
 }
 
@@ -142,7 +165,8 @@ function scan(state, { occurrences, tasks = [], archived = null, now = Date.now(
     // Only a change of the task's status moves the entry: a rejected entry that is due again keeps its old cancelled
     // task until the new proposal is recorded, and must not be rejected again by it.
     const task = e.proposal ? taskOf(e.proposal, tasks, archived) : null;
-    const next = task && task.status !== e.taskStatus ? fromTask(e, task) : null;
+    const packedUpgrade = task && task.status === 'cancelled' && e.status === 'rejected' && packedHost(task, tasks, archived);
+    const next = task && (task.status !== e.taskStatus || packedUpgrade) ? fromTask(e, task, tasks, archived) : null;
     if (task) e.taskStatus = task.status;
     if (next && next !== e.status) {
       if (next === 'rejected') {
@@ -280,13 +304,14 @@ const cut = (s, n) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
  * batch queue when approved (`batched`), since a guard is usually small; lite has no batch queue.
  * @param {{ id: string, entry: object, cli: string, lite: boolean, registryFile: string }} x
  */
-function proposalTask({ id, entry, cli, lite, registryFile, granted = null }) {
-  const testFile = require('./knownBugGate.js').gateTestFile(id);
+function proposalTask({ id, entry, cli, lite, registryFile, granted = null, stacks = null, guardDir = null }) {
+  const testFile = require('./knownBugGate.js').gateTestFile(id, { stacks, guardDir });
   // FR-85: what the owner granted the snoozed proposal before (grantedFiles), owned here too.
   const extra = strings(granted?.files).filter((f) => f !== testFile);
   const openQs = strings(granted?.open);
   const from = entry?.held?.from ?? 'the earlier proposal';
   const where = entry.sources.map((x) => (x === 'ci' ? 'CI' : 'the local gates')).join(' and ');
+  const owned = testFile ? union([testFile], extra) : extra;
   return {
     id,
     title: cut(`Guard: ${entry.name} failed ${entry.incidents} times the same way`, 100),
@@ -301,8 +326,8 @@ function proposalTask({ id, entry, cli, lite, registryFile, granted = null }) {
     // FB-1 #74/#70: the test path a gate goes in, never the registry (registered at merge from the WIRE line below, so
     // inspection tasks do not wait for each other on one file; lib/knownBugGate.js gateTask says why). GATE-OWN-1: one
     // new file (tests/guards/insp-<n>.test.mjs), never the whole folder, so two of them can run at once.
-    owned_files: union([testFile], extra),
-    new_files: [testFile],
+    owned_files: owned,
+    ...(testFile ? { new_files: [testFile] } : {}),
     ...(lite ? {} : { batched: true }),
     acceptance: [
       'The report names the guard chosen (a gate, an instruction line, a review point, or nothing) and why.',
