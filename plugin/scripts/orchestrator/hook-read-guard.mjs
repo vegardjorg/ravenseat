@@ -236,6 +236,8 @@ async function main() {
     return;
   }
   deciding = false; // the privatePaths decision is made; the read-hygiene rules below fail open
+  // guards.secretReads (lib/secretReads.js): also log or block direct Read calls on .env / *.pem / *.key files.
+  if (checkSecretRead(input, abs, cfg)) return;
 
   // readGuard.enabled false (lib/trackGuard.js readRules): no denial and no read hint; the private paths above still hold.
   if (rules.enabled === false) {
@@ -353,6 +355,31 @@ function logToolOutputRead(input, abs, ti) {
     require('./lib/timeLogArchive.js').appendText(QC.timeLog(), `${JSON.stringify(row)}\n`);
   } catch {
     // error-ignored: measurement only, the read goes on
+  }
+}
+
+/**
+ * guards.secretReads for the Read tool (lib/secretReads.js fileRule): logs or blocks a guarded agent reading a
+ * .env (excluding .example/.sample/.template) or *.pem/*.key file so Read does not silently bypass Bash logging.
+ * Returns true when it denied the read. Fails open on any internal error.
+ */
+function checkSecretRead(input, abs, cfg) {
+  try {
+    const SR = require('./lib/secretReads.js');
+    const mode = SR.modeOf(cfg);
+    if (mode === 'off') return false;
+    const rule = SR.fileRule(abs);
+    if (!rule) return false;
+    const decision = mode === 'block' ? 'deny' : 'log';
+    if (mode === 'block') process.stdout.write(JSON.stringify(HK.deny('PreToolUse', SR.blockReason(rule))));
+    try {
+      require('./lib/guardLog.js').recordHook({ guard: 'secrets', rule, decision, input });
+    } catch {
+      // error-ignored: measurement only
+    }
+    return mode === 'block';
+  } catch {
+    return false; // error-ignored: fails open after privatePaths
   }
 }
 

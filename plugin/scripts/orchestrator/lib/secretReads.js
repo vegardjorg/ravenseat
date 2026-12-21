@@ -32,6 +32,14 @@ const MODES = Object.freeze(['block', 'log', 'off']);
 const READERS = new Set(['cat', 'type', 'get-content', 'gc', 'head', 'tail', 'less', 'more']);
 /** PowerShell's listing commands (the env: drive lists every variable). */
 const LISTERS = new Set(['get-childitem', 'gci', 'dir', 'ls']);
+/** Shell wrappers whose -c / -Command / /c argument is itself a command line. */
+const SHELLS = new Set(['bash', 'sh', 'zsh', 'powershell', 'pwsh', 'cmd']);
+/** Narrow text-filter commands that can constrain an env dump to safe non-secret variables. */
+const FILTERS = new Set(['grep', 'egrep', 'fgrep', 'rg', 'findstr', 'select-string', 'sls']);
+/** Variable prefixes that never carry secrets when filtered explicitly via pipe. */
+const SAFE_ENV_PREFIX = /^(?:QUEUE_|RAVENSEAT_|NODE_|NPM_|PNPM_|YARN_|VITEST|PATH$|PATH\b|HOME$|USER(?:NAME)?$|SHELL$|TERM$|LANG$|LC_|CI$|CLAUDE_|CODEX_|GEMINI_|ANTIGRAVITY_|WT_|COMSPEC$|TEMP$|TMP$|PWD$|OLDPWD$|SHLVL$|OS$)/i;
+/** Words in a filter pattern that indicate the caller is hunting for a secret or credential. */
+const SECRET_FILTER_WORD = /(?:secret|token|key|pass|pwd|auth|cred|jwt|cookie|dsn|database|private|bearer|signing)/i;
 /** The rules a row can carry. */
 const RULES = Object.freeze(['env-file-read', 'key-file-read', 'env-dump']);
 
@@ -45,8 +53,138 @@ function modeOf(cfg) {
   return MODES.includes(m) ? m : 'log';
 }
 
+/**
+ * The rule a file path hits when read directly (Read tool or a shell reader), or null.
+ * Matches `.env` style files (never `.env.example`/`.sample`/`.template`) and `*.pem`/`*.key`.
+ */
+function fileRule(filePath) {
+  const base = baseOf(filePath);
+  if (!base) return null;
+  if (/^\.env/i.test(base) && isEnvFile(base)) return 'env-file-read';
+  if (/\.(pem|key)$/i.test(base)) return 'key-file-read';
+  return null;
+}
+
+/**
+ * Splits a shell command into pipelines (separated by ;, &&, ||, or newlines), where each pipeline is a list of
+ * pipe-separated simple commands (`|`). Respects single/double quotes, backslash escapes, and heredoc bodies (`<<EOF`).
+ */
+function splitPipelines(command) {
+  const s = String(command ?? '');
+  const pipelines = [];
+  let pipe = [];
+  let cur = '';
+  let quote = null;
+  let heredoc = null;
+  const pushSegment = () => {
+    const t = cur.trim();
+    if (t) pipe.push(t);
+    cur = '';
+  };
+  const pushPipeline = () => {
+    pushSegment();
+    if (pipe.length) pipelines.push(pipe);
+    pipe = [];
+  };
+  const lines = s.split(/\r?\n/);
+  for (let li = 0; li < lines.length; li++) {
+    const line = lines[li];
+    if (heredoc !== null) {
+      if (line.trim() === heredoc) heredoc = null;
+      continue;
+    }
+    // Detect a heredoc marker on this line outside quotes before parsing its tokens (the body begins on the next line).
+    let pendingHeredoc = null;
+    for (let i = 0; i < line.length; i++) {
+      const ch = line[i];
+      if (quote) {
+        cur += ch;
+        if (ch === '\\' && quote === '"' && i + 1 < line.length) {
+          cur += line[++i];
+          continue;
+        }
+        if (ch === quote) quote = null;
+        continue;
+      }
+      if (ch === "'" || ch === '"') {
+        quote = ch;
+        cur += ch;
+        continue;
+      }
+      if (ch === '\\' && i + 1 < line.length) {
+        cur += ch + line[++i];
+        continue;
+      }
+      // Heredoc start: `<<EOF`, `<<-EOF`, `<<'EOF'`, `<<"EOF"` (not `<<<` here-string).
+      if (ch === '<' && line[i + 1] === '<' && line[i + 2] !== '<') {
+        const m = /^<<-?\s*(?:(['"])([A-Za-z_][\w-]*)\1|([A-Za-z_][\w-]*))/.exec(line.slice(i));
+        if (m) {
+          pendingHeredoc = m[2] ?? m[3];
+          cur += m[0];
+          i += m[0].length - 1;
+          continue;
+        }
+      }
+      if (ch === ';') {
+        pushPipeline();
+        continue;
+      }
+      if (ch === '&' && line[i + 1] === '&') {
+        pushPipeline();
+        i++;
+        continue;
+      }
+      if (ch === '|' && line[i + 1] === '|') {
+        pushPipeline();
+        i++;
+        continue;
+      }
+      if (ch === '|') {
+        pushSegment();
+        continue;
+      }
+      cur += ch;
+    }
+    if (!quote) {
+      pushPipeline();
+      if (pendingHeredoc) heredoc = pendingHeredoc;
+    } else {
+      cur += '\n';
+    }
+  }
+  pushPipeline();
+  return pipelines;
+}
+
+/** True when a downstream pipe command narrows an env listing to safe non-secret prefixes only (never inverted). */
+function isSafeEnvFilter(segment) {
+  const tokens = tokenize(segment).filter((t) => t !== '(' && t !== ')');
+  if (!tokens.length) return false;
+  const program = programOf(tokens[0]);
+  if (!FILTERS.has(program)) return false;
+  const args = tokens.slice(1);
+  const patterns = [];
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    if (a === '--invert-match' || /^\/v$/i.test(a) || (/^-[A-Za-z]+$/.test(a) && a.includes('v'))) return false;
+    if (a === '-e' || a === '--regexp' || a === '-Pattern') {
+      if (i + 1 < args.length) patterns.push(unquote(args[++i]));
+      continue;
+    }
+    if (/^[-/]/.test(a)) continue;
+    patterns.push(unquote(a));
+  }
+  if (!patterns.length) return false;
+  return patterns.every((raw) => {
+    if (!raw || SECRET_FILTER_WORD.test(raw)) return false;
+    const stripped = raw.replace(/^\^/, '').replace(/^\((.*)\)$/, '$1');
+    const alts = stripped.split('|').map((x) => x.replace(/^\^/, '').trim()).filter(Boolean);
+    return alts.length > 0 && alts.every((alt) => SAFE_ENV_PREFIX.test(alt));
+  });
+}
+
 /** The rule of one segment (one simple command), or null. */
-function segmentRule(segment) {
+function segmentRule(segment, depth = 0) {
   const tokens = tokenize(segment).filter((t) => t !== '(' && t !== ')');
   // Leading env assignments and sudo are not the program.
   let i = 0;
@@ -57,9 +195,8 @@ function segmentRule(segment) {
   if (READERS.has(program)) {
     for (const a of args) {
       if (/^-/.test(a)) continue;
-      const base = baseOf(a);
-      if (/^\.env/i.test(base) && isEnvFile(base)) return 'env-file-read';
-      if (/\.(pem|key)$/i.test(base)) return 'key-file-read';
+      const rule = fileRule(a);
+      if (rule) return rule;
     }
     return null;
   }
@@ -67,6 +204,14 @@ function segmentRule(segment) {
   if (LISTERS.has(program)) {
     const paths = args.filter((a) => !/^-/.test(a)).map(unquote);
     if (paths.some((p) => /^env:[\\/]?\*?$/i.test(p))) return 'env-dump';
+  }
+  // Inspect wrapped shells (`powershell -c "dir env:"`, `cmd /c set`, `bash -c "cat .env"`).
+  if (depth < 2 && SHELLS.has(program)) {
+    const flagIdx = args.findIndex((a) => /^(?:-c|-command|\/c)$/i.test(a));
+    if (flagIdx >= 0 && flagIdx + 1 < args.length) {
+      const inner = program === 'cmd' ? args.slice(flagIdx + 1).map(unquote).join(' ') : unquote(args[flagIdx + 1]);
+      return readRule(inner, depth + 1);
+    }
   }
   return null;
 }
@@ -76,12 +221,16 @@ function segmentRule(segment) {
  * @param {string} command
  * @returns {string|null}
  */
-function readRule(command) {
+function readRule(command, depth = 0) {
   const s = String(command ?? '');
   if (s.length > 8000) return null;
-  for (const segment of s.split(/\s*(?:;|&&|\|\||\||\r?\n)\s*/)) {
-    const rule = segmentRule(segment.trim());
-    if (rule) return rule;
+  for (const pipeline of splitPipelines(s)) {
+    for (let i = 0; i < pipeline.length; i++) {
+      const rule = segmentRule(pipeline[i], depth);
+      if (!rule) continue;
+      if (rule === 'env-dump' && pipeline.slice(i + 1).some(isSafeEnvFilter)) continue;
+      return rule;
+    }
   }
   return null;
 }
@@ -125,4 +274,4 @@ function counts(rows, { from = null } = {}) {
   return { total, byTrack };
 }
 
-module.exports = { MODES, RULES, modeOf, readRule, blockReason, counts };
+module.exports = { MODES, RULES, modeOf, fileRule, readRule, blockReason, counts };

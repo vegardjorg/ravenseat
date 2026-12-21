@@ -18,6 +18,7 @@ const SR = require('../../../../plugin/scripts/orchestrator/lib/secretReads');
 const GL = require('../../../../plugin/scripts/orchestrator/lib/guardLog');
 
 const HOOK = path.resolve(__dirname, '..', '..', '..', '..', 'plugin', 'scripts', 'orchestrator', 'hook-push-guard.mjs');
+const READ_HOOK = path.resolve(__dirname, '..', '..', '..', '..', 'plugin', 'scripts', 'orchestrator', 'hook-read-guard.mjs');
 const temporary: string[] = [];
 afterAll(() => {
   for (const d of temporary) fs.rmSync(d, { recursive: true, force: true });
@@ -52,8 +53,35 @@ describe('readRule: which commands print secrets', () => {
       'grep -c KEY .env.example',
       'git status',
       'npm test',
+      // Quoted strings and heredocs must not trigger false positives when they contain command words (3.2).
+      'git commit -m "avoid cat .env\nset"',
+      "node -e \"const msg = 'cat .env || printenv'; console.log(msg)\"",
+      "cat <<'EOF'\nset\nprintenv\ncat .env\nEOF",
+      // Narrow filters for safe non-secret env prefixes are not secret dumps.
+      'env | grep QUEUE_',
+      "env | grep -E '^(QUEUE_|NODE_|PATH)'",
+      'printenv | findstr /i NODE_',
     ])
       expect(SR.readRule(cmd), cmd).toBeNull();
+  });
+
+  it('catches wrapped shell secret dumps and secret-hunting env pipes (3.2)', () => {
+    expect(SR.readRule('powershell -c "dir env:"')).toBe('env-dump');
+    expect(SR.readRule('pwsh -Command "Get-ChildItem env:"')).toBe('env-dump');
+    expect(SR.readRule('cmd /c set')).toBe('env-dump');
+    expect(SR.readRule('bash -c "cat .env.local"')).toBe('env-file-read');
+    expect(SR.readRule('env | grep SECRET')).toBe('env-dump');
+    expect(SR.readRule('env | grep -v QUEUE_')).toBe('env-dump');
+  });
+
+  it('fileRule identifies .env and key files while ignoring example templates', () => {
+    expect(SR.fileRule('/app/.env')).toBe('env-file-read');
+    expect(SR.fileRule('C:\\repo\\.env.production')).toBe('env-file-read');
+    expect(SR.fileRule('certs/tls.key')).toBe('key-file-read');
+    expect(SR.fileRule('deploy/cert.pem')).toBe('key-file-read');
+    expect(SR.fileRule('.env.example')).toBeNull();
+    expect(SR.fileRule('.env.sample')).toBeNull();
+    expect(SR.fileRule('src/index.ts')).toBeNull();
   });
 
   it('the setting: log by default, block and off by choice; anything else reads as log', () => {
@@ -136,5 +164,45 @@ describe('hook-push-guard.mjs: the wiring (a temporary queue project)', () => {
     r = project({}).run('cat .env', null);
     expect(r.decision).toBeNull();
     expect(r.rows).toEqual([]);
+  }, 30_000);
+});
+
+describe('hook-read-guard.mjs: guards.secretReads covers Read tool calls (3.2)', () => {
+  function readProject(config: object) {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ravenseat-secretreads-read-'));
+    temporary.push(root);
+    const data = path.join(root, 'data');
+    fs.mkdirSync(data);
+    fs.writeFileSync(path.join(root, 'queue.config.json'), JSON.stringify(config));
+    fs.writeFileSync(path.join(root, '.env'), 'API_KEY=demo\n');
+    fs.writeFileSync(path.join(root, '.env.example'), 'API_KEY=\n');
+    fs.writeFileSync(path.join(root, 'server.key'), '-----BEGIN PRIVATE KEY-----\n');
+    seedQueue(data, { projects: {} });
+    const log = path.join(data, 'times.jsonl');
+    const env = { ...process.env, QUEUE_ROOT: root, QUEUE_CONFIG: path.join(root, 'queue.config.json'), QUEUE_FOLDER: data, QUEUE_TIME_LOG: log };
+    const run = (filePath: string, agent_type: string | null = 'track') => {
+      const payload = { tool_name: 'Read', tool_input: { file_path: path.join(root, filePath) }, cwd: root, ...(agent_type ? { agent_type, agent_id: 'agent-r1' } : {}) };
+      const r = spawnSync(process.execPath, [READ_HOOK], { input: JSON.stringify(payload), encoding: 'utf8', env, cwd: root });
+      const out = r.stdout.trim() ? JSON.parse(r.stdout).hookSpecificOutput : null;
+      const rows = fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)) : [];
+      return { decision: out?.permissionDecision ?? null, reason: out?.permissionDecisionReason ?? '', rows, logText: fs.existsSync(log) ? fs.readFileSync(log, 'utf8') : '' };
+    };
+    return { run };
+  }
+
+  it('logs .env reads in default log mode, blocks in block mode, and ignores .env.example and main session', () => {
+    const logged = readProject({}).run('.env');
+    expect(logged.decision).toBeNull();
+    expect(logged.rows).toEqual([expect.objectContaining({ event: 'guard-log', guard: 'secrets', rule: 'env-file-read', agent_type: 'track' })]);
+    expect(logged.logText).not.toContain('.env');
+
+    const blocked = readProject({ guards: { secretReads: 'block' } }).run('server.key');
+    expect(blocked.decision).toBe('deny');
+    expect(blocked.reason).toContain('guards.secretReads');
+    expect(blocked.rows).toEqual([expect.objectContaining({ event: 'guard-deny', guard: 'secrets', rule: 'key-file-read' })]);
+
+    expect(readProject({ guards: { secretReads: 'block' } }).run('.env.example').decision).toBeNull();
+    expect(readProject({ guards: { secretReads: 'off' } }).run('.env').rows).toEqual([]);
+    expect(readProject({ guards: { secretReads: 'block' } }).run('.env', null).decision).toBeNull();
   }, 30_000);
 });
