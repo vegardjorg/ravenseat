@@ -621,20 +621,47 @@ function processRule(ctx) {
 
 /** The review packages and scratch folders of ended tasks: they live in the session scratchpad, outside the project. */
 function scratchFacts(ctx) {
+  if (ctx._scratchFacts) return ctx._scratchFacts;
   const roots = new Set();
   const reviews = [];
   for (const o of ctx.tasks ?? []) {
     if (typeof o?.review_package !== 'string' || !o.review_package) continue;
     roots.add(path.dirname(o.review_package));
-    if (ENDED.has(o.status) && fs.existsSync(o.review_package)) reviews.push(o.review_package);
   }
-  const scratch = [];
-  for (const root of roots)
-    for (const o of ctx.tasks ?? []) {
-      if (!o?.id || !ENDED.has(o.status)) continue;
-      for (const p of [path.join(root, o.id), path.join(root, `prompt-${o.id}.md`)]) if (fs.existsSync(p)) scratch.push(p);
+  // Read each unique scratchpad root once via readdirSync instead of O(R * N) existsSync syscalls (PERF-HOTPATH-1).
+  const dirEntries = new Map();
+  for (const root of roots) {
+    try {
+      dirEntries.set(root, new Set(fs.readdirSync(root)));
+    } catch {
+      dirEntries.set(root, null);
     }
-  return { reviews, scratch };
+  }
+  const hasEntry = (root, name) => {
+    const set = dirEntries.get(root);
+    return set ? set.has(name) : false;
+  };
+  const seenReviews = new Set();
+  const scratch = [];
+  for (const o of ctx.tasks ?? []) {
+    if (!o || !ENDED.has(o.status)) continue;
+    if (typeof o.review_package === 'string' && o.review_package && !seenReviews.has(o.review_package)) {
+      const root = path.dirname(o.review_package);
+      if (hasEntry(root, path.basename(o.review_package))) {
+        seenReviews.add(o.review_package);
+        reviews.push(o.review_package);
+      }
+    }
+    if (!o.id) continue;
+    for (const root of roots) {
+      if (hasEntry(root, o.id)) scratch.push(path.join(root, o.id));
+      const pf = `prompt-${o.id}.md`;
+      if (hasEntry(root, pf)) scratch.push(path.join(root, pf));
+    }
+  }
+  const res = { reviews, scratch };
+  ctx._scratchFacts = res;
+  return res;
 }
 
 function reviewRule(ctx) {
@@ -848,7 +875,9 @@ export function contextFor({ main, now = Date.now() } = {}) {
   const folder = KK.dataFolder();
   let tasks = null;
   try {
-    tasks = JSON.parse(fs.readFileSync(path.join(folder, 'queue.json'), 'utf8')).tasks ?? [];
+    const raw = fs.readFileSync(path.join(folder, 'queue.json'), 'utf8').replace(/^\uFEFF/, '');
+    const q = JSON.parse(raw);
+    tasks = require('../lib/queueArchive.js').withArchive(q, folder).tasks ?? q.tasks ?? [];
   } catch {
     // tasks stays null: the worktree rule then touches nothing
   }

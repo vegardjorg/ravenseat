@@ -239,6 +239,7 @@ const ELSEWHERE: Record<string, string | [string, string[]]> = {
   'diff-index.md': ['a review package folder', ['lib/deltaReview.js', 'lib/reviewIndex.js']], 'trackReply.md': ['a review package folder', ['cli/merge/receive.mjs', 'lib/deltaReview.js']],
   'trackReport.md': ['a review package folder', ['cli/merge/receive.mjs', 'lib/deltaReview.js']], 'previous-findings.md': ['a review package folder', ['cli/merge/receive.mjs', 'lib/deltaReview.js']],
   'previous-gate.md': ['a review package folder', ['cli/merge/receive.mjs', 'lib/deltaReview.js']],
+  'callers.md': ['a review package folder', ['cli/merge/receive.mjs', 'lib/deltaReview.js']],
   'pulse-checklist.md': ['docs/ of the plugin (lib/rescuePulse.js CHECKLIST)', ['lib/rescuePulse.js']],
   'reviewer-web-checkpoints.md': ['docs/ of the plugin (lib/logic/results.js WEB_CHECKPOINTS)', ['lib/logic/results.js']],
   'testRuns.log': ['a retired settings key, no file (lib/queueConfig.js)', ['lib/queueConfig.js']],

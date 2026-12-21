@@ -165,14 +165,16 @@ function projectFacts({ git, remote, found }) {
   // Only a suggestion on the card: the config is never changed here.
   try {
     out.redOnBaseOff = !require('./lib/redOnBase.js').setup(CONFIG.gates);
-    out.redOnBaseCommand = out.redOnBaseOff ? require('./lib/fixTests.js').suggestCommand(projectFs()) : null;
+    const configuredRunner = typeof CONFIG.tests?.runFiles === 'string' && CONFIG.tests.runFiles.trim() ? CONFIG.tests.runFiles.trim() : null;
+    out.redOnBaseCommand = out.redOnBaseOff ? (configuredRunner ?? require('./lib/fixTests.js').suggestCommand(projectFs())) : null;
   } catch {
     // error-ignored: unknown, no card
   }
   try {
     const FO = require('./lib/flakyObserved.js');
-    const text = require('./lib/timeLogArchive.js').readText(KK.timeLog());
-    out.flakyObserved = FO.flakyFlips(FO.gateRows(text)).length;
+    const sinceMs = Date.now() - 30 * 86_400_000;
+    const text = require('./lib/timeLogArchive.js').readText(KK.timeLog(), { from: sinceMs, margin: 0 });
+    out.flakyObserved = FO.flakyFlips(FO.gateRows(text, { sinceMs })).length;
   } catch {
     // error-ignored: no time log yet, nothing observed
   }
@@ -190,6 +192,7 @@ function projectFacts({ git, remote, found }) {
   // The sabotage runs (lib/guardProve.js): a guard that stayed green with its code broken (the card guard-blind).
   try {
     const GP = require('./lib/guardProve.js');
+    // full-history-needed: guardProve keeps the latest proof across the full time log history.
     const rows = GP.rowsFromText(require('./lib/timeLogArchive.js').readText(KK.timeLog()));
     const registry = rows.length ? readGuardRegistry() : null;
     if (registry) out.guardProof = GP.facts(registry, rows);
@@ -268,10 +271,12 @@ function makeReport(queue) {
   };
   const packs = packFacts({ exists, read: readFile, list });
   const catalog = CATALOG.loadCatalog({ builtin: BUILTIN, own: OWN });
-  const precision = precisionFacts(queue, catalog);
+  const archivedTasks = queue ? (require('./lib/queueArchive.js').load(FOLDER).tasks ?? []) : [];
+  const precision = precisionFacts(queue, catalog, archivedTasks);
   // Doctor's runnable check (cli/doctorBaseline.mjs unrunnableGates): a gate that cannot run is never "In place" (#16).
   const g = CONFIG.gates ?? {};
-  const gateCommands = [...(Array.isArray(g.quick) ? g.quick : []), ...(Array.isArray(g.full) ? g.full : [])];
+  const byClass = g.byClass && typeof g.byClass === 'object' ? Object.values(g.byClass).flatMap((v) => (Array.isArray(v) ? v : [])) : [];
+  const gateCommands = [...(Array.isArray(g.quick) ? g.quick : []), ...(Array.isArray(g.full) ? g.full : []), ...(Array.isArray(g.precheck) ? g.precheck : []), ...byClass];
   const found = SCAN.scan({ exists, read: readFile, list, gates: CONFIG.gates, checks: facts.checks, migrationsFolder: CONFIG.migrations?.folder ?? null, unrunnable: unrunnableGates(gateCommands) });
   const report = CATALOG.buildReport({
     facts: {
@@ -308,7 +313,7 @@ function makeReport(queue) {
     tasks: queue?.tasks ?? [],
     dismissed: queue?.checksPanel?.dismissed ?? [],
     // With the archive (ARCHIVE-GATE-1): done gate tasks move there, and the card still counts them.
-    knownBugs: queue ? KNOWN.summary(require('./lib/queueArchive.js').withArchive(queue, FOLDER).tasks ?? [], KNOWN.modeOf(CONFIG)) : null,
+    knownBugs: queue ? KNOWN.summary([...(queue.tasks ?? []), ...archivedTasks], KNOWN.modeOf(CONFIG)) : null,
     now: new Date().toISOString(),
   });
   report.marker = queue?.checksPanel?.marker !== false;
@@ -333,8 +338,18 @@ function secretReadFacts() {
     const SR = require('./lib/secretReads.js');
     const mode = SR.modeOf(CONFIG);
     if (mode === 'off') return null;
-    const rows = require('./lib/timeCost.js').readRows(require('./lib/timeLogArchive.js').readText(KK.timeLog()));
-    return { mode, days: 7, ...SR.counts(rows, { from: Date.now() - 7 * 86_400_000 }) };
+    const from = Date.now() - 7 * 86_400_000;
+    const text = require('./lib/timeLogArchive.js').readText(KK.timeLog(), { from, margin: 0 });
+    const rows = [];
+    for (const line of String(text ?? '').split(/\r?\n/)) {
+      if (!line || !line.includes('"secrets"')) continue;
+      try {
+        rows.push(JSON.parse(line));
+      } catch {
+        // skip broken JSONL line
+      }
+    }
+    return { mode, days: 7, ...SR.counts(rows, { from }) };
   } catch {
     return null; // error-ignored: the Checks tab shows the rest without this section
   }
@@ -344,11 +359,11 @@ function secretReadFacts() {
  * The recipe precision (lib/recipePrecision.js) from the queue's tasks and the archived ones, the learning settings and
  * the owner's choices per recipe. Before ravenseat init, or on an error, null: nothing is damped then.
  */
-function precisionFacts(queue, catalog) {
+function precisionFacts(queue, catalog, archivedTasks = null) {
   if (!queue) return null;
   try {
     const RPR = require('./lib/recipePrecision.js');
-    const archived = require('./lib/queueArchive.js').load(FOLDER).tasks ?? [];
+    const archived = Array.isArray(archivedTasks) ? archivedTasks : (require('./lib/queueArchive.js').load(FOLDER).tasks ?? []);
     return RPR.facts({
       tasks: [...(queue.tasks ?? []), ...archived],
       setup: require('./lib/findingRepeats.js').setupOf(CONFIG),
@@ -753,8 +768,10 @@ function buildGate(raw) {
   if (d.action === 'full')
     die(`Not added: the cap of three open proposals (inspection and gate) is full, or ${KNOWN.MAX_OPEN} gate tasks are open. It waits for a free slot: approve or cancel one first (${CLI} gate list, ${CLI} inspection).`);
   const report = makeReport(queue);
-  const item = report.suggestions.find((s) => s.key === 'ledger-recipes')?.ledger?.items?.find((i) => i.key === key) ?? null;
-  const recipe = item?.recipe ? { id: item.recipe.id, title: item.recipe.title, text: item.recipe.text, db: item.recipe.db === true } : null;
+  const ledger = report.suggestions.find((s) => s.key === 'ledger-recipes')?.ledger;
+  const item = ledger?.items?.find((i) => i.key === key) ?? null;
+  const rawRecipe = item?.recipe ?? ledger?.recipesByClass?.[entry.class] ?? null;
+  const recipe = rawRecipe ? { id: rawRecipe.id, title: rawRecipe.title, text: rawRecipe.text, db: rawRecipe.db === true } : null;
   const gates = CONFIG.gates ?? {};
   const project = {
     quick: Array.isArray(gates.quick) ? gates.quick : [],
@@ -766,7 +783,19 @@ function buildGate(raw) {
   };
   if (!LM.isLite(CONFIG)) ensureProject();
   const id = KNOWN.nextId(known);
-  const task = { ...FR.buildTask(entry, { id, classes, record: guardRecord(), project, recipe }), ...(queue.projects?.cicd ? { project: 'cicd' } : {}) };
+  const guardDir = typeof CONFIG.gates?.guardDir === 'string' && CONFIG.gates.guardDir.trim() ? CONFIG.gates.guardDir.trim() : null;
+  const task = {
+    ...FR.buildTask(entry, {
+      id,
+      classes,
+      record: guardRecord(),
+      project,
+      recipe,
+      stacks: Array.isArray(report.stacks) && report.stacks.length ? report.stacks : null,
+      guardDir,
+    }),
+    ...(queue.projects?.cicd ? { project: 'cicd' } : {}),
+  };
   const r = addTask(task);
   if (!r.ok) die(r.output);
   console.log(

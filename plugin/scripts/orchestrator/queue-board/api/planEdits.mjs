@@ -149,8 +149,11 @@ async function planBulk(ctx, b) {
       }
     }
     log(`failed${written.length ? `, undone ${written.length - notUndone.length}` : ''}`);
+    // The Inbox's bulk Drop (plans/triage.js, from: 'inbox') writes without a preview, so its words name none.
     const reason = outdated
-      ? 'The plan register has changed since the preview. Review and preview again.'
+      ? b.from === 'inbox'
+        ? 'The plans changed. Check your selection and try again.'
+        : 'The plan register has changed since the preview. Review and preview again.'
       : errorText(r, `queue.mjs ${args[1]} failed`);
     return {
       status: 409,

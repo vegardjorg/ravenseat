@@ -429,19 +429,6 @@
     });
   }
 
-  /**
-   * The landing rule (B24): the board opens in Decisions only when a decision is new since the last visit (a key that
-   * was not there when the owner last saw the room). `seen` is null on a first visit (or when the browser keeps no
-   * storage): then anything waiting counts as new, as before. Otherwise the board opens the queue view used last.
-   */
-  function landInDecisions(keys, seen) {
-    const now = keys ?? [];
-    if (!now.length) return false;
-    if (!Array.isArray(seen)) return true;
-    const before = new Set(seen);
-    return now.some((k) => !before.has(k));
-  }
-
   function qaItem(o, p, f) {
     return {
       key: `check:${o.id}`,
@@ -1284,7 +1271,6 @@
     freeAnswer,
     questionItem,
     fromPlanDecision,
-    landInDecisions,
     addFilesList,
     missingFilesItem,
     FLAG_NOTE,

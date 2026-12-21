@@ -198,4 +198,23 @@ describe('scheduleUncertainty: the backtest', () => {
     expect(b.tenths).toBeNull();
     expect(b.text).toBe(`No backtest yet: ${b.checked} past days could be checked, needs at least ${U.BACKTEST.minDays}.`);
   });
+
+  it('asOf preserves content_min on historical done tasks so size buckets and estimateWall stay calibrated', () => {
+    const t = NOW - 60 * MIN;
+    const q = queueOf([
+      {
+        id: 'BIG-1',
+        title: 'large task',
+        class: 'D+',
+        status: 'done',
+        content_min: 120,
+        added_at: iso(t - 180 * MIN),
+        started: iso(t - 150 * MIN),
+        done: iso(t - 10 * MIN),
+      },
+    ]);
+    const snap = U.asOf(q, t);
+    const doneTask = snap.copy.tasks.find((x: { id: string }) => x.id === 'BIG-1');
+    expect(doneTask?.content_min).toBe(120);
+  });
 });

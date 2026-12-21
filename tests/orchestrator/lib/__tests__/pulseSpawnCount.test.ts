@@ -166,6 +166,17 @@ describe('WINHIDE-2: the real pulse path in a round reads git a fixed number of 
     expect(ten).toEqual(three);
   });
 
+  it('WEEKEND-REVIEW-1: a GONE track that is found as delivered, or has no worktree git can name, is resumed neither as gone nor as silent', () => {
+    const ran: string[][] = [];
+    const deps = { runSync: (args: string[]) => (ran.push(args), { code: 0, out: '' }), startRun: () => ({ id: 'r' }), log: () => {}, editQueue: () => null, spawn: () => {} };
+    const o = { id: 'R1', title: 'Run 1', status: 'running', branch: 'queue/R1', started: delivered(0), attempts: [{ id: 'a1', state: 'running', reserved: delivered(0) }] };
+    const row = { id: 'R1', quietMs: 3_600_000, silent_ms: 3_600_000 };
+    const sweep = (found: unknown[]) => A.stuckSweep({ tasks: [o] }, { scratch: folder, found, silentAll: [row], goneList: [row], gate: {}, deps });
+    sweep([{ id: 'R1', status: 'DONE', mtimeMs: Date.now() }]);
+    sweep([]); // the stub git knows no worktree
+    expect(ran.filter((args) => args[0] === 'resume')).toEqual([]);
+  });
+
   it('noAgentFacts takes the ahead count from the round (no rev-list per track); undefined falls back to git', () => {
     const SW = require('../../../../plugin/scripts/orchestrator/lib/stuckSweep.js') as any;
     const list = Array.from({ length: T }, (_, k) => ({ id: `R${k + 1}`, branch: `queue/R${k + 1}`, age_ms: 1 }));

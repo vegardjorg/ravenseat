@@ -27,8 +27,11 @@ const ES = require('../../lib/eventStatistics.js');
 const BH = require('../../lib/baseHealth.js');
 const PB = require('../../lib/pushBatch.js');
 const TA = require('../../lib/timeLogArchive.js');
+const { createAgentTailCache } = require('../../lib/timeLogReader.js');
 const PE = require('../../lib/prepushEvidence.js');
 const KK = require('../../lib/queueConfig.js');
+
+export { createAgentTailCache };
 
 /**
  * UXD-1 G-1: the board's Push: verdict, put together from the same pieces push-check.mjs uses (lib/pushBatch.js
@@ -87,6 +90,9 @@ export function pushVerdict({ batch, cfg, folder, queue: given, health = 'unknow
 /** tracksData(ctx): the builders bound to the server's context, with their caches in this closure. */
 export function tracksData(ctx) {
   const { CONFIG, MAIN_TREE, BASE, REMOTE, REAL } = ctx;
+  const agentTail = createAgentTailCache();
+  let mappingCache = { key: null, value: null };
+  const agentRowsFor = (tasks) => agentTail.read(ctx.TIME_LOG, { from: TA.activeFrom(tasks) });
 
   // ---- Git (uncommitted files in the main tree, the branches <branchPrefix><id>) ----------------------------------
   const realGitRead = G.makeGit(REAL.GIT_ROOT);
@@ -149,7 +155,7 @@ export function tracksData(ctx) {
         reportOf: (o) => L.findTrackReport(o.id, o.scratchpad ? [o.scratchpad] : []).report,
         rows: () => {
           try {
-            return TK.readRows(TA.readText(ctx.TIME_LOG, { from: TA.activeFrom(queue.tasks) }));
+            return agentRowsFor(queue.tasks).rows;
           } catch {
             return [];
           }
@@ -182,12 +188,10 @@ export function tracksData(ctx) {
     if (!running.length) return null;
     const AW = require('../../lib/approvalWait.js');
     const ACT = require('../../lib/trackActivity.js');
-    let rows = [];
-    try {
-      rows = TK.readRows(TA.readText(ctx.TIME_LOG, { from: TA.activeFrom(queue.tasks) }));
-    } catch {
-      rows = []; // no time log yet: the mission in the transcript can still tie the agent to its task
-    }
+    const tail = agentRowsFor(queue.tasks);
+    const cacheKey = `${ctx.TIME_LOG}|${tail.rev}|${running.join(',')}`;
+    if (mappingCache.key === cacheKey && mappingCache.value) return mappingCache.value;
+    const rows = tail.rows;
     const agentTask = new Map();
     for (const [id, x] of ACT.agentsByTask(rows, running)) for (const a of x.agents) agentTask.set(a, id);
     const endedAt = new Map();
@@ -201,7 +205,9 @@ export function tracksData(ctx) {
       const p = ACT.findTranscript(root, agentId);
       return p ? AW.missionTask(AW.readHead(p), running, TK) : null;
     };
-    return { agentTask, taskOf, endedAt, root, ACT };
+    const value = { agentTask, taskOf, endedAt, root, ACT };
+    mappingCache = { key: cacheKey, value };
+    return value;
   }
 
   /** The running tasks whose agent auto mode refused, or that fails the same tool again and again (lib/toolTrouble.js). */
@@ -250,7 +256,7 @@ export function tracksData(ctx) {
   // reports H>0. The card shows the same verdict as "reviews k/n" before anyone runs merge. The reviewer transcripts are
   // read only when the agents or the receive change (the key), and only the reviewer types: a track transcript is never
   // opened here. review.requireFindings false: no badge, like no gate.
-  let reviewsCache = { key: null, list: [] };
+  let reviewsCache = { fastKey: null, key: null, list: [] };
   /**
    * The rows of a reviewer's transcript the review progress reads (the mission row and the last answer row, as JSONL
    * text: lib/timeCost.js transcriptDigest), streamed in chunks and never held whole (TM-1, lib/clients/claude/transcript.js
@@ -280,12 +286,18 @@ export function tracksData(ctx) {
     if (!tasks.length) return [];
     try {
       const ACT = require('../../lib/trackActivity.js');
-      let rows = [];
+      let tail = { rows: [], rev: 0 };
       try {
-        rows = TK.readRows(TA.readText(ctx.TIME_LOG, { from: TA.activeFrom(tasks) }));
+        tail = agentRowsFor(tasks);
       } catch {
         /* no time log: no reviewer has reported */
       }
+      const fastKey = JSON.stringify([
+        tail.rev,
+        tasks.map((o) => [o.id, o.review_at ?? o.t_receive ?? null, o.review_reviewers, o.started ?? o.picked_at ?? o.added_at ?? null]),
+      ]);
+      if (reviewsCache.fastKey === fastKey) return reviewsCache.list;
+      const rows = tail.rows;
       const per = tasks.map((o) => {
         const { secure, uncertainOnes } = L.agentsForTask(rows, o.id, { from: o.started ?? o.picked_at ?? o.added_at ?? null });
         const agents = [...secure, ...uncertainOnes.map((x) => ({ ...x, uncertain: true }))].filter(
@@ -296,7 +308,10 @@ export function tracksData(ctx) {
       const key = JSON.stringify(
         per.map(({ o, agents }) => [o.id, o.review_at ?? o.t_receive ?? null, o.review_reviewers, agents.map((x) => [x.agent, x.row?.time])]),
       );
-      if (reviewsCache.key === key) return reviewsCache.list;
+      if (reviewsCache.key === key) {
+        reviewsCache.fastKey = fastKey;
+        return reviewsCache.list;
+      }
       const root = ACT.transcriptsRoot(MAIN_TREE);
       const list = [];
       for (const { o, agents } of per) {
@@ -312,7 +327,7 @@ export function tracksData(ctx) {
         });
         if (p) list.push({ id: o.id, ...p });
       }
-      reviewsCache = { key, list };
+      reviewsCache = { fastKey, key, list };
       return list;
     } catch (e) {
       console.error(`the review progress failed: ${e?.message ?? e}`);
@@ -336,7 +351,7 @@ export function tracksData(ctx) {
           const now = Date.now();
           let rows = [];
           try {
-            rows = TK.readRows(TA.readText(ctx.TIME_LOG, { from: TA.activeFrom(candidates) }));
+            rows = agentRowsFor(candidates).rows;
           } catch {
             /* no time log: the other sources still count */
           }
@@ -388,7 +403,7 @@ export function tracksData(ctx) {
         const ACT = require('../../lib/trackActivity.js');
         let rows = [];
         try {
-          rows = TK.readRows(TA.readText(ctx.TIME_LOG, { from: TA.activeFrom(candidates) }));
+          rows = agentRowsFor(candidates).rows;
         } catch {
           /* no time log: no agents to measure */
         }
@@ -514,6 +529,8 @@ export function tracksData(ctx) {
     /** Every cache of this module back to its start value (demo mode switched the paths behind them). */
     resetTracks() {
       // noAgentCache is not reset, as before the split.
+      agentTail.reset();
+      mappingCache = { key: null, value: null };
       gitStatus = { time: 0, uncommitted: [], error: false, pushedHead: null, sincePush: [] };
       silentCache = { time: 0, key: null, list: [] };
       reviewsCache = { key: null, list: [] };

@@ -233,7 +233,7 @@ describe('ravenseat heavy --now (TOKEN-16)', () => {
     const t0 = Date.now();
     const r = p.heavy('--now', '--', 'node', VITEST, 'run', 'one.test.js');
     expect(r.code).toBe(1);
-    expect(r.err).toContain('NO SLOT: a targeted run');
+    expect(r.err).toContain('DIRECT RUN (--now): a targeted run');
     expect(r.err).not.toMatch(/GATE QUEUE: waiting|FAST LANE/);
     expect(r.out).toContain('FAIL  one.test.js > math > adds wrong');
     expect(r.out).toContain('expected 4 to be 5');

@@ -182,6 +182,41 @@ describe('transcriptAnalysis', () => {
     const a = T.analyzeTranscript(transcript);
     expect(a.cost_usd).toBeCloseTo(Math.round(T.costUsd(a.tokens, 'claude-opus-5-5') * 100) / 100);
   });
+
+  it('TIMECOST-FIRST-TS-1: ignores pre-start and stale non-message timestamps while keeping progress heartbeats', () => {
+    const sample = [
+      // Pre-start non-message rows with timestamps 7+ hours earlier (Claude Code 2.1.347+ parent snapshot/queue ops).
+      line({ type: 'file-history-snapshot', timestamp: '2026-09-30T02:30:00Z' }),
+      line({ type: 'queue-operation', timestamp: '2026-09-30T03:00:00Z' }),
+      // First real message anchors `first` at 10:00:00Z.
+      line({
+        type: 'user',
+        timestamp: '2026-09-30T10:00:00Z',
+        message: { content: 'You are track T-1. The mission is in prompt-T-1.md' },
+      }),
+      // In-session progress heartbeats every 3 minutes during an 8-minute test run keep active_s clean (0 idle gaps).
+      line({ type: 'progress', timestamp: '2026-09-30T10:03:00Z' }),
+      line({ type: 'progress', timestamp: '2026-09-30T10:06:00Z' }),
+      // Mid-stream stale non-message row from hours earlier must not pull `last` or `previousEntry` backwards.
+      line({ type: 'file-history-snapshot', timestamp: '2026-09-30T04:00:00Z' }),
+      turn(
+        'm1',
+        '2026-09-30T10:08:00Z',
+        { input_tokens: 10, output_tokens: 50, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 },
+        [{ type: 'tool_use', id: 't1', name: 'Edit' }],
+      ),
+    ].join('\n');
+    const a = T.analyzeTranscript(sample) as unknown as {
+      duration_s: number;
+      active_s: number;
+      idle_gaps: number;
+      first_change_s: number;
+    };
+    expect(a.duration_s).toBe(480);
+    expect(a.active_s).toBe(480);
+    expect(a.idle_gaps).toBe(0);
+    expect(a.first_change_s).toBe(480);
+  });
 });
 
 describe('deduplicated usage rows', () => {

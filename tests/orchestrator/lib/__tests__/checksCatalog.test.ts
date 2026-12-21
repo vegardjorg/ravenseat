@@ -54,7 +54,7 @@ describe('the catalog the plugin ships', () => {
   });
   it('ships the stack pack suggestion (no agent, action packs) and the research for a stack with no pack', () => {
     const packs = catalog.templates.find((x: { key: string }) => x.key === 'stack-review-signals');
-    expect(packs).toMatchObject({ category: 'security', priority: 'high', action: 'packs', when: 'packs-missing' });
+    expect(packs).toMatchObject({ category: 'security', priority: 'medium', importantWhen: 'packs-detected-missing', action: 'packs', when: 'packs-missing' });
     const research = catalog.templates.find((x: { key: string }) => x.key === 'stack-pack-research');
     expect(research).toMatchObject({ category: 'security', when: 'stack-unpacked' });
     expect(research.action).toBeFalsy();
@@ -64,8 +64,11 @@ describe('the catalog the plugin ships', () => {
     const keys = r.suggestions.map((s: { key: string }) => s.key);
     expect(keys).toEqual(expect.arrayContaining(['stack-review-signals', 'stack-pack-research']));
     expect(r.packs).toMatchObject({ missing: ['core', 'nextjs'], unpacked: ['fastify'] });
-    expect(r.suggestions.find((s: { key: string }) => s.key === 'stack-review-signals').detail).toMatch(/Next\.js/);
+    expect(r.suggestions.find((s: { key: string }) => s.key === 'stack-review-signals')).toMatchObject({ priority: 'high', detail: expect.stringMatching(/Next\.js/) });
     expect(r.suggestions.find((s: { key: string }) => s.key === 'stack-pack-research').detail).toMatch(/fastify/);
+    // Generic core pack alone (no detected framework pack) stays medium without lighting a false red marker.
+    const coreOnly = C.buildReport({ facts: { ...facts, packs: { ...facts.packs, detected: [], missing: ['core'], unpacked: [] } }, catalog, now: 'x' });
+    expect(coreOnly.suggestions.find((s: { key: string }) => s.key === 'stack-review-signals')).toMatchObject({ priority: 'medium' });
     const none = C.buildReport({ facts: { ...facts, packs: { ...facts.packs, missing: [], unpacked: [] } }, catalog, now: 'x' });
     expect(none.suggestions.map((s: { key: string }) => s.key)).not.toContain('stack-review-signals');
     expect(none.suggestions.map((s: { key: string }) => s.key)).not.toContain('stack-pack-research');
@@ -340,11 +343,12 @@ describe('the copy detector card (0k B2)', () => {
     expect(card(report({ ...base, ci: [] }), 'duplication-tool')).toBeUndefined();
   });
 
-  it('turns high with the red dot only when the finding log shows duplication again and again', () => {
-    expect(card(report({ ...base, ledger: { due: [], guardFailed: [], marker: true, recent: { duplication: 2 } } }), 'duplication-tool')).toMatchObject({ priority: 'low' });
-    const r = report({ ...base, ledger: { due: [], guardFailed: [], marker: true, recent: { duplication: 3 } } });
-    expect(card(r, 'duplication-tool')).toMatchObject({ priority: 'high' });
-    expect(r.important).toBe(report(base).important + 1);
+  it('rises to medium (without red dot) and explains why when the finding log shows duplication again and again', () => {
+    expect(card(report({ ...base, ledger: { due: [], guardFailed: [], marker: true, recent: { duplication: 2 } } }), 'duplication-tool')).toMatchObject({ priority: 'low', detail: null });
+    const r = report({ ...base, catalogMissing: true, ledger: { due: [], guardFailed: [], marker: true, recent: { duplication: 3, 'scope-drift': 4 } } });
+    expect(card(r, 'duplication-tool')).toMatchObject({ priority: 'medium', detail: expect.stringMatching(/duplication 3 time\(s\)/) });
+    expect(card(r, 'project-catalog')).toMatchObject({ priority: 'medium', detail: expect.stringMatching(/duplication 3 time\(s\) and scope drift 4 time\(s\)/) });
+    expect(r.important).toBe(report(base).important);
   });
 });
 

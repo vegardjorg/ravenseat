@@ -123,6 +123,38 @@ describe('continuation', () => {
       expect(c.why).toMatch(why);
     }
   });
+
+  it('a 5m cache never overrides fixRound.continueWithinMin; it only adds one line of advice (WEEKEND-REVIEW-1 D4)', () => {
+    const atMin = (m: number) => ({
+      transcript: { path: transcriptOf('s1'), mtimeMs: T0 - m * 60_000 },
+      agent: { ...base.agent, lastMs: T0 - m * 60_000 },
+    });
+    // Warm cache: no advice. Cold cache: the setting (60) still rules, with one line of advice.
+    const warm = FR.continuation({ ...base, ...atMin(4), cacheTtl: '5m' });
+    expect(warm.mode).toBe('continue');
+    expect(warm.advice).toBeUndefined();
+    const cold = FR.continuation({ ...base, ...atMin(30), cacheTtl: '5m' });
+    expect(cold.mode).toBe('continue');
+    expect(cold.advice).toMatch(/5m.*--new-agent.*fixRound\.continueWithinMin/);
+    expect(cold.advice).not.toMatch(/\n/);
+    // Over the setting it is a new agent, as with any cache.
+    expect(FR.continuation({ ...base, ...atMin(61), cacheTtl: '5m' })).toMatchObject({ mode: 'new', why: 'last active 61 min ago (over 60)' });
+    // Also reads observed cacheTtl from lastTrackAgent (done row cache_ttl: "5m").
+    const fromRow = FR.lastTrackAgent(
+      [row({ time: at(30), event: 'done', agent_id: 'a0', agent_type: 'track', track: 'A', cache_ttl: '5m' })],
+      'A',
+    );
+    expect(fromRow.cacheTtl).toBe('5m');
+    const observed = FR.continuation({ ...base, ...atMin(6), agent: { ...base.agent, lastMs: T0 - 6 * 60_000, cacheTtl: '5m' } });
+    expect(observed.mode).toBe('continue');
+    expect(observed.advice).toBeTruthy();
+    // 1h cache TTL: no advice.
+    const hour = FR.continuation({ ...base, ...atMin(20), cacheTtl: '1h' });
+    expect(hour.mode).toBe('continue');
+    expect(hour.advice).toBeUndefined();
+    // A smaller setting (e.g. 2 min) is respected.
+    expect(FR.continuation({ ...base, ...atMin(3), cacheTtl: '5m', setup: { continueWithinMin: 2, continueMaxContextK: 200 } }).mode).toBe('new');
+  });
 });
 
 describe('continueBrief and continueMessage', () => {
@@ -172,5 +204,8 @@ describe('continueBrief and continueMessage', () => {
         '(`ravenseat gates --precheck`) and the done command `c`.',
     );
     expect(FR.continueMessage({ id: 'A', round: 1, briefFile: 'f' })).not.toMatch(/rerun the gates/i);
+    // BYO-WIRING-CLEANUP-1: custom runFiles or empty string avoids hardcoding npx vitest on non-Node repos.
+    expect(FR.gateLines({ quick: [], done: null, runFiles: 'pytest {files}' })).toContain('(`pytest <files>`)');
+    expect(FR.gateLines({ quick: [], done: null, runFiles: '' })).not.toContain('vitest');
   });
 });

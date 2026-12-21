@@ -525,6 +525,31 @@ function dbObjectsFromDiff(diff, migrations = cfg().migrations) {
 }
 
 /**
+ * L6: the owner's answers that may change the mission, so `reviewer-gap` does not raise false mission-gap findings when
+ * the owner updated a requirement after the mission was written. WEEKEND-REVIEW-1 (owner 21.12): only what the queue
+ * itself stored as the owner's counts, that is with `by` owner or theBoard: a `resume --answer --by owner` (o.resumed) and
+ * a resolved question this task waits on or registered (queue.resolutions). Mission lines and bonus rows never do, whatever
+ * they say: no author is stored on them. Pure, no I/O. At most 10 lines, each capped at 240 chars.
+ */
+function missionOverrides(o, queue = null) {
+  const { OWNER_BY } = require('../ownerLog.js');
+  const out = [];
+  const push = (x, prefix = '') => {
+    const answer = typeof x?.answer === 'string' ? x.answer.replace(/[\u0000-\u001f\u007f-\u009f\s]+/g, ' ').trim() : '';
+    if (!answer || !OWNER_BY.has(x.by)) return;
+    const line = `${prefix}${answer}`.slice(0, 240);
+    if (out.length < 10 && !out.includes(line)) out.push(line);
+  };
+  for (const r of Array.isArray(o?.resumed) ? o.resumed : []) push(r);
+  const asked = (Array.isArray(o?.blocks) ? o.blocks : [])
+    .filter((b) => b?.code === 'track-question' || b?.code === 'owner-question')
+    .flatMap((b) => b.registered ?? []);
+  for (const q of new Set([...(o?.waiting_on ?? []), ...(o?.merge_waiting_on ?? []), ...asked]))
+    push(Object.hasOwn(queue?.resolutions ?? {}, q) ? queue.resolutions[q] : null, `${q}: `);
+  return out;
+}
+
+/**
  * The index file in the review package (`00-package.md`): what the task is, the track's RESULT line, the diff statistics, changed
  * DB objects, the test-weakening warning, the flaky gate commands and which files are in the package. The package is PLAIN FILES (a reviewer without Bash cannot read
  * git objects).
@@ -563,6 +588,8 @@ function reviewPackageIndex({
   delta = null,
   deltaSection = null,
   preReview = null,
+  externalCallers = null,
+  missionOverrides: overrides = null,
 }) {
   const range = delta ? `${String(delta.from).slice(0, 12)}..${String(delta.to).slice(0, 12)}` : null;
   const lines = [
@@ -586,6 +613,7 @@ function reviewPackageIndex({
     lines.push("- `trackReport.md`: the track's `track-result.md` (self-review, test run, connections).");
   if (files.handover) lines.push('- `handover.md`: the handover from a PARTIAL track.');
   if (files.mission) lines.push("- `mission.md`: the track's mission (its prompt file).");
+  if (files.callers) lines.push('- `callers.md`: callers outside the diff for functions changed by this branch.');
   if (skipped.length)
     lines.push(`- Not included: ${skipped.map((h) => `\`${h.path}\` (${h.reason})`).join(', ')}.`);
   if (migrFolder) {
@@ -605,6 +633,16 @@ function reviewPackageIndex({
   if (Array.isArray(scopeNotes)) lines.push(...scopeNotes);
   if (Array.isArray(catalog)) lines.push(...catalog);
   if (Array.isArray(preReview)) lines.push(...preReview);
+  if (Array.isArray(externalCallers)) lines.push(...externalCallers);
+  if (Array.isArray(overrides) && overrides.length) {
+    lines.push(
+      '',
+      '## Owner overrides (do not flag as mission gaps)',
+      '',
+      "The owner's answers as the queue stored them; they supersede the corresponding points in `mission.md`:",
+      ...overrides.map((x) => `- ${x}`),
+    );
+  }
   if (assumptions)
     lines.push(
       '',
@@ -621,7 +659,7 @@ function reviewPackageIndex({
     lines.push('', '## Reviewers', '');
     if (!reviewers.length) lines.push('- (none for this task)');
     for (const x of reviewers)
-      lines.push(`- \`${x.type}\`: ${x.fixed ? 'fixed for the class' : x.signal ? 'review signal' : 'helper agent'}. why: ${x.reasons.join(', ')}`);
+      lines.push(`- \`${x.type}\`: ${x.fixed ? 'fixed for the class' : x.signal ? 'review signal' : x.raised ? 'raised for security/batch' : 'helper agent'}. why: ${x.reasons.join(', ')}`);
   }
   lines.push('', '## Diff statistics', '', '```', String(stat ?? '').trimEnd(), '```', '');
   return lines.join('\n');
@@ -874,6 +912,7 @@ module.exports = {
   packageFiles,
   dbObjectsFromDiff,
   reviewPackageIndex,
+  missionOverrides,
   reviewerPrompt,
   contractForAgentText,
   reviewerBudget,

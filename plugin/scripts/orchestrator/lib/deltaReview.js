@@ -103,6 +103,7 @@ const PACKAGE_FILES = Object.freeze([
   'diff-full.patch',
   'previous-findings.md',
   'previous-gate.md',
+  'callers.md',
 ]);
 
 /** The reviewers' own files among the names in a review package folder: never a package file or a reviewer prompt. */

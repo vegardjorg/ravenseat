@@ -119,7 +119,8 @@ function overview() {
   for (const s of list.filter((x) => x.state === 'later' && x.key === 'ci' && !x.task)) console.log(`\nCI: ${s.why}`);
   if (knownBugs.open || knownBugs.done)
     console.log(`\nGates from known bugs: ${knownBugs.proposed} waiting for your yes, ${knownBugs.open - knownBugs.proposed} approved, ${knownBugs.done} done (${CLI} gate list).`);
-  console.log(`\nNothing here starts by itself, and you can stop at any step. ${CLI} doctor has the full health check.`);
+  console.log(`\nOptional stack check packs (opt-in only): ${CLI} checks packs --apply`);
+  console.log(`Nothing here starts by itself, and you can stop at any step. ${CLI} doctor has the full health check.`);
 }
 
 function gates() {

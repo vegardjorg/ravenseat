@@ -305,6 +305,9 @@ export function cmdAdd() {
   // GRANT-FILTER-1 review M1 (round 2): who approved a task is written only by `approve --by` (cli/owner.mjs
   // cmdApprove), never by the add's JSON: lib/grantDecision.js ownerApproved reads it, so a task cannot approve itself.
   for (const n of newOnes) if (n && typeof n === 'object') delete n.approved_by;
+  // WEEKEND-REVIEW-1: the rounds and their owner answers are the queue's own record; reviewers get the answers stored
+  // with `by` owner as mission overrides (lib/logic/results.js missionOverrides), so an add never brings its own.
+  for (const n of newOnes) if (n && typeof n === 'object') delete n.resumed;
   if (combined && !newOnes.length && !Object.keys(newQuestion ?? {}).length)
     refuse('Nothing to add (both tasks and question are empty).', read().projects);
   // --accept "<criterion>" (repeatable): the acceptance criteria of the ONE task added (lib/doneCheck.js; locked once

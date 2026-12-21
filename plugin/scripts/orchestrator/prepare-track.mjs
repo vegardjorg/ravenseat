@@ -336,6 +336,7 @@ function roundRefText(track) {
         root: WT,
         track: TRACK,
         owned,
+        reads: task?.reads ?? [],
         folder: SCRATCH,
         scan,
         started: t0,

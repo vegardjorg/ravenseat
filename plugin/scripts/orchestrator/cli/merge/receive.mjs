@@ -24,6 +24,7 @@ import {
   catalogRulesFor, claimReceive, controlFileLines, outsideCliLines, receiveSecretScan, redOnBaseCheck, regressionCheck, reviewNewNames, scopeNotesFor,
   logSecretTestFakes, secretScanLines,
 } from './receiveChecks.mjs';
+import { commitFixesOf } from './receiveRecord.mjs';
 
 const AT = require('./lib/logic/attempt.js');
 const CONTROLS = require('./lib/controls.js');
@@ -909,6 +910,8 @@ export function receivePackage({
   } catch (err) {
     console.log(`WARN ${id}: diff index not written (${String(err?.message ?? err).slice(0, 200)}); reviewers read diff.patch.`);
   }
+  // WEEKEND-REVIEW-1: the track's FIXES claims, for the reviewers here and as a mark on the items (receiveRecord).
+  const commitFixes = result?.status === 'PARTIAL' ? { claims: [], skipped: [] } : commitFixesOf(o0, reviewBase, reviewTip);
   if (delta) {
     fs.writeFileSync(path.join(folder, 'diff-full.patch'), require('./lib/worktreeSetup.js').stripCopiedFromDiff(diff));
     // TOKEN-19: the last review's findings (deltaScope never gives a gate brief here); none gives a one-line file, and
@@ -933,6 +936,11 @@ export function receivePackage({
           delta.findingsUnavailable = true;
         }
         delta.findings = null;
+      }
+      const claimLines = RI.claimLines(o0, commitFixes.claims);
+      if (claimLines.length) {
+        fs.appendFileSync(path.join(folder, 'previous-findings.md'), `${claimLines.join('\n')}\n`);
+        if (!files.previousFindingsUnavailable) files.previousFindings = true;
       }
       if (delta.gate && fs.existsSync(delta.gate)) {
         fs.copyFileSync(delta.gate, path.join(folder, 'previous-gate.md'));
@@ -1120,6 +1128,11 @@ export function receivePackage({
   const fixLimits = result?.status === 'PARTIAL' ? [] : fixRoundLines({ o0, picked, gateCheck });
   for (const l of fixLimits) console.log(l);
   const ruleSection = CC.packageSection(catalogCheck.result);
+  const callerPack = require('./lib/reviewSignals.js').externalCallersOf({ diff: packageDiff, git, tip: reviewTip });
+  if (callerPack.markdown) {
+    fs.writeFileSync(path.join(folder, 'callers.md'), callerPack.markdown);
+    files.callers = true;
+  }
   fs.writeFileSync(
     path.join(folder, '00-package.md'),
     L.reviewPackageIndex({
@@ -1160,6 +1173,8 @@ export function receivePackage({
       delta,
       deltaSection: delta ? DR.packageSection(delta, { previousFindings: !!files.previousFindings, previousGate: !!files.previousGate, findingsUnavailable: !!files.previousFindingsUnavailable }) : null,
       preReview: require('./lib/reviewSignals.js').preReviewPackage({ diff, git, base: reviewBase, tip: reviewTip }),
+      externalCallers: callerPack.summaryLines,
+      missionOverrides: L.missionOverrides(o0, read()),
     }),
   );
   if (regression?.section?.length) fs.appendFileSync(path.join(folder, '00-package.md'), `${regression.section.join('\n')}\n`);
@@ -1188,6 +1203,6 @@ export function receivePackage({
   return {
     secretScan, evidenceRead, evidenceWarn, reviewerList, reviewers, reviewTip, reviewBase, picked, delta, copied,
     customReviewers, dbObjects, weak, signalRecord, signalNew, dangerValues, redBase, fixKind, catalogCheck, wiringRead,
-    prompts,
+    prompts, commitFixes,
   };
 }

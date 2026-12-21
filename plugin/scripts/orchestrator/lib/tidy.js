@@ -462,9 +462,18 @@ function scan(o) {
   const now = o.now ?? Date.now();
   const sharedLinks = sharedLinksOf(o.sharedLinks);
   const git = gitIn(main);
-  const list = gitIn(main)(['worktree', 'list', '--porcelain']);
-  if (!list.ok) throw new Error(`git worktree list failed: ${list.error}`);
-  const listed = parseWorktrees(list.out).filter((w) => !w.bare);
+  // BOARD-SETTINGS-FAST-1: callers running scan() + idleAgentWorktrees() back-to-back can pass `sharedFacts`
+  // to reuse `git worktree list` and ancestry/squash lookups without changing unlockAgentLocked or age rules.
+  const shared = o.sharedFacts && typeof o.sharedFacts === 'object' ? o.sharedFacts : null;
+  let listed;
+  if (shared && Array.isArray(shared.listed)) {
+    listed = shared.listed;
+  } else {
+    const list = git(['-c', 'core.quotepath=off', 'worktree', 'list', '--porcelain']);
+    if (!list.ok) throw new Error(`git worktree list failed: ${list.error}`);
+    listed = parseWorktrees(list.out).filter((w) => !w.bare);
+    if (shared) shared.listed = listed;
+  }
   // TIDY-FAST-1: `only` (one target path) inspects the main checkout and that worktree, not every worktree in the
   // repo (git status and merge-base per worktree made tidy --execute O(N^2) over 100+ worktrees).
   // onlyBranch (tidyBranch): the main checkout and the worktrees with that branch, so tidy.afterMerge does not probe
@@ -482,7 +491,15 @@ function scan(o) {
   const dataRel = dataRelRaw && !dataRelRaw.startsWith('..') && !path.isAbsolute(dataRelRaw) ? dataRelRaw : null;
   const mainBranch = all[0]?.branch ?? null;
   const keep = protectedBranches({ base, production: o.production, exclude: o.exclude, mainBranch });
-  const isAncestor = (rev) => !!rev && git(['merge-base', '--is-ancestor', rev, base]).ok;
+  const ancestorCache = shared ? (shared.ancestorCache ??= new Map()) : null;
+  const isAncestor = (rev) => {
+    if (!rev) return false;
+    const key = `${base}\0${rev}`;
+    if (ancestorCache?.has(key)) return ancestorCache.get(key);
+    const ok = git(['merge-base', '--is-ancestor', rev, base]).ok;
+    ancestorCache?.set(key, ok);
+    return ok;
+  };
   // GITFLOW-2B: a squash-merged tip (merge.strategy squash) counts as merged; the config is read once, on first need.
   let squashCfg;
   const cfgOf = () => {
@@ -495,7 +512,15 @@ function scan(o) {
     }
     return squashCfg;
   };
-  const squashed = (rev) => !!rev && squashMergedIn(git, rev, base, { cfg: cfgOf() });
+  const squashCache = shared ? (shared.squashCache ??= new Map()) : null;
+  const squashed = (rev) => {
+    if (!rev) return false;
+    const key = `${base}\0${rev}`;
+    if (squashCache?.has(key)) return squashCache.get(key);
+    const ok = squashMergedIn(git, rev, base, { cfg: cfgOf() });
+    squashCache?.set(key, ok);
+    return ok;
+  };
   // TIDY-LOCK-1: the agent transcripts' times, read once and only when an agent lock may be lifted.
   let transcripts = null;
   const transcriptMsOf = (id) => {

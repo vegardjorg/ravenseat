@@ -50,6 +50,10 @@ describe('classify', () => {
     expect(classify('npm ci')).toEqual([]);
     expect(classify('echo contest')).toEqual([]);
   });
+  it('classifies prettier --check only as format (not lint) and test-phases runners as test (3.1b)', () => {
+    expect(classify('npx prettier --check .')).toEqual(['format']);
+    expect(classify('node scripts/test-phases.mjs --quick')).toEqual(['test']);
+  });
 });
 
 describe('parseWorkflow', () => {
@@ -131,26 +135,37 @@ describe('the database, the actions and the project facts (spor 3)', () => {
     expect(placesOf(r, 'db').sort()).toEqual(['config', 'script']);
   });
 
-  it('a database: migrations.folder, or supabase/, prisma/ or migrations/; migrations set up: one of their folders', () => {
+  it('a database: migrations.folder, or supabase/, prisma/, migrations/ or db/migrations/; migrations set up: one of their folders', () => {
     expect(scan(fsLike({ 'supabase/config.toml': '' }))).toMatchObject({ hasDatabase: true, hasMigrations: false });
     expect(scan(fsLike({ 'prisma/migrations/1/migration.sql': '' }))).toMatchObject({ hasDatabase: true, hasMigrations: true });
+    expect(scan(fsLike({ 'db/migrations/001.sql': '' }))).toMatchObject({ hasDatabase: true, hasMigrations: true });
     expect(scan({ ...fsLike({ 'db/schema/001.sql': '' }), migrationsFolder: 'db/schema' })).toMatchObject({ hasDatabase: true, hasMigrations: true });
     expect(scan(fsLike({ 'src/index.ts': '' }))).toMatchObject({ hasDatabase: false, hasMigrations: false });
   });
 
-  it('counts the `uses:` lines on a tag or branch, not a SHA, a local step or a docker image', () => {
+  it('counts the `uses:` lines on a tag or branch (including quoted), not a SHA, a local step or a docker image', () => {
     const sha = 'a'.repeat(40);
     const wf = `on: push
 jobs:
   t:
     steps:
       - uses: actions/checkout@v4
+      - uses: "actions/cache@v4"
       - uses: actions/setup-node@${sha} # v4
       - uses: ./local-action
       - uses: docker://alpine:3
       - uses: org/repo/sub@main
 `;
-    expect(scan(fsLike({ '.github/workflows/ci.yml': wf })).unpinnedActions).toBe(2);
+    expect(scan(fsLike({ '.github/workflows/ci.yml': wf })).unpinnedActions).toBe(3);
+  });
+
+  it('reads gates.precheck and gates.byClass alongside quick and full', () => {
+    const r = scan({
+      ...fsLike({}),
+      gates: { quick: [], full: [], precheck: ['npx eslint .'], byClass: { U: ['npx tsc --noEmit'] } },
+    });
+    expect(placesOf(r, 'lint')).toEqual(['gate']);
+    expect(placesOf(r, 'types')).toEqual(['gate']);
   });
 
   it('the runtime is pinned by a version file, engines, requires-python or the go line', () => {

@@ -23,6 +23,8 @@ const TK = require('./timeCost.js');
 
 /** The defaults of the fixRound settings (queueConfig.js STANDARD.fixRound holds the same values). */
 const DEFAULTS = Object.freeze({ continueWithinMin: 60, continueMaxContextK: 200 });
+/** From this age a 5m prompt cache is cold: continuation still follows the setting, with one line of advice. */
+const FIVE_MIN_CACHE_COLD_MIN = 5;
 
 /** The fixRound settings from the config: numbers >= 0, otherwise the default. */
 function fixRoundSetup(config) {
@@ -62,6 +64,7 @@ function lastTrackAgent(rows, taskId) {
     if (!x.ours) continue;
     if (!best || x.lastT >= best.lastMs) {
       const end = x.last.event === 'done' ? x.last.context?.end : null;
+      const ttl = x.last.event === 'done' && (x.last.cache_ttl === '5m' || x.last.cache_ttl === '1h') ? x.last.cache_ttl : null;
       best = {
         agent,
         track: x.track,
@@ -69,6 +72,7 @@ function lastTrackAgent(rows, taskId) {
         stopped: x.last.event === 'done',
         killed: x.last.event === 'done' && x.last.killed === true,
         context: typeof end === 'number' && Number.isFinite(end) ? end : null,
+        ...(ttl ? { cacheTtl: ttl } : {}),
       };
     }
   }
@@ -90,7 +94,7 @@ const sessionOfTranscript = (p) => {
  * @param {{ reason: string, agent: ReturnType<typeof lastTrackAgent>, transcript: { path: string, mtimeMs: number }|null,
  *   orchestratorSession: string|null, worktree: string|null, canContinue: boolean, cloud: boolean, newAgent: boolean,
  *   setup: ReturnType<typeof fixRoundSetup>, now: number }} x
- * @returns {{ mode: 'continue'|'new', why: string, agent?: string, ageMin?: number, contextK?: number|null }}
+ * @returns {{ mode: 'continue'|'new', why: string, agent?: string, ageMin?: number, contextK?: number|null, advice?: string }}
  */
 function continuation(x) {
   const fresh = (why) => ({ mode: 'new', why });
@@ -111,6 +115,8 @@ function continuation(x) {
   const lastMs = Math.max(agent.lastMs ?? -Infinity, x.transcript.mtimeMs ?? -Infinity);
   const ageMin = Math.max(0, Math.round((x.now - lastMs) / 60_000));
   if (ageMin > setup.continueWithinMin) return fresh(`last active ${ageMin} min ago (over ${setup.continueWithinMin})`);
+  // WEEKEND-REVIEW-1 (owner 21.12): the setting rules; a cold 5m cache is only advice.
+  const cold = (x.cacheTtl ?? agent.cacheTtl) === '5m' && ageMin >= FIVE_MIN_CACHE_COLD_MIN;
   const contextK = agent.context != null ? Math.round(agent.context / 1000) : null;
   if (contextK != null && setup.continueMaxContextK > 0 && contextK > setup.continueMaxContextK)
     return fresh(`context about ${contextK}k (over ${setup.continueMaxContextK}k)`);
@@ -120,6 +126,9 @@ function continuation(x) {
     ageMin,
     contextK,
     why: `last active ${ageMin} min ago${contextK != null ? `, context about ${contextK}k` : ''}`,
+    ...(cold
+      ? { advice: 'ADVICE: the prompt cache is 5m, so this agent is cold; --new-agent or a lower fixRound.continueWithinMin starts a fresh one.' }
+      : {}),
   };
 }
 
@@ -129,8 +138,14 @@ function continuation(x) {
  * agent runs the test files that failed or that its fix touches, the precheck, and the done command when set. `quick`
  * only says whether receive has a quick gate to run. missionText.js GATE_NOISE_LINE matches this line and the old one.
  */
-function gateLines({ quick = [], done = null } = {}) {
-  const parts = ['the test files that failed or that your fix touches (`npx vitest run <files>`)', 'the precheck (`ravenseat gates --precheck`)'];
+function gateLines({ quick = [], done = null, runFiles = null } = {}) {
+  const testHint =
+    runFiles === ''
+      ? ''
+      : runFiles
+        ? ` (\`${String(runFiles).replace('{files}', '<files>')}\`)`
+        : ' (`npx vitest run <files>`)';
+  const parts = [`the test files that failed or that your fix touches${testHint}`, 'the precheck (`ravenseat gates --precheck`)'];
   if (done) parts.push(`the done command \`${done}\``);
   const list = `${parts.slice(0, -1).join(', ')} and ${parts[parts.length - 1]}`;
   const receive = quick.length ? ' Do not run the quick gate yourself: `ravenseat receive` runs it once on your delivered tip.' : '';
@@ -215,6 +230,83 @@ function parseRootCause(value) {
   return { ok: true, keys: [...new Set(parts)] };
 }
 
+/** Default parallel mirror-file pairs whose single-sided edits suggest a mirror-file fix round. */
+const DEFAULT_MIRROR_PAIRS = Object.freeze([
+  ['plugin/hooks/hooks.json', 'plugin/settings.queue.json'],
+]);
+
+const INFER_RULES = Object.freeze([
+  { key: 'guard-bypass', classes: ['security'], re: /\b(?:guard[- ]bypass|bypass(?:es|ed)?|fail[- ]open|injection|ssrf|xss|path traversal|privatepaths?|secretreads?)\b/i },
+  { key: 'mirror-file', classes: [], re: /\b(?:mirror[- ]file|mirror copy|twin file|parallel copy|out of sync)\b/i },
+  { key: 'caller-wiring', classes: ['wiring'], re: /\b(?:caller[- ]wiring|not wired|unwired|dead code|never called|missing caller|entry point)\b/i },
+  { key: 'ownership', classes: [], re: /\b(?:not owned|owned_files|outside (?:its |the )?ownership|protected path)\b/i },
+  { key: 'mission-gap', classes: ['gap'], re: /\b(?:mission[- ]gap|missing from mission|acceptance criteria|not implemented)\b/i },
+  { key: 'test-gap', classes: ['tests', 'test-weakening'], re: /\b(?:test[- ]gap|missing test|no test|untested|did not test|test weakening)\b/i },
+  { key: 'failure-path', classes: ['error-handling', 'boundary', 'async'], re: /\b(?:failure[- ]path|unhandled|error path|edge case|throws on|invalid date|byte[- ]order mark)\b/i },
+  { key: 'ci-only', classes: [], re: /\b(?:ci[- ]only|only in ci|github actions)\b/i },
+]);
+
+/**
+ * FIXROUND-META-1: deterministic root-cause fallback when `--root-cause` is omitted on a fix round.
+ * Reads structured open review items, findings text, single-sided mirror-file diffs, and red check tails.
+ * Never invents `other` when nothing clearly matches. Pure, no I/O.
+ * @returns {{ keys: string[], source: 'inferred', why: string[] }}
+ */
+function inferRootCauses({ items = [], findingsText = '', changedFiles = [], mirrorPairs = null, doneCheck = null, gateCheck = null, reason = 'fix' } = {}) {
+  if (reason !== 'fix') return { keys: [], source: 'inferred', why: [] };
+  const found = new Map();
+  const hit = (key, note) => {
+    if (!ROOT_CAUSE_KEYS.includes(key) || found.has(key)) return;
+    found.set(key, note);
+  };
+  const openItems = Array.isArray(items) ? items : [];
+  for (const item of openItems) {
+    const cls = String(item?.class ?? '').trim().toLowerCase();
+    const itemText = String(item?.text ?? '');
+    let matchedByClass = false;
+    for (const r of INFER_RULES) {
+      if (cls && r.classes.includes(cls)) {
+        hit(r.key, `review item class ${cls}`);
+        matchedByClass = true;
+      }
+    }
+    for (const r of INFER_RULES) {
+      if (matchedByClass && r.classes.length > 0) continue;
+      if (itemText && r.re.test(itemText)) hit(r.key, `review item mentions ${r.key}`);
+    }
+  }
+  const text = String(findingsText ?? '');
+  if (!found.size && text.trim()) {
+    for (const r of INFER_RULES) {
+      if (r.re.test(text)) hit(r.key, `findings mention ${r.key}`);
+    }
+  }
+  const normFile = (p) => String(p ?? '').replace(/\\/g, '/').replace(/^\.\//, '');
+  const normChanged = new Set((Array.isArray(changedFiles) ? changedFiles : []).map(normFile));
+  const pairs = [...DEFAULT_MIRROR_PAIRS, ...(Array.isArray(mirrorPairs) ? mirrorPairs : [])];
+  for (const pair of pairs) {
+    if (Array.isArray(pair) && pair.length >= 2) {
+      const touched = pair.filter((p) => normChanged.has(normFile(p)));
+      if (touched.length > 0 && touched.length < pair.length) {
+        hit('mirror-file', `changed ${touched[0]} without its mirror`);
+      }
+    } else if (pair && typeof pair === 'object' && Array.isArray(pair.a) && Array.isArray(pair.b) && pair.a.length && pair.b.length) {
+      const hitA = pair.a.find((p) => normChanged.has(normFile(p)));
+      const hitB = pair.b.find((p) => normChanged.has(normFile(p)));
+      if (Boolean(hitA) !== Boolean(hitB)) {
+        hit('mirror-file', `changed ${hitA ?? hitB} without its mirror`);
+      }
+    }
+  }
+  const checkTail = [...(Array.isArray(doneCheck?.tail) ? doneCheck.tail : []), ...(Array.isArray(gateCheck?.tail) ? gateCheck.tail : [])].join('\n');
+  if (checkTail) {
+    if (/\b(?:ci[- ]only|only in ci|github actions)\b/i.test(checkTail)) hit('ci-only', 'red check mentions CI');
+    else if (!found.size && (/\bAssertionError\b/.test(checkTail) || /^\s*FAIL\s+\S/m.test(checkTail))) hit('test-gap', 'red test failure');
+  }
+  const keys = ROOT_CAUSE_KEYS.filter((k) => found.has(k));
+  return { keys, source: 'inferred', why: keys.map((k) => found.get(k)) };
+}
+
 /** The one line resume prints when no root cause was given (no refusal, no prompt). */
 function rootCauseHint(flag = '--root-cause') {
   return `No root cause recorded. Next time add ${flag} <key>[,<key>]: ${ROOT_CAUSE_KEYS.join(', ')}.`;
@@ -266,6 +358,7 @@ module.exports = {
   ROOT_CAUSES,
   ROOT_CAUSE_KEYS,
   parseRootCause,
+  inferRootCauses,
   rootCauseHint,
   rootCauseSummary,
   rootCauseLines,

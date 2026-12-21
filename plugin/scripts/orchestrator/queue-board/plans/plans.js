@@ -57,8 +57,9 @@
   // The Roadmap's choices per viewer (layout, group, compact, Details open on the plan page). Only a convenience: with
   // storage blocked the default applies (auto, by the width).
   const ROADMAP_STORAGE = 'queue-board-plans-roadmap';
-  // The Roadmap's scroll boxes (data-scroll): the page part, and the columns on a wide screen (P9).
+  // The Roadmap's scroll boxes (data-scroll): the page part, the columns container, and each column's card list (P9).
   const ROADMAP_SCROLLS = ['roadmap', 'roadmap-columns'];
+  const isRoadmapScroll = (n) => ROADMAP_SCROLLS.includes(n) || String(n).startsWith('roadmap-col:');
 
   const s = {
     data: null,
@@ -82,6 +83,8 @@
     capture: { open: false, title: '', text: '', busy: false, error: null },
     // P7: the Inbox proposals (plans/triage.js): the open Edit form or Decline panel, the row that is saving, the error.
     triage: { edit: null, decline: null, busy: null, error: null },
+    // PLANS-INBOX-UX-1: state for the dedicated full-width Inbox triage tab (plans/triage.js surface).
+    inbox: { query: '', origin: 'all', project: '', selected: new Set(), limit: 50, bulkBusy: false, bulkError: null },
     // PC-2: the "Clean up plans" panel (plans/cleanup.js): open, the verdicts, reading, the selected rows, the dry preview
     // waiting for Confirm, a write on its way, the last error and whether the "no action" rows show.
     cleanup: { open: false, data: null, loading: false, selected: new Set(), preview: null, busy: false, error: null, showAll: false },
@@ -452,7 +455,9 @@
     ]);
     // the Roadmap's scroll position survives a visit to a plan page (Back lands where you were); P9: the columns'
     // own scroll box too, up and down and sideways.
-    for (const [n, top, left] of scrolling) if (ROADMAP_SCROLLS.includes(n)) s.roadmapScroll[n] = [top, left];
+    const wasRoadmap = scrolling.some(([n]) => n === 'roadmap');
+    if (wasRoadmap) s.roadmapScroll = {};
+    for (const [n, top, left] of scrolling) if (isRoadmapScroll(n)) s.roadmapScroll[n] = [top, left];
 
     room.replaceChildren();
     if (!s.data) {
@@ -480,6 +485,32 @@
       afterDrawing(focusKey, cursor, scrolling, false);
       return;
     }
+    // PLANS-INBOX-UX-1: dedicated full-width Inbox tab (plans/triage.js surface) with quick filters and bulk triage.
+    if (t.surface === 'inbox' && window.QueuePlanTriage?.surface) {
+      room.classList.remove('has-selected', 'drawer-open');
+      const p = t.entry ? entryFor(t.entry) : null;
+      const body =
+        p && window.QueuePlanRoadmap
+          ? window.QueuePlanRoadmap.page(roadmapHelp, d, p)
+          : window.QueuePlanTriage.surface(triageHelp, d);
+      fillRoom(
+        pathEl(d, { drawer: false }),
+        surfaceOptionEl(d),
+        el(
+          'div',
+          { class: 'plans-roadmap-scroll', 'data-scroll': p ? 'page' : 'inbox' },
+          t.entry && !p
+            ? el('p', {
+                class: 'empty',
+                text: `Did not find ${t.entry} in the register (merged or removed).`,
+              })
+            : null,
+          body,
+        ),
+      );
+      afterDrawing(focusKey, cursor, scrolling, false);
+      return;
+    }
     // The Roadmap and the plan page are drawn by roadmap.js (P1 and P2 of the Plans rework). No filter pane and no
     // detail panel: the page is one column that scrolls, and the plan page takes the whole width.
     if (t.surface === 'roadmap' && window.QueuePlanRoadmap) {
@@ -493,8 +524,8 @@
       const body = p
         ? window.QueuePlanRoadmap.page(roadmapHelp, d, p)
         : window.QueuePlanRoadmap.cells(roadmapHelp, d, sorted);
-      // the same count as the toolbar (the dropped ones are folded at the bottom and not counted)
-      if (!p) announce(sorted.filter((x) => x.priority !== 'drop').length);
+      // the same count as the toolbar (dropped and Inbox-tab items are excluded)
+      if (!p) announce(sorted.filter((x) => x.priority !== 'drop' && V.horizonFor(x) !== 'inbox').length);
       fillRoom(
         pathEl(d, { drawer: false }),
         surfaceOptionEl(d),
@@ -510,9 +541,9 @@
           body,
         ),
       );
-      if (!p)
-        for (const n of ROADMAP_SCROLLS)
-          if (s.roadmapScroll[n] && !scrolling.some(([x]) => x === n)) scrolling.push([n, ...s.roadmapScroll[n]]);
+      if (!p && !wasRoadmap)
+        for (const [n, pos] of Object.entries(s.roadmapScroll))
+          if (isRoadmapScroll(n) && pos && !scrolling.some(([x]) => x === n)) scrolling.push([n, ...pos]);
       afterDrawing(focusKey, cursor, scrolling, false);
       return;
     }
@@ -587,7 +618,7 @@
   /** After drawing: scrolling, focus and cursor back, and the chosen row in view (with `scroll`). */
   function afterDrawing(focusKey, cursor, scrolling, scroll) {
     for (const [n, top, left] of scrolling) {
-      const e = room.querySelector(`[data-scroll="${n}"]`);
+      const e = room.querySelector(`[data-scroll="${CSS.escape(n)}"]`);
       if (!e) continue;
       e.scrollTop = top;
       if (left) e.scrollLeft = left;
@@ -983,6 +1014,10 @@
     addTaskButton: (p) => addTaskButton(p),
     legalOn,
     decisionsLink: () => decisionsLink(),
+    openInbox: ({ query = '', project = '' } = {}) => {
+      Object.assign(s.inbox, { query: String(query ?? ''), project: String(project ?? ''), origin: 'all', limit: 50, selected: new Set(), bulkError: null });
+      useState({ ...s.state, surface: 'inbox', entry: null });
+    },
   };
 
   /** The primary "Add to queue" button for an entry (read.js's dialog), or null when read.js is not loaded. */
@@ -1028,6 +1063,18 @@
       Object.assign(s.triage, change);
       if (redraw) draw({ focus });
     },
+    inbox: () => s.inbox,
+    setInbox: (change, { redraw = true, focus = null } = {}) => {
+      Object.assign(s.inbox, change);
+      if (redraw) draw({ focus });
+    },
+    openEntry: (id) => useState({ ...s.state, entry: id }, { focus: 'page-title' }),
+    openCleanup: () => {
+      useState({ ...s.state, surface: 'entries', show: 'list', entry: null });
+      if (!s.cleanup.open && window.QueuePlanCleanup?.toggle) window.QueuePlanCleanup.toggle(cleanupHelp);
+    },
+    newPlanButton: roadmapHelp.newPlanButton,
+    captureForm: roadmapHelp.captureForm,
     message,
     undoToast: captureHelp.undoToast,
     refresh: captureHelp.refresh,
@@ -1104,7 +1151,7 @@
                     l.state
                       ? useState(
                           { ...s.state, ...l.state },
-                          { focus: s.state.surface === 'roadmap' && s.state.entry ? `roadmap:${s.state.entry}` : null },
+                          { focus: (s.state.surface === 'roadmap' || s.state.surface === 'inbox') && s.state.entry ? `roadmap:${s.state.entry}` : null },
                         )
                       : newFilter(l.filter, { entry: null, search: '' }),
                 }),

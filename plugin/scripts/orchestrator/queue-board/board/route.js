@@ -117,7 +117,7 @@ function applyRoute(r) {
   }
 }
 
-/** The first state is in: apply the link that opened the board (it wins over the landing in Decisions). */
+/** The first state is in: apply the link that opened the board (it wins over the queue view used last). */
 function routeFirstState() {
   if (routeReady || !t.data) return;
   routeReady = true;

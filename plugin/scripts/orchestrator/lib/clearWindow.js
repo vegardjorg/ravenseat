@@ -135,6 +135,19 @@ function clearResume({ record, cursor, now = Date.now(), cwd = null, session = n
   };
 }
 
+/**
+ * FIXROUND-5M-CLAMP-1: allows the bound orchestrator itself to rebind on /clear even without a recent push when the
+ * queue is idle (0 active, 0 in review). Requires a verified SessionEnd(clear) holder match (never a foreign session
+ * and never without an active cursor). Pure.
+ */
+function idleClearResume({ cursor, holder, queue } = {}) {
+  const sid = cursor && typeof cursor === 'object' && typeof cursor.session_id === 'string' && cursor.session_id ? cursor.session_id : null;
+  if (!sid || !holder?.allow || holder.holder !== sid) return null;
+  const counts = workCounts(queue);
+  if (counts.active !== 0 || counts.review !== 0) return null;
+  return { bound: true, session: sid, transcript: null, idle: true };
+}
+
 /** The state file's record, or null when it is missing or unreadable. */
 function readState(folder) {
   try {
@@ -177,6 +190,7 @@ module.exports = {
   outputText,
   isBasePush,
   clearResume,
+  idleClearResume,
   samePath,
   readState,
   recordPush,

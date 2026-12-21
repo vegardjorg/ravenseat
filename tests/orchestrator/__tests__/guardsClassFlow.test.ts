@@ -95,7 +95,8 @@ describe('guards add --class --area', () => {
     const p = project({ files: { 'docs/queue/failure-classes.json': JSON.stringify({ classes: [{ id: 'audit-trail', title: 'Audit trail missing' }] }) } });
     const r = p.q(...ADD, '--class', 'audit-trail');
     expect(r.code, r.out).toBe(0);
-    expect(p.registry().guards[0].against).toMatchObject({ class: 'audit-trail', area: null });
+    // No --area: no area key (WEEKEND-REVIEW-1 G1); area null is the old form of the whole project.
+    expect(p.registry().guards[0].against).toEqual({ signature: null, lesson: null, class: 'audit-trail' });
   });
 
   it('--from-task on a gate task from the finding log fills the class and area from its source', () => {

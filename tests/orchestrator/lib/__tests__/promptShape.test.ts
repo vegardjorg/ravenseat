@@ -206,4 +206,22 @@ describe('promptShape (DIALOG-1)', () => {
       expect(t, f).toContain('skip Grep/Glob for files, symbols and tests the block already names');
     }
   });
+
+  it('HOOK-SAFE-TRIM-1: command substitution suggests single quotes and temp task-output shell reads are denied', () => {
+    expect(shapeOf('git commit -m "fix `foo`" -- a.js')?.fix).toContain("git commit -m 'fix `foo`' -- <paths>");
+    for (const bad of [
+      'tail -n 50 C:/Users/me/AppData/Local/Temp/claude/s/1/tasks/abc123.output',
+      'grep -i error /tmp/claude/p/tasks/t1.output',
+      'cat C:\\Users\\me\\AppData\\Local\\Temp\\claude\\x\\tasks\\run.output',
+    ]) {
+      const s = shapeOf(bad);
+      expect(s?.kind, bad).toBe('temp task-output shell read');
+      expect(s?.fix).toContain('Read tool');
+    }
+    expect(shapeOf('Get-Content C:\\Users\\me\\AppData\\Local\\Temp\\claude\\x\\tasks\\run.output', { shell: 'powershell' })?.kind).toBe(
+      'temp task-output shell read',
+    );
+    expect(shapeOf('grep -i error tests/sample.output')).toBeNull();
+    expect(shapeOf('cat scratchpad/out.txt')).toBeNull();
+  });
 });

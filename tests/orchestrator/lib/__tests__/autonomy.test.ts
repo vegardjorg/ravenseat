@@ -394,6 +394,8 @@ describe('deferOutcome: a --defer-all-L that moved nothing is no success (cicd-R
     expect(o.patch.status).toBe('failed');
     expect(o.patch.error).toMatch(/nothing was moved: T-1 has no open/);
     expect(AU.deferOutcome({ code: 0, out: '' }).patch.error).toMatch(/no output/);
+    // WEEKEND-REVIEW-1 D5: LOWs that only went to a log, or stayed open, were not deferred.
+    expect(AU.deferOutcome({ code: 0, out: 'T-RV1: 2 deferrable LOW finding(s) logged to findings.jsonl (archived): a, b.' }).patch.status).toBe('failed');
   });
   it('a non-zero exit is failed', () => {
     expect(AU.deferOutcome({ code: 1, out: 'boom' }).patch).toEqual({ status: 'failed', error: 'boom' });

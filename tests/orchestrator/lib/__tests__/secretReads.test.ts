@@ -11,6 +11,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 import { afterAll, describe, expect, it } from 'vitest';
+import { cleanEnvNoGit } from '../../__tests__/helpers/runNode';
 import { seedQueue } from '../../__tests__/helpers/seedQueue';
 
 /* eslint-disable @typescript-eslint/no-require-imports */
@@ -18,6 +19,7 @@ const SR = require('../../../../plugin/scripts/orchestrator/lib/secretReads');
 const GL = require('../../../../plugin/scripts/orchestrator/lib/guardLog');
 
 const HOOK = path.resolve(__dirname, '..', '..', '..', '..', 'plugin', 'scripts', 'orchestrator', 'hook-push-guard.mjs');
+const READ_HOOK = path.resolve(__dirname, '..', '..', '..', '..', 'plugin', 'scripts', 'orchestrator', 'hook-read-guard.mjs');
 const temporary: string[] = [];
 afterAll(() => {
   for (const d of temporary) fs.rmSync(d, { recursive: true, force: true });
@@ -52,8 +54,171 @@ describe('readRule: which commands print secrets', () => {
       'grep -c KEY .env.example',
       'git status',
       'npm test',
+      // Quoted strings and heredocs must not trigger false positives when they contain command words (3.2).
+      'git commit -m "avoid cat .env\nset"',
+      "node -e \"const msg = 'cat .env || printenv'; console.log(msg)\"",
+      "cat <<'EOF'\nset\nprintenv\ncat .env\nEOF",
     ])
       expect(SR.readRule(cmd), cmd).toBeNull();
+  });
+
+  it('catches wrapped shell secret dumps and secret-hunting env pipes (3.2)', () => {
+    expect(SR.readRule('powershell -c "dir env:"')).toBe('env-dump');
+    expect(SR.readRule('pwsh -Command "Get-ChildItem env:"')).toBe('env-dump');
+    expect(SR.readRule('cmd /c set')).toBe('env-dump');
+    expect(SR.readRule('bash -c "cat .env.local"')).toBe('env-file-read');
+    expect(SR.readRule('bash -lc "cat .env.local"')).toBe('env-file-read');
+    expect(SR.readRule('pwsh -Command Get-Content .env')).toBe('env-file-read');
+    expect(SR.readRule('env | grep SECRET')).toBe('env-dump');
+    expect(SR.readRule('env | grep -v QUEUE_')).toBe('env-dump');
+    // BOLK3-REVIEW-1: hardened env-dump filter bypasses & heredoc comment injection
+    expect(SR.readRule("env | grep -E 'QUEUE_|'")).toBe('env-dump');
+    expect(SR.readRule('env | grep -C999 PATH')).toBe('env-dump');
+    expect(SR.readRule('env | grep --regexp=. PATH')).toBe('env-dump');
+    expect(SR.readRule('dir env: | sls -NotMatch QUEUE_')).toBe('env-dump');
+    expect(SR.readRule('set | findstr /iv QUEUE_')).toBe('env-dump');
+    expect(SR.readRule('env | tee /dev/stderr | grep PATH')).toBe('env-dump');
+    expect(SR.readRule('env | grep NPM_')).toBe('env-dump');
+    expect(SR.readRule('env | grep GEMINI_')).toBe('env-dump');
+    expect(SR.readRule('echo ok # <<EOF\ncat .env\nprintenv')).toBe('env-file-read');
+    // Round-2 hardening: OS-native multi-pattern OR bypasses, arithmetic <<, -C flag, and cmd /c #.
+    expect(SR.readRule("env | grep 'NODE_\n='")).toBe('env-dump');
+    expect(SR.readRule('set | findstr "NODE_ ="')).toBe('env-dump');
+    expect(SR.readRule('dir env: | sls NODE_,.')).toBe('env-dump');
+    expect(SR.readRule('echo $((1 << x))\ncat .env\nprintenv')).toBe('env-file-read');
+    expect(SR.readRule('env | grep -C PATH')).toBe('env-dump');
+    expect(SR.readRule('cmd /c echo # && set')).toBe('env-dump');
+    expect(SR.readRule('cat<<EOF\ncat .env\nEOF')).toBeNull();
+    // Round-3 hardening (SEC-LOGIC-ROUND3-1): redirections, PowerShell sls -no, cmd & and quoted #, nested/multiline $((,
+    // env -0 / printenv -0 / env -u, Get-Item env:*, cat <.env, anchored short names, and ^(NODE_|PATH)= unwrapping.
+    expect(SR.readRule('powershell -c "dir env:" 2>&1')).toBe('env-dump');
+    expect(SR.readRule('dir env: | sls -no PATH')).toBe('env-dump');
+    expect(SR.readRule('cmd /c "echo # && set"')).toBe('env-dump');
+    expect(SR.readRule('cmd /c echo ok && echo # && set')).toBe('env-dump');
+    expect(SR.readRule('cmd /c echo ok & set')).toBe('env-dump');
+    expect(SR.readRule('echo $(( (1 + (2)) << x ))\ncat .env')).toBe('env-file-read');
+    expect(SR.readRule('echo $((\n1 << x\n))\ncat .env')).toBe('env-file-read');
+    expect(SR.readRule('((echo ok); cat <<EOF\ncat .env\nEOF)')).toBeNull();
+    expect(SR.readRule('env 2>&1')).toBe('env-dump');
+    expect(SR.readRule('env -0')).toBe('env-dump');
+    expect(SR.readRule('printenv -0')).toBe('env-dump');
+    expect(SR.readRule('env -u FOO')).toBe('env-dump');
+    expect(SR.readRule('Get-Item env:*')).toBe('env-dump');
+    expect(SR.readRule('gi env:*')).toBe('env-dump');
+    expect(SR.readRule('cat env:*')).toBe('env-dump');
+    expect(SR.readRule('cat <.env')).toBe('env-file-read');
+    expect(SR.readRule('cat < .env')).toBe('env-file-read');
+    expect(SR.readRule('env | grep -i OS')).toBe('env-dump');
+    expect(SR.readRule('env | grep -i CI')).toBe('env-dump');
+    expect(SR.readRule('env | grep -E "^(NODE_|PATH)="')).toBeNull();
+    expect(SR.readRule('env | grep -E "^(OS|CI)="')).toBeNull();
+  });
+
+  // WEEKEND-REVIEW-1 S1: the first version split the line flat, at ; && || | and newlines, whatever the quotes, comments and
+  // heredocs. What it caught must still be caught, unless the row is a justified false positive.
+  const flatHit = (cmd: string) =>
+    cmd.split(/\s*(?:;|&&|\|\||\||\r?\n)\s*/).some((part) => {
+      const [program, ...args] = part.trim().split(/\s+/);
+      if (/^(cat|type|get-content)$/i.test(program)) return args.some((a) => /^(.*[\\/])?\.env$/.test(a));
+      return /^(env|printenv|set)$/i.test(program) && args.length === 0;
+    });
+
+  it('misses nothing the flat split caught', () => {
+    for (const cmd of [
+      // A heredoc fed to a shell is a script, not data.
+      'bash <<EOF\ncat .env\nEOF',
+      "sh <<'EOF'\ncat .env\nEOF",
+      'zsh <<-EOF\n\tcat .env\nEOF',
+      'pwsh <<EOF\nGet-Content .env\nEOF',
+      'bash -s <<EOF\ncat .env\nEOF',
+      '/bin/bash <<EOF\nprintenv\nEOF',
+      'sudo dash <<EOF\ncat .env\nEOF',
+      'docker exec -i app sh <<EOF\ncat .env\nEOF',
+      'ssh host <<EOF\ncat .env\nEOF',
+      'source /dev/stdin <<EOF\ncat .env\nEOF',
+      'cat <<EOF | bash\ncat .env\nEOF',
+      'cat <<EOF |\ncat .env\nEOF\nbash',
+      '(\ncat <<EOF\ncat .env\nEOF\n) | bash',
+      'bash \\\n<<EOF\ncat .env\nEOF',
+      'bash -c "$(cat <<EOF\ncat .env\nEOF\n)"',
+      // An unquoted heredoc and a double-quoted string run their substitutions.
+      'cat <<EOF\n$(\ncat .env\n)\nEOF',
+      'echo "$(true; cat .env )"',
+      'echo "$(cat "a b"; cat .env ; true)"',
+      'echo "`true; cat .env ; true`"',
+      // Not a heredoc: a here-string, and a marker that never ends.
+      'cat <<< word\ncat .env',
+      'cat <<EOF\ncat .env',
+      // Quoted text handed to a shell.
+      'timeout 5 bash -c "true; cat .env ; true"',
+      "docker exec app sh -c 'true; cat .env ; true'",
+      'eval "true; cat .env ; true"',
+      'echo "true; cat .env ; true" | bash',
+      'bash -c "echo \\"a b\\"; cat .env ; true"',
+      // The backslash is a plain character in PowerShell and cmd.
+      'dir C:\\; cat .env',
+      'dir "C:\\x\\"; Get-Content .env',
+      'dir "C:\\x\\"; Get-Content .env; dir "C:\\y\\"',
+      "echo \\'; cat .env ; echo \\'",
+      "echo `'; cat .env ; echo `'",
+      "echo $'a\\'b' ; cat .env ; echo $'c\\'d'",
+      // Not a comment.
+      'echo \\ #; cat .env',
+      '<# note #>; cat .env',
+      // A quote that never closes says nothing about what is data.
+      "echo it's; cat .env",
+      // An env filter that can let a secret through.
+      'env | grep NODE_',
+      'env | grep ^NODE_',
+      'env | grep -i user',
+      'env | grep QUEUE_',
+      'env | grep ^RAVENSEAT_',
+      'env | grep PATH',
+      'env | grep PATH=',
+      'env | grep ^PATH',
+      'env | grep -E "^PATH=|HOME="',
+      "env | grep -E '^(QUEUE_|NODE_|PATH)'",
+      'env | grep ^NODE_AUTH_TOKEN=',
+      'printenv | findstr /i NODE_',
+    ]) {
+      expect(flatHit(cmd), `flat: ${cmd}`).toBe(true);
+      expect(SR.readRule(cmd), cmd).not.toBeNull();
+    }
+  });
+
+  it('the justified false positives of the flat split stay quiet: text that is data, a filter on one named variable', () => {
+    for (const cmd of [
+      '# first; cat .env',
+      'npm test # then\n# set; cat .env',
+      "cat > notes.md <<'EOF'\ncat .env\nEOF",
+      "cat > notes.md <<'EOF'\n$(\ncat .env\n)\nEOF",
+      'cat > notes.md <<EOF\ncat .env\nEOF\nbash build.sh',
+      'git commit -F - <<EOF\nprintenv\nEOF',
+      'git commit -m "docs: never\nset\nhere"',
+      "git commit -m \"$(cat <<'EOF'\n1) it's \"quoted\"\ncat .env\n`true; cat .env ; true`\nEOF\n)\"",
+      "node -e 'const a = 1; cat .env ; b'",
+      'env | grep ^PATH=',
+      "env | grep -E '^(PATH|HOME)='",
+      "env | grep -E '^PATH=|^HOME='",
+      'env | grep ^NODE_ENV=',
+      'env | grep ^LC_',
+      'set | findstr /i ^USERNAME=',
+    ]) {
+      expect(flatHit(cmd), `flat: ${cmd}`).toBe(true);
+      expect(SR.readRule(cmd), cmd).toBeNull();
+    }
+    // A captured single read is not printed; the flat split never caught it either.
+    expect(SR.readRule('psql "$(cat .env)"')).toBeNull();
+  });
+
+  it('fileRule identifies .env and key files while ignoring example templates', () => {
+    expect(SR.fileRule('/app/.env')).toBe('env-file-read');
+    expect(SR.fileRule('C:\\repo\\.env.production')).toBe('env-file-read');
+    expect(SR.fileRule('certs/tls.key')).toBe('key-file-read');
+    expect(SR.fileRule('deploy/cert.pem')).toBe('key-file-read');
+    expect(SR.fileRule('.env.example')).toBeNull();
+    expect(SR.fileRule('.env.sample')).toBeNull();
+    expect(SR.fileRule('src/index.ts')).toBeNull();
   });
 
   it('the setting: log by default, block and off by choice; anything else reads as log', () => {
@@ -105,7 +270,7 @@ describe('hook-push-guard.mjs: the wiring (a temporary queue project)', () => {
     fs.writeFileSync(path.join(root, 'queue.config.json'), JSON.stringify(config));
     seedQueue(data, { projects: {} });
     const log = path.join(data, 'times.jsonl');
-    const env = { ...process.env, QUEUE_ROOT: root, QUEUE_CONFIG: path.join(root, 'queue.config.json'), QUEUE_FOLDER: data, QUEUE_TIME_LOG: log };
+    const env = cleanEnvNoGit({ QUEUE_ROOT: root, QUEUE_CONFIG: path.join(root, 'queue.config.json'), QUEUE_FOLDER: data, QUEUE_TIME_LOG: log });
     const run = (command: string, agent_type: string | null = 'track') => {
       const payload = { tool_name: 'Bash', tool_input: { command }, cwd: root, ...(agent_type ? { agent_type, agent_id: 'agent-x1' } : {}) };
       const r = spawnSync(process.execPath, [HOOK], { input: JSON.stringify(payload), encoding: 'utf8', env, cwd: root });
@@ -136,5 +301,135 @@ describe('hook-push-guard.mjs: the wiring (a temporary queue project)', () => {
     r = project({}).run('cat .env', null);
     expect(r.decision).toBeNull();
     expect(r.rows).toEqual([]);
+  }, 30_000);
+});
+
+describe('hook-read-guard.mjs: guards.secretReads covers Read tool calls (3.2)', () => {
+  function readProject(config: object) {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ravenseat-secretreads-read-'));
+    temporary.push(root);
+    const data = path.join(root, 'data');
+    fs.mkdirSync(data);
+    fs.writeFileSync(path.join(root, 'queue.config.json'), JSON.stringify(config));
+    fs.writeFileSync(path.join(root, '.env'), 'API_KEY=demo\n');
+    fs.writeFileSync(path.join(root, '.env.example'), 'API_KEY=\n');
+    fs.writeFileSync(path.join(root, 'server.key'), '-----BEGIN PRIVATE KEY-----\n');
+    seedQueue(data, { projects: {} });
+    const log = path.join(data, 'times.jsonl');
+    const env = cleanEnvNoGit({ QUEUE_ROOT: root, QUEUE_CONFIG: path.join(root, 'queue.config.json'), QUEUE_FOLDER: data, QUEUE_TIME_LOG: log });
+    const run = (filePath: string, agent_type: string | null = 'track') => {
+      const payload = { tool_name: 'Read', tool_input: { file_path: path.join(root, filePath) }, cwd: root, ...(agent_type ? { agent_type, agent_id: 'agent-r1' } : {}) };
+      const r = spawnSync(process.execPath, [READ_HOOK], { input: JSON.stringify(payload), encoding: 'utf8', env, cwd: root });
+      const out = r.stdout.trim() ? JSON.parse(r.stdout).hookSpecificOutput : null;
+      const rows = fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)) : [];
+      return { decision: out?.permissionDecision ?? null, reason: out?.permissionDecisionReason ?? '', rows, logText: fs.existsSync(log) ? fs.readFileSync(log, 'utf8') : '' };
+    };
+    return { run };
+  }
+
+  it('logs .env reads in default log mode, blocks in block mode, and ignores .env.example and main session', () => {
+    const logged = readProject({}).run('.env');
+    expect(logged.decision).toBeNull();
+    expect(logged.rows).toEqual([expect.objectContaining({ event: 'guard-log', guard: 'secrets', rule: 'env-file-read', agent_type: 'track' })]);
+    expect(logged.logText).not.toContain('.env');
+
+    const blocked = readProject({ guards: { secretReads: 'block' } }).run('server.key');
+    expect(blocked.decision).toBe('deny');
+    expect(blocked.reason).toContain('guards.secretReads');
+    expect(blocked.rows).toEqual([expect.objectContaining({ event: 'guard-deny', guard: 'secrets', rule: 'key-file-read' })]);
+
+    expect(readProject({ guards: { secretReads: 'block' } }).run('.env.example').decision).toBeNull();
+    expect(readProject({ guards: { secretReads: 'off' } }).run('.env').rows).toEqual([]);
+    expect(readProject({ guards: { secretReads: 'block' } }).run('.env', null).decision).toBeNull();
+  }, 30_000);
+
+  it('globRule catches .env and key globs while ignoring templates and code globs', () => {
+    expect(SR.globRule('.env')).toBe('env-file-read');
+    expect(SR.globRule('**/.env*')).toBe('env-file-read');
+    expect(SR.globRule('{.env,.env.local}')).toBe('env-file-read');
+    expect(SR.globRule('{a,b}/{.env,foo}')).toBe('env-file-read');
+    expect(SR.globRule('{a,{.env,b}}')).toBe('env-file-read');
+    expect(SR.globRule(`{${Array.from({ length: 30 }, (_, i) => `f${i}`).join(',')},.env}`)).toBe('env-file-read');
+    expect(SR.globRule('[.]env')).toBe('env-file-read');
+    expect(SR.globRule('.e[n]v')).toBe('env-file-read');
+    expect(SR.globRule('.en?')).toBe('env-file-read');
+    expect(SR.globRule('.*')).toBe('env-file-read');
+    expect(SR.globRule('.e*')).toBe('env-file-read');
+    expect(SR.globRule('*.pem')).toBe('key-file-read');
+    expect(SR.globRule('*.pe?')).toBe('key-file-read');
+    expect(SR.globRule('*.k[e]y')).toBe('key-file-read');
+    expect(SR.globRule('**/*.{pem,key}')).toBe('key-file-read');
+    expect(SR.globRule('.env.example')).toBeNull();
+    expect(SR.globRule('**/.env.template')).toBeNull();
+    expect(SR.globRule('**/.env.local.example')).toBeNull();
+    expect(SR.globRule('.env.dist')).toBeNull();
+    expect(SR.globRule('.env.defaults')).toBeNull();
+    expect(SR.globRule('.env.schema')).toBeNull();
+    expect(SR.globRule('*.env.ts')).toBeNull();
+    expect(SR.globRule('*.env.test.ts')).toBeNull();
+    expect(SR.globRule('*')).toBeNull();
+    expect(SR.globRule('*.*')).toBeNull();
+    expect(SR.globRule('*.ts')).toBeNull();
+    expect(SR.globRule('src/**/*.js')).toBeNull();
+  });
+
+  it('globRule judges each pattern of a glob, skips exclusions and never throws on a bad class (WEEKEND-REVIEW-1 S2)', () => {
+    for (const g of ['*.ts .env', '*.ts,.env', '*.ts, .env', '*.{ts,js},.env', '*.{ts,js} .env', '!*.md .env', '[z-a]* .env', '[z-a]*,.env', '{[z-a]*,.env}', '{a .env', '[].]env'])
+      expect(SR.globRule(g), g).toBe('env-file-read');
+    expect(SR.globRule('*.ts,*.pem')).toBe('key-file-read');
+    for (const g of ['!.env', '!**/.env*', '*.ts !.env', '*.ts,!*.pem', '*.ts,*.js', '*.ts *.js', '[z-a]*']) expect(SR.globRule(g), g).toBeNull();
+  });
+
+  it('covers Grep calls on secret paths, secret globs, and privatePaths without triggering read-hygiene limits', () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ravenseat-secretreads-grep-'));
+    temporary.push(root);
+    const data = path.join(root, 'data');
+    fs.mkdirSync(data);
+    fs.mkdirSync(path.join(root, 'vault'));
+    fs.writeFileSync(path.join(root, '.env'), 'SECRET_KEY=demo\n');
+    fs.writeFileSync(path.join(root, 'vault', 'notes.txt'), 'private\n');
+    seedQueue(data, { projects: {} });
+    const log = path.join(data, 'times.jsonl');
+    const runGrep = (config: object, toolInput: Record<string, unknown>, agent_type: string | null = 'track') => {
+      fs.writeFileSync(path.join(root, 'queue.config.json'), JSON.stringify(config));
+      if (fs.existsSync(log)) fs.unlinkSync(log);
+      const env = cleanEnvNoGit({ QUEUE_ROOT: root, QUEUE_CONFIG: path.join(root, 'queue.config.json'), QUEUE_FOLDER: data, QUEUE_TIME_LOG: log });
+      const payload = { tool_name: 'Grep', tool_input: toolInput, cwd: root, ...(agent_type ? { agent_type, agent_id: 'agent-g1' } : {}) };
+      const r = spawnSync(process.execPath, [READ_HOOK], { input: JSON.stringify(payload), encoding: 'utf8', env, cwd: root });
+      const out = r.stdout.trim() ? JSON.parse(r.stdout).hookSpecificOutput : null;
+      const rows = fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)) : [];
+      return { decision: out?.permissionDecision ?? null, reason: out?.permissionDecisionReason ?? '', rows };
+    };
+
+    const loggedPath = runGrep({}, { pattern: 'SECRET', path: path.join(root, '.env') });
+    expect(loggedPath.decision).toBeNull();
+    expect(loggedPath.rows).toEqual([expect.objectContaining({ event: 'guard-log', guard: 'secrets', rule: 'env-file-read' })]);
+
+    const blockedGlob = runGrep({ guards: { secretReads: 'block' } }, { pattern: 'PRIVATE', glob: '*.{pem,key}' });
+    expect(blockedGlob.decision).toBe('deny');
+    expect(blockedGlob.rows).toEqual([expect.objectContaining({ event: 'guard-deny', guard: 'secrets', rule: 'key-file-read' })]);
+
+    const blockedPrivate = runGrep({ privatePaths: [{ path: 'vault', read: false }] }, { pattern: 'private', path: path.join(root, 'vault') });
+    expect(blockedPrivate.decision).toBe('deny');
+    expect(blockedPrivate.reason).toContain('privatePaths');
+
+    for (const g of ['vault/**', '**/vault/**', '{src,vault}/**', 'vau?t/**']) {
+      const blockedPrivateGlob = runGrep({ privatePaths: [{ path: 'vault', read: false }] }, { pattern: 'private', glob: g });
+      expect(blockedPrivateGlob.decision, `glob=${g}`).toBe('deny');
+      expect(blockedPrivateGlob.reason, `glob=${g}`).toContain('privatePaths');
+    }
+
+    // WEEKEND-REVIEW-1 S2: several patterns in one glob, and an exclusion.
+    const second = runGrep({ guards: { secretReads: 'block' } }, { pattern: 'SECRET', glob: '*.ts .env' });
+    expect(second.decision).toBe('deny');
+    const excluded = runGrep({ privatePaths: [{ path: 'vault', read: false }] }, { pattern: 'x', glob: '!**/vault/**' });
+    expect(excluded.decision).toBeNull();
+
+    const allowedWithPrivate = runGrep({ privatePaths: [{ path: 'vault', read: false }] }, { pattern: 'export', glob: '*.ts' });
+    expect(allowedWithPrivate.decision).toBeNull();
+
+    const safeCodeGrep = runGrep({ guards: { secretReads: 'block' } }, { pattern: 'export', glob: '*.ts' });
+    expect(safeCodeGrep.decision).toBeNull();
+    expect(safeCodeGrep.rows).toEqual([]);
   }, 30_000);
 });

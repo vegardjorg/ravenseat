@@ -210,7 +210,7 @@
       let col = V.columnNeighbor(now, direction, cols());
       while (col) {
         const template = document.querySelector(
-          `.map-cell[data-row="${CSS.escape(oid)}"][data-column="${col}"] .map-chip`,
+          `.map-cell[data-row="${CSS.escape(oid)}"][data-column="${CSS.escape(col)}"] .map-chip`,
         );
         if (template) {
           template.focus();

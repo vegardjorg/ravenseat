@@ -46,12 +46,14 @@ const DEFAULT_MAX_CHARS = 10_000; // about 2,500 tokens
 const DEFAULT_TIME_LIMIT_MS = 900;
 const MAX_EXPORTS = 40;
 const MAX_IMPORTERS = 12;
+const MAX_CALLS = 8;
+const MAX_SIGS = 6;
 const MAX_TESTS = 10; // the mission's "at most 10 files per vitest call"
 const MAX_COMMITS = 5;
 // CTX-MAP-LANG-1: Python, Go and Rust files get the same map from line patterns (no AST): definitions, the candidate
 // search and the test name lookup; their imports are not resolved (tests are found by name or by naming the file).
-const CODE_EXT = /\.(js|mjs|cjs|ts|tsx|jsx|mts|cts|py|go|rs)$/;
-const CODE_GLOBS = ['*.js', '*.mjs', '*.cjs', '*.ts', '*.tsx', '*.jsx', '*.mts', '*.cts', '*.py', '*.go', '*.rs'];
+const CODE_EXT = /\.(js|mjs|cjs|ts|tsx|jsx|mts|cts|py|go|rs|sql)$/;
+const CODE_GLOBS = ['*.js', '*.mjs', '*.cjs', '*.ts', '*.tsx', '*.jsx', '*.mts', '*.cts', '*.py', '*.go', '*.rs', '*.sql'];
 const RESOLVE_EXT = ['', '.ts', '.tsx', '.mjs', '.js', '.cjs', '.json', '/index.ts', '/index.mjs', '/index.js'];
 // JS/TS: __tests__/ and *.test|spec.*; Python: test_*.py and *_test.py; Go: *_test.go; Rust: tests/*.rs.
 const TEST_FILE =
@@ -94,9 +96,11 @@ function declLines(lines) {
   return by;
 }
 
+const { escapeRe } = require('./escapeRe.js');
+
 function defRegex(name) {
   return new RegExp(
-    `^\\s*(?:export\\s+)?(?:default\\s+)?(?:async\\s+)?(?:function\\*?|class|const|let|var|interface|type|enum)\\s+${name.replace(/\$/g, '\\$')}\\b`,
+    `^\\s*(?:export\\s+)?(?:default\\s+)?(?:async\\s+)?(?:function\\*?|class|const|let|var|interface|type|enum)\\s+${escapeRe(name)}\\b`,
   );
 }
 
@@ -142,9 +146,10 @@ function parseRefs(text) {
 }
 
 /** Code files named in a text (the mission and the read-first list), as navigation candidates only (pure). */
+const REF_FILE_G = new RegExp(REF_FILE, 'g');
 function missionCodeFiles(text, exists, max = 3) {
   const out = [];
-  for (const m of String(text ?? '').matchAll(new RegExp(REF_FILE, 'g'))) {
+  for (const m of String(text ?? '').matchAll(REF_FILE_G)) {
     const p = posix(m[0]);
     // Never a path outside the worktree: absolute (`/x`, `C:/x`) or climbing (`../x`).
     if (p.startsWith('..') || p.startsWith('/') || /^[A-Za-z]:/.test(p) || p.split('/').includes('..')) continue;
@@ -222,9 +227,13 @@ const LANG_DEFS = {
     re: /^\s*pub(?:\([^)]*\))?\s+(?:(?:async|unsafe|const|extern(?:\s+"[^"]*")?)\s+)*(?:fn|struct|enum|trait|type|const|static|mod|union)\s+([A-Za-z_]\w*)/,
     keep: () => true,
   },
+  sql: {
+    re: /^\s*create\s+(?:or\s+replace\s+)?(?:temp(?:orary)?\s+)?(?:unique\s+)?(?:table|materialized\s+view|view|function|procedure|trigger|policy|type|index)\s+(?:if\s+not\s+exists\s+)?(?:(?:"([^"]+)"|([A-Za-z_]\w*))\.)?(?:"([^"]+)"|([A-Za-z_]\w*))/i,
+    keep: () => true,
+  },
 };
 
-/** The public definitions of a Python, Go or Rust file: [{ name, line }] in file order, each name once (pure). */
+/** The public definitions of a Python, Go, Rust or SQL file: [{ name, line }] in file order, each name once (pure). */
 function langDefs(text, ext) {
   const spec = LANG_DEFS[ext];
   const out = [];
@@ -232,9 +241,19 @@ function langDefs(text, ext) {
   const lines = String(text ?? '').split(/\r?\n/);
   for (let i = 0; i < lines.length; i++) {
     const m = spec.re.exec(lines[i]);
-    if (m && spec.keep(m[1]) && !seen.has(m[1])) {
-      seen.add(m[1]);
-      out.push({ name: m[1], line: i + 1 });
+    let name = null;
+    if (m) {
+      if (ext === 'sql') {
+        const schema = m[1] ?? m[2] ?? '';
+        const obj = m[3] ?? m[4] ?? '';
+        name = schema && obj ? `${schema}.${obj}` : obj;
+      } else {
+        name = m[1] ?? m[2] ?? null;
+      }
+    }
+    if (name && spec.keep(name) && !seen.has(name)) {
+      seen.add(name);
+      out.push({ name, line: i + 1 });
     }
   }
   return out;
@@ -333,12 +352,132 @@ function exportNames(text, file) {
 }
 
 /**
+ * BYO-MULTILANG-1: parses `compilerOptions.baseUrl` and `compilerOptions.paths` from a `tsconfig.json` (tolerating
+ * JSONC comments and trailing commas). Returns `{ baseUrl, aliases }` or null when absent/invalid. Pure, no I/O.
+ */
+function parseTsconfigPaths(text) {
+  if (typeof text !== 'string' || !text.trim()) return null;
+  try {
+    // Strip // and /* */ comments outside string literals, then trailing commas before } or ].
+    let clean = '';
+    let inStr = false;
+    let esc = false;
+    for (let i = 0; i < text.length; i++) {
+      const ch = text[i];
+      if (inStr) {
+        clean += ch;
+        if (esc) esc = false;
+        else if (ch === '\\') esc = true;
+        else if (ch === '"') inStr = false;
+        continue;
+      }
+      if (ch === '"') {
+        inStr = true;
+        clean += ch;
+        continue;
+      }
+      if (ch === '/' && text[i + 1] === '/') {
+        while (i < text.length && text[i] !== '\n') i++;
+        clean += '\n';
+        continue;
+      }
+      if (ch === '/' && text[i + 1] === '*') {
+        i += 2;
+        while (i < text.length && !(text[i] === '*' && text[i + 1] === '/')) i++;
+        i++;
+        continue;
+      }
+      clean += ch;
+    }
+    const obj = JSON.parse(clean.replace(/,\s*([}\]])/g, '$1'));
+    const co = obj?.compilerOptions;
+    if (!co || typeof co !== 'object') return null;
+    const baseUrl = typeof co.baseUrl === 'string' ? posix(co.baseUrl).replace(/\/+$/, '') : '';
+    const aliases = [];
+    if (co.paths && typeof co.paths === 'object') {
+      for (const [pattern, rawTargets] of Object.entries(co.paths)) {
+        if (!Array.isArray(rawTargets) || !rawTargets.length) continue;
+        const star = pattern.indexOf('*');
+        const prefix = star >= 0 ? pattern.slice(0, star) : pattern;
+        const suffix = star >= 0 ? pattern.slice(star + 1) : '';
+        const targets = rawTargets.filter((t) => typeof t === 'string').map((t) => posix(t));
+        if (targets.length) aliases.push({ prefix, suffix, wildcard: star >= 0, targets });
+      }
+    }
+    if (!baseUrl && !aliases.length) return null;
+    return { baseUrl, aliases };
+  } catch {
+    return null;
+  }
+}
+
+/**
  * The module specifiers a code file names: from the injected scanner (test-changed.mjs scanCode) when there is one,
- * else a regex over import/export from, import() and require() with a string literal.
+ * else a regex over import/export from, import() and require() with a string literal (plus Python/Go imports when `file` ends in .py/.go).
  * @param {string} text
  * @param {((text: string) => { specs: string[] }) | null} [scan]
+ * @param {string} [file]
  */
-function importSpecs(text, scan) {
+function importSpecs(text, scan, file = '') {
+  const ext = file ? /\.([^.]+)$/.exec(posix(file))?.[1] : null;
+  if (ext === 'py') {
+    const out = [];
+    for (const line of String(text ?? '').split(/\r?\n/)) {
+      const mFrom = /^\s*from\s+(\.{0,4}[A-Za-z0-9_.]*)\s+import\s+(.+)$/.exec(line);
+      if (mFrom && mFrom[1]) {
+        const raw = mFrom[1];
+        const dots = raw.match(/^\.+/)?.[0].length ?? 0;
+        const mod = raw.slice(dots).replace(/\./g, '/');
+        const prefix = dots > 0 ? (dots > 1 ? '../'.repeat(dots - 1) : './') : '';
+        if (mod) {
+          out.push(`${prefix}${mod}`);
+        } else if (prefix) {
+          // `from . import a, b` -> `./a`, `./b`
+          const rhs = mFrom[2].replace(/#.*$/, '').replace(/[()]/g, '');
+          for (const part of rhs.split(',')) {
+            const sym = part.trim().split(/\s+as\s+/)[0].trim();
+            if (/^[A-Za-z_]\w*$/.test(sym)) out.push(`${prefix}${sym}`);
+          }
+        }
+        continue;
+      }
+      const mImp = /^\s*import\s+(.+)$/.exec(line);
+      if (mImp) {
+        const rhs = mImp[1].replace(/#.*$/, '');
+        for (const part of rhs.split(',')) {
+          const mod = part.trim().split(/\s+as\s+/)[0].trim();
+          if (/^[A-Za-z_][A-Za-z0-9_.]*$/.test(mod)) out.push(mod.replace(/\./g, '/'));
+        }
+      }
+    }
+    return out;
+  }
+  if (ext === 'go') {
+    const out = [];
+    let inBlock = false;
+    for (const line of String(text ?? '').split(/\r?\n/)) {
+      const stripped = line.replace(/\/\/.*$/, '').trim();
+      if (!stripped) continue;
+      if (inBlock) {
+        if (stripped.startsWith(')')) {
+          inBlock = false;
+          continue;
+        }
+        const m = /^(?:[A-Za-z_.]\w*\s+)?"([^"\n]+)"/.exec(stripped);
+        if (m) out.push(m[1]);
+        continue;
+      }
+      if (/^import\s*\(/.test(stripped)) {
+        inBlock = !stripped.includes(')');
+        const inline = /"([^"\n]+)"/.exec(stripped);
+        if (inline) out.push(inline[1]);
+        continue;
+      }
+      const single = /^import\s+(?:[A-Za-z_.]\w*\s+)?"([^"\n]+)"/.exec(stripped);
+      if (single) out.push(single[1]);
+    }
+    return out;
+  }
   if (typeof scan === 'function') {
     try {
       return [...(scan(String(text ?? '')).specs ?? [])];
@@ -353,38 +492,89 @@ function importSpecs(text, scan) {
   return out;
 }
 
-/**
- * The repo files a relative specifier can mean, tried from the file's folder and each folder above it (the cli/context
- * rule in scripts/test-changed.mjs), with the usual extensions. A bare specifier (node:fs, vitest) gives nothing.
- */
-function resolveSpec(from, spec, exists) {
-  return resolveRanked(from, spec, exists).map((r) => r.path);
+const PY_RESOLVE_EXT = Object.freeze(['', '.py', '/__init__.py']);
+
+/** Tries a normalized candidate path with standard JS/TS (or Python) extensions + emitted `.js` -> `.ts`/`.tsx` swap. */
+function probeJoined(joined, exists, extHint = null) {
+  if (!joined || joined.startsWith('..')) return null;
+  if (extHint === 'py') {
+    return PY_RESOLVE_EXT.map((ext) => joined + ext).find((p) => exists(p)) ?? null;
+  }
+  const swap = /\.([mc]?)js$/.exec(joined);
+  const tries = RESOLVE_EXT.map((ext) => joined + ext);
+  if (swap) tries.push(`${joined.slice(0, -swap[0].length)}.${swap[1]}ts`, ...(swap[1] ? [] : [`${joined.slice(0, -3)}.tsx`]));
+  return tries.find((p) => exists(p)) ?? null;
 }
 
 /**
- * CTX-MAP-FIX-1: resolveSpec with the rank of each match (pure): the plain relative resolution from the file's own
- * folder first (`parent: false`, what Node loads), then the matches from the folders above (`parent: true`, the
- * cli/context rule: a candidate only).
+ * The repo files a relative (or tsconfig alias / Python module) specifier can mean, tried from the file's folder and
+ * each folder above it (the cli/context rule in scripts/test-changed.mjs), with the usual extensions.
+ */
+function resolveSpec(from, spec, exists, tsPaths = null) {
+  return resolveRanked(from, spec, exists, tsPaths).map((r) => r.path);
+}
+
+/**
+ * CTX-MAP-FIX-1 + BYO-MULTILANG-1: resolveSpec with the rank of each match (pure): the plain relative resolution from
+ * the file's own folder first (`parent: false`), then Python root/src modules or tsconfig `paths`/`baseUrl` aliases
+ * (`parent: false`), then parent folders (`parent: true`, candidate only).
  * @returns {{ path: string, parent: boolean }[]}
  */
-function resolveRanked(from, spec, exists) {
-  if (!/^\.\.?\//.test(spec)) return [];
-  const out = [];
-  let dir = dirOf(from);
-  let level = 0;
-  for (;;) {
-    const joined = path.posix.normalize(path.posix.join(dir || '.', spec));
-    if (!joined.startsWith('..')) {
-      // AUD-B1-2 (12g): a TypeScript ESM import names the emitted `.js`; the source is the `.ts` beside it.
-      const swap = /\.([mc]?)js$/.exec(joined);
-      const tries = RESOLVE_EXT.map((ext) => joined + ext);
-      if (swap) tries.push(`${joined.slice(0, -swap[0].length)}.${swap[1]}ts`, ...(swap[1] ? [] : [`${joined.slice(0, -3)}.tsx`]));
-      const hit = tries.find((p) => exists(p));
+function resolveRanked(from, spec, exists, tsPaths = null) {
+  const fromExt = from ? /\.([^.]+)$/.exec(posix(from))?.[1] ?? null : null;
+  if (/^\.\.?\//.test(spec)) {
+    const out = [];
+    let dir = dirOf(from);
+    let level = 0;
+    for (;;) {
+      const joined = path.posix.normalize(path.posix.join(dir || '.', spec));
+      const hit = probeJoined(joined, exists, fromExt);
       if (hit) out.push({ path: hit, parent: level > 0 });
+      if (!dir) break;
+      dir = dirOf(dir);
+      level++;
     }
-    if (!dir) break;
-    dir = dirOf(dir);
-    level++;
+    return out;
+  }
+  if (fromExt === 'py') {
+    const out = [];
+    for (const root of ['', 'src']) {
+      const joined = path.posix.normalize(root ? path.posix.join(root, spec) : spec);
+      const hit = probeJoined(joined, exists, 'py');
+      if (hit && !out.some((x) => x.path === hit)) out.push({ path: hit, parent: false });
+    }
+    return out;
+  }
+  if (!tsPaths) return [];
+  const out = [];
+  const base = tsPaths.baseUrl && tsPaths.baseUrl !== '.' ? tsPaths.baseUrl : '';
+  for (const al of tsPaths.aliases ?? []) {
+    if (al.wildcard) {
+      if (
+        spec.length < al.prefix.length + al.suffix.length ||
+        !spec.startsWith(al.prefix) ||
+        (al.suffix && !spec.endsWith(al.suffix))
+      )
+        continue;
+      const mid = spec.slice(al.prefix.length, al.suffix ? spec.length - al.suffix.length : spec.length);
+      for (const tgt of al.targets) {
+        const expanded = tgt.replace('*', mid);
+        const joined = path.posix.normalize(base ? path.posix.join(base, expanded) : expanded);
+        const hit = probeJoined(joined, exists);
+        if (hit && !out.some((x) => x.path === hit)) out.push({ path: hit, parent: false });
+      }
+    } else if (spec === al.prefix) {
+      for (const tgt of al.targets) {
+        const joined = path.posix.normalize(base ? path.posix.join(base, tgt) : tgt);
+        const hit = probeJoined(joined, exists);
+        if (hit && !out.some((x) => x.path === hit)) out.push({ path: hit, parent: false });
+      }
+    }
+  }
+  if (!out.length && base && !spec.startsWith('node:')) {
+    const joined = path.posix.normalize(path.posix.join(base, spec));
+    const hit = probeJoined(joined, exists);
+    if (hit) out.push({ path: hit, parent: false });
   }
   return out;
 }
@@ -563,16 +753,36 @@ function buildPack(o) {
     }
   }
   const ownedSet = new Set(codeOwned);
-  // Only a specifier whose last part can name an owned file is resolved (each resolve asks exists() per folder level).
+  // Only a specifier whose last part can name an owned file (or exact tsconfig alias / Go package dir) is resolved.
   const specNames = new Set(stems);
-  for (const f of codeOwned) if (stemOf(f) === 'index' && dirOf(f)) specNames.add(baseName(dirOf(f)));
+  for (const f of codeOwned) if ((stemOf(f) === 'index' || stemOf(f) === '__init__') && dirOf(f)) specNames.add(baseName(dirOf(f)));
+  const tsPaths = o.tsPaths !== undefined ? o.tsPaths : parseTsconfigPaths(o.read('tsconfig.json'));
+  const exactAliases = new Set((tsPaths?.aliases ?? []).filter((a) => !a.wildcard).map((a) => a.prefix));
+  const ownedGoDirs = new Map();
+  for (const f of codeOwned) {
+    if (!f.endsWith('.go')) continue;
+    const d = dirOf(f);
+    if (!d) continue;
+    if (!ownedGoDirs.has(d)) ownedGoDirs.set(d, []);
+    ownedGoDirs.get(d).push(f);
+  }
   // Map(owned file -> 'direct' | 'parent'): the plain relative resolution wins; a parent-folder match counts only
   // when the plain one finds no file, and is then a candidate.
   const hitsIn = (c, specs) => {
     const hits = new Map();
+    const isGo = c.endsWith('.go');
     for (const spec of specs) {
-      if (!specNames.has(stemOf(spec.replace(/\/+$/, '')))) continue;
-      const ranked = resolveRanked(c, spec, exists);
+      if (isGo && ownedGoDirs.size) {
+        const cleanSpec = spec.replace(/\/+$/, '');
+        for (const [d, goFiles] of ownedGoDirs) {
+          if (cleanSpec === d || cleanSpec.endsWith(`/${d}`)) {
+            for (const gf of goFiles) if (gf !== c) hits.set(gf, 'direct');
+          }
+        }
+        continue;
+      }
+      if (!exactAliases.has(spec) && !specNames.has(stemOf(spec.replace(/\/+$/, '')))) continue;
+      const ranked = resolveRanked(c, spec, exists, tsPaths);
       const use = ranked.length && !ranked[0].parent ? [ranked[0]] : ranked;
       for (const r of use) {
         if (!ownedSet.has(r.path) || r.path === c) continue;
@@ -597,9 +807,9 @@ function buildPack(o) {
     readCount++;
     const text = o.read(c);
     if (text === null || text === undefined) continue;
-    let hits = hitsIn(c, importSpecs(text, null));
+    let hits = hitsIn(c, importSpecs(text, null, c));
     if (hits.size && typeof o.scan === 'function') {
-      if (o.deadline === undefined || now() <= o.deadline) hits = hitsIn(c, importSpecs(text, o.scan));
+      if (o.deadline === undefined || now() <= o.deadline) hits = hitsIn(c, importSpecs(text, o.scan, c));
       else regexOnly++;
     }
     for (const f of codeOwned) {
@@ -663,6 +873,30 @@ function buildPack(o) {
   };
   const cmdFor = (ts) => runCommand(ts, o.runner ?? null, o.runFiles ?? null);
   const unknownRunner = (ts) => `${ts.join(', ')} (test runner unknown: run them with the project's test command)`;
+  const ownedPrefixes = [...patterns].filter((p) => p.endsWith('/')).map((p) => p);
+  const readsList = [...new Set((o.reads ?? []).map(posix).filter(Boolean))];
+  const readsSet = new Set(readsList.filter((p) => !p.endsWith('/')));
+  const readsPrefixes = readsList.filter((p) => p.endsWith('/'));
+  const pathTag = (p) => {
+    if (ownedSet.has(p) || ownedPrefixes.some((d) => p.startsWith(d))) return '[owned]';
+    if (readsSet.has(p) || readsPrefixes.some((d) => p.startsWith(d))) return '[reads]';
+    return '[UNOWNED!]';
+  };
+  const missionText = String(o.mission ?? '');
+  const helperImportsOf = (testText, srcFile) => {
+    const out = [];
+    const seen = new Set();
+    const re = /(?:^\s*import\s[^;'"]*?from\s+|require\s*\(\s*)['"](\.[^'"]+)['"]/gm;
+    let m;
+    while ((m = re.exec(String(testText ?? '')))) {
+      const spec = m[1];
+      if (stemOf(spec) === stemOf(srcFile) || seen.has(spec)) continue;
+      seen.add(spec);
+      out.push(spec);
+      if (out.length >= 4) break;
+    }
+    return out;
+  };
 
   // Sections, one per owned file.
   const sections = [];
@@ -681,7 +915,7 @@ function buildPack(o) {
         nameOnly: ordered(nameTests.get(f)),
         partial,
         partialWhy,
-        imports: importSpecs(text, o.scan ?? null).filter((s) => /^\.\.?\//.test(s)),
+        imports: importSpecs(text, o.scan ?? null, f).filter((s) => /^\.\.?\//.test(s)),
       });
     }
     if (text === null || text === undefined) {
@@ -694,10 +928,13 @@ function buildPack(o) {
       lines.push(NOT_READ[st] ?? NOT_READ.missing);
       if (st === 'large' || st === 'unreadable') notes.set(f, st);
     }
+    const srcLines = text !== null && text !== undefined && CODE_EXT.test(f) ? text.split(/\r?\n/) : null;
+    const nonDefault = srcLines ? ex.filter((e) => e.name !== 'default') : [];
+    const named = srcLines && missionText ? nonDefault.filter((e) => new RegExp(`\\b${escapeRe(e.name)}\\b`).test(missionText)) : [];
     if (CODE_EXT.test(f) && isTestFile(f)) {
       const cmd = cmdFor([f]);
       lines.push(cmd ? `- test file, run it: \`${cmd}\`` : `- test file: ${unknownRunner([f])}`);
-    } else if (text !== null && text !== undefined && CODE_EXT.test(f)) {
+    } else if (srcLines) {
       const shown = ex.slice(0, MAX_EXPORTS).map((e) => `${e.name}:${e.line}`);
       let extra = '';
       if (ex.length > MAX_EXPORTS) {
@@ -705,6 +942,16 @@ function buildPack(o) {
         cut.push(`${f}: ${ex.length - MAX_EXPORTS} exports`);
       }
       lines.push(`- exports (${ex.length}): ${shown.length ? shown.join(', ') : 'none'}${extra}`);
+      // CONTEXTPACK-CALLERS-1: 1-line signatures for key exported functions/classes (mission-named first).
+      const isKeyDecl = (e) => /\bfunction\b|\bclass\b|=>/.test(srcLines[e.line - 1] ?? '');
+      const keySyms = [...named, ...nonDefault.filter((e) => !named.includes(e) && isKeyDecl(e))].slice(0, MAX_SIGS);
+      if (keySyms.length) {
+        lines.push('- signatures:');
+        for (const sym of keySyms) {
+          const sig = (srcLines[sym.line - 1] ?? '').replace(/^\s*export\s+(default\s+)?/, '');
+          lines.push(`  - ${sym.name}:${sym.line}  ${lineClip(sig || sym.name, 90)}`);
+        }
+      }
     }
     if (CODE_EXT.test(f) && !isTestFile(f)) {
       const imp = importerList(f);
@@ -718,6 +965,55 @@ function buildPack(o) {
         .map((p) => (parentOnly.get(f).has(p) ? `${p} (candidate: via a parent folder)` : p));
       const noImp = partial ? `none found so far (partly searched: ${partialWhy})` : 'none found';
       lines.push(`- imported by (${imp.length}): ${imp.length ? shownImp.join(', ') : noImp}${extra}`);
+      // CONTEXTPACK-CALLERS-1: up to MAX_CALLS tagged call sites across importers within stopAt.
+      if (imp.length && srcLines && nonDefault.length && (o.stopAt === undefined || now() <= o.stopAt)) {
+        const fnSyms = nonDefault.filter((e) => !named.includes(e) && /\bfunction\b|=>/.test(srcLines[e.line - 1] ?? ''));
+        const callSyms = [...named, ...fnSyms].slice(0, MAX_SIGS);
+        if (callSyms.length) {
+          const callRes = callSyms.map((s) => ({ name: s.name, call: new RegExp(`\\b${escapeRe(s.name)}\\s*\\(`), def: defRegex(s.name) }));
+          const calls = [];
+          const seenSite = new Set();
+          let totalCalls = 0;
+          let capped = false;
+          const scanList = imp.slice(0, Math.max(MAX_IMPORTERS, 25));
+          for (const c of scanList) {
+            if (o.stopAt !== undefined && now() > o.stopAt) {
+              capped = true;
+              break;
+            }
+            const ct = o.read(c);
+            if (!ct) continue;
+            const cl = ct.split(/\r?\n/);
+            const tag = pathTag(c);
+            for (let i = 0; i < cl.length; i++) {
+              const line = cl[i];
+              if (/^\s*(?:\/\/|\*|import\b)/.test(line)) continue;
+              const hit = callRes.find((r) => r.call.test(line) && !r.def.test(line));
+              if (!hit) continue;
+              const siteKey = `${c}:${i + 1}`;
+              if (seenSite.has(siteKey)) continue;
+              seenSite.add(siteKey);
+              totalCalls++;
+              if (calls.length < MAX_CALLS) calls.push(`  - ${tag} ${c}:${i + 1}  ${lineClip(line, 80)}`);
+              if (totalCalls >= MAX_CALLS * 4) {
+                capped = true;
+                break;
+              }
+            }
+            if (capped) break;
+          }
+          if (imp.length > scanList.length) capped = true;
+          if (calls.length) {
+            const more =
+              totalCalls > calls.length
+                ? ` (+${totalCalls - calls.length}${capped ? '+' : ''} more callers)`
+                : capped
+                  ? ' (+more importers not scanned)'
+                  : '';
+            lines.push(`- callers (${totalCalls}${capped ? '+' : ''}):${more}`, ...calls);
+          }
+        }
+      }
       const ts = ordered(tests.get(f));
       const byName = ordered(nameTests.get(f));
       if (!ts.length && !byName.length)
@@ -734,6 +1030,8 @@ function buildPack(o) {
         }
         const cmd = cmdFor(ts.slice(0, MAX_TESTS));
         lines.push(`- tests (${ts.length}): ${cmd ? `\`${cmd}\`` : unknownRunner(ts.slice(0, MAX_TESTS))}${more}`);
+        const helpers = helperImportsOf(o.read(ts[0]), f);
+        if (helpers.length) lines.push(`- test helpers: ${helpers.join(', ')}`);
       }
       if (byName.length) {
         const shown = byName.slice(0, MAX_TESTS);
@@ -856,32 +1154,34 @@ function readyStartBlock(o) {
     const ex = fact.exports.filter((e) => e.name !== 'default');
     const fileLines = (o.read(f) ?? '').split(/\r?\n/);
     const isFn = (e) => /\bfunction\b|=>/.test(fileLines[e.line - 1] ?? '');
-    const named = ex.filter((e) => new RegExp(`\\b${e.name.replace(/\$/g, '\\$')}\\b`).test(mission));
+    const named = ex.filter((e) => new RegExp(`\\b${escapeRe(e.name)}\\b`).test(mission));
     // Every symbol the mission names (up to 3), else one: the first function, else the first export.
     const syms = named.length ? named.slice(0, 3) : [ex.find(isFn) ?? ex[0]].filter(Boolean);
     // AUD-B1-2 (12c): a script or a default-only module has no symbol lines, but still gets its Test and Run lines.
     if (named.length > 3)
       put(`      +${named.length - 3} more symbols named in the mission, not shown: ${named.slice(3).map((e) => e.name).join(', ')}`, 99);
-    const text = o.read(f) ?? '';
     for (const [k, sym] of syms.entries()) {
-      const sig = (text.split(/\r?\n/)[sym.line - 1] ?? '').replace(/^\s*export\s+(default\s+)?/, '');
+      const sig = (fileLines[sym.line - 1] ?? '').replace(/^\s*export\s+(default\s+)?/, '');
       put(`Def   ${f}:${sym.line}  ${lineClip(sig || sym.name, 90)}`, k ? 3 + 2 * k : 1);
-      const call = new RegExp(`\\b${sym.name.replace(/\$/g, '\\$')}\\s*\\(`);
+      const call = new RegExp(`\\b${escapeRe(sym.name)}\\s*\\(`);
+      const def = defRegex(sym.name);
       let use = null;
+      let totalUses = 0;
       for (const c of fact.importers) {
         const ct = o.read(c);
         if (!ct) continue;
         const cl = ct.split(/\r?\n/);
         for (let i = 0; i < cl.length; i++) {
-          if (call.test(cl[i]) && !/^\s*(\/\/|\*|import\b)/.test(cl[i]) && !defRegex(sym.name).test(cl[i])) {
-            use = `Use   ${c}:${i + 1}  ${lineClip(cl[i], 80)}`;
+          if (call.test(cl[i]) && !/^\s*(\/\/|\*|import\b)/.test(cl[i]) && !def.test(cl[i])) {
+            totalUses++;
+            if (!use) use = `Use   ${c}:${i + 1}  ${lineClip(cl[i], 80)}`;
             break;
           }
         }
-        if (use) break;
       }
+      const moreUse = use && totalUses > 1 ? ` (+${totalUses - 1} more in context-pack.md)` : '';
       put(
-        use ?? (fact.importers.length ? `Use   (import only, no visible call) ${fact.importers[0]}` : 'Use   none found (an unexported or new symbol: search by name)'),
+        use ? `${use}${moreUse}` : (fact.importers.length ? `Use   (import only, no visible call) ${fact.importers[0]}` : 'Use   none found (an unexported or new symbol: search by name)'),
         4 + 2 * k,
       );
     }
@@ -1119,6 +1419,8 @@ async function writeContextPack(o) {
     const pack = buildPack({
       track: o.track,
       owned: o.owned,
+      reads: o.reads,
+      mission: o.mission,
       read,
       status,
       exists,
@@ -1170,10 +1472,98 @@ async function writeContextPack(o) {
   }
 }
 
+/**
+ * Synchronous variant of writeContextPack for external launchers (cli/run.mjs launchDescriptors).
+ * Best effort, bounded by timeLimitMs, never throws.
+ */
+function writeContextPackSync(o) {
+  const t0 = o.started ?? Date.now();
+  const limit = o.timeLimitMs ?? DEFAULT_TIME_LIMIT_MS;
+  const stopAt = t0 + limit;
+  const gitSync = (args, ms) => {
+    const r = spawnSync('git', ['-c', 'core.quotepath=off', ...args], {
+      cwd: o.root,
+      encoding: 'utf8',
+      windowsHide: true,
+      timeout: Math.max(1, Math.round(ms)),
+      stdio: ['ignore', 'pipe', 'ignore'],
+      maxBuffer: 16 * 1024 * 1024,
+    });
+    return r.error || (r.status !== 0 && r.status !== 1) ? null : { status: r.status, out: r.stdout ?? '' };
+  };
+  try {
+    const outFile = path.join(o.folder, 'context-pack.md');
+    if (o.skipExisting && fs.existsSync(outFile)) return { file: outFile, ms: 0, cut: [] };
+    const owned = [...new Set((o.owned ?? []).map(posix).filter(Boolean))];
+    if (!owned.length) return { ms: 0, cut: [] };
+    const codeStems = searchStems(owned.filter((p) => !isPattern(p)));
+    const tGrep = Date.now();
+    const g = codeStems.length
+      ? gitSync(['grep', '-l', '-F', ...codeStems.flatMap((s) => ['-e', s]), '--', ...CODE_GLOBS], Math.max(300, stopAt - Date.now()))
+      : { status: 1, out: '' };
+    const grepMs = Date.now() - tGrep;
+    const { read, status } = fileReader(o.root);
+    const existsCache = new Map();
+    const exists = (p) => {
+      if (!existsCache.has(p)) {
+        let ok = false;
+        try {
+          ok = fs.statSync(path.join(o.root, p)).isFile();
+        } catch {
+          ok = false;
+        }
+        existsCache.set(p, ok);
+      }
+      return existsCache.get(p);
+    };
+    const listTests = (stems) => {
+      const left = stopAt - Date.now();
+      if (left < 50) return null;
+      const r = gitSync(['ls-files', '--', ...testNamePatterns(stems)], left);
+      return r && r.status === 0 ? r.out.split(/\r?\n/).filter(Boolean) : null;
+    };
+    const runner = detectRunner(o.root);
+    const pack = buildPack({
+      track: o.track,
+      owned,
+      reads: o.reads,
+      mission: o.mission,
+      read,
+      status,
+      exists,
+      scan: null,
+      scanner: 'a regex',
+      navOnly: o.navOnly,
+      runner,
+      runFiles: o.runFiles ?? null,
+      maxChars: o.maxChars,
+      deadline: t0 + Math.round(limit * 0.7),
+      stopAt,
+      grep: () => {
+        if (!g) throw new Error('git grep failed or took too long');
+        return g.out.split(/\r?\n/).filter(Boolean);
+      },
+      listTests,
+      maxCommits: 1,
+    });
+    const ms = Date.now() - t0;
+    const t = pack.times ?? {};
+    const phases = `grep ${grepMs} ms, scan ${t.scan ?? 0} ms, test names ${t.names ?? 0} ms`;
+    const text = pack.text.replace(/^(# Context pack: .*)$/m, `$1 (made in ${ms} ms: ${phases})`);
+    fs.mkdirSync(o.folder, { recursive: true });
+    const file = path.join(o.folder, 'context-pack.md');
+    fs.writeFileSync(file, text);
+    return { file, ms, cut: pack.cut };
+  } catch (e) {
+    return { ms: Date.now() - t0, cut: [], error: String(e?.message ?? e) };
+  }
+}
+
 module.exports = {
   DEFAULT_MAX_CHARS,
   DEFAULT_TIME_LIMIT_MS,
   exportNames,
+  parseTsconfigPaths,
   importSpecs,
   resolveSpec,
   resolveRanked,
@@ -1199,4 +1589,5 @@ module.exports = {
   loadScanner,
   detectRunner,
   writeContextPack,
+  writeContextPackSync,
 };

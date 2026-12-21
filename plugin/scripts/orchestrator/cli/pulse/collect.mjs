@@ -17,12 +17,12 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
-import { autoAcceptIn, BASE, branchFor, CLI, CONFIG, FOLDER, gitRead, L, PREFIX, readCursor, require, TIME_LOG, TK, uncommittedPaths } from '../context.mjs';
+import { autoAcceptIn, BASE, branchFor, CLI, CONFIG, FOLDER, G, gitRead, L, PREFIX, readCursor, require, TIME_LOG, TK, uncommittedPaths } from '../context.mjs';
 import { inspectionDue } from '../inspection.mjs';
 import { batchPulseItem, evidenceGate, evidenceReader } from '../merge.mjs';
 import { roundQuestions } from '../merge/receive.mjs';
 import { trackBranchHere } from '../taskEdit.mjs';
-import { activeFrom, dailyUsageFor, findDeliveries, findGone, findSilent, findSpinning, findTranscript, findWithoutAgent, measureLoad, readTimeLog, trackReport } from '../tracks.mjs';
+import { activeFrom, dailyUsageFor, findDeliveries, findGone, findSilent, findSpinning, findTranscript, findWithoutAgent, measureLoad, readTimeLog, trackReport, trackRoots } from '../tracks.mjs';
 import { triageState } from '../triage.mjs';
 import { goneLines, notDeliveryNext, notDeliveryText } from './format.mjs';
 
@@ -169,7 +169,7 @@ export function hungItems(queue, scratch, { silentAll = findSilent(queue), goneL
   // FR-58: a track whose agent waits in the gate queue (a live ticket, or a slot it holds) is alive whatever its session
   // says: its WAITING line (gateWaiting) replaces GONE, SILENT and SPINNING, so nobody starts a second agent on its branch.
   const goneIds = new Set(goneList.map((x) => x.id));
-  const gone = goneLines(goneList, { waiting, drop });
+  const gone = goneLines(goneList, { waiting, drop, badReports });
   const silentList = silentAll.filter((x) => !goneIds.has(x.id));
   // JAM-9: a silent track the sweep resumed, or that waits in the gate queue (1e), has its own line instead.
   const silent = silentList.filter((x) => !drop.has(x.id) && !waiting.has(x.id)).map(
@@ -297,6 +297,73 @@ export function startItems(queue, scratch, state = {}) {
 /** The tasks a receive or merge run works on now (a running wait-mode run, a live receive claim). May throw. */
 export function busyIds() {
   return require('./lib/pulseWake.js').busyFrom(runFacts(Date.now()), SW.receiveClaimIds(FOLDER));
+}
+
+/** Throws when `fn`, which reports a failed read through onError and goes on, could not read something. */
+function strictly(fn) {
+  const failed = [];
+  const out = fn((e) => failed.push(e));
+  if (failed.length) throw new Error(`state cannot be read: ${failed[0]?.message ?? failed[0]}`);
+  return out;
+}
+
+/** trackReport that throws when a report (or its folder) is there and cannot be read, instead of saying "no report". */
+export function reportStrict(o, fsx = fs) {
+  return strictly((onError) => {
+    const heard = (name) => (...a) => {
+      try {
+        return fsx[name](...a);
+      } catch (e) {
+        if (!['ENOENT', 'ENOTDIR'].includes(e?.code)) onError(e);
+        throw e;
+      }
+    };
+    const seen = { readdirSync: heard('readdirSync'), statSync: heard('statSync'), readFileSync: heard('readFileSync') };
+    return L.findTrackReport(o.id, trackRoots(o), seen, path, AT.current(o)).report;
+  });
+}
+
+/** busyIds that throws when the runs folder or a receive claim is there and cannot be read. */
+function busyStrict() {
+  const folder = require('./lib/waitMode.js').runsFolder(FOLDER);
+  if (fs.existsSync(folder)) fs.readdirSync(folder);
+  return require('./lib/pulseWake.js').busyFrom(runFacts(Date.now()), strictly((onError) => SW.receiveClaimIds(FOLDER, { onError })));
+}
+
+/**
+ * WEEKEND-REVIEW-1: the GONE tracks the sweep may resume by itself, with findSilent's filters: watched, on a branch in a
+ * worktree, not picked by a person, not a cloud track, no report since the start; and not a delivery of this pulse, not
+ * being received or merged. A batch merge's lock names no task, so it holds every one back until the next pulse. State
+ * that cannot be read resumes nothing. The readers are for the tests; with an empty list none runs.
+ */
+export function resumableGone(queue, goneList, {
+  found = [],
+  branches = () => G.readWorktrees(gitRead).map((w) => w.branch).filter(Boolean),
+  busy = busyStrict,
+  mergeLock = () => strictly((onError) => MLK.heldBy(FOLDER, { onError })),
+  reportOf = reportStrict,
+} = {}) {
+  if (!goneList.length) return [];
+  try {
+    const watched = new Map(L.silentCandidates(queue, new Set(branches())).map((o) => [o.id, o]));
+    const taken = new Set([...busy(), ...(found ?? []).map((d) => d.id)]);
+    const lock = mergeLock();
+    if (lock && !(queue.tasks ?? []).some((o) => o.id === lock.task)) return [];
+    if (lock) taken.add(lock.task);
+    const M = require('./lib/logic/monitor.js');
+    return goneList.filter((g) => {
+      const o = watched.get(g.id);
+      if (!o || taken.has(g.id)) return false;
+      try {
+        const report = reportOf(o);
+        return !M.reportSinceStart(o, report) && !M.reportNotDelivery(o, report);
+      } catch {
+        return false; // error-ignored: its report cannot be read, so its GONE line stays and nothing is resumed
+      }
+    });
+  } catch {
+    return []; // error-ignored: the GONE lines stay; the next pulse reads again
+  }
 }
 
 /** AUTO-PARK-3: the tasks a running merge run works on now (busyFrom on the merge runs only, no receive claims). */
@@ -502,8 +569,8 @@ export function baseFact() {
   }
 }
 
-/** What the sweep looks at (lib/stuckSweep.js detect). `silent` only from the full pulse (it reads git). */
-export function stuckFacts(queue, { scratch = null, found = null, silent = [], gate = {}, now = Date.now() } = {}) {
+/** What the sweep looks at (lib/stuckSweep.js detect). `silent` and `gone` only from the full pulse (it reads git). */
+export function stuckFacts(queue, { scratch = null, found = null, silent = [], gone = [], gate = {}, now = Date.now() } = {}) {
   const deliveries = [];
   const reports = {};
   for (const d of found ?? findDeliveries(queue)) {
@@ -550,6 +617,7 @@ export function stuckFacts(queue, { scratch = null, found = null, silent = [], g
       }
     })(),
     silent,
+    gone,
     gate,
     runs: runFacts(now),
     receiveClaims: SW.receiveClaimIds(FOLDER),

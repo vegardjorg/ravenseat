@@ -275,6 +275,23 @@ function customPaths(setup) {
 
 /** The fixed reviewers per class (config().reviewers); an invalid value gives the plugin's defaults. */
 const DEFAULT_REVIEWERS = Object.freeze({ D: ['reviewer'], 'D+': ['reviewer', 'reviewer-security'] });
+/** REVIEW-RAISEPATHS-1: narrow security/contract paths that lift class K to reviewer + reviewer-security. */
+const RAISE_SECURITY_PATTERNS = Object.freeze([
+  '**/hook-*.mjs',
+  'hook-*.mjs',
+  '**/*guard*',
+  '*guard*',
+  '**/approval/**',
+  'approval/**',
+  '**/auth/**',
+  'auth/**',
+  '**/rls/**',
+  'rls/**',
+  '**/migrations/**',
+  'migrations/**',
+]);
+const LARGE_BATCH_FILES = 8;
+const AUDIT_SECURITY_ID = /(?:^|[-_])(?:audit|sec|security|guard|hook)(?:[-_]|$)/i;
 function fixedSetup(config) {
   const r = config?.reviewers;
   return isObject(r) ? r : DEFAULT_REVIEWERS;
@@ -355,6 +372,30 @@ function reviewersForTask(o, { config, queue = null, changedPaths = [], missionT
         if (!there.reasons.includes(reason)) there.reasons.push(reason);
       } else out.push({ type, fixed: false, acceptance: true, reasons: [reason], ...(h.source === 'custom' ? { custom: true } : {}) });
     }
+  // REVIEW-RAISEPATHS-1: narrow security/contract paths, large packed batches, or audit/security fixes lift class K/U
+  // to reviewer + reviewer-security (avoids broad recoil on plain scripts/ or package.json; tests are excluded).
+  if (o?.class === 'K' || o?.class === 'U') {
+    const RS = require('./reviewSignals.js');
+    const prodPaths = list(changedPaths).filter((p) => !RS.isTestPath(p));
+    const secHit = prodPaths.find((p) => matchesAny(p, RAISE_SECURITY_PATTERNS));
+    const largeBatch = Array.isArray(o?.merged_from) && o.merged_from.length >= 2 && prodPaths.length >= LARGE_BATCH_FILES;
+    const auditFix =
+      prodPaths.length > 0 &&
+      (AUDIT_SECURITY_ID.test(String(o?.id ?? '')) || (Array.isArray(o?.labels) && o.labels.some((l) => /^(?:security|audit)$/i.test(String(l)))));
+    const liftReasons = [
+      ...(secHit ? [`security path ${norm(secHit)}`] : []),
+      ...(largeBatch ? [`large batch (${o.merged_from.length} tasks, ${prodPaths.length} files)`] : []),
+      ...(auditFix ? ['audit/security fix'] : []),
+    ];
+    if (liftReasons.length) {
+      for (const type of ['reviewer', 'reviewer-security']) {
+        if (blocked(type)) continue;
+        const there = out.find((x) => x.type === type);
+        if (there) there.reasons.push(...liftReasons.filter((r) => !there.reasons.includes(r)));
+        else out.push({ type, fixed: false, raised: true, reasons: [...liftReasons] });
+      }
+    }
+  }
   // The review signals (lib/reviewSignals.js): what the diff ADDS can lift a reviewer in (sign-in flow, a secret, a URL
   // built from data, raw HTML). Only with the diff; the class stays the floor, a signal never removes a reviewer.
   if (diff != null) {
@@ -362,6 +403,7 @@ function reviewersForTask(o, { config, queue = null, changedPaths = [], missionT
       if (blocked(hit.reviewer)) continue;
       const there = out.find((x) => x.type === hit.reviewer);
       if (there) {
+        there.signal = true;
         if (!there.reasons.includes(hit.reason)) there.reasons.push(hit.reason);
       } else out.push({ type: hit.reviewer, fixed: false, signal: true, reasons: [hit.reason] });
     }
