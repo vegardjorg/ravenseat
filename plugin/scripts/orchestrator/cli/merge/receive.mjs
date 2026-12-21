@@ -1166,6 +1166,7 @@ export function receivePackage({
       deltaSection: delta ? DR.packageSection(delta, { previousFindings: !!files.previousFindings, previousGate: !!files.previousGate, findingsUnavailable: !!files.previousFindingsUnavailable }) : null,
       preReview: require('./lib/reviewSignals.js').preReviewPackage({ diff, git, base: reviewBase, tip: reviewTip }),
       externalCallers: callerPack.summaryLines,
+      missionOverrides: L.missionOverrides(o0, missionText),
     }),
   );
   if (regression?.section?.length) fs.appendFileSync(path.join(folder, '00-package.md'), `${regression.section.join('\n')}\n`);

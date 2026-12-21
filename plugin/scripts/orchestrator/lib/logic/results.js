@@ -525,6 +525,40 @@ function dbObjectsFromDiff(diff, migrations = cfg().migrations) {
 }
 
 /**
+ * L6: extracts explicit owner-approved mission overrides from `o.bonus` and `missionText` so `reviewer-gap` does not
+ * raise false mission-gap findings when the owner updated or superseded a requirement after mission creation.
+ * Pure, no I/O. Returns deduplicated lines (at most 10, each capped at 240 chars).
+ */
+const OVERRIDE_DIRECTIVE_RE =
+  /\b(?:overrides?\s+mission(?:\s+point)?|owner\s+override|supersedes?\s+(?:mission|point)|replaces?\s+mission\s+point|the\s+owner'?s\s+answer\s*:)/i;
+
+function missionOverrides(o, missionText = '') {
+  const out = [];
+  const seen = new Set();
+  const push = (raw) => {
+    const clean = String(raw ?? '')
+      .replace(/[\r\n\t]+/g, ' ')
+      .replace(/\s{2,}/g, ' ')
+      .trim()
+      .slice(0, 240);
+    if (!clean || seen.has(clean) || out.length >= 10) return;
+    seen.add(clean);
+    out.push(clean);
+  };
+  const bonus = o?.bonus;
+  const bonusItems = Array.isArray(bonus) ? bonus : typeof bonus === 'string' && bonus.trim() ? bonus.split(/\r?\n/) : [];
+  for (const b of bonusItems) {
+    const text = typeof b === 'string' ? b : (b?.text ?? b?.note ?? '');
+    if (OVERRIDE_DIRECTIVE_RE.test(text)) push(text);
+  }
+  for (const line of String(missionText ?? '').split(/\r?\n/)) {
+    const t = line.replace(/^\s*[-*+]\s+/, '').trim();
+    if (OVERRIDE_DIRECTIVE_RE.test(t)) push(t);
+  }
+  return out;
+}
+
+/**
  * The index file in the review package (`00-package.md`): what the task is, the track's RESULT line, the diff statistics, changed
  * DB objects, the test-weakening warning, the flaky gate commands and which files are in the package. The package is PLAIN FILES (a reviewer without Bash cannot read
  * git objects).
@@ -564,6 +598,7 @@ function reviewPackageIndex({
   deltaSection = null,
   preReview = null,
   externalCallers = null,
+  missionOverrides: overrides = null,
 }) {
   const range = delta ? `${String(delta.from).slice(0, 12)}..${String(delta.to).slice(0, 12)}` : null;
   const lines = [
@@ -608,6 +643,15 @@ function reviewPackageIndex({
   if (Array.isArray(catalog)) lines.push(...catalog);
   if (Array.isArray(preReview)) lines.push(...preReview);
   if (Array.isArray(externalCallers)) lines.push(...externalCallers);
+  if (Array.isArray(overrides) && overrides.length) {
+    lines.push(
+      '',
+      '## Owner overrides (do not flag as mission gaps)',
+      '',
+      'These owner-approved updates supersede the corresponding points in `mission.md`:',
+      ...overrides.map((x) => `- ${x}`),
+    );
+  }
   if (assumptions)
     lines.push(
       '',
@@ -877,6 +921,7 @@ module.exports = {
   packageFiles,
   dbObjectsFromDiff,
   reviewPackageIndex,
+  missionOverrides,
   reviewerPrompt,
   contractForAgentText,
   reviewerBudget,

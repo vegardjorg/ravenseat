@@ -101,3 +101,48 @@ describe('rootCauseSummary and rootCauseLines', () => {
     expect(FR.rootCauseLines(FR.rootCauseSummary([]))).toEqual(['Fix rounds by root cause (all time): none recorded.']);
   });
 });
+
+describe('FIXROUND-META-1 inferRootCauses & L6 missionOverrides', () => {
+  it('infers deterministic root causes from review_items, mirror pairs, and red checks without guessing other', () => {
+    const r1 = FR.inferRootCauses({
+      items: [
+        { class: 'security', summary: 'Guard bypass on symlink' },
+        { class: 'tests', summary: 'Missing test for edge case' },
+      ],
+      changedFiles: ['plugin/hooks/hooks.json'],
+    });
+    expect(r1.source).toBe('inferred');
+    expect(r1.keys).toEqual(['mirror-file', 'guard-bypass', 'test-gap']);
+
+    // When both mirror sides are touched, mirror-file is not inferred.
+    const r2 = FR.inferRootCauses({
+      changedFiles: ['plugin/hooks/hooks.json', 'plugin/settings.queue.json'],
+    });
+    expect(r2.keys).toEqual([]);
+
+    // Context rounds never infer fix root causes.
+    expect(FR.inferRootCauses({ reason: 'context', items: [{ class: 'security', summary: 'bypass' }] }).keys).toEqual([]);
+  });
+
+  it('extracts owner overrides from task.bonus and missionText into 00-package.md', () => {
+    /* eslint-disable-next-line @typescript-eslint/no-require-imports, @typescript-eslint/no-explicit-any */
+    const RES = require('../../../../plugin/scripts/orchestrator/lib/logic/results.js') as any;
+    const overrides = RES.missionOverrides(
+      { bonus: ['Overrides mission point 2: keep the legacy flag.', "The owner's answer: skip SQL migration."] },
+      '- Regular mission bullet\n- Owner override: keep default timeout at 30s',
+    );
+    expect(overrides).toEqual([
+      'Overrides mission point 2: keep the legacy flag.',
+      "The owner's answer: skip SQL migration.",
+      'Owner override: keep default timeout at 30s',
+    ]);
+    const pkg = RES.reviewPackageIndex({
+      o: { id: 'T-5', class: 'D', title: 'Test' },
+      branch: 'queue/T-5',
+      stat: '1 file',
+      missionOverrides: overrides,
+    });
+    expect(pkg).toContain('## Owner overrides (do not flag as mission gaps)');
+    expect(pkg).toContain('Overrides mission point 2: keep the legacy flag.');
+  });
+});

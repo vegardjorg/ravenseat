@@ -234,6 +234,75 @@ function parseRootCause(value) {
   return { ok: true, keys: [...new Set(parts)] };
 }
 
+/** Default parallel mirror-file pairs whose single-sided edits suggest a mirror-file fix round. */
+const DEFAULT_MIRROR_PAIRS = Object.freeze([
+  ['plugin/hooks/hooks.json', 'plugin/settings.queue.json'],
+]);
+
+const INFER_RULES = Object.freeze([
+  { key: 'guard-bypass', classes: ['security'], re: /\b(?:guard[- ]bypass|bypass(?:es|ed)?|fail[- ]open|injection|ssrf|xss|path traversal|privatepaths?|secretreads?)\b/i },
+  { key: 'mirror-file', classes: [], re: /\b(?:mirror[- ]file|mirror copy|twin file|parallel copy|out of sync)\b/i },
+  { key: 'caller-wiring', classes: ['wiring'], re: /\b(?:caller[- ]wiring|not wired|unwired|dead code|never called|missing caller|entry point)\b/i },
+  { key: 'ownership', classes: [], re: /\b(?:not owned|owned_files|outside (?:its |the )?ownership|protected path)\b/i },
+  { key: 'mission-gap', classes: ['gap'], re: /\b(?:mission[- ]gap|missing from mission|acceptance criteria|not implemented)\b/i },
+  { key: 'test-gap', classes: ['tests', 'test-weakening'], re: /\b(?:test[- ]gap|missing test|no test|untested|did not test|test weakening)\b/i },
+  { key: 'failure-path', classes: ['error-handling', 'boundary', 'async'], re: /\b(?:failure[- ]path|unhandled|error path|edge case|throws on|invalid date|byte[- ]order mark)\b/i },
+  { key: 'ci-only', classes: [], re: /\b(?:ci[- ]only|only in ci|github actions)\b/i },
+]);
+
+/**
+ * FIXROUND-META-1: deterministic root-cause fallback when `--root-cause` is omitted on a fix round.
+ * Reads structured open review items, findings text, single-sided mirror-file diffs, and red check tails.
+ * Never invents `other` when nothing clearly matches. Pure, no I/O.
+ * @returns {{ keys: string[], source: 'inferred', why: string[] }}
+ */
+function inferRootCauses({ items = [], findingsText = '', changedFiles = [], mirrorPairs = null, doneCheck = null, gateCheck = null, reason = 'fix' } = {}) {
+  if (reason !== 'fix') return { keys: [], source: 'inferred', why: [] };
+  const found = new Map();
+  const hit = (key, note) => {
+    if (!ROOT_CAUSE_KEYS.includes(key) || found.has(key)) return;
+    found.set(key, note);
+  };
+  const openItems = Array.isArray(items) ? items : [];
+  for (const item of openItems) {
+    const cls = String(item?.class ?? '').trim().toLowerCase();
+    const summary = String(item?.summary ?? '');
+    let matchedByClass = false;
+    for (const r of INFER_RULES) {
+      if (cls && r.classes.includes(cls)) {
+        hit(r.key, `review item class ${cls}`);
+        matchedByClass = true;
+      }
+    }
+    for (const r of INFER_RULES) {
+      if (matchedByClass && r.classes.length > 0) continue;
+      if (summary && r.re.test(summary)) hit(r.key, `review item mentions ${r.key}`);
+    }
+  }
+  const text = String(findingsText ?? '');
+  if (!openItems.length && text.trim()) {
+    for (const r of INFER_RULES) {
+      if (r.re.test(text)) hit(r.key, `findings mention ${r.key}`);
+    }
+  }
+  const normChanged = new Set((Array.isArray(changedFiles) ? changedFiles : []).map((f) => String(f ?? '').replace(/\\/g, '/').replace(/^\.\//, '')));
+  const pairs = Array.isArray(mirrorPairs) && mirrorPairs.length ? mirrorPairs : DEFAULT_MIRROR_PAIRS;
+  for (const pair of pairs) {
+    if (!Array.isArray(pair) || pair.length < 2) continue;
+    const touched = pair.filter((p) => normChanged.has(String(p).replace(/\\/g, '/').replace(/^\.\//, '')));
+    if (touched.length > 0 && touched.length < pair.length) {
+      hit('mirror-file', `changed ${touched[0]} without its mirror`);
+    }
+  }
+  const checkTail = [...(Array.isArray(doneCheck?.tail) ? doneCheck.tail : []), ...(Array.isArray(gateCheck?.tail) ? gateCheck.tail : [])].join('\n');
+  if (checkTail) {
+    if (/\b(?:ci[- ]only|only in ci|github actions)\b/i.test(checkTail)) hit('ci-only', 'red check mentions CI');
+    else if (!found.size && (/\bAssertionError\b/.test(checkTail) || /^\s*FAIL\s+\S/m.test(checkTail))) hit('test-gap', 'red test failure');
+  }
+  const keys = ROOT_CAUSE_KEYS.filter((k) => found.has(k));
+  return { keys, source: 'inferred', why: keys.map((k) => found.get(k)) };
+}
+
 /** The one line resume prints when no root cause was given (no refusal, no prompt). */
 function rootCauseHint(flag = '--root-cause') {
   return `No root cause recorded. Next time add ${flag} <key>[,<key>]: ${ROOT_CAUSE_KEYS.join(', ')}.`;
@@ -285,6 +354,7 @@ module.exports = {
   ROOT_CAUSES,
   ROOT_CAUSE_KEYS,
   parseRootCause,
+  inferRootCauses,
   rootCauseHint,
   rootCauseSummary,
   rootCauseLines,

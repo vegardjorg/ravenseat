@@ -1443,10 +1443,16 @@ export function cmdResume() {
   // started the round). Optional; saved as resumed[].rootCause and on the fixRound row. An unknown key is refused.
   const rootParsed = require('./lib/fixRound.js').parseRootCause(a.includes('--root-cause') ? (val('--root-cause') ?? '') : null);
   if (!rootParsed.ok) die(`${use}\n--root-cause: ${rootParsed.error}.`);
-  const rootKeys = rootParsed.keys;
-  const rootFields = rootKeys.length ? { rootCause: rootKeys } : {};
+  let rootKeys = rootParsed.keys;
+  let rootFields = rootKeys.length ? { rootCause: rootKeys } : {};
+  let inferredRoot = null;
   const rootHint = () => {
-    if (reason === 'fix' && !rootKeys.length) console.log(require('./lib/fixRound.js').rootCauseHint());
+    if (reason !== 'fix') return;
+    if (inferredRoot?.keys?.length) {
+      console.log(`Root cause inferred: ${inferredRoot.keys.join(', ')} (${inferredRoot.why.join('; ')}); override with --root-cause.`);
+    } else if (!rootKeys.length) {
+      console.log(require('./lib/fixRound.js').rootCauseHint());
+    }
   };
   // HOTFIX-LEVEL-1: --test-level lint makes the round's mission lint plus the track's own new tests only.
   const testLevel = a.includes('--test-level') ? String(val('--test-level') ?? '').trim() : 'default';
@@ -1734,6 +1740,25 @@ export function cmdResume() {
         : inferred0;
   const cause = causeFlag ?? inferred.cause;
   const causeFields = { cause, ...(severity ? { severity } : {}) };
+  // FIXROUND-META-1: when --root-cause was omitted on a fix round, infer deterministic root cause keys from open review
+  // items, findings text, single-sided mirror-file diffs, and red check tails (tagged rootCauseSource: 'inferred').
+  if (reason === 'fix' && !rootKeys.length) {
+    const diffNames = String(git(['diff', '--name-only', `${BASE}...${branch}`]) ?? '')
+      .split(/\r?\n/)
+      .filter(Boolean);
+    inferredRoot = require('./lib/fixRound.js').inferRootCauses({
+      items: fixItems,
+      findingsText,
+      changedFiles: diffNames,
+      doneCheck,
+      gateCheck,
+      reason,
+    });
+    if (inferredRoot.keys.length) {
+      rootKeys = inferredRoot.keys;
+      rootFields = { rootCause: inferredRoot.keys, rootCauseSource: 'inferred' };
+    }
+  }
   const roundRows = readTimeLog({ from: Date.parse(o.started ?? '') || null });
   // The round before this one gets its agent and cost, once (an entry that has a usd keeps it).
   const backfill = (x) => {
