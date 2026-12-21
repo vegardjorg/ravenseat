@@ -373,17 +373,22 @@ export function cmdBatch() {
       maxFiles = Number(trimmed);
     }
     const opts = { taken: missionTaken, maxFiles: maxFiles || null, checkCycles: true };
-    const proposed = L.batchSuggestion(read(), opts);
+    let left = [];
+    const proposed = L.batchSuggestion(read(), { ...opts, left });
+    const printLeft = () => {
+      for (const x of left) console.log(cut(`  not packed: ${x.parts.join(', ')}: ${x.why}`, WIDTH));
+    };
     if (json && !execute) {
-      console.log(JSON.stringify({ ok: true, dry: true, maxFiles: maxFiles || null, proposed }));
+      console.log(JSON.stringify({ ok: true, dry: true, maxFiles: maxFiles || null, proposed, left }));
       return;
     }
     if (!proposed.length) {
       if (json) {
-        console.log(JSON.stringify({ ok: true, dry: !execute, maxFiles: maxFiles || null, packed: [], proposed: [] }));
+        console.log(JSON.stringify({ ok: true, dry: !execute, maxFiles: maxFiles || null, packed: [], proposed: [], left }));
         return;
       }
       console.log('No groups in the batch queue are ready for packing.');
+      printLeft();
     } else if (!execute) {
       console.log(`Proposed (${proposed.length}; execute all with ravenseat batch pack --auto --execute):`);
       for (const f of proposed)
@@ -393,14 +398,19 @@ export function cmdBatch() {
                 `ravenseat edit ${f.parts[0]} --json '{"batched":false}'`
             : `  ${f.pid} ${f.class}, ${f.sum} min${f.files ? `, ${f.files} file(s)` : ''}: ravenseat batch pack ${f.parts.join(' ')} --id ${f.id}`,
         );
+      printLeft();
     } else {
       // All the proposals in one write under the lock: all or nothing (the proposals are recomputed inside the lock).
-      const r = batchPackExecute((queue) => L.batchSuggestion(queue, opts).map((f) => ({ ...f, title: null })));
+      const r = batchPackExecute((queue) => {
+        left = [];
+        return L.batchSuggestion(queue, { ...opts, left }).map((f) => ({ ...f, title: null }));
+      });
       if (json) {
-        console.log(JSON.stringify({ ok: true, dry: false, packed: r.map((p) => ({ id: p.new?.id ?? p.id, out: !!p.out, parts: p.cancelled ?? [p.id] })) }));
+        console.log(JSON.stringify({ ok: true, dry: false, packed: r.map((p) => ({ id: p.new?.id ?? p.id, out: !!p.out, parts: p.cancelled ?? [p.id] })), left }));
         return;
       }
       for (const p of r) printExecuted(p);
+      printLeft();
     }
   } else {
     const ids = positional(2, ['--id', '--title', '--expect-changed', '--by', '--max-files']);

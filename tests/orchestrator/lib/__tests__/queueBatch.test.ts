@@ -837,6 +837,29 @@ describe('queue.mjs batch (against a copy of the queue)', () => {
     expect(existsSync(missionPath('VA-S1'))).toBe(true);
   });
 
+  // WEEKEND-REVIEW-1 Q2: what --auto leaves out was dropped without a word.
+  it('batch pack --auto says what it left out and why: preview, --json, nothing ready, and --execute', () => {
+    const mission = join(folder, 'source', 'VA-1.md');
+    const two = [
+      up('VA-1', { batched: true, content_min: 50, mission, owned_files: ['a1', 'a2', 'a3', 'a4'] }),
+      up('VA-2', { batched: true, content_min: 45, mission, owned_files: ['b1', 'b2', 'b3', 'b4'] }),
+    ];
+    const third = up('VA-9', { batched: true, content_min: 60, mission, owned_files: ['a1'] });
+    seedQueue(folder, { projects: REGISTER, tasks: two });
+    const why = /not packed: VA-1: 50 min is under the 90 min floor, and more would pass the file cap of 6/;
+    const none = run(['batch', 'pack', '--auto']);
+    expect(none.out).toContain('No groups in the batch queue are ready for packing.');
+    expect(none.out).toMatch(why);
+    expect(JSON.parse(run(['batch', 'pack', '--auto', '--json']).out).left.map((x: { parts: string[] }) => x.parts)).toEqual([['VA-1'], ['VA-2']]);
+    seedQueue(folder, { projects: REGISTER, tasks: [...two, third] });
+    const some = run(['batch', 'pack', '--auto']);
+    expect(some.out).toContain('batch pack VA-1 VA-9');
+    expect(some.out).toMatch(/not packed: VA-2: 45 min is under/);
+    const done = run(['batch', 'pack', '--auto', '--execute']);
+    expect(done.error).toBe('');
+    expect(done.out).toMatch(/not packed: VA-2: 45 min is under/);
+  });
+
   // IN-10c #4: the bonus findings of the packed tasks went missing (the new mission had none of them).
   it('batch pack --auto --execute takes every bonus finding along: mission, owned files, title and minutes', () => {
     const q = readQueue() as Queue & { tasks: (Task & { bonus?: object[] })[] };

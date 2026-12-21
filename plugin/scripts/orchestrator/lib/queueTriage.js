@@ -579,15 +579,16 @@ function verdictStatistics(queue, { since = null } = {}) {
 /** Paths whose tasks must NEVER skip LLM triage (security, auth, migrations, hooks, guards, config, middleware). */
 const PRETRIAGE_SENSITIVE_RE =
   /(?:auth|login|signin|oauth|mfa|session|secret|guard|hook|policy|policies|migr|migration|migrations|schema|permission|middleware|settings\.json|queue\.config)/i;
-const MECHANICAL_ADDED_BY_RE = /^(?:review-rest|review-item|base-gate|ci-watch|lint|gate|auto)/i;
+/** The whole added_by, never a prefix: a task id such as GATE-20 is the track that added it, not a mechanical source. */
+const MECHANICAL_ADDED_BY_RE = /^(?:review-rest|(?:ravenseat )?review-item|base[- ]gate|ci[- ]watch|lint|gate|auto)$/i;
 
 /**
  * L1: fail-closed deterministic pre-triage for clear mechanical / doc / test-only tasks.
  * Returns `{ ready: true, reason }` ONLY when ALL safety invariants hold; everything else returns `{ ready: false, reason }`
  * so ambiguous, multi-file, security-sensitive, directory/glob-owned, or plan-review tasks always go to the LLM triage helper.
- * Pure (git callbacks required for non-doc/test tasks — fail closed when missing or unverifiable).
+ * Pure (git callbacks required, also for doc/test tasks: fail closed when missing or unverifiable).
  */
-function deterministicPreTriage(o, queue, { config = {}, planNeed = false, commitsSince = null, headAt = null } = {}) {
+function deterministicPreTriage(o, queue, { now = Date.now(), config = {}, planNeed = false, commitsSince = null, headAt = null } = {}) {
   const no = (reason) => ({ ready: false, reason });
   if (!o || o.status !== 'waiting') return no('not waiting');
   if (planNeed) return no('needs plan review');
@@ -621,6 +622,11 @@ function deterministicPreTriage(o, queue, { config = {}, planNeed = false, commi
 
   const allDocsOrTests = owned.every((f) => RS.isTestPath(f) || /\.md$/i.test(f));
   if (allDocsOrTests && !extraPaths.length) {
+    // The same checks as the code skip: age, dependencies, and no commit on an owned file since the check.
+    if (typeof headAt !== 'function' || typeof commitsSince !== 'function')
+      return no('git history callbacks required to verify base commits');
+    const code = codeVerdict(o, queue, { now, setup: { skipMaxAgeHours: skipHoursOf(config) }, planNeed, headAt, commitsSince });
+    if (!code.skip) return no(code.why);
     return { ready: true, reason: `deterministic pre-triage: ${owned.length} test/doc file(s) only, no sensitive paths` };
   }
 
