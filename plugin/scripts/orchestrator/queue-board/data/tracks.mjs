@@ -84,9 +84,119 @@ export function pushVerdict({ batch, cfg, folder, queue: given, health = 'unknow
   };
 }
 
+/**
+ * BOARD-STATE-POLL-FAST-1: incremental `(start|done)` tail cache for times.jsonl.
+ * Avoids re-reading and JSON-parsing megabytes of times.jsonl on every board poll while preserving both `start` and
+ * `done` rows (unlike logCache, which only keeps `done` rows). Handles appends incrementally, falls back to a full
+ * archive-aware read on truncation/rotation/earlier `from`/file change, and keeps partial trailing lines safe.
+ */
+export function createAgentTailCache({ readText = TA.readText, fsMod = fs } = {}) {
+  let state = { file: null, from: null, size: -1, mtimeMs: -1, ino: null, offset: 0, rev: 0, rows: [] };
+  const parseAgentLines = (text, out) => {
+    for (const line of String(text ?? '').split(/\r?\n/)) {
+      if (!line || (!line.includes('"start"') && !line.includes('"done"'))) continue;
+      try {
+        const r = JSON.parse(line);
+        if (r && (r.event === 'start' || r.event === 'done')) out.push(r);
+      } catch {
+        // error-ignored: broken JSONL line skipped
+      }
+    }
+  };
+  const safeStat = (file) => {
+    try {
+      const s = fsMod.statSync(file);
+      return { size: s.size, mtimeMs: s.mtimeMs, ino: s.ino ?? null };
+    } catch {
+      return null;
+    }
+  };
+  function read(file, { from = null } = {}) {
+    if (!file) return { rows: [], rev: state.rev, mode: 'empty' };
+    const st = safeStat(file);
+    const sameFile = state.file === file;
+    const fromCovered = state.from != null && (from == null ? false : from >= state.from);
+    if (sameFile && fromCovered && st && st.size === state.size && st.mtimeMs === state.mtimeMs && st.ino === state.ino) {
+      return { rows: state.rows, rev: state.rev, mode: 'hit' };
+    }
+    if (sameFile && fromCovered && st && st.size >= state.offset && (state.ino == null || st.ino == null || st.ino === state.ino)) {
+      const delta = st.size - state.offset;
+      if (delta === 0) {
+        state.size = st.size;
+        state.mtimeMs = st.mtimeMs;
+        return { rows: state.rows, rev: state.rev, mode: 'hit' };
+      }
+      let fd = null;
+      try {
+        const buf = Buffer.allocUnsafe(delta);
+        fd = fsMod.openSync(file, 'r');
+        const n = fsMod.readSync(fd, buf, 0, delta, state.offset);
+        const slice = buf.subarray(0, n);
+        const lastNl = slice.lastIndexOf(0x0a);
+        if (lastNl >= 0) {
+          const added = [];
+          parseAgentLines(slice.subarray(0, lastNl + 1).toString('utf8'), added);
+          if (added.length) {
+            state.rows.push(...added);
+            state.rev++;
+          }
+          state.offset += lastNl + 1;
+        }
+        state.size = st.size;
+        state.mtimeMs = st.mtimeMs;
+        return { rows: state.rows, rev: state.rev, mode: 'append' };
+      } catch {
+        // Fall through to full rebuild on transient read error
+      } finally {
+        if (fd !== null) {
+          try {
+            fsMod.closeSync(fd);
+          } catch {
+            // ignore close error
+          }
+        }
+      }
+    }
+    const rows = [];
+    let offset = 0;
+    try {
+      const text = readText(file, from != null ? { from } : {});
+      parseAgentLines(text, rows);
+      if (st) {
+        if (text.endsWith('\n') || st.size === 0) offset = st.size;
+        else {
+          const tailIdx = text.lastIndexOf('\n');
+          const partialBytes = Buffer.byteLength(tailIdx >= 0 ? text.slice(tailIdx + 1) : text, 'utf8');
+          offset = Math.max(0, st.size - partialBytes);
+        }
+      }
+    } catch {
+      // missing or unreadable time log
+    }
+    state = {
+      file,
+      from: from ?? 0,
+      size: st ? st.size : -1,
+      mtimeMs: st ? st.mtimeMs : -1,
+      ino: st ? st.ino : null,
+      offset,
+      rev: state.rev + 1,
+      rows,
+    };
+    return { rows: state.rows, rev: state.rev, mode: 'full' };
+  }
+  function reset() {
+    state = { file: null, from: null, size: -1, mtimeMs: -1, ino: null, offset: 0, rev: state.rev + 1, rows: [] };
+  }
+  return { read, reset };
+}
+
 /** tracksData(ctx): the builders bound to the server's context, with their caches in this closure. */
 export function tracksData(ctx) {
   const { CONFIG, MAIN_TREE, BASE, REMOTE, REAL } = ctx;
+  const agentTail = createAgentTailCache();
+  let mappingCache = { key: null, value: null };
+  const agentRowsFor = (tasks) => agentTail.read(ctx.TIME_LOG, { from: TA.activeFrom(tasks) });
 
   // ---- Git (uncommitted files in the main tree, the branches <branchPrefix><id>) ----------------------------------
   const realGitRead = G.makeGit(REAL.GIT_ROOT);
@@ -149,7 +259,7 @@ export function tracksData(ctx) {
         reportOf: (o) => L.findTrackReport(o.id, o.scratchpad ? [o.scratchpad] : []).report,
         rows: () => {
           try {
-            return TK.readRows(TA.readText(ctx.TIME_LOG, { from: TA.activeFrom(queue.tasks) }));
+            return agentRowsFor(queue.tasks).rows;
           } catch {
             return [];
           }
@@ -182,12 +292,10 @@ export function tracksData(ctx) {
     if (!running.length) return null;
     const AW = require('../../lib/approvalWait.js');
     const ACT = require('../../lib/trackActivity.js');
-    let rows = [];
-    try {
-      rows = TK.readRows(TA.readText(ctx.TIME_LOG, { from: TA.activeFrom(queue.tasks) }));
-    } catch {
-      rows = []; // no time log yet: the mission in the transcript can still tie the agent to its task
-    }
+    const tail = agentRowsFor(queue.tasks);
+    const cacheKey = `${ctx.TIME_LOG}|${tail.rev}|${running.join(',')}`;
+    if (mappingCache.key === cacheKey && mappingCache.value) return mappingCache.value;
+    const rows = tail.rows;
     const agentTask = new Map();
     for (const [id, x] of ACT.agentsByTask(rows, running)) for (const a of x.agents) agentTask.set(a, id);
     const endedAt = new Map();
@@ -201,7 +309,9 @@ export function tracksData(ctx) {
       const p = ACT.findTranscript(root, agentId);
       return p ? AW.missionTask(AW.readHead(p), running, TK) : null;
     };
-    return { agentTask, taskOf, endedAt, root, ACT };
+    const value = { agentTask, taskOf, endedAt, root, ACT };
+    mappingCache = { key: cacheKey, value };
+    return value;
   }
 
   /** The running tasks whose agent auto mode refused, or that fails the same tool again and again (lib/toolTrouble.js). */
@@ -282,7 +392,7 @@ export function tracksData(ctx) {
       const ACT = require('../../lib/trackActivity.js');
       let rows = [];
       try {
-        rows = TK.readRows(TA.readText(ctx.TIME_LOG, { from: TA.activeFrom(tasks) }));
+        rows = agentRowsFor(tasks).rows;
       } catch {
         /* no time log: no reviewer has reported */
       }
@@ -336,7 +446,7 @@ export function tracksData(ctx) {
           const now = Date.now();
           let rows = [];
           try {
-            rows = TK.readRows(TA.readText(ctx.TIME_LOG, { from: TA.activeFrom(candidates) }));
+            rows = agentRowsFor(candidates).rows;
           } catch {
             /* no time log: the other sources still count */
           }
@@ -388,7 +498,7 @@ export function tracksData(ctx) {
         const ACT = require('../../lib/trackActivity.js');
         let rows = [];
         try {
-          rows = TK.readRows(TA.readText(ctx.TIME_LOG, { from: TA.activeFrom(candidates) }));
+          rows = agentRowsFor(candidates).rows;
         } catch {
           /* no time log: no agents to measure */
         }
@@ -514,6 +624,8 @@ export function tracksData(ctx) {
     /** Every cache of this module back to its start value (demo mode switched the paths behind them). */
     resetTracks() {
       // noAgentCache is not reset, as before the split.
+      agentTail.reset();
+      mappingCache = { key: null, value: null };
       gitStatus = { time: 0, uncommitted: [], error: false, pushedHead: null, sincePush: [] };
       silentCache = { time: 0, key: null, list: [] };
       reviewsCache = { key: null, list: [] };
