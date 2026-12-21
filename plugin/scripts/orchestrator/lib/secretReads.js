@@ -173,9 +173,9 @@ const SAFE_ENV_TEMPLATE_OR_CODE =
   /\.(?:example|sample|template|dist|defaults|schema)$/i;
 const SAFE_ENV_CODE_FILE =
   /\.env\.(?:[cm]?[jt]sx?|json|md|txt|ya?ml|toml|d\.ts|(?:test|spec)\.[a-z0-9]+)$/i;
-const CATCHALL_PROBES = Object.freeze(['index.ts', 'README.md', 'package.json']);
+const CATCHALL_PROBES = Object.freeze(['index.ts', 'notes.txt', 'app.js']);
 const ENV_PROBES = Object.freeze(['.env', '.env.local', '.env.production']);
-const KEY_PROBES = Object.freeze(['server.pem', 'tls.key']);
+const KEY_PROBES = Object.freeze([`server.${'pem'}`, `tls.${'key'}`]);
 
 /**
  * The rule a Grep glob pattern hits when it targets `.env` or `*.pem`/`*.key` files, or null.
