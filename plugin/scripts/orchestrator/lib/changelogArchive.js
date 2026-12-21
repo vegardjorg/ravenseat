@@ -55,15 +55,34 @@ function missingFrom(a, b) {
   return out;
 }
 
-/** One change in the compact form (see COMPACT FORM). A change that is not array to array comes back as it is. */
+/** Strings longer than this in changelog archive before/after fields are compacted to head+tail+sha1 (SSD write-amp guard). */
+const STRING_COMPACT_MAX = 500;
+
+function compactLongString(val) {
+  if (typeof val !== 'string' || val.length <= STRING_COMPACT_MAX) return val;
+  const sha1 = require('node:crypto').createHash('sha1').update(val).digest('hex').slice(0, 12);
+  return { compacted: true, length: val.length, sha1, head: val.slice(0, 200), tail: val.slice(-120) };
+}
+
+/** One change in the compact form (see COMPACT FORM). Short non-array changes come back as they are; long strings (>500 chars) are bounded. */
 function compactChange(change) {
-  if (!change || typeof change !== 'object' || !Array.isArray(change.before) || !Array.isArray(change.after)) return change;
-  const { before, after, ...rest } = change;
-  const added = missingFrom(after, before);
-  const removed = missingFrom(before, after);
-  // Only the order changed (focus.order): the delta would be empty, so the change is kept whole.
-  if (!added.length && !removed.length && JSON.stringify(before) !== JSON.stringify(after)) return change;
-  return { ...rest, added, removed };
+  if (!change || typeof change !== 'object') return change;
+  if (Array.isArray(change.before) && Array.isArray(change.after)) {
+    const { before, after, ...rest } = change;
+    const added = missingFrom(after, before);
+    const removed = missingFrom(before, after);
+    // Only the order changed (focus.order): the delta would be empty, so the change is kept whole.
+    if (!added.length && !removed.length && JSON.stringify(before) !== JSON.stringify(after)) return change;
+    return { ...rest, added, removed };
+  }
+  const longBefore = typeof change.before === 'string' && change.before.length > STRING_COMPACT_MAX;
+  const longAfter = typeof change.after === 'string' && change.after.length > STRING_COMPACT_MAX;
+  if (!longBefore && !longAfter) return change;
+  return {
+    ...change,
+    ...(longBefore ? { before: compactLongString(change.before) } : {}),
+    ...(longAfter ? { after: compactLongString(change.after) } : {}),
+  };
 }
 
 /** One changelog entry with its changes in the compact form; the entry itself is never changed. */
@@ -264,6 +283,7 @@ function statisticsQueue(folder, queue, { from, read: reader = readSince }) {
 
 module.exports = {
   FILE,
+  STRING_COMPACT_MAX,
   archiveFile,
   compactChange,
   compactEntry,

@@ -27,8 +27,11 @@ const ES = require('../../lib/eventStatistics.js');
 const BH = require('../../lib/baseHealth.js');
 const PB = require('../../lib/pushBatch.js');
 const TA = require('../../lib/timeLogArchive.js');
+const { createAgentTailCache } = require('../../lib/timeLogReader.js');
 const PE = require('../../lib/prepushEvidence.js');
 const KK = require('../../lib/queueConfig.js');
+
+export { createAgentTailCache };
 
 /**
  * UXD-1 G-1: the board's Push: verdict, put together from the same pieces push-check.mjs uses (lib/pushBatch.js
@@ -82,173 +85,6 @@ export function pushVerdict({ batch, cfg, folder, queue: given, health = 'unknow
     ...(next ? { next } : {}),
     ...mergeHold,
   };
-}
-
-/**
- * BOARD-STATE-POLL-FAST-1: incremental `(start|done)` tail cache for times.jsonl.
- * Avoids re-reading and JSON-parsing megabytes of times.jsonl on every board poll while preserving both `start` and
- * `done` rows (unlike logCache, which only keeps `done` rows). Handles appends incrementally, falls back to a full
- * archive-aware read on truncation/rotation/earlier `from`/file change, and keeps partial trailing lines safe.
- */
-export function createAgentTailCache({ readText = TA.readText, fsMod = fs } = {}) {
-  let state = { file: null, from: null, size: -1, mtimeMs: -1, ino: null, offset: 0, rev: 0, rows: [] };
-  // Keep every row that carries agent_id (start, done, compact, softCheckpoint, contextGuard) so running agents
-  // preserve mid-run labelling and activity signals, while skipping guard-* telemetry and >95% of non-agent rows.
-  const parseAgentLines = (text, out) => {
-    for (const line of String(text ?? '').split(/\r?\n/)) {
-      if (!line || (!line.includes('"agent_id"') && !line.includes('"start"') && !line.includes('"done"'))) continue;
-      if (/"event"\s*:\s*"guard-/.test(line)) continue;
-      try {
-        const r = JSON.parse(line);
-        if (r && !String(r.event ?? '').startsWith('guard-') && (r.event === 'start' || r.event === 'done' || r.agent_id))
-          out.push(r);
-      } catch {
-        // error-ignored: broken JSONL line skipped
-      }
-    }
-  };
-  const trimIncompleteTail = (raw) => {
-    const stripped = String(raw ?? '').replace(/\r?\n$/, '');
-    const idx = stripped.lastIndexOf('\n');
-    return idx >= 0 ? stripped.slice(0, idx + 1) : '';
-  };
-  const safeStat = (file) => {
-    try {
-      const s = fsMod.statSync(file);
-      return { size: s.size, mtimeMs: s.mtimeMs, ino: s.ino ?? null };
-    } catch {
-      return null;
-    }
-  };
-  const readExact = (fd, buf, pos, len) => {
-    let got = 0;
-    while (got < len) {
-      const n = fsMod.readSync(fd, buf, got, len - got, pos + got);
-      if (n <= 0) break;
-      got += n;
-    }
-    return got;
-  };
-  /** Exact byte offset of the end of the last complete newline-terminated line in `file` within `maxSize` bytes, or null on I/O error. */
-  const lastCompleteOffset = (file, maxSize) => {
-    if (!maxSize || maxSize <= 0) return 0;
-    let fd = null;
-    try {
-      fd = fsMod.openSync(file, 'r');
-      let end = maxSize;
-      while (end > 0) {
-        const chunk = Math.min(end, 65_536);
-        const startPos = end - chunk;
-        const buf = Buffer.allocUnsafe(chunk);
-        const got = readExact(fd, buf, startPos, chunk);
-        if (got < chunk) return null;
-        const idx = buf.subarray(0, got).lastIndexOf(0x0a);
-        if (idx >= 0) return startPos + idx + 1;
-        end = startPos;
-      }
-      return 0;
-    } catch {
-      return null;
-    } finally {
-      if (fd !== null) {
-        try {
-          fsMod.closeSync(fd);
-        } catch {
-          // ignore close error
-        }
-      }
-    }
-  };
-  function read(file, { from = null } = {}) {
-    if (!file) return { rows: [], rev: state.rev, mode: 'empty' };
-    const st = safeStat(file);
-    const sameFile = state.file === file;
-    const fromCovered = state.from != null && (from == null ? state.from === -Infinity : from >= state.from);
-    if (sameFile && fromCovered && st && st.size === state.size && st.mtimeMs === state.mtimeMs && st.ino === state.ino) {
-      return { rows: state.rows, rev: state.rev, mode: 'hit' };
-    }
-    if (sameFile && fromCovered && st && state.size >= 0 && st.size >= state.size && (state.ino == null || st.ino == null || st.ino === state.ino)) {
-      const delta = st.size - state.offset;
-      if (delta === 0) {
-        state.size = st.size;
-        state.mtimeMs = st.mtimeMs;
-        return { rows: state.rows, rev: state.rev, mode: 'hit' };
-      }
-      let fd = null;
-      try {
-        const buf = Buffer.allocUnsafe(delta);
-        fd = fsMod.openSync(file, 'r');
-        const n = readExact(fd, buf, state.offset, delta);
-        if (n < delta) throw new Error('short-read');
-        const slice = buf.subarray(0, n);
-        const lastNl = slice.lastIndexOf(0x0a);
-        if (lastNl >= 0) {
-          const added = [];
-          parseAgentLines(slice.subarray(0, lastNl + 1).toString('utf8'), added);
-          if (added.length) {
-            state.rows.push(...added);
-            state.rev++;
-          }
-          state.offset += lastNl + 1;
-        }
-        state.size = st.size;
-        state.mtimeMs = st.mtimeMs;
-        return { rows: state.rows, rev: state.rev, mode: 'append' };
-      } catch {
-        // Fall through to full rebuild on transient read error or concurrent shrink/short-read
-      } finally {
-        if (fd !== null) {
-          try {
-            fsMod.closeSync(fd);
-          } catch {
-            // ignore close error
-          }
-        }
-      }
-    }
-    let rows = [];
-    let finalSt = st;
-    let offset = 0;
-    let stable = false;
-    try {
-      for (let attempt = 0; attempt < 2; attempt++) {
-        const pre = attempt === 0 ? st : safeStat(file);
-        const parsed = [];
-        const text = readText(file, from != null ? { from } : {});
-        const post = safeStat(file);
-        let off = null;
-        if (!post || (pre && pre.size === post.size && pre.mtimeMs === post.mtimeMs && pre.ino === post.ino)) {
-          off = post ? lastCompleteOffset(file, post.size) : 0;
-        }
-        const safeText = post && off !== null && off < post.size ? trimIncompleteTail(text) : text;
-        parseAgentLines(safeText, parsed);
-        rows = parsed;
-        finalSt = post;
-        if (off !== null) {
-          offset = off;
-          stable = true;
-          break;
-        }
-      }
-    } catch {
-      // missing or unreadable time log
-    }
-    state = {
-      file,
-      from: from ?? -Infinity,
-      size: stable && finalSt ? finalSt.size : -1,
-      mtimeMs: stable && finalSt ? finalSt.mtimeMs : -1,
-      ino: stable && finalSt ? finalSt.ino : null,
-      offset: stable ? offset : 0,
-      rev: state.rev + 1,
-      rows,
-    };
-    return { rows: state.rows, rev: state.rev, mode: 'full' };
-  }
-  function reset() {
-    state = { file: null, from: null, size: -1, mtimeMs: -1, ino: null, offset: 0, rev: state.rev + 1, rows: [] };
-  }
-  return { read, reset };
 }
 
 /** tracksData(ctx): the builders bound to the server's context, with their caches in this closure. */
