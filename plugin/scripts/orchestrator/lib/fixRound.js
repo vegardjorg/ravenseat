@@ -23,8 +23,8 @@ const TK = require('./timeCost.js');
 
 /** The defaults of the fixRound settings (queueConfig.js STANDARD.fixRound holds the same values). */
 const DEFAULTS = Object.freeze({ continueWithinMin: 60, continueMaxContextK: 200 });
-/** Effective continuation cap when the subagent prompt cache TTL is 5 minutes (avoid cold 150k cache write). */
-const FIVE_MIN_CACHE_CAP_MIN = 4;
+/** From this age a 5m prompt cache is cold: continuation still follows the setting, with one line of advice. */
+const FIVE_MIN_CACHE_COLD_MIN = 5;
 
 /** The fixRound settings from the config: numbers >= 0, otherwise the default. */
 function fixRoundSetup(config) {
@@ -94,7 +94,7 @@ const sessionOfTranscript = (p) => {
  * @param {{ reason: string, agent: ReturnType<typeof lastTrackAgent>, transcript: { path: string, mtimeMs: number }|null,
  *   orchestratorSession: string|null, worktree: string|null, canContinue: boolean, cloud: boolean, newAgent: boolean,
  *   setup: ReturnType<typeof fixRoundSetup>, now: number }} x
- * @returns {{ mode: 'continue'|'new', why: string, agent?: string, ageMin?: number, contextK?: number|null }}
+ * @returns {{ mode: 'continue'|'new', why: string, agent?: string, ageMin?: number, contextK?: number|null, advice?: string }}
  */
 function continuation(x) {
   const fresh = (why) => ({ mode: 'new', why });
@@ -114,16 +114,9 @@ function continuation(x) {
   if (!x.worktree) return fresh('no worktree has the branch checked out any more');
   const lastMs = Math.max(agent.lastMs ?? -Infinity, x.transcript.mtimeMs ?? -Infinity);
   const ageMin = Math.max(0, Math.round((x.now - lastMs) / 60_000));
-  const ttl = x.cacheTtl ?? agent.cacheTtl ?? null;
-  const clamped5m = ttl === '5m' && setup.continueWithinMin > FIVE_MIN_CACHE_CAP_MIN;
-  const withinMin = clamped5m ? FIVE_MIN_CACHE_CAP_MIN : setup.continueWithinMin;
-  if (ageMin > withinMin) {
-    return fresh(
-      clamped5m
-        ? `last active ${ageMin} min ago (over ${withinMin} min 5m-cache cap; fixRound.continueWithinMin is ${setup.continueWithinMin})`
-        : `last active ${ageMin} min ago (over ${withinMin})`,
-    );
-  }
+  if (ageMin > setup.continueWithinMin) return fresh(`last active ${ageMin} min ago (over ${setup.continueWithinMin})`);
+  // WEEKEND-REVIEW-1 (owner 21.12): the setting rules; a cold 5m cache is only advice.
+  const cold = (x.cacheTtl ?? agent.cacheTtl) === '5m' && ageMin >= FIVE_MIN_CACHE_COLD_MIN;
   const contextK = agent.context != null ? Math.round(agent.context / 1000) : null;
   if (contextK != null && setup.continueMaxContextK > 0 && contextK > setup.continueMaxContextK)
     return fresh(`context about ${contextK}k (over ${setup.continueMaxContextK}k)`);
@@ -133,6 +126,9 @@ function continuation(x) {
     ageMin,
     contextK,
     why: `last active ${ageMin} min ago${contextK != null ? `, context about ${contextK}k` : ''}`,
+    ...(cold
+      ? { advice: 'ADVICE: the prompt cache is 5m, so this agent is cold; --new-agent or a lower fixRound.continueWithinMin starts a fresh one.' }
+      : {}),
   };
 }
 
@@ -367,7 +363,6 @@ module.exports = {
   rootCauseSummary,
   rootCauseLines,
   DEFAULTS,
-  FIVE_MIN_CACHE_CAP_MIN,
   fixRoundSetup,
   lastTrackAgent,
   sessionOfTranscript,

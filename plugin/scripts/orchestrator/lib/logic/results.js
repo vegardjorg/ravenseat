@@ -525,44 +525,27 @@ function dbObjectsFromDiff(diff, migrations = cfg().migrations) {
 }
 
 /**
- * L6: extracts explicit owner-approved mission overrides from `o.bonus` and `missionText` so `reviewer-gap` does not
- * raise false mission-gap findings when the owner updated or superseded a requirement after mission creation.
- * Ignores untrusted reviewer/triage/plan-review lines and strips leading ISO timestamps before deduplicating so a
- * bonus rendered inside `missionText` is never duplicated. Pure, no I/O. At most 10 lines, each capped at 240 chars.
+ * L6: the owner's answers that may change the mission, so `reviewer-gap` does not raise false mission-gap findings when
+ * the owner updated a requirement after the mission was written. WEEKEND-REVIEW-1 (owner 21.12): only what the queue
+ * itself stored as the owner's counts, that is with `by` owner or theBoard: a `resume --answer --by owner` (o.resumed) and
+ * a resolved question this task waits on or registered (queue.resolutions). Mission lines and bonus rows never do, whatever
+ * they say: no author is stored on them. Pure, no I/O. At most 10 lines, each capped at 240 chars.
  */
-const OVERRIDE_DIRECTIVE_RE =
-  /\b(?:overrides?\s+mission(?:\s+point)?|owner\s+override|supersedes?\s+(?:mission|point)|replaces?\s+mission\s+point|the\s+owner'?s\s+answer\s*:)/i;
-const UNTRUSTED_BONUS_RE = /^(?:Review finding\(s\)|FINDING\b|TRIAGE\b|PLAN REVIEW\b)/i;
-const ISO_TS_PREFIX_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z?\s*[:|-]?\s*/;
-
-function missionOverrides(o, missionText = '') {
+function missionOverrides(o, queue = null) {
+  const { OWNER_BY } = require('../ownerLog.js');
   const out = [];
-  const seen = new Set();
-  const push = (raw) => {
-    const clean = String(raw ?? '')
-      .replace(/[\r\n\t]+/g, ' ')
-      .replace(/\s{2,}/g, ' ')
-      .trim()
-      .replace(ISO_TS_PREFIX_RE, '')
-      .slice(0, 240);
-    if (!clean || UNTRUSTED_BONUS_RE.test(clean)) return;
-    const key = clean.toLowerCase();
-    if (seen.has(key) || out.length >= 10) return;
-    seen.add(key);
-    out.push(clean);
+  const push = (x, prefix = '') => {
+    const answer = typeof x?.answer === 'string' ? x.answer.replace(/[\u0000-\u001f\u007f-\u009f\s]+/g, ' ').trim() : '';
+    if (!answer || !OWNER_BY.has(x.by)) return;
+    const line = `${prefix}${answer}`.slice(0, 240);
+    if (out.length < 10 && !out.includes(line)) out.push(line);
   };
-  const bonus = o?.bonus;
-  const bonusItems = Array.isArray(bonus) ? bonus : typeof bonus === 'string' && bonus.trim() ? bonus.split(/\r?\n/) : [];
-  for (const b of bonusItems) {
-    const text = typeof b === 'string' ? b : (b?.text ?? b?.note ?? '');
-    if (UNTRUSTED_BONUS_RE.test(String(text).trim().replace(ISO_TS_PREFIX_RE, ''))) continue;
-    if (OVERRIDE_DIRECTIVE_RE.test(text)) push(text);
-  }
-  for (const line of String(missionText ?? '').split(/\r?\n/)) {
-    const t = line.replace(/^\s*[-*+]\s+/, '').trim();
-    if (UNTRUSTED_BONUS_RE.test(t.replace(ISO_TS_PREFIX_RE, ''))) continue;
-    if (OVERRIDE_DIRECTIVE_RE.test(t)) push(t);
-  }
+  for (const r of Array.isArray(o?.resumed) ? o.resumed : []) push(r);
+  const asked = (Array.isArray(o?.blocks) ? o.blocks : [])
+    .filter((b) => b?.code === 'track-question' || b?.code === 'owner-question')
+    .flatMap((b) => b.registered ?? []);
+  for (const q of new Set([...(o?.waiting_on ?? []), ...(o?.merge_waiting_on ?? []), ...asked]))
+    push(Object.hasOwn(queue?.resolutions ?? {}, q) ? queue.resolutions[q] : null, `${q}: `);
   return out;
 }
 
@@ -656,7 +639,7 @@ function reviewPackageIndex({
       '',
       '## Owner overrides (do not flag as mission gaps)',
       '',
-      'These owner-approved updates supersede the corresponding points in `mission.md`:',
+      "The owner's answers as the queue stored them; they supersede the corresponding points in `mission.md`:",
       ...overrides.map((x) => `- ${x}`),
     );
   }

@@ -562,7 +562,7 @@ describe('SSD runaway-log watchdog in waitRunner.js (TIMELOG-READER-SSD-1)', () 
         ],
         {
           stdio: ['ignore', outFd, errFd],
-          env: { ...process.env, QUEUE_MAX_RUN_LOG_BYTES: '65536', QUEUE_LOG_WATCH_MS: '50' },
+          env: cleanEnv({ QUEUE_MAX_RUN_LOG_BYTES: '65536', QUEUE_LOG_WATCH_MS: '50' }),
           timeout: 15_000,
           windowsHide: true,
         },

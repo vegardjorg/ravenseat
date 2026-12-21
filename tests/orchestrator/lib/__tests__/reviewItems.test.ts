@@ -1001,4 +1001,24 @@ describe('RV-RECURSION-STOP-1: isRestTask and openRestTask item cap', () => {
     };
     expect(R.openRestTask([fileFull, bonusFull], { id: 'T1', project: 'p', domain: 'd' })).toBeNull();
   });
+
+  it('restSpot: a rest task\'s LOWs go to one open rest task or one new one, at most 15, and never a chain (WEEKEND-REVIEW-1 D5)', () => {
+    const src = { id: 'p-RV1', status: 'review', project: 'p', domain: 'd', labels: [R.REST_LABEL] };
+    const rest = (id: string, n: number) => ({
+      id, status: 'waiting', project: 'p', domain: 'd', labels: [R.REST_LABEL],
+      mission: Array.from({ length: n }, (_, i) => `- reviewer#1:L${i + 1} x.ts:1 item`).join('\n'),
+    });
+    // One with room for all wins over one with room for some; with only the latter, the rest is left over.
+    expect(R.restSpot([src, rest('p-RV2', 13), rest('p-RV3', 1)], src, 4)).toMatchObject({ task: { id: 'p-RV3' }, take: 4 });
+    expect(R.restSpot([src, rest('p-RV2', 13)], src, 4)).toMatchObject({ task: { id: 'p-RV2' }, take: 2 });
+    // None: one new task, capped.
+    expect(R.restSpot([src], src, 4)).toEqual({ task: null, take: 4 });
+    expect(R.restSpot([src, rest('p-RV2', R.MAX_REST_ITEMS)], src, 20)).toEqual({ task: null, take: R.MAX_REST_ITEMS });
+    // The new task is marked, so its own LOWs never make a third one; an existing one still takes them.
+    const made = R.batchTask({ source: src, items: [{ key: 'reviewer#1:L1', text: 't' }], id: 'p-RV4', lite: true });
+    expect(made.labels).toEqual([R.REST_LABEL, R.REST_OF_REST_LABEL]);
+    expect(R.restSpot([made], made, 3)).toEqual({ task: null, take: 0 });
+    expect(R.restSpot([made, rest('p-RV5', 1)], { ...src, labels: made.labels }, 3)).toMatchObject({ task: { id: 'p-RV5' }, take: 3 });
+    expect(R.batchTask({ source: { id: 'T1' }, items: [], id: 'T1-RV1', lite: true }).labels).toEqual([R.REST_LABEL]);
+  });
 });

@@ -1923,6 +1923,7 @@ export function cmdResume() {
       `CONTINUE ${id} (fix round ${round}): send the fix list to the agent that delivered (${mode.agent}; ${mode.why}). ` +
         `No new agent and no new mission. Fix brief: ${briefFile}`,
     );
+    if (mode.advice) console.log(mode.advice);
     console.log(adapter.continueLine({ agent: mode.agent, message: FR.continueMessage({ id, round, briefFile }) }));
     console.log(
       `If the agent cannot be reached (not found, or it answers from a fresh context): ${CLI} resume ${id} --reason fix ` +
