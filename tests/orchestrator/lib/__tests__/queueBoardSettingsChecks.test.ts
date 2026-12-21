@@ -284,6 +284,103 @@ describe('UXD-5 Checks: one line on the model, one tab row with dots, five badge
     expect(words).not.toMatch(/Settings turns it on/);
     expect(words).toContain('ravenseat settings set inspection.mode on');
   });
+
+  it('3.3 UI fixes (U1-U7): high-contrast dots, inline code, no-task plain text, dep-fix effort, proof badge, folded history, accurate counts', () => {
+    // U4: CHECKS_DOT uses foreground --color-on-tone-* tokens rather than pale --color-tone-* backgrounds.
+    const { CHECKS_DOT, checksInlineCode } = load(CHECKS, ['CHECKS_DOT', 'checksInlineCode'], { el });
+    for (const k of ['high', 'medium', 'low', 'ok']) expect(CHECKS_DOT[k], k).toMatch(/^var\(--color-on-tone-/);
+
+    // U6: inline backtick code spans render as <code> elements without raw backticks.
+    const parsed = checksInlineCode('Run `npx vitest run {files}` in CI.');
+    expect(nodes(parsed).some((n) => n.tag === 'code' && n.props.text === 'npx vitest run {files}')).toBe(true);
+    expect(texts(parsed).join('')).not.toContain('`');
+
+    // U3: Set aside busy state disables dismiss buttons without toggling primary action button.
+    const menuMod = load(CHECKS, ['checksMoreMenu'], {
+      el,
+      t: { checks: { open: new Set(), busy: 'dismiss:k1' }, data: { captureAnswers: 'explicit' } },
+      checksWrite: () => {},
+    });
+    const busyMenu = menuMod.checksMoreMenu({ key: 'k1', title: 'S' });
+    const btns = nodes(busyMenu).filter((n) => n.tag === 'button');
+    expect(btns.every((b) => b.props.disabled === true)).toBe(true);
+    expect(texts(busyMenu)).toContain('Setting aside …');
+
+    // U5: 'no task' in Secret reads is plain text, never a broken task link; log mode shows block command.
+    const secMod = load(CHECKS, ['SECRET_READ_RULES', 'checksPlural', 'checksSecretReadsSection'], {
+      el,
+      checksSectionTitle: (text: string) => [el('h3', { text })],
+      checksTable: (_c: string, _h: string[], bodies: unknown[]) => el('table', {}, ...bodies),
+      checksTaskLink: (id: string) => el('a', { 'data-task': id, text: id }),
+      checksCommand: (c: string) => el('code', { text: c }),
+    });
+    const secTree = secMod.checksSecretReadsSection({
+      mode: 'log',
+      days: 7,
+      byTrack: [
+        { track: 'T-1', count: 1, blocked: 0, rules: ['env-file-read'] },
+        { track: 'no task', count: 2, blocked: 0, rules: ['env-dump'] },
+      ],
+    });
+    const taskLinks = nodes(secTree).filter((n) => n.tag === 'a').map((n) => n.props['data-task']);
+    expect(taskLinks).toEqual(['T-1']);
+    expect(texts(secTree).join(' ')).toContain('ravenseat settings set guards.secretReads block');
+
+    // U7: Guard row surfaces sabotage proof (BLIND / CATCHES) using checksBadge.
+    const guardMod = load(CHECKS, ['GUARD_KIND', 'CHECKS_BADGES', 'checksNoWrap', 'checksBadge', 'checksPlural', 'checksDay', 'checksIdPart', 'checksNameFor', 'checksGuardRow'], {
+      el: (tag: string, props: Record<string, unknown> | null, ...children: unknown[]) => ({
+        ...el(tag, props, ...children),
+        style: { setProperty: () => {} },
+        setAttribute: () => {},
+      }),
+      checksCommand: (c: string) => el('code', { text: c }),
+      checksTaskLink: (id: string) => el('a', { text: id }),
+    });
+    const gRow = guardMod.checksGuardRow({
+      id: 'G-1',
+      kind: 'gate',
+      title: 'Check X',
+      built: '2026-12-01',
+      measures: { runs: 10, caughtSince: 1, proof: { result: 'BLIND', time: '2026-12-19T10:00:00Z' } },
+    });
+    expect(texts(gRow).join(' ')).toContain('Proof: BLIND');
+
+    // Accurate tab counts: Suggestions excludes quiet ideas; In place counts rows; Guards excludes retired/rejected/snoozed.
+    const stripMod = load(CHECKS, ['CHECKS_SUBS', 'CHECKS_LEVELS', 'CHECKS_STATUS', 'checksPlural', 'checksAge', 'checksStripRows'], {
+      checksGoTo: () => {},
+      openDecisions: () => {},
+    });
+    const rows = stripMod.checksStripRows({
+      scannedAt: '2026-12-20T10:00:00Z',
+      suggestions: [
+        { key: 'a', priority: 'high', state: 'open', applies: true, title: 'A' },
+        { key: 'b', priority: 'low', state: 'open', applies: true, quiet: true, title: 'B' },
+      ],
+      found: {
+        ci: [{ host: 'GitHub Actions' }],
+        kinds: [{ title: 'Tests', places: [{ where: 'ci' }, { where: 'gate' }] }],
+      },
+      guards: {
+        guards: [
+          { id: 'G-1', status: 'active', measures: { proof: { result: 'BLIND' } } },
+          { id: 'G-2', status: 'retired' },
+        ],
+      },
+      inspection: {
+        mode: 'on',
+        entries: [
+          { id: 'F-1', status: 'due', name: 'Lint', lastSeen: '2026-12-20T09:00:00Z' },
+          { id: 'F-2', status: 'rejected', name: 'Old' },
+          { id: 'F-3', status: 'snoozed', name: 'Later' },
+        ],
+      },
+    });
+    const byKey = Object.fromEntries(rows.map((r: { key: string; count: number; status: string }) => [r.key, r]));
+    expect(byKey.suggestions.count).toBe(1);
+    expect(byKey.inplace.count).toBe(3);
+    expect(byKey.guards.count).toBe(2);
+    expect(byKey.guards.status).toBe('needs');
+  });
 });
 
 describe('UXD-5 G-11: upgrade and tidy health only when present (acceptance 3)', () => {
