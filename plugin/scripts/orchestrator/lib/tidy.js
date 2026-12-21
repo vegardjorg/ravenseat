@@ -469,7 +469,7 @@ function scan(o) {
   if (shared && Array.isArray(shared.listed)) {
     listed = shared.listed;
   } else {
-    const list = git(['worktree', 'list', '--porcelain']);
+    const list = git(['-c', 'core.quotepath=off', 'worktree', 'list', '--porcelain']);
     if (!list.ok) throw new Error(`git worktree list failed: ${list.error}`);
     listed = parseWorktrees(list.out).filter((w) => !w.bare);
     if (shared) shared.listed = listed;

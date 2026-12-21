@@ -365,7 +365,7 @@ function batchSuggestion(queue, { taken = () => false, maxFiles = null, checkCyc
       continue;
     }
     const trial = structuredClone(probe);
-    const r = batchPack(trial, p.parts, { newId: p.id, title: null, mission: 'x.md', by: 'probe' });
+    const r = batchPack(trial, p.parts, { newId: p.id, title: null, mission: 'probe', by: 'probe' });
     if (!r.error.length) {
       kept.push(p);
       probe = trial;

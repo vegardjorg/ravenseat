@@ -1743,7 +1743,7 @@ export function cmdResume() {
   // FIXROUND-META-1: when --root-cause was omitted on a fix round, infer deterministic root cause keys from open review
   // items, findings text, single-sided mirror-file diffs, and red check tails (tagged rootCauseSource: 'inferred').
   if (reason === 'fix' && !rootKeys.length) {
-    const diffNames = String(git(['diff', '--name-only', `${BASE}...${branch}`]) ?? '')
+    const diffNames = String(git(['-c', 'core.quotepath=off', 'diff', '--name-only', `${BASE}...${branch}`]) ?? '')
       .split(/\r?\n/)
       .filter(Boolean);
     inferredRoot = require('./lib/fixRound.js').inferRootCauses({
