@@ -102,6 +102,7 @@ function splitPipelines(command) {
     }
     // Detect a heredoc marker on this line outside quotes before parsing its tokens (the body begins on the next line).
     let pendingHeredoc = null;
+    let arithDepth = 0;
     for (let i = 0; i < line.length; i++) {
       const ch = line[i];
       if (quote) {
@@ -122,11 +123,24 @@ function splitPipelines(command) {
         cur += ch + line[++i];
         continue;
       }
-      // Shell comment: unquoted `#` at start of line or after whitespace/operator ends this line.
-      if (ch === '#' && (i === 0 || /[\s;|&(]/.test(line[i - 1]))) break;
-      // Heredoc start: `<<EOF`, `<<-EOF`, `<<'EOF'`, `<<"EOF"` (not `<<<` here-string or arithmetic `((1 << x))`).
-      if (ch === '<' && line[i + 1] === '<' && line[i + 2] !== '<' && (i === 0 || /[\s0-9]/.test(line[i - 1]))) {
-        const m = /^<<-?\s*(?:(['"])([A-Za-z_][\w-]*)\1|([A-Za-z_][\w-]*))/.exec(line.slice(i));
+      // Track shell arithmetic `(( ... ))` so bitshifts like `$((1 << x))` never trigger heredoc mode.
+      if (ch === '(' && line[i + 1] === '(') {
+        arithDepth++;
+        cur += '((';
+        i++;
+        continue;
+      }
+      if (ch === ')' && line[i + 1] === ')' && arithDepth > 0) {
+        arithDepth--;
+        cur += '))';
+        i++;
+        continue;
+      }
+      // Shell comment: unquoted `#` at start of line or after whitespace/operator ends this line (except inside cmd.exe).
+      if (ch === '#' && (i === 0 || /[\s;|&(]/.test(line[i - 1])) && !/^\s*(?:cmd(?:\.exe)?)\b/i.test(cur)) break;
+      // Heredoc start: `<<EOF`, `<<-EOF`, `<<'EOF'`, `<<"EOF"` (never `<<<` here-string or arithmetic `((1 << x))`).
+      if (arithDepth === 0 && ch === '<' && line[i + 1] === '<' && line[i + 2] !== '<') {
+        const m = /^<<-?\s*(?:(['"])([A-Za-z_][\w-]*)\1|([A-Za-z_][\w-]*))(?=$|[\s;|&>])/.exec(line.slice(i));
         if (m) {
           pendingHeredoc = m[2] ?? m[3];
           cur += m[0];
@@ -186,7 +200,7 @@ function isSafeEnvFilter(segment) {
       break;
     }
     if (/^[-/]/.test(a)) {
-      if (SAFE_FILTER_FLAGS.has(a) || SAFE_FILTER_FLAGS.has(lower)) continue;
+      if (SAFE_FILTER_FLAGS.has(a) || ((a.startsWith('/') || a.length > 2) && SAFE_FILTER_FLAGS.has(lower))) continue;
       // Allow combined short POSIX flags only when every single letter is a safe flag (e.g. -iE, never -v/-A/-B/-C/-f/-e).
       if (/^-[A-Za-z]{2,}$/.test(a) && [...a.slice(1)].every((ch) => SAFE_FILTER_FLAGS.has(`-${ch}`))) continue;
       return false;
@@ -195,10 +209,11 @@ function isSafeEnvFilter(segment) {
   }
   if (!patterns.length) return false;
   return patterns.every((raw) => {
-    if (!raw || SECRET_FILTER_WORD.test(raw)) return false;
-    const stripped = raw.replace(/^\^/, '').replace(/^\((.*)\)$/, '$1');
-    const alts = stripped.split('|').map((x) => x.replace(/^\^/, '').trim());
-    return alts.length > 0 && alts.every((alt) => alt.length > 0 && SAFE_ENV_PREFIX.test(alt));
+    // Reject whitespace/newlines/commas (OS-native multi-pattern OR in grep '\n', findstr ' ', PowerShell sls ',').
+    if (!raw || /[\s,]/.test(raw) || SECRET_FILTER_WORD.test(raw)) return false;
+    const stripped = raw.replace(/^\^/, '').replace(/\$$/, '').replace(/^\((.*)\)$/, '$1');
+    const alts = stripped.split('|').map((x) => x.replace(/^\^/, '').replace(/=?\$?$/, ''));
+    return alts.length > 0 && alts.every((alt) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(alt) && SAFE_ENV_PREFIX.test(alt));
   });
 }
 
@@ -228,8 +243,9 @@ function segmentRule(segment, depth = 0) {
   if (depth < 2 && SHELLS.has(program)) {
     const flagIdx = args.findIndex((a) => /^(?:-[a-z]*c|-command|\/c)$/i.test(a));
     if (flagIdx >= 0 && flagIdx + 1 < args.length) {
+      const rest = args.slice(flagIdx + 1);
       const multi = program === 'cmd' || program === 'powershell' || program === 'pwsh';
-      const inner = multi ? args.slice(flagIdx + 1).map(unquote).join(' ') : unquote(args[flagIdx + 1]);
+      const inner = multi ? (rest.length === 1 ? unquote(rest[0]) : rest.join(' ')) : unquote(rest[0]);
       return readRule(inner, depth + 1);
     }
   }

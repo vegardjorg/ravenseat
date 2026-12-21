@@ -218,7 +218,7 @@ async function main() {
   const cfg = require('./lib/queueConfig.js').config();
   const AG = require('./lib/agentGuard.js');
   const guardedByAgentGuard =
-    !inReadTypes && AG.isGuarded(agentType, { queueTypes: rules.types, policy: AG.policyOf(cfg), subagent: Boolean(input.agent?.id) });
+    !inReadTypes && AG.isGuarded(input.agent.type, { queueTypes: rules.types, policy: AG.policyOf(cfg), subagent: Boolean(input.agent?.id) });
   if (!inReadTypes && !guardedByAgentGuard) return;
   const ti = input.tool.input || {};
   const filePath = typeof ti.file_path === 'string' ? ti.file_path : '';
@@ -377,8 +377,10 @@ function checkSecretRead(input, abs, cfg) {
     let rule = SR.fileRule(abs);
     if (!rule) {
       try {
-        const real = fs.realpathSync(abs);
-        if (real && real !== abs) rule = SR.fileRule(real);
+        for (const k of require('./lib/pathKey.js').keys(abs)) {
+          rule = SR.fileRule(k);
+          if (rule) break;
+        }
       } catch {
         // file may not exist yet; lexical check already ran
       }

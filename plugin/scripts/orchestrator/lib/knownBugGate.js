@@ -89,7 +89,7 @@ function packedHostOf(task, tasks) {
   if (!task || task.status !== 'cancelled') return null;
   const byMerged = (tasks ?? []).find((x) => Array.isArray(x?.merged_from) && x.merged_from.includes(task.id));
   if (byMerged) return byMerged;
-  const m = /(?:merged|packed) into ([A-Z][A-Za-z0-9_.-]*-\d+[A-Za-z0-9_.-]*)/i.exec(String(task.remarks ?? ''));
+  const m = /\b(?:[Mm]erged|[Pp]acked) into ([A-Z][A-Z0-9_.-]*-[A-Za-z]*\d+[A-Za-z0-9_.-]*|[a-z][a-z0-9_.-]*-[A-Z]+\d+[A-Za-z0-9_.-]*)/.exec(String(task.remarks ?? ''));
   if (!m) return null;
   const hostId = m[1].replace(/[.,;:]+$/, '');
   return (tasks ?? []).find((x) => x?.id === hostId) ?? { id: hostId, status: 'done' };
@@ -103,15 +103,14 @@ function decide({ title, tasks = [], mode = 'propose', kind = isGate }) {
   if (open) return { action: 'extend', task: open };
   const done = same.find((o) => o.status === 'done');
   if (done) return { action: 'exists', task: done };
-  // A cancelled gate task that was batch-packed into another task follows the host's status.
-  for (const o of same) {
-    if (o.status !== 'cancelled') continue;
-    const host = packedHostOf(o, tasks);
-    if (!host) continue;
-    if (!isClosed(host)) return { action: 'extend', task: host };
-    if (host.status === 'done') return { action: 'exists', task: host };
-    if (host.status === 'cancelled') return { action: 'declined', task: host };
-  }
+  // A cancelled gate task that was batch-packed into another task follows the host's status (precedence: open > done > cancelled).
+  const hosts = same.filter((o) => o.status === 'cancelled').map((o) => packedHostOf(o, tasks)).filter(Boolean);
+  const openHost = hosts.find((h) => !isClosed(h));
+  if (openHost) return { action: 'extend', task: openHost };
+  const doneHost = hosts.find((h) => h.status === 'done');
+  if (doneHost) return { action: 'exists', task: doneHost };
+  const cancelledHost = hosts.find((h) => h.status === 'cancelled');
+  if (cancelledHost) return { action: 'declined', task: cancelledHost };
   const cancelled = same.find((o) => o.status === 'cancelled');
   if (cancelled) return { action: 'declined', task: cancelled };
   const full = gates.filter((o) => !isClosed(o)).length >= MAX_OPEN || sharedProposals(tasks) >= SHARED_MAX;

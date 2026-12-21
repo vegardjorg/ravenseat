@@ -280,7 +280,7 @@
     const reasonId = `triage-${safeId(p.id)}-decline-reason`;
     const toId = `triage-${safeId(p.id)}-merge-to`;
     const others = otherPlans(h, p);
-    const busy = st(h).busy ? true : null;
+    const busy = isBusy(h) ? true : null;
     return h.el(
       'div',
       {
@@ -430,7 +430,7 @@
    * 3 Decline (Drop without a proposal), 4 Merge into the duplicate. true when the key did something.
    */
   function key(h, p, k) {
-    if (!shown(h, p) || st(h).busy) return false;
+    if (!shown(h, p) || isBusy(h)) return false;
     const has = Boolean(V.proposalText(p, h.data() ?? {}));
     if (k === '1' && has) {
       accept(h, p);
@@ -541,12 +541,12 @@
       return true;
     });
 
-    // Scope selection strictly to currently matching rows so hidden/filtered-out items are never silently dropped
+    // Scope selection strictly to currently rendered rows so hidden/off-page items are never silently dropped
     // and vanished/external IDs can never exhaust the 100-item selection cap.
-    const filteredIds = new Set(filtered.map((p) => p.id));
-    const selected = [...(ist.selected ?? [])].filter((id) => filteredIds.has(id));
     const cap = V.BULK_MAX ?? 100;
     const shownList = filtered.slice(0, ist.limit || INBOX_PAGE);
+    const shownIds = new Set(shownList.map((p) => p.id));
+    const selected = [...(ist.selected ?? [])].filter((id) => shownIds.has(id));
     const remaining = filtered.length - shownList.length;
     const s = st(h);
     const busy = isBusy(h);
@@ -558,7 +558,7 @@
         class: `toggles-button${ist.origin === id ? ' active' : ''}`,
         'aria-pressed': ist.origin === id ? 'true' : 'false',
         text: `${label} (${n})`,
-        onclick: () => h.setInbox({ origin: id, limit: INBOX_PAGE, selected: new Set(), project: activeProject }),
+        onclick: () => h.setInbox({ origin: id, limit: INBOX_PAGE, selected: new Set(), project: activeProject, bulkError: null }),
       });
 
     const banner = el(
@@ -597,7 +597,7 @@
         'aria-label': 'Filter inbox',
         'data-focus': 'inbox-search',
         value: ist.query ?? '',
-        oninput: (e) => h.setInbox({ query: e.target.value, limit: INBOX_PAGE }, { focus: 'inbox-search' }),
+        oninput: (e) => h.setInbox({ query: e.target.value, limit: INBOX_PAGE, selected: new Set(), bulkError: null }, { focus: 'inbox-search' }),
       }),
       el(
         'div',
@@ -613,7 +613,7 @@
             {
               class: 'plans-inbox-project',
               'aria-label': 'Filter by project',
-              onchange: (e) => h.setInbox({ project: e.target.value, limit: INBOX_PAGE, selected: new Set() }),
+              onchange: (e) => h.setInbox({ project: e.target.value, limit: INBOX_PAGE, selected: new Set(), bulkError: null }),
             },
             el('option', { value: '', text: 'All projects', selected: !activeProject }),
             ...projects.map(([name, n]) =>
@@ -630,26 +630,35 @@
     const pickable = shownList.slice(0, cap).map((p) => p.id);
     const allPickable = pickable.length > 0 && pickable.every((id) => selected.includes(id));
     const bulkBar =
-      canWrite && filtered.length > 0
+      canWrite && (filtered.length > 0 || ist.bulkError)
         ? el(
             'div',
             { class: 'plans-inbox-bulk' },
-            el('button', {
-              type: 'button',
-              class: 'link-button',
-              text: allPickable
-                ? 'Unselect visible'
-                : shownList.length > cap
-                  ? `Select first ${cap} visible`
-                  : `Select visible (${pickable.length})`,
-              disabled: busy,
-              onclick: () => {
-                const next = new Set(selected);
-                if (allPickable) for (const id of pickable) next.delete(id);
-                else for (const id of pickable) if (next.size < cap) next.add(id);
-                h.setInbox({ selected: next });
-              },
-            }),
+            filtered.length > 0
+              ? el('button', {
+                  type: 'button',
+                  class: 'link-button',
+                  text: allPickable
+                    ? 'Unselect visible'
+                    : shownList.length > cap
+                      ? `Select first ${cap} visible`
+                      : `Select visible (${pickable.length})`,
+                  disabled: busy,
+                  onclick: () => {
+                    const next = new Set(selected);
+                    if (allPickable) for (const id of pickable) next.delete(id);
+                    else {
+                      const before = next.size;
+                      for (const id of pickable) if (next.size < cap) next.add(id);
+                      if (next.size === before && next.size >= cap) {
+                        h.message(`At most ${cap} items can be selected at once.`, true);
+                        return;
+                      }
+                    }
+                    h.setInbox({ selected: next });
+                  },
+                })
+              : null,
             selected.length
               ? el('button', {
                   type: 'button',
@@ -791,7 +800,7 @@
                   type: 'button',
                   class: 'button button-outline',
                   text: 'Clear filters',
-                  onclick: () => h.setInbox({ query: '', origin: 'all', project: '', limit: INBOX_PAGE, selected: new Set() }),
+                  onclick: () => h.setInbox({ query: '', origin: 'all', project: '', limit: INBOX_PAGE, selected: new Set(), bulkError: null }, { focus: 'inbox-search' }),
                 })
               : null,
           ),

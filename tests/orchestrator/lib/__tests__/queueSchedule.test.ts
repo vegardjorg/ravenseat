@@ -451,27 +451,44 @@ describe('ravenseat schedule (CLI)', () => {
     expect(JSON.parse(fs.readFileSync(path.join(folder, 'queue.json'), 'utf8'))).toEqual(seeded);
   });
 
-  it('slimQueueForSchedule preserves resolutions, areas, done qa_status, and active attempts/review_items', () => {
-    const q = {
-      projects: { p: { title: 'P' } },
+  it('slimQueueForSchedule preserves areas, resolutions, done qa_status/title and active review_items', () => {
+    const now = Date.parse('2026-12-20T12:00:00.000Z');
+    // 1) areas -> stepTitle resolves area title ('Payments'), not raw id 'a1'.
+    const qArea = {
+      projects: { p: { title: 'P', area: 'a1' } },
       areas: { a1: { title: 'Payments' } },
-      focus: {
-        active: 'area:a1',
-        steps: ['area:a1'],
-        continue_when_empty: false,
-        end_question: 'Q-END',
-      },
-      question: { 'Q-END': 'Focus ended?' },
-      resolved: ['Q-END'],
-      resolutions: { 'Q-END': { answer: 'Continue the regular queue' } },
-      limits: { max_parallel: 2 },
+      focus: { order: ['area:a1'], rest: 'fill' },
+      limits: { maxConcurrent: 2 },
+      tasks: [{ id: 'W1', status: 'waiting', class: 'K', title: 'Next work', project: 'p', content_min: 30, value: 5 }],
+    };
+    expect(S.schedule(qArea, { now }).steps[0].title).toBe('Payments');
+
+    // 2) resolutions -> focusContinues allows W1 when focus is empty and owner chose "Continue the regular queue".
+    const qCont = {
+      projects: { p: { title: 'P', area: 'a1' }, other: { title: 'Other' } },
+      areas: { a1: { title: 'Payments' } },
+      focus: { order: ['area:a1'], rest: 'fill', continue_when_empty: false },
+      question: { 'focus-done-unset': 'Focus ended?' },
+      resolved: ['focus-done-unset'],
+      resolutions: { 'focus-done-unset': { answer: 'Continue the regular queue' } },
+      limits: { maxConcurrent: 2 },
+      tasks: [{ id: 'W1', status: 'waiting', class: 'K', title: 'Regular work', project: 'other', content_min: 30, value: 5 }],
+    };
+    const rCont = S.schedule(qCont, { now });
+    expect(rCont.tasks.map((t: { id: string }) => t.id)).toContain('W1');
+    expect(rCont.unscheduled).toEqual([]);
+
+    // 3) done qa_status + project -> focusRanEmpty stays false while a done focus task still waits on owner QA.
+    const qQa = {
+      projects: { p: { title: 'P', area: 'a1' }, other: { title: 'Other' } },
+      areas: { a1: { title: 'Payments' } },
+      focus: { order: ['area:a1'], rest: 'fill', continue_when_empty: false },
+      limits: { maxConcurrent: 2 },
       tasks: [
-        { id: 'D1', status: 'done', title: 'Done QA', qa_status: 'waiting', project: 'p', feature: 'a1' },
-        { id: 'W1', status: 'waiting', class: 'K', title: 'Next work', content_min: 30, value: 5 },
+        { id: 'D1', status: 'done', title: 'Done QA', qa_status: 'waiting', project: 'p' },
+        { id: 'W1', status: 'waiting', class: 'K', title: 'Regular work', project: 'other', content_min: 30, value: 5 },
       ],
     };
-    const r = S.schedule(q, { now: Date.parse('2026-12-20T12:00:00.000Z') });
-    expect(r.halted).toBeFalsy();
-    expect(r.tasks.map((t: { id: string }) => t.id)).toContain('W1');
+    expect(S.schedule(qQa, { now }).tasks.map((t: { id: string }) => t.id)).toContain('W1');
   });
 });

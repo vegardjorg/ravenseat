@@ -239,7 +239,7 @@
   function docStatus(h, match) {
     const ds = h.docSearch?.();
     if (!ds) return null;
-    const text = V.docSearchText(match.filter((p) => p.docHit).length, ds);
+    const text = V.docSearchText(match.filter((p) => p.docHit && V.horizonFor(p) !== 'inbox').length, ds);
     return text ? h.el('p', { class: 'roadmap-doc-status', role: 'status', text }) : null;
   }
 
@@ -330,6 +330,47 @@
       includeInbox: false,
     });
     if (!sections.length) {
+      const inboxOnly = match.filter((p) => V.horizonFor(p) === 'inbox').length;
+      if (inboxOnly > 0 && !h.docSearch?.()?.busy) {
+        const n = V.countFilters(t.filter);
+        wrap.append(
+          h.el(
+            'div',
+            { class: 'empty' },
+            h.el('p', {
+              text: `${plural(inboxOnly, 'matching plan is', 'matching plans are')} in the Inbox tab.`,
+            }),
+            h.el(
+              'div',
+              { class: 'roadmap-empty-actions' },
+              h.el('button', {
+                type: 'button',
+                class: 'button button-outline',
+                text: `Open Inbox (${inboxOnly})`,
+                onclick: () => h.use({ surface: 'inbox', entry: null }),
+              }),
+              t.search
+                ? h.el('button', {
+                    type: 'button',
+                    class: 'button button-outline',
+                    text: 'Clear search',
+                    'data-focus': 'search',
+                    onclick: () => h.use({ search: '' }),
+                  })
+                : null,
+              n
+                ? h.el('button', {
+                    type: 'button',
+                    class: 'button button-outline',
+                    text: 'Clear filter',
+                    onclick: () => h.use({ filter: V.emptyFilter() }),
+                  })
+                : null,
+            ),
+          ),
+        );
+        return wrap;
+      }
       const none = empty(h, d);
       if (none) wrap.append(none);
       return wrap;

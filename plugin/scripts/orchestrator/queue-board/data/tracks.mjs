@@ -122,21 +122,26 @@ export function createAgentTailCache({ readText = TA.readText, fsMod = fs } = {}
     }
     return got;
   };
-  /** Exact byte offset of the end of the last complete newline-terminated line in `file` within `maxSize` bytes. */
+  /** Exact byte offset of the end of the last complete newline-terminated line in `file` within `maxSize` bytes, or null on I/O error. */
   const lastCompleteOffset = (file, maxSize) => {
     if (!maxSize || maxSize <= 0) return 0;
-    const chunk = Math.min(maxSize, 65_536);
-    const startPos = maxSize - chunk;
     let fd = null;
     try {
       fd = fsMod.openSync(file, 'r');
-      const buf = Buffer.allocUnsafe(chunk);
-      const got = readExact(fd, buf, startPos, chunk);
-      const idx = buf.subarray(0, got).lastIndexOf(0x0a);
-      if (idx >= 0) return startPos + idx + 1;
-      return startPos === 0 ? 0 : startPos;
-    } catch {
+      let end = maxSize;
+      while (end > 0) {
+        const chunk = Math.min(end, 65_536);
+        const startPos = end - chunk;
+        const buf = Buffer.allocUnsafe(chunk);
+        const got = readExact(fd, buf, startPos, chunk);
+        if (got < chunk) return null;
+        const idx = buf.subarray(0, got).lastIndexOf(0x0a);
+        if (idx >= 0) return startPos + idx + 1;
+        end = startPos;
+      }
       return 0;
+    } catch {
+      return null;
     } finally {
       if (fd !== null) {
         try {
@@ -155,7 +160,7 @@ export function createAgentTailCache({ readText = TA.readText, fsMod = fs } = {}
     if (sameFile && fromCovered && st && st.size === state.size && st.mtimeMs === state.mtimeMs && st.ino === state.ino) {
       return { rows: state.rows, rev: state.rev, mode: 'hit' };
     }
-    if (sameFile && fromCovered && st && st.size >= state.offset && (state.ino == null || st.ino == null || st.ino === state.ino)) {
+    if (sameFile && fromCovered && st && state.size >= 0 && st.size >= state.offset && (state.ino == null || st.ino == null || st.ino === state.ino)) {
       const delta = st.size - state.offset;
       if (delta === 0) {
         state.size = st.size;
@@ -208,10 +213,13 @@ export function createAgentTailCache({ readText = TA.readText, fsMod = fs } = {}
         const post = safeStat(file);
         rows = parsed;
         finalSt = post;
-        if (!pre || !post || (pre.size === post.size && pre.ino === post.ino)) {
-          offset = post ? lastCompleteOffset(file, post.size) : 0;
-          stable = true;
-          break;
+        if (!post || (pre && pre.size === post.size && pre.mtimeMs === post.mtimeMs && pre.ino === post.ino)) {
+          const off = post ? lastCompleteOffset(file, post.size) : 0;
+          if (off !== null) {
+            offset = off;
+            stable = true;
+            break;
+          }
         }
       }
     } catch {

@@ -1831,6 +1831,10 @@
         }
       }
     },
+    "mirrorPairs": {
+      "default": [],
+      "type": "array"
+    },
     "mission": {
       "type": "object",
       "properties": {

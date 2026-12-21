@@ -126,10 +126,9 @@ describe('every gate task can end with guards add (section 3.7 point 5)', () => 
       expect(t.mission).not.toContain('--against');
       expect(t.mission).toMatch(/--kind none .*--class unchecked-error --area "src\/api"/);
     }
-    // Project wide: the class alone, so the guard covers every area.
+    // Project wide: explicit --area "*" so project-wide guards are distinct from omitted null (K4).
     const wide = R.proposalTask(entry({ key: 'unchecked-error@*', area: '*', scope: 'project' }), { id: 'GATE-3', record: RECORD });
-    expect(wide.mission).toContain('--class unchecked-error.');
-    expect(wide.mission).not.toContain('--area');
+    expect(wide.mission).toContain('--class unchecked-error --area "*"');
     // An area that is not a plain path is left to --from-task, which reads it from the task's source.
     const odd = R.proposalTask(entry({ key: 'unchecked-error@src/a"b', area: 'src/a"b' }), { id: 'GATE-4', record: RECORD });
     expect(odd.mission).toContain('--class unchecked-error');

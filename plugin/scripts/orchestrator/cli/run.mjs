@@ -136,22 +136,30 @@ function launchDescriptors(descriptors, { scratch = null, reason = 'fill', rollb
     // CONTEXTPACK-CALLERS-1: pre-generate context-pack.md for externally launched worktrees (best effort).
     if (scratch && prep.worktree && fs.existsSync(prep.worktree)) {
       try {
-        const task = (read().tasks ?? []).find((x) => x.id === d.task_id);
-        const owned = [...(task?.owned_files ?? []), ...(task?.shared_patch ?? [])].filter((p) => typeof p === 'string');
+        const qPath = path.join(FOLDER, 'queue.json');
+        const qObj = fs.existsSync(qPath) ? JSON.parse(fs.readFileSync(qPath, 'utf8').replace(/^\uFEFF/, '')) : { tasks: [] };
+        const task = (qObj.tasks ?? []).find((x) => x.id === d.task_id);
+        const ownedFiles = [...(task?.owned_files ?? []), ...(task?.shared_patch ?? [])].filter((p) => typeof p === 'string');
         const packDir = path.join(scratch, d.track_id ?? d.task_id);
-        if (owned.length && !fs.existsSync(path.join(packDir, 'context-pack.md'))) {
+        if (task) {
           const CP = require('./lib/contextPack.js');
           const MP = require('./lib/missionPath.js');
           const mission = CP.missionBody(task?.mission, (m) => MP.readMissionText(m, { roots: [prep.worktree, GIT_ROOT], dataFolder: FOLDER }));
-          CP.writeContextPackSync({
-            root: prep.worktree,
-            track: d.track_id ?? d.task_id,
-            owned,
-            reads: task?.reads ?? [],
-            mission,
-            folder: packDir,
-            runFiles: CONFIG.tests?.runFiles ?? null,
-          });
+          const missionText = [mission, ...(task?.reads ?? [])].filter((s) => typeof s === 'string').join('\n');
+          const { owned, navOnly } = CP.ownedOrCandidates(ownedFiles, missionText, (p) => fs.existsSync(path.join(prep.worktree, p)));
+          if (owned.length) {
+            CP.writeContextPackSync({
+              root: prep.worktree,
+              track: d.track_id ?? d.task_id,
+              owned,
+              reads: task?.reads ?? [],
+              navOnly,
+              mission,
+              folder: packDir,
+              runFiles: CONFIG.tests?.runFiles ?? null,
+              skipExisting: true,
+            });
+          }
         }
       } catch {
         // error-ignored: context pack is best-effort navigation only

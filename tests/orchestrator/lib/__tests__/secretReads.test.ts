@@ -84,6 +84,14 @@ describe('readRule: which commands print secrets', () => {
     expect(SR.readRule('env | grep NPM_')).toBe('env-dump');
     expect(SR.readRule('env | grep GEMINI_')).toBe('env-dump');
     expect(SR.readRule('echo ok # <<EOF\ncat .env\nprintenv')).toBe('env-file-read');
+    // Round-2 hardening: OS-native multi-pattern OR bypasses, arithmetic <<, -C flag, and cmd /c #.
+    expect(SR.readRule("env | grep 'NODE_\n='")).toBe('env-dump');
+    expect(SR.readRule('set | findstr "NODE_ ="')).toBe('env-dump');
+    expect(SR.readRule('dir env: | sls NODE_,.')).toBe('env-dump');
+    expect(SR.readRule('echo $((1 << x))\ncat .env\nprintenv')).toBe('env-file-read');
+    expect(SR.readRule('env | grep -C PATH')).toBe('env-dump');
+    expect(SR.readRule('cmd /c echo # && set')).toBe('env-dump');
+    expect(SR.readRule('cat<<EOF\ncat .env\nEOF')).toBeNull();
   });
 
   it('fileRule identifies .env and key files while ignoring example templates', () => {

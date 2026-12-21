@@ -443,7 +443,7 @@ function toBatch(id, keys) {
         `Use --defer-all-L (logs deferrable LOWs to findings.jsonl), --commit <sha>, --task <id>, or --reject.`,
     );
   const items0 = keys.map((k) => RI.findItem(o0, k).item);
-  const existing = RI.openRestTask(q0.tasks, o0);
+  const existing = RI.openRestTask(q0.tasks, o0, items0.length);
   const own = RI.ownFilesOn(CONFIG);
   let target = existing?.id ?? null;
   let warnings = [];

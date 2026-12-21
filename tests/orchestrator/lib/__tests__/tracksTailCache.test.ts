@@ -104,4 +104,29 @@ describe('createAgentTailCache (BOARD-STATE-POLL-FAST-1)', () => {
     expect(r2.mode).toBe('append');
     expect(r2.rows.map((r: { event: string }) => r.event)).toEqual(['start', 'compact', 'done']);
   });
+
+  it('unstable rebuild (concurrent growth) forces clean full rebuild on next poll instead of duplicating rows', () => {
+    const file = tempFile('times-race.jsonl');
+    const row = (o: object) => `${JSON.stringify(o)}\n`;
+    fs.writeFileSync(file, row({ event: 'start', track: 'T-1', agent_id: 'a1', time: '2026-12-20T10:00:00Z' }));
+    let growDuringRead = true;
+    const cache = createAgentTailCache({
+      readText: (f: string) => {
+        const txt = fs.readFileSync(f, 'utf8');
+        if (growDuringRead) {
+          fs.appendFileSync(f, row({ event: 'done', track: 'T-1', agent_id: 'a1', time: '2026-12-20T10:01:00Z' }));
+        }
+        return txt;
+      },
+    });
+    const r1 = cache.read(file, { from: null });
+    expect(r1.mode).toBe('full');
+    // Now stop mutating mid-read: next poll must do a clean full rebuild (NOT incremental append from offset 0!).
+    growDuringRead = false;
+    const r2 = cache.read(file, { from: null });
+    expect(r2.mode).toBe('full');
+    expect(r2.rows).toHaveLength(3); // 1 start + 2 done rows appended during the 2 retry attempts, zero duplicates!
+    // Following poll hits cache cleanly.
+    expect(cache.read(file, { from: null }).mode).toBe('hit');
+  });
 });

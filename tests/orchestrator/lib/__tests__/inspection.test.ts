@@ -323,5 +323,15 @@ describe('the lines and the board data', () => {
       { id: 'INSP-54', status: 'cancelled', remarks: 'cancelled; will be merged into a future task' },
     ]);
     expect(prose.state.entries[id2].status).toBe('rejected');
+    // Remarks-only fallback (no merged_from) resolves auto-generated batch IDs like KS-S42, and rejects lowercase prose like phase-2.
+    const remarksOnly = scan(r2.state, rows, [
+      { id: 'INSP-54', status: 'cancelled', remarks: '2026-12-20 packed into KS-S42.' },
+      { id: 'KS-S42', status: 'done' },
+    ]);
+    expect(remarksOnly.state.entries[id2].status).toBe('built');
+    const lowerProse = scan(r2.state, rows, [
+      { id: 'INSP-54', status: 'cancelled', remarks: 'cancelled; merged into phase-2' },
+    ]);
+    expect(lowerProse.state.entries[id2].status).toBe('rejected');
   });
 });

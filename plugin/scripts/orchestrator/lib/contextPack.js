@@ -1271,6 +1271,8 @@ function writeContextPackSync(o) {
     return r.error || (r.status !== 0 && r.status !== 1) ? null : { status: r.status, out: r.stdout ?? '' };
   };
   try {
+    const outFile = path.join(o.folder, 'context-pack.md');
+    if (o.skipExisting && fs.existsSync(outFile)) return { file: outFile, ms: 0, cut: [] };
     const owned = [...new Set((o.owned ?? []).map(posix).filter(Boolean))];
     if (!owned.length) return { ms: 0, cut: [] };
     const codeStems = searchStems(owned.filter((p) => !isPattern(p)));

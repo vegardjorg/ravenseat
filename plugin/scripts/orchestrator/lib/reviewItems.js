@@ -1061,17 +1061,20 @@ function totalRestItems(t) {
 }
 
 /** An open review-rest task in the same project and domain (below MAX_REST_ITEMS), to add to instead of making another one. */
-function openRestTask(tasks, source) {
+function openRestTask(tasks, source, incoming = 0) {
   return (
-    (tasks ?? []).find(
-      (t) =>
-        t?.id !== source.id &&
-        (t.labels ?? []).includes(REST_LABEL) &&
-        ['waiting', 'proposed'].includes(t.status) &&
-        (t.project ?? null) === (source.project ?? null) &&
-        (t.domain ?? null) === (source.domain ?? null) &&
-        totalRestItems(t) < MAX_REST_ITEMS,
-    ) ?? null
+    (tasks ?? []).find((t) => {
+      if (
+        t?.id === source.id ||
+        !(t.labels ?? []).includes(REST_LABEL) ||
+        !['waiting', 'proposed'].includes(t.status) ||
+        (t.project ?? null) !== (source.project ?? null) ||
+        (t.domain ?? null) !== (source.domain ?? null)
+      )
+        return false;
+      const n = totalRestItems(t);
+      return n < MAX_REST_ITEMS && (incoming <= 0 || n === 0 || n + incoming <= MAX_REST_ITEMS);
+    }) ?? null
   );
 }
 

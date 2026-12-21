@@ -58,7 +58,7 @@ function packedStatusOf(t, tasks) {
   if (!t || t.status !== 'cancelled') return t?.status;
   const host = (tasks ?? []).find((x) => Array.isArray(x?.merged_from) && x.merged_from.includes(t.id));
   if (host) return host.status;
-  const m = /(?:merged|packed) into ([A-Z][A-Za-z0-9_.-]*-\d+[A-Za-z0-9_.-]*)/i.exec(String(t.remarks ?? ''));
+  const m = /\b(?:[Mm]erged|[Pp]acked) into ([A-Z][A-Z0-9_.-]*-[A-Za-z]*\d+[A-Za-z0-9_.-]*|[a-z][a-z0-9_.-]*-[A-Z]+\d+[A-Za-z0-9_.-]*)/.exec(String(t.remarks ?? ''));
   if (!m) return t.status;
   const hostId = m[1].replace(/[.,;:]+$/, '');
   const named = (tasks ?? []).find((x) => x?.id === hostId);

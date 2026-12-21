@@ -379,7 +379,8 @@ function lines(registry, rows, { cli = 'ravenseat', file = DEFAULT_FILE } = {}) 
   for (const g of list) {
     out.push(`  ${g.id}  [${g.kind}] ${g.title} (${g.status}, built ${g.built}${g.task ? ` by ${g.task}` : ''})`);
     out.push(`      ${g.explain}`);
-    const cls = g.against?.class ? `class ${g.against.class} ${g.against.area ? `in ${g.against.area}` : 'across the project'}` : null;
+    const scope = g.against?.area === PROJECT_AREA ? 'across the project' : g.against?.area ? `in ${g.against.area}` : '(no area)';
+    const cls = g.against?.class ? `class ${g.against.class} ${scope}` : null;
     const against = [cls, g.against?.lesson, g.against?.signature ? `signature ${g.against.signature}` : null].filter(Boolean).join('; ');
     if (against) out.push(`      against: ${against}`);
     if (g.command) out.push(`      command: ${g.command}`);

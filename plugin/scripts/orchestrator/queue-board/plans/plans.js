@@ -57,8 +57,9 @@
   // The Roadmap's choices per viewer (layout, group, compact, Details open on the plan page). Only a convenience: with
   // storage blocked the default applies (auto, by the width).
   const ROADMAP_STORAGE = 'queue-board-plans-roadmap';
-  // The Roadmap's scroll boxes (data-scroll): the page part, and the columns on a wide screen (P9).
+  // The Roadmap's scroll boxes (data-scroll): the page part, the columns container, and each column's card list (P9).
   const ROADMAP_SCROLLS = ['roadmap', 'roadmap-columns'];
+  const isRoadmapScroll = (n) => ROADMAP_SCROLLS.includes(n) || String(n).startsWith('roadmap-col:');
 
   const s = {
     data: null,
@@ -454,7 +455,7 @@
     ]);
     // the Roadmap's scroll position survives a visit to a plan page (Back lands where you were); P9: the columns'
     // own scroll box too, up and down and sideways.
-    for (const [n, top, left] of scrolling) if (ROADMAP_SCROLLS.includes(n)) s.roadmapScroll[n] = [top, left];
+    for (const [n, top, left] of scrolling) if (isRoadmapScroll(n)) s.roadmapScroll[n] = [top, left];
 
     room.replaceChildren();
     if (!s.data) {
@@ -539,8 +540,8 @@
         ),
       );
       if (!p)
-        for (const n of ROADMAP_SCROLLS)
-          if (s.roadmapScroll[n] && !scrolling.some(([x]) => x === n)) scrolling.push([n, ...s.roadmapScroll[n]]);
+        for (const [n, pos] of Object.entries(s.roadmapScroll))
+          if (isRoadmapScroll(n) && pos && !scrolling.some(([x]) => x === n)) scrolling.push([n, ...pos]);
       afterDrawing(focusKey, cursor, scrolling, false);
       return;
     }

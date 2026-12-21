@@ -182,4 +182,30 @@ describe('QueuePlanTriage.surface (BOLK2-REVIEW-1)', () => {
     expect(inboxState.origin).toBe('all');
     expect(inboxState.project).toBe('');
   });
+
+  it('scopes selection strictly to shownList (never drops off-page rows), clears on search, and keeps bulkError visible', async () => {
+    const entries = Array.from({ length: 60 }, (_, i) => makeInboxEntry(`P-${i}`));
+    // limit=50 renders P-0..P-49, so P-55 is off-page and must not be counted or dropped.
+    const { h, data, posts, inboxState } = harness(entries, {
+      limit: 50,
+      selected: new Set(['P-0', 'P-55']),
+    });
+    const tree = T.surface(h, data);
+    const dropBtn = findAll(tree, (n) => n.tag === 'button' && n.text.startsWith('Drop selected'))[0];
+    expect(dropBtn.text).toBe('Drop selected (1)');
+    await (dropBtn.attrs.onclick as () => Promise<void>)();
+    expect(posts[0].body.ids).toEqual(['P-0']);
+
+    // Typing in search clears selection and bulkError.
+    const search = findAll(tree, (n) => n.tag === 'input' && n.attrs.type === 'search')[0];
+    (search.attrs.oninput as (e: { target: { value: string } }) => void)({ target: { value: 'abc' } });
+    expect((inboxState.selected as Set<string>).size).toBe(0);
+    expect(inboxState.bulkError).toBeNull();
+
+    // bulkError remains rendered even when filtered.length === 0.
+    const errH = harness([makeInboxEntry('P-1')], { query: 'no-hit', bulkError: 'Not dropped: outdated' });
+    const errTree = T.surface(errH.h, errH.data);
+    const alert = findAll(errTree, (n) => n.attrs.role === 'alert')[0];
+    expect(alert?.text).toBe('Not dropped: outdated');
+  });
 });

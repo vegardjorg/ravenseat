@@ -119,7 +119,7 @@ function packedHost(task, tasks, archived) {
   const all = [...(tasks ?? []), ...(isObject(archived) ? Object.values(archived) : [])];
   const byMerged = all.find((x) => Array.isArray(x?.merged_from) && x.merged_from.includes(task.id));
   if (byMerged) return byMerged;
-  const m = /(?:merged|packed) into ([A-Z][A-Za-z0-9_.-]*-\d+[A-Za-z0-9_.-]*)/i.exec(String(task.remarks ?? ''));
+  const m = /\b(?:[Mm]erged|[Pp]acked) into ([A-Z][A-Z0-9_.-]*-[A-Za-z]*\d+[A-Za-z0-9_.-]*|[a-z][a-z0-9_.-]*-[A-Z]+\d+[A-Za-z0-9_.-]*)/.exec(String(task.remarks ?? ''));
   if (!m) return null;
   const hostId = m[1].replace(/[.,;:]+$/, '');
   return taskOf(hostId, tasks, archived) ?? { id: hostId, status: 'done' };
