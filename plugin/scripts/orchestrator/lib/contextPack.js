@@ -52,8 +52,8 @@ const MAX_TESTS = 10; // the mission's "at most 10 files per vitest call"
 const MAX_COMMITS = 5;
 // CTX-MAP-LANG-1: Python, Go and Rust files get the same map from line patterns (no AST): definitions, the candidate
 // search and the test name lookup; their imports are not resolved (tests are found by name or by naming the file).
-const CODE_EXT = /\.(js|mjs|cjs|ts|tsx|jsx|mts|cts|py|go|rs)$/;
-const CODE_GLOBS = ['*.js', '*.mjs', '*.cjs', '*.ts', '*.tsx', '*.jsx', '*.mts', '*.cts', '*.py', '*.go', '*.rs'];
+const CODE_EXT = /\.(js|mjs|cjs|ts|tsx|jsx|mts|cts|py|go|rs|sql)$/;
+const CODE_GLOBS = ['*.js', '*.mjs', '*.cjs', '*.ts', '*.tsx', '*.jsx', '*.mts', '*.cts', '*.py', '*.go', '*.rs', '*.sql'];
 const RESOLVE_EXT = ['', '.ts', '.tsx', '.mjs', '.js', '.cjs', '.json', '/index.ts', '/index.mjs', '/index.js'];
 // JS/TS: __tests__/ and *.test|spec.*; Python: test_*.py and *_test.py; Go: *_test.go; Rust: tests/*.rs.
 const TEST_FILE =
@@ -225,9 +225,13 @@ const LANG_DEFS = {
     re: /^\s*pub(?:\([^)]*\))?\s+(?:(?:async|unsafe|const|extern(?:\s+"[^"]*")?)\s+)*(?:fn|struct|enum|trait|type|const|static|mod|union)\s+([A-Za-z_]\w*)/,
     keep: () => true,
   },
+  sql: {
+    re: /^\s*create\s+(?:or\s+replace\s+)?(?:temp(?:orary)?\s+)?(?:unique\s+)?(?:table|materialized\s+view|view|function|procedure|trigger|policy|type|index)\s+(?:if\s+not\s+exists\s+)?(?:"([^"]+)"|([A-Za-z_][\w."]*))/i,
+    keep: () => true,
+  },
 };
 
-/** The public definitions of a Python, Go or Rust file: [{ name, line }] in file order, each name once (pure). */
+/** The public definitions of a Python, Go, Rust or SQL file: [{ name, line }] in file order, each name once (pure). */
 function langDefs(text, ext) {
   const spec = LANG_DEFS[ext];
   const out = [];
@@ -235,9 +239,10 @@ function langDefs(text, ext) {
   const lines = String(text ?? '').split(/\r?\n/);
   for (let i = 0; i < lines.length; i++) {
     const m = spec.re.exec(lines[i]);
-    if (m && spec.keep(m[1]) && !seen.has(m[1])) {
-      seen.add(m[1]);
-      out.push({ name: m[1], line: i + 1 });
+    const name = m ? (m[1] ?? m[2]) : null;
+    if (name && spec.keep(name) && !seen.has(name)) {
+      seen.add(name);
+      out.push({ name, line: i + 1 });
     }
   }
   return out;
@@ -336,12 +341,97 @@ function exportNames(text, file) {
 }
 
 /**
+ * BYO-MULTILANG-1: parses `compilerOptions.baseUrl` and `compilerOptions.paths` from a `tsconfig.json` (tolerating
+ * JSONC comments and trailing commas). Returns `{ baseUrl, aliases }` or null when absent/invalid. Pure, no I/O.
+ */
+function parseTsconfigPaths(text) {
+  if (typeof text !== 'string' || !text.trim()) return null;
+  try {
+    // Strip // and /* */ comments outside string literals, then trailing commas before } or ].
+    let clean = '';
+    let inStr = false;
+    let esc = false;
+    for (let i = 0; i < text.length; i++) {
+      const ch = text[i];
+      if (inStr) {
+        clean += ch;
+        if (esc) esc = false;
+        else if (ch === '\\') esc = true;
+        else if (ch === '"') inStr = false;
+        continue;
+      }
+      if (ch === '"') {
+        inStr = true;
+        clean += ch;
+        continue;
+      }
+      if (ch === '/' && text[i + 1] === '/') {
+        while (i < text.length && text[i] !== '\n') i++;
+        clean += '\n';
+        continue;
+      }
+      if (ch === '/' && text[i + 1] === '*') {
+        i += 2;
+        while (i < text.length && !(text[i] === '*' && text[i + 1] === '/')) i++;
+        i++;
+        continue;
+      }
+      clean += ch;
+    }
+    const obj = JSON.parse(clean.replace(/,\s*([}\]])/g, '$1'));
+    const co = obj?.compilerOptions;
+    if (!co || typeof co !== 'object') return null;
+    const baseUrl = typeof co.baseUrl === 'string' ? posix(co.baseUrl).replace(/\/+$/, '') : '';
+    const aliases = [];
+    if (co.paths && typeof co.paths === 'object') {
+      for (const [pattern, rawTargets] of Object.entries(co.paths)) {
+        if (!Array.isArray(rawTargets) || !rawTargets.length) continue;
+        const star = pattern.indexOf('*');
+        const prefix = star >= 0 ? pattern.slice(0, star) : pattern;
+        const suffix = star >= 0 ? pattern.slice(star + 1) : '';
+        const targets = rawTargets.filter((t) => typeof t === 'string').map((t) => posix(t));
+        if (targets.length) aliases.push({ prefix, suffix, wildcard: star >= 0, targets });
+      }
+    }
+    if (!baseUrl && !aliases.length) return null;
+    return { baseUrl, aliases };
+  } catch {
+    return null;
+  }
+}
+
+/**
  * The module specifiers a code file names: from the injected scanner (test-changed.mjs scanCode) when there is one,
- * else a regex over import/export from, import() and require() with a string literal.
+ * else a regex over import/export from, import() and require() with a string literal (plus Python/Go imports when `file` ends in .py/.go).
  * @param {string} text
  * @param {((text: string) => { specs: string[] }) | null} [scan]
+ * @param {string} [file]
  */
-function importSpecs(text, scan) {
+function importSpecs(text, scan, file = '') {
+  const ext = file ? /\.([^.]+)$/.exec(posix(file))?.[1] : null;
+  if (ext === 'py') {
+    const out = [];
+    for (const line of String(text ?? '').split(/\r?\n/)) {
+      const mFrom = /^\s*from\s+(\.{0,3}[A-Za-z0-9_.]*)\s+import\b/.exec(line);
+      if (mFrom && mFrom[1]) {
+        const raw = mFrom[1];
+        const dots = raw.match(/^\.+/)?.[0].length ?? 0;
+        const mod = raw.slice(dots).replace(/\./g, '/');
+        out.push(dots > 0 ? `${dots > 1 ? '../'.repeat(dots - 1) : './'}${mod}` : mod);
+        continue;
+      }
+      const mImp = /^\s*import\s+([A-Za-z_][A-Za-z0-9_.]*)/.exec(line);
+      if (mImp) out.push(mImp[1].replace(/\./g, '/'));
+    }
+    return out;
+  }
+  if (ext === 'go') {
+    const out = [];
+    const reGo = /^\s*(?:import\s+)?(?:[A-Za-z_.]\w*\s+)?"([^"\n]+)"/gm;
+    let m;
+    while ((m = reGo.exec(String(text ?? '')))) out.push(m[1]);
+    return out;
+  }
   if (typeof scan === 'function') {
     try {
       return [...(scan(String(text ?? '')).specs ?? [])];
@@ -356,38 +446,69 @@ function importSpecs(text, scan) {
   return out;
 }
 
-/**
- * The repo files a relative specifier can mean, tried from the file's folder and each folder above it (the cli/context
- * rule in scripts/test-changed.mjs), with the usual extensions. A bare specifier (node:fs, vitest) gives nothing.
- */
-function resolveSpec(from, spec, exists) {
-  return resolveRanked(from, spec, exists).map((r) => r.path);
+/** Tries a normalized candidate path with standard JS/TS extensions + emitted `.js` -> `.ts`/`.tsx` swap. */
+function probeJoined(joined, exists) {
+  if (!joined || joined.startsWith('..')) return null;
+  const swap = /\.([mc]?)js$/.exec(joined);
+  const tries = RESOLVE_EXT.map((ext) => joined + ext);
+  if (swap) tries.push(`${joined.slice(0, -swap[0].length)}.${swap[1]}ts`, ...(swap[1] ? [] : [`${joined.slice(0, -3)}.tsx`]));
+  return tries.find((p) => exists(p)) ?? null;
 }
 
 /**
- * CTX-MAP-FIX-1: resolveSpec with the rank of each match (pure): the plain relative resolution from the file's own
- * folder first (`parent: false`, what Node loads), then the matches from the folders above (`parent: true`, the
- * cli/context rule: a candidate only).
+ * The repo files a relative (or tsconfig alias) specifier can mean, tried from the file's folder and each folder above it (the cli/context
+ * rule in scripts/test-changed.mjs), with the usual extensions.
+ */
+function resolveSpec(from, spec, exists, tsPaths = null) {
+  return resolveRanked(from, spec, exists, tsPaths).map((r) => r.path);
+}
+
+/**
+ * CTX-MAP-FIX-1 + BYO-MULTILANG-1: resolveSpec with the rank of each match (pure): the plain relative resolution from
+ * the file's own folder first (`parent: false`), then tsconfig `paths`/`baseUrl` aliases (`parent: false`), then parent
+ * folders (`parent: true`, candidate only).
  * @returns {{ path: string, parent: boolean }[]}
  */
-function resolveRanked(from, spec, exists) {
-  if (!/^\.\.?\//.test(spec)) return [];
-  const out = [];
-  let dir = dirOf(from);
-  let level = 0;
-  for (;;) {
-    const joined = path.posix.normalize(path.posix.join(dir || '.', spec));
-    if (!joined.startsWith('..')) {
-      // AUD-B1-2 (12g): a TypeScript ESM import names the emitted `.js`; the source is the `.ts` beside it.
-      const swap = /\.([mc]?)js$/.exec(joined);
-      const tries = RESOLVE_EXT.map((ext) => joined + ext);
-      if (swap) tries.push(`${joined.slice(0, -swap[0].length)}.${swap[1]}ts`, ...(swap[1] ? [] : [`${joined.slice(0, -3)}.tsx`]));
-      const hit = tries.find((p) => exists(p));
+function resolveRanked(from, spec, exists, tsPaths = null) {
+  if (/^\.\.?\//.test(spec)) {
+    const out = [];
+    let dir = dirOf(from);
+    let level = 0;
+    for (;;) {
+      const joined = path.posix.normalize(path.posix.join(dir || '.', spec));
+      const hit = probeJoined(joined, exists);
       if (hit) out.push({ path: hit, parent: level > 0 });
+      if (!dir) break;
+      dir = dirOf(dir);
+      level++;
     }
-    if (!dir) break;
-    dir = dirOf(dir);
-    level++;
+    return out;
+  }
+  if (!tsPaths) return [];
+  const out = [];
+  const base = tsPaths.baseUrl && tsPaths.baseUrl !== '.' ? tsPaths.baseUrl : '';
+  for (const al of tsPaths.aliases ?? []) {
+    if (al.wildcard) {
+      if (!spec.startsWith(al.prefix) || (al.suffix && !spec.endsWith(al.suffix))) continue;
+      const mid = spec.slice(al.prefix.length, al.suffix ? spec.length - al.suffix.length : spec.length);
+      for (const tgt of al.targets) {
+        const expanded = tgt.replace('*', mid);
+        const joined = path.posix.normalize(base ? path.posix.join(base, expanded) : expanded);
+        const hit = probeJoined(joined, exists);
+        if (hit && !out.some((x) => x.path === hit)) out.push({ path: hit, parent: false });
+      }
+    } else if (spec === al.prefix) {
+      for (const tgt of al.targets) {
+        const joined = path.posix.normalize(base ? path.posix.join(base, tgt) : tgt);
+        const hit = probeJoined(joined, exists);
+        if (hit && !out.some((x) => x.path === hit)) out.push({ path: hit, parent: false });
+      }
+    }
+  }
+  if (!out.length && base && !spec.startsWith('node:')) {
+    const joined = path.posix.normalize(path.posix.join(base, spec));
+    const hit = probeJoined(joined, exists);
+    if (hit) out.push({ path: hit, parent: false });
   }
   return out;
 }
@@ -569,13 +690,14 @@ function buildPack(o) {
   // Only a specifier whose last part can name an owned file is resolved (each resolve asks exists() per folder level).
   const specNames = new Set(stems);
   for (const f of codeOwned) if (stemOf(f) === 'index' && dirOf(f)) specNames.add(baseName(dirOf(f)));
+  const tsPaths = o.tsPaths !== undefined ? o.tsPaths : parseTsconfigPaths(o.read('tsconfig.json'));
   // Map(owned file -> 'direct' | 'parent'): the plain relative resolution wins; a parent-folder match counts only
   // when the plain one finds no file, and is then a candidate.
   const hitsIn = (c, specs) => {
     const hits = new Map();
     for (const spec of specs) {
       if (!specNames.has(stemOf(spec.replace(/\/+$/, '')))) continue;
-      const ranked = resolveRanked(c, spec, exists);
+      const ranked = resolveRanked(c, spec, exists, tsPaths);
       const use = ranked.length && !ranked[0].parent ? [ranked[0]] : ranked;
       for (const r of use) {
         if (!ownedSet.has(r.path) || r.path === c) continue;
@@ -600,9 +722,9 @@ function buildPack(o) {
     readCount++;
     const text = o.read(c);
     if (text === null || text === undefined) continue;
-    let hits = hitsIn(c, importSpecs(text, null));
+    let hits = hitsIn(c, importSpecs(text, null, c));
     if (hits.size && typeof o.scan === 'function') {
-      if (o.deadline === undefined || now() <= o.deadline) hits = hitsIn(c, importSpecs(text, o.scan));
+      if (o.deadline === undefined || now() <= o.deadline) hits = hitsIn(c, importSpecs(text, o.scan, c));
       else regexOnly++;
     }
     for (const f of codeOwned) {
@@ -1356,6 +1478,7 @@ module.exports = {
   DEFAULT_MAX_CHARS,
   DEFAULT_TIME_LIMIT_MS,
   exportNames,
+  parseTsconfigPaths,
   importSpecs,
   resolveSpec,
   resolveRanked,

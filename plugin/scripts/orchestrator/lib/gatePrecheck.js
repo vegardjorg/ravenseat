@@ -71,6 +71,8 @@ function standardChecks(exists) {
     out.push({ name: 'tsc --noEmit', command: 'npx tsc --noEmit', files: TS_FILES, budgetSec: 180 });
   if (ESLINT_CONFIGS.some((f) => exists(f)) && hasBin(exists, 'eslint'))
     out.push({ name: 'eslint (changed files)', command: 'npx eslint {changed}', files: CODE_FILES, budgetSec: 120 });
+  if ((exists('biome.json') || exists('biome.jsonc')) && hasBin(exists, 'biome'))
+    out.push({ name: 'biome (changed files)', command: 'npx biome check {changed}', files: CODE_FILES, budgetSec: 120 });
   if (hasBin(exists, 'vitest'))
     out.push({
       name: 'related tests (vitest)',
@@ -85,6 +87,15 @@ function standardChecks(exists) {
       files: CODE_FILES,
       budgetSec: 180,
     });
+  // BYO-MULTILANG-1: Python, Go and Rust fast prechecks when the project's marker file exists.
+  if (exists('ruff.toml') || exists('.ruff.toml'))
+    out.push({ name: 'ruff (changed files)', command: 'ruff check {changed}', files: ['*.py'], budgetSec: 120 });
+  if (exists('pyproject.toml') || exists('pytest.ini'))
+    out.push({ name: 'syntax (python py_compile)', command: 'python -m py_compile {file}', files: ['*.py'], budgetSec: 60 });
+  if (exists('go.mod'))
+    out.push({ name: 'go vet', command: 'go vet ./...', files: ['*.go'], budgetSec: 180 });
+  if (exists('Cargo.toml'))
+    out.push({ name: 'cargo check', command: 'cargo check', files: ['*.rs'], budgetSec: 180 });
   return out;
 }
 
