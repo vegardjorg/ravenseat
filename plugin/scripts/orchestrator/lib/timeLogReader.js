@@ -100,12 +100,20 @@ function createTailReader({ readText = null, fsMod = fs, filterLine = null, filt
     }
   };
 
-  /** Reads rows from rotated monthly archive chunks overlapping `from`, reusing parsed immutable chunks across rebuilds. */
-  const readArchiveRows = (file, from) => {
+  /** Normalizes a `from` bound (null, epoch ms, or ISO string) to epoch ms or null. */
+  const toFromMs = (raw) => {
+    if (raw == null) return null;
+    if (typeof raw === 'number') return Number.isFinite(raw) ? raw : null;
+    const ms = Date.parse(String(raw));
+    return Number.isFinite(ms) ? ms : null;
+  };
+
+  /** Reads rows from rotated monthly archive chunks overlapping `fromMs` (with TA.MARGIN_MS), reusing cached immutable chunks. */
+  const readArchiveRows = (file, fromMs) => {
     const out = [];
     const list = TA.archives(file);
     for (const a of list) {
-      if (from != null && a.endMs < from) continue;
+      if (fromMs != null && a.endMs + TA.MARGIN_MS < fromMs) continue;
       const st = safeStat(a.file);
       if (!st) continue;
       const key = `${a.file}\0${st.size}\0${st.mtimeMs}`;
@@ -130,9 +138,10 @@ function createTailReader({ readText = null, fsMod = fs, filterLine = null, filt
 
   function read(file, { from = null } = {}) {
     if (!file) return { rows: [], rev: state.rev, mode: 'empty' };
+    const fromMs = toFromMs(from);
     const st = safeStat(file);
     const sameFile = state.file === file;
-    const fromCovered = state.from != null && (from == null ? state.from === -Infinity : from >= state.from);
+    const fromCovered = state.from != null && (fromMs == null ? state.from === -Infinity : fromMs >= state.from);
     if (sameFile && fromCovered && st && st.size === state.size && st.mtimeMs === state.mtimeMs && st.ino === state.ino) {
       return { rows: state.rows, rev: state.rev, mode: 'hit' };
     }
@@ -184,10 +193,13 @@ function createTailReader({ readText = null, fsMod = fs, filterLine = null, filt
         const pre = attempt === 0 ? st : safeStat(file);
         const parsed = [];
         if (readText) {
-          const text = readText(file, from != null ? { from } : {});
+          const text = readText(file, fromMs != null ? { from: fromMs } : {});
           const post = safeStat(file);
           let off = null;
-          if (!post || (pre && pre.size === post.size && pre.mtimeMs === post.mtimeMs && pre.ino === post.ino)) {
+          const unchanged =
+            (!pre && !post) ||
+            (pre && post && pre.size === post.size && pre.mtimeMs === post.mtimeMs && pre.ino === post.ino);
+          if (unchanged) {
             off = post ? lastCompleteOffset(file, post.size) : 0;
           }
           const safeText = post && off !== null && off < post.size ? trimIncompleteTail(text) : text;
@@ -201,7 +213,7 @@ function createTailReader({ readText = null, fsMod = fs, filterLine = null, filt
           }
         } else {
           // Default archive-aware reader: cache immutable rotated archive chunks, read only current active file.
-          parsed.push(...readArchiveRows(file, from));
+          parsed.push(...readArchiveRows(file, fromMs));
           let curText = '';
           try {
             curText = fsMod.readFileSync(file, 'utf8');
@@ -210,7 +222,10 @@ function createTailReader({ readText = null, fsMod = fs, filterLine = null, filt
           }
           const post = safeStat(file);
           let off = null;
-          if (!post || (pre && pre.size === post.size && pre.mtimeMs === post.mtimeMs && pre.ino === post.ino)) {
+          const unchanged =
+            (!pre && !post) ||
+            (pre && post && pre.size === post.size && pre.mtimeMs === post.mtimeMs && pre.ino === post.ino);
+          if (unchanged) {
             off = post ? lastCompleteOffset(file, post.size) : 0;
           }
           const safeText = post && off !== null && off < post.size ? trimIncompleteTail(curText) : curText;
@@ -229,7 +244,7 @@ function createTailReader({ readText = null, fsMod = fs, filterLine = null, filt
     }
     state = {
       file,
-      from: from ?? -Infinity,
+      from: fromMs ?? -Infinity,
       size: stable && finalSt ? finalSt.size : -1,
       mtimeMs: stable && finalSt ? finalSt.mtimeMs : -1,
       ino: stable && finalSt ? finalSt.ino : null,

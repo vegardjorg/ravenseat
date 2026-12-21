@@ -96,9 +96,11 @@ function declLines(lines) {
   return by;
 }
 
+const { escapeRe } = require('./escapeRe.js');
+
 function defRegex(name) {
   return new RegExp(
-    `^\\s*(?:export\\s+)?(?:default\\s+)?(?:async\\s+)?(?:function\\*?|class|const|let|var|interface|type|enum)\\s+${name.replace(/\$/g, '\\$')}\\b`,
+    `^\\s*(?:export\\s+)?(?:default\\s+)?(?:async\\s+)?(?:function\\*?|class|const|let|var|interface|type|enum)\\s+${escapeRe(name)}\\b`,
   );
 }
 
@@ -226,7 +228,7 @@ const LANG_DEFS = {
     keep: () => true,
   },
   sql: {
-    re: /^\s*create\s+(?:or\s+replace\s+)?(?:temp(?:orary)?\s+)?(?:unique\s+)?(?:table|materialized\s+view|view|function|procedure|trigger|policy|type|index)\s+(?:if\s+not\s+exists\s+)?(?:"([^"]+)"|([A-Za-z_][\w."]*))/i,
+    re: /^\s*create\s+(?:or\s+replace\s+)?(?:temp(?:orary)?\s+)?(?:unique\s+)?(?:table|materialized\s+view|view|function|procedure|trigger|policy|type|index)\s+(?:if\s+not\s+exists\s+)?(?:(?:"([^"]+)"|([A-Za-z_]\w*))\.)?(?:"([^"]+)"|([A-Za-z_]\w*))/i,
     keep: () => true,
   },
 };
@@ -239,7 +241,16 @@ function langDefs(text, ext) {
   const lines = String(text ?? '').split(/\r?\n/);
   for (let i = 0; i < lines.length; i++) {
     const m = spec.re.exec(lines[i]);
-    const name = m ? (m[1] ?? m[2]) : null;
+    let name = null;
+    if (m) {
+      if (ext === 'sql') {
+        const schema = m[1] ?? m[2] ?? '';
+        const obj = m[3] ?? m[4] ?? '';
+        name = schema && obj ? `${schema}.${obj}` : obj;
+      } else {
+        name = m[1] ?? m[2] ?? null;
+      }
+    }
     if (name && spec.keep(name) && !seen.has(name)) {
       seen.add(name);
       out.push({ name, line: i + 1 });
@@ -412,24 +423,59 @@ function importSpecs(text, scan, file = '') {
   if (ext === 'py') {
     const out = [];
     for (const line of String(text ?? '').split(/\r?\n/)) {
-      const mFrom = /^\s*from\s+(\.{0,3}[A-Za-z0-9_.]*)\s+import\b/.exec(line);
+      const mFrom = /^\s*from\s+(\.{0,4}[A-Za-z0-9_.]*)\s+import\s+(.+)$/.exec(line);
       if (mFrom && mFrom[1]) {
         const raw = mFrom[1];
         const dots = raw.match(/^\.+/)?.[0].length ?? 0;
         const mod = raw.slice(dots).replace(/\./g, '/');
-        out.push(dots > 0 ? `${dots > 1 ? '../'.repeat(dots - 1) : './'}${mod}` : mod);
+        const prefix = dots > 0 ? (dots > 1 ? '../'.repeat(dots - 1) : './') : '';
+        if (mod) {
+          out.push(`${prefix}${mod}`);
+        } else if (prefix) {
+          // `from . import a, b` -> `./a`, `./b`
+          const rhs = mFrom[2].replace(/#.*$/, '').replace(/[()]/g, '');
+          for (const part of rhs.split(',')) {
+            const sym = part.trim().split(/\s+as\s+/)[0].trim();
+            if (/^[A-Za-z_]\w*$/.test(sym)) out.push(`${prefix}${sym}`);
+          }
+        }
         continue;
       }
-      const mImp = /^\s*import\s+([A-Za-z_][A-Za-z0-9_.]*)/.exec(line);
-      if (mImp) out.push(mImp[1].replace(/\./g, '/'));
+      const mImp = /^\s*import\s+(.+)$/.exec(line);
+      if (mImp) {
+        const rhs = mImp[1].replace(/#.*$/, '');
+        for (const part of rhs.split(',')) {
+          const mod = part.trim().split(/\s+as\s+/)[0].trim();
+          if (/^[A-Za-z_][A-Za-z0-9_.]*$/.test(mod)) out.push(mod.replace(/\./g, '/'));
+        }
+      }
     }
     return out;
   }
   if (ext === 'go') {
     const out = [];
-    const reGo = /^\s*(?:import\s+)?(?:[A-Za-z_.]\w*\s+)?"([^"\n]+)"/gm;
-    let m;
-    while ((m = reGo.exec(String(text ?? '')))) out.push(m[1]);
+    let inBlock = false;
+    for (const line of String(text ?? '').split(/\r?\n/)) {
+      const stripped = line.replace(/\/\/.*$/, '').trim();
+      if (!stripped) continue;
+      if (inBlock) {
+        if (stripped.startsWith(')')) {
+          inBlock = false;
+          continue;
+        }
+        const m = /^(?:[A-Za-z_.]\w*\s+)?"([^"\n]+)"/.exec(stripped);
+        if (m) out.push(m[1]);
+        continue;
+      }
+      if (/^import\s*\(/.test(stripped)) {
+        inBlock = !stripped.includes(')');
+        const inline = /"([^"\n]+)"/.exec(stripped);
+        if (inline) out.push(inline[1]);
+        continue;
+      }
+      const single = /^import\s+(?:[A-Za-z_.]\w*\s+)?"([^"\n]+)"/.exec(stripped);
+      if (single) out.push(single[1]);
+    }
     return out;
   }
   if (typeof scan === 'function') {
@@ -446,9 +492,14 @@ function importSpecs(text, scan, file = '') {
   return out;
 }
 
-/** Tries a normalized candidate path with standard JS/TS extensions + emitted `.js` -> `.ts`/`.tsx` swap. */
-function probeJoined(joined, exists) {
+const PY_RESOLVE_EXT = Object.freeze(['', '.py', '/__init__.py']);
+
+/** Tries a normalized candidate path with standard JS/TS (or Python) extensions + emitted `.js` -> `.ts`/`.tsx` swap. */
+function probeJoined(joined, exists, extHint = null) {
   if (!joined || joined.startsWith('..')) return null;
+  if (extHint === 'py') {
+    return PY_RESOLVE_EXT.map((ext) => joined + ext).find((p) => exists(p)) ?? null;
+  }
   const swap = /\.([mc]?)js$/.exec(joined);
   const tries = RESOLVE_EXT.map((ext) => joined + ext);
   if (swap) tries.push(`${joined.slice(0, -swap[0].length)}.${swap[1]}ts`, ...(swap[1] ? [] : [`${joined.slice(0, -3)}.tsx`]));
@@ -456,8 +507,8 @@ function probeJoined(joined, exists) {
 }
 
 /**
- * The repo files a relative (or tsconfig alias) specifier can mean, tried from the file's folder and each folder above it (the cli/context
- * rule in scripts/test-changed.mjs), with the usual extensions.
+ * The repo files a relative (or tsconfig alias / Python module) specifier can mean, tried from the file's folder and
+ * each folder above it (the cli/context rule in scripts/test-changed.mjs), with the usual extensions.
  */
 function resolveSpec(from, spec, exists, tsPaths = null) {
   return resolveRanked(from, spec, exists, tsPaths).map((r) => r.path);
@@ -465,22 +516,32 @@ function resolveSpec(from, spec, exists, tsPaths = null) {
 
 /**
  * CTX-MAP-FIX-1 + BYO-MULTILANG-1: resolveSpec with the rank of each match (pure): the plain relative resolution from
- * the file's own folder first (`parent: false`), then tsconfig `paths`/`baseUrl` aliases (`parent: false`), then parent
- * folders (`parent: true`, candidate only).
+ * the file's own folder first (`parent: false`), then Python root/src modules or tsconfig `paths`/`baseUrl` aliases
+ * (`parent: false`), then parent folders (`parent: true`, candidate only).
  * @returns {{ path: string, parent: boolean }[]}
  */
 function resolveRanked(from, spec, exists, tsPaths = null) {
+  const fromExt = from ? /\.([^.]+)$/.exec(posix(from))?.[1] ?? null : null;
   if (/^\.\.?\//.test(spec)) {
     const out = [];
     let dir = dirOf(from);
     let level = 0;
     for (;;) {
       const joined = path.posix.normalize(path.posix.join(dir || '.', spec));
-      const hit = probeJoined(joined, exists);
+      const hit = probeJoined(joined, exists, fromExt);
       if (hit) out.push({ path: hit, parent: level > 0 });
       if (!dir) break;
       dir = dirOf(dir);
       level++;
+    }
+    return out;
+  }
+  if (fromExt === 'py') {
+    const out = [];
+    for (const root of ['', 'src']) {
+      const joined = path.posix.normalize(root ? path.posix.join(root, spec) : spec);
+      const hit = probeJoined(joined, exists, 'py');
+      if (hit && !out.some((x) => x.path === hit)) out.push({ path: hit, parent: false });
     }
     return out;
   }
@@ -489,7 +550,12 @@ function resolveRanked(from, spec, exists, tsPaths = null) {
   const base = tsPaths.baseUrl && tsPaths.baseUrl !== '.' ? tsPaths.baseUrl : '';
   for (const al of tsPaths.aliases ?? []) {
     if (al.wildcard) {
-      if (!spec.startsWith(al.prefix) || (al.suffix && !spec.endsWith(al.suffix))) continue;
+      if (
+        spec.length < al.prefix.length + al.suffix.length ||
+        !spec.startsWith(al.prefix) ||
+        (al.suffix && !spec.endsWith(al.suffix))
+      )
+        continue;
       const mid = spec.slice(al.prefix.length, al.suffix ? spec.length - al.suffix.length : spec.length);
       for (const tgt of al.targets) {
         const expanded = tgt.replace('*', mid);
@@ -687,16 +753,35 @@ function buildPack(o) {
     }
   }
   const ownedSet = new Set(codeOwned);
-  // Only a specifier whose last part can name an owned file is resolved (each resolve asks exists() per folder level).
+  // Only a specifier whose last part can name an owned file (or exact tsconfig alias / Go package dir) is resolved.
   const specNames = new Set(stems);
-  for (const f of codeOwned) if (stemOf(f) === 'index' && dirOf(f)) specNames.add(baseName(dirOf(f)));
+  for (const f of codeOwned) if ((stemOf(f) === 'index' || stemOf(f) === '__init__') && dirOf(f)) specNames.add(baseName(dirOf(f)));
   const tsPaths = o.tsPaths !== undefined ? o.tsPaths : parseTsconfigPaths(o.read('tsconfig.json'));
+  const exactAliases = new Set((tsPaths?.aliases ?? []).filter((a) => !a.wildcard).map((a) => a.prefix));
+  const ownedGoDirs = new Map();
+  for (const f of codeOwned) {
+    if (!f.endsWith('.go')) continue;
+    const d = dirOf(f);
+    if (!d) continue;
+    if (!ownedGoDirs.has(d)) ownedGoDirs.set(d, []);
+    ownedGoDirs.get(d).push(f);
+  }
   // Map(owned file -> 'direct' | 'parent'): the plain relative resolution wins; a parent-folder match counts only
   // when the plain one finds no file, and is then a candidate.
   const hitsIn = (c, specs) => {
     const hits = new Map();
+    const isGo = c.endsWith('.go');
     for (const spec of specs) {
-      if (!specNames.has(stemOf(spec.replace(/\/+$/, '')))) continue;
+      if (isGo && ownedGoDirs.size) {
+        const cleanSpec = spec.replace(/\/+$/, '');
+        for (const [d, goFiles] of ownedGoDirs) {
+          if (cleanSpec === d || cleanSpec.endsWith(`/${d}`)) {
+            for (const gf of goFiles) if (gf !== c) hits.set(gf, 'direct');
+          }
+        }
+        continue;
+      }
+      if (!exactAliases.has(spec) && !specNames.has(stemOf(spec.replace(/\/+$/, '')))) continue;
       const ranked = resolveRanked(c, spec, exists, tsPaths);
       const use = ranked.length && !ranked[0].parent ? [ranked[0]] : ranked;
       for (const r of use) {
@@ -830,7 +915,7 @@ function buildPack(o) {
         nameOnly: ordered(nameTests.get(f)),
         partial,
         partialWhy,
-        imports: importSpecs(text, o.scan ?? null).filter((s) => /^\.\.?\//.test(s)),
+        imports: importSpecs(text, o.scan ?? null, f).filter((s) => /^\.\.?\//.test(s)),
       });
     }
     if (text === null || text === undefined) {
@@ -845,7 +930,7 @@ function buildPack(o) {
     }
     const srcLines = text !== null && text !== undefined && CODE_EXT.test(f) ? text.split(/\r?\n/) : null;
     const nonDefault = srcLines ? ex.filter((e) => e.name !== 'default') : [];
-    const named = srcLines && missionText ? nonDefault.filter((e) => new RegExp(`\\b${e.name.replace(/\$/g, '\\$')}\\b`).test(missionText)) : [];
+    const named = srcLines && missionText ? nonDefault.filter((e) => new RegExp(`\\b${escapeRe(e.name)}\\b`).test(missionText)) : [];
     if (CODE_EXT.test(f) && isTestFile(f)) {
       const cmd = cmdFor([f]);
       lines.push(cmd ? `- test file, run it: \`${cmd}\`` : `- test file: ${unknownRunner([f])}`);
@@ -885,7 +970,7 @@ function buildPack(o) {
         const fnSyms = nonDefault.filter((e) => !named.includes(e) && /\bfunction\b|=>/.test(srcLines[e.line - 1] ?? ''));
         const callSyms = [...named, ...fnSyms].slice(0, MAX_SIGS);
         if (callSyms.length) {
-          const callRes = callSyms.map((s) => ({ name: s.name, call: new RegExp(`\\b${s.name.replace(/\$/g, '\\$')}\\s*\\(`), def: defRegex(s.name) }));
+          const callRes = callSyms.map((s) => ({ name: s.name, call: new RegExp(`\\b${escapeRe(s.name)}\\s*\\(`), def: defRegex(s.name) }));
           const calls = [];
           const seenSite = new Set();
           let totalCalls = 0;
@@ -1069,7 +1154,7 @@ function readyStartBlock(o) {
     const ex = fact.exports.filter((e) => e.name !== 'default');
     const fileLines = (o.read(f) ?? '').split(/\r?\n/);
     const isFn = (e) => /\bfunction\b|=>/.test(fileLines[e.line - 1] ?? '');
-    const named = ex.filter((e) => new RegExp(`\\b${e.name.replace(/\$/g, '\\$')}\\b`).test(mission));
+    const named = ex.filter((e) => new RegExp(`\\b${escapeRe(e.name)}\\b`).test(mission));
     // Every symbol the mission names (up to 3), else one: the first function, else the first export.
     const syms = named.length ? named.slice(0, 3) : [ex.find(isFn) ?? ex[0]].filter(Boolean);
     // AUD-B1-2 (12c): a script or a default-only module has no symbol lines, but still gets its Test and Run lines.
@@ -1078,7 +1163,7 @@ function readyStartBlock(o) {
     for (const [k, sym] of syms.entries()) {
       const sig = (fileLines[sym.line - 1] ?? '').replace(/^\s*export\s+(default\s+)?/, '');
       put(`Def   ${f}:${sym.line}  ${lineClip(sig || sym.name, 90)}`, k ? 3 + 2 * k : 1);
-      const call = new RegExp(`\\b${sym.name.replace(/\$/g, '\\$')}\\s*\\(`);
+      const call = new RegExp(`\\b${escapeRe(sym.name)}\\s*\\(`);
       const def = defRegex(sym.name);
       let use = null;
       let totalUses = 0;

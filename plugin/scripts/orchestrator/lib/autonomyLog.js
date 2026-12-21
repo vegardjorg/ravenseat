@@ -93,19 +93,18 @@ function readRows(folder, { io = nodeFs } = {}) {
 /** Tail window (bytes) scanned by recordDecisions for decline deduplication so pulses never re-parse megabytes. */
 const TAIL_SCAN_BYTES = 128 * 1024;
 
-/** Reads only the last `maxBytes` of the current log file (falling back to readRows when small or io lacks openSync). */
-function readTailRows(folder, { maxBytes = TAIL_SCAN_BYTES, io = nodeFs } = {}) {
-  const file = logFile(folder);
+/** Reads at most the last `maxBytes` of one file, dropping any partial leading line when truncated. */
+function tailFileRows(file, maxBytes, io) {
+  if (maxBytes <= 0) return [];
   let st = null;
   try {
     st = io.statSync(file);
   } catch (e) {
-    if (e?.code === 'ENOENT') return readRows(folder, { io });
+    if (e?.code === 'ENOENT') return [];
     throw e;
   }
-  if (!st || st.size <= maxBytes || typeof io.openSync !== 'function' || typeof io.readSync !== 'function') {
-    return readRows(folder, { io });
-  }
+  if (!st || st.size <= 0) return [];
+  if (st.size <= maxBytes) return parseRows(io.readFileSync(file, 'utf8'));
   let fd = null;
   try {
     const start = st.size - maxBytes;
@@ -129,6 +128,28 @@ function readTailRows(folder, { maxBytes = TAIL_SCAN_BYTES, io = nodeFs } = {}) 
       }
     }
   }
+}
+
+/**
+ * Reads only the last `maxBytes` across `.1` and the active log file (falling back to readRows when io lacks openSync),
+ * so pulses right after rotation never re-parse a full 2 MB `.1` archive.
+ */
+function readTailRows(folder, { maxBytes = TAIL_SCAN_BYTES, io = nodeFs } = {}) {
+  if (typeof io.openSync !== 'function' || typeof io.readSync !== 'function') {
+    return readRows(folder, { io });
+  }
+  const file = logFile(folder);
+  let curSize = 0;
+  try {
+    curSize = io.statSync(file).size;
+  } catch (e) {
+    if (e?.code !== 'ENOENT') throw e;
+  }
+  if (curSize >= maxBytes) return tailFileRows(file, maxBytes, io);
+  const prevBudget = maxBytes - curSize;
+  const prevRows = tailFileRows(`${file}.1`, prevBudget, io);
+  const curRows = curSize > 0 ? tailFileRows(file, curSize, io) : [];
+  return [...prevRows, ...curRows];
 }
 
 /** Appends rows, rotating first when the file would pass maxBytes. Throws on a write error (recordDecisions catches). */

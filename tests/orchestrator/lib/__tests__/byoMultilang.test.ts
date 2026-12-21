@@ -42,40 +42,110 @@ describe('BYO-MULTILANG-1 contextPack', () => {
     expect(pack.text).toContain('src/app/page.tsx');
   });
 
-  it('extracts SQL object definitions and Python/Go import specifiers', () => {
+  it('extracts SQL object definitions (including quoted schema/parens without regex crash) and resolves Python/Go/exact tsconfig imports', () => {
     const sql = [
       'CREATE TABLE IF NOT EXISTS public.users (id uuid);',
+      'CREATE TABLE "public"."accounts" (id uuid);',
       'CREATE OR REPLACE FUNCTION check_role() RETURNS void AS $$ $$;',
-      'CREATE POLICY "users_read" ON public.users FOR SELECT;',
+      'CREATE POLICY "Users (admin)" ON public.users FOR SELECT;',
     ].join('\n');
     expect(CP.exportNames(sql, 'supabase/migrations/001_init.sql')).toEqual([
       { name: 'public.users', line: 1 },
-      { name: 'check_role', line: 2 },
-      { name: 'users_read', line: 3 },
+      { name: 'public.accounts', line: 2 },
+      { name: 'check_role', line: 3 },
+      { name: 'Users (admin)', line: 4 },
     ]);
+    // Regression: SQL names with regex metacharacters like `(admin)` must never crash buildPack.
+    const sqlPack = CP.buildPack({
+      track: 'SQL-1',
+      owned: ['supabase/migrations/001_init.sql'],
+      mission: 'Update Users (admin) policy',
+      read: (p: string) => (p === 'supabase/migrations/001_init.sql' ? sql : null),
+      exists: (p: string) => p === 'supabase/migrations/001_init.sql',
+      grep: () => [],
+    });
+    expect(sqlPack.text).toContain('Users (admin)');
 
-    expect(CP.importSpecs('from app.auth import verify\nimport utils.helpers\n', null, 'api/routes.py')).toEqual([
+    expect(CP.importSpecs('from app.auth import verify\nfrom . import a, b\nimport utils.helpers\n', null, 'api/routes.py')).toEqual([
       'app/auth',
+      './a',
+      './b',
       'utils/helpers',
     ]);
-    expect(CP.importSpecs('import (\n\t"example.com/app/auth"\n)\n', null, 'cmd/server.go')).toEqual([
-      'example.com/app/auth',
-    ]);
+    // Go parser must only read real import blocks/statements, not arbitrary quoted strings in structs/slices.
+    expect(
+      CP.importSpecs(
+        'package main\nimport (\n\t"example.com/app/auth"\n)\nvar msgs = []string{\n\t"not/an/import",\n}\n',
+        null,
+        'cmd/server.go',
+      ),
+    ).toEqual(['example.com/app/auth']);
+
+    // Python and Go importers resolve end-to-end in buildPack.
+    const pyFiles: Record<string, string> = {
+      'app/auth.py': 'def verify_user():\n    return True\n',
+      'api/routes.py': 'from app.auth import verify_user\ndef handle():\n    return verify_user()\n',
+    };
+    const pyPack = CP.buildPack({
+      track: 'PY-1',
+      owned: ['app/auth.py'],
+      read: (p: string) => pyFiles[p] ?? null,
+      exists: (p: string) => Object.hasOwn(pyFiles, p),
+      grep: () => ['api/routes.py'],
+    });
+    expect(pyPack.text).toContain('api/routes.py');
+
+    // Exact non-wildcard tsconfig alias (`"@db": ["src/db/client.ts"]`) resolves in buildPack.
+    const tsFiles: Record<string, string> = {
+      'tsconfig.json': JSON.stringify({ compilerOptions: { paths: { '@db': ['src/db/client.ts'] } } }),
+      'src/db/client.ts': 'export function queryDb() { return 1; }\n',
+      'src/api/orders.ts': "import { queryDb } from '@db';\nexport const run = () => queryDb();\n",
+    };
+    const tsPack = CP.buildPack({
+      track: 'TS-1',
+      owned: ['src/db/client.ts'],
+      read: (p: string) => tsFiles[p] ?? null,
+      exists: (p: string) => Object.hasOwn(tsFiles, p),
+      grep: () => ['src/api/orders.ts'],
+    });
+    expect(tsPack.text).toContain('src/api/orders.ts');
   });
 });
 
 describe('BYO-MULTILANG-1 gatePrecheck & mergeGuard', () => {
-  it('detects Biome, Ruff, Python, Go, and Rust standard prechecks when marker files exist', () => {
+  it('detects Biome, Ruff, Python, Go, and Rust standard prechecks and respects hasTool availability', async () => {
     const has = (list: string[]) => (f: string) => list.includes(f);
     expect(GP.standardChecks(has(['biome.json', 'node_modules/.bin/biome'])).map((c: { command: string }) => c.command)).toContain(
       'npx biome check {changed}',
     );
-    expect(GP.standardChecks(has(['ruff.toml', 'pyproject.toml'])).map((c: { command: string }) => c.command)).toEqual(
+    expect(GP.standardChecks(has(['ruff.toml', 'pyproject.toml']), { platform: 'win32' }).map((c: { command: string }) => c.command)).toEqual(
       expect.arrayContaining(['ruff check {changed}', 'python -m py_compile {file}']),
     );
+    expect(GP.standardChecks(has(['pyproject.toml']), { platform: 'linux' }).map((c: { command: string }) => c.command)).toContain(
+      'python3 -m py_compile {file}',
+    );
+    // When hasTool reports binaries absent, do not emit guaranteed-red checks.
+    expect(
+      GP.standardChecks(has(['ruff.toml', 'pyproject.toml', 'go.mod', 'Cargo.toml']), { hasTool: () => false }).map(
+        (c: { command: string }) => c.command,
+      ),
+    ).toEqual(['node --check {file}']);
     expect(GP.standardChecks(has(['go.mod', 'Cargo.toml'])).map((c: { command: string }) => c.command)).toEqual(
       expect.arrayContaining(['go vet ./...', 'cargo check']),
     );
+    // lintState tracks Python/Go/Rust files so ruff counts as lint ran and unlinted Python reports 'not run'.
+    const pyNoLint = await GP.runPrecheck({
+      checks: [{ name: 'py_compile', command: 'python3 -m py_compile {file}', files: ['*.py'], budgetSec: 60 }],
+      changed: ['app/main.py'],
+      run: () => ({ status: 0, out: '', timedOut: false }),
+    });
+    expect(pyNoLint.lint).toBe('not run');
+    const pyWithRuff = await GP.runPrecheck({
+      checks: [{ name: 'ruff (changed files)', command: 'ruff check {changed}', files: ['*.py'], budgetSec: 60 }],
+      changed: ['app/main.py'],
+      run: () => ({ status: 0, out: '', timedOut: false }),
+    });
+    expect(pyWithRuff.lint).toBe('ran');
   });
 
   it('recognizes Prisma schema, Supabase, Flyway, and Liquibase migration paths', () => {

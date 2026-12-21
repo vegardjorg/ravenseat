@@ -42,6 +42,7 @@ const ERROR_LINES = 12;
 const JS_FILES = ['*.js', '*.mjs', '*.cjs'];
 const TS_FILES = ['*.ts', '*.tsx', '*.mts', '*.cts', 'tsconfig*.json'];
 const CODE_FILES = ['*.js', '*.jsx', '*.mjs', '*.cjs', '*.ts', '*.tsx', '*.mts', '*.cts'];
+const LINT_CODE_FILES = [...CODE_FILES, '*.py', '*.go', '*.rs'];
 const ESLINT_CONFIGS = [
   'eslint.config.js',
   'eslint.config.mjs',
@@ -65,7 +66,8 @@ const hasBin = (exists, name) =>
  * @param {(relPath: string) => boolean} exists
  * @returns {{ name: string, command: string, files?: string[], budgetSec?: number }[]}
  */
-function standardChecks(exists) {
+function standardChecks(exists, { hasTool = null, platform = process.platform } = {}) {
+  const toolOk = (name) => (typeof hasTool === 'function' ? Boolean(hasTool(name)) : true);
   const out = [{ name: 'syntax (node --check)', command: 'node --check {file}', files: JS_FILES, budgetSec: 60 }];
   if (exists('tsconfig.json') && hasBin(exists, 'tsc'))
     out.push({ name: 'tsc --noEmit', command: 'npx tsc --noEmit', files: TS_FILES, budgetSec: 180 });
@@ -87,14 +89,25 @@ function standardChecks(exists) {
       files: CODE_FILES,
       budgetSec: 180,
     });
-  // BYO-MULTILANG-1: Python, Go and Rust fast prechecks when the project's marker file exists.
-  if (exists('ruff.toml') || exists('.ruff.toml'))
+  // BYO-MULTILANG-1: Python, Go and Rust fast prechecks when both marker file and binary are available.
+  if ((exists('ruff.toml') || exists('.ruff.toml')) && toolOk('ruff'))
     out.push({ name: 'ruff (changed files)', command: 'ruff check {changed}', files: ['*.py'], budgetSec: 120 });
-  if (exists('pyproject.toml') || exists('pytest.ini'))
-    out.push({ name: 'syntax (python py_compile)', command: 'python -m py_compile {file}', files: ['*.py'], budgetSec: 60 });
-  if (exists('go.mod'))
+  if (exists('pyproject.toml') || exists('pytest.ini')) {
+    const py =
+      typeof hasTool === 'function'
+        ? hasTool('python3')
+          ? 'python3'
+          : hasTool('python')
+            ? 'python'
+            : null
+        : platform === 'win32'
+          ? 'python'
+          : 'python3';
+    if (py) out.push({ name: 'syntax (python py_compile)', command: `${py} -m py_compile {file}`, files: ['*.py'], budgetSec: 60 });
+  }
+  if (exists('go.mod') && toolOk('go'))
     out.push({ name: 'go vet', command: 'go vet ./...', files: ['*.go'], budgetSec: 180 });
-  if (exists('Cargo.toml'))
+  if (exists('Cargo.toml') && toolOk('cargo'))
     out.push({ name: 'cargo check', command: 'cargo check', files: ['*.rs'], budgetSec: 180 });
   return out;
 }
@@ -105,10 +118,10 @@ function standardChecks(exists) {
  * @param {{ precheck?: unknown, precheckBudgetSec?: unknown } | undefined} gates  config().gates
  * @param {(relPath: string) => boolean} exists
  */
-function checksFrom(gates, exists) {
+function checksFrom(gates, exists, opts = {}) {
   const own = gates?.precheck;
   const budget = Number(gates?.precheckBudgetSec) > 0 ? Number(gates.precheckBudgetSec) : BUDGET_SEC;
-  const list = Array.isArray(own) ? own : standardChecks(exists);
+  const list = Array.isArray(own) ? own : standardChecks(exists, opts);
   const out = [];
   for (const e of list) {
     const c = typeof e === 'string' ? { command: e } : e && typeof e === 'object' ? e : null;
@@ -237,7 +250,7 @@ const LINT_LIKE = /lint|\bbiome\b|\bruff\b/i;
  * `codeFiles` is the count of changed code files.
  */
 function lintState(checks, results, changed) {
-  const codeFiles = changed.filter((f) => matchesAny(f, CODE_FILES)).length;
+  const codeFiles = changed.filter((f) => matchesAny(f, LINT_CODE_FILES)).length;
   if (codeFiles === 0) return { lint: 'no code', codeFiles };
   const linted = results.some((x, i) => ['GREEN', 'RED', 'TIMEOUT'].includes(x.status) && LINT_LIKE.test(`${x.name} ${checks[i]?.command ?? ''}`));
   return { lint: linted ? 'ran' : 'not run', codeFiles };

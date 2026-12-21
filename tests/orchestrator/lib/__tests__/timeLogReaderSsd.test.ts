@@ -53,11 +53,16 @@ describe('TIMELOG-READER-1 createTailReader & archive chunk caching', () => {
     expect(second.rows).toHaveLength(3);
     expect(archReads).toBe(1);
 
-    // Full rebuild triggered by earlier `from` still reuses cached immutable archive chunk!
-    const third = reader.read(active, { from: Date.parse('2026-10-01T00:00:00Z') });
+    // Full rebuild triggered by earlier `from` (including ISO string) still reuses cached immutable archive chunk!
+    const third = reader.read(active, { from: '2026-10-01T00:00:00Z' });
     expect(third.mode).toBe('full');
     expect(third.rows).toHaveLength(3);
     expect(archReads).toBe(1);
+
+    // 7-day margin matches timeLogArchive.readText: a `from` on 2026-12-03 still includes times-2026-11.jsonl!
+    const marginReader = TLR.createAgentTailCache({ fsMod });
+    const withMargin = marginReader.read(active, { from: Date.parse('2026-12-03T00:00:00Z') });
+    expect(withMargin.rows.map((r: { track: string }) => r.track)).toContain('OLD-1');
   });
 });
 

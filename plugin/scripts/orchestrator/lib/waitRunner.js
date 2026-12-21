@@ -68,15 +68,32 @@ let logOverflow = false;
 let logOverflowBytes = 0;
 let finished = false;
 // SSD protection: stop runaway stdout/stderr log loops before they burn tens of gigabytes of SSD TBW.
-const MAX_RUN_LOG_BYTES = process.env.QUEUE_MAX_RUN_LOG_BYTES != null ? Math.max(0, Number(process.env.QUEUE_MAX_RUN_LOG_BYTES) || 0) : 256 * 1024 * 1024;
+// Fail-safe env parsing: only explicit "0" disables the cap; empty/invalid/negative values fall back to 256 MiB.
+const DEFAULT_MAX_RUN_LOG_BYTES = 256 * 1024 * 1024;
+function parseMaxRunLogBytes(raw) {
+  if (raw == null) return DEFAULT_MAX_RUN_LOG_BYTES;
+  const trimmed = String(raw).trim();
+  if (!trimmed) return DEFAULT_MAX_RUN_LOG_BYTES;
+  const n = Number(trimmed);
+  if (!Number.isFinite(n) || n < 0) return DEFAULT_MAX_RUN_LOG_BYTES;
+  return Math.floor(n);
+}
+const MAX_RUN_LOG_BYTES = parseMaxRunLogBytes(process.env.QUEUE_MAX_RUN_LOG_BYTES);
 const LOG_WATCH_MS = Math.max(50, Number(process.env.QUEUE_LOG_WATCH_MS) || 5000);
-function regularFdSize(fd) {
+function regularFdStat(fd) {
   try {
     const st = fs.fstatSync(fd);
-    return st && st.isFile() ? st.size : 0;
+    return st && st.isFile() ? st : null;
   } catch {
-    return 0;
+    return null;
   }
+}
+/** Total bytes across stdout (fd 1) and stderr (fd 2), deduplicating when both point to the same regular file (2>&1). */
+function combinedLogBytes() {
+  const s1 = regularFdStat(1);
+  const s2 = regularFdStat(2);
+  if (s1 && s2 && s1.ino && s2.ino && s1.dev === s2.dev && s1.ino === s2.ino) return Math.max(s1.size, s2.size);
+  return (s1?.size ?? 0) + (s2?.size ?? 0);
 }
 /** Ends the command's tree: POSIX SIGTERM to the group (gates.mjs then ends its own gate command), SIGKILL after 5 s. */
 function endTree() {
@@ -119,12 +136,12 @@ let logWatch = null;
 if (MAX_RUN_LOG_BYTES > 0) {
   logWatch = setInterval(() => {
     if (finished || timedOut || logOverflow) return;
-    const total = regularFdSize(1) + regularFdSize(2);
+    const total = combinedLogBytes();
     if (total > MAX_RUN_LOG_BYTES) {
       logOverflow = true;
       logOverflowBytes = total;
       endTree();
-      setTimeout(() => done(null), 5000).unref();
+      setTimeout(() => done(null), 10_000).unref();
     }
   }, LOG_WATCH_MS);
   logWatch.unref();
