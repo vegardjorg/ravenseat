@@ -325,34 +325,58 @@ function commandMatches(guard, gateCmd) {
 }
 
 /** The measures of one entry from the gate rows (see the header); the stored ones for anything that is not a gate. */
-function measuresFor(guard, rows) {
+function measuresFor(guard, rows, { proofMap = null, gateRows = null } = {}) {
   const stored = isObject(guard?.measures) ? guard.measures : {};
   // The newest sabotage run (lib/guardProve.js), only when there is one, so an entry without keeps its shape.
-  const p = guard?.id ? require('./guardProve.js').latestProof(guard.id, rows) : null;
+  const p = guard?.id
+    ? proofMap
+      ? (proofMap.get(guard.id) ?? null)
+      : require('./guardProve.js').latestProof(guard.id, rows)
+    : null;
   const proof = p ? { proof: p } : {};
-  if (guard?.kind !== 'gate' || !text(guard.command)) return { ...emptyMeasures(), ...stored, ...proof };
+  const cmd = text(guard?.command);
+  if (guard?.kind !== 'gate' || !cmd) return { ...emptyMeasures(), ...stored, ...proof };
+  const runner = text(guard?.runner);
+  const isGuardFile = GUARD_TEST_FILE.test(cmd);
+  const matches = (gateCmd) => {
+    const g = text(gateCmd);
+    if (!g) return false;
+    if (cmd === g) return true;
+    if (runner && runner === g) return true;
+    if (isGuardFile && GUARD_SUITE_RUNNER.test(g)) return true;
+    return false;
+  };
   const since = ms(guard.built) ?? 0;
   let runs = 0;
   let redRuns = 0;
   let caughtSince = 0;
   let lastRed = null;
-  for (const r of rows ?? []) {
-    if (r?.event !== 'gate' || !Array.isArray(r.gates) || !r.gates.some((c) => commandMatches(guard, c))) continue;
+  let lastRedMs = -Infinity;
+  const scan = gateRows ?? (rows ?? []).filter((r) => r?.event === 'gate' && Array.isArray(r.gates));
+  for (const r of scan) {
+    if (!r.gates.some(matches)) continue;
     const t = ms(r.time);
-    const red = Array.isArray(r.failed) && r.failed.some((c) => commandMatches(guard, c));
+    const red = Array.isArray(r.failed) && r.failed.some(matches);
     const after = t != null && t >= since;
     if (after) runs++;
     if (!red) continue;
     redRuns++;
     if (after) caughtSince++;
-    if (t != null && (lastRed == null || t > ms(lastRed))) lastRed = r.time;
+    if (t != null && t > lastRedMs) {
+      lastRed = r.time;
+      lastRedMs = t;
+    }
   }
   return { ...emptyMeasures(), ...stored, runs, redRuns, caughtSince, lastRed, ...proof };
 }
 
 /** Copies of the entries with the measures filled in (the registry is not changed). */
 function withMeasures(registry, rows) {
-  return (registry?.guards ?? []).map((g) => ({ ...g, measures: measuresFor(g, rows) }));
+  const list = registry?.guards ?? [];
+  if (!list.length) return [];
+  const proofMap = require('./guardProve.js').latestProofsMap(rows);
+  const gateRows = (rows ?? []).filter((r) => r?.event === 'gate' && Array.isArray(r.gates));
+  return list.map((g) => ({ ...g, measures: measuresFor(g, rows, { proofMap, gateRows }) }));
 }
 
 /** One line of measures, or null when there are none. */

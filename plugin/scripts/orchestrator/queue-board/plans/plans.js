@@ -455,6 +455,8 @@
     ]);
     // the Roadmap's scroll position survives a visit to a plan page (Back lands where you were); P9: the columns'
     // own scroll box too, up and down and sideways.
+    const wasRoadmap = scrolling.some(([n]) => n === 'roadmap');
+    if (wasRoadmap) s.roadmapScroll = {};
     for (const [n, top, left] of scrolling) if (isRoadmapScroll(n)) s.roadmapScroll[n] = [top, left];
 
     room.replaceChildren();
@@ -539,7 +541,7 @@
           body,
         ),
       );
-      if (!p)
+      if (!p && !wasRoadmap)
         for (const [n, pos] of Object.entries(s.roadmapScroll))
           if (isRoadmapScroll(n) && pos && !scrolling.some(([x]) => x === n)) scrolling.push([n, ...pos]);
       afterDrawing(focusKey, cursor, scrolling, false);
@@ -616,7 +618,7 @@
   /** After drawing: scrolling, focus and cursor back, and the chosen row in view (with `scroll`). */
   function afterDrawing(focusKey, cursor, scrolling, scroll) {
     for (const [n, top, left] of scrolling) {
-      const e = room.querySelector(`[data-scroll="${n}"]`);
+      const e = room.querySelector(`[data-scroll="${CSS.escape(n)}"]`);
       if (!e) continue;
       e.scrollTop = top;
       if (left) e.scrollLeft = left;
@@ -1012,6 +1014,10 @@
     addTaskButton: (p) => addTaskButton(p),
     legalOn,
     decisionsLink: () => decisionsLink(),
+    openInbox: ({ query = '', project = '' } = {}) => {
+      Object.assign(s.inbox, { query: String(query ?? ''), project: String(project ?? ''), origin: 'all', limit: 50, selected: new Set(), bulkError: null });
+      useState({ ...s.state, surface: 'inbox', entry: null });
+    },
   };
 
   /** The primary "Add to queue" button for an entry (read.js's dialog), or null when read.js is not loaded. */

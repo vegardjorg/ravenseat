@@ -65,7 +65,7 @@
     if (ist?.selected?.has(p.id)) {
       const nextSel = new Set(ist.selected);
       nextSel.delete(p.id);
-      h.setInbox?.({ selected: nextSel });
+      h.setInbox?.({ selected: nextSel }, { redraw: false });
     }
     h.setTriage({ busy: null, edit: null, decline: null, error: null });
     const text = answer?.message ?? 'Saved.';
@@ -464,7 +464,7 @@
     return days === 0 ? 'today' : `${days}d`;
   }
 
-  async function bulkDrop(h, d, ids) {
+  async function bulkDrop(h, d, ids, activeProject) {
     const ist = h.inbox?.();
     if (!ist || isBusy(h) || !ids.length) return;
     h.setInbox({ bulkBusy: true, bulkError: null });
@@ -483,9 +483,12 @@
       await h.refresh?.();
       return;
     }
-    const next = new Set(ist.selected);
-    for (const id of ids) next.delete(id);
-    h.setInbox({ bulkBusy: false, bulkError: null, selected: next });
+    h.setInbox({
+      bulkBusy: false,
+      bulkError: null,
+      selected: new Set(),
+      ...(activeProject !== undefined ? { project: activeProject } : {}),
+    });
     const text = answer?.message ?? `Dropped ${ids.length} item(s).`;
     const logs = Array.isArray(answer?.log) ? answer.log : answer?.log != null ? [answer.log] : [];
     if (logs.length) {
@@ -515,7 +518,8 @@
     const all = (d?.entries ?? []).filter((p) => V.horizonFor(p) === 'inbox');
     const ist = h.inbox?.() ?? { query: '', origin: 'all', project: '', selected: new Set(), limit: INBOX_PAGE, bulkBusy: false, bulkError: null };
     const isTrack = (p) => p?.inbox?.by === 'track';
-    const hasProp = (p) => Boolean(V.proposalText(p, d ?? {}));
+    const hasProp = (p) =>
+      Boolean(p?.proposal && typeof p.proposal === 'object' && p.proposal.fields && typeof p.proposal.fields === 'object');
     const yoursCount = all.filter((p) => !isTrack(p)).length;
     const trackCount = all.length - yoursCount;
     const propCount = all.filter(hasProp).length;
@@ -547,6 +551,7 @@
     const shownList = filtered.slice(0, ist.limit || INBOX_PAGE);
     const shownIds = new Set(shownList.map((p) => p.id));
     const selected = [...(ist.selected ?? [])].filter((id) => shownIds.has(id));
+    const selectedSet = new Set(selected);
     const remaining = filtered.length - shownList.length;
     const s = st(h);
     const busy = isBusy(h);
@@ -557,8 +562,13 @@
         type: 'button',
         class: `toggles-button${ist.origin === id ? ' active' : ''}`,
         'aria-pressed': ist.origin === id ? 'true' : 'false',
+        'data-focus': `inbox-origin:${id}`,
         text: `${label} (${n})`,
-        onclick: () => h.setInbox({ origin: id, limit: INBOX_PAGE, selected: new Set(), project: activeProject, bulkError: null }),
+        onclick: () =>
+          h.setInbox(
+            { origin: id, limit: INBOX_PAGE, selected: new Set(), project: activeProject, bulkError: null },
+            { focus: `inbox-origin:${id}` },
+          ),
       });
 
     const banner = el(
@@ -613,7 +623,9 @@
             {
               class: 'plans-inbox-project',
               'aria-label': 'Filter by project',
-              onchange: (e) => h.setInbox({ project: e.target.value, limit: INBOX_PAGE, selected: new Set(), bulkError: null }),
+              'data-focus': 'inbox-project',
+              onchange: (e) =>
+                h.setInbox({ project: e.target.value, limit: INBOX_PAGE, selected: new Set(), bulkError: null }, { focus: 'inbox-project' }),
             },
             el('option', { value: '', text: 'All projects', selected: !activeProject }),
             ...projects.map(([name, n]) =>
@@ -623,12 +635,12 @@
         : null,
       el('span', {
         class: 'roadmap-count',
-        text: `${filtered.length} shown`,
+        text: remaining > 0 ? `${shownList.length} of ${filtered.length} shown` : `${filtered.length} shown`,
       }),
     );
 
     const pickable = shownList.slice(0, cap).map((p) => p.id);
-    const allPickable = pickable.length > 0 && pickable.every((id) => selected.includes(id));
+    const allPickable = pickable.length > 0 && pickable.every((id) => selectedSet.has(id));
     const bulkBar =
       canWrite && (filtered.length > 0 || ist.bulkError)
         ? el(
@@ -638,6 +650,7 @@
               ? el('button', {
                   type: 'button',
                   class: 'link-button',
+                  'data-focus': 'inbox-select-visible',
                   text: allPickable
                     ? 'Unselect visible'
                     : shownList.length > cap
@@ -655,7 +668,7 @@
                         return;
                       }
                     }
-                    h.setInbox({ selected: next });
+                    h.setInbox({ selected: next, project: activeProject }, { focus: 'inbox-select-visible' });
                   },
                 })
               : null,
@@ -663,18 +676,20 @@
               ? el('button', {
                   type: 'button',
                   class: 'link-button',
+                  'data-focus': 'inbox-clear-selection',
                   text: 'Clear selection',
                   disabled: busy,
-                  onclick: () => h.setInbox({ selected: new Set(), bulkError: null }),
+                  onclick: () => h.setInbox({ selected: new Set(), project: activeProject, bulkError: null }, { focus: 'inbox-select-visible' }),
                 })
               : null,
             selected.length
               ? el('button', {
                   type: 'button',
                   class: 'button button-outline',
+                  'data-focus': 'inbox-bulk-drop',
                   text: ist.bulkBusy ? 'Dropping …' : `Drop selected (${selected.length})`,
                   disabled: busy,
-                  onclick: () => bulkDrop(h, d, selected),
+                  onclick: () => bulkDrop(h, d, selected, activeProject),
                 })
               : null,
             ist.bulkError ? el('span', { class: 'plans-triage-error', role: 'alert', text: ist.bulkError }) : null,
@@ -687,7 +702,7 @@
       const track = isTrack(p);
       const dup = prop?.merge?.[0] ?? null;
       const expanded = s.edit?.id === p.id || s.decline?.id === p.id || s.error?.id === p.id;
-      const isPicked = selected.includes(p.id);
+      const isPicked = selectedSet.has(p.id);
       return el(
         'li',
         { class: `plans-inbox-item${isPicked ? ' is-selected' : ''}`, 'data-inbox-entry': p.id, 'data-triage': p.id },
@@ -699,6 +714,7 @@
                 type: 'checkbox',
                 class: 'plans-inbox-check',
                 'aria-label': `Select ${p.title || p.id}`,
+                'data-focus': `inbox-check:${p.id}`,
                 checked: isPicked,
                 disabled: busy,
                 onchange: (e) => {
@@ -711,7 +727,7 @@
                       return;
                     }
                   } else next.delete(p.id);
-                  h.setInbox({ selected: next });
+                  h.setInbox({ selected: next, project: activeProject }, { focus: `inbox-check:${p.id}` });
                 },
               })
             : el('span', { class: 'plans-inbox-check' }),
@@ -768,14 +784,20 @@
             el('button', {
               type: 'button',
               class: 'button button-outline',
+              'data-focus': 'inbox-show-more',
               text: `Show ${Math.min(INBOX_PAGE, remaining)} more (${remaining} left)`,
-              onclick: () => h.setInbox({ limit: (ist.limit || INBOX_PAGE) + INBOX_PAGE }),
+              onclick: () =>
+                h.setInbox(
+                  { limit: (ist.limit || INBOX_PAGE) + INBOX_PAGE, selected: new Set(selected), project: activeProject },
+                  { focus: 'inbox-show-more' },
+                ),
             }),
             el('button', {
               type: 'button',
               class: 'link-button',
+              'data-focus': 'inbox-show-all',
               text: `Show all ${filtered.length}`,
-              onclick: () => h.setInbox({ limit: filtered.length }),
+              onclick: () => h.setInbox({ limit: filtered.length, selected: new Set(selected), project: activeProject }),
             }),
           )
         : null;

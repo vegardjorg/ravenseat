@@ -58,7 +58,7 @@ function heldText(id, hold) {
  * `skip`: ids that must not be chosen now (the tasks waiting on an intake triage verdict, lib/queueTriage.js); the
  * next ones in the order take their slots, so the parallelism is kept.
  */
-function selectNext(queue, now = Date.now(), { uncommitted = [], load = null, skip = null } = {}) {
+function selectNext(queue, now = Date.now(), { uncommitted = [], load = null, skip = null, host = null, config = null } = {}) {
   // The unblock lane (guards.js unblocks): the fix task for a red base (added by the base gate or the CI watch) and a task
   // with the label `unblock` are the way out of a stop, so waiting for a free slot could wait for ever. They go ahead of
   // the slot count, the load-aware slots and the review WIP limit. The hard stops (the machine is full, budget,
@@ -81,10 +81,10 @@ function selectNext(queue, now = Date.now(), { uncommitted = [], load = null, sk
   // without parked this is exactly the old filter (pause) and the old sorting (score, id).
   const k = rankingContext(queue, now);
   // BOARD-TIMELINE-SLIM-1: hoist currentHost() and config out of the per-task filter (avoids 650k+ orchestrator.json reads in Timeline).
-  const host = CL.currentHost();
+  const resolvedHost = host ?? CL.currentHost();
   const clientLaunch = require('../clientLaunch.js');
-  const config = cfg();
-  const waitForClient = (o) => clientWait(o, host);
+  const resolvedConfig = config ?? cfg();
+  const waitForClient = (o) => clientWait(o, resolvedHost);
   const candidates = tasks
     .filter(
       (o) =>
@@ -93,7 +93,7 @@ function selectNext(queue, now = Date.now(), { uncommitted = [], load = null, sk
         // PULSE-HOLD-2: a task the owner holds (pulse-check --hold) never starts; the next task gets the slot.
         !holdOf(o) &&
         // A task for another client never takes an agent slot (clientWait); the next task gets the slot.
-        clientLaunch.fillWait(o, config, waitForClient) == null && // CLIENT-LAUNCH-1: a launchable client task takes a fill slot; clientWait itself is unchanged
+        clientLaunch.fillWait(o, resolvedConfig, waitForClient) == null && // CLIENT-LAUNCH-1: a launchable client task takes a fill slot; clientWait itself is unchanged
         blockers(o, tasks, queue.resolved).length === 0 &&
         !uncommittedCollision(o, uncommitted),
     )

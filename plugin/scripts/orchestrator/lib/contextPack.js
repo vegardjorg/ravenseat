@@ -720,10 +720,13 @@ function buildPack(o) {
       lines.push(NOT_READ[st] ?? NOT_READ.missing);
       if (st === 'large' || st === 'unreadable') notes.set(f, st);
     }
+    const srcLines = text !== null && text !== undefined && CODE_EXT.test(f) ? text.split(/\r?\n/) : null;
+    const nonDefault = srcLines ? ex.filter((e) => e.name !== 'default') : [];
+    const named = srcLines && missionText ? nonDefault.filter((e) => new RegExp(`\\b${e.name.replace(/\$/g, '\\$')}\\b`).test(missionText)) : [];
     if (CODE_EXT.test(f) && isTestFile(f)) {
       const cmd = cmdFor([f]);
       lines.push(cmd ? `- test file, run it: \`${cmd}\`` : `- test file: ${unknownRunner([f])}`);
-    } else if (text !== null && text !== undefined && CODE_EXT.test(f)) {
+    } else if (srcLines) {
       const shown = ex.slice(0, MAX_EXPORTS).map((e) => `${e.name}:${e.line}`);
       let extra = '';
       if (ex.length > MAX_EXPORTS) {
@@ -732,10 +735,7 @@ function buildPack(o) {
       }
       lines.push(`- exports (${ex.length}): ${shown.length ? shown.join(', ') : 'none'}${extra}`);
       // CONTEXTPACK-CALLERS-1: 1-line signatures for key exported functions/classes (mission-named first).
-      const srcLines = text.split(/\r?\n/);
-      const nonDefault = ex.filter((e) => e.name !== 'default');
       const isKeyDecl = (e) => /\bfunction\b|\bclass\b|=>/.test(srcLines[e.line - 1] ?? '');
-      const named = missionText ? nonDefault.filter((e) => new RegExp(`\\b${e.name.replace(/\$/g, '\\$')}\\b`).test(missionText)) : [];
       const keySyms = [...named, ...nonDefault.filter((e) => !named.includes(e) && isKeyDecl(e))].slice(0, MAX_SIGS);
       if (keySyms.length) {
         lines.push('- signatures:');
@@ -758,10 +758,7 @@ function buildPack(o) {
       const noImp = partial ? `none found so far (partly searched: ${partialWhy})` : 'none found';
       lines.push(`- imported by (${imp.length}): ${imp.length ? shownImp.join(', ') : noImp}${extra}`);
       // CONTEXTPACK-CALLERS-1: up to MAX_CALLS tagged call sites across importers within stopAt.
-      if (imp.length && ex.length && (o.stopAt === undefined || now() <= o.stopAt)) {
-        const srcLines = String(text ?? '').split(/\r?\n/);
-        const nonDefault = ex.filter((e) => e.name !== 'default');
-        const named = missionText ? nonDefault.filter((e) => new RegExp(`\\b${e.name.replace(/\$/g, '\\$')}\\b`).test(missionText)) : [];
+      if (imp.length && srcLines && nonDefault.length && (o.stopAt === undefined || now() <= o.stopAt)) {
         const fnSyms = nonDefault.filter((e) => !named.includes(e) && /\bfunction\b|=>/.test(srcLines[e.line - 1] ?? ''));
         const callSyms = [...named, ...fnSyms].slice(0, MAX_SIGS);
         if (callSyms.length) {
@@ -769,8 +766,13 @@ function buildPack(o) {
           const calls = [];
           const seenSite = new Set();
           let totalCalls = 0;
-          for (const c of imp) {
-            if (o.stopAt !== undefined && now() > o.stopAt) break;
+          let capped = false;
+          const scanList = imp.slice(0, Math.max(MAX_IMPORTERS, 25));
+          for (const c of scanList) {
+            if (o.stopAt !== undefined && now() > o.stopAt) {
+              capped = true;
+              break;
+            }
             const ct = o.read(c);
             if (!ct) continue;
             const cl = ct.split(/\r?\n/);
@@ -785,11 +787,22 @@ function buildPack(o) {
               seenSite.add(siteKey);
               totalCalls++;
               if (calls.length < MAX_CALLS) calls.push(`  - ${tag} ${c}:${i + 1}  ${lineClip(line, 80)}`);
+              if (totalCalls >= MAX_CALLS * 4) {
+                capped = true;
+                break;
+              }
             }
+            if (capped) break;
           }
+          if (imp.length > scanList.length) capped = true;
           if (calls.length) {
-            const more = totalCalls > calls.length ? ` (+${totalCalls - calls.length} more callers)` : '';
-            lines.push(`- callers (${totalCalls}):${more}`, ...calls);
+            const more =
+              totalCalls > calls.length
+                ? ` (+${totalCalls - calls.length}${capped ? '+' : ''} more callers)`
+                : capped
+                  ? ' (+more importers not scanned)'
+                  : '';
+            lines.push(`- callers (${totalCalls}${capped ? '+' : ''}):${more}`, ...calls);
           }
         }
       }
@@ -939,11 +952,11 @@ function readyStartBlock(o) {
     // AUD-B1-2 (12c): a script or a default-only module has no symbol lines, but still gets its Test and Run lines.
     if (named.length > 3)
       put(`      +${named.length - 3} more symbols named in the mission, not shown: ${named.slice(3).map((e) => e.name).join(', ')}`, 99);
-    const text = o.read(f) ?? '';
     for (const [k, sym] of syms.entries()) {
-      const sig = (text.split(/\r?\n/)[sym.line - 1] ?? '').replace(/^\s*export\s+(default\s+)?/, '');
+      const sig = (fileLines[sym.line - 1] ?? '').replace(/^\s*export\s+(default\s+)?/, '');
       put(`Def   ${f}:${sym.line}  ${lineClip(sig || sym.name, 90)}`, k ? 3 + 2 * k : 1);
       const call = new RegExp(`\\b${sym.name.replace(/\$/g, '\\$')}\\s*\\(`);
+      const def = defRegex(sym.name);
       let use = null;
       let totalUses = 0;
       for (const c of fact.importers) {
@@ -951,7 +964,7 @@ function readyStartBlock(o) {
         if (!ct) continue;
         const cl = ct.split(/\r?\n/);
         for (let i = 0; i < cl.length; i++) {
-          if (call.test(cl[i]) && !/^\s*(\/\/|\*|import\b)/.test(cl[i]) && !defRegex(sym.name).test(cl[i])) {
+          if (call.test(cl[i]) && !/^\s*(\/\/|\*|import\b)/.test(cl[i]) && !def.test(cl[i])) {
             totalUses++;
             if (!use) use = `Use   ${c}:${i + 1}  ${lineClip(cl[i], 80)}`;
             break;

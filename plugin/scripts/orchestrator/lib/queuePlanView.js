@@ -3162,6 +3162,17 @@
    * @param {object} p the plan as /api/plans sends it (proposal: { at, by, fields, merge?, outline? })
    * @param {{ projects?: object, entries?: object[] }} d the payload (project titles, the other plans' titles)
    */
+  const PROPOSAL_TITLES = new WeakMap();
+  function entryTitlesMap(entries) {
+    if (!Array.isArray(entries) || !entries.length) return null;
+    let map = PROPOSAL_TITLES.get(entries);
+    if (!map) {
+      map = new Map(entries.map((q) => [q.id, q.title ?? q.id]));
+      PROPOSAL_TITLES.set(entries, map);
+    }
+    return map;
+  }
+
   function proposalText(p, d = {}) {
     const x = p?.proposal;
     if (!x || typeof x !== 'object' || !x.fields || typeof x.fields !== 'object') return null;
@@ -3177,10 +3188,9 @@
     }
     if (typeof f.maturity === 'string') parts.push(MATURITY[f.maturity] ?? f.maturity);
     if (typeof f.size === 'string') parts.push(`size ${f.size}`);
-    const titles = new Map((d?.entries ?? []).map((q) => [q.id, q.title ?? q.id]));
-    const merge = (Array.isArray(x.merge) ? x.merge : [])
-      .filter((id) => typeof id === 'string')
-      .map((id) => ({ id, title: titles.get(id) ?? null }));
+    const mergeIds = Array.isArray(x.merge) ? x.merge.filter((id) => typeof id === 'string') : [];
+    const titles = mergeIds.length ? entryTitlesMap(d?.entries) : null;
+    const merge = mergeIds.map((id) => ({ id, title: titles?.get(id) ?? null }));
     const reason = typeof f.priority_reason === 'string' ? f.priority_reason.trim() : '';
     const summary = typeof f.summary === 'string' ? f.summary.trim() : '';
     return {

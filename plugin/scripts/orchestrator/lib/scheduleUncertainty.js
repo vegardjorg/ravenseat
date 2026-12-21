@@ -40,6 +40,8 @@ const S = require('./queueStatistics.js');
 const CE = require('./costEstimate.js');
 const TK = require('./timeCost.js');
 const L = require('./queueLogic.js');
+const CL = require('./clients/index.js');
+const { cfg } = require('./logic/base.js');
 
 const MIN = 60_000;
 const DAY = 24 * 60 * MIN;
@@ -102,17 +104,30 @@ const stepKey = (st) => (st.step != null ? `step:${st.step}` : `none:${st.title}
  * The band played `runs` times: per step the drawn ends of its scheduled tasks (the last one), and of the scored set.
  * @returns {{ ends: Map<string, number[]>, steps: object[], whole: number[], scored: number[] }}
  */
-function play(queue, { now, tz, runs, seed, quotaSlots = null, loadSlots = null, scoredIds = null, minSample = MIN_SAMPLE }) {
+function play(queue, { now, tz, runs, seed, quotaSlots = null, loadSlots = null, scoredIds = null, minSample = MIN_SAMPLE, host = null, config = null, responseTimes = null }) {
   const model = SC.ratioModel(queue, { now });
   const pools = poolsOf(queue, { now });
   const rng = F.seededRandom(seed);
   const minutesOf = drawer(pools, minSample, rng);
+  const resolvedHost = host ?? CL.currentHost();
+  const resolvedConfig = config ?? cfg();
+  const resolvedResponseTimes = Array.isArray(responseTimes) ? responseTimes : S.responseTimesOf(queue);
   const ends = new Map();
   const whole = [];
   const scored = [];
   let steps = [];
   for (let i = 0; i < runs; i += 1) {
-    const s = SC.schedule(queue, { now, tz, model, quotaSlots, loadSlots, minutesOf });
+    const s = SC.schedule(queue, {
+      now,
+      tz,
+      model,
+      quotaSlots,
+      loadSlots,
+      minutesOf,
+      host: resolvedHost,
+      config: resolvedConfig,
+      responseTimes: resolvedResponseTimes,
+    });
     if (i === 0) steps = s.steps;
     const byId = new Map(s.tasks.map((r) => [r.id, msOf(r.end)]));
     let wholeEnd = null;
@@ -294,6 +309,8 @@ function backtest(queue, option = {}) {
   let byEnd = 0;
   let skipped = 0;
   const anchor = Math.floor(now / DAY) * DAY + 12 * 60 * MIN;
+  const host = CL.currentHost();
+  const config = cfg();
   for (let k = 1; k <= days; k += 1) {
     const t = anchor - k * DAY;
     if (t >= now) continue;
@@ -303,7 +320,7 @@ function backtest(queue, option = {}) {
       skipped += 1;
       continue;
     }
-    const p = play(copy, { now: t, tz, runs, seed: option.seed ?? SEED, scoredIds: scored.map((x) => x.id) });
+    const p = play(copy, { now: t, tz, runs, seed: option.seed ?? SEED, scoredIds: scored.map((x) => x.id), host, config });
     if (!p.scored.length) {
       skipped += 1;
       continue;

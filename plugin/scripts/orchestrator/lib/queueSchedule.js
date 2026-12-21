@@ -33,6 +33,8 @@ const L = require('./queueLogic.js');
 const CE = require('./costEstimate.js');
 const SQ = require('./queueStatistics.js');
 const CH = require('./queueCapacity.js');
+const CL = require('./clients/index.js');
+const { cfg } = require('./logic/base.js');
 
 const MIN = 60_000;
 /**
@@ -230,11 +232,13 @@ function schedule(queue, option = {}) {
   q.limits = { ...(q.limits ?? {}), maxConcurrent: slots };
 
   // ---- The answer time for an open owner question ----
-  const measured = SQ.responseTimesOf(queue);
+  const measured = Array.isArray(option.responseTimes) ? option.responseTimes : SQ.responseTimesOf(queue);
   const answer =
     measured.length >= SQ.RESPONSE_TIME_MIN_COUNT
       ? { minutes: Math.round(CE.median(measured)), basis: 'measured', n: measured.length }
       : { minutes: DEFAULT_ANSWER_MIN, basis: 'default', n: 0 };
+  const host = option.host ?? CL.currentHost();
+  const config = option.config ?? cfg();
 
   // ---- The step each task has now (focus step, or null for the rest / no focus) ----
   const k0 = L.rankingContext(q, now);
@@ -310,7 +314,7 @@ function schedule(queue, option = {}) {
     }
     const night = L.nightGuard(q, t, tz).stop;
     // withIndex: the lookups are built once per call; the copy only changes between the calls.
-    const chosen = L.withIndex(q.tasks, () => L.selectNext(q, t));
+    const chosen = L.withIndex(q.tasks, () => L.selectNext(q, t, { host, config }));
     if (!night) {
       for (const v of chosen) {
         const o = byId.get(v.id);
@@ -365,15 +369,33 @@ function schedule(queue, option = {}) {
   const tasks = [...rows.values()].sort(
     (x, y) => x.start.localeCompare(y.start) || x.end.localeCompare(y.end) || x.id.localeCompare(y.id),
   );
+  const openByStep = new Map();
+  for (const o of open) {
+    const s = stepOf.get(o.id) ?? null;
+    if (!openByStep.has(s)) openByStep.set(s, []);
+    openByStep.get(s).push(o.id);
+  }
+  const tasksByStep = new Map();
+  for (const r of tasks) {
+    const s = r.step ?? null;
+    if (!tasksByStep.has(s)) tasksByStep.set(s, []);
+    tasksByStep.get(s).push(r);
+  }
   const steps = groups.map((gr) => {
-    const ids = open.filter((o) => (stepOf.get(o.id) ?? null) === gr.step).map((o) => o.id);
-    const done = tasks.filter((r) => ids.includes(r.id));
-    const last = done.length ? Math.max(...done.map((r) => Date.parse(r.end))) : null;
+    const ids = openByStep.get(gr.step) ?? [];
+    const done = tasksByStep.get(gr.step) ?? [];
+    let last = null;
+    for (const r of done) {
+      const endMs = Date.parse(r.end);
+      if (last == null || endMs > last) last = endMs;
+    }
+    let unscheduledCount = 0;
+    for (const id of ids) if (unscheduledIds.has(id)) unscheduledCount += 1;
     return {
       ...gr,
       tasks: ids.length,
       scheduled: done.length,
-      unscheduled: ids.filter((id) => unscheduledIds.has(id)).length,
+      unscheduled: unscheduledCount,
       p50_end: last == null ? null : iso(last),
     };
   });

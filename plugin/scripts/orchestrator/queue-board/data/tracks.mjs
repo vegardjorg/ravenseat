@@ -93,17 +93,24 @@ export function pushVerdict({ batch, cfg, folder, queue: given, health = 'unknow
 export function createAgentTailCache({ readText = TA.readText, fsMod = fs } = {}) {
   let state = { file: null, from: null, size: -1, mtimeMs: -1, ino: null, offset: 0, rev: 0, rows: [] };
   // Keep every row that carries agent_id (start, done, compact, softCheckpoint, contextGuard) so running agents
-  // preserve mid-run labelling and activity signals, while still skipping >95% of non-agent log rows.
+  // preserve mid-run labelling and activity signals, while skipping guard-* telemetry and >95% of non-agent rows.
   const parseAgentLines = (text, out) => {
     for (const line of String(text ?? '').split(/\r?\n/)) {
       if (!line || (!line.includes('"agent_id"') && !line.includes('"start"') && !line.includes('"done"'))) continue;
+      if (/"event"\s*:\s*"guard-/.test(line)) continue;
       try {
         const r = JSON.parse(line);
-        if (r && (r.event === 'start' || r.event === 'done' || r.agent_id)) out.push(r);
+        if (r && !String(r.event ?? '').startsWith('guard-') && (r.event === 'start' || r.event === 'done' || r.agent_id))
+          out.push(r);
       } catch {
         // error-ignored: broken JSONL line skipped
       }
     }
+  };
+  const trimIncompleteTail = (raw) => {
+    const stripped = String(raw ?? '').replace(/\r?\n$/, '');
+    const idx = stripped.lastIndexOf('\n');
+    return idx >= 0 ? stripped.slice(0, idx + 1) : '';
   };
   const safeStat = (file) => {
     try {
@@ -160,7 +167,7 @@ export function createAgentTailCache({ readText = TA.readText, fsMod = fs } = {}
     if (sameFile && fromCovered && st && st.size === state.size && st.mtimeMs === state.mtimeMs && st.ino === state.ino) {
       return { rows: state.rows, rev: state.rev, mode: 'hit' };
     }
-    if (sameFile && fromCovered && st && state.size >= 0 && st.size >= state.offset && (state.ino == null || st.ino == null || st.ino === state.ino)) {
+    if (sameFile && fromCovered && st && state.size >= 0 && st.size >= state.size && (state.ino == null || st.ino == null || st.ino === state.ino)) {
       const delta = st.size - state.offset;
       if (delta === 0) {
         state.size = st.size;
@@ -172,6 +179,7 @@ export function createAgentTailCache({ readText = TA.readText, fsMod = fs } = {}
         const buf = Buffer.allocUnsafe(delta);
         fd = fsMod.openSync(file, 'r');
         const n = readExact(fd, buf, state.offset, delta);
+        if (n < delta) throw new Error('short-read');
         const slice = buf.subarray(0, n);
         const lastNl = slice.lastIndexOf(0x0a);
         if (lastNl >= 0) {
@@ -183,13 +191,11 @@ export function createAgentTailCache({ readText = TA.readText, fsMod = fs } = {}
           }
           state.offset += lastNl + 1;
         }
-        if (n === delta) {
-          state.size = st.size;
-          state.mtimeMs = st.mtimeMs;
-        }
+        state.size = st.size;
+        state.mtimeMs = st.mtimeMs;
         return { rows: state.rows, rev: state.rev, mode: 'append' };
       } catch {
-        // Fall through to full rebuild on transient read error
+        // Fall through to full rebuild on transient read error or concurrent shrink/short-read
       } finally {
         if (fd !== null) {
           try {
@@ -209,17 +215,19 @@ export function createAgentTailCache({ readText = TA.readText, fsMod = fs } = {}
         const pre = attempt === 0 ? st : safeStat(file);
         const parsed = [];
         const text = readText(file, from != null ? { from } : {});
-        parseAgentLines(text, parsed);
         const post = safeStat(file);
+        let off = null;
+        if (!post || (pre && pre.size === post.size && pre.mtimeMs === post.mtimeMs && pre.ino === post.ino)) {
+          off = post ? lastCompleteOffset(file, post.size) : 0;
+        }
+        const safeText = post && off !== null && off < post.size ? trimIncompleteTail(text) : text;
+        parseAgentLines(safeText, parsed);
         rows = parsed;
         finalSt = post;
-        if (!post || (pre && pre.size === post.size && pre.mtimeMs === post.mtimeMs && pre.ino === post.ino)) {
-          const off = post ? lastCompleteOffset(file, post.size) : 0;
-          if (off !== null) {
-            offset = off;
-            stable = true;
-            break;
-          }
+        if (off !== null) {
+          offset = off;
+          stable = true;
+          break;
         }
       }
     } catch {
@@ -412,7 +420,7 @@ export function tracksData(ctx) {
   // reports H>0. The card shows the same verdict as "reviews k/n" before anyone runs merge. The reviewer transcripts are
   // read only when the agents or the receive change (the key), and only the reviewer types: a track transcript is never
   // opened here. review.requireFindings false: no badge, like no gate.
-  let reviewsCache = { key: null, list: [] };
+  let reviewsCache = { fastKey: null, key: null, list: [] };
   /**
    * The rows of a reviewer's transcript the review progress reads (the mission row and the last answer row, as JSONL
    * text: lib/timeCost.js transcriptDigest), streamed in chunks and never held whole (TM-1, lib/clients/claude/transcript.js
@@ -442,12 +450,18 @@ export function tracksData(ctx) {
     if (!tasks.length) return [];
     try {
       const ACT = require('../../lib/trackActivity.js');
-      let rows = [];
+      let tail = { rows: [], rev: 0 };
       try {
-        rows = agentRowsFor(tasks).rows;
+        tail = agentRowsFor(tasks);
       } catch {
         /* no time log: no reviewer has reported */
       }
+      const fastKey = JSON.stringify([
+        tail.rev,
+        tasks.map((o) => [o.id, o.review_at ?? o.t_receive ?? null, o.review_reviewers, o.started ?? o.picked_at ?? o.added_at ?? null]),
+      ]);
+      if (reviewsCache.fastKey === fastKey) return reviewsCache.list;
+      const rows = tail.rows;
       const per = tasks.map((o) => {
         const { secure, uncertainOnes } = L.agentsForTask(rows, o.id, { from: o.started ?? o.picked_at ?? o.added_at ?? null });
         const agents = [...secure, ...uncertainOnes.map((x) => ({ ...x, uncertain: true }))].filter(
@@ -458,7 +472,10 @@ export function tracksData(ctx) {
       const key = JSON.stringify(
         per.map(({ o, agents }) => [o.id, o.review_at ?? o.t_receive ?? null, o.review_reviewers, agents.map((x) => [x.agent, x.row?.time])]),
       );
-      if (reviewsCache.key === key) return reviewsCache.list;
+      if (reviewsCache.key === key) {
+        reviewsCache.fastKey = fastKey;
+        return reviewsCache.list;
+      }
       const root = ACT.transcriptsRoot(MAIN_TREE);
       const list = [];
       for (const { o, agents } of per) {
@@ -474,7 +491,7 @@ export function tracksData(ctx) {
         });
         if (p) list.push({ id: o.id, ...p });
       }
-      reviewsCache = { key, list };
+      reviewsCache = { fastKey, key, list };
       return list;
     } catch (e) {
       console.error(`the review progress failed: ${e?.message ?? e}`);

@@ -92,6 +92,13 @@ function writesByRedirect(u) {
   return false;
 }
 
+// Hoisted module-scope patterns for HOOK-SAFE-TRIM-1 temp task-output shell reads.
+const TEMP_OUTPUT_PATH = /(?:[\\/]|^)claude(?:-\d+)?[\\/][^"'`\s]*[\\/]tasks[\\/][^"'`\s]+\.output\b/i;
+const TEMP_READER = new RegExp(
+  `${AT_START}(?:grep|egrep|fgrep|rg|tail|head|cat|type|gc|get-content|less|more|sed|awk|wc)\\b`,
+  'i',
+);
+
 // Bash only unless `shells` says so: in PowerShell a backtick is the escape sign and $( a plain subexpression.
 // Single-quoted text is literal in bash and is left out (withoutSingleQuoted); the 11.12 sed with backticks also had
 // escaped \n and is caught as a multi-line sed edit below. `mainOnly`: only in the main session (a track stops its own
@@ -105,7 +112,7 @@ const SHAPES = [
   {
     kind: 'heredoc',
     // AUD-B3-6 (B20): `<<` inside double quotes is text (`node -e "1 << n"`); a quoted delimiter (<<"EOF") still counts.
-    test: (c, u) => /<<-?\s*['"]?[A-Za-z_]/.test(withoutQuoted(u)),
+    test: (c, u, uq = withoutQuoted(u)) => /<<-?\s*['"]?[A-Za-z_]/.test(uq),
     fix: 'write the text with the Write tool (a file in the scratchpad), then pass the file path to the command (git commit -F <file>)',
   },
   {
@@ -113,7 +120,7 @@ const SHAPES = [
     // command position (line start or after ; & | or a parenthesis), outside single and double quotes (a commit message
     // "a; mv x y" is text); `git mv` is not one.
     kind: 'file copy or move',
-    test: (c, u) => /(?:^|[;&|(\n])\s*(?:sudo\s+)?(?:cp|mv)\s/.test(withoutQuoted(u)),
+    test: (c, u, uq = withoutQuoted(u)) => /(?:^|[;&|(\n])\s*(?:sudo\s+)?(?:cp|mv)\s/.test(uq),
     fix: 'use Read and Write, or pass the original path to the agent (a file copy or move by hand is not needed)',
   },
   {
@@ -134,7 +141,7 @@ const SHAPES = [
     // 14.12: a hand `git worktree remove` asked for approval in auto mode and stopped the queue for 3 h 10 min.
     kind: 'hand worktree removal',
     // AUD-B3-6 (B20): quoted text (`grep "git worktree remove"`) is no removal.
-    test: (c, u) => /\bgit\b(\s+-C\s+\S+)?\s+worktree\s+remove\b/.test(withoutQuoted(u)),
+    test: (c, u, uq = withoutQuoted(u)) => /\bgit\b(\s+-C\s+\S+)?\s+worktree\s+remove\b/.test(uq),
     fix: 'do not remove worktrees by hand: the after-merge sweep and `ravenseat tidy` (or `ravenseat tidy --worktree <path> --execute`) remove them safely',
   },
   {
@@ -156,9 +163,7 @@ const SHAPES = [
     // HOOK-SAFE-TRIM-1: shelling out (grep/tail/cat/...) on Claude's temp task-output files triggers an outside-workspace dialog.
     kind: 'temp task-output shell read',
     shells: ['bash', 'powershell'],
-    test: (c, u) =>
-      new RegExp(`${AT_START}(?:grep|egrep|fgrep|rg|tail|head|cat|type|gc|get-content|less|more|sed|awk|wc)\\b`, 'i').test(withoutQuoted(u)) &&
-      /(?:[\\/]|^)claude(?:-\d+)?[\\/][^"'`\s]*[\\/]tasks[\\/][^"'`\s]+\.output\b/i.test(c),
+    test: (c, u, uq = withoutQuoted(u)) => TEMP_OUTPUT_PATH.test(c) && TEMP_READER.test(uq),
     fix: 'use the Read tool (with offset and limit) or TaskOutput instead of shelling out to read temp task-output files',
   },
 ];
@@ -173,10 +178,11 @@ function shapeOf(command, o = {}) {
   if (typeof command !== 'string' || !command) return null;
   const shell = o.shell ?? 'bash';
   const unquoted = withoutSingleQuoted(command);
+  const uq = withoutQuoted(unquoted);
   for (const s of SHAPES) {
     if (!(s.shells ?? ['bash']).includes(shell)) continue;
     if (s.mainOnly && o.main !== true) continue;
-    if (s.test(command, unquoted)) return { kind: s.kind, fix: s.fix };
+    if (s.test(command, unquoted, uq)) return { kind: s.kind, fix: s.fix };
   }
   return null;
 }

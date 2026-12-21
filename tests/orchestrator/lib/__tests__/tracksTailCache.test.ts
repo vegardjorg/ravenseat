@@ -129,4 +129,66 @@ describe('createAgentTailCache (BOARD-STATE-POLL-FAST-1)', () => {
     // Following poll hits cache cleanly.
     expect(cache.read(file, { from: null }).mode).toBe('hit');
   });
+
+  it('PERF-HOTPATH-1: excludes guard-* telemetry rows with agent_id, rebuilds on shrink between offset and size, avoids duplicates on unterminated valid JSON, and falls back on short-read', () => {
+    const file = tempFile('times-round3.jsonl');
+    const row = (o: object) => `${JSON.stringify(o)}\n`;
+    const completeNoNl = JSON.stringify({ event: 'done', track: 'T-1', agent_id: 'a1', time: '2026-12-20T10:02:00Z' });
+    fs.writeFileSync(
+      file,
+      row({ event: 'start', track: 'T-1', agent_id: 'a1', time: '2026-12-20T10:00:00Z' }) +
+        row({ event: 'guard-deny', guard: 'secrets', agent_id: 'a1', time: '2026-12-20T10:01:00Z' }) +
+        completeNoNl,
+    );
+    const cache = createAgentTailCache();
+    const r1 = cache.read(file, { from: null });
+    expect(r1.mode).toBe('full');
+    // guard-deny is excluded even with agent_id; unterminated trailing line waits for '\n'.
+    expect(r1.rows.map((r: { event: string }) => r.event)).toEqual(['start']);
+
+    // File shrinks slightly while staying >= offset (truncates part of trailing unterminated line): must trigger full rebuild.
+    fs.writeFileSync(
+      file,
+      row({ event: 'start', track: 'T-1', agent_id: 'a1', time: '2026-12-20T10:00:00Z' }) +
+        row({ event: 'guard-log', guard: 'read', agent_id: 'a1', time: '2026-12-20T10:01:00Z' }) +
+        completeNoNl.slice(0, 10),
+    );
+    const rShrink = cache.read(file, { from: null });
+    expect(rShrink.mode).toBe('full');
+    expect(rShrink.rows.map((r: { event: string }) => r.event)).toEqual(['start']);
+
+    // Rewrite with complete unterminated line, then finish with '\n': must yield exactly one 'done' row (zero duplicates).
+    fs.writeFileSync(
+      file,
+      row({ event: 'start', track: 'T-1', agent_id: 'a1', time: '2026-12-20T10:00:00Z' }) + completeNoNl,
+    );
+    cache.reset();
+    const rBeforeNl = cache.read(file, { from: null });
+    expect(rBeforeNl.rows.map((r: { event: string }) => r.event)).toEqual(['start']);
+    fs.appendFileSync(file, '\n');
+    const rAfterNl = cache.read(file, { from: null });
+    expect(rAfterNl.mode).toBe('append');
+    expect(rAfterNl.rows.map((r: { event: string }) => r.event)).toEqual(['start', 'done']);
+
+    // Short-read during append must fall back to full rebuild without corrupting rows.
+    let shortOnce = false;
+    const shortFs = {
+      ...fs,
+      readSync(fd: number, buf: Buffer, offset: number, length: number, position: number | null) {
+        if (shortOnce) {
+          shortOnce = false;
+          return 0;
+        }
+        return fs.readSync(fd, buf, offset, length, position);
+      },
+    };
+    const cacheShort = createAgentTailCache({ fsMod: shortFs });
+    const s1 = cacheShort.read(file, { from: null });
+    expect(s1.rows).toHaveLength(2);
+    fs.appendFileSync(file, row({ event: 'start', track: 'T-2', agent_id: 'a2', time: '2026-12-20T10:05:00Z' }));
+    shortOnce = true;
+    const s2 = cacheShort.read(file, { from: null });
+    expect(s2.mode).toBe('full');
+    expect(s2.rows).toHaveLength(3);
+  });
 });

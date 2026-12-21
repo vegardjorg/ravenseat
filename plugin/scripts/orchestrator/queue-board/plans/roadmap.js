@@ -338,7 +338,9 @@
             'div',
             { class: 'empty' },
             h.el('p', {
-              text: `${plural(inboxOnly, 'matching plan is', 'matching plans are')} in the Inbox tab.`,
+              text: active
+                ? `${plural(inboxOnly, 'matching plan is', 'matching plans are')} in the Inbox tab.`
+                : `All ${plural(inboxOnly, 'plan is', 'plans are')} in the Inbox tab.`,
             }),
             h.el(
               'div',
@@ -347,7 +349,13 @@
                 type: 'button',
                 class: 'button button-outline',
                 text: `Open Inbox (${inboxOnly})`,
-                onclick: () => h.use({ surface: 'inbox', entry: null }),
+                onclick: () =>
+                  h.openInbox
+                    ? h.openInbox({
+                        query: t.search ?? '',
+                        project: t.filter?.project?.length === 1 ? t.filter.project[0] : '',
+                      })
+                    : h.use({ surface: 'inbox', entry: null }),
               }),
               t.search
                 ? h.el('button', {
