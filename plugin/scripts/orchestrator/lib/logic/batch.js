@@ -309,12 +309,15 @@ function batchId(pid, register, used, taken = () => false) {
  * @param {{ taken?: (id: string) => boolean }} [o]
  * @returns {{ id: string|null, pid: string, class: string, parts: string[], sum: number, out: boolean }[]}
  */
-function batchSuggestion(queue, { taken = () => false } = {}) {
+function batchSuggestion(queue, { taken = () => false, maxFiles = null, checkCycles = false } = {}) {
   const register = queue.projects ?? {};
   const perId = new Map((queue.tasks ?? []).map((o) => [o.id, o]));
   // An archived task's id is taken too (add refuses it; audit 11.12).
   const used = new Set([...perId.keys(), ...Object.keys(queue.archived ?? {})]);
   const out = [];
+  const fileCap = Number.isInteger(maxFiles) && maxFiles > 0 ? maxFiles : null;
+  const filesOf = (id) =>
+    (perId.get(id)?.owned_files ?? []).map((p) => String(p ?? '').replace(/\\/g, '/').replace(/^\.\//, '')).filter(Boolean);
   // FR-150: a task that holds review items of a task not yet done is left out (batchPack would refuse it anyway); it
   // is proposed again once its sources are done.
   const held = (r) => heldOpenItems(queue.tasks, r.id).length > 0;
@@ -330,25 +333,45 @@ function batchSuggestion(queue, { taken = () => false } = {}) {
     }
     for (const rows of perSp.values()) {
       const packages = [];
-      let cur = { parts: [], sum: 0 };
+      let cur = { parts: [], sum: 0, files: new Set() };
       for (const r of rows) {
-        if (cur.parts.length && cur.sum + r.content_min > g.measure.max && cur.sum >= g.measure.min) {
+        const rFiles = filesOf(r.id);
+        const mergedSize = fileCap ? new Set([...cur.files, ...rFiles]).size : 0;
+        const overMin = cur.sum + r.content_min > g.measure.max && cur.sum >= g.measure.min;
+        const overFiles = fileCap != null && cur.parts.length >= 2 && cur.sum >= g.measure.min && mergedSize > fileCap;
+        if (cur.parts.length && (overMin || overFiles)) {
           packages.push(cur);
-          cur = { parts: [], sum: 0 };
+          cur = { parts: [], sum: 0, files: new Set() };
         }
         cur.parts.push(r.id);
         cur.sum += r.content_min;
+        for (const f of rFiles) cur.files.add(f);
       }
       if (cur.parts.length && cur.sum >= g.measure.min) packages.push(cur);
       for (const p of packages) {
         const alone = p.parts.length === 1;
         const id = alone ? null : batchId(g.pid, register, used, taken);
         if (id) used.add(id);
-        out.push({ id, pid: g.pid, class: g.class, parts: p.parts, sum: p.sum, out: alone });
+        out.push({ id, pid: g.pid, class: g.class, parts: p.parts, sum: p.sum, ...(fileCap != null ? { files: p.files.size } : {}), out: alone });
       }
     }
   }
-  return out;
+  if (!checkCycles || !out.length) return out;
+  const kept = [];
+  let probe = structuredClone(queue);
+  for (const p of out) {
+    if (p.out) {
+      kept.push(p);
+      continue;
+    }
+    const trial = structuredClone(probe);
+    const r = batchPack(trial, p.parts, { newId: p.id, title: null, mission: 'x.md', by: 'probe' });
+    if (!r.error.length) {
+      kept.push(p);
+      probe = trial;
+    }
+  }
+  return kept;
 }
 
 /**

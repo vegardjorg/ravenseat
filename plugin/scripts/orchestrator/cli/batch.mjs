@@ -268,9 +268,13 @@ function byFilePlan(queue) {
 /** The title of a by-file package: the hot file and the parts. */
 const byFileTitle = (p) => cut(`Packed by file ${p.file}: ${p.parts.join(', ')}`, 100);
 
-/** `batch pack --by-file [--execute]`. */
-function cmdBatchByFile(execute) {
+/** `batch pack --by-file [--execute] [--json]`. */
+function cmdBatchByFile(execute, json = false) {
   const plan = byFilePlan(read());
+  if (json && !execute) {
+    console.log(JSON.stringify({ ok: true, dry: true, ...plan }));
+    return;
+  }
   if (!plan.packages.length) {
     console.log('No two small tasks or review rests share an owned file. Nothing to pack by file.');
     for (const d of plan.dropped) console.log(cut(`  not packable: ${d}`, WIDTH));
@@ -301,6 +305,10 @@ function cmdBatchByFile(execute) {
   const r = batchPackExecute((queue) =>
     byFilePlan(queue).packages.map((p) => ({ id: p.id, parts: p.parts, title: byFileTitle(p), out: false })),
   );
+  if (json) {
+    console.log(JSON.stringify({ ok: true, dry: false, packed: r.map((p) => ({ id: p.new?.id ?? p.id, parts: p.cancelled ?? [p.id] })) }));
+    return;
+  }
   for (const p of r) printExecuted(p);
 }
 
@@ -347,10 +355,20 @@ export function cmdBatch() {
         console.log('\nSuggested packages: ravenseat batch pack --auto (executed with --execute).');
     }
   } else if (a.includes('--by-file')) {
-    cmdBatchByFile(a.includes('--execute'));
+    cmdBatchByFile(a.includes('--execute'), a.includes('--json'));
   } else if (a.includes('--auto')) {
     const execute = a.includes('--execute');
-    const proposed = L.batchSuggestion(read(), { taken: missionTaken });
+    const json = a.includes('--json');
+    const rawMaxFiles = val('--max-files');
+    const maxFiles = rawMaxFiles != null ? Number(rawMaxFiles) : BY_FILE_MAX_FILES - 1;
+    if (rawMaxFiles != null && (!Number.isInteger(maxFiles) || maxFiles < 0))
+      die('--max-files must be a non-negative integer (0 = unlimited).');
+    const opts = { taken: missionTaken, maxFiles: maxFiles || null, checkCycles: true };
+    const proposed = L.batchSuggestion(read(), opts);
+    if (json && !execute) {
+      console.log(JSON.stringify({ ok: true, dry: true, maxFiles: maxFiles || null, proposed }));
+      return;
+    }
     if (!proposed.length) {
       console.log('No groups in the batch queue are ready for packing.');
     } else if (!execute) {
@@ -360,15 +378,19 @@ export function cmdBatch() {
           f.out
             ? `  ${f.pid} ${f.class}: ${f.parts[0]} has ${f.sum} min alone; take it out: ` +
                 `ravenseat edit ${f.parts[0]} --json '{"batched":false}'`
-            : `  ${f.pid} ${f.class}, ${f.sum} min: ravenseat batch pack ${f.parts.join(' ')} --id ${f.id}`,
+            : `  ${f.pid} ${f.class}, ${f.sum} min${f.files ? `, ${f.files} file(s)` : ''}: ravenseat batch pack ${f.parts.join(' ')} --id ${f.id}`,
         );
     } else {
       // All the proposals in one write under the lock: all or nothing (the proposals are recomputed inside the lock).
-      const r = batchPackExecute((queue) => L.batchSuggestion(queue, { taken: missionTaken }).map((f) => ({ ...f, title: null })));
+      const r = batchPackExecute((queue) => L.batchSuggestion(queue, opts).map((f) => ({ ...f, title: null })));
+      if (json) {
+        console.log(JSON.stringify({ ok: true, dry: false, packed: r.map((p) => ({ id: p.new?.id ?? p.id, out: !!p.out, parts: p.cancelled ?? [p.id] })) }));
+        return;
+      }
       for (const p of r) printExecuted(p);
     }
   } else {
-    const ids = positional(2, ['--id', '--title', '--expect-changed', '--by']);
+    const ids = positional(2, ['--id', '--title', '--expect-changed', '--by', '--max-files']);
     const newId = val('--id');
     if (!ids.length || !newId) die('batch pack <id> <id> ... --id <new-id> [--title "..."]');
     const r = batchPackExecute(() => [

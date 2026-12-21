@@ -249,6 +249,47 @@ function compareTriage(id) {
 /** `ravenseat triage` (the usage is at the top of queue.mjs). */
 export function cmdTriage() {
   const [id] = positional(1, ['--verdict', '--note', '--by', '--scratchpad', '--plan', '--plan-note', '--plan-files', '--agent', '--transcript']);
+  if (!id && a.includes('--auto')) {
+    const execute = a.includes('--execute');
+    const json = a.includes('--json');
+    const queue = read();
+    const s = triageState(queue);
+    const autoReady = [];
+    const needsLlm = [];
+    for (const item of s.list) {
+      const o = queue.tasks.find((x) => x.id === item.id);
+      const check = T.deterministicPreTriage(o, queue, { config: CONFIG, planNeed: Boolean(item.plan), ...codeGit });
+      if (check.ready) autoReady.push({ id: item.id, reason: check.reason });
+      else needsLlm.push({ id: item.id, reason: check.reason });
+    }
+    const recorded = [];
+    if (execute && autoReady.length) {
+      const head = git(['rev-parse', BASE]);
+      edit((q) => {
+        for (const item of autoReady) {
+          const res = T.recordVerdict(q, item.id, { verdict: 'ready', note: item.reason, by: 'code-auto', head });
+          if (!res.error) recorded.push(item.id);
+        }
+      });
+      for (const rid of recorded) logEvent(ER.triageRow({ task: rid, verdict: 'ready', by: 'code-auto' }));
+      if (recorded.length) pulseCursor(`triage --auto (${recorded.length})`);
+    }
+    if (json) {
+      console.log(JSON.stringify({ ok: true, dry: !execute, recorded, autoReady, needsLlm }));
+      return;
+    }
+    if (!autoReady.length && !needsLlm.length) {
+      console.log('No task needs a triage verdict now.');
+      return;
+    }
+    console.log(
+      `TRIAGE --auto (${execute ? `executed ${recorded.length}` : 'dry-run; add --execute to record'}): ` +
+        `${autoReady.length} auto-ready, ${needsLlm.length} still need LLM triage.`,
+    );
+    for (const x of autoReady) console.log(`  AUTO-READY ${x.id.padEnd(14)} ${x.reason}`);
+    for (const x of needsLlm) console.log(`  LLM-TRIAGE ${x.id.padEnd(14)} ${x.reason}`);
+    return;
+  }
   if (!id) {
     const queue = read();
     const s = triageState(queue);
