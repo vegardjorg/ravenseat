@@ -124,7 +124,29 @@ export function receiveRecord({
   const MDG = require('./lib/mergeDanger.js');
   const DR = require('./lib/deltaReview.js');
   const CC = require('./lib/catalogChecks.js');
+  const RI = require('./lib/reviewItems.js');
   const rules = receiveRules(o0); // VER-1: the rules stamp, read before the lock
+  // L2: diff-verified auto-close of open M/L review items cited via `FIXES <key>` in branch commits.
+  let commitFixes = { closed: [], skipped: [] };
+  if (result?.status !== 'PARTIAL' && reviewBase && reviewTip) {
+    const openML = RI.openItems(o0).filter((x) => x.severity !== 'H' && !x.invalid && x.file);
+    if (openML.length) {
+      const rawLog = git(['log', '--format=%H%x1f%B%x1e', `${reviewBase}..${reviewTip}`]) ?? '';
+      const commits = rawLog
+        .split('\x1e')
+        .map((rec) => {
+          const [sha, ...rest] = rec.trim().split('\x1f');
+          return sha ? { sha: sha.trim(), message: rest.join('\x1f') } : null;
+        })
+        .filter(Boolean);
+      if (commits.some((c) => RI.parseCommitFixes(c.message).length > 0)) {
+        commitFixes = RI.commitFixCloses(o0, {
+          commits,
+          diffFor: (item, sha) => git(['show', '--format=', '-U0', sha, '--', item.file]),
+        });
+      }
+    }
+  }
   // FOLD-2b: the per-part verdict (lib/logic/foldParts.js receiveParts), printed at the end of receive.
   let partLines = [];
   const r = edit((queue) => {
@@ -133,6 +155,17 @@ export function receiveRecord({
     // pinned tip, the same active attempt, the same report. Otherwise the receive is superseded and nothing is written
     // (die exits before edit writes the queue).
     stopOnMovedPin(id, pin, { task: o });
+    if (commitFixes.closed.length && Array.isArray(o.review_items)) {
+      const closedAt = new Date().toISOString();
+      for (const c of commitFixes.closed) {
+        const item = o.review_items.find((x) => x.key === c.key && x.status === 'open');
+        if (!item) continue;
+        item.status = 'closed';
+        item.disposition = { kind: 'fixed', ref: c.ref, note: c.note };
+        item.closed = closedAt;
+        item.by = 'commit-fix';
+      }
+    }
     if (o.status !== 'review') {
       const s = L.setStatus(o, 'review', new Date().toISOString());
       if (s.error) die(s.error);
@@ -240,6 +273,15 @@ export function receiveRecord({
     `${id}: review · ${result ? result.line : 'no RESULT line (read trackReply.md)'}\n` +
       `Package: ${folder} (00-package.md; ${copied.length} file(s), ${dbObjects.length} DB object(s))`,
   );
+  if (commitFixes.closed.length)
+    console.log(
+      `COMMIT-FIX: auto-closed ${commitFixes.closed.length} review item(s) verified in branch diff: ` +
+        commitFixes.closed.map((c) => `${c.key} (${c.ref})`).join(', '),
+    );
+  if (commitFixes.skipped.length)
+    console.log(
+      `COMMIT-FIX SKIPPED: ${commitFixes.skipped.map((s) => `${s.key} (${s.reason})`).join('; ')}`,
+    );
   // The open wiring items: said here, where the merge command is read, since done waits for them.
   const wiringOpen = WI.openItems(r);
   if (wiringOpen.length) {

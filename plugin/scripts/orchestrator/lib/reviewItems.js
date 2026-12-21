@@ -139,6 +139,84 @@ function lineChanged(x, diff) {
   return hunks.some((h) => (h.count === 0 ? n === h.start || n === h.start + 1 : n >= h.start && n < h.start + h.count));
 }
 
+/**
+ * L2: extracts explicit `FIXES <key>` / `CLOSES <key>` review-item references from a commit message.
+ * Accepts comma-separated keys on one line, e.g. `FIXES reviewer#1:M2, reviewer-gap#1:L1`. Pure, no I/O.
+ */
+const COMMIT_FIX_LINE_RE = /(?:^|[\r\n])\s*(?:FIXES|CLOSES)\s+([A-Za-z][\w-]*#\d+:[HML]\d+(?:\s*,\s*[A-Za-z][\w-]*#\d+:[HML]\d+)*)/gi;
+function parseCommitFixes(text) {
+  const out = [];
+  const seen = new Set();
+  for (const m of String(text ?? '').matchAll(COMMIT_FIX_LINE_RE)) {
+    for (const part of m[1].split(',')) {
+      const k = part.trim();
+      if (!k || seen.has(k.toLowerCase())) continue;
+      seen.add(k.toLowerCase());
+      out.push(k);
+    }
+  }
+  return out;
+}
+
+/**
+ * L2: diff-verified auto-close of open M/L review items cited via `FIXES <key>` in branch commits.
+ * Fail-closed safety rules:
+ *   - NEVER auto-closes `H` severity items (must pass reviewer / green delta review).
+ *   - NEVER auto-closes `invalid` items or items without a file path.
+ *   - Only closes when `diffFor(item, sha)` confirms the commit actually touched the item's file/line (`lineChanged`).
+ * Pure (git diff callback injected).
+ * @param {object} o task with `review_items`
+ * @param {{ commits?: { sha: string, message: string }[], diffFor?: (item: object, sha: string) => string|null }} [opts]
+ * @returns {{ closed: { key: string, ref: string, note: string }[], skipped: { key: string, sha: string, reason: string }[] }}
+ */
+function commitFixCloses(o, { commits = [], diffFor = null } = {}) {
+  const closed = [];
+  const skipped = [];
+  if (typeof diffFor !== 'function') return { closed, skipped };
+  const open = openItems(o);
+  if (!open.length || !Array.isArray(commits) || !commits.length) return { closed, skipped };
+  const byKey = new Map();
+  for (const item of open) {
+    byKey.set(String(item.key).toLowerCase(), item);
+    for (const k of item.also ?? []) byKey.set(String(k).toLowerCase(), item);
+  }
+  const matched = new Set();
+  for (const c of commits) {
+    const sha = String(c?.sha ?? '').trim();
+    if (!sha) continue;
+    const keys = parseCommitFixes(c?.message);
+    for (const rawKey of keys) {
+      const item = byKey.get(rawKey.toLowerCase());
+      if (!item || matched.has(item.key)) continue;
+      if (item.severity === 'H') {
+        skipped.push({ key: item.key, sha, reason: 'HIGH findings require reviewer verification' });
+        continue;
+      }
+      if (item.invalid || !item.file) {
+        skipped.push({ key: item.key, sha, reason: 'no file path to verify against diff' });
+        continue;
+      }
+      let diff = null;
+      try {
+        diff = diffFor(item, sha);
+      } catch {
+        diff = null;
+      }
+      if (!lineChanged(item, diff)) {
+        skipped.push({ key: item.key, sha, reason: `commit ${sha.slice(0, 12)} did not change ${item.file}${item.line != null ? `:${item.line}` : ''}` });
+        continue;
+      }
+      matched.add(item.key);
+      closed.push({
+        key: item.key,
+        ref: sha.slice(0, 12),
+        note: `verified FIXES ${item.key} in ${sha.slice(0, 12)}`,
+      });
+    }
+  }
+  return { closed, skipped };
+}
+
 /** The green delta close is always on since SETTINGS-CUT-B (reviewItems.deltaClose is retired); kept for its callers. */
 const deltaCloseOn = () => true;
 
@@ -1098,6 +1176,8 @@ module.exports = {
   itemsFromReport,
   reviewedSha,
   lineChanged,
+  parseCommitFixes,
+  commitFixCloses,
   deltaCloseOn,
   greenDeltaCloses,
   mergeItems,
