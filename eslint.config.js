@@ -279,6 +279,14 @@ const base = [
       'local/no-sync-io-in-loop': 'error',
     },
   },
+  // GUARDS-ROUND4-1 (G9): partial regex escapes crash on parens/brackets (contextPack SQL names).
+  // cli/doctor.mjs is temporarily excluded until active track BOARD-KEY-1 merges on main.
+  {
+    files: ['plugin/scripts/orchestrator/**/*.{js,mjs,cjs}'],
+    ignores: [`${BOARD}/**/*.js`, 'plugin/scripts/orchestrator/cli/doctor.mjs'],
+    plugins: { local },
+    rules: { 'local/no-unsafe-regex-escape': 'error' },
+  },
   // LINT-RULES-2: bug classes from 11.-12.12 as per-file AST rules, in place of the repo scan tests they replace
   // (renameGuard, claudeFolderGate, part 2 of networkTimeLimits, clientNameGate). The source under plugin/, scripts/ and
   // bench/, tests left out (the scans skipped them too).

@@ -1,26 +1,33 @@
-import { describe, it } from 'vitest';
+import { createRequire } from 'node:module';
 import { RuleTester } from 'eslint';
-import rule from './no-new-regexp-in-loop.js';
+import { describe, it } from 'vitest';
+
+const require = createRequire(import.meta.url);
+const rule = require('./no-new-regexp-in-loop.js');
 
 RuleTester.describe = describe;
 RuleTester.it = it;
-RuleTester.itOnly = it.only;
-
-const tester = new RuleTester({ languageOptions: { ecmaVersion: 'latest', sourceType: 'commonjs' } });
+const tester = new RuleTester({ languageOptions: { ecmaVersion: 2022 } });
 
 tester.run('no-new-regexp-in-loop', rule, {
   valid: [
-    'const RE = new RegExp(`${AT_START}cat\\b`, "i"); for (const x of list) RE.test(x);',
-    'for (const name of names) { const re = new RegExp(`\\\\b${name}\\\\b`); re.test(src); }',
-    'items.filter((x) => new RegExp(x.pattern).test(s));',
+    'const re = new RegExp("foo"); for (const x of items) { re.test(x); }',
+    'for (const m of text.matchAll(new RegExp("foo", "g"))) { use(m); }',
+    'for (const x of items) { const fn = () => new RegExp("foo"); register(fn); }',
+    'for (const KEY of keys) { new RegExp(KEY).test(s); }',
+    'for (const x of items) { new RegExp("foo", "g").exec(x); }',
   ],
   invalid: [
     {
-      code: 'for (const x of list) { new RegExp(`${AT_START}cat`, "i").test(x); }',
+      code: 'for (const x of items) { new RegExp("foo").test(x); }',
       errors: [{ messageId: 'hoist' }],
     },
     {
-      code: 'items.filter((c) => new RegExp("foo|bar", "i").test(c));',
+      code: 'items.filter((x) => new RegExp(`^${PREFIX}$`).test(x));',
+      errors: [{ messageId: 'hoist' }],
+    },
+    {
+      code: 'for (const x of items) { [...x.matchAll(new RegExp("foo", "g"))]; }',
       errors: [{ messageId: 'hoist' }],
     },
   ],

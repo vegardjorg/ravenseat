@@ -1,30 +1,36 @@
-import { describe, it } from 'vitest';
+import { createRequire } from 'node:module';
 import { RuleTester } from 'eslint';
-import rule from './no-sync-io-in-loop.js';
+import { describe, it } from 'vitest';
+
+const require = createRequire(import.meta.url);
+const rule = require('./no-sync-io-in-loop.js');
 
 RuleTester.describe = describe;
 RuleTester.it = it;
-RuleTester.itOnly = it.only;
-
-const tester = new RuleTester({ languageOptions: { ecmaVersion: 'latest', sourceType: 'commonjs' } });
+const tester = new RuleTester({ languageOptions: { ecmaVersion: 2022 } });
 
 tester.run('no-sync-io-in-loop', rule, {
   valid: [
-    'const host = CL.currentHost(); const c = cfg(); items.filter((o) => check(o, host, c));',
-    'for (const x of list) { /* sync-io-ok: intentional per-iteration reload */ cfg(); }',
-    'function f() { return CL.currentHost(); }',
+    'const c = cfg(); for (const x of items) { use(c, x); }',
+    'for (const x of cfg().items) { use(x); }',
+    'for (const x of items) { const fn = () => cfg(); register(fn); }',
+    'for (const x of items) { // sync-io-ok: intentional\n cfg(); }',
   ],
   invalid: [
     {
-      code: 'tasks.filter((o) => clientWait(o, CL.currentHost()) == null);',
+      code: 'for (const x of items) { cfg(); }',
       errors: [{ messageId: 'hoistLookup' }],
     },
     {
-      code: 'for (const t of tasks) { const c = cfg(); use(t, c); }',
+      code: 'items.map((x) => CL.currentHost());',
       errors: [{ messageId: 'hoistLookup' }],
     },
     {
-      code: 'tasks.map((t) => QC.config());',
+      code: 'items.sort((a, b) => QC.config(opts).order);',
+      errors: [{ messageId: 'hoistLookup' }],
+    },
+    {
+      code: 'for (const x of items) { require("./queueConfig.js").config(); }',
       errors: [{ messageId: 'hoistLookup' }],
     },
   ],

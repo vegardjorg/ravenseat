@@ -1,28 +1,36 @@
-import { describe, it } from 'vitest';
+import { createRequire } from 'node:module';
 import { RuleTester } from 'eslint';
-import rule from './no-unescaped-attr-selector.js';
+import { describe, it } from 'vitest';
+
+const require = createRequire(import.meta.url);
+const rule = require('./no-unescaped-attr-selector.js');
 
 RuleTester.describe = describe;
 RuleTester.it = it;
-RuleTester.itOnly = it.only;
-
-const tester = new RuleTester({ languageOptions: { ecmaVersion: 'latest', sourceType: 'script' } });
+const tester = new RuleTester({ languageOptions: { ecmaVersion: 2022 } });
 
 tester.run('no-unescaped-attr-selector', rule, {
   valid: [
-    'room.querySelector(`[data-scroll="${CSS.escape(n)}"]`);',
-    'document.querySelectorAll(`[data-focus="${CSS.escape(k)}"]`);',
-    'room.querySelector(`[data-id="${escapeAttr(id)}"]`);',
-    'room.querySelector(".plain-class");',
-    'room.querySelector(`.${cls}`);',
+    'el.querySelector(`[data-scroll="${CSS.escape(n)}"]`)',
+    'el.querySelector(`[data-key="${escapeAttr(a)}-${escapeAttr(b)}"]`)',
+    'el.querySelector(`[data-id="${cssEscape(id)}"]`)',
+    'el.querySelector("[data-scroll=top]")',
   ],
   invalid: [
     {
-      code: 'room.querySelector(`[data-scroll="${n}"]`);',
+      code: 'el.querySelector(`[data-scroll="${n}"]`)',
       errors: [{ messageId: 'unescaped' }],
     },
     {
-      code: "document.querySelectorAll(`[data-entry='${id}']`);",
+      code: 'el.querySelector(`[data-key="${a}-${b}"]`)',
+      errors: [{ messageId: 'unescaped' }, { messageId: 'unescaped' }],
+    },
+    {
+      code: 'el.querySelector(`[data-scroll=${n}]`)',
+      errors: [{ messageId: 'unescaped' }],
+    },
+    {
+      code: 'el.querySelector(`[data-id="${escapeHtml(id)}"]`)',
       errors: [{ messageId: 'unescaped' }],
     },
   ],

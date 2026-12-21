@@ -1,5 +1,6 @@
-// GUARDS-ROUND3-1 (G5): every timeLogArchive.readText(...) call in cli/checks.mjs and queue-board/ must pass a `{ from }`
-// time window (or carry an explicit `// full-history-needed` comment) so dashboards never silently scan megabytes of old logs.
+// GUARDS-ROUND3-1 + ROUND4 (G5): every timeLogArchive.readText(...) call in cli/checks.mjs and queue-board/ must pass
+// a `{ from }` time window in its 2nd argument (or carry an explicit `// full-history-needed` comment). Strips comments
+// before checking arguments so `// rows from log` never silently exempts an unwindowed call.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -9,17 +10,23 @@ import { fileURLToPath } from 'node:url';
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const ORCH = path.join(ROOT, 'plugin', 'scripts', 'orchestrator');
 
+const stripLineComment = (s) => s.replace(/\/\/.*$/, '').replace(/\/\*[\s\S]*?\*\//g, '');
+
 function unwindowedReadTextCalls(src) {
   const bad = [];
   const lines = src.split(/\r?\n/);
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
-    if (!/\b(?:TA|timeLogArchive(?:\.js)?['"]?\))\.readText\s*\(/.test(line)) continue;
+    const codeLine = stripLineComment(line);
+    const m = /\b(?:TA|timeLogArchive(?:\.js)?['"]?\))\.readText\s*\(/.exec(codeLine);
+    if (!m) continue;
     const prev = lines[i - 1] ?? '';
     if (/full-history-needed/i.test(line) || /full-history-needed/i.test(prev)) continue;
-    // Allow either `{ from` or dynamic `from != null ? { from }` on this line or the next two lines.
-    const snippet = lines.slice(i, i + 3).join(' ');
-    if (/\bfrom\b/.test(snippet)) continue;
+    // Inspect the call's argument list (comments stripped) on this line or the next two lines.
+    const callTail = lines.slice(i, i + 3).map(stripLineComment).join(' ').slice(m.index + m[0].length);
+    // Require a comma (2nd arg) mentioning `from` before the closing paren.
+    const argsPart = callTail.split(';')[0];
+    if (/,\s*[^;]*\bfrom\b/.test(argsPart)) continue;
     bad.push({ line: i + 1, text: line.trim() });
   }
   return bad;
@@ -36,8 +43,8 @@ function listJsFiles(dir) {
   return out;
 }
 
-test('red fixture: TA.readText(KK.timeLog()) without { from } is flagged; windowed or annotated calls pass', () => {
-  assert.equal(unwindowedReadTextCalls("const raw = require('./lib/timeLogArchive.js').readText(KK.timeLog());").length, 1);
+test('red fixture: TA.readText(file) with a `from` comment is still caught; windowed or annotated calls pass', () => {
+  assert.equal(unwindowedReadTextCalls("const raw = TA.readText(file); // rows from time log").length, 1);
   assert.equal(unwindowedReadTextCalls("const raw = require('./lib/timeLogArchive.js').readText(KK.timeLog(), { from: sinceMs, margin: 0 });").length, 0);
   assert.equal(unwindowedReadTextCalls("// full-history-needed: guard proof history\nconst raw = TA.readText(file);").length, 0);
 });

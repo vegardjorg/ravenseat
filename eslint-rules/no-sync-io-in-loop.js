@@ -1,6 +1,7 @@
-// GUARDS-ROUND3-1 (G1): catch hot-path config/host lookups (`CL.currentHost()`, `cfg()`, `config()`) inside loops
-// or array iteration callbacks (caused 650k+ orchestrator.json reads in Timeline selectNext & queueSchedule), as well
-// as `git worktree list` / synchronous fs probes inside nested loops unless explicitly annotated `// sync-io-ok:`.
+// GUARDS-ROUND3-1 + ROUND4 (G1): catch hot-path config/host lookups (`CL.currentHost()`, `cfg()`, `config()`)
+// inside loop bodies or array iteration callbacks (caused 650k+ orchestrator.json reads in Timeline selectNext &
+// queueSchedule). Skips one-shot loop headers (`for (const x of cfg().items)`), deferred non-iterator closures
+// (`const fn = () => cfg()`), and lines annotated `// sync-io-ok:`.
 'use strict';
 
 const LOOP_TYPES = new Set([
@@ -10,25 +11,50 @@ const LOOP_TYPES = new Set([
   'WhileStatement',
   'DoWhileStatement',
 ]);
-const ITER_METHODS = new Set(['map', 'filter', 'find', 'findIndex', 'some', 'every', 'forEach', 'reduce', 'flatMap']);
+const ITER_METHODS = new Set([
+  'map',
+  'filter',
+  'find',
+  'findIndex',
+  'findLast',
+  'findLastIndex',
+  'some',
+  'every',
+  'forEach',
+  'reduce',
+  'reduceRight',
+  'flatMap',
+  'sort',
+]);
+
+function isIterCallback(fnNode) {
+  return (
+    fnNode.parent?.type === 'CallExpression' &&
+    fnNode.parent.callee.type === 'MemberExpression' &&
+    !fnNode.parent.callee.computed &&
+    fnNode.parent.callee.property.type === 'Identifier' &&
+    ITER_METHODS.has(fnNode.parent.callee.property.name)
+  );
+}
 
 function loopDepth(node) {
   let depth = 0;
+  let prev = node;
   let cur = node.parent;
   while (cur) {
-    if (LOOP_TYPES.has(cur.type)) depth++;
-    else if (
-      (cur.type === 'ArrowFunctionExpression' || cur.type === 'FunctionExpression') &&
-      cur.parent?.type === 'CallExpression' &&
-      cur.parent.callee.type === 'MemberExpression' &&
-      !cur.parent.callee.computed &&
-      cur.parent.callee.property.type === 'Identifier' &&
-      ITER_METHODS.has(cur.parent.callee.property.name)
-    ) {
+    if (cur.type === 'ForOfStatement' || cur.type === 'ForInStatement') {
+      if (prev === cur.body) depth++;
+    } else if (cur.type === 'ForStatement') {
+      if (prev !== cur.init) depth++;
+    } else if (LOOP_TYPES.has(cur.type)) {
       depth++;
+    } else if (cur.type === 'ArrowFunctionExpression' || cur.type === 'FunctionExpression') {
+      if (isIterCallback(cur)) depth++;
+      else break; // deferred closure (not an array-iteration callback): not executed per loop iteration
     } else if (cur.type === 'FunctionDeclaration') {
       break;
     }
+    prev = cur;
     cur = cur.parent;
   }
   return depth;
@@ -64,18 +90,21 @@ module.exports = {
           c.property.name === 'currentHost'
         ) {
           what = 'currentHost()';
-        } else if (c.type === 'Identifier' && c.name === 'cfg' && node.arguments.length === 0) {
-          what = 'cfg()';
+        } else if (c.type === 'Identifier' && (c.name === 'cfg' || c.name === 'config') && node.arguments.length === 0) {
+          what = `${c.name}()`;
         } else if (
           c.type === 'MemberExpression' &&
           !c.computed &&
-          c.object.type === 'Identifier' &&
-          (c.object.name === 'QC' || c.object.name === 'KK') &&
           c.property.type === 'Identifier' &&
           c.property.name === 'config' &&
-          node.arguments.length === 0
+          ((c.object.type === 'Identifier' && (c.object.name === 'QC' || c.object.name === 'KK')) ||
+            (c.object.type === 'CallExpression' &&
+              c.object.callee.type === 'Identifier' &&
+              c.object.callee.name === 'require' &&
+              typeof c.object.arguments[0]?.value === 'string' &&
+              /queueConfig\.js$/.test(c.object.arguments[0].value)))
         ) {
-          what = `${c.object.name}.config()`;
+          what = 'queueConfig.config()';
         }
         if (!what) return;
         if (loopDepth(node) > 0 && !hasOkComment(sourceCode, node)) {

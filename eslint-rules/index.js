@@ -21,6 +21,7 @@ const FILES = {
   'no-unchecked-run-out': './no-unchecked-run-out.js',
   'no-unescaped-attr-selector': './no-unescaped-attr-selector.js',
   'no-unquoted-git-paths': './no-unquoted-git-paths.js',
+  'no-unsafe-regex-escape': './no-unsafe-regex-escape.js',
 };
 
 const rules = {};

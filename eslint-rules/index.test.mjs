@@ -28,6 +28,7 @@ describe('local ESLint plugin meta', () => {
       'no-unchecked-run-out',
       'no-unescaped-attr-selector',
       'no-unquoted-git-paths',
+      'no-unsafe-regex-escape',
     ]);
     for (const r of Object.values(plugin.rules)) expect(typeof r.create).toBe('function');
   });
