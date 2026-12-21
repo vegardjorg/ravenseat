@@ -134,16 +134,21 @@ function launchDescriptors(descriptors, { scratch = null, reason = 'fill', rollb
       continue;
     }
     // CONTEXTPACK-CALLERS-1: pre-generate context-pack.md for externally launched worktrees (best effort).
-    if (scratch && prep.worktree && Array.isArray(d.owned_files) && d.owned_files.length) {
+    if (scratch && prep.worktree && fs.existsSync(prep.worktree)) {
       try {
+        const task = (read().tasks ?? []).find((x) => x.id === d.task_id);
+        const owned = [...(task?.owned_files ?? []), ...(task?.shared_patch ?? [])].filter((p) => typeof p === 'string');
         const packDir = path.join(scratch, d.track_id ?? d.task_id);
-        if (!fs.existsSync(path.join(packDir, 'context-pack.md'))) {
-          require('./lib/contextPack.js').writeContextPackSync({
+        if (owned.length && !fs.existsSync(path.join(packDir, 'context-pack.md'))) {
+          const CP = require('./lib/contextPack.js');
+          const MP = require('./lib/missionPath.js');
+          const mission = CP.missionBody(task?.mission, (m) => MP.readMissionText(m, { roots: [prep.worktree, GIT_ROOT], dataFolder: FOLDER }));
+          CP.writeContextPackSync({
             root: prep.worktree,
             track: d.track_id ?? d.task_id,
-            owned: d.owned_files,
-            reads: d.reads ?? [],
-            mission: typeof d.mission === 'string' ? d.mission : '',
+            owned,
+            reads: task?.reads ?? [],
+            mission,
             folder: packDir,
             runFiles: CONFIG.tests?.runFiles ?? null,
           });

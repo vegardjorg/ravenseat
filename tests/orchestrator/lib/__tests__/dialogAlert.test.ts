@@ -207,4 +207,19 @@ describe('endSubagentWait (RESILIENCE-CLEANUP-1)', () => {
     expect(DA.endSubagentWait('', tp, { fsMod, pathMod })).toBe(false);
     expect(DA.endSubagentWait('/waits', '', { fsMod, pathMod })).toBe(false);
   });
+
+  it('BOLK4-REVIEW-1: matches saved wait.watch across Windows slash and drive-casing differences', () => {
+    const winWatch = 'C:\\Users\\vegar\\proj\\subagents\\agent-2.jsonl';
+    const key = DA.waitKey(winWatch);
+    const files = new Map<string, string>([[`/waits/${key}.json`, JSON.stringify({ watch: winWatch, start: 1000 })]]);
+    const fsMod = {
+      existsSync: (p: string) => files.has(p),
+      writeFileSync: (p: string, data: string) => void files.set(p, String(data)),
+      readdirSync: () => [`${key}.json`],
+      readFileSync: (p: string) => files.get(p) ?? '',
+    };
+    const pathMod = { join: (...parts: string[]) => parts.join('/'), normalize: (p: string) => p };
+    expect(DA.endSubagentWait('/waits', 'c:/Users/vegar/proj/subagents/agent-2.jsonl', { now: 9999, fsMod, pathMod, platform: 'win32' })).toBe(true);
+    expect(files.get(`/waits/${key}.end`)).toBe('9999');
+  });
 });

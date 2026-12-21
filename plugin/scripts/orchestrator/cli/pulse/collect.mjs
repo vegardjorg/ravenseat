@@ -169,7 +169,7 @@ export function hungItems(queue, scratch, { silentAll = findSilent(queue), goneL
   // FR-58: a track whose agent waits in the gate queue (a live ticket, or a slot it holds) is alive whatever its session
   // says: its WAITING line (gateWaiting) replaces GONE, SILENT and SPINNING, so nobody starts a second agent on its branch.
   const goneIds = new Set(goneList.map((x) => x.id));
-  const gone = goneLines(goneList, { waiting, drop });
+  const gone = goneLines(goneList, { waiting, drop, badReports });
   const silentList = silentAll.filter((x) => !goneIds.has(x.id));
   // JAM-9: a silent track the sweep resumed, or that waits in the gate queue (1e), has its own line instead.
   const silent = silentList.filter((x) => !drop.has(x.id) && !waiting.has(x.id)).map(

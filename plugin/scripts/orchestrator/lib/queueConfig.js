@@ -53,6 +53,8 @@ const STANDARD = Object.freeze({
   branchPrefix: 'queue/',
   // Folders (relative to the root) linked into each agent worktree instead of being installed again.
   sharedLinks: ['node_modules'],
+  // Project-specific mirror file pairs for ownership hints (`[{ a, b, note }]`, lib/ownershipHints.js).
+  mirrorPairs: [],
   // The gates tracks run before delivery (gates.mjs). Each is a shell command; empty list = no gate.
   gates: {
     quick: [],

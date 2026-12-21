@@ -414,7 +414,8 @@ function detect(facts = {}, { cli = 'ravenseat', setup = setupFrom({}) } = {}) {
     out.push({
       state: 'silent',
       task: g.id,
-      key: `gone:${g.id}:${o?.started ?? ''}:${round}`,
+      // Share the silent:<id>:<started>:<round> key so a failed resume on silent does not retry again on gone (same round).
+      key: `silent:${g.id}:${o?.started ?? ''}:${round}`,
       text: `session ended while attempt was running (quiet ${ageText(Number(g.silent_ms ?? 0))}) and no gate run of its own`,
       next: `${cli} explain ${g.id}, then ${cli} resume ${g.id} --reason context${taskScratch ? ` --scratchpad ${taskScratch}` : ''}`,
       action: taskScratch ? { kind: 'sync', args: ['resume', g.id, '--reason', 'context', ...taskWithScratch] } : null,

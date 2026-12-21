@@ -92,12 +92,14 @@ export function pushVerdict({ batch, cfg, folder, queue: given, health = 'unknow
  */
 export function createAgentTailCache({ readText = TA.readText, fsMod = fs } = {}) {
   let state = { file: null, from: null, size: -1, mtimeMs: -1, ino: null, offset: 0, rev: 0, rows: [] };
+  // Keep every row that carries agent_id (start, done, compact, softCheckpoint, contextGuard) so running agents
+  // preserve mid-run labelling and activity signals, while still skipping >95% of non-agent log rows.
   const parseAgentLines = (text, out) => {
     for (const line of String(text ?? '').split(/\r?\n/)) {
-      if (!line || (!line.includes('"start"') && !line.includes('"done"'))) continue;
+      if (!line || (!line.includes('"agent_id"') && !line.includes('"start"') && !line.includes('"done"'))) continue;
       try {
         const r = JSON.parse(line);
-        if (r && (r.event === 'start' || r.event === 'done')) out.push(r);
+        if (r && (r.event === 'start' || r.event === 'done' || r.agent_id)) out.push(r);
       } catch {
         // error-ignored: broken JSONL line skipped
       }
@@ -111,11 +113,45 @@ export function createAgentTailCache({ readText = TA.readText, fsMod = fs } = {}
       return null;
     }
   };
+  const readExact = (fd, buf, pos, len) => {
+    let got = 0;
+    while (got < len) {
+      const n = fsMod.readSync(fd, buf, got, len - got, pos + got);
+      if (n <= 0) break;
+      got += n;
+    }
+    return got;
+  };
+  /** Exact byte offset of the end of the last complete newline-terminated line in `file` within `maxSize` bytes. */
+  const lastCompleteOffset = (file, maxSize) => {
+    if (!maxSize || maxSize <= 0) return 0;
+    const chunk = Math.min(maxSize, 65_536);
+    const startPos = maxSize - chunk;
+    let fd = null;
+    try {
+      fd = fsMod.openSync(file, 'r');
+      const buf = Buffer.allocUnsafe(chunk);
+      const got = readExact(fd, buf, startPos, chunk);
+      const idx = buf.subarray(0, got).lastIndexOf(0x0a);
+      if (idx >= 0) return startPos + idx + 1;
+      return startPos === 0 ? 0 : startPos;
+    } catch {
+      return 0;
+    } finally {
+      if (fd !== null) {
+        try {
+          fsMod.closeSync(fd);
+        } catch {
+          // ignore close error
+        }
+      }
+    }
+  };
   function read(file, { from = null } = {}) {
     if (!file) return { rows: [], rev: state.rev, mode: 'empty' };
     const st = safeStat(file);
     const sameFile = state.file === file;
-    const fromCovered = state.from != null && (from == null ? false : from >= state.from);
+    const fromCovered = state.from != null && (from == null ? state.from === -Infinity : from >= state.from);
     if (sameFile && fromCovered && st && st.size === state.size && st.mtimeMs === state.mtimeMs && st.ino === state.ino) {
       return { rows: state.rows, rev: state.rev, mode: 'hit' };
     }
@@ -130,7 +166,7 @@ export function createAgentTailCache({ readText = TA.readText, fsMod = fs } = {}
       try {
         const buf = Buffer.allocUnsafe(delta);
         fd = fsMod.openSync(file, 'r');
-        const n = fsMod.readSync(fd, buf, 0, delta, state.offset);
+        const n = readExact(fd, buf, state.offset, delta);
         const slice = buf.subarray(0, n);
         const lastNl = slice.lastIndexOf(0x0a);
         if (lastNl >= 0) {
@@ -142,8 +178,10 @@ export function createAgentTailCache({ readText = TA.readText, fsMod = fs } = {}
           }
           state.offset += lastNl + 1;
         }
-        state.size = st.size;
-        state.mtimeMs = st.mtimeMs;
+        if (n === delta) {
+          state.size = st.size;
+          state.mtimeMs = st.mtimeMs;
+        }
         return { rows: state.rows, rev: state.rev, mode: 'append' };
       } catch {
         // Fall through to full rebuild on transient read error
@@ -157,17 +195,23 @@ export function createAgentTailCache({ readText = TA.readText, fsMod = fs } = {}
         }
       }
     }
-    const rows = [];
+    let rows = [];
+    let finalSt = st;
     let offset = 0;
+    let stable = false;
     try {
-      const text = readText(file, from != null ? { from } : {});
-      parseAgentLines(text, rows);
-      if (st) {
-        if (text.endsWith('\n') || st.size === 0) offset = st.size;
-        else {
-          const tailIdx = text.lastIndexOf('\n');
-          const partialBytes = Buffer.byteLength(tailIdx >= 0 ? text.slice(tailIdx + 1) : text, 'utf8');
-          offset = Math.max(0, st.size - partialBytes);
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const pre = attempt === 0 ? st : safeStat(file);
+        const parsed = [];
+        const text = readText(file, from != null ? { from } : {});
+        parseAgentLines(text, parsed);
+        const post = safeStat(file);
+        rows = parsed;
+        finalSt = post;
+        if (!pre || !post || (pre.size === post.size && pre.ino === post.ino)) {
+          offset = post ? lastCompleteOffset(file, post.size) : 0;
+          stable = true;
+          break;
         }
       }
     } catch {
@@ -175,11 +219,11 @@ export function createAgentTailCache({ readText = TA.readText, fsMod = fs } = {}
     }
     state = {
       file,
-      from: from ?? 0,
-      size: st ? st.size : -1,
-      mtimeMs: st ? st.mtimeMs : -1,
-      ino: st ? st.ino : null,
-      offset,
+      from: from ?? -Infinity,
+      size: stable && finalSt ? finalSt.size : -1,
+      mtimeMs: stable && finalSt ? finalSt.mtimeMs : -1,
+      ino: stable && finalSt ? finalSt.ino : null,
+      offset: stable ? offset : 0,
       rev: state.rev + 1,
       rows,
     };

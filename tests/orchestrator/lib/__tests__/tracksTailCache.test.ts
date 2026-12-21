@@ -78,4 +78,30 @@ describe('createAgentTailCache (BOARD-STATE-POLL-FAST-1)', () => {
     expect(cache.read(file, { from }).mode).toBe('full');
     expect(fullReads).toBe(4);
   });
+
+  it('BOLK4-REVIEW-1: handles split trailing lines with default TA.readText, caches from==null, and keeps compact agent rows', () => {
+    const file = tempFile('times-partial.jsonl');
+    const row = (o: object) => `${JSON.stringify(o)}\n`;
+    const half = '{"event":"done","track":"T-9","agent_id":"a9","time":"2026-12-20T10:05:00Z"';
+    fs.writeFileSync(
+      file,
+      row({ event: 'start', track: 'T-9', agent_id: 'a9', time: '2026-12-20T10:00:00Z' }) +
+        row({ event: 'compact', track: 'T-9', agent_id: 'a9', time: '2026-12-20T10:02:00Z' }) +
+        half,
+    );
+    // Default TA.readText appends '\n' internally; tail cache must still keep offset before the incomplete line.
+    const cache = createAgentTailCache();
+    const r1 = cache.read(file, { from: null });
+    expect(r1.mode).toBe('full');
+    expect(r1.rows.map((r: { event: string }) => r.event)).toEqual(['start', 'compact']);
+
+    // Repeated from: null hits cache instead of forcing full rebuild.
+    expect(cache.read(file, { from: null }).mode).toBe('hit');
+
+    // Finish the split line: incremental read must recover the complete done row without dropping it.
+    fs.appendFileSync(file, '}\n');
+    const r2 = cache.read(file, { from: null });
+    expect(r2.mode).toBe('append');
+    expect(r2.rows.map((r: { event: string }) => r.event)).toEqual(['start', 'compact', 'done']);
+  });
 });

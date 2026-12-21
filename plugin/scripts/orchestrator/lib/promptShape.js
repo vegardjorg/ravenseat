@@ -158,7 +158,7 @@ const SHAPES = [
     shells: ['bash', 'powershell'],
     test: (c, u) =>
       new RegExp(`${AT_START}(?:grep|egrep|fgrep|rg|tail|head|cat|type|gc|get-content|less|more|sed|awk|wc)\\b`, 'i').test(withoutQuoted(u)) &&
-      /(?:[\\/]|^)claude[\\/][^"'`\s]*[\\/]tasks[\\/][^"'`\s]+\.output\b/i.test(c),
+      /(?:[\\/]|^)claude(?:-\d+)?[\\/][^"'`\s]*[\\/]tasks[\\/][^"'`\s]+\.output\b/i.test(c),
     fix: 'use the Read tool (with offset and limit) or TaskOutput instead of shelling out to read temp task-output files',
   },
 ];
