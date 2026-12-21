@@ -46,7 +46,7 @@ const KINDS = [
   {
     key: 'test',
     title: 'Tests',
-    sees: new RegExp(`\\b(?:vitest|jest|mocha|ava|pytest|tox|nox|rspec|phpunit|playwright test|cypress run|node --test|go test|cargo test|dotnet test|mvn test|gradlew? test|make test|${RUN}test)\\b`, 'i'),
+    sees: new RegExp(`\\b(?:vitest|jest|mocha|ava|pytest|tox|nox|rspec|phpunit|playwright test|cypress run|node --test|go test|cargo test|dotnet test|mvn test|gradlew? test|make test|test-phases\\.[mc]?js|${RUN}test)\\b`, 'i'),
   },
   {
     key: 'types',
@@ -56,7 +56,7 @@ const KINDS = [
   {
     key: 'lint',
     title: 'Lint',
-    sees: new RegExp(`\\b(?:eslint|biome|ruff|flake8|pylint|golangci-lint|oxlint|clippy|rubocop|stylelint|shellcheck|make lint|${RUN}lint)\\b|prettier\\s+--check`, 'i'),
+    sees: new RegExp(`\\b(?:eslint|biome|ruff|flake8|pylint|golangci-lint|oxlint|clippy|rubocop|stylelint|shellcheck|make lint|${RUN}lint)\\b`, 'i'),
   },
   {
     key: 'build',
@@ -137,7 +137,7 @@ const MARKER_FILES = [
 ];
 
 /** Where the facts below look (see the header). */
-const DATABASE_DIRS = ['supabase', 'prisma', 'migrations'];
+const DATABASE_DIRS = ['supabase', 'prisma', 'migrations', 'db/migrations'];
 const MIGRATION_DIRS = ['supabase/migrations', 'prisma/migrations', 'migrations', 'db/migrations'];
 /** Where a local database shows (localDatabase). */
 const COMPOSE_FILES = ['docker-compose.yml', 'docker-compose.yaml', 'compose.yml', 'compose.yaml'];
@@ -351,7 +351,12 @@ function scan({ exists, read, list, gates = {}, checks = [], migrationsFolder = 
         const w = parseWorkflow(read(file));
         for (const job of w.jobs) for (const c of job.commands) addCommand(c, file, job.name);
         // parseWorkflow keeps a `uses:` value as a command; one with owner/repo@ref is an action from a repo.
-        if (p === '.github/workflows') for (const job of w.jobs) for (const c of job.commands) if (/^[\w.-]+\/[\w./-]+@/.test(c) && unpinnedUse(c)) unpinnedActions++;
+        if (p === '.github/workflows')
+          for (const job of w.jobs)
+            for (const c of job.commands) {
+              const u = String(c).replace(/^["']|["']$/g, '');
+              if (/^[\w.-]+\/[\w./-]+@/.test(u) && unpinnedUse(u)) unpinnedActions++;
+            }
         ci.push({ host, file, triggers: w.triggers, jobs: w.jobs.map((j) => j.name) });
       }
     } else if (exists(p)) {
@@ -382,7 +387,13 @@ function scan({ exists, read, list, gates = {}, checks = [], migrationsFolder = 
     if (/(?:^|\/)package\.json$/.test(String(c.source)) && hasScriptRow(c.kind, c.source)) continue;
     add(c.kind, { where: 'script', file: c.source, job: null, command: short(c.command) });
   }
-  const gateList = [...(Array.isArray(gates.quick) ? gates.quick : []), ...(Array.isArray(gates.full) ? gates.full : [])];
+  const byClass = gates.byClass && typeof gates.byClass === 'object' ? Object.values(gates.byClass).flatMap((v) => (Array.isArray(v) ? v : [])) : [];
+  const gateList = [
+    ...(Array.isArray(gates.quick) ? gates.quick : []),
+    ...(Array.isArray(gates.full) ? gates.full : []),
+    ...(Array.isArray(gates.precheck) ? gates.precheck : []),
+    ...byClass,
+  ];
   // A gate that cannot run (lib/kickstart.js unrunnableGates, the check doctor's gates row uses) carries the reason, so
   // it is shown as "configured, but not runnable" and never counts as in place (finding #16).
   const notRunnable = new Map((Array.isArray(unrunnable) ? unrunnable : []).map((u) => [String(u.command ?? '').trim(), u.reason]));

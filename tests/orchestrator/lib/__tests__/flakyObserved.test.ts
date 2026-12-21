@@ -40,4 +40,11 @@ describe('gateRows', () => {
     const text = [JSON.stringify(row({ sha: 'a1' })), '{"event":"gate", broken', JSON.stringify({ event: 'done' }), ''].join('\n');
     expect(gateRows(text).length).toBe(1);
   });
+
+  it('skips rows older than sinceMs when a time window is given', () => {
+    const old = JSON.stringify(row({ sha: 'a1', time: '2026-10-01T00:00:00Z' }));
+    const fresh = JSON.stringify(row({ sha: 'b2', time: '2026-12-15T00:00:00Z' }));
+    const rows = gateRows(`${old}\n${fresh}\n`, { sinceMs: Date.parse('2026-11-20T00:00:00Z') });
+    expect(rows.map((r) => r.sha)).toEqual(['b2']);
+  });
 });

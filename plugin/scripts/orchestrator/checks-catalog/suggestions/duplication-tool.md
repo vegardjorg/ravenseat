@@ -3,9 +3,9 @@ title: Find copied code in CI
 category: quality
 priority: low
 when: known-stack, has-ci, none-in-ci:duplication
-important_when: ledger-recent:duplication
+medium_when: ledger-recent:duplication
 content_min: 30
-why: Parallel tracks often write the same code twice under different names. Receive already names a helper the base defines with the same name (NOTE reuse), but a copy with a new name, or a block pasted into a function, slips past it. A copy detector in CI compares the code itself, with no agent and no tokens. It turns important only when the finding log shows duplication three times in one area within 30 days.
+why: Parallel tracks often write the same code twice under different names. Receive already names a helper the base defines with the same name (NOTE reuse), but a copy with a new name, or a block pasted into a function, slips past it. A copy detector in CI compares the code itself, with no agent and no tokens. It rises to medium only when the finding log shows duplication three times in one area within 30 days.
 ---
 
 ## Investigate

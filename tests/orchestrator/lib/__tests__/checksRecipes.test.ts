@@ -244,6 +244,18 @@ describe('the card ledger-recipes', () => {
     expect(c?.detail).toMatch(/no recipe yet/i);
   });
 
+  it('recipesByClass keeps recipes for open due classes beyond the top 3 displayed items (K5)', () => {
+    const list = [
+      entry({ key: 'time-zone@src/a', class: 'time-zone', title: 'time and time zone', area: 'src/a' }),
+      entry({ key: 'time-zone@src/b', class: 'time-zone', title: 'time and time zone', area: 'src/b' }),
+      entry({ key: 'time-zone@src/c', class: 'time-zone', title: 'time and time zone', area: 'src/c' }),
+      entry({ key: 'unchecked-error@src/api', class: 'unchecked-error', area: 'src/api' }),
+    ];
+    const c = card(report({ ...base, ...ledger(list) }));
+    expect(c?.ledger.items).toHaveLength(3);
+    expect(c?.ledger.recipesByClass?.['unchecked-error']).toMatchObject({ id: 'unchecked-error-typescript' });
+  });
+
   it('other and an unknown stack are never given a recipe', () => {
     const c = card(report({ inspectionOn: true, stacks: [], ...ledger([entry({ class: 'other' }), entry({ key: 'x@y', area: 'y' })]) }));
     expect(c?.ledger.items.map((i: { class: string }) => i.class)).toEqual(['unchecked-error']);

@@ -165,14 +165,15 @@ function projectFacts({ git, remote, found }) {
   // Only a suggestion on the card: the config is never changed here.
   try {
     out.redOnBaseOff = !require('./lib/redOnBase.js').setup(CONFIG.gates);
-    out.redOnBaseCommand = out.redOnBaseOff ? require('./lib/fixTests.js').suggestCommand(projectFs()) : null;
+    const configuredRunner = typeof CONFIG.tests?.runFiles === 'string' && CONFIG.tests.runFiles.trim() ? CONFIG.tests.runFiles.trim() : null;
+    out.redOnBaseCommand = out.redOnBaseOff ? (configuredRunner ?? require('./lib/fixTests.js').suggestCommand(projectFs())) : null;
   } catch {
     // error-ignored: unknown, no card
   }
   try {
     const FO = require('./lib/flakyObserved.js');
     const text = require('./lib/timeLogArchive.js').readText(KK.timeLog());
-    out.flakyObserved = FO.flakyFlips(FO.gateRows(text)).length;
+    out.flakyObserved = FO.flakyFlips(FO.gateRows(text, { sinceMs: Date.now() - 30 * 86_400_000 })).length;
   } catch {
     // error-ignored: no time log yet, nothing observed
   }
@@ -271,7 +272,8 @@ function makeReport(queue) {
   const precision = precisionFacts(queue, catalog);
   // Doctor's runnable check (cli/doctorBaseline.mjs unrunnableGates): a gate that cannot run is never "In place" (#16).
   const g = CONFIG.gates ?? {};
-  const gateCommands = [...(Array.isArray(g.quick) ? g.quick : []), ...(Array.isArray(g.full) ? g.full : [])];
+  const byClass = g.byClass && typeof g.byClass === 'object' ? Object.values(g.byClass).flatMap((v) => (Array.isArray(v) ? v : [])) : [];
+  const gateCommands = [...(Array.isArray(g.quick) ? g.quick : []), ...(Array.isArray(g.full) ? g.full : []), ...(Array.isArray(g.precheck) ? g.precheck : []), ...byClass];
   const found = SCAN.scan({ exists, read: readFile, list, gates: CONFIG.gates, checks: facts.checks, migrationsFolder: CONFIG.migrations?.folder ?? null, unrunnable: unrunnableGates(gateCommands) });
   const report = CATALOG.buildReport({
     facts: {
@@ -753,8 +755,10 @@ function buildGate(raw) {
   if (d.action === 'full')
     die(`Not added: the cap of three open proposals (inspection and gate) is full, or ${KNOWN.MAX_OPEN} gate tasks are open. It waits for a free slot: approve or cancel one first (${CLI} gate list, ${CLI} inspection).`);
   const report = makeReport(queue);
-  const item = report.suggestions.find((s) => s.key === 'ledger-recipes')?.ledger?.items?.find((i) => i.key === key) ?? null;
-  const recipe = item?.recipe ? { id: item.recipe.id, title: item.recipe.title, text: item.recipe.text, db: item.recipe.db === true } : null;
+  const ledger = report.suggestions.find((s) => s.key === 'ledger-recipes')?.ledger;
+  const item = ledger?.items?.find((i) => i.key === key) ?? null;
+  const rawRecipe = item?.recipe ?? ledger?.recipesByClass?.[entry.class] ?? null;
+  const recipe = rawRecipe ? { id: rawRecipe.id, title: rawRecipe.title, text: rawRecipe.text, db: rawRecipe.db === true } : null;
   const gates = CONFIG.gates ?? {};
   const project = {
     quick: Array.isArray(gates.quick) ? gates.quick : [],

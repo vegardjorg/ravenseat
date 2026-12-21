@@ -227,8 +227,11 @@ function ledgerPropose({ now = Date.now() } = {}) {
 function lastRecipeFor(key) {
   try {
     const report = JSON.parse(fs.readFileSync(path.join(FOLDER, 'checks-report.json'), 'utf8'));
-    const item = report?.suggestions?.find((s) => s?.key === 'ledger-recipes')?.ledger?.items?.find((i) => i?.key === key);
-    return require('./lib/recipePrecision.js').recipeRef(item?.recipe);
+    const ledger = report?.suggestions?.find((s) => s?.key === 'ledger-recipes')?.ledger;
+    const item = ledger?.items?.find((i) => i?.key === key);
+    const cls = String(key ?? '').split('@')[0];
+    const recipe = item?.recipe ?? (cls ? ledger?.recipesByClass?.[cls] : null);
+    return require('./lib/recipePrecision.js').recipeRef(recipe);
   } catch {
     return null; // error-ignored: no Checks read yet; the proposal counts for its class only
   }
