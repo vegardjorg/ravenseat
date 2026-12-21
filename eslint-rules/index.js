@@ -13,10 +13,13 @@ const FILES = {
   'no-direct-tmp-rename': './no-direct-tmp-rename.js',
   'no-hardcoded-claude-dir': './no-hardcoded-claude-dir.js',
   'no-inherit-stdout': './no-inherit-stdout.js',
+  'no-new-regexp-in-loop': './no-new-regexp-in-loop.js',
   'no-rm-lock-takeover': './no-rm-lock-takeover.js',
   'no-side-effect-in-exported-script': './no-side-effect-in-exported-script.js',
+  'no-sync-io-in-loop': './no-sync-io-in-loop.js',
   'no-unbounded-spawn': './no-unbounded-spawn.js',
   'no-unchecked-run-out': './no-unchecked-run-out.js',
+  'no-unescaped-attr-selector': './no-unescaped-attr-selector.js',
   'no-unquoted-git-paths': './no-unquoted-git-paths.js',
 };
 

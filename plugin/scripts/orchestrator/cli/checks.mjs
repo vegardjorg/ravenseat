@@ -192,6 +192,7 @@ function projectFacts({ git, remote, found }) {
   // The sabotage runs (lib/guardProve.js): a guard that stayed green with its code broken (the card guard-blind).
   try {
     const GP = require('./lib/guardProve.js');
+    // full-history-needed: guardProve keeps the latest proof across the full time log history.
     const rows = GP.rowsFromText(require('./lib/timeLogArchive.js').readText(KK.timeLog()));
     const registry = rows.length ? readGuardRegistry() : null;
     if (registry) out.guardProof = GP.facts(registry, rows);

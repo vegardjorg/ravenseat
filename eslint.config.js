@@ -255,6 +255,14 @@ const base = [
       'no-unused-vars': ['error', { ...UNUSED, vars: 'local' }],
     },
   },
+  // GUARDS-ROUND3-1 (G2): attribute selectors in querySelector/querySelectorAll must escape dynamic values.
+  // board/statistics.js is temporarily excluded until active track STATS-THINKING-BOX-1 merges on main.
+  {
+    files: [`${BOARD}/**/*.js`],
+    ignores: [`${BOARD}/board/statistics.js`],
+    plugins: { local },
+    rules: { 'local/no-unescaped-attr-selector': 'error' },
+  },
   // GATE-LINT-1: rules from bugs fixed on main (each rule file names its bug, eslint-rules/). A rule with hits in the
   // existing code is 'warn' until those sites are fixed (counts in GATE-LINT-1's report), never mass disables; a rule
   // with none is 'error'. The board's browser client is left out.
@@ -267,6 +275,8 @@ const base = [
       'local/no-unchecked-run-out': 'error',
       'local/archive-aware-stats': 'error',
       'local/date-parse-nan-guard': ['error', { baseline: DATE_PARSE_BASELINE }],
+      'local/no-new-regexp-in-loop': 'error',
+      'local/no-sync-io-in-loop': 'error',
     },
   },
   // LINT-RULES-2: bug classes from 11.-12.12 as per-file AST rules, in place of the repo scan tests they replace

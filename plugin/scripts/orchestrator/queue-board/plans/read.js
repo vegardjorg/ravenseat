@@ -264,7 +264,7 @@
       );
       return;
     }
-    const template = art.querySelector(`[data-block="${i}"]`);
+    const template = art.querySelector(`[data-block="${CSS.escape(String(i))}"]`);
     if (template) art.scrollTop = template.offsetTop - art.offsetTop;
   }
 
@@ -1156,7 +1156,7 @@
         }),
       ),
     );
-    const target = focus ? pt.box.querySelector(`[data-focus="task-${focus}"]`) : null;
+    const target = focus ? pt.box.querySelector(`[data-focus="${CSS.escape(`task-${focus}`)}"]`) : null;
     if (target && !target.disabled) {
       target.focus();
       if (caret != null && typeof target.setSelectionRange === 'function') target.setSelectionRange(caret, caret);

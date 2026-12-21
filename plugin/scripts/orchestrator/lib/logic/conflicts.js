@@ -438,11 +438,14 @@ function blockerParts(o, tasks, resolved = []) {
   if (isBatched(o)) return [{ type: 'batched', text: BATCHED_BLOCKER }];
   const h = [];
   const perId = perIdFor(tasks);
-  for (const dep of o.depends_on ?? []) {
+  const deps = o.depends_on ?? [];
+  const crossRepo = deps.length ? require('../crossRepo.js') : null;
+  const repoCfg = crossRepo && deps.some((dep) => crossRepo.isRepoDep(dep)) ? cfg() : null;
+  for (const dep of deps) {
     // `<repo>:<id>`: a task in another repo's queue (lib/crossRepo.js, XREPO-DEP-1), read only and cached; it waits
     // until that task is done there, and on any doubt (unknown repo, unreadable file, unknown id) with its reason.
-    if (require('../crossRepo.js').isRepoDep(dep)) {
-      const b = require('../crossRepo.js').blockerFromConfig(dep, cfg());
+    if (crossRepo.isRepoDep(dep)) {
+      const b = crossRepo.blockerFromConfig(dep, repoCfg);
       if (b) h.push(b);
       continue;
     }

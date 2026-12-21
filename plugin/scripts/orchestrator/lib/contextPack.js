@@ -144,9 +144,10 @@ function parseRefs(text) {
 }
 
 /** Code files named in a text (the mission and the read-first list), as navigation candidates only (pure). */
+const REF_FILE_G = new RegExp(REF_FILE, 'g');
 function missionCodeFiles(text, exists, max = 3) {
   const out = [];
-  for (const m of String(text ?? '').matchAll(new RegExp(REF_FILE, 'g'))) {
+  for (const m of String(text ?? '').matchAll(REF_FILE_G)) {
     const p = posix(m[0]);
     // Never a path outside the worktree: absolute (`/x`, `C:/x`) or climbing (`../x`).
     if (p.startsWith('..') || p.startsWith('/') || /^[A-Za-z]:/.test(p) || p.split('/').includes('..')) continue;
