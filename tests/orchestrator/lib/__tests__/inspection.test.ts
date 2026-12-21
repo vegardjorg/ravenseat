@@ -299,9 +299,29 @@ describe('the lines and the board data', () => {
       { id: 'KS-S41', status: 'done', merged_from: ['INSP-53'] },
     ]);
     expect(packed.state.entries[id].status).toBe('built');
-    // Non-Node BYO repo does not hardcode tests/guards/*.test.mjs.
+    // Non-Node BYO repo does not hardcode tests/guards/*.test.mjs or print "a test in null".
     const byo = I.proposalTask({ id: 'INSP-9', entry: r.due[0], cli: 'ravenseat', lite: false, registryFile: '.ravenseat/guards.json', stacks: ['Python'] });
     expect(byo.owned_files).toEqual([]);
     expect(byo.new_files).toBeUndefined();
+    expect(byo.mission).not.toContain('a test in null');
+    expect(byo.mission).toContain("project's test suite");
+    // BOLK3-REVIEW-1: batch-packed INSP transitions approved -> built when host finishes, and prose remarks do not fabricate done.
+    const r2 = scan(null, rows);
+    const id2 = r2.due[0].id;
+    I.recordProposal(r2.state, id2, 'INSP-54', day(0));
+    const step1 = scan(r2.state, rows, [
+      { id: 'INSP-54', status: 'cancelled', remarks: 'packed into KS-S42.' },
+      { id: 'KS-S42', status: 'waiting', merged_from: ['INSP-54'] },
+    ]);
+    expect(step1.state.entries[id2].status).toBe('approved');
+    const step2 = scan(step1.state, rows, [
+      { id: 'INSP-54', status: 'cancelled', remarks: 'packed into KS-S42.' },
+      { id: 'KS-S42', status: 'done', merged_from: ['INSP-54'] },
+    ]);
+    expect(step2.state.entries[id2].status).toBe('built');
+    const prose = scan(r2.state, rows, [
+      { id: 'INSP-54', status: 'cancelled', remarks: 'cancelled; will be merged into a future task' },
+    ]);
+    expect(prose.state.entries[id2].status).toBe('rejected');
   });
 });

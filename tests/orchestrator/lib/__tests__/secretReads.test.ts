@@ -70,8 +70,20 @@ describe('readRule: which commands print secrets', () => {
     expect(SR.readRule('pwsh -Command "Get-ChildItem env:"')).toBe('env-dump');
     expect(SR.readRule('cmd /c set')).toBe('env-dump');
     expect(SR.readRule('bash -c "cat .env.local"')).toBe('env-file-read');
+    expect(SR.readRule('bash -lc "cat .env.local"')).toBe('env-file-read');
+    expect(SR.readRule('pwsh -Command Get-Content .env')).toBe('env-file-read');
     expect(SR.readRule('env | grep SECRET')).toBe('env-dump');
     expect(SR.readRule('env | grep -v QUEUE_')).toBe('env-dump');
+    // BOLK3-REVIEW-1: hardened env-dump filter bypasses & heredoc comment injection
+    expect(SR.readRule("env | grep -E 'QUEUE_|'")).toBe('env-dump');
+    expect(SR.readRule('env | grep -C999 PATH')).toBe('env-dump');
+    expect(SR.readRule('env | grep --regexp=. PATH')).toBe('env-dump');
+    expect(SR.readRule('dir env: | sls -NotMatch QUEUE_')).toBe('env-dump');
+    expect(SR.readRule('set | findstr /iv QUEUE_')).toBe('env-dump');
+    expect(SR.readRule('env | tee /dev/stderr | grep PATH')).toBe('env-dump');
+    expect(SR.readRule('env | grep NPM_')).toBe('env-dump');
+    expect(SR.readRule('env | grep GEMINI_')).toBe('env-dump');
+    expect(SR.readRule('echo ok # <<EOF\ncat .env\nprintenv')).toBe('env-file-read');
   });
 
   it('fileRule identifies .env and key files while ignoring example templates', () => {

@@ -89,8 +89,10 @@ function packedHostOf(task, tasks) {
   if (!task || task.status !== 'cancelled') return null;
   const byMerged = (tasks ?? []).find((x) => Array.isArray(x?.merged_from) && x.merged_from.includes(task.id));
   if (byMerged) return byMerged;
-  const m = /(?:merged|packed) into ([A-Za-z0-9._-]+)/i.exec(String(task.remarks ?? ''));
-  return m ? ((tasks ?? []).find((x) => x?.id === m[1]) ?? { id: m[1], status: 'done' }) : null;
+  const m = /(?:merged|packed) into ([A-Z][A-Za-z0-9_.-]*-\d+[A-Za-z0-9_.-]*)/i.exec(String(task.remarks ?? ''));
+  if (!m) return null;
+  const hostId = m[1].replace(/[.,;:]+$/, '');
+  return (tasks ?? []).find((x) => x?.id === hostId) ?? { id: hostId, status: 'done' };
 }
 
 function decide({ title, tasks = [], mode = 'propose', kind = isGate }) {
@@ -101,15 +103,16 @@ function decide({ title, tasks = [], mode = 'propose', kind = isGate }) {
   if (open) return { action: 'extend', task: open };
   const done = same.find((o) => o.status === 'done');
   if (done) return { action: 'exists', task: done };
-  // A cancelled gate task that was batch-packed into another task follows the host's status, never 'declined'.
+  // A cancelled gate task that was batch-packed into another task follows the host's status.
   for (const o of same) {
     if (o.status !== 'cancelled') continue;
     const host = packedHostOf(o, tasks);
     if (!host) continue;
     if (!isClosed(host)) return { action: 'extend', task: host };
     if (host.status === 'done') return { action: 'exists', task: host };
+    if (host.status === 'cancelled') return { action: 'declined', task: host };
   }
-  const cancelled = same.find((o) => o.status === 'cancelled' && !packedHostOf(o, tasks));
+  const cancelled = same.find((o) => o.status === 'cancelled');
   if (cancelled) return { action: 'declined', task: cancelled };
   const full = gates.filter((o) => !isClosed(o)).length >= MAX_OPEN || sharedProposals(tasks) >= SHARED_MAX;
   return { action: full ? 'full' : 'add' };
@@ -139,7 +142,7 @@ function recordLines(id, title, record) {
   if (!record?.cli || !record?.registryFile) return [];
   // `other` is never a class to guard against (guards add refuses it): the lesson then names the failure as before.
   const cls = typeof record.class === 'string' && CLASS_ID.test(record.class) && record.class !== 'other' ? record.class : null;
-  const area = cls && typeof record.area === 'string' && record.area !== '*' && PLAIN_AREA.test(record.area) ? record.area : null;
+  const area = cls && typeof record.area === 'string' && (record.area === '*' || PLAIN_AREA.test(record.area)) ? record.area : null;
   const what = cls
     ? `--class ${cls}${area ? ` --area "${area}"` : ''}`
     : `--against "${plainLine(record.against ?? title).replace(/"/g, "'").slice(0, MAX_TITLE)}"`;

@@ -401,8 +401,8 @@ function proposalTask(e, { id, classes, record = null, recipe = null } = {}) {
     from: tasks[0] ?? null,
     where,
     detail,
-    // The guard is recorded with its class and area (guards add --class --area), never the class as text (ROADMAP 0t).
-    record: record ? { ...record, class: e.class, area: e.scope === 'project' || e.area === PROJECT ? null : e.area } : null,
+    // The guard is recorded with its class and area (guards add --class --area), preserving explicit '*' for project scope.
+    record: record ? { ...record, class: e.class, area: e.scope === 'project' || e.area === PROJECT ? PROJECT : e.area } : null,
   });
   const ref = require('./recipePrecision.js').recipeRef(recipe);
   return { ...task, labels: [...task.labels, LABEL], source: `finding-log ${e.key}`, ...(ref ? { recipe: ref } : {}) };
@@ -615,7 +615,7 @@ function guardsFrom({ registry = null, tasks = [] } = {}) {
     if (o?.status !== 'done' || !Array.isArray(o.labels) || !o.labels.includes(LABEL)) continue;
     const m = /^finding-log ([a-z0-9-]+)@(.+)$/.exec(String(o.source ?? ''));
     if (!m) continue;
-    out.push({ id: String(o.id), class: m[1], area: m[2] === PROJECT ? null : m[2], since: ms(o.done ?? o.merged) ?? 0 });
+    out.push({ id: String(o.id), class: m[1], area: m[2], since: ms(o.done ?? o.merged) ?? 0 });
   }
   return out;
 }

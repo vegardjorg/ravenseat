@@ -214,13 +214,17 @@ async function main() {
   HINT_LINES = Number(process.env.READ_HINT_MAX_LINES) || H.HINT_LINES;
   // AUD-B3-7 (C2): a built-in type skips the queue.json read for the type list (lib/trackGuard.js queueAgentTypes).
   const rules = V.readRules(undefined, undefined, { agentType });
-  if (!rules.types.has(agentType)) return;
+  const inReadTypes = rules.types.has(agentType);
+  const cfg = require('./lib/queueConfig.js').config();
+  const AG = require('./lib/agentGuard.js');
+  const guardedByAgentGuard =
+    !inReadTypes && AG.isGuarded(agentType, { queueTypes: rules.types, policy: AG.policyOf(cfg), subagent: Boolean(input.agent?.id) });
+  if (!inReadTypes && !guardedByAgentGuard) return;
   const ti = input.tool.input || {};
   const filePath = typeof ti.file_path === 'string' ? ti.file_path : '';
   if (!filePath) return;
   const abs = path.isAbsolute(filePath) ? filePath : path.resolve(input.cwd || process.cwd(), filePath);
   // A private path the owner closed to the agents (privatePaths read:false): deny before anything else.
-  const cfg = require('./lib/queueConfig.js').config();
   const closed = require('./lib/privatePaths.js').readDenied(abs, { root: cfg.root, cfg });
   if (closed) {
     process.stdout.write(
@@ -238,6 +242,8 @@ async function main() {
   deciding = false; // the privatePaths decision is made; the read-hygiene rules below fail open
   // guards.secretReads (lib/secretReads.js): also log or block direct Read calls on .env / *.pem / *.key files.
   if (checkSecretRead(input, abs, cfg)) return;
+  // Non-queue subagents guarded via agentGuard.enabled get privatePaths + secretReads above, not read-hygiene caps.
+  if (!inReadTypes) return;
 
   // readGuard.enabled false (lib/trackGuard.js readRules): no denial and no read hint; the private paths above still hold.
   if (rules.enabled === false) {
@@ -368,7 +374,15 @@ function checkSecretRead(input, abs, cfg) {
     const SR = require('./lib/secretReads.js');
     const mode = SR.modeOf(cfg);
     if (mode === 'off') return false;
-    const rule = SR.fileRule(abs);
+    let rule = SR.fileRule(abs);
+    if (!rule) {
+      try {
+        const real = fs.realpathSync(abs);
+        if (real && real !== abs) rule = SR.fileRule(real);
+      } catch {
+        // file may not exist yet; lexical check already ran
+      }
+    }
     if (!rule) return false;
     const decision = mode === 'block' ? 'deny' : 'log';
     if (mode === 'block') process.stdout.write(JSON.stringify(HK.deny('PreToolUse', SR.blockReason(rule))));

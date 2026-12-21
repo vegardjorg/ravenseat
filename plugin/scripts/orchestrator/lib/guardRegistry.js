@@ -57,7 +57,7 @@ const LESSON_MAX = 300;
 const TASK_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,40}$/;
 /** An area is a path or a folder as the finding log names it: one plain line of at most this many characters. */
 const AREA_MAX = 200;
-/** The area for the whole project (stored as null: a guard without an area covers every area). */
+/** The area for the whole project (stored explicitly as '*' so it is distinct from omitted null). */
 const PROJECT_AREA = '*';
 /** The source a gate task proposed from the finding log carries (lib/findingRepeats.js proposalTask). */
 const LOG_SOURCE = /^finding-log ([a-z0-9-]+)@(.+)$/;
@@ -209,9 +209,11 @@ function addGuard(registry, input, { now = new Date().toISOString(), classes, id
       signature: text(against.signature) || null,
       lesson: lesson ? lesson.slice(0, LESSON_MAX) : null,
       // Only with a class, so an entry without one keeps the shape it had (see the header).
-      ...(cls ? { class: cls, area: area && area !== PROJECT_AREA ? area : null } : {}),
+      // Preserve explicit '*' (PROJECT_AREA) distinct from omitted null (CHECKS-ENGINE-STATE-1 K4).
+      ...(cls ? { class: cls, area: area === PROJECT_AREA ? PROJECT_AREA : (area || null) } : {}),
     },
     command: text(input.command) || null,
+    ...(text(input.runner) ? { runner: text(input.runner) } : {}),
     // Only when given (see the header), with forward slashes.
     ...(text(input.fixture) ? { fixture: text(input.fixture).replace(/\\/g, '/') } : {}),
     task: text(input.task) || null,
@@ -295,7 +297,7 @@ function fromTask({ task, entry }) {
     against: {
       signature: entry?.id ?? null,
       lesson: entry ? `${entry.name}${entry.excerpt ? `: ${entry.excerpt}` : ''}`.slice(0, LESSON_MAX) : null,
-      ...(m ? { class: m[1], area: m[2] === PROJECT_AREA ? null : m[2] } : {}),
+      ...(m ? { class: m[1], area: m[2] } : {}),
     },
   };
 }
@@ -305,8 +307,8 @@ const ms = (t) => {
   return Number.isFinite(v) ? v : null;
 };
 
-const GUARD_TEST_FILE = /(?:^|[\s'"`])tests\/guards\/[^\s'"`]+/i;
-const GUARD_SUITE_RUNNER = /\btest:guards\b|test-phases\.\w+\s+.*--guards\b|(?:^|\s)tests\/guards\/?(?:\*|\s|$)/i;
+const GUARD_TEST_FILE = /(?:^|[\s'"`])tests[\\/]guards[\\/][^\s'"`]+/i;
+const GUARD_SUITE_RUNNER = /\btest:guards\b|test-phases\.\w+\s+.*--guards\b|(?:^|\s)tests[\\/]guards[\\/]?(?:\*|\s|$)/i;
 
 /**
  * CHECKS-ENGINE-STATE-1 (K3): true when a gate command `gateCmd` runs `guard` — exact match, explicit `guard.runner`,

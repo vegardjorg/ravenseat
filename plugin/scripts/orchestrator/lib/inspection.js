@@ -119,8 +119,10 @@ function packedHost(task, tasks, archived) {
   const all = [...(tasks ?? []), ...(isObject(archived) ? Object.values(archived) : [])];
   const byMerged = all.find((x) => Array.isArray(x?.merged_from) && x.merged_from.includes(task.id));
   if (byMerged) return byMerged;
-  const m = /(?:merged|packed) into ([A-Za-z0-9._-]+)/i.exec(String(task.remarks ?? ''));
-  return m ? (taskOf(m[1], tasks, archived) ?? { id: m[1], status: 'done' }) : null;
+  const m = /(?:merged|packed) into ([A-Z][A-Za-z0-9_.-]*-\d+[A-Za-z0-9_.-]*)/i.exec(String(task.remarks ?? ''));
+  if (!m) return null;
+  const hostId = m[1].replace(/[.,;:]+$/, '');
+  return taskOf(hostId, tasks, archived) ?? { id: hostId, status: 'done' };
 }
 
 /** The status an entry gets from its proposal task, or null when the task says nothing new. */
@@ -165,9 +167,10 @@ function scan(state, { occurrences, tasks = [], archived = null, now = Date.now(
     // Only a change of the task's status moves the entry: a rejected entry that is due again keeps its old cancelled
     // task until the new proposal is recorded, and must not be rejected again by it.
     const task = e.proposal ? taskOf(e.proposal, tasks, archived) : null;
-    const packedUpgrade = task && task.status === 'cancelled' && e.status === 'rejected' && packedHost(task, tasks, archived);
-    const next = task && (task.status !== e.taskStatus || packedUpgrade) ? fromTask(e, task, tasks, archived) : null;
-    if (task) e.taskStatus = task.status;
+    const host = task && task.status === 'cancelled' ? packedHost(task, tasks, archived) : null;
+    const effStatus = task ? (host ? `packed:${host.status}` : task.status) : null;
+    const next = task && effStatus !== e.taskStatus ? fromTask(e, task, tasks, archived) : null;
+    if (task) e.taskStatus = effStatus;
     if (next && next !== e.status) {
       if (next === 'rejected') {
         e.rejectedAtIncidents = Math.max(1, e.incidents);
@@ -348,7 +351,11 @@ function proposalTask({ id, entry, cli, lite, registryFile, granted = null, stac
         : '',
       '',
       'Decide what stops it from coming back, the cheapest thing that works:',
-      `1. a gate: a test, lint rule or script the project's own gate commands already run, a test in ${testFile} (this task owns it; a shared guard file such as a baseline comes through ${cli} edit ${id} --add-files). Red first: show it failing on the failure or a minimal reproduction, and passing on the fixed code. Do not edit queue.config.json; say in the report which command to add if one is needed.`,
+      `1. a gate: a test, lint rule or script the project's own gate commands already run, ${
+        testFile
+          ? `a test in ${testFile} (this task owns it; a shared guard file such as a baseline comes through ${cli} edit ${id} --add-files)`
+          : "a test in the project's test suite"
+      }. Red first: show it failing on the failure or a minimal reproduction, and passing on the fixed code. Do not edit queue.config.json; say in the report which command to add if one is needed.`,
       '2. an instruction line: one short line for CLAUDE.md or a rules file. Those are protected files, so write the line in the report for the owner to add.',
       '3. a review point: one line the reviewers should check, in the report.',
       '4. nothing: when the failure is noise or a guard costs more than it saves. Say why.',

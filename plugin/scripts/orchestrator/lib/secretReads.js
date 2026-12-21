@@ -36,8 +36,15 @@ const LISTERS = new Set(['get-childitem', 'gci', 'dir', 'ls']);
 const SHELLS = new Set(['bash', 'sh', 'zsh', 'powershell', 'pwsh', 'cmd']);
 /** Narrow text-filter commands that can constrain an env dump to safe non-secret variables. */
 const FILTERS = new Set(['grep', 'egrep', 'fgrep', 'rg', 'findstr', 'select-string', 'sls']);
-/** Variable prefixes that never carry secrets when filtered explicitly via pipe. */
-const SAFE_ENV_PREFIX = /^(?:QUEUE_|RAVENSEAT_|NODE_|NPM_|PNPM_|YARN_|VITEST|PATH$|PATH\b|HOME$|USER(?:NAME)?$|SHELL$|TERM$|LANG$|LC_|CI$|CLAUDE_|CODEX_|GEMINI_|ANTIGRAVITY_|WT_|COMSPEC$|TEMP$|TMP$|PWD$|OLDPWD$|SHLVL$|OS$)/i;
+/** Variable prefixes/names that never carry secrets when filtered explicitly via pipe. */
+const SAFE_ENV_PREFIX = /^(?:QUEUE_|RAVENSEAT_|NODE_|NPM_CONFIG_REGISTRY$|VITEST|PATH$|PATH\b|HOME$|USER(?:NAME)?$|SHELL$|TERM$|LANG$|LC_|CI$|ANTIGRAVITY_|WT_|COMSPEC$|TEMP$|TMP$|PWD$|OLDPWD$|SHLVL$|OS$)/i;
+/** Safe read-only, non-inverting, non-context filter flags allowed in isSafeEnvFilter. */
+const SAFE_FILTER_FLAGS = new Set([
+  '-i', '-E', '-F', '-w', '-x', '-o', '-q', '-s', '-n', '-c',
+  '--ignore-case', '--extended-regexp', '--fixed-strings', '--word-regexp', '--line-regexp', '--only-matching', '--quiet', '--silent',
+  '/i', '/r', '/l', '/c', '/n',
+  '-casesensitive', '-simplematch', '-quiet',
+]);
 /** Words in a filter pattern that indicate the caller is hunting for a secret or credential. */
 const SECRET_FILTER_WORD = /(?:secret|token|key|pass|pwd|auth|cred|jwt|cookie|dsn|database|private|bearer|signing)/i;
 /** The rules a row can carry. */
@@ -115,8 +122,10 @@ function splitPipelines(command) {
         cur += ch + line[++i];
         continue;
       }
-      // Heredoc start: `<<EOF`, `<<-EOF`, `<<'EOF'`, `<<"EOF"` (not `<<<` here-string).
-      if (ch === '<' && line[i + 1] === '<' && line[i + 2] !== '<') {
+      // Shell comment: unquoted `#` at start of line or after whitespace/operator ends this line.
+      if (ch === '#' && (i === 0 || /[\s;|&(]/.test(line[i - 1]))) break;
+      // Heredoc start: `<<EOF`, `<<-EOF`, `<<'EOF'`, `<<"EOF"` (not `<<<` here-string or arithmetic `((1 << x))`).
+      if (ch === '<' && line[i + 1] === '<' && line[i + 2] !== '<' && (i === 0 || /[\s0-9]/.test(line[i - 1]))) {
         const m = /^<<-?\s*(?:(['"])([A-Za-z_][\w-]*)\1|([A-Za-z_][\w-]*))/.exec(line.slice(i));
         if (m) {
           pendingHeredoc = m[2] ?? m[3];
@@ -156,7 +165,7 @@ function splitPipelines(command) {
   return pipelines;
 }
 
-/** True when a downstream pipe command narrows an env listing to safe non-secret prefixes only (never inverted). */
+/** True when a downstream pipe command narrows an env listing to safe non-secret prefixes only (strict flag allowlist). */
 function isSafeEnvFilter(segment) {
   const words = tokenize(segment).filter((t) => t !== '(' && t !== ')');
   if (!words.length) return false;
@@ -166,20 +175,30 @@ function isSafeEnvFilter(segment) {
   const patterns = [];
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
-    if (a === '--invert-match' || /^\/v$/i.test(a) || (/^-[A-Za-z]+$/.test(a) && a.includes('v'))) return false;
-    if (a === '-e' || a === '--regexp' || a === '-Pattern') {
-      if (i + 1 < args.length) patterns.push(unquote(args[++i]));
+    const lower = a.toLowerCase();
+    if (a === '-e' || lower === '--regexp' || lower === '-pattern') {
+      if (i + 1 >= args.length) return false;
+      patterns.push(unquote(args[++i]));
       continue;
     }
-    if (/^[-/]/.test(a)) continue;
+    if (a === '--') {
+      for (let j = i + 1; j < args.length; j++) patterns.push(unquote(args[j]));
+      break;
+    }
+    if (/^[-/]/.test(a)) {
+      if (SAFE_FILTER_FLAGS.has(a) || SAFE_FILTER_FLAGS.has(lower)) continue;
+      // Allow combined short POSIX flags only when every single letter is a safe flag (e.g. -iE, never -v/-A/-B/-C/-f/-e).
+      if (/^-[A-Za-z]{2,}$/.test(a) && [...a.slice(1)].every((ch) => SAFE_FILTER_FLAGS.has(`-${ch}`))) continue;
+      return false;
+    }
     patterns.push(unquote(a));
   }
   if (!patterns.length) return false;
   return patterns.every((raw) => {
     if (!raw || SECRET_FILTER_WORD.test(raw)) return false;
     const stripped = raw.replace(/^\^/, '').replace(/^\((.*)\)$/, '$1');
-    const alts = stripped.split('|').map((x) => x.replace(/^\^/, '').trim()).filter(Boolean);
-    return alts.length > 0 && alts.every((alt) => SAFE_ENV_PREFIX.test(alt));
+    const alts = stripped.split('|').map((x) => x.replace(/^\^/, '').trim());
+    return alts.length > 0 && alts.every((alt) => alt.length > 0 && SAFE_ENV_PREFIX.test(alt));
   });
 }
 
@@ -205,11 +224,12 @@ function segmentRule(segment, depth = 0) {
     const paths = args.filter((a) => !/^-/.test(a)).map(unquote);
     if (paths.some((p) => /^env:[\\/]?\*?$/i.test(p))) return 'env-dump';
   }
-  // Inspect wrapped shells (`powershell -c "dir env:"`, `cmd /c set`, `bash -c "cat .env"`).
+  // Inspect wrapped shells (`powershell -c "dir env:"`, `pwsh -Command Get-Content .env`, `cmd /c set`, `bash -lc "cat .env"`).
   if (depth < 2 && SHELLS.has(program)) {
-    const flagIdx = args.findIndex((a) => /^(?:-c|-command|\/c)$/i.test(a));
+    const flagIdx = args.findIndex((a) => /^(?:-[a-z]*c|-command|\/c)$/i.test(a));
     if (flagIdx >= 0 && flagIdx + 1 < args.length) {
-      const inner = program === 'cmd' ? args.slice(flagIdx + 1).map(unquote).join(' ') : unquote(args[flagIdx + 1]);
+      const multi = program === 'cmd' || program === 'powershell' || program === 'pwsh';
+      const inner = multi ? args.slice(flagIdx + 1).map(unquote).join(' ') : unquote(args[flagIdx + 1]);
       return readRule(inner, depth + 1);
     }
   }
@@ -228,7 +248,7 @@ function readRule(command, depth = 0) {
     for (let i = 0; i < pipeline.length; i++) {
       const rule = segmentRule(pipeline[i], depth);
       if (!rule) continue;
-      if (rule === 'env-dump' && pipeline.slice(i + 1).some(isSafeEnvFilter)) continue;
+      if (rule === 'env-dump' && i + 1 < pipeline.length && isSafeEnvFilter(pipeline[i + 1])) continue;
       return rule;
     }
   }

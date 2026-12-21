@@ -93,10 +93,10 @@ describe('a guard against a failure class and area (guards add --class --area, R
     expect(add({ class: 'unchecked-error', area: 'x'.repeat(201) })).toContain('area');
   });
 
-  it('the area * is the whole project (stored as no area, so it covers every area)', () => {
+  it('the area * is the whole project (stored explicitly as * so it is distinct from omitted null)', () => {
     const reg = GR.empty();
     GR.addGuard(reg, { ...gate, against: { class: 'unchecked-error', area: '*' } }, { now: NOW, classes });
-    expect(reg.guards[0].against.area).toBe(null);
+    expect(reg.guards[0].against.area).toBe('*');
   });
 
   it('the repeat count reads it as a guard for that class and area (findingRepeats.guardsFrom)', () => {
@@ -109,7 +109,7 @@ describe('a guard against a failure class and area (guards add --class --area, R
     const task = { id: 'GATE-2', title: 'Gate: Unchecked error or result in src/api', source: 'finding-log unchecked-error@src/api', labels: ['gate', 'finding-log'] };
     expect(GR.fromTask({ task, entry: null })).toMatchObject({ task: 'GATE-2', against: { class: 'unchecked-error', area: 'src/api' } });
     const wide = { ...task, source: 'finding-log unchecked-error@*' };
-    expect(GR.fromTask({ task: wide, entry: null }).against).toMatchObject({ class: 'unchecked-error', area: null });
+    expect(GR.fromTask({ task: wide, entry: null }).against).toMatchObject({ class: 'unchecked-error', area: '*' });
     // No source, no class (an inspection task keeps its signature).
     expect(GR.fromTask({ task: { id: 'INSP-1', title: 'Guard: x' }, entry: null }).against.class).toBeUndefined();
   });
