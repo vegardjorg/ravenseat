@@ -100,7 +100,7 @@ const SHAPES = [
   {
     kind: 'command substitution',
     test: (c, u) => /\$\(/.test(u) || /`/.test(u),
-    fix: 'run the inner command on its own first and put its output into the next command as plain text; for file edits use the Edit tool; for a commit message use `git commit -m "<plain text, no backticks>" -- <paths>` (or Write the message to a file and `git commit -F <file> -- <paths>`)',
+    fix: "run the inner command on its own first and put its output into the next command as plain text; for file edits use the Edit tool; for a commit message with backticks use single quotes `git commit -m 'fix `foo`' -- <paths>` or plain double quotes `git commit -m \"<plain text, no backticks>\" -- <paths>` (or Write the message to a file and `git commit -F <file> -- <paths>`)",
   },
   {
     kind: 'heredoc',
@@ -151,6 +151,15 @@ const SHAPES = [
     shells: ['bash', 'powershell'],
     test: (c, u) => writesByRedirect(u),
     fix: 'write or append the file with the Write or Edit tool; to read a command\'s output, run it without the redirect (the output comes back to you) or use its own --log or --output option; `> /dev/null`, `2>&1` and `$null` are fine',
+  },
+  {
+    // HOOK-SAFE-TRIM-1: shelling out (grep/tail/cat/...) on Claude's temp task-output files triggers an outside-workspace dialog.
+    kind: 'temp task-output shell read',
+    shells: ['bash', 'powershell'],
+    test: (c, u) =>
+      new RegExp(`${AT_START}(?:grep|egrep|fgrep|rg|tail|head|cat|type|gc|get-content|less|more|sed|awk|wc)\\b`, 'i').test(withoutQuoted(u)) &&
+      /(?:[\\/]|^)claude[\\/][^"'`\s]*[\\/]tasks[\\/][^"'`\s]+\.output\b/i.test(c),
+    fix: 'use the Read tool (with offset and limit) or TaskOutput instead of shelling out to read temp task-output files',
   },
 ];
 

@@ -2110,6 +2110,21 @@ const GIT_LOG_LONG = longFlags(
     'show-notes|log-size|pickaxe-all|pickaxe-regex|minimal|patience|histogram|diff-algorithm|src-prefix|dst-prefix|no-prefix|relative|' +
     'text|exit-code|stat-width|stat-count|mailmap|use-mailmap|no-mailmap|single-worktree|reflog|exclude|glob|not',
 );
+const GIT_DIFF_LONG = longFlags(
+  'stat|shortstat|numstat|name-only|name-status|cached|staged|patch|no-patch|raw|summary|compact-summary|dirstat|' +
+    'check|colou?r|no-colou?r|no-ext-diff|no-textconv|word-diff|word-diff-regex|color-words|unified|ignore-all-space|' +
+    'ignore-space-change|ignore-space-at-eol|ignore-blank-lines|function-context|find-renames|find-copies|' +
+    'find-copies-harder|no-renames|full-index|minimal|patience|histogram|diff-algorithm|src-prefix|dst-prefix|' +
+    'no-prefix|relative|text|exit-code|stat-width|stat-count|diff-filter|merge-base|quiet|no-index|abbrev|no-abbrev',
+);
+const GIT_SHOW_LONG = longFlags(
+  'oneline|format|pretty|abbrev-commit|no-abbrev-commit|abbrev|no-abbrev|stat|shortstat|numstat|name-only|name-status|' +
+    'patch|no-patch|date|diff-filter|colou?r|no-colou?r|no-ext-diff|no-textconv|word-diff|word-diff-regex|color-words|' +
+    'unified|ignore-all-space|ignore-space-change|ignore-space-at-eol|ignore-blank-lines|function-context|find-renames|' +
+    'find-copies|find-copies-harder|no-renames|raw|summary|compact-summary|dirstat|full-index|encoding|notes|no-notes|' +
+    'show-notes|minimal|patience|histogram|diff-algorithm|src-prefix|dst-prefix|no-prefix|relative|text|stat-width|' +
+    'stat-count|quiet',
+);
 /** Select-String's read-only parameters (PowerShell lets a parameter be cut short, and -Name:value is one word). */
 const SLS_PARAMS = [
   'pattern', 'path', 'literalpath', 'simplematch', 'casesensitive', 'context', 'notmatch', 'allmatches', 'list', 'quiet', 'raw',
@@ -2127,6 +2142,9 @@ const SEARCH_FLAG = {
   'git grep': (w) => (w.startsWith('--') ? GIT_GREP_LONG.test(w) : /^-[A-Za-z0-9]/.test(w) && !/O/.test(w)),
   // git log -O<file> only reads, but the cluster rule stays as git grep's: one rule for both git searches.
   'git log': (w) => (w.startsWith('--') ? GIT_LOG_LONG.test(w) : /^-[A-Za-z0-9]/.test(w) && !/O/.test(w)),
+  // HOOK-SAFE-TRIM-1: git diff / git show with strict read-only flag allow-lists (never --output, --ext-diff, --textconv).
+  'git diff': (w) => (w.startsWith('--') ? GIT_DIFF_LONG.test(w) : /^-[A-Za-z0-9]/.test(w) && !/O/.test(w)),
+  'git show': (w) => (w.startsWith('--') ? GIT_SHOW_LONG.test(w) : /^-[A-Za-z0-9]/.test(w) && !/O/.test(w)),
   // findstr's options are /X words and none writes; a "-x" word is its search text.
   findstr: () => true,
   'select-string': slsParam,
@@ -2140,6 +2158,7 @@ const SEARCH_PROGRAM = new Map([
   ['select-string', 'select-string'],
   ['sls', 'select-string'],
 ]);
+const GIT_READ_SUBS = new Set(['grep', 'log', 'diff', 'show']);
 /** git's global options a skippable search may carry (-C <dir> takes the next word); -c, --exec-path, --git-dir and the rest keep it. */
 const GIT_GLOBAL_OK = /^(?:-C|--no-pager|-P|--no-optional-locks|--literal-pathspecs|--glob-pathspecs|--noglob-pathspecs|--icase-pathspecs|--no-replace-objects)$/;
 
@@ -2166,7 +2185,7 @@ function searchOnly(words) {
       j += words[j] === '-C' ? 2 : 1;
     }
     const sub = (words[j] ?? '').toLowerCase();
-    program = sub === 'grep' || sub === 'log' ? `git ${sub}` : undefined;
+    program = GIT_READ_SUBS.has(sub) ? `git ${sub}` : undefined;
     from = j + 1;
   }
   if (!program || wordsRedirect(words)) return false;
@@ -2198,7 +2217,7 @@ function textArgsOf(words) {
   }
   // AUD-B3-6F (sec M1): a search is skipped only when searchOnly reads all of it as read-only; an env prefix (NAME=)
   // is never skipped (k > 0), since its value can name a program the search runs.
-  const search = SEARCH_PROGRAM.has(cmd) || (cmd === 'git' && (sub === 'grep' || sub === 'log'));
+  const search = SEARCH_PROGRAM.has(cmd) || (cmd === 'git' && GIT_READ_SUBS.has(sub));
   if (search) return k === 0 && searchOnly(words) ? null : words;
   const names = words.map(baseName);
   const cli = new RegExp(`^(?:${CLI_PATTERN}|queue)$`);

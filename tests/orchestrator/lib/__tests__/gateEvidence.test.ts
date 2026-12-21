@@ -323,11 +323,20 @@ describe('tamperReason', () => {
       'git --no-pager log --oneline -5 -- plugin/scripts/.queue/gate-evidence.json',
       'git log -p -S"gate-evidence" --since=2.weeks',
       'git log --format=%H --name-only --grep gate-evidence',
+      'git diff main..HEAD --stat -- plugin/scripts/.queue/gate-evidence.json',
+      'git --no-pager show --stat HEAD -- plugin/scripts/.queue/gate-evidence.json',
       'findstr /s /i gate-evidence *.js',
       'Select-String -Pattern "gate-evidence" -Path a.js -SimpleMatch',
       'sls -Pat gate-evidence -Path a.js',
     ])
       expect(GE.tamperReason(ok), ok).toBeNull();
+    for (const bad of [
+      'git diff --output=gate-evidence.json HEAD',
+      'git diff --ext-diff -- gate-evidence.json',
+      'git show --textconv HEAD:gate-evidence.json',
+      'git show --show-signature HEAD -- gate-evidence.json',
+    ])
+      expect(GE.tamperReason(bad), bad).toMatch(/only by the orchestrator/);
   });
 
   it('AUD-B3-6F (tests L3): a commit message with an apostrophe or a Windows path is never refused', () => {
