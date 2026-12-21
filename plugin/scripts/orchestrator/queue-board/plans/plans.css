@@ -21,13 +21,28 @@ body.room-plans #optionLine {
   display: none !important;
 }
 
-/* PLANS-INBOX-UX-1: drop the 42 px row-2 space reserved inside .top when row-2 is hidden in Plans. */
+/* PLANS-INBOX-UX-1: collapse the hidden row-2 grid track inside .top when in Plans so --top-height (49px) matches. */
 body.room-plans {
   --top-height: 49px;
 }
 
-body.room-plans .top {
-  min-height: 0;
+body.room-plans .top,
+body.room-plans .top.figure-mascot {
+  grid-template: 'mascot row1' 40px / auto minmax(0, 1fr);
+  row-gap: 0;
+}
+
+body.room-plans .top.figure-mascot .mascot {
+  align-self: center;
+  width: 32px;
+  height: 40px;
+}
+
+@media (max-width: 720px) {
+  body.room-plans .top,
+  body.room-plans .top.figure-mascot {
+    grid-template-rows: auto;
+  }
 }
 
 /* position: relative keeps absolutely positioned screen-reader text inside the room, so the page never scrolls
@@ -4466,6 +4481,29 @@ textarea.plans-triage-input {
 
 .plans-inbox-drawer {
   padding: 0 var(--distance-md) var(--distance-sm) calc(var(--distance-md) + 32px);
+}
+
+@media (max-width: 900px) {
+  .plans-inbox-row {
+    grid-template-columns: 24px minmax(0, 1fr);
+    align-items: start;
+  }
+
+  .plans-inbox-proj,
+  .plans-inbox-origin,
+  .plans-inbox-age,
+  .plans-inbox-actions {
+    grid-column: 2;
+    justify-self: start;
+  }
+
+  .plans-inbox-actions {
+    flex-wrap: wrap;
+  }
+
+  .plans-inbox-drawer {
+    padding: 0 var(--distance-sm) var(--distance-sm) var(--distance-md);
+  }
 }
 
 .plans-inbox-pager {

@@ -47,9 +47,11 @@
 
   // ---- Saving ----
 
+  const isBusy = (h) => Boolean(st(h).busy || h.inbox?.()?.bulkBusy);
+
   /** One save: the row is busy, an answer with a changelog number gets Undo, a refusal is said on the row. */
   async function save(h, p, body) {
-    if (st(h).busy) return;
+    if (isBusy(h)) return;
     const d = h.data();
     h.setTriage({ busy: p.id, error: null });
     let answer;
@@ -58,6 +60,12 @@
     } catch (e) {
       h.setTriage({ busy: null, error: { id: p.id, text: `Not saved: ${e.message}` } }, { focus: `triage:${p.id}:first` });
       return;
+    }
+    const ist = h.inbox?.();
+    if (ist?.selected?.has(p.id)) {
+      const nextSel = new Set(ist.selected);
+      nextSel.delete(p.id);
+      h.setInbox?.({ selected: nextSel });
     }
     h.setTriage({ busy: null, edit: null, decline: null, error: null });
     const text = answer?.message ?? 'Saved.';
@@ -244,7 +252,7 @@
           type: 'submit',
           class: 'button button-filled',
           text: st(h).busy === p.id ? 'Saving …' : 'Accept',
-          disabled: st(h).busy ? true : null,
+          disabled: isBusy(h) ? true : null,
         }),
         h.el('button', { type: 'button', class: 'button button-outline', text: 'Cancel', onclick: () => close(h, p, 'edit') }),
       ),
@@ -355,7 +363,7 @@
         'aria-keyshortcuts': key,
         'aria-label': target ? `${text}${target}` : null,
         title: `${text}${target} (key ${key})`,
-        disabled: st(h).busy ? true : null,
+        disabled: isBusy(h) ? true : null,
         onclick,
       },
       text,
@@ -458,7 +466,7 @@
 
   async function bulkDrop(h, d, ids) {
     const ist = h.inbox?.();
-    if (!ist || ist.bulkBusy || !ids.length) return;
+    if (!ist || isBusy(h) || !ids.length) return;
     h.setInbox({ bulkBusy: true, bulkError: null });
     let answer;
     try {
@@ -468,10 +476,11 @@
         priority: 'drop',
         reason: 'Dropped from Plans Inbox',
         dry: false,
-        expect: d?.changed ?? null,
+        expect: h.data()?.changed ?? d?.changed ?? null,
       });
     } catch (e) {
       h.setInbox({ bulkBusy: false, bulkError: `Not dropped: ${e.message}` });
+      await h.refresh?.();
       return;
     }
     const next = new Set(ist.selected);
@@ -518,12 +527,13 @@
     }
     const projects = [...projCounts.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
 
+    const activeProject = ist.project && projCounts.has(ist.project) ? ist.project : '';
     const q = String(ist.query ?? '').trim().toLowerCase();
     const filtered = all.filter((p) => {
       if (ist.origin === 'yours' && isTrack(p)) return false;
       if (ist.origin === 'track' && !isTrack(p)) return false;
       if (ist.origin === 'proposal' && !hasProp(p)) return false;
-      if (ist.project && (p.project || 'none') !== ist.project) return false;
+      if (activeProject && (p.project || 'none') !== activeProject) return false;
       if (q) {
         const hay = `${p.id ?? ''} ${p.title ?? ''} ${p.summary ?? ''} ${p.project ?? ''}`.toLowerCase();
         if (!hay.includes(q)) return false;
@@ -531,12 +541,15 @@
       return true;
     });
 
-    const visibleIds = new Set(all.map((p) => p.id));
-    const selected = [...(ist.selected ?? [])].filter((id) => visibleIds.has(id));
+    // Scope selection strictly to currently matching rows so hidden/filtered-out items are never silently dropped
+    // and vanished/external IDs can never exhaust the 100-item selection cap.
+    const filteredIds = new Set(filtered.map((p) => p.id));
+    const selected = [...(ist.selected ?? [])].filter((id) => filteredIds.has(id));
     const cap = V.BULK_MAX ?? 100;
     const shownList = filtered.slice(0, ist.limit || INBOX_PAGE);
     const remaining = filtered.length - shownList.length;
     const s = st(h);
+    const busy = isBusy(h);
     const canWrite = h.featureOn();
 
     const originBtn = (id, label, n) =>
@@ -545,7 +558,7 @@
         class: `toggles-button${ist.origin === id ? ' active' : ''}`,
         'aria-pressed': ist.origin === id ? 'true' : 'false',
         text: `${label} (${n})`,
-        onclick: () => h.setInbox({ origin: id, limit: INBOX_PAGE }),
+        onclick: () => h.setInbox({ origin: id, limit: INBOX_PAGE, selected: new Set(), project: activeProject }),
       });
 
     const banner = el(
@@ -600,11 +613,11 @@
             {
               class: 'plans-inbox-project',
               'aria-label': 'Filter by project',
-              onchange: (e) => h.setInbox({ project: e.target.value, limit: INBOX_PAGE }),
+              onchange: (e) => h.setInbox({ project: e.target.value, limit: INBOX_PAGE, selected: new Set() }),
             },
-            el('option', { value: '', text: 'All projects', selected: !ist.project }),
+            el('option', { value: '', text: 'All projects', selected: !activeProject }),
             ...projects.map(([name, n]) =>
-              el('option', { value: name, text: `${name} (${n})`, selected: ist.project === name }),
+              el('option', { value: name, text: `${name} (${n})`, selected: activeProject === name }),
             ),
           )
         : null,
@@ -614,8 +627,8 @@
       }),
     );
 
-    const pickable = filtered.slice(0, cap).map((p) => p.id);
-    const allPickable = pickable.length > 0 && pickable.every((id) => ist.selected?.has(id));
+    const pickable = shownList.slice(0, cap).map((p) => p.id);
+    const allPickable = pickable.length > 0 && pickable.every((id) => selected.includes(id));
     const bulkBar =
       canWrite && filtered.length > 0
         ? el(
@@ -626,12 +639,12 @@
               class: 'link-button',
               text: allPickable
                 ? 'Unselect visible'
-                : filtered.length > cap
-                  ? `Select first ${cap}`
-                  : `Select all ${pickable.length}`,
-              disabled: ist.bulkBusy,
+                : shownList.length > cap
+                  ? `Select first ${cap} visible`
+                  : `Select visible (${pickable.length})`,
+              disabled: busy,
               onclick: () => {
-                const next = new Set(ist.selected);
+                const next = new Set(selected);
                 if (allPickable) for (const id of pickable) next.delete(id);
                 else for (const id of pickable) if (next.size < cap) next.add(id);
                 h.setInbox({ selected: next });
@@ -642,7 +655,7 @@
                   type: 'button',
                   class: 'link-button',
                   text: 'Clear selection',
-                  disabled: ist.bulkBusy,
+                  disabled: busy,
                   onclick: () => h.setInbox({ selected: new Set(), bulkError: null }),
                 })
               : null,
@@ -651,7 +664,7 @@
                   type: 'button',
                   class: 'button button-outline',
                   text: ist.bulkBusy ? 'Dropping …' : `Drop selected (${selected.length})`,
-                  disabled: ist.bulkBusy,
+                  disabled: busy,
                   onclick: () => bulkDrop(h, d, selected),
                 })
               : null,
@@ -665,9 +678,10 @@
       const track = isTrack(p);
       const dup = prop?.merge?.[0] ?? null;
       const expanded = s.edit?.id === p.id || s.decline?.id === p.id || s.error?.id === p.id;
+      const isPicked = selected.includes(p.id);
       return el(
         'li',
-        { class: `plans-inbox-item${ist.selected?.has(p.id) ? ' is-selected' : ''}`, 'data-inbox-entry': p.id },
+        { class: `plans-inbox-item${isPicked ? ' is-selected' : ''}`, 'data-inbox-entry': p.id, 'data-triage': p.id },
         el(
           'div',
           { class: 'plans-inbox-row' },
@@ -676,10 +690,10 @@
                 type: 'checkbox',
                 class: 'plans-inbox-check',
                 'aria-label': `Select ${p.title || p.id}`,
-                checked: ist.selected?.has(p.id) || false,
-                disabled: ist.bulkBusy,
+                checked: isPicked,
+                disabled: busy,
                 onchange: (e) => {
-                  const next = new Set(ist.selected);
+                  const next = new Set(selected);
                   if (e.target.checked) {
                     if (next.size < cap) next.add(p.id);
                     else {
@@ -719,7 +733,7 @@
                 'div',
                 { class: 'plans-inbox-actions' },
                 prop ? action(h, p, 'accept', 'Accept', '1', () => accept(h, p), true) : null,
-                action(h, p, 'edit', 'Edit', '2', () => openEdit(h, p), false),
+                action(h, p, 'edit', 'Edit', '2', () => openEdit(h, p), !prop),
                 action(h, p, 'decline', prop ? 'Decline' : 'Drop', '3', () => openDecline(h, p)),
                 dup ? action(h, p, 'merge', 'Merge', '4', () => merge(h, p, dup.id), false, ` into ${dup.id}`) : null,
               )
@@ -766,10 +780,21 @@
       bulkBar,
       filtered.length
         ? el('ul', { class: 'plans-inbox-list', 'aria-label': `Inbox, ${filtered.length} items` }, shownList.map(row))
-        : el('p', {
-            class: 'empty',
-            text: all.length ? 'No inbox items match this filter.' : 'Inbox is clear: nothing waiting to be sorted.',
-          }),
+        : el(
+            'div',
+            { class: 'empty' },
+            el('p', {
+              text: all.length ? 'No inbox items match this filter.' : 'Inbox is clear: nothing waiting to be sorted.',
+            }),
+            all.length
+              ? el('button', {
+                  type: 'button',
+                  class: 'button button-outline',
+                  text: 'Clear filters',
+                  onclick: () => h.setInbox({ query: '', origin: 'all', project: '', limit: INBOX_PAGE, selected: new Set() }),
+                })
+              : null,
+          ),
       pager,
     );
   }

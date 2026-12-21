@@ -223,7 +223,7 @@
       shown || !sec.count
         ? h.el(
             'ul',
-            { class: 'roadmap-cards' },
+            { class: 'roadmap-cards', 'data-scroll': `roadmap-col:${sec.id}` },
             sec.entries.slice(0, shown).map((p) => card(h, d, p, compact)),
           )
         : null,
@@ -329,6 +329,11 @@
       // PLANS-INBOX-UX-1: Inbox has its own full-width tab, so Roadmap keeps 5-6 readable columns at 1440 px.
       includeInbox: false,
     });
+    if (!sections.length) {
+      const none = empty(h, d);
+      if (none) wrap.append(none);
+      return wrap;
+    }
     wrap.append(
       h.el(
         'div',

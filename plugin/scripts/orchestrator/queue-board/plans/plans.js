@@ -521,8 +521,8 @@
       const body = p
         ? window.QueuePlanRoadmap.page(roadmapHelp, d, p)
         : window.QueuePlanRoadmap.cells(roadmapHelp, d, sorted);
-      // the same count as the toolbar (the dropped ones are folded at the bottom and not counted)
-      if (!p) announce(sorted.filter((x) => x.priority !== 'drop').length);
+      // the same count as the toolbar (dropped and Inbox-tab items are excluded)
+      if (!p) announce(sorted.filter((x) => x.priority !== 'drop' && V.horizonFor(x) !== 'inbox').length);
       fillRoom(
         pathEl(d, { drawer: false }),
         surfaceOptionEl(d),
@@ -1144,7 +1144,7 @@
                     l.state
                       ? useState(
                           { ...s.state, ...l.state },
-                          { focus: s.state.surface === 'roadmap' && s.state.entry ? `roadmap:${s.state.entry}` : null },
+                          { focus: (s.state.surface === 'roadmap' || s.state.surface === 'inbox') && s.state.entry ? `roadmap:${s.state.entry}` : null },
                         )
                       : newFilter(l.filter, { entry: null, search: '' }),
                 }),

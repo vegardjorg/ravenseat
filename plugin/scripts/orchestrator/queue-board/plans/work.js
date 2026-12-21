@@ -806,21 +806,25 @@
       return;
     }
     if (tl.entry) return;
+    const isInbox = tl.surface === 'inbox';
     if (t.type === 'search') {
       e.preventDefault();
-      const f = h.room.querySelector('[data-focus="search"]');
+      const f = h.room.querySelector(isInbox ? '[data-focus="inbox-search"]' : '[data-focus="search"]');
       f?.focus();
       f?.select?.();
       return;
     }
     if (t.type !== 'move') return;
-    const cards = [...h.room.querySelectorAll('[data-roadmap-entry]')];
-    const ids = cards.map((c) => c.dataset.roadmapEntry);
-    const now = active?.closest?.('[data-roadmap-entry]')?.dataset.roadmapEntry ?? null;
+    const attr = isInbox ? 'inboxEntry' : 'roadmapEntry';
+    const sel = isInbox ? '[data-inbox-entry]' : '[data-roadmap-entry]';
+    const linkSel = isInbox ? '.plans-inbox-title' : '.roadmap-card-link';
+    const cards = [...h.room.querySelectorAll(sel)];
+    const ids = cards.map((c) => c.dataset[attr]);
+    const now = active?.closest?.(sel)?.dataset?.[attr] ?? null;
     const next = V.neighborEntry(ids, now, t.direction);
     if (!next) return;
     e.preventDefault();
-    const button = cards[ids.indexOf(next)]?.querySelector('.roadmap-card-link');
+    const button = cards[ids.indexOf(next)]?.querySelector(linkSel);
     button?.focus();
     button?.scrollIntoView?.({ block: 'nearest' });
   }
@@ -854,17 +858,17 @@
       }
       return;
     }
-    // n opens "+ New plan" (P6, plans/capture.js) where its button is: the Roadmap and Plan entries.
+    // n opens "+ New plan" (P6, plans/capture.js) where its button is: the Roadmap, Inbox and Plan entries.
     if (t.type === 'new') {
-      if ((tl.surface === 'roadmap' && !tl.entry) || tl.surface === 'entries') {
+      if (((tl.surface === 'roadmap' || tl.surface === 'inbox') && !tl.entry) || tl.surface === 'entries') {
         e.preventDefault();
         h.openCapture?.();
       }
       return;
     }
-    // P7: on the Roadmap and the plan page, 1 to 4 belong to the Inbox row with focus (plans/triage.js): 1 Accept,
+    // P7: on the Roadmap, Inbox and plan page, 1 to 4 belong to the Inbox row with focus (plans/triage.js): 1 Accept,
     // 2 Edit, 3 Decline, 4 Merge. The row is the card or the proposal block that holds focus, or the open plan page.
-    if (t.type === 'priority' && tl.surface === 'roadmap') {
+    if (t.type === 'priority' && (tl.surface === 'roadmap' || tl.surface === 'inbox')) {
       const holder =
         active?.closest?.('[data-triage]') ??
         active?.closest?.('[data-roadmap-entry]')?.querySelector?.('[data-triage]') ??
@@ -873,7 +877,7 @@
       if (id && h.triageKey?.(id, e.key)) e.preventDefault();
       return;
     }
-    if (tl.surface === 'roadmap') {
+    if (tl.surface === 'roadmap' || tl.surface === 'inbox') {
       roadmapKey(h, t, e, tl, active);
       return;
     }
