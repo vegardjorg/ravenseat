@@ -253,15 +253,11 @@ async function settingsStats(ctx) {
     try {
       const costPart = await ctx.statisticsPart(undefined, 'cost');
       const costData = costPart?.data ?? null;
-      if (costData && Object.hasOwn(costData, 'keyFigures')) {
-        const summaryPart = await ctx.statisticsPart(undefined, 'summary');
-        const summaryData = summaryPart?.data ?? null;
-        if (summaryData && Object.hasOwn(summaryData, 'models')) {
-          return {
-            usageToday: costData.keyFigures?.usageToday ?? null,
-            models: summaryData.models ?? null,
-          };
-        }
+      if (costData && Object.hasOwn(costData, 'keyFigures') && Object.hasOwn(costData, 'models')) {
+        return {
+          usageToday: costData.keyFigures?.usageToday ?? null,
+          models: costData.models ?? null,
+        };
       }
     } catch {
       // error-ignored: statistics() below builds it here and throws its own error, which the part answers with

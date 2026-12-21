@@ -101,7 +101,7 @@ export function statPart(data, name) {
       };
     case 'cost':
       return {
-        ...pick(d, ['windowDays', 'keyFigures', 'costPerDay', 'costPerMergedDay', 'nightWindow', 'orchestratorDays', 'notMeasured', 'metrics']),
+        ...pick(d, ['windowDays', 'keyFigures', 'models', 'costPerDay', 'costPerMergedDay', 'nightWindow', 'orchestratorDays', 'notMeasured', 'metrics']),
         sections: s(['windowDays', 'cost', 'efficiency']),
       };
     case 'flow':

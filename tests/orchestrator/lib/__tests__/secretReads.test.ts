@@ -253,10 +253,28 @@ describe('hook-read-guard.mjs: guards.secretReads covers Read tool calls (3.2)',
     expect(SR.globRule('.env')).toBe('env-file-read');
     expect(SR.globRule('**/.env*')).toBe('env-file-read');
     expect(SR.globRule('{.env,.env.local}')).toBe('env-file-read');
+    expect(SR.globRule('{a,b}/{.env,foo}')).toBe('env-file-read');
+    expect(SR.globRule('{a,{.env,b}}')).toBe('env-file-read');
+    expect(SR.globRule(`{${Array.from({ length: 30 }, (_, i) => `f${i}`).join(',')},.env}`)).toBe('env-file-read');
+    expect(SR.globRule('[.]env')).toBe('env-file-read');
+    expect(SR.globRule('.e[n]v')).toBe('env-file-read');
+    expect(SR.globRule('.en?')).toBe('env-file-read');
+    expect(SR.globRule('.*')).toBe('env-file-read');
+    expect(SR.globRule('.e*')).toBe('env-file-read');
     expect(SR.globRule('*.pem')).toBe('key-file-read');
+    expect(SR.globRule('*.pe?')).toBe('key-file-read');
+    expect(SR.globRule('*.k[e]y')).toBe('key-file-read');
     expect(SR.globRule('**/*.{pem,key}')).toBe('key-file-read');
     expect(SR.globRule('.env.example')).toBeNull();
     expect(SR.globRule('**/.env.template')).toBeNull();
+    expect(SR.globRule('**/.env.local.example')).toBeNull();
+    expect(SR.globRule('.env.dist')).toBeNull();
+    expect(SR.globRule('.env.defaults')).toBeNull();
+    expect(SR.globRule('.env.schema')).toBeNull();
+    expect(SR.globRule('*.env.ts')).toBeNull();
+    expect(SR.globRule('*.env.test.ts')).toBeNull();
+    expect(SR.globRule('*')).toBeNull();
+    expect(SR.globRule('*.*')).toBeNull();
     expect(SR.globRule('*.ts')).toBeNull();
     expect(SR.globRule('src/**/*.js')).toBeNull();
   });
@@ -293,6 +311,15 @@ describe('hook-read-guard.mjs: guards.secretReads covers Read tool calls (3.2)',
     const blockedPrivate = runGrep({ privatePaths: [{ path: 'vault', read: false }] }, { pattern: 'private', path: path.join(root, 'vault') });
     expect(blockedPrivate.decision).toBe('deny');
     expect(blockedPrivate.reason).toContain('privatePaths');
+
+    for (const g of ['vault/**', '**/vault/**', '{src,vault}/**', 'vau?t/**']) {
+      const blockedPrivateGlob = runGrep({ privatePaths: [{ path: 'vault', read: false }] }, { pattern: 'private', glob: g });
+      expect(blockedPrivateGlob.decision, `glob=${g}`).toBe('deny');
+      expect(blockedPrivateGlob.reason, `glob=${g}`).toContain('privatePaths');
+    }
+
+    const allowedWithPrivate = runGrep({ privatePaths: [{ path: 'vault', read: false }] }, { pattern: 'export', glob: '*.ts' });
+    expect(allowedWithPrivate.decision).toBeNull();
 
     const safeCodeGrep = runGrep({ guards: { secretReads: 'block' } }, { pattern: 'export', glob: '*.ts' });
     expect(safeCodeGrep.decision).toBeNull();

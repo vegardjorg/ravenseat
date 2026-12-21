@@ -24,6 +24,9 @@
   const KEY = 'queue-board-key'; // same as board.js (sessionStorage)
   const BOX_STORAGE = 'queue-board-plans-unregistered-open'; // localStorage: the box is open
   const CACHE_MAX = 20;
+  /** Escapes an attribute value for CSS selectors (safe in both browsers and jsdom where CSS.escape may be absent). */
+  const escapeAttr = (v) =>
+    typeof CSS !== 'undefined' && typeof CSS.escape === 'function' ? CSS.escape(String(v)) : String(v).replace(/["\\]/g, '\\$&');
 
   const s = {
     // Documents that are fetched: path → { status: 'loading'|'ok'|'error', data?, blocks?, message?, el? }.
@@ -252,7 +255,7 @@
     if (entry?.status !== 'ok') return;
     s.scroll = null;
     const i = V.anchorIndex(entry.blocks, r.anchor);
-    const art = document.querySelector(`[data-read="${CSS.escape(context)}"]`);
+    const art = document.querySelector(`[data-read="${escapeAttr(context)}"]`);
     if (!art) return;
     if (i < 0) {
       art.querySelector('.read-warning')?.remove();
@@ -264,7 +267,7 @@
       );
       return;
     }
-    const template = art.querySelector(`[data-block="${CSS.escape(String(i))}"]`);
+    const template = art.querySelector(`[data-block="${escapeAttr(String(i))}"]`);
     if (template) art.scrollTop = template.offsetTop - art.offsetTop;
   }
 
@@ -1156,7 +1159,7 @@
         }),
       ),
     );
-    const target = focus ? pt.box.querySelector(`[data-focus="${CSS.escape(`task-${focus}`)}"]`) : null;
+    const target = focus ? pt.box.querySelector(`[data-focus="${escapeAttr(`task-${focus}`)}"]`) : null;
     if (target && !target.disabled) {
       target.focus();
       if (caret != null && typeof target.setSelectionRange === 'function') target.setSelectionRange(caret, caret);

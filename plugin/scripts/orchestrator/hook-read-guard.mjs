@@ -232,7 +232,13 @@ async function main() {
   if (!rawPath) return;
   const abs = path.isAbsolute(rawPath) ? rawPath : path.resolve(input.cwd || process.cwd(), rawPath);
   // A private path the owner closed to the agents (privatePaths read:false): deny before anything else.
-  const closed = require('./lib/privatePaths.js').readDenied(abs, { root: cfg.root, cfg });
+  // For Grep, also check `glob` (e.g. `vault/**`, `**/vault/**`, `{src,vault}/**`, `vau?t/**`) while deciding === true.
+  // Known limit: a bare directory Grep with no glob at repo root relies on ripgrep honoring `.gitignore` (privatePaths
+  // entries are added to `.gitignore` by setup/doctor).
+  const PP = require('./lib/privatePaths.js');
+  const closed =
+    PP.readDenied(abs, { root: cfg.root, cfg }) ||
+    (isGrep && ti.glob ? PP.globDenied(ti.glob, { abs, root: cfg.root, cfg }) : null);
   if (closed) {
     process.stdout.write(
       JSON.stringify(

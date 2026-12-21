@@ -76,25 +76,115 @@ function fileRule(filePath) {
   return null;
 }
 
-/** Expands simple non-nested `{a,b}` brace groups in a glob pattern (capped to avoid combinatorial blowup). */
-function expandGlobBraces(pattern, max = 24) {
-  const out = [pattern];
-  const m = /\{([^{}]+)\}/.exec(pattern);
-  if (!m) return out;
-  const parts = m[1].split(',');
-  const prefix = pattern.slice(0, m.index);
-  const suffix = pattern.slice(m.index + m[0].length);
-  const expanded = [];
-  for (const part of parts) {
-    if (expanded.length >= max) break;
-    expanded.push(`${prefix}${part.trim()}${suffix}`);
+/**
+ * Expands nested and multi-group `{a,b}` brace groups in a glob pattern up to `max` combinations.
+ * When a pattern has more combinations than `max` (e.g. `{a1..a30}/{b1..b30,.env}`), also emits one representative per
+ * branch of every brace group so tail items past the cap are never silently skipped.
+ */
+function expandGlobBraces(pattern, max = 64) {
+  const raw = String(pattern ?? '');
+  if (!raw.includes('{')) return [raw];
+  const seen = new Set();
+  const out = [];
+  const add = (s) => {
+    if (!seen.has(s)) {
+      seen.add(s);
+      out.push(s);
+    }
+  };
+  let queue = [raw];
+  let truncated = false;
+  while (queue.length) {
+    const cur = queue.shift();
+    const m = /\{([^{}]+)\}/.exec(cur);
+    if (!m) {
+      add(cur);
+      if (out.length >= max) {
+        if (queue.length) truncated = true;
+        break;
+      }
+      continue;
+    }
+    const parts = m[1].split(',');
+    const prefix = cur.slice(0, m.index);
+    const suffix = cur.slice(m.index + m[0].length);
+    for (const part of parts) {
+      if (out.length + queue.length >= max) {
+        truncated = true;
+        break;
+      }
+      queue.push(`${prefix}${part.trim()}${suffix}`);
+    }
   }
-  return expanded;
+  if (truncated) {
+    // Collapse every brace group to its first item except one group at a time, visiting all branches of each group.
+    const collapseFirst = (s) => {
+      let cur = s;
+      let m;
+      while ((m = /\{([^{}]+)\}/.exec(cur))) {
+        const first = m[1].split(',')[0].trim();
+        cur = `${cur.slice(0, m.index)}${first}${cur.slice(m.index + m[0].length)}`;
+      }
+      return cur;
+    };
+    const re = /\{([^{}]+)\}/g;
+    let m;
+    while ((m = re.exec(raw))) {
+      const prefix = raw.slice(0, m.index);
+      const suffix = raw.slice(m.index + m[0].length);
+      for (const part of m[1].split(',')) {
+        add(collapseFirst(`${prefix}${part.trim()}${suffix}`));
+      }
+    }
+  }
+  return out;
 }
 
+/** Converts a single glob basename (supporting `*`, `?`, and `[...]`/`[!...]`) to a case-insensitive RegExp. */
+function globBaseToRegex(globBase) {
+  let out = '^';
+  const s = String(globBase ?? '');
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i];
+    if (ch === '*') {
+      out += '[^/]*';
+    } else if (ch === '?') {
+      out += '[^/]';
+    } else if (ch === '[') {
+      const close = s.indexOf(']', i + 1);
+      if (close > i + 1) {
+        let cls = s.slice(i + 1, close);
+        if (cls.startsWith('!')) cls = `^${cls.slice(1)}`;
+        out += `[${cls.replace(/\\/g, '\\\\')}]`;
+        i = close;
+      } else {
+        out += '\\[';
+      }
+    } else {
+      out += ch.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    }
+  }
+  out += '$';
+  return new RegExp(out, 'i');
+}
+
+/** Non-secret template suffixes and code extensions that are not runtime secret `.env` files. */
+const SAFE_ENV_TEMPLATE_OR_CODE =
+  /\.(?:example|sample|template|dist|defaults|schema)$/i;
+const SAFE_ENV_CODE_FILE =
+  /\.env\.(?:[cm]?[jt]sx?|json|md|txt|ya?ml|toml|d\.ts|(?:test|spec)\.[a-z0-9]+)$/i;
+const CATCHALL_PROBES = Object.freeze(['index.ts', 'README.md', 'package.json']);
+const ENV_PROBES = Object.freeze(['.env', '.env.local', '.env.production']);
+const KEY_PROBES = Object.freeze(['server.pem', 'tls.key']);
+
 /**
- * The rule a Grep glob pattern hits when it specifically targets `.env` or `*.pem`/`*.key` files, or null.
- * Never matches `.env.example`/`.sample`/`.template` or ordinary code globs (`*.ts`, `src/**`).
+ * The rule a Grep glob pattern hits when it targets `.env` or `*.pem`/`*.key` files, or null.
+ * Uses glob-to-regex matching against canonical probes so bracket/wildcard tricks (`[.]env`, `.e[n]v`, `.en?`,
+ * `*.pe?`, `*.k[e]y`, `.*`, `.e*`, nested/multi-group braces) are caught while templates (`.env.example`, `.env.dist`),
+ * code files (`*.env.ts`, `*.env.test.ts`), and general code globs (`*.ts`, `*`, `*.*`) return null.
+ * Known limit: a bare directory Grep with no `glob` (e.g. `Grep({ pattern: 'SECRET', path: repoRoot })`) cannot be
+ * classified statically without blocking all repo searches; secret file protection on bare directory Grep relies on
+ * ripgrep's `.gitignore` handling (`.env` is gitignored).
  */
 function globRule(globStr) {
   const raw = unquote(globStr).trim();
@@ -102,9 +192,16 @@ function globRule(globStr) {
   for (const candidate of expandGlobBraces(raw)) {
     const base = baseOf(candidate);
     if (!base) continue;
-    if (/^\.env\.(?:example|sample|template)$/i.test(base)) continue;
-    if (/(?:^|\*)\.env(?:$|[^a-z0-9]|$)/i.test(base) || (/^\.env/i.test(base) && isEnvFile(base))) return 'env-file-read';
-    if (/\.(?:pem|key)(?:$|[*?])/i.test(base)) return 'key-file-read';
+    if (SAFE_ENV_TEMPLATE_OR_CODE.test(base) || SAFE_ENV_CODE_FILE.test(base)) continue;
+    if (!/[*?[]/.test(base)) {
+      const direct = fileRule(base);
+      if (direct) return direct;
+      continue;
+    }
+    const re = globBaseToRegex(base);
+    if (CATCHALL_PROBES.some((p) => re.test(p))) continue;
+    if (ENV_PROBES.some((p) => re.test(p))) return 'env-file-read';
+    if (KEY_PROBES.some((p) => re.test(p))) return 'key-file-read';
   }
   return null;
 }
@@ -434,4 +531,4 @@ function counts(rows, { from = null } = {}) {
   return { total, byTrack };
 }
 
-module.exports = { MODES, RULES, modeOf, fileRule, globRule, readRule, blockReason, counts };
+module.exports = { MODES, RULES, modeOf, fileRule, globRule, expandGlobBraces, globBaseToRegex, readRule, blockReason, counts };

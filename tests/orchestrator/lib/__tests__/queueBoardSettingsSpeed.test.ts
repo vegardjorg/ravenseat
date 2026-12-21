@@ -40,6 +40,20 @@ describe('GET /api/settings?part=stats and unknown parts (BOARD-SETTINGS-SPEED-2
     expect(r.calls).toEqual(['statisticsPart', 'statistics']);
   });
 
+  it('?part=stats uses cost part alone when it already carries keyFigures and models (no synchronous fallback)', async () => {
+    const r = routes({
+      statisticsPart: async (_days: unknown, part: unknown) => {
+        expect(part).toBe('cost');
+        return { data: { keyFigures: { usageToday: 2.5 }, models: [{ model: 'sonnet', count: 4 }] } };
+      },
+    });
+    expect(await r.get('?part=stats')).toEqual({
+      status: 200,
+      body: { ok: true, usageToday: 2.5, models: [{ model: 'sonnet', count: 4 }] },
+    });
+    expect(r.calls).toEqual(['statisticsPart']);
+  });
+
   it('a failed background build still answers: statistics() builds it here', async () => {
     const r = routes({ statisticsPart: async () => { throw new Error('worker stopped'); } });
     expect((await r.get('?part=stats')).body).toEqual({ ok: true, usageToday: 1.25, models: [{ model: 'opus', count: 3 }] });
