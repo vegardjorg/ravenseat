@@ -507,7 +507,7 @@
       const gs = groups(rows, st.showAll);
       if (!gs.length) body.push(el('p', { class: 'plans-cleanup-hint', text: 'Nothing to clean up: no entry has a verdict.' }));
       for (const g of gs) {
-        const cap = V.BULK_MAX ?? 100;
+        const cap = window.QueuePlanView?.BULK_MAX ?? 100;
         const pickIds = g.rows.map((r) => r.id).slice(0, cap);
         const allPicked = pickIds.length > 0 && pickIds.every((id) => st.selected.has(id));
         body.push(

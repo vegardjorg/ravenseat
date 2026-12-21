@@ -361,9 +361,10 @@ describe('the url: the roadmap surface and the start view', () => {
     expect(V.startSearch()).toBe('?room=plans&surface=roadmap');
   });
 
-  it('Overview is no longer a tab: it sits under More views with the maps', () => {
+  it('Overview is no longer a tab: it sits under More views with the maps, and Inbox is its own tab', () => {
     expect(V.SURFACES.filter((f: { more?: boolean }) => !f.more).map((f: { id: string }) => f.id)).toEqual([
       'roadmap',
+      'inbox',
       'entries',
       'doc',
       'jur',
@@ -485,8 +486,22 @@ describe('the breadcrumb on the Roadmap', () => {
     expect(onPage[1].state).toEqual({ entry: null });
   });
 
-  it('the Roadmap tab counts the plans that are not dropped', () => {
-    const n = V.surfaceCount({ entries: [entry('PL-A'), entry('PL-B', { priority: 'drop' })] });
+  it('the Roadmap tab counts non-dropped non-inbox plans, and the Inbox tab counts inbox items', () => {
+    const n = V.surfaceCount({
+      entries: [
+        entry('PL-A'),
+        entry('PL-B', { priority: 'drop' }),
+        entry('PL-C', { inbox: { by: 'track', at: '2026-11-18T10:00:00Z' } }),
+      ],
+    });
     expect(n.roadmap).toBe(1);
+    expect(n.inbox).toBe(1);
+    const secs = V.roadmapSections(
+      [entry('PL-A', { priority: 'now', maturity: 'ready' }), entry('PL-C', { inbox: { by: 'track' } })],
+      { group: 'horizon', includeInbox: false },
+    );
+    expect(secs.map((x: { id: string }) => x.id)).toEqual(['next']);
+    const inboxCrumb = V.breadcrumbs({ surface: 'inbox', entry: 'PL-AUTH', filter: V.emptyFilter() }, d);
+    expect(inboxCrumb.map((b: Post) => b.text)).toEqual(['Plans', 'Inbox', 'Accounts']);
   });
 });

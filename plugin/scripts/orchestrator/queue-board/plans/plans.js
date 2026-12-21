@@ -82,6 +82,8 @@
     capture: { open: false, title: '', text: '', busy: false, error: null },
     // P7: the Inbox proposals (plans/triage.js): the open Edit form or Decline panel, the row that is saving, the error.
     triage: { edit: null, decline: null, busy: null, error: null },
+    // PLANS-INBOX-UX-1: state for the dedicated full-width Inbox triage tab (plans/triage.js surface).
+    inbox: { query: '', origin: 'all', project: '', selected: new Set(), limit: 50, bulkBusy: false, bulkError: null },
     // PC-2: the "Clean up plans" panel (plans/cleanup.js): open, the verdicts, reading, the selected rows, the dry preview
     // waiting for Confirm, a write on its way, the last error and whether the "no action" rows show.
     cleanup: { open: false, data: null, loading: false, selected: new Set(), preview: null, busy: false, error: null, showAll: false },
@@ -476,6 +478,32 @@
         surfaceOptionEl(d),
         window.QueuePlanMap ? window.QueuePlanMap.deadlineBand(mapHelp, d, null) : null,
         window.QueuePlanOverview.side(workHelp, d),
+      );
+      afterDrawing(focusKey, cursor, scrolling, false);
+      return;
+    }
+    // PLANS-INBOX-UX-1: dedicated full-width Inbox tab (plans/triage.js surface) with quick filters and bulk triage.
+    if (t.surface === 'inbox' && window.QueuePlanTriage?.surface) {
+      room.classList.remove('has-selected', 'drawer-open');
+      const p = t.entry ? entryFor(t.entry) : null;
+      const body =
+        p && window.QueuePlanRoadmap
+          ? window.QueuePlanRoadmap.page(roadmapHelp, d, p)
+          : window.QueuePlanTriage.surface(triageHelp, d);
+      fillRoom(
+        pathEl(d, { drawer: false }),
+        surfaceOptionEl(d),
+        el(
+          'div',
+          { class: 'plans-roadmap-scroll', 'data-scroll': p ? 'page' : 'inbox' },
+          t.entry && !p
+            ? el('p', {
+                class: 'empty',
+                text: `Did not find ${t.entry} in the register (merged or removed).`,
+              })
+            : null,
+          body,
+        ),
       );
       afterDrawing(focusKey, cursor, scrolling, false);
       return;
@@ -1028,6 +1056,18 @@
       Object.assign(s.triage, change);
       if (redraw) draw({ focus });
     },
+    inbox: () => s.inbox,
+    setInbox: (change, { redraw = true, focus = null } = {}) => {
+      Object.assign(s.inbox, change);
+      if (redraw) draw({ focus });
+    },
+    openEntry: (id) => useState({ ...s.state, entry: id }, { focus: 'page-title' }),
+    openCleanup: () => {
+      useState({ ...s.state, surface: 'entries', show: 'list', entry: null });
+      if (!s.cleanup.open && window.QueuePlanCleanup?.toggle) window.QueuePlanCleanup.toggle(cleanupHelp);
+    },
+    newPlanButton: roadmapHelp.newPlanButton,
+    captureForm: roadmapHelp.captureForm,
     message,
     undoToast: captureHelp.undoToast,
     refresh: captureHelp.refresh,

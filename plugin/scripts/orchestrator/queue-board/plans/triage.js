@@ -444,5 +444,335 @@
     return false;
   }
 
-  window.QueuePlanTriage = { block, key };
+  // ---- Dedicated full-width Inbox triage surface (PLANS-INBOX-UX-1) -----------------------------------------------
+
+  const INBOX_PAGE = 50;
+
+  function ageLabel(p) {
+    const raw = p?.inbox?.at || p?.finding?.reported || p?.created;
+    const ms = raw ? Date.parse(raw) : NaN;
+    if (!Number.isFinite(ms)) return '—';
+    const days = Math.max(0, Math.floor((Date.now() - ms) / 86_400_000));
+    return days === 0 ? 'today' : `${days}d`;
+  }
+
+  async function bulkDrop(h, d, ids) {
+    const ist = h.inbox?.();
+    if (!ist || ist.bulkBusy || !ids.length) return;
+    h.setInbox({ bulkBusy: true, bulkError: null });
+    let answer;
+    try {
+      answer = await post(h, '/api/plan-bulk', {
+        action: 'priority',
+        ids,
+        priority: 'drop',
+        reason: 'Dropped from Plans Inbox',
+        dry: false,
+        expect: d?.changed ?? null,
+      });
+    } catch (e) {
+      h.setInbox({ bulkBusy: false, bulkError: `Not dropped: ${e.message}` });
+      return;
+    }
+    const next = new Set(ist.selected);
+    for (const id of ids) next.delete(id);
+    h.setInbox({ bulkBusy: false, bulkError: null, selected: next });
+    const text = answer?.message ?? `Dropped ${ids.length} item(s).`;
+    const logs = Array.isArray(answer?.log) ? answer.log : answer?.log != null ? [answer.log] : [];
+    if (logs.length) {
+      h.undoToast(
+        text,
+        async () => {
+          try {
+            const a = await post(h, '/api/plan-undo', { nr: logs });
+            h.message(a?.message ?? 'Undone.');
+          } catch (e) {
+            h.message(`Could not undo: ${e.message}`, true);
+          }
+          await h.refresh();
+        },
+        'Puts the dropped items back in the inbox',
+      );
+    } else h.message(text);
+    await h.refresh();
+  }
+
+  /**
+   * Full-width 1440 px compact Inbox triage workspace: one top hint banner, origin/project/search filters, bulk Drop
+   * with Undo, and paginated single-line desktop rows that expand the existing Edit/Decline panel inline.
+   */
+  function surface(h, d) {
+    const el = h.el;
+    const all = (d?.entries ?? []).filter((p) => V.horizonFor(p) === 'inbox');
+    const ist = h.inbox?.() ?? { query: '', origin: 'all', project: '', selected: new Set(), limit: INBOX_PAGE, bulkBusy: false, bulkError: null };
+    const isTrack = (p) => p?.inbox?.by === 'track';
+    const hasProp = (p) => Boolean(V.proposalText(p, d ?? {}));
+    const yoursCount = all.filter((p) => !isTrack(p)).length;
+    const trackCount = all.length - yoursCount;
+    const propCount = all.filter(hasProp).length;
+
+    const projCounts = new Map();
+    for (const p of all) {
+      const k = p.project || 'none';
+      projCounts.set(k, (projCounts.get(k) ?? 0) + 1);
+    }
+    const projects = [...projCounts.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+
+    const q = String(ist.query ?? '').trim().toLowerCase();
+    const filtered = all.filter((p) => {
+      if (ist.origin === 'yours' && isTrack(p)) return false;
+      if (ist.origin === 'track' && !isTrack(p)) return false;
+      if (ist.origin === 'proposal' && !hasProp(p)) return false;
+      if (ist.project && (p.project || 'none') !== ist.project) return false;
+      if (q) {
+        const hay = `${p.id ?? ''} ${p.title ?? ''} ${p.summary ?? ''} ${p.project ?? ''}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+
+    const visibleIds = new Set(all.map((p) => p.id));
+    const selected = [...(ist.selected ?? [])].filter((id) => visibleIds.has(id));
+    const cap = V.BULK_MAX ?? 100;
+    const shownList = filtered.slice(0, ist.limit || INBOX_PAGE);
+    const remaining = filtered.length - shownList.length;
+    const s = st(h);
+    const canWrite = h.featureOn();
+
+    const originBtn = (id, label, n) =>
+      el('button', {
+        type: 'button',
+        class: `toggles-button${ist.origin === id ? ' active' : ''}`,
+        'aria-pressed': ist.origin === id ? 'true' : 'false',
+        text: `${label} (${n})`,
+        onclick: () => h.setInbox({ origin: id, limit: INBOX_PAGE }),
+      });
+
+    const banner = el(
+      'div',
+      { class: 'plans-inbox-banner' },
+      el(
+        'div',
+        { class: 'plans-inbox-banner-text' },
+        el('strong', { text: `${all.length} unsorted item${all.length === 1 ? '' : 's'}` }),
+        el('span', {
+          text: ` · ${yoursCount} yours · ${trackCount} track findings · ${propCount} with Claude proposals. Run /plans inbox in Claude Code to generate proposals, or use Clean up plans for stale findings.`,
+        }),
+      ),
+      el(
+        'div',
+        { class: 'plans-inbox-banner-actions' },
+        canWrite && h.openCleanup
+          ? el('button', {
+              type: 'button',
+              class: 'button button-outline',
+              text: 'Clean up plans',
+              onclick: () => h.openCleanup(),
+            })
+          : null,
+        h.newPlanButton?.() ?? null,
+      ),
+    );
+
+    const controls = el(
+      'div',
+      { class: 'plans-inbox-controls' },
+      el('input', {
+        type: 'search',
+        class: 'roadmap-search',
+        placeholder: 'Filter inbox by title, id, summary or project …',
+        'aria-label': 'Filter inbox',
+        'data-focus': 'inbox-search',
+        value: ist.query ?? '',
+        oninput: (e) => h.setInbox({ query: e.target.value, limit: INBOX_PAGE }, { focus: 'inbox-search' }),
+      }),
+      el(
+        'div',
+        { class: 'toggles', role: 'group', 'aria-label': 'Filter by origin' },
+        originBtn('all', 'All', all.length),
+        originBtn('yours', 'Yours', yoursCount),
+        originBtn('track', 'Track findings', trackCount),
+        originBtn('proposal', 'Has proposal', propCount),
+      ),
+      projects.length > 1
+        ? el(
+            'select',
+            {
+              class: 'plans-inbox-project',
+              'aria-label': 'Filter by project',
+              onchange: (e) => h.setInbox({ project: e.target.value, limit: INBOX_PAGE }),
+            },
+            el('option', { value: '', text: 'All projects', selected: !ist.project }),
+            ...projects.map(([name, n]) =>
+              el('option', { value: name, text: `${name} (${n})`, selected: ist.project === name }),
+            ),
+          )
+        : null,
+      el('span', {
+        class: 'roadmap-count',
+        text: `${filtered.length} shown`,
+      }),
+    );
+
+    const pickable = filtered.slice(0, cap).map((p) => p.id);
+    const allPickable = pickable.length > 0 && pickable.every((id) => ist.selected?.has(id));
+    const bulkBar =
+      canWrite && filtered.length > 0
+        ? el(
+            'div',
+            { class: 'plans-inbox-bulk' },
+            el('button', {
+              type: 'button',
+              class: 'link-button',
+              text: allPickable
+                ? 'Unselect visible'
+                : filtered.length > cap
+                  ? `Select first ${cap}`
+                  : `Select all ${pickable.length}`,
+              disabled: ist.bulkBusy,
+              onclick: () => {
+                const next = new Set(ist.selected);
+                if (allPickable) for (const id of pickable) next.delete(id);
+                else for (const id of pickable) if (next.size < cap) next.add(id);
+                h.setInbox({ selected: next });
+              },
+            }),
+            selected.length
+              ? el('button', {
+                  type: 'button',
+                  class: 'link-button',
+                  text: 'Clear selection',
+                  disabled: ist.bulkBusy,
+                  onclick: () => h.setInbox({ selected: new Set(), bulkError: null }),
+                })
+              : null,
+            selected.length
+              ? el('button', {
+                  type: 'button',
+                  class: 'button button-outline',
+                  text: ist.bulkBusy ? 'Dropping …' : `Drop selected (${selected.length})`,
+                  disabled: ist.bulkBusy,
+                  onclick: () => bulkDrop(h, d, selected),
+                })
+              : null,
+            ist.bulkError ? el('span', { class: 'plans-triage-error', role: 'alert', text: ist.bulkError }) : null,
+          )
+        : null;
+
+    const row = (p) => {
+      const prop = V.proposalText(p, d ?? {});
+      const sentence = V.planSentence(p);
+      const track = isTrack(p);
+      const dup = prop?.merge?.[0] ?? null;
+      const expanded = s.edit?.id === p.id || s.decline?.id === p.id || s.error?.id === p.id;
+      return el(
+        'li',
+        { class: `plans-inbox-item${ist.selected?.has(p.id) ? ' is-selected' : ''}`, 'data-inbox-entry': p.id },
+        el(
+          'div',
+          { class: 'plans-inbox-row' },
+          canWrite
+            ? el('input', {
+                type: 'checkbox',
+                class: 'plans-inbox-check',
+                'aria-label': `Select ${p.title || p.id}`,
+                checked: ist.selected?.has(p.id) || false,
+                disabled: ist.bulkBusy,
+                onchange: (e) => {
+                  const next = new Set(ist.selected);
+                  if (e.target.checked) {
+                    if (next.size < cap) next.add(p.id);
+                    else {
+                      e.target.checked = false;
+                      h.message(`At most ${cap} items can be selected at once.`, true);
+                      return;
+                    }
+                  } else next.delete(p.id);
+                  h.setInbox({ selected: next });
+                },
+              })
+            : el('span', { class: 'plans-inbox-check' }),
+          el(
+            'div',
+            { class: 'plans-inbox-main' },
+            el('button', {
+              type: 'button',
+              class: 'plans-inbox-title',
+              text: p.title || p.id,
+              title: p.title || p.id,
+              'data-focus': `roadmap:${p.id}`,
+              onclick: () => h.openEntry?.(p.id),
+            }),
+            sentence.text
+              ? el('p', { class: 'plans-inbox-summary', text: sentence.text, title: sentence.text })
+              : null,
+            prop ? el('p', { class: 'plans-inbox-prop', text: prop.text }) : null,
+          ),
+          el('span', { class: 'plans-inbox-proj', text: p.project || '—' }),
+          el('span', {
+            class: `plans-inbox-origin ${track ? 'track' : 'yours'}`,
+            text: track ? 'Track finding' : 'Yours',
+          }),
+          el('span', { class: 'plans-inbox-age', text: ageLabel(p) }),
+          canWrite
+            ? el(
+                'div',
+                { class: 'plans-inbox-actions' },
+                prop ? action(h, p, 'accept', 'Accept', '1', () => accept(h, p), true) : null,
+                action(h, p, 'edit', 'Edit', '2', () => openEdit(h, p), false),
+                action(h, p, 'decline', prop ? 'Decline' : 'Drop', '3', () => openDecline(h, p)),
+                dup ? action(h, p, 'merge', 'Merge', '4', () => merge(h, p, dup.id), false, ` into ${dup.id}`) : null,
+              )
+            : null,
+        ),
+        expanded
+          ? el(
+              'div',
+              { class: 'plans-inbox-drawer' },
+              s.edit?.id === p.id ? editForm(h, p) : null,
+              s.decline?.id === p.id ? declinePanel(h, p) : null,
+              s.error?.id === p.id ? el('p', { class: 'plans-triage-error', role: 'alert', text: s.error.text }) : null,
+            )
+          : null,
+      );
+    };
+
+    const pager =
+      remaining > 0
+        ? el(
+            'div',
+            { class: 'plans-inbox-pager' },
+            el('button', {
+              type: 'button',
+              class: 'button button-outline',
+              text: `Show ${Math.min(INBOX_PAGE, remaining)} more (${remaining} left)`,
+              onclick: () => h.setInbox({ limit: (ist.limit || INBOX_PAGE) + INBOX_PAGE }),
+            }),
+            el('button', {
+              type: 'button',
+              class: 'link-button',
+              text: `Show all ${filtered.length}`,
+              onclick: () => h.setInbox({ limit: filtered.length }),
+            }),
+          )
+        : null;
+
+    return el(
+      'div',
+      { class: 'plans-inbox' },
+      banner,
+      h.captureForm?.() ?? null,
+      controls,
+      bulkBar,
+      filtered.length
+        ? el('ul', { class: 'plans-inbox-list', 'aria-label': `Inbox, ${filtered.length} items` }, shownList.map(row))
+        : el('p', {
+            class: 'empty',
+            text: all.length ? 'No inbox items match this filter.' : 'Inbox is clear: nothing waiting to be sorted.',
+          }),
+      pager,
+    );
+  }
+
+  window.QueuePlanTriage = { block, key, surface };
 })();

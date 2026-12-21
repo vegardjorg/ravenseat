@@ -83,10 +83,10 @@
         { text: 'List', pressed: layout === 'list', onclick: () => h.setPref({ layout: 'list' }) },
       ]),
       narrow ? null : density(),
-      // the count leaves out the dropped ones (as the Roadmap tab does); they are folded at the bottom.
+      // the count leaves out dropped and inbox items (Inbox has its own dedicated tab).
       h.el('span', {
         class: 'roadmap-count',
-        text: plural(match.filter((p) => p.priority !== 'drop').length, 'plan', 'plans'),
+        text: plural(match.filter((p) => p.priority !== 'drop' && V.horizonFor(p) !== 'inbox').length, 'plan', 'plans'),
       }),
     );
   }
@@ -326,6 +326,8 @@
       keepEmpty: layout === 'columns' && !active,
       // P4: with a Sort other than Roadmap order, the plans keep the sorted order inside each section
       order: V.cleanSort(h.sort?.()) === 'roadmap' ? 'horizon' : 'given',
+      // PLANS-INBOX-UX-1: Inbox has its own full-width tab, so Roadmap keeps 5-6 readable columns at 1440 px.
+      includeInbox: false,
     });
     wrap.append(
       h.el(
@@ -352,7 +354,7 @@
       h.el('button', {
         type: 'button',
         class: 'link-button plans-page-back',
-        text: 'Back to the roadmap',
+        text: h.state()?.surface === 'inbox' ? 'Back to the inbox' : 'Back to the roadmap',
         'data-focus': 'page-back',
         onclick: () => h.use({ entry: null }),
       }),

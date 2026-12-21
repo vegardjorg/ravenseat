@@ -4287,6 +4287,201 @@ textarea.plans-triage-input {
   margin: 0;
 }
 
+/* ---- Dedicated 1440 px full-width Inbox triage surface (PLANS-INBOX-UX-1) ---- */
+.plans-inbox {
+  display: flex;
+  flex-direction: column;
+  gap: var(--distance-sm);
+}
+
+.plans-inbox-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--distance-sm) var(--distance-md);
+  padding: var(--distance-sm) var(--distance-md);
+  border: 1px solid var(--color-outline-variant);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-container-low);
+  font-size: var(--text-sm);
+}
+
+.plans-inbox-banner-text {
+  color: var(--color-on-surface-variant);
+  line-height: 1.4;
+}
+
+.plans-inbox-banner-text strong {
+  color: var(--color-on-surface);
+}
+
+.plans-inbox-banner-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--distance-sm);
+  flex-shrink: 0;
+}
+
+.plans-inbox-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--distance-sm) var(--distance-md);
+}
+
+.plans-inbox-project {
+  min-height: 32px;
+  padding: 0 var(--distance-sm);
+  border: 1px solid var(--color-outline);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-container-lowest);
+  color: var(--color-on-surface);
+  font: inherit;
+  font-size: var(--text-sm);
+}
+
+.plans-inbox-bulk {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--distance-sm) var(--distance-md);
+  font-size: var(--text-sm);
+}
+
+.plans-inbox-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  border: 1px solid var(--color-outline-variant);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-container-lowest);
+}
+
+.plans-inbox-item + .plans-inbox-item {
+  border-top: 1px solid var(--color-outline-variant);
+}
+
+.plans-inbox-item.is-selected {
+  background: var(--color-surface-container-low);
+}
+
+.plans-inbox-row {
+  display: grid;
+  grid-template-columns: 24px minmax(0, 1fr) 96px 104px 56px auto;
+  align-items: center;
+  gap: var(--distance-sm);
+  padding: var(--distance-xs) var(--distance-md);
+}
+
+.plans-inbox-check {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  cursor: pointer;
+}
+
+.plans-inbox-main {
+  min-width: 0;
+}
+
+.plans-inbox-title {
+  display: block;
+  max-width: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--color-on-surface);
+  font: inherit;
+  font-size: var(--text-sm);
+  font-weight: 600;
+  text-align: left;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+
+.plans-inbox-title:hover {
+  color: var(--color-primary);
+  text-decoration: underline;
+}
+
+.plans-inbox-summary {
+  margin: 2px 0 0;
+  color: var(--color-on-surface-variant);
+  font-size: var(--text-xs);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.plans-inbox-prop {
+  margin: 2px 0 0;
+  color: var(--color-primary);
+  font-size: var(--text-xs);
+}
+
+.plans-inbox-proj,
+.plans-inbox-age {
+  color: var(--color-on-surface-variant);
+  font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.plans-inbox-age {
+  text-align: right;
+}
+
+.plans-inbox-origin {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: var(--text-xs);
+  white-space: nowrap;
+}
+
+.plans-inbox-origin.yours {
+  background: var(--color-primary-container, var(--color-surface-container-high));
+  color: var(--color-on-primary-container, var(--color-primary));
+  font-weight: 600;
+}
+
+.plans-inbox-origin.track {
+  background: var(--color-surface-container-high);
+  color: var(--color-on-surface-variant);
+}
+
+.plans-inbox-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--distance-xs);
+  flex-shrink: 0;
+}
+
+.plans-inbox-drawer {
+  padding: 0 var(--distance-md) var(--distance-sm) calc(var(--distance-md) + 32px);
+}
+
+.plans-inbox-pager {
+  display: flex;
+  align-items: center;
+  gap: var(--distance-md);
+  padding: var(--distance-sm) 0;
+}
+
+.plans-triage.no-proposal {
+  margin-top: var(--distance-xs);
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+
 /* The empty states: the words at reading size, the actions as buttons in one row that wraps. */
 .roadmap > .empty,
 .plans-middle > .empty {
