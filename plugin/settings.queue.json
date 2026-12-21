@@ -45,7 +45,7 @@
     "PreToolUse": [
       { "matcher": "Bash|PowerShell|Monitor", "hooks": [{ "type": "command", "command": "node", "args": ["${CLAUDE_PROJECT_DIR}/scripts/orchestrator/hook-push-guard.mjs"], "timeout": 30, "onFailure": "block" }] },
       { "matcher": "^(?!(?:Bash|PowerShell|Monitor)$).*", "hooks": [{ "type": "command", "command": "node", "args": ["${CLAUDE_PROJECT_DIR}/scripts/orchestrator/hook-owner-first.mjs"], "timeout": 10 }] },
-      { "matcher": "Read", "hooks": [{ "type": "command", "command": "node", "args": ["${CLAUDE_PROJECT_DIR}/scripts/orchestrator/hook-read-guard.mjs"], "timeout": 30, "onFailure": "block" }] },
+      { "matcher": "Read|Grep", "hooks": [{ "type": "command", "command": "node", "args": ["${CLAUDE_PROJECT_DIR}/scripts/orchestrator/hook-read-guard.mjs"], "timeout": 30, "onFailure": "block" }] },
       { "matcher": "Write|Edit|NotebookEdit", "hooks": [{ "type": "command", "command": "node", "args": ["${CLAUDE_PROJECT_DIR}/scripts/orchestrator/hook-write-guard.mjs"], "timeout": 30, "onFailure": "block" }] }
     ],
     "PostToolUse": [

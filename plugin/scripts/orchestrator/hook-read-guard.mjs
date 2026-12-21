@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // =============================================================
-// hook-read-guard.mjs: PreToolUse hook (matcher Read), read guard for the track and review agents.
+// hook-read-guard.mjs: PreToolUse hook (matcher Read|Grep), read & secret guard for the track and review agents.
 // See docs/orchestration.md.
 //
 // Why: files that are loaded automatically (CLAUDE.md, the memory) still get read with Read, and large files are read
@@ -221,9 +221,16 @@ async function main() {
     !inReadTypes && AG.isGuarded(input.agent.type, { queueTypes: rules.types, policy: AG.policyOf(cfg), subagent: Boolean(input.agent?.id) });
   if (!inReadTypes && !guardedByAgentGuard) return;
   const ti = input.tool.input || {};
-  const filePath = typeof ti.file_path === 'string' ? ti.file_path : '';
-  if (!filePath) return;
-  const abs = path.isAbsolute(filePath) ? filePath : path.resolve(input.cwd || process.cwd(), filePath);
+  const isGrep = input.tool.name === 'Grep';
+  const rawPath = isGrep
+    ? typeof ti.path === 'string' && ti.path.trim()
+      ? ti.path
+      : input.cwd || process.cwd()
+    : typeof ti.file_path === 'string'
+      ? ti.file_path
+      : '';
+  if (!rawPath) return;
+  const abs = path.isAbsolute(rawPath) ? rawPath : path.resolve(input.cwd || process.cwd(), rawPath);
   // A private path the owner closed to the agents (privatePaths read:false): deny before anything else.
   const closed = require('./lib/privatePaths.js').readDenied(abs, { root: cfg.root, cfg });
   if (closed) {
@@ -239,15 +246,15 @@ async function main() {
     logDeny(input, 'private-path');
     return;
   }
-  // guards.secretReads (lib/secretReads.js): log or block direct Read calls on .env / *.pem / *.key files.
+  // guards.secretReads (lib/secretReads.js): log or block direct Read/Grep calls on .env / *.pem / *.key files.
   // Keep `deciding = true` while mode === 'block' so an internal error fails closed (HOOK-FAILCLOSED-1); log/off fail open.
   const SR = require('./lib/secretReads.js');
   const srMode = SR.modeOf(cfg);
   if (srMode !== 'block') deciding = false;
-  if (checkSecretRead(input, abs, cfg, SR, srMode)) return;
+  if (checkSecretRead(input, abs, cfg, SR, srMode, isGrep ? ti.glob : null)) return;
   deciding = false; // privatePaths and blocking secretReads decisions are made; read-hygiene rules below fail open
-  // Non-queue subagents guarded via agentGuard.enabled get privatePaths + secretReads above, not read-hygiene caps.
-  if (!inReadTypes) return;
+  // Grep and non-queue subagents guarded via agentGuard.enabled get privatePaths + secretReads above, not read-hygiene caps.
+  if (isGrep || !inReadTypes) return;
 
   // readGuard.enabled false (lib/trackGuard.js readRules): no denial and no read hint; the private paths above still hold.
   if (rules.enabled === false) {
@@ -369,14 +376,15 @@ function logToolOutputRead(input, abs, ti) {
 }
 
 /**
- * guards.secretReads for the Read tool (lib/secretReads.js fileRule): logs or blocks a guarded agent reading a
- * .env (excluding .example/.sample/.template) or *.pem/*.key file so Read does not silently bypass Bash logging.
- * Returns true when it denied the read. Fails closed when mode === 'block', fails open in log/off mode.
+ * guards.secretReads for Read and Grep tools (lib/secretReads.js fileRule/globRule): logs or blocks a guarded agent
+ * reading or grepping a .env (excluding .example/.sample/.template) or *.pem/*.key file so Read/Grep do not silently
+ * bypass Bash logging. Returns true when it denied the call. Fails closed when mode === 'block', fails open in log/off.
  */
-function checkSecretRead(input, abs, cfg, SR = require('./lib/secretReads.js'), mode = SR.modeOf(cfg)) {
+function checkSecretRead(input, abs, cfg, SR = require('./lib/secretReads.js'), mode = SR.modeOf(cfg), glob = null) {
   if (mode === 'off') return false;
   const run = () => {
     let rule = SR.fileRule(abs);
+    if (!rule && glob) rule = SR.globRule(glob);
     if (!rule) {
       try {
         const real = fs.realpathSync.native ? fs.realpathSync.native(abs) : fs.realpathSync(abs);

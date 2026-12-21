@@ -76,6 +76,39 @@ function fileRule(filePath) {
   return null;
 }
 
+/** Expands simple non-nested `{a,b}` brace groups in a glob pattern (capped to avoid combinatorial blowup). */
+function expandGlobBraces(pattern, max = 24) {
+  const out = [pattern];
+  const m = /\{([^{}]+)\}/.exec(pattern);
+  if (!m) return out;
+  const parts = m[1].split(',');
+  const prefix = pattern.slice(0, m.index);
+  const suffix = pattern.slice(m.index + m[0].length);
+  const expanded = [];
+  for (const part of parts) {
+    if (expanded.length >= max) break;
+    expanded.push(`${prefix}${part.trim()}${suffix}`);
+  }
+  return expanded;
+}
+
+/**
+ * The rule a Grep glob pattern hits when it specifically targets `.env` or `*.pem`/`*.key` files, or null.
+ * Never matches `.env.example`/`.sample`/`.template` or ordinary code globs (`*.ts`, `src/**`).
+ */
+function globRule(globStr) {
+  const raw = unquote(globStr).trim();
+  if (!raw) return null;
+  for (const candidate of expandGlobBraces(raw)) {
+    const base = baseOf(candidate);
+    if (!base) continue;
+    if (/^\.env\.(?:example|sample|template)$/i.test(base)) continue;
+    if (/(?:^|\*)\.env(?:$|[^a-z0-9]|$)/i.test(base) || (/^\.env/i.test(base) && isEnvFile(base))) return 'env-file-read';
+    if (/\.(?:pem|key)(?:$|[*?])/i.test(base)) return 'key-file-read';
+  }
+  return null;
+}
+
 /**
  * Splits a shell command into pipelines (separated by ;, &&, ||, &, or newlines), where each pipeline is a list of
  * pipe-separated simple commands (`|`). Respects single/double quotes, backslash escapes, and heredoc bodies (`<<EOF`).
@@ -401,4 +434,4 @@ function counts(rows, { from = null } = {}) {
   return { total, byTrack };
 }
 
-module.exports = { MODES, RULES, modeOf, fileRule, readRule, blockReason, counts };
+module.exports = { MODES, RULES, modeOf, fileRule, globRule, readRule, blockReason, counts };

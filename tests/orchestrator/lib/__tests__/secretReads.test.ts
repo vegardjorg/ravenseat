@@ -248,4 +248,54 @@ describe('hook-read-guard.mjs: guards.secretReads covers Read tool calls (3.2)',
     expect(readProject({ guards: { secretReads: 'off' } }).run('.env').rows).toEqual([]);
     expect(readProject({ guards: { secretReads: 'block' } }).run('.env', null).decision).toBeNull();
   }, 30_000);
+
+  it('globRule catches .env and key globs while ignoring templates and code globs', () => {
+    expect(SR.globRule('.env')).toBe('env-file-read');
+    expect(SR.globRule('**/.env*')).toBe('env-file-read');
+    expect(SR.globRule('{.env,.env.local}')).toBe('env-file-read');
+    expect(SR.globRule('*.pem')).toBe('key-file-read');
+    expect(SR.globRule('**/*.{pem,key}')).toBe('key-file-read');
+    expect(SR.globRule('.env.example')).toBeNull();
+    expect(SR.globRule('**/.env.template')).toBeNull();
+    expect(SR.globRule('*.ts')).toBeNull();
+    expect(SR.globRule('src/**/*.js')).toBeNull();
+  });
+
+  it('covers Grep calls on secret paths, secret globs, and privatePaths without triggering read-hygiene limits', () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ravenseat-secretreads-grep-'));
+    temporary.push(root);
+    const data = path.join(root, 'data');
+    fs.mkdirSync(data);
+    fs.mkdirSync(path.join(root, 'vault'));
+    fs.writeFileSync(path.join(root, '.env'), 'SECRET_KEY=demo\n');
+    fs.writeFileSync(path.join(root, 'vault', 'notes.txt'), 'private\n');
+    seedQueue(data, { projects: {} });
+    const log = path.join(data, 'times.jsonl');
+    const runGrep = (config: object, toolInput: Record<string, unknown>, agent_type: string | null = 'track') => {
+      fs.writeFileSync(path.join(root, 'queue.config.json'), JSON.stringify(config));
+      if (fs.existsSync(log)) fs.unlinkSync(log);
+      const env = { ...process.env, QUEUE_ROOT: root, QUEUE_CONFIG: path.join(root, 'queue.config.json'), QUEUE_FOLDER: data, QUEUE_TIME_LOG: log };
+      const payload = { tool_name: 'Grep', tool_input: toolInput, cwd: root, ...(agent_type ? { agent_type, agent_id: 'agent-g1' } : {}) };
+      const r = spawnSync(process.execPath, [READ_HOOK], { input: JSON.stringify(payload), encoding: 'utf8', env, cwd: root });
+      const out = r.stdout.trim() ? JSON.parse(r.stdout).hookSpecificOutput : null;
+      const rows = fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)) : [];
+      return { decision: out?.permissionDecision ?? null, reason: out?.permissionDecisionReason ?? '', rows };
+    };
+
+    const loggedPath = runGrep({}, { pattern: 'SECRET', path: path.join(root, '.env') });
+    expect(loggedPath.decision).toBeNull();
+    expect(loggedPath.rows).toEqual([expect.objectContaining({ event: 'guard-log', guard: 'secrets', rule: 'env-file-read' })]);
+
+    const blockedGlob = runGrep({ guards: { secretReads: 'block' } }, { pattern: 'PRIVATE', glob: '*.{pem,key}' });
+    expect(blockedGlob.decision).toBe('deny');
+    expect(blockedGlob.rows).toEqual([expect.objectContaining({ event: 'guard-deny', guard: 'secrets', rule: 'key-file-read' })]);
+
+    const blockedPrivate = runGrep({ privatePaths: [{ path: 'vault', read: false }] }, { pattern: 'private', path: path.join(root, 'vault') });
+    expect(blockedPrivate.decision).toBe('deny');
+    expect(blockedPrivate.reason).toContain('privatePaths');
+
+    const safeCodeGrep = runGrep({ guards: { secretReads: 'block' } }, { pattern: 'export', glob: '*.ts' });
+    expect(safeCodeGrep.decision).toBeNull();
+    expect(safeCodeGrep.rows).toEqual([]);
+  }, 30_000);
 });
