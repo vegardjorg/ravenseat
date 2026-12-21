@@ -173,13 +173,13 @@ const iso = (ms) => new Date(ms).toISOString();
  * @returns {object} see the test for the shape: now, rough, slots, answer, tasks, unscheduled, proposed, steps, end,
  *   night, precision
  */
-const HEAVY_TASK_KEYS = new Set(['mission', 'attempts', 'review_items', 'changelog', 'cost']);
+const HEAVY_TASK_KEYS = new Set(['mission', 'changelog', 'cost']);
 const TERMINAL_STATUS = new Set(['done', 'cancelled']);
 
 /**
  * BOARD-TIMELINE-SLIM-1: lightweight copy of the queue for one schedule() simulation run (avoids JSON round-tripping
- * 1,500+ tasks on every Monte Carlo run). Keeps `{ id, status }` stubs for done/cancelled tasks so `depends_on`
- * checks stay intact, and shallow-copies open/active tasks without heavy text/log blobs.
+ * 1,500+ tasks on every Monte Carlo run). Keeps compact stubs for done/cancelled tasks (preserving QA/focus fields
+ * needed by focusRanEmpty/stepTitle) and shallow-copies open/active tasks without heavy mission/log/cost blobs.
  */
 function slimQueueForSchedule(queue) {
   const src = queue ?? {};
@@ -187,7 +187,12 @@ function slimQueueForSchedule(queue) {
   for (const o of Array.isArray(src.tasks) ? src.tasks : []) {
     if (!o) continue;
     if (TERMINAL_STATUS.has(o.status)) {
-      tasks.push({ id: o.id, status: o.status });
+      tasks.push({
+        id: o.id,
+        status: o.status,
+        ...(o.qa_status === 'waiting' ? { qa_status: o.qa_status, project: o.project, feature: o.feature } : {}),
+        ...(o.title ? { title: o.title } : {}),
+      });
       continue;
     }
     const copy = {};
@@ -198,8 +203,10 @@ function slimQueueForSchedule(queue) {
   }
   return {
     projects: src.projects ?? {},
+    areas: src.areas ?? {},
     focus: src.focus,
     question: src.question,
+    resolutions: src.resolutions ?? {},
     night: src.night,
     limits: { ...(src.limits ?? {}) },
     resolved: Array.isArray(src.resolved) ? [...src.resolved] : [],

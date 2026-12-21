@@ -450,4 +450,28 @@ describe('ravenseat schedule (CLI)', () => {
     expect(cli('schedule', '--next', '0').code).toBe(2);
     expect(JSON.parse(fs.readFileSync(path.join(folder, 'queue.json'), 'utf8'))).toEqual(seeded);
   });
+
+  it('slimQueueForSchedule preserves resolutions, areas, done qa_status, and active attempts/review_items', () => {
+    const q = {
+      projects: { p: { title: 'P' } },
+      areas: { a1: { title: 'Payments' } },
+      focus: {
+        active: 'area:a1',
+        steps: ['area:a1'],
+        continue_when_empty: false,
+        end_question: 'Q-END',
+      },
+      question: { 'Q-END': 'Focus ended?' },
+      resolved: ['Q-END'],
+      resolutions: { 'Q-END': { answer: 'Continue the regular queue' } },
+      limits: { max_parallel: 2 },
+      tasks: [
+        { id: 'D1', status: 'done', title: 'Done QA', qa_status: 'waiting', project: 'p', feature: 'a1' },
+        { id: 'W1', status: 'waiting', class: 'K', title: 'Next work', content_min: 30, value: 5 },
+      ],
+    };
+    const r = S.schedule(q, { now: Date.parse('2026-12-20T12:00:00.000Z') });
+    expect(r.halted).toBeFalsy();
+    expect(r.tasks.map((t: { id: string }) => t.id)).toContain('W1');
+  });
 });

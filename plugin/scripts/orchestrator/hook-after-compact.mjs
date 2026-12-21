@@ -270,11 +270,12 @@ async function main() {
       transcript: input.transcript ?? null,
     });
     const holder = CH.clearHolder({ cursor, ended: CH.readClearEnd(QUEUE_FOLDER), now, cwd: input.cwd ?? null });
-    if (!resume) {
+    if (!resume || (!resume.bound && holder.allow && holder.holder)) {
       // FIXROUND-5M-CLAMP-1: allow the bound orchestrator to /clear and rebind cleanly whenever the queue is idle
-      // (0 active, 0 in review), without waiting for a fresh push window.
-      resume = CW.idleClearResume({ cursor, holder, queue: readJson(QUEUE_FILE) });
-      if (!resume) return;
+      // (0 active, 0 in review), even if an unused push window from an earlier session is still on disk.
+      const idle = CW.idleClearResume({ cursor, holder, queue: readJson(QUEUE_FILE) });
+      if (idle) resume = idle;
+      else if (!resume) return;
     } else if (!holder.allow) {
       // CLEAR-WINDOW-3: only the session that holds the role continues. The new session id is always new after a clear,
       // so the check uses the SessionEnd(clear) record of the old one (lib/clearHolder.js). Another session gets one hint

@@ -242,6 +242,8 @@ function asOf(queue, t) {
         id: o0.id,
         status: 'done',
         class: o0.class,
+        content_min: o0.content_min,
+        cloud: o0.cloud,
         estimate: o0.estimate,
         size: o0.size,
         added_at: o0.added_at,

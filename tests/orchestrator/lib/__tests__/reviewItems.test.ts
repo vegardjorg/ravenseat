@@ -988,5 +988,17 @@ describe('RV-RECURSION-STOP-1: isRestTask and openRestTask item cap', () => {
     const room = { id: 'p-RV2', status: 'waiting', project: 'p', domain: 'd', labels: [R.REST_LABEL], mission: '- reviewer#1:L1 x.ts:1 one' };
     expect(R.openRestTask([full], { id: 'T1', project: 'p', domain: 'd' })).toBeNull();
     expect(R.openRestTask([full, room], { id: 'T1', project: 'p', domain: 'd' })?.id).toBe('p-RV2');
+    // File-backed mission without title count, or inline + bonus reaching cap, must not be selected as open.
+    const fileFull = { id: 'p-RV3', status: 'waiting', project: 'p', domain: 'd', labels: [R.REST_LABEL], mission: 'mission/p-RV3.md' };
+    const bonusFull = {
+      id: 'p-RV4',
+      status: 'waiting',
+      project: 'p',
+      domain: 'd',
+      labels: [R.REST_LABEL],
+      mission: '- reviewer#1:L1 x.ts:1 one',
+      bonus: [{ time: NOW, text: 'Review finding(s) from X', findings: R.MAX_REST_ITEMS }],
+    };
+    expect(R.openRestTask([fileFull, bonusFull], { id: 'T1', project: 'p', domain: 'd' })).toBeNull();
   });
 });

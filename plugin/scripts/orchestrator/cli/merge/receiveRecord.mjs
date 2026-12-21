@@ -345,7 +345,9 @@ export function receiveRecord({
         ? require('./lib/controls.js').lightReviewLine(x.reasons, CLI)
         : x.signal
           ? `Review signal: ${x.type} for ${x.reasons.join('; ')} (review.signals in queue.config.json; ${CLI} helpers shows the hit rate).`
-          : `Helper agent ${x.type}: ${x.reasons.join(', ')} (ravenseat helpers off ${x.type} turns it off).`,
+          : x.raised
+            ? `Raised review (${x.type}): ${x.reasons.join('; ')}.`
+            : `Helper agent ${x.type}: ${x.reasons.join(', ')} (ravenseat helpers off ${x.type} turns it off).`,
     );
   if (prompts.length)
     for (const l of L.concurrentBlock(

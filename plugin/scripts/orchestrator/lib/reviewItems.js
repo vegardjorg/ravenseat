@@ -1049,6 +1049,17 @@ function nextBatchId(source, ids) {
   return `${base}-RV${Math.max(0, ...n) + 1}`;
 }
 
+/** Total findings held by a rest task across inline mission, file-backed mission (via title or cap), and bonus entries. */
+function totalRestItems(t) {
+  const { bonusFindings } = require('./logic/base.js');
+  const bonus = (Array.isArray(t?.bonus) ? t.bonus : []).reduce((n, b) => n + bonusFindings(b), 0);
+  if (missionInFile(t?.mission)) {
+    const m = /:\s*(\d+)\s+deferred finding/i.exec(String(t?.title ?? ''));
+    return (m ? Number(m[1]) : MAX_REST_ITEMS) + bonus;
+  }
+  return restCount(t) + bonus;
+}
+
 /** An open review-rest task in the same project and domain (below MAX_REST_ITEMS), to add to instead of making another one. */
 function openRestTask(tasks, source) {
   return (
@@ -1059,7 +1070,7 @@ function openRestTask(tasks, source) {
         ['waiting', 'proposed'].includes(t.status) &&
         (t.project ?? null) === (source.project ?? null) &&
         (t.domain ?? null) === (source.domain ?? null) &&
-        restCount(t) < MAX_REST_ITEMS,
+        totalRestItems(t) < MAX_REST_ITEMS,
     ) ?? null
   );
 }
