@@ -108,6 +108,22 @@ describe('filterClass with when sections (TOKEN-15)', () => {
   });
 });
 
+describe('toolCatalog: the targeted test line (WEEKEND-REVIEW-1)', () => {
+  const line = (o: object) => MT.toolCatalog(o).split('\n').find((l) => l.startsWith('- targeted tests:')) ?? null;
+  const pkg = { devDependencies: { vitest: '1' } };
+
+  it('tests.runFiles wins over the vitest default, with or without {files}, and is never wrapped in heavy --now', () => {
+    expect(line({ pkg, runFiles: 'npm run test:unit -- {files}', heavy: true })).toBe('- targeted tests: `npm run test:unit -- <files>`');
+    expect(line({ runFiles: 'pytest -q' })).toBe('- targeted tests: `pytest -q <files>`');
+  });
+
+  it('no tests.runFiles: vitest projects get the default, others no line', () => {
+    expect(line({ pkg })).toBe('- targeted tests: `npx vitest run <files>`');
+    expect(line({ pkg: {} })).toBeNull();
+    expect(line({ pkg, runFiles: 'npx vitest run {files}', heavy: true })).toBe(line({ pkg, heavy: true }));
+  });
+});
+
 describe('the real template (TOKEN-15)', () => {
   it('a task without gate or evidence labels has no gate task or QA evidence section; one with them has it', () => {
     const plain = MT.filterClass(COMMON, 'K', PLAIN);

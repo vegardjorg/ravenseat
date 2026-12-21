@@ -29,21 +29,12 @@ test('red fixture: unconditional npx vitest is caught even if a comment elsewher
   assert.equal(hardcodedVitestProblem("function gateLines({ runFiles = null } = {}) { return runFiles || 'npx vitest run <files>'; }"), null);
 });
 
-// Known, still open (WEEKEND-REVIEW-1): toolCatalog names this command when the project has vitest as a dependency, but
-// does not read tests.runFiles. Only this exact line is left out; remove the entry when missionText.js is fixed.
-const KNOWN = { 'missionText.js': "const plain = 'npx vitest run <files>';" };
-
 test('prompt and gate mission builders never unconditionally hardcode npx vitest', () => {
   // missionText.js lies beside lib/, not in it. A file that is gone fails here (readFileSync throws), never skipped.
   const files = ['lib/fixRound.js', 'lib/knownBugGate.js', 'lib/findingRepeats.js', 'lib/inspection.js', 'missionText.js'];
   const problems = [];
   for (const name of files) {
-    let src = fs.readFileSync(path.join(ORCH, name), 'utf8');
-    if (KNOWN[name]) {
-      assert.ok(src.includes(KNOWN[name]), `${name}: the known line is gone, so remove it from KNOWN`);
-      src = src.replace(KNOWN[name], '');
-    }
-    const err = hardcodedVitestProblem(src);
+    const err = hardcodedVitestProblem(fs.readFileSync(path.join(ORCH, name), 'utf8'));
     if (err) problems.push(`${name}: ${err}`);
   }
   assert.deepEqual(problems, []);
