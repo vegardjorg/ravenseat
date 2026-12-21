@@ -47,6 +47,12 @@ describe('the measure per recipe and per class', () => {
     expect(m.classes).toEqual([{ class: 'unchecked-error', db: false, proposals: 5, accepted: 3, declined: 1, pending: 1, rate: 75 }]);
   });
 
+  it('a proposal packed into a host that is found nowhere counts as neither accepted nor declined', () => {
+    const lost = gate('cancelled', undefined, { remarks: 'Packed into BATCH-99' });
+    expect(P.measure([lost]).recipes).toEqual([]);
+    expect(P.measure([lost, { id: 'BATCH-99', status: 'done' }]).recipes[0]).toMatchObject({ accepted: 1, declined: 0 });
+  });
+
   it('only gate tasks from the finding log count; a task without a recipe counts for its class only; a duplicate id once', () => {
     const plain = { id: 'GATE-90', title: 'Gate: a GATE line', status: 'cancelled', labels: ['gate'], source: null, recipe: { id: 'unchecked-error-node' } };
     const insp = { id: 'INSP-1', status: 'cancelled', labels: ['guard', 'inspection'] };

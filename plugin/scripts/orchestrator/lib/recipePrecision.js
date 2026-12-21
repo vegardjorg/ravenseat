@@ -53,14 +53,8 @@ function outcomeOf(status) {
   return ACCEPTED.has(status) ? 'accepted' : null;
 }
 
-const { buildPackedIndex, packedHost } = require('./logic/packedHost.js');
-
-/** CHECKS-ENGINE-STATE-1 (K1) + SEC-LOGIC-ROUND3-1: resolves host status via shared indexed packedHost helper. */
-function packedStatusOf(t, tasks, packedIdx = null) {
-  if (!t || t.status !== 'cancelled') return t?.status;
-  const host = packedHost(t, tasks, null, packedIdx);
-  return host ? host.status : t.status;
-}
+/** CHECKS-ENGINE-STATE-1 (K1) + SEC-LOGIC-ROUND3-1: a packed proposal's status is its host's ('unknown' = host not found). */
+const { buildPackedIndex, packedStatus } = require('./logic/packedHost.js');
 
 /** The task field for a recipe: its id and db mark only, or null (no recipe, a hint, or an id that is not one). */
 function recipeRef(recipe) {
@@ -80,7 +74,7 @@ function proposalsOf(tasks) {
     if (!id || seen.has(id)) continue;
     seen.add(id);
     const m = SOURCE.exec(String(t.source ?? ''));
-    const outcome = outcomeOf(packedStatusOf(t, list, packedIdx));
+    const outcome = outcomeOf(packedStatus(t, list, null, packedIdx));
     if (!m || !outcome) continue;
     const ref = recipeRef(t.recipe);
     out.push({ class: m[1], recipe: ref?.id ?? null, db: ref?.db === true, outcome });

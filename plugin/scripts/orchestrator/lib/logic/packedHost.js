@@ -79,14 +79,33 @@ function directHost(task, idx) {
       if (Array.isArray(host.merged_from) && !host.merged_from.includes(task.id)) continue;
       return host;
     }
-    return { id: hostId, status: 'done' };
+    // Named but in neither the queue nor the archive given: nothing says it was built.
+    return { id: hostId, status: 'unknown', missing: true };
   }
   return null;
 }
 
+/** Follows the chain of hosts: the last one that exists (or null), and whether the chain ended in a missing one. */
+function follow(task, idx) {
+  const seen = new Set([task.id]);
+  let cur = task;
+  let host = null;
+  for (let hop = 0; hop < MAX_CHAIN; hop++) {
+    const next = directHost(cur, idx);
+    if (!next || seen.has(next.id)) break;
+    if (next.missing) return { host, missing: true };
+    seen.add(next.id);
+    host = next;
+    if (next.status !== 'cancelled') break;
+    cur = next;
+  }
+  return { host, missing: false };
+}
+
 /**
  * Resolves the final host task for a cancelled task that was packed into a batch (following up to MAX_CHAIN hops,
- * cycle-safe). Returns null when the task is not cancelled or was not packed.
+ * cycle-safe). Returns null when the task is not cancelled or was not packed, and never a host that is found nowhere:
+ * a caller may extend or show the task it gets (packedStatus says 'unknown' then).
  * @param {object|null} task
  * @param {object[]} [tasks]
  * @param {object[]|Record<string, object>|null} [archived]
@@ -94,19 +113,14 @@ function directHost(task, idx) {
  */
 function packedHost(task, tasks = [], archived = null, index = null) {
   if (!task || task.status !== 'cancelled') return null;
-  const idx = index ?? buildPackedIndex(tasks, archived);
-  const seen = new Set([task.id]);
-  let cur = task;
-  let last = null;
-  for (let hop = 0; hop < MAX_CHAIN; hop++) {
-    const next = directHost(cur, idx);
-    if (!next || seen.has(next.id)) break;
-    seen.add(next.id);
-    last = next;
-    if (next.status !== 'cancelled') break;
-    cur = next;
-  }
-  return last;
+  return follow(task, index ?? buildPackedIndex(tasks, archived)).host;
 }
 
-module.exports = { buildPackedIndex, packedHost, PACKED_REMARK_RE };
+/** The status that counts for a task: its own, its host's when it was packed, or 'unknown' when that host is found nowhere. */
+function packedStatus(task, tasks = [], archived = null, index = null) {
+  if (!task || task.status !== 'cancelled') return task?.status;
+  const { host, missing } = follow(task, index ?? buildPackedIndex(tasks, archived));
+  return missing ? 'unknown' : (host ?? task).status;
+}
+
+module.exports = { buildPackedIndex, packedHost, packedStatus, PACKED_REMARK_RE };

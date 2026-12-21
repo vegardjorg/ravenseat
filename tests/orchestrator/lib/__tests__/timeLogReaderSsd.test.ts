@@ -1,5 +1,5 @@
 // =============================================================
-// timeLogReaderSsd.test.ts: TIMELOG-READER-1 unified reader + archive cache, changelogArchive long-string compaction,
+// timeLogReaderSsd.test.ts: TIMELOG-READER-1 unified reader + archive cache, changelogArchive full text,
 // and autonomyLog tail dedup (pure unit tests; waitRunner SSD runaway-log E2E lives in __tests__/receiveChecks.test.ts
 // so the E2E file count stays at its baseline).
 // =============================================================
@@ -66,17 +66,14 @@ describe('TIMELOG-READER-1 createTailReader & archive chunk caching', () => {
   });
 });
 
-describe('SSD write-amp protection: changelogArchive long strings & autonomyLog tail scan', () => {
-  it('compacts long strings (>500 chars) in changelogArchive while keeping short strings untouched', () => {
-    const longBefore = 'A'.repeat(1200);
-    const longAfter = 'B'.repeat(1500);
-    const compacted = CA.compactChange({ id: 'T-1', field: 'mission', before: longBefore, after: longAfter });
-    expect(compacted.before).toMatchObject({ compacted: true, length: 1200 });
-    expect(compacted.after).toMatchObject({ compacted: true, length: 1500 });
-    expect(JSON.stringify(compacted).length).toBeLessThan(900);
-
-    const short = { id: 'T-1', field: 'title', before: 'old', after: 'new' };
-    expect(CA.compactChange(short)).toBe(short);
+describe('changelogArchive full text & autonomyLog tail scan', () => {
+  // Owner 21.12: the archive keeps the full text of before and after; only unchanged array items are dropped.
+  it('changelogArchive keeps long strings whole, also in the file', () => {
+    const long = { id: 'T-1', field: 'mission', before: 'A'.repeat(1200), after: 'B'.repeat(1500) };
+    expect(CA.compactChange(long)).toBe(long);
+    const dir = tmp();
+    CA.appendDropped(dir, [{ nr: 1, at: '2026-12-21T00:00:00Z', changes: [long] }]);
+    expect(JSON.parse(fs.readFileSync(CA.archiveFile(dir), 'utf8')).changes).toEqual([long]);
   });
 
   it('autonomyLog readTailRows scans only the trailing byte window on large logs', () => {
