@@ -133,6 +133,25 @@ function launchDescriptors(descriptors, { scratch = null, reason = 'fill', rollb
       failTask(prep.error);
       continue;
     }
+    // CONTEXTPACK-CALLERS-1: pre-generate context-pack.md for externally launched worktrees (best effort).
+    if (scratch && prep.worktree && Array.isArray(d.owned_files) && d.owned_files.length) {
+      try {
+        const packDir = path.join(scratch, d.track_id ?? d.task_id);
+        if (!fs.existsSync(path.join(packDir, 'context-pack.md'))) {
+          require('./lib/contextPack.js').writeContextPackSync({
+            root: prep.worktree,
+            track: d.track_id ?? d.task_id,
+            owned: d.owned_files,
+            reads: d.reads ?? [],
+            mission: typeof d.mission === 'string' ? d.mission : '',
+            folder: packDir,
+            runFiles: CONFIG.tests?.runFiles ?? null,
+          });
+        }
+      } catch {
+        // error-ignored: context pack is best-effort navigation only
+      }
+    }
     // CLIENT-EVENTS-1: a client run with an events reader (Codex, Antigravity) gets output_file in its launch file.
     const payload = CLN.withOutputFile(TL.buildLaunchPayload(d, { root: GIT_ROOT, baseBranch: BASE, scratchpad: scratch, worktree: prep.worktree, mode: 'local', role: d.role ?? 'track', reason, pausedAccounts: pausedAccountsNow() }));
     const res = CL.launchThroughClient(payload, launchCfg, { root: GIT_ROOT, launchDir: scratch });

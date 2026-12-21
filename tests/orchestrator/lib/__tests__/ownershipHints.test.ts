@@ -17,8 +17,14 @@ const OH = require('../../../../plugin/scripts/orchestrator/lib/ownershipHints.j
   hintLines: (o: Record<string, unknown>, tasks: Record<string, unknown>[]) => string[];
   mechanicalAdd: (o: Record<string, unknown>) => boolean;
   MIRROR_PAIRS: { a: string[]; b: string[]; why: string }[];
-  mirrorHints: (o: Record<string, unknown>) => { owned: string[]; missing: string[]; why: string }[];
-  mirrorHintLine: (o: Record<string, unknown>, opts?: { ravenseat?: string }) => string | null;
+  mirrorHints: (
+    o: Record<string, unknown>,
+    opts?: { isPluginSource?: boolean; mirrorPairs?: { a: string[]; b: string[]; why: string }[] | null },
+  ) => { owned: string[]; missing: string[]; why: string }[];
+  mirrorHintLine: (
+    o: Record<string, unknown>,
+    opts?: { ravenseat?: string; isPluginSource?: boolean; mirrorPairs?: { a: string[]; b: string[]; why: string }[] | null },
+  ) => string | null;
   importsFile: (testPath: string, text: string, source: string) => boolean;
   testImporterLine: (
     o: Record<string, unknown>,
@@ -175,5 +181,13 @@ describe('TASKQ-HINTS-1: the direct test importers', () => {
     // Without the caller NOTE (the mission names no export) the importer line names both.
     const plain = OH.testImporterNote({ ...task, mission: 'x' }, r);
     expect(plain).toContain('tests/calls.test.ts');
+  });
+
+  it('CONTEXTPACK-CALLERS-1: BYO repos (isPluginSource: false) skip built-in Ravenseat MIRROR_PAIRS and vitest.config.mjs, and honor custom mirrorPairs', () => {
+    const o = { id: 'B1', owned_files: ['plugin/scripts/orchestrator/cli/tasks.mjs'], mission: 'Add new RAVENSEAT_X env var.' };
+    expect(OH.mirrorHints(o, { isPluginSource: false })).toEqual([]);
+    const custom = [{ a: ['src/schema.ts'], b: ['src/validators.ts'], why: 'schema and validators change together' }];
+    const hit = OH.mirrorHints({ id: 'B2', owned_files: ['src/schema.ts'] }, { isPluginSource: false, mirrorPairs: custom });
+    expect(hit).toEqual([{ owned: ['src/schema.ts'], missing: ['src/validators.ts'], why: 'schema and validators change together' }]);
   });
 });

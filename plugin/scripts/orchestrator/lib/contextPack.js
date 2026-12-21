@@ -46,6 +46,8 @@ const DEFAULT_MAX_CHARS = 10_000; // about 2,500 tokens
 const DEFAULT_TIME_LIMIT_MS = 900;
 const MAX_EXPORTS = 40;
 const MAX_IMPORTERS = 12;
+const MAX_CALLS = 8;
+const MAX_SIGS = 6;
 const MAX_TESTS = 10; // the mission's "at most 10 files per vitest call"
 const MAX_COMMITS = 5;
 // CTX-MAP-LANG-1: Python, Go and Rust files get the same map from line patterns (no AST): definitions, the candidate
@@ -663,6 +665,30 @@ function buildPack(o) {
   };
   const cmdFor = (ts) => runCommand(ts, o.runner ?? null, o.runFiles ?? null);
   const unknownRunner = (ts) => `${ts.join(', ')} (test runner unknown: run them with the project's test command)`;
+  const ownedPrefixes = [...patterns].filter((p) => p.endsWith('/')).map((p) => p);
+  const readsList = [...new Set((o.reads ?? []).map(posix).filter(Boolean))];
+  const readsSet = new Set(readsList.filter((p) => !p.endsWith('/')));
+  const readsPrefixes = readsList.filter((p) => p.endsWith('/'));
+  const pathTag = (p) => {
+    if (ownedSet.has(p) || ownedPrefixes.some((d) => p.startsWith(d))) return '[owned]';
+    if (readsSet.has(p) || readsPrefixes.some((d) => p.startsWith(d))) return '[reads]';
+    return '[UNOWNED!]';
+  };
+  const missionText = String(o.mission ?? '');
+  const helperImportsOf = (testText, srcFile) => {
+    const out = [];
+    const seen = new Set();
+    const re = /(?:^\s*import\s[^;'"]*?from\s+|require\s*\(\s*)['"](\.[^'"]+)['"]/gm;
+    let m;
+    while ((m = re.exec(String(testText ?? '')))) {
+      const spec = m[1];
+      if (stemOf(spec) === stemOf(srcFile) || seen.has(spec)) continue;
+      seen.add(spec);
+      out.push(spec);
+      if (out.length >= 4) break;
+    }
+    return out;
+  };
 
   // Sections, one per owned file.
   const sections = [];
@@ -705,6 +731,19 @@ function buildPack(o) {
         cut.push(`${f}: ${ex.length - MAX_EXPORTS} exports`);
       }
       lines.push(`- exports (${ex.length}): ${shown.length ? shown.join(', ') : 'none'}${extra}`);
+      // CONTEXTPACK-CALLERS-1: 1-line signatures for key exported functions/classes (mission-named first).
+      const srcLines = text.split(/\r?\n/);
+      const nonDefault = ex.filter((e) => e.name !== 'default');
+      const isKeyDecl = (e) => /\bfunction\b|\bclass\b|=>/.test(srcLines[e.line - 1] ?? '');
+      const named = missionText ? nonDefault.filter((e) => new RegExp(`\\b${e.name.replace(/\$/g, '\\$')}\\b`).test(missionText)) : [];
+      const keySyms = [...named, ...nonDefault.filter((e) => !named.includes(e) && isKeyDecl(e))].slice(0, MAX_SIGS);
+      if (keySyms.length) {
+        lines.push('- signatures:');
+        for (const sym of keySyms) {
+          const sig = (srcLines[sym.line - 1] ?? '').replace(/^\s*export\s+(default\s+)?/, '');
+          lines.push(`  - ${sym.name}:${sym.line}  ${lineClip(sig || sym.name, 90)}`);
+        }
+      }
     }
     if (CODE_EXT.test(f) && !isTestFile(f)) {
       const imp = importerList(f);
@@ -718,6 +757,42 @@ function buildPack(o) {
         .map((p) => (parentOnly.get(f).has(p) ? `${p} (candidate: via a parent folder)` : p));
       const noImp = partial ? `none found so far (partly searched: ${partialWhy})` : 'none found';
       lines.push(`- imported by (${imp.length}): ${imp.length ? shownImp.join(', ') : noImp}${extra}`);
+      // CONTEXTPACK-CALLERS-1: up to MAX_CALLS tagged call sites across importers within stopAt.
+      if (imp.length && ex.length && (o.stopAt === undefined || now() <= o.stopAt)) {
+        const srcLines = String(text ?? '').split(/\r?\n/);
+        const nonDefault = ex.filter((e) => e.name !== 'default');
+        const named = missionText ? nonDefault.filter((e) => new RegExp(`\\b${e.name.replace(/\$/g, '\\$')}\\b`).test(missionText)) : [];
+        const fnSyms = nonDefault.filter((e) => !named.includes(e) && /\bfunction\b|=>/.test(srcLines[e.line - 1] ?? ''));
+        const callSyms = [...named, ...fnSyms].slice(0, MAX_SIGS);
+        if (callSyms.length) {
+          const callRes = callSyms.map((s) => ({ name: s.name, call: new RegExp(`\\b${s.name.replace(/\$/g, '\\$')}\\s*\\(`), def: defRegex(s.name) }));
+          const calls = [];
+          const seenSite = new Set();
+          let totalCalls = 0;
+          for (const c of imp) {
+            if (o.stopAt !== undefined && now() > o.stopAt) break;
+            const ct = o.read(c);
+            if (!ct) continue;
+            const cl = ct.split(/\r?\n/);
+            const tag = pathTag(c);
+            for (let i = 0; i < cl.length; i++) {
+              const line = cl[i];
+              if (/^\s*(?:\/\/|\*|import\b)/.test(line)) continue;
+              const hit = callRes.find((r) => r.call.test(line) && !r.def.test(line));
+              if (!hit) continue;
+              const siteKey = `${c}:${i + 1}`;
+              if (seenSite.has(siteKey)) continue;
+              seenSite.add(siteKey);
+              totalCalls++;
+              if (calls.length < MAX_CALLS) calls.push(`  - ${tag} ${c}:${i + 1}  ${lineClip(line, 80)}`);
+            }
+          }
+          if (calls.length) {
+            const more = totalCalls > calls.length ? ` (+${totalCalls - calls.length} more callers)` : '';
+            lines.push(`- callers (${totalCalls}):${more}`, ...calls);
+          }
+        }
+      }
       const ts = ordered(tests.get(f));
       const byName = ordered(nameTests.get(f));
       if (!ts.length && !byName.length)
@@ -734,6 +809,8 @@ function buildPack(o) {
         }
         const cmd = cmdFor(ts.slice(0, MAX_TESTS));
         lines.push(`- tests (${ts.length}): ${cmd ? `\`${cmd}\`` : unknownRunner(ts.slice(0, MAX_TESTS))}${more}`);
+        const helpers = helperImportsOf(o.read(ts[0]), f);
+        if (helpers.length) lines.push(`- test helpers: ${helpers.join(', ')}`);
       }
       if (byName.length) {
         const shown = byName.slice(0, MAX_TESTS);
@@ -868,20 +945,22 @@ function readyStartBlock(o) {
       put(`Def   ${f}:${sym.line}  ${lineClip(sig || sym.name, 90)}`, k ? 3 + 2 * k : 1);
       const call = new RegExp(`\\b${sym.name.replace(/\$/g, '\\$')}\\s*\\(`);
       let use = null;
+      let totalUses = 0;
       for (const c of fact.importers) {
         const ct = o.read(c);
         if (!ct) continue;
         const cl = ct.split(/\r?\n/);
         for (let i = 0; i < cl.length; i++) {
           if (call.test(cl[i]) && !/^\s*(\/\/|\*|import\b)/.test(cl[i]) && !defRegex(sym.name).test(cl[i])) {
-            use = `Use   ${c}:${i + 1}  ${lineClip(cl[i], 80)}`;
+            totalUses++;
+            if (!use) use = `Use   ${c}:${i + 1}  ${lineClip(cl[i], 80)}`;
             break;
           }
         }
-        if (use) break;
       }
+      const moreUse = use && totalUses > 1 ? ` (+${totalUses - 1} more in context-pack.md)` : '';
       put(
-        use ?? (fact.importers.length ? `Use   (import only, no visible call) ${fact.importers[0]}` : 'Use   none found (an unexported or new symbol: search by name)'),
+        use ? `${use}${moreUse}` : (fact.importers.length ? `Use   (import only, no visible call) ${fact.importers[0]}` : 'Use   none found (an unexported or new symbol: search by name)'),
         4 + 2 * k,
       );
     }
@@ -1119,6 +1198,8 @@ async function writeContextPack(o) {
     const pack = buildPack({
       track: o.track,
       owned: o.owned,
+      reads: o.reads,
+      mission: o.mission,
       read,
       status,
       exists,
@@ -1170,6 +1251,91 @@ async function writeContextPack(o) {
   }
 }
 
+/**
+ * Synchronous variant of writeContextPack for external launchers (cli/run.mjs launchDescriptors).
+ * Best effort, bounded by timeLimitMs, never throws.
+ */
+function writeContextPackSync(o) {
+  const t0 = o.started ?? Date.now();
+  const limit = o.timeLimitMs ?? DEFAULT_TIME_LIMIT_MS;
+  const stopAt = t0 + limit;
+  const gitSync = (args, ms) => {
+    const r = spawnSync('git', ['-c', 'core.quotepath=off', ...args], {
+      cwd: o.root,
+      encoding: 'utf8',
+      windowsHide: true,
+      timeout: Math.max(1, Math.round(ms)),
+      stdio: ['ignore', 'pipe', 'ignore'],
+      maxBuffer: 16 * 1024 * 1024,
+    });
+    return r.error || (r.status !== 0 && r.status !== 1) ? null : { status: r.status, out: r.stdout ?? '' };
+  };
+  try {
+    const owned = [...new Set((o.owned ?? []).map(posix).filter(Boolean))];
+    if (!owned.length) return { ms: 0, cut: [] };
+    const codeStems = searchStems(owned.filter((p) => !isPattern(p)));
+    const tGrep = Date.now();
+    const g = codeStems.length
+      ? gitSync(['grep', '-l', '-F', ...codeStems.flatMap((s) => ['-e', s]), '--', ...CODE_GLOBS], Math.max(300, stopAt - Date.now()))
+      : { status: 1, out: '' };
+    const grepMs = Date.now() - tGrep;
+    const { read, status } = fileReader(o.root);
+    const existsCache = new Map();
+    const exists = (p) => {
+      if (!existsCache.has(p)) {
+        let ok = false;
+        try {
+          ok = fs.statSync(path.join(o.root, p)).isFile();
+        } catch {
+          ok = false;
+        }
+        existsCache.set(p, ok);
+      }
+      return existsCache.get(p);
+    };
+    const listTests = (stems) => {
+      const left = stopAt - Date.now();
+      if (left < 50) return null;
+      const r = gitSync(['ls-files', '--', ...testNamePatterns(stems)], left);
+      return r && r.status === 0 ? r.out.split(/\r?\n/).filter(Boolean) : null;
+    };
+    const runner = detectRunner(o.root);
+    const pack = buildPack({
+      track: o.track,
+      owned,
+      reads: o.reads,
+      mission: o.mission,
+      read,
+      status,
+      exists,
+      scan: null,
+      scanner: 'a regex',
+      navOnly: o.navOnly,
+      runner,
+      runFiles: o.runFiles ?? null,
+      maxChars: o.maxChars,
+      deadline: t0 + Math.round(limit * 0.7),
+      stopAt,
+      grep: () => {
+        if (!g) throw new Error('git grep failed or took too long');
+        return g.out.split(/\r?\n/).filter(Boolean);
+      },
+      listTests,
+      maxCommits: 1,
+    });
+    const ms = Date.now() - t0;
+    const t = pack.times ?? {};
+    const phases = `grep ${grepMs} ms, scan ${t.scan ?? 0} ms, test names ${t.names ?? 0} ms`;
+    const text = pack.text.replace(/^(# Context pack: .*)$/m, `$1 (made in ${ms} ms: ${phases})`);
+    fs.mkdirSync(o.folder, { recursive: true });
+    const file = path.join(o.folder, 'context-pack.md');
+    fs.writeFileSync(file, text);
+    return { file, ms, cut: pack.cut };
+  } catch (e) {
+    return { ms: Date.now() - t0, cut: [], error: String(e?.message ?? e) };
+  }
+}
+
 module.exports = {
   DEFAULT_MAX_CHARS,
   DEFAULT_TIME_LIMIT_MS,
@@ -1199,4 +1365,5 @@ module.exports = {
   loadScanner,
   detectRunner,
   writeContextPack,
+  writeContextPackSync,
 };

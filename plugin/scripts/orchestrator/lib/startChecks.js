@@ -1370,7 +1370,16 @@ function addCheckLines(
     // TASKQ-HINTS-1: rule (e) as a warning, the split warning and the mirror-file hint (none for a mechanical add).
     guardWordLine(task, { lite, proposal }),
     splitLine(task),
-    require('./ownershipHints.js').mirrorHintLine(task, { ravenseat }),
+    require('./ownershipHints.js').mirrorHintLine(task, {
+      ravenseat,
+      isPluginSource:
+        Array.isArray(baseFiles) && baseFiles.length
+          ? [...baseFiles, ...(Array.isArray(task?.owned_files) ? task.owned_files : [])].some(
+              (p) => p === 'plugin/hooks/hooks.json' || String(p).startsWith('plugin/scripts/orchestrator/'),
+            )
+          : undefined,
+      mirrorPairs: config?.mirrorPairs ?? config?.tasks?.mirrorPairs ?? null,
+    }),
   ].filter(Boolean);
   return { errors, lines };
 }
