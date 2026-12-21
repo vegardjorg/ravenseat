@@ -403,6 +403,7 @@ async function main() {
     // CLEAR-WINDOW-2 (M2): after a clear the state now, not the pushing session's older PreCompact snapshot.
     restore: clear ? clearRestore(input) : orchestratorRestore(from),
     clear,
+    idle: Boolean(resume?.idle),
   });
   // SESSION-SIZE-WARN-1, M4 (review 18.12): the restart advice goes to the owner as a systemMessage too (as CLEAR-WINDOW-2
   // does), since the auto mode text tells the model to say nothing about the context size; the once-a-day record is then

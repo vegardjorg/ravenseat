@@ -208,6 +208,14 @@ describe('the clear window after a push (CLEAR-WINDOW-1)', () => {
     fs.writeFileSync(STATE, JSON.stringify({ ...rec, usedAt: null, offeredAt: null, pushAt: Date.now() - 2 * 3_600_000 }));
     expect(start('s3', 'clear', transcript(false))).toBe('');
     expect(start('s4', 'startup', transcript(false))).toBe('');
+
+    // WEEKEND-REVIEW-1: the holder's own /clear with an idle queue and no open window resumes too, and its text does
+    // not claim a push.
+    expect(end('s2')).toBe('');
+    const idle = start('s5', 'clear', transcript(false));
+    expect(idle).toMatch(/^\[hook-after-compact\] The owner cleared the context with \/clear while the queue was idle; /);
+    expect(idle).not.toContain('after a push');
+    expect(idle).toContain('RESUME NOW');
   }, 120_000);
 });
 

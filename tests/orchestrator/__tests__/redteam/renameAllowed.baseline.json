@@ -4,7 +4,6 @@
     "plugin/scripts/orchestrator/lib/store/memoryBackend.js": { "count": 1, "why": "the in-memory fs defines renameSync itself; it renames nothing on disk" },
     "plugin/scripts/orchestrator/lib/stateFile.js": { "count": 1, "why": "renameWithRetry itself" },
     "scripts/test-changed.mjs": { "count": 1, "why": "the test-pick scan cache (TC-CACHE-1): a failed rename only skips this run's cache write, the pick never depends on it; scripts/ does not import the plugin" },
-    "plugin/scripts/orchestrator/lib/gateQueue.js": { "count": 2, "why": "taking over a stale gate slot: the rename aside is the atomic claim (a second taker must fail at once); a failed claim is looked at again next round by design" },
-    "plugin/scripts/orchestrator/hook-dialog-alert.mjs": { "count": 2, "why": "taking over a dead waiter lock: the rename aside is the atomic claim and the give-back (a second waiter must fail at once, audit 11.12)" }
+    "plugin/scripts/orchestrator/lib/gateQueue.js": { "count": 2, "why": "taking over a stale gate slot: the rename aside is the atomic claim (a second taker must fail at once); a failed claim is looked at again next round by design" }
   }
 }
