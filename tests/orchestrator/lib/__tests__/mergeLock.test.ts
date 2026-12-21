@@ -161,3 +161,37 @@ describe('the merge state', () => {
     expect(ML.readState(d, 'A/1')).toBeNull();
   });
 });
+
+describe('readLock retries on transient EBUSY/EPERM (RESILIENCE-CLEANUP-1)', () => {
+  it('retries EBUSY and succeeds once readable; returns missing immediately on ENOENT', () => {
+    let fails = 2;
+    const waits: number[] = [];
+    const busyErr = Object.assign(new Error('busy'), { code: 'EBUSY' });
+    const fsMod = {
+      readFileSync: () => {
+        if (fails > 0) {
+          fails--;
+          throw busyErr;
+        }
+        return JSON.stringify({ task: 'T1', pid: 42, host: 'h', started: '2026-12-20T00:00:00Z' });
+      },
+      statSync: () => ({ mtimeMs: 1000 }),
+    };
+    const r = ML.readLock('/fake/merge.lock', { fsMod, sleep: (ms: number) => void waits.push(ms) });
+    expect(r.holder).toMatchObject({ task: 'T1', pid: 42 });
+    expect(waits).toEqual([25, 50]);
+
+    const missing = ML.readLock('/fake/missing.lock', {
+      fsMod: {
+        readFileSync: () => {
+          throw Object.assign(new Error('enoent'), { code: 'ENOENT' });
+        },
+        statSync: () => ({ mtimeMs: 0 }),
+      },
+      sleep: () => {
+        throw new Error('should not sleep on ENOENT');
+      },
+    });
+    expect(missing).toEqual({ missing: true });
+  });
+});

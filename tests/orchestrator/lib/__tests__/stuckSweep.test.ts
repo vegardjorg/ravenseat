@@ -514,3 +514,24 @@ describe('folded from the rescue offer (B-2): each stall reported once', () => {
     expect(sweep({ gate }, { cfg: { stuck: { stuckRun: false } } }).items).toEqual([]);
   });
 });
+
+describe('RESILIENCE-CLEANUP-1: GONE auto-recovery and per-task scratchpad fallback', () => {
+  it('resumes a GONE task once under state silent, and takes precedence over silent on the same task', () => {
+    const tasks = [{ id: 'G1', status: 'running', started: ago(90 * MIN), scratchpad: '/task-scratch' }];
+    const gone = [{ id: 'G1', silent_ms: 45 * MIN }];
+    const silent = [{ id: 'G1', silent_ms: 45 * MIN }];
+    // Without facts.scratch, falls back to o.scratchpad and deduplicates GONE vs SILENT.
+    const { f, first, second } = twice({ tasks, gone, silent });
+    expect(f.calls).toEqual([['sync', 'resume', 'G1', '--reason', 'context', '--scratchpad', '/task-scratch']]);
+    expect(first.items).toHaveLength(1);
+    expect(first.items[0]).toMatch(/^FIXED silent G1: session ended while attempt was running/);
+    expect(first.acted).toMatchObject([{ state: 'silent', task: 'G1' }]);
+    expect(second.items[0]).toMatch(/^STUCK silent G1: .*now it is yours/);
+  });
+
+  it('skips a GONE task waiting in the gate queue', () => {
+    const tasks = [{ id: 'G2', status: 'running', started: ago(90 * MIN), scratchpad: '/task-scratch' }];
+    const gate = { holders: [{ slot: 1, track: 'G2' }], waiters: [] };
+    expect(sweep({ tasks, gone: [{ id: 'G2', silent_ms: 45 * MIN }], gate }).planned).toEqual([]);
+  });
+});

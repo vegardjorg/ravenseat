@@ -75,8 +75,8 @@ const PI = require('./lib/pidIdentity.js');
 
 /** The exit code for TIMEOUT: 0, a normal end (FB-1 #69; it was 10, which woke the session as a failure). */
 export const EXIT_TIMEOUT = 0;
-/** The exit code when a track needs a look. */
-export const EXIT_TRACKS = 11;
+/** The exit code when a track needs a look: 0, a normal wake (same as EXIT_TIMEOUT; non-zero woke the session as an error). */
+export const EXIT_TRACKS = 0;
 const TRACKS_SEEN = path.join(FOLDER, 'wait-tracks-seen.json');
 const QL = require('./lib/queueLock.js');
 /** The waiter lock, a lib/queueLock.js folder (LAGRING step 6: one lock implementation). */

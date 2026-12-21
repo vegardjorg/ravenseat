@@ -34,10 +34,10 @@ describe('nowFlag and nowPlan', () => {
     expect(HC.nowFlag(['--', 'npm', 'test'])).toBe(false);
   });
 
-  it('a targeted run starts at once with one NO SLOT line; no --now stays in the queue', () => {
+  it('a targeted run starts at once with one DIRECT RUN line; no --now stays in the queue', () => {
     const p = HC.nowPlan({ now: true, targeted: true });
     expect(p.now).toBe(true);
-    expect(p.line).toMatch(/^NO SLOT: a targeted run of at most 10 test files starts at once/);
+    expect(p.line).toMatch(/^DIRECT RUN \(--now\): a targeted run of at most 10 test files starts at once/);
     expect(HC.nowPlan({ now: false, targeted: true })).toEqual({ now: false });
     expect(HC.nowPlan({ now: false, targeted: false })).toEqual({ now: false });
   });

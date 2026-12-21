@@ -401,10 +401,33 @@ function detect(facts = {}, { cli = 'ravenseat', setup = setupFrom({}) } = {}) {
     }
   }
 
+  // gone: a running attempt whose session is over (lib/logic/attempt.js goneAgent) and not waiting in the gate queue.
+  // Takes precedence over silent (same order as hungItems) so a dead session gets a clear GONE recovery under silent.
+  const goneIds = new Set();
+  for (const g of facts.gone ?? []) {
+    if (waitingForGate(g.id, facts.gate)) continue;
+    goneIds.add(g.id);
+    const o = tasks.find((x) => x.id === g.id);
+    const taskScratch = scratch || (typeof o?.scratchpad === 'string' && o.scratchpad ? o.scratchpad : null);
+    const taskWithScratch = taskScratch ? ['--scratchpad', taskScratch] : [];
+    const round = o ? (require('./logic/attempt.js').current(o)?.round ?? o.resumed?.length ?? '') : '';
+    out.push({
+      state: 'silent',
+      task: g.id,
+      key: `gone:${g.id}:${o?.started ?? ''}:${round}`,
+      text: `session ended while attempt was running (quiet ${ageText(Number(g.silent_ms ?? 0))}) and no gate run of its own`,
+      next: `${cli} explain ${g.id}, then ${cli} resume ${g.id} --reason context${taskScratch ? ` --scratchpad ${taskScratch}` : ''}`,
+      action: taskScratch ? { kind: 'sync', args: ['resume', g.id, '--reason', 'context', ...taskWithScratch] } : null,
+      why: taskScratch ? null : 'resume needs --scratchpad',
+    });
+  }
+
   // silent (a track in the gate queue is not silent: the caller filters it with waitingForGate first)
   for (const s of facts.silent ?? []) {
-    if (waitingForGate(s.id, facts.gate)) continue;
+    if (goneIds.has(s.id) || waitingForGate(s.id, facts.gate)) continue;
     const o = tasks.find((x) => x.id === s.id);
+    const taskScratch = scratch || (typeof o?.scratchpad === 'string' && o.scratchpad ? o.scratchpad : null);
+    const taskWithScratch = taskScratch ? ['--scratchpad', taskScratch] : [];
     out.push({
       state: 'silent',
       task: s.id,
@@ -412,10 +435,10 @@ function detect(facts = {}, { cli = 'ravenseat', setup = setupFrom({}) } = {}) {
       key: `silent:${s.id}:${o?.started ?? ''}:${o ? (require('./logic/attempt.js').current(o)?.round ?? o.resumed?.length ?? '') : ''}`,
       // The silence snapshot (lib/silentSnapshot.js) stays named: this line replaces the SILENT line that carried it.
       text: `no sign of life for ${ageText(Number(s.silent_ms ?? 0))} and no gate run of its own${s.snapshot ? ` (Evidence: ${s.snapshot})` : ''}`,
-      next: `${cli} explain ${s.id}, then ${cli} resume ${s.id} --reason context${scratch ? ` --scratchpad ${scratch}` : ''}`,
+      next: `${cli} explain ${s.id}, then ${cli} resume ${s.id} --reason context${taskScratch ? ` --scratchpad ${taskScratch}` : ''}`,
       // resume writes the round's prompt in the scratchpad: without one it is only the line
-      action: scratch ? { kind: 'sync', args: ['resume', s.id, '--reason', 'context', ...withScratch] } : null,
-      why: scratch ? null : 'resume needs --scratchpad',
+      action: taskScratch ? { kind: 'sync', args: ['resume', s.id, '--reason', 'context', ...taskWithScratch] } : null,
+      why: taskScratch ? null : 'resume needs --scratchpad',
     });
   }
 

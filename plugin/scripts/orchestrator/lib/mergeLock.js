@@ -102,15 +102,22 @@ function staleReason(holder, { now: clock, host = os.hostname(), alive = default
   return null;
 }
 
-function readLock(file) {
+const RETRY_CODES = new Set(['EPERM', 'EBUSY', 'EACCES']);
+const READ_RETRY_TRIES = 6;
+
+function readLock(file, { fsMod = fs, sleep = sleepMs } = {}) {
   let text;
   let mtimeMs;
-  try {
-    text = fs.readFileSync(file, 'utf8');
-    mtimeMs = fs.statSync(file).mtimeMs;
-  } catch (e) {
-    if (e.code === 'ENOENT') return { missing: true };
-    throw e;
+  for (let i = 1; ; i++) {
+    try {
+      text = fsMod.readFileSync(file, 'utf8');
+      mtimeMs = fsMod.statSync(file).mtimeMs;
+      break;
+    } catch (e) {
+      if (e?.code === 'ENOENT') return { missing: true };
+      if (i >= READ_RETRY_TRIES || !RETRY_CODES.has(e?.code)) throw e;
+      sleep(25 * 2 ** (i - 1));
+    }
   }
   try {
     return { text, mtimeMs, holder: JSON.parse(text) };
@@ -375,6 +382,7 @@ module.exports = {
   lockFile,
   legacyFile,
   pidAlive,
+  readLock,
   staleReason,
   acquire,
   release,

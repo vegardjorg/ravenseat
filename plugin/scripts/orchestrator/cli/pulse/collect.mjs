@@ -502,8 +502,8 @@ export function baseFact() {
   }
 }
 
-/** What the sweep looks at (lib/stuckSweep.js detect). `silent` only from the full pulse (it reads git). */
-export function stuckFacts(queue, { scratch = null, found = null, silent = [], gate = {}, now = Date.now() } = {}) {
+/** What the sweep looks at (lib/stuckSweep.js detect). `silent` and `gone` only from the full pulse (it reads git). */
+export function stuckFacts(queue, { scratch = null, found = null, silent = [], gone = [], gate = {}, now = Date.now() } = {}) {
   const deliveries = [];
   const reports = {};
   for (const d of found ?? findDeliveries(queue)) {
@@ -550,6 +550,7 @@ export function stuckFacts(queue, { scratch = null, found = null, silent = [], g
       }
     })(),
     silent,
+    gone,
     gate,
     runs: runFacts(now),
     receiveClaims: SW.receiveClaimIds(FOLDER),

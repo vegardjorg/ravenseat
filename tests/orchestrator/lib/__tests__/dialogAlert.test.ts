@@ -185,3 +185,26 @@ describe('settings', () => {
     expect(DA.waitKey('C:/a.jsonl')).not.toBe(DA.waitKey('C:/b.jsonl'));
   });
 });
+
+describe('endSubagentWait (RESILIENCE-CLEANUP-1)', () => {
+  it('writes <key>.end only when <key>.json exists for that subagent transcript', () => {
+    const files = new Map<string, string>();
+    const fsMod = {
+      existsSync: (p: string) => files.has(p),
+      writeFileSync: (p: string, data: string) => void files.set(p, String(data)),
+    };
+    const pathMod = { join: (...parts: string[]) => parts.join('/') };
+    const tp = '/proj/subagents/agent-1.jsonl';
+    const key = DA.waitKey(tp);
+    // No open wait: returns false and writes nothing.
+    expect(DA.endSubagentWait('/waits', tp, { now: 12345, fsMod, pathMod })).toBe(false);
+    expect(files.size).toBe(0);
+    // Open wait exists: writes <key>.end with timestamp and returns true.
+    files.set(`/waits/${key}.json`, '{}');
+    expect(DA.endSubagentWait('/waits', tp, { now: 12345, fsMod, pathMod })).toBe(true);
+    expect(files.get(`/waits/${key}.end`)).toBe('12345');
+    // Missing args: safe false.
+    expect(DA.endSubagentWait('', tp, { fsMod, pathMod })).toBe(false);
+    expect(DA.endSubagentWait('/waits', '', { fsMod, pathMod })).toBe(false);
+  });
+});

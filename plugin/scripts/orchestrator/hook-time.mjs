@@ -388,6 +388,15 @@ async function main() {
   TA.appendText(log, JSON.stringify(row) + '\n');
   // RECEIVE-STOP-1: a track that ended with a DONE report under autonomy safe or full starts the detached auto-receive.
   if (event === 'done') autoReceiveFromStop(input, { trackId: stat?.track ?? null });
+  // RESILIENCE-CLEANUP-1: close any open dialog wait on this subagent transcript immediately when SubagentStop fires,
+  // instead of leaving it open until the parent SessionEnd.
+  if (event === 'done' && tp) {
+    try {
+      require('./lib/dialogAlert.js').endSubagentWait(path.join(dataFolder(), 'dialog-waits'), tp);
+    } catch {
+      // error-ignored: best-effort end marker; waiter still closes via mtime or SessionEnd
+    }
+  }
   // COST-ORCH-1: one step of the parent (main) session's own usage from its transcript (lib/eventRows.js
   // updateSessionUsage, at most 16 MB per call), so its session rows carry tokens, cost by kind and pulse turns.
   try {

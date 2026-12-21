@@ -1,8 +1,11 @@
 // cleanupSweepParts.test.ts: the small parts of cli/cleanupSweep.mjs the CLEANUP-1 review found untested: sweepAllowed
 // (its VITEST/off switch keeps a test's pulse from sweeping the real repo), taskByBranch (a stored branch name protects
 // its task too) and keptAfterUnlink (a worktree kept after its links went is listed). Pure: no process, no file.
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { describe, it, expect } from 'vitest';
-import { sweepAllowed, taskByBranch, keptAfterUnlink } from '../../../../plugin/scripts/orchestrator/cli/cleanupSweep.mjs';
+import { contextFor, sweepAllowed, taskByBranch, keptAfterUnlink } from '../../../../plugin/scripts/orchestrator/cli/cleanupSweep.mjs';
 
 describe('sweepAllowed', () => {
   it('off anywhere; under the test runner only with on; outside it by default', () => {
@@ -53,5 +56,27 @@ describe('keptAfterUnlink', () => {
     keptAfterUnlink(o, '/w/z', { status: 'skipped', message: 'z: not merged' });
     expect(o.kept).toEqual({ 'not merged': 2 });
     expect(o.stranded).toEqual([]);
+  });
+});
+
+describe('contextFor (RESILIENCE-CLEANUP-1)', () => {
+  it('merges archived tasks from queue-archive.json so ended archived worktrees are recognized', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ravenseat-sweep-ctx-'));
+    const prev = process.env.QUEUE_FOLDER;
+    try {
+      fs.writeFileSync(path.join(dir, 'queue.json'), '\uFEFF' + JSON.stringify({ tasks: [{ id: 'LIVE-1', status: 'running' }] }));
+      fs.writeFileSync(
+        path.join(dir, 'queue-archive.json'),
+        JSON.stringify({ version: 1, tasks: [{ id: 'ARCH-1', status: 'cancelled', branch: 'queue/ARCH-1' }] }),
+      );
+      process.env.QUEUE_FOLDER = dir;
+      const ctx = contextFor({ main: dir });
+      expect(ctx.tasks?.map((t: { id: string }) => t.id)).toEqual(['LIVE-1', 'ARCH-1']);
+      expect(taskByBranch(ctx).get('queue/ARCH-1')).toMatchObject({ id: 'ARCH-1', status: 'cancelled' });
+    } finally {
+      if (prev === undefined) delete process.env.QUEUE_FOLDER;
+      else process.env.QUEUE_FOLDER = prev;
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

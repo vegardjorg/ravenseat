@@ -208,6 +208,23 @@ function watchedFile(input, aw) {
   return aw.exists(file) ? { watch: file, who: 'agent' } : mainOnly;
 }
 
+/**
+ * Closes an open subagent dialog wait by writing `<key>.end` when `<key>.json` exists for `transcriptPath`.
+ * Called from hook-time.mjs on SubagentStop so a finished subagent's dialog wait closes immediately instead of waiting
+ * until parent SessionEnd (RESILIENCE-CLEANUP-1).
+ * @param {string} dir the dialog-waits folder
+ * @param {string} transcriptPath the subagent transcript path
+ * @param {{ now?: number, fsMod?: typeof import('node:fs'), pathMod?: typeof import('node:path') }} [o]
+ * @returns {boolean} true when an end marker was written
+ */
+function endSubagentWait(dir, transcriptPath, { now = Date.now(), fsMod = require('node:fs'), pathMod = require('node:path') } = {}) {
+  if (typeof dir !== 'string' || !dir || typeof transcriptPath !== 'string' || !transcriptPath) return false;
+  const key = waitKey(transcriptPath);
+  if (!fsMod.existsSync(pathMod.join(dir, `${key}.json`))) return false;
+  fsMod.writeFileSync(pathMod.join(dir, `${key}.end`), String(now));
+  return true;
+}
+
 module.exports = {
   KINDS,
   DEFAULT_AFTER_MIN,
@@ -225,4 +242,5 @@ module.exports = {
   runWaiter,
   serve,
   watchedFile,
+  endSubagentWait,
 };

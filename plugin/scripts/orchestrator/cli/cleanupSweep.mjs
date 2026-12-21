@@ -848,7 +848,9 @@ export function contextFor({ main, now = Date.now() } = {}) {
   const folder = KK.dataFolder();
   let tasks = null;
   try {
-    tasks = JSON.parse(fs.readFileSync(path.join(folder, 'queue.json'), 'utf8')).tasks ?? [];
+    const raw = fs.readFileSync(path.join(folder, 'queue.json'), 'utf8').replace(/^\uFEFF/, '');
+    const q = JSON.parse(raw);
+    tasks = require('../lib/queueArchive.js').withArchive(q, folder).tasks ?? q.tasks ?? [];
   } catch {
     // tasks stays null: the worktree rule then touches nothing
   }
