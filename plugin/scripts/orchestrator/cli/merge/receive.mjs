@@ -1120,6 +1120,11 @@ export function receivePackage({
   const fixLimits = result?.status === 'PARTIAL' ? [] : fixRoundLines({ o0, picked, gateCheck });
   for (const l of fixLimits) console.log(l);
   const ruleSection = CC.packageSection(catalogCheck.result);
+  const callerPack = require('./lib/reviewSignals.js').externalCallersOf({ diff: packageDiff, git, tip: reviewTip });
+  if (callerPack.markdown) {
+    fs.writeFileSync(path.join(folder, 'callers.md'), callerPack.markdown);
+    files.callers = true;
+  }
   fs.writeFileSync(
     path.join(folder, '00-package.md'),
     L.reviewPackageIndex({
@@ -1160,6 +1165,7 @@ export function receivePackage({
       delta,
       deltaSection: delta ? DR.packageSection(delta, { previousFindings: !!files.previousFindings, previousGate: !!files.previousGate, findingsUnavailable: !!files.previousFindingsUnavailable }) : null,
       preReview: require('./lib/reviewSignals.js').preReviewPackage({ diff, git, base: reviewBase, tip: reviewTip }),
+      externalCallers: callerPack.summaryLines,
     }),
   );
   if (regression?.section?.length) fs.appendFileSync(path.join(folder, '00-package.md'), `${regression.section.join('\n')}\n`);

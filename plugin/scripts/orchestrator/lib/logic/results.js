@@ -563,6 +563,7 @@ function reviewPackageIndex({
   delta = null,
   deltaSection = null,
   preReview = null,
+  externalCallers = null,
 }) {
   const range = delta ? `${String(delta.from).slice(0, 12)}..${String(delta.to).slice(0, 12)}` : null;
   const lines = [
@@ -586,6 +587,7 @@ function reviewPackageIndex({
     lines.push("- `trackReport.md`: the track's `track-result.md` (self-review, test run, connections).");
   if (files.handover) lines.push('- `handover.md`: the handover from a PARTIAL track.');
   if (files.mission) lines.push("- `mission.md`: the track's mission (its prompt file).");
+  if (files.callers) lines.push('- `callers.md`: callers outside the diff for functions changed by this branch.');
   if (skipped.length)
     lines.push(`- Not included: ${skipped.map((h) => `\`${h.path}\` (${h.reason})`).join(', ')}.`);
   if (migrFolder) {
@@ -605,6 +607,7 @@ function reviewPackageIndex({
   if (Array.isArray(scopeNotes)) lines.push(...scopeNotes);
   if (Array.isArray(catalog)) lines.push(...catalog);
   if (Array.isArray(preReview)) lines.push(...preReview);
+  if (Array.isArray(externalCallers)) lines.push(...externalCallers);
   if (assumptions)
     lines.push(
       '',
