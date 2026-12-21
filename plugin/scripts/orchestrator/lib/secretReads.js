@@ -158,11 +158,11 @@ function splitPipelines(command) {
 
 /** True when a downstream pipe command narrows an env listing to safe non-secret prefixes only (never inverted). */
 function isSafeEnvFilter(segment) {
-  const tokens = tokenize(segment).filter((t) => t !== '(' && t !== ')');
-  if (!tokens.length) return false;
-  const program = programOf(tokens[0]);
+  const words = tokenize(segment).filter((t) => t !== '(' && t !== ')');
+  if (!words.length) return false;
+  const program = programOf(words[0]);
   if (!FILTERS.has(program)) return false;
-  const args = tokens.slice(1);
+  const args = words.slice(1);
   const patterns = [];
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
