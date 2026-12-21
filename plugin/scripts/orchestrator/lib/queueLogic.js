@@ -138,7 +138,7 @@ const {
 } = require('./logic/agents.js');
 const {
   parseResult, parseFindings, reportFindings, batchFindings, lastAnswer, firstUserMessage, mentionsTask, missionNamesTask, taskAgentTypes,
-  agentsForTask, sumCost, costStatistics, packageFiles, dbObjectsFromDiff, reviewPackageIndex, reviewerPrompt,
+  agentsForTask, sumCost, costStatistics, packageFiles, dbObjectsFromDiff, reviewPackageIndex, missionOverrides, reviewerPrompt,
   ownerQuestionSection,
   assumptionSection,
   trackQuestion,
@@ -459,6 +459,7 @@ module.exports = {
   packageFiles,
   dbObjectsFromDiff,
   reviewPackageIndex,
+  missionOverrides,
   reviewerPrompt,
   // Bulk edit, changelog and undo, block moves, proposed projects
   CHANGELOG_MAX,

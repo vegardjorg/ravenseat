@@ -889,7 +889,7 @@ function externalCallersOf({ diff = '', git = null, tip = null, maxFunctions = 1
     const { changedFunctions } = require('./logic/results.js');
     const files = factFiles(diff);
     const changed = new Set(files.flatMap((f) => [f.old, f.new]).filter(Boolean));
-    const fns = changedFunctions(diff, { max: 30 }).filter(
+    const fns = changedFunctions(diff, { max: 200 }).filter(
       (f) => f.name && f.name.length >= 4 && !GENERIC_CALLER_NAMES.has(f.name) && isCodePath(f.file) && !isTestPath(f.file),
     );
     const picked = [];
@@ -901,18 +901,37 @@ function externalCallersOf({ diff = '', git = null, tip = null, maxFunctions = 1
       if (picked.length >= maxFunctions) break;
     }
     if (!picked.length) return empty;
+    // Batch all picked function names into ONE git grep call instead of spawning git once per function.
+    let out = null;
+    try {
+      const r = git(['grep', '-n', '-I', '-w', '-F', ...picked.flatMap((f) => ['-e', f.name]), tip, '--']);
+      out = typeof r === 'string' ? r : null;
+    } catch {
+      out = null;
+    }
+    if (!out) return empty;
+    const pre = `${tip}:`;
+    const hitsByFn = new Map(picked.map((f) => [f.name, []]));
+    const wordRes = picked.map((f) => ({
+      name: f.name,
+      re: new RegExp(`(?<![A-Za-z0-9_$])${f.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![A-Za-z0-9_$])`),
+    }));
+    for (const line of out.split(/\r?\n/)) {
+      const s = line.startsWith(pre) ? line.slice(pre.length) : line;
+      const m = /^(.*?):(\d+):(.*)$/.exec(s);
+      if (!m) continue;
+      const file = norm(m[1]);
+      if (changed.has(file) || !isCodePath(file)) continue;
+      const lineNo = Number(m[2]);
+      const body = m[3];
+      for (const { name, re } of wordRes) {
+        if (re.test(body)) hitsByFn.get(name).push({ file, line: lineNo });
+      }
+    }
     const entries = [];
     let total = 0;
     for (const fn of picked) {
-      let out = null;
-      try {
-        const r = git(['grep', '-n', '-I', '-w', '-F', '-e', fn.name, tip, '--']);
-        out = typeof r === 'string' ? r : null;
-      } catch {
-        out = null;
-      }
-      if (!out) continue;
-      const hits = grepHits(out, tip).filter((h) => !changed.has(h.file) && isCodePath(h.file));
+      const hits = hitsByFn.get(fn.name) ?? [];
       if (!hits.length) continue;
       const prod = [];
       const tests = [];

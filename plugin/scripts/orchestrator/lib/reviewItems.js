@@ -140,10 +140,11 @@ function lineChanged(x, diff) {
 }
 
 /**
- * L2: extracts explicit `FIXES <key>` / `CLOSES <key>` review-item references from a commit message.
- * Accepts comma-separated keys on one line, e.g. `FIXES reviewer#1:M2, reviewer-gap#1:L1`. Pure, no I/O.
+ * L2: extracts explicit `FIXES <key>` / `CLOSES <key>` (with optional colon) review-item references from a commit
+ * message. Accepts comma-separated keys on one line, e.g. `FIXES: reviewer#1:M2, reviewer-gap#1:L1`. Pure, no I/O.
  */
-const COMMIT_FIX_LINE_RE = /(?:^|[\r\n])\s*(?:FIXES|CLOSES)\s+([A-Za-z][\w-]*#\d+:[HML]\d+(?:\s*,\s*[A-Za-z][\w-]*#\d+:[HML]\d+)*)/gi;
+const COMMIT_FIX_LINE_RE =
+  /(?:^|[\r\n])\s*(?:FIXES|CLOSES):?\s+([A-Za-z][\w-]*#\d+:[HML]\d+(?:\s*,\s*[A-Za-z][\w-]*#\d+:[HML]\d+)*)(?![A-Za-z0-9_])/gi;
 function parseCommitFixes(text) {
   const out = [];
   const seen = new Set();
@@ -163,18 +164,21 @@ function parseCommitFixes(text) {
  * Fail-closed safety rules:
  *   - NEVER auto-closes `H` severity items (must pass reviewer / green delta review).
  *   - NEVER auto-closes `invalid` items or items without a file path.
+ *   - Enforces temporal ordering when `isAfterItem` is provided (or rejects `sha === item.sha`) so pre-review commits
+ *     cannot retroactively self-close findings raised on them.
  *   - Only closes when `diffFor(item, sha)` confirms the commit actually touched the item's file/line (`lineChanged`).
- * Pure (git diff callback injected).
+ *   - Stores the full commit SHA in `ref` (matching `review-item --commit` and `greenDeltaCloses`).
+ * Pure (git callbacks injected).
  * @param {object} o task with `review_items`
- * @param {{ commits?: { sha: string, message: string }[], diffFor?: (item: object, sha: string) => string|null }} [opts]
+ * @param {{ commits?: { sha: string, message: string }[], diffFor?: (item: object, sha: string) => string|null, isAfterItem?: (item: object, sha: string) => boolean }} [opts]
  * @returns {{ closed: { key: string, ref: string, note: string }[], skipped: { key: string, sha: string, reason: string }[] }}
  */
-function commitFixCloses(o, { commits = [], diffFor = null } = {}) {
+function commitFixCloses(o, { commits = [], diffFor = null, isAfterItem = null } = {}) {
   const closed = [];
-  const skipped = [];
-  if (typeof diffFor !== 'function') return { closed, skipped };
+  const rawSkipped = [];
+  if (typeof diffFor !== 'function') return { closed, skipped: rawSkipped };
   const open = openItems(o);
-  if (!open.length || !Array.isArray(commits) || !commits.length) return { closed, skipped };
+  if (!open.length || !Array.isArray(commits) || !commits.length) return { closed, skipped: rawSkipped };
   const byKey = new Map();
   for (const item of open) {
     byKey.set(String(item.key).toLowerCase(), item);
@@ -189,12 +193,28 @@ function commitFixCloses(o, { commits = [], diffFor = null } = {}) {
       const item = byKey.get(rawKey.toLowerCase());
       if (!item || matched.has(item.key)) continue;
       if (item.severity === 'H') {
-        skipped.push({ key: item.key, sha, reason: 'HIGH findings require reviewer verification' });
+        rawSkipped.push({ key: item.key, sha, reason: 'HIGH findings require reviewer verification' });
         continue;
       }
       if (item.invalid || !item.file) {
-        skipped.push({ key: item.key, sha, reason: 'no file path to verify against diff' });
+        rawSkipped.push({ key: item.key, sha, reason: 'no file path to verify against diff' });
         continue;
+      }
+      if (item.sha && sha.toLowerCase() === String(item.sha).toLowerCase()) {
+        rawSkipped.push({ key: item.key, sha, reason: `commit ${sha.slice(0, 12)} is the reviewed commit itself, not a later fix` });
+        continue;
+      }
+      if (typeof isAfterItem === 'function') {
+        let after = false;
+        try {
+          after = Boolean(isAfterItem(item, sha));
+        } catch {
+          after = false;
+        }
+        if (!after) {
+          rawSkipped.push({ key: item.key, sha, reason: `commit ${sha.slice(0, 12)} is not strictly after the reviewed commit` });
+          continue;
+        }
       }
       let diff = null;
       try {
@@ -203,17 +223,19 @@ function commitFixCloses(o, { commits = [], diffFor = null } = {}) {
         diff = null;
       }
       if (!lineChanged(item, diff)) {
-        skipped.push({ key: item.key, sha, reason: `commit ${sha.slice(0, 12)} did not change ${item.file}${item.line != null ? `:${item.line}` : ''}` });
+        rawSkipped.push({ key: item.key, sha, reason: `commit ${sha.slice(0, 12)} did not change ${item.file}${item.line != null ? `:${item.line}` : ''}` });
         continue;
       }
       matched.add(item.key);
       closed.push({
         key: item.key,
-        ref: sha.slice(0, 12),
+        ref: sha,
         note: `verified FIXES ${item.key} in ${sha.slice(0, 12)}`,
       });
     }
   }
+  // Drop skip entries for keys that a later commit in the same range successfully closed.
+  const skipped = rawSkipped.filter((s) => !matched.has(s.key));
   return { closed, skipped };
 }
 

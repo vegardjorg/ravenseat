@@ -254,39 +254,69 @@ export function cmdTriage() {
     const json = a.includes('--json');
     const queue = read();
     const s = triageState(queue);
+    if (!s.setup.on) {
+      if (json) console.log(JSON.stringify({ ok: true, dry: !execute, on: false, why: s.setup.why, recorded: [], autoReady: [], codeReady: [], inFlight: [], needsLlm: [] }));
+      else console.log(`Intake triage is off: ${s.setup.why}.`);
+      return;
+    }
     const autoReady = [];
+    const inFlight = [];
     const needsLlm = [];
+    const codeReady = s.code.map((c) => ({ id: c.id, reason: c.note }));
     for (const item of s.list) {
+      if (item.asked) {
+        inFlight.push({ id: item.id, reason: item.reason });
+        continue;
+      }
       const o = queue.tasks.find((x) => x.id === item.id);
       const check = T.deterministicPreTriage(o, queue, { config: CONFIG, planNeed: Boolean(item.plan), ...codeGit });
-      if (check.ready) autoReady.push({ id: item.id, reason: check.reason });
+      if (check.ready) autoReady.push({ id: item.id, reason: check.reason, plan: Boolean(item.plan) });
       else needsLlm.push({ id: item.id, reason: check.reason });
     }
     const recorded = [];
-    if (execute && autoReady.length) {
+    const eventRows = [];
+    if (execute && (autoReady.length || s.code.length)) {
       const head = git(['rev-parse', BASE]);
       edit((q) => {
+        const liveState = triageState(q);
+        const liveById = new Map(liveState.list.map((x) => [x.id, x]));
+        // Record TRIAGE-SKIP-1 code-ready tasks under the lock.
+        if (liveState.code.length) {
+          recordCodeVerdicts(q, liveState, { rows: eventRows });
+          for (const c of liveState.code) recorded.push(c.id);
+        }
+        // Re-verify each deterministicPreTriage candidate under the lock before recording (no TOCTOU).
         for (const item of autoReady) {
-          const res = T.recordVerdict(q, item.id, { verdict: 'ready', note: item.reason, by: 'code-auto', head });
-          if (!res.error) recorded.push(item.id);
+          const liveItem = liveById.get(item.id);
+          if (!liveItem || liveItem.asked) continue;
+          const o = q.tasks.find((x) => x.id === item.id);
+          const recheck = T.deterministicPreTriage(o, q, { config: CONFIG, planNeed: Boolean(liveItem.plan), ...codeGit });
+          if (!recheck.ready) continue;
+          const res = T.recordVerdict(q, item.id, { verdict: 'ready', note: recheck.reason, by: 'code-auto', head });
+          if (!res.error) {
+            recorded.push(item.id);
+            eventRows.push(ER.triageRow({ task: item.id, verdict: 'ready', by: 'code-auto' }));
+          }
         }
       });
-      for (const rid of recorded) logEvent(ER.triageRow({ task: rid, verdict: 'ready', by: 'code-auto' }));
+      for (const row of eventRows) logEvent(row);
       if (recorded.length) pulseCursor(`triage --auto (${recorded.length})`);
     }
     if (json) {
-      console.log(JSON.stringify({ ok: true, dry: !execute, recorded, autoReady, needsLlm }));
+      console.log(JSON.stringify({ ok: true, dry: !execute, recorded, autoReady, codeReady, inFlight, needsLlm }));
       return;
     }
-    if (!autoReady.length && !needsLlm.length) {
+    if (!autoReady.length && !codeReady.length && !inFlight.length && !needsLlm.length) {
       console.log('No task needs a triage verdict now.');
       return;
     }
     console.log(
       `TRIAGE --auto (${execute ? `executed ${recorded.length}` : 'dry-run; add --execute to record'}): ` +
-        `${autoReady.length} auto-ready, ${needsLlm.length} still need LLM triage.`,
+        `${autoReady.length} auto-ready, ${codeReady.length} code-skip, ${inFlight.length} in-flight, ${needsLlm.length} still need LLM triage.`,
     );
     for (const x of autoReady) console.log(`  AUTO-READY ${x.id.padEnd(14)} ${x.reason}`);
+    for (const x of codeReady) console.log(`  CODE-READY ${x.id.padEnd(14)} ${x.reason}`);
+    for (const x of inFlight) console.log(`  IN-FLIGHT  ${x.id.padEnd(14)} ${x.reason}`);
     for (const x of needsLlm) console.log(`  LLM-TRIAGE ${x.id.padEnd(14)} ${x.reason}`);
     return;
   }

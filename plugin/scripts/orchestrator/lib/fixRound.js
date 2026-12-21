@@ -266,7 +266,7 @@ function inferRootCauses({ items = [], findingsText = '', changedFiles = [], mir
   const openItems = Array.isArray(items) ? items : [];
   for (const item of openItems) {
     const cls = String(item?.class ?? '').trim().toLowerCase();
-    const summary = String(item?.summary ?? '');
+    const itemText = String(item?.text ?? '');
     let matchedByClass = false;
     for (const r of INFER_RULES) {
       if (cls && r.classes.includes(cls)) {
@@ -276,22 +276,30 @@ function inferRootCauses({ items = [], findingsText = '', changedFiles = [], mir
     }
     for (const r of INFER_RULES) {
       if (matchedByClass && r.classes.length > 0) continue;
-      if (summary && r.re.test(summary)) hit(r.key, `review item mentions ${r.key}`);
+      if (itemText && r.re.test(itemText)) hit(r.key, `review item mentions ${r.key}`);
     }
   }
   const text = String(findingsText ?? '');
-  if (!openItems.length && text.trim()) {
+  if (!found.size && text.trim()) {
     for (const r of INFER_RULES) {
       if (r.re.test(text)) hit(r.key, `findings mention ${r.key}`);
     }
   }
-  const normChanged = new Set((Array.isArray(changedFiles) ? changedFiles : []).map((f) => String(f ?? '').replace(/\\/g, '/').replace(/^\.\//, '')));
-  const pairs = Array.isArray(mirrorPairs) && mirrorPairs.length ? mirrorPairs : DEFAULT_MIRROR_PAIRS;
+  const normFile = (p) => String(p ?? '').replace(/\\/g, '/').replace(/^\.\//, '');
+  const normChanged = new Set((Array.isArray(changedFiles) ? changedFiles : []).map(normFile));
+  const pairs = [...DEFAULT_MIRROR_PAIRS, ...(Array.isArray(mirrorPairs) ? mirrorPairs : [])];
   for (const pair of pairs) {
-    if (!Array.isArray(pair) || pair.length < 2) continue;
-    const touched = pair.filter((p) => normChanged.has(String(p).replace(/\\/g, '/').replace(/^\.\//, '')));
-    if (touched.length > 0 && touched.length < pair.length) {
-      hit('mirror-file', `changed ${touched[0]} without its mirror`);
+    if (Array.isArray(pair) && pair.length >= 2) {
+      const touched = pair.filter((p) => normChanged.has(normFile(p)));
+      if (touched.length > 0 && touched.length < pair.length) {
+        hit('mirror-file', `changed ${touched[0]} without its mirror`);
+      }
+    } else if (pair && typeof pair === 'object' && Array.isArray(pair.a) && Array.isArray(pair.b) && pair.a.length && pair.b.length) {
+      const hitA = pair.a.find((p) => normChanged.has(normFile(p)));
+      const hitB = pair.b.find((p) => normChanged.has(normFile(p)));
+      if (Boolean(hitA) !== Boolean(hitB)) {
+        hit('mirror-file', `changed ${hitA ?? hitB} without its mirror`);
+      }
     }
   }
   const checkTail = [...(Array.isArray(doneCheck?.tail) ? doneCheck.tail : []), ...(Array.isArray(gateCheck?.tail) ? gateCheck.tail : [])].join('\n');

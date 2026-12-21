@@ -64,11 +64,44 @@ describe('L1 deterministicPreTriage', () => {
         { headAt: () => 'abc1234', commitsSince: () => 2 },
       ).ready,
     ).toBe(false);
+
+    // Fails closed on hold, stale/done verdict, directory/glob ownership, compound sensitive names, or missing git callbacks.
+    expect(
+      T.deterministicPreTriage(
+        { id: 'H-1', status: 'waiting', class: 'K', owned_files: ['docs/guide.md'], hold: { reason: 'wait', at: '2026-12-10T00:00:00Z' } },
+        queue,
+      ).ready,
+    ).toBe(false);
+    expect(
+      T.deterministicPreTriage(
+        { id: 'ST-1', status: 'waiting', class: 'K', owned_files: ['docs/guide.md'], triage: { verdict: 'stale' } },
+        queue,
+      ).ready,
+    ).toBe(false);
+    expect(
+      T.deterministicPreTriage(
+        { id: 'DIR-1', status: 'waiting', class: 'K', owned_files: ['docs/'] },
+        queue,
+      ).ready,
+    ).toBe(false);
+    expect(
+      T.deterministicPreTriage(
+        { id: 'AUTH-1', status: 'waiting', class: 'K', owned_files: ['src/useAuth.ts'], added_at: '2026-12-10T00:00:00Z' },
+        queue,
+        { headAt: () => 'abc1234', commitsSince: () => 0 },
+      ).ready,
+    ).toBe(false);
+    expect(
+      T.deterministicPreTriage(
+        { id: 'NOGIT-1', status: 'waiting', class: 'K', owned_files: ['src/format.js'], added_at: '2026-12-10T00:00:00Z' },
+        queue,
+      ).ready,
+    ).toBe(false);
   });
 });
 
 describe('L5 batchSuggestion maxFiles cap and cycle filtering', () => {
-  it('splits bins when unique owned_files would exceed maxFiles', () => {
+  it('splits bins when unique owned_files would exceed maxFiles (hard cap even when sum < min)', () => {
     const q = {
       projects: { app: { title: 'App', prefixes: ['A-'] } },
       tasks: [
@@ -81,6 +114,16 @@ describe('L5 batchSuggestion maxFiles cap and cycle filtering', () => {
     const res = B.batchSuggestion(q, { maxFiles: 6, checkCycles: true });
     expect(res.length).toBe(2);
     expect(res.every((p: { files: number }) => p.files <= 6)).toBe(true);
+
+    // Two 4-file tasks (total 8 > 6) must NOT be merged into an 8-file package even when a single task is below measure.min.
+    const qHard = {
+      projects: { app: { title: 'App', prefixes: ['A-'] } },
+      tasks: [
+        { id: 'A-1', title: 't1', status: 'waiting', class: 'D', domain: 'core', value: 2, source: 'test', mission: 'm1.md', batched: true, content_min: 20, owned_files: ['f1.js', 'f2.js', 'f3.js', 'f4.js'] },
+        { id: 'A-2', title: 't2', status: 'waiting', class: 'D', domain: 'core', value: 2, source: 'test', mission: 'm2.md', batched: true, content_min: 20, owned_files: ['f5.js', 'f6.js', 'f7.js', 'f8.js'] },
+      ],
+    };
+    expect(B.batchSuggestion(qHard, { maxFiles: 6, checkCycles: true })).toEqual([]);
   });
 
   it('drops cyclic batch packages when checkCycles is true', () => {

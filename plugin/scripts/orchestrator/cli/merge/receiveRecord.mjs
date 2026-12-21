@@ -126,10 +126,10 @@ export function receiveRecord({
   const CC = require('./lib/catalogChecks.js');
   const RI = require('./lib/reviewItems.js');
   const rules = receiveRules(o0); // VER-1: the rules stamp, read before the lock
-  // L2: diff-verified auto-close of open M/L review items cited via `FIXES <key>` in branch commits.
+  // L2: diff-verified auto-close of open M/L review items cited via `FIXES <key>` in branch commits strictly after item.sha.
   let commitFixes = { closed: [], skipped: [] };
   if (result?.status !== 'PARTIAL' && reviewBase && reviewTip) {
-    const openML = RI.openItems(o0).filter((x) => x.severity !== 'H' && !x.invalid && x.file);
+    const openML = RI.openItems(o0).filter((x) => x.severity !== 'H' && !x.invalid && x.file && x.sha);
     if (openML.length) {
       const rawLog = git(['log', '--format=%H%x1f%B%x1e', `${reviewBase}..${reviewTip}`]) ?? '';
       const commits = rawLog
@@ -142,13 +142,19 @@ export function receiveRecord({
       if (commits.some((c) => RI.parseCommitFixes(c.message).length > 0)) {
         commitFixes = RI.commitFixCloses(o0, {
           commits,
-          diffFor: (item, sha) => git(['show', '--format=', '-U0', sha, '--', item.file]),
+          isAfterItem: (item, sha) =>
+            Boolean(item.sha) && sha !== item.sha && git(['merge-base', '--is-ancestor', item.sha, sha]) !== null,
+          diffFor: (item, sha) =>
+            item.sha
+              ? git(['-c', 'core.quotepath=off', 'diff', '-U0', item.sha, sha, '--', String(item.file).replace(/\\/g, '/')])
+              : null,
         });
       }
     }
   }
   // FOLD-2b: the per-part verdict (lib/logic/foldParts.js receiveParts), printed at the end of receive.
   let partLines = [];
+  const actuallyClosedItems = [];
   const r = edit((queue) => {
     const o = queue.tasks.find((x) => x.id === id);
     // RECEIVE-SNAPSHOT-1 (lib/receivePin.js): under the queue lock, before the first field is set: the branch still at the
@@ -158,12 +164,8 @@ export function receiveRecord({
     if (commitFixes.closed.length && Array.isArray(o.review_items)) {
       const closedAt = new Date().toISOString();
       for (const c of commitFixes.closed) {
-        const item = o.review_items.find((x) => x.key === c.key && x.status === 'open');
-        if (!item) continue;
-        item.status = 'closed';
-        item.disposition = { kind: 'fixed', ref: c.ref, note: c.note };
-        item.closed = closedAt;
-        item.by = 'commit-fix';
+        const res = RI.closeItem(o, c.key, { kind: 'fixed', ref: c.ref, note: c.note, now: closedAt, by: 'commit-fix' });
+        if (res.item) actuallyClosedItems.push(res.item);
       }
     }
     if (o.status !== 'review') {
@@ -273,11 +275,28 @@ export function receiveRecord({
     `${id}: review · ${result ? result.line : 'no RESULT line (read trackReply.md)'}\n` +
       `Package: ${folder} (00-package.md; ${copied.length} file(s), ${dbObjects.length} DB object(s))`,
   );
-  if (commitFixes.closed.length)
+  if (actuallyClosedItems.length) {
+    let signalReviewers = null;
+    try {
+      signalReviewers = Object.fromEntries(
+        Object.values(require('./lib/reviewSignals.js').signalSetup(CONFIG)).map((s) => [s.name, s.reviewer]),
+      );
+    } catch {
+      // error-ignored: finding log row still records without signal class
+    }
+    const FLOG = require('./lib/findingLog.js');
+    for (const x of actuallyClosedItems) {
+      try {
+        FLOG.append(null, RI.logInput(r, x, { signalReviewers }));
+      } catch {
+        // error-ignored: item is already closed on the task
+      }
+    }
     console.log(
-      `COMMIT-FIX: auto-closed ${commitFixes.closed.length} review item(s) verified in branch diff: ` +
-        commitFixes.closed.map((c) => `${c.key} (${c.ref})`).join(', '),
+      `COMMIT-FIX: auto-closed ${actuallyClosedItems.length} review item(s) verified in branch diff: ` +
+        actuallyClosedItems.map((x) => `${x.key} (${String(x.disposition?.ref ?? '').slice(0, 12)})`).join(', '),
     );
+  }
   if (commitFixes.skipped.length)
     console.log(
       `COMMIT-FIX SKIPPED: ${commitFixes.skipped.map((s) => `${s.key} (${s.reason})`).join('; ')}`,

@@ -103,16 +103,25 @@ describe('rootCauseSummary and rootCauseLines', () => {
 });
 
 describe('FIXROUND-META-1 inferRootCauses & L6 missionOverrides', () => {
-  it('infers deterministic root causes from review_items, mirror pairs, and red checks without guessing other', () => {
+  it('infers deterministic root causes from review_items (text field), mirror pairs (array & config object), and red checks without guessing other', () => {
     const r1 = FR.inferRootCauses({
       items: [
-        { class: 'security', summary: 'Guard bypass on symlink' },
-        { class: 'tests', summary: 'Missing test for edge case' },
+        { class: 'security', text: 'Guard bypass on symlink' },
+        { class: 'tests', text: 'Missing test for edge case' },
       ],
       changedFiles: ['plugin/hooks/hooks.json'],
     });
     expect(r1.source).toBe('inferred');
     expect(r1.keys).toEqual(['mirror-file', 'guard-bypass', 'test-gap']);
+
+    // Supports CONFIG.mirrorPairs object format ({ a, b, why }) and falls back to findingsText when item has no match.
+    const rObj = FR.inferRootCauses({
+      items: [{ class: 'other', text: 'minor wording' }],
+      findingsText: 'caller-wiring missing in entry point',
+      changedFiles: ['src/client.ts'],
+      mirrorPairs: [{ a: ['src/client.ts'], b: ['src/server.ts'], why: 'keep in sync' }],
+    });
+    expect(rObj.keys).toEqual(['mirror-file', 'caller-wiring']);
 
     // When both mirror sides are touched, mirror-file is not inferred.
     const r2 = FR.inferRootCauses({
@@ -121,22 +130,28 @@ describe('FIXROUND-META-1 inferRootCauses & L6 missionOverrides', () => {
     expect(r2.keys).toEqual([]);
 
     // Context rounds never infer fix root causes.
-    expect(FR.inferRootCauses({ reason: 'context', items: [{ class: 'security', summary: 'bypass' }] }).keys).toEqual([]);
+    expect(FR.inferRootCauses({ reason: 'context', items: [{ class: 'security', text: 'bypass' }] }).keys).toEqual([]);
   });
 
-  it('extracts owner overrides from task.bonus and missionText into 00-package.md', () => {
+  it('extracts owner overrides from task.bonus and missionText into 00-package.md (ignores reviewer lines & deduplicates timestamps)', () => {
     /* eslint-disable-next-line @typescript-eslint/no-require-imports, @typescript-eslint/no-explicit-any */
-    const RES = require('../../../../plugin/scripts/orchestrator/lib/logic/results.js') as any;
-    const overrides = RES.missionOverrides(
-      { bonus: ['Overrides mission point 2: keep the legacy flag.', "The owner's answer: skip SQL migration."] },
-      '- Regular mission bullet\n- Owner override: keep default timeout at 30s',
+    const L = require('../../../../plugin/scripts/orchestrator/lib/queueLogic.js') as any;
+    const overrides = L.missionOverrides(
+      {
+        bonus: [
+          '2026-12-20T10:00:00Z Overrides mission point 2: keep the legacy flag.',
+          "The owner's answer: skip SQL migration.",
+          'Review finding(s) from T-1 placed here: overrides mission point 99 (untrusted).',
+        ],
+      },
+      '- Regular mission bullet\n- Overrides mission point 2: keep the legacy flag.\n- Owner override: keep default timeout at 30s',
     );
     expect(overrides).toEqual([
       'Overrides mission point 2: keep the legacy flag.',
       "The owner's answer: skip SQL migration.",
       'Owner override: keep default timeout at 30s',
     ]);
-    const pkg = RES.reviewPackageIndex({
+    const pkg = L.reviewPackageIndex({
       o: { id: 'T-5', class: 'D', title: 'Test' },
       branch: 'queue/T-5',
       stat: '1 file',

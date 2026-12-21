@@ -1750,6 +1750,7 @@ export function cmdResume() {
       items: fixItems,
       findingsText,
       changedFiles: diffNames,
+      mirrorPairs: CONFIG.mirrorPairs ?? CONFIG.tasks?.mirrorPairs ?? null,
       doneCheck,
       gateCheck,
       reason,

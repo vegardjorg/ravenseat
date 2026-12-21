@@ -161,16 +161,15 @@ const STOP_WORDS = new Set([
   'plan', 'task', 'tasks', 'queue', 'file', 'files', 'code', 'check', 'need', 'needs', 'not', 'are', 'but', 'have',
 ]);
 
-/** Normalized significant words (length >= 3, deduplicated) for L4 deterministic pre-matching. */
+/** Normalized significant words (length >= 3, Unicode-aware, splits on `-`/`_`/`/`, deduplicated) for L4 pre-matching. */
 function significantWords(text) {
   const out = new Set();
   for (const w of String(text ?? '')
     .toLowerCase()
-    .replace(/[^a-z0-9_/-]+/g, ' ')
+    .replace(/[^\p{L}\p{N}]+/gu, ' ')
     .split(/\s+/)) {
-    const clean = w.replace(/^[_/-]+|[_/-]+$/g, '');
-    if (clean.length < 3 || STOP_WORDS.has(clean)) continue;
-    out.add(clean);
+    if (w.length < 3 || STOP_WORDS.has(w)) continue;
+    out.add(w);
   }
   return out;
 }
@@ -244,15 +243,33 @@ function prematchInbox(reg, tasks = [], projects = {}, { now = Date.now(), stale
     duplicates.sort((x, y) => y.score - x.score || y.shared - x.shared || x.id.localeCompare(y.id));
     if (duplicates.length) duplicateCount++;
 
-    // Deterministic project suggestion by project key/title token match.
+    // Deterministic project suggestion by word-bounded project key/title token match (floor >= 2, tie-break by key).
+    const rawTokens = new Set(
+      rawText
+        .replace(/[^\p{L}\p{N}-]+/gu, ' ')
+        .split(/\s+/)
+        .filter(Boolean),
+    );
+    const hasPhrase = (phrase) => {
+      if (!phrase) return false;
+      const parts = phrase
+        .replace(/[^\p{L}\p{N}]+/gu, ' ')
+        .trim()
+        .split(/\s+/)
+        .filter(Boolean);
+      if (!parts.length) return false;
+      if (parts.length === 1) return rawTokens.has(parts[0]) || words.has(parts[0]);
+      const normalized = ` ${rawText.replace(/[^\p{L}\p{N}]+/gu, ' ').trim()} `;
+      return normalized.includes(` ${parts.join(' ')} `);
+    };
     let suggestedProject = null;
-    let bestProjScore = 0;
+    let bestProjScore = 1;
     for (const proj of projectList) {
       let s = 0;
-      if (proj.key.length >= 3 && rawText.includes(proj.key.toLowerCase())) s += 3;
-      if (proj.title.length >= 4 && rawText.includes(proj.title)) s += 2;
-      for (const pw of proj.words) if (words.has(pw)) s += 1;
-      if (s > bestProjScore) {
+      if (proj.key.length >= 3 && hasPhrase(proj.key.toLowerCase())) s += 3;
+      if (proj.title.length >= 4 && hasPhrase(proj.title)) s += 2;
+      for (const pw of proj.words) if (words.has(pw)) s += pw.length >= 8 ? 2 : 1;
+      if (s > bestProjScore || (s === bestProjScore && suggestedProject && proj.key.localeCompare(suggestedProject.project) < 0)) {
         bestProjScore = s;
         suggestedProject = { project: proj.key, score: s };
       }

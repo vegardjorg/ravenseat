@@ -276,6 +276,10 @@ function cmdBatchByFile(execute, json = false) {
     return;
   }
   if (!plan.packages.length) {
+    if (json) {
+      console.log(JSON.stringify({ ok: true, dry: !execute, packed: [], ...plan }));
+      return;
+    }
     console.log('No two small tasks or review rests share an owned file. Nothing to pack by file.');
     for (const d of plan.dropped) console.log(cut(`  not packable: ${d}`, WIDTH));
     return;
@@ -283,11 +287,13 @@ function cmdBatchByFile(execute, json = false) {
   const n = plan.packages.reduce((s, p) => s + p.parts.length, 0);
   const saved = n - plan.packages.length;
   const rests = plan.packages.reduce((s, p) => s + p.rests, 0);
-  console.log(
-    `BY_FILE: ${n} task(s) into ${plan.packages.length} track(s), ${saved} gate cycle(s) saved ` +
-      `(about $${saved * BY_FILE_TRACK_USD} at $${BY_FILE_TRACK_USD} a track; an estimate). ` +
-      `Of ${plan.candidates} small task(s) and rest(s) that can be packed, review rests: ${rests} of ${plan.rests} waiting.`,
-  );
+  if (!json) {
+    console.log(
+      `BY_FILE: ${n} task(s) into ${plan.packages.length} track(s), ${saved} gate cycle(s) saved ` +
+        `(about $${saved * BY_FILE_TRACK_USD} at $${BY_FILE_TRACK_USD} a track; an estimate). ` +
+        `Of ${plan.candidates} small task(s) and rest(s) that can be packed, review rests: ${rests} of ${plan.rests} waiting.`,
+    );
+  }
   if (!execute) {
     console.log('Proposed (execute all with ravenseat batch pack --by-file --execute):');
     for (const p of plan.packages)
@@ -360,9 +366,12 @@ export function cmdBatch() {
     const execute = a.includes('--execute');
     const json = a.includes('--json');
     const rawMaxFiles = val('--max-files');
-    const maxFiles = rawMaxFiles != null ? Number(rawMaxFiles) : BY_FILE_MAX_FILES - 1;
-    if (rawMaxFiles != null && (!Number.isInteger(maxFiles) || maxFiles < 0))
-      die('--max-files must be a non-negative integer (0 = unlimited).');
+    let maxFiles = BY_FILE_MAX_FILES - 1;
+    if (rawMaxFiles != null) {
+      const trimmed = String(rawMaxFiles).trim();
+      if (!/^\d+$/.test(trimmed)) die('--max-files must be a non-negative integer (0 = unlimited).');
+      maxFiles = Number(trimmed);
+    }
     const opts = { taken: missionTaken, maxFiles: maxFiles || null, checkCycles: true };
     const proposed = L.batchSuggestion(read(), opts);
     if (json && !execute) {
@@ -370,6 +379,10 @@ export function cmdBatch() {
       return;
     }
     if (!proposed.length) {
+      if (json) {
+        console.log(JSON.stringify({ ok: true, dry: !execute, maxFiles: maxFiles || null, packed: [], proposed: [] }));
+        return;
+      }
       console.log('No groups in the batch queue are ready for packing.');
     } else if (!execute) {
       console.log(`Proposed (${proposed.length}; execute all with ravenseat batch pack --auto --execute):`);
