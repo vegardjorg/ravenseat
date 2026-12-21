@@ -195,5 +195,8 @@ describe('continueBrief and continueMessage', () => {
         '(`ravenseat gates --precheck`) and the done command `c`.',
     );
     expect(FR.continueMessage({ id: 'A', round: 1, briefFile: 'f' })).not.toMatch(/rerun the gates/i);
+    // BYO-WIRING-CLEANUP-1: custom runFiles or empty string avoids hardcoding npx vitest on non-Node repos.
+    expect(FR.gateLines({ quick: [], done: null, runFiles: 'pytest {files}' })).toContain('(`pytest <files>`)');
+    expect(FR.gateLines({ quick: [], done: null, runFiles: '' })).not.toContain('vitest');
   });
 });

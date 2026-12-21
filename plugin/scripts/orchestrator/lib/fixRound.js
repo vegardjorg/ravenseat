@@ -142,8 +142,14 @@ function continuation(x) {
  * agent runs the test files that failed or that its fix touches, the precheck, and the done command when set. `quick`
  * only says whether receive has a quick gate to run. missionText.js GATE_NOISE_LINE matches this line and the old one.
  */
-function gateLines({ quick = [], done = null } = {}) {
-  const parts = ['the test files that failed or that your fix touches (`npx vitest run <files>`)', 'the precheck (`ravenseat gates --precheck`)'];
+function gateLines({ quick = [], done = null, runFiles = null } = {}) {
+  const testHint =
+    runFiles === ''
+      ? ''
+      : runFiles
+        ? ` (\`${String(runFiles).replace('{files}', '<files>')}\`)`
+        : ' (`npx vitest run <files>`)';
+  const parts = [`the test files that failed or that your fix touches${testHint}`, 'the precheck (`ravenseat gates --precheck`)'];
   if (done) parts.push(`the done command \`${done}\``);
   const list = `${parts.slice(0, -1).join(', ')} and ${parts[parts.length - 1]}`;
   const receive = quick.length ? ' Do not run the quick gate yourself: `ravenseat receive` runs it once on your delivered tip.' : '';

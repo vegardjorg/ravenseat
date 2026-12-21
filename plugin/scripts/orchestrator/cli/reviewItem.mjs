@@ -913,7 +913,7 @@ function deferAll(id) {
         const res = RI.closeItem(o, k, {
           kind: 'rejected',
           ref: 'wont-fix',
-          note: 'review-rest recursion stop: logged in findings.jsonl for triage',
+          note: 'review-rest recursion stop: archived in findings.jsonl (no nested review-rest task)',
           now,
           by: byName(),
         });
@@ -922,7 +922,7 @@ function deferAll(id) {
       });
     });
     logClosed(o0, closed);
-    console.log(`${id}: ${keys.length} deferrable LOW finding(s) logged to findings.jsonl (no nested review-rest task): ${keys.join(', ')}.`);
+    console.log(`${id}: ${keys.length} deferrable LOW finding(s) logged to findings.jsonl (archived; no nested review-rest task): ${keys.join(', ')}.`);
     return after(id);
   }
   const r = toBatch(id, keys);

@@ -384,7 +384,7 @@ function gateTitle(e, classes) {
  *   db mark in its own field `recipe` (lib/recipePrecision.js recipeRef), so accepted and declined can be counted per
  *   recipe; the source stays `finding-log <class>@<area>`, which guardsFrom and the precision read.
  */
-function proposalTask(e, { id, classes, record = null, recipe = null } = {}) {
+function proposalTask(e, { id, classes, record = null, recipe = null, stacks = null, guardDir = null } = {}) {
   const title = gateTitle(e, classes);
   const where = e.files?.length ? `${oneLine(e.files[0])}${e.line ? `:${e.line}` : ''}` : null;
   const tasks = Array.isArray(e.tasks) ? e.tasks : [];
@@ -403,6 +403,8 @@ function proposalTask(e, { id, classes, record = null, recipe = null } = {}) {
     detail,
     // The guard is recorded with its class and area (guards add --class --area), preserving explicit '*' for project scope.
     record: record ? { ...record, class: e.class, area: e.scope === 'project' || e.area === PROJECT ? PROJECT : e.area } : null,
+    stacks,
+    guardDir,
   });
   const ref = require('./recipePrecision.js').recipeRef(recipe);
   return { ...task, labels: [...task.labels, LABEL], source: `finding-log ${e.key}`, ...(ref ? { recipe: ref } : {}) };
@@ -470,8 +472,8 @@ const DB_GUARD_OFF =
  * writes and stops on any host that is not local, writing probes roll back, and the mission says what
  * dbGuard.localOnly does here without asking the agent to change it.
  */
-function buildTask(e, { id, classes, record = null, project = {}, recipe = null } = {}) {
-  const base = proposalTask(e, { id, classes, record, recipe });
+function buildTask(e, { id, classes, record = null, project = {}, recipe = null, stacks = null, guardDir = null } = {}) {
+  const base = proposalTask(e, { id, classes, record, recipe, stacks, guardDir });
   const places = [...new Set((Array.isArray(e.places) && e.places.length ? e.places : e.files ?? []).map(oneLine).filter(Boolean))].slice(0, MAX_PLACES);
   const [head, ...tail] = base.mission.split('\n\nThe gate criteria:');
   const build = [

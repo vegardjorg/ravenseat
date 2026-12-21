@@ -1372,12 +1372,9 @@ function addCheckLines(
     splitLine(task),
     require('./ownershipHints.js').mirrorHintLine(task, {
       ravenseat,
-      isPluginSource:
-        Array.isArray(baseFiles) && baseFiles.length
-          ? [...baseFiles, ...(Array.isArray(task?.owned_files) ? task.owned_files : [])].some(
-              (p) => p === 'plugin/hooks/hooks.json' || String(p).startsWith('plugin/scripts/orchestrator/'),
-            )
-          : undefined,
+      isPluginSource: [...(Array.isArray(baseFiles) ? baseFiles : []), ...(Array.isArray(task?.owned_files) ? task.owned_files : [])].some(
+        (p) => p === 'plugin/hooks/hooks.json' || String(p).startsWith('plugin/scripts/orchestrator/'),
+      ),
       mirrorPairs: config?.mirrorPairs ?? config?.tasks?.mirrorPairs ?? null,
     }),
   ].filter(Boolean);

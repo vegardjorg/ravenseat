@@ -12,7 +12,7 @@ import fs from 'node:fs';
 
 import { a, CONFIG, CLI, die, edit, FILE, FOLDER, git, read, require, val } from './context.mjs';
 import { addTask, ensureProject } from './kickstart.mjs';
-import { guardRecord } from './inspection.mjs';
+import { detectedStacks, guardDirOf, guardRecord } from './inspection.mjs';
 
 const G = require('./lib/knownBugGate.js');
 const QA = require('./lib/queueArchive.js');
@@ -47,7 +47,22 @@ export function proposeGate({ title: raw, from, where, detail, class: cls = null
     return `Gate: ${d.task.id} already covers "${title}"${changed ? ', and the new place was added to it' : ''}.`;
   }
   ensureProject();
-  const task = { ...G.gateTask({ id: G.nextId([...queue.tasks, ...Object.keys(queue.archived ?? {}).map((id) => ({ id }))]), title, whole: G.plainLine(raw), from, where, detail, record: { ...guardRecord(), class: cls } }), ...projectField() };
+  const rawArea = where ? String(where).trim().replace(/\\/g, '/').replace(/:\d+(?::\d+)?$/, '') : '';
+  const area = cls ? (rawArea && /^(?!-)[\w./@+-]{1,200}$/.test(rawArea) ? rawArea : '*') : null;
+  const task = {
+    ...G.gateTask({
+      id: G.nextId([...queue.tasks, ...Object.keys(queue.archived ?? {}).map((id) => ({ id }))]),
+      title,
+      whole: G.plainLine(raw),
+      from,
+      where,
+      detail,
+      record: { ...guardRecord(), class: cls, ...(area ? { area } : {}) },
+      stacks: detectedStacks(),
+      guardDir: guardDirOf(),
+    }),
+    ...projectField(),
+  };
   const r = addTask(task, { approved: mode === 'auto' });
   if (!r.ok) return `Gate: could not add the task: ${r.output}`;
   const note = ignoredNote([...task.owned_files, guardRecord().registryFile]); // the registry is no longer owned (FB-1 #70)

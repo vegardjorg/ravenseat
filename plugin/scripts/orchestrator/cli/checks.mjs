@@ -782,7 +782,19 @@ function buildGate(raw) {
   };
   if (!LM.isLite(CONFIG)) ensureProject();
   const id = KNOWN.nextId(known);
-  const task = { ...FR.buildTask(entry, { id, classes, record: guardRecord(), project, recipe }), ...(queue.projects?.cicd ? { project: 'cicd' } : {}) };
+  const guardDir = typeof CONFIG.gates?.guardDir === 'string' && CONFIG.gates.guardDir.trim() ? CONFIG.gates.guardDir.trim() : null;
+  const task = {
+    ...FR.buildTask(entry, {
+      id,
+      classes,
+      record: guardRecord(),
+      project,
+      recipe,
+      stacks: Array.isArray(report.stacks) && report.stacks.length ? report.stacks : null,
+      guardDir,
+    }),
+    ...(queue.projects?.cicd ? { project: 'cicd' } : {}),
+  };
   const r = addTask(task);
   if (!r.ok) die(r.output);
   console.log(

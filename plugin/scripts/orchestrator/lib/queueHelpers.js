@@ -372,9 +372,9 @@ function reviewersForTask(o, { config, queue = null, changedPaths = [], missionT
         if (!there.reasons.includes(reason)) there.reasons.push(reason);
       } else out.push({ type, fixed: false, acceptance: true, reasons: [reason], ...(h.source === 'custom' ? { custom: true } : {}) });
     }
-  // REVIEW-RAISEPATHS-1: narrow security/contract paths, large packed batches, or audit/security fixes lift class K
+  // REVIEW-RAISEPATHS-1: narrow security/contract paths, large packed batches, or audit/security fixes lift class K/U
   // to reviewer + reviewer-security (avoids broad recoil on plain scripts/ or package.json; tests are excluded).
-  if (o?.class === 'K') {
+  if (o?.class === 'K' || o?.class === 'U') {
     const RS = require('./reviewSignals.js');
     const prodPaths = list(changedPaths).filter((p) => !RS.isTestPath(p));
     const secHit = prodPaths.find((p) => matchesAny(p, RAISE_SECURITY_PATTERNS));

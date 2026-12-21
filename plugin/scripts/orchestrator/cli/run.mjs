@@ -1837,6 +1837,8 @@ export function cmdResume() {
     if (briefAnswer) work.unshift(`**The owner answers the track's question:** ${briefAnswer}`, '');
     const briefFile = path.join(scratch, `fix-${id}-r${round}.md`);
     const reportFolder = found.report?.folder ?? path.join(scratch, deliverer.track ?? id);
+    const hasVitest = fs.existsSync(path.join(GIT_ROOT, 'vitest.config.ts')) || fs.existsSync(path.join(GIT_ROOT, 'vitest.config.mjs'));
+    const runFiles = CONFIG.tests?.runFiles ?? (hasVitest ? null : '');
     fs.writeFileSync(
       briefFile,
       FR.continueBrief({
@@ -1849,7 +1851,7 @@ export function cmdResume() {
         reviewFolder: packageToRead,
         reviewFiles,
         work,
-        gates,
+        gates: { ...gates, runFiles },
       }),
     );
     edit((q) => {

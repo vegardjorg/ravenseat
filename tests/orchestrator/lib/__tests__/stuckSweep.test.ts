@@ -534,4 +534,20 @@ describe('RESILIENCE-CLEANUP-1: GONE auto-recovery and per-task scratchpad fallb
     const gate = { holders: [{ slot: 1, track: 'G2' }], waiters: [] };
     expect(sweep({ tasks, gone: [{ id: 'G2', silent_ms: 45 * MIN }], gate }).planned).toEqual([]);
   });
+
+  it('BYO-WIRING-CLEANUP-1: preserves AGENT:/RESUME prompt line even when resume stdout exceeds 3 lines', () => {
+    const tasks = [{ id: 'G3', status: 'running', started: ago(90 * MIN), scratchpad: '/task-scratch' }];
+    const r = sweep(
+      { tasks, gone: [{ id: 'G3', silent_ms: 45 * MIN }] },
+      {
+        deps: {
+          runSync: () => ({
+            code: 0,
+            out: 'AGENT: track /scratch/G3/prompt.md\nNOTE 1\nNOTE 2\nNOTE 3\nNOTE 4\n',
+          }),
+        },
+      },
+    );
+    expect(r.items[0]).toContain('AGENT: track /scratch/G3/prompt.md');
+  });
 });

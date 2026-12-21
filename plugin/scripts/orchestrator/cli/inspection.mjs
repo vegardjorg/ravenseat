@@ -13,14 +13,15 @@
 //                                                 and an INFO line for a gate guard with 0 runs after
 //                                                 learning.idleGuardDays (0 is off; lib/quickGate.js)
 //   ravenseat guards add [--from-task <id>] --kind gate|instruction|review|none --title "..." --explain "..."
-//        [--command "<gate command>"] [--against "<lesson>"] [--signature <id>] [--task <id>]
-//        [--class <failure class> [--area <path>]]
+//        [--command "<gate command>"] [--runner "<suite command>"] [--against "<lesson>"] [--signature <id>] [--task <id>]
+//        [--class <failure class> [--area <path|*>]]
 //                                                 adds an entry to the registry file in THIS tree (a track's worktree:
 //                                                 the entry is merged with the change). --from-task fills the task, the
 //                                                 title and what it guards against from an inspection proposal, or the
 //                                                 class and area from a gate task proposed from the finding log.
 //                                                 --class is checked against this tree's failure classes (the core ones
-//                                                 and docs/queue/failure-classes.json); --area '*' is the whole project.
+//                                                 and docs/queue/failure-classes.json); pass --area '*' for the whole
+//                                                 project (omitting --area does not wildcard every area).
 //   ravenseat guards retire <id>                  marks an entry retired (it stays in the file)
 //   ravenseat guards fixture <id> <path>          names the red fixture of a gate entry (GF-4): a test file, relative
 //                                                 to the repo root, that is red without the guard. Doctor checks only
@@ -63,6 +64,15 @@ const registryRel = () => String(require('./lib/store/families.js').treeFileOf('
  */
 export const guardRecord = () => ({ cli: CLI, registryFile: registryRel() });
 const registryIn = (tree) => path.join(tree, registryRel());
+
+/** Detected project stacks from the last Checks report (if any), for BYO-safe gate test paths (K2). */
+export function detectedStacks() {
+  const report = readJson(path.join(FOLDER, 'checks-report.json'));
+  return Array.isArray(report?.stacks) && report.stacks.length ? report.stacks : null;
+}
+
+/** Optional custom guard test folder from queue.config.json (`gates.guardDir`), or null. */
+export const guardDirOf = () => (typeof CONFIG.gates?.guardDir === 'string' && CONFIG.gates.guardDir.trim() ? CONFIG.gates.guardDir.trim() : null);
 
 function readJson(file) {
   try {
@@ -133,10 +143,12 @@ function scanAndPropose({ now = Date.now() } = {}) {
     const known = [...tasks, ...Object.values(archived)];
     // FR-85: a snoozed entry's held grant: the answers (also archived ones) decide which held files the new task owns.
     const resolutions = due.some((e) => e.held) ? (QA().withArchive(read(), FOLDER).resolutions ?? {}) : {};
+    const stacks = detectedStacks();
+    const guardDir = guardDirOf();
     for (const entry of due) {
       const id = I().nextId(known);
       const granted = entry.held ? I().grantedFiles(entry, resolutions) : null;
-      const task = { ...I().proposalTask({ id, entry, cli: CLI, lite, registryFile: registryRel(), granted }), ...(lite ? {} : { project: 'cicd' }) };
+      const task = { ...I().proposalTask({ id, entry, cli: CLI, lite, registryFile: registryRel(), granted, stacks, guardDir }), ...(lite ? {} : { project: 'cicd' }) };
       const r = addTask(task);
       if (!r.ok) {
         errors.push(`${entry.id}: ${r.output}`);
@@ -193,6 +205,8 @@ function ledgerPropose({ now = Date.now() } = {}) {
     const entries = [...result.due, ...FR().catchableEntries(rows, { now, setup })];
     if (!entries.length) return out;
     if (!LM.isLite(CONFIG)) ensureProject();
+    const stacks = detectedStacks();
+    const guardDir = guardDirOf();
     for (const entry of entries) {
       const queue = read();
       const known = [...(queue.tasks ?? []), ...Object.values(allTasks().archived)];
@@ -203,7 +217,9 @@ function ledgerPropose({ now = Date.now() } = {}) {
       if (d.action !== 'add') continue;
       const id = KBG().nextId(known);
       const recipe = line ? null : lastRecipeFor(entry.key);
-      const made = line ? FR().instructionTask(entry, { id, classes }) : FR().proposalTask(entry, { id, classes, record: guardRecord(), recipe });
+      const made = line
+        ? FR().instructionTask(entry, { id, classes })
+        : FR().proposalTask(entry, { id, classes, record: guardRecord(), recipe, stacks, guardDir });
       const task = { ...made, ...(queue.projects?.cicd ? { project: 'cicd' } : {}) };
       const r = addTask(task);
       if (!r.ok) {
@@ -419,6 +435,7 @@ function cmdGuardsAdd() {
     kind: val('--kind'),
     explain: val('--explain'),
     command: val('--command'),
+    ...(val('--runner') != null ? { runner: val('--runner') } : {}),
     ...(val('--fixture') != null ? { fixture: val('--fixture') } : {}),
     ...(val('--title') != null ? { title: val('--title') } : {}),
     ...(val('--task') != null ? { task: val('--task') } : {}),

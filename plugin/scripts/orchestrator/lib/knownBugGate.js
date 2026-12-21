@@ -126,9 +126,9 @@ const seenLine = ({ from, where, detail }) =>
  * also when the answer is no gate (kind none with the reason). Empty without `record`, so a caller that does not pass
  * it gets the mission as before. With `class` (a failure class id, lib/failureClasses.js) the entry names it with
  * `--class <id>` and `area` with `--area "<area>"` (ROADMAP 0t), so the repeat count can tell when the guard did not hold;
- * the class is never written into --against as text then. A project wide area (`*`) or none gives the class alone (the
- * guard covers every area), and an area that is not a plain path is left out of the command line: --from-task reads it
- * from the task's source (lib/guardRegistry.js fromTask). Without a class, `against` (or the title) is the lesson.
+ * the class is never written into --against as text then. A project-wide area (`*`) is emitted explicitly as `--area "*"`
+ * (K4), while an omitted or non-plain area is left out so --from-task reads it from the task's source (lib/guardRegistry.js
+ * fromTask). Without a class, `against` (or the title) is the lesson.
  * @param {{ cli: string, registryFile: string, against?: string, class?: string|null, area?: string|null }|null|undefined} record
  */
 function recordLines(id, title, record) {

@@ -762,7 +762,11 @@ function act(planned, { deps = {}, memory = {}, now = Date.now(), cli = 'ravense
         what = `started ${cli} ${a.args.join(' ')} in the background`;
       } else if (a.kind === 'sync') {
         const r = deps.runSync(a.args) ?? {};
-        const tail = String(r.out ?? '').trim().split('\n').filter(Boolean).slice(-3).join(' | ');
+        const outLines = String(r.out ?? '').trim().split(/\r?\n/).filter(Boolean);
+        const tailLines = outLines.slice(-3);
+        const promptLine = outLines.find((l) => /^(?:AGENT:|RESUME\b)/.test(l.trim()));
+        if (promptLine && !tailLines.includes(promptLine)) tailLines.unshift(promptLine);
+        const tail = tailLines.join(' | ');
         // AUD-B5-1: a command that exits non-zero (or is killed: code null) failed; it is STUCK, never FIXED.
         if ('code' in r && r.code !== 0) {
           mem.done[f.key] = at;

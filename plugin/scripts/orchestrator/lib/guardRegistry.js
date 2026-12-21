@@ -14,8 +14,8 @@
 //   kind       gate | instruction | review | none ("none" records a decision that a failure needs no guard)
 //   against    { signature, lesson, class?, area? }: the failure signature it guards against (lib/failureSignature.js),
 //              a free text lesson for one that came from elsewhere, and/or the failure class (lib/failureClasses.js, the
-//              project's own classes too) with the area it covers (`guards add --class <id> --area <area>`; no area, or
-//              --area '*', covers the whole project). The repeat count reads class and area (lib/findingRepeats.js
+//              project's own classes too) with the area it covers (`guards add --class <id> --area <area>`; --area '*'
+//              covers the whole project, while omitting --area leaves area null and does not wildcard every area). The repeat count reads class and area (lib/findingRepeats.js
 //              guardsFrom: a new incident of the class there after the guard was built is "guard failed"). The file is
 //              tracked, so an entry holds the class, the area and its one sentence only, never an excerpt (0i 3.11).
 //              class and area are written only when a class is given, so an older entry keeps its shape.
@@ -170,6 +170,8 @@ function entryErrors(input, registry, { classes } = {}) {
   if (fx) error.push(fx);
   if (input?.command != null && input.command !== '' && (typeof input.command !== 'string' || /[\r\n]/.test(input.command)))
     error.push('command must be one line');
+  if (input?.runner != null && input.runner !== '' && (typeof input.runner !== 'string' || /[\r\n]/.test(input.runner)))
+    error.push('runner must be one line');
   if (input?.task != null && input.task !== '') {
     if (!TASK_ID.test(String(input.task))) error.push(`task ${input.task} is not a task id`);
     else if ((registry?.guards ?? []).some((g) => g?.task === input.task && g?.status !== 'retired'))
