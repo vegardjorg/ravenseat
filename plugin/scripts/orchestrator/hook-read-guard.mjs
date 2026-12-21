@@ -233,8 +233,9 @@ async function main() {
   const abs = path.isAbsolute(rawPath) ? rawPath : path.resolve(input.cwd || process.cwd(), rawPath);
   // A private path the owner closed to the agents (privatePaths read:false): deny before anything else.
   // For Grep, also check `glob` (e.g. `vault/**`, `**/vault/**`, `{src,vault}/**`, `vau?t/**`) while deciding === true.
-  // Known limit: a bare directory Grep with no glob at repo root relies on ripgrep honoring `.gitignore` (privatePaths
-  // entries are added to `.gitignore` by setup/doctor).
+  // Known limit: a Grep above a private path is not denied. With no glob, ripgrep honors `.gitignore` (setup and doctor
+  // add the privatePaths entries there) and skips it; with a broad glob (`*`, `**`) it does not, since a glob overrides
+  // the ignore rules, so such a Grep does search the private files.
   const PP = require('./lib/privatePaths.js');
   const closed =
     PP.readDenied(abs, { root: cfg.root, cfg }) ||

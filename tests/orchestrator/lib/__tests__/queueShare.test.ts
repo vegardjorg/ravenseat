@@ -164,6 +164,15 @@ describe('privatePaths', () => {
     expect(PP.readDenied('/elsewhere/ops/keys/x.md', { root, cfg })).toBeNull();
   });
 
+  it('a Grep glob is judged pattern by pattern, and an exclusion is never a hit (WEEKEND-REVIEW-1 S2)', () => {
+    const cfg = { privatePaths: [{ path: 'vault/', read: false }] };
+    const o = { abs: '/p/proj', root: '/p/proj', cfg };
+    for (const g of ['vault/**', '*.ts,vault/**', '*.ts vault/**', 'src/**, **/vault/**', '*.{ts,js},vault/**', '!**/vault/** vault/a.txt', '[z-a]* vault/**', '{a vault/**'])
+      expect(PP.globDenied(g, o)?.path, g).toBe('vault');
+    for (const g of ['!**/vault/**', '!vault/**', '*.ts !**/vault/**', '*.ts,!vault/**', '*.ts,*.js', '[z-a]*', '[z-a]*/x'])
+      expect(PP.globDenied(g, o), g).toBeNull();
+  });
+
   it('the cloud hides them too, as one list', () => {
     expect(PP.cloudHiddenOf({ cloudHidden: ['docs/private/'], privatePaths: ['docs/notes/', 'docs/private/'] })).toEqual(['docs/private/', 'docs/notes/']);
   });

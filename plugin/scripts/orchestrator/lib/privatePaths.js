@@ -110,7 +110,9 @@ function readDenied(abs, { root, cfg, platform = process.platform } = {}) {
  * The read: false entry a Grep `glob` targets relative to `abs`, or null.
  * Catches literal prefixes (`vault/**`, `private/*.md` under `docs`), `**` globs (`**\/vault/**`), brace expansions
  * (`{src,vault}/**`), and narrow wildcard segments (`vau?t/**`, `v[a]ult/**`) without blocking unrelated code globs
- * (`*.ts`, `src/**`).
+ * (`*.ts`, `src/**`). A glob with several patterns is judged pattern by pattern; an exclusion (`!vault/**`) is never a hit.
+ * Known limit: a broad glob (`*`, `**`) is not a hit, but it does reach the private paths: a ripgrep glob overrides
+ * `.gitignore`.
  */
 function globDenied(globStr, { abs, root, cfg, platform = process.platform } = {}) {
   const noRead = entries(cfg).filter((e) => !e.read);
@@ -136,7 +138,7 @@ function globDenied(globStr, { abs, root, cfg, platform = process.platform } = {
   }
   if (!basePrefixes.length) return null;
   const GENERIC_SEGMENTS = ['src', 'lib', 'tests', 'docs'];
-  for (const rawCand of SR.expandGlobBraces(String(globStr).trim())) {
+  for (const rawCand of SR.globCandidates(globStr)) {
     const cand = rawCand.replace(/\\/g, '/').replace(/^(\.\/)+/, '').replace(/\/+$/, '');
     if (!cand) continue;
     // 1) Literal path prefix before the first glob metacharacter, resolved against `abs`.
