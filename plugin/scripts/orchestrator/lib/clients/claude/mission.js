@@ -93,9 +93,9 @@ function missionAddendum(ctx = {}) {
         '  `npm install` and `npx` of a package not in `package.json` or `node_modules/.bin` are denied: use "Tools here"',
         '  or name it in the report.',
         ...wrap(
-          `- The push guard also denies every \`git push\` and every queue command except \`${allowedQueueCommands().join(', ')}\`` +
+          `- It also denies every \`git push\` and every queue command except \`${allowedQueueCommands().join(', ')}\`` +
             ' (no `merge`, `set`, other `edit`, `approve`, `resolve`, `undo`, `--allow-guard`, `--force` or `--by owner`).' +
-            ' `--add-files` adds only a free file.',
+            ' `--add-files`: free files only.',
         ),
         // B8-5: the two most common track refusals (push:state-file, push:queue-command).
         '- A Bash line naming `gate-evidence`, `owner-log` or `claim-cache` is refused (state file): Read or Grep it, and',

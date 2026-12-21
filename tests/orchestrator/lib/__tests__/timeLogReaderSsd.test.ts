@@ -1,8 +1,8 @@
 // =============================================================
 // timeLogReaderSsd.test.ts: TIMELOG-READER-1 unified reader + archive cache, changelogArchive long-string compaction,
-// autonomyLog tail dedup, and waitRunner SSD runaway-log watchdog.
+// and autonomyLog tail dedup (pure unit tests; waitRunner SSD runaway-log E2E lives in __tests__/receiveChecks.test.ts
+// so the E2E file count stays at its baseline).
 // =============================================================
-import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -13,7 +13,6 @@ const TLR = require('../../../../plugin/scripts/orchestrator/lib/timeLogReader')
 const CA = require('../../../../plugin/scripts/orchestrator/lib/changelogArchive');
 const AL = require('../../../../plugin/scripts/orchestrator/lib/autonomyLog');
 
-const WAIT_RUNNER = path.resolve(__dirname, '..', '..', '..', '..', 'plugin', 'scripts', 'orchestrator', 'lib', 'waitRunner.js');
 const dirs: string[] = [];
 const tmp = () => {
   const d = fs.mkdtempSync(path.join(os.tmpdir(), 'ravenseat-tlr-ssd-'));
@@ -88,47 +87,4 @@ describe('SSD write-amp protection: changelogArchive long strings & autonomyLog 
     expect(tail.length).toBeLessThan(60);
     expect(tail.at(-1).task).toBe('T-59');
   });
-});
-
-describe('SSD runaway-log watchdog in waitRunner.js', () => {
-  it('terminates a child that exceeds QUEUE_MAX_RUN_LOG_BYTES and marks doneFile logOverflow=true', () => {
-    const dir = tmp();
-    const outPath = path.join(dir, 'run.out');
-    const errPath = path.join(dir, 'run.err');
-    const donePath = path.join(dir, 'run.done');
-    const pidPath = path.join(dir, 'run.pid');
-    const outFd = fs.openSync(outPath, 'w');
-    const errFd = fs.openSync(errPath, 'w');
-    try {
-      const r = spawnSync(
-        process.execPath,
-        [
-          WAIT_RUNNER,
-          donePath,
-          pidPath,
-          '20',
-          '-',
-          'ssd-test',
-          '--',
-          '-e',
-          'const chunk = "X".repeat(8192); setInterval(() => process.stdout.write(chunk), 5);',
-        ],
-        {
-          stdio: ['ignore', outFd, errFd],
-          env: { ...process.env, QUEUE_MAX_RUN_LOG_BYTES: '65536', QUEUE_LOG_WATCH_MS: '50' },
-          timeout: 15_000,
-          windowsHide: true,
-        },
-      );
-      expect(r.status).toBe(0);
-    } finally {
-      fs.closeSync(outFd);
-      fs.closeSync(errFd);
-    }
-    const done = JSON.parse(fs.readFileSync(donePath, 'utf8'));
-    expect(done.exit).toBe(1);
-    expect(done.logOverflow).toBe(true);
-    expect(done.logBytes).toBeGreaterThan(65_536);
-    expect(fs.readFileSync(outPath, 'utf8')).toContain('SSD protection');
-  }, 20_000);
 });
