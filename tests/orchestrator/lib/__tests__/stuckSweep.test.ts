@@ -518,13 +518,13 @@ describe('folded from the rescue offer (B-2): each stall reported once', () => {
 describe('RESILIENCE-CLEANUP-1: GONE auto-recovery and per-task scratchpad fallback', () => {
   it('resumes a GONE task once under state silent, and takes precedence over silent on the same task', () => {
     const tasks = [{ id: 'G1', status: 'running', started: ago(90 * MIN), scratchpad: '/task-scratch' }];
-    const gone = [{ id: 'G1', silent_ms: 45 * MIN }];
+    const gone = [{ id: 'G1', quietMs: 45 * MIN }];
     const silent = [{ id: 'G1', silent_ms: 45 * MIN }];
     // Without facts.scratch, falls back to o.scratchpad and deduplicates GONE vs SILENT.
     const { f, first, second } = twice({ tasks, gone, silent });
     expect(f.calls).toEqual([['sync', 'resume', 'G1', '--reason', 'context', '--scratchpad', '/task-scratch']]);
     expect(first.items).toHaveLength(1);
-    expect(first.items[0]).toMatch(/^FIXED silent G1: session ended while attempt was running/);
+    expect(first.items[0]).toMatch(/^FIXED silent G1: session ended while attempt was running \(quiet 45 min\)/);
     expect(first.acted).toMatchObject([{ state: 'silent', task: 'G1' }]);
     expect(second.items[0]).toMatch(/^STUCK silent G1: .*now it is yours/);
   });
@@ -532,13 +532,40 @@ describe('RESILIENCE-CLEANUP-1: GONE auto-recovery and per-task scratchpad fallb
   it('skips a GONE task waiting in the gate queue', () => {
     const tasks = [{ id: 'G2', status: 'running', started: ago(90 * MIN), scratchpad: '/task-scratch' }];
     const gate = { holders: [{ slot: 1, track: 'G2' }], waiters: [] };
-    expect(sweep({ tasks, gone: [{ id: 'G2', silent_ms: 45 * MIN }], gate }).planned).toEqual([]);
+    expect(sweep({ tasks, gone: [{ id: 'G2', quietMs: 45 * MIN }], gate }).planned).toEqual([]);
+  });
+
+  it('WEEKEND-REVIEW-1: never resumes a GONE task that delivered, is received or merged, is picked, or is unknown', () => {
+    const own = { id: 'G4', status: 'running', started: ago(90 * MIN), scratchpad: '/task-scratch' };
+    const base = { tasks: [own], gone: [{ id: 'G4', quietMs: 45 * MIN }] };
+    const run = (command: string) => [{ id: `${command}-1`, running: true, command, args: ['G4'], track: 'G4', quietMs: 0, ageMs: 0 }];
+    const cases: Any[] = [
+      { ...base, deliveries: [{ id: 'G4', status: 'DONE', mtimeMs: NOW }] },
+      { ...base, runs: run('receive') },
+      { ...base, receiveClaims: ['G4'] },
+      { ...base, runs: run('merge') },
+      { ...base, tasks: [{ ...own, picked_by: 'owner' }] },
+      { ...base, tasks: [] },
+    ];
+    for (const facts of cases) expect(sweep(facts).planned.filter((f: Any) => f.state === 'silent')).toEqual([]);
+    expect(sweep(base).planned).toHaveLength(1);
+  });
+
+  it('WEEKEND-REVIEW-1: receiveClaimIds says when a claim cannot be read (onError), and still never throws', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ravenseat-claims-'));
+    temporary.push(dir);
+    fs.mkdirSync(path.join(dir, 'receive-claims'));
+    fs.writeFileSync(path.join(dir, 'receive-claims', 'p--G5.json'), '{ half');
+    const seen: unknown[] = [];
+    expect(SW.receiveClaimIds(dir, { onError: (e: unknown) => seen.push(e) })).toEqual([]);
+    expect(seen).toHaveLength(1);
+    expect(SW.receiveClaimIds(dir)).toEqual([]);
   });
 
   it('BYO-WIRING-CLEANUP-1: preserves AGENT:/RESUME prompt line even when resume stdout exceeds 3 lines', () => {
     const tasks = [{ id: 'G3', status: 'running', started: ago(90 * MIN), scratchpad: '/task-scratch' }];
     const r = sweep(
-      { tasks, gone: [{ id: 'G3', silent_ms: 45 * MIN }] },
+      { tasks, gone: [{ id: 'G3', quietMs: 45 * MIN }] },
       {
         deps: {
           runSync: () => ({

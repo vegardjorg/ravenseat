@@ -408,15 +408,17 @@ function detect(facts = {}, { cli = 'ravenseat', setup = setupFrom({}) } = {}) {
     if (waitingForGate(g.id, facts.gate)) continue;
     goneIds.add(g.id);
     const o = tasks.find((x) => x.id === g.id);
-    const taskScratch = scratch || (typeof o?.scratchpad === 'string' && o.scratchpad ? o.scratchpad : null);
+    // Delivered, being received or merged, picked by a person, or not in the queue: no resume (its GONE line stays).
+    if (!o || o.picked_by || receiving.has(g.id) || merging.has(g.id) || (facts.deliveries ?? []).some((d) => d.id === g.id)) continue;
+    const taskScratch = scratch || (typeof o.scratchpad === 'string' && o.scratchpad ? o.scratchpad : null);
     const taskWithScratch = taskScratch ? ['--scratchpad', taskScratch] : [];
-    const round = o ? (require('./logic/attempt.js').current(o)?.round ?? o.resumed?.length ?? '') : '';
+    const round = require('./logic/attempt.js').current(o)?.round ?? o.resumed?.length ?? '';
     out.push({
       state: 'silent',
       task: g.id,
       // Share the silent:<id>:<started>:<round> key so a failed resume on silent does not retry again on gone (same round).
-      key: `silent:${g.id}:${o?.started ?? ''}:${round}`,
-      text: `session ended while attempt was running (quiet ${ageText(Number(g.silent_ms ?? 0))}) and no gate run of its own`,
+      key: `silent:${g.id}:${o.started ?? ''}:${round}`,
+      text: `session ended while attempt was running (quiet ${ageText(Number(g.quietMs ?? 0))}) and no gate run of its own`,
       next: `${cli} explain ${g.id}, then ${cli} resume ${g.id} --reason context${taskScratch ? ` --scratchpad ${taskScratch}` : ''}`,
       action: taskScratch ? { kind: 'sync', args: ['resume', g.id, '--reason', 'context', ...taskWithScratch] } : null,
       why: taskScratch ? null : 'resume needs --scratchpad',
@@ -664,9 +666,10 @@ function liveReceiveCount(runs, claims = []) {
  * claimReceive: one `<project>--<id>.json` with pid and start time per receive, from the claim until it ends). A receive
  * in another session's foreground, waiting for the receive lane or running its gate, has no wait-mode run, only this
  * claim: it counts as received, so the sweep starts no second one. A claim whose process is gone, or that cannot be
- * read, does not count. `alive` is lib/pidIdentity.js holderAlive (tests pass their own). Never throws.
+ * read, does not count. `alive` is lib/pidIdentity.js holderAlive (tests pass their own). `onError(e)` hears a claim or
+ * folder that cannot be read. Never throws.
  */
-function receiveClaimIds(folder, { alive = null } = {}) {
+function receiveClaimIds(folder, { alive = null, onError = null } = {}) {
   try {
     const dir = path.join(folder, 'receive-claims');
     if (!fs.existsSync(dir)) return [];
@@ -677,12 +680,13 @@ function receiveClaimIds(folder, { alive = null } = {}) {
       try {
         const held = JSON.parse(fs.readFileSync(path.join(dir, name), 'utf8'));
         if (held?.id != null && Number.isInteger(held.pid) && isAlive(held)) ids.push(String(held.id));
-      } catch {
-        // error-ignored: a claim being written or removed right now is not a live receive
+      } catch (e) {
+        onError?.(e); // error-ignored: a claim being written or removed right now is not a live receive
       }
     }
     return ids;
-  } catch {
+  } catch (e) {
+    onError?.(e);
     return []; // error-ignored: no claims folder that can be read, so no claim holds an id
   }
 }

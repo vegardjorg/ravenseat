@@ -211,10 +211,11 @@ function holderOf(owner) {
  * (staleReason) and a lock folder without a readable holder (acquire's short retry handles those).
  * The legacy merge.lock file is read first, as acquire does.
  * @param {string} folder the data folder
- * @param {{ now?: number, host?: string, alive?: Function, maxAgeMs?: number }} [x]  for the tests
+ * @param {{ now?: number, host?: string, alive?: Function, maxAgeMs?: number, onError?: Function }} [x]  for the tests;
+ *   onError(e) hears a lock that cannot be read (the answer is still null)
  * @returns {{ task: string|null, command: string, pid: number|null, started: string|null, host: string|null }|null}
  */
-function heldBy(folder, { now: clock, host = os.hostname(), alive = defaultAlive(clock), maxAgeMs = MAX_AGE_MS } = {}) {
+function heldBy(folder, { now: clock, host = os.hostname(), alive = defaultAlive(clock), maxAgeMs = MAX_AGE_MS, onError = null } = {}) {
   const pick = (h) => ({ task: h.task ?? null, command: h.command ?? 'merge', pid: h.pid ?? null, started: h.started ?? null, host: h.host ?? null });
   try {
     const legacy = readLock(legacyFile(folder));
@@ -224,7 +225,8 @@ function heldBy(folder, { now: clock, host = os.hostname(), alive = defaultAlive
     const holder = holderOf(QL.holderToken(state)?.owner);
     if (!holder || staleReason(holder, { now: clock, host, alive, maxAgeMs })) return null;
     return pick(holder);
-  } catch {
+  } catch (e) {
+    onError?.(e);
     return null;
   }
 }
