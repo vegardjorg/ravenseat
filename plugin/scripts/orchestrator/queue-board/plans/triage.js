@@ -390,14 +390,7 @@
             h.el('p', { class: 'plans-triage-outline-text', text: t.outline }),
           ),
         );
-    } else
-      kids.push(
-        h.el('p', {
-          class: 'plans-triage-says none',
-          id: saysId,
-          text: 'No suggestion yet. Claude suggests a project, priority and summary when you run /plans inbox in Claude Code.',
-        }),
-      );
+    }
     const dup = t?.merge?.[0] ?? null;
     kids.push(
       h.el(
@@ -414,7 +407,12 @@
     if (s.error?.id === p.id) kids.push(h.el('p', { class: 'plans-triage-error', role: 'alert', text: s.error.text }));
     return h.el(
       'div',
-      { class: 'plans-triage', role: 'group', 'aria-labelledby': saysId, 'data-triage': p.id },
+      {
+        class: `plans-triage${t ? '' : ' no-proposal'}`,
+        role: 'group',
+        ...(t ? { 'aria-labelledby': saysId } : { 'aria-label': `Inbox actions for ${p.id}` }),
+        'data-triage': p.id,
+      },
       ...kids,
     );
   }

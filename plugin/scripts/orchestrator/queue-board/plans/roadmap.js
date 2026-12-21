@@ -99,10 +99,11 @@
   const noLegal = (p) => (legalOff() && p ? { ...p, legal_open: 0, legal: null } : p);
   const notes = (p) => V.planNotes(noLegal(p));
 
-  /** The muted line: the status in words, the area, the next step and the warnings, joined with " · ". */
+  /** The muted line: the status in words, the area (or project when no areas exist), the next step and the warnings. */
   function cardLine(p, d) {
     const s = V.planStatus(p);
-    return [s.text, V.areaTitle(p, d.modules ?? []), s.next, ...notes(p)].filter(Boolean).join(' · ');
+    const place = V.areaTitle(p, d.modules ?? []) || p.project || null;
+    return [s.text, place, s.next, ...notes(p)].filter(Boolean).join(' · ');
   }
 
   /**
@@ -165,6 +166,7 @@
         type: 'button',
         class: 'roadmap-card-link',
         text: p.title || p.id,
+        title: p.title || p.id,
         'data-focus': `roadmap:${p.id}`,
         'aria-describedby': [lineId, bar ? progressId : null, hit ? hitId : null].filter(Boolean).join(' '),
         onclick: () => h.use({ entry: p.id }),
@@ -173,7 +175,7 @@
         ? null
         : h.el('p', {
             class: `roadmap-card-sentence${sentence.from === 'document' ? ' from-document' : ''}${sentence.text ? '' : ' none'}`,
-            title: sentence.from === 'document' ? 'From the plan document' : null,
+            title: sentence.from === 'document' ? 'From the plan document' : sentence.text || null,
             text: sentence.text ?? 'No summary yet',
           }),
       h.el('p', { class: 'roadmap-card-line', id: lineId, text: cardLine(p, d) }),

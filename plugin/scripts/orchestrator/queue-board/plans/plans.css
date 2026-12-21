@@ -21,6 +21,15 @@ body.room-plans #optionLine {
   display: none !important;
 }
 
+/* PLANS-INBOX-UX-1: drop the 42 px row-2 space reserved inside .top when row-2 is hidden in Plans. */
+body.room-plans {
+  --top-height: 49px;
+}
+
+body.room-plans .top {
+  min-height: 0;
+}
+
 /* position: relative keeps absolutely positioned screen-reader text inside the room, so the page never scrolls
    (a page scrollbar would move the right side of the top, B16). */
 .plans-room {
@@ -1114,7 +1123,7 @@ body.room-plans #optionLine {
   }
 
   .doc-table th.doc-name {
-    flex-base: 100%;
+    flex-basis: 100%;
   }
 }
 
@@ -1552,7 +1561,7 @@ body.room-plans #optionLine {
 }
 
 .deadline-band-draw {
-  flex-base: 100%;
+  flex-basis: 100%;
   display: flex;
   flex-wrap: wrap;
   gap: var(--distance-md);
@@ -1598,7 +1607,7 @@ body.room-plans #optionLine {
 
   .deadline-band-stripe {
     min-width: 0;
-    flex-base: 100%;
+    flex-basis: 100%;
   }
 }
 
@@ -2668,13 +2677,13 @@ ol.overview-list > .overview-row.overview-question > * {
 }
 
 .plans-option-last {
-  flex-base: 100%;
+  flex-basis: 100%;
   margin: 0;
   font-size: var(--text-sm);
 }
 
 .plans-option-preview {
-  flex-base: 100%;
+  flex-basis: 100%;
 }
 
 /* Space below the list, so the action bar never covers the last row. */
@@ -3154,6 +3163,7 @@ ol.overview-list > .overview-row.overview-question > * {
    is wider than the screen. */
 
 .plans-roadmap-scroll {
+  --sticky-pad: var(--distance-md);
   flex: 1;
   min-height: 0;
   overflow: auto;
@@ -3207,33 +3217,51 @@ ol.overview-list > .overview-row.overview-question > * {
   margin-top: var(--distance-lg);
 }
 
-/* The columns: side by side, at least 220 px each; when they do not fit, the row scrolls inside itself, never the page.
-   P9: the columns are the Roadmap's scroll box in both directions (the toolbar stays above them, as in the Queue room),
-   and every column is as tall as the tallest, so each column header can stick at the top while the cards scroll. */
+/* The columns: side by side, each with its own vertical scroll (like Queue's .col-body), so headers stay anchored at
+   the top with zero sticky drift and scrolling a tall column never drags the other columns out of view. */
 .roadmap-columns {
   display: grid;
   grid-auto-flow: column;
-  grid-auto-columns: minmax(220px, 1fr);
+  grid-auto-columns: minmax(240px, 1fr);
   gap: var(--distance-md);
   align-items: stretch;
-  overflow: auto;
+  overflow-x: auto;
+  overflow-y: hidden;
   padding-bottom: var(--distance-xs);
 }
 
 .roadmap-columns .roadmap-section {
+  display: flex;
+  flex-direction: column;
   min-width: 0;
+  min-height: 0;
+  max-height: 100%;
   padding: var(--distance-sm);
+  border: 1px solid var(--color-outline-variant);
   border-radius: var(--radius-lg);
   background: var(--color-surface-container-low);
 }
 
-/* P9: the header sticks while its section scrolls (the columns' scroll box, or the list's), on the page's own surface
-   color, so the horizon and its count stay readable over the cards. */
-.roadmap-section .col-header {
+.roadmap-columns .roadmap-cards {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+
+/* List mode: sticky section headers flush against the scrollport top (matches board.css --sticky-pad fix). */
+.roadmap-list .roadmap-section .col-header {
   position: sticky;
-  top: 0;
+  top: calc(-1 * var(--sticky-pad, 0px));
   z-index: 1;
   padding: var(--distance-xs) 0;
+  border-bottom: 1px solid var(--color-outline-variant);
+  background: var(--color-surface-container-low);
+}
+
+.roadmap-columns .roadmap-section .col-header {
+  flex: 0 0 auto;
+  padding: 0 0 var(--distance-xs);
   border-bottom: 1px solid var(--color-outline-variant);
   background: var(--color-surface-container-low);
 }
@@ -3308,6 +3336,23 @@ ol.overview-list > .overview-row.overview-question > * {
   overflow-wrap: anywhere;
 }
 
+.roadmap-columns .roadmap-card-link {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  min-height: 0;
+  font-size: var(--text-sm);
+  line-height: 1.35;
+}
+
+.roadmap-columns .roadmap-card-sentence {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
 /* Compact: one line per plan (the title, then the status line beside it when there is room). */
 .roadmap-body.compact .roadmap-card {
   display: flex;
@@ -3316,6 +3361,23 @@ ol.overview-list > .overview-row.overview-question > * {
   gap: 0 var(--distance-sm);
   padding-top: var(--distance-xs);
   padding-bottom: var(--distance-xs);
+}
+
+.roadmap-body.compact .plans-triage {
+  flex: 1 1 100%;
+  margin-top: var(--distance-xs);
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+
+.roadmap-body.compact .plans-triage-says,
+.roadmap-body.compact .plans-triage-because,
+.roadmap-body.compact .plans-triage-summary,
+.roadmap-body.compact .plans-triage-sources,
+.roadmap-body.compact .plans-triage-merge,
+.roadmap-body.compact .plans-triage-outline {
+  display: none;
 }
 
 .roadmap-body.compact .roadmap-card-link {
@@ -4211,6 +4273,18 @@ textarea.plans-triage-input {
 .plans-roadmap-scroll:has(> .roadmap > .roadmap-columns) .roadmap-columns {
   flex: 1;
   min-height: min(60vh, 480px);
+  margin-top: 0;
+}
+
+.plans-cleanup-group-head {
+  display: flex;
+  align-items: center;
+  gap: var(--distance-sm);
+  margin: var(--distance-sm) 0 var(--distance-xs);
+}
+
+.plans-cleanup-group-head .plans-cleanup-group-heading {
+  margin: 0;
 }
 
 /* The empty states: the words at reading size, the actions as buttons in one row that wraps. */

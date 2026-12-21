@@ -506,15 +506,41 @@
       if (st.preview) body.push(previewEl(h, st.preview));
       const gs = groups(rows, st.showAll);
       if (!gs.length) body.push(el('p', { class: 'plans-cleanup-hint', text: 'Nothing to clean up: no entry has a verdict.' }));
-      for (const g of gs)
+      for (const g of gs) {
+        const cap = V.BULK_MAX ?? 100;
+        const pickIds = g.rows.map((r) => r.id).slice(0, cap);
+        const allPicked = pickIds.length > 0 && pickIds.every((id) => st.selected.has(id));
         body.push(
           el(
             'section',
             { class: 'plans-cleanup-group', 'aria-label': `${g.label} (${g.rows.length})` },
-            el('h3', { class: 'plans-cleanup-group-heading', text: `${g.label} (${g.rows.length})` }),
+            el(
+              'div',
+              { class: 'plans-cleanup-group-head' },
+              el('h3', { class: 'plans-cleanup-group-heading', text: `${g.label} (${g.rows.length})` }),
+              pickIds.length > 1
+                ? el('button', {
+                    type: 'button',
+                    class: 'link-button',
+                    text: allPicked
+                      ? 'Unselect group'
+                      : g.rows.length > cap
+                        ? `Select first ${cap}`
+                        : `Select all ${pickIds.length}`,
+                    disabled: st.busy || !!st.preview,
+                    onclick: () => {
+                      const next = new Set(st.selected);
+                      if (allPicked) for (const id of pickIds) next.delete(id);
+                      else for (const id of pickIds) if (next.size < cap) next.add(id);
+                      h.setCleanup({ selected: next }, { focus: 'cleanup-heading' });
+                    },
+                  })
+                : null,
+            ),
             el('ul', { class: 'plans-cleanup-list' }, g.rows.map((r) => rowEl(h, r))),
           ),
         );
+      }
       if (okCount)
         body.push(
           el('button', {

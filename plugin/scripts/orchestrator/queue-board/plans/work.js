@@ -572,7 +572,7 @@
             selectPriority(h, p, 'now', k),
           ),
         ),
-        point(`${V.PRIORITY.owner.symbol} Owner`, p.priority === 'owner', () =>
+        point(`${V.PRIORITY.owner.symbol} ${V.PRIORITY.owner.text}`, p.priority === 'owner', () =>
           selectPriority(h, p, 'owner'),
         ),
         point(`${V.PRIORITY.later.symbol} Later`, p.priority === 'later', () =>

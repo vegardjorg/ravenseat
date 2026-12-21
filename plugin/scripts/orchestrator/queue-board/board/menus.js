@@ -99,10 +99,9 @@ const HELP = [
     id: 'plans',
     title: 'Plans and Queue',
     text: [
-      'The switch at the top left changes workspace. Plans opens on the Overview, with one card per area. "Plan entries" ' +
-        'is the plan register: area › project › entry in the list (click to fold), the details on the right, and the ' +
-        'filters with counts on the left (on a narrower screen behind the "Filters" button). The copy buttons give the ' +
-        'start line for /plans.',
+      'The switch at the top left changes workspace. Plans opens on the Roadmap (Waiting on you, Now, Next, Later, Done), ' +
+        'with a dedicated Inbox tab for unsorted findings and captured plans, and "Plan entries" for the full register. ' +
+        'Use the Filter, Sort and Tools menus to narrow or clean up entries.',
       'A badge like PL-ALONE-1 on a card opens the entry in Plans; the Queue tab in the entry\'s details lists its ' +
         'tasks, and a click shows the card here.',
     ],
