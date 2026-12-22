@@ -24,7 +24,10 @@
 //     would leave a file of it unowned, so a grant is never closed with its files left out.
 //   - DECIDE-GRANT-1 (FR-166): so has a question whose recommended choice starts with "Add" or "Grant" and whose if_yes
 //     holds one `edit <task> --add-files <files> --by owner` command: exactly those files, for that task.
-// Pure: no file or process access. Tested in lib/__tests__/questionActions.test.ts.
+//   - GRANT-AUTO-3: a track's file grant goes through the grant rules first (settleGrants): a granted file is added at
+//     once and leaves the question, and a question about files alone with none left is not registered.
+// Pure: no file or process access (settleGrants gets the rules as `decide`). Tested in
+// lib/__tests__/questionActions.test.ts.
 // =============================================================
 'use strict';
 
