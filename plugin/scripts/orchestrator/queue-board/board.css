@@ -2372,6 +2372,10 @@ a.issue-link:hover {
   font-weight: 600;
   color: var(--color-on-surface);
 }
+/* The figures of a question card (Quality and autonomy): wide enough for the longest name in half a page. */
+.card-figures {
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+}
 /* A table scrolls inside its card on a narrow screen, never the page. */
 .stat-scroll {
   max-width: 100%;

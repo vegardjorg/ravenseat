@@ -56,6 +56,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - Tracks and reviewers use fewer tokens: they no longer narrate between tool calls and write prose only in the final report.
 - The board fetches only what changed since its last poll, "Since you left" answers at once when nothing is new, and a Statistics tab that cannot be fetched says so in its own panel
 - When a protected file, a guard change or a stopped merge needs you, the refusal now gives one ready question to answer in chat and the command that runs after your yes; you are never asked to type a command.
+- The Quality and autonomy tab answers a question per card (does the work land right, how much runs without you, where does it stop on you), shows why tasks missed and the figures per class, and says which question categories can run without you; security, legal, database and delete questions are always kept manual.
 
 ### Hardened
 - With another client recorded as the host, the cost and activity readers and the default mission text follow that host and read nothing in Claude's format, while the guard hooks keep reading their own Claude payload.
