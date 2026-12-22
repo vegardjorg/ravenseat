@@ -321,6 +321,52 @@ describe('test:guards: a step that stands still (GUARDS-STALL-1)', () => {
     expect(said.lines.at(-1)).toMatch(/RED in .*: a red test in tests\/a\.test\.mjs, then no output/);
   });
 
+  /** The lines guardFileLines gives for these events, as one text. */
+  async function linesOf(events) {
+    let text = '';
+    for await (const l of guardFileLines(events)) text += l;
+    return text;
+  }
+  /** A red event of tests/guards/<f>.test.mjs: of the file itself, or of the test `name` in it. */
+  const redEvent = (type, f, failureType, name = `tests/guards/${f}.test.mjs`) => ({ type, data: { name, nesting: 0, file: path.join(ROOT, 'tests', 'guards', `${f}.test.mjs`), details: { passed: false, error: { failureType } } } });
+  /** runStep with these events' lines coming after the stop. */
+  async function afterStop(events) {
+    const text = await linesOf(events);
+    const f = fakeStep({ onKill: (c) => (c.stdout.emit('data', text), c.emit('close', 1)) });
+    f.silence();
+    return f.result;
+  }
+
+  it('runStep: a named test that node --test held back and gives only after the stop is red with its file (red first)', async () => {
+    // The order measured on Node 24: the files the kill ended first, then the results held back behind the hanging one.
+    const r = await afterStop([redEvent('test:complete', 'b', 'subtestsFailed'), redEvent('test:complete', 'a', 'testCodeFailure'), redEvent('test:fail', 'a', 'testCodeFailure'), redEvent('test:complete', 'b', 'testCodeFailure', 'a real one')]);
+    expect(r).toMatchObject({ redIn: 'tests/guards/b.test.mjs', stalled: { ended: true } });
+    expect(await go(r, green)).toMatchObject({ code: 1, starts: 1 });
+  });
+
+  it('runStep: after the stop, a file or a named test that only the kill cut off is not red', async () => {
+    const cut = ['cancelledByParent', 'testAborted', 'subtestsFailed'].map((t) => redEvent('test:fail', 'b', t, `cut: ${t}`));
+    expect(await afterStop([redEvent('test:complete', 'a', 'testCodeFailure'), ...cut])).toMatchObject({ redIn: null, stalled: { ended: true } });
+    // Before the stop the same events are red, as ever.
+    for (const e of [redEvent('test:complete', 'a', 'testCodeFailure'), cut[0]]) {
+      const f = fakeStep();
+      f.child.stdout.emit('data', await linesOf([e]));
+      f.silence();
+      expect((await f.result).redIn).toMatch(/^tests\/guards\/[ab]\.test\.mjs$/);
+    }
+  });
+
+  it('a phase that ends with exit 3 by itself is red (1): only the guard tests say STALLED_EXIT (red first)', async () => {
+    const say = () => {};
+    expect(await runPhases({ ...fakeRunner({ consistency: 3, main: 0 }), say })).toBe(1);
+    expect(await runPhases({ ...fakeRunner({ consistency: 0, main: 3 }), say })).toBe(1);
+    // The rerun after a main run that was red only on worker RPC timeouts.
+    const exits = [0, 1, 3];
+    const counts = { failed: 0, failedFiles: 0, unhandled: 1, rpc: 1 };
+    expect(await runPhases({ runPhase: async () => ({ exit: exits.shift(), sec: 1, counts }), say })).toBe(1);
+    expect(exits).toEqual([]);
+  });
+
   it('runStep: output or an exit code that waited unread at the limit (this process stood still itself) counts: no kill', async () => {
     const f = fakeStep();
     f.wait(SILENCE_MS);
@@ -376,7 +422,9 @@ describe('test:guards: a step that stands still (GUARDS-STALL-1)', () => {
     const events = [at('test:enqueue', 'tests/guards/a.test.mjs'), at('test:dequeue', 'tests/guards/a.test.mjs'), at('test:dequeue', 'a test in it'), at('test:fail', 'todo case', { todo: true }), at('test:fail', 'a test in it'), at('test:fail', 'tests/guards/a.test.mjs'), at('test:complete', 'a test in it'), at('test:complete', 'tests/guards/a.test.mjs')];
     const out = [];
     for await (const l of guardFileLines(events)) out.push(l);
-    expect(out).toEqual(['started', 'red', 'done'].map((what) => fileText(what, 'tests/guards/a.test.mjs')));
+    const [started, red, done] = ['started', 'red', 'done'].map((what) => fileText(what, 'tests/guards/a.test.mjs'));
+    // The red test is one of its own, not the file's end, so its own line follows (STALL-NOT-RED-1).
+    expect(out).toEqual([started, red, '\ntest:guards: red by a test of its own: tests/guards/a.test.mjs\n', done]);
     const args = guardTestsStep(['tests/guards/a.test.mjs']).args;
     expect(args[0]).toBe('--test');
     expect(args.some((a) => a.startsWith('--test-reporter=file:') && a.endsWith('test-phases.mjs'))).toBe(true);

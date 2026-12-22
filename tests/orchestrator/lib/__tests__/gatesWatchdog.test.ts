@@ -42,7 +42,8 @@ describe('gates.mjs no-progress watchdog', () => {
       timeRows = [],
       guards = null,
       phases = null,
-    }: { noProgressMin?: number; evidence?: boolean; minuteMs?: number; worktree?: boolean; timeRows?: object[]; guards?: string | null; phases?: string | null } = {},
+      phasesCommand = 'node scripts/test-phases.mjs',
+    }: { noProgressMin?: number; evidence?: boolean; minuteMs?: number; worktree?: boolean; timeRows?: object[]; guards?: string | null; phases?: string | null; phasesCommand?: string } = {},
   ) {
     const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'gate-watchdog-'));
     temporary.push(folder);
@@ -61,7 +62,8 @@ describe('gates.mjs no-progress watchdog', () => {
     if (phases != null) {
       fs.mkdirSync(path.join(main, 'scripts'));
       fs.writeFileSync(path.join(main, 'scripts', 'test-phases.mjs'), phases);
-      g('add', '--', 'scripts/test-phases.mjs');
+      fs.writeFileSync(path.join(main, 'package.json'), JSON.stringify({ name: 'x', private: true, scripts: { test: 'node scripts/test-phases.mjs' } }));
+      g('add', '--', 'scripts/test-phases.mjs', 'package.json');
     }
     g('add', '--', 'README.md');
     g('commit', '-q', '-m', 'start');
@@ -74,7 +76,7 @@ describe('gates.mjs no-progress watchdog', () => {
       return `node "${file}"`;
     });
     if (guards != null) quick.unshift('npm run test:guards');
-    if (phases != null) quick.unshift('node scripts/test-phases.mjs');
+    if (phases != null) quick.unshift(phasesCommand);
     const log = path.join(folder, 'times.jsonl');
     if (timeRows.length) fs.writeFileSync(log, timeRows.map((x) => `${JSON.stringify(x)}\n`).join(''));
     const configFile = path.join(folder, 'queue.config.json');
@@ -235,6 +237,13 @@ describe('gates.mjs no-progress watchdog', () => {
     expect(r.out).toMatch(/^node scripts\/test-phases\.mjs +RED/m);
     expect(r.status, r.out).toBe(1);
     expect(BH.timeoutOnly({ entry: r.entry, log: r.logText }).only).toBe(false);
+  }, 160_000);
+
+  it.each(['npm test', 'node scripts/test-phases.mjs --consistency-only'])('only the exact command is read so: %s with the same line and exit 3 stays red', (phasesCommand) => {
+    const r = run({}, { noProgressMin: 0, evidence: true, phases: says(GUARDS_LINE, 3), phasesCommand });
+    expect(r.out).toMatch(new RegExp(`^${phasesCommand.replace(/\./g, '\\.')} +RED`, 'm'));
+    expect(r.out).not.toMatch(/ STALLED \d+ s/);
+    expect(r.status, r.out).toBe(1);
   }, 160_000);
 
   it('another command that prints the test:guards line and exits 3 stays red', () => {
