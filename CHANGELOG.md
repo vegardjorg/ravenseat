@@ -23,6 +23,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - The precheck counts `go vet` and `cargo clippy` as lint and names a check whose tool is not installed in its final line, and the Checks tab reads gates written as objects (`{ cmd, paths }`).
 - Launched Codex and Antigravity rounds: a refused task is no longer launched on resume, the report is found, a failed run can be resumed, and `ravenseat cost` shows the tokens it used
 - A plain yes in chat ("as recommended", in any language) answers a whole round of questions again; question ids with a word after the dot are read, and a held answer names its real cause, with your whole message when only a part of it was quoted.
+- The automatic merge waits until every chosen reviewer has reported on the task's current commit, and names the one it waits for.
 
 ### Added
 - Host-neutral RAVENSEAT_PROJECT_DIR and RAVENSEAT_PLUGIN_ROOT are read before CLAUDE_PROJECT_DIR and CLAUDE_PLUGIN_ROOT, with the same checks; gate commands never get RAVENSEAT_PROJECT_DIR.

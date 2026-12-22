@@ -355,7 +355,7 @@ export function runAutoBatch(ids, { say = (l) => console.log(l) } = {}) {
       ids,
       threshold: autoThreshold(),
       known: (queue.tasks ?? []).map((o) => o.id),
-      ...BM.autoRunFacts(autoReadyFacts(queue, findDeliveries(queue)), AU.modeOf(CONFIG)),
+      ...BM.autoRunFacts(withReports(autoReadyFacts(queue, findDeliveries(queue))), AU.modeOf(CONFIG)),
       memory,
       base,
     });
@@ -473,6 +473,23 @@ export function spawnAutoBatch(ids, { onError = null } = {}) {
 }
 
 /**
+ * AUTO-MERGE-REVIEW-1: the ready tasks' facts with the reviewer reports of each task that has chosen reviewers
+ * (`reports`), for the automatic merges' check (lib/autonomy.js mergeDoubt). Null when they could not be read: no
+ * automatic merge of that task (fail closed). A task whose recorded review is not of its tip needs no transcript read.
+ * `reader` is for a test double.
+ */
+export function withReports(facts, reader = reviewReportsFor) {
+  return facts.map((c) => {
+    if (!c.task.review_reviewers?.length || c.task.review_sha !== c.tip) return { ...c, reports: null };
+    try {
+      return { ...c, reports: reader(c.task) };
+    } catch {
+      return { ...c, reports: null }; // error-ignored: null is "could not be read", which the check refuses and names
+    }
+  });
+}
+
+/**
  * The pulse's auto batch: with more than merge.autoBatch tasks ready to merge, no run holding the lock and no start for
  * this set on this base head yet, it starts one run (detached; RAVENSEAT_AUTO_BATCH=inline runs it in this process, only
  * under the test runner: lib/batchMerge.js autoInline). Returns { started, active, lines, quiet }: active (a run started or going) drops the MERGE BATCH item, which
@@ -485,7 +502,12 @@ export function autoBatchStep(queue, { found = [], now = Date.now(), entries = e
     if (!threshold) return none;
     // MERGE-HOLD-1: while a push is tested no auto batch starts (the pulse shows the one MERGE HOLD line itself).
     if (L.mergeHoldOf(queue, now)) return none;
-    const facts = autoReadyFacts(queue, found, { entries });
+    const all = withReports(autoReadyFacts(queue, found, { entries }));
+    // AUTO-MERGE-REVIEW-1: a task whose chosen reviewers have not all reported is in neither the count nor a run. It is
+    // named when that kept it out of something: a merge of one (autonomy on) or a count over the threshold.
+    const { facts, left } = BM.autoReviewed(all);
+    if ((AU.modeOf(CONFIG) !== 'off' || all.length > threshold) && !fromTrackWorktree())
+      for (const x of left) note('merge', { task: x.id, head: x.tip, kind: 'skip', reason: x.reason });
     const lock = BM.readAutoLock(FOLDER, { now });
     const memory = BM.readAutoMemory(FOLDER);
     const base = baseHead();

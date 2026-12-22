@@ -234,9 +234,12 @@ function deferPrecheck(task, tipRead) {
   const RI = require('./reviewItems.js');
   const chosen = Array.isArray(task.review_reviewers) ? task.review_reviewers.map(String) : [];
   if (!chosen.length) return 'receive chose no reviewer';
-  const g = RI.gateOf(task);
-  const since = Date.parse(g.since ?? '');
-  if (!Number.isFinite(since)) return 'the last receive has no readable review time';
+  return reviewedTipDoubt(RI.gateOf(task), tipRead);
+}
+
+/** Why the recorded review (reviewItems.js gateOf) is not a review of this branch tip, or null when it is. Pure. */
+function reviewedTipDoubt(g, tipRead) {
+  if (!Number.isFinite(Date.parse(g.since ?? ''))) return 'the last receive has no readable review time';
   if (!g.sha || !Number.isInteger(g.round)) return 'the reviewed commit or round is not recorded';
   const tip = String(tipRead ?? '').trim().toLowerCase();
   if (!FULL_SHA.test(tip)) return 'the branch tip could not be read';
@@ -245,18 +248,17 @@ function deferPrecheck(task, tipRead) {
 }
 
 /**
- * Why the task's deferrable LOWs may not go to the batch task by themselves, or null when they may. `review` is
- * { tip, reports } read by the caller (tip: the full sha of refs/heads/<branch>, or null). `cfg` is the resolved config
- * (fold.auto for restAllowed). Pure.
+ * AUTO-MERGE-REVIEW-1: the one check that every chosen reviewer (review_reviewers, reviewer-light too) has a report that
+ * counts: after the receive, bound to the recorded commit and round, and parsed cleanly. The auto defer (deferDoubt) and
+ * both automatic merges (mergeDoubt) ask it. A reason that names the reviewers, or null. `reports` other than an array
+ * means they could not be read: a doubt too (fail closed). Pure.
  */
-function deferDoubt(task, review, cfg = {}) {
-  const pre = deferPrecheck(task, review?.tip);
-  if (pre) return pre;
-  const RI = require('./reviewItems.js');
-  const chosen = task.review_reviewers.map(String);
-  const g = RI.gateOf(task);
+function reviewersDoubt(task, reports) {
+  const chosen = Array.isArray(task?.review_reviewers) ? task.review_reviewers.map(String) : [];
+  if (!chosen.length) return null;
+  if (!Array.isArray(reports)) return `the reviewer reports could not be read (${chosen.join(', ')})`;
+  const g = require('./reviewItems.js').gateOf(task);
   const since = Date.parse(g.since ?? '');
-  const reports = Array.isArray(review?.reports) ? review.reports : [];
   const missing = [];
   const doubts = [];
   // A report counts after the receive only with a readable time (a broken one never counts: fail closed).
@@ -274,7 +276,32 @@ function deferDoubt(task, review, cfg = {}) {
   }
   if (missing.length) return `no FINDINGS report for this commit and round yet from ${missing.join(', ')}`;
   if (doubts.length) return `a FINDINGS report does not parse cleanly (${doubts.join('; ')})`;
-  const items = itemsAfterRegistration(task, reports);
+  return null;
+}
+
+/**
+ * Why the pulse must not merge this task by itself yet, seen from its review: with chosen reviewers, the recorded review
+ * must be of the branch tip and each of them must have reported on it (reviewersDoubt). No chosen reviewer: null. A merge
+ * by hand does not ask this (the merge gate, lib/mergeGuard.js, has its own rules). Pure.
+ * @param {{ tip?: string|null, reports?: object[]|null }} f
+ */
+function mergeDoubt(task, { tip = null, reports = null } = {}) {
+  if (!Array.isArray(task?.review_reviewers) || !task.review_reviewers.length) return null;
+  return reviewedTipDoubt(require('./reviewItems.js').gateOf(task), tip) ?? reviewersDoubt(task, reports);
+}
+
+/**
+ * Why the task's deferrable LOWs may not go to the batch task by themselves, or null when they may. `review` is
+ * { tip, reports } read by the caller (tip: the full sha of refs/heads/<branch>, or null). `cfg` is the resolved config
+ * (fold.auto for restAllowed). Pure.
+ */
+function deferDoubt(task, review, cfg = {}) {
+  const pre = deferPrecheck(task, review?.tip);
+  if (pre) return pre;
+  const RI = require('./reviewItems.js');
+  const unreported = reviewersDoubt(task, review?.reports);
+  if (unreported) return unreported;
+  const items = itemsAfterRegistration(task, review.reports);
   const open = RI.openItems({ review_items: items });
   const invalid = open.filter((x) => x.invalid);
   if (invalid.length) return `${invalid.length} open item(s) not parsed (${invalid.slice(0, 3).map((x) => x.key).join(', ')})`;
@@ -998,6 +1025,8 @@ module.exports = {
   receiveDoubt,
   decide,
   itemsAfterRegistration,
+  reviewersDoubt,
+  mergeDoubt,
   deferDoubt,
   decideDefer,
   deferPrecheck,
