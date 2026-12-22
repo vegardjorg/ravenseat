@@ -335,7 +335,7 @@ export function lastCacheTtlChange(events, { from = -Infinity, to = Infinity } =
     const t = Date.parse(h?.time ?? '');
     const five = Number(h?.tokens?.cache_written_5m) || 0;
     const hour = Number(h?.tokens?.cache_written_1h) || 0;
-    if (t >= from && t < to && five + hour > 0) writes.push({ t, ttl: hour > five ? '1h' : '5m' });
+    if (Number.isFinite(t) && t >= from && t < to && five + hour > 0) writes.push({ t, ttl: hour > five ? '1h' : '5m' });
   }
   writes.sort((a, b) => a.t - b.t);
   let ttl = null; // the TTL in use; null until the first full row
