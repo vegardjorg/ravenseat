@@ -108,7 +108,7 @@ reviewers, and the helpers only add to that. The reviewers for a task are worked
 | `reviewer-gap` | The delivery against the mission, point by point | the task has a `plan`, or the mission has 8+ numbered points | no |
 | `reviewer-docs` | Docs rewrites: lost facts, findability, docs against code | more than half of the changed files are under `docs/` or `*.md` | no |
 | `reviewer-light` | A short review of a K task: mission miss, secrets, access, injection. With no check that passed the task becomes AUDITED, not VERIFIED (a quick gate that passed still gives VERIFIED, even a no-op one: a known gap) | class K, until real tests have run: no CI config, no quick gates, only no-op quick gates, or this delivery's quick gate showed no positive test count | yes |
-| `triage` | Intake check BEFORE a track starts: ready, done, stale or adjust (see [Intake triage](#intake-triage)) | the task was added or last edited `triage.minAgeDays` (3) days ago or more, or an agent added it | yes (off in lite mode) |
+| `triage` | Intake check BEFORE a track starts: ready, done, stale or adjust (see [Intake triage](#intake-triage)) | the task was added or last edited 3 days ago or more, or an agent added it | yes (off in lite mode) |
 
 The setup lives under `helpers` in `queue.config.json`:
 
@@ -685,7 +685,7 @@ A track whose git diff against the base touches a protected path (guards, hooks,
 config) runs the `D+` list whatever its class; the `GATES` line says which rule raised it. `--full`, the base gate and
 pre-push always run their own lists.
 
-**Waiting for a long run.** `ravenseat gates`, `receive` and `merge` block for at most `wait.blockSec` (default 280 s, under
+**Waiting for a long run.** `ravenseat gates`, `receive` and `merge` block for at most 280 s (under
 the 5 minute prompt cache). A run not done by then goes on detached, and the call ends (exit 0, progress and not a failure;
 `QUEUE_WAIT_EXIT75=1` keeps the old exit 75 for a script that loops on it) with one line:
 `RUNNING: <what> (run <id>), started <time>. In the background: ravenseat <command> --wait <id> --until-done (...). Next:
@@ -777,7 +777,7 @@ The base gate (`baseGate` in `queue.config.json`, `lib/baseHealth.js`) records t
   case, also when the base gate is off or has its own commands, as in `ravenseat receive`: a test that hangs is red at
   the budget and never holds the merge. A gate run in a track worktree (`ravenseat gates --quick` or `--full` there, which no mission asks for,
   without `--timeout-sec`) gets `gates.timeoutSec`, default `null` = `baseGate.timeoutSec`, so a hanging test is red
-  there too instead of holding the track until its agent is stopped (`0` = no budget). Only the output tail (`baseGate.tailLines`, default `doneCheck.tailLines`)
+  there too instead of holding the track until its agent is stopped (`0` = no budget). Only the output tail (40 lines)
   is kept, in `base-health-<sha>.md` next to the merge log, never the full output (it can hold secrets).
 - **Before a merge.** Green for the current base tip: merge. Unknown (never checked, or the tip moved since the last
   check, for example a commit by hand): the check runs first. Red: `STOP`, exit 9, nothing done. Allowed while red:

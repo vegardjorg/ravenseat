@@ -28,7 +28,7 @@ then tells the track to check it first, in at most about 20 minutes, and to writ
 report; if it failed, the track stops and delivers PARTIAL with one owner question instead of building on a guess. A
 task in an accepted sensitive zone without `risk_first` gets the default "prove the choice can be reversed before
 building on it". Set it with `ravenseat add ... --risk-first "..."` or `ravenseat edit <id> --risk-first "..."` (`""`
-removes it); it is locked after the start like `acceptance`. Setting `mission.riskFirst` (on by default) to false turns the block off. Without the
+removes it); it is locked after the start like `acceptance`. The block is always on. Without the
 field (and outside a zone) the mission is unchanged.
 
 ### Checks before a task starts
@@ -43,7 +43,7 @@ tests" (`planChecks.ownershipProse`: `"warn"`, or `"refuse"`, where `add` stops 
 paths in `owned_files` and keep ownership out of the prose), a K, D or D+ task with no
 `owned_files`, and a D or D+ task without `content_min`. Such a task is stored with `content_min: null`: the estimate
 still counts 30 minutes for planning, and `show`, `info`, `start`, `fill` and the board say "size not set". A task
-whose `content_min` is over `planChecks.maxTaskMin` (180 minutes) gets one line suggesting it be split. A D or D+ task (`planChecks.criteriaClasses`) with no `acceptance` and no
+whose `content_min` is over 180 minutes gets one line suggesting it be split. A D or D+ task with no `acceptance` and no
 `done_when` gets one line, unless it says why it has none: `ravenseat add ... --no-criteria-reason "<why>"` or `ravenseat
 edit <id> --no-criteria-reason "<why>"` stores `no_criteria_reason` on the task (`""` removes it). At
 `receive`, an `ownerQuestions=<n>` on the RESULT line that does not match the items under the report's owner question
