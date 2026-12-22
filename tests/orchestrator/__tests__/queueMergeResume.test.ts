@@ -582,10 +582,70 @@ describe('ravenseat merge --allow-partial keeps the rest of the task (MERGE-PART
       status: 'waiting', title: 'Task A (rest)', split_from: 'A', class: 'K', domain: 'dom', project: 'P', feature: 'f',
       priority_bonus: 3, owned_files: ['docs/rest.md'], depends_on: [],
     });
-    expect(String(rest.mission)).toMatch(/^The mission for A\.[\s\S]*## Not done\n- docs\/rest\.md, which C needs/);
+    // MERGE-NEWEST-RESULT-1 (FR-152): only the open points, never the whole mission.
+    expect(String(rest.mission)).toMatch(/^## The rest of A: Task A[\s\S]*## Not done\n- docs\/rest\.md, which C needs/);
+    expect(String(rest.mission)).not.toContain('The mission for A.');
     // B is released by A's done; C is named in the rest, so it waits on A-REST.
     expect(p.find('B')?.depends_on).toEqual(['A']);
     expect(p.find('C')?.depends_on).toEqual(['A-REST']);
+  });
+
+  // MERGE-NEWEST-RESULT-1 (FR-152): the merge ran while the fix round's receive still did, so the task held the first
+  // round's PARTIAL although the newest report said DONE. The newest report decides: no rest task.
+  it('a newest report that says DONE with no open point: A is done and no A-REST is made, also with delivered_partial still set', () => {
+    const p = project();
+    const tip = p.track('A', { 'a.txt': 'from A\n' });
+    const scratch = path.join(p.folder, 'scratch');
+    fs.mkdirSync(path.join(scratch, 'A'), { recursive: true });
+    const report = path.join(scratch, 'A', 'track-result.md');
+    fs.writeFileSync(report, `RESULT status=DONE branch=queue/A head=${tip.slice(0, 12)} commits=1\n\n## Acceptance criteria\n\n1. The file is there: MET a.txt:1\n`);
+    patch(p.folder, 'A', (t) => {
+      markPartial(t);
+      t.scratchpad = scratch;
+    });
+    const m = p.run('merge', 'A', '--without-fill');
+    expect(m.error).toBe('');
+    expect(m.code).toBe(0);
+    expect(m.out).toContain('SPLIT A: merged part done; the newest report has no open point, so no rest task');
+    expect(p.find('A')?.status).toBe('done');
+    expect(p.find('A')?.delivered_partial).toBeUndefined();
+    expect(p.find('A-REST')).toBeUndefined();
+    // A DONE report for a commit that is not in the merged branch says nothing about the merge: the rest is kept.
+    p.track('B', { 'b.txt': 'from B\n' });
+    fs.mkdirSync(path.join(scratch, 'B'), { recursive: true });
+    fs.writeFileSync(path.join(scratch, 'B', 'track-result.md'), 'RESULT status=DONE branch=queue/B head=0123456789ab commits=2\n');
+    patch(p.folder, 'B', (t) => {
+      markPartial(t);
+      t.scratchpad = scratch;
+    });
+    expect(p.run('merge', 'B', '--without-fill').code).toBe(0);
+    expect(String(p.find('B-REST')?.mission)).toMatch(/does not say what is left/);
+  });
+
+  it('a PARTIAL delivery, then a fix round received as DONE: delivered_partial is gone and the merge ends done, no split', () => {
+    const p = project();
+    const tip = p.track('A', { 'a.txt': 'from A\n' });
+    fs.writeFileSync(path.join(p.folder, 'queue.config.json'), JSON.stringify({ baseBranch: 'develop', review: { requireFindings: false } }));
+    const scratch = path.join(p.folder, 'scratch');
+    fs.mkdirSync(path.join(scratch, 'A'), { recursive: true });
+    const receive = (status: string) => {
+      fs.writeFileSync(
+        path.join(scratch, 'A', 'track-result.md'),
+        `RESULT status=${status} branch=queue/A head=${tip.slice(0, 12)} commits=1 migr=- gates=OK probe=- ownerQuestions=0 edge=-\n\n# Report A\n`,
+      );
+      const r = p.run('receive', 'A', '--scratchpad', scratch);
+      expect(r.code, r.out + r.error).toBe(0);
+    };
+    receive('PARTIAL');
+    expect(p.find('A')).toMatchObject({ delivered_partial: true, result: { status: 'PARTIAL' } });
+    receive('DONE');
+    expect(p.find('A')).toMatchObject({ result: { status: 'DONE' } });
+    expect(p.find('A')?.delivered_partial).toBeUndefined();
+    const m = p.run('merge', 'A', '--without-fill', '--scratchpad', scratch);
+    expect(m.code, m.out + m.error).toBe(0);
+    expect(m.out).not.toContain('SPLIT A');
+    expect(p.find('A')?.status).toBe('done');
+    expect(p.find('A-REST')).toBeUndefined();
   });
 
   it('merge.partialSplit default: a split when A-REST is taken uses A-REST2', () => {

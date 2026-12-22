@@ -64,7 +64,92 @@ describe('restId', () => {
   });
 });
 
-describe('restSection and restText', () => {
+/** A report as draft-result --judgement writes it: the RESULT line, then the acceptance answers. */
+const judged = (status: string, answers: string[], extra = '') =>
+  [
+    `RESULT status=${status} branch=queue/A head=abc1234 commits=2 migr=- gates=TARGETED probe=- ownerQuestions=0 edge=-`,
+    '',
+    '## Summary',
+    '',
+    'What changed.',
+    '',
+    '## Acceptance criteria',
+    '',
+    ...answers.map((a, i) => `${i + 1}. ${a}`),
+    '',
+    '## Owner questions',
+    '',
+    'none',
+    extra,
+  ].join('\n');
+
+describe('openPoints: what is left after a delivery, from its newest report (MERGE-NEWEST-RESULT-1)', () => {
+  it('the Not done part and the handover of a PARTIAL', () => {
+    const p = PS.openPoints({ report: REPORT, handover: 'Next: write src/b.js' });
+    expect(p.open).toBe(true);
+    expect(p.text).toMatch(/Not done[\s\S]*Next: write src\/b\.js/);
+    expect(p.text).not.toContain('src/a.js: the parser');
+  });
+
+  it('the acceptance criteria that are not met, never the met ones, with their numbers', () => {
+    const report = judged('PARTIAL', [
+      'The parser reads A (test): 1 MET src/a.js:4, and a test named PARTIAL',
+      'The writer writes B (test): 2 NOT MET: src/b.js is missing',
+      'The docs name it (manual): UNCLEAR: nobody looked',
+      'Never: a crash (test): TODO MET|NOT MET|UNCLEAR, and how',
+      'The log is written (test): half of it is there',
+    ]);
+    const p = PS.openPoints({ report });
+    expect(p.open).toBe(true);
+    expect(p.unmet).toEqual([2, 3, 4, 5]);
+    expect(p.text).toContain('2. The writer writes B (test): 2 NOT MET: src/b.js is missing');
+    expect(p.text).not.toContain('The parser reads A');
+  });
+
+  it('a wrapped answer stays with its criterion, and a criterion the PARTIAL report does not answer is open', () => {
+    const report = judged('PARTIAL', ['One (test): MET tests/x.test.ts', 'Two (test): NOT MET:\n   the second line says why']);
+    const p = PS.openPoints({ report, acceptance: ['One (test)', 'Two (test)', 'Three (test)'] });
+    expect(p.text).toContain('the second line says why');
+    expect(p.text).toContain('3. Three (test): the report has no answer');
+    expect(p.unmet).toEqual([2, 3]);
+  });
+
+  it('reads the verdict where the answer starts, not a word of the criterion', () => {
+    const open = (status: string, line: string) => PS.openPoints({ report: `RESULT status=${status} commits=1\n## Acceptance\n${line}` }).open;
+    expect(open('DONE', '3. PARTIAL-KEEP-1: the result stays: 3. PARTIAL-KEEP-1: x.test.ts')).toBe(false);
+    expect(open('DONE', '17. Claim: CATCHES/PARTIAL/BLIND recorded -> usage/guards.txt:6')).toBe(false);
+    expect(open('DONE', '3. UNCLEAR. Nobody could measure it')).toBe(true);
+    expect(open('DONE', '3. A3 NOT MET here, by design')).toBe(true);
+    expect(open('PARTIAL', '- **MET**: x.test.ts')).toBe(false);
+    expect(open('PARTIAL', '1. **MISSING**: not built')).toBe(true);
+  });
+
+  it('a bonus line that is not done is open, and is no acceptance number', () => {
+    const p = PS.openPoints({ report: judged('PARTIAL', ['One: MET x'], '\n## Bonus lines\n\n1. FR-1 the pack: MISSING, not owned\n2. FR-2: MET y') });
+    expect(p.text).toContain('FR-1 the pack: MISSING, not owned');
+    expect(p.text).not.toContain('FR-2');
+    expect(p.unmet).toEqual([]);
+  });
+
+  it('nothing is open: DONE, or a PARTIAL whose every criterion is met (its question is its own item)', () => {
+    expect(PS.openPoints({ report: judged('DONE', ['One: MET x']) })).toMatchObject({ open: false, text: '' });
+    expect(PS.openPoints({ report: 'RESULT status=DONE branch=queue/A commits=2\n## Not done\n\nnone' })).toMatchObject({ open: false, text: '' });
+    expect(PS.openPoints({ report: judged('PARTIAL', ['One: MET x']), acceptance: ['One'] })).toMatchObject({ open: false, text: '' });
+  });
+
+  it('a DONE report makes an older handover void, but not a point it names itself', () => {
+    const done = judged('DONE', ['One: MET x']);
+    expect(PS.openPoints({ report: done, handover: 'Remaining: all of it' })).toMatchObject({ open: false, text: '' });
+    expect(PS.openPoints({ report: `${done}\n## Not done\n- src/b.js`, handover: 'old' })).toMatchObject({ open: true, text: '## Not done\n- src/b.js' });
+  });
+
+  it('not known is null, never "nothing open": no report, no RESULT line, a bare PARTIAL, or a DONE for a tip that did not merge', () => {
+    for (const o of [{}, { report: '# Report A\n\nNo result line.' }, { report: 'RESULT status=PARTIAL branch=queue/A commits=1' }, { report: judged('DONE', ['One: MET x']), landed: false }])
+      expect(PS.openPoints(o)).toMatchObject({ open: null, text: '' });
+  });
+});
+
+describe('restSection', () => {
   it('takes the Not done section with its subsections, up to the next heading of its level', () => {
     const s = PS.restSection(REPORT);
     expect(s).toContain('src/b.js: the writer is still missing');
@@ -73,10 +158,9 @@ describe('restSection and restText', () => {
     expect(s).not.toContain('the parser\n## Done');
   });
 
-  it('is empty without such a section; the handover is added after it', () => {
+  it('is empty without such a section, or when the section says none', () => {
     expect(PS.restSection('## Done\nall')).toBe('');
-    expect(PS.restText({ report: REPORT, handover: 'Next: write src/b.js' })).toMatch(/Not done[\s\S]*Next: write src\/b\.js/);
-    expect(PS.restText({})).toBe('');
+    expect(PS.restSection('## Not done\n\n- None.\n\n## Done\nall')).toBe('');
   });
 });
 
@@ -139,6 +223,29 @@ describe('buildRest and applySplit', () => {
     expect(PS.applySplit({ tasks: [] }, { id: 'A', rest: 'A-REST', mission: 'm', owned_files: [], text: '' })).toBeNull();
   });
 
+  it('never a rest task when the newest report has no open point: the merged part closes and nothing is added', () => {
+    const q = queue();
+    const r = PS.applySplit(q, { id: 'A', rest: null, text: '', now: 'T', sha: 'abc', how: 'as partial-auto' });
+    expect(r).toEqual({ rest: null, moved: [] });
+    expect(q.tasks.map((t) => t.id)).toEqual(['A', 'C', 'D', 'E']);
+    const a = q.tasks[0];
+    expect(a.delivered_partial).toBeUndefined();
+    expect((a.remarks as string[]).join('\n')).toMatch(/merged as partial-auto at abc; the newest report has no open point, so no rest task/);
+    // The dependents stay on A and are released by its done; the focus is untouched.
+    expect(q.tasks[1].depends_on).toEqual(['A']);
+    expect(q.focus.order).toEqual(['project:Q', 'task:A', 'task:D']);
+  });
+
+  it('the rest task keeps only the acceptance criteria that are not met; all of them when the report does not say', () => {
+    const a = A({ acceptance: ['One', 'Two', 'Three'] });
+    expect(PS.buildRest(a, { id: 'A-REST', mission: 'm', unmet: [2] }).acceptance).toEqual(['Two']);
+    expect(PS.buildRest(a, { id: 'A-REST', mission: 'm', unmet: [] }).acceptance).toBeUndefined();
+    expect(PS.buildRest(a, { id: 'A-REST', mission: 'm', unmet: null }).acceptance).toEqual(['One', 'Two', 'Three']);
+    const q = { tasks: [a] as Task[] };
+    PS.applySplit(q, { id: 'A', rest: 'A-REST', mission: 'm', owned_files: [], text: 'x', unmet: [3] });
+    expect(q.tasks[1].acceptance).toEqual(['Three']);
+  });
+
   it('a word match only: A does not match A-2 or XA', () => {
     expect(PS.requiredFor('needed by C.', 'C')).toBe(true);
     expect(PS.requiredFor('needed by C-2 and XC', 'C')).toBe(false);
@@ -146,16 +253,25 @@ describe('buildRest and applySplit', () => {
 });
 
 describe('restMission and splitLine', () => {
-  it('the original mission, then the rest and the report path', () => {
-    const m = PS.restMission({ task: A(), mission: 'Build it.', rest: '## Not done\n- b', sha: 'abcdef0123456789', reportPath: '/s/A/track-result.md' });
-    expect(m).toMatch(/^Build it\.\n\n## The rest of A/);
+  it('only the open points and the report path, never the original mission', () => {
+    const m = PS.restMission({ task: A(), rest: '## Not done\n- b', sha: 'abcdef0123456789', reportPath: '/s/A/track-result.md', cli: 'rs' });
+    expect(m).toMatch(/^## The rest of A: Parser and writer/);
+    expect(m).not.toContain('Build the parser and the writer.');
     expect(m).toContain('merged at abcdef012345');
     expect(m).toContain('/s/A/track-result.md');
+    expect(m).toContain('rs info A --field mission');
     expect(m).toContain('- b');
-    expect(PS.restMission({ task: A(), mission: 'x', rest: '' })).toMatch(/names no "Not done" part/);
+  });
+
+  it('a report that does not say what is left: the rest task says so and points to it, still without the mission', () => {
+    const m = PS.restMission({ task: A(), rest: '' });
+    expect(m).toMatch(/does not say what is left/);
+    expect(m).not.toContain('Build the parser and the writer.');
   });
 
   it('the merge output line', () => {
+    expect(PS.splitLine('A', null)).toBe('SPLIT A: merged part done; the newest report has no open point, so no rest task');
+    expect(PS.splitLine('A', null, { done: false })).toMatch(/stays in review until its open items close.*so no rest task/);
     expect(PS.splitLine('A', 'A-REST')).toBe('SPLIT A: merged part done; rest is A-REST (waiting)');
     expect(PS.splitLine('A', 'A-REST', { done: false })).toMatch(/stays in review until its open items close/);
   });

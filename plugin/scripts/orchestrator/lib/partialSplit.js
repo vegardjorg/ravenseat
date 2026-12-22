@@ -8,9 +8,11 @@
 // that for hours). Owner 15.12: split the rest into its own task and close part 1.
 //
 // With merge.partialSplit on (the default), cli/merge/afterMerge.mjs after a green partial merge:
-//   1. adds <id>-REST (or -REST2, ...) in waiting: title "<title> (rest)", the original mission plus the report's "Not
-//      done" part and the handover, owned_files minus the merged files when the report names the rest, the same
-//      project, feature, class, focus stage and priority, split_from <id>;
+//   1. adds <id>-REST (or -REST2, ...) in waiting: title "<title> (rest)", a mission with only the open points of the
+//      newest report (openPoints), owned_files minus the merged files when the report names the rest, the same
+//      project, feature, class, focus stage and priority, split_from <id>. MERGE-NEWEST-RESULT-1 (FR-152, FR-158): never
+//      the whole original mission, and no rest task when the newest report has no open point. The newest report decides,
+//      not delivered_partial: a merge that ran while the fix round's receive still did read the first round's PARTIAL;
 //   2. moves a dependent's depends_on from <id> to the rest only when the report says the rest is required for it (names
 //      the dependent's id in the rest text); every other dependent is released by <id>'s done;
 //   3. runs `set <id> done` the same way the done step does, so open review items and WIRE items still hold <id> (the
@@ -53,42 +55,106 @@ function restId(id, taken = []) {
 /** A heading that starts the part of a report about the unfinished work. */
 const REST_HEADING = /^(#{1,6})\s*(not done|remaining|rest\b|left to do|what is left|unfinished|open work|todo|to do)/i;
 
-/**
- * The "Not done" part of a track report: every section under a heading like "Not done", "Remaining" or "Rest", up to
- * the next heading of the same or a higher level. Empty when the report has none.
- */
-function restSection(reportText) {
-  const lines = String(reportText ?? '').replace(/\r\n/g, '\n').split('\n');
+/** The headings of the track's answers: draft-result writes one numbered line per criterion and per bonus line. */
+const ACCEPT_HEADING = /^(#{1,6})\s*acceptance\b/i;
+const BONUS_HEADING = /^(#{1,6})\s*bonus lines\b/i;
+/** A section body that says there is nothing. */
+const NOTHING = /^[-*\s]*(none|nothing|n\/a|-)?[.\s]*$/i;
+
+/** Every section whose heading matches, as its lines, up to the next heading of the same or a higher level. */
+function sections(text, heading) {
+  const lines = String(text ?? '').replace(/\r\n/g, '\n').split('\n');
   const out = [];
   for (let i = 0; i < lines.length; i++) {
-    const m = REST_HEADING.exec(lines[i]);
+    const m = heading.exec(lines[i]);
     if (!m) continue;
-    const level = m[1].length;
     const part = [lines[i]];
     let j = i + 1;
     for (; j < lines.length; j++) {
       const h = /^(#{1,6})\s/.exec(lines[j]);
-      if (h && h[1].length <= level) break;
+      if (h && h[1].length <= m[1].length) break;
       part.push(lines[j]);
     }
-    out.push(part.join('\n').trim());
+    out.push(part);
     i = j - 1;
   }
-  return cap(out.join('\n\n'));
+  return out;
+}
+
+/**
+ * The "Not done" part of a track report: every section under a heading like "Not done", "Remaining" or "Rest". Empty
+ * when the report has none, or only ones that say "none".
+ */
+function restSection(reportText) {
+  const parts = sections(reportText, REST_HEADING).filter((p) => !NOTHING.test(p.slice(1).join('\n')));
+  return cap(parts.map((p) => p.join('\n').trim()).join('\n\n'));
+}
+
+/**
+ * The verdict where an answer starts: after a colon (`<criterion>: 2 NOT MET: why`) or first on the line (`3. UNCLEAR`).
+ * Else one of the words that are only ever a verdict: PARTIAL, MISSING and TODO are also ordinary words in a criterion.
+ */
+const ANSWER_VERDICT = /(?::|^(?=[-*\dA]))\s*(?:[-*]\s+)?[*_`]*(?:A?\d+[.):]?\s+)?[*_`]*(NOT MET|MET|PARTIAL|MISSING|UNCLEAR|TODO)(?![\w-])/;
+const ANY_VERDICT = /\b(NOT MET|MET|UNCLEAR)\b/;
+
+/**
+ * The answers under a heading: { n (the number the line gives, else its place), text (wrapped lines joined on), verdict
+ * (null when it names none) }. Null when the report has no such section.
+ */
+function answersUnder(text, heading) {
+  const found = sections(text, heading);
+  if (!found.length) return null;
+  const items = [];
+  for (const line of found.flatMap((p) => p.slice(1))) {
+    if (!line.trim() || /^#{1,6}\s/.test(line)) continue;
+    if (/^ ?(?:[-*]\s+|\**A?\d+[.):]\s)/.test(line) || !items.length) items.push(line.trim());
+    else items[items.length - 1] += `\n   ${line.trim()}`;
+  }
+  return items
+    .filter((t) => !NOTHING.test(t))
+    .map((t, i) => {
+      const n = /^(?:[-*]\s+)?\**A?(\d+)\b/.exec(t);
+      return { n: n ? Number(n[1]) : i + 1, text: t, verdict: (ANSWER_VERDICT.exec(t) ?? ANY_VERDICT.exec(t))?.[1] ?? null };
+    });
+}
+
+/**
+ * MERGE-NEWEST-RESULT-1: what is left of a task after its newest delivery, from that delivery's own report: the "Not
+ * done" part, the acceptance and bonus answers that are not MET, and (unless it is DONE) the handover.
+ * @param {{ report?: string, handover?: string, acceptance?: string[]|null, landed?: boolean }} o  acceptance: the
+ *   task's criteria, so one the report leaves out counts as open; landed: false when the commit the report delivered
+ *   (its head) is not in what was merged, so its DONE says nothing about the merge
+ * @returns {{ open: boolean|null, text: string, unmet: number[]|null }} open: true (text says what), false (the report
+ *   says nothing is left) or null (the report does not say: never read as "nothing"); unmet: the numbers of the
+ *   criteria not met, null when the report does not answer them
+ */
+function openPoints({ report = '', handover = '', acceptance = null, landed = true } = {}) {
+  const status = require('./logic/results.js').parseResult(report)?.status ?? null;
+  if (status === 'DONE' && !landed) return { open: null, text: '', unmet: null };
+  const done = status === 'DONE';
+  // A DONE is the track's word that the rest is finished, so there only an answer that says otherwise is open.
+  const isOpen = (x) => (x.verdict ? x.verdict !== 'MET' : !done);
+  const answers = answersUnder(report, ACCEPT_HEADING);
+  const unanswered = answers && !done
+    ? (acceptance ?? []).map((text, i) => ({ n: i + 1, text: `${i + 1}. ${text}: the report has no answer` })).filter((c) => !answers.some((x) => x.n === c.n))
+    : [];
+  const unmet = answers ? [...answers.filter(isOpen), ...unanswered] : null;
+  const bonus = (answersUnder(report, BONUS_HEADING) ?? []).filter(isOpen);
+  const listed = (title, items) => (items?.length ? cap([`## ${title}`, ...items.map((x) => x.text)].join('\n')) : '');
+  const text = [
+    restSection(report), listed('Acceptance criteria not met', unmet), listed('Bonus lines not done', bonus), done ? '' : cap(handover),
+  ].filter(Boolean).join('\n\n');
+  const closed = done || (status === 'PARTIAL' && answers?.length > 0);
+  return { open: text ? true : closed ? false : null, text, unmet: unmet && unmet.map((x) => x.n) };
 }
 
 // cicd-RV23 (PARTIAL-SPLIT-1 review): cap, restText and norm are deliberate local variants, not copies to fold:
-// cap trims and names the cut in the text (askBundle.js cap returns { text, truncated } with a keep side), restText
-// joins this module's own sections (logic/focus.js restText formats a focus row), and norm lowercases because the
-// merged-file list and owned_files are compared case-blind here (the queueHelpers/hotspots norm keeps the case).
+// cap trims and names the cut in the text (askBundle.js cap returns { text, truncated } with a keep side), and norm
+// lowercases because the merged-file list and owned_files are compared case-blind here (the queueHelpers/hotspots norm
+// keeps the case).
 function cap(s) {
   const t = String(s ?? '').trim();
   return t.length > MAX_PART ? `${t.slice(0, MAX_PART)}\n[... cut at ${MAX_PART} characters]` : t;
-}
-
-/** The text that says what is left: the report's "Not done" part and the handover. */
-function restText({ report = '', handover = '' } = {}) {
-  return [restSection(report), cap(handover)].filter(Boolean).join('\n\n');
 }
 
 /** Does the rest text name the task id as a whole word (the rest is required for that task)? */
@@ -115,28 +181,32 @@ function restOwned(owned = [], merged = [], text = '') {
   return left.length ? left : all;
 }
 
-/** The rest task's mission: the original mission, then what is left and where the report is. */
-function restMission({ task, mission, rest, sha = null, reportPath = null }) {
+/** The rest task's mission: only what is left (openPoints' text), where the report is, and how to read the original. */
+function restMission({ task, rest, sha = null, reportPath = null, cli = 'ravenseat' }) {
   const id = task?.id ?? '?';
   return [
-    String(mission ?? task?.mission ?? '').trimEnd(),
-    '',
-    `## The rest of ${id} (split after a partial merge, merge.partialSplit)`,
+    `## The rest of ${id}: ${task?.title ?? id} (split after a partial merge, merge.partialSplit)`,
     `${id} delivered PARTIAL; its finished part is merged${sha ? ` at ${String(sha).slice(0, 12)}` : ''} and ${id} is ` +
-      'closed. This task is the unfinished rest: build on the base branch as it is now, and do not redo the merged part.',
+      'closed. This task is only what is left, below: build on the base branch as it is now, and do not redo the merged part.',
     ...(reportPath ? [`The report of that delivery: ${reportPath}`] : []),
+    `The original mission, as background only: ${cli} info ${id} --field mission`,
     '',
-    rest ? rest : `The report names no "Not done" part: read the report of ${id} for what is left.`,
+    rest || `The report does not say what is left: hold the original mission against the base branch, and build only what is missing.`,
   ].join('\n');
 }
 
 /**
  * The rest task (status waiting). Fields: CARRY from the original, the rest id, "<title> (rest)", the mission, the
- * owned files, split_from, no depends_on (the original's were met when it merged).
+ * owned files, split_from, no depends_on (the original's were met when it merged). `unmet` (openPoints): the numbers of
+ * the acceptance criteria the rest keeps; null keeps them all.
  */
-function buildRest(task, { id, mission, owned_files, now = new Date().toISOString(), sha = null }) {
+function buildRest(task, { id, mission, owned_files, unmet = null, now = new Date().toISOString(), sha = null }) {
   const t = {};
   for (const k of CARRY) if (task?.[k] !== undefined) t[k] = JSON.parse(JSON.stringify(task[k]));
+  if (unmet && Array.isArray(t.acceptance)) {
+    t.acceptance = t.acceptance.filter((_, i) => unmet.includes(i + 1));
+    if (!t.acceptance.length) delete t.acceptance;
+  }
   return {
     id,
     title: `${task?.title ?? task?.id} (rest)`,
@@ -179,31 +249,41 @@ function focusOrder(order, id, rest) {
 
 /**
  * The whole split on the queue object (under the caller's lock): adds the rest task, retargets the dependents, puts the
- * rest in the focus, clears delivered_partial on the original and adds its remark. Mutates `queue`.
- * @returns {{ rest: string, moved: string[] } | null} null when the task is not in the queue
+ * rest in the focus, clears delivered_partial on the original and adds its remark. Mutates `queue`. `rest` null: the
+ * newest report has no open point, so the original only loses delivered_partial and no task is added.
+ * @returns {{ rest: string|null, moved: string[] } | null} null when the task is not in the queue
  */
-function applySplit(queue, { id, rest, mission, owned_files, text, now = new Date().toISOString(), sha = null, how = '' }) {
+function applySplit(queue, { id, rest, mission, owned_files, unmet = null, text, now = new Date().toISOString(), sha = null, how = '' }) {
   const o = (queue?.tasks ?? []).find((x) => x.id === id);
   if (!o) return null;
+  delete o.delivered_partial;
+  const merged = `${now} merged ${how || 'as a partial merge'}${sha ? ` at ${String(sha).slice(0, 12)}` : ''}`;
+  if (!rest) {
+    o.remarks = [...(o.remarks ?? []), `${merged}; ${NO_REST} (merge.partialSplit)`];
+    return { rest: null, moved: [] };
+  }
   const taken = [...queue.tasks.map((x) => x.id), ...Object.keys(queue.archived ?? {})];
   const restIdNow = taken.includes(rest) ? restId(id, taken) : rest;
-  queue.tasks.push(buildRest(o, { id: restIdNow, mission, owned_files, now, sha }));
+  queue.tasks.push(buildRest(o, { id: restIdNow, mission, owned_files, unmet, now, sha }));
   const moved = retarget(queue.tasks, id, restIdNow, text);
   if (queue.focus && Array.isArray(queue.focus.order)) queue.focus.order = focusOrder(queue.focus.order, id, restIdNow);
-  delete o.delivered_partial;
   o.remarks = [
     ...(o.remarks ?? []),
-    `${now} merged ${how || 'as a partial merge'}${sha ? ` at ${String(sha).slice(0, 12)}` : ''}; the unfinished rest is ` +
+    `${merged}; the unfinished rest is ` +
       `${restIdNow} (merge.partialSplit)${moved.length ? `; depends_on moved to it: ${moved.join(', ')}` : ''}`,
   ];
   return { rest: restIdNow, moved };
 }
 
+/** Why a split added no rest task, in the remark and the output line. */
+const NO_REST = 'the newest report has no open point, so no rest task';
+
 /** The merge output line of a split; `done` false: the merged part waits on its open items before done. */
 function splitLine(id, rest, { done = true } = {}) {
+  const tail = rest ? `rest is ${rest} (waiting)` : NO_REST;
   return done
-    ? `SPLIT ${id}: merged part done; rest is ${rest} (waiting)`
-    : `SPLIT ${id}: merged part stays in review until its open items close (set ${id} done refused); rest is ${rest} (waiting)`;
+    ? `SPLIT ${id}: merged part done; ${tail}`
+    : `SPLIT ${id}: merged part stays in review until its open items close (set ${id} done refused); ${tail}`;
 }
 
 /**
@@ -247,7 +327,7 @@ module.exports = {
   on,
   restId,
   restSection,
-  restText,
+  openPoints,
   requiredFor,
   restOwned,
   restMission,
