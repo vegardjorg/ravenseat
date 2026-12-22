@@ -1463,6 +1463,12 @@ function runTimes(rows, { gateRows = null, commands = null } = {}) {
 /** BATCH-CLOG-1: how long a time limit a batch hit counts in the estimate of the next one: a day, then it is measured anew. */
 const LIMIT_KEEP_MS = 24 * 60 * 60 * 1000;
 
+/** BATCH-CLOG-1: ms since a run began; Infinity for a time that does not parse (so never counted as recent). Pure. */
+function ranFor(run, now) {
+  const t = Date.parse(run?.started);
+  return Number.isFinite(t) ? now - t : Infinity;
+}
+
 /**
  * BATCH-CLOG-1: how long one gate run of a batch takes, in seconds, or null when nothing was measured. A full gate: F. A
  * quick one: Q for the part of the test files the batch picks (an unknown share is a full pick). A batch of the same gate
@@ -1474,7 +1480,7 @@ function batchEstimate({ kind, shares = [], Q, F, memory = null, now = Date.now(
   const picks = Math.min(1, shares.reduce((t, s) => t + (s ?? 1), 0));
   const measured = kind === 'quick' ? (Q > 0 ? Q * picks : null) : F > 0 ? F : null;
   const hit = batchRuns(memory)
-    .filter((r) => r.end === 'timeout' && r.kind === kind && r.gate_s > 0 && r.ids.length <= shares.length && now - Date.parse(r.started) < LIMIT_KEEP_MS)
+    .filter((r) => r.end === 'timeout' && r.kind === kind && r.gate_s > 0 && r.ids.length <= shares.length && ranFor(r, now) < LIMIT_KEEP_MS)
     .map((r) => r.gate_s);
   return hit.length ? Math.max(measured ?? 0, ...hit) : measured;
 }
@@ -2202,7 +2208,7 @@ const BATCH_RUNS_KEEP = 20;
 function saveBatchRun(folder, entry, { now = Date.now(), drop = () => false } = {}) {
   const prev = readAutoMemory(folder) ?? {};
   const same = (r) => r.pid === entry.pid && r.started === entry.started;
-  const keep = (r) => r.base === entry.base || (r.end === 'timeout' && now - Date.parse(r.started) < LIMIT_KEEP_MS);
+  const keep = (r) => r.base === entry.base || (r.end === 'timeout' && ranFor(r, now) < LIMIT_KEEP_MS);
   const runs = [...batchRuns(prev).filter((r) => !same(r) && keep(r)), entry].filter((r) => !drop(r));
   return writeAutoMemory(folder, { ...prev, runs: runs.slice(-BATCH_RUNS_KEEP) });
 }
@@ -2246,9 +2252,9 @@ const BATCH_LATE_FACTOR = 1.5;
  */
 function batchProgress({ lock, memory, now = Date.now(), cli = 'ravenseat' }) {
   const run = lock ? batchRuns(memory).find((r) => r.pid === lock.pid && r.end === 'running') : null;
-  if (!run) return null;
+  const gone = ranFor(run, now);
+  if (!run || !Number.isFinite(gone)) return null;
   const min = (ms) => `${Math.round(ms / 60_000)} min`;
-  const gone = now - Date.parse(run.started);
   const est = run.est_s > 0 ? run.est_s * 1000 * Math.max(1, run.gates ?? 1) : null;
   const gates = run.gates > 1 ? ` for ${run.gates} gate runs` : '';
   const text = `the batch of ${run.ids.join(' ')} has gone ${min(gone)} against ${est ? `an estimate of ${min(est)}${gates}` : 'no estimate (no run was measured yet)'}`;
@@ -2265,7 +2271,7 @@ function rawLock(folder, name, now) {
   let mtime;
   try {
     mtime = fs.statSync(file).mtimeMs;
-    const l = JSON.parse(fs.readFileSync(file, 'utf8'));
+    const l = require('./stateFile.js').parseJson(fs.readFileSync(file, 'utf8'));
     if (Number.isInteger(l?.pid) && l.pid > 0) return { ...l, name };
   } catch {
     // error-ignored: no lock file, or one that does not parse (decided below by its time)

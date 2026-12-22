@@ -12,6 +12,8 @@
 // (P1-4.2) `merge --batch --plan --json` prints the plan as one JSON line, which the auto batch's run reads instead of
 // a regex on the text. (P1-6) `merge --batch` reads the time log for t_review while the queue lock is NOT held.
 // (P1-4.3) the auto batch's lock and memory are written whole: a write that dies part way leaves the old file, or none.
+// (BATCH-CLOG-1) the pulse after a batch that hit the time limit, a batch that cannot fit in gates.timeoutSec, and
+// `merge --batch-stop` on a real running batch.
 // Temporary queues and repos only (QUEUE_FOLDER, QUEUE_GIT). Never the main repo.
 // =============================================================
 
@@ -27,6 +29,7 @@ import { seedQueue } from '../../__tests__/helpers/seedQueue';
 const require = createRequire(import.meta.url);
 const BM = require('../../../../plugin/scripts/orchestrator/lib/batchMerge.js');
 const GE = require('../../../../plugin/scripts/orchestrator/lib/gateEvidence.js');
+const { pidAlive } = require('../../../../plugin/scripts/orchestrator/lib/pidIdentity.js');
 /** The temp config's gates, and the setup hash a trusted entry under them carries. */
 const GATES = { quick: ['node check.js'] };
 const SETUP = GE.setupHash(GATES);
@@ -351,6 +354,111 @@ describe('BM-AUDIT-2: the batch merge CLI (temp repos)', { concurrent: true, tim
       expect(row.base).toBe(mainHead);
       expect(row.gateBase).toBe(mainHead);
       expect(row.run).toBe(BM.filesRunEnv({}, { base: mainHead }).QUEUE_GATE_RUN);
+    }
+  });
+});
+
+// The rules are pure and locked in batchClog.test.ts; these run the commands once for real, so the wiring is checked too
+// (which file the memory is in, which locks the stop reads, what the pulse prints).
+describe('BATCH-CLOG-1: a batch that gives no verdict (temp repos)', { concurrent: true, timeout: 240_000 }, () => {
+  const memoryOf = (folder: string) => JSON.parse(fs.readFileSync(path.join(folder, 'auto-batch.json'), 'utf8'));
+  /** Waits until `check` holds, at most `ms`. */
+  const until = async (check: () => boolean, ms: number) => {
+    const end = Date.now() + ms;
+    while (!check() && Date.now() < end) await new Promise((r) => setTimeout(r, 100));
+    return check();
+  };
+
+  it('after a time limit one more ready task starts no batch on that head; the pulse names the single merges', async () => {
+    const runnerText = (folder: string) => [
+      "import fs from 'node:fs';",
+      'export default ({ step }) => {',
+      "  if (step !== 'batch-gate') return { code: 0, out: 'ALL GREEN' };",
+      `  fs.appendFileSync(${JSON.stringify(path.join(folder, 'gate-runs.txt'))}, 'x');`,
+      "  return { code: 1, out: 'TIMEOUT: 1 of 1 gate(s) --full stopped at the time budget (3600 s, gates.timeoutSec); not green' };",
+      '};',
+      '',
+    ].join('\n');
+    const p = project(['A', 'B', 'C', 'D', 'E', 'F'], { missing: ['F'], merge: { autoBatch: 3 }, env: { RAVENSEAT_AUTO_BATCH: 'inline' }, runnerText });
+    const gateRuns = () => fs.readFileSync(path.join(p.folder, 'gate-runs.txt'), 'utf8').length;
+    const head = p.head();
+    const first = await p.run('pulse-check');
+    expect(first.out).toMatch(/AUTO BATCH started for A B C D E /);
+    expect(gateRuns()).toBe(1);
+    expect(memoryOf(p.folder).runs).toMatchObject([{ ids: ['A', 'B', 'C', 'D', 'E'], end: 'timeout', kind: 'full' }]);
+
+    // F gets its green gate: six ready now, a new set of tasks on the same head.
+    const evidence = path.join(p.folder, 'gate-evidence.json');
+    const store = JSON.parse(fs.readFileSync(evidence, 'utf8'));
+    store.entries.push({ ...store.entries.find((e: { id: string }) => e.id === 'ge-A'), id: 'ge-F', sha: p.tips.F });
+    fs.writeFileSync(evidence, JSON.stringify(store));
+    const second = await p.run('pulse-check');
+    expect(gateRuns()).toBe(1);
+    expect(second.out).not.toMatch(/AUTO BATCH started|merge --batch --plan/);
+    expect(second.out).toMatch(/NO NEW BATCH: the batch of A B C D E hit the gate's time limit on this base head\. Next, one at a time: \S+ merge A --wait, then the same for B C D E F\./);
+    expect(second.status).toBe(13);
+    expect(p.head()).toBe(head);
+  });
+
+  it('a batch whose estimate is over gates.timeoutSec is not started, and the plan says SOLO with why', async () => {
+    const p = project(['A', 'B'], { mode: 'off', config: { gates: { ...GATES, timeoutSec: 3600 } } });
+    const rows = [
+      { time: '2026-12-16T20:51:15.380Z', via: 'test-phases', phase: 'main', mode: 'full', picked: 705, run_s: 3013.8, exit: 0 },
+      { time: '2026-12-21T20:51:15.380Z', via: 'test:changed', mode: 'some', gate: true, picked: 9, total: 900, run_s: 30, exit: 0 },
+    ];
+    fs.writeFileSync(path.join(p.folder, 'test-runs.jsonl'), rows.map((r) => `${JSON.stringify(r)}\n`).join(''));
+    const r = await p.run('merge', '--batch', 'A', 'B');
+    expect(r.out).toMatch(/NOT STARTED: one gate run takes about 64\.\d min, and gates\.timeoutSec stops it at 60\.0 min/);
+    expect(r.out).toMatch(/merge A, then the same for B/);
+    expect(r.status).toBe(1);
+    expect((await p.run('merge', '--batch', '--plan', 'A', 'B')).out).toMatch(/VERDICT: SOLO A B \(one gate run takes about 64/);
+  });
+
+  it('a real batch over 1.5 times its estimate is an ACTION, and --batch-stop ends only its own processes', async () => {
+    // The batch gate is a real child that writes its pid and waits.
+    const child = "require('node:fs').writeFileSync(process.env.QUEUE_FOLDER + '/gate.pid', String(process.pid)); setTimeout(() => {}, 180000)";
+    const runnerText = () => [
+      "import { spawnSync } from 'node:child_process';",
+      'export default ({ step }) => {',
+      `  if (step === 'batch-gate') spawnSync(process.execPath, ['-e', ${JSON.stringify(child)}], { windowsHide: true });`,
+      "  return { code: 0, out: 'ALL GREEN' };",
+      '};',
+      '',
+    ].join('\n');
+    const p = project(['A', 'B'], { mode: 'off', runnerText });
+    fs.writeFileSync(path.join(p.folder, 'test-runs.jsonl'), `${JSON.stringify({ via: 'vitest', mode: 'full', run_s: 1200 })}\n`);
+    const head = p.head();
+    // hermetic-env: a process that is no part of the batch, with cleanEnv's environment; it must live through the stop
+    const other = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 180000)'], { env: cleanEnv({}), stdio: 'ignore', windowsHide: true });
+    try {
+      const batch = p.run('merge', '--batch', 'A', 'B');
+      const file = path.join(p.folder, 'gate.pid');
+      expect(await until(() => fs.existsSync(file) && Number(fs.readFileSync(file, 'utf8')) > 0, 90_000)).toBe(true);
+      const gatePid = Number(fs.readFileSync(file, 'utf8'));
+      const m = memoryOf(p.folder);
+      expect(m.runs).toMatchObject([{ ids: ['A', 'B'], end: 'running', est_s: 1200 }]);
+
+      // The batch began 31 minutes ago (its own entry moved back), with merge.autoBatch off.
+      m.runs[0].started = new Date(Date.now() - 31 * 60_000).toISOString();
+      fs.writeFileSync(path.join(p.folder, 'auto-batch.json'), JSON.stringify(m));
+      const pulse = await p.run('pulse-check');
+      expect(pulse.out).toMatch(/ACTION BATCH LATE: the batch of A B has gone 31 min against an estimate of 20 min/);
+      expect(pulse.out).toContain('merge --batch-stop');
+      expect(pulse.status).toBe(13);
+
+      const stop = await p.run('merge', '--batch-stop');
+      expect(stop.out).toContain(`STOPPED the batch (pid ${m.runs[0].pid})`);
+      expect(stop.status).toBe(0);
+      await batch;
+      expect(await until(() => !pidAlive(gatePid), 15_000)).toBe(true);
+      expect(pidAlive(other.pid as number)).toBe(true);
+      for (const f of ['batch-run.lock', 'auto-batch.lock']) expect(fs.existsSync(path.join(p.folder, f))).toBe(false);
+      expect(p.head()).toBe(head);
+      for (const id of ['A', 'B']) expect(p.find(id)?.status).toBe('review');
+      expect(memoryOf(p.folder).runs).toMatchObject([{ ids: ['A', 'B'], end: 'stopped' }]);
+      expect((await p.run('merge', '--batch-stop')).out).toMatch(/No batch is running/);
+    } finally {
+      other.kill();
     }
   });
 });
