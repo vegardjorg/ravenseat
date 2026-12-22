@@ -597,9 +597,13 @@ function ownerYesForRound(o, queue) {
   const open = (Array.isArray(o.review_items) ? o.review_items : []).filter((x) => x?.status === 'open' && x.mark !== 'defer');
   if (!open.length) return null;
   const fixes = (Array.isArray(o.resumed) ? o.resumed : []).filter((r) => r?.reason === 'fix');
-  const since = Math.max(...[o.review_at ?? o.delivered, ...fixes.map((r) => r.time)].map((t) => Date.parse(t ?? '')));
-  if (!Number.isFinite(since)) return null; // Math.max gives NaN for one unreadable time
-  const later = (t) => Date.parse(t ?? '') > since;
+  const times = [o.review_at ?? o.delivered, ...fixes.map((r) => r.time)].map((t) => Date.parse(t ?? '')); // node-safety-ok: checked with Number.isFinite on the next line
+  if (!times.every(Number.isFinite)) return null;
+  const since = Math.max(...times);
+  const later = (t) => {
+    const ms = Date.parse(t ?? '');
+    return Number.isFinite(ms) && ms > since;
+  };
   const OFA = require('./ownedFilesAdd.js');
   const granted = (Array.isArray(o.remarks) ? o.remarks : []).some((r) => {
     const one = { remarks: [r] };
