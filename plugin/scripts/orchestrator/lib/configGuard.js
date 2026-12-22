@@ -31,8 +31,10 @@ function segments(command) {
 /** The built-in shapes: [kind, regular expression on one segment]. */
 const SHAPES = Object.freeze([
   // git with any global options (-C <dir>, -c k=v, --no-pager ...), then push; or an alias defined as push on the line.
-  // An option value may be quoted with spaces in it (git -C "C:\My Repo" push).
-  ['push', /(^|[\s"'\\/])git(\.exe)?(\s+(-C|-c|--git-dir|--work-tree)\s+("[^"]*"|'[^']*'|\S+)|\s+-\S+)*\s+push\b|\balias\.[^=\s]+=!?\s*push\b/i],
+  // An option value may be quoted with spaces in it (git -C "C:\My Repo" push). Each word has one reading, or n options
+  // cost 2^n steps (GATE-40): a bare value is no whole quoted word and no word that starts with a dash (that is a flag);
+  // quotes inside a bare value (-c user.name="x") still count.
+  ['push', /(^|[\s"'\\/])git(\.exe)?(\s+(-c|--git-dir|--work-tree)\s+("[^"]*"|'[^']*'|(?!-\S|"[^"]*"\s|'[^']*'\s)\S+)|\s+-\S+)*\s+push\b|\balias\.[^=\s]+=!?\s*push\b/i],
   ['migration', /\bmigrate\b|\bmigration\s+(up|apply|run|deploy|repair)\b|\bdb\s*:?\s*(push|reset|deploy|migrate|upgrade)\b|\balembic\s+(upgrade|downgrade)\b|\b(flyway|liquibase)\b/i],
   ['deploy', /\bdeploy\b|\bvercel\b[^]*--prod\b|\b(terraform|tofu)\s+(apply|destroy)\b|\bkubectl\s+(apply|delete|rollout)\b|\bhelm\s+(install|upgrade|uninstall)\b|\bpulumi\s+(up|destroy)\b|\beas\s+(submit|update)\b|\b(npm|pnpm|yarn)\s+publish\b/i],
 ]);

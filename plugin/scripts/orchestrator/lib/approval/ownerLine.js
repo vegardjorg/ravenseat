@@ -120,9 +120,9 @@ function applyFileNamed(call, line, { read = null } = {}) {
 /**
  * OWNER-LINE-3 r1 (S-M1): an id word (T-1, KS-S5-REST-1, TOKEN-POLL-HINT): a letter first, at least one hyphen.
  * OWNER-LINE-LLM-1 (FR-131): a dotted round suffix with a digit in it (AUD-B3-5.fixcap3, CTX-MAP-LANG-1.plateau1) is
- * part of the id; a file name (my-file.ts) is not.
+ * part of the id; a file name (my-file.ts) is not. No digit before the required one, or n suffixes cost 2^n (GATE-40).
  */
-const ID_TOKEN = /^[A-Za-z][A-Za-z0-9_]*(?:-[A-Za-z0-9_]+)+(?:\.[A-Za-z0-9_]*\d[A-Za-z0-9_]*)*$/;
+const ID_TOKEN = /^[A-Za-z][A-Za-z0-9_]*(?:-[A-Za-z0-9_]+)+(?:\.[A-Za-z_]*\d[A-Za-z0-9_]*)*$/;
 
 /**
  * OWNER-LINE-LLM-1 (FR-131): one word cut from a line: a dotted id stays whole, any other dot splits it; edges trimmed.
@@ -357,7 +357,7 @@ function askedIds(text, call = null, ids = []) {
   const whole = wholeIds(call, ids);
   for (const w of String(text ?? '').split(/[^A-Za-z0-9_.-]+/).flatMap((x) => idWords(x, whole))) {
     const known = w.includes('.') && !ID_TOKEN.test(w) && queueKnows(call, w);
-    if (known || /^[A-Z][A-Z0-9_]*(?:-[A-Z0-9_]+)+(?:\.[A-Za-z0-9_]*\d[A-Za-z0-9_]*)*$/.test(w)) out.add(w.toLowerCase());
+    if (known || /^[A-Z][A-Z0-9_]*(?:-[A-Z0-9_]+)+(?:\.[A-Za-z_]*\d[A-Za-z0-9_]*)*$/.test(w)) out.add(w.toLowerCase());
   }
   return out;
 }

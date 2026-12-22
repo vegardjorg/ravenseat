@@ -6,8 +6,8 @@
 // How: the regexes of the hooks and of every file they load are collected, literals from the source and `new RegExp(...)`
 // at module level by recording the constructor while the module loads. For each unbounded group, sample words are made
 // from the group itself, and a small matcher counts how many ways each word (and each pair of words) can be read, with
-// lookaheads. Two ways is red. It counts readings and never measures time, so a busy machine changes nothing. No child
-// process, no network.
+// lookaheads. Two ways is red. The scan counts readings and never measures time, so a busy machine changes nothing. No
+// child process, no network. The regexes fixed by REGEX-2N-FIX-1 also have a table of lines and a time limit (last tests).
 //
 // Not caught: a RegExp built inside a function, a word only three or more iterations long shows, a group with a
 // backreference, a bounded repeat ({0,20}), and polynomial (n^2) backtracking such as \s*\s*.
@@ -17,6 +17,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import vm from 'node:vm';
 import { createRequire } from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
@@ -31,14 +32,9 @@ const espree = fromEslint('espree');
 
 /**
  * Groups that may keep two readings, each with its reason. Key: repo-relative path, a bar and the start of the group's
- * source. The three below were found by this gate and do backtrack 2^n (about 1 s at 24 repeats, twice that
- * for each one more); GATE-40 owns only this file, so REGEX-2N-FIX-1 fixes them and takes the entries out.
+ * source. Empty: every group found so far has been fixed.
  */
-const EXCEPTIONS = new Map([
-  [String.raw`plugin/scripts/orchestrator/lib/configGuard.js|(\s+(-C|-c|--git-dir|--work-tree)\s+("[^"]*"|'[^']*'|\S+)|\s+-\S+)*`, 'REGEX-2N-FIX-1: a quoted option value is also a \\S+ word; read only when queue.config.json does not parse'],
-  [String.raw`plugin/scripts/orchestrator/lib/approval/ownerLine.js|(?:\.[A-Za-z0-9_]*\d[A-Za-z0-9_]*)*`, 'REGEX-2N-FIX-1: any digit of a suffix can be the required one (two regexes, ID_TOKEN and askedIds)'],
-  [String.raw`plugin/scripts/orchestrator/lib/deltaClass.js|(?:\/\*.*?\*\/\s*)*`, 'REGEX-2N-FIX-1: .*? can run past a comment end; it reads test source, not a shell line'],
-]);
+const EXCEPTIONS = new Map();
 /** The exception for a group, or undefined. */
 const exceptionFor = (file, group) => [...EXCEPTIONS.keys()].find((k) => `${file}|${group}`.startsWith(k));
 
@@ -366,3 +362,90 @@ test('no repeated regex group in a hook, or in a file a hook loads, gives one wo
   );
   assert.deepEqual([...EXCEPTIONS.keys()].filter((k) => !used.has(k)), [], 'EXCEPTIONS entries that no longer match: remove them');
 });
+
+/** Test markers, put together here so that no line of this file reads as one. */
+const [ONLY, SKIP] = [['on', 'ly'], ['sk', 'ip']].map((p) => p.join(''));
+
+/**
+ * The regexes REGEX-2N-FIX-1 fixed. `has`: a text only that regex holds; `before`: the regex before the fix; `yes` and
+ * `no`: lines that match and lines that do not, before and after; `slow`: near misses, a head, a repeated word, a tail.
+ */
+const FIXED = [
+  {
+    file: 'configGuard.js',
+    has: '--work-tree',
+    before: /(^|[\s"'\\/])git(\.exe)?(\s+(-C|-c|--git-dir|--work-tree)\s+("[^"]*"|'[^']*'|\S+)|\s+-\S+)*\s+push\b|\balias\.[^=\s]+=!?\s*push\b/i,
+    yes: [
+      'git push', 'git.exe push origin main', '/usr/bin/git push', 'git -C "C:\\My Repo" push', "git -C 'my repo' push origin main",
+      'git -C "" push', 'git -C repo --no-pager push', 'git -c user.name="x" push', 'git -c "a=b"c push', "git -C 'it'\\''s' push", 'git -C "open push',
+      'git -C - push', 'git -C --no-pager push', 'git -C -C repo push', 'git -C push', 'git --git-dir .git --work-tree . push',
+      'git --git-dir=.git push', 'git -c alias.p=push p',
+    ],
+    no: ['git status', 'git -C "C:\\My Repo" status', 'git -C repo log push', 'git -c core.pager=cat log', 'git pushy', 'legit push', 'git -C "" -C ""'],
+    slow: [['git', ' -C ""', ''], ['git', ' -C "a -b"', ''], ['git', ' -C -C', ''], ['git', ' -C "a', ''], ['', 'git -C ', '']],
+  },
+  {
+    file: 'approval/ownerLine.js',
+    has: String.raw`^[A-Za-z][A-Za-z0-9_]*(?:-[A-Za-z0-9_]+)+(?:\.[A-Za-z`,
+    before: /^[A-Za-z][A-Za-z0-9_]*(?:-[A-Za-z0-9_]+)+(?:\.[A-Za-z0-9_]*\d[A-Za-z0-9_]*)*$/,
+    yes: ['T-1', 'KS-S5-REST-1', 'token-poll-hint', 'AUD-B3-5.fixcap3', 'CTX-MAP-LANG-1.plateau1', 'A-1.11', 'A-1.r2.3x_4', 'A-1._1a'],
+    no: ['T1', 'my-file.ts', 'A-1.', 'A-1..1', 'A-1.r2.md', 'A-1.11-', '1-A', 'A-1.r 2'],
+    slow: [['A-1', '.11', '-'], ['A-1.', '1', '-'], ['A-1', '.a1b2', '.x'], ['A', '-1', '.']],
+  },
+  {
+    file: 'approval/ownerLine.js',
+    has: '^[A-Z][A-Z0-9_]*(?:-',
+    before: /^[A-Z][A-Z0-9_]*(?:-[A-Z0-9_]+)+(?:\.[A-Za-z0-9_]*\d[A-Za-z0-9_]*)*$/,
+    yes: ['T-12', 'KS-S5-REST-1', 'AUD-B3-5.fixcap3', 'A-1.11', 'A-1.r2.3x_4'],
+    no: ['follow-up', 'T-12.md', 'T-12.write', 'A-1.', 'A-1.11-', 'token-poll-1'],
+    slow: [['A-1', '.11', '-'], ['A-1.', '1', '-'], ['A-1', '.a1b2', '.x'], ['A', '-1', '.']],
+  },
+  {
+    file: 'deltaClass.js',
+    has: 'xdescribe',
+    before: /\.\s*(only|skip|todo|skipIf|runIf|fails)\b|\[\s*['"`](only|skip|todo|skipIf|runIf|fails)['"`]\s*\]|\b(xit|xtest|xdescribe|fit|fdescribe)\s*\(|(?:^|[{,(])\s*(?:\/\*.*?\*\/\s*)*['"`]?(only|skip|todo|fails)['"`]?\s*[:,})]|\b(skip|todo)\s*\(/,
+    yes: [
+      `it.${ONLY}('x', fn)`, `it['${SKIP}']('x')`, `it('x', { ${SKIP}: true }, fn)`, `  ${SKIP}: true,`, `{ /* why */ ${SKIP}: true }`,
+      `{ /* a */ /* b */ "${ONLY}": 1 }`, `{ /**/ ${SKIP} }`, `/* a * b / c **/ ${SKIP},`, `{ /* a\u00e9 */\n  ${ONLY}: true }`, `({ ${SKIP} }) => ${SKIP}()`,
+    ],
+    no: [
+      "it('x', fn)", `{ /* ${SKIP}: */ name: 1 }`, `{ /* open ${SKIP}: true`, `const ${SKIP}ped = 1;`, `{ /* a\nb */ ${ONLY}: 1 }`, `{ /*/ ${SKIP}: 1 }`,
+      '{ /**/ /**/ x: 1 }',
+    ],
+    slow: [['{', '/**/', 'x'], ['{', '/* a */ ', 'x'], ['', ',/*', ''], ['{/*', '*', 'x']],
+  },
+];
+
+/** The regex as it stands in the file now. */
+function regexNow({ file, has: mark }) {
+  const hits = scan(fs.readFileSync(path.join(ORCH, 'lib', file), 'utf8')).literals.filter((l) => l.source.includes(mark));
+  assert.equal(hits.length, 1, `${file}: one regex holds ${mark}`);
+  return new RegExp(hits[0].source, hits[0].flags);
+}
+
+for (const f of FIXED) {
+  test(`${f.file} (${f.has}): matches the same lines as before the fix`, () => {
+    const now = regexNow(f);
+    for (const [lines, want] of [[f.yes, true], [f.no, false]]) {
+      for (const line of lines) {
+        assert.equal(f.before.test(line), want, `before: ${line}`);
+        assert.equal(now.test(line), want, `now: ${line}`);
+      }
+    }
+  });
+
+  test(`${f.file} (${f.has}): under 100 ms on a near miss of 5000 characters`, () => {
+    const re = regexNow(f);
+    for (const [head, word, tail] of f.slow) {
+      const text = head + word.repeat(Math.ceil((5000 - head.length - tail.length) / word.length)) + tail;
+      // vm stops a regex that hangs, so a red run ends. The best of five, so a busy machine does not turn it red.
+      const context = vm.createContext({ re, text });
+      const times = Array.from({ length: 5 }, () => {
+        const start = performance.now();
+        assert.equal(vm.runInContext('re.test(text)', context, { timeout: 2000 }), false);
+        return performance.now() - start;
+      });
+      assert.ok(Math.min(...times) < 100, `${JSON.stringify(word)} repeated: ${Math.min(...times).toFixed(0)} ms`);
+    }
+  });
+}
