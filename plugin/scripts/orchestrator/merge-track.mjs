@@ -269,8 +269,21 @@ function writeWithNewAttempt(file, text) {
 // --allow-guard overrides and is logged. The logic and the rules are in lib/mergeGuard.js, the list in
 // config().protectedPaths. The diff is HEAD...<branch> (the branch's own changes since the fork point), so base branch
 // commits merged into the branch are not counted as the track's.
-/** The files the guard's diff names (a moved file by both names): what the merge writes, for the user's own work check. */
+/**
+ * The files the merge writes, from the guard's diff, for the user's own work check: the list `git diff --name-only -z`
+ * gives (a moved file by its new name only, each path byte for byte, never trimmed as lib/mergeGuard.js readDiff does).
+ */
 let incomingFiles = null;
+function newNames(nameStatusZ) {
+  const fields = nameStatusZ.split('\0');
+  const out = [];
+  for (let i = 0; fields[i]; ) {
+    i += /^[RC]/.test(fields[i]) ? 2 : 1; // a rename or a copy: the old name first, then the new one
+    if (fields[i]) out.push(fields[i]);
+    i += 1;
+  }
+  return out;
+}
 {
   const G = require('./lib/mergeGuard.js');
   const { dataFolder, timeLog } = require('./lib/queueConfig.js');
@@ -306,7 +319,7 @@ let incomingFiles = null;
     process.exit(2);
   }
   const changes = G.readDiff(diff.stdout);
-  incomingFiles = changes.flatMap((c) => c.paths);
+  incomingFiles = newNames(diff.stdout);
   const guard = G.assessGuard({
     changes,
     ownedFiles: task?.owned_files ?? [],

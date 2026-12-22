@@ -47,6 +47,11 @@ function traced(p: ReturnType<typeof project>, script: string, args: string[], c
 const lastGateRow = (p: ReturnType<typeof project>) =>
   fs.readFileSync(path.join(p.folder, 'times.jsonl'), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l) as Record<string, unknown>).filter((r) => r.event === 'gate').at(-1);
 
+/** A git identity merge-track's identity guard takes, in the temporary repo. */
+function owner(p: ReturnType<typeof project>) {
+  for (const [k, v] of [['user.name', 'Merge Track Owner'], ['user.email', 'owner@ravenseat.dev'], ['commit.gpgsign', 'false']]) p.g(['config', k, v]);
+}
+
 // MERGE-GATE-GIT-1: a fixed git fact is asked once per run; what a step can change is asked anew after it.
 describe('the git calls of one run', () => {
   const quick = ['--quick', '--evidence', '--track', 'A'];
@@ -92,10 +97,10 @@ describe('the git calls of one run', () => {
     }
   });
 
-  it('merge-track.mjs merges a clean track with at most 22 git calls (30 before), and a branch that is gone stops as before', () => {
+  it('merge-track.mjs merges a clean track with at most 14 git calls (30 before), and a branch that is gone stops as before', () => {
     const p = project({ gates: { quick: [GATE] } });
     p.commitOk();
-    for (const [k, v] of [['user.name', 'Merge Track Owner'], ['user.email', 'owner@ravenseat.dev'], ['commit.gpgsign', 'false']]) p.g(['config', k, v]);
+    owner(p);
     const gone = traced(p, 'merge-track.mjs', ['queue/B', '--keep-worktree'], p.repo);
     expect(gone.code, gone.out).toBe(2);
     expect(gone.stderr).toContain('Not merged: queue/B is not a branch or commit here.');
@@ -104,7 +109,66 @@ describe('the git calls of one run', () => {
     expect(r.code, r.out).toBe(0);
     expect(p.g(['rev-parse', 'HEAD^2'])).toBe(tip);
     expect(r.stdout).toContain(`Merged and committed by git merge: ${p.g(['log', '--oneline', '-1'])}`);
-    expect(r.calls.length, r.calls.join('\n')).toBeLessThanOrEqual(22);
+    expect(r.calls.length, r.calls.join('\n')).toBeLessThanOrEqual(14);
+  });
+
+  it('merge-track.mjs: a before.merge hook that commits moves HEAD, and the user\'s work is checked against the files of the new HEAD', () => {
+    const hook = path.join('.ravenseat', 'hooks', 'commit.mjs');
+    const p = project({ gates: { quick: [GATE] }, hooks: { 'before.merge': [{ cmd: [process.execPath, hook], required: true }] } });
+    owner(p);
+    // The branch changes README.md and takes it back: HEAD...tip does not name it until the first of the two is in HEAD.
+    const readme = path.join(p.worktree, 'README.md');
+    fs.writeFileSync(readme, 'changed\n');
+    p.g(['commit', '-q', '-am', 'change'], p.worktree);
+    const first = p.tip();
+    fs.writeFileSync(readme, 'start\n');
+    p.g(['commit', '-q', '-am', 'back'], p.worktree);
+    expect(p.g(['diff', '--name-only', 'develop...queue/A'])).toBe('lib/A.ts');
+    // The hook puts that first commit into HEAD with a merge commit, and leaves the user's README.md alone.
+    fs.mkdirSync(path.join(p.folder, '.ravenseat', 'hooks'), { recursive: true });
+    fs.writeFileSync(
+      path.join(p.folder, hook),
+      [
+        "import { execFileSync } from 'node:child_process';",
+        `const g = (...a) => execFileSync('git', ['-C', ${JSON.stringify(p.repo)}, ...a], { encoding: 'utf8' }).trim();`,
+        `const sha = g('commit-tree', '${first}^{tree}', '-p', 'HEAD', '-p', '${first}', '-m', 'from the hook');`,
+        "g('reset', '-q', sha);",
+        "g('checkout', '-q', '--', 'lib/A.ts');",
+        "console.log('{}');",
+        '',
+      ].join('\n'),
+    );
+    const before = p.g(['rev-parse', 'HEAD']);
+    const mine = path.join(p.repo, 'README.md');
+    fs.writeFileSync(mine, 'my own work\n');
+    const r = traced(p, 'merge-track.mjs', ['queue/A', '--tip', p.tip(), '--keep-worktree'], p.repo);
+    expect(p.g(['rev-parse', 'HEAD^1']), r.out).toBe(before); // the hook's commit, and no merge on top of it
+    expect(p.g(['log', '-1', '--format=%s'])).toBe('from the hook');
+    expect(r.code, r.out).toBe(1);
+    expect(r.stderr).toContain('Not merged: queue/A changes files that have uncommitted work in this checkout: README.md.');
+    expect(r.calls.filter((c) => / merge(-tree)? /.test(c)), 'git merge never starts').toEqual([]);
+    expect(fs.readFileSync(mine, 'utf8')).toBe('my own work\n');
+  });
+
+  it('merge-track.mjs: a file the branch renames counts by its new name only, spaces and all, in the check of the user\'s work', () => {
+    const p = project({ gates: { quick: [GATE] } });
+    owner(p);
+    p.g(['mv', 'README.md', ' GUIDE.md'], p.worktree);
+    p.g(['commit', '-q', '-m', 'rename'], p.worktree);
+    const args = ['queue/A', '--tip', p.tip(), '--keep-worktree'];
+    const mine = path.join(p.repo, ' GUIDE.md');
+    fs.writeFileSync(mine, 'my own guide\n');
+    const stopped = traced(p, 'merge-track.mjs', args, p.repo);
+    expect(stopped.code, stopped.out).toBe(1);
+    expect(stopped.stderr).toContain('uncommitted work in this checkout:  GUIDE.md (untracked).');
+    expect(fs.readFileSync(mine, 'utf8')).toBe('my own guide\n');
+    // The old file deleted on disk is in nobody's way: git merges, and so does this.
+    fs.rmSync(mine);
+    fs.rmSync(path.join(p.repo, 'README.md'));
+    const merged = traced(p, 'merge-track.mjs', args, p.repo);
+    expect(merged.code, merged.out).toBe(0);
+    expect(p.g(['rev-parse', 'HEAD^2'])).toBe(p.tip());
+    expect(fs.existsSync(mine)).toBe(true);
   });
 });
 
