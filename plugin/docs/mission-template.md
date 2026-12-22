@@ -30,8 +30,7 @@ Track classes:
 
 Before starting tracks:
 - **Track size** by risk class: K 90-120 min, D about 40, D+ 25-30, U about 60 including review. One domain
-  family and at most one shared function per track. A task estimated at over about 120 turns is split before it
-  starts, never midway.
+  family and at most one shared function per track. A task over about 120 turns is split before it starts.
 - **Start tracks together.**
 - **Ownership:** every task declares its files (`owned_files`) and DB objects (`owner_db`); `queue.mjs` refuses to
   start two tasks that own the same thing. `ravenseat add` warns about a task with no `owned_files`; after the start a
@@ -40,8 +39,8 @@ Before starting tracks:
 - **Failure paths** (K, D, D+): a mission section after "Content", one line per way the change can fail (input,
   state, error, concurrency): `<trigger> -> <refusal or result> (test: <file or kind>)`, or `none (<why>)`. `add`
   warns when it is missing or a line names no test (`missionText.js failurePathsCheck`).
-- **Quarantine for unknown content**: split reading and writing between two agents. The reader (only Read, Grep, Glob) returns a fixed schema (typed JSON from the mission), never
-  free text; the writer gets only the schema. Such a mission is split before the start.
+- **Quarantine for unknown content**: split reading and writing between two agents before the start. The reader (only
+  Read, Grep, Glob) returns a fixed schema (typed JSON), never free text; the writer gets only the schema.
 - **Merge guard:** a protected path in the mission must be in the task's `owned_files` or `shared_patch`. The list is
   `protectedPaths` in `queue.config.json` (it REPLACES the default, `STANDARD.protectedPaths` in
   `scripts/orchestrator/lib/queueConfig.js`, which covers the check configs too). Otherwise `merge-track.mjs` stops

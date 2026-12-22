@@ -226,10 +226,12 @@ describe('BATCH-LOCK-TIDY-1: a red overload stop in the batch gate starts no cul
     expect(r.stop).toContain('merge these tasks one at a time');
   });
 
-  it('nor does one beside a real red; a plain red still starts it', async () => {
+  it('OVERLOAD-RED-1: one beside a real red is a red, with no guess about the red gate; a plain red still starts it', async () => {
     const { overloadClosing } = await import('../../../../plugin/scripts/orchestrator/cli/gates/overload.mjs');
     const mixed = overloadClosing({ ...stop, failedCount: 2, failedGates: ['npm run lint', 'npm test'], repeated: null });
-    expect(BM.gateVerdict({ code: 1, out: mixed }).notRun).toContain('overloaded machine');
+    const verdict = BM.gateVerdict({ code: 1, out: mixed });
+    expect(verdict).toMatchObject({ ok: false, failed: [] });
+    expect(verdict.notRun).toBeUndefined();
     expect(BM.gateVerdict({ code: 1, out: 'RED: 1 of 2 gate(s) --quick failed (9 s)' }).notRun).toBeUndefined();
   });
 });
