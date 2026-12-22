@@ -208,13 +208,13 @@ const GUARDED_NAME = /^(?:(?:away|queued-asks)\.json|away-bind\.(?:key|spent))(?
 
 /**
  * The guarded file a Write, Edit or NotebookEdit targets in the data folder, or null. Paths compared the way the
- * write guard compares them (lib/pathKey.js: the real path, case folded on win32 and darwin).
+ * write guard compares them (lib/pathKey.js: the name as Windows opens it, the real path, case folded on win32 and darwin).
  */
 function guardsFile(filePath, folder, { platform = process.platform } = {}) {
   if (!filePath || !folder) return null;
   const PK = require('./pathKey.js');
-  const dataKey = PK.key(folder, { platform });
-  for (const k of PK.keys(filePath, { platform })) {
+  const dataKey = PK.key(PK.asOpened(folder, { platform }), { platform });
+  for (const k of PK.keys(PK.asOpened(filePath, { platform }), { platform })) {
     const name = path.posix.basename(k);
     if (GUARDED_NAME.test(name) && path.posix.dirname(k) === dataKey) return name;
   }

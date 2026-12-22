@@ -65,20 +65,22 @@ const bare = (t) => (typeof t === 'string' && t ? t.replace(/^ravenseat:/, '') :
 // `claude.md` on macOS is the `CLAUDE.md` it overwrites. absOf is only for what a message shows and for joining.
 const PK = require('./pathKey.js');
 const absOf = (p, platform = process.platform) => PK.abs(p, { platform });
-const norm = (p, platform = process.platform) => PK.key(p, { platform });
+// WIN-NAMES-ALL-1: each name as Windows opens it (CLAUDE.md. is CLAUDE.md there).
+const norm = (p, platform = process.platform) => PK.key(PK.asOpened(p, { platform }), { platform });
 
 /**
  * The control file kind of a path (KIND), or null.
- * @param {string} file absolute (or relative to the process cwd)
+ * @param {string} written the file as written, absolute (or relative to the process cwd)
  * @param {{ mainTree: string, scriptsDir?: string|null, configFile?: string|null, platform?: string }} where
  */
-function controlKind(file, { mainTree, scriptsDir = null, configFile = null, platform = process.platform } = {}) {
-  if (!file || !mainTree) return null;
+function controlKind(written, { mainTree, scriptsDir = null, configFile = null, platform = process.platform } = {}) {
+  if (!written || !mainTree) return null;
   const o = { platform };
+  const file = PK.asOpened(written, o);
   // Each form of the path (PK.keys): as written below real folders, and fully resolved (a link to a control file).
-  if (configFile && PK.keys(file, o).includes(PK.key(configFile, o))) return KIND.config;
-  if (scriptsDir && PK.inside(file, scriptsDir, o)) return KIND.scripts;
-  for (const rel of PK.rels(file, mainTree, o)) {
+  if (configFile && PK.keys(file, o).includes(norm(configFile, platform))) return KIND.config;
+  if (scriptsDir && PK.inside(file, PK.asOpened(scriptsDir, o), o)) return KIND.scripts;
+  for (const rel of PK.rels(file, PK.asOpened(mainTree, o), o)) {
     const kind = relKind(rel);
     if (kind) return kind;
   }

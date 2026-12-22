@@ -281,10 +281,18 @@ function globSegment(seg) {
 /**
  * PERM-12B r4: the place ('t' transcript folder, 's' spent record) a write target can reach, or null: the place, inside
  * it, or above it for a remove (any write for 't'); globs match per segment; without cwd a relative path matches ends.
+ * WIN-NAMES-ALL-1: on win32 the names as Windows opens them count too (cmd writes x. to x). Both readings are checked,
+ * since a colon in a glob ([o:]*) is no stream.
  */
 function targetReach(target, kind, { places, cwd, platform }) {
   let form = shellPathForm(target.replace(/^~(?=\/|\\|$)/, () => require('node:os').homedir()), platform);
   if (!isAbsForm(form) && cwd) form = shellPathForm(`${cwd}/${form}`, platform);
+  const opened = require('../pathKey.js').windowsNames(form, platform);
+  return formReach(form, kind, places) ?? (opened === form ? null : formReach(opened, kind, places));
+}
+
+/** targetReach for one reading of the path (a shellPathForm). */
+function formReach(form, kind, places) {
   const glob = GLOB.test(form);
   for (const [name, place] of places) {
     const above = kind === 'remove' || name === 't';
