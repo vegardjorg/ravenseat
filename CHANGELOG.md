@@ -73,6 +73,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - A launched Codex or Antigravity run that reports an error, such as a reconnect, and then finishes is now read as finished with its result and token use. A run that ends on the error still counts as failed.
 - Undo of a merge whose last steps still run now says to wait for them, a merge stopped by a raised baseline names the flag that carries your yes, and undo of the Antigravity setup refuses a backup copy that changed since the install.
 - The alert for a waiting dialog is no longer cancelled by other messages in the session, the pulse no longer asks for a fix round that is already running or delivered, and an old test that only times out is reported as not run instead of as a changed test.
+- A receive that is running keeps its claim when the disk refuses to read it (a second receive tries for about a second, then names the file in one NOTE), Decisions shows the card that gets the focus when a row is answered elsewhere, and a question about another fix round goes away once you allowed the round with a file grant.
 
 ### Added
 - Host-neutral RAVENSEAT_PROJECT_DIR and RAVENSEAT_PLUGIN_ROOT are read before CLAUDE_PROJECT_DIR and CLAUDE_PLUGIN_ROOT, with the same checks; gate commands never get RAVENSEAT_PROJECT_DIR.

@@ -318,48 +318,90 @@ describe('claimFile: the receive claim (AUD-B6-5)', () => {
     expect(fs.readdirSync(path.dirname(late))).toEqual([path.basename(late)]);
   });
 
-  // autonomi-RV11 (review of RV9, tests M1/L1): a claim whose read throws (raw null) is judged again under the takeover
-  // lock. The locked age recheck is the only guard against deleting a claim that turned fresh, and a locked read that
-  // finds it gone (ENOENT) removes nothing.
-  it('an unreadable claim is removed under the lock only when it is still unreadable and still old', async () => {
+  // A refused read (EBUSY, EPERM, EMFILE) says nothing about the claim: a receive that has run for minutes may hold it, so
+  // its age is no reason to take it over. Half written text (above) is what an ended receive leaves.
+  it('a claim the disk refuses to read is never deleted, however old it is', async () => {
     const RC2 = await load();
-    const denied = () => Object.assign(new Error('denied'), { code: 'EACCES' });
-    const gone = () => Object.assign(new Error('gone'), { code: 'ENOENT' });
-    const run = (file: string, reads: (() => Error)[], ages: number[]) => {
-      let r = 0;
-      const seen: number[] = [];
+    const live = JSON.stringify({ pid: 999999, id: 'A' });
+    for (const code of ['EBUSY', 'EPERM', 'EMFILE', 'EACCES']) {
+      const file = claimPath();
+      fs.writeFileSync(file, live);
+      const waits: number[] = [];
+      const refused: object[] = [];
       const out = RC2.claimFile(file, mine, {
-        alive: () => false,
-        tries: 1,
-        wait: () => {},
+        alive: () => true,
+        age: () => RC2.UNREADABLE_STALE_MS + 1,
         read: () => {
-          throw reads[Math.min(r++, reads.length - 1)]();
+          throw Object.assign(new Error('refused'), { code });
         },
-        age: () => {
-          const a = ages[Math.min(seen.length, ages.length - 1)];
-          seen.push(a);
-          return a;
-        },
+        wait: (ms: number) => waits.push(ms),
+        onRefused: (x: object) => refused.push(x),
       });
-      return { out, ages: seen.length };
+      expect(out, code).toBe('unclaimed');
+      expect(fs.readFileSync(file, 'utf8'), code).toBe(live);
+      // Longer than for a half written claim, but it ends: about a second in all.
+      expect(waits, code).toHaveLength(RC2.REFUSED_TRIES - 1);
+      expect(waits.reduce((a, b) => a + b, 0), code).toBe(1100);
+      expect(refused, code).toEqual([{ file, code }]);
+      expect(fs.readdirSync(path.dirname(file)), code).toEqual([path.basename(file)]);
+    }
+  });
+
+  it('a refused read that clears before the last try is judged then, with no NOTE', async () => {
+    const RC2 = await load();
+    for (const [live, want] of [[true, 'live holder'], [false, 'claimed']] as const) {
+      const file = claimPath();
+      fs.writeFileSync(file, JSON.stringify({ pid: 999999, id: 'A' }));
+      const refused: object[] = [];
+      let n = 0;
+      const take = () =>
+        RC2.claimFile(file, mine, {
+          alive: () => live,
+          onLive: () => {
+            throw new Error('live holder');
+          },
+          read: (f: string) => {
+            if (++n < RC2.REFUSED_TRIES) throw Object.assign(new Error('refused'), { code: 'EBUSY' });
+            return fs.readFileSync(f, 'utf8');
+          },
+          wait: () => {},
+          onRefused: (x: object) => refused.push(x),
+        });
+      if (live) expect(take).toThrow(want);
+      else expect(take()).toBe(want);
+      expect(refused).toEqual([]);
+    }
+  });
+
+  it('a half written claim whose read is refused under the takeover lock is kept', async () => {
+    const RC2 = await load();
+    const file = claimPath();
+    fs.writeFileSync(file, '');
+    let n = 0;
+    const out = RC2.claimFile(file, mine, {
+      alive: () => false,
+      tries: 1,
+      age: () => RC2.UNREADABLE_STALE_MS + 1,
+      read: (f: string) => {
+        if (n++) throw Object.assign(new Error('busy'), { code: 'EBUSY' });
+        return fs.readFileSync(f, 'utf8');
+      },
+      wait: () => {},
+    });
+    expect(out).toBe('unclaimed');
+    expect(fs.readFileSync(file, 'utf8')).toBe('');
+  });
+
+  it('recordCommits: the counted commits, and none kept from an earlier round when they are not known', async () => {
+    const RC2 = (await load()) as unknown as { recordCommits: (o: object, gi: object | null) => void };
+    const after = (gi: object | null) => {
+      const o = { id: 'A', received_commits: 7 };
+      RC2.recordCommits(o, gi);
+      return o;
     };
-    const OLD = RC2.UNREADABLE_STALE_MS + 1;
-    // Old when first read, young again under the lock (its receive has just touched it): kept.
-    const fresh = claimPath();
-    fs.writeFileSync(fresh, '');
-    expect(run(fresh, [denied], [OLD, RC2.UNREADABLE_STALE_MS])).toEqual({ out: 'unclaimed', ages: 2 });
-    expect(fs.readFileSync(fresh, 'utf8')).toBe('');
-    // Old both times: removed (the discriminating twin of the case above).
-    const stale = claimPath();
-    fs.writeFileSync(stale, '');
-    expect(run(stale, [denied], [OLD, OLD])).toEqual({ out: 'unclaimed', ages: 2 });
-    expect(fs.existsSync(stale)).toBe(false);
-    // The locked read says ENOENT: not unreadable, so the age is not read again and nothing is removed.
-    const vanished = claimPath();
-    fs.writeFileSync(vanished, '');
-    expect(run(vanished, [denied, gone], [OLD])).toEqual({ out: 'unclaimed', ages: 1 });
-    expect(fs.readFileSync(vanished, 'utf8')).toBe('');
-    expect(fs.readdirSync(path.dirname(vanished))).toEqual([path.basename(vanished)]);
+    expect(after({ commits: 2 })).toEqual({ id: 'A', received_commits: 2 });
+    expect(after({ commits: 0 })).toEqual({ id: 'A', received_commits: 0 });
+    for (const gi of [{ commits: null }, { commits: NaN }, { commits: '2' }, {}, null]) expect(after(gi), JSON.stringify(gi)).toEqual({ id: 'A' });
   });
 
   it('two takers of one stale claim: the takeover lock lets one in, the claim is never hidden (autonomi-RV8/RV9)', async () => {
@@ -479,41 +521,6 @@ describe('claimFile: the receive claim (AUD-B6-5)', () => {
     });
     expect(out).toBe('unclaimed');
     expect(fs.readFileSync(file, 'utf8')).toBe(dead);
-  });
-
-  it('a claim that cannot be read at all and is old is removed under the lock and taken over (autonomi-RV6/RV9)', async () => {
-    const RC2 = await load();
-    const file = claimPath();
-    fs.writeFileSync(file, 'locked');
-    let blocked = true;
-    const out = RC2.claimFile(file, mine, {
-      alive: () => false,
-      age: () => RC2.UNREADABLE_STALE_MS + 1,
-      read: (f: string) => {
-        if (blocked) throw Object.assign(new Error('busy'), { code: 'EBUSY' });
-        return fs.readFileSync(f, 'utf8');
-      },
-      onClaimed: () => {
-        blocked = false;
-      },
-      wait: () => {},
-    });
-    expect(out).toBe('claimed');
-    expect(fs.readFileSync(file, 'utf8')).toBe(mine);
-    expect(fs.readdirSync(path.dirname(file))).toEqual([path.basename(file)]);
-    // Young: kept.
-    const young = claimPath();
-    fs.writeFileSync(young, 'locked');
-    const outYoung = RC2.claimFile(young, mine, {
-      alive: () => false,
-      age: () => RC2.UNREADABLE_STALE_MS,
-      read: () => {
-        throw Object.assign(new Error('busy'), { code: 'EBUSY' });
-      },
-      wait: () => {},
-    });
-    expect(outYoung).toBe('unclaimed');
-    expect(fs.readFileSync(young, 'utf8')).toBe('locked');
   });
 
   it('a claim that becomes readable on a retry is judged then: its live holder refuses, a dead one is taken over', async () => {

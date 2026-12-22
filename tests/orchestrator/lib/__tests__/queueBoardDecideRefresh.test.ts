@@ -191,6 +191,60 @@ describe('Decisions: a steady refresh', () => {
     await flush();
     expect(cards().map((c) => c.dataset.key)).toContain('approve:EX-2');
   });
+
+  it('a held number key on a card answers nothing; the same key pressed anew does', async () => {
+    const down = (repeat: boolean) => card('EX-2').dispatchEvent(new KeyboardEvent('keydown', { key: '1', bubbles: true, repeat }));
+    card('EX-2').focus();
+    down(true);
+    await flush();
+    expect(cards()).toHaveLength(3);
+    expect(document.getElementById('decide-text')).toBeNull();
+    down(false);
+    await flush();
+    expect(cards().map((c) => c.dataset.key)).not.toContain('approve:EX-2');
+    key('u', document.body);
+    await flush();
+    expect(cards()).toHaveLength(3);
+  });
+
+  it('a poll that takes the focused list row or filter tab away brings the card that gets the focus into view', async () => {
+    const seen: (string | undefined)[] = [];
+    const real = HTMLElement.prototype.scrollIntoView;
+    HTMLElement.prototype.scrollIntoView = function (this: HTMLElement) {
+      seen.push(this.dataset.key);
+      main().scrollTop = 77;
+    };
+    try {
+      const three = [task('EX-1'), task('EX-2'), task('EX-3')];
+      const base = dataOf(queueWith([]));
+      const question = { sp: 'Q-9', type: 'question', text: 'Which one?', recommendation: 'A', choices: [{ label: 'A', recommended: true }, { label: 'B' }], direct: [], count: 0, minutes: 0, focus: null };
+      const onlyQuestion = { ...base, inbox: { ...base.inbox, question: [question], count: 1 } };
+      for (const [version, selector] of [['row', '[data-row="approve:EX-2"]'], ['tab', '[data-focus="inbox-tab:approve"]']]) {
+        await poll(`${version}-before`, dataOf(queueWith(three)));
+        (document.querySelector(selector) as HTMLElement).focus();
+        main().scrollTop = 420;
+        main().dispatchEvent(new Event('scroll'));
+        seen.length = 0;
+        // The row: EX-2 was answered elsewhere. The tab: every proposal was, and a question came in.
+        await poll(`${version}-after`, version === 'row' ? dataOf(queueWith([three[0], three[2]])) : onlyQuestion);
+        const focused = document.activeElement as HTMLElement;
+        expect(focused.classList.contains('decide-card'), version).toBe(true);
+        expect(seen, version).toEqual([focused.dataset.key]);
+        expect(main().scrollTop, version).toBe(77);
+      }
+      // A focused card that is only built anew does not move the room under the owner.
+      await poll('card-before', dataOf(queueWith(three)));
+      card('EX-3').focus();
+      main().scrollTop = 420;
+      main().dispatchEvent(new Event('scroll'));
+      seen.length = 0;
+      await poll('card-after', dataOf(queueWith([three[0], three[1], task('EX-3', { title: 'Renamed' })])));
+      expect(document.activeElement).toBe(card('EX-3'));
+      expect([seen, main().scrollTop]).toEqual([[], 420]);
+    } finally {
+      HTMLElement.prototype.scrollIntoView = real;
+    }
+  });
 });
 
 describe('Decisions: the focus as a small chip', () => {

@@ -113,6 +113,17 @@ const PIPEFAIL = /\s-[A-Za-z]*o\s+pipefail\b/;
 /** `set -e`, `set -euo pipefail`: every command before the last one decides too. */
 const ERREXIT = /\bset\s+-[A-Za-z]*e/;
 
+/** A command before the last pipe that checks nothing itself: it sets the shell up, or prints a file. */
+const SETS_UP = /^(?:set|cd|cat|head|tail)(?:\s|$)/;
+
+/** Does `part` only print files the text before it names (`cat log` after `npm test | tee log`)? Another file is a check. */
+function readsBack(part, before) {
+  if (!/^(?:cat|head|tail)\s/.test(part)) return false;
+  const files = part.split(/\s+/).slice(1).filter((w) => !/^[-+]|^\d+$/.test(w));
+  const named = before.split(/\s+/);
+  return files.length > 0 && files.every((f) => named.includes(f));
+}
+
 /** Does the last pipe stage only pass text on? `first` is the commands that feed the pipe, null when there is no pipe. */
 function passesOn(word, first) {
   if (PASS_THROUGH.test(word)) return true;
@@ -226,11 +237,14 @@ function doneWhenWarning(id, command, { packageJson = null, root = null } = {}) 
   if (noOp(cmd)) return nothing;
   // L1 (fix round 1): the exit code comes from the last part; a no-op or a pass-through there masks the check.
   let d = exitDecider(cmd);
-  // A no-op after the last `&&` decides nothing: what is before it does (`npm test | tee log && echo ok`).
-  while (!d.stage && d.before && noOp(d.part)) d = exitDecider(d.before);
+  // A no-op after the last `&&`, or a command that only reads back what the part before it wrote, decides nothing: what is
+  // before it does (`npm test | tee log && echo ok`, `npm test | tee log && cat log`).
+  while (!d.stage && d.before && (noOp(d.part) || readsBack(d.part, d.before))) d = exitDecider(d.before);
   // With pipefail the earlier stages decide too, so the last one masks nothing, unless they only give text or do nothing
   // (`set -o pipefail; npm test; cat log | tail -5`) and no set -e or `&&` lets an earlier command decide.
-  const kept = d.first && PIPEFAIL.test(cmd) && (d.before || ERREXIT.test(cmd) || !d.feeds.every((c) => GIVES_TEXT.test(c) || noOp(c)));
+  const decides = (parts) => parts.some((c) => c.trim() && !SETS_UP.test(c.trim()) && !noOp(c.trim()));
+  const kept = d.first && PIPEFAIL.test(cmd) && (decides(d.before.split('&&')) ||
+    (ERREXIT.test(cmd) && decides(cmd.split(/&&|;/).slice(0, -1))) || !d.feeds.every((c) => GIVES_TEXT.test(c) || noOp(c)));
   const masks = d.stage && !kept && (noOp(d.stage) || passesOn(d.stage, d.first));
   if ((d.alt && noOp(d.alt)) || masks) return nothing;
   // A command with `||` is taken to print its own reason (the no-op alternative is caught above).
@@ -722,9 +736,34 @@ function reopenRoundQuestions(queue, o) {
   return ids;
 }
 
+/**
+ * The owner allowed the round another way (fixCap byOwner: a file grant, or the answer about the finding), so an open
+ * round question of the task asks for nothing any more. It is taken away, not resolved: nobody answered it, and the next
+ * round over the cap registers its own. The open block that waited only for it is closed.
+ * @returns {string[]} the ids taken away
+ */
+function withdrawRoundQuestions(queue, o, { now = new Date().toISOString() } = {}) {
+  const ids = roundQuestionIds(queue, o?.id).filter((id) => !(queue.resolved ?? []).includes(id));
+  if (!ids.length) return ids;
+  const rest = (list) => list.filter((id) => !ids.includes(id));
+  for (const id of ids) delete queue.question[id];
+  for (const field of ['waiting_on', 'merge_waiting_on']) if (Array.isArray(o[field])) o[field] = rest(o[field]);
+  for (const b of o.blocks ?? []) {
+    if (!b || b.to || !b.registered?.some((id) => ids.includes(id))) continue;
+    b.registered = rest(b.registered);
+    if (!b.registered.length) b.to = now;
+  }
+  return ids;
+}
+
 /** The line set and cancel print for the round questions they closed, or null. */
 function closedRoundLine(ids, status) {
   return ids?.length ? `Closed ${ids.join(', ')} (system: task ${status}, no round needed).` : null;
+}
+
+/** The line resume prints for the round questions withdrawRoundQuestions took away, or null. */
+function withdrawnRoundLine(ids) {
+  return ids?.length ? `Withdrew ${ids.join(', ')} (the owner allowed the round another way, no answer needed).` : null;
 }
 
 /** if_yes and if_no of a stuck-task question: the commands each answer leads to. */
@@ -828,7 +867,9 @@ module.exports = {
   closeRoundQuestions,
   systemClosedRounds,
   reopenRoundQuestions,
+  withdrawRoundQuestions,
   closedRoundLine,
+  withdrawnRoundLine,
   capQuestion,
   STUCK_CHOICES,
   stuckLines,

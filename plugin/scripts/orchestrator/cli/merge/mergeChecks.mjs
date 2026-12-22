@@ -284,7 +284,10 @@ export function receiveRunningStop(id, { folder = FOLDER, alive = null } = {}) {
   if (!held && refused)
     return (
       `whether a receive of it still runs is not known: ${refused.file} could not be read (${refused.code}). Run the merge ` +
-      'again in half a minute; if it stays so and no receive of it runs, delete that file'
+      'again in half a minute; if it stays so' +
+      (refused.folder
+        ? ', give your user access to that folder; do not delete it, it holds the claim of every receive that runs'
+        : ' and no receive of it runs, delete that file')
     );
   if (!held)
     return starting
@@ -301,7 +304,7 @@ export function receiveRunningStop(id, { folder = FOLDER, alive = null } = {}) {
  * ended in between was skipped by the first and passed by the second, so it held nothing). `held`: the one whose process
  * lives, or null. `starting`: one is no whole JSON and is younger than UNREADABLE_STALE_MS (receiveChecks.mjs claimFile's
  * own rule): half written. An older one was left by a receive that died. `refused`: { file, code } of a claim (or the
- * folder) the disk would not read (EBUSY, EPERM, EMFILE): its age says nothing, a receive that has run for minutes can
+ * folder, then with `folder: true`) the disk would not read (EBUSY, EPERM, EMFILE): its age says nothing, a receive that has run for minutes can
  * hold it. None of them when the folder or the file is gone.
  */
 function readClaims(id, folder, live) {
@@ -312,7 +315,7 @@ function readClaims(id, folder, live) {
     names = fs.readdirSync(dir).filter((n) => n.endsWith(end));
   } catch (e) {
     // No claims folder: no receive has started.
-    return { held: null, starting: false, refused: e?.code === 'ENOENT' ? null : { file: dir, code: e?.code ?? 'unknown' } };
+    return { held: null, starting: false, refused: e?.code === 'ENOENT' ? null : { file: dir, folder: true, code: e?.code ?? 'unknown' } };
   }
   let starting = false;
   let refused = null;

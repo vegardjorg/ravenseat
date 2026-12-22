@@ -37,7 +37,11 @@ const HAND_IN = Object.freeze({
   'code-and-report': 'Hand in code and a report: commits on your branch and track-result.md. Without the report the delivery counts as PARTIAL.',
 });
 
-/** The line that tells the track what to hand in, or null for a task without a delivery field (the class text says it). */
+/**
+ * The line that tells the track what to hand in. null for a task without a delivery field, class U too: the class text of
+ * the mission says it, and an older task's mission stays as it was (owner 22.12, taskFields.js). An unknown value gives
+ * the class's own delivery (deliveryOf).
+ */
 const handInLine = (task) => (task?.delivery == null ? null : HAND_IN[deliveryOf(task)]);
 
 /**

@@ -531,11 +531,19 @@ describe('autonomi-RV19: the terminal and clients rows of doctor', () => {
   it('a client a task names that is installed nowhere is one INFO row, and the terminal row is there', () => {
     const p = project([task('A', { client: 'antigravity' })]);
     // An agy on this machine's own PATH does not count: no program with an extension is found (PATHEXT, Windows), and a
-    // PATH folder with a plain `agy` (the only name elsewhere) is left out.
+    // PATH folder with a plain `agy` (the only name elsewhere) is left out. Such a folder may hold git and node too
+    // (/usr/local/bin), so there a folder of links to those two takes its place.
     const key = Object.keys(p.env).find((k) => k.toUpperCase() === 'PATH') ?? 'PATH';
-    const dirs = String((p.env as Record<string, string | undefined>)[key] ?? '').split(path.delimiter);
-    const PATH = dirs.filter((d) => d && !fs.existsSync(path.join(d, 'agy'))).join(path.delimiter);
-    const env = { ...p.env, [key]: PATH, PATHEXT: '.NONE',LOCALAPPDATA: p.folder, QUEUE_DOCTOR_CHECKS: 'terminal,clients' };
+    const dirs = String((p.env as Record<string, string | undefined>)[key] ?? '').split(path.delimiter).filter(Boolean);
+    const links = path.join(p.folder, 'bin-without-agy');
+    fs.mkdirSync(links);
+    const PATH = dirs.map((d) => {
+      if (!fs.existsSync(path.join(d, 'agy'))) return d;
+      for (const name of ['git', 'node'])
+        if (fs.existsSync(path.join(d, name)) && !fs.existsSync(path.join(links, name))) fs.symlinkSync(path.join(d, name), path.join(links, name));
+      return links;
+    }).join(path.delimiter);
+    const env = { ...p.env, [key]: PATH, PATHEXT: '.NONE', LOCALAPPDATA: p.folder, QUEUE_DOCTOR_CHECKS: 'terminal,clients' };
     const r = spawnSync(process.execPath, [path.join(SCRIPTS, 'queue.mjs'), 'doctor', '--json', '--all'], { encoding: 'utf8', env, cwd: p.folder });
     expect(r.status, r.stderr).toBe(0);
     const rows = JSON.parse(r.stdout).checks as { name: string; status: string; message: string }[];
