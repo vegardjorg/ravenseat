@@ -37,7 +37,7 @@
   const HOUR = 60 * MIN;
   const DAY = 24 * HOUR;
   /** The horizon when the setting is missing or not a number, and its bounds (board.timelineHorizonDays). */
-  const HORIZON = Object.freeze({ standard: 3, min: 1, max: 14 });
+  const HORIZON = Object.freeze({ standard: 3, min: 1, max: 31 });
   /** How far back the ran part reaches at most, and the margin before now when nothing ran. */
   const LOOKBACK = DAY;
   const MARGIN = HOUR;
@@ -74,7 +74,7 @@
     return d > 0 ? `in about ${roughDuration(d / MIN)}` : `about ${roughDuration(-d / MIN)} ago`;
   }
 
-  /** The horizon in days: a whole number 1 to 14; anything that is not a number gives 3. */
+  /** The horizon in days: a whole number 1 to 31; anything that is not a number gives 3. */
   function horizonDays(v) {
     const n = typeof v === 'number' ? v : typeof v === 'string' && v.trim() !== '' ? Number(v) : NaN;
     if (!Number.isFinite(n)) return HORIZON.standard;
@@ -118,7 +118,8 @@
       const e = ms(b.p85_end);
       if (e != null) reachEnd = Math.max(reachEnd, Math.min(e, horizonEnd));
     }
-    const to = Math.min(horizonEnd, Math.max(now + AHEAD_MIN, Math.ceil((reachEnd + MARGIN) / HOUR) * HOUR));
+    // `fill` (the Weeks and Months ranges): the axis always spans the whole horizon, however short the plan is.
+    const to = option.fill === true ? horizonEnd : Math.min(horizonEnd, Math.max(now + AHEAD_MIN, Math.ceil((reachEnd + MARGIN) / HOUR) * HOUR));
     return { from, to, now, horizonEnd };
   }
 
@@ -328,7 +329,7 @@
 
   /**
    * The rows: [{ key, kind: 'ran'|'step'|'project', title, items, laterItems, later, unscheduled, end, lanes }].
-   * by 'step' (default) or 'project'.
+   * by 'step' (default), 'project' or 'status' (then the ran and running part is split by status too).
    */
   function buildRows(d, option = {}) {
     const s = d?.schedule ?? {};
@@ -348,6 +349,24 @@
     const planned = (s.tasks ?? []).filter((r) => !r.running).map(plannedItem).filter((it) => it.s != null && it.e != null);
     planned.sort((x, y) => x.s - y.s || x.id.localeCompare(y.id));
     const split = (items) => ({ items: items.filter((it) => it.s < w.horizonEnd), laterItems: items.filter((it) => it.s >= w.horizonEnd) });
+
+    // By status: one row per status that has tasks, with the count in its title. What cannot start has its own list.
+    if (option.by === 'status') {
+      const groups = [
+        ['done', 'Done, last day', ranItems.filter((it) => it.kind === 'ran' && !it.stop)],
+        ['running', 'Running', ranItems.filter((it) => it.kind === 'running')],
+        ['review', 'In review', ranItems.filter((it) => it.stop === 'review')],
+        ['parked', 'On hold', ranItems.filter((it) => it.stop === 'parked')],
+        ['waits', 'Waiting on you', planned.filter((it) => it.waitsOnYou)],
+        ['planned', 'Planned', planned.filter((it) => !it.waitsOnYou)],
+      ];
+      return groups
+        .filter(([, , items]) => items.length)
+        .map(([id, title, items]) => {
+          const parts = split(items);
+          return withLanes({ key: `status:${id}`, kind: 'status', title: `${title} (${items.length})`, ...parts, later: parts.laterItems.length, unscheduled: 0, end: null }, now);
+        });
+    }
 
     if (by === 'step') {
       const steps = s.steps ?? [];

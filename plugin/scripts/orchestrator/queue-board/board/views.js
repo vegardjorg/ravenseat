@@ -943,9 +943,69 @@ function anythingFilters() {
   return !!t.special || !!t.viewName || countFilters() > 0 || !!t.filter.search || quickCount() > 0;
 }
 
+/**
+ * The four overview numbers: { running, waiting, done7, blocked }. null = the board has no data for it, which reads "not
+ * measured", never 0: a missing column or inbox, or no done task with a time. `waiting` is the decide list's length;
+ * `search` is QueueSearch, so running and blocked count by the same rule as the search their click sets. Pure.
+ */
+function overviewNumbers(d, waiting, search, now) {
+  const cols = d?.columns;
+  // The batch queue is left out: its tasks wait to be packed, and the board does not call them Blocked.
+  const all = Object.entries(cols ?? {}).flatMap(([col, c]) => (col !== 'batch' && Array.isArray(c) ? c : []));
+  const count = (col, text) =>
+    search && Array.isArray(cols?.[col]) ? all.filter((k) => search.matches(k, search.parse(text), { now })).length : null;
+  const done = (cols?.built ?? []).map((k) => Date.parse(k.done ?? '')).filter(Number.isFinite); // node-safety-ok: the filter drops NaN
+  return {
+    running: count('inProgress', 'status:running'),
+    waiting: d?.inbox ? waiting : null,
+    done7: done.length ? done.filter((at) => now - at <= 7 * QUICK_DAY_MS).length : null,
+    blocked: count('queue', 'status:blocked'),
+  };
+}
+
+/** The overview row over the status line, on the board views and from 1200 px (board.css). Made on the first draw. */
+let overviewRow = null;
+function drawOverview() {
+  const line = $('status-line');
+  if (!line) return;
+  if (!overviewRow) {
+    overviewRow = el('div', { id: 'overview', class: 'overview', role: 'group', 'aria-label': 'Overview' });
+    line.before(overviewRow);
+  }
+  overviewRow.hidden = !t.data || !BOARD_VIEWS.includes(t.view);
+  if (overviewRow.hidden) return;
+  const focused = overviewRow.contains(document.activeElement) ? document.activeElement.dataset.overview : null;
+  const n = overviewNumbers(t.data, waitingCount(), window.QueueSearch, boardNow());
+  // A number shows what it counts: every other filter off, then the search that lists the same cards on Flat.
+  const show = (key, search) => () => {
+    clearQuick();
+    t.showMore = false; // Built shows its last 7 days, as the number says
+    useView({ name: null, view: 'flat', search });
+    overviewRow.querySelector(`[data-overview="${CSS.escape(key)}"]`)?.focus();
+  };
+  const tile = (key, name, hint, onclick, attention = false) => {
+    const alert = attention && n[key] > 0;
+    return el(
+      'button',
+      { type: 'button', class: `overview-tile${alert ? ' attention' : ''}`, 'data-overview': key, onclick },
+      el('span', { class: 'overview-name', text: name }),
+      el('span', { class: `overview-number${n[key] == null ? ' missing' : ''}`, text: n[key] == null ? 'not measured' : String(n[key]) }),
+      el('span', { class: 'overview-hint', text: hint }),
+    );
+  };
+  overviewRow.replaceChildren(
+    tile('running', 'Running', 'Agents at work now', show('running', 'status:running')),
+    tile('waiting', 'Waiting on you', 'Answers, checks and approvals', () => openDecisions(), true),
+    tile('done7', 'Done, last 7 days', 'Finished tasks', show('done7', 'status:done')),
+    tile('blocked', 'Blocked', 'Cannot go on or start yet', show('blocked', 'status:blocked'), true),
+  );
+  if (focused) overviewRow.querySelector(`[data-overview="${CSS.escape(focused)}"]`)?.focus();
+}
+
 /** The row: shown in Flat, Project lanes and Dependencies. Called from draw(). */
 function drawQuickFilters() {
   drawStatusLine();
+  drawOverview();
   const row = $('quick-filters');
   if (!row) return;
   row.hidden = !t.data || !BOARD_VIEWS.includes(t.view);

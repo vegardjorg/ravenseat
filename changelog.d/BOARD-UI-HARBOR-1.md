@@ -1,0 +1,1 @@
+Added: on a wide window the board shows four overview numbers, a Decisions list by day with filter tabs, progress bars and a late mark on Flat cards, and a Timeline with Today, status rows and week and month ranges.

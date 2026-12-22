@@ -9,7 +9,180 @@ import { fileURLToPath } from 'node:url';
 
 const SURFACES = JSON.parse(fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'surfaces.json'), 'utf8'));
 
+/** Changes the state the page gets from the board (the server and the demo queue are untouched), then reloads. */
+async function withState(q, change) {
+  await q.page.route('**/api/state*', async (route) => {
+    const response = await route.fetch();
+    const body = await response.json().catch(() => null);
+    const data = body?.data ?? body;
+    if (!data?.columns) return route.fulfill({ response });
+    change(data);
+    return route.fulfill({ response, json: body });
+  });
+  await q.page.reload();
+}
+
+/** The contrast of each match's text against what is behind it, painted on a canvas so color-mix and alpha count. */
+async function contrasts(q, selectors) {
+  return q.page.evaluate((list) => {
+    const ctx = Object.assign(document.createElement('canvas'), { width: 1, height: 1 }).getContext('2d', { willReadFrequently: true });
+    const paint = (colors) => {
+      ctx.fillStyle = 'white';
+      ctx.fillRect(0, 0, 1, 1);
+      for (const c of colors) {
+        ctx.fillStyle = c;
+        ctx.fillRect(0, 0, 1, 1);
+      }
+      const [r, g, b] = [...ctx.getImageData(0, 0, 1, 1).data].map((v) => (v / 255 <= 0.04045 ? v / 255 / 12.92 : ((v / 255 + 0.055) / 1.055) ** 2.4));
+      return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    };
+    return list.map((selector) => {
+      const node = document.querySelector(selector);
+      if (!node) return { selector, ratio: 0 };
+      const behind = [];
+      for (let n = node; n; n = n.parentElement) behind.unshift(getComputedStyle(n).backgroundColor);
+      const [a, b] = [paint(behind), paint([...behind, getComputedStyle(node).color])].sort((x, y) => y - x);
+      return { selector, ratio: Math.round(((a + 0.05) / (b + 0.05)) * 100) / 100 };
+    });
+  }, selectors);
+}
+
+async function checkContrast(q, selectors) {
+  for (const c of await contrasts(q, selectors)) q.check(c.ratio >= 4.5, `contrast of ${c.selector} is at least 4.5 (${c.ratio})`);
+}
+
+/** The wide board's parts (BOARD-UI-HARBOR-1), once per theme. */
+const wideFlows = (theme) => [
+  {
+    name: `wide-overview-${theme}`,
+    tab: 'flat',
+    theme,
+    why: 'The four numbers say at a glance what needs the owner, and each leads to what it counts.',
+    async run(q) {
+      await q.step('Flat with the numbers', () => q.openTab('flat'));
+      q.check((await q.page.locator('.overview-tile').count()) === 4, 'four overview numbers');
+      await checkContrast(q, ['.overview-name', '.overview-hint', '.overview-tile.attention .overview-number', '.age-over']);
+      const n = Number(await q.page.locator('[data-overview="blocked"] .overview-number').textContent());
+      await q.step('press Blocked with the keyboard', async () => {
+        await q.page.locator('[data-overview="blocked"]').focus();
+        await q.page.keyboard.press('Enter');
+      });
+      const cards = await q.page.locator('.summary[data-id]:not([hidden])').count();
+      q.check(cards === n, `Blocked shows the ${n} cards it counts (${cards})`);
+      await q.step('press Waiting on you', () => q.page.locator('[data-overview="waiting"]').click());
+      await q.expectVisible('#show-decisions[aria-selected="true"]', 'Decisions opened');
+    },
+  },
+  {
+    name: `wide-decisions-list-${theme}`,
+    tab: 'decisions',
+    theme,
+    why: 'The list shows everything that waits by day, and a row leads to its card.',
+    async run(q) {
+      await q.step('Decisions with the list', () => q.openTab('decisions'));
+      const rows = q.page.locator('.decide-inbox-row');
+      const all = await rows.count();
+      const cards = await q.page.locator('.decide-card').count();
+      q.check(all > 0 && all === cards, `one row per decision (${all} rows, ${cards} cards)`);
+      await checkContrast(q, ['.decide-inbox-row[aria-current] .decide-inbox-rec', '.decide-inbox-row:not([aria-current]) .decide-inbox-rec', '.decide-inbox-day']);
+      await q.step('only the questions', () => q.page.locator('[data-focus="inbox-tab:decide"]').click());
+      const some = await rows.count();
+      q.check(some > 0 && some < all, `the tab filters the list (${some} of ${all})`);
+      const key = await rows.last().getAttribute('data-row');
+      await q.step('open the last row with Enter', async () => {
+        await rows.last().focus();
+        await q.page.keyboard.press('Enter');
+      });
+      q.check((await q.page.evaluate(() => document.activeElement?.dataset.key)) === key, `focus is on the card ${key}`);
+    },
+  },
+  {
+    name: `wide-card-progress-${theme}`,
+    tab: 'flat',
+    theme,
+    why: 'How far the reviews and the wiring are, and what is late, must show on the card.',
+    async run(q) {
+      await q.step('AUTH-5 with reviews and wiring, late', () =>
+        withState(q, (data) => {
+          const k = data.columns.review.find((x) => x.id === 'AUTH-5');
+          Object.assign(k, { reviews: { done: 1, total: 3, missing: ['tests', 'docs'], high: [] }, wiring_open: ['w2'], wiring_total: 2, aging: { measure: 'cycle', limit: 60, age: 200 } });
+        }),
+      );
+      await q.step('Flat', () => q.openTab('flat'));
+      const card = '.summary[data-id="AUTH-5"]';
+      q.check((await q.page.locator(`${card} progress`).count()) === 2, 'a bar for the reviews and one for the wiring');
+      const said = (await q.page.locator(card).innerText()).split('1/3 reviews').length - 1;
+      q.check(said === 1, `the card says 1/3 reviews once (${said})`);
+      await q.expectText('1/2 wiring', card);
+      await q.expectText('waited', card);
+      await checkContrast(q, [`${card} .summary-meter span`, `${card} .age-over`]);
+    },
+  },
+  {
+    name: `wide-timeline-${theme}`,
+    tab: 'timeline',
+    theme,
+    why: 'By status and over weeks or months the Timeline answers what is where, and Today leads back.',
+    async run(q) {
+      await q.step('Timeline', () => q.openTab('timeline'));
+      const press = (name) => q.page.locator('#board').getByRole('button', { name, exact: true }).click();
+      await q.step('rows by Status', () => press('Status'));
+      const titles = await q.page.locator('.tl-title.status').allTextContents();
+      q.check(titles.length > 1 && titles.every((x) => /\(\d+\)$/.test(x)), `each status row has its count (${titles.join(', ')})`);
+      await q.step('Months', () => press('Months'));
+      await q.expectText('31 days ahead', '#board');
+      await q.step('Weeks', () => press('Weeks'));
+      await q.expectText('14 days ahead', '#board');
+      const left = () => q.page.locator('.tl-scroll').evaluate((n) => n.scrollLeft);
+      await q.step('scroll to the end', () => q.page.locator('.tl-scroll').evaluate((n) => { n.scrollLeft = n.scrollWidth; }));
+      const far = await left();
+      await q.step('Today', () => press('Today'));
+      q.check(far > 0 && (await left()) < far, `Today scrolls back (${far} to ${await left()})`);
+      const seen = await q.page.evaluate(() => {
+        const box = document.querySelector('.tl-scroll').getBoundingClientRect();
+        const line = document.querySelector('.tl-now line').getBoundingClientRect();
+        return line.left >= box.left && line.left <= box.right;
+      });
+      q.check(seen, 'the now line is in view');
+    },
+  },
+];
+
 export default [
+  ...wideFlows('light'),
+  ...wideFlows('dark'),
+  {
+    name: 'wide-overview-no-data',
+    tab: 'flat',
+    why: 'A number the board has no data for must say so, never 0.',
+    async run(q) {
+      await q.step('a state with no done task and no inbox time', () =>
+        withState(q, (data) => {
+          data.columns.built = [];
+          for (const s of data.inbox?.question ?? []) s.added_at = null;
+        }),
+      );
+      await q.step('Flat', () => q.openTab('flat'));
+      await q.expectText('not measured', '[data-overview="done7"]');
+      await q.step('Decisions', () => q.openTab('decisions'));
+      const older = await q.page.locator('[data-day="older"] .decide-inbox-row').filter({ hasText: 'no date' }).count();
+      q.check(older > 0, `a decision without a time is under Older (${older})`);
+    },
+  },
+  {
+    name: 'wide-parts-hidden-narrow',
+    tab: 'flat',
+    why: 'The narrow layout stays as it was: none of the wide parts shows there.',
+    width: 390,
+    height: 844,
+    async run(q) {
+      const parts = '.overview, .decide-inbox, .wide-only';
+      for (const id of ['flat', 'decisions', 'timeline']) {
+        await q.step(`${id} at 390 px`, () => q.openTab(id));
+        await q.expectHidden(parts, `the wide parts on ${id}`);
+      }
+    },
+  },
   {
     name: 'tabs-switch-all',
     tab: 'all',

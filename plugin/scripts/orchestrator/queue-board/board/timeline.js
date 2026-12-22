@@ -37,22 +37,36 @@ function timelineOn() {
   return t.data?.boardTimeline?.on === true;
 }
 
-/** This browser's choices: { display: 'chart'|'table', rows: 'step'|'project'|null } (null rows: the setting). */
+/** The ranges ahead: days on the axis, and the least pixels per hour as a share of TL_PX_PER_HOUR. */
+const TL_RANGES = { days: { days: 3, px: 0.5 }, weeks: { days: 14, px: 0.5 }, months: { days: 31, px: 0.22 } };
+
+/**
+ * This browser's choices: { display: 'chart'|'table', rows: 'step'|'project'|'status'|null, range } (null rows: the
+ * setting). The status rows and the ranges are for the wide board only (board.css .wide-only); a narrow one draws the
+ * steps and the next days, and the saved choice waits.
+ */
 function timelinePrefs() {
   try {
     const v = JSON.parse(store.getItem(TL_STORE) ?? '{}') ?? {};
     return {
       display: v.display === 'table' ? 'table' : 'chart',
-      rows: v.rows === 'step' || v.rows === 'project' ? v.rows : null,
+      rows: ['step', 'project', 'status'].includes(v.rows) ? v.rows : null,
+      range: Object.hasOwn(TL_RANGES, v.range ?? '') ? v.range : 'days',
     };
   } catch {
-    return { display: 'chart', rows: null };
+    return { display: 'chart', rows: null, range: 'days' };
   }
 }
+/** Is the window wide enough for the wide-only controls (the same 1200 px as board.css)? */
+const timelineWide = () => window.matchMedia?.('(min-width: 1200px)')?.matches === true;
 function saveTimelinePrefs(p) {
   store.setItem(TL_STORE, JSON.stringify(p));
 }
-const timelineRows = () => timelinePrefs().rows ?? 'step';
+const timelineRows = () => {
+  const rows = timelinePrefs().rows ?? 'step';
+  return rows === 'status' && !timelineWide() ? 'step' : rows;
+};
+const timelineRange = () => TL_RANGES[timelineWide() ? timelinePrefs().range : 'days'];
 
 /**
  * The data-focus key of what had focus in the view (a switch button, a bar, a table link), so a redraw (new data, a
@@ -134,14 +148,14 @@ function svgEl(tag, attr = {}, ...children) {
 }
 
 /** A segmented switch (role group, aria-pressed), as the graph's Setup and the Plans views use. */
-function timelineSwitch(label, options, current, choose) {
+function timelineSwitch(label, options, current, choose, extra = '') {
   return el(
     'div',
-    { class: 'toggles tl-switch', role: 'group', 'aria-label': label },
-    ...options.map(([value, text]) =>
+    { class: `toggles tl-switch${extra}`, role: 'group', 'aria-label': label },
+    ...options.map(([value, text, own]) =>
       el('button', {
         type: 'button',
-        class: 'toggles-button',
+        class: `toggles-button${own ?? ''}`,
         'aria-pressed': value === current ? 'true' : 'false',
         'data-focus': `tl:${label}:${value}`,
         text,
@@ -190,15 +204,27 @@ window.addEventListener('resize', () => {
   }, 150);
 });
 
-function timelineChart(d, rows, horizon) {
+/** Where the chart scrolls so the now line stands near the left, with some of the ran part before it. */
+let tlNowX = 0;
+const tlNowScroll = (scroller) => Math.max(0, tlNowX - scroller.clientWidth * 0.25);
+
+/** The Today button: brings the now line back into view after a scroll. */
+function timelineToday() {
+  const scroller = main.querySelector('.tl-scroll');
+  if (!scroller) return;
+  scroller.scrollLeft = tlNowScroll(scroller);
+  scroller.scrollIntoView?.({ block: 'nearest' });
+}
+
+function timelineChart(d, rows, horizon, range = TL_RANGES.days) {
   const TL = window.QueueTimelineLayout;
   tlDrawnWidth = main.clientWidth || 1000;
-  const w = TL.windowOf(d, { horizonDays: horizon });
+  const w = TL.windowOf(d, { horizonDays: horizon, fill: range !== TL_RANGES.days });
   const narrow = (main.clientWidth || 1000) < 640;
   const titleWidth = narrow ? 104 : 190;
   const room = Math.max(200, (main.clientWidth || 1000) - titleWidth - (narrow ? 34 : 50));
   const hours = (w.to - w.from) / 3_600_000;
-  const width = Math.round(Math.max(room, hours * TL_PX_PER_HOUR * (narrow ? 1 : 0.5)));
+  const width = Math.round(Math.max(room, hours * TL_PX_PER_HOUR * (narrow ? 1 : range.px)));
   const sc = TL.scale(w, width);
   const lay = TL.layout(rows, sc);
   tlDrawnLay = lay;
@@ -359,12 +385,13 @@ function timelineChart(d, rows, horizon) {
       );
     }),
   );
+  tlNowX = nowX;
   tlSetChart(svg, lay);
   const scroller = el('div', { class: 'tl-scroll', tabindex: '0', role: 'region', 'aria-label': 'Timeline chart, scrolls sideways' }, svg);
   const frame = el('div', { class: 'tl-frame' }, titles, scroller);
   // Start with the now line near the left when the chart is wider than its box (the ran part a scroll away).
   window.requestAnimationFrame?.(() => {
-    if (scroller.scrollWidth > scroller.clientWidth) scroller.scrollLeft = Math.max(0, nowX - scroller.clientWidth * 0.25);
+    if (scroller.scrollWidth > scroller.clientWidth) scroller.scrollLeft = tlNowScroll(scroller);
   });
   return frame;
 }
@@ -536,7 +563,8 @@ function drawTimeline() {
   const TL = window.QueueTimelineLayout;
   const prefs = timelinePrefs();
   const by = timelineRows();
-  const horizon = TL.horizonDays();
+  const range = timelineRange();
+  const horizon = TL.horizonDays(range.days);
   const d = t.timeline.data;
   const head = el(
     'div',
@@ -544,7 +572,29 @@ function drawTimeline() {
     el('h2', { class: 'decide-heading', text: 'Timeline' }),
     toggletip('timeline.page', { label: 'Timeline' }),
     el('span', { class: 'top-fill' }),
-    timelineSwitch('Rows', [['step', 'Focus steps'], ['project', 'Projects']], by, (v) => saveTimelinePrefs({ ...prefs, rows: v })),
+    prefs.display === 'chart'
+      ? el('button', {
+          type: 'button',
+          class: 'button button-outline tl-today wide-only',
+          'data-focus': 'tl:today',
+          title: 'Scroll the chart back to now',
+          text: 'Today',
+          onclick: timelineToday,
+        })
+      : null,
+    timelineSwitch(
+      'Range',
+      [['days', 'Days'], ['weeks', 'Weeks'], ['months', 'Months']],
+      prefs.range,
+      (v) => saveTimelinePrefs({ ...prefs, range: v }),
+      ' wide-only',
+    ),
+    timelineSwitch(
+      'Rows',
+      [['step', 'Focus steps'], ['project', 'Projects'], ['status', 'Status', ' wide-only']],
+      by,
+      (v) => saveTimelinePrefs({ ...prefs, rows: v }),
+    ),
     timelineSwitch('Show as', [['chart', 'Chart'], ['table', 'Table']], prefs.display, (v) => saveTimelinePrefs({ ...prefs, display: v })),
   );
   const view = el(
@@ -612,7 +662,7 @@ function drawTimeline() {
     if (steps) view.append(steps);
     view.append(timelineTable(d, rows));
   } else {
-    const chart = timelineChart(d, rows, horizon);
+    const chart = timelineChart(d, rows, horizon, range);
     const whiskers = !tlDrawnLay || tlDrawnLay.bars.some((b) => b.bandX0 != null && b.bandX1 > b.bandX0);
     view.append(chart, timelineLegend(banded, whiskers));
     // T-C follow-up: a band that starts after its step's last bar looks wrong without a word on why, so one line
