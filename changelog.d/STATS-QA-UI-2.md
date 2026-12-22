@@ -1,0 +1,1 @@
+Changed: Statistics, Quality and autonomy shows where faults were caught and which reviewers pay off as charts, and the checks table has time per catch and a verdict; the check load moved to Machine and health.

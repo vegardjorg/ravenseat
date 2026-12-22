@@ -633,8 +633,8 @@ describe('ST-C: the four sub-tabs, their folds and figures', () => {
       const root = page();
       const gate = [...root.querySelectorAll('[aria-labelledby="gates-stat-title"] tbody tr')].map((r) => [...r.children].map((c) => c.textContent));
       expect(gate).toEqual([
-        ['npm test', '6', '1', '0', '10 s', '20 s'],
-        ['npm run lint', '3', '0', '0', 'too few', 'too few'],
+        ['npm test', '6', '1', '0', '10 s', '20 s', '-', ''],
+        ['npm run lint', '3', '0', '0', 'too few', 'too few', '-', ''],
       ]);
       expect(root.querySelector('[aria-labelledby="findings-stat-title"]')!.textContent).not.toContain('idle');
       expect(root.querySelector('[data-help="stat.chart.concurrency"]')!.textContent).toContain('too few');
@@ -659,8 +659,8 @@ describe('ST-C: the four sub-tabs, their folds and figures', () => {
     });
 
     it('every card "?" names a help text that exists', () => {
-      const keys = [...statSource.matchAll(/'(stat\.card\.[A-Za-z]+)'/g)].map((m) => m[1]);
-      expect(new Set(keys).size).toBe(3);
+      const keys = [...statSource.matchAll(/'(stat\.(?:card|qa)\.[A-Za-z]+)'/g)].map((m) => m[1]);
+      expect(new Set(keys).size).toBeGreaterThan(5);
       for (const k of keys) expect(T.HELP_TEXTS, k).toHaveProperty([k]);
     });
   });
@@ -1042,7 +1042,7 @@ describe('STATS-PRINT-1: Print report', () => {
       expect(doc.body.textContent).toContain('Made 22 Dec 2026, 09:30');
       expect(doc.body.textContent).not.toContain('not available');
       const titles = [...doc.querySelectorAll('figcaption, h3, h4')].map((x) => x.textContent!.trim());
-      const order = ['Cost per day', 'Cost per merged task per day', 'Tokens and cache efficiency', 'Thinking share of output', 'Roles and models, by role', 'Done and added per day', 'Gate health', 'Wait for a check slot'];
+      const order = ['Cost per day', 'Cost per merged task per day', 'Tokens and cache efficiency', 'Thinking share of output', 'Roles and models, by role', 'Done and added per day', 'Are the checks worth their time?', 'Wait for a check slot'];
       expect(titles.filter((x) => order.includes(x))).toEqual(order);
     });
 
@@ -1078,7 +1078,7 @@ describe('STATS-PRINT-1: Print report', () => {
       expect(heads(doc)).toEqual(LABELS);
       expect(doc.body.textContent).toContain('Flow and speed not available: boom <i>');
       expect(doc.body.textContent).toContain('Machine and health not available: ');
-      expect(doc.body.textContent).toContain('Gate health');
+      expect(doc.body.textContent).toContain('Are the checks worth their time?');
     });
 
     it('says when a section shows the last figures', () => {

@@ -283,13 +283,22 @@ function valuePlace(barEnd, text, lineXs, edge) {
 /**
  * Horizontal bars (charts 2 and 4). `rows`: [{ label, strong?, parts: [{ val, css }], tips, text }]. `axisEnd` (optional)
  * is the end of the axis; without it the axis ends at a round number at or above `max`. The value texts are drawn
- * last, so a text lies on top of the lines, and they move past a line that would cross them.
+ * last, so a text lies on top of the lines, and they move past a line that would cross them. `fitText` (optional) makes
+ * room for long labels and value texts, up to a third of the width each; a label that is still too long is cut, and its
+ * whole text is the tip.
  */
-function horizontalGraphAt({ groups, max, axisEnd, strokes = [], summary, format, empty }) {
+function horizontalGraphAt({ groups, max, axisEnd, strokes = [], summary, format, empty, fitText = false }) {
   if (!groups.some((g) => g.rows.some((r) => r.parts.some((d) => d.val > 0)))) return emptyChart(empty);
   const B = GW;
-  const V = GW < 450 ? 72 : 96;
-  const HO = GW < 450 ? 64 : 84;
+  const room = (key, least) => {
+    if (!fitText) return least;
+    const widest = Math.max(...groups.flatMap((g) => g.rows.map((r) => textWidth(r[key])))) + 14;
+    return Math.max(least, Math.min(widest, Math.round(B / 3)));
+  };
+  const V = room('label', GW < 450 ? 72 : 96);
+  const HO = room('text', GW < 450 ? 64 : 84);
+  const fits = Math.floor((V - 8) / textWidth('x'));
+  const cut = (label) => (fitText && label.length > fits ? `${label.slice(0, fits - 1)}…` : label);
   const TO = 6;
   const BU = 22;
   const ROW = 14;
@@ -326,9 +335,9 @@ function horizontalGraphAt({ groups, max, axisEnd, strokes = [], summary, format
           y: y + ROW - 3,
           'text-anchor': 'end',
           class: r.strong ? 'label-strong' : null,
-          text: r.label,
+          text: cut(r.label),
           // STATS-THINKING-BOX-1: a class label's meaning on hover (classTip).
-          ...(r.labelTip ? tips(r.labelTip) : {}),
+          ...(r.labelTip ? tips(r.labelTip) : cut(r.label) !== r.label ? tips(r.label) : {}),
         }),
       );
       const chunk = s('g', tips(r.tips));
@@ -992,13 +1001,12 @@ function missedLine(reasons) {
   const list = Object.entries(names)
     .filter(([k]) => reasons?.[k] > 0)
     .map(([k, name]) => `${name} ${counts(reasons[k])}`);
-  if (!list.length) return null;
-  return el(
-    'p',
-    { class: 'graph-remark' },
-    el('span', { class: 'stat-term', tabindex: '0', 'data-tip-id': 'stat.qa.missed', text: 'Missed right first time' }),
-    `: ${list.join(' · ')}`,
-  );
+  return list.length ? termLine('Missed right first time', { 'data-tip-id': 'stat.qa.missed' }, list.join(' · ')) : null;
+}
+
+/** STATS-QA-UI-2: a short line "Term: text" whose term carries its explanation as a tip (`tip`: the tip attribute). */
+function termLine(term, tip, text) {
+  return el('p', { class: 'graph-remark' }, el('span', { class: 'stat-term', tabindex: '0', ...tip, text: term }), `: ${text}`);
 }
 
 /** STATS-QA-UI-1: merged, right first time and fix rounds per class; a rate over fewer than `min` tasks says too few. */
@@ -1154,34 +1162,104 @@ function stopsCard(g, days) {
 }
 
 /**
- * The reviewer hit rate: per reviewer type the runs, the runs with findings, the fix rounds the orchestrator attributed
- * to it (ravenseat resume --from) and the dismissed ones (lib/eventStatistics.js reviewerStatistics). A reviewer with no
- * run in the window is left out (ST-C: no zero rows).
+ * STATS-QA-UI-2: whether enough fix rounds name the reviewer that caused them to say what a reviewer led to: a quarter or
+ * more. Under that (or with no fix round) the views use neutral text, since a 0 then means "not tracked", in any project.
  */
-function reviewerTable(rv) {
-  const head = ['Reviewer', 'Runs', 'With findings', 'Led to a fix', 'Dismissed'];
-  return el(
-    'table',
-    { class: 'blocker-table' },
-    el('caption', {
-      text:
-        `Fix rounds traced to a reviewer: ${counts(rv.attributed)} of ${counts(rv.fix_rounds)}` +
-        (rv.fix_rounds && !rv.attributed ? ' (ravenseat resume --from records which reviewer caused one)' : ''),
+function fixesLinked(q, f) {
+  const a = f?.reviewers ?? q?.catches?.numbers?.attribution;
+  const of = Number(a?.fix_rounds) || 0;
+  const n = Number(a?.attributed) || 0;
+  return { n, of, ok: of > 0 && n / of >= 0.25 };
+}
+
+/** STATS-QA-UI-2: a pipeline stage (lib/findingLog.js STAGES) as { label, tip }; a stage not named here keeps its own name. */
+function stageName(stage) {
+  const names = {
+    'track-gate': ['Track checks', "The checks run on a track's work before review."],
+    'pre-check': ['Precheck', 'The quick checks before the full ones.'],
+    'merge-gate': ['Merge checks', 'The checks run when a task merges.'],
+    'test-after-merge': ['After-merge tests', 'The tests run on the main branch right after a merge.'],
+    ci: ['CI', 'The CI run after a push.'],
+    review: ['Review', 'The reviewers reading the change.'],
+    'fix-round': ['Fix round', 'Found while an earlier finding was being fixed.'],
+    qa: ['QA', 'Found when the result was tried out.'],
+    'post-merge': ['After merge', 'Found in merged work.'],
+    audit: ['Audit', 'The periodic audit of the whole repo.'],
+    unknown: ['Unknown', 'Recorded without a stage.'],
+  };
+  const [label, tip] = Object.prototype.hasOwnProperty.call(names, stage) ? names[stage] : [String(stage), null];
+  return { label, tip };
+}
+
+/** STATS-QA-UI-2: "Where faults were caught": a bar per stage in pipeline order, High and Medium only; Low is in the table. */
+function stageChart(stages) {
+  const rows = stages.map((x) => ({ ...stageName(x.stage), hm: x.hm, low: x.low }));
+  return graph(
+    'Where faults were caught',
+    horizontalGraph({
+      groups: [
+        {
+          rows: rows.map((r) => ({
+            label: r.label,
+            labelTip: r.tip,
+            parts: [{ val: r.hm, css: 's-gate' }],
+            text: counts(r.hm),
+            tips: `${r.label}: ${counts(r.hm)} high or medium, ${counts(r.low)} low`,
+          })),
+        },
+      ],
+      max: Math.max(0, ...rows.map((r) => r.hm)),
+      format: (v) => counts(v),
+      fitText: true,
+      summary: `High and medium findings per stage: ${rows.map((r) => `${r.label} ${counts(r.hm)}`).join(', ')}.`,
+      empty: 'No high or medium finding in the window.',
     }),
-    el('thead', null, el('tr', null, head.map((h) => el('th', { scope: 'col', text: h })))),
-    el(
-      'tbody',
-      null,
-      rv.rows
-        .filter((x) => x.runs > 0)
-        .map((x) =>
-          el(
-            'tr',
-            null,
-            el('th', { scope: 'row', text: x.type }),
-            [x.runs, x.with_findings, x.fixes, x.dismissed].map((n) => el('td', { text: counts(n) })),
-          ),
-        ),
+    [['s-gate', 'High and medium findings']],
+  );
+}
+
+/**
+ * STATS-QA-UI-2: "Which reviewers pay off": a bar per reviewer, its runs split in led to a fix, dismissed and nothing
+ * found. From 10 runs (eventStatistics.js REVIEWER_HINT_RUNS) with no fix the value says so. Drawn only when fixesLinked.
+ */
+function reviewerChart(rows) {
+  const parts = (x) => {
+    const fix = Math.min(x.fixes, x.runs);
+    const dismissed = Math.min(x.dismissed, x.runs - fix);
+    return [fix, dismissed, x.runs - fix - dismissed];
+  };
+  const value = (x) => (x.fixes === 0 && x.runs >= 10 ? `${plural(x.runs, 'run')} (no fix in ${counts(x.runs)} runs)` : `${plural(x.runs, 'run')}, ${plural(x.fixes, 'fix', 'fixes')}`);
+  return graph(
+    'Which reviewers pay off',
+    horizontalGraph({
+      groups: [
+        {
+          rows: rows.map((x) => {
+            const [fix, dismissed, none] = parts(x);
+            return {
+              label: x.type,
+              parts: [{ val: fix, css: 's-fix' }, { val: dismissed, css: 's-review' }, { val: none, css: 's-input' }],
+              text: value(x),
+              tips: `${x.type}: ${plural(x.runs, 'run')}, ${counts(x.with_findings)} with findings, ${counts(x.fixes)} led to a fix, ${counts(x.dismissed)} dismissed`,
+            };
+          }),
+        },
+      ],
+      max: Math.max(0, ...rows.map((x) => x.runs)),
+      format: (v) => counts(v, Number.isInteger(v) ? 0 : 1),
+      fitText: true,
+      summary: `Runs per reviewer: ${rows.map((x) => `${x.type} ${value(x)}`).join('; ')}.`,
+    }),
+    [['s-fix', 'Led to a fix'], ['s-review', 'Dismissed'], ['s-input', 'Nothing found']],
+  );
+}
+
+/** STATS-QA-UI-2: the exact reviewer numbers; without enough linked fix rounds no Dismissed, which is counted from them. */
+function reviewerNumbers(rows, linked) {
+  return scrollBox(
+    metricsTableOf(
+      ['Reviewer', 'Runs', 'With findings', ...(linked ? ['Led to a fix', 'Dismissed'] : ['Tracked fixes'])],
+      rows.map((x) => [x.type, counts(x.runs), counts(x.with_findings), counts(x.fixes), ...(linked ? [counts(x.dismissed)] : [])]),
     ),
   );
 }
@@ -1707,10 +1785,9 @@ function ciPassRow(ci) {
   };
 }
 
-/** Gate health's load and flaky file lines ({ text, help } for remarkLine); none without data. */
-function gateLoadLines(g) {
+/** The check load lines of Machine and health (`l` is sections.machine.gateLoad; { text, help } for remarkLine); none without data. */
+function gateLoadLines(l) {
   const out = [];
-  const l = g?.load;
   const word = { slower: 'the check itself got slower', busy: 'a busy machine, not a slower check', ok: 'as usual' };
   if (l?.state === 'error') out.push({ text: 'Could not build the check load; reload the board.' });
   else if (l?.state === 'ok' && l.rows?.length) {
@@ -1721,13 +1798,6 @@ function gateLoadLines(g) {
         text: `${r.command}: x ${oneDecimal(r.loadNow)} now, ${r.loadCalm == null ? 'under 3 calm runs' : `x ${oneDecimal(r.loadCalm)} calm`}; ${word[r.reading] ?? r.reading}.`,
       });
   }
-  const top = Array.isArray(g?.flakyFiles?.top) ? g.flakyFiles.top.slice(0, 5) : [];
-  if (top.length)
-    out.push({
-      text: `Flaky files (green on a file rerun while the run stayed red), most often: ${top.map((f) => `${f.file} (${counts(f.count)})`).join(', ')}.`,
-      help: 'stat.health.flakyFiles',
-      label: 'Flaky files',
-    });
   return out;
 }
 
@@ -2794,63 +2864,105 @@ function flowSectionOf(d) {
 }
 
 /**
- * ST-C: Reviewers and controls: what the controls caught (by source and level), the deferred findings fixed, the catch
- * report's top lines and the reviewer hit rate with its hints. Null when there is none of it.
+ * STATS-QA-UI-2 group 2, "Is review catching real faults?": the stage chart, what only review caught, what slipped past
+ * and the deferred findings fixed, then the reviewer chart, each with its exact numbers in a closed fold. Without enough
+ * linked fix rounds (fixesLinked) one status line stands in for the reviewer chart. The intake triage is no reviewer, so
+ * it is left out. Null when there is none of it.
  */
 function reviewersCard(q, f) {
   const sources = q?.findings?.sources ?? [];
-  const rv = f?.reviewers;
-  const ran = (rv?.rows ?? []).some((x) => x.runs > 0);
-  if (!sources.length && !ran) return null;
+  const numbers = q?.catches?.numbers;
+  const stages = numbers?.stages ?? [];
+  const reviewers = (f?.reviewers?.rows ?? []).filter((x) => x.runs > 0 && x.type !== 'triage').sort((a, b) => b.runs - a.runs);
+  if (!sources.length && !stages.length && !reviewers.length) return null;
+  const link = fixesLinked(q, f);
+  const only = stages.length ? numbers.onlyReview : null;
+  const slip = stages.length ? numbers.slipped : null;
+  const figures = [
+    only
+      ? tile('Only review caught', counts(only.rows), only.classes.map((c) => `${c.class} ${counts(c.H + c.M)}`).join(', '), 'High and medium findings no earlier check was red for, by class: what a check could learn to catch.')
+      : null,
+    slip
+      ? tile(
+          'Slipped past green checks',
+          counts(slip.rows),
+          [...slip.items.map((x) => `${x.id} ${stageName(x.stage).label} (${x.task})`), slip.low ? `${counts(slip.low)} low, not counted` : null].filter(Boolean).join(', '),
+          'High and medium findings from CI, QA or after merge, on tasks whose own checks were green.',
+        )
+      : null,
+    q?.findings?.deferred
+      ? tile('Deferred findings fixed', `${counts(q.findings.deferredFixed)} of ${counts(q.findings.deferred)}`, null, 'Findings put off to a later task, and how many of them are fixed.')
+      : null,
+  ].filter(Boolean);
   return el(
     'section',
     { class: 'stat-card', 'aria-labelledby': 'findings-stat-title' },
-    cardTitle('findings-stat-title', 'Reviewers and controls', 'stat.card.reviewers'),
+    cardTitle('findings-stat-title', 'Is review catching real faults?', 'stat.qa.review'),
+    stages.length ? stageChart(stages) : null,
+    figures.length ? el('div', { class: 'keyFigures card-figures' }, figures) : null,
+    stages.length
+      ? deepFold('qa-stages', 'Stage numbers', scrollBox(metricsTableOf(['Stage', 'High and medium', 'Low'], stages.map((x) => [stageName(x.stage).label, counts(x.hm), counts(x.low)]))))
+      : null,
+    reviewers.length && link.ok ? reviewerChart(reviewers) : null,
+    reviewers.length && !link.ok
+      ? el('p', {
+          class: 'graph-remark',
+          text: link.of
+            ? `Only ${counts(link.n)} of ${plural(link.of, 'fix round')} linked to a reviewer, so 0 tracked fixes says nothing about a reviewer yet.`
+            : 'No fix round to link to a reviewer yet, so 0 tracked fixes says nothing about a reviewer.',
+        })
+      : null,
+    reviewers.length ? deepFold('qa-reviewers', 'Reviewer numbers', reviewerNumbers(reviewers, link.ok)) : null,
     sources.length
-      ? scrollBox(metricsTableOf(['Caught by', 'High', 'Medium', 'Low'], sources.map((x) => [x.source, counts(x.H), counts(x.M), counts(x.L)])))
+      ? deepFold(
+          'qa-sources',
+          'Findings by source and level',
+          scrollBox(metricsTableOf(['Caught by', 'High', 'Medium', 'Low'], sources.map((x) => [x.source, counts(x.H), counts(x.M), counts(x.L)]))),
+        )
       : null,
-    q?.findings?.deferred
-      ? el('p', { class: 'graph-remark', text: `Deferred findings fixed: ${counts(q.findings.deferredFixed)} of ${counts(q.findings.deferred)}.` })
-      : null,
-    // GF-2: the top lines of the catch report (lib/findingStats.js); `ravenseat finding stats` prints all of it. The
-    // silent gates are in Gate health and the sources in the table above, so those two lines are left out.
-    ...(q?.catches?.lines ?? []).filter((t) => !/^(Silent gates|By source)\b/.test(t)).map((t) => el('p', { class: 'graph-remark', text: t })),
-    ran ? scrollBox(reviewerTable(rv)) : null,
-    ...(rv?.hints ?? []).map((h) => el('p', { class: 'graph-remark', text: `Hint: ${h}.` })),
   );
 }
 
 /**
- * ST-C: Gate health: per check command the runs, the red and flaky ones, the typical and the slow time (too few under
- * five runs), and the gates run twice. Null without a gate run in the window.
+ * STATS-QA-UI-2 group 5, "Are the checks worth their time?": per check command the runs, the red and flaky ones, the
+ * typical and the slow time (too few under five runs), the time per catch and a verdict. Silent is the server's list
+ * (never red or flaky over gateHealth's MIN_RUNS, 50); without enough linked fix rounds it reads "verify red-case test".
+ * Then the checks run twice and the flaky files. The load is on Machine and health. Null without a run in the window.
  */
 function gateHealthCard(q, f) {
   const g = q?.gates;
   if (!g?.runs) return null;
   const time = (c, x) => (c.runs < 5 ? 'too few' : x == null ? '-' : `${x} s`);
+  const n = q.catches?.numbers?.gates;
+  const perCatch = new Map((n?.commands ?? []).map((c) => [c.command, c.secondsPerCatch]));
+  const silent = fixesLinked(q, f).ok ? 'silent' : 'verify red-case test';
+  const verdict = (c) => (c.flaky > 0 ? 'flaky' : n?.silent?.includes(c.command) ? { text: silent, tipId: 'stat.qa.verdict' } : '');
   const twice = f?.gatesTwice;
+  const flaky = (g.flakyFiles?.top ?? []).slice(0, 5);
   return el(
     'section',
     { class: 'stat-card', 'aria-labelledby': 'gates-stat-title' },
-    cardTitle('gates-stat-title', 'Gate health', 'stat.card.gates'),
+    cardTitle('gates-stat-title', 'Are the checks worth their time?', 'stat.qa.checks'),
     scrollBox(
       metricsTableOf(
-        ['Command', 'Runs', 'Red', 'Flaky', 'Typical', 'Slow'],
-        g.commands.filter((c) => c.runs > 0).map((c) => [c.command, counts(c.runs), counts(c.red), counts(c.flaky), time(c, c.p50), time(c, c.p95)]),
+        ['Command', 'Runs', 'Red', 'Flaky', 'Typical', 'Slow', { text: 'Per catch', tipId: 'stat.qa.perCatch' }, { text: 'Verdict', tipId: 'stat.qa.verdict' }],
+        g.commands
+          .filter((c) => c.runs > 0)
+          .map((c) => [
+            c.command,
+            counts(c.runs),
+            counts(c.red),
+            counts(c.flaky),
+            time(c, c.p50),
+            time(c, c.p95),
+            perCatch.get(c.command) == null ? '-' : statDuration(perCatch.get(c.command) / 60),
+            verdict(c),
+          ]),
       ),
     ),
-    el('p', {
-      class: 'graph-remark',
-      text:
-        `${plural(g.runs, 'check run')}, the slowest first. ` +
-        (g.neverRed.length
-          ? `Never red in ${g.minRuns} or more runs: ${g.neverRed.join(', ')}.`
-          : `No command has gone ${g.minRuns} runs without a red one.`),
-    }),
     // CI-1: the skip rule's hits against the gates that ran again after a merge (the sentence comes from the server).
-    twice?.merges ? el('p', { class: 'graph-remark', text: `Checks run twice: ${counts(twice.ran_again)} of ${plural(twice.merges, 'merge')}. ${twice.text}` }) : null,
-    // ST-INSIGHT-HEALTH: the load (slower check or busy machine) and the top flaky files.
-    ...gateLoadLines(g).map(remarkLine),
+    twice?.merges ? termLine('Checks run twice', tips(twice.text), `${counts(twice.ran_again)} of ${plural(twice.merges, 'merge')}`) : null,
+    flaky.length ? termLine('Flaky files', { 'data-tip-id': 'stat.health.flakyFiles' }, flaky.map((x) => `${x.file} (${counts(x.count)})`).join(', ')) : null,
   );
 }
 
@@ -2885,8 +2997,8 @@ function qualityPart(title, build) {
 }
 
 /**
- * Tab Quality and autonomy, a question per card (STATS-QA-UI-1): does the work land right beside the reviewers, how much
- * runs without you beside where it stops on you, then gate health and the Brief effectiveness fold.
+ * Tab Quality and autonomy, a question per card (STATS-QA-UI-1 and -2): does the work land right beside is review
+ * catching faults, how much runs without you beside where it stops on you, then the checks and the Brief effectiveness fold.
  */
 function qualitySectionOf(d) {
   const q = d.sections?.quality;
@@ -2895,13 +3007,13 @@ function qualitySectionOf(d) {
   const rows = [
     [
       part(d.flow, 'Does the work land right?', () => deliveryCard(d.flow, q?.ci)),
-      part(q || d.flow, 'Reviewers and controls', () => reviewersCard(q, d.flow)),
+      part(q || d.flow, 'Is review catching real faults?', () => reviewersCard(q, d.flow)),
     ],
     [
       part(d.flow || a?.steps, 'How much runs without you?', () => autonomyCard(d.flow, a?.steps)),
       part(a?.agreement, 'Where does it stop on you?', () => stopsCard(a.agreement, d.windowDays)),
     ],
-    [part(q, 'Gate health', () => gateHealthCard(q, d.flow))],
+    [part(q, 'Are the checks worth their time?', () => gateHealthCard(q, d.flow))],
   ]
     .map((row) => row.filter(Boolean))
     .filter((row) => row.length);
@@ -2998,6 +3110,8 @@ function machineSectionOf(d) {
           { help: 'stat.chart.concurrency' },
         ),
       ),
+      // ST-INSIGHT-HEALTH: a slower check or a busy machine, per command.
+      ...gateLoadLines(m.gateLoad).map(remarkLine),
       el('p', {
         class: 'graph-remark',
         text: d.sections.settings?.machineSampleMin

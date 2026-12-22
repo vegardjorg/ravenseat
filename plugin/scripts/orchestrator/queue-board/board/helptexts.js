@@ -131,14 +131,6 @@ const HELP_TEXTS = Object.freeze({
     help: 'statistics',
   },
   // ---- ST-C: the "?" on the figure cards of the Statistics sub-tabs (each figure's own definition is its tip) ----
-  'stat.card.reviewers': {
-    tip: 'What the reviewers and other controls caught, by level, and how often a reviewer run led to a fix round.',
-    more: { text: 'An optional reviewer that finds nothing for 20 runs costs time and tokens: turn it off.', settings: ['helpers'] },
-  },
-  'stat.card.gates': {
-    tip: 'Per check command: runs, red and flaky ones, the typical and the slow time (1 in 20). Under 5 runs a time says too few.',
-    more: { text: 'Never red and slow: move it from the quick gate to the full gate.', settings: ['gates.quick', 'gates.full'] },
-  },
   'stat.card.models': {
     tip: 'The measured cost per model over the window. A model without its own price is priced as the named one.',
     more: { text: 'A large share on the strongest model for small tasks: a lighter model for those roles saves cost.' },
@@ -227,5 +219,24 @@ const HELP_TEXTS = Object.freeze({
   },
   'stat.qa.briefs': {
     tip: 'Over the last 28 days, by the briefs the mission had at start. Before briefs: started before briefs were recorded. Fewer than about 15 tasks in a set is a signal, not proof.',
+  },
+  // ---- STATS-QA-UI-2: the review and the checks cards of Quality and autonomy ----
+  'stat.qa.review': {
+    tip: 'Where high and medium findings were caught, and what each reviewer led to. Early catches are the cheap ones; a fix round counts for a reviewer only when it is linked to it.',
+    more: {
+      text: 'Many only review caught: a check could learn that class. A reviewer with no fix yet may guard a rare fault: read some of its findings before you change the helpers.',
+      settings: ['helpers'],
+    },
+  },
+  'stat.qa.checks': {
+    tip: 'Per check command, the slowest first: runs, red and flaky ones, the typical and the slow time (1 in 20). Under 5 runs a time says too few.',
+    more: {
+      text: 'Flaky: fix the files named under the table. Silent: verify with a red-case test (a change that must turn it red) that it still catches its fault.',
+      settings: ['gates.quick', 'gates.full'],
+    },
+  },
+  'stat.qa.perCatch': { tip: 'The run time of the command in the window / the times it went red. A dash: no red run, or no measured time.' },
+  'stat.qa.verdict': {
+    tip: 'Silent, or verify red-case test: no red or flaky run in 50 or more runs. It may guard a rare fault, so test that it can go red. Flaky: red and green on the same code.',
   },
 });
