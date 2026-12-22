@@ -193,7 +193,7 @@ describe('queue.mjs: fix round as continuation, short mission and delta review',
     // HF-FLOW-B: a task a person picked and delivered: the round the queue reserves clears picked_by, so the delivery
     // scan and the monitor see the task again.
     const qFile = path.join(folder, 'queue.json');
-    fs.writeFileSync(path.join(scratch, 'findings2.md'), 'FINDINGS H=1 M=0 L=0\n- H2 src/b.ts:1 another');
+    fs.writeFileSync(path.join(scratch, 'findings2.md'), 'FINDINGS H=1 M=0 L=0\n- H2 src/b.ts:1 the mirror copy is out of sync');
     // HF2-PARK (A4): an owner's park in force (its files released) refuses the resume, nothing written; a park the
     // queue made (auto-unblock) is lifted by the resume under the lock, so the round never runs on released files.
     const qp = JSON.parse(fs.readFileSync(qFile, 'utf8'));
@@ -226,6 +226,9 @@ describe('queue.mjs: fix round as continuation, short mission and delta review',
     expect(prompt).toContain(original);
     expect(fs.readFileSync(original, 'utf8')).toContain('The long original mission text for A.');
     expect(find().resumed).toMatchObject([{ round: 1, mode: 'continue' }, { round: 2, reason: 'fix', mode: 'new' }]);
+    // No --root-cause: the cause read from the findings file reaches the fixRound row, marked as inferred.
+    const round2 = fs.readFileSync(timeLog, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)).find((r) => r.event === 'fixRound' && r.round === 2);
+    expect(round2).toMatchObject({ rootCause: ['mirror-file'], rootCauseSource: 'inferred' });
     expect(find().picked_by).toBeUndefined();
     expect(find().picked_at).toBeUndefined();
     expect(String((find().remarks as string[]).at(-1))).toContain('picked_by Sam cleared');
@@ -332,7 +335,7 @@ describe('resume --root-cause', () => {
     expect(b).toHaveLength(1);
     expect(b[0].rootCause).toBeUndefined();
     expect(fixRows().find((r) => r.task === 'B').rootCause).toBeUndefined();
-    // An inferred cause and its source are tested without a process in lib/__tests__/fixCause.test.ts (fixRoundLogRow).
+    // A stated cause has no source; the inferred one is checked in round 2 of the test above and in fixCause.test.ts.
     expect(fixRows().find((r) => r.task === 'A').rootCauseSource).toBeUndefined();
   });
 });

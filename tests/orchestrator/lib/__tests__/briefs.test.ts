@@ -92,6 +92,13 @@ describe('the cap: 3 blocks and 600 tokens, the heading names the cut', () => {
     expect(s.cut).toEqual([{ id: 'B', reason: 'over 600 tokens' }]);
     expect(s.lines[0]).toContain('cut: B (over 600 tokens)');
   });
+
+  it('counts a token as the catalog excerpt does (CHARS_PER_TOKEN)', () => {
+    const { CHARS_PER_TOKEN } = require(path.join(LIB, 'catalogExcerpt.js'));
+    const s = B.forTask(task(), { root: tree({ 'A-one.md': brief('always: true', `- ${'x'.repeat(400)}`) }) });
+    const block = s.lines.slice(s.lines.findIndex((l: string) => l.startsWith('Brief A')));
+    expect(Math.abs(s.tokens - block.join('\n').length / CHARS_PER_TOKEN)).toBeLessThanOrEqual(1);
+  });
 });
 
 describe('the mission', () => {
