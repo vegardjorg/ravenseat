@@ -1300,12 +1300,18 @@ describe('resume --reason fix with open review items and no findings file', () =
     const first = p.run(['resume', 'A', '--reason', 'fix']);
     expect(first.code, first.all).toBe(8);
     expect(questions()['A.fixcap1'].text).toContain('Finding reviewer#1:M1: Lets the guard allow a push.');
-    expect(p.run(['resolve', 'A.fixcap1', '--choice', '1']).code).toBe(0);
 
-    // A new design finding after the answer: one question about that one only.
+    // A new design finding while the question is open (reviewer-security#2:M1): the question the owner may be reading stays.
+    const asked = questions()['A.fixcap1'];
     change((o) => {
       o.review_items?.push({ ...o.review_items[0], key: 'reviewer#2:H1', code: 'H1', text: '[security-design] Lets the guard allow a delete.' } as Item);
     });
+    const open = p.run(['resume', 'A', '--reason', 'fix']);
+    expect(open.code, open.all).toBe(8);
+    expect(questions()).toEqual({ 'A.fixcap1': asked });
+    expect(p.run(['resolve', 'A.fixcap1', '--choice', '1']).code).toBe(0);
+
+    // Then one question about the new one only.
     const second = p.run(['resume', 'A', '--reason', 'fix']);
     expect(second.code, second.all).toBe(8);
     expect(second.all).toContain('Owner question A.fixcap1.2 registered');

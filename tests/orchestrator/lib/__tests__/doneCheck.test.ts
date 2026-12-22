@@ -568,6 +568,56 @@ describe('the fix-round cap routed by error category (ERR-ROUTE-1, lib/errorRout
         expect(answer(answer(none(), [design()]), [design(), arch]).question['A.fixcap1.2'].text).toMatch(/needs your call \(architecture\)/);
       });
 
+      it('a finding that arrives while the question is open leaves it as it is, and is asked about after the answer (reviewer-security#2:M1)', () => {
+        const register = (q: Q, items: object[], n = 1) => {
+          const c = cap(o(items, n), q);
+          expect(L.setQuestion(q as unknown as Record<string, unknown>, DC.capQuestion(o(items, n), c)).error).toEqual([]);
+          return c.questionId;
+        };
+        // An open question about the hard limit names no finding, and it stays too.
+        for (const [first, n, extra] of [[design(), 1, later], [design(), 1, arch], [arch, 1, later], [item('correctness'), 8, later]] as [object, number, object][]) {
+          const q = none();
+          const id = register(q, [first], n);
+          const before = structuredClone(q.question);
+          expect(register(q, [first], n)).toBe(id);
+          expect(q.question).toEqual(before);
+          expect(register(q, [first, extra], n)).toBe(id);
+          expect(q.question).toEqual(before);
+          const answered = { ...q, resolved: [id], resolutions: { [id]: { time: 't', answer: 'Go on', by: 'owner' } } };
+          expect(register(answered, [first, extra], n)).toBe(`${id}.2`);
+          expect(answered.question[`${id}.2`].text).toContain(`Finding ${(extra as { key: string }).key}: `);
+          expect(answered.question[id]).toEqual(before[id]);
+        }
+      });
+
+      it('an answer covers the findings quoted in plain words; the rest go to the next question (reviewer-security#2:L2)', () => {
+        for (const cls of ['security-design', 'architecture']) {
+          const many = Array.from({ length: 11 }, (_, i) => design({ key: `r#1:M${i}`, class: cls, text: `Problem number ${i}.` }));
+          let q = none();
+          for (const [id, from, to] of [['A.fixcap1', 0, 5], ['A.fixcap1.2', 5, 10], ['A.fixcap1.3', 10, 11]] as [string, number, number][]) {
+            q = answer(q, many);
+            const text = q.question[id].text;
+            many.forEach((x, i) => expect(text.includes(`Finding ${x.key}: Problem number ${i}.`), `${id} ${x.key}`).toBe(i >= from && i < to));
+            expect(text.endsWith(`Findings in this question: ${many.slice(from, to).map((x) => x.key).join(', ')}.`)).toBe(true);
+          }
+          expect(cap(o(many), q)).toMatchObject({ allowed: true, questionId: 'A.fixcap1, A.fixcap1.2, A.fixcap1.3' });
+        }
+      });
+
+      it('a long task id keeps part 2 within 40 characters, and it is still a round question of the task (reviewer-tests#2:L2)', () => {
+        const long = { ...o([design()]), id: 'L'.repeat(40) };
+        const q: Record<string, unknown> = {};
+        const first = cap(long, q);
+        L.setQuestion(q, DC.capQuestion(long, first));
+        q.resolved = [first.questionId];
+        const both = { ...long, review_items: [design(), later] };
+        const second = cap(both, q);
+        expect(second.questionId).toBe(`${'L'.repeat(30)}.fixcap1.2`);
+        expect(L.setQuestion(q, DC.capQuestion(both, second)).error).toEqual([]);
+        const R = DC as unknown as { closeRoundQuestions: (q: object, t: object) => string[] };
+        expect(R.closeRoundQuestions(q, { id: long.id, status: 'done' })).toEqual([second.questionId]);
+      });
+
       it('a new code finding asks nothing, and a finding that closed meanwhile needs no answer', () => {
         const q1 = answer(none(), [design(), later]);
         expect(cap(o([design(), item('correctness')]), q1).allowed).toBe(true);
@@ -630,13 +680,14 @@ describe('the fix-round cap routed by error category (ERR-ROUTE-1, lib/errorRout
       expect(ask([design({ class: 'security-design', text: null, key: undefined })]).text).toContain('Finding M1 (no text');
     });
 
-    it('a long text is cut to one line, every finding is named, and an architecture finding beside it is part of the question', () => {
+    it('a long text is cut to one line, the first five are named and the rest counted, and an architecture finding beside it is part of the question', () => {
       const long = design({ text: `[security-design] first\nsecond ${'word '.repeat(200)}` });
       const many = Array.from({ length: 30 }, (_, i) => ({ ...long, key: `r#1:M${i}` }));
       const q = ask([...many, design({ key: 'r#1:H9', class: 'architecture', text: 'Moves the lock to another layer.' })]);
       expect(q.text.length).toBeLessThan(4000);
       expect(q.text).not.toMatch(/\n/);
-      for (const x of many) expect(q.text).toContain(x.key);
+      many.forEach((x, i) => expect(q.text.includes(`Finding ${x.key}: `), x.key).toBe(i < 5));
+      expect(q.text).toContain('25 more get their own question after this one.');
       expect(q.text).toContain('Finding r#1:H9: Moves the lock to another layer.');
     });
 
