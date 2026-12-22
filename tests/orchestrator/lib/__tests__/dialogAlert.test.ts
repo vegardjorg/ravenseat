@@ -100,6 +100,16 @@ describe('no alert for a dialog answered in time', () => {
     expect(w.rows[0]).toMatchObject({ minutes: 3, alerted: false });
   });
 
+  it('an end marker older than the wait (left by an earlier one) does not close it: the alert still comes', async () => {
+    const w = world({ endAt: T0 + 9 * MIN });
+    DA.startWait(w.io, prompt, { watch: w.watch, who: 'main' });
+    w.ends.set(w.io.list()[0].key, T0 - MIN);
+    await DA.runWaiter(w.io, { afterMs: 5 * MIN, pollMs: 15_000, maxMs: 60 * MIN });
+    expect(w.alerts).toHaveLength(1);
+    expect(w.rows).toHaveLength(1);
+    expect(w.rows[0]).toMatchObject({ minutes: 9, alerted: true });
+  });
+
   it('a wait nobody closes is capped at maxMs, with one alert and a capped row', async () => {
     const w = world();
     DA.startWait(w.io, prompt, { watch: w.watch, who: 'main' });

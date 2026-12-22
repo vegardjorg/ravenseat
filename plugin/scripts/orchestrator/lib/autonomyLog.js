@@ -188,12 +188,14 @@ function recordDecisions(folder, decisions, { now = Date.now(), session = null, 
   try {
     const list = Array.isArray(decisions) ? decisions : [];
     if (!list.length) return { lines, written, error };
-    let seen;
+    let seen = new Set();
+    const keysOf = (rows) => new Set(rows.filter((r) => DECLINES.has(r.kind)).map(declineKey));
     try {
-      seen = new Set(readTailRows(folder, { io }).filter((r) => DECLINES.has(r.kind)).map(declineKey));
+      seen = keysOf(readTailRows(folder, { io }));
+      // A decline the tail does not hold is new or older than the tail: only then is the whole log read.
+      if ([...keysOf(list.map((d) => buildRow(d)))].some((k) => !seen.has(k))) seen = keysOf(readRows(folder, { io }));
     } catch (e) {
       // The log cannot be read: write anyway (an extra line beats a lost one), print the skips this pulse.
-      seen = new Set();
       error = oneLine(e?.message ?? e);
     }
     for (const d of list) {

@@ -52,6 +52,23 @@ describe('fixRoundRow rootCause', () => {
   });
 });
 
+describe('fixRoundLogRow (cli/run.mjs): an inferred root cause is logged as inferred', () => {
+  const base = { task: 'A', reason: 'fix', round: 1, from: [] };
+  it('an inferred cause carries rootCauseSource inferred; a cause from --root-cause and no cause carry no source', async () => {
+    const R = await import('../../../../plugin/scripts/orchestrator/cli/run.mjs');
+    expect(R.fixRoundLogRow(base, { rootCause: ['test-gap'], rootCauseSource: 'inferred' })).toMatchObject({
+      event: 'fixRound',
+      rootCause: ['test-gap'],
+      rootCauseSource: 'inferred',
+    });
+    const stated = R.fixRoundLogRow(base, { rootCause: ['test-gap'] });
+    expect(stated.rootCause).toEqual(['test-gap']);
+    expect('rootCauseSource' in stated).toBe(false);
+    const none = R.fixRoundLogRow(base, {});
+    expect('rootCause' in none || 'rootCauseSource' in none).toBe(false);
+  });
+});
+
 describe('rootCauseHint', () => {
   it('is one line naming the flag and every key', () => {
     const h = FR.rootCauseHint();
