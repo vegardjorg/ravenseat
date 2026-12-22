@@ -281,6 +281,16 @@ describe('the round questions of a closed task (FIXCAP-ANSWERED-1)', () => {
     expect(q.resolved).toEqual([]);
     expect(q.resolutions).toEqual({});
   });
+
+  it('systemClosedRounds: after an undone cancel the round counts as not asked, an owner answer does not', () => {
+    const RS = DC as unknown as { systemClosedRounds: (q: Queue, o: object) => string[] };
+    const q = open();
+    RQ.closeRoundQuestions(q, { id: 'A', status: 'cancelled' }, { now: NOW });
+    expect(RS.systemClosedRounds(q, { id: 'A', status: 'cancelled' })).toEqual([]);
+    expect(RS.systemClosedRounds(q, { id: 'A', status: 'review' })).toEqual(['A.fixcap1', 'A.plateau2']);
+    if (q.resolutions) q.resolutions['A.fixcap1'].by = 'owner';
+    expect(RS.systemClosedRounds(q, { id: 'A', status: 'review' })).toEqual(['A.plateau2']);
+  });
 });
 
 describe('the fix-round cap routed by error category (ERR-ROUTE-1, lib/errorRoute.js)', () => {

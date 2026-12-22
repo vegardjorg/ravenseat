@@ -493,6 +493,15 @@ describe('queue.mjs: resolve and decide apply a FILE GRANT registered without --
     expect(r.out).toMatch(/ACTION KS-1: added src\/board\/hooks\.mjs to KS-1 owned_files/);
   });
 
+  it('DECIDE-GRANT-1: a list of more than 6 items (a table) says which files the answer adds', () => {
+    const others = Object.fromEntries([1, 2, 3, 4, 5, 6].map((n) => [`Q-${n}`, hn10({ if_yes: 'It is added.', track: undefined })]));
+    reseed({ 'KS-1': hn10(), ...others });
+    const r = run(['decide']);
+    expect(r.code, r.out).toBe(0);
+    expect(r.out).toMatch(/Nr +\| Id/);
+    expect(r.out).toContain(`File grant: ${FILE} to KS-1`);
+  });
+
   it('DECIDE-GRANT-1: a question without a grant behaves as today', () => {
     reseed({ 'KS-1': hn10({ if_yes: 'A round 2 adds hookClient() to src/board/hooks.mjs.' }) });
     const r = run(['decide', '--apply-recommended', '--ids', 'KS-1']);

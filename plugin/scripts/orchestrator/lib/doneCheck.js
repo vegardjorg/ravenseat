@@ -579,14 +579,19 @@ function closeRoundQuestions(queue, o, { now = new Date().toISOString() } = {}) 
   return ids;
 }
 
+/** The round questions the system closed with a task that is at work again (set back, or its cancel undone). Pure. */
+function systemClosedRounds(queue, o) {
+  if (!o || ['done', 'cancelled'].includes(o.status)) return [];
+  return roundQuestionIds(queue, o.id).filter((id) => queue.resolutions?.[id]?.by === SYSTEM_BY);
+}
+
 /**
  * The task is set back to work: a round question the system closed with it is open again, so the owner can still be
  * asked about that round. An answer someone gave is kept.
  * @returns {string[]} the ids opened again
  */
 function reopenRoundQuestions(queue, o) {
-  if (['done', 'cancelled'].includes(o?.status)) return [];
-  const ids = roundQuestionIds(queue, o?.id).filter((id) => queue.resolutions?.[id]?.by === SYSTEM_BY);
+  const ids = systemClosedRounds(queue, o);
   if (!ids.length) return ids;
   queue.resolved = (queue.resolved ?? []).filter((id) => !ids.includes(id));
   queue.resolutions = Object.fromEntries(Object.entries(queue.resolutions).filter(([id]) => !ids.includes(id)));
@@ -697,6 +702,7 @@ module.exports = {
   answerAllowsRound,
   SYSTEM_BY,
   closeRoundQuestions,
+  systemClosedRounds,
   reopenRoundQuestions,
   closedRoundLine,
   capQuestion,

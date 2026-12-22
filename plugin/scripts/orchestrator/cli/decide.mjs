@@ -159,7 +159,7 @@ function itemLines(x, { width = WIDTH, questionOf = (id) => read().question?.[id
   if (x.ifNo) out.push(cut(`   ${DEC.IF_NO_LABEL}: ${x.ifNo}`, width));
   if (x.verb === 'decide') {
     const g = require('./lib/questionActions.js').grantInfoLine(questionOf(x.id));
-    if (g) out.push(cut(' ' + g, width));
+    if (g) out.push('   ' + g); // never cut: the owner sees every file the answer adds
   }
   if (x.background) out.push(cut(`   Why: ${x.background}`, width));
   for (const c of x.context) out.push(`   ${c}`);
@@ -202,12 +202,12 @@ export function decisionLines(j, { width = WIDTH, max = Infinity, ravenseat = CL
         `(${j.listening ? 'the orchestrator is listening' : 'answers are picked up the next time the orchestrator runs'}).`,
     );
     const shown = j.items.slice(0, max);
+    let queue = null;
+    const questionOf = (id) => (queue ??= read()).question?.[id];
     if (grouped && shown.length > DL.GROUP_AT) {
-      out.push(...DL.groupedLines(shown, { width }));
+      out.push(...DL.groupedLines(shown, { width, questionOf }));
       out.push('', `Options and commands per item: ${ravenseat} decide --full, or ${ravenseat} decide --apply-recommended --ids "explain <nr>".`);
     } else {
-      let queue = null;
-      const questionOf = (id) => (queue ??= read()).question?.[id];
       for (const x of shown) out.push('', ...itemLines(x, { width, questionOf }));
     }
     if (j.items.length > max) out.push('', `... and ${j.items.length - max} more (${ravenseat} decide --json for all).`);

@@ -110,6 +110,21 @@ describe('questionActions: a grant whose files stand in the if_yes command (DECI
     expect(QA.effectiveActions({ ...HN, text: 'Grant ../x.js to HN-10?' })).toBeNull();
   });
 
+  it('quotes and backticks round the list or a path are not part of the file names', () => {
+    const both = { [HN.choices[0]]: { task: 'HN-10', addFiles: ['src/a.js', 'src/b.js'] } };
+    expect(withYes('Run: ravenseat edit HN-10 --add-files "src/a.js,src/b.js" --by owner')).toEqual(both);
+    expect(withYes("Run: ravenseat edit HN-10 --add-files 'src/a.js', `src/b.js` --by owner")).toEqual(both);
+  });
+
+  it('an if_yes on an answered question is no grant the owner approved: ungrantedFiles reads it only while it is open', () => {
+    const queue = { tasks: [{ id: 'HN-10', owned_files: [] }], question: { 'HN-10': HN } };
+    expect(QA.ungrantedFiles(queue, 'HN-10')).toMatchObject([{ question: 'HN-10', files: [FILE] }]);
+    const answered = { ...queue, resolutions: { 'HN-10': { answer: HN.choices[0] } } };
+    expect(QA.ungrantedFiles(answered, 'HN-10')).toEqual([]);
+    const stored = { ...HN, actions: { [HN.choices[0]]: { task: 'HN-10', addFiles: ['src/a.js'] } } };
+    expect(QA.ungrantedFiles({ ...answered, question: { 'HN-10': stored } }, 'HN-10')).toMatchObject([{ files: ['src/a.js'] }]);
+  });
+
   it('stored actions win over the command', () => {
     const actions = { [HN.choices[0]]: { task: 'X-1', addFiles: ['a/b.js'] } };
     expect(QA.effectiveActions({ ...HN, actions })).toBe(actions);

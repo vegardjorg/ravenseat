@@ -184,7 +184,9 @@ function grantOfCommand(text) {
   const m = GRANT_COMMAND.exec(s);
   if (!m || !TASK_ID.test(m[1])) return null;
   const files = [];
-  for (const w of m[2].split(/[\s,]+/).filter(Boolean)) {
+  for (const raw of m[2].split(/[\s,]+/)) {
+    const w = raw.replace(/^[`'"]+|[`'"]+$/g, ''); // the list, or each path in it, may stand in quotes
+    if (!w) continue;
     const p = PATH_WORD.test(w) ? (OFA.splitFiles(w)[0] ?? '') : '';
     if (!p || OFA.pathError(p)) return null;
     if (!files.includes(p)) files.push(p);
@@ -196,9 +198,10 @@ function grantOfCommand(text) {
  * RESOLVE-GRANT-APPLY-1 (FR-146): the question's actions, as stored, or, for a question with none, the one read from a
  * FILE GRANT text (grantOfText) on its single granting choice (grantChoice). DECIDE-GRANT-1 (FR-166): or the one its
  * if_yes command names (grantOfCommand), on the recommended choice, when that choice says it adds or grants something.
- * null when none. Pure.
+ * null when none. `answered`: the question has its answer, so if_yes is not read: only the text is frozen then, and an
+ * if_yes written later is not what the owner answered. Pure.
  */
-function effectiveActions(q) {
+function effectiveActions(q, { answered = false } = {}) {
   if (!isObject(q)) return null;
   if (isObject(q.actions)) return q.actions;
   const choices = Array.isArray(q.choices) ? q.choices.filter((c) => typeof c === 'string') : [];
@@ -206,7 +209,7 @@ function effectiveActions(q) {
   const act = granting.length === 1 ? grantOfText(q.text) : null;
   if (act) return { [granting[0]]: act };
   // A grant text that names a path but cannot be read stays unread, so resolve refuses it (grantWithoutAction).
-  if (grantShapedText(q.text)) return null;
+  if (answered || grantShapedText(q.text)) return null;
   const said = typeof q.recommendation === 'string' ? q.recommendation.trim().toLowerCase() : '';
   const recommended = said ? choices.find((c) => c.trim().toLowerCase() === said) : null;
   if (!recommended || !/^\s*(?:add|grant)\b/i.test(recommended)) return null;
@@ -222,9 +225,9 @@ function grantWithoutAction(q, choiceText) {
   return grantChoice(choiceText) && !actionFor(q, choiceText) && grantShapedText(q?.text);
 }
 
-/** The action of the picked choice on question `q`, or null (no actions, or none for that option). */
-function actionFor(q, choiceText) {
-  const actions = effectiveActions(q);
+/** The action of the picked choice on question `q`, or null (no actions, or none for that option). `answered`: see effectiveActions. */
+function actionFor(q, choiceText, { answered = false } = {}) {
+  const actions = effectiveActions(q, { answered });
   if (!actions || choiceText == null) return null;
   if (!Array.isArray(q.choices) || !q.choices.includes(choiceText)) return null;
   const act = Object.hasOwn(actions, choiceText) ? actions[choiceText] : null;
@@ -341,13 +344,13 @@ function ungrantedFiles(queue, id) {
   const out = [];
   for (const [qid, q] of Object.entries(isObject(queue?.question) ? queue.question : {})) {
     const choices = Array.isArray(q?.choices) ? q.choices : [];
-    const mine = choices.filter((c) => actionFor(q, c)?.task === id);
-    if (!mine.length) continue;
     const answer = isObject(queue?.resolutions?.[qid]) ? queue.resolutions[qid].answer : null;
     const answered = answer != null;
+    const mine = choices.filter((c) => actionFor(q, c, { answered })?.task === id);
+    if (!mine.length) continue;
     const choice = answered ? answeredChoice(answer, choices) : null;
     if (answered && !mine.includes(choice)) continue;
-    const want = answered ? actionFor(q, choice).addFiles : mine.flatMap((c) => actionFor(q, c).addFiles);
+    const want = answered ? actionFor(q, choice, { answered }).addFiles : mine.flatMap((c) => actionFor(q, c).addFiles);
     const files = [...new Set(want)].filter((f) => !owned.has(f));
     // option: the 1-based number of the (first) granting choice, for the resolve line.
     if (files.length) out.push({ question: qid, answered, choice, option: choices.indexOf(choice ?? mine[0]) + 1, files });
