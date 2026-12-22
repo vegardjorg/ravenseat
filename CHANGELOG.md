@@ -32,6 +32,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - Merge waits while a receive for the same task is still running, and receive prints its light review decision once, at the end
 - A merge reuses the track's green gate run when a check was skipped only for paths the track did not change
 - `fill` no longer starts a task that changes a file together with a task that reads it, whichever of the two is picked first.
+- A partial merge makes a rest task with only the open points of the newest report and the owner's answers given after it, and none when nothing is open.
 
 ### Added
 - Host-neutral RAVENSEAT_PROJECT_DIR and RAVENSEAT_PLUGIN_ROOT are read before CLAUDE_PROJECT_DIR and CLAUDE_PLUGIN_ROOT, with the same checks; gate commands never get RAVENSEAT_PROJECT_DIR.
