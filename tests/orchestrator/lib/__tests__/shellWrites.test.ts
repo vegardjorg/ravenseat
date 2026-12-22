@@ -197,6 +197,83 @@ describe('SHELL-READ-FP-1: a static .NET getter read is no run-time write', () =
   });
 });
 
+// FRICTION-READS-1 (FR-174): a pipeline of only listed PowerShell read commands, whose blocks hold only $_ values,
+// literals and comparisons, writes nothing. A parenthesis before $_ made the guard read it as a command word.
+describe('FRICTION-READS-1: a PowerShell read with $_ in a block is no write', () => {
+  const repo = path.resolve('/work/repo');
+  const data = join(repo, 'scripts', '.queue');
+  const tmp = path.resolve('/tmp-fake');
+  const where = { transcript: null, folderOf: () => data, cwd: repo, tmp, env: { TMP: tmp, TEMP: tmp } };
+  const finding = (command: string) => SW.ownerRecordShellFinding(command, where);
+  const EVENTS = "Get-WinEvent -FilterHashtable @{LogName='System'; StartTime=(Get-Date).AddHours(-3)}";
+  const FILTER = "Where-Object { ($_.ProviderName -match 'Kernel-Power|Kernel-General') -and ($_.Id -in 1,42) }";
+  const READ = `${EVENTS} | ${FILTER}`;
+  const ASKS = { decision: 'ask', rule: 'owner-record-write' };
+
+  it.each([
+    // The power log read of 22.12 07:16, as it was typed.
+    `${EVENTS} | Where-Object { $_.ProviderName -match 'Kernel-Power|Power-Troubleshooter|Kernel-General' } | Select-Object -First 25 TimeCreated, Id, ProviderName, @{n='Msg';e={($_.Message -split "\`n")[0]}} | Format-List`,
+    READ,
+    `${READ} | Select-Object TimeCreated, Id | Format-Table -AutoSize`,
+    `${EVENTS} |\n  Where-Object { !($_.Id -eq 1) } |\n  Sort-Object TimeCreated`,
+    "Get-Process | Where-Object { ($_.CPU -gt 10.5) -or ($_.Name -eq 'node') } | Measure-Object",
+    'Get-ChildItem C:\\x -Recurse | Where-Object { ($_.LastWriteTime -gt (Get-Date).AddDays(-1)) }',
+  ])('passes: %s', (command) => {
+    expect(finding(command), command).toBeNull();
+  });
+
+  it.each([
+    ['a write at the end', `${READ} | Set-Content x.txt`],
+    ['a write to a file', `${READ} | Out-File x.txt`],
+    ['a redirect', `${READ} > x.txt`],
+    ['a delete', `${READ} | Remove-Item`],
+    ['a write after it', `${READ}; Remove-Item x`],
+    ['a write on the next line', `${READ}\nRemove-Item x`],
+    ['a write before it', `Remove-Item x; ${READ}`],
+    ['an unknown command first', `Get-Foo | ${FILTER}`],
+    ['an unknown command in the pipe', `${READ} | Foo-Bar`],
+    ['a block that runs commands', `${READ} | ForEach-Object { ($_.Delete()) }`],
+    ['a method call in the filter', 'Get-ChildItem x | Where-Object { ($_.Delete()) }'],
+    ['a method call with a space', 'Get-ChildItem x | Where-Object { ($_.Delete ()) }'],
+    ['a command in the filter','Get-ChildItem x | Where-Object { ($_.Id -eq 1) -or (Remove-Item x) }'],
+    ['a call through $_', 'Get-ChildItem x | Where-Object { (& $_.Name) }'],
+    ['a run-time string', 'Get-ChildItem x | Where-Object { ($_.Name -eq "$(rm x)") }'],
+    ['a block line bash runs', "Get-Process | Where-Object {\n'rm' 'x'\n($_.Id -eq 1) }"],
+    ['a table value bash runs', "Get-Process | Select-Object @{a='b'; c='d'; e={ $_ 'rm' ($_.Id) }}"],
+    ['a backtick pair bash runs','Get-ChildItem x | Where-Object { ($_.Name -eq "`rm x`n") }'],
+  ])('is held as before, %s: %s', (_why, command) => {
+    expect(finding(command), command).toMatchObject(ASKS);
+  });
+
+  it('a write to the spent owner record at the end of the read is held, with and without a parenthesis', () => {
+    const spent = join(data, 'owner-said-spent', 'x').replace(/\\/g, '/');
+    for (const read of [READ, `${EVENTS} | Where-Object { $_.Id -eq 42 }`]) {
+      expect(finding(`${read} | Set-Content ${spent}`), read).toMatchObject(ASKS);
+      expect(finding(`${read} > ${spent}`), read).toMatchObject(ASKS);
+    }
+  });
+
+  it('a long line that fails at its end is read fast', () => {
+    const line = `${READ}${" | Where-Object { ($_.Id -in 1,42) -and ($_.Name -like 'a') }".repeat(25)} | Foo-Bar`;
+    expect(line.length).toBeLessThanOrEqual(2000);
+    const from = performance.now();
+    expect(finding(line)).toMatchObject(ASKS);
+    expect(performance.now() - from).toBeLessThan(200);
+  });
+
+  it.each([
+    ['a list with spaces', `Get-Process 'a'${" , 'a'".repeat(22)} | Foo-Bar`],
+    ['a list with a space after the comma', `Get-Process 'a'${", 'a'".repeat(22)} | Foo-Bar`],
+    ['numbers in a block', `Get-Process | Where-Object { ${'1 , '.repeat(200)} & }`],
+    ['a table', `Get-Process | Select-Object ${"@{a='b';c='d'}, ".repeat(60)} & x`],
+    ['blanks', `Get-Process${' '.repeat(900)}|${' '.repeat(900)}&`],
+  ])('a hostile line is read fast: %s', (_why, line) => {
+    const from = performance.now();
+    finding(line);
+    expect(performance.now() - from).toBeLessThan(200);
+  });
+});
+
 // SHELLWRITES-PREFIX-1 (outside audit 18.12, claims 2-3): a lead word's flags and values hid the command after them,
 // timeout was no lead word, and short shell flag forms (bash -ce, pwsh -com, pwsh -encoded) were missed.
 describe('SHELLWRITES-PREFIX-1: lead word flags and short shell flag forms', () => {

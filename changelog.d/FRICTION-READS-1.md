@@ -1,0 +1,1 @@
+Changed: queue agents are stopped less often for reads: one small text file in the data folder can be read from the shell, `ravenseat stats prompts` and `ravenseat <command> --help` pass, and a PowerShell pipeline that only reads and filters is no longer held as a write.

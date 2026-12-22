@@ -563,6 +563,53 @@ describe('acceptance 5: what cannot be undone keeps exactly its rules', () => {
     expect(AA.OWNER_ANSWER_COMMANDS.has('push')).toBe(false);  });
 });
 
+// FRICTION-READS-1: the FR-175 call of 22.12, word for word but for the line's text. The owner had said yes to the task
+// and its question more than 30 minutes before, in a line that names no file, and was asked again for its three files.
+describe('FR-175: an approved task gets its own wiring files without a second owner yes', () => {
+  const FILES = ['lib/secretReads.js', 'hook-read-guard.mjs', 'hook-push-guard.mjs'].map((f) => `plugin/scripts/orchestrator/${f}`);
+  const YES = 'Ja til BOARD-KEY-1 og BOARD-KEY-1.read';
+  const edit = `${R} edit BOARD-KEY-1 --add-files ${FILES.join(',')}`;
+  const said = `--by owner --owner-said "${YES}"`;
+  const reading = `--reading "BOARD-KEY-1: grant ${FILES.join(', ')}"`;
+  /** The guard's options over a real transcript file: the yes 40 minutes ago, and any later owner lines. */
+  const wired = (later: string[] = []) => {
+    const dir = tempDir();
+    const data = join(dir, 'data');
+    mkdirSync(data);
+    const row = (text: string, i: number, min: number) =>
+      JSON.stringify({ type: 'user', uuid: `u-${i}`, timestamp: new Date(Date.now() - min * 60_000).toISOString(), origin: { kind: 'human' }, message: { role: 'user', content: text } });
+    writeFileSync(join(dir, 'session.jsonl'), `${[row(YES, 0, 40), ...later.map((t, i) => row(t, i + 1, 1))].join('\n')}\n`);
+    return { ask: false, queueWork: true, boardPort: 2000, ...AA.ownerAnswerOptions(join(dir, 'session.jsonl'), () => data), questionOf: questions(['BOARD-KEY-1.read']) };
+  };
+
+  it('the call as it was typed is still held on main: the old line names no file', () => {
+    for (const command of [`${edit} --by owner`, `${edit} ${said}`]) {
+      const { f } = run(command, wired());
+      expect(passed(f), command).toBe(false);
+      expect(f!.reason, command).toContain('names BOARD-KEY-1 and every file it grants');
+    }
+  });
+
+  it('the same old yes passes when --reading names the task and its files', () => {
+    expect(passed(run(`${edit} ${said} ${reading}`, wired()).f)).toBe(true);
+  });
+
+  it('with no --by owner the guard lets the call through, and the grant rules add two of the three files by themselves', () => {
+    expect(run(edit, wired()).f).toBeNull();
+    const task = {
+      id: 'BOARD-KEY-1', status: 'review', approved_by: 'owner', approved: '2026-12-12T00:00:00.000Z',
+      mission: 'Make it a setting board.key, guarded from agent reads as the key file is now.',
+      owned_files: ['plugin/scripts/orchestrator/lib/boardKey.js'],
+    };
+    const protectedPaths = require(`${LIB}/queueConfig.js`).STANDARD.protectedPaths;
+    const autoGrant = require(`${LIB}/autoAgreed.js`).grantFor(task, { config: {}, protectedPaths });
+    const plan = require(`${LIB}/ownedFilesAdd.js`).addFilesPlan(task, FILES, { protectedPaths, autoGrant });
+    expect(plan.add).toEqual(FILES.slice(0, 2));
+    // The push guard stays the owner's (grantDecision.js stillAsked): the reading above is its way through.
+    expect(plan.refused).toMatchObject([{ path: FILES[2], owner: true }]);
+  });
+});
+
 // The owner's real phrasings against one digest-bound file. `alone`: the outcome with no --reading; every one passes
 // with a reading that names each id and its choice.
 describe('regression table: the owner phrasings, with and without --reading', () => {

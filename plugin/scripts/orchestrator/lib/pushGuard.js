@@ -927,7 +927,7 @@ const AGENT_QUEUE_COMMANDS = Object.freeze({
       words: (w) => w.length === 0 || (w.length === 1 && !/^(set|reset|unset)$/i.test(w[0])),
     }),
   stats: (args) =>
-    readOnlyArgs(args, { flags: ['--json'], valued: { '--days': /^\d{1,4}$/, '--transcript': PLAIN_PATH }, words: (w) => w.length <= 1 && w.every((x) => x === 'comms') }),
+    readOnlyArgs(args, { flags: ['--json'], valued: { '--days': /^\d{1,4}$/, '--transcript': PLAIN_PATH }, words: (w) => w.length <= 1 && w.every((x) => x === 'comms' || x === 'prompts') }),
   doctor: (args) => readOnlyArgs(args, { flags: ['--json', '--all'] }),
   // AUD-B3-6 (log review 17.12, point 6: 3 refusals): `projects` only prints the project overview (cli/projects.mjs
   // cmdProjects reads queue.json and takes no argument).
@@ -943,7 +943,7 @@ const AGENT_QUEUE_COMMANDS = Object.freeze({
     }),
 });
 /** For the reasons: the allowed commands as text. */
-const AGENT_QUEUE_LIST = 'prepare-track, gates, show, info, help, blockers, finding, draft-result, question, block, deliver, plan show|get|cleanup, catalog show|check|find, settings [--json] (no set), stats, doctor (no --fix), projects, follow [show <id>], setup --dry, heavy -- <command>, test <id> <files>, add (on its own, from your own track branch, with no cd), edit <your id> --add-files a,b';
+const AGENT_QUEUE_LIST = 'prepare-track, gates, show, info, help, <command> --help, blockers, finding, draft-result, question, block, deliver, plan show|get|cleanup, catalog show|check|find, settings [--json] (no set), stats, doctor (no --fix), projects, follow [show <id>], setup --dry, heavy -- <command>, test <id> <files>, add (on its own, from your own track branch, with no cd), edit <your id> --add-files a,b';
 
 /**
  * GUARD-MSG-1 (acceptance 1): a queue-command, unread-queue or unread-command deny ends with one line `Next: <step>`, the
@@ -1215,6 +1215,21 @@ function scriptCopyReason(copy) {
 /** The queue commands that write queue.config.json: denied to an agent even with agentGuard.queueRules off. */
 const CONFIG_WRITERS = Object.freeze(['settings', 'share', 'private', 'checks', 'cloud', 'kickstart', 'doctor']);
 
+/** Does the command start ravenseat itself (`ravenseat …`, `node …/ravenseat.mjs …`), not queue.mjs or another script? */
+function viaCli(t, i0) {
+  const isCli = (w) => NAMES.isCliName(SC.commandWord(w)) || /(?:^|[\\/])ravenseat\.mjs$/i.test(String(w ?? ''));
+  return isCli(t[i0]) || (SC.commandWord(t[i0]) === 'node' && isCli(t[i0 + 1]));
+}
+
+/**
+ * FRICTION-READS-1: does the call only print a usage text? ravenseat.mjs turns `<queue command> --help` into `help
+ * <command>` before the command runs, and the board has its own --help. Only --help alone: the other scripts (setup,
+ * merge-track …) get it as an argument and would run, and queue.mjs run by hand does not know it.
+ */
+const onlyHelp = (call, where) =>
+  where.viaCli === true && call.args.length === 1 &&
+  ((/^(?:--help|-h)$/.test(call.args[0]) && require('./cliHelp.js').QUEUE_COMMANDS.includes(call.name)) || (call.name === 'queue-board' && call.args[0] === '--help'));
+
 /** The deny reason for a queue agent's call of the queue CLI, or null (allowed). */
 function agentQueueReason(call, where = {}) {
   const name = String(call.name);
@@ -1232,7 +1247,8 @@ function agentQueueReason(call, where = {}) {
   // plain, and so must any flag once those characters are gone; --by takes only a plain name.
   if (name && !/^[A-Za-z0-9-]+$/.test(name))
     return withNext(`\`${shown}\`: a queue agent writes the command name plainly (no backslash, \`$\`, quote or backtick).`, plainCall(call.args));
-  const escaped = call.args.find((x) => {
+  if (onlyHelp(call, where)) return null;
+  const escaped =call.args.find((x) => {
     const flagName = String(x).split('=')[0];
     return /^[\\$'"`{]*-/.test(flagName) && /[\\$'"`{}]/.test(flagName);
   });
@@ -1292,7 +1308,7 @@ function agentQueueReason(call, where = {}) {
   return withNext(
     `\`${shown}\` is not for queue agents: merging, status changes, edits, approvals, answers and undo belong to the ` +
     `orchestrator and the owner. Allowed: ${AGENT_QUEUE_LIST}. Put what you need in track-result.md or ask with ravenseat question.`,
-    askNext(where),
+    call.args.includes('--help') ? `\`${NAMES.CLI_NAME} help ${name}\` on its own line prints its usage.` : askNext(where),
   );
 }
 
@@ -2004,7 +2020,7 @@ function assess(command, context = {}) {
 
     if (guarded) {
       const call = SC.queueCall(t, i0);
-      const reason = call ? agentQueueReason(call, { branch: context.branch, branchPrefix: context.branchPrefix, trackTaskIds: context.trackTaskIds, moved, relaxed: !agentRules }) : null;
+      const reason = call ? agentQueueReason(call, { branch: context.branch, branchPrefix: context.branchPrefix, trackTaskIds: context.trackTaskIds, moved, relaxed: !agentRules, viaCli: viaCli(t, i0) }) : null;
       if (['cd', 'pushd', 'popd', 'chdir', 'set-location', 'push-location', 'pop-location', 'sl'].includes(String(SC.commandWord(t[i0])).toLowerCase())) moved = true;
       if (reason) findings.push({ decision: 'deny', rule: 'queue-command', reason });
       // FR-86: a script the name check did not find, read by its place and content (queueRules off: relaxed, no check).
