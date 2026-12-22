@@ -52,14 +52,15 @@ function setup(config: Record<string, unknown> = {}) {
   } as NodeJS.ProcessEnv;
   delete env.QUEUE_SCRATCHPAD;
   delete env.QUEUE_SESSION;
-  const run = (...args: string[]) => {
+  const runEnv = (more: NodeJS.ProcessEnv, ...args: string[]) => {
     const r = spawnSync(process.execPath, [path.join(ROOT, 'scripts', 'orchestrator', 'queue.mjs'), ...args], {
       encoding: 'utf8',
-      env,
+      env: { ...env, ...more },
       cwd: folder,
     });
     return { code: r.status, out: r.stdout ?? '', error: r.stderr ?? '' };
   };
+  const run = (...args: string[]) => runEnv({}, ...args);
   const tasks = () =>
     (JSON.parse(fs.readFileSync(queueFile, 'utf8')) as { tasks: Record<string, unknown>[] }).tasks;
   const taskOf = (id: string) => tasks().find((t) => t.id === id) as Record<string, unknown>;
@@ -75,7 +76,7 @@ function setup(config: Record<string, unknown> = {}) {
     q.tasks.find((t: { id: string }) => t.id === id).status = 'review';
     fs.writeFileSync(queueFile, JSON.stringify(q));
   };
-  return { run, tasks, taskOf, scratch, inReview, g };
+  return { run, runEnv, tasks, taskOf, scratch, inReview, g, repo, folder };
 }
 
 const task = (id: string, extra: Record<string, unknown> = {}) => ({
@@ -186,21 +187,96 @@ describe('a codex task is never started as a Claude agent', () => {
     expect(p.taskOf('CX1').status).toBe('waiting');
   });
 
-  it('pick prints the codex command with the read-only sandbox and the codex mission addendum', () => {
+  // OWNER-SHELL-1: the owner's own terminal has no `ravenseat`, so pick does the CLI steps of a hand run itself.
+  const worktreeOf = (p: ReturnType<typeof setup>, id: string) => path.join(p.repo, '.claude', 'worktrees', `queue-${id}`);
+  const CLI_STEPS = /git worktree add|trackFile|make-queue-common|make-mission|prepare-track/;
+
+  it('pick makes the worktree and the codex mission and prints only the codex step', () => {
     const p = twoTasks();
     const r = p.run('pick', 'CX1', '--by', 'owner', '--scratchpad', p.scratch);
     expect(r.code, r.error + r.out).toBe(0);
     expect(p.taskOf('CX1').status).toBe('picked');
-    expect(r.out).toContain('make-queue-common.mjs --client codex --out');
+    expect(r.out).not.toMatch(CLI_STEPS);
+    const wt = worktreeOf(p, 'CX1');
+    expect(p.g(['-C', wt, 'branch', '--show-current'])).toBe('queue/CX1');
+    // prepare-track ran in it: its scratch folder is there.
+    expect(fs.existsSync(path.join(p.scratch, 'CX1'))).toBe(true);
+    const prompt = path.join(p.scratch, 'prompt-CX1.md');
+    expect(fs.readFileSync(prompt, 'utf8')).toContain('as your final message (codex saves it as the report)');
     // CLW-1: the line names the attempt pick reserved and its base, and the report is the attempt's own.
-    expect(r.out).toMatch(/3b\. Run it: Codex, run by hand \(attempt a1 from base [0-9a-f]{40}; read-only sandbox; not an agent of this session\) \(bash or PowerShell, not cmd\): codex exec --sandbox read-only --cd \.claude\/worktrees\/queue-CX1 --output-last-message /);
-    expect(r.out).toContain(path.join(p.scratch, 'CX1', 'a1', 'track-result.md'));
-    // A default task's pick is as before: no client flag, no run line, no attempt.
+    const step = r.out.split('\n').find((l) => l.includes('codex exec')) ?? '';
+    expect(step).toMatch(/Codex, run by hand \(attempt a1 from base [0-9a-f]{40}; read-only sandbox; not an agent of this session\) \(bash or PowerShell, not cmd\): codex exec --sandbox read-only --cd /);
+    for (const x of [wt, prompt, path.join(p.scratch, 'CX1', 'a1', 'track-result.md')]) expect(step).toContain(x);
+    // A default task's pick is as before: the steps, no client flag, no run line, no attempt, no worktree.
     const d = p.run('pick', 'CL1', '--by', 'owner');
+    expect(d.out).toMatch(CLI_STEPS);
     expect(d.out).not.toContain('--client');
-    expect(d.out).not.toContain('3b.');
     expect(d.out).not.toContain('Attempt ');
     expect(p.taskOf('CL1').attempts).toBeUndefined();
+    expect(fs.existsSync(worktreeOf(p, 'CL1'))).toBe(false);
+  }, 120_000);
+
+  it('pick for antigravity without a scratchpad writes the mission under the data folder, where receive finds the report', () => {
+    const p = setup();
+    expect(p.run('add', '--approved', '--json', JSON.stringify(task('AG1', { client: 'antigravity' }))).code).toBe(0);
+    const r = p.run('pick', 'AG1', '--by', 'owner');
+    expect(r.code, r.error + r.out).toBe(0);
+    expect(r.out).not.toMatch(CLI_STEPS);
+    const scratch = path.join(p.folder, 'hand-runs');
+    const report = path.join(scratch, 'AG1', 'a1', 'track-result.md');
+    const step = r.out.split('\n').find((l) => l.includes('invoke_subagent')) ?? '';
+    for (const x of [worktreeOf(p, 'AG1'), path.join(scratch, 'prompt-AG1.md'), report]) expect(step).toContain(JSON.stringify(x));
+    expect(fs.existsSync(path.join(scratch, 'prompt-AG1.md'))).toBe(true);
+    fs.writeFileSync(report, 'RESULT status=PARTIAL branch=queue/AG1 commits=0 migr=- gates=RED probe=- ownerQuestions=0 edge=- attempt=a1\n');
+    const got = p.run('receive', 'AG1');
+    expect(got.error + got.out).toContain('The track says: RESULT status=PARTIAL');
+  }, 120_000);
+
+  it('a branch that is not at the attempt base stops the pick with one line and changes nothing', () => {
+    const p = twoTasks();
+    p.g(['branch', 'queue/CX1']);
+    p.g(['commit', '-q', '--allow-empty', '-m', 'the base moves on']);
+    const r = p.run('pick', 'CX1', '--by', 'owner', '--scratchpad', p.scratch);
+    expect(r.code).not.toBe(0);
+    expect((r.error + r.out).trim()).toMatch(/^CX1 is not picked: branch queue\/CX1 is at [0-9a-f]{8}, not at the base [0-9a-f]{8} .*$/);
+    expect(p.taskOf('CX1').status).toBe('waiting');
+    expect(fs.existsSync(worktreeOf(p, 'CX1'))).toBe(false);
+  });
+
+  it('a folder in the way that is no worktree of the branch stops the pick with one line', () => {
+    const p = twoTasks();
+    fs.mkdirSync(worktreeOf(p, 'CX1'), { recursive: true });
+    const r = p.run('pick', 'CX1', '--by', 'owner', '--scratchpad', p.scratch);
+    expect(r.code).not.toBe(0);
+    expect((r.error + r.out).trim()).toMatch(/^CX1 is not picked: .*queue-CX1 exists but is not the worktree of queue\/CX1.*$/);
+    expect(p.taskOf('CX1').status).toBe('waiting');
+  });
+
+  it('a failing prepare-track leaves the worktree and prints its exact error', () => {
+    const p = twoTasks();
+    // prepare-track makes the folder <scratch>/CX1; a file in that place makes it fail.
+    fs.mkdirSync(p.scratch, { recursive: true });
+    fs.writeFileSync(path.join(p.scratch, 'CX1'), 'a file, not a folder');
+    const r = p.run('pick', 'CX1', '--by', 'owner', '--scratchpad', p.scratch);
+    expect(r.code).not.toBe(0);
+    expect(r.error).toMatch(/CX1 is picked, but prepare-track failed; the worktree .*queue-CX1 is left as it is/);
+    expect(r.error).toMatch(/EEXIST|ENOTDIR/);
+    expect(r.out).not.toContain('codex exec');
+    expect(fs.existsSync(path.join(worktreeOf(p, 'CX1'), 'README.md'))).toBe(true);
+  }, 120_000);
+
+  it('doctor names the command for your own terminal, and says when a client is installed but not on this PATH', () => {
+    const p = twoTasks();
+    const doctor = (env: NodeJS.ProcessEnv) => p.runEnv({ QUEUE_DOCTOR_CHECKS: 'terminal,clients', ...env }, 'doctor');
+    const bin = path.join(p.folder, 'bin');
+    fs.mkdirSync(bin);
+    for (const f of ['codex', 'codex.cmd']) fs.writeFileSync(path.join(bin, f), '');
+    const key = Object.keys(process.env).find((k) => k.toUpperCase() === 'PATH') ?? 'PATH';
+    const r = doctor({ [key]: `${bin}${path.delimiter}${process.env[key]}` });
+    expect(r.code, r.error + r.out).toBe(0);
+    expect(r.out).toContain(`node "${path.join(ROOT, 'scripts', 'orchestrator', 'ravenseat.mjs')}" <command>`);
+    expect(r.out).toMatch(/^OK +clients +codex is on PATH/m);
+    expect(r.out).not.toContain('antigravity');
   });
 
   it('CLW-1: pick reserves a fresh attempt with base and report folder; receive refuses a report from another attempt', () => {
@@ -227,7 +303,7 @@ describe('a codex task is never started as a Claude agent', () => {
     const report2 = path.join(p.scratch, 'CX1', 'a2', 'track-result.md');
     expect(again.out).toContain(report2);
     // Receive: a report in a2's folder that names a1 is refused before anything is recorded; one naming a2 is read.
-    p.g(['branch', 'queue/CX1']);
+    // (The second pick reused the first one's worktree and branch queue/CX1, still at the base.)
     const line = (n: string) => `RESULT status=PARTIAL branch=queue/CX1 commits=0 migr=- gates=RED probe=- ownerQuestions=0 edge=- attempt=${n}\n`;
     fs.writeFileSync(report2, line('a1'));
     const foreign = p.run('receive', 'CX1', '--scratchpad', p.scratch);
@@ -246,12 +322,10 @@ describe('a codex task is never started as a Claude agent', () => {
     expect(p.run('release', 'CX1').code).toBe(0);
     expect(p.run('pick', 'CX1', '--by', 'owner', '--scratchpad', p.scratch).code).toBe(0);
     // queue/CX1 one commit ahead of develop: receive takes the main path (a package of the diff), not the no-commit one.
-    p.g(['branch', 'queue/CX1']);
-    p.g(['checkout', '-q', 'queue/CX1']);
-    fs.writeFileSync(path.join(p.scratch, '..', 'repo', 'CX1.txt'), 'work\n');
-    p.g(['add', '--', 'CX1.txt']);
-    p.g(['commit', '-q', '-m', 'work on CX1']);
-    p.g(['checkout', '-q', 'develop']);
+    const wt = worktreeOf(p, 'CX1');
+    fs.writeFileSync(path.join(wt, 'CX1.txt'), 'work\n');
+    p.g(['-C', wt, 'add', '--', 'CX1.txt']);
+    p.g(['-C', wt, 'commit', '-q', '-m', 'work on CX1']);
     // The package of an earlier round, which a refused delivery must leave as it was.
     const previous = path.join(p.scratch, 'rev-CX1', 'trackReply.md');
     fs.mkdirSync(path.dirname(previous), { recursive: true });

@@ -1,0 +1,2 @@
+Changed: `ravenseat pick` for a Codex or Antigravity task makes the worktree and the mission itself and prints only the step you do in that client; `ravenseat doctor` prints the full command for your own terminal
+Fixed: reading an environment variable or a file with a static .NET getter in PowerShell no longer asks for approval as a write; `ravenseat doctor` says when a client is installed but this session's PATH is older than the install

@@ -76,13 +76,18 @@ run by a person in Codex, never by one of the orchestrator's agents:
   `WAITING FOR CLIENT <id>: waiting for codex: not started as an agent here; the owner picks and runs it by hand (ravenseat pick <id> --by "<who>" prints the command).`
   (always printed). `show --full` gives the same reason. `start <id>` and `fill --ids <id>`
   refuse it, also with `--force`, and `cloud` never counts it as suitable.
-- `ravenseat pick <id> --by "<who>" [--scratchpad <dir>]` picks it as any task and prints the steps: the worktree, the
-  mission with `make-queue-common.mjs --client codex` (the Codex wording: read-only sandbox, the report is the final
-  message), `prepare-track`, and `3b. Run it:` with the exact `codex exec` command, read-only first, quoted for bash or
-  PowerShell, not cmd:
-  `codex exec --sandbox read-only --cd .claude/worktrees/queue-<id> --output-last-message '<scratch>/<id>/track-result.md' '<prompt>'`.
+- `ravenseat pick <id> --by "<who>" [--scratchpad <dir>]` picks it as any task and does the CLI steps itself: the worktree
+  `.claude/worktrees/queue-<id>` on `queue/<id>`, the mission in the client's wording (for Codex: read-only sandbox, the
+  report is the final message) and `prepare-track`. Without a scratchpad the files go in `<dataFolder>/hand-runs`. A
+  branch or worktree that is already there is reused only at the base commit; otherwise pick stops with one line and
+  picks nothing. When a step fails, its error is printed and the worktree is left. It then prints the one step you do
+  in the client, with full paths. For Codex that is the exact command, read-only first, quoted for bash or PowerShell,
+  not cmd: `codex exec --sandbox read-only --cd '<worktree>' --output-last-message '<scratch>/<id>/a<N>/track-result.md' '<prompt>'`.
   The prompt points Codex at the mission file and asks for the report as its final message, with the RESULT line
   first; Codex writes that message to `track-result.md`, where `receive` finds it.
+- `ravenseat` is on PATH only inside Claude Code. The `terminal` row of `ravenseat doctor` prints the full `node`
+  command for your own terminal, and its `clients` row says whether the client's program is on PATH, installed but
+  waiting for a restart, or not found.
 - Delivery is the usual path: `ravenseat deliver <id>`, then `receive`, which reruns the gates as for any track, and the
   review and merge checks by class. Nothing is relaxed for another client. A fix round (`resume`) writes the mission
   with the task's client too.
