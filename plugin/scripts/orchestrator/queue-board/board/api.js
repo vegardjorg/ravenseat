@@ -454,7 +454,7 @@ async function update(force) {
   fetching = true;
   try {
     const q = t.version && !force ? `?version=${encodeURIComponent(t.version)}` : '';
-    const answer = await api(`/api/state${q}`);
+    const answer = await stateAnswer(api, t, q);
     t.error = null;
     t.errorKind = null;
     t.fetched = new Date();
