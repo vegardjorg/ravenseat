@@ -477,21 +477,44 @@ export function spawnAutoBatch(ids, { onError = null } = {}) {
  * this set on this base head yet, it starts one run (detached; RAVENSEAT_AUTO_BATCH=inline runs it in this process, only
  * under the test runner: lib/batchMerge.js autoInline). Returns { started, active, lines, quiet }: active (a run started or going) drops the MERGE BATCH item, which
  * would only point at the same merge; `quiet` lines are shown like GATE QUEUE (with items or --include-owner). Never throws.
+ * BATCH-CLOG-1, also with merge.autoBatch 0, since `merge --batch` by hand clogs the same way: a running batch says how
+ * long it has gone against its estimate, and is an ACTION item when it is late (lib/batchMerge.js batchProgress); on a
+ * base head where a batch hit the time limit or was stopped, the item names the single merges and nothing is batched.
  */
 export function autoBatchStep(queue, { found = [], now = Date.now(), entries = evidenceReader() } = {}) {
   const none = { started: false, active: false, lines: [], quiet: [] };
   try {
     const threshold = autoThreshold();
-    if (!threshold) return none;
+    const memory = BM.readAutoMemory(FOLDER);
+    const batch = BM.readAutoLock(FOLDER, { now, name: BM.BATCH_RUN_LOCK });
+    const progress = BM.batchProgress({ lock: batch, memory, now, cli: CLI });
+    const late = progress?.action ? [progress.action] : [];
+    const going = () => ({ ...none, active: true, quiet: [`BATCH running: ${progress?.text ?? 'it is being packed'} (pid ${batch.pid ?? '?'}).`], items: late });
+    // The single merges, one item; while another merge runs they would only be refused, so its wait line stands instead.
+    const singles = (ids, why, quiet = []) => {
+      const waits = mergeLockWait(ids);
+      return waits ? { ...none, quiet: [waits, ...quiet] } : { ...none, quiet, items: [BM.singleMergesLine({ ready: ids, why, cli: CLI })] };
+    };
     // MERGE-HOLD-1: while a push is tested no auto batch starts (the pulse shows the one MERGE HOLD line itself).
-    if (L.mergeHoldOf(queue, now)) return none;
+    const held = L.mergeHoldOf(queue, now);
+    if (batch && (!threshold || held)) return going();
+    if (held) return none;
+    if (!threshold) {
+      const why = BM.batchHold(memory, baseHead()).all;
+      const ids = why ? autoReady(queue, found, { entries }) : [];
+      return ids.length ? singles(ids, why) : none;
+    }
     const facts = autoReadyFacts(queue, found, { entries });
     const lock = BM.readAutoLock(FOLDER, { now });
-    const memory = BM.readAutoMemory(FOLDER);
     const base = baseHead();
     const d = batchDecision({ queue, ready: facts.map((c) => c.id), lock, memory, base });
     const ready = d.ids;
     const slots = [...(d.line ? [d.line] : []), ...RH.heldLines(queue.tasks ?? [], { cli: CLI, what: 'auto-batch' })];
+    if (batch && d.state !== 'running') return going(); // one started by hand: a merge now would move the base under it
+    if (d.state === 'single') {
+      const one = autoOneStep({ facts, lock, memory, base, now, slots, batch: d.state });
+      return one?.started ? one : singles(d.ids, d.why, slots);
+    }
     if (d.state === 'below') {
       // AUTO-MERGE-ONE-1: at or below merge.autoBatch, one clean task is merged by the same run under autonomy safe/full.
       const one = autoOneStep({ facts, lock, memory, base, now, slots });
@@ -499,7 +522,11 @@ export function autoBatchStep(queue, { found = [], now = Date.now(), entries = e
       return slots.length ? { ...none, quiet: slots } : none;
     }
     const list = ready.join(' ');
-    if (d.state === 'running') return { ...none, active: true, quiet: [`AUTO BATCH running: ${d.why}; ${ready.length} task(s) ready to merge (${list}).`, ...slots] };
+    if (d.state === 'running')
+      return {
+        ...none, active: true, items: late,
+        quiet: [`AUTO BATCH running: ${d.why}; ${ready.length} task(s) ready to merge (${list}).${progress ? ` In it, ${progress.text}.` : ''}`, ...slots],
+      };
     if (d.state === 'once') return { ...none, quiet: [`AUTO BATCH ${list}: ${d.why}. What is left: ${CLI} merge --batch --plan ${list}`, ...slots] };
     // A merge holds the merge lock (FR-105): start nothing and write no memory; the next pulse after it starts the batch.
     const waits = mergeLockWait(ready);
@@ -522,8 +549,8 @@ export function startAutoRun(ids, { key, head, now, none, extra = {} }) {
   // caller (the batch and autoOneStep) writes no memory and starts no run from a track worktree.
   if (fromTrackWorktree()) return { ...none, quiet: ['(auto batch: pulse-check runs in a track worktree; nothing is started from there)'] };
   const before = BM.readAutoMemory(FOLDER) ?? {};
-  if (!BM.writeAutoMemory(FOLDER, { key, at: new Date(now).toISOString(), ids, ...extra }))
-    return { ...none, lines: [`(auto batch: its memory could not be written in ${FOLDER}, so nothing was started)`] };
+  if (!BM.startMemory(FOLDER, { key, at: new Date(now).toISOString(), ids, ...extra }))
+    return { ...none, lines: [`(auto batch: its memory could not be written and read back in ${FOLDER}, so nothing was started)`] };
   const forget = () => BM.writeAutoMemory(FOLDER, before);
   if (BM.autoInline(process.env)) {
     const out = [];
@@ -553,12 +580,13 @@ export function startAutoRun(ids, { key, head, now, none, extra = {} }) {
  * the plan, then `merge <id> --without-fill`, with every check of a merge. Its READY TO MERGE wake is left out of this
  * pulse (`merging`). A refused task keeps today's wake and gets one AUTO SKIP line (autonomy log, step merge); the start
  * and the end are counted there (AUTONOMY-FINISH-1 counters). null when nothing starts. Never throws past autoBatchStep.
+ * `batch`: the batch decision's state ('single' too: no new batch on this base head, so its tasks go one at a time).
  */
-export function autoOneStep({ facts, lock, memory, base, now, slots }) {
+export function autoOneStep({ facts, lock, memory, base, now, slots, batch = 'below' }) {
   const mode = AU.modeOf(CONFIG);
   if (mode === 'off' || fromTrackWorktree()) return null;
   const maxTracks = require('./lib/batchSlots.js').maxTracksOf(CONFIG);
-  const o = BM.autoOneDecision({ mode, batch: 'below', maxTracks, candidates: facts, lock, memory, base });
+  const o = BM.autoOneDecision({ mode, batch, maxTracks, candidates: facts, lock, memory, base });
   for (const s of o.skips) note('merge', { task: s.id, head: s.tip, kind: 'skip', reason: s.reason });
   const none = { started: false, active: false, lines: [], quiet: [], merging: new Set(), items: [] };
   // Started once on this base head and still ready: the run did not land it, so a person merges it (one item, a wake).
