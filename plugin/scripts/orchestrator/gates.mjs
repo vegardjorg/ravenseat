@@ -1935,7 +1935,7 @@ function raiseLease(grantedSec) {
  * GUARDS-STALL-ROW-1: why `npm run test:guards` has no verdict, or null. scripts/test-phases.mjs (runSteps) stops a silent
  * step itself and exits 3 with `test:guards: STALLED: <why>. No verdict ...` when it stood still twice. Both must hold, the
  * line as its last own line (a test can print a copy; the real verdict comes after it). A second time in a row is red for
- * receive and merge, as any stall (lib/baseHealth.js repeatedTimeout).
+ * merge, on a new tip, as any stall (lib/baseHealth.js repeatedTimeout).
  */
 function guardsStall(command, r) {
   if (r.status !== 3 || r.timedOut || r.overflow || !/^npm run (?:-s |--silent )?test:guards$/.test(command.trim())) return null;
