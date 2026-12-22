@@ -51,7 +51,11 @@
 //   - folder readers: a test or helper that lists folders relative to itself (readdirSync, globSync, opendirSync,
 //     `git ls-files`, or a require/import with a computed path) is picked when a changed file lies in a folder it lists
 //     or reads below a listed folder (H10, readerReach); git ls-files, a computed import or a folder it cannot tell
-//     keeps the old pick for every change (counted in one line).
+//     keeps the old pick for every change (counted in one line). TEST-PICKER-SPEED-1: a computed load whose file name
+//     is written out (path.join(LIB, 'x.js')) is a load of that file (loadTails), and a listed folder that a function
+//     of the file returns, or a const of the same block holds, has that value's kind (localCallKind, sameBlockConst).
+//   - guard tests (tests/guards/*.test.mjs, node --test, outside vitest): an edited one runs itself with node --test,
+//     before the vitest pick (guardTests, runGuardTests); a red one makes the run red. --files takes them too.
 //   - red-team files (tests/orchestrator/__tests__/redteam) leave a --gate pick (H10, withoutRedteam), except one the
 //     change touched and the consistency tests; the full gate (test-phases, npm run redteam) and CI run them.
 //     A source file that lists folders relative to itself depends on every added, removed or renamed file and on every
@@ -694,7 +698,7 @@ export function unitOnlyPick({ changed, files, list = CONSISTENCY_TESTS, raise =
   const why = new Map();
   const live = changed.filter((c) => c.status !== 'D' && files.has(c.path));
   const changedSet = new Set(changed.map((c) => c.path));
-  for (const c of live) if (/\.test\.[cm]?[jt]sx?$/.test(c.path)) why.set(c.path, 'changed');
+  for (const c of live) if (/\.test\.[cm]?[jt]sx?$/.test(c.path) && !GUARD_TEST.test(c.path)) why.set(c.path, 'changed');
   // A deleted file is matched by its old path (FIX-RERUN-1): the import lookup needs the target to exist, and a test that
   // still imports a deleted source is exactly the one to run. A deleted path is never a runnable test file (live above).
   const gone = new Set(changed.filter((c) => c.status === 'D').map((c) => c.path));
@@ -713,7 +717,7 @@ export function unitOnlyPick({ changed, files, list = CONSISTENCY_TESTS, raise =
   const n = (k) => [...why.values()].filter((r) => r.startsWith(k)).length;
   const redPart = red?.hits.length ? `, ${n('red-team (raise path)')} red-team (raise path ${red.hits[0]})` : '';
   const reason = `--unit-only: ${n('changed')} changed, ${n('unit neighbor')} unit neighbors, ${n('consistency')} consistency${redPart}`;
-  return { mode: tests.length ? 'some' : 'none', reason, tests, total, why, ...(red?.hits.length ? { redteamCut: red.cut } : {}) };
+  return { mode: tests.length ? 'some' : 'none', reason, tests, total, why, guards: guardTests(changed, files), ...(red?.hits.length ? { redteamCut: red.cut } : {}) };
 }
 
 /**
@@ -1199,6 +1203,85 @@ function paramKind(name, fn, scope, defs, seen) {
 }
 
 /**
+ * TEST-PICKER-SPEED-1: the kind of a call of a function this file defines (`const d = temp()`), from every value the
+ * function returns; null when the expression is no such call. Cannot tell ('unknown'): no return, a returned object, a
+ * return value that cannot be told, or a parameter with the function's name.
+ */
+function localCallKind(e, defs, seen, scope) {
+  const name = /^([A-Za-z_$][\w$]*)\s*\(/.exec(e)?.[1];
+  const own = name ? scope.fns.filter((f) => f.name === name) : [];
+  if (!own.length) return null;
+  if (enclosingFn(name, scope)) return 'unknown';
+  const key = `${name}()`;
+  if (seen.has(key)) return 'cycle';
+  seen.add(key);
+  const { code, text, fns } = scope;
+  // another value the same name has in this file (shadowed) counts too; the functions themselves are read below
+  const returned = (defs.get(name) ?? []).filter((d) => !/^(?:async\b\s*)?(?:\(|function\b)/.test(d.trim())).map((d) => ({ e: d, at: scope.at }));
+  for (const f of own) {
+    if (code[f.start] !== '{') {
+      returned.push({ e: text.slice(f.start, f.end), at: f.start });
+      continue;
+    }
+    const inner = fns.filter((g) => g !== f && g.start > f.start && g.end < f.end);
+    const before = returned.length;
+    for (const m of code.slice(f.start, f.end).matchAll(/(?<![\w$.])return\b([^;\n]*)/g)) {
+      const at = f.start + m.index;
+      if (inner.some((g) => at > g.start && at < g.end)) continue;
+      const from = at + m[0].length - m[1].length;
+      returned.push({ e: text.slice(from, from + m[1].length), at });
+    }
+    if (returned.length === before) return 'unknown';
+  }
+  const kinds = returned
+    .map((r) => (/^\s*[{[(]/.test(r.e) ? 'unknown' : baseKind(r.e, defs, new Set(seen), { ...scope, at: r.at })))
+    .filter((k) => k !== 'cycle');
+  return kinds.includes('repo') ? 'repo' : kinds.includes('unknown') || !kinds.length ? 'unknown' : 'temp';
+}
+
+/** Where the innermost block around `at` starts (its "{" in the code; -1 for the file itself). */
+function blockStart(code, at) {
+  let depth = 0;
+  for (let k = at - 1; k >= 0; k--) {
+    if (code[k] === '}') depth++;
+    else if (code[k] === '{' && depth-- === 0) return k;
+  }
+  return -1;
+}
+
+/**
+ * TEST-PICKER-SPEED-1: the `const name = value` declared before scope.at in the very same block: { value, at }, or null.
+ * Null too when the use's own statement binds or repeats the name first (`names.map((d) => readdirSync(d))`, `for (const
+ * d of ...)`): then the use can mean that one.
+ */
+function sameBlockConst(name, { code, text, at }) {
+  const from = Math.max(code.lastIndexOf(';', at - 1), code.lastIndexOf('{', at - 1), code.lastIndexOf('}', at - 1)) + 1;
+  const word = `(?<![\\w$.])${escapeRe(name)}(?![\\w$])`;
+  if (new RegExp(word).test(code.slice(from, at))) return null;
+  const block = blockStart(code, at);
+  for (const m of code.slice(block + 1, at).matchAll(new RegExp(`\\bconst\\s+${escapeRe(name)}\\s*(?::[^=;\\n]*)?=(?![=>])\\s*([^;\\n]+)`, 'g'))) {
+    const pos = block + 1 + m.index;
+    if (blockStart(code, pos) !== block) continue;
+    const end = pos + m[0].length;
+    return { value: text.slice(end - m[1].length, end), at: pos };
+  }
+  return null;
+}
+
+/** Is every value of the name an object a call built (project(), setup()) or a fixture part, also through a plain alias
+ *  (`const p = bare`)? Its fields are then the fixture's own folders. */
+function isFixture(name, defs, seen = new Set()) {
+  if (seen.has(name) || !defs.has(name)) return false;
+  seen.add(name);
+  return defs.get(name).every((d) => {
+    const v = d.trim();
+    if (d === FIXTURE) return true;
+    if (/^[A-Za-z_$][\w$]*$/.test(v)) return isFixture(v, defs, new Set(seen));
+    return /^[\w$.]+\s*\(/.test(v) && !LOCATES_ITSELF.test(v);
+  });
+}
+
+/**
  * Classify the folder one listing argument names: 'repo', 'temp' or 'unknown'. defs: name -> its defining expression
  * (const/let/var and plain assignments in the file); seen guards against a loop.
  */
@@ -1206,7 +1289,8 @@ function baseKind(expr, defs, seen = new Set(), scope = null) {
   let e = expr.trim();
   if (LOCATES_ITSELF.test(e)) return 'repo';
   // path.join(...) / path.resolve(...) / join(...) / resolve(...): the first argument is the base folder
-  for (let m; (m = /^(?:path\.)?(?:join|resolve|normalize)\s*\(([\s\S]*)$/.exec(e)); ) e = firstArg(callArgs(m[1]));
+  // (and path.dirname(x) / fs.realpathSync(x): the kind of x)
+  for (let m; (m = /^(?:(?:path\.)?(?:join|resolve|normalize|dirname)|(?:fs\.)?realpathSync(?:\.native)?)\s*\(([\s\S]*)$/.exec(e)); ) e = firstArg(callArgs(m[1]));
   if (/^['"`]/.test(e)) {
     const lit = e.slice(1).split(/['"`$]/)[0];
     return path.isAbsolute(lit) || /^[A-Za-z]:[\\/]/.test(lit) ? 'unknown' : 'repo';
@@ -1218,10 +1302,22 @@ function baseKind(expr, defs, seen = new Set(), scope = null) {
     return kinds.includes('repo') ? 'repo' : kinds.includes('unknown') || !kinds.length ? 'unknown' : 'temp';
   }
   if (TEMP_MAKER.test(e)) return 'temp';
+  // TEST-PICKER-SPEED-1: a function of this file (temp(), folder()): the kind of what it returns
+  const local = scope ? localCallKind(e, defs, seen, scope) : null;
+  if (local) return local;
   const m = /^([A-Za-z_$][\w$]*)(\s*\.\s*[A-Za-z_$][\w$]*)?/.exec(e);
   if (!m) return 'unknown';
   const [, name, field] = m;
   if (name === 'process') return 'unknown'; // process.env.X, process.argv[2]: any folder, the repo too
+  // TEST-PICKER-SPEED-1: the const in the same block as this use is the one meant, so the name's other values are not read
+  const near = scope ? sameBlockConst(name, scope) : null;
+  if (near) {
+    const key = `${name}@${near.at}`;
+    if (seen.has(key)) return 'cycle';
+    seen.add(key);
+    const kind = baseKind(near.value, defs, seen, { ...scope, at: near.at });
+    return field && kind === 'unknown' && isFixture(name, new Map([...defs, [name, [near.value]]])) ? 'temp' : kind;
+  }
   // PICK-TRIM-1: a parameter of the function the listing is in: the folders its callers in this file hand it
   const fn = scope ? enclosingFn(name, scope) : null;
   // PICK-TRIM-1: a name of this file met again on its own chain (dir = GE.runDir(file), file = GE.storeFile(dir)) adds
@@ -1245,7 +1341,7 @@ function baseKind(expr, defs, seen = new Set(), scope = null) {
     const kind = kinds.includes('repo') ? 'repo' : kinds.includes('unknown') ? 'unknown' : 'temp';
     // a field of a defined object: the object's own kind, but an object built from a call (project(), setup()) or a
     // fixture part is a fixture: temp
-    if (field && kind === 'unknown' && defs.get(name).every((d) => d === FIXTURE || (/^[\w$.]+\s*\(/.test(d.trim()) && !LOCATES_ITSELF.test(d)))) return 'temp';
+    if (field && kind === 'unknown' && isFixture(name, defs)) return 'temp';
     return kind;
   }
   // PICK-TRIM-1: a function of an imported module called with a folder the test made (GE.runDir(file)) gives a folder
@@ -1274,7 +1370,9 @@ export function testListings(text) {
   for (const m of code.matchAll(/(?:\b(?:const|let|var)\s+|(?:^|[;{}\s])(?=[A-Za-z_$][\w$]*\s*=[^=>]))([A-Za-z_$][\w$]*)\s*=\s*([^;\n]+)/gm)) def(m[1], own(m, 2));
   for (const name of fixtureNames(code, text)) def(name, FIXTURE);
   const scope = { code, text, fns: functionsOf(code) };
-  const out = { repo: [], unknown: [], temp: 0, lsFiles: /\bls-files\b/.test(listingText(text)), marked: TEMP_ONLY_MARKER.test(text) };
+  // TEST-PICKER-SPEED-1: "found through git ls-files" in a test's title runs nothing
+  const untitled = text.replace(/(?<![\w.$])((?:it|test|describe)\(\s*)(['"`])(?:\\.|(?!\2)[^\\\n])*\2/g, '$1$2$2');
+  const out = { repo: [], unknown: [], temp: 0, lsFiles: /\bls-files\b/.test(listingText(untitled)), marked: TEMP_ONLY_MARKER.test(text) };
   for (const m of code.matchAll(LIST_CALL_RE)) {
     const arg = firstArg(callArgs(own(m, 2)));
     const found = baseKind(arg, defs, new Set(), { ...scope, at: m.index });
@@ -1675,6 +1773,43 @@ function evalTemplate(raw, ctx, depth) {
     return n === null ? { k: 'unknown', lits: [rest] } : { k: 'path', p: n };
   }
   return { ...baseV, lits: [...(baseV.lits ?? []), ...(rest ? [rest] : [])] };
+}
+
+/**
+ * TEST-PICKER-SPEED-1: the end of the path each computed import()/require() in a test loads, when that end is written
+ * out: require(path.join(LIB, 'logic', 'merge.js')) and require(`${LIB}/logic/merge.js`) give 'logic/merge.js',
+ * whatever LIB is. One entry per load; null when its file name cannot be told (a name, `${file}` or f at the end). The
+ * same loads as scanCode's `computed` (and its env seam, which gives null).
+ */
+function loadTails(text) {
+  const tokens = lex(text);
+  const out = [];
+  for (let k = 0; k < tokens.length; k++) {
+    if (tokens[k].t !== 'id' || !/^(import|require)$/.test(tokens[k].v) || !isP(tokens[k + 1], '(')) continue;
+    if (isP(tokens[k - 1], '.') || (tokens[k - 1]?.t === 'id' && tokens[k - 1].v === 'function') || literal(tokens[k + 2])) continue;
+    const arg = argsAt(tokens, k + 1).args[0];
+    out.push(arg ? literalTail(toNode(arg)) : null);
+  }
+  return out;
+}
+
+/** The literal end of a path expression ('lib/x.js'), or null when its last part is not a written-out code or json file. */
+function literalTail(node) {
+  if (node.k === 'member' && node.prop === 'href') return literalTail(node.of);
+  if (node.k === 'call' && /(^|\.)pathToFileURL$/.test(node.callee) && node.args.length) return literalTail(node.args[0]);
+  let raw = null;
+  if (node.k === 'call' && PATH_JOIN.test(node.callee)) {
+    const parts = [];
+    for (let i = node.args.length - 1; i >= 0 && node.args[i].k === 'lit'; i--) parts.unshift(node.args[i].v);
+    raw = parts.join('/');
+  } else if (node.k === 'tpl') {
+    const rest = node.v.slice(node.v.lastIndexOf('}') + 1);
+    raw = rest.startsWith('/') ? rest.replace(/[?#].*$/, '') : null; // `${X}util.js` can be a part of a name
+  }
+  if (!raw) return null;
+  const segs = raw.split(/[/\\]/).filter((s) => s && s !== '.');
+  const tail = segs.slice(segs.lastIndexOf('..') + 1).join('/');
+  return CODE_EXT.test(tail) || /\.json$/.test(tail) ? tail : null;
 }
 
 /** For the tests: the value of an expression in a file with the given source. */
@@ -2545,8 +2680,29 @@ function stmtsInside(tokens) {
  * file whose text is not needed, e.g. an image). Gives { mode: 'full' | 'some' | 'none', reason, tests, total, why }.
  * `why` maps each picked test to one short reason. before: Map path -> old text of the changed BEFORE_FILES
  * (TC-CONFIG-1: a pool move or a version bump is read from it; a file without its old text keeps the FULL rule).
+ * `guards`: the changed guard tests (guardTests), which vitest does not run.
  */
-export function selectTests({ changed, files, before = new Map(), maxShare = FULL_SHARE, ...rest }) {
+export function selectTests(o) {
+  return { ...pickTests(o), guards: guardTests(o.changed, o.files) };
+}
+
+/** A guard test: a node --test file outside vitest (npm run test:guards runs them all). */
+const GUARD_TEST = /^tests\/guards\/[^/]+\.test\.mjs$/;
+
+/** TEST-PICKER-SPEED-1: the changed guard tests that still exist: an edited one runs itself (runGuardTests). Pure. */
+export function guardTests(changed, files) {
+  return changed.filter((c) => c.status !== 'D' && GUARD_TEST.test(c.path) && files.has(c.path)).map((c) => c.path).sort();
+}
+
+/** Runs guard tests with node --test (as scripts/test-phases.mjs runGuards does) and gives the exit code. */
+function runGuardTests(files) {
+  const { hiddenWindowsEnv } = require('../plugin/scripts/orchestrator/lib/hideWindows.cjs');
+  const r = spawnSync(process.execPath, ['--test', ...files], { cwd: ROOT, stdio: 'inherit', windowsHide: true, env: hiddenWindowsEnv(process.env) });
+  return r.status ?? 1;
+}
+const guardLine = (files) => `test:changed: ${files.length} guard test(s) with node --test: ${files.join(' ')}`;
+
+function pickTests({ changed, files, before = new Map(), maxShare = FULL_SHARE, ...rest }) {
   // PL-FINDING-116: a version-only package.json or package-lock.json change picks nothing extra
   const bumped = changed.filter((c) => c.status === 'M' && before.has(c.path) && /^package(-lock)?\.json$/.test(c.path) && versionOnlyChange(c.path, before.get(c.path), files.get(c.path)));
   const left = changed.filter((c) => !bumped.includes(c));
@@ -2810,7 +2966,11 @@ function graphPick({ changed, files, maxShare = FULL_SHARE, hubShare = HUB_SHARE
         const keep = (n, target) => !(isTest(target) && !inStrings.has(n)) && !stopped(target);
         mentionEdges(p, [text], words, false, undefined, null, keep);
         // TSTL-1: a listing counts only when it can list the repo (listsRepoFolders), not a temp folder the test made
-        if (computed.length || seamed.length) {
+        // TEST-PICKER-SPEED-1: a computed load whose file name is written out depends on the repo files with that path end
+        // (a load, so a "stop at" marker never cuts it); a name no repo file has cannot be told
+        const loaded = computed.length || seamed.length ? loadTails(text).map((tail) => (tail ? (byBase.get(base(tail)) ?? []).filter((x) => x === tail || x.endsWith(`/${tail}`)) : [])) : [];
+        for (const targets of loaded) for (const target of targets) addDep(p, target);
+        if ((computed.length || seamed.length) && (loaded.length < computed.length + seamed.length || loaded.some((targets) => !targets.length))) {
           // PICK-SEAM-1: the computed-load marker is for source files only; a marked test can still load any file
           treeReaderTests.add(p);
           computedReaders.add(p);
@@ -3057,7 +3217,8 @@ function graphPick({ changed, files, maxShare = FULL_SHARE, hubShare = HUB_SHARE
     const re = new RegExp(`(['"\`/])(${dirs.map(escapeRe).join('|')})(['"\`/])`);
     for (const t of tests) {
       if (why.has(t) || !re.test(files.get(t) ?? '')) continue;
-      if (isDoc(c.path) && codeText(t) && !readsDocFolder(factsOf(t), files.get(t), c.path)) continue;
+      // TEST-PICKER-SPEED-1: 'guards' is a common word too, so the same rule for a guard test (GUARD_TEST)
+      if ((isDoc(c.path) || GUARD_TEST.test(c.path)) && codeText(t) && !readsDocFolder(factsOf(t), files.get(t), c.path)) continue;
       why.set(t, `names the folder of ${c.path}`);
     }
   }
@@ -3749,7 +3910,15 @@ function main(argv) {
     gate: gate || undefined,
     unit_only: unitOnly || undefined,
     slow_skipped: skip.length || undefined,
+    guard_tests: pick.guards?.length || undefined,
   };
+  // TEST-PICKER-SPEED-1: an edited guard test runs itself first, beside any vitest pick; a red one makes the run red.
+  let guardCode = 0;
+  if (pick.guards?.length && !(pick.mode === 'full' && gate && skipsFull(ctx))) {
+    console.log(guardLine(pick.guards));
+    if (!list) row.guard_exit = guardCode = runGuardTests(pick.guards);
+  }
+  const done = (code) => worseExit(guardCode, code);
   if (pick.mode === 'full') {
     // A track's own run (GT-1 item 4) or a run by hand in a linked worktree (TSP-7 item 3): nothing runs, and the run
     // ends as NOT RUN (never green, never red).
@@ -3760,7 +3929,7 @@ function main(argv) {
     console.log(`test:changed: FULL: ${pick.reason} (${secs} s)`);
     if (skipLine) console.log(skipLine);
     if (list) return logged(row, 0);
-    return vitest(excludes(skip), row);
+    return done(vitest(excludes(skip), row));
   }
   if (skip.length) {
     const kept = pick.tests.filter((t) => !skip.includes(t));
@@ -3797,7 +3966,7 @@ function main(argv) {
     const fallback = { ...pick, tests: runSet, why };
     for (const l of priceLines(fallback, files, row, { list, gate })) console.log(l);
     if (list) return logged(row, 0);
-    return vitest(excludes(skip), row);
+    return done(vitest(excludes(skip), row));
   }
   for (const f of pick.markedButRepo ?? []) console.log(`test:changed: ${f} is marked "lists temp only" but one listing reaches the repo: picked as a folder reader (TSTL-1)`);
   for (const f of pick.unreasonedStops ?? []) console.log(`test:changed: ${f} has a "test-pick: stop at" marker without a (reason): it stops nothing (TSTL-2)`);
@@ -3824,12 +3993,12 @@ function main(argv) {
     return logged(row, 0);
   }
   for (const l of priced) console.log(l);
-  if (!pick.tests.length) return logged({ ...row, run_s: 0, exit: 0, tests: 0, failed: 0 }, 0);
+  if (!pick.tests.length) return logged({ ...row, run_s: 0, exit: guardCode, tests: 0, failed: 0 }, guardCode);
   console.log(`npx vitest run ${pick.tests.join(' ')}`);
   // FIX-RERUN-1: a heavy red-team file the change itself touched runs in its own vitest run; a pick that runs nothing is refused.
   // PROC-GUARD-1: a raise-path red-team file is picked on purpose, so a heavy one runs in its own run too.
   const own = pick.tests.filter((t) => pick.why.get(t) === 'changed' || String(pick.why.get(t) ?? '').startsWith('red-team (raise path)'));
-  return vitest(pick.tests, row, { own, explicit: true });
+  return done(vitest(pick.tests, row, { own, explicit: true }));
 }
 
 /**
@@ -3844,8 +4013,17 @@ function runFiles(files, { list, gate }) {
     for (const f of files) console.log(f);
     return logged(row, 0);
   }
+  // TEST-PICKER-SPEED-1: vitest does not run a guard test, so a named one runs with node --test (a missing one is red).
+  const guards = files.filter((f) => GUARD_TEST.test(f.replace(/\\/g, '/').replace(/^\.\//, '')));
+  const rest = files.filter((f) => !guards.includes(f));
+  let code = 0;
+  if (guards.length) {
+    console.log(guardLine(guards));
+    code = runGuardTests(guards);
+    if (!rest.length) return logged({ ...row, guard_tests: guards.length, exit: code }, code);
+  }
   // The named files are the pick itself: a heavy red-team one runs in its own vitest run (FIX-RERUN-1).
-  return vitest(files, row, { own: files, explicit: true });
+  return worseExit(code, vitest(rest, guards.length ? { ...row, guard_tests: guards.length, guard_exit: code } : row, { own: rest, explicit: true }));
 }
 
 /**
