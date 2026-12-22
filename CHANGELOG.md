@@ -95,6 +95,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - On a wide window the board shows four overview numbers, a Decisions list by day with filter tabs, progress bars and a late mark on Flat cards, and a Timeline with Today, status rows and week and month ranges.
 - A task can say what it hands in with `delivery` (`code`, `report` or `code-and-report`), so a review or an investigation of any class is received as a report without a commit or a merge.
 - Antigravity can now follow the same write and push rules as Claude in a queue project: ravenseat setup --client antigravity --apply installs the hooks instead of refusing, and other projects are left alone.
+- A message you send while the session is working can get a short receipt from code when it comes in, a check mark and the time (`ownerQuestions.ack` set to `receipt`, off by default).
 
 ### Changed
 - Board Settings shows each setting with its name, control and one short line, the rest of the help behind its "?" button, and the rows appear at once while the tidy count fills in after.

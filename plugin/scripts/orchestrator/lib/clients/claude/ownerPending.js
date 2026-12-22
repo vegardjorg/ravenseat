@@ -271,15 +271,17 @@ function ackReason(p, tool) {
  *   off    no receipt rule (the default);
  *   remind the receipt reminder goes into the context of the owner's message (UserPromptSubmit, hook-context.mjs) and
  *          no tool call is ever denied for it;
- *   strict the first tool call after an owner message is denied once (OWNER-ACK, hook-owner-first.mjs).
+ *   strict the first tool call after an owner message is denied once (OWNER-ACK, hook-owner-first.mjs);
+ *   receipt code tells the owner itself that a message sent while the session works has come in (OWNER-RECEIPT-1,
+ *          midTurnOwnerMessages below, hook-context.mjs); nothing is denied.
  * `true` (the old on/off row) is strict, `false` and anything unknown are off. RAVENSEAT_OWNER_ACK overrides the file:
- * off, remind, strict, or on (= strict, the old word).
+ * off, remind, strict, receipt, or on (= strict, the old word).
  * @param {unknown} value  ownerQuestions.ack from queue.config.json
  * @param {string | undefined} [env]  RAVENSEAT_OWNER_ACK
- * @returns {'off' | 'remind' | 'strict'}
+ * @returns {'off' | 'remind' | 'strict' | 'receipt'}
  */
 function ackMode(value, env) {
-  const pick = (v) => (v === true || v === 'strict' || v === 'on' ? 'strict' : v === 'remind' ? 'remind' : v === 'off' || v === false ? 'off' : null);
+  const pick = (v) => (v === true || v === 'strict' || v === 'on' ? 'strict' : v === 'remind' || v === 'receipt' ? v : v === 'off' || v === false ? 'off' : null);
   const fromEnv = typeof env === 'string' ? pick(env.trim().toLowerCase()) : null;
   if (fromEnv) return fromEnv;
   return pick(typeof value === 'string' ? value.trim().toLowerCase() : value) || 'off';
@@ -291,4 +293,75 @@ const ACK_REMIND_LINE =
   'message, write no separate line saying it was received. Only when you cannot answer yet, start with one short line ' +
   'of what happens and when, once, before or with your first tool call.';
 
-module.exports = { QUEUED_MAX_MS, takeQueued, ownerPending, isQueueStep, isQueueAgent, denyReason, ackReason, ackMode, ACK_REMIND_LINE, OWNER_FIRST_LINE, SAME_MESSAGE_LINE };
+/** OWNER-RECEIPT-1: the one context line of ack receipt, given together with the receipt the owner sees. */
+const ACK_RECEIPT_LINE =
+  'OWNER RECEIPT: code has already confirmed to the owner that this message came in (a check mark and the time). Write ' +
+  'no line saying it was received; just answer it.';
+
+/** The receipt the owner sees, the same in every language: a check mark and the local time (HH:MM). */
+function receiptLine(now = Date.now()) {
+  const d = new Date(now);
+  const two = (n) => String(n).padStart(2, '0');
+  return `✓ ${two(d.getHours())}:${two(d.getMinutes())}`;
+}
+
+/**
+ * OWNER-RECEIPT-1: the owner messages that wait in the input queue while the session is in the middle of a turn, as their
+ * enqueue times (ms, oldest first), for the UserPromptSubmit hook that runs for `prompt`. [] when the session is idle,
+ * when `prompt` is not the owner's, or when the rows cannot tell: a missing receipt is better than a false one.
+ *
+ * Seen in a real session log (22.12, 123 mid-turn owner messages): Claude Code runs the hook when it hands the message
+ * over at the next tool boundary, before it writes the message's `remove` row, so the enqueue row still stands alone and
+ * the last assistant row is a tool call. An idle session's message is dequeued at once, after a finished turn. An
+ * owner enqueue row has no content; Claude Code's own rows (a notification, a hand-back, a cron prompt) carry theirs, so
+ * a prompt that is word for word such a row is never the owner's, also when its CronCreate row has left the tail.
+ */
+function midTurnOwnerMessages(jsonlText, { prompt, now = Date.now() } = {}) {
+  const isSystem = (text) => isSystemMessage(text) || isLoopPrompt(text);
+  const asked = String(prompt || '').trim();
+  if (!asked || isSystem(asked)) return [];
+  // A time that does not parse gives `bad`, chosen so that the row never leads to a receipt.
+  const timeOf = (stamp, bad) => {
+    const t = Date.parse(stamp);
+    return Number.isFinite(t) ? t : bad;
+  };
+  let queued = [];
+  let working = false;
+  const dropOwner = (gone) => {
+    queued = queued.filter((q) => q.system || !gone(q));
+  };
+  for (const line of String(jsonlText || '').split('\n')) {
+    if (line[0] !== '{') continue;
+    let e;
+    try {
+      e = JSON.parse(line);
+    } catch {
+      continue; // the first line of a tail read is usually cut
+    }
+    if (scheduledPrompts(e).some((p) => p.trim() === asked)) return [];
+    if (e.type === 'queue-operation') {
+      if (e.operation === 'enqueue') {
+        const system = typeof e.content === 'string';
+        if (system && e.content.trim() === asked) return [];
+        queued.push({ at: timeOf(e.timestamp, 0), text: system ? e.content : null, system });
+      } else if (e.operation === 'dequeue' || e.operation === 'remove') takeQueued(queued, e.content, isSystem);
+      else if (e.operation === 'popAll') dropOwner(() => true); // fetched back into the input field
+    } else if (e.isSidechain) continue;
+    else if (e.type === 'user' && e.origin?.kind === 'human' && !e.isCompactSummary) {
+      const at = timeOf(e.timestamp, Infinity);
+      dropOwner((q) => !(q.at > at)); // a turn of its own took what was queued before it
+      working = false;
+    } else if (e.type === 'attachment' && e.attachment?.type === 'queued_command') {
+      const at = timeOf(e.attachment.timestamp, -1);
+      dropOwner((q) => q.at === at); // handed over; its remove row may be lost
+    } else if (e.type === 'assistant' && e.isApiErrorMessage !== true && Array.isArray(e.message?.content)) {
+      working = e.message.stop_reason === 'tool_use' || e.message.content.some((c) => c?.type === 'tool_use');
+    }
+  }
+  return working ? queued.filter((q) => !q.system && now - q.at <= QUEUED_MAX_MS).map((q) => q.at) : [];
+}
+
+module.exports = {
+  QUEUED_MAX_MS, takeQueued, ownerPending, isQueueStep, isQueueAgent, denyReason, ackReason, ackMode, ACK_REMIND_LINE,
+  ACK_RECEIPT_LINE, receiptLine, midTurnOwnerMessages, OWNER_FIRST_LINE, SAME_MESSAGE_LINE,
+};
