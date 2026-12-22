@@ -170,12 +170,12 @@ describe('the INBOX line and the rows', () => {
 });
 
 describe('the INBOX line is printed by the pulse and show, next to FINDINGS', () => {
-  it('both call inboxLineNow right after the findings line', () => {
+  it('both call inboxLineNow right after the findings line (the pulse has the deferred Low line between)', () => {
     const CLI_DIR = join(__dirname, '..', '..', '..', '..', 'plugin', 'scripts', 'orchestrator', 'cli');
     for (const f of ['orchestrator.mjs', 'view.mjs']) {
       const src = readFileSync(join(CLI_DIR, f), 'utf8');
       expect(src).toMatch(/import \{ inboxLineNow \} from '\.\/planInbox\.mjs'/);
-      expect(src).toMatch(/findingsLineNow\(\);\s*if \(fl\) console\.log\(fl\);\s*\/\/[^\n]*\n\s*const il = inboxLineNow\(\);\s*if \(il\) console\.log\(il\);/);
+      expect(src).toMatch(/findingsLineNow\(\);\s*if \(fl\) console\.log\(fl\);(?:\s*\/\/[^\n]*\n\s*const lows = lowsReviewLineNow\(\);\s*if \(lows\) console\.log\(lows\);)?\s*\/\/[^\n]*\n\s*const il = inboxLineNow\(\);\s*if \(il\) console\.log\(il\);/);
     }
   });
 });

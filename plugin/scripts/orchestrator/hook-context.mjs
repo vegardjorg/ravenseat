@@ -400,7 +400,7 @@ function merge(out, advice) {
   const ctx = [HK.contextOf(out), advice.additionalContext].filter(Boolean).join('\n');
   return {
     ...(out ?? {}),
-    ...HK.message(sys),
+    ...(sys ? HK.message(sys) : null), // no owner text: no empty message in the answer
     ...HK.context('UserPromptSubmit', ctx),
   };
 }

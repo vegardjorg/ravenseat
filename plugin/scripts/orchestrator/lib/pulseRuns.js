@@ -160,7 +160,8 @@ function runFacts(dataFolder, now) {
     const started = Date.parse(s.meta?.startedAt ?? '');
     const track = (s.meta?.args ?? []).find((x) => /^[A-Z][A-Z0-9]*-[A-Za-z0-9-]+$/.test(String(x))) ?? null;
     memory ??= require('./stuckSweep.js').readMemory(dataFolder);
-    const quietMs = now - last - require('./sleepGap.js').sleptIn(memory, last, now);
+    // Whole milliseconds: a file time can have a fraction.
+    const quietMs = Math.round(now - last - require('./sleepGap.js').sleptIn(memory, last, now));
     out.push({ id, running: true, quietMs, ageMs: Number.isFinite(started) ? now - started : null, command: s.meta?.command, what: s.meta?.what, track, args: Array.isArray(s.meta?.args) ? s.meta.args : [] });
   }
   return out;

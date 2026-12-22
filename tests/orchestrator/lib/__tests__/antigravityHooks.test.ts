@@ -362,7 +362,8 @@ describe('antigravity policy host (policyAntigravity.js)', () => {
   const recorded: Row[] = [];
 
   beforeAll(async () => {
-    const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'ag-host-')));
+    // native: the long name, also where the temp folder has a short one (RUNNER~1 on the Windows CI machine).
+    const tmp = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'ag-host-')));
     root = path.join(tmp, 'project');
     outside = path.join(tmp, 'other');
     for (const dir of [path.join(root, '.git'), path.join(root, 'data'), path.join(outside, '.git')]) fs.mkdirSync(dir, { recursive: true });

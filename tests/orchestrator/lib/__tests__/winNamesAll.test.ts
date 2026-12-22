@@ -22,7 +22,11 @@ const DATA = `${MAIN}/scripts/.queue`;
 
 const away = (p: string, platform: string) => AW.guardsFile(`${DATA}/${p}`, DATA, { platform });
 const control = (p: string, platform: string) => CF.controlKind(`${MAIN}/${p}`, { mainTree: MAIN, platform });
-const controlShell = (p: string, platform: string) => CF.controlShellReason(`echo x > "${MAIN}/${p}"`, { cwd: '/other', mainTree: MAIN, platform })?.kind ?? null;
+const controlShell = (p: string, platform: string) => {
+  // On a Linux host MAIN has no drive, and a shell word without one is not absolute on Windows.
+  const main = platform === 'win32' && MAIN.startsWith('/') ? `C:${MAIN}` : MAIN;
+  return CF.controlShellReason(`echo x > "${main}/${p}"`, { cwd: '/other', mainTree: main, platform })?.kind ?? null;
+};
 const shell = (p: string, platform: string) =>
   SW.ownerRecordShellFinding(`tee '${p}'`, { transcript: null, folderOf: () => DATA, cwd: DATA, tmp: null, platform, env: {} })?.reason ?? null;
 const write = (p: string, platform: string) => WG.assessWrite({ agentType: 'track', filePath: `${DATA}/${p}`, folder: DATA, platform })?.reason?.split('\n')[1] ?? null;

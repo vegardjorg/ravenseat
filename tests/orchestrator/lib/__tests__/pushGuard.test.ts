@@ -2351,7 +2351,8 @@ describe('AUD-B3-1: case-changed program names and the --agent main session', ()
 // hook-prompt-shape.mjs) refused every shell read, also of a mission file of a few KB (47 times in four days).
 describe('FRICTION-READS-1: a shell read of one small text file in the data folder', () => {
   const SH = createRequire(import.meta.url)('../../../../plugin/scripts/orchestrator/lib/storeHolder.js');
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'small-read-'));
+  // native: a short name (RUNNER~1 on the Windows CI machine) is no plain path, and the guard refuses it by design.
+  const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'small-read-')));
   const data = path.join(root, 'scripts', '.queue');
   const put = (rel: string, text = 'one\ntwo\n') => {
     fs.mkdirSync(path.dirname(path.join(data, rel)), { recursive: true });

@@ -79,7 +79,10 @@ describe('vitest.config.mjs: one hermetic environment for the whole test run', (
   // TEST-TEMP-TIDY-1, through the real config and its detached child.
   it('a run removes an old compile cache folder of ours in the temp folder and uses the one of today', async () => {
     const tmp = path.join(DIR, 'tmp');
-    const old = path.join(tmp, 'ravenseat-node-compile-cache');
+    // The folder that is tidied is the one the cache is in: on Linux and macOS this user's own (test-env.mjs cacheRoot).
+    const root = process.getuid ? path.join(tmp, `ravenseat-node-compile-cache-u${process.getuid()}`) : tmp;
+    fs.mkdirSync(root, { recursive: true, mode: 0o700 });
+    const old = path.join(root, 'ravenseat-node-compile-cache');
     const near = `${old}-mine`;
     for (const d of [old, near]) {
       fs.mkdirSync(d, { recursive: true });

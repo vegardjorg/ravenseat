@@ -19,6 +19,8 @@ import { tmpdir } from 'os';
 import { join } from 'path';
 
 const { NO_BANG_LINE } = await import('../../../../plugin/scripts/orchestrator/hook-owner-first.mjs');
+/** The context hook's answer when it has nothing of its own to say: the standing line only, and nothing to the owner. */
+const ONLY_NO_BANG = { hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: NO_BANG_LINE } };
 
 type Cursor = {
   session: string;
@@ -1027,14 +1029,14 @@ describe('hook-context.mjs and queue.mjs: the wind-down step end to end', () => 
   it('orchestrator: 360k sets wind-down, next/fill give a NOTE (not exit 6), 560k is the hard stop, a new session resets', () => {
     expect(run('queue.mjs', ['orchestrator', 'pulse', '--session', 'queue A']).code).toBe(0);
     // Below the limit: no output, but the cursor is bound to the session.
-    expect(hook('s1', 100_000, 'hello')).toBeNull();
+    expect(hook('s1', 100_000, 'hello')).toEqual(ONLY_NO_BANG);
     expect(readCursor().session_id).toBe('s1');
     const out = hook('s1', 360_000, 'hello');
     expect(out).not.toHaveProperty('decision');
     expect(out.hookSpecificOutput.additionalContext).toMatch(/WIND_DOWN/);
     expect(readCursor().windDown).toMatchObject({ session_id: 's1', context: 360_000 });
     // 450k: the orchestrator is not stopped before 550k (U3: and the wind-down message is not repeated).
-    expect(hook('s1', 450_000, 'hello')).toBeNull();
+    expect(hook('s1', 450_000, 'hello')).toEqual(ONLY_NO_BANG);
     expect(hook('s1', 560_000, 'hello')).toMatchObject({ decision: 'block' });
 
     // PHONE-PATH-WINDDOWN-1: next and fill go on with a NOTE line; the hard stop above (560k, block) still refuses.
@@ -1203,7 +1205,7 @@ describe('hook-context.mjs and queue.mjs: the wind-down step end to end', () => 
     expect(run('queue.mjs', ['orchestrator', 'pulse', '--session', 'queue A']).code).toBe(0);
     // The compact mode is auto by default: never a word to the owner about context size or compaction (FL-7), so no
     // tip, and the notice above its limit shows the owner nothing either; the model's part of it is there.
-    expect(hook('s1', 200_000, 'I have to go, back later')).toBeNull();
+    expect(hook('s1', 200_000, 'I have to go, back later')).toEqual(ONLY_NO_BANG);
     const v = hook('s1', 260_000, 'taking a break');
     expect(v.systemMessage ?? '').not.toMatch(/Context about/);
     expect(v.systemMessage ?? '').not.toContain('/compact before the break');
@@ -1213,10 +1215,10 @@ describe('hook-context.mjs and queue.mjs: the wind-down step end to end', () => 
     const out = hook('s1', 200_000, 'I have to go, back later');
     expect(out).not.toHaveProperty('decision');
     expect(out.systemMessage).toContain('/compact before the break');
-    expect(hook('s1', 200_000, 'Add a pauseButton to the board')).toBeNull();
-    expect(hook('s1', 120_000, 'pause now')).toBeNull(); // below 150k
+    expect(hook('s1', 200_000, 'Add a pauseButton to the board')).toEqual(ONLY_NO_BANG);
+    expect(hook('s1', 120_000, 'pause now')).toEqual(ONLY_NO_BANG); // below 150k
     // Not the orchestrator: no advice.
-    expect(hook('s9', 200_000, 'pause', false)).toBeNull();
+    expect(hook('s9', 200_000, 'pause', false)).toEqual(ONLY_NO_BANG);
   });
 
   // The instruction notice (lib/instructionNotice.js): once over instructionSize.maxChars, for the owner only.
@@ -1235,7 +1237,7 @@ describe('hook-context.mjs and queue.mjs: the wind-down step end to end', () => 
     extraEnv = { QUEUE_ROOT: folder };
     writeFileSync(join(folder, 'CLAUDE.md'), 'x'.repeat(40_001));
     expect(hook('s9', 1_000, 'hello', false).systemMessage).toContain("Claude's instructions");
-    expect(hook('s9', 1_000, 'hello', false)).toBeNull();
+    expect(hook('s9', 1_000, 'hello', false)).toEqual(ONLY_NO_BANG);
     // Above the notice limit of the context guard the two are merged; the instruction text stays out of the context.
     writeFileSync(join(folder, 'CLAUDE.md'), 'x'.repeat(50_000));
     const v = hook('s9', 410_000, 'hello', false);
@@ -1253,13 +1255,13 @@ describe('hook-context.mjs and queue.mjs: the wind-down step end to end', () => 
     const configFile = join(folder, 'queue.config.json');
     writeFileSync(configFile, JSON.stringify({ instructionSize: { mode: 'off' } }));
     extraEnv = { QUEUE_ROOT: folder, QUEUE_CONFIG: configFile };
-    expect(hook('s9', 1_000, 'hello', false)).toBeNull();
+    expect(hook('s9', 1_000, 'hello', false)).toEqual(ONLY_NO_BANG);
     // Off reads nothing: not even the cache is written.
     expect(existsSync(join(folder, 'instruction-size.json'))).toBe(false);
     extraEnv = { QUEUE_ROOT: folder };
     const q = JSON.parse(readFileSync(join(folder, 'queue.json'), 'utf8'));
     writeFileSync(join(folder, 'queue.json'), JSON.stringify({ ...q, guidance: 'quiet' }));
-    expect(hook('s9', 1_000, 'hello', false)).toBeNull();
+    expect(hook('s9', 1_000, 'hello', false)).toEqual(ONLY_NO_BANG);
   });
 
   // REMIND-HOOK (plans/reports/owner-flow-vs-hms-2026-12-09.md 5.4): the "N waiting on you" line comes from the queue

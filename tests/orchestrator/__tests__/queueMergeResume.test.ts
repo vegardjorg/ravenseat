@@ -835,7 +835,7 @@ describe('MERGE-LOCK-SHORT-1: the merge lock covers the steps that write to the 
     expect(again.code).not.toBe(0);
     expect(again.out).toMatch(/A is merged, and that merge \(pid \d+ on .+\) is still running its last steps/);
     expect(undo.code).not.toBe(0);
-    expect(undo.out).toContain('Finish it first');
+    expect(undo.out).toMatch(/the merge of A is still running \(pid \d+\).*Wait for it to end, then run ravenseat undo A again\. Nothing was done\./);
     expect(other.code, other.out).toBe(0);
     expect(p.find('B')?.status).toBe('done');
     // Nothing of A wrote to the base after its lock was back: its head is still B's merge.
