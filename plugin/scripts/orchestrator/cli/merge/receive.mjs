@@ -46,7 +46,8 @@ const SUMMARY_KEEP = [
   /^(?:BATCH|MERGE) GATE DECIDES: /,
   /^Done command (?:GREEN|RED) /,
   /^NOT DONE: /,
-  /\bRESULT status=\S/,
+  // The lines receive prints the RESULT line in (never "RESULT status=" in the middle of any other line).
+  /^(?:The track says: |\S+: review · |(?:Report delivery|NO REPORT DELIVERY): .*\b)RESULT status=\S/,
   /^WIRING: \d+ open item/,
   // The agent start lines are each client's own (HN-4): summaryKeeps asks the adapters (isDispatchLine), so the
   // Claude `subagent_type=` line and the Antigravity intent (cicd-RV115) are kept as before, and a new client's too.
@@ -108,7 +109,8 @@ let summaryTap = null;
 
 /**
  * Starts the tap (once per process). `out` and `proc` are for tests; the CLI passes nothing.
- * @returns {{ setWire: (n: number|null) => void, flush: () => string[] }}
+ * @returns {{ setWire: (n: number|null) => void, aside: (print: () => void) => void, flush: () => string[] }} aside:
+ *   what `print` writes is printed and never kept (printTrackText)
  */
 export function startSummary(id, { out = process.stdout, proc = process } = {}) {
   if (summaryTap) return summaryTap;
@@ -116,6 +118,7 @@ export function startSummary(id, { out = process.stdout, proc = process } = {}) 
   let wire = null;
   let rest = '';
   let done = false;
+  let paused = false;
   const orig = out.write;
   const take = (text) => {
     const parts = (rest + text).split(/\r?\n/);
@@ -125,7 +128,7 @@ export function startSummary(id, { out = process.stdout, proc = process } = {}) 
   };
   out.write = function summaryWrite(chunk, ...more) {
     try {
-      if (!done) take(typeof chunk === 'string' ? chunk : Buffer.isBuffer(chunk) || chunk instanceof Uint8Array ? Buffer.from(chunk).toString('utf8') : '');
+      if (!done && !paused) take(typeof chunk === 'string' ? chunk : Buffer.isBuffer(chunk) || chunk instanceof Uint8Array ? Buffer.from(chunk).toString('utf8') : '');
     } catch {
       // error-ignored: the summary is a reading aid; the output itself goes on unchanged
     }
@@ -142,8 +145,28 @@ export function startSummary(id, { out = process.stdout, proc = process } = {}) 
     return block;
   };
   proc.once('exit', flush);
-  summaryTap = { setWire: (n) => { wire = n == null ? null : Number(n) || 0; }, flush };
+  const aside = (print) => {
+    paused = true;
+    try {
+      print();
+    } finally {
+      paused = false;
+    }
+  };
+  summaryTap = { setWire: (n) => { wire = n == null ? null : Number(n) || 0; }, aside, flush };
   return summaryTap;
+}
+
+/**
+ * FIX-REVIEW-1812C-1: prints text the track wrote (its owner questions, its assumptions) past the summary's tap, so a
+ * line in it shaped like a key line ("Gates GREEN at ...") is never copied into the block as receive's own. Any new
+ * print of whole lines from a track's report or answer goes through here.
+ * @param {string} text
+ * @param {(text: string) => void} [say] for tests
+ */
+export function printTrackText(text, say = (t) => console.log(t)) {
+  if (summaryTap) summaryTap.aside(() => say(text));
+  else say(text);
 }
 
 /** For tests: forget the tap of this process (the CLI never calls it). */
@@ -192,7 +215,7 @@ export function receiveIntake() {
   /** Prints the track's owner questions. They would otherwise stay in a file nobody opens. */
   const printQuestion = (asked) => {
     console.log(`Owner question(s) from the track (${asked.count}), also in ${CLI} decide:`);
-    console.log(asked.text ?? "  (no \"Owner questions\" section: read the track's report and answer)");
+    printTrackText(asked.text ??"  (no \"Owner questions\" section: read the track's report and answer)");
   };
   /**
    * PS-4 (lib/startChecks.js): ownerQuestions=<n> against the items in the report's owner question section. A mismatch
@@ -349,7 +372,7 @@ export function receiveIntake() {
   // The choices the track made itself: shown here and in the package so the owner reads them before the merge.
   const assumptions = L.assumptionSection(reportText) ?? L.assumptionSection(trackReply);
   if (assumptions)
-    console.log(
+    printTrackText(
       `Assumptions ${id}'s track made (read them before you merge; to change one: ${CLI} resume ${id} --reason fix --answer "<text>"):\n${assumptions}`,
     );
   // The other live tasks, read once for both fingerprint checks (each parse of queue.json costs about 50 ms).

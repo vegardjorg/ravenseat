@@ -119,6 +119,22 @@ describe('the sample specifics', () => {
     expect(N.messageFor({ counts: { waitingOnOwner: 'A-1 secret' } })).toBe('Ravenseat: the queue needs you');
   });
 
+  // FIX-REVIEW-1812C-1: run() says it never throws; a payload with an odd type killed the hook with no output.
+  it('auto-approve-rules: a projectRoot or class of the wrong type is a note and no approval, never a throw', async () => {
+    const A = await import(`${EX}/auto-approve-rules.mjs`);
+    const task = { class: 'K', branch: 'queue/A', files: ['docs/a.md'] };
+    const git = () => '1\t1\tdocs/a.md\n';
+    for (const e of [
+      { projectRoot: 42, baseBranch: 'main', task },
+      { projectRoot: { a: 1 }, baseBranch: 'main', task },
+      { baseBranch: 'main', task: { ...task, class: { toString: 1, valueOf: 1 } } },
+    ]) {
+      const r = A.run({ input: JSON.stringify(e), git, env: {} });
+      expect(r.approve).toBeUndefined();
+      expect(r.note).toBe('auto-approve-rules: the payload could not be checked, not approved');
+    }
+  });
+
   it('slack: the body is {text} JSON with counts only', async () => {
     const S = await import(`${EX}/slack-queue-idle.mjs`);
     const r = S.requestFor(payload('queue.idle', 0), { SLACK_WEBHOOK_URL: SECRET_SLACK });

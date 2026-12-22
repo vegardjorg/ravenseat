@@ -41,6 +41,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - The Statistics view recovers by itself after a short file lock, keeps newer figures when an older count ends late, and keeps the keyboard focus on the window button while the tabs load; an owner answer given with a Git Bash path is handed back when nothing was applied.
 - Opus 5.6 written with a dot gets its own price, the statistics print without a roles and models card, short times read "under 1 min", receive says when a judgement is older than the newest review, `settings models.<agent>` shows the row, and a Low review with a refused proposal can be recorded again.
 - A done command, base gate or regression check that has ended no longer waits up to 30 s past its time limit, and is no longer reported as timed out, when a background process it left behind keeps its output open.
+- The board's Hooks panel shows event and variable names again, a fix round with nothing left to fix no longer asks you about the fix-round cap, and text from a track's report is never copied into receive's summary.
 
 ### Added
 - Host-neutral RAVENSEAT_PROJECT_DIR and RAVENSEAT_PLUGIN_ROOT are read before CLAUDE_PROJECT_DIR and CLAUDE_PLUGIN_ROOT, with the same checks; gate commands never get RAVENSEAT_PROJECT_DIR.
