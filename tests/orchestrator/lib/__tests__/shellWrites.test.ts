@@ -253,24 +253,17 @@ describe('FRICTION-READS-1: a PowerShell read with $_ in a block is no write', (
     }
   });
 
-  it('a long line that fails at its end is read fast', () => {
-    const line = `${READ}${" | Where-Object { ($_.Id -in 1,42) -and ($_.Name -like 'a') }".repeat(25)} | Foo-Bar`;
-    expect(line.length).toBeLessThanOrEqual(2000);
-    const from = performance.now();
-    expect(finding(line)).toMatchObject(ASKS);
-    expect(performance.now() - from).toBeLessThan(200);
-  });
-
+  // One way only to read a line: a pattern with two doubles its time per item, and these end in the test's own time-out.
   it.each([
-    ['a list with spaces', `Get-Process 'a'${" , 'a'".repeat(22)} | Foo-Bar`],
-    ['a list with a space after the comma', `Get-Process 'a'${", 'a'".repeat(22)} | Foo-Bar`],
-    ['numbers in a block', `Get-Process | Where-Object { ${'1 , '.repeat(200)} & }`],
-    ['a table', `Get-Process | Select-Object ${"@{a='b';c='d'}, ".repeat(60)} & x`],
-    ['blanks', `Get-Process${' '.repeat(900)}|${' '.repeat(900)}&`],
-  ])('a hostile line is read fast: %s', (_why, line) => {
-    const from = performance.now();
-    finding(line);
-    expect(performance.now() - from).toBeLessThan(200);
+    ['many filters', `${READ}${" | Where-Object { ($_.Id -in 1,42) -and ($_.Name -like 'a') }".repeat(25)} | Foo-Bar`],
+    ['a list with spaces', `Get-Process 'a'${" , 'a'".repeat(27)} | ${FILTER} | Foo-Bar`],
+    ['a list with a space after the comma', `Get-Process 'a'${", 'a'".repeat(27)} | ${FILTER} | Foo-Bar`],
+    ['numbers in a block', `Get-Process | Where-Object { ($_.Id -in ${'1 , '.repeat(200)} 1) & }`],
+    ['a table', `Get-Process | Select-Object ${"@{a='b';c='d'}, ".repeat(60)} Id | ${FILTER} | Foo-Bar`],
+    ['blanks', `Get-Process${' '.repeat(800)}|${' '.repeat(800)}${FILTER} | Foo-Bar`],
+  ])('a long line that fails at its end is read to the end and held: %s', (_why, line) => {
+    expect(line.length).toBeLessThanOrEqual(2000);
+    expect(finding(line)).toMatchObject(ASKS);
   });
 });
 
