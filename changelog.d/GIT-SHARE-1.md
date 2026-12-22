@@ -1,0 +1,1 @@
+Changed: `pulse-check` and `show` start fewer git processes: the checks for tracks without an agent, silent and spinning tracks share one worktree list and one last commit per branch, and ask again as soon as git changes.
