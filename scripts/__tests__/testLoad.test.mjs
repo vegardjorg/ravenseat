@@ -31,6 +31,7 @@ import {
   loadLine,
   loadPlan,
   memoryCap,
+  overloadLine,
   poolFor,
   resolveWorkers,
   vitestLoadArgs,
@@ -343,6 +344,82 @@ describe('a full run stops itself on overload, and leaves its row when it is kil
     expect(rows(dir)[0].run_s).toBeGreaterThan(0);
     expect(Date.parse(rows(dir)[0].time)).toBeGreaterThan(0);
   });
+});
+
+// SUITE-OVERLOAD-1 r1 (review M1): the real gates.mjs --full on a small repo whose test command is a declared wrapper that
+// ends as scripts/test-phases.mjs does. Its command line and marker are what the gate goes by, never the script's name.
+describe('gates.mjs gives no verdict on an overloaded suite (SUITE-OVERLOAD-1)', () => {
+  const require = createRequire(import.meta.url);
+  const orch = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'plugin', 'scripts', 'orchestrator');
+  const GE = require('../../plugin/scripts/orchestrator/lib/gateEvidence.js');
+  const { gateVerdict } = require('../../plugin/scripts/orchestrator/lib/batchMerge.js');
+  const SUITE = 'node suite.mjs';
+  const AFTER = 'node after.mjs';
+  /** One --full run; `other`: the failures that were no time limit; `before`: lines the suite runs before its verdict. */
+  function gateRun({ other = 0, before = () => '' } = {}) {
+    const root = rootWith(null);
+    const dir = path.join(root, 'work');
+    const data = path.join(root, 'data');
+    for (const d of [dir, data]) fs.mkdirSync(d);
+    const store = GE.storeFile(data);
+    const line = overloadLine({ tests: 3, files: ['a.test.ts', 'b.test.ts'], other }, { sec: 9 });
+    fs.writeFileSync(
+      path.join(dir, 'suite.mjs'),
+      ['// gate-file-rerun: --files', "import fs from 'node:fs';", before(store), "console.log(' FAIL  a.test.ts > one\\nError: Test timed out in 60000ms.');", `console.log(${JSON.stringify(line)});`, 'process.exitCode = 1;', ''].join('\n'),
+    );
+    fs.writeFileSync(path.join(dir, 'after.mjs'), `import fs from 'node:fs'; fs.writeFileSync(${JSON.stringify(path.join(root, 'after-ran'))}, '');\n`);
+    const gitEnv = { ...process.env, GIT_CONFIG_NOSYSTEM: '1' };
+    for (const a of [['init', '-q', '-b', 'main'], ['add', '.'], ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'commit.gpgsign=false', 'commit', '-q', '-m', 'start']]) {
+      const g = spawnSync('git', a, { cwd: dir, env: gitEnv, encoding: 'utf8', timeout: 60_000, windowsHide: true });
+      expect(g.status, g.stderr).toBe(0);
+    }
+    const cfg = { baseBranch: 'main', gates: { full: [SUITE, AFTER] } };
+    const config = path.join(root, 'queue.config.json');
+    fs.writeFileSync(config, JSON.stringify(cfg));
+    const env = { ...process.env, QUEUE_ROOT: dir, QUEUE_FOLDER: data, QUEUE_CONFIG: config, QUEUE_GIT: dir, QUEUE_TIME_LOG: path.join(data, 'times.jsonl'), QUEUE_GATE_QUEUE: 'off' };
+    for (const k of ['QUEUE_GATE_QUEUE_DIR', 'QUEUE_SCRATCHPAD', 'QUEUE_SESSION', 'QUEUE_GATE_FAIL_FAST']) delete env[k];
+    const log = path.join(root, 'gates.log');
+    const r = spawnSync(process.execPath, [path.join(orch, 'gates.mjs'), '--full', '--log', log], { cwd: dir, env, encoding: 'utf8', timeout: 110_000, windowsHide: true });
+    const sha = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: dir, encoding: 'utf8', windowsHide: true }).stdout.trim();
+    const entries = GE.readStore(store).entries;
+    return {
+      code: r.status,
+      out: `${r.stdout ?? ''}${r.stderr ?? ''}`,
+      log: fs.readFileSync(log, 'utf8'),
+      afterRan: fs.existsSync(path.join(root, 'after-ran')),
+      entries,
+      full: GE.strictFullVerdict(entries, { sha, cfg: { gates: { ...require('../../plugin/scripts/orchestrator/lib/queueConfig.js').DEFAULTS?.gates, ...cfg.gates } } }),
+    };
+  }
+
+  it('exit 3, nothing after it starts, no file rerun, and the full gate is neither green nor red on the commit', () => {
+    const g = gateRun();
+    expect(g.code, g.out).toBe(3);
+    expect(gateVerdict({ code: g.code, out: g.out })).toMatchObject({ ok: false, notRun: expect.stringContaining('no verdict') });
+    expect(g.out).toMatch(/^NOT COMPLETED: node suite\.mjs stopped itself on an overloaded machine/m);
+    expect(g.out).not.toMatch(/^RED|Red test files|FLAKY CHECK/m);
+    expect(g.afterRan).toBe(false);
+    expect(g.full).toBe('missing');
+    expect(g.entries.some((e) => e.ok)).toBe(false);
+    // receive and merge read an exit 3 from the log: the line is there, and no FAIL line that would make it red
+    expect(g.log).toMatch(/^NOT COMPLETED: /m);
+    expect(require('../../plugin/scripts/orchestrator/lib/baseHealth.js').failedTestSeen(g.log.split(/\r?\n/))).toBe(false);
+  }, 120_000);
+
+  it('a real failure in the stopped run is a plain red: exit 1, red evidence', () => {
+    const g = gateRun({ other: 1 });
+    expect(g.code, g.out).toBe(1);
+    expect(gateVerdict({ code: g.code, out: g.out })).not.toHaveProperty('notRun');
+    expect(g.full).toBe('red');
+  }, 120_000);
+
+  // Security: no verdict must not skip the tamper check, or a suite could leave a green entry of its own behind it.
+  it('a suite that writes to the evidence store and then says OVERLOADED is red, and its entry is gone', () => {
+    const g = gateRun({ before: (store) => `fs.writeFileSync(${JSON.stringify(store)}, JSON.stringify({ version: 1, entries: [{ time: 'forged', ok: true }] }));` });
+    expect(g.code, g.out).toBe(1);
+    expect(g.out).toContain('the gate evidence store changed while the gate commands ran');
+    expect(g.entries.some((e) => e.time === 'forged')).toBe(false);
+  }, 120_000);
 });
 
 describe('the flags and the line', () => {

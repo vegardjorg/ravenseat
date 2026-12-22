@@ -175,9 +175,10 @@ export function poolLine(pool, { cores = coreCount() } = {}) {
 // Why: on 22.12 a full run on a loaded machine had time-limit failures in its first minutes and ran on for an hour, though
 // it could no longer be green. So a full run (scripts/test-phases.mjs, main suite only) stops itself at OVERLOAD_TESTS
 // failed tests whose every error is a test or hook time limit, in at least OVERLOAD_FILES files: one slow file is a slow
-// file, several are a loaded machine. A failed assertion never counts. scripts/test-run-reporter.mjs feeds the watch.
+// file, several are a loaded machine. A failed assertion never counts. A suite or file whose own hook (beforeAll) hit the
+// limit counts as one: its tests are only skipped. scripts/test-run-reporter.mjs feeds the watch.
 
-/** This many failed tests that only hit the time limit stop a full run. */
+/** This many failed tests (or suite and file hooks) that only hit the time limit stop a full run. */
 export const OVERLOAD_TESTS = 3;
 /** They must come from at least this many files. */
 export const OVERLOAD_FILES = 2;
@@ -212,14 +213,20 @@ export function overloadWatch() {
 
 /** What an overload is, in words (the live log and the verdict line). Pure. */
 export function overloadText(o) {
-  return `${o.tests} failed tests in ${o.files.length} files only hit the time limit`;
+  return `${o.tests} failed tests or hooks in ${o.files.length} files only hit the time limit`;
 }
 
-/** The verdict line of a full run that stopped itself (printed instead of the red verdict and vitest's summary). Pure. */
+/**
+ * The verdict line of a full run that stopped itself (printed instead of the red verdict and vitest's summary). The gate
+ * reads the prefix OVERLOADED as no verdict (plugin cli/gates/overload.mjs), so a run with any other failure (`other`) is
+ * RED instead. Pure.
+ */
 export function overloadLine(o, { sec, done = null, total = null, reason = null } = {}) {
   const at = [Number.isFinite(done) && Number.isFinite(total) ? `${done} of ${total} files done` : null, reason].filter(Boolean).join('; ');
-  const other = o.other ? `. ${o.other} other failed test${o.other === 1 ? '' : 's'} did not only hit the time limit: see ${o.other === 1 ? 'its FAIL line' : 'their FAIL lines'} above` : '';
-  return `test-phases: OVERLOADED: ${overloadText(o)}, so the main suite was stopped early after ${sec} s${at ? ` (${at})` : ''}. This is no verdict on the code: run it again on a calmer machine${other}`;
+  const stopped = `${overloadText(o)}, so the main suite was stopped early after ${sec} s${at ? ` (${at})` : ''}`;
+  if (o.other)
+    return `test-phases: RED, stopped early on an overloaded machine: ${stopped}. ${o.other} other failure${o.other === 1 ? '' : 's'} did not only hit the time limit: see ${o.other === 1 ? 'its FAIL line' : 'their FAIL lines'} above`;
+  return `test-phases: OVERLOADED: ${stopped}. This is no verdict on the code: run it again on a calmer machine`;
 }
 
 /** The repo's testChanged settings ({} when the config cannot be read). */

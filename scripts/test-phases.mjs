@@ -9,8 +9,10 @@
 //      files first from the measured file times (vitest's results cache, else scripts/slow-e2e.json), so the slowest
 //      file does not start last and stretch the wall clock.
 // Fail fast between the phases, never inside the main suite, with one exception (SUITE-OVERLOAD-1, owner 22.12): three
-// failed tests in two or more files that only hit the time limit stop it. The last line is then `test-phases: OVERLOADED:
-// ...` (exit 1, no vitest summary), which is no verdict on the code; a failed assertion never stops it. Before it starts,
+// failed tests (or suite hooks) in two or more files that only hit the time limit stop it. The last line is then
+// `test-phases: OVERLOADED: ...` (exit 1, no vitest summary), which is no verdict on the code: gates.mjs then ends with
+// exit 3. With any other failure in the run it is `test-phases: RED, stopped early on an overloaded machine: ...`, a plain
+// red. A failed assertion never stops it. Before it starts,
 // the main suite prints how many test files run at once and why, and its row in the run log is there from the start, so a
 // run stopped from outside leaves its time and files done (scripts/test-runs.mjs openRun).
 // TEST-EFF-3: the main suite leaves out the files `npm run redteam` names (unless RAVENSEAT_REDTEAM=1): gates.full runs
@@ -50,7 +52,7 @@ import path from 'node:path';
 import readline from 'node:readline';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { CONSISTENCY_TESTS, devRepoRefusal, upperDrive } from './test-changed.mjs';
-import { overloadLine, overloadText, poolFor, poolLine, poolReason } from './test-load.mjs';
+import { overloadLine, overloadText, poolFor, poolLine, poolReason, timeLimitOnly } from './test-load.mjs';
 import { heavyE2eExcludes, PHASE_EXCLUDE, sequencerClass } from './test-sequencer.mjs';
 import { appendFileTimes, appendRun, fileTimesRow, freeMemorySampler } from './test-runs.mjs';
 import { createRequire } from 'node:module';
@@ -168,6 +170,8 @@ export function phaseCounts(state, exitCode = 0, root = ROOT) {
   let rpc = 0;
   const unhandledFiles = [];
   let timeout = 0;
+  // SUITE-OVERLOAD-1: the tests, suites and files that failed on anything else than a time limit alone.
+  let otherFailed = 0;
   try {
     const errs = state?.getUnhandledErrors?.() ?? [];
     unhandled = errs.length;
@@ -186,13 +190,14 @@ export function phaseCounts(state, exitCode = 0, root = ROOT) {
     failedFiles = files.filter((f) => suiteError(f)).length;
     const walk = (t) => {
       if (t?.type === 'test' && t.result?.state === 'fail' && (t.result.errors ?? []).some((e) => /timed out in \d+ms/.test(String(e?.message ?? '')))) timeout++;
+      if ((t?.type === 'test' ? t.result?.state === 'fail' : own(t)) && !timeLimitOnly(t.result.errors)) otherFailed++;
       for (const x of t?.tasks ?? []) walk(x);
     };
     files.forEach(walk);
   } catch {
     failedFiles = 0; // error-ignored: as above
   }
-  return { unhandled, failedFiles, exitCode: Number(exitCode) || 0, rpc, unhandledFiles, timeout };
+  return { unhandled, failedFiles, exitCode: Number(exitCode) || 0, rpc, unhandledFiles, timeout, otherFailed };
 }
 
 /**
@@ -351,7 +356,10 @@ export function phaseEndLines(name, r, { last = true, infraRerun = false, infraN
   const over = r.exit !== 0 ? r.counts?.overloaded : null;
   if (over) {
     const c = r.counts;
-    return [`test-phases: ${kindLine(phaseKind(c))}`, ...filter.end(overloadLine(over, { sec: r.sec, done: c.files_done, total: c.files_total, reason: c.pool?.reason }), { summary: false })];
+    const kind = phaseKind(c);
+    // Any other failure makes it a plain red: the ones the watch saw or the final state has, and unhandled errors.
+    const other = Math.max(over.other ?? 0, c.otherFailed ?? 0) + kind.unhandled;
+    return [`test-phases: ${kindLine(kind)}`, ...filter.end(overloadLine({ ...over, other }, { sec: r.sec, done: c.files_done, total: c.files_total, reason: c.pool?.reason }), { summary: false })];
   }
   let verdict = again
     ? `test-phases: main suite red only on Vitest worker RPC timeouts (0 failed tests, ${r.sec} s): infra, not a test result`

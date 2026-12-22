@@ -11,7 +11,7 @@ import path from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 
 import { overloadLine, overloadWatch, poolFor, poolLine, poolReason, timeLimitOnly } from '../test-load.mjs';
-import { phaseEndLines, phaseOutput, runPhases } from '../test-phases.mjs';
+import { phaseCounts, phaseEndLines, phaseOutput, runPhases } from '../test-phases.mjs';
 import TestRunReporter from '../test-run-reporter.mjs';
 import { appendRun, openRun, readRuns, runStats, statsLines } from '../test-runs.mjs';
 
@@ -190,6 +190,29 @@ describe('criterion 3: three failed tests that only hit the time limit stop the 
     expect(r.progress()).toMatchObject({ files_done: 1, files_total: 4, overloaded: { tests: 3 } });
   });
 
+  // Review L2: a beforeAll at the time limit fails the suite or the file and leaves its tests skipped.
+  it('a suite hook or a file hook that hits the time limit counts too', () => {
+    const { r, v } = reporter();
+    const suite = (file, errors) => ({ type: 'suite', module: { moduleId: path.join(DIR, file) }, errors: () => errors });
+    const module = (file, errors) => ({ type: 'module', moduleId: path.join(DIR, file), errors: () => errors });
+    r.onTestRunStart([{}, {}, {}]);
+    r.onTestSuiteResult(suite('a.test.ts', [HOOK_LIMIT]));
+    r.onTestSuiteResult(suite('a.test.ts', [])); // red only through a test in it: that test counts, not the suite
+    r.onTestModuleEnd(module('a.test.ts', []));
+    r.onTestModuleEnd(module('b.test.ts', [HOOK_LIMIT]));
+    expect(v.cancels).toBe(0);
+    r.onTestModuleEnd(module('c.test.ts', [HOOK_LIMIT]));
+    expect(v.cancels).toBe(1);
+    // the file whose own hook made it the third did end: it is done
+    expect(r.progress()).toMatchObject({ files_done: 3, overloaded: { tests: 3, files: ['a.test.ts', 'b.test.ts', 'c.test.ts'], other: 0 } });
+  });
+
+  it('a suite or file that failed on something else never counts as a time limit', () => {
+    const { r, v } = reporter();
+    for (const f of ['a', 'b', 'c']) r.onTestModuleEnd({ moduleId: path.join(DIR, `${f}.test.ts`), errors: () => [{ message: 'Cannot find module x' }] });
+    expect(v.cancels).toBe(0);
+  });
+
   it('a file of a later group that vitest starts anyway is stopped too, and it says it once', () => {
     const said = [];
     const { r, v } = reporter({ onOverload: (o) => said.push(o) });
@@ -206,7 +229,7 @@ describe('criterion 3: three failed tests that only hit the time limit stop the 
     for (const l of [' Test Files  2 failed | 46 passed (607)', '      Tests  3 failed']) filter.line(l);
     const lines = phaseEndLines('main', { exit: 1, sec: 312, counts }, { filter });
     expect(lines.at(-1)).toBe(
-      'test-phases: OVERLOADED: 3 failed tests in 2 files only hit the time limit, so the main suite was stopped early after 312 s (48 of 607 files done; free memory 27 %: 2 e2e forks). This is no verdict on the code: run it again on a calmer machine',
+      'test-phases: OVERLOADED: 3 failed tests or hooks in 2 files only hit the time limit, so the main suite was stopped early after 312 s (48 of 607 files done; free memory 27 %: 2 e2e forks). This is no verdict on the code: run it again on a calmer machine',
     );
     expect(lines.join('\n')).not.toMatch(/RED in the main suite|Test Files/);
   });
@@ -243,6 +266,40 @@ describe('criterion 3: three failed tests that only hit the time limit stop the 
   });
 });
 
+// Review M1: the gate must give no verdict on an overload stop. The rules are pure (cli/gates/overload.mjs); the real
+// gates.mjs with its exit code and its evidence is in testLoad.test.mjs.
+describe('the gate reads the OVERLOADED line as no verdict', () => {
+  const load = () => import('../../plugin/scripts/orchestrator/cli/gates/overload.mjs');
+  const LINE = overloadLine({ tests: 3, files: ['a', 'b'], other: 0 }, { sec: 9 });
+  const TESTS = 'node scripts/test-phases.mjs';
+
+  it('only the last verdict of test-phases counts, and never one with a vitest summary after it', async () => {
+    const { overloadStop } = await load();
+    expect(overloadStop(` FAIL  a.test.ts > one\n${LINE}\n`)).toMatch(/^3 failed tests or hooks in 2 files only hit the time limit/);
+    expect(overloadStop(`\u001b[31m${LINE}\u001b[39m\r\n(node:1) a late warning\r\n`)).toMatch(/^3 failed/);
+    // a test that prints the line itself: the run's own verdict comes after it
+    expect(overloadStop(`${LINE}\ntest-phases: RED in the main suite (1 failed tests, 9 s), after a green consistency phase\n Test Files  1 failed (9)`)).toBe(null);
+    expect(overloadStop(`${LINE}\n Test Files  1 failed (9)`)).toBe(null);
+    expect(overloadStop(`the text ${LINE}`)).toBe(null);
+    expect(overloadStop(overloadLine({ tests: 3, files: ['a', 'b'], other: 1 }, { sec: 9 }))).toBe(null);
+    expect(overloadStop('')).toBe(null);
+    expect(overloadStop(undefined)).toBe(null);
+  });
+
+  it('no verdict only when nothing else was red; a red linter before it keeps the run red', async () => {
+    const { overloadOnly, overloadClosing } = await load();
+    const run = { failedCount: 2, failedGates: [TESTS, 'npm run redteam'], overloadedGates: new Map([[TESTS, '3 failed tests or hooks']]), notStarted: ['npm run redteam'] };
+    const text = { gateCount: 3, mode: 'full', total: 9 };
+    expect(overloadOnly(run)).toBe(true);
+    // the first words are the ones receive and merge look for on an exit 3
+    expect(overloadClosing({ ...run, ...text })).toMatch(/^NOT COMPLETED: node scripts\/test-phases\.mjs stopped itself on an overloaded machine \(3 failed tests or hooks\), 1 not started after it; neither green nor red/);
+    const red = { ...run, failedCount: 3, failedGates: ['npm run lint', ...run.failedGates] };
+    expect(overloadOnly(red)).toBe(false);
+    expect(overloadClosing({ ...red, ...text })).toMatch(/^RED: 1 of 3 gate\(s\) --full failed, and node scripts\/test-phases\.mjs stopped itself/);
+    expect(overloadOnly({ failedCount: 0, failedGates: [], overloadedGates: new Map(), notStarted: [] })).toBe(false);
+  });
+});
+
 describe('criterion 4: a failed assertion is never overload', () => {
   it('assertions alone, or beside two time limits, never stop the run', () => {
     const { r, v } = reporter();
@@ -267,7 +324,33 @@ describe('criterion 4: a failed assertion is never overload', () => {
     w.failed('x.test.ts', [ASSERT]);
     for (const f of ['a', 'b', 'c']) w.failed(`${f}.test.ts`, [LIMIT]);
     expect(w.state()).toMatchObject({ tests: 3, other: 1 });
-    expect(overloadLine(w.state(), { sec: 9 })).toContain('1 other failed test did not only hit the time limit: see its FAIL line above');
+    expect(overloadLine(w.state(), { sec: 9 })).toContain('1 other failure did not only hit the time limit: see its FAIL line above');
+  });
+
+  // Review L1: a known real failure must not look like "no verdict" to a reader of the prefix (the gate).
+  it('a stopped run with a real failure too ends RED, never OVERLOADED, and the gate reads no file list from it', () => {
+    const over = { tests: 3, files: ['a.test.ts', 'b.test.ts'], other: 1 };
+    const line = overloadLine(over, { sec: 9 });
+    expect(line).toMatch(/^test-phases: RED, stopped early on an overloaded machine: 3 failed tests or hooks in 2 files only hit the time limit/);
+    expect(line).not.toMatch(/OVERLOADED|no verdict/);
+    const { phaseFailFiles } = require('../../plugin/scripts/orchestrator/lib/outputTrim.js');
+    expect(phaseFailFiles(` FAIL  a.test.ts > one\n${line}`)).toBe(null);
+    // counted by the phase child alone: a file that failed on its import, or an unhandled error, never reached the watch
+    const last = (counts) => phaseEndLines('main', { exit: 1, sec: 9, counts: { overloaded: { ...over, other: 0 }, ...counts } }).at(-1);
+    expect(last({})).toMatch(/^test-phases: OVERLOADED: /);
+    expect(last({ otherFailed: 1 })).toMatch(/^test-phases: RED, stopped early .* 1 other failure did not/);
+    expect(last({ unhandled: 2, rpc: 0 })).toMatch(/^test-phases: RED, stopped early .* 2 other failures did not/);
+    expect(last({ unhandled: 2, rpc: 2 })).toMatch(/^test-phases: OVERLOADED: /);
+  });
+
+  it('phaseCounts counts every failure that is not only a time limit: tests, suites and files', () => {
+    const fail = (type, errors, tasks) => ({ type, result: { state: 'fail', errors }, tasks });
+    const files = [
+      fail('suite', [], [fail('test', [LIMIT]), fail('test', [LIMIT, ASSERT]), fail('suite', [HOOK_LIMIT], [])]),
+      fail('suite', [{ message: 'Cannot find module x' }], []),
+      fail('suite', [HOOK_LIMIT], [{ type: 'test', result: undefined }]),
+    ];
+    expect(phaseCounts({ getFiles: () => files, getUnhandledErrors: () => [] }).otherFailed).toBe(2);
   });
 
   // Failure path: time-limit failures in only one file -> no early stop.

@@ -96,23 +96,42 @@ export default class TestRunReporter {
     return Math.round((this.now() - this.t0) / 100) / 10;
   }
 
-  /** A file that ends after the stop was left out by it, so it is not done. */
-  onTestModuleEnd() {
+  /** A file that ends after the stop was left out by it, so it is not done. Its own errors: a file hook's, or its import's. */
+  onTestModuleEnd(module) {
     if (!this.overload?.state()) this.done++;
+    this.ownErrors(module, module);
+  }
+
+  /** A suite's own errors are its hooks' (beforeAll, afterAll); a test that failed in it has its own result. */
+  onTestSuiteResult(suite) {
+    this.ownErrors(suite, suite?.module);
   }
 
   onTestCaseResult(t) {
-    if (!this.overload) return;
     try {
       const r = t?.result?.();
-      if (r?.state !== 'failed') return;
-      const file = path.relative(this.vitest?.config?.root ?? ROOT, String(t?.module?.moduleId ?? 'unknown')).replace(/\\/g, '/');
-      if (!this.overload.failed(file, r.errors)) return;
-      this.stop();
-      this.onOverload(this.overload.state());
+      if (r?.state === 'failed') this.failed(t.module, r.errors);
     } catch {
       // error-ignored: no stop, the run goes on as before
     }
+  }
+
+  ownErrors(task, module) {
+    try {
+      const errors = task?.errors?.() ?? [];
+      if (errors.length) this.failed(module, errors);
+    } catch {
+      // error-ignored: as above
+    }
+  }
+
+  /** One failure into the overload watch; the one that makes it an overload stops the run. */
+  failed(module, errors) {
+    if (!this.overload) return;
+    const file = path.relative(this.vitest?.config?.root ?? ROOT, String(module?.moduleId ?? 'unknown')).replace(/\\/g, '/');
+    if (!this.overload.failed(file, errors)) return;
+    this.stop();
+    this.onOverload(this.overload.state());
   }
 
   /** vitest cancels one project group at a time and starts the next one's files anyway, so each of those is stopped too. */
