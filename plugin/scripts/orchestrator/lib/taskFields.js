@@ -8,9 +8,11 @@
 // one WARNING line per field names it and the nearest known field.
 //
 // KNOWN holds every field a task can carry: the ones an author sets (docs/queue.md, A task) and the ones the queue
-// writes itself (status, attempts, gate_check, wiring, ...), so a task copied from another queue file gets no warning. A
-// field the queue starts to write or read is added here in the same change; lib/__tests__/taskFields.test.ts keeps the
-// fields of docs/queue.md in the list.
+// writes itself (status, attempts, gate_check, wiring, ...). A field the queue starts to write or read is added here in
+// the same change; lib/__tests__/taskFields.test.ts keeps the fields of docs/queue.md in the list.
+//
+// QUEUE_OWNED (ADD-QUEUE-FIELDS-1) is the one list of the fields only the queue sets: add drops them from a new task and
+// names them in one line, edit leaves them out or refuses them from a track.
 //
 // The client field (`client`, alias `runner`): clientOf, clientErrors (validate) and normalizeClient (add, edit).
 //
@@ -52,7 +54,67 @@ const WRITTEN = [
   // HOOKS-2: the quoted notes of the project's task.added hooks (lib/lifecycle.js taskAdded); shown to the owner only.
   'hook_notes',
   'briefs',
+  // ADD-QUEUE-FIELDS-1 review L1, from a scan of every write to a task and of the stored tasks. Receive: the secret scan,
+  // the door and blast radius, the review and decision signals, the catalog rules. Merge: the batch, the first review
+  // and the size. Start, park and pulse: the control file prints, the approved grant, the way back and the hold.
+  'secret_found', 'merge_danger', 'review_signals', 'decision_signals', 'catalog_checks', 'merge_batch', 't_review',
+  'lines_per_content_min', 'control_fp', 'grant_resume', 'reentry', 'hold', 'qa_auto', 'xreview', 'edited_at',
+  // The mark of an archived task in memory (a task that has it leaves the queue at the next write), and the time of
+  // the last change to an outside-queue row.
+  'archived', 'updated',
 ];
+
+/**
+ * ADD-QUEUE-FIELDS-1: the fields only the queue sets, each with what `edit` does with it: 'command' = left out of every
+ * edit (the field has its own command), 'track' = refused from a track's worktree, 'add' = no rule in edit. `add` drops
+ * all of them but ADD_SETS, whoever adds. A field added to WRITTEN is in here by itself; the ones listed next to it are
+ * in AUTHOR too, but the queue reads them as its own record: remarks holds the file grants, also the owner's
+ * (ownedFilesAdd.js), and qa_status and evidence decide what QA asks the owner.
+ */
+const QUEUE_OWNED = Object.freeze({
+  ...Object.fromEntries(
+    [...WRITTEN, 'triage', 'merge_waiting_on', 'auto_accepted', 'remarks', 'qa_status', 'evidence'].map((f) => [f, 'add']),
+  ),
+  ...Object.fromEntries(
+    [
+      'id', 'status', 'added_at', 'started', 'done', 'branch', 'migr_block', 'picked_by', 'picked_at',
+      // A registration outside the queue never becomes a task, and vice versa.
+      'external', 'external_name', 'done_outside_queue',
+      // The queue's own record of what ran (lib/logic/attempt.js); only `attempt close` changes one by hand.
+      'attempts',
+      // The plan review (lib/planReview.js) is only recorded by triage --plan; edit stamps edited_at itself.
+      'plan_review', 'edited_at',
+      // The approval record is written only by `approve` (cli/owner.mjs cmdApprove): lib/grantDecision.js ownerApproved
+      // reads it, so a task must not approve itself (GRANT-FILTER-1 review M1).
+      'approved', 'approved_by',
+      // The mission prints it as binding text from the orchestrator (logic/base.js bonusBlock); only `edit --bonus` adds it.
+      'bonus',
+    ].map((f) => [f, 'command']),
+  ),
+  // AUD-B4-3: the owner stamp, the rounds with their owner answers, the review items, the wiring, the blockers and the
+  // park state are the queue's and the owner's, never the track's (a track could clear its own guards).
+  ...Object.fromEntries(['added_by', 'resumed', 'review_items', 'wiring', 'blocks', 'parked', 'auto_park_skip'].map((f) => [f, 'track'])),
+});
+/**
+ * What a new task may bring of them: its id, who added it (add sets it itself for a track), a status, which add computes,
+ * and the recipe: the plugin's own gate proposals (lib/findingRepeats.js proposalTask, buildTask) are stored through
+ * `add --file`, and lib/recipePrecision.js counts them by it. No other builder that goes through add sets a dropped field.
+ */
+const ADD_SETS = new Set(['id', 'status', 'added_by', 'recipe']);
+
+/** The queue-owned fields with this rule in edit ('command' or 'track'). */
+const queueOwned = (rule) => Object.keys(QUEUE_OWNED).filter((f) => QUEUE_OWNED[f] === rule);
+
+/** Removes the queue-owned fields from a new task (changes `task`) and returns their names. */
+function dropQueueOwned(task) {
+  if (!task || typeof task !== 'object') return [];
+  const dropped = Object.keys(task).filter((f) => Object.hasOwn(QUEUE_OWNED, f) && !ADD_SETS.has(f));
+  for (const f of dropped) delete task[f];
+  return dropped;
+}
+
+/** The one line add prints for a task it dropped fields from. */
+const droppedWarning = (id, fields) => `WARNING: ${id}: added without ${fields.join(', ')}: only the queue sets ${fields.length > 1 ? 'these fields' : 'this field'}.`;
 
 const KNOWN = Object.freeze([...new Set([...AUTHOR, ...WRITTEN])]);
 const KNOWN_SET = new Set(KNOWN);
@@ -175,4 +237,4 @@ function clientWarning(task) {
   return `WARNING: ${task.id}: client ${id} only runs read-only here, and class ${task.class} is writing work; it can investigate but changes no file and makes no commit. Use class U, or the default client for the change.`;
 }
 
-module.exports = { KNOWN, nearest, unknownFields, unknownFieldWarning, clientOf, clientErrors, normalizeClient, clientWarning };
+module.exports = { KNOWN, queueOwned, dropQueueOwned, droppedWarning, nearest, unknownFields, unknownFieldWarning, clientOf, clientErrors, normalizeClient, clientWarning };
