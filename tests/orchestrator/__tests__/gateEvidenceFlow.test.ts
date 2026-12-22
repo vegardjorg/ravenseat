@@ -20,9 +20,78 @@
 import { describe, expect, it } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
-import { GATE, RES, RES_NO_GATES, project, registerTempCleanup } from './helpers/gateEvidenceFlowProject';
+import { GATE, ORCH, RES, RES_NO_GATES, project, registerTempCleanup } from './helpers/gateEvidenceFlowProject';
+import { cleanEnvNoGit, runNode } from './helpers/runNode';
 
 registerTempCleanup();
+
+/** Runs a script of the plugin on the project, with every git process it starts, by git's own trace (a git started by git is left out). */
+function traced(p: ReturnType<typeof project>, script: string, args: string[], cwd = p.folder) {
+  const trace = fs.mkdtempSync(path.join(p.folder, 'trace-'));
+  const env = cleanEnvNoGit({
+    QUEUE_FOLDER: p.folder,
+    QUEUE_CONFIG: path.join(p.folder, 'queue.config.json'),
+    QUEUE_ROOT: p.folder,
+    QUEUE_GIT: p.repo,
+    QUEUE_TIME_LOG: path.join(p.folder, 'times.jsonl'),
+    GIT_TRACE2_EVENT: trace,
+  });
+  const r = runNode(path.join(ORCH, script), args, { env, cwd });
+  const calls = fs.readdirSync(trace).flatMap((f) => {
+    const start = fs.readFileSync(path.join(trace, f), 'utf8').split('\n').find((l) => l.includes('"event":"start"'));
+    const row = start ? (JSON.parse(start) as { sid: string; argv: string[] }) : null;
+    return row && !row.sid.includes('/') ? [row.argv.slice(1).join(' ')] : [];
+  });
+  return { ...r, calls };
+}
+const lastGateRow = (p: ReturnType<typeof project>) =>
+  fs.readFileSync(path.join(p.folder, 'times.jsonl'), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l) as Record<string, unknown>).filter((r) => r.event === 'gate').at(-1);
+
+// MERGE-GATE-GIT-1: a fixed git fact is asked once per run; what a step can change is asked anew after it.
+describe('the git calls of one run', () => {
+  const quick = ['--quick', '--evidence', '--track', 'A'];
+
+  it('gates.mjs asks each fixed fact once: at most 10 git calls (14 before), HEAD before and after the commands', () => {
+    const p = project({ gates: { quick: [GATE] } });
+    p.commitOk();
+    const r = traced(p, 'gates.mjs', [...quick, '--cwd', p.worktree]);
+    expect(r.code, r.out).toBe(0);
+    expect(r.calls.length, r.calls.join('\n')).toBeLessThanOrEqual(10);
+    expect(r.calls.filter((c) => /rev-parse .*\bHEAD\b/.test(c)), r.calls.join('\n')).toHaveLength(2);
+    expect(r.calls.filter((c) => c.includes('--git-path hooks')), 'the hooks path is checked before and after').toHaveLength(2);
+    expect(lastGateRow(p)).toMatchObject({ sha: p.tip(), branch: 'queue/A', clean: true });
+  });
+
+  it('gates.mjs: a commit on a new branch made while the gate runs is seen, and no evidence stands for either commit', () => {
+    const move = 'git switch -q -c moved && git -c user.name=t -c user.email=t@example.invalid commit -q --allow-empty -m moved';
+    const p = project({ gates: { quick: [move] } });
+    const before = p.tip();
+    const r = traced(p, 'gates.mjs', [...quick, '--cwd', p.worktree]);
+    const after = p.g(['rev-parse', 'moved']);
+    expect(after, r.out).not.toBe(before);
+    expect(lastGateRow(p)).toMatchObject({ branch: 'moved' });
+    expect(lastGateRow(p)?.sha ?? null).toBeNull();
+    const file = path.join(p.folder, 'gate-evidence.json');
+    const store = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : ''; // nothing recorded: no file
+    expect(store).not.toContain(before);
+    expect(store).not.toContain(after);
+  });
+
+  it('merge-track.mjs merges a clean track with at most 22 git calls (31 before), and a branch that is gone stops as before', () => {
+    const p = project({ gates: { quick: [GATE] } });
+    p.commitOk();
+    for (const [k, v] of [['user.name', 'Merge Track Owner'], ['user.email', 'owner@ravenseat.dev'], ['commit.gpgsign', 'false']]) p.g(['config', k, v]);
+    const gone = traced(p, 'merge-track.mjs', ['queue/B', '--keep-worktree'], p.repo);
+    expect(gone.code, gone.out).toBe(2);
+    expect(gone.stderr).toContain('Not merged: queue/B is not a branch or commit here.');
+    const tip = p.tip();
+    const r = traced(p, 'merge-track.mjs', ['queue/A', '--tip', tip, '--keep-worktree'], p.repo);
+    expect(r.code, r.out).toBe(0);
+    expect(p.g(['rev-parse', 'HEAD^2'])).toBe(tip);
+    expect(r.stdout).toContain(`Merged and committed by git merge: ${p.g(['log', '--oneline', '-1'])}`);
+    expect(r.calls.length, r.calls.join('\n')).toBeLessThanOrEqual(22);
+  });
+});
 
 describe('gateEvidence.mode own (the default)', () => {
   // TEST-TRIM-1: one red receive feeds three merges (was three projects). The green paths (merge runs the gates itself

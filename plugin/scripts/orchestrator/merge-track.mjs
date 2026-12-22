@@ -166,9 +166,19 @@ const gitOk = (...a) => spawnSync('git', [...QUOTE_OFF, ...a], { encoding: 'utf8
 // An unfinished merge, rebase, cherry-pick or revert in this checkout BEFORE anything else (review 2026-11-02, M6):
 // with MERGE_HEAD from an earlier conflict, `git merge <branch>` fails with "unmerged files", the conflict list is the
 // earlier merge's files, and this script would resolve and commit THAT merge and report this branch as merged.
+/** Where this checkout's MERGE_HEAD is when a merge is open (null: not known, git is asked). */
+let mergeHeadFile = null;
 {
   const ML = require('./lib/mergeLock.js');
+  // MERGE-GATE-GIT-1: where the five marker files are, in one git call (whether one is there is looked at on disk). An
+  // answer that is not one line per name: each name is asked on its own, as before.
+  const markers = ['MERGE_HEAD', 'rebase-merge', 'rebase-apply', 'CHERRY_PICK_HEAD', 'REVERT_HEAD'];
+  const all = spawnSync('git', ['rev-parse', ...markers.flatMap((m) => ['--git-path', m])], { encoding: 'utf8' });
+  const paths = all.status === 0 ? all.stdout.split(/\r?\n/).filter((l) => l.trim()) : [];
+  if (paths.length === markers.length) mergeHeadFile = path.resolve(paths[0].trim());
   const gitPath = (name) => {
+    const i = markers.indexOf(name);
+    if (i >= 0 && paths.length === markers.length) return path.resolve(paths[i].trim());
     const r = spawnSync('git', ['rev-parse', '--git-path', name], { encoding: 'utf8' });
     return r.status === 0 && r.stdout.trim() ? path.resolve(r.stdout.trim()) : null;
   };
@@ -190,8 +200,18 @@ const gitOk = (...a) => spawnSync('git', [...QUOTE_OFF, ...a], { encoding: 'utf8
 // ---- The tip: the one commit this run merges (G2) ------------------------------------------------------------------
 // Read once. Every git command below uses TIP, never the branch name, so a commit that lands on the branch while this
 // script runs is not merged either. With --tip the branch must still be there: the checks ran on that commit.
+// MERGE-GATE-GIT-1: the branch, --tip and HEAD in one git call (HEAD_AT_CHECKS: what the guard's diff below is against).
+// When git cannot resolve one of them, each is asked on its own, so the stop names the one that failed, as before.
+const REFS = [branch, ...(tipArg ? [tipArg] : []), 'HEAD'];
+const REF_SHAS = (() => {
+  const r = gitOk('rev-parse', ...REFS.map((ref) => `${ref}^{commit}`));
+  const lines = r.status === 0 ? r.stdout.split(/\r?\n/).filter(Boolean) : [];
+  return lines.length === REFS.length && lines.every((l) => /^[0-9a-f]{40,64}$/.test(l)) ? lines : null;
+})();
+const HEAD_AT_CHECKS = REF_SHAS ? REF_SHAS[REFS.length - 1] : null;
 const TIP = (() => {
   const sha = (ref) => {
+    if (REF_SHAS) return REF_SHAS[REFS.indexOf(ref)];
     const r = gitOk('rev-parse', '-q', '--verify', `${ref}^{commit}`);
     return r.status === 0 ? r.stdout.trim() : null;
   };
@@ -249,6 +269,8 @@ function writeWithNewAttempt(file, text) {
 // --allow-guard overrides and is logged. The logic and the rules are in lib/mergeGuard.js, the list in
 // config().protectedPaths. The diff is HEAD...<branch> (the branch's own changes since the fork point), so base branch
 // commits merged into the branch are not counted as the track's.
+/** The files the guard's diff names (a moved file by both names): what the merge writes, for the user's own work check. */
+let incomingFiles = null;
 {
   const G = require('./lib/mergeGuard.js');
   const { dataFolder, timeLog } = require('./lib/queueConfig.js');
@@ -283,8 +305,10 @@ function writeWithNewAttempt(file, text) {
     console.error(`Guard check: could not get the diff HEAD...${TIP.slice(0, 12)} (${branch}):\n${diff.stderr}`);
     process.exit(2);
   }
+  const changes = G.readDiff(diff.stdout);
+  incomingFiles = changes.flatMap((c) => c.paths);
   const guard = G.assessGuard({
-    changes: G.readDiff(diff.stdout),
+    changes,
     ownedFiles: task?.owned_files ?? [],
     sharedPatch: task?.shared_patch ?? [],
     migrBlock: task?.migr_block ?? null,
@@ -463,16 +487,22 @@ require('./lib/ratchetMerge.js').checkBaselinesAtMerge({ branch, tip: TIP, allow
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'merge-track-'));
 
 // ---- 1) Merge ------------------------------------------------------------------------
-const now = intoArg || git('rev-parse', '--abbrev-ref', 'HEAD').trim();
+// Read anew here, never HEAD_AT_CHECKS: a before.merge hook has run since. Commit and branch in one git call; an answer
+// in another shape: each on its own, as before.
+const headRead = gitOk('rev-parse', 'HEAD', '--abbrev-ref', 'HEAD');
+const [headSha, headBranch] = headRead.status === 0 ? headRead.stdout.split(/\r?\n/).map((l) => l.trim()) : [];
+const now = intoArg || headBranch || git('rev-parse', '--abbrev-ref', 'HEAD').trim();
 // The base tip before the merge (MRG-R1): a branch that already holds it gives a merge commit with the tip's own tree.
-const HEAD_BEFORE = git('rev-parse', '--verify', 'HEAD').trim();
+const HEAD_BEFORE = /^[0-9a-f]{40,64}$/.test(headSha ?? '') ? headSha : git('rev-parse', '--verify', 'HEAD').trim();
 console.log(`Merging ${branch} at ${TIP.slice(0, 12)} into ${now} …`);
 // The user's own work in this checkout (lib/mergeUserWork.js, one check with the staged merge in cli/merge/mergeSteps.mjs):
 // stale index entries equal to HEAD are cleaned, then a stop before git touches anything on staged changes, or on
 // uncommitted work in a file the branch changes. git merge would refuse either, after its own save and restore of the
 // working tree, which with core.autocrlf rewrites the user's other files (red team flow 3 and RT-01).
 {
-  const own = require('./lib/mergeUserWork.js').checkUserWork({ cwd: process.cwd(), tip: TIP, branch });
+  // The guard's file list stands for HEAD...TIP only while HEAD is the commit it was read against; else it is read again.
+  const same = incomingFiles && HEAD_AT_CHECKS === HEAD_BEFORE;
+  const own = require('./lib/mergeUserWork.js').checkUserWork({ cwd: process.cwd(), ...(same ? { incoming: incomingFiles } : { tip: TIP }), branch });
   for (const f of own.cleaned) console.log(`  cleaned stale index for ${f} (equal to HEAD)`);
   if (own.stop) {
     console.error(own.stop);
@@ -754,19 +784,25 @@ function resolveOne(file, stages, current) {
 // per conflicting stage (--no-messages leaves out the informational part). Each file is resolved in memory; when one
 // would have to be done by hand, the merge stops here and the checkout is never in the middle of a merge. Anything
 // else (another exit code, an output this cannot read) falls back to the real merge, which handles it as before.
+// The git version is asked only when the trial gave no answer (MERGE-GATE-GIT-1): an older git refuses the options with a
+// usage error (exit 129) and writes nothing. A version set by QUEUE_GIT_VERSION needs no git and is looked at first.
 {
   const CP = require('./lib/conflictPredict.js');
-  const version = CP.gitVersion(CP.makeRunner(process.cwd()));
-  if (!CP.supportsMergeTree(version)) {
+  const version = () => CP.gitVersion(CP.makeRunner(process.cwd()));
+  const tooOld = (v) => {
+    if (CP.supportsMergeTree(v)) return false;
     console.log(
-      `NOTE: git ${version ?? '(unknown version)'} is older than ${CP.MIN_GIT_TEXT} (no git merge-tree --write-tree), ` +
+      `NOTE: git ${v ?? '(unknown version)'} is older than ${CP.MIN_GIT_TEXT} (no git merge-tree --write-tree), ` +
         'so there is no trial merge first: a conflict that must be resolved by hand leaves the merge in place, as before.',
     );
-  } else {
+    return true;
+  };
+  if (!process.env.QUEUE_GIT_VERSION || !tooOld(version())) {
     const t = spawnSync('git', [...QUOTE_OFF, 'merge-tree', '--write-tree', '-z', '--no-messages', 'HEAD', TIP], {
       encoding: 'utf8',
       maxBuffer: 256 << 20,
     });
+    if (t.status !== 0 && t.status !== 1 && !process.env.QUEUE_GIT_VERSION) tooOld(version());
     if (t.status === 1) {
       const [tree, ...entries] = String(t.stdout ?? '').split('\0').filter(Boolean);
       const files = new Map();
@@ -876,7 +912,9 @@ const mergeMessageWithTask = (() => {
 const m = SQUASH
   ? gitOk('merge', '--squash', TIP)
   : commitOk('the merge commit', 'merge', '--no-ff', '-m', mergeMessageWithTask, TIP);
-const conflicts = git('diff', '--name-only', '--diff-filter=U').split('\n').filter(Boolean);
+// git merge exits 0 only when no path is left unmerged (a conflict is exit 1, also with rerere), so only a failed merge
+// has a conflict list to read.
+const conflicts = m.status === 0 ? [] : git('diff', '--name-only', '--diff-filter=U').split('\n').filter(Boolean);
 /**
  * GITFLOW-2: undo a squash that will not be committed: the index and the files it staged back to HEAD (git reset
  * --merge keeps the user's own unstaged work; there is no MERGE_HEAD, so git merge --abort cannot), and the
@@ -1054,7 +1092,23 @@ function pathsFromTop(gateRows) {
   return Boolean(root && here && root[0] === '' && root[1] && root[1].toLowerCase() === here[1]?.toLowerCase());
 }
 
-function gateReuseLine() {
+/**
+ * MERGE-GATE-GIT-1: the commit HEAD is at once this run's own steps are done (the merge or squash commit, after the
+ * changelog fold's amend), with TIP's tree beside it, in ONE git call: { sha, parents, tree, line (`git log --oneline`),
+ * tipTree }. Called after the last step that moves HEAD, never before it. Null when git gave something else: the readers
+ * below then ask their own question, as before.
+ */
+function readFinalCommit() {
+  const r = gitOk('log', '--no-walk=unsorted', '--no-show-signature', '--format=%H%n%P%n%T%n%h %s', 'HEAD', TIP);
+  if (r.status !== 0) return null;
+  const l = r.stdout.split(/\r?\n/);
+  const hex = (x) => /^[0-9a-f]{40,64}$/.test(x ?? '');
+  if (l.length !== 9 || !hex(l[0]) || !hex(l[2]) || l[4] !== TIP || !hex(l[6])) return null;
+  return { sha: l[0], parents: l[1].split(' ').filter(Boolean), tree: l[2], line: l[3].trim(), tipTree: l[6] };
+}
+const onelineOf = (at) => at?.line ?? git('log', '--oneline', '-1').trim();
+
+function gateReuseLine(at) {
   const t0 = Date.now();
   const ms = () => `${Date.now() - t0} ms`;
   try {
@@ -1062,8 +1116,8 @@ function gateReuseLine() {
     const commands =
       gateClass && GC.byClassOn(K.gates) ? GC.classList(K.gates, gateClass).commands : require('./lib/controls.js').commandsOf(K.gates?.quick);
     if (!commands.length) return null;
-    const head = git('rev-parse', '--verify', 'HEAD').trim();
-    const GE = require('./lib/gateEvidence.js');
+    const head = at?.sha ?? git('rev-parse', '--verify', 'HEAD').trim();
+    const GE= require('./lib/gateEvidence.js');
     const BH = require('./lib/baseHealth.js');
     const trust = { setupHash: GE.setupHash(K.gates), legacy: false };
     const rows = GE.readStore(GE.storeFile(require('./lib/queueConfig.js').dataFolder())).entries.filter((e) =>
@@ -1076,15 +1130,18 @@ function gateReuseLine() {
     };
     const mb = gitOk('merge-base', HEAD_BEFORE, TIP);
     const base0 = mb.status === 0 ? mb.stdout.trim() : null;
-    const trackFiles = base0 ? names(base0, TIP) : null;
+    // The base before the merge is in TIP exactly when it is their merge base (it is then the only best one).
+    const heldBase = base0 !== null && base0 === HEAD_BEFORE;
+    const gateRows = GC.classList(K.gates, gateClass).rows;
+    const fromTop = pathsFromTop(gateRows);
+    // Only a moved base and a row with a paths list need the track's own files.
+    const trackFiles = base0 && (!heldBase || fromTop) ? names(base0, TIP) : null;
     // FIX-CORE-WIRE-1: receive's question (cli/merge/evidence.mjs trackEvidenceQuery): the { cmd, paths } rows and the
     // track's changed files, so a row a --quick run skipped for its paths counts only when the track touched none of them.
-    const gateRows = GC.classList(K.gates, gateClass).rows;
-    const newest = GE.latest(rows, { sha: TIP, commands: gateRows, changed: pathsFromTop(gateRows) ? trackFiles : null });
+    const newest = GE.latest(rows, { sha: TIP, commands: gateRows, changed: fromTop ? trackFiles : null });
     // EVIDENCE-SIMPLIFY-2: the one rule for a sealed entry (skipEvidence below asks it too). merge --batch reads this answer.
     const mayUse = GE.mergeMayUse(newest);
     // The merge commit must hold exactly TIP as its second parent (checked by secondParentIsTip before this runs).
-    const heldBase = gitOk('merge-base', '--is-ancestor', HEAD_BEFORE, TIP).status === 0;
     if (!heldBase) {
       // MERGE-REUSE-1 (owner 13.12: tests once at merge, once before push): a clean merge (no conflict: this runs after
       // the conflict step) whose track files do not overlap what landed on the base since the track's merge base reuses
@@ -1126,7 +1183,9 @@ function gateReuseLine() {
       );
     }
     const treeOf = (sha) => {
-      const r = gitOk('rev-parse', '--verify', `${sha}^{tree}`);
+      if (at && sha === at.sha) return at.tree;
+      if (at && sha === TIP) return at.tipTree;
+      const r= gitOk('rev-parse', '--verify', `${sha}^{tree}`);
       return r.status === 0 ? r.stdout.trim() : null;
     };
     // `newest` is the row for the track's commands already (path-scoped above), so it is the only row left to judge here.
@@ -1138,8 +1197,8 @@ function gateReuseLine() {
     return null;
   }
 }
-const printGateReuse = () => {
-  const line = gateReuseLine();
+const printGateReuse = (at) => {
+  const line = gateReuseLine(at);
   if (line) console.log(line);
 };
 
@@ -1174,7 +1233,8 @@ if (WITHOUT_COMMIT) {
 if (resolved.length) git('add', '--', ...resolved);
 // Without conflicts git merge has already committed itself (no MERGE_HEAD). Then there is nothing to commit.
 // The merge commit must have TIP as its second parent (G2): then it holds exactly the checked commit and nothing else.
-const secondParentIsTip = () => {
+const secondParentIsTip = (at) => {
+  if (at?.parents[1] === TIP) return;
   const p2 = gitOk('rev-parse', '-q', '--verify', 'HEAD^2');
   if (p2.status === 0 && p2.stdout.trim() === TIP) return;
   console.error(
@@ -1307,7 +1367,8 @@ if (SQUASH) {
         `${CLI} merge <id> again.`,
     );
   }
-  const parents = git('rev-list', '--parents', '-n', '1', 'HEAD').trim().split(/\s+/).slice(1);
+  const at = readFinalCommit();
+  const parents = at?.parents ?? git('rev-list', '--parents', '-n', '1', 'HEAD').trim().split(/\s+/).slice(1);
   if (parents.length !== 1 || parents[0] !== HEAD_BEFORE) {
     console.error(
       `The squash commit ${git('rev-parse', '--short=12', 'HEAD').trim()} does not have ${HEAD_BEFORE.slice(0, 12)} ` +
@@ -1315,17 +1376,18 @@ if (SQUASH) {
     );
     process.exit(1);
   }
-  console.log(`\nSquashed and committed (merge.strategy squash): ${git('log', '--oneline', '-1').trim()}`);
-  printGateReuse();
+  console.log(`\nSquashed and committed (merge.strategy squash): ${onelineOf(at)}`);
+  printGateReuse(at);
   cleanupAfterMerge();
   process.exit(0);
 }
-const mergeInProgress = gitOk('rev-parse', '-q', '--verify', 'MERGE_HEAD').status === 0;
+const mergeInProgress = mergeHeadFile ? fs.existsSync(mergeHeadFile) : gitOk('rev-parse', '-q', '--verify', 'MERGE_HEAD').status === 0;
 if (!mergeInProgress) {
   foldChangelog({ amend: true });
-  secondParentIsTip();
-  console.log(`\nMerged and committed by git merge: ${git('log', '--oneline', '-1').trim()}`);
-  printGateReuse();
+  const at = readFinalCommit();
+  secondParentIsTip(at);
+  console.log(`\nMerged and committed by git merge: ${onelineOf(at)}`);
+  printGateReuse(at);
   cleanupAfterMerge();
   process.exit(0);
 }
@@ -1335,8 +1397,9 @@ if (c.status !== 0 && !/nothing to commit/.test(`${c.stdout}${c.stderr}`)) {
   console.error(`commit failed:\n${c.stdout}${c.stderr}`);
   process.exit(1);
 }
-secondParentIsTip();
-console.log(`\nMerged and committed: ${git('log', '--oneline', '-1').trim()}`);
-printGateReuse();
+const at = readFinalCommit();
+secondParentIsTip(at);
+console.log(`\nMerged and committed: ${onelineOf(at)}`);
+printGateReuse(at);
 cleanupAfterMerge();
 process.exit(0);

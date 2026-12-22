@@ -458,9 +458,9 @@ function appendTimeRows(file, rows) {
   if (TL.appendRows(file, rows)) timeLogOwnRows += [].concat(rows).filter(Boolean).map((r) => `${JSON.stringify(r)}\n`).join('');
 }
 
-function logRun({ kind, ran, notRun = [], failed, durationSec, exit, timedOut = false, waitSec = null, minFreeMemoryPct = null, startFreeMemoryPct = null, flaky = [], flakyFiles = [], durations = null, rerunDurations = null, errors = null, logFiles = null }) {
+function logRun({ kind, ran, notRun = [], failed, durationSec, exit, timedOut = false, waitSec = null, minFreeMemoryPct = null, startFreeMemoryPct = null, flaky = [], flakyFiles = [], durations = null, rerunDurations = null, errors = null, logFiles = null, headAtEnd = null }) {
   try {
-    const head = headNow();
+    const head = headAtEnd ?? headNow();
     const branch = head.branch;
     const track = option('--track') ?? TL.trackFromBranch(branch, K.branchPrefix);
     const file = timeLog();
@@ -507,10 +507,13 @@ function logRun({ kind, ran, notRun = [], failed, durationSec, exit, timedOut = 
  * The commit and the cleanliness when the run starts (for the gate row: the base gate's skip rule, lib/baseHealth.js,
  * trusts only a green run on exactly one commit with no uncommitted tracked changes). Untracked files are not counted:
  * build output and logs are usually untracked, and a new file a gate depended on would be in the track's commit anyway.
+ * `branch` is HEAD's branch at the same moment ("HEAD" when detached): the label of this run's place in line and of its
+ * commands, never what the run records at its end (HEAD_END).
  */
 function startState(at = cwd) {
+  const inPlace = at === cwd;
   const run =
-    at === cwd
+    inPlace
       ? git
       : (...a) => {
           // fu1 review L1: read the copy, not a tree the parent's GIT_* variables name (that would fail open).
@@ -520,9 +523,24 @@ function startState(at = cwd) {
           return r.status === 0 ? r.stdout : null;
         };
   // The tree id comes in the same call (GF-6 measurement, lib/gateReuse.js): no extra process start.
-  const [sha, tree] = (run('rev-parse', 'HEAD', 'HEAD^{tree}') || '').split(/\r?\n/).map((l) => l.trim());
+  const [sha, tree, branch] = (inPlace ? startFacts() : null) ?? (run('rev-parse', 'HEAD', 'HEAD^{tree}') || '').split(/\r?\n/).map((l) => l.trim());
   const status = run('status', '--porcelain', '--untracked-files=no');
-  return { sha: sha || null, tree: tree || null, clean: status == null ? undefined : status.trim() === '' };
+  return { sha: sha || null, tree: tree || null, branch: branch || null, clean: status == null ? undefined : status.trim() === '' };
+}
+
+/**
+ * MERGE-GATE-GIT-1: HEAD's commit, tree and branch in ONE git call, with the folder questions this run asks later
+ * (inMainTree, coverageNow): four git processes less per run (about 110 ms each on Windows). HEAD is read anew at every
+ * call; only the folders are kept, in the path memo (lib/gitFacts.js), under the arguments those callers use. Null when
+ * git cannot answer all of it (no commit yet, a bare repo): each question is then asked on its own, as before.
+ */
+function startFacts() {
+  const lines = (git('rev-parse', 'HEAD', 'HEAD^{tree}', '--abbrev-ref', 'HEAD', '--git-dir', '--git-common-dir', '--show-toplevel') ?? '').split(/\r?\n/);
+  if (lines.length !== 7 || lines.slice(0, 6).some((l) => !l.trim())) return null;
+  const [sha, tree, branch, gitDir, commonDir, top] = lines;
+  GF.remember(cwd, ['git', 'rev-parse', '--git-dir', '--git-common-dir'], () => `${gitDir}\n${commonDir}\n`);
+  GF.remember(cwd, ['git', 'rev-parse', '--show-toplevel'], () => `${top}\n`);
+  return [sha, tree, branch].map((l) => l.trim());
 }
 
 /**
@@ -698,7 +716,7 @@ function recordEvidence(fields) {
   const { windowClosed, ...result } = EV.recordEvidence(fields, {
     K,
     start: START,
-    headNow,
+    headNow: () => HEAD_END,
     trackOption: option('--track'),
     cleanRun,
     timedOutGates,
@@ -713,7 +731,7 @@ function recordEvidence(fields) {
 function closeOverloaded() {
   const GE = require('./lib/gateEvidence.js');
   const before = WANT.wanted ? BEFORE : null;
-  const branch = headNow().branch;
+  const branch = HEAD_END.branch;
   const result = OVL.closeWithoutVerdict({
     file: evidenceFile(),
     before,
@@ -871,7 +889,7 @@ function guardEnv(env, command, timeoutMs) {
   try {
     const PG = require('./lib/processGuard.js');
     if (guardTrackNow === undefined)
-      guardTrackNow = process.env[PG.TRACK_ENV] || option('--track') || TL.trackFromBranch(headNow().branch, K.branchPrefix) || null;
+      guardTrackNow = process.env[PG.TRACK_ENV] || option('--track') || TL.trackFromBranch(START.branch, K.branchPrefix) || null;
     const meta = PG.metaFor(K, { folder: require('./lib/queueConfig.js').dataFolder(), kind: 'gate', track: guardTrackNow, maxMs: timeoutMs, command });
     return PG.withMeta(env, meta);
   } catch {
@@ -978,8 +996,12 @@ function pathGateFiles() {
   // gate folder must sit at the same place in its checkout as the root in the project's (both at the top in the usual
   // case, a worktree included). In doubt (another place, or git cannot tell): no row is skipped.
   const prefixAt = (dir) => {
-    const r = spawnSync('git', ['-C', dir, 'rev-parse', '--show-prefix'], { encoding: 'utf8', windowsHide: true });
-    return r.status === 0 ? String(r.stdout).trim() : null;
+    // A folder question: asked once per folder and run (lib/gitFacts.js), though the plan can be made again after a wait.
+    const out = GF.run(dir, ['rev-parse', '--show-prefix'], (list) => {
+      const r = spawnSync('git', ['-C', dir, ...list], { encoding: 'utf8', windowsHide: true });
+      return r.status === 0 ? String(r.stdout) : null;
+    });
+    return out == null ? null : out.trim();
   };
   if (!require('./lib/gatePaths.js').sameRoot(K.root ? prefixAt(K.root) : null, prefixAt(cwd)))
     return { files: null, reason: 'the gate folder is not at the project root in its checkout, so the paths cannot be compared' };
@@ -1243,7 +1265,7 @@ const NEEDS_SLOT = !SKIP_QUEUE && GQ.needsSlot({ setup: QUEUE_SETUP, kind: mode,
 
 /** Waits for a gate queue slot (the run's place in line), and holds it with a heartbeat and a progress note. */
 async function takeSlot() {
-  const branchNow = (git('rev-parse', '--abbrev-ref', 'HEAD') || '').trim() || null;
+  const branchNow = START.branch; // only the ticket's label (the track's name without --track)
   // The place in line (lib/gateQueue.js): base runs (the main checkout: after a merge, before a push, machine --measure)
   // go before receive runs on a track's worktree, and those before a track's own runs; then first come, first served.
   const cls = GQ.priorityClass({ mainTree: inMainTree(), evidence: args.includes('--evidence') });
@@ -1338,7 +1360,7 @@ function openEvidenceWindow() {
   if (!o.opened) console.log('EVIDENCE: this run could not open its window on the evidence store, so it records no evidence.');
 }
 if (evidenceWanted().wanted && evidenceFile()) {
-  const branchNow = (git('rev-parse', '--abbrev-ref', 'HEAD') || '').trim() || null;
+  const branchNow = START.branch; // only the lock holder's label (the track's name without --track)
   const GE = require('./lib/gateEvidence.js');
   const lockRoot = GE.lockRoot(evidenceFile()); // RACE-1b: the one lock root lib/gateEvidence.js uses
   const who = {
@@ -2270,6 +2292,11 @@ const startFreeMemoryPct = sampler ? sampler.first() : null;
 releaseSlot();
 // Every gate command has exited: did one of them change what runs at the next git command (lib/gitExecSurface.js)?
 const surfaceChange = SURFACE.finish({ drift: WANT.wanted });
+// MERGE-GATE-GIT-1: HEAD after the last command, read once, for the evidence, the time log row and --delta's check: a
+// commit or a switch made during the run is seen here (START is from before the commands and never stands in for it).
+// For --delta after its tree status, so a commit made between the two is still seen.
+const TREE_AFTER = mode === 'delta' ? treeStatus() : null;
+const HEAD_END = headNow();
 const TESTS_SEEN = testsSeenOfRun();
 // --delta (DP-1): green only with more than 0 tests and the tree (untracked included) and HEAD as before the run, and
 // (dp1 r2 #3) with every changed test, so every failing file of a red base, among the files the run showed as passed.
@@ -2280,7 +2307,7 @@ const unseenTests = () => {
   const ran = ranFilesOfRun();
   return DELTA ? [...new Set([...DELTA.cls.tests, ...(DELTA.red ?? [])])].filter((t) => !ran.includes(t)) : [];
 };
-const cleanAfter = mode === 'delta' ? STATUS_BEFORE != null && treeStatus() === STATUS_BEFORE && headNow().sha === START.sha : null;
+const cleanAfter = mode === 'delta' ? STATUS_BEFORE != null && TREE_AFTER === STATUS_BEFORE && HEAD_END.sha === START.sha : null;
 const deltaProblem =
   mode !== 'delta' || failedCount
     ? null
@@ -2352,6 +2379,7 @@ logRun({
   rerunDurations,
   // Only the commands still red are kept (TL.gateRow): a flaky rerun that turned green leaves none.
   errors,
+  headAtEnd: HEAD_END,
 });
 // REV-L3: a finding per flaky test file only now, after the tamper and git surface checks: a tampered run files none.
 if (!recorded.tampered && !surfaceChange) FLK.fileFlakyFindings(flakyFiles, { green: failedCount === 0, want: WANT, startSha: START.sha, mode, cwd });
