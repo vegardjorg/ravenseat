@@ -28,11 +28,13 @@ const TEXT = JSON.stringify(
 );
 const LIVE = new Set([PARENT, 'tests/guards/a.test.mjs', 'tests/guards/c.test.mjs', 'scripts/new-check.mjs']);
 const DELETED = new Set([OLD, 'tests/guards/b.test.mjs', 'tests/guards/f.test.mjs', 'scripts/old-check.mjs']);
+/** What the merge added or changed: on the tip, but not a.test.mjs, which it left alone. */
+const CHANGED = new Set([PARENT, 'tests/guards/c.test.mjs', 'scripts/new-check.mjs']);
 
 const item = (full: string, id = 'W1', file = REG) => ({ id, file, text: full.slice(0, 200), full, status: 'open' });
 const swap = (from: string, to: string) => `replace \`${from}\` with \`${to}\``;
 const judge = (items: object[], over = {}) =>
-  WA.pathFixItems({ items, reportText: '', readFile: () => TEXT, deleted: DELETED, exists: (p: string) => LIVE.has(p), ...over });
+  WA.pathFixItems({ items, reportText: '', readFile: () => TEXT, deleted: DELETED, changed: CHANGED, exists: (p: string) => LIVE.has(p), ...over });
 const taken = (full: string, over = {}) => [...judge([item(full)], over).fixes.keys()];
 
 describe('pathFixItems: a path fix', () => {
@@ -78,6 +80,21 @@ describe('pathFixItems: never', () => {
   it('never: a path this merge did not delete, or a new path that is not on the tip', () => {
     expect(taken(swap(OLD, PARENT), { deleted: new Set() })).toEqual([]);
     expect(taken(swap(OLD, 'tests/guards/gone.test.mjs'))).toEqual([]);
+  });
+
+  // GUARD-SWAP-1: a file the merge left alone does not show that it took over what the deleted one proved.
+  it.each([
+    ['a test', 'G-41 command', OLD, 'tests/guards/a.test.mjs'],
+    ['a fixture', 'G-43 fixture', 'tests/guards/f.test.mjs', 'tests/guards/a.test.mjs'],
+    ['a file that is no test', 'G-44 command', 'scripts/old-check.mjs', 'scripts/idle-check.mjs'],
+  ])('never: %s swapped for a file this merge did not add or change, with the reason', (_what, where, from, to) => {
+    const over = { exists: (p: string) => LIVE.has(p) || p === to };
+    const r = judge([item(swap(from, to))], over);
+    expect([...r.fixes.keys()]).toEqual([]);
+    expect(r.reasons.get('W1')).toBe(`${where}: ${to} is on the tip, but this merge did not add or change it`);
+    // The same swap is a path fix once the merge changed the new file; without the fact it is not.
+    expect(taken(swap(from, to), { ...over, changed: new Set([to]) })).toEqual(['W1']);
+    expect(taken(swap(from, to), { ...over, changed: undefined })).toEqual([]);
   });
 
   it.each([
@@ -126,6 +143,8 @@ describe('decideWire and autoWire with path fixes', () => {
     const x = { id: 'T-1', items: [task.wiring[0]], reportText: '', preSha: PRE, io };
     expect(WA.autoWire(x).kind).toBe('refused');
     expect(WA.autoWire({ ...x, pathFacts: { deleted: new Set(), exists: () => true } }).kind).toBe('refused');
-    expect(WA.autoWire({ ...x, pathFacts: { deleted: DELETED, exists: (p: string) => LIVE.has(p) } })).toMatchObject({ kind: 'applied', applied: ['W1'] });
+    const facts = { deleted: DELETED, changed: CHANGED, exists: (p: string) => LIVE.has(p) };
+    expect(WA.autoWire({ ...x, pathFacts: { ...facts, changed: new Set() } }).kind).toBe('refused');
+    expect(WA.autoWire({ ...x, pathFacts: facts })).toMatchObject({ kind: 'applied', applied: ['W1'] });
   });
 });
