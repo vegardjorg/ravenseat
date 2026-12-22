@@ -154,6 +154,22 @@ describe('doneWhenWarning', () => {
       expect(DC.doneWhenWarning('T-11', cmd), cmd).toBeNull();
   });
 
+  // Review rest of KS-S74: a harmless command around `&&` hid a masked pipe.
+  it('a masked pipe followed by && and a command that only reads its output back is still masked', () => {
+    for (const cmd of ['npm test | tee log && cat log', 'npm test | tee log && tail -n 5 log', 'npm test | tee log && cat log && echo ok', 'sh -c "npm test | tee log && cat log"'])
+      expect(DC.doneWhenWarning('T-13', cmd), cmd).toMatch(/^WARNING T-13: done command checks nothing \(/);
+    // The command after `&&`, or the one before it, does check something.
+    for (const cmd of ['npm test && cat log', 'npm test > log && cat log', 'npm test | tee log && cat dist/out.js', 'npm test | tee log && git diff --exit-code', 'npm test | tee log && npm run lint && cat log'])
+      expect(DC.doneWhenWarning('T-13', cmd), cmd).toBeNull();
+  });
+
+  it('pipefail: set, cd, cat or a no-op before the pipe is no earlier check', () => {
+    for (const cmd of ['set -o pipefail && true | tee log', 'set -o pipefail && cd app && echo x | tee log', 'set -o pipefail && true && cat log | tail -5', 'set -euo pipefail; true | tee log'])
+      expect(DC.doneWhenWarning('T-14', cmd), cmd).toMatch(/^WARNING T-14: done command checks nothing \(/);
+    for (const cmd of ['set -o pipefail && cd app && npm test | tee log', 'set -o pipefail && git diff --exit-code && cat log | tail -5', 'set -euo pipefail; cd app; npm test; cat log | tail -5'])
+      expect(DC.doneWhenWarning('T-14', cmd), cmd).toBeNull();
+  });
+
   it('a group opened before a `;` is one pipe stage: every command in it feeds the pipe', () => {
     expect(DC.doneWhenWarning('T-12', '(echo x; npm test && cat a.txt) | grep -v noise')).toMatch(/^WARNING T-12: done command checks nothing \(/);
     expect(DC.doneWhenWarning('T-12', '(echo x; cat b.txt && cat a.txt) | grep -v noise')).toBeNull();

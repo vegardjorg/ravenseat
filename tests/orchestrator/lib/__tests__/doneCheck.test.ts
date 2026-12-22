@@ -404,11 +404,43 @@ describe('the round questions of a closed task (FIXCAP-ANSWERED-1)', () => {
     expect(q.resolutions).toEqual({});
   });
 
+  it('withdrawRoundQuestions: a round allowed by a file grant takes the open round question out of Waiting on you', () => {
+    const W = DC as unknown as { withdrawRoundQuestions: (q: Queue, o: object) => string[] };
+    const q = { ...open(), resolved: ['A.plateau2'], resolutions: { 'A.plateau2': { time: 't', answer: 'Another fix round', by: 'owner', logged: false } } };
+    const blocks = [
+      { type: 'owner-question', registered: ['A.fixcap0'], from: 't0', to: 't1' },
+      { type: 'owner-question', registered: ['A.fixcap1'], from: 't2' },
+    ];
+    const o = { id: 'A', status: 'review', waiting_on: ['A.fixcap1', 'A.design'], merge_waiting_on: ['A.plateau2'], blocks };
+    expect(W.withdrawRoundQuestions(q, o)).toEqual(['A.fixcap1']);
+    // Gone, not answered: no answer is made up, and the owner's own answer and every other question stay.
+    expect(Object.keys(q.question)).toEqual(['A.plateau2', 'A.design', 'A', 'A-2.fixcap1']);
+    expect(q.resolved).toEqual(['A.plateau2']);
+    expect(o).toMatchObject({ waiting_on: ['A.design'], merge_waiting_on: ['A.plateau2'] });
+    expect(blocks[0]).toMatchObject({ registered: ['A.fixcap0'], to: 't1' });
+    expect(blocks[1]).toMatchObject({ registered: [], to: expect.any(String) });
+    expect(W.withdrawRoundQuestions(q, o)).toEqual([]);
+  });
+
+  it('withdrawRoundQuestions: a block that also waits for another question stays open', () => {
+    const W = DC as unknown as { withdrawRoundQuestions: (q: Queue, o: object) => string[] };
+    const block: Record<string, unknown> = { type: 'owner-question', registered: ['A.fixcap1', 'A.design'], from: 't' };
+    W.withdrawRoundQuestions(open(), { id: 'A', status: 'review', blocks: [block] });
+    expect(block).toEqual({ type: 'owner-question', registered: ['A.design'], from: 't' });
+  });
+
   it('closedRoundLine names the closed ids and SYSTEM_BY; nothing closed gives no line', () => {
     const L = DC as unknown as { SYSTEM_BY: string; closedRoundLine: (ids: string[] | null, status: string) => string | null };
     expect(L.closedRoundLine(['A.fixcap1', 'A.plateau2'], 'done')).toBe(`Closed A.fixcap1, A.plateau2 (${L.SYSTEM_BY}: task done, no round needed).`);
     expect(L.closedRoundLine([], 'done')).toBeNull();
     expect(L.closedRoundLine(null, 'cancelled')).toBeNull();
+  });
+
+  it('withdrawnRoundLine names the withdrawn ids; nothing withdrawn gives no line', () => {
+    const L = DC as unknown as { withdrawnRoundLine: (ids: string[] | null) => string | null };
+    expect(L.withdrawnRoundLine(['A.fixcap1', 'A.plateau2'])).toBe('Withdrew A.fixcap1, A.plateau2 (the owner allowed the round another way, no answer needed).');
+    expect(L.withdrawnRoundLine([])).toBeNull();
+    expect(L.withdrawnRoundLine(null)).toBeNull();
   });
 
   it('systemClosedRounds: after an undone cancel the round counts as not asked, an owner answer does not', () => {

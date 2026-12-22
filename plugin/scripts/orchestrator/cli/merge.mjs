@@ -204,6 +204,8 @@ const gitOut = (args) => {
   return r.code === 0 ? r.out.trim() : null;
 };
 const short = (sha) => String(sha ?? '').slice(0, 12);
+/** The task's branch, the one key its git reads are kept and forgotten under (batchShared `branches`); an empty one is none. */
+const taskBranch = (o) => o.branch || branchFor(o.id);
 
 /**
  * What the solo merge checks once per merge and is the same for every task of a batch run (RV-BM1), read once:
@@ -299,7 +301,7 @@ function ownerRowsStop(id, { write, queue = null }) {
  * `receiving`: receiveRunningStop's answer, when the caller asked before it read `o` (BATCH-RECHECK-1).
  */
 function batchFacts(o, tasks, { register, shared = batchShared(), receiving = receiveRunningStop(o.id) }) {
-  const branch = o.branch ?? branchFor(o.id);
+  const branch = taskBranch(o);
   const { tip, ahead } = shared.branches.tipOf(branch);
   // MERGE-RECEIVE-RUNNING-1: a live receive stops the task as early as the identity does (eligibility gives the text).
   // BATCH-RECHECK-1: so does a fix round that is not received yet (the plan, the run and the pulse's MERGE BATCH item).
@@ -382,7 +384,7 @@ function batchFacts(o, tasks, { register, shared = batchShared(), receiving = re
   const touched = BM.touchedPaths(changes);
   // HF-6: a sibling in review holds only what its branch changed (MERGE-GIT-ONCE-1: the diff its own facts read too, and
   // only for a sibling whose owned files meet this task's).
-  const changedOf = (x) => shared.branches.changedOf(x.branch || branchFor(x.id));
+  const changedOf = (x) => shared.branches.changedOf(taskBranch(x));
   f.foreign = BM.foreignOwnersOf({ foreignOwners: MG.foreignOwners, touched, task: o, tasks, sharedPatchCollides: CONFIG.ownership?.sharedPatchCollides !== false, changedOf }).map((x) => (typeof x === 'string' ? x : (x.path ?? JSON.stringify(x))));
   // A hotspot changed without the task's hotspot_patch (lib/hotspots.js unagreed, the paths merge-track.mjs reads).
   const H = require('./lib/hotspots.js');
@@ -584,6 +586,20 @@ export function batchPulseItem(queue, { entries = null } = {}) {
 // The copy of the repo the batch gate and the file runs use (stagingCopy) is in merge/mergeSteps.mjs since MERGE-ONCE-1:
 // a solo merge stages its merge and its one gate run in the same kind of copy.
 
+/**
+ * One task's turn in a batch's choice: its queue record and its facts ({ o, f }).
+ * BATCH-RECHECK-1: a run asks for a running receive first and reads the task after it, so a receive that recorded and
+ * ended since the queue was read is seen (the plan changes nothing, so it keeps the one read).
+ * MERGE-GIT-ONCE-1: a new record must not meet an old tip, read before it for a sibling, so a run forgets the tip in between.
+ * `receiving` and `fresh` are for tests.
+ */
+export function taskTurn(listed, { plan, branches, facts, receiving = receiveRunningStop, fresh = (id) => read().tasks.find((x) => x.id === id) }) {
+  const running = receiving(listed.id);
+  const o = plan ? listed : (fresh(listed.id) ?? listed);
+  if (!plan) branches.forget(taskBranch(o));
+  return { o, f: facts(o, running) };
+}
+
 /** `ravenseat merge --batch` (the usage is at the top of queue.mjs). */
 async function cmdMergeBatch() {
   const plan = a.includes('--plan');
@@ -636,13 +652,7 @@ async function cmdMergeBatch() {
   for (const l of heldSplit.lines) say(l);
   let stale = 0;
   for (const listed of heldSplit.keep) {
-    // BATCH-RECHECK-1: a run asks for a running receive first and reads the task after it, so a receive that recorded and
-    // ended since the queue was read above is seen (the plan changes nothing, so it keeps the one read).
-    const receiving = receiveRunningStop(listed.id);
-    const o = plan ? listed : (read().tasks.find((x) => x.id === listed.id) ?? listed);
-    // MERGE-GIT-ONCE-1: a new record must not meet an old tip, read before it for a sibling.
-    if (!plan) shared.branches.forget(o.branch ?? branchFor(o.id));
-    const f = batchFacts(o, tasks, { register: !plan, shared, receiving });
+    const { o, f } = taskTurn(listed, { plan, branches: shared.branches, facts: (x, receiving) => batchFacts(x, tasks, { register: !plan, shared, receiving }) });
     let e = BM.eligibility(o, f);
     const capped = e.ok ? BM.staleCap(f.gate, stale, setup.maxStale) : null;
     if (capped) e = { ok: false, reason: capped };
@@ -1109,7 +1119,7 @@ function landBatch({ result, mainHead, gateSet = null, gateSec = null, regateMin
       // WIRE-BATCH-1: the wiring items made in this merge commit; the done step closes them with it.
       ...(c.wired?.length ? { wired: c.wired } : {}),
       diff_lines: TK.diffLinesFromShortstat(gitOut(['diff', '--shortstat', `${c.head_start ?? mainHead}...${c.tip}`]) ?? ''),
-      name: c.names.join('\n'), // read with the task's facts: both ends are commits, so the diff cannot have changed since
+      name: c.names.join('\n'), // read with the task's facts: the diff is from the merge base, so a base that moved on since changes no name
     })),
     started: new Date().toISOString(),
     pid: process.pid,
@@ -1253,6 +1263,16 @@ export function logReusedOnce(state, { save, log = logEvent }) {
 }
 
 /**
+ * MERGE-GIT-ONCE-1: what the base read right before the fast-forward (lib/batchMerge.js baseNow) says: null (still where
+ * the batch was packed), { moved: sha }, or { unread: the text } when git gave no answer. Not known is not moved: the
+ * green batch's state stays then, as after a failed fast-forward.
+ */
+export function lastBaseStop(last, packedOn) {
+  if (!last.sha) return { unread: `NOT MERGED: git could not read ${BASE} right before the fast-forward. ${BASE} is untouched. ${CLI} merge --batch --resume lands the green batch.` };
+  return last.sha === packedOn ? null : { moved: last.sha };
+}
+
+/**
  * The steps after a green batch gate, each recorded in the merge state as it ends so a cut-off run resumes where it
  * stopped: ff (the fast-forward, only from the base the batch was packed on), verdict (the base gate's record), done (per
  * task: `set <id> done` as the solo merge's done step runs it, then the done record afterMerge writes), tidy.
@@ -1314,13 +1334,13 @@ function finishBatch(state, lockCtl, { regateMin = null, at = null } = {}) {
         return [];
       }
       const last = BM.baseNow(gitRun, baseRef);
-      if (!last.sha) {
-        // Not known is not moved: the green batch's state stays, as after a failed fast-forward.
-        console.log(`NOT MERGED: git could not read ${BASE} right before the fast-forward. ${BASE} is untouched. ${CLI} merge --batch --resume lands the green batch.`);
+      const stop = lastBaseStop(last, state.base_before);
+      if (stop?.unread) {
+        console.log(stop.unread);
         process.exitCode = 1;
         return;
       }
-      if (last.sha !== state.base_before) return moved(last.sha);
+      if (stop) return moved(stop.moved);
       // AUD-B6-3 (audit bolk 6, 2.8): the solo merge's fast-forward (mergeChecks.mjs fastForward: a time limit and a
       // retry on a lock or a busy index) when the base is checked out; else an update-ref from the packed base.
       const ff = BM.landBatchTip(

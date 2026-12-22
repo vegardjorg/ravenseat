@@ -2042,6 +2042,26 @@
         "caughtSince": null,
         "lastRed": null
       }
+    },
+    {
+      "id": "G-73",
+      "title": "Node safety: a filtered date list is checked, and missions name the rules",
+      "explain": "The node safety check accepts a date list filtered with Number.isFinite, and brief P names the three rules tracks met most.",
+      "kind": "gate",
+      "against": {
+        "signature": "131d304af921",
+        "lesson": "node safety (added lines, built in): node safety failed: <n> finding(s) on added lines (a deliberate case: end the line with // node-safety-ok: <reason>)"
+      },
+      "command": "node --test tests/guards/insp-89.test.mjs",
+      "task": "INSP-89",
+      "built": "2026-12-22",
+      "status": "active",
+      "measures": {
+        "runs": null,
+        "redRuns": null,
+        "caughtSince": null,
+        "lastRed": null
+      }
     }
   ]
 }

@@ -22,6 +22,8 @@
 //      line in track-result.md adds reviewer-tests to the review. An old file that did not run (it imports a removed
 //      helper, a renamed module, it is too slow, the limit ran out) is a "not run: <reason>" line: information, never a
 //      red and never a green. The "Regression" section names it too and asks for its Test changes line.
+//      An old file whose only failures are test time limits (a machine under load) says nothing about what the test
+//      expects either: it runs once more, after the others and inside the same limit; a second time-out is "not run".
 // One fixed behaviour (scope freeze 14.12): always on, a warning only, never a stop, no setting.
 //
 // The parsing and the texts are pure; check() does the I/O through what the caller hands it (git, run, copies), so the
@@ -64,6 +66,10 @@ const LOAD_ERRORS = [
   /ModuleNotFoundError/,
   /ImportError/,
 ];
+/** A failure that is the runner's own time limit: vitest, jest and node:test. Only as the start of the error line. */
+const TEST_TIMEOUT = /^(?:Error: )?(?:Test|Hook) timed out in \d+ms\b|^thrown: "Exceeded timeout of \d+ ms\b|^(?:error: )?'?test timed out after \d+ms\b/;
+/** The number of failed tests in a runner's own summary: vitest ("Tests  1 failed", "Failed Tests 1"), jest, node:test. */
+const FAILED_COUNT = [/^Tests:?\s+(\d+) failed\b/, /^⎯+\s*Failed Tests (\d+)\s*⎯+$/, /^(?:ℹ|#) fail (\d+)$/];
 /** Output that says the command itself could not start. */
 const NO_START = [/is not recognized as an internal or external command/i, /command not found/i];
 
@@ -192,31 +198,35 @@ function warmCopy({ folder, timeoutMs, git = gitDefault, spawn = spawnSync }) {
 
 /**
  * The failing tests in a runner's output: [{ name, assertion }]. Reads vitest ("FAIL  file > suite > test" then the error
- * line; "× name" then "→ message"), jest ("● suite › test") and node:test ("not ok 1 - name", "✖ name"). At most 5.
+ * line; "× name" then "→ message"), jest ("● suite › test") and node:test ("not ok 1 - name", "✖ name"). At most `max`.
  */
-function failuresOf(output) {
+function failuresOf(output, max = 5) {
   const lines = stripAnsi(output).split(/\r?\n/);
   const out = [];
   const seen = new Set();
   const nextAssertion = (i) => {
-    for (let j = i + 1; j < Math.min(lines.length, i + 12); j += 1) {
+    // vitest prints tests with the same error as one block: FAIL a, FAIL b, then the one error they share.
+    let from = i + 1;
+    if (/^FAIL\s/.test(lines[i].trim())) while (/^FAIL\s/.test(lines[from]?.trim() ?? '')) from += 1;
+    for (let j = from; j < Math.min(lines.length, from + 11); j += 1) {
       const t = lines[j].trim();
       if (!t || /^[⎯-]+$/.test(t)) continue;
       if (/^(?:FAIL|●|×|✖|not ok)\b/.test(t)) return null;
       if (/^→\s*/.test(t)) return clip(t.replace(/^→\s*/, ''));
-      if (/(?:Error|expect|Expected|Received|assert)/i.test(t)) return clip(t);
+      if (TEST_TIMEOUT.test(t) || /(?:Error|expect|Expected|Received|assert)/i.test(t)) return clip(t);
     }
     return null;
   };
   const add = (name, i) => {
     const n = clip(name, 160);
-    if (!n || seen.has(n) || out.length >= 5) return;
+    if (!n || seen.has(n) || out.length >= max) return;
     seen.add(n);
     out.push({ name: n, assertion: nextAssertion(i) });
   };
   lines.forEach((raw, i) => {
     const t = raw.trim();
-    let m = /^FAIL\s+\S+\s+>\s+(.+)$/.exec(t);
+    // With test projects vitest puts the project's name before the file.
+    let m = /^FAIL\s+(?:\S+\s+)?\S+\s+>\s+(.+)$/.exec(t);
     if (m) return add(m[1].replace(/\s+>\s+/g, ' > '), i);
     m = /^[×✖✕]\s+(.+?)(?:\s+\(?\d+(?:\.\d+)?\s*ms\)?)?$/.exec(t);
     if (m) return add(m[1], i);
@@ -230,9 +240,28 @@ function failuresOf(output) {
   return out.filter((f) => f.assertion || !out.some((g) => g !== f && g.assertion && g.name.endsWith(f.name)));
 }
 
+const isTimeout = (f) => TEST_TIMEOUT.test(f?.assertion ?? '');
+
+/**
+ * Is every failure in a red run a test time limit? How many there are, or 0. Only when nothing can hide behind them: each
+ * named failure is a time-out, the runner's own count is not higher than the names read (or the output is whole, not a
+ * cut tail), and there is no unhandled error. In doubt 0, so the run stays red. Pure.
+ */
+function onlyTimeouts(output) {
+  const all = failuresOf(output, Infinity);
+  if (!all.length || !all.every(isTimeout)) return 0;
+  // "× name" and "FAIL file > suite > name" are one test.
+  const names = all.filter((f) => !all.some((g) => g !== f && g.name.endsWith(` > ${f.name}`))).length;
+  const lines = stripAnsi(output).split(/\r?\n/).map((l) => l.trim());
+  const counts = lines.flatMap((l) => FAILED_COUNT.map((re) => Number(re.exec(l)?.[1])).filter((n) => n > 0));
+  if (counts.length ? Math.max(...counts) > names : lines.length >= TAIL_LINES) return 0;
+  return require('./outputTrim.js').kindOf(output).unhandled ? 0 : names;
+}
+
 /**
  * One run's result. `r` is { status, timedOut, error, output }. Returns { result: 'green'|'red'|'not-run', reason,
- * failures }. A load error, a command that cannot start or the limit running out is not-run (information, never red).
+ * failures[, timeouts] }. A load error, a command that cannot start, the limit running out or a run whose only failures
+ * are test time limits (`timeouts`: how many) is not-run (information, never red and never green).
  */
 function classify(r, limitSec = LIMIT_SEC) {
   const output = stripAnsi(r?.output ?? '');
@@ -253,7 +282,11 @@ function classify(r, limitSec = LIMIT_SEC) {
     const any = output.split(/\r?\n/).map((l) => l.trim()).find((l) => /(?:AssertionError|Error:)/.test(l));
     return { result: 'red', reason: null, failures: [{ name: null, assertion: any ? clip(any) : `exit ${r?.status ?? '?'}` }] };
   }
-  return { result: 'red', reason: null, failures };
+  const timeouts = onlyTimeouts(output);
+  if (timeouts) return { result: 'not-run', reason: `only timed out (${timeouts} test${timeouts === 1 ? '' : 's'})`, failures: [], timeouts };
+  // Beside a real failure a time-out is no changed expectation: name the real ones.
+  const real = failuresOf(output, Infinity).filter((f) => !isTimeout(f)).slice(0, 5);
+  return { result: 'red', reason: null, failures: real.length ? real : failures };
 }
 
 /**
@@ -317,7 +350,8 @@ function check(o) {
   if (!command) return notRun('no test command for named files (tests.runFiles)');
   if (!mergeBase || !tip) return notRun('no merge base or tip to compare');
   if (!picked.length) return rec; // nothing to run: no copy either
-  const made = GC.make({ base, cwd: root, sha: tip });
+  // The copy is inside the limit too: a git step that hangs is ended at it, never at the gate copy's 10 minutes.
+  const made = GC.make({ base, cwd: root, sha: tip, timeoutMs: limitSec * 1000 });
   try {
     if (!made.ok) return notRun(`the temporary copy could not be made: ${made.error}`);
     if (links.length) {
@@ -328,6 +362,14 @@ function check(o) {
       const spare = limitSec * 1000 - (now() - t0);
       if (spare > 0) rec.warmError = o.warm({ folder: made.folder, timeoutMs: Math.min(spare, WARM_MAX_MS) })?.error ?? null;
     }
+    const runOld = (p, timeoutMs) => {
+      try {
+        return classify(run(require('./redOnBase.js').commandFor(command, [p]), { cwd: made.folder, timeoutMs }), limitSec);
+      } catch (e) {
+        return classify({ status: null, error: e }, limitSec);
+      }
+    };
+    const again = [];
     for (const p of picked) {
       const entry = entryOf(p, null);
       rec.files.push(entry);
@@ -359,16 +401,20 @@ function check(o) {
         entry.reason = `the base version could not be written in the copy (${e?.code ?? e?.message ?? e})`;
         continue;
       }
-      let r;
-      try {
-        r = run(require('./redOnBase.js').commandFor(command, [p]), { cwd: made.folder, timeoutMs: left });
-      } catch (e) {
-        r = { status: null, error: e };
+      const c = runOld(p, left);
+      Object.assign(entry, { result: c.result, reason: c.reason, failures: c.failures });
+      if (c.timeouts) again.push(entry);
+    }
+    // FR-177: once more, after every file had its first run, so a slow one never takes another file's seconds.
+    for (const entry of again) {
+      const left = limitSec * 1000 - (now() - t0);
+      if (left <= 0) {
+        entry.reason += `, and the regression check's total limit of ${limitSec} s left no time to run it again`;
+        continue;
       }
-      const c = classify(r, limitSec);
-      entry.result = c.result;
-      entry.reason = c.reason;
-      entry.failures = c.failures;
+      const c = runOld(entry.path, left);
+      if (c.result === 'not-run') entry.reason += `, and the second run did not finish either: ${c.reason}`;
+      else Object.assign(entry, { result: c.result, reason: c.reason, failures: c.failures });
     }
     return rec;
   } catch (e) {

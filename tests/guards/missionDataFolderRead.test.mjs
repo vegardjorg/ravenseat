@@ -29,7 +29,20 @@ if (process.env.INSP39_ROOT) console.error(`missionDataFolderRead: INSP39_ROOT i
 const MP = createRequire(import.meta.url)(path.join(ROOT, 'plugin/scripts/orchestrator/lib/missionPath.js'));
 const SCAN = ['plugin/scripts', 'scripts'];
 
-const BASE = fs.mkdtempSync(path.join(os.tmpdir(), 'insp39-'));
+/**
+ * A new temp folder under `parent`, by its real long path: the rule returns real paths, while os.tmpdir() can be an 8.3
+ * short name (C:\Users\RUNNER~1 on the Windows CI runner). A path that cannot be read throws, so the file goes red.
+ */
+function realTempFolder(parent = os.tmpdir()) {
+  let real;
+  try {
+    real = fs.realpathSync.native(parent);
+  } catch (e) {
+    throw new Error(`missionDataFolderRead: cannot read the real path of the temp folder ${parent}: ${e.message}`, { cause: e });
+  }
+  return fs.mkdtempSync(path.join(real, 'insp39-'));
+}
+const BASE = realTempFolder();
 after(() => fs.rmSync(BASE, { recursive: true, force: true }));
 const put = (file, text) => {
   fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -51,6 +64,23 @@ test('the reproduction: a mission file in a data folder outside the project is r
   assert.equal(MP.readMissionText(path.join(outside, 'mission', 'VA-S1.md'), opts), 'MISSION PACK');
   assert.equal(MP.readMissionText(path.join(outside, 'source', 'VA-1.md'), opts), 'MISSION SOURCE');
   assert.equal(MP.readMissionText('docs/plan.md', opts), 'PLAN');
+});
+
+// A junction (Windows) or a directory symlink (elsewhere) plays the short name: 8.3 names can be off on a volume.
+test('the temp folder is made from the real long path when TEMP is another spelling of it', () => {
+  const real = path.join(BASE, 'runneradmin');
+  const alias = path.join(BASE, 'alias');
+  fs.mkdirSync(real);
+  fs.symlinkSync(real, alias, process.platform === 'win32' ? 'junction' : 'dir');
+  const made = realTempFolder(alias);
+  assert.equal(path.dirname(made), real);
+  const file = path.join(made, 'mission', 'T-1.md');
+  put(file, 'MISSION TEMP');
+  assert.equal(MP.resolveMissionPath(file, { roots: [project], dataFolder: made })?.file, file);
+});
+
+test('a temp folder whose real path cannot be read fails with a clear error', () => {
+  assert.throws(() => realTempFolder(path.join(BASE, 'gone')), /cannot read the real path of the temp folder .*gone: ENOENT/);
 });
 
 test('the data folder outside the project keeps the name rules: no .env, no credential file', () => {

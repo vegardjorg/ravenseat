@@ -175,10 +175,12 @@ export async function cmdUndoMerge() {
   const found = UM.findMerge({ id, recorded: o.merge_commit ?? null, rows, prefix: PREFIX });
   const inBase = !!found && git(['merge-base', '--is-ancestor', found.sha, `refs/heads/${BASE}`]) !== null;
   const parents = found?.index >= 0 ? rows[found.index].parents.length : 0;
+  const mstate = ML.readState(FOLDER, id);
   const refused = UM.refusal({
     id, base: BASE, root: GIT_ROOT, ravenseat: CLI, head, dirty,
     inProgress: ML.gitInProgress(gitPathOf),
-    cutOff: !!ML.readState(FOLDER, id),
+    cutOff: !!mstate,
+    finishing: mstate ? (await import('./merge/afterMerge.mjs')).stillFinishing(mstate) : null,
     status: o.status, found, inBase, parents,
     alreadyUndone: found ? UM.alreadyUndone(o, found.sha) : null,
   });

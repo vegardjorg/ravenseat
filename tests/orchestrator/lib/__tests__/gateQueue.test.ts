@@ -1379,6 +1379,17 @@ describe('FIXUSER-4 (FR-41): the detached run of a recording track gate', () => 
     expect(fs.readdirSync(path.dirname(lost.mark))).toHaveLength(7);
   });
 
+  it('a run whose mark cannot be read does not count as finished: its files stay the week', () => {
+    const root = rootDir();
+    const DAY = 24 * 3600_000;
+    const f = GQ.runFiles(root, { project: '/p', track: 'BROKEN', sha: 'f'.repeat(40) });
+    GQ.writeRun(f.mark, { pid: 7, status: 'done', exit: 0 });
+    fs.writeFileSync(f.mark, '{"status":"done"');
+    fs.writeFileSync(f.out, 'GREEN');
+    expect(GQ.pruneRuns(root, { now: Date.now() + 2 * DAY })).toBe(0);
+    expect(GQ.pruneRuns(root, { now: Date.now() + 8 * DAY })).toBe(2);
+  });
+
   it('KS-S73: nothing is pruned through a linked runs folder, a linked root or a folder of another user', () => {
     const later = { now: Date.now() + 30 * 24 * 3600_000 };
     const withRun = () => {

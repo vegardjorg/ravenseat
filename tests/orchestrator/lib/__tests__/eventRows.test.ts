@@ -7,7 +7,10 @@
 // each row is written) is in __tests__/eventRowsCli.test.ts.
 // =============================================================
 import { describe, expect, it } from 'vitest';
+import fs from 'node:fs';
 import { createRequire } from 'node:module';
+import os from 'node:os';
+import path from 'node:path';
 
 const require = createRequire(import.meta.url);
 const ER = require('../../../../plugin/scripts/orchestrator/lib/eventRows.js');
@@ -144,6 +147,33 @@ describe('session cost', () => {
     });
     expect(ER.sessionRowFromState(state, 'nope', { trigger: 'end' })).toBeNull();
     expect(ER.readSessionState('/does/not/exist.json')).toEqual({ sessions: {} });
+  });
+});
+
+describe('session usage from the transcript', () => {
+  it('counts a row without a sessionId, passes a line that is no JSON, and leaves out a row of another session', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'event-usage-'));
+    try {
+      const row = (id: string, output: number, sessionId?: string) =>
+        JSON.stringify({
+          type: 'assistant', timestamp: '2026-03-01T10:00:00.000Z', ...(sessionId ? { sessionId } : {}),
+          message: { id, model: 'claude-opus-5-5', usage: { input_tokens: 1, output_tokens: output }, content: [] },
+        });
+      const step = (name: string, lines: string[]) => {
+        const transcript = path.join(dir, `${name}.jsonl`);
+        fs.writeFileSync(transcript, `${lines.join('\n')}\n`);
+        const entry = ER.updateSessionUsage(dir, { session: name, transcript, now: Date.parse('2026-03-01T10:01:00.000Z'), client: 'claude' });
+        expect(entry?.offset, name).toBe(fs.statSync(transcript).size);
+        return entry.usage;
+      };
+      // The same usage as a file with only the two rows that count.
+      const plain = step('plain', [row('m1', 100), row('m3', 20)]);
+      expect(step('mixed', [row('m1', 100), '{ not json', row('m2', 7000, 'another-session'), row('m3', 20, 'mixed')])).toEqual(plain);
+      // The last message waits for its final row (pending), so its tokens are not in the sum yet.
+      expect(plain).toMatchObject({ tokens: { output: 100 }, pending: { id: 'm3', usage: { output: 20 } } });
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 

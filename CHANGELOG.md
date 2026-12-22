@@ -70,6 +70,10 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - `review-item --round <n> --commit <sha>` and `--commit` close a finding about a missing test only with a commit that is newer than the review and still has the test; a finding that stays open says why and what to do next.
 - The automatic batch merge tries again after a failed plan (at most three times for the same tasks) or a busy merge lock, and no longer forgets which batches it already tried.
 - A short owner answer in any language ("Ja", "Oui") works at the first try with a reading that quotes it, a quote that differs only in case or punctuation passes, a hold gives the reading to copy, and status lines after a question no longer hide it from the answer.
+- A launched Codex or Antigravity run that reports an error, such as a reconnect, and then finishes is now read as finished with its result and token use. A run that ends on the error still counts as failed.
+- Undo of a merge whose last steps still run now says to wait for them, a merge stopped by a raised baseline names the flag that carries your yes, and undo of the Antigravity setup refuses a backup copy that changed since the install.
+- The alert for a waiting dialog is no longer cancelled by other messages in the session, the pulse no longer asks for a fix round that is already running or delivered, and an old test that only times out is reported as not run instead of as a changed test.
+- A receive that is running keeps its claim when the disk refuses to read it (a second receive tries for about a second, then names the file in one NOTE), Decisions shows the card that gets the focus when a row is answered elsewhere, and a question about another fix round goes away once you allowed the round with a file grant.
 
 ### Added
 - Host-neutral RAVENSEAT_PROJECT_DIR and RAVENSEAT_PLUGIN_ROOT are read before CLAUDE_PROJECT_DIR and CLAUDE_PLUGIN_ROOT, with the same checks; gate commands never get RAVENSEAT_PROJECT_DIR.
@@ -130,6 +134,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - `ravenseat pick` for a Codex or Antigravity task makes the worktree and the mission itself and prints only the step you do in that client; `ravenseat doctor` prints the full command for your own terminal
 - Gate runs start faster on Windows, and two runs side by side no longer wait for each other's writer check; a merge of one task runs its quick gate again when the recorded result came in while another run was open.
 - `ravenseat merge --batch` makes about a third fewer git calls, so it finishes faster, most on Windows.
+- A merge and its gate runs ask git fewer times, so a merge finishes sooner.
 
 ### Hardened
 - With another client recorded as the host, the cost and activity readers and the default mission text follow that host and read nothing in Claude's format, while the guard hooks keep reading their own Claude payload.
@@ -140,6 +145,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - The board deletes its stored key when board.key is session or off, refuses a write without Origin when there is no key, and guards the key file through share paths and hard links too; a failed statistics build no longer shows local folder paths.
 - `ravenseat merge` swaps a deleted path in `.ravenseat/guards.json` by itself only for a file the same merge added or changed; any other swap stays an open wiring item with the reason.
 - Your last message keeps its age after a compaction, so the same age rules hold, and a scheduled prompt that comes in mid-turn never counts as your answer or your "push".
+- An Antigravity tool call from a worktree, or from a project your workspace does not name, is refused with one line when its folders belong to two queue projects (your own session with two projects open works as before), and a queue agent's read of a file: URL is checked in its decoded form.
 
 ## 0.33.0 (2026-12-18)
 

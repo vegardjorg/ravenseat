@@ -234,8 +234,8 @@ describe('antigravity bridge with the shipped policy host (AGW-POLICY-HOST-1)', 
   });
 
   /** One tool call through the installed bridge and host, started in the folder of hooks.json as Antigravity does. */
-  const call = (conversationId: string, name: string, args: object, cwd = project) => {
-    const input = JSON.stringify({ hookEventName: 'PreToolUse', conversationId, cwd, workspacePaths: [cwd], toolCall: { id: 't', name, args } });
+  const call = (conversationId: string, name: string, args: object, cwd = project, workspacePaths = [cwd]) => {
+    const input = JSON.stringify({ hookEventName: 'PreToolUse', conversationId, cwd, workspacePaths, toolCall: { id: 't', name, args } });
     const ag = path.join(orch, 'lib', 'clients', 'antigravity');
     // CQ_TEST_DIALOG off: the shipped default, where an ask is a deny with one line.
     const r = runNode(path.join(ag, 'bridge.cjs'), ['--policy', path.join(ag, 'policyAntigravity.js')], { input, cwd: hooksDir, env: cleanEnv({ CQ_TEST_DIALOG: undefined }), timeoutMs: 30_000 });
@@ -275,6 +275,18 @@ describe('antigravity bridge with the shipped policy host (AGW-POLICY-HOST-1)', 
     expect(denied.reason).toContain('Write guard: queue.json');
     const push = call('conv-new', 'run_command', { CommandLine: ['git', 'push', '--force', 'origin', 'main'].join(' ') }, own);
     expect(push.reason).toContain('push-guard');
+  });
+
+  it('a queue project the run made outside, as cwd beside the real worktree, never judges the call: denied (AGW-TWO-PROJECTS-1)', () => {
+    const made = path.join(tmp, 'made');
+    const cwd = path.join(made, '.claude', 'worktrees', 'x');
+    for (const dir of [path.join(made, '.git'), path.join(cwd, '.git')]) fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(made, 'queue.config.json'), '{}');
+    const real = path.join(project, '.claude', 'worktrees', 'agent-2');
+    fs.mkdirSync(real, { recursive: true });
+    const two = call('conv-new', 'write_file', { Path: path.join(project, 'data', 'queue.json'), Content: '{}' }, cwd, [real]);
+    expect(two.decision).toBe('deny');
+    expect(two.reason).toContain('more than one queue project');
   });
 
   it("a conversation the queue does not know gets the main session's answers, and none outside a queue project", () => {

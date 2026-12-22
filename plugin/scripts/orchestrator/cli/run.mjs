@@ -1120,9 +1120,35 @@ function attemptFolderReady(attempt) {
   }
 }
 
+/**
+ * WIN-NAMES-ALL-1: a run folder in the temp folder that only this user can open. Where users share the temp folder (Linux,
+ * macOS: `uid` is set) another user can make <tmp>/queue-track/<name> first, and then read or swap the mission. So it is
+ * used only when it and its parent are real folders of this user's own, the parent not writable and the folder not open to
+ * others; else a new folder with a random name (mode 0700). On Windows the temp folder is the user's own already.
+ * @param {string} name @param {{ tmpdir?: string, uid?: number|null, fsImpl?: object }} [o] for the tests
+ */
+export function ownRunFolder(name, { tmpdir = os.tmpdir(), uid = process.getuid?.() ?? null, fsImpl = fs } = {}) {
+  const parent = path.join(tmpdir, 'queue-track');
+  const dir = path.join(parent, name);
+  if (uid == null) return dir;
+  const own = (p, closed) => {
+    try {
+      fsImpl.mkdirSync(p, { mode: 0o700 });
+    } catch {
+      // error-ignored: there already (the check below), or it cannot be made (then the check fails)
+    }
+    try {
+      const st = fsImpl.lstatSync(p);
+      return st.isDirectory() && st.uid === uid && !(st.mode & closed);
+    } catch {
+      return false; // error-ignored: a folder that cannot be checked is not used
+    }
+  };
+  return own(parent, 0o022) && own(dir, 0o077) ? dir : fsImpl.mkdtempSync(path.join(tmpdir, 'queue-track-'));
+}
+
 /** OWNER-SHELL-1: a hand run's scratchpad when none is named: prepare-track's own default folder, one per project. */
-const handScratch = () =>
-  path.join(os.tmpdir(), 'queue-track', `${path.basename(GIT_ROOT)}-${createHash('sha256').update(path.resolve(GIT_ROOT)).digest('hex').slice(0, 8)}`);
+const handScratch = () => ownRunFolder(`${path.basename(GIT_ROOT)}-${createHash('sha256').update(path.resolve(GIT_ROOT)).digest('hex').slice(0, 8)}`);
 
 /**
  * OWNER-SHELL-1: where a hand run's worktree is or goes, read before the pick writes anything. A branch or worktree that
@@ -1215,7 +1241,7 @@ export function cmdPick() {
   const before = read().tasks.find((x) => x.id === id);
   const handRun = !!(before && L.clientWait(before));
   // OWNER-SHELL-1: a hand run always has a scratchpad (the owner's terminal and the board name none).
-  const scratchNow = scratchpadFor(handRun ? handScratch() : null);
+  const scratchNow = scratchpadFor(null) ?? (handRun ? handScratch() : null);
   const pickHead = handRun ? git(['rev-parse', '--verify', '-q', `${BASE}^{commit}`]) || null : null;
   const pickRows = handRun ? attemptRows([before]) : [];
   const place = handRun ? handWorktree(id, branchFor(id), pickHead) : null;
@@ -1745,6 +1771,7 @@ export function cmdResume() {
     const cap = DC.fixCap(o, queue, CONFIG, { causes: routeCauses });
     if (!cap.allowed && (queue.resolved ?? []).includes(cap.questionId))
       die(`${id}: the owner answered ${cap.questionId} with "${queue.resolutions?.[cap.questionId]?.answer}"; no fix round is started.`);
+    if (cap.byOwner) { const gone = DC.withdrawRoundQuestions(queue, o); if (gone.length) { edit((q) => { DC.withdrawRoundQuestions(q, q.tasks.find((y) => y.id === id)); }); console.log(DC.withdrawnRoundLine(gone)); } }
     if (!cap.allowed) {
       const last = o.done_check && !o.done_check.ok
         ? `the done command was red (${o.done_check.timed_out ? 'time budget' : `exit ${o.done_check.exit ?? '?'}`})`

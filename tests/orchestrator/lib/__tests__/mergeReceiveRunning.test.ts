@@ -72,11 +72,16 @@ describe('receiveRunningStop', () => {
     fs.utimesSync(file, old, old);
     const stop = M.receiveRunningStop('F', { folder, alive: () => false });
     expect(stop).toMatch(/is not known: .*p--F\.json could not be read \(E[A-Z]+\)/);
+    expect(stop).toContain('delete that file');
     expect(M.receiveRunningStop('G', { folder, alive: () => false })).toBeNull();
     const other = path.join(folder, 'other');
     fs.mkdirSync(other);
     fs.writeFileSync(path.join(other, 'receive-claims'), 'a file, not a folder');
-    expect(M.receiveRunningStop('F', { folder: other, alive: () => false })).toMatch(/receive-claims could not be read \(ENOTDIR\)/);
+    const whole = M.receiveRunningStop('F', { folder: other, alive: () => false });
+    expect(whole).toMatch(/receive-claims could not be read \(ENOTDIR\)/);
+    // The folder holds the claim of every receive that runs: never told to delete it.
+    expect(whole).not.toContain('delete that file');
+    expect(whole).toContain('do not delete it');
   });
 
   it('an old claim that cannot be read, or no claims folder, does not hold the merge', () => {

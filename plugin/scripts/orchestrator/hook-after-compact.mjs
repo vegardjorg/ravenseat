@@ -484,7 +484,7 @@ function afterClearEnd(input) {
 /** U5 (lib/compactRestore.js) for the bound orchestrator: the owner's last messages verbatim (redacted); '' on any error. */
 function ownerRestore(input) {
   try {
-    return require('./lib/compactRestore.js').ownerBlockFromFile(input.transcript) || '';
+    return require('./lib/compactRestore.js').ownerBlockFromFile(input.transcript, { client: require('./lib/clients/index.js').clientFor() }) || '';
   } catch {
     return '';
   }

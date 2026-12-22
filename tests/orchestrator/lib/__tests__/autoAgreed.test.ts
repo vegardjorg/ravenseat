@@ -291,6 +291,9 @@ describe('the files of a review-rest task', () => {
     const held = o({ tasks: [T({ id: 'B', status: 'running', owned_files: [GUARD] })] });
     expect(R.restGrantRemark('A', list, [GUARD], held)).toBeNull();
     expect(R.restFilesAsked('A', items(GUARD), held)).toEqual([expect.objectContaining({ rule: 'other-task' })]);
+    // The rest task itself, started between the add and the edit, is no other owner of its own file.
+    const started = o({ tasks: [T({ id: 'A-RV1', status: 'running', owned_files: [GUARD] })], self: 'A-RV1' });
+    expect(R.restGrantRemark('A', list, [GUARD], started)?.files).toEqual([GUARD]);
   });
 });
 
@@ -340,7 +343,8 @@ describe('queue.mjs question from a queue/ track branch (cli/owner.mjs cmdQuesti
     const log = () => fs.readFileSync(path.join(folder, 'times.jsonl'), 'utf8');
     /** From the main checkout: a track worktree cannot close review items. */
     const defer = (key: string) => runIn(repo, 'review-item', 'TR-1', key, '--batch');
-    return { defer, rest: () => queue().tasks.slice(1), ask, addFiles: (files: string) => run('edit', 'TR-1', '--add-files', files), questions, task: () => queue().tasks[0], log };
+    const place = (...args: string[]) => runIn(repo, 'review-item', 'TR-1', ...args);
+    return { defer, place, rest: () => queue().tasks.slice(1), ask, addFiles: (files: string) => run('edit', 'TR-1', '--add-files', files), questions, task: () => queue().tasks[0], log };
   };
 
   it('GRANT-AUTO-3: a file question registers only the push guard, one with granted files alone is not registered', () => {
@@ -387,6 +391,30 @@ describe('queue.mjs question from a queue/ track branch (cli/owner.mjs cmdQuesti
     // One more finding on a recorded file writes no second record.
     expect(p.defer('reviewer#1:L3').status).toBe(0);
     expect(p.rest()[0].remarks.filter((r: string) => r.includes('files auto-granted'))).toHaveLength(2);
+    // ALIAS-READ-1: packed into a batch, the grants are still named to reviewer-security at receive.
+    const { batchPack } = require('../../../../plugin/scripts/orchestrator/lib/logic/batch.js');
+    const { reviewGrantBrief } = require('../../../../plugin/scripts/orchestrator/lib/grantDecision.js');
+    const other = { ...p.rest()[0], id: 'O-1', labels: [], owned_files: ['src/o.js'], remarks: [] };
+    const queue = { tasks: [...p.rest(), other], resolved: [] };
+    const packed = batchPack(queue, ['TR-1-RV1', 'O-1'], { newId: 'PACK-1', mission: 'm' });
+    expect(packed.error).toEqual([]);
+    expect(packed.new.remarks).toBeUndefined();
+    expect(reviewGrantBrief(reviewGrants(packed.new, [], { tasks: queue.tasks }))).toContain(`${guard}, ${gates}`);
+  });
+
+  it('ALIAS-READ-1: --task and --map into a waiting rest task refuse what --batch refuses, and change nothing', () => {
+    const item = (code: string, file: string) => ({ key: `reviewer#1:${code}`, code, reviewer: 'reviewer', round: 1, severity: code[0], mark: 'defer', class: 'other', file, line: 1, text: 'a finding', status: 'open', disposition: null });
+    const p = setup({}, { status: 'review', review_items: [item('L1', 'src/t.js'), item('M1', 'src/t.js'), item('L2', '.github/workflows/ci.yml'), item('L3', 'src/t.js')] });
+    expect(p.defer('reviewer#1:L1').status).toBe(0);
+    expect(p.rest()).toMatchObject([{ id: 'TR-1-RV1', status: 'waiting' }]);
+    const before = p.rest();
+    const place = (...args: string[]) => p.place(...args, '--note', 'it fits there');
+    expect(place('reviewer#1:M1', '--task', 'TR-1-RV1').stderr).toMatch(/Not closed: TR-1-RV1 is a waiting review-rest task, and the owner has not approved it/);
+    expect(place('--map', 'reviewer#1:L3=TR-1-RV1,reviewer#1:M1=TR-1-RV1').stderr).toMatch(/Nothing changed: .*\n.*reviewer#1:M1: TR-1-RV1 is a waiting review-rest task/);
+    expect(place('reviewer#1:L2', '--task', 'TR-1-RV1').stderr).toMatch(/ci\.yml needs the owner's yes/);
+    expect(p.rest()).toEqual(before);
+    const ok = place('reviewer#1:L3', '--task', 'TR-1-RV1');
+    expect(ok.status, ok.stdout + ok.stderr).toBe(0);
   });
 
   it('on (default): a technical question is refused, a product question is registered', () => {

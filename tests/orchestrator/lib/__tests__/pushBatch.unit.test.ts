@@ -7,8 +7,9 @@
 // tracks are not asked), the held-push line, and the workflow scan `ravenseat doctor` uses.
 // The parts against temporary repos, the hook and push-check end to end stay in pushBatch.test.ts.
 // =============================================================
-import { describe, expect, it } from 'vitest';
+import { afterAll, describe, expect, it } from 'vitest';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 
 import * as PB from '../../../../plugin/scripts/orchestrator/lib/pushBatch';
@@ -472,6 +473,36 @@ describe('OWNER-LINE-AGE-1: a mid-turn row that is word for word a scheduled pro
     // An owner message's enqueue row has no text: a blank scheduled prompt never matches it.
     const blank = J({ type: 'assistant', message: { content: [{ type: 'tool_use', name: 'CronCreate', input: { prompt: ' ' } }] } });
     expect(scan(blank, owner('push', 3), J({ type: 'queue-operation', operation: 'enqueue', timestamp: at(4) })).newer).toBe(true);
+  });
+
+  describe('a scheduled prompt whose row lies before the part of the file that is read', () => {
+    const NOW = Date.parse(at(30));
+    const folders: string[] = [];
+    afterAll(() => {
+      for (const d of folders) fs.rmSync(d, { recursive: true, force: true });
+    });
+    /** chatWordCheck on a file with `before`, more than one tail of other output, then `after`. */
+    const check = (before: string[], after: string[]) => {
+      const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'push-before-tail-'));
+      folders.push(folder);
+      const transcript = path.join(folder, 'session.jsonl');
+      const output = J({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', content: 'x'.repeat(5 * 1024 * 1024) }] } });
+      fs.writeFileSync(transcript, `${[...before, output, output, ...after].join('\n')}\n`);
+      return PB.chatWordCheck({ cfg: {}, transcript, folder, now: NOW });
+    };
+
+    it.each([
+      ['its CronCreate call', cron],
+      ['an earlier scheduled turn', turn],
+    ])('%s: the prompt is no word, and no newer line after the owner\'s own push', (_name, source) => {
+      expect(check([source], [midTurn(PROMPT, 5)])).toMatchObject({ skip: false, why: expect.stringContaining('no line of yours with "push"') });
+      expect(check([source], [owner('push', 3), midTurn(PROMPT, 5)]).skip).toBe(true);
+    });
+
+    it('an ordinary mid-turn push still counts, with and without another schedule before it', () => {
+      expect(check([cron], [midTurn('push', 5)]).skip).toBe(true);
+      expect(check([], [midTurn('push', 5)]).skip).toBe(true);
+    });
   });
 
   it('failure path: with no scheduled prompt in the file nothing changes', () => {

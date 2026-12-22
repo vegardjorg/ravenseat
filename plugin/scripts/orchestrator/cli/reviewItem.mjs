@@ -648,14 +648,15 @@ export function restStartsApproved(source, items, config) {
  * gets into owned_files (lib/reviewItemPaths.js), so there is nothing to say yes to.
  * @param {string} source the task the findings come from (it is in review with these files, so it is no other owner)
  * @param {object[]} items the findings
- * @param {{ files: string[]|null, tasks: object[], config?: object, protectedPaths?: string[], isHotspot?: (p: string) => boolean, readText?: Function }} o
- *   files: the base branch's files
+ * @param {{ files: string[]|null, tasks: object[], config?: object, protectedPaths?: string[], isHotspot?: (p: string) => boolean, readText?: Function, self?: string }} o
+ *   files: the base branch's files; self: the rest task's own id when the queue has it (it may have started, and is no
+ *   other owner of its own files)
  * @returns {{ path: string, decision: string, reason: string, rule: string }[]}
  */
-function restFileDecisions(source, items, { files, tasks, ...ctx }) {
+function restFileDecisions(source, items, { files, tasks, self = null, ...ctx }) {
   const GD = require('./lib/grantDecision.js');
   const task = { status: 'waiting', mission: 'Fix the deferred review findings.', owned_files: [] };
-  const others = tasks.filter((t) => t?.id !== source);
+  const others = tasks.filter((t) => t?.id !== source && (self == null || t?.id !== self));
   const paths = new Set(RP.resolveItems(items, files).owned.map(RI.itemFile).filter(Boolean));
   return [...paths].map((p) => {
     const { decision, reason, rule } = GD.grantDecision(task, p, { ...ctx, tasks: others });
@@ -706,7 +707,7 @@ function recordRestGrants(t, items, queue, source) {
   const fileContext = t && RI.isRestTask(t) ? restFileContext(queue) : null;
   if (!fileContext) return [];
   const known = new Set(require('./lib/ownedFilesAdd.js').grantedOf(t).map((g) => g.path));
-  const grant = restGrantRemark(source, items, (t.owned_files ?? []).filter((p) => !known.has(p)), fileContext);
+  const grant = restGrantRemark(source, items, (t.owned_files ?? []).filter((p) => !known.has(p)), { ...fileContext, self: t.id });
   if (!grant) return [];
   t.remarks = [...(Array.isArray(t.remarks) ? t.remarks : []), grant.remark];
   return [`AUTO-GRANT: ${t.id} got ${grant.files.join(', ')} as a review-grant: receive lists it, and reviewer-security checks it.`];
@@ -740,6 +741,26 @@ function addTask(task, { approved = false } = {}) {
 }
 
 /**
+ * GRANT-AUTO-3: may a waiting rest task take these findings (--batch, --task and --map alike)? One that started approved
+ * because it held only LOWs takes no other finding, so a MEDIUM never gets past the owner that way. A finding with a file
+ * that needs the owner goes into no waiting rest task at all, one the owner approved before the finding was there
+ * included. (A file another active task owns is never added to the rest task, only named, so it holds up no waiting one.)
+ * @returns {{ lows: boolean, asked: { path: string, reason: string, rule: string }[], refusal: (t: object) => string|null }}
+ */
+function restIntake(queue, source, items) {
+  const lows = restStartsApproved(source, items, CONFIG);
+  const fileContext = restFileContext(queue);
+  const asked = fileContext ? restFilesAsked(source.id, items, fileContext) : [];
+  const needsYes = asked.filter((x) => x.rule !== 'other-task').map((x) => x.path);
+  const refusal = (t) => {
+    if (!RI.isRestTask(t) || t.status !== 'waiting' || (!needsYes.length && (lows || t.approved))) return null;
+    const why = needsYes.length ? `${needsYes.join(', ')} needs the owner's yes` : 'the owner has not approved it, so it takes only LOW findings';
+    return `${t.id} is a waiting review-rest task, and ${why}; use --batch`;
+  };
+  return { lows, asked, refusal };
+}
+
+/**
  * Places the items in the review-rest batch task: an open one of the same project and domain gets them as an addition
  * to its mission, otherwise a new one is added first. Then each item is closed with kind batch.
  */
@@ -748,16 +769,9 @@ function toBatch(id, keys) {
   const o0 = q0.tasks.find((x) => x.id === id) ?? die(`Unknown task ${id}`);
   const fromRest = RI.isRestTask(o0);
   const items0 = keys.map((k) => RI.findItem(o0, k).item);
-  // GRANT-AUTO-3: a rest task that started approved because it held only LOWs takes no other finding, so a MEDIUM never
-  // gets past the owner that way; it goes to a proposed one. A finding with a file that needs the owner goes into no
-  // waiting rest task at all, one the owner approved before the finding was there included.
-  const lows = restStartsApproved(o0, items0, CONFIG);
-  const fileContext = restFileContext(q0);
-  const asked = fileContext ? restFilesAsked(id, items0, fileContext) : [];
-  // (A file another active task owns is never added to the rest task, only named, so it holds up no waiting one.)
+  const { lows, asked, refusal } = restIntake(q0, o0, items0);
   const approved = lows && !asked.length;
-  const needsYes = asked.some((x) => x.rule !== 'other-task');
-  const tasks0 = q0.tasks.filter((t) => !(RI.isRestTask(t) && t.status === 'waiting' && (needsYes || !(lows || t.approved))));
+  const tasks0 = q0.tasks.filter((t) => !refusal(t));
   const spot = fromRest ? RI.restSpot(tasks0, o0, keys.length) : null;
   if (spot && spot.take < keys.length)
     die(
@@ -988,12 +1002,15 @@ function close(id, ref) {
   }
   if (kind === 'task') {
     refValue = String(val('--task') ?? '').trim();
-    const t = read().tasks.find((y) => y.id === refValue);
+    const q = read();
+    const t = q.tasks.find((y) => y.id === refValue);
     if (!refValue || refValue.startsWith('--')) die(`Not closed: --task needs a task id. ${USE}`);
     if (!t) die(`Not closed: there is no task ${refValue} (add it first, or use --batch).`);
     if (t.id === id) die('Not closed: a finding cannot be placed in the task it was found in; fix it or reject it.');
     if (['done', 'cancelled'].includes(t.status))
       die(`Not closed: ${refValue} is ${t.status}; place the finding in an unfinished task.`);
+    const no = restIntake(q, o0, [x0]).refusal(t);
+    if (no) die(`Not closed: ${no}.`);
   }
   if (kind === 'rejected') refValue = String(val('--reject') ?? '');
   let warnings = [];
@@ -1167,7 +1184,7 @@ function closeMap(id) {
           ? 'a finding cannot be placed in the task it was found in'
           : ['done', 'cancelled'].includes(t.status)
             ? `${t.id} is ${t.status}`
-            : null;
+            : restIntake(q0, o0, [x]).refusal(t);
       if (why) {
         errors.push(`${x.key}: ${why}`);
         continue;

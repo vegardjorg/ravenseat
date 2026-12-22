@@ -106,6 +106,81 @@ describe('failuresOf and classify', () => {
   });
 });
 
+describe('FRICTION-FLOW-1 (FR-177): a test time limit is no changed expectation', () => {
+  const FAIL = (name: string, error: string) => [` FAIL  tests/a.test.ts > ${name}`, error, ''];
+  const LIMIT = 'Error: Test timed out in 60000ms.';
+  const out = (failed: number, ...blocks: string[][]) =>
+    [`⎯⎯⎯⎯⎯⎯⎯ Failed Tests ${failed} ⎯⎯⎯⎯⎯⎯⎯`, '', ...blocks.flat(), ' Test Files  1 failed (1)', `      Tests  ${failed} failed | 3 passed (${failed + 3})`].join('\n');
+  const ONE = out(1, FAIL('slow > one', LIMIT));
+  const REAL = 'AssertionError: expected 3 to be 2 // Object.is equality';
+
+  /** check() on one file whose runs give `outputs` in turn (null: exit 0); each run takes `sec`. */
+  const check = (outputs: (string | null)[], sec = 1) => {
+    const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'rs-rg-'));
+    dirs.push(folder);
+    let ms = 0;
+    let runs = 0;
+    const r = TR.check({
+      root: '/repo', base: '/copies', mergeBase: 'mb', tip: 't', files: ['a.test.ts'], command: 'x {files}', now: () => ms,
+      copies: { make: () => ({ ok: true, folder, name: 'copy-1' }), removeCopy: () => ({ removed: true }) },
+      git: () => ({ status: 0, stdout: 'the base text' }),
+      run: () => {
+        const output = outputs[runs++];
+        ms += sec * 1000;
+        return output === null ? { status: 0, output: 'ok' } : { status: 1, output };
+      },
+    });
+    return { r, runs, file: r.files[0] };
+  };
+
+  it('a base test that only times out, twice, is not run: no warning, no finding row, no extra reviewer', () => {
+    const c = check([ONE, ONE]);
+    expect(c.runs).toBe(2);
+    expect(c.file).toMatchObject({ result: 'not-run', reason: 'only timed out (1 test), and the second run did not finish either: only timed out (1 test)', failures: [] });
+    expect(TR.needsReviewer(c.r)).toBe(false);
+    expect(TR.findingRow({ id: 'T-1', rec: c.r })).toBeNull();
+    const lines = TR.receiveLines('T-1', c.r).join('\n');
+    expect(lines).toContain('not run: a.test.ts (only timed out');
+    expect(lines).not.toMatch(/WARNING|what the test expects changed/);
+  });
+
+  it('the second run decides when it finishes: green is tidying, a real failure is red', () => {
+    expect(check([ONE, null]).file).toMatchObject({ result: 'green', reason: null });
+    expect(check([ONE, out(1, FAIL('slow > one', REAL))]).file).toMatchObject({ result: 'red', failures: [{ name: 'slow > one', assertion: REAL }] });
+  });
+
+  it('no time left in the total limit: not run, and no second run', () => {
+    const c = check([ONE, null], 60);
+    expect(c.runs).toBe(1);
+    expect(c.file).toMatchObject({ result: 'not-run', reason: "only timed out (1 test), and the regression check's total limit of 60 s left no time to run it again" });
+  });
+
+  it('jest and node:test time limits, a hook, and tests that share one error block count too', () => {
+    const jest = ['  ● slow › one', '', '    thrown: "Exceeded timeout of 5000 ms for a test.', '', 'Tests:       1 failed, 2 passed, 3 total'].join('\n');
+    const node = ['✖ slow one (100.5ms)', "  'test timed out after 100ms'", 'ℹ fail 1'].join('\n');
+    const shared = out(2, [' FAIL  tests/a.test.ts > slow > one'], FAIL('slow > two', LIMIT));
+    // A run with test projects, as this repo's own: the project's name stands before the file.
+    const project = ONE.replace('FAIL  tests', 'FAIL   unit  tests');
+    for (const output of [jest, node, shared, project, out(1, FAIL('slow > one', 'Error: Hook timed out in 60000ms.'))]) expect(TR.classify({ status: 1, output }).result).toBe('not-run');
+  });
+
+  it('anything else beside the time-out stays red, and only the real failure is named', () => {
+    const both = TR.classify({ status: 1, output: out(2, FAIL('slow > one', LIMIT), FAIL('sum > adds', REAL)) });
+    expect(both).toMatchObject({ result: 'red', failures: [{ name: 'sum > adds', assertion: REAL }] });
+    expect(both.failures).toHaveLength(1);
+    // More failed tests than names read, a cut output with no count, an unhandled error, the words in an assertion.
+    const cut = [...Array(TR.TAIL_LINES).fill('noise'), ...FAIL('slow > one', LIMIT)].join('\n');
+    const unhandled = `${ONE}\n⎯⎯⎯⎯ Unhandled Error ⎯⎯⎯⎯\nTypeError: x is not a function\n⎯⎯⎯⎯⎯⎯⎯⎯`;
+    for (const output of [out(2, FAIL('slow > one', LIMIT)), cut, unhandled, out(1, FAIL('slow > one', `AssertionError: expected '${LIMIT}' to be ''`))])
+      expect(TR.classify({ status: 1, output }).result).toBe('red');
+  });
+
+  it('a timeout is never green, and the changed test itself keeps asking for its Test changes line', () => {
+    for (const status of [1, null]) expect(TR.classify({ status, output: ONE }).result).not.toBe('green');
+    expect(TR.packageSection(check([ONE, ONE]).r).join('\n')).toMatch(/- `a\.test\.ts`: `only timed out .*No Test changes line in the report: ask for it/);
+  });
+});
+
 describe('explained', () => {
   it('a Test changes line or a list item under a Test changes heading names the file', () => {
     expect(TR.explained('tests/sum.test.ts', 'Test changes: tests/sum.test.ts | sum now counts the carry')).toBe(true);
@@ -374,6 +449,14 @@ describe('check with a fake copy, git and runner', () => {
     });
     expect(made).toBe(0);
     expect(r.files).toEqual([{ path: 'a.test.ts', result: 'not-run', reason: 'no test command for named files (tests.runFiles)', failures: [], explained: false }]);
+  });
+
+  it('the copy gets the check\'s own limit, and a copy stopped at it leaves every file not run', () => {
+    const got: number[] = [];
+    const copies = { make: (x: { timeoutMs: number }) => { got.push(x.timeoutMs); return { ok: false, error: 'git worktree add failed (ETIMEDOUT)' }; } };
+    const r = TR.check({ root: '/repo', base: '/copies', mergeBase: 'mb', tip: 't', files: ['a.test.ts'], command: 'x {files}', budgetSec: 7, copies });
+    expect(got).toEqual([7000]);
+    expect(r.files[0]).toMatchObject({ result: 'not-run', reason: 'the temporary copy could not be made: git worktree add failed (ETIMEDOUT)' });
   });
 
   it('over the file cap: the rest are skipped with the reason; a spent budget is not run', () => {

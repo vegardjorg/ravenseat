@@ -5,7 +5,7 @@
 // initial(attemptId), then reduce(state, parse(line)) per JSONL line, then finish(state, { exitCode, signal }) with the
 // real process outcome. Done needs BOTH a turn.completed event and exit code 0; a finished turn is a delivery to check,
 // never a verified task or leave to merge. After a terminal state a late event throws instead of reopening the attempt;
-// the one exception is a turn.failed right after an `error` (CX-INT-1b, review L4), which keeps the state failed.
+// an `error` event alone is not an end (see reduce).
 // Missing token use stays null (not measured); cached input is a part of input, never added on top. Unknown event
 // types are counted, not dropped silently. A line over 1 MiB or bad JSON throws.
 //
@@ -64,15 +64,19 @@ function initial(attemptId) {
   };
 }
 
-/** The next state. Once terminal, a late event cannot reopen an attempt. */
+/**
+ * The next state. After a real end (turn.completed, turn.failed) a late event throws. A bare `error` is no end: Codex
+ * reports each reconnect try as one and may go on (CLIENT-EVENTS-RESUME-1). The state reads failed until the turn ends,
+ * so a stream cut off there is never green, while later events count from the state the error came in (`openState`).
+ * The first error's message is kept, also when the run completes.
+ */
 function reduce(state, event) {
-  // CX-INT-1b (review L4): Codex can report a failure as an `error` event and then end the turn with turn.failed. That
-  // one turn.failed closes the failure the error opened (the first message is kept); anything else still throws.
-  if (state.state === 'failed' && state.failedBy === 'error' && event.type === 'turn.failed')
-    return { ...state, failedBy: 'turn.failed' };
-  // CX-SEC-1 (audit 12.12): Codex can send several `error` events in a row (a reconnect reports each try). A further
-  // error keeps the failed state and its first message; it does not crash the reader.
-  if (state.state === 'failed' && state.failedBy === 'error' && event.type === 'error') return state;
+  if (state.state !== 'failed' || state.failedBy !== 'error') return step(state, event);
+  const next = step({ ...state, state: state.openState, failedBy: null }, event);
+  return TERMINAL.has(next.state) ? next : { ...next, state: 'failed', failedBy: 'error', openState: next.state };
+}
+
+function step(state, event) {
   if (TERMINAL.has(state.state)) throw new Error('Event received after terminal state');
   switch (event.type) {
     case 'thread.started': {
@@ -101,7 +105,8 @@ function reduce(state, event) {
         ...state,
         state: 'failed',
         failedBy: event.type,
-        error: event.error?.message ?? event.message ?? 'Codex reported an error',
+        openState: state.state,
+        error: state.error ?? event.error?.message ?? event.message ?? 'Codex reported an error',
       };
     default:
       return { ...state, unknownEvents: state.unknownEvents + 1 };

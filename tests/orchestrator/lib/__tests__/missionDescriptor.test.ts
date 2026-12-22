@@ -104,6 +104,13 @@ describe('missionDescriptor', () => {
     expect(text()).toContain('Committed with a pathspec');
   });
 
+  it('handInLine: no delivery field gives no line in any class, an unknown value the line of the class', () => {
+    for (const cls of ['K', 'D', 'D+', 'U']) for (const delivery of [undefined, null]) expect(MD.handInLine({ class: cls, delivery }), cls).toBeNull();
+    expect(MD.handInLine(null)).toBeNull();
+    for (const cls of ['K', 'D', 'D+']) expect(MD.handInLine({ class: cls, delivery: 'garbage' }), cls).toMatch(/^Hand in code: /);
+    expect(MD.handInLine({ class: 'U', delivery: 'garbage' })).toMatch(/^Hand in a report: /);
+  });
+
   it('fillRecord: the neutral queue-fill.json fields', () => {
     const d = MD.missionDescriptor(task, { client: 'claude', promptFile: '/s/prompt-K3.md', warning: true });
     expect(MD.fillRecord(d)).toEqual({

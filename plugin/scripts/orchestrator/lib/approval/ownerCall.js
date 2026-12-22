@@ -9,7 +9,7 @@ const NAMES = require('../productNames.js');
 const SC = require('../shellCommands.js');
 const { flagName, byValues, OWNER_ANSWER_COMMANDS, builtIn } = require('./calls.js');
 const { hashOf, OWNER_SAID_FLAG, ownerLineKey, quoteFolded, plainWords, splitSaid, readingOf, flagOwnerCall } = require('./ownerSaid.js');
-const { applyFileIds, applyFileNamed, callIds, lineTokens, namesId, ownWords, BARE_ASSENTS, CJK_ENDS, URL_WORD } = require('./ownerLine.js');
+const { applyFileIds, applyFileNamed, callIds, lineTokens, namesId, ownWords, BARE_ASSENTS, URL_WORD } = require('./ownerLine.js');
 const { ASK_ID, bulkDecideBlocked, recommendedOwnerCall, editGrantsProtected, grantsProtected, grantUnreadable, grantFiles, lineFileWords, lineNamesGrant, lineNamesGrantTask, readingNamesGrantIds } = require('./grants.js');
 
 /**
@@ -398,21 +398,24 @@ function questionTaskIds(id, q) {
 }
 
 /**
- * KS-S66 r2 (reviewer-security#1:M1): the marks that end a sentence, and the marks that may close it after them (a
- * bracket, quote, bold, strike or code mark). Every pattern of askedQuestions is built from these two, so the split, the
- * URL test and the end filter always agree. CJK_ENDS (ownerLine.js) end a sentence with no space after them.
+ * KS-S66 r2 (reviewer-security#1:M1): the marks that end a sentence, and what may stand between them and the space.
+ * KS-S70: classes, not lists, since each unlisted mark joined a status sentence to the question after it. ENDS is
+ * Unicode's Sentence_Terminal and "…"; AFTER_END is any run with no letter, digit, space or end mark (a bracket, quote,
+ * bold mark, emoji). Cutting too often only drops ids from a question (fails closed), so the end of a QUESTION keeps the
+ * narrow list CLOSERS. An end mark other than . ! ? ends a sentence with no space after it (as in URL_WORD, ownerLine.js).
  */
-const ENDS = `.!?…${CJK_ENDS}`;
+const ENDS = String.raw`\p{Sentence_Terminal}…`;
+const AFTER_END = String.raw`[^\s\p{L}\p{N}${ENDS}]`;
 const CLOSERS = String.raw`)\]}>"'“”‘’«»‹›）］｝」』】》〉*_~` + '`';
-const SENTENCE_SPLIT = new RegExp(`(?<=[${ENDS}][${CLOSERS}]*)\\s+|(?<=[${CJK_ENDS}])|\\r?\\n+`);
-const ENDS_SENTENCE = new RegExp(`[${ENDS}][${CLOSERS}]*$`);
+const SENTENCE_SPLIT = new RegExp(`(?<=[${ENDS}]${AFTER_END}*)\\s+|(?<=(?![.!?])[${ENDS}])|\\r?\\n+`, 'u');
+const ENDS_SENTENCE = new RegExp(`[${ENDS}]${AFTER_END}*$`, 'u');
 const ENDS_QUESTION = new RegExp(`\\?[${CLOSERS}]*$`);
-const CLOSED_END = new RegExp(`[${ENDS}][${CLOSERS}]+(?=\\s|$)`, 'g');
+const CLOSED_END = new RegExp(`[${ENDS}]${AFTER_END}+(?=\\s|$)`, 'gu');
 
 /**
  * Review 18.12 H2, fix round 1: the question sentences of the orchestrator's text, joined: its own words (ownWords:
  * code, quotes and quoted lines dropped), URLs taken out (a "?" in a query string is no question), cut into sentences at
- * an end mark (ENDS, closing marks after it allowed) followed by a space or the end, after 。！？ and at line breaks; only
+ * an end mark (ENDS, AFTER_END) followed by a space or the end, after an end mark of another script and at line breaks; only
  * those that end in "?" (closing marks after it allowed) are kept. "" when there is none. A dotted id (T-5.fixcap2) is
  * not cut: its dot has no space after it.
  */

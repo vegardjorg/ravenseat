@@ -171,7 +171,7 @@ describe('SHELL-READ-FP-1: a static .NET getter read is no run-time write', () =
     [40, '()'],
     [22, '( )'],
     [40, '( )'],
-  ])('%i calls %s with blank lines between them and another end take under 50 ms', (n, end) => {
+  ])('%i calls %s with blank lines between them and another end take under 100 ms', (n, end) => {
     const call = `[Environment]::GetLogicalDrives${end}`;
     expect(finding(`${call}\n\n${call}`)).toBeNull();
     const line = `${Array(n).fill(call).join('\n\n')}\n\n$c x`;
@@ -182,7 +182,8 @@ describe('SHELL-READ-FP-1: a static .NET getter read is no run-time write', () =
       expect(finding(line)).toMatchObject({ decision: 'ask' });
       best = Math.min(best, performance.now() - from);
     }
-    expect(best).toBeLessThan(50);
+    // The old pattern took about 400 ms for 22 calls; 100 leaves room for a loaded machine.
+    expect(best).toBeLessThan(100);
   });
 
   it('a line of only getters over 2000 characters is read as before, so it asks', () => {

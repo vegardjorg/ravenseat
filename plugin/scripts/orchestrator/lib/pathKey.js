@@ -3,6 +3,9 @@
 // that folder" (ARK-1 T4, architecture review C).
 //
 //   abs(p, { platform })            absolute, "/" separators, no trailing slash; on win32 Git Bash's /c/x is C:/x
+//   asOpened(p, { platform })       abs, with each name as Windows opens it (windowsNames: no trailing dot, space or
+//                                   stream); on other platforms it is abs
+//   readings(p, roots, { platform })  what a write check compares: [p, ...roots] as abs, and on win32 as asOpened too
 //   key(p, { platform, real })      abs, then the real path of the longest part that exists (a link or junction into a
 //                                   folder compares as that folder), then case folded where the file system folds
 //   keys(p, o)                      both forms a guard checks: the folders resolved with the last part as written, and
@@ -38,6 +41,51 @@ function abs(p, { platform = process.platform } = {}) {
   // path.resolve on Linux reads "C:/x" as a relative name. On a Windows host path.win32 is path, so nothing changes.
   const resolve = platform === 'win32' ? path.win32.resolve : path.resolve;
   return resolve(s).replace(/\\/g, '/').replace(/(.)\/+$/, '$1');
+}
+
+/**
+ * The path as Windows opens it: it drops the dots and spaces at the end of a name, so "queue.json." and "issues /x" are
+ * queue.json and issues/x there. A colon after a name starts an NTFS stream of the same file, so it is cut too; the
+ * drive's colon stays. Every part is read so on win32 ("." and ".." stay); other platforms keep the path.
+ * Give it an absolute path (abs), where ".." is resolved: "a/:x/.." is a, not the folder above it. A part that would
+ * become empty or only dots ("..:x") stays as written, so it can never climb out of a guarded folder. A last part of
+ * only spaces ("queue.json/ ") is no name, so it goes with its separator.
+ */
+function windowsNames(p, platform = process.platform) {
+  const text = String(p);
+  if (platform !== 'win32') return p;
+  const drive = /^(?:[\\/]{2}[?.][\\/])?[A-Za-z]:/.exec(text)?.[0] ?? '';
+  let end = text.length;
+  for (;;) {
+    const cut = Math.max(text.lastIndexOf('/', end - 1), text.lastIndexOf('\\', end - 1));
+    if (cut <= drive.length || !/^\.? +$/.test(text.slice(cut + 1, end))) break;
+    end = cut;
+  }
+  const name = (part) => part.split(':')[0].replace(/(?<![. ])[. ]+$/, '');
+  return drive + text.slice(drive.length, end).replace(/[^\\/]+/g, (part) => (/^[. ]*(?::|$)/.test(part) ? part : name(part)));
+}
+
+/**
+ * WIN-NAMES-ALL-1: the absolute path of the file a write of `p` opens (abs, then windowsNames); the write checks
+ * compare it next to the path as written (readings). A space before the drive is no part of the name, so the path stays
+ * absolute.
+ */
+function asOpened(p, { platform = process.platform } = {}) {
+  const text = String(p ?? '');
+  return windowsNames(abs(platform === 'win32' ? text.replace(/^\s+(?=[A-Za-z]:[\\/])/, '') : text, { platform }), platform);
+}
+
+/**
+ * The readings a write check compares, each as [file, ...roots]: as written, and on win32 also as Windows opens it
+ * (asOpened) when that differs. Both count: cmd writes CLAUDE.md for "CLAUDE.md.", while Node opens a link named "x." by
+ * that very name and so writes to its target. A root that is not set is null.
+ */
+function readings(p, roots = [], { platform = process.platform } = {}) {
+  const by = (form) => [p, ...roots].map((x) => (x ? form(x, { platform }) : null));
+  const written = by(abs);
+  if (platform !== 'win32') return [written];
+  const opened = by(asOpened);
+  return opened.every((x, i) => x === written[i]) ? [written] : [written, opened];
 }
 
 /** The real path of the longest part of `a` (abs form) that exists, with the rest appended as written. */
@@ -110,4 +158,4 @@ function shown(p, root, o = {}) {
   return a.split('/').slice(-n).join('/');
 }
 
-module.exports = { folds, abs, key, keys, rel, rels, inside, shown };
+module.exports = { folds, abs, windowsNames, asOpened, readings, key, keys, rel, rels, inside, shown };

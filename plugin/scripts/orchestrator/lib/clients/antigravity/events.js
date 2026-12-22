@@ -11,7 +11,7 @@
 // status: 'SUCCESS', response, usage } }; parse unwraps it. No soft-deny or error event has been recorded yet (A1).
 //   parse(line)          one NDJSON line, capped at 1 MiB, as an object with a string `type`
 //   initial(attemptId)   the state for one attempt
-//   reduce(state, event) the next state; an event after a terminal state throws (a late event never reopens a run)
+//   reduce(state, event) the next state; an event after the result throws; an error is open until a result
 //   finish(state, exit)  the state reconciled with the process's exit code and signal
 //   finished(state)      HN-8b: did the stream give its `result` event (an `error` event alone is not the end)
 //   agentRow(state, o)   HN-8: the time log row of a launched run (conversation_id as agent_id, client antigravity);
@@ -87,8 +87,19 @@ function initial(attemptId) {
   };
 }
 
-/** The next state for one event. Once terminal, a late event throws. */
+/**
+ * The next state for one event. After a real end (the `result` event) a late event throws. An `error` event is no end:
+ * the run may go on (CLIENT-EVENTS-RESUME-1). The state reads failed until a result comes, so a stream cut off there is
+ * never green, while later events count from the state the error came in (`openState`). The first error's text is kept,
+ * also when the run completes.
+ */
 function reduce(state, event) {
+  if (state.state !== 'failed' || state.failedBy !== 'error') return step(state, event);
+  const next = step({ ...state, state: state.openState, failedBy: null }, event);
+  return TERMINAL_STATES.has(next.state) ? next : { ...next, state: 'failed', failedBy: 'error', openState: next.state };
+}
+
+function step(state, event) {
   if (TERMINAL_STATES.has(state.state)) throw new Error('Event received after terminal state');
 
   switch (event.type) {
@@ -129,7 +140,7 @@ function reduce(state, event) {
       const message = typeof event.result === 'string' ? event.result : text(event.response) ?? (typeof event.text === 'string' ? event.text : state.message);
 
       if (errMsg || ['error', 'failed', 'failure'].includes(status)) {
-        return { ...state, state: 'failed', failedBy: 'result', message, usage, softDenied, error: errMsg ?? `CLI result status: ${status}` };
+        return { ...state, state: 'failed', failedBy: 'result', message, usage, softDenied, error: errMsg ?? state.error ?? `CLI result status: ${status}` };
       }
       if (softDenied.length > 0 || status === 'blocked' || status === 'soft_denied') {
         return { ...state, state: 'blocked', message, usage, softDenied, error: softDenied[0] ?? 'Headless run was soft-denied and needs approval' };
@@ -145,7 +156,10 @@ function reduce(state, event) {
 
     case 'error': {
       const msg = text(event.error) ?? text(event.error?.message) ?? text(event.message) ?? 'Antigravity CLI reported an error';
-      return { ...state, state: 'failed', error: msg };
+      // A refusal reported as an error is still a soft-deny: a later ok result must not turn it green.
+      const denyNote = detectSoftDeny({ ...event, error: msg });
+      const softDenied = denyNote ? [...state.softDenied, denyNote] : state.softDenied;
+      return { ...state, state: 'failed', failedBy: 'error', openState: state.state, softDenied, error: state.error ?? msg };
     }
 
     default:

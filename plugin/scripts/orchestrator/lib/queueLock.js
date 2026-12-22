@@ -125,10 +125,13 @@ function assessLock({ owner, ageMs, hostname, isAlive, staleAgeMs = STALE_AGE_MS
   return { action: 'wait', reason: `${who} is not older than ${Math.round(staleAgeMs / 1000)} s`, holderAlive: false };
 }
 
-/** The wait in ms. QUEUE_LOCK_WAIT_MS exists for the tests and can only shorten it, so it never weakens anything. */
-function waitMsFrom(value) {
+/**
+ * The wait in ms, at most `max` (the merge lock has its own, cli/merge/lock.mjs). QUEUE_LOCK_WAIT_MS exists for the
+ * tests and can only shorten it, so it never weakens anything.
+ */
+function waitMsFrom(value, max = WAIT_MS) {
   const n = Number(value);
-  return value != null && value !== '' && Number.isFinite(n) && n >= 0 ? Math.min(n, WAIT_MS) : WAIT_MS;
+  return value != null && value !== '' && Number.isFinite(n) && n >= 0 ? Math.min(n, max) : max;
 }
 
 /**

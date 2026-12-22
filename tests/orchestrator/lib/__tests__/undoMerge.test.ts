@@ -134,6 +134,12 @@ describe('refusal', () => {
     expect(r).toMatch(text);
     expect(r).toMatch(/Nothing was done/);
   });
+  it('a merge that still finishes its record is waited for, never sent to a --resume that would be refused', () => {
+    const r = UM.refusal({ ...ok, cutOff: true, finishing: { pid: 4242 } });
+    expect(r).toMatch(/still running \(pid 4242\)/);
+    expect(r).toMatch(/Nothing was done/);
+    expect(r).not.toMatch(/--resume/);
+  });
   it('a task in review can be undone (a partial merge)', () => {
     expect(UM.refusal({ ...ok, status: 'review' })).toBeNull();
   });

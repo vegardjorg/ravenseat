@@ -1,0 +1,1 @@
+Hardened: on Windows every write check reads a file name with a trailing dot, a trailing space or a stream suffix as the file Windows opens, and on Linux and macOS a picked task's run folder in the temp folder is used only when it is your own and closed to others.

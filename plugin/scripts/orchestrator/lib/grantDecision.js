@@ -742,13 +742,18 @@ function reachesAuth(text, s, tsPaths) {
   return false;
 }
 
+const AUTH_TEST = 'a test that names auth or RLS code';
+const MAIN_ALIAS_AUTH = 'a test that names auth or RLS code by a path alias on main';
+
 /**
  * OWNED-FILES-AUTO-1: the owned files the test or helper `s` imports directly, and whether it reaches auth or RLS code
  * (reachesAuth). Read with lib/contextPack.js (import, export from, require() and import() with a string literal;
  * relative paths and the aliases in the root tsconfig.json), so it holds for any project. An owned folder counts. A file
  * that is not there or cannot be read throws: what it imports is unknown.
- * @param {{ readText?: (p: string) => string|null }} o readText: the file reader (default repoReader)
- * @returns {{ auth: boolean, owned: { path: string, entry: string }[] }}
+ * ALIAS-READ-1: a track can take an alias out of its own tsconfig.json, so main's aliases count for auth too. `auth` is
+ * the reason, or null; a hit by main's aliases alone has its own (MAIN_ALIAS_AUTH), which only adds the security review.
+ * @param {{ readText?: (p: string, o?: { mainOnly?: boolean }) => string|null }} o readText: the file reader (default repoReader)
+ * @returns {{ auth: string|null, owned: { path: string, entry: string }[] }}
  */
 function importsOf(task, s, { readText } = {}) {
   const read = readText ?? repoReader(task);
@@ -756,14 +761,22 @@ function importsOf(task, s, { readText } = {}) {
   if (typeof text !== 'string') throw new Error(`${s} is not there`);
   const entries = (task?.owned_files ?? []).map((e) => OFA.norm(e)).filter(Boolean);
   const CP = require('./contextPack.js');
-  const tsPaths = CP.parseTsconfigPaths(read('tsconfig.json') ?? '');
+  const ownConfig = read('tsconfig.json') ?? '';
+  const tsPaths = CP.parseTsconfigPaths(ownConfig);
   const has = (p) => OFA.covered(p, entries);
   const owned = [];
   for (const spec of CP.importSpecs(text, null, s)) {
     const hit = CP.resolveRanked(s, spec, has, tsPaths).find((r) => !r.parent);
     if (hit) owned.push({ path: hit.path, entry: entries.find((e) => OFA.covered(hit.path, [e])) });
   }
-  return { auth: reachesAuth(text, s, tsPaths), owned };
+  if (reachesAuth(text, s, tsPaths)) return { auth: AUTH_TEST, owned };
+  try {
+    const mainConfig = read('tsconfig.json', { mainOnly: true }) ?? '';
+    if (mainConfig !== ownConfig && reachesAuth(text, s, CP.parseTsconfigPaths(mainConfig))) return { auth: MAIN_ALIAS_AUTH, owned };
+  } catch {
+    // error-ignored: main cannot be read, so the track's own aliases decide alone, as before
+  }
+  return { auth: null, owned };
 }
 
 /** The first owned file (or folder) the test `s` imports directly, or null. An unreadable test imports nothing: no grant. */
@@ -943,7 +956,7 @@ function neverAutoFor(task, s, { config, readText } = {}) {
       const why = src && neverAutoReason(src, { config, readText: read });
       if (why) return `a test of ${src}, ${why}`;
     }
-    return auth ? 'a test that names auth or RLS code' : null;
+    return auth;
   } catch {
     return 'a test that cannot be read'; // error-ignored: fails closed, what it tests is unknown
   }
@@ -1097,6 +1110,8 @@ function grantDecision(task, path, ctx = {}) {
     if (ownerApproved(task) && AA.missionNames(full, s) && !forbidsChange(full, s))
       return { decision: GRANT, reason: `named in the mission of an owner-approved task (${never})`, rule: 'owner-approved' };
     if (!te && review({ anyKind: why != null })) return reviewed(never);
+    // ALIAS-READ-1: an alias only main has never turns a grant into a question.
+    if (why && never === MAIN_ALIAS_AUTH) return reviewed(never);
     // GRANT-AUTO-3: an auth, RLS or migration file of the project that is only named (no owner approval) is granted as the
     // released rules did, and reviewer-security checks it.
     if (why === NAMED && (isAuthPath(s) || G.isMigrationPath(s, config?.migrations)) && realPath(s, { branch: true }) != null)
@@ -1183,18 +1198,50 @@ function ruleGrantLine(id, grants, { cli = 'ravenseat' } = {}) {
   );
 }
 
+/** The archived tasks. Throws on an archive that cannot be read, so receive says it could not name the grants. */
+function archivedTasks() {
+  const got = require('./queueArchive.js').load(require('./queueConfig.js').dataFolder());
+  if (got.state === 'broken') throw new Error(got.error);
+  return got.tasks;
+}
+
 /**
- * GRANT-AUTO-3 (receive): the task's review-grants, one per path: those in the grant remarks (ownedFilesAdd.grantedOf)
- * and the changed protected files the rule grants now (autoGrant, receive's lib/autoAgreed.js grantFor).
+ * ALIAS-READ-1: the tasks packed into `task` (merged_from), and theirs. `batch pack` copies a part's files, not its
+ * remarks, so a grant stays recorded on the part. An id that is no task (a folded plan item) is left out.
+ */
+function packedParts(task, tasks, archive) {
+  const seen = new Set([task?.id]);
+  const out = [];
+  let old = null;
+  const walk = (t) => {
+    for (const id of Array.isArray(t?.merged_from) ? t.merged_from : []) {
+      if (seen.has(id)) continue;
+      seen.add(id);
+      const part = tasks.find((x) => x?.id === id) ?? (old ??= archive()).find((x) => x?.id === id);
+      if (!part) continue;
+      out.push(part);
+      walk(part);
+    }
+  };
+  walk(task);
+  return out;
+}
+
+/**
+ * GRANT-AUTO-3 (receive): the task's review-grants, one per path: those in the grant remarks (ownedFilesAdd.grantedOf) of
+ * the task and of the tasks packed into it (packedParts), and the changed protected files the rule grants now (autoGrant,
+ * receive's lib/autoAgreed.js grantFor).
  * @param {object} task
  * @param {string[]} changed the branch's changed paths
- * @param {{ tasks?: object[], protectedPaths?: string[], autoGrant?: ((p: string) => string|null)|null }} o
+ * @param {{ tasks?: object[], protectedPaths?: string[], autoGrant?: ((p: string) => string|null)|null, archive?: () => object[] }} o
+ *   archive: the archived tasks, read only for a packed part that is not in `tasks`
  * @returns {{ path: string, reason: string }[]}
  */
-function reviewGrants(task, changed, { tasks = [], protectedPaths = [], autoGrant = null } = {}) {
+function reviewGrants(task, changed, { tasks = [], protectedPaths = [], autoGrant = null, archive = archivedTasks } = {}) {
   const now = OFA.missingProtected(task, changed ?? [], { tasks, protectedPaths }).map((path) => ({ path, reason: autoGrant?.(path) ?? '' }));
   const out = new Map();
-  for (const g of [...OFA.grantedOf(task), ...OFA.autoGranted(task, { protectedPaths, autoGrant }), ...now])
+  const recorded = [task, ...packedParts(task, tasks, archive)].flatMap((t) => OFA.grantedOf(t));
+  for (const g of [...recorded, ...OFA.autoGranted(task, { protectedPaths, autoGrant }), ...now])
     if (String(g.reason).startsWith(`${REVIEW_GRANT_RULE}:`) && !out.has(g.path.toLowerCase())) out.set(g.path.toLowerCase(), { path: g.path, reason: g.reason });
   return [...out.values()];
 }

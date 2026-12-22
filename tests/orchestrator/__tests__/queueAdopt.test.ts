@@ -246,16 +246,26 @@ describe('queue-takeover.mjs: a quiet track with a live run (TAKEOVER-LIVE-RUN-1
     };
     // A run as lib/waitMode.js keeps it: the meta file and the runner's pid (this test process is alive).
     const runs = path.join(folder, 'runs');
+    // No runs folder, or one that cannot be read (a file in its place): no live run is known, so UNCERTAIN.
+    expect(assessment()).toBe('UNCERTAIN (no report: commits, clean, quiet for 20 min)');
+    fs.writeFileSync(runs, 'a file, not a folder');
+    expect(assessment()).toBe('UNCERTAIN (no report: commits, clean, quiet for 20 min)');
+    fs.rmSync(runs);
     fs.mkdirSync(runs);
-    const meta = (cwd: string) =>
+    const meta = (cwd: string, args = ['--precheck'], command = 'gates') =>
       fs.writeFileSync(
         path.join(runs, 'gates-abc123.json'),
-        JSON.stringify({ command: 'gates', args: ['--precheck'], what: 'gates --precheck', cwd, startedAt: new Date().toISOString() }),
+        JSON.stringify({ command, args, what: `${command} ${args.join(' ')}`, cwd, startedAt: new Date().toISOString() }),
       );
     fs.writeFileSync(path.join(runs, 'gates-abc123.pid'), String(process.pid));
     meta(tree);
     expect(assessment()).toBe('WORKING (live run: gates --precheck)');
     meta(repo);
+    expect(assessment()).toBe('UNCERTAIN (no report: commits, clean, quiet for 20 min)');
+    // A run outside the track's worktree is the track's when its arguments name it: a receive of A, not one of AB.
+    meta(repo, ['A'], 'receive');
+    expect(assessment()).toBe('WORKING (live run: receive A)');
+    meta(repo, ['AB'], 'receive');
     expect(assessment()).toBe('UNCERTAIN (no report: commits, clean, quiet for 20 min)');
     meta(tree);
     fs.writeFileSync(path.join(runs, 'gates-abc123.done.json'), JSON.stringify({ exit: 0 }));

@@ -69,6 +69,24 @@ describe('ownerMessages', () => {
     expect(CR.ownerMessages(`{"type":"user","mess\n${user('whole')}`)).toEqual(['whole']);
     expect(CR.ownerBlock([])).toBe('');
   });
+
+  // HOST-AUDIT-FIX-1 reviewer-security#1:L1: the Claude hook reads its own transcript, whatever host is recorded.
+  it("a hook's own client reads the transcript also with another host recorded; a client without entries gives nothing", () => {
+    const claude = require('../../../../plugin/scripts/orchestrator/lib/clients/index.js').clientFor('claude');
+    const host = { env: { RAVENSEAT_HOST: 'codex' }, cursor: null };
+    const text = user('merge it when green');
+    expect(CR.ownerMessages(text, { fromStart: true, host })).toEqual([]);
+    expect(CR.ownerMessages(text, { fromStart: true, host, client: claude })).toEqual(['merge it when green']);
+    const dir = mkdtempSync(join(tmpdir(), 'rs-owner-'));
+    try {
+      const file = join(dir, 's.jsonl');
+      writeFileSync(file, text);
+      expect(CR.ownerBlockFromFile(file, { client: claude })).toContain('merge it when green');
+      expect(CR.ownerBlockFromFile(file, { client: { id: 'x' } })).toBe('');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
 
 describe('trackTaskFor and trackBlock', () => {

@@ -6,7 +6,7 @@
 // that leads outside is refused) and only a policy host by name (policy*.js / policy*.cjs), and the setup plan refuses a
 // bridge or policy path inside a listed worktree; (L2) a Windows hook command refuses $, backtick and the typographic
 // quotes PowerShell reads as quotes; (L3) a shell call that runs apply_patch sends every patch target to the write rule
-// (not to the shell rule), and a form the reader cannot follow is denied; (L4) a turn.failed may follow an error once.
+// (not to the shell rule), and a form the reader cannot follow is denied; (L4) one turn end may follow an error.
 // Offline: temp folders and links only, no process is started.
 // =============================================================
 import { afterAll, describe, expect, it } from 'vitest';
@@ -183,11 +183,17 @@ describe('L4: a turn.failed may follow an error', () => {
     expect(events.finish(state, { exitCode: 1 }).state).toBe('failed');
   });
 
-  it('still refuses a second turn.failed, and anything else after the error', () => {
+  it('still refuses a second turn.failed, and anything after a real end; an error alone is no end', () => {
     const errored = feed([...start, { type: 'error', message: 'boom' }]);
     const failed = events.reduce(errored, { type: 'turn.failed' });
     expect(() => events.reduce(failed, { type: 'turn.failed' })).toThrow(/terminal/);
-    expect(() => events.reduce(errored, { type: 'turn.completed' })).toThrow(/terminal/);
+    expect(() => events.reduce(failed, { type: 'turn.completed' })).toThrow(/terminal/);
+    // CLIENT-EVENTS-RESUME-1: a running turn may complete after an error (a reconnect), once; one that never started may not.
+    const completed = events.reduce(errored, { type: 'turn.completed' });
+    expect(events.finish(completed, { exitCode: 0 }).state).toBe('completed');
+    expect(() => events.reduce(completed, { type: 'turn.failed' })).toThrow(/terminal/);
+    const early = feed([start[0], { type: 'error', message: 'boom' }]);
+    expect(() => events.reduce(early, { type: 'turn.completed' })).toThrow(/outside a running turn/);
     const turnFailed = feed([...start, { type: 'turn.failed' }]);
     expect(() => events.reduce(turnFailed, { type: 'turn.failed' })).toThrow(/terminal/);
   });
