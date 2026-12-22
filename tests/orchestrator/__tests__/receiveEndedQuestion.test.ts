@@ -325,6 +325,14 @@ describe('CLW-2: receive takes a class U report with no commits', () => {
     expect(a.status).toBe('review');
     expect(a.result?.status).toBe('DONE');
     expect(a.gate_check).toBeUndefined();
+    // CLW-2B: merge (also --resume and --dry) says the same and leaves the task in review.
+    for (const flags of [[], ['--resume'], ['--dry']]) {
+      const m = p.run(['merge', 'A', '--without-fill', ...flags]);
+      expect(m.out + m.error, flags.join(' ')).toContain('REPORT DELIVERY: A delivered a report and no commits');
+      expect(m.out + m.error, flags.join(' ')).toMatch(/Next: .*set A done/);
+      expect(m.out + m.error, flags.join(' ')).not.toMatch(/already merged/);
+      expect(p.find('A').status, flags.join(' ')).toBe('review');
+    }
   });
 
   it('the pulse names the report route for a class U track that ended with no commits', () => {

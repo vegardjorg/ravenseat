@@ -30,6 +30,7 @@ import { BASE_SETUP, fileAwayStop, gateRowsNow, guardBeforeMerge, HEALTH_FILE } 
 import { registerQuietly, registerReviewerDanger, registerReviewItems, reviewReports } from '../reviewItem.mjs';
 import { doneCommandRed, GE_MODE, receiveGates, runDoneCommand, stopOnDrift, stopOnOwnerRows, trackEvidenceQuery, trackGates } from './evidence.mjs';
 import { catalogRulesFor, secretWhere, UNREADABLE_STALE_MS, waitGaveUp } from './receiveChecks.mjs';
+import { reportDoneLine } from './receiveRecord.mjs';
 import { containsCommit, gitPathOf, ML, takeMergeLock } from './lock.mjs';
 import { stillFinishing, tidyAfterMerge } from './afterMerge.mjs';
 import { dryPlanLines, unknownFlagLine, unknownFlags } from './mergeFlags.mjs';
@@ -40,6 +41,7 @@ const BH = require('./lib/baseHealth.js');
 // The reviewers' findings as items that stop done, and the merge gate on the chosen reviewers (lib/reviewItems.js).
 const RI = require('./lib/reviewItems.js');
 const RH = require('./lib/logic/reviewHold.js');
+const { READING_CLASSES } = require('./lib/taskFields.js');
 
 /** Set by cmdMerge when mergeGateKnown found no evidence for the tip: the gates run after the base gate check. */
 let gateRunPending = false;
@@ -565,6 +567,20 @@ export function gatesNotCompletedAfterMerge({ r, gatesLog, mergeCommit, settleBa
 }
 
 /**
+ * CLW-2B: the merge's stop for a report delivery (receive.mjs reportDelivery: class U, no commits, its last receive took
+ * a finished report), or null. Its branch is at the base, which otherwise reads as "already merged". A recorded merge
+ * (merge_commit, a merge state, a partial delivery, a RESULT that counts commits) had code: the merge's own stops. Pure.
+ * @param {object} o the task
+ * @param {{ commits?: number, state?: object|null, cli?: string }} f commits ahead of the base; state the merge state file
+ */
+export function reportMergeStop(o, { commits, state = null, cli = 'ravenseat' } = {}) {
+  if (commits !== 0 || o?.status !== 'review' || !READING_CLASSES.includes(o.class)) return null;
+  if (!o.report_received || o.result?.status !== 'DONE') return null;
+  if (state || o.merge_commit || o.delivered_partial || Number(o.result.commits) > 0) return null;
+  return reportDoneLine(o.id, { reviewed: !!o.review_reviewers?.length, cli });
+}
+
+/**
  * MERGE-DRY-1: the lines of `merge <id> --dry`. Reads git, the queue and the gate evidence only: no merge lock, no
  * merge, no block, no owner stop, no gate or done command run, no worktree removal, no status change. The stops it names
  * are the ones mergeChecks would hit first (not every override is weighed); the text is mergeFlags.mjs dryPlanLines.
@@ -590,7 +606,9 @@ async function dryRun(o) {
   }
   const waits = require('./lib/logic/conflicts.js').mergeWaitingOn(o, read().resolved);
   if (waits.length) stops.push(`${id} waits on owner question(s) ${waits.join(', ')}.`);
-  if (gi.exists && gi.commits === 0 && !resume) stops.push(`${branch} has no commits ahead of ${BASE} (already merged?).`);
+  const reportStop = gi.exists ? reportMergeStop(o, { commits: gi.commits, state: ML.readState(FOLDER, id), cli: CLI }) : null;
+  if (reportStop) stops.push(reportStop);
+  else if (gi.exists && gi.commits === 0 && !resume) stops.push(`${branch} has no commits ahead of ${BASE} (already merged?).`);
   if ((o.secret_found || L.openBlockOf(o)?.code === 'secret-found') && !a.includes('--allow-secret'))
     stops.push('receive found possible secret(s) in its commits.');
   if (!scratchpadFor(o.scratchpad ?? null) && !a.includes('--without-fill'))
@@ -813,6 +831,9 @@ export async function mergeChecks() {
   if (force && ['running', 'picked'].includes(o.status)) logTime(id, 'force-merged', `status ${o.status}${resume ? ', resume' : ''}`);
   const gi = branchInfo(branch);
   if (!gi.exists) die(`Branch ${branch} does not exist.`);
+  // Also with --resume: it would run the last steps of a merge that never was, past the review gate of set done.
+  const reportStop = reportMergeStop(o, { commits: gi.commits, state: state0, cli: CLI });
+  if (reportStop) die(`${reportStop} Nothing was done.`);
   const trackTip = branchTip;
   let tipInBase = containsCommit(trackTip, `refs/heads/${BASE}`);
   // FIXUSER-6 (FR-115): the staged merge's gates were green but its fast-forward failed: the resume lands that tested
