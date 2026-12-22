@@ -46,7 +46,9 @@ When `ravenseat mode` says lite, follow `references/lite-mode.md` instead of the
 ## Fixed rules
 
 - **Agents:** start exactly the `subagent_type` and message `fill`/`start` print (`track` K/U, `track-d` D/D+,
-  `isolation: worktree`, `run_in_background: true`; `model=<m>` means pass `model`). Stand on the base branch.
+  `isolation: worktree`, `run_in_background: true`; `model=<m>` means pass `model`). `effort=<e>` means pass `effort` too when the Agent tool has that parameter; when it
+  has not, leave it out: then only the agent type covers it (`track-d` runs high, `track` medium; low and max have no
+  agent of their own). Stand on the base branch.
 - **Free helpers:** `researcher` (`ravenseat:researcher`), never `general-purpose`. **More than two lookups** to answer
   a question go to a `researcher` on Sonnet; keep only its conclusion, not the reading.
 - **The orchestrator runs at medium effort;** otherwise ask the owner before the loop starts.

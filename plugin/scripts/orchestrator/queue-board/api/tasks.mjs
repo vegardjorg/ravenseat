@@ -19,15 +19,21 @@ import { idOrNull, pidOrNull, cleanText, spaceArgs, errorText } from './writeToo
 
 const require = createRequire(import.meta.url);
 const CATALOG = require('../../lib/catalog.js');
+const CL = require('../../lib/clients/index.js');
+const CLAUNCH = require('../../lib/clientLaunch.js');
 const DESC = require('../../lib/taskDescription.js');
 const FLOG = require('../../lib/findingLog.js');
 const XR = require('../../lib/xreview.js');
 const KK = require('../../lib/queueConfig.js');
 const L = require('../../lib/queueLogic.js');
+const MP = require('../../lib/modelPresets.js');
+const MR = require('../../lib/modelRouting.js');
 const QARCH = require('../../lib/queueArchive.js');
 const QT = require('../../lib/queueTimeline.js');
 const T = require('../../lib/queueBoard.js');
 const TE = require('../../lib/queueTaskEdit.js');
+const TL = require('../../lib/trackLauncher.js');
+const { clientOf } = require('../../lib/taskFields.js');
 
 /**
  * The bulk action from the selection bar. The body: { action, ids[], val, dry, expect, confirm }.
@@ -197,7 +203,7 @@ async function undo(ctx, b) {
 
 /**
  * "Cancel task", "Decline" and "Edit" from the detail panel. The body: { type: 'cancel'|'decline'|'edit', id, reason?,
- * form?: { value?, content_min?, class? }, expect? }. The rules are in lib/queueTaskEdit.js (only waiting and proposed;
+ * form?: { value?, content_min?, class?, description?, model?, effort? }, expect? }. The rules are in lib/queueTaskEdit.js (only waiting and proposed;
  * decline only a proposal; the edit checked with queueLogic.validate). The write is `queue.mjs cancel` or `queue.mjs edit`
  * with --by theBoard (and --expect-changed when the board sends it), both logged in the changelog: the answer has `log`,
  * which "Undo" sends back as { nr } to /api/undo, as after a bulk action.
@@ -344,7 +350,31 @@ function getTask(ctx, req, res, url) {
     history: historyFor(o, QARCH.withArchivedQuestions(queue, ctx.FOLDER)),
     // XR-1: the task's reviews run by hand (lib/xreview.js runs), or null without a pack or import; read-only.
     xreview: xreviewFor(o),
+    // The model and effort: the Edit form's start values and choices, and the card's "Runs with" line.
+    run: runView(o),
   });
+}
+
+/**
+ * The model and effort of a waiting or proposed task: its own choice (null: none), the choices of the Edit form, and the
+ * card's line with what it will run with (lib/queueTaskEdit.js runsWith). null for every other status. The model names
+ * are Claude Code's, so a task for another client gets none to pick from. Read with a fresh config, as the start is.
+ */
+export function runView(o) {
+  if (!TE.EDIT_STATUSES.has(o.status)) return null;
+  const config = KK.config({ fresh: true });
+  L.resetConfig(); // the dispatch reads models.<agent> through the logic's own copy (as api/settings.mjs)
+  const client = clientOf(o) ?? CL.clientIds()[0];
+  // Launched by a command of the project's own (as a fill decides it): that command gets the two values as they are.
+  const own = CLAUNCH.launchable(o, config);
+  const start = (own.agent ? TL.isEnabled(config) : own.ok) ? null : MP.runner(client, (d) => CL.clientFor(d.client).dispatch(d));
+  return {
+    model: o.model ?? null,
+    effort: o.effort ?? null,
+    models: client === CL.clientIds()[0] ? [...L.AGENT_MODELS] : [],
+    efforts: [...MR.EFFORT_LEVELS],
+    text: TE.runsWith(o, config.models, start),
+  };
 }
 
 /** The task's xreview runs with the finding log's sources and verdicts, null when there is none or it cannot be read. */

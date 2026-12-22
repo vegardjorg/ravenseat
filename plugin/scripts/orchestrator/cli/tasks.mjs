@@ -237,7 +237,7 @@ export function cmdAdd() {
   // Lite: `add "<title>" [--mission ...] [--priority N] [--files a,b] [--depends a,b] [--id X] [--by ...]` builds the task from the flags.
   const quickTitle = val('--title') ?? positional(1, [
     '--file', '--json', '--title', '--mission', '--priority', '--files', '--depends', '--id', '--by', '--plan', '--accept',
-    '--description', '--issue', '--risk-first', '--no-criteria-reason', '--expect-changed', '--reason',
+    '--description', '--issue', '--risk-first', '--no-criteria-reason', '--model', '--effort', '--expect-changed', '--reason',
   ])[0];
   let source = val('--file') ? fs.readFileSync(val('--file'), 'utf8') : val('--json');
   // DX-1: lite `--mission -` (and a title `-`) reads the text from stdin; with no title, the first line is the title.
@@ -339,6 +339,14 @@ export function cmdAdd() {
     if (newOnes[0]?.no_criteria_reason != null) die('--no-criteria-reason and "no_criteria_reason" in the task both set it; use one');
     const r = String(val('--no-criteria-reason') ?? '').trim();
     if (r) newOnes[0].no_criteria_reason = r;
+  }
+  // --model <name> and --effort <level>: what the ONE task runs with (lib/modelRouting.js), the same rule as --accept.
+  // The value is checked by validate and stored trimmed below; an empty one is no choice.
+  for (const k of ['model', 'effort']) {
+    if (!a.includes(`--${k}`)) continue;
+    if (newOnes.length !== 1) die(`--${k} sets the ${k} of one task; with several, put "${k}" in each task`);
+    if (newOnes[0]?.[k] != null) die(`--${k} and "${k}" in the task both set it; use one`);
+    newOnes[0][k] = require('./lib/queueTaskEdit.js').flagText(val(`--${k}`));
   }
   // --issue 12 | owner/name#12 (GH-2, lib/issueLink.js): the ONE task's link to a GitHub issue, the same rule as
   // --description. A bare number takes the repo from the origin remote.

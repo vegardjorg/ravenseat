@@ -20,6 +20,8 @@ node scripts/orchestrator/queue.mjs add --json '{"id":"A-1",...}' [--approved] [
      panel and info, never in the mission. Over 320 characters: one WARNING line, saved anyway.
      --risk-first "<assumption>" (one task only): its riskiest assumption (field risk_first, lib/riskFirst.js); the
      mission tells the track to test it first and stop with PARTIAL if it fails. Locked after the start.
+     --model <name> --effort low|medium|high|max (one task only): what it runs with (fields model and effort,
+     lib/modelRouting.js). Without them the task type's setting applies, else the default.
 
 node scripts/orchestrator/queue.mjs add --file <task.json> --plan <PL-id>   (links tasks without their own `plan` to
      the plan entry; an unknown or merged entry is refused, the project is taken from the entry when missing, and the entry
