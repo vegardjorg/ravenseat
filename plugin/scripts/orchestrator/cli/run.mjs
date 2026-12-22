@@ -1193,7 +1193,7 @@ export function handRunDoneLine(o, { attempt = null, report = null, cli = 'raven
   const release = `${cli} release ${o.id} gives the task up`;
   if (reportOnly(o))
     return (
-      `Done (class ${o.class}: a report, no commits, nothing to merge): when ${report ?? 'track-result.md'} is saved with ` +
+      `Done (class ${o.class}: a report, no commits, nothing to merge): when ${report ?? 'the report'} is saved with ` +
       `${doneResult(attempt)} as its first line, say so in Claude Code (it runs ${cli} receive ${o.id}, then ${cli} set ${o.id} done; ${release}).`
     );
   return `When the report is saved, say so in Claude Code (it runs ${cli} deliver ${o.id}; ${release}).`;
