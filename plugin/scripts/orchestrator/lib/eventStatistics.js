@@ -456,12 +456,12 @@ function reviewersOfRound(o, r) {
   const given = (Array.isArray(r?.from) ? r.from : []).filter((x) => x && x !== DONE_WHEN);
   if (given.length) return [...new Set(given)];
   if (!/^review-[HM]$/.test(String(r?.cause ?? ''))) return [];
-  const t = Date.parse(r?.time ?? '');
+  const t = Date.parse(r?.time ?? ''); // node-safety-ok: NaN is checked with Number.isFinite in the loop
   const out = new Set();
   for (const x of Array.isArray(o?.review_items) ? o.review_items : []) {
     if (!x || (x.severity !== 'H' && x.severity !== 'M') || x.mark === 'defer' || !FIX_KINDS.has(x.disposition?.kind)) continue;
-    const added = Date.parse(x.added ?? '');
-    const closed = Date.parse(x.closed ?? '');
+    const added = Date.parse(x.added ?? ''); // node-safety-ok: checked with Number.isFinite below
+    const closed = Date.parse(x.closed ?? ''); // node-safety-ok: checked with Number.isFinite below
     if (Number.isFinite(t) && ((Number.isFinite(added) && added > t) || (Number.isFinite(closed) && closed < t))) continue;
     if (typeof x.reviewer === 'string' && x.reviewer) out.add(x.reviewer);
     for (const k of [x.key, ...(Array.isArray(x.also) ? x.also : [])]) {
