@@ -71,6 +71,8 @@ describe('receive: claims and fix round limits, wired', () => {
       depends_on: [],
       waiting_on: [],
       owned_files: ['src/a.ts', 'src/b.ts'],
+      acceptance: ['a is exported', 'z is exported'],
+      bonus: [{ time: new Date(Date.now() - 3_500_000).toISOString(), text: 'Also export b.' }],
       started: new Date(Date.now() - 3_600_000).toISOString(),
       branch: 'queue/A',
       migr_block: null,
@@ -121,6 +123,8 @@ describe('receive: claims and fix round limits, wired', () => {
     expect(r1.out).toMatch(/WARN claim \(A\): the RESULT line says gates=OK/);
     expect(r1.out).not.toMatch(/adds or changes tests/);
     expect(r1.out).toContain('Gates GREEN');
+    // COVERAGE-LEDGER-1: the report has no judgement.json beside it: one NOTE, and receive goes on.
+    expect(r1.out).toMatch(/NOTE coverage \(A\): no judgement\.json/);
 
     // 2. Receive's own green run on the tip is in the time log, marked as evidence, so it never stands behind the claim.
     const rows = fs
@@ -130,8 +134,17 @@ describe('receive: claims and fix round limits, wired', () => {
       .map((l) => JSON.parse(l) as Record<string, unknown>);
     expect(rows.filter((r) => r.event === 'gate')).toEqual([expect.objectContaining({ evidence: true, ok: true, track: 'A' })]);
     report(`${RES}\n\n# Report A again\n`);
+    fs.writeFileSync(path.join(scratch, 'A', 'judgement.json'), JSON.stringify({ acceptance: ['MET: src/a.ts:1', 'MET: src/z.ts:1'] }));
     const r2 = run('receive', 'A');
     expect(r2.code).toBe(0);
+    // COVERAGE-LEDGER-1: MET on an unchanged file and an unanswered bonus line are lines, in the package too, no stop.
+    const coverage = [/WARN coverage \(A\): acceptance criterion 2 says MET but cites src\/z\.ts/, /WARN coverage \(A\): bonus line 1 has no answer/];
+    const pack = fs.readFileSync(path.join(scratch, 'rev-A', '00-package.md'), 'utf8');
+    for (const re of coverage) {
+      expect(r2.out).toMatch(re);
+      expect(pack).toMatch(re);
+    }
+    expect(r2.out).not.toMatch(/acceptance criterion 1 /);
     expect(r2.out).toMatch(/WARN claim \(A\): the RESULT line says gates=OK/);
 
     // 3. A fix round, the base merged into the branch (the documented conflict path), then the fix itself.

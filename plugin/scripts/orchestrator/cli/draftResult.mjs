@@ -14,8 +14,8 @@
 //        <id> may be a fix round's track name <id>-r<N>: the queue task <id> is used (DRAFT-RESULT-FIX-1).
 //   ravenseat draft-result [<id>] --judgement <json file> [same options]
 //        DRAFT-WRITE-1: the whole report in one call. The track Writes one small JSON (status, summary, ownerQuestions,
-//        assumptions, deviations, evidence, wire, gate, door, blast, probe, edge, acceptance, notRun, suspicious,
-//        append) and this builds track-result.md from it and the facts above, then prints the RESULT line and any
+//        assumptions, deviations, evidence, wire, gate, door, blast, probe, edge, acceptance, bonus, notRun,
+//        suspicious, append) and this builds track-result.md from it and the facts above, then prints the RESULT line and any
 //        warnings, so the track needs no Read or Edit of the file. A draft or an earlier judgement report is rebuilt;
 //        a hand-written one is copied to track-result.hand.md first, then replaced. Rules: lib/draftResult.js buildReport.
 // The rules (what counts as proven, the format) are in lib/draftResult.js.
@@ -119,6 +119,7 @@ export function cmdDraftResult() {
     tests,
     migr: DR.migrRange(changed, MIGR.folder ?? null),
     acceptance: o.acceptance ?? null,
+    bonus: require('./lib/receiveClaims.js').bonusAsks(o),
     cls: o.class,
   };
 

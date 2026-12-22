@@ -252,7 +252,7 @@ again):
 The answer is at most about 1,500 characters: the RESULT line, at most 5 lines, then the path to `track-result.md`. In
 `track-result.md`: each finding fixed (file:line) or why not, **owner questions** and
 **Assumptions** in their own sections ("none" when there were none), the `WIRE` lines, and for each acceptance
-criterion in the track block how it is met. Also `Door: one-way` or `Door: two-way` (one-way:
+criterion in the track block how it is met (`acceptance`; new bonus lines: `bonus`). Also `Door: one-way` or `Door: two-way` (one-way:
 hard to undo) and `Blast radius: <one word>` (what breaks if it is wrong), each on its own line; never a guard.
 A fixed bug another change could easily repeat gets one line `GATE <failure class> @ <file:line>`. If the file is
 refused, put the `GATE` and `EVIDENCE` lines and the owner questions in the answer, and say the file was refused.
@@ -271,8 +271,8 @@ waits for), `door` (`one-way`: hard to undo, or `two-way`) and `blast` (one word
 **Known bugs:** a fixed bug another change could easily repeat gets a `gate` entry `GATE <failure class> @ <file:line>`
 (`GATE a fetch result used without checking the error @ src/api.js:42`) or `GATE <class> @ <file:line> | <one sentence>`
 with a class from the reviewers' list (`unchecked-error`, `access-control`, ... `other`); a one-off (a typo): none.
-When the track block has **Acceptance criteria (fixed, do not change)**, `acceptance` says for each one, in order, how
-it is met (file:line or test).
+`acceptance` answers each of the **Acceptance criteria (fixed, do not change)** and `bonus` each **Bonus** line (`-` for a
+note), in order: `MET` (file:line or test), or `PARTIAL` or `MISSING` with the reason.
 <!-- /when -->
 <!-- when: gate -->
 **Gate tasks (label `gate`, title `Gate: <failure class>`):** red first. Show the new check failing on the original
