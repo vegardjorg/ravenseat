@@ -431,9 +431,46 @@ describe('MERGE-GIT-ONCE-1: the batch asks git each fact once per phase, and a f
     r.forget('queue/B');
     r.changesOf(r.tipOf('queue/B').tip);
     expect(calls.filter((c) => c.startsWith('diff'))).toHaveLength(2);
-    // cmdMergeBatch (cli/merge.mjs) forgets the tip after it read the task anew and before the task's facts.
-    const src = fs.readFileSync(path.resolve(__dirname, '..', '..', '..', '..', 'plugin', 'scripts', 'orchestrator', 'cli', 'merge.mjs'), 'utf8');
-    expect(src).toMatch(/const o = plan \? listed : \(read\(\)[^\n]*\n(?:\s*\/\/[^\n]*\n)*\s*if \(!plan\) shared\.branches\.forget\(o\.branch \?\? branchFor\(o\.id\)\);\n\s*const f = batchFacts\(o,/);
+  });
+
+  // The turn cmdMergeBatch gives each task (cli/merge.mjs taskTurn), over the real branchReads.
+  it.each([
+    ['queue/B', 'queue/B'],
+    ['', 'queue/B'], // no branch recorded: the task's own name, for the read and for the forget
+  ])('taskTurn: a run reads the record, then the tip, after a receive that just ended (branch "%s"); a plan keeps its one read', async (branch, ref) => {
+    const { taskTurn } = await import('../../../../plugin/scripts/orchestrator/cli/merge.mjs');
+    const line = `rev-list refs/heads/main..refs/heads/${ref}`;
+    const turn = (plan: boolean) => {
+      const answers = { [line]: `${T1}\n` };
+      const branches = reads(fakeGit(answers).git);
+      branches.tipOf(ref); // read first as the sibling of another task
+      const order: string[] = [];
+      const listed = { id: 'B', branch, round: 1 };
+      const r = taskTurn(listed, {
+        plan,
+        branches,
+        receiving: (id: string) => (order.push(`receive ${id}`), null),
+        fresh: () => {
+          order.push('record');
+          answers[line] = `${T2}\n${T1}\n`; // the receive that ended moved the branch and wrote a new record
+          return { ...listed, round: 2 };
+        },
+        facts: (o: { round: number }, receiving: unknown) => ({ round: o.round, receiving, tip: branches.tipOf(ref).tip }),
+      });
+      return { order, f: r.f, round: r.o.round };
+    };
+    expect(turn(false)).toEqual({ order: ['receive B', 'record'], f: { round: 2, receiving: null, tip: T2 }, round: 2 });
+    expect(turn(true)).toEqual({ order: ['receive B'], f: { round: 1, receiving: null, tip: T1 }, round: 1 });
+  });
+
+  it('lastBaseStop: a base git cannot read right before the fast-forward keeps the green batch for --resume; it is never read as moved', async () => {
+    const { lastBaseStop } = await import('../../../../plugin/scripts/orchestrator/cli/merge.mjs');
+    const at = (answers: Record<string, string | Answer>) => lastBaseStop(BM.baseNow(fakeGit(answers).git, 'refs/heads/main'), T1);
+    const unread = at({});
+    expect(unread).not.toHaveProperty('moved');
+    expect(unread.unread).toMatch(/^NOT MERGED: git could not read \S+ right before the fast-forward\. \S+ is untouched\. .*merge --batch --resume lands the green batch\.$/);
+    expect(at({ 'for-each-ref': `${T1} *\n` })).toBeNull();
+    expect(at({ 'for-each-ref': `${T2} *\n` })).toEqual({ moved: T2 });
   });
 
   it("foreignOwnersOf: a sibling's diff is read only when its owned files meet the task's, with the answer foreignOwners gives", () => {

@@ -13,7 +13,8 @@
 //                       steps, LINT-PACK-PROD-1 G2): a UTF-8 BOM breaks the parse.
 //   date-parse-nan      Date.parse without Number.isFinite/isNaN in the same expression, or on the name or dotted
 //                       path it is assigned to (also through a ternary) in the next statement (past an `else` branch
-//                       that sets the same name, G4), or as the first use of a name declared with it.
+//                       that sets the same name, G4), or as the first use of a name declared with it, or a list that goes straight
+//                       into .filter(Number.isFinite) (INSP-89).
 //   detached-no-error   a detached start (`detached: true` in the options of a spawn-like call, also inside
 //                       hiddenStart or in a variable the call takes) whose child gets no 'error' listener: a missing binary throws ENOENT in the parent
 //                       later, uncaught (LINT-PACK-PROD-1 P2; hook-time.mjs H1). A child handed on (returned, passed to
@@ -55,7 +56,7 @@ const HINTS = {
   'spawn-unchecked': 'check the result first: if (r.error || r.status !== 0) ... before reading r.stdout',
   'json-bom':
     'a UTF-8 BOM breaks this parse: use parseJson from lib/stateFile.js on the text, or readJson from lib/store/fileBackend.js',
-  'date-parse-nan': 'Date.parse gives NaN on a bad date: check it with Number.isFinite (or isNaN) before use',
+  'date-parse-nan': 'Date.parse gives NaN on a bad date: check it with Number.isFinite (or isNaN) on the same line or the next statement, or drop it from a list with .filter(Number.isFinite)',
   'detached-no-error': "add child.on('error', ...) to the detached child: a failed start (ENOENT) is thrown uncaught otherwise",
 };
 
@@ -457,6 +458,7 @@ function dateFindings(b, push) {
     let end = b.indexOf('\n', close);
     if (end < 0) end = b.length;
     if (checked.test(b.slice(lineStart, end))) continue;
+    if (nanFiltered(b, m.index)) continue;
     const target = assignedTarget(b, m.index);
     if (target) {
       const x = target
@@ -474,6 +476,22 @@ function dateFindings(b, push) {
       if (checkedAtFirstUse(b, m.index, from, x)) continue;
     }
     push(m.index, 'date-parse-nan');
+  }
+}
+
+/**
+ * INSP-89: is the value at pos an element of a list (an array literal, or what a `.map(...)` gives) that goes straight
+ * into `.filter(Number.isFinite)`? Then no NaN is left. A value used on the way (`use(HERE)`, `{ ms: HERE }`) is not.
+ */
+function nanFiltered(b, pos) {
+  for (let at = pos; ; ) {
+    const open = enclosingOpen(b, at);
+    if (open < 0 || b[open] === '{') return false;
+    if (b[open] === '(' && calleeAt(b, open)?.name !== 'map') return false;
+    if (b[open] === '[' && /[\w$)\]]\s*$/.test(b.slice(Math.max(0, open - 20), open))) return false; // a lookup, x[HERE]
+    const close = statementsEnd(b, at, Infinity);
+    if (/^\s*\.\s*filter\s*\(\s*(?:Number\s*\.\s*)?isFinite\s*\)/.test(b.slice(close + 1, close + 200))) return true;
+    at = open;
   }
 }
 
