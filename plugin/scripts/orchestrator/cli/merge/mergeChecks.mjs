@@ -307,8 +307,8 @@ export function receiveRunningStop(id, { folder = FOLDER, alive = null } = {}) {
  * folder, then with `folder: true`) the disk would not read (EBUSY, EPERM, EMFILE): its age says nothing, a receive that has run for minutes can
  * hold it. None of them when the folder or the file is gone.
  */
-function readClaims(id, folder, live) {
-  const dir = path.join(folder, 'receive-claims');
+function readClaims(id, dataFolder, live) {
+  const dir = path.join(dataFolder, 'receive-claims');
   const end = `--${String(id).replace(/[^\w.-]+/g, '_')}.json`;
   let names = [];
   try {
