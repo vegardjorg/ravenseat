@@ -28,6 +28,7 @@ const L = require('../../../../plugin/scripts/orchestrator/lib/queueLogic') as {
   ) => { block: Block; closed: Block | null; kept: boolean } | { error: string };
   closeBlock: (o: Task, option?: { now?: number }) => Block | null;
   blockerSummary: (queue: { tasks: Task[] }, option?: { now?: number; days?: number }) => Row[];
+  setStatus: (o: Task, status: string, now?: string) => unknown;
   blockerLines: (summary: Row[], option?: { days?: number }) => string[];
 };
 
@@ -115,6 +116,30 @@ describe('blocker reasons (pure)', () => {
     expect(lines[1]).toMatch(/^\s+gate-red\s+2\s+26 h 0 min$/);
     expect(lines[2]).toContain('(1 open)');
     expect(L.blockerLines([], { days: 3 })).toEqual(['No blockers recorded in the last 3 days.']);
+  });
+
+  it('STATS-MEASURE-1: a task that goes done with an open block closes it at done, and no further days count', () => {
+    const o: Task = { id: 'A', status: 'review', blocks: [{ code: 'gate-red', from: iso(NOW - 3 * H) }] };
+    L.setStatus(o, 'done', iso(NOW - H));
+    expect(o.blocks).toEqual([{ code: 'gate-red', from: iso(NOW - 3 * H), to: iso(NOW - H) }]);
+    for (const now of [NOW, NOW + 48 * H])
+      expect(L.blockerSummary({ tasks: [o] }, { now, days: 7 })).toEqual([{ code: 'gate-red', count: 1, ms: 2 * H, open: 0 }]);
+  });
+
+  it('STATS-MEASURE-1: the block ends at the first step out of it when a fix round ran before done, closed or left open', () => {
+    const task = (): Task => ({
+      id: 'A',
+      status: 'review',
+      // The first round came before the block and does not end it.
+      resumed: [{ time: iso(NOW - 40 * H) }, { time: iso(NOW - 29 * H) }, { time: iso(NOW - 10 * H) }],
+      blocks: [{ code: 'gate-red', from: iso(NOW - 30 * H) }],
+    });
+    const closed = task();
+    L.setStatus(closed, 'done', iso(NOW));
+    expect(closed.blocks![0].to).toBe(iso(NOW - 29 * H));
+    // An old done task whose block was never closed gives the same time.
+    const old = { ...task(), status: 'done', done: iso(NOW) };
+    for (const o of [closed, old]) expect(L.blockerSummary({ tasks: [o] }, { now: NOW, days: 7 })[0].ms).toBe(H);
   });
 });
 

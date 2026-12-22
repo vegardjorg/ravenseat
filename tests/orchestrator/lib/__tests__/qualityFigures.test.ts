@@ -111,7 +111,7 @@ describe('right first time', () => {
       to: T0 + DAY / 2,
     });
     expect(empty.rightFirstTime).toMatchObject({ merged: 0, rate_pct: null, defects_per_10: null, interventions_per_10: null });
-    expect(empty.reviewers).toEqual({ tasks: 0, rows: [], fix_rounds: 0, attributed: 0, hints: [] });
+    expect(empty.reviewers).toEqual({ tasks: 0, rows: [], fix_rounds: 0, attributed: 0, review_rounds: 0, measured: false, hints: [] });
     // A result from before the quality figures (no such keys) still prints the old lines only.
     // gatesTwice (CI-1) is newer still, so an old result lacks it as well.
     const { rightFirstTime, autonomy, reviewers, inflow, gatesTwice, ...old } = ES.flowStatistics({ tasks: [] }, [], window);
@@ -183,12 +183,61 @@ describe('reviewer hit rate', () => {
     );
     // 9 runs: under the threshold.
     expect(ES.reviewerStatistics({ tasks: tasks(9, true) }, window).hints).toEqual([]);
-    // No fix round says where it came from: no hint (every type would look useless), and the line says how to record it.
+    // No fix round says where it came from: one "not measured" line, never a "0 fixes" hint per type.
     const unknown = ES.reviewerStatistics({ tasks: tasks(10, false) }, window);
-    expect(unknown.hints).toEqual([]);
+    expect(unknown.hints).toEqual(['reviewer fixes not measured: 0 of 1 review fix round(s) name a reviewer']);
     expect(ES.flowLines(ES.flowStatistics({ tasks: tasks(10, false) }, [], window), 'x').join('\n')).toContain(
-      'fix rounds attributed 0 of 1, ravenseat resume --from records it',
+      'fix rounds attributed 0 of 1, ravenseat resume --from or the review items record it',
     );
+  });
+
+  it('STATS-MEASURE-1: a review round without `from` takes its reviewers from the review items open at the round', () => {
+    const item = (key: string, more: object = {}) => ({
+      key,
+      severity: key.includes(':L') ? 'L' : 'M',
+      reviewer: key.split('#')[0],
+      added: at(1000),
+      closed: at(5000),
+      disposition: { kind: 'fixed' },
+      ...more,
+    });
+    const round = { reason: 'fix', cause: 'review-M', time: at(2000) };
+    const o = {
+      id: 'A',
+      status: 'done',
+      done,
+      resumed: [round, { reason: 'fix', cause: 'gate-red', time: at(2500) }],
+      review_items: [
+        item('reviewer-tests#1:M1', { also: ['reviewer-gap#1:M2'] }),
+        item('reviewer-docs#1:L1'), // an L item causes no fix round
+        item('reviewer-security#2:M1', { added: at(3000) }), // found after the round
+        item('reviewer-design#1:M1', { closed: at(1500) }), // closed before the round
+        item('reviewer-light#1:M1', { disposition: { kind: 'rejected' } }),
+      ],
+      cost: { agents: [agent('reviewer-tests', { H: 0, M: 1, L: 0 }), agent('reviewer-gap', { H: 0, M: 1, L: 0 })] },
+    };
+    expect(ES.reviewersOfRound(o, round).sort()).toEqual(['reviewer-gap', 'reviewer-tests']);
+    // `from` wins when it is given; a gate-red round names nobody and is no review round.
+    expect(ES.reviewersOfRound(o, { ...round, from: ['reviewer-docs'] })).toEqual(['reviewer-docs']);
+    const rv = ES.reviewerStatistics({ tasks: [o] }, window);
+    expect(rv).toMatchObject({ fix_rounds: 2, attributed: 1, review_rounds: 1, measured: true });
+    expect(rv.rows.map((r: { type: string; fixes: number }) => [r.type, r.fixes])).toEqual([['reviewer-tests', 1], ['reviewer-gap', 1]]);
+  });
+
+  it('STATS-MEASURE-1: a window with no attributable fix round gives no "0 fixes" hint, nor do a few stray ones', () => {
+    const tasks = (named: number) =>
+      Array.from({ length: 12 }, (_, i) => ({
+        id: `D${i}`,
+        status: 'done',
+        done,
+        resumed: [{ reason: 'fix', cause: 'review-M', time: at(2000), ...(i < named ? { from: ['reviewer'] } : {}) }],
+        cost: { agents: [agent('reviewer-docs', { H: 0, M: 1, L: 0 })] },
+      }));
+    for (const named of [0, 2])
+      expect(ES.reviewerStatistics({ tasks: tasks(named) }, window).hints).toEqual([
+        `reviewer fixes not measured: ${named} of 12 review fix round(s) name a reviewer`,
+      ]);
+    expect(ES.reviewerStatistics({ tasks: tasks(6) }, window).hints).toEqual(['reviewer-docs: 0 fixes in 12 runs']);
   });
 });
 
