@@ -487,7 +487,7 @@ function breakdownLines(b, label) {
         r.types.slice(0, 4).map((t) => `${t.type} ${usd(t.usd)}`).join(', '),
     );
   if (b.assumed_usd > 0)
-    out.push(`  priced at an assumed price (a model version with no price of its own; set prices in queue.config.json):${usd(b.assumed_usd)}`);
+    out.push(`  priced at an assumed price (a model version with no price of its own; set prices in queue.config.json): ${usd(b.assumed_usd)}`);
   return out;
 }
 

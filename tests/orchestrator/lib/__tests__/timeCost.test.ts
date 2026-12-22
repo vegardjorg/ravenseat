@@ -94,12 +94,51 @@ describe('price rows per version (COST-OPUS56-1)', () => {
     }
   });
 
+  // Every model on the price page of 2026-12-22: input, output, 5 min write, 1 h write, cache read (Haiku 5.5: up to 100K).
+  it.each([
+    ['claude-fable-5-2', 8, 40, 10, 16, 0.2],
+    ['claude-mythos-5-2', 8, 40, 10, 16, 0.2],
+    ['claude-fable-5-1', 10, 50, 12.5, 20, 0.25],
+    ['claude-mythos-5-1', 10, 50, 12.5, 20, 0.25],
+    ['claude-fable-5', 10, 50, 12.5, 20, 1],
+    ['claude-mythos-5', 10, 50, 12.5, 20, 1],
+    ['claude-opus-5-6', 4, 20, 5, 8, 0.2],
+    ['claude-opus-5-5', 4, 20, 5, 8, 0.2],
+    ['claude-opus-5', 5, 25, 6.25, 10, 0.5],
+    ['claude-opus-4-8', 5, 25, 6.25, 10, 0.5],
+    ['claude-opus-4-7', 5, 25, 6.25, 10, 0.5],
+    ['claude-opus-4-6', 5, 25, 6.25, 10, 0.5],
+    ['claude-opus-4-5', 5, 25, 6.25, 10, 0.5],
+    ['claude-opus-4-1', 15, 75, 18.75, 30, 1.5],
+    ['claude-opus-4', 15, 75, 18.75, 30, 1.5],
+    ['claude-sonnet-5-6', 2, 10, 2.5, 4, 0.1],
+    ['claude-sonnet-5-5', 2, 10, 2.5, 4, 0.1],
+    ['claude-sonnet-5', 2, 10, 2.5, 4, 0.2],
+    ['claude-sonnet-4-6', 3, 15, 3.75, 6, 0.3],
+    ['claude-sonnet-4-5', 3, 15, 3.75, 6, 0.3],
+    ['claude-sonnet-4', 3, 15, 3.75, 6, 0.3],
+    ['claude-haiku-5-5', 0.1, 0.5, 0.125, 0.2, 0.01],
+    ['claude-haiku-4-5', 1, 5, 1.25, 2, 0.1],
+  ])('%s has the five prices of the price page, also with a date', (id, input, output, cache_5m, cache_1h, cache_read) => {
+    for (const x of [id, `${id}-20250805`]) {
+      const p = T.priceFor(x);
+      expect(p.known, x).toBe(true);
+      for (const [k, v] of Object.entries({ input, output, cache_5m, cache_1h, cache_read }))
+        expect(p.price[k], `${x} ${k}`).toBeCloseTo(v, 6);
+    }
+  });
+
+  it('the Opus 4.1 and 4 row takes no other 4.x version', () => {
+    for (const id of ['claude-opus-4-2', 'claude-opus-4-10', 'claude-opus-4-19'])
+      expect(T.priceFor(id), id).toMatchObject({ family: 'opus', known: false });
+  });
+
   it('a version with no row of its own in a known family gives known: false, at the family price', () => {
     for (const [id, family] of [
       ['claude-opus-5-7', 'opus'],
       ['claude-opus-6', 'opus'],
       ['claude-opus-5-7-20270101', 'opus'],
-      ['claude-opus-5-50', 'opus-5-5'],
+      ['claude-opus-5-50', 'opus'],
       ['claude-sonnet-5-7', 'sonnet-5'],
       ['claude-sonnet-6', 'sonnet'],
       ['claude-haiku-5-9', 'haiku-5'],

@@ -1,1 +1,1 @@
-Fixed: Opus 5.6 and Sonnet 5.6 usage is priced from the price list (it was shown too high), and a model version without a price of its own is marked as assumed.
+Fixed: Opus 5.6, Sonnet 5.6, Opus 4.1 and Opus 4 usage is priced from the price list (Opus 5.6 was shown too high, Opus 4.1 and 4 too low), and a model version without a price of its own is marked as assumed.
