@@ -1,12 +1,13 @@
 // precheckRegisters.test.mjs: scripts/precheck-guards.mjs checkRegisters (PRECHECK-REGISTERS-1; INSP-66, INSP-68) on a
-// throw-away repo with small stand-in registers, plus the pure scans in scripts/lib/repoGuardScans.mjs. No process is started.
+// throw-away repo with small stand-in registers, plus the pure scans in scripts/lib/repoGuardScans.mjs. The one process is esbuild's, which
+// reads the TypeScript of the register tests (checkRegisterCases).
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
-import { canonRels, checkDocDrift, checkFiles, checkPathLists, checkRegisters } from '../precheck-guards.mjs';
+import { canonRels, checkDocDrift, checkRegisterCases, checkFiles, checkPathLists, checkRegisters, REGISTER_TESTS } from '../precheck-guards.mjs';
 import { docKeys, missingDocRows, unlistedSinks } from '../lib/repoGuardScans.mjs';
 
 let repo;
@@ -364,5 +365,147 @@ describe('the pure scans', () => {
     const reg = { WRITES: /writeFileSync\(/, AGENT_TEXT: /tailOf\(/, SINKS: [{ file: 'lib/a.js' }] };
     const mods = ['lib/a.js', 'lib/sinkRegister.js', 'lib/b.js'].map((file) => ({ file, text: WRITER }));
     expect(unlistedSinks(mods, reg)).toEqual(['lib/b.js: writes files and reads agent text, but has no row in lib/sinkRegister.js']);
+  });
+});
+
+// GUARD-GATE-FAST-1: npm run test:guards runs the four register test files as plain Node (checkRegisterCases). A broken
+// sample of each rule: the real repo with the modules and texts below in place of its own.
+/** `node:fs` where a file whose path ends on a key of `texts` reads as the value makes it, and one in `gone` is not there. */
+function fsWith(texts, gone = []) {
+  const slashed = (f) => String(f).replace(/\\/g, '/');
+  return {
+    ...fs,
+    existsSync: (f) => !gone.some((g) => slashed(f).endsWith(g)) && fs.existsSync(f),
+    readFileSync: (f, ...a) => {
+      const text = fs.readFileSync(f, ...a);
+      const key = Object.keys(texts).find((k) => slashed(f).endsWith(k));
+      return key ? texts[key](text) : text;
+    },
+  };
+}
+/** A swap for checkRegisterCases: the modules by the end of their id. */
+const tree = (modules, texts = {}, gone = []) => (id, real) => {
+  if (id === 'node:fs') return fsWith(texts, gone);
+  const key = Object.keys(modules).find((k) => id.endsWith(k));
+  return key ? { ...real, ...modules[key](real) } : real;
+};
+const rows = (R, change) => R.SETTINGS.map((r) => ({ ...r, ...change(r) }));
+const DASH = '—';
+
+const TREES = {
+  // Every row says too little or the opposite of what it said.
+  rows: tree({
+    'settingsRegistry.js': (R) => ({
+      SETTINGS: rows(R, (r) => ({
+        category: r.category === 'gates' ? 'board' : 'gates', level: r.level === 'basic' ? 'advanced' : 'basic', modes: r.modes.length > 1 ? ['full'] : ['lite', 'full'], type: 'odd', store: 'odd',
+        title: '', explanation: `x${DASH}`, choices: [], weakens: r.weakens ? (v, s) => !r.weakens(v, s) : () => true, protects: 'two. lines', whyNot: null, requires: [r.key], tip: undefined, advise: undefined,
+      })),
+      CATEGORIES: R.CATEGORIES.slice(1).map((c) => ({ ...c, title: '', note: 7 })),
+      LABELS: {}, REQUIRES: { 'no.such.row': ['x'] }, TIPS: { ...R.TIPS, 'limits.nightWindow': `Default: never. <b>${DASH}`, 'limits.maxConcurrent': 'x' },
+      CORE: [...R.CORE, 'agentPushBlock.enabled', 'agentPushBlock.enabled', 'ownerFirst.enabled', 'ownerQuestions.popup', 'locks'],
+      PUBLIC_SETTINGS: [...R.PUBLIC_SETTINGS, ...R.PUBLIC_SETTINGS], isPublic: () => true,
+      TUNABLE: [...R.TUNABLE, ...R.TUNABLE, 'mode'], isTunable: () => false, ADVISED_SETTINGS: [],
+      rowFor: (k) => ({ ...R.rowFor(k), store: 'queue', tip: 'x' }),
+    }),
+    'settingsView.js': (V) => ({ doctorRows: () => [], parseValue: () => ({ value: 1 }), internalSet: () => [{ key: 'locks', keep: false, segs: ['locks'] }], optionsOf: () => [], removeJsonText: V.removeJsonText }),
+    'sessionLogSize.js': () => ({ thresholdBytes: () => 1, DEFAULT_MB: 1 }),
+    'ownerWait.js': () => ({ awayOfferLine: () => '' }),
+  }),
+  // A setting, a limit and a default without a row, a row twice, and code and docs that do not follow the registry.
+  code: tree(
+    {
+      'settingsRegistry.js': (R) => ({ SETTINGS: [...R.SETTINGS, R.SETTINGS[0], { ...R.SETTINGS[1], key: 'zz.seededDeadKey' }] }),
+      'queueConfig.js': (Q) => ({ STANDARD: { ...Q.STANDARD, zzNew: 1 }, FEATURES: { ...Q.FEATURES, zzNew: true }, RETIRED_SETTINGS: { ...Q.RETIRED_SETTINGS, mode: 'x' } }),
+      'logic/guards.js': (G) => ({ LIMIT_NAME: [...G.LIMIT_NAME, 'zzNew'] }),
+      'logic/base.js': (L) => ({ DEFAULT_LIMITS: { ...L.DEFAULT_LIMITS, maxConcurrent: 99, nightWindow: '22-07' } }),
+      'sinkRegister.js': (S) => ({ SINKS: S.SINKS.slice(1).map((s, i) => (i ? s : { ...s, file: 'lib/gone.js' })) }),
+      'storeText.js': () => ({ forStore: (t) => ({ text: t, withheld: false, count: 0 }) }),
+      'doneCheck.js': () => ({ tailOf: (t, n) => t.split('\n').slice(-n) }),
+    },
+    {
+      'docs/queue/configuration.md': (t) => t.replace('\n### ', '\n### No such group '),
+      'docs/guide.md': () => '',
+      'cli/kickstart.mjs': (t) => `${t}\nguardWeakening();`,
+      'lib/tidy.js': (t) => `${t}\ncfg.client?.canary;`,
+      'queue-board/board/settings.js': (t) => t.replace('const OWN_SECTION = {', "const OWN_SECTION = {\n  'zz.seeded': 'Gone',"),
+      // The instructions: too long, and without what they must say.
+      'plugin/CLAUDE.queue.md': () => DASH.repeat(6800),
+      'SKILL.md': () => `---\ndescription: ${'d'.repeat(6500)}\n---\n${`${DASH}\n`.repeat(6000)}`,
+      'mission-template.md': (t) => t + 'x'.repeat(16550),
+      'skill-queue-details.md': () => '',
+      'skill-setup-details.md': () => '',
+      'skill-add-details.md': () => '',
+      'reference.md': () => '',
+    },
+  ),
+  // What the two above hide: another rule stopped the case first.
+  rest: tree(
+    {
+      'settingsRegistry.js': (R) => ({
+        SETTINGS: [...rows(R, (r) => ({ choices: r.type === 'choice' ? ['zz'] : r.choices, category: r.requires ? 'zz' : r.category, explanation: 'x', defaultByMode: null })), { ...R.SETTINGS[0], key: 'compact.focus' }],
+        PUBLIC_SETTINGS: R.PUBLIC_SETTINGS.map((r) => ({ ...r, tip: undefined })),
+      }),
+      'queueConfig.js': (Q) => ({ STANDARD: { ...Q.STANDARD, permissions: { ...Q.STANDARD.permissions, tests: true } } }),
+    },
+    { 'docs/queue/configuration.md': (t) => t.replace('| `mode`', '| `no.mode`') },
+  ),
+};
+
+/** One green run of every case for the tests below: { names, said, problems }. */
+let green;
+const greenRun = () => (green ??= (async () => {
+  const names = [];
+  const said = [];
+  const problems = await checkRegisterCases(undefined, undefined, { ran: (n) => names.push(n), say: (l) => said.push(l) });
+  return { names, said, problems };
+})());
+
+/** They try the helpers inside the test file on texts of their own, so no broken repo can turn them red. */
+const NOT_ON_THE_REPO = ['> red on a planted read or printed name', '> autonomi-RV13 L1: an excuse covers', '> red on a seeded dead row'];
+
+describe('the register tests without vitest (checkRegisterCases)', () => {
+  it('green on this repo: every case of the four files runs, and the line says how many', async () => {
+    const { names, said, problems } = await greenRun();
+    expect(problems).toEqual([]);
+    expect(said).toEqual([`register tests: ${names.length} cases in 4 files green`]);
+    // Every case the texts declare: each `it(` once, each `it.each(` at least once.
+    for (const f of REGISTER_TESTS) {
+      const text = fs.readFileSync(f, 'utf8');
+      for (const m of text.matchAll(/^\s*it\((['"])(.*?)\1, /gm)) expect(names.some((n) => n.endsWith(`> ${m[2].replace(/\\(.)/g, '$1')}`)), m[2]).toBe(true);
+    }
+    expect(names.length).toBeGreaterThan(130);
+  }, 60_000);
+
+  it('red: a broken sample of every rule in the four files is a problem line with its file and case', async () => {
+    const { names } = await greenRun();
+    const out = [];
+    for (const swap of Object.values(TREES)) out.push(...(await checkRegisterCases(undefined, undefined, { swap })));
+    const left = names.filter((n) => !out.some((l) => l.startsWith('register tests: tests/') && l.includes(`.test.ts: ${n}: `)));
+    expect(left.filter((n) => !NOT_ON_THE_REPO.some((s) => n.includes(s)))).toEqual([]);
+    expect(left).toHaveLength(NOT_ON_THE_REPO.length);
+    expect(out.at(-1)).toMatch(/^ {2}Fix: `npx vitest run/);
+  }, 60_000);
+
+  it('red with the file name, never skipped: a file that cannot be read, one without cases, and a call the runner does not have', async () => {
+    const run = async (text) => {
+      if (text !== null) put('t/a.test.ts', text);
+      return (await checkRegisterCases(['t/a.test.ts'], repo))[0];
+    };
+    const head = "import { describe, expect, it, vi } from 'vitest';\n";
+    expect(await run(null)).toMatch(/^register tests: cannot run t\/a\.test\.ts: ENOENT/);
+    expect(await run('export const x = 1;\n')).toBe('register tests: cannot run t/a.test.ts: it has no cases');
+    expect(await run('const x = ;\n')).toMatch(/^register tests: cannot run t\/a\.test\.ts: Transform failed/);
+    expect(await run(`${head}${['it', 'skip'].join('.')}('x', () => {});\n`)).toMatch(/cannot run t\/a\.test\.ts: .*not a function/);
+    expect(await run(`${head}describe('d', async () => { it('x', () => {}); });\n`)).toMatch(/cannot run t\/a\.test\.ts: describe "d" gives a value/);
+    // What a case reads and cannot: red with the case and the path. An async case is waited for.
+    expect(await run(`${head}it('reads', () => { require('node:fs').readFileSync(__dirname + '/gone.md'); });\n`)).toMatch(/^register tests: t\/a\.test\.ts: reads: ENOENT.*gone\.md/);
+    expect(await run(`${head}it('late', async () => { await null; expect(1).toBe(2); });\n`)).toMatch(/^register tests: t\/a\.test\.ts: late: expected 1 to be 2/);
+  });
+
+  it('the QUEUE_, RAVENSEAT_ and CLAUDE_ variables of the caller are away while the cases run, and back after', async () => {
+    const env = { QUEUE_PLANTED: 'x', RAVENSEAT_PLANTED: 'y', PATH: 'z' };
+    put('t/env.test.ts', "import { expect, it } from 'vitest';\nit('env', () => { expect(require('node:fs').env).toEqual({ PATH: 'z' }); });\n");
+    expect(await checkRegisterCases(['t/env.test.ts'], repo, { env, swap: () => ({ env }) })).toEqual([]);
+    expect(env).toEqual({ QUEUE_PLANTED: 'x', RAVENSEAT_PLANTED: 'y', PATH: 'z' });
   });
 });

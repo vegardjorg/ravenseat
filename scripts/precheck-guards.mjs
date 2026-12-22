@@ -3,7 +3,9 @@
 // scripts/precheck-guards.mjs: the cheap repo guards on the changed files only, for `ravenseat gates --precheck`.
 //
 // Usage (queue.config.json gates.precheck): node scripts/precheck-guards.mjs {changed}
-//        npm run test:guards (scripts/test-phases.mjs) adds --store-register: the store register check whatever changed.
+//        npm run test:guards (scripts/test-phases.mjs) adds --store-register: the store register check whatever changed,
+//        and --register-cases: every case of the register test files (REGISTER_TESTS), without starting vitest (esbuild, which
+//        reads the TypeScript, is the one child process here).
 //
 // Runs hermeticEnv (HE-1), renameGuard, noRawQueueSeed (SEED-QUEUE-2), GATE-23 path lists on changed plugin/scripts
 // files (PRECHECK-GUARDS-QUOTEPATH-1), the settings doc row and sink register row on changed files
@@ -22,7 +24,9 @@
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { format } from 'node:util';
+import { compileFunction } from 'node:vm';
 
 import { checkE2eFiles, testPaths } from './lib/e2eFiles.mjs';
 import {
@@ -609,6 +613,111 @@ export async function checkStoreRegister(files, { always = false, scan = async (
   ];
 }
 
+/** test:guards' argument: run the cases of REGISTER_TESTS (checkRegisterCases). */
+export const REGISTER_CASES_FLAG = '--register-cases';
+
+/**
+ * TEST-P0-1: the register tests the merge gate runs whatever changed: a new sink write site, a setting, an instruction over
+ * budget (TESTRAM-2: skillSize too). The full run and CI run the same files in vitest.
+ */
+export const REGISTER_TESTS = [
+  'tests/orchestrator/lib/__tests__/sinkRegister.test.ts',
+  'tests/orchestrator/lib/__tests__/settingsRegistry.test.ts',
+  'tests/orchestrator/lib/__tests__/ownInstructionBudget.test.ts',
+  'tests/orchestrator/lib/__tests__/skillSize.test.ts',
+];
+
+/** Vitest's own expect (the @vitest/expect package) and esbuild, both parts of the vitest installed here; no vitest is started. */
+async function registerTools() {
+  const from = (req, id) => createRequire(req.resolve(id));
+  const vitest = from(createRequire(import.meta.url), 'vitest/package.json');
+  const E = await import(pathToFileURL(vitest.resolve('@vitest/expect')).href);
+  const chai = await import(pathToFileURL(from(vitest, '@vitest/expect').resolve('chai')).href);
+  for (const plugin of [E.JestExtend, E.JestChaiExpect, E.JestAsymmetricMatchers]) chai.use(plugin);
+  return { expect: chai.expect, esbuild: from(vitest, 'vite')('esbuild') };
+}
+
+/** The cases a test file declares: `api` is what the file gets as 'vitest' (describe, it, it.each, expect and no more). */
+function caseCollector(expect) {
+  const cases = [];
+  const open = [];
+  const it = (name, run) => cases.push({ name: [...open, name].join(' > '), run });
+  it.each = (rows) => (name, run) => {
+    for (const row of rows) {
+      const args = Array.isArray(row) ? row : [row];
+      // As vitest: the name takes only the values it has a place for.
+      it(format(name, ...args.slice(0, name.match(/%[a-z]/g)?.length ?? 0)), () => run(...args));
+    }
+  };
+  const describe = (name, body) => {
+    open.push(name);
+    if (body() !== undefined) throw new Error(`describe "${name}" gives a value: an async one is not read here`);
+    open.pop();
+  };
+  return { cases, api: { describe, it, expect } };
+}
+
+/**
+ * Every case of the register test files, run in this process: the files themselves, so a rule in them is a rule here and
+ * the two cannot differ. Fails closed: a file that cannot be read or loaded, one without cases, and a call this small
+ * runner does not have (it.skip, vi, a hook) are problem lines. The QUEUE_, RAVENSEAT_ and CLAUDE_ variables are taken away
+ * meanwhile, as vitest.config.mjs does.
+ * @param {string[]} [files]
+ * @param {string} [repo]
+ * @param {{ say?: (line: string) => void, ran?: (name: string) => void, swap?: (id: string, real: any) => any, env?: Record<string, string | undefined>, problems?: string[], at?: (where: string) => void }} [opts]
+ *   problems and at: the list to fill and the file (and case) that starts now, for a caller that must know when this process
+ *   is ended in the middle. The rest is for a test: ran gets each case's name, swap gives another module than the real one a test file requires
+ * @returns {Promise<string[]>}
+ */
+export async function checkRegisterCases(files = REGISTER_TESTS, repo = REPO, { say = () => {}, ran = () => {}, swap = (id, real) => real, env = process.env, problems = [], at = () => {} } = {}) {
+  const why = (e) => String(e?.message ?? e).split('\n')[0] + (e?.path && !String(e.message).includes(e.path) ? ` (${e.path})` : '');
+  const held = Object.entries(env).filter(([k]) => /^(RAVENSEAT|QUEUE|CLAUDE)_/i.test(k));
+  for (const [k] of held) delete env[k];
+  let count = 0;
+  try {
+    const { expect, esbuild } = await registerTools();
+    for (const file of files) {
+      const full = path.join(path.resolve(repo), ...file.split('/'));
+      const { cases, api } = caseCollector(expect);
+      at(file);
+      try {
+        const { code } = await esbuild.transform(fs.readFileSync(full, 'utf8'), {
+          loader: 'ts',
+          format: 'cjs',
+          target: 'node20',
+          define: { 'import.meta.url': JSON.stringify(pathToFileURL(full).href) },
+        });
+        const load = createRequire(full);
+        const mod = { exports: {} };
+        compileFunction(code, ['require', 'module', 'exports', '__dirname', '__filename'], { filename: full })(
+          (id) => (id === 'vitest' ? api : swap(id, load(id))), mod, mod.exports, path.dirname(full), full,
+        );
+        if (!cases.length) throw new Error('it has no cases');
+      } catch (e) {
+        problems.push(`register tests: cannot run ${file}: ${why(e)}`);
+        continue;
+      }
+      for (const c of cases) {
+        count++;
+        ran(c.name);
+        at(`${file}: ${c.name}`);
+        try {
+          await c.run();
+        } catch (e) {
+          problems.push(`register tests: ${file}: ${c.name}: ${why(e)}`);
+        }
+      }
+    }
+  } catch (e) {
+    problems.push(`register tests: cannot start: ${why(e)}`);
+  } finally {
+    Object.assign(env, Object.fromEntries(held));
+  }
+  if (problems.length) problems.push('  Fix: `npx vitest run <the file>` shows the whole difference; the case and its comments say what to change.');
+  else say(`register tests: ${count} cases in ${files.length} files green`);
+  return problems;
+}
+
 /**
  * INSP-64: the red output lines. The first line names the first problem ("REPO GUARDS RED: e2eFiles: ..."), so the
  * first error line a gate row keeps (orchestratorHelp.firstErrorLine, the test:guards gate) is the failure itself.
@@ -662,16 +771,28 @@ export async function readAhead(repo = REPO, { read = fs.promises.readFile } = {
 const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 if (isMain) {
   const args = process.argv.slice(2);
-  const files = args.filter((a) => a !== STORE_REGISTER_FLAG);
+  const files = args.filter((a) => a !== STORE_REGISTER_FLAG && a !== REGISTER_CASES_FLAG);
   await readAhead();
   // INSP-86: status lines wait for a green end. The precheck joins stdout and stderr and keeps the first line as the
   // failure, so a red run prints its problems only.
   const notes = [];
-  const problems = [
-    ...checkFiles(files, REPO, { e2e: true }),
-    ...checkDocDrift(),
-    ...(await checkStoreRegister(files, { always: args.includes(STORE_REGISTER_FLAG), say: (l) => notes.push(l) })),
-  ];
+  const problems = [];
+  const cases = [];
+  let where = '';
+  let verdict = false;
+  // The register cases run in this process, so a process.exit(0) in a module or a case would end the gate green. Until the
+  // verdict every end is red, with what was found so far. writeSync: an exit handler cannot wait for a stream.
+  process.on('exit', () => {
+    if (verdict) return;
+    process.exitCode = 1;
+    const ended = `repo guards: the process ended before the verdict${where && `, in ${where}`}`;
+    fs.writeSync(2, `${redLines([...problems, ...cases, ended]).join('\n')}\n`);
+  });
+  problems.push(...checkFiles(files, REPO, { e2e: true }), ...checkDocDrift());
+  problems.push(...(await checkStoreRegister(files, { always: args.includes(STORE_REGISTER_FLAG), say: (l) => notes.push(l) })));
+  if (args.includes(REGISTER_CASES_FLAG)) await checkRegisterCases(REGISTER_TESTS, REPO, { say: (l) => notes.push(l), problems: cases, at: (w) => (where = w) });
+  problems.push(...cases);
+  verdict = true;
   if (problems.length) {
     for (const l of redLines(problems)) console.error(l);
     process.exit(1);

@@ -43,7 +43,7 @@
 // Use: node scripts/test-phases.mjs [vitest args]          (npm test)
 //      node scripts/test-phases.mjs --consistency-only     (only phase 1, as the full run starts it: a check in seconds)
 //      node scripts/test-phases.mjs --files a b            (one plain vitest run of these files; the gate's file rerun)
-//      node scripts/test-phases.mjs --guards               (npm run test:guards: the guard tests, the register tests, the repo guards;
+//      node scripts/test-phases.mjs --guards               (npm run test:guards: the guard tests, then the repo guards with the register tests;
 //                                                          a step silent for 2 minutes is stopped and run once more, exit 3
 //                                                          when it stands still again: no verdict, GUARDS-STALL-1)
 //      node scripts/test-phases.mjs --phase consistency|main [main's file filters] (one phase, in-process; what the parent starts)
@@ -537,7 +537,7 @@ async function main(argv) {
   // --files a b: the gate's file rerun (gate-file-rerun above), one plain vitest run of exactly these files.
   if (argv[0] === '--files') return argv.length > 1 ? plainVitest(argv.slice(1)) : 2;
   // --guards: only the guard tests (npm run test:guards), with the file list Node 20 needs.
-  // TEST-P0-1: then the register tests and the repo guards (guardExtraSteps), the quick gate's register coverage.
+  // TEST-P0-1: then the repo guards with the register tests' cases (guardExtraSteps), the quick gate's register coverage.
   if (argv.length === 1 && argv[0] === '--guards') {
     const g = await runGuards();
     if (g !== 0) return g;
@@ -611,13 +611,27 @@ async function runGuards() {
 /**
  * The first step of `npm run test:guards`: the guard tests, with Node's own output for this Node and terminal (tap before
  * Node 23 without a terminal, else spec: naming a second reporter turns the default off) and this file as the second
- * reporter (guardFileLines, its default export). Pure.
+ * reporter (guardFileLines, its default export). At most GUARD_FILES_AT_ONCE files run at the same time (Node's own default
+ * is every core but one, and several gates run side by side), fewer on a machine with fewer cores. The slowest file starts
+ * first; without it the rest run as they are. Pure.
  */
-export function guardTestsStep(files) {
+export function guardTestsStep(files, { cores = os.availableParallelism(), root = ROOT } = {}) {
   const own = process.stdout.isTTY || Number(process.versions.node.split('.')[0]) >= 23 ? 'spec' : 'tap';
   const to = '--test-reporter-destination=stdout';
-  return { name: 'the guard tests', args: ['--test', `--test-reporter=${own}`, to, `--test-reporter=${pathToFileURL(SELF).href}`, to, ...files] };
+  const width = Math.max(1, Math.min(GUARD_FILES_AT_ONCE, cores - 1));
+  const slow = (f) => path.basename(f) === SLOWEST_GUARD;
+  // The order depends on Node: node --test sorts its file arguments by name (seen on Node 24), so the order here alone does
+  // nothing, and a full path (C:\ or /) sorts before tests/. If Node stops sorting, the order here still puts it first.
+  // From Node 21 the arguments are glob patterns, and one that matches nothing is dropped without a word when another
+  // matches. So a root with a glob character keeps the relative path: GATE-40 then runs in its place by name, never not at all.
+  const full = (f) => (GLOB_CHARS.test(root) ? f : path.resolve(root, f));
+  const ordered = [...files.filter(slow).map(full), ...files.filter((f) => !slow(f))];
+  return { name: 'the guard tests', args: ['--test', `--test-concurrency=${width}`, `--test-reporter=${own}`, to, `--test-reporter=${pathToFileURL(SELF).href}`, to, ...ordered] };
 }
+
+const GUARD_FILES_AT_ONCE = 4;
+const SLOWEST_GUARD = 'gate-40.test.mjs';
+const GLOB_CHARS = /[*?[\]{}()!+@]/;
 
 /** The line of a file in which a test itself failed (guardFileLines). */
 const NAMED_RED = 'test:guards: red by a test of its own: ';
@@ -790,35 +804,13 @@ export function guardsSpawnOptions(env = process.env, platform = process.platfor
 }
 
 /**
- * TEST-P0-1: the register tests `npm run test:guards` also runs, in one vitest run after the node --test guard tests.
- * The quick gate was cut to lint and test:guards on 16.12, so a register drift (a new store or sink write site, a
- * setting, an instruction over budget) was first seen in the full gate or CI (4 CI reds at once at 21979be8). Each file
- * is read-only and fast (the four together about 5 s on an idle machine). PRECHECK-REGISTER-1: the store register is not
- * here; the repo guards step runs its check as plain Node (--store-register). The full run keeps them in its consistency
- * phase (CONSISTENCY_TESTS) and calls runGuards alone, so they never run twice there.
+ * The step of `npm run test:guards` after the guard tests: scripts/precheck-guards.mjs with the store register check and
+ * every case of the register tests (on any change), and on `changed` (hermeticEnv, renameGuard, noRawQueueSeed and the
+ * e2eFiles ratchet, a text scan well under a second). The register test files run there as plain Node: starting vitest for
+ * them took longer than their cases. Each step is { name, args, env? } for `node <args>`. Pure.
  */
-export const GUARD_REGISTER_TESTS = [
-  'tests/orchestrator/lib/__tests__/sinkRegister.test.ts',
-  'tests/orchestrator/lib/__tests__/settingsRegistry.test.ts',
-  'tests/orchestrator/lib/__tests__/ownInstructionBudget.test.ts',
-  // TESTRAM-2: a SKILL.md over budget broke main after a green precheck (82bf52722). Not in CONSISTENCY_TESTS, so the
-  // full run still runs it once (in its main suite).
-  'tests/orchestrator/lib/__tests__/skillSize.test.ts',
-];
-
-/**
- * The steps of `npm run test:guards` after the guard tests, in order: the register tests that exist under root (one
- * vitest run), then scripts/precheck-guards.mjs with the store register check (on any change, as the vitest file
- * was) and on `changed` (hermeticEnv, renameGuard, noRawQueueSeed and the e2eFiles
- * ratchet, a text scan well under a second). Each step is { name, args, env? } for `node <args>`. Pure.
- */
-export function guardExtraSteps({ root = ROOT, registers = GUARD_REGISTER_TESTS, changed = [], exists = (f) => fs.existsSync(path.join(root, f)) } = {}) {
-  const files = registers.filter(exists);
-  const steps = [];
-  // One worker (TESTRAM-2): a handful of small read-only files, and test:guards runs in every quick gate.
-  if (files.length) steps.push({ name: 'the register tests', args: [path.join(root, 'node_modules', 'vitest', 'vitest.mjs'), 'run', '--maxWorkers=1', ...files], env: { RAVENSEAT_TEST_SAY_FILES: '1' } });
-  steps.push({ name: 'the repo guards (scripts/precheck-guards.mjs)', args: [path.join(root, 'scripts', 'precheck-guards.mjs'), '--store-register', ...changed] });
-  return steps;
+export function guardExtraSteps({ root = ROOT, changed = [] } = {}) {
+  return [{ name: 'the repo guards (scripts/precheck-guards.mjs)', args: [path.join(root, 'scripts', 'precheck-guards.mjs'), '--store-register', '--register-cases', ...changed] }];
 }
 
 /**

@@ -9,9 +9,9 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { ORCH, readScripts, storeRegisterOnce } from '../lib/storeRegisterScan.mjs';
-import { checkStoreRegister, STORE_REGISTER_FLAG } from '../precheck-guards.mjs';
+import { checkStoreRegister, REGISTER_CASES_FLAG, REGISTER_TESTS, STORE_REGISTER_FLAG } from '../precheck-guards.mjs';
 import { CONSISTENCY_TESTS } from '../test-changed.mjs';
-import guardFileLines, { CONSISTENCY_LABEL, consistencyFiles, endTree, GUARD_REGISTER_TESTS, guardExtraSteps, guardTestsStep, longestFirst, measuredTime, phaseCounts, phaseOutput, redCauseText, redteamScriptFiles, runPhases, runStep, runSteps, SILENCE_MS, slowTimes, STALLED_EXIT, verdictLine } from '../test-phases.mjs';
+import guardFileLines, { CONSISTENCY_LABEL, consistencyFiles, endTree, guardExtraSteps, guardTestsStep, longestFirst, measuredTime, phaseCounts, phaseOutput, redCauseText, redteamScriptFiles, runPhases, runStep, runSteps, SILENCE_MS, slowTimes, STALLED_EXIT, verdictLine } from '../test-phases.mjs';
 import { LIB_TESTS, RULE_TESTS, SIGN_DIRS } from '../test-pools.mjs';
 import { fileLine, fileText } from '../test-run-reporter.mjs';
 import { e2eCandidates } from '../test-sequencer.mjs';
@@ -104,44 +104,40 @@ describe('the consistency phase uses the one list of CONSIST-QUICK', () => {
 describe('npm run test:guards also runs the register tests and the repo guards (TEST-P0-1)', () => {
   const steps = guardExtraSteps({ root: ROOT, changed: ['scripts/x.mjs'] });
 
-  it('the steps: the register tests in one vitest run on one worker, then precheck-guards on the changed files', () => {
-    expect(steps.map((s) => s.name)).toEqual(['the register tests', 'the repo guards (scripts/precheck-guards.mjs)']);
-    const [reg, pre] = steps;
-    expect(reg.args.slice(1, 3)).toEqual(['run', '--maxWorkers=1']);
+  it('one step: precheck-guards on the changed files, with the store register and the cases of the four register tests, and no vitest start', () => {
+    expect(steps).toEqual([
+      { name: 'the repo guards (scripts/precheck-guards.mjs)', args: [path.join(ROOT, 'scripts', 'precheck-guards.mjs'), STORE_REGISTER_FLAG, REGISTER_CASES_FLAG, 'scripts/x.mjs'] },
+    ]);
     // TESTRAM-2: a SKILL.md over budget broke main after a green precheck (82bf52722), so skillSize runs here too.
-    for (const f of ['sinkRegister', 'settingsRegistry', 'ownInstructionBudget', 'skillSize'])
-      expect(reg.args.some((a) => a.endsWith(`${f}.test.ts`)), f).toBe(true);
-    // PRECHECK-REGISTER-1: the store register as plain Node, whatever changed, and no longer as a vitest file too.
-    expect(pre.args.slice(1)).toEqual([STORE_REGISTER_FLAG, 'scripts/x.mjs']);
-    expect(reg.args.some((a) => a.includes('storeRegister'))).toBe(false);
-    for (const f of GUARD_REGISTER_TESTS) expect(fs.existsSync(path.join(ROOT, f)), f).toBe(true);
-    // A missing register file is left out, never a vitest "no test files" red.
-    expect(guardExtraSteps({ root: ROOT, exists: () => false }).map((s) => s.name)).toEqual(['the repo guards (scripts/precheck-guards.mjs)']);
+    expect(REGISTER_TESTS.map((f) => path.basename(f))).toEqual(['sinkRegister.test.ts', 'settingsRegistry.test.ts', 'ownInstructionBudget.test.ts', 'skillSize.test.ts']);
+    const main = fs.readFileSync(path.join(ROOT, 'scripts', 'precheck-guards.mjs'), 'utf8');
+    expect(main).toMatch(/if \(args\.includes\(REGISTER_CASES_FLAG\)\) await checkRegisterCases\(REGISTER_TESTS, REPO,/);
   });
 
-  it('a register drift (sinkRegister red) makes test:guards red, is never run again, and each step says its start and its time (red first)', async () => {
+  it('the full run and CI still run the four files in vitest: three in the consistency phase, skillSize once in the main suite', () => {
+    for (const f of REGISTER_TESTS) expect(fs.existsSync(path.join(ROOT, f)), f).toBe(true);
+    const main = REGISTER_TESTS.filter((f) => !consistencyFiles(ROOT).includes(f));
+    expect(main.map((f) => path.basename(f))).toEqual(['skillSize.test.ts']);
+    // Nothing leaves it out of the main suite, and CI runs npm test, whole and in shards.
+    for (const f of ['vitest.config.mjs', 'scripts/test-pools.mjs', 'scripts/test-sequencer.mjs']) expect(fs.readFileSync(path.join(ROOT, f), 'utf8'), f).not.toContain('skillSize');
+    expect(redteamScriptFiles().some((f) => f.includes('skillSize'))).toBe(false);
+    expect(fs.readFileSync(path.join(ROOT, '.github', 'workflows', 'ci.yml'), 'utf8')).toMatch(/- run: npm test\s/);
+  });
+
+  it('a red guard step makes test:guards red, is never run again, and each step says its start and its time', async () => {
     const lines = [];
     let t = 0;
-    const ran = [];
-    const code = await runSteps(steps, {
-      run: async (s) => (ran.push(s.name), { code: s.name === 'the register tests' ? 1 : 0, stalled: null }),
-      now: () => (t += 2500),
-      say: (l) => lines.push(l),
-    });
-    expect(code).toBe(1);
-    expect(ran).toEqual(['the register tests']);
-    expect(lines).toEqual(['test:guards: the register tests started', 'test:guards: the register tests RED in 2.5 s']);
+    let starts = 0;
+    const say = (l) => lines.push(l);
+    expect(await runSteps(steps, { run: async () => (starts++, { code: 1, stalled: null }), now: () => (t += 2500), say })).toBe(1);
+    expect(starts).toBe(1);
+    expect(lines).toEqual(['test:guards: the repo guards (scripts/precheck-guards.mjs) started', 'test:guards: the repo guards (scripts/precheck-guards.mjs) RED in 2.5 s']);
     lines.length = 0;
-    expect(await runSteps(steps, { run: async () => ({ code: 0, stalled: null }), now: () => (t += 1000), say: (l) => lines.push(l) })).toBe(0);
-    expect(lines).toEqual([
-      'test:guards: the register tests started',
-      'test:guards: the register tests green in 1.0 s',
-      'test:guards: the repo guards (scripts/precheck-guards.mjs) started',
-      'test:guards: the repo guards (scripts/precheck-guards.mjs) green in 1.0 s',
-    ]);
+    expect(await runSteps(steps, { run: async () => ({ code: 0, stalled: null }), now: () => (t += 1000), say })).toBe(0);
+    expect(lines.at(-1)).toBe('test:guards: the repo guards (scripts/precheck-guards.mjs) green in 1.0 s');
   });
 
-  it('--guards runs them after the node --test guard tests; the full run keeps runGuards alone (no double run)', () => {
+  it('--guards runs it after the node --test guard tests; the full run keeps runGuards alone (no double run)', () => {
     expect(SRC).toMatch(/argv\[0\] === '--guards'\) \{\s*const g = await runGuards\(\);\s*if \(g !== 0\) return g;\s*return runSteps\(guardExtraSteps\(/);
     // Both go through the silence limit (GUARDS-STALL-1): every step is started by runStep.
     expect(SRC).toMatch(/return runSteps\(guardExtraSteps\(\{ changed: guardCodeFilesChanged\(\) \}\), \{ run: runStep \}\)/);
@@ -151,8 +147,21 @@ describe('npm run test:guards also runs the register tests and the repo guards (
     expect(pkg.scripts['test:guards']).toBe('node scripts/test-phases.mjs --guards');
   });
 
-  it('the full run does not run skillSize twice: it is not in the consistency set the full run also runs', () => {
-    expect(Object.keys(CONSISTENCY_TESTS).some((f) => f.endsWith('skillSize.test.ts'))).toBe(false);
+  it('at most 4 guard files at once, fewer on a small machine, and the slowest file starts first', () => {
+    const files = fs.readdirSync(path.join(ROOT, 'tests', 'guards')).filter((f) => f.endsWith('.test.mjs')).map((f) => path.join('tests', 'guards', f));
+    const width = (cores) => guardTestsStep(files, { cores }).args.filter((a) => a.startsWith('--test-concurrency='));
+    expect([64, 8, 5, 4, 2, 1].map(width)).toEqual([4, 4, 4, 3, 1, 1].map((n) => [`--test-concurrency=${n}`]));
+    // node --test sorts the files it is given by name, so that order is the one that counts.
+    const given = (list) => guardTestsStep(list).args.filter((a) => a.endsWith('.test.mjs'));
+    const run = given(files).sort();
+    expect(run[0]).toBe(path.join(ROOT, 'tests', 'guards', 'gate-40.test.mjs'));
+    expect(run.map((f) => path.relative(ROOT, path.resolve(ROOT, f))).sort()).toEqual([...files].sort());
+    // Node reads the arguments as glob patterns: a checkout path with a glob character would match nothing, so GATE-40 stays
+    // relative there and still runs.
+    for (const name of ['a[1]', 'a{b,c}', 'a (2)', 'a*', 'a?', '!a', 'a+b', '@a']) expect(guardTestsStep(files, { root: path.join(ROOT, name) }).args.filter((a) => a.endsWith('.test.mjs')).sort(), name).toEqual([...files].sort());
+    // Without GATE-40 the rest still runs.
+    const rest = files.filter((f) => !f.endsWith('gate-40.test.mjs'));
+    expect(given(rest)).toEqual(rest);
   });
 });
 
@@ -243,6 +252,23 @@ describe('test:guards: a step that stands still (GUARDS-STALL-1)', () => {
     const silence = () => (wait(SILENCE_MS), wait(0));
     return { child, wait, silence, killed, written, started, result };
   }
+
+  it('runStep: four files at once and two hang: the stop names both, and not the two that are done', async () => {
+    const f = fakeStep();
+    for (const n of ['a', 'b', 'c', 'd']) f.child.stdout.emit('data', `${fileLine('started', `tests/guards/${n}.test.mjs`)}\n`);
+    for (const n of ['a', 'c']) f.child.stdout.emit('data', `${fileLine('done', `tests/guards/${n}.test.mjs`)}\n`);
+    f.silence();
+    expect((await f.result).stalled.where).toBe('still running: tests/guards/b.test.mjs, tests/guards/d.test.mjs');
+  });
+
+  it('runStep: a red guard file among four gives a red step with its name', async () => {
+    const f = fakeStep();
+    for (const n of ['a', 'b', 'c', 'd']) f.child.stdout.emit('data', `${fileLine('started', `tests/guards/${n}.test.mjs`)}\n`);
+    f.child.stdout.emit('data', `${fileLine('red', 'tests/guards/c.test.mjs')}\n`);
+    f.child.emit('exit', 1);
+    f.child.emit('close', 1);
+    expect(await f.result).toEqual({ code: 1, redIn: 'tests/guards/c.test.mjs', stalled: null });
+  });
 
   it('runStep: output re-arms the limit; at the limit of silence it ends the process tree it started and names the files still running', async () => {
     const f = fakeStep();

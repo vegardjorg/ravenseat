@@ -9,13 +9,17 @@
 // lookaheads. Two ways is red. The scan counts readings and never measures time, so a busy machine changes nothing. No
 // child process, no network. The regexes fixed by REGEX-2N-FIX-1 also have a table of lines and a time limit (last tests).
 //
-// Not caught: a RegExp built inside a function, a word only three or more iterations long shows, a group with a
-// backreference, a bounded repeat ({0,20}), and polynomial (n^2) backtracking such as \s*\s*.
+// A file is followed in every form Node loads it: './x.js', './x.cjs', './x' and './folder' (its index.js), with / or \.
+//
+// Not caught: a path put together from parts (path.join(dir, 'x.js')), a RegExp built inside a function, a word only three
+// or more iterations long shows, a group with a backreference, a bounded repeat ({0,20}), and polynomial (n^2)
+// backtracking such as \s*\s*.
 //
 // Run: node --test tests/guards/gate-40.test.mjs
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import vm from 'node:vm';
 import { createRequire } from 'node:module';
@@ -222,29 +226,53 @@ function firstHit(one, words) {
 
 // ---- the regexes of the hooks ----
 
-/** The hook files and every orchestrator file they name in a './x.js' string, and so on. */
-function hookFiles() {
-  const todo = fs.readdirSync(ORCH).filter((f) => /^hook-.*\.mjs$/.test(f)).map((f) => path.join(ORCH, f));
+const isFile = (p) => fs.statSync(p, { throwIfNoEntry: false })?.isFile() === true;
+
+/** The script a relative path in `file` loads, as Node finds it (the extension and a folder's index may be left out), or null. */
+function scriptAt(file, spec) {
+  const p = path.resolve(path.dirname(file), spec.replace(/\\/g, '/'));
+  const hit = [p, `${p}.js`, `${p}.cjs`, `${p}.mjs`, path.join(p, 'index.js')].find(isFile);
+  return hit && /\.[cm]?js$/.test(hit) ? hit : null;
+}
+
+/**
+ * The hook files and every script they name in a relative path, and so on: { file, literals, built, paths } (scan), each
+ * file read and parsed once. A file that cannot be read or parsed throws with its name: it is never left out.
+ */
+function hookFiles({ first = fs.readdirSync(ORCH).filter((f) => /^hook-.*\.mjs$/.test(f)).map((f) => path.join(ORCH, f)), read = (f) => fs.readFileSync(f, 'utf8') } = {}) {
+  const todo = [...first];
   const seen = new Set(todo);
+  const out = [];
   for (const file of todo) {
-    for (const m of fs.readFileSync(file, 'utf8').matchAll(/['"`](\.{1,2}\/[\w./-]+\.m?js)['"`]/g)) {
-      const next = path.resolve(path.dirname(file), m[1]);
-      if (!seen.has(next) && fs.existsSync(next)) {
+    let found;
+    try {
+      found = scan(read(file));
+    } catch (e) {
+      throw new Error(`GATE-40 cannot scan ${rel(file)}: ${e.message}`, { cause: e });
+    }
+    out.push({ file, ...found });
+    for (const spec of found.paths) {
+      const next = scriptAt(file, spec);
+      if (next && !seen.has(next)) {
         seen.add(next);
         todo.push(next);
       }
     }
   }
-  return todo;
+  return out;
 }
 
-/** The regex literals of one source file, and whether it builds a RegExp outside every function. */
+/** The regex literals of one source file, the relative paths it names, and whether it builds a RegExp outside every function. */
 function scan(text) {
   const ast = espree.parse(text.replace(/^#!.*/, ''), { ecmaVersion: 'latest', sourceType: 'module', loc: true });
   const literals = [];
+  // Also a path in a comment or inside a longer string, as before.
+  const paths = new Set([...text.matchAll(/['"`](\.{1,2}\/[\w./-]+\.m?js)['"`]/g)].map((m) => m[1]));
   let built = false;
   const walk = (n, inFunction) => {
     if (n.regex) literals.push({ line: n.loc.start.line, source: n.regex.pattern, flags: n.regex.flags });
+    const said = n.type === 'Literal' ? n.value : n.type === 'TemplateLiteral' && n.quasis.length === 1 ? n.quasis[0].value.cooked : null;
+    if (typeof said === 'string' && /^\.{1,2}[\\/]/.test(said)) paths.add(said);
     if (!inFunction && (n.type === 'NewExpression' || n.type === 'CallExpression') && n.callee.name === 'RegExp') built = true;
     const inside = inFunction || n.type === 'FunctionDeclaration';
     for (const v of Object.values(n)) {
@@ -252,7 +280,13 @@ function scan(text) {
     }
   };
   walk(ast, false);
-  return { literals, built };
+  return { literals, built, paths: [...paths] };
+}
+
+/** The file and line of one stack line: a path with spaces or brackets, a Windows path or a file URL. Null for node's own. */
+function frameAt(line) {
+  const m = /(?:\(|at (?:async )?)((?:file:\/\/|[A-Za-z]:[\\/]|\/).*):(\d+):\d+\)?$/.exec(line);
+  return m && { file: m[1].startsWith('file:') ? fileURLToPath(m[1]) : m[1], line: Number(m[2]) };
 }
 
 /** Loads the files with RegExp replaced by a recorder. Each: { file, line, source, flags }. */
@@ -260,18 +294,23 @@ async function builtRegexes(files) {
   const out = [];
   const Real = globalThis.RegExp;
   const record = (re) => {
-    const at = String(new Error('where').stack).split('\n').slice(1).map((l) => /((?:file:\/\/\/?)?[^\s(]*):(\d+):\d+\)?$/.exec(l)).find((m) => m && !m[1].endsWith(path.basename(SELF)));
-    if (at) out.push({ file: at[1].startsWith('file:') ? fileURLToPath(at[1]) : at[1], line: Number(at[2]), source: re.source, flags: re.flags });
+    const at = String(new Error('where').stack).split('\n').slice(1).map(frameAt).find((m) => m && path.resolve(m.file) !== SELF);
+    if (at) out.push({ ...at, source: re.source, flags: re.flags });
     return re;
   };
   globalThis.RegExp = new Proxy(Real, {
     construct: (T, args) => record(new T(...args)),
     apply: (T, _self, args) => record(T(...args)),
   });
+  // As a library: a guard hook then only gives its exports, and never reads stdin or ends this process (as gate-22).
+  const flag = Object.getOwnPropertyDescriptor(globalThis, 'RAVENSEAT_HOOK_LIBRARY');
+  globalThis.RAVENSEAT_HOOK_LIBRARY = true;
   try {
     for (const f of files) await import(pathToFileURL(f).href);
   } finally {
     globalThis.RegExp = Real;
+    if (flag) Object.defineProperty(globalThis, 'RAVENSEAT_HOOK_LIBRARY', flag);
+    else delete globalThis.RAVENSEAT_HOOK_LIBRARY;
   }
   return out;
 }
@@ -281,8 +320,7 @@ const rel = (file) => path.relative(REPO, file).split(path.sep).join('/');
 async function hookRegexes() {
   const all = [];
   const building = [];
-  for (const file of hookFiles()) {
-    const { literals, built } = scan(fs.readFileSync(file, 'utf8'));
+  for (const { file, literals, built } of hookFiles()) {
     all.push(...literals.map((l) => ({ ...l, file: rel(file) })));
     if (built) building.push(file);
   }
@@ -361,6 +399,40 @@ test('no repeated regex group in a hook, or in a file a hook loads, gives one wo
       'add the group to EXCEPTIONS in tests/guards/gate-40.test.mjs with a reason.',
   );
   assert.deepEqual([...EXCEPTIONS.keys()].filter((k) => !used.has(k)), [], 'EXCEPTIONS entries that no longer match: remove them');
+});
+
+test('the scan follows every form a script is loaded in, and names a file it cannot read', async (t) => {
+  // A folder name with a space and brackets, as a repo path on Windows can have.
+  const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'gate 40 (x) ')));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const put = (name, text) => {
+    const f = path.join(dir, name);
+    fs.mkdirSync(path.dirname(f), { recursive: true });
+    fs.writeFileSync(f, text);
+    return f;
+  };
+  const start = put('hook-x.mjs', [
+    "import './side.mjs';", "export * from './again.mjs';", "require('./plain.cjs');", "require('./bare');", "require('./folder');",
+    'await import(`./tick.js`);', String.raw`load('.\\win\\back.js');`, "read('./data.json');", "require('./gone.js');",
+  ].join('\n'));
+  const names = ['side.mjs', 'again.mjs', 'plain.cjs', 'bare.js', 'folder/index.js', 'tick.js', 'win/back.js'];
+  for (const n of names) put(n, '');
+  put('data.json', '{}');
+  const got = hookFiles({ first: [start] }).map((f) => path.relative(dir, f.file).split(path.sep).join('/'));
+  assert.deepEqual(got.sort(), ['hook-x.mjs', ...names].sort());
+
+  const read = (f) => {
+    if (f.endsWith('plain.cjs')) throw new Error('EACCES');
+    return fs.readFileSync(f, 'utf8');
+  };
+  assert.throws(() => hookFiles({ first: [start], read }), /GATE-40 cannot scan .*plain\.cjs: EACCES/);
+
+  // The recorder names the file and line, sets the library flag while it loads, and puts the flag back.
+  const built = put('built.mjs', "\nif (globalThis.RAVENSEAT_HOOK_LIBRARY !== true) throw new Error('not a library');\nexport const re = new RegExp('(?:a|a)+b');\n");
+  assert.deepEqual(await builtRegexes([built]), [{ file: built, line: 3, source: '(?:a|a)+b', flags: '' }]);
+  assert.equal('RAVENSEAT_HOOK_LIBRARY' in globalThis, false);
+  assert.deepEqual(frameAt(String.raw`    at f (C:\My Repo (x)\a.js:7:2)`), { file: String.raw`C:\My Repo (x)\a.js`, line: 7 });
+  assert.equal(frameAt('    at node:internal/modules/cjs/loader:1:2'), null);
 });
 
 /** Test markers, put together here so that no line of this file reads as one. */
