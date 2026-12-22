@@ -1379,6 +1379,33 @@ describe('FIXUSER-4 (FR-41): the detached run of a recording track gate', () => 
     expect(fs.readdirSync(path.dirname(lost.mark))).toHaveLength(7);
   });
 
+  it('KS-S73: nothing is pruned through a linked runs folder, a linked root or a folder of another user', () => {
+    const later = { now: Date.now() + 30 * 24 * 3600_000 };
+    const withRun = () => {
+      const root = rootDir();
+      const { mark } = GQ.runFiles(root, { project: '/p', track: 'A', sha: 'e'.repeat(40) });
+      GQ.writeRun(mark, { pid: 1, status: 'done', exit: 0 });
+      return { root, mark };
+    };
+    const target = withRun();
+    // The owner of the temp folders, as process.getuid gives it on POSIX; on Windows it is handed in, or no check runs.
+    const uid = fs.lstatSync(target.root).uid;
+
+    const linkedRuns = rootDir();
+    fs.mkdirSync(linkedRuns, { recursive: true });
+    fs.symlinkSync(path.join(target.root, GQ.RUNS_DIR), path.join(linkedRuns, GQ.RUNS_DIR), 'junction');
+    expect(GQ.pruneRuns(linkedRuns, { ...later, uid })).toBe(0);
+
+    const linkedRoot = path.join(linkedRuns, 'root-link');
+    fs.symlinkSync(target.root, linkedRoot, 'junction');
+    expect(GQ.pruneRuns(linkedRoot, { ...later, uid })).toBe(0);
+
+    expect(GQ.pruneRuns(target.root, { ...later, uid: uid + 1 })).toBe(0);
+    expect(fs.existsSync(target.mark)).toBe(true);
+    // The same files under real folders of this user are pruned.
+    expect(GQ.pruneRuns(target.root, { ...later, uid })).toBe(1);
+  });
+
   it('old run files are pruned, new ones kept', () => {
     const root = rootDir();
     const { mark } = GQ.runFiles(root, { project: '/p', track: 'A', sha: 'e'.repeat(40) });

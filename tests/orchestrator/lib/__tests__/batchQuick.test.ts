@@ -9,12 +9,12 @@
 // real merge-track.mjs. Never the main repo.
 // =============================================================
 
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { createRequire } from 'node:module';
+import { createRequire, syncBuiltinESMExports } from 'node:module';
 import { pathToFileURL } from 'node:url';
 
 import { seedQueue } from '../../__tests__/helpers/seedQueue';
@@ -748,5 +748,171 @@ describe('BATCH-FAST-1: with trusted evidence the batch reuses the green quick g
     expect(r2.out).toContain('a migration (M3600) merges solo');
     expect(r2.out).toContain('the green quick gates of A, R hold');
     expect(['A', 'R', 'P', 'M'].map((id) => strong.find(id).status)).toEqual(['done', 'done', 'review', 'review']);
+  });
+});
+
+// cicd-RV127: cli/pulse/act.mjs in this process, with a data folder of its own (cli/context.mjs fixes it at load, so this
+// needs the isolated fork; batchSafePack.test.ts shares its thread). No process starts: spawn and spawnSync are stubs.
+describe('cicd-RV127: every place the pulse gives a start back keeps the rows of others and says when it could not', () => {
+  const cp = require('node:child_process');
+  const BM = require('../../../../plugin/scripts/orchestrator/lib/batchMerge.js');
+  const QL = require('../../../../plugin/scripts/orchestrator/lib/queueLock.js');
+  const MLK = require('../../../../plugin/scripts/orchestrator/lib/mergeLock.js');
+  const BASE = '1'.repeat(40);
+  const ids = ['A', 'B'];
+  const key = BM.autoKey(ids, BASE);
+  type Say = { say: (l: string) => void };
+  type Started = { started: boolean; lines: string[] };
+  let folder = '';
+  let A: {
+    runAutoBatch: (ids: string[], x: Say) => { ran: boolean; refused?: string };
+    autoRunSteps: (ids: string[], x: Say & { key: string }) => { held: boolean };
+    startAutoRun: (ids: string[], x: object) => Started;
+  };
+  let C: { beginPulseRound: (x: object) => void; endPulseRound: () => void };
+
+  beforeAll(async () => {
+    folder = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'queue-bq-')));
+    temporary.push(folder);
+    vi.stubEnv('QUEUE_FOLDER', folder);
+    // Not this checkout: in a track worktree startAutoRun starts nothing.
+    vi.spyOn(process, 'cwd').mockReturnValue(folder);
+    // An earlier test in this file loads cli/merge.mjs, and with it a context.mjs that has another data folder.
+    vi.resetModules();
+    A = (await import('../../../../plugin/scripts/orchestrator/cli/pulse/act.mjs')) as unknown as typeof A;
+    C = (await import('../../../../plugin/scripts/orchestrator/cli/pulse/collect.mjs')) as unknown as typeof C;
+    const ctx = (await import('../../../../plugin/scripts/orchestrator/cli/context.mjs')) as unknown as { FOLDER: string };
+    expect(ctx.FOLDER).toBe(folder);
+    C.beginPulseRound({ git: (args: string[]) => (args[0] === 'rev-parse' ? `${BASE}\n` : null) });
+    // The give-back waits 2 s for a held store lock: 60 ms here.
+    const write = BM.writeAutoMemory;
+    vi.spyOn(BM, 'writeAutoMemory').mockImplementation((...a: unknown[]) => write(a[0], a[1], { ...(a[2] as object), waitMs: 60 }));
+  });
+  afterAll(() => {
+    C?.endPulseRound();
+    vi.restoreAllMocks();
+    vi.unstubAllEnvs();
+  });
+
+  const memory = () => BM.readAutoMemory(folder);
+  /** What happens between the start and the give-back: another batch run saves its row and, with `locked`, one holds the store lock. */
+  let release = () => {};
+  const row = (pid: number, id: string) => expect(BM.batchRunTracker(folder, { base: BASE, kind: 'quick', pid }).begin([id])).toBe(true);
+  /** The tasks of the saved rows: W is from before the start, X from after it. */
+  const rows = () => (memory().runs as { ids: string[] }[]).flatMap((x) => x.ids).sort();
+  const meanwhile = (locked: boolean) => {
+    row(101, 'X');
+    if (!locked) return;
+    const lock = path.join(folder, '.storeLock');
+    const got = QL.acquire(lock, { waitMs: 0 });
+    expect(got.ok).toBe(true);
+    release = () => QL.release(lock, got.me);
+  };
+  let restore = () => {};
+  /** Until the test ends: another call of the same function later (a git read) must not run this test's stub. */
+  const stub = (name: 'spawn' | 'spawnSync', fn: (...a: never[]) => unknown) => {
+    const spy = vi.spyOn(cp, name).mockImplementation(fn);
+    syncBuiltinESMExports();
+    restore = () => {
+      spy.mockRestore();
+      syncBuiltinESMExports();
+    };
+  };
+  /** The pulse's start is in the memory, then `meanwhile`. */
+  const begun = (locked: boolean) => {
+    expect(BM.startMemory(folder, { key, at: new Date().toISOString(), ids })).toBe(true);
+    meanwhile(locked);
+  };
+  const startWith = (spawnStub: () => unknown) => {
+    stub('spawn', spawnStub);
+    return A.startAutoRun(ids, { key, head: 'AUTO BATCH started', now: Date.now(), none: { started: false, lines: [] } });
+  };
+
+  /** Each place: what it does, returning what it said. */
+  const sites: Record<string, (locked: boolean) => string> = {
+    'runAutoBatch with a held merge lock': (locked) => {
+      begun(locked);
+      const got = MLK.acquire(folder, { task: 'Z' });
+      expect(got.ok).toBe(true);
+      const said: string[] = [];
+      try {
+        expect(A.runAutoBatch(ids, { say: (l) => said.push(l) })).toMatchObject({ ran: false, refused: 'the merge lock is held' });
+      } finally {
+        MLK.release(folder, got.lock);
+      }
+      return said.join('\n');
+    },
+    'runAutoBatch with a merge hold': (locked) => {
+      seedQueue(folder, { extra: { merge_hold: { since: new Date().toISOString() } } });
+      begun(locked);
+      const said: string[] = [];
+      expect(A.runAutoBatch(ids, { say: (l) => said.push(l) })).toMatchObject({ ran: false, refused: 'merges are held' });
+      return said.join('\n');
+    },
+    'autoRunSteps when a step finds a merge hold': (locked) => {
+      expect(BM.startMemory(folder, { key, at: new Date().toISOString(), ids })).toBe(true);
+      expect(BM.takeAutoLock(folder, { key }).ok).toBe(true);
+      const plan = JSON.stringify({ verdict: 'BATCH', chain: ids, solo: [], next: [], lines: [] });
+      stub('spawnSync', (_cmd: string, args: string[]) => {
+        if (args.includes('--plan')) return { status: 0, stdout: plan, stderr: '' };
+        meanwhile(locked);
+        return { status: 15, stdout: '', stderr: '' };
+      });
+      const said: string[] = [];
+      expect(A.autoRunSteps(ids, { say: (l) => said.push(l), key })).toMatchObject({ held: true });
+      return said.join('\n');
+    },
+    'startAutoRun when the start throws': (locked) => {
+      const r = startWith(() => {
+        meanwhile(locked);
+        throw new Error('spawn EAGAIN');
+      });
+      expect(r.started).toBe(false);
+      return r.lines.join('\n');
+    },
+  };
+
+  beforeEach(() => {
+    release = () => {};
+    restore = () => {};
+    for (const f of ['auto-batch.json', 'auto-batch.lock']) fs.rmSync(path.join(folder, f), { force: true });
+    seedQueue(folder);
+    row(100, 'W');
+  });
+  afterEach(() => {
+    restore();
+    release();
+  });
+
+  for (const [name, run] of Object.entries(sites)) {
+    // e2e-ok: act.mjs needs a data folder of its own at load (an isolated fork); no process starts
+    it(`${name}: the start is given back and the row of another run stays`, () => {
+      const said = run(false);
+      expect(said).toMatch(/tries again\b/i);
+      expect(said).not.toMatch(/could not be taken back/);
+      expect(memory().key).toBeUndefined();
+      expect(rows()).toEqual(['W', 'X']);
+    });
+
+    // e2e-ok: as above
+    it(`${name}: a give-back that fails is said, never "tries again"`, () => {
+      const said = run(true);
+      release();
+      expect(said).toMatch(/could not be taken back in auto-batch\.json/);
+      expect(said).not.toMatch(/tries again/i);
+      expect(memory().key).toBe(key);
+      expect(rows()).toEqual(['W', 'X']);
+    });
+  }
+
+  // e2e-ok: as above
+  it('startAutoRun when the process reports an error after the start: the start is given back too', () => {
+    let failed = () => {};
+    const r = startWith(() => ({ on: (_name: string, fn: () => void) => { failed = fn; }, unref: () => {} }));
+    expect(r.started).toBe(true);
+    meanwhile(false);
+    failed();
+    expect(memory().key).toBeUndefined();
+    expect(rows()).toEqual(['W', 'X']);
   });
 });

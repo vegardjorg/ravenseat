@@ -1935,9 +1935,12 @@ function finishRun(file, { pid = process.pid, exit, now = Date.now() } = {}) {
  * Removes the run files older than maxAgeMs (a week by default) under <root>/runs. Returns how many. Never throws.
  * TEST-TEMP-TIDY-1: a run leaves four files (mark, output, errors, end), about 4 900 in a week. Only its callers read them,
  * while it goes, so the files of a run whose mark says done go after doneAgeMs (a day), when none of them is newer.
+ * Nothing is removed (0) unless the root and its runs folder both pass runDirSafe, as in openRunOutput: through a link
+ * or in another user's folder the files are not ours. `uid` is for tests.
  */
-function pruneRuns(root, { now = Date.now(), maxAgeMs = 7 * 24 * 60 * 60 * 1000, doneAgeMs = 24 * 60 * 60 * 1000 } = {}) {
+function pruneRuns(root, { now = Date.now(), maxAgeMs = 7 * 24 * 60 * 60 * 1000, doneAgeMs = 24 * 60 * 60 * 1000, uid } = {}) {
   const dir = path.join(root, RUNS_DIR);
+  if (runDirSafe(root, { uid }) || runDirSafe(dir, { uid })) return 0;
   let n = 0;
   let names = [];
   try {

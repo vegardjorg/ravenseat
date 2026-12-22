@@ -2417,7 +2417,7 @@ function writeAutoMemory(folder, memory, { waitMs = MEMORY_LOCK_WAIT_MS, takesBa
       // which writes the memory from before its start), is written as it is: a start that was taken back is not a try.
       const prev = readAutoMemory(folder);
       if (takesBack != null && prev?.key !== takesBack) return true;
-      const back =Array.isArray(prev?.tried) && prev.tried.includes(memory?.key);
+      const back = Array.isArray(prev?.tried) && prev.tried.includes(memory?.key);
       const tried = Array.isArray(memory?.tried) || back ? (memory?.tried ?? []) : triedKeys(prev, memory?.key);
       const { runs: own, ...rest } = memory;
       const runs = (takesBack == null ? own : null) ?? batchRuns(prev);

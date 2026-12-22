@@ -121,6 +121,24 @@ describe('TEST-TEMP-TIDY-1: the compile cache folders of earlier days are remove
     expect(staleCaches({ tmpdir: temp([OLD, day('10')], 0.5), now: NOW, inUse: '' })).toEqual([]);
   });
 
+  it('a cache still written to stays though its own folder is old: node writes the entries in the version folder in it', () => {
+    const MIN = 60_000;
+    const set = (p, ms) => fs.utimesSync(p, ms / 1000, ms / 1000);
+    const tmpdir = temp([OLD]); // the folder and v24 are 5 hours old
+    const cache = path.join(tmpdir, OLD);
+    expect(staleCaches({ tmpdir, now: NOW, inUse: '' })).toEqual([cache]);
+    set(path.join(cache, 'v24'), NOW - 10 * MIN);
+    expect(staleCaches({ tmpdir, now: NOW, inUse: '' })).toEqual([]);
+
+    // A real new entry, 10 minutes ago: it moves the time of v24 only, never of the cache folder.
+    const now = Date.now() + 10 * MIN;
+    for (const p of [path.join(cache, 'v24'), cache]) set(p, now - 300 * MIN);
+    expect(staleCaches({ tmpdir, now, inUse: '' })).toEqual([cache]);
+    fs.writeFileSync(path.join(cache, 'v24', 'new entry'), 'x');
+    expect(now - fs.statSync(cache).mtimeMs).toBeGreaterThan(299 * MIN);
+    expect(staleCaches({ tmpdir, now, inUse: '' })).toEqual([]);
+  });
+
   it('two runs that start together use the same folder, and neither removes it', () => {
     const tmpdir = temp([day('22')]);
     const cache = () => testEnv({}, { nodeVersion: '22.5.0', tmpdir, now: NOW }).NODE_COMPILE_CACHE;
