@@ -61,6 +61,7 @@ const S = require('../../../../plugin/scripts/orchestrator/lib/queueSchedule.js'
   schedule: (queue: unknown, option?: Record<string, unknown>) => Schedule;
   ratioModel: (queue: unknown, option?: Record<string, unknown>) => unknown;
   durationFor: (o: unknown, model: unknown) => { minutes: number; basis: string; n: number; band: Band };
+  shownMinutes: (queue: unknown, option?: { now?: number }) => (o: unknown) => number;
   quotaSlotsFrom: (p: unknown, running: number) => number | null;
   scheduleLines: (s: Schedule, option?: Record<string, unknown>) => string[];
   DEFAULT_ANSWER_MIN: number;
@@ -142,6 +143,15 @@ describe('queueSchedule: order and duration', () => {
     const few = run(queueOf([...mixed, task('N')]));
     expect(row(few, 'N').basis).toBe('model');
     expect(row(few, 'N').minutes).toBe(16);
+  });
+
+  it('shownMinutes: the last week when it has 5 or more, else 28 days, else the plain estimate', () => {
+    const old = [1, 2, 3, 4, 5].map((i) => doneK(`O${i}`, 64, { started: ago(14 * 1440 + 64), done: ago(14 * 1440) }));
+    const recent = [1, 2, 3, 4, 5].map((i) => doneK(`R${i}`, 32));
+    const minutes = (tasks: unknown[]) => S.shownMinutes(queueOf(tasks), { now: NOW })(task('N'));
+    expect(minutes([...old, ...recent])).toBe(32);
+    expect(minutes([...old, ...recent.slice(0, 1)])).toBe(64);
+    expect(minutes(recent.slice(0, 4))).toBe(L.estimate(task('N')));
   });
 
   it('marks every task bar as rough with a band around the expected time and no date in the label', () => {

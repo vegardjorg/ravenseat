@@ -415,19 +415,19 @@ describe('queue.mjs calibrate, cost, next, show, info and state (against a tempo
       return { code: r.status, out: r.stdout ?? '', error: r.stderr ?? '' };
     };
 
-    // K has 5 measured tasks of size S: median $3. D has none: the static model.
+    // K has 5 measured tasks of size S: median $3 and 60 minutes. D has none: the static model.
     const dModel = L.estimateCost({ class: 'D', content_min: 40 });
     const next = run('next');
     expect(next.code).toBe(0);
-    expect(next.out).toMatch(/^W-1\s+K\s+a\s+30 min ~\$3\.0 {2}priority/m);
+    expect(next.out).toMatch(/^W-1\s+K\s+a\s+60 min ~\$3\.0 {2}priority/m);
     expect(next.out).toMatch(new RegExp(`^W-2\\s+D\\s+b\\s+52 min ~\\$${dModel.toFixed(1)} {2}priority`, 'm'));
     expect(next.out).toMatch(/Budget outlook: what can start now is estimated at ~\$\d+\.\d\d; \$50\.00 is left today\./);
 
     const show = run('show');
-    expect(show.out).toMatch(/^ {2}W-1\s+K\s+a\s+30 min\s+~\$3\.0\s+prio/m);
-    expect(run('show', '--full').out).toMatch(/^W-1\s+waiting\s+K\s+a\s+30 min\s+~\$3\.0\s/m);
+    expect(show.out).toMatch(/^ {2}W-1\s+K\s+a\s+60 min\s+~\$3\.0\s+prio/m);
+    expect(run('show', '--full').out).toMatch(/^W-1\s+waiting\s+K\s+a\s+60 min\s+~\$3\.0\s/m);
 
-    expect(run('info', 'W-1').out).toMatch(/^estimate: 30 min · ~\$3 \(measured, class\+size, n=5\)$/m);
+    expect(run('info', 'W-1').out).toMatch(/^estimate: 60 min · ~\$3 \(measured, class\+size, n=5\)$/m);
     expect(run('info', 'W-2').out).toMatch(/^estimate: 52 min · ~\$[\d.]+ \(model, too little measured data\)$/m);
 
     const state = JSON.parse(run('state').out);

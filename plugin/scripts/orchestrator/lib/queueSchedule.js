@@ -143,6 +143,27 @@ function durationFor(o, model) {
   };
 }
 
+/** The recent window (days) for the shown minutes: the pace changes with the way of working, so a week, not 28 days. */
+const RECENT_DAYS = 7;
+
+/**
+ * A function o -> the minutes `show`, `fill`, `start` and `info` print: the measured time from started to done for the
+ * task's class and size, from the last RECENT_DAYS days, else from the 28-day window, else the plain estimate
+ * (content x weight). Display only: the priority still uses L.estimate.
+ */
+function shownMinutes(queue, { now = Date.now() } = {}) {
+  let recent = null;
+  let long = null;
+  return (o) => {
+    recent ??= ratioModel(queue, { now, windowDays: RECENT_DAYS });
+    const r = durationFor(o, recent);
+    if (r.basis !== 'model') return r.minutes;
+    long ??= ratioModel(queue, { now });
+    const l = durationFor(o, long);
+    return l.basis !== 'model' ? l.minutes : L.estimate(o);
+  };
+}
+
 /**
  * The slot cap the quota forecast gives, the way `fill` uses it (queueCapacity.quotaCap): null in notice or off mode or
  * without a suggestion; in cap mode the running tracks plus the new ones fill may start (at least 1 with nothing running).
@@ -523,6 +544,8 @@ module.exports = {
   ratioModel,
   roughDuration,
   durationFor,
+  RECENT_DAYS,
+  shownMinutes,
   quotaSlotsFrom,
   schedule,
   scheduleLines,

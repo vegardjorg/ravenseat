@@ -144,6 +144,10 @@ itself still stops on measured usage only. The weekly quota forecast (`capacity`
 expected cost use the same estimate. The order of the queue is not changed: the priority still uses the minute
 estimate.
 
+The minutes in `show`, `next`, `fill`, `start` and `info` are measured too: the median time from started to
+done for the class and size in the last 7 days, or in 28 days when the week has fewer than 5 such tasks. Without enough
+measured tasks they are the plain estimate (content minutes x class weight), which the board cards and `pickable` keep.
+
 `ravenseat calibrate` shows the calibration per class: n, the median actual/estimate ratio for minutes (cycle time started to
 done) with the suggested weight, the median measured USD, the model's median for the same tasks, the cost correction
 factor, and whether new tasks of the class are estimated from measured data or the model. The suggested weight is advice

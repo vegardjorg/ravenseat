@@ -287,6 +287,12 @@ function windDownNote() {
   return by.stop;
 }
 
+/** id -> the measured minutes shown for a task (lib/queueSchedule.js shownMinutes), with the archived tasks in the data. */
+function shownMinutesFor(queue) {
+  const minutes = require('./lib/queueSchedule.js').shownMinutes(require('./lib/queueArchive.js').withArchive(queue, FOLDER));
+  return (id) => minutes(queue.tasks.find((o) => o.id === id));
+}
+
 export function cmdNext() {
   const queue = read();
   // Budget guard: over the daily budget nothing is proposed (exit 4, so a loop does not take it for "empty queue").
@@ -319,6 +325,7 @@ export function cmdNext() {
   // The archive's done tasks feed the model too (archiveDoneAfterDays 1 left queue.json with almost none; audit 11.12).
   const costModel = CE.costModel(require('./lib/queueArchive.js').withArchive(queue, FOLDER));
   const costFor = (v) => CE.calibratedCost(queue.tasks.find((o) => o.id === v.id), costModel);
+  const minutesFor = shownMinutesFor(queue);
   if (!selected.length) console.log('Nothing can start now (see `show` and `state`).');
   if (triage.list.length)
     console.log(
@@ -326,7 +333,7 @@ export function cmdNext() {
     );
   for (const v of selected)
     console.log(
-      `${v.id.padEnd(12)} ${String(v.class ?? '?').padEnd(3)} ${String(v.domain ?? '?').padEnd(14)} ${v.estimate} min ${CE.costText(costFor(v))}  priority ${v.score}` +
+      `${v.id.padEnd(12)} ${String(v.class ?? '?').padEnd(3)} ${String(v.domain ?? '?').padEnd(14)} ${minutesFor(v.id)} min ${CE.costText(costFor(v))}  priority ${v.score}` +
         (v.project !== L.WITHOUT_PROJECT ? `  (${v.project})` : '') +
         ('step' in v ? `  ${L.stepText(v)}` : ''),
     );
@@ -470,7 +477,7 @@ export function cmdStart() {
   logStart(r);
   for (const l of require('./lib/logic/conflicts.js').forcedReadLines(r, read().tasks, { force: a.includes('--force') })) console.log(l);
   console.log(
-    `Started ${id}: branch ${r.branch}${r.migr_block ? `, migration block ${r.migr_block}` : ''}, estimate ${SC.estimateText(r, L.estimate(r))}.`,
+    `Started ${id}: branch ${r.branch}${r.migr_block ? `, migration block ${r.migr_block}` : ''}, estimate ${SC.estimateText(r, shownMinutesFor(read())(id))}.`,
   );
   // IN-14 (#52): `start --force` is the owner's way past a guard, so it does what `fill --ids <id>` does: the mission
   // prompt file and the same-turn agent line, from the shared writeMissionFiles. It needs a scratchpad (--scratchpad
@@ -1031,10 +1038,11 @@ function writeMissionFiles(queue, selected, { scratch, head }) {
   console.log(`FILLED ${track.length} track(s) (head ${head.slice(0, 8)}); the details are in ${jsonFile}.`);
   // The minute estimate and the calibrated cost estimate (lib/costEstimate.js) per track, for the budget at a glance.
   const fillModel = CE.costModel(queue);
+  const minutesFor = shownMinutesFor(queue);
   const fillEstimate = (id) => {
     const o = queue.tasks.find((x) => x.id === id);
     // The track line keeps its plain "N min" (the dispatch output is locked); "size not set" is in the WARNING below.
-    return `${L.estimate(o)} min ${CE.costText(CE.calibratedCost(o, fillModel))}`;
+    return `${minutesFor(id)} min ${CE.costText(CE.calibratedCost(o, fillModel))}`;
   };
   for (const d of descriptors)
     console.log(

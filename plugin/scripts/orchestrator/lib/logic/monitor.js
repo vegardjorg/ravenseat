@@ -67,9 +67,11 @@ function infoValueText(v) {
  * Summary default view of one task (`queue.mjs info <id>`): one field per line, the mission and remarks shortened.
  * `fixedBy` (lib/fixLinks.fixedBy) lists the fix tasks that name this one in `fixes`. `costEstimate` (lib/costEstimate.js
  * calibratedCost) adds the line "estimate: 39 min · ~$2.4 (measured, class+size, n=7)".
+ * `minutes` (lib/queueSchedule.js shownMinutes) is the measured time for it; without it the plain estimate.
  */
-function infoView(o, { fixedBy = [], costEstimate = null } = {}) {
+function infoView(o, { fixedBy = [], costEstimate = null, minutes = null } = {}) {
   const out = [];
+  const min = minutes ?? estimate(o);
   // The human summary right after the title, and the links (plan, sources with roles and anchors, the origin
   // `source`; roadmap 2c4 and 0p2 B5) after the summary fields (lib/taskDescription.js infoLines).
   const extra = require('../taskDescription.js').infoLines(o);
@@ -92,11 +94,11 @@ function infoView(o, { fixedBy = [], costEstimate = null } = {}) {
   // CLIENT-USAGE-COST-1: the tokens a launched run recorded on its attempts are named; the $ stays not measured.
   const recorded = unmeasured ? CM.recordedUsage(o) : null;
   if (unmeasured && costEstimate)
-    out.push(`estimate: ${require('../startChecks.js').estimateText(o, estimate(o))} · cost ${CM.notMeasuredText(unmeasured, recorded)}`);
+    out.push(`estimate: ${require('../startChecks.js').estimateText(o, min)} · cost ${CM.notMeasuredText(unmeasured, recorded)}`);
   else if (costEstimate && Number.isFinite(costEstimate.usd))
     out.push(
       // A D or D+ without its own size counts 30 content minutes: said as a guess (PS-3, lib/startChecks.js).
-      `estimate: ${require('../startChecks.js').estimateText(o, estimate(o))} · ~$${costEstimate.usd} (` +
+      `estimate: ${require('../startChecks.js').estimateText(o, min)} · ~$${costEstimate.usd} (` +
         (costEstimate.source === 'measured'
           ? `measured, ${costEstimate.basis}, n=${costEstimate.n})`
           : 'model, too little measured data)'),

@@ -122,8 +122,10 @@ export function cmdShowSummary() {
   const wiringLine = require('./lib/wiringItems.js').summaryLine(queue.tasks, CLI);
   if (wiringLine) console.log(wiringLine);
   // The calibrated cost estimate (~$x) on the startable lines and the budget outlook (lib/costEstimate.js).
-  const costModel = CE.costModel(qa().withArchive(queue, FOLDER));
+  const measuredQueue = qa().withArchive(queue, FOLDER);
+  const costModel = CE.costModel(measuredQueue);
   for (const l of L.summaryView(queue, {
+    minutesFor: require('./lib/queueSchedule.js').shownMinutes(measuredQueue),
     uncommitted: uncommittedPaths(),
     dailyUsage: dailyUsageFor(queue),
     width: WIDTH,
@@ -202,8 +204,10 @@ export function cmdShow() {
   };
   const withStep = rk.applies || queue.tasks.some((o) => L.parkedNow(o, rk.now));
   // The calibrated cost estimate (~$x) next to the minute estimate (lib/costEstimate.js); the order is unchanged.
-  const costModel = CE.costModel(qa().withArchive(queue, FOLDER));
+  const measuredQueue = qa().withArchive(queue, FOLDER);
+  const costModel = CE.costModel(measuredQueue);
   const costCol = (o) => CE.costText(CE.calibratedCost(o, costModel));
+  const minutesFor = require('./lib/queueSchedule.js').shownMinutes(measuredQueue);
   const rowsAll = tableBase
     .filter(keep)
     .map((o) => {
@@ -247,7 +251,7 @@ export function cmdShow() {
         console.log(`  ${cut(f.feature, WIDTH - 2)}`);
         for (const o of f.tasks) {
           const r = rows.find((x) => x.o === o);
-          const col = `    ${o.id.padEnd(12)} ${o.status.padEnd(8)} ${String(o.class ?? '?').padEnd(2)} ${`${L.estimate(o)}m`.padEnd(5)} ${costCol(o).padEnd(6)} `;
+          const col = `    ${o.id.padEnd(12)} ${o.status.padEnd(8)} ${String(o.class ?? '?').padEnd(2)} ${`${minutesFor(o)}m`.padEnd(5)} ${costCol(o).padEnd(6)} `;
           // A D or D+ without its own size (PS-3, lib/startChecks.js): the 30-minute estimate is a guess, so say it.
           console.log(col + cut(`${heldTag(o)}${sc().sizeNotSet(o) ? `[${sc().SIZE_NOT_SET}] ` : ''}${o.title}`, WIDTH - col.length));
           if (o.status === 'picked') under(pickLine(o), 6);
@@ -262,7 +266,7 @@ export function cmdShow() {
         o.status.padEnd(9),
         String(o.class ?? '?').padEnd(3),
         String(o.domain ?? '?').padEnd(14),
-        `${L.estimate(o)} min`.padEnd(8),
+        `${minutesFor(o)} min`.padEnd(8),
         costCol(o).padEnd(6),
         s == null ? '        ' : String(s).padEnd(8),
         // The stage (T2 ..., rest) only when focus applies, so the table is otherwise as before.
@@ -292,7 +296,7 @@ export function cmdShow() {
           o.id.padEnd(12),
           String(o.class ?? '?').padEnd(3),
           String(o.domain ?? '?').padEnd(14),
-          `${L.estimate(o)} min`.padEnd(8),
+          `${minutesFor(o)} min`.padEnd(8),
           costCol(o).padEnd(6),
           `value ${o.value ?? 5}`.padEnd(9),
           `from ${o.added_by ?? '?'}`.padEnd(16),
@@ -435,6 +439,7 @@ export function cmdInfo() {
       fixedBy: FX.fixedBy(id, infoQueue.tasks),
       // The minute estimate and the calibrated cost estimate (lib/costEstimate.js); not for records outside the queue.
       costEstimate: L.isExternalRow(o) ? null : CE.calibratedCost(o, CE.costModel(infoQueue)),
+      minutes: L.isExternalRow(o) ? null : require('./lib/queueSchedule.js').shownMinutes(infoQueue)(o),
     }))
       console.log(l);
 }

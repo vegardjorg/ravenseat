@@ -89,6 +89,8 @@ function summaryView(
     load = null,
     costEstimate = null,
     outlook = null,
+    // o => the measured minutes (lib/queueSchedule.js shownMinutes); without it the plain estimate.
+    minutesFor = null,
   } = {},
 ) {
   const tasks = queue.tasks ?? [];
@@ -130,7 +132,7 @@ function summaryView(
     const o = tasks.find((x) => x.id === v.id);
     out.push(
       cut(
-        `  ${v.id.padEnd(12)} ${String(v.class ?? '?').padEnd(2)} ${String(v.domain ?? '?').padEnd(12)} ${`${v.estimate} min`.padEnd(8)} ` +
+        `  ${v.id.padEnd(12)} ${String(v.class ?? '?').padEnd(2)} ${String(v.domain ?? '?').padEnd(12)} ${`${minutesFor && o ? minutesFor(o) : v.estimate} min`.padEnd(8)} ` +
           (costEstimate ? `${costLabel(costEstimate(o)).padEnd(6)} ` : '') +
           `prio ${v.score}${'step' in v ? ` ${stepText(v)}` : ''}  ${o?.title ?? ''}`,
       ),
