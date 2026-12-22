@@ -2267,6 +2267,8 @@ function statHead() {
     el('h2', { class: 'decide-heading', text: 'Statistics' }),
     toggletip('stat.window', { label: 'Statistics' }),
     windowPicker(),
+    // STATS-PRINT-1: board/statsPrint.js (a unit test may run this file alone).
+    typeof statPrintButton === 'function' ? statPrintButton() : null,
     el('span', { class: 'stat-price', text: 'API list price, not your bill' }),
   );
 }
@@ -3138,7 +3140,8 @@ function drawStatistics() {
   // B30: a one-line header with the "?", drawn while the figures load too. ST-B: with the window choice and price note.
   main.append(statHead());
   // STATS-THINKING-BOX-1: the one loading bar, right under the window buttons (null once the chosen window is in).
-  const loading = statLoading();
+  // STATS-PRINT-1: the same bar while the print report is made.
+  const loading = statLoading() ?? (typeof statPrintLoading === 'function' ? statPrintLoading() : null);
   if (loading) main.append(loading);
   refocusWindow(main);
   const anyPart = d || STAT_TABS.some((x) => statPartData(x.key));
